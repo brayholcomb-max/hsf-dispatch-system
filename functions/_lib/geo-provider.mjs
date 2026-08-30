@@ -197,6 +197,19 @@ export function matrixKeyFor(point) {
        coarse enough that two lookups of one house share a cache row. */
     return 'geo:' + point.latitude.toFixed(5) + ',' + point.longitude.toFixed(5);
   }
+  /* AN ADDRESS IS A ROUTABLE IDENTITY, and deliberately the weakest one.
+
+     Routes accepts a plain address as a waypoint and geocodes it inside the
+     routing request, which means HSF never has to enable — or pay for — the
+     separate Geocoding API. That keeps the Google surface at exactly one API.
+
+     It ranks last on purpose: a place_id or a verified lat/lng is a better
+     identity than a typed string, so any stop that has one keeps the key it
+     already had and every cache row written before this still matches. */
+  if (point && point.address) {
+    const k = addressKey(point.address);
+    if (k) return 'addr:' + k;
+  }
   return null;
 }
 

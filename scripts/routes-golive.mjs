@@ -45,6 +45,18 @@ if (!KEY) {
 const fail = (step, why) => { console.error(`\nSTEP ${step} FAILED: ${why}`); process.exit(1); };
 const money = (elements) => `${elements} billable element${elements === 1 ? '' : 's'}`;
 
+/* ELEMENT LEDGER. Compute Route Matrix is billed per element — origins x
+   destinations — not per call. A 12-stop day is one HTTP request and 169
+   elements. Every element this script spends is counted here and the total is
+   reported, so the cost of going live is a number rather than a hope. */
+const ledger = [];
+function spend(elements, what) { ledger.push({ elements, what }); }
+const spent = () => ledger.reduce((n, e) => n + e.elements, 0);
+
+const asWaypoint = (p) => (p.place_id
+  ? { waypoint: { placeId: p.place_id } }
+  : { waypoint: { location: { latLng: { latitude: p.latitude, longitude: p.longitude } } } });
+
 function d1(sql) {
   const args = ['wrangler', 'd1', 'execute', 'hsf-shared-data',
                 REMOTE ? '--remote' : '--local', '--json', '--command', sql];
@@ -54,7 +66,14 @@ function d1(sql) {
 }
 
 async function callRoutes(points, label) {
-  const body = buildMatrixRequest(points, { mode: MODE });
+  return callRoutesRaw(buildMatrixRequest(points, { mode: MODE }), label);
+}
+
+async function callRoutesRaw(body, label) {
+  const origins = body.origins.length, dests = body.destinations.length;
+  if (origins * dests > MAX_MATRIX_ELEMENTS) {
+    fail(label, `${origins}x${dests} is ${origins * dests} elements, past the ${MAX_MATRIX_ELEMENTS} cap`);
+  }
   const res = await fetch(MATRIX_URL, {
     method: 'POST',
     headers: {
@@ -88,54 +107,90 @@ function legsFrom(elements, n) {
 
 /* ------------------------------------------------------------------ step 4 */
 console.log('STEP 4 — smallest possible live call');
-const barnRow = d1(`SELECT value FROM settings WHERE key = 'barn_address'`)[0];
-if (!barnRow) fail(4, 'no barn address in settings');
-const barn = { address: barnRow.value };
+const barnRow = d1(
+  `SELECT label, street, city, state, zip, latitude, longitude, place_id
+     FROM load_points WHERE is_home_base = 1 AND active = 1 LIMIT 1`)[0];
+if (!barnRow) fail(4, 'no home-base load point');
+const barn = { address: [barnRow.street, barnRow.city, barnRow.state, barnRow.zip].filter(Boolean).join(', ') };
 
-const geoRows = d1(
-  `SELECT address_key, latitude, longitude, place_id FROM geocode_cache
-    WHERE invalidated_at IS NULL AND status = 'OK'
-    ORDER BY created_at DESC LIMIT 400`);
-const geoBy = new Map(geoRows.map((r) => [r.address_key, r]));
 
-async function geocode(address) {
-  const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address)}&key=${KEY}`;
-  const r = await fetch(url);
-  const j = await r.json();
-  if (j.status !== 'OK') fail(4, `geocode returned ${j.status} for a stop address`);
-  const g = j.results[0];
-  return { latitude: g.geometry.location.lat, longitude: g.geometry.location.lng, place_id: g.place_id };
-}
+/* NO GEOCODING API. Routes resolves an address inside the routing request, so
+   HSF stays on exactly one Google API and one SKU. A stop that already has a
+   place_id or verified lat/lng still uses it — see matrixKeyFor. */
+const barnPoint = { ...barn, ...(barnRow.place_id ? { place_id: barnRow.place_id } : {}),
+  ...(typeof barnRow.latitude === 'number' ? { latitude: barnRow.latitude, longitude: barnRow.longitude } : {}) };
+console.log(`  barn                     ${barn.address}`);
 
-const barnPoint = { ...barn, ...(await geocode(barn.address)) };
-console.log('  barn geocoded            OK');
-
-/* Two points is the cheapest call that actually exercises Compute Route Matrix. */
-const probe = await callRoutes([barnPoint, barnPoint], 4);
-console.log(`  Compute Route Matrix     OK  (${money(2)}, Essentials, TRAFFIC_UNAWARE)`);
+/* BILLED BY ELEMENT, NOT BY CALL. origins x destinations is the number that
+   costs money, so the smallest possible authenticated Routes call is one
+   origin against one destination: exactly 1 element. A square 2-point probe
+   would have been 4. */
+const probe = await callRoutesRaw({
+  origins: [asWaypoint(barnPoint)],
+  destinations: [asWaypoint(barnPoint)],
+  travelMode: 'DRIVE',
+  routingPreference: ROAD_MODES[MODE].routingPreference
+}, 4);
+spend(1, 'health check (1 origin x 1 destination)');
+console.log(`  Compute Route Matrix     OK  (${money(1)}, Essentials, TRAFFIC_UNAWARE)`);
 console.log(`  SKU confirmed            ${ROAD_MODES[MODE].sku} / ${ROAD_MODES[MODE].routingPreference}`);
 if (!Array.isArray(probe)) fail(4, 'Routes did not return an element array');
 
 /* ------------------------------------------------------------------ step 5 */
 console.log('\nSTEP 5 — first real HSF road matrix');
+/* archived_at IS NULL is what separates the 14 real orders from the 249
+   historical rows quarantined in pass 5.0H.26. Delivered and cancelled work
+   is not a stop. */
 const stops = d1(
-  `SELECT id, delivery_address FROM orders
-    WHERE status NOT IN ('DELIVERED','CANCELLED','ARCHIVED')
-      AND delivery_address IS NOT NULL AND delivery_address <> ''
+  `SELECT id, address FROM orders
+    WHERE archived_at IS NULL
+      AND order_status NOT IN ('COMPLETED','CANCELED')
+      AND address IS NOT NULL AND address <> ''
     ORDER BY created_at LIMIT 12`);
 if (stops.length < 2) fail(5, `only ${stops.length} active stop(s) — need at least 2 to build a matrix`);
 
 const points = [barnPoint];
-for (const s of stops) points.push({ ...(await geocode(s.delivery_address)) });
+for (const s of stops) points.push({ address: s.address });
 const n = points.length;
 const elements = n * n;
 if (elements > MAX_MATRIX_ELEMENTS) fail(5, `${n} points is ${elements} elements, past the ${MAX_MATRIX_ELEMENTS} ceiling`);
 
-const raw = await callRoutes(points, 5);
-const real = buildRealMatrix(legsFrom(raw, n), { count: n });
+const probeRaw = await callRoutes(points, 5);
+spend(elements, `first real HSF matrix (${n} origins x ${n} destinations)`);
+
+/* A STOP GOOGLE CANNOT REACH IS A DATA PROBLEM, NOT A ROUTING PROBLEM.
+
+   One order whose address is a placeholder poisons its whole row and column —
+   2n-1 elements — and would otherwise refuse the entire day. We drop those
+   stops, name them for the operator to fix, and route the rest. Refusing to
+   plan eight real deliveries because a ninth says "TBD" is not a safety
+   feature. */
+const unroutable = new Set();
+for (const el of probeRaw) {
+  const i = el.originIndex ?? 0, j = el.destinationIndex ?? 0;
+  if (i === j) continue;
+  if (el.condition !== 'ROUTE_EXISTS' || el.duration == null) { unroutable.add(i); unroutable.add(j); }
+}
+/* Only blame a point that fails against EVERY other point. */
+const trulyBad = [...unroutable].filter((i) =>
+  probeRaw.filter((e) => (e.originIndex ?? 0) === i && (e.destinationIndex ?? 0) !== i)
+          .every((e) => e.condition !== 'ROUTE_EXISTS' || e.duration == null));
+if (trulyBad.length) {
+  console.log(`  UNROUTABLE STOPS         ${trulyBad.length} — Google cannot reach these addresses:`);
+  for (const i of trulyBad) console.log(`      ${stops[i - 1].id}  (address is a placeholder or a bare town name)`);
+  console.log('  These need a real street address before they can be planned.');
+}
+const keep = [];
+for (let i = 0; i < n; i++) if (!trulyBad.includes(i)) keep.push(i);
+const remap = new Map(keep.map((orig, idx) => [orig, idx]));
+const legs = legsFrom(probeRaw, n)
+  .filter((l) => remap.has(l.from) && remap.has(l.to))
+  .map((l) => ({ ...l, from: remap.get(l.from), to: remap.get(l.to) }));
+const kept = keep.length;
+const real = buildRealMatrix(legs, { count: kept });
 if (!real.ok) fail(5, real.reason || 'matrix did not build');
 const M = real.matrix ?? real;
-console.log(`  points                   ${n} (barn + ${stops.length} stops)`);
+console.log(`  points routed            ${kept} (barn + ${kept - 1} stops)`);
 console.log(`  cost                     ${money(elements)}`);
 console.log(`  basis                    ${M.basis}`);
 console.log(`  degraded                 ${M.degraded}`);
@@ -144,9 +199,9 @@ if (M.degraded) fail(5, 'a real matrix must not be degraded');
 
 /* ------------------------------------------------------------------ step 6 */
 console.log('\nSTEP 6 — estimator vs Google roads');
-const est = estimateMatrix(n);
+const est = estimateMatrix(kept);
 let worstMin = 0, worstPair = null, sumReal = 0, sumEst = 0, pairs = 0;
-for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+for (let i = 0; i < kept; i++) for (let j = 0; j < kept; j++) {
   if (i === j) continue;
   const r = M.minutes(i, j), e = est.minutes(i, j);
   sumReal += r; sumEst += e; pairs++;
@@ -168,7 +223,7 @@ console.log('\nSTEP 7 — does Harlan still have to sort stops by hand?');
 /* Nearest-neighbour from the barn over REAL road minutes. No clustering
    algorithm, no hand-tuning: if road data alone produces a sane run, the
    manual reordering step is no longer load-bearing. */
-const unvisited = new Set(Array.from({ length: n }, (_, i) => i).slice(1));
+const unvisited = new Set(Array.from({ length: kept }, (_, i) => i).slice(1));
 const order = [0];
 let at = 0, drive = 0;
 while (unvisited.size) {
@@ -184,8 +239,13 @@ for (let k = 1; k < order.length; k++) estDrive += est.minutes(k - 1 === 0 ? 0 :
 
 console.log(`  road-ordered run         ${order.map(label).join(' → ')}`);
 console.log(`  driving time             ${drive.toFixed(0)} min`);
-console.log(`  input-order driving      ${(() => { let d = 0; for (let i = 0; i < n; i++) d += M.minutes(i, (i + 1) % n); return d.toFixed(0); })()} min`);
-console.log(`  saved by road ordering   ${(() => { let d = 0; for (let i = 0; i < n; i++) d += M.minutes(i, (i + 1) % n); return (d - drive).toFixed(0); })()} min/day`);
+console.log(`  input-order driving      ${(() => { let d = 0; for (let i = 0; i < kept; i++) d += M.minutes(i, (i + 1) % kept); return d.toFixed(0); })()} min`);
+console.log(`  saved by road ordering   ${(() => { let d = 0; for (let i = 0; i < kept; i++) d += M.minutes(i, (i + 1) % kept); return (d - drive).toFixed(0); })()} min/day`);
+
+console.log('\nELEMENT LEDGER  (Compute Route Matrix is billed per element, not per call)');
+for (const e of ledger) console.log(`  ${String(e.elements).padStart(5)}  ${e.what}`);
+console.log(`  ${String(spent()).padStart(5)}  TOTAL BILLABLE ELEMENTS THIS RUN`);
+console.log(`  ${String(ledger.length).padStart(5)}  HTTP requests to Routes`);
+console.log(`\n  ${((spent() / 10000) * 100).toFixed(2)}% of one month's 10,000-element free allowance.`);
 
 console.log('\nROAD-AWARE LIVE = YES');
-console.log(`Total spend this run: ${money(2 + elements)} of a 10,000/month free allowance.`);

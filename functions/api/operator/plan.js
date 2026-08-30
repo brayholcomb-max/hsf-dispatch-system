@@ -15,6 +15,7 @@ import { categorizeOrders } from '../../_lib/eligibility.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
 import { buildOptInput, recommendPlan, defaultAssumptions, juniorEquivalent } from '../../_lib/optimizer/adapter.mjs';
+import { computeTravelMatrix } from '../../_lib/geo-adapter.mjs';
 import { driverEvidence, rankDrivers } from '../../_lib/recommend.mjs';
 import { computeInputHash, preflight, buildCommit, assignmentsFingerprint, eligibleOrderIds }
   from '../../_lib/day-commit.mjs';
@@ -262,6 +263,25 @@ async function dayApprovedState(db, date) {
   return { approved: nowPrint === committedPrint && nowPrint.length > 0, commit };
 }
 
+/* The barn as a routable point. A place_id or verified lat/lng is used when
+   the operator has confirmed one; otherwise the street address itself is the
+   identity, which Routes resolves inside the routing request — so HSF never
+   enables or pays for a second Google API. */
+async function homeBasePoint(db) {
+  const r = await db.prepare(
+    `SELECT street, city, state, zip, latitude, longitude, place_id
+       FROM load_points WHERE is_home_base = 1 AND active = 1 LIMIT 1`).first();
+  if (!r) return null;
+  const address = [r.street, r.city, r.state, r.zip].filter(Boolean).join(', ');
+  if (!address && !r.place_id && typeof r.latitude !== 'number') return null;
+  return {
+    address,
+    ...(r.place_id ? { place_id: r.place_id } : {}),
+    ...(typeof r.latitude === 'number' && typeof r.longitude === 'number'
+      ? { latitude: r.latitude, longitude: r.longitude } : {})
+  };
+}
+
 export const onRequestGet = handler(async (context) => {
   const { denied, actor } = await requireOperator(context); if (denied) return denied;
   const db = requireDb(context.env);
@@ -412,11 +432,40 @@ export const onRequestGet = handler(async (context) => {
     });
   }
 
+  /* REAL ROADS, IF WE HAVE THEM.
+
+     The engine has always taken the travel matrix as an interface, and until
+     now nothing ever handed it one — so every plan fell back to the estimator
+     and was honestly labelled ESTIMATED. This is the wire.
+
+     Point 0 is the barn, matching buildOptInput's own convention, so the
+     return-to-barn and midday reload legs are real road time rather than a
+     flat 15-minute guess. On the first real HSF day those legs ran 18.6 to
+     32.3 minutes: the guess was low by 24% to 116%, on every reload.
+
+     computeTravelMatrix already owns the expensive parts — cache-first reuse,
+     the in-flight collapse, the element ceiling and the retry cap — so this
+     adds a call, not a spending path. If ANYTHING comes back short of real
+     data for every leg, buildOptInput falls back to the estimator on its own
+     and the plan says ESTIMATED. A half-built road matrix is not road data. */
+  const barnPoint = await homeBasePoint(db);
+  const travelPoints = barnPoint
+    ? [barnPoint, ...orders.map((o) => ({ address: o.address || '' }))]
+    : null;
+  let matrix = null, travelNote = 'no home base on file';
+  if (travelPoints) {
+    const road = await computeTravelMatrix(context.env, db, travelPoints, { mode: 'ROAD_NETWORK' });
+    if (road && road.ok && road.matrix) { matrix = road.matrix; travelNote = 'real road data'; }
+    else travelNote = (road && (road.reason || road.status)) || 'travel provider unavailable';
+  }
+
   const input = buildOptInput({
     orders, drivers: planDrivers, trucks, availability, standards: std,
-    loadPoint: { id: 'barn', name: 'The barn' }, assumptions: defaultAssumptions()
+    loadPoint: { id: 'barn', name: 'The barn' }, assumptions: defaultAssumptions(),
+    matrix
   });
   const plan = recommendPlan(input);
+  plan.travel_note = travelNote;
 
   /* Per-driver deltas straight from the plan, so the top-three ranking is
      grounded in what the engine actually did rather than a guess. */

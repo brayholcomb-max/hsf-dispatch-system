@@ -158,9 +158,15 @@ export function bucketForMode(mode, departAt) {
 
 export function buildMatrixRequest(points, { departAt, mode = 'ROAD_NETWORK' } = {}) {
   const m = ROAD_MODES[mode] || ROAD_MODES.ROAD_NETWORK;
-  const asWaypoint = (p) => (p.place_id
-    ? { waypoint: { placeId: p.place_id } }
-    : { waypoint: { location: { latLng: { latitude: p.latitude, longitude: p.longitude } } } });
+  const asWaypoint = (p) => {
+    if (p.place_id) return { waypoint: { placeId: p.place_id } };
+    if (typeof p.latitude === 'number' && typeof p.longitude === 'number') {
+      return { waypoint: { location: { latLng: { latitude: p.latitude, longitude: p.longitude } } } };
+    }
+    /* Same precedence as matrixKeyFor, so what we send and what we cache under
+       can never disagree about which stop this is. */
+    return { waypoint: { address: String(p.address || '') } };
+  };
   return {
     origins: points.map(asWaypoint),
     destinations: points.map(asWaypoint),
