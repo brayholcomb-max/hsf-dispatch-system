@@ -1,0 +1,440 @@
+/* Pass 5.0H.4 — the test that would have caught the broken button.
+
+   5.0H.3 shipped an APPROVE & SEND button that could not work. The server had
+   been hardened to require an idempotency key; the UI function that calls it
+   was never updated, and never tested. Every test hit the API directly, so the
+   API passed and the button was dead — and the pass summary said the feature
+   worked.
+
+   The lesson is narrow and worth encoding: an endpoint contract and the code
+   that calls it are two different things, and testing one proves nothing about
+   the other. This file reads the shipped UI source and fails if it drops any
+   part of a contract the server enforces.
+
+   It is deliberately static. It needs no server, so it cannot be skipped when
+   one is not running — which is exactly when a broken build slips out.
+
+     node tests/backend/ui-contract.test.mjs */
+
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const read = (p) => readFileSync(join(root, p), 'utf8');
+/* Comments may discuss anything; code may not. */
+const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
+let failures = 0, passes = 0;
+function ok(label, cond, extra) {
+  if (!cond) { failures++; console.log('FAIL ' + label + (extra !== undefined ? '  ' + JSON.stringify(extra) : '')); }
+  else { passes++; console.log('PASS ' + label); }
+}
+function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), a === b, { expected: b }); }
+
+const opJs = read('operator/operator.js');
+const opJsCode = code(opJs);
+const opHtml = read('operator/index.html');
+const planApi = code(read('functions/api/operator/plan.js'));
+
+/* Both the source and the deployed copy, because a fix that never reaches
+   deploy/ is not a fix. */
+const deployedJs = read('deploy/operator/operator.js');
+
+/* BEFORE ORDER, PRESENCE (5.0H.19).
+
+   `src.indexOf(a) < src.indexOf(b)` is TRUE when `a` is missing, because
+   indexOf returns -1. Every assertion of that shape in this project therefore
+   passed when the thing it was checking for had been deleted — greener the more
+   was removed. This asserts both tokens exist first, then their order. */
+function orderedIn(src, first, second) {
+  const a = src.indexOf(first), b = src.indexOf(second);
+  return { ok: a !== -1 && b !== -1 && a < b, a, b,
+    missing: a === -1 ? first : (b === -1 ? second : null) };
+}
+
+
+/* ==========================================================================
+   1. THE APPROVAL CONTRACT SURVIVES THE ROUND TRIP
+   ========================================================================== */
+console.log('\n== the UI keeps everything the server requires ==');
+
+ok('loadPlan stores the whole envelope, not just d.plan',
+  /state\.planEnvelope\s*=\s*d;/.test(opJsCode),
+  'the plan id and input hash are discarded otherwise');
+ok('and it is what approveAll reads',
+  /function approveAll\(\)[\s\S]{0,300}state\.planEnvelope/.test(opJsCode));
+
+for (const field of ['plan_id', 'input_hash', 'idempotency_key']) {
+  ok('the approval request sends ' + field,
+    new RegExp('function approveAll\\(\\)[\\s\\S]{0,3000}' + field + ':').test(opJsCode),
+    'the server refuses the request without it');
+}
+ok('and the plan fingerprint, so an edited plan is caught',
+  /function approveAll\(\)[\s\S]{0,3000}plan_fingerprint:/.test(opJsCode));
+
+ok('the idempotency key is derived from the plan, not generated fresh each tap',
+  /function approvalKeyFor\([\s\S]{0,300}input_hash/.test(opJsCode));
+ok('and it survives a reload', /localStorage\.setItem\('hsf\.op\.approval\./.test(opJsCode));
+
+ok('a duplicate tap is prevented while the request is in flight',
+  /state\.approving\s*=\s*true/.test(opJsCode) && /if \(state\.approving\) return;/.test(opJsCode));
+ok('and the button is not re-enabled after a durable success',
+  !/btn\.disabled = false;[\s\S]{0,120}APPROVED/.test(opJsCode));
+
+ok('a lost response reconciles against the server instead of retrying blind',
+  /last_commit[\s\S]{0,200}idempotency_key === key/.test(opJsCode));
+ok('the outcome is a durable status line, not only a toast',
+  /id="approveState"/.test(opJsCode) && /statusline/.test(opJsCode));
+
+/* The server side of the same contract. */
+console.log('\n== and the server refuses anything less ==');
+ok('plan_id is required', /if \(!planId\) missing\.push\('plan_id'\)/.test(planApi));
+ok('input_hash is required', /if \(!claimedHash\) missing\.push\('input_hash'\)/.test(planApi));
+ok('idempotency_key is required', /if \(!idempotencyKey\) missing\.push\('idempotency_key'\)/.test(planApi));
+ok('staleness is not optional any more',
+  !/if \(claimedHash && claimedHash !== currentHash\)/.test(planApi),
+  'a missing hash must not skip the check');
+/* 5.0H.5: the check is no longer "recompute from the request and compare to
+   another request field". The server holds the plan it issued and compares
+   against THAT. */
+ok('the submitted plan is verified against the server-held one',
+  /verifyPlanSubmission\(/.test(planApi));
+ok('a server plan token is required', /missing\.push\('server_plan_token'\)/.test(planApi));
+ok('and the fingerprint is required, not optional',
+  /missing\.push\('plan_fingerprint'\)/.test(planApi));
+ok('the client-vs-client comparison is gone',
+  !/claimedFingerprint && claimedFingerprint !== submittedFingerprint/.test(planApi));
+ok('and the approval commits the SERVER copy of the plan',
+  /assignments: authoritativeAssignments/.test(planApi));
+ok('the whole eligible day must be covered', /eligibleOrderIds\(db, date\)/.test(planApi));
+/* AN ORDERING ASSERTION MUST FIRST PROVE BOTH THINGS EXIST (5.0H.19).
+
+   `a.indexOf(x) < a.indexOf(y)` is TRUE when x is missing, because indexOf
+   returns -1. So this passed whether or not the audit row was written at all —
+   deleting the INSERT entirely would have made it greener. Both tokens are
+   checked for presence before their order is compared. */
+(function () {
+  const auditAt = planApi.indexOf('INSERT INTO audit_log');
+  const batchAt = planApi.indexOf('db.batch(statements)');
+  ok('the plan endpoint writes an audit row at all', auditAt !== -1, auditAt);
+  ok('and commits through one batch at all', batchAt !== -1, batchAt);
+  ok('the audit row is inside the batch',
+    auditAt !== -1 && batchAt !== -1 && auditAt < batchAt, { auditAt, batchAt });
+})();
+/* The re-read is gone, replaced by a database-enforced compare-and-swap: two
+   callers can both pass a re-read, but only one can insert the CAS row. */
+ok('a compare-and-swap row is inside the batch',
+  planApi.indexOf('casStatement') > 0 &&
+  orderedIn(planApi, 'casStatement', 'await db.batch(statements)').ok);
+/* THE REVISION IS ADVANCED BY TRIGGERS, NOT BY THE ENDPOINT (5.0H.19).
+
+   This asserted `orderedIn(src, 'bumpRevisionStatement', 'db.batch')`, and
+   `bumpRevisionStatement` does not exist anywhere in functions/ — by design.
+   plan-authority.mjs says so in as many words: "There is deliberately no
+   bumpRevision()", because the discipline-based model failed and the authority
+   is advanced by database triggers that no caller can forget. The assertion
+   passed for four passes purely because `indexOf` returns -1 for a missing
+   token, so it was checking that something absent came before something
+   present.
+
+   What actually protects an approval is asserted instead, and it is real: the
+   compare-and-swap row naming the revision it expects, inserted inside the same
+   batch, where a BEFORE INSERT trigger aborts the whole thing if the authority
+   has moved. */
+ok('the plan authority is advanced by triggers, not by endpoint code',
+  !/bumpRevisionStatement/.test(planApi));
+ok('and the compare-and-swap names the revision it expects',
+  /currentRevision|currentDateRevision/.test(planApi));
+ok('the token is spent inside the batch',
+  orderedIn(planApi, 'consumeArtifactStatement', 'await db.batch(statements)').ok);
+ok('and the old re-read-then-hope check is gone', !/const hashAtCommit/.test(planApi));
+
+const migration15 = read('migrations/0015_server_authority.sql');
+ok('the assertion is a database trigger', /CREATE TRIGGER trg_plan_cas_check/.test(migration15));
+ok('that aborts the whole batch', /RAISE\(ABORT/.test(migration15));
+
+/* The UI must send the token, or the server has nothing of its own to compare. */
+ok('the UI sends the server plan token',
+  /function approveAll\(\)[\s\S]{0,3000}server_plan_token:/.test(opJsCode));
+ok('and refuses to try without one',
+  /!env\.server_plan_token/.test(opJsCode));
+
+/* Manual arrangement must be a real workflow, not just an API. */
+ok('the UI can load the manual arrangement', /source=MANUAL/.test(opJsCode));
+ok('and arranging switches the panel to it',
+  /loadPlan\('MANUAL'\)/.test(opJsCode));
+ok('with an unmistakable banner', /planswitch--manual/.test(opJsCode));
+ok('no stale "approve the route again" wording remains',
+  !/approve the route again/i.test(opJsCode));
+
+/* Driver acceptance is not inferred from an arrangement. */
+const commitLib = code(read('functions/_lib/day-commit.mjs'));
+ok('an unanswered driver is a hard stop',
+  /problems\.push\(\{ kind: 'DRIVER_HAS_NOT_ACCEPTED'/.test(commitLib));
+ok('unless deliberately confirmed', /driver_working_confirmations/.test(commitLib));
+
+/* Scripts do not get a bypass either. */
+ok('demo-roundtrip uses the safe service',
+  !/routes\/' \+ route\.route\.id \+ '\/approve/.test(read('scripts/demo-roundtrip.mjs')));
+ok('and so does the seed',
+  !/\/approve'/.test(code(read('scripts/dev-seed.mjs'))));
+
+/* ==========================================================================
+   2. THE LEGACY APPROVAL BYPASS IS GONE
+   ========================================================================== */
+console.log('\n== nothing calls the unsafe single-route approval ==');
+
+ok('the Operator UI does not call it',
+  !/routes\/[^']*'\s*\+\s*[^)]*\+\s*'\/approve'/.test(opJsCode) &&
+  !/\/approve'/.test(opJsCode),
+  'it bypassed the stale check, the idempotency key, protected work and the transaction');
+ok('the deployed copy does not either', !/\/approve'/.test(code(deployedJs)));
+
+const legacy = read('functions/api/operator/routes/[routeId]/approve.js');
+ok('the endpoint itself is closed', /LEGACY_APPROVE_CLOSED/.test(legacy));
+ok('and says what to use instead', /POST \/api\/operator\/plan/.test(legacy));
+ok('the live handler returns the refusal rather than approving',
+  /export const onRequestPost = handler\(async \(context\) => \{[\s\S]{0,400}return badRequest\(LEGACY_APPROVE_CLOSED/.test(legacy));
+
+/* ==========================================================================
+   3. ONE ACKNOWLEDGMENT IMPLEMENTATION
+   ========================================================================== */
+console.log('\n== there is exactly one acknowledgment experience ==');
+
+ok('the old ORDERS box is gone', !/id = 'ackBox'|id="ackBox"/.test(opJsCode));
+/* Code, not comments — the comment explaining the deletion names the old label
+   on purpose, and that is exactly the kind of note worth keeping. */
+ok('so is its button label', !/I SENT IT — RECORD IT/.test(opJsCode));
+ok('and its confirm function', !/function confirmAck/.test(opJsCode));
+
+const sheetCount = (opJsCode.match(/function openMessageSheet\(/g) || []).length;
+eq('one sheet component draws it', sheetCount, 1);
+ok('ORDERS opens that same component',
+  /function openAck\([\s\S]{0,1400}openMessageSheet\(/.test(opJsCode));
+
+ok('the draft is labelled', /SUGGESTED DRAFT/.test(opJs));
+ok('with the check warning',
+  /CHECK THE CUSTOMER, ORDER, AND WORDING BEFORE SENDING/.test(opJs));
+ok('COPY TEXT is offered', /COPY TEXT/.test(opJs));
+ok('and the action is the human-observed one', /I SENT THIS TEXT/.test(opJs));
+ok('the send record carries a deterministic key',
+  /function messageIdempotencyKey\(/.test(opJsCode));
+ok('and a lost response reconciles rather than offering a second send',
+  /acknowledge'[\s\S]{0,400}check\.card && check\.card\.sent/.test(opJsCode));
+
+/* AND THE SCREEN THAT LISTS ORDERS ACTUALLY DRAWS IT.
+
+   5.0H.5 shipped the acknowledgment button and its evidence inside orderCard(),
+   which only the ROUTES "unassigned" list calls. The ORDERS screen builds its
+   rows with orderRowCard() and showed neither. Every assertion above passed the
+   whole time, because they ask whether the strings are in the file. So: the
+   block is one function, and both card renderers call it. */
+const ackBlockCount = (opJsCode.match(/function ackBlock\(/g) || []).length;
+eq('one function draws the acknowledgment block', ackBlockCount, 1);
+ok('the ROUTES card calls it',
+  /function orderCard\([\s\S]{0,2200}ackBlock\(o\)/.test(opJsCode));
+ok('and the ORDERS list card calls the same one',
+  /function orderRowCard\([\s\S]{0,1600}ackBlock\(o\)/.test(opJsCode));
+ok('evidence is shown for a recorded send, not merely a non-NEW status',
+  /function ackBlock\([\s\S]{0,300}if \(ack\.sent\)/.test(opJsCode));
+ok('recording returns to the screen you were on, not always TODAY',
+  /box\.remove\(\); render\(\);/.test(opJsCode));
+
+/* Server side: one service, both endpoints delegating to it. */
+const ackLib = code(read('functions/_lib/acknowledgment.mjs'));
+const ackEndpoint = code(read('functions/api/operator/orders/[orderId]/acknowledge.js'));
+const messagesDue = code(read('functions/api/operator/messages-due.js'));
+ok('the orders endpoint delegates', /recordAcknowledgment\(/.test(ackEndpoint));
+ok('messages-due delegates too', /recordAcknowledgment\(/.test(messagesDue));
+ok('neither implements its own idempotency rule',
+  !/date\(occurred_at\) = date\(\?\)[\s\S]{0,80}ACK/.test(messagesDue));
+ok('a reused key is checked against the same order and type',
+  /byKey\.order_id !== orderId \|\| byKey\.type !== ACK_SENT/.test(ackLib));
+ok('the event, projection and audit are one transaction',
+  /db\.batch\(\[[\s\S]{0,900}INSERT INTO audit_log/.test(ackLib));
+ok('the rejected scheduling copy is not importable',
+  !/Does Saturday work for you/.test(code(read('functions/_lib/comms.mjs'))));
+
+/* ==========================================================================
+   4. THE FOUR FUNCTIONS, AND WHAT IS NOT A TAB
+   ========================================================================== */
+console.log('\n== four operating tabs, MORE in the header ==');
+const screens = (opHtml.match(/data-screen="([a-z]+)"/g) || []).map((m) => m.match(/"([a-z]+)"/)[1]);
+eq('four tabs', screens.length, 4);
+eq('and they are the four jobs', screens.join(','), 'today,orders,routes,money');
+ok('MORE is a header action', /id="moreBtn"/.test(opHtml));
+
+/* ==========================================================================
+   5. PRACTICE IS SCOPED TO ITS OWN SESSION
+   ========================================================================== */
+console.log('\n== practice cannot delete somebody else\'s practice ==');
+const practice = code(read('functions/api/operator/practice.js'));
+/* THESE THREE ASSERTIONS CHANGED IN 5.0H.5, AND THE REASON MATTERS.
+
+   They previously required practice.js to call recordAcknowledgment() and
+   buildCommit(), because 5.0H.4's Practice Mode drove a fake order through a
+   real acknowledgment and a real day commit on the operator's behalf. G4
+   removed that: a server that performs the steps for you teaches nothing and
+   quietly writes rows that look like work. The feature is now a GUIDED
+   TUTORIAL that says so, and the ADVANCE action is gone.
+
+   So the contract is no longer "it calls the real services". It is "it does not
+   act for you, and it can only delete what it created". Ownership moved from a
+   practice_session_id column to the practice_owned_rows table, which is what
+   made cross-Operator deletion impossible. tests/backend/tutorial-isolation
+   proves the behaviour against a running server; this only pins the shape. */
+ok('reset is scoped by what the session created',
+  /FROM practice_owned_rows WHERE session_id = \?/.test(practice));
+ok('and the global data_mode delete is gone',
+  !/DELETE FROM orders WHERE data_mode = 'PRACTICE'/.test(practice));
+ok('the server does not perform the steps for you',
+  /removed_action: 'ADVANCE'/.test(practice));
+ok('and the feature names itself honestly',
+  /feature: 'GUIDED_TUTORIAL'/.test(practice));
+ok('every practice row is labelled PRACTICE', /'PRACTICE'/.test(practice));
+
+/* ==========================================================================
+   6. SOURCE AND DEPLOY AGREE
+   ========================================================================== */
+/* ==========================================================================
+   AN ENDPOINT WITH NO CONTROL IS NOT A WORKFLOW (5.0H.21)
+
+   Three separate cases this pass found where the server had been finished for
+   passes and the screen never rendered the thing that reaches it. Each is a
+   real job somebody cannot do: credit a driver's $5, chase a part payment,
+   record what actually happened to an unpaid delivery.
+   ========================================================================== */
+console.log('\n== every server action the Operator needs has a control ==');
+{
+  const op = code(read('operator/operator.js'));
+
+  /* REVIEWS. The server has always accepted {review_match_id, order_id} to
+     resolve an ambiguous review and {review_match_id, reject: true} to say it
+     is not ours. The screen rendered a read-only table, so a review matching
+     two same-named customers sat there forever and the $5 was never credited. */
+  ok('an ambiguous review can be matched to a delivery',
+    /data-act="review-match"/.test(op) && /review_match_id/.test(op));
+  /* THE EXACT FIELD, because the first version of this sent `order_id` and the
+     endpoint requires `route_stop_id` — every button returned 400, and a regex
+     for "related strings exist" passed anyway. A contract test that does not
+     name the field is not testing the contract.
+
+     `tests/backend/review-integrity.test.mjs` exercises the resolution against
+     a live server; this is the cheap static half that catches a rename. */
+  ok('  and the match names the STOP, which is what the endpoint resolves by',
+    /data-stop="' \+ esc\(c\.route_stop_id\)/.test(op) &&
+    /route_stop_id: *t\.getAttribute\('data-stop'\)/.test(op));
+  ok('  and does NOT send order_id, which the endpoint refuses',
+    !/review_match_id: *id, *order_id:/.test(op));
+  ok('  and a review that is not ours can be rejected',
+    /data-act="review-reject"/.test(op) && /reject: *true/.test(op));
+  ok('  with both handled by the action dispatcher',
+    /act === 'review-match'/.test(op) && /act === 'review-reject'/.test(op));
+  ok('  and the reviews list says when it is capped',
+    /truncated_note/.test(op));
+
+  /* MONEY. Recording cash must ask how much: falling back to the full delivery
+     value marked a customer reported UNPAID as paid in full, in one click. */
+  ok('recording cash asks how much was counted',
+    /action === 'CASH_RECEIVED'/.test(op) && /amount_cents = cents/.test(op));
+  ok('resolving an unpaid delivery asks what happened',
+    /action === 'UNPAID_RESOLVED'/.test(op) &&
+    /resolution/.test(op) && /WRITTEN_OFF/.test(op));
+  ok('  and will not save until one is chosen',
+    /Pick THEY PAID or WRITE IT OFF/.test(op));
+
+  /* A part payment must be listed against the customer who owes it, and every
+     actionable line must name the stop its button acts on. */
+  ok('part payments are rendered as their own list', /short_paid/.test(op));
+  ok('outstanding money with no name on it is called out',
+    /outstanding_unattributed_cents/.test(op));
+
+  /* And "Recorded" must not be said when the ledger did not follow. */
+  ok('a failed ledger update is shown, not swallowed',
+    /ledger_warning/.test(op));
+}
+
+/* ==========================================================================
+   HARLAN NEVER READS A DATABASE CODE (5.0H.22, Part 5)
+
+   Found by walking every user-visible string. The Problems tab — a primary tab
+   — headlined every card with the raw `exceptions.type`, so a person opening it
+   read ORDER_CHANGE_AFFECTS_PLAN in bold with the explanation in small text
+   underneath. The stop board did the same with flags: a customer could carry a
+   pill reading ABSENT_NO_PLACEMENT. And "JE" — junior-equivalents, the internal
+   load unit — appeared in seven places, defined in none of them.
+   ========================================================================== */
+console.log('\n== no internal vocabulary reaches the screen ==');
+{
+  const op = code(read('operator/operator.js'));
+
+  ok('problem cards are headlined in plain English, not the stored code',
+    /plainWords\(PROBLEM_WORDS, p\.type\)/.test(op) && !/esc\(p\.type\)/.test(op));
+  ok('  with a translation for each kind a driver can report',
+    /UNPAID:/.test(op) && /PAYMENT_MISMATCH:/.test(op) &&
+    /ORDER_CHANGE_AFFECTS_PLAN:/.test(op) && /DAMAGE:/.test(op));
+  ok('stop flags are words, not enum values',
+    /plainWords\(FLAG_WORDS, f\)/.test(op) &&
+    /ABSENT_NO_PLACEMENT: 'Nobody home/.test(op));
+  ok('a driver\'s training state is translated everywhere, not just on three screens',
+    !/esc\(drv\.training_status\)/.test(op) && /trainingWords/.test(op));
+
+  /* "JE" is the load unit the optimizer thinks in. Harlan thinks in Juniors. */
+  ok('the internal load unit never appears as a bare abbreviation',
+    !/' JE\b/.test(op), (op.match(/[^\n]*' JE\b[^\n]*/g) || []).slice(0, 3));
+
+  /* The plan card advertised the vendored solver by name and version. */
+  ok('the plan does not name the engine that produced it',
+    !/Engine: ' \+ esc\(pl\.engine\)/.test(op));
+  ok('  and states the real limitation instead',
+    /not from real[\s\S]{0,40}driving times/.test(op));
+
+  /* A money card carried an internal versioning artifact. */
+  ok('a money line does not carry a standards revision number',
+    !/standards rev '/.test(op));
+
+  /* Part 11: a disabled control must say what it is waiting for. */
+  ok('the assign button says what it needs rather than just greying out',
+    /PICK AN ORDER ABOVE FIRST/.test(op));
+}
+
+/* ==========================================================================
+   NO NAKED COUNTS, AND NO TWO BUTTONS WITH ONE VERB (5.0H.24, Parts 11 & 12)
+   ========================================================================== */
+console.log('\n== counts name their customers, controls name their effect ==');
+{
+  const op = code(read('operator/operator.js'));
+
+  ok('the day names every order that has no driver',
+    /unassigned_list/.test(op) && /needs?<\/h3>|need' \+/.test(op));
+  ok('  saying why each one is stuck',
+    /esc\(u\.why\)/.test(op));
+  ok('  what it is worth',
+    /u\.amount_display/.test(op));
+  ok('  and offering the fix on the spot',
+    /data-act="quick-cap"[\s\S]{0,400}u\.driver_id/.test(op) ||
+    /u\.driver_id[\s\S]{0,400}data-act="quick-cap"/.test(op));
+
+  /* Two big primary buttons both saying "suggest", where only one changed
+     anything. The prominent one was the one that did nothing to the day. */
+  ok('the control that only previews is not called SUGGEST PLAN',
+    !/SUGGEST PLAN FOR THIS DAY/.test(op));
+  ok('  and says plainly that it assigns nobody',
+    /does not assign anybody/.test(op));
+  ok('the control that fills the day keeps the name',
+    /SUGGEST ASSIGNMENTS<\/button>/.test(op));
+}
+
+console.log('\n== what was fixed is what ships ==');
+/* Compared by length and content, but REPORTED as a verdict — printing two
+   copies of a 100KB file on failure buries the one line that matters. */
+for (const f of ['operator.js', 'operator.css', 'index.html', 'manifest.webmanifest']) {
+  const a = read('operator/' + f), b = read('deploy/operator/' + f);
+  ok(f + ' is identical in deploy/', a === b,
+    a === b ? undefined : { source_bytes: a.length, deployed_bytes: b.length });
+}
+
+console.log('\n---------------------------------------------');
+console.log('PASSED ' + passes + '   FAILED ' + failures);
+process.exit(failures ? 1 : 0);

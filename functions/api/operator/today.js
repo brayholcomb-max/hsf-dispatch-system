@@ -1,0 +1,372 @@
+/* /api/operator/today — the active-day surface, and the answer to one question:
+   what actually needs Bray or Harlan right now?
+
+   The bar for appearing in NEEDS YOU is deliberately high. A delivery that goes
+   normally produces nothing here — no card for a completed stop, no card for an
+   ETA, no card for a route that synced. If everything is fine this list is
+   empty, and an empty list is the product working.
+
+     GET ?date=YYYY-MM-DD  (defaults to today) */
+
+import { priceItems, normalizeItems } from '../../_lib/order-items.mjs';
+import { handler, ok, requireDb } from '../../_lib/http.mjs';
+import { requireOperator } from '../../_lib/guard.mjs';
+import { dollarStringFromCents } from '../../_lib/db.mjs';
+import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
+import { customerMessagesDue } from '../../_lib/messages.mjs';
+import { deriveObligations, openObligations, openObligationCount } from '../../_lib/obligations.mjs';
+
+/* Ordered worst-first. Hard commitments outrank soft preferences, and anything
+   involving money or a person's safety outranks scheduling. */
+const SEVERITY_RANK = { CRITICAL: 0, HARD: 1, WARN: 2, INFO: 3 };
+
+export const onRequestGet = handler(async (context) => {
+  const { denied, db } = await requireOperator(context);
+  if (denied) return denied;
+
+  const url = new URL(context.request.url);
+  const date = url.searchParams.get('date') || new Date().toISOString().slice(0, 10);
+  const tomorrow = new Date(Date.parse(date + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
+
+  /* 5.0H — obligations are derived once, here, and everything downstream reads
+     the same rows. Before this, TODAY computed its own reminders and a future
+     notification layer would have computed slightly different ones. */
+  await deriveObligations(db, { date });
+  const obligations = await openObligations(db);
+  /* The real number, even though only the worst few hundred were read. */
+  const obligationTotal = await openObligationCount(db);
+
+  const needs = [];
+  const add = (severity, type, title, detail, extra) =>
+    needs.push({ severity, type, title, detail, ...(extra || {}) });
+
+  /* Anything the obligation engine knows about that the sections below do not
+     already render — route approvals, stalled intake, unpaid follow-ups. */
+  const RENDERED_ELSEWHERE = new Set(['ACKNOWLEDGE', 'DAY_BEFORE']);
+  const URGENCY_TO_SEVERITY = { CRITICAL: 'CRITICAL', HIGH: 'HARD', NORMAL: 'WARN', LOW: 'INFO' };
+  for (const o of obligations) {
+    if (RENDERED_ELSEWHERE.has(o.type)) continue;
+    add(URGENCY_TO_SEVERITY[o.urgency] || 'WARN', 'OBLIGATION_' + o.type,
+      o.summary || o.type.replace(/_/g, ' '), o.detail || '',
+      { obligation_id: o.id, obligation_type: o.type,
+        entity_type: o.entity_type, entity_id: o.entity_id });
+  }
+
+  /* ---- customer messages owed ----
+
+     Not scoped to the date being viewed. The owner's point was exactly this:
+     a message he owes a customer must be visible from the front screen, not
+     found by navigating to the right day. Acknowledgments are due regardless of
+     when the delivery is; day-before updates are due the day before, which is
+     "tomorrow" relative to now rather than to whatever date is on screen. */
+  const messagesDue = await customerMessagesDue(db);
+  for (const m of messagesDue) {
+    add(m.due_status === 'OVERDUE' ? 'CRITICAL' : 'HARD',
+      m.kind === 'ACKNOWLEDGMENT' ? 'CUSTOMER_MESSAGE_ACK' : 'CUSTOMER_MESSAGE_DAY_BEFORE',
+      (m.kind === 'ACKNOWLEDGMENT'
+        ? 'ACKNOWLEDGE ORDER — ' + m.customer_first_name
+        : 'DAY-BEFORE UPDATE — ' + m.customer_first_name),
+      [m.due_status,
+       m.delivery_date ? 'delivery ' + m.delivery_date : null,
+       m.window || null].filter(Boolean).join(' · '),
+      {
+        order_id: m.order_id,
+        route_stop_id: m.route_stop_id || null,
+        message_type: m.type,
+        message_kind: m.kind,
+        due_status: m.due_status,
+        recommended_action: m.recommended_action || null,
+        too_late_to_send: !!m.too_late_to_send,
+        suggested_text: m.suggested_text
+      });
+  }
+
+  /* ---- routes for the day: approval, pairing, availability ---- */
+  const { results: routes = [] } = await db.prepare(
+    `SELECT r.*, d.display_name AS driver_name, d.training_status,
+            (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id) AS stop_count,
+            (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id AND s.status = 'COMPLETE') AS done_count,
+            (SELECT COUNT(*) FROM driver_devices dv WHERE dv.driver_id = r.driver_id AND dv.active = 1) AS devices
+       FROM routes r
+       LEFT JOIN drivers d ON d.id = r.driver_id
+      WHERE r.route_date = ? AND r.status != 'CANCELED'
+      ORDER BY d.display_name`
+  ).bind(date).all();
+
+  for (const r of routes) {
+    /* Route approval is an obligation now — raised above — so it is not
+       duplicated here. */
+    if (!r.devices) {
+      add('HARD', 'DRIVER_NOT_PAIRED', 'Driver has no paired phone',
+        (r.driver_name || 'Unassigned') + ' cannot receive this route', { route_id: r.id, driver_id: r.driver_id });
+    }
+    if (r.training_status && r.training_status !== 'READY') {
+      add('CRITICAL', 'DRIVER_NOT_TRAINED', 'Assigned driver is not marked trained',
+        (r.driver_name || 'Unassigned') + ' — review this route', { route_id: r.id, driver_id: r.driver_id });
+    }
+  }
+
+  /* ---- availability gap: work on the day with nobody who accepted ---- */
+  if (routes.length) {
+    const { results: accepted = [] } = await db.prepare(
+      `SELECT COUNT(*) AS n FROM driver_availability WHERE delivery_date = ? AND response = 'YES'`
+    ).bind(date).all();
+    if (!Number(accepted[0] && accepted[0].n)) {
+      add('HARD', 'AVAILABILITY_GAP', 'Nobody has accepted this day yet',
+        'Send the availability message before planning');
+    }
+  }
+
+  /* ---- phones waiting to be trusted ----
+     These are the only "needs you" items a person is actively standing still
+     for, so they sort with the hard commitments rather than below them. */
+  const { results: pendingDriver = [] } = await db.prepare(
+    `SELECT r.id, r.device_label, r.created_at, d.display_name
+       FROM driver_pair_requests r
+       JOIN drivers d ON d.id = r.driver_id
+      WHERE r.status = 'PENDING' AND r.expires_at > ?
+      ORDER BY r.created_at`
+  ).bind(new Date().toISOString()).all();
+  for (const r of pendingDriver) {
+    add('HARD', 'DRIVER_PHONE_NEEDS_APPROVAL', 'DRIVER PHONE NEEDS APPROVAL — ' + r.display_name,
+      (r.device_label || 'phone') + ' · asked ' +
+        Math.max(0, Math.round((Date.now() - new Date(r.created_at).getTime()) / 60000)) + ' min ago',
+      { request_id: r.id, kind: 'DRIVER' });
+  }
+
+  const { results: pendingOperator = [] } = await db.prepare(
+    `SELECT id, identity, device_label, created_at FROM operator_pair_requests
+      WHERE status = 'PENDING' AND expires_at > ? ORDER BY created_at`
+  ).bind(new Date().toISOString()).all();
+  const OP_LABEL = { BRAY: 'Bray Holcomb', OPERATOR: 'Harlan Ashcroft' };
+  for (const r of pendingOperator) {
+    add('HARD', 'OPERATOR_PHONE_NEEDS_APPROVAL',
+      'NEW OPERATOR PHONE — approve ' + (OP_LABEL[r.identity] || r.identity) + '?',
+      (r.device_label || 'phone') + ' · asked ' +
+        Math.max(0, Math.round((Date.now() - new Date(r.created_at).getTime()) / 60000)) + ' min ago',
+      { request_id: r.id, kind: 'OPERATOR' });
+  }
+
+  /* ---- open problems the drivers actually reported ---- */
+  const { results: problems = [] } = await db.prepare(
+    `SELECT e.id, e.type, e.severity, e.message, o.customer_name
+       FROM exceptions e
+       LEFT JOIN route_stops s ON s.id = e.route_stop_id
+       LEFT JOIN orders o ON o.id = s.order_id
+      WHERE e.resolved = 0
+      ORDER BY CASE e.severity WHEN 'CRITICAL' THEN 0 ELSE 1 END, e.created_at DESC`
+  ).all();
+  for (const p of problems) {
+    add(p.severity === 'CRITICAL' ? 'CRITICAL' : 'WARN', 'PROBLEM_' + p.type,
+      p.type.replace(/_/g, ' '), (p.customer_name ? p.customer_name + ' — ' : '') + (p.message || ''),
+      { exception_id: p.id });
+  }
+
+  /* ---- money that needs a human ---- */
+  const { results: moneyRows = [] } = await db.prepare(
+    `SELECT s.id AS route_stop_id, s.standards_rev, s.operational_snapshot_json,
+            o.package, o.service, o.amount_due_cents AS order_amount_cents, o.customer_name,
+            s.finalized_amount_cents,
+            p.method, p.verified_amount_cents, p.custody_state
+       FROM route_stops s
+       JOIN routes r ON r.id = s.route_id
+       JOIN orders o ON o.id = s.order_id
+       LEFT JOIN payment_status p ON p.route_stop_id = s.id
+      WHERE r.route_date = ? AND s.status = 'COMPLETE'`
+  ).bind(date).all();
+
+  for (const row of moneyRows) {
+    let snap = {};
+    try { snap = row.operational_snapshot_json ? JSON.parse(row.operational_snapshot_json) : {}; } catch { snap = {}; }
+    const std = await getStandardsByRev(db, row.standards_rev);
+    /* MIXED ORDERS PRICE FROM THEIR LINES (5.0H.13, Codex finding).
+
+       This priced from `orders.package`, which for a mixed order is the literal
+       string 'MIXED' — so a Sophomore + Junior delivery showed the Operator a
+       money figure derived from a package that does not exist. The frozen
+       snapshot carries the exact lines; they are the amount. */
+    /* THE ONE AUTHORITY, READ (5.0H.21, Part 2).
+
+       TODAY's alerts told the Operator what a customer owed by re-pricing the
+       snapshot's lines. A door-side correction never reached it, so the alert
+       chased the pre-correction figure. */
+    let due;
+    const snapItems = Array.isArray(snap.items) ? snap.items : null;
+    if (row.finalized_amount_cents !== null && row.finalized_amount_cents !== undefined) {
+      due = Number(row.finalized_amount_cents);
+    } else if (snapItems && snapItems.length) {
+      const norm = normalizeItems(snapItems);
+      due = priceItems(std, norm.items, { service: snap.service || row.service }).totalCents;
+      if (row.order_amount_cents != null && String(row.package || '') !== 'MIXED') {
+        /* A single-package order may still carry a human override. */
+        due = Number(row.order_amount_cents);
+      }
+    } else {
+      const priced = priceStop(std, {
+        pkg: row.package, service: row.service,
+        customPieces: snap.custom_pieces || null,
+        amountOverrideCents: row.order_amount_cents, atDoorDump: false
+      });
+      due = priced.amount_due_cents || 0;
+    }
+    const method = String(row.method || '').toUpperCase();
+    const verified = row.verified_amount_cents;
+
+    if (!method || method === 'UNPAID') {
+      add('CRITICAL', 'MONEY_UNPAID', 'Unpaid delivery',
+        row.customer_name + ' · ' + dollarStringFromCents(due), { route_stop_id: row.route_stop_id });
+    } else if (verified !== null && verified !== undefined && verified !== due) {
+      add('CRITICAL', 'MONEY_MISMATCH',
+        due ? 'Payment does not match what is due' : 'Money taken in against an unknown amount',
+        row.customer_name + ' · verified ' + dollarStringFromCents(verified) +
+          ' vs due ' + dollarStringFromCents(due), { route_stop_id: row.route_stop_id });
+    }
+  }
+
+  /* ---- the standing daily reminder, while texts are still read by hand ----
+
+     Stateful on purpose: a reminder that looks identical whether or not you
+     have done it is a reminder people stop reading. This one knows when it was
+     last ticked and resets with the calendar day. It does not pretend to read
+     anyone's messages. */
+  const checked = await db.prepare(
+    `SELECT value_json FROM operator_settings WHERE key = 'texts_checked'`
+  ).first().catch(() => null);
+  let lastChecked = null;
+  try { lastChecked = checked && checked.value_json ? JSON.parse(checked.value_json) : null; } catch { lastChecked = null; }
+  const checkedToday = !!(lastChecked && String(lastChecked.at || '').slice(0, 10) === date);
+
+  add(checkedToday ? 'INFO' : 'INFO', 'CHECK_TEXTS', 'CHECK CUSTOMER TEXTS',
+    checkedToday
+      ? 'Checked today at ' + new Date(lastChecked.at).toLocaleTimeString() + ' by ' + (lastChecked.by || 'someone') + '.'
+      : 'Orders and replies still arrive by text and are not pulled in automatically.',
+    { checked_today: checkedToday, last_checked_at: lastChecked ? lastChecked.at : null });
+
+  needs.sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9));
+
+  /* A list of two hundred things is the same as no list. The worst items are
+     returned in full and the rest are counted, so the screen stays a place you
+     can act from rather than a wall to scroll past. */
+  const LIMIT = 40;
+  /* Three bands, and only the middle one is ever cut.
+
+     A phone waiting to be approved is someone standing still, right now,
+     unable to start work until a person taps a button — so it is never
+     truncated, however many older alerts are queued behind it. Standing
+     reminders are never cut either; they sort last by design and would
+     otherwise be the first thing a busy day silently dropped. Everything
+     else is capped so the screen stays a place you can act from. */
+  /* Approvals and customer messages both have a person waiting on the other
+     end — a driver who cannot start, or a customer who is owed a text before a
+     delivery. Neither is allowed to fall off the bottom of a busy list. */
+  const isApproval = (n) => n.type === 'DRIVER_PHONE_NEEDS_APPROVAL' ||
+                            n.type === 'OPERATOR_PHONE_NEEDS_APPROVAL' ||
+                            n.type === 'CUSTOMER_MESSAGE_ACK' ||
+                            n.type === 'CUSTOMER_MESSAGE_DAY_BEFORE';
+  /* A STANDING REMINDER IS NOT A DERIVED ONE.
+
+     Capping "reminders" as one band cut CHECK CUSTOMER TEXTS off the screen the
+     moment 7,070 per-review obligations existed — the exact failure the old
+     no-cap exemption was there to prevent, reintroduced from the other end.
+     They are two different kinds of thing wearing the same INFO badge:
+
+       * STANDING: a fixed, tiny set the owner needs every single day. Never
+         cut, because there are never enough of them to be a problem.
+       * DERIVED: one per review, per order, per whatever. Unbounded by nature,
+         so this is the band that has to have a ceiling. */
+  const STANDING = new Set(['CHECK_TEXTS']);
+  const isStanding = (n) => STANDING.has(n.type);
+
+  /* A WAITING PHONE OUTRANKS A ROUTINE MESSAGE (5.0H.13).
+
+     The approvals band is capped at 25, and it was ordered by age. On a real
+     backlog that means twenty-five old acknowledgment drafts sit in front of a
+     driver standing in the barn with an unpaired phone — the one card that is
+     blocking a person right now, pushed off the screen by the least urgent
+     thing in the band. It was caught twice by tests looking for a brand-new
+     card and finding only CUSTOMER_MESSAGE_ACK; that is the product failing,
+     not the tests.
+
+     Someone waiting on a decision to start work comes first. Everything else
+     keeps its existing order behind them. */
+  const APPROVAL_PRIORITY = {
+    DRIVER_PHONE_NEEDS_APPROVAL: 0,
+    OPERATOR_PHONE_NEEDS_APPROVAL: 0,
+    CUSTOMER_MESSAGE_DAY_BEFORE: 1,
+    CUSTOMER_MESSAGE_ACK: 2
+  };
+  const approvals = needs.filter(isApproval).sort((a, b) =>
+    (APPROVAL_PRIORITY[a.type] === undefined ? 3 : APPROVAL_PRIORITY[a.type]) -
+    (APPROVAL_PRIORITY[b.type] === undefined ? 3 : APPROVAL_PRIORITY[b.type]));
+  const standing = needs.filter((n) => n.severity === 'INFO' && !isApproval(n) && isStanding(n));
+  const reminders = needs.filter((n) => n.severity === 'INFO' && !isApproval(n) && !isStanding(n));
+  const actionable = needs.filter((n) => n.severity !== 'INFO' && !isApproval(n));
+
+  /* 5.0H.2 — EVERY BAND IS CAPPED, INCLUDING THIS ONE.
+
+     Exempting approvals from the cap was right in intent and wrong in effect.
+     Measuring the screen on a 375-point phone with a backlog of pending
+     acknowledgments produced 5,273 cards and a page 904,953 points tall: not a
+     list a person can act from, and on a real iPhone a scroll that stutters and
+     a tab that can be dropped for memory. An unusable screen protects nobody.
+
+     So the promise is kept a different way. Each band keeps its own cap AND its
+     own overflow count, so an approval can never be silently swallowed by a
+     hundred older alerts — the screen says, in the approvals band itself, how
+     many more are waiting. Nothing disappears without being counted. */
+  const APPROVAL_LIMIT = 25;
+  const REMINDER_LIMIT = 10;
+
+  const shown = approvals.slice(0, APPROVAL_LIMIT)
+    .concat(actionable.slice(0, LIMIT))
+    .concat(standing)
+    .concat(reminders.slice(0, REMINDER_LIMIT));
+
+  const hidden = actionable.length - Math.min(actionable.length, LIMIT);
+  const hiddenApprovals = approvals.length - Math.min(approvals.length, APPROVAL_LIMIT);
+  const hiddenReminders = reminders.length - Math.min(reminders.length, REMINDER_LIMIT);
+
+  /* ---- the quiet part: how the day is actually going ---- */
+  const dayRoutes = routes.map((r) => ({
+    route_id: r.id, driver_id: r.driver_id, driver_name: r.driver_name,
+    status: r.status, version: r.version,
+    stops: Number(r.stop_count), completed: Number(r.done_count),
+    paired: !!r.devices, training_status: r.training_status
+  }));
+
+  const money = await db.prepare(
+    `SELECT COUNT(*) AS completed FROM route_stops s
+       JOIN routes r ON r.id = s.route_id
+      WHERE r.route_date = ? AND s.status = 'COMPLETE'`
+  ).bind(date).first();
+
+  return ok({
+    date,
+    obligations: obligations.map((o) => ({
+      id: o.id, type: o.type, entity_type: o.entity_type, entity_id: o.entity_id,
+      urgency: o.urgency, summary: o.summary, detail: o.detail,
+      created_at: o.created_at, due_at: o.due_at
+    })),
+    obligation_count: obligationTotal,
+    obligations_returned: obligations.length,
+    needs_you: shown,
+    needs_more: hidden,
+    /* Per-band, so the screen can say which kind of thing is hidden rather than
+       a single number that means nothing. */
+    needs_more_approvals: hiddenApprovals,
+    needs_more_reminders: hiddenReminders,
+    needs_totals: {
+      approvals: approvals.length,
+      actionable: actionable.length,
+      standing: standing.length,
+      reminders: reminders.length
+    },
+    needs_count: needs.filter((n) => n.severity !== 'INFO').length,
+    routes: dayRoutes,
+    progress: {
+      routes: dayRoutes.length,
+      stops: dayRoutes.reduce((n, r) => n + r.stops, 0),
+      completed: Number((money && money.completed) || 0)
+    }
+  });
+});

@@ -1,0 +1,89 @@
+/* GET /api/operator/export?entity=...&format=json|csv
+
+   RAW DATA FIRST. One operator-only export per entity so the history can be fed
+   to AI later without database archaeology. Append-only tables export as-is;
+   nothing is aggregated or "cleaned" on the way out.
+
+   entity ∈ orders | raw_order_sources | communication_events | route_stops |
+            completion_events | payment_status | reconciliation_events |
+            exceptions | driver_availability | plan_versions | review_events |
+            review_matches | driver_bonuses | photo_assets | standards_revisions |
+            audit_log | ALL (returns the manifest of what is available) */
+
+import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
+import { requireOperator } from '../../_lib/guard.mjs';
+
+/* Allow-list, so an export can never be turned into arbitrary SQL. */
+const ENTITIES = {
+  orders: 'SELECT * FROM orders ORDER BY created_at',
+  raw_order_sources: 'SELECT * FROM raw_order_sources ORDER BY imported_at',
+  communication_events: 'SELECT * FROM communication_events ORDER BY occurred_at',
+  routes: 'SELECT * FROM routes ORDER BY route_date',
+  route_stops: 'SELECT * FROM route_stops ORDER BY route_id, stop_sequence',
+  completion_events: 'SELECT * FROM completion_events ORDER BY server_received_at',
+  payment_status: 'SELECT * FROM payment_status ORDER BY updated_at',
+  reconciliation_events: 'SELECT * FROM reconciliation_events ORDER BY created_at',
+  exceptions: 'SELECT * FROM exceptions ORDER BY created_at',
+  driver_availability: 'SELECT * FROM driver_availability ORDER BY delivery_date',
+  plan_versions: 'SELECT * FROM plan_versions ORDER BY delivery_date, version',
+  review_events: 'SELECT * FROM review_events ORDER BY imported_at',
+  review_matches: 'SELECT * FROM review_matches ORDER BY created_at',
+  driver_bonuses: 'SELECT * FROM driver_bonuses ORDER BY created_at',
+  photo_assets: 'SELECT * FROM photo_assets ORDER BY uploaded_at',
+  standards_revisions: 'SELECT * FROM standards_revisions ORDER BY rev',
+  drivers: 'SELECT id, display_name, active, training_status, driver_tier, created_at, updated_at FROM drivers ORDER BY created_at',
+  trucks: 'SELECT * FROM trucks ORDER BY created_at',
+  audit_log: 'SELECT * FROM audit_log ORDER BY created_at',
+  /* 5.0D: training history has to be readable, or "we keep a history" is a
+     claim rather than a fact. Same for post-approval changes and the driver
+     progress checkpoints. */
+  training_events: 'SELECT * FROM training_events ORDER BY created_at',
+  order_changes: 'SELECT * FROM order_changes ORDER BY created_at',
+  driver_progress_checkpoints:
+    'SELECT id, route_id, route_stop_id, driver_id, route_version, checkpoint_type, ' +
+    'client_updated_at, server_received_at, sequence, completed ' +
+    'FROM driver_progress_checkpoints ORDER BY server_received_at'
+};
+
+function toCsv(rows) {
+  if (!rows.length) return '';
+  const cols = Object.keys(rows[0]);
+  const esc = (v) => {
+    if (v === null || v === undefined) return '';
+    const s = String(v);
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  return [cols.join(','), ...rows.map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n');
+}
+
+export const onRequestGet = handler(async (context) => {
+  const { denied, actor } = await requireOperator(context); if (denied) return denied;
+  const db = requireDb(context.env);
+  const url = new URL(context.request.url);
+  const entity = url.searchParams.get('entity') || 'ALL';
+  const format = (url.searchParams.get('format') || 'json').toLowerCase();
+
+  if (entity === 'ALL') {
+    return ok({
+      available_entities: Object.keys(ENTITIES),
+      usage: '/api/operator/export?entity=completion_events&format=csv',
+      note: 'Append-only tables export verbatim. Estimated/derived values are labelled in the row itself (e.g. trucks.capacity_source, plan_versions.engine); everything else is observed.'
+    });
+  }
+
+  const sql = ENTITIES[entity];
+  if (!sql) return badRequest('Unknown entity. Call ?entity=ALL for the list.');
+
+  const { results = [] } = await db.prepare(sql).all();
+
+  if (format === 'csv') {
+    return new Response(toCsv(results), {
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="hsf-' + entity + '.csv"',
+        'Cache-Control': 'no-store'
+      }
+    });
+  }
+  return ok({ entity, count: results.length, rows: results });
+});

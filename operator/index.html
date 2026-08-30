@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>HSF Operator</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<meta name="theme-color" content="#ba0c2f">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="HSF Operator">
+<link rel="apple-touch-icon" href="/assets/icons/icon-180.png">
+<link rel="icon" href="/assets/icons/favicon-32.png" sizes="32x32">
+<link rel="stylesheet" href="./operator.css">
+</head>
+<body>
+<!-- 5.0G: no build banner. Which release this is belongs in About, not across
+     the top of the screen someone runs their business from. -->
+<header class="bar">
+  <img class="bar-mark" src="/assets/icons/icon-192.png" alt="" width="34" height="34">
+  <div class="bar-id">
+    <strong>Operator</strong>
+    <span id="barIdentity">—</span>
+  </div>
+  <button type="button" id="moreBtn" class="btn btn--quiet btn--sm" hidden
+          aria-label="Settings, data and learning">More</button>
+  <button type="button" id="lockBtn" class="btn btn--quiet btn--sm" hidden>Lock</button>
+</header>
+
+<!-- FOUR OPERATING FUNCTIONS, and only four.
+
+     This business has four jobs: work out what needs doing today, look after
+     the orders, get the trucks out, and make sure the money is right. Those are
+     the tabs. MORE was a fifth tab and it did not belong there — settings,
+     exports and learning are things you go and find, not things you switch to
+     while you are working. It is a header action now.
+
+     PROBLEMS is not a tab either: TODAY already surfaces what needs a person,
+     and a tab that is usually empty trains you to ignore it. -->
+<nav class="tabs" id="tabs" hidden>
+  <button type="button" class="tab tab--on" data-screen="today">
+    <span class="tab-l">Today</span><span class="badge" id="todayBadge" hidden></span></button>
+  <button type="button" class="tab" data-screen="orders"><span class="tab-l">Orders</span></button>
+  <button type="button" class="tab" data-screen="routes"><span class="tab-l">Routes</span></button>
+  <button type="button" class="tab" data-screen="money"><span class="tab-l">Money</span></button>
+</nav>
+
+<!-- THE AUTH SHELL IS OUTSIDE <main> (5.0H.11, Gate 6).
+
+     It used to live INSIDE it. `render()` sets main.innerHTML on every screen
+     change, so anything that reached render() while the app was locked or
+     enrolling DESTROYED the PIN form — and with it the only way back in. A
+     deep link, the Back button, a restored screen, a service-worker update or
+     a stray tab tap could all get there. Recovery from a locked state has to
+     be structurally impossible to delete, not merely unlikely to be. -->
+<div id="authShell">
+  <section class="card" id="pinCard" hidden>
+    <h2>Unlock</h2>
+    <p class="muted">This device is registered. Enter your 4-digit PIN.</p>
+    <label class="field">
+      <span>PIN</span>
+      <input type="password" id="pinInput" inputmode="numeric" autocomplete="off"
+             maxlength="8" style="font-size:30px;letter-spacing:.35em;text-align:center">
+    </label>
+    <button type="button" class="btn btn--primary btn--big" id="pinBtn">UNLOCK</button>
+    <p class="err" id="pinErr" hidden></p>
+    <p class="muted" style="margin-top:14px">Wrong device? <a href="#" id="forgetLink">Forget this device</a></p>
+  </section>
+
+  <section class="card" id="enrollCard" hidden>
+    <h2>Set up this device</h2>
+    <p class="muted">One time only. After this, opening the app just asks for the PIN.</p>
+
+    <label class="field">
+      <span>Who is this device for?</span>
+      <select id="identitySel">
+        <option value="OPERATOR">Harlan Ashcroft</option>
+        <option value="BRAY">Bray Holcomb</option>
+      </select>
+    </label>
+    <label class="field">
+      <span>Device name</span>
+      <input type="text" id="deviceLabel" placeholder="Owner iPhone" autocomplete="off">
+    </label>
+    <label class="field">
+      <span>Choose the PIN for this device</span>
+      <input type="password" id="newPin" inputmode="numeric" maxlength="8" placeholder="3131"
+             style="font-size:24px;letter-spacing:.3em;text-align:center">
+    </label>
+
+    <!-- The normal path: someone already trusted approves this phone. -->
+    <div id="approveOnceBox" hidden>
+      <button type="button" class="btn btn--primary btn--big" id="requestDeviceBtn">REQUEST DEVICE ACCESS</button>
+      <p class="sub">The other phone that is already set up will get a card asking to approve this one.
+        No code to type.</p>
+    </div>
+
+    <!-- Waiting on a person. -->
+    <div id="approveWaitBox" hidden>
+      <p class="note-inline"><strong>Waiting for approval.</strong>
+        <span id="approveWaitWho"></span> — this finishes on its own once they tap approve.</p>
+      <button type="button" class="btn btn--dark" id="requestCheckBtn">CHECK AGAIN NOW</button>
+      <button type="button" class="btn btn--quiet btn--sm" id="requestCancelBtn">Start over</button>
+    </div>
+
+    <!-- Recovery only: the first phone ever, or nobody left to approve. -->
+    <div id="bootstrapBox" hidden>
+      <p class="note-inline" id="bootstrapWhy"><strong>First phone.</strong>
+        No Operator phone is connected yet, so this one is approved with the owner secret.</p>
+      <p class="sub"><strong>The owner secret is not the PIN.</strong> It is the long secret
+        the owner already holds. The PIN above is what you will type from tomorrow on.
+        There is no short code to ask for, generate or type.</p>
+      <label class="field">
+        <span>Owner secret</span>
+        <input type="password" id="secretInput" autocomplete="off"
+               autocorrect="off" spellcheck="false" placeholder="The long owner secret, not your PIN">
+        <button type="button" class="btn btn--quiet btn--sm" id="showSecretBtn"
+                style="margin-top:6px">Show what I typed</button>
+      </label>
+      <button type="button" class="btn btn--primary btn--big" id="enrollBtn">REGISTER THIS DEVICE</button>
+    </div>
+
+    <button type="button" class="btn btn--quiet btn--sm" id="bootstrapToggle" hidden>
+      Use the owner secret instead
+    </button>
+    <p class="err" id="enrollErr" hidden></p>
+  </section>
+</div>
+
+<main id="main"></main>
+
+<div class="toast" id="toast" hidden></div>
+<script src="./operator.js"></script>
+</body>
+</html>

@@ -1,0 +1,800 @@
+/**
+ * Turning a set of assignments into an actual day.
+ *
+ * Three things make this harder than the previous version, and all three are
+ * business realities rather than modelling taste:
+ *
+ *   1. The barn is shared. Drivers load each other's trucks in the morning, so
+ *      one driver's departure depends on everyone else's arrival.
+ *   2. Travel time depends on when you travel. A leg is priced at the moment the
+ *      driver actually leaves, not at some average for the day.
+ *   3. A driver does not always come back. Cash, checks, the shirt, the moisture
+ *      meter and leftover wood normally bring him home, but that is a rule the
+ *      operator can waive, and paid time ends differently when he does.
+ *
+ * Arrival times are chosen here too. The operational default is that everyone
+ * shows up together, because that is the easiest thing to organise. We compute
+ * that plan, then compute a staggered one, and only prefer the staggered version
+ * when it saves enough paid time to be worth the extra phone calls.
+ */
+
+import type { Assumptions } from "../domain/assumptions.ts";
+import { loadElapsedMinutes, loadWorkMinutes } from "../domain/cost.ts";
+import {
+  LOADING_STRATEGIES,
+  permutations,
+  roundArrival,
+  simulateBarn,
+  simulateBarnWith,
+  type BarnLoadRequest,
+  type BarnSchedule,
+  type LoadingStrategy,
+  ReloadYard,
+} from "./barn.ts";
+import type { OptInput, OptLoadPoint, SolLoad, Solution } from "./model.ts";
+
+export interface ScheduledStop {
+  stopIndex: number;
+  arrival: number;
+  departure: number;
+  serviceMinutes: number;
+  waitMinutes: number;
+  driveMinutes: number;
+  miles: number;
+}
+
+export interface ScheduledLoad {
+  loadPointId: string;
+  sequence: number;
+  /** Position in the shared morning queue, or null for a reload. */
+  barnQueuePosition: number | null;
+  helperCount: number;
+  loadStart: number;
+  depart: number;
+  returnAt: number;
+  loadWorkMinutes: number;
+  loadElapsedMinutes: number;
+  travelToLoadPoint: number;
+  juniorEquivalents: number;
+  capacityJuniors: number;
+  stops: ScheduledStop[];
+}
+
+export interface DriverSchedule {
+  driverIndex: number;
+  arriveBarn: number;
+  /** When the driver's clock stops: barn departure, or wrap-up away from it. */
+  end: number;
+  paidMinutes: number;
+  driveMinutes: number;
+  serviceMinutes: number;
+  /** Loading his own truck, plus startup and shutdown. */
+  barnMinutes: number;
+  /** At the barn on somebody else's truck. */
+  helpingMinutes: number;
+  /** Paid, doing nothing: waiting for a window to open. */
+  waitMinutes: number;
+  miles: number;
+  juniorEquivalents: number;
+  softMissMinutes: number;
+  returnToBarn: boolean;
+  loads: ScheduledLoad[];
+}
+
+export interface Violation {
+  kind:
+    | "CAPACITY"
+    | "HARD_WINDOW"
+    | "DRIVER_END"
+    | "MAX_HOURS"
+    | "STAGING_SUPPLY"
+    | "STAGING_DRIVER"
+    | "SUPPLIER_MISUSE";
+  driverIndex: number;
+  detail: string;
+}
+
+export interface DaySchedule {
+  drivers: DriverSchedule[];
+  violations: Violation[];
+  feasible: boolean;
+  /** True when arrivals were deliberately staggered. */
+  staggered: boolean;
+  /** Paid minutes saved by staggering, against the everyone-together plan. */
+  staggerSavingMinutes: number;
+  /** What a staggered plan would look like, when we chose not to use it. */
+  staggerOpportunity: Array<{ driverIndex: number; from: number; to: number }> | null;
+  barnOrder: number[];
+  /** How the crew organises loading. Chosen by search on the detail path. */
+  loadingStrategy: LoadingStrategy;
+  /**
+   * Result of the exhaustive order/strategy search, when it ran. `heuristicPaid`
+   * is what the default heuristic would have cost — the honest measure of
+   * whether searching was worth anything today.
+   */
+  barnSearch: { evaluated: number; heuristicPaid: number; bestPaid: number } | null;
+}
+
+const MAX_ARRIVAL_ITERATIONS = 4;
+
+export function scheduleDay(sol: Solution, input: OptInput, detail = true): DaySchedule {
+  const a = input.assumptions;
+  const violations: Violation[] = [];
+
+  const active = activeDrivers(sol, input, violations);
+  if (active.length === 0) {
+    return {
+      drivers: [],
+      violations,
+      feasible: violations.length === 0,
+      staggered: false,
+      staggerSavingMinutes: 0,
+      staggerOpportunity: null,
+      barnOrder: [],
+      loadingStrategy: "POOLED",
+      barnSearch: null,
+    };
+  }
+
+  // --- everyone arrives together -----------------------------------------
+  const common = solveArrivals(active, input, "common");
+  // --- everyone arrives when their own truck is ready ----------------------
+  const staggered = solveArrivals(active, input, "staggered");
+
+  const commonPaid = totalPaid(common.drivers);
+  const staggeredPaid = totalPaid(staggered.drivers);
+  const saving = commonPaid - staggeredPaid;
+
+  const differences = active
+    .map((d) => ({
+      driverIndex: d.driverIndex,
+      from: common.drivers.find((x) => x.driverIndex === d.driverIndex)?.arriveBarn ?? 0,
+      to: staggered.drivers.find((x) => x.driverIndex === d.driverIndex)?.arriveBarn ?? 0,
+    }))
+    .filter((x) => Math.abs(x.to - x.from) >= 1);
+
+  const useStaggered =
+    staggered.feasible && saving >= a.staggerSavingsThresholdMinutes && differences.length > 0;
+
+  const chosen = useStaggered ? staggered : common;
+
+  // A staggered plan that is feasible and meaningfully better, but not adopted,
+  // is still worth telling the operator about.
+  const opportunity =
+    !useStaggered && staggered.feasible && saving > 1 && differences.length > 0
+      ? differences
+      : null;
+
+  // --- exhaustive loading-order and strategy search -------------------------
+  //
+  // The hot path above used the heuristic (deadline-first, pooled) because the
+  // optimizer scores thousands of candidates. But once per DISPLAYED plan we
+  // can afford the real question: across every loading order (≤5 drivers is at
+  // most 120 permutations) and every strategy, which morning makes the whole
+  // day cheapest? A "+15 minutes per stop" proxy should not decide a dispatch
+  // decision that exact evaluation can settle in milliseconds.
+  let finalChoice = chosen;
+  let barnSearch: DaySchedule["barnSearch"] = null;
+
+  const barnDriverCount = active.filter((d) => d.firstLoadAtBarn).length;
+  if (detail && chosen.feasible && barnDriverCount >= 2 && barnDriverCount <= 5) {
+    const arrivalsUsed = new Map<number, number>();
+    for (const s of chosen.drivers) arrivalsUsed.set(s.driverIndex, s.arriveBarn);
+
+    const barnIndices = active.filter((d) => d.firstLoadAtBarn).map((d) => d.driverIndex);
+    const heuristicPaid = totalPaid(chosen.drivers);
+    let bestPaid = heuristicPaid;
+    let evaluated = 0;
+
+    for (const order of permutations(barnIndices)) {
+      for (const strategy of LOADING_STRATEGIES) {
+        evaluated++;
+        const candidate = runDay(active, input, arrivalsUsed, { order, strategy });
+        if (!candidate.feasible) continue;
+        const paid = totalPaid(candidate.drivers);
+        if (paid < bestPaid - 1e-6) {
+          bestPaid = paid;
+          finalChoice = candidate;
+        }
+      }
+    }
+
+    barnSearch = { evaluated, heuristicPaid, bestPaid };
+  }
+
+  return {
+    drivers: finalChoice.drivers,
+    violations: [...violations, ...finalChoice.violations],
+    feasible: violations.length === 0 && finalChoice.feasible,
+    staggered: useStaggered,
+    staggerSavingMinutes: saving,
+    staggerOpportunity: opportunity,
+    barnOrder: finalChoice.barnOrder,
+    loadingStrategy: finalChoice.strategy,
+    barnSearch,
+  };
+}
+
+// ---------------------------------------------------------------------------
+
+interface ActiveDriver {
+  driverIndex: number;
+  loads: SolLoad[];
+  firstLoadAtBarn: boolean;
+}
+
+function activeDrivers(sol: Solution, input: OptInput, violations: Violation[]): ActiveDriver[] {
+  const out: ActiveDriver[] = [];
+
+  for (let d = 0; d < input.drivers.length; d++) {
+    const loads = sol.driverLoads[d].filter((l) => l.stops.length > 0);
+    if (loads.length === 0) continue;
+
+    const driver = input.drivers[d];
+
+    for (const load of loads) {
+      const je = loadJE(load, input);
+      if (je > driver.capacityJuniors + 1e-9) {
+        violations.push({
+          kind: "CAPACITY",
+          driverIndex: d,
+          detail: `${driver.driverName}'s ${driver.truckName} would be loaded to ${je.toFixed(2)} Juniors against a ${driver.capacityJuniors.toFixed(2)} capacity.`,
+        });
+      }
+      const point = pointById(input, load.loadPointId);
+
+      // The supplier is where wood is bought, not where a delivery truck loads.
+      if (point.kind === "SUPPLIER") {
+        violations.push({
+          kind: "SUPPLIER_MISUSE",
+          driverIndex: d,
+          detail: `${point.name} is a supplier pickup, not a driver load point. Wood goes supplier to barn on the trailer first.`,
+        });
+      }
+      if (point.kind === "STAGING") {
+        if (point.allowedDriverIds && !point.allowedDriverIds.includes(driver.driverId)) {
+          violations.push({
+            kind: "STAGING_DRIVER",
+            driverIndex: d,
+            detail: `${driver.driverName} is not on the approved list for ${point.name}.`,
+          });
+        }
+      }
+    }
+
+    out.push({
+      driverIndex: d,
+      loads,
+      firstLoadAtBarn: pointById(input, loads[0].loadPointId).isHomeBase,
+    });
+  }
+
+  // Staged wood is a shared budget across every driver who draws from it.
+  const stagingUsed = new Map<string, number>();
+  for (const entry of out) {
+    for (const load of entry.loads) {
+      const point = pointById(input, load.loadPointId);
+      if (point.kind !== "STAGING") continue;
+      stagingUsed.set(point.id, (stagingUsed.get(point.id) ?? 0) + loadJE(load, input));
+    }
+  }
+  for (const [pointId, used] of stagingUsed) {
+    const point = pointById(input, pointId);
+    if (point.juniorsAvailable !== null && used > point.juniorsAvailable + 1e-9) {
+      violations.push({
+        kind: "STAGING_SUPPLY",
+        driverIndex: -1,
+        detail: `${point.name} has ${point.juniorsAvailable.toFixed(2)} Juniors staged but the plan draws ${used.toFixed(2)}.`,
+      });
+    }
+  }
+
+  return out;
+}
+
+interface ArrivalSolution {
+  drivers: DriverSchedule[];
+  violations: Violation[];
+  feasible: boolean;
+  barnOrder: number[];
+  strategy: LoadingStrategy;
+}
+
+/**
+ * Iterate to a set of arrival times.
+ *
+ * Both policies start from the earliest legal arrival and then push people later
+ * until somebody's finish would slip. The difference is only whether the crew
+ * moves together or individually. Iteration matters because a later arrival
+ * means fewer hands on the earlier trucks, which pushes departures back, which
+ * changes how late anyone can afford to be.
+ */
+function solveArrivals(
+  active: ActiveDriver[],
+  input: OptInput,
+  policy: "common" | "staggered",
+): ArrivalSolution {
+  const a = input.assumptions;
+
+  const arrivals = new Map<number, number>();
+  for (const d of active) {
+    arrivals.set(
+      d.driverIndex,
+      Math.max(input.drivers[d.driverIndex].availableStart, a.dayEarliestStartMin),
+    );
+  }
+
+  let best: ArrivalSolution | null = null;
+
+  for (let iteration = 0; iteration < MAX_ARRIVAL_ITERATIONS; iteration++) {
+    const result = runDay(active, input, arrivals);
+    if (!best || (result.feasible && totalPaid(result.drivers) < totalPaid(best.drivers))) {
+      best = result;
+    }
+    if (!result.feasible) break;
+
+    // How much later could each driver show up without finishing later?
+    const latest = new Map<number, number>();
+    for (const schedule of result.drivers) {
+      const earliest = Math.max(
+        input.drivers[schedule.driverIndex].availableStart,
+        a.dayEarliestStartMin,
+      );
+      const slack = latestArrivalFor(schedule, input);
+      latest.set(schedule.driverIndex, Math.max(earliest, roundArrival(slack, a)));
+    }
+
+    const next = new Map<number, number>();
+    if (policy === "common") {
+      // The whole crew shifts together, limited by whoever has the least slack.
+      let shared = Infinity;
+      for (const [, v] of latest) shared = Math.min(shared, v);
+      for (const d of active) {
+        const earliest = Math.max(
+          input.drivers[d.driverIndex].availableStart,
+          a.dayEarliestStartMin,
+        );
+        next.set(d.driverIndex, Math.max(earliest, Math.min(shared, latest.get(d.driverIndex)!)));
+      }
+    } else {
+      for (const [k, v] of latest) next.set(k, v);
+    }
+
+    let changed = false;
+    for (const [k, v] of next) {
+      if (Math.abs((arrivals.get(k) ?? 0) - v) > 0.5) changed = true;
+      arrivals.set(k, v);
+    }
+    if (!changed) break;
+  }
+
+  const final = runDay(active, input, arrivals);
+  if (best && best.feasible && !final.feasible) return best;
+  if (best && best.feasible && totalPaid(best.drivers) < totalPaid(final.drivers)) return best;
+  return final;
+}
+
+/**
+ * One full pass: load the trucks at the barn, then run everybody's route.
+ */
+function runDay(
+  active: ActiveDriver[],
+  input: OptInput,
+  arrivals: Map<number, number>,
+  barnPlan?: { order: number[]; strategy: LoadingStrategy },
+): ArrivalSolution {
+  const a = input.assumptions;
+  const violations: Violation[] = [];
+
+  // --- morning barn session ------------------------------------------------
+  const barnRequests: BarnLoadRequest[] = active
+    .filter((d) => d.firstLoadAtBarn)
+    .map((d) => {
+      const point = pointById(input, d.loads[0].loadPointId);
+      const je = loadJE(d.loads[0], input);
+      return {
+        driverIndex: d.driverIndex,
+        workMinutes: loadWorkMinutes(je, point),
+        earliestArrival: Math.max(
+          input.drivers[d.driverIndex].availableStart,
+          a.dayEarliestStartMin,
+        ),
+        urgency: earliestDeadline(d.loads, input),
+        routeMinutes: roughRouteMinutes(d.loads, input),
+      };
+    });
+
+  const barn: BarnSchedule = barnPlan
+    ? simulateBarnWith(barnRequests, arrivals, a, barnPlan.order, barnPlan.strategy)
+    : simulateBarn(barnRequests, arrivals, a);
+
+  // --- each driver's route --------------------------------------------------
+  const drivers: DriverSchedule[] = [];
+
+  /* ONE barn, shared by everybody, for the whole day. */
+  const yard = new ReloadYard(a.reloadPositions ?? 1);
+
+  for (const entry of active) {
+    const schedule = runDriver(entry, input, arrivals, barn, violations, yard);
+    if (schedule) drivers.push(schedule);
+  }
+
+  return {
+    drivers,
+    violations,
+    feasible: violations.length === 0,
+    barnOrder: barn.order,
+    strategy: barn.strategy,
+  };
+}
+
+function runDriver(
+  entry: ActiveDriver,
+  input: OptInput,
+  arrivals: Map<number, number>,
+  barn: ReturnType<typeof simulateBarn>,
+  violations: Violation[],
+  yard: ReloadYard,
+): DriverSchedule | null {
+  const a = input.assumptions;
+  const d = entry.driverIndex;
+  const driver = input.drivers[d];
+  const home = pointById(input, input.homeBaseId);
+
+  const arriveBarn = arrivals.get(d) ?? Math.max(driver.availableStart, a.dayEarliestStartMin);
+
+  const loads: ScheduledLoad[] = [];
+  let drive = 0;
+  let service = 0;
+  let barnMinutes = a.barnStartupMinutes;
+  let wait = 0;
+  let miles = 0;
+  let softMiss = 0;
+
+  let t = arriveBarn + a.barnStartupMinutes;
+  let cursor = home.pointIndex;
+
+  for (let li = 0; li < entry.loads.length; li++) {
+    const load = entry.loads[li];
+    const point = pointById(input, load.loadPointId);
+    const je = loadJE(load, input);
+    const work = loadWorkMinutes(je, point);
+
+    let loadStart: number;
+    let elapsed: number;
+    let helpers: number;
+    let travelToPoint = 0;
+    let queuePosition: number | null = null;
+
+    if (li === 0 && entry.firstLoadAtBarn) {
+      // Handled by the shared morning session.
+      loadStart = barn.loadStart.get(d) ?? t;
+      elapsed = (barn.depart.get(d) ?? t) - loadStart;
+      helpers = barn.helpers.get(d) ?? 1;
+      queuePosition = barn.order.indexOf(d);
+      t = barn.depart.get(d) ?? loadStart + elapsed;
+    } else {
+      travelToPoint = input.matrix.minutes(cursor, point.pointIndex, t);
+      miles += input.matrix.miles(cursor, point.pointIndex);
+      drive += travelToPoint;
+      t += travelToPoint;
+
+      if (point.availableFrom !== null && t < point.availableFrom) {
+        wait += point.availableFrom - t;
+        t = point.availableFrom;
+      }
+
+      helpers = li === 0 ? 1 : a.reloadHelpers;
+      elapsed = loadElapsedMinutes(work, helpers, a);
+
+      /* ARRIVE -> maybe WAIT -> LOAD -> DEPART.
+         The barn can only load so many trucks at once. Before 5.0H.28 this line
+         was `loadStart = t`, which let every truck that pulled in at 1:04 begin
+         loading at 1:04. The wait is paid time and it moves every stop after
+         it — which is exactly why it has to be here and not in a footnote. */
+      const slot = yard.reserve(t, elapsed);
+      loadStart = slot.start;
+      if (slot.wait > 0) {
+        wait += slot.wait;
+        queuePosition = slot.queuedBehind;
+      }
+      t = loadStart;
+
+      if (point.availableTo !== null && loadStart + elapsed > point.availableTo + 1e-6) {
+        violations.push({
+          kind: "HARD_WINDOW",
+          driverIndex: d,
+          detail: `${driver.driverName} cannot finish reloading at ${point.name} before it closes.`,
+        });
+        return null;
+      }
+      t += elapsed;
+    }
+
+    barnMinutes += elapsed;
+    cursor = point.pointIndex;
+
+    const scheduled: ScheduledLoad = {
+      loadPointId: load.loadPointId,
+      sequence: li + 1,
+      barnQueuePosition: queuePosition,
+      helperCount: helpers,
+      loadStart,
+      depart: t,
+      returnAt: t,
+      loadWorkMinutes: work,
+      loadElapsedMinutes: elapsed,
+      travelToLoadPoint: travelToPoint,
+      juniorEquivalents: je,
+      capacityJuniors: driver.capacityJuniors,
+      stops: [],
+    };
+
+    for (const stopIndex of load.stops) {
+      const stop = input.stops[stopIndex];
+      const legMinutes = input.matrix.minutes(cursor, stop.pointIndex, t);
+      const legMiles = input.matrix.miles(cursor, stop.pointIndex);
+      drive += legMinutes;
+      miles += legMiles;
+      t += legMinutes;
+
+      // Fit the arrival into the customer's feasible intervals. "9 to noon or
+      // 3 to 6" is two intervals: arriving at 1:15 means waiting until 3, and
+      // arriving after 6 means the route is infeasible.
+      const fitted = fitIntoIntervals(stop.hardIntervals, t);
+      if (fitted === null) {
+        violations.push({
+          kind: "HARD_WINDOW",
+          driverIndex: d,
+          detail: `${driver.driverName} cannot reach ${stop.customerName} inside any acceptable window (last closes ${fmtMin(lastIntervalEnd(stop.hardIntervals))}).`,
+        });
+        return null;
+      }
+      const stopWait = fitted - t;
+      wait += stopWait;
+      t = fitted;
+
+      const arrival = t;
+      t += stop.serviceMinutes;
+      service += stop.serviceMinutes;
+      softMiss += softMissMinutes(stop, arrival);
+
+      scheduled.stops.push({
+        stopIndex,
+        arrival,
+        departure: t,
+        serviceMinutes: stop.serviceMinutes,
+        waitMinutes: stopWait,
+        driveMinutes: legMinutes,
+        miles: legMiles,
+      });
+
+      cursor = stop.pointIndex;
+    }
+
+    scheduled.returnAt = t;
+    loads.push(scheduled);
+  }
+
+  // --- getting home (or not) -------------------------------------------------
+  const returnToBarn = driver.returnToBarnRequired;
+  let end: number;
+
+  if (returnToBarn) {
+    const legMinutes = input.matrix.minutes(cursor, home.pointIndex, t);
+    drive += legMinutes;
+    miles += input.matrix.miles(cursor, home.pointIndex);
+    t += legMinutes;
+    barnMinutes += a.barnShutdownMinutes;
+    end = t + a.barnShutdownMinutes;
+  } else {
+    // Approved exception: the clock stops where he stands, after wrapping up.
+    end = t + a.noReturnWrapUpMinutes;
+    barnMinutes += a.noReturnWrapUpMinutes;
+  }
+
+  if (loads.length > 0) loads[loads.length - 1].returnAt = returnToBarn ? t : end;
+  for (let i = 0; i < loads.length - 1; i++) loads[i].returnAt = loads[i + 1].loadStart;
+
+  const paid = end - arriveBarn;
+
+  /* AN ESTIMATE IS NOT A DEADLINE.
+
+     `availableEnd` comes from `driver_availability.estimated_end`, and until
+     5.0H.29 overrunning it by one minute was a hard violation. So "we expect
+     you'll be done around five" failed the plan at 5:01 and the only repair
+     was to write down a time nobody had agreed.
+
+     A driver who has actually said "I have to leave at five" is a different
+     fact, and `availableEndIsHard` carries it. The business ceiling
+     (`dayLatestReturnMin`) is always hard — nobody is delivering firewood at
+     midnight — but a soft end is costed rather than refused, so the optimizer
+     still prefers to finish on time without pretending it must. */
+  const hardEnd = driver.availableEndIsHard
+    ? Math.min(driver.availableEnd, a.dayLatestReturnMin)
+    : a.dayLatestReturnMin;
+  if (end > hardEnd + 1e-6) {
+    violations.push({
+      kind: "DRIVER_END",
+      driverIndex: d,
+      detail: driver.availableEndIsHard
+        ? `${driver.driverName} said he has to finish by ${fmtMin(driver.availableEnd)}, and this route runs to ${fmtMin(end)}.`
+        : `${driver.driverName} would not be finished until ${fmtMin(end)}, past ${fmtMin(hardEnd)}.`,
+    });
+  } else if (!driver.availableEndIsHard && end > driver.availableEnd + 1e-6) {
+    /* Over the estimate but inside the business day: worth minimising, not
+       worth refusing. Costed as soft time so the plan still prefers the
+       driver's expected finish. */
+    softMiss += end - driver.availableEnd;
+  }
+  if (driver.maxPaidMinutes !== null && paid > driver.maxPaidMinutes + 1e-6) {
+    violations.push({
+      kind: "MAX_HOURS",
+      driverIndex: d,
+      detail: `${driver.driverName} would be paid ${(paid / 60).toFixed(2)} hrs against a ${(driver.maxPaidMinutes / 60).toFixed(2)} hr limit.`,
+    });
+  }
+
+  const helping = barn.helping.get(d) ?? 0;
+
+  return {
+    driverIndex: d,
+    arriveBarn,
+    end,
+    paidMinutes: paid,
+    driveMinutes: drive,
+    serviceMinutes: service,
+    barnMinutes,
+    helpingMinutes: helping,
+    waitMinutes: wait,
+    miles,
+    juniorEquivalents: loads.reduce((n, l) => n + l.juniorEquivalents, 0),
+    softMissMinutes: softMiss,
+    returnToBarn,
+    loads,
+  };
+}
+
+/**
+ * The latest this driver could reach the barn without finishing any later.
+ *
+ * Walks his day backwards from the end, pushing each activity as late as its own
+ * window allows. Travel times are the ones the forward pass recorded — repricing
+ * them for a shifted schedule would need another fixed-point solve for a
+ * second-order effect, and the outer iteration already converges on the answer.
+ */
+function latestArrivalFor(schedule: DriverSchedule, input: OptInput): number {
+  const a = input.assumptions;
+
+  let latestFinish = schedule.end;
+  // Undo the tail: either the drive home plus shutdown, or the wrap-up.
+  if (schedule.returnToBarn) {
+    const last = schedule.loads[schedule.loads.length - 1];
+    const lastStop = last?.stops[last.stops.length - 1];
+    const homeLeg = lastStop ? schedule.end - a.barnShutdownMinutes - lastStop.departure : 0;
+    latestFinish = schedule.end - a.barnShutdownMinutes - homeLeg;
+  } else {
+    latestFinish = schedule.end - a.noReturnWrapUpMinutes;
+  }
+
+  for (let li = schedule.loads.length - 1; li >= 0; li--) {
+    const load = schedule.loads[li];
+
+    for (let si = load.stops.length - 1; si >= 0; si--) {
+      const stop = load.stops[si];
+      const spec = input.stops[stop.stopIndex];
+      let start = latestFinish - stop.serviceMinutes;
+      start = latestArrivalWithin(spec.hardIntervals, start);
+      latestFinish = start - stop.driveMinutes;
+    }
+
+    let loadStart = latestFinish - load.loadElapsedMinutes;
+    const point = pointById(input, load.loadPointId);
+    if (point.availableTo !== null) {
+      loadStart = Math.min(loadStart, point.availableTo - load.loadElapsedMinutes);
+    }
+    if (point.availableFrom !== null && loadStart < point.availableFrom) {
+      loadStart = point.availableFrom;
+    }
+    latestFinish = loadStart - load.travelToLoadPoint;
+  }
+
+  return latestFinish - a.barnStartupMinutes;
+}
+
+// ---------------------------------------------------------------------------
+
+export function loadJE(load: SolLoad, input: OptInput): number {
+  let je = 0;
+  for (const s of load.stops) je += input.stops[s].juniorEquivalent;
+  return je;
+}
+
+const pointIndexCache = new WeakMap<OptInput, Map<string, OptLoadPoint>>();
+
+export function pointById(input: OptInput, id: string): OptLoadPoint {
+  let index = pointIndexCache.get(input);
+  if (!index) {
+    index = new Map(input.loadPoints.map((p) => [p.id, p]));
+    pointIndexCache.set(input, index);
+  }
+  const p = index.get(id);
+  if (!p) throw new Error(`Unknown load point: ${id}`);
+  return p;
+}
+
+function earliestDeadline(loads: SolLoad[], input: OptInput): number {
+  let earliest = Infinity;
+  for (const load of loads) {
+    for (const s of load.stops) {
+      const hardEnd = input.stops[s].hardEnd;
+      if (hardEnd !== null && hardEnd < earliest) earliest = hardEnd;
+    }
+  }
+  return earliest;
+}
+
+/** Cheap size proxy for queue ordering: service time plus stop count. */
+function roughRouteMinutes(loads: SolLoad[], input: OptInput): number {
+  let total = 0;
+  for (const load of loads) {
+    for (const s of load.stops) total += input.stops[s].serviceMinutes + 15;
+  }
+  return total;
+}
+
+function softMissMinutes(stop: OptInput["stops"][number], arrival: number): number {
+  if (stop.softStart !== null && arrival < stop.softStart) return stop.softStart - arrival;
+  if (stop.softEnd !== null && arrival > stop.softEnd) return arrival - stop.softEnd;
+  return 0;
+}
+
+function totalPaid(drivers: DriverSchedule[]): number {
+  return drivers.reduce((n, d) => n + d.paidMinutes, 0);
+}
+
+/**
+ * Earliest feasible arrival at or after `t`, given a union of acceptable
+ * intervals. Null when every interval has already closed.
+ */
+export function fitIntoIntervals(
+  intervals: Array<{ start: number; end: number }> | null,
+  t: number,
+): number | null {
+  if (!intervals || intervals.length === 0) return t;
+  for (const iv of intervals) {
+    if (t <= iv.end + 1e-6) return Math.max(t, iv.start);
+  }
+  return null;
+}
+
+/**
+ * Latest feasible arrival at or before `desired`. Used by the backward pass;
+ * the forward pass has already proven feasibility, so a defensive clamp to the
+ * first interval start is enough for the degenerate case.
+ */
+export function latestArrivalWithin(
+  intervals: Array<{ start: number; end: number }> | null,
+  desired: number,
+): number {
+  if (!intervals || intervals.length === 0) return desired;
+  for (let i = intervals.length - 1; i >= 0; i--) {
+    const iv = intervals[i];
+    if (iv.start <= desired + 1e-9) return Math.min(desired, iv.end);
+  }
+  return intervals[0].start;
+}
+
+function lastIntervalEnd(intervals: Array<{ start: number; end: number }> | null): number {
+  if (!intervals || intervals.length === 0) return 0;
+  return intervals[intervals.length - 1].end;
+}
+
+export function fmtMin(min: number): string {
+  const total = Math.round(min);
+  const h24 = Math.floor(total / 60);
+  const mm = ((total % 60) + 60) % 60;
+  const suffix = h24 >= 12 ? "PM" : "AM";
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${h12}:${String(mm).padStart(2, "0")} ${suffix}`;
+}

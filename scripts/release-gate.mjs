@@ -1,0 +1,317 @@
+/* Pass 5.0H.7 — the release gate, categorized, generated from what ran.
+
+   5.0H.6's artifact summed syntax-file checks, parity files and product
+   assertions into one "assertions" number — unlike evidence wearing one label.
+   Every gate now carries a CATEGORY, and the artifact reports each category's
+   totals separately: product behaviour, browser, mobile geometry, migration,
+   syntax files, packaging/parity checks, and raced writer classes (read from
+   the inventory the race suite generates — never typed).
+
+   Run each round against a FRESHLY wiped, rebuilt and identically seeded
+   database (the wrapper shell does the wipe; pass --fresh-db to attest it and
+   the artifact records the database file's birth time so the claim is
+   checkable). Two clean rounds are expected to produce identical counts.
+
+     node scripts/release-gate.mjs --round 1 --fresh-db
+     node scripts/release-gate.mjs --round 2 --fresh-db */
+
+import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { dirname, join, relative } from 'node:path';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const RELEASE_LABEL = process.argv.includes('--release')
+  ? process.argv[process.argv.indexOf('--release') + 1]
+  : (readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'operator/operator.js'), 'utf8')
+      .match(/OPERATOR_BUILD = 'Operator ([^']+)'/) || [])[1] || 'unknown';
+const round = process.argv.includes('--round')
+  ? process.argv[process.argv.indexOf('--round') + 1] : '1';
+const freshDb = process.argv.includes('--fresh-db');
+const startedAt = new Date().toISOString();
+const gates = [];
+
+const sha = (buf) => createHash('sha256').update(buf).digest('hex');
+
+/* ---- the exact JS/MJS file list, generated, not remembered -------------- */
+function listJsFiles() {
+  const out = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      /* The overnight runner is project infrastructure, not product runtime:
+         it is excluded from product syntax/parity scope and from deployment. */
+      if (['node_modules', '.wrangler', '.git', 'tools'].includes(name)) continue;
+      const p = join(dir, name);
+      const st = statSync(p);
+      if (st.isDirectory()) walk(p);
+      else if (/\.(js|mjs)$/.test(name)) out.push(relative(ROOT, p));
+    }
+  };
+  walk(ROOT);
+  return out.sort();
+}
+
+/* ---- gate runners ------------------------------------------------------- */
+function runGate(name, fn, category = 'product') {
+  const gate = { name, category, started_at: new Date().toISOString() };
+  try { Object.assign(gate, fn()); }
+  catch (err) {
+    gate.status = 'FAIL';
+    gate.error = String((err && err.message) || err).slice(0, 500);
+  }
+  gate.finished_at = new Date().toISOString();
+  gates.push(gate);
+  const line = gate.status + '  ' + name +
+    (gate.passed !== undefined ? '  (' + gate.passed + ' passed, ' + (gate.failed || 0) + ' failed)' : '');
+  console.log(line);
+  return gate;
+}
+
+function nodeSuite(file, timeoutMs = 600000) {
+  const r = spawnSync('node', [file], { cwd: ROOT, encoding: 'utf8', timeout: timeoutMs });
+  const out = (r.stdout || '') + (r.stderr || '');
+  /* Every summary format the suites actually print — and when a suite prints
+     none, its PASS/FAIL lines are counted directly rather than inferred. The
+     first run of this gate marked five green suites FAIL because this parser
+     knew one format; the number must come from the output, so the parser has
+     to speak all of them. */
+  let passed = null, failed = null, m;
+  if ((m = out.match(/PASSED (\d+)\s+FAILED (\d+)/))) {
+    passed = Number(m[1]); failed = Number(m[2]);
+  } else if ((m = out.match(/ALL (\d+) [A-Z -]*ASSERTIONS PASS/))) {
+    passed = Number(m[1]); failed = 0;
+  } else if ((m = out.match(/VERIFIED — (\d+)/))) {
+    passed = Number(m[1]); failed = 0;
+  } else {
+    const passLines = (out.match(/^PASS /gm) || []).length;
+    const failLines = (out.match(/^FAIL /gm) || []).length;
+    if (passLines + failLines > 0) { passed = passLines; failed = failLines; }
+  }
+  return {
+    command: 'node ' + file,
+    exit_code: r.status,
+    passed, failed,
+    status: r.status === 0 && failed === 0 && passed !== null ? 'PASS'
+      : (r.status === null ? 'NOT RUN' : 'FAIL'),
+    /* A FAILURE HAS TO BE DIAGNOSABLE FROM THE ARTIFACT (5.0H.23, Part 22).
+
+       This kept the last three lines, truncated to 300 characters. For a suite
+       that CRASHED, those three lines are the bottom of a Node stack trace —
+       a real round-2 failure was recorded as `} |  | Node.js v24.16.0`, which
+       says nothing at all. It cost a full re-run to find out that five browser
+       suites had simply lost Chrome to contention.
+
+       A passing gate still keeps the short tail; there is nothing to diagnose.
+       A FAILING one keeps every FAIL line, the error, and enough of the end of
+       the output to see what happened. */
+    tail: out.trim().split('\n').slice(-3).join(' | ').slice(0, 300),
+    ...((r.status === 0 && failed === 0 && passed !== null) ? {} : {
+      failures: out.split('\n').filter((l) => /^FAIL /.test(l)).slice(0, 40),
+      error_lines: out.split('\n').filter(
+        (l) => /Error|error:|Cannot |undefined is not|timed out|ECONN|EADDR/.test(l)
+      ).slice(0, 20),
+      output_tail: out.trim().split('\n').slice(-60).join('\n').slice(0, 8000)
+    })
+  };
+}
+
+/* ---- database identity for server-backed suites -------------------------- */
+const dbFiles = (() => {
+  const dir = join(ROOT, '.wrangler/state/v3/d1/miniflare-D1DatabaseObject');
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((f) => f.endsWith('.sqlite') && !/metadata/.test(f));
+})();
+const migrations = readdirSync(join(ROOT, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
+const dbIdentity = {
+  local_d1_file: dbFiles[0] || null,
+  migration_range: migrations.length ? migrations[0] + ' … ' + migrations[migrations.length - 1] : null,
+  migration_count: migrations.length
+};
+
+/* ---- build fingerprint ---------------------------------------------------- */
+const fingerprintOf = (files) => sha(files.map((f) => {
+  try { return f + ':' + sha(readFileSync(join(ROOT, f))); } catch { return f + ':missing'; }
+}).join('\n'));
+const OPERATOR_BUILD = (readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')
+  .match(/OPERATOR_BUILD = '([^']+)'/) || [])[1] || 'unknown';
+const DRIVER_BUILD = (readFileSync(join(ROOT, 'app.js'), 'utf8')
+  .match(/Driver build [0-9.]+/) || [])[0] || 'unknown';
+
+/* ========================================================================== */
+console.log('== release gate, round ' + round + ' ==\n');
+
+/* 1. syntax — from the generated list */
+runGate('syntax', () => {
+  const files = listJsFiles();
+  const failed = [];
+  for (const f of files) {
+    const r = spawnSync('node', ['--check', f], { cwd: ROOT, encoding: 'utf8' });
+    if (r.status !== 0) failed.push(f);
+  }
+  return {
+    command: 'node --check <each file>',
+    file_count: files.length,
+    files,
+    passed: files.length - failed.length,
+    failed: failed.length,
+    failed_files: failed,
+    status: failed.length ? 'FAIL' : 'PASS'
+  };
+}, 'syntax');
+
+/* 2. backend suites */
+const BACKEND = readdirSync(join(ROOT, 'tests/backend')).filter((f) => f.endsWith('.test.mjs')).sort();
+for (const f of BACKEND) runGate('backend/' + f, () => nodeSuite('tests/backend/' + f), 'product');
+
+/* 2b. migration paths, as their own category */
+runGate('migration/migration.test.mjs', () => nodeSuite('tests/migration/migration.test.mjs'), 'migration');
+
+/* 3. browser suites — these refuse to run against a stale deploy/, which is
+      part of the gate, not an inconvenience. */
+/* Every browser suite runs, not a hand-picked two.
+
+   The gate listed operator-flows and mobile-measure, and stayed that way while
+   six more suites were written for later passes — the real-UI proofs those
+   passes were built around. A workflow proven once and then never gated again
+   is a workflow that can break silently, which is the whole thing these suites
+   exist to prevent. Discovered from the directory so the next one is gated by
+   existing, rather than by somebody remembering to add a line here.
+
+   mobile-measure keeps its own category and its longer budget: it measures
+   geometry on an emulated device and is slow for a reason. */
+const BROWSER = readdirSync(join(ROOT, 'tests/browser'))
+  .filter((f) => f.endsWith('.browser.mjs')).sort();
+for (const f of BROWSER) {
+  const isMobile = /mobile-measure/.test(f);
+  runGate('browser/' + f.replace(/\.browser\.mjs$/, ''),
+    () => nodeSuite('tests/browser/' + f, isMobile ? 1500000 : 900000),
+    isMobile ? 'mobile' : 'browser');
+}
+
+/* 4. worker compilation */
+runGate('worker-compile', () => {
+  const r = spawnSync('npx', ['--yes', 'wrangler@4.121.0', 'pages', 'functions', 'build',
+    '--outdir', '/tmp/hsf-fnbuild-' + Date.now()], { cwd: ROOT, encoding: 'utf8', timeout: 300000 });
+  const out = (r.stdout || '') + (r.stderr || '');
+  return {
+    command: 'wrangler pages functions build',
+    exit_code: r.status,
+    status: /Compiled Worker successfully/.test(out) ? 'PASS' : 'FAIL',
+    tail: out.trim().split('\n').slice(-2).join(' | ')
+  };
+}, 'packaging');
+
+/* 5. source ↔ deploy parity */
+runGate('source-deploy-parity', () => {
+  const driver = ['index.html', 'styles.css', 'pricing.js', 'app.js', 'sop-data.js',
+    'precache-manifest.js', 'service-worker.js', 'manifest.webmanifest',
+    'driver-shared.mjs', 'driver-sync.mjs', 'event-queue.mjs'];
+  const operator = ['operator/index.html', 'operator/operator.js', 'operator/operator.css',
+    'operator/manifest.webmanifest'];
+  const differing = [];
+  for (const f of driver) {
+    if (!readFileSync(join(ROOT, f)).equals(readFileSync(join(ROOT, 'deploy', f)))) differing.push(f);
+  }
+  for (const f of operator) {
+    if (!readFileSync(join(ROOT, f)).equals(readFileSync(join(ROOT, 'deploy',
+      f.replace('operator/', 'operator/'))))) differing.push(f);
+  }
+  return {
+    command: 'byte comparison, 15 files',
+    files: driver.concat(operator),
+    passed: 15 - differing.length, failed: differing.length,
+    differing, status: differing.length ? 'FAIL' : 'PASS'
+  };
+}, 'packaging');
+
+/* 6. secret scan — the deliverables builder's own patterns, over the tree */
+runGate('secret-scan', () => {
+  const files = listJsFiles().concat(
+    readdirSync(ROOT).filter((f) => /\.(md|toml|sql|sh|html)$/.test(f)));
+  const patterns = [/hsfd_[A-Za-z0-9_-]{16,}/, /hsfo_[A-Za-z0-9_-]{16,}/];
+  const hits = [];
+  for (const f of files) {
+    let text = '';
+    try { text = readFileSync(join(ROOT, f), 'utf8'); } catch { continue; }
+    for (const p of patterns) if (p.test(text)) hits.push(f);
+  }
+  return { command: 'pattern scan', scanned: files.length, hits,
+    status: hits.length ? 'FAIL' : 'PASS' };
+}, 'packaging');
+
+/* ---- the artifact --------------------------------------------------------- */
+const byCategory = {};
+for (const g of gates) {
+  const c = g.category || 'product';
+  byCategory[c] = byCategory[c] || { suites: 0, passed: 0, failed: 0, not_run: 0 };
+  byCategory[c].suites += 1;
+  byCategory[c].passed += g.passed || 0;
+  byCategory[c].failed += g.failed || 0;
+  if (g.status === 'NOT RUN') byCategory[c].not_run += 1;
+}
+/* The raced-writer count comes from the inventory the race suite GENERATED
+   during this very round — never typed. */
+let raceInventory = null;
+try {
+  raceInventory = JSON.parse(readFileSync(join(ROOT, 'release/authority-race-inventory.json'), 'utf8'));
+} catch { /* the race suite did not run; leave null and let NOT RUN show it */ }
+
+const dbBirth = (() => {
+  try {
+    const dir = join(ROOT, '.wrangler/state/v3/d1/miniflare-D1DatabaseObject');
+    const f = readdirSync(dir).find((x) => x.endsWith('.sqlite') && !/metadata/.test(x));
+    return f ? statSync(join(dir, f)).birthtime.toISOString() : null;
+  } catch { return null; }
+})();
+
+const summary = {
+  /* F4 (5.0H.10): the release label and every build string come FROM SOURCE.
+     5.0H.9's rounds recorded "Operator 5.0H.7" while the tree said 5.0H.9 —
+     the two green rounds attested a tree that was never deployed. */
+  release: RELEASE_LABEL,
+  round,
+  fresh_db_attested: freshDb,
+  db_file_created_at: dbBirth,
+  started_at: startedAt,
+  finished_at: new Date().toISOString(),
+  builds: { operator: OPERATOR_BUILD, driver: DRIVER_BUILD },
+  fingerprints: {
+    source_operator: fingerprintOf(['operator/operator.js', 'operator/index.html', 'operator/operator.css']),
+    deploy_operator: fingerprintOf(['deploy/operator/operator.js', 'deploy/operator/index.html', 'deploy/operator/operator.css']),
+    functions: fingerprintOf(listJsFiles().filter((f) => f.startsWith('functions/'))),
+    seed: fingerprintOf(['scripts/dev-seed.mjs'].concat(migrations.map((m) => 'migrations/' + m))),
+    migrations: fingerprintOf(migrations.map((m) => 'migrations/' + m)),
+    service_worker: fingerprintOf(['service-worker.js', 'precache-manifest.js']),
+    /* THE fingerprint the deployment must match: every product file tested. */
+    tested_tree: fingerprintOf(listJsFiles().concat([
+      'operator/operator.js', 'operator/operator.css', 'operator/index.html',
+      'index.html', 'styles.css'
+    ]).sort())
+  },
+  database: dbIdentity,
+  totals_by_category: byCategory,
+  raced_writer_classes: raceInventory ? raceInventory.raced_writer_classes : 'NOT RUN',
+  non_invalidation_cases: raceInventory ? raceInventory.non_invalidation_cases : 'NOT RUN',
+  suites: {
+    total: gates.length,
+    pass: gates.filter((g) => g.status === 'PASS').length,
+    fail: gates.filter((g) => g.status === 'FAIL').length,
+    not_run: gates.filter((g) => g.status === 'NOT RUN').length
+  },
+  gates
+};
+
+mkdirSync(join(ROOT, 'release'), { recursive: true });
+const outPath = join(ROOT, 'release', 'RELEASE_RESULTS_' + RELEASE_LABEL.replace(/\./g, '_') + '_round' + round + '.json');
+writeFileSync(outPath, JSON.stringify(summary, null, 2));
+console.log('\nWrote ' + relative(ROOT, outPath));
+for (const [c, t] of Object.entries(byCategory)) {
+  console.log('  ' + c.padEnd(10) + t.passed + ' passed / ' + t.failed + ' failed across ' +
+    t.suites + ' suite(s)' + (t.not_run ? ' (' + t.not_run + ' NOT RUN)' : ''));
+}
+console.log('  raced writer classes: ' + summary.raced_writer_classes +
+  ' · non-invalidation cases: ' + summary.non_invalidation_cases);
+console.log('suites: ' + summary.suites.pass + ' PASS, ' + summary.suites.fail + ' FAIL, ' +
+  summary.suites.not_run + ' NOT RUN');
+process.exit(summary.suites.fail || summary.suites.not_run ? 1 : 0);

@@ -1,0 +1,109 @@
+/* /api/operator/push-subscription — register a phone for Operator alerts.
+
+   FOUNDATION ONLY. This stores and removes subscriptions; nothing sends yet.
+   See docs/PUSH_NOTIFICATIONS.md for exactly what is still required, and note
+   that the Operator app intentionally offers no "enable notifications" control
+   until sending actually works.
+
+     POST   { endpoint, keys: { p256dh, auth }, categories? }
+     GET    → what is registered for this identity (never the keys)
+     DELETE ?endpoint=…  */
+
+import { handler, ok, badRequest, readJson } from '../../_lib/http.mjs';
+import { requireOperator } from '../../_lib/guard.mjs';
+import { newId, nowIso, audit } from '../../_lib/db.mjs';
+
+const CATEGORIES = [
+  'NEW_ORDER_NEEDS_ACK', 'ROUTE_NEEDS_APPROVAL', 'RELOAD_OR_LOGISTICS',
+  'UNPAID_OR_MISMATCH', 'SERIOUS_CUSTOMER_OR_SAFETY'
+];
+
+export const onRequestPost = handler(async (context) => {
+  const { denied, actor, db } = await requireOperator(context);
+  if (denied) return denied;
+
+  const body = await readJson(context.request);
+  if (body === null) return badRequest('Body is not valid JSON');
+
+  const endpoint = String(body.endpoint || '').trim();
+  const keys = body.keys || {};
+  const p256dh = String(keys.p256dh || '').trim();
+  const auth = String(keys.auth || '').trim();
+  if (!endpoint || !p256dh || !auth) {
+    return badRequest('endpoint and keys.p256dh and keys.auth are all required');
+  }
+
+  /* Unknown categories are dropped rather than stored — a typo must not become
+     a category that silently never fires. */
+  const wanted = Array.isArray(body.categories)
+    ? body.categories.filter((c) => CATEGORIES.includes(String(c).toUpperCase()))
+    : CATEGORIES;
+
+  const ts = nowIso();
+  const existing = await db.prepare(
+    `SELECT id FROM push_subscriptions WHERE endpoint = ?`
+  ).bind(endpoint).first();
+
+  if (existing) {
+    await db.prepare(
+      `UPDATE push_subscriptions
+          SET p256dh = ?, auth = ?, categories_json = ?, identity = ?,
+              operator_device_id = ?, active = 1, last_error = NULL
+        WHERE id = ?`
+    ).bind(p256dh, auth, JSON.stringify(wanted), actor.identity,
+      actor.deviceId || null, existing.id).run();
+    return ok({ subscription_id: existing.id, updated: true, categories: wanted, delivery: 'NOT_YET_IMPLEMENTED' });
+  }
+
+  const id = newId('push');
+  await db.prepare(
+    `INSERT INTO push_subscriptions
+       (id, operator_device_id, identity, endpoint, p256dh, auth, categories_json, active, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`
+  ).bind(id, actor.deviceId || null, actor.identity, endpoint, p256dh,
+    auth, JSON.stringify(wanted), ts).run();
+
+  await audit(db, {
+    actorType: 'OPERATOR', actorId: actor.identity, action: 'PUSH_SUBSCRIBE',
+    entityType: 'push_subscription', entityId: id, after: { categories: wanted }
+  });
+
+  return ok({
+    subscription_id: id, created: true, categories: wanted,
+    delivery: 'NOT_YET_IMPLEMENTED',
+    note: 'Stored. Nothing is delivered until VAPID keys and a sender exist — see docs/PUSH_NOTIFICATIONS.md.'
+  });
+});
+
+export const onRequestGet = handler(async (context) => {
+  const { denied, db } = await requireOperator(context);
+  if (denied) return denied;
+  /* Keys are never returned: they are credentials for talking to that phone. */
+  const { results = [] } = await db.prepare(
+    `SELECT id, identity, operator_device_id, categories_json, active, created_at, last_used_at, last_error
+       FROM push_subscriptions ORDER BY created_at DESC`
+  ).all();
+  return ok({
+    subscriptions: results.map((r) => ({
+      ...r,
+      categories: (() => { try { return JSON.parse(r.categories_json || '[]'); } catch { return []; } })(),
+      categories_json: undefined
+    })),
+    delivery: 'NOT_YET_IMPLEMENTED',
+    available_categories: CATEGORIES
+  });
+});
+
+export const onRequestDelete = handler(async (context) => {
+  const { denied, actor, db } = await requireOperator(context);
+  if (denied) return denied;
+  const url = new URL(context.request.url);
+  const endpoint = url.searchParams.get('endpoint');
+  if (!endpoint) return badRequest('endpoint is required');
+  await db.prepare(`UPDATE push_subscriptions SET active = 0 WHERE endpoint = ?`).bind(endpoint).run();
+  await audit(db, {
+    actorType: 'OPERATOR', actorId: actor.identity, action: 'PUSH_UNSUBSCRIBE',
+    entityType: 'push_subscription', entityId: null, after: { active: 0 }
+  });
+  return ok({ unsubscribed: true });
+});

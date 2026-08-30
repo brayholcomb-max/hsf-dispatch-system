@@ -1,0 +1,96 @@
+/* /api/operator/settings — business timing the owner controls.
+
+   Deliberately small. Things that are genuinely the owner's call live here so
+   changing them does not require a deploy; things that are a business RULE
+   (payment before review, one standards revision per approval) do not, because
+   those should not be quietly adjustable.
+
+     GET            → current settings, with defaults filled in
+     POST { key, value }  → update one group */
+
+import { handler, ok, badRequest, readJson } from '../../_lib/http.mjs';
+import { requireOperator } from '../../_lib/guard.mjs';
+import { nowIso, audit } from '../../_lib/db.mjs';
+
+const DEFAULTS = {
+  communications: {
+    /* Hours an unacknowledged order may sit before TODAY calls it OVERDUE.
+       The owner's rule is same-day, or the following morning if it came in
+       late, so 18 hours is that rule expressed conservatively. */
+    ack_due_hours: 18,
+    /* When the day-before update should be out by. */
+    day_before_send_by: '18:00'
+  }
+};
+
+const NUMERIC = { ack_due_hours: [1, 72] };
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export const onRequestGet = handler(async (context) => {
+  const { denied, db } = await requireOperator(context);
+  if (denied) return denied;
+
+  const { results = [] } = await db.prepare(
+    `SELECT key, value_json, updated_at, updated_by FROM operator_settings`
+  ).all();
+
+  const out = JSON.parse(JSON.stringify(DEFAULTS));
+  const meta = {};
+  for (const row of results) {
+    try {
+      if (out[row.key]) Object.assign(out[row.key], JSON.parse(row.value_json));
+      else out[row.key] = JSON.parse(row.value_json);
+      meta[row.key] = { updated_at: row.updated_at, updated_by: row.updated_by };
+    } catch { /* a corrupted row falls back to the default rather than 500ing */ }
+  }
+
+  return ok({ settings: out, defaults: DEFAULTS, updated: meta });
+});
+
+export const onRequestPost = handler(async (context) => {
+  const { denied, actor, db } = await requireOperator(context);
+  if (denied) return denied;
+
+  const body = await readJson(context.request);
+  if (body === null) return badRequest('Body is not valid JSON');
+
+  const key = String(body.key || '').trim();
+  if (!DEFAULTS[key]) return badRequest('Unknown settings group: ' + key);
+  const value = body.value;
+  if (!value || typeof value !== 'object') return badRequest('value must be an object');
+
+  /* Validate before storing: a bad time string here would make every due card
+     read OVERDUE, which is the kind of quiet wrongness that erodes trust in the
+     whole screen. */
+  const merged = { ...DEFAULTS[key] };
+  for (const [k, v] of Object.entries(value)) {
+    if (!(k in DEFAULTS[key])) return badRequest('Unknown setting: ' + k);
+    if (NUMERIC[k]) {
+      const n = Number(v);
+      if (!Number.isFinite(n) || n < NUMERIC[k][0] || n > NUMERIC[k][1]) {
+        return badRequest(k + ' must be between ' + NUMERIC[k][0] + ' and ' + NUMERIC[k][1]);
+      }
+      merged[k] = n;
+    } else if (k === 'day_before_send_by') {
+      if (!TIME_RE.test(String(v))) return badRequest('day_before_send_by must look like 18:00');
+      merged[k] = String(v);
+    } else {
+      merged[k] = v;
+    }
+  }
+
+  const ts = nowIso();
+  await db.prepare(
+    `INSERT INTO operator_settings (key, value_json, updated_at, updated_by)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json,
+       updated_at = excluded.updated_at, updated_by = excluded.updated_by`
+  ).bind(key, JSON.stringify(merged), ts, actor.identity).run();
+
+  await audit(db, {
+    actorType: 'OPERATOR', actorId: actor.identity, action: 'SETTINGS_UPDATE',
+    entityType: 'operator_settings', entityId: key, after: merged
+  });
+
+  return ok({ key, settings: merged, updated_by: actor.identity, updated_at: ts });
+});

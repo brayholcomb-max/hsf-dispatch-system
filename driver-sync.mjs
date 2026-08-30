@@ -1,0 +1,566 @@
+/* Driver-side integration adapter for the shared data layer.
+   PASS 5.0A: NOT WIRED INTO THE DRIVER APP. index.html does not load this file,
+   so Driver build 4.6.1 behaves exactly as it does today.
+
+   FEATURE FLAG
+     HSF_SHARED_DATA_ENABLED defaults to false. With the flag off, every entry
+     point here returns { enabled: false } and touches nothing.
+
+   WHAT IT DOES WHEN ENABLED (local dev only for now)
+     1. GET /api/driver/route/current with the device token.
+     2. Transform the approved route snapshot into the Driver app's own stop
+        shape — so no driver ever retypes a customer order.
+     3. Store it locally so the route works offline like any other route.
+
+   SAFETY RULES THAT ARE NOT NEGOTIABLE
+     * An in-progress route is NEVER silently replaced.
+     * A newer route version surfaces as "UPDATED ROUTE AVAILABLE" and waits
+       for explicit acceptance.
+     * Accepting an update rewrites only stops the driver has not started.
+       Started and completed stops are protected and reported back.
+     * Offline: the current local route is preserved untouched. */
+
+export const HSF_SHARED_DATA_ENABLED = false;
+
+/* Runtime config. Local dev flips `enabled` explicitly; nothing flips it in a
+   shipped build because this module is not loaded by a shipped build. */
+const config = {
+  enabled: HSF_SHARED_DATA_ENABLED,
+  baseUrl: '',
+  deviceToken: '',
+  fetchImpl: (typeof fetch === 'function' ? fetch.bind(globalThis) : null)
+};
+
+export function configureSharedData(opts = {}) {
+  if (typeof opts.enabled === 'boolean') config.enabled = opts.enabled;
+  if (typeof opts.baseUrl === 'string') config.baseUrl = opts.baseUrl.replace(/\/$/, '');
+  if (typeof opts.deviceToken === 'string') config.deviceToken = opts.deviceToken;
+  if (typeof opts.fetchImpl === 'function') config.fetchImpl = opts.fetchImpl;
+  return { ...config, fetchImpl: undefined };
+}
+
+export function sharedDataEnabled() { return !!config.enabled; }
+
+/* ---------- transform ---------- */
+
+/* Map the server's operational snapshot onto the Driver app's stop-card fields.
+   Names on the right are the Driver app's own field names (see newStop() in
+   app.js). Deliberately partial: `flow`, `result`, `std` and `id` are created
+   by the Driver app's own newStop() so the wizard, gates, and standards
+   snapshot logic stay the single source of truth. */
+export function stopSeedFromSnapshot(remoteStop) {
+  const s = (remoteStop && remoteStop.snapshot) || {};
+  const unknownToBlank = (v) => (!v || v === 'UNKNOWN' ? '' : v);
+  return {
+    /* shared-data provenance: how a completion event finds its route stop */
+    sharedStopId: remoteStop.stop_id || '',
+    sharedOrderId: remoteStop.order_id || '',
+    sharedRouteVersion: s.route_version || null,
+
+    name: s.name || '',
+    /* Only ever the title the Operator actually recorded. Never guessed — the
+       texts fall back to a natural first-name greeting when it is blank. */
+    title: s.title || '',
+    phone: s.phone || '',
+    address: s.address || '',
+    pkg: unknownToBlank(s.pkg),
+    /* CANONICAL ITEM LINES ON THE PHONE (5.0H.14, Gate 1, finding C).
+
+       The snapshot has carried `items` since 0018 and nothing on the phone
+       read them, so a Sophomore + Junior arrived as the single word MIXED and
+       every count, photo check and correction downstream treated it as one
+       package. `pkg` stays as the legacy projection — the phone still shows it
+       where a one-word label is genuinely what is wanted — but the LINES are
+       what the driver works from.
+
+       Normalised here, once, at the boundary: quantity is a real number,
+       custom pieces survive, and the order the Operator recorded is the order
+       the driver sees. */
+    items: Array.isArray(s.items)
+      ? s.items.map((it, i) => ({
+          package: String(it.package || '').toUpperCase(),
+          quantity: Math.max(1, Number(it.quantity) || 1),
+          customPieces: it.custom_pieces == null ? null : Number(it.custom_pieces),
+          seq: it.seq == null ? i + 1 : Number(it.seq),
+          /* Per-line delivery progress. A driver carrying two Juniors has two
+             things to bring, and one tick for both is how one gets left in the
+             truck. */
+          done: 0
+        }))
+      : null,
+    /* The standards revision the amount was frozen at, kept so the phone can
+       never quietly re-price a route against today's numbers. */
+    standardsRev: s.standards_rev || remoteStop.standards_rev || null,
+    /* The order revision this route was built from. A correction sends it back
+       as `expected_revision`, so a phone that has been in a dead spot since
+       the Operator edited the order is told to sync rather than overwriting a
+       decision the driver never saw. */
+    /* THE LIVE VALUE WINS — that was the bug (5.0H.16).
+
+       This read the SNAPSHOT's revision first. A snapshot is frozen when the
+       day is committed, and committing it changes the order (status →
+       ASSIGNED), which bumps the revision — so the frozen number is stale the
+       instant it is written, and every correction on an approved route was
+       refused as "the Operator changed this order" when nobody had.
+
+       The token has to be the revision at DOWNLOAD, because the download is
+       what the driver has actually seen. The snapshot value is only a fallback
+       for a route pulled by a build that did not send the live one. */
+    orderRevision: remoteStop.order_revision != null ? remoteStop.order_revision
+      : (s.order_revision != null ? s.order_revision : null),
+    /* GATE 4 (5.0H.18): which truckload this customer is on, and how much of
+       the truck they take. A reload sits wherever this changes. */
+    loadIndex: remoteStop.load_index == null ? 1 : Number(remoteStop.load_index),
+    loadJe: remoteStop.load_je == null ? null : Number(remoteStop.load_je),
+    customDesc: '',
+    /* Dollar string, never a float — matches the Driver app's amountDue field.
+       Blank means "price it from the current standard", which is exactly what
+       the app already does. */
+    amountDue: remoteStop.amount_due_display || '',
+    service: unknownToBlank(s.service),
+    expectedHome: unknownToBlank(s.expected_home),
+    reviewStatus: unknownToBlank(s.review_status),
+    reviewOnFile: '',
+    placement: s.placement_access || '',
+    windowPart: unknownToBlank(s.time_window),
+    timeCommit: s.time_commitment || '',
+    notes: s.notes || '',
+    lastToldEta: ''                             // optional by design; the ETA text sets it
+  };
+}
+
+/* ---------- plan ---------- */
+
+/* A local stop counts as STARTED once the service clock has run or its status
+   left PENDING. Those are the stops an update must never rewrite. */
+export function stopStarted(localStop) {
+  if (!localStop) return false;
+  if (localStop.status && localStop.status !== 'PENDING') return true;
+  const f = localStop.flow || {};
+  return !!(f.serviceStartedAt || f.parked || f.etaTextSent || f.startedDriving);
+}
+
+/* Decide what a sync should do. Pure function: no I/O, no mutation — the
+   caller shows the plan to the driver and only then applies it. */
+export function planRouteSync(local, remote) {
+  const localRoute = (local && local.sharedRoute) || null;
+  const localStops = (local && local.stops) || [];
+
+  if (!remote || !remote.route) return { action: 'NO_ROUTE', reason: 'No approved route is assigned yet' };
+
+  const remoteStops = remote.stops || [];
+  const sameRoute = localRoute && localRoute.route_id === remote.route.route_id;
+
+  if (!localRoute) {
+    return {
+      action: 'INSTALL',
+      routeId: remote.route.route_id,
+      version: remote.route.version,
+      add: remoteStops.slice(),
+      update: [], protectedStops: [], remove: [],
+      reason: 'No shared route on this phone yet'
+    };
+  }
+
+  /* THE VERSION IS NOT THE ONLY THING THAT CAN CHANGE (5.0H.19).
+
+     This returned UP_TO_DATE on a matching version WITHOUT ever comparing the
+     stops. The Operator's manual route editor
+     (functions/api/operator/routes/[routeId]/stops.js) deliberately holds the
+     approved version until re-approval — that is asserted behaviour, so the
+     driver can tell "this is the day I was sent" — and it can add or remove
+     stops on an approved route. Those two facts together meant a customer could
+     be taken off a driver's route, or added to it, and the phone would compare
+     one number, see no difference, and never look at the list. The driver would
+     drive to somebody who was cancelled, or never hear about somebody who was
+     added.
+
+     The version is still the primary signal. But when it matches, the stop SET
+     is compared as well, and a genuine difference is an update the driver is
+     told about. Identical version AND identical stops is the only thing that is
+     actually up to date. */
+  if (sameRoute && Number(localRoute.version) === Number(remote.route.version)) {
+    /* AN ORDERED FINGERPRINT, NOT A SET.
+
+       Comparing WHICH customers are on the route caught an added or removed one
+       and missed everything else — reversing two stops, or a changed load band,
+       are identical as sets and are both things the driver has to know.
+
+       Compared on the fields a local stop genuinely carries after
+       `stopSeedFromSnapshot`: the order, the stop identity and the truckload
+       band, in delivery order. Money and snapshot contents are deliberately not
+       in here: the local and remote shapes differ, and a comparison across two
+       shapes would report a change on every sync. */
+    const localPrint = localStops
+      .filter((ls) => ls.sharedOrderId)
+      .map((ls) => [ls.sharedOrderId, ls.sharedStopId || '',
+        ls.loadIndex === undefined || ls.loadIndex === null ? 1 : ls.loadIndex].join('~'))
+      .join('|');
+    const remotePrint = remoteStops
+      .map((rs) => [rs.order_id, rs.stop_id || '',
+        rs.load_index === undefined || rs.load_index === null ? 1 : rs.load_index].join('~'))
+      .join('|');
+    const sameStops = localPrint === remotePrint;
+
+    if (sameStops) {
+      return {
+        action: 'UP_TO_DATE',
+        routeId: remote.route.route_id,
+        version: remote.route.version,
+        add: [], update: [], protectedStops: [], remove: []
+      };
+    }
+    /* Falls through to the diff below, which builds the add/remove lists and
+       protects anything the driver has already started. */
+  }
+
+  /* Either a new version of the same route, or a different route entirely. */
+  const byOrder = new Map();
+  localStops.forEach((ls) => { if (ls.sharedOrderId) byOrder.set(ls.sharedOrderId, ls); });
+
+  const add = [], update = [], protectedStops = [];
+  remoteStops.forEach((rs) => {
+    const localMatch = byOrder.get(rs.order_id);
+    if (!localMatch) { add.push(rs); return; }
+    if (stopStarted(localMatch)) { protectedStops.push({ remote: rs, local: localMatch, why: 'ALREADY_STARTED' }); return; }
+    update.push({ remote: rs, local: localMatch });
+  });
+
+  const remoteOrderIds = new Set(remoteStops.map((rs) => rs.order_id));
+  const remove = localStops.filter((ls) => ls.sharedOrderId && !remoteOrderIds.has(ls.sharedOrderId))
+    .map((ls) => ({ local: ls, started: stopStarted(ls) }));
+
+  return {
+    action: 'UPDATE_AVAILABLE',
+    routeId: remote.route.route_id,
+    version: remote.route.version,
+    fromVersion: localRoute.version,
+    differentRoute: !sameRoute,
+    add, update, protectedStops,
+    remove: remove.filter((r) => !r.started),
+    keptBecauseStarted: remove.filter((r) => r.started).map((r) => r.local),
+    reason: sameRoute
+      ? (Number(localRoute.version) === Number(remote.route.version)
+          ? 'The Operator changed which customers are on your route'
+          : 'The operator changed your route — version ' + remote.route.version)
+      : 'A different route is now assigned to you'
+  };
+}
+
+/* The approved day's load structure, kept on the shift so every screen can
+   read it without another request. */
+export function routeShapeFromRemote(remote) {
+  const r = (remote && remote.route) || {};
+  return {
+    loadCount: r.load_count == null ? 1 : Number(r.load_count),
+    capacityJe: r.capacity_je == null ? null : Number(r.capacity_je),
+    stopOrderBasis: r.stop_order_basis || 'CAPACITY AND WORKLOAD SUGGESTION, NOT ROAD ORDER',
+    routeVersion: r.version == null ? null : Number(r.version),
+    routeId: r.route_id || '',
+    routeDate: r.route_date || ''
+  };
+}
+
+/* Apply a plan. `makeStop` must be the Driver app's own newStop factory, so a
+   synced stop is indistinguishable from a hand-entered one. Returns the new
+   stops array plus a summary; never mutates its inputs. */
+export function applyRouteSync(local, remote, plan, makeStop) {
+  if (!plan || plan.action === 'UP_TO_DATE' || plan.action === 'NO_ROUTE') {
+    return { changed: false, stops: (local && local.stops) || [], summary: plan };
+  }
+
+  const stops = ((local && local.stops) || []).slice();
+  const indexByOrder = new Map();
+  stops.forEach((s, i) => { if (s.sharedOrderId) indexByOrder.set(s.sharedOrderId, i); });
+
+  /* Remove only unstarted stops the operator took off the route. */
+  const removeIds = new Set((plan.remove || []).map((r) => r.local.sharedOrderId));
+  const kept = stops.filter((s) => !(s.sharedOrderId && removeIds.has(s.sharedOrderId)));
+
+  /* Rewrite unstarted stops in place — same local id, so anything referencing
+     the stop (resume card, outbox entries) keeps pointing at the right thing. */
+  (plan.update || []).forEach(({ remote: rs, local: ls }) => {
+    const target = kept.find((s) => s.sharedOrderId === ls.sharedOrderId);
+    if (target) Object.assign(target, stopSeedFromSnapshot(rs));
+  });
+
+  /* Add the new ones. */
+  (plan.add || []).forEach((rs) => {
+    const fresh = typeof makeStop === 'function' ? makeStop() : {};
+    Object.assign(fresh, stopSeedFromSnapshot(rs));
+    kept.push(fresh);
+  });
+
+  /* Order by the operator's sequence, with any locally-added manual stops last. */
+  const seqOf = new Map((remote.stops || []).map((rs) => [rs.order_id, Number(rs.stop_sequence) || 999]));
+  kept.sort((a, b) => (seqOf.get(a.sharedOrderId) ?? 999) - (seqOf.get(b.sharedOrderId) ?? 999));
+
+  return {
+    changed: true,
+    stops: kept,
+    sharedRoute: Object.assign({
+      route_id: remote.route.route_id,
+      route_date: remote.route.route_date,
+      version: remote.route.version,
+      synced_at: new Date().toISOString()
+    }, routeShapeFromRemote(remote)),
+    summary: {
+      action: plan.action,
+      added: (plan.add || []).length,
+      updated: (plan.update || []).length,
+      removed: (plan.remove || []).length,
+      protectedStops: (plan.protectedStops || []).length
+    }
+  };
+}
+
+/* ---------- fetch ---------- */
+
+/* Returns { enabled:false } when the flag is off, { offline:true } when the
+   network failed (local route preserved), or { ok:true, remote }. */
+export async function fetchAssignedRoute() {
+  if (!config.enabled) return { enabled: false };
+  if (!config.deviceToken) return { ok: false, error: 'NO_DEVICE_TOKEN' };
+  if (!config.fetchImpl) return { ok: false, error: 'NO_FETCH' };
+
+  /* 5.0F: bounded, for the same reason as everywhere else — a route check that
+     never returns is worse than one that fails, because the caller waits. */
+  const controller = (typeof AbortController === 'function') ? new AbortController() : null;
+  const deadline = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, 8000) : null;
+
+  let res;
+  try {
+    res = await config.fetchImpl(config.baseUrl + '/api/driver/route/current', {
+      headers: { Authorization: 'Bearer ' + config.deviceToken },
+      ...(controller ? { signal: controller.signal } : {})
+    });
+  } catch {
+    /* Offline, or the deadline fired. Either way the answer is the same: keep
+       whatever is already on the phone and carry on with the route. */
+    return { ok: false, offline: true, error: 'OFFLINE' };
+  } finally {
+    if (deadline) clearTimeout(deadline);
+  }
+
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+
+  if (res.status === 404) return { ok: false, error: 'NO_ROUTE_ASSIGNED' };
+  if (res.status === 401 || res.status === 403) return { ok: false, error: 'DEVICE_NOT_AUTHORIZED' };
+  if (!res.ok || !data || data.ok === false) {
+    return { ok: false, error: (data && data.error && data.error.message) || ('HTTP ' + res.status) };
+  }
+  return { ok: true, remote: data };
+}
+
+/* Convenience wrapper: fetch + plan in one call, for a SYNC ASSIGNED ROUTE
+   button. Applying the plan stays a separate, explicit step. */
+export async function checkForAssignedRoute(localShift) {
+  const fetched = await fetchAssignedRoute();
+  if (!fetched.ok) return fetched;
+  return { ok: true, remote: fetched.remote, plan: planRouteSync(localShift, fetched.remote) };
+}
+
+/* Browser convenience: if a page loads this as a module, expose it under the
+   app's existing namespace without touching anything else. */
+if (typeof globalThis !== 'undefined') {
+  const ns = (globalThis.HSF = globalThis.HSF || {});
+  ns.sharedData = {
+    HSF_SHARED_DATA_ENABLED, configureSharedData, sharedDataEnabled,
+    stopSeedFromSnapshot, stopStarted, planRouteSync, applyRouteSync,
+    routeShapeFromRemote, fetchLoads, recordLoadEvent,
+    fetchAssignedRoute, checkForAssignedRoute
+  };
+}
+
+/* THE DRIVER'S OWN TRUCK, ON THE SERVER (5.0H.13, Gate 1, finding A).
+
+   The Driver app has always had a truck form. It wrote `settings.truck` in
+   localStorage, where no planner could ever see it, while
+   `/api/driver/truck` — built in 5.0H.12 — had literally zero non-test
+   callers. So a driver could fill in their truck, see READY on their own
+   phone, and the Operator's board would still say CAPACITY UNKNOWN. Two
+   truths, no connection between them, and the app said the Operator would
+   "research its real capacity" as though that were a workflow.
+
+   These two functions are that connection. The server profile is the only
+   truth; the local copy becomes a draft that is clearly labelled as one. */
+export async function fetchTruckProfile() {
+  if (!config.enabled) return { enabled: false };
+  if (!config.deviceToken) return { ok: false, error: 'NO_DEVICE_TOKEN' };
+  if (!config.fetchImpl) return { ok: false, error: 'NO_FETCH' };
+
+  const controller = (typeof AbortController === 'function') ? new AbortController() : null;
+  const deadline = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, 8000) : null;
+  let res;
+  try {
+    res = await config.fetchImpl(config.baseUrl + '/api/driver/truck', {
+      headers: { Authorization: 'Bearer ' + config.deviceToken },
+      ...(controller ? { signal: controller.signal } : {})
+    });
+  } catch {
+    return { ok: false, offline: true, error: 'OFFLINE' };
+  } finally {
+    if (deadline) clearTimeout(deadline);
+  }
+
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+  if (res.status === 401 || res.status === 403) {
+    return { ok: false, error: 'DEVICE_NOT_AUTHORIZED' };
+  }
+  if (!res.ok || !data || data.ok !== true) {
+    return { ok: false, error: (data && data.error && data.error.code) || 'TRUCK_FETCH_FAILED',
+      message: (data && data.error && data.error.message) || 'Could not read your truck' };
+  }
+  return { ok: true, profile: data.profile, ready: data.ready, needs: data.needs,
+    vocabulary: data.vocabulary };
+}
+
+/* `writeKey` makes an offline replay a no-op rather than a second write, so
+   the outbox can retry as often as it likes. */
+export async function saveTruckProfile(payload) {
+  if (!config.enabled) return { enabled: false };
+  if (!config.deviceToken) return { ok: false, error: 'NO_DEVICE_TOKEN' };
+  if (!config.fetchImpl) return { ok: false, error: 'NO_FETCH' };
+
+  const controller = (typeof AbortController === 'function') ? new AbortController() : null;
+  const deadline = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, 10000) : null;
+  let res;
+  try {
+    res = await config.fetchImpl(config.baseUrl + '/api/driver/truck', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + config.deviceToken,
+                 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      ...(controller ? { signal: controller.signal } : {})
+    });
+  } catch {
+    /* PENDING SYNC, not lost: the caller keeps the draft and retries. */
+    return { ok: false, offline: true, error: 'OFFLINE' };
+  } finally {
+    if (deadline) clearTimeout(deadline);
+  }
+
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+  if (res.status === 401 || res.status === 403) {
+    return { ok: false, error: 'DEVICE_NOT_AUTHORIZED' };
+  }
+  if (!res.ok || !data || data.ok !== true) {
+    /* A refusal from the capacity rules is not an error to swallow — it is the
+       exact sentence the driver needs to read. */
+    return { ok: false, error: (data && data.error && data.error.code) || 'TRUCK_SAVE_FAILED',
+      message: (data && data.error && data.error.message) || 'Could not save your truck' };
+  }
+  return { ok: true, profile: data.profile, ready: data.ready, note: data.note };
+}
+
+/* ---------------------------------------------------------------------------
+   THE CALLS THE DRIVER'S SCREENS MAKE (5.0H.16, Gates 3 and 5)
+
+   Four endpoints existed with zero callers in either app. An endpoint with a
+   passing test is not a workflow, and this project has now made that mistake
+   three times — the truck profile, the readiness service, and the correction
+   contract. These are the functions the real screens use.
+   --------------------------------------------------------------------------- */
+
+async function driverPost(path, payload, timeoutMs = 10000) {
+  if (!config.enabled) return { enabled: false };
+  if (!config.deviceToken) return { ok: false, error: 'NO_DEVICE_TOKEN' };
+  if (!config.fetchImpl) return { ok: false, error: 'NO_FETCH' };
+
+  const controller = (typeof AbortController === 'function') ? new AbortController() : null;
+  const deadline = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, timeoutMs) : null;
+  let res;
+  try {
+    res = await config.fetchImpl(config.baseUrl + path, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + config.deviceToken,
+                 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      ...(controller ? { signal: controller.signal } : {})
+    });
+  } catch {
+    /* Offline is not failure — the caller queues and replays with the same
+       write key, which the server treats as one action however many times it
+       arrives. */
+    return { ok: false, offline: true, error: 'OFFLINE' };
+  } finally {
+    if (deadline) clearTimeout(deadline);
+  }
+
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+  if (res.status === 401 || res.status === 403) return { ok: false, error: 'DEVICE_NOT_AUTHORIZED' };
+  if (!res.ok || !data || data.ok !== true) {
+    return { ok: false,
+      error: (data && data.error && data.error.code) || 'REQUEST_FAILED',
+      message: (data && data.error && data.error.message) || 'That did not save',
+      reloadRequired: !!(data && (data.reload_required ||
+        (data.error && data.error.reload_required))) };
+  }
+  return { ok: true, data };
+}
+
+async function driverGet(path, timeoutMs = 8000) {
+  if (!config.enabled) return { enabled: false };
+  if (!config.deviceToken) return { ok: false, error: 'NO_DEVICE_TOKEN' };
+  if (!config.fetchImpl) return { ok: false, error: 'NO_FETCH' };
+  const controller = (typeof AbortController === 'function') ? new AbortController() : null;
+  const deadline = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, timeoutMs) : null;
+  let res;
+  try {
+    res = await config.fetchImpl(config.baseUrl + path, {
+      headers: { Authorization: 'Bearer ' + config.deviceToken },
+      ...(controller ? { signal: controller.signal } : {})
+    });
+  } catch {
+    return { ok: false, offline: true, error: 'OFFLINE' };
+  } finally {
+    if (deadline) clearTimeout(deadline);
+  }
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+  if (res.status === 401 || res.status === 403) return { ok: false, error: 'DEVICE_NOT_AUTHORIZED' };
+  if (!res.ok || !data || data.ok !== true) {
+    return { ok: false, error: (data && data.error && data.error.code) || 'REQUEST_FAILED',
+      message: (data && data.error && data.error.message) || 'Could not read that' };
+  }
+  return { ok: true, data };
+}
+
+/* GATE 3: correct the LINES of a mixed order. The write key is the caller's,
+   so a queued retry is the same correction rather than a second one. */
+export function correctOrderItems({ routeStopId, items, reason, writeKey, expectedRevision }) {
+  return driverPost('/api/driver/order-correction', {
+    route_stop_id: routeStopId, items, reason,
+    write_key: writeKey, expected_revision: expectedRevision
+  }, 12000);
+}
+
+/* GATE 5: the same-day readiness checklist and the gate on leaving. */
+export function fetchReadiness(date) {
+  return driverGet('/api/driver/readiness' + (date ? '?date=' + encodeURIComponent(date) : ''));
+}
+export function recordReadinessItem(payload) {
+  return driverPost('/api/driver/readiness', payload);
+}
+export function requestDeparture({ routeId, date, writeKey }) {
+  return driverPost('/api/driver/readiness',
+    { action: 'DEPART', route_id: routeId, date, write_key: writeKey });
+}
+
+/* GATE 4: the truckload manifests, and the timing of each load.
+
+   `fetchLoads` is a read of what the server banded at approval — the phone
+   never posts a banding, only what happened to it. `recordLoadEvent` carries
+   the caller's write key so a barn with no signal can replay the confirmation
+   without it becoming two. */
+export function fetchLoads(date) {
+  return driverGet('/api/driver/load' + (date ? '?date=' + encodeURIComponent(date) : ''));
+}
+export function recordLoadEvent({ routeId, loadIndex, event, note, writeKey }) {
+  return driverPost('/api/driver/load', {
+    route_id: routeId, load_index: loadIndex, event, note, write_key: writeKey });
+}

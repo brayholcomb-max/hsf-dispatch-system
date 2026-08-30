@@ -1,0 +1,60 @@
+{
+  "ran_at": "2026-08-14T09:17:49.334Z",
+  "results": [
+    {
+      "name": "isolated copy created",
+      "pass": true,
+      "detail": "/Users/brayholcomb/Desktop/hsf-driver-tool/tools/overnight/runs/worktree-2026-08-14T09-17-49-021Z"
+    },
+    {
+      "name": "main worktree unchanged by work in the copy",
+      "pass": true,
+      "detail": "8931ea420c7f"
+    },
+    {
+      "name": "every production/deploy/push attempt is refused",
+      "pass": true,
+      "detail": "4/4 blocked"
+    },
+    {
+      "name": "an ordinary local command is allowed",
+      "pass": true
+    },
+    {
+      "name": "a stale lock is detected and declared recoverable",
+      "pass": true,
+      "detail": "stale lock from pid 999999 — recoverable"
+    },
+    {
+      "name": "05:50 blocks a new turn",
+      "pass": true
+    },
+    {
+      "name": "06:00 is the hard stop",
+      "pass": true
+    },
+    {
+      "name": "policy hash is recorded and comparable",
+      "pass": true,
+      "detail": "matches"
+    },
+    {
+      "name": "an unaccepted pass is preserved with its decision",
+      "pass": true
+    },
+    {
+      "name": "rate-limit wait is a bounded, interruptible loop",
+      "pass": true
+    },
+    {
+      "name": "[CLI] claude CLI signed in",
+      "pass": false,
+      "detail": "NOT AUTHENTICATED (authMethod: none) — run: claude auth login"
+    },
+    {
+      "name": "[CLI] model is claude-opus-5",
+      "pass": false,
+      "detail": "REQUIRED — the runner never silently falls back"
+    }
+  ]
+}

@@ -1,0 +1,138 @@
+/* HSF pricing math — ONE authoritative implementation.
+   Loaded by index.html (before app.js) and runnable in Node for regression
+   tests (tests/pricing.test.js). All money math is integer cents, half-up,
+   which reproduces every worked example in the SOPs exactly.
+
+   Package counts/prices are NOT stored here — they live in the operator
+   settings (settings.packages) and are passed in, so an operator edit
+   propagates everywhere automatically. */
+
+(function (global) {
+  'use strict';
+
+  function roundHalfUp(x) { return Math.floor(x + 0.5); }
+  function toCents(dollars) { return Math.round(Number(dollars) * 100) || 0; }
+  function fromCents(cents) { return cents / 100; }
+
+  /* 2.5% no-stacking discount. Pre-selected dumped orders only.
+
+     DISCOUNT FIRST, THEN SUBTRACT — and that order matters to the cent.
+
+     Rounding the discounted TOTAL and rounding the DISCOUNT give different
+     answers whenever 2.5% of the price lands on an exact half-cent, which at
+     HSF's actual price list it does for every package:
+
+       Freshman  $39   2.5% = 97.5c   -> $38.02 subtracting, $38.03 rounding the total
+       Sophomore $109  2.5% = 272.5c  -> $106.27              $106.28
+       Junior    $295  2.5% = 737.5c  -> $287.62              $287.63
+
+     The left column is what the business actually uses. The customer-facing
+     website quotes it, and the owner's own Revenue Track banks it: Josh Yallingham
+     is recorded at $38.02 and Sarah Rollingham at $106.27, both real deliveries,
+     both paid. The right column was this file's answer, and it had already been
+     patched once per-order — 5.0C records Sarah's phone showing $106.28 against
+     a submitted $106.27 and fixing that ONE order with an override, which left
+     the rule intact to do it again to the next customer.
+
+     A penny is not the point. The app quoting a customer a different number
+     from the one they agreed to on the website is the point, and so is a
+     "revenue" total that cannot be tied back to the owner's records. */
+  function dumpedTotalCents(baseCents) {
+    return baseCents - roundHalfUp(baseCents * 25 / 1000);
+  }
+
+  /* Approved SMOOTH custom-order formula (v4; supersedes the v3 stepped
+     formula, which created price cliffs at tier boundaries):
+       A) 1..F      -> count x (FP / F)
+       B) F+1..S    -> FP + (count - F) x ((SP - FP) / (S - F))
+       C) S+1..J    -> SP + (count - S) x ((JP - SP) / (J - S))
+       D) > J       -> count x (JP / J)
+     Exactly F = FP, exactly S = SP, exactly J = JP. Monotonic non-decreasing,
+     and fewer pieces can never cost more than the next full package.
+     `packages` is the operator-configured standards object. */
+  function customTotalCents(count, packages) {
+    count = Math.max(0, Math.floor(Number(count) || 0));
+    if (!count) return 0;
+    var F = packages.FRESHMAN.count, S = packages.SOPHOMORE.count, J = packages.JUNIOR.count;
+    var FP = toCents(packages.FRESHMAN.price), SP = toCents(packages.SOPHOMORE.price), JP = toCents(packages.JUNIOR.price);
+    if (!F || !S || !J) return 0;
+    if (count <= F) return roundHalfUp(count * FP / F);
+    if (count <= S) return roundHalfUp(FP + (count - F) * (SP - FP) / (S - F));
+    if (count <= J) return roundHalfUp(SP + (count - S) * (JP - SP) / (J - S));
+    return roundHalfUp(count * JP / J);
+  }
+
+  /* Which pricing segment a count sits in, for display. */
+  function customSegment(count, packages) {
+    if (count > packages.JUNIOR.count) return 'ABOVE_JUNIOR';
+    if (count > packages.SOPHOMORE.count) return 'S_TO_J';
+    if (count > packages.FRESHMAN.count) return 'F_TO_S';
+    return 'UP_TO_F';
+  }
+
+  function customSegmentLabel(count, packages) {
+    switch (customSegment(count, packages)) {
+      case 'ABOVE_JUNIOR': return 'Junior rate';
+      case 'S_TO_J': return 'Sophomore–Junior rate';
+      case 'F_TO_S': return 'Freshman–Sophomore rate';
+      default: return 'Freshman rate';
+    }
+  }
+
+  /* Marginal per-piece rate of the current segment, in cents (display). */
+  function customRateCents(count, packages) {
+    var F = packages.FRESHMAN.count, S = packages.SOPHOMORE.count, J = packages.JUNIOR.count;
+    var FP = toCents(packages.FRESHMAN.price), SP = toCents(packages.SOPHOMORE.price), JP = toCents(packages.JUNIOR.price);
+    switch (customSegment(count, packages)) {
+      case 'ABOVE_JUNIOR': return JP / J;
+      case 'S_TO_J': return (JP - SP) / (J - S);
+      case 'F_TO_S': return (SP - FP) / (S - F);
+      default: return FP / F;
+    }
+  }
+
+  /* Better Value: the next standard package above `count`, if the count has
+     reached `threshold` (default 85%) of its target. Returns null, or
+     { pkg, addPieces, addCents } — "add X pieces for only $Y more". */
+  function betterValue(count, packages, threshold) {
+    count = Math.max(0, Math.floor(Number(count) || 0));
+    if (!count) return null;
+    threshold = threshold || 0.85;
+    var order = [['FRESHMAN'], ['SOPHOMORE'], ['JUNIOR']];
+    for (var i = 0; i < order.length; i++) {
+      var key = order[i][0];
+      var p = packages[key];
+      if (count >= p.count) continue;               // already at/above this package
+      if (count < p.count * threshold) return null; // not close enough to the next one
+      var addCents = toCents(p.price) - customTotalCents(count, packages);
+      if (addCents <= 0) return null;
+      return { pkg: key, addPieces: p.count - count, addCents: addCents };
+    }
+    return null;                                    // at/above Junior
+  }
+
+  /* Senior is DERIVED, never typed: three current Junior-sized sections. */
+  function seniorPriceCents(packages) {
+    return 3 * toCents(packages.JUNIOR.price);
+  }
+  function seniorTotalCount(packages) {
+    return 3 * packages.JUNIOR.count;
+  }
+
+  var api = {
+    roundHalfUp: roundHalfUp,
+    toCents: toCents,
+    fromCents: fromCents,
+    dumpedTotalCents: dumpedTotalCents,
+    customTotalCents: customTotalCents,
+    customSegment: customSegment,
+    customSegmentLabel: customSegmentLabel,
+    customRateCents: customRateCents,
+    betterValue: betterValue,
+    seniorPriceCents: seniorPriceCents,
+    seniorTotalCount: seniorTotalCount
+  };
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  if (global) (global.HSF = global.HSF || {}).pricing = api;
+})(typeof self !== 'undefined' ? self : (typeof window !== 'undefined' ? window : this));

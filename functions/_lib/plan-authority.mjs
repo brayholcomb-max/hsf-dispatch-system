@@ -1,0 +1,256 @@
+/* THE SERVER HOLDS THE PLAN IT OFFERED.
+
+   5.0H.4 claimed "the submitted plan is checked against the offered one". It was
+   not. The check was:
+
+       const submittedFingerprint = assignmentsFingerprint(body.assignments);
+       const claimedFingerprint   = String(body.plan_fingerprint || '').trim();
+       if (claimedFingerprint && claimedFingerprint !== submittedFingerprint) …
+
+   Both sides come from the request. A caller that changes the assignments and
+   recomputes the fingerprint passes, and a caller that simply omits
+   `plan_fingerprint` skips the check entirely — the `&&` made it optional. The
+   server never held the plan it had offered, so there was nothing to compare
+   against. It read like a boundary and was a formality.
+
+   What a boundary looks like: GET writes the exact plan to `plan_artifacts` and
+   returns an opaque high-entropy token. POST presents the token; the server
+   loads ITS OWN copy and compares the submitted assignments to the fingerprint
+   stored in that row. Nothing the client sends can change what is on the other
+   side of that comparison.
+
+   The token is also scoped — date, source, data mode, operator — so one cannot
+   be replayed against a different day or a different Operator, and it expires,
+   because a plan worked out three hours ago is not a plan. */
+
+import { newId, nowIso } from './db.mjs';
+import { sha256Hex } from './auth.mjs';
+import { assignmentsFingerprint } from './day-commit.mjs';
+
+/* Long enough that guessing is not a strategy. */
+export function newPlanToken() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return 'plt_' + Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/* A plan is worked out from a moment's facts. Ten minutes is long enough to
+   read it and decide, short enough that the world has probably not moved. The
+   revision check is the real guard; this only stops a token sitting in a tab
+   overnight from being usable at all. */
+export const PLAN_TTL_MS = 10 * 60 * 1000;
+
+/* THE AUTHORITY IS GLOBAL PER DATA MODE, AND CODE DOES NOT ADVANCE IT.
+
+   5.0H.5's revision was per delivery date, advanced by endpoint code in a call
+   AFTER the mutation — five endpoints bumped late, eight writer classes never
+   bumped, and the hash it protected reads orders, drivers, trucks, standards,
+   travel legs and geocodes GLOBALLY, so a "current" date revision proved
+   nothing about most of the inputs anyway.
+
+   Since 0016 the authority is `planning_authority (data_mode, revision)` and
+   AFTER-triggers on every planning-input table advance it inside the writer's
+   own transaction — every writer that exists or will ever exist, including
+   scripts and the intake bridge. There is deliberately no bumpRevision()
+   export any more: application code advancing the counter is exactly the
+   discipline-based model that failed, and anything that needs the revision to
+   move should be writing a planning input, which moves it by trigger. */
+export async function currentRevision(db, _date, dataMode = 'PRODUCTION') {
+  const row = await db.prepare(
+    `SELECT revision FROM planning_authority WHERE data_mode = ?`
+  ).bind(dataMode).first();
+  return row ? Number(row.revision) : 0;
+}
+
+/* The date-scoped half of the composite authority (0017). A date nothing
+   date-scoped has ever touched is revision 0, and 0 is approvable — a fresh
+   Saturday must not need a ceremony before its first plan. */
+export async function currentDateRevision(db, date, dataMode = 'PRODUCTION') {
+  const row = await db.prepare(
+    `SELECT revision FROM planning_authority_dates WHERE delivery_date = ? AND data_mode = ?`
+  ).bind(date, dataMode).first();
+  return row ? Number(row.revision) : 0;
+}
+
+/* Issued by GET. This row IS the plan, as far as approval is concerned. */
+export async function issuePlanArtifact(db, {
+  planId, date, source, dataMode = 'PRODUCTION', operatorId,
+  assignments, eligibleOrderIds, inputHash, standardsRev, travelBasis
+}) {
+  const token = newPlanToken();
+  const ts = nowIso();
+  const expires = new Date(Date.now() + PLAN_TTL_MS).toISOString();
+  const canonical = (assignments || []).map((a) => ({
+    driver_id: String(a.driver_id),
+    stops: (a.stops || []).map((s) => ({ order_id: String(s.order_id) }))
+  }));
+
+  await db.prepare(
+    `INSERT INTO plan_artifacts
+       (plan_token, plan_id, delivery_date, source, data_mode, operator_id,
+        assignments_json, fingerprint, eligible_json, input_hash, plan_revision,
+        date_revision, standards_rev, travel_basis, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(token, planId, date, source, dataMode, operatorId || null,
+    JSON.stringify(canonical), assignmentsFingerprint(canonical),
+    JSON.stringify(eligibleOrderIds || []), inputHash,
+    await currentRevision(db, date, dataMode),
+    await currentDateRevision(db, date, dataMode),
+    standardsRev ?? null, travelBasis || null, ts, expires).run();
+
+  return { token, expires_at: expires, fingerprint: assignmentsFingerprint(canonical) };
+}
+
+export const PLAN_REFUSALS = {
+  NO_TOKEN: 'NO_TOKEN',
+  UNKNOWN_TOKEN: 'UNKNOWN_TOKEN',
+  EXPIRED: 'EXPIRED',
+  ALREADY_USED: 'ALREADY_USED',
+  WRONG_DATE: 'WRONG_DATE',
+  WRONG_SOURCE: 'WRONG_SOURCE',
+  WRONG_MODE: 'WRONG_MODE',
+  WRONG_OPERATOR: 'WRONG_OPERATOR',
+  PLAN_ID_MISMATCH: 'PLAN_ID_MISMATCH',
+  NO_FINGERPRINT: 'NO_FINGERPRINT',
+  ALTERED_PLAN: 'ALTERED_PLAN'
+};
+
+/* THE COMPARISON THAT MATTERS.
+
+   `submitted` is what the caller wants approved. `artifact.fingerprint` is what
+   the server offered, stored server-side. They are compared, and the caller's
+   own `plan_fingerprint` is compared to BOTH — not because it adds security,
+   but because a mismatch there means the client and the server disagree about
+   what is on screen, which is worth refusing on its own. */
+export async function verifyPlanSubmission(db, {
+  token, planId, date, source = 'OPTIMIZER', dataMode = 'PRODUCTION',
+  operatorId, submittedAssignments, claimedFingerprint
+}) {
+  if (!token) {
+    return { ok: false, code: PLAN_REFUSALS.NO_TOKEN,
+      message: 'This approval did not come with the plan HSF issued. Open ROUTES again ' +
+        'and approve from there. Nothing was changed.' };
+  }
+
+  const artifact = await db.prepare(
+    `SELECT * FROM plan_artifacts WHERE plan_token = ?`
+  ).bind(token).first();
+
+  if (!artifact) {
+    return { ok: false, code: PLAN_REFUSALS.UNKNOWN_TOKEN,
+      message: 'HSF does not recognise that plan. Open ROUTES again. Nothing was changed.' };
+  }
+  if (artifact.consumed_at) {
+    return { ok: false, code: PLAN_REFUSALS.ALREADY_USED, artifact,
+      message: 'That plan has already been approved. Nothing was changed a second time.' };
+  }
+  if (Date.parse(artifact.expires_at) < Date.now()) {
+    return { ok: false, code: PLAN_REFUSALS.EXPIRED, artifact,
+      message: 'This plan is more than ten minutes old, so HSF will not approve it without ' +
+        'a fresh look — a driver may have answered since. Open ROUTES again. Nothing was changed.' };
+  }
+  if (artifact.delivery_date !== date) {
+    return { ok: false, code: PLAN_REFUSALS.WRONG_DATE, artifact,
+      message: 'That plan was worked out for ' + artifact.delivery_date + ', not ' + date +
+        '. Nothing was changed.' };
+  }
+  if (String(artifact.source) !== String(source)) {
+    return { ok: false, code: PLAN_REFUSALS.WRONG_SOURCE, artifact,
+      message: 'That plan is the ' + artifact.source.toLowerCase() + ' one, and this approval ' +
+        'claims to be ' + String(source).toLowerCase() + '. Nothing was changed.' };
+  }
+  if (String(artifact.data_mode) !== String(dataMode)) {
+    return { ok: false, code: PLAN_REFUSALS.WRONG_MODE, artifact,
+      message: 'That plan belongs to ' + artifact.data_mode + ' data, not ' + dataMode +
+        '. Nothing was changed.' };
+  }
+  if (artifact.operator_id && operatorId && artifact.operator_id !== operatorId) {
+    return { ok: false, code: PLAN_REFUSALS.WRONG_OPERATOR, artifact,
+      message: 'That plan was issued to a different Operator device. Open ROUTES on this ' +
+        'phone and approve from there. Nothing was changed.' };
+  }
+  if (planId && artifact.plan_id !== planId) {
+    return { ok: false, code: PLAN_REFUSALS.PLAN_ID_MISMATCH, artifact,
+      message: 'The plan id does not match the plan HSF issued. Nothing was changed.' };
+  }
+  if (!claimedFingerprint) {
+    /* Not optional. It was, and that was the hole. */
+    return { ok: false, code: PLAN_REFUSALS.NO_FINGERPRINT, artifact,
+      message: 'This approval did not say which plan it is approving. Nothing was changed.' };
+  }
+
+  const submitted = assignmentsFingerprint(submittedAssignments);
+  if (submitted !== artifact.fingerprint) {
+    return {
+      ok: false, code: PLAN_REFUSALS.ALTERED_PLAN, artifact,
+      message: 'The plan being approved is not the plan HSF worked out — a driver, a stop, ' +
+        'or the order of the stops has changed since it was shown. Nothing was changed. ' +
+        'Open ROUTES again, or use MANUAL ARRANGEMENT if you meant to change it.',
+      server_fingerprint: artifact.fingerprint, submitted_fingerprint: submitted
+    };
+  }
+  if (claimedFingerprint !== artifact.fingerprint) {
+    return {
+      ok: false, code: PLAN_REFUSALS.ALTERED_PLAN, artifact,
+      message: 'The app and HSF disagree about which plan is on screen. Nothing was changed. ' +
+        'Open ROUTES again.',
+      server_fingerprint: artifact.fingerprint, claimed_fingerprint: claimedFingerprint
+    };
+  }
+
+  let eligible = [];
+  try { eligible = JSON.parse(artifact.eligible_json || '[]'); } catch { eligible = []; }
+  let assignments = [];
+  try { assignments = JSON.parse(artifact.assignments_json || '[]'); } catch { assignments = []; }
+
+  return { ok: true, artifact, eligible, assignments };
+}
+
+/* Marking the artifact used goes in the same batch as the commit, so a token
+   cannot be replayed even if two requests arrive at once. */
+export function consumeArtifactStatement(db, token, by) {
+  return db.prepare(
+    `UPDATE plan_artifacts SET consumed_at = ?, consumed_by = ? WHERE plan_token = ?`
+  ).bind(nowIso(), by || 'operator', token);
+}
+
+/* RETENTION. Every ROUTES refresh inserts an artifact and every approval a CAS
+   row; unbounded, that is a slow leak. Pruned opportunistically from the plan
+   GET handler:
+
+     * artifacts EXPIRED more than an hour ago — verification refuses EXPIRED
+       tokens at ten minutes, so nothing in flight can still use one;
+     * artifacts CONSUMED more than seven days ago — plan_commits holds the
+       durable approval evidence, the artifact is only the in-flight copy;
+     * plan_cas rows older than seven days — the trigger has already done its
+       job by then; the row is a receipt.
+
+   Statements, not awaits, so the caller can batch them with the insert of the
+   new artifact — one round trip, and the prune rides the same transaction. */
+export function retentionStatements(db) {
+  const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  return [
+    db.prepare(`DELETE FROM plan_artifacts WHERE consumed_at IS NULL AND expires_at < ?`)
+      .bind(hourAgo),
+    db.prepare(`DELETE FROM plan_artifacts WHERE consumed_at IS NOT NULL AND consumed_at < ?`)
+      .bind(weekAgo),
+    db.prepare(`DELETE FROM plan_cas WHERE created_at < ?`).bind(weekAgo)
+  ];
+}
+
+/* The compare-and-swap row. Its trigger aborts the whole batch if the revision
+   moved, which is what actually closes the race a re-read only narrows. */
+export function casStatement(db, { date, dataMode = 'PRODUCTION', expectedRevision,
+                                   expectedDateRevision, token }) {
+  /* BOTH components, always. An omitted date component binds NULL, and the
+     0017 trigger treats NULL as -1 — which matches nothing, so a stale caller
+     that predates the composite scope fails closed instead of skipping half
+     the assertion. */
+  return db.prepare(
+    `INSERT INTO plan_cas (id, delivery_date, data_mode, expected_rev, expected_date_rev,
+                           plan_token, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).bind(newId('cas'), date, dataMode, expectedRevision,
+    expectedDateRevision ?? null, token || null, nowIso());
+}

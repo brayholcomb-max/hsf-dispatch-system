@@ -1,0 +1,49 @@
+# ── Secrets. Never, under any circumstance. ────────────────────────────────
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+*.key
+*.pem
+**/HSF_OPERATOR_TOKEN*
+**/HSF_BRIDGE_SECRET*
+**/*_TOKEN.txt
+**/*_SECRET.txt
+
+# ── Real production data. ──────────────────────────────────────────────────
+# These are exports of the live database: real customers, real addresses, real
+# phone numbers, and device-token hashes. A private repository is not a reason
+# to put a customer's home address into version control — the people in these
+# files never agreed to that, and "private" is a setting somebody can change.
+backups/
+*.sqlite
+*.sqlite-*
+*.db
+prod-*.json
+prod-*.sql
+hsf-prod-*.sql
+
+# ── Build output and local state. ──────────────────────────────────────────
+node_modules/
+.wrangler/
+deploy/
+dist/
+.DS_Store
+
+# ── Large generated artifacts. ─────────────────────────────────────────────
+# Rebuildable from source; they make the repo enormous and add nothing.
+release/**/*.jsonl
+release/**/*_raw.jsonl
+tools/overnight/runs/
+screenshots/**/*.png
+tests/browser/screenshots/
+
+# ── Deliverable bundles. ───────────────────────────────────────────────────
+*-FULL.zip
+*_ALL_SOURCE.md
+
+# ── Real customer records. ─────────────────────────────────────────────────
+# owner-setup/ holds a live day pulled from production: real customers, real
+# phone numbers, real street addresses. Nothing in it is needed to rebuild the
+# software, and the people in it did not agree to be in a code repository.
+owner-setup/

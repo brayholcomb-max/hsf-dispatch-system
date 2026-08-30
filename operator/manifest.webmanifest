@@ -1,0 +1,17 @@
+{
+  "id": "/operator/",
+  "name": "HSF Operator",
+  "short_name": "Operator",
+  "description": "High School Firewood — Operator: orders, Saturday routes, money, problems.",
+  "start_url": "/operator/",
+  "scope": "/operator/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f7f7f8",
+  "theme_color": "#ba0c2f",
+  "icons": [
+    { "src": "/assets/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/assets/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/assets/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

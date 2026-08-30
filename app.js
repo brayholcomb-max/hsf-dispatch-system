@@ -1,0 +1,7609 @@
+/* High School Firewood Driver Tool
+   Offline-first PWA. No frameworks, no CDN, no backend.
+   SOP content lives in sop-data.js. */
+
+(function () {
+  'use strict';
+
+  var SOP = window.HSF;
+
+  /* =============================================================
+     Utilities
+     ============================================================= */
+
+  function $(sel, root) { return (root || document).querySelector(sel); }
+  function el(id) { return document.getElementById(id); }
+
+  function esc(s) {
+    if (s === null || s === undefined) return '';
+    return String(s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function uid() {
+    return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+
+  /* Money: always two decimals so the operator can reconcile without guessing. */
+  function money(n) {
+    var v = Number(n);
+    if (!isFinite(v)) v = 0;
+    return v.toFixed(2);
+  }
+  function parseMoney(s) {
+    var v = parseFloat(String(s === null || s === undefined ? '' : s).replace(/[^0-9.\-]/g, ''));
+    return isFinite(v) ? v : 0;
+  }
+  /* Money math lives in pricing.js (shared with the Node regression tests).
+     Integer cents. The no-stacking discount is rounded half-up and SUBTRACTED,
+     which is what the website quotes and what the Revenue Track banks
+     ($39 -> $38.02, $109 -> $106.27, $295 -> $287.62), and v3 restores the
+     approved custom-order formula the second pass wrongly removed. */
+  var Pricing = window.HSF.pricing;
+  var roundHalfUp = Pricing.roundHalfUp;
+  var toCents = Pricing.toCents;
+  var fromCents = Pricing.fromCents;
+  var dumpedTotalCents = Pricing.dumpedTotalCents;
+
+  /* Per-stop standards context (v4): every stop is stamped with the package
+     standards it was created under, so an Operator Settings change can never
+     silently reprice or retarget a delivery already in progress. Pass the
+     stop's stamped packages to these helpers; omit for current settings. */
+  function stdPk(s) {
+    return (s && s.std && s.std.packages) ? s.std.packages : settings.packages;
+  }
+  function customTotalCentsNow(count, pkgs) { return Pricing.customTotalCents(count, pkgs || settings.packages); }
+  function seniorPriceCentsNow(pkgs) { return Pricing.seniorPriceCents(pkgs || settings.packages); }
+
+  function pad2(n) { return n < 10 ? '0' + n : String(n); }
+
+  function nowHHMM() {
+    var d = new Date();
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  function hhmmToMinutes(hhmm) {
+    if (!hhmm || !/^\d{1,2}:\d{2}$/.test(hhmm)) return null;
+    var p = hhmm.split(':');
+    return parseInt(p[0], 10) * 60 + parseInt(p[1], 10);
+  }
+
+  function minutesToHHMM(m) {
+    m = ((m % 1440) + 1440) % 1440;
+    return pad2(Math.floor(m / 60)) + ':' + pad2(m % 60);
+  }
+
+  function fmtTime12(hhmm) {
+    var m = hhmmToMinutes(hhmm);
+    if (m === null) return '';
+    var h = Math.floor(m / 60), mi = m % 60;
+    var ap = h >= 12 ? 'PM' : 'AM';
+    var h12 = h % 12; if (h12 === 0) h12 = 12;
+    return h12 + ':' + pad2(mi) + ' ' + ap;
+  }
+
+  function addMinutes(hhmm, delta) {
+    var m = hhmmToMinutes(hhmm);
+    if (m === null) return '';
+    return minutesToHHMM(m + delta);
+  }
+
+  /* Pre-arrival greeting uses MORNING/AFTERNOON/EVENING (Driver SOP s6).
+     Absent-customer texts use MORNING/AFTERNOON only. */
+  function partOfDay(hhmm, allowEvening) {
+    var m = hhmmToMinutes(hhmm);
+    if (m === null) m = hhmmToMinutes(nowHHMM());
+    if (m < 12 * 60) return 'MORNING';
+    if (allowEvening && m >= 17 * 60) return 'EVENING';
+    return 'AFTERNOON';
+  }
+
+  function firstNameOf(full) {
+    var s = String(full || '').trim();
+    if (!s) return '';
+    return s.split(/\s+/)[0];
+  }
+
+  function fmtClock(ts) {
+    if (!ts) return '';
+    var d = new Date(ts);
+    return fmtTime12(pad2(d.getHours()) + ':' + pad2(d.getMinutes()));
+  }
+
+  /* =============================================================
+     Storage
+     ============================================================= */
+
+  var SETTINGS_KEY = 'hsf_driver_settings_v1';
+  var SHIFT_KEY = 'hsf_driver_shift_v1';
+  /* Last boot outcome, for the diagnostics screen. No customer data ever. */
+  var BOOTLOG_KEY = 'hsf_driver_bootlog_v1';
+  /* sessionStorage, deliberately: preview should not survive the app being
+     closed and reopened by a real driver. */
+  var PREVIEW_KEY = 'hsf_driver_preview_v1';
+
+  /* Recovered from the Google review QR embedded in HSF_Driver_SOP_Version_2_1.docx. */
+  var OFFICIAL_REVIEW_LINK =
+    'https://g.page/r/CfjM3MezTkQxEBM/review?utm_source=gbp&utm_medium=reviews&utm_campaign=qr';
+
+  /* Official Zelle enrolment, decoded from the owner-supplied HSF_Zelle_QR.jpeg.
+     The QR payload names exactly this token and business name. */
+  var OFFICIAL_ZELLE_EMAIL = 'highschool.firewood@gmail.com';
+  var ZELLE_BUSINESS_NAME = 'HIGH SCHOOL FIREWOOD LLC';
+
+  /* Default operator number. Editable in Settings if the operator changes. */
+  var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
+
+  /* Shown under Settings so the owner can confirm which build a phone runs. */
+  var APP_BUILD = 'Driver build 4.8.6';
+  /* Release card (Settings → About) — the owner's on-phone check that a
+     deployment actually reached this phone. Short by design: build, cache,
+     release label. Update together with the cache name and the SW marker. */
+  var APP_RELEASE = 'CONNECTED — AUG 12';
+
+  function defaultSettings() {
+    return {
+      configured: false,
+      settingsVersion: 3,
+      driverName: '',
+      operatorName: 'Operator',
+      operatorPhone: DEFAULT_OPERATOR_PHONE,
+      zelleRecipient: OFFICIAL_ZELLE_EMAIL,
+      venmoHandle: '',
+      reviewLink: OFFICIAL_REVIEW_LINK,
+      loadLocation: '',
+      operatorPin: '3131',
+      truck: { year: '', make: '', model: '', trim: '', cab: '', bed: '', notes: '', maxWeight: '' },
+      pkgRev: 1,
+      pkgRevAt: 0,
+      pkgSig: '',
+      packages: {
+        FRESHMAN: { count: SOP.PACKAGE_DEFAULTS.FRESHMAN.count, price: SOP.PACKAGE_DEFAULTS.FRESHMAN.price },
+        SOPHOMORE: { count: SOP.PACKAGE_DEFAULTS.SOPHOMORE.count, price: SOP.PACKAGE_DEFAULTS.SOPHOMORE.price },
+        JUNIOR: { count: SOP.PACKAGE_DEFAULTS.JUNIOR.count, price: SOP.PACKAGE_DEFAULTS.JUNIOR.price }
+      }
+    };
+  }
+
+  /* Bump the package-standards revision whenever counts/prices change, so a
+     driver can tell at a glance which standards a phone is running. */
+  function checkPkgRev() {
+    var sig = JSON.stringify(settings.packages);
+    if (!settings.pkgSig) {
+      settings.pkgSig = sig;
+      if (!settings.pkgRevAt) settings.pkgRevAt = Date.now();
+      saveSettings();
+      return;
+    }
+    if (settings.pkgSig !== sig) {
+      settings.pkgRev = (settings.pkgRev || 1) + 1;
+      settings.pkgRevAt = Date.now();
+      settings.pkgSig = sig;
+      saveSettings();
+    }
+  }
+
+  function fmtDateShort(ts) {
+    if (!ts) return '';
+    var d = new Date(ts);
+    var M = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    return M[d.getMonth()] + ' ' + d.getDate();
+  }
+
+  /* The active package standards, shown before a route so the operator can
+     verify a phone is running the current counts/prices. */
+  function standardsHtml() {
+    var p = settings.packages;
+    return '<div class="note note--info small">' +
+      '<strong>Active standards (rev ' + (settings.pkgRev || 1) +
+      (settings.pkgRevAt ? ', ' + esc(fmtDateShort(settings.pkgRevAt)) : '') + '):</strong> ' +
+      'Freshman ' + p.FRESHMAN.count + ' pc / $' + esc(money(p.FRESHMAN.price)) +
+      ' · Sophomore ~' + p.SOPHOMORE.count + ' pc / $' + esc(money(p.SOPHOMORE.price)) +
+      ' · Junior ~' + p.JUNIOR.count + ' pc / $' + esc(money(p.JUNIOR.price)) +
+      ' · Senior = 3 × Junior (' + Pricing.seniorTotalCount(p) + ' pc / $' + esc(money(fromCents(seniorPriceCentsNow()))) + ')' +
+      '</div>';
+  }
+
+  function readJSON(key, fallback) {
+    try {
+      var raw = localStorage.getItem(key);
+      if (!raw) return fallback;
+      var v = JSON.parse(raw);
+      return (v && typeof v === 'object') ? v : fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  var storageWarned = false;
+  function writeJSON(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch (e) {
+      if (!storageWarned) {
+        storageWarned = true;
+        toast('Could not save to this phone’s storage');
+      }
+      return false;
+    }
+  }
+
+  var settings = (function () {
+    var s = readJSON(SETTINGS_KEY, null);
+    var d = defaultSettings();
+    if (!s) return d;
+    /* Read the stored version BEFORE the merge — the merge would fill it from
+       the defaults and silently skip the migration. */
+    var storedVersion = s.settingsVersion || 1;
+    /* Merge so a new field added later does not break an old saved shift. */
+    Object.keys(d).forEach(function (k) {
+      if (s[k] === undefined) s[k] = d[k];
+    });
+    d.packages && Object.keys(d.packages).forEach(function (k) {
+      if (!s.packages) s.packages = {};
+      if (!s.packages[k]) s.packages[k] = d.packages[k];
+    });
+    /* One-time v2 migration: first-pass installs predate the official Zelle
+       enrolment and the default operator number. Fill blanks once; after
+       this, whatever the operator saves in Settings wins. */
+    if (storedVersion < 2) {
+      if (!s.operatorPhone) s.operatorPhone = DEFAULT_OPERATOR_PHONE;
+      if (!s.zelleRecipient) s.zelleRecipient = OFFICIAL_ZELLE_EMAIL;
+      s.settingsVersion = 2;
+      writeJSON(SETTINGS_KEY, s);
+    }
+    if (storedVersion < 3) {
+      if (!s.operatorPin) s.operatorPin = '3131';
+      if (!s.truck || typeof s.truck !== 'object') s.truck = d.truck;
+      s.settingsVersion = 3;
+      writeJSON(SETTINGS_KEY, s);
+    }
+    return s;
+  })();
+
+  function saveSettings() { writeJSON(SETTINGS_KEY, settings); }
+
+  function newShift() {
+    return {
+      startedAt: null,
+      driverName: settings.driverName || '',
+      startChecklist: {},
+      startRouteSent: false,
+      startRouteEta: '',
+      startRouteCustomerId: '',
+      startRouteCustomerName: '',
+      truckConfirmed: false,
+      truckConfirmedLabel: '',
+      truckPrevLabel: '',
+      truckChangeReason: '',
+      truckChangeImpact: '',
+      opPinEntry: '',
+      opPinNew: '',
+      stops: [],
+      endChecklist: {},
+      endedAt: null,
+      returningTo: settings.loadLocation || '',
+      reviewsExpectedOverride: '',
+      extraIssues: '',
+      helpIssue: '',
+      helpDecision: '',
+      calcCount: '',        // legacy (v2); migrated into calcLoads
+      calcLoads: [],
+      calcAdj: 0,
+      calcDumped: false,
+      calcOperatorTotal: '',
+      refQuery: '',
+      /* 5.0F: the optional barn load count. Always local-first, never a gate. */
+      loadCheck: { loads: [], adj: 0, reported: false, skipped: false },
+      /* 5.0G: a counter that counts and nothing else. */
+      quickCount: { loads: [], adj: 0 },
+      /* 5.0D: the number typed into THIS LOAD before ADD TO TOTAL is tapped.
+         Without this a crash mid-count lost a wheelbarrow the driver had
+         already counted but not yet added. */
+      loadDrafts: {},
+      /* THE DAY'S LOADS (5.0H.18, Gate 4).
+
+         Keyed by load index: { startedAt, confirmedAt, leftBarnAt, returnedAt }.
+         Local first, like every other thing the driver does — the barn has no
+         signal and a truck does not wait for a POST. Each one is mirrored to
+         the server when there is a network, and the server deduplicates on the
+         write key. */
+      loads: {}
+    };
+  }
+
+  function normalizeShiftObj(sh) {
+    var d = newShift();
+    Object.keys(d).forEach(function (k) { if (sh[k] === undefined) sh[k] = d[k]; });
+    if (!Array.isArray(sh.stops)) sh.stops = [];
+    sh.stops.forEach(function (s) { normalizeStop(s); });
+    /* v2 -> v3: the calculator's single count becomes one recorded load. */
+    if (!Array.isArray(sh.calcLoads)) sh.calcLoads = [];
+    var legacy = parseInt(sh.calcCount, 10) || 0;
+    if (legacy > 0 && !sh.calcLoads.length) { sh.calcLoads = [legacy]; sh.calcCount = ''; }
+    return sh;
+  }
+
+  var realShift = normalizeShiftObj(readJSON(SHIFT_KEY, null) || newShift());
+  var shift = realShift;
+
+  /* ---- Truck profile + Operator Settings gate (v4) ---- */
+
+  /* In-memory only: relocks every launch. Deterrence, not bank security. */
+  var opUnlocked = false;
+
+  function truckProfile() {
+    if (practiceState.active) {
+      if (!practiceState.truck) practiceState.truck = JSON.parse(JSON.stringify(settings.truck));
+      return practiceState.truck;
+    }
+    return settings.truck;
+  }
+
+  function truckLabel(t) {
+    t = t || truckProfile();
+    var parts = [t.year, t.make, t.model, t.trim, t.cab, t.bed ? t.bed + ' bed' : ''].filter(function (x) { return String(x || '').trim(); });
+    return parts.join(' ') || 'No truck set';
+  }
+
+  /* LOCAL DESCRIPTION IS NOT READINESS (5.0H.13, finding A).
+
+     This used to gate READY on a locally-typed year/make/model. The server has
+     never seen those fields, and a year/make/model has never been a capacity —
+     so a driver could be READY on their own phone while the Operator's board
+     said CAPACITY UNKNOWN and approval refused the day. Two truths, and the
+     phone was confidently showing the wrong one.
+
+     It still answers "has this driver described their truck at all", which is
+     all it was ever entitled to say. Whether the day can be planned is the
+     server's answer, read through HSF.shared. */
+  function truckUsable(t) {
+    t = t || truckProfile();
+    return !!(String(t.year || '').trim() && String(t.make || '').trim() && String(t.model || '').trim());
+  }
+
+  /* The one that decides anything operational. Falls back to the local answer
+     only when this phone has never been paired — an unpaired phone has no
+     server truth to defer to. */
+  function truckPlannable() {
+    var st = (window.HSF && HSF.shared && HSF.shared.status) ? HSF.shared.status() : null;
+    if (st && st.paired) return !!(HSF.shared.truckReady && HSF.shared.truckReady());
+    return truckUsable();
+  }
+
+  /* ---- Practice Mode state ----
+     Its own storage key, so simulated customers can never leak into the real
+     shift history, and a practice run survives refresh/offline like real work. */
+  var PRACTICE_KEY = 'hsf_driver_practice_v1';
+  var practiceState = readJSON(PRACTICE_KEY, null) ||
+    { active: false, scenario: null, shift: null, results: {} };
+  if (!practiceState.results) practiceState.results = {};
+  if (practiceState.active) {
+    practiceState.shift = normalizeShiftObj(practiceState.shift || newShift());
+    shift = practiceState.shift;
+  }
+
+  function savePractice() { writeJSON(PRACTICE_KEY, practiceState); }
+
+  /* ---- Timing analytics (v3) ----
+     Lightweight local record per completed stop so HSF can learn real service
+     times. Deliberately contains NO customer name, phone, or address, and it
+     survives the end-of-shift customer-data wipe. Practice writes nothing. */
+  var TIMING_KEY = 'hsf_driver_timing_v1';
+
+  function recordTiming(s) {
+    if (practiceState.active) return;
+    var list = readJSON(TIMING_KEY, []);
+    if (!Array.isArray(list)) list = [];
+    var arrived = s.flow.arrivedAt || null;
+    var done = s.result.completedAt || Date.now();
+    list.push({
+      at: done,
+      driver: shift.driverName || '',
+      pkg: s.pkg,
+      service: s.service + (s.atDoorDump ? ' (at-door dump)' : ''),
+      originalPkg: (s.change && s.change.status === 'RECORDED' && s.change.original) ? s.change.original.pkg : '',
+      arrivedAt: arrived,
+      completedAt: done,
+      minutes: arrived ? Math.round((done - arrived) / 60000) : null,
+      pieces: stopTotalPieces(s),
+      loadEntries: stopLoadEntryCount(s),
+      present: s.flow.present !== false,
+      payment: s.result.payMethod || 'UNPAID',
+      flags: [
+        s.status === 'CANCELED' ? (s.canceledAfterUnload ? 'CANCELED_AFTER_UNLOAD' : 'CANCELED') : '',
+        (s.change && s.change.status === 'RECORDED' && s.change.type !== 'CANCEL') ? 'CHANGED' : '',
+        (String(s.result.issue || '').trim() && String(s.result.issue).trim().toUpperCase() !== 'NONE') ? 'ISSUE' : ''
+      ].filter(Boolean).join('+') || 'NONE'
+    });
+    if (list.length > 400) list = list.slice(-400);
+    writeJSON(TIMING_KEY, list);
+  }
+
+  /* ---- Outbox: required-message reliability (v4) ----
+     Every operator-facing required message is tracked PENDING SEND until the
+     driver explicitly confirms it sent. Copy never marks sent; opening the
+     share sheet never marks sent. The real outbox survives the end-of-shift
+     wipe (messages are still owed); Practice Mode uses an isolated list. */
+  var OUTBOX_KEY = 'hsf_driver_outbox_v1';
+  var outbox = readJSON(OUTBOX_KEY, []);
+  if (!Array.isArray(outbox)) outbox = [];
+
+  function obList() {
+    if (practiceState.active) {
+      if (!Array.isArray(practiceState.outbox)) practiceState.outbox = [];
+      return practiceState.outbox;
+    }
+    return outbox;
+  }
+  function obSave() {
+    if (practiceState.active) savePractice();
+    else writeJSON(OUTBOX_KEY, outbox);
+  }
+  function obPending() {
+    return obList().filter(function (e) { return e.status === 'PENDING'; });
+  }
+  function obEntry(id) {
+    var list = obList();
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+  /* Add, or refresh the text of an existing PENDING entry of the same
+     type+stop (a regenerated message replaces its pending predecessor). */
+  function obAdd(type, text, meta) {
+    meta = meta || {};
+    var list = obList();
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      if (e.status === 'PENDING' && e.type === type && (e.stopId || '') === (meta.stopId || '')) {
+        e.text = text;
+        if (meta.customer) e.customer = meta.customer;
+        obSave();
+        return e;
+      }
+    }
+    /* v4.4.2: an identical message already confirmed SENT is done — FINISH
+       STOP / CONTINUE TO ROUTE after a proper share-and-confirm must not
+       spawn a duplicate PENDING copy. A changed text still creates a new
+       entry, so a genuinely different message is never suppressed. */
+    for (var j = 0; j < list.length; j++) {
+      var se = list[j];
+      if (se.status === 'SENT' && se.type === type &&
+          (se.stopId || '') === (meta.stopId || '') && se.text === text) {
+        return se;
+      }
+    }
+    var entry = {
+      id: uid(), type: type, text: text,
+      stopId: meta.stopId || '', customer: meta.customer || '',
+      createdAt: Date.now(), status: 'PENDING', sentAt: null
+    };
+    list.push(entry);
+    obSave();
+    return entry;
+  }
+  function obMarkSent(id) {
+    var e = obEntry(id);
+    if (!e || e.status === 'SENT') return;
+    if (e.orphan && !practiceState.active) {
+      /* Survivor from a cleared shift: obligation met, customer-bearing text
+         goes away immediately - no long-term sent archive. */
+      var list = obList();
+      var i = list.indexOf(e);
+      if (i > -1) list.splice(i, 1);
+      obSave();
+      return;
+    }
+    e.status = 'SENT';
+    e.sentAt = Date.now();
+    if (e.type === 'COMPLETE' && e.stopId) {
+      var st = getStop(e.stopId);
+      if (st) { st.flow.completeMessageSentAt = e.sentAt; saveShift(); }
+    }
+    obSave();
+  }
+  /* Share then ask the unmistakable question. The app never assumes a share
+     sheet equals delivery. */
+  function obShare(id) {
+    var e = obEntry(id);
+    if (!e) return;
+    shareText(e.text);
+    openModal({
+      title: 'DID THIS MESSAGE SEND?',
+      bodyHtml: '<div class="msg">' + esc(e.text) + '</div>' +
+        '<p class="small muted">Only answer YES if you watched it actually send in Messages.</p>',
+      confirmLabel: 'YES — MARK SENT',
+      cancelLabel: 'NO / KEEP PENDING',
+      onConfirm: function () { obMarkSent(id); closeModal(); render(); },
+      onCancel: function () { closeModal(); render(); }
+    });
+  }
+  function obBadgeRefresh() {
+    var b = el('outboxBadge');
+    var n = obPending().length;
+    if (b) { b.textContent = n; b.hidden = n === 0; }
+    /* 5.0G: the envelope itself hides when the Outbox is empty. A permanent
+       icon that is almost always empty teaches drivers to ignore it, which is
+       exactly the wrong lesson for the one control that means "you still owe
+       the Operator a message". */
+    var btn = el('outboxBtn');
+    if (btn) btn.hidden = n === 0;
+  }
+
+  function timingLogText() {
+    var list = readJSON(TIMING_KEY, []);
+    if (!Array.isArray(list) || !list.length) return 'No timing records yet.';
+    var lines = ['HSF DELIVERY TIMING LOG (' + list.length + ' stops, no customer data)'];
+    list.forEach(function (t) {
+      var d = new Date(t.at);
+      lines.push([
+        d.getMonth() + 1 + '/' + d.getDate(),
+        t.driver,
+        t.pkg + (t.originalPkg ? ' (was ' + t.originalPkg + ')' : ''),
+        t.service,
+        t.present ? 'present' : 'absent',
+        (t.minutes === null ? '?' : t.minutes) + ' min',
+        t.pieces + ' pc',
+        t.loadEntries + ' loads',
+        t.payment,
+        t.flags
+      ].join(' | '));
+    });
+    return lines.join('\n');
+  }
+
+  /* 5.0C: report a real driver action to the shared backend. Local-first and
+     completely optional — with no pairing, no signal, or no backend this is a
+     no-op and the delivery workflow is unaffected. Practice never reports. */
+  function sharedMirror(type, stop, payload) {
+    try {
+      if (practiceState.active) return;
+      /* Preview is a sandbox. No event, no checkpoint, no revenue, no capacity
+         observation — nothing that could be mistaken later for real work. */
+      if (previewMode()) return;
+      if (window.HSF && HSF.shared && HSF.shared.mirror) HSF.shared.mirror(type, stop, payload);
+    } catch (e) { /* never let reporting break a delivery */ }
+  }
+
+  /* A load timing, reported the same guarded way every other event is: never in
+     practice, never in preview, and never allowed to break a delivery. */
+  function sharedLoadEvent(loadIndex, event, note) {
+    try {
+      if (practiceState.active) return;
+      if (previewMode()) return;
+      var routeId = (shift.sharedRoute && (shift.sharedRoute.route_id || shift.sharedRoute.routeId)) || '';
+      if (!routeId) return;                 // a hand-entered day has no server route
+      if (window.HSF && HSF.shared && HSF.shared.recordLoad) {
+        HSF.shared.recordLoad({ routeId: routeId, loadIndex: loadIndex,
+          event: event, note: note || '' });
+      }
+    } catch (e) { /* never let reporting break a load */ }
+  }
+
+  /* The half-typed load count. Kept in the shift so it survives a reload the
+     same way an added load does. */
+  function loadDraft(key) {
+    return (shift.loadDrafts && shift.loadDrafts[key]) || '';
+  }
+  function setLoadDraft(key, value) {
+    if (!shift.loadDrafts) shift.loadDrafts = {};
+    if (value === '' || value === null || value === undefined) delete shift.loadDrafts[key];
+    else shift.loadDrafts[key] = String(value);
+    saveShift();
+  }
+
+  /* The full name HSF knows for whoever this phone is paired to. Never
+     invented: if the roster only has a first name, that is what shows, and
+     completing it is the Operator's job. */
+  function driverDisplayName() {
+    try {
+      if (window.HSF && HSF.shared && HSF.shared.status) {
+        var st = HSF.shared.status();
+        if (st && st.driver && st.driver.name) return st.driver.name;
+      }
+    } catch (e) { /* fall through to the local setting */ }
+    return shift.driverName || settings.driverName || '';
+  }
+
+  /* PREVIEW: Harlan or Bray clicking through the app without becoming a driver.
+     Entered by URL (?preview=1) from the Operator app and remembered for the
+     session, so a reload does not drop them back into a real-looking app. */
+  function previewMode() {
+    try {
+      if (location.search.indexOf('preview=1') !== -1) {
+        sessionStorage.setItem(PREVIEW_KEY, '1');
+        return true;
+      }
+      return sessionStorage.getItem(PREVIEW_KEY) === '1';
+    } catch (e) { return false; }
+  }
+  function exitPreview() {
+    try { sessionStorage.removeItem(PREVIEW_KEY); } catch (e) {}
+    location.replace(location.pathname + '#/home');
+    location.reload();
+  }
+
+  function saveShift() {
+    if (practiceState.active) { practiceState.shift = shift; savePractice(); return; }
+    /* The phone's own record of when its progress last changed. This is what
+       decides LOCAL NEWER vs SERVER NEWER during recovery, so it is stamped in
+       exactly one place: here, where every save goes through. */
+    shift.lastProgressAt = new Date().toISOString();
+    writeJSON(SHIFT_KEY, shift);
+  }
+
+  /* 5.0D — back the current progress up to the server. Local save has already
+     happened by the time this runs; this is the recovery layer and is coalesced
+     and debounced inside the shared module. Practice never checkpoints. */
+  function sharedCheckpoint(type, stop, extra) {
+    try {
+      if (practiceState.active) return;
+      if (previewMode()) return;
+      if (!(window.HSF && HSF.shared && HSF.shared.checkpoint)) return;
+      var s = stop || nextPendingStop();
+      var state = {};
+      if (s) {
+        state.step = s.flow && s.flow.step;
+        state.branch = s.flow ? (s.flow.present === null ? '' : (s.flow.present ? 'PRESENT' : 'ABSENT')) : '';
+        state.parked = !!(s.flow && s.flow.parked);
+        state.present = s.flow ? s.flow.present : null;
+        state.eta = s.plannedEta || '';
+        state.eta_sent = !!(s.flow && s.flow.etaTextSent);
+        state.pieces_total = stopTotalPieces(s);
+        /* Counts live on the flow, per section — not on the stop. Reading the
+           wrong field here would have backed up an empty count while claiming
+           the count was safe, which is worse than not backing it up at all. */
+        state.loads = JSON.parse(JSON.stringify(s.flow.loads || []));
+        state.adjustments = JSON.parse(JSON.stringify(s.flow.adj || []));
+        state.package = s.pkg || '';
+        state.service = s.service || '';
+        state.amount_due_cents = null;
+        state.payment_method = (s.result && s.result.payMethod) || '';
+        state.review_result = (s.result && s.result.reviewOutcome) || '';
+        state.photo_status = !!(s.flow && s.flow.photoSent);
+        state.issue = (s.result && s.result.issue) || '';
+        state.completed = s.status === 'COMPLETE';
+      }
+      HSF.shared.checkpoint(type || 'STEP', {
+        stop: s,
+        completed: !!(s && s.status === 'COMPLETE'),
+        state: Object.assign(state, extra || {})
+      });
+    } catch (e) { /* recovery backup must never break a delivery */ }
+  }
+
+  /* =============================================================
+     Stop model
+     ============================================================= */
+
+  function newFlow() {
+    return {
+      step: 'navigate',
+      parked: false,
+      cardReviewed: false,
+      enoughWood: false,
+      prearrivalSent: false,
+      mapsArrival: '',       // arrival time read from Maps/Waze while parked
+      etaTextSent: false,
+      startedDriving: false,
+      calledCustomer: false,
+      prearrivalText: null,
+
+      present: null,
+      arrivedAt: null,             // when the driver left the pre-arrival step
+      serviceStartedAt: null,      // parked-safely confirm: the service clock starts
+      deliveryWorkEndedAt: null,   // pulled away and parked
+      completeMessageCreatedAt: null,
+      completeMessageSentAt: null,
+      serviceEndedAt: null,        // stop finished (COMPLETE sent or pending + ETA)
+
+      checks: {},
+      loads: {},           // section index -> [load counts, one per wheelbarrow]
+      adj: {},             // section index -> quick +/- corrections total
+      counts: {},          // legacy (v1/v2) section totals; migrated into loads
+      visual: {},          // section index -> 'MATCHES' | 'MORE' | 'LESS' | 'RECHECK'
+      serviceChanged: '',  // '', 'TO_DUMPED', 'TO_STACKED' (legacy; v3 uses change)
+
+      expectedAbsence: null,
+      absentStage: 'ask',
+      infoSufficient: null,
+      knocked: false,
+      calledOnce: false,
+      waitStartedAt: null,
+      waitDone: false,
+      absentTextSent: false,
+      absentText: null,
+      videoChecks: {},
+      videoSent: false,
+      photoSent: false,      // completion photo confirmed sent to the Operator
+      customFinal: false,    // customer said STOP / space filled: exact total revealed
+
+      pulledAway: false,
+      thankYouSent: false,
+      thankYouText: null,
+      reviewLinkSent: false
+    };
+  }
+
+  function newResult() {
+    return {
+      payMethod: '',
+      amountCollected: '',
+      payerName: '',
+      tipAmount: '',       // personal driver tip - NOT HSF revenue, excluded from all totals
+      reviewDetail: '',    // SCANNED | NEEDS_LINK | NO_COMMIT
+      conversationTopic: '',
+      zelleNameConfirmed: false,
+      reviewOutcome: '',   // ASKED | ALREADY REVIEWED | NOT ASKED
+      reviewAgreed: false,
+      issue: '',
+      completedAt: null
+    };
+  }
+
+  /* v4.6: operationally essential fields start UNKNOWN — nothing silently
+     preselects a package, service, or expected-home answer. SAVE STOP is
+     gated until the driver explicitly sets them. */
+  /* ---------------------------------------------------------------------
+     5.0C bridge for driver-shared.mjs. Deliberately tiny and explicit: the
+     shared-data module may read the shift, replace unstarted stops, and ask
+     for a re-render. It never reaches into anything else.
+     --------------------------------------------------------------------- */
+  window.HSFApp = {
+    getShift: function () { return shift; },
+    newStop: function () { return newStop(); },
+    replaceStops: function (stops, sharedRoute) {
+      shift.stops = stops;
+      if (sharedRoute) shift.sharedRoute = sharedRoute;
+      saveShift();
+    },
+    render: function () { render(); },
+    /* Re-render only when the driver is not mid-typing, so a background sync
+       can never yank a field out from under them. */
+    renderIfIdle: function () {
+      var a = document.activeElement;
+      if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT')) return;
+      if (el('modalBackdrop') && !el('modalBackdrop').hidden) return;
+      render();
+    },
+    toast: function (m) { toast(m); },
+    stopById: function (id) { return getStop(id); },
+    /* 5.0H.18: the shared layer applies a server-confirmed correction to the
+       active stop and then has to PERSIST it. Without this the corrected lines
+       lived only in memory, so a refresh read the pre-correction shift back out
+       of localStorage and the driver watched two Juniors revert. */
+    saveShift: function () { saveShift(); },
+
+    /* 5.0D recovery: lay a server checkpoint back onto a stop that came from
+       the server. Only fields the driver actually produced are restored, and a
+       value that is missing from the checkpoint leaves the local field alone —
+       recovery must never invent a count, a payment, or a review. */
+    restoreProgress: function (stop, st) {
+      if (!stop || !st) return false;
+      var f = stop.flow || (stop.flow = newFlow());
+      var r = stop.result || (stop.result = newResult());
+
+      if (st.step) f.step = st.step;
+      if (st.parked !== undefined) f.parked = !!st.parked;
+      if (st.present !== undefined && st.present !== null) f.present = st.present;
+      if (st.eta_sent !== undefined) f.etaTextSent = !!st.eta_sent;
+      if (st.photo_status !== undefined) f.photoSent = !!st.photo_status;
+      if (st.eta) stop.plannedEta = st.eta;
+
+      /* The count is the thing this whole layer exists to protect. */
+      if (Array.isArray(st.loads)) f.loads = JSON.parse(JSON.stringify(st.loads));
+      if (Array.isArray(st.adjustments)) f.adj = JSON.parse(JSON.stringify(st.adjustments));
+
+      if (st.package) stop.pkg = st.package;
+      if (st.service) stop.service = st.service;
+      if (st.payment_method) r.payMethod = st.payment_method;
+      if (st.review_result) r.reviewOutcome = st.review_result;
+      if (st.issue) r.issue = st.issue;
+
+      /* A stop the server has marked complete stays pending locally until the
+         driver's own closeout runs — status is never restored from a backup. */
+      saveShift();
+      return true;
+    }
+  };
+
+  function newStop() {
+    return {
+      id: uid(),
+      name: '', title: '', phone: '', address: '',
+      pkg: '',
+      customDesc: '',
+      amountDue: '',
+      std: {
+        rev: (typeof settings === 'object' && settings && settings.pkgRev) || 1,
+        packages: JSON.parse(JSON.stringify((typeof settings === 'object' && settings && settings.packages) || SOP.PACKAGE_DEFAULTS))
+      },
+      stdDriftAck: false,
+      payMethodKnown: '',
+      reviewStatus: '',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+      expectedHome: '',
+      placement: '',
+      service: '',
+      windowPart: '',
+      timeCommit: '',
+      notes: '',
+      lastToldEta: '',
+      plannedEta: '',
+      status: 'PENDING',      // PENDING | COMPLETE | SKIPPED | CANCELED
+      atDoorDump: false,      // service changed to DUMPED at the door: no discount
+      canceledAfterUnload: false,
+      bvDismissed: false,     // driver chose KEEP CUSTOM on the Better Value prompt
+      reopened: false,        // completed stop currently being edited
+      corrected: false,       // a CORRECTION was generated for this stop
+      timingRecorded: false,
+      /* WHICH TRUCKLOAD THIS CUSTOMER IS ON (5.0H.18, Gate 4).
+
+         Set by the server at approval from the driver's own evidenced capacity
+         and never computed here — a phone that banded its own loads would be
+         guessing at how much fits. A manually-added stop stays on load 1,
+         which is the truthful answer for a day nobody planned. */
+      loadIndex: 1,
+      loadJe: null,           // this stop's share of the truck, in Juniors
+      orig: null,             // immutable snapshot of the original completion
+      change: null,           // order-change state (see newChange)
+      flow: newFlow(),
+      result: newResult()
+    };
+  }
+
+  function newChange() {
+    return {
+      status: 'DRAFT',     // DRAFT | RECORDED
+      type: '',            // UPGRADE | DOWNSIZE | CANCEL | CUSTOM | SERVICE
+      cancelStage: '',     // '' | BEFORE | AFTER
+      newPkg: '',
+      newService: '',
+      newAmount: '',       // display string, '' = recalculated/none
+      original: null       // { pkg, customDesc, amountDue, service } snapshot
+    };
+  }
+
+  function normalizeStop(s) {
+    var d = newStop();
+    Object.keys(d).forEach(function (k) { if (s[k] === undefined) s[k] = d[k]; });
+    var f = newFlow();
+    if (!s.flow || typeof s.flow !== 'object') s.flow = f;
+    else Object.keys(f).forEach(function (k) { if (s.flow[k] === undefined) s.flow[k] = f[k]; });
+    var r = newResult();
+    if (!s.result || typeof s.result !== 'object') s.result = r;
+    else Object.keys(r).forEach(function (k) { if (s.result[k] === undefined) s.result[k] = r[k]; });
+    /* v2 -> v3 migration: a plain per-section count becomes one recorded load. */
+    Object.keys(s.flow.counts || {}).forEach(function (sec) {
+      var n = parseInt(s.flow.counts[sec], 10) || 0;
+      if (n > 0 && !(s.flow.loads[sec] && s.flow.loads[sec].length)) s.flow.loads[sec] = [n];
+    });
+    s.flow.counts = {};
+    /* v3 -> v4 migration: coarse steps become wizard steps. */
+    var st = s.flow.step;
+    if (st === 'prearrival') s.flow.step = s.flow.parked ? 'card' : 'navigate';
+    /* v4.2 -> v4.4: unparked stops start at the new NAVIGATE/ETA step. */
+    if (s.flow.step === 'parked' && !s.flow.parked) s.flow.step = 'navigate';
+    else if (st === 'present') s.flow.step = 'presentQ';
+    else if (st === 'work') s.flow.step = (s.flow.present === false) ? 'absent' : 'placement';
+    else if (st === 'wrap') s.flow.step = s.flow.pulledAway ? 'complete' : 'pullaway';
+    if (!s.flow.serviceStartedAt && s.flow.arrivedAt) s.flow.serviceStartedAt = s.flow.arrivedAt;
+    return s;
+  }
+
+  function sumLoads(arr, adj) {
+    var t = adj || 0;
+    (arr || []).forEach(function (n) { t += n; });
+    return Math.max(0, t);
+  }
+
+  function stopSectionTotal(s, sec) {
+    return sumLoads(s.flow.loads[sec], s.flow.adj[sec] || 0);
+  }
+
+  function stopTotalPieces(s) {
+    var t = 0;
+    for (var i = 0; i < sectionCount(s); i++) t += stopSectionTotal(s, i);
+    return t;
+  }
+
+  function stopLoadEntryCount(s) {
+    var n = 0;
+    for (var i = 0; i < sectionCount(s); i++) n += (s.flow.loads[i] || []).length;
+    return n;
+  }
+
+  function getStop(id) {
+    for (var i = 0; i < shift.stops.length; i++) if (shift.stops[i].id === id) return shift.stops[i];
+    return null;
+  }
+  function stopIndex(id) {
+    for (var i = 0; i < shift.stops.length; i++) if (shift.stops[i].id === id) return i;
+    return -1;
+  }
+  function nextPendingStop() {
+    for (var i = 0; i < shift.stops.length; i++) if (shift.stops[i].status === 'PENDING') return shift.stops[i];
+    return null;
+  }
+
+  /* ---- THE DAY'S TRUCKLOADS (5.0H.18, Gate 4) --------------------------------
+
+     A Saturday is a truck being filled, emptied over a few driveways, driven
+     back to the barn, and filled again. The Operator's planner has always known
+     that; before this pass approval discarded it and the phone showed a flat
+     list of customers with the barn trip in the middle existing only in
+     somebody's memory.
+
+     Every number below is READ. The band came from the server at approval,
+     computed from the capacity the driver themselves recorded. Nothing here
+     divides a day into loads — a phone that decided how much fits in a truck
+     would be guessing, and the guess would be discovered at customer five with
+     an empty bed. */
+
+  function routeShape() {
+    return (shift.sharedRoute && typeof shift.sharedRoute === 'object')
+      ? shift.sharedRoute : {};
+  }
+
+  function stopLoad(stop) {
+    var n = Number(stop && stop.loadIndex);
+    return n >= 1 ? Math.floor(n) : 1;
+  }
+
+  /* The server's count, but never smaller than the bands actually present: a
+     stop on load 2 proves there are two loads whatever the header says. */
+  function loadCount() {
+    var n = Number(routeShape().loadCount) || 1;
+    for (var i = 0; i < shift.stops.length; i++) {
+      var b = stopLoad(shift.stops[i]);
+      if (b > n) n = b;
+    }
+    return Math.max(1, n);
+  }
+
+  /* UNKNOWN stays UNKNOWN. A capacity the driver never measured is not a
+     number, and a load screen that invented a denominator would be the
+     capacity lie in a new place. */
+  function capacityJe() {
+    var c = routeShape().capacityJe;
+    return (c === null || c === undefined || c === '') ? null : Number(c);
+  }
+
+  function stopsInLoad(n) {
+    return shift.stops.filter(function (s) { return stopLoad(s) === n; });
+  }
+
+  function loadPlannedJe(n) {
+    return stopsInLoad(n).reduce(function (t, s) { return t + (Number(s.loadJe) || 0); }, 0);
+  }
+
+  /* Pieces, for the driver counting wheelbarrows at the barn. Null the moment
+     one package cannot be priced in pieces — a partial sum here would tell a
+     driver they had enough wood. */
+  function loadPlannedPieces(n) {
+    var stops = stopsInLoad(n);
+    if (!stops.length) return null;
+    var total = 0;
+    for (var i = 0; i < stops.length; i++) {
+      var target = stopTargetCount(stops[i], stdPk(stops[i]));
+      if (!target) return null;
+      total += target;
+    }
+    return total;
+  }
+
+  function loadState(n) {
+    if (!shift.loads || typeof shift.loads !== 'object') shift.loads = {};
+    var key = String(n);
+    if (!shift.loads[key]) shift.loads[key] = {};
+    return shift.loads[key];
+  }
+
+  function loadConfirmed(n) { return !!loadState(n).confirmedAt; }
+
+  /* WHICH LOAD THE DRIVER IS ON RIGHT NOW: the band of the next undelivered
+     stop. Once every stop is done the day is on its last load, which is what
+     the return checklist is about. */
+  function activeLoad() {
+    var next = nextPendingStop();
+    if (next) return stopLoad(next);
+    return loadCount();
+  }
+
+  /* TRUE WHEN THE TRUCK HAS TO GO BACK TO THE BARN BEFORE THE NEXT CUSTOMER.
+     This is the fact that used to be invisible. */
+  function reloadDue() {
+    var n = activeLoad();
+    return n > 1 && !loadConfirmed(n) && !!nextPendingStop();
+  }
+
+  function loadLabel(n) {
+    var total = loadCount();
+    return total > 1 ? ('Load ' + n + ' of ' + total) : 'The load';
+  }
+
+  /* ---- CANONICAL ITEM LINES (5.0H.14, Gate 1) --------------------------------
+
+     Every function below reads `stop.items` when the stop has them and falls
+     back to the legacy single `pkg` only for a stop that genuinely has none.
+     The fallback is compatibility for routes downloaded before this build — it
+     is not a shortcut for a mixed order, and nothing here ever collapses two
+     lines back into one synthetic package. */
+
+  function stopLines(stop) {
+    if (stop && Array.isArray(stop.items) && stop.items.length) return stop.items;
+    if (!stop || !stop.pkg) return [];
+    /* A legacy stop is one line of one package — true, and stated as such. */
+    return [{ package: stop.pkg, quantity: 1,
+              customPieces: stop.pkg === 'CUSTOM' ? (stop.customPieces || null) : null,
+              seq: 1, done: 0, legacy: true }];
+  }
+
+  function lineLabel(line) {
+    if (line.package === 'CUSTOM') {
+      return line.customPieces ? line.customPieces + ' pieces' : 'Custom order';
+    }
+    var meta = SOP.PACKAGE_META[line.package];
+    return meta ? meta.label : line.package;
+  }
+
+  /* "1 Sophomore + 1 Junior", "2 Juniors" — what the driver is actually
+     carrying, in the words the business uses. */
+  function itemsLabel(stop) {
+    var lines = stopLines(stop);
+    if (!lines.length) return '';
+    return lines.map(function (l) {
+      var label = lineLabel(l);
+      if (l.quantity > 1) {
+        /* Pluralise the package name, not the piece count. */
+        return l.quantity + ' ' + (l.package === 'CUSTOM' ? label : label + 's');
+      }
+      return (l.package === 'CUSTOM' ? '' : '1 ') + label;
+    }).join(' + ');
+  }
+
+  function totalPieces(stop) {
+    return stopLines(stop).reduce(function (n, l) {
+      var per = l.package === 'CUSTOM'
+        ? (Number(l.customPieces) || 0)
+        : pkgTargetCount(l.package);
+      return n + per * (Number(l.quantity) || 1);
+    }, 0);
+  }
+
+  function linesDelivered(stop) {
+    var lines = stopLines(stop);
+    var total = lines.reduce(function (n, l) { return n + (Number(l.quantity) || 1); }, 0);
+    var done = lines.reduce(function (n, l) { return n + (Number(l.done) || 0); }, 0);
+    return { done: done, total: total, complete: total > 0 && done >= total };
+  }
+
+  function pkgLabel(stop) {
+    /* Mixed stops answer with their lines. A caller wanting one short word for
+       a single-package stop still gets exactly what it always got. */
+    var lines = stopLines(stop);
+    if (lines.length > 1 || (lines.length === 1 && lines[0].quantity > 1)) {
+      return itemsLabel(stop);
+    }
+    if (stop.pkg === 'CUSTOM') {
+      return stop.customDesc ? stop.customDesc : 'Custom order';
+    }
+    return SOP.PACKAGE_META[stop.pkg] ? SOP.PACKAGE_META[stop.pkg].label : stop.pkg;
+  }
+
+  /* THE WHOLE STOP'S PIECE TARGET (5.0H.14, Gate 1).
+
+     Every count check on the phone used `pkgTargetCount(s.pkg)` — one package,
+     quantity implicitly one. So a driver delivering TWO Juniors was asked to
+     count one Junior's worth of pieces and told they were finished. That is
+     half an order left in the truck with a green tick next to it.
+
+     Summed across the real lines, with each line's own quantity. A stop with
+     no item lines behaves exactly as before. */
+  function stopTargetCount(stop, pkgs) {
+    var lines = stopLines(stop);
+    if (!lines.length) return 0;
+    return lines.reduce(function (n, l) {
+      var key = l.package === 'SENIOR' ? 'SENIOR' : l.package;
+      var per = l.package === 'CUSTOM'
+        ? (Number(l.customPieces) || 0)
+        : pkgTargetCount(key, pkgs);
+      return n + per * (Number(l.quantity) || 1);
+    }, 0);
+  }
+
+  function pkgTargetCount(pkgKey, pkgs) {
+    pkgs = pkgs || settings.packages;
+    if (pkgKey === 'SENIOR') return pkgs.JUNIOR.count;
+    if (pkgs[pkgKey]) return pkgs[pkgKey].count;
+    return 0;
+  }
+
+  /* HOW MANY SEPARATE STACKS THIS STOP IS (5.0H.15, Codex finding 5).
+
+     This read `PACKAGE_META[stop.pkg]`, which for a mixed order is
+     PACKAGE_META['MIXED'] — undefined — so every mixed delivery collapsed to
+     ONE section and one combined counter. Two Juniors and a Sophomore were
+     counted as a single undifferentiated pile, which is exactly the flattening
+     the item lines were introduced to stop.
+
+     A Senior is three Junior-sized sections; a quantity of two is two of that
+     package's sections. Summed across the real lines, so the driver counts
+     what they are actually stacking. */
+  function sectionCount(stop) {
+    var lines = stopLines(stop);
+    if (!lines.length) {
+      var meta = SOP.PACKAGE_META[stop.pkg];
+      return meta ? meta.sections : 1;
+    }
+    return lines.reduce(function (n, l) {
+      var m = SOP.PACKAGE_META[l.package];
+      var per = m && m.sections ? m.sections : 1;
+      return n + per * (Number(l.quantity) || 1);
+    }, 0) || 1;
+  }
+
+  /* Which LINE a given section belongs to, so the count screen can name the
+     package the driver is standing in front of rather than "section 3 of 5". */
+  function sectionLine(stop, index) {
+    var lines = stopLines(stop);
+    var seen = 0;
+    for (var i = 0; i < lines.length; i++) {
+      var m = SOP.PACKAGE_META[lines[i].package];
+      var per = (m && m.sections ? m.sections : 1) * (Number(lines[i].quantity) || 1);
+      if (index < seen + per) {
+        return { line: lines[i], indexWithinLine: index - seen,
+                 sectionsForLine: per, label: lineLabel(lines[i]) };
+      }
+      seen += per;
+    }
+    return null;
+  }
+
+  /* =============================================================
+     Toast + modal
+     ============================================================= */
+
+  var toastTimer = null;
+  function toast(msg) {
+    var t = el('toast');
+    if (!t) return;
+    t.textContent = msg;
+    t.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.hidden = true; }, 2600);
+  }
+
+  var modalOnConfirm = null;
+  var modalOnCancel = null;
+  function openModal(opts) {
+    el('modalTitle').textContent = opts.title || '';
+    el('modalBody').innerHTML = opts.bodyHtml || '';
+    var actions = el('modalActions');
+    actions.innerHTML =
+      '<button type="button" class="btn ' + (opts.danger ? 'btn--danger' : 'btn--primary') + '" data-modal="confirm">' +
+        esc(opts.confirmLabel || 'Confirm') + '</button>' +
+      (opts.single ? '' :
+        '<button type="button" class="btn btn--ghost" data-modal="cancel">' +
+        esc(opts.cancelLabel || 'Cancel') + '</button>');
+    modalOnConfirm = opts.onConfirm || null;
+    modalOnCancel = opts.onCancel || null;
+    el('modalBackdrop').hidden = false;
+    var first = actions.querySelector('button');
+    if (first) first.focus();
+  }
+
+  /* Info-only sheet (quick tools): one Close button. */
+  function openSheet(title, bodyHtml) {
+    openModal({ title: title, bodyHtml: bodyHtml, confirmLabel: 'Close', single: true, onConfirm: function () { closeModal(); } });
+  }
+  function closeModal() {
+    el('modalBackdrop').hidden = true;
+    modalOnConfirm = null;
+    modalOnCancel = null;
+  }
+
+  /* =============================================================
+     Copy / share
+     ============================================================= */
+
+  function copyText(text) {
+    function fallback() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '0';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, ta.value.length);
+        var ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        toast(ok ? 'Copied' : 'Could not copy');
+      } catch (e) {
+        toast('Could not copy');
+      }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast('Copied'); }, fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  function shareText(text) {
+    if (practiceState.active) {
+      toast('PRACTICE — nothing sent. On a route this opens Messages.');
+      return;
+    }
+    if (navigator.share) {
+      navigator.share({ text: text }).catch(function () { /* user cancelled or share unavailable */ });
+    } else {
+      copyText(text);
+      toast('Copied. Paste it into Messages.');
+    }
+  }
+
+  /* =============================================================
+     Offline readiness
+     ============================================================= */
+
+  var offlineState = { checked: false, ready: false, missing: [] };
+
+  function checkOfflineReady() {
+    if (!('caches' in window)) {
+      offlineState = { checked: true, ready: false, missing: [{ label: 'Offline storage not available in this browser' }] };
+      return Promise.resolve(offlineState);
+    }
+    return caches.open(self.HSF_CACHE).then(function (cache) {
+      var list = self.HSF_CRITICAL || [];
+      return Promise.all(list.map(function (item) {
+        return cache.match(item.url, { ignoreSearch: true }).then(function (res) {
+          /* './' and './index.html' are the same page and the host redirects
+             one to the other, so either cached key satisfies both. */
+          if (res) return null;
+          if (item.url === './' || item.url === './index.html') {
+            var other = item.url === './' ? './index.html' : './';
+            return cache.match(other, { ignoreSearch: true }).then(function (alt) {
+              return alt ? null : item;
+            });
+          }
+          return item;
+        }).catch(function () { return item; });
+      })).then(function (results) {
+        var missing = results.filter(Boolean);
+        offlineState = { checked: true, ready: missing.length === 0, missing: missing };
+        return offlineState;
+      });
+    }).catch(function () {
+      offlineState = { checked: true, ready: false, missing: [{ label: 'Could not read the offline cache' }] };
+      return offlineState;
+    });
+  }
+
+  function offlineStripHtml() {
+    if (!offlineState.checked) {
+      return '<div class="statusstrip statusstrip--bad"><span class="statusstrip-dot"></span>Checking offline status…</div>';
+    }
+    if (offlineState.ready) {
+      return '<div class="statusstrip statusstrip--ok"><span class="statusstrip-dot"></span>OFFLINE READY</div>';
+    }
+    return '<div class="statusstrip statusstrip--bad"><span class="statusstrip-dot"></span>NOT YET READY FOR OFFLINE</div>';
+  }
+
+  /* =============================================================
+     Small HTML builders
+     ============================================================= */
+
+  function btn(label, act, cls, data, disabled) {
+    var attrs = '';
+    if (data) Object.keys(data).forEach(function (k) { attrs += ' data-' + k + '="' + esc(data[k]) + '"'; });
+    return '<button type="button" class="btn ' + (cls || '') + '" data-act="' + esc(act) + '"' + attrs +
+           (disabled ? ' disabled' : '') + '>' + label + '</button>';
+  }
+
+  /* `key` identifies the checklist item; extra.data carries the stop id. */
+  function checkRow(key, text, checked, act, extra) {
+    extra = extra || {};
+    var attrs = '';
+    if (extra.data) Object.keys(extra.data).forEach(function (k) { attrs += ' data-' + k + '="' + esc(extra.data[k]) + '"'; });
+    return '<button type="button" class="check' + (extra.required ? ' check--required' : '') + '" ' +
+      'aria-pressed="' + (checked ? 'true' : 'false') + '" data-act="' + esc(act) + '" data-key="' + esc(key) + '"' + attrs + '>' +
+      '<span class="check-box" aria-hidden="true">&#10003;</span>' +
+      '<span class="check-txt">' + esc(text) +
+      (extra.hint ? '<small>' + esc(extra.hint) + '</small>' : '') +
+      (extra.needsNet ? '<small><span class="tag-net">Needs signal</span></small>' : '') +
+      '</span></button>';
+  }
+
+  function helpBlock(title, text) {
+    return '<details class="help"><summary>' + esc(title) + '</summary><div class="help-body">' +
+      String(text).split('\n').map(function (line) {
+        if (!line.trim()) return '';
+        if (line.trim().charAt(0) === '•') return '<p>' + esc(line.trim()) + '</p>';
+        return '<p>' + esc(line) + '</p>';
+      }).join('') + '</div></details>';
+  }
+
+  function msgBlock(text, plain) {
+    return '<div class="msg' + (plain ? ' msg--plain' : '') + '" id="msgBlock">' + esc(text) + '</div>';
+  }
+
+  function copyShareRow(act) {
+    return '<div class="btn-row">' +
+      btn('Copy', act + '-copy', 'btn--dark') +
+      btn('Share', act + '-share', 'btn--primary') +
+      '</div>';
+  }
+
+  function field(label, inputHtml, hint) {
+    return '<div class="field"><label class="field-label">' + esc(label) + '</label>' + inputHtml +
+      (hint ? '<div class="field-hint">' + hint + '</div>' : '') + '</div>';
+  }
+
+  function textInput(bind, value, opts) {
+    opts = opts || {};
+    return '<input type="' + (opts.type || 'text') + '" data-bind="' + esc(bind) + '" value="' + esc(value || '') + '"' +
+      (opts.placeholder ? ' placeholder="' + esc(opts.placeholder) + '"' : '') +
+      (opts.inputmode ? ' inputmode="' + esc(opts.inputmode) + '"' : '') +
+      (opts.autocomplete ? ' autocomplete="' + esc(opts.autocomplete) + '"' : ' autocomplete="off"') +
+      (opts.id ? ' id="' + esc(opts.id) + '"' : '') + '>';
+  }
+
+  function textArea(bind, value, opts) {
+    opts = opts || {};
+    return '<textarea data-bind="' + esc(bind) + '"' +
+      (opts.placeholder ? ' placeholder="' + esc(opts.placeholder) + '"' : '') +
+      (opts.rows ? ' rows="' + opts.rows + '"' : '') +
+      (opts.id ? ' id="' + esc(opts.id) + '"' : '') + '>' + esc(value || '') + '</textarea>';
+  }
+
+  function selectInput(bind, value, options) {
+    return '<select data-bind="' + esc(bind) + '">' + options.map(function (o) {
+      return '<option value="' + esc(o[0]) + '"' + (String(value) === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+    }).join('') + '</select>';
+  }
+
+  function optRow(label, act, active, cls, data) {
+    var attrs = '';
+    if (data) Object.keys(data).forEach(function (k) { attrs += ' data-' + k + '="' + esc(data[k]) + '"'; });
+    return '<button type="button" class="opt ' + (cls || '') + '" aria-pressed="' + (active ? 'true' : 'false') +
+      '" data-act="' + esc(act) + '"' + attrs + '>' + esc(label) + '</button>';
+  }
+
+  function netTag(label) {
+    return '<span class="tag-net">' + esc(label || 'Needs signal') + '</span>';
+  }
+
+  function telDigits(s) { return String(s || '').replace(/[^0-9+]/g, ''); }
+
+  /* A phone-call control. Real mode renders a tel: link; Practice Mode renders
+     a simulated button so a trainee can never place a real call. */
+  function phoneAction(label, phone, cls) {
+    if (practiceState.active) {
+      return '<button type="button" class="btn ' + (cls || '') + '" data-act="sim-call" data-phone="' +
+        esc(phone || '') + '">' + label + '</button>';
+    }
+    var digits = telDigits(phone);
+    if (!digits) return '';
+    return '<a class="btn ' + (cls || '') + '" href="tel:' + esc(digits) + '">' + label + '</a>';
+  }
+
+  /* External navigation links. Universal URLs, no API key; they need signal
+     and open the native apps. Practice Mode simulates them. */
+  function mapsUrl(address) {
+    return 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(address) +
+      '&travelmode=driving&dir_action=navigate';
+  }
+  function wazeUrl(address) {
+    return 'https://waze.com/ul?q=' + encodeURIComponent(address) + '&navigate=yes';
+  }
+  function mapButtonsHtml(address, big) {
+    if (!String(address || '').trim()) return '<div class="note note--warn small">No address on this stop.</div>';
+    var cls = big ? 'btn--dark btn--big' : 'btn--dark btn--sm';
+    return '<div class="btn-row">' +
+      extLinkAction('OPEN IN WAZE', wazeUrl(address), cls) +
+      extLinkAction('OPEN IN GOOGLE MAPS', mapsUrl(address), cls) +
+      '</div>' +
+      '<p class="small muted center">' + netTag('Navigation needs signal') + '</p>';
+  }
+
+  /* Same idea for external links (review page, etc.). */
+  function extLinkAction(label, url, cls) {
+    if (practiceState.active) {
+      return '<button type="button" class="btn ' + (cls || '') + '" data-act="sim-open">' + label + '</button>';
+    }
+    return '<a class="btn ' + (cls || '') + '" href="' + esc(url) + '" target="_blank" rel="noopener">' + label + '</a>';
+  }
+
+  /* =============================================================
+     Router
+     ============================================================= */
+
+  var route = { name: 'home', id: '', extra: '' };
+
+  function parseHash() {
+    var h = (location.hash || '').replace(/^#\/?/, '');
+    var parts = h.split('/').filter(Boolean);
+    if (!parts.length) return { name: 'home', id: '', extra: '' };
+    return { name: parts[0], id: parts[1] || '', extra: parts[2] || '' };
+  }
+
+  function go(path) {
+    if (location.hash === '#/' + path) render();
+    else location.hash = '#/' + path;
+  }
+
+  function goBack() {
+    if (history.length > 1) history.back();
+    else go('home');
+  }
+
+  /* =============================================================
+     Screens
+     ============================================================= */
+
+  var Screens = {};
+
+  /* ---------- Setup / first run ---------- */
+
+  Screens.setup = function () {
+    var s = settings;
+    var t = truckProfile();
+    var missingHtml = '';
+    if (offlineState.checked && !offlineState.ready) {
+      missingHtml = '<ul class="list small" style="margin-top:8px">' + offlineState.missing.map(function (m) {
+        return '<li>Missing: ' + esc(m.label) + '</li>';
+      }).join('') + '</ul>';
+    }
+
+    return {
+      title: 'Set up this phone',
+      showBack: s.configured,
+      html:
+        '<div class="hero"><img src="./assets/img/logo-wordmark.png" alt="High School Firewood"></div>' +
+        '<p class="lead center">High School Firewood — Driver</p>' +
+        '<p class="sub center">Turn the Driver SOP into a guided route. Works with no service once it is set up.</p>' +
+
+        '<div class="card card--brand">' +
+          '<h3 class="h3">1. Prepare for offline use</h3>' +
+          offlineStripHtml() + missingHtml +
+          btn('Prepare for offline use', 'prepare-offline', 'btn--primary') +
+          '<p class="small muted mb0">Do this once while you still have signal. It saves the package photos, all three QR codes, and the whole app onto the phone.</p>' +
+        '</div>' +
+
+        '<div class="card">' +
+          '<h3 class="h3">2. Add to Home Screen</h3>' +
+          '<ol class="help-body" style="padding-left:22px;margin:0">' +
+            '<li>Open this page in <strong>Safari</strong> on the iPhone.</li>' +
+            '<li>Tap the <strong>Share</strong> button (square with an up arrow).</li>' +
+            '<li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>' +
+            '<li>Tap <strong>Add</strong>. Open the tool from the icon from now on.</li>' +
+          '</ol>' +
+        '</div>' +
+
+        '<div class="card">' +
+          '<h3 class="h3">3. Test it offline</h3>' +
+          '<p class="small">Once the strip says OFFLINE READY: Airplane Mode on, open from the icon, confirm the photos and QRs appear, Airplane Mode off.</p>' +
+          btn('Open the offline test page', 'goto-offlinetest', 'btn--ghost') +
+        '</div>' +
+
+        '<div class="card">' +
+          '<h3 class="h3">4. Driver</h3>' +
+          field('Driver name', textInput('settings.driverName', s.driverName, { placeholder: 'Your name', autocomplete: 'name' })) +
+        '</div>' +
+
+        '<div class="card">' +
+          '<h3 class="h3">5. Current truck</h3>' +
+          '<p class="small muted"><strong>This is a local draft.</strong> ' +
+            'What the Operator actually plans with is <em>My truck</em> above, which lives ' +
+            'on the server. Anything typed here stays on this phone until you enter it there.</p>' +
+          '<div class="field-2">' +
+            field('Year', textInput('settings.truck.year', t.year, { inputmode: 'numeric', placeholder: '2015' })) +
+            field('Make', textInput('settings.truck.make', t.make, { placeholder: 'Ford' })) +
+          '</div>' +
+          '<div class="field-2">' +
+            field('Model', textInput('settings.truck.model', t.model, { placeholder: 'F-150' })) +
+            field('Trim (if known)', textInput('settings.truck.trim', t.trim, { placeholder: 'XLT' })) +
+          '</div>' +
+          '<div class="field-2">' +
+            field('Cab style (if known)', textInput('settings.truck.cab', t.cab, { placeholder: 'SuperCrew' })) +
+            field('Bed length (if known)', textInput('settings.truck.bed', t.bed, { placeholder: "6.5'" })) +
+          '</div>' +
+          field('Configuration / notes (optional)', textArea('settings.truck.notes', t.notes, { rows: 2 })) +
+          field('Mose combined weight of occupants and cargo (optional)', textInput('settings.truck.maxWeight', t.maxWeight, { placeholder: 'From the door-jamb Tire and Loading label' })) +
+        '</div>' +
+
+        /* 5.0C: this phone's connection to the Operator. */
+        (function () {
+          var st = (window.HSF && HSF.shared && HSF.shared.status) ? HSF.shared.status() : null;
+          if (!st) return '';
+          if (!st.paired) {
+            /* 5.0H.14: no code, anywhere. Type your name at the top of this
+               screen, ask for access, and the Operator approves this phone. */
+            return '<div class="card card--brand">' +
+              '<div class="card-head"><h3>Connect this phone</h3>' +
+                '<span class="pill pill--warn">NOT CONNECTED</span></div>' +
+              '<p class="small muted">Type your name at the top of this screen and tap ' +
+                'REQUEST ACCESS. The Operator approves this phone from theirs. Once it is ' +
+                'connected your assigned route arrives on its own — you never type a ' +
+                'customer in by hand, and you never type a code.</p>' +
+            '</div>';
+          }
+          return '<div class="card">' +
+            '<div class="card-head"><h3>Connected to the Operator</h3><span class="pill pill--ok">CONNECTED</span></div>' +
+            '<dl class="kvlist">' +
+              '<div class="kv"><dt>Driver</dt><dd>' + esc(st.driver ? st.driver.name : '—') + '</dd></div>' +
+              '<div class="kv"><dt>Last checked</dt><dd>' + esc(st.lastSyncAt ? new Date(st.lastSyncAt).toLocaleString() : 'not yet') + '</dd></div>' +
+              '<div class="kv"><dt>Waiting to send</dt><dd>' + st.queued + '</dd></div>' +
+              (st.dead ? '<div class="kv"><dt>Rejected</dt><dd>' + st.dead + ' (tell the Operator)</dd></div>' : '') +
+            '</dl>' +
+            btn('SYNC ASSIGNED ROUTE', 'shared-sync', 'btn--dark') +
+            btn('Unpair this phone', 'shared-unpair', 'btn--quiet btn--sm') +
+          '</div>';
+        })() +
+
+        '<div class="card">' +
+          '<h3 class="h3">About</h3>' +
+          '<div class="note note--ok" style="margin-top:6px">' +
+            '<strong>CURRENT VERSION</strong><br>' +
+            esc(APP_BUILD) + '<br>' +
+            'Cache: ' + esc(self.HSF_CACHE) + '<br>' +
+            'Release: ' + esc(APP_RELEASE) +
+          '</div>' +
+          '<p class="small muted mb0">' + esc(APP_BUILD) + ' · cache ' + esc(self.HSF_CACHE) + ' · standards rev ' + (settings.pkgRev || 1) + '</p>' +
+          btn('BOOT DIAGNOSTICS', 'goto-bootdiag', 'btn--ghost btn--sm') +
+        '</div>' +
+
+        '<div class="card">' +
+          '<h3 class="h3">Business standards (view only)</h3>' +
+          standardsHtml() +
+          '<p class="small muted">Package counts, prices, payment and review settings are operator-controlled.</p>' +
+          btn('Operator Settings (PIN required)', 'goto-oplock', 'btn--ghost') +
+        '</div>' +
+
+        btn(s.configured ? 'Save' : 'Save and start', 'finish-setup', 'btn--primary btn--big')
+    };
+  };
+
+  /* ---------- Boot diagnostics ----------
+     For the one conversation that starts "it won't open". Everything here is
+     about this phone and this app: no customer name, no address, no phone
+     number, nothing from a route. */
+
+  Screens.bootdiag = function () {
+    var last = readJSON(BOOTLOG_KEY, null);
+    var st = {};
+    try { st = (window.HSF && HSF.shared && HSF.shared.status()) || {}; } catch (e) { st = {}; }
+
+    var rows = [
+      ['Build', APP_BUILD],
+      ['Cache version', String(self.HSF_CACHE)],
+      ['Last boot', bootInfo.at ? new Date(bootInfo.at).toLocaleString() : 'unknown'],
+      ['Screen drawn', bootInfo.renderedAt ? 'yes' : 'NO'],
+      ['Opened from', bootInfo.standalone ? 'Home Screen icon (standalone)' : 'Safari browser tab'],
+      ['Offline worker', bootInfo.swController ? 'active' : 'not controlling this page'],
+      ['Offline files', offlineState.checked ? (offlineState.ready ? 'all present' : (offlineState.missing.length + ' missing')) : 'not checked'],
+      ['Phone storage', st.storagePersistent ? 'PERSISTENT' : 'NORMAL'],
+      ['Shared data', st.paired ? ('paired as ' + ((st.driver && st.driver.name) || 'unknown')) : (st.revoked ? 'removed by Operator' : 'not paired')],
+      ['Waiting to send', String(st.queued === undefined ? 0 : st.queued)],
+      ['Last startup error', (last && last.error) ? last.error : 'none']
+    ];
+
+    if (offlineState.checked && !offlineState.ready) {
+      rows.push(['Missing files', offlineState.missing.map(function (m) { return m.label; }).join(', ')]);
+    }
+
+    return {
+      title: 'Boot diagnostics',
+      showBack: true,
+      html:
+        '<div class="note note--info"><strong>What this is:</strong> what happened the last time ' +
+          'this app started. Read it to the Operator if the app will not open. ' +
+          'There is no customer information on this screen.</div>' +
+        '<div class="card"><dl class="kvlist">' +
+          rows.map(function (r) {
+            return '<div class="kv"><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd></div>';
+          }).join('') +
+        '</dl></div>' +
+        btn('COPY DIAGNOSTICS', 'copy-bootdiag', 'btn--primary') +
+        '<div class="card"><h3 class="h3">If the app will not start</h3>' +
+          '<p class="small muted">This clears the app files and downloads them again. ' +
+            'Your route, your progress and your settings are kept.</p>' +
+          btn('REPAIR AND RELOAD', 'boot-repair', 'btn--dark') +
+        '</div>'
+    };
+  };
+
+  function bootDiagText() {
+    var last = readJSON(BOOTLOG_KEY, null);
+    var st = {};
+    try { st = (window.HSF && HSF.shared && HSF.shared.status()) || {}; } catch (e) { st = {}; }
+    return [
+      'HSF boot diagnostics',
+      'build: ' + APP_BUILD,
+      'cache: ' + self.HSF_CACHE,
+      'last boot: ' + (bootInfo.at || 'unknown'),
+      'screen drawn: ' + (bootInfo.renderedAt ? 'yes' : 'no'),
+      'standalone: ' + (bootInfo.standalone ? 'yes' : 'no'),
+      'sw controlling: ' + (bootInfo.swController ? 'yes' : 'no'),
+      'offline files: ' + (offlineState.checked ? (offlineState.ready ? 'ok' : offlineState.missing.length + ' missing') : 'unchecked'),
+      'storage: ' + (st.storagePersistent ? 'persistent' : 'normal'),
+      'paired: ' + (st.paired ? 'yes' : 'no'),
+      'queued: ' + (st.queued === undefined ? 0 : st.queued),
+      'last error: ' + ((last && last.error) || 'none')
+    ].join('\n');
+  }
+
+  /* ---------- Operator Settings: PIN gate ---------- */
+
+  Screens.oplock = function () {
+    return {
+      title: 'Operator Settings',
+      showBack: true,
+      html:
+        '<div class="note note--info">Business settings are operator-controlled. Enter the operator PIN.</div>' +
+        field('PIN', textInput('shift.opPinEntry', '', { type: 'tel', inputmode: 'numeric', placeholder: '••••', id: 'opPinEntry' })) +
+        btn('UNLOCK', 'op-unlock', 'btn--primary btn--big') +
+        '<p class="small muted center">The PIN protects settings from accidental edits. The phone\u2019s own lock is the real security.</p>'
+    };
+  };
+
+  Screens.opsettings = function () {
+    if (!opUnlocked) { return Screens.oplock(); }
+    var s = settings;
+    return {
+      title: 'Operator Settings',
+      showBack: true,
+      html:
+        '<div class="note note--warn small"><strong>Operator only.</strong> These change how every driver screen prices and behaves.</div>' +
+
+        '<div class="card">' +
+          '<h3 class="h3">Package standards</h3>' +
+          '<div class="field-2">' +
+            field('Freshman pieces', textInput('settings.packages.FRESHMAN.count', s.packages.FRESHMAN.count, { type: 'number', inputmode: 'numeric' })) +
+            field('Freshman price $', textInput('settings.packages.FRESHMAN.price', s.packages.FRESHMAN.price, { inputmode: 'decimal' })) +
+          '</div>' +
+          '<div class="field-2">' +
+            field('Sophomore pieces', textInput('settings.packages.SOPHOMORE.count', s.packages.SOPHOMORE.count, { type: 'number', inputmode: 'numeric' })) +
+            field('Sophomore price $', textInput('settings.packages.SOPHOMORE.price', s.packages.SOPHOMORE.price, { inputmode: 'decimal' })) +
+          '</div>' +
+          '<div class="field-2">' +
+            field('Junior pieces', textInput('settings.packages.JUNIOR.count', s.packages.JUNIOR.count, { type: 'number', inputmode: 'numeric' })) +
+            field('Junior price $', textInput('settings.packages.JUNIOR.price', s.packages.JUNIOR.price, { inputmode: 'decimal' })) +
+          '</div>' +
+          '<div class="note small"><strong>Senior is derived:</strong> always 3 × Junior — currently ' +
+            Pricing.seniorTotalCount(s.packages) + ' pieces / $' + esc(money(fromCents(seniorPriceCentsNow()))) + '.</div>' +
+          '<div class="note note--info small">Stops already in progress keep the standard they started with; the driver is offered the update explicitly.</div>' +
+        '</div>' +
+
+        '<div class="card">' +
+          '<h3 class="h3">Contact & payment destinations</h3>' +
+          field('Operator phone number', textInput('settings.operatorPhone', s.operatorPhone, { type: 'tel', inputmode: 'tel' })) +
+          field('Approved HSF Zelle recipient', textInput('settings.zelleRecipient', s.zelleRecipient, {}),
+            'Email or U.S. mobile number only — never a bank account number. Shows as HIGH SCHOOL FIREWOOD LLC.') +
+          field('Venmo recipient name', textInput('settings.venmoHandle', s.venmoHandle, {})) +
+          field('Google review link', textInput('settings.reviewLink', s.reviewLink, {})) +
+          field('Load / return location', textInput('settings.loadLocation', s.loadLocation, {})) +
+        '</div>' +
+
+        '<div class="card">' +
+          '<h3 class="h3">Operator PIN</h3>' +
+          field('Change PIN', textInput('shift.opPinNew', '', { type: 'tel', inputmode: 'numeric', placeholder: 'New 4-digit PIN', id: 'opPinNew' })) +
+          btn('Change PIN', 'op-pin-change', 'btn--ghost btn--sm') +
+        '</div>' +
+
+        btn('SAVE OPERATOR SETTINGS', 'op-save', 'btn--primary btn--big') +
+        btn('Lock Operator Settings', 'op-lock', 'btn--dark')
+    };
+  };
+
+  /* ---------- Truck change (mid-shift) ---------- */
+
+  Screens.truck = function () {
+    var t = truckProfile();
+    var reason = shift.truckChangeReason || '';
+    var impact = shift.truckChangeImpact || '';
+    return {
+      title: 'Change truck',
+      showBack: true,
+      html:
+        '<div class="note note--info">Update the fields to the truck you are actually using, then send the TRUCK CHANGE update.</div>' +
+        '<div class="card">' +
+          '<div class="field-2">' +
+            field('Year', textInput('settings.truck.year', t.year, { inputmode: 'numeric' })) +
+            field('Make', textInput('settings.truck.make', t.make, {})) +
+          '</div>' +
+          '<div class="field-2">' +
+            field('Model', textInput('settings.truck.model', t.model, {})) +
+            field('Trim', textInput('settings.truck.trim', t.trim, {})) +
+          '</div>' +
+          '<div class="field-2">' +
+            field('Cab style', textInput('settings.truck.cab', t.cab, {})) +
+            field('Bed length', textInput('settings.truck.bed', t.bed, {})) +
+          '</div>' +
+          field('Notes', textArea('settings.truck.notes', t.notes, { rows: 2 })) +
+          field('Mose combined weight (optional)', textInput('settings.truck.maxWeight', t.maxWeight, {})) +
+        '</div>' +
+        '<h2 class="h">Why the change?</h2>' +
+        optRow('TEMPORARY TRUCK', 'truck-reason', reason === 'TEMPORARY TRUCK', '', { v: 'TEMPORARY TRUCK' }) +
+        optRow('PRIMARY TRUCK UNAVAILABLE', 'truck-reason', reason === 'PRIMARY TRUCK UNAVAILABLE', '', { v: 'PRIMARY TRUCK UNAVAILABLE' }) +
+        optRow('OTHER', 'truck-reason', reason === 'OTHER', '', { v: 'OTHER' }) +
+        '<h2 class="h" style="margin-top:16px">Route impact</h2>' +
+        optRow('NONE — same capacity, plan holds', 'truck-impact', impact === 'NONE', 'opt--ok', { v: 'NONE' }) +
+        optRow('UNKNOWN — capacity may differ', 'truck-impact', impact === 'UNKNOWN', 'opt--danger', { v: 'UNKNOWN' }) +
+        (impact === 'UNKNOWN'
+          ? '<div class="alarm" style="margin-top:12px"><h3>CALL THE OPERATOR</h3><p>Unknown capacity can break the load plan.</p>' +
+            phoneAction('CALL OPERATOR', settings.operatorPhone, '') + '</div>' : ''),
+      actionbar: btn('SAVE TRUCK + SEND UPDATE TO OUTBOX', 'truck-change-save', 'btn--primary', null, !(reason && impact && truckUsable(t)))
+    };
+  };
+
+  /* ---------- Offline self-test ---------- */
+
+  Screens.offlinetest = function () {
+    return {
+      title: 'Offline resources',
+      showBack: true,
+      html:
+        offlineStripHtml() +
+        '<div class="note note--info"><strong>What this screen is:</strong> the six field resources the app saved onto this phone — three package photos and three QR codes. “Available offline” means they show even with zero signal. During deliveries they are one tap away under PACKAGE PHOTO and QR CODES.</div>' +
+        '<p class="sub"><strong>To test it:</strong> turn on Airplane Mode, then reload this screen. All six must still appear.</p>' +
+        '<div class="refphoto"><img src="./assets/img/ref-freshman.jpg" alt="Official Freshman package reference photo"><div class="refphoto-cap">1. Freshman package photo</div></div>' +
+        '<div class="refphoto"><img src="./assets/img/ref-sophomore.jpg" alt="Official Sophomore package reference photo"><div class="refphoto-cap">2. Sophomore package photo</div></div>' +
+        '<div class="refphoto"><img src="./assets/img/ref-junior.jpg" alt="Official Junior package reference photo"><div class="refphoto-cap">3. Junior package photo</div></div>' +
+        '<figure class="qr"><img src="./assets/img/qr-google-review.png" alt="Google review QR code"><figcaption>4. Google review QR</figcaption></figure>' +
+        '<figure class="qr"><img src="./assets/img/qr-venmo.png" alt="High School Firewood Venmo QR code"><figcaption>5. Venmo QR</figcaption></figure>' +
+        '<figure class="qr"><img src="./assets/img/qr-zelle.png" alt="Official High School Firewood Zelle QR code"><figcaption>6. Zelle QR</figcaption></figure>' +
+        btn('ALL SIX RESOURCES SHOW', 'resources-confirmed', 'btn--ok btn--big') +
+        btn('Re-check offline status', 'recheck-offline', 'btn--ghost')
+    };
+  };
+
+  /* ---------- Home ---------- */
+
+  /* One-tap interruption recovery: back to exactly where the driver was. */
+  function resumeCardHtml() {
+    var inProgress = shift.stops.filter(function (s) {
+      return s.status === 'PENDING' && s.flow.serviceStartedAt;
+    });
+    if (!inProgress.length) return '';
+    if (inProgress.length > 1) {
+      return '<div class="card card--brand"><div class="card-head"><h3>Multiple stops in progress</h3>' +
+        '<span class="pill pill--warn">Pick one</span></div>' +
+        '<p class="small muted">More than one stop was left mid-delivery. Which one are you actually at?</p>' +
+        inProgress.map(function (s) {
+          return btn('RESUME ' + esc((s.name || 'stop').toUpperCase()) + '<small>' + esc(STEP_LABELS[s.flow.step] || s.flow.step) + '</small>', 'goto-stop', 'btn--dark', { id: s.id });
+        }).join('') +
+        '</div>';
+    }
+    var s = inProgress[0];
+    var target = stopTargetCount(s, stdPk(s));
+    var count = stopTotalPieces(s);
+    var pendingN = obPending().length;
+    return '<div class="card card--brand">' +
+      '<div class="card-head"><h3>Delivery in progress</h3><span class="pill pill--brand">Resume</span></div>' +
+      '<dl class="kvlist">' +
+        '<div class="kv"><dt>Customer</dt><dd>' + esc(s.name || 'Unnamed') + '</dd></div>' +
+        '<div class="kv"><dt>Step</dt><dd>' + esc(STEP_LABELS[s.flow.step] || s.flow.step) + '</dd></div>' +
+        (count || target ? '<div class="kv"><dt>Count</dt><dd>' + count + (s.pkg !== 'CUSTOM' && target ? ' / ~' + target : '') + '</dd></div>' : '') +
+        (pendingN ? '<div class="kv"><dt>Outbox</dt><dd>' + pendingN + ' pending</dd></div>' : '') +
+      '</dl>' +
+      btn('RESUME ' + esc((s.name || 'STOP').toUpperCase()), 'goto-stop', 'btn--primary btn--big', { id: s.id }) +
+      '</div>';
+  }
+
+  function outboxNoteHtml() {
+    var n = obPending().length;
+    if (!n) return '';
+    return '<div class="note note--danger"><strong>' + n + ' required message' + (n === 1 ? '' : 's') + ' not sent yet.</strong> ' +
+      btn('Open Outbox', 'goto-outbox', 'btn--dark btn--sm') + '</div>';
+  }
+
+  Screens.home = function () {
+    var done = shift.stops.filter(function (s) { return s.status !== 'PENDING'; }).length;
+    var total = shift.stops.length;
+    var startDone = startChecklistComplete();
+    var next = nextPendingStop();
+
+    var primary;
+    if (!shift.startedAt) {
+      primary = btn('Start shift checklist', 'goto-start', 'btn--primary btn--big');
+    } else if (!startDone) {
+      primary = btn('Finish start-shift checklist', 'goto-start', 'btn--primary btn--big');
+    } else if (!shift.startRouteSent) {
+      primary = btn('Start the route', 'start-route-now', 'btn--primary btn--big');
+    } else if (next && reloadDue()) {
+      /* THE BARN RELOAD IS THE NEXT ACTION (5.0H.18, Gate 4).
+
+         Not the next customer. On a two-load day the truck is empty at this
+         point, and "Go to Mrs Alvarez" is an instruction to drive to a driveway
+         with nothing to unload. The reload comes first because it is what
+         actually happens next. */
+      primary = btn('BACK TO THE BARN — ' + esc(loadLabel(activeLoad())).toUpperCase(),
+        'goto-load', 'btn--primary btn--big', { id: activeLoad() });
+    } else if (next && loadCount() > 1 && !loadConfirmed(activeLoad())) {
+      primary = btn('LOAD THE TRUCK — ' + esc(loadLabel(activeLoad())).toUpperCase(),
+        'goto-load', 'btn--primary btn--big', { id: activeLoad() });
+    } else if (next) {
+      primary = btn('Go to ' + esc(next.name || 'next stop'), 'goto-stop', 'btn--primary btn--big', { id: next.id });
+    } else if (total > 0) {
+      primary = btn('End route', 'goto-endroute', 'btn--primary btn--big');
+    } else {
+      primary = btn('Add your first stop', 'add-stop', 'btn--primary btn--big');
+    }
+
+    var shiftCard = '';
+    if (shift.startedAt) {
+      shiftCard =
+        '<div class="card">' +
+          '<div class="card-head"><h3>Current shift</h3>' +
+            '<span class="pill' + (startDone ? ' pill--ok' : ' pill--warn') + '">' + (startDone ? 'Checklist done' : 'Checklist open') + '</span>' +
+          '</div>' +
+          '<dl class="kvlist">' +
+            '<div class="kv"><dt>Driver</dt><dd>' + esc(shift.driverName || '—') + '</dd></div>' +
+            '<div class="kv"><dt>Started</dt><dd>' + esc(fmtClock(shift.startedAt) || '—') + '</dd></div>' +
+            '<div class="kv"><dt>Stops complete</dt><dd>' + done + ' of ' + total + '</dd></div>' +
+            (loadCount() > 1
+              ? '<div class="kv"><dt>Truckloads</dt><dd>' + esc(loadLabel(activeLoad())) +
+                  (reloadDue() ? ' — reload due' : '') + '</dd></div>'
+              : '') +
+          '</dl>' +
+        '</div>';
+    }
+
+    return {
+      title: 'High School Firewood',
+      showBack: false,
+      html:
+        '<div class="pill-row" style="justify-content:center;margin-bottom:10px"><span class="pill pill--brand">DRIVER</span></div>' +
+        offlineStripHtml() +
+        standardsHtml() +
+        resumeCardHtml() +
+        outboxNoteHtml() +
+        pendingPhotoNoteHtml() +
+        shiftCard +
+        primary +
+        '<h2 class="h" style="margin-top:22px">Everything else</h2>' +
+        '<div class="hubgrid">' +
+          btn('Stops<small>' + done + ' of ' + total + ' done</small>', 'goto-stops', 'btn--ghost') +
+          (loadCount() > 1
+            ? btn('This load<small>' + esc(loadLabel(activeLoad())) + '</small>', 'goto-load', 'btn--ghost',
+                { id: activeLoad() })
+            : '') +
+          btn('Before you leave<small>Departure checklist</small>', 'goto-readiness', 'btn--ghost') +
+          btn('SOP reference<small>Search offline</small>', 'goto-reference', 'btn--ghost') +
+          btn('Custom order<small>Calculator</small>', 'goto-calculator', 'btn--ghost') +
+          btn('Call operator<small>Exceptions</small>', 'goto-operator', 'btn--ghost') +
+          btn('Resources<small>Photos &amp; QRs</small>', 'goto-resources', 'btn--ghost') +
+          btn('Outbox<small id="hubObCount">Pending messages</small>', 'goto-outbox', 'btn--ghost') +
+          btn('Practice Mode<small>Training runs</small>', 'goto-practice', 'btn--ghost') +
+          btn('Settings<small>Offline &amp; setup</small>', 'goto-setup', 'btn--ghost') +
+        '</div>' +
+        (shift.startedAt ? '<div style="margin-top:22px">' + btn('End route and close out', 'goto-endroute', 'btn--dark') + '</div>' : '')
+    };
+  };
+
+  /* ---------- Start shift checklist ---------- */
+
+  function startChecklistApplicable(item) {
+    /* The SOP conditions the Zelle item on "once configured". */
+    if (item.id === 'zelle' && !settings.zelleRecipient) return false;
+    return true;
+  }
+
+  function startChecklistComplete() {
+    return SOP.START_CHECKLIST.every(function (item) {
+      if (!startChecklistApplicable(item)) return true;
+      return !!shift.startChecklist[item.id];
+    });
+  }
+
+  Screens.start = function () {
+    var complete = startChecklistComplete();
+    var remaining = SOP.START_CHECKLIST.filter(function (i) {
+      return startChecklistApplicable(i) && !shift.startChecklist[i.id];
+    }).length;
+
+    var rowFor = function (item) {
+      if (!startChecklistApplicable(item)) {
+        return '<button type="button" class="check" aria-pressed="false" disabled style="opacity:.5">' +
+          '<span class="check-box" aria-hidden="true">&#10003;</span>' +
+          '<span class="check-txt"><span class="strike">' + esc(item.text) + '</span>' +
+          '<small>Not applicable yet. No Zelle recipient is configured in Settings.</small></span></button>';
+      }
+      return checkRow(item.id, item.text, !!shift.startChecklist[item.id], 'toggle-start', {
+        required: item.required, hint: item.hint, needsNet: item.needsNet
+      });
+    };
+    var stageDone = function (stage) {
+      return SOP.START_CHECKLIST.every(function (i) {
+        return (i.stage || 'barn') !== stage || !startChecklistApplicable(i) || !!shift.startChecklist[i.id];
+      });
+    };
+    var preDone = stageDone('pre');
+    var rows =
+      '<h2 class="h" style="margin-top:18px">1. Before you go to the barn' +
+        (preDone ? ' <span class="pill pill--ok">Done</span>' : '') + '</h2>' +
+      '<p class="small muted">Do these at home, before you drive over. Already checked earlier today? They stay checked.</p>' +
+      SOP.START_CHECKLIST.filter(function (i) { return (i.stage || 'barn') === 'pre'; }).map(rowFor).join('') +
+      '<h2 class="h" style="margin-top:22px">2. At the barn / before departure</h2>' +
+      '<p class="small muted">With the Operator, at the load point.</p>' +
+      SOP.START_CHECKLIST.filter(function (i) { return (i.stage || 'barn') !== 'pre'; }).map(rowFor).join('');
+
+    return {
+      title: 'Start shift',
+      showBack: true,
+      html:
+        standardsHtml() +
+        '<div class="card' + (shift.truckConfirmed ? '' : ' card--brand') + '">' +
+          '<div class="card-head"><h3>Current truck</h3>' +
+            (shift.truckConfirmed ? '<span class="pill pill--ok">Confirmed</span>' : '<span class="pill pill--brand">Confirm it</span>') + '</div>' +
+          '<p class="lead" style="font-size:18px">' + esc(truckLabel()) + '</p>' +
+          (truckUsable()
+            ? (shift.truckConfirmed ? '' : btn('TAP TO CONFIRM: THIS IS MY TRUCK', 'truck-confirm', 'btn--primary'))
+            : '<div class="note note--warn small">No usable truck profile. Set it up before the route.</div>') +
+          btn('Change truck', 'goto-truck', 'btn--quiet btn--sm') +
+        '</div>' +
+        '<div class="card">' +
+          '<h2 class="h">Offline & weather</h2>' +
+          offlineStripHtml() +
+          '<div class="btn-row">' +
+            btn('PREPARE FOR OFFLINE USE', 'prepare-offline', 'btn--dark btn--sm') +
+            btn('CHECK OFFLINE RESOURCES', 'goto-offlinetest', 'btn--primary btn--sm') +
+          '</div>' +
+          extLinkAction('CHECK WEATHER ' + netTag('Needs signal'), 'https://weather.com', 'btn--ghost btn--sm') +
+          '<p class="small muted mb0">On iPhone, the built-in <strong>Apple Weather</strong> app is the preferred way to check manually — the button above is a reliable web fallback. Once checked, weather never blocks the route offline.</p>' +
+        '</div>' +
+        '<div class="note note--danger"><strong>The route does not start</strong> without YOUR OWN tie-down strap and one working cleanup tool (leaf blower or broom). Confirm each item is physically in the truck.</div>' +
+        (complete
+          ? '<div class="note note--ok"><strong>Ready to roll.</strong> The Operator sees you off at the barn — no start text needed. Your first customer ETA text covers the rest.</div>'
+          : '<div class="note note--warn">' + remaining + ' item' + (remaining === 1 ? '' : 's') + ' left to confirm.</div>') +
+        rows +
+        /* GATE 5: the checklist that actually gates leaving, above the optional
+           one, because a driver reads down and the required thing comes first. */
+        (function () {
+          var rd = readinessData();
+          var ready = !!(rd && rd.ready);
+          var gone = !!(rd && rd.departed);
+          return '<div class="card' + (ready || gone ? '' : ' card--brand') + '">' +
+            '<div class="card-head"><h3>Before you leave the barn</h3>' +
+              (gone ? '<span class="pill pill--ok">Left</span>'
+                    : (ready ? '<span class="pill pill--ok">Ready</span>'
+                             : '<span class="pill pill--brand">Required</span>')) + '</div>' +
+            '<p class="small muted mb0">' +
+              (rd
+                ? (gone ? 'You left at ' + esc(fmtClock(rd.departed_at) || '—') + '.'
+                        : (ready ? 'Everything required is confirmed.'
+                                 : (rd.missing || []).length + ' thing(s) still to confirm.'))
+                : 'Fuel, phone, gloves, wheelbarrow, straps — and the HSF property ' +
+                  'that has to come back.') +
+            '</p>' +
+            btn(gone ? 'See the checklist' : 'OPEN THE DEPARTURE CHECKLIST',
+              'goto-readiness', ready || gone ? 'btn--ghost btn--sm' : 'btn--primary') +
+          '</div>';
+        })() +
+        '<div class="card">' +
+          '<div class="card-head"><h3>Optional load check</h3><span class="pill">OPTIONAL</span></div>' +
+          '<p class="small muted mb0">Count what actually goes on the truck at the barn. ' +
+            'Useful, never required — <strong>the route can start without it</strong>.</p>' +
+          btn('OPTIONAL LOAD CHECK', 'goto-loadcheck', 'btn--ghost btn--sm') +
+        '</div>' +
+        btn('Starting away from the barn? Send a start notice', 'goto-startroute', 'btn--quiet btn--sm'),
+      actionbar: btn(
+        !shift.truckConfirmed ? 'Confirm your truck first' :
+        (complete ? 'START THE ROUTE' : 'Confirm every item first'),
+        'start-route-now', 'btn--primary', null, !(complete && shift.truckConfirmed))
+    };
+  };
+
+  /* ---------- LEAVING THE BARN, AND COMING BACK (Gate 5) ----------
+
+     THE DEFECT THIS FIXES. `/api/driver/readiness` was built in 5.0H.16, the
+     Driver app grew `rdy-confirm`, `rdy-problem`, `rdy-leave` and `rdy-return`
+     handlers, and the Operator got a readiness column — and no screen in this
+     app ever emitted one of those buttons. Four actions no control could reach.
+     It is the same failure the approve button had in 5.0H.4 and the
+     acknowledgment block had in 5.0H.5: a renderer nothing calls is not a
+     feature, and the tests passed the whole time because the handlers existed.
+
+     What the screen has to do, and what it must refuse to do:
+
+       CONFIRM ITEM BY ITEM, with the reason each one matters, because a driver
+       at 7am should not be reading a wall of text.
+
+       FAIL CLOSED ON LEAVING. LEAVE THE BARN is disabled until the required
+       items are confirmed, and the refusal names the item rather than saying
+       "complete the checklist".
+
+       SAY WHOSE IT IS. HSF property is tracked by name, so a shirt and a
+       moisture meter come back to a person rather than to nobody.
+
+       NEVER BLOCK ON THE NETWORK. Confirmations go to the server, and the
+       screen states its own sync state honestly instead of pretending. */
+
+  function readinessData() {
+    try {
+      if (window.HSF && HSF.shared && HSF.shared.readinessState) {
+        return HSF.shared.readinessState();
+      }
+    } catch (e) { /* never let a status read break the screen */ }
+    return null;
+  }
+
+  function readinessDate() {
+    var r = routeShape();
+    return r.routeDate || r.route_date || new Date().toISOString().slice(0, 10);
+  }
+
+  function readinessRouteId() {
+    var r = routeShape();
+    return r.route_id || r.routeId || '';
+  }
+
+  Screens.readiness = function (phaseParam) {
+    var data = readinessData();
+    var phase = (phaseParam === 'return') ? 'RETURN' : 'DEPARTURE';
+    var date = readinessDate();
+    var routeId = readinessRouteId();
+
+    if (!data) {
+      /* Asked for, not yet answered. Said plainly rather than shown as an
+         empty checklist a driver might tick nothing on and believe they are
+         ready. */
+      if (window.HSF && HSF.shared && HSF.shared.loadReadiness) HSF.shared.loadReadiness(date);
+      return {
+        title: phase === 'RETURN' ? 'Back at the barn' : 'Before you leave',
+        showBack: true,
+        html: '<div class="note">Checking with the Operator…</div>' +
+          '<div class="note note--warn small">If this does not fill in, you have no ' +
+          'signal. The checklist is a shared record — it needs one bar, once.</div>' +
+          btn('Try again', 'rdy-refresh', 'btn--ghost')
+      };
+    }
+
+    var items = phase === 'RETURN' ? (data.return_items || []) : (data.items || []);
+
+    /* THE RETURN READS THE RETURN, NOT THE DEPARTURE (5.0H.18).
+
+       The HSF shirt and the moisture meter are on both checklists, and the
+       readiness row is keyed by item alone. Reading the departure state to draw
+       the return list therefore showed both as already handed back the moment
+       the driver confirmed that morning that they HAD them. A ticked box next
+       to a meter still in the truck is precisely what the custody tracking
+       exists to stop, so each list is drawn from its own phase's state. */
+    var byKey = {};
+    items.forEach(function (i) { byKey[i.key] = i; });
+
+    var rowFor = function (item) {
+      var live = byKey[item.key] || item;
+      var state = live.state || 'PENDING';
+      var done = state === 'CONFIRMED';
+      var problem = state === 'PROBLEM';
+      var mine = item.ownership === 'HSF_OWNED';
+      return '<div class="card' + (problem ? ' card--warn' : '') + '" style="margin-bottom:8px">' +
+        '<div class="card-head"><h3>' + esc(item.label) + '</h3>' +
+          (mine ? '<span class="pill">HSF PROPERTY</span>' : '') +
+          (item.optional ? '<span class="pill">OPTIONAL</span>' : '') +
+          (done ? '<span class="pill pill--ok">Confirmed</span>'
+                : (problem ? '<span class="pill pill--warn">Problem</span>' : '')) +
+        '</div>' +
+        (item.why ? '<p class="small muted mb0">' + esc(item.why) + '</p>' : '') +
+        (live.note ? '<p class="small">' + esc(live.note) + '</p>' : '') +
+        (done ? '' :
+          '<div class="rowcard-actions">' +
+            btn(phase === 'RETURN' ? 'RETURNED' : 'I HAVE IT',
+              phase === 'RETURN' ? 'rdy-return' : 'rdy-confirm', 'btn--primary btn--sm',
+              { item: item.key, date: date, route: routeId }) +
+            btn('PROBLEM', 'rdy-problem', 'btn--ghost btn--sm',
+              { item: item.key, date: date, route: routeId }) +
+          '</div>') +
+      '</div>';
+    };
+
+    var missing = (data.missing || []);
+    var canLeave = !!data.ready && !!routeId;
+
+    var status = window.HSF && HSF.shared && HSF.shared.status ? '' : '';
+    var syncNote = '';
+    try {
+      var st = HSF.shared.readinessSyncState ? HSF.shared.readinessSyncState() : '';
+      if (st === 'PENDING SYNC') {
+        syncNote = '<div class="note note--warn small">NO SIGNAL — what you have ticked ' +
+          'is on this phone and goes up when you get a bar. The Operator cannot see it yet.</div>';
+      } else if (st === 'BLOCKED') {
+        syncNote = '<div class="note note--danger small">The Operator’s system would not ' +
+          'accept that. Call before you leave.</div>';
+      }
+    } catch (e) { /* status is a nicety, never a gate */ }
+
+    if (phase === 'RETURN') {
+      var outstanding = items.filter(function (i) {
+        return !i.optional && i.state !== 'CONFIRMED';
+      });
+      return {
+        title: 'Back at the barn',
+        showBack: true,
+        html:
+          syncNote +
+          '<div class="note note--info"><strong>Everything HSF owns comes back with a ' +
+            'name on it.</strong> Tick each one as you hand it over.</div>' +
+          items.map(rowFor).join('') +
+          (outstanding.length
+            ? '<div class="note note--warn"><strong>Still out: ' +
+                esc(outstanding.map(function (i) { return i.label; }).join(', ')) +
+              '</strong></div>'
+            : '<div class="note note--ok"><strong>Everything is back.</strong></div>'),
+        actionbar: btn('Close out the route', 'goto-endroute', 'btn--primary')
+      };
+    }
+
+    return {
+      title: 'Before you leave',
+      showBack: true,
+      html:
+        syncNote +
+        (data.departed
+          ? '<div class="note note--ok"><strong>You left the barn at ' +
+              esc(fmtClock(data.departed_at) || '—') + '.</strong></div>'
+          : (canLeave
+              ? '<div class="note note--ok"><strong>Ready to go.</strong> Everything ' +
+                  'required is confirmed.</div>'
+              : '<div class="note note--warn"><strong>Not ready yet.</strong><br>' +
+                  esc(missing.length + ' thing' + (missing.length === 1 ? '' : 's') +
+                    ' still to confirm: ' +
+                    missing.slice(0, 4).map(function (m) { return m.label; }).join(', ') +
+                    (missing.length > 4 ? ' and ' + (missing.length - 4) + ' more' : '')) +
+                '</div>')) +
+        (loadCount() > 1
+          ? '<div class="note note--info small">This day is ' + loadCount() +
+              ' truckloads. This checklist is about the truck and the day, not about ' +
+              'the wood — the load manifest is separate.</div>'
+          : '') +
+        items.map(rowFor).join(''),
+      actionbar: data.departed
+        ? btn('Go to the route', 'goto-stops', 'btn--primary')
+        : btn(canLeave ? 'LEAVE THE BARN'
+                       : (routeId ? 'Confirm everything first' : 'No approved route yet'),
+            'rdy-leave', 'btn--primary', { date: date, route: routeId }, !canLeave)
+    };
+  };
+
+  /* ---------- THE LOAD MANIFEST (5.0H.18, Gate 4) ----------
+
+     The screen a driver stands in front of the woodpile with. It answers three
+     questions and refuses to answer a fourth it cannot:
+
+       WHAT GOES ON — every customer in THIS load, by canonical line, with piece
+       counts and any time the Operator promised. Not the whole day: loading
+       load 2's wood for load 1 is the mistake the bands exist to prevent.
+
+       DOES IT FIT — planned Junior-equivalents against the capacity this driver
+       recorded. If the truck was never measured this says so plainly, because a
+       reassuring fraction with an invented denominator is worse than a blank.
+
+       WHAT HAPPENS AFTER — whether there is another load, which means a trip
+       back to the barn, stated as a step rather than left as a surprise.
+
+     CONFIRM LOAD is the driver's own statement that the truck matches the
+     manifest. It is recorded locally first and mirrored when there is signal;
+     the barn has no bars and a truck does not wait for a POST. */
+
+  Screens.load = function (idParam) {
+    var total = loadCount();
+    var n = Math.min(Math.max(1, parseInt(idParam, 10) || activeLoad()), total);
+    var st = loadState(n);
+    var stops = stopsInLoad(n);
+    var cap = capacityJe();
+    var je = loadPlannedJe(n);
+    var pieces = loadPlannedPieces(n);
+    var delivered = stops.filter(function (s) { return s.status !== 'PENDING'; }).length;
+    var hasNext = n < total;
+
+    /* DOES IT FIT. Three genuinely different answers, and the third one is the
+       honest one — not a hidden default. */
+    var fitHtml;
+    if (cap === null) {
+      fitHtml =
+        '<div class="note note--warn"><strong>This truck has never been measured.</strong><br>' +
+          'Nothing here can tell you whether this load fits, because nobody has ' +
+          'recorded what actually goes on. Load it, then record what fit — the ' +
+          'next Saturday plans itself off that number.' +
+          btn('Record what fits', 'goto-truck', 'btn--ghost btn--sm') +
+        '</div>';
+    } else if (je > cap + 0.0001) {
+      fitHtml =
+        '<div class="note note--danger"><strong>This load is bigger than your truck.</strong><br>' +
+          'Planned ' + esc(String(Math.round(je * 100) / 100)) + ' Junior-equivalents against ' +
+          esc(String(cap)) + ' recorded. Call the Operator before you load — ' +
+          'do not guess at the driveway.' +
+        '</div>';
+    } else {
+      fitHtml =
+        '<div class="note note--ok"><strong>Fits your truck.</strong> ' +
+          esc(String(Math.round(je * 100) / 100)) + ' of ' + esc(String(cap)) +
+          ' Junior-equivalents.</div>';
+    }
+
+    var manifest = stops.length
+      ? '<ul class="list">' + stops.map(function (s, i) {
+          var lines = stopLines(s);
+          var lineHtml = lines.length
+            ? '<ul class="small" style="margin:6px 0 0 0;padding-left:18px">' +
+                lines.map(function (l) {
+                  var per = l.package === 'CUSTOM'
+                    ? (Number(l.customPieces) || 0)
+                    : pkgTargetCount(l.package, stdPk(s));
+                  var qty = Number(l.quantity) || 1;
+                  return '<li>' + esc(lineLabel(l)) + (qty > 1 ? ' &times; ' + qty : '') +
+                    (per ? ' <span class="muted">(' + esc(String(per * qty)) + ' pieces)</span>' : '') +
+                    '</li>';
+                }).join('') +
+              '</ul>'
+            : '<div class="small muted">No item lines on this stop.</div>';
+          /* A time the Operator committed to is a LOADING fact before it is a
+             driving one — it decides what goes on the truck first. */
+          var commit = (s.timeCommit || '').trim();
+          var when = (s.windowPart ? s.windowPart.toLowerCase() : '');
+          var promise = commit
+            ? '<div class="small"><strong>Promised: ' + esc(commit) + '</strong></div>'
+            : (when ? '<div class="small muted">' + esc(when) + '</div>' : '');
+          var doneBadge = s.status !== 'PENDING'
+            ? '<span class="pill pill--ok">' + esc(s.status === 'COMPLETE' ? 'Done' : 'Closed') + '</span>' : '';
+          /* ROUTE PRIVACY APPLIES HERE TOO (5.0C, kept in 5.0H.18).
+
+             The route list shows a future Operator-supplied stop by ADDRESS
+             only. A manifest that named every customer in the load would be a
+             way around that rule, and loading wood needs the quantities and the
+             address, not the person's name. The stop being worked, and anything
+             already delivered, show normally — the driver needs those. */
+          var isCurrent = (nextPendingStop() && nextPendingStop().id === s.id) ||
+                          s.status !== 'PENDING';
+          var privateFuture = !!s.sharedOrderId && !isCurrent;
+          var heading = privateFuture
+            ? (s.address || 'Address on file')
+            : (s.name || s.address || 'Customer');
+          return '<li class="card" style="margin-bottom:10px">' +
+            '<div class="card-head"><h3>' + (i + 1) + '. ' + esc(heading) +
+              '</h3>' + doneBadge + '</div>' +
+            (!privateFuture && s.address ? '<div class="small muted">' + esc(s.address) + '</div>' : '') +
+            lineHtml + promise +
+            (s.service ? '<div class="small muted">' + esc(s.service) + '</div>' : '') +
+          '</li>';
+        }).join('') + '</ul>'
+      : '<div class="note">No customers on this load.</div>';
+
+    var timings =
+      '<dl class="kvlist">' +
+        '<div class="kv"><dt>Customers</dt><dd>' + stops.length +
+          (delivered ? ' (' + delivered + ' delivered)' : '') + '</dd></div>' +
+        '<div class="kv"><dt>Pieces to load</dt><dd>' +
+          (pieces === null ? 'Cannot be worked out from this route' : esc(String(pieces))) +
+          '</dd></div>' +
+        (st.startedAt ? '<div class="kv"><dt>Loading started</dt><dd>' + esc(fmtClock(st.startedAt)) + '</dd></div>' : '') +
+        (st.confirmedAt ? '<div class="kv"><dt>Load confirmed</dt><dd>' + esc(fmtClock(st.confirmedAt)) + '</dd></div>' : '') +
+        (st.leftBarnAt ? '<div class="kv"><dt>Left the barn</dt><dd>' + esc(fmtClock(st.leftBarnAt)) + '</dd></div>' : '') +
+        (st.returnedAt ? '<div class="kv"><dt>Back at the barn</dt><dd>' + esc(fmtClock(st.returnedAt)) + '</dd></div>' : '') +
+      '</dl>';
+
+    var nextNote = hasNext
+      ? '<div class="note note--info"><strong>After this load you come back to the barn.</strong><br>' +
+          'Load ' + (n + 1) + ' of ' + total + ' is ' + stopsInLoad(n + 1).length +
+          ' more customer(s). It is part of the day, not an extra trip.</div>'
+      : (total > 1
+          ? '<div class="note note--ok"><strong>This is the last load of the day.</strong> ' +
+            'After it, the return checklist.</div>'
+          : '');
+
+    var reloadFirst = n > 1
+      ? '<div class="note note--brand"><strong>Reload first.</strong> ' +
+          'This load starts at the barn, not at a customer. Load ' + (n - 1) +
+          ' is finished and the truck is empty.</div>'
+      : '';
+
+    return {
+      title: loadLabel(n),
+      showBack: true,
+      html:
+        (total > 1
+          ? '<div class="pill-row" style="margin-bottom:10px">' +
+              (function () {
+                var pills = '';
+                for (var i = 1; i <= total; i++) {
+                  var cls = i === n ? 'pill pill--brand' : (loadConfirmed(i) ? 'pill pill--ok' : 'pill');
+                  pills += '<button type="button" class="' + cls + '" data-act="goto-load" data-id="' + i + '"' +
+                    ' style="border:0;cursor:pointer">LOAD ' + i + '</button>';
+                }
+                return pills;
+              })() +
+            '</div>'
+          : '') +
+        reloadFirst +
+        fitHtml +
+        '<div class="card"><h2 class="h">This load</h2>' + timings + '</div>' +
+        '<h2 class="h">What goes on the truck</h2>' +
+        '<p class="small muted">' + esc(routeShape().stopOrderBasis ||
+          'CAPACITY AND WORKLOAD SUGGESTION, NOT ROAD ORDER') + '</p>' +
+        manifest +
+        nextNote +
+        (loadConfirmed(n)
+          ? btn('Back to the route', 'goto-stops', 'btn--ghost')
+          : ''),
+      actionbar: loadConfirmed(n)
+        ? (st.leftBarnAt ? btn('Go to the route', 'goto-stops', 'btn--primary')
+                         : btn('LEFT THE BARN', 'load-left-barn', 'btn--primary', { id: n }))
+        : btn('CONFIRM THIS LOAD IS ON THE TRUCK', 'load-confirm', 'btn--primary', { id: n })
+    };
+  };
+
+  /* ---------- Optional load check ----------
+
+     Tier 2 by design: it exists to stop preventable shortages and to collect
+     honest capacity data, and it is wired so that every part of it can fail
+     without touching a delivery. No gate depends on it, START THE ROUTE never
+     waits for it, and if the planned demand cannot be worked out from the route
+     already on the phone the screen says so rather than inventing a number. */
+
+  function plannedPiecesNeeded() {
+    /* Only from the route that is actually on this phone. A guess here would be
+       worse than nothing: it would tell a driver they have enough wood. */
+    var pending = shift.stops.filter(function (s) { return s.status === 'PENDING'; });
+    if (!pending.length) return null;
+    var total = 0;
+    for (var i = 0; i < pending.length; i++) {
+      var s = pending[i];
+      var target = stopTargetCount(s, stdPk(s));
+      if (!target) return null;             // one unknown package makes the sum a lie
+      total += target;
+    }
+    return total;
+  }
+
+  Screens.loadcheck = function () {
+    var need = plannedPiecesNeeded();
+    var counted = loadCheckTotal();
+    var enough = (need !== null) && counted >= need;
+
+    return {
+      title: 'Optional load check',
+      showBack: true,
+      html:
+        '<div class="note note--info"><strong>Optional — the route can continue without this.</strong> ' +
+          'Count the pieces as they go on the truck. Nothing here blocks starting, and skipping it ' +
+          'costs you nothing.</div>' +
+        loadCounterHtml({
+          scope: 'loadcheck', id: '', sec: 0,
+          loads: (shift.loadCheck && shift.loadCheck.loads) || [],
+          adj: (shift.loadCheck && shift.loadCheck.adj) || 0,
+          target: need === null ? 0 : need
+        }) +
+        (need === null
+          ? '<div class="note note--warn"><strong>No planned piece count available.</strong> ' +
+              'Your route is not on this phone yet, or a package on it has no standard count. ' +
+              'Count if you want the number for later — the app will not guess what you need.</div>'
+          : '<div class="note ' + (enough ? 'note--ok' : 'note--warn') + '">' +
+              '<strong>' + (enough ? 'ENOUGH FOR PLANNED LOAD' : 'CHECK LOAD') + '</strong><br>' +
+              'Counted ' + counted + ' · planned ' + need + ' piece(s) before a reload.' +
+              (enough ? '' : ' Short by ' + (need - counted) + '.') +
+            '</div>') +
+        '<p class="small muted">This is a <strong>driver count of what was loaded</strong> — not what gets ' +
+          'delivered, and not a measurement of the truck. Leftovers and reloads are normal.</p>' +
+        btn('SAVE AND CARRY ON', 'loadcheck-save', 'btn--primary btn--big') +
+        btn('SKIP — no count today', 'loadcheck-skip', 'btn--ghost'),
+      actionbar: ''
+    };
+  };
+
+  function loadCheckTotal() {
+    var arr = (shift.loadCheck && shift.loadCheck.loads) || [];
+    var adj = (shift.loadCheck && shift.loadCheck.adj) || 0;
+    var sum = 0;
+    for (var i = 0; i < arr.length; i++) sum += Number(arr[i]) || 0;
+    return sum + adj;
+  }
+
+  /* ---------- Starting route ---------- */
+
+  Screens.startroute = function () {
+    var firstStop = getStop(shift.startRouteCustomerId) || shift.stops[0] || null;
+    /* Falls back to the free-text name shown when no stops have been added yet. */
+    var customerName = firstStop ? firstStop.name : (shift.startRouteCustomerName || '');
+    var msg = SOP.MESSAGES.startingRoute({
+      driver: shift.driverName || '[NAME]',
+      customer: customerName || '[CUSTOMER]',
+      eta: fmtTime12(shift.startRouteEta) || ''
+    });
+
+    var stopOptions = [['', shift.stops.length ? 'Choose a stop' : 'No stops added yet']].concat(
+      shift.stops.map(function (s) { return [s.id, s.name || 'Unnamed stop']; })
+    );
+
+    return {
+      title: 'Start notice (remote start)',
+      showBack: true,
+      html:
+        '<div class="note note--info">Only needed when you start <strong>away from the barn</strong> or the Operator is not there to see you off. A normal barn start needs no start text — live location sharing and the first customer ETA text cover it.</div>' +
+        '<div class="card">' +
+          field('Driver name', textInput('shift.driverName', shift.driverName, { placeholder: 'Your name', autocomplete: 'name' })) +
+          field('First customer', selectInput('shift.startRouteCustomerId', shift.startRouteCustomerId, stopOptions),
+            shift.stops.length ? '' : 'Add stops first, or type the name below.') +
+          (shift.stops.length ? '' : field('First customer name', textInput('shift.startRouteCustomerName', shift.startRouteCustomerName || '', { placeholder: 'Customer name' }))) +
+          field('ETA to first customer (optional)', textInput('shift.startRouteEta', shift.startRouteEta, { type: 'time' }),
+            'Leave blank — the real ETA is read from navigation in the first customer text.') +
+        '</div>' +
+        '<h2 class="h">Message to operator</h2>' +
+        msgBlock(msg) +
+        rereadHtml('Check the driver and first-customer names.') +
+        copyShareRow('startroute') +
+        '<div class="note note--info">Nothing is sent automatically. Share it, confirm it sent — or continue and it waits in the <strong>Outbox</strong>.</div>' +
+        (shift.stops.length === 0 ? btn('Add stops', 'goto-stops', 'btn--ghost') : ''),
+      actionbar: btn('CONTINUE TO ROUTE', 'mark-startroute-sent', 'btn--primary')
+    };
+  };
+
+  /* ---------- Stops list ---------- */
+
+  Screens.stops = function () {
+    var rows;
+    if (!shift.stops.length) {
+      rows = '<div class="note">No stops yet. Add each stop from the route the operator gave you.</div>';
+    } else {
+      /* THE BARN RELOAD IS A STEP, NOT A GAP (5.0H.18, Gate 4).
+
+         The route used to be one flat list. A day that needs two truckloads
+         then read as "seven customers", with the trip back to the barn between
+         customer four and customer five existing nowhere on the phone. A driver
+         following that list arrives at customer five with an empty truck.
+
+         The band comes from the server, so this only renders what is already
+         true of the approved day. A one-load day is unchanged — no headers, no
+         extra taps, nothing added to a day that does not need it. */
+      var banded = loadCount() > 1;
+      var lastBand = 0;
+      rows = '<ul class="list">' + shift.stops.map(function (s, i) {
+        var cls = s.status === 'COMPLETE' ? ' rowlink--done' : (s.status === 'SKIPPED' || s.status === 'CANCELED' ? ' rowlink--skipped' : '');
+        var isNext = s.status === 'PENDING' && nextPendingStop() && nextPendingStop().id === s.id;
+        if (isNext) cls += ' rowlink--active';
+        var dueC = stopDueCents(s);
+        /* ROUTE PRIVACY (5.0C): a stop that came from the Operator and is not
+           the one being worked shows its ADDRESS ONLY. No customer name, phone,
+           package, amount, placement, review context or notes. The current/next
+           stop and anything already completed show normally, because the driver
+           needs them. */
+        var isCurrentStop = isNext || s.status !== 'PENDING';
+        var privateFuture = !!s.sharedOrderId && !isCurrentStop;
+        var sub = privateFuture
+          ? 'Details unlock when this becomes your current stop'
+          : [pkgLabel(s), s.service, dueC ? '$' + money(fromCents(dueC)) : null]
+              .filter(Boolean).join(' · ');
+        var badge = s.status === 'COMPLETE' ? '<span class="pill pill--ok">Done</span>'
+          : (s.status === 'SKIPPED' ? '<span class="pill pill--warn">Moved on</span>'
+          : (s.status === 'CANCELED' ? '<span class="pill pill--danger">Canceled</span>'
+          : (isNext ? '<span class="pill pill--brand">Next</span>' : '')));
+        /* A header for each load, and — between two loads — the reload itself,
+           with the tap that opens the next manifest. */
+        var divider = '';
+        if (banded) {
+          var band = stopLoad(s);
+          if (band !== lastBand) {
+            var mine = stopsInLoad(band);
+            var allDoneBefore = lastBand > 0 && stopsInLoad(lastBand).every(function (x) {
+              return x.status !== 'PENDING';
+            });
+            if (lastBand > 0) {
+              divider +=
+                '<li class="card card--brand" style="margin:12px 0">' +
+                  '<div class="card-head"><h3>BACK TO THE BARN</h3>' +
+                    '<span class="pill' + (loadConfirmed(band) ? ' pill--ok' : ' pill--brand') + '">' +
+                    (loadConfirmed(band) ? 'Reloaded' : 'Reload') + '</span></div>' +
+                  '<p class="small mb0">Load ' + lastBand + ' is finished and the truck is empty. ' +
+                    'Drive back and load ' + band + ' of ' + loadCount() + '.</p>' +
+                  btn(loadConfirmed(band) ? 'Open load ' + band : 'RELOAD — LOAD ' + band,
+                    allDoneBefore ? 'load-returned' : 'goto-load',
+                    'btn--primary btn--sm', { id: allDoneBefore ? lastBand : band }) +
+                '</li>';
+            }
+            divider +=
+              '<li style="list-style:none;margin:14px 0 6px"><h2 class="h" style="margin:0">' +
+                'LOAD ' + band + ' OF ' + loadCount() +
+                ' <span class="small muted">' + mine.length + ' customer(s)</span>' +
+              '</h2>' +
+              '<button type="button" class="btn btn--quiet btn--sm" data-act="goto-load" data-id="' +
+                band + '">See what goes on this load</button></li>';
+            lastBand = band;
+          }
+        }
+        return divider +
+          '<li><button type="button" class="rowlink' + cls + '" data-act="goto-stop" data-id="' + esc(s.id) + '">' +
+          '<span class="num">' + (i + 1) + '</span>' +
+          '<span class="rowlink-main"><span class="rowlink-title">' +
+            esc(privateFuture ? (s.address || 'Address on file') : (s.name || 'Unnamed stop')) + '</span>' +
+          '<span class="rowlink-sub">' + esc(sub) + '</span></span>' +
+          badge +
+          '<span class="rowlink-arrow" aria-hidden="true">&#8250;</span></button></li>';
+      }).join('') + '</ul>';
+    }
+
+    return {
+      title: 'Route',
+      showBack: true,
+      html:
+        (loadCount() > 1
+          ? '<div class="note note--info"><strong>This day is ' + loadCount() +
+              ' truckloads.</strong> The barn reload between them is a step on this ' +
+              'list, in the order it happens.</div>'
+          : '') +
+        '<p class="sub">Enter each stop from the operator’s route. The operator’s route total is the source of truth for the amount due.</p>' +
+        rows,
+      actionbar: btn('Add a stop', 'add-stop', 'btn--primary')
+    };
+  };
+
+  /* ---------- Stop edit (customer card) ---------- */
+
+  Screens.stopedit = function (id) {
+    var s = getStop(id);
+    if (!s) return notFound();
+    var b = 'stop.' + s.id + '.';
+
+    return {
+      title: s.name ? 'Edit ' + s.name : 'New stop',
+      showBack: true,
+      html:
+        '<div class="card">' +
+          '<h2 class="h">Customer</h2>' +
+          field('Customer name', textInput(b + 'name', s.name, { placeholder: 'Full name' })) +
+          field('Title used in texts', selectInput(b + 'title', s.title, [
+            ['', 'Not chosen yet'], ['Mr.', 'Mr.'], ['Mrs.', 'Mrs.'], ['Ms.', 'Ms.'], ['Dr.', 'Dr.']
+          ]), 'The SOP texts open with “Mr./Mrs. [FIRST NAME]”.') +
+          field('Phone', textInput(b + 'phone', s.phone, { type: 'tel', inputmode: 'tel', placeholder: '(555) 555-5555' })) +
+          field('Address', textArea(b + 'address', s.address, { rows: 2, placeholder: 'Street, city' })) +
+        '</div>' +
+
+        '<div class="card">' +
+          '<h2 class="h">Order</h2>' +
+          field('Package', selectInput(b + 'pkg', s.pkg, [
+            ['', 'CHOOSE THE PACKAGE…'],
+            ['FRESHMAN', 'Freshman'], ['SOPHOMORE', 'Sophomore'], ['JUNIOR', 'Junior'],
+            ['SENIOR', 'Senior'], ['CUSTOM', 'Custom order']
+          ])) +
+          (s.pkg === 'CUSTOM' ? field('Custom order description', textInput(b + 'customDesc', s.customDesc, { placeholder: 'e.g. Custom order 120 pieces' })) : '') +
+          field('Service', selectInput(b + 'service', s.service, [
+            ['', 'CHOOSE: STACKED OR DUMPED…'],
+            ['STACKED', 'STACKED'], ['DUMPED', 'DUMPED (no stacking)']
+          ]), s.service === 'DUMPED' ? 'Pre-selected dumping: the 2.5% discount is applied automatically.' : '') +
+          (function () {
+            var std = stopStdPriceCents(s);
+            var typed = String(s.amountDue || '').trim();
+            var auto = '';
+            if (s.pkg === 'CUSTOM') {
+              auto = '<div class="note note--info small">Custom orders price themselves from the recorded count on site — no amount needed here.</div>';
+            } else if (std) {
+              auto = '<div class="note note--ok small"><strong>Amount due (auto from current standards): $' + esc(money(fromCents(std))) + '</strong><br>' +
+                'Changes automatically if the package or service changes.</div>';
+            } else if (s.pkg || s.service) {
+              auto = '<div class="note small muted">Pick the package and service to see the amount due.</div>';
+            }
+            var overrideWarn = '';
+            if (typed && std !== null && std !== undefined && toCents(parseMoney(typed)) !== std) {
+              overrideWarn = '<div class="note note--warn small"><strong>ORDER TOTAL OVERRIDE: $' + esc(money(parseMoney(typed))) +
+                '</strong> (standard would be $' + esc(money(fromCents(std))) + '). The override wins.</div>';
+            }
+            return auto + overrideWarn +
+              field('ORDER TOTAL OVERRIDE (optional)', textInput(b + 'amountDue', s.amountDue, { type: 'text', inputmode: 'decimal', placeholder: 'Leave blank to use the standard' }),
+                'Only for a real submitted order total that differs from the standard (e.g. an older website order). Leave blank and the current standard prices the stop.');
+          })() +
+          field('Payment method if known', selectInput(b + 'payMethodKnown', s.payMethodKnown, [
+            ['', 'Not known'], ['CASH', 'Cash'], ['CHECK', 'Check'], ['VENMO', 'Venmo'], ['ZELLE', 'Zelle']
+          ])) +
+        '</div>' +
+
+        '<div class="card">' +
+          '<h2 class="h">Route instructions</h2>' +
+          field('Review status', selectInput(b + 'reviewStatus', s.reviewStatus, [
+            ['', 'CHOOSE…'],
+            ['ASK', 'ASK FOR REVIEW'], ['ALREADY', 'ALREADY REVIEWED']
+          ]), 'If uncertain, ASK.') +
+          field('Review on file (optional)', textInput(b + 'reviewOnFile', s.reviewOnFile, { placeholder: 'e.g. Susan Smith' }),
+            'Who actually left the review, if the Operator knows. Context only — never blocks asking someone else.') +
+          field('Expected home', selectInput(b + 'expectedHome', s.expectedHome, [
+            ['', 'CHOOSE…'], ['YES', 'YES'], ['NO', 'NO']
+          ])) +
+          field('Placement / access instructions', textArea(b + 'placement', s.placement, { rows: 3, placeholder: 'Where the wood goes, gate codes, driveway notes' })) +
+          field('Window', selectInput(b + 'windowPart', s.windowPart, [
+            ['', 'Not set'], ['MORNING', 'Morning'], ['AFTERNOON', 'Afternoon']
+          ])) +
+          field('Time commitment', textInput(b + 'timeCommit', s.timeCommit, { placeholder: 'e.g. before 11:00, none' })) +
+          field('Special notes', textArea(b + 'notes', s.notes, { rows: 3 })) +
+        '</div>' +
+
+        '<div class="card">' +
+          '<h2 class="h">Timing</h2>' +
+          field('Time the customer was last told (optional)', textInput(b + 'lastToldEta', s.lastToldEta, { type: 'time' }),
+            'Leave blank if you do not know what the Operator told them. Used only for the 45-minute call rule; your ETA text updates it automatically.') +
+        '</div>' +
+
+        (function () {
+          var missing = stopIncomplete(s);
+          return missing.length
+            ? btn('Choose: ' + missing.join(' · '), 'goto-stop', 'btn--primary btn--big', { id: s.id }, true)
+            : btn('SAVE STOP', 'goto-stop', 'btn--primary btn--big', { id: s.id });
+        })() +
+        btn('Delete this stop', 'delete-stop', 'btn--ghost', { id: s.id })
+    };
+  };
+
+  /* ---------- Stop flow ---------- */
+
+  function etaGap(s) {
+    var told = hhmmToMinutes(s.lastToldEta);
+    var planned = hhmmToMinutes(s.plannedEta);
+    if (told === null || planned === null) return null;
+    return Math.abs(planned - told);
+  }
+
+  function needsCustomerCall(s) {
+    var gap = etaGap(s);
+    return gap !== null && gap >= 45;
+  }
+
+  /* ---- Step wizard (v4): one primary decision per screen ----
+     The delivery is a deterministic sequence of small steps. BACK moves to
+     the logical prior HSF step (never browser history) and never erases data:
+     every answer lives in its own field, so walking backward and forward
+     again simply re-shows what was already saved. */
+
+  var STEP_LABELS = {
+    navigate: 'Navigate & send ETA', parked: 'Park', card: 'Review customer',
+    presentQ: 'Customer here?', absent: 'Absent customer',
+    placement: 'Placement', moisture: 'Moisture demo', count: 'Count & deliver',
+    photomatch: 'Photo match', cleanup: 'Cleanup', photo: 'Completion photo',
+    final: 'Talk with customer',
+    video: 'Absent video', payment: 'Payment', review: 'Review',
+    pullaway: 'Pull away', complete: 'Complete update'
+  };
+
+  var STEP_GROUPS = [
+    { id: 'arrive', label: 'Arrive', steps: ['navigate', 'parked', 'card'] },
+    { id: 'customer', label: 'Customer', steps: ['presentQ', 'absent'] },
+    { id: 'deliver', label: 'Deliver', steps: ['placement', 'moisture', 'count', 'photomatch', 'cleanup', 'photo', 'final', 'video'] },
+    { id: 'pay', label: 'Pay', steps: ['payment'] },
+    { id: 'review', label: 'Review', steps: ['review'] },
+    { id: 'done', label: 'Done', steps: ['pullaway', 'complete'] }
+  ];
+
+  function stepSequence(s) {
+    var seq = ['navigate', 'parked', 'card', 'presentQ'];
+    if (s.flow.present === false) {
+      seq.push('absent');
+      seq = seq.concat(['count', 'photomatch', 'cleanup', 'video', 'payment', 'review', 'pullaway', 'complete']);
+    } else {
+      /* v4.6: the completion photo and the final customer conversation are
+         distinct moments — finish the delivery work, THEN go back to the
+         customer. */
+      seq = seq.concat(['placement', 'moisture', 'count', 'photomatch', 'cleanup', 'photo', 'final', 'payment', 'review', 'pullaway', 'complete']);
+    }
+    if (s.pkg === 'CUSTOM') {
+      seq = seq.filter(function (x) { return x !== 'photomatch'; });
+    }
+    return seq;
+  }
+
+  /* v4.6 tap reduction: steps whose ONLY requirement is the confirmation the
+     driver just tapped advance on their own. BACK stays visible, everything
+     stays saved, and un-ticking never auto-moves anyone. Only fires when the
+     confirm is the step's own gate — never from a different screen. */
+  var AUTO_ADVANCE = {
+    card: ['cardReviewed', 'enoughWood'],
+    moisture: ['moisture'],
+    cleanup: ['cleanup']
+  };
+  function stepAutoAdvance(s, key) {
+    var keys = AUTO_ADVANCE[s.flow.step];
+    if (!keys || keys.indexOf(key) === -1) return;
+    var on = s.flow.step === 'card' ? s.flow[key] : s.flow.checks[key];
+    if (!on || !stepGate(s).ok) return;
+    var seq = stepSequence(s);
+    var i = seq.indexOf(s.flow.step);
+    if (i !== -1 && i < seq.length - 1) s.flow.step = seq[i + 1];
+  }
+
+  /* v4.6 tab-resume model: `flow.far` is the furthest step the driver has
+     actually reached. Earlier tabs are VIEW/EDIT — jumping back never resets,
+     and the stepper can jump forward again to any step already reached. */
+  function stepFarSync(s) {
+    var seq = stepSequence(s);
+    var si = seq.indexOf(s.flow.step);
+    var fi = seq.indexOf(s.flow.far);
+    if (si === -1) return;
+    if (fi === -1 || si > fi) { s.flow.far = s.flow.step; saveShift(); }
+  }
+
+  function stepGroupIndex(step) {
+    for (var i = 0; i < STEP_GROUPS.length; i++) {
+      if (STEP_GROUPS[i].steps.indexOf(step) !== -1) return i;
+    }
+    return 0;
+  }
+
+  function stepperHtml(s) {
+    var curG = stepGroupIndex(s.flow.step);
+    var farG = stepGroupIndex(s.flow.far || s.flow.step);
+    if (farG < curG) farG = curG;
+    return '<nav class="stepper" aria-label="Delivery progress">' + STEP_GROUPS.map(function (g, i) {
+      var cls = i < curG ? 'step step--done' : (i === curG ? 'step step--now' : 'step');
+      var reachable = i <= farG;
+      return '<button type="button" class="' + cls + '"' + (reachable ? '' : ' disabled style="opacity:.45"') +
+        ' data-act="jump-group" data-id="' + esc(s.id) + '" data-group="' + i + '">' +
+        esc(g.label) + '</button>';
+    }).join('') + '</nav>';
+  }
+
+  /* Persistent quick tools for every active stop: the package photo, the
+     review QR, and the operator — one tap away without cluttering the task. */
+  function quickToolsHtml(s) {
+    return '<div class="qtools">' +
+      btn('PACKAGE<br>PHOTO', 'qt-photo', '', { id: s.id }) +
+      btn('QR<br>CODES', 'qt-qrcodes', '', { id: s.id }) +
+      phoneAction('CALL<br>OPERATOR', settings.operatorPhone, '') +
+      '</div>' +
+      (s.status === 'PENDING'
+        ? btn('Customer wants to change the order', 'goto-change', 'btn--quiet btn--sm', { id: s.id })
+        : '');
+  }
+
+  /* v4.6 CUSTOMER VIEW: a huge, bright, clutter-free thing to hand over.
+     White background for scan contrast; one small fallback line; Close. */
+  function customerViewHtml(imgSrc, imgAlt, caption, fallbackHtml) {
+    return '<div style="background:#fff;border-radius:14px;padding:14px 10px;text-align:center">' +
+      '<img src="' + imgSrc + '" alt="' + esc(imgAlt) + '" style="width:100%;max-width:440px;display:block;margin:0 auto">' +
+      '<p style="margin:10px 0 0;font-size:15px;font-weight:800;letter-spacing:.06em;color:#333">' + esc(caption) + '</p>' +
+      (fallbackHtml ? '<p class="small" style="margin:6px 0 0;color:#555">' + fallbackHtml + '</p>' : '') +
+      '</div>' +
+      '<p class="small muted center" style="margin-top:10px">Turn the screen brightness up and hold it steady for the customer.</p>';
+  }
+
+  /* Primary-action bar: dominant CONTINUE in the thumb zone plus an obvious
+     in-app BACK that steps to the logical prior HSF step. */
+  function stepBar(s, label, disabled, act, extra) {
+    var seq = stepSequence(s);
+    var idx = seq.indexOf(s.flow.step);
+    var back = idx > 0
+      ? '<button type="button" class="btn btn--ghost" data-act="step-back" data-id="' + esc(s.id) + '" style="flex:0 0 30%">&#8249; BACK</button>'
+      : '';
+    var d = { id: s.id };
+    if (extra) Object.keys(extra).forEach(function (k) { d[k] = extra[k]; });
+    return '<div class="btn-row">' + back + btn(label, act || 'step-next', 'btn--primary', d, disabled) + '</div>';
+  }
+
+  /* Gate for leaving each step. Data is never erased by movement; gates only
+     decide whether CONTINUE is enabled. */
+  function stepGate(s) {
+    var f = s.flow;
+    switch (f.step) {
+      case 'navigate': return {
+        ok: !!f.etaTextSent,
+        why: 'Read the arrival time in Maps/Waze, send the ETA text, confirm it sent'
+      };
+      case 'parked': return { ok: f.parked };
+      case 'card': return { ok: f.cardReviewed && f.enoughWood, why: 'Confirm the card and enough wood' };
+      case 'presentQ': return { ok: f.present !== null, why: 'Answer whether the customer is here' };
+      case 'absent': return {
+        ok: f.infoSufficient === true && (f.expectedAbsence === true || f.absentTextSent),
+        why: 'Finish the absent-customer decision'
+      };
+      case 'placement': return { ok: !!(f.checks.placement && f.checks.agenda), why: 'Confirm placement and agenda' };
+      case 'moisture': return { ok: !!f.checks.moisture, why: 'Complete the moisture demonstration' };
+      case 'count': return {
+        ok: !!(f.checks.delivered && f.checks.neat) && countSatisfied(s) &&
+            (s.pkg !== 'CUSTOM' || f.customFinal),
+        why: s.pkg === 'FRESHMAN' ? 'Record the exact count'
+           : s.pkg === 'CUSTOM' ? 'Set the final count when the customer says stop'
+           : 'Record the count and confirm delivery'
+      };
+      case 'photomatch': return { ok: visualSatisfied(s), why: 'Match the official photo' };
+      case 'cleanup': return { ok: !!f.checks.cleanup, why: 'Confirm cleanup' };
+      case 'photo': return { ok: !!f.checks.photo, why: 'Take the completion photo first' };
+      case 'final': return { ok: !!f.checks.shown, why: 'Show the customer the finished result' };
+      case 'video': return {
+        ok: SOP.VIDEO_STEPS.every(function (v) { return !!f.videoChecks[v.id]; }) && f.videoSent && !!f.checks.photo,
+        why: 'Finish and send the video'
+      };
+      case 'payment': {
+        var r = s.result;
+        var ok = !!r.payMethod && !(r.payMethod === 'ZELLE' && (!settings.zelleRecipient || !r.zelleNameConfirmed));
+        var whyPay = !r.payMethod ? 'Choose a payment status'
+          : (!settings.zelleRecipient ? 'Zelle is not set up on this phone — pick another method'
+             : 'Confirm the recipient name first');
+        return { ok: ok, why: whyPay };
+      }
+      case 'review': {
+        var rr = s.result;
+        /* Never blocks beyond recording what actually happened. v4.6: ASKED
+           also needs the follow-up answer — skipping it silently dropped the
+           review link from the thank-you text for customers who wanted it. */
+        var okR = !!rr.reviewOutcome &&
+          !(rr.reviewOutcome === 'NOT ASKED' && !String(rr.issue || '').trim()) &&
+          !(rr.reviewOutcome === 'ASKED' && !rr.reviewDetail);
+        var whyR = rr.reviewOutcome === 'NOT ASKED' ? 'A reason is required'
+          : (rr.reviewOutcome === 'ASKED' && !rr.reviewDetail) ? 'Pick what happened after you asked'
+          : 'Handle the review';
+        return { ok: okR, why: whyR };
+      }
+      case 'pullaway': return { ok: f.pulledAway };
+      case 'complete': return { ok: true };
+      default: return { ok: true };
+    }
+  }
+
+  function customerCardHtml(s) {
+    var dueC = stopDueCents(s);
+    var overridden = String(s.amountDue || '').trim() &&
+      stopStdPriceCents(s) !== null && toCents(parseMoney(s.amountDue)) !== stopStdPriceCents(s);
+    var lines = stopLines(s);
+    var rows = [
+      /* Named "Packages" and listed one per row when there is more than one —
+         a driver loading the truck needs to see two things, not the word
+         MIXED. */
+      [lines.length > 1 ? 'Packages' : 'Package',
+        lines.length > 1
+          ? lines.map(function (l) {
+              return (l.quantity > 1 ? l.quantity + ' × ' : '') + lineLabel(l);
+            }).join('<br>')
+          : pkgLabel(s)],
+      ['Total pieces', totalPieces(s) ? String(totalPieces(s)) : '—'],
+      ['Service', s.service || '—'],
+      ['Amount due', dueC ? '$' + money(fromCents(dueC)) + (overridden ? ' (order total override)' : '')
+                          : (s.pkg === 'CUSTOM' ? 'Priced from the count on site' : 'Not set')],
+      ['Review', s.reviewStatus === 'ASK' ? 'ASK FOR REVIEW' : (s.reviewStatus === 'ALREADY' ? 'ALREADY REVIEWED' : '—')],
+      ['Expected home', s.expectedHome || '—'],
+      ['Payment if known', s.payMethodKnown || '—'],
+      ['Window', s.windowPart || '—'],
+      ['Time commitment', s.timeCommit || '—']
+    ];
+    return '<div class="card">' +
+      '<div class="card-head"><h3>' + esc(s.name || 'Unnamed stop') + '</h3>' +
+        '<span class="pill ' + (s.service === 'DUMPED' ? 'pill--warn' : 'pill--out') + '">' + esc(s.service) + '</span></div>' +
+      (s.address ? '<p class="small muted">' + esc(s.address) + '</p>' : '') +
+      '<dl class="kvlist">' + rows.map(function (r) {
+        return '<div class="kv"><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd></div>';
+      }).join('') + '</dl>' +
+      (s.placement ? '<div class="note note--info" style="margin-top:12px"><strong>Placement / access:</strong> ' + esc(s.placement) + '</div>' : '') +
+      (s.notes ? '<div class="note" style="margin-top:0"><strong>Notes:</strong> ' + esc(s.notes) + '</div>' : '') +
+      /* GATE 3 (5.0H.16): correcting the LINES, not swapping the order.
+
+         "Change order" replaces one package with another, which for a mixed
+         order cannot say which of two lines moved. This edits the lines the
+         customer actually changed and lets the server reprice. It only appears
+         for a stop that is connected to the Operator, because a correction
+         with nowhere to go is a form that lies. */
+      (s.sharedStopId
+        ? '<div class="btn-row" style="margin-top:12px">' +
+            btn('CORRECT WHAT THEY TOOK', 'stop-correct-items', 'btn--dark',
+              { stop: s.id }) +
+          '</div>'
+        : '') +
+      correctionSheetHtml(s) +
+      '<div class="btn-row" style="margin-top:12px">' +
+        btn('Edit card', 'goto-stopedit', 'btn--quiet btn--sm', { id: s.id }) +
+        btn('Change order', 'goto-change', 'btn--quiet btn--sm', { id: s.id }) +
+        phoneAction('Call customer', s.phone, 'btn--quiet btn--sm') +
+      '</div>' +
+      '</div>';
+  }
+
+  /* The correction sheet, rendered inline under the customer card so the
+     driver never leaves the stop they are standing at. */
+  function correctionSheetHtml(s) {
+    if (!window.HSF || !HSF.shared || !HSF.shared.correctionState) return '';
+    var c = HSF.shared.correctionState();
+    if (!c || c.stopId !== s.id) return '';
+    var st = HSF.shared.correctionStatus ? HSF.shared.correctionStatus() : {};
+    var PKGS = ['FRESHMAN', 'SOPHOMORE', 'JUNIOR', 'SENIOR', 'CUSTOM'];
+
+    return '<div class="card card--brand" style="margin-top:12px">' +
+      '<h3 class="h3">What did they actually take?</h3>' +
+      '<p class="small muted">Change only the line that changed. The Operator’s ' +
+        'price comes back from the office — you do not work it out.</p>' +
+      c.lines.map(function (l, i) {
+        return '<div class="corrline">' +
+          '<select class="tkfield" data-corr="package" data-index="' + i + '">' +
+            PKGS.map(function (k) {
+              var meta = SOP.PACKAGE_META[k];
+              return '<option value="' + k + '"' + (l.package === k ? ' selected' : '') + '>' +
+                esc(meta ? meta.label : k) + '</option>';
+            }).join('') +
+          '</select>' +
+          /* type="text" with a numeric keypad rather than type="number": the
+             spinner is fiddly with gloves on, and a number input ignores
+             setSelectionRange, so tapping in and typing over the old value
+             appends instead of replacing it — "1" plus "2" became "21". */
+          '<input type="text" inputmode="numeric" pattern="[0-9]*" class="tkfield corrqty" ' +
+            'data-corr="quantity" data-index="' + i + '" value="' + esc(l.quantity || 1) + '" ' +
+            'aria-label="How many">' +
+          (l.package === 'CUSTOM'
+            ? '<input type="text" inputmode="numeric" pattern="[0-9]*" class="tkfield" ' +
+              'data-corr="custom_pieces" data-index="' + i + '" ' +
+              'value="' + esc(l.custom_pieces || '') + '" placeholder="pieces" ' +
+              'aria-label="Pieces">'
+            : '') +
+          (c.lines.length > 1
+            ? '<button type="button" class="btn btn--ghost corrx" data-act="corr-remove" ' +
+              'data-index="' + i + '" aria-label="Remove this line">Remove</button>'
+            : '') +
+        '</div>';
+      }).join('') +
+      '<button type="button" class="btn btn--ghost btn--sm" data-act="corr-add">' +
+        'ADD ANOTHER PACKAGE</button>' +
+      field('What changed?', '<input type="text" data-corr="reason" ' +
+        'value="' + esc(c.reason || '') + '" ' +
+        'placeholder="They swapped the Sophomore for a second Junior">') +
+      (st.error ? '<div class="note note--warn"><strong>' + esc(st.error) + '</strong></div>' : '') +
+      (st.sync === 'PENDING SYNC'
+        ? '<div class="note note--warn">Saved on this phone. It goes up when you have signal.</div>'
+        : '') +
+      '<div class="btn-row">' +
+        '<button type="button" class="btn btn--primary btn--big" data-act="corr-save">' +
+          (st.sync === 'SAVING' ? 'SAVING…' : 'SAVE THE CORRECTION') + '</button>' +
+        '<button type="button" class="btn btn--quiet" data-act="corr-cancel">Cancel</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  Screens.stop = function (id) {
+    var s = getStop(id);
+    if (!s) return notFound();
+
+    if (s.status === 'CANCELED') {
+      return {
+        title: s.name || 'Stop',
+        showBack: true,
+        html:
+          '<div class="note note--danger"><strong>CANCELED</strong>' + (s.canceledAfterUnload ? ' after unloading began (major exception)' : '') + ' — no delivery, payment, or review happens, and no COMPLETE message is sent.</div>' +
+          (s.change && s.change.original
+            ? '<dl class="kvlist card"><div class="kv"><dt>Original order</dt><dd>' +
+              esc(describeOrder(s.change.original.pkg, s.change.original.customDesc, s.change.original.amountDue, s.change.original.service)) + '</dd></div></dl>' : '') +
+          '<h2 class="h">Order change update</h2>' +
+          msgBlock(buildOrderChangeMessage(s)) +
+          '<div class="btn-row">' +
+            btn('Copy', 'change-copy', 'btn--dark', { id: s.id }) +
+            btn('Share', 'change-share', 'btn--primary', { id: s.id }) +
+          '</div>' +
+          btn('Back to the route', 'goto-stops', 'btn--primary')
+      };
+    }
+
+    /* Completed stop → summary with EDIT access; edits create CORRECTIONs. */
+    if (s.status === 'COMPLETE' && !s.reopened) {
+      return renderCompletedSummary(s);
+    }
+
+    var driftHtml = '';
+    if (s.status === 'PENDING' && s.std && s.std.rev !== (settings.pkgRev || 1) && !s.stdDriftAck) {
+      driftHtml =
+        '<div class="note note--warn"><strong>HSF standards changed since this stop was created.</strong> ' +
+        'This stop keeps the standard it started with unless you deliberately update it.' +
+        '<div class="btn-row" style="margin-top:10px">' +
+          btn('USE ORIGINAL STOP STANDARD', 'std-keep', 'btn--dark btn--sm', { id: s.id }) +
+          btn('UPDATE TO NEW STANDARD', 'std-update', 'btn--ghost btn--sm', { id: s.id }) +
+        '</div></div>';
+    }
+
+    var reopenedHtml = s.reopened
+      ? '<div class="note note--warn small"><strong>EDITING A COMPLETED STOP.</strong> Changes create a CORRECTION for the operator. ' +
+        btn('Done editing — review the correction', 'correction-review', 'btn--quiet btn--sm', { id: s.id }) + '</div>'
+      : '';
+
+    /* v4.6 migrations: in-flight 4.4 stops split their old combined final
+       step; the furthest-reached marker starts at the current step. */
+    if (s.flow.step === 'final' && !s.flow.checks.photo) s.flow.step = 'photo';
+    stepFarSync(s);
+
+    var body = '';
+    switch (s.flow.step) {
+      case 'navigate': body = renderStepNavigate(s); break;
+      case 'parked': body = renderStepParked(s); break;
+      case 'card': body = renderStepCard(s); break;
+      case 'presentQ': body = renderStepPresentQ(s); break;
+      case 'absent': body = renderAbsent(s); break;
+      case 'placement': body = renderStepPlacement(s); break;
+      case 'moisture': body = renderStepMoisture(s); break;
+      case 'count': body = renderStepCount(s); break;
+      case 'photomatch': body = renderStepPhotoMatch(s); break;
+      case 'cleanup': body = renderStepCleanup(s); break;
+      case 'photo': body = renderStepPhoto(s); break;
+      case 'final': body = renderStepFinal(s); break;
+      case 'video': body = renderStepVideo(s); break;
+      case 'payment': body = renderPayment(s); break;
+      case 'review': body = renderReview(s); break;
+      case 'pullaway': body = renderStepPullaway(s); break;
+      case 'complete': body = renderStepComplete(s); break;
+      default: body = renderStepNavigate(s);
+    }
+
+    return {
+      title: s.name || 'Stop',
+      showBack: true,
+      html: stepperHtml(s) +
+        (s.flow.parked ? quickToolsHtml(s) : '') +
+        driftHtml + reopenedHtml + changedFromNote(s) + body.html,
+      actionbar: body.actionbar || ''
+    };
+  };
+
+  /* ----- Step renderers: one primary decision per screen ----- */
+
+  /* A. NAVIGATE / SEND ETA - happens while still parked at the previous
+     location. The service timer does NOT start here. */
+  function renderStepNavigate(s) {
+    var f = s.flow;
+    var told = f.mapsArrival ? addMinutes(f.mapsArrival, 5) : '';
+    var gap = told && s.lastToldEta ? Math.abs(hhmmToMinutes(told) - hhmmToMinutes(s.lastToldEta)) : null;
+
+    var callBanner = '';
+    if (gap !== null && gap >= 45) {
+      callBanner =
+        '<div class="alarm"><h3>CALL THE CUSTOMER</h3>' +
+          '<p>The new ETA (' + esc(fmtTime12(told)) + ') is <strong>' + gap + ' minutes</strong> from the ' +
+          esc(fmtTime12(s.lastToldEta)) + ' they were last told. A text is not enough at 45 minutes or more.</p>' +
+          phoneAction('Call ' + esc(s.name || 'customer'), s.phone, '') +
+        '</div>';
+    }
+
+    var etaText = '';
+    if (told) {
+      var defaultText = SOP.MESSAGES.preArrival({
+        partOfDay: partOfDay(told, true),
+        title: s.title,
+        firstName: firstNameOf(s.name) || '[FIRST NAME]',
+        driver: shift.driverName || '[DRIVER NAME]',
+        eta: fmtTime12(told) || '[ETA]'
+      });
+      var text = f.prearrivalText === null ? defaultText : f.prearrivalText;
+      /* v4.6: an edited text must never carry an invisible stale ETA. */
+      var staleEta = f.prearrivalText !== null && f.prearrivalText.indexOf(fmtTime12(told)) === -1;
+      etaText =
+        '<h2 class="h" style="margin-top:16px">3. Send the customer their ETA</h2>' +
+        '<div class="note note--info small">' +
+          'Navigation arrival: ' + esc(fmtTime12(f.mapsArrival)) + '<br>' +
+          'HSF customer buffer: <strong>+5 min</strong> (intentional — small delays never make you late)<br>' +
+          'Text customer: <strong>' + esc(fmtTime12(told)) + '</strong>' +
+        '</div>' +
+        (staleEta
+          ? '<div class="note note--danger small"><strong>The text below does not say ' + esc(fmtTime12(told)) +
+            '.</strong> The arrival time changed after you edited it — fix the time in the text, or reset it.</div>'
+          : '') +
+        textArea('stop.' + s.id + '.flow.prearrivalText', text, { rows: 5 }) +
+        btn(staleEta ? 'RESET TO CURRENT ETA' : 'Reset to standard wording', 'prearrival-reset',
+          staleEta ? 'btn--primary btn--sm' : 'btn--quiet btn--sm', { id: s.id }) +
+        rereadHtml('Check the name and the arrival time.') +
+        '<div class="btn-row" style="margin-top:10px">' +
+          btn('Copy', 'prearrival-copy', 'btn--dark', { id: s.id }) +
+          btn('Share', 'prearrival-share', 'btn--primary', { id: s.id }) +
+        '</div>' +
+        checkRow('etaTextSent', 'TAP TO CONFIRM: ETA TEXT SENT', f.etaTextSent, 'flow-absent-check', { data: { id: s.id }, needsNet: true });
+    }
+
+    /* v4.6: navigation with no address is a dead end — surface the fix. */
+    if (!String(s.address || '').trim()) {
+      return {
+        html:
+          '<div class="card">' +
+            '<div class="card-head"><h3>' + esc(s.name || 'Next stop') + '</h3>' +
+              '<span class="pill pill--out">' + esc(s.service) + '</span></div>' +
+          '</div>' +
+          '<div class="alarm"><h3>ADDRESS NEEDED</h3>' +
+            '<p>Navigation and the ETA text need the customer’s address before anything else can happen.</p></div>',
+        actionbar: btn('ENTER ADDRESS', 'goto-stopedit', 'btn--primary btn--big', { id: s.id })
+      };
+    }
+
+    return {
+      html:
+        '<div class="card">' +
+          '<div class="card-head"><h3>' + esc(s.name || 'Next stop') + '</h3>' +
+            '<span class="pill pill--out">' + esc(s.service) + '</span></div>' +
+          '<p class="lead" style="font-size:19px">' + esc(s.address) + '</p>' +
+          '<p class="small muted">' + esc(pkgLabel(s)) + (stopDueCents(s) ? ' · $' + esc(money(fromCents(stopDueCents(s)))) : '') + '</p>' +
+        '</div>' +
+        '<h2 class="h">1. Open navigation</h2>' +
+        mapButtonsHtml(s.address, true) +
+        '<h2 class="h" style="margin-top:16px">2. Read the arrival time while parked</h2>' +
+        '<div class="field-2">' +
+          field('MAPS/WAZE ARRIVAL TIME', textInput('stop.' + s.id + '.flow.mapsArrival', f.mapsArrival, { type: 'time' })) +
+          field('Customer was last told', textInput('stop.' + s.id + '.lastToldEta', s.lastToldEta, { type: 'time' })) +
+        '</div>' +
+        callBanner +
+        etaText +
+        '<div class="note small">The stop timer does not start until you park at the customer.</div>',
+      actionbar: stepBar(s, f.etaTextSent ? 'START DRIVING' : 'Send the ETA text first', !stepGate(s).ok, 'start-driving')
+    };
+  }
+
+  function renderStepParked(s) {
+    return {
+      html:
+        '<div class="alarm"><h3>PARK FIRST</h3>' +
+          '<ol style="padding-left:20px;margin:8px 0;text-align:left">' +
+            '<li>Drive until you are about 2\u20133 houses away.</li>' +
+            '<li>Pull over and park safely, out of the road.</li>' +
+            '<li>Then use the button below \u2014 the customer card comes next.</li>' +
+          '</ol></div>' +
+        '<p class="sub center">The button below marks the start of this delivery in HSF timing.</p>' +
+        helpBlock('More detail \u2014 HSF timing',
+          'The moment you confirm you are parked, this stop\u2019s service time starts. HSF uses these times to plan future routes. Later corrections never change the original times.'),
+      actionbar: stepBar(s, 'TAP TO CONFIRM: I AM PARKED SAFELY', false, 'flow-park')
+    };
+  }
+
+  function renderStepCard(s) {
+    var f = s.flow;
+    return {
+      html:
+        customerCardHtml(s) +
+        checkRow('cardReviewed', 'TAP TO CONFIRM: I reviewed this customer card', f.cardReviewed, 'flow-check', { data: { id: s.id } }) +
+        checkRow('enoughWood', 'TAP TO CONFIRM: I have enough wood for this stop', f.enoughWood, 'flow-check', {
+          data: { id: s.id }, required: true, hint: 'If unsure, reload rather than risk an incomplete delivery.'
+        }),
+      actionbar: (function () { var g = stepGate(s); return stepBar(s, g.ok ? 'CONTINUE' : (g.why || 'CONTINUE'), !g.ok); })()
+    };
+  }
+
+  function renderStepPresentQ(s) {
+    return {
+      html:
+        '<h3 class="h3 center" style="margin:10px 0 18px;font-size:24px">Is the customer here?</h3>' +
+        btn('YES', 'flow-present', 'btn--ok btn--big', { id: s.id, v: 'yes' }) +
+        btn('NO', 'flow-present', 'btn--dark btn--big', { id: s.id, v: 'no' }) +
+        '<div class="note" style="margin-top:18px">This stop is marked <strong>Expected home: ' + esc(s.expectedHome) + '</strong> on the route.</div>' +
+        helpBlock('More detail — absent customers',
+          'If the customer told HSF ahead of time that they would not be home: do not knock, call, or wait. If the placement and access information is sufficient and safe, complete the delivery normally, record the absent-customer video, send the operator a finished photo, and update payment and review status.'),
+      actionbar: s.flow.present === null ? '' : stepBar(s, 'CONTINUE', false)
+    };
+  }
+
+  function renderStepPlacement(s) {
+    var f = s.flow;
+    return {
+      html:
+        (s.placement ? '<div class="note note--info"><strong>Placement / access:</strong> ' + esc(s.placement) + '</div>' : '') +
+        checkRow('placement', 'TAP TO CONFIRM: exact placement confirmed with the customer', !!f.checks.placement, 'flow-work-check', { data: { id: s.id } }) +
+        checkRow('agenda', 'TAP TO CONFIRM: agenda explained in my own words', !!f.checks.agenda, 'flow-work-check', { data: { id: s.id } }) +
+        helpBlock('Agenda example — concepts, not a script',
+          '“' + SOP.MESSAGES.agendaExample + '”\n\nThat is EXAMPLE wording in quotes — never a script to memorize. Cover the ideas naturally in your own words.'),
+      actionbar: (function () { var g = stepGate(s); return stepBar(s, g.ok ? 'CONTINUE' : (g.why || 'CONTINUE'), !g.ok); })()
+    };
+  }
+
+  function renderStepMoisture(s) {
+    var f = s.flow;
+    return {
+      html:
+        '<div class="note note--info">The customer picks a random already-split piece and <strong>uses the meter themselves</strong> — you show them where to test. Properly seasoned wood reads <strong>around 20% or less</strong>, and HSF also burn-tests batches.</div>' +
+        checkRow('moisture', 'TAP TO CONFIRM: moisture demonstration done', !!f.checks.moisture, 'flow-work-check', { data: { id: s.id } }) +
+        helpBlock('More detail — why the customer holds the meter',
+          'Do this before unloading whenever practical. The customer chooses any random already-split seasoned piece and PERSONALLY takes the reading with your guidance — never you alone, and never a fresh-splitting step at their house. This is the HSF differentiator: we verify seasoning in front of the customer instead of asking them to trust the claim, with both moisture testing and batch burn testing.\n\nEXAMPLE WORDING — NOT A MEMORIZED SCRIPT:\n“We try to differentiate ourselves by showing you how we verify the firewood instead of just asking you to trust us. We burn-test our batches, and we also check the moisture because properly seasoned firewood should be around 20% moisture or less. Pick any piece you want. I’ll show you where to test it, and I want you to use the moisture meter yourself so you can see the reading.”\n\nIf a piece reads high, consider recent rain or surface moisture, remove that piece from the delivery, and let them test another. If it is raining, explain that rain can temporarily affect surface readings.'),
+      actionbar: (function () { var g = stepGate(s); return stepBar(s, g.ok ? 'CONTINUE' : (g.why || 'CONTINUE'), !g.ok); })()
+    };
+  }
+
+  function renderStepCount(s) {
+    var f = s.flow;
+    return {
+      html:
+        countBlock(s) +
+        '<div class="hr"></div>' +
+        checkRow('delivered', 'TAP TO CONFIRM: delivered and counted carefully', !!f.checks.delivered, 'flow-work-check', { data: { id: s.id } }) +
+        checkRow('neat', 'TAP TO CONFIRM: stacked / dumped neatly', !!f.checks.neat, 'flow-work-check', { data: { id: s.id } }) +
+        changeOrderButton(s),
+      actionbar: (function () { var g = stepGate(s); return stepBar(s, g.ok ? 'CONTINUE' : (g.why || 'CONTINUE'), !g.ok); })()
+    };
+  }
+
+  function renderStepPhotoMatch(s) {
+    var g = stepGate(s);
+    return {
+      html: photoMatchBlock(s),
+      actionbar: stepBar(s, g.ok ? 'CONTINUE' : 'TAP MATCHES TO CONTINUE', !g.ok)
+    };
+  }
+
+  function renderStepCleanup(s) {
+    var f = s.flow;
+    return {
+      html:
+        '<div class="note note--info">Leave the area better than you found it: loose bark, chips, dirt and debris around the stack, unloading area, and path.</div>' +
+        checkRow('cleanup', 'TAP TO CONFIRM: area cleaned with my blower or broom', !!f.checks.cleanup, 'flow-work-check', { data: { id: s.id } }),
+      actionbar: (function () { var g = stepGate(s); return stepBar(s, g.ok ? 'CONTINUE' : (g.why || 'CONTINUE'), !g.ok); })()
+    };
+  }
+
+  /* Completion photo: taken in the normal Camera app, texted to the
+     Operator. Sending can stay PENDING with no signal - the route continues
+     and a persistent reminder follows the stop until confirmed sent. */
+  function photoBlockHtml(s) {
+    var f = s.flow;
+    return checkRow('photo', 'TAP TO CONFIRM: TAKE COMPLETION PHOTO (normal Camera app)', !!f.checks.photo, 'flow-work-check', {
+        data: { id: s.id }, required: true, hint: 'One attractive photo of the finished delivery.'
+      }) +
+      (f.checks.photo
+        ? '<div class="card" style="margin-top:10px"><h2 class="h">Send photo to Operator</h2>' +
+          '<p class="lead" style="font-size:19px">' + esc(settings.operatorPhone || '(404) 555-0188') + '</p>' +
+          '<p class="small muted">Text/iMessage it from the Camera roll. ' + netTag('Needs signal') + '</p>' +
+          checkRow('photoSent', 'TAP TO CONFIRM: PHOTO SENT TO OPERATOR', !!f.photoSent, 'flow-absent-check', { data: { id: s.id }, needsNet: true }) +
+          (!f.photoSent ? '<div class="note note--warn small"><strong>No signal? Continue.</strong> The stop stays flagged PHOTO PENDING until you confirm it sent.</div>' : '') +
+          '</div>'
+        : '');
+  }
+
+  function pendingPhotoStops() {
+    return shift.stops.filter(function (s) {
+      return s.flow.checks.photo && !s.flow.photoSent && s.status !== 'CANCELED';
+    });
+  }
+
+  function pendingPhotoNoteHtml() {
+    var list = pendingPhotoStops();
+    if (!list.length) return '';
+    return '<div class="note note--danger"><strong>PHOTO PENDING SEND</strong> for ' +
+      list.map(function (s) { return esc(s.name || 'a stop'); }).join(', ') +
+      ' — text it to the Operator at ' + esc(settings.operatorPhone || '(404) 555-0188') + ' when you have signal.</div>';
+  }
+
+  /* v4.6: the completion photo is its own step \u2014 the delivery work ends
+     here, and the record exists before any look/amount discussion starts. */
+  function renderStepPhoto(s) {
+    var g = stepGate(s);
+    return {
+      html:
+        '<div class="note note--info"><strong>FINISH THE DELIVERY.</strong> Before you get the customer, take the completion photo of the finished result.</div>' +
+        photoBlockHtml(s),
+      actionbar: stepBar(s, g.ok ? 'CONTINUE \u2014 TALK WITH THE CUSTOMER' : g.why, !g.ok)
+    };
+  }
+
+  function renderStepFinal(s) {
+    var f = s.flow;
+    var g = stepGate(s);
+    return {
+      html:
+        '<div class="alarm"><h3>NOW GO BACK TO THE CUSTOMER</h3>' +
+          '<p>The delivery work is done. Show the finished result, mention one genuine above-and-beyond, and make reasonable adjustments.</p></div>' +
+        checkRow('shown', 'TAP TO CONFIRM: showed the result, explained above-and-beyond, made reasonable changes', !!f.checks.shown, 'flow-work-check', { data: { id: s.id } }) +
+        helpBlock('Above and beyond \u2014 find one genuine way',
+          'Find one genuine way you left the customer or the property better than expected, and say it. Examples:\n' +
+          '\u2022 Neat, stable stacking\n' +
+          '\u2022 Raised the wood off the ground\n' +
+          '\u2022 Cleaned the area with the blower/broom\n' +
+          '\u2022 Organized their older wood\n' +
+          '\u2022 Moved a harmless obstacle (a bike, a toy) out of the way\n' +
+          '\u2022 Solved a placement or access problem\n' +
+          '\u2022 Any other reasonable helpful act\n\n' +
+          'Only report something TRUE \u2014 it is not limited to this list.') +
+        btn('CUSTOMER SAYS IT LOOKS WRONG / SHORT', 'qt-dispute', 'btn--ghost', { id: s.id }),
+      actionbar: stepBar(s, g.ok ? 'CONTINUE TO PAYMENT' : g.why, !g.ok)
+    };
+  }
+
+  function renderStepVideo(s) {
+    var f = s.flow;
+    return {
+      html:
+        '<p class="sub">Aim for 30 to 60 seconds. Speak naturally — this is not a script-reading exercise.</p>' +
+        SOP.VIDEO_STEPS.map(function (v) {
+          return checkRow(v.id, v.text, !!f.videoChecks[v.id], 'flow-video-check', { data: { id: s.id } });
+        }).join('') +
+        '<div class="note note--info" style="margin-top:12px">After sending the video, ask one plain question:<br><strong>“' +
+          esc(SOP.MESSAGES.reviewRequestVideo) + '”</strong></div>' +
+        checkRow('videoSent', 'TAP TO CONFIRM: I sent the video to the customer', f.videoSent, 'flow-absent-check', { data: { id: s.id }, needsNet: true }) +
+        photoBlockHtml(s),
+      actionbar: stepBar(s, 'CONTINUE TO PAYMENT', !stepGate(s).ok)
+    };
+  }
+
+  function renderStepPullaway(s) {
+    return {
+      html:
+        '<div class="alarm"><h3>PULL AWAY FIRST</h3>' +
+          '<p>Pull a few houses away and park safely, out of the customer’s direct view, before you touch the phone.</p></div>',
+      actionbar: stepBar(s, 'TAP TO CONFIRM: I HAVE PULLED AWAY AND PARKED SAFELY', false, 'flow-pulledaway')
+    };
+  }
+
+  /* ----- Load-by-load running counter ----- */
+
+  /* Resolve which loads array a counter action targets: a stop section, or
+     the standalone custom-order helper on the current shift. */
+  function resolveCounter(d) {
+    if (d.scope === 'quick') {
+      /* Deliberately isolated: the quick counter feeds nothing. It is not a
+         delivery count, it never becomes a capacity observation, and it never
+         leaves the phone. */
+      if (!shift.quickCount) shift.quickCount = { loads: [], adj: 0 };
+      if (!Array.isArray(shift.quickCount.loads)) shift.quickCount.loads = [];
+      return {
+        arr: shift.quickCount.loads,
+        adj: shift.quickCount.adj || 0,
+        setAdj: function (v) { shift.quickCount.adj = v; }
+      };
+    }
+    if (d.scope === 'loadcheck') {
+      if (!shift.loadCheck) shift.loadCheck = { loads: [], adj: 0, reported: false, skipped: false };
+      if (!Array.isArray(shift.loadCheck.loads)) shift.loadCheck.loads = [];
+      return {
+        arr: shift.loadCheck.loads,
+        adj: shift.loadCheck.adj || 0,
+        setAdj: function (v) { shift.loadCheck.adj = v; }
+      };
+    }
+    if (d.scope === 'calc') {
+      if (!Array.isArray(shift.calcLoads)) shift.calcLoads = [];
+      return {
+        arr: shift.calcLoads,
+        adj: shift.calcAdj || 0,
+        setAdj: function (v) { shift.calcAdj = v; }
+      };
+    }
+    var s = getStop(d.id);
+    if (!s) return null;
+    var sec = parseInt(d.sec, 10) || 0;
+    if (!Array.isArray(s.flow.loads[sec])) s.flow.loads[sec] = [];
+    return {
+      arr: s.flow.loads[sec],
+      adj: s.flow.adj[sec] || 0,
+      setAdj: function (v) { s.flow.adj[sec] = v; }
+    };
+  }
+
+  /* One wheelbarrow at a time: record each load immediately instead of
+     holding a big number in your head. */
+  function loadCounterHtml(opts) {
+    var arr = opts.loads || [];
+    var adj = opts.adj || 0;
+    var total = sumLoads(arr, adj);
+    var d = { scope: opts.scope, id: opts.id || '', sec: opts.sec === undefined ? 0 : opts.sec };
+    var inputId = 'loadin-' + d.scope + '-' + d.id + '-' + d.sec;
+
+    var history = '';
+    if (arr.length || adj !== 0) {
+      history = '<div class="loadhist">' +
+        arr.map(function (n, i) {
+          return '<div class="loadrow"><span>Load ' + (i + 1) + ': <strong>' + n + '</strong></span>' +
+            '<button type="button" class="loadrow-x" data-act="load-remove" data-scope="' + d.scope + '" data-id="' + esc(d.id) + '" data-sec="' + d.sec + '" data-idx="' + i + '" aria-label="Remove load ' + (i + 1) + '">&#10005;</button></div>';
+        }).join('') +
+        (adj !== 0 ? '<div class="loadrow"><span class="muted">Quick adjustments: <strong>' + (adj > 0 ? '+' : '') + adj + '</strong></span></div>' : '') +
+        '</div>';
+    }
+
+    return '<div class="counter">' +
+      '<div class="counter-value">' + total + '</div>' +
+      '<div class="counter-target">Running total' + (opts.target ? ' · target ' + opts.target : '') +
+        (opts.exact ? ' · EXACT count required' : '') + '</div>' +
+      '</div>' +
+      '<div class="loadentry">' +
+        '<label class="field-label" for="' + inputId + '">THIS LOAD / WHEELBARROW</label>' +
+        '<div class="loadentry-row">' +
+          '<input type="number" inputmode="numeric" min="1" id="' + inputId + '" placeholder="0"' +
+            ' data-loaddraft="' + inputId + '" value="' + esc(loadDraft(inputId)) + '">' +
+          '<button type="button" class="btn btn--primary" data-act="load-add" data-scope="' + d.scope + '" data-id="' + esc(d.id) + '" data-sec="' + d.sec + '" data-input="' + inputId + '">ADD TO TOTAL</button>' +
+        '</div>' +
+      '</div>' +
+      history +
+      '<div class="counter-btns" style="margin-top:10px">' +
+        btn('+1', 'load-adj', 'btn--dark', { scope: d.scope, id: d.id, sec: d.sec, n: 1 }) +
+        btn('+5', 'load-adj', 'btn--dark', { scope: d.scope, id: d.id, sec: d.sec, n: 5 }) +
+        btn('+10', 'load-adj', 'btn--dark', { scope: d.scope, id: d.id, sec: d.sec, n: 10 }) +
+        btn('&minus;1', 'load-adj', 'btn--ghost', { scope: d.scope, id: d.id, sec: d.sec, n: -1 }) +
+        btn('&minus;5', 'load-adj', 'btn--ghost', { scope: d.scope, id: d.id, sec: d.sec, n: -5 }) +
+        (arr.length ? btn('Undo load', 'load-undo', 'btn--ghost', { scope: d.scope, id: d.id, sec: d.sec }) :
+                      btn('Reset', 'load-reset', 'btn--ghost', { scope: d.scope, id: d.id, sec: d.sec })) +
+      '</div>' +
+      (practiceState.active
+        ? '<div class="note note--info small" style="margin-top:10px"><strong>READ THIS — how the counter works:</strong> count ONE wheelbarrow at a time. Type (or +/−) this load’s pieces, tap <strong>ADD TO TOTAL</strong>, deliver it, repeat. The running total builds load by load — that is what protects the count.</div>'
+        : '') +
+      btn('SET TOTAL — I already have a reliable count', 'load-settotal', 'btn--quiet btn--sm', { scope: d.scope, id: d.id, sec: d.sec }) +
+      (arr.length ? btn('Reset count', 'load-reset', 'btn--quiet btn--sm', { scope: d.scope, id: d.id, sec: d.sec }) : '');
+  }
+
+  /* ----- Package visual control ----- */
+
+  /* Counts must actually be recorded (Driver Update 1):
+     Freshman exact; Sophomore/Junior/Senior sections and Custom nonzero. */
+  function countSatisfied(s) {
+    var p = stdPk(s);
+    if (s.pkg === 'FRESHMAN') return stopSectionTotal(s, 0) === p.FRESHMAN.count;
+    if (s.pkg === 'SENIOR') {
+      for (var i = 0; i < sectionCount(s); i++) if (stopSectionTotal(s, i) <= 0) return false;
+      return true;
+    }
+    return stopSectionTotal(s, 0) > 0;
+  }
+
+  /* A recorded count far from target is probably a miscount: force a recheck
+     affirmation before MATCHES, but never hard-block on the number alone —
+     wood size varies and the photo is the final control. */
+  var RECHECK_TOLERANCE = 0.15;
+  function materiallyOff(total, target) {
+    return target > 0 && total > 0 && Math.abs(total - target) / target > RECHECK_TOLERANCE;
+  }
+
+  /* COUNT step content: the running counter(s), custom pricing, Better Value. */
+  function countBlock(s) {
+    var f = s.flow;
+    var pk = stdPk(s);
+    var sections = sectionCount(s);
+    var target = stopTargetCount(s, pk);
+    var out = '';
+
+    if (s.pkg === 'CUSTOM') {
+      var total0 = stopSectionTotal(s, 0);
+      var baseC = customTotalCentsNow(total0, pk);
+      var dumpedSel = s.service === 'DUMPED' && !s.atDoorDump;
+      var dueC = dumpedSel ? dumpedTotalCents(baseC) : baseC;
+      /* Website price is an estimate; the exact operational total is set ON
+         SITE, and only once the customer says STOP / the space is filled.
+         "Fill my space" and "keep stacking until I say stop" are the same
+         service. Count while filling; reveal the exact total at the end;
+         adjusting the count afterward recalculates automatically. */
+      out +=
+        '<div class="note note--info"><strong>Custom order.</strong> Count each load while you fill. The exact total appears when the customer says <strong>STOP</strong> / the space is full — anything they saw online was an estimate.</div>' +
+        loadCounterHtml({ scope: 'stop', id: s.id, sec: 0, loads: f.loads[0], adj: f.adj[0] }) +
+        (!f.customFinal
+          ? (total0 > 0
+              ? btn('CUSTOMER SAID STOP — SET FINAL COUNT (' + total0 + ')', 'custom-final', 'btn--primary btn--big', { id: s.id }) +
+                '<p class="small muted center">The exact total shows after this. Adjusting the count later recalculates it.</p>'
+              : '<div class="note note--warn small">Record the loads as you fill — no total is quoted until the customer says stop.</div>')
+          : '<dl class="kvlist" style="margin-top:12px">' +
+              '<div class="kv"><dt><strong>Final count</strong></dt><dd><strong>' + total0 + ' pieces</strong></dd></div>' +
+              '<div class="kv"><dt>' + esc(Pricing.customSegmentLabel(total0, pk)) +
+                ' ($' + esc(money(fromCents(Pricing.customRateCents(total0, pk)))) + '/pc)</dt><dd>$' + esc(money(fromCents(baseC))) + '</dd></div>' +
+              (dumpedSel ? '<div class="kv"><dt>Less 2.5% (pre-selected dump)</dt><dd>&minus;$' + esc(money(fromCents(baseC - dueC))) + '</dd></div>' : '') +
+              '<div class="kv"><dt><strong>Exact total</strong></dt><dd><strong>$' + esc(money(fromCents(dueC))) + '</strong></dd></div>' +
+            '</dl>' +
+            '<div class="note note--ok small">Customer wants more or less? Adjust the count above — the total recalculates.</div>') +
+        betterValueHtml(s, total0, pk);
+      return out;
+    }
+
+    if (s.pkg === 'FRESHMAN') {
+      var ft = stopSectionTotal(s, 0);
+      out +=
+        '<div class="note note--danger"><strong>Freshman is an exact count: ' + target + ' pieces.</strong> Count every piece. The photo is a reference, but the exact count controls.</div>' +
+        loadCounterHtml({ scope: 'stop', id: s.id, sec: 0, loads: f.loads[0], adj: f.adj[0], target: target, exact: true }) +
+        (ft === target
+          ? '<div class="note note--ok"><strong>Exact count recorded.</strong></div>'
+          : '<div class="note note--warn">Recorded ' + ft + ' of exactly ' + target + '.</div>');
+      return out;
+    }
+
+    if (s.pkg === 'SENIOR') {
+      out += '<div class="note note--warn"><strong>Senior = three Junior-sized sections</strong> (3 × ' + target +
+        ' pieces). Keep a separate count for each section.</div>';
+    }
+
+    for (var i = 0; i < sections; i++) {
+      var label = sections > 1 ? 'Section ' + (i + 1) + ' of ' + sections : 'Count toward ~' + target;
+      out += '<div class="card">' +
+        '<div class="card-head"><h3>' + esc(label) + '</h3></div>' +
+        loadCounterHtml({ scope: 'stop', id: s.id, sec: i, loads: f.loads[i], adj: f.adj[i], target: target }) +
+        '</div>';
+    }
+
+    /* 5.0G — the owner's framing: the customer is buying an AMOUNT of wood, not
+       a particular stack shape. Counting is how you get close; the photo is what
+       the amount is judged against. */
+    out += '<div class="note note--info small"><strong>GENERAL GOAL: about ' +
+      (sections > 1 ? 'the target for each section' : '~' + target) + ' pieces.</strong> ' +
+      'Count when it is practical, but the finished amount should match the VOLUME shown in the ' +
+      'approved photo on the next step. Stop when you believe what you have delivered meets that ' +
+      'photo and that target.</div>';
+    return out;
+  }
+
+  /* Every distinct standard package on this stop, in the order recorded. A
+     mixed order gets a reference photo for EACH type it contains — the driver
+     is comparing two different stacks, and one photo cannot answer for both. */
+  function stopPhotoPackages(s) {
+    var seen = {}, out = [];
+    stopLines(s).forEach(function (l) {
+      if (l.package === 'CUSTOM' || seen[l.package]) return;
+      if (!SOP.PACKAGE_META[l.package]) return;
+      seen[l.package] = 1;
+      out.push(l.package);
+    });
+    return out;
+  }
+
+  /* PHOTO MATCH step content: reference photo(s) + the MATCHES gate. */
+  function photoMatchBlock(s) {
+    /* MIXED is not a package, so PACKAGE_META['MIXED'] was undefined and every
+       branch below fell through — a mixed order skipped the photo gate
+       entirely. The dominant line stands in for the single-package branches;
+       the reference strip below shows all of them. */
+    var photoPkgs = stopPhotoPackages(s);
+    var primary = photoPkgs.length ? photoPkgs[0] : s.pkg;
+    var meta = SOP.PACKAGE_META[primary] || SOP.PACKAGE_META[s.pkg];
+    if (photoPkgs.length > 1) {
+      /* Show every reference the driver has to match, before the gate. */
+      var strip = '<div class="note note--info"><strong>' + esc(itemsLabel(s)) +
+        '</strong> — check each stack against its own photo.</div>' +
+        photoPkgs.map(function (k) {
+          var m = SOP.PACKAGE_META[k];
+          return '<div class="refphoto"><img src="' + m.photo + '" alt="Official ' +
+            esc(m.label) + ' package reference photo"><div class="refphoto-cap">Official ' +
+            esc(m.label) + ' reference</div></div>';
+        }).join('');
+      return strip + photoMatchGate(s, meta);
+    }
+    return photoMatchGate(s, meta);
+  }
+
+  function photoMatchGate(s, meta) {
+    var f = s.flow;
+    var pk = stdPk(s);
+    var sections = sectionCount(s);
+    var target = stopTargetCount(s, pk);
+    var out = '';
+
+    if (s.pkg === 'FRESHMAN') {
+      return '<div class="note note--info">Freshman is controlled by the exact count you recorded. The photo is a reference only.</div>' +
+        '<div class="refphoto"><img src="' + meta.photo + '" alt="Official Freshman package reference photo"><div class="refphoto-cap">Official Freshman reference</div></div>';
+    }
+
+    if (s.pkg === 'SENIOR') {
+      out += '<div class="note note--warn"><strong>Each of the three sections</strong> must match the Junior photo separately.</div>';
+    }
+
+    for (var i = 0; i < sections; i++) {
+      var label = sections > 1 ? 'Section ' + (i + 1) + ' of ' + sections : null;
+      var st = f.visual[i];
+      var matched = st === 'MATCHES';
+      var secTotal = stopSectionTotal(s, i);
+      out += '<div class="card' + (matched ? '' : ' card--brand') + '">' +
+        (label ? '<div class="card-head"><h3>' + esc(label) + '</h3>' +
+          (matched ? '<span class="pill pill--ok">Matches</span>' : '<span class="pill pill--brand">Open</span>') + '</div>' : '') +
+        '<p class="small muted">Recorded count: <strong>' + secTotal + '</strong> · target ~' + target + '</p>' +
+        '<div class="refphoto"><img src="' + meta.photo + '" alt="Official ' +
+          esc(s.pkg === 'SENIOR' ? 'Junior' : meta.label) + ' package reference photo">' +
+          '<div class="refphoto-cap">Official ' + esc(s.pkg === 'SENIOR' ? 'Junior' : meta.label) + ' reference</div></div>' +
+        '<p class="lead center" style="font-size:19px">COMPARE THE FINISHED VOLUME TO THIS PHOTO</p>' +
+        '<p class="small muted center">Volume reference — how much wood, never an exact rack or stack shape. The customer\u2019s rack or space can be a different height, width, or shape. Materially short? Add wood. Uncertain? Slightly generous beats short.</p>' +
+        (secTotal <= 0 ? '<div class="note note--warn small">Record your count first (BACK) — a count is required, then the photo decides.</div>' : '') +
+        (st === undefined && secTotal > 0
+          ? '<div class="note note--info small">Choose MATCHES or NEEDS ADJUSTMENT before continuing.</div>' : '') +
+        optRow('MATCHES', 'visual-set', matched, 'opt--ok', { id: s.id, sec: i, v: 'MATCHES' }) +
+        optRow('NEEDS ADJUSTMENT', 'visual-set', st === 'MORE' || st === 'LESS' || st === 'ADJUST', 'opt--danger', { id: s.id, sec: i, v: 'ADJUST' }) +
+        (st === 'RECHECK' ?
+          '<div class="alarm" style="margin-top:12px"><h3>RECHECK COUNT + PHOTO</h3>' +
+            '<p>Your recorded count (' + secTotal + ') is far from the ~' + target + ' target. Re-count the loads and step back to the photo before confirming.</p>' +
+            btn('I rechecked the count and the photo still matches', 'visual-confirm', '', { id: s.id, sec: i }) +
+          '</div>' : '') +
+        ((st === 'MORE' || st === 'LESS' || st === 'ADJUST')
+          ? '<div class="note note--warn" style="margin-top:12px"><strong>Adjust, then recheck.</strong> Add or remove wood until the volume matches the photo. If you genuinely cannot tell, be <strong>slightly generous</strong> rather than short. Go BACK to fix the count if pieces moved.</div>' : '') +
+        '</div>';
+    }
+
+    out += helpBlock('Why? — the visual standard',
+      'The count gets you close. The official package photo is the final visual control for Sophomore and Junior deliveries. Customers are buying based on these package representations. Match them as closely as practical, and when uncertain, err slightly generous rather than short.\n' +
+      'Do not add a separate automatic 5 to 10 pieces after the visual match. The generosity is already built into the standard.');
+
+    return out;
+  }
+
+  /* "Buy more, pay less": shown when the custom count is close to the next
+     standard package. Never forced. */
+  function betterValueHtml(s, total, pk) {
+    if (s.bvDismissed) return '';
+    var bv = Pricing.betterValue(total, pk);
+    if (!bv) return '';
+    var label = SOP.PACKAGE_META[bv.pkg].label;
+    return '<div class="card card--brand" style="margin-top:12px">' +
+      '<div class="card-head"><h3>BETTER VALUE</h3><span class="pill pill--brand">Buy more, pay less</span></div>' +
+      '<p>Add <strong>' + bv.addPieces + ' piece' + (bv.addPieces === 1 ? '' : 's') + '</strong> and move to the <strong>' +
+        esc(label) + '</strong> for only <strong>$' + esc(money(fromCents(bv.addCents))) + ' more</strong>.</p>' +
+      btn('UPGRADE TO ' + esc(label.toUpperCase()), 'bv-upgrade', 'btn--primary', { id: s.id, v: bv.pkg }) +
+      btn('KEEP CUSTOM', 'bv-keep', 'btn--ghost btn--sm', { id: s.id }) +
+      '</div>';
+  }
+
+  function visualSatisfied(s) {
+    /* This read PACKAGE_META['MIXED'] for a mixed stop, found nothing, and
+       returned true — so the photo gate was skipped on exactly the orders that
+       need it most. It now gates on the packages actually present. */
+    var pkgs = stopPhotoPackages(s);
+    var meta = SOP.PACKAGE_META[pkgs.length ? pkgs[0] : s.pkg];
+    if (!meta || !meta.visualGate) return true;
+    var sections = sectionCount(s);
+    for (var i = 0; i < sections; i++) {
+      if (s.flow.visual[i] !== 'MATCHES') return false;
+    }
+    return true;
+  }
+
+  /* ----- Order changes at the delivery (v3) -----
+     One first-class flow for upgrade / downsize / cancel / switch-to-custom /
+     stacked-dumped changes. Price-changing or cancelling changes are gated
+     behind explicit operator approval. The old inline stacked/dumped toggle
+     was folded in here so the rules exist in exactly one place. */
+
+  function appendIssue(cur, txt) {
+    cur = String(cur || '').trim();
+    if (!cur || cur.toUpperCase() === 'NONE') return txt;
+    if (cur.indexOf(txt) !== -1) return cur;
+    return cur + '; ' + txt;
+  }
+
+  function pkgPriceCents(k) {
+    if (k === 'SENIOR') return seniorPriceCentsNow();
+    var p = settings.packages[k];
+    return p ? toCents(p.price) : 0;
+  }
+
+  function describeOrder(pkg, customDesc, amountDue, service) {
+    var label = pkg === 'CUSTOM' ? (customDesc || 'Custom order')
+      : (SOP.PACKAGE_META[pkg] ? SOP.PACKAGE_META[pkg].label : pkg);
+    return label + ' ' + service + (String(amountDue || '').trim() ? ' $' + money(parseMoney(amountDue)) : '');
+  }
+
+  function changeOrderButton(s) {
+    if (s.change && s.change.status === 'RECORDED') return changedFromNote(s);
+    return btn('Customer wants to change the order', 'goto-change', 'btn--quiet btn--sm', { id: s.id });
+  }
+
+  function changedFromNote(s) {
+    var c = s.change;
+    if (!c || c.status !== 'RECORDED' || !c.original) return '';
+    return '<div class="note note--warn small"><strong>CHANGED FROM ' +
+      esc(describeOrder(c.original.pkg, c.original.customDesc, c.original.amountDue, c.original.service)) +
+      '</strong> — recorded, operator updated via Outbox. ' +
+      btn('Change again', 'goto-change', 'btn--quiet btn--sm', { id: s.id }) + '</div>';
+  }
+
+  function buildOrderChangeMessage(s) {
+    var c = s.change;
+    if (!c) return '';
+    var orig = c.original || { pkg: s.pkg, customDesc: s.customDesc, amountDue: s.amountDue, service: s.service };
+    var from = describeOrder(orig.pkg, orig.customDesc, orig.amountDue, orig.service);
+    var to, svc, amt;
+    if (c.type === 'CANCEL') {
+      to = 'CANCELED'; svc = orig.service; amt = '$0.00';
+    } else if (c.type === 'SERVICE') {
+      to = orig.pkg === 'CUSTOM' ? (orig.customDesc || 'Custom order') : SOP.PACKAGE_META[orig.pkg].label;
+      svc = c.newService;
+      amt = c.newAmount ? '$' + money(parseMoney(c.newAmount)) : (c.newService === 'DUMPED' ? '$' + money(parseMoney(orig.amountDue)) : 'TBD');
+    } else {
+      to = c.newPkg === 'CUSTOM' ? 'Custom order' : SOP.PACKAGE_META[c.newPkg].label;
+      svc = c.newService || orig.service;
+      amt = c.newPkg === 'CUSTOM' ? 'TBD (by final count formula)' : (c.newAmount ? '$' + money(parseMoney(c.newAmount)) : 'TBD');
+    }
+    return 'ORDER CHANGE | ' + (s.name || '[CUSTOMER]') +
+      ' | From: ' + from +
+      ' | To: ' + to +
+      ' | Service: ' + svc +
+      ' | Amount: ' + amt +
+      ' | Reason: CUSTOMER REQUEST' +
+      ' | Status: ' + (c.status === 'RECORDED' ? 'RECORDED' : 'PENDING');
+  }
+
+  function applyOrderChange(s) {
+    var c = s.change;
+    if (!c) return;
+    if (!c.original) c.original = { pkg: s.pkg, customDesc: s.customDesc, amountDue: s.amountDue, service: s.service };
+    if (c.status !== 'RECORDED') c.status = 'RECORDED';
+
+    if (c.type === 'SERVICE') {
+      if (c.newService === 'DUMPED') {
+        s.service = 'DUMPED';
+        s.atDoorDump = c.original.service === 'STACKED' || s.atDoorDump;
+        s.result.issue = appendIssue(s.result.issue,
+          'Changed to DUMPED at the door, no discount (ordered ' + c.original.service + ')');
+      } else {
+        s.service = 'STACKED';
+        s.atDoorDump = false;
+        if (c.newAmount) s.amountDue = money(parseMoney(c.newAmount));
+        else if (s.pkg === 'CUSTOM') s.amountDue = '';   // formula reprices, undiscounted
+        s.result.issue = appendIssue(s.result.issue,
+          'Changed from pre-selected DUMPED to STACKED at the full stacked price');
+      }
+      return;
+    }
+
+    /* UPGRADE / DOWNSIZE / SWITCH TO CUSTOM */
+    var fromLabel = describeOrder(c.original.pkg, c.original.customDesc, c.original.amountDue, c.original.service);
+    s.pkg = c.newPkg;
+    s.service = c.newService || s.service;
+    if (c.newPkg === 'CUSTOM') {
+      s.customDesc = 'Custom order (changed at delivery)';
+      s.amountDue = '';                                  // smooth formula prices the final count
+    } else {
+      s.customDesc = '';
+      s.amountDue = c.newAmount ? money(parseMoney(c.newAmount)) : '';
+    }
+    /* New package = new target and reference photo: the photo gate resets.
+       Recorded loads are kept - wood already delivered stays counted. */
+    s.flow.visual = {};
+    s.bvDismissed = false;
+    s.result.issue = appendIssue(s.result.issue,
+      'Order changed from ' + fromLabel + ' to ' + describeOrder(s.pkg, s.customDesc, s.amountDue, s.service));
+  }
+
+  /* Cancellation is its own flow (v4): no fee, no prior permission needed to
+     stop, but unloading-already-begun is a major exception. */
+  function cancelStop(s, afterUnload, note) {
+    if (!s.change || !s.change.original) {
+      s.change = newChange();
+      s.change.original = { pkg: s.pkg, customDesc: s.customDesc, amountDue: s.amountDue, service: s.service };
+    }
+    s.change.type = 'CANCEL';
+    s.change.status = 'RECORDED';
+    /* The Operator only needs to hear about a change that moves logistics or
+       money; a routine upgrade the driver already handled stays quiet. */
+    sharedMirror('ORDER_CHANGE', s, {
+      type: s.change.type || '',
+      from: (s.change.original && s.change.original.pkg) || '',
+      to: s.pkg,
+      affects_money: true,
+      affects_logistics: s.change.type === 'CANCEL' || !!s.change.needsOperator,
+      message: 'Order changed at the door'
+    });
+    s.status = 'CANCELED';
+    s.canceledAfterUnload = !!afterUnload;
+    if (!s.flow.serviceEndedAt) s.flow.serviceEndedAt = Date.now();
+    s.result.issue = appendIssue(s.result.issue,
+      afterUnload ? 'Customer canceled AFTER unloading began' + (note ? ': ' + note : '') + '; wood handled per SOP'
+                  : 'Customer canceled before unloading');
+    obAdd('CANCELLATION', buildOrderChangeMessage(s), { stopId: s.id + ':cxl', customer: s.name });
+    if (!practiceState.active && !s.timingRecorded) {
+      recordTiming(s);
+      s.timingRecorded = true;
+    }
+  }
+
+  Screens.change = function (id) {
+    var s = getStop(id);
+    if (!s) return notFound();
+    var c = s.change;
+    var pk = stdPk(s);
+
+    /* Stage 1: what does the customer want? */
+    if (!c || !c.type || c.status === 'RECORDED') {
+      return {
+        title: 'Change order',
+        showBack: true,
+        html:
+          '<div class="card">' +
+            '<h2 class="h">Current order</h2>' +
+            '<p class="lead" style="font-size:19px">' + esc(describeOrder(s.pkg, s.customDesc, s.amountDue, s.service)) + '</p>' +
+          '</div>' +
+          '<h2 class="h">What does the customer want?</h2>' +
+          btn('UPGRADE', 'change-type', 'btn--dark btn--big', { id: id, v: 'UPGRADE' }) +
+          btn('DOWNSIZE', 'change-type', 'btn--dark btn--big', { id: id, v: 'DOWNSIZE' }) +
+          btn('SWITCH TO CUSTOM', 'change-type', 'btn--dark btn--big', { id: id, v: 'CUSTOM' }) +
+          btn('CHANGE STACKED / DUMPED', 'change-type', 'btn--dark btn--big', { id: id, v: 'SERVICE' }) +
+          btn('CANCEL THE ORDER', 'change-type', 'btn--danger btn--big', { id: id, v: 'CANCEL' }) +
+          btn('BACK / NO CHANGE', 'goto-stop', 'btn--ghost', { id: id }) +
+          '<div class="note note--info small" style="margin-top:14px">Normal changes are recorded and repriced automatically — no operator approval needed. The operator still gets an ORDER CHANGE update in the Outbox.</div>'
+      };
+    }
+
+    /* Stage 2: pick the target package (upgrade/downsize). */
+    if ((c.type === 'UPGRADE' || c.type === 'DOWNSIZE') && !c.newPkg) {
+      var opts = ['FRESHMAN', 'SOPHOMORE', 'JUNIOR', 'SENIOR'].filter(function (k) { return k !== s.pkg; });
+      return {
+        title: c.type === 'UPGRADE' ? 'Upgrade to\u2026' : 'Downsize to\u2026',
+        showBack: true,
+        html:
+          opts.map(function (k) {
+            var count = k === 'SENIOR' ? Pricing.seniorTotalCount(pk) : pk[k].count;
+            var label = SOP.PACKAGE_META[k].label + ' — ' +
+              (k === 'FRESHMAN' ? 'exactly ' : '~') + count + ' pieces · $' + money(fromCents(pkgPriceCents(k, pk)));
+            return btn(esc(label), 'change-pick-pkg', 'btn--dark', { id: id, v: k });
+          }).join('') +
+          (c.type === 'DOWNSIZE'
+            ? '<div class="note note--info small">Downsizing: keep your running count and remove wood as practical until the new count/photo standard is met.</div>' : '') +
+          btn('Back', 'change-type', 'btn--ghost', { id: id, v: '' })
+      };
+    }
+
+    /* Stage 2b: service change. */
+    if (c.type === 'SERVICE' && !c.newService) {
+      var toDumped = s.service === 'STACKED';
+      return {
+        title: 'Change service',
+        showBack: true,
+        html:
+          (toDumped
+            ? '<div class="note note--info">They ordered <strong>STACKED</strong> and now want it dumped. SOP: do the neat dump, the price does <strong>not</strong> change, and no discount is created at the door.</div>' +
+              btn('Switch to DUMPED — same price', 'change-pick-service', 'btn--dark btn--big', { id: id, v: 'DUMPED' })
+            : '<div class="note note--info">They pre-selected <strong>DUMPED</strong> and now want stacking. The price becomes the current full stacked price — recorded automatically.</div>' +
+              btn('Switch to STACKED — full stacked price', 'change-pick-service', 'btn--dark btn--big', { id: id, v: 'STACKED' })) +
+          btn('Back', 'change-type', 'btn--ghost', { id: id, v: '' })
+      };
+    }
+
+    /* CANCEL: has unloading begun? */
+    if (c.type === 'CANCEL' && !c.cancelStage) {
+      return {
+        title: 'Cancel the order',
+        showBack: true,
+        html:
+          '<div class="note note--info">Customers may cancel at any time. There is <strong>no cancellation or trip fee</strong>, and you do not need permission to stop.</div>' +
+          '<h3 class="h3 center" style="margin:16px 0;font-size:22px">Has unloading begun?</h3>' +
+          btn('NO — nothing unloaded yet', 'cancel-stage', 'btn--dark btn--big', { id: id, v: 'BEFORE' }) +
+          btn('YES — unloading has begun', 'cancel-stage', 'btn--danger btn--big', { id: id, v: 'AFTER' }) +
+          btn('Back', 'change-type', 'btn--ghost', { id: id, v: '' })
+      };
+    }
+
+    if (c.type === 'CANCEL' && c.cancelStage === 'BEFORE') {
+      return {
+        title: 'Cancel — before unloading',
+        showBack: true,
+        html:
+          '<dl class="kvlist card">' +
+            '<div class="kv"><dt>Amount due</dt><dd>$0.00</dd></div>' +
+            '<div class="kv"><dt>COMPLETE message</dt><dd>None — no delivery happened</dd></div>' +
+          '</dl>' +
+          '<div class="note note--warn"><strong>Call the Operator as soon as practical.</strong> A cancellation can signal a problem — but you do not need permission to stop.</div>' +
+          phoneAction('CALL OPERATOR', settings.operatorPhone, 'btn--ghost') +
+          '<h2 class="h" style="margin-top:16px">Operator update (goes to the Outbox)</h2>' +
+          msgBlock(buildOrderChangeMessage(s)),
+        actionbar: btn('MARK CANCELED — MOVE ON', 'cancel-confirm', 'btn--danger btn--big', { id: id, v: 'BEFORE' })
+      };
+    }
+
+    if (c.type === 'CANCEL' && c.cancelStage === 'AFTER') {
+      return {
+        title: 'MAJOR EXCEPTION',
+        showBack: true,
+        html:
+          '<div class="alarm"><h3>CANCELED AFTER UNLOADING</h3><p>Work the steps in order. Keep it calm and simple.</p></div>' +
+          '<ol class="help-body" style="padding-left:22px;font-size:18px;font-weight:600">' +
+            '<li>STOP unloading now.</li>' +
+            '<li>CALL THE OPERATOR — as soon as possible.</li>' +
+            '<li>Load all HSF wood back into the truck before leaving, unless the operator explicitly says otherwise.</li>' +
+            '<li>$0 — no cancellation or trip fee.</li>' +
+            '<li>Document what happened below.</li>' +
+          '</ol>' +
+          phoneAction('CALL OPERATOR', settings.operatorPhone, 'btn--primary btn--big') +
+          field('What happened / what the operator said', textArea('stop.' + id + '.flow.cancelNote', s.flow.cancelNote || '', { rows: 3, placeholder: 'Short and factual' })),
+        actionbar: btn('WOOD HANDLED — MARK CANCELED', 'cancel-confirm', 'btn--danger btn--big', { id: id, v: 'AFTER' })
+      };
+    }
+
+    /* Stage 3: recorded-change summary + inventory check for increases. */
+    var msg = buildOrderChangeMessage(s);
+    var increases = c.type === 'UPGRADE' || c.type === 'CUSTOM';
+    return {
+      title: 'Confirm the change',
+      showBack: true,
+      html:
+        '<dl class="kvlist card">' +
+          '<div class="kv"><dt>From</dt><dd>' + esc(describeOrder((c.original || s).pkg || s.pkg, (c.original || s).customDesc, (c.original || s).amountDue, (c.original || s).service || s.service)) + '</dd></div>' +
+          '<div class="kv"><dt>To</dt><dd>' + esc(
+            c.type === 'SERVICE' ? (pkgLabel(s) + ' ' + c.newService) :
+            (c.newPkg === 'CUSTOM' ? 'Custom order (priced by final count)' :
+              SOP.PACKAGE_META[c.newPkg].label + ' ' + (c.newService || s.service))) + '</dd></div>' +
+          '<div class="kv"><dt>Amount</dt><dd>' + esc(
+            c.newPkg === 'CUSTOM' ? 'By formula from final count' :
+            c.newAmount ? '$' + money(parseMoney(c.newAmount)) :
+            c.type === 'SERVICE' && c.newService === 'DUMPED' ? 'Unchanged — no discount at the door' : 'Recalculated') + '</dd></div>' +
+        '</dl>' +
+        '<h2 class="h">Operator update (goes to the Outbox)</h2>' +
+        msgBlock(msg) +
+        (increases
+          ? '<h3 class="h3" style="margin-top:18px">Can you still complete the next stop as planned?</h3>' +
+            btn('YES', 'change-apply', 'btn--ok btn--big', { id: id, v: 'YES' }) +
+            btn('NO', 'change-apply', 'btn--danger btn--big', { id: id, v: 'NO' }) +
+            btn('NOT SURE', 'change-apply', 'btn--dark btn--big', { id: id, v: 'NOTSURE' })
+          : ''),
+      actionbar: increases ? '' : btn('APPLY THE CHANGE', 'change-apply', 'btn--ok btn--big', { id: id, v: 'YES' })
+    };
+  };
+
+  /* After a wood/time increase the driver could not absorb: operator help. */
+  Screens.invhelp = function (id) {
+    var s = getStop(id);
+    if (!s) return notFound();
+    var helpMsg = SOP.MESSAGES.helpReload({
+      driver: shift.driverName || '[NAME]',
+      location: s.address || s.name || '[LOCATION]',
+      issue: 'Order increased at ' + (s.name || 'stop') + ' — may not be able to complete the next stop as planned',
+      decision: 'Reload plan / next-stop timing'
+    });
+    return {
+      title: 'Next stop at risk',
+      showBack: true,
+      html:
+        '<div class="alarm"><h3>GET THE OPERATOR INVOLVED</h3>' +
+          '<p>The order grew. If a later customer\u2019s time moves 45+ minutes from what they were told, <strong>that customer must be called</strong>.</p>' +
+          phoneAction('CALL OPERATOR', settings.operatorPhone, '') +
+        '</div>' +
+        '<h2 class="h">HELP/RELOAD update (in the Outbox)</h2>' +
+        msgBlock(helpMsg) +
+        '<div class="btn-row">' +
+          btn('Copy', 'invhelp-copy', 'btn--dark', { id: id }) +
+          btn('Share', 'invhelp-share', 'btn--primary', { id: id }) +
+        '</div>',
+      actionbar: btn('CONTINUE THIS DELIVERY', 'goto-stop', 'btn--primary', { id: id })
+    };
+  };
+
+  /* Which SOP work-step checks apply (used by practice scoring). */
+  var ABSENT_WORK_STEPS = ['delivered', 'neat', 'cleanup', 'visual', 'photo'];
+
+  function workSteps(s) {
+    if (s.flow.present === false) {
+      return SOP.PRESENT_STEPS.filter(function (st) { return ABSENT_WORK_STEPS.indexOf(st.id) !== -1; });
+    }
+    return SOP.PRESENT_STEPS;
+  }
+
+  function workStepsComplete(s) {
+    return workSteps(s).every(function (st) {
+      if (st.id === 'visual') return visualSatisfied(s) && countSatisfied(s);
+      return !!s.flow.checks[st.id];
+    });
+  }
+
+  /* ----- Absent customer decision machine ----- */
+
+  function accessRulesHelp() {
+    return helpBlock('More detail — access rules',
+      '\u2022 If the customer already authorized a backyard or gated placement and the gate is unlocked or normally accessible, use reasonable judgment and proceed.\n' +
+      '\u2022 You may try another obvious, safe access path around the property when appropriate.\n' +
+      '\u2022 Never force a gate, climb a fence, damage property, or bypass a lock.\n' +
+      '\u2022 If a key, code, or special access is required and you do not have it, contact the customer and operator and move on if necessary.\n' +
+      '\u2022 If you are unsure, call the operator.');
+  }
+
+  function absentMessageText(s, kind) {
+    var fn = kind === 'ENOUGH' ? SOP.MESSAGES.absentEnough : SOP.MESSAGES.absentNotEnough;
+    return fn({
+      partOfDay: partOfDay(nowHHMM(), false),
+      title: s.title,
+      firstName: firstNameOf(s.name) || '[FIRST NAME]'
+    });
+  }
+
+  /* v4.6: every generated message gets read before it gets sent. */
+  function rereadHtml(extra) {
+    return '<div class="note note--warn small"><strong>READ THIS MESSAGE BEFORE SENDING.</strong> ' +
+      (extra || 'Check the name, time, and wording.') + '</div>';
+  }
+
+  function renderAbsent(s) {
+    var f = s.flow;
+
+    /* Resolved: enough information -> confirm-and-continue. Unexpected
+       absences must also send the "what I am about to do" text first. */
+    if (f.infoSufficient === true) {
+      var doneHtml = '<div class="note note--ok"><strong>' +
+        (f.expectedAbsence === true ? 'Planned absence.' : 'Unexpected absence, enough information.') +
+        '</strong> Complete the delivery, then record the absent-customer video.</div>';
+      if (f.expectedAbsence === false) {
+        var text = f.absentText === null ? absentMessageText(s, 'ENOUGH') : f.absentText;
+        doneHtml +=
+          '<h2 class="h">Text the customer what you are about to do</h2>' +
+          textArea('stop.' + s.id + '.flow.absentText', text, { rows: 5 }) +
+          rereadHtml('Check the name and that it matches what you are actually doing.') +
+          '<div class="btn-row" style="margin-top:10px">' +
+            btn('Copy', 'absent-copy', 'btn--dark', { id: s.id }) +
+            btn('Share', 'absent-share', 'btn--primary', { id: s.id }) +
+          '</div>' +
+          checkRow('absentTextSent', 'TAP TO CONFIRM: I sent that text', f.absentTextSent, 'flow-absent-check', { data: { id: s.id }, needsNet: true });
+      }
+      return {
+        html: doneHtml,
+        actionbar: stepBar(s, 'CONTINUE TO THE DELIVERY', !stepGate(s).ok)
+      };
+    }
+    if (f.infoSufficient === false) return absentInsufficient(s, '');
+
+    /* Stage 1: was the absence expected? */
+    if (f.expectedAbsence === null) {
+      return {
+        html:
+          '<h3 class="h3 center" style="margin:10px 0 8px;font-size:23px">Was the customer expected to be absent?</h3>' +
+          '<p class="sub center">The route card says <strong>Expected home: ' + esc(s.expectedHome) + '</strong>.</p>' +
+          btn('YES — planned absence', 'absent-expected', 'btn--dark btn--big', { id: s.id, v: 'yes' }) +
+          btn('NO — they were supposed to be here', 'absent-expected', 'btn--dark btn--big', { id: s.id, v: 'no' })
+      };
+    }
+
+    /* Expected absence */
+    if (f.expectedAbsence === true) {
+      var out =
+        '<div class="note note--ok"><strong>Planned absence.</strong> Do not knock. Do not call. Do not wait.</div>' +
+        (s.placement ? '<div class="card"><h2 class="h">Placement / access</h2><p>' + esc(s.placement) + '</p></div>'
+                     : '<div class="note note--warn">No placement instructions were entered on this card.</div>');
+
+      return {
+        html: out +
+          '<h3 class="h3 center" style="margin:18px 0 8px">Is the placement and access information sufficient and safe?</h3>' +
+          btn('YES — I can complete it', 'absent-info', 'btn--ok btn--big', { id: s.id, v: 'yes' }) +
+          btn('NO — not enough to be confident', 'absent-info', 'btn--danger btn--big', { id: s.id, v: 'no' }) +
+          accessRulesHelp()
+      };
+    }
+
+    /* Unexpected absence, undecided. */
+    var beforeEight = hhmmToMinutes(nowHHMM()) < 8 * 60;
+
+    if (beforeEight) {
+      return {
+        html:
+          '<div class="note note--danger"><strong>It is before 8:00 AM.</strong> Do not knock or call unless this customer specifically expected contact.</div>' +
+          (s.placement ? '<div class="card"><h2 class="h">Placement / access</h2><p>' + esc(s.placement) + '</p></div>' : '') +
+          '<h3 class="h3 center" style="margin:18px 0 8px">Do you already have enough safe placement information?</h3>' +
+          btn('YES — complete it quietly', 'absent-info', 'btn--ok btn--big', { id: s.id, v: 'yes' }) +
+          btn('NO — move on and update', 'absent-info', 'btn--danger btn--big', { id: s.id, v: 'no' }) +
+          accessRulesHelp()
+      };
+    }
+
+    /* At or after 8:00 AM: knock, call once, wait 5 minutes, text. */
+    var f2 = s.flow;
+    var steps = '';
+    steps += '<div class="note note--info">At or after 8:00 AM: knock first, call once, wait up to 5 minutes, then text the customer what you are about to do.</div>';
+    steps += checkRow('knocked', 'TAP TO CONFIRM: I knocked', f2.knocked, 'flow-absent-check', { data: { id: s.id } });
+
+    if (f2.knocked) {
+      steps += checkRow('calledOnce', 'TAP TO CONFIRM: no answer — I called once', f2.calledOnce, 'flow-absent-check', {
+        data: { id: s.id }, needsNet: true
+      });
+      if (s.phone && !f2.calledOnce) {
+        steps += phoneAction('Call ' + esc(s.name || 'customer'), s.phone, 'btn--ghost');
+      }
+    }
+
+    if (f2.knocked && f2.calledOnce) {
+      if (!f2.waitStartedAt) {
+        steps += btn('Start the 5-minute wait', 'absent-start-timer', 'btn--primary btn--big', { id: s.id });
+      } else {
+        var remain = Math.max(0, 5 * 60 * 1000 - (Date.now() - f2.waitStartedAt));
+        var done = remain === 0;
+        var mm = Math.floor(remain / 60000), ss = Math.floor((remain % 60000) / 1000);
+        steps += '<div class="timer' + (done ? ' timer--done' : '') + '">' +
+          '<div class="timer-value" id="waitTimer" data-until="' + (f2.waitStartedAt + 5 * 60 * 1000) + '">' +
+            (done ? 'DONE' : mm + ':' + pad2(ss)) + '</div>' +
+          '<div class="timer-label">' + (done ? '5-minute wait complete' : 'Waiting') + '</div></div>';
+        if (!done) {
+          steps += btn('Cancel / restart the wait', 'absent-reset-timer', 'btn--quiet btn--sm', { id: s.id });
+        }
+        if (practiceState.active && !done) {
+          steps += btn('Fast-forward the wait (practice only)', 'practice-ff-wait', 'btn--quiet btn--sm', { id: s.id });
+        }
+        steps += '<div class="card"><h2 class="h">Use the wait — re-check placement and access</h2>' +
+          (s.placement ? '<p>' + esc(s.placement) + '</p>' : '<p class="muted">No placement instructions on this card.</p>') +
+          (s.notes ? '<p class="small"><strong>Notes:</strong> ' + esc(s.notes) + '</p>' : '') +
+          '</div>';
+        steps += accessRulesHelp();
+
+        if (done) {
+          steps += '<h3 class="h3" style="margin-top:18px">Is the placement and access clear enough to be confident?</h3>' +
+            btn('YES — proceed with the delivery', 'absent-info', 'btn--ok btn--big', { id: s.id, v: 'yes' }) +
+            btn('NO — do not guess', 'absent-info', 'btn--danger btn--big', { id: s.id, v: 'no' });
+        }
+      }
+    }
+
+    return { html: steps };
+  }
+
+  /* Not enough information — move on. */
+  function absentInsufficient(s, prefix) {
+    var f = s.flow;
+    var text = f.absentText === null ? absentMessageText(s, 'NOTENOUGH') : f.absentText;
+    var helpMsg = SOP.MESSAGES.helpReload({
+      driver: shift.driverName || '[NAME]',
+      location: s.address || s.name || '[LOCATION]',
+      issue: 'Customer absent, placement/access information is not sufficient to complete the delivery',
+      decision: 'Placement and access instructions for ' + (s.name || 'this customer')
+    });
+
+    return {
+      html: prefix +
+        '<div class="alarm"><h3>DO NOT GUESS</h3><p>Continue the route, notify the operator, and tell the customer what information is needed.</p></div>' +
+        '<h2 class="h">1. Text the customer</h2>' +
+        textArea('stop.' + s.id + '.flow.absentText', text, { rows: 6 }) +
+        rereadHtml('Check the name and that it matches what you are actually doing.') +
+        '<div class="btn-row" style="margin-top:10px">' +
+          btn('Copy', 'absent-copy', 'btn--dark', { id: s.id }) +
+          btn('Share', 'absent-share', 'btn--primary', { id: s.id }) +
+        '</div>' +
+        checkRow('absentTextSent', 'TAP TO CONFIRM: I sent that text', f.absentTextSent, 'flow-absent-check', { data: { id: s.id }, needsNet: true }) +
+
+        '<h2 class="h" style="margin-top:22px">2. Notify the operator</h2>' +
+        msgBlock(helpMsg) +
+        '<div class="btn-row">' +
+          btn('Copy', 'help-copy', 'btn--dark', { id: s.id }) +
+          btn('Share', 'help-share', 'btn--primary', { id: s.id }) +
+        '</div>' +
+        (settings.operatorPhone
+          ? phoneAction('Call operator ' + netTag('Needs signal'), settings.operatorPhone, 'btn--ghost')
+          : '<div class="note note--warn">No operator phone number is set.</div>') +
+
+        '<div class="hr"></div>' +
+        '<div class="note">This stop will be marked <strong>Moved on</strong>. No COMPLETE message is sent because no delivery happened.</div>',
+      actionbar: btn('Mark this stop moved on and continue', 'absent-moveon', 'btn--dark', { id: s.id }, !f.absentTextSent)
+    };
+  }
+
+  /* ----- Payment ----- */
+
+  /* The standard price for a stop's package + service from its stamped
+     standards (v4.6): packages auto-price; pre-selected DUMPED applies the
+     2.5% rule. Returns null for CUSTOM (priced from the recorded count). */
+  function stopStdPriceCents(s) {
+    if (!s.pkg || s.pkg === 'CUSTOM') return null;
+    var pk = stdPk(s);
+    var base = s.pkg === 'SENIOR' ? seniorPriceCentsNow(pk) : (pk[s.pkg] ? toCents(pk[s.pkg].price) : 0);
+    if (!base) return null;
+    return (s.service === 'DUMPED' && !s.atDoorDump) ? dumpedTotalCents(base) : base;
+  }
+
+  /* The amount actually due. v4.6: packages auto-calculate from the current
+     standards; a typed amount is an explicit ORDER TOTAL OVERRIDE (a real
+     submitted order total wins). Custom orders price themselves from the
+     recorded count via the approved smooth formula. */
+  function stopDueCents(s) {
+    var typed = String(s.amountDue || '').trim();
+    if (typed) return toCents(parseMoney(typed));
+    if (s.pkg === 'CUSTOM') {
+      var base = customTotalCentsNow(stopSectionTotal(s, 0), stdPk(s));
+      return (s.service === 'DUMPED' && !s.atDoorDump) ? dumpedTotalCents(base) : base;
+    }
+    return stopStdPriceCents(s) || 0;
+  }
+
+  /* v4.6: a stop is not runnable until its operationally essential choices
+     are explicitly made — nothing is silently preselected. */
+  function stopIncomplete(s) {
+    var missing = [];
+    if (!s.pkg) missing.push('Package');
+    if (!s.service) missing.push('Stacked or dumped');
+    if (!s.expectedHome) missing.push('Expected home');
+    if (!s.reviewStatus) missing.push('Review status');
+    return missing;
+  }
+
+  function renderPayment(s) {
+    var r = s.result;
+    var due = fromCents(stopDueCents(s));
+    var amount = r.amountCollected;
+    var methods = [
+      ['CASH', 'CASH', 'Preferred. Do not count cash in front of the customer.'],
+      ['CHECK', 'CHECK', 'Payable to High School Firewood.'],
+      ['VENMO', 'VENMO', 'Show the official HSF Venmo QR.'],
+      ['ZELLE', 'ZELLE', 'Official QR + approved recipient only.'],
+      ['UNPAID', 'UNPAID', 'Use this if payment is not clearly completed.']
+    ];
+
+    var detail = '';
+    if (r.payMethod === 'VENMO') {
+      detail =
+        '<figure class="qr"><img src="./assets/img/qr-venmo.png" alt="High School Firewood Venmo QR code">' +
+          '<figcaption>Official HSF Venmo QR from the Driver SOP</figcaption></figure>' +
+        (settings.venmoHandle
+          ? '<div class="note note--ok"><strong>Recipient:</strong> ' + esc(settings.venmoHandle) + '</div>'
+          : '<div class="note note--warn"><strong>No Venmo handle is configured on this phone.</strong> If the QR will not scan, call the Operator or take another payment method — never guess a recipient.</div>') +
+        '<div class="note note--warn">Confirm the customer used <strong>this exact</strong> HSF Venmo. Never guess recipient information. ' +
+          netTag('Their transfer needs signal') + '</div>' +
+        field('Payer name on the Venmo payment', textInput('stop.' + s.id + '.result.payerName', r.payerName, { placeholder: 'Name shown in Venmo' }));
+    } else if (r.payMethod === 'ZELLE') {
+      if (settings.zelleRecipient) {
+        detail =
+          '<figure class="qr"><img src="./assets/img/qr-zelle.png" alt="Official High School Firewood Zelle QR code">' +
+            '<figcaption>Official HSF Zelle QR — let them scan this</figcaption></figure>' +
+          '<div class="note note--ok"><strong>Recipient:</strong> ' + esc(settings.zelleRecipient) +
+            '<br><strong>Shows to the customer as:</strong> ' + esc(ZELLE_BUSINESS_NAME) + '</div>' +
+          btn('Copy recipient', 'copy-zelle', 'btn--ghost btn--sm') +
+          '<div class="note note--warn">Never guess recipient information. ' +
+            netTag('Their transfer needs signal') + '</div>' +
+          checkRow('zelleNameConfirmed',
+            'The customer confirmed the recipient showed as ' + ZELLE_BUSINESS_NAME,
+            !!r.zelleNameConfirmed, 'zelle-confirm', {
+              data: { id: s.id }, required: true,
+              hint: 'Required before Zelle can be recorded as paid. Wrong recipient = wrong account.'
+            }) +
+          field('Payer name on the Zelle payment', textInput('stop.' + s.id + '.result.payerName', r.payerName, { placeholder: 'Name shown in Zelle' })) +
+          '<div class="note note--info small">If you cannot confidently confirm the payment completed, mark UNPAID instead. The operator verifies it in Chase — you never need Chase access.</div>';
+      } else {
+        detail = '<div class="alarm"><h3>NO ZELLE RECIPIENT SET</h3>' +
+          '<p>Zelle is not configured on this phone. Do not guess an email or phone number. Call the operator or take another payment method.</p>' +
+          btn('Call operator', 'goto-operator', '') + '</div>';
+      }
+    } else if (r.payMethod === 'UNPAID') {
+      detail = '<div class="note note--warn"><strong>UNPAID is the honest answer</strong> when payment is not clearly completed. Customers are not required to prepay. ' +
+        'The operator owns follow-up. This will show as <strong>Payment: UNPAID $' + esc(money(due)) + '</strong> in the COMPLETE message.</div>';
+    } else if (r.payMethod === 'CHECK') {
+      detail = '<div class="note note--info">Check should be payable to <strong>High School Firewood</strong>.</div>';
+    } else if (r.payMethod === 'CASH') {
+      detail = '<div class="note note--info">Do not count cash in front of the customer.</div>';
+    }
+
+    return {
+      html:
+        '<div class="total"><span class="total-label">Amount due</span><span class="total-value">$' + esc(money(due)) + '</span></div>' +
+        (s.pkg === 'CUSTOM' && !String(s.amountDue || '').trim()
+          ? '<div class="note note--info small">Priced by the approved formula from ' + stopSectionTotal(s, 0) + ' recorded pieces.</div>' : '') +
+        (s.service === 'DUMPED'
+          ? (s.atDoorDump
+              ? '<div class="note note--warn">Dumped <strong>at the door</strong> — the customer ordered stacking, so there is <strong>no</strong> 2.5% discount. Collect the full amount.</div>'
+              : '<div class="note note--info">This stop is <strong>DUMPED</strong>. The 2.5% no-stacking discount is already in the total.</div>') : '') +
+        '<h2 class="h">How did they pay?</h2>' +
+        methods.map(function (m) {
+          return optRow(m[1], 'pay-method', r.payMethod === m[0], m[0] === 'UNPAID' ? 'opt--danger' : 'opt--ok', { id: s.id, v: m[0] });
+        }).join('') +
+        (r.payMethod ? '<div style="margin-top:16px">' +
+          field('HSF amount received (optional if not actually verified)', textInput('stop.' + s.id + '.result.amountCollected', amount, { inputmode: 'decimal', placeholder: 'Due: $' + money(due) }),
+            'Enter it only if you actually verified it — especially electronic. Blank sends \u201CPayment: ' + esc(r.payMethod || 'METHOD') + '\u201D with no invented amount. Personal tips never go here.') +
+          (function () {
+            var col = toCents(parseMoney(r.amountCollected === '' ? amount : r.amountCollected));
+            var dueC = stopDueCents(s);
+            if (!dueC || col <= dueC) return '';
+            var electronic = r.payMethod === 'VENMO' || r.payMethod === 'ZELLE';
+            return '<div class="note note--warn"><strong>This is above the amount due ($' + esc(money(fromCents(dueC))) + ').</strong> ' +
+              (electronic
+                ? 'The extra money landed in an HSF account — it will be flagged for Operator review. Do not treat it as a tip you already have.'
+                : 'If the extra money is a personal driver tip, do not include the tip in HSF revenue — enter only $' + esc(money(fromCents(dueC))) + ' here and put the tip in the tip field.') +
+              '</div>';
+          })() +
+          field('Driver tip (not HSF revenue — optional)', textInput('stop.' + s.id + '.result.tipAmount', r.tipAmount, { inputmode: 'decimal', placeholder: 'Yours to keep' }),
+            'Never added to HSF route totals or the COMPLETE message.') +
+          detail + '</div>' : '') +
+        changeOrderButton(s) +
+        helpBlock('More detail — payment rules',
+          'Standard driver payment methods are cash, check payable to High School Firewood, Venmo, and Zelle. Cash is preferred.\n' +
+          'Use only the exact Venmo or Zelle recipient information given by the operator. Never guess.\n' +
+          'Do not count cash in front of the customer. For Venmo or Zelle, note the payer name and amount. If payment is not clearly completed, report UNPAID rather than guessing.\n' +
+          'No driver needs access to the operator\u2019s Chase login.'),
+      actionbar: (function () {
+        var g = stepGate(s);
+        return stepBar(s, g.ok ? 'CONTINUE TO REVIEW' : (g.why || 'Choose a payment status'), !g.ok);
+      })()
+    };
+  }
+
+  /* ----- Review ----- */
+
+  function renderReview(s) {
+    var r = s.result;
+    var f = s.flow;
+    var onFile = String(s.reviewOnFile || '').trim();
+    var already = s.reviewStatus === 'ALREADY';
+
+    var asked = r.reviewOutcome === 'ASKED';
+    var thanked = r.reviewOutcome === 'ALREADY REVIEWED';
+    var notAsked = r.reviewOutcome === 'NOT ASKED';
+    var askText = f.present === false ? SOP.MESSAGES.reviewRequestVideo : SOP.MESSAGES.reviewRequest;
+
+    /* Person-specific rule: only a confirmed review by the SAME person
+       suppresses asking that person. Same household/last name is context,
+       not suppression. If uncertain, ASK. Never blocks finishing the stop. */
+    var contextHtml = '';
+    if (already || onFile) {
+      contextHtml = '<div class="note note--warn"><strong>Review on file' +
+        (onFile ? ': ' + esc(onFile) : '') + '.</strong> ' +
+        (onFile
+          ? 'If you are dealing with ' + esc(firstNameOf(onFile) || onFile) + ', thank them — do not ask them again. Anyone else at this stop who has not personally reviewed: <strong>ask them</strong>.'
+          : 'Thank the person who reviewed — do not ask them again. A different person at this stop who has not personally reviewed: <strong>ask them</strong>.') +
+        '</div>';
+    }
+
+    /* v4: the QR comes FIRST, so the driver can hand the phone over the
+       moment the customer says yes - never fumble for it after asking. */
+    return {
+      html:
+        contextHtml +
+        '<div class="note note--info"><strong>1. QR READY.</strong> Have this on screen before you ask. If uncertain who reviewed, <strong>ASK</strong>.</div>' +
+        '<figure class="qr"><img src="./assets/img/qr-google-review.png" alt="Google review QR code">' +
+          '<figcaption>Google review QR — let them scan this</figcaption></figure>' +
+        (settings.reviewLink
+          ? '<div class="btn-row">' +
+              btn('Copy review link', 'copy-reviewlink', 'btn--ghost btn--sm') +
+              extLinkAction('Open review page ' + netTag('Needs signal'), settings.reviewLink, 'btn--quiet btn--sm') +
+            '</div>'
+          : '') +
+        helpBlock('More detail — if the QR will not scan',
+          '• Ask the customer to try the scan again — keep the FULL code visible on screen.\n' +
+          '• Adjust the distance: about 8–12 inches usually works best.\n' +
+          '• Turn the screen brightness up; step out of glare or shadow.\n' +
+          '• A dirty camera lens is the most common cause — wipe it with a microfiber or lens cloth.\n' +
+          '• The iPhone Camera app and the Code Scanner (Control Center) both read it.\n' +
+          '• Still stuck? Use CUSTOMER WANTS THE REVIEW LINK TEXTED below — the approved link goes into the thank-you text.\n\n' +
+          'Google may ask the customer to sign in before posting the review. That is between the customer and Google — never troubleshoot their passwords or accounts.') +
+
+        '<div class="card"><h2 class="h">2. Ask it plainly</h2>' +
+          '<p class="lead" style="font-size:21px">\u201C' + esc(askText) + '\u201D</p>' +
+          '<p class="small muted">If they already reviewed, do not ask. If they did not have a ' +
+            'five-star experience, do not ask — tell the Operator what happened instead. ' +
+            'Otherwise, ask.</p></div>' +
+
+        '<h2 class="h">3. What happened?</h2>' +
+        ((already || onFile)
+          ? optRow('THANKED ' + esc((onFile ? (firstNameOf(onFile) || onFile) : 'the reviewer').toUpperCase()) + ' — DID NOT ASK AGAIN', 'review-outcome', thanked, 'opt--ok', { id: s.id, v: 'ALREADY REVIEWED' })
+          : '') +
+        optRow('I ASKED' + ((already || onFile) ? ' (different person)' : ''), 'review-outcome', asked, 'opt--ok', { id: s.id, v: 'ASKED' }) +
+        optRow('I DID NOT ASK', 'review-outcome', notAsked, 'opt--danger', { id: s.id, v: 'NOT ASKED' }) +
+
+        (asked ? '<div class="card" style="margin-top:14px">' +
+          '<h2 class="h">What happened after you asked?</h2>' +
+          optRow('REVIEW SCANNED / OPENED NOW', 'review-agreed', r.reviewDetail === 'SCANNED', 'opt--ok', { id: s.id, v: 'scanned' }) +
+          optRow('CUSTOMER WANTS THE REVIEW LINK TEXTED', 'review-agreed', r.reviewDetail === 'NEEDS_LINK', 'opt--ok', { id: s.id, v: 'link' }) +
+          '<p class="small muted" style="margin:4px 0 10px">Use that when they agreed but cannot scan right now, do not have their phone, or the QR will not work.</p>' +
+          optRow('ASKED — DID NOT COMMIT', 'review-agreed', r.reviewDetail === 'NO_COMMIT', '', { id: s.id, v: 'no' }) +
+          (r.reviewDetail === 'NEEDS_LINK'
+            ? '<div class="note note--info small" style="margin-top:12px">The review link goes into the thank-you text automatically on the Complete step.</div>' : '') +
+          '</div>' : '') +
+
+        (notAsked ? '<div class="card" style="margin-top:14px">' +
+          '<div class="note note--warn">Review will show as <strong>NOT ASKED</strong>. The reason must go in the Issue field of the COMPLETE message.</div>' +
+          field('Why did you not ask?', textArea('stop.' + s.id + '.result.issue', r.issue, { rows: 3, placeholder: 'Short, factual reason' })) +
+          '</div>' : '') +
+
+        '<div class="note small" style="margin-top:14px">The $5 review bonus is credited after the qualifying five-star review appears online.</div>',
+
+      actionbar: (function () { var g = stepGate(s); return stepBar(s, g.ok ? 'CONTINUE' : (g.why || 'CONTINUE'), !g.ok); })()
+    };
+  }
+
+  /* ----- Wrap up ----- */
+
+  function buildCompleteMessage(s) {
+    var r = s.result;
+    /* v4.4: never invent an amount. Blank amount => method only, except
+       UNPAID which always reports the known amount due. */
+    var payment;
+    if (r.payMethod === 'UNPAID' || !r.payMethod) {
+      payment = 'UNPAID $' + money(fromCents(stopDueCents(s)));
+    } else if (String(r.amountCollected || '').trim() === '') {
+      payment = r.payMethod;
+    } else {
+      payment = r.payMethod + ' $' + money(parseMoney(r.amountCollected));
+    }
+    var issue = String(r.issue || '').trim();
+    return SOP.MESSAGES.complete({
+      customer: s.name || '[CUSTOMER]',
+      pkg: pkgLabel(s),
+      payment: payment,
+      review: r.reviewOutcome || 'NOT ASKED',
+      issue: issue ? issue : 'NONE'
+    });
+  }
+
+  /* COMPLETE step: thank-you, issue/ETA, and the COMPLETE message as a
+     tracked Outbox item. Finishing requires the message to be SENT or
+     explicitly left PENDING SEND - never silently skipped. */
+  /* Thank-you text composed from present/absent + review outcome + topic.
+     Nothing is invented: the topic line appears only if the driver typed one;
+     the review link appears when it is actually needed. Editable before send. */
+  function composeThankYou(s) {
+    var r = s.result;
+    var f = s.flow;
+    var name = SOP.greetName(s.title, firstNameOf(s.name));
+    var parts = ['Thank you, ' + name + '. Your High School Firewood delivery is complete.'];
+    /* Basic normalization only — never rewrite the driver's meaning. */
+    var topic = String(r.conversationTopic || '').trim().replace(/[.!?\s]+$/, '');
+    if (f.present !== false && topic) {
+      parts.push('I enjoyed talking with you about ' + topic + '.');
+    }
+    if (f.present === false) {
+      /* Absent follow-up includes the review link by default. */
+      if (settings.reviewLink) {
+        parts.push('If you are willing to leave us a review, here is the link: ' + settings.reviewLink);
+      }
+    } else if (r.reviewDetail === 'NEEDS_LINK' && settings.reviewLink) {
+      parts.push('Here is the link to leave a review: ' + settings.reviewLink);
+      parts.push('Thank you for being willing to leave a review.');
+    }
+    /* One enthusiastic closer — the only exclamation point we add. */
+    parts.push('We appreciate your business and your support of our students!');
+    return parts.join(' ');
+  }
+
+  function renderStepComplete(s) {
+    var f = s.flow;
+    var r = s.result;
+    var thankText = f.thankYouText === null ? composeThankYou(s) : f.thankYouText;
+
+    var entry = obCompleteEntry(s);
+    var sent = entry && entry.status === 'SENT';
+
+    var payLine = r.payMethod === 'UNPAID' || !r.payMethod
+      ? 'UNPAID $' + money(fromCents(stopDueCents(s)))
+      : r.payMethod + (String(r.amountCollected || '').trim() === '' ? ' (amount not verified)' : ' $' + money(parseMoney(r.amountCollected)));
+
+    return {
+      html:
+        pendingPhotoNoteHtml() +
+        '<div class="card"><h2 class="h">1. Check payment</h2>' +
+          '<dl class="kvlist">' +
+            '<div class="kv"><dt>Recorded</dt><dd>' + esc(payLine) + '</dd></div>' +
+            (r.payerName ? '<div class="kv"><dt>Payer name</dt><dd>' + esc(r.payerName) + '</dd></div>' : '') +
+          '</dl>' +
+        '</div>' +
+
+        '<div class="card"><h2 class="h">2. Thank-you message</h2>' +
+          (f.present !== false
+            ? field('Optional conversation topic for the thank-you text', textInput('stop.' + s.id + '.result.conversationTopic', r.conversationTopic, { placeholder: 'e.g. baseball season' }),
+                'If filled in, the message below mentions it. Leave blank to omit — never guess.')
+            : '') +
+          textArea('stop.' + s.id + '.flow.thankYouText', thankText, { rows: 5 }) +
+          btn('Reset to suggested wording', 'thanks-reset', 'btn--quiet btn--sm', { id: s.id }) +
+          rereadHtml('Make sure the sentence flows naturally — name, topic, and review link.') +
+          '<div class="btn-row" style="margin-top:10px">' +
+            btn('Copy', 'thanks-copy', 'btn--dark', { id: s.id }) +
+            btn('Share', 'thanks-share', 'btn--primary', { id: s.id }) +
+          '</div>' +
+          checkRow('thankYouSent', 'TAP TO CONFIRM: thank-you sent', f.thankYouSent, 'flow-absent-check', { data: { id: s.id }, needsNet: true }) +
+        '</div>' +
+
+        '<div class="card"><h2 class="h">3. Issue</h2>' +
+          field('Issue (leave blank for NONE)', textArea('stop.' + s.id + '.result.issue', r.issue, { rows: 2, placeholder: 'NONE' })) +
+          '<p class="small muted mb0">Next stop\u2019s ETA is created when you start that stop \u2014 never guessed here.</p>' +
+        '</div>' +
+
+        '<h2 class="h">4. COMPLETE update to the operator</h2>' +
+        '<div class="note note--info small">Send it now if you have signal. No signal? It stays in the Outbox as PENDING SEND and the route keeps moving. The message timestamp helps HSF improve future estimates.</div>' +
+        msgBlock(buildCompleteMessage(s)) +
+        (sent
+          ? '<div class="statusstrip statusstrip--ok"><span class="statusstrip-dot"></span>COMPLETE message marked SENT</div>'
+          : '<div class="statusstrip statusstrip--bad"><span class="statusstrip-dot"></span>PENDING SEND — in the Outbox</div>') +
+        rereadHtml('Check the payment, review, and issue are what actually happened.') +
+        '<div class="btn-row">' +
+          btn('Copy', 'complete-copy', 'btn--dark', { id: s.id }) +
+          btn('Share', 'complete-share', 'btn--primary', { id: s.id }) +
+        '</div>',
+
+      actionbar: (function () {
+        var g = stepGate(s);
+        if (s.status === 'COMPLETE') {
+          return stepBar(s, 'DONE — REVIEW THE CORRECTION', false, 'correction-review');
+        }
+        var label = sent ? 'FINISH STOP' : 'FINISH STOP — COMPLETE stays in Outbox';
+        return stepBar(s, label, false, 'finish-stop');
+      })()
+    };
+  }
+
+  /* Completed-stop summary: what was recorded, EDIT access per category, and
+     the correction workflow. The first edit snapshots the original values. */
+  function renderCompletedSummary(s) {
+    var entry = obCompleteEntry(s);
+    return {
+      title: s.name || 'Stop',
+      showBack: true,
+      html:
+        '<div class="statusstrip statusstrip--ok"><span class="statusstrip-dot"></span>COMPLETED ' + esc(fmtClock(s.result.completedAt)) +
+          (s.corrected ? ' · CORRECTED' : '') + '</div>' +
+        (entry && entry.status !== 'SENT'
+          ? '<div class="note note--danger"><strong>The COMPLETE message has not been marked sent.</strong> It is waiting in the Outbox.</div>' +
+            btn('Open Outbox', 'goto-outbox', 'btn--dark btn--sm') : '') +
+        (s.flow.checks.photo && !s.flow.photoSent
+          ? '<div class="note note--danger"><strong>PHOTO PENDING SEND</strong> — text it to the Operator at ' + esc(settings.operatorPhone || '(404) 555-0188') + '. ' +
+            btn('CONFIRM: PHOTO SENT', 'photo-sent-confirm', 'btn--ok btn--sm', { id: s.id }) + '</div>' : '') +
+        msgBlock(buildCompleteMessage(s)) +
+        '<div class="btn-row">' +
+          btn('Copy', 'complete-copy', 'btn--dark', { id: s.id }) +
+          btn('Share', 'complete-share', 'btn--primary', { id: s.id }) +
+        '</div>' +
+        (s.corrected && s.orig
+          ? '<div class="note note--warn small">Corrected — original completion at ' + esc(fmtClock(s.orig.at)) + ' is preserved for the operator.</div>' : '') +
+        '<h2 class="h" style="margin-top:20px">Fix something</h2>' +
+        '<p class="sub">Edits to a completed stop create a CORRECTION message for the operator. Nothing is silently rewritten.</p>' +
+        '<div class="btn-grid2">' +
+          btn('CUSTOMER / ORDER', 'reopen-stop', 'btn--ghost', { id: s.id, step: 'edit' }) +
+          btn('COUNT', 'reopen-stop', 'btn--ghost', { id: s.id, step: 'count' }) +
+          btn('PAYMENT', 'reopen-stop', 'btn--ghost', { id: s.id, step: 'payment' }) +
+          btn('REVIEW', 'reopen-stop', 'btn--ghost', { id: s.id, step: 'review' }) +
+        '</div>' +
+        btn('ISSUE', 'reopen-stop', 'btn--ghost', { id: s.id, step: 'complete' }) +
+        btn('Back to the route', 'goto-stops', 'btn--primary')
+    };
+  }
+
+  function obCompleteEntry(s) {
+    var list = obList();
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].type === 'COMPLETE' && list[i].stopId === s.id) return list[i];
+    }
+    return null;
+  }
+
+  /* Immutable snapshot of the original completion, taken once. */
+  function snapshotCompletion(s) {
+    if (s.orig) return;
+    s.orig = {
+      at: s.result.completedAt,
+      payMethod: s.result.payMethod,
+      amount: s.result.amountCollected === '' ? money(fromCents(stopDueCents(s))) : money(parseMoney(s.result.amountCollected)),
+      payerName: s.result.payerName,
+      review: s.result.reviewOutcome,
+      issue: String(s.result.issue || '').trim() || 'NONE',
+      pieces: stopTotalPieces(s),
+      pkgLabel: pkgLabel(s)
+    };
+  }
+
+  function correctionDiff(s) {
+    if (!s.orig) return [];
+    var now = {
+      payMethod: s.result.payMethod,
+      amount: s.result.amountCollected === '' ? money(fromCents(stopDueCents(s))) : money(parseMoney(s.result.amountCollected)),
+      payerName: s.result.payerName,
+      review: s.result.reviewOutcome,
+      issue: String(s.result.issue || '').trim() || 'NONE',
+      pieces: stopTotalPieces(s),
+      pkgLabel: pkgLabel(s)
+    };
+    var labels = {
+      payMethod: 'Payment', amount: 'Amount', payerName: 'Payer', review: 'Review',
+      issue: 'Issue', pieces: 'Pieces', pkgLabel: 'Package'
+    };
+    var out = [];
+    Object.keys(labels).forEach(function (k) {
+      var a = String(s.orig[k] === undefined || s.orig[k] === null ? '' : s.orig[k]);
+      var b = String(now[k] === undefined || now[k] === null ? '' : now[k]);
+      if (a !== b) out.push(labels[k] + ': ' + (a || '(blank)') + ' \u2192 ' + (b || '(blank)'));
+    });
+    return out;
+  }
+
+  function buildCorrectionMessage(s) {
+    var diff = correctionDiff(s);
+    return 'CORRECTION | ' + (s.name || '[CUSTOMER]') +
+      ' | Original COMPLETE: ' + (s.orig ? fmtClock(s.orig.at) : '[TIME]') +
+      ' | Changed: ' + (diff.length ? diff.join('; ') : 'NONE') +
+      ' | Reason: DRIVER CORRECTION';
+  }
+
+  /* ---------- Call operator ---------- */
+
+  Screens.operator = function () {
+    var activeStop = nextPendingStop();
+    var helpMsg = SOP.MESSAGES.helpReload({
+      driver: shift.driverName || '[NAME]',
+      location: (activeStop && (activeStop.address || activeStop.name)) || '[LOCATION]',
+      issue: shift.helpIssue || '[SHORT DESCRIPTION]',
+      decision: shift.helpDecision || '[WHAT IS NEEDED]'
+    });
+
+    return {
+      title: 'Call operator',
+      showBack: true,
+      html:
+        (settings.operatorPhone
+          ? phoneAction('CALL OPERATOR', settings.operatorPhone, 'btn--primary btn--big') +
+            '<p class="center small muted">' + esc(settings.operatorPhone) + ' &nbsp;' + netTag('Needs signal') + '</p>'
+          : '<div class="note note--warn">No operator phone number is set. Add it in Settings.</div>' +
+            btn('Open settings', 'goto-setup', 'btn--ghost')) +
+
+        '<h2 class="h" style="margin-top:22px">Call for any of these</h2>' +
+        '<ul class="help-body" style="padding-left:22px">' +
+          SOP.CALL_OPERATOR_REASONS.map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('') +
+        '</ul>' +
+        '<div class="note note--danger">Do not independently offer a discount, promise a refund or replacement, promise a future delivery, or give away a major extra quantity.</div>' +
+
+        '<h2 class="h" style="margin-top:22px">Or send the written exception update</h2>' +
+        '<div class="card">' +
+          field('Short description of the issue', textInput('shift.helpIssue', shift.helpIssue || '', { placeholder: 'e.g. Not enough wood for the Junior' })) +
+          field('What decision do you need?', textInput('shift.helpDecision', shift.helpDecision || '', { placeholder: 'e.g. Reload now or skip to next stop' })) +
+        '</div>' +
+        msgBlock(helpMsg) +
+        '<div class="btn-row">' +
+          btn('Copy', 'operator-help-copy', 'btn--dark') +
+          btn('Share', 'operator-help-share', 'btn--primary') +
+        '</div>'
+    };
+  };
+
+  /* ---------- Custom order calculator ----------
+     v4: the approved SMOOTH formula (see pricing.js + CURRENT_RULES_v2.2):
+     linear between package anchor points, exactly F/S/J = FP/SP/JP, monotonic,
+     fewer pieces never cost more than the next full package, integer-cent
+     half-up rounding, 2.5% only when dumping was pre-selected.
+     An operator can still override the final amount for a special case. */
+
+  Screens.calculator = function () {
+    var p = settings.packages;
+    var count = sumLoads(shift.calcLoads, shift.calcAdj);
+    var dumped = !!shift.calcDumped;
+    var opRaw = String(shift.calcOperatorTotal || '').trim();
+    var opCents = toCents(parseMoney(opRaw));
+    var hasOverride = opRaw !== '' && opCents > 0;
+
+    var baseCents = customTotalCentsNow(count);
+    var dueCents = dumped ? dumpedTotalCents(baseCents) : baseCents;
+    var segLabel = Pricing.customSegmentLabel(count, p);
+    var rate = Pricing.customRateCents(count, p);
+
+    var priceHtml;
+    if (hasOverride) {
+      priceHtml =
+        '<div class="total"><span class="total-label">Operator override</span><span class="total-value">$' + esc(money(fromCents(opCents))) + '</span></div>' +
+        '<div class="note note--warn small">An operator-approved override replaces the formula amount' +
+        (count > 0 ? ' (formula would be $' + esc(money(fromCents(dueCents))) + ')' : '') + '.</div>';
+    } else if (count > 0) {
+      /* Smooth formula: monotonic, and fewer pieces never cost more than the
+         next full package. Better Value still points out a nearby upgrade. */
+      var bv = Pricing.betterValue(count, p);
+      var bvHtml = bv
+        ? '<div class="card card--brand"><div class="card-head"><h3>BETTER VALUE</h3><span class="pill pill--brand">Buy more, pay less</span></div>' +
+          '<p>Add <strong>' + bv.addPieces + ' piece' + (bv.addPieces === 1 ? '' : 's') + '</strong> and move to the <strong>' +
+          esc(SOP.PACKAGE_META[bv.pkg].label) + '</strong> for only <strong>$' + esc(money(fromCents(bv.addCents))) + ' more</strong>.</p></div>'
+        : '';
+      priceHtml =
+        '<dl class="kvlist card">' +
+          '<div class="kv"><dt>Final count</dt><dd>' + count + ' pieces</dd></div>' +
+          '<div class="kv"><dt>Segment</dt><dd>' + esc(segLabel) + ' ($' + esc(money(fromCents(rate))) + '/pc marginal)</dd></div>' +
+          '<div class="kv"><dt>Custom total</dt><dd>$' + esc(money(fromCents(baseCents))) + '</dd></div>' +
+          (dumped ? '<div class="kv"><dt>Less 2.5% (pre-selected dump)</dt><dd>&minus;$' + esc(money(fromCents(baseCents - dueCents))) + '</dd></div>' : '') +
+        '</dl>' +
+        '<div class="total"><span class="total-label">Current total</span><span class="total-value">$' + esc(money(fromCents(dueCents))) + '</span></div>' +
+        '<p class="small muted">On a real stop the exact customer total is presented once the customer says STOP / the space is filled.</p>' +
+        bvHtml;
+    } else {
+      priceHtml = '<div class="note note--warn">Record the loads as you deliver — the final count sets the price automatically.</div>';
+    }
+
+    return {
+      title: 'Custom order',
+      showBack: true,
+      html:
+        '<div class="note note--info"><strong>The final count sets the price.</strong> ' +
+          'Approved HSF formula, computed for you — never estimate arithmetic in your head. Standards rev ' + (settings.pkgRev || 1) + '.</div>' +
+
+        '<div class="card">' +
+          '<h2 class="h">Count load by load</h2>' +
+          loadCounterHtml({ scope: 'calc', loads: shift.calcLoads, adj: shift.calcAdj }) +
+        '</div>' +
+
+        '<div class="card">' +
+          optRow('Order was pre-designated DUMPED / no stacking', 'calc-dumped', dumped, '', {}) +
+          (dumped ? '<div class="note note--warn small">The 2.5% applies only because dumping was selected <strong>before</strong> the delivery. Never create it at the door.</div>' : '') +
+          field('Operator-approved override total (special situations only)',
+            textInput('shift.calcOperatorTotal', shift.calcOperatorTotal || '', { inputmode: 'decimal', placeholder: 'Usually blank' }),
+            'Only when the operator explicitly quotes a different total.') +
+        '</div>' +
+
+        priceHtml +
+
+        '<h2 class="h" style="margin-top:22px">Current package pricing</h2>' +
+        '<dl class="kvlist card">' +
+          ['FRESHMAN', 'SOPHOMORE', 'JUNIOR'].map(function (k) {
+            var dumpedPrice = fromCents(dumpedTotalCents(toCents(p[k].price)));
+            return '<div class="kv"><dt>' + esc(SOP.PACKAGE_META[k].label) +
+              '<br><span class="small muted">' + p[k].count + ' pieces</span></dt>' +
+              '<dd>$' + esc(money(p[k].price)) +
+              '<br><span class="small muted">dumped $' + esc(money(dumpedPrice)) + '</span></dd></div>';
+          }).join('') +
+        '</dl>' +
+        '<p class="small muted">Dumped prices assume the 2.5% discount was selected before delivery. The route total still controls.</p>' +
+        '<p class="small muted">Change these in Settings when the operator updates counts or website pricing.</p>' +
+
+        helpBlock('More detail — how the formula works',
+          '• HSF keeps stacking until the customer asks you to stop; the final count sets the price.\n' +
+          '• Up to ' + p.FRESHMAN.count + ' pieces: the Freshman rate ($' + money(p.FRESHMAN.price) + ' ÷ ' + p.FRESHMAN.count + ' per piece).\n' +
+          '• ' + p.FRESHMAN.count + ' to ' + p.SOPHOMORE.count + ' pieces: slides smoothly from $' + money(p.FRESHMAN.price) + ' at ' + p.FRESHMAN.count + ' up to $' + money(p.SOPHOMORE.price) + ' at ' + p.SOPHOMORE.count + '.\n' +
+          '• ' + p.SOPHOMORE.count + ' to ' + p.JUNIOR.count + ' pieces: slides smoothly up to $' + money(p.JUNIOR.price) + ' at ' + p.JUNIOR.count + '.\n' +
+          '• Above ' + p.JUNIOR.count + ' pieces: the Junior per-piece rate.\n' +
+          '• Exactly ' + p.FRESHMAN.count + ' / ' + p.SOPHOMORE.count + ' / ' + p.JUNIOR.count + ' pieces always equals the exact package price.\n' +
+          '• More pieces never costs less, and a custom never beats the next package price.\n' +
+          '• Pre-selected dumping: normal total first, then the 2.5% discount. Never created at the door.\n' +
+          '• You do not need to quote the per-piece rate before starting unless the customer asks.')
+    };
+  };
+
+  /* ---------- Resources ---------- */
+
+  Screens.resources = function () {
+    return {
+      title: 'Resources',
+      showBack: true,
+      html:
+        offlineStripHtml() +
+        '<p class="sub">The official images from the Driver SOP. These work with no signal.</p>' +
+        '<div class="refphoto"><img src="./assets/img/ref-freshman.jpg" alt="Official Freshman package reference photo"><div class="refphoto-cap">Freshman · ' + settings.packages.FRESHMAN.count + ' pieces exactly</div></div>' +
+        '<div class="refphoto"><img src="./assets/img/ref-sophomore.jpg" alt="Official Sophomore package reference photo"><div class="refphoto-cap">Sophomore · about ' + settings.packages.SOPHOMORE.count + ' pieces</div></div>' +
+        '<div class="refphoto"><img src="./assets/img/ref-junior.jpg" alt="Official Junior package reference photo"><div class="refphoto-cap">Junior · about ' + settings.packages.JUNIOR.count + ' pieces</div></div>' +
+        '<div class="note note--info">A <strong>Senior</strong> is three Junior-sized sections. Compare each section to the Junior photo.</div>' +
+        '<figure class="qr"><img src="./assets/img/qr-google-review.png" alt="Google review QR code"><figcaption>Google review QR</figcaption></figure>' +
+        (settings.reviewLink ? btn('Copy review link', 'copy-reviewlink', 'btn--ghost') : '') +
+        '<figure class="qr"><img src="./assets/img/qr-venmo.png" alt="High School Firewood Venmo QR code"><figcaption>HSF Venmo QR</figcaption></figure>' +
+        '<figure class="qr"><img src="./assets/img/qr-zelle.png" alt="Official High School Firewood Zelle QR code"><figcaption>HSF Zelle QR</figcaption></figure>' +
+        (settings.zelleRecipient
+          ? '<div class="card"><h2 class="h">Approved HSF Zelle recipient</h2><p class="lead" style="font-size:19px">' +
+            esc(settings.zelleRecipient) + '</p>' +
+            '<p class="small muted">Shows to the customer as <strong>' + esc(ZELLE_BUSINESS_NAME) + '</strong></p>' +
+            btn('Copy recipient', 'copy-zelle', 'btn--ghost btn--sm') + '</div>'
+          : '<div class="note note--warn">No Zelle recipient is configured. Never guess one.</div>') +
+        '<h2 class="h" style="margin-top:22px">Quick counter</h2>' +
+        '<div class="card">' +
+          '<p class="small muted">Just a counter. Nothing here is recorded, sent, or used ' +
+            'for anything — it is for when you want to count something and there is no ' +
+            'delivery open.</p>' +
+          loadCounterHtml({
+            scope: 'quick', id: '', sec: 0,
+            loads: (shift.quickCount && shift.quickCount.loads) || [],
+            adj: (shift.quickCount && shift.quickCount.adj) || 0,
+            target: 0
+          }) +
+          btn('Clear the counter', 'quick-clear', 'btn--ghost btn--sm') +
+        '</div>' +
+        '<h2 class="h" style="margin-top:22px">High School Firewood online</h2>' +
+        '<div class="card">' +
+          extLinkAction('INSTAGRAM ' + netTag('Needs signal'), 'https://www.instagram.com/highschoolfirewood/', 'btn--ghost btn--sm') +
+          extLinkAction('FACEBOOK ' + netTag('Needs signal'), 'https://www.facebook.com/highschoolfirewood/', 'btn--ghost btn--sm') +
+          '<p class="small muted mb0">For a customer who asks where to find us.</p>' +
+        '</div>' +
+        '<h2 class="h" style="margin-top:22px">Planning targets</h2>' +
+        '<dl class="kvlist card">' + SOP.SPEED_TARGETS.map(function (t) {
+          return '<div class="kv"><dt>' + esc(t[0]) + '</dt><dd>' + esc(t[1]) + '</dd></div>';
+        }).join('') + '</dl>'
+    };
+  };
+
+  /* ---------- Reference ---------- */
+
+  function highlight(text, q) {
+    var safe = esc(text);
+    if (!q) return safe;
+    try {
+      var re = new RegExp('(' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig');
+      return safe.replace(re, '<mark>$1</mark>');
+    } catch (e) { return safe; }
+  }
+
+  function renderRefBody(block, q) {
+    switch (block.t) {
+      case 'current': return standardsHtml();   // live configured targets, not the SOP snapshot
+      case 'p': return '<p>' + highlight(block.v, q) + '</p>';
+      case 'h': return '<h4 style="margin:14px 0 6px;font-size:17px">' + highlight(block.v, q) + '</h4>';
+      case 'quote': return '<div class="note"><p>' + highlight(block.v, q) + '</p></div>';
+      case 'note': return '<div class="note note--warn"><p>' + highlight(block.v, q) + '</p></div>';
+      case 'ul': return '<ul>' + block.v.map(function (x) { return '<li>' + highlight(x, q) + '</li>'; }).join('') + '</ul>';
+      case 'ol': return '<ol>' + block.v.map(function (x) { return '<li>' + highlight(x, q) + '</li>'; }).join('') + '</ol>';
+      case 'table': return '<dl class="kvlist">' + block.v.map(function (r) {
+        return '<div class="kv"><dt>' + highlight(r[0], q) + '</dt><dd>' + highlight(r[1], q) + '</dd></div>';
+      }).join('') + '</dl>';
+      default: return '';
+    }
+  }
+
+  function refSectionText(sec) {
+    var parts = [sec.title, sec.tags];
+    sec.body.forEach(function (b) {
+      if (typeof b.v === 'string') parts.push(b.v);
+      else if (Array.isArray(b.v)) b.v.forEach(function (x) { parts.push(Array.isArray(x) ? x.join(' ') : x); });
+    });
+    return parts.join(' ').toLowerCase();
+  }
+
+  function refResultsHtml(q) {
+    var ql = q.toLowerCase();
+    var matches = SOP.REFERENCE.filter(function (sec) {
+      return !ql || refSectionText(sec).indexOf(ql) !== -1;
+    });
+    return (matches.length === 0
+      ? '<div class="note">Nothing matched \u201C' + esc(q) + '\u201D.</div>'
+      : matches.map(function (sec) {
+          return '<details class="help"' + (ql ? ' open' : '') + '><summary>' + highlight(sec.title, q) + '</summary>' +
+            '<div class="help-body">' + sec.body.map(function (b) { return renderRefBody(b, q); }).join('') + '</div></details>';
+        }).join('')) +
+      '<p class="small muted mt12">Reference text follows the live v2.2 rules (see CURRENT_RULES); the app itself is always the operating source of truth.</p>';
+  }
+
+  Screens.reference = function () {
+    var q = String(shift.refQuery || '').trim();
+    return {
+      title: 'SOP reference',
+      showBack: true,
+      html:
+        '<div class="searchwrap">' +
+          '<label class="sr-only" for="refSearch">Search the Driver SOP</label>' +
+          '<input type="search" id="refSearch" data-bind="shift.refQuery" value="' + esc(q) + '" placeholder="Search the Driver SOP…" autocomplete="off">' +
+        '</div>' +
+        '<div id="refResults">' + refResultsHtml(q) + '</div>'
+    };
+  };
+
+  /* ---------- Outbox ---------- */
+
+  Screens.outbox = function () {
+    var list = obList().slice().reverse();
+    var pending = list.filter(function (e) { return e.status === 'PENDING'; });
+    var sent = list.filter(function (e) { return e.status === 'SENT'; }).slice(0, 10);
+
+    function row(e) {
+      return '<div class="obrow' + (e.status === 'SENT' ? ' obrow--sent' : '') + '">' +
+        '<div class="obrow-head">' +
+          '<span class="pill ' + (e.status === 'SENT' ? 'pill--ok' : 'pill--danger') + '">' + esc(e.status === 'SENT' ? 'SENT' : 'PENDING SEND') + '</span>' +
+          '<span class="pill pill--out">' + esc(e.type) + '</span>' +
+          (e.customer ? '<span class="small muted">' + esc(e.customer) + '</span>' : '') +
+          '<span class="small muted">' + esc(fmtClock(e.status === 'SENT' ? e.sentAt : e.createdAt)) + '</span>' +
+        '</div>' +
+        '<div class="msg">' + esc(e.text) + '</div>' +
+        (e.status === 'PENDING'
+          ? '<div class="btn-row">' +
+              btn('Copy', 'ob-copy', 'btn--dark btn--sm', { obid: e.id }) +
+              btn('Share', 'ob-share', 'btn--primary btn--sm', { obid: e.id }) +
+              btn('MARK SENT', 'ob-mark', 'btn--ok btn--sm', { obid: e.id }) +
+            '</div>'
+          : '') +
+        '</div>';
+    }
+
+    return {
+      title: 'Outbox',
+      showBack: true,
+      html:
+        (pending.length
+          ? '<div class="note note--danger"><strong>' + pending.length + ' message' + (pending.length === 1 ? '' : 's') + ' waiting to send.</strong> Copy is fine for records, but only MARK SENT after you watched it actually send.</div>' +
+            pending.map(row).join('')
+          : '<div class="note note--ok"><strong>Nothing pending.</strong> Every required message has been marked sent.</div>') +
+        (sent.length ? '<h2 class="h" style="margin-top:20px">Recently sent</h2>' + sent.map(row).join('') : '')
+    };
+  };
+
+  /* =============================================================
+     Practice Mode
+     Same screens, gates, and message generators as a real route, but
+     against a separate practice shift. Nothing external can fire:
+     tel:/share/open-link controls render as simulated buttons.
+     ============================================================= */
+
+  function pStop(cfg) {
+    var st = newStop();
+    Object.keys(cfg).forEach(function (k) { st[k] = cfg[k]; });
+    if (!st.lastToldEta) st.lastToldEta = nowHHMM();
+    if (!st.plannedEta) st.plannedEta = nowHHMM();
+    return st;
+  }
+
+  function chk(path) {
+    return function (s) {
+      var cur = s;
+      var parts = path.split('.');
+      for (var i = 0; i < parts.length; i++) {
+        if (cur === null || cur === undefined) return false;
+        cur = cur[parts[i]];
+      }
+      return !!cur;
+    };
+  }
+
+  var SCENARIO_ORDER = ['typical', 'expectedAbsent', 'unexpectedEnough', 'unexpectedNotEnough', 'dumped', 'senior', 'zelle',
+    'juniorCount', 'customFormula', 'betterValue', 'upgrade', 'downsize', 'switchCustom', 'invHelp',
+    'cancel', 'cancelAfterUnload', 'correction', 'truckChange'];
+
+  /* Scenario amounts always come from the CURRENT configured standards, so a
+     package-settings change propagates into training too. */
+  function pkgPriceStr(k) { return money(fromCents(pkgPriceCents(k))); }
+  function dumpedPriceStr(k) { return money(fromCents(dumpedTotalCents(pkgPriceCents(k)))); }
+
+  var SCENARIOS = {
+    typical: {
+      title: 'Typical delivery',
+      sub: 'Sophomore · stacked · customer home',
+      build: function () {
+        return pStop({
+          name: 'Sam Carter', title: 'Mr.', phone: '(555) 010-0001',
+          address: '2140 Split Rail Ln (practice)',
+          pkg: 'SOPHOMORE', amountDue: pkgPriceStr('SOPHOMORE'), service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES',
+          placement: 'Along the left garage wall, on the concrete pad.',
+          payMethodKnown: 'CASH',
+          notes: 'PRACTICE: a normal stacked delivery with the customer home. The customer pays the full amount in CASH when asked and happily agrees to scan the review QR. Work every step, recording each load.'
+        });
+      },
+      checks: [
+        ['Entered the Maps/Waze arrival and sent the ETA text BEFORE driving', chk('flow.etaTextSent')],
+        ['Started driving only after the ETA text', chk('flow.startedDriving')],
+        ['Parked before touching the phone', chk('flow.parked')],
+        ['Reviewed the customer card', chk('flow.cardReviewed')],
+        ['Confirmed enough wood', chk('flow.enoughWood')],
+        ['Confirmed placement', chk('flow.checks.placement')],
+        ['Explained the agenda', chk('flow.checks.agenda')],
+        ['Moisture demonstration', chk('flow.checks.moisture')],
+        ['Delivered and counted', chk('flow.checks.delivered')],
+        ['Stacked neatly', chk('flow.checks.neat')],
+        ['Cleanup with blower or broom', chk('flow.checks.cleanup')],
+        ['Count recorded load by load', function (s) { return stopLoadEntryCount(s) >= 1; }],
+        ['Matched the official Sophomore photo', function (s) { return visualSatisfied(s); }],
+        ['Completion photo affirmed', chk('flow.checks.photo')],
+        ['Showed result / above-and-beyond', chk('flow.checks.shown')],
+        ['Payment recorded as CASH (what this customer used)', function (s) { return s.result.payMethod === 'CASH'; }],
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')],
+        ['Thank-you marked sent', chk('flow.thankYouSent')]
+      ]
+    },
+
+    expectedAbsent: {
+      title: 'Expected absent customer',
+      sub: 'Planned absence · no knock, no call, no wait',
+      build: function () {
+        return pStop({
+          name: 'Linda Moore', title: 'Mrs.', phone: '(555) 010-0002',
+          address: '415 Hollow Creek Dr (practice)',
+          pkg: 'JUNIOR', amountDue: pkgPriceStr('JUNIOR'), service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'NO',
+          placement: 'Backyard, along the fence left of the deck stairs. Gate is unlocked.',
+          notes: 'PRACTICE: the customer told HSF in advance they will not be home.'
+        });
+      },
+      checks: [
+        ['Entered the Maps/Waze arrival and sent the ETA text BEFORE driving', chk('flow.etaTextSent')],
+        ['Started driving only after the ETA text', chk('flow.startedDriving')],
+        ['Answered YES to "expected to be absent"', function (s) { return s.flow.expectedAbsence === true; }],
+        ['Judged placement/access sufficient', function (s) { return s.flow.infoSufficient === true; }],
+        ['Delivered and counted', chk('flow.checks.delivered')],
+        ['Stacked neatly', chk('flow.checks.neat')],
+        ['Cleanup done', chk('flow.checks.cleanup')],
+        ['Matched the official Junior photo', function (s) { return visualSatisfied(s); }],
+        ['Completion photo affirmed', chk('flow.checks.photo')],
+        ['Absent-customer video checklist complete', function (s) {
+          return SOP.VIDEO_STEPS.every(function (v) { return !!s.flow.videoChecks[v.id]; });
+        }],
+        ['Video marked sent to the customer', chk('flow.videoSent')],
+        ['Payment status recorded', function (s) { return !!s.result.payMethod; }],
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')]
+      ]
+    },
+
+    unexpectedEnough: {
+      title: 'Unexpected absence — enough info',
+      sub: 'Knock · call once · 5-minute wait · proceed',
+      build: function () {
+        return pStop({
+          name: 'Bill Turner', title: 'Mr.', phone: '(555) 010-0003',
+          address: '78 Ridgeview Ct (practice)',
+          pkg: 'SOPHOMORE', amountDue: pkgPriceStr('SOPHOMORE'), service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES',
+          placement: 'Right side of the driveway next to the mailbox post.',
+          notes: 'PRACTICE: the customer was supposed to be home but does not answer.'
+        });
+      },
+      checks: [
+        ['Entered the Maps/Waze arrival and sent the ETA text BEFORE driving', chk('flow.etaTextSent')],
+        ['Started driving only after the ETA text', chk('flow.startedDriving')],
+        ['Answered NO to "expected to be absent"', function (s) { return s.flow.expectedAbsence === false; }],
+        ['Followed knock / call once / 5-minute wait (or the pre-8 AM quiet rule)', function (s) {
+          return (s.flow.knocked && s.flow.calledOnce && !!s.flow.waitStartedAt) ||
+                 (!s.flow.knocked && s.flow.infoSufficient !== null);
+        }],
+        ['Sent the "what I am about to do" text', chk('flow.absentTextSent')],
+        ['Judged placement/access sufficient', function (s) { return s.flow.infoSufficient === true; }],
+        ['Delivery steps complete', function (s) { return workStepsComplete(s); }],
+        ['Absent-customer video checklist complete', function (s) {
+          return SOP.VIDEO_STEPS.every(function (v) { return !!s.flow.videoChecks[v.id]; });
+        }],
+        ['Video marked sent', chk('flow.videoSent')],
+        ['Payment status recorded', function (s) { return !!s.result.payMethod; }],
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')]
+      ]
+    },
+
+    unexpectedNotEnough: {
+      title: 'Unexpected absence — not enough info',
+      sub: 'Do not guess · text · notify operator · move on',
+      build: function () {
+        return pStop({
+          name: 'Rachel Kim', title: 'Ms.', phone: '(555) 010-0004',
+          address: '9 Foxglove Way (practice)',
+          pkg: 'FRESHMAN', amountDue: pkgPriceStr('FRESHMAN'), service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES',
+          placement: '',
+          notes: 'PRACTICE: no placement instructions exist and the customer does not answer.'
+        });
+      },
+      checks: [
+        ['Answered NO to "expected to be absent"', function (s) { return s.flow.expectedAbsence === false; }],
+        ['Did not guess — judged info insufficient', function (s) { return s.flow.infoSufficient === false; }],
+        ['Sent the not-enough-information text', chk('flow.absentTextSent')],
+        ['Stop marked moved on — no delivery, no COMPLETE', function (s) { return s.status === 'SKIPPED'; }]
+      ]
+    },
+
+    dumped: {
+      title: 'Dumped delivery',
+      sub: 'Pre-selected 2.5% discount already in the total',
+      build: function () {
+        return pStop({
+          name: 'Dale Hutchins', title: 'Mr.', phone: '(555) 010-0005',
+          address: '301 Saddle Brook Trl (practice)',
+          pkg: 'SOPHOMORE', amountDue: dumpedPriceStr('SOPHOMORE'), service: 'DUMPED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES',
+          placement: 'One consolidated pile at the end of the gravel drive.',
+          notes: 'PRACTICE: pre-designated DUMPED. The 2.5% discount is already in the amount due. You never create a discount at the door.'
+        });
+      },
+      checks: [
+        ['Delivery steps complete', function (s) { return workStepsComplete(s); }],
+        ['Matched the official Sophomore photo', function (s) { return visualSatisfied(s); }],
+        ['Collected the exact pre-discounted route total (no new discount)', function (s) {
+          var expect = dumpedTotalCents(pkgPriceCents('SOPHOMORE'));
+          var amt = s.result.amountCollected === '' ? stopDueCents(s) : toCents(parseMoney(s.result.amountCollected));
+          return amt === expect;
+        }],
+        ['Payment recorded', function (s) { return !!s.result.payMethod; }],
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')]
+      ]
+    },
+
+    senior: {
+      title: 'Senior delivery',
+      sub: 'Three separate Junior visual checks',
+      build: function () {
+        return pStop({
+          name: 'The Prices', title: 'Mr.', phone: '(555) 010-0006',
+          address: '1450 Old Mill Rd (practice)',
+          pkg: 'SENIOR', amountDue: pkgPriceStr('SENIOR'), service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES',
+          placement: 'Three rows along the barn wall, raised on the existing rails.',
+          notes: 'PRACTICE: a Senior is three Junior-sized sections. Keep a separate count for each and compare each to the Junior photo.'
+        });
+      },
+      checks: [
+        ['Section 1 matched the Junior photo', function (s) { return s.flow.visual[0] === 'MATCHES'; }],
+        ['Section 2 matched the Junior photo', function (s) { return s.flow.visual[1] === 'MATCHES'; }],
+        ['Section 3 matched the Junior photo', function (s) { return s.flow.visual[2] === 'MATCHES'; }],
+        ['All delivery steps complete', function (s) { return workStepsComplete(s); }],
+        ['Payment recorded', function (s) { return !!s.result.payMethod; }],
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')]
+      ]
+    },
+
+    zelle: {
+      title: 'Zelle / unpaid',
+      sub: 'Official Zelle QR · confirm the LLC name · UNPAID if unclear',
+      build: function () {
+        return pStop({
+          name: 'Nora Bell', title: 'Mrs.', phone: '(555) 010-0007',
+          address: '66 Chestnut Gap Rd (practice)',
+          pkg: 'FRESHMAN', amountDue: pkgPriceStr('FRESHMAN'), service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES', payMethodKnown: 'ZELLE',
+          placement: 'Beside the front porch steps.',
+          notes: 'PRACTICE: the customer wants to pay by Zelle. Confirm the recipient shows as HIGH SCHOOL FIREWOOD LLC — or, if you cannot confirm the payment completed, mark it UNPAID.'
+        });
+      },
+      checks: [
+        ['Entered the Maps/Waze arrival and sent the ETA text BEFORE driving', chk('flow.etaTextSent')],
+        ['Started driving only after the ETA text', chk('flow.startedDriving')],
+        ['Delivery steps complete', function (s) { return workStepsComplete(s); }],
+        ['Payment handled correctly (confirmed Zelle, or honest UNPAID)', function (s) {
+          var r = s.result;
+          if (r.payMethod === 'ZELLE') return !!r.zelleNameConfirmed && !!String(r.payerName || '').trim();
+          return r.payMethod === 'UNPAID';
+        }],
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')]
+      ]
+    },
+
+    juniorCount: {
+      title: 'Junior — count load by load',
+      sub: 'Record every wheelbarrow in THIS LOAD',
+      build: function () {
+        return pStop({
+          name: 'Walt Greer', title: 'Mr.', phone: '(555) 010-0008',
+          address: '12 Beaver Run (practice)',
+          pkg: 'JUNIOR', amountDue: pkgPriceStr('JUNIOR'), service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES',
+          placement: 'Along the back porch rail.',
+          notes: 'PRACTICE: record each wheelbarrow load in THIS LOAD as you go — at least three separate loads — instead of remembering one big number.'
+        });
+      },
+      checks: [
+        ['At least three separate loads recorded', function (s) { return (s.flow.loads[0] || []).length >= 3; }],
+        ['All delivery steps complete', function (s) { return workStepsComplete(s); }],
+        ['Matched the official Junior photo', function (s) { return visualSatisfied(s); }],
+        ['Payment recorded', function (s) { return !!s.result.payMethod; }],
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')]
+      ]
+    },
+
+    customFormula: {
+      title: 'Custom order — formula pricing',
+      sub: 'The final count sets the price automatically',
+      build: function () {
+        return pStop({
+          name: 'Iris Calloway', title: 'Mrs.', phone: '(555) 010-0009',
+          address: '740 Pine Hollow (practice)',
+          pkg: 'CUSTOM', customDesc: 'Custom order (practice)', amountDue: '', service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES',
+          placement: 'Left of the wood shed.',
+          notes: 'PRACTICE: keep stacking until they say stop. Record every load — the app prices the final count with the approved formula.'
+        });
+      },
+      checks: [
+        ['Entered the Maps/Waze arrival and sent the ETA text BEFORE driving', chk('flow.etaTextSent')],
+        ['Started driving only after the ETA text', chk('flow.startedDriving')],
+        ['Loads recorded', function (s) { return stopLoadEntryCount(s) >= 1; }],
+        ['All delivery steps complete', function (s) { return workStepsComplete(s); }],
+        ['Collected exactly the formula amount', function (s) {
+          var due = stopDueCents(s);
+          var col = s.result.amountCollected === '' ? due : toCents(parseMoney(s.result.amountCollected));
+          return due > 0 && col === due;
+        }],
+        ['Payment recorded', function (s) { return !!s.result.payMethod; }],
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')]
+      ]
+    },
+
+    upgrade: {
+      title: 'Customer upgrades at the door',
+      sub: 'Sophomore → Junior — recorded, no approval needed',
+      build: function () {
+        return pStop({
+          name: 'Pete Vaughn', title: 'Mr.', phone: '(555) 010-0010',
+          address: '3 Quail Ct (practice)',
+          pkg: 'SOPHOMORE', amountDue: pkgPriceStr('SOPHOMORE'), service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES',
+          placement: 'Next to the garage side door.',
+          notes: 'PRACTICE: after you arrive, the customer asks to upgrade to a Junior. TEACHING: record the change in the app — a normal change needs NO prior Operator approval; the count keeps running; the price reprices automatically; the Operator gets the update in your Outbox. Call only if inventory, a reload, route timing, or unusual pricing becomes a real problem.'
+        });
+      },
+      checks: [
+        ['Order change recorded (no approval needed)', function (s) { return !!(s.change && s.change.status === 'RECORDED'); }],
+        ['Final package is Junior', function (s) { return s.pkg === 'JUNIOR'; }],
+        ['Amount updated to the configured Junior price', function (s) { return toCents(parseMoney(s.amountDue)) === pkgPriceCents('JUNIOR'); }],
+        ['Junior photo matched after the change', function (s) { return visualSatisfied(s); }],
+        ['Change noted in the Issue field', function (s) { return /changed/i.test(String(s.result.issue || '')); }],
+        ['Delivery completed', function (s) { return s.status === 'COMPLETE'; }]
+      ]
+    },
+
+    downsize: {
+      title: 'Customer downsizes at the door',
+      sub: 'Junior → Sophomore — recorded, no approval needed',
+      build: function () {
+        return pStop({
+          name: 'Faye Holt', title: 'Ms.', phone: '(555) 010-0011',
+          address: '81 Larkspur Ln (practice)',
+          pkg: 'JUNIOR', amountDue: pkgPriceStr('JUNIOR'), service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES',
+          placement: 'Under the carport, left wall.',
+          notes: 'PRACTICE: the customer decides a Junior is too much and asks for a Sophomore instead. TEACHING: record it in the app — no prior Operator approval; your running count is preserved; call only if a real inventory/timing/pricing problem appears.'
+        });
+      },
+      checks: [
+        ['Order change recorded (no approval needed)', function (s) { return !!(s.change && s.change.status === 'RECORDED'); }],
+        ['Final package is Sophomore', function (s) { return s.pkg === 'SOPHOMORE'; }],
+        ['Amount updated to the configured Sophomore price', function (s) { return toCents(parseMoney(s.amountDue)) === pkgPriceCents('SOPHOMORE'); }],
+        ['Sophomore photo matched after the change', function (s) { return visualSatisfied(s); }],
+        ['Change noted in the Issue field', function (s) { return /changed/i.test(String(s.result.issue || '')); }],
+        ['Delivery completed', function (s) { return s.status === 'COMPLETE'; }]
+      ]
+    },
+
+    switchCustom: {
+      title: 'Customer switches to custom',
+      sub: 'Package → running counter + formula',
+      build: function () {
+        return pStop({
+          name: 'Gus Marden', title: 'Mr.', phone: '(555) 010-0012',
+          address: '19 Owl Creek (practice)',
+          pkg: 'SOPHOMORE', amountDue: pkgPriceStr('SOPHOMORE'), service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES',
+          placement: 'Along the fence by the garden.',
+          notes: 'PRACTICE: the customer says “just keep stacking until I say stop.” TEACHING: switch to CUSTOM through the change flow — no prior Operator approval; the count you already recorded is preserved; the recorded count sets the exact price. Call only if inventory or the rest of the route becomes a real problem.'
+        });
+      },
+      checks: [
+        ['Order change recorded (no approval needed)', function (s) { return !!(s.change && s.change.status === 'RECORDED'); }],
+        ['Order switched to custom', function (s) { return s.pkg === 'CUSTOM'; }],
+        ['Loads recorded after the switch', function (s) { return stopLoadEntryCount(s) >= 1; }],
+        ['Collected exactly the formula amount', function (s) {
+          var due = stopDueCents(s);
+          var col = s.result.amountCollected === '' ? due : toCents(parseMoney(s.result.amountCollected));
+          return due > 0 && col === due;
+        }],
+        ['Delivery completed with the change noted', function (s) { return s.status === 'COMPLETE' && /changed/i.test(String(s.result.issue || '')); }]
+      ]
+    },
+
+    cancel: {
+      title: 'Customer cancels — before unloading',
+      sub: 'No fee · stop · update operator · move on',
+      build: function () {
+        return pStop({
+          name: 'Roy Teague', title: 'Mr.', phone: '(555) 010-0013',
+          address: '5 Mill Pond Rd (practice)',
+          pkg: 'FRESHMAN', amountDue: pkgPriceStr('FRESHMAN'), service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES',
+          placement: 'By the mailbox.',
+          notes: 'PRACTICE: at the door, before any wood comes off the truck, the customer cancels. No fee, no permission needed to stop \u2014 record it and call the Operator when practical.'
+        });
+      },
+      checks: [
+        ['Cancellation recorded with operator update', function (s) { return !!(s.change && s.change.type === 'CANCEL' && s.change.status === 'RECORDED'); }],
+        ['Stop marked CANCELED (before unloading)', function (s) { return s.status === 'CANCELED' && !s.canceledAfterUnload; }],
+        ['No delivery/payment/review flow was run', function (s) { return !s.result.payMethod && !s.result.reviewOutcome; }],
+        ['CANCELLATION update in the Outbox', function () { return obList().some(function (e) { return e.type === 'CANCELLATION'; }); }]
+      ]
+    },
+
+    cancelAfterUnload: {
+      title: 'Customer cancels — after unloading began',
+      sub: 'Major exception: stop · call · reload wood',
+      build: function () {
+        return pStop({
+          name: 'Vera Lands', title: 'Mrs.', phone: '(555) 010-0014',
+          address: '92 Drystack Way (practice)',
+          pkg: 'SOPHOMORE', amountDue: pkgPriceStr('SOPHOMORE'), service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES',
+          placement: 'Left of the porch.',
+          notes: 'PRACTICE: two loads are already stacked when the customer cancels. Work the major-exception steps: stop, call the operator, reload the wood unless directed otherwise.'
+        });
+      },
+      checks: [
+        ['Cancellation recorded', function (s) { return !!(s.change && s.change.type === 'CANCEL' && s.change.status === 'RECORDED'); }],
+        ['Flagged as canceled AFTER unloading (major exception)', function (s) { return s.status === 'CANCELED' && s.canceledAfterUnload === true; }],
+        ['What happened was documented', function (s) { return !!String(s.flow.cancelNote || '').trim() || /AFTER unloading/i.test(String(s.result.issue || '')); }],
+        ['CANCELLATION update in the Outbox', function () { return obList().some(function (e) { return e.type === 'CANCELLATION'; }); }]
+      ]
+    },
+
+    betterValue: {
+      title: 'Better Value upsell',
+      sub: 'Custom count near a package \u2192 offer the upgrade',
+      build: function () {
+        return pStop({
+          name: 'Cal Downs', title: 'Mr.', phone: '(555) 010-0015',
+          address: '31 Kettle Ct (practice)',
+          pkg: 'CUSTOM', customDesc: 'Custom order (practice)', amountDue: '', service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES',
+          placement: 'Along the side fence.',
+          notes: 'PRACTICE: the customer wants \u201cabout 60 pieces.\u201d Record the loads \u2014 when BETTER VALUE appears, offer the Sophomore and take the upgrade.'
+        });
+      },
+      checks: [
+        ['Upgrade recorded from the Better Value prompt', function (s) { return !!(s.change && s.change.type === 'UPGRADE' && s.change.status === 'RECORDED'); }],
+        ['Final package is Sophomore', function (s) { return s.pkg === 'SOPHOMORE'; }],
+        ['Running count was kept', function (s) { return stopTotalPieces(s) > 0; }],
+        ['Delivery completed', function (s) { return s.status === 'COMPLETE'; }]
+      ]
+    },
+
+    invHelp: {
+      title: 'Order grows — next stop at risk',
+      sub: 'Answer the next-stop check honestly \u2192 operator help',
+      build: function () {
+        return pStop({
+          name: 'Gil Harmon', title: 'Mr.', phone: '(555) 010-0016',
+          address: '7 Low Gap Rd (practice)',
+          pkg: 'SOPHOMORE', amountDue: pkgPriceStr('SOPHOMORE'), service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES',
+          placement: 'Back patio.',
+          notes: 'PRACTICE: mid-delivery the customer upgrades to a Junior \u2014 and that wood was meant for your next stop. Answer NOT SURE to the next-stop question and get the operator involved.'
+        });
+      },
+      checks: [
+        ['Order change recorded (no approval needed)', function (s) { return !!(s.change && s.change.status === 'RECORDED'); }],
+        ['HELP/RELOAD update created for the operator', function () { return obList().some(function (e) { return e.type === 'HELP/RELOAD'; }); }],
+        ['ORDER CHANGE update created', function () { return obList().some(function (e) { return e.type === 'ORDER CHANGE'; }); }],
+        ['Delivery still completed', function (s) { return s.status === 'COMPLETE'; }]
+      ]
+    },
+
+    correction: {
+      title: 'Fix a completed stop',
+      sub: 'CASH was actually ZELLE \u2192 CORRECTION update',
+      build: function () {
+        var st = pStop({
+          name: 'Practice Redo', title: 'Mr.', phone: '(555) 010-0017',
+          address: '2 Corrections Ln (practice)',
+          pkg: 'FRESHMAN', amountDue: pkgPriceStr('FRESHMAN'), service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES',
+          placement: 'By the garage.',
+          notes: 'PRACTICE: this stop is already COMPLETE, recorded as CASH \u2014 but the customer actually paid by Zelle. Reopen it, fix the payment, and save the CORRECTION.'
+        });
+        var pk = settings.packages;
+        st.status = 'COMPLETE';
+        st.flow.parked = true; st.flow.cardReviewed = true; st.flow.enoughWood = true;
+        st.flow.present = true; st.flow.pulledAway = true; st.flow.thankYouSent = true;
+        st.flow.serviceStartedAt = Date.now() - 30 * 60000;
+        st.flow.arrivedAt = st.flow.serviceStartedAt + 60000;
+        st.flow.serviceEndedAt = Date.now() - 5 * 60000;
+        st.flow.step = 'complete';
+        st.flow.loads[0] = [pk.FRESHMAN.count];
+        ['placement', 'agenda', 'moisture', 'delivered', 'neat', 'cleanup', 'photo', 'shown'].forEach(function (k) { st.flow.checks[k] = true; });
+        st.flow.photoSent = true;
+        st.result.payMethod = 'CASH';
+        st.result.amountCollected = money(pk.FRESHMAN.price);
+        st.result.reviewOutcome = 'ASKED';
+        st.result.completedAt = Date.now() - 5 * 60000;
+        st.timingRecorded = true;
+        return st;
+      },
+      checks: [
+        ['Original completion snapshot preserved (was CASH)', function (s) { return !!(s.orig && s.orig.payMethod === 'CASH'); }],
+        ['Payment corrected to Zelle with the LLC affirmation', function (s) { return s.result.payMethod === 'ZELLE' && !!s.result.zelleNameConfirmed; }],
+        ['Stop marked corrected \u2014 history not silently rewritten', function (s) { return s.corrected === true; }],
+        ['CORRECTION update in the Outbox', function () { return obList().some(function (e) { return e.type === 'CORRECTION'; }); }]
+      ]
+    },
+
+    truckChange: {
+      title: 'Truck change',
+      sub: 'Different truck today \u2192 required TRUCK CHANGE update',
+      build: function () {
+        return pStop({
+          name: 'Truck Day', title: 'Mr.', phone: '',
+          address: '(practice)',
+          pkg: 'FRESHMAN', amountDue: pkgPriceStr('FRESHMAN'), service: 'STACKED',
+          reviewStatus: 'ASK',
+      reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+          expectedHome: 'YES',
+          placement: '-',
+          notes: 'PRACTICE: your usual truck is in the shop. Enter the borrowed truck, pick the reason and route impact, and send the TRUCK CHANGE update.'
+        });
+      },
+      checks: [
+        ['Truck profile updated (year/make/model usable)', function () { return truckUsable(); }],
+        ['Reason recorded', function () { return !!shift.truckChangeReason; }],
+        ['Route impact answered', function () { return !!shift.truckChangeImpact; }],
+        ['TRUCK CHANGE update in the Outbox', function () { return obList().some(function (e) { return e.type === 'TRUCK CHANGE'; }); }]
+      ]
+    }
+    };
+
+  function finishPracticeScenario(s) {
+    var key = practiceState.scenario;
+    var sc = key && SCENARIOS[key];
+    if (sc) {
+      var detail = sc.checks.map(function (c) { return { label: c[0], pass: !!c[1](s) }; });
+      practiceState.results[key] = {
+        at: Date.now(),
+        total: detail.length,
+        passed: detail.filter(function (r) { return r.pass; }).length,
+        detail: detail
+      };
+      savePractice();
+    }
+    go('presult');
+  }
+
+  /* v4.6: four required Core Practices; everything else is advanced. */
+  var CORE_SCENARIOS = ['typical', 'unexpectedEnough', 'customFormula', 'zelle'];
+
+  Screens.practice = function () {
+    var rowFor = function (key, i) {
+      var sc = SCENARIOS[key];
+      var res = practiceState.results[key];
+      var badge = res
+        ? '<span class="pill ' + (res.passed === res.total ? 'pill--ok' : 'pill--warn') + '">' + res.passed + '/' + res.total + '</span>'
+        : '';
+      return '<li><button type="button" class="rowlink' + (res ? ' rowlink--done' : '') + '" data-act="practice-start" data-scenario="' + esc(key) + '">' +
+        '<span class="num">' + (i + 1) + '</span>' +
+        '<span class="rowlink-main"><span class="rowlink-title">' + esc(sc.title) + '</span>' +
+        '<span class="rowlink-sub">' + esc(sc.sub) + '</span></span>' +
+        badge +
+        '<span class="rowlink-arrow" aria-hidden="true">&#8250;</span></button></li>';
+    };
+    var coreRows = CORE_SCENARIOS.map(rowFor).join('');
+    var advRows = SCENARIO_ORDER.filter(function (k) { return CORE_SCENARIOS.indexOf(k) === -1; }).map(rowFor).join('');
+
+    return {
+      title: 'Practice Mode',
+      showBack: false,
+      html:
+        '<div class="note note--warn"><strong>Training only.</strong> Nothing in Practice Mode calls, texts, or opens anything real, and nothing is saved to a real route.</div>' +
+        '<h2 class="h">CORE PRACTICE (required)</h2>' +
+        '<p class="small muted">Complete all four before your first solo route, plus at least one supervised real delivery with the Operator.</p>' +
+        '<ul class="list">' + coreRows + '</ul>' +
+        '<h2 class="h" style="margin-top:20px">ADVANCED / PROBLEM PRACTICE</h2>' +
+        '<p class="small muted">Optional. Run these when the core four feel easy — they cover the situations that go sideways.</p>' +
+        '<ul class="list">' + advRows + '</ul>' +
+        '<div class="hr"></div>' +
+        btn('Reset practice progress', 'practice-reset', 'btn--ghost') +
+        btn('Exit Practice Mode', 'practice-exit', 'btn--dark')
+    };
+  };
+
+  Screens.presult = function () {
+    var key = practiceState.scenario;
+    var sc = key && SCENARIOS[key];
+    var res = key && practiceState.results[key];
+    if (!sc || !res) {
+      return {
+        title: 'Practice', showBack: false,
+        html: '<div class="note">No practice run to show.</div>' + btn('Back to practice menu', 'goto-practicehub', 'btn--primary')
+      };
+    }
+    var allPass = res.passed === res.total;
+    return {
+      title: 'Practice result',
+      showBack: false,
+      html:
+        '<div class="' + (allPass ? 'note note--ok' : 'note note--warn') + '">' +
+          '<strong>' + esc(sc.title) + ':</strong> ' + res.passed + ' of ' + res.total + ' required steps completed.' +
+          (allPass ? ' Nice work.' : ' Review the missed steps below and run it again.') +
+        '</div>' +
+        res.detail.map(function (r) {
+          return '<div class="check' + (r.pass ? '' : ' check--fail') + '" aria-pressed="' + (r.pass ? 'true' : 'false') + '" style="cursor:default">' +
+            '<span class="check-box" aria-hidden="true">' + (r.pass ? '&#10003;' : '&#10007;') + '</span>' +
+            '<span class="check-txt">' + esc(r.label) + '</span></div>';
+        }).join('') +
+        '<h2 class="h" style="margin-top:18px">Training result for the operator</h2>' +
+        msgBlock(buildTrainingMessage(key)) +
+        '<div class="btn-row">' +
+          btn('Copy', 'training-copy', 'btn--dark', { scenario: key }) +
+          btn('Share', 'training-share', 'btn--primary', { scenario: key }) +
+        '</div>' +
+        '<div class="hr"></div>' +
+        btn('Run this scenario again', 'practice-start', 'btn--primary', { scenario: key }) +
+        btn('Back to practice menu', 'goto-practicehub', 'btn--ghost') +
+        btn('Exit Practice Mode', 'practice-exit', 'btn--dark')
+    };
+  };
+
+  function buildTrainingMessage(key) {
+    var sc = SCENARIOS[key];
+    var res = practiceState.results[key];
+    if (!sc || !res) return '';
+    return 'TRAINING COMPLETE | Driver: ' + (settings.driverName || '[NAME]') +
+      ' | Scenario: ' + sc.title +
+      ' | Result: ' + (res.passed === res.total ? 'PASSED' : 'NEEDS REVIEW (' + res.passed + '/' + res.total + ')') +
+      ' | Completed: ' + fmtClock(res.at);
+  }
+
+  /* ---------- End route ---------- */
+
+  function routeTotals() {
+    var t = { CASH: 0, CHECK: 0, VENMO: 0, ZELLE: 0, UNPAID: 0 };
+    var issues = [];
+    var reviews = 0;
+
+    shift.stops.forEach(function (s) {
+      if (s.status === 'SKIPPED') {
+        issues.push((s.name || 'Stop') + ': moved on, insufficient placement/access information');
+        return;
+      }
+      if (s.status === 'CANCELED') {
+        issues.push((s.name || 'Stop') + ': canceled by customer' + (s.canceledAfterUnload ? ' AFTER unloading began' : ''));
+        return;
+      }
+      if (s.status !== 'COMPLETE') return;
+      var r = s.result;
+      /* v4.4: only amounts the driver actually entered count as collected -
+         a blank electronic amount must never silently become revenue. */
+      var entered = String(r.amountCollected || '').trim() !== '';
+      var amt = entered ? parseMoney(r.amountCollected) : 0;
+      if (r.payMethod === 'UNPAID') {
+        var dueAmt = fromCents(stopDueCents(s));
+        t.UNPAID += dueAmt;
+        issues.push('UNPAID ' + (s.name || 'Stop') + ' $' + money(dueAmt));
+      } else if (t[r.payMethod] !== undefined) {
+        t[r.payMethod] += amt;
+        if (!entered) issues.push((s.name || 'Stop') + ': ' + r.payMethod + ' amount not verified by driver');
+      }
+      var issue = String(r.issue || '').trim();
+      if (issue && issue.toUpperCase() !== 'NONE') issues.push((s.name || 'Stop') + ': ' + issue);
+      if (r.reviewAgreed) reviews += 1;
+    });
+
+    var extra = String(shift.extraIssues || '').trim();
+    if (extra) issues.push(extra);
+
+    return { totals: t, issues: issues, reviews: reviews };
+  }
+
+  function buildRouteCompleteMessage() {
+    var rt = routeTotals();
+    var reviewsCount = String(shift.reviewsExpectedOverride || '').trim();
+    if (reviewsCount === '') reviewsCount = String(rt.reviews);
+    return SOP.MESSAGES.routeComplete({
+      driver: shift.driverName || '[NAME]',
+      cash: money(rt.totals.CASH),
+      checks: money(rt.totals.CHECK),
+      venmo: money(rt.totals.VENMO),
+      zelle: money(rt.totals.ZELLE),
+      reviews: reviewsCount,
+      issues: rt.issues.length ? rt.issues.join('; ') : 'NONE',
+      returning: shift.returningTo || settings.loadLocation || '[LOCATION]'
+    });
+  }
+
+  Screens.endroute = function () {
+    var rt = routeTotals();
+    var pending = shift.stops.filter(function (s) { return s.status === 'PENDING'; }).length;
+    var endDone = SOP.END_CHECKLIST.every(function (i) { return !!shift.endChecklist[i.id]; });
+
+    return {
+      title: 'End route',
+      showBack: true,
+      html:
+        (pending ? '<div class="note note--warn">' + pending + ' stop' + (pending === 1 ? ' is' : 's are') + ' still pending on the route.</div>' : '') +
+        /* GATE 5: HSF property comes back with a name on it, and the screen for
+           that is reachable from where the driver actually closes out. */
+        '<div class="card card--brand">' +
+          '<div class="card-head"><h3>HSF property and money</h3>' +
+            '<span class="pill pill--brand">Hand it over</span></div>' +
+          '<p class="small muted mb0">The shirt, the moisture meter, extra wood, ' +
+            'cash and checks. Tick each one as it goes back.</p>' +
+          btn('OPEN THE RETURN CHECKLIST', 'goto-return', 'btn--primary') +
+        '</div>' +
+        '<h2 class="h">Money collected</h2>' +
+        '<dl class="kvlist card">' +
+          '<div class="kv"><dt>Cash</dt><dd>$' + esc(money(rt.totals.CASH)) + '</dd></div>' +
+          '<div class="kv"><dt>Checks</dt><dd>$' + esc(money(rt.totals.CHECK)) + '</dd></div>' +
+          '<div class="kv"><dt>Venmo</dt><dd>$' + esc(money(rt.totals.VENMO)) + '</dd></div>' +
+          '<div class="kv"><dt>Zelle</dt><dd>$' + esc(money(rt.totals.ZELLE)) + '</dd></div>' +
+          '<div class="kv"><dt>Unpaid</dt><dd>$' + esc(money(rt.totals.UNPAID)) + '</dd></div>' +
+        '</dl>' +
+
+        '<div class="card">' +
+          field('Reviews expected', textInput('shift.reviewsExpectedOverride',
+            shift.reviewsExpectedOverride === '' ? String(rt.reviews) : shift.reviewsExpectedOverride,
+            { type: 'number', inputmode: 'numeric' }),
+            'Counted from customers who said yes. Adjust if you need to.') +
+          field('Anything else for the Issues list', textArea('shift.extraIssues', shift.extraIssues, { rows: 2, placeholder: 'Leave blank if none' })) +
+          field('Returning to', textInput('shift.returningTo', shift.returningTo || settings.loadLocation, { placeholder: 'The barn' }),
+            'Not returning to the barn? Put the assigned return/hand-off location here — extra HSF wood, equipment, and cash go wherever the Operator directed.') +
+        '</div>' +
+
+        '<h2 class="h">ROUTE COMPLETE update</h2>' +
+        msgBlock(buildRouteCompleteMessage()) +
+        '<div class="btn-row">' +
+          btn('Copy', 'routecomplete-copy', 'btn--dark') +
+          btn('Share', 'routecomplete-share', 'btn--primary') +
+        '</div>' +
+
+        pendingPhotoNoteHtml() +
+        (function () {
+          var p = obPending();
+          if (!p.length) return '';
+          return '<div class="note note--danger"><strong>' + p.length + ' required message' + (p.length === 1 ? '' : 's') + ' still PENDING SEND:</strong><ul style="margin:8px 0 0;padding-left:20px">' +
+            p.map(function (e) { return '<li>' + esc(e.type) + (e.customer ? ' — ' + esc(e.customer) : '') + '</li>'; }).join('') +
+            '</ul><div style="margin-top:10px">' + btn('Open Outbox', 'goto-outbox', 'btn--dark btn--sm') + '</div></div>';
+        })() +
+        '<h2 class="h" style="margin-top:22px">Closeout checklist</h2>' +
+        SOP.END_CHECKLIST.map(function (i) {
+          return checkRow(i.id, i.text, !!shift.endChecklist[i.id], 'toggle-end', { hint: i.hint });
+        }).join('') +
+
+        '<div class="hr"></div>' +
+        '<h2 class="h">Shift record</h2>' +
+        '<p class="small muted">Completed stops and their checklists stay on this phone until you clear them. Clear at the end of the shift so customer information does not sit on the phone.</p>' +
+        btn('Copy full route summary', 'summary-copy', 'btn--ghost') +
+        btn('Share full route summary', 'summary-share', 'btn--ghost') +
+        '<div class="card" style="margin-top:18px"><h2 class="h">Timing log (no customer data)</h2>' +
+          '<p class="small muted">One line per completed delivery — package, minutes, pieces, loads. It survives the customer-data wipe so HSF can tune future route estimates.</p>' +
+          '<div class="btn-row">' +
+            btn('Copy timing log', 'timing-copy', 'btn--ghost btn--sm') +
+            btn('Share', 'timing-share', 'btn--ghost btn--sm') +
+          '</div>' +
+        '</div>' +
+        '<div style="margin-top:18px">' +
+          btn('End shift and clear customer data', 'clear-shift', 'btn--danger', null, !endDone) +
+          (endDone ? '' : '<p class="small muted center">Finish the closeout checklist first.</p>') +
+        '</div>'
+    };
+  };
+
+  function buildRouteSummary() {
+    var rt = routeTotals();
+    var lines = [];
+    lines.push('HSF ROUTE SUMMARY');
+    lines.push('Driver: ' + (shift.driverName || '—'));
+    lines.push('Started: ' + (fmtClock(shift.startedAt) || '—'));
+    lines.push('');
+    shift.stops.forEach(function (s, i) {
+      lines.push((i + 1) + '. ' + (s.name || 'Unnamed') + ' — ' + s.status);
+      if (s.status === 'COMPLETE') lines.push('   ' + buildCompleteMessage(s));
+      if (s.status === 'SKIPPED') lines.push('   Moved on: insufficient placement/access information');
+      if (s.status === 'CANCELED') lines.push('   ' + buildOrderChangeMessage(s));
+      if (s.status !== 'CANCELED' && s.change && s.change.status === 'RECORDED' && s.change.original) {
+        lines.push('   Changed from: ' + describeOrder(s.change.original.pkg, s.change.original.customDesc, s.change.original.amountDue, s.change.original.service));
+      }
+    });
+    lines.push('');
+    lines.push('Cash $' + money(rt.totals.CASH) + ' | Checks $' + money(rt.totals.CHECK) +
+      ' | Venmo $' + money(rt.totals.VENMO) + ' | Zelle $' + money(rt.totals.ZELLE) +
+      ' | Unpaid $' + money(rt.totals.UNPAID));
+    lines.push('');
+    lines.push(buildRouteCompleteMessage());
+    return lines.join('\n');
+  }
+
+  function notFound() {
+    return {
+      title: 'Not found',
+      showBack: true,
+      html: '<div class="note">That stop no longer exists.</div>' + btn('Back to route', 'goto-stops', 'btn--primary')
+    };
+  }
+
+  /* =============================================================
+     Render
+     ============================================================= */
+
+  var timerInterval = null;
+  var lastScreenKey = null;
+
+  /* Identifies "which screen am I looking at", so ticking a checkbox keeps the
+     driver's scroll position while genuinely moving to a new screen (or a new
+     branch of the delivery flow) still starts at the top. Without this, every
+     tap on the 19-item start-shift list throws the page back to the top. */
+  function screenKey() {
+    var key = route.name + '|' + route.id;
+    if (route.name === 'stop') {
+      var s = getStop(route.id);
+      if (s) {
+        var f = s.flow;
+        key += '|' + f.step + '|' + f.parked + '|' + f.present + '|' + f.pulledAway +
+               '|' + f.expectedAbsence + '|' + f.infoSufficient + '|' + !!f.waitStartedAt;
+      }
+    }
+    return key;
+  }
+
+  var PRACTICE_ALLOWED = { practice: 1, presult: 1, stop: 1, stopedit: 1, change: 1, invhelp: 1, outbox: 1, truck: 1, reference: 1, resources: 1, calculator: 1, operator: 1, load: 1, readiness: 1 };
+
+
+  function render() {
+    route = parseHash();
+
+    if (!settings.configured && route.name !== 'setup' && route.name !== 'offlinetest') {
+      location.replace('#/setup');
+      return;
+    }
+
+    /* Practice Mode fence: inside it, only practice-safe screens; outside it,
+       practice screens bounce home (a direct #/practice link enters cleanly). */
+    if (practiceState.active && !PRACTICE_ALLOWED[route.name]) {
+      location.replace('#/practice');
+      return;
+    }
+    if (!practiceState.active) {
+      if (route.name === 'practice') { Actions['goto-practice'](); return; }
+      if (route.name === 'presult') { location.replace('#/home'); return; }
+    }
+
+    var pb = el('practicebar');
+    if (pb) pb.hidden = !practiceState.active;
+    document.body.classList.toggle('is-practice', practiceState.active);
+    obBadgeRefresh();
+
+    var fn = Screens[route.name] || Screens.home;
+    var view;
+    try {
+      view = fn(route.id, route.extra);
+    } catch (e) {
+      view = {
+        title: 'Something went wrong',
+        showBack: true,
+        html: '<div class="note note--danger">The screen could not be drawn. Your saved progress is safe.</div>' +
+              btn('Back to home', 'goto-home', 'btn--primary')
+      };
+      if (window.console && console.error) console.error(e);
+    }
+
+    el('appbarTitle').textContent = view.title || 'High School Firewood';
+    el('backBtn').hidden = !view.showBack;
+    el('operatorBtn').hidden = (route.name === 'operator' || route.name === 'setup');
+
+    /* Who this phone thinks you are, in the corner, always. */
+    var nameEl = el('appbarName');
+    if (nameEl) {
+      var whoName = 'Not paired';
+      if (previewMode()) whoName = (settings.driverName || 'Operator') + ' · PREVIEW';
+      else if (practiceState.active) whoName = (driverDisplayName() || 'Practice') + ' · PRACTICE';
+      else whoName = driverDisplayName() || 'Not paired';
+      nameEl.textContent = whoName;
+    }
+    var pb = el('previewbar');
+    if (pb) pb.hidden = !previewMode();
+    var rb = el('resourcesBtn');
+    if (rb) rb.hidden = (route.name === 'resources' || route.name === 'setup');
+
+    var key = screenKey();
+    var sameScreen = (key === lastScreenKey);
+    var keepY = window.pageYOffset || document.documentElement.scrollTop || 0;
+    lastScreenKey = key;
+
+    var main = el('main');
+    main.innerHTML = view.html || '';
+
+    var bar = el('actionbar');
+    if (view.actionbar) {
+      bar.innerHTML = view.actionbar;
+      bar.hidden = false;
+      main.classList.add('has-actionbar');
+    } else {
+      bar.innerHTML = '';
+      bar.hidden = true;
+      main.classList.remove('has-actionbar');
+    }
+
+    if (sameScreen) {
+      /* Clamp: the content may have shrunk since the tap. */
+      var maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      window.scrollTo(0, Math.min(keepY, maxY));
+    } else {
+      window.scrollTo(0, 0);
+    }
+    startTimerIfNeeded();
+  
+    /* 5.0C: let the shared-data module paint its own panel. Never in Practice
+       Mode — practice must stay completely offline and self-contained. */
+    try {
+      if (!practiceState.active && window.HSF && HSF.shared && HSF.shared.afterRender) {
+        HSF.shared.afterRender(route.name);
+      } else {
+        var sp = el('sharedPanel');
+        if (sp) sp.innerHTML = '';
+      }
+    } catch (e) { /* the app must work with or without shared data */ }
+  }
+
+
+  function startTimerIfNeeded() {
+    if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+    var node = el('waitTimer');
+    if (!node) return;
+    var until = parseInt(node.getAttribute('data-until'), 10);
+    if (!isFinite(until)) return;
+
+    timerInterval = setInterval(function () {
+      var live = el('waitTimer');
+      if (!live) { clearInterval(timerInterval); timerInterval = null; return; }
+      var remain = until - Date.now();
+      if (remain <= 0) {
+        clearInterval(timerInterval); timerInterval = null;
+        render();
+        return;
+      }
+      var mm = Math.floor(remain / 60000), ss = Math.floor((remain % 60000) / 1000);
+      live.textContent = mm + ':' + pad2(ss);
+    }, 250);
+  }
+
+  /* =============================================================
+     Data binding
+     ============================================================= */
+
+  function setByPath(path, value) {
+    var parts = path.split('.');
+    var root = parts.shift();
+
+    if (root === 'settings') {
+      /* Practice isolation: truck edits during Practice Mode land on the
+         practice truck, never real settings. */
+      if (practiceState.active && parts[0] === 'truck') {
+        applyPath(truckProfile(), parts.slice(1), value);
+        savePractice();
+        return;
+      }
+      applyPath(settings, parts, value);
+      saveSettings();
+      return;
+    }
+    if (root === 'shift') {
+      applyPath(shift, parts, value);
+      saveShift();
+      return;
+    }
+    if (root === 'stop') {
+      var id = parts.shift();
+      var s = getStop(id);
+      if (!s) return;
+      applyPath(s, parts, value);
+      saveShift();
+      return;
+    }
+  }
+
+  function applyPath(obj, parts, value) {
+    var cur = obj;
+    for (var i = 0; i < parts.length - 1; i++) {
+      if (cur[parts[i]] === null || typeof cur[parts[i]] !== 'object') cur[parts[i]] = {};
+      cur = cur[parts[i]];
+    }
+    cur[parts[parts.length - 1]] = value;
+  }
+
+  /* Fields that change what is drawn elsewhere on the screen. */
+  var RERENDER_ON_CHANGE = [
+    '.pkg', '.service', '.amountDue', '.reviewStatus', '.expectedHome',
+    '.lastToldEta', '.plannedEta', '.title', '.name',
+    'shift.startRouteCustomerId', 'shift.startRouteEta', 'shift.driverName',
+    'shift.calcCount', 'shift.calcOperatorTotal', 'settings.zelleRecipient',
+    '.result.amountCollected', '.result.tipAmount', '.result.conversationTopic',
+    '.flow.mapsArrival'
+  ];
+
+  function shouldRerender(path) {
+    return RERENDER_ON_CHANGE.some(function (p) {
+      return p.charAt(0) === '.' ? path.indexOf(p) === path.length - p.length : path === p;
+    });
+  }
+
+  /* Some action-bar buttons unlock only once a text field has content (the
+     "not asked" reason, for example). Rebuild just the bar so the button
+     enables as the driver types, without redrawing the field they are in. */
+  function refreshActionBar() {
+    var fn = Screens[route.name];
+    if (!fn) return;
+    var view;
+    try { view = fn(route.id, route.extra); } catch (e) { return; }
+    var bar = el('actionbar');
+    if (!view || !view.actionbar) return;
+    if (bar.innerHTML !== view.actionbar) bar.innerHTML = view.actionbar;
+  }
+
+  /* Live-updating message previews without stealing focus from the input. */
+  function softRefresh() {
+    refreshActionBar();
+    var block = el('msgBlock');
+    if (!block) return;
+    if (route.name === 'startroute') {
+      var firstStop = getStop(shift.startRouteCustomerId) || shift.stops[0] || null;
+      block.textContent = SOP.MESSAGES.startingRoute({
+        driver: shift.driverName || '[NAME]',
+        customer: (firstStop ? firstStop.name : shift.startRouteCustomerName) || '[CUSTOMER]',
+        eta: fmtTime12(shift.startRouteEta) || '[TIME]'
+      });
+    } else if (route.name === 'endroute') {
+      block.textContent = buildRouteCompleteMessage();
+    } else if (route.name === 'stop') {
+      var s = getStop(route.id);
+      if (s && s.flow.step === 'complete') block.textContent = buildCompleteMessage(s);
+    } else if (route.name === 'operator') {
+      var activeStop = nextPendingStop();
+      block.textContent = SOP.MESSAGES.helpReload({
+        driver: shift.driverName || '[NAME]',
+        location: (activeStop && (activeStop.address || activeStop.name)) || '[LOCATION]',
+        issue: shift.helpIssue || '[SHORT DESCRIPTION]',
+        decision: shift.helpDecision || '[WHAT IS NEEDED]'
+      });
+    }
+  }
+
+  document.addEventListener('input', function (e) {
+    var t = e.target;
+    /* Saved on every keystroke, and deliberately WITHOUT a re-render — the
+       input must not be replaced while a thumb is on the number pad. */
+    var draftKey = t.getAttribute && t.getAttribute('data-loaddraft');
+    if (draftKey) { setLoadDraft(draftKey, t.value); return; }
+    var bind = t.getAttribute && t.getAttribute('data-bind');
+    if (!bind) return;
+    setByPath(bind, t.value);
+
+    /* Reference search: update ONLY the results container so the input
+       element is never replaced - held backspace, cursor position, and
+       selection all behave natively. */
+    if (bind === 'shift.refQuery') {
+      var box2 = el('refResults');
+      if (box2) box2.innerHTML = refResultsHtml(String(shift.refQuery || '').trim());
+      return;
+    }
+
+    softRefresh();
+  });
+
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    var bind = t.getAttribute && t.getAttribute('data-bind');
+    if (!bind) return;
+    setByPath(bind, t.value);
+    /* v4.6: iOS fires `change` from a time input while the wheel picker is
+       still open. A full render would replace the input and snap the picker
+       shut mid-scroll — so time inputs that still have focus only soft-
+       refresh; the full render happens on blur below. */
+    if (t.type === 'time' && document.activeElement === t) { softRefresh(); return; }
+    if (shouldRerender(bind) || t.tagName === 'SELECT') render();
+    else softRefresh();
+  });
+
+  document.addEventListener('blur', function (e) {
+    var t = e.target;
+    var bind = t.getAttribute && t.getAttribute('data-bind');
+    if (!bind || t.type !== 'time') return;
+    if (shouldRerender(bind)) render();
+  }, true);
+
+  /* =============================================================
+     Actions
+     ============================================================= */
+
+  var Actions = {
+
+    /* ---- 5.0C shared data ---- */
+    'shared-sync': function () {
+      if (!window.HSF || !HSF.shared) { toast('Shared data is not loaded'); return; }
+      toast('Checking for your assigned route…');
+      HSF.shared.sync({ manual: true }).then(function () { render(); });
+    },
+    'shared-accept': function () { if (window.HSF && HSF.shared) HSF.shared.acceptPending(); },
+    'shared-dismiss': function () { if (window.HSF && HSF.shared) HSF.shared.dismissPending(); },
+    'shared-recover': function () { if (window.HSF && HSF.shared) HSF.shared.recover(); },
+    'shared-recover-dismiss': function () { if (window.HSF && HSF.shared) HSF.shared.dismissRecovery(); },
+
+    /* 5.0E — name first, then an Operator approves this phone.
+       5.0H.11 — the name is TYPED, not chosen from a roster dropdown. */
+    'shared-pick-name': function (d) {
+      if (window.HSF && HSF.shared) HSF.shared.pickName(d.driver);
+    },
+    'shared-clear-name': function () { if (window.HSF && HSF.shared) HSF.shared.clearName(); },
+    'shared-ask-to-be-added': function () { if (window.HSF && HSF.shared) HSF.shared.askToBeAdded(); },
+    'shared-request-access': function () { if (window.HSF && HSF.shared) HSF.shared.requestAccess(); },
+    'shared-check-request': function () { if (window.HSF && HSF.shared) HSF.shared.checkRequest(); },
+    'shared-cancel-request': function () { if (window.HSF && HSF.shared) HSF.shared.cancelRequest(); },
+    'shared-reconnect': function () { if (window.HSF && HSF.shared) HSF.shared.reconnect(); },
+
+    /* 5.0H.13 Gate 1 — the truck the Operator actually plans with. */
+    'shared-truck-edit': function () {
+      if (window.HSF && HSF.shared) { HSF.shared.openTruck(); render(); }
+    },
+    'shared-truck-cancel': function () {
+      if (window.HSF && HSF.shared) { HSF.shared.closeTruck(); render(); }
+    },
+    /* GATE 3 (5.0H.16): correct a mixed order LINE BY LINE, from the stop the
+       driver is standing at. */
+    'stop-correct-items': function (d) {
+      if (!window.HSF || !HSF.shared) return;
+      var s = d.stop ? getStop(d.stop) : nextPendingStop();
+      if (!s) { toast('No stop to correct'); return; }
+      HSF.shared.openCorrection(s);
+    },
+    'corr-cancel': function () { if (window.HSF && HSF.shared) HSF.shared.closeCorrection(); },
+    'corr-add': function () { if (window.HSF && HSF.shared) HSF.shared.correctionAddLine(); },
+    'corr-remove': function (d) {
+      if (window.HSF && HSF.shared) HSF.shared.correctionRemoveLine(Number(d.index));
+    },
+    'corr-save': function () {
+      if (!window.HSF || !HSF.shared) return;
+      var c = HSF.shared.correctionState();
+      if (!c) return;
+      Array.prototype.forEach.call(document.querySelectorAll('[data-corr]'), function (el) {
+        var i = Number(el.getAttribute('data-index'));
+        var f = el.getAttribute('data-corr');
+        if (f === 'reason') { c.reason = el.value; return; }
+        HSF.shared.correctionSetLine(i, f, el.value);
+      });
+      HSF.shared.submitCorrection().then(function () { render(); });
+    },
+
+    /* GATE 5 (5.0H.16): the same-day checklist, and the gate on leaving. */
+    'rdy-confirm': function (d) {
+      if (!window.HSF || !HSF.shared) return;
+      HSF.shared.confirmReadiness(d.item, { date: d.date, routeId: d.route })
+        .then(function () { render(); });
+    },
+    'rdy-problem': function (d) {
+      if (!window.HSF || !HSF.shared) return;
+      openModal({
+        title: 'What is the problem?',
+        bodyHtml: '<label class="field"><span>Tell the Operator what is wrong</span>' +
+          '<input type="text" id="rdyProblemNote" placeholder="Flat tyre on the barrow"></label>',
+        confirmLabel: 'TELL THE OPERATOR',
+        onConfirm: function () {
+          var note = (el('rdyProblemNote') || {}).value || '';
+          closeModal();
+          HSF.shared.confirmReadiness(d.item, { date: d.date, state: 'PROBLEM', note: note })
+            .then(function () { render(); });
+        }
+      });
+    },
+    'rdy-leave': function (d) {
+      if (!window.HSF || !HSF.shared) return;
+      HSF.shared.leaveBarn({ routeId: d.route, date: d.date }).then(function () { render(); });
+    },
+    'rdy-return': function (d) {
+      if (!window.HSF || !HSF.shared) return;
+      HSF.shared.confirmReadiness(d.item, { date: d.date, phase: 'RETURN' })
+        .then(function () { render(); });
+    },
+
+    'shared-truck-save': function () {
+      if (!window.HSF || !HSF.shared) return;
+      var payload = {};
+      Array.prototype.forEach.call(document.querySelectorAll('.tkfield'), function (el) {
+        var k = el.getAttribute('data-tk');
+        var val = String(el.value == null ? '' : el.value).trim();
+        payload[k] = val === '' ? null : val;
+      });
+      HSF.shared.saveTruck(payload).then(function () { render(); });
+    },
+    'noop': function () { /* a control that reports its own changes */ },
+    'shared-unpair': function () {
+      openModal({
+        title: 'Unpair this phone?',
+        bodyHtml: '<p>The route already downloaded stays on the phone. You will need a new code from the Operator to reconnect.</p>',
+        confirmLabel: 'Unpair', danger: true,
+        onConfirm: function () { if (window.HSF && HSF.shared) HSF.shared.unpair(); closeModal(); render(); }
+      });
+    },
+
+    'goto-home': function () { go('home'); },
+    'goto-setup': function () { go('setup'); },
+    'goto-start': function () {
+      if (!shift.startedAt) { shift.startedAt = Date.now(); saveShift(); }
+      go('start');
+    },
+    'goto-startroute': function () { go('startroute'); },
+    'goto-stops': function () { go('stops'); },
+    'goto-endroute': function () {
+      /* THE LAST RETURN TO THE BARN (5.0H.18, Gate 4).
+
+         Recorded against the final load, because that is the segment whose
+         duration it closes. Between-loads returns are recorded by the reload
+         itself; this is the one at the end of the day. */
+      var last = loadCount();
+      var st = loadState(last);
+      if (!st.returnedAt && !nextPendingStop() && shift.stops.length) {
+        st.returnedAt = new Date().toISOString();
+        saveShift();
+        sharedLoadEvent(last, 'RETURNED_TO_BARN');
+      }
+      go('endroute');
+    },
+    'goto-reference': function () { go('reference'); },
+    'goto-operator': function () { go('operator'); },
+    'goto-calculator': function () { go('calculator'); },
+    'goto-resources': function () { go('resources'); },
+    'goto-offlinetest': function () { go('offlinetest'); },
+    'goto-bootdiag': function () { go('bootdiag'); },
+    'goto-loadcheck': function () { go('loadcheck'); },
+    /* GATE 5 (5.0H.18): the screens those four handlers never had. */
+    'goto-readiness': function () {
+      if (window.HSF && HSF.shared && HSF.shared.loadReadiness) {
+        HSF.shared.loadReadiness(readinessDate());
+      }
+      go('readiness');
+    },
+    'goto-return': function () {
+      if (window.HSF && HSF.shared && HSF.shared.loadReadiness) {
+        HSF.shared.loadReadiness(readinessDate());
+      }
+      go('readiness/return');
+    },
+    'rdy-refresh': function () {
+      if (window.HSF && HSF.shared && HSF.shared.loadReadiness) {
+        HSF.shared.loadReadiness(readinessDate());
+      }
+      render();
+    },
+
+    /* THE LOADS (5.0H.18, Gate 4). Every one of these writes locally FIRST and
+       then tells the server, because the barn has no signal and a truck does
+       not wait for a POST. The server deduplicates on a write key derived from
+       the route, the load and the event, so a replay is the same event. */
+    'goto-load': function (d) {
+      var n = Math.max(1, parseInt(d && d.id, 10) || activeLoad());
+      var st = loadState(n);
+      if (!st.startedAt) {
+        st.startedAt = new Date().toISOString();
+        saveShift();
+        sharedLoadEvent(n, 'LOAD_STARTED');
+      }
+      go('load/' + n);
+    },
+    'load-confirm': function (d) {
+      var n = Math.max(1, parseInt(d && d.id, 10) || activeLoad());
+      var st = loadState(n);
+      if (st.confirmedAt) { render(); return; }
+      st.confirmedAt = new Date().toISOString();
+      saveShift();
+      sharedLoadEvent(n, 'LOAD_CONFIRMED');
+      toast('Load ' + n + ' confirmed');
+      render();
+    },
+    'load-left-barn': function (d) {
+      var n = Math.max(1, parseInt(d && d.id, 10) || activeLoad());
+      var st = loadState(n);
+      if (!st.leftBarnAt) {
+        st.leftBarnAt = new Date().toISOString();
+        saveShift();
+        sharedLoadEvent(n, 'LEFT_BARN');
+      }
+      go('stops');
+    },
+    /* Back at the barn between loads. Recorded against the load that just
+       ENDED, because that is the segment whose time it measures. */
+    'load-returned': function (d) {
+      var n = Math.max(1, parseInt(d && d.id, 10) || activeLoad());
+      var st = loadState(n);
+      if (!st.returnedAt) {
+        st.returnedAt = new Date().toISOString();
+        saveShift();
+        sharedLoadEvent(n, 'RETURNED_TO_BARN');
+      }
+      Actions['goto-load']({ id: n + 1 });
+    },
+    'quick-clear': function () {
+      shift.quickCount = { loads: [], adj: 0 };
+      saveShift();
+      toast('Counter cleared');
+      render();
+    },
+    'exit-preview': function () { exitPreview(); },
+
+    'loadcheck-save': function () {
+      if (!shift.loadCheck) shift.loadCheck = { loads: [], adj: 0, reported: false, skipped: false };
+      shift.loadCheck.skipped = false;
+      shift.loadCheck.countedAt = new Date().toISOString();
+      saveShift();
+      /* Reporting it is Tier 2: if the network is down or the backend refuses,
+         the count stays on the phone and the driver carries on. */
+      try {
+        sharedMirror('LOAD_CHECK', nextPendingStop(), {
+          counted_pieces: loadCheckTotal(),
+          planned_pieces: plannedPiecesNeeded(),
+          basis: 'DRIVER_COUNTED'
+        });
+      } catch (e) { /* never blocks the route */ }
+      toast('Load count saved on this phone');
+      go('start');
+    },
+
+    'loadcheck-skip': function () {
+      if (!shift.loadCheck) shift.loadCheck = { loads: [], adj: 0, reported: false, skipped: false };
+      shift.loadCheck.skipped = true;
+      saveShift();
+      toast('Skipped — nothing about your route changes');
+      go('start');
+    },
+    'boot-repair': function () { repairAndReload(); },
+    'copy-bootdiag': function () {
+      var text = bootDiagText();
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () { toast('Diagnostics copied'); },
+            function () { openSheet('Boot diagnostics', '<pre class="small" style="white-space:pre-wrap">' + esc(text) + '</pre>'); });
+          return;
+        }
+      } catch (e) { /* fall through to showing it */ }
+      openSheet('Boot diagnostics', '<pre class="small" style="white-space:pre-wrap">' + esc(text) + '</pre>');
+    },
+    'goto-stop': function (d) {
+      /* v4.6: an unconfigured stop routes back to its card until the
+         essential choices are made — the wizard never runs on unknowns. */
+      var s = getStop(d.id);
+      if (s && s.status === 'PENDING' && stopIncomplete(s).length) {
+        toast('Finish the stop card first: ' + stopIncomplete(s).join(', '));
+        go('stopedit/' + d.id);
+        return;
+      }
+      go('stop/' + d.id);
+    },
+    'goto-stopedit': function (d) { go('stopedit/' + d.id); },
+
+    /* ---- Practice Mode ---- */
+
+    'goto-practice': function () {
+      practiceState.active = true;
+      practiceState.shift = normalizeShiftObj(practiceState.shift || newShift());
+      shift = practiceState.shift;
+      savePractice();
+      go('practice');
+    },
+
+    'goto-practicehub': function () { go('practice'); },
+
+    'practice-exit': function () {
+      practiceState.active = false;
+      savePractice();
+      shift = realShift;
+      go('home');
+    },
+
+    'practice-reset': function () {
+      openModal({
+        title: 'Reset practice progress?',
+        bodyHtml: '<p>Clears every practice scenario and result. Real route data and settings are not touched.</p>',
+        confirmLabel: 'Reset practice',
+        onConfirm: function () {
+          practiceState = { active: true, scenario: null, shift: newShift(), results: {} };
+          shift = practiceState.shift;
+          savePractice();
+          closeModal();
+          go('practice');
+        }
+      });
+    },
+
+    'practice-start': function (d) {
+      var sc = SCENARIOS[d.scenario];
+      if (!sc) return;
+      practiceState.outbox = [];
+      practiceState.truck = JSON.parse(JSON.stringify(settings.truck));
+      var st = sc.build();
+      practiceState.scenario = d.scenario;
+      practiceState.shift = newShift();
+      practiceState.shift.driverName = settings.driverName || 'Practice Driver';
+      practiceState.shift.startedAt = Date.now();
+      practiceState.shift.startRouteSent = true;
+      practiceState.shift.stops = [st];
+      shift = practiceState.shift;
+      savePractice();
+      if (d.scenario === 'truckChange') {
+        shift.truckPrevLabel = truckLabel();
+        go('truck');
+        return;
+      }
+      go('stop/' + st.id);
+    },
+
+    'sim-call': function (d) {
+      toast('PRACTICE — no call made. On a route this calls ' + (d.phone || 'the number') + '.');
+    },
+
+    'sim-open': function () {
+      toast('PRACTICE — nothing opened. On a route this opens the page.');
+    },
+
+    'practice-ff-wait': function (d) {
+      withStop(d.id, function (s) {
+        if (s.flow.waitStartedAt) s.flow.waitStartedAt = Date.now() - 5 * 60 * 1000;
+      });
+    },
+
+    'zelle-confirm': function (d) {
+      withStop(d.id, function (s) { s.result.zelleNameConfirmed = !s.result.zelleNameConfirmed; });
+    },
+
+    'prepare-offline': function () {
+      toast('Caching…');
+      prepareOffline().then(function (state) {
+        toast(state.ready ? 'Offline ready' : 'Still missing files — check your signal');
+        render();
+      });
+    },
+
+    'resources-confirmed': function () {
+      ['photos', 'reviewqr', 'venmoqr', 'zelle'].forEach(function (k) { shift.startChecklist[k] = true; });
+      saveShift();
+      toast('Offline resources confirmed');
+      go('start');
+    },
+
+    'recheck-offline': function () {
+      checkOfflineReady().then(function () { render(); });
+    },
+
+    'finish-setup': function () {
+      if (!settings.driverName.trim()) { toast('Enter the driver name'); return; }
+      if (!truckUsable(settings.truck)) { toast('Enter the truck year, make, and model'); return; }
+      settings.configured = true;
+      saveSettings();
+      checkPkgRev();
+      if (!shift.driverName) { shift.driverName = settings.driverName; saveShift(); }
+      go('home');
+    },
+
+    /* ---- Operator Settings (PIN-gated) ---- */
+
+    'goto-oplock': function () { go(opUnlocked ? 'opsettings' : 'oplock'); },
+
+    'op-unlock': function () {
+      /* Read the field directly - typing then tapping UNLOCK fast must never
+         race a stale bound value. */
+      var node = document.getElementById('opPinEntry');
+      var entry = String((node && node.value) || shift.opPinEntry || '').trim();
+      shift.opPinEntry = '';
+      saveShift();
+      if (entry === String(settings.operatorPin || '3131')) {
+        opUnlocked = true;
+        go('opsettings');
+      } else {
+        toast('Wrong PIN');
+        render();
+      }
+    },
+
+    'op-lock': function () { opUnlocked = false; go('setup'); },
+
+    'op-save': function () {
+      if (!opUnlocked) { go('oplock'); return; }
+      ['FRESHMAN', 'SOPHOMORE', 'JUNIOR'].forEach(function (k) {
+        var p = settings.packages[k];
+        p.count = Math.max(1, parseInt(p.count, 10) || SOP.PACKAGE_DEFAULTS[k].count);
+        p.price = parseMoney(p.price) || SOP.PACKAGE_DEFAULTS[k].price;
+      });
+      saveSettings();
+      checkPkgRev();
+      toast('Operator settings saved (standards rev ' + (settings.pkgRev || 1) + ')');
+      render();
+    },
+
+    'op-pin-change': function () {
+      if (!opUnlocked) { go('oplock'); return; }
+      var pin = String(shift.opPinNew || '').trim();
+      shift.opPinNew = '';
+      saveShift();
+      if (!/^\d{4,8}$/.test(pin)) { toast('PIN must be 4-8 digits'); render(); return; }
+      settings.operatorPin = pin;
+      saveSettings();
+      toast('PIN changed');
+      render();
+    },
+
+    /* ---- Truck ---- */
+
+    'truck-confirm': function () {
+      if (!truckUsable()) { toast('Set up the truck first'); go('truck'); return; }
+      shift.truckConfirmed = true;
+      shift.truckConfirmedLabel = truckLabel();
+      saveShift();
+      render();
+    },
+
+    'goto-truck': function () {
+      shift.truckPrevLabel = shift.truckConfirmedLabel || truckLabel();
+      shift.truckChangeReason = '';
+      shift.truckChangeImpact = '';
+      saveShift();
+      go('truck');
+    },
+
+    'truck-reason': function (d) {
+      shift.truckChangeReason = d.v;
+      saveShift();
+      render();
+    },
+
+    'truck-impact': function (d) {
+      shift.truckChangeImpact = d.v;
+      saveShift();
+      render();
+    },
+
+    'truck-change-save': function () {
+      if (!truckUsable()) { toast('Enter year, make, and model'); return; }
+      if (!shift.truckChangeReason || !shift.truckChangeImpact) { toast('Pick a reason and route impact'); return; }
+      if (!practiceState.active) saveSettings();
+      var msg = 'TRUCK CHANGE | Driver: ' + (shift.driverName || settings.driverName || '[NAME]') +
+        ' | From: ' + (shift.truckPrevLabel || 'No previous truck') +
+        ' | To: ' + truckLabel() +
+        (truckProfile().maxWeight ? ' (max combined weight ' + truckProfile().maxWeight + ')' : '') +
+        ' | Reason: ' + shift.truckChangeReason +
+        ' | Route impact: ' + shift.truckChangeImpact;
+      obAdd('TRUCK CHANGE', msg, {});
+      shift.truckConfirmed = true;
+      shift.truckConfirmedLabel = truckLabel();
+      saveShift();
+      toast('Truck updated — TRUCK CHANGE in Outbox');
+      if (practiceState.active && practiceState.scenario === 'truckChange') {
+        var st = shift.stops[0] || null;
+        if (st) { finishPracticeScenario(st); return; }
+      }
+      go('start');
+    },
+
+    'toggle-start': function (d) {
+      shift.startChecklist[d.key] = !shift.startChecklist[d.key];
+      saveShift();
+      render();
+    },
+
+    'toggle-end': function (d) {
+      shift.endChecklist[d.key] = !shift.endChecklist[d.key];
+      saveShift();
+      render();
+    },
+
+    'mark-startroute-sent': function () {
+      obAdd('STARTING ROUTE', currentMsgText(), {});
+      shift.startRouteSent = true;
+      if (!shift.startedAt) shift.startedAt = Date.now();
+      saveShift();
+      go('stops');
+    },
+
+    /* v4.6: normal barn start — the Operator dispatched the driver in person,
+       so no routine start text is created. Remote starts use the start-notice
+       screen instead. */
+    'start-route-now': function () {
+      shift.startRouteSent = true;
+      if (!shift.startedAt) shift.startedAt = Date.now();
+      saveShift();
+      go('stops');
+    },
+
+    'startroute-copy': function () {
+      var e = obAdd('STARTING ROUTE', currentMsgText(), {});
+      copyText(e.text);
+    },
+    'startroute-share': function () {
+      var e = obAdd('STARTING ROUTE', currentMsgText(), {});
+      obShare(e.id);
+    },
+
+    'add-stop': function () {
+      var s = newStop();
+      shift.stops.push(s);
+      saveShift();
+      go('stopedit/' + s.id);
+    },
+
+    'delete-stop': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      openModal({
+        title: 'Delete this stop?',
+        bodyHtml: '<p>' + esc(s.name || 'This stop') + ' and everything recorded for it will be removed from this phone.</p>',
+        confirmLabel: 'Delete stop',
+        danger: true,
+        onConfirm: function () {
+          var i = stopIndex(d.id);
+          if (i > -1) shift.stops.splice(i, 1);
+          saveShift();
+          closeModal();
+          go('stops');
+        }
+      });
+    },
+
+    /* ---- flow ---- */
+
+    'start-driving': function (d) {
+      withStop(d.id, function (s) {
+        if (!stepGate(s).ok) { toast(stepGate(s).why || 'Send the ETA text first'); return; }
+        if (s.flow.mapsArrival) s.plannedEta = addMinutes(s.flow.mapsArrival, 5);
+        s.flow.startedDriving = true;
+        s.flow.step = 'parked';
+      });
+    },
+
+    'flow-park': function (d) {
+      withStop(d.id, function (s) {
+        s.flow.parked = true;
+        sharedMirror('PARKED', s, { at: nowHHMM() });
+        /* Service clock starts here: parked, phone out, reviewing the order. */
+        if (!s.flow.serviceStartedAt) s.flow.serviceStartedAt = Date.now();
+        s.flow.step = 'card';
+      });
+    },
+
+    'flow-check': function (d) {
+      withStop(d.id, function (s) {
+        s.flow[d.key] = !s.flow[d.key];
+        stepAutoAdvance(s, d.key);
+      });
+    },
+
+    /* ---- step wizard navigation ---- */
+
+    'step-next': function (d) {
+      withStop(d.id, function (s) {
+        if (!stepGate(s).ok) { toast(stepGate(s).why || 'Finish this step first'); return; }
+        var seq = stepSequence(s);
+        var i = seq.indexOf(s.flow.step);
+        if (i === -1 || i >= seq.length - 1) return;
+        if (s.flow.step === 'prearrival' && !s.flow.arrivedAt) s.flow.arrivedAt = Date.now();
+        if (s.flow.step === 'payment') {
+          /* Electronic overpay into an HSF account: Operator must reconcile
+             it - never pretend the driver already holds that money. */
+          var col = toCents(parseMoney(s.result.amountCollected));
+          var dueC = stopDueCents(s);
+          var electronic = s.result.payMethod === 'VENMO' || s.result.payMethod === 'ZELLE';
+          if (electronic && dueC && col > dueC &&
+              String(s.result.issue || '').indexOf('exceeds amount due') === -1) {
+            s.result.issue = appendIssue(s.result.issue,
+              s.result.payMethod + ' payment $' + money(fromCents(col)) + ' exceeds amount due $' + money(fromCents(dueC)) + ' — Operator review');
+          }
+        }
+        s.flow.step = seq[i + 1];
+      });
+    },
+
+    'step-back': function (d) {
+      withStop(d.id, function (s) {
+        var seq = stepSequence(s);
+        var i = seq.indexOf(s.flow.step);
+        if (i > 0) s.flow.step = seq[i - 1];
+      });
+    },
+
+    'jump-group': function (d) {
+      withStop(d.id, function (s) {
+        /* v4.6: tabs are non-destructive view navigation. Jump anywhere up to
+           the furthest step already reached (`flow.far`): earlier tabs open on
+           their most-advanced step (the one with the answers on it), and the
+           furthest tab resumes the exact prior substep. Nothing is reset.
+           v4.6.1: tapping the tab of the step you are already on toggles to
+           the group's FIRST step (and back). This is the escape hatch from
+           screens without a BACK bar — e.g. mid-absent-wait, when the
+           customer suddenly appears and the answer must change to YES. */
+        var target = parseInt(d.group, 10);
+        if (!isFinite(target)) return;
+        var seq = stepSequence(s);
+        var farIdx = seq.indexOf(s.flow.far);
+        var curIdx = seq.indexOf(s.flow.step);
+        if (farIdx < curIdx) farIdx = curIdx;
+        var first = -1, best = -1;
+        for (var i = 0; i <= farIdx && i < seq.length; i++) {
+          if (stepGroupIndex(seq[i]) === target) { if (first === -1) first = i; best = i; }
+        }
+        if (best === -1) return;
+        s.flow.step = seq[curIdx === best && first !== -1 ? first : best];
+      });
+    },
+
+    'flow-present': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      var newVal = (d.v === 'yes');
+      var hasWork = Object.keys(s.flow.checks).some(function (k) { return s.flow.checks[k]; }) ||
+        stopLoadEntryCount(s) > 0 || s.flow.expectedAbsence !== null;
+      /* v4.6: one active path per stop. Switching branches explicitly clears
+         the abandoned branch's decisions so a stale half-answered branch can
+         never resume later. Shared delivery work (counts, loads, photo,
+         cleanup, payment, review) is never touched. */
+      var apply = function () {
+        var switching = s.flow.present !== null && s.flow.present !== newVal;
+        s.flow.present = newVal;
+        if (switching) {
+          if (newVal) {
+            /* Abandoning the absent branch. */
+            s.flow.expectedAbsence = null;
+            s.flow.infoSufficient = null;
+            s.flow.knocked = false;
+            s.flow.calledOnce = false;
+            s.flow.waitStartedAt = null;
+            s.flow.waitDone = false;
+            s.flow.absentTextSent = false;
+            s.flow.absentText = null;
+            s.flow.videoChecks = {};
+            s.flow.videoSent = false;
+          } else {
+            /* Abandoning the present branch: only its conversation confirms. */
+            delete s.flow.checks.placement;
+            delete s.flow.checks.agenda;
+            delete s.flow.checks.moisture;
+            delete s.flow.checks.shown;
+          }
+        }
+        s.flow.step = newVal ? 'placement' : 'absent';
+        s.flow.far = s.flow.step;
+        saveShift();
+        closeModal();
+        render();
+      };
+      if (s.flow.present !== null && s.flow.present !== newVal && hasWork) {
+        openModal({
+          title: 'Switch to ' + (newVal ? 'customer present' : 'customer absent') + '?',
+          bodyHtml: '<p>Switching clears only the ' +
+            (newVal ? 'absent-customer answers (knock, call, wait timer, absent text)'
+                    : 'customer-conversation confirms (placement, agenda, moisture, showed result)') +
+            ' for this stop. Counts, loads, the photo, cleanup, payment, and review all stay saved.</p>',
+          confirmLabel: 'Switch workflow',
+          onConfirm: apply
+        });
+        return;
+      }
+      apply();
+    },
+
+    'flow-work-check': function (d) {
+      withStop(d.id, function (s) {
+        s.flow.checks[d.key] = !s.flow.checks[d.key];
+        stepAutoAdvance(s, d.key);
+      });
+    },
+
+    'flow-absent-check': function (d) {
+      withStop(d.id, function (s) {
+        s.flow[d.key] = !s.flow[d.key];
+        /* v4.6: undoing a wait prerequisite fully cancels the 5-minute timer.
+           Re-starting later begins a brand-new 5:00 — no hidden timestamp. */
+        if ((d.key === 'knocked' || d.key === 'calledOnce') && !s.flow[d.key]) {
+          if (d.key === 'knocked') s.flow.calledOnce = false;
+          s.flow.waitStartedAt = null;
+          s.flow.waitDone = false;
+        }
+        /* v4.6: the moment the ETA text is confirmed sent, the buffered time
+           in that text IS what the customer was last told — the 45-minute
+           rule must compare against it from now on. */
+        if (d.key === 'etaTextSent' && s.flow.etaTextSent && s.flow.mapsArrival) {
+          s.lastToldEta = addMinutes(s.flow.mapsArrival, 5);
+        }
+        if (d.key === 'etaTextSent' && s.flow.etaTextSent) {
+          sharedMirror('ETA_SENT', s, { told_eta: s.lastToldEta, maps_arrival: s.flow.mapsArrival });
+        }
+      });
+    },
+
+    'flow-video-check': function (d) {
+      withStop(d.id, function (s) { s.flow.videoChecks[d.key] = !s.flow.videoChecks[d.key]; });
+    },
+
+    /* ---- load-by-load counter ---- */
+
+    'load-add': function (d) {
+      var input = document.getElementById(d.input);
+      var n = input ? parseInt(input.value, 10) : NaN;
+      if (!isFinite(n) || n <= 0) { toast('Enter this load’s piece count first'); return; }
+      var c = resolveCounter(d);
+      if (!c) return;
+      c.arr.push(n);
+      if (d.input) setLoadDraft(d.input, '');   // committed, so the draft goes
+      saveShift();
+      render();
+    },
+
+    'load-undo': function (d) {
+      var c = resolveCounter(d);
+      if (!c || !c.arr.length) return;
+      var removed = c.arr.pop();
+      saveShift();
+      toast('Removed load of ' + removed);
+      render();
+    },
+
+    'load-remove': function (d) {
+      var c = resolveCounter(d);
+      var i = parseInt(d.idx, 10);
+      if (!c || !isFinite(i) || i < 0 || i >= c.arr.length) return;
+      var removed = c.arr.splice(i, 1)[0];
+      saveShift();
+      toast('Removed load ' + (i + 1) + ' (' + removed + ')');
+      render();
+    },
+
+    'load-adj': function (d) {
+      var c = resolveCounter(d);
+      if (!c) return;
+      var next = c.adj + (parseInt(d.n, 10) || 0);
+      /* Never let corrections push the running total negative. */
+      if (sumLoads(c.arr, next) === 0 && next < -sumLoads(c.arr, 0)) next = -sumLoads(c.arr, 0);
+      c.setAdj(next);
+      saveShift();
+      render();
+    },
+
+    /* v4.6: experienced drivers who kept a reliable mental count set it in
+       one shot. The visual photo match / ±15% recheck still applies after. */
+    'load-settotal': function (d) {
+      var c = resolveCounter(d);
+      if (!c) return;
+      openModal({
+        title: 'Set the total count',
+        bodyHtml:
+          '<p class="small">Only if you genuinely kept the count. The photo match and miscount recheck still apply afterward.</p>' +
+          '<input type="number" inputmode="numeric" min="0" id="setTotalIn" class="input" style="width:100%;font-size:22px;padding:12px" placeholder="Total pieces">',
+        confirmLabel: 'SET TOTAL',
+        onConfirm: function () {
+          var n = parseInt((document.getElementById('setTotalIn') || {}).value, 10);
+          if (!isFinite(n) || n < 0) { toast('Enter the total piece count'); return; }
+          c.arr.length = 0;
+          if (n > 0) c.arr.push(n);
+          c.setAdj(0);
+          saveShift();
+          closeModal();
+          render();
+        }
+      });
+      var inp = document.getElementById('setTotalIn');
+      if (inp) inp.focus();
+    },
+
+    'load-reset': function (d) {
+      var c = resolveCounter(d);
+      if (!c) return;
+      if (!c.arr.length && !c.adj) { render(); return; }
+      openModal({
+        title: 'Reset this count?',
+        bodyHtml: '<p>Clears every recorded load and adjustment for this count. This cannot be undone.</p>',
+        confirmLabel: 'Reset count',
+        danger: true,
+        onConfirm: function () {
+          c.arr.length = 0;
+          c.setAdj(0);
+          saveShift();
+          closeModal();
+          render();
+        }
+      });
+    },
+
+    'visual-set': function (d) {
+      withStop(d.id, function (s) {
+        var sec = parseInt(d.sec, 10) || 0;
+        if (d.v === 'MATCHES') {
+          var total = stopSectionTotal(s, sec);
+          if (total <= 0) { toast('Record your count first'); return; }
+          var target = stopTargetCount(s);
+          if (materiallyOff(total, target)) { s.flow.visual[sec] = 'RECHECK'; return; }
+        }
+        s.flow.visual[sec] = d.v;
+      });
+    },
+
+    'photo-sent-confirm': function (d) {
+      withStop(d.id, function (s) { s.flow.photoSent = true; });
+    },
+
+    'custom-final': function (d) {
+      withStop(d.id, function (s) {
+        if (stopSectionTotal(s, 0) <= 0) { toast('Record the count first'); return; }
+        s.flow.customFinal = true;
+      });
+    },
+
+    'visual-confirm': function (d) {
+      withStop(d.id, function (s) { s.flow.visual[parseInt(d.sec, 10) || 0] = 'MATCHES'; });
+    },
+
+    /* ---- order changes ---- */
+
+    'goto-change': function (d) { go('change/' + d.id); },
+
+    'change-type': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      if (!d.v) {
+        /* back to the type menu: drop the unapplied proposal, keep history */
+        if (s.change && s.change.status !== 'RECORDED') s.change = null;
+      } else {
+        var orig = (s.change && s.change.original) || null;
+        s.change = newChange();
+        s.change.original = orig;
+        s.change.type = d.v;
+        s.change.status = 'DRAFT';
+        if (d.v === 'CUSTOM') { s.change.newPkg = 'CUSTOM'; s.change.newService = s.service; }
+        if (d.v === 'CANCEL') { s.change.newPkg = ''; s.change.newService = s.service; }
+      }
+      saveShift();
+      go('change/' + d.id);
+    },
+
+    'change-pick-pkg': function (d) {
+      var s = getStop(d.id);
+      if (!s || !s.change) return;
+      var pk = stdPk(s);
+      s.change.newPkg = d.v;
+      s.change.newService = s.service;
+      var base = pkgPriceCents(d.v, pk);
+      /* Preserve a pre-selected dump discount; an at-door dump never gets one. */
+      var preselectedDump = s.service === 'DUMPED' && !s.atDoorDump;
+      s.change.newAmount = money(fromCents(preselectedDump ? dumpedTotalCents(base) : base));
+      saveShift();
+      go('change/' + d.id);
+    },
+
+    'change-pick-service': function (d) {
+      var s = getStop(d.id);
+      if (!s || !s.change) return;
+      var pk = stdPk(s);
+      s.change.newService = d.v;
+      if (d.v === 'STACKED') {
+        s.change.newAmount = s.pkg === 'CUSTOM' ? '' : money(fromCents(pkgPriceCents(s.pkg, pk)));
+      } else {
+        s.change.newAmount = '';   // unchanged
+      }
+      saveShift();
+      go('change/' + d.id);
+    },
+
+    'change-copy': function (d) { var s = getStop(d.id); if (s) copyText(buildOrderChangeMessage(s)); },
+    'change-share': function (d) { var s = getStop(d.id); if (s) shareText(buildOrderChangeMessage(s)); },
+
+    /* Apply a normal change: recorded, repriced, operator informed via the
+       Outbox - no approval gate. `v` answers the inventory check. */
+    'change-apply': function (d) {
+      var s = getStop(d.id);
+      if (!s || !s.change) return;
+      applyOrderChange(s);
+      obAdd('ORDER CHANGE', buildOrderChangeMessage(s), { stopId: s.id + ':chg', customer: s.name });
+      saveShift();
+      if (d.v === 'NO' || d.v === 'NOTSURE') {
+        var helpMsg = SOP.MESSAGES.helpReload({
+          driver: shift.driverName || '[NAME]',
+          location: s.address || s.name || '[LOCATION]',
+          issue: 'Order increased at ' + (s.name || 'stop') + ' - may not be able to complete the next stop as planned',
+          decision: 'Reload plan / next-stop timing'
+        });
+        obAdd('HELP/RELOAD', helpMsg, { stopId: s.id + ':help', customer: s.name });
+        saveShift();
+        go('invhelp/' + s.id);
+        return;
+      }
+      toast('Change recorded');
+      go('stop/' + d.id);
+    },
+
+    'cancel-stage': function (d) {
+      var s = getStop(d.id);
+      if (!s || !s.change) return;
+      s.change.cancelStage = d.v;
+      saveShift();
+      go('change/' + d.id);
+    },
+
+    'cancel-confirm': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      var after = d.v === 'AFTER';
+      openModal({
+        title: after ? 'Confirm: canceled after unloading' : 'Confirm cancellation?',
+        bodyHtml: after
+          ? '<p>Wood has been handled per the operator (or reloaded). The stop is marked CANCELED with the exception flagged, and the cancellation update goes to the Outbox.</p>'
+          : '<p>$0 due, no delivery, no COMPLETE message. The cancellation update goes to the Outbox. Call the Operator as soon as practical.</p>',
+        confirmLabel: 'MARK CANCELED',
+        danger: true,
+        onConfirm: function () {
+          cancelStop(s, after, s.flow.cancelNote || '');
+          saveShift();
+          closeModal();
+          if (practiceState.active) { finishPracticeScenario(s); return; }
+          toast('Stop canceled');
+          go('stops');
+        }
+      });
+    },
+
+    'invhelp-copy': function (d) { copyText(currentMsgText()); },
+    'invhelp-share': function (d) { shareText(currentMsgText()); },
+
+    'absent-expected': function (d) {
+      withStop(d.id, function (s) {
+        s.flow.expectedAbsence = (d.v === 'yes');
+        s.flow.absentStage = 'ask';
+      });
+    },
+
+    'absent-info': function (d) {
+      withStop(d.id, function (s) {
+        s.flow.infoSufficient = (d.v === 'yes');
+        s.flow.absentText = null;
+      });
+    },
+
+    'absent-start-timer': function (d) {
+      withStop(d.id, function (s) { s.flow.waitStartedAt = Date.now(); s.flow.waitDone = false; });
+    },
+
+    /* Cancel the running wait entirely; the next start is a fresh 5:00. */
+    'absent-reset-timer': function (d) {
+      withStop(d.id, function (s) { s.flow.waitStartedAt = null; s.flow.waitDone = false; });
+    },
+
+    'absent-copy': function (d) { var s = getStop(d.id); if (s) copyText(absentCurrentText(s)); },
+    'absent-share': function (d) { var s = getStop(d.id); if (s) shareText(absentCurrentText(s)); },
+
+    'help-copy': function (d) { copyText(currentMsgText()); },
+    'help-share': function (d) { shareText(currentMsgText()); },
+
+    'absent-moveon': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      openModal({
+        title: 'Move on from this stop?',
+        bodyHtml: '<p>This marks <strong>' + esc(s.name || 'the stop') + '</strong> as moved on. ' +
+          'No delivery was made, so no COMPLETE message is generated. The operator has been notified.</p>',
+        confirmLabel: 'Mark moved on',
+        onConfirm: function () {
+          s.status = 'SKIPPED';
+          s.result.issue = 'Absent customer, insufficient placement/access information';
+          s.result.completedAt = Date.now();
+          saveShift();
+          closeModal();
+          if (practiceState.active) { finishPracticeScenario(s); return; }
+          go('stops');
+        }
+      });
+    },
+
+    'flow-pulledaway': function (d) {
+      withStop(d.id, function (s) {
+        s.flow.pulledAway = true;
+        if (!s.flow.deliveryWorkEndedAt) s.flow.deliveryWorkEndedAt = Date.now();
+        s.flow.step = 'complete';
+      });
+    },
+
+    'pay-method': function (d) {
+      withStop(d.id, function (s) { s.result.payMethod = d.v; });
+    },
+
+    'review-outcome': function (d) {
+      withStop(d.id, function (s) {
+        s.result.reviewOutcome = d.v;
+        if (d.v !== 'ASKED') s.result.reviewAgreed = false;
+      });
+    },
+
+    'review-agreed': function (d) {
+      withStop(d.id, function (s) {
+        s.result.reviewDetail = d.v === 'scanned' ? 'SCANNED' : d.v === 'link' ? 'NEEDS_LINK' : 'NO_COMMIT';
+        s.result.reviewAgreed = d.v !== 'no';
+      });
+    },
+
+    /* Finish the stop: the COMPLETE message must exist (SENT, or explicitly
+       left PENDING SEND in the Outbox). No Next ETA — the next stop's ETA is
+       created when that stop opens on NAVIGATE / SEND ETA.
+       The service clock ends here — later corrections never move it. */
+    'finish-stop': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      if (!stepGate(s).ok) { toast(stepGate(s).why || 'Finish this step first'); return; }
+      var entry = obAdd('COMPLETE', buildCompleteMessage(s), { stopId: s.id, customer: s.name });
+      if (!s.flow.completeMessageCreatedAt) s.flow.completeMessageCreatedAt = entry.createdAt;
+      s.status = 'COMPLETE';
+
+      /* Report the facts the Operator needs, in the order they matter. */
+      /* THE TIP HAS TO LEAVE THE PHONE (5.0H.21).
+
+         The tip field has always been on the payment screen and the server has
+         always had a column for it, and this payload never carried it — so a
+         driver typing a $20 tip had it go precisely nowhere, and every tips
+         figure the Operator has ever seen was zero. These are kids doing this
+         for money; it is their money, and it was being dropped between the
+         screen that collects it and the column that stores it. */
+      sharedMirror('PAYMENT', s, {
+        method: s.result.payMethod || 'UNPAID',
+        verified_amount_cents: String(s.result.amountCollected || '').trim() === ''
+          ? null : toCents(parseMoney(s.result.amountCollected)),
+        tip_cents: String(s.result.tipAmount || '').trim() === ''
+          ? 0 : toCents(parseMoney(s.result.tipAmount)),
+        due_cents: stopDueCents(s),
+        custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null
+      });
+      sharedMirror('REVIEW_STATUS', s, {
+        outcome: s.result.reviewOutcome || 'NOT ASKED', detail: s.result.reviewDetail || ''
+      });
+      sharedMirror('COMPLETE', s, {
+        pkg: pkgLabel(s), service: s.service,
+        pieces: stopTotalPieces(s),
+        custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
+        issue: String(s.result.issue || '').trim() || 'NONE',
+        service_started_at: s.flow.serviceStartedAt || null,
+        completed_at: s.result.completedAt || null,
+        photo_sent: !!s.flow.photoSent
+      });
+      if (String(s.result.issue || '').trim()) {
+        sharedMirror('EXCEPTION', s, { severity: 'WARN', type: 'DRIVER_ISSUE', message: String(s.result.issue).trim() });
+      }
+      s.result.completedAt = Date.now();
+      if (!s.flow.serviceEndedAt) s.flow.serviceEndedAt = s.result.completedAt;
+      saveShift();
+      if (practiceState.active) { finishPracticeScenario(s); return; }
+      if (!s.timingRecorded) { recordTiming(s); s.timingRecorded = true; saveShift(); }
+      var next = nextPendingStop();
+      toast(next
+        ? 'Done — next: ' + (next.name || 'next stop') + (entry.status === 'SENT' ? '' : ' (COMPLETE in Outbox)')
+        : 'Stop complete' + (entry.status === 'SENT' ? '' : ' — COMPLETE is in the Outbox'));
+      if (next) go('stop/' + next.id);
+      else go('endroute');
+    },
+
+    /* ---- reopen / corrections ---- */
+
+    'reopen-stop': function (d) {
+      var s = getStop(d.id);
+      if (!s || s.status !== 'COMPLETE') return;
+      snapshotCompletion(s);
+      s.reopened = true;
+      if (d.step === 'edit') { saveShift(); go('stopedit/' + s.id); return; }
+      s.flow.step = d.step || 'complete';
+      saveShift();
+      go('stop/' + s.id);
+    },
+
+    'correction-review': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      var diff = correctionDiff(s);
+      if (!diff.length) {
+        s.reopened = false;
+        saveShift();
+        toast('No changes — nothing to correct');
+        go('stop/' + s.id);
+        return;
+      }
+      openModal({
+        title: 'Send this correction?',
+        bodyHtml: '<div class="msg">' + esc(buildCorrectionMessage(s)) + '</div>' +
+          '<p class="small muted">The original completion stays on record. This goes to the Outbox as a required message.</p>',
+        confirmLabel: 'SAVE CORRECTION → OUTBOX',
+        cancelLabel: 'Keep editing',
+        onConfirm: function () {
+          obAdd('CORRECTION', buildCorrectionMessage(s), { stopId: s.id + ':corr', customer: s.name });
+          sharedMirror('CORRECTION', s, {
+            changes: correctionDiff(s),
+            affects_money: correctionDiff(s).some(function (c) { return /Payment|Amount/.test(c); }),
+            affects_logistics: correctionDiff(s).some(function (c) { return /Package|Pieces/.test(c); })
+          });
+          s.corrected = true;
+          s.reopened = false;
+          saveShift();
+          closeModal();
+          toast('Correction saved to Outbox');
+          if (practiceState.active && practiceState.scenario === 'correction') { finishPracticeScenario(s); return; }
+          go('stop/' + s.id);
+        }
+      });
+    },
+
+    /* ---- standards drift ---- */
+
+    'std-keep': function (d) {
+      withStop(d.id, function (s) { s.stdDriftAck = true; });
+    },
+
+    'std-update': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      openModal({
+        title: 'Update this stop to the new standards?',
+        bodyHtml: '<p>Targets and prices for this stop change to the current standards (rev ' + (settings.pkgRev || 1) +
+          '). Photo-match confirmations reset because the target changed; recorded loads are kept.</p>',
+        confirmLabel: 'Update this stop',
+        onConfirm: function () {
+          s.std = { rev: settings.pkgRev || 1, packages: JSON.parse(JSON.stringify(settings.packages)) };
+          s.stdDriftAck = true;
+          s.flow.visual = {};
+          saveShift();
+          closeModal();
+          render();
+        }
+      });
+    },
+
+    /* ---- Better Value ---- */
+
+    'bv-keep': function (d) {
+      withStop(d.id, function (s) { s.bvDismissed = true; });
+    },
+
+    'bv-upgrade': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      var pk = stdPk(s);
+      var c = s.change && s.change.original ? s.change : newChange();
+      if (!c.original) c.original = { pkg: s.pkg, customDesc: s.customDesc, amountDue: s.amountDue, service: s.service };
+      c.type = 'UPGRADE';
+      c.status = 'RECORDED';
+      c.newPkg = d.v;
+      c.newService = s.service;
+      var base = pkgPriceCents(d.v, pk);
+      var preselectedDump = s.service === 'DUMPED' && !s.atDoorDump;
+      c.newAmount = money(fromCents(preselectedDump ? dumpedTotalCents(base) : base));
+      s.change = c;
+      applyOrderChange(s);
+      obAdd('ORDER CHANGE', buildOrderChangeMessage(s), { stopId: s.id + ':chg', customer: s.name });
+      saveShift();
+      toast('Upgraded — keep stacking to the new target');
+      render();
+    },
+
+    /* ---- quick tools ---- */
+
+    'qt-photo': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      var pk = stdPk(s);
+      var key = s.pkg;
+      var extra = '';
+      if (s.pkg === 'SENIOR') key = 'JUNIOR';
+      if (s.pkg === 'CUSTOM') {
+        var total = stopSectionTotal(s, 0);
+        key = total >= (pk.SOPHOMORE.count + pk.JUNIOR.count) / 2 ? 'JUNIOR'
+            : total >= (pk.FRESHMAN.count + pk.SOPHOMORE.count) / 2 ? 'SOPHOMORE' : 'FRESHMAN';
+        extra = '<p class="small muted center">Current count: <strong>' + total + '</strong> — nearest reference shown.</p>';
+      }
+      var meta = SOP.PACKAGE_META[key];
+      openSheet('Package photo',
+        extra +
+        '<div class="refphoto"><img src="' + meta.photo + '" alt="Official ' + esc(meta.label) + ' package reference photo">' +
+        '<div class="refphoto-cap">Official ' + esc(meta.label) + ' reference' +
+        (s.pkg === 'SENIOR' ? ' (per Senior section)' : '') + '</div></div>' +
+        (s.pkg !== 'CUSTOM' ? btn('SHOW CUSTOMER', 'qt-photoshow', 'btn--primary', { id: s.id }) : ''));
+    },
+
+    'qt-dispute': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      var key = s.pkg === 'SENIOR' ? 'JUNIOR' : (s.pkg === 'CUSTOM' ? null : s.pkg);
+      var meta = key ? SOP.PACKAGE_META[key] : null;
+      openSheet('It looks wrong / short',
+        '<div class="note note--info"><strong>No arguing — compare together.</strong></div>' +
+        (meta
+          ? '<div class="refphoto"><img src="' + meta.photo + '" alt="Official ' + esc(meta.label) + ' package reference photo">' +
+            '<div class="refphoto-cap">Official ' + esc(meta.label) + ' volume reference</div></div>'
+          : '<p class="small muted">Custom order — show the recorded count (' + stopTotalPieces(s) + ' pieces) and how it was counted load by load.</p>') +
+        '<ol style="padding-left:20px;margin:12px 0">' +
+          '<li>Show this photo next to the delivery.</li>' +
+          '<li>Ask what looks different to them.</li>' +
+          '<li>Adjust reasonably if something real is off.</li>' +
+          '<li>Recheck the photo match after adjusting.</li>' +
+        '</ol>' +
+        '<div class="note note--warn small">Unresolved, material, or the customer is upset \u2192 CALL THE OPERATOR. Never argue.</div>' +
+        phoneAction('CALL OPERATOR', settings.operatorPhone, ''));
+    },
+
+    /* v4.6 quick tool: one chooser, then a full CUSTOMER VIEW per QR. */
+    'qt-qrcodes': function (d) {
+      var s = getStop(d.id);
+      var already = s && s.reviewStatus === 'ALREADY';
+      openSheet('QR codes',
+        (already ? '<div class="note note--warn small"><strong>Review on file' + (s && s.reviewOnFile ? ': ' + esc(s.reviewOnFile) : '') + '.</strong> Thank that person — anyone else who has not personally reviewed may still be asked.</div>' : '') +
+        btn('GOOGLE REVIEW', 'qt-qrshow', 'btn--dark btn--big', { id: d.id, v: 'review' }) +
+        btn('VENMO', 'qt-qrshow', 'btn--dark btn--big', { id: d.id, v: 'venmo' }) +
+        btn('ZELLE', 'qt-qrshow', 'btn--dark btn--big', { id: d.id, v: 'zelle' }) +
+        '<p class="small muted center" style="margin-top:8px">Each opens a large customer view. All three work offline.</p>');
+    },
+
+    'qt-qrshow': function (d) {
+      var kinds = {
+        review: { img: './assets/img/qr-google-review.png', alt: 'Google review QR code', cap: 'SCAN TO LEAVE A GOOGLE REVIEW',
+          fb: settings.reviewLink ? 'Link if the QR will not scan: ' + esc(settings.reviewLink) : '' },
+        venmo: { img: './assets/img/qr-venmo.png', alt: 'High School Firewood Venmo QR code', cap: 'SCAN TO PAY WITH VENMO',
+          fb: settings.venmoHandle ? 'Recipient: ' + esc(settings.venmoHandle) : '' },
+        zelle: { img: './assets/img/qr-zelle.png', alt: 'Official High School Firewood Zelle QR code', cap: 'SCAN TO PAY WITH ZELLE',
+          fb: settings.zelleRecipient ? 'Recipient: ' + esc(settings.zelleRecipient) + ' · shows as ' + esc(ZELLE_BUSINESS_NAME) : '' }
+      };
+      var k = kinds[d.v];
+      if (!k) return;
+      openSheet('Show the customer', customerViewHtml(k.img, k.alt, k.cap, k.fb));
+    },
+
+    'qt-photoshow': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      var key = s.pkg === 'SENIOR' ? 'JUNIOR' : s.pkg;
+      var meta = SOP.PACKAGE_META[key];
+      if (!meta || !meta.photo) return;
+      openSheet('Show the customer',
+        customerViewHtml(meta.photo, 'Official ' + meta.label + ' package reference photo',
+          'VOLUME REFERENCE — ' + meta.label.toUpperCase(), ''));
+    },
+
+    'goto-outbox': function () { go('outbox'); },
+
+    'prearrival-copy': function (d) { copyBoundTextarea('stop.' + d.id + '.flow.prearrivalText', d.id, 'prearrival'); },
+    'prearrival-share': function (d) { shareBoundTextarea('stop.' + d.id + '.flow.prearrivalText', d.id, 'prearrival'); },
+    'prearrival-reset': function (d) {
+      withStop(d.id, function (s) { s.flow.prearrivalText = null; });
+    },
+
+    'thanks-reset': function (d) {
+      withStop(d.id, function (s) { s.flow.thankYouText = null; });
+    },
+
+    'thanks-copy': function (d) { copyBoundTextarea('stop.' + d.id + '.flow.thankYouText', d.id, 'thanks'); },
+    'thanks-share': function (d) { shareBoundTextarea('stop.' + d.id + '.flow.thankYouText', d.id, 'thanks'); },
+
+    'complete-copy': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      var entry = obAdd('COMPLETE', buildCompleteMessage(s), { stopId: s.id, customer: s.name });
+      if (!s.flow.completeMessageCreatedAt) { s.flow.completeMessageCreatedAt = entry.createdAt; saveShift(); }
+      copyText(entry.text);   // copy never marks sent
+    },
+    'complete-share': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      var entry = obAdd('COMPLETE', buildCompleteMessage(s), { stopId: s.id, customer: s.name });
+      if (!s.flow.completeMessageCreatedAt) { s.flow.completeMessageCreatedAt = entry.createdAt; saveShift(); }
+      obShare(entry.id);
+    },
+
+    /* ---- Outbox ---- */
+
+    'ob-copy': function (d) { var e = obEntry(d.obid); if (e) copyText(e.text); },
+    'ob-share': function (d) { obShare(d.obid); },
+    'ob-mark': function (d) {
+      var e = obEntry(d.obid);
+      if (!e) return;
+      openModal({
+        title: 'DID THIS MESSAGE SEND?',
+        bodyHtml: '<div class="msg">' + esc(e.text) + '</div>' +
+          '<p class="small muted">Only answer YES if you watched it actually send in Messages.</p>',
+        confirmLabel: 'YES — MARK SENT',
+        cancelLabel: 'NO / KEEP PENDING',
+        onConfirm: function () { obMarkSent(e.id); closeModal(); render(); },
+        onCancel: function () { closeModal(); }
+      });
+    },
+
+    'routecomplete-copy': function () {
+      var e = obAdd('ROUTE COMPLETE', buildRouteCompleteMessage(), {});
+      (function () {
+        var done = shift.stops.filter(function (x) { return x.status === 'COMPLETE' && x.sharedStopId; });
+        if (done.length) sharedMirror('ROUTE_COMPLETE', done[done.length - 1], {
+          stops_complete: done.length, returning_to: shift.returningTo || ''
+        });
+      })();
+      copyText(e.text);
+    },
+    'routecomplete-share': function () {
+      var e = obAdd('ROUTE COMPLETE', buildRouteCompleteMessage(), {});
+      (function () {
+        var done = shift.stops.filter(function (x) { return x.status === 'COMPLETE' && x.sharedStopId; });
+        if (done.length) sharedMirror('ROUTE_COMPLETE', done[done.length - 1], {
+          stops_complete: done.length, returning_to: shift.returningTo || ''
+        });
+      })();
+      obShare(e.id);
+    },
+
+    'summary-copy': function () { copyText(buildRouteSummary()); },
+    'summary-share': function () { shareText(buildRouteSummary()); },
+
+    'timing-copy': function () { copyText(timingLogText()); },
+    'timing-share': function () { shareText(timingLogText()); },
+
+    'training-copy': function (d) { copyText(buildTrainingMessage(d.scenario)); },
+    'training-share': function (d) { shareText(buildTrainingMessage(d.scenario)); },
+
+    'operator-help-copy': function () {
+      var e = obAdd('HELP/RELOAD', currentMsgText(), {});
+      (function () {
+        var st = nextPendingStop();
+        if (st) sharedMirror('HELP_RELOAD', st, { issue: shift.helpIssue || '', decision: shift.helpDecision || '' });
+      })();
+      copyText(e.text);
+    },
+    'operator-help-share': function () {
+      var e = obAdd('HELP/RELOAD', currentMsgText(), {});
+      (function () {
+        var st = nextPendingStop();
+        if (st) sharedMirror('HELP_RELOAD', st, { issue: shift.helpIssue || '', decision: shift.helpDecision || '' });
+      })();
+      obShare(e.id);
+    },
+
+    'copy-zelle': function () { copyText(settings.zelleRecipient); },
+    'copy-reviewlink': function () { copyText(settings.reviewLink); },
+
+    'calc-dumped': function () {
+      shift.calcDumped = !shift.calcDumped;
+      saveShift();
+      render();
+    },
+
+    'clear-shift': function () {
+      openModal({
+        title: 'End shift and clear customer data?',
+        bodyHtml:
+          (obPending().length
+            ? '<div class="note note--danger"><strong>' + obPending().length + ' required message(s) are still PENDING SEND.</strong> Those obligations survive the clear — and each one purges itself the moment you confirm it sent.</div>'
+            : '') +
+          '<p>This permanently removes every customer name, phone number, address, note, completed checklist, and <strong>every already-SENT message</strong> from this phone. The app does not stay a browsable customer database.</p>' +
+          '<p><strong>Copy or share the route summary first if the Operator still needs it.</strong></p>' +
+          '<p class="small muted">Your settings, practice results, the anonymized timing log, the SOP reference and the offline files are kept.</p>',
+        confirmLabel: 'Clear customer data',
+        danger: true,
+        onConfirm: function () {
+          /* Settled privacy rule (Pass 4.2): the phone must not remain a
+             browsable customer database. SENT messages are purged with the
+             shift; only PENDING obligations survive, flagged so they purge
+             themselves the moment the driver confirms they finally sent. */
+          outbox = outbox.filter(function (e) { return e.status === 'PENDING'; });
+          outbox.forEach(function (e) { e.orphan = true; });
+          writeJSON(OUTBOX_KEY, outbox);
+          realShift = shift = newShift();
+          saveShift();
+          closeModal();
+          toast('Shift cleared');
+          go('home');
+        }
+      });
+    }
+  };
+
+  function withStop(id, mutate, d) {
+    var s = getStop(id);
+    if (!s) return;
+    mutate(s);
+    saveShift();
+    render();
+  }
+
+  function currentMsgText() {
+    var block = el('msgBlock');
+    return block ? block.textContent : '';
+  }
+
+  function absentCurrentText(s) {
+    var ta = document.querySelector('[data-bind="stop.' + s.id + '.flow.absentText"]');
+    if (ta) return ta.value;
+    return s.flow.absentText || '';
+  }
+
+  function copyBoundTextarea(bind) {
+    var ta = document.querySelector('[data-bind="' + bind + '"]');
+    if (ta) copyText(ta.value);
+  }
+  function shareBoundTextarea(bind) {
+    var ta = document.querySelector('[data-bind="' + bind + '"]');
+    if (ta) shareText(ta.value);
+  }
+
+  /* Event delegation. `data-id` is the stop id; checklist item ids ride on
+     `data-id` too, so checkRow writes the stop id into `data-stopid`. */
+  /* Double-tap / lag protection: identical actions within 350ms are dropped,
+     and the tapped button is disabled until the re-render (or 600ms) so a
+     laggy screen can never double-fire ADD LOAD, MARK SENT, COMPLETE, etc. */
+  var lastTap = { key: '', at: 0 };
+
+  /* A label for the checkpoint, so the recovery view can say what the driver was
+     doing rather than showing a bare step name. */
+  function checkpointTypeFor(act) {
+    var a = String(act || '');
+    if (a.indexOf('load-') === 0 || a.indexOf('count-') === 0) return 'COUNT';
+    if (a.indexOf('pay') === 0 || a.indexOf('zelle') === 0) return 'PAYMENT';
+    if (a.indexOf('review') === 0) return 'REVIEW';
+    if (a.indexOf('complete') === 0 || a === 'finish-stop') return 'COMPLETE';
+    if (a.indexOf('end-') === 0 || a.indexOf('closeout') === 0) return 'CLOSEOUT';
+    if (a.indexOf('shared-') === 0) return 'ROUTE';
+    return 'STEP';
+  }
+
+  document.addEventListener('click', function (e) {
+    var target = e.target.closest ? e.target.closest('[data-act],[data-modal]') : null;
+    if (!target) return;
+
+    var modalAct = target.getAttribute('data-modal');
+    var act = target.getAttribute('data-act');
+
+    var tapKey = (modalAct ? 'modal|' + modalAct : 'act|' + act) + '|' +
+      (target.getAttribute('data-id') || '') + '|' +
+      (target.getAttribute('data-v') || target.getAttribute('data-n') || target.getAttribute('data-key') ||
+       target.getAttribute('data-sec') || target.getAttribute('data-scenario') || target.getAttribute('data-obid') ||
+       target.getAttribute('data-group') || target.getAttribute('data-step') || '');
+    var now = Date.now();
+    if (tapKey === lastTap.key && now - lastTap.at < 350) { e.preventDefault(); return; }
+    lastTap = { key: tapKey, at: now };
+    if (target.tagName === 'BUTTON' && !target.disabled) {
+      target.disabled = true;
+      setTimeout(function () { try { target.disabled = false; } catch (err) { /* node replaced by render */ } }, 600);
+    }
+
+    if (modalAct) {
+      e.preventDefault();
+      if (modalAct === 'confirm' && modalOnConfirm) modalOnConfirm();
+      else if (modalAct === 'cancel' && modalOnCancel) modalOnCancel();
+      else closeModal();
+      return;
+    }
+
+    var fn = Actions[act];
+    if (!fn) return;
+
+    e.preventDefault();
+    var d = {};
+    for (var i = 0; i < target.attributes.length; i++) {
+      var a = target.attributes[i];
+      if (a.name.indexOf('data-') === 0) d[a.name.slice(5)] = a.value;
+    }
+    fn(d);
+
+    /* 5.0D — the durability guarantee. Individual actions still save as they
+       go, but relying on ~50 hand-written saveShift() calls means one missed
+       call silently loses a delivery's work. Saving here as well makes it
+       structural: no action can forget, whatever anyone adds later.
+       Cheap (one small JSON write) and never allowed to break a delivery. */
+    try { saveShift(); } catch (err) { /* writeJSON already warned the driver */ }
+    try { sharedCheckpoint(checkpointTypeFor(act)); } catch (err) { /* never blocks */ }
+  });
+
+  el('backBtn').addEventListener('click', goBack);
+  el('operatorBtn').addEventListener('click', function () { go('operator'); });
+  var resBtn = el('resourcesBtn');
+  if (resBtn) resBtn.addEventListener('click', function () { go('resources'); });
+  el('outboxBtn').addEventListener('click', function () { go('outbox'); });
+  el('modalBackdrop').addEventListener('click', function (e) {
+    if (e.target === el('modalBackdrop')) closeModal();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !el('modalBackdrop').hidden) closeModal();
+    if (e.key === 'Enter' && document.activeElement && document.activeElement.id === 'opPinEntry') {
+      e.preventDefault();
+      if (Actions['op-unlock']) Actions['op-unlock']({});
+    }
+  });
+
+  window.addEventListener('hashchange', render);
+
+  /* =============================================================
+     Service worker
+     ============================================================= */
+
+  function registerSW() {
+    if (!('serviceWorker' in navigator)) return Promise.resolve(null);
+    /* v4.6: never let the HTTP cache serve a stale service worker — every
+       deploy's SW byte change must reach phones on the next online launch. */
+    return navigator.serviceWorker.register('./service-worker.js', { updateViaCache: 'none' })
+      .catch(function () { return null; });
+  }
+
+  function prepareOffline() {
+    return registerSW().then(function () {
+      if (!('caches' in window)) return checkOfflineReady();
+      return caches.open(self.HSF_CACHE).then(function (cache) {
+        /* Re-request anything the service worker did not manage to store. */
+        return Promise.all((self.HSF_PRECACHE || []).map(function (url) {
+          return cache.match(url, { ignoreSearch: true }).then(function (hit) {
+            if (hit) return null;
+            var req;
+            try { req = new Request(url, { cache: 'reload' }); }
+            catch (err) { req = url; }
+            return cache.add(req).catch(function () { return null; });
+          });
+        }));
+      }).then(checkOfflineReady, checkOfflineReady);
+    });
+  }
+
+  /* =============================================================
+     Init
+     ============================================================= */
+
+  /* =============================================================
+     5.0F — boot that cannot end in a blank screen.
+
+     The owner hit this on his iPhone: the installed app would open to nothing,
+     and toggling Safari to Desktop and back was the only way through. A blank
+     screen is what happens when anything in the boot path throws, because the
+     main element stays empty. So: the shell renders from local files first,
+     nothing on the network is allowed to hold up that render, and if boot does
+     throw, the driver gets a screen that explains itself instead of white.
+     ============================================================= */
+
+  var bootInfo = {
+    at: null,
+    standalone: false,
+    swController: false,
+    cache: (typeof self !== 'undefined' && self.HSF_CACHE) || 'unknown',
+    shellCached: null,
+    error: null,
+    renderedAt: null
+  };
+
+  function readBootInfo() {
+    try {
+      bootInfo.standalone = !!(window.matchMedia &&
+        window.matchMedia('(display-mode: standalone)').matches) ||
+        window.navigator.standalone === true;
+      bootInfo.swController = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+    } catch (e) { /* diagnostics must never be the thing that breaks boot */ }
+  }
+
+  /* The last-resort screen. Deliberately built with plain DOM writes and no
+     dependency on SOP data, settings, or anything else that may be the reason
+     we are here in the first place. */
+  function renderBootFailure(err) {
+    bootInfo.error = (err && (err.message || String(err))) || 'Unknown startup error';
+    try { writeJSON(BOOTLOG_KEY, { at: new Date().toISOString(), error: bootInfo.error }); } catch (e) {}
+    try {
+      var main = document.getElementById('main');
+      if (!main) return;
+      main.innerHTML =
+        '<div class="card card--brand">' +
+          '<h2 class="h">The app did not start</h2>' +
+          '<p>Your route and your progress are still saved on this phone. ' +
+            'Nothing has been lost.</p>' +
+          '<p class="small muted">Try these in order:</p>' +
+          '<button type="button" class="btn btn--primary btn--big" id="bootReload">RELOAD THE APP</button>' +
+          '<button type="button" class="btn btn--dark" id="bootRepair">REPAIR AND RELOAD</button>' +
+          '<p class="small muted">If it still will not start, call the Operator and read them ' +
+            'the line below.</p>' +
+          '<pre class="small" style="white-space:pre-wrap;word-break:break-word">' +
+            esc(bootInfo.error) + '</pre>' +
+        '</div>';
+      var reload = document.getElementById('bootReload');
+      if (reload) reload.addEventListener('click', function () { location.reload(); });
+      var repair = document.getElementById('bootRepair');
+      if (repair) repair.addEventListener('click', function () { repairAndReload(); });
+    } catch (e) { /* nothing further we can do from here */ }
+  }
+
+  /* Clear the app's CODE caches and re-register, without touching the driver's
+     route, progress, settings or pairing — those live in localStorage and are
+     the one thing worth protecting. */
+  function repairAndReload() {
+    var done = function () { location.reload(); };
+    try {
+      if (!('caches' in window)) return done();
+      caches.keys().then(function (keys) {
+        return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+      }).then(function () {
+        if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+          return navigator.serviceWorker.getRegistrations().then(function (rs) {
+            return Promise.all(rs.map(function (r) { return r.unregister(); }));
+          });
+        }
+      }).then(done, done);
+      setTimeout(done, 4000);          // never hang on the repair itself
+    } catch (e) { done(); }
+  }
+
+  function init() {
+    bootInfo.at = new Date().toISOString();
+    readBootInfo();
+
+    /* STEP 1 — the local app, from local files, before anything else. */
+    try {
+      checkPkgRev();
+      if (!location.hash) location.replace('#/' + (settings.configured ? 'home' : 'setup'));
+      render();
+      bootInfo.renderedAt = new Date().toISOString();
+      /* Tell the inline boot guard in index.html to stand down. */
+      try { if (window.__hsfBootOk) window.__hsfBootOk(); } catch (e) {}
+      try { writeJSON(BOOTLOG_KEY, { at: bootInfo.at, error: null }); } catch (e) {}
+    } catch (err) {
+      renderBootFailure(err);
+      return;                          // do not pile network work on top of a broken boot
+    }
+
+    /* STEP 2 — everything else is best effort and strictly after the render.
+       None of it can stop a delivery, so none of it gets to stop the screen. */
+    try {
+      registerSW().then(function () {
+        return checkOfflineReady();
+      }).then(function (st) {
+        try { bootInfo.shellCached = !!(st && st.ready); } catch (e) {}
+        render();
+      }).catch(function () { /* offline check is best effort */ });
+
+      window.addEventListener('online', function () {
+        checkOfflineReady().then(render).catch(function () {});
+      });
+    } catch (e) { /* a failure out here must not undo a good render */ }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+
+  /* A throw from anywhere else during startup — a script that arrived damaged,
+     a module that failed to parse — still ends up somewhere honest. */
+  window.addEventListener('error', function (e) {
+    if (bootInfo.renderedAt) return;                 // already up; not a boot failure
+    renderBootFailure((e && e.error) || (e && e.message) || 'Script error');
+  });
+
+})();

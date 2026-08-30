@@ -1,0 +1,280 @@
+/* GET /api/driver/route/current
+
+   Returns the ONE approved route belonging to the calling device's driver:
+   today's if there is one, otherwise the next upcoming one. Everything is
+   filtered by the driver_id resolved from the device token, so a driver can
+   never see another driver's route or another customer's details.
+
+   ?date=YYYY-MM-DD pins a specific date (used by tests and by the operator
+   when helping a driver over the phone).
+
+   PRIVACY CONTRACT (5.0B), enforced here in the DATA, not with CSS:
+
+     ?view=list  (default for the whole-route view)
+        The driver sees the ROUTE ORDER as ADDRESSES ONLY. Future stops carry
+        no name, phone, payment, placement/access, review context or notes.
+     ?view=full  or  ?stop=<stop_id>
+        Full customer detail, and only for the CURRENT/NEXT stop — the first
+        stop that is still PENDING — plus any stop already completed (the driver
+        needs their own record of what they just did).
+
+   Honest limitation: to execute offline a phone must hold what it will need.
+   With view=list the server never sends future-stop details at all, so nothing
+   private is on the phone to browse. A future pass that pre-downloads a whole
+   day for deep-offline use must revisit this; see
+   docs/NEXT_DRIVER_SHARED_DATA_CANDIDATE.md. */
+
+import { handler, ok, unauthorized, forbidden, notFound, requireDb } from '../../../_lib/http.mjs';
+import { driverGuard } from '../../../_lib/auth.mjs';
+import { dollarStringFromCents, newId } from '../../../_lib/db.mjs';
+
+const newDownloadId = () => newId('dl');
+
+export const onRequestGet = handler(async (context) => {
+  const db = requireDb(context.env);
+  const who = await driverGuard(context, db);
+  if (who.error === 'UNAUTHORIZED') return unauthorized(who.message);
+  if (who.error) return forbidden(who.message);
+
+  const url = new URL(context.request.url);
+  const pinned = url.searchParams.get('date');
+  const view = (url.searchParams.get('view') || 'full').toLowerCase();
+
+  /* Yesterday's UTC date as the floor: a Saturday route stays reachable for a
+     driver finishing after midnight UTC (evening local time). */
+  const floor = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+
+  const route = pinned
+    ? await db.prepare(
+        `SELECT * FROM routes
+          WHERE driver_id = ? AND status = 'APPROVED' AND route_date = ?`
+      ).bind(who.driverId, pinned).first()
+    : await db.prepare(
+        `SELECT * FROM routes
+          WHERE driver_id = ? AND status = 'APPROVED' AND route_date >= ?
+          ORDER BY route_date ASC LIMIT 1`
+      ).bind(who.driverId, floor).first();
+
+  if (!route) return notFound('No approved route is assigned to you yet');
+
+  const { results: stops = [] } = await db.prepare(
+    /* THE REVISION THE DRIVER IS ACTUALLY LOOKING AT (5.0H.16, Gate 3).
+
+       The snapshot freezes the order as it was when the day was COMMITTED —
+       and committing it changes the order (status → ASSIGNED), which bumps the
+       revision. So the frozen number is stale the moment it is written, and a
+       correction that sent it back was refused every single time as "the
+       Operator changed this order".
+
+       The phone's compare-and-swap token has to be the revision at DOWNLOAD,
+       because the download is what the driver has seen. Read live, joined
+       here, so a correction is refused only when the order really has moved
+       since this phone last looked. */
+    /* THE CURRENT AUTHORIZED ORDER = frozen snapshot + latest amendment
+       (5.0H.18). The snapshot is what was approved and is never rewritten; an
+       amendment is what changed at the customer's house. The driver must be
+       shown the composition, because showing them the snapshot alone is how a
+       corrected order reverted to two stale lines on the next sync. */
+    `SELECT s.id, s.order_id, s.stop_sequence, s.status, s.version,
+            s.operational_snapshot_json, o.revision AS order_revision,
+            s.load_index, s.load_je, s.finalized_amount_cents,
+            a.items_json      AS amend_items,
+            a.items_summary   AS amend_summary,
+            a.amount_due_cents AS amend_amount,
+            a.reason          AS amend_reason,
+            a.created_at      AS amend_at,
+            a.seq             AS amend_seq
+       FROM route_stops s
+       JOIN orders o ON o.id = s.order_id
+       LEFT JOIN route_stop_amendments a
+              ON a.route_stop_id = s.id
+             AND a.seq = (SELECT MAX(seq) FROM route_stop_amendments
+                           WHERE route_stop_id = s.id)
+      WHERE s.route_id = ?
+        /* A CANCELLED CUSTOMER IS NOT ON THE ROUTE (5.0H.21, Part 1).
+
+           Cancelling an order used to set the order status and nothing else, so
+           the stop stayed PENDING and this endpoint kept handing the customer to
+           the driver — who could then deliver to somebody who had called off,
+           and complete them. The stop is kept as history and excluded from the
+           work. */
+        AND s.status != 'CANCELED'
+        /* A STOP WITH NO FROZEN SNAPSHOT IS NOT A DELIVERY (5.0H.19).
+
+           The Operator's manual route-stops endpoint can add a stop to an
+           approved route, and it writes no operational snapshot — no name, no address, no
+           amount, no load band. Approval is what freezes those. Until 5.0H.19
+           the phone never noticed such an edit at all (the sync compared only
+           the route version), so the hole was invisible; making the phone
+           notice would have handed the driver a blank card with nothing on it
+           and no way to know who it was for.
+
+           An unfrozen stop is withheld until the day is approved again, which
+           is the step that gives it a customer, a price and a load. The
+           Operator's screens still show it, because that is where it needs
+           fixing. */
+        AND s.operational_snapshot_json IS NOT NULL
+        AND TRIM(s.operational_snapshot_json) != ''
+      ORDER BY s.stop_sequence`
+  ).bind(route.id).all();
+
+  /* If anything was withheld for that reason, the route says so rather than
+     quietly being short a customer. */
+  const unfrozen = await db.prepare(
+    `SELECT COUNT(*) AS n FROM route_stops
+      WHERE route_id = ? AND status != 'CANCELED'
+        AND (operational_snapshot_json IS NULL
+             OR TRIM(operational_snapshot_json) = '')`
+  ).bind(route.id).first();
+
+  /* Customers called off after this day was sent. Named, so a driver who
+     remembers seeing them is not left wondering where they went. */
+  const canceled = await db.prepare(
+    `SELECT COUNT(*) AS n FROM route_stops
+      WHERE route_id = ? AND status = 'CANCELED'`
+  ).bind(route.id).first();
+
+  const driver = await db.prepare(`SELECT display_name FROM drivers WHERE id = ?`)
+    .bind(who.driverId).first();
+
+  /* THE PHONE ACTUALLY HAS IT NOW.
+
+     Until this pass the Operator screen showed a PAIRED device and let that
+     stand for "the route reached the driver". Those are different facts, and
+     the difference is a Saturday morning where somebody is holding a phone with
+     last week's route on it. What is recorded here is narrow and true: this
+     driver's device fetched THIS route at THIS version, at this moment.
+
+     Recorded on the fetch that actually returns the route, so it cannot drift
+     from what was served. One row per version per device — a phone that polls
+     every thirty seconds must not write 2,880 rows a day. */
+  const already = await db.prepare(
+    `SELECT id FROM route_downloads
+      WHERE route_id = ? AND route_version = ? AND driver_id = ?
+        AND COALESCE(device_id, '') = COALESCE(?, '')`
+  ).bind(route.id, route.version, who.driverId, who.deviceId || null).first();
+
+  if (!already) {
+    await db.prepare(
+      `INSERT INTO route_downloads (id, route_id, route_version, driver_id, device_id, view, downloaded_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).bind(newDownloadId(), route.id, route.version, who.driverId,
+      who.deviceId || null, view, new Date().toISOString()).run();
+  }
+
+  return ok({
+    route: {
+      route_id: route.id,
+      route_date: route.route_date,
+      version: route.version,
+      approved_at: route.approved_at,
+      driver_id: who.driverId,
+      driver_name: driver ? driver.display_name : '',
+      /* GATE 4: the shape of the day, so the phone can say "LOAD 2 of 3" and
+         show the barn reload without replanning anything. */
+      load_count: route.load_count == null ? 1 : Number(route.load_count),
+      capacity_je: route.capacity_je == null ? null : Number(route.capacity_je),
+      stop_order_basis: 'CAPACITY AND WORKLOAD SUGGESTION, NOT ROAD ORDER',
+      /* Stops the Operator has added since this day was approved, which have no
+         frozen customer, price or load yet. Named rather than silently missing. */
+      canceled_stops: canceled ? Number(canceled.n) : 0,
+      canceled_note: (canceled && Number(canceled.n))
+        ? Number(canceled.n) + ' customer(s) on this day were cancelled and are ' +
+          'no longer on your route. Do not deliver to them.'
+        : null,
+      awaiting_approval: unfrozen ? Number(unfrozen.n) : 0,
+      awaiting_approval_note: (unfrozen && Number(unfrozen.n))
+        ? Number(unfrozen.n) + ' change(s) to this day have not been approved yet, ' +
+          'so they are not on your route. The Operator has to approve the day again.'
+        : null
+    },
+    view,
+    stops: (() => {
+      /* The current/next stop is the first one still PENDING. */
+      const currentIdx = stops.findIndex((s) => s.status === 'PENDING');
+      return stops.map((s, i) => {
+        let snap = {};
+        try { snap = s.operational_snapshot_json ? JSON.parse(s.operational_snapshot_json) : {}; }
+        catch { snap = {}; }
+
+        /* COMPOSE THE AMENDMENT OVER THE FROZEN SNAPSHOT (5.0H.18).
+
+           The frozen fields are left in place under `approved_*` so the record
+           of what was agreed is still on the phone and still auditable — the
+           driver sees the current order, and the original is one field away
+           rather than destroyed. */
+        if (s.amend_items) {
+          let amendedItems = null;
+          try { amendedItems = JSON.parse(s.amend_items); } catch { amendedItems = null; }
+          if (Array.isArray(amendedItems) && amendedItems.length) {
+            snap.approved_items = snap.items || null;
+            snap.approved_items_summary = snap.items_summary || null;
+            snap.approved_amount_due_cents = snap.amount_due_cents;
+            snap.items = amendedItems;
+            snap.items_summary = s.amend_summary || snap.items_summary;
+            if (s.amend_amount !== null && s.amend_amount !== undefined) {
+              snap.amount_due_cents = Number(s.amend_amount);
+            }
+            snap.pkg = amendedItems.length === 1 ? amendedItems[0].package : 'MIXED';
+            snap.amended = {
+              seq: s.amend_seq, reason: s.amend_reason, at: s.amend_at,
+              what: 'Corrected at the customer’s house.'
+            };
+          }
+        }
+
+        /* ONE AMOUNT, AND THE PHONE READS IT TOO (5.0H.21, Part 2).
+
+           Snapshot-plus-amendment is how this screen has always priced a stop,
+           and it is right whenever a correction went through the amendment
+           path. It is not the authority. The authority is the finalized amount,
+           and any writer that sets it without also writing an amendment — an
+           approval, a repricing, a later adjustment — leaves this screen showing
+           a number the ledger disagrees with. This is the screen the driver
+           reads the total off to the customer standing in the driveway, so it
+           is the last place that should be inferring the price. */
+        if (s.finalized_amount_cents !== null && s.finalized_amount_cents !== undefined) {
+          snap.amount_due_cents = Number(s.finalized_amount_cents);
+        }
+
+        const base = {
+          stop_id: s.id,
+          order_id: s.order_id,
+          /* The CAS token for a correction: live at download, not frozen. */
+          order_revision: s.order_revision,
+          stop_sequence: s.stop_sequence,
+          /* GATE 4: which truckload this customer belongs to. A reload happens
+             wherever this number changes between consecutive stops. */
+          load_index: s.load_index == null ? 1 : Number(s.load_index),
+          load_je: s.load_je == null ? null : Number(s.load_je),
+          status: s.status,
+          stop_version: s.version,
+          /* The address is always visible: the driver needs to see the whole
+             route order to drive it sensibly. */
+          address: snap.address || ''
+        };
+
+        const isCurrent = i === currentIdx;
+        const isDone = s.status !== 'PENDING';
+        const fullDetail = view === 'full' || isCurrent || isDone;
+
+        if (!fullDetail) {
+          /* Future stop in list view: ADDRESS ONLY. No name, phone, payment,
+             placement, review context or notes are sent at all. */
+          return { ...base, detail_withheld: true, snapshot: { address: base.address } };
+        }
+
+        return {
+          ...base,
+          is_current: isCurrent,
+          detail_withheld: false,
+          /* amount as a dollar string too: the Driver app's stop model stores
+             amountDue as text and never does float math. */
+          amount_due_display: (snap.amount_due_cents === null || snap.amount_due_cents === undefined)
+            ? '' : dollarStringFromCents(snap.amount_due_cents),
+          snapshot: snap
+        };
+      });
+    })()
+  });
+});

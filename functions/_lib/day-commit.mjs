@@ -1,0 +1,872 @@
+/* APPROVING A WHOLE DAY, ALL AT ONCE OR NOT AT ALL.
+
+   What this replaces was genuinely dangerous. The old whole-day approval:
+
+     * mutated routes one at a time, so a failure halfway through left some
+       drivers with tomorrow's route and some with yesterday's;
+     * silently `continue`d past an order that was already on another route,
+       so a stop the Operator thought they had scheduled simply was not there;
+     * left stale stops behind after a re-plan — a delivery removed from the
+       plan stayed on the driver's phone;
+     * approved each route by calling its own HTTP endpoint from inside the
+       handler, which cannot participate in a transaction and doubles the
+       failure surface for no benefit;
+     * recorded the plan as APPROVED even when one of those calls came back
+       {ok:false};
+     * and had no idea whether the plan being approved was still based on
+       current facts. A driver could withdraw at 6am and the 5am plan would
+       still commit at 7am, assigning them a truck.
+
+   The design here is deliberately boring:
+
+     1. GET hands out a `plan_id` and an `input_hash` over every authoritative
+        input.
+     2. POST re-reads those inputs and recomputes the hash. Different means the
+        world moved: REPLAN REQUIRED, and not one row is written.
+     3. Preflight decides the exact final state and refuses the whole day if any
+        part of it is wrong — before the first write.
+     4. Every statement is built, then handed to `db.batch()`, which Cloudflare
+        documents as transactional: a failure aborts the sequence.
+        https://developers.cloudflare.com/d1/worker-api/d1-database/
+     5. The idempotency key is unique, so a retry after a lost response returns
+        the original commit rather than approving the day twice.
+
+   No `fetch()` anywhere in this path. */
+
+import { newId, nowIso, selectIn } from './db.mjs';
+import { sha256Hex } from './auth.mjs';
+import { operationalSnapshot } from './orders.mjs';
+import { capacityOf, trucksByDriver } from './trucks.mjs';
+import { juniorEquivalent, defaultAssumptions, serviceMinutesForItems,
+         serviceMinutesFor } from './optimizer/adapter.mjs';
+import { packLoads } from './loads.mjs';
+import { isWorked, isCanceled, workEventCountSql } from './worked.mjs';
+import { checkCommitments } from './commitments.mjs';
+import { getActiveStandards, priceStop } from './standards.mjs';
+
+/* ---------------------------------------------------------------------------
+   THE INPUT HASH
+   ---------------------------------------------------------------------------
+   Everything the plan depended on. If any of it changed, the plan is stale.
+   Deliberately includes the CURRENT route and stop state: a plan computed when
+   a driver had no route is not the same plan once somebody has hand-built one
+   for them. */
+export async function computeInputHash(db, date) {
+  const parts = [];
+
+  /* EXACTLY THE FIELDS THE PLANNER READS, AND NOTHING THAT MERELY TICKED.
+
+     This used to include order_status and updated_at. Both change on an
+     acknowledgment — which changes NOTHING a plan depends on, since NEW,
+     ACKNOWLEDGED and ASSIGNED are planned identically — so acknowledging an
+     order staled every open plan for no reason. Membership in this filtered
+     list carries the openness; the fields below are the ones the optimizer
+     and pricing actually consume (time_window and time_commitment included:
+     adapter.mjs reads both); requested_date joined because it decides which
+     day wants the order. The 0017 trigger WHEN clauses watch this exact set,
+     and tests/backend/authority-scope keeps the two lists honest. */
+  /* SELECTED-DATE ORDERS (0018). Membership = open + PRODUCTION + effective
+     date (planned_date, else requested_date) equal to THIS date — an order for
+     Saturday is Saturday's input and nobody else's, and an order with no
+     effective date is DATE NEEDED and belongs to no plan. expected_home is in
+     the field list because buildOptInput() reads it (presenceRequired) — its
+     omission was 5.0H.8 audit finding 1, a reproducible stale-plan hole. The
+     items line makes mixed packages part of the content. A mechanical test
+     (authority-contract) diffs these columns against the 0018 trigger WHEN
+     fields, so the two lists cannot drift silently. */
+  const { results: orders = [] } = await db.prepare(
+    `SELECT o.id, o.address, o.package, o.service, o.amount_override_cents, o.custom_pieces,
+            o.time_window, o.time_commitment, o.expected_home,
+            (SELECT GROUP_CONCAT(i.package || 'x' || i.quantity ||
+                    COALESCE('@' || i.custom_pieces, ''), ',')
+               FROM order_items i WHERE i.order_id = o.id
+              ORDER BY i.seq) AS items
+       FROM orders o
+      WHERE o.order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')
+        AND o.archived_at IS NULL
+        AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+        AND COALESCE(o.planned_date, o.requested_date) = ?
+      ORDER BY o.id`
+  ).bind(date).all();
+  for (const o of orders) {
+    parts.push('o:' + o.id + '|' +
+      (o.address || '') + '|' + (o.package || '') + '|' + (o.service || '') + '|' +
+      (o.amount_override_cents ?? '') + '|' + (o.custom_pieces ?? '') + '|' +
+      (o.time_window || '') + '|' + (o.time_commitment || '') + '|' +
+      (o.expected_home || '') + '|' + (o.items || ''));
+  }
+
+  const { results: avail = [] } = await db.prepare(
+    `SELECT driver_id, response, requested_start, estimated_end
+       FROM driver_availability WHERE delivery_date = ? ORDER BY driver_id`
+  ).bind(date).all();
+  for (const a of avail) {
+    parts.push('a:' + a.driver_id + '|' + (a.response || '') + '|' +
+      (a.requested_start || '') + '|' + (a.estimated_end || ''));
+  }
+
+  const { results: drivers = [] } = await db.prepare(
+    `SELECT id, active, training_status, driver_tier, role FROM drivers
+      WHERE practice_session_id IS NULL ORDER BY id`
+  ).all();
+  for (const d of drivers) {
+    parts.push('d:' + d.id + '|' + d.active + '|' + (d.training_status || '') + '|' +
+      (d.driver_tier ?? '') + '|' + (d.role || ''));
+  }
+
+  const { results: trucks = [] } = await db.prepare(
+    /* 5.0H.12: the hash must move when the EVIDENCE moves. It read
+       capacity_source only, so recording a real observation left an approved
+       plan looking current when its capacity basis had changed underneath. */
+    `SELECT id, driver_id, capacity_juniors, capacity_source, capacity_evidence,
+            evidence_note, active FROM trucks
+      WHERE practice_session_id IS NULL ORDER BY id`
+  ).all();
+  for (const t of trucks) {
+    parts.push('t:' + t.id + '|' + (t.driver_id || '') + '|' + t.capacity_juniors + '|' +
+      (t.capacity_source || '') + '|' + (t.capacity_evidence || '') + '|' +
+      (t.evidence_note || '') + '|' + t.active);
+  }
+
+  const std = await getActiveStandards(db);
+  parts.push('std:' + std.rev);
+
+  /* The same-day route and stop state. A stop somebody completed while the plan
+     sat on screen changes what a commit is allowed to do to it. */
+  const { results: routeState = [] } = await db.prepare(
+    `SELECT r.id, r.status, r.version, r.driver_id,
+            s.id AS stop_id, s.order_id, s.stop_sequence, s.status AS stop_status
+       FROM routes r LEFT JOIN route_stops s ON s.route_id = r.id
+      WHERE r.route_date = ?
+        AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'
+        AND r.practice_session_id IS NULL
+      ORDER BY r.id, s.stop_sequence`
+  ).bind(date).all();
+  for (const r of routeState) {
+    parts.push('r:' + r.id + '|' + r.status + '|' + r.version + '|' + (r.driver_id || '') + '|' +
+      (r.stop_id || '') + '|' + (r.order_id || '') + '|' + (r.stop_sequence ?? '') + '|' +
+      (r.stop_status || ''));
+  }
+
+  /* TRAVEL AND LOCATION DATA, BY CONTENT — NOT BY ROW COUNT.
+
+     This was `COUNT(*) FROM travel_matrix_cache`, which is not a revision. Edit
+     a leg in place and the count is identical; invalidate one and add one and
+     the count is identical again. A plan built on ten-minute legs would then
+     commit unchanged after somebody corrected them to twenty-five, and the
+     driver's day would silently not fit.
+
+     The values themselves go into the hash, so any change to what the plan was
+     computed from changes the hash. Same for geocodes: a corrected pin moves the
+     stop, and a plan built on the old one is stale. */
+  const { results: legs = [] } = await db.prepare(
+    `SELECT origin_key, dest_key, departure_bucket, duration_seconds, distance_meters, status
+       FROM travel_matrix_cache
+      ORDER BY origin_key, dest_key, departure_bucket`
+  ).all().catch(() => ({ results: [] }));
+  for (const l of legs) {
+    parts.push('tm:' + l.origin_key + '>' + l.dest_key + '@' + l.departure_bucket +
+      '=' + l.duration_seconds + '/' + (l.distance_meters ?? '') + '/' + l.status);
+  }
+
+  const { results: pins = [] } = await db.prepare(
+    `SELECT address_key, status, latitude, longitude, place_id, confidence, invalidated_at
+       FROM geocode_cache ORDER BY address_key, created_at`
+  ).all().catch(() => ({ results: [] }));
+  for (const g of pins) {
+    parts.push('geo:' + g.address_key + '=' + g.status + '/' + (g.latitude ?? '') + ',' +
+      (g.longitude ?? '') + '/' + (g.place_id || '') + '/' + (g.confidence || '') +
+      '/' + (g.invalidated_at ? 'X' : '-'));
+  }
+
+  parts.push('date:' + date);
+
+  return sha256Hex(parts.join('\n'));
+}
+
+/* THE PLAN THE SERVER OFFERED, AS A SINGLE STRING.
+
+   Without this, POST accepted whatever assignments the client sent as long as
+   the input hash matched — so a client could drop one house from the plan and
+   the server would happily call the result a whole-day approval. The customer
+   would never be told, because from HSF's point of view nothing went wrong.
+
+   Order matters: a reordered plan is a different driving order and therefore a
+   different plan. Manual reordering goes through the stop-reorder endpoint,
+   which bumps the route and produces a new plan_id on the next GET. */
+export function assignmentsFingerprint(assignments) {
+  return (assignments || [])
+    .map((a) => String(a.driver_id || '') + ':' +
+      (a.stops || []).map((s) => String(s.order_id || '')).join(','))
+    .join('|');
+}
+
+/* Orders that are ALREADY COMMITTED TO THIS DATE — the ones a whole-day
+   approval must not quietly drop.
+
+   The first version of this returned every open order regardless of date, on
+   the reasoning that the planner considers them all. That was wrong in a way
+   that would have blocked real work: HSF carries orders for future Saturdays at
+   all times, and demanding that every one of them appear in Tuesday's approval
+   makes approval impossible. It also broke six test suites, which is how it was
+   caught.
+
+   What actually needs protecting is narrower and real: an order that is
+   currently on a route for THIS date. Those are the deliveries somebody has
+   already scheduled, and an approval that silently removes one is a customer
+   who never gets told. Orders not yet scheduled are the planner's business, and
+   the plan fingerprint already ensures the approved plan is the offered one. */
+export async function eligibleOrderIds(db, date) {
+  /* Orders currently on a route for this date. */
+  const { results = [] } = await db.prepare(
+    `SELECT DISTINCT o.id FROM orders o
+       JOIN route_stops s ON s.order_id = o.id
+       JOIN routes r ON r.id = s.route_id
+      WHERE r.route_date = ? AND r.status != 'CANCELED'
+        AND s.status = 'PENDING'
+        AND o.order_status NOT IN ('CANCELED', 'COMPLETED')
+        AND COALESCE(o.data_mode, 'PRODUCTION') = COALESCE(r.data_mode, 'PRODUCTION')
+      ORDER BY o.id`
+  ).bind(date).all();
+  const ids = new Set(results.map((r) => r.id));
+
+  /* AND ORDERS THE LAST APPROVAL PROMISED.
+
+     Current route state alone is not enough. Pull a stop off a route and it
+     stops being "on a route for this date" — so the protection that is supposed
+     to stop a scheduled delivery disappearing evaporates at exactly the moment
+     somebody removes it. What was promised to a customer is what the last
+     commit contained, so that is what the next approval has to account for. */
+  const lastCommit = await db.prepare(
+    `SELECT committed_state_json FROM plan_commits
+      WHERE delivery_date = ? AND status = 'COMMITTED'
+      ORDER BY created_at DESC LIMIT 1`
+  ).bind(date).first();
+  if (lastCommit && lastCommit.committed_state_json) {
+    let state = null;
+    try { state = JSON.parse(lastCommit.committed_state_json); } catch { state = null; }
+    for (const r of (state && state.routes) || []) {
+      for (const st of (r.stops || [])) if (st.order_id) ids.add(st.order_id);
+    }
+  }
+
+  if (!ids.size) return [];
+
+  /* Except anything since cancelled or completed — those are legitimately gone,
+     and the message tells the Operator that cancelling is how you drop one. */
+  const list = [...ids];
+  const live = await selectIn(db, (q) =>
+    `SELECT id FROM orders
+      WHERE id IN (${q})
+        AND order_status NOT IN ('CANCELED', 'COMPLETED')`, list);
+  live.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  return live.map((r) => r.id);
+}
+
+/* ---------------------------------------------------------------------------
+   PREFLIGHT — decide the whole final state, and refuse before writing
+   --------------------------------------------------------------------------- */
+export async function preflight(db, { date, assignments, manual = false }) {
+  const problems = [];
+  const warnings = [];
+
+  if (!Array.isArray(assignments) || !assignments.length) {
+    problems.push({ kind: 'EMPTY_PLAN', what: 'The plan has no assignments.' });
+    return { ok: false, problems, warnings };
+  }
+
+  /* Every order exactly once, across the whole day. A duplicate here is two
+     drivers turning up at one house. */
+  const seen = new Map();
+  for (const a of assignments) {
+    for (const st of (a.stops || [])) {
+      const id = String(st.order_id || '').trim();
+      if (!id) { problems.push({ kind: 'MISSING_ORDER_ID', what: 'A stop has no order id.' }); continue; }
+      seen.set(id, (seen.get(id) || 0) + 1);
+    }
+  }
+  for (const [id, n] of seen) {
+    if (n > 1) {
+      problems.push({ kind: 'DUPLICATE_ORDER', order_id: id,
+        what: 'That order appears ' + n + ' times in this plan. One delivery cannot go to two drivers.' });
+    }
+  }
+
+  const ids = [...seen.keys()];
+  if (!ids.length) {
+    problems.push({ kind: 'EMPTY_PLAN', what: 'The plan has no stops.' });
+    return { ok: false, problems, warnings };
+  }
+
+  const orders = await selectIn(db, (q) =>
+    `SELECT id, customer_name, address, order_status, data_mode,
+            package, custom_pieces, service, time_commitment
+       FROM orders WHERE id IN (${q})`, ids);
+  const byId = new Map(orders.map((o) => [o.id, o]));
+
+  /* Which of these were already delivered ON THIS DATE. Keeping such a stop in
+     a re-approved plan is correct and required; adding one that was delivered
+     somewhere else is a redelivery. */
+  const completedHere = new Set();
+  for (let i = 0; i < ids.length; i += 80) {
+    const slice = ids.slice(i, i + 80);
+    const q = slice.map(() => '?').join(',');
+    const { results: doneRows = [] } = await db.prepare(
+      `SELECT s.order_id FROM route_stops s
+         JOIN routes r ON r.id = s.route_id
+        WHERE r.route_date = ? AND s.status = 'COMPLETE'
+          AND s.order_id IN (${q})`
+    ).bind(date, ...slice).all();
+    for (const r of doneRows) completedHere.add(r.order_id);
+  }
+
+  for (const id of ids) {
+    const o = byId.get(id);
+    if (!o) {
+      problems.push({ kind: 'UNKNOWN_ORDER', order_id: id,
+        what: 'That order does not exist. The plan was built from something that has since been removed.' });
+      continue;
+    }
+    if (o.order_status === 'CANCELED') {
+      problems.push({ kind: 'CANCELED_ORDER', order_id: id, customer_name: o.customer_name,
+        what: o.customer_name + ' cancelled. Re-plan without them.' });
+    }
+    /* A DELIVERED ORDER IS NOT A NEW JOB — BUT RE-APPROVAL IS NOT REDELIVERY.
+
+       Preflight refused CANCELED orders and said nothing about COMPLETED ones,
+       so a customer who had already had their firewood could be put back on a
+       route and delivered a second time.
+
+       The distinction matters, and the first version of this check got it
+       wrong: re-approving a Saturday that already contains a delivered stop is
+       completely normal — the PROTECTED_WORK rule below actually REQUIRES that
+       stop to stay in the plan. What is not normal is adding a completed order
+       to a day it was never delivered on. So the refusal is scoped to exactly
+       that: delivered, and not already delivered here. */
+    if (o.order_status === 'COMPLETED' && !completedHere.has(id)) {
+      problems.push({ kind: 'COMPLETED_ORDER', order_id: id, customer_name: o.customer_name,
+        what: o.customer_name + ' has already been delivered. Putting them back ' +
+          'on a route would send a driver to deliver the same order twice.',
+        action: 'Re-plan without them. If they ordered again, that is a new order.' });
+    }
+    if (!String(o.address || '').trim()) {
+      /* Not a hard failure — the owner is allowed to send a driver to an
+         address they will phone through — but it must be a deliberate choice
+         rather than something that slid past. */
+      warnings.push({ kind: 'NO_ADDRESS', order_id: id, customer_name: o.customer_name,
+        what: o.customer_name + ' has no address on file.' });
+    }
+  }
+
+  /* Drivers: on the roster, active, and they said yes. */
+  const driverIds = assignments.map((a) => String(a.driver_id || '').trim()).filter(Boolean);
+  if (driverIds.length !== assignments.length) {
+    problems.push({ kind: 'MISSING_DRIVER_ID', what: 'An assignment has no driver.' });
+  }
+  if (driverIds.length) {
+    const drv = await selectIn(db, (q) =>
+      `SELECT id, display_name, active, training_status FROM drivers
+        WHERE id IN (${q})`, driverIds);
+    const dById = new Map(drv.map((d) => [d.id, d]));
+    const { results: yes = [] } = await db.prepare(
+      `SELECT driver_id, response FROM driver_availability WHERE delivery_date = ?`
+    ).bind(date).all();
+    const answer = new Map(yes.map((a) => [a.driver_id, a.response]));
+
+    /* Deliberate, attributed overrides — never inferred. */
+    const { results: confirmed = [] } = await db.prepare(
+      `SELECT driver_id, confirmed_by, reason, confirmed_at
+         FROM driver_working_confirmations
+        WHERE delivery_date = ? AND data_mode = 'PRODUCTION'`
+    ).bind(date).all().catch(() => ({ results: [] }));
+    const confirmations = new Map(confirmed.map((c) => [c.driver_id, c]));
+
+    for (const id of driverIds) {
+      const d = dById.get(id);
+      if (!d) {
+        problems.push({ kind: 'UNKNOWN_DRIVER', driver_id: id,
+          what: 'That driver is not on the roster.' });
+        continue;
+      }
+      if (!d.active) {
+        problems.push({ kind: 'INACTIVE_DRIVER', driver_id: id, driver_name: d.display_name,
+          what: d.display_name + ' is not an active driver.' });
+      }
+      if (answer.get(id) !== 'YES') {
+        /* PLACING A STOP ON SOMEBODY IS NOT THEM AGREEING TO WORK.
+
+           5.0H.4 downgraded this to a warning whenever the plan came from manual
+           arrangement, reasoning that the Operator had "evidently decided". That
+           inference is wrong and the cost of it lands on a teenager: a route
+           goes out to somebody who never said yes, and nobody finds out until
+           Saturday morning.
+
+           A recorded YES is required. If the Operator genuinely knows the driver
+           is working — they said so in person, or by phone — that is a separate,
+           deliberate, attributed record, not something inferred from a drag. */
+        const override = confirmations.get(id);
+        if (override) {
+          warnings.push({ kind: 'DRIVER_CONFIRMED_BY_OPERATOR', driver_id: id,
+            driver_name: d.display_name,
+            what: d.display_name + ' has not answered in the app, but ' + override.confirmed_by +
+              ' confirmed they are working (' + override.reason + ').' });
+        } else {
+          problems.push({ kind: 'DRIVER_HAS_NOT_ACCEPTED', driver_id: id, driver_name: d.display_name,
+            what: d.display_name + ' has not said they are available for ' + date + '. ' +
+              (manual
+                ? 'Putting a stop on somebody is not the same as them agreeing to work. ' +
+                  'Record their answer, or use CONFIRM DRIVER IS WORKING if you know for certain.'
+                : 'Record their answer first.') });
+        }
+      }
+      if (d.training_status && d.training_status !== 'READY') {
+        warnings.push({ kind: 'DRIVER_NOT_READY', driver_id: id, driver_name: d.display_name,
+          what: d.display_name + ' is marked ' + d.training_status + ', not READY.' });
+      }
+    }
+  }
+
+  /* A PROMISE THE ROUTE CANNOT KEEP IS SAID AT APPROVAL TOO (5.0H.19).
+
+     The assignment board checks commitments and refuses to call the day
+     approvable. That is a screen. Approval is the thing that actually sends a
+     day to a driver and a promise to a customer, and it was not checking at
+     all — so a day approved through any other path, or from a screen drawn
+     before the last change, went out with a promise nobody could keep.
+
+     A WARNING, not a refusal. The Operator may know something the model does
+     not — a customer who said "before 11 but call me" — and blocking the whole
+     Saturday over a nominal arrival estimate with no map in it would be the
+     system overruling the person on worse information. It is stated, by name,
+     with the time, so nobody can say they were not told. */
+  const pfStd = await getActiveStandards(db);
+  const pfAssumptions = defaultAssumptions();
+  const pfTrucks = await trucksByDriver(db);
+  const pfItems = new Map();
+  for (let i = 0; i < ids.length; i += 80) {
+    const slice = ids.slice(i, i + 80);
+    const q = slice.map(() => '?').join(',');
+    const { results: rows = [] } = await db.prepare(
+      `SELECT order_id, package, quantity, custom_pieces FROM order_items
+        WHERE order_id IN (${q}) ORDER BY order_id, seq`
+    ).bind(...slice).all();
+    for (const r of rows) {
+      if (!pfItems.has(r.order_id)) pfItems.set(r.order_id, []);
+      pfItems.get(r.order_id).push(r);
+    }
+  }
+  const pfJe = (o) => {
+    const lines = pfItems.get(o.id);
+    return lines && lines.length
+      ? lines.reduce((n, it) => n + (Number(it.quantity) || 1) *
+          juniorEquivalent(it.package, pfStd, it.custom_pieces), 0)
+      : juniorEquivalent(o.package, pfStd, o.custom_pieces);
+  };
+  const pfMinutes = (o) => {
+    const lines = pfItems.get(o.id);
+    return (lines && lines.length
+      ? serviceMinutesForItems(lines.map((i) => ({
+          package: i.package, quantity: i.quantity, custom_pieces: i.custom_pieces })),
+          o.service, pfAssumptions, pfStd)
+      : serviceMinutesFor(o.package, o.service, pfAssumptions)) || 0;
+  };
+
+  for (const a of assignments) {
+    const mine = (a.stops || [])
+      .map((st) => byId.get(String(st.order_id).trim()))
+      .filter(Boolean);
+    if (!mine.length) continue;
+    const truck = pfTrucks.get(String(a.driver_id || '').trim()) || null;
+    const packed = packLoads(
+      mine.map((o) => ({ id: o.id, je: pfJe(o) })), capacityOf(truck));
+
+    /* A LOAD THAT CANNOT BE LOADED IS A PROBLEM, NOT A WARNING (5.0H.19).
+
+       A single customer whose order is bigger than the whole truck is not a
+       judgment call the Operator can override with local knowledge — there is
+       no arrangement of the day in which that wood goes on that truck in one
+       trip. Division hid it completely: ceil(total/capacity) reports a
+       comfortable load count for a stop nobody can carry. Refused by name, with
+       the customer, the size and the truck, so the fix is obvious. */
+    for (const orderId of packed.oversized) {
+      const o = mine.find((x) => x.id === orderId);
+      const cap = capacityOf(truck);
+      problems.push({ kind: 'ORDER_LARGER_THAN_TRUCK',
+        order_id: orderId, customer_name: o ? o.customer_name : orderId,
+        driver_id: a.driver_id,
+        what: (o ? o.customer_name : 'That order') + ' is ' +
+          (Math.round(pfJe(o || {}) * 100) / 100) + ' Junior-equivalents and that ' +
+          'truck was measured at ' + cap + '. It cannot go on in one trip, ' +
+          'however the day is arranged.',
+        action: 'Move this customer to a bigger truck, or split the order.' });
+    }
+    const check = checkCommitments(
+      mine.map((o) => ({ id: o.id, customer_name: o.customer_name,
+        service_minutes: pfMinutes(o),
+        time_commitment: o.time_commitment })),
+      { bandOf: (id) => packed.bands.get(id) || 1 });
+    /* A PROMISE THE PLAN CANNOT KEEP FAILS CLOSED (5.0H.20, Part 1E).
+
+       These were warnings. Approval committed first and returned the warnings
+       afterwards, and the Operator's approve button did not read them — so a
+       day could be dispatched against a customer's stated commitment without
+       anybody seeing that it had been. A warning nobody is shown is not a
+       warning; it is a record that we knew.
+
+       A REFUSAL, with the customer, the promise, the time the route actually
+       reaches them, and what to do about it. The Operator can still send the
+       day — by moving the stop, by giving it to somebody with a lighter
+       morning, or by recording that the customer agreed to something else. What
+       they cannot do is approve it as though it were feasible.
+
+       The arrival estimate has no map in it and says so. That is a reason to
+       state the basis on the refusal, which it does, not a reason to let a
+       broken promise through silently. */
+    for (const c of check.conflicts) {
+      problems.push({ kind: 'TIME_COMMITMENT_CONFLICT',
+        order_id: c.stop_id, customer_name: c.customer_name,
+        driver_id: a.driver_id,
+        what: c.customer_name + ' was promised ' + c.commitment +
+          ', and this plan reaches them at about ' + c.estimated_arrival + '.',
+        why: check.basis,
+        action: c.fix });
+    }
+    for (const u of check.unknown) {
+      warnings.push({ kind: 'TIME_COMMITMENT_NOT_UNDERSTOOD',
+        order_id: u.stop_id, customer_name: u.customer_name,
+        what: u.customer_name + ' has a promised time the app could not read: "' +
+          u.text + '". Check it yourself.' });
+    }
+  }
+
+  /* WORK ALREADY DONE IS NEVER OVERWRITTEN.
+
+     Any existing stop for this date that the plan does not keep would be
+     removed. If a driver has already started or finished it, removing it would
+     delete the record of something that really happened — so the whole plan is
+     refused and the Operator is told exactly which stop caused it. */
+  const { results: current = [] } = await db.prepare(
+    `SELECT s.id AS stop_id, s.order_id, s.status, r.id AS route_id, r.driver_id,
+            o.customer_name,
+            (SELECT COUNT(*) FROM completion_events e
+              WHERE e.route_stop_id = s.id
+                AND e.event_type NOT IN ('CANCELLATION', 'ORDER_CHANGE')) AS events
+       FROM route_stops s
+       JOIN routes r ON r.id = s.route_id
+       LEFT JOIN orders o ON o.id = s.order_id
+      WHERE r.route_date = ? AND r.status != 'CANCELED'`
+  ).bind(date).all();
+
+  const keep = new Set(ids);
+  for (const s of current) {
+    /* One shared predicate — see _lib/worked.mjs. `status != PENDING` counted a
+       CANCELED stop as worked, so a customer who called off made re-planning
+       the rest of the Saturday impossible. */
+    const worked = isWorked(s.status, s.events);
+    if (!keep.has(s.order_id) && worked) {
+      problems.push({
+        kind: 'PROTECTED_WORK', stop_id: s.stop_id, order_id: s.order_id,
+        customer_name: s.customer_name,
+        what: (s.customer_name || 'A stop') + ' has already been worked on (' + s.status +
+          '). This plan would remove it, so nothing was changed. Re-plan with that stop in it.'
+      });
+    }
+    /* Moving a worked stop to a different driver is the same problem. */
+    if (keep.has(s.order_id) && worked) {
+      const target = assignments.find((a) => (a.stops || []).some((x) => x.order_id === s.order_id));
+      if (target && String(target.driver_id) !== String(s.driver_id)) {
+        problems.push({
+          kind: 'PROTECTED_WORK_MOVED', stop_id: s.stop_id, order_id: s.order_id,
+          customer_name: s.customer_name,
+          what: (s.customer_name || 'A stop') + ' has already been worked on and cannot be ' +
+            'moved to another driver.'
+        });
+      }
+    }
+  }
+
+  return { ok: problems.length === 0, problems, warnings, order_ids: ids };
+}
+
+/* ---------------------------------------------------------------------------
+   BUILD EVERY STATEMENT, THEN COMMIT THEM AS ONE
+   --------------------------------------------------------------------------- */
+export async function buildCommit(db, { date, assignments, actorId }) {
+  const ts = nowIso();
+  const std = await getActiveStandards(db);
+  /* Evidenced truck capacity per driver, read once — the load bands below are
+     computed from it and from nothing else. */
+  const truckByDriver = await trucksByDriver(db);
+  const statements = [];
+  const committedState = { delivery_date: date, routes: [] };
+
+  const { results: existingRoutes = [] } = await db.prepare(
+    `SELECT * FROM routes WHERE route_date = ? AND status != 'CANCELED'`
+  ).bind(date).all();
+  const routeByDriver = new Map(existingRoutes.map((r) => [r.driver_id, r]));
+
+  const { results: existingStops = [] } = await db.prepare(
+    `SELECT s.*, r.driver_id FROM route_stops s
+       JOIN routes r ON r.id = s.route_id
+      WHERE r.route_date = ? AND r.status != 'CANCELED'`
+  ).bind(date).all();
+
+  const keptStopIds = new Set();
+  const orderIds = [];
+  for (const a of assignments) for (const st of (a.stops || [])) orderIds.push(String(st.order_id));
+
+  const orderRows = await selectIn(db, (q) =>
+    `SELECT * FROM orders WHERE id IN (${q})`, orderIds);
+  const orderById = new Map(orderRows.map((o) => [o.id, o]));
+
+  /* THE PACKAGE LINES GO INTO THE FROZEN SNAPSHOT (5.0H.11).
+
+     The snapshot is what the driver's phone actually receives, and for a mixed
+     order the legacy `package` column holds the literal string MIXED. Freezing
+     that alone sent a phone the word MIXED where the packages should be. One
+     query for every order on the day, grouped in memory — the same shape as
+     everything else in this commit. */
+  const itemRows = await selectIn(db, (q) =>
+    `SELECT order_id, package, quantity, custom_pieces, seq FROM order_items
+      WHERE order_id IN (${q}) ORDER BY order_id, seq`, orderIds);
+  const itemsByOrder = new Map();
+  for (const r of itemRows) {
+    if (!itemsByOrder.has(r.order_id)) itemsByOrder.set(r.order_id, []);
+    itemsByOrder.get(r.order_id).push({
+      package: r.package, quantity: Number(r.quantity) || 1, custom_pieces: r.custom_pieces });
+  }
+
+  for (const a of assignments) {
+    const driverId = String(a.driver_id).trim();
+    const stops = (a.stops || []).filter((s) => String(s.order_id || '').trim());
+
+    let route = routeByDriver.get(driverId);
+    let routeId, nextVersion;
+    if (route) {
+      routeId = route.id;
+      nextVersion = Number(route.version || 0) + 1;
+    } else {
+      routeId = newId('rte');
+      nextVersion = 1;
+      statements.push(db.prepare(
+        `INSERT INTO routes (id, route_date, driver_id, status, version, created_at, updated_at)
+         VALUES (?, ?, ?, 'DRAFT', 0, ?, ?)`
+      ).bind(routeId, date, driverId, ts, ts));
+    }
+
+    const stopsHere = existingStops.filter((s) => s.route_id === routeId);
+    const stopByOrder = new Map(stopsHere.map((s) => [s.order_id, s]));
+    const frozen = [];
+
+    /* LOAD BANDING AT COMMIT (5.0H.18, Gate 4).
+
+       The planner produced LOAD / BARN RELOAD bands and none of it survived
+       approval, so the driver received a flat customer list with the barn trip
+       in the middle invisible. Banded here, on the server, by walking the
+       approved stop order and starting a new load when the truck would be
+       overfilled.
+
+       Capacity comes from `capacityOf()` — evidence only. A driver with no
+       evidenced capacity never reaches this code, because approval already
+       failed closed for them. */
+    const bandTruck = truckByDriver.get(driverId) || null;
+    const bandCapacity = capacityOf(bandTruck);
+
+    /* THE BANDS COME FROM packLoads, NOT FROM A SECOND WALK (5.0H.19).
+
+       This file kept its own copy of the loading walk. Two implementations of
+       "how many truckloads is this day" is exactly the divergence the shared
+       function was written to end — the board could say one barn reload while
+       the committed route had two, on the same approved Saturday. The stop
+       order is fixed by the time this runs, so the bands can simply be computed
+       once, here, from the same function every screen uses. */
+    const bandItems = stops.map((st) => {
+      const oid = String(st.order_id).trim();
+      const o = orderById.get(oid);
+      const lines = itemsByOrder.get(oid);
+      const je = lines && lines.length
+        ? lines.reduce((n, it) => n + (Number(it.quantity) || 1) *
+            juniorEquivalent(it.package, std, it.custom_pieces), 0)
+        : juniorEquivalent(o ? o.package : null, std, o ? o.custom_pieces : null);
+      return { id: oid, je };
+    });
+    const banded = packLoads(bandItems, bandCapacity);
+    const jeByOrder = new Map(bandItems.map((b) => [b.id, b.je]));
+    const maxLoad = Math.max(1, banded.loads);
+
+    let seq = 0;
+    for (const st of stops) {
+      seq += 1;
+      const orderId = String(st.order_id).trim();
+      const o = orderById.get(orderId);
+      const existing = stopByOrder.get(orderId);
+
+      /* An order sitting on ANOTHER driver's route for this date is moved here
+         rather than skipped. The old code `continue`d, which is how a stop the
+         Operator had scheduled ended up on nobody's route. */
+      const elsewhere = existingStops.find((s) => s.order_id === orderId && s.route_id !== routeId);
+      if (elsewhere && !existing) {
+        statements.push(db.prepare(`DELETE FROM route_stops WHERE id = ?`).bind(elsewhere.id));
+      }
+
+      const snapshot = operationalSnapshot(o || { id: orderId }, itemsByOrder.get(orderId) || null);
+      snapshot.route_version = nextVersion;
+      snapshot.stop_sequence = seq;
+      const overrideCents = (o && o.amount_override_cents !== null && o.amount_override_cents !== undefined)
+        ? o.amount_override_cents : (o ? o.amount_due_cents : null);
+      const priced = priceStop(std, {
+        pkg: o && o.package, service: o && o.service,
+        customPieces: o && o.custom_pieces,
+        amountOverrideCents: overrideCents,
+        atDoorDump: false
+      });
+      snapshot.standards_rev = std.rev;
+      snapshot.custom_pieces = o ? o.custom_pieces : null;
+      snapshot.amount_override_reason = (o && o.amount_override_reason) || null;
+      snapshot.amount_due_cents = priced.amount_due_cents;
+      snapshot.amount_due_basis = priced.basis;
+      snapshot.target_count = priced.target_count;
+
+      /* This stop's junior-equivalents and its band, both from the one shared
+         packing above. */
+      const stopJe = jeByOrder.get(orderId) || 0;
+      const loadIndex = banded.bands.get(orderId) || 1;
+
+      const stopId = existing ? existing.id : newId('stp');
+      if (existing) {
+        keptStopIds.add(existing.id);
+
+        /* A FINISHED DELIVERY IS HISTORY (5.0H.20, Part 1D).
+
+           Re-approving a day rewrote EVERY stop it kept, including the ones a
+           driver had already delivered: a fresh snapshot, today's standards
+           revision, a new sequence, a new load band, a bumped version. So
+           changing one unfinished customer at four o'clock silently restated
+           what a delivery finished at ten had been worth, and a standards
+           change between the two rewrote the price of work that was already
+           done and possibly already paid for. The evidence of what actually
+           happened is not the Operator's to revise by re-approving.
+
+           A COMPLETE stop keeps its snapshot, its standards revision, its
+           amount and its version exactly as they were. Its position and band
+           are left alone too: the day it was delivered on is the day it was
+           delivered on, and renumbering it to fit a plan made afterwards would
+           make the route history disagree with itself.
+
+           This is not a way to hide a mistake. A completed delivery that was
+           genuinely wrong is corrected through the driver's own per-line
+           correction, which writes an amendment and an audit row — a record of
+           the change, rather than a quiet replacement of the original. */
+        if (String(existing.status).toUpperCase() === 'COMPLETE') {
+          statements.push(db.prepare(
+            `UPDATE route_stops SET updated_at = ? WHERE id = ? AND status = 'COMPLETE'`
+          ).bind(ts, existing.id));
+        } else {
+          /* APPROVAL FREEZES THE FINALIZED AMOUNT (5.0H.21, Part 2).
+
+             Approving a day is what authorises a price for it, so that is where
+             the one downstream figure is written. Completion, MONEY, the ledger
+             and reconciliation all read this rather than re-pricing anything of
+             their own. */
+          /* BUT IT DOES NOT OVERWRITE WHAT A DRIVER COUNTED AT THE DOOR.
+
+             A correction made in the driveway writes an amendment and a
+             `CORRECTION:driver` finalized amount, and deliberately does NOT
+             rewrite `order_items` — the customer's original order is what they
+             asked for, and the amendment is what they actually took. So a
+             re-approval, which rebuilds the snapshot from the canonical order
+             lines, would compute the PRE-correction price and stamp it over the
+             driver's evidence.
+
+             That is a live sequence, not a hypothetical: driver corrects a stop
+             and has not marked it complete; the Operator re-approves the day
+             because something else changed; the customer is re-billed for wood
+             they did not take. 0030's freeze only protects a COMPLETE stop, and
+             this stop is still PENDING.
+
+             Somebody stood in the driveway and counted. A re-approval that never
+             saw the load does not get to overrule that. The snapshot, sequence
+             and load banding still update — the day genuinely was re-planned —
+             but the amount and its basis are left alone, and the
+             ORDER_CHANGED_AFTER_APPROVAL exception the correction raised is
+             already telling the Operator to look. */
+          const keepDriverAmount =
+            String(existing.finalized_basis || '').startsWith('CORRECTION:');
+          if (keepDriverAmount) {
+            statements.push(db.prepare(
+              `UPDATE route_stops
+                  SET stop_sequence = ?, operational_snapshot_json = ?, version = ?,
+                      standards_rev = ?, load_index = ?, load_je = ?, updated_at = ?
+                WHERE id = ? AND status != 'COMPLETE'`
+            ).bind(seq, JSON.stringify(snapshot), Number(existing.version || 0) + 1,
+              std.rev, loadIndex, stopJe, ts, existing.id));
+          } else {
+            statements.push(db.prepare(
+              `UPDATE route_stops
+                  SET stop_sequence = ?, operational_snapshot_json = ?, version = ?,
+                      standards_rev = ?, load_index = ?, load_je = ?,
+                      finalized_amount_cents = ?, finalized_basis = ?, finalized_at = ?,
+                      updated_at = ?
+                WHERE id = ? AND status != 'COMPLETE'`
+            ).bind(seq, JSON.stringify(snapshot), Number(existing.version || 0) + 1,
+              std.rev, loadIndex, stopJe,
+              snapshot.amount_due_cents === null || snapshot.amount_due_cents === undefined
+                ? null : Number(snapshot.amount_due_cents),
+              'APPROVAL:rev' + std.rev, ts,
+              ts, existing.id));
+          }
+        }
+      } else {
+        statements.push(db.prepare(
+          `INSERT INTO route_stops
+             (id, route_id, order_id, stop_sequence, status, version,
+              operational_snapshot_json, standards_rev, load_index, load_je,
+              finalized_amount_cents, finalized_basis, finalized_at,
+              created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'PENDING', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(stopId, routeId, orderId, seq, JSON.stringify(snapshot), std.rev,
+          loadIndex, stopJe,
+          snapshot.amount_due_cents === null || snapshot.amount_due_cents === undefined
+            ? null : Number(snapshot.amount_due_cents),
+          'APPROVAL:rev' + std.rev, ts, ts, ts));
+      }
+
+      statements.push(db.prepare(
+        `UPDATE orders SET order_status = 'ASSIGNED', updated_at = ?
+          WHERE id = ? AND order_status IN ('NEW','ACKNOWLEDGED')`
+      ).bind(ts, orderId));
+
+      frozen.push({ stop_id: stopId, order_id: orderId, stop_sequence: seq,
+                    amount_due_cents: priced.amount_due_cents });
+    }
+
+    /* The route records how many loads the day needs and what the truck was
+       evidenced at, so the phone can say "LOAD 2 of 3" without replanning. */
+    statements.push(db.prepare(
+      `UPDATE routes SET load_count = ?, capacity_je = ? WHERE id = ?`
+    ).bind(maxLoad, bandCapacity, routeId));
+
+    statements.push(db.prepare(
+      `UPDATE routes SET status = 'APPROVED', approved_at = ?, version = ?, updated_at = ? WHERE id = ?`
+    ).bind(ts, nextVersion, ts, routeId));
+
+    committedState.routes.push({ route_id: routeId, driver_id: driverId, version: nextVersion, stops: frozen });
+  }
+
+  /* STALE STOPS. Anything on this date that the plan did not keep is removed.
+     Preflight has already refused the whole plan if any of them had been
+     worked on, so nothing here can delete a reported fact. Leaving them was how
+     a cancelled delivery stayed on a driver's phone after a re-plan. */
+  const removed = [];
+  for (const s of existingStops) {
+    const stillWanted = assignments.some((a) =>
+      (a.stops || []).some((x) => String(x.order_id) === s.order_id));
+    if (!stillWanted) {
+      statements.push(db.prepare(`DELETE FROM route_stops WHERE id = ?`).bind(s.id));
+      removed.push({ stop_id: s.id, order_id: s.order_id });
+    }
+  }
+  committedState.removed_stops = removed;
+
+  return { statements, committedState, ts, standardsRev: std.rev };
+}

@@ -1,0 +1,279 @@
+/* /api/driver/load — the manifest for one truckload, and the timing of it.
+
+   Pass 5.0H.18, Gate 4. A Saturday is not a list of customers; it is a truck
+   being filled, emptied over three or four driveways, driven back to the barn,
+   and filled again. The planner has always known that. Approval used to discard
+   it, so the phone showed a flat list and the barn trip in the middle existed
+   only in whoever's head remembered it.
+
+   This endpoint answers the two questions the driver actually has at the barn:
+
+     WHAT GOES ON THE TRUCK RIGHT NOW — every customer in this load, with the
+     canonical item lines, the piece counts, the money, and any time the
+     Operator committed to. Not the whole day: putting load 2's wood on the
+     truck for load 1 is the mistake this prevents.
+
+     DOES IT FIT — the planned junior-equivalents for this load against the
+     capacity the driver themselves recorded. Both numbers are shown. If the
+     truck was never measured, this says UNKNOWN rather than a comfortable
+     number nobody stood behind.
+
+   The load structure is READ, never accepted. `load_index` on the stop rows was
+   computed at commit from evidenced capacity; a phone that could post its own
+   banding could quietly overload a truck.
+
+     GET  ?date=YYYY-MM-DD&load=N    → the manifest for that load
+     POST { route_id, load_index, event, note, write_key }
+          event: LOAD_STARTED | LOAD_CONFIRMED | LEFT_BARN | RETURNED_TO_BARN */
+
+import { handler, ok, badRequest, notFound, unauthorized, forbidden, readJson, requireDb }
+  from '../../_lib/http.mjs';
+import { driverGuard } from '../../_lib/auth.mjs';
+import { newId, nowIso } from '../../_lib/db.mjs';
+import { trucksByDriver, capacityOf } from '../../_lib/trucks.mjs';
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+/* The events a phone may record. Anything else is refused by name rather than
+   stored as a string nobody will ever be able to interpret. */
+const EVENTS = ['LOAD_STARTED', 'LOAD_CONFIRMED', 'LEFT_BARN', 'RETURNED_TO_BARN'];
+
+export const onRequestGet = handler(async (context) => {
+  const db = requireDb(context.env);
+  const who = await driverGuard(context, db);
+  if (who.error === 'UNAUTHORIZED') return unauthorized(who.message);
+  if (who.error) return forbidden(who.message);
+
+  const url = new URL(context.request.url);
+  const date = url.searchParams.get('date') || today();
+
+  const route = await db.prepare(
+    `SELECT id, route_date, status, version, load_count, capacity_je
+       FROM routes
+      WHERE driver_id = ? AND route_date = ? AND status = 'APPROVED'`
+  ).bind(who.driverId, date).first();
+  if (!route) {
+    return ok({
+      delivery_date: date, route: null, loads: [],
+      what_to_do: 'No approved route for this day yet. The Operator sends the ' +
+        'day when it is ready.'
+    });
+  }
+
+  const { results: stops = [] } = await db.prepare(
+    `SELECT s.id, s.order_id, s.stop_sequence, s.status, s.load_index, s.load_je,
+            s.operational_snapshot_json, s.finalized_amount_cents,
+            a.items_json AS amended_items_json, a.items_summary AS amended_summary,
+            a.amount_due_cents AS amended_amount_cents, a.seq AS amended_seq
+       FROM route_stops s
+       LEFT JOIN route_stop_amendments a
+              ON a.route_stop_id = s.id
+             AND a.seq = (SELECT MAX(seq) FROM route_stop_amendments
+                           WHERE route_stop_id = s.id)
+      WHERE s.route_id = ? AND s.status != 'CANCELED'
+      ORDER BY s.stop_sequence ASC`
+  ).bind(route.id).all();
+
+  /* Capacity is the driver's own evidence or nothing. `capacityOf` returns null
+     for UNKNOWN and this passes the null straight through — a load screen that
+     invented a denominator would be the capacity lie in a new place. */
+  const truckByDriver = await trucksByDriver(db);
+  const liveCapacity = capacityOf(truckByDriver.get(who.driverId) || null);
+  /* The route's stored capacity is what the day was BANDED against. If the
+     driver has since re-measured the truck, both numbers matter: the bands
+     cannot silently re-cut themselves under an approved day. */
+  const bandedCapacity = route.capacity_je == null ? null : Number(route.capacity_je);
+
+  const byLoad = new Map();
+  for (const s of stops) {
+    let snap = {};
+    try { snap = JSON.parse(s.operational_snapshot_json || '{}') || {}; } catch { snap = {}; }
+
+    /* A driver correction supersedes the frozen snapshot — same composition as
+       the route download, so the manifest and the stop card never disagree. */
+    let items = Array.isArray(snap.items) ? snap.items : null;
+    let summary = snap.items_summary || snap.pkg || '';
+    let amountCents = snap.amount_due_cents;
+    if (s.amended_items_json) {
+      try {
+        const amended = JSON.parse(s.amended_items_json);
+        if (Array.isArray(amended)) items = amended;
+      } catch { /* keep the snapshot's lines rather than dropping the stop */ }
+      if (s.amended_summary) summary = s.amended_summary;
+      if (s.amended_amount_cents != null) amountCents = Number(s.amended_amount_cents);
+    }
+    /* ONE AMOUNT (5.0H.21, Part 2). The manifest totals money the driver will
+       collect, so it must read the same finalized figure the stop card, the
+       ledger and MONEY read. Recomposing it from snapshot-plus-amendment here
+       would be a fifth place that could drift. */
+    if (s.finalized_amount_cents != null) amountCents = Number(s.finalized_amount_cents);
+
+    const idx = s.load_index == null ? 1 : Number(s.load_index);
+    if (!byLoad.has(idx)) byLoad.set(idx, []);
+    byLoad.get(idx).push({
+      stop_id: s.id,
+      order_id: s.order_id,
+      stop_sequence: Number(s.stop_sequence),
+      status: s.status,
+      name: snap.name || '',
+      address: snap.address || '',
+      service: snap.service || '',
+      items: items,
+      items_summary: summary,
+      amount_due_cents: amountCents == null ? null : Number(amountCents),
+      /* The Operator's promise to this customer travels with the load, because
+         "before 11:00" is a loading decision before it is a driving one. */
+      time_commitment: snap.time_commitment || '',
+      time_window: snap.time_window || '',
+      placement_access: snap.placement_access || '',
+      load_je: s.load_je == null ? null : Number(s.load_je),
+      amended: s.amended_seq ? { seq: Number(s.amended_seq) } : null
+    });
+  }
+
+  const { results: events = [] } = await db.prepare(
+    `SELECT load_index, event, created_at, note
+       FROM route_load_events
+      WHERE route_id = ? ORDER BY created_at ASC`
+  ).bind(route.id).all();
+
+  const loadCount = Math.max(
+    route.load_count == null ? 1 : Number(route.load_count),
+    ...(byLoad.size ? [...byLoad.keys()] : [1]));
+
+  const loads = [];
+  for (let i = 1; i <= loadCount; i++) {
+    const mine = byLoad.get(i) || [];
+    const plannedJe = mine.reduce((n, s) => n + Number(s.load_je || 0), 0);
+    const mineEvents = events.filter((e) => Number(e.load_index) === i);
+    const at = (name) => {
+      const row = mineEvents.filter((e) => e.event === name).pop();
+      return row ? row.created_at : null;
+    };
+    loads.push({
+      load_index: i,
+      load_count: loadCount,
+      /* The barn trip is stated, not implied by a gap in the numbering. */
+      requires_reload_first: i > 1,
+      stops: mine,
+      stop_count: mine.length,
+      planned_je: Math.round(plannedJe * 100) / 100,
+      capacity_je: bandedCapacity,
+      /* No percentage when there is no capacity: a fraction with an invented
+         denominator reads as a measurement. */
+      fits: bandedCapacity == null ? null : plannedJe <= bandedCapacity + 0.0001,
+      capacity_known: bandedCapacity != null,
+      capacity_note: bandedCapacity == null
+        ? 'This truck has never been measured, so nothing here can say whether ' +
+          'the load fits. Record what actually fits after this run.'
+        : null,
+      capacity_changed_since_approval:
+        liveCapacity != null && bandedCapacity != null &&
+        Math.abs(liveCapacity - bandedCapacity) > 0.0001
+          ? { banded_at: bandedCapacity, truck_now: liveCapacity,
+              what_to_do: 'The day was planned against the older number. ' +
+                'Tell the Operator before you load.' }
+          : null,
+      amount_due_cents: mine.reduce((n, s) => n + Number(s.amount_due_cents || 0), 0),
+      all_delivered: mine.length > 0 && mine.every((s) => s.status !== 'PENDING'),
+      started_at: at('LOAD_STARTED'),
+      confirmed_at: at('LOAD_CONFIRMED'),
+      left_barn_at: at('LEFT_BARN'),
+      returned_at: at('RETURNED_TO_BARN')
+    });
+  }
+
+  return ok({
+    delivery_date: date,
+    route: {
+      route_id: route.id, version: Number(route.version),
+      load_count: loadCount, capacity_je: bandedCapacity,
+      stop_order_basis: 'CAPACITY AND WORKLOAD SUGGESTION, NOT ROAD ORDER'
+    },
+    loads
+  });
+});
+
+export const onRequestPost = handler(async (context) => {
+  const db = requireDb(context.env);
+  const who = await driverGuard(context, db);
+  if (who.error === 'UNAUTHORIZED') return unauthorized(who.message);
+  if (who.error) return forbidden(who.message);
+
+  const body = await readJson(context.request);
+  if (body === null) return badRequest('Body is not valid JSON');
+
+  const event = String(body.event || '').trim().toUpperCase();
+  if (!EVENTS.includes(event)) {
+    return badRequest('Unknown load event. Expected one of: ' + EVENTS.join(', '),
+      { recorded: false });
+  }
+
+  const routeId = String(body.route_id || '').trim();
+  if (!routeId) return badRequest('route_id is required');
+
+  const route = await db.prepare(
+    `SELECT id, driver_id, route_date, status, load_count FROM routes WHERE id = ?`
+  ).bind(routeId).first();
+  if (!route) return notFound('No such route');
+  if (route.driver_id !== who.driverId) return forbidden('That is not your route');
+
+  const loadIndex = Math.max(1, Number(body.load_index) || 1);
+  const declared = route.load_count == null ? 1 : Number(route.load_count);
+  if (loadIndex > declared) {
+    return badRequest('This day has ' + declared + ' load(s). There is no load ' +
+      loadIndex + ' to record.', { recorded: false, load_count: declared });
+  }
+
+  /* IDEMPOTENT REPLAY. The phone records these offline and flushes later; a
+     retried confirmation must not become a second one, because the timings are
+     the evidence base Part 4 measures actual-versus-planned against. */
+  const writeKey = String(body.write_key || '').trim();
+  if (writeKey) {
+    const seen = await db.prepare(
+      `SELECT id, created_at FROM route_load_events WHERE write_key = ?`
+    ).bind(writeKey).first();
+    if (seen) {
+      return ok({ recorded: false, already_recorded: true, at: seen.created_at,
+        note: 'Already recorded. Nothing was written a second time.' });
+    }
+  }
+
+  /* The planned size of this load, stored with the event so a later comparison
+     of planned against actual does not depend on the stops still being
+     unchanged. */
+  const planned = await db.prepare(
+    `SELECT COALESCE(SUM(load_je), 0) AS je FROM route_stops
+      WHERE route_id = ? AND load_index = ?`
+  ).bind(routeId, loadIndex).first();
+
+  const ts = nowIso();
+  /* CHECKING THEN INSERTING IS NOT IDEMPOTENT ON ITS OWN.
+
+     The replay check above is a read, and a phone flushing its outbox twice at
+     once can pass it twice. `INSERT OR IGNORE` against the unique write-key
+     index makes the database the arbiter rather than the gap between two
+     statements — the same defect Codex found in the 5.0H.15 compare-and-swap,
+     which only compared. The loser of the race gets the same honest answer the
+     replay path gives, instead of a 500 at a barn with one bar of signal. */
+  const res = await db.prepare(
+    `INSERT OR IGNORE INTO route_load_events
+       (id, route_id, driver_id, delivery_date, load_index, event, planned_je,
+        note, write_key, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(newId('rle'), routeId, who.driverId, route.route_date, loadIndex, event,
+    planned ? Number(planned.je) : null,
+    String(body.note || '').trim() || null, writeKey || null, ts).run();
+
+  const wrote = !!(res && res.meta && res.meta.changes);
+  if (!wrote && writeKey) {
+    const seen = await db.prepare(
+      `SELECT created_at FROM route_load_events WHERE write_key = ?`
+    ).bind(writeKey).first();
+    return ok({ recorded: false, already_recorded: true,
+      at: seen ? seen.created_at : null, event, load_index: loadIndex,
+      note: 'Already recorded. Nothing was written a second time.' });
+  }
+
+  return ok({ recorded: true, event, load_index: loadIndex, at: ts });
+});

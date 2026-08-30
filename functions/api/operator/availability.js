@@ -1,0 +1,300 @@
+/* /api/operator/availability — the group-chat workflow, recorded.
+
+     GET  ?date=YYYY-MM-DD  → each driver's state + the copy-paste group message
+     POST { date, driver_id, response: YES|NO }        → record an answer
+     POST { date, driver_id, alt_start, alt_end }      → propose a different window
+     POST { date, driver_id, accept_alt: true }        → the driver accepted it
+     POST { date, requested_start, estimated_end, scope: PREFERRED|ALL }
+            → record who has been asked. SENDS NOTHING.
+
+   The end time is an ESTIMATE. A normal overrun (7:00 becoming 7:20) is fine and
+   is not treated as a broken commitment. An operator-proposed alternate window
+   stays PROPOSED until the driver actually accepts — never assumed. */
+
+import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mjs';
+import { requireOperator } from '../../_lib/guard.mjs';
+import { newId, nowIso, audit } from '../../_lib/db.mjs';
+import { availabilityMessage, alternateWindowMessage } from '../../_lib/recommend.mjs';
+
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+function dayLabel(iso) {
+  const d = new Date(iso + 'T12:00:00Z');
+  return isNaN(d.getTime()) ? iso : DAY_NAMES[d.getUTCDay()];
+}
+function pretty(hhmm) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || ''));
+  if (!m) return hhmm || '';
+  let h = Number(m[1]); const ap = h >= 12 ? 'PM' : 'AM';
+  if (h === 0) h = 12; else if (h > 12) h -= 12;
+  return h + ':' + m[2] + ' ' + ap;
+}
+
+export const onRequestGet = handler(async (context) => {
+  const { denied, actor } = await requireOperator(context); if (denied) return denied;
+  const db = requireDb(context.env);
+  const url = new URL(context.request.url);
+  const date = url.searchParams.get('date');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) return badRequest('date=YYYY-MM-DD is required');
+
+  const { results = [] } = await db.prepare(
+    `SELECT d.id AS driver_id, d.display_name, d.driver_tier, d.training_status,
+            d.preferred_group, d.role,
+            a.id AS availability_id, a.requested_start, a.estimated_end, a.response,
+            a.responded_at, a.updated_at AS asked_at, a.source, a.note,
+            a.alt_start, a.alt_end, a.alt_status
+       FROM drivers d
+       LEFT JOIN driver_availability a ON a.driver_id = d.id AND a.delivery_date = ?
+      WHERE d.active = 1
+      ORDER BY d.driver_tier, d.display_name`
+  ).bind(date).all();
+
+  const anyAsked = results.find((r) => r.requested_start);
+  const start = (anyAsked && anyAsked.requested_start) || '08:00';
+  const end = (anyAsked && anyAsked.estimated_end) || '15:00';
+
+  /* The staged state, computed once here so the screen does not have to invent
+     a timer of its own. */
+  const drives = (r) => {
+    const role = String(r.role || '').toUpperCase();
+    return role === '' || role === 'DRIVER' || role === 'BOTH';
+  };
+  const drivers = results.filter(drives);
+  const waiting = drivers.filter((r) => r.response === 'PENDING');
+  const yes = drivers.filter((r) => r.response === 'YES');
+  const no = drivers.filter((r) => r.response === 'NO');
+  const notAsked = drivers.filter((r) => !r.response || r.response === 'NOT_ASKED');
+  const preferredNotAsked = notAsked.filter((r) => r.preferred_group);
+  const othersNotAsked = notAsked.filter((r) => !r.preferred_group);
+
+  const askedAt = drivers
+    .map((r) => r.asked_at)
+    .filter(Boolean)
+    .sort()[0] || null;
+
+  /* Thirty minutes is the business rule: ask the preferred group, give them a
+     real chance to answer, widen only if coverage is still short. */
+  const WIDEN_AFTER_MINUTES = 30;
+  let widenAt = null;
+  if (askedAt) widenAt = new Date(new Date(askedAt).getTime() + WIDEN_AFTER_MINUTES * 60000).toISOString();
+
+  const stage = waiting.length === 0 && yes.length === 0 && no.length === 0
+    ? 'NOT_STARTED'
+    : (othersNotAsked.length > 0 ? 'PREFERRED_ASKED' : 'EVERYONE_ASKED');
+
+  return ok({
+    delivery_date: date,
+    stage,
+    counts: {
+      waiting_for_reply: waiting.length,
+      available: yes.length,
+      not_available: no.length,
+      not_asked: notAsked.length,
+      preferred_not_asked: preferredNotAsked.length,
+      others_not_asked: othersNotAsked.length
+    },
+    asked_at: askedAt,
+    widen_after: widenAt,
+    widen_would_ask: othersNotAsked.length,
+    proposed_start: start,
+    estimated_end: end,
+    /* Repeated in the payload because the single most important fact about this
+       screen is that it does not send anything. */
+    sends_message: false,
+    group_message: availabilityMessage({
+      dayLabel: dayLabel(date), startTime: pretty(start), estimatedEnd: pretty(end)
+    }),
+    note_for_operator: 'The end time is an estimate. A normal overrun of ~20 minutes is fine — it is not a broken promise.',
+    preferred_group_window_minutes: 30,
+    /* Stored values stay as they are; the screen shows words a person uses. */
+    response_labels: {
+      NOT_ASKED: 'NOT ASKED',
+      PENDING: 'WAITING FOR REPLY',
+      YES: 'AVAILABLE',
+      NO: 'NOT AVAILABLE',
+      ALT_PROPOSED: 'ALTERNATE TIME PROPOSED'
+    },
+    drivers: results.map((r) => ({
+      ...r,
+      response: r.response || 'NOT_ASKED',
+      alternate_message: (r.alt_start && r.alt_end)
+        ? alternateWindowMessage({ startTime: pretty(r.alt_start), estimatedEnd: pretty(r.alt_end) })
+        : null
+    })),
+    accepted: results.filter((r) => r.response === 'YES').length,
+    pending: results.filter((r) => r.response === 'PENDING').length,
+    declined: results.filter((r) => r.response === 'NO').length
+  });
+});
+
+export const onRequestPost = handler(async (context) => {
+  const { denied, actor } = await requireOperator(context); if (denied) return denied;
+  const db = requireDb(context.env);
+  const body = await readJson(context.request);
+  if (body === null) return badRequest('Body is not valid JSON');
+  const date = String(body.date || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return badRequest('date=YYYY-MM-DD is required');
+  const ts = nowIso();
+
+  async function upsert(driverId, fields) {
+    const existing = await db.prepare(
+      `SELECT * FROM driver_availability WHERE delivery_date = ? AND driver_id = ?`
+    ).bind(date, driverId).first();
+    if (!existing) {
+      await db.prepare(
+        `INSERT INTO driver_availability
+           (id, driver_id, delivery_date, requested_start, estimated_end, response, responded_at,
+            source, note, alt_start, alt_end, alt_status, alt_proposed_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(newId('avl'), driverId, date,
+        fields.requested_start || null, fields.estimated_end || null,
+        fields.response || 'PENDING', fields.responded_at || null,
+        fields.source || 'GROUP_CHAT', fields.note || null,
+        fields.alt_start || null, fields.alt_end || null,
+        fields.alt_status || null, fields.alt_proposed_at || null, ts, ts).run();
+      return;
+    }
+    const merged = {
+      requested_start: fields.requested_start !== undefined ? fields.requested_start : existing.requested_start,
+      estimated_end: fields.estimated_end !== undefined ? fields.estimated_end : existing.estimated_end,
+      response: fields.response !== undefined ? fields.response : existing.response,
+      responded_at: fields.responded_at !== undefined ? fields.responded_at : existing.responded_at,
+      source: fields.source !== undefined ? fields.source : existing.source,
+      note: fields.note !== undefined ? fields.note : existing.note,
+      alt_start: fields.alt_start !== undefined ? fields.alt_start : existing.alt_start,
+      alt_end: fields.alt_end !== undefined ? fields.alt_end : existing.alt_end,
+      alt_status: fields.alt_status !== undefined ? fields.alt_status : existing.alt_status,
+      alt_proposed_at: fields.alt_proposed_at !== undefined ? fields.alt_proposed_at : existing.alt_proposed_at
+    };
+    await db.prepare(
+      `UPDATE driver_availability
+          SET requested_start = ?, estimated_end = ?, response = ?, responded_at = ?,
+              source = ?, note = ?, alt_start = ?, alt_end = ?, alt_status = ?,
+              alt_proposed_at = ?, updated_at = ?
+        WHERE id = ?`
+    ).bind(merged.requested_start, merged.estimated_end, merged.response, merged.responded_at,
+      merged.source, merged.note, merged.alt_start, merged.alt_end, merged.alt_status,
+      merged.alt_proposed_at, ts, existing.id).run();
+  }
+
+  /* RECORDING WHO HAS BEEN ASKED. This sends nothing.
+
+     5.0H.2: the old single action marked EVERY active driver as pending on the
+     first tap, under a button that said "OPEN THE ROUND". Two problems with
+     that. It skipped the staged outreach the business actually uses — ask the
+     preferred drivers, give them half an hour, widen only if coverage is still
+     short — and the wording did not tell the owner what the tap would do.
+
+     Now there are two explicit steps: `scope: 'PREFERRED'` (the default) and
+     `scope: 'ALL'`, which is a separate deliberate choice. Neither sends a
+     message; the Operator copies the text and sends it themselves. */
+  if (body.ask_all || body.scope) {
+    /* `ask_all: true` is the old shape and it always meant EVERYONE. Quietly
+       re-reading it as "the preferred group" would have changed what an
+       existing caller does without that caller changing a line — the sort of
+       silent narrowing that shows up as three drivers who were never asked.
+       The legacy flag keeps its old meaning; `scope` is the new explicit one. */
+    const scope = String(body.scope || (body.ask_all ? 'ALL' : '')).toUpperCase();
+    if (['PREFERRED', 'ALL'].indexOf(scope) === -1) {
+      return badRequest('scope must be PREFERRED or ALL');
+    }
+
+    /* Splitters are never asked to drive. */
+    const whereRole = `(role IS NULL OR role IN ('DRIVER', 'BOTH'))`;
+    const sql = scope === 'PREFERRED'
+      ? `SELECT id FROM drivers WHERE active = 1 AND preferred_group = 1 AND ${whereRole}`
+      : `SELECT id FROM drivers WHERE active = 1 AND ${whereRole}`;
+    const { results: drivers = [] } = await db.prepare(sql).all();
+
+    /* Already-answered drivers are left completely alone: widening must not
+       wipe a YES or a NO somebody already gave. */
+    const { results: existingRows = [] } = await db.prepare(
+      `SELECT driver_id, response FROM driver_availability WHERE delivery_date = ?`
+    ).bind(date).all();
+    const answered = new Set(existingRows
+      .filter((r) => r.response === 'YES' || r.response === 'NO')
+      .map((r) => r.driver_id));
+
+    let changed = 0, leftAlone = 0;
+    for (const d of drivers) {
+      if (answered.has(d.id)) { leftAlone++; continue; }
+      await upsert(d.id, {
+        requested_start: body.requested_start || '08:00',
+        estimated_end: body.estimated_end || '15:00',
+        response: 'PENDING', source: body.source || 'GROUP_CHAT'
+      });
+      changed++;
+    }
+
+    await audit(db, {
+      actorType: 'OPERATOR', actorId: (actor && actor.identity) || 'operator',
+      action: scope === 'ALL' ? 'AVAILABILITY_WIDENED' : 'AVAILABILITY_ASK_PREFERRED',
+      entityType: 'availability', entityId: date,
+      after: { scope, marked_waiting: changed, already_answered: leftAlone }
+    });
+
+    return ok({
+      scope,
+      asked: changed,
+      marked_waiting: changed,
+      already_answered_left_alone: leftAlone,
+      delivery_date: date,
+      requested_start: body.requested_start || '08:00',
+      estimated_end: body.estimated_end || '15:00',
+      /* Said in the response as well as the UI, so no caller can mistake this
+         for a send. */
+      message_sent: false,
+      note: 'Recorded as waiting for a reply. No text was sent — copy the message and send it yourself.'
+    });
+  }
+
+  const driverId = String(body.driver_id || '').trim();
+  if (!driverId) return badRequest('driver_id is required');
+
+  if (body.accept_alt) {
+    const existing = await db.prepare(
+      `SELECT * FROM driver_availability WHERE delivery_date = ? AND driver_id = ?`
+    ).bind(date, driverId).first();
+    if (!existing || !existing.alt_start) return badRequest('No alternate window has been proposed for that driver');
+    /* Acceptance moves the real window; it is only ever recorded on a real yes. */
+    await upsert(driverId, {
+      requested_start: existing.alt_start, estimated_end: existing.alt_end,
+      response: 'YES', responded_at: ts, alt_status: 'ACCEPTED'
+    });
+
+    await audit(db, { actorType: 'OPERATOR', actorId: (actor && actor.identity) || 'operator', action: 'AVAILABILITY_ALT_ACCEPTED',
+      entityType: 'availability', entityId: driverId, after: { date, start: existing.alt_start, end: existing.alt_end } });
+    return ok({ driver_id: driverId, response: 'YES', window: { start: existing.alt_start, end: existing.alt_end } });
+  }
+
+  if (body.alt_start || body.alt_end) {
+    await upsert(driverId, {
+      alt_start: body.alt_start || null, alt_end: body.alt_end || null,
+      alt_status: 'PROPOSED', alt_proposed_at: ts
+    });
+    return ok({
+      driver_id: driverId, alt_status: 'PROPOSED',
+      draft_message: alternateWindowMessage({ startTime: pretty(body.alt_start), estimatedEnd: pretty(body.alt_end) }),
+      note: 'Still PENDING until the driver actually accepts.'
+    });
+  }
+
+  const response = String(body.response || '').toUpperCase();
+  if (['YES', 'NO', 'PENDING'].indexOf(response) === -1) return badRequest('response must be YES, NO or PENDING');
+  await upsert(driverId, {
+    response,
+    responded_at: response === 'PENDING' ? null : ts,
+    requested_start: body.requested_start,
+    estimated_end: body.estimated_end,
+    source: body.source || 'GROUP_CHAT',
+    note: body.note
+  });
+  /* No revision bump here since 0016: the availability write above fires a
+     database trigger that advances the global planning authority inside its own
+     transaction — which is what turns "they withdrew" into REPLAN REQUIRED for
+     any plan already on a screen. Endpoint code advancing the counter in a
+     second call was the model that left eight writer classes uncovered. */
+
+  await audit(db, { actorType: 'OPERATOR', actorId: (actor && actor.identity) || 'operator', action: 'AVAILABILITY_' + response,
+    entityType: 'availability', entityId: driverId, after: { date, response } });
+  return ok({ driver_id: driverId, delivery_date: date, response });
+});

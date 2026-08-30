@@ -1,0 +1,215 @@
+/**
+ * The optimizer's world.
+ *
+ * Nothing in this directory imports Prisma, React, or the network. It takes a
+ * plain OptInput and returns a plain Solution, which makes the engine testable
+ * and replaceable — a better solver can be dropped in behind the same types.
+ */
+
+import type { Assumptions } from "../domain/assumptions.ts";
+import type { DriverPreference } from "../domain/types.ts";
+import type { TravelMatrix } from "../routing/types.ts";
+
+export interface OptStop {
+  orderId: string;
+  /** Index into the travel matrix. */
+  pointIndex: number;
+  juniorEquivalent: number;
+  serviceMinutes: number;
+  /** Operator's extra-time allowance, already included in serviceMinutes. */
+  extraServiceMinutes: number;
+  /** Windows we may not violate (HARD, confirmed boundaries, or PROMISED). */
+  hardStart: number | null;
+  hardEnd: number | null;
+  /**
+   * Union of feasible arrival intervals, sorted and disjoint. Null means
+   * unconstrained. "9 to noon or 3 to 6" is two entries here — the scheduler
+   * picks whichever works, and never intersects them into an impossible window.
+   */
+  hardIntervals: Array<{ start: number; end: number }> | null;
+  /** True when the binding window is a promise the operator actually made. */
+  isCommitted: boolean;
+  /** Windows we would like to hit but may move. Costed, not enforced. */
+  softStart: number | null;
+  softEnd: number | null;
+  presenceRequired: boolean;
+  /**
+   * True when this stop's pin is a town-centroid guess or a failed geocode.
+   * The plan is still produced, but it says so — a route through a fake point
+   * must never look authoritative.
+   */
+  approximateLocation: boolean;
+  /** Display only. */
+  customerName: string;
+  city: string;
+  packageLabel: string;
+}
+
+export interface OptDriver {
+  driverId: string;
+  truckId: string;
+  capacityJuniors: number;
+  availableStart: number;
+  availableEnd: number;
+  /* True only when the driver actually committed to that finish time. An
+     estimated end is costed, not enforced — see schedule.ts. */
+  availableEndIsHard?: boolean;
+  /** Hard ceiling on paid minutes, from the driver's max desired hours. */
+  maxPaidMinutes: number | null;
+  preference: DriverPreference;
+  /**
+   * Cash, checks, equipment and leftover wood normally bring a driver home.
+   * False only when the operator has approved an exception for this day.
+   */
+  returnToBarnRequired: boolean;
+  driverName: string;
+  truckName: string;
+}
+
+export interface OptLoadPoint {
+  id: string;
+  pointIndex: number;
+  /**
+   * SUPPLIER is present so the optimizer can refuse it: wood is bought there,
+   * carried to the barn on the trailer, and only then becomes deliverable.
+   */
+  kind: "BARN" | "SUPPLIER" | "STAGING" | "OTHER";
+  isHomeBase: boolean;
+  loadMinutesBase: number;
+  loadMinutesPerJE: number;
+  /** STAGING only: when the wood is actually there. */
+  availableFrom: number | null;
+  availableTo: number | null;
+  /** STAGING only: how much wood is staged, in Junior-equivalents. */
+  juniorsAvailable: number | null;
+  /** null = any driver may use it. */
+  allowedDriverIds: string[] | null;
+  /**
+   * STAGING only: what it costs the operator to put the wood there. The wood
+   * never appears by magic — somebody drives it out on the trailer, and that
+   * trip is always shown next to what the drivers save.
+   */
+  stagingTripMinutes: number | null;
+  requiresTrailer: boolean;
+  name: string;
+}
+
+/** A load or stop the operator has pinned. Survives every re-optimization. */
+export interface SeedLoad {
+  key: string;
+  driverId: string;
+  loadPointId: string;
+  locked: boolean;
+  stops: Array<{ orderId: string; locked: boolean }>;
+}
+
+export interface OptInput {
+  matrix: TravelMatrix;
+  /**
+   * The geographic points behind the matrix indices, when known. The engine
+   * never reads them; the final-route refinement and the map do.
+   */
+  points?: Array<{ lat: number; lng: number }>;
+  stops: OptStop[];
+  drivers: OptDriver[];
+  loadPoints: OptLoadPoint[];
+  homeBaseId: string;
+  assumptions: Assumptions;
+  /** Weight overrides for alternative plan profiles. */
+  weights: OptWeights;
+  /** Previously-planned structure, used only to honor locks. */
+  seed?: SeedLoad[];
+}
+
+export interface OptWeights {
+  fairnessSpreadToleranceHours: number;
+  fairnessPenaltyPerHour: number;
+  preferenceValuePerHour: Record<string, number>;
+  softWindowPenaltyPerMinute: number;
+  unassignedOrderPenalty: number;
+}
+
+export function weightsFromAssumptions(a: Assumptions): OptWeights {
+  return {
+    fairnessSpreadToleranceHours: a.fairnessSpreadToleranceHours,
+    fairnessPenaltyPerHour: a.fairnessPenaltyPerHour,
+    preferenceValuePerHour: a.preferenceValuePerHour,
+    softWindowPenaltyPerMinute: a.softWindowPenaltyPerMinute,
+    unassignedOrderPenalty: a.unassignedOrderPenalty,
+  };
+}
+
+// --- solution ---------------------------------------------------------------
+
+export interface SolLoad {
+  loadPointId: string;
+  /** Indices into OptInput.stops. */
+  stops: number[];
+  /**
+   * Stops pinned to this driver. They may be resequenced, and may move between
+   * this driver's own loads, but they never end up with a different driver —
+   * which is the decision the operator actually made when he pinned them.
+   */
+  lockedStops: number[];
+  /** The whole load is pinned: driver, truck, contents, load point and order. */
+  locked: boolean;
+}
+
+export interface Solution {
+  /** driverLoads[d] is driver d's ordered list of loads for the day. */
+  driverLoads: SolLoad[][];
+  unassigned: number[];
+}
+
+export function emptySolution(driverCount: number): Solution {
+  return {
+    driverLoads: Array.from({ length: driverCount }, () => []),
+    unassigned: [],
+  };
+}
+
+export function cloneSolution(s: Solution): Solution {
+  return {
+    driverLoads: s.driverLoads.map((loads) =>
+      loads.map((l) => ({
+        loadPointId: l.loadPointId,
+        stops: l.stops.slice(),
+        // Always copied, never shared. Local-search moves mutate these arrays,
+        // so handing out a shared "empty" array to save an allocation would let
+        // one candidate's pin leak into every other candidate.
+        lockedStops: l.lockedStops.slice(),
+        locked: l.locked,
+      })),
+    ),
+    unassigned: s.unassigned.slice(),
+  };
+}
+
+export function newLoad(loadPointId: string): SolLoad {
+  return { loadPointId, stops: [], lockedStops: [], locked: false };
+}
+
+/** A load the operator has pinned wholesale may not be touched at all. */
+export function canModifyLoad(load: SolLoad): boolean {
+  return !load.locked;
+}
+
+/** A pinned stop stays with its driver and its load. */
+export function canRemoveStop(load: SolLoad, stopIndex: number): boolean {
+  return !load.locked && !load.lockedStops.includes(stopIndex);
+}
+
+/** Drop loads that ended up with no stops. Never drops a locked load. */
+export function pruneEmptyLoads(s: Solution): void {
+  for (const loads of s.driverLoads) {
+    for (let i = loads.length - 1; i >= 0; i--) {
+      if (loads[i].stops.length === 0 && !loads[i].locked) loads.splice(i, 1);
+    }
+  }
+}
+
+export function totalStopCount(s: Solution): number {
+  let n = 0;
+  for (const loads of s.driverLoads) for (const l of loads) n += l.stops.length;
+  return n;
+}

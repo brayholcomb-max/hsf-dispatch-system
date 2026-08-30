@@ -1,0 +1,384 @@
+/* /api/operator/money-by-driver — one card per driver, no arithmetic required.
+
+   The existing MONEY screen answers "how much money is out there" in global
+   buckets. The Operator's actual question at 6pm is smaller and more specific:
+   *this driver is standing in front of me — what should they be handing over,
+   what have they handed over, and what is still missing.*
+
+   Two rules that decide everything here:
+
+     THE FROZEN AMOUNT IS THE AMOUNT. Every completed stop is worth what its
+     own snapshot said when the driver received it — the exact item lines and
+     the standards revision of that morning. A later price change never
+     rewrites what Saturday was worth, and a MIXED order is summed from its
+     lines rather than re-derived from the legacy `package` projection, which
+     for a mixed order means nothing at all.
+
+     TIPS ARE THE DRIVER'S. They never enter an HSF total, an expected figure,
+     or an outstanding balance. A tip appearing in "outstanding" would be the
+     app asking a driver to hand over their own money.
+
+     GET ?date=YYYY-MM-DD */
+
+import { handler, ok, requireDb } from '../../_lib/http.mjs';
+import { requireOperator } from '../../_lib/guard.mjs';
+import { getStandardsByRev } from '../../_lib/standards.mjs';
+import { priceItems, normalizeItems } from '../../_lib/order-items.mjs';
+
+const METHODS = ['CASH', 'CHECK', 'VENMO', 'ZELLE'];
+const PHYSICAL = new Set(['CASH', 'CHECK']);
+const money = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
+
+export const onRequestGet = handler(async (context) => {
+  const { denied } = await requireOperator(context);
+  if (denied) return denied;
+  const db = requireDb(context.env);
+  const url = new URL(context.request.url);
+  const date = url.searchParams.get('date') || new Date().toISOString().slice(0, 10);
+
+  const { results: rows = [] } = await db.prepare(
+    `SELECT s.id AS route_stop_id, s.status AS stop_status, s.standards_rev,
+            s.operational_snapshot_json,
+            o.id AS order_id, o.customer_name, o.package, o.service,
+            o.amount_due_cents, o.amount_override_cents, s.finalized_amount_cents,
+            r.driver_id, d.display_name AS driver_name,
+            p.method, p.verified_amount_cents, p.reconciliation_status,
+            p.custody_state, p.tip_cents
+       FROM route_stops s
+       JOIN routes r ON r.id = s.route_id
+       JOIN orders o ON o.id = s.order_id
+       LEFT JOIN drivers d ON d.id = r.driver_id
+       LEFT JOIN payment_status p ON p.route_stop_id = s.id
+      WHERE r.route_date = ? AND r.status != 'CANCELED'
+      ORDER BY d.display_name, s.stop_sequence`
+  ).bind(date).all();
+
+  const byDriver = new Map();
+
+  for (const row of rows) {
+    /* An unfinished or canceled delivery is not money. Counting it would make
+       every Saturday afternoon look like a shortfall.
+
+       The stored value is 'COMPLETE' — this read 'COMPLETED' in the first
+       draft, so EVERY completed delivery was skipped and every card came back
+       empty. It went unnoticed because the test it was written against never
+       completed a delivery. Both halves of that were Codex findings. */
+    if (row.stop_status !== 'COMPLETE') continue;
+
+    let snap = {};
+    try { snap = row.operational_snapshot_json ? JSON.parse(row.operational_snapshot_json) : {}; }
+    catch { snap = {}; }
+
+    /* THE FROZEN MIXED AMOUNT. The snapshot's item lines priced at the
+       snapshot's own standards revision — not `orders.package`, which reads
+       'MIXED' and prices as nothing meaningful. */
+    let expected = 0;
+    let lines = null;
+    const std = await getStandardsByRev(db, row.standards_rev);
+    const snapItems = Array.isArray(snap.items) ? snap.items : null;
+
+    /* THE ONE AUTHORITY, NOT A FOURTH OPINION (5.0H.21, Part 2).
+
+       This re-priced the SNAPSHOT'S item lines from scratch and never looked at
+       `route_stop_amendments`. So a mixed order the driver corrected at the door
+       showed the pre-correction price here while the phone showed the corrected
+       one — the Operator reconciling money against a figure the customer was
+       never charged.
+
+       `finalized_amount_cents` is what approval froze, or what a correction
+       superseded it with. When it is present it IS the answer, and the item
+       lines below are shown for context rather than recomputed into a price. */
+    if (row.finalized_amount_cents !== null && row.finalized_amount_cents !== undefined) {
+      expected = Number(row.finalized_amount_cents);
+      if (snapItems && snapItems.length) {
+        const norm = normalizeItems(snapItems);
+        lines = norm.items.map((i) => ({
+          package: i.package, quantity: i.quantity, custom_pieces: i.custom_pieces }));
+      }
+    } else if (snapItems && snapItems.length) {
+      const norm = normalizeItems(snapItems);
+      const priced = priceItems(std, norm.items, { service: snap.service || row.service });
+      expected = Number(priced.amount_due_cents || 0);
+      lines = norm.items.map((i) => ({
+        package: i.package, quantity: i.quantity, custom_pieces: i.custom_pieces }));
+    } else {
+      /* Legacy stop with no item lines in its snapshot. Its own stamped amount
+         is still the honest answer for that day. */
+      expected = Number(row.amount_override_cents != null
+        ? row.amount_override_cents : (row.amount_due_cents || 0));
+    }
+    /* AN OVERRIDE DOES NOT OUTRANK THE FINALIZED AMOUNT (5.0H.21).
+
+       This applied `orders.amount_override_cents` unconditionally, AFTER the
+       finalized amount had been read — so a mutable order field silently
+       overwrote the one authority, and a door-side correction was lost again on
+       exactly the orders that carry an override.
+
+       An override is a human decision about the BOOKED price, and approval
+       folds it into the finalized amount when the day is frozen. It only
+       applies here for a legacy stop that has no finalized amount at all. */
+    if (row.amount_override_cents != null &&
+        (row.finalized_amount_cents === null || row.finalized_amount_cents === undefined)) {
+      expected = Number(row.amount_override_cents);
+    }
+
+    const key = row.driver_id || 'UNASSIGNED';
+    if (!byDriver.has(key)) {
+      byDriver.set(key, {
+        driver_id: row.driver_id, driver_name: row.driver_name || 'Unassigned',
+        deliveries: 0, expected_cents: 0,
+        by_method: { CASH: 0, CHECK: 0, VENMO: 0, ZELLE: 0, UNRECORDED: 0 },
+        reconciled_cents: 0, collected_cents: 0, outstanding_cents: 0,
+        physical_with_driver_cents: 0,
+        needs_verification: [], unpaid: [], mismatches: [], short_paid: [],
+        written_off: [], written_off_cents: 0,
+        tips_cents: 0
+      });
+    }
+    const card = byDriver.get(key);
+    card.deliveries += 1;
+    card.expected_cents += expected;
+
+    const method = String(row.method || '').toUpperCase();
+    const bucket = METHODS.indexOf(method) === -1 ? 'UNRECORDED' : method;
+    card.by_method[bucket] += expected;
+
+    /* Tips are counted so the Operator can SEE them, and are deliberately kept
+       out of every HSF figure below. */
+    card.tips_cents += Number(row.tip_cents || 0);
+
+    /* A REPORTED ZERO IS NOT THE SAME AS NOTHING REPORTED.
+
+       `Number(x || 0)` collapses them, and every branch below then treats a
+       confirmed $0 receipt as "no figure given" and substitutes the full
+       expected amount. On a $590 delivery that reports $590 collected and $0
+       outstanding — the customer's debt erased by somebody recording that they
+       paid nothing. (Codex audit, 5.0H.21.) */
+    const reported = row.verified_amount_cents === null ||
+      row.verified_amount_cents === undefined ? null : Number(row.verified_amount_cents);
+    const verified = reported === null ? 0 : reported;
+    const status = String(row.reconciliation_status || 'PENDING').toUpperCase();
+
+    /* WHAT THE CUSTOMER HAS PAID IS NOT THE SAME QUESTION AS WHETHER THE MONEY
+       HAS REACHED THE BARN (5.0H.21, Part 2).
+
+       `outstanding_cents` was `expected - reconciled`, and `reconciled` only
+       counted a payment once its status reached VERIFIED or RECONCILED. Cash a
+       driver had collected and reported sat in neither: not reconciled, not
+       unpaid (a method was recorded), not needing verification (cash is
+       physical). So $300 collected against a $590 delivery reported $590
+       outstanding — the customer shown as owing money they had already handed
+       over, on a screen used to chase people.
+
+       Two different, truthful numbers now: COLLECTED is what customers have
+       actually paid, and drives the outstanding balance; RECONCILED stays what
+       has been confirmed at the barn, and `physical_with_driver_cents` already
+       tracks what is still in a driver's pocket.
+
+       Collected covers both ways money is known to have changed hands: a driver
+       reporting the amount they took, and the Operator confirming receipt
+       without re-typing a figure. Counted once either way. */
+    /* A WRITE-OFF IS A DECISION THE WHOLE SCREEN HAS TO RESPECT.
+
+       The global money screen was taught this and the per-driver card was not,
+       so writing off a $295 delivery left THIS card showing $295 outstanding
+       with CHECK THIS ONE — and the driver who took the run getting asked about
+       money the Operator had decided to stop chasing. Two screens, one decision,
+       and only one of them told. (Codex audit round 5, 5.0H.21.) */
+    const wasWrittenOff = method === 'WRITTEN_OFF';
+    const settledHere = status === 'VERIFIED' || status === 'RECONCILED';
+    /* A figure the driver or Operator actually reported wins — including zero.
+       Only when NO figure was given does a settled status imply the full
+       amount, which is the "confirmed received, nobody retyped it" case. */
+    const collectedHere = reported !== null ? reported : (settledHere ? expected : 0);
+    card.collected_cents += collectedHere;
+
+    if (status === 'VERIFIED' || status === 'RECONCILED') {
+      card.reconciled_cents += reported !== null ? reported : expected;
+      if (!wasWrittenOff && reported !== null && Math.abs(verified - expected) > 0) {
+        card.mismatches.push({
+          route_stop_id: row.route_stop_id,
+          order_id: row.order_id, customer_name: row.customer_name,
+          expected_cents: expected, recorded_cents: verified,
+          difference_cents: verified - expected, method: bucket,
+          what: row.customer_name + ' — expected ' + money(expected) +
+            ', recorded ' + money(verified) + '.' +
+            (verified === 0
+              ? ' Nothing was recognised for this delivery.'
+              : ''),
+          /* CASH IS NOT VERIFIED IN AN ACCOUNT. This offered one action for
+             every mismatch, and it posted ELECTRONIC_VERIFIED — which sets the
+             custody state to N/A, so confirming a CASH discrepancy quietly
+             erased the record of who was holding the notes. */
+          is_physical: PHYSICAL.has(bucket),
+          action: verified === 0
+            ? 'CHECK THIS ONE'
+            : (PHYSICAL.has(bucket) ? 'CONFIRM WHAT WAS TAKEN' : 'CONFIRM THE CORRECT AMOUNT')
+        });
+      }
+    } else if (!method || method === 'UNPAID') {
+      /* A DRIVER SAYING "THEY DIDN'T PAY" IS NOT AN UNCONFIRMED TRANSFER.
+
+         `UNPAID` is a method the phone can report, and it is not in METHODS, so
+         it bucketed to UNRECORDED, failed the PHYSICAL test, and landed in
+         NEEDS VERIFICATION — telling the Operator to "check UNRECORDED and
+         confirm" a payment that the driver had explicitly reported did not
+         happen. There is no account to check. It belongs with the unpaid, which
+         is the list that gets chased. */
+      card.unpaid.push({
+        route_stop_id: row.route_stop_id,
+        order_id: row.order_id, customer_name: row.customer_name,
+        expected_cents: expected, lines,
+        what: row.customer_name + ' — ' + money(expected) +
+          (method === 'UNPAID'
+            ? ', reported UNPAID by the driver.'
+            : ' with no payment recorded.'),
+        who: (row.driver_name || 'the driver') + ' is responsible for following it up.',
+        action: 'RECORD OR CHASE THIS PAYMENT'
+      });
+    } else if (!PHYSICAL.has(bucket)) {
+      card.needs_verification.push({
+        route_stop_id: row.route_stop_id,
+        order_id: row.order_id, customer_name: row.customer_name,
+        method: bucket, expected_cents: expected,
+        what: row.customer_name + ' — ' + money(expected) + ' by ' + bucket +
+          ', not yet confirmed in the account.',
+        action: 'CHECK ' + bucket + ' AND CONFIRM'
+      });
+    }
+
+    /* WHAT IS IN THE DRIVER'S POCKET IS WHAT THEY TOOK, NOT WHAT WAS OWED.
+
+       This added the full expected amount. On a $590 delivery where the
+       customer handed over $300, the barn was told the driver is carrying $590
+       — so counting the cash comes up $290 short and the driver gets asked
+       about money the customer still owes. Two different people chased for the
+       same gap. (Codex audit, 5.0H.21.) */
+    /* THE CUSTODY STATE IS `RECEIVED`. THERE IS NO `HANDED_OVER`.
+
+       This compared against a state nothing ever writes — the schema comment in
+       0002 says WITH_DRIVER | RECEIVED | N/A, `money.js` writes RECEIVED, and
+       `events.js` reads RECEIVED. So the comparison was always true and cash
+       the Operator had already counted in and marked received stayed on the
+       card as "still with them", permanently. The driver gets asked for money
+       that is sitting in the barn. (Codex audit round 2, 5.0H.21.) */
+    if (PHYSICAL.has(bucket) && String(row.custody_state || '') !== 'RECEIVED') {
+      card.physical_with_driver_cents += collectedHere;
+    }
+
+    /* OUTSTANDING MONEY WITH NOBODY'S NAME ON IT CANNOT BE CHASED.
+
+       A customer who paid PART of the bill lands in none of the three lists
+       above: they are not unpaid (a method was recorded), they do not need
+       verification (cash is physical), and the mismatch branch only fires once
+       a payment is VERIFIED or RECONCILED. So the card said "$290 still
+       outstanding" and named nobody — on the screen whose entire purpose is
+       working out who to call.
+
+       This was hidden before this pass, because outstanding was
+       expected-minus-reconciled and therefore wrong in the same direction for
+       everyone. Making the total honest made the missing name visible. */
+    /* NOT ALSO A MISMATCH. A settled short payment is already listed above, and
+       counting it in both put the same shortfall into `outstanding_named_cents`
+       twice — $245 outstanding reported as $490 named — and rendered two
+       controls for one stop. `short_paid` is for money taken but not yet
+       settled; `mismatches` is for money settled at the wrong figure. One stop,
+       one list. (Codex audit round 3, 5.0H.21.) */
+    if (wasWrittenOff) {
+      card.written_off_cents += Math.max(0, expected - collectedHere);
+      card.written_off.push({
+        route_stop_id: row.route_stop_id,
+        order_id: row.order_id, customer_name: row.customer_name,
+        expected_cents: expected, written_off_cents: Math.max(0, expected - collectedHere),
+        what: row.customer_name + ' — ' + money(Math.max(0, expected - collectedHere)) +
+          ' written off. Not being chased.'
+      });
+    }
+
+    if (!wasWrittenOff && !settledHere && collectedHere > 0 && collectedHere < expected) {
+      card.short_paid.push({
+        route_stop_id: row.route_stop_id,
+        order_id: row.order_id, customer_name: row.customer_name,
+        expected_cents: expected, collected_cents: collectedHere,
+        short_cents: expected - collectedHere, method: bucket,
+        what: row.customer_name + ' paid ' + money(collectedHere) + ' of ' +
+          money(expected) + ' — ' + money(expected - collectedHere) + ' still owed.',
+        who: (row.driver_name || 'the driver') + ' took the part payment.',
+        action: 'COLLECT THE REST OR WRITE IT OFF'
+      });
+    }
+  }
+
+  /* EVERY ACTIONABLE LINE CARRIES THE ID ITS BUTTON NEEDS.
+
+     `route_stop_id` was selected by the query and then left off every entry, so
+     the MONEY screen rendered MARK UNPAID / RESOLVE, I SEE THE PAYMENT and
+     CONFIRM THE CORRECT AMOUNT with an empty `data-stop` — three buttons on
+     Harlan's money screen that could not work. Found by following the wiring
+     from the endpoint to the button rather than by testing the endpoint alone,
+     which is the difference between a tested endpoint and a delivered
+     workflow. */
+  const drivers = [...byDriver.values()].map((c) => {
+    /* What the customers still owe, less what has been written off — a debt
+       the Operator has decided not to pursue is not an outstanding task, and
+       showing it as one is how the same delivery gets chased twice. It is
+       reported on its own line so it is visible rather than vanished. */
+    c.outstanding_cents = Math.max(0,
+      c.expected_cents - c.collected_cents - c.written_off_cents);
+    /* What has not yet been confirmed at the barn — a different problem, and
+       one the Operator solves by counting cash rather than by phoning anybody. */
+    c.unreconciled_cents = Math.max(0, c.collected_cents - c.reconciled_cents);
+    /* The one sentence the Operator reads first. */
+    c.summary = c.outstanding_cents === 0 && !c.unpaid.length && !c.needs_verification.length
+      ? 'All square — ' + money(c.expected_cents) + ' across ' + c.deliveries + ' deliveries.'
+      : money(c.outstanding_cents) + ' still outstanding of ' + money(c.expected_cents) + '.';
+    /* Every outstanding penny must be attributable to a named customer. If it
+       is not, the number is a mystery rather than a task, and this says so
+       instead of letting the Operator hunt for it. */
+    const named = c.unpaid.reduce((n, u) => n + Number(u.expected_cents || 0), 0) +
+      c.short_paid.reduce((n, u) => n + Number(u.short_cents || 0), 0) +
+      /* A settled payment recorded for LESS than the delivery was worth — a
+         write-off, or a confirmed short payment — is outstanding money with a
+         customer's name already on it. Leaving it out of this sum reported it
+         as unattributed and sent the Operator looking for a mystery. */
+      c.mismatches.reduce((n, m) =>
+        n + Math.max(0, Number(m.expected_cents || 0) - Number(m.recorded_cents || 0)), 0);
+    c.outstanding_named_cents = named;
+    c.outstanding_unattributed_cents = Math.max(0, c.outstanding_cents - named);
+    if (c.outstanding_unattributed_cents > 0) {
+      c.summary += ' ' + money(c.outstanding_unattributed_cents) +
+        ' of that is not tied to a named customer — open the day to see why.';
+    }
+    c.settled = c.outstanding_cents === 0 && !c.unpaid.length &&
+      !c.needs_verification.length && !c.mismatches.length && !c.short_paid.length;
+    c.display = {
+      cash: money(c.by_method.CASH), checks: money(c.by_method.CHECK),
+      venmo: money(c.by_method.VENMO), zelle: money(c.by_method.ZELLE),
+      expected: money(c.expected_cents), reconciled: money(c.reconciled_cents),
+      outstanding: money(c.outstanding_cents),
+      physical_with_driver: money(c.physical_with_driver_cents),
+      written_off: money(c.written_off_cents),
+      tips: money(c.tips_cents)
+    };
+    return c;
+  }).sort((a, b) => (b.outstanding_cents - a.outstanding_cents) ||
+    String(a.driver_name).localeCompare(String(b.driver_name)));
+
+  return ok({
+    delivery_date: date,
+    drivers,
+    totals: {
+      expected_cents: drivers.reduce((n, d) => n + d.expected_cents, 0),
+      reconciled_cents: drivers.reduce((n, d) => n + d.reconciled_cents, 0),
+      outstanding_cents: drivers.reduce((n, d) => n + d.outstanding_cents, 0),
+      deliveries: drivers.reduce((n, d) => n + d.deliveries, 0)
+    },
+    settled_drivers: drivers.filter((d) => d.settled).length,
+    exceptions_first: drivers.filter((d) => !d.settled).map((d) => d.driver_name),
+    tips_note: 'Tips are the driver’s money. They are shown here so you can see them, ' +
+      'and they are not part of any expected, reconciled or outstanding figure.',
+    basis: 'Every amount is the one frozen into that stop when the driver received it — ' +
+      'its own item lines at its own standards revision. A later price change never ' +
+      'rewrites what a past Saturday was worth.'
+  });
+});

@@ -1,0 +1,149 @@
+/* Regression tests for the v4 SMOOTH custom-order formula and money math.
+   Run:  node tests/pricing.test.js
+   No framework — exits non-zero on any failure. */
+
+'use strict';
+var P = require('../pricing.js');
+
+var failures = 0;
+function eq(label, actual, expected) {
+  var ok = actual === expected;
+  if (!ok) failures++;
+  console.log((ok ? 'PASS ' : 'FAIL ') + label + '  got=' + actual + ' expected=' + expected);
+}
+function ok(label, cond) {
+  if (!cond) failures++;
+  console.log((cond ? 'PASS ' : 'FAIL ') + label);
+}
+
+var CURRENT = {
+  FRESHMAN: { count: 20, price: 39 },
+  SOPHOMORE: { count: 70, price: 109 },
+  JUNIOR: { count: 210, price: 295 }
+};
+
+/* THE PRICES THE BUSINESS ACTUALLY USES, not the ones this file used to
+   compute. The website quotes these, and the owner's Revenue Track banks them:
+   Josh Yallingham $38.02 and Sarah Rollingham $106.27 are both real 2026 deliveries,
+   both paid at these figures. The old values (3803 / 10628 / 28763) rounded the
+   discounted total instead of the discount, which disagreed with every one of
+   those sources by a cent. */
+console.log('--- dumped discount matches the website and the Revenue Track ---');
+eq('$39 dumped  (Josh Yallingham, paid)', P.dumpedTotalCents(P.toCents(39)), 3802);
+eq('$109 dumped (Sarah Rollingham, paid)', P.dumpedTotalCents(P.toCents(109)), 10627);
+eq('$295 dumped (website quote)', P.dumpedTotalCents(P.toCents(295)), 28762);
+/* The rule itself, so a future edit cannot quietly go back to rounding the
+   total: the discount is rounded half-up and subtracted. */
+eq('the rule is discount-then-subtract', P.dumpedTotalCents(29500),
+   29500 - P.roundHalfUp(29500 * 0.025));
+
+console.log('--- smooth formula: the owner’s expected examples ---');
+eq('20 = $39.00', P.customTotalCents(20, CURRENT), 3900);
+eq('21 = $40.40', P.customTotalCents(21, CURRENT), 4040);
+eq('56 = $89.40', P.customTotalCents(56, CURRENT), 8940);
+eq('60 = $95.00', P.customTotalCents(60, CURRENT), 9500);
+eq('69 = $107.60', P.customTotalCents(69, CURRENT), 10760);
+eq('70 = $109.00', P.customTotalCents(70, CURRENT), 10900);
+eq('71 ≈ $110.33', P.customTotalCents(71, CURRENT), 11033);
+eq('190 ≈ $268.43', P.customTotalCents(190, CURRENT), 26843);
+eq('200 ≈ $281.71', P.customTotalCents(200, CURRENT), 28171);
+eq('209 ≈ $293.67', P.customTotalCents(209, CURRENT), 29367);
+eq('210 = $295.00', P.customTotalCents(210, CURRENT), 29500);
+eq('211 ≈ $296.40', P.customTotalCents(211, CURRENT), 29640);
+
+console.log('--- every boundary ±1 ---');
+eq('F-1 = 19', P.customTotalCents(19, CURRENT), P.roundHalfUp(19 * 3900 / 20));
+eq('F-1 literal', P.customTotalCents(19, CURRENT), 3705);
+eq('F = FP exactly', P.customTotalCents(20, CURRENT), 3900);
+eq('F+1', P.customTotalCents(21, CURRENT), 4040);
+eq('S-1 = 69', P.customTotalCents(69, CURRENT), 10760);
+eq('S = SP exactly', P.customTotalCents(70, CURRENT), 10900);
+eq('S+1 = 71', P.customTotalCents(71, CURRENT), 11033);
+eq('J-1 = 209', P.customTotalCents(209, CURRENT), 29367);
+eq('J = JP exactly', P.customTotalCents(210, CURRENT), 29500);
+eq('J+1 = 211', P.customTotalCents(211, CURRENT), 29640);
+eq('count 1', P.customTotalCents(1, CURRENT), 195);
+
+console.log('--- monotonic non-decreasing across 1..3J, and never above the next package ---');
+(function () {
+  var mono = true, capped = true, prev = 0;
+  for (var c = 1; c <= 3 * CURRENT.JUNIOR.count; c++) {
+    var t = P.customTotalCents(c, CURRENT);
+    if (t < prev) { mono = false; console.log('  monotonicity broken at ' + c + ': ' + t + ' < ' + prev); break; }
+    prev = t;
+    if (c < CURRENT.FRESHMAN.count && t > 3900) capped = false;
+    if (c < CURRENT.SOPHOMORE.count && t > 10900) capped = false;
+    if (c < CURRENT.JUNIOR.count && t > 29500) capped = false;
+  }
+  ok('monotonic over 1..' + (3 * CURRENT.JUNIOR.count), mono);
+  ok('fewer pieces never cost more than the next full package', capped);
+})();
+
+console.log('--- custom + preselected dumped ---');
+eq('60 dumped = 95.00 less 2.5%', P.dumpedTotalCents(P.customTotalCents(60, CURRENT)), 9500 - P.roundHalfUp(9500 * 0.025));
+eq('60 dumped literal', P.dumpedTotalCents(P.customTotalCents(60, CURRENT)), 9262);
+eq('120 base', P.customTotalCents(120, CURRENT), P.roundHalfUp(10900 + 50 * (29500 - 10900) / 140));
+eq('120 base literal', P.customTotalCents(120, CURRENT), 17543);
+eq('120 dumped literal', P.dumpedTotalCents(17543), 17543 - 439);
+
+console.log('--- segments / marginal rates ---');
+eq('segment 15', P.customSegment(15, CURRENT), 'UP_TO_F');
+eq('segment 45', P.customSegment(45, CURRENT), 'F_TO_S');
+eq('segment 100', P.customSegment(100, CURRENT), 'S_TO_J');
+eq('segment 250', P.customSegment(250, CURRENT), 'ABOVE_JUNIOR');
+eq('marginal rate 45 = $1.40/pc', Math.round(P.customRateCents(45, CURRENT)), 140);
+eq('marginal rate 100 ≈ $1.33/pc', Math.round(P.customRateCents(100, CURRENT)), 133);
+
+console.log('--- Better Value prompt ---');
+(function () {
+  var bv60 = P.betterValue(60, CURRENT);
+  ok('60 pieces triggers (85% of 70 = 59.5)', !!bv60 && bv60.pkg === 'SOPHOMORE');
+  eq('60: add pieces', bv60.addPieces, 10);
+  eq('60: add cents ($14.00 more)', bv60.addCents, 1400);
+  ok('59 pieces does not trigger', P.betterValue(59, CURRENT) === null);
+  var bv17 = P.betterValue(17, CURRENT);
+  ok('17 pieces → Freshman prompt', !!bv17 && bv17.pkg === 'FRESHMAN' && bv17.addPieces === 3);
+  var bv180 = P.betterValue(180, CURRENT);
+  ok('180 pieces → Junior prompt', !!bv180 && bv180.pkg === 'JUNIOR' && bv180.addPieces === 30);
+  ok('178 (< 85% of 210) does not trigger', P.betterValue(178, CURRENT) === null);
+  ok('215 (above Junior) does not trigger', P.betterValue(215, CURRENT) === null);
+  ok('exactly 70 skips Sophomore, no Junior trigger', P.betterValue(70, CURRENT) === null);
+})();
+
+console.log('--- Senior derives from Junior ---');
+eq('senior price = 3 x JP', P.seniorPriceCents(CURRENT), 88500);
+eq('senior count = 3 x J', P.seniorTotalCount(CURRENT), 630);
+
+console.log('--- changed package settings propagate ---');
+var CHANGED = {
+  FRESHMAN: { count: 25, price: 45 },
+  SOPHOMORE: { count: 80, price: 120 },
+  JUNIOR: { count: 200, price: 280 }
+};
+eq('changed: F=25 → $45.00', P.customTotalCents(25, CHANGED), 4500);
+eq('changed: 26 = 45 + 75/55', P.customTotalCents(26, CHANGED), P.roundHalfUp(4500 + 1 * (12000 - 4500) / 55));
+eq('changed: 26 literal', P.customTotalCents(26, CHANGED), 4636);
+eq('changed: S=80 → $120.00', P.customTotalCents(80, CHANGED), 12000);
+eq('changed: 81', P.customTotalCents(81, CHANGED), P.roundHalfUp(12000 + 1 * (28000 - 12000) / 120));
+eq('changed: 81 literal', P.customTotalCents(81, CHANGED), 12133);
+eq('changed: J=200 → $280.00', P.customTotalCents(200, CHANGED), 28000);
+eq('changed: 201', P.customTotalCents(201, CHANGED), 28140);
+eq('changed: senior 3 x JP', P.seniorPriceCents(CHANGED), 84000);
+(function () {
+  var mono = true, prev = 0;
+  for (var c = 1; c <= 3 * CHANGED.JUNIOR.count; c++) {
+    var t = P.customTotalCents(c, CHANGED);
+    if (t < prev) { mono = false; break; }
+    prev = t;
+  }
+  ok('changed settings stay monotonic over 1..600', mono);
+})();
+
+console.log('--- exactness holds for odd-cent settings ---');
+var ODD = { FRESHMAN: { count: 3, price: 1 }, SOPHOMORE: { count: 7, price: 3.33 }, JUNIOR: { count: 11, price: 5.55 } };
+eq('odd: exactly F', P.customTotalCents(3, ODD), 100);
+eq('odd: exactly S', P.customTotalCents(7, ODD), 333);
+eq('odd: exactly J', P.customTotalCents(11, ODD), 555);
+
+if (failures) { console.error('\n' + failures + ' FAILURE(S)'); process.exit(1); }
+console.log('\nALL PRICING TESTS PASS');

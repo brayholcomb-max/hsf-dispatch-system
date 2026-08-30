@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>High School Firewood</title>
+<meta name="description" content="High School Firewood — Driver Mode. Offline delivery checklists and decision tools.">
+<meta name="theme-color" content="#ba0c2f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="High School Firewood">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./assets/icons/icon-180.png">
+<link rel="icon" type="image/png" sizes="32x32" href="./assets/icons/favicon-32.png">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+
+<a class="skip-link" href="#main">Skip to main content</a>
+
+<!-- 5.0G header. The mark instead of the words: a driver knows what app this
+     is, and the space is better spent telling them WHO the phone thinks they
+     are. RESOURCES and CALL OPERATOR are always reachable; the Outbox only
+     asks for attention when something is actually waiting. -->
+<header class="appbar" id="appbar">
+  <button type="button" class="appbar-btn" id="backBtn" aria-label="Go back">
+    <span aria-hidden="true">&#8249;</span>
+  </button>
+  <img class="appbar-mark" id="appbarMark" src="./assets/icons/icon-192.png" alt="High School Firewood" width="30" height="30">
+  <div class="appbar-who">
+    <span class="appbar-title" id="appbarTitle">High School Firewood</span>
+    <span class="appbar-name" id="appbarName">Not paired</span>
+  </div>
+  <button type="button" class="appbar-btn" id="resourcesBtn" aria-label="Resources">
+    <span aria-hidden="true">&#9776;</span>
+  </button>
+  <button type="button" class="appbar-btn appbar-btn--outbox" id="outboxBtn" aria-label="Outbox" hidden>
+    <span aria-hidden="true">&#9993;</span>
+    <span class="ob-badge" id="outboxBadge" hidden>0</span>
+  </button>
+  <button type="button" class="appbar-btn appbar-btn--operator" id="operatorBtn" aria-label="Call operator help">
+    <span aria-hidden="true">&#9742;</span>
+  </button>
+</header>
+
+<div class="previewbar" id="previewbar" hidden>PREVIEW &mdash; NOTHING HERE COUNTS</div>
+
+<div class="practicebar" id="practicebar" hidden>PRACTICE MODE &mdash; training only, nothing is sent</div>
+
+<div id="sharedPanel"></div>
+<main id="main" class="main" tabindex="-1"></main>
+
+<div class="actionbar" id="actionbar" hidden></div>
+
+<div class="modal-backdrop" id="modalBackdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" id="modal">
+    <h2 class="modal-title" id="modalTitle"></h2>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-actions" id="modalActions"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<noscript>
+  <div class="noscript">This tool needs JavaScript. Open it in Safari with JavaScript enabled.</div>
+</noscript>
+
+<!-- 5.0F BOOT GUARD.
+
+     This runs before any other script on purpose. The owner's iPhone bug was a
+     blank screen: if a script arrives damaged or a dependency is missing, the
+     throw happens while that script is still being evaluated — before app.js
+     has installed any handler of its own — and the page just stays empty. The
+     only place a guard can catch that is here, first, with no dependencies.
+
+     It renders a plain recovery card if the app has not drawn anything.
+     Nothing in it touches the driver's saved route, progress or pairing. -->
+<script>
+(function () {
+  var booted = false;
+  window.__hsfBootOk = function () { booted = true; };
+
+  function show(reason) {
+    if (booted) return;
+    var main = document.getElementById('main');
+    if (!main || (main.innerHTML && main.innerHTML.length > 40)) return;
+    try { localStorage.setItem('hsf_driver_bootlog_v1',
+      JSON.stringify({ at: new Date().toISOString(), error: String(reason || 'startup failed') })); } catch (e) {}
+    main.innerHTML =
+      '<div style="border:2px solid #ba0c2f;border-radius:12px;padding:16px;margin:16px">' +
+      '<h2 style="margin:0 0 8px;font:700 21px -apple-system,system-ui,sans-serif">The app did not start</h2>' +
+      '<p style="font:17px -apple-system,system-ui,sans-serif;line-height:1.45">Your route and your progress ' +
+        'are still saved on this phone. Nothing has been lost.</p>' +
+      '<button id="hsfBootReload" style="width:100%;padding:16px;margin:8px 0;border:0;border-radius:10px;' +
+        'background:#ba0c2f;color:#fff;font:700 17px -apple-system,system-ui,sans-serif">RELOAD THE APP</button>' +
+      '<button id="hsfBootRepair" style="width:100%;padding:16px;margin:8px 0;border:0;border-radius:10px;' +
+        'background:#222;color:#fff;font:700 17px -apple-system,system-ui,sans-serif">REPAIR AND RELOAD</button>' +
+      '<p style="font:15px -apple-system,system-ui,sans-serif;color:#555">Still not starting? Call the Operator ' +
+        'and read them this line.</p>' +
+      '<pre style="white-space:pre-wrap;word-break:break-word;font:13px ui-monospace,monospace;color:#555">' +
+        String(reason || '').replace(/[<&]/g, ' ') + '</pre></div>';
+
+    var r = document.getElementById('hsfBootReload');
+    if (r) r.onclick = function () { location.reload(); };
+    var f = document.getElementById('hsfBootRepair');
+    if (f) f.onclick = function () {
+      var done = function () { location.reload(); };
+      try {
+        if (!window.caches) return done();
+        caches.keys().then(function (keys) {
+          return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+        }).then(function () {
+          if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+            return navigator.serviceWorker.getRegistrations().then(function (rs) {
+              return Promise.all(rs.map(function (x) { return x.unregister(); }));
+            });
+          }
+        }).then(done, done);
+        setTimeout(done, 4000);
+      } catch (e) { done(); }
+    };
+  }
+
+  window.addEventListener('error', function (e) {
+    show((e && e.message) || (e && e.error && e.error.message) || 'Script error');
+  });
+  window.addEventListener('unhandledrejection', function (e) {
+    show((e && e.reason && e.reason.message) || 'Startup failed');
+  });
+  /* Last resort: nothing threw, but nothing drew either. */
+  window.addEventListener('load', function () { setTimeout(function () { show('The app did not finish loading'); }, 1500); });
+})();
+</script>
+
+<script src="./precache-manifest.js"></script>
+<script src="./pricing.js"></script>
+<script src="./sop-data.js"></script>
+<script src="./app.js"></script>
+<!-- 5.0C: shared-data integration (pairing, route sync, event queue). -->
+<script type="module" src="./driver-shared.mjs"></script>
+</body>
+</html>

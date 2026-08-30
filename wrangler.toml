@@ -1,0 +1,25 @@
+# Cloudflare Pages configuration for the High School Firewood project.
+#
+# WHAT THIS DOES NOT CHANGE: the Driver app's static files. Pages still serves
+# index.html / app.js / sop-data.js / styles.css / the service worker exactly as
+# uploaded. This file only adds the /api/* Pages Functions and their D1 binding.
+#
+# pages_build_output_dir points at the same `deploy/` folder the Driver app has
+# always shipped from, so `wrangler pages deploy` uploads the identical static
+# payload plus the compiled functions/ bundle.
+
+name = "sop"
+compatibility_date = "2026-08-01"
+pages_build_output_dir = "deploy"
+
+# D1: the shared operator/driver database (Pass 5.0A).
+# Local development uses a local SQLite copy under .wrangler/state — the same
+# binding name, so no code changes between local and deployed.
+[[d1_databases]]
+binding = "HSF_DB"
+database_name = "hsf-shared-data"
+database_id = "00000000-0000-0000-0000-000000000004"
+
+# HSF_OPERATOR_TOKEN is NOT stored here. It is a Pages secret, set with:
+#   npx wrangler pages secret put HSF_OPERATOR_TOKEN --project-name=sop
+# Local development reads it from .dev.vars (git-ignored, never committed).

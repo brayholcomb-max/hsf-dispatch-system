@@ -1,0 +1,116 @@
+/* Pass 5.0H.8 — the field contract, compared MECHANICALLY.
+
+   expected_home was read by the optimizer for three passes while the hash and
+   triggers never watched it, and no test could notice because the three lists
+   lived in three files as prose. This suite parses the actual artifacts:
+
+     * the ORDER columns computeInputHash() selects,
+     * the ORDER fields migration 0018's UPDATE trigger watches,
+     * the ORDER fields buildOptInput() actually reads,
+
+   and fails when any list drifts from the others. It also pins the effective-
+   date expression to being IDENTICAL everywhere it appears.
+
+     node tests/backend/authority-contract.test.mjs   (no server needed) */
+
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+let failures = 0, passes = 0;
+const ok = (label, cond, extra) => {
+  if (!cond) { failures++; console.log('FAIL ' + label + (extra !== undefined ? '  ' + JSON.stringify(extra) : '')); }
+  else { passes++; console.log('PASS ' + label); }
+};
+const eq = (label, a, b) => ok(label + '  got=' + JSON.stringify(a), JSON.stringify(a) === JSON.stringify(b), { expected: b });
+
+const dayCommit = readFileSync(join(root, 'functions/_lib/day-commit.mjs'), 'utf8');
+const migration = readFileSync(join(root, 'migrations/0018_selected_date_orders_and_items.sql'), 'utf8');
+const adapter = readFileSync(join(root, 'functions/_lib/optimizer/adapter.mjs'), 'utf8');
+
+/* ---- 1. the hash's selected order columns ---- */
+const hashSelect = (dayCommit.match(/SELECT o\.id,([\s\S]*?)FROM orders o/) || [])[1] || '';
+const hashCols = [...hashSelect.matchAll(/o\.([a-z_]+)/g)].map((m) => m[1]).sort();
+console.log('hash columns:', hashCols.join(', '));
+
+/* ---- 2. the trigger's watched fields ---- */
+const trgBlock = (migration.match(/trg_pa_orders_upd AFTER UPDATE ON orders([\s\S]*?)BEGIN/) || [])[1] || '';
+const trgFields = [...new Set([...trgBlock.matchAll(/OLD\.([a-z_]+)/g)].map((m) => m[1]))]
+  .filter((f) => !['data_mode'].includes(f)).sort();
+console.log('trigger fields:', trgFields.join(', '));
+
+/* ---- 3. what the optimizer input actually reads per order ---- */
+const optBlock = (adapter.match(/orders\.map\(\(o\)[\s\S]*?\}\)\)/) || [adapter.match(/buildOptInput[\s\S]{0,3000}/)?.[0] || ''])[0];
+const optFields = [...new Set([...optBlock.matchAll(/o\.([a-z_]+)/g)].map((m) => m[1]))].sort();
+console.log('optimizer reads:', optFields.join(', '));
+
+/* The contract: every optimizer-read PLANNING field is hashed, and every
+   hashed content field is trigger-watched. Fields that are identity/marks
+   rather than content are excluded explicitly, with the reason on the line. */
+const NOT_CONTENT = new Set([
+  'id',              // identity, not content
+  'items',           // synthesized subquery alias, covered by item triggers
+  'order_status',    // membership (openness), watched as the IN(...) transition
+  'planned_date',    // membership (effective date), watched as the COALESCE pair
+  'requested_date'   // membership (effective date), watched as the COALESCE pair
+]);
+const hashContent = hashCols.filter((c) => !NOT_CONTENT.has(c));
+
+for (const f of hashContent) {
+  ok('hashed field "' + f + '" is trigger-watched', trgFields.includes(f));
+}
+for (const f of trgFields.filter((f) => !['order_status', 'planned_date', 'requested_date'].includes(f))) {
+  ok('trigger-watched field "' + f + '" is hashed', hashContent.includes(f));
+}
+
+/* Optimizer reads that are per-order planning content must be hashed. Reads
+   that are projections of hashed fields are mapped here explicitly. */
+const OPT_COVERED_BY = {
+  package: 'package', custom_pieces: 'custom_pieces', service: 'service',
+  expected_home: 'expected_home', time_window: 'time_window',
+  time_commitment: 'time_commitment', address: 'address',
+  amount_override_cents: 'amount_override_cents',
+  id: null, customer_name: null, phone: null,  // identity/labels, not planning content
+  /* items_je is the adapter-side projection of the item rows; the hash covers
+     the underlying content through its GROUP_CONCAT items line, and item
+     writes advance the date scope through their own 0018 triggers. */
+  items_je: null,
+  /* 5.0H.13: the adapter now reads the item ROWS directly, for item-derived
+     service time. They ARE hashed — the hash query rolls them up as the
+     `items` alias — but that alias is in NOT_CONTENT above, because it is a
+     synthesized subquery rather than a column with its own trigger. Its
+     invalidation comes from the 0018 order_items triggers, which is the
+     stronger guarantee: an item edit bumps the planning authority directly.
+     Mapped to null with that reason rather than left to fail a check whose
+     shape does not fit it. */
+  items: null
+};
+for (const f of optFields) {
+  if (!(f in OPT_COVERED_BY)) {
+    ok('optimizer reads "' + f + '" — is it planning content? then it must be hashed',
+      hashContent.includes(f), { unmapped_field: f });
+  } else if (OPT_COVERED_BY[f]) {
+    ok('optimizer field "' + f + '" is hashed', hashContent.includes(OPT_COVERED_BY[f]));
+  }
+}
+
+/* ---- 4. one effective-date expression everywhere ---- */
+const EXPR = /COALESCE\((?:o|NEW|OLD)?\.?planned_date,\s*(?:o|NEW|OLD)?\.?requested_date\)/;
+const eligibility = readFileSync(join(root, 'functions/_lib/eligibility.mjs'), 'utf8');
+const planJs = readFileSync(join(root, 'functions/api/operator/plan.js'), 'utf8');
+ok('the hash uses the effective-date expression', EXPR.test(dayCommit.replace(/o\./g, 'o.')));
+ok('loadInputs uses it', /COALESCE\(o\.planned_date, o\.requested_date\)/.test(planJs));
+ok('the eligibility service uses it', /COALESCE\(o\.planned_date, o\.requested_date\)/.test(eligibility));
+ok('the 0018 triggers use it (NEW and OLD)',
+  /COALESCE\(NEW\.planned_date, NEW\.requested_date\)/.test(migration) &&
+  /COALESCE\(OLD\.planned_date, OLD\.requested_date\)/.test(migration));
+
+/* ---- 5. expected_home is genuinely everywhere (the founding defect) ---- */
+ok('expected_home is hashed', hashCols.includes('expected_home'));
+ok('expected_home is trigger-watched', trgFields.includes('expected_home'));
+ok('expected_home is optimizer-read', optFields.includes('expected_home'));
+
+console.log('\n---------------------------------------------');
+console.log('PASSED ' + passes + '   FAILED ' + failures);
+process.exit(failures ? 1 : 0);

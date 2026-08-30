@@ -1,0 +1,198 @@
+/* The CDP client shared by every browser suite.
+
+   Extracted in 5.0H.5 so the mobile measurement and the flow tests drive the
+   same browser the same way. No dependencies: Chrome speaks this protocol over
+   a WebSocket, so these suites run without a Playwright install.
+
+   ART (the artifact directory) is passed in rather than assumed, so each suite
+   keeps its own screenshots. */
+
+import { spawn } from 'node:child_process';
+import { writeFileSync, existsSync, rmSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+/* ---------------------------------------------------------------------------
+   A minimal CDP client. No dependencies: Chrome speaks this over a WebSocket.
+   --------------------------------------------------------------------------- */
+export function findChrome() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/chromium'
+  ].filter(Boolean);
+  return candidates.find((p) => existsSync(p)) || null;
+}
+
+export class Chrome {
+  constructor(proc, ws, art) { this.proc = proc; this.ws = ws; this.art = art; this.id = 0; this.pending = new Map(); }
+
+  static async launch(art) {
+    const bin = findChrome();
+    if (!bin) return null;
+    const port = 9222 + Math.floor(Math.random() * 500);
+
+    /* THE PROFILE GOES OUTSIDE THE REPO, AND IS DELETED ON CLOSE.
+
+       It used to live in artifacts/. A Chrome profile holds localStorage, and
+       this suite enrols Operator devices — so every run left a real device token
+       sitting in the working tree. The deliverables builder's secret scan caught
+       nineteen of them and refused to write the bundle, which is the guard doing
+       exactly its job. A browser profile is not an artifact worth keeping. */
+    const profile = mkdtempSync(join(tmpdir(), 'hsf-chrome-'));
+    const proc = spawn(bin, [
+      '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+      '--remote-debugging-port=' + port,
+      '--user-data-dir=' + profile,
+      'about:blank'
+    ], { stdio: 'ignore' });
+
+    /* Wait for the debugger to come up. */
+    let target = null;
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      try {
+        const list = await fetch('http://127.0.0.1:' + port + '/json/list').then((r) => r.json());
+        target = (list || []).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+        if (target) break;
+      } catch { /* not up yet */ }
+    }
+    if (!target) { try { proc.kill(); } catch {} return null; }
+
+    const ws = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((res, rej) => {
+      ws.addEventListener('open', res, { once: true });
+      ws.addEventListener('error', rej, { once: true });
+      setTimeout(rej, 10000);
+    });
+    const c = new Chrome(proc, ws, art);
+    c.profile = profile;
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && c.pending.has(msg.id)) {
+        const { resolve, reject } = c.pending.get(msg.id);
+        c.pending.delete(msg.id);
+        msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
+      }
+    });
+    await c.send('Page.enable');
+    await c.send('Runtime.enable');
+    return c;
+  }
+
+  send(method, params = {}) {
+    const id = ++this.id;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+      setTimeout(() => {
+        if (this.pending.has(id)) { this.pending.delete(id); reject(new Error(method + ' timed out')); }
+      }, 30000);
+    });
+  }
+
+  async goto(url) {
+    await this.send('Page.navigate', { url });
+    await new Promise((r) => setTimeout(r, 1200));
+  }
+
+  async eval(expression) {
+    const r = await this.send('Runtime.evaluate', {
+      expression, awaitPromise: true, returnByValue: true
+    });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.text + ' ' +
+      JSON.stringify(r.exceptionDetails.exception && r.exceptionDetails.exception.description || ''));
+    return r.result && r.result.value;
+  }
+
+  /* REAL KEYSTROKES, NOT input.value = '...' (5.0H.12, finding A).
+
+     Assigning `.value` and dispatching an `input` event does not focus the
+     field, does not move the caret and does not tell the page a person is
+     typing. 5.0H.11's driver-name flow did exactly that and passed against a
+     feature that was broken for every real driver, because the product's own
+     guard (`renderIfIdle` returns early when an INPUT is focused) never fired.
+
+     `Input.insertText` and `Input.dispatchKeyEvent` go through the browser's
+     real input pipeline against whatever is genuinely focused, so a test using
+     them cannot pass unless a person typing would see the same thing. */
+  async focus(selector) {
+    await this.eval(`(function(){ var e=document.querySelector(${JSON.stringify(selector)});
+      if (e) { e.focus(); e.click(); } return !!e; })()`);
+    return this.eval(`document.activeElement && document.activeElement.id`);
+  }
+
+  async typeText(text) {
+    for (const ch of String(text)) {
+      /* keyDown carrying `text` ALREADY inserts the character; sending a
+         `char` event as well types everything twice ("CCaasseeyy"). keyDown
+         with no text, then char, then keyUp is the sequence a real keyboard
+         produces exactly once. */
+      await this.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ch });
+      await this.send('Input.dispatchKeyEvent', { type: 'char', text: ch, key: ch });
+      await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch });
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+
+  async pressKey(key, code, keyCode) {
+    await this.send('Input.dispatchKeyEvent', {
+      type: 'keyDown', key, code: code || key, windowsVirtualKeyCode: keyCode,
+      nativeVirtualKeyCode: keyCode });
+    await this.send('Input.dispatchKeyEvent', {
+      type: 'keyUp', key, code: code || key, windowsVirtualKeyCode: keyCode,
+      nativeVirtualKeyCode: keyCode });
+    await new Promise((r) => setTimeout(r, 250));
+  }
+
+  /* Backspace over the whole field, the way a person corrects a typo.
+
+     The caret has to be at the END for backspace to remove anything — a field
+     focused programmatically can leave it at position 0, which is how a "2"
+     typed over a "1" came out as "21". Select all first, so the next keystroke
+     replaces the contents the way it does on a phone. */
+  async clearField(times = 40) {
+    await this.eval(`(function(){
+      var e = document.activeElement;
+      if (e && e.setSelectionRange && typeof e.value === 'string') {
+        try { e.setSelectionRange(e.value.length, e.value.length); } catch (err) {}
+      }
+      return 1; })()`);
+    for (let i = 0; i < times; i++) await this.pressKey('Backspace', 'Backspace', 8);
+  }
+
+  /* Paste, which is neither typing nor assignment — it is its own event. */
+  async pasteText(text) {
+    await this.send('Input.insertText', { text: String(text) });
+    await new Promise((r) => setTimeout(r, 300));
+  }
+
+  async setViewport(width, height) {
+    await this.send('Emulation.setDeviceMetricsOverride', {
+      width, height, deviceScaleFactor: 2, mobile: true });
+    await new Promise((r) => setTimeout(r, 200));
+  }
+
+  async clearViewport() {
+    await this.send('Emulation.clearDeviceMetricsOverride', {});
+    await new Promise((r) => setTimeout(r, 200));
+  }
+
+  async screenshot(name) {
+    try {
+      const r = await this.send('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(join(this.art, name + '.png'), Buffer.from(r.data, 'base64'));
+      return name + '.png';
+    } catch { return null; }
+  }
+
+  close() {
+    try { this.ws.close(); } catch {}
+    try { this.proc.kill(); } catch {}
+    try { rmSync(this.profile, { recursive: true, force: true }); } catch {}
+  }
+}

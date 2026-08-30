@@ -1,0 +1,301 @@
+/* /api/operator/orders
+     POST — import one raw order row (website form, sheet row, phone call).
+            Canonicalizes: a duplicate attaches to the existing order instead
+            of creating a second delivery.
+     GET  — list canonical orders, optionally ?status=NEW|ACKNOWLEDGED|ASSIGNED
+            plus ?unassigned=1 for the SATURDAY board's left column. */
+
+import { handler, ok, badRequest, unauthorized, fail, readJson, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
+import { businessLocalTime } from '../../_lib/acknowledgment.mjs';
+import { requireOperator } from '../../_lib/guard.mjs';
+import { normalizeItems, writeItemStatements, amountStatement, priceItems,
+         itemsSummary, canonicalPricing, readItems, itemsFingerprint } from '../../_lib/order-items.mjs';
+import { operatorGuard, OPERATOR_ACTOR } from '../../_lib/auth.mjs';
+import { importRawOrder, validateOrderPayload } from '../../_lib/orders.mjs';
+import { raise, raiseStatement } from '../../_lib/obligations.mjs';
+import { dollarStringFromCents } from '../../_lib/db.mjs';
+import { getActiveStandards, getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
+
+export const onRequestPost = handler(async (context) => {
+  const { denied, actor } = await requireOperator(context);
+  if (denied) return denied;
+  const db = requireDb(context.env);
+
+  const body = await readJson(context.request);
+  if (body === null) return badRequest('Body is not valid JSON');
+  const invalid = validateOrderPayload(body);
+  if (invalid) return badRequest(invalid);
+
+  /* MIXED ITEMS (0018): a request may carry items[] — the canonical package
+     lines. They are validated BEFORE the order is created, written through the
+     one legal item path after, and the additive price becomes the order's due
+     unless an explicit override was given. */
+  let normalized = null;
+  if (Array.isArray(body.items)) {
+    const n = normalizeItems(body.items);
+    if (n.error) return badRequest(n.error);
+    normalized = n.items;
+  }
+
+  /* ONE TRANSACTION FOR THE WHOLE CREATE (5.0H.10, finding 5). The item lines
+     and the additive amount are built as statements and handed to the import
+     service, which commits them in the SAME batch as the canonical order, the
+     raw source row and the audit. There is no longer an ITEMS_NOT_WRITTEN
+     state, because there is no longer a moment when the order exists without
+     its packages. */
+  const std = normalized ? await getActiveStandards(db) : null;
+  const priced = normalized ? priceItems(std, normalized, {
+    service: body.service,
+    amountOverrideCents: body.amount_override_cents ?? null,
+    atDoorDump: false
+  }) : null;
+
+  const failAt = testControlsEnabled(context.env)
+    ? context.request.headers.get('X-HSF-Test-Fail-At') : null;
+
+  /* Carried out of the extras builder so the response can describe what the
+     transaction actually contained, without re-reading it afterwards. */
+  let conflict = null;
+  let keptItems = null;
+
+  const result = await importRawOrder(db, body,
+    { type: OPERATOR_ACTOR, id: (actor && actor.identity) || 'operator' },
+    async ({ orderId, decision }) => {
+      const extra = [];
+      /* Items are written by intake ONLY for an order this import created —
+         a replay must never overwrite a human's correction (finding G, 5.0H.9). */
+      if (normalized && decision === 'NEW' && orderId) {
+        const built = writeItemStatements(db, { orderId, items: normalized,
+          actorId: (actor && actor.identity) || 'operator', standardsRev: std.rev });
+        extra.push(...built.statements, amountStatement(db, orderId, priced.amount_due_cents));
+      }
+
+      /* THE REPLAY CONFLICT, IN THE SAME TRANSACTION (finding 10).
+
+         This used to run after the import returned: the raw source and the
+         audit were already committed, and only then was the review obligation
+         raised. If that raise failed, the source attached to the order with
+         nothing telling anyone the packages disagreed — a silent divergence
+         between what the provider believes and what HSF will deliver.
+
+         Now the check reads the lines on file BEFORE the batch is sent, and
+         the obligation is a statement inside it. Either the source row, the
+         audit and the review obligation all land, or none of them do. */
+      if (normalized && decision !== 'NEW' && orderId) {
+        const existing = await readItems(db, orderId);
+        const incoming = itemsFingerprint(normalized);
+        const onFile = itemsFingerprint(existing);
+        keptItems = existing;
+        if (incoming !== onFile) {
+          conflict = { kept: onFile, incoming, review_raised: true };
+          extra.push(raiseStatement(db, {
+            type: 'SOURCE_ITEM_CONFLICT', entityType: 'order', entityId: orderId,
+            urgency: 'NORMAL',
+            summary: 'The source sent different packages than the ones on file for ' +
+              (body.customer_name || 'this order'),
+            detail: 'On file (kept): ' + (existing.length ? itemsSummary(existing) : 'no package lines') +
+              '. The source now says: ' + itemsSummary(normalized) +
+              '. Nothing was changed — decide which is right.'
+          }));
+        }
+      }
+
+      if (failAt !== null && Number.isFinite(Number(failAt))) {
+        extra.splice(Math.min(Number(failAt), extra.length), 0, db.prepare(
+          `INSERT INTO order_items (id, order_id, package, quantity, seq, created_at, updated_at)
+           VALUES (NULL, NULL, NULL, NULL, NULL, NULL, NULL)`));
+      }
+      return extra;
+    });
+
+  if (normalized && result && result.decision !== 'NEW') {
+    if (conflict) result.item_conflict = conflict;
+    result.items = (keptItems && keptItems.length) ? keptItems : null;
+  } else if (normalized) {
+    result.items = normalized;
+    result.pricing = priced;
+  }
+
+  return ok(result);
+});
+
+export const onRequestGet = handler(async (context) => {
+  const { denied, actor } = await requireOperator(context);
+  if (denied) return denied;
+  const db = requireDb(context.env);
+  const url = new URL(context.request.url);
+  const status = url.searchParams.get('status');
+  const unassignedOnly = url.searchParams.get('unassigned') === '1';
+  /* Preserved source history is hidden by default and reachable on request —
+     the same bargain as cancelled orders above. `?archived=1` returns only the
+     archive, so nothing that was imported is unreachable from the app. */
+  const archivedView = url.searchParams.get('archived') === '1';
+
+  /* LEFT JOIN route_stops so the board can show what is already placed on a
+     route without a second round trip.
+
+     THE JOIN IS SCOPED TO LIVE STOPS (5.0H.8 audit finding 2). It used to join
+     EVERY route_stops row, so with ?unassigned=1 any historical stop — a
+     canceled route's, another date's, a completed day's — made `rs.id IS NULL`
+     false for ever and the order vanished from every selected date. "Assigned"
+     now means: a PENDING stop on a route that is not canceled — optionally on
+     one specific date via ?date=. */
+  const joinDate = url.searchParams.get('date');
+  /* The FROM and WHERE are built ONCE and shared by the page query and the
+     count below it. Deriving one from the other by string surgery is how a
+     "total" ends up counting a different set than the list it labels. */
+  let where =
+    `  FROM orders o
+       LEFT JOIN (route_stops rs JOIN routes rr ON rr.id = rs.route_id
+                    AND rr.status != 'CANCELED'` +
+      (joinDate ? ` AND rr.route_date = ?` : ``) +
+      `) ON rs.order_id = o.id AND rs.status = 'PENDING'
+      WHERE 1 = 1`;
+  const binds = [];
+  if (joinDate) binds.push(joinDate);
+  if (status) {
+    /* An EXPLICIT status wins. The default hides cancelled orders, which is
+       right for the screen — but combined with `?status=CANCELED` the two
+       conditions contradicted each other and the endpoint returned an empty
+       list rather than saying it could not do that. Asking for cancelled
+       orders should return cancelled orders. */
+    where += ` AND o.order_status = ?`;
+    binds.push(String(status).toUpperCase());
+  } else {
+    where += ` AND o.order_status != 'CANCELED'`;
+  }
+  where += archivedView ? ` AND o.archived_at IS NOT NULL` : ` AND o.archived_at IS NULL`;
+  if (unassignedOnly) where += ` AND rs.id IS NULL`;
+  /* HOW MANY THERE ACTUALLY ARE, before the cap is applied.
+
+     This list has always returned at most 200 and said nothing about it, so a
+     season with more than that quietly loses the oldest customers off the only
+     screen that lists them — and the response looks complete either way. The
+     cap stays (an unbounded list is what took the Worker down in 5.0H.19); what
+     changes is that the screen can now tell the truth about it. */
+  let matchTotal = null;
+  try {
+    const c = await db.prepare('SELECT COUNT(*) AS n ' + where).bind(...binds).first();
+    matchTotal = c ? Number(c.n) : null;
+  } catch { matchTotal = null; }
+
+  const sql =
+    `SELECT o.*,
+            rs.route_id AS assigned_route_id,
+            rs.stop_sequence AS assigned_sequence,
+            (SELECT COUNT(*) FROM raw_order_sources r
+              WHERE r.canonical_order_id = o.id) AS source_count,
+            (SELECT COUNT(*) FROM raw_order_sources r
+              WHERE r.canonical_order_id = o.id AND r.review_flag = 1) AS review_count
+     ` + where + ` ORDER BY o.created_at DESC LIMIT 200`;
+
+  const { results = [] } = await db.prepare(sql).bind(...binds).all();
+
+  /* ITEM LINES FOR THE PAGE — AND ONLY THE PAGE (5.0H.19).
+
+     This said "for the page, one query" and then read the ENTIRE order_items
+     table, for every order that has ever existed, to decorate at most two
+     hundred rows. It is bounded by nothing and grows forever; on a database
+     with a few thousand orders it took the Worker down, which is how it was
+     found. Scoped to the ids actually on the page, chunked because D1 caps
+     bound parameters per statement well below SQLite's own limit. */
+  const pageIds = results.map((r) => r.id);
+  const itemsByOrder = new Map();
+  for (let i = 0; i < pageIds.length; i += 80) {
+    const slice = pageIds.slice(i, i + 80);
+    const q = slice.map(() => '?').join(',');
+    const { results: itemRows = [] } = await db.prepare(
+      `SELECT order_id, package, quantity, custom_pieces, seq
+         FROM order_items WHERE order_id IN (${q}) ORDER BY order_id, seq`
+    ).bind(...slice).all();
+    for (const r of itemRows) {
+      if (!itemsByOrder.has(r.order_id)) itemsByOrder.set(r.order_id, []);
+      itemsByOrder.get(r.order_id).push(r);
+    }
+  }
+  for (const o of results) {
+    o.items = itemsByOrder.get(o.id) || null;
+    o.items_summary = o.items ? itemsSummary(o.items) : null;
+  }
+
+  /* ACKNOWLEDGMENT EVIDENCE, IN ONE QUERY.
+
+     ORDERS rendered a bare "Acknowledged ✓" because this endpoint returned
+     nothing about the send — no time, no operator, no wording — so the screen
+     had nothing to show even though TODAY did. One bounded query for the page,
+     rather than one per order. */
+  const ackByOrder = new Map();
+  if (results.length) {
+    /* SCOPED TO THE PAGE, IN CHUNKS (5.0H.19).
+
+       The previous version read every ACK_SENT event ever recorded and then
+       filtered in memory, to decorate at most two hundred rows. The reason
+       given was that two hundred ids exceed the variable limit — true, and the
+       answer is to chunk, not to read the whole table. Unbounded reads that
+       grow with history are the same defect wherever they appear. */
+    const acks = [];
+    for (let i = 0; i < pageIds.length; i += 80) {
+      const slice = pageIds.slice(i, i + 80);
+      const q = slice.map(() => '?').join(',');
+      const { results: chunk = [] } = await db.prepare(
+        `SELECT c.order_id, c.occurred_at, c.actor_id, c.channel, c.body_text
+           FROM communication_events c
+          WHERE c.type = 'ACK_SENT' AND c.status = 'SENT'
+            AND c.order_id IN (${q})
+          ORDER BY c.occurred_at`
+      ).bind(...slice).all();
+      acks.push(...chunk);
+    }
+    const wanted = new Set(pageIds);
+    for (const a of acks) {
+      if (wanted.has(a.order_id) && !ackByOrder.has(a.order_id)) ackByOrder.set(a.order_id, a);
+    }
+  }
+
+  /* The list shows the SAME derived price the detail screen and the route
+     snapshot use — never a raw column that can be blank when the amount comes
+     from the standards or from an explicit override. */
+  const active = await getActiveStandards(db);
+  const out = [];
+  for (const o of results) {
+    const std = o.standards_rev ? await getStandardsByRev(db, o.standards_rev) : active;
+    /* CANONICAL (finding C): items price additively; the stored total is NEVER
+       passed as an override, which used to report ORDER_TOTAL_OVERRIDE for
+       orders nobody had overridden. */
+    const priced = await canonicalPricing(db, o, std);
+    const ack = ackByOrder.get(o.id) || null;
+    const digits = String(o.phone || '').replace(/\D/g, '');
+    out.push({
+      ...o,
+      amount_due_cents: priced.amount_due_cents,
+      amount_due_display: priced.amount_due_display,
+      amount_basis: priced.basis,
+      needs_review: !!o.review_count,
+      phone_ok: digits.length >= 10,
+      /* The SAME shape TODAY uses, built by the SAME rule, so the two screens
+         cannot drift into showing different facts about one send. */
+      acknowledgment: ack ? {
+        sent: true,
+        sent_at: ack.occurred_at,
+        sent_by: ack.actor_id,
+        channel: ack.channel,
+        already_handled: ack.channel !== 'SMS',
+        sent_body: ack.body_text,
+        sent_display: 'SENT ' + businessLocalTime(ack.occurred_at) + ' BY ' +
+          (ack.actor_id || 'operator') +
+          (ack.channel !== 'SMS' ? ' (' + ack.channel + ', not a text)' : '')
+      } : { sent: false }
+    });
+  }
+  const truncated = matchTotal !== null && matchTotal > out.length;
+  return ok({
+    orders: out,
+    showing: out.length,
+    total_matching: matchTotal,
+    truncated,
+    truncated_note: truncated
+      ? 'Showing the ' + out.length + ' most recent of ' + matchTotal +
+        '. Narrow the search — by date, driver or status — to reach the rest.'
+      : null
+  });
+});

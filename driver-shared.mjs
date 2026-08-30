@@ -1,0 +1,1910 @@
+/* HSF Driver 4.7 — the shared-data integration, actually wired.
+
+   This module is the ONLY bridge between the Driver app (a classic script) and
+   the shared backend. It:
+     1. loads the sync adapter and the offline event queue (both real modules),
+     2. enables shared data once this phone has been paired,
+     3. checks for an assigned route on open/foreground, and on demand,
+     4. mirrors real driver actions into the append-only event queue,
+     5. renders its own small UI into the existing screens through afterRender().
+
+   Nothing here interrupts an in-progress stop, and nothing here is required for
+   the delivery workflow to work: with no pairing, no signal, or no backend, the
+   Driver app behaves exactly as 4.6.1 did. */
+
+import {
+  configureSharedData, sharedDataEnabled, checkForAssignedRoute,
+  fetchTruckProfile, saveTruckProfile,
+  correctOrderItems, fetchReadiness, recordReadinessItem, requestDeparture,
+  applyRouteSync, planRouteSync, stopStarted,
+  fetchLoads, recordLoadEvent
+} from './driver-sync.mjs';
+import { createEventQueue } from './event-queue.mjs';
+
+const TOKEN_KEY = 'hsfDriverDeviceToken_v1';
+const DRIVER_KEY = 'hsfDriverIdentity_v1';
+const LASTSYNC_KEY = 'hsfLastSyncAt_v1';
+const REVOKED_KEY = 'hsfDeviceRevoked_v1';
+const STORAGE_KEY = 'hsfStoragePersisted_v1';
+const CKPT_KEY = 'hsfCheckpointPending_v1';
+/* THE QUEUE OF CORRECTIONS THAT HAVE NOT REACHED THE SERVER.
+
+   It lived only in module memory. The phone told the driver "Saved on this
+   phone — it goes up when you have signal", and then a reload, a tab the OS
+   killed to reclaim memory, or a service-worker update threw it away with no
+   sign that anything had been lost. A promise the app could not keep, on the
+   one path built for bad signal. (Codex audit round 3, 5.0H.21.) */
+const CORRQ_KEY = 'hsfCorrectionQueue_v1';
+const CKPT_SEQ_KEY = 'hsfCheckpointSeq_v1';
+const REQ_KEY = 'hsfPairRequest_v1';        // { nonce, request_id, driver_name, at }
+
+const state = {
+  pairing: false,
+  syncing: false,
+  lastResult: null,
+  pendingPlan: null,
+  recovery: null,
+  /* 5.0E name-first pairing */
+  roster: null,
+  rosterLoading: false,
+  chosenDriverId: '',
+  typedName: '',
+  nameMatches: [],
+  exactMatchId: '',
+  addMeAsked: false,
+  /* 5.0H.13 Gate 1 — the SERVER truck profile. `truckSync` is what the driver
+     is told: SYNCED, PENDING SYNC, BLOCKED or NEEDS OPERATOR REVIEW. */
+  truck: null,
+  truckReady: false,
+  truckNeeds: null,
+  truckVocab: null,
+  truckLoading: false,
+  truckSync: '',
+  truckError: '',
+  truckDraft: null,
+  truckOpen: false,
+  /* 5.0H.16 Gate 3: the correction the driver is composing, and the queue that
+     survives no signal. */
+  correction: null,
+  correctionSync: '',
+  correctionError: '',
+  correctionQueue: (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(CORRQ_KEY) || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch { return []; }
+  })(),
+  /* 5.0H.16 Gate 5: the same-day readiness the Operator can actually see. */
+  readiness: null,
+  readinessLoading: false,
+  readinessSync: '',
+  /* 5.0H.18 Gate 4: the truckload manifests the server banded, and the queue of
+     load timings taken at a barn with no signal. */
+  loads: null,
+  loadsLoading: false,
+  loadsSync: '',
+  loadEventQueue: [],
+  requestState: null,          // PENDING | DENIED | EXPIRED | ERROR
+  requestError: '',
+  /* Set when the server says this device is no longer authorized. The route
+     already on the phone is NOT erased — the driver may be mid-delivery. */
+  revoked: (() => { try { return localStorage.getItem(REVOKED_KEY) === '1'; } catch { return false; } })(),
+  online: (typeof navigator === 'undefined') ? true : navigator.onLine !== false
+};
+
+let queue = null;
+
+function token() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; } }
+function identity() {
+  try { return JSON.parse(localStorage.getItem(DRIVER_KEY) || 'null'); } catch { return null; }
+}
+
+/* The device token was revoked, or is otherwise refused. Clear the credential
+   so nothing keeps retrying with it, but leave the downloaded route in place:
+   the driver may be standing at a customer's house right now. */
+function markRevoked() {
+  if (state.revoked) return;
+  state.revoked = true;
+  try {
+    localStorage.setItem(REVOKED_KEY, '1');
+    localStorage.removeItem(TOKEN_KEY);
+  } catch { /* nothing else to do */ }
+  configureSharedData({ enabled: false, baseUrl: '', deviceToken: '' });
+  const a = app();
+  if (a && a.renderIfIdle) a.renderIfIdle();
+}
+
+function clearRevoked() {
+  state.revoked = false;
+  try { localStorage.removeItem(REVOKED_KEY); } catch {}
+}
+
+/* Ask the browser to keep this app's storage. Without it, iOS can evict a
+   web app's data after a stretch of disuse — which would mean a driver's
+   pairing and half-finished route. Best effort: refusal changes nothing. */
+async function requestPersistentStorage() {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.storage) return null;
+    let granted = null;
+    if (navigator.storage.persisted) granted = await navigator.storage.persisted();
+    if (!granted && navigator.storage.persist) granted = await navigator.storage.persist();
+    try { localStorage.setItem(STORAGE_KEY, granted ? '1' : '0'); } catch {}
+    return granted;
+  } catch { return null; }
+}
+
+function storagePersisted() {
+  try { return localStorage.getItem(STORAGE_KEY) === '1'; } catch { return false; }
+}
+
+/* Shared data turns on when — and only when — this phone has been paired. */
+function boot() {
+  const t = token();
+  configureSharedData({ enabled: !!t, baseUrl: '', deviceToken: t });
+  queue = createEventQueue({ baseUrl: '', deviceToken: t });
+  return !!t;
+}
+
+/* 5.0F — every network call this module makes is bounded.
+
+   Nothing here is required to deliver firewood, so nothing here is allowed to
+   sit and wait. Without a deadline a stalled connection — Wi-Fi that is
+   associated but not actually passing traffic, which is exactly what a barn or
+   a rural driveway produces — leaves a request pending forever, and anything
+   waiting on it never finishes. Timeouts are the difference between "no signal,
+   carry on" and an app that appears to hang. */
+const NET_TIMEOUT_MS = 8000;
+
+function timedFetch(url, options = {}, ms = NET_TIMEOUT_MS) {
+  const opts = { ...options };
+  let timer = null;
+  try {
+    if (typeof AbortController === 'function') {
+      const ac = new AbortController();
+      opts.signal = ac.signal;
+      timer = setTimeout(() => { try { ac.abort(); } catch { /* already done */ } }, ms);
+    }
+  } catch { /* no AbortController: the race below still bounds it */ }
+
+  const network = fetch(url, opts);
+  const deadline = new Promise((_, reject) =>
+    setTimeout(() => reject(new Error('TIMEOUT')), ms + 250));
+
+  return Promise.race([network, deadline]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function esc(s) {
+  return String(s === null || s === undefined ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+const app = () => (typeof window !== 'undefined' ? window.HSFApp : null);
+function toast(msg) { const a = app(); if (a && a.toast) a.toast(msg); }
+
+/* ---------------------------------------------------------------------------
+   CONNECTING — the driver types their own name, asks for access, and an
+   Operator approves that request. Nothing is typed but a name.
+   --------------------------------------------------------------------------- */
+/* pair(code) was deleted in 5.0H.14 along with /api/driver/pair. A phone is
+   connected by requestAccess() plus an Operator approval, and by nothing else. */
+
+
+function unpair() {
+  try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(DRIVER_KEY); } catch {}
+  /* THE QUEUE BELONGS TO THE DRIVER WHO MADE IT.
+
+     Corrections waiting to go up are that driver's work against that driver's
+     stops. Leaving them behind meant the next person paired to this phone
+     flushed somebody else's corrections under their own token — refused by the
+     server, but attempted, and reported to the wrong person as failed work.
+     (Codex audit round 5, 5.0H.21.) */
+  try { localStorage.removeItem(CORRQ_KEY); } catch {}
+  state.correctionQueue = [];
+  state.correction = null;
+  state.correctionSync = '';
+  state.correctionError = '';
+  clearRevoked();
+  boot();
+}
+
+/* ---------------------------------------------------------------------------
+   ROUTE SYNC
+   --------------------------------------------------------------------------- */
+
+/* A shift is "in progress" when any stop has been started. An automatic sync
+   never disturbs that; it only reports that an update is available. */
+function anyStopStarted(shift) {
+  return (shift.stops || []).some((s) => stopStarted(s));
+}
+
+/* ---------------------------------------------------------------------------
+   THE TRUCK, FROM THE SERVER (5.0H.13, Gate 1)
+   --------------------------------------------------------------------------- */
+/* A GENERATION COUNTER, NOT JUST A BUSY FLAG (5.0H.13, Codex finding).
+
+   `truckLoading` stopped two GETs overlapping and nothing else. A GET issued
+   before a save could still land AFTER the save's response and overwrite the
+   newly-saved profile with the older one — the driver would watch their own
+   entry revert. Every write bumps the generation; a response from an older
+   generation is read and discarded. */
+let truckGen = 0;
+
+async function loadTruck() {
+  if (!sharedDataEnabled() || state.truckLoading) return;
+  state.truckLoading = true;
+  const gen = ++truckGen;
+  const res = await fetchTruckProfile();
+  state.truckLoading = false;
+  if (gen !== truckGen) return;      /* superseded — a newer write already won */
+  if (res.ok) {
+    state.truck = res.profile;
+    state.truckReady = !!res.ready;
+    state.truckNeeds = res.needs || null;
+    state.truckVocab = res.vocabulary || null;
+    state.truckError = '';
+    state.truckSync = 'SYNCED';
+  } else if (res.offline) {
+    state.truckSync = 'PENDING SYNC';
+  } else if (res.error === 'DEVICE_NOT_AUTHORIZED') {
+    state.truckSync = 'BLOCKED';
+    state.truckError = 'This phone is no longer authorized.';
+  } else {
+    state.truckSync = 'BLOCKED';
+    state.truckError = res.message || 'Could not read your truck.';
+  }
+  const a = app();
+  if (a) a.renderIfIdle();
+}
+
+async function saveTruck(payload) {
+  /* Claim the newest generation BEFORE the request goes out, so any GET
+     already in flight is superseded whatever order the responses arrive in. */
+  const gen = ++truckGen;
+  state.truckSync = 'SAVING';
+  const a = app();
+  if (a) a.renderIfIdle();
+
+  /* One key per attempt, kept on the draft, so a retry after a dropped
+     connection updates the same row instead of racing itself. */
+  const draft = state.truckDraft || {};
+  if (!draft.write_key) {
+    draft.write_key = 'twk_' + Date.now().toString(36) + '_' +
+      Math.random().toString(36).slice(2, 8);
+  }
+  state.truckDraft = draft;
+
+  const res = await saveTruckProfile({ ...payload, write_key: draft.write_key });
+  if (gen !== truckGen) return res;  /* a newer save superseded this one */
+  if (res.ok) {
+    state.truck = res.profile;
+    state.truckReady = !!res.ready;
+    state.truckDraft = null;
+    state.truckOpen = false;
+    state.truckSync = 'SYNCED';
+    state.truckError = '';
+    toast(res.ready ? 'Truck saved' : 'Saved — capacity still unknown');
+  } else if (res.offline) {
+    /* The draft survives. It is labelled PENDING SYNC and is never presented
+       as something the Operator can plan with. */
+    state.truckDraft = { ...draft, ...payload };
+    state.truckSync = 'PENDING SYNC';
+    toast('Saved on this phone — it will go up when you have signal');
+  } else if (res.error === 'DEVICE_NOT_AUTHORIZED') {
+    state.truckSync = 'BLOCKED';
+    state.truckError = 'This phone is no longer authorized.';
+  } else {
+    /* A validation refusal is the sentence the driver needs to read, not a
+       generic failure — "an estimate needs a number and a note" is guidance. */
+    state.truckDraft = { ...draft, ...payload };
+    state.truckSync = 'NEEDS OPERATOR REVIEW';
+    state.truckError = res.message || 'Could not save your truck.';
+  }
+  if (a) a.renderIfIdle();
+  return res;
+}
+
+/* Retried by the ordinary sync, so a truck entered in a dead spot reaches the
+   Operator on the drive back without the driver doing anything. */
+function openTruck() {
+  state.truckOpen = true;
+  state.truckError = '';
+  if (!state.truck && !state.truckLoading) loadTruck();
+}
+function closeTruck() { state.truckOpen = false; state.truckError = ''; }
+
+async function flushTruckDraft() {
+  if (!state.truckDraft || !sharedDataEnabled()) return;
+  if (state.truckSync !== 'PENDING SYNC') return;
+  await saveTruck(state.truckDraft);
+}
+
+/* ---------------------------------------------------------------------------
+   GATE 3 — CORRECTING A MIXED ORDER FROM THE PHONE (5.0H.16)
+   --------------------------------------------------------------------------- */
+
+/* Open the sheet on the stop's CURRENT canonical lines. A correction starts
+   from what the order actually is, not from a blank form the driver has to
+   retype — retyping is how a Sophomore quietly disappears. */
+function openCorrection(stop) {
+  if (!stop) return;
+  const lines = Array.isArray(stop.items) && stop.items.length
+    ? stop.items.map((l) => ({ package: l.package, quantity: l.quantity,
+        custom_pieces: l.customPieces == null ? null : l.customPieces }))
+    : (stop.pkg ? [{ package: stop.pkg, quantity: 1,
+        custom_pieces: stop.pkg === 'CUSTOM' ? (stop.customPieces || null) : null }] : []);
+  state.correction = {
+    stopId: stop.id,
+    sharedStopId: stop.sharedStopId || '',
+    lines,
+    reason: '',
+    /* Stable for the life of this correction, so every retry of the SAME
+       correction is one action on the server. */
+    writeKey: 'corr_' + Date.now().toString(36) + '_' +
+      Math.random().toString(36).slice(2, 8),
+    expectedRevision: stop.orderRevision == null ? undefined : stop.orderRevision
+  };
+  state.correctionError = '';
+  state.correctionSync = '';
+  const a = app();
+  if (a) a.render();
+}
+
+function closeCorrection() {
+  state.correction = null;
+  state.correctionError = '';
+  const a = app();
+  if (a) a.render();
+}
+
+function correctionSetLine(index, field, value) {
+  const c = state.correction;
+  if (!c || !c.lines[index]) return;
+  if (field === 'quantity') c.lines[index].quantity = Math.max(1, Number(value) || 1);
+  else if (field === 'custom_pieces') c.lines[index].custom_pieces = Number(value) || null;
+  else c.lines[index][field] = value;
+}
+function correctionAddLine() {
+  const c = state.correction;
+  if (!c) return;
+  c.lines.push({ package: 'SOPHOMORE', quantity: 1, custom_pieces: null });
+  const a = app(); if (a) a.render();
+}
+function correctionRemoveLine(index) {
+  const c = state.correction;
+  if (!c || c.lines.length <= 1) return;
+  c.lines.splice(index, 1);
+  const a = app(); if (a) a.render();
+}
+
+/* Send it. The server prices it; the phone never does. */
+async function submitCorrection() {
+  const c = state.correction;
+  const a = app();
+  if (!c) return { ok: false };
+  if (!String(c.reason || '').trim()) {
+    state.correctionError = 'Say what changed at the door.';
+    if (a) a.render();
+    return { ok: false };
+  }
+  state.correctionSync = 'SAVING';
+  state.correctionError = '';
+  if (a) a.render();
+
+  const res = await correctOrderItems({
+    routeStopId: c.sharedStopId, items: c.lines, reason: c.reason,
+    writeKey: c.writeKey, expectedRevision: c.expectedRevision
+  });
+
+  if (res.ok) {
+    /* The stop's own lines and amount become what the SERVER said they are —
+       never a locally recomputed total. */
+    applyCorrectionToStop(c.stopId, res.data);
+    state.correction = null;
+    state.correctionSync = 'SYNCED';
+    toast(res.data.operator_notified
+      ? 'Recorded — the Operator has been told the route changed'
+      : 'Recorded — ' + res.data.amount_due_display);
+  } else if (res.offline) {
+    /* Queued with the SAME write key, so the replay is this correction and not
+       another one. Deliberately NOT applied locally: the amount is the
+       server's answer, and inventing one here is the second pricer this
+       project has spent three passes removing. */
+    /* LATEST WINS, PER STOP.
+
+       Two offline corrections for one stop both carried the revision read
+       before either was sent. On replay the first one succeeded and moved the
+       revision, so the SECOND — the one the driver actually meant, made after
+       looking again — was refused as stale and then deleted. The driver's final
+       answer was the one thrown away.
+
+       Replacing by stop keeps exactly one intention per customer, which is what
+       a correction is: not a log of every time somebody changed their mind, but
+       the answer to "what did they actually take". */
+    state.correctionQueue = state.correctionQueue.filter(
+      (x) => x.sharedStopId !== c.sharedStopId);
+
+    /* A BOUND THAT REFUSES RATHER THAN SILENTLY EVICTS.
+
+       An unbounded queue in local storage eventually fails to save and the
+       failure is swallowed. A cap that dropped the oldest would lose a
+       correction without telling anyone, which is the same defect one step
+       later. A driver with this many unsent corrections has a signal problem
+       that needs saying out loud, not a queue that quietly forgets. */
+    if (state.correctionQueue.length >= 50) {
+      state.correctionSync = 'BLOCKED';
+      state.correctionError = 'There are already 50 corrections waiting to go up. ' +
+        'Get signal and let them send before making another — nothing has been lost.';
+      if (a) a.render();
+      return res;
+    }
+
+    state.correctionQueue.push({ ...c });
+    saveCorrectionQueue();
+    state.correction = null;
+    state.correctionSync = 'PENDING SYNC';
+    toast('Saved on this phone — it goes up when you have signal');
+  } else if (res.reloadRequired) {
+    state.correctionSync = 'RELOAD';
+    state.correctionError = res.message ||
+      'The Operator changed this order. Sync and look again before correcting it.';
+  } else {
+    state.correctionSync = 'BLOCKED';
+    state.correctionError = res.message || 'That did not save. Nothing was changed.';
+  }
+  if (a) a.render();
+  return res;
+}
+
+function applyCorrectionToStop(stopId, data) {
+  const a = app();
+  if (!a || !a.stopById) return;
+  const stop = a.stopById(stopId);
+  if (!stop) return;
+  stop.items = (data.items || []).map((l, i) => ({
+    package: l.package, quantity: l.quantity,
+    customPieces: l.custom_pieces == null ? null : l.custom_pieces,
+    seq: l.seq == null ? i + 1 : l.seq,
+    /* Progress already recorded against a line that survived is kept — a
+       driver who has stacked one of two Juniors does not start again. */
+    done: 0
+  }));
+  stop.amountDue = String(data.amount_due_display || '').replace('$', '');
+  stop.pkg = stop.items.length === 1 ? stop.items[0].package : 'MIXED';
+  if (typeof a.saveShift === 'function') a.saveShift();
+}
+
+/* The queue is written to storage every time it changes. Quota or a private
+   window can refuse; a correction still in memory is better than an exception,
+   so a failure here is not allowed to lose the one that just succeeded. */
+function saveCorrectionQueue() {
+  try { localStorage.setItem(CORRQ_KEY, JSON.stringify(state.correctionQueue)); }
+  catch { /* the in-memory queue is still there for this session */ }
+}
+
+/* Replayed by the ordinary sync, exactly once each. */
+async function flushCorrections() {
+  if (!state.correctionQueue.length || !sharedDataEnabled()) return;
+  const queue = state.correctionQueue.slice();
+  for (const c of queue) {
+    const res = await correctOrderItems({
+      routeStopId: c.sharedStopId, items: c.lines, reason: c.reason,
+      writeKey: c.writeKey, expectedRevision: c.expectedRevision
+    });
+    if (res.ok || (res.data && res.data.already_applied)) {
+      /* A replay now answers with the same shape as the first attempt, so it
+         is applied too — that is the case where the correction committed and
+         the reply was lost. Guarded anyway: a response without item lines must
+         never be written over the stop, because that empties the driver's
+         screen. */
+      if (res.data && Array.isArray(res.data.items) && res.data.items.length) {
+        applyCorrectionToStop(c.stopId, res.data);
+      }
+      state.correctionQueue = state.correctionQueue.filter((x) => x.writeKey !== c.writeKey);
+      saveCorrectionQueue();
+    } else if (!res.offline) {
+      /* A refusal is not a retry loop — it needs a person. */
+      state.correctionQueue = state.correctionQueue.filter((x) => x.writeKey !== c.writeKey);
+      saveCorrectionQueue();
+      state.correctionError = res.message || 'A saved correction was refused.';
+    }
+  }
+  const a = app();
+  if (a) a.renderIfIdle();
+}
+
+/* ---------------------------------------------------------------------------
+   GATE 5 — READINESS AND LEAVING THE BARN (5.0H.16)
+   --------------------------------------------------------------------------- */
+async function loadReadiness(date) {
+  if (!sharedDataEnabled() || state.readinessLoading) return;
+  state.readinessLoading = true;
+  const res = await fetchReadiness(date);
+  state.readinessLoading = false;
+  if (res.ok) {
+    state.readiness = mergeLocalReadiness(res.data, date);
+    state.readinessSync = 'SYNCED';
+  } else if (res.offline) state.readinessSync = 'PENDING SYNC';
+  else state.readinessSync = 'BLOCKED';
+  const a = app();
+  if (a) a.renderIfIdle();
+}
+
+/* READINESS SURVIVES NO SIGNAL (5.0H.19).
+
+   The screen told drivers "what you have ticked is on this phone and goes up
+   when you get a bar". That was not true: a confirmation POSTed directly, and a
+   failure only changed a label. At a barn with no signal the driver ticked
+   twelve boxes, watched them do nothing, and could not pass the departure gate.
+
+   Now every confirmation is written to the phone FIRST and queued, exactly like
+   a delivery event, and replayed on the next sync. The write key already
+   carries the item, the date and the phase, so a replay is the same
+   confirmation rather than a second one. The local copy is what the screen
+   draws until the server answers, so the ticks stay ticked. */
+const READY_LOCAL_KEY = 'hsfReadinessLocal_v1';
+
+function localReadiness() {
+  try { return JSON.parse(localStorage.getItem(READY_LOCAL_KEY) || '{}') || {}; }
+  catch { return {}; }
+}
+function saveLocalReadiness(all) {
+  try { localStorage.setItem(READY_LOCAL_KEY, JSON.stringify(all)); } catch {}
+}
+
+/* Lay whatever this phone recorded over whatever the server last said, so a
+   checklist ticked offline still reads as ticked after a re-render. */
+function mergeLocalReadiness(server, date) {
+  const mine = localReadiness()[date];
+  if (!mine || !server) return server;
+  const apply = (list, phase) => (list || []).map((i) => {
+    const rec = mine[phase + ':' + i.key];
+    return rec ? { ...i, state: rec.state, note: rec.note || i.note,
+      confirmed_at: i.confirmed_at || rec.at, pending_sync: true } : i;
+  });
+  const items = apply(server.items, 'DEPARTURE');
+  const required = items.filter((i) => !i.optional);
+  return {
+    ...server,
+    items,
+    return_items: apply(server.return_items, 'RETURN'),
+    missing: required.filter((i) => i.state !== 'CONFIRMED' && i.state !== 'NOT_APPLICABLE')
+      .map((i) => ({ key: i.key, label: i.label, why: i.why })),
+    ready: required.every((i) => i.state === 'CONFIRMED' || i.state === 'NOT_APPLICABLE') &&
+      !items.some((i) => i.state === 'PROBLEM')
+  };
+}
+
+async function confirmReadiness(itemKey, opts = {}) {
+  /* THE PHASE IS PART OF THE MEASUREMENT'S IDENTITY (5.0H.18).
+
+     Without it, "I have the HSF shirt" this morning and "the HSF shirt is back"
+     tonight produce the SAME write key, and the server correctly treats the
+     second as a replay of the first — so the return tick silently did nothing
+     and the shirt stayed marked as out. Two different facts about the same
+     object need two different keys. */
+  const phase = opts.phase || 'DEPARTURE';
+  const date = opts.date || '';
+  const st = opts.state || 'CONFIRMED';
+  const key = 'rdy_' + itemKey + '_' + date + '_' + phase + '_' + st;
+
+  /* LOCAL FIRST. The tick belongs to the driver the moment they tap it. */
+  const all = localReadiness();
+  if (!all[date]) all[date] = {};
+  all[date][phase + ':' + itemKey] = {
+    state: st, note: opts.note || null, at: new Date().toISOString(),
+    routeId: opts.routeId || null, writeKey: key, sent: false
+  };
+  saveLocalReadiness(all);
+  if (state.readiness) state.readiness = mergeLocalReadiness(state.readiness, date);
+  state.readinessSync = 'PENDING SYNC';
+  {
+    const a0 = app();
+    if (a0) a0.render();
+  }
+
+  const res = await recordReadinessItem({
+    item_key: itemKey, state: st,
+    note: opts.note, date, phase,
+    route_id: opts.routeId, write_key: key
+  });
+  if (res.ok) {
+    const seen = localReadiness();
+    if (seen[date] && seen[date][phase + ':' + itemKey]) {
+      seen[date][phase + ':' + itemKey].sent = true;
+      saveLocalReadiness(seen);
+    }
+    state.readiness = mergeLocalReadiness(res.data, date);
+    state.readinessSync = 'SYNCED';
+  } else if (res.offline) {
+    state.readinessSync = 'PENDING SYNC';
+  } else {
+    /* A refusal needs a person. The local tick stands — the driver DID have the
+       thing — but the screen says the Operator's system would not take it. */
+    state.readinessSync = 'BLOCKED';
+    toast(res.message || 'Could not record that');
+  }
+  const a = app();
+  if (a) a.render();
+  return res;
+}
+
+/* Replayed on every sync, like the delivery outbox. */
+async function flushReadiness() {
+  if (!sharedDataEnabled()) return { ok: false };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    state.readinessSync = 'PENDING SYNC';
+    return { ok: false, offline: true };
+  }
+  const all = localReadiness();
+  let sentAny = false;
+  for (const date of Object.keys(all)) {
+    for (const composite of Object.keys(all[date])) {
+      const rec = all[date][composite];
+      if (!rec || rec.sent) continue;
+      const [phase, itemKey] = composite.split(':');
+      const res = await recordReadinessItem({
+        item_key: itemKey, state: rec.state, note: rec.note, date, phase,
+        route_id: rec.routeId, write_key: rec.writeKey
+      });
+      if (res.ok) { rec.sent = true; sentAny = true; state.readiness = res.data; }
+      else if (res.offline) { saveLocalReadiness(all); return { ok: false, offline: true }; }
+      else { rec.sent = true; state.readinessSync = 'BLOCKED'; }
+    }
+  }
+  saveLocalReadiness(all);
+  if (sentAny) {
+    state.readinessSync = 'SYNCED';
+    const a = app();
+    if (a) a.renderIfIdle();
+  }
+  return { ok: true };
+}
+
+/* LEAVE BARN fails closed and names the missing item — the driver should never
+   have to go and work out which box is empty. */
+async function leaveBarn({ routeId, date }) {
+  const res = await requestDeparture({ routeId, date,
+    writeKey: 'dep_' + routeId + '_' + (date || '') });
+  if (res.ok) {
+    state.readiness = { ...(state.readiness || {}), departed: true };
+    toast('Have a good one');
+  } else if (res.offline) {
+    toast('No signal — try again when you have a bar');
+  } else {
+    const missing = (res.message || '').trim();
+    toast(missing || 'Not ready to leave yet');
+    loadReadiness(date);
+  }
+  const a = app();
+  if (a) a.render();
+  return res;
+}
+
+/* ---------------------------------------------------------------------------
+   GATE 4 — THE TRUCKLOADS (5.0H.18)
+
+   The bands themselves are read-only here. What the phone contributes is the
+   TIMING: when the driver started loading, when they said the truck matched
+   the manifest, when they left, and when they got back for the reload. Those
+   four stamps are what makes a later planned-versus-actual comparison possible
+   at all, and they have to survive a barn with no signal — so every one is
+   written to the shift first and queued, exactly like a delivery event.
+   --------------------------------------------------------------------------- */
+async function loadLoads(date) {
+  if (!sharedDataEnabled() || state.loadsLoading) return;
+  state.loadsLoading = true;
+  const res = await fetchLoads(date);
+  state.loadsLoading = false;
+  if (res.ok) { state.loads = res.data; state.loadsSync = 'SYNCED'; }
+  else if (res.offline) state.loadsSync = 'PENDING SYNC';
+  else state.loadsSync = 'BLOCKED';
+  const a = app();
+  if (a) a.renderIfIdle();
+}
+
+/* The write key is derived from the route, the load and the event, so a replay
+   of the same confirmation is the same confirmation. */
+function loadEventKey(routeId, loadIndex, event) {
+  return 'rle_' + routeId + '_' + loadIndex + '_' + event;
+}
+
+async function recordLoad({ routeId, loadIndex, event, note }) {
+  if (!routeId) return { ok: false, error: 'NO_ROUTE' };
+  const writeKey = loadEventKey(routeId, loadIndex, event);
+  const already = state.loadEventQueue.some((q) => q.writeKey === writeKey);
+  if (!already) state.loadEventQueue.push({ routeId, loadIndex, event, note, writeKey });
+  const res = await flushLoadEvents();
+  const a = app();
+  if (a) a.render();
+  return res;
+}
+
+async function flushLoadEvents() {
+  if (!state.loadEventQueue.length || !sharedDataEnabled()) return { ok: false };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    state.loadsSync = 'PENDING SYNC';
+    return { ok: false, offline: true };
+  }
+  const queued = state.loadEventQueue.slice();
+  for (const q of queued) {
+    const res = await recordLoadEvent(q);
+    if (res.ok || (res.data && res.data.already_recorded)) {
+      state.loadEventQueue = state.loadEventQueue.filter((x) => x.writeKey !== q.writeKey);
+      state.loadsSync = 'SYNCED';
+    } else if (res.offline) {
+      state.loadsSync = 'PENDING SYNC';
+      return { ok: false, offline: true };
+    } else {
+      /* A refusal needs a person, not a retry loop — but the driver has already
+         loaded the truck, so the local record stands and the timing is lost
+         rather than the load being blocked. */
+      state.loadEventQueue = state.loadEventQueue.filter((x) => x.writeKey !== q.writeKey);
+      state.loadsSync = 'BLOCKED';
+    }
+  }
+  return { ok: true };
+}
+
+async function sync({ manual = false } = {}) {
+  if (!sharedDataEnabled()) return { ok: false, error: 'NOT_PAIRED' };
+  const a = app();
+  if (!a) return { ok: false, error: 'NO_APP' };
+  if (state.syncing) return { ok: false, error: 'BUSY' };
+  state.syncing = true;
+
+  const shift = a.getShift();
+  const result = await checkForAssignedRoute(shift);
+  state.syncing = false;
+  /* Anything typed with no signal goes up on the next successful sync. */
+  flushTruckDraft();
+  flushCorrections();
+  flushLoadEvents();
+  flushReadiness();
+
+  if (!result.ok) {
+    state.lastResult = result;
+    if (result.offline) {
+      if (manual) toast('OFFLINE — using the last downloaded route');
+      return { ok: false, offline: true };
+    }
+    if (result.error === 'DEVICE_NOT_AUTHORIZED') {
+      markRevoked();
+      return { ok: false, error: 'DEVICE_NOT_AUTHORIZED' };
+    }
+    if (result.error === 'NO_ROUTE_ASSIGNED') {
+      /* Say so plainly and NEVER erase what is already on the phone. */
+      if (manual) toast('No route is assigned to you yet');
+      return { ok: false, error: 'NO_ROUTE_ASSIGNED' };
+    }
+    if (manual) toast('Sync failed: ' + (result.error || 'unknown'));
+    return result;
+  }
+
+  const plan = result.plan;
+  state.lastResult = { ok: true, plan };
+  try { localStorage.setItem(LASTSYNC_KEY, new Date().toISOString()); } catch {}
+
+  if (plan.action === 'UP_TO_DATE') {
+    if (manual) toast('Route is up to date');
+    return { ok: true, action: 'UP_TO_DATE' };
+  }
+
+  /* A first install with nothing started can be applied straight away — there
+     is nothing to disturb. */
+  if (plan.action === 'INSTALL' && !anyStopStarted(shift)) {
+    apply(result.remote, plan);
+    toast('Route downloaded — ' + plan.add.length + ' stop(s), nothing to retype');
+    return { ok: true, action: 'INSTALLED' };
+  }
+
+  /* Anything else waits for an explicit tap. */
+  state.pendingPlan = { remote: result.remote, plan };
+  a.render();
+  if (manual) toast('UPDATED ROUTE AVAILABLE — review it before accepting');
+  return { ok: true, action: 'UPDATE_AVAILABLE' };
+}
+
+function apply(remote, plan) {
+  const a = app();
+  if (!a) return;
+  const shift = a.getShift();
+  const applied = applyRouteSync(shift, remote, plan, a.newStop);
+  if (!applied.changed) return;
+  a.replaceStops(applied.stops, applied.sharedRoute);
+  state.pendingPlan = null;
+  a.render();
+}
+
+function acceptPending() {
+  if (!state.pendingPlan) return;
+  const { remote, plan } = state.pendingPlan;
+  apply(remote, plan);
+  toast('Route updated — started stops were kept');
+}
+
+/* ---------------------------------------------------------------------------
+   EVENTS — mirror real driver actions into the append-only queue.
+   Local first, retried on reconnect, deduplicated by event_id server-side.
+   --------------------------------------------------------------------------- */
+function mirror(type, stop, payload) {
+  if (!sharedDataEnabled() || !queue) return null;
+  if (!stop || !stop.sharedStopId) return null;      // manually-added stop: nothing to report
+  const ev = queue.enqueue({
+    route_stop_id: stop.sharedStopId,
+    event_type: type,
+    payload: payload || {}
+  });
+  flushSoon();
+  return ev;
+}
+
+let flushTimer = null;
+function flushSoon() {
+  if (flushTimer) return;
+  flushTimer = setTimeout(() => { flushTimer = null; flush(); }, 1200);
+}
+
+async function flush() {
+  if (!sharedDataEnabled() || !queue) return { ok: false };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return { ok: false, offline: true };
+  const res = await queue.flush();
+  if (res && res.unauthorized) markRevoked();
+  if (res && res.dead) toast(res.dead + ' event(s) could not be accepted — see Settings');
+  const a = app();
+  if (a && res && res.sent) a.renderIfIdle();
+  return res;
+}
+
+
+/* ---------------------------------------------------------------------------
+   SERVER CHECKPOINTS — the recovery layer, never the working copy.
+
+   Order of operations is always: save locally, then (maybe) tell the server.
+   Nothing here is allowed to slow down or block a delivery.
+
+   These deliberately do NOT ride the event queue. The queue is append-only and
+   would faithfully deliver all twenty of the checkpoints produced by twenty
+   rapid taps on +1; a checkpoint is latest-wins state, so it is coalesced into
+   one pending write instead. The local save still happens on every single tap.
+   --------------------------------------------------------------------------- */
+
+function nextSeq() {
+  let n = 0;
+  try { n = parseInt(localStorage.getItem(CKPT_SEQ_KEY) || '0', 10) || 0; } catch {}
+  n += 1;
+  try { localStorage.setItem(CKPT_SEQ_KEY, String(n)); } catch {}
+  return n;
+}
+
+function pendingCheckpoint() {
+  try { return JSON.parse(localStorage.getItem(CKPT_KEY) || 'null'); } catch { return null; }
+}
+function setPendingCheckpoint(c) {
+  try {
+    if (c) localStorage.setItem(CKPT_KEY, JSON.stringify(c));
+    else localStorage.removeItem(CKPT_KEY);
+  } catch {}
+}
+
+let ckptTimer = null;
+
+/* Called by the app after a meaningful change. Cheap and synchronous. */
+function checkpoint(type, payload) {
+  if (!sharedDataEnabled()) return null;
+  const a = app();
+  if (!a) return null;
+  let built;
+  try { built = buildCheckpoint(a, type, payload); } catch { return null; }
+  if (!built) return null;
+
+  /* Coalesce: the newest state replaces any older un-sent one. The sequence is
+     only claimed when a checkpoint is actually queued, so it stays monotonic. */
+  built.sequence = nextSeq();
+  setPendingCheckpoint(built);
+
+  if (ckptTimer) clearTimeout(ckptTimer);
+  ckptTimer = setTimeout(() => { ckptTimer = null; sendCheckpoint(); }, 4000);
+  return built;
+}
+
+/* THE ROUTE THIS PHONE IS ON.
+
+   `applyRouteSync` stores the route as `sharedRoute.route_id` — the same
+   snake_case shape the server sent — and two readers here asked for
+   `.routeId`, which is never set. `buildCheckpoint` therefore returned null on
+   every call and `compareProgress` answered NO_LOCAL for a phone with a full
+   day of work on it: the entire server-checkpoint recovery layer was inert,
+   silently, because a missing property reads as "no route" rather than as an
+   error. Found while wiring the load events through the same object
+   (5.0H.18).
+
+   Both spellings are accepted, so a shift saved by an older build still
+   resolves after an update. */
+function sharedRouteId(shift) {
+  const r = (shift && shift.sharedRoute) || null;
+  if (!r) return '';
+  return r.route_id || r.routeId || '';
+}
+
+/* Only the current, authorized stop. A checkpoint must not become a side door
+   around route privacy. */
+function buildCheckpoint(a, type, payload) {
+  const shift = a.getShift();
+  const routeId = sharedRouteId(shift);
+  if (!routeId) return null;
+
+  const stop = (payload && payload.stop) || null;
+  const state = Object.assign({
+    route_version: shift.sharedRoute.version,
+    current_stop_id: stop ? stop.sharedStopId || null : null
+  }, (payload && payload.state) || {});
+
+  return {
+    route_id: routeId,
+    route_stop_id: stop ? stop.sharedStopId || null : null,
+    route_version: shift.sharedRoute.version,
+    checkpoint_type: type,
+    client_updated_at: new Date().toISOString(),
+    completed: !!(payload && payload.completed),
+    state
+  };
+}
+
+async function sendCheckpoint() {
+  const c = pendingCheckpoint();
+  if (!c || !sharedDataEnabled()) return { ok: false };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return { ok: false, offline: true };
+  try {
+    const res = await timedFetch('/api/driver/checkpoint', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token() },
+      body: JSON.stringify(c)
+    });
+    if (res.status === 401 || res.status === 403) { markRevoked(); return { ok: false }; }
+    if (!res.ok) return { ok: false, retry: true };
+    setPendingCheckpoint(null);
+    return { ok: true };
+  } catch {
+    return { ok: false, offline: true };   // stays pending, retried on reconnect
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   RECOVERY — only when the phone has lost work, never as a silent overwrite.
+   --------------------------------------------------------------------------- */
+async function fetchServerCheckpoint() {
+  if (!sharedDataEnabled()) return null;
+  try {
+    const res = await timedFetch('/api/driver/checkpoint', {
+      headers: { Authorization: 'Bearer ' + token() }, cache: 'no-store'
+    });
+    if (res.status === 401 || res.status === 403) { markRevoked(); return null; }
+    if (!res.ok) return null;
+    const data = await res.json();
+    return (data && data.checkpoint) || null;
+  } catch { return null; }
+}
+
+/* LOCAL_NEWER | SERVER_NEWER | SAME | NO_LOCAL — decided on the phone's own
+   recorded timestamps, never guessed. */
+function compareProgress(shift, remote) {
+  if (!remote) return 'NO_SERVER';
+  const localRoute = sharedRouteId(shift);
+  if (!localRoute || (shift.stops || []).length === 0) return 'NO_LOCAL';
+  if (localRoute !== remote.route_id) return 'DIFFERENT_ROUTE';
+
+  const localAt = shift.lastProgressAt ? Date.parse(shift.lastProgressAt) : 0;
+  const remoteAt = remote.client_updated_at ? Date.parse(remote.client_updated_at) : 0;
+  if (!localAt && remoteAt) return 'SERVER_NEWER';
+  if (localAt && !remoteAt) return 'LOCAL_NEWER';
+  if (Math.abs(localAt - remoteAt) < 1000) return 'SAME';
+  return localAt > remoteAt ? 'LOCAL_NEWER' : 'SERVER_NEWER';
+}
+
+async function checkForRecovery() {
+  if (!sharedDataEnabled() || state.revoked) return null;
+  const a = app();
+  if (!a) return null;
+  const remote = await fetchServerCheckpoint();
+  if (!remote || remote.completed) return null;
+
+  const verdict = compareProgress(a.getShift(), remote);
+  if (verdict === 'NO_LOCAL' || verdict === 'SERVER_NEWER' || verdict === 'DIFFERENT_ROUTE') {
+    state.recovery = { remote, verdict };
+    a.renderIfIdle();
+    return state.recovery;
+  }
+  /* Local is the same or newer: keep local and make sure the server catches up. */
+  if (verdict === 'LOCAL_NEWER') sendCheckpoint();
+  return null;
+}
+
+/* Recovery is deliberately two steps: fetch the authorized route from the
+   server (which re-applies route privacy), then lay the saved progress back on
+   top of the stop it belongs to. Progress is never invented for a stop the
+   server did not return. */
+async function recover() {
+  const rec = state.recovery;
+  const a = app();
+  if (!rec || !a) return { ok: false };
+
+  const synced = await sync({ manual: true });
+  if (!synced || (!synced.ok && synced.error !== 'UP_TO_DATE')) {
+    toast('Could not download the route — try again with signal');
+    return { ok: false };
+  }
+  if (state.pendingPlan) acceptPending();
+
+  const shift = a.getShift();
+  const st = rec.remote.state || {};
+  const target = (shift.stops || []).find((x) => x.sharedStopId === rec.remote.route_stop_id);
+  if (!target) {
+    toast('Route downloaded. The saved stop is no longer on your route.');
+    state.recovery = null;
+    a.render();
+    return { ok: true, restoredStop: false };
+  }
+
+  a.restoreProgress(target, st);
+  state.recovery = null;
+  a.render();
+  toast('Your progress was recovered');
+  return { ok: true, restoredStop: true };
+}
+
+function dismissRecovery() {
+  state.recovery = null;
+  const a = app();
+  if (a) a.render();
+}
+
+
+/* ---------------------------------------------------------------------------
+   5.0E — NAME FIRST, then an Operator approves.
+
+   Nobody memorises a code. The driver says who they are, the Operator taps
+   approve on a phone that is already trusted, and this phone quietly collects
+   its credential.
+
+   Choosing a name proves nothing and unlocks nothing: until an approval exists
+   there is no token, and with no token there is no route, no customer, and no
+   address. That is the whole reason approval is a separate step.
+   --------------------------------------------------------------------------- */
+
+function newNonce() {
+  const bytes = new Uint8Array(32);
+  (globalThis.crypto || {}).getRandomValues?.(bytes);
+  let out = '';
+  for (const b of bytes) out += ('0' + b.toString(16)).slice(-2);
+  return out;
+}
+
+/* Something the Operator will actually recognise on the approval card. */
+function deviceLabel() {
+  const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+  const device = /iPad/.test(ua) ? 'iPad' : /iPhone/.test(ua) ? 'iPhone'
+    : /Android/.test(ua) ? 'Android phone' : 'Phone';
+  const browser = /CriOS|Chrome/.test(ua) ? 'Chrome' : /Firefox/.test(ua) ? 'Firefox' : 'Safari';
+  const installed = (typeof window !== 'undefined' && window.matchMedia &&
+    window.matchMedia('(display-mode: standalone)').matches) ? ' · installed' : '';
+  return device + ' · ' + browser + installed;
+}
+
+function storedRequest() {
+  try { return JSON.parse(localStorage.getItem(REQ_KEY) || 'null'); } catch { return null; }
+}
+function setStoredRequest(r) {
+  try {
+    if (r) localStorage.setItem(REQ_KEY, JSON.stringify(r));
+    else localStorage.removeItem(REQ_KEY);
+  } catch {}
+}
+
+async function loadRoster() {
+  if (state.roster || state.rosterLoading) return state.roster;
+  state.rosterLoading = true;
+  try {
+    const res = await timedFetch('/api/driver/pair-request?names=1', { cache: 'no-store' });
+    const data = await res.json();
+    state.roster = (data && data.drivers) || [];
+  } catch {
+    state.roster = null;
+    state.requestError = 'No signal — connect to wifi or data to set this phone up.';
+  }
+  state.rosterLoading = false;
+  const a = app();
+  if (a) a.renderIfIdle();
+  return state.roster;
+}
+
+function chooseDriver(id) {
+  state.chosenDriverId = String(id || '');
+  const a = app();
+  if (a) a.render();
+}
+
+/* NAME MATCHING (5.0H.11, Gate 4).
+
+   Deliberately narrow. It is not a fuzzy search: a driver typing their own
+   name knows how it is spelled, and a loose matcher on a staff list is how the
+   wrong person ends up paired to a phone. So:
+
+     * case and extra spacing are ignored — "conrad  smith" finds "Conrad Smith"
+     * a prefix of either the whole name or any word in it matches, so "con"
+       and "smi" both find Conrad Smith
+     * accents/punctuation are folded, because a phone keyboard inserts curly
+       apostrophes into O'Brien without being asked
+     * NOTHING auto-selects, ever. An exact single match still requires the tap
+       — two drivers named Chris must never be resolved by a race between what
+       someone typed and what the list happened to contain. */
+function foldName(s) {
+  return String(s || '')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[‘’']/g, '')
+    .replace(/[^a-zA-Z0-9 ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function matchDrivers(typed, roster) {
+  const q = foldName(typed);
+  if (q.length < 2 || !Array.isArray(roster)) return [];
+  const words = q.split(' ');
+  return roster.filter((d) => {
+    const name = foldName(d.display_name);
+    if (name.startsWith(q)) return true;
+    const parts = name.split(' ');
+    /* Every word typed must be the start of some word in the name, so "smith
+       conrad" finds "Conrad Smith" but "on" alone does not match everyone. */
+    return words.every((w) => parts.some((p) => p.startsWith(w)));
+  }).slice(0, 8);
+}
+
+/* THE LIVE-MATCH PAINT (5.0H.12, finding A).
+
+   5.0H.11 ended this function with `renderIfIdle()`, and `renderIfIdle()`
+   returns immediately whenever the focused element is an INPUT — which, while
+   a driver is typing their name, it always is. So the feature did nothing for
+   the only person who uses it, and the browser test missed it because it set
+   `input.value` without focusing first. The assertion was true of the test and
+   false of the product.
+
+   Even a forced full render would be wrong here: `afterRender()` does
+   `host.innerHTML = panelHtml(...)`, which destroys the input, the caret and
+   the on-screen keyboard on every keystroke.
+
+   So typing paints ONLY the suggestion list, the unlisted-name note and the
+   button's enabled state, in place. The input node is never touched, so focus,
+   caret, selection, IME composition and the keyboard all survive. */
+function paintNameRegion() {
+  if (typeof document === 'undefined') return;
+  const list = document.getElementById('driverMatches');
+  const input = document.getElementById('driverName');
+  if (!list || !input) return;
+
+  list.innerHTML = (state.nameMatches || []).map((d) =>
+    '<li role="option" aria-selected="false">' +
+      '<button type="button" class="btn btn--ghost namematch" ' +
+        'data-act="shared-pick-name" data-driver="' + esc(d.driver_id) + '">' +
+        esc(d.display_name) + '</button>' +
+    '</li>').join('');
+  input.setAttribute('aria-expanded', (state.nameMatches || []).length ? 'true' : 'false');
+
+  /* Screen readers get the count as a live status, because a silent list
+     appearing under the caret is not an announcement. */
+  const status = document.getElementById('driverNameStatus');
+  if (status) {
+    const n = (state.nameMatches || []).length;
+    status.textContent = state.typedName.trim().length < 2 ? ''
+      : (n === 0 ? 'No matching driver'
+        : n + (n === 1 ? ' matching driver' : ' matching drivers') +
+          (state.exactMatchId ? ' — exact match, press Enter to choose it' : ''));
+  }
+
+  const unlisted = document.getElementById('driverUnlisted');
+  if (unlisted) {
+    unlisted.hidden = !(state.typedName.trim().length >= 2 &&
+                        !(state.nameMatches || []).length && !state.addMeAsked);
+  }
+
+  /* THE BUTTON TELLS THE TRUTH (finding A, second half).
+
+     5.0H.11 computed an exact match and then left REQUEST ACCESS disabled
+     because `chosenDriverId` was still empty, while the copy implied a typed
+     name was enough. Now an exact unambiguous name really does enable it —
+     pressing it confirms that driver — and anything ambiguous says what is
+     still needed. */
+  const btn = document.querySelector('[data-act="shared-request-access"]');
+  if (btn) {
+    const ready = !!(state.chosenDriverId || state.exactMatchId);
+    btn.disabled = !ready;
+    btn.setAttribute('aria-disabled', ready ? 'false' : 'true');
+  }
+  const hint = document.getElementById('driverNameHint');
+  if (hint) {
+    hint.textContent = state.chosenDriverId ? ''
+      : state.exactMatchId ? 'That is an exact match. Press Enter, tap it, or tap REQUEST ACCESS.'
+      : (state.nameMatches || []).length ? 'Tap your name in the list.'
+      : '';
+  }
+}
+
+function typeName(value) {
+  state.typedName = String(value || '');
+  state.nameMatches = matchDrivers(state.typedName, state.roster);
+  /* An exact, unambiguous, fully-typed name is allowed to CONTINUE — but only
+     by enabling the button, never by selecting on the driver's behalf. */
+  const exact = (state.roster || []).filter(
+    (d) => foldName(d.display_name) === foldName(state.typedName));
+  state.exactMatchId = exact.length === 1 ? exact[0].driver_id : '';
+  /* Typing something new means the previous "not on the list" answer no longer
+     applies, so the recovery action comes back. */
+  if (state.addMeAsked) state.addMeAsked = false;
+  paintNameRegion();
+}
+
+function pickName(id) {
+  const d = (state.roster || []).find((x) => x.driver_id === String(id || ''));
+  if (!d) return;
+  state.chosenDriverId = d.driver_id;
+  state.typedName = d.display_name;
+  state.nameMatches = [];
+  /* CONFIRMING IS THE ONE MOMENT THE PANEL *SHOULD* BE REBUILT.
+
+     afterRender() deliberately refuses to rebuild while #driverName has focus,
+     so that typing is never interrupted. Choosing a name replaces the input
+     with the confirmed-name card, which is a rebuild — so the field is blurred
+     first, both to release that guard and because the keyboard's job is done. */
+  try {
+    const input = typeof document !== 'undefined' ? document.getElementById('driverName') : null;
+    if (input && input.blur) input.blur();
+  } catch { /* no DOM in a unit test */ }
+  const a = app();
+  if (a) a.render();
+}
+
+function clearName() {
+  state.chosenDriverId = '';
+  state.typedName = '';
+  state.nameMatches = [];
+  state.addMeAsked = false;
+  try {
+    const input = typeof document !== 'undefined' ? document.getElementById('driverName') : null;
+    if (input && input.blur) input.blur();
+  } catch { /* no DOM in a unit test */ }
+  const a = app();
+  if (a) a.render();
+}
+
+/* THE RECOVERY PATH FOR A NAME THAT IS NOT ON THE LIST.
+
+   Non-privileged by construction: it creates an Operator task carrying the
+   typed name and the device label, and nothing else. The Operator decides
+   whether it is a new roster entry, an existing driver on a new phone, or
+   someone who should not have the app at all. It grants nothing, and it never
+   creates a driver. */
+async function askToBeAdded() {
+  const typed = String(state.typedName || '').trim();
+  if (typed.length < 2) { toast('Type your name first'); return { ok: false }; }
+  state.requestError = '';
+  try {
+    const res = await timedFetch('/api/driver/pair-request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        unlisted_name: typed, device_label: deviceLabel(), nonce: newNonce()
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || data.ok === false) {
+      state.requestError = (data && data.message) ||
+        'Could not send that. Tell the Operator in person.';
+    } else {
+      state.addMeAsked = true;
+    }
+  } catch {
+    state.requestError = 'No signal — this did not send. Try again with wifi or data.';
+  }
+  const a = app(); if (a) a.render();
+  return { ok: state.addMeAsked === true };
+}
+
+/* A disconnected phone starts again from the name screen — the same request
+   the Operator approves for any other phone. Nothing special, and no code. */
+function reconnect() {
+  try { localStorage.removeItem(REVOKED_KEY); } catch { /* private mode */ }
+  state.revoked = false;
+  state.chosenDriverId = '';
+  state.typedName = '';
+  state.requestState = null;
+  const a = app();
+  if (a) a.render();
+}
+
+async function requestAccess() {
+  /* An exact unambiguous typed name IS a choice — the button is only enabled
+     for one, and confirming it here is what makes the enabled button honest. */
+  if (!state.chosenDriverId && state.exactMatchId) state.chosenDriverId = state.exactMatchId;
+  if (!state.chosenDriverId) { toast('Type your name and tap it first'); return { ok: false }; }
+  const existing = storedRequest();
+  const nonce = (existing && existing.nonce) || newNonce();
+  const driver = (state.roster || []).find((d) => d.driver_id === state.chosenDriverId);
+
+  state.requestError = '';
+  let data;
+  try {
+    const res = await timedFetch('/api/driver/pair-request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        driver_id: state.chosenDriverId, nonce, device_label: deviceLabel()
+      })
+    });
+    data = await res.json();
+    if (!res.ok || data.ok === false) {
+      state.requestError = (data && data.error && data.error.message) || ('Could not ask (' + res.status + ')');
+      const a = app(); if (a) a.render();
+      return { ok: false };
+    }
+  } catch {
+    state.requestError = 'No signal — try again where you have a connection.';
+    const a = app(); if (a) a.render();
+    return { ok: false };
+  }
+
+  setStoredRequest({
+    nonce, request_id: data.request_id,
+    driver_name: (driver && driver.display_name) || data.driver_name || '',
+    at: new Date().toISOString()
+  });
+  state.requestState = 'PENDING';
+  startPolling();
+  const a = app(); if (a) a.render();
+  return { ok: true };
+}
+
+let pollTimer = null;
+function startPolling() {
+  if (pollTimer) return;
+  const tick = async () => {
+    pollTimer = null;
+    const req = storedRequest();
+    if (!req || sharedDataEnabled()) return;          // paired, or nothing to wait for
+    const done = await checkRequest();
+    if (!done) pollTimer = setTimeout(tick, 5000);
+  };
+  pollTimer = setTimeout(tick, 3000);
+}
+
+/* Returns true when there is nothing left to wait for. */
+async function checkRequest() {
+  const req = storedRequest();
+  if (!req) return true;
+  let data;
+  try {
+    const res = await timedFetch('/api/driver/pair-request?nonce=' + encodeURIComponent(req.nonce),
+      { cache: 'no-store' });
+    data = await res.json();
+    if (!res.ok && res.status !== 200) {
+      /* 410 = already used, 404 = unknown: either way this request is finished
+         and the phone should start over rather than poll forever. */
+      if (res.status === 410 || res.status === 404) {
+        setStoredRequest(null);
+        state.requestState = 'ERROR';
+        state.requestError = (data && data.error && data.error.message) || 'That request is no longer valid.';
+        const a = app(); if (a) a.render();
+        return true;
+      }
+      return false;
+    }
+  } catch {
+    return false;                                     // offline: keep waiting
+  }
+
+  if (data.status === 'APPROVED' && data.device_token) {
+    try {
+      localStorage.setItem(TOKEN_KEY, data.device_token);
+      localStorage.setItem(DRIVER_KEY, JSON.stringify(data.driver));
+    } catch { /* private mode: it simply will not stick */ }
+    setStoredRequest(null);
+    state.requestState = null;
+    clearRevoked();
+    boot();
+    requestPersistentStorage();
+    toast('Approved — you are set up as ' + (data.driver && data.driver.name));
+    sync({ manual: false });
+    const a = app(); if (a) a.render();
+    return true;
+  }
+
+  if (data.status === 'DENIED' || data.status === 'EXPIRED') {
+    setStoredRequest(null);
+    state.requestState = data.status;
+    const a = app(); if (a) a.render();
+    return true;
+  }
+
+  state.requestState = 'PENDING';
+  const a = app(); if (a) a.renderIfIdle();
+  return false;
+}
+
+function cancelRequest() {
+  setStoredRequest(null);
+  state.requestState = null;
+  state.chosenDriverId = '';
+  state.typedName = '';
+  state.nameMatches = [];
+  state.exactMatchId = '';
+  state.addMeAsked = false;
+  const a = app(); if (a) a.render();
+}
+
+
+function status() {
+  const id = identity();
+  return {
+    paired: sharedDataEnabled(),
+    driver: id,
+    queued: queue ? queue.size() : 0,
+    dead: queue ? queue.dead().length : 0,
+    lastSyncAt: (() => { try { return localStorage.getItem(LASTSYNC_KEY); } catch { return null; } })(),
+    pendingUpdate: !!state.pendingPlan,
+    revoked: state.revoked,
+    request: storedRequest(),
+    requestState: state.requestState,
+    requestError: state.requestError,
+    roster: state.roster,
+    chosenDriverId: state.chosenDriverId,
+    typedName: state.typedName,
+    nameMatches: state.nameMatches,
+    exactMatchId: state.exactMatchId,
+    addMeAsked: state.addMeAsked,
+    recovery: state.recovery || null,
+    checkpointPending: !!pendingCheckpoint(),
+    storagePersistent: storagePersisted(),
+    online: state.online
+  };
+}
+
+/* ---------------------------------------------------------------------------
+   UI injected into the existing screens.
+   --------------------------------------------------------------------------- */
+function panelHtml(routeName) {
+  const st = status();
+
+  /* Removed by the Operator: say it in the driver's words, and say what to do.
+     The route already downloaded stays on screen — this is not the moment to
+     wipe a delivery the driver is standing in front of. */
+  if (st.revoked) {
+    if (routeName !== 'setup' && routeName !== 'stops') return '';
+    return '<div class="alarm">' +
+      '<h3>THIS PHONE WAS DISCONNECTED</h3>' +
+      '<p>Ask the Operator to connect it again. Anything already on this phone is still here, ' +
+      'and the work you have done is saved.</p>' +
+      '<button type="button" class="btn btn--primary btn--big" data-act="shared-reconnect">' +
+        'REQUEST ACCESS AGAIN</button>' +
+    '</div>';
+  }
+
+  if (!st.paired) {
+    if (routeName !== 'setup' && routeName !== 'stops') return '';
+
+    /* Already asked — this phone is just waiting on a person. */
+    const req = st.request;
+    if (req && st.requestState !== 'DENIED' && st.requestState !== 'EXPIRED') {
+      return '<div class="card card--brand">' +
+        '<div class="card-head"><h3>Waiting for approval</h3><span class="pill pill--warn">ASKED</span></div>' +
+        '<p>You asked to set this phone up as <strong>' + esc(req.driver_name) + '</strong>.</p>' +
+        '<p class="small muted">The Operator gets this on their phone. When they tap approve, this screen ' +
+          'finishes on its own — you can leave the app open and wait.</p>' +
+        '<button type="button" class="btn btn--dark" data-act="shared-check-request">CHECK AGAIN NOW</button>' +
+        '<button type="button" class="btn btn--ghost btn--sm" data-act="shared-cancel-request">That is not me — start over</button>' +
+      '</div>';
+    }
+
+    const bitsOut = [];
+
+    if (st.requestState === 'DENIED') {
+      bitsOut.push('<div class="alarm"><h3>NOT APPROVED</h3>' +
+        '<p>The Operator did not approve this phone. Talk to them before trying again.</p>' +
+        '<button type="button" class="btn btn--ghost" data-act="shared-cancel-request">Start over</button></div>');
+    } else if (st.requestState === 'EXPIRED') {
+      bitsOut.push('<div class="note note--warn"><strong>That request timed out.</strong> Ask again below.</div>');
+    }
+    if (st.requestError) {
+      bitsOut.push('<div class="note note--warn">' + esc(st.requestError) + '</div>');
+    }
+
+    /* THE MAIN EVENT: TYPE YOUR NAME (5.0H.11, Gate 4).
+
+       This was a <select> holding every active driver. On a phone that is a
+       spinning wheel of other people's names, and the first thing a new driver
+       does with the app is scroll through a staff list looking for themselves.
+       It also gets worse every time HSF hires: the control that is hardest to
+       use is the one used by the person with the least context.
+
+       A name is something you know. So: one big input, and matches appear as
+       you type. Nothing auto-selects — two similar names must always be a
+       deliberate tap — and typing a name still grants nothing on its own. */
+    const roster = st.roster;
+    const typed = String(st.typedName || '');
+    const matches = st.nameMatches || [];
+    const chosen = roster && st.chosenDriverId
+      ? roster.find((d) => d.driver_id === st.chosenDriverId) : null;
+
+    let picker;
+    if (roster === null || roster === undefined) {
+      picker = '<p class="small muted">Loading…</p>';
+    } else if (chosen) {
+      /* Confirmed: show who this phone is about to be, and how to undo it. */
+      picker =
+        '<div class="pickedname">' +
+          '<strong>' + esc(chosen.display_name) + '</strong>' +
+          '<button type="button" class="btn btn--ghost btn--sm" data-act="shared-clear-name">' +
+            'Not me — type again</button>' +
+        '</div>';
+    } else {
+      picker =
+        '<div class="field-2">' +
+          '<label class="small muted" for="driverName" id="driverNameLabel">' +
+            'Type your first and last name</label>' +
+          '<input type="text" id="driverName" value="' + esc(typed) + '" ' +
+            'autocomplete="name" autocapitalize="words" autocorrect="off" spellcheck="false" ' +
+            'aria-describedby="driverNameHelp" aria-controls="driverMatches" ' +
+            'aria-expanded="' + (matches.length ? 'true' : 'false') + '" ' +
+            'role="combobox" aria-autocomplete="list" ' +
+            'style="font-size:20px;padding:14px;width:100%;box-sizing:border-box">' +
+        '</div>' +
+        /* Every region below is repainted IN PLACE by paintNameRegion() while
+           the field has focus, so the input node itself is never replaced. */
+        '<p class="small muted" id="driverNameHint"></p>' +
+        '<p class="sr-status" id="driverNameStatus" role="status" aria-live="polite"></p>' +
+        '<ul id="driverMatches" class="namematches" role="listbox" ' +
+          'aria-label="Matching drivers">' +
+          matches.map((d) =>
+            '<li role="option" aria-selected="false">' +
+              '<button type="button" class="btn btn--ghost namematch" ' +
+                'data-act="shared-pick-name" data-driver="' + esc(d.driver_id) + '">' +
+                esc(d.display_name) + '</button>' +
+            '</li>').join('') +
+        '</ul>' +
+        '<div class="note note--warn" id="driverUnlisted" role="status"' +
+          (typed.trim().length >= 2 && !matches.length && !st.addMeAsked ? '' : ' hidden') + '>' +
+          '<strong>Your name is not on the Driver list yet. Ask the Operator to add you.</strong>' +
+          '<p class="small muted">If they are not nearby, tap below and they will get it on ' +
+            'their phone with the name you typed.</p>' +
+          '<button type="button" class="btn btn--dark" data-act="shared-ask-to-be-added">' +
+            'ASK THE OPERATOR TO ADD ME</button>' +
+        '</div>' +
+        (st.addMeAsked
+          ? '<div class="note" role="status"><strong>The Operator has been told.</strong>' +
+            '<p class="small muted">Nothing is set up until they say so. You can leave this open.</p></div>'
+          : '') +
+        (!roster.length
+          ? '<p class="small muted">No drivers are set up yet. Call the Operator.</p>'
+          : '');
+    }
+
+    bitsOut.push('<div class="card card--brand">' +
+      '<div class="card-head"><h3>WHO ARE YOU?</h3><span class="pill pill--warn">NEW PHONE</span></div>' +
+      '<p class="small muted" id="driverNameHelp">Type your name, then ask the Operator to approve ' +
+        'this phone. You only do this once — after that the phone remembers you.</p>' +
+      picker +
+      '<button type="button" class="btn btn--primary btn--big" data-act="shared-request-access"' +
+        (chosen || st.exactMatchId ? '' : ' disabled aria-disabled="true"') + '>REQUEST ACCESS</button>' +
+      '<p class="small muted mb0">Typing your name does not open anything on its own. ' +
+        'The Operator has to approve this phone first.</p>' +
+    '</div>');
+
+    /* 5.0H.14: THERE IS NO CODE. The fallback card that used to sit here — a
+       one-time code the Operator generated, texted, and the driver typed — is
+       gone, along with the endpoint behind it. A short code read aloud across a
+       barn is a shared secret with legs; asking the Operator to approve THIS
+       phone is both safer and one fewer thing for either of them to do. */
+    return bitsOut.join('');
+  }
+
+  const bits = [];
+
+  /* Work the server has that this phone does not. Offered, never applied for
+     the driver — and never on top of newer local work. */
+  if (st.recovery && (routeName === 'stops' || routeName === 'setup')) {
+    const r = st.recovery.remote;
+    const when = r.client_updated_at ? new Date(r.client_updated_at).toLocaleTimeString() : 'earlier';
+    if (st.recovery.verdict === 'DIFFERENT_ROUTE') {
+      bits.push('<div class="alarm"><h3>CALL OPERATOR — ROUTE DATA CONFLICT</h3>' +
+        '<p>This phone has a different route from the one the office has saved progress for. ' +
+        'Do not guess — call before you keep going. Nothing has been changed or deleted.</p>' +
+        '<button type="button" class="btn btn--ghost" data-act="shared-recover-dismiss">I have called</button>' +
+      '</div>');
+    } else {
+      bits.push('<div class="alarm"><h3>RECOVER IN-PROGRESS ROUTE</h3>' +
+        '<p>HSF found saved progress from your route (last saved ' + esc(when) + '). ' +
+        'Recover it on this phone?</p>' +
+        '<div class="btn-row" style="margin-top:10px">' +
+          '<button type="button" class="btn btn--primary" data-act="shared-recover">RECOVER MY ROUTE</button>' +
+          '<button type="button" class="btn btn--ghost" data-act="shared-recover-dismiss">NOT NOW</button>' +
+        '</div></div>');
+    }
+  }
+
+  if (st.pendingUpdate) {
+    const p = state.pendingPlan.plan;
+    bits.push('<div class="alarm"><h3>UPDATED ROUTE AVAILABLE</h3>' +
+      '<p>' + esc(p.reason || 'The Operator changed your route.') + '</p>' +
+      '<ul style="text-align:left;margin:8px 0 0;padding-left:20px">' +
+        (p.add.length ? '<li>' + p.add.length + ' stop(s) added</li>' : '') +
+        (p.update.length ? '<li>' + p.update.length + ' stop(s) updated</li>' : '') +
+        (p.remove.length ? '<li>' + p.remove.length + ' stop(s) removed</li>' : '') +
+        (p.protectedStops.length ? '<li><strong>' + p.protectedStops.length + ' started stop(s) will be kept as they are</strong></li>' : '') +
+      '</ul>' +
+      '<div class="btn-row" style="margin-top:10px">' +
+        '<button type="button" class="btn btn--primary" data-act="shared-accept">ACCEPT THE UPDATE</button>' +
+        '<button type="button" class="btn btn--ghost" data-act="shared-dismiss">NOT NOW</button>' +
+      '</div></div>');
+  }
+
+  /* ---- YOUR TRUCK, ON THE SERVER (5.0H.13, Gate 1) ----
+
+     This card replaces the old Settings form as the truth. The old form wrote
+     localStorage and told the driver "the operator researches its real
+     capacity", which was not a workflow — nobody could see the answer and
+     nothing planned with it.
+
+     The description and the capacity are laid out as two separate questions on
+     purpose. A driver who has never loaded a full Saturday should say UNKNOWN
+     and move on; the app says so in as many words, because the alternative is
+     someone typing a number to get past a form and the whole day being planned
+     on it. */
+  if (routeName === 'setup') {
+    const t = state.truck;
+    const sync = state.truckSync;
+    const ready = state.truckReady;
+    const draft = state.truckDraft;
+
+    const pill = sync === 'SYNCED' ? '<span class="pill pill--ok">SYNCED</span>'
+      : sync === 'PENDING SYNC' ? '<span class="pill pill--warn">PENDING SYNC</span>'
+      : sync === 'SAVING' ? '<span class="pill">SAVING…</span>'
+      : sync === 'NEEDS OPERATOR REVIEW' ? '<span class="pill pill--warn">NEEDS OPERATOR REVIEW</span>'
+      : sync === 'BLOCKED' ? '<span class="pill pill--bad">BLOCKED</span>'
+      : '';
+
+    let body;
+    if (state.truckOpen) {
+      const d = draft || (t ? {
+        year: t.year, make: t.make, model: t.model, trim: t.trim,
+        cab_style: t.cab_style, bed_description: t.bed_description,
+        truck_type: t.truck_type, truck_size: t.truck_size,
+        stacking_method: t.stacking_method, cover_method: t.cover_method,
+        capacity_evidence: t.capacity_evidence, capacity_juniors: t.capacity_juniors,
+        evidence_note: t.evidence_note, driver_notes: t.driver_notes
+      } : {});
+      const v = (k) => esc(d[k] == null ? '' : d[k]);
+      const sel = (k, opts, label) =>
+        '<label class="small muted" for="tk_' + k + '">' + label + '</label>' +
+        '<select id="tk_' + k + '" class="tkfield" data-tk="' + k + '">' +
+          opts.map((o) => {
+            const val = typeof o === 'string' ? o : o.value;
+            const lab = typeof o === 'string' ? (o || '—') : o.label;
+            return '<option value="' + esc(val) + '"' +
+              (String(d[k] || '') === val ? ' selected' : '') + '>' + esc(lab) + '</option>';
+          }).join('') +
+        '</select>';
+      const txt = (k, label, extra) =>
+        '<label class="small muted" for="tk_' + k + '">' + label + '</label>' +
+        '<input type="text" id="tk_' + k + '" class="tkfield" data-tk="' + k + '" ' +
+          'value="' + v(k) + '"' + (extra || '') + '>';
+      const vocab = state.truckVocab || {};
+
+      body =
+        '<h4 class="h4">What do you drive?</h4>' +
+        '<div class="field-2">' + txt('year', 'Year', ' inputmode="numeric"') +
+          txt('make', 'Make') + '</div>' +
+        '<div class="field-2">' + txt('model', 'Model') + txt('trim', 'Trim') + '</div>' +
+        '<div class="field-2">' + txt('cab_style', 'Cab') +
+          txt('bed_description', 'Bed') + '</div>' +
+        sel('truck_type', [''].concat(vocab.truck_type || ['PICKUP']), 'Type') +
+        sel('truck_size', [''].concat(vocab.truck_size || ['UNKNOWN']), 'Size') +
+        sel('stacking_method', [''].concat(vocab.stacking_method || ['STACKED']), 'How do you load it?') +
+        sel('cover_method', [''].concat(vocab.cover_method || ['NONE']), 'Covered?') +
+        '<p class="small muted">None of the above is used to work out how much fits. ' +
+          'It is here so the Operator knows which truck is in the driveway.</p>' +
+
+        '<h4 class="h4">How much actually fits?</h4>' +
+        sel('capacity_evidence', [
+          { value: 'UNKNOWN', label: 'I do not know yet' },
+          { value: 'OBSERVED', label: 'I have loaded it full — I know what fit' }
+        ], 'Pick the true one') +
+        txt('capacity_juniors', 'Junior-equivalents that fit', ' inputmode="decimal"') +
+        txt('evidence_note', 'What actually fit? (date, and what you loaded)') +
+        '<p class="small muted"><strong>UNKNOWN is a real answer.</strong> If you have not ' +
+          'loaded a full day yet, leave it. Nobody will plan Saturday around a number ' +
+          'you had to make up — and a made-up number is how you end up at a house ' +
+          'with the wrong load.</p>' +
+        (state.truckError
+          ? '<div class="note note--warn"><strong>' + esc(state.truckError) + '</strong></div>'
+          : '') +
+        '<div class="btn-row">' +
+          '<button type="button" class="btn btn--primary" data-act="shared-truck-save">SAVE TRUCK</button>' +
+          '<button type="button" class="btn btn--ghost" data-act="shared-truck-cancel">Cancel</button>' +
+        '</div>';
+    } else if (t) {
+      const desc = [t.year, t.make, t.model, t.trim].filter(Boolean).join(' ');
+      body =
+        (desc ? '<p><strong>' + esc(desc) + '</strong></p>' : '') +
+        (t.describes ? '<p class="small muted">' + esc(t.describes) + '</p>' : '') +
+        '<p class="' + (ready ? 'note' : 'note note--warn') + '"><strong>' +
+          esc(t.strength || '') + '</strong>' +
+          (t.capacity_juniors
+            ? '<br>' + esc(t.capacity_juniors) + ' junior-equivalents.'
+            : '') +
+          (t.evidence_note ? '<br><span class="small">' + esc(t.evidence_note) + '</span>' : '') +
+        '</p>' +
+        (state.truckNeeds && !ready
+          ? '<p class="small muted">' + esc(state.truckNeeds.why) + '</p>'
+          : '') +
+        '<button type="button" class="btn btn--dark" data-act="shared-truck-edit">' +
+          (ready ? 'CHANGE MY TRUCK' : 'ADD WHAT FITS') + '</button>';
+    } else {
+      body =
+        '<p class="small muted">The Operator plans Saturday from what each truck can carry. ' +
+          'Tell them about yours once and it is done.</p>' +
+        '<button type="button" class="btn btn--primary" data-act="shared-truck-edit">' +
+          'ADD MY TRUCK</button>';
+    }
+
+    bits.push('<div class="card">' +
+      '<div class="card-head"><h3>My truck</h3>' + pill + '</div>' + body +
+      (draft && sync === 'PENDING SYNC'
+        ? '<p class="small muted">Saved on this phone. It goes up on the next sync — ' +
+          'the Operator cannot plan with it until then.</p>'
+        : '') +
+    '</div>');
+  }
+
+  if (routeName === 'stops' || routeName === 'setup') {
+    bits.push('<div class="card">' +
+      '<div class="card-head"><h3>Assigned route</h3>' +
+        '<span class="pill ' + (st.online ? 'pill--ok' : 'pill--warn') + '">' +
+          (st.online ? 'ONLINE' : 'OFFLINE') + '</span></div>' +
+      '<p class="small muted mb0">' +
+        (st.driver ? 'Paired as <strong>' + esc(st.driver.name) + '</strong>. ' : '') +
+        (st.lastSyncAt ? 'Last checked ' + esc(new Date(st.lastSyncAt).toLocaleTimeString()) + '. ' : 'Not checked yet. ') +
+        (st.queued ? '<strong>' + st.queued + ' update(s) waiting to send.</strong>' : 'Everything sent.') +
+      '</p>' +
+      (st.online ? '' : '<div class="note note--warn small">OFFLINE — USING LAST DOWNLOADED ROUTE</div>') +
+      '<button type="button" class="btn btn--dark" data-act="shared-sync">SYNC ASSIGNED ROUTE</button>' +
+      (routeName === 'setup'
+        ? '<p class="small muted mb0" style="margin-top:10px">PHONE STORAGE: <strong>' +
+            (st.storagePersistent ? 'PERSISTENT' : 'NORMAL') + '</strong>' +
+            (st.storagePersistent
+              ? ' — this phone is set to keep your route and your progress.'
+              : ' — your route is saved on this phone, but the phone may clear it if storage runs low. Keep the app installed from the Home Screen.') +
+          '</p>'
+        : '') +
+    '</div>');
+  }
+  return bits.join('');
+}
+
+function afterRender(routeName) {
+  const host = document.getElementById('sharedPanel');
+  if (!host) return;
+  /* NEVER REBUILD THE PANEL UNDER A TYPING DRIVER (5.0H.12, finding A).
+
+     This assignment replaces the whole panel, input and all. A poll result, a
+     roster arriving, or an online/offline event landing mid-word would take
+     the keyboard down and lose the caret. The suggestion region repaints
+     itself in place instead — see paintNameRegion(). */
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  if (active && active.id === 'driverName') { paintNameRegion(); return; }
+  host.innerHTML = panelHtml(routeName);
+
+  /* An unpaired phone needs the name list, and needs to keep checking whether
+     someone approved it. Both start themselves — there is nothing for a driver
+     to remember to press. */
+  if (!sharedDataEnabled() && !state.revoked &&
+      (routeName === 'setup' || routeName === 'stops')) {
+    loadRoster();
+    if (storedRequest()) startPolling();
+  }
+
+  /* A paired phone opening Settings reads its truck from the server. There is
+     no local copy to fall back to any more — that was the whole defect. */
+  if (sharedDataEnabled() && !state.revoked && routeName === 'setup' &&
+      state.truck === null && !state.truckLoading) {
+    loadTruck();
+  }
+
+  /* The name input reports its own changes. `renderIfIdle` is used on every
+     keystroke so the caret and the on-screen keyboard are never disturbed
+     mid-word; the input's own value is left alone by the re-render because it
+     is re-emitted with exactly what was typed. */
+  const nameInput = document.getElementById('driverName');
+  if (nameInput && !nameInput.dataset.wired) {
+    nameInput.dataset.wired = '1';
+    /* `input` covers typing, paste and autofill in one event. */
+    nameInput.addEventListener('input', function () { typeName(nameInput.value); });
+    nameInput.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      /* Enter on a fully-typed unambiguous name confirms it. Enter on anything
+         ambiguous does nothing — the driver taps the one they mean. */
+      if (state.exactMatchId) pickName(state.exactMatchId);
+    });
+    /* Restore the caret to the end after a re-render replaced the node. */
+    if (document.activeElement !== nameInput && state.typedName) {
+      try { nameInput.setSelectionRange(nameInput.value.length, nameInput.value.length); } catch {}
+    }
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Wire-up
+   --------------------------------------------------------------------------- */
+const api = {
+  boot, unpair, sync, flush, mirror, status, afterRender, acceptPending,
+  requestPersistentStorage, clearRevoked,
+  checkpoint, sendCheckpoint, checkForRecovery, dismissRecovery, compareProgress, recover,
+  loadRoster, chooseDriver, requestAccess, checkRequest, cancelRequest, reconnect,
+  typeName, pickName, clearName, askToBeAdded, matchDrivers, foldName, paintNameRegion,
+  loadTruck, saveTruck, flushTruckDraft, openTruck, closeTruck,
+  openCorrection, closeCorrection, correctionSetLine, correctionAddLine,
+  correctionRemoveLine, submitCorrection, flushCorrections,
+  loadReadiness, confirmReadiness, leaveBarn,
+  loadLoads, recordLoad, flushLoadEvents, flushReadiness,
+  loadsState: () => state.loads,
+  loadsStatus: () => ({ sync: state.loadsSync, queued: state.loadEventQueue.length }),
+  correctionState: () => state.correction,
+  correctionStatus: () => ({ sync: state.correctionSync, error: state.correctionError,
+    queued: state.correctionQueue.length }),
+  readinessState: () => state.readiness,
+  /* Read by the Driver's BEFORE YOU LEAVE screen so it can say NO SIGNAL
+     honestly rather than showing a checklist that looks shared and is not. */
+  readinessSyncState: () => state.readinessSync,
+  /* Read by app.js's truckPlannable(): the server's answer, never the local
+     draft's. Returns false until the profile has actually been read. */
+  truckReady: () => !!state.truckReady,
+  dismissPending() { state.pendingPlan = null; const a = app(); if (a) a.render(); },
+  enabled: sharedDataEnabled,
+  queueRef: () => queue
+};
+
+if (typeof globalThis !== 'undefined') {
+  const ns = (globalThis.HSF = globalThis.HSF || {});
+  ns.shared = api;
+}
+
+boot();
+
+if (typeof window !== 'undefined') {
+  /* Check for an assigned route when the app opens or comes back to the
+     foreground WITH signal. Never mid-stop: sync() only reports, and applying
+     an update to a started route always needs a tap. */
+  const maybeSync = () => {
+    if (!sharedDataEnabled()) return;
+    if (document.visibilityState !== 'visible') return;
+    if (navigator.onLine === false) return;
+    sync({ manual: false });
+    flush();
+    sendCheckpoint();
+    checkForRecovery();
+  };
+  window.addEventListener('load', () => setTimeout(maybeSync, 1200));
+  document.addEventListener('visibilitychange', maybeSync);
+  window.addEventListener('online', () => {
+    state.online = true;
+    const a = app(); if (a) a.renderIfIdle();
+    maybeSync();
+  });
+  window.addEventListener('offline', () => {
+    state.online = false;
+    const a = app(); if (a) a.renderIfIdle();
+  });
+}
+
+export default api;

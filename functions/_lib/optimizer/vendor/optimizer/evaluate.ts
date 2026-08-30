@@ -1,0 +1,165 @@
+/**
+ * Scoring a candidate solution.
+ *
+ * The heavy lifting — shared barn loading, time-dependent travel, arrival
+ * selection, return-to-barn rules — lives in `schedule.ts`. This file turns a
+ * DaySchedule into one comparable number, in dollars, so every trade-off the
+ * optimizer makes is in the same currency the business pays in.
+ *
+ * The score is:
+ *
+ *   labor                          the only real cash cost
+ *   + fairness penalty             only past a configurable hour spread
+ *   + preference adjustment        per driver-hour, by operator preference
+ *   + soft window penalty          per minute outside an unconfirmed preference
+ *   + short shift penalty          calling someone out for 70 minutes is rude
+ *   + unassigned order penalty     dominates everything else
+ */
+
+import { laborDollars } from "../domain/cost.ts";
+import { scheduleDay, type DaySchedule, type DriverSchedule, type Violation } from "./schedule.ts";
+import type { OptInput, Solution } from "./model.ts";
+
+export type { DaySchedule, DriverSchedule, Violation };
+export { loadJE, pointById } from "./schedule.ts";
+
+export interface Evaluation {
+  feasible: boolean;
+  violations: Violation[];
+  schedules: DriverSchedule[];
+  /** The headline business number. */
+  paidMinutes: number;
+  laborDollars: number;
+  driveMinutes: number;
+  serviceMinutes: number;
+  barnMinutes: number;
+  helpingMinutes: number;
+  waitMinutes: number;
+  miles: number;
+  loadCount: number;
+  stopCount: number;
+  unassignedCount: number;
+  /** Objective breakdown, all in dollars so the trade-offs stay comparable. */
+  score: number;
+  fairnessPenalty: number;
+  preferenceAdjustment: number;
+  softWindowPenalty: number;
+  shortShiftPenalty: number;
+  unassignedPenalty: number;
+  workloadSpreadHours: number;
+  /** Arrival policy the scheduler chose, and what staggering was worth. */
+  staggered: boolean;
+  staggerSavingMinutes: number;
+  staggerOpportunity: DaySchedule["staggerOpportunity"];
+  barnOrder: number[];
+  loadingStrategy: DaySchedule["loadingStrategy"];
+  barnSearch: DaySchedule["barnSearch"];
+}
+
+export const INFEASIBLE_SCORE = Number.POSITIVE_INFINITY;
+
+export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluation {
+  const a = input.assumptions;
+  const w = input.weights;
+
+  const day = scheduleDay(sol, input, detail);
+
+  let paidMinutes = 0;
+  let driveMinutes = 0;
+  let serviceMinutes = 0;
+  let barnMinutes = 0;
+  let helpingMinutes = 0;
+  let waitMinutes = 0;
+  let miles = 0;
+  let loadCount = 0;
+  let stopCount = 0;
+  let softMiss = 0;
+  let labor = 0;
+  let preferenceAdjustment = 0;
+  let shortShiftPenalty = 0;
+  let minHours = Infinity;
+  let maxHours = 0;
+
+  for (const schedule of day.drivers) {
+    const driver = input.drivers[schedule.driverIndex];
+
+    paidMinutes += schedule.paidMinutes;
+    driveMinutes += schedule.driveMinutes;
+    serviceMinutes += schedule.serviceMinutes;
+    barnMinutes += schedule.barnMinutes;
+    helpingMinutes += schedule.helpingMinutes;
+    waitMinutes += schedule.waitMinutes;
+    miles += schedule.miles;
+    loadCount += schedule.loads.length;
+    for (const l of schedule.loads) stopCount += l.stops.length;
+    softMiss += schedule.softMissMinutes;
+
+    const hours = schedule.paidMinutes / 60;
+    if (hours < minHours) minHours = hours;
+    if (hours > maxHours) maxHours = hours;
+    labor += laborDollars(schedule.paidMinutes, a);
+    preferenceAdjustment += (w.preferenceValuePerHour[driver.preference] ?? 0) * hours;
+
+    // Drivers travel a real distance just to reach the barn. A mathematically
+    // cheap 70-minute shift is an operationally unreasonable ask, so it carries
+    // a cost — soft, so overwhelming value can still justify it.
+    if (schedule.paidMinutes < a.minimumShiftMinutes) {
+      shortShiftPenalty +=
+        (a.minimumShiftMinutes - schedule.paidMinutes) * a.shortShiftPenaltyPerMinute;
+    }
+  }
+
+  const spread = day.drivers.length > 1 ? maxHours - minHours : 0;
+  const fairnessPenalty =
+    Math.max(0, spread - w.fairnessSpreadToleranceHours) * w.fairnessPenaltyPerHour;
+  const softWindowPenalty = softMiss * w.softWindowPenaltyPerMinute;
+  const unassignedPenalty = sol.unassigned.length * w.unassignedOrderPenalty;
+
+  const score =
+    labor +
+    fairnessPenalty +
+    preferenceAdjustment +
+    softWindowPenalty +
+    shortShiftPenalty +
+    unassignedPenalty;
+
+  return {
+    feasible: day.feasible,
+    violations: day.violations,
+    schedules: day.drivers,
+    paidMinutes,
+    laborDollars: labor,
+    driveMinutes,
+    serviceMinutes,
+    barnMinutes,
+    helpingMinutes,
+    waitMinutes,
+    miles,
+    loadCount,
+    stopCount,
+    unassignedCount: sol.unassigned.length,
+    score,
+    fairnessPenalty,
+    preferenceAdjustment,
+    softWindowPenalty,
+    shortShiftPenalty,
+    unassignedPenalty,
+    workloadSpreadHours: spread,
+    staggered: day.staggered,
+    loadingStrategy: day.loadingStrategy,
+    barnSearch: day.barnSearch,
+    staggerSavingMinutes: day.staggerSavingMinutes,
+    staggerOpportunity: day.staggerOpportunity,
+    barnOrder: day.barnOrder,
+  };
+}
+
+/** Objective only. Infinity when infeasible, so callers can reject by comparison. */
+export function scoreSolution(sol: Solution, input: OptInput): number {
+  const e = evaluate(sol, input, false);
+  return e.feasible ? e.score : INFEASIBLE_SCORE;
+}
+
+export function isFeasible(sol: Solution, input: OptInput): boolean {
+  return evaluate(sol, input, false).feasible;
+}

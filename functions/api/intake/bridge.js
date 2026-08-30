@@ -1,0 +1,496 @@
+/* /api/intake/bridge — where rows from the two order Sheets arrive.
+
+   Called by a time-driven Apps Script, once a minute, with whatever it has not
+   sent yet. Deliberately dumb and deliberately safe:
+
+     * it never writes back to a Sheet and never deletes anything there,
+     * the same row posted a hundred times produces one raw record,
+     * a row it cannot understand is still STORED, then flagged for a human —
+       losing an order because a form column changed is not an option,
+     * canonicalization is the existing one, so two partial rows for the same
+       customer still collapse into one delivery.
+
+   Auth is a bridge secret, separate from the Operator token: the script that
+   holds it can only post raw intake, and can read nothing.
+
+     POST { source_id, spreadsheet_id, sheet_name, rows: [{ row_number, values }] }
+     GET  → what this bridge is configured to accept (no secrets) */
+
+import { handler, ok, badRequest, unauthorized, requireDb, readJson } from '../../_lib/http.mjs';
+import { nowIso, newId, audit } from '../../_lib/db.mjs';
+import { importRawOrder } from '../../_lib/orders.mjs';
+import { normalizeItems, priceItems, writeItemStatements, amountStatement, readItems }
+  from '../../_lib/order-items.mjs';
+import { getActiveStandards } from '../../_lib/standards.mjs';
+import { sha256Hex } from '../../_lib/auth.mjs';
+
+const SOURCE_LABELS = { SOURCE_A: 'CURRENT WEBSITE', SOURCE_B: 'BACKUP FORM' };
+
+/* Constant-time-ish comparison. The secret is high entropy, so this is belt and
+   braces rather than the main defence. */
+async function bridgeAuthorized(context) {
+  const expected = context.env && context.env.HSF_BRIDGE_SECRET;
+  if (!expected) return { ok: false, reason: 'NOT_CONFIGURED' };
+  const header = (context.request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+  if (!header) return { ok: false, reason: 'MISSING' };
+  const [a, b] = await Promise.all([sha256Hex(header), sha256Hex(expected)]);
+  return { ok: a === b, reason: a === b ? null : 'WRONG' };
+}
+
+/* THE REAL WEBSITE'S COLUMNS, learned by sending an order through it.
+
+   The live sheet's headers are: Submitted At, Status, Customer Name, Phone,
+   Email, Delivery Address, Preferred Date, Time Window, Stacking, Stack
+   Location, Access Notes, Line Items, Subtotal, Discount, Total, Has Custom,
+   Payment Pref, Photo Confirm, Referral Source, Referred By, Order Notes, and
+   some UTM columns.
+
+   Matching is BY NEEDLE, MOST SPECIFIC FIRST — not by column order. That is the
+   whole repair. The old code walked the columns and took the first one whose
+   header contained any needle, so "notes" matched **Access Notes** (column 11)
+   before **Order Notes** (column 21), and the customer's actual message was
+   thrown away in favour of their gate code. Trying "order notes" before "notes"
+   fixes that without needing the two columns to be in any particular order. */
+const FIELD_MAP = [
+  ['customer_name', ['customer name', 'your name', 'full name', 'first and last', 'name', 'customer']],
+  ['phone', ['phone', 'mobile', 'cell', 'contact number', 'number', 'contact']],
+  ['email', ['email', 'e-mail']],
+  ['address', ['delivery address', 'street address', 'address', 'street', 'location']],
+  /* 'order' is deliberately NOT a needle here. It matched **Order Notes**, so
+     the package was read from whatever the customer typed as a message — and
+     because the old CUSTOM test was a substring, anyone who wrote the word
+     "customer" got an order priced as CUSTOM at $0. That is how a real
+     $109 delivery arrived worth nothing. */
+  ['package', ['line items', 'items', 'package', 'bundle', 'product']],
+  ['service', ['stacking', 'stacked', 'stack or dump', 'dumped', 'service', 'delivery type']],
+  ['requested_date', ['preferred date', 'requested date', 'delivery date', 'date', 'when']],
+  ['time_window', ['time window', 'window', 'time', 'morning', 'afternoon', 'preference']],
+  ['placement_access', ['access notes', 'stack location', 'placement', 'where should', 'access', 'instructions', 'notes for driver']],
+  ['notes', ['order notes', 'notes', 'comments', 'anything else', 'message']],
+  ['payment_preference', ['payment pref', 'payment']]
+];
+
+/* Headers that look like a field but are not. "Timestamp" contains "time" and
+   was being read as the customer's time preference — the sort of thing that
+   silently produces an order claiming a delivery window of
+   "2026-08-13 09:00:00". */
+const NEVER_MAP = ['timestamp', 'submitted at', 'form submission'];
+
+/* The website writes these when a customer leaves a field blank. They are not
+   answers, and storing them means a driver reads "(n/a)" off their phone as if
+   the customer had typed it. */
+const PLACEHOLDERS = ['(none)', '(n/a)', '(not provided)', 'n/a', 'none', '-', '\u2014'];
+const isBlank = (v) => v === null || v === undefined ||
+  String(v).trim() === '' || PLACEHOLDERS.includes(String(v).trim().toLowerCase());
+
+/* "1x Sophomore \u2014 $109", "2x Freshman, 1x Junior", or
+   "Custom \u2014 Fill the space shown on arrival". The price in that string is
+   deliberately IGNORED: HSF prices from its own standards, so a customer can
+   never set what they owe, and a website pricing bug cannot become revenue. */
+export function parseLineItems(raw) {
+  const text = String(raw || '');
+  const out = [];
+  const re = /(\d+)\s*[x\u00d7]\s*(freshman|sophomore|junior|senior)/gi;
+  let m;
+  while ((m = re.exec(text))) {
+    out.push({ package: m[2].toUpperCase(), quantity: Math.max(1, Number(m[1])) });
+  }
+  if (!out.length) {
+    const one = /\b(freshman|sophomore|junior|senior)\b/i.exec(text);
+    if (one) out.push({ package: one[1].toUpperCase(), quantity: 1 });
+  }
+  /* \bcustom\b, not indexOf('CUSTOM') — the substring test matched the word
+     "customer" and turned ordinary sentences into custom orders. */
+  if (!out.length && /\bcustom\b/i.test(text)) out.push({ package: 'CUSTOM', quantity: 1 });
+  return out;
+}
+
+/* "$287.62", "287.62", "$0" -> integer cents. Money is never carried as a
+   float here: 287.62 * 100 is 28761.999999999996 in IEEE754, and a cent lost to
+   binary rounding is exactly the class of bug this pass exists to remove. */
+function money(cents) {
+  if (cents === null || cents === undefined) return '(none)';
+  const sign = cents < 0 ? '-' : '';
+  const a = Math.abs(cents);
+  return sign + '$' + Math.floor(a / 100) + '.' + String(a % 100).padStart(2, '0');
+}
+
+export function centsFrom(raw) {
+  if (raw === null || raw === undefined) return null;
+  const t = String(raw).replace(/[$,\s]/g, '');
+  if (!t || !/^-?\d+(\.\d{1,2})?$/.test(t)) return null;
+  const neg = t.startsWith('-');
+  const [whole, frac = ''] = t.replace('-', '').split('.');
+  const cents = Number(whole) * 100 + Number((frac + '00').slice(0, 2));
+  return neg ? -cents : cents;
+}
+
+function mapRow(values) {
+  const out = {};
+  const lower = {};
+  /* `lower` drops nothing, `lowerAll` keeps blanks too — the difference between
+     "this sheet has no package column" and "this row left it empty" is the
+     whole point of the partial-row rule below. */
+  const lowerAll = {};
+  for (const [k, v] of Object.entries(values || {})) {
+    const key = String(k).toLowerCase().trim();
+    if (NEVER_MAP.some((n) => key === n || key.indexOf(n) !== -1)) continue;
+    lower[key] = v;
+    lowerAll[key] = v;
+  }
+
+  for (const [field, needles] of FIELD_MAP) {
+    /* Needle-major, not column-major: the most specific header wins wherever
+       it happens to sit in the sheet. */
+    for (const needle of needles) {
+      if (out[field] !== undefined) break;
+      for (const [key, value] of Object.entries(lower)) {
+        if (isBlank(value)) continue;
+        if (key.indexOf(needle) !== -1) { out[field] = String(value).trim(); break; }
+      }
+    }
+  }
+
+  /* A ROW THAT DOES NOT SAY WHAT WAS ORDERED CANNOT BE TRUSTED TO SAY HOW.
+
+     The website writes each submission twice: a complete row, and a sparse one
+     that repeats the customer and the address but leaves Line Items empty. That
+     sparse row still carries a "Stacking" cell, and it says `no` even when the
+     customer chose "Stack it neatly" — it is not their answer, it is a default.
+
+     Whichever row reaches HSF first creates the order, so on 2026-08-29 a
+     stacked Sophomore arrived marked DUMPED, priced at the stacked rate: the
+     service and the money disagreeing on the same order, from one submission.
+
+     So an incomplete row contributes only IDENTITY — who, where, when, and what
+     they said. How to deliver it comes from the row that knew what was being
+     delivered. Identity is exactly what the sparse row is reliable about, which
+     is why it is still worth importing rather than discarding. */
+  const packageColumn = Object.keys(lowerAll).find((k) =>
+    ['line items', 'items', 'package', 'bundle', 'product'].some((n) => k.indexOf(n) !== -1));
+  if (packageColumn && isBlank(lowerAll[packageColumn])) {
+    delete out.service;
+    delete out.time_window;
+  }
+
+  /* Normalise the few values the rest of the system reasons about. */
+  if (out.package) {
+    const parsed = parseLineItems(out.package);
+    if (parsed.length) {
+      /* EVERY line, not just the first. HSF sells mixed orders — "1x Junior,
+         2x Freshman" is one delivery of three packages — and flattening that to
+         a Junior loses two Freshmen and $78 with them. The canonical order
+         model has carried `order_items` all along; intake simply never used it. */
+      out.items = parsed;
+      out.package = parsed[0].package;
+      if (parsed.length > 1 || parsed[0].quantity > 1) {
+        out.line_items_summary = parsed.map((i) => i.quantity + 'x ' + i.package).join(', ');
+      }
+    }
+  }
+
+  /* WHAT THE CUSTOMER WAS SHOWN. The website computes its own subtotal,
+     discount and total and writes all three to the sheet. That is the number
+     the customer agreed to, and it is worth keeping whether or not it matches
+     what HSF's standards independently say. */
+  const moneyCol = (needle) => {
+    const key = Object.keys(lowerAll).find((k) => k === needle);
+    return key ? centsFrom(lowerAll[key]) : null;
+  };
+  out.source_subtotal_cents = moneyCol('subtotal');
+  out.source_discount_cents = moneyCol('discount');
+  out.source_total_cents = moneyCol('total');
+  /* A custom order is measured on the driveway, but the customer often says how
+     much they want. "CUSTOM ORDER - 120 pieces" is a real note from a real
+     order, and 120 is worth keeping. */
+  if (out.package === 'CUSTOM') {
+    const pieces = /(\d{2,4})\s*pieces?/i.exec(String(out.notes || '') + ' ' + String(values['Line Items'] || ''));
+    if (pieces) out.custom_pieces = Number(pieces[1]);
+  }
+  if (out.service) {
+    const s = out.service.toLowerCase();
+    /* "Stacking: no" means do not stack. The old test only looked for the words
+       "dump" or "stack", so a plain "no" matched neither and the order arrived
+       with no service at all. */
+    if (/\bno\b/.test(s) || s.indexOf('drop') !== -1 || s.indexOf('dump') !== -1) out.service = 'DUMPED';
+    else if (s.indexOf('stack') !== -1 || /\byes\b/.test(s)) out.service = 'STACKED';
+    else out.service = out.service.toUpperCase();
+  }
+  if (out.payment_preference) {
+    const p = out.payment_preference.toUpperCase();
+    const hit = ['CASH', 'VENMO', 'ZELLE', 'CHECK'].find((k) => p.indexOf(k) !== -1);
+    out.payment_preference = hit || null;
+    if (!out.payment_preference) delete out.payment_preference;
+  }
+  if (out.time_window) {
+    const w = out.time_window.toUpperCase();
+    if (w.indexOf('MORN') !== -1) out.time_window = 'MORNING';
+    else if (w.indexOf('AFTER') !== -1) out.time_window = 'AFTERNOON';
+    else if (w.indexOf('EVEN') !== -1) out.time_window = 'EVENING';
+  }
+  return out;
+}
+
+export const onRequestGet = handler(async (context) => {
+  /* Deliberately open: it reveals which sheets feed the business, which is not
+     a secret, and lets the owner check the bridge is reachable at all. */
+  const db = requireDb(context.env);
+  const { results = [] } = await db.prepare(
+    `SELECT id, label, spreadsheet_id, sheet_name, active, last_poll_at, last_success_at,
+            last_row_seen, rows_imported FROM order_sources ORDER BY id`
+  ).all();
+  return ok({
+    bridge: 'ready',
+    configured: !!(context.env && context.env.HSF_BRIDGE_SECRET),
+    sources: results,
+    note: 'POST raw rows here with the bridge secret. Rows are never written back to the sheet.'
+  });
+});
+
+export const onRequestPost = handler(async (context) => {
+  const db = requireDb(context.env);
+
+  const auth = await bridgeAuthorized(context);
+  if (!auth.ok) {
+    return unauthorized(auth.reason === 'NOT_CONFIGURED'
+      ? 'The intake bridge secret is not configured on this deployment'
+      : 'The intake bridge secret is missing or wrong');
+  }
+
+  const body = await readJson(context.request);
+  if (body === null) return badRequest('Body is not valid JSON');
+
+  const sourceId = String(body.source_id || '').toUpperCase().trim();
+  if (!SOURCE_LABELS[sourceId]) return badRequest('source_id must be SOURCE_A or SOURCE_B');
+  const rows = Array.isArray(body.rows) ? body.rows : [];
+  const ts = nowIso();
+
+  const source = await db.prepare(`SELECT * FROM order_sources WHERE id = ?`).bind(sourceId).first();
+  const spreadsheetId = String(body.spreadsheet_id || (source && source.spreadsheet_id) || '').trim();
+  const sheetName = String(body.sheet_name || (source && source.sheet_name) || '').trim();
+
+  /* Heard from, whatever happens next. Recorded before any row is processed so
+     a crash mid-batch still shows the source as alive. */
+  await db.prepare(
+    `UPDATE order_sources SET last_poll_at = ?, updated_at = ? WHERE id = ?`
+  ).bind(ts, ts, sourceId).run();
+
+  let imported = 0, duplicates = 0, ambiguous = 0, unparseable = 0, highestRow = 0;
+  const results = [];
+
+  for (const row of rows) {
+    const rowNumber = Number(row && row.row_number);
+    if (!Number.isFinite(rowNumber)) { unparseable++; continue; }
+    if (rowNumber > highestRow) highestRow = rowNumber;
+
+    /* Already have this exact sheet row? Then this is a retry or a catch-up
+       pass, and the correct answer is to do nothing at all. */
+    const already = await db.prepare(
+      `SELECT id, canonical_order_id FROM raw_order_sources
+        WHERE spreadsheet_id = ? AND sheet_name = ? AND row_number = ?`
+    ).bind(spreadsheetId, sheetName, rowNumber).first();
+    if (already) {
+      duplicates++;
+      results.push({ row_number: rowNumber, decision: 'ALREADY_HAVE_IT', order_id: already.canonical_order_id });
+      continue;
+    }
+
+    const mapped = mapRow(row.values);
+    const hasSomething = mapped.customer_name || mapped.phone || mapped.address;
+
+    if (!hasSomething) {
+      /* A row we cannot read is still evidence. Store it, flag it, move on —
+         never drop it because a column was renamed. */
+      await db.prepare(
+        `INSERT INTO raw_order_sources
+           (id, source_type, source_key, source_timestamp, raw_fingerprint, imported_at,
+            raw_payload_json, canonical_order_id, review_flag, review_reason,
+            spreadsheet_id, sheet_name, row_number, source_label)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1, ?, ?, ?, ?, ?)`
+      ).bind(newId('raw'), 'WEBSITE', sourceId + ':' + rowNumber, row.source_timestamp || ts,
+        'unreadable:' + sourceId + ':' + rowNumber, ts,
+        JSON.stringify(row.values || {}),
+        'Could not read a customer name, phone or address from this row — check the sheet columns.',
+        spreadsheetId, sheetName, rowNumber, SOURCE_LABELS[sourceId]).run();
+      unparseable++;
+      results.push({ row_number: rowNumber, decision: 'STORED_FOR_REVIEW' });
+      continue;
+    }
+
+    const payload = {
+      ...mapped,
+      source_type: 'WEBSITE',
+      source_key: sourceId + ':' + rowNumber,
+      source_timestamp: row.source_timestamp || ts
+    };
+
+    /* THE PACKAGES, PRICED BY HSF ITSELF.
+
+       The website sends its own subtotal, discount and total. They are recorded
+       as the customer's quote, and they are NOT used as the price: a website
+       pricing bug must never be able to write itself into HSF's revenue. The
+       amount comes from the active standards, applied to the lines parsed out
+       of the order — the same pricer the Operator screens and the approval use.
+       Then the two are compared, and a disagreement is raised rather than
+       silently resolved in either direction. */
+    let normalizedItems = null;
+    let itemPricing = null;
+    let priceMismatch = null;
+    let itemsProblem = null;
+    if (Array.isArray(mapped.items) && mapped.items.length) {
+      try {
+        const std = await getActiveStandards(db);
+        /* normalizeItems answers { items } or { error } — it validates, it does
+           not throw. An unreadable line must not become a priced order. */
+        const norm = normalizeItems(mapped.items);
+        if (norm.error) throw new Error(norm.error);
+        normalizedItems = norm.items;
+        itemPricing = priceItems(std, normalizedItems, {
+          service: mapped.service, amountOverrideCents: null, atDoorDump: false
+        });
+        payload.amount_due_cents = itemPricing.amount_due_cents;
+        payload.standards_rev = std.rev;
+        if (mapped.source_total_cents !== null && mapped.source_total_cents !== undefined &&
+            itemPricing.amount_due_cents !== null &&
+            mapped.source_total_cents !== itemPricing.amount_due_cents) {
+          priceMismatch = {
+            quoted: mapped.source_total_cents,
+            canonical: itemPricing.amount_due_cents
+          };
+        }
+      } catch (e) {
+        /* An unpriceable order still arrives; it just arrives asking a
+           question. Guessing a number here is the one thing that would be
+           worse than not having one. */
+        normalizedItems = null; itemPricing = null;
+        itemsProblem = String((e && e.message) || e);
+      }
+    }
+    if (mapped.source_total_cents !== null && mapped.source_total_cents !== undefined) {
+      payload.quoted_amount_cents = mapped.source_total_cents;
+      payload.quoted_amount_source = 'WEBSITE_TOTAL';
+    }
+    delete payload.items;
+    delete payload.source_subtotal_cents;
+    delete payload.source_discount_cents;
+    delete payload.source_total_cents;
+    delete payload.line_items_summary;
+
+    let verdict;
+    try {
+      verdict = await importRawOrder(db, payload, { type: 'SYSTEM', id: 'intake-bridge' },
+        async ({ orderId, decision }) => {
+          if (!orderId || !normalizedItems || !itemPricing) return [];
+
+          /* A NEW order gets its lines written outright. */
+          if (decision === 'NEW') {
+            const built = writeItemStatements(db, {
+              orderId, items: normalizedItems, actorId: 'intake-bridge',
+              standardsRev: itemPricing.standards_rev
+            });
+            return [...built.statements, amountStatement(db, orderId, itemPricing.amount_due_cents)];
+          }
+
+          /* A DUPLICATE fills the lines in only when there are none.
+
+             The website writes one submission as two rows, and the sparse one
+             — which lists no packages at all — often arrives first and creates
+             the order. Verified live on 2026-08-29: a real Junior + Sophomore
+             came through priced correctly at $404 and with NO item lines,
+             because the row that knew there were two packages was a duplicate
+             by the time it arrived. The Operator would have shown one package
+             and a total that did not match it.
+
+             Writing only into an EMPTY set keeps the rule that matters: a
+             replay can never overwrite lines a person has corrected. */
+          const existing = await readItems(db, orderId);
+          if (existing && existing.length) return [];
+          const built = writeItemStatements(db, {
+            orderId, items: normalizedItems, actorId: 'intake-bridge',
+            standardsRev: itemPricing.standards_rev
+          });
+          return [...built.statements, amountStatement(db, orderId, itemPricing.amount_due_cents)];
+        });
+    } catch (e) {
+      /* Store the row even when canonicalization fails, so nothing is lost and
+         a human can see exactly what arrived. */
+      await db.prepare(
+        `INSERT INTO raw_order_sources
+           (id, source_type, source_key, source_timestamp, raw_fingerprint, imported_at,
+            raw_payload_json, canonical_order_id, review_flag, review_reason,
+            spreadsheet_id, sheet_name, row_number, source_label)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1, ?, ?, ?, ?, ?)`
+      ).bind(newId('raw'), 'WEBSITE', sourceId + ':r' + rowNumber + ':' + Date.now(),
+        payload.source_timestamp, 'failed:' + sourceId + ':' + rowNumber, ts,
+        JSON.stringify(row.values || {}),
+        'Import failed: ' + String(e && e.message || e).slice(0, 200),
+        spreadsheetId, sheetName, rowNumber, SOURCE_LABELS[sourceId]).run();
+      unparseable++;
+      results.push({ row_number: rowNumber, decision: 'STORED_AFTER_FAILURE' });
+      continue;
+    }
+
+    /* Stamp provenance onto the raw row importRawOrder just wrote.
+
+       AND FLAG WHAT THIS ENDPOINT CANNOT PRICE BY ITSELF. A canonical order
+       carries ONE package, so "2x Sophomore" or "1x Junior, 2x Freshman" would
+       be stored as a single Sophomore or a single Junior and priced as one —
+       an order worth $218 arriving worth $109, with nothing on any screen
+       saying so. Rather than deliver the first line and drop the rest, the row
+       is flagged so a person finishes it. An under-priced delivery that looks
+       correct is far worse than one that asks a question. */
+    /* WHAT STILL NEEDS A PERSON.
+
+       Only one thing does now: HSF's own price and the price the customer was
+       shown disagreeing. Multi-package orders used to land here too — they were
+       flagged because this endpoint could carry only one package — and they no
+       longer do, because it carries all of them.
+
+       A mismatch is never resolved automatically. Silently taking the website's
+       number would let a pricing bug on the site become HSF revenue; silently
+       taking HSF's would re-quote a customer who already agreed to something
+       else. Both are worse than asking. */
+    const mismatchNote = priceMismatch
+      ? ('The website quoted ' + money(priceMismatch.quoted) + ' but HSF\u2019s standards ' +
+         'price this order at ' + money(priceMismatch.canonical) + '. The customer agreed ' +
+         'to the first number. Nothing has been changed — check which is right.')
+      : (itemsProblem
+         ? ('The packages on this website order could not be read: ' + itemsProblem +
+            ' The order is here, but nobody has priced it yet.')
+         : null);
+    await db.prepare(
+      `UPDATE raw_order_sources
+          SET spreadsheet_id = ?, sheet_name = ?, row_number = ?, source_label = ?,
+              review_flag = COALESCE(?, review_flag), review_reason = COALESCE(?, review_reason)
+        WHERE id = ?`
+    ).bind(spreadsheetId, sheetName, rowNumber, SOURCE_LABELS[sourceId],
+      mismatchNote ? 1 : null, mismatchNote, verdict.raw_id).run();
+
+    if (verdict.decision === 'NEW') imported++;
+    else if (verdict.decision === 'AMBIGUOUS') ambiguous++;
+    else duplicates++;
+
+    results.push({ row_number: rowNumber, decision: verdict.decision, order_id: verdict.order_id });
+  }
+
+  await db.prepare(
+    `UPDATE order_sources
+        SET last_success_at = ?, last_row_seen = MAX(COALESCE(last_row_seen, 0), ?),
+            rows_imported = rows_imported + ?, last_error = NULL, updated_at = ?
+      WHERE id = ?`
+  ).bind(ts, highestRow, imported, ts, sourceId).run();
+
+  await audit(db, {
+    actorType: 'SYSTEM', actorId: 'intake-bridge', action: 'INTAKE_BRIDGE_POST',
+    entityType: 'order_source', entityId: sourceId,
+    after: { rows: rows.length, imported, duplicates, ambiguous, unparseable }
+  });
+
+  return ok({
+    source_id: sourceId, label: SOURCE_LABELS[sourceId],
+    received: rows.length, new_orders: imported, duplicates,
+    ambiguous, stored_for_review: unparseable,
+    results,
+    note: 'Nothing was written back to the sheet. Every row received is stored, whatever the outcome.'
+  });
+});

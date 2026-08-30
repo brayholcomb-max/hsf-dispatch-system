@@ -1,0 +1,607 @@
+/* HSF Driver Tool - SOP content.
+   Originally extracted from the v2.1 DOCX exports, which are now HISTORICAL.
+   The CURRENT source of truth is the live Driver SOP v2.2 plus the owner's
+   pass prompts, tracked in source-sops/CURRENT_RULES_v2.2.md. Business rules
+   are not invented here; every rule below reflects the current SOP. */
+
+window.HSF = window.HSF || {};
+
+/* ---------------------------------------------------------------
+   Package standards (Driver SOP "PACKAGE VISUAL STANDARD")
+   Counts/prices are overridable in Settings by the operator.
+   --------------------------------------------------------------- */
+HSF.PACKAGE_DEFAULTS = {
+  FRESHMAN:  { label: 'Freshman',  count: 20,  price: 39,  exact: true  },
+  SOPHOMORE: { label: 'Sophomore', count: 70,  price: 109, exact: false },
+  JUNIOR:    { label: 'Junior',    count: 210, price: 295, exact: false }
+};
+
+HSF.DUMP_DISCOUNT = 0.025; // 2.5% no-stacking discount, pre-selected orders only
+
+HSF.PACKAGE_ORDER = ['FRESHMAN', 'SOPHOMORE', 'JUNIOR', 'SENIOR', 'CUSTOM'];
+
+/* Rules deliberately avoid literal counts/prices: the operator-configured
+   settings are the single source of truth and every screen interpolates the
+   current values at render time. */
+HSF.PACKAGE_META = {
+  FRESHMAN: {
+    label: 'Freshman',
+    photo: './assets/img/ref-freshman.jpg',
+    visualGate: false,
+    sections: 1,
+    rule: 'The configured exact count controls. Count every piece; the photo is a reference.'
+  },
+  SOPHOMORE: {
+    label: 'Sophomore',
+    photo: './assets/img/ref-sophomore.jpg',
+    visualGate: true,
+    sections: 1,
+    rule: 'Count toward the configured target, then compare the delivered VOLUME to the official Sophomore photo. It is a quantity reference — the customer\u2019s rack or space can be a different height, width, or shape.'
+  },
+  JUNIOR: {
+    label: 'Junior',
+    photo: './assets/img/ref-junior.jpg',
+    visualGate: true,
+    sections: 1,
+    rule: 'Count toward the configured target, then compare the delivered VOLUME to the official Junior photo. It is a quantity reference — the customer\u2019s rack or space can be a different height, width, or shape.'
+  },
+  SENIOR: {
+    label: 'Senior',
+    photo: './assets/img/ref-junior.jpg',
+    visualGate: true,
+    sections: 3,
+    basePackage: 'JUNIOR',
+    rule: 'Always three current Junior-sized sections. Compare each section\u2019s VOLUME to the Junior reference photo as you go — quantity, not an exact shape.'
+  },
+  CUSTOM: {
+    label: 'Custom order',
+    photo: null,
+    visualGate: false,
+    sections: 1,
+    rule: 'HSF keeps stacking until the customer asks you to stop. The final count sets the price via the approved formula.'
+  }
+};
+
+/* ---------------------------------------------------------------
+   Start-of-shift checklist (Driver SOP "QUICK RUN" + section 2/3,
+   Operator SOP section 6)
+   --------------------------------------------------------------- */
+/* v4.6: split into what happens BEFORE the drive to the barn and what
+   happens AT the barn. Same items, same auto-save — the sections stop a
+   first-time driver from doing barn steps at home (or vice versa). */
+HSF.START_CHECKLIST = [
+  { id: 'shaven',    stage: 'pre', text: 'Clean-shaven and customer-ready' },
+  { id: 'tank',      stage: 'pre', text: 'Full tank of gas' },
+  { id: 'phone',     stage: 'pre', text: 'Charged phone' },
+  { id: 'charger',   stage: 'pre', text: 'Phone charger' },
+  { id: 'water',     stage: 'pre', text: 'Water' },
+  { id: 'gloves',    stage: 'pre', text: 'YOUR OWN gloves' },
+  { id: 'footwear',  stage: 'pre', text: 'Proper footwear' },
+  { id: 'barrow',    stage: 'pre', text: 'YOUR OWN wheelbarrow' },
+  { id: 'strap',     stage: 'pre', text: 'YOUR OWN tie-down strap', required: true,
+    hint: 'Physically confirm it is in the truck. Do not assume. No strap, no route.' },
+  { id: 'cleanup',   stage: 'pre', text: 'One working cleanup tool: leaf blower OR broom', required: true,
+    hint: 'Physically in the truck. You are responsible for bringing it — the route does not start without one.' },
+  { id: 'weather',   stage: 'pre', text: 'Needed weather gear / weather checked' },
+  { id: 'flashlight', stage: 'pre',
+    text: 'Dark-route flashlight: not needed today OR my own flashlight is in the truck',
+    hint: 'A flashlight is only needed if this Operator-coordinated route starts before about 30 minutes after sunrise or may continue after sunset. On a normal daylight route, tapping this simply means “not needed today.”' },
+  { id: 'shirt',     stage: 'barn', text: 'ONE HSF shirt received from the Operator — and ON',
+    hint: 'The Operator hands each working driver one HSF shirt. It goes back after the shift. No visible earbuds around customers. No gum while interacting with customers.' },
+  { id: 'meter',     stage: 'barn', text: 'ONE HSF moisture meter received from the Operator — physically in hand',
+    hint: 'Keep this assigned meter for the full route. It goes back with the shirt after the shift.' },
+  { id: 'findmy',    stage: 'barn', text: 'SHARE LOCATION WITH OPERATOR — (404) 555-0188',
+    hint: 'Apple Find My → share with the Operator → “Until End of Day.” Required for the shift.', needsNet: true },
+  { id: 'photos',    stage: 'barn', text: 'Package photos available offline' },
+  { id: 'reviewqr',  stage: 'barn', text: 'Google review QR available offline' },
+  { id: 'venmoqr',   stage: 'barn', text: 'Venmo QR available offline' },
+  { id: 'zelle',     stage: 'barn', text: 'HSF ZELLE QR READY (the official QR image shows)',
+    hint: 'Pre-shift you only confirm the image renders. The recipient-name check happens when a customer actually pays by Zelle.' },
+  { id: 'load',      stage: 'barn', text: 'Loaded as fully as practical, load stacked, wheelbarrow strapped' }
+];
+
+/* ---------------------------------------------------------------
+   Customer-present delivery steps (Driver SOP "EVERY DELIVERY: 12 CHECKS"
+   and section 7-11)
+   --------------------------------------------------------------- */
+HSF.PRESENT_STEPS = [
+  { id: 'placement', text: 'Confirmed exact placement',
+    help: 'Greet the customer, confirm exactly where the wood goes, and take control of the process naturally.' },
+  { id: 'agenda', text: 'Explained the agenda in your own words',
+    help: 'Cover the concepts, do not read a script:\n• placement first\n• customer picks a random piece and uses the moisture meter themselves\n• quick seasoning / burn-test explanation\n• complete the delivery\n• show the finished result and make reasonable changes\n• then payment and review\n\nIf the customer is already leading the conversation, do not force a memorized script.' },
+  { id: 'moisture', text: 'Moisture demonstration done',
+    help: 'Do this before unloading whenever practical. The customer chooses a random already-split seasoned piece and PERSONALLY uses the HSF moisture meter with your guidance — you show them where to test, they take the reading. Never create a fresh-splitting step at the customer’s house. Explain that properly seasoned firewood should generally be around 20% moisture or less, and that HSF also burn-tests batches. This is the HSF differentiator: we verify seasoning instead of asking customers to trust the claim.\n\nIf a piece reads high, consider recent rain or surface moisture, remove that piece from the delivery, and let them test another. This should be rare. If it is raining, keep the customer comfortable and explain that rain can temporarily affect surface readings.' },
+  { id: 'delivered', text: 'Delivered and counted carefully',
+    help: 'Keep moving while you talk, but protect your count. If you lose the count, restart rather than guess.' },
+  { id: 'neat', text: 'Stacked or dumped neatly',
+    help: 'Make the stack look best from the customer’s normal viewing angle. Align visible faces and build a stable, intentional shape. When stacking on the ground, use support pieces underneath when practical so the main stack is raised.\n\nA dumped order still needs one consolidated, clean pile. Pick up pieces that bounced or rolled away.' },
+  { id: 'cleanup', text: 'Area cleaned with blower or broom',
+    help: 'Cleanup is a normal delivery step, not optional because a tool was forgotten. Clean loose bark, chips, dirt and debris from the stack area, unloading area, and path where appropriate.\n\nLeave the area better than you found it. Do not create unnecessary work or damage landscaping.' },
+  { id: 'visual', text: 'Package visual check passed', gated: true,
+    help: 'For Sophomore and Junior, compare the finished delivery to the official reference photo before you get the customer. For a Senior, compare each Junior-sized section as you complete it.' },
+  { id: 'photo', text: 'Completion photo taken for the operator', required: true,
+    help: 'One attractive completion photo, taken in the normal Camera app and texted to the Operator at (404) 555-0188. PHOTO PENDING is fine with no signal.' },
+  { id: 'shown', text: 'Showed result, explained above-and-beyond, made reasonable changes',
+    help: 'Describe one real way HSF went above and beyond on this delivery: neat stacking, raising the wood off the ground, cleanup, organizing older wood, or making sure the visual amount met the package standard. Then ask if the customer is satisfied.' }
+];
+
+/* Absent-customer video checklist (Driver SOP "Absent-customer video") */
+HSF.VIDEO_STEPS = [
+  { id: 'show',    text: 'Showed the finished delivery and placement' },
+  { id: 'meter',   text: 'Demonstrated the moisture meter on camera' },
+  { id: 'under20', text: 'Explained the under-20% seasoning standard' },
+  { id: 'burn',    text: 'Mentioned that HSF burn-tests batches' },
+  { id: 'above',   text: 'Explained one or two real ways HSF went above and beyond' },
+  { id: 'thanks',  text: 'Thanked the customer' }
+];
+
+/* End-of-route checklist (Driver SOP section 15) */
+HSF.END_CHECKLIST = [
+  { id: 'shirt',   text: 'Returned HSF shirt' },
+  { id: 'gear',    text: 'Returned moisture meter and other HSF equipment' },
+  { id: 'wood',    text: 'Returned ANY EXTRA HSF FIREWOOD to the barn/load point',
+    hint: 'Never leave HSF route wood in a personal truck overnight unless the Operator directs otherwise.' },
+  { id: 'cash',    text: 'Turned in cash and checks' },
+  { id: 'digital', text: 'Confirmed Venmo / Zelle payer names and amounts' },
+  { id: 'photos',  text: 'Operator has all completion photos' },
+  { id: 'report',  text: 'Reported complaints, damage, payment issues, reloads, unpaid deliveries' },
+  { id: 'improve', text: 'Shared one useful SOP improvement observation' },
+  { id: 'findmy',  text: 'Location sharing may end now that the shift is complete',
+    hint: '“Until End of Day” also ends automatically.' }
+];
+
+/* When to call the operator (Driver SOP section 13) */
+HSF.CALL_OPERATOR_REASONS = [
+  'Customer request will add more than 25 minutes',
+  'Moving old wood will take more than 15 minutes',
+  'An order change creates a real inventory/reload or next-customer timing problem',
+  'A price is genuinely unusual, special, or unclear',
+  'Customer cancels after unloading has begun',
+  'Customer disputes quantity after the reference-photo comparison',
+  'Customer is genuinely upset or wants management',
+  'Customer refuses payment',
+  'Customer requests a discount, refund, replacement, free product, or future-delivery promise',
+  'You may not have enough wood',
+  'No reasonable or safe placement is available',
+  'Unexpected absent customer with insufficient instructions or access',
+  'Meaningful property damage, or the customer does not quickly accept a minor issue',
+  'Weather creates a major route problem',
+  'You are unsure and the decision could affect the customer, payment, property, or route',
+  'You believe the operator knows an important customer detail missing from your route'
+];
+
+/* Speed / planning targets (Driver SOP section 14) */
+HSF.SPEED_TARGETS = [
+  ['Freshman stacked', 'about 15 minutes'],
+  ['Sophomore stacked', 'about 30 minutes'],
+  ['Junior stacked', 'about 55 minutes'],
+  ['Senior stacked', 'up to about 120 minutes total; often needs more than one truck load / a reload'],
+  ['Dumped orders', 'plan roughly 50\u201360% of the comparable stacked time']
+];
+
+/* ---------------------------------------------------------------
+   Message templates.
+   Exact SOP wording is preserved. Anything the SOPs do not specify
+   is marked draft:true and shown to the driver as editable.
+   --------------------------------------------------------------- */
+/* Customer-facing greeting pieces (v4.6): natural lowercase part of day, and
+   a safe first-name greeting when no title is stored — never guess Mr./Mrs. */
+HSF.greetPart = function (partOfDay) { return String(partOfDay || '').toLowerCase(); };
+HSF.greetName = function (title, firstName) {
+  return (title ? title + ' ' : '') + (firstName || '[FIRST NAME]');
+};
+
+HSF.MESSAGES = {
+  /* v4.6: sent only as a remote-start exception — the ETA segment appears
+     only if the driver actually entered one; never a guessed time. */
+  startingRoute: function (d) {
+    return 'STARTING ROUTE | Driver: ' + d.driver + ' | First customer: ' + d.customer +
+           (d.eta ? ' | ETA: ' + d.eta : ' | ETA: in the customer’s ETA text');
+  },
+
+  /* v4.4: Next ETA removed - the next stop's ETA is created at the START of
+     that stop from live Maps/Waze, never guessed at the end of this one. */
+  complete: function (d) {
+    return 'COMPLETE | ' + d.customer + ' | ' + d.pkg +
+           ' | Payment: ' + d.payment +
+           ' | Review: ' + d.review +
+           ' | Issue: ' + d.issue;
+  },
+
+  routeComplete: function (d) {
+    return 'ROUTE COMPLETE | Driver: ' + d.driver +
+           ' | Cash: $' + d.cash +
+           ' | Checks: $' + d.checks +
+           ' | Venmo: $' + d.venmo +
+           ' | Zelle: $' + d.zelle +
+           ' | Reviews expected: ' + d.reviews +
+           ' | Issues: ' + d.issues +
+           ' | Returning to: ' + d.returning;
+  },
+
+  helpReload: function (d) {
+    return 'HELP/RELOAD NEEDED | Driver: ' + d.driver +
+           ' | Location: ' + d.location +
+           ' | Issue: ' + d.issue +
+           ' | Requested decision: ' + d.decision;
+  },
+
+  /* Customer ETA text — sent from NAVIGATE / SEND ETA before driving (v4.4).
+     The eta passed in already includes the +5 minute HSF customer buffer. */
+  preArrival: function (d) {
+    return 'Good ' + HSF.greetPart(d.partOfDay) + ', ' + HSF.greetName(d.title, d.firstName) + '. This is ' + d.driver +
+           ' with High School Firewood. I am headed your way now and expect to arrive around ' + d.eta +
+           '. I am looking forward to completing your delivery!';
+  },
+
+  /* Driver SOP, UNEXPECTED ABSENCE, ENOUGH INFORMATION */
+  absentEnough: function (d) {
+    return 'Good ' + HSF.greetPart(d.partOfDay) + ', ' + HSF.greetName(d.title, d.firstName) +
+           '. I stopped by for your High School Firewood delivery but was not able to reach you.' +
+           ' I have enough information to place it where you requested, so I am going to go ahead and complete the delivery.' +
+           ' I will send you a video when I finish.';
+  },
+
+  /* Driver SOP, UNEXPECTED ABSENCE, NOT ENOUGH INFORMATION */
+  absentNotEnough: function (d) {
+    return 'Good ' + HSF.greetPart(d.partOfDay) + ', ' + HSF.greetName(d.title, d.firstName) +
+           '. I stopped by for your High School Firewood delivery but was not able to reach you,' +
+           ' and I do not have enough information to confidently access or place the wood.' +
+           ' I am going to continue to my next delivery so I do not hold up the route.' +
+           ' Please let us know the best access and placement instructions, and we will get you taken care of.';
+  },
+
+  /* Driver SOP section 11, REVIEW REQUEST */
+  reviewRequest: 'Would you be willing to leave a review today?',
+
+  /* Driver SOP, absent-customer video */
+  reviewRequestVideo: 'Would you be willing to leave a review?',
+
+  /* Driver SOP section 7, AGENDA EXAMPLE */
+  agendaExample: 'To make the best use of our time, first show me exactly where you would like the wood. ' +
+    'Before I unload, you can pick any random piece and check the moisture yourself with our meter — ' +
+    'I will show you where to test it — and I will explain our burn test. Then I will complete the delivery, ' +
+    'show you the finished result, make any reasonable changes so you are satisfied, and then we will handle payment.',
+
+  /* NOT SPECIFIED BY EITHER SOP. Driver SOP section 12 requires a
+     thank-you message but gives no wording. Editable draft. */
+  thankYouDraft: function (d) {
+    return 'Thank you, ' + d.title + ' ' + d.firstName +
+           '. Your High School Firewood delivery is complete. We appreciate your business and your support of our students.';
+  },
+
+  /* NOT SPECIFIED BY EITHER SOP. Used when a customer agrees to review
+     and the driver sends the link. Editable draft. */
+  reviewLinkDraft: function (d) {
+    return 'Thank you again, ' + d.title + ' ' + d.firstName +
+           '. Here is the link to leave a review for High School Firewood: ' + d.link;
+  }
+};
+
+HSF.DRAFT_NOTE = 'Not specified in the SOPs. Edit before sending.';
+
+/* ---------------------------------------------------------------
+   Searchable offline reference, derived from the Driver SOP.
+   --------------------------------------------------------------- */
+HSF.REFERENCE = [
+  {
+    id: 'job',
+    title: 'Your job in one sentence',
+    tags: 'purpose mission',
+    body: [
+      { t: 'quote', v: 'Deliver the correct visual amount, make the customer feel taken care of, protect the route, and complete every payment, review, photo, and update without creating unnecessary work for the operator.' }
+    ]
+  },
+  {
+    id: 'shift',
+    title: 'Quick run: every shift',
+    tags: 'start checklist equipment strap blower broom shirt find my location load offline resources',
+    body: [
+      { t: 'ul', v: [
+        'Arrive clean-shaven and customer-ready with a full tank, charged phone, charger, water, YOUR OWN gloves, proper footwear, YOUR OWN wheelbarrow, YOUR OWN tie-down strap, and one working cleanup tool: leaf blower OR broom. Bring weather gear as needed, and your own flashlight only if the route may run before sunrise-plus-30-minutes or after sunset.',
+        'At the barn the Operator hands each working driver ONE HSF shirt and ONE HSF moisture meter. Confirm both are physically in hand before departure, keep that assigned meter for the full route, and return both after the shift. Shirt on; no visible earbuds around customers; no gum while interacting with customers.',
+        'Share your live location with the operator’s designated phone in Apple Find My using “Until End of Day.” This is required for the shift.',
+        'In Settings, run PREPARE FOR OFFLINE USE and CHECK OFFLINE RESOURCES: all six field resources (Freshman, Sophomore, and Junior package photos, plus the Google review, Venmo, and Zelle QRs) must show on your phone with no signal.',
+        'You do not need to memorize the whole route before leaving. Each stop opens on NAVIGATE / SEND ETA and shows the full customer card — package, amount due, STACKED/DUMPED, placement, expected-home status, and review status — when you need it.',
+        'If a stop says ASK FOR REVIEW, plan to ask. If it says ALREADY REVIEWED, do not ask that person again.',
+        'Load as fully as practical. Stack the wood in the truck and strap the wheelbarrow securely.',
+        'No routine start text is needed when the Operator sees you off at the barn — live location sharing and your first customer ETA text cover it. Starting away from the barn? Send the start notice from Start shift.'
+      ] }
+    ]
+  },
+  {
+    id: 'twelve',
+    title: 'Every delivery: 12 checks',
+    tags: 'delivery steps order flow navigate eta buffer park driving',
+    body: [
+      { t: 'ol', v: [
+        'Open the stop. It starts on NAVIGATE / SEND ETA: tap Waze or Google Maps, read the navigation arrival time, and enter it in the app.',
+        'Send the customer their ETA text BEFORE you start driving. The app adds the +5 minute HSF customer buffer on purpose (navigation arrival 10:22 → the text says 10:27) so small delays never make you late. If the new ETA is 45+ minutes from what the customer was last told, call instead of relying on a text.',
+        'Tap START DRIVING and follow navigation. Phone down while driving.',
+        'Park safely a couple of houses before the stop, then tap I AM PARKED SAFELY. The service timer starts here — not before.',
+        'Review the customer card while parked and confirm you have enough wood. If unsure, reload rather than risk an incomplete delivery.',
+        'Determine whether the customer is present. Follow the absent-customer flow if needed.',
+        'Confirm exact placement. Give the agenda in your own words. When the customer is present, complete the moisture demonstration before unloading whenever practical.',
+        'Deliver and count carefully. Keep moving while talking, but protect your count.',
+        'For Sophomore and Junior deliveries, step back and compare the finished delivery to the official reference photo. For a Senior, compare each Junior-sized section as you complete it. Add or remove wood until the visual result matches; if you truly cannot tell, be slightly generous rather than short.',
+        'Stack or dump neatly, clean the area with the blower or broom you brought, and take the completion photo for the operator BEFORE the final customer conversation.',
+        'Show the customer the finished result, explain a real way HSF went above and beyond, make reasonable adjustments, then collect payment. Record the payment method always; record the amount only if you actually verified it. Ask for the review unless this person already reviewed or service went badly enough that asking would be inappropriate.',
+        'Pull away, park safely out of the customer’s direct view, check payment, send the thank-you message, and send the COMPLETE update immediately. COMPLETE has no Next ETA — the next customer’s ETA is created when you open their stop on NAVIGATE / SEND ETA.'
+      ] },
+      { t: 'note', v: 'The COMPLETE message must be sent immediately after every delivery once you have pulled away and parked. The timestamp on this message is used to improve future route, travel, and delivery-time estimates.' }
+    ]
+  },
+  {
+    id: 'visual',
+    title: 'Package visual standard',
+    tags: 'freshman sophomore junior senior count photo generous 20 70 210 standards current',
+    body: [
+      { t: 'current' },
+      { t: 'quote', v: 'The count gets you close. The official package photo is the final VOLUME control for Sophomore and Junior deliveries. Customers are buying an amount of wood, not a shape. When uncertain, err slightly generous rather than short.' },
+      { t: 'p', v: 'The photos are VOLUME/QUANTITY references \u2014 they show how much wood the package is, never an exact rack or stack shape you must reproduce. Customer racks and spaces can have a different height, width, or shape.' },
+      { t: 'ul', v: [
+        'Freshman: exactly 20 pieces. Count every piece. Photo is available as a reference but the exact count controls.',
+        'Sophomore: current count about 70 pieces. Count carefully, then compare the overall delivered VOLUME to the official Sophomore photo. If it looks materially short, add wood.',
+        'Junior: current target about 210 pieces. Count carefully, then compare the overall delivered VOLUME to the official Junior photo. If it looks materially short, add wood.',
+        'Senior: complete as three Junior-sized sections. Compare each section\u2019s VOLUME to the Junior reference photo as you go.'
+      ] },
+      { t: 'p', v: 'Current package counts and public prices should be reconfirmed by the operator whenever wood size or website pricing changes. As of August 10, 2026, the website shows approximately 20 sticks for $39, 70 for $109, and 210 for $295.' }
+    ]
+  },
+  {
+    id: 'absent',
+    title: 'Customer is not there',
+    tags: 'absent missing knock wait 5 minutes 8am video expected',
+    body: [
+      { t: 'note', v: 'If the customer told HSF ahead of time that they would not be home: do not knock, call, or wait. If the placement/access information is sufficient and safe, complete the delivery normally, record the absent-customer video, send the operator a finished photo, and update payment/review status.' },
+      { t: 'h', v: 'If the absence was NOT expected' },
+      { t: 'ol', v: [
+        'Before 8:00 AM: do not knock or call unless the customer specifically expected contact. If you already have enough safe placement information, complete the delivery quietly. If you do not have enough information, move on and update the customer and operator.',
+        'At or after 8:00 AM: knock first. If there is no answer, call once.',
+        'Wait up to 5 minutes. Use the time to re-check placement notes and access.',
+        'Send a text telling the customer exactly what you are about to do.',
+        'If placement and access are clear, proceed with the delivery. You do not need to wait longer.',
+        'If placement or access is not clear enough to be confident, do not guess. Continue the route, notify the operator, and tell the customer what information is needed to complete the delivery.'
+      ] },
+      { t: 'p', v: 'Absent payment: customers are not required to prepay. If the delivery is completed and payment is still outstanding, report Payment: UNPAID $[AMOUNT] in the COMPLETE update. The operator owns follow-up.' }
+    ]
+  },
+  {
+    id: 'access',
+    title: 'Access judgment',
+    tags: 'gate fence lock key code backyard property damage',
+    body: [
+      { t: 'ul', v: [
+        'If the customer already authorized a backyard or gated placement and the gate is unlocked or normally accessible, use reasonable judgment and proceed.',
+        'You may try another obvious, safe access path around the property when appropriate.',
+        'Never force a gate, climb a fence, damage property, or bypass a lock. If a key, code, or special access is required and you do not have it, contact the customer and operator and move on if necessary.',
+        'If you are unsure whether it is too early, whether the placement is appropriate, or whether the operator may know extra details, call the operator.'
+      ] }
+    ]
+  },
+  {
+    id: 'video',
+    title: 'Absent-customer video',
+    tags: 'video 30 60 seconds moisture review',
+    body: [
+      { t: 'ul', v: [
+        'Aim for roughly 30 to 60 seconds. Speak naturally. This is not a script-reading exercise.',
+        'Show the finished delivery and where it was placed.',
+        'Demonstrate the moisture meter on camera. Explain that properly seasoned firewood should be under 20% moisture and that HSF also burn-tests batches.',
+        'Explain one or two real ways you went above and beyond on this delivery, such as neat stacking, raising wood off the ground, cleanup, organizing older wood, or making sure the visual amount met the package standard.',
+        'Thank the customer. After sending the video, ask one plain question: “Would you be willing to leave a review?”',
+        'If the customer says yes while you are driving, pull over at the next safe opportunity and send the review link promptly.'
+      ] }
+    ]
+  },
+  {
+    id: 'dumped',
+    title: 'Dumped orders and the 2.5% discount',
+    tags: 'dump stacking discount price 2.5 106.27 287.62',
+    body: [
+      { t: 'ul', v: [
+        'The 2.5% no-stacking discount applies only when the customer selected dumping/no stacking before the delivery.',
+        'The operator should give you the exact amount due and clearly mark the stop DUMPED. Collect the amount shown on the route.',
+        'At current prices, a preselected dumped Sophomore would normally show $106.27 instead of $109, and a dumped Junior would normally show $287.62 instead of $295. These are the same figures the website quotes the customer. Prices may change, so the route total controls.',
+        'If a customer paid/ordered for stacking and changes to dumping after you arrive, do the neat dump but do not create a new 2.5% discount.',
+        'If a customer selected dumping in advance but then asks for stacking, the price becomes the current full stacked price. Record the change in the app — the Operator gets the update automatically; no prior approval is needed.',
+        'Do not bring up the discount unnecessarily. Explain it only if the customer asks or the service choice changes.'
+      ] }
+    ]
+  },
+  {
+    id: 'custom',
+    title: 'Custom orders',
+    tags: 'custom order formula rate stacking stop count',
+    body: [
+      { t: 'ul', v: [
+        '\u201CFill my space\u201D and \u201Ckeep stacking until I say stop\u201D are the same custom service. Count every load while you fill.',
+        'Anything the customer saw on the website was an estimate. The app produces the exact on-site total \u2014 and only once the customer says STOP / the space is filled.',
+        'Never calculate the pricing formula by hand. The app does the math; you record the count.',
+        'If the customer then wants more or less, adjust the count \u2014 the total recalculates automatically.',
+        'Pre-selected dumped custom orders get the 2.5% applied automatically after the normal total. No discount is ever created at the door.',
+        'Normal package changes (upgrade, downsize, switch to custom) are recorded in the app \u2014 no prior Operator approval. Call only if the price is genuinely unusual or unclear.'
+      ] }
+    ]
+  },
+  {
+    id: 'before',
+    title: 'Before each customer',
+    tags: 'navigate eta buffer park review card enough wood reload 45 minutes',
+    body: [
+      { t: 'ul', v: [
+        'Open the stop before you drive. It starts on NAVIGATE / SEND ETA: tap Waze or Google Maps, read the navigation arrival time, and enter it.',
+        'Send the customer their ETA text before driving. The app adds the +5 minute HSF customer buffer intentionally — navigation arrival 10:22 means the text says 10:27 — so small delays never make you late.',
+        'Tap START DRIVING and follow navigation with the phone down.',
+        'Park safely a couple of houses before the stop, then tap I AM PARKED SAFELY. The service timer starts at that tap.',
+        'Review the customer card while parked: name, phone, address, package/custom order, amount due, payment method if known, review status, placement, stacking/dumping, expected-home status, and special notes.',
+        'Check that enough wood remains. If unsure, reload rather than risk an incomplete delivery.'
+      ] },
+      { t: 'note', v: 'If the new arrival time is 45 minutes or more from the time the customer was most recently told, call the customer before driving — the app warns you on the NAVIGATE screen. A delivery-date change can normally be handled and confirmed by text; call only if it is urgent, unclear, or not resolvable by text.' }
+    ]
+  },
+  {
+    id: 'present',
+    title: 'Customer-present delivery',
+    tags: 'greeting agenda placement script',
+    body: [
+      { t: 'ul', v: [
+        'Greet the customer, confirm exact placement, and take control of the process naturally.',
+        'Agenda concepts: placement first, random moisture test, quick explanation of seasoning/burn test, complete delivery, show final result, make reasonable changes, then payment and review.',
+        'Do not force a memorized script if the customer is already leading the conversation. Cover the concepts confidently.'
+      ] }
+    ]
+  },
+  {
+    id: 'moisture',
+    title: 'Moisture and burn-test explanation',
+    tags: 'moisture meter 20% seasoned burn test rain customer uses meter differentiator',
+    body: [
+      { t: 'ul', v: [
+        'When the customer is present, complete the moisture test before unloading whenever practical.',
+        'The customer chooses a random already-split seasoned piece and PERSONALLY uses the HSF moisture meter with your guidance — show them where to test; they take the reading themselves. Never create a fresh-splitting step at the customer’s house.',
+        'Explain that properly seasoned firewood should generally be around 20% moisture or less, and that HSF also burn-tests batches as an additional check.',
+        'This is how HSF differentiates itself: we verify seasoning in front of the customer instead of asking them to trust the claim.',
+        'If a piece reads high, consider recent rain/surface moisture, remove that piece from the delivery, and let them test another piece. This should be rare.',
+        'If it is raining, keep the customer comfortable and explain that rain can temporarily affect surface readings.'
+      ] },
+      { t: 'quote', v: 'EXAMPLE WORDING — NOT A MEMORIZED SCRIPT: “We try to differentiate ourselves by showing you how we verify the firewood instead of just asking you to trust us. We burn-test our batches, and we also check the moisture because properly seasoned firewood should be around 20% moisture or less. Pick any piece you want. I’ll show you where to test it, and I want you to use the moisture meter yourself so you can see the reading.”' }
+    ]
+  },
+  {
+    id: 'connection',
+    title: 'Customer connection',
+    tags: 'conversation topics school sports',
+    body: [
+      { t: 'ul', v: [
+        'Customers are supporting high school students as well as buying firewood. Be friendly and interested.',
+        'Good topics include school, sports, college plans, goals, why you work for HSF, and how HSF started.',
+        'Ask questions and remember one detail you can naturally mention later.',
+        'Keep moving while talking. Protect your count.',
+        'Avoid divisive, inappropriate, or overly personal topics.'
+      ] }
+    ]
+  },
+  {
+    id: 'stacking',
+    title: 'Stacking, dumping, and cleanup',
+    tags: 'stack dump cleanup blower broom old wood 15 minutes 25 minutes',
+    body: [
+      { t: 'ul', v: [
+        'Make the stack look best from the customer’s normal viewing angle. Align visible faces and build a stable, intentional shape.',
+        'When stacking directly on the ground, use support pieces underneath when practical so the main stack is raised.',
+        'Ask whether older seasoned wood should be moved to the front/top. You may do less than 15 minutes of old-wood moving without calling.',
+        'A dumped order still needs one consolidated, clean pile. Pick up pieces that bounce or roll away.',
+        'Leave the area better than you found it. Use the blower or broom you brought to clean loose bark, chips, dirt, and debris from the stack area, unloading area, and path where appropriate.',
+        'Call before agreeing to a request that adds more than 25 minutes.'
+      ] }
+    ]
+  },
+  {
+    id: 'payment',
+    title: 'Completion, payment, and review',
+    tags: 'payment cash check venmo zelle unpaid review bonus 5 dollars photo',
+    body: [
+      { t: 'ul', v: [
+        'Before getting the customer, compare Sophomore/Junior work to the correct package photo and adjust it.',
+        'Take one attractive completion photo in the normal Camera app and text it to the Operator at (404) 555-0188. No signal? Mark it PHOTO PENDING and send when you have bars.',
+        'Show the finished result, describe a real above-and-beyond step, ask if the customer is satisfied, and make reasonable changes.',
+        'Standard driver payment methods are cash, check payable to High School Firewood, Venmo, and Zelle once the operator has completed HSF Zelle setup. Cash is preferred. Use only the exact Venmo/Zelle recipient information given by the operator; never guess.',
+        'Do not count cash in front of the customer. For Venmo or Zelle, note the payer name and amount and make sure the customer used the exact HSF recipient shown in the route/resources. If payment is not clearly completed, report UNPAID rather than guessing.',
+        'The payment method is always recorded. The amount is recorded only if you actually verified it — if a Venmo/Zelle amount was not clearly confirmed, leave the amount blank and the app flags it for the operator honestly. UNPAID always reports the amount due.',
+        'Three cases, and only three. ALREADY REVIEWED: do not ask — they have already ' +
+        'done it, and asking again is a nuisance. NOT REVIEWED and it went well: ask. ' +
+        'NOT REVIEWED and you do not believe they had a five-star experience: do not ask, ' +
+        'and tell the Operator what happened so it can be put right. A review asked for ' +
+        'after a bad delivery is the one that costs us.',
+        'If you skip the review request, use Review: NOT ASKED and explain the reason in Issue.',
+        'Only a confirmed review by the SAME person suppresses asking that person again \u2014 thank them instead. Someone else at the same address who has not personally reviewed still gets asked. If uncertain, ask.',
+        'The $5 review bonus is credited after the qualifying five-star review appears online.'
+      ] }
+    ]
+  },
+  {
+    id: 'after',
+    title: 'After pulling away',
+    tags: 'pull away park complete thank you next stop no next eta',
+    body: [
+      { t: 'ul', v: [
+        'Pull a few houses away and park before touching the phone.',
+        'Check cash/check and confirm Venmo or Zelle payer information if applicable. Record the amount only if you actually verified it.',
+        'Send the thank-you message.',
+        'Send the COMPLETE update immediately. Do not wait until several deliveries are finished. COMPLETE has no Next ETA.',
+        'Open the next stop — it starts on NAVIGATE / SEND ETA, where you review the next customer, confirm enough wood remains, and send their ETA before driving.'
+      ] }
+    ]
+  },
+  {
+    id: 'calls',
+    title: 'When to call the operator',
+    tags: 'call operator exception help escalate refund discount upset',
+    body: [
+      { t: 'ul', v: HSF.CALL_OPERATOR_REASONS },
+      { t: 'note', v: 'Do not independently offer a discount, promise a refund or replacement, promise a future delivery, or give away a major extra quantity.' }
+    ]
+  },
+  {
+    id: 'speed',
+    title: 'Speed without lowering quality',
+    tags: 'speed time targets planning minutes',
+    body: [
+      { t: 'ul', v: [
+        'Remove wasted time, not customer-service steps.',
+        'Park close to the work area when practical and plan the wheelbarrow path before unloading.',
+        'Carry the largest safe, repeatable amount. You do not need to force 70 pieces at once.',
+        'Count correctly the first time. If you lose the count, restart rather than guess.',
+        'Clean once at the end instead of repeatedly stopping.',
+        'Do not stand around after the customer interaction is complete.',
+        'Never sacrifice the correct visual amount, cleanup, payment check, completion photo, review handling, or COMPLETE update just to save a few minutes.'
+      ] },
+      { t: 'table', v: HSF.SPEED_TARGETS }
+    ]
+  },
+  {
+    id: 'endroute',
+    title: 'End of route',
+    tags: 'end route complete return shirt equipment cash closeout',
+    body: [
+      { t: 'ul', v: [
+        'Return the HSF shirt, moisture meter, and any other HSF equipment.',
+        'Return ANY EXTRA HSF FIREWOOD to the barn/load point. Never leave HSF route wood in a personal truck overnight unless the Operator directs otherwise. Not returning to the barn? Follow the assigned return/hand-off instructions on the End route screen.',
+        'Turn in cash/checks and confirm Venmo/Zelle payer names and amounts.',
+        'Make sure the operator has all completion photos.',
+        'Report any complaint, damage, payment issue, reload problem, or unpaid delivery.',
+        'Share one useful observation about what confused you, slowed you down, or could improve the SOP.',
+        'Location sharing may end when the shift is complete. “Until End of Day” will also end automatically.'
+      ] }
+    ]
+  },
+  {
+    id: 'appearance',
+    title: 'Appearance and equipment',
+    tags: 'shirt earbuds gum clothing flashlight strap',
+    body: [
+      { t: 'ul', v: [
+        'Wear the HSF shirt provided by the operator and return it after every shift.',
+        'Comfortable shorts/pants, layers, hats, rain gear, and work-appropriate clothing are fine.',
+        'No visible earbuds around customers.',
+        'Do not chew gum while interacting with customers.',
+        'Required (yours to bring): truck with full tank, YOUR OWN wheelbarrow, YOUR OWN tie-down strap, YOUR OWN gloves, proper footwear, charged phone, charger, water, weather gear, and one working cleanup tool: leaf blower OR broom. Arrive clean-shaven and customer-ready. Without your strap and cleanup tool, you do not leave on the route.',
+        'Bring YOUR OWN flashlight only when the Operator-coordinated route starts before about 30 minutes after sunrise or may continue after sunset. Normal daylight routes do not need one.'
+      ] }
+    ]
+  },
+  {
+    id: 'firstshift',
+    title: 'Before your first solo shift',
+    tags: 'training reviews practice supervision',
+    body: [
+      { t: 'ul', v: [
+        'Read at least 15 HSF customer reviews so you understand what customers value.',
+        'Practice the agenda concepts, seasoning explanation, payment flow, review request, absent-customer video, and call-the-operator rules.',
+        'Complete at least one full delivery correctly with supervision and continue training until the operator is comfortable.',
+        'Know where the offline SOP and resource images are stored on your phone.'
+      ] }
+    ]
+  }
+];

@@ -1,0 +1,14 @@
+# THIS PROJECT IS READ-ONLY AND STAYS THAT WAY.
+#
+# `optional-mirror/Mirror.gs` WRITES a spreadsheet — it is the operations
+# backup, and it lives in its own Apps Script project with its own scope on
+# purpose. Pushing it here would put a writing function inside a project whose
+# manifest declares spreadsheets.readonly: it would fail at runtime, and the
+# obvious "fix" somebody reaches for is to widen this project's scope to
+# read-write. That is exactly the upgrade the split was designed to prevent.
+#
+# Docs and setup notes are for people, not for Google.
+optional-mirror/**
+SETUP.md
+README.md
+.claspignore

@@ -1,0 +1,305 @@
+/* ONE SOURCE OF TRUTH for package standards.
+
+   The operator edits piece counts and prices for Freshman / Sophomore / Junior
+   and nothing else. Every other number in the business is DERIVED from those,
+   at read time, by the same `pricing.js` the Driver app uses:
+
+     Senior count and price · custom-order segment boundaries · custom
+     per-piece rates · custom totals · Better Value thresholds, added pieces and
+     added dollars · dumped totals · miscount recheck tolerance.
+
+   Nothing derived is ever stored, so nothing can drift out of sync. The only
+   place a derived number is frozen is inside an approved stop's snapshot, on
+   purpose, for historical determinism.
+
+   Revisions are append-only. Exactly one row is active. A stop approved under
+   revision 3 keeps quoting revision 3 until the operator deliberately moves it. */
+
+import Pricing from '../../pricing.js';
+import { newId, nowIso, audit } from './db.mjs';
+
+/* Mirrors HSF.PACKAGE_DEFAULTS in sop-data.js — the values the Driver app ships
+   with today. Seeded as revision 1 the first time the API is asked for
+   standards, so local and production agree without a manual step. */
+export const DEFAULT_PACKAGES = {
+  FRESHMAN: { label: 'Freshman', count: 20, price: 39, exact: true },
+  SOPHOMORE: { label: 'Sophomore', count: 70, price: 109, exact: false },
+  JUNIOR: { label: 'Junior', count: 210, price: 295, exact: false }
+};
+
+const BP = 10000;
+
+export async function getActiveStandards(db) {
+  let row = await db.prepare(
+    `SELECT * FROM standards_revisions WHERE active = 1 ORDER BY rev DESC LIMIT 1`
+  ).first();
+  if (!row) row = await seedInitialStandards(db);
+  return hydrate(row);
+}
+
+export async function getStandardsByRev(db, rev) {
+  if (rev === null || rev === undefined) return getActiveStandards(db);
+  const row = await db.prepare(`SELECT * FROM standards_revisions WHERE rev = ?`).bind(rev).first();
+  if (!row) return getActiveStandards(db);   // 5.0A rows predate standards
+  return hydrate(row);
+}
+
+async function seedInitialStandards(db) {
+  const id = newId('std');
+  const ts = nowIso();
+  await db.prepare(
+    `INSERT INTO standards_revisions
+       (id, rev, packages_json, dump_discount_bp, better_value_bp, senior_sections,
+        recheck_tolerance_bp, note, created_at, created_by, active)
+     VALUES (?, 1, ?, 250, 8500, 3, 1500, 'Seeded from the shipped Driver defaults', ?, 'SYSTEM', 1)`
+  ).bind(id, JSON.stringify(DEFAULT_PACKAGES), ts).run();
+  return await db.prepare(`SELECT * FROM standards_revisions WHERE id = ?`).bind(id).first();
+}
+
+function hydrate(row) {
+  let packages;
+  try { packages = JSON.parse(row.packages_json); } catch { packages = { ...DEFAULT_PACKAGES }; }
+  /* pricing.js expects { FRESHMAN: {count, price}, ... }. Labels ride along. */
+  return {
+    id: row.id,
+    rev: Number(row.rev),
+    packages,
+    dumpDiscount: Number(row.dump_discount_bp) / BP,
+    betterValueThreshold: Number(row.better_value_bp) / BP,
+    seniorSections: Number(row.senior_sections),
+    recheckTolerance: Number(row.recheck_tolerance_bp) / BP,
+    note: row.note || '',
+    createdAt: row.created_at,
+    active: !!row.active
+  };
+}
+
+/* ---------------------------------------------------------------------------
+   DERIVATION. Every number below is computed, never stored.
+   --------------------------------------------------------------------------- */
+
+export function deriveStandards(std) {
+  const p = std.packages;
+  const seniorCount = Pricing.seniorTotalCount(p);
+  const seniorPriceCents = Pricing.seniorPriceCents(p);
+
+  const pkg = (key, count, priceCents) => ({
+    key,
+    label: (p[key] && p[key].label) || key,
+    count,
+    price_cents: priceCents,
+    price_display: money(priceCents),
+    /* Pre-selected DUMPED total, from the one discount setting. */
+    dumped_cents: dumpedCents(priceCents, std.dumpDiscount),
+    dumped_display: money(dumpedCents(priceCents, std.dumpDiscount))
+  });
+
+  const packages = [
+    pkg('FRESHMAN', p.FRESHMAN.count, toCents(p.FRESHMAN.price)),
+    pkg('SOPHOMORE', p.SOPHOMORE.count, toCents(p.SOPHOMORE.price)),
+    pkg('JUNIOR', p.JUNIOR.count, toCents(p.JUNIOR.price)),
+    { ...pkg('SENIOR', seniorCount, seniorPriceCents),
+      derived_from: std.seniorSections + ' × Junior sections' }
+  ];
+
+  /* Custom-order pricing: the segment boundaries and per-piece rates move
+     automatically with the counts and prices above. */
+  const boundaries = [p.FRESHMAN.count, p.SOPHOMORE.count, p.JUNIOR.count];
+  const sampleCounts = [
+    1, Math.max(1, Math.round(p.FRESHMAN.count / 2)), p.FRESHMAN.count,
+    Math.round((p.FRESHMAN.count + p.SOPHOMORE.count) / 2), p.SOPHOMORE.count,
+    Math.round((p.SOPHOMORE.count + p.JUNIOR.count) / 2), p.JUNIOR.count,
+    p.JUNIOR.count + 25
+  ];
+  const customCurve = sampleCounts.map((c) => ({
+    count: c,
+    segment: Pricing.customSegmentLabel(c, p),
+    rate_cents_per_piece: Pricing.customRateCents(c, p),
+    total_cents: Pricing.customTotalCents(c, p),
+    total_display: money(Pricing.customTotalCents(c, p))
+  }));
+
+  /* Better Value: the threshold, the pieces to add, and the dollars to add are
+     all derived — the operator never types them. */
+  const betterValue = [];
+  ['FRESHMAN', 'SOPHOMORE', 'JUNIOR'].forEach((key) => {
+    const target = p[key].count;
+    const trigger = Math.ceil(target * std.betterValueThreshold);
+    const bv = Pricing.betterValue(trigger, p);
+    betterValue.push({
+      package: key,
+      target_count: target,
+      triggers_at_count: trigger,
+      threshold_percent: Math.round(std.betterValueThreshold * 100),
+      suggestion: bv ? {
+        upgrade_to: bv.pkg || bv.package || key,
+        add_pieces: bv.addPieces !== undefined ? bv.addPieces : null,
+        add_cents: bv.addCents !== undefined ? bv.addCents : null,
+        add_display: bv.addCents !== undefined ? money(bv.addCents) : null
+      } : null
+    });
+  });
+
+  return {
+    rev: std.rev,
+    active: std.active,
+    created_at: std.createdAt,
+    note: std.note,
+    /* editable inputs — the ONLY things the operator sets */
+    inputs: {
+      FRESHMAN: { count: p.FRESHMAN.count, price: p.FRESHMAN.price },
+      SOPHOMORE: { count: p.SOPHOMORE.count, price: p.SOPHOMORE.price },
+      JUNIOR: { count: p.JUNIOR.count, price: p.JUNIOR.price },
+      dump_discount_percent: round2(std.dumpDiscount * 100),
+      better_value_percent: Math.round(std.betterValueThreshold * 100),
+      senior_sections: std.seniorSections,
+      recheck_tolerance_percent: Math.round(std.recheckTolerance * 100)
+    },
+    /* everything below is DERIVED — never entered, never stored */
+    derived: {
+      packages,
+      senior: {
+        sections: std.seniorSections,
+        total_count: seniorCount,
+        price_cents: seniorPriceCents,
+        price_display: money(seniorPriceCents)
+      },
+      custom_boundaries: boundaries,
+      custom_curve: customCurve,
+      better_value: betterValue,
+      recheck: {
+        tolerance_percent: Math.round(std.recheckTolerance * 100),
+        example_sophomore_low: Math.floor(p.SOPHOMORE.count * (1 - std.recheckTolerance)),
+        example_sophomore_high: Math.ceil(p.SOPHOMORE.count * (1 + std.recheckTolerance))
+      }
+    }
+  };
+}
+
+/* Price one stop from ITS stamped revision. Used by route snapshots, money
+   math, and the driver's custom final-count edit — one implementation, so a
+   changed count can never reprice one place and not another. */
+export function priceStop(std, { pkg, service, customPieces, amountOverrideCents, atDoorDump }) {
+  const p = std.packages;
+  const key = String(pkg || '').toUpperCase();
+  let baseCents = null;
+  let basis = 'STANDARD';
+
+  if (key === 'CUSTOM') {
+    const pieces = Number(customPieces) || 0;
+    baseCents = pieces > 0 ? Pricing.customTotalCents(pieces, p) : 0;
+    basis = 'CUSTOM_FORMULA';
+  } else if (key === 'SENIOR') {
+    baseCents = Pricing.seniorPriceCents(p);
+  } else if (p[key]) {
+    baseCents = toCents(p[key].price);
+  }
+
+  /* Pre-selected dumping discounts; dumping decided at the door does not. */
+  const dumpedApplies = String(service || '').toUpperCase() === 'DUMPED' && !atDoorDump;
+  const afterDump = (baseCents === null) ? null
+    : (dumpedApplies ? dumpedCents(baseCents, std.dumpDiscount) : baseCents);
+
+  const overridden = amountOverrideCents !== null && amountOverrideCents !== undefined && amountOverrideCents !== '';
+  const finalCents = overridden ? Math.round(Number(amountOverrideCents)) : afterDump;
+
+  return {
+    standards_rev: std.rev,
+    basis: overridden ? 'ORDER_TOTAL_OVERRIDE' : basis,
+    base_cents: baseCents,
+    dump_discount_applied: dumpedApplies,
+    dump_discount_cents: (baseCents !== null && dumpedApplies) ? baseCents - afterDump : 0,
+    amount_due_cents: finalCents,
+    amount_due_display: finalCents === null ? '' : money(finalCents),
+    target_count: targetCount(key, p, std),
+    better_value: key === 'CUSTOM' && Number(customPieces) > 0
+      ? Pricing.betterValue(Number(customPieces), p) || null
+      : null
+  };
+}
+
+function targetCount(key, p, std) {
+  if (key === 'SENIOR') return Pricing.seniorTotalCount(p);
+  if (key === 'CUSTOM') return null;
+  return p[key] ? p[key].count : null;
+}
+
+/* Create a new revision. Additive: the previous revision stays readable so any
+   stop stamped with it still prices correctly. */
+export async function saveStandards(db, input, actor) {
+  const current = await getActiveStandards(db);
+  const packages = JSON.parse(JSON.stringify(current.packages));
+
+  ['FRESHMAN', 'SOPHOMORE', 'JUNIOR'].forEach((key) => {
+    const incoming = input && input[key];
+    if (!incoming) return;
+    if (incoming.count !== undefined && incoming.count !== null && incoming.count !== '') {
+      const n = Math.round(Number(incoming.count));
+      if (!isFinite(n) || n <= 0) throw new Error(key + ' count must be a positive whole number');
+      packages[key].count = n;
+    }
+    if (incoming.price !== undefined && incoming.price !== null && incoming.price !== '') {
+      const v = Number(incoming.price);
+      if (!isFinite(v) || v <= 0) throw new Error(key + ' price must be a positive number');
+      packages[key].price = v;
+    }
+  });
+
+  if (packages.FRESHMAN.count >= packages.SOPHOMORE.count ||
+      packages.SOPHOMORE.count >= packages.JUNIOR.count) {
+    throw new Error('Counts must increase: Freshman < Sophomore < Junior');
+  }
+  if (packages.FRESHMAN.price >= packages.SOPHOMORE.price ||
+      packages.SOPHOMORE.price >= packages.JUNIOR.price) {
+    throw new Error('Prices must increase: Freshman < Sophomore < Junior');
+  }
+
+  const pct = (v, fallback) => (v === undefined || v === null || v === '' ? fallback : Number(v));
+  const dumpBp = Math.round(pct(input.dump_discount_percent, current.dumpDiscount * 100) * 100);
+  const bvBp = Math.round(pct(input.better_value_percent, current.betterValueThreshold * 100) * 100);
+  const recheckBp = Math.round(pct(input.recheck_tolerance_percent, current.recheckTolerance * 100) * 100);
+  const sections = Math.round(pct(input.senior_sections, current.seniorSections));
+
+  const nextRevRow = await db.prepare(`SELECT MAX(rev) AS m FROM standards_revisions`).first();
+  const rev = Number((nextRevRow && nextRevRow.m) || 0) + 1;
+  const id = newId('std');
+  const ts = nowIso();
+
+  await db.prepare(`UPDATE standards_revisions SET active = 0`).run();
+  await db.prepare(
+    `INSERT INTO standards_revisions
+       (id, rev, packages_json, dump_discount_bp, better_value_bp, senior_sections,
+        recheck_tolerance_bp, note, created_at, created_by, active)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+  ).bind(id, rev, JSON.stringify(packages), dumpBp, bvBp, sections, recheckBp,
+    input.note || null, ts, (actor && actor.id) || 'operator').run();
+
+  await audit(db, {
+    actorType: (actor && actor.type) || 'OPERATOR', actorId: (actor && actor.id) || 'operator',
+    action: 'STANDARDS_SAVE', entityType: 'standards', entityId: id,
+    before: { rev: current.rev, packages: current.packages },
+    after: { rev, packages }
+  });
+
+  return getStandardsByRev(db, rev);
+}
+
+/* ---------- small money helpers (integer cents, half-up, no floats) ---------- */
+
+function toCents(dollars) { return Math.round(Number(dollars) * 100); }
+function dumpedCents(cents, discount) {
+  /* At the shipped 2.5% we delegate to pricing.js itself, so the backend and
+     the Driver app can never disagree by a cent. Only a non-default discount
+     takes the general path, using the same half-up rule. */
+  if (Math.abs(discount - 0.025) < 1e-9) return Pricing.dumpedTotalCents(cents);
+  /* Same shape as pricing.js: round the DISCOUNT and subtract it, never round
+     the discounted total. A non-default rate must not round the other way. */
+  return cents - Pricing.roundHalfUp(cents * discount);
+}
+function money(cents) {
+  if (cents === null || cents === undefined) return '';
+  const sign = cents < 0 ? '-' : '';
+  const abs = Math.abs(Math.round(cents));
+  return sign + Math.floor(abs / 100) + '.' + String(abs % 100).padStart(2, '0');
+}
+function round2(n) { return Math.round(n * 100) / 100; }

@@ -1,0 +1,18 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["decision", "reasons", "evidence_checked", "gates_failing",
+               "next_prompt", "evidence_still_needed", "owner_question"],
+  "properties": {
+    "decision": {
+      "type": "string",
+      "enum": ["CONTINUE_SAFE", "PASS_AND_STOP", "STOP_FOR_OWNER"]
+    },
+    "reasons": { "type": "array", "items": { "type": "string" } },
+    "evidence_checked": { "type": "array", "items": { "type": "string" } },
+    "gates_failing": { "type": "array", "items": { "type": "string" } },
+    "next_prompt": { "type": "string" },
+    "evidence_still_needed": { "type": "array", "items": { "type": "string" } },
+    "owner_question": { "type": "string" }
+  }
+}
