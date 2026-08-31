@@ -16,6 +16,7 @@
    supplied explicitly and LABELLED as an estimate, never presented as fact. */
 
 import { capacityOf } from '../trucks.mjs';
+import { PHYSICAL_PACKAGE_JE } from '../capacity-model.mjs';
 import { commitmentInterval } from '../commitments.mjs';
 import { solve } from './vendor/optimizer/solve.ts';
 import { evaluate } from './vendor/optimizer/evaluate.ts';
@@ -95,17 +96,47 @@ export function defaultAssumptions(overrides = {}) {
    ACTIVE standards counts, so changing the Junior piece count changes the
    loading model automatically — while truck capacity itself stays a measured
    property of the truck (see the trucks table). */
+/* HOW MUCH ROOM A PACKAGE TAKES UP — WHICH IS NOT ALWAYS A PIECE COUNT.
+
+   HSF's SOP already draws a line the code had blurred. Some packages are
+   defined by a VOLUME: the Sophomore's reference photo shows a delivered pile,
+   and a Senior is three Junior-sized sections. Others are defined by a COUNT:
+   a Freshman is a stated number of pieces, and a custom order is whatever was
+   finally cut.
+
+   The old version divided every package by the CURRENT Junior piece count. So
+   re-cutting a Junior from 210 pieces into 190 bigger ones — same wood, same
+   pile, same money — silently grew the Sophomore from 0.333 JE to 0.368, and
+   every truck in the fleet appeared to hold fewer of them. Nothing physical had
+   changed. That is the same class of error as letting a bed length manufacture
+   a capacity, and it is fixed the same way: name which quantity is physical.
+
+     JUNIOR     1.000  physical, by definition
+     SOPHOMORE  0.333  physical — one third of a Junior, which is what 70
+                       against 210 has always meant in volume terms
+     SENIOR     3.000  physical — three Junior sections
+     FRESHMAN   piece-derived, because the SOP says the exact count controls
+     CUSTOM     piece-derived, because the final count is the whole agreement
+
+   PHYSICAL_PACKAGE_JE lives in capacity-model.mjs beside the physical Junior,
+   because that is where physical facts belong. This function stays the one
+   authority every caller uses. */
 export function juniorEquivalent(pkg, standards, customPieces = null) {
   const p = standards.packages;
   const juniorCount = p.JUNIOR.count || 210;
   const key = String(pkg || '').toUpperCase();
+
+  /* Physical packages first: their size is not a function of how the wood was
+     split, so the standards are not consulted at all. SENIOR still honours an
+     explicitly configured section count, which is a real business lever. */
+  if (key === 'SENIOR') return standards.seniorSections || PHYSICAL_PACKAGE_JE.SENIOR;
+  if (PHYSICAL_PACKAGE_JE[key] !== undefined) return PHYSICAL_PACKAGE_JE[key];
+
+  /* Piece-derived packages: the count is the point, so it divides. */
   if (key === 'CUSTOM') {
     const pieces = Number(customPieces) || Math.round(juniorCount / 3);
     return pieces / juniorCount;
   }
-  if (key === 'SENIOR') return standards.seniorSections || 3;
-  if (key === 'JUNIOR') return 1;
-  if (key === 'SOPHOMORE') return (p.SOPHOMORE.count || 70) / juniorCount;
   if (key === 'FRESHMAN') return (p.FRESHMAN.count || 20) / juniorCount;
   return 0.5;
 }

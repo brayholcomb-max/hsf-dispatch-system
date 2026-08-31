@@ -42,7 +42,60 @@
    It is a VOLUME AND FIT model. It says nothing about weight, payload, GVWR or
    whether a load is safe to drive, and it must never be presented as if it did. */
 
-export const CAPACITY_MODEL_REV = 1;
+export const CAPACITY_MODEL_REV = 2;
+
+/* ---------------------------------------------------------------------------
+   REVISION 2 — WHAT HSF ACTUALLY FILLS, NOT WHAT THE BROCHURE MEASURES.
+
+   Revision 1 divided the manufacturer's published cargo-box volume by the
+   physical Junior. That volume is measured to the top of the metal bed rails,
+   and it produced a Tacoma that held 0.75 Juniors — less than one Junior, which
+   would have meant the planner never gave a Tacoma a Junior, the truck never
+   carried one, and no evidence was ever gathered to contradict the model. A
+   wrong number that prevents its own correction is the worst kind.
+
+   The owner then described how HSF actually loads: stacked, tailgate closed,
+   filled as full as is practical, and a normal full load reaches ABOUT CAB
+   HEIGHT, sometimes rising a little higher in the middle. So the rail line is
+   not the top of the load. It is roughly halfway up it.
+
+   This matches the US Forest Service's own firewood guidance, which sizes a
+   pickup load as length x width x the ACTUAL OR ANTICIPATED LOAD HEIGHT rather
+   than the height of the bed walls.
+
+   TWO VOLUMES ARE NOW KEPT, AND THEY ANSWER DIFFERENT QUESTIONS:
+
+     RAIL-LEVEL      the manufacturer's box volume. Identity, geometry, audit,
+                     and a hard lower bound. Never thrown away.
+     HSF OPERATIONAL the volume HSF actually fills: the same bed footprint taken
+                     up to about cab-roof height. This is what the planner uses.
+
+   HOW THE STACK HEIGHT IS DERIVED, AND WHY IT IS NOT A GUESS.
+
+   Bed-floor-height-from-the-ground is not published by any of these makers, so
+   deriving the cab-roof height by subtraction would mean inventing the very
+   number the answer is most sensitive to. Instead the stack height is built
+   from two published figures and ONE modelled quantity:
+
+     stack height = published box depth + cab rise above the bed rails
+
+   The cab rise is the same physical thing on every pickup — the greenhouse
+   standing proud of the bed-rail line — which is why one figure serves the
+   fleet and why one real load will calibrate all of them at once.
+
+   16 inches is used, and it cross-checks against published overall heights: it
+   implies a bed floor 35.5 in off the ground on a 4x4 Tacoma (70.6 in overall),
+   33.8 in on a Colorado (70.7 in), 38.2 in on a 4x4 F-150 SuperCrew (75.6 in)
+   and 40.5 in on a lifted ZR2 (78.9 in). Every one of those is a plausible
+   loading height for that truck, and the figure is at the conservative end of
+   the 16-19 in range those heights imply.
+
+   THE CROWN IS DELIBERATELY NOT MODELLED. The owner says a very full load rises
+   slightly above cab height in the middle. That is real, and it is left as
+   unmodelled upside rather than turned into a multiplier nobody can defend. The
+   first real Saturday will measure it, and an observed load beats arithmetic.
+   --------------------------------------------------------------------------- */
+export const CAB_RISE_ABOVE_RAILS_IN = 16.0;
 
 /* Solid : stacked : loose, for split firewood. The stere is the standard
    stacked unit; the loose figure is the usual bulk-delivery equivalence. */
@@ -51,7 +104,7 @@ export const SOLID_TO_LOOSE = 2.0;
 export const LOOSE_TO_STACKED = +(SOLID_TO_STACKED / SOLID_TO_LOOSE).toFixed(4); // 0.7143
 
 export const MODEL_V1 = {
-  rev: CAPACITY_MODEL_REV,
+  rev: 1,
   reference_truck: '2014 Ford F-150 Lariat SuperCrew, 5.5-ft Styleside box',
   reference_box_cuft: 55.4,
   reference_box_source: 'Ford published cargo box volume, 5.5-ft Styleside',
@@ -122,3 +175,101 @@ export function boxCuftFromDims({ floor_length_in, between_wheelhouses_in, heigh
   if (![L, W, H].every((n) => Number.isFinite(n) && n > 0)) return null;
   return round3((L * W * H) / 1728);
 }
+
+
+/* ---------------------------------------------------------------------------
+   THE OPERATIONAL ENVELOPE
+   --------------------------------------------------------------------------- */
+
+/* EFFECTIVE HORIZONTAL AREA, taken from the published volume rather than from
+   length x width.
+
+   Dividing the manufacturer's box volume by its own depth keeps every loss the
+   manufacturer already measured — the wheel housings, the tapered sides, the
+   bulkhead — instead of pretending a bed is a rectangular box. It is also
+   CONSERVATIVE for our purpose: those losses are concentrated low down around
+   the wheel wells, so the real area available higher up is larger than this
+   average. Being wrong in that direction costs a fraction of a load; being
+   wrong the other way sends a driver out short. */
+export function effectiveBedAreaSqft(boxCuft, boxDepthIn) {
+  const v = Number(boxCuft), d = Number(boxDepthIn);
+  if (!Number.isFinite(v) || v <= 0 || !Number.isFinite(d) || d <= 0) return null;
+  return round3(v / (d / 12));
+}
+
+export function stackHeightIn(boxDepthIn, cabRise = CAB_RISE_ABOVE_RAILS_IN) {
+  const d = Number(boxDepthIn);
+  if (!Number.isFinite(d) || d <= 0) return null;
+  return round3(d + cabRise);
+}
+
+/* The whole model for one truck, both volumes, with everything it took to get
+   there so a number on a screen can always be argued with. */
+export function hsfOperationalCapacity({ boxCuft, boxDepthIn, boxSource,
+                                         cabRise = CAB_RISE_ABOVE_RAILS_IN,
+                                         model = MODEL_V1 }) {
+  const area = effectiveBedAreaSqft(boxCuft, boxDepthIn);
+  const stack = stackHeightIn(boxDepthIn, cabRise);
+  if (area === null || stack === null) return null;
+
+  const junior = juniorStackedCuft(model);
+  const envelope = round3(area * (stack / 12));
+  const railJe = round3(Number(boxCuft) / junior);
+  const rawJe = round3(envelope / junior);
+
+  return {
+    rail_level_box_cuft: round3(Number(boxCuft)),
+    rail_level_je: railJe,
+    rail_level_planning_je: toPlanningJe(railJe, model.planning_quantum_je),
+    box_depth_in: round3(Number(boxDepthIn)),
+    effective_area_sqft: area,
+    cab_rise_above_rails_in: cabRise,
+    stack_height_in: stack,
+    hsf_envelope_cuft: envelope,
+    hsf_raw_je: rawJe,
+    hsf_planning_je: toPlanningJe(rawJe, model.planning_quantum_je),
+    junior_stacked_cuft: junior,
+    model_rev: CAPACITY_MODEL_REV,
+    box_source: boxSource || null,
+    method:
+      'Effective bed area = published box volume / published box depth, which keeps ' +
+      'the wheel-well and taper losses the manufacturer already measured. Stack ' +
+      'height = box depth + ' + cabRise + ' in of cab standing above the rails, ' +
+      'because HSF loads stacked to about cab height with the tailgate closed. ' +
+      'The slight centre crown of a very full load is NOT included. Volume and fit ' +
+      'only: this says nothing about weight, payload or what is safe to drive.'
+  };
+}
+
+/* A rail-level box volume for a bed the maker never published one for.
+   Two tiers, because a pickup bed is not one width: narrow between the wheel
+   housings, full width above them. */
+export function railBoxCuftTwoTier({ floor_length_in, between_wheelhouses_in,
+                                     full_width_in, wheelhouse_height_in, depth_in }) {
+  const L = Number(floor_length_in), Wn = Number(between_wheelhouses_in);
+  const Wf = Number(full_width_in), Hw = Number(wheelhouse_height_in), D = Number(depth_in);
+  if (![L, Wn, Wf, Hw, D].every((n) => Number.isFinite(n) && n > 0)) return null;
+  if (Hw >= D) return round3((L * Wn * D) / 1728);
+  return round3((L * (Wn * Hw + Wf * (D - Hw))) / 1728);
+}
+
+/* ---------------------------------------------------------------------------
+   PACKAGES: WHICH ONES ARE A VOLUME, AND WHICH ONES ARE A COUNT.
+
+   HSF's own SOP already draws this line and the code had blurred it. A
+   Sophomore's photo shows a DELIVERED VOLUME; a Freshman is a stated number of
+   pieces. So a Sophomore's size must not move when the saw changes, and a
+   Freshman's must.
+
+   The Sophomore ratio is one third, which is what 70 pieces against 210 has
+   always meant physically. It is pinned here as a physical constant so that
+   re-cutting a Junior into 190 pieces changes what a Junior COSTS and how many
+   pieces it CONTAINS without changing how much room it takes in a truck.
+   --------------------------------------------------------------------------- */
+export const PHYSICAL_PACKAGE_JE = {
+  JUNIOR: 1,
+  SOPHOMORE: 1 / 3,
+  SENIOR: 3
+};
+
+export const PIECE_DERIVED_PACKAGES = ['FRESHMAN', 'CUSTOM'];

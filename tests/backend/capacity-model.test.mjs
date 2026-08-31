@@ -17,7 +17,10 @@
 
 import { capacityOf, capacityDetail, evidenceOf, EVIDENCE } from '../../functions/_lib/trucks.mjs';
 import { MODEL_V1, modelCapacityJe, boxCuftFromDims, juniorStackedCuft, juniorLooseCuft,
-         toPlanningJe, LOOSE_TO_STACKED, CAPACITY_MODEL_REV } from '../../functions/_lib/capacity-model.mjs';
+         toPlanningJe, LOOSE_TO_STACKED, CAPACITY_MODEL_REV, CAB_RISE_ABOVE_RAILS_IN,
+         hsfOperationalCapacity, railBoxCuftTwoTier, effectiveBedAreaSqft, stackHeightIn,
+         PHYSICAL_PACKAGE_JE } from '../../functions/_lib/capacity-model.mjs';
+import { juniorEquivalent } from '../../functions/_lib/optimizer/adapter.mjs';
 import { ineligibleReason, provenanceWords } from '../../functions/_lib/capacity-learning.mjs';
 import { buildOptInput, defaultAssumptions, recommendPlan }
   from '../../functions/_lib/optimizer/adapter.mjs';
@@ -219,7 +222,86 @@ ok('and uses no jargon', !/JE\b|MODEL_ESTIMATE|cu ft\b/i.test(words), words);
 eq('an unknown truck says nobody has said yet',
    /nobody has said/i.test(provenanceWords({})), true);
 
-eq('the model has a version, so a number can always be traced', CAPACITY_MODEL_REV, 1);
+eq('the model has a version, so a number can always be traced', CAPACITY_MODEL_REV, 2);
+
+/* ======================================================================
+   9. REVISION 2 — WHAT HSF FILLS, NOT WHAT THE BROCHURE MEASURES
+   ====================================================================== */
+console.log('\n== rail-level and operational are different questions ==');
+const tacoma = hsfOperationalCapacity({ boxCuft: 30.998, boxDepthIn: 19.1 });
+const f150 = hsfOperationalCapacity({ boxCuft: 52.8, boxDepthIn: 21.4 });
+
+ok('a truck keeps the maker\u2019s own rail-level volume', tacoma.rail_level_box_cuft === 30.998);
+ok('and the rail-level Juniors it implies', tacoma.rail_level_je > 0);
+ok('the operational envelope is a DIFFERENT and larger number',
+   tacoma.hsf_envelope_cuft > tacoma.rail_level_box_cuft, tacoma);
+ok('so stacking to cab height beats stacking to the rails',
+   tacoma.hsf_raw_je > tacoma.rail_level_je, tacoma);
+
+/* The trap revision 1 walked into, stated as a test. */
+ok('a Tacoma can now carry a whole Junior, so it can ever prove it carries more',
+   tacoma.hsf_planning_je >= 1, tacoma);
+ok('which the rail-level model could not say', tacoma.rail_level_je < 1, tacoma);
+
+eq('stack height is box depth plus the cab standing above the rails',
+   stackHeightIn(19.1), 19.1 + CAB_RISE_ABOVE_RAILS_IN);
+eq('and the cab rise is one documented number, not a per-truck invention',
+   CAB_RISE_ABOVE_RAILS_IN, 16);
+
+/* The crown must not become a multiplier on the whole box. */
+ok('the slight centre crown is NOT folded into the height',
+   tacoma.stack_height_in === 19.1 + CAB_RISE_ABOVE_RAILS_IN, tacoma.stack_height_in);
+ok('and the method says so out loud', /crown/i.test(tacoma.method));
+ok('and still refuses to talk about weight', /weight|safe to drive/i.test(tacoma.method));
+
+console.log('\n== effective area keeps the maker\u2019s own losses ==');
+near('area is the published volume over its own depth',
+     effectiveBedAreaSqft(52.8, 21.4), 52.8 / (21.4 / 12), 0.01);
+ok('a bigger box gives a bigger envelope',
+   f150.hsf_envelope_cuft > tacoma.hsf_envelope_cuft, { f150: f150.hsf_envelope_cuft });
+eq('a bed with no depth produces nothing rather than a guess',
+   effectiveBedAreaSqft(52.8, 0), null);
+eq('and neither does a missing volume', hsfOperationalCapacity({ boxCuft: null, boxDepthIn: 21.4 }), null);
+
+console.log('\n== a bed nobody published is modelled in two tiers ==');
+const twoTier = railBoxCuftTwoTier({ floor_length_in: 60.5, between_wheelhouses_in: 41.5,
+  full_width_in: 56.7, wheelhouse_height_in: 13, depth_in: 19.1 });
+ok('the wheel housings cost volume low down, not all the way up',
+   twoTier > boxCuftFromDims({ floor_length_in: 60.5, between_wheelhouses_in: 41.5, height_in: 19.1 }),
+   { twoTier });
+ok('but it is still smaller than a full-width box would be',
+   twoTier < (60.5 * 56.7 * 19.1) / 1728, { twoTier });
+eq('a missing dimension gives nothing', railBoxCuftTwoTier({ floor_length_in: 60.5 }), null);
+
+/* ======================================================================
+   10. PACKAGES: A VOLUME IS NOT A PIECE COUNT
+   ====================================================================== */
+console.log('\n== re-cutting a Junior must not resize a Sophomore ==');
+const std = (jc) => ({ packages: { JUNIOR: { count: jc }, SOPHOMORE: { count: 70 },
+                                   FRESHMAN: { count: 20 } } });
+eq('a Junior is one Junior at 210 pieces', juniorEquivalent('JUNIOR', std(210)), 1);
+eq('and still one Junior at 190', juniorEquivalent('JUNIOR', std(190)), 1);
+eq('a Senior is three Juniors', juniorEquivalent('SENIOR', std(210)), 3);
+eq('and still three at 190', juniorEquivalent('SENIOR', std(190)), 3);
+
+near('a Sophomore is a third of a Junior', juniorEquivalent('SOPHOMORE', std(210)), 1 / 3, 0.0001);
+eq('and does NOT change when the saw does — the SOP calls it a volume',
+   juniorEquivalent('SOPHOMORE', std(190)), juniorEquivalent('SOPHOMORE', std(210)));
+eq('which is the bug this fixes: it used to move', PHYSICAL_PACKAGE_JE.SOPHOMORE, 1 / 3);
+
+ok('a Freshman IS piece-derived, because the SOP says the count controls',
+   juniorEquivalent('FRESHMAN', std(190)) !== juniorEquivalent('FRESHMAN', std(210)));
+near('20 pieces of 210', juniorEquivalent('FRESHMAN', std(210)), 20 / 210, 0.0001);
+
+ok('a custom order is piece-derived too',
+   juniorEquivalent('CUSTOM', std(210), 105) !== juniorEquivalent('CUSTOM', std(210), 210));
+near('105 pieces is half a Junior', juniorEquivalent('CUSTOM', std(210), 105), 0.5, 0.0001);
+
+console.log('\n== mixed orders still add up ==');
+const mixed = juniorEquivalent('JUNIOR', std(210)) + juniorEquivalent('SOPHOMORE', std(210));
+near('one Junior plus one Sophomore is 1.333 JE', mixed, 1 + 1 / 3, 0.0001);
+ok('and a 1.55-Junior Tacoma cannot take two of those in one load',
+   mixed * 2 > 1.55, { mixed });
 
 console.log('\n' + passes + ' passed, ' + failures + ' failed');
 process.exit(failures ? 1 : 0);

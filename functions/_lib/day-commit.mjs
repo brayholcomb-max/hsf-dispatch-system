@@ -36,7 +36,7 @@
 import { newId, nowIso, selectIn } from './db.mjs';
 import { sha256Hex } from './auth.mjs';
 import { operationalSnapshot } from './orders.mjs';
-import { capacityOf, trucksByDriver } from './trucks.mjs';
+import { capacityOf, capacityDetail, trucksByDriver } from './trucks.mjs';
 import { juniorEquivalent, defaultAssumptions, serviceMinutesForItems,
          serviceMinutesFor } from './optimizer/adapter.mjs';
 import { packLoads } from './loads.mjs';
@@ -841,10 +841,31 @@ export async function buildCommit(db, { date, assignments, actorId }) {
     }
 
     /* The route records how many loads the day needs and what the truck was
-       evidenced at, so the phone can say "LOAD 2 of 3" without replanning. */
+       evidenced at, so the phone can say "LOAD 2 of 3" without replanning.
+
+       AND WHAT IT BELIEVED WHEN IT SAID SO (5.0H.38).
+
+       Capacity improves by itself now: a real load that fits raises the number,
+       a load that does not lowers it, and the model behind it can be revised.
+       That is the point, and it creates a hazard for the record — a plan
+       approved in September must not look, read back in December, as though it
+       had been made against December's better information.
+
+       So the basis is frozen here with the route: which truck, what number,
+       what kind of evidence it was, and which model revision produced it.
+       Learning may improve the truck. It may not rewrite what an approved day
+       claimed at the time it was approved. */
+    const capDetail = capacityDetail(bandTruck);
     statements.push(db.prepare(
-      `UPDATE routes SET load_count = ?, capacity_je = ? WHERE id = ?`
-    ).bind(maxLoad, bandCapacity, routeId));
+      `UPDATE routes SET load_count = ?, capacity_je = ?,
+              approved_capacity_je = ?, approved_capacity_basis = ?,
+              approved_capacity_model_rev = ?, approved_truck_id = ?
+        WHERE id = ?`
+    ).bind(maxLoad, bandCapacity, bandCapacity,
+      capDetail.basis || 'UNKNOWN',
+      (bandTruck && bandTruck.capacity_model_rev) || null,
+      (bandTruck && bandTruck.id) || null,
+      routeId));
 
     statements.push(db.prepare(
       `UPDATE routes SET status = 'APPROVED', approved_at = ?, version = ?, updated_at = ? WHERE id = ?`
