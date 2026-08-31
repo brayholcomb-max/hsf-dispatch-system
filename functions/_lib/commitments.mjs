@@ -94,21 +94,121 @@ const orUnknown = (raw, parsed) => {
 };
 
 /* Returns { kind, deadlineMinutes, earliestMinutes, text } or null. */
+/* ---------------------------------------------------------------------------
+   INTERVALS, PLURAL (5.0H.43)
+
+   A customer may legitimately say "8-9 or 5-6", or give four separate windows.
+   Until now the model held ONE (earliest, deadline) pair, so the first range
+   matched won and every alternative the customer offered was silently thrown
+   away — the plan could then be declared impossible while a window the customer
+   had actually offered sat unused.
+
+   The rule that matters most: DISJOINT WINDOWS ARE NEVER MERGED. "8-9 or 5-6"
+   must never become "8-6", because that is a nine-hour availability the
+   customer never gave and the driver would turn up at one o'clock.
+
+   Overlapping or touching intervals with the SAME meaning may be unioned —
+   "8-10" and "9-11" really is "8-11" — because that loses nothing.
+   --------------------------------------------------------------------------- */
+export const OPERATING_DAY_START = 6 * 60;
+export const OPERATING_DAY_END = 20 * 60;
+
+export function normalizeIntervals(list) {
+  const clean = (list || [])
+    .filter((iv) => iv && Number.isFinite(iv.start) && Number.isFinite(iv.end) && iv.end > iv.start)
+    .map((iv) => ({ start: iv.start, end: iv.end }))
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+  const out = [];
+  for (const iv of clean) {
+    const last = out[out.length - 1];
+    /* Touching counts as overlapping: 8-10 and 10-12 is one 8-12 availability,
+       and keeping them apart would only invent a boundary nobody meant. */
+    if (last && iv.start <= last.end) last.end = Math.max(last.end, iv.end);
+    else out.push({ ...iv });
+  }
+  return out;
+}
+
+/* What is left of the day once the customer's exclusions are removed. */
+export function invertIntervals(excluded, dayStart = OPERATING_DAY_START,
+                                dayEnd = OPERATING_DAY_END) {
+  const blocked = normalizeIntervals(excluded);
+  const allowed = [];
+  let cursor = dayStart;
+  for (const b of blocked) {
+    if (b.start > cursor) allowed.push({ start: cursor, end: Math.min(b.start, dayEnd) });
+    cursor = Math.max(cursor, b.end);
+  }
+  if (cursor < dayEnd) allowed.push({ start: cursor, end: dayEnd });
+  return normalizeIntervals(allowed);
+}
+
+/* Every clock range in a piece of text, not merely the first.
+
+   The meridiem rule matters here: in "8-9 or 5-6" the 5-6 has no am/pm, and
+   reading it as five in the MORNING would put a driver on a doorstep before
+   dawn. Each range resolves its own bare hours through the same 8-11 morning /
+   12-7 afternoon rule the rest of this file uses. */
+function allRanges(s) {
+  const re = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:to|-|–|—|until|thru|through|and)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/g;
+  const out = [];
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    const tail = m[6] || m[3] || null;
+    const start = HHMM(m[1], m[2], m[3] || tail);
+    const end = HHMM(m[4], m[5], tail);
+    if (start !== null && end !== null && end > start) out.push({ start, end });
+  }
+  return out;
+}
+
+const EXCLUSION_RE = /\b(?:except|apart from|other than|but not|excluding|not)\b/;
+
 export function parseCommitment(text) {
   const raw = String(text || '').trim();
   if (!raw) return null;
   const s = raw.toLowerCase();
 
-  /* A range: "5:00 to 6:00 PM", "between 1 and 3". The LATE end is the
-     deadline; the early end matters too, because arriving before somebody is
-     home is its own broken promise. */
-  const range = s.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:to|-|–|until|and)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/);
-  if (range) {
-    const tailMeridiem = range[6] || range[3] || null;
+  /* ANYTIME EXCEPT ... — the customer said when they are NOT available.
+
+     This used to match the range pattern below and come back as an ALLOWED
+     window, so "anytime except 12-2" scheduled the delivery for precisely the
+     two hours the customer had ruled out. The inverse of what they asked for,
+     and the sort of error that produces a phone call rather than a review.
+
+     Inverted against the operating day, so the exclusion is honoured rather
+     than discarded. */
+  const excludes = EXCLUSION_RE.test(s) && !/\bnot\s+before\b/.test(s);
+  if (excludes) {
+    const blocked = allRanges(s);
+    if (blocked.length) {
+      const allowed = invertIntervals(blocked);
+      if (allowed.length) {
+        return { kind: 'WINDOW', text: raw, intervals: allowed,
+                 excluded: blocked,
+                 earliestMinutes: allowed[0].start,
+                 deadlineMinutes: allowed[allowed.length - 1].end };
+      }
+      /* Excluding the entire day is not a window. A person should read it. */
+      return { kind: 'UNKNOWN', text: raw, intervals: [],
+               earliestMinutes: null, deadlineMinutes: null };
+    }
+  }
+
+  /* One or more ranges: "5:00 to 6:00 PM", "between 1 and 3",
+     "8-9 or 5-6", "8-9, 11-12, or 5-6". Every alternative is kept, separately.
+
+     earliestMinutes / deadlineMinutes remain the ENVELOPE for the older callers
+     that read them, but the checker uses `intervals` — so a two-window customer
+     is never treated as continuously available between the two. */
+  const ranges = allRanges(s);
+  if (ranges.length) {
+    const intervals = normalizeIntervals(ranges);
     return orUnknown(raw, {
       kind: 'WINDOW', text: raw,
-      earliestMinutes: HHMM(range[1], range[2], range[3] || tailMeridiem),
-      deadlineMinutes: HHMM(range[4], range[5], tailMeridiem)
+      intervals,
+      earliestMinutes: intervals[0].start,
+      deadlineMinutes: intervals[intervals.length - 1].end
     });
   }
 
@@ -262,7 +362,39 @@ export function checkCommitments(stops, opts = {}) {
     /* Waiting is only worth doing for a real promise. Holding the truck at the
        kerb to satisfy somebody's stated preference would delay every customer
        behind them for something nobody agreed to. */
-    if (c && c.kind !== 'PREFERENCE' &&
+    /* THE WHOLE VISIT MUST FIT INSIDE THE WINDOW (5.0H.43, owner rule).
+
+       This compared ARRIVAL against the deadline, so a 55-minute Junior
+       arriving at 8:55 into an 8-9 window came back MET — while the driver
+       actually pulled away at 9:50, fifty minutes after the customer said they
+       had to be gone. A broken promise the system reported as green.
+
+       When a customer says 8-9 they mean HSF is there and finished inside that
+       hour. So the test is arrival >= start AND arrival + service <= end, and
+       with several windows offered the earliest one the whole visit fits into
+       is chosen. */
+    const service = Number(st.service_minutes) || 0;
+    let windowChosen = null;
+    let windowTooShort = null;
+
+    if (c && c.kind !== 'PREFERENCE' && Array.isArray(c.intervals) && c.intervals.length) {
+      let bestNoFit = null;
+      for (const iv of c.intervals) {
+        const arriveAt = Math.max(clockNow, iv.start);
+        if (arriveAt + service <= iv.end) { windowChosen = { ...iv, arriveAt }; break; }
+        /* Remember whether ANY window was long enough at all — "we cannot get
+           there in time" and "you only gave us thirty minutes" are different
+           problems with different repairs. */
+        if (bestNoFit === null || (iv.end - iv.start) > (bestNoFit.end - bestNoFit.start)) {
+          bestNoFit = iv;
+        }
+      }
+      if (!windowChosen && bestNoFit && (bestNoFit.end - bestNoFit.start) < service) {
+        windowTooShort = bestNoFit;
+      }
+      if (windowChosen) clockNow = windowChosen.arriveAt;
+      else if (c.intervals.length) clockNow = Math.max(clockNow, c.intervals[0].start);
+    } else if (c && c.kind !== 'PREFERENCE' &&
         c.earliestMinutes !== null && clockNow < c.earliestMinutes) {
       clockNow = c.earliestMinutes;
     }
@@ -289,11 +421,40 @@ export function checkCommitments(stops, opts = {}) {
             'a text if you want to keep them happy.'
         });
       }
+    } else if (c && Array.isArray(c.intervals) && c.intervals.length) {
+      /* Multi-window: the verdict is simply whether a window was found that the
+         WHOLE visit fits inside. */
+      verdict = windowChosen ? 'MET' : 'LATE';
+      if (!windowChosen) {
+        const finish = clock(arrival + service);
+        conflicts.push({
+          stop_id: st.id, customer_name: st.customer_name,
+          commitment: c.text,
+          estimated_arrival: clock(arrival),
+          estimated_finish: finish,
+          windows_offered: c.intervals.map((iv) => clock(iv.start) + '-' + clock(iv.end)),
+          what: windowTooShort
+            ? 'This delivery takes about ' + service + ' minutes, but ' +
+              st.customer_name + ' only gave us from ' + clock(windowTooShort.start) +
+              ' to ' + clock(windowTooShort.end) + '.'
+            : (c.intervals.length > 1
+                ? st.customer_name + ' can take us ' +
+                  c.intervals.map((iv) => clock(iv.start) + '-' + clock(iv.end)).join(' or ') +
+                  ', and the route cannot finish inside any of them.'
+                : 'The route reaches ' + st.customer_name + ' at ' + clock(arrival) +
+                  ' and would finish at ' + finish + ', after the ' + c.text +
+                  ' they were promised.'),
+          fix: windowTooShort
+            ? 'Ask for a wider time, or move this customer to another day.'
+            : 'Move this customer earlier on the route, give them to a driver ' +
+              'with a lighter morning, or ask for another time.'
+        });
+      }
     } else if (c && (c.deadlineMinutes !== null || c.earliestMinutes !== null)) {
-      const late = c.deadlineMinutes !== null && arrival > c.deadlineMinutes;
-      /* After the wait above, arriving early is only possible when waiting
-         would push past the deadline — which is a real conflict, not an early
-         arrival. */
+      /* BEFORE / AFTER. The same rule applies: "before 11" means finished by
+         eleven, not still unloading at ten to twelve. */
+      const finishAt = arrival + service;
+      const late = c.deadlineMinutes !== null && finishAt > c.deadlineMinutes;
       const early = c.earliestMinutes !== null && arrival < c.earliestMinutes;
       verdict = late ? 'LATE' : (early ? 'EARLY' : 'MET');
       if (late || early) {
@@ -301,8 +462,10 @@ export function checkCommitments(stops, opts = {}) {
           stop_id: st.id, customer_name: st.customer_name,
           commitment: c.text,
           estimated_arrival: clock(arrival),
+          estimated_finish: clock(finishAt),
           what: late
-            ? 'The estimated arrival is ' + clock(arrival) + ', after the ' +
+            ? 'The route reaches ' + st.customer_name + ' at ' + clock(arrival) +
+              ' and would finish at ' + clock(finishAt) + ', after the ' +
               c.text + ' this customer was promised.'
             : 'The estimated arrival is ' + clock(arrival) + ', before the ' +
               c.text + ' window opens.',

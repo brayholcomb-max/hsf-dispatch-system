@@ -534,6 +534,21 @@ export const onRequestGet = handler(async (context) => {
       unassigned_list: unassignedExplained,
       at_risk_cents: atRiskCents,
       at_risk_display: '$' + (atRiskCents / 100).toFixed(2),
+      /* WOOD (5.0H.43, owner policy).
+
+         Deliberately not a blocker, not a task, and not counted among the
+         things that need Harlan. The app has no idea how much split seasoned
+         wood is in the barn and is not going to pretend otherwise by counting
+         sticks or inferring stock from expenses.
+
+         It is a standing reminder on a day that has work in it, which is where
+         a person would want to see it, and it never asks to be acknowledged. */
+      wood_reminder: live.length > 0 ? {
+        heading: 'WOOD',
+        note: 'Make sure enough split, seasoned wood is ready. Start buying more wood soon.',
+        informational: true,
+        blocks_approval: false
+      } : null,
       blockers: dayBlockers.length,
       blocker_list: dayBlockers.slice(0, 12),
       time_conflicts: timeConflicts.length,

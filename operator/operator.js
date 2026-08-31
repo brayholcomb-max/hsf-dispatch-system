@@ -1640,6 +1640,15 @@
         kpi('No driver yet', d.unassigned || 0, d.unassigned ? 'kpi--warn' : 'kpi--ok') +
         kpi('Blockers', d.blockers || 0, d.blockers ? 'kpi--warn' : 'kpi--ok') +
       '</div>' +
+      /* WOOD. A standing reminder on a day that has work in it, styled as a
+         note rather than a task: no button, no tick, nothing to clear. It is
+         here because this is the screen Harlan is on when he decides the day is
+         ready, and nowhere near the things that need him. */
+      (d.wood_reminder
+        ? '<p class="sub" style="margin-top:10px"><strong>' +
+            esc(d.wood_reminder.heading) + '</strong> — ' +
+            esc(d.wood_reminder.note) + '</p>'
+        : '') +
       '<p class="sub"><strong>' + esc(d.headline || '') + '</strong>' +
         (d.at_risk_cents ? ' <span class="bad">' + esc(d.at_risk_display) +
           ' at risk.</span>' : '') + '</p>' +

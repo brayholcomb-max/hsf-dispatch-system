@@ -551,7 +551,17 @@ console.log('\n== a commitment the day cannot reach is named, timed and repaired
     evidence_note: 'Test fixture: twelve Juniors observed. Not a real measurement.' });
   await call('/api/operator/availability', { body: { date, driver_id: drv.id, response: 'YES' } });
 
-  /* Four Seniors ahead of a customer promised "before 9:00". A Senior is three
+  /* REVISED BY 5.0H.43. The promise here was "before 9:00", and a Junior takes
+     about 55 minutes: even at the very front of the route the driver arrives
+     around 8:12 and finishes at 9:07. Under the corrected rule — a promise is
+     met when the visit FINISHES inside it, not merely when the truck arrives —
+     that is genuinely late, and no reordering could ever have repaired it.
+
+     The fixture asks for 10:00 instead, which the front of the route meets
+     comfortably and four Seniors ahead of it does not. Same test, same repair,
+     an interval that can actually be satisfied.
+
+     Four Seniors ahead of a customer promised "before 10:00". A Senior is three
      Junior sections; four of them plus the drives cannot be done before nine
      however the day is arranged, so the promise is unreachable and the system
      has to say so rather than show a green day. */
@@ -562,7 +572,7 @@ console.log('\n== a commitment the day cannot reach is named, timed and repaired
     await call('/api/operator/assign', { body: { order_id: id, driver_id: drv.id, date } });
   }
   const promised = await makeOrder(date, 'Promised',
-    [{ package: 'JUNIOR', quantity: 1 }], { time_commitment: 'before 9:00 AM' });
+    [{ package: 'JUNIOR', quantity: 1 }], { time_commitment: 'before 10:00 AM' });
   await call('/api/operator/assign', { body: { order_id: promised, driver_id: drv.id, date } });
 
   const b = await board(date);
@@ -575,7 +585,7 @@ console.log('\n== a commitment the day cannot reach is named, timed and repaired
   ok('  naming the customer', /ZZ Sch Promised/.test(conflict && conflict.who),
     conflict && conflict.who);
   ok('  quoting the promise they were given',
-    /before 9:00/i.test(conflict && conflict.what), conflict && conflict.what);
+    /before 10:00/i.test(conflict && conflict.what), conflict && conflict.what);
   ok('  and the time the route actually reaches them',
     /estimated arrival/i.test(conflict && conflict.what), conflict && conflict.what);
   ok('  with one repair', !!(conflict && conflict.action && conflict.action.length > 10),

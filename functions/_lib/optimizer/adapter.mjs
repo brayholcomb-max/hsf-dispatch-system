@@ -463,14 +463,44 @@ export function recommendPlan(input, opts = {}) {
        is no fallback: a driver with no evidence never reaches this code,
        because the adapter no longer puts them in the input at all. */
     const cap = Number(driver.capacityJuniors);
+    /* WHEN, NOT JUST WHAT (5.0H.43).
+
+       The scheduler already worked all of this out — when the truck is loaded,
+       when it leaves, when it gets back to the barn, and how long it waits for
+       a loading position somebody else is using. Every one of those numbers was
+       computed and then thrown away, so the plan could say a driver reloads
+       without ever saying WHEN, and Harlan had no way to see that a reload lands
+       on top of another driver's.
+
+       It is the barn return that matters most: it decides when a driver can
+       load again, which decides when he can reach the next customer. */
+    const sched = (evaluation.schedules || []).find((x) => x.driverIndex === driverIndex) || null;
+    const schedLoads = (sched && sched.loads) || [];
+
     const segments = (loads || []).map((load, i) => {
       const segStops = stops.filter((st) => st.load_index === i + 1);
       const used = round3(segStops.reduce((n, st) => n + Number(st.junior_equivalent || 0), 0));
+      const sl = schedLoads[i] || null;
+      const at = (v) => (Number.isFinite(v) ? clockFromMinutes(v) : null);
       return {
         segment: i + 1,
         label: i === 0 ? 'LOAD 1' : 'LOAD ' + (i + 1),
         starts_at: i === 0 ? 'THE BARN' : 'BARN RELOAD',
         is_reload: i > 0,
+        /* Predicted, and named as predictions. */
+        loading_starts: sl ? at(sl.loadStart) : null,
+        leaves_barn: sl ? at(sl.depart) : null,
+        back_at_barn: sl ? at(sl.returnAt) : null,
+        loading_minutes: sl && Number.isFinite(sl.loadElapsedMinutes)
+          ? Math.round(sl.loadElapsedMinutes) : null,
+        /* Waiting for a loading position another driver is using. Paid time,
+           and the reason a reload can start later than the truck arrives. */
+        barn_wait_minutes: sl && Number.isFinite(sl.loadStart) && Number.isFinite(sl.returnAt) && i > 0
+          ? Math.max(0, Math.round(sl.loadStart - sl.returnAt)) : null,
+        barn_queue_position: sl ? sl.barnQueuePosition : null,
+        first_arrival: sl && sl.stops && sl.stops.length ? at(sl.stops[0].arrival) : null,
+        last_finish: sl && sl.stops && sl.stops.length
+          ? at(sl.stops[sl.stops.length - 1].departure) : null,
         stops: segStops.length,
         capacity_juniors: cap,
         capacity_used: used,
@@ -491,6 +521,13 @@ export function recommendPlan(input, opts = {}) {
       capacity_evidence: driver.capacityEvidence || null,
       loads: (loads || []).length,
       reloads: Math.max(0, (loads || []).length - 1),
+      starts_at_barn: sched && Number.isFinite(sched.arriveBarn)
+        ? clockFromMinutes(sched.arriveBarn) : null,
+      finishes: sched && Number.isFinite(sched.end) ? clockFromMinutes(sched.end) : null,
+      paid_minutes: sched && Number.isFinite(sched.paidMinutes)
+        ? Math.round(sched.paidMinutes) : null,
+      waiting_minutes: sched && Number.isFinite(sched.waitMinutes)
+        ? Math.round(sched.waitMinutes) : null,
       load_segments: segments,
       total_junior_equivalents: round3(
         stops.reduce((n, st) => n + Number(st.junior_equivalent || 0), 0)),
@@ -581,4 +618,15 @@ function pickNumber(obj, keys) {
   }
   return null;
 }
+/* Minutes since midnight as a time a person reads. The plan is looked at by
+   somebody deciding whether a Saturday is sensible, not by a solver. */
+export function clockFromMinutes(mins) {
+  if (!Number.isFinite(mins)) return null;
+  const m = ((Math.round(mins) % 1440) + 1440) % 1440;
+  const h24 = Math.floor(m / 60), mm = String(m % 60).padStart(2, '0');
+  const ampm = h24 < 12 ? 'AM' : 'PM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return h12 + ':' + mm + ' ' + ampm;
+}
+
 function round3(n) { return typeof n === 'number' ? Math.round(n * 1000) / 1000 : n; }
