@@ -170,13 +170,20 @@ HSF.CALL_OPERATOR_REASONS = [
   'You believe the operator knows an important customer detail missing from your route'
 ];
 
-/* Speed / planning targets (Driver SOP section 14) */
+/* PLANNING targets (Driver SOP section 14).
+
+   Named carefully. These exist so the Operator can build a day that actually
+   fits, not so a driver can beat them. HSF now measures real timings, and the
+   one thing that must never follow from that is a race: a delivery done four
+   minutes faster and one degree worse costs more than it saves. */
 HSF.SPEED_TARGETS = [
   ['Freshman stacked', 'about 15 minutes'],
   ['Sophomore stacked', 'about 30 minutes'],
   ['Junior stacked', 'about 55 minutes'],
   ['Senior stacked', 'up to about 120 minutes total; often needs more than one truck load / a reload'],
-  ['Dumped orders', 'plan roughly 50\u201360% of the comparable stacked time']
+  ['Dumped orders', 'plan roughly 50\u201360% of the comparable stacked time'],
+  ['If speed and quality ever conflict', 'quality wins. These are planning numbers so the ' +
+   'Operator can build a realistic day \u2014 they are not a race and nobody is scored on them.']
 ];
 
 /* ---------------------------------------------------------------
@@ -290,6 +297,49 @@ HSF.REFERENCE = [
     tags: 'purpose mission',
     body: [
       { t: 'quote', v: 'Deliver the correct visual amount, make the customer feel taken care of, protect the route, and complete every payment, review, photo, and update without creating unnecessary work for the operator.' }
+    ]
+  },
+  {
+    id: 'fivestar',
+    title: 'What a five-star delivery looks like',
+    tags: 'five star service quality customer care standard courtesy resolution',
+    body: [
+      { t: 'p', v: 'Almost every customer who is unhappy is unhappy about one of five ' +
+        'things. Get these right and the review takes care of itself.' },
+      { t: 'ul', v: [
+        'THEY FEEL LOOKED AFTER. Greet them, use their name if you know it, and let them ' +
+        'finish talking before you answer. If they think something is wrong, look at it with ' +
+        'them and check it against the reference photo \u2014 do not argue with a customer.',
+        'THEIR HOME IS RESPECTED. Watch the lawn, the drive and the beds. Leave the area ' +
+        'cleaner than you found it, every time, not only when it looks bad.',
+        'IT IS RIGHT THE FIRST TIME. Correct package, correct service, correct placement, ' +
+        'correct amount. A second trip costs more than getting it right once.',
+        'THEY UNDERSTAND WHAT HAPPENED. A short, plain explanation of what you delivered ' +
+        'and what happens next. They should never have to work out what is going on.',
+        'IT HAPPENS WHEN WE SAID. If you are going to be late, say so early. A customer told ' +
+        'in advance is inconvenienced; a customer left waiting is annoyed.'
+      ] },
+      { t: 'p', v: 'Finish the whole thing before you leave. If something is outside what you ' +
+        'can decide, call the Operator rather than improvising \u2014 a wrong customer or ' +
+        'payment fact is much harder to unwind later than a phone call is to make now.' }
+    ]
+  },
+  {
+    id: 'speakup',
+    title: 'Saying something early',
+    tags: 'communication call operator problem question safety phone',
+    body: [
+      { t: 'ul', v: [
+        'If you see a problem, say something. Early and small beats late and large, every time.',
+        'If you are unsure, ask. Guessing about a customer, a price or a payment creates work ' +
+        'for somebody else and is harder to fix afterwards.',
+        'Answer quickly while you are working. The Operator is often holding a decision that ' +
+        'depends on you.',
+        'When you report something, say what happened, where, and what you need. ' +
+        '\u201cSomething is wrong at Miller\u201d is not enough to act on.',
+        'Phone only when you are safely parked. Nothing on this route is worth a wreck.',
+        'If another driver is stuck and you can help, help.'
+      ] }
     ]
   },
   {
