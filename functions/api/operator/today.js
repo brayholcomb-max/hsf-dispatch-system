@@ -86,7 +86,14 @@ export const onRequestGet = handler(async (context) => {
     `SELECT r.*, d.display_name AS driver_name, d.training_status,
             (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id) AS stop_count,
             (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id AND s.status = 'COMPLETE') AS done_count,
-            (SELECT COUNT(*) FROM driver_devices dv WHERE dv.driver_id = r.driver_id AND dv.active = 1) AS devices
+            (SELECT COUNT(*) FROM driver_devices dv WHERE dv.driver_id = r.driver_id AND dv.active = 1) AS devices,
+            (SELECT a.response FROM driver_availability a
+              WHERE a.delivery_date = r.route_date AND a.driver_id = r.driver_id) AS availability,
+            (SELECT COALESCE(SUM(COALESCE(o.amount_override_cents, o.amount_due_cents, 0)), 0)
+               FROM route_stops s2 JOIN orders o ON o.id = s2.order_id
+              WHERE s2.route_id = r.id AND s2.status != 'COMPLETE') AS open_cents,
+            (SELECT COUNT(*) FROM route_stops s3
+              WHERE s3.route_id = r.id AND s3.status != 'COMPLETE') AS open_stops
        FROM routes r
        LEFT JOIN drivers d ON d.id = r.driver_id
       WHERE r.route_date = ? AND r.status != 'CANCELED'
@@ -94,6 +101,32 @@ export const onRequestGet = handler(async (context) => {
   ).bind(date).all();
 
   for (const r of routes) {
+    /* THE MOST COMMON THING THAT GOES WRONG ON A SATURDAY (5.0H.42A).
+
+       A driver saying no at eight in the morning is the ordinary failure, and
+       until now it was silent. The availability answer changed, the route kept
+       his name on it, and TODAY said nothing — so the first Harlan heard of it
+       was a customer ringing to ask where the wood was.
+
+       Everything needed to raise it was already in the database. The only
+       reason it was missed is that the existing availability check asks whether
+       ANYBODY accepted the day, which is a different and much rarer question:
+       losing one driver out of three never triggered it.
+
+       Raised only while there is still work to lose. A driver who dropped out
+       after finishing every stop is a fact, not a problem. */
+    const said = String(r.availability || '').toUpperCase();
+    if (said === 'NO' && Number(r.open_stops) > 0) {
+      const money = '$' + (Number(r.open_cents || 0) / 100).toFixed(2);
+      add('CRITICAL', 'DRIVER_DROPPED_OUT',
+        (r.driver_name || 'A driver') + ' is no longer driving today',
+        Number(r.open_stops) + ' customer(s) still to deliver, ' + money +
+        ' — they are on a route nobody is driving',
+        { route_id: r.id, driver_id: r.driver_id, open_stops: Number(r.open_stops),
+          open_cents: Number(r.open_cents || 0),
+          recommended_action: 'Open the day and move these customers to another driver' });
+    }
+
     /* Route approval is an obligation now — raised above — so it is not
        duplicated here. */
     if (!r.devices) {
