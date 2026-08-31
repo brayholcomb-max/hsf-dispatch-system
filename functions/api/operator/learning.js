@@ -1,0 +1,318 @@
+/* /api/operator/learning — what real Saturdays have taught, and what they have not.
+ *
+ *   GET                      → observations, what was set aside, and any
+ *                              recommendation worth a decision
+ *   GET ?date=YYYY-MM-DD     → derive that day's observations first
+ *   POST { action: 'DERIVE', date }
+ *   POST { action: 'ACCEPT', recommendation_id }   → new audited standards revision
+ *   POST { action: 'KEEP',   recommendation_id }   → decision recorded, nothing changes
+ *   POST { action: 'REVIEW', observation_id, outcome }
+ *
+ * NOTHING HERE CHANGES A STANDARD ON ITS OWN. The whole file exists to put a
+ * number, its sample size and its date range in front of a person, and to make
+ * accepting it a deliberate act with an audit trail behind it.
+ */
+
+import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../_lib/http.mjs';
+import { requireOperator } from '../../_lib/guard.mjs';
+import { newId, nowIso, audit } from '../../_lib/db.mjs';
+import { getActiveStandards } from '../../_lib/standards.mjs';
+import { defaultAssumptions, serviceMinutesForItems } from '../../_lib/optimizer/adapter.mjs';
+import { judge, environmentOf, summarise, buildRecommendation,
+         recordObservation, MIN_SAMPLE } from '../../_lib/learning.mjs';
+
+const minutesBetween = (a, b) => {
+  if (!a || !b) return null;
+  const ms = Date.parse(b) - Date.parse(a);
+  return Number.isFinite(ms) ? Math.round((ms / 60000) * 10) / 10 : null;
+};
+
+async function cutoverAt(db) {
+  const r = await db.prepare(
+    `SELECT cutover_at FROM go_live_cutover ORDER BY cutover_at DESC LIMIT 1`).first();
+  return r ? r.cutover_at : null;
+}
+
+/* ---------------------------------------------------------------------------
+   DERIVE ONE DAY.
+
+   Reads immutable raw events and writes derived observations beside them. Safe
+   to run twice: the unique index means a Saturday opened again is counted once.
+   --------------------------------------------------------------------------- */
+async function deriveDay(db, date) {
+  const cut = await cutoverAt(db);
+  const std = await getActiveStandards(db);
+  const assumptions = defaultAssumptions();
+  const written = [];
+
+  const { results: routes = [] } = await db.prepare(
+    `SELECT id, driver_id, status, route_date, COALESCE(data_mode,'PRODUCTION') AS data_mode
+       FROM routes WHERE route_date = ?`).bind(date).all();
+  if (!routes.length) return written;
+
+  for (const route of routes) {
+    /* ---- SERVICE: parked in the driveway to finished in the driveway ---- */
+    const { results: stops = [] } = await db.prepare(
+      `SELECT s.id, s.order_id, s.status, s.standards_rev, s.operational_snapshot_json,
+              o.pre_cutover
+         FROM route_stops s
+         LEFT JOIN orders o ON o.id = s.order_id
+        WHERE s.route_id = ?`).bind(route.id).all();
+
+    for (const s of stops) {
+      const { results: evs = [] } = await db.prepare(
+        `SELECT event_id, event_type, client_created_at, server_received_at,
+                COALESCE(data_mode,'PRODUCTION') AS data_mode
+           FROM completion_events WHERE route_stop_id = ?`).bind(s.id).all();
+      const at = (t) => {
+        const row = evs.filter((e) => e.event_type === t)[0];
+        return row ? (row.client_created_at || row.server_received_at) : null;
+      };
+      const parked = at('PARKED'), done = at('COMPLETE');
+      const value = minutesBetween(parked, done);
+
+      let snap = {};
+      try { snap = JSON.parse(s.operational_snapshot_json || '{}') || {}; } catch { snap = {}; }
+      const items = Array.isArray(snap.items) && snap.items.length ? snap.items
+        : (snap.pkg ? [{ package: snap.pkg, quantity: 1 }] : []);
+      const planned = items.length
+        ? serviceMinutesForItems(items, snap.service, assumptions, std) : null;
+
+      const environment = environmentOf({
+        dataMode: evs[0] ? evs[0].data_mode : route.data_mode,
+        preCutover: !!s.pre_cutover, cutoverAt: cut,
+        observedAt: done || parked, routeStatus: route.status });
+
+      const subject = [snap.pkg || (items[0] && items[0].package) || 'MIXED',
+                       String(snap.service || '').toUpperCase() || 'STACKED'].join('/');
+
+      const verdict = judge({ metric: 'SERVICE_MINUTES', value, planned, environment });
+      written.push(await recordObservation(db, {
+        metric: 'SERVICE_MINUTES', subject,
+        driver_id: route.driver_id, route_id: route.id, route_stop_id: s.id,
+        order_id: s.order_id, delivery_date: date,
+        observed_value: Number.isFinite(value) ? value : -1,
+        planned_value: planned, environment,
+        quality: verdict.quality, quality_reason: verdict.reason,
+        source_event_ids: evs.map((e) => e.event_id),
+        observed_at: done || parked || nowIso()
+      }));
+    }
+
+    /* ---- LOAD, and the SHIFT the loads bracket ---- */
+    const { results: loadEvents = [] } = await db.prepare(
+      `SELECT id, load_index, event, created_at FROM route_load_events
+        WHERE route_id = ? ORDER BY created_at`).bind(route.id).all();
+
+    const byLoad = new Map();
+    for (const e of loadEvents) {
+      const k = Number(e.load_index) || 1;
+      if (!byLoad.has(k)) byLoad.set(k, []);
+      byLoad.get(k).push(e);
+    }
+    for (const [loadIndex, evs] of byLoad.entries()) {
+      const at = (name) => {
+        const row = evs.filter((e) => e.event === name).pop();
+        return row ? row.created_at : null;
+      };
+      const value = minutesBetween(at('LOAD_STARTED'), at('LOAD_CONFIRMED'));
+      const environment = environmentOf({
+        dataMode: route.data_mode, preCutover: false, cutoverAt: cut,
+        observedAt: at('LOAD_CONFIRMED'), routeStatus: route.status });
+      const verdict = judge({ metric: 'LOAD_MINUTES', value, environment });
+      written.push(await recordObservation(db, {
+        metric: 'LOAD_MINUTES', subject: 'BARN',
+        driver_id: route.driver_id, route_id: route.id, load_index: loadIndex,
+        delivery_date: date,
+        observed_value: Number.isFinite(value) ? value : -1,
+        planned_value: null, environment,
+        quality: verdict.quality, quality_reason: verdict.reason,
+        source_event_ids: evs.map((e) => e.id),
+        observed_at: at('LOAD_CONFIRMED') || nowIso()
+      }));
+    }
+
+    /* THE PAID SHIFT, FROM ACTIONS DRIVERS ALREADY TAKE.
+     *
+     * HSF pays from arriving at the barn to getting back to it. Both ends are
+     * already recorded and neither asks a driver for anything new: the first
+     * LOAD_STARTED is him beginning to load, and the last RETURNED_TO_BARN is
+     * the app's existing end-of-route action.
+     *
+     * If he never closed the route there is no end, and this produces nothing
+     * rather than a number. An open shift is not a fourteen-hour shift, and
+     * paying one as if it were is the exact error the bounds exist to stop. */
+    const firstStart = loadEvents.filter((e) => e.event === 'LOAD_STARTED')[0];
+    const lastReturn = loadEvents.filter((e) => e.event === 'RETURNED_TO_BARN').pop();
+    const shift = minutesBetween(firstStart && firstStart.created_at,
+                                 lastReturn && lastReturn.created_at);
+    if (firstStart) {
+      const environment = environmentOf({
+        dataMode: route.data_mode, preCutover: false, cutoverAt: cut,
+        observedAt: lastReturn ? lastReturn.created_at : null, routeStatus: route.status });
+      const verdict = lastReturn
+        ? judge({ metric: 'SHIFT_MINUTES', value: shift, environment })
+        : { quality: 'QUARANTINED',
+            reason: 'TIME NEEDS REVIEW — the route was never closed, so there is no end ' +
+                    'to this day. An unclosed shift is not a long shift.' };
+      written.push(await recordObservation(db, {
+        metric: 'SHIFT_MINUTES', subject: 'DAY',
+        driver_id: route.driver_id, route_id: route.id, delivery_date: date,
+        observed_value: Number.isFinite(shift) ? shift : -1,
+        planned_value: null, environment,
+        quality: verdict.quality, quality_reason: verdict.reason,
+        source_event_ids: [firstStart.id, lastReturn ? lastReturn.id : null].filter(Boolean),
+        observed_at: (lastReturn && lastReturn.created_at) || firstStart.created_at
+      }));
+    }
+  }
+  return written;
+}
+
+/* --------------------------------------------------------------------- GET */
+export const onRequestGet = handler(async (context) => {
+  const { denied, db } = await requireOperator(context);
+  if (denied) return denied;
+
+  const url = new URL(context.request.url);
+  const date = url.searchParams.get('date');
+  let derived = 0;
+  if (date) derived = (await deriveDay(db, date)).length;
+
+  const { results: obs = [] } = await db.prepare(
+    `SELECT * FROM learning_observations ORDER BY delivery_date DESC, created_at DESC LIMIT 500`
+  ).all();
+
+  const std = await getActiveStandards(db);
+  const assumptions = defaultAssumptions();
+
+  /* One recommendation per thing that could be recommended, built only from
+     eligible evidence and reported with everything needed to disbelieve it. */
+  const bySubject = new Map();
+  for (const o of obs) {
+    const key = o.metric + '|' + (o.subject || '');
+    if (!bySubject.has(key)) bySubject.set(key, []);
+    bySubject.get(key).push(o);
+  }
+
+  const recommendations = [];
+  for (const [key, rows] of bySubject.entries()) {
+    const [metric, subject] = key.split('|');
+    const current = metric === 'SERVICE_MINUTES'
+      ? (assumptions.serviceMinutesByPackage[String(subject).split('/')[0]] ?? null)
+      : null;
+    const rec = buildRecommendation({ metric, subject, currentValue: current, observations: rows });
+    recommendations.push(rec);
+  }
+
+  const totals = summarise(obs);
+  return ok({
+    derived_now: derived,
+    observations: obs.map((o) => ({
+      id: o.id, metric: o.metric, subject: o.subject, delivery_date: o.delivery_date,
+      driver_id: o.driver_id, observed_value: o.observed_value, planned_value: o.planned_value,
+      environment: o.environment, quality: o.quality, quality_reason: o.quality_reason,
+      reviewed_at: o.reviewed_at, review_outcome: o.review_outcome,
+      source_event_ids: o.source_event_ids
+    })),
+    totals,
+    recommendations,
+    /* Said plainly, because it is the single most important property of this
+       whole surface and it should not have to be inferred. */
+    automatic_standard_retuning: false,
+    note: 'Nothing on this screen has changed anything. A standard moves only when ' +
+          'somebody accepts a recommendation, and that writes a new revision.'
+  });
+});
+
+/* -------------------------------------------------------------------- POST */
+export const onRequestPost = handler(async (context) => {
+  const { denied, db, actorId } = await requireOperator(context);
+  if (denied) return denied;
+  const body = await readJson(context.request);
+  const action = String(body.action || '').toUpperCase();
+  const ts = nowIso();
+
+  if (action === 'DERIVE') {
+    const date = String(body.date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return badRequest('A delivery date is required.');
+    const written = await deriveDay(db, date);
+    return ok({ derived: written.length, date });
+  }
+
+  /* A driver answering a question about his own stop. One tap, and only ever
+     asked about something already quarantined. */
+  if (action === 'REVIEW') {
+    const id = String(body.observation_id || '').trim();
+    const outcome = String(body.outcome || '').toUpperCase();
+    if (!['CONFIRMED_REAL', 'FORGOT_TO_FINISH', 'UNCLEAR'].includes(outcome)) {
+      return badRequest('Outcome must be CONFIRMED_REAL, FORGOT_TO_FINISH or UNCLEAR.');
+    }
+    const row = await db.prepare(`SELECT * FROM learning_observations WHERE id = ?`).bind(id).first();
+    if (!row) return notFound('No such observation.');
+
+    /* CONFIRMED_REAL is the only answer that can un-quarantine anything, and it
+       still cannot rescue something structurally excluded. "I forgot" leaves it
+       quarantined forever, which is correct: the work happened, the timing did
+       not measure it. */
+    const quality = (outcome === 'CONFIRMED_REAL' && row.environment === 'PRODUCTION')
+      ? 'ELIGIBLE' : row.quality;
+    const reason = outcome === 'FORGOT_TO_FINISH'
+      ? 'DRIVER SAYS THE TIMING IS WRONG — the delivery happened, the clock did not measure it'
+      : (outcome === 'CONFIRMED_REAL' ? 'DRIVER CONFIRMS THIS REALLY TOOK THAT LONG'
+                                      : row.quality_reason);
+    await db.prepare(
+      `UPDATE learning_observations
+          SET quality = ?, quality_reason = ?, reviewed_at = ?, reviewed_by = ?, review_outcome = ?
+        WHERE id = ?`
+    ).bind(quality, reason, ts, String(body.reviewed_by || actorId || 'DRIVER'), outcome, id).run();
+    await audit(db, { actorType: 'OPERATOR', actorId, action: 'LEARNING_OBSERVATION_REVIEWED',
+      entityType: 'learning_observation', entityId: id,
+      before: { quality: row.quality }, after: { quality, outcome } });
+    return ok({ id, quality, outcome });
+  }
+
+  if (action === 'ACCEPT' || action === 'KEEP') {
+    const metric = String(body.metric || '').toUpperCase();
+    const subject = String(body.subject || '');
+    const value = Number(body.recommended_value);
+    if (!metric || !subject) return badRequest('Which recommendation?');
+
+    const { results: rows = [] } = await db.prepare(
+      `SELECT * FROM learning_observations WHERE metric = ? AND subject = ?`
+    ).bind(metric, subject).all();
+    const s = summarise(rows);
+    if (s.sample_size < MIN_SAMPLE) {
+      return badRequest('Only ' + s.sample_size + ' clean observation(s). ' +
+        MIN_SAMPLE + ' are needed before a standard can move on this evidence.');
+    }
+
+    const id = newId('rec');
+    await db.prepare(
+      `INSERT INTO standards_recommendations
+         (id, metric, subject, current_value, recommended_value, sample_size, median_actual,
+          mad, quarantined_count, excluded_count, date_from, date_to, confidence,
+          status, decided_at, decided_by, basis, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+    ).bind(id, metric, subject, Number.isFinite(Number(body.current_value)) ? Number(body.current_value) : null,
+      value, s.sample_size, s.median_actual, s.mad, s.quarantined_count, s.excluded_count,
+      s.date_from, s.date_to, s.confidence,
+      action === 'ACCEPT' ? 'ACCEPTED' : 'KEPT', ts, actorId || 'OPERATOR',
+      String(body.basis || ''), ts).run();
+
+    await audit(db, { actorType: 'OPERATOR', actorId,
+      action: action === 'ACCEPT' ? 'STANDARD_RECOMMENDATION_ACCEPTED'
+                                  : 'STANDARD_RECOMMENDATION_DECLINED',
+      entityType: 'standards_recommendation', entityId: id,
+      before: { current: body.current_value }, after: { recommended: value, sample: s.sample_size } });
+
+    return ok({ id, status: action === 'ACCEPT' ? 'ACCEPTED' : 'KEPT',
+      sample_size: s.sample_size, median_actual: s.median_actual,
+      note: action === 'ACCEPT'
+        ? 'Recorded. Applying it to the live standards is the separate, audited ' +
+          'standards change — this does not silently edit them.'
+        : 'Recorded. Nothing changed.' });
+  }
+
+  return badRequest('Unknown action.');
+});

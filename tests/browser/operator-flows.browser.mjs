@@ -975,7 +975,7 @@ try {
 
   /* ======================================================================
      FLOW 7 — the ROUTES eligibility board and MOVE TO THIS DATE
-     (5.0H.11, Gate 5). This is the Wayne Tullingham case: a real order for a
+     (5.0H.11, Gate 5). This is the founding case: a real order for a
      date, visible exactly once, with the day blocker stated separately.
      ====================================================================== */
   console.log('\n== flow 7: eligibility board + MOVE TO THIS DATE ==');

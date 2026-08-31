@@ -1,6 +1,6 @@
 /* PASS 5.0H.28, Part 4 — the duplicate that actually happened.
 
-   Gary Brellingham got two orders in production for one delivery. Not a race, not a
+   One customer got two orders in production for one delivery. Not a race, not a
    replay: he was typed in by hand on 28 August as "8835 Copper Ridge, Ball
    Ground GA, 30107" and arrived from the website the next morning as "8835
    Copper Ridge, Ball Ground 30107". One token of difference — the state.
@@ -64,8 +64,8 @@ const fromWebsite = (name, phone, address, over) => call('/api/intake/bridge', {
       'Preferred Date': '2026-12-12' }, over) }] }
 });
 
-console.log('== Gary Brellingham, exactly as it happened ==');
-const gary = 'ZZ Gary Brellingham ' + stamp;
+console.log('== the duplicate, exactly as it happened ==');
+const gary = 'ZZ Duplicate Case ' + stamp;
 const garyPhone = '4255550104';
 const typedByHand = '8835 Copper Ridge, Ball Ground GA, ' + (30000 + (stamp % 900));
 const fromTheSite = '8835 Copper Ridge, Ball Ground ' + (30000 + (stamp % 900));

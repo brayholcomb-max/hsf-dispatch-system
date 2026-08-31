@@ -24,13 +24,13 @@ var CURRENT = {
 
 /* THE PRICES THE BUSINESS ACTUALLY USES, not the ones this file used to
    compute. The website quotes these, and the owner's Revenue Track banks them:
-   Josh Yallingham $38.02 and Sarah Rollingham $106.27 are both real 2026 deliveries,
+   The $38.02 and $106.27 figures are both real 2026 deliveries,
    both paid at these figures. The old values (3803 / 10628 / 28763) rounded the
    discounted total instead of the discount, which disagreed with every one of
    those sources by a cent. */
 console.log('--- dumped discount matches the website and the Revenue Track ---');
-eq('$39 dumped  (Josh Yallingham, paid)', P.dumpedTotalCents(P.toCents(39)), 3802);
-eq('$109 dumped (Sarah Rollingham, paid)', P.dumpedTotalCents(P.toCents(109)), 10627);
+eq('$39 dumped  (a real 2026 delivery, paid)', P.dumpedTotalCents(P.toCents(39)), 3802);
+eq('$109 dumped (a real 2026 delivery, paid)', P.dumpedTotalCents(P.toCents(109)), 10627);
 eq('$295 dumped (website quote)', P.dumpedTotalCents(P.toCents(295)), 28762);
 /* The rule itself, so a future edit cannot quietly go back to rounding the
    total: the discount is rounded half-up and subtracted. */

@@ -1279,7 +1279,22 @@
           ['NEW', 'ACKNOWLEDGED', 'SCHEDULED', 'ASSIGNED', 'COMPLETED', 'CANCELED']) +
         (finished ? fieldHtml('o_reason', 'Reason for this correction (required)', '') : '') +
         '<p class="sub">Source: ' + esc(o.source_type || 'manual') +
-          (d.assignment ? ' · on the ' + esc(d.assignment.route_date) + ' route' : '') + '</p>';
+          (d.assignment ? ' · on the ' + esc(d.assignment.route_date) + ' route' : '') + '</p>' +
+        /* THE RARE ONE, KEPT RARE.
+
+           Only offered for work that has not finished in the app, because that
+           is the only situation it describes. It sits below everything else and
+           is styled quietly on purpose: it is a real and occasionally necessary
+           action, and it should never be the easy way out of a normal day. */
+        (finished ? ''
+          : '<details class="det" style="margin-top:14px">' +
+              '<summary>This was already delivered without the app</summary>' +
+              '<p class="sub" style="margin-top:8px">Only for wood that genuinely went out ' +
+                'without going through a driver\u2019s phone. It records the delivery and the ' +
+                'money honestly and records no timings, because nobody measured it.</p>' +
+              '<button type="button" class="btn btn--ghost btn--sm" data-act="past-delivery" ' +
+                'data-id="' + esc(o.id) + '">RECORD PAST DELIVERY</button>' +
+            '</details>');
 
       var sheet = openSheet({
         title: o.customer_name || 'Order',
@@ -3888,6 +3903,9 @@
     if (act === 'order-tab') { state.orderTab = id; renderOrders(); return; }
     if (act === 'add-revenue') return openRevenueSheet();
     if (act === 'add-expense') return openExpenseSheet();
+    if (act === 'rec-accept') return decideRecommendation(t, true);
+    if (act === 'rec-keep') return decideRecommendation(t, false);
+    if (act === 'past-delivery') return openPastDeliverySheet(id);
     if (act === 'revenue-classify') return openClassifySheet(id);
     if (act === 'legacy-import') return openLegacyImportSheet();
     if (act === 'texts-checked') return markTextsChecked();
@@ -4304,6 +4322,62 @@
     });
   }
 
+  /* "WE ALREADY DELIVERED THIS."
+
+     A real and recurring situation: a customer catches a driver at the barn, a
+     phone dies mid-stop, somebody runs a load on a Tuesday. The order sits open
+     forever, or somebody clicks through the normal flow until the app believes
+     it watched a delivery it never saw.
+
+     This is deliberately NOT a general-purpose DONE. A text sent by phone is
+     ALREADY HANDLED. Money that turned up is MARK PAID. A wrong bill is CORRECT
+     BALANCE. An off-app sale is ADD REVENUE. Each of those says something
+     different about the world, and collapsing them into one button would make
+     the record lie in a way nobody could later untangle.
+
+     It records no timings at all, and says so on the sheet, because inventing
+     them would put fiction into the evidence the app learns from. */
+  function openPastDeliverySheet(orderId) {
+    var today = new Date().toISOString().slice(0, 10);
+    openSheet({
+      title: 'Record a past delivery',
+      subtitle: 'For wood that was actually delivered without going through the app',
+      okLabel: 'RECORD IT',
+      focus: '#pd_date',
+      body:
+        fieldHtml('pd_date', 'When was it actually delivered?', today, { type: 'date' }) +
+        selectHtml('pd_paid', 'Has the customer paid?', 'UNKNOWN', [
+          { value: 'PAID', label: 'Yes — the money is in' },
+          { value: 'UNPAID', label: 'No — still owed' },
+          { value: 'UNKNOWN', label: 'I am not sure' }
+        ]) +
+        selectHtml('pd_method', 'How did they pay?', '', ['', 'CASH', 'CHECK', 'VENMO', 'ZELLE', 'OTHER']) +
+        fieldHtml('pd_amount', 'Amount ($) — leave blank to use the order', '', { inputmode: 'decimal' }) +
+        fieldHtml('pd_reason', 'Why is this being recorded by hand?', '') +
+        '<p class="sub">No delivery time, loading time or driving time is recorded — ' +
+          'nobody measured this one, so the app learns nothing about timing from it. ' +
+          'If the money is already on file it will be matched, not added twice.</p>',
+      onSave: function () {
+        if (!val('pd_reason')) {
+          return Promise.reject(new Error('Say in a few words why. It is the only ' +
+            'explanation anybody will have later.'));
+        }
+        if (state.online === false) return Promise.reject(new Error('OFFLINE — nothing was saved.'));
+        return api('/operator/past-delivery', { method: 'POST', body: {
+          order_id: orderId,
+          delivered_on: val('pd_date'),
+          payment_state: val('pd_paid'),
+          payment_method: val('pd_method') || null,
+          amount: val('pd_amount') || null,
+          reason: val('pd_reason')
+        } }).then(function (res) {
+          toast(res.already ? 'Already recorded' : 'Recorded as delivered ' + res.delivered_on);
+          if (state.screen === 'orders') loadOrders();
+        });
+      }
+    });
+  }
+
   /* SPENDING, IN TWO FIELDS.
 
      The endpoint takes exactly two things and stamps the time itself, and the
@@ -4659,6 +4733,7 @@
     { id: 'problems',  title: 'Problems', hint: 'Anything still open' },
     { id: 'sources',   title: 'Order sources', hint: 'Website and backup form intake' },
     { id: 'databackup', title: 'Data & backup', hint: 'Is everything safe, and get a copy' },
+    { id: 'learning',  title: 'What Saturdays taught', hint: 'Timings worth acting on, and what was set aside' },
     { id: 'data',      title: 'Raw rows', hint: 'Every table, one at a time' },
     { id: 'devices',   title: 'Devices & security', hint: 'Phones that can sign in' },
     { id: 'preview',   title: 'Preview the Driver app', hint: 'Click through it — nothing counts' },
@@ -4738,7 +4813,7 @@
   var MORE_GROUPS = [
     { title: 'Drivers & trucks', ids: ['drivers', 'avail', 'preferred', 'photos', 'preview'] },
     { title: 'Prices', ids: ['standards'] },
-    { title: 'Data & backup', ids: ['databackup', 'sources', 'reviews', 'problems', 'data'] },
+    { title: 'Data & backup', ids: ['databackup', 'learning', 'sources', 'reviews', 'problems', 'data'] },
     { title: 'About', ids: ['about', 'devices', 'learn'] }
   ];
 
@@ -4815,6 +4890,11 @@
       el('main').innerHTML = head + '<div id="backupBody"><section class="card">' +
         '<p class="empty">Checking…</p></section></div>';
       return loadBackup();
+    }
+    if (which === 'learning') {
+      el('main').innerHTML = head + '<div id="learnBody"><section class="card">' +
+        '<p class="empty">Looking at what real Saturdays measured…</p></section></div>';
+      return loadLearning();
     }
     if (which === 'problems') return renderProblems(head);
     if (which === 'sources') {
@@ -5294,6 +5374,94 @@
      neither of them is answered by the word "D1". No table counts, no schema
      version, no bytes. One sentence about whether the business's records are
      safe, and one button that puts the whole thing on his phone. */
+  /* WHAT REAL SATURDAYS MEASURED — and, more usefully, what was thrown out.
+     
+     This is deliberately in MORE and deliberately not on TODAY. It is worth
+     reading once a month, not once a morning, and a recommendation that showed
+     up on the front screen would start reading as a chore. */
+  function loadLearning() {
+    var box = el('learnBody');
+    if (!box) return;
+    api('/operator/learning').then(function (d) {
+      var t = d.totals || {};
+      var recs = (d.recommendations || []).filter(function (r) { return r.recommend; });
+      var quarantined = (d.observations || []).filter(function (o) {
+        return o.quality === 'QUARANTINED'; });
+
+      box.innerHTML =
+        (recs.length
+          ? recs.map(function (r) {
+              return '<section class="card card--stage">' +
+                '<p class="stage-when">' + esc(String(r.subject || '').replace('/', ' \u00b7 ')) + '</p>' +
+                '<h2>Deliveries are taking ' +
+                  (r.recommended_value > r.current_value ? 'longer' : 'less time') +
+                  ' than planned</h2>' +
+                '<div class="satfigs">' +
+                  '<div class="satfig"><div class="satfig-v">' + esc(r.current_value) +
+                    '</div><div class="satfig-l">planned now</div></div>' +
+                  '<div class="satfig"><div class="satfig-v">' + esc(r.median_actual) +
+                    '</div><div class="satfig-l">actually taking</div></div>' +
+                  '<div class="satfig"><div class="satfig-v">' + esc(r.sample_size) +
+                    '</div><div class="satfig-l">deliveries</div></div>' +
+                '</div>' +
+                '<p class="sub">' + esc(r.basis) + '</p>' +
+                '<div class="rowcard-actions">' +
+                  '<button type="button" class="btn btn--primary" data-act="rec-accept" ' +
+                    'data-metric="' + esc(r.metric) + '" data-subject="' + esc(r.subject) + '" ' +
+                    'data-value="' + esc(r.recommended_value) + '" ' +
+                    'data-current="' + esc(r.current_value) + '">USE ' +
+                    esc(r.recommended_value) + ' MINUTES</button>' +
+                  '<button type="button" class="btn btn--quiet btn--sm" data-act="rec-keep" ' +
+                    'data-metric="' + esc(r.metric) + '" data-subject="' + esc(r.subject) + '" ' +
+                    'data-value="' + esc(r.recommended_value) + '">KEEP ' +
+                    esc(r.current_value) + '</button>' +
+                '</div>' +
+              '</section>';
+            }).join('')
+          : '<section class="card card--clear"><h2>Nothing to change yet.</h2>' +
+            '<p class="sub">' + (t.sample_size
+              ? esc(t.sample_size) + ' clean delivery timing(s) recorded so far. It takes a ' +
+                'few more Saturdays before the numbers mean anything.'
+              : 'No Saturday has been measured yet. This fills in on its own as ' +
+                'deliveries happen — there is nothing to set up.') + '</p></section>') +
+
+        (quarantined.length
+          ? '<section class="card"><h2>' + quarantined.length + ' set aside</h2>' +
+            '<p class="sub">These were kept but not counted. Usually somebody finished the ' +
+              'work and pressed the button later, which makes the clock wrong, not the delivery.</p>' +
+            quarantined.slice(0, 12).map(function (o) {
+              return '<div class="exc"><p class="exc-who">' +
+                esc(String(o.delivery_date || '')) + ' \u00b7 ' + esc(String(o.subject || '')) +
+                '</p><p class="exc-why">' + esc(o.quality_reason || '') + '</p></div>';
+            }).join('') +
+            '</section>'
+          : '') +
+
+        '<section class="card"><h2>How this works</h2>' +
+          '<p class="sub">Nothing on this screen has changed anything by itself, and nothing ' +
+            'ever will. Timings are collected from deliveries as they happen, anything odd is ' +
+            'set aside rather than averaged in, and a number only moves when you say so.</p>' +
+          '<p class="sub">Practice runs, tests and work from before go-live are never counted.</p>' +
+        '</section>';
+    }).catch(function (err) {
+      box.innerHTML = '<section class="card"><p class="err">' + esc(err.message) + '</p></section>';
+    });
+  }
+
+  function decideRecommendation(t, accept) {
+    if (state.online === false) { toast('OFFLINE — nothing was changed.'); return; }
+    api('/operator/learning', { method: 'POST', body: {
+      action: accept ? 'ACCEPT' : 'KEEP',
+      metric: t.getAttribute('data-metric'),
+      subject: t.getAttribute('data-subject'),
+      recommended_value: Number(t.getAttribute('data-value')),
+      current_value: Number(t.getAttribute('data-current'))
+    } }).then(function (res) {
+      toast(accept ? 'Recorded — ' + res.sample_size + ' deliveries behind it' : 'Kept as it was');
+      loadLearning();
+    }).catch(function (err) { toast(err.message); });
+  }
+
   function loadBackup() {
     var box = el('backupBody');
     if (!box) return;

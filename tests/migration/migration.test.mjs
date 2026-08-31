@@ -194,9 +194,9 @@ console.log('\n== path C: a 5.0H.10 production-shaped upgrade ==');
       VALUES ('trk_prod_1','drv_prod_1','Real truck',1,'ESTIMATE',1,${T},${T});
     INSERT INTO orders (id, canonical_key, customer_name, phone, address, package, service,
                         amount_due_cents, order_status, created_at, updated_at)
-      VALUES ('ord_p1','k1','Sarah Rollingham','(555) 111-0001','1 Real Rd','JUNIOR','STACKED',29500,'COMPLETED',${T},${T}),
-             ('ord_p2','k2','Jeff Follingham','(555) 111-0002','2 Real Rd','SOPHOMORE','STACKED',10900,'COMPLETED',${T},${T}),
-             ('ord_p3','k3','Wayne Tullingham','(555) 111-0003','3 Real Rd','JUNIOR','STACKED',59000,'NEW',${T},${T}),
+      VALUES ('ord_p1','k1','ZZ Fixture One','(555) 111-0001','1 Real Rd','JUNIOR','STACKED',29500,'COMPLETED',${T},${T}),
+             ('ord_p2','k2','ZZ Fixture Two','(555) 111-0002','2 Real Rd','SOPHOMORE','STACKED',10900,'COMPLETED',${T},${T}),
+             ('ord_p3','k3','ZZ Fixture Three','(555) 111-0003','3 Real Rd','JUNIOR','STACKED',59000,'NEW',${T},${T}),
              ('ord_p4','k4','Test','(555) 111-0004','4 Real Rd','FRESHMAN','DUMPED',5900,'NEW',${T},${T});
     INSERT INTO order_items (id, order_id, package, quantity, custom_pieces, seq, created_at, updated_at)
       VALUES ('itm_p1','ord_p1','JUNIOR',1,NULL,1,${T},${T}),

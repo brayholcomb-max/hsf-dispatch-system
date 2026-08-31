@@ -464,7 +464,7 @@ eq('ALREADY HANDLED is accepted, because it fabricates nothing', handled.status,
    The earlier version of this test named a customer whose order carried a
    phone, so the reviewer was in fact perfectly reachable and the endpoint was
    right to allow SENT. Proving the guard needs a customer who genuinely has no
-   number anywhere — which is a real case: Wayne Tullingham's order was created
+   number anywhere — which is a real case: one real order was created
    with contact details pending rather than an invented phone. */
 const quietName = 'ZZ Quiet Customer ' + tag;
 await call('/api/operator/orders', {

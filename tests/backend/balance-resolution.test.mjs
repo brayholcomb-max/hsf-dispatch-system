@@ -1,6 +1,6 @@
 /* PASS 5.0H.32, Parts 5/6/8 — settling a balance without a database.
 
-   Wayne Tullingham sat at $590 outstanding in production while the owner's own
+   One real order sat at $590 outstanding in production while the owner's own
    workbook said he had paid. Clearing it needed somebody with database access,
    because the only "resolve" HSF had works through a ROUTE STOP — and Wayne's
    was a phone order the owner completed by hand, so there was no stop.

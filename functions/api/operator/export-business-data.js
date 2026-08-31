@@ -103,6 +103,71 @@ const FILES = {
       { header: 'note', get: (r) => r.note }
     ]
   },
+  /* 5.0H.40 — what real Saturdays measured, and what was set aside.
+
+     Two files rather than one, because "here is the evidence" and "here is
+     what was thrown out and why" are different questions and the second is the
+     one that tells you whether to believe the first. */
+  'operations-actuals.csv': {
+    what: 'How long real deliveries actually took, against what was planned.',
+    sql: `SELECT l.*, d.display_name AS driver_name
+            FROM learning_observations l
+            LEFT JOIN drivers d ON d.id = l.driver_id
+           WHERE l.quality = 'ELIGIBLE'
+           ORDER BY l.delivery_date DESC, l.created_at DESC`,
+    columns: [
+      { header: 'date', get: (r) => r.delivery_date },
+      { header: 'what_was_measured', get: (r) =>
+        r.metric === 'SERVICE_MINUTES' ? 'time at the customer'
+        : r.metric === 'LOAD_MINUTES' ? 'time loading at the barn'
+        : 'whole paid day' },
+      { header: 'package_or_scope', get: (r) => r.subject },
+      { header: 'driver', get: (r) => r.driver_name },
+      { header: 'minutes_actual', get: (r) => r.observed_value },
+      { header: 'minutes_planned', get: (r) => r.planned_value },
+      { header: 'difference', get: (r) =>
+        (r.planned_value === null || r.planned_value === undefined) ? ''
+          : Math.round((r.observed_value - r.planned_value) * 10) / 10 },
+      { header: 'order_id', get: (r) => r.order_id },
+      { header: 'source_events', get: (r) => r.source_event_ids }
+    ]
+  },
+  'learning-evidence.csv': {
+    what: 'Every measurement, including the ones set aside, and exactly why.',
+    sql: `SELECT l.*, d.display_name AS driver_name
+            FROM learning_observations l
+            LEFT JOIN drivers d ON d.id = l.driver_id
+           ORDER BY l.delivery_date DESC, l.created_at DESC`,
+    columns: [
+      { header: 'date', get: (r) => r.delivery_date },
+      { header: 'what_was_measured', get: (r) => r.metric },
+      { header: 'package_or_scope', get: (r) => r.subject },
+      { header: 'driver', get: (r) => r.driver_name },
+      { header: 'minutes', get: (r) => r.observed_value },
+      { header: 'minutes_planned', get: (r) => r.planned_value },
+      { header: 'counted_towards_standards', get: (r) => (r.quality === 'ELIGIBLE' ? 'yes' : 'no') },
+      { header: 'status', get: (r) => r.quality },
+      { header: 'if_not_counted_why', get: (r) => r.quality_reason },
+      { header: 'where_it_came_from', get: (r) => r.environment },
+      { header: 'anybody_reviewed_it', get: (r) => r.review_outcome || '' },
+      { header: 'source_events', get: (r) => r.source_event_ids }
+    ]
+  },
+  'past-deliveries.csv': {
+    what: 'Deliveries that happened outside the app and were recorded by hand.',
+    sql: `SELECT p.*, o.customer_name FROM past_deliveries p
+            LEFT JOIN orders o ON o.id = p.order_id ORDER BY p.delivered_on DESC`,
+    columns: [
+      { header: 'delivered_on', get: (r) => r.delivered_on },
+      { header: 'customer', get: (r) => r.customer_name },
+      { header: 'amount', get: (r) => money(r.amount_cents) },
+      { header: 'paid', get: (r) => r.payment_state },
+      { header: 'money_was_already_on_file', get: (r) => (r.matched_existing ? 'yes' : 'no') },
+      { header: 'why_recorded_by_hand', get: (r) => r.reason },
+      { header: 'recorded_by', get: (r) => r.recorded_by },
+      { header: 'recorded_at', get: (r) => r.recorded_at }
+    ]
+  },
   'orders.csv': {
     what: 'Every order, including archived history.',
     sql: `SELECT o.id, o.customer_name, o.phone, o.email, o.address, o.package, o.service,

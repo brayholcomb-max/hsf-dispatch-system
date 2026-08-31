@@ -5,7 +5,7 @@
    at the door (`route_stops.finalized_amount_cents`). It never had the first
    one: WHAT THE CUSTOMER AGREED TO.
 
-   That gap has already cost real work. Sarah Rollingham submitted $106.27 from
+   That gap has already cost real work. A customer submitted $106.27 from
    the website; the formula computed $106.28; the difference was resolved by a
    hand-written override on that one order, reading "owner approved keeping it
    over the formula's $106.28". The rounding rule behind that is fixed in this

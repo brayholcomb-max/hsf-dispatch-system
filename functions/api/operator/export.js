@@ -57,7 +57,14 @@ const ENTITIES = {
   expenses: 'SELECT * FROM expenses ORDER BY occurred_at',
   capacity_model: 'SELECT * FROM capacity_model ORDER BY rev',
   capacity_observations: 'SELECT * FROM capacity_observations ORDER BY observed_at',
-  go_live_cutover: 'SELECT * FROM go_live_cutover ORDER BY cutover_at'
+  go_live_cutover: 'SELECT * FROM go_live_cutover ORDER BY cutover_at',
+
+  /* 5.0H.40 — the learning layer, in full. The judgement AND what it was
+     judged from, so somebody in Excel or a notebook can re-derive every
+     recommendation rather than taking one on trust. */
+  learning_observations: 'SELECT * FROM learning_observations ORDER BY delivery_date DESC, created_at DESC',
+  standards_recommendations: 'SELECT * FROM standards_recommendations ORDER BY created_at DESC',
+  past_deliveries: 'SELECT * FROM past_deliveries ORDER BY delivered_on DESC'
 };
 
 function toCsv(rows) {
