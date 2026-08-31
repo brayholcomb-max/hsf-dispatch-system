@@ -47,3 +47,9 @@ tests/browser/screenshots/
 # phone numbers, real street addresses. Nothing in it is needed to rebuild the
 # software, and the people in it did not agree to be in a code repository.
 owner-setup/
+
+# 5.0H.37 — cutover evidence holds real customer names and amounts.
+# The durable record lives in the production database (go_live_cutover) and is
+# exportable from the app. These local files are working copies of it and must
+# not reach GitHub, private repo or not.
+cutover/

@@ -164,7 +164,7 @@ export const onRequestGet = handler(async (context) => {
   } else {
     where += ` AND o.order_status != 'CANCELED'`;
   }
-  where += archivedView ? ` AND o.archived_at IS NOT NULL` : ` AND o.archived_at IS NULL`;
+  where += archivedView ? ` AND o.archived_at IS NOT NULL` : ` AND o.archived_at IS NULL AND o.pre_cutover = 0`;
   if (unassignedOnly) where += ` AND rs.id IS NULL`;
   /* HOW MANY THERE ACTUALLY ARE, before the cap is applied.
 

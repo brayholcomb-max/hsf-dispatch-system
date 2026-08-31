@@ -60,7 +60,7 @@ export async function categorizeOrders(db, date, { includeClosed = false } = {})
               ON live.order_id = o.id
       WHERE COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
         /* Preserved source history is not work. See 0035. */
-        AND o.archived_at IS NULL
+        AND o.archived_at IS NULL AND o.pre_cutover = 0
         AND o.practice_session_id IS NULL
       ORDER BY o.created_at`
   ).bind().all();

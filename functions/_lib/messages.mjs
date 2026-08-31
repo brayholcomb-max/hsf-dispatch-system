@@ -42,9 +42,21 @@ export async function customerMessagesDue(db) {
   const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
   const due = [];
 
+  /* ARCHIVED AND PRE-CUTOVER WORK IS NOT WAITING FOR A REPLY (5.0H.37).
+
+     This query had no archive filter at all, which is why an order the owner
+     had quarantined months ago still appeared on the front screen every morning
+     asking to be acknowledged. Two hundred and fifty of them did. The customer
+     was never owed a text; the row was simply still in the table.
+
+     An order that has been archived, or that was handled before the app went
+     live, owes nobody a message. */
   const { results: unacked = [] } = await db.prepare(
     `SELECT o.* FROM orders o
       WHERE o.order_status = 'NEW'
+        AND o.archived_at IS NULL
+        AND COALESCE(o.pre_cutover, 0) = 0
+        AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
         AND NOT EXISTS (
           SELECT 1 FROM communication_events c
            WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT')
@@ -91,6 +103,8 @@ export async function customerMessagesDue(db) {
        JOIN routes r ON r.id = s.route_id
        JOIN orders o ON o.id = s.order_id
       WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status = 'PENDING'
+        AND o.archived_at IS NULL
+        AND COALESCE(o.pre_cutover, 0) = 0
         AND NOT EXISTS (
           SELECT 1 FROM communication_events c
            WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT'

@@ -1,19 +1,30 @@
-/* PASS 5.0H.31, Part 18 — a five-foot bed is a shape, not a payload.
+/* PASS 5.0H.31 Part 18, revised by 5.0H.37 — what a bed description is worth.
+
+   THE OLD RULE, AND WHY IT WAS ONLY HALF RIGHT.
 
    Bowman and Sawyer both told the owner their Tacomas have a 5-ft bed. That is a
-   real fact about a real truck and HSF stores it. It is also the single most
-   tempting wrong number in this codebase, because it looks like an answer:
-   a bed length, a payload rating from a spec sheet, a bit of arithmetic, and
-   suddenly the software "knows" a truck holds two Juniors.
+   real fact about a real truck, and for several passes the rule was that it
+   could never produce a capacity at all. That rule was right about the danger
+   and too blunt about the remedy, because it also forbade arithmetic that is
+   perfectly sound.
 
-   It does not know that. What fits safely depends on how it is stacked, how far
-   it is going, what the suspension does with four hundred pounds of green oak
-   over the axle, and who is driving. The only honest source is somebody who has
-   watched that truck get loaded.
+   The danger was never geometry. It was a NUMBER WITHOUT A CALIBRATION: a bed
+   length, a payload rating off a spec sheet, a bit of hand-waving, and suddenly
+   the software "knows" a truck holds two Juniors. Nothing in that chain ever
+   said how big a Junior physically is, so the answer could not have been right
+   except by luck.
 
-   So this suite proves the separation is structural rather than merely
-   intended: describing the truck differently must not move a single stop, and
-   only evidenced capacity may.
+   THE RULE NOW, WHICH IS NARROWER AND TRUER:
+
+     A BED DESCRIPTION ALONE IS NOT OBSERVED CAPACITY.
+
+     Verified manufacturer geometry, divided by an explicitly calibrated
+     physical Junior volume, may produce a MODEL_ESTIMATE — labelled as a model,
+     never as a measurement, and always beatable by a real load.
+
+   So this suite proves the separation is still structural: describing a truck
+   differently must not move a single stop, a model estimate must never be able
+   to call itself OBSERVED, and only real loading can do that.
 
      node tests/backend/bed-is-not-capacity.test.mjs */
 

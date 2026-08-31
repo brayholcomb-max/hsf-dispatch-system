@@ -36,6 +36,68 @@ const money = (c) => (c === null || c === undefined) ? '' : dollarStringFromCent
    with two decimals — the database keeps integer cents so nothing is ever lost
    to rounding, and a spreadsheet wants dollars. */
 const FILES = {
+  /* 5.0H.37 — the capacity story, in three files a person can read.
+
+     Where a truck's number came from is the question somebody will ask first
+     when a plan looks wrong, and until now the only way to answer it was to
+     open the database. */
+  'trucks-and-capacity.csv': {
+    what: 'Each truck, what it is believed to hold, and exactly why.',
+    sql: `SELECT t.*, d.display_name AS driver_name
+            FROM trucks t LEFT JOIN drivers d ON d.id = t.driver_id
+           WHERE t.active = 1 ORDER BY d.display_name`,
+    columns: [
+      { header: 'driver', get: (r) => r.driver_name },
+      { header: 'truck', get: (r) => [r.year, r.make, r.model, r.trim].filter(Boolean).join(' ') },
+      { header: 'cab_style', get: (r) => r.cab_style || 'UNKNOWN' },
+      { header: 'bed', get: (r) => r.bed_description || 'UNKNOWN' },
+      { header: 'published_box_cubic_feet', get: (r) => r.model_box_cuft },
+      { header: 'where_that_volume_came_from', get: (r) => r.model_box_source },
+      { header: 'calculated_juniors_raw', get: (r) => r.model_capacity_je },
+      { header: 'calculated_juniors_for_planning', get: (r) => r.model_planning_je },
+      { header: 'a_real_load_this_big_fitted', get: (r) => r.observed_lower_je },
+      { header: 'a_real_load_this_big_did_not_fit', get: (r) => r.observed_upper_je },
+      { header: 'how_well_we_know_it', get: (r) => r.capacity_evidence },
+      { header: 'owner_or_measured_juniors', get: (r) => r.capacity_juniors },
+      { header: 'explanation', get: (r) => r.evidence_note }
+    ]
+  },
+  'capacity-evidence.csv': {
+    what: 'Every real load that taught us something about a truck. Never edited.',
+    sql: `SELECT c.*, d.display_name AS driver_name
+            FROM capacity_observations c
+            LEFT JOIN drivers d ON d.id = c.driver_id
+           ORDER BY c.observed_at`,
+    columns: [
+      { header: 'when', get: (r) => r.observed_at },
+      { header: 'driver', get: (r) => r.driver_name },
+      { header: 'what_happened', get: (r) =>
+        r.kind === 'LOAD_FIT' ? 'this much fitted' : 'this much did not fit' },
+      { header: 'juniors', get: (r) => r.je },
+      { header: 'delivery_date', get: (r) => r.delivery_date },
+      { header: 'counted_towards_capacity', get: (r) => (r.eligible ? 'yes' : 'no') },
+      { header: 'if_not_why_not', get: (r) => r.ineligible_why },
+      { header: 'note', get: (r) => r.note }
+    ]
+  },
+  'go-live.csv': {
+    what: 'The day the app went from being set up to being used.',
+    sql: `SELECT * FROM go_live_cutover ORDER BY cutover_at`,
+    columns: [
+      { header: 'went_live', get: (r) => r.cutover_at },
+      { header: 'who', get: (r) => r.actor },
+      { header: 'orders_already_handled_before_this', get: (r) => r.pre_cutover_order_count },
+      { header: 'orders_left_needing_work', get: (r) => r.active_orders_after },
+      { header: 'money_captured', get: (r) => money(r.captured_cents) },
+      { header: 'money_received', get: (r) => money(r.received_cents) },
+      { header: 'money_outstanding', get: (r) => money(r.outstanding_cents) },
+      { header: 'expenses_recorded_so_far', get: (r) => money(r.recorded_expense_cents) },
+      { header: 'complete_expense_records_start', get: (r) => r.expense_capture_starts },
+      { header: 'capacity_model_version', get: (r) => r.capacity_model_rev },
+      { header: 'road_aware', get: (r) => r.road_aware },
+      { header: 'note', get: (r) => r.note }
+    ]
+  },
   'orders.csv': {
     what: 'Every order, including archived history.',
     sql: `SELECT o.id, o.customer_name, o.phone, o.email, o.address, o.package, o.service,

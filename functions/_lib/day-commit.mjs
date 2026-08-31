@@ -83,7 +83,7 @@ export async function computeInputHash(db, date) {
               ORDER BY i.seq) AS items
        FROM orders o
       WHERE o.order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')
-        AND o.archived_at IS NULL
+        AND o.archived_at IS NULL AND o.pre_cutover = 0
         AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
         AND COALESCE(o.planned_date, o.requested_date) = ?
       ORDER BY o.id`

@@ -31,12 +31,18 @@ import { handler, ok, badRequest, notFound, unauthorized, forbidden, readJson, r
 import { driverGuard } from '../../_lib/auth.mjs';
 import { newId, nowIso } from '../../_lib/db.mjs';
 import { trucksByDriver, capacityOf } from '../../_lib/trucks.mjs';
+import { recordObservation } from '../../_lib/capacity-learning.mjs';
 
 const today = () => new Date().toISOString().slice(0, 10);
 
 /* The events a phone may record. Anything else is refused by name rather than
    stored as a string nobody will ever be able to interpret. */
-const EVENTS = ['LOAD_STARTED', 'LOAD_CONFIRMED', 'LEFT_BARN', 'RETURNED_TO_BARN'];
+/* LOAD_DID_NOT_FIT is the one new thing a driver can say, and it is the only
+   thing a person can tell us that the app cannot work out for itself: the
+   difference between "it would not fit" and "he chose to make two trips".
+   Everything else on this list already happens on a normal Saturday. */
+const EVENTS = ['LOAD_STARTED', 'LOAD_CONFIRMED', 'LEFT_BARN', 'RETURNED_TO_BARN',
+                'LOAD_DID_NOT_FIT'];
 
 export const onRequestGet = handler(async (context) => {
   const db = requireDb(context.env);
@@ -273,6 +279,44 @@ export const onRequestPost = handler(async (context) => {
     return ok({ recorded: false, already_recorded: true,
       at: seen ? seen.created_at : null, event, load_index: loadIndex,
       note: 'Already recorded. Nothing was written a second time.' });
+  }
+
+  /* THE TRUCK LEARNS, AND NOBODY HAD TO DO ANYTHING.
+
+     A truck pulling away from the barn is proof that what is in it fits. That
+     is the whole training signal, and it costs a driver nothing because leaving
+     the barn is already recorded. The only thing a person has to say out loud
+     is the opposite case, which is why LOAD_DID_NOT_FIT exists.
+
+     Everything about eligibility — practice, tests, cancelled days, work from
+     before the cutover — is decided inside recordObservation, so this stays a
+     single call and there is one place that can be wrong. A failure here must
+     never fail the driver's request: the load event is the operational fact and
+     it is already written. */
+  const je = planned ? Number(planned.je) : null;
+  if ((event === 'LEFT_BARN' || event === 'LOAD_DID_NOT_FIT') && je > 0) {
+    try {
+      const truck = await db.prepare(
+        `SELECT id FROM trucks WHERE driver_id = ? AND active = 1 LIMIT 1`
+      ).bind(who.driverId).first();
+      const cut = await db.prepare(
+        `SELECT cutover_at FROM go_live_cutover ORDER BY cutover_at DESC LIMIT 1`
+      ).first().catch(() => null);
+      if (truck && truck.id) {
+        await recordObservation(db, {
+          truckId: truck.id, driverId: who.driverId,
+          kind: event === 'LEFT_BARN' ? 'LOAD_FIT' : 'LOAD_DID_NOT_FIT',
+          je, routeId, loadIndex, deliveryDate: route.route_date,
+          dataMode: route.data_mode || 'PRODUCTION',
+          routeStatus: route.status,
+          cutoverAt: cut ? cut.cutover_at : null,
+          observedAt: ts, recordedBy: 'DRIVER:' + who.driverId,
+          note: event === 'LOAD_DID_NOT_FIT'
+            ? (String(body.note || '').trim() || 'Driver reported the load did not fit')
+            : null
+        });
+      }
+    } catch (e) { /* evidence is a bonus; the load event is the record */ }
   }
 
   return ok({ recorded: true, event, load_index: loadIndex, at: ts });

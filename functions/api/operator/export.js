@@ -42,7 +42,22 @@ const ENTITIES = {
   driver_progress_checkpoints:
     'SELECT id, route_id, route_stop_id, driver_id, route_version, checkpoint_type, ' +
     'client_updated_at, server_received_at, sequence, completed ' +
-    'FROM driver_progress_checkpoints ORDER BY server_received_at'
+    'FROM driver_progress_checkpoints ORDER BY server_received_at',
+
+  /* 5.0H.37 — evidence that existed only in the database until now.
+     The owner's stated test of this app is whether every useful business fact
+     can be got back out without database archaeology, and these were all
+     failing it: what a day actually cost, when trucks left the barn and came
+     back, what has been spent, and now the whole capacity story — the model
+     that produced a first estimate, the loads that proved a truck holds more,
+     and the line between setting the app up and using it. */
+  plan_actuals: 'SELECT * FROM plan_actuals ORDER BY delivery_date',
+  route_load_events: 'SELECT * FROM route_load_events ORDER BY created_at',
+  route_departures: 'SELECT * FROM route_departures ORDER BY created_at',
+  expenses: 'SELECT * FROM expenses ORDER BY occurred_at',
+  capacity_model: 'SELECT * FROM capacity_model ORDER BY rev',
+  capacity_observations: 'SELECT * FROM capacity_observations ORDER BY observed_at',
+  go_live_cutover: 'SELECT * FROM go_live_cutover ORDER BY cutover_at'
 };
 
 function toCsv(rows) {

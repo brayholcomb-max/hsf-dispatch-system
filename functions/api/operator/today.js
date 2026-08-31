@@ -364,7 +364,7 @@ export const onRequestGet = handler(async (context) => {
     `SELECT COUNT(*) AS n, COALESCE(SUM(COALESCE(amount_override_cents, amount_due_cents)), 0) AS cents
        FROM orders
       WHERE COALESCE(planned_date, requested_date) = ?
-        AND archived_at IS NULL
+        AND archived_at IS NULL AND pre_cutover = 0
         AND order_status NOT IN ('CANCELED', 'VOID')`
   ).bind(satDate).first();
 
@@ -396,7 +396,7 @@ export const onRequestGet = handler(async (context) => {
        JOIN routes r ON r.id = s.route_id
        LEFT JOIN payment_status p ON p.route_stop_id = s.id
       WHERE r.route_date = ? AND r.status != 'CANCELED' AND s.status = 'COMPLETE'
-        AND o.archived_at IS NULL
+        AND o.archived_at IS NULL AND o.pre_cutover = 0
         AND o.order_status NOT IN ('CANCELED', 'VOID')`
   ).bind(satDate).first();
 

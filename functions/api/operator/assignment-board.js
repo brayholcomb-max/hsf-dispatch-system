@@ -90,7 +90,7 @@ export const onRequestGet = handler(async (context) => {
        LEFT JOIN routes r ON r.id = s.route_id
        LEFT JOIN drivers rd ON rd.id = r.driver_id
       WHERE COALESCE(o.planned_date, o.requested_date) = ?
-        AND o.archived_at IS NULL
+        AND o.archived_at IS NULL AND o.pre_cutover = 0
         AND o.practice_session_id IS NULL
       ORDER BY o.customer_name`
   ).bind(date, date).all();
@@ -101,7 +101,7 @@ export const onRequestGet = handler(async (context) => {
     `SELECT id, customer_name, package, service, order_status
        FROM orders
       WHERE planned_date IS NULL AND requested_date IS NULL
-        AND archived_at IS NULL
+        AND archived_at IS NULL AND pre_cutover = 0
         AND order_status NOT IN ('COMPLETED', 'CANCELED')
         AND practice_session_id IS NULL
       ORDER BY created_at DESC`

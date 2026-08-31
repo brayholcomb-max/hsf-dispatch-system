@@ -32,7 +32,16 @@
 
 import { newId, nowIso, auditStatement } from './db.mjs';
 
-export const EVIDENCE = ['UNKNOWN', 'ESTIMATED', 'OBSERVED'];
+/* WHAT WE KNOW, AND HOW WELL WE KNOW IT.
+
+   ESTIMATED is kept as the stored value for an owner's own estimate — every row
+   written before 5.0H.37 uses it and rewriting history to rename a label would
+   be a worse trade than carrying one alias. OWNER_ESTIMATE is its name in the
+   language of this pass; MODEL_ESTIMATE is new and means arithmetic from
+   verified geometry. Neither is OBSERVED, and neither may ever become OBSERVED
+   without a real load. */
+export const EVIDENCE = ['UNKNOWN', 'MODEL_ESTIMATE', 'ESTIMATED', 'OBSERVED'];
+export const OWNER_ESTIMATE = 'ESTIMATED';
 export const TRUCK_TYPES = ['PICKUP', 'TRAILER', 'DUMP', 'FLATBED', 'OTHER'];
 export const TRUCK_SIZES = ['HALF_TON', 'THREE_QUARTER', 'ONE_TON', 'UNKNOWN'];
 export const STACKING = ['LOOSE', 'STACKED', 'RACKED'];
@@ -48,12 +57,80 @@ const DIM_BOUNDS = { bed_length_in: [24, 300], bed_width_in: [24, 120], side_hei
    yet". Returning 0 would be worse than null, because 0 is a number and
    arithmetic will happily carry it into a plan. */
 export function capacityOf(truck) {
-  if (!truck) return null;
+  const r = capacityDetail(truck);
+  return r.planning_je;
+}
+
+/* THE WHOLE ANSWER, FOR THE THINGS THAT NEED TO EXPLAIN IT.
+
+   capacityOf() stays the one number the planner uses. This returns the same
+   number plus where it came from, so a screen can say WHY a truck is planned at
+   1.45 without a second function inventing its own opinion of the same truck.
+
+   Resolution order, and the reasoning for each step:
+
+     base      an owner's own estimate outranks the model, because a person who
+               has actually loaded the truck knows more than arithmetic does.
+               Otherwise the model estimate, if one has been computed.
+
+     lower     a real load that FIT proves the truck holds at least that much.
+               It can only raise the number. A driver taking a small load on a
+               quiet Saturday must never shrink his own truck.
+
+     upper     a real load that DID NOT fit proves the truck holds less than
+               that. It can only lower the number, and planning stays strictly
+               below it — never AT the amount that was refused.
+
+   Returns planning_je: null for "cannot be planned", never 0, because 0 is a
+   number and arithmetic will carry it happily into a plan. */
+export function capacityDetail(truck) {
+  const none = { planning_je: null, basis: 'NO_TRUCK', model_je: null,
+                 observed_lower_je: null, observed_upper_je: null, evidence: 'NO_TRUCK' };
+  if (!truck) return none;
+
   const evidence = String(truck.capacity_evidence || 'UNKNOWN').toUpperCase();
-  if (evidence !== 'ESTIMATED' && evidence !== 'OBSERVED') return null;
-  const n = Number(truck.capacity_juniors);
-  if (!Number.isFinite(n) || n <= 0) return null;
-  return n;
+  const quantum = Number(truck.planning_quantum_je) > 0 ? Number(truck.planning_quantum_je) : 0.05;
+  const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
+
+  const stated = (evidence === 'ESTIMATED' || evidence === 'OBSERVED')
+    ? num(truck.capacity_juniors) : null;
+  const model = evidence === 'MODEL_ESTIMATE' || stated === null
+    ? num(truck.model_planning_je) : null;
+  const lower = num(truck.observed_lower_je);
+  const upper = num(truck.observed_upper_je);
+
+  let base = stated !== null ? stated : model;
+  let basis = stated !== null
+    ? (evidence === 'OBSERVED' ? 'OBSERVED' : 'OWNER_ESTIMATE')
+    : (model !== null ? 'MODEL_ESTIMATE' : 'UNKNOWN');
+
+  if (base === null && lower === null) {
+    return { ...none, evidence, planning_je: null, basis: 'UNKNOWN' };
+  }
+  if (base === null) { base = lower; basis = 'OBSERVED'; }
+
+  let planning = base;
+  if (lower !== null && lower > planning) { planning = lower; basis = 'OBSERVED'; }
+  if (upper !== null && planning >= upper) {
+    planning = upper - quantum;
+    basis = 'OBSERVED_UPPER_BOUND';
+  }
+
+  /* Down to the grid, never up. Fake precision in one direction is a rounding
+     error; in the other it is a driver arriving without enough wood. */
+  planning = Math.floor((planning + 1e-9) / quantum) * quantum;
+  planning = Math.round(planning * 1000) / 1000;
+  if (!(planning > 0)) return { ...none, evidence, planning_je: null, basis: 'UNKNOWN' };
+
+  return {
+    planning_je: planning,
+    basis,
+    evidence,
+    model_je: num(truck.model_capacity_je),
+    model_planning_je: num(truck.model_planning_je),
+    observed_lower_je: lower,
+    observed_upper_je: upper
+  };
 }
 
 /* How a person says each stored value. Anything not listed falls back to the

@@ -198,7 +198,7 @@ export async function deriveObligations(db, { date = null } = {}) {
   const { results: unacked = [] } = await db.prepare(
     `SELECT o.id, o.customer_name, o.created_at FROM orders o
       WHERE o.order_status = 'NEW'
-        AND o.archived_at IS NULL
+        AND o.archived_at IS NULL AND o.pre_cutover = 0
         AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
         AND NOT EXISTS (SELECT 1 FROM communication_events c
                          WHERE c.order_id = o.id AND c.type = 'ACK_SENT' AND c.status = 'SENT')`

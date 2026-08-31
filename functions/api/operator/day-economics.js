@@ -64,7 +64,7 @@ export const onRequestGet = handler(async (context) => {
             COALESCE(o.planned_date, o.requested_date) AS effective_date
        FROM orders o
       WHERE COALESCE(o.planned_date, o.requested_date) = ?
-        AND o.archived_at IS NULL
+        AND o.archived_at IS NULL AND o.pre_cutover = 0
         AND o.order_status NOT IN ('CANCELED')
         AND o.practice_session_id IS NULL`
   ).bind(date).all();
