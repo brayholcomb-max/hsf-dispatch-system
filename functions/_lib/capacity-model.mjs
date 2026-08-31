@@ -273,3 +273,34 @@ export const PHYSICAL_PACKAGE_JE = {
 };
 
 export const PIECE_DERIVED_PACKAGES = ['FRESHMAN', 'CUSTOM'];
+
+/* A MODEL FROM WHAT A PERSON CAN ACTUALLY MEASURE.
+
+   The fleet was loaded from manufacturer publications. A driver adding a truck
+   on his phone has a tape measure, not a brochure: length, width and depth of
+   his own bed. This turns those three numbers into the same rev-2 answer so
+   that a truck added tomorrow needs no script, no migration and no pass — the
+   whole point of Lowell Hargrove being one fact away from working.
+
+   ONE ALLOWANCE IS APPLIED, AND IT IS NAMED. Somebody measuring rail to rail
+   measures across the wheel housings, which are not usable for the lower part
+   of the stack. Published cargo volumes already have that loss baked in; a tape
+   measure does not. 0.85 is the allowance, deliberately on the pessimistic side
+   — and it is partly offset by the centre crown this model still refuses to
+   count, so the two unknowns lean against each other. */
+export const WHEELHOUSE_ALLOWANCE = 0.85;
+
+export function modelFromMeasuredBed({ bed_length_in, bed_width_in, side_height_in,
+                                       cabRise = CAB_RISE_ABOVE_RAILS_IN, model = MODEL_V1 }) {
+  const L = Number(bed_length_in), W = Number(bed_width_in), D = Number(side_height_in);
+  if (![L, W, D].every((v) => Number.isFinite(v) && v > 0)) return null;
+
+  const railCuft = round3((L * W * D * WHEELHOUSE_ALLOWANCE) / 1728);
+  const out = hsfOperationalCapacity({
+    boxCuft: railCuft, boxDepthIn: D, cabRise, model,
+    boxSource: 'Measured bed ' + L + ' x ' + W + ' x ' + D + ' in, with a ' +
+      WHEELHOUSE_ALLOWANCE + ' allowance for the wheel housings a tape measure ' +
+      'cannot subtract'
+  });
+  return out ? { ...out, measured: true, wheelhouse_allowance: WHEELHOUSE_ALLOWANCE } : null;
+}

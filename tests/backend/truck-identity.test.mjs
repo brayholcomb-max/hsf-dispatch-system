@@ -128,8 +128,18 @@ console.log('\n== a shape is not a measurement ==');
     console.log('PASSED ' + passes + '   FAILED ' + failures);
     process.exit(1);
   }
-  eq('  and is still UNKNOWN', described.data.profile.capacity_evidence, 'UNKNOWN');
-  eq('  reading as Not set, not as zero', described.data.profile.capacity_display, 'Not set');
+  /* REVISED BY 5.0H.39. A shape is still not a MEASUREMENT — but since rev 2 a
+     measured bed plus the calibrated physical Junior is arithmetic, and it
+     produces a MODEL estimate that is labelled as one. The identity fields —
+     make, model, trim, cab, the words "5-ft bed" — still produce nothing on
+     their own; it is the three numbers that do the work. */
+  eq('  the bed measurements produce a MODEL estimate, not a measurement',
+     described.data.profile.capacity_evidence, 'MODEL_ESTIMATE');
+  ok('  which never claims to have been observed',
+     described.data.profile.capacity_evidence !== 'OBSERVED');
+  ok('  and reads as a real number rather than as zero',
+     !/^0 /.test(String(described.data.profile.capacity_display)),
+     described.data.profile.capacity_display);
   ok('  with the identity assembled for a person to read',
     /2017 Toyota Tacoma TRD Off-Road/.test(String(described.data.profile.identity)),
     described.data.profile.identity);
@@ -137,7 +147,8 @@ console.log('\n== a shape is not a measurement ==');
     /Double Cab/.test(String(described.data.profile.configuration)) &&
     /5-ft bed/.test(String(described.data.profile.configuration)),
     described.data.profile.configuration);
-  eq('  it is not usable for planning', described.data.readiness.ready, false);
+  eq('  and it is now usable for planning, which is what rev 2 is for',
+     described.data.readiness.ready, true);
 
   /* And the database refuses the contradiction outright. */
   const truckId = sql(`SELECT id FROM trucks WHERE driver_id='${driverId}' AND active=1`);

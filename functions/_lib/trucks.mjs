@@ -31,6 +31,7 @@
    a coefficient to multiply a bed volume by. */
 
 import { newId, nowIso, auditStatement } from './db.mjs';
+import { modelFromMeasuredBed, CAPACITY_MODEL_REV } from './capacity-model.mjs';
 
 /* WHAT WE KNOW, AND HOW WELL WE KNOW IT.
 
@@ -295,6 +296,54 @@ export function writeProfileStatements(db, p, { actorType, actorId, existing }) 
     capacity_source: evidence === 'UNKNOWN' ? 'UNKNOWN' : evidence
   };
 
+  /* ONE FACT IN, AND THE TRUCK STARTS WORKING (5.0H.39).
+
+     The fleet was loaded from manufacturer publications by a script. That left
+     a hole: a driver who measures his own bed on his phone got the dimensions
+     stored and no capacity, so somebody would have had to run a script to make
+     him plannable. Lowell Hargrove is one bed length away from working, and
+     "one bed length plus a developer" is not what was promised.
+
+     So the same rev-2 arithmetic runs here, on the one write path every truck
+     goes through. Three measurements produce a MODEL_ESTIMATE immediately.
+
+     IT NEVER OVERRULES A PERSON. If somebody has already recorded an owner
+     estimate or a real measured capacity, that outranks arithmetic and is left
+     exactly as it is — the model only fills a vacuum. */
+  const measured = (evidence === 'UNKNOWN' || evidence === 'MODEL_ESTIMATE')
+    ? modelFromMeasuredBed({
+        bed_length_in: fields.bed_length_in,
+        bed_width_in: fields.bed_width_in,
+        side_height_in: fields.side_height_in
+      })
+    : null;
+
+  if (measured) {
+    fields.capacity_evidence = 'MODEL_ESTIMATE';
+    fields.capacity_source = 'MODEL';
+    fields.model_capacity_je = measured.hsf_raw_je;
+    fields.model_planning_je = measured.hsf_planning_je;
+    fields.rail_level_box_cuft = measured.rail_level_box_cuft;
+    fields.rail_level_je = measured.rail_level_je;
+    fields.box_depth_in = measured.box_depth_in;
+    fields.effective_area_sqft = measured.effective_area_sqft;
+    fields.cab_rise_above_rails_in = measured.cab_rise_above_rails_in;
+    fields.stack_height_in = measured.stack_height_in;
+    fields.hsf_envelope_cuft = measured.hsf_envelope_cuft;
+    fields.model_box_cuft = measured.hsf_envelope_cuft;
+    fields.model_box_source = measured.box_source;
+    fields.capacity_model_rev = CAPACITY_MODEL_REV;
+    fields.capacity_envelope = 'HSF_OPERATIONAL_CAB_HEIGHT';
+    fields.capacity_method = measured.method;
+    fields.model_computed_at = ts;
+    fields.evidence_note =
+      'MODEL ESTIMATE, rev ' + CAPACITY_MODEL_REV + ', worked out from the bed as ' +
+      'measured. HSF loads stacked to about cab height, so planning uses ' +
+      measured.hsf_envelope_cuft + ' cu ft / ' + measured.junior_stacked_cuft +
+      ' cu ft per stacked Junior. Real loading will improve this on its own. ' +
+      'Volume and fit only — nothing here is a weight or safety rating.';
+  }
+
   const statements = [];
   let truckId = existing ? existing.id : newId('trk');
 
@@ -373,12 +422,23 @@ export function profileView(truck) {
       .filter(Boolean).join(' · ') || null,
     /* "Not set" rather than "UNKNOWN" or a zero. A zero reads as a measurement
        of nothing; this reads as the question it actually is. */
-    capacity_display: r.evidence === 'UNKNOWN' || truck.capacity_juniors === null
-      ? 'Not set'
-      : (Number(truck.capacity_juniors) === 1
-          ? '1 Junior' : Number(truck.capacity_juniors) + ' Juniors'),
+    /* THE NUMBER A PERSON IS SHOWN IS THE NUMBER THE PLANNER USES (5.0H.39).
+
+       This read `capacity_juniors` directly, which is only where an owner's own
+       estimate or a real measurement lives. A truck whose capacity came from
+       the rev-2 model therefore displayed "0 Juniors" — the exact "unknown must
+       never read as zero" failure this file was written to prevent, wearing a
+       new hat. It goes through the one authority now, so what the screen says
+       and what the day is planned on cannot disagree. */
+    capacity_display: (() => {
+      const je = capacityOf(truck);
+      if (je === null) return 'Not set';
+      return je === 1 ? '1 Junior' : je + ' Juniors';
+    })(),
     capacity_basis: r.evidence === 'OBSERVED' ? 'Measured on a real run'
       : r.evidence === 'ESTIMATED' ? 'Your estimate'
+      : r.evidence === 'MODEL_ESTIMATE'
+        ? 'Worked out from the bed — not measured on a real run yet'
       : null,
     /* WORDS, NOT CONSTANTS.
 

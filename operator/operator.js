@@ -1509,8 +1509,8 @@
       /* THE BOARD COMES FIRST, ABOVE THE PLAN (5.0H.11, Gate 5).
 
          The eligibility service has named every order's category for a date
-         since 5.0H.8, and no screen consumed it — which is how Wayne Tullingham
-         could be a real order for Saturday and simply not appear anywhere. A
+         since 5.0H.8, and no screen consumed it — which is how a real $590
+         order could be booked for Saturday and simply not appear anywhere. A
          plan that cannot be made is not an explanation; the list of what is
          waiting, and why, is. So it is rendered before the plan, always, and
          it does not depend on a plan existing. */

@@ -204,7 +204,7 @@ export const onRequestPost = handler(async (context) => {
      Saturday evening. Until now he could not: `/api/operator/money` resolves a
      balance through its ROUTE STOP, and a customer who never went through a
      driver's phone — a phone order the owner completed by hand — has no stop to
-     resolve. Wayne Tullingham sat at $590 outstanding for that reason alone, and
+     resolve. One real order sat at $590 outstanding for that reason alone, and
      clearing it needed somebody with database access.
 
      IDEMPOTENT BY CONSTRUCTION. A double-tap, a retry on a bad connection, or a
@@ -394,10 +394,13 @@ export const onRequestPost = handler(async (context) => {
      balanced perfectly while being wrong by $20.
 
      That is not a hypothetical shape. The Revenue Track has three of them in
-     2026 alone: Theodore Scellingham paid $55 over, Rodney Bramwell $15 over for a
-     firewood rack, Josh Yallingham $6.98 over. Two of those are probably HSF
-     income and one is probably a tip, and the difference between them is the
-     difference between a true revenue figure and a flattering one.
+     2026 alone — overpayments of $55.00, $15.00 and $6.98. One was a customer
+     paying for a firewood rack on top of his delivery; the others are probably
+     a tip and an odd bit of rounding. Telling those apart is the difference
+     between a true revenue figure and a flattering one, which is why the app
+     refuses to decide for itself. (Customers are not named here: this file is
+     source code and goes to GitHub. The names are in the ledger, where they
+     belong.)
 
      So the cash actually handed over is recorded as the cash actually handed
      over. `statusFor` then raises the gap as an UNCLASSIFIED difference, which

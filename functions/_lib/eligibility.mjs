@@ -23,7 +23,7 @@
    is returned separately as `day_blockers`, so the screen can say both facts
    at once: this order is READY, and the day is blocked on driver answers.
 
-   Wayne Tullingham is the founding case: NEW, effective date set, address present,
+   The founding case was an order that was NEW, effective date set, address present,
    zero stops — READY FOR THIS DATE, while the screen separately says the DAY
    is blocked on driver answers. Two facts, both visible, neither hiding the
    other.

@@ -73,7 +73,7 @@ export function normalizeAddress(raw) {
 
   /* ONE HOUSEHOLD, TYPED TWO WAYS, IS STILL ONE HOUSEHOLD.
 
-     Gary Brellingham received two deliveries for one order because his address was
+     One customer received two deliveries for one order because his address was
      written "Ball Ground 30107" by the website and "Ball Ground GA, 30107" by
      hand. One token of difference, and `sameCustomer` treats any address
      mismatch as proof of a second destination — so the same person, with the

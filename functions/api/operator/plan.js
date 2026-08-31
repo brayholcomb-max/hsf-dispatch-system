@@ -412,7 +412,7 @@ export const onRequestGet = handler(async (context) => {
 
   /* THE EARLY RETURNS CARRY ELIGIBILITY TOO. These are the paths where a
      blank plan used to be the whole explanation — the exact mechanism that
-     made Wayne Tullingham invisible: a day with orders but zero YES answers said
+     made a real customer invisible: a day with orders but zero YES answers said
      only "no driver has accepted" and listed nobody. Now every return names
      every order's category for the date. */
   const eligibility = await categorizeOrders(db, date);
@@ -520,7 +520,7 @@ export const onRequestGet = handler(async (context) => {
     plan_revision: await currentRevision(db, date, 'PRODUCTION'),
     plan_date_revision: await currentDateRevision(db, date, 'PRODUCTION'),
     /* EVERY order's whereabouts for this date, so a blank plan is never the
-       whole story (P0 G3). Wayne Tullingham is the founding case. */
+       whole story (P0 G3). A real $590 order was the founding case. */
     eligibility,
     /* Whether the day AS IT NOW STANDS is already approved — computed from the
        arrangement, because approving changes the input hash by design. */

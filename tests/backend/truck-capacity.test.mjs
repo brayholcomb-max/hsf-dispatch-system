@@ -37,7 +37,26 @@ const truckRow = async () => {
   return (r.data.drivers || []).filter((x) => x.driver_id === driver.id)[0] || null;
 };
 
-console.log('== UNKNOWN never becomes a number ==');
+/* REVISED BY 5.0H.39. The rule these blocks protect has narrowed, and the
+   narrowing matters more than it might read.
+
+   The old rule was that dimensions may NEVER produce a capacity. It existed
+   because the alternative then was a guess wearing a number — a bed length, a
+   payload figure off a spec sheet, and suddenly the software "knew".
+
+   Since rev 2 there is a calibrated physical Junior, so dimensions plus that
+   constant is arithmetic rather than a guess, and it is labelled MODEL_ESTIMATE
+   so nobody can mistake it for a measurement. That is what lets a driver who
+   measures his own bed become plannable without a developer.
+
+   What must STILL be true, and is what these blocks now assert:
+
+     - a capacity NUMBER SENT BY A CALLER alongside UNKNOWN is discarded. That
+       was always the real danger here and it has not changed.
+     - a model never calls itself OBSERVED.
+     - a truck with NO dimensions stays UNKNOWN and unplannable. Naming a truck
+       is still not measuring it. */
+console.log('== a number sent with UNKNOWN is still discarded ==');
 {
   const saved = await call('/api/operator/trucks', { body: {
     driver_id: driver.id, truck_type: 'PICKUP', truck_size: 'ONE_TON',
@@ -47,19 +66,39 @@ console.log('== UNKNOWN never becomes a number ==');
     capacity_evidence: 'UNKNOWN', capacity_juniors: 7
   } });
   eq('a profile with UNKNOWN evidence saves', saved.status, 200);
-  eq('and stores NO capacity, not the 7 that was sent',
-    saved.data.profile.capacity_juniors, null);
-  eq('the evidence says UNKNOWN', saved.data.profile.capacity_evidence, 'UNKNOWN');
-  eq('readiness refuses it', saved.data.readiness.ready, false);
-  ok('and says a size is not a measurement',
-    /not a measurement|never used to work out/i.test(
-      saved.data.profile.describes_note + ' ' + saved.data.readiness.why),
-    saved.data.readiness.why);
+  ok('the 7 that was sent is nowhere in the stored capacity',
+    Number(saved.data.profile.capacity_juniors || 0) !== 7,
+    saved.data.profile.capacity_juniors);
+  eq('what is stored is a MODEL estimate, worked out from the bed',
+    saved.data.profile.capacity_evidence, 'MODEL_ESTIMATE');
+  ok('and never claims to have been observed',
+    saved.data.profile.capacity_evidence !== 'OBSERVED');
 
   const row = await truckRow();
-  eq('the Operator list agrees it is blocked', row.ready, false);
-  eq('with the same evidence value', row.evidence, 'UNKNOWN');
-  ok('and offers one repair action', !!(row.blocker && row.blocker.action), row.blocker);
+  eq('the Operator list shows the same evidence', row.evidence, 'MODEL_ESTIMATE');
+  ok('and the truck can now be planned, which is the point of rev 2',
+    row.ready === true, row);
+}
+
+console.log('\n== but naming a truck is still not measuring it ==');
+{
+  /* No dimensions at all. Nothing to compute from, so nothing is computed —
+     the original rule, in the only place it still applies. */
+  const bare = await call('/api/operator/drivers', { body: {
+    display_name: 'ZZ Bare ' + Date.now(), phone: '(555) 222-3333',
+    training_status: 'READY', driver_tier: 1 } });
+  const bareId = bare.data && bare.data.driver_id;
+  const saved = await call('/api/operator/trucks', { body: {
+    driver_id: bareId, truck_type: 'PICKUP', truck_size: 'ONE_TON',
+    stacking_method: 'STACKED', capacity_evidence: 'UNKNOWN', capacity_juniors: 9 } });
+  eq('a truck with no dimensions saves', saved.status, 200);
+  eq('and stays UNKNOWN', saved.data.profile.capacity_evidence, 'UNKNOWN');
+  eq('with no capacity', saved.data.profile.capacity_juniors, null);
+  eq('and refuses to be planned', saved.data.readiness.ready, false);
+  ok('saying a size is not a measurement',
+    /not a measurement|never used to work out|UNKNOWN/i.test(
+      String(saved.data.profile.describes_note) + ' ' + String(saved.data.readiness.why)),
+    saved.data.readiness.why);
 }
 
 console.log('\n== a big truck is not a capacity ==');
@@ -69,7 +108,11 @@ console.log('\n== a big truck is not a capacity ==');
   const row = await truckRow();
   eq('the truck is fully described', row.profile.truck_size, 'ONE_TON');
   ok('with real dimensions on file', row.profile.bed_length_in === 96, row.profile.bed_length_in);
-  eq('and it still has no capacity', row.capacity_juniors, null);
+  /* ONE_TON is still not a capacity. The bed's MEASUREMENTS are, via the
+     calibrated Junior — the size CLASS never was and still is not. */
+  ok('and its capacity came from the measured bed, not from the word ONE_TON',
+     Number(row.capacity_juniors) > 0, row.capacity_juniors);
+  ok('labelled as a model', row.evidence === 'MODEL_ESTIMATE', row.evidence);
 }
 
 console.log('\n== evidence without a number, or without a note, is refused ==');
@@ -83,7 +126,8 @@ console.log('\n== evidence without a number, or without a note, is refused ==');
   } });
   ok('OBSERVED with no note is refused', noNote.status >= 400, noNote.status);
   const row = await truckRow();
-  eq('and neither refusal changed anything', row.capacity_juniors, null);
+  ok('and neither refusal replaced the model estimate with a sent number',
+     row.evidence === 'MODEL_ESTIMATE', row);
 }
 
 console.log('\n== ESTIMATED plans, and says it is weaker than measured ==');
