@@ -118,13 +118,27 @@ async function openOperator() {
   return entered;
 }
 
+/* THE DAY IS REACHED FROM TODAY NOW (5.0H.36).
+
+   ROUTES stopped being a tab, because a tab is a standing job. The delivery day
+   is one card on TODAY, and its button opens the full day view — so that is the
+   path this walks, rather than a selector that no longer exists. */
 async function openDay(date) {
   const tab = await chrome.eval(`(function(){
-    var t = document.querySelector('.tab[data-screen="routes"]');
-    if (!t) return 'NO_TAB';
-    t.click(); return 'OK'; })()`);
-  if (tab !== 'OK') return tab;
-  await wait(1400);
+    var s = document.querySelector('[data-act="stage-go"]');
+    if (s) { s.click(); return 'OK'; }
+    var home = document.querySelector('.tab[data-screen="today"]');
+    if (!home) return 'NO_TAB';
+    home.click(); return 'WENT_HOME'; })()`);
+  if (tab === 'WENT_HOME') {
+    await wait(2600);
+    const second = await chrome.eval(`(function(){
+      var s = document.querySelector('[data-act="stage-go"]');
+      if (!s) return 'NO_STAGE_CARD';
+      s.click(); return 'OK'; })()`);
+    if (second !== 'OK') return second;
+  } else if (tab !== 'OK') return tab;
+  await wait(1800);
   const set = await chrome.eval(`(function(){
     var d = document.getElementById('routeDate');
     if (!d) return 'NO_DATE';

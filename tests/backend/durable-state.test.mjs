@@ -72,7 +72,17 @@ ok('and the downloaded route is NOT wiped when that happens',
   /leave the downloaded route in place/.test(shared));
 ok('the queue reports an unauthorized device', /unauthorized: true/.test(queue));
 ok('persistent storage is requested at pairing', /requestPersistentStorage\(\)/.test(shared));
-ok('and the driver is told in plain words', /PHONE STORAGE/.test(shared));
+/* The wording moved into a fold in 5.0H.36 — it is reference, not instruction,
+   and it was competing with the button a driver came to press. What must
+   survive is the MEANING: that the route lives on this phone, and that the
+   phone can clear it. Asserting the old shouty literal would have pinned the
+   typography rather than the promise. */
+ok('and the driver is told, in plain words, that the route lives on this phone',
+  /saved on this phone/i.test(shared));
+ok('and warned that the phone can clear it',
+  /may clear it if storage runs low/i.test(shared));
+ok('and told how to stop that happening',
+  /Keep the app installed from the Home Screen/i.test(shared));
 ok('checkpoints are coalesced rather than queued one per tap',
   /latest-wins state, so it is coalesced/.test(shared));
 

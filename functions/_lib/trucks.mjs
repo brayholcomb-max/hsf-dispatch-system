@@ -56,6 +56,16 @@ export function capacityOf(truck) {
   return n;
 }
 
+/* How a person says each stored value. Anything not listed falls back to the
+   stored word in lower case, so a new truck type never renders as a constant. */
+const TRUCK_WORDS = {
+  HALF_TON: 'Half-ton', THREE_QUARTER_TON: 'Three-quarter-ton', ONE_TON: 'One-ton',
+  COMPACT: 'Compact', MID_SIZE: 'Mid-size', FULL_SIZE: 'Full-size', UNKNOWN: 'Size not set',
+  PICKUP: 'pickup', TRAILER: 'trailer', FLATBED: 'flatbed', DUMP: 'dump truck',
+  BOX_TRUCK: 'box truck', SUV: 'SUV',
+  STACKED: 'stacked by hand', THROWN: 'thrown in', DUMPED: 'dumped'
+};
+
 export function evidenceOf(truck) {
   if (!truck) return 'NO_TRUCK';
   const e = String(truck.capacity_evidence || 'UNKNOWN').toUpperCase();
@@ -293,8 +303,19 @@ export function profileView(truck) {
     capacity_basis: r.evidence === 'OBSERVED' ? 'Measured on a real run'
       : r.evidence === 'ESTIMATED' ? 'Your estimate'
       : null,
+    /* WORDS, NOT CONSTANTS.
+
+       This read "HALF_TON · PICKUP · STACKED" on a seventeen-year-old's phone.
+       Those are database values, and shouting them at a driver at 7am is the
+       app talking to itself. The facts are identical — this is the same three
+       fields in the same order — but said the way a person says them.
+
+       It stays DESCRIPTION. Nothing here is ever turned into a capacity. */
     describes: [truck.truck_size, truck.truck_type, truck.stacking_method]
-      .filter(Boolean).join(' · ') || null,
+      .filter(Boolean)
+      .map((v) => TRUCK_WORDS[String(v).toUpperCase()] ||
+        String(v).toLowerCase().replace(/_/g, ' '))
+      .join(' · ') || null,
     describes_note: 'Type, size and dimensions describe the truck. They are never ' +
       'used to work out a capacity.'
   };

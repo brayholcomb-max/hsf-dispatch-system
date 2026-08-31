@@ -57,8 +57,16 @@ const screens = navMatches.map((m) => m.match(/"([a-z]+)"/)[1]);
    learning are things you go and find, not modes you switch into mid-job.
    It is a header action now, which also gives the four operating functions the
    whole bottom bar on a phone. */
-eq('exactly four operating tabs', screens.length, 4);
-eq('and they are the four things you do on a delivery day', screens.join(','), 'today,orders,routes,money');
+/* THREE, NOT FOUR (5.0H.36). ROUTES was a tab, and a tab is a standing job —
+   a fourth thing to open every day whether or not anything waited in it. The
+   delivery day is now one card on TODAY that says which of five things is true
+   and opens into the full day view on demand. What is left is what the owner
+   actually described doing. */
+eq('exactly three operating tabs', screens.length, 3);
+eq('and they are the three things the owner said he does', screens.join(','), 'today,orders,money');
+ok('the delivery day is reachable from TODAY, not from a tab',
+  /data-act="stage-go"/.test(opJs));
+ok('and the day view offers a way back', /data-act="go-today"/.test(opJs));
 ok('MORE is a header action, not a tab', /id="moreBtn"/.test(opHtml));
 ok('and the route-operating tools live in ROUTES', /var ROUTE_TOOLS = \[/.test(opJs));
 ok('TODAY is the default screen', /screen: 'today'/.test(opJs));

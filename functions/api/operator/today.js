@@ -340,8 +340,118 @@ export const onRequestGet = handler(async (context) => {
       WHERE r.route_date = ? AND s.status = 'COMPLETE'`
   ).bind(date).first();
 
+  /* ---- THE SATURDAY, AS ONE STAGE ----
+
+     Harlan's delivery day used to be a whole tab he had to remember to visit,
+     and a tab is a job. It is one card now, and the card's only real content is
+     which of five things is true right now:
+
+       WHOS_DRIVING   nobody has said they can drive
+       PLAN           drivers have, but nothing is assigned
+       REVIEW_SEND    a draft exists and has not been approved
+       WITH_DRIVERS   approved and on the phones
+       CLOSE_MONEY    every stop is done and money is still out
+       DONE           done and paid
+
+     Derived here rather than in the browser so the rule is one rule, and so a
+     test can assert it without a DOM. */
+  const dow = new Date(Date.parse(date + 'T12:00:00Z')).getUTCDay();
+  const satDate = dow === 6
+    ? date
+    : new Date(Date.parse(date + 'T12:00:00Z') + (6 - dow) * 86400000).toISOString().slice(0, 10);
+
+  const satOrders = await db.prepare(
+    `SELECT COUNT(*) AS n, COALESCE(SUM(COALESCE(amount_override_cents, amount_due_cents)), 0) AS cents
+       FROM orders
+      WHERE COALESCE(planned_date, requested_date) = ?
+        AND archived_at IS NULL
+        AND order_status NOT IN ('CANCELED', 'VOID')`
+  ).bind(satDate).first();
+
+  const satAvail = await db.prepare(
+    `SELECT COUNT(*) AS n FROM driver_availability
+      WHERE delivery_date = ? AND response = 'YES'`
+  ).bind(satDate).first();
+
+  const satRoutes = await db.prepare(
+    `SELECT COUNT(*) AS routes,
+            SUM(CASE WHEN r.status = 'APPROVED' THEN 1 ELSE 0 END) AS approved,
+            (SELECT COUNT(*) FROM route_stops s2 JOIN routes r2 ON r2.id = s2.route_id
+              WHERE r2.route_date = ? AND r2.status != 'CANCELED') AS stops,
+            (SELECT COUNT(*) FROM route_stops s3 JOIN routes r3 ON r3.id = s3.route_id
+              WHERE r3.route_date = ? AND r3.status != 'CANCELED' AND s3.status = 'COMPLETE') AS done
+       FROM routes r WHERE r.route_date = ? AND r.status != 'CANCELED'`
+  ).bind(satDate, satDate, satDate).first();
+
+  /* What is still out on the day. `payment_status` is keyed by route stop, not
+     by order, and a stop with no row has simply not been paid yet — so the
+     LEFT JOIN and the COALESCE are both load-bearing. Tips are not money owed
+     and are not in this sum; they never were HSF revenue. */
+  const satOwed = await db.prepare(
+    `SELECT COALESCE(SUM(
+              MAX(0, COALESCE(o.amount_override_cents, o.amount_due_cents, 0)
+                     - COALESCE(p.verified_amount_cents, 0))), 0) AS owed
+       FROM orders o
+       JOIN route_stops s ON s.order_id = o.id
+       JOIN routes r ON r.id = s.route_id
+       LEFT JOIN payment_status p ON p.route_stop_id = s.id
+      WHERE r.route_date = ? AND r.status != 'CANCELED' AND s.status = 'COMPLETE'
+        AND o.archived_at IS NULL
+        AND o.order_status NOT IN ('CANCELED', 'VOID')`
+  ).bind(satDate).first();
+
+  const sOrders = Number((satOrders && satOrders.n) || 0);
+  const sCents = Number((satOrders && satOrders.cents) || 0);
+  const sAvail = Number((satAvail && satAvail.n) || 0);
+  const sRoutes = Number((satRoutes && satRoutes.routes) || 0);
+  const sApproved = Number((satRoutes && satRoutes.approved) || 0);
+  const sStops = Number((satRoutes && satRoutes.stops) || 0);
+  const sDone = Number((satRoutes && satRoutes.done) || 0);
+  const sOwed = Number((satOwed && satOwed.owed) || 0);
+
+  let stage, stageAction, stageLabel;
+  if (sStops && sDone >= sStops && sRoutes && sApproved >= sRoutes) {
+    stage = sOwed > 0 ? 'CLOSE_MONEY' : 'DONE';
+    stageLabel = sOwed > 0 ? 'Everyone has been delivered' : 'Saturday is done';
+    stageAction = sOwed > 0 ? 'CLOSE OUT THE MONEY' : 'SEE SATURDAY';
+  } else if (sRoutes && sApproved >= sRoutes) {
+    stage = 'WITH_DRIVERS';
+    stageLabel = "Saturday is on the drivers' phones";
+    stageAction = 'SEE SATURDAY';
+  } else if (sStops) {
+    stage = 'REVIEW_SEND';
+    stageLabel = 'A plan is ready for you to look at';
+    stageAction = 'REVIEW & SEND SATURDAY';
+  } else if (sAvail) {
+    stage = 'PLAN';
+    stageLabel = sAvail + ' driver' + (sAvail === 1 ? '' : 's') + ' can drive';
+    stageAction = 'PLAN SATURDAY';
+  } else {
+    stage = 'WHOS_DRIVING';
+    stageLabel = 'Nobody has said they can drive yet';
+    stageAction = "WHO'S DRIVING?";
+  }
+
+  const saturday = {
+    date: satDate,
+    stage,
+    stage_label: stageLabel,
+    stage_action: stageAction,
+    orders: sOrders,
+    booked_cents: sCents,
+    booked_display: '$' + (sCents / 100).toFixed(2),
+    drivers_available: sAvail,
+    routes: sRoutes,
+    routes_approved: sApproved,
+    stops: sStops,
+    stops_done: sDone,
+    owed_cents: sOwed,
+    owed_display: '$' + (sOwed / 100).toFixed(2)
+  };
+
   return ok({
     date,
+    saturday,
     obligations: obligations.map((o) => ({
       id: o.id, type: o.type, entity_type: o.entity_type, entity_id: o.entity_id,
       urgency: o.urgency, summary: o.summary, detail: o.detail,

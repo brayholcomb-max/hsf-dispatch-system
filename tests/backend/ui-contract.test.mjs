@@ -257,12 +257,12 @@ ok('the rejected scheduling copy is not importable',
   !/Does Saturday work for you/.test(code(read('functions/_lib/comms.mjs'))));
 
 /* ==========================================================================
-   4. THE FOUR FUNCTIONS, AND WHAT IS NOT A TAB
+   4. THE THREE FUNCTIONS, AND WHAT IS NOT A TAB
    ========================================================================== */
-console.log('\n== four operating tabs, MORE in the header ==');
+console.log('\n== three operating tabs, MORE in the header ==');
 const screens = (opHtml.match(/data-screen="([a-z]+)"/g) || []).map((m) => m.match(/"([a-z]+)"/)[1]);
-eq('four tabs', screens.length, 4);
-eq('and they are the four jobs', screens.join(','), 'today,orders,routes,money');
+eq('three tabs', screens.length, 3);
+eq('and they are the three jobs the owner named', screens.join(','), 'today,orders,money');
 ok('MORE is a header action', /id="moreBtn"/.test(opHtml));
 
 /* ==========================================================================

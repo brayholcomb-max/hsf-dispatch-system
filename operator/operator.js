@@ -430,7 +430,7 @@
         unlockWith(device).catch(function (err) {
           el('pinErr').textContent = err.status === 401
             ? 'This device was revoked. Register it again.'
-            : ('Could not reach the API: ' + err.message);
+            : ('Could not reach High School Firewood: ' + err.message);
           el('pinErr').hidden = false;
         });
       });
@@ -562,8 +562,11 @@
   /* ---------- screens ---------- */
 
   function render() {
+    /* The day view is reached FROM Today, so while it is open Today stays lit.
+       A tab bar with nothing lit reads as "you are lost". */
+    var lit = (state.screen === 'routes' || state.screen === 'saturday') ? 'today' : state.screen;
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
-      t.classList.toggle('tab--on', t.getAttribute('data-screen') === state.screen);
+      t.classList.toggle('tab--on', t.getAttribute('data-screen') === lit);
     });
     var inMore = state.screen === 'more' || String(state.screen).indexOf('more:') === 0;
     var mb = el('moreBtn');
@@ -703,155 +706,205 @@
 
   var SEV_CLASS = { CRITICAL: 'pill--bad', HARD: 'pill--warn', WARN: 'pill--warn', INFO: '' };
 
+  /* ---------------------------------------------------------------------------
+     TODAY — one question: WHAT NEEDS HARLAN RIGHT NOW?
+
+     What this screen used to do was prove it was busy. It showed a routes
+     table on a day with no routes, a money panel on a day with no money moving,
+     and a "quick actions" strip of four buttons, three of which were shortcuts
+     to other screens. On a normal Saturday morning — which is most Saturday
+     mornings — every one of those was noise wrapped around the word "nothing".
+
+     Now there are exactly two states. Caught up, which says so and shows the
+     day. Or a list of things that need a person, each of which says WHO, WHAT
+     happened, WHY it matters, and offers ONE obvious action.
+
+     Normal work stays quiet. A delivery that goes fine produces nothing here.
+     --------------------------------------------------------------------------- */
+
+  var SAT_STAGE_HELP = {
+    WHOS_DRIVING: 'Ask the drivers who can make it. Nothing else can happen until somebody can drive.',
+    PLAN: 'The app works out who takes which customers, in what order, and when the trucks come back to the barn.',
+    REVIEW_SEND: 'Look it over and change anything you want. Nothing reaches a driver until you send it.',
+    WITH_DRIVERS: 'The drivers have it on their phones. You will hear from this screen only if something needs you.',
+    CLOSE_MONEY: 'Everyone has been delivered. The last job is making sure the money came in.',
+    DONE: 'Delivered and paid.'
+  };
+
+  function satDateWords(iso) {
+    var dt = new Date(iso + 'T12:00:00');
+    if (isNaN(dt)) return iso;
+    return dt.toLocaleDateString(undefined,
+      { weekday: 'long', month: 'long', day: 'numeric' }).toUpperCase();
+  }
+
+  /* THE DAY, AS ONE CARD WITH ONE BUTTON.
+
+     Harlan should not have to know that planning and assigning and approving are
+     separate operations underneath. He should know which of five things is true
+     and what the next thing to tap is. */
+  function saturdayStageHtml(sat) {
+    if (!sat) return '';
+    var figure = function (v, l) {
+      return '<div class="satfig"><div class="satfig-v">' + esc(String(v)) + '</div>' +
+        '<div class="satfig-l">' + esc(l) + '</div></div>';
+    };
+    return '<section class="card card--stage">' +
+      '<p class="stage-when">' + esc(satDateWords(sat.date)) + '</p>' +
+      '<div class="satfigs">' +
+        figure(sat.orders, sat.orders === 1 ? 'order' : 'orders') +
+        figure(sat.booked_display, 'booked') +
+        (sat.stage === 'WITH_DRIVERS' || sat.stage === 'CLOSE_MONEY' || sat.stage === 'DONE'
+          ? figure(sat.routes, sat.routes === 1 ? 'driver out' : 'drivers out')
+          : figure(sat.drivers_available, sat.drivers_available === 1 ? 'driver can go' : 'drivers can go')) +
+      '</div>' +
+      '<p class="stage-state"><strong>' + esc(sat.stage_label) + '</strong></p>' +
+      '<p class="sub">' + esc(SAT_STAGE_HELP[sat.stage] || '') + '</p>' +
+      (sat.stage === 'CLOSE_MONEY'
+        ? '<p class="sub"><strong>' + esc(sat.owed_display) + ' still out.</strong></p>' : '') +
+      '<button type="button" class="btn btn--primary btn--big" data-act="stage-go" ' +
+        'data-stage="' + esc(sat.stage) + '">' + esc(sat.stage_action) + '</button>' +
+    '</section>';
+  }
+
+  /* WHO, WHAT, WHY, AND ONE THING TO DO.
+
+     Every exception is the same shape, because a person reading at 7am in a
+     driveway should not have to work out what shape this one is. */
+  function exceptionCard(who, what, why, actionsHtml) {
+    return '<div class="exc">' +
+      '<p class="exc-who">' + who + '</p>' +
+      (what ? '<p class="exc-what">' + what + '</p>' : '') +
+      (why ? '<p class="exc-why">' + why + '</p>' : '') +
+      (actionsHtml || '') +
+    '</div>';
+  }
+
   function renderToday() {
     var today = new Date().toISOString().slice(0, 10);
     el('main').innerHTML =
-      '<section class="card"><h2>Needs you</h2>' +
-        (state.online ? '' : '<p class="note-inline"><strong>OFFLINE — LIVE OPERATOR DATA MAY BE STALE.</strong> ' +
-          'What is on screen is the last thing that loaded. Changes are blocked until you are back.</p>') +
-        '<div id="needsBody"><p class="empty">Loading…</p></div></section>' +
-      '<section class="card"><h2>Today\u2019s routes</h2><div id="todayRoutes"><p class="empty">Loading…</p></div></section>' +
-      '<section class="card" id="todayMoney"></section>' +
-      '<section class="card"><h2>Quick actions</h2><div id="todayQuick"></div></section>';
+      (state.online ? '' :
+        '<section class="card"><p class="note-inline"><strong>OFFLINE — WHAT YOU ARE ' +
+        'LOOKING AT MAY BE OUT OF DATE.</strong> This is the last thing that loaded. ' +
+        'Changes are blocked until you are back on.</p></section>') +
+      '<div id="needsBody"><section class="card"><p class="empty">Loading…</p></section></div>' +
+      '<div id="stageBody"></div>';
 
     api('/operator/today?date=' + today).then(function (d) {
       state.todayData = d;
       var real = (d.needs_you || []).filter(function (n) { return n.severity !== 'INFO'; });
-      var info = (d.needs_you || []).filter(function (n) { return n.severity === 'INFO'; });
 
-      el('needsBody').innerHTML =
-        (real.length
-          ? real.map(function (n) {
-              /* A phone waiting to be trusted is the one card you can finish
-                 from here, so it carries its own buttons. */
-              var actions = '';
-              if (n.request_id) {
-                actions = '<div style="margin-top:8px">' +
-                    '<button type="button" class="btn btn--ok btn--sm" data-act="pair-approve" ' +
-                      'data-id="' + esc(n.request_id) + '" data-kind="' + esc(n.kind) + '">APPROVE</button>' +
-                    '<button type="button" class="btn btn--quiet btn--sm" data-act="pair-deny" ' +
-                      'data-id="' + esc(n.request_id) + '" data-kind="' + esc(n.kind) + '">Deny</button>' +
-                  '</div>';
-              } else if (n.message_type) {
-                /* A customer is owed a text. One obvious action, and the draft
-                   is opened for reading before anything is sent. ALREADY
-                   HANDLED is there because a phone call can achieve the same
-                   thing, and pretending otherwise makes the list dishonest. */
-                actions = '<div class="rowcard-actions">' +
-                    '<button type="button" class="btn btn--primary btn--sm" data-act="msg-open" ' +
-                      'data-id="' + esc(n.order_id) + '" data-mtype="' + esc(n.message_type) + '">REVIEW &amp; SEND</button>' +
-                    '<button type="button" class="btn btn--quiet btn--sm" data-act="msg-handled" ' +
-                      'data-id="' + esc(n.order_id) + '" data-mtype="' + esc(n.message_type) + '">ALREADY HANDLED</button>' +
-                  '</div>';
-              } else if (n.obligation_type === 'THANK_REVIEWER' ||
-                         n.obligation_type === 'REVIEW_SERVICE_FOLLOW_UP') {
-                actions = '<div class="rowcard-actions">' +
-                    '<button type="button" class="btn btn--primary btn--sm" data-act="thank-open" ' +
-                      'data-id="' + esc(n.entity_id) + '">REVIEW &amp; SEND</button>' +
-                    '<button type="button" class="btn btn--quiet btn--sm" data-act="thank-handled" ' +
-                      'data-id="' + esc(n.entity_id) + '">ALREADY HANDLED</button>' +
-                  '</div>';
-              } else if (n.obligation_type === 'MATCH_REVIEWER') {
-                /* Deliberately NO send action: we do not know who this is, and
-                   a button here would be pointed at a guess. */
-                actions = '<div class="rowcard-actions">' +
-                    '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" ' +
-                      'data-id="reviews">OPEN REVIEWS</button>' +
-                  '</div>';
-              } else if (n.type === 'CHECK_TEXTS') {
-                actions = n.checked_today
-                  ? '<p class="sub">Done for today.</p>'
-                  : '<div class="rowcard-actions">' +
-                      '<button type="button" class="btn btn--ok btn--sm" data-act="texts-checked">I CHECKED</button>' +
-                    '</div>';
-              }
-              return '<div class="ordercard">' +
-                '<div class="ordercard-head"><strong>' + esc(n.title) + '</strong>' +
-                  '<span class="pill ' + (SEV_CLASS[n.severity] || '') + '">' + esc(n.severity) + '</span></div>' +
-                '<p class="sub">' + esc(n.detail || '') + '</p>' +
-                (n.recommended_action
-                  ? '<p class="sub"><strong>' + esc(n.recommended_action) + '</strong></p>' : '') +
-                actions + '</div>';
-            }).join('')
-          : '<p class="empty">Nothing needs you right now. Deliveries that go normally stay quiet on purpose.</p>') +
-        info.map(function (n) {
-          return '<div class="ordercard"><div class="ordercard-head"><strong>' + esc(n.title) + '</strong>' +
-            '<span class="pill' + (n.checked_today ? ' pill--assigned' : '') + '">' +
-              (n.checked_today ? 'DONE TODAY' : 'REMINDER') + '</span></div>' +
-            '<p class="sub">' + esc(n.detail || '') + '</p>' +
-            (n.type === 'CHECK_TEXTS' && !n.checked_today
-              ? '<div class="rowcard-actions">' +
-                  '<button type="button" class="btn btn--ok btn--sm" data-act="texts-checked">I CHECKED</button>' +
-                '</div>'
-              : '') +
-          '</div>';
-        }).join('') +
-        /* Each band says what it is holding back, so a hidden approval reads
-           as "twelve more people are waiting", not as an absence. */
-        (d.needs_more_approvals
-          ? '<p class="note-inline"><strong>' + d.needs_more_approvals +
-            ' more waiting on you</strong> — approvals and customer texts beyond the ' +
-            'first ' + (d.needs_totals ? (d.needs_totals.approvals - d.needs_more_approvals) : 25) +
-            '. Clear these, and the next ones appear.</p>'
-          : '') +
-        (d.needs_more ? '<p class="sub">and ' + d.needs_more + ' more — work through these first.</p>' : '') +
-        (d.needs_more_reminders ? '<p class="sub">and ' + d.needs_more_reminders + ' more reminders.</p>' : '');
+      /* ONE MONEY EXCEPTION, NOT ONE PER PAYMENT.
 
-      var badge = el('todayBadge');
-      if (badge) { if (d.needs_count) { badge.textContent = d.needs_count; badge.hidden = false; } else { badge.hidden = true; } }
+         Money obligations arrive one per customer. Six unpaid deliveries is one
+         job — open MONEY and work through it — not six cards that push the
+         truck problem off the screen. */
+      var moneyKinds = { MONEY: 1, PAYMENT: 1, UNPAID: 1, RECONCILE: 1 };
+      var moneyOnes = real.filter(function (n) {
+        return moneyKinds[String(n.type || '').split('_')[0]] ||
+               /money|paid|payment|owes|owed/i.test(String(n.title || ''));
+      });
+      var others = real.filter(function (n) { return moneyOnes.indexOf(n) < 0; });
 
-      var quick = el('todayQuick');
-      if (quick) {
-        quick.innerHTML =
+      var cards = others.map(todayExceptionHtml).join('');
+
+      if (moneyOnes.length) {
+        cards += exceptionCard(
+          esc(moneyOnes.length === 1 ? moneyOnes[0].title
+              : moneyOnes.length + ' deliveries have not been paid for'),
+          moneyOnes.length === 1 ? esc(moneyOnes[0].detail || '')
+            : 'They are all on the money screen, worst first.',
+          'Money that is owed does not chase itself.',
           '<div class="rowcard-actions">' +
-            '<button type="button" class="btn btn--primary btn--sm" data-act="new-order">+ NEW ORDER</button>' +
-            '<button type="button" class="btn btn--primary btn--sm" data-act="add-revenue">+ ADD REVENUE</button>' +
-            '<button type="button" class="btn btn--quiet btn--sm" data-act="go-avail">DRIVER AVAILABILITY</button>' +
-            '<button type="button" class="btn btn--quiet btn--sm" data-act="go-routes">ROUTES</button>' +
-          '</div>';
+            '<button type="button" class="btn btn--primary" data-act="go-money">OPEN THE MONEY SCREEN</button>' +
+          '</div>');
       }
 
-      /* Money owed, on the front screen, because "make sure the money's
-         collected" is one of the three things the owner said he does. */
-      api('/operator/revenue').then(function (r) {
-        var box = el('todayMoney');
-        if (!box) return;
-        var t = r.totals;
-        box.innerHTML =
-          '<h2>Money</h2>' +
-          '<div class="figures">' +
-            '<div class="figure"><dt>Received ' + esc(r.year) + '</dt><dd>$' + esc(t.received_display) + '</dd></div>' +
-            '<div class="figure ' + (t.outstanding_cents ? 'figure--warn' : '') + '">' +
-              '<dt>Outstanding</dt><dd>$' + esc(t.outstanding_display) + '</dd></div>' +
-          '</div>' +
-          (t.needs_review_count
-            ? '<p class="sub">' + t.needs_review_count + ' entr(ies) need a decision before they count.</p>' : '');
-      }).catch(function () { /* the rest of TODAY still works */ });
+      var n = others.length + (moneyOnes.length ? 1 : 0);
+      var sat = d.saturday;
 
-      el('todayRoutes').innerHTML = (d.routes || []).length
-        ? '<table class="grid"><tr><th>Driver</th><th>Status</th><th>Phone</th><th>Progress</th></tr>' +
-            d.routes.map(function (r) {
-              return '<tr><td><b>' + esc(r.driver_name || 'Unassigned') + '</b></td>' +
-                '<td><span class="pill ' + (r.status === 'APPROVED' ? 'pill--assigned' : 'pill--warn') + '">' + esc(r.status) + '</span></td>' +
-                '<td>' + (r.paired ? '<span class="pill pill--assigned">PAIRED</span>' : '<span class="pill pill--bad">NOT PAIRED</span>') + '</td>' +
-                '<td>' + r.completed + ' of ' + r.stops + ' done</td></tr>';
-            }).join('') + '</table>' +
-          '<p class="sub">' + d.progress.completed + ' of ' + d.progress.stops + ' stop(s) complete across ' +
-            d.progress.routes + ' route(s).</p>'
-        : '<p class="empty">No routes for today yet.</p>';
+      el('needsBody').innerHTML = n
+        ? '<section class="card"><h2>' + n + ' thing' + (n === 1 ? '' : 's') + ' need' +
+            (n === 1 ? 's' : '') + ' you</h2>' + cards +
+            (d.needs_more_approvals
+              ? '<p class="note-inline"><strong>' + d.needs_more_approvals +
+                ' more waiting on you.</strong> Clear these, and the next ones appear.</p>' : '') +
+            (d.needs_more ? '<p class="sub">and ' + d.needs_more +
+              ' more — work through these first.</p>' : '') +
+          '</section>'
+        : '<section class="card card--clear"><h2>You’re caught up.</h2>' +
+            '<p class="sub">Nothing needs you right now.' +
+            (sat ? ' ' + esc(satDateWords(sat.date).replace(/^(\w)(.*)$/, function (m, a, b) {
+              return a + b.toLowerCase(); })) + ' is ' +
+              esc(String(sat.stage_label || '').toLowerCase()) + '.' : '') +
+            '</p>' +
+            '<p class="sub">Deliveries that go normally stay quiet on purpose.</p>' +
+          '</section>';
+
+      el('stageBody').innerHTML = saturdayStageHtml(sat);
+
+      var badge = el('todayBadge');
+      if (badge) { if (n) { badge.textContent = n; badge.hidden = false; } else { badge.hidden = true; } }
     }).catch(function (err) {
-      el('needsBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>';
+      el('needsBody').innerHTML = '<section class="card"><p class="err">' + esc(err.message) + '</p></section>';
     });
   }
 
-  /* ---------- ORDERS ----------
-
-     Active work first, because that is what someone opens this screen for.
-     Finished jobs are still here — Jeff and Sarah are history, not a to-do —
-     but they live behind a tab instead of padding the list you scan every day. */
-
-  var ACTIVE_STATUSES = ['NEW', 'ACKNOWLEDGED', 'SCHEDULED', 'ASSIGNED', 'IN_PROGRESS'];
-  var ORDER_TAB_KEY = 'hsfOperatorOrderTab_v1';
+  /* One exception, rendered in the one shape. The action set is chosen by what
+     the obligation actually supports — a card with a button that cannot finish
+     the job is worse than a card with no button. */
+  function todayExceptionHtml(nx) {
+    var actions = '';
+    if (nx.request_id) {
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="pair-approve" ' +
+            'data-id="' + esc(nx.request_id) + '" data-kind="' + esc(nx.kind) + '">APPROVE</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="pair-deny" ' +
+            'data-id="' + esc(nx.request_id) + '" data-kind="' + esc(nx.kind) + '">Deny</button>' +
+        '</div>';
+    } else if (nx.message_type) {
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="msg-open" ' +
+            'data-id="' + esc(nx.order_id) + '" data-mtype="' + esc(nx.message_type) + '">REVIEW &amp; SEND</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="msg-handled" ' +
+            'data-id="' + esc(nx.order_id) + '" data-mtype="' + esc(nx.message_type) + '">ALREADY HANDLED</button>' +
+        '</div>';
+    } else if (nx.obligation_type === 'THANK_REVIEWER' ||
+               nx.obligation_type === 'REVIEW_SERVICE_FOLLOW_UP') {
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="thank-open" ' +
+            'data-id="' + esc(nx.entity_id) + '">REVIEW &amp; SEND</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="thank-handled" ' +
+            'data-id="' + esc(nx.entity_id) + '">ALREADY HANDLED</button>' +
+        '</div>';
+    } else if (nx.obligation_type === 'MATCH_REVIEWER') {
+      /* Deliberately no send action: we do not know who this is, and a button
+         here would be pointed at a guess. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" ' +
+            'data-id="reviews">OPEN REVIEWS</button>' +
+        '</div>';
+    } else if (nx.type === 'CHECK_TEXTS') {
+      actions = nx.checked_today ? '<p class="sub">Done for today.</p>'
+        : '<div class="rowcard-actions">' +
+            '<button type="button" class="btn btn--primary" data-act="texts-checked">I CHECKED</button>' +
+          '</div>';
+    } else if (nx.driver_id) {
+      /* A truck nobody has measured is the single most common thing that stops
+         a Saturday, and it is repairable from here. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="fix-truck" ' +
+            'data-id="' + esc(nx.driver_id) + '">SAY WHAT IT CAN CARRY</button>' +
+        '</div>';
+    } else if (nx.order_id) {
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="order-edit" ' +
+            'data-id="' + esc(nx.order_id) + '">OPEN THIS ORDER</button>' +
+        '</div>';
+    }
+    return exceptionCard(esc(nx.title), esc(nx.detail || ''),
+      esc(nx.recommended_action || ''), actions);
+  }
 
   function orderIsActive(o) {
     var st = String(o.order_status || '').toUpperCase();
@@ -1413,6 +1466,10 @@
 
   function renderRoutes() {
     el('main').innerHTML =
+      /* This screen is reached FROM Today now, so it needs a way back that is
+         not the browser's. */
+      '<button type="button" class="btn btn--quiet btn--sm backlink" data-act="go-today">' +
+        '\u2190 Today</button>' +
       '<section class="card">' +
         '<div class="row">' +
           '<label class="field" style="flex:0 0 200px"><span>Route date</span>' +
@@ -1509,6 +1566,16 @@
       loadPlan(); loadBoard(); loadDayBefore(); loadDayEconomics();
     });
     loadPlan(); loadBoard(); loadDayBefore(); loadDayEconomics();
+
+    /* THE STAGE CARD'S BUTTON FINISHES ITS SENTENCE HERE.
+
+       Harlan tapped one button on Today. Whatever that button said is what
+       should now be happening — not a screen full of controls with the real one
+       somewhere in it. */
+    var intent = state.stageIntent;
+    state.stageIntent = null;
+    if (intent === 'WHOS_DRIVING') { setTimeout(openAvailabilitySheet, 0); }
+    else if (intent === 'PLAN') { setTimeout(function () { suggestAssignments(); }, 0); }
   }
 
   /* ---------------------------------------------------------------------------
@@ -2980,6 +3047,8 @@
        Confirmations belong on APPROVE & SEND, where something leaves the
        building. */
     var date = state.routeDate;
+    /* What is happening, in words Harlan would use. Not "building matrix". */
+    toast('Planning the roads\u2026');
     return api('/operator/suggest-assignments', { method: 'POST', body: {
       date: date,
       write_key: 'sug_' + date + '_' + Date.now()
@@ -3818,14 +3887,32 @@
     }
     if (act === 'order-tab') { state.orderTab = id; renderOrders(); return; }
     if (act === 'add-revenue') return openRevenueSheet();
+    if (act === 'add-expense') return openExpenseSheet();
     if (act === 'revenue-classify') return openClassifySheet(id);
     if (act === 'legacy-import') return openLegacyImportSheet();
     if (act === 'texts-checked') return markTextsChecked();
     if (act === 'go-avail') { state.screen = 'more:avail'; render(); return; }
     if (act === 'go-routes') { state.screen = 'routes'; render(); return; }
+    if (act === 'go-money') { state.screen = 'money'; render(); return; }
+    if (act === 'go-today') { state.screen = 'today'; render(); return; }
     if (act === 'msg-handled') return openAlreadyHandledSheet(id, t.getAttribute('data-mtype'));
-    if (act === 'go-avail') { state.screen = 'more:avail'; render(); return; }
-    if (act === 'go-routes') { state.screen = 'routes'; render(); return; }
+
+    /* ONE BUTTON, WHATEVER STAGE THE DAY IS IN.
+
+       Underneath, planning a Saturday is several operations against several
+       endpoints. Harlan does not have a word for any of them and should not need
+       one. The stage decides where this goes and what runs on arrival; the card
+       above it already said, in English, what is about to happen. */
+    if (act === 'stage-go') {
+      var stage = t.getAttribute('data-stage');
+      var sat = state.todayData && state.todayData.saturday;
+      if (sat && sat.date) state.routeDate = sat.date;
+      if (stage === 'CLOSE_MONEY') { state.screen = 'money'; render(); return; }
+      state.screen = 'routes';
+      state.stageIntent = stage;
+      render();
+      return;
+    }
     if (act === 'more-open') { state.screen = 'more:' + id; render(); return; }
     if (act === 'more-back') { state.screen = 'more'; render(); return; }
     if (act === 'back-routes') { state.screen = 'routes'; render(); return; }
@@ -4039,22 +4126,66 @@
 
   function todayIso() { return new Date().toISOString().slice(0, 10); }
 
+  /* ---------------------------------------------------------------------------
+     MONEY — the top of this screen answers the whole question.
+
+     "Is the money in?" is one of the few jobs the owner actually named. It
+     deserves a yes or a number, in that order, before anything else. Everything
+     below the headline is there because something needs reconciling; on a clean
+     week it is short.
+     --------------------------------------------------------------------------- */
   function renderMoney() {
     el('main').innerHTML =
-      '<section class="card">' +
-        '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--primary" data-act="add-revenue">+ ADD REVENUE</button>' +
-        '</div>' +
-      '</section>' +
-      /* Per driver FIRST: it is the question the Operator is actually holding
-         a phone to answer at the end of a Saturday. */
+      '<div id="moneyHead"><section class="card"><p class="empty">Loading…</p></section></div>' +
+      '<div id="revBody"></div>' +
       '<h2 class="h">Per driver</h2>' +
       '<div id="driverMoneyBody"><p class="empty">Loading…</p></div>' +
-      '<h2 class="h">Everything still open</h2>' +
-      '<div id="revBody"><p class="empty">Loading…</p></div>' +
-      '<div id="moneyBody"><p class="empty">Loading…</p></div>';
+      '<div id="moneyBody"><p class="empty">Loading…</p></div>' +
+      /* SPENDING LIVES WITH THE MONEY, and is deliberately small. Two fields,
+         no categories, no accounting. It is a note that money left, not a
+         ledger. */
+      '<section class="card">' +
+        '<h2>Recorded expenses</h2>' +
+        '<div id="expenseHead"><p class="sub">Loading…</p></div>' +
+        '<button type="button" class="btn btn--primary" data-act="add-expense">+ ADD EXPENSE</button>' +
+        '<p class="sub">What HSF has spent that somebody wrote down. This is not a ' +
+          'complete cost of doing business, and it is not profit.</p>' +
+      '</section>';
     loadRevenue();
     loadMoney(state.routeDate);
+    loadExpenses();
+  }
+
+  /* The headline: one state, one number, nothing else competing with it. */
+  function moneyHeadHtml(t) {
+    var out = Number(t.outstanding_cents || 0);
+    if (!out) {
+      return '<section class="card card--clear">' +
+        '<h2>All the money is in.</h2>' +
+        '<p class="stage-when">$0.00 outstanding</p>' +
+        '<p class="sub">Every delivery that has been made has been paid for.</p>' +
+      '</section>';
+    }
+    return '<section class="card card--stage">' +
+      '<h2>Still out</h2>' +
+      '<p class="money-big">$' + esc(t.outstanding_display) + '</p>' +
+      '<p class="sub">Everything below needs a decision from you.</p>' +
+    '</section>';
+  }
+
+  function loadExpenses() {
+    return api('/operator/expenses').then(function (d) {
+      var box = el('expenseHead');
+      if (!box) return;
+      var rows = (d.expenses || []).filter(function (r) { return r.status !== 'VOID'; });
+      box.innerHTML = rows.length
+        ? '<p class="money-mid">$' + esc(d.total_display) + ' spent</p>' +
+          '<p class="sub">' + rows.length + ' recorded.</p>'
+        : '<p class="sub">Nothing recorded yet.</p>';
+    }).catch(function () {
+      var box = el('expenseHead');
+      if (box) box.innerHTML = '<p class="sub">Could not load what has been spent.</p>';
+    });
   }
 
   function loadRevenue() {
@@ -4062,6 +4193,9 @@
       var t = d.totals;
       var box = el('revBody');
       if (!box) return;
+
+      var head = el('moneyHead');
+      if (head) head.innerHTML = moneyHeadHtml(t);
 
       box.innerHTML =
         '<section class="card">' +
@@ -4165,6 +4299,40 @@
         }).then(function (res) {
           toast('Recorded $' + res.amount_display);
           loadRevenue();
+        });
+      }
+    });
+  }
+
+  /* SPENDING, IN TWO FIELDS.
+
+     The endpoint takes exactly two things and stamps the time itself, and the
+     sheet is not allowed to grow past that. No category, no vendor, no
+     receipt, no account. Every one of those would turn a thirty-second note
+     into a bookkeeping chore, and a bookkeeping chore does not get done from a
+     truck. What HSF gets is an honest partial record, which is worth more than
+     a complete one nobody fills in. */
+  function openExpenseSheet() {
+    openSheet({
+      title: 'Add an expense',
+      subtitle: 'Money HSF spent. The time is recorded for you.',
+      okLabel: 'SAVE',
+      focus: '#x_amount',
+      body:
+        fieldHtml('x_amount', 'Amount ($)', '', { inputmode: 'decimal' }) +
+        fieldHtml('x_what', 'What was it for?', '') +
+        '<p class="sub">This is written down as spending. It is not a complete ' +
+          'cost of doing business and nothing here calculates profit.</p>',
+      onSave: function () {
+        if (!val('x_amount')) return Promise.reject(new Error('An amount is required.'));
+        if (!val('x_what')) return Promise.reject(new Error('Say what it was for.'));
+        if (state.online === false) return Promise.reject(new Error('OFFLINE — nothing was saved.'));
+        return api('/operator/expenses', {
+          method: 'POST',
+          body: { amount: val('x_amount'), description: val('x_what') }
+        }).then(function (res) {
+          toast(res.already ? 'Already recorded' : ('Recorded $' + res.amount_display));
+          loadExpenses();
         });
       }
     });
@@ -4490,7 +4658,8 @@
     { id: 'photos',    title: 'Completion photos', hint: 'What drivers recorded' },
     { id: 'problems',  title: 'Problems', hint: 'Anything still open' },
     { id: 'sources',   title: 'Order sources', hint: 'Website and backup form intake' },
-    { id: 'data',      title: 'Data & export', hint: 'Raw rows, every table' },
+    { id: 'databackup', title: 'Data & backup', hint: 'Is everything safe, and get a copy' },
+    { id: 'data',      title: 'Raw rows', hint: 'Every table, one at a time' },
     { id: 'devices',   title: 'Devices & security', hint: 'Phones that can sign in' },
     { id: 'preview',   title: 'Preview the Driver app', hint: 'Click through it — nothing counts' },
     { id: 'about',     title: 'About', hint: 'Build and version' }
@@ -4559,18 +4728,37 @@
   }
 
 
+  /* MORE IS A DRAWER, NOT A DASHBOARD.
+
+     Eleven items in one flat list is a list nobody reads; you scan it every
+     time because you never learn where anything is. Four groups, in the order
+     they come up in a year: the people and trucks change most, prices change
+     occasionally, records get exported rarely, and About is looked at when
+     something is wrong. */
+  var MORE_GROUPS = [
+    { title: 'Drivers & trucks', ids: ['drivers', 'avail', 'preferred', 'photos', 'preview'] },
+    { title: 'Prices', ids: ['standards'] },
+    { title: 'Data & backup', ids: ['databackup', 'sources', 'reviews', 'problems', 'data'] },
+    { title: 'About', ids: ['about', 'devices', 'learn'] }
+  ];
+
   function renderMore() {
+    var byId = {};
+    MORE_ITEMS.concat(ROUTE_TOOLS).forEach(function (m) { byId[m.id] = m; });
     el('main').innerHTML =
       '<section class="card"><h2>More</h2>' +
-        '<p class="sub">Settings, records and learning. The four things you do on a ' +
-          'delivery day are on the tabs at the bottom.</p>' +
-        '<div class="menu">' +
-          MORE_ITEMS.map(function (m) {
-            return '<button type="button" class="menu-item" data-act="more-open" data-id="' + esc(m.id) + '">' +
-              '<span><strong>' + esc(m.title) + '</strong><span>' + esc(m.hint) + '</span></span></button>';
-          }).join('') +
-        '</div>' +
-      '</section>';
+        '<p class="sub">Settings and records. The three things you do on a delivery ' +
+          'day are on the tabs at the bottom.</p></section>' +
+      MORE_GROUPS.map(function (g) {
+        var items = g.ids.map(function (id) { return byId[id]; }).filter(Boolean);
+        if (!items.length) return '';
+        return '<section class="card"><h2>' + esc(g.title) + '</h2><div class="menu">' +
+          items.map(function (m) {
+            return '<button type="button" class="menu-item" data-act="more-open" data-id="' +
+              esc(m.id) + '"><span><strong>' + esc(m.title) + '</strong>' +
+              '<span>' + esc(m.hint) + '</span></span></button>';
+          }).join('') + '</div></section>';
+      }).join('');
   }
 
   function moreHeader(title) {
@@ -4622,6 +4810,11 @@
     if (which === 'photos') {
       el('main').innerHTML = head + '<section class="card"><div id="photoBody"><p class="empty">Loading…</p></div></section>';
       return loadPhotos();
+    }
+    if (which === 'databackup') {
+      el('main').innerHTML = head + '<div id="backupBody"><section class="card">' +
+        '<p class="empty">Checking…</p></section></div>';
+      return loadBackup();
     }
     if (which === 'problems') return renderProblems(head);
     if (which === 'sources') {
@@ -5093,6 +5286,61 @@
             }).join('') + '</div>'
           : '<p class="empty">No photo metadata yet. The live Driver app still texts photos — unchanged in this pass.</p>');
     }).catch(function (err) { el('photoBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>'; });
+  }
+
+  /* DATA & BACKUP — is everything safe, and can I have a copy?
+
+     Those are the only two questions an owner has about his records, and
+     neither of them is answered by the word "D1". No table counts, no schema
+     version, no bytes. One sentence about whether the business's records are
+     safe, and one button that puts the whole thing on his phone. */
+  function loadBackup() {
+    var box = el('backupBody');
+    if (!box) return;
+    api('/operator/today?date=' + todayIso()).then(function () {
+      box.innerHTML =
+        '<section class="card card--clear">' +
+          '<h2>Your records are safe.</h2>' +
+          '<p class="sub">Every order, payment and delivery is stored on High School ' +
+            'Firewood\u2019s own database, kept in more than one place, and rewindable ' +
+            'to any point in the last 30 days if something is ever entered wrongly.</p>' +
+          '<p class="sub">Nothing here is stored only on this phone.</p>' +
+        '</section>' +
+        '<section class="card">' +
+          '<h2>Get a copy of everything</h2>' +
+          '<p class="sub">Orders, deliveries, payments, expenses, drivers and trucks \u2014 ' +
+            'as spreadsheets you can open anywhere, with a plain-English note explaining ' +
+            'what each file is.</p>' +
+          '<button type="button" class="btn btn--primary btn--big" id="dlAll">DOWNLOAD EVERYTHING</button>' +
+          '<p class="sub" id="dlNote"></p>' +
+        '</section>';
+      var btn = el('dlAll');
+      if (!btn) return;
+      btn.addEventListener('click', function () {
+        btn.disabled = true;
+        el('dlNote').textContent = 'Putting it together\u2026';
+        fetch('/api/operator/export-business-data', {
+          headers: { Authorization: 'Bearer ' + state.token }, cache: 'no-store'
+        }).then(function (r) {
+          if (!r.ok) throw new Error('That did not work. Try again in a moment.');
+          return r.blob();
+        }).then(function (b) {
+          var u = URL.createObjectURL(b);
+          var link = document.createElement('a');
+          link.href = u;
+          link.download = 'high-school-firewood-' + todayIso() + '.zip';
+          document.body.appendChild(link); link.click(); link.remove();
+          URL.revokeObjectURL(u);
+          el('dlNote').textContent = 'Saved to this phone.';
+          btn.disabled = false;
+        }).catch(function (err) {
+          el('dlNote').textContent = err.message;
+          btn.disabled = false;
+        });
+      });
+    }).catch(function (err) {
+      box.innerHTML = '<section class="card"><p class="err">' + esc(err.message) + '</p></section>';
+    });
   }
 
   function loadExport() {

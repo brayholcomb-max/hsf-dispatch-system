@@ -1747,8 +1747,19 @@ function panelHtml(routeName) {
         (state.truckNeeds && !ready
           ? '<p class="small muted">' + esc(state.truckNeeds.why) + '</p>'
           : '') +
-        '<button type="button" class="btn btn--dark" data-act="shared-truck-edit">' +
-          (ready ? 'CHANGE MY TRUCK' : 'ADD WHAT FITS') + '</button>';
+        /* PROMINENCE FOLLOWS WHAT IS ACTUALLY NEXT.
+
+           Once a truck is on file, changing it is a rare errand — but it was
+           drawn as a full-width black slab, the same weight as SYNC ASSIGNED
+           ROUTE directly below it. Two equally loud buttons on one screen means
+           neither is the answer to "what do I do now".
+
+           Nothing moved and nothing was removed; the rare one is simply quiet
+           now. When there IS no truck on file, adding one is the next action
+           and keeps its weight. */
+        '<button type="button" class="btn ' + (ready ? 'btn--ghost btn--sm' : 'btn--dark') +
+          '" data-act="shared-truck-edit">' +
+          (ready ? 'Change my truck' : 'ADD WHAT FITS') + '</button>';
     } else {
       body =
         '<p class="small muted">The Operator plans Saturday from what each truck can carry. ' +
@@ -1778,13 +1789,26 @@ function panelHtml(routeName) {
       '</p>' +
       (st.online ? '' : '<div class="note note--warn small">OFFLINE — USING LAST DOWNLOADED ROUTE</div>') +
       '<button type="button" class="btn btn--dark" data-act="shared-sync">SYNC ASSIGNED ROUTE</button>' +
+      /* REFERENCE, NOT INSTRUCTION.
+
+         Three lines about browser storage sat at the same level as the button a
+         driver came here to press. It is worth keeping — a phone that clears
+         its storage mid-route is a real problem — but it is something you go
+         and read once, not something you re-read every Saturday. Folded away,
+         with the state itself still visible in the summary line so nothing is
+         hidden, only quieted. */
       (routeName === 'setup'
-        ? '<p class="small muted mb0" style="margin-top:10px">PHONE STORAGE: <strong>' +
-            (st.storagePersistent ? 'PERSISTENT' : 'NORMAL') + '</strong>' +
-            (st.storagePersistent
-              ? ' — this phone is set to keep your route and your progress.'
-              : ' — your route is saved on this phone, but the phone may clear it if storage runs low. Keep the app installed from the Home Screen.') +
-          '</p>'
+        ? '<details class="det small muted" style="margin-top:10px">' +
+            '<summary>Route saved on this phone' +
+              (st.storagePersistent ? '' : ' — tap to read') + '</summary>' +
+            '<p class="mb0" style="margin-top:6px">' +
+              (st.storagePersistent
+                ? 'This phone is set to keep your route and your progress.'
+                : 'Your route is saved on this phone, but the phone ' +
+                  'may clear it if storage runs low. ' +
+                  'Keep the app installed from the Home Screen.') +
+            '</p>' +
+          '</details>'
         : '') +
     '</div>');
   }

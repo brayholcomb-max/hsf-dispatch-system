@@ -198,11 +198,33 @@ try {
   console.log('\n== flow 1: APPROVE & SEND, from the actual control ==');
 
   await chrome.eval(`(function(){
-    document.querySelector('.tab[data-screen="routes"]').click();
+    (function(){
+        /* THE DAY HANGS OFF TODAY'S STAGE CARD SINCE 5.0H.36.
+
+           Getting there can take two renders — Today has to load before its
+           stage card exists — so this keeps trying until the day view's date
+           control is actually on screen. The old one-shot tab click could not
+           fail; this one can, so it says so rather than hanging. */
+        window.__onDay = false;
+        var tries = 0;
+        (function step(){
+          if (document.getElementById('routeDate')) { window.__onDay = true; return; }
+          var s = document.querySelector('[data-act="stage-go"]');
+          if (s) s.click();
+          else {
+            var home = document.querySelector('.tab[data-screen="today"]');
+            if (home) home.click();
+          }
+          if (++tries < 12) setTimeout(step, 700);
+        })();
+      })();
     return new Promise(function(r){setTimeout(function(){
-      var d=document.getElementById('routeDate');
-      d.value=${JSON.stringify(day)};
-      d.dispatchEvent(new Event('change'));
+      (function setDate(n){
+          var d = document.getElementById('routeDate');
+          if (!d) { if (n < 14) return void setTimeout(function(){ setDate(n+1); }, 600); return; }
+          d.value = ${JSON.stringify(day)};
+          d.dispatchEvent(new Event('change'));
+        })(0);
       setTimeout(function(){r(1);}, 3000);
     }, 800);});
   })()`);
@@ -287,11 +309,33 @@ try {
     if (p && !p.hidden) { document.getElementById('pinInput').value='3131';
       document.getElementById('pinBtn').click(); }
     return new Promise(function(r){setTimeout(function(){
-      document.querySelector('.tab[data-screen="routes"]').click();
+      (function(){
+        /* THE DAY HANGS OFF TODAY'S STAGE CARD SINCE 5.0H.36.
+
+           Getting there can take two renders — Today has to load before its
+           stage card exists — so this keeps trying until the day view's date
+           control is actually on screen. The old one-shot tab click could not
+           fail; this one can, so it says so rather than hanging. */
+        window.__onDay = false;
+        var tries = 0;
+        (function step(){
+          if (document.getElementById('routeDate')) { window.__onDay = true; return; }
+          var s = document.querySelector('[data-act="stage-go"]');
+          if (s) s.click();
+          else {
+            var home = document.querySelector('.tab[data-screen="today"]');
+            if (home) home.click();
+          }
+          if (++tries < 12) setTimeout(step, 700);
+        })();
+      })();
       setTimeout(function(){
-        var d=document.getElementById('routeDate');
-        d.value=${JSON.stringify(day)};
-        d.dispatchEvent(new Event('change'));
+        (function setDate(n){
+          var d = document.getElementById('routeDate');
+          if (!d) { if (n < 14) return void setTimeout(function(){ setDate(n+1); }, 600); return; }
+          d.value = ${JSON.stringify(day)};
+          d.dispatchEvent(new Event('change'));
+        })(0);
         setTimeout(function(){r(1);}, 3000);
       }, 900);
     }, 1800);});
@@ -678,7 +722,26 @@ try {
 
     /* Open ROUTES on the real page and land on the plan. */
     await chrome.eval(`(function(){
-      document.querySelector('.tab[data-screen="routes"]').click();
+      (function(){
+        /* THE DAY HANGS OFF TODAY'S STAGE CARD SINCE 5.0H.36.
+
+           Getting there can take two renders — Today has to load before its
+           stage card exists — so this keeps trying until the day view's date
+           control is actually on screen. The old one-shot tab click could not
+           fail; this one can, so it says so rather than hanging. */
+        window.__onDay = false;
+        var tries = 0;
+        (function step(){
+          if (document.getElementById('routeDate')) { window.__onDay = true; return; }
+          var s = document.querySelector('[data-act="stage-go"]');
+          if (s) s.click();
+          else {
+            var home = document.querySelector('.tab[data-screen="today"]');
+            if (home) home.click();
+          }
+          if (++tries < 12) setTimeout(step, 700);
+        })();
+      })();
       return new Promise(function(r){ setTimeout(function(){
         var d = document.getElementById('routeDate');
         if (d) { d.value = ${JSON.stringify(cDay)}; d.dispatchEvent(new Event('change')); }
@@ -943,11 +1006,33 @@ try {
       if (pc && !pc.hidden) { document.getElementById('pinInput').value='3131';
         document.getElementById('pinBtn').click(); }
       return new Promise(function(r){setTimeout(function(){
-        document.querySelector('.tab[data-screen="routes"]').click();
+        (function(){
+        /* THE DAY HANGS OFF TODAY'S STAGE CARD SINCE 5.0H.36.
+
+           Getting there can take two renders — Today has to load before its
+           stage card exists — so this keeps trying until the day view's date
+           control is actually on screen. The old one-shot tab click could not
+           fail; this one can, so it says so rather than hanging. */
+        window.__onDay = false;
+        var tries = 0;
+        (function step(){
+          if (document.getElementById('routeDate')) { window.__onDay = true; return; }
+          var s = document.querySelector('[data-act="stage-go"]');
+          if (s) s.click();
+          else {
+            var home = document.querySelector('.tab[data-screen="today"]');
+            if (home) home.click();
+          }
+          if (++tries < 12) setTimeout(step, 700);
+        })();
+      })();
         setTimeout(function(){
-        var d=document.getElementById('routeDate');
-        d.value=${JSON.stringify(wayneDay)};
-        d.dispatchEvent(new Event('change'));
+        (function setDate(n){
+          var d = document.getElementById('routeDate');
+          if (!d) { if (n < 14) return void setTimeout(function(){ setDate(n+1); }, 600); return; }
+          d.value = ${JSON.stringify(wayneDay)};
+          d.dispatchEvent(new Event('change'));
+        })(0);
         setTimeout(function(){
           var body = document.getElementById('eligBody');
           var text = body ? body.textContent : '';
@@ -1507,7 +1592,8 @@ try {
   await new Promise((r) => setTimeout(r, 1200));
 
   const opened = await chrome.eval(`(function(){
-    var t = document.querySelector('.tab[data-screen="routes"]');
+    var t = document.querySelector('[data-act="stage-go"]') ||
+            document.querySelector('.tab[data-screen="routes"]');
     if (!t) return 'NO_ROUTES_TAB';
     t.click();
     return 'CLICKED'; })()`);

@@ -116,9 +116,24 @@ try {
   /* All four phone-first functions, every viewport. Screens are measured at
      rest (scroll 0), then scrolled to the end for the trapped-under-nav check
      — coverage means unreachable, not merely below the fold. */
-  const SCREENS = ['today', 'orders', 'routes', 'money'];
+  /* The tab bar is three since 5.0H.36. The delivery day is measured too, but
+     it is reached the way a person reaches it — through TODAY's stage card —
+     so 'day' is a pseudo-screen here rather than a tab that no longer exists. */
+  const SCREENS = ['today', 'orders', 'money', 'day'];
   const measureScreen = (screen) => `(function(){
-    document.querySelector('.tab[data-screen="` + screen + `"]').click();
+    if ('` + screen + `' === 'day') {
+      var tries = 0;
+      (function step(){
+        if (document.getElementById('routeDate')) return;
+        var s = document.querySelector('[data-act="stage-go"]');
+        if (s) s.click();
+        else { var h = document.querySelector('.tab[data-screen="today"]'); if (h) h.click(); }
+        if (++tries < 10) setTimeout(step, 600);
+      })();
+    } else {
+      var tab = document.querySelector('.tab[data-screen="` + screen + `"]');
+      if (tab) tab.click();
+    }
     return new Promise(function(r){ setTimeout(function(){
       function rect(n){ var b = n.getBoundingClientRect();
         return { x: Math.round(b.x), y: Math.round(b.y),
@@ -300,13 +315,21 @@ try {
     }
     await chrome.eval(`(function(){
       var c = document.querySelector('[data-sheet-cancel], .sheet [data-act="sheet-cancel"]');
-      if (c) c.click(); else { var b=document.querySelector('.tab[data-screen="routes"]'); if(b) b.click(); }
+      if (c) c.click();
+      else { var b = document.querySelector('.tab[data-screen="today"]'); if (b) b.click(); }
       return 1; })()`);
 
     /* ROUTES → the eligibility board and the SUGGEST PLAN action. */
     const board = JSON.parse(await chrome.eval(`(function(){
-      var t = document.querySelector('.tab[data-screen="routes"]');
-      if (t) t.click();
+      /* Into the day the way Harlan goes: TODAY, then the stage card. */
+      var tries = 0;
+      (function step(){
+        if (document.getElementById('routeDate')) return;
+        var s = document.querySelector('[data-act="stage-go"]');
+        if (s) s.click();
+        else { var h = document.querySelector('.tab[data-screen="today"]'); if (h) h.click(); }
+        if (++tries < 10) setTimeout(step, 600);
+      })();
       return new Promise(function(res){setTimeout(function(){
         function box(sel){ var e=document.querySelector(sel); if(!e) return null;
           var b=e.getBoundingClientRect();

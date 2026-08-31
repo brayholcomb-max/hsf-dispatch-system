@@ -29,13 +29,16 @@
   <button type="button" id="lockBtn" class="btn btn--quiet btn--sm" hidden>Lock</button>
 </header>
 
-<!-- FOUR OPERATING FUNCTIONS, and only four.
+<!-- THREE THINGS, NOT FOUR.
 
-     This business has four jobs: work out what needs doing today, look after
-     the orders, get the trucks out, and make sure the money is right. Those are
-     the tabs. MORE was a fifth tab and it did not belong there — settings,
-     exports and learning are things you go and find, not things you switch to
-     while you are working. It is a header action now.
+     ROUTES was a tab, and a tab is a standing job — a fourth thing to check
+     every day whether or not anything was waiting in it. The delivery day is
+     not a separate job from the day: it is one card on TODAY that says which of
+     five things is true, and opens into the full day view when Harlan wants it.
+
+     What is left is what the owner actually described doing: see what needs me,
+     look after the orders, make sure the money came in. MORE is a header
+     action, not a tab, because settings and exports are things you go and find.
 
      PROBLEMS is not a tab either: TODAY already surfaces what needs a person,
      and a tab that is usually empty trains you to ignore it. -->
@@ -43,7 +46,6 @@
   <button type="button" class="tab tab--on" data-screen="today">
     <span class="tab-l">Today</span><span class="badge" id="todayBadge" hidden></span></button>
   <button type="button" class="tab" data-screen="orders"><span class="tab-l">Orders</span></button>
-  <button type="button" class="tab" data-screen="routes"><span class="tab-l">Routes</span></button>
   <button type="button" class="tab" data-screen="money"><span class="tab-l">Money</span></button>
 </nav>
 

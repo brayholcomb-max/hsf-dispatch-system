@@ -123,8 +123,24 @@ async function openTab(screen) {
   return r;
 }
 
+/* Harlan reaches the delivery day from TODAY's stage card since 5.0H.36 —
+   ROUTES is no longer a tab, because a tab is a standing job. Two renders may
+   be needed: Today has to load before its stage card exists. */
 async function openDay(d) {
-  if (await openTab('routes') !== 'OK') return 'NO_TAB';
+  if (await openTab('today') !== 'OK') return 'NO_TAB';
+  const reached = await chrome.eval(`(function(){
+    return new Promise(function(resolve){
+      var tries = 0;
+      (function step(){
+        if (document.getElementById('routeDate')) return resolve('OK');
+        var s = document.querySelector('[data-act="stage-go"]');
+        if (s) s.click();
+        if (++tries < 12) return void setTimeout(step, 700);
+        resolve('NO_STAGE_CARD');
+      })();
+    });
+  })()`);
+  if (reached !== 'OK') return reached;
   const set = await chrome.eval(`(function(){
     var el = document.getElementById('routeDate');
     if (!el) return 'NO_DATE';

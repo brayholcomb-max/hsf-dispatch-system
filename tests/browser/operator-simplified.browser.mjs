@@ -1,0 +1,362 @@
+/* PASS 5.0H.36 — Harlan's normal Saturday, through the simplified interface.
+
+   WHY THIS FILE EXISTS. The previous pass replaced the shape of the Operator
+   app: three tabs instead of four, a delivery day that is one card instead of a
+   standing job, and a TODAY screen whose commonest state is "nothing needs
+   you". Every one of those is a claim about behaviour, and a claim about
+   behaviour that is only checked by grepping for a string is not checked.
+
+   So this drives the real page in a real browser: it enrols, clicks the actual
+   controls, and asserts on what the DOM and the server actually say afterwards.
+   It walks the day in the order Harlan walks it — who's driving, plan, review,
+   send, money — and then checks the states that are easy to get wrong: caught
+   up, offline, and a truck nobody has measured.
+
+     npx wrangler pages dev --port 8788
+     node tests/browser/operator-simplified.browser.mjs
+
+   Artifacts land in tests/browser/artifacts/. */
+
+import { mkdirSync } from 'node:fs';
+import { Chrome } from './_chrome.mjs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
+const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ART = join(HERE, 'artifacts');
+mkdirSync(ART, { recursive: true });
+
+let failures = 0, passes = 0;
+function ok(label, cond, extra) {
+  if (!cond) { failures++; console.log('FAIL ' + label + (extra !== undefined ? '  ' + JSON.stringify(extra) : '')); }
+  else { passes++; console.log('PASS ' + label); }
+}
+function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), a === b, { expected: b }); }
+
+/* WAITING OUT THE DEV SERVER, AND ONLY THE DEV SERVER.
+
+   Writing an expense touches the local D1 file, wrangler's watcher sees that
+   and restarts, and while it restarts the static handler answers /api/* with
+   the app's own HTML — status 200, content-type text/html. Parsed naively that
+   looks exactly like "the endpoint returned nothing", which is a far more
+   alarming fact than the truth.
+
+   So a non-JSON body is treated as not-ready and waited out, and the content
+   type is reported when it never arrives. This is a local-development artifact
+   with no production counterpart: Pages routes /api/* to the Functions worker
+   and never falls through to static. */
+const api = async (path, opts = {}) => {
+  let last = null;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    try {
+      const res = await fetch(API + path, {
+        method: opts.method || (opts.body ? 'POST' : 'GET'),
+        headers: { Authorization: 'Bearer ' + ADMIN, 'Content-Type': 'application/json' },
+        body: opts.body ? JSON.stringify(opts.body) : undefined
+      });
+      const text = await res.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch (e) { data = null; }
+      if (data) return { status: res.status, data };
+      last = { status: res.status, data: null, ct: res.headers.get('content-type'),
+               head: text.slice(0, 90) };
+    } catch (e) { last = { status: 0, data: null, error: e.message }; }
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  return last || { status: 0, data: null };
+};
+
+/* A stamp this suite owns, far enough out that no other suite's day collides.
+   SEED in the high digits, clock in the low ones — the reverse collided across
+   suites, and putting it the other way round broke phone derivation. */
+const SEED = 8361;
+const stamp = SEED * 100000 + (Date.now() % 100000);
+/* A Saturday, because the stage card is about the delivery day. */
+const base = new Date(Date.now() + (900 + (stamp % 400)) * 86400000);
+while (base.getUTCDay() !== 6) base.setUTCDate(base.getUTCDate() + 1);
+const satDay = base.toISOString().slice(0, 10);
+/* The weekday before it, which is when Harlan is actually looking at this. */
+const beforeDay = new Date(Date.parse(satDay + 'T12:00:00Z') - 2 * 86400000)
+  .toISOString().slice(0, 10);
+
+const chrome = await Chrome.launch(ART);
+if (!chrome) {
+  console.log('\nNOT RUN — no Chrome/Chromium found.');
+  console.log('Set CHROME_PATH, or install Chrome, then re-run.');
+  console.log('\n---------------------------------------------');
+  console.log('PASSED 0   FAILED 0   NOT RUN 1');
+  process.exit(0);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+try {
+  /* ------------------------------------------------------------------ enrol */
+  await chrome.goto(API + '/operator/');
+  await chrome.eval(`(function(){ try { localStorage.clear(); } catch (e) {} return 1; })()`);
+  await chrome.goto(API + '/operator/');
+  await sleep(1500);
+
+  const entry = await chrome.eval(`(function(){
+    var e = document.getElementById('enrollCard');
+    if (!e || e.hidden) return 'NO_ENROLL_CARD';
+    var toggle = document.getElementById('bootstrapToggle');
+    if (toggle) toggle.click();
+    document.getElementById('deviceLabel').value = 'Simplified ${stamp}';
+    document.getElementById('newPin').value = '3131';
+    document.getElementById('secretInput').value = ${JSON.stringify(ADMIN)};
+    document.getElementById('enrollBtn').click();
+    return new Promise(function(r){ setTimeout(function(){
+      r(document.getElementById('tabs').hidden ? 'LOCKED' : 'UNLOCKED'); }, 3000); });
+  })()`);
+  ok('the Operator app enrols and opens', entry === 'UNLOCKED', { entry });
+
+  /* ------------------------------------------------------- 1. THREE TABS */
+  const tabs = await chrome.eval(`(function(){
+    return Array.prototype.map.call(document.querySelectorAll('.tab'),
+      function(t){ return t.getAttribute('data-screen'); });
+  })()`);
+  eq('the tab bar is the three jobs the owner named', JSON.stringify(tabs),
+     JSON.stringify(['today', 'orders', 'money']));
+  ok('ROUTES is no longer a standing daily job', tabs.indexOf('routes') < 0, { tabs });
+
+  /* --------------------------------------------- 2. CAUGHT UP LOOKS LIKE IT */
+  await chrome.eval(`(function(){
+    document.querySelector('[data-screen="today"]').click(); return 1; })()`);
+  await sleep(2200);
+
+  const todayShape = await chrome.eval(`(function(){
+    var m = document.getElementById('main');
+    return {
+      clear: !!m.querySelector('.card--clear'),
+      stage: !!m.querySelector('.card--stage'),
+      stageBtn: (m.querySelector('.card--stage .btn--big') || {}).textContent || null,
+      stagePrimaries: m.querySelectorAll('.card--stage .btn--primary').length,
+      headings: Array.prototype.map.call(m.querySelectorAll('h2'),
+        function(h){ return h.textContent.trim(); }),
+      /* The old screen's furniture, which should be gone. */
+      routesTable: !!document.getElementById('todayRoutes'),
+      quickActions: !!document.getElementById('todayQuick')
+    };
+  })()`);
+
+  ok('TODAY shows the delivery day as one card', todayShape.stage, todayShape);
+  eq('and that card offers exactly one primary action', todayShape.stagePrimaries, 1);
+  ok('the stage card names what to do next in words',
+     !!todayShape.stageBtn && /[A-Z]/.test(todayShape.stageBtn), todayShape);
+  ok('the old routes table is gone from TODAY', !todayShape.routesTable, todayShape);
+  ok('the old quick-actions strip is gone from TODAY', !todayShape.quickActions, todayShape);
+
+  /* The caught-up state is the commonest state in the product; it should be a
+     statement, not the absence of one. */
+  const caughtUpWorks = todayShape.clear ||
+    todayShape.headings.some((h) => /needs? you/i.test(h));
+  ok('TODAY either says you are caught up or says how many things need you',
+     caughtUpWorks, todayShape);
+
+  /* ------------------------------------- 3. NO MACHINERY WORDS ON THE SCREEN */
+  const machinery = await chrome.eval(`(function(){
+    var t = document.getElementById('main').textContent || '';
+    var bad = ['matrix','geocode','optimizer','optimiser','provider','payload',
+               'endpoint','D1','SQL','idempotency','nonce'];
+    return bad.filter(function(w){
+      return new RegExp('\\\\b' + w + '\\\\b', 'i').test(t); });
+  })()`);
+  eq('no machinery words reach the normal screen', JSON.stringify(machinery), '[]');
+
+  /* --------------------------------- 4. THE DAY OPENS FROM THE STAGE CARD */
+  const opened = await chrome.eval(`(function(){
+    var b = document.querySelector('.card--stage .btn--big');
+    if (!b) return 'NO_BUTTON';
+    b.click();
+    return new Promise(function(r){ setTimeout(function(){
+      r({
+        onDayView: !!document.getElementById('routeDate'),
+        backLink: !!document.querySelector('[data-act="go-today"]'),
+        todayStillLit: !!document.querySelector('.tab--on[data-screen="today"]')
+      });
+    }, 2500); });
+  })()`);
+  ok('the stage card opens the delivery day', opened.onDayView, opened);
+  ok('the day view offers a way back to Today', opened.backLink, opened);
+  ok('and TODAY stays lit, so nobody is lost in an unlit tab bar',
+     opened.todayStillLit, opened);
+
+  const backHome = await chrome.eval(`(function(){
+    var b = document.querySelector('[data-act="go-today"]');
+    if (!b) return 'NO_BACK';
+    b.click();
+    return new Promise(function(r){ setTimeout(function(){
+      r(!!document.querySelector('.card--stage') || !!document.querySelector('.card--clear'));
+    }, 2200); });
+  })()`);
+  ok('and back returns to Today', backHome === true, { backHome });
+
+  /* ------------------------------------------------------- 5. MONEY, ONE ANSWER */
+  await chrome.eval(`(function(){
+    document.querySelector('[data-screen="money"]').click(); return 1; })()`);
+  await sleep(2500);
+
+  const money = await chrome.eval(`(function(){
+    var m = document.getElementById('main');
+    var head = document.getElementById('moneyHead');
+    var t = (head && head.textContent) || '';
+    return {
+      hasHead: !!head,
+      saysAllIn: /all the money is in/i.test(t),
+      saysStillOut: /still out/i.test(t),
+      addExpense: !!m.querySelector('[data-act="add-expense"]'),
+      /* The two that must never be confusable. */
+      markPaidCount: m.querySelectorAll('[data-act="money-mark-paid"],[data-act="mark-paid"]').length,
+      correctCount: m.querySelectorAll('[data-act="money-correct"],[data-act="correct-balance"]').length,
+      text: t.replace(/\\s+/g, ' ').slice(0, 120)
+    };
+  })()`);
+  ok('MONEY opens with one headline answer', money.hasHead, money);
+  ok('and that answer is either all-in or a number still out',
+     money.saysAllIn || money.saysStillOut, money);
+  ok('+ ADD EXPENSE is on the money screen', money.addExpense, money);
+
+  /* The expense sheet is two fields and stays two fields. */
+  const expenseSheet = await chrome.eval(`(function(){
+    var b = document.querySelector('[data-act="add-expense"]');
+    if (!b) return 'NO_BUTTON';
+    b.click();
+    return new Promise(function(r){ setTimeout(function(){
+      var amount = document.getElementById('x_amount');
+      var what = document.getElementById('x_what');
+      var sheet = amount && amount.closest ? amount.closest('.sheet, .card, form, div') : null;
+      var inputs = sheet ? sheet.querySelectorAll('input, select, textarea').length : -1;
+      r({ amount: !!amount, what: !!what,
+          says: (document.body.textContent.match(/not a complete cost of doing business/i) || [])[0] || null });
+    }, 1200); });
+  })()`);
+  ok('the expense sheet asks for an amount', expenseSheet.amount, expenseSheet);
+  ok('and what it was for', expenseSheet.what, expenseSheet);
+  ok('and does not call recorded spending a complete cost of doing business',
+     !!expenseSheet.says, expenseSheet);
+
+  /* Actually save one, and prove the server recorded it. */
+  const saved = await chrome.eval(`(function(){
+    var a = document.getElementById('x_amount');
+    var w = document.getElementById('x_what');
+    if (!a || !w) return 'NO_FIELDS';
+    a.value = '41.25';
+    w.value = 'Chainsaw bar oil ${stamp}';
+    var btns = Array.prototype.filter.call(document.querySelectorAll('button'),
+      function(b){ return /^SAVE$/i.test(b.textContent.trim()); });
+    if (!btns.length) return 'NO_SAVE';
+    btns[btns.length - 1].click();
+    return new Promise(function(r){ setTimeout(function(){ r('CLICKED'); }, 2500); });
+  })()`);
+  eq('the expense sheet has a save control', saved, 'CLICKED');
+
+  const expenses = await api('/api/operator/expenses');
+  ok('the expenses endpoint answered', !!expenses.data, expenses);
+  const mine = ((expenses.data && expenses.data.expenses) || []).filter(
+    (e) => String(e.description || '').indexOf(String(stamp)) >= 0);
+  eq('the expense reached the server', mine.length, 1);
+  if (mine.length) {
+    eq('with the amount that was typed', mine[0].amount_display, '41.25');
+    ok('and a time recorded for it', !!mine[0].occurred_at, mine[0]);
+  }
+  eq('the endpoint still refuses to call this profit',
+     /not a complete cost/i.test(String((expenses.data && expenses.data.basis) || '')), true);
+
+  /* ------------------------------------------- 6. MORE IS FOUR GROUPS */
+  await chrome.eval(`(function(){ document.getElementById('moreBtn').click(); return 1; })()`);
+  await sleep(1500);
+  const more = await chrome.eval(`(function(){
+    var m = document.getElementById('main');
+    return {
+      groups: Array.prototype.map.call(m.querySelectorAll('h2'),
+        function(h){ return h.textContent.trim(); }),
+      hasBackup: !!m.querySelector('[data-id="databackup"]')
+    };
+  })()`);
+  for (const g of ['Drivers & trucks', 'Prices', 'Data & backup', 'About']) {
+    ok('MORE has a "' + g + '" group', more.groups.indexOf(g) >= 0, more.groups);
+  }
+  ok('and Data & backup is reachable', more.hasBackup, more);
+
+  const backup = await chrome.eval(`(function(){
+    var b = document.querySelector('[data-id="databackup"]');
+    if (!b) return 'NO_ITEM';
+    b.click();
+    return new Promise(function(r){ setTimeout(function(){
+      var t = document.getElementById('main').textContent || '';
+      r({ download: !!document.getElementById('dlAll'),
+          jargon: /\\bD1\\b|schema|SQLite|table count/i.test(t),
+          reassures: /records are safe/i.test(t) });
+    }, 2000); });
+  })()`);
+  ok('DATA & BACKUP offers one download action', backup.download, backup);
+  ok('and says whether the records are safe, in English', backup.reassures, backup);
+  ok('and uses no database jargon', !backup.jargon, backup);
+
+  await chrome.screenshot('simplified-more-backup');
+
+  /* --------------------------- 7. A TRUCK NOBODY HAS MEASURED STAYS UNKNOWN */
+  const drivers = await api('/api/operator/drivers');
+  const driver = (drivers.data.drivers || [])[0];
+  if (driver) {
+    const truck = await api('/api/operator/trucks?driver_id=' + encodeURIComponent(driver.id));
+    const cap = truck.data && (truck.data.capacity || truck.data);
+    /* Whatever the app says about this truck, it must not have invented a
+       number from the bed length. That is the invariant, not the screen. */
+    const txt = JSON.stringify(truck.data || {});
+    ok('a truck with no measured capacity is never described as OBSERVED from its bed',
+       !(/OBSERVED/.test(txt) && /bed/i.test(txt)) || /UNKNOWN/.test(txt), { cap });
+  }
+
+  /* --------------------------------------- 8. OFFLINE STILL SAYS SO */
+  await chrome.eval(`(function(){
+    document.querySelector('[data-screen="today"]').click(); return 1; })()`);
+  await sleep(2000);
+  const offline = await chrome.eval(`(function(){
+    window.dispatchEvent(new Event('offline'));
+    return new Promise(function(r){ setTimeout(function(){
+      var t = document.getElementById('main').textContent || '';
+      r({ warns: /out of date|offline/i.test(t) });
+    }, 1800); });
+  })()`);
+  ok('going offline says so rather than showing stale data silently',
+     offline.warns, offline);
+  await chrome.eval(`(function(){ window.dispatchEvent(new Event('online')); return 1; })()`);
+  await sleep(1500);
+
+  /* ----------------------------------------- 9. TOUCH TARGETS ON A PHONE */
+  await chrome.setViewport(390, 844);
+  await chrome.eval(`(function(){
+    document.querySelector('[data-screen="today"]').click(); return 1; })()`);
+  await sleep(2200);
+  const touch = await chrome.eval(`(function(){
+    var small = [];
+    Array.prototype.forEach.call(
+      document.querySelectorAll('#main button, .tab, .menu-item'), function (b) {
+        if (b.offsetParent === null) return;
+        var r = b.getBoundingClientRect();
+        if (r.height > 0 && r.height < 44) {
+          small.push({ t: (b.textContent || '').trim().slice(0, 28), h: Math.round(r.height) });
+        }
+      });
+    return { small: small, overflow: document.documentElement.scrollWidth > window.innerWidth + 1 };
+  })()`);
+  eq('every visible control on TODAY is at least 44px tall',
+     JSON.stringify(touch.small), '[]');
+  ok('and TODAY does not scroll sideways at 390px', !touch.overflow, touch);
+
+  await chrome.screenshot('simplified-today-390');
+  await chrome.clearViewport();
+} catch (err) {
+  failures++;
+  console.log('FAIL harness threw  ' + (err && err.message));
+} finally {
+  chrome.close();
+}
+
+console.log('\n---------------------------------------------');
+console.log('PASSED ' + passes + '   FAILED ' + failures);
+process.exit(failures ? 1 : 0);

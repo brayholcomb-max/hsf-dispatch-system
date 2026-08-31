@@ -130,13 +130,23 @@ async function openOperator() {
   return entered;
 }
 
+/* The day is reached from TODAY's stage card now, not from a ROUTES tab. */
 async function openDay(date) {
   const tab = await chrome.eval(`(function(){
-    var t = document.querySelector('.tab[data-screen="routes"]');
-    if (!t) return 'NO_TAB';
-    t.click(); return 'OK'; })()`);
-  if (tab !== 'OK') return tab;
-  await wait(1400);
+    var s = document.querySelector('[data-act="stage-go"]');
+    if (s) { s.click(); return 'OK'; }
+    var home = document.querySelector('.tab[data-screen="today"]');
+    if (!home) return 'NO_TAB';
+    home.click(); return 'WENT_HOME'; })()`);
+  if (tab === 'WENT_HOME') {
+    await wait(2600);
+    const second = await chrome.eval(`(function(){
+      var s = document.querySelector('[data-act="stage-go"]');
+      if (!s) return 'NO_STAGE_CARD';
+      s.click(); return 'OK'; })()`);
+    if (second !== 'OK') return second;
+  } else if (tab !== 'OK') return tab;
+  await wait(1800);
   const set = await chrome.eval(`(function(){
     var d = document.getElementById('routeDate');
     if (!d) return 'NO_DATE';
