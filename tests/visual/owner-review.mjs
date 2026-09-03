@@ -937,6 +937,46 @@ await chrome.eval(`(function(){
   try{localStorage.removeItem('hsf.op.draft');}catch(e){} return 1; })()`);
 await wait(800);
 
+/* ---- the map, as something a person uses (5.0H.54, Part 41) --------------
+   The map has been truthful for several passes and not usable. These two shots
+   are the difference: a map that gives itself the screen, and a map that stays
+   where the person put it after a refresh that used to snap it back. */
+await tab('today');
+await chrome.eval(`(function(){
+  var s=document.querySelector('[data-act="stage-go"]'); if(s){s.click(); return 'STAGE';}
+  var r=document.querySelector('[data-act="go-routes"]'); if(r){r.click(); return 'ROUTES';}
+  return 'NONE'; })()`);
+await wait(1200);
+await chrome.eval(`(function(){ var i=document.getElementById('routeDate'); if(!i) return 0;
+  i.value=${JSON.stringify(DAY)}; i.dispatchEvent(new Event('change',{bubbles:true})); return 1; })()`);
+await wait(4000);
+
+await chrome.eval(`(function(){
+  var b=document.querySelector('[data-act="map-expand"]'); if(b)b.click(); return !!b; })()`);
+await wait(1800);
+await shot('18-map-expanded', 'The map, given the screen',
+  { badge: false, expect: async () => {
+      const big = JSON.parse(String(await chrome.eval(`(function(){
+        var card=document.getElementById('mapCard'), c=document.getElementById('mapCanvas');
+        return JSON.stringify({
+          expanded: !!(card && card.classList.contains('mp-card--expanded')),
+          h: c ? Math.round(c.getBoundingClientRect().height) : 0,
+          vh: window.innerHeight,
+          zoom: c ? c.querySelectorAll('button[aria-label*="Zoom"]').length : 0
+        });
+      })()`)));
+      if (!big.expanded) return 'the map did not expand';
+      if (big.h < big.vh * 0.35) return 'expanded to only ' + big.h + 'px of ' + big.vh;
+      if (big.zoom < 2) return 'no visible zoom controls';
+      return true;
+    },
+    why: 'One finger drags it, pinch or +/− zooms, FIT DAY puts the whole ' +
+         'Saturday back. No route is moved off its real road to make two ' +
+         'colours easier to tell apart.' });
+await chrome.eval(`(function(){
+  var b=document.querySelector('[data-act="map-expand"]'); if(b)b.click(); return 1; })()`);
+await wait(1200);
+
 /* ---- 14: the one screen the launch runbook sends the owner to ------------
    `HSF_LAUNCH_RUNBOOK.md` says: when a Saturday looks wrong, open MORE →
    System health and read six lines. A screen a document promises has to be
