@@ -292,7 +292,14 @@ async function frame(focus) {
 }
 
 /* EVERY SHOT ASSERTS THE BADGE. */
-async function shot(id, title, { focus = null, expect = null, why = '', app = 'operator' } = {}) {
+/* `badge: false` — for a shot whose subject is NOT the TODAY screen.
+ *
+ * The tab-bar badge is asserted on every shot of TODAY, which is where it means
+ * something and where it has actually been wrong before. Asserting it on a
+ * photograph of the routes screen adds no coverage and couples a picture of the
+ * plan to the acknowledgement arithmetic of a fixture. TODAY shots keep the
+ * assertion; this only exempts the others. */
+async function shot(id, title, { focus = null, expect = null, why = '', app = 'operator', launch = false, badge = true } = {}) {
   if (ONLY && !id.startsWith(ONLY)) return null;
   await frame(focus);
   /* THE BADGE IS THE OPERATOR'S. The Driver app has no TODAY count and never
@@ -309,10 +316,23 @@ async function shot(id, title, { focus = null, expect = null, why = '', app = 'o
       } catch (e) { verdict0 = 'FAIL'; reason0 = String((e && e.message) || e).slice(0, 200); }
     }
     ok(id + ' — ' + title, verdict0 === 'PASS', reason0 || undefined);
-    shots.push({ id, title, file: 'tests/visual/artifacts/owner-review-v51/' + id + '.png',
+    shots.push({ id, title, launch, file: 'tests/visual/artifacts/owner-review-v51/' + id + '.png',
                  today_expected: 'n/a (Driver app)', today_on_screen: 'n/a',
                  today_kinds: [], verdict: verdict0, why: reason0 || why });
     return { verdict: verdict0, reason: reason0 };
+  }
+  if (!badge) {
+    await chrome.screenshot(id);
+    let v = 'PASS', r = null;
+    if (expect) {
+      try { const q = await expect(); if (q !== true) { v = 'FAIL'; r = typeof q === 'string' ? q : 'expectation not met'; } }
+      catch (e) { v = 'FAIL'; r = String((e && e.message) || e).slice(0, 200); }
+    }
+    ok(id + ' — ' + title, v === 'PASS', r || undefined);
+    shots.push({ id, title, launch, file: 'tests/visual/artifacts/owner-review-v51/' + id + '.png',
+                 today_expected: 'n/a (not the TODAY screen)', today_on_screen: 'n/a',
+                 today_kinds: [], verdict: v, why: r || why });
+    return { verdict: v, reason: r };
   }
   const server = await expectedToday();
   const onScreen = await badgeOnScreen(chrome);
@@ -335,7 +355,7 @@ async function shot(id, title, { focus = null, expect = null, why = '', app = 'o
     } catch (e) { verdict = 'FAIL'; reason = String((e && e.message) || e).slice(0, 200); }
   }
   ok(id + ' — ' + title, verdict === 'PASS', reason || undefined);
-  shots.push({ id, title, file: 'tests/visual/artifacts/owner-review-v51/' + id + '.png',
+  shots.push({ id, title, launch, file: 'tests/visual/artifacts/owner-review-v51/' + id + '.png',
                today_expected: expectedText, today_on_screen: String(onScreen),
                today_kinds: server.kinds, verdict, why: reason || why });
   return { verdict, reason };
@@ -386,6 +406,18 @@ for (let i = 0; i < 11; i++) {
 }
 ok('eleven website-shaped orders arrived', orderIds.length === 11, { got: orderIds.length });
 
+/* THE LAUNCH PACK STARTS HERE (5.0H.53, Part 18).
+   Eight compact shots of a healthy Saturday, in the order it actually happens,
+   taken from the same fixture as the review pack rather than a second one. The
+   first two only exist BEFORE the day is acknowledged and sent, so the Operator
+   is opened here rather than after. */
+await openOperator();
+await tab('today');
+await shot('L1-today-needs-you', 'A real morning: what actually needs Harlan, and nothing else',
+  { launch: true,
+    why: 'Eleven orders arrived overnight. The screen asks for acknowledgements ' +
+         'and says nothing else — no dashboard, no metrics, no warnings.' });
+
 /* ACKNOWLEDGED, THE WAY A REAL SATURDAY IS.
    Every order that reaches HSF gets an acknowledgement to the customer; the
    obligation exists until one is sent. A fixture that skips this leaves an
@@ -404,8 +436,13 @@ for (const id of orderIds) {
      t.environment >= 0, { environment: t.environment });
 }
 
-await openOperator();
+/* The acknowledgements went out through the API, behind this open page. The
+   two shots below photograph the ROUTES screen, not TODAY, so the tab-bar
+   badge is not their subject and is not asserted on them (`badge: false`).
+   Every shot of TODAY still asserts it. */
 await openDay(DAY);
+await shot('L2-whos-driving', 'Who can drive this Saturday',
+  { launch: true, badge: false, why: 'The first of the three decisions a Saturday needs.' });
 
 console.log('\n== planning it ==');
 await until('SUGGEST ASSIGNMENTS to exist', async () =>
@@ -424,6 +461,15 @@ const usedDrivers = ((offered.data && offered.data.plan && offered.data.plan.ass
   .map((a) => a.driver_id);
 ok('the optimizer chose how many drivers the day needs',
    usedDrivers.length >= 1 && usedDrivers.length <= 3, { used: usedDrivers.length });
+
+/* PLANNED, NOT YET SENT — the moment Harlan decides. */
+await chrome.eval(`(function(){var i=document.getElementById('routeDate');
+  if(i){i.dispatchEvent(new Event('change',{bubbles:true}));} return 1;})()`);
+await wait(2500);
+await shot('L3-planned-not-sent', 'The day HSF worked out, before anybody is told',
+  { launch: true, badge: false, focus: '#planBody',
+    why: 'Who carries whom, the barn trips, the promised times. Nothing has ' +
+         'gone to a driver yet.' });
 
 const approved = await api('/api/operator/plan', { body: {
   date: DAY, action: 'APPROVE_ALL', plan_id: offered.data.plan_id,
@@ -625,7 +671,7 @@ console.log('\n== the fifteen ==');
 const mapNow = () => api('/api/operator/route-map?date=' + DAY);
 
 await shot('01-map-all-drivers', 'The whole Saturday on real roads, with real driver dots',
-  { focus: '#mapCard', expect: async () => {
+  { launch: true,  focus: '#mapCard', expect: async () => {
       const m = await mapNow();
       const live = (m.data.drivers || []).filter((d) => d.live && d.live.position).length;
       if (!live) return 'no driver has a live position';
@@ -814,7 +860,7 @@ await shot('07-today-one-real-job', 'The only thing needing you is the load you 
 
 await tab('today');
 await shot('09-today-quiet', 'TODAY with the correct count for this Saturday',
-  { expect: async () => {
+  { launch: true,  expect: async () => {
       const t = await expectedToday();
       const badge = await badgeOnScreen(chrome);
       const want = t.on_screen_count === 0 ? '0' : String(t.on_screen_count);
@@ -829,7 +875,7 @@ await shot('09-today-quiet', 'TODAY with the correct count for this Saturday',
     } });
 
 await tab('money');
-await shot('13-money', 'The money for this Saturday', { focus: '#moneyCard' });
+await shot('13-money', 'The money for this Saturday', { launch: true,  focus: '#moneyCard' });
 
 /* ---- 14: the one screen the launch runbook sends the owner to ------------
    `HSF_LAUNCH_RUNBOOK.md` says: when a Saturday looks wrong, open MORE →
@@ -886,7 +932,7 @@ await tab('today');
   await tab('today');
   await openDay(DAY);
   await shot('11-route-repair', 'A driver dropped out after the day went out',
-    { focus: '#planCard', expect: async () => {
+    { launch: true,  focus: '#planCard', expect: async () => {
         if (!dropping) return 'this day only used one driver, so nothing could drop out';
         const p = await api('/api/operator/plan?date=' + DAY);
         if (!p.data.repair || !p.data.repair.needed) return 'the server did not notice the withdrawal';
@@ -1027,7 +1073,7 @@ await shot('10-driver-sharing-on', 'The driver’s own screen: one location stat
 await chrome.eval(`(function(){ window.location.hash = '#/stops'; HSFApp.render(); return 1; })()`);
 await wait(900);
 await shot('11-driver-reload', 'The driver’s route list, with the reload as a step on it',
-  { focus: '#main', app: 'driver', expect: async () => {
+  { launch: true,  focus: '#main', app: 'driver', expect: async () => {
       const t = String(await chrome.eval(`(function(){var m=document.getElementById('main');return m?m.innerText:'';})()`));
       if (!/LOAD \d+ OF \d+/i.test(t)) return 'the load bands are not on the route list: ' + t.slice(0, 140);
       if (!/BACK TO THE BARN|RELOAD/i.test(t)) return 'the reload is not a step on the list: ' + t.slice(0, 200);
@@ -1094,6 +1140,26 @@ const md = [
 ].join('\n');
 writeFileSync(join(ROOT, 'HSF_OWNER_REVIEW_v51.md'), md);
 console.log('\nwrote HSF_OWNER_REVIEW_v51.md');
+
+/* THE LAUNCH PACK (5.0H.53, Part 18). Eight shots of a Saturday that is going
+   RIGHT, in the order it happens — deliberately no broken states. The QA pack
+   above photographs the failures; this is the one to look at before launch. */
+{
+  const L = shots.filter((x) => x.launch);
+  const md2 = '# HSF launch screenshots\n\n' +
+    '*Eight shots of one healthy Saturday, in the order it happens. Generated ' +
+    'by `tests/visual/owner-review.mjs`. Invented customers at real public ' +
+    'addresses; no production data appears.*\n\n' +
+    '**No deliberately broken state is in this set.** The failure states are ' +
+    'photographed in `HSF_OWNER_REVIEW_v51.md`, which is a QA artefact.\n\n' +
+    L.map((x, i) => '## ' + (i + 1) + '. ' + x.title + '\n\n' +
+      '`' + x.file + '` — **' + x.verdict + '**' +
+      (x.why ? '\n\n' + x.why : '') + '\n').join('\n') +
+    '\n---\n\n*' + L.length + ' shots, ' +
+    L.filter((x) => x.verdict === 'PASS').length + ' passing.*\n';
+  writeFileSync(join(ROOT, 'HSF_LAUNCH_SCREENSHOTS.md'), md2);
+  console.log('wrote HSF_LAUNCH_SCREENSHOTS.md (' + L.length + ' launch shots)');
+}
 
 chrome.close();
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);
