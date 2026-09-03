@@ -34,6 +34,9 @@ dist/
 # Rebuildable from source; they make the repo enormous and add nothing.
 release/**/*.jsonl
 release/**/*_raw.jsonl
+# Wrangler server logs from the visual packs: ten thousand lines that change on
+# every run and document nothing. The release RESULTS json files are kept.
+release/*.log
 tools/overnight/runs/
 screenshots/**/*.png
 tests/browser/screenshots/

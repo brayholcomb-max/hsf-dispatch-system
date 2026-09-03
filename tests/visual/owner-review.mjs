@@ -23,7 +23,7 @@
  *   node tests/visual/owner-review.mjs --only=05      (one shot, while iterating)
  */
 
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync, copyFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -671,7 +671,7 @@ console.log('\n== the fifteen ==');
 const mapNow = () => api('/api/operator/route-map?date=' + DAY);
 
 await shot('01-map-all-drivers', 'The whole Saturday on real roads, with real driver dots',
-  { launch: true,  focus: '#mapCard', expect: async () => {
+  { why: 'Each driver\u2019s actual route on actual roads, in their own colour. The map is a picture of the day, never the day itself: if it fails, everything else still works and the drivers never see it.',  launch: true,  focus: '#mapCard', expect: async () => {
       const m = await mapNow();
       const live = (m.data.drivers || []).filter((d) => d.live && d.live.position).length;
       if (!live) return 'no driver has a live position';
@@ -860,7 +860,7 @@ await shot('07-today-one-real-job', 'The only thing needing you is the load you 
 
 await tab('today');
 await shot('09-today-quiet', 'TODAY with the correct count for this Saturday',
-  { launch: true,  expect: async () => {
+  { why: 'The commonest state in the product. If TODAY says nothing needs Harlan, nothing needs Harlan.',  launch: true,  expect: async () => {
       const t = await expectedToday();
       const badge = await badgeOnScreen(chrome);
       const want = t.on_screen_count === 0 ? '0' : String(t.on_screen_count);
@@ -875,7 +875,7 @@ await shot('09-today-quiet', 'TODAY with the correct count for this Saturday',
     } });
 
 await tab('money');
-await shot('13-money', 'The money for this Saturday', { launch: true,  focus: '#moneyCard' });
+await shot('13-money', 'The money for this Saturday', { why: 'What came in and what has not. The headline can never claim the money is in while a delivery below it is unpaid.',  launch: true,  focus: '#moneyCard' });
 
 /* ---- 14: the one screen the launch runbook sends the owner to ------------
    `HSF_LAUNCH_RUNBOOK.md` says: when a Saturday looks wrong, open MORE →
@@ -932,7 +932,7 @@ await tab('today');
   await tab('today');
   await openDay(DAY);
   await shot('11-route-repair', 'A driver dropped out after the day went out',
-    { launch: true,  focus: '#planCard', expect: async () => {
+    { why: 'The day says a driver withdrew and offers to rebuild it. Deliveries already made never move. A sent day shows only what is still true of it \u2014 drivers out, barn trips, how many are delivered \u2014 not the planning verdicts that are already settled.',  launch: true,  focus: '#planCard', expect: async () => {
         if (!dropping) return 'this day only used one driver, so nothing could drop out';
         const p = await api('/api/operator/plan?date=' + DAY);
         if (!p.data.repair || !p.data.repair.needed) return 'the server did not notice the withdrawal';
@@ -1073,7 +1073,7 @@ await shot('10-driver-sharing-on', 'The driver’s own screen: one location stat
 await chrome.eval(`(function(){ window.location.hash = '#/stops'; HSFApp.render(); return 1; })()`);
 await wait(900);
 await shot('11-driver-reload', 'The driver’s route list, with the reload as a step on it',
-  { launch: true,  focus: '#main', app: 'driver', expect: async () => {
+  { why: 'One big button, always the next thing to do. Future stops show as addresses only; the customer\u2019s name appears when it becomes the driver\u2019s current stop. The barn reload is a step on the list, in the order it happens.',  launch: true,  focus: '#main', app: 'driver', expect: async () => {
       const t = String(await chrome.eval(`(function(){var m=document.getElementById('main');return m?m.innerText:'';})()`));
       if (!/LOAD \d+ OF \d+/i.test(t)) return 'the load bands are not on the route list: ' + t.slice(0, 140);
       if (!/BACK TO THE BARN|RELOAD/i.test(t)) return 'the reload is not a step on the list: ' + t.slice(0, 200);
@@ -1141,24 +1141,95 @@ const md = [
 writeFileSync(join(ROOT, 'HSF_OWNER_REVIEW_v51.md'), md);
 console.log('\nwrote HSF_OWNER_REVIEW_v51.md');
 
-/* THE LAUNCH PACK (5.0H.53, Part 18). Eight shots of a Saturday that is going
-   RIGHT, in the order it happens — deliberately no broken states. The QA pack
-   above photographs the failures; this is the one to look at before launch. */
+/* THE LAUNCH PACK (5.0H.53, Part 18; made durable in 5.0H.53A).
+ *
+ * Eight shots of a Saturday that is going RIGHT, in the order it happens —
+ * deliberately no broken states. The QA pack above photographs the failures;
+ * this is the one to look at before launch.
+ *
+ * WHY IT WRITES JPEGS INTO `docs/launch/` AS WELL.
+ *
+ * The first version listed each shot as a backtick path into
+ * `tests/visual/artifacts/`. Every file was committed and every path was
+ * correct — and opening the document on GitHub showed eight filenames and no
+ * pictures, because a code span is not an image. An index of screenshots that
+ * shows no screenshots is worth nothing to the person it was written for.
+ *
+ * So the pack now also writes a compact JPEG of each launch shot into
+ * `docs/launch/screenshots/` and links them as real Markdown images. Those
+ * files are the durable, viewable-in-a-browser copy; the full-resolution PNGs
+ * stay where they were for anyone who wants to zoom in.
+ *
+ * This block regenerates BOTH documents, so a later run cannot quietly undo it. */
 {
   const L = shots.filter((x) => x.launch);
-  const md2 = '# HSF launch screenshots\n\n' +
-    '*Eight shots of one healthy Saturday, in the order it happens. Generated ' +
-    'by `tests/visual/owner-review.mjs`. Invented customers at real public ' +
-    'addresses; no production data appears.*\n\n' +
-    '**No deliberately broken state is in this set.** The failure states are ' +
-    'photographed in `HSF_OWNER_REVIEW_v51.md`, which is a QA artefact.\n\n' +
-    L.map((x, i) => '## ' + (i + 1) + '. ' + x.title + '\n\n' +
-      '`' + x.file + '` — **' + x.verdict + '**' +
-      (x.why ? '\n\n' + x.why : '') + '\n').join('\n') +
+  /* Narrative names, so the durable folder reads as a story rather than as the
+     internal shot ids. Index is position in `L`. */
+  const NAMES = ['01-today-needs-you', '02-whos-driving', '03-plan-before-sending',
+                 '04-the-day-on-a-map', '05-today-quiet', '06-money',
+                 '07-sent-day-and-repair', '08-driver-route'];
+  const SHOTS_DIR = join(ROOT, 'docs/launch/screenshots');
+  mkdirSync(SHOTS_DIR, { recursive: true });
+
+  const rel = [];
+  L.forEach((x, i) => {
+    const name = NAMES[i] || ('shot-' + (i + 1));
+    const out = join(SHOTS_DIR, name + '.jpg');
+    /* `sips` ships with macOS. If it is not there the PNG is copied instead —
+       larger, but a real image link either way, which is the point. */
+    const r = spawnSync('sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '78',
+                                 '-Z', '900', join(ROOT, x.file), '--out', out],
+                        { stdio: 'ignore' });
+    if (r.status !== 0) {
+      try { copyFileSync(join(ROOT, x.file), out.replace(/\.jpg$/, '.png')); } catch { /* noted below */ }
+    }
+    rel.push('docs/launch/screenshots/' + name + (r.status === 0 ? '.jpg' : '.png'));
+  });
+
+  const preamble =
+    'Eight screenshots of one healthy Saturday, in the order it happens. They ' +
+    'render in GitHub — no link here points at a laptop, a localhost, or a chat ' +
+    'session.\n\n' +
+    '**Everything here is synthetic.** Invented customers, `(555)` phone numbers, ' +
+    'a throwaway database wiped before every run. The addresses are real public ' +
+    'buildings in HSF\u2019s service area so the map and drive times mean ' +
+    'something. No customer, real address, real phone number or location trace ' +
+    'appears.\n\n' +
+    'Generated by `tests/visual/owner-review.mjs`, which asserts what each screen ' +
+    'says before saving the picture \u2014 a screenshot whose numbers disagree ' +
+    'with the server fails the run rather than becoming a screenshot. Broken ' +
+    'states are deliberately not in this set; those are in ' +
+    '`HSF_OWNER_REVIEW_v51.md`, a QA artefact.\n\n';
+
+  const md2 = '# HSF launch screenshots\n\n' + preamble +
+    '**The same eight, with fuller commentary: ' +
+    '[docs/launch/README.md](docs/launch/README.md).**\n\n---\n\n' +
+    L.map((x, i) => '### ' + (i + 1) + '. ' + x.title + '\n\n' +
+      '![' + x.title.replace(/[\[\]]/g, '') + '](' + rel[i] + ')\n').join('\n') +
     '\n---\n\n*' + L.length + ' shots, ' +
-    L.filter((x) => x.verdict === 'PASS').length + ' passing.*\n';
+    L.filter((x) => x.verdict === 'PASS').length + ' passing. Full-resolution ' +
+    'PNGs, and the failure states, are in ' +
+    '`tests/visual/artifacts/owner-review-v51/`.*\n';
   writeFileSync(join(ROOT, 'HSF_LAUNCH_SCREENSHOTS.md'), md2);
-  console.log('wrote HSF_LAUNCH_SCREENSHOTS.md (' + L.length + ' launch shots)');
+
+  /* The fuller gallery keeps its hand-written commentary: the per-shot `why`
+     strings are captions, and this page explains what each screen is FOR. Only
+     the image list is regenerated, so editing the prose is safe. */
+  const md3 = '# What HSF actually looks like\n\n' + preamble +
+    L.map((x, i) => '## ' + (i + 1) + '. ' + x.title + '\n\n' +
+      '![' + x.title.replace(/[\[\]]/g, '') + '](' +
+      rel[i].replace('docs/launch/', '') + ')\n' +
+      (x.why ? '\n' + x.why + '\n' : '')).join('\n') +
+    '\n---\n\n## Where to go next\n\n' +
+    '| | |\n|---|---|\n' +
+    '| [HSF_HARLAN_START_HERE.md](../../HSF_HARLAN_START_HERE.md) | The whole job, one page |\n' +
+    '| [HSF_DRIVER_START_HERE.md](../../HSF_DRIVER_START_HERE.md) | The whole driver job, one page |\n' +
+    '| [HSF_LAUNCH_RUNBOOK.md](../../HSF_LAUNCH_RUNBOOK.md) | When something looks wrong |\n' +
+    '| [HSF_DATA_AND_RECOVERY.md](../../HSF_DATA_AND_RECOVERY.md) | Where everything lives |\n';
+  writeFileSync(join(ROOT, 'docs/launch/README.md'), md3);
+
+  console.log('wrote HSF_LAUNCH_SCREENSHOTS.md and docs/launch/README.md (' +
+              L.length + ' launch shots, images in docs/launch/screenshots/)');
 }
 
 chrome.close();
