@@ -387,7 +387,12 @@ eq('one plan version exists, not two', commits.data.last_commit.plan_version, 1)
 
 /* A mutation racing an approval loses in the same way. */
 console.log('\n== a change racing an approval ==');
-const planC = await call('/api/operator/plan?date=' + day2);
+/* AN APPROVED DAY IS NOT AN OFFER (5.0H.51). An ordinary read of a sent day
+   returns the commitment and no approval token — that is the whole point of the
+   committed-plan work. Changing a sent day is a repair, and a repair asks for a
+   fresh plan explicitly. This block is about what happens when something
+   changes UNDER that fresh plan, so it asks for one. */
+const planC = await call('/api/operator/plan?date=' + day2 + '&replan=1');
 if (planC.data.plan) {
   /* Something changes AFTER the plan was issued. */
   await call('/api/operator/availability', {

@@ -741,3 +741,28 @@ mark { background: #ffe680; color: inherit; padding: 0 2px; border-radius: 3px; 
 .corrline select { flex: 1 1 40%; }
 .corrqty { width: 82px; }
 .corrx { min-height: 44px; padding: 0 12px; }
+
+/* WHERE YOU ARE — the driver's own view of location sharing (5.0H.50).
+   Quiet when on, because it is the normal state of a working route, and
+   never styled as an alarm: being located during work is not a problem. */
+.locrow { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line, #e5e7eb); }
+.locrow-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+.locdot { width: 10px; height: 10px; border-radius: 50%; background: #9ca3af; flex: 0 0 auto; }
+.locdot--on { background: #047857; box-shadow: 0 0 0 3px rgba(4, 120, 87, .15); }
+.locrow .rowcard-actions { margin-top: 8px; }
+
+/* ONE NEXT ACTION (5.0H.51). The shift line replaces a four-row table; the
+   status line replaces two hero cards. Healthy infrastructure is quiet. */
+.shiftline { margin: 4px 0 14px; }
+.shiftline-who { font-size: 20px; line-height: 1.2; }
+.shiftline-sub { color: #4b5563; font-size: 14px; margin-top: 2px; }
+.statline { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 8px; font-size: 13px; }
+.stat { display: inline-flex; align-items: center; gap: 5px; color: #4b5563; }
+.stat::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }
+.stat--ok::before { background: #047857; }
+.stat--attention::before { background: #b45309; }
+.stat--bad { color: #b91c1c; font-weight: 700; }
+.stat--bad::before { background: #b91c1c; }
+.locneed { margin-top: 10px; padding: 10px 12px; border-left: 4px solid #b45309;
+  background: #fffbeb; border-radius: 6px; }
+.locneed .rowcard-actions { margin-top: 8px; }

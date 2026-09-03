@@ -291,12 +291,21 @@ try {
   const durable = await chrome.eval(`(function(){
     var btn=document.querySelector('[data-act="approve-all"]');
     var okline=document.querySelector('.statusline.okline');
+    var repair=document.querySelector('[data-act="plan-repair"]');
     return JSON.stringify({ btnText: btn && btn.textContent.trim(),
-      btnDisabled: btn && btn.disabled, approved: okline && okline.textContent.trim().slice(0,90) });
+      btnDisabled: btn && btn.disabled, approvePresent: !!btn, repairPresent: !!repair,
+      approved: okline && okline.textContent.trim().slice(0,90) });
   })()`);
   const d1 = JSON.parse(durable);
   ok('the screen shows the approval durably', !!d1.approved, d1);
-  ok('and will not offer to approve it again', d1.btnDisabled === true, d1);
+  /* A SENT DAY OFFERS NO APPROVAL AT ALL (5.0H.51). It used to show the same
+     button greyed out, which is a weaker guarantee than not being there — a
+     disabled button is one attribute away from being pressed, and it kept the
+     screen looking like a form waiting to be submitted. Changing a sent day now
+     goes through the repair path, which is a different act with its own
+     confirmation. */
+  ok('and does not offer to approve it again', d1.approvePresent === false, d1);
+  ok('  offering the deliberate change instead', d1.repairPresent === true, d1);
 
   /* ======================================================================
      FLOW 2 — the approved state survives a full reload
@@ -344,11 +353,13 @@ try {
   const afterReload = JSON.parse(await chrome.eval(`(function(){
     var btn=document.querySelector('[data-act="approve-all"]');
     var okline=document.querySelector('.statusline.okline');
-    return JSON.stringify({ btnText: btn && btn.textContent.trim(),
-      btnDisabled: btn && btn.disabled, approved: okline && okline.textContent.trim().slice(0,90) });
+    var repair=document.querySelector('[data-act="plan-repair"]');
+    return JSON.stringify({ approvePresent: !!btn, repairPresent: !!repair,
+      approved: okline && okline.textContent.trim().slice(0,90) });
   })()`));
   ok('the approval evidence survives a reload', !!afterReload.approved, afterReload);
-  ok('and the button stays disabled', afterReload.btnDisabled === true, afterReload);
+  ok('and a reload does not resurrect the approve button',
+     afterReload.approvePresent === false, afterReload);
   artifacts.push(await chrome.screenshot('flow2-after-reload'));
 
   /* ======================================================================

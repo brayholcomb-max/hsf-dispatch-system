@@ -387,8 +387,21 @@ console.log('\n== no internal vocabulary reaches the screen ==');
   /* The plan card advertised the vendored solver by name and version. */
   ok('the plan does not name the engine that produced it',
     !/Engine: ' \+ esc\(pl\.engine\)/.test(op));
-  ok('  and states the real limitation instead',
-    /not from real[\s\S]{0,40}driving times/.test(op));
+  /* The limitation is still stated — once, and only when it is true. Six
+     restatements of "no road data" was what the 5.0H.48 screenshots found; the
+     wording moved, the honesty did not. */
+  ok('  and states the real limitation when road data is missing',
+    /Road data is unavailable/.test(op) &&
+    /checked against a map/.test(op));
+  /* The count that matters: the 5.0H.48 screenshots said this six times on one
+     screen. Matched on the phrase that survives the source's line breaks. */
+  ok('  said exactly once, not six times',
+    (op.match(/checked against a map/g) || []).length === 1,
+    (op.match(/checked against a map/g) || []).length);
+  ok('  and gated on the plan actually being degraded',
+    /var isDegraded = String\(pl\.travel_basis/.test(op));
+  ok('a road-aware plan says its stop order uses real driving times',
+    /Stop order uses real driving times/.test(op));
 
   /* A money card carried an internal versioning artifact. */
   ok('a money line does not carry a standards revision number',
@@ -424,6 +437,120 @@ console.log('\n== counts name their customers, controls name their effect ==');
     /does not assign anybody/.test(op));
   ok('the control that fills the day keeps the name',
     /SUGGEST ASSIGNMENTS<\/button>/.test(op));
+}
+
+/* ======================================================================
+   SATURDAY IS OVER CAPACITY — the words, and where they can appear (5.0H.45)
+   ====================================================================== */
+console.log('\n== the capacity decision speaks English ==');
+{
+  const op = read('operator/operator.js');
+
+  ok('the over-capacity card exists', /function overCapacityHtml/.test(op));
+  ok('and renders nothing at all when the day fits',
+    /if \(!rec \|\| !rec\.over_capacity\) return '';/.test(op));
+
+  /* Extract just the card so the vocabulary rule is tested against what a
+     person actually reads, not against the whole file. */
+  const start = op.indexOf('function overCapacityHtml');
+  const card = op.slice(start, op.indexOf('\n  function ', start + 10));
+  ok('  and it was found', card.length > 200, card.length);
+
+  for (const banned of ['penalty', 'objective', 'coefficient', 'oracle',
+                        'branch-and-bound', 'solver', 'heuristic']) {
+    ok('  the card never says "' + banned + '"',
+      !new RegExp(banned, 'i').test(card));
+  }
+  /* "score" appears in no user-facing string; checked separately because the
+     word is common enough to hide in a variable name. */
+  ok('  and never shows a numeric score',
+    !/score/i.test(card), 'score');
+
+  ok('it says how many deliveries can be made', /headline/.test(card));
+  ok('it gives a reason', /Why:/.test(card));
+  ok('it names the customers rather than order ids', /nameOf\(/.test(card));
+  ok('it offers moving them to another day',
+    /MOVE TO NEXT DELIVERY DAY/.test(card));
+  ok('and states outright that nothing is cancelled or sent',
+    /Nothing is cancelled and nobody is told anything/.test(card));
+
+  ok('a close call is offered as a choice, not decided silently',
+    /close_call/.test(card) && /the other option/i.test(card));
+
+  /* THE ECONOMIC LANGUAGE (5.0H.46). What HSF can actually measure is revenue
+     less driver pay. Calling that profit would overstate it by every cost
+     nobody has captured — wood, fuel, saws, the truck. */
+  const effect = op.slice(op.indexOf('function effectHtml'),
+                          op.indexOf('\n  function ', op.indexOf('function effectHtml') + 10));
+  ok('the effect line was found', effect.length > 200, effect.length);
+  ok('  and never says profit', !/profit/i.test(effect), effect.slice(0, 120));
+  ok('  it talks about driver pay and paid hours',
+    /driver pay/.test(effect) && /paid hours/.test(effect));
+  ok('  and compares against a real alternative rather than an absolute',
+    /next best option/.test(effect));
+
+  /* The action never sends the customer anything. */
+  const act = op.slice(op.indexOf('function deferCustomers'),
+                       op.indexOf('function afterDefer'));
+  ok('moving a customer does not message them',
+    !/sendDayBefore|\/operator\/comms/.test(act), act.slice(0, 200));
+  ok('and it asks before breaking a promise',
+    /needs_confirmation/.test(act));
+}
+
+/* ======================================================================
+   DEMAND & SUPPLY — an owner screen that refuses to guess (5.0H.47)
+   ====================================================================== */
+console.log('\n== the demand screen says only what HSF knows ==');
+{
+  const op = read('operator/operator.js');
+  const start = op.indexOf('function loadDemand');
+  const screen = op.slice(start, op.indexOf('\n  function ', start + 10));
+  ok('the demand screen exists', screen.length > 400, screen.length);
+
+  ok('it lives behind MORE, not on TODAY',
+    /{ id: 'demand',/.test(op) && !/demand/i.test(
+      op.slice(op.indexOf('function saturdayStageHtml'),
+               op.indexOf('function liveProgressHtml'))));
+
+  ok('it says how much wood is going out', /already promised/i.test(screen));
+  ok('  in cords', /stacked cords/.test(screen));
+  ok('  and carries the owner’s buying instruction', /d\.wood\.buying/.test(screen));
+
+  /* THE REFUSALS, on the screen and not only in the API. */
+  ok('it says the number is wood going OUT, not wood to buy',
+    /not wood to buy/i.test(screen), screen.slice(0, 200));
+  ok('  and that HSF does not count the barn',
+    /does not count what is already in the barn/i.test(screen));
+  ok('it never tells the owner how many cords to buy',
+    !/buy \d|cords needed|reorder/i.test(screen));
+  ok('it never names a new price',
+    !/raise .* to \$|\$\d+ instead/i.test(screen));
+  ok('and it says the app never changes a price on its own',
+    /never changes them, and never changes a price on/i.test(screen));
+
+  ok('moved customers are not called lost',
+    !/lost revenue|revenue lost/i.test(screen));
+  ok('and nothing on it is called profit', !/profit/i.test(screen));
+}
+
+/* The same rule, on the SERVER side. The Operator screen was clean and a
+   server-generated driver reason still said "larger truck (2.1 JE)" — found by
+   looking at the actual screen rather than at the file that was being guarded. */
+console.log('\n== and the server never says JE either ==');
+{
+  for (const f of ['functions/_lib/recommend.mjs',
+                   'functions/_lib/optimizer/adapter.mjs',
+                   'functions/api/operator/plan.js']) {
+    const src = read(f);
+    /* Only text destined for a person: a single-line quoted string with " JE"
+       as a bare unit. Comments explaining the model are not the concern, and an
+       apostrophe inside prose must not let a match run across paragraphs — so
+       the string may not contain a newline. */
+    const leaks = (src.match(/'[^'\n]*\d\s*JE[)\s][^'\n]*'/g) || [])
+      .filter((x) => !/Junior-equivalent/i.test(x));
+    ok(f + ' shows Juniors, not the internal unit', leaks.length === 0, leaks);
+  }
 }
 
 console.log('\n== what was fixed is what ships ==');

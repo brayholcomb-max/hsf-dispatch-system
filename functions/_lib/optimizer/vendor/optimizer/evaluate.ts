@@ -113,7 +113,19 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
   const fairnessPenalty =
     Math.max(0, spread - w.fairnessSpreadToleranceHours) * w.fairnessPenaltyPerHour;
   const softWindowPenalty = softMiss * w.softWindowPenaltyPerMinute;
-  const unassignedPenalty = sol.unassigned.length * w.unassignedOrderPenalty;
+  /* WHO gets left out is priced per customer, not per head.
+   *
+   * A flat penalty says every customer is worth exactly the same to leave
+   * behind, which is only true if HSF has no promises and no economics — and it
+   * has both. The per-stop figure comes from _lib/priority.mjs; a stop without
+   * one falls back to the flat number, so a caller that knows nothing about
+   * priority behaves exactly as it did before. */
+  const unassignedPenalty = sol.unassigned.reduce((n, stopIndex) => {
+    const stop = input.stops[stopIndex];
+    const own = stop && stop.deferPenalty;
+    return n + (own === null || own === undefined || !Number.isFinite(own)
+      ? w.unassignedOrderPenalty : own);
+  }, 0);
 
   const score =
     labor +

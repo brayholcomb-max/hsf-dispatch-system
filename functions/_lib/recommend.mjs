@@ -142,7 +142,12 @@ export function rankDrivers(evidence, { planDeltas = null, dayJuniorEquivalents 
         rank -= 30;
         reasons.push('larger truck (' + cap + ' Junior-equivalents) likely avoids a reload');
       } else if (cap >= 2) {
-        rank -= 15; reasons.push('larger truck (' + cap + ' JE)');
+        /* Juniors, not "JE". This sentence is read by a person: the app's
+           standing rule is that the optimizer's internal load unit never
+           reaches the Operator, and this line was the one place a
+           server-generated reason broke it — the line just above already says
+           it the right way. */
+        rank -= 15; reasons.push('larger truck (holds ' + cap + ' Juniors)');
       }
       if (e.truck.capacity_source !== 'OBSERVED') reasons.push('capacity is an estimate, not measured');
     } else {

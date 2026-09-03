@@ -253,6 +253,14 @@ export function routeShapeFromRemote(remote) {
   const r = (remote && remote.route) || {};
   return {
     loadCount: r.load_count == null ? 1 : Number(r.load_count),
+    /* Loads the Operator moved off the barn — usually none. Carried onto the
+       shift so the phone can say GO TO RELOAD and the address while it is
+       offline, which is exactly when a driver most needs to know where to go. */
+    loadPoints: Array.isArray(r.load_points) ? r.load_points.map((p) => ({
+      load_index: Number(p.load_index),
+      name: p.name || 'Reload point',
+      address: p.address || null
+    })) : [],
     capacityJe: r.capacity_je == null ? null : Number(r.capacity_je),
     stopOrderBasis: r.stop_order_basis || 'CAPACITY AND WORKLOAD SUGGESTION, NOT ROAD ORDER',
     routeVersion: r.version == null ? null : Number(r.version),
@@ -563,4 +571,23 @@ export function fetchLoads(date) {
 export function recordLoadEvent({ routeId, loadIndex, event, note, writeKey }) {
   return driverPost('/api/driver/load', {
     route_id: routeId, load_index: loadIndex, event, note, write_key: writeKey });
+}
+
+/* GATE 5: WHERE THE TRUCK IS (5.0H.50).
+
+   One door for the whole of location sharing — start, samples, stop, and the
+   read that tells a restarted app whether a session is still open. It is a
+   single function rather than four because `driver-location.mjs` must not learn
+   about device tokens: it knows about positions, this knows about the wire, and
+   neither knows about the other's problem.
+
+   The body is flattened onto the result because the location controller reasons
+   about the SERVER'S answer — keep sampling, stop, sample this often — and
+   should not have to reach through a transport envelope to find it. */
+export async function locationRequest(payload, method = 'POST') {
+  const res = method === 'GET'
+    ? await driverGet('/api/driver/location')
+    : await driverPost('/api/driver/location', payload);
+  if (res && res.ok) return { ok: true, ...(res.data || {}) };
+  return res || { ok: false, error: 'REQUEST_FAILED' };
 }

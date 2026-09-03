@@ -1,0 +1,238 @@
+/* REPAIRING A SATURDAY THAT IS ALREADY HAPPENING (5.0H.52, Parts 1–4).
+ *
+ * THE DEFECT THIS ENDS.
+ *
+ * A repair re-solved the whole day. That is right at eight in the morning and
+ * wrong at eleven: by then some deliveries have been made, and the optimizer —
+ * which has no notion of history — is free to hand a finished customer to
+ * somebody else. The approval then refuses it (PROTECTED_WORK_MOVED), correctly,
+ * and the owner is left with a driver who has dropped out and a repair that
+ * cannot be sent. The most realistic Saturday disruption there is had no
+ * software answer.
+ *
+ * THE FIX: THE SOLVER NEVER SEES THE PAST.
+ *
+ * Work is classified before anything is planned:
+ *
+ *   DONE      delivered, cancelled — immutable, and its driver is immutable
+ *   STARTED   the driver has arrived or parked — protected the same way, because
+ *             a customer watching a truck in their driveway is not a stop to be
+ *             reassigned
+ *   FUTURE    nobody has touched it — the only work a repair may move
+ *
+ * Only FUTURE work is given to the optimizer. DONE and STARTED work is carried
+ * through untouched, still attached to the driver who did it, and merged back in
+ * front of whatever the optimizer decides. The result is a whole day — every
+ * order present, so the approval's whole-day check passes — in which nothing
+ * that has happened can move.
+ *
+ * WHERE EACH DRIVER STARTS FROM (Part 3). A driver halfway through their route
+ * does not start the afternoon at the barn. The optimizer plans from the barn
+ * because that is where a load comes from, so the honest thing this file does is
+ * report each driver's true current position beside the plan rather than pretend
+ * the projection accounts for it. Repair times are labelled as estimates for
+ * drivers already out; the assignments — which is what a repair is for — are
+ * exact.
+ *
+ * WHAT THIS DELIBERATELY DOES NOT DO: touch money, touch completed history,
+ * invent a driver, or produce anything that is not offered to a person before it
+ * takes effect. */
+
+import { loadInputs, dayTravelMatrix } from './day-inputs.mjs';
+import { buildOptInput, recommendPlan, defaultAssumptions } from './optimizer/adapter.mjs';
+import { judgeOrders } from './priority.mjs';
+import { commitmentInterval } from './commitments.mjs';
+import { committedPlan } from './committed-plan.mjs';
+
+/* Events that mean a driver has begun this customer. Arriving is enough: the
+   truck is there and the customer has seen it. */
+const STARTED_EVENTS = ['ARRIVED', 'PARKED', 'DELIVERED', 'PAYMENT', 'COMPLETE'];
+
+/**
+ * Classify every stop on a committed day.
+ *
+ * Returns a map of order_id → { state, driver_id, driver_name, stop_sequence,
+ * load_index } where state is DONE | STARTED | FUTURE.
+ */
+export async function classifyWork(db, date) {
+  const byOrder = new Map();
+
+  const { results: stops = [] } = await db.prepare(
+    `SELECT s.id AS stop_id, s.order_id, s.status, s.stop_sequence, s.load_index,
+            r.driver_id, d.display_name AS driver_name
+       FROM route_stops s
+       JOIN routes r ON r.id = s.route_id
+       JOIN drivers d ON d.id = r.driver_id
+      WHERE r.route_date = ? AND r.status = 'APPROVED'
+      ORDER BY s.stop_sequence`
+  ).bind(date).all().catch(() => ({ results: [] }));
+  if (!stops.length) return byOrder;
+
+  /* WHO HAS BEEN STARTED. One query for the day rather than one per stop: a
+     Saturday has a dozen stops and a repair should not cost a dozen round
+     trips. */
+  const started = new Set();
+  {
+    const ids = stops.map((s) => s.stop_id);
+    for (let i = 0; i < ids.length; i += 80) {
+      const slice = ids.slice(i, i + 80);
+      const marks = slice.map(() => '?').join(',');
+      const { results = [] } = await db.prepare(
+        `SELECT DISTINCT route_stop_id FROM completion_events
+          WHERE route_stop_id IN (${marks})
+            AND event_type IN (${STARTED_EVENTS.map(() => '?').join(',')})`
+      ).bind(...slice, ...STARTED_EVENTS).all().catch(() => ({ results: [] }));
+      for (const r of results) started.add(r.route_stop_id);
+    }
+  }
+
+  for (const s of stops) {
+    const done = String(s.status).toUpperCase() === 'COMPLETE' ||
+                 String(s.status).toUpperCase() === 'CANCELED';
+    byOrder.set(s.order_id, {
+      stop_id: s.stop_id,
+      state: done ? 'DONE' : (started.has(s.stop_id) ? 'STARTED' : 'FUTURE'),
+      driver_id: s.driver_id,
+      driver_name: s.driver_name,
+      stop_sequence: Number(s.stop_sequence),
+      load_index: s.load_index === null || s.load_index === undefined ? 1 : Number(s.load_index),
+      status: s.status
+    });
+  }
+  return byOrder;
+}
+
+/**
+ * Build a repair for a day that is already under way.
+ *
+ * Returns null when there is nothing committed to repair. Otherwise a
+ * plan-shaped object plus the summary a person needs to decide on it.
+ */
+export async function repairPlan(db, env, date, { syntheticRoad = false } = {}) {
+  const committed = await committedPlan(db, date);
+  if (!committed) return null;
+
+  const work = await classifyWork(db, date);
+  const fixed = [...work.entries()].filter(([, w]) => w.state !== 'FUTURE');
+  const fixedIds = new Set(fixed.map(([orderId]) => orderId));
+
+  const inputs = await loadInputs(db, date);
+  const { std, planDrivers, trucks } = inputs;
+
+  /* THE SOLVER NEVER SEES THE PAST. */
+  const futureOrders = inputs.orders.filter((o) => !fixedIds.has(o.id));
+
+  /* A driver who has withdrawn is not available to carry future work — that is
+     usually the whole reason a repair is happening. `loadInputs` already filters
+     to drivers who said YES, so this is simply what it returns now. */
+  const availableIds = new Set(planDrivers.map((d) => d.id));
+
+  let futurePlan = null;
+  if (futureOrders.length) {
+    const judgements = await judgeOrders(db, futureOrders, date, commitmentInterval);
+    const matrix = await dayTravelMatrix(env, db, futureOrders, { syntheticRoad });
+    futurePlan = recommendPlan(buildOptInput({
+      orders: futureOrders, drivers: planDrivers, trucks,
+      availability: inputs.availability, standards: std,
+      loadPoint: { id: 'barn', name: 'The barn' },
+      assumptions: defaultAssumptions(), matrix, judgements
+    }), { judgements });
+  }
+
+  /* ---- MERGE: fixed work first, then whatever the optimizer decided ---- */
+  const byDriver = new Map();
+  const ensure = (driverId, driverName) => {
+    if (!byDriver.has(driverId)) {
+      byDriver.set(driverId, { driver_id: driverId, driver_name: driverName || null, stops: [] });
+    }
+    return byDriver.get(driverId);
+  };
+
+  /* Fixed work keeps its driver and its order. */
+  for (const [orderId, w] of fixed) {
+    ensure(w.driver_id, w.driver_name).stops.push({
+      order_id: orderId, fixed: true, state: w.state,
+      was_sequence: w.stop_sequence, load_index: w.load_index
+    });
+  }
+  for (const a of byDriver.values()) {
+    a.stops.sort((x, y) => (x.was_sequence || 0) - (y.was_sequence || 0));
+  }
+
+  /* Future work goes wherever the optimizer put it. */
+  const nameOf = new Map(planDrivers.map((d) => [d.id, d.display_name]));
+  for (const a of (futurePlan && futurePlan.assignments) || []) {
+    const target = ensure(a.driver_id, a.driver_name || nameOf.get(a.driver_id));
+    for (const st of (a.stops || []).slice()
+      .sort((x, y) => (x.stop_sequence || 0) - (y.stop_sequence || 0))) {
+      target.stops.push({ ...st, fixed: false, state: 'FUTURE' });
+    }
+  }
+
+  /* Renumber, because the merged day is a new sequence. */
+  const assignments = [...byDriver.values()].map((a) => ({
+    driver_id: a.driver_id,
+    driver_name: a.driver_name,
+    stops: a.stops.map((st, i) => ({ ...st, stop_sequence: i + 1 }))
+  })).filter((a) => a.stops.length > 0);
+
+  /* ---- WHAT THIS CHANGES, in the terms a person decides in ---- */
+  const wasDriver = new Map();
+  for (const a of committed.assignments) {
+    for (const st of a.stops) wasDriver.set(st.order_id, a.driver_name || a.driver_id);
+  }
+  const nowDriver = new Map();
+  for (const a of assignments) {
+    for (const st of a.stops) nowDriver.set(st.order_id, a.driver_name || a.driver_id);
+  }
+  const customerOf = new Map();
+  for (const a of committed.assignments) {
+    for (const st of a.stops) customerOf.set(st.order_id, st.customer_name);
+  }
+  for (const o of inputs.orders) if (!customerOf.has(o.id)) customerOf.set(o.id, o.customer_name);
+
+  const moves = [];
+  for (const [orderId, to] of nowDriver) {
+    const from = wasDriver.get(orderId);
+    if (!from) moves.push({ order_id: orderId, who: customerOf.get(orderId), from: null, to, kind: 'JOINS' });
+    else if (from !== to) moves.push({ order_id: orderId, who: customerOf.get(orderId), from, to, kind: 'MOVES' });
+  }
+  /* A CUSTOMER WHO WILL NOT FIT IS NAMED. The fallback printed an order id —
+     "1 customer(s) will not fit: ord_6ae3abc747ac..." — which tells the owner
+     nothing about who they have to ring. Every order on the day is in
+     `inputs.orders`, so there is always a name to use. */
+  const orderName = new Map(inputs.orders.map((o) => [o.id, o.customer_name]));
+  const unplaced = ((futurePlan && futurePlan.unassigned) || []).map((u) => ({
+    order_id: u.order_id,
+    who: u.customer_name || customerOf.get(u.order_id) || orderName.get(u.order_id) || 'A customer'
+  }));
+
+  /* THE INVARIANT, CHECKED RATHER THAN ASSUMED. If this ever fails the repair
+     is not offered: it would be refused by the approval anyway, and a proposal
+     that cannot be sent is worse than none. */
+  const protectedMoved = moves.filter((m) => fixedIds.has(m.order_id));
+
+  return {
+    date,
+    /* The plan, in the shape the approval accepts. */
+    assignments,
+    /* Everything a person needs to decide, and nothing about the solver. */
+    summary: {
+      fixed_count: fixed.length,
+      done_count: fixed.filter(([, w]) => w.state === 'DONE').length,
+      started_count: fixed.filter(([, w]) => w.state === 'STARTED').length,
+      future_count: futureOrders.length,
+      moves,
+      unplaced,
+      drivers_after: assignments.length,
+      /* True when the repair is safe to offer. */
+      sendable: protectedMoved.length === 0 && unplaced.length === 0,
+      protected_moved: protectedMoved,
+      /* Times for a driver already on the road are projections from a plan that
+         starts at the barn; the assignment is exact and the clock is not. */
+      times_are_estimates: fixed.length > 0
+    },
+    available_drivers: [...availableIds],
+    committed
+  };
+}

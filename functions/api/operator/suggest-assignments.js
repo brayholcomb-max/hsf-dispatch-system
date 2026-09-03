@@ -27,7 +27,7 @@
 
      POST { date, write_key?, replace_draft? } */
 
-import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mjs';
+import { handler, ok, badRequest, readJson, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
@@ -36,6 +36,12 @@ import { DRIVES_SQL_BARE } from '../../_lib/roles.mjs';
 import { defaultAssumptions, juniorEquivalent, serviceMinutesForItems }
   from '../../_lib/optimizer/adapter.mjs';
 import { packLoads } from '../../_lib/loads.mjs';
+import { buildOptInput, recommendPlan } from '../../_lib/optimizer/adapter.mjs';
+import { judgeOrders } from '../../_lib/priority.mjs';
+import { loadInputs } from '../../_lib/day-inputs.mjs';
+import { commitmentInterval } from '../../_lib/commitments.mjs';
+import { computeTravelMatrix } from '../../_lib/geo-adapter.mjs';
+import { homeBasePoint } from '../../_lib/home-base.mjs';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const LABOR_RATE_CENTS_PER_HOUR = 1600;
@@ -63,18 +69,26 @@ export const onRequestPost = handler(async (context) => {
   const std = await getActiveStandards(db);
   const assumptions = defaultAssumptions();
 
-  /* ---- what is on this day ---- */
-  const { results: orders = [] } = await db.prepare(
-    `SELECT o.id, o.customer_name, o.package, o.custom_pieces, o.service,
-            o.amount_due_cents, o.time_commitment, o.preferred_driver_id,
-            o.order_status
-       FROM orders o
-      WHERE COALESCE(o.planned_date, o.requested_date) = ?
-        AND o.archived_at IS NULL AND o.pre_cutover = 0
-        AND o.order_status NOT IN ('CANCELED', 'COMPLETED')
-        AND o.practice_session_id IS NULL
-      ORDER BY o.created_at ASC`
-  ).bind(date).all();
+  /* ---- what is on this day ----
+
+     THE SAME EIGHT ORDERS THE PLAN SCREEN SEES (5.0H.48B, Part 4).
+
+     This ran its own query, and it named its columns: id, customer_name,
+     package, custom_pieces, service, amount, time_commitment, preferred driver,
+     status. It did NOT select the ADDRESS.
+
+     The optimizer was therefore handed the day's customers with nowhere to
+     drive to. It built a travel matrix over empty strings, planned a day
+     against distances that did not exist, and wrote the result into the draft —
+     while the plan screen, whose query does select the address, planned the
+     real day. Five and three on the board, four and four on the plan beside it,
+     from one database, one second apart.
+
+     Nothing in that was a solver disagreement. It was two hand-written column
+     lists, one of which was missing a field, in two files that nobody read side
+     by side. The list lives in _lib/day-inputs.mjs now, exactly once. */
+  const dayInputs = await loadInputs(db, date);
+  const orders = dayInputs.orders;
 
   if (!orders.length) {
     return ok({ suggested: false, placed: 0, unplaced: [],
@@ -125,16 +139,15 @@ export const onRequestPost = handler(async (context) => {
     placed.filter((p) => p.route_status !== 'APPROVED').map((p) => [p.order_id, p]));
 
   /* ---- who can carry it ---- */
-  const { results: drivers = [] } = await db.prepare(
-    `SELECT d.id, d.display_name, d.training_status,
-            (SELECT response FROM driver_availability a
-              WHERE a.driver_id = d.id AND a.delivery_date = ?) AS availability,
-            (SELECT COUNT(*) FROM driver_devices dv
-              WHERE dv.driver_id = d.id AND dv.active = 1) AS connected_devices
-       FROM drivers d
-      WHERE d.active = 1 AND ${DRIVES_SQL_BARE} AND d.practice_session_id IS NULL
-      ORDER BY d.display_name`
-  ).bind(date).all();
+  /* WHO MAY BE PLANNED WITH comes from _lib/day-inputs.mjs, which is the same
+     list the plan screen is built from. This endpoint used to ask its own
+     question — READY training and a connected phone, which the plan screen did
+     not require — so the draft it wrote and the plan shown beside it were
+     different days. See the note on planDrivers there. */
+  const drivers = dayInputs.planDrivers.map((d) => ({
+    id: d.id, display_name: d.display_name, training_status: d.training_status,
+    availability: 'YES', connected_devices: d.connected_devices
+  })).sort((a, b) => String(a.display_name).localeCompare(String(b.display_name)));
 
   const trucks = await trucksByDriver(db);
 
@@ -191,129 +204,147 @@ export const onRequestPost = handler(async (context) => {
     return packLoads(items, driver.capacity).loads;
   };
 
-  /* ---- THE PLACEMENT RULE ----
+  /* ---- THE PLACEMENT IS THE PLAN (5.0H.48) ----
 
-     Deliberately simple, and deliberately explainable to Harlan in one sentence:
-     the biggest orders go first, and each one goes to the driver who can take
-     it without starting a new trip to the barn, choosing the emptiest such
-     truck. Only if nobody can take it without a reload does it go to whoever
-     adds the least new work.
+     This used to be its own placer: biggest-order-first, into the emptiest
+     truck that could take it without a new barn trip. Simple, explainable, and
+     — this was the problem — a COMPLETELY DIFFERENT ANSWER from the one the
+     optimizer produces.
 
-     Biggest-first matters: placing three small orders before a Senior can leave
-     no truck with room for the Senior, when a different order would have
-     produced a day with no reloads at all. It is not optimal in the
-     mathematical sense and it is not trying to be — Part 10 asks for a
-     sensible, stable balance, not a solver Harlan cannot predict. */
-  const toPlace = orders
-    .filter((o) => !approvedOrderIds.has(o.id))
-    .map((o) => ({ order: o, ...demand(o) }))
-    .sort((a, b) => {
-      /* A promised time first, then the heaviest — a customer who was told
-         "before 11" is the constraint that cannot be recovered later. */
-      const ac = String(a.order.time_commitment || '').trim() ? 1 : 0;
-      const bc = String(b.order.time_commitment || '').trim() ? 1 : 0;
-      if (ac !== bc) return bc - ac;
-      return b.je - a.je;
-    });
+     Both ran when Harlan tapped PLAN SATURDAY. The screen showed the
+     optimizer's summary above this placer's draft, so "2 DRIVERS USED" sat on
+     top of three driver route cards, and there was no way for a person to tell
+     which half was about to be sent. (The answer was the optimizer's: approval
+     has always committed the plan artifact. That made it a lie rather than a
+     malfunction, which is worse.)
 
+     There is one planner now. This endpoint asks the same optimizer the plan
+     screen asks, and writes ITS answer into the draft — so the summary, the
+     route cards, the assignment board and the approved day are all the same
+     day, by construction rather than by two algorithms happening to agree.
+
+     Everything around it is unchanged: still a draft, still never touches an
+     approved route, still refuses to guess at capacity, still idempotent. */
+  /* Whoever could not be placed, and whoever went onto a truck nobody has
+     measured. Both are reported rather than hidden. */
   const unplaced = [];
-  /* Orders placed on a truck nobody has measured. Never called a fit. */
   const provisional = [];
-  for (const item of toPlace) {
-    /* A STOP BIGGER THAN THE WHOLE TRUCK CAN NEVER BE LOADED.
 
-       Division hides this completely — it reports a comfortable load count for
-       a customer nobody can carry. Checked against the biggest evidenced truck
-       available, and reported rather than placed. */
-    /* PROVEN FIT FIRST. Only drivers with evidenced capacity can be said to fit
-       anything; an unmeasured truck is a fallback, never a match. */
-    const measured = fleet.filter((f) => f.capacity_known);
-    const anyTruckFits = measured.some((f) => item.je <= f.capacity + 0.0001);
+  const judgements = await judgeOrders(db, orders, date, commitmentInterval);
 
-    const fits = anyTruckFits
-      ? measured.filter((f) => item.je <= f.capacity + 0.0001 &&
-          loadsOf(f, item.je) <= Math.max(1, loadsOf(f)))
-      : [];
-    let chosen = null;
+  /* Same gate and same shape as plan.js — see test-controls.test.mjs. */
+  const roadHeader = testControlsEnabled(context.env)
+    ? context.request.headers.get('X-HSF-Test-Road') : null;
 
-    if (fits.length) {
-      /* Preferred driver wins only among trucks it actually fits in. */
-      const preferred = fits.find((f) => f.driver_id === item.order.preferred_driver_id);
-      /* BALANCE AMONG THE ONES THAT FIT (Part 10).
+  const barnPoint = await homeBasePoint(db);
+  let matrix = null;
+  if (barnPoint) {
+    const road = await computeTravelMatrix(context.env, db,
+      [barnPoint, ...orders.map((o) => ({ address: o.address || '' }))],
+      { mode: 'ROAD_NETWORK', syntheticRoad: roadHeader === '1' });
+    if (road && road.ok && road.matrix) matrix = road.matrix;
+  }
 
-         Every driver in `fits` can take this order without a new trip to the
-         barn, so choosing between them is purely about the shape of the day.
-         Sorting by "most room left" filled one truck to the brim before
-         touching the next and produced 9/5/3/3/2 across five drivers — legal,
-         and an unpleasant Saturday for one person. Fewest stops first spreads
-         the work without ever risking a reload, because the reload question was
-         already settled by the filter above. */
-      chosen = preferred || fits.sort((a, b) => {
-        if (a.stops.length !== b.stops.length) return a.stops.length - b.stops.length;
-        if (Math.abs(a.minutes - b.minutes) > 1) return a.minutes - b.minutes;
-        const ra = a.capacity - (packLoads(
-          a.stops.map((id) => ({ id, je: a.jeById.get(id) || 0 })), a.capacity)
-          .perLoad.slice(-1)[0] || 0);
-        const rb = b.capacity - (packLoads(
-          b.stops.map((id) => ({ id, je: b.jeById.get(id) || 0 })), b.capacity)
-          .perLoad.slice(-1)[0] || 0);
-        return rb - ra;
-      })[0];
-    } else if (anyTruckFits) {
-      /* Nobody has room on the current trip. Take the smallest new burden —
-         which is a reload, and it is reported as one. */
-      const able = measured.filter((f) => item.je <= f.capacity + 0.0001);
-      chosen = able.slice().sort((a, b) => {
-        const la = loadsOf(a, item.je), lb = loadsOf(b, item.je);
-        if (la !== lb) return la - lb;
-        return a.minutes - b.minutes;
-      })[0];
-    } else {
-      /* NOTHING EVIDENCED CAN TAKE IT. An unmeasured truck can hold it as far
-         as anybody knows, and putting it there lets Harlan finish organising the
-         day — provided the system says, loudly and everywhere, that it is
-         provisional and that approval will refuse until the truck is recorded. */
-      const unmeasured = fleet.filter((f) => !f.capacity_known);
-      chosen = unmeasured.slice().sort((a, b) => {
-        if (a.stops.length !== b.stops.length) return a.stops.length - b.stops.length;
-        return a.minutes - b.minutes;
-      })[0] || null;
+  const planInput = buildOptInput({
+    orders, drivers: drivers.filter((d) => fleet.some((f) => f.driver_id === d.id)),
+    trucks: [...trucks.values()],
+    availability: drivers.map((d) => ({ driver_id: d.id, response: d.availability })),
+    standards: std, loadPoint: { id: 'barn', name: 'The barn' },
+    assumptions, matrix, judgements
+  });
+  const plan = recommendPlan(planInput, { judgements });
+
+  const byDriverId = new Map(fleet.map((f) => [f.driver_id, f]));
+  for (const a of (plan.assignments || [])) {
+    const f = byDriverId.get(a.driver_id);
+    if (!f) continue;
+    for (const st of (a.stops || [])) {
+      const o = orders.find((x) => x.id === st.order_id);
+      if (!o || approvedOrderIds.has(o.id)) continue;
+      const d = demand(o);
+      f.je += d.je;
+      f.minutes += d.minutes;
+      f.stops.push(o.id);
+      f.jeById.set(o.id, d.je);
+      if (!f.capacity_known) {
+        provisional.push({
+          order_id: o.id, customer_name: o.customer_name,
+          driver_id: f.driver_id, driver_name: f.driver_name,
+          amount_due_cents: Number(o.amount_due_cents) || 0,
+          junior_equivalents: Math.round(d.je * 100) / 100
+        });
+      }
     }
+    f.loads = f.capacity_known ? Math.max(1, (a.loads || 1)) : 1;
+  }
 
-    if (!chosen) {
-      const biggest = fleet.length
-        ? Math.max(...fleet.map((f) => f.capacity)) : null;
-      unplaced.push({
-        order_id: item.order.id,
-        customer_name: item.order.customer_name,
-        amount_due_cents: Number(item.order.amount_due_cents) || 0,
-        amount_due_display: '$' + ((Number(item.order.amount_due_cents) || 0) / 100).toFixed(2),
-        junior_equivalents: Math.round(item.je * 100) / 100,
-        why: fleet.length === 0
-          ? 'No driver has said yes to this day with a measured truck and a connected phone.'
-          : (biggest !== null && item.je > biggest + 0.0001
-              ? 'This order is ' + (Math.round(item.je * 100) / 100) +
-                ' Junior-equivalents and the biggest measured truck holds ' +
-                biggest + '. It cannot go on one truck in one trip.'
-              : 'No available driver has room for this order.'),
-        fix: fleet.length === 0 ? 'ADD DRIVER' : 'UPDATE TRUCK'
+  /* WHAT THE OPTIMIZER WILL NOT GUESS AT (5.0H.12, preserved here in 5.0H.48).
+   *
+   * A driver whose truck has never been measured is not in the optimizer's
+   * input at all — capacity fails closed, and a solver that invented a number
+   * for an unmeasured truck would produce a day that cannot be driven.
+   *
+   * But "we have not measured that truck yet" is not "this customer cannot be
+   * delivered to", and on a roster where nobody has recorded a truck — which
+   * has been exactly production's state — refusing to place anything makes the
+   * whole day look broken rather than incomplete. So the old provisional path
+   * is kept for precisely this case: the order goes into the draft so Harlan can
+   * organise the Saturday in one pass, and it is reported as needing a
+   * measurement before the day can be approved. Nothing here ever claims it
+   * FITS; there is no number to compare it against, and approval still fails
+   * closed. */
+  const unmeasured = fleet.filter((f) => !f.capacity_known);
+  let nextUnmeasured = 0;
+
+  for (const u of (plan.unassigned || [])) {
+    const o = orders.find((x) => x.id === u.order_id);
+    if (!o || approvedOrderIds.has(o.id)) continue;
+    const d = demand(o);
+
+    /* An order bigger than every measured truck is never placed — not even
+       provisionally. Provisional means "we have not measured that truck yet";
+       it does not mean "put it on a truck we know is too small". */
+    const measuredNow = fleet.filter((f) => f.capacity_known);
+    const biggestNow = measuredNow.length ? Math.max(...measuredNow.map((f) => f.capacity)) : 0;
+    const cannotFitAnywhere = measuredNow.length > 0 && d.je > biggestNow + 0.0001;
+
+    if (unmeasured.length && !cannotFitAnywhere) {
+      /* Round-robin, so one unmeasured driver does not collect the whole day
+         on the strength of a capacity nobody knows. */
+      const f = unmeasured[nextUnmeasured % unmeasured.length];
+      nextUnmeasured += 1;
+      f.je += d.je;
+      f.minutes += d.minutes;
+      f.stops.push(o.id);
+      f.jeById.set(o.id, d.je);
+      provisional.push({
+        order_id: o.id, customer_name: o.customer_name,
+        driver_id: f.driver_id, driver_name: f.driver_name,
+        amount_due_cents: Number(o.amount_due_cents) || 0,
+        junior_equivalents: Math.round(d.je * 100) / 100
       });
       continue;
     }
 
-    chosen.je += item.je;
-    chosen.minutes += item.minutes;
-    chosen.stops.push(item.order.id);
-    chosen.jeById.set(item.order.id, item.je);
-    chosen.loads = chosen.capacity_known ? loadsOf(chosen) : 1;
-    if (!chosen.capacity_known) {
-      provisional.push({
-        order_id: item.order.id, customer_name: item.order.customer_name,
-        driver_id: chosen.driver_id, driver_name: chosen.driver_name,
-        amount_due_cents: Number(item.order.amount_due_cents) || 0,
-        junior_equivalents: Math.round(item.je * 100) / 100
-      });
-    }
+    /* WHY, SPECIFICALLY. "It did not fit" is not a repair instruction. The one
+       case worth naming on its own is an order bigger than every truck HSF
+       owns, because no amount of rescheduling fixes it — division hides this
+       completely, reporting a comfortable load count for a customer nobody can
+       carry. */
+    unplaced.push({
+      order_id: o.id, customer_name: o.customer_name,
+      amount_due_cents: Number(o.amount_due_cents) || 0,
+      junior_equivalents: Math.round(d.je * 100) / 100,
+      why: fleet.length === 0
+        ? 'Nobody is available to drive on this day.'
+        : cannotFitAnywhere
+          ? 'This order is ' + (Math.round(d.je * 100) / 100) + ' Juniors and the ' +
+            'biggest available truck holds ' + biggestNow +
+            '. It cannot go on one truck in one trip.'
+          : 'This one could not be fitted into the day without breaking a promise ' +
+            'or running out of driver time.',
+      fix: fleet.length === 0 ? 'ADD DRIVER' : 'UPDATE TRUCK'
+    });
   }
 
   /* ---- WRITE THE DRAFT, ALL OF IT OR NONE OF IT ----
@@ -526,7 +557,7 @@ export const onRequestPost = handler(async (context) => {
           currently_with: actual.get(id) || null })) });
   }
 
-  const totalToPlace = toPlace.length;
+  const totalToPlace = orders.filter((x) => !approvedOrderIds.has(x.id)).length;
   return ok({
     suggested: true,
     delivery_date: date,

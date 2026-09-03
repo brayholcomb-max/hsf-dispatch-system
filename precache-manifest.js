@@ -22,7 +22,7 @@
    YOUR OWN items, flashlight rule, shirt/meter handoff), no driver-facing
    backup language, customer personally uses the moisture meter, photos as
    pure volume references. */
-self.HSF_CACHE = 'hsf-driver-v23';
+self.HSF_CACHE = 'hsf-driver-v27';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */
@@ -36,6 +36,7 @@ self.HSF_PRECACHE = [
   './app.js',
   './driver-shared.mjs',
   './driver-sync.mjs',
+  './driver-location.mjs',
   './event-queue.mjs',
   './manifest.webmanifest',
   './assets/img/logo-wordmark.png',

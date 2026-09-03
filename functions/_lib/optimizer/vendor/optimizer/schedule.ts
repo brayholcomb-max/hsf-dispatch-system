@@ -541,12 +541,26 @@ function runDriver(
       // Fit the arrival into the customer's feasible intervals. "9 to noon or
       // 3 to 6" is two intervals: arriving at 1:15 means waiting until 3, and
       // arriving after 6 means the route is infeasible.
-      const fitted = fitIntoIntervals(stop.hardIntervals, t);
+      // THE WHOLE VISIT HAS TO FIT (5.0H.48B).
+      //
+      // This asked only whether the driver could ARRIVE inside the window. A
+      // Junior takes 55 minutes, so an arrival at 9:55 for a customer promised
+      // "8 to 10" was scheduled without complaint and the driver was still
+      // unloading at 10:50 — fifty minutes past a promise the plan reported
+      // zero violations against.
+      //
+      // HSF's rule, which _lib/commitments.mjs has enforced since the day it
+      // was written: ARRIVE at or after the window opens AND BE FINISHED at or
+      // before it closes. The advisory checker on the assignment board knew
+      // that; the planner that actually builds the day did not, so the two
+      // authorities disagreed and the optimistic one was the one drivers were
+      // sent out on.
+      const fitted = fitIntoIntervals(stop.hardIntervals, t, stop.serviceMinutes);
       if (fitted === null) {
         violations.push({
           kind: "HARD_WINDOW",
           driverIndex: d,
-          detail: `${driver.driverName} cannot reach ${stop.customerName} inside any acceptable window (last closes ${fmtMin(lastIntervalEnd(stop.hardIntervals))}).`,
+          detail: `${driver.driverName} cannot finish at ${stop.customerName} inside any acceptable window (the visit takes ${Math.round(stop.serviceMinutes)} minutes and the last window closes ${fmtMin(lastIntervalEnd(stop.hardIntervals))}).`,
         });
         return null;
       }
@@ -684,7 +698,7 @@ function latestArrivalFor(schedule: DriverSchedule, input: OptInput): number {
       const stop = load.stops[si];
       const spec = input.stops[stop.stopIndex];
       let start = latestFinish - stop.serviceMinutes;
-      start = latestArrivalWithin(spec.hardIntervals, start);
+      start = latestArrivalWithin(spec.hardIntervals, start, stop.serviceMinutes);
       latestFinish = start - stop.driveMinutes;
     }
 
@@ -757,13 +771,21 @@ function totalPaid(drivers: DriverSchedule[]): number {
  * Earliest feasible arrival at or after `t`, given a union of acceptable
  * intervals. Null when every interval has already closed.
  */
+/**
+ * Earliest arrival at or after `t` at which THE WHOLE VISIT still fits inside
+ * one of the customer's windows. A window narrower than the visit itself can
+ * never be kept, and says so by returning null rather than by scheduling a
+ * driver into an overrun.
+ */
 export function fitIntoIntervals(
   intervals: Array<{ start: number; end: number }> | null,
   t: number,
+  serviceMinutes = 0,
 ): number | null {
   if (!intervals || intervals.length === 0) return t;
   for (const iv of intervals) {
-    if (t <= iv.end + 1e-6) return Math.max(t, iv.start);
+    const arrive = Math.max(t, iv.start);
+    if (arrive + serviceMinutes <= iv.end + 1e-6) return arrive;
   }
   return null;
 }
@@ -776,11 +798,14 @@ export function fitIntoIntervals(
 export function latestArrivalWithin(
   intervals: Array<{ start: number; end: number }> | null,
   desired: number,
+  serviceMinutes = 0,
 ): number {
   if (!intervals || intervals.length === 0) return desired;
   for (let i = intervals.length - 1; i >= 0; i--) {
     const iv = intervals[i];
-    if (iv.start <= desired + 1e-9) return Math.min(desired, iv.end);
+    // The latest arrival that still LEAVES inside the window, not the latest
+    // that still enters it — the same containment the forward pass proved.
+    if (iv.start <= desired + 1e-9) return Math.min(desired, iv.end - serviceMinutes);
   }
   return intervals[0].start;
 }

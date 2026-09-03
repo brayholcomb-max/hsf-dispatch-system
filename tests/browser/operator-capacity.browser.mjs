@@ -414,14 +414,34 @@ try {
     const view = JSON.parse(await chrome.eval(`(function(){
       var t = (document.getElementById('byDriverBody')||{}).textContent || '';
       return JSON.stringify({
-        saysLoads: /truckloads/i.test(t),
+        /* THE WORDING CHANGED IN 5.0H.48B, AND ONE OF THESE WAS WRONG TO ASK
+           FOR. The card used to print "2 truckloads." in a warning panel and to
+           spell out "Junior-equivalents", which is the optimizer's unit and not
+           a phrase anybody at HSF says out loud. The route card states the same
+           two facts — how many loads, and what the truck holds in Juniors — in
+           business language, which is what these assertions were always for. */
+        /* BACKSLASHES ARE DOUBLED BECAUSE THIS IS A TEMPLATE LITERAL.
+           Everything in this block is a JavaScript string in THIS file before
+           it is JavaScript in the browser, and a template literal eats one
+           level of escape: a backslash-d regex arrives in the page as /d+/,
+           and backslash-s arrives as /s+/ — which matches the letter s and
+           replaced every one
+           of them with a space, turning "2 loads" into "2 load ". Every earlier
+           check here happened to use plain words, so nothing had caught it. */
+        saysLoads: /\\d+ loads?\\b/i.test(t),
         drawsReload: /BARN RELOAD/.test(t),
-        showsNumbers: /Junior-equivalents/i.test(t)
+        showsNumbers: /Truck holds about [\\d.]+ Juniors/i.test(t),
+        noInternalUnits: !/Junior-equivalent|\\bJE\\b/i.test(t),
+        /* A FAILURE HAS TO BE DIAGNOSABLE FROM ITS OWN OUTPUT. Three booleans
+           tell you the card is wrong and nothing about how. */
+        sample: t.replace(/\\s+/g, ' ').trim().slice(0, 400)
       });
     })()`));
     ok('the day-by-driver view says how many loads', view.saysLoads, view);
     ok('  draws the barn reload where it happens', view.drawsReload, view);
-    ok('  and shows the numbers rather than making Harlan divide', view.showsNumbers, view);
+    ok('  and shows what the truck holds rather than making Harlan divide',
+      view.showsNumbers, view);
+    ok('  in Juniors, not in the optimizer\'s own unit', view.noInternalUnits, view);
     artifacts.push(await chrome.screenshot('cap-e-too-small'));
   }
 

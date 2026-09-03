@@ -1,0 +1,402 @@
+/* THE DAY THAT WAS SENT (5.0H.51).
+ *
+ * THE DEFECT THIS FILE EXISTS TO END.
+ *
+ * `/api/operator/plan` built its answer by running the optimizer over the day's
+ * inputs — every time it was read, including after the day had been approved
+ * and the routes were on the drivers' phones. Nothing ever read the commitment
+ * back. So the Saturday screen was not a view of the sent day; it was a fresh
+ * opinion about the same customers, and the optimizer is free to have a
+ * different opinion, especially once some orders are completed.
+ *
+ * What that looked like: two drivers out, four deliveries done, and the map
+ * showing Peter Ellery under Cole while Cole's phone had Dell Mercer and Dana's
+ * phone had Peter. The phones were right. The screen was wrong. Nothing said so.
+ *
+ * THE SPLIT THIS ENFORCES.
+ *
+ *   COMMITTED PLAN     who does what, in what order, through which reloads
+ *   CURRENT PROJECTION when the committed plan is now expected to happen
+ *
+ * Progress and location may move the second. Only an explicit, audited repair
+ * may move the first — and a repair writes a new route version, which this
+ * file then reads as the new commitment.
+ *
+ * WHERE THE TRUTH LIVES, and why it is split across two tables:
+ *
+ *   `routes` + `route_stops`   WHO carries WHOM, in WHAT ORDER, on WHICH LOAD.
+ *                              This is what the drivers downloaded. It is the
+ *                              authority, and it is deliberately not re-derived
+ *                              from anything.
+ *   `plan_versions.plan_json`  the reload TIMING skeleton — when a truck is back
+ *                              at the barn, when it leaves again. Those are
+ *                              properties of the schedule rather than of a stop,
+ *                              so they have nowhere else to live.
+ *
+ * `route_stops.operational_snapshot_json` holds the customer as they were at
+ * approval: name, package, price, promise. That is deliberate too. A route that
+ * was sent is a promise about a specific job, and re-reading the customer row
+ * would let an edit made at four o'clock silently change what a driver was sent
+ * at eight. */
+
+import { itemsSummary } from './order-items.mjs';
+import { reloadChoicesFor } from './reload-points.mjs';
+
+/** Human words for a package when the order has no itemised summary. */
+function packageWords(pkg, snapshot) {
+  const fromItems = snapshot && snapshot.items ? itemsSummary(snapshot.items) : null;
+  if (fromItems) return fromItems;
+  if (snapshot && snapshot.items_summary) return String(snapshot.items_summary);
+  const p = String(pkg || '').toUpperCase();
+  if (!p) return null;
+  return p.charAt(0) + p.slice(1).toLowerCase();
+}
+
+/**
+ * The committed plan for a date, in the shape `routeView` consumes — or null
+ * when the day has no approved routes.
+ *
+ * Reads only. Nothing here re-derives an assignment, and there is no code path
+ * in this file that could produce a driver-to-customer pairing that is not
+ * already in the database.
+ */
+export async function committedPlan(db, date) {
+  const { results: routes = [] } = await db.prepare(
+    `SELECT r.id, r.driver_id, r.version, d.display_name AS driver_name
+       FROM routes r JOIN drivers d ON d.id = r.driver_id
+      WHERE r.route_date = ? AND r.status = 'APPROVED'
+      ORDER BY d.display_name`
+  ).bind(date).all();
+  if (!routes.length) return null;
+
+  const { results: stops = [] } = await db.prepare(
+    `SELECT s.route_id, s.order_id, s.stop_sequence, s.load_index, s.load_je,
+            s.planned_arrival_min, s.planned_departure_min, s.status,
+            s.finalized_amount_cents, s.operational_snapshot_json
+       FROM route_stops s JOIN routes r ON r.id = s.route_id
+      WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status != 'CANCELED'
+      ORDER BY s.stop_sequence`
+  ).bind(date).all();
+
+  /* The reload timing skeleton from the version that was approved. If it is
+     missing — an old day, a hand-repaired route — the stops still stand and the
+     day is drawn as one load, which is a smaller lie than inventing times. */
+  let segmentsByDriver = new Map();
+  let objective = null, engine = null, travelBasis = null, planVersion = null;
+  const version = await db.prepare(
+    `SELECT plan_json, objective_json, engine, version FROM plan_versions
+      WHERE delivery_date = ? AND status = 'APPROVED'
+      ORDER BY version DESC LIMIT 1`
+  ).bind(date).first().catch(() => null);
+  if (version) planVersion = Number(version.version);
+  if (version) {
+    engine = version.engine || null;
+    try { objective = JSON.parse(version.objective_json || 'null'); } catch { objective = null; }
+    travelBasis = objective && (objective.travel_basis || objective.travelBasis) || null;
+    /* HOW THE DAY WAS BUILT is a property of the day, not of the moment it is
+       read. The plan artifact recorded it at approval; without it a sent day
+       would forget whether its stop order had ever been checked against a
+       map — which is the single most misleading thing this system could
+       forget. */
+    if (!travelBasis) {
+      const artifact = await db.prepare(
+        `SELECT travel_basis FROM plan_artifacts
+          WHERE delivery_date = ? AND travel_basis IS NOT NULL
+          ORDER BY created_at DESC LIMIT 1`).bind(date).first().catch(() => null);
+      travelBasis = artifact ? artifact.travel_basis : null;
+    }
+    try {
+      const stored = JSON.parse(version.plan_json || '[]');
+      for (const a of Array.isArray(stored) ? stored : []) {
+        segmentsByDriver.set(a.driver_id || a.driverId, a);
+      }
+    } catch { segmentsByDriver = new Map(); }
+  }
+
+  /* WHERE EACH LOAD IS PICKED UP, AS IT NOW STANDS.
+   *
+   * A reload move is the one post-send change the owner makes routinely, and it
+   * is exactly the kind of change this file exists to permit: explicit, audited,
+   * recorded in `reload_point_choices`, and scoped to one driver and one load.
+   * It does not move a customer between drivers and it does not reorder a
+   * route — it changes where a truck goes to fill up.
+   *
+   * So the committed plan takes stop membership from the routes (frozen) and
+   * load LOCATION from the current choice (a decision somebody made on the
+   * record). Reading the frozen copy here would show the owner the barn on a
+   * load they had personally redirected an hour earlier. */
+  const chosen = new Map();
+  for (const c of await reloadChoicesFor(db, date).catch(() => [])) {
+    chosen.set(c.driver_id + ':' + c.load_index, c);
+  }
+
+  const trucks = new Map();
+  {
+    const { results = [] } = await db.prepare(
+      `SELECT driver_id, truck_type, truck_size, capacity_juniors, capacity_evidence
+         FROM trucks WHERE active = 1`).all().catch(() => ({ results: [] }));
+    for (const t of results) if (!trucks.has(t.driver_id)) trucks.set(t.driver_id, t);
+  }
+
+  const byRoute = new Map();
+  for (const s of stops) {
+    if (!byRoute.has(s.route_id)) byRoute.set(s.route_id, []);
+    byRoute.get(s.route_id).push(s);
+  }
+
+  const assignments = routes.map((r) => {
+    const mine = (byRoute.get(r.id) || []).slice()
+      .sort((a, b) => (a.stop_sequence || 0) - (b.stop_sequence || 0));
+    const stored = segmentsByDriver.get(r.driver_id) || {};
+    const truck = trucks.get(r.driver_id) || {};
+
+    const viewStops = mine.map((s) => {
+      let snap = {};
+      try { snap = JSON.parse(s.operational_snapshot_json || '{}') || {}; } catch { snap = {}; }
+      const amount = s.finalized_amount_cents === null || s.finalized_amount_cents === undefined
+        ? (snap.amount_due_cents === null || snap.amount_due_cents === undefined
+            ? null : Number(snap.amount_due_cents))
+        : Number(s.finalized_amount_cents);
+      return {
+        order_id: s.order_id,
+        stop_sequence: Number(s.stop_sequence),
+        customer_name: snap.name || null,
+        package_label: packageWords(snap.pkg, snap),
+        junior_equivalent: s.load_je === null || s.load_je === undefined ? null : Number(s.load_je),
+        amount_due_cents: amount,
+        /* The customer's own promise, as it stood when the day was sent. */
+        committed: !!(snap.time_commitment && String(snap.time_commitment).trim()),
+        time_commitment: snap.time_commitment || null,
+        planned_arrival_min: s.planned_arrival_min === null || s.planned_arrival_min === undefined
+          ? null : Number(s.planned_arrival_min),
+        planned_departure_min: s.planned_departure_min === null || s.planned_departure_min === undefined
+          ? null : Number(s.planned_departure_min),
+        load_index: s.load_index === null || s.load_index === undefined ? 1 : Number(s.load_index),
+        service_minutes: snap.service_minutes === undefined ? null : snap.service_minutes,
+        /* Progress, so a view built from the commitment can still show what has
+           happened to it. Never a reason to move anybody. */
+        status: s.status
+      };
+    });
+
+    /* The segments that actually have stops on them, in load order. A segment
+       the stored plan describes but no committed stop belongs to is not part of
+       this day and is dropped rather than drawn empty. */
+    const loadIndexes = [...new Set(viewStops.map((s) => s.load_index))].sort((a, b) => a - b);
+    const storedSegments = Array.isArray(stored.load_segments) ? stored.load_segments : [];
+    const segments = loadIndexes.map((n) => {
+      const seg = storedSegments.find((x) => Number(x.segment) === n) || {};
+      const pick = chosen.get(r.driver_id + ':' + n) || null;
+      return {
+        segment: n,
+        label: seg.label || ('LOAD ' + n),
+        starts_at: pick ? (pick.label || pick.address || 'ELSEWHERE') : (seg.starts_at || 'THE BARN'),
+        load_point_id: pick ? pick.load_point_id : (seg.load_point_id || null),
+        load_point_name: pick ? (pick.label || pick.address || null) : (seg.load_point_name || null),
+        at_home_base: pick ? false : (seg.at_home_base === undefined ? true : !!seg.at_home_base),
+        is_reload: seg.is_reload === undefined ? n > 1 : !!seg.is_reload,
+        loading_starts: seg.loading_starts || null,
+        leaves_barn: seg.leaves_barn || null,
+        back_at_barn: seg.back_at_barn || null,
+        loading_minutes: seg.loading_minutes === undefined ? null : seg.loading_minutes,
+        barn_wait_minutes: seg.barn_wait_minutes === undefined ? null : seg.barn_wait_minutes,
+        capacity_juniors: seg.capacity_juniors === undefined
+          ? (truck.capacity_juniors === undefined ? null : truck.capacity_juniors)
+          : seg.capacity_juniors,
+        capacity_used: seg.capacity_used === undefined ? null : seg.capacity_used,
+        capacity_remaining: seg.capacity_remaining === undefined ? null : seg.capacity_remaining,
+        at_capacity: !!seg.at_capacity
+      };
+    });
+
+    const reloads = segments.filter((s) => s.is_reload).length;
+    return {
+      driver_id: r.driver_id,
+      driver_name: r.driver_name || null,
+      truck_name: truck.truck_type
+        ? String(truck.truck_type).charAt(0) + String(truck.truck_type).slice(1).toLowerCase()
+        : null,
+      capacity_juniors: truck.capacity_juniors === undefined ? null : truck.capacity_juniors,
+      capacity_evidence: truck.capacity_evidence || null,
+      loads: segments.length,
+      reloads,
+      starts_at_barn: stored.starts_at_barn || null,
+      finishes: stored.finishes || null,
+      paid_minutes: stored.paid_minutes === undefined ? null : stored.paid_minutes,
+      route_id: r.id,
+      route_version: Number(r.version),
+      load_segments: segments,
+      stops: viewStops
+    };
+  }).filter((a) => a.stops.length > 0);
+
+  if (!assignments.length) return null;
+
+  /* THE DAY KEEPS ITS OWN DESCRIPTION. A plan built without road data is a
+     capacity draft whose stop order nobody checked against a map, and it does
+     not stop being one because it was sent. The committed-ness is said by
+     `source` and `committed`, not by overwriting what the day is. */
+  const roadAware = travelBasis === 'REAL_ROAD_DATA';
+
+  /* THE DAY'S OWN NUMBERS, from the day itself.
+   *
+   * The screen renders drivers-used, paid hours, reloads and labour from
+   * `objective`. The approval only ever stored the optimizer's objective for
+   * days the optimizer built, so a committed day arrived with an empty object
+   * and the Saturday screen showed four blank tiles and "Not worked out" — a
+   * sent day looking like a plan nobody had run. These are counted from the
+   * commitment, which is where they were always available. */
+  const paidMinutes = assignments.reduce((n, a) =>
+    n + (Number(a.paid_minutes) || 0), 0);
+  const reloadCount = assignments.reduce((n, a) => n + a.reloads, 0);
+  const LABOUR_CENTS_PER_HOUR = 1600;
+  const counted = {
+    drivers_used: assignments.length,
+    paid_minutes: paidMinutes || null,
+    paid_hours: paidMinutes ? Math.round((paidMinutes / 60) * 10) / 10 : null,
+    reloads: reloadCount,
+    labor_cents: paidMinutes
+      ? Math.round((paidMinutes / 60) * LABOUR_CENTS_PER_HOUR) : null,
+    labor_rate_cents_per_hour: LABOUR_CENTS_PER_HOUR,
+    deliveries: assignments.reduce((n, a) => n + a.stops.length, 0),
+    /* A DAY THAT WAS SENT FITS, and the approval is what established that.
+       Approval refuses a day that does not fit — capacity, promised windows,
+       driver readiness — so a committed day has passed the check by existing.
+       Reporting "NOT CHECKED" over a day already on the drivers' phones was
+       the screen doubting a decision it had itself enforced. */
+    feasible: true
+  };
+
+  return {
+    source: 'COMMITTED',
+    committed: true,
+    plan_version: planVersion,
+    plan_kind: roadAware ? 'ROUTE' : 'CAPACITY_DRAFT',
+    plan_kind_label: roadAware
+      ? 'ROUTE — road-aware'
+      : 'CAPACITY DRAFT — MANUAL STOP ORDER REQUIRED',
+    stop_order_is_road_aware: roadAware,
+    engine,
+    objective: Object.assign({}, counted, objective || {}),
+    travel_basis: travelBasis,
+    assignments,
+    unassigned: [],
+    notes: roadAware ? [] : [
+      'CAPACITY DRAFT — MANUAL STOP ORDER REQUIRED. Who carries what, and ' +
+      'whether it fits the day, is real. The ORDER of the stops has not been ' +
+      'checked against a map — there is no geocoding or road data yet.'
+    ]
+  };
+}
+
+/* WHAT HAS CHANGED SINCE THE DAY WENT OUT (5.0H.51, Part 7).
+ *
+ * A sent day is authority, and it stays authority until somebody deliberately
+ * changes it. But "the plan does not move on its own" is only half a product:
+ * the other half is noticing when the world has moved and saying so ONCE.
+ *
+ * This is the detection half. It compares the committed day against what is
+ * true now and returns the reasons a repair might be wanted — a driver who
+ * withdrew after the day was sent, a customer whose promised window changed, an
+ * order that arrived late, a cancellation. It never repairs anything and never
+ * moves anybody; a repair is an act the owner takes.
+ *
+ * SILENCE IS THE NORMAL ANSWER. Ordinary lateness is not here, because ordinary
+ * lateness changes times and the times take care of themselves. */
+export async function repairSignals(db, date, committed) {
+  const reasons = [];
+  if (!committed) return { needed: false, reasons };
+
+  const driverIds = committed.assignments.map((a) => a.driver_id);
+  const nameOf = new Map(committed.assignments.map((a) => [a.driver_id, a.driver_name]));
+
+  /* A DRIVER WHO SAID YES AND THEN COULD NOT COME. Their customers are still on
+     their route and their phone still has them. */
+  if (driverIds.length) {
+    const marks = driverIds.map(() => '?').join(',');
+    const { results = [] } = await db.prepare(
+      `SELECT driver_id, response FROM driver_availability
+        WHERE delivery_date = ? AND driver_id IN (${marks})`
+    ).bind(date, ...driverIds).all().catch(() => ({ results: [] }));
+    const said = new Map(results.map((r) => [r.driver_id, r.response]));
+    for (const id of driverIds) {
+      const r = said.get(id);
+      if (r && r !== 'YES') {
+        reasons.push({
+          kind: 'DRIVER_WITHDREW', driver_id: id,
+          what: (nameOf.get(id) || 'A driver') + ' can no longer drive this day',
+          who: [nameOf.get(id) || id]
+        });
+      }
+    }
+  }
+
+  /* A CUSTOMER WHO CHANGED THEIR PROMISE after the route was built. The route
+     was planned around the old window. */
+  {
+    const { results = [] } = await db.prepare(
+      `SELECT s.order_id, s.operational_snapshot_json, o.time_commitment AS now_commitment,
+              o.customer_name, o.order_status
+         FROM route_stops s
+         JOIN routes r ON r.id = s.route_id
+         JOIN orders o ON o.id = s.order_id
+        WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status = 'PENDING'`
+    ).bind(date).all().catch(() => ({ results: [] }));
+    for (const row of results) {
+      let snap = {};
+      try { snap = JSON.parse(row.operational_snapshot_json || '{}') || {}; } catch { snap = {}; }
+      const was = String(snap.time_commitment || '').trim();
+      const now = String(row.now_commitment || '').trim();
+      if (was !== now) {
+        reasons.push({
+          kind: 'WINDOW_CHANGED', order_id: row.order_id,
+          what: row.customer_name + (now ? ' now needs ' + now : ' no longer has a promised time'),
+          who: [row.customer_name]
+        });
+      }
+      if (String(row.order_status).toUpperCase() === 'CANCELED') {
+        reasons.push({
+          kind: 'CANCELED', order_id: row.order_id,
+          what: row.customer_name + ' cancelled and is still on a route',
+          who: [row.customer_name]
+        });
+      }
+    }
+  }
+
+  /* AN ORDER THAT ARRIVED AFTER THE DAY WENT OUT. */
+  const late = await uncommittedOrders(db, date);
+  for (const o of late) {
+    reasons.push({
+      kind: 'NOT_ON_A_ROUTE', order_id: o.order_id,
+      what: o.customer_name + ' is not on anybody\'s route',
+      who: [o.customer_name]
+    });
+  }
+
+  return { needed: reasons.length > 0, reasons };
+}
+
+/**
+ * Orders on the date that are NOT on a committed route — a late arrival, or one
+ * added after the day went out. They are reported beside the committed plan
+ * rather than folded into it, because putting a new customer on a route is a
+ * repair and repairs are explicit.
+ */
+export async function uncommittedOrders(db, date) {
+  const { results = [] } = await db.prepare(
+    `SELECT o.id AS order_id, o.customer_name, o.package, o.amount_due_cents,
+            o.time_commitment, o.address
+       FROM orders o
+      WHERE o.archived_at IS NULL AND o.pre_cutover = 0
+        AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+        AND o.order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')
+        AND COALESCE(o.planned_date, o.requested_date) = ?
+        AND NOT EXISTS (
+          SELECT 1 FROM route_stops s JOIN routes r ON r.id = s.route_id
+           WHERE s.order_id = o.id AND r.route_date = ?
+             AND r.status = 'APPROVED' AND s.status != 'CANCELED')
+      ORDER BY o.created_at`
+  ).bind(date, date).all().catch(() => ({ results: [] }));
+  return results;
+}

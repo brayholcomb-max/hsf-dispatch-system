@@ -160,7 +160,12 @@ for (const d of dates) {
 }
 ok('no practice order or driver appears in a production plan', !leaked, leaked);
 
-const planSrc = readFileSync(join(root, 'functions/api/operator/plan.js'), 'utf8');
+/* THE PLANNER'S QUERIES MOVED (5.0H.48B, Part 4). They lived inside plan.js,
+   where the endpoint that WRITES the draft could not reach them — so it wrote
+   its own, which is how a draft came to be planned without the customers'
+   addresses. Both endpoints read _lib/day-inputs.mjs now. The practice-data
+   isolation is unchanged; this reads the file that holds it. */
+const planSrc = readFileSync(join(root, 'functions/_lib/day-inputs.mjs'), 'utf8');
 ok('the planner filters orders to PRODUCTION',
   /COALESCE\(o\.data_mode, 'PRODUCTION'\) = 'PRODUCTION'/.test(planSrc));
 ok('and excludes practice drivers', /practice_session_id IS NULL/.test(planSrc));

@@ -136,7 +136,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.8.6';
+  var APP_BUILD = 'Driver build 4.9.2';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -367,12 +367,6 @@
   /* The one that decides anything operational. Falls back to the local answer
      only when this phone has never been paired — an unpaired phone has no
      server truth to defer to. */
-  function truckPlannable() {
-    var st = (window.HSF && HSF.shared && HSF.shared.status) ? HSF.shared.status() : null;
-    if (st && st.paired) return !!(HSF.shared.truckReady && HSF.shared.truckReady());
-    return truckUsable();
-  }
-
   /* ---- Practice Mode state ----
      Its own storage key, so simulated customers can never leak into the real
      shift history, and a practice run survives refresh/offline like real work. */
@@ -557,6 +551,19 @@
   /* 5.0C: report a real driver action to the shared backend. Local-first and
      completely optional — with no pairing, no signal, or no backend this is a
      no-op and the delivery workflow is unaffected. Practice never reports. */
+  /* THE DAY IS OVER, SO SHARING IS OVER (5.0H.50, Part 27).
+
+     Called from every path that declares the route finished. The server also
+     closes an idle session by itself, but a fail-safe is not a design: when the
+     driver says they are done, the phone stops reporting there and then. */
+  function endLocationSharing(reason) {
+    try {
+      if (window.HSF && HSF.shared && HSF.shared.stopLocationSharing) {
+        HSF.shared.stopLocationSharing(reason || 'ROUTE_COMPLETE');
+      }
+    } catch (e) { /* the route still ends */ }
+  }
+
   function sharedMirror(type, stop, payload) {
     try {
       if (practiceState.active) return;
@@ -753,6 +760,11 @@
      --------------------------------------------------------------------- */
   window.HSFApp = {
     getShift: function () { return shift; },
+    /* Read by the shared layer when it opens a location-sharing session: the
+       route being worked, and whether this is a practice run whose evidence
+       must never reach the business model. */
+    routeShape: function () { return routeShape(); },
+    isPracticeMode: function () { return !!practiceState.active; },
     newStop: function () { return newStop(); },
     replaceStops: function (stops, sharedRoute) {
       shift.stops = stops;
@@ -1024,6 +1036,20 @@
     return total > 1 ? ('Load ' + n + ' of ' + total) : 'The load';
   }
 
+  /* WHERE LOAD n IS PICKED UP, when it is not the barn (5.0H.49).
+
+     Null means the barn, which is every load of almost every Saturday. The
+     route payload only lists a load the Operator deliberately moved because he
+     is bringing the wood out there himself. A route downloaded before this
+     build has no list at all and correctly reads as "always the barn". */
+  function loadPlace(n) {
+    var list = routeShape().loadPoints || [];
+    for (var i = 0; i < list.length; i++) {
+      if (Number(list[i].load_index) === Number(n)) return list[i];
+    }
+    return null;
+  }
+
   /* ---- CANONICAL ITEM LINES (5.0H.14, Gate 1) --------------------------------
 
      Every function below reads `stop.items` when the stop has them and falls
@@ -1071,13 +1097,6 @@
         : pkgTargetCount(l.package);
       return n + per * (Number(l.quantity) || 1);
     }, 0);
-  }
-
-  function linesDelivered(stop) {
-    var lines = stopLines(stop);
-    var total = lines.reduce(function (n, l) { return n + (Number(l.quantity) || 1); }, 0);
-    var done = lines.reduce(function (n, l) { return n + (Number(l.done) || 0); }, 0);
-    return { done: done, total: total, complete: total > 0 && done >= total };
   }
 
   function pkgLabel(stop) {
@@ -1147,21 +1166,6 @@
 
   /* Which LINE a given section belongs to, so the count screen can name the
      package the driver is standing in front of rather than "section 3 of 5". */
-  function sectionLine(stop, index) {
-    var lines = stopLines(stop);
-    var seen = 0;
-    for (var i = 0; i < lines.length; i++) {
-      var m = SOP.PACKAGE_META[lines[i].package];
-      var per = (m && m.sections ? m.sections : 1) * (Number(lines[i].quantity) || 1);
-      if (index < seen + per) {
-        return { line: lines[i], indexWithinLine: index - seen,
-                 sectionsForLine: per, label: lineLabel(lines[i]) };
-      }
-      seen += per;
-    }
-    return null;
-  }
-
   /* =============================================================
      Toast + modal
      ============================================================= */
@@ -1451,6 +1455,24 @@
 
   /* ---------- Setup / first run ---------- */
 
+  /* The one place a driver can turn sharing off by hand, and the plain
+     statement of what is collected and when. */
+  function locationSettingsHtml() {
+    var st = null;
+    try { st = window.HSF && HSF.shared && HSF.shared.locationState
+      ? HSF.shared.locationState() : null; } catch (e) { st = null; }
+    var sit = st && st.situation;
+    var on = !!(st && st.sharing);
+    return '<div class="card">' +
+      '<h3 class="h3">5. Location</h3>' +
+      '<p class="small mb0"><strong>' + esc(sit ? sit.headline : 'Location sharing off') + '</strong></p>' +
+      '<p class="small muted">HSF sees where your truck is only while a route is ' +
+        'active. It starts when you leave the barn and stops when you close out ' +
+        'the route. Nothing is collected at any other time.</p>' +
+      (on ? btn('Turn off sharing for this route', 'loc-stop', 'btn--ghost btn--sm') : '') +
+    '</div>';
+  }
+
   Screens.setup = function () {
     var s = settings;
     var t = truckProfile();
@@ -1496,6 +1518,18 @@
           '<h3 class="h3">4. Driver</h3>' +
           field('Driver name', textInput('settings.driverName', s.driverName, { placeholder: 'Your name', autocomplete: 'name' })) +
         '</div>' +
+
+        /* LOCATION, WHERE A PRIVACY DECISION BELONGS (5.0H.51, Part 19).
+         *
+         * Sharing starts when the truck leaves the barn and stops when the
+         * route is closed — it is a consequence of the work, not a switch to
+         * remember. So the off-switch is here rather than on the route screen,
+         * where it sat under the driver's thumb all morning looking like one of
+         * the day's next actions.
+         *
+         * It is not hidden and it is never blocked. A person can always stop
+         * being located. */
+        locationSettingsHtml() +
 
         '<div class="card">' +
           '<h3 class="h3">5. Current truck</h3>' +
@@ -1824,8 +1858,16 @@
          point, and "Go to Mrs Alvarez" is an instruction to drive to a driveway
          with nothing to unload. The reload comes first because it is what
          actually happens next. */
-      primary = btn('BACK TO THE BARN — ' + esc(loadLabel(activeLoad())).toUpperCase(),
-        'goto-load', 'btn--primary btn--big', { id: activeLoad() });
+      /* USUALLY THE BARN. Sometimes the Operator is bringing the wood out
+         instead, and then the driver needs the address, not the barn. One next
+         action either way, and no explanation of why it moved — that was an
+         owner decision and it is not a driver's problem. */
+      var lp = loadPlace(activeLoad());
+      primary = lp
+        ? btn('GO TO RELOAD — ' + esc(String(lp.name).toUpperCase()),
+            'goto-load', 'btn--primary btn--big', { id: activeLoad() })
+        : btn('BACK TO THE BARN — ' + esc(loadLabel(activeLoad())).toUpperCase(),
+            'goto-load', 'btn--primary btn--big', { id: activeLoad() });
     } else if (next && loadCount() > 1 && !loadConfirmed(activeLoad())) {
       primary = btn('LOAD THE TRUCK — ' + esc(loadLabel(activeLoad())).toUpperCase(),
         'goto-load', 'btn--primary btn--big', { id: activeLoad() });
@@ -1837,22 +1879,86 @@
       primary = btn('Add your first stop', 'add-stop', 'btn--primary btn--big');
     }
 
+    /* ONE STATUS LINE (5.0H.51, Parts 12–19).
+     *
+     * Offline readiness and location sharing are both infrastructure. When they
+     * are healthy the driver needs a tick, not two hero cards and four
+     * paragraphs; when one is broken it needs to be impossible to miss.
+     *
+     * The location half renders exactly one state, computed by
+     * `driver-location.mjs`. A screenshot once showed LOCATION SHARING ON, a
+     * permission-denied warning and a TURN OFF SHARING button on the same card;
+     * that cannot recur, because there is now one answer and this renders it.
+     *
+     * TURNING SHARING OFF IS NOT A ROUTE ACTION. It starts and stops with the
+     * work. The manual control lives in Settings, where a privacy decision
+     * belongs, rather than sitting under the driver's thumb all morning. */
+    function statusLineHtml() {
+      var bits = [];
+
+      /* NO SIGNAL, SAID OUT LOUD (5.0H.52, Part 20).
+       *
+       * The SOP now tells drivers that no signal is not a problem and that
+       * everything sends itself later. The app was not holding up its end: the
+       * only thing on this screen was "Offline ready", which means the app is
+       * CAPABLE of working offline — a completely different claim, and one that
+       * reads as reassurance to somebody wondering why nothing is happening.
+       *
+       * So when the phone genuinely has no connection it says so, calmly, and
+       * says the thing that matters: keep working. */
+      var online = true;
+      try { online = navigator.onLine !== false; } catch (e) { online = true; }
+      if (!online) {
+        bits.push('<span class="stat stat--attention">No signal — keep working</span>');
+      } else if (offlineState.checked && offlineState.ready) {
+        bits.push('<span class="stat stat--ok">Offline ready</span>');
+      } else if (offlineState.checked) {
+        bits.push('<span class="stat stat--bad">NOT READY FOR OFFLINE</span>');
+      }
+
+      var st = null;
+      try { st = window.HSF && HSF.shared && HSF.shared.locationState
+        ? HSF.shared.locationState() : null; } catch (e) { st = null; }
+      var sit = st && st.situation;
+      if (sit && sit.code !== 'OFF') {
+        bits.push('<span class="stat stat--' + esc(sit.tone) + '">' +
+          esc(sit.headline) + (sit.detail && sit.tone === 'ok'
+            ? ' <span class="muted">' + esc(sit.detail) + '</span>' : '') + '</span>');
+      }
+
+      var out = bits.length ? '<div class="statline">' + bits.join('') + '</div>' : '';
+
+      /* A state that needs the driver to DO something gets its own line and its
+         own button. Nothing else on this screen does. */
+      if (sit && sit.action) {
+        out += '<div class="locneed">' +
+          '<strong>' + esc(sit.headline) + '</strong>' +
+          (sit.detail ? '<p class="small mb0">' + esc(sit.detail) + '</p>' : '') +
+          '<div class="rowcard-actions">' +
+            btn(sit.action.label, sit.action.act, 'btn--primary btn--sm') +
+          '</div>' +
+        '</div>';
+      } else if (sit && sit.tone === 'attention' && sit.detail) {
+        out += '<p class="small muted mb0">' + esc(sit.detail) + '</p>';
+      }
+      return out;
+    }
+
     var shiftCard = '';
     if (shift.startedAt) {
+      /* THE ANSWER, NOT THE TABLE (5.0H.51, Part 18). Four labelled rows used
+         half a phone screen to say what one line says: who, how far through,
+         which load. */
+      var shiftBits = [done + ' of ' + total + ' stops'];
+      if (loadCount() > 1) {
+        shiftBits.push(esc(loadLabel(activeLoad())) + (reloadDue() ? ' · reload due' : ''));
+      }
       shiftCard =
-        '<div class="card">' +
-          '<div class="card-head"><h3>Current shift</h3>' +
-            '<span class="pill' + (startDone ? ' pill--ok' : ' pill--warn') + '">' + (startDone ? 'Checklist done' : 'Checklist open') + '</span>' +
-          '</div>' +
-          '<dl class="kvlist">' +
-            '<div class="kv"><dt>Driver</dt><dd>' + esc(shift.driverName || '—') + '</dd></div>' +
-            '<div class="kv"><dt>Started</dt><dd>' + esc(fmtClock(shift.startedAt) || '—') + '</dd></div>' +
-            '<div class="kv"><dt>Stops complete</dt><dd>' + done + ' of ' + total + '</dd></div>' +
-            (loadCount() > 1
-              ? '<div class="kv"><dt>Truckloads</dt><dd>' + esc(loadLabel(activeLoad())) +
-                  (reloadDue() ? ' — reload due' : '') + '</dd></div>'
-              : '') +
-          '</dl>' +
+        '<div class="shiftline">' +
+          '<div class="shiftline-who"><strong>' + esc(shift.driverName || 'Driver') + '</strong>' +
+            (startDone ? '' : ' <span class="pill pill--warn">Checklist open</span>') + '</div>' +
+          '<div class="shiftline-sub">' + shiftBits.join(' · ') + '</div>' +
+          statusLineHtml() +
         '</div>';
     }
 
@@ -1860,13 +1966,24 @@
       title: 'High School Firewood',
       showBack: false,
       html:
+        /* ONE NEXT ACTION (5.0H.51, Parts 15–18).
+         *
+         * This screen used to open with three hero cards — OFFLINE READY, the
+         * whole price standards table, and a four-row CURRENT SHIFT — before
+         * the driver could see the only thing they were there to do. A teenager
+         * at the barn at seven in the morning does not need the Freshman price
+         * in order to load a truck; the standards live in SOP reference, where
+         * a price question is actually asked.
+         *
+         * Above the action now: who they are, how far through, and one status
+         * line. Healthy infrastructure is a tick. Only a broken state is loud. */
         '<div class="pill-row" style="justify-content:center;margin-bottom:10px"><span class="pill pill--brand">DRIVER</span></div>' +
-        offlineStripHtml() +
-        standardsHtml() +
+        (offlineState.checked && !offlineState.ready ? offlineStripHtml() : '') +
         resumeCardHtml() +
         outboxNoteHtml() +
         pendingPhotoNoteHtml() +
         shiftCard +
+        (shift.startedAt ? '' : statusLineHtml()) +
         primary +
         '<h2 class="h" style="margin-top:22px">Everything else</h2>' +
         '<div class="hubgrid">' +
@@ -2193,6 +2310,13 @@
      manifest. It is recorded locally first and mirrored when there is signal;
      the barn has no bars and a truck does not wait for a POST. */
 
+  /* One decimal, and no trailing ".0" — 1.3, 2, 0.5. A driver reads a number,
+     not a float. */
+  function oneDp(v) {
+    var n = Math.round(Number(v) * 10) / 10;
+    return String(n);
+  }
+
   Screens.load = function (idParam) {
     var total = loadCount();
     var n = Math.min(Math.max(1, parseInt(idParam, 10) || activeLoad()), total);
@@ -2216,17 +2340,22 @@
           btn('Record what fits', 'goto-truck', 'btn--ghost btn--sm') +
         '</div>';
     } else if (je > cap + 0.0001) {
+      /* JUNIORS, NOT JUNIOR-EQUIVALENTS (5.0H.52, Part 33). "Junior-equivalent"
+         is the optimizer's word for a unit of wood. A driver standing at the
+         barn has never used it. The number is the same; the word is theirs. */
       fitHtml =
         '<div class="note note--danger"><strong>This load is bigger than your truck.</strong><br>' +
-          'Planned ' + esc(String(Math.round(je * 100) / 100)) + ' Junior-equivalents against ' +
-          esc(String(cap)) + ' recorded. Call the Operator before you load — ' +
-          'do not guess at the driveway.' +
+          'Planned ' + esc(oneDp(je)) + ' Juniors against ' + esc(oneDp(cap)) +
+          ' recorded. Call the Operator before you load — do not guess at the driveway.' +
         '</div>';
     } else {
+      /* AND THE HEADROOM, WHICH IS THE THING A DRIVER ACTUALLY WANTS. "1.3 of
+         1.6" makes a person do the subtraction while holding a wheelbarrow. */
+      var spare = Math.max(0, Math.round((cap - je) * 10) / 10);
       fitHtml =
         '<div class="note note--ok"><strong>Fits your truck.</strong> ' +
-          esc(String(Math.round(je * 100) / 100)) + ' of ' + esc(String(cap)) +
-          ' Junior-equivalents.</div>';
+          esc(oneDp(je)) + ' of ' + esc(oneDp(cap)) + ' Juniors · ' +
+          (spare > 0 ? esc(oneDp(spare)) + ' left' : 'full') + '.</div>';
     }
 
     var manifest = stops.length
@@ -2272,7 +2401,7 @@
               '</h3>' + doneBadge + '</div>' +
             (!privateFuture && s.address ? '<div class="small muted">' + esc(s.address) + '</div>' : '') +
             lineHtml + promise +
-            (s.service ? '<div class="small muted">' + esc(s.service) + '</div>' : '') +
+            (s.service ? '<div class="small muted">' + esc(String(s.service).toLowerCase()) + '</div>' : '') +
           '</li>';
         }).join('') + '</ul>'
       : '<div class="note">No customers on this load.</div>';
@@ -2291,9 +2420,15 @@
       '</dl>';
 
     var nextNote = hasNext
-      ? '<div class="note note--info"><strong>After this load you come back to the barn.</strong><br>' +
-          'Load ' + (n + 1) + ' of ' + total + ' is ' + stopsInLoad(n + 1).length +
-          ' more customer(s). It is part of the day, not an extra trip.</div>'
+      ? (function () {
+          var p = loadPlace(n + 1);
+          return '<div class="note note--info"><strong>' +
+            (p ? 'After this load you go to ' + esc(p.name) + ' for the next one.'
+               : 'After this load you come back to the barn.') + '</strong><br>' +
+            (p && p.address ? esc(p.address) + '<br>' : '') +
+            'Load ' + (n + 1) + ' of ' + total + ' is ' + stopsInLoad(n + 1).length +
+            ' more customer(s). It is part of the day, not an extra trip.</div>';
+        })()
       : (total > 1
           ? '<div class="note note--ok"><strong>This is the last load of the day.</strong> ' +
             'After it, the return checklist.</div>'
@@ -2510,7 +2645,8 @@
             divider +=
               '<li style="list-style:none;margin:14px 0 6px"><h2 class="h" style="margin:0">' +
                 'LOAD ' + band + ' OF ' + loadCount() +
-                ' <span class="small muted">' + mine.length + ' customer(s)</span>' +
+                ' <span class="small muted">· ' + mine.length +
+                (mine.length === 1 ? ' customer' : ' customers') + '</span>' +
               '</h2>' +
               '<button type="button" class="btn btn--quiet btn--sm" data-act="goto-load" data-id="' +
                 band + '">See what goes on this load</button></li>';
@@ -2537,9 +2673,28 @@
               ' truckloads.</strong> The barn reload between them is a step on this ' +
               'list, in the order it happens.</div>'
           : '') +
-        '<p class="sub">Enter each stop from the operator’s route. The operator’s route total is the source of truth for the amount due.</p>' +
-        rows,
-      actionbar: btn('Add a stop', 'add-stop', 'btn--primary')
+        rows +
+        btn('Add a stop', 'add-stop', 'btn--ghost btn--sm'),
+      /* THE BIGGEST CONTROL IS THE NEXT THING TO DO (5.0H.52, Part 40).
+       *
+       * This screen's sticky action bar was ADD A STOP — drawn in HSF red,
+       * bigger than anything else, on a screen whose whole purpose is the
+       * route the driver was sent. Adding a stop is an exception a driver
+       * takes maybe twice a season; the next customer is what they are here
+       * for. So the bar carries the next stop, and adding one is a quiet
+       * control at the end of the list where an exception belongs.
+       *
+       * The paragraph that used to sit above the list went with it: "the
+       * operator's route total is the source of truth for the amount due" is
+       * an internal rule, not something a driver in a driveway needs read to
+       * them. The price is on the stop. */
+      actionbar: (function () {
+        var next = nextPendingStop();
+        return next
+          ? btn('Go to ' + esc(next.name || next.address || 'the next stop'),
+                'goto-stop', 'btn--primary', { id: next.id })
+          : btn('Add a stop', 'add-stop', 'btn--ghost');
+      })()
     };
   };
 
@@ -2644,11 +2799,6 @@
     var planned = hhmmToMinutes(s.plannedEta);
     if (told === null || planned === null) return null;
     return Math.abs(planned - told);
-  }
-
-  function needsCustomerCall(s) {
-    var gap = etaGap(s);
-    return gap !== null && gap >= 45;
   }
 
   /* ---- Step wizard (v4): one primary decision per screen ----
@@ -6072,6 +6222,44 @@
     },
     'goto-startroute': function () { go('startroute'); },
     'goto-stops': function () { go('stops'); },
+    /* A PERSON CAN ALWAYS STOP BEING LOCATED. No confirmation, no friction.
+       It lives in Settings rather than on the route screen (5.0H.51, Part 19):
+       sharing starts and stops with the work, so turning it off is a privacy
+       decision, not one of the day's next actions. */
+    'loc-stop': function () {
+      endLocationSharing('DRIVER_STOPPED');
+      toast('Location sharing off');
+    },
+
+    /* THE ONLY LOCATION BUTTON ON THE ROUTE SCREEN, and it appears only when
+       the phone actually needs it: permission is off and the route is running.
+       Asking the browser again is what re-opens the prompt. */
+    'loc-enable': function () {
+      try {
+        if (navigator.geolocation) {
+          navigator.geolocation.getCurrentPosition(
+            function () {
+              if (window.HSF && HSF.shared && HSF.shared.startLocationSharing) {
+                HSF.shared.startLocationSharing({});
+              }
+              render();
+            },
+            function () {
+              toast('Location is still blocked. Turn it on in your phone settings for this site.');
+              render();
+            },
+            { enableHighAccuracy: true, timeout: 15000 });
+        }
+      } catch (e) { toast('This phone cannot share location'); }
+    },
+
+    'loc-retry': function () {
+      try {
+        if (window.HSF && HSF.shared && HSF.shared.flushLocation) HSF.shared.flushLocation();
+      } catch (e) { /* the route continues either way */ }
+      render();
+    },
+
     'goto-endroute': function () {
       /* THE LAST RETURN TO THE BARN (5.0H.18, Gate 4).
 
@@ -7256,6 +7444,7 @@
         if (done.length) sharedMirror('ROUTE_COMPLETE', done[done.length - 1], {
           stops_complete: done.length, returning_to: shift.returningTo || ''
         });
+        endLocationSharing('ROUTE_COMPLETE');
       })();
       copyText(e.text);
     },
@@ -7266,6 +7455,7 @@
         if (done.length) sharedMirror('ROUTE_COMPLETE', done[done.length - 1], {
           stops_complete: done.length, returning_to: shift.returningTo || ''
         });
+        endLocationSharing('ROUTE_COMPLETE');
       })();
       obShare(e.id);
     },
@@ -7592,6 +7782,11 @@
 
       window.addEventListener('online', function () {
         checkOfflineReady().then(render).catch(function () {});
+      });
+      /* Losing signal has to redraw too, or the screen keeps saying "Offline
+         ready" while the phone has nothing (5.0H.52, Part 20). */
+      window.addEventListener('offline', function () {
+        try { render(); } catch (e) { /* a redraw must never break the route */ }
       });
     } catch (e) { /* a failure out here must not undo a good render */ }
   }

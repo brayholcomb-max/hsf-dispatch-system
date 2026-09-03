@@ -56,8 +56,29 @@ export const DEFAULT_ASSUMPTIONS: Assumptions = {
   dayEarliestStartMin: 8 * 60,
   dayLatestReturnMin: 19 * 60,
 
+  /* SPREADING THE WORK IS NOT A BUSINESS GOAL (5.0H.48B, Part 13).
+   *
+   * This charged $9 an hour against any day where one driver's hours differed
+   * from another's by more than an hour and a half. That is a fairness
+   * objective, and the owner has settled the question: HSF is a business. It
+   * does not split a Saturday across more teenagers so that everybody gets a
+   * shift; it serves the customers it promised, protects the commitments, and
+   * costs the least paid time doing it.
+   *
+   * With the penalty at zero the planner is free to answer the real question
+   * per day. Two drivers with a barn reload sometimes cost less than three with
+   * none, and sometimes three genuinely cost less — a third truck can remove
+   * enough driving to pay for its own shift. Neither answer is hardcoded.
+   * "Fewer drivers" is not a rule here any more than "spread the work" is.
+   *
+   * The tolerance is kept so the term can be reinstated with one number if the
+   * owner ever decides a balanced day is worth paying for. What survives is
+   * minimumShiftMinutes below, which is not fairness: calling a teenager out to
+   * the barn for seventy minutes wastes their morning, and that is an
+   * operational fact whichever way the work is divided.
+   */
   fairnessSpreadToleranceHours: 1.5,
-  fairnessPenaltyPerHour: 9,
+  fairnessPenaltyPerHour: 0,
   preferenceValuePerHour: {
     STRONGLY_PREFERRED: -4,
     PREFERRED: -2,

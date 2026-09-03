@@ -91,7 +91,19 @@ ok('the deliverables builder skips .dev.vars',
 /* Every header read goes through the gate — no ungated read can come back. */
 const planSrc = readFileSync(join(root, 'functions/api/operator/plan.js'), 'utf8');
 const practiceSrc = readFileSync(join(root, 'functions/api/operator/practice.js'), 'utf8');
-for (const [name, src] of [['plan.js', planSrc], ['practice.js', practiceSrc]]) {
+/* suggest-assignments.js joined the list in 5.0H.48, when it gained the same
+   road-fixture header plan.js reads. A file that reads a test header and is not
+   on this list is a file whose gating nobody is checking. */
+const suggestSrc = readFileSync(join(root, 'functions/api/operator/suggest-assignments.js'), 'utf8');
+/* And two more in 5.0H.49. A laptop has no Maps key, so proving that a reload
+   moved across town actually changes the route — and photographing the map
+   drawing a real day — both need a stand-in geocoder. Every one of those reads
+   sits behind the same gate as the road fixture, and this is what checks it. */
+const reloadSrc = readFileSync(join(root, 'functions/api/operator/reload-point.js'), 'utf8');
+const mapSrc = readFileSync(join(root, 'functions/api/operator/route-map.js'), 'utf8');
+for (const [name, src] of [['plan.js', planSrc], ['practice.js', practiceSrc],
+                           ['suggest-assignments.js', suggestSrc],
+                           ['reload-point.js', reloadSrc], ['route-map.js', mapSrc]]) {
   const reads = src.match(/headers\.get\('X-HSF-Test-[^']*'\)/g) || [];
   const gated = src.match(/testControlsEnabled\(context\.env\)\s*\n?\s*\?\s*context\.request\.headers\.get\('X-HSF-Test-/g) || [];
   eq(name + ': every test-header read is gated', reads.length, gated.length);

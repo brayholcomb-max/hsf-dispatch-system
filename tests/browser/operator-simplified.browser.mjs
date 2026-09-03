@@ -132,8 +132,14 @@ try {
     return {
       clear: !!m.querySelector('.card--clear'),
       stage: !!m.querySelector('.card--stage'),
-      stageBtn: (m.querySelector('.card--stage .btn--big') || {}).textContent || null,
-      stagePrimaries: m.querySelectorAll('.card--stage .btn--primary').length,
+      /* THE STAGE CARD'S ONE ACTION, whatever weight it is drawn at.
+         A Saturday with nothing booked deliberately draws a quiet control
+         rather than a big red one — there is nothing to do — but there is still
+         exactly one way in, and it still says where it goes (5.0H.52). */
+      stageBtn: (m.querySelector('.card--stage .btn--big, .card--stage .linkbtn') || {})
+        .textContent || null,
+      stagePrimaries: m.querySelectorAll(
+        '.card--stage .btn--primary, .card--stage .linkbtn').length,
       headings: Array.prototype.map.call(m.querySelectorAll('h2'),
         function(h){ return h.textContent.trim(); }),
       /* The old screen's furniture, which should be gone. */
@@ -168,7 +174,7 @@ try {
 
   /* --------------------------------- 4. THE DAY OPENS FROM THE STAGE CARD */
   const opened = await chrome.eval(`(function(){
-    var b = document.querySelector('.card--stage .btn--big');
+    var b = document.querySelector('.card--stage .btn--big, .card--stage .linkbtn');
     if (!b) return 'NO_BUTTON';
     b.click();
     return new Promise(function(r){ setTimeout(function(){

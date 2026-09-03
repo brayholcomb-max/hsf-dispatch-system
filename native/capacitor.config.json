@@ -1,0 +1,18 @@
+{
+  "appId": "com.highschoolfirewood.driver",
+  "appName": "HSF Driver",
+  "webDir": "www",
+  "server": {
+    "url": "https://sop-20i.pages.dev",
+    "cleartext": false,
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "BackgroundGeolocation": {
+      "notificationTitle": "HSF route active",
+      "notificationText": "Sharing your location with the Operator while your route is active."
+    }
+  },
+  "ios": { "contentInset": "always" },
+  "android": { "allowMixedContent": false }
+}

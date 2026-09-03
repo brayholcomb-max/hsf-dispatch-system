@@ -425,6 +425,18 @@ export const onRequestGet = handler(async (context) => {
     await audit(db, { actorType: 'OPERATOR', actorId: (actor && actor.identity) || 'operator',
       action: 'BUSINESS_DATA_EXPORTED', entityType: 'export', entityId: wanted,
       after: { file: wanted, rows: results.length } });
+    /* WHEN A COPY WAS LAST TAKEN. System health reports this so "is anything
+       backed up outside Cloudflare?" has an answer that is not a memory.
+       Stamped on a real file, never on the manifest — listing what is available
+       to download is not a backup. */
+    await db.prepare(
+      `INSERT INTO operator_settings (key, value_json, updated_at, updated_by)
+            VALUES ('last_export_at', ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json,
+                                      updated_at = excluded.updated_at,
+                                      updated_by = excluded.updated_by`
+    ).bind(JSON.stringify({ file: wanted, rows: results.length }), when,
+           (actor && actor.identity) || 'operator').run().catch(() => {});
     return new Response(toCsv(results, spec.columns), {
       headers: { 'Content-Type': 'text/csv; charset=utf-8',
                  'Content-Disposition': 'attachment; filename="' + wanted + '"' } });

@@ -262,7 +262,10 @@ try {
            Every other stop on the manifest is an address. */
         namesShown: (text.match(/ZZ Load (One|Two|Three)/g) || []).length,
         fits: /Fits your truck/i.test(text),
-        capacityShown: /of 2 Junior-equivalents/i.test(text),
+        /* Juniors, and the headroom, in the driver's own words (5.0H.52,
+           Part 33): "1.3 of 2 Juniors · 0.7 left". */
+        capacityShown: /of 2 Juniors/i.test(text),
+        headroomShown: /\\d(\\.\\d)? left|\u00b7 full/i.test(text),
         pieces: /Pieces to load/i.test(text),
         comesBack: /come back to the barn/i.test(text),
         confirmBtn: !!document.querySelector('[data-act="load-confirm"]'),
@@ -275,6 +278,8 @@ try {
     eq('  and NOT load 2\'s customer — that wood stays at the barn', man.theirsShown, 0);
     eq('  naming only the stop being worked, the rest by address', man.namesShown, 1);
     ok('  it states the fit against the recorded capacity', man.fits && man.capacityShown, man);
+  ok('  and how much room is left, so nobody does the subtraction',
+     man.headroomShown, man);
     ok('  and how many pieces go on', man.pieces, man);
     ok('  and says the driver comes back for load 2', man.comesBack, man);
     ok('  and still labels the order as not a road order', man.notRoadOrder, man);
@@ -354,7 +359,13 @@ try {
       return JSON.stringify({
         barnFirst: /BACK TO THE BARN/i.test(text),
         namesNextCustomer: /Go to ZZ Load Three/i.test(text),
-        loadsRow: /Truckloads/i.test(text),
+        /* The four-row shift table became one line in 5.0H.51 — "Cole Ramsey /
+           0 of 4 stops · Load 1 of 2 · reload due" — so the load state is
+           still named, in fewer words and above the fold. */
+        /* \\d, not \d: this string is a template literal on its way to the
+           browser, and a lone backslash-d is swallowed before the page ever
+           sees it — the regex arrives as /Load d+ of d+/ and matches nothing. */
+        loadsRow: /Load \\d+ of \\d+/i.test(text),
         reloadDue: /reload due/i.test(text)
       });
     })()`));
@@ -445,13 +456,21 @@ try {
         /* The rendered rows themselves. Route privacy shows the CURRENT stop by
            name and the future ones by address, so counting addresses can never
            reach three however correct the list is. */
-        shown: document.querySelectorAll('[data-act="goto-stop"]').length
+        /* The ROWS, not every control that opens a stop. The sticky action bar
+           now carries the next stop too (5.0H.52), which is the point of it —
+           and is not a fourth stop in the list. */
+        shown: document.querySelectorAll('.rowlink[data-act="goto-stop"]').length,
+        /* And the bar leads with the next customer rather than ADD A STOP. */
+        barLeadsWithNext: !!document.querySelector(
+          '.actionbar [data-act="goto-stop"], .appbar-actions [data-act="goto-stop"]')
       });
     })()`));
     ok('a one-load day shows no load headers', !single.headers, single);
     ok('  no barn reload step', !single.barn, single);
     ok('  and no truckload notice', !single.notice, single);
     eq('  while still listing all three stops', single.shown, 3);
+    ok('  and the big button is the next customer, not "add a stop"',
+       single.barLeadsWithNext, single);
   }
 } catch (err) {
   failures++;

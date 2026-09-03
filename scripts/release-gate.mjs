@@ -20,6 +20,7 @@ import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, statSy
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, relative } from 'node:path';
+import { ensureServer, stopServer, isUp, PORT } from './test-server.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASE_LABEL = process.argv.includes('--release')
@@ -88,12 +89,21 @@ function nodeSuite(file, timeoutMs = 600000) {
     const failLines = (out.match(/^FAIL /gm) || []).length;
     if (passLines + failLines > 0) { passed = passLines; failed = failLines; }
   }
+  /* A SUITE THAT PRODUCED NO ASSERTIONS DID NOT RUN.
+     Every server-backed suite bails out with "NOT RUN — no dev server" and
+     exit 0 when the port is dead, which prints `PASSED 0 FAILED 0`. This
+     parser scored that as PASS, so a round in which the dev server died early
+     recorded green suites that never executed a single assertion — the exact
+     shape of evidence a release must never be allowed to rest on. */
+  const ranNothing = (passed === 0 && (failed === 0 || failed === null)) ||
+    /NOT RUN — no dev server/.test(out);
   return {
     command: 'node ' + file,
     exit_code: r.status,
     passed, failed,
-    status: r.status === 0 && failed === 0 && passed !== null ? 'PASS'
-      : (r.status === null ? 'NOT RUN' : 'FAIL'),
+    status: ranNothing ? 'NOT RUN'
+      : (r.status === 0 && failed === 0 && passed !== null ? 'PASS'
+      : (r.status === null ? 'NOT RUN' : 'FAIL')),
     /* A FAILURE HAS TO BE DIAGNOSABLE FROM THE ARTIFACT (5.0H.23, Part 22).
 
        This kept the last three lines, truncated to 300 characters. For a suite
@@ -106,7 +116,7 @@ function nodeSuite(file, timeoutMs = 600000) {
        A FAILING one keeps every FAIL line, the error, and enough of the end of
        the output to see what happened. */
     tail: out.trim().split('\n').slice(-3).join(' | ').slice(0, 300),
-    ...((r.status === 0 && failed === 0 && passed !== null) ? {} : {
+    ...((!ranNothing && r.status === 0 && failed === 0 && passed !== null) ? {} : {
       failures: out.split('\n').filter((l) => /^FAIL /.test(l)).slice(0, 40),
       error_lines: out.split('\n').filter(
         (l) => /Error|error:|Cannot |undefined is not|timed out|ECONN|EADDR/.test(l)
@@ -138,6 +148,37 @@ const OPERATOR_BUILD = (readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')
 const DRIVER_BUILD = (readFileSync(join(ROOT, 'app.js'), 'utf8')
   .match(/Driver build [0-9.]+/) || [])[0] || 'unknown';
 
+/* ---- THE SUPERVISED SERVER ------------------------------------------------
+   Rounds 1-3 of 5.0H.48 recorded "41 PASS, 54 FAIL". Not one of those 54 was a
+   product regression. `wrangler pages dev` had exited at 17:06:47 — see the
+   defect written out in scripts/test-server.mjs — and every suite after that
+   ran against a dead port.
+
+   The gate now owns the server's liveness. Before each server-backed suite it
+   confirms a 200 from /api/health and brings the server back if it is gone;
+   after each suite it checks again, and a suite that ran while the server was
+   dying is RE-RUN ONCE against the restored server. Every restart is recorded
+   in the artifact, so "the server restarted twice" is a fact a reader can see
+   rather than a story told afterwards.
+
+   One crashed suite now costs one suite. */
+const serverState = { child: null, adopted: false, restarts: [], starts: 0 };
+
+async function runSuiteSupervised(name, file, category, timeoutMs) {
+  await ensureServer(serverState, PORT, 'before ' + name);
+  const gate = runGate(name, () => nodeSuite(file, timeoutMs), category);
+
+  if (gate.status !== 'PASS' && !(await isUp(PORT))) {
+    console.log('   ↻ dev server died during ' + name + ' — restarting and re-running once');
+    gates.pop();
+    await ensureServer(serverState, PORT, 'died during ' + name);
+    const retry = runGate(name, () => nodeSuite(file, timeoutMs), category);
+    retry.rerun_after_server_restart = true;
+    return retry;
+  }
+  return gate;
+}
+
 /* ========================================================================== */
 console.log('== release gate, round ' + round + ' ==\n');
 
@@ -162,10 +203,10 @@ runGate('syntax', () => {
 
 /* 2. backend suites */
 const BACKEND = readdirSync(join(ROOT, 'tests/backend')).filter((f) => f.endsWith('.test.mjs')).sort();
-for (const f of BACKEND) runGate('backend/' + f, () => nodeSuite('tests/backend/' + f), 'product');
+for (const f of BACKEND) await runSuiteSupervised('backend/' + f, 'tests/backend/' + f, 'product');
 
 /* 2b. migration paths, as their own category */
-runGate('migration/migration.test.mjs', () => nodeSuite('tests/migration/migration.test.mjs'), 'migration');
+await runSuiteSupervised('migration/migration.test.mjs', 'tests/migration/migration.test.mjs', 'migration');
 
 /* 3. browser suites — these refuse to run against a stale deploy/, which is
       part of the gate, not an inconvenience. */
@@ -184,9 +225,9 @@ const BROWSER = readdirSync(join(ROOT, 'tests/browser'))
   .filter((f) => f.endsWith('.browser.mjs')).sort();
 for (const f of BROWSER) {
   const isMobile = /mobile-measure/.test(f);
-  runGate('browser/' + f.replace(/\.browser\.mjs$/, ''),
-    () => nodeSuite('tests/browser/' + f, isMobile ? 1500000 : 900000),
-    isMobile ? 'mobile' : 'browser');
+  await runSuiteSupervised('browser/' + f.replace(/\.browser\.mjs$/, ''),
+    'tests/browser/' + f, isMobile ? 'mobile' : 'browser',
+    isMobile ? 1500000 : 900000);
 }
 
 /* 4. worker compilation */
@@ -290,6 +331,14 @@ const summary = {
     ]).sort())
   },
   database: dbIdentity,
+  /* Harness liveness is evidence too: a green round that needed three restarts
+     is a different fact from a green round that needed none. */
+  test_server: {
+    port: PORT,
+    adopted_existing: serverState.adopted,
+    started_by_gate: serverState.starts,
+    restarts: serverState.restarts
+  },
   totals_by_category: byCategory,
   raced_writer_classes: raceInventory ? raceInventory.raced_writer_classes : 'NOT RUN',
   non_invalidation_cases: raceInventory ? raceInventory.non_invalidation_cases : 'NOT RUN',
@@ -314,4 +363,9 @@ console.log('  raced writer classes: ' + summary.raced_writer_classes +
   ' · non-invalidation cases: ' + summary.non_invalidation_cases);
 console.log('suites: ' + summary.suites.pass + ' PASS, ' + summary.suites.fail + ' FAIL, ' +
   summary.suites.not_run + ' NOT RUN');
+if (serverState.restarts.length) {
+  console.log('test server: started by the gate ' + serverState.starts + ' time(s)');
+  for (const r of serverState.restarts) console.log('   ' + r.at + '  ' + r.reason + '  ready=' + r.ready);
+}
+await stopServer(serverState);
 process.exit(summary.suites.fail || summary.suites.not_run ? 1 : 0);

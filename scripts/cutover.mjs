@@ -302,7 +302,7 @@ execFileSync('npx', ['wrangler', 'd1', 'execute', 'hsf-shared-data', WHERE, '--c
      outstanding_cents, recorded_expense_cents, expense_capture_starts,
      capacity_model_rev, fleet_json, learning_era_starts, note)
    VALUES (${q('cutover_' + Date.now())}, ${q(now)}, ${q(ACTOR)},
-     'Driver build 4.8.6', 'Operator 5.0H.24A', ${q(commit)}, ${n(migCount)},
+     'Driver build 4.9.1', 'Operator 5.0H.24A', ${q(commit)}, ${n(migCount)},
      ${n(stdRev)}, 'REAL_ROAD_DATA', ${q(JSON.stringify(ids))}, ${n(ids.length)},
      ${n(after.active_orders)}, ${n(after.open_obligations)},
      ${n(after.captured)}, ${n(after.received)}, 0, ${n(after.spent)}, ${q(now)},

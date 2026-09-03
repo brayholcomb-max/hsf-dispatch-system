@@ -15,8 +15,10 @@ cd "$(dirname "$0")"
 WRANGLER="npx --yes wrangler@4.121.0"
 
 echo "== 1/6 Rebuilding deploy/ from current source =="
+# deploy/ is generated and gitignored, so it may legitimately not exist yet.
+mkdir -p deploy deploy/operator
 cp index.html styles.css pricing.js app.js sop-data.js precache-manifest.js service-worker.js manifest.webmanifest deploy/
-cp driver-shared.mjs driver-sync.mjs event-queue.mjs deploy/
+cp driver-shared.mjs driver-sync.mjs event-queue.mjs driver-location.mjs deploy/
 rsync -a --delete assets/ deploy/assets/
 rm -f deploy/assets/img/qr-zelle-original.jpeg deploy/assets/img/qr-google-review-original.png
 mkdir -p deploy/operator
@@ -50,6 +52,34 @@ if [ "$DRIVER_CHANGED" = "1" ] && [ -n "$LIVE_CACHE_BEFORE" ] && [ "$CACHE_NOW" 
   exit 1
 fi
 echo "Cache generation: $CACHE_NOW (live now: ${LIVE_CACHE_BEFORE:-unknown}) — ok"
+
+echo "== 3.6/6 Does production have the schema this code needs? =="
+# THE CHECK THAT WAS MISSING (5.0H.50).
+#
+# Migrations 0047 and 0048 shipped two passes ago and were never applied to the
+# production database. The code tolerated it — the geometry cache reads are
+# wrapped in catch — so nothing crashed, no test failed, and the map quietly
+# paid Google for every road route it had already fetched. The only visible
+# symptom was a usage meter reading zero, which looks like good news.
+#
+# A deploy that adds a table and forgets to create it is not a deploy. This asks
+# the real database, before uploading anything, and refuses if the answer is no.
+# `|| true`: with pipefail set, grep finding nothing (which is the GOOD case —
+# no pending migrations) fails the pipeline and would abort the deploy.
+PENDING=$(npx --yes wrangler@4.121.0 d1 migrations list hsf-shared-data --remote 2>/dev/null \
+  | grep -oE "[0-9]{4}_[a-z0-9_]+\.sql" | sort -u || true)
+if [ -n "$PENDING" ]; then
+  echo "REFUSING TO DEPLOY: production has not run these migrations:"
+  echo "$PENDING" | sed "s/^/  /"
+  echo ""
+  echo "Apply them first, then deploy again:"
+  echo "  npx wrangler@4.121.0 d1 migrations apply hsf-shared-data --remote"
+  echo ""
+  echo "Read each one before you do. A migration is a change to the live"
+  echo "database and this script will not make one for you."
+  exit 1
+fi
+echo "Production schema is up to date with migrations/ — ok"
 
 echo "== 4/6 Backend checks =="
 node tests/backend/unit.test.mjs | tail -1

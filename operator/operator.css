@@ -80,6 +80,10 @@ input, select, textarea {
 .ordercard-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .ordercard-head strong { font-size: 16px; }
 .sub { color: var(--muted); font-size: 13.5px; margin: 3px 0 0; }
+/* The disclosure under a live projection. Deliberately quieter than the
+   projection itself — it has to be readable and it must not compete with the
+   customer names it is qualifying. */
+.sub--quiet { font-size: 12px; opacity: 0.75; margin-top: 6px; }
 .pill {
   display: inline-block; font-size: 11px; font-weight: 800; letter-spacing: .06em;
   padding: 3px 8px; border-radius: 999px; background: #eef0f3; color: #374151;
@@ -681,9 +685,9 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
   font-size: 12.5px; font-weight: 700; letter-spacing: .07em;
   color: var(--muted); margin: 0 0 10px;
 }
-.stage-state { font-size: 18px; line-height: 1.3; margin: 12px 0 4px; }
+.stage-state { font-size: 22px; font-weight: 800; line-height: 1.25; margin: 12px 0 4px; }
 
-.satfigs { display: flex; gap: 18px; flex-wrap: wrap; margin-bottom: 4px; }
+.satfigs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .satfig-v { font-size: 26px; font-weight: 700; line-height: 1.1; }
 .satfig-l { font-size: 12.5px; color: var(--muted); margin-top: 1px; }
 
@@ -717,4 +721,209 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
   .card--stage .btn--big { width: 100%; }
   .exc .rowcard-actions .btn { width: 100%; }
   .exc .rowcard-actions .btn + .btn { margin-left: 0; margin-top: 8px; }
+  /* ONE RED THING PER EXCEPTION (design critique, 5.0H.49C). The secondary
+     action stays a full-height thumb target but stops competing with the
+     primary — a list of eight equal red buttons has no first thing in it. */
+  .exc .rowcard-actions .btn--quiet { width: auto; border-color: transparent; background: none;
+                                       padding: 8px 0; min-height: 44px; margin-top: 0; }
 }
+
+/* ---------------------------------------------------------------------------
+   SATURDAY IS OVER CAPACITY.
+
+   Deliberately looks like a decision rather than an error. It is not a failure
+   that HSF sold more wood than one Saturday holds — it is a good problem — and
+   a red alarm would make Harlan feel he had done something wrong. Warm, framed,
+   and quieter than the exception cards, which are for things that ARE wrong.
+   --------------------------------------------------------------------------- */
+.oc {
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--warn, #b8860b);
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin: 0 0 14px;
+  background: var(--surface-2, rgba(0, 0, 0, 0.02));
+}
+.oc-head { margin: 0 0 4px; font-size: 15px; letter-spacing: 0.01em; }
+.oc-lede { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+.oc-list { margin: 4px 0 10px; padding-left: 18px; }
+.oc-list li { margin: 2px 0; }
+.oc-alts { margin: 10px 0; padding: 8px 10px; border-radius: 8px;
+           background: var(--surface-3, rgba(0, 0, 0, 0.03)); }
+.oc-alts ul { margin: 4px 0 0; padding-left: 18px; }
+.oc-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.pill--warn { background: var(--warn, #b8860b); color: #fff; }
+
+/* THE ROUTE, AS A ROUTE (5.0H.48B, Part 12).
+
+   A barn reload used to be drawn in `.reread` — the red panel this app reserves
+   for "read this and fix it". A reload is not a fault. It is the ordinary
+   second trip that lets one driver serve ten customers, and dressing it as an
+   alarm taught the eye to skip real alarms.
+
+   A leg header is quiet furniture: it separates the route into the parts of the
+   day a person thinks in, and carries the times the scheduler already knew. */
+.leg {
+  margin: 12px 0 6px; padding: 5px 10px; border-radius: 8px;
+  background: var(--surface-3, rgba(0, 0, 0, 0.04));
+  font-size: 12px; font-weight: 800; letter-spacing: .05em;
+  color: var(--muted, #6b7280);
+}
+.leg .sub { display: inline; font-weight: 600; letter-spacing: 0; }
+.leg--reload { background: var(--surface-3, rgba(0, 0, 0, 0.06)); }
+
+/* THE DAY ON A REAL MAP (5.0H.49B).
+
+   Restrained on purpose. This is a picture of a plan somebody has to act on, so
+   the street map is context and the coloured route is the subject. No gradients,
+   no shadows, no animation competing with the two marks that actually mean
+   something: an amber reload the owner is bringing, and a thicker ring on the
+   stop that is next.
+
+   The dashed "visit order" lines of 5.0H.49 are gone. They were a straight line
+   between two houses with a paragraph underneath explaining that they were not
+   roads — and a picture that needs an essay to say what it is not has already
+   failed. */
+.mp { width: 100%; height: 340px; border-radius: 12px; overflow: hidden;
+      background: var(--surface-2, #f6f7f9); margin: 6px 0 10px; }
+.mp-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+/* COMPACT, so ALL + two drivers fit one row on a phone (Part 13). Still a
+   thumb-sized target — the pill is short, not small. */
+.mp-key { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line, #d1d5db);
+          background: var(--surface, #fff); border-radius: 999px; padding: 9px 10px;
+          font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; color: inherit;
+          min-height: 40px; white-space: nowrap; }
+.mp-key .sub { font-size: 11px; font-weight: 600; }
+.mp-key--on { border-color: var(--lane, currentColor); box-shadow: inset 0 0 0 2px var(--lane, currentColor); }
+.mp-legend .mp-key:not(.mp-key--on) { opacity: .6; }
+.mp-key--all { font-weight: 800; letter-spacing: .06em; }
+.mp-dot { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+.mp-detail { min-height: 46px; padding: 9px 11px; border-radius: 10px;
+             background: var(--surface-3, rgba(0, 0, 0, .035)); margin-bottom: 8px; }
+.mp-detail p { margin: 3px 0 0; }
+.mp-note { font-size: 11.5px; }
+
+/* A TASK THE OWNER TOOK ON, NOT A FAULT (5.0H.49C).
+
+   "You are bringing this load" was drawn in the red panel this app reserves
+   for "something is wrong and you must fix it". Nothing is wrong: Harlan chose
+   this, and the note is a reminder of what he chose. Red teaches the eye to
+   skip red. Amber is a job on the list. */
+.task-inline {
+  margin: 6px 0 10px; padding: 8px 10px; border-radius: 6px;
+  border-left: 4px solid #b45309; background: rgba(180, 83, 9, .08);
+  font-size: 13px; line-height: 1.4;
+}
+
+/* THE ROUTE AS A TIMELINE (5.0H.49C, Part 23).
+
+   One line per customer: number, name, the promise if there is one, then the
+   expected span, the wood and the money. The reload leg is the same height and
+   its CHANGE control sits on the right instead of wrapping into the times.
+   Editing controls are hidden until the row is tapped. */
+.leg { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.leg-main { min-width: 0; }
+.btn--xs { padding: 8px 12px; font-size: 11px; min-height: 44px; white-space: nowrap; flex: 0 0 auto; }
+.stoprow { display: flex; gap: 10px; align-items: flex-start; padding: 8px 4px;
+           border-bottom: 1px solid var(--line, #e5e7eb); }
+.stoprow:last-child { border-bottom: 0; }
+.stoprow--editable { cursor: pointer; }
+.stoprow-seq { flex: 0 0 26px; height: 26px; border-radius: 50%; display: flex;
+               align-items: center; justify-content: center; font-size: 12px; font-weight: 800;
+               background: var(--surface-3, rgba(0, 0, 0, .06)); color: var(--muted, #6b7280); }
+.stoprow-main { flex: 1 1 auto; min-width: 0; }
+.stoprow-name { font-size: 15px; line-height: 1.3; }
+.stoprow-main .sub { margin: 2px 0 0; font-size: 13px; }
+.stoprow { flex-wrap: wrap; }
+.stoprow-actions { flex: 0 0 100%; display: flex; gap: 6px; padding: 6px 0 0 36px; }
+/* `hidden` has to beat display:flex, or every row shows its buttons and the
+   name column is crushed into a strip — which is exactly what happened. */
+.stoprow-actions[hidden] { display: none; }
+
+/* From the design critique (5.0H.49C, Part 26): the map's detail box is
+   invisible until it says something; the driver card's lead line outranks its
+   footnotes; the head keeps its pill beside the name. */
+.mp-detail--empty { background: transparent; min-height: 0; padding: 0 2px; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.card-head h3 { margin: 0; }
+.sub--lead { color: var(--ink, #111827); font-size: 14.5px; }
+.sub--quiet { font-size: 12px; opacity: .8; }
+
+/* THE MAP'S SYMBOL KEY (5.0H.50) — every shape on the map, named.
+   Small, quiet, and directly under the map so a reader never has to guess. */
+.mp-key-row { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 8px 0 2px;
+  font-size: 12px; color: #4b5563; }
+.mp-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.mk { display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 50%; font-size: 10px; font-weight: 800;
+  border: 2px solid #1d4ed8; color: #1d4ed8; background: #fff; flex: 0 0 auto; }
+.mk--barn { background: #111827; border-color: #fff; color: #fff;
+  box-shadow: 0 0 0 1px #111827; }
+.mk--done { background: #1d4ed8; color: #fff; }
+.mk--reload { border-radius: 2px; transform: rotate(45deg); width: 14px; height: 14px; }
+.mk--owner { border-radius: 2px; transform: rotate(45deg); width: 14px; height: 14px;
+  background: #b45309; border-color: #b45309; }
+.mk--driver { width: auto; border-radius: 9px; padding: 0 7px; background: #1d4ed8;
+  color: #fff; border-color: #1d4ed8; height: 18px; }
+/* A driver who is actually sharing gets a ring on their filter pill, so the
+   selector says who is live without a second control. */
+.mp-dot--live { box-shadow: 0 0 0 3px rgba(4, 120, 87, .25); }
+
+/* THE DAY AS A ROW OF TARGETS (5.0H.50). A stop on a phone map is a 13px
+   circle in a cluster; these are 34px and in route order. */
+.mp-strip { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
+.mp-chip { min-width: 34px; height: 34px; border-radius: 17px; border: 2px solid #d1d5db;
+  background: #fff; color: #374151; font-weight: 800; font-size: 13px; padding: 0 8px;
+  cursor: pointer; }
+.mp-chip--done { background: #eef2ff; border-color: #c7d2fe; color: #4338ca; }
+.mp-chip--next { border-color: #1d4ed8; color: #1d4ed8; border-width: 3px; }
+.mp-chip--reload { border-radius: 8px; color: #1d4ed8; }
+.mp-chip--owner { color: #b45309; border-color: #b45309; }
+
+/* THE KEY FOLDS AWAY (5.0H.51). Six rows of permanent explanation above a
+   phone-sized map is more chrome than map. */
+.mp-keyfold { margin: 6px 0 2px; font-size: 12px; }
+.mp-keyfold > summary { cursor: pointer; color: #4b5563; list-style: none;
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 0; }
+.mp-keyfold > summary::-webkit-details-marker { display: none; }
+.mp-keyfold > summary::after { content: '▾'; font-size: 10px; }
+.mp-keyfold[open] > summary::after { content: '▴'; }
+.mp-keyfold .mp-key-row { margin-top: 6px; }
+
+/* CHANGING A DAY THAT HAS BEEN SENT (5.0H.51). Quiet when nothing has changed;
+   a card only when the world has actually moved. */
+.repaircard { margin: 12px 0 4px; padding: 12px 14px; border-left: 4px solid #b45309;
+  background: #fffbeb; border-radius: 6px; }
+.repaircard h3 { margin: 0 0 6px; font-size: 15px; }
+.repaircard ul.tight { margin: 0 0 8px; padding-left: 20px; }
+.repaircard ul.tight li { margin: 2px 0; font-size: 14px; }
+.linkbtn { background: none; border: 0; padding: 0; color: #1d4ed8; font: inherit;
+  text-decoration: underline; cursor: pointer; }
+
+/* A QUIET CONTROL IS STILL A CONTROL (5.0H.52, Part 40).
+ *
+ * The zero-order card's "Open this Saturday" was a bare link, 23px tall, on a
+ * screen whose rule is that every control a thumb aims at is at least 44. Quiet
+ * is about weight and colour, not about being hard to hit. */
+.linkbtn--tap {
+  min-height: 44px; padding: 10px 2px; display: inline-flex; align-items: center;
+}
+
+/* A SENT DAY IS NOT A RECOMMENDATION (5.0H.51). Calm rather than inviting: the
+   decision has been made and this is a record of it. */
+.planswitch--sent { border-left: 4px solid #047857; background: #f0fdf4; }
+
+/* THE ONE CALENDAR ITEM, on System health. Warm rather than alarming: an
+   expiring free trial is a thing to do in the next month, not a fault. */
+.card--warn {
+  border-left: 4px solid var(--warn, #b8860b);
+  background: color-mix(in srgb, var(--warn, #b8860b) 5%, var(--card, #fff));
+}
+
+/* A SATURDAY WITH NOTHING BOOKED IS NOT AN ALERT (5.0H.52, Part 40).
+ *
+ * The quiet card inherited `.card--stage`'s brand-red left bar, so the calmest
+ * state in the product was drawn in the same colour as the one that needs
+ * Harlan. Grey says "nothing here", which is the whole message. */
+.card--stage-quiet { border-left-color: var(--line, #e5e7eb); }
+.card--stage-quiet .stage-state { font-weight: 700; }

@@ -15,6 +15,7 @@ import { dollarStringFromCents } from '../../_lib/db.mjs';
 import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
 import { customerMessagesDue } from '../../_lib/messages.mjs';
 import { deriveObligations, openObligations, openObligationCount } from '../../_lib/obligations.mjs';
+import { liveProgress } from '../../_lib/reprediction.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -35,6 +36,21 @@ export const onRequestGet = handler(async (context) => {
   const obligations = await openObligations(db);
   /* The real number, even though only the worst few hundred were read. */
   const obligationTotal = await openObligationCount(db);
+
+  /* minutes past midnight → the way a person says it. */
+  const fmtClock = (m) => {
+    const h24 = Math.floor(m / 60), mm = String(m % 60).padStart(2, '0');
+    const h = h24 % 12 === 0 ? 12 : h24 % 12;
+    return h + ':' + mm + (h24 < 12 ? ' AM' : ' PM');
+  };
+
+  /* "Sat Sep 5", not "2026-09-05". An ISO date beside a customer's name reads
+     as a database, and the day of the week is the part a person actually uses. */
+  const shortDate = (iso) => {
+    const d = new Date(String(iso) + 'T12:00:00Z');
+    return isNaN(d) ? String(iso)
+      : d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
+  };
 
   const needs = [];
   const add = (severity, type, title, detail, extra) =>
@@ -66,8 +82,10 @@ export const onRequestGet = handler(async (context) => {
       (m.kind === 'ACKNOWLEDGMENT'
         ? 'ACKNOWLEDGE ORDER — ' + m.customer_first_name
         : 'DAY-BEFORE UPDATE — ' + m.customer_first_name),
-      [m.due_status,
-       m.delivery_date ? 'delivery ' + m.delivery_date : null,
+      /* Only OVERDUE is worth a word; DUE NOW on every routine new order made a
+         normal morning read like an incident (design critique, 5.0H.49C). */
+      [m.due_status === 'OVERDUE' ? 'OVERDUE' : null,
+       m.delivery_date ? shortDate(m.delivery_date) : null,
        m.window || null].filter(Boolean).join(' · '),
       {
         order_id: m.order_id,
@@ -256,6 +274,40 @@ export const onRequestGet = handler(async (context) => {
     }
   }
 
+  /* ---- wood the owner said he would bring (5.0H.49, Part 21) ----
+
+     THE TODAY DOCTRINE, APPLIED. A normal barn reload is not Harlan's work: the
+     driver drives back, loads, and leaves, and nothing about it needs a person.
+     But when Harlan chooses to bring the wood out to a driver instead, he has
+     taken on a real obligation with a real time attached — a truck will be
+     standing at a street corner at 11:35 whether or not the wood is.
+
+     So it counts, and it counts ONCE per load. Not one card per customer after
+     it, not a reminder that re-appears every time the plan is recomputed. */
+  {
+    const { results: bringing = [] } = await db.prepare(
+      `SELECT c.delivery_date, c.load_index, c.ready_by_minutes,
+              p.label AS place, d.display_name AS driver_name
+         FROM reload_point_choices c
+         JOIN load_points p ON p.id = c.load_point_id
+         LEFT JOIN drivers d ON d.id = c.driver_id
+        WHERE c.cleared_at IS NULL AND c.delivery_date >= ?
+        ORDER BY c.delivery_date, c.load_index`
+    ).bind(date).all().catch(() => ({ results: [] }));
+
+    for (const b of bringing) {
+      /* The time comes from the plan when there is one, and is simply absent
+         when there is not. A made-up hour on an obligation is worse than none:
+         it is the one number the owner would actually plan his morning around. */
+      const when = Number.isFinite(b.ready_by_minutes)
+        ? ' by ' + fmtClock(b.ready_by_minutes) : '';
+      add('HARD', 'BRING_LOAD',
+        'BRING LOAD ' + b.load_index + ' TO ' + String(b.place || '').toUpperCase(),
+        (b.driver_name || 'The driver') + ' arrives ' + shortDate(b.delivery_date) + (when || '') + '.',
+        { delivery_date: b.delivery_date, load_index: b.load_index });
+    }
+  }
+
   /* ---- the standing daily reminder, while texts are still read by hand ----
 
      Stateful on purpose: a reminder that looks identical whether or not you
@@ -354,6 +406,37 @@ export const onRequestGet = handler(async (context) => {
     .concat(actionable.slice(0, LIMIT))
     .concat(standing)
     .concat(reminders.slice(0, REMINDER_LIMIT));
+
+  /* THE NUMBER ON THE TAB, DECIDED ONCE, HERE (5.0H.48B, Part 11).
+
+     The badge is the first thing Harlan sees and the only thing he sees when
+     the app is in his pocket, so it has to mean one thing: HOW MANY DECISIONS
+     ACTUALLY NEED HIM NOW.
+
+     It was computed in the browser, over the CAPPED list, which made it a count
+     of what happened to fit on the screen — the screen said 27 while this
+     endpoint said 58 about the same morning. And nothing said what the number
+     was allowed to include.
+
+     It counts a decision, not a row:
+       · a real problem or an approval waiting on him counts;
+       · every unpaid delivery is ONE job — open MONEY and work through it —
+         not one alarm per customer;
+       · a healthy state, the wood reminder, a normal reload, a driver making
+         normal progress, an already-resolved item, and every standing
+         housekeeping reminder count for NOTHING.
+
+     On production this morning that is 1: acknowledge the one open order. A
+     database seeded with twenty-five practice orders correctly reads higher —
+     those are genuine outstanding acknowledgements, not warnings about the
+     test environment. */
+  const MONEY_KINDS = /^(MONEY|PAYMENT|UNPAID|RECONCILE)/;
+  const isMoneyJob = (n) => MONEY_KINDS.test(String(n.type || '')) ||
+    /money|paid|payment|owes|owed/i.test(String(n.title || ''));
+  const decisions = approvals.concat(actionable);
+  const moneyJobs = decisions.filter(isMoneyJob);
+  const actionCount = decisions.filter((n) => !isMoneyJob(n)).length +
+    (moneyJobs.length ? 1 : 0);
 
   const hidden = actionable.length - Math.min(actionable.length, LIMIT);
   const hiddenApprovals = approvals.length - Math.min(approvals.length, APPROVAL_LIMIT);
@@ -455,6 +538,20 @@ export const onRequestGet = handler(async (context) => {
     stage = 'REVIEW_SEND';
     stageLabel = 'A plan is ready for you to look at';
     stageAction = 'REVIEW & SEND SATURDAY';
+  } else if (!sOrders) {
+    /* NO DELIVERIES MEANS NO DECISION (5.0H.52, Part 8).
+     *
+     * This fell through to "Nobody has said they can drive yet — WHO'S
+     * DRIVING?" on a Saturday with zero orders, which reads as a problem and
+     * asks for an answer to a question nobody has. A screenshot caught it
+     * saying 0 orders, $0 booked, 0 drivers can go, and then demanding driver
+     * availability for a day with nothing to deliver.
+     *
+     * Asking teenagers to hold a Saturday for no work is worse than useless —
+     * it is the software creating work for two people at once. */
+    stage = 'NO_DELIVERIES';
+    stageLabel = 'Nothing booked for this Saturday';
+    stageAction = null;
   } else if (sAvail) {
     stage = 'PLAN';
     stageLabel = sAvail + ' driver' + (sAvail === 1 ? '' : 's') + ' can drive';
@@ -463,6 +560,25 @@ export const onRequestGet = handler(async (context) => {
     stage = 'WHOS_DRIVING';
     stageLabel = 'Nobody has said they can drive yet';
     stageAction = "WHO'S DRIVING?";
+  }
+
+  /* HOW THE DAY IS ACTUALLY GOING (5.0H.44).
+     
+     Only once the routes are on the phones — before that there is no progress
+     to report, and after everything is delivered the numbers are history that
+     the MONEY screen already owns. This is a read: it computes a projection
+     from the frozen baseline and the events drivers have reported, and writes
+     nothing. No route version is created. See _lib/reprediction.mjs. */
+  let live = null;
+  if (stage === 'WITH_DRIVERS' || stage === 'CLOSE_MONEY') {
+    try {
+      live = await liveProgress(db, satDate);
+    } catch (e) {
+      /* A projection is a convenience, not a fact the day depends on. If it
+         cannot be computed the TODAY screen still has to load — showing no
+         projection is honest, and showing a broken screen is not. */
+      live = null;
+    }
   }
 
   const saturday = {
@@ -479,7 +595,9 @@ export const onRequestGet = handler(async (context) => {
     stops: sStops,
     stops_done: sDone,
     owed_cents: sOwed,
-    owed_display: '$' + (sOwed / 100).toFixed(2)
+    owed_display: '$' + (sOwed / 100).toFixed(2),
+    /* Null when the day has not started or is already finished. */
+    live_progress: live
   };
 
   return ok({
@@ -504,6 +622,12 @@ export const onRequestGet = handler(async (context) => {
       standing: standing.length,
       reminders: reminders.length
     },
+    /* What the tab badge shows. One authority, so the badge, this field and
+       the cards below it cannot disagree about the same morning. */
+    action_count: actionCount,
+    action_basis: 'Problems and approvals waiting on a person. Unpaid ' +
+      'deliveries count once. Healthy states, reminders and normal progress ' +
+      'count for nothing.',
     needs_count: needs.filter((n) => n.severity !== 'INFO').length,
     routes: dayRoutes,
     progress: {

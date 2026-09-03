@@ -240,5 +240,86 @@ eq('times read the way a person reads them', clockFromMinutes(8 * 60 + 5), '8:05
 eq('  including noon', clockFromMinutes(12 * 60), '12:00 PM');
 eq('  and midnight', clockFromMinutes(0), '12:00 AM');
 
+/* ======================================================================
+   THE FIX ABOVE HAD TO REACH THE PLANNER, AND DID NOT (5.0H.44)
+
+   Everything up to here tests parseCommitment() and checkCommitments(), and
+   all of it passed. The planner still put a customer inside the hours they
+   ruled out — because the code that builds what the SOLVER is given calls
+   neither of those. It calls commitmentInterval(), which returned only the
+   OUTER BOUNDS of the promise:
+
+     "anytime except 11-1"  ->  6:00-20:00, the excluded block swallowed
+     "8-9 or 4-5"           ->  8:00-17:00, noon looks acceptable
+
+   So the day was planned against an envelope, and a customer who said
+   "anytime except 11-1" was scheduled for 12:02 PM. The parser was right and
+   the checker was right and the route was still wrong.
+
+   These tests go through recommendPlan() — the real planning path — because
+   that is the only place the defect was visible.
+   ====================================================================== */
+console.log('\n== the promise reaches the solver, not just the parser ==');
+{
+  const { commitmentInterval } = await import('../../functions/_lib/commitments.mjs');
+
+  const excl = commitmentInterval('anytime except 11-1');
+  eq('an exclusion is two acceptable intervals, not one long one',
+     excl.intervals.length, 2);
+  ok('and the excluded hours are in neither of them',
+     !excl.intervals.some((iv) => iv.start < 13 * 60 && iv.end > 11 * 60),
+     excl.intervals);
+  eq('the envelope is still available for anything that wants a display range',
+     excl.start + '-' + excl.end, (6 * 60) + '-' + (20 * 60));
+
+  const alts = commitmentInterval('8-9 or 4-5');
+  eq('alternative windows survive as alternatives', alts.intervals.length, 2);
+  ok('and the hours between them are not acceptable',
+     !alts.intervals.some((iv) => iv.start <= 12 * 60 && iv.end >= 12 * 60),
+     alts.intervals);
+
+  /* The end-to-end case. The morning is committed to other customers, so the
+     planner would very much like to use the middle of the day. */
+  const withCommit = (i, commitment) => ({ ...cust(i), time_commitment: commitment });
+  const planned = recommendPlan(buildOptInput({
+    drivers: [{ id: 'd1', display_name: 'D1', training_status: 'READY' }],
+    trucks: [{ id: 't1', driver_id: 'd1', capacity_evidence: 'OBSERVED', capacity_juniors: 4 }],
+    availability: [{ driver_id: 'd1', response: 'YES' }],
+    standards: STD, loadPoint: { id: 'barn', name: 'The barn' },
+    assumptions: defaultAssumptions(),
+    orders: [withCommit(1, '8-9'), withCommit(2, '9-10'),
+             withCommit(3, 'anytime except 11-1'), withCommit(4, '2-4')]
+  }));
+
+  const stopOf = (orderId) => {
+    for (const asg of planned.assignments || []) {
+      for (const seg of asg.load_segments || []) {
+        const hit = (seg.orders || []).find((o) => o.order_id === orderId);
+        if (hit) return seg;
+      }
+    }
+    return null;
+  };
+  const seg = stopOf('o3');
+  const mins = (clock) => {
+    const m = String(clock || '').match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+    if (!m) return null;
+    let h = Number(m[1]) % 12;
+    if (/pm/i.test(m[3])) h += 12;
+    return h * 60 + Number(m[2]);
+  };
+
+  ok('the excluded customer is still on the route', !!seg, seg);
+  if (seg) {
+    const arrive = mins(seg.first_arrival);
+    ok('and is NOT delivered to inside the hours they ruled out',
+       arrive !== null && !(arrive >= 11 * 60 && arrive < 13 * 60),
+       { first_arrival: seg.first_arrival, arrive });
+    ok('the planner waits for the window to reopen instead',
+       arrive !== null && arrive >= 13 * 60,
+       { first_arrival: seg.first_arrival });
+  }
+}
+
 console.log('\n' + passes + ' passed, ' + failures + ' failed');
 process.exit(failures ? 1 : 0);

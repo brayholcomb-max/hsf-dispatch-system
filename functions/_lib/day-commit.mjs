@@ -41,8 +41,40 @@ import { juniorEquivalent, defaultAssumptions, serviceMinutesForItems,
          serviceMinutesFor } from './optimizer/adapter.mjs';
 import { packLoads } from './loads.mjs';
 import { isWorked, isCanceled, workEventCountSql } from './worked.mjs';
-import { checkCommitments } from './commitments.mjs';
+import { checkCommitments, OPERATING_DAY_START, OPERATING_DAY_END } from './commitments.mjs';
 import { getActiveStandards, priceStop } from './standards.mjs';
+
+/* THE APPROVED TIMES, CHECKED BEFORE THEY ARE FROZEN (5.0H.44).
+ *
+ * The planned arrival on each stop arrives with the assignments, which come
+ * from a browser, so it is treated the way every other client-supplied number
+ * here is treated: checked, and dropped if it does not hold up. A baseline is
+ * only useful if it is real, and a NULL baseline is handled everywhere
+ * downstream as "no baseline" — which is a safe, honest state. A fabricated one
+ * is not: it would make the day appear to be running late, or on time, against
+ * a schedule nobody ever approved.
+ *
+ * Deliberately NOT rejected for being outside the plan's own expectations — an
+ * unusual but coherent schedule is the operator's business. What is rejected is
+ * a value that cannot be a clock time at all. */
+function plannedMinute(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  const m = Math.round(n);
+  if (m < OPERATING_DAY_START || m > OPERATING_DAY_END) return null;
+  return m;
+}
+
+/* A stop's frozen pair, only kept when both halves make sense together: a
+   delivery cannot finish before it starts. */
+function plannedPair(stop) {
+  const arrive = plannedMinute(stop && stop.planned_arrival_min);
+  let depart = plannedMinute(stop && stop.planned_departure_min);
+  if (arrive === null) return { arrive: null, depart: null };
+  if (depart !== null && depart < arrive) depart = null;
+  return { arrive, depart };
+}
 
 /* ---------------------------------------------------------------------------
    THE INPUT HASH
@@ -732,6 +764,11 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       const stopJe = jeByOrder.get(orderId) || 0;
       const loadIndex = banded.bands.get(orderId) || 1;
 
+      /* The approved projection for this customer, frozen beside the sequence
+         and the price. Re-prediction reads it and never writes it — see
+         migration 0045. */
+      const plannedAt = plannedPair(st);
+
       const stopId = existing ? existing.id : newId('stp');
       if (existing) {
         keptStopIds.add(existing.id);
@@ -796,20 +833,23 @@ export async function buildCommit(db, { date, assignments, actorId }) {
             statements.push(db.prepare(
               `UPDATE route_stops
                   SET stop_sequence = ?, operational_snapshot_json = ?, version = ?,
-                      standards_rev = ?, load_index = ?, load_je = ?, updated_at = ?
+                      standards_rev = ?, load_index = ?, load_je = ?,
+                      planned_arrival_min = ?, planned_departure_min = ?, updated_at = ?
                 WHERE id = ? AND status != 'COMPLETE'`
             ).bind(seq, JSON.stringify(snapshot), Number(existing.version || 0) + 1,
-              std.rev, loadIndex, stopJe, ts, existing.id));
+              std.rev, loadIndex, stopJe, plannedAt.arrive, plannedAt.depart,
+              ts, existing.id));
           } else {
             statements.push(db.prepare(
               `UPDATE route_stops
                   SET stop_sequence = ?, operational_snapshot_json = ?, version = ?,
                       standards_rev = ?, load_index = ?, load_je = ?,
+                      planned_arrival_min = ?, planned_departure_min = ?,
                       finalized_amount_cents = ?, finalized_basis = ?, finalized_at = ?,
                       updated_at = ?
                 WHERE id = ? AND status != 'COMPLETE'`
             ).bind(seq, JSON.stringify(snapshot), Number(existing.version || 0) + 1,
-              std.rev, loadIndex, stopJe,
+              std.rev, loadIndex, stopJe, plannedAt.arrive, plannedAt.depart,
               snapshot.amount_due_cents === null || snapshot.amount_due_cents === undefined
                 ? null : Number(snapshot.amount_due_cents),
               'APPROVAL:rev' + std.rev, ts,
@@ -821,11 +861,12 @@ export async function buildCommit(db, { date, assignments, actorId }) {
           `INSERT INTO route_stops
              (id, route_id, order_id, stop_sequence, status, version,
               operational_snapshot_json, standards_rev, load_index, load_je,
+              planned_arrival_min, planned_departure_min,
               finalized_amount_cents, finalized_basis, finalized_at,
               created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'PENDING', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           VALUES (?, ?, ?, ?, 'PENDING', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).bind(stopId, routeId, orderId, seq, JSON.stringify(snapshot), std.rev,
-          loadIndex, stopJe,
+          loadIndex, stopJe, plannedAt.arrive, plannedAt.depart,
           snapshot.amount_due_cents === null || snapshot.amount_due_cents === undefined
             ? null : Number(snapshot.amount_due_cents),
           'APPROVAL:rev' + std.rev, ts, ts, ts));
@@ -866,6 +907,39 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       (bandTruck && bandTruck.capacity_model_rev) || null,
       (bandTruck && bandTruck.id) || null,
       routeId));
+
+    /* THE ROUTE-LEVEL BASELINE (5.0H.44).
+
+       The per-stop times are frozen on route_stops; this is the rest of the
+       approved projection — when the truck loads, when it leaves, when it is
+       back, and the paid minutes the day was approved on. Frozen once, here,
+       and never rewritten by a live projection.
+
+       That separation is the whole point. If today's projection were allowed
+       to update this, then by five o'clock every Saturday would appear to have
+       gone exactly to plan, because the plan would have been quietly rewritten
+       to match the day. Each "we ran an hour late" would erase its own
+       evidence, and the learning layer would have nothing to learn from. */
+    const planBaseline = {
+      frozen_at: ts,
+      route_version: nextVersion,
+      starts_at_barn: a.starts_at_barn || null,
+      finishes: a.finishes || null,
+      paid_minutes: a.paid_minutes === undefined ? null : a.paid_minutes,
+      load_segments: Array.isArray(a.load_segments)
+        ? a.load_segments.map((seg) => ({
+            segment: seg.segment, label: seg.label, is_reload: !!seg.is_reload,
+            loading_starts: seg.loading_starts || null,
+            leaves_barn: seg.leaves_barn || null,
+            back_at_barn: seg.back_at_barn || null,
+            first_arrival: seg.first_arrival || null,
+            last_finish: seg.last_finish || null
+          }))
+        : null
+    };
+    statements.push(db.prepare(
+      `UPDATE routes SET planned_schedule_json = ?, planned_schedule_at = ? WHERE id = ?`
+    ).bind(JSON.stringify(planBaseline), ts, routeId));
 
     statements.push(db.prepare(
       `UPDATE routes SET status = 'APPROVED', approved_at = ?, version = ?, updated_at = ? WHERE id = ?`

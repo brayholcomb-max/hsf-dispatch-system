@@ -38,6 +38,19 @@
       plan still uses estimates.
 
    Until every one of those is true, this file does nothing. */
+/* KEY MODEL, AS IT ACTUALLY IS (updated 5.0H.49C — the checklist above is the
+   original plan and parts of it were superseded):
+   - HSF_MAPS_API_KEY  server key, restricted to the Routes API only. No
+     application restriction: Cloudflare Pages Functions have no stable egress
+     address to pin it to. Never sent to a browser.
+   - HSF_MAPS_BROWSER_KEY  a separate key, restricted to the Maps JavaScript
+     API and to https://sop-20i.pages.dev/* by referrer. Delivered to the
+     browser by design; its protection is the referrer restriction.
+   - The Geocoding API is NOT enabled and geocodeAddress() below is not on any
+     production path: Compute Routes resolves addresses itself and returns each
+     leg's coordinates (see _lib/route-geometry.mjs). The function is kept
+     because tests/backend/geo-adapter.test.mjs pins its contract. */
+
 
 import {
   interpretGeocodeResponse, interpretMatrixElement, addressKey, matrixKeyFor,
@@ -209,8 +222,36 @@ export function matrixFingerprint(points, mode, bucket) {
   return mode + '|' + bucket + '|' + points.map(matrixKeyFor).join('>');
 }
 
-export async function computeTravelMatrix(env, db, points,
-    { departAt, fetchImpl, mode = 'ROAD_NETWORK', force = false } = {}) {
+export async function computeTravelMatrix(env, db, points, opts = {}) {
+  const { departAt, fetchImpl, mode = 'ROAD_NETWORK', force = false } = opts;
+  /* A ROAD-AWARE DAY, WITHOUT GOOGLE, FOR TESTS ONLY (5.0H.48).
+   *
+   * Visual review was silently only ever exercising the DEGRADED path. A local
+   * machine has no Maps secret, so every screenshot came back covered in
+   * "no road data" and "MANUAL STOP ORDER REQUIRED" warnings — and a human
+   * reviewing those screenshots would reasonably conclude production routing
+   * was broken. It is not: production has the key, the flag and cached Google
+   * legs. The screenshots were showing a fallback nobody had asked to see.
+   *
+   * So tests can ask for a deterministic synthetic road matrix instead. It is
+   * gated on HSF_TEST_CONTROLS, which production reports as false and which the
+   * deployed-config check asserts — the same gate every other test affordance
+   * sits behind. It never calls a provider and never spends a cent.
+   *
+   * It is NOT a substitute for the real thing: the durations are made up from
+   * coordinates. Its only job is to let visual QA see the normal Saturday
+   * rather than the broken one.
+   *
+   * ASKED FOR PER REQUEST, never per environment. The first version was an env
+   * flag, which quietly switched EVERY local suite to road-aware timings and
+   * broke twenty-three assertions in four files that had every right to expect
+   * the estimated path. A fixture that changes what other tests measure is not
+   * a fixture, it is a global. The visual suite passes a header; nothing else
+   * is affected. */
+  if (String((env && env.HSF_TEST_CONTROLS) || '') === '1' && opts.syntheticRoad) {
+    return syntheticRoadMatrix(points);
+  }
+
   const gate = mapsMode(env);
   if (gate.mode !== 'LIVE') {
     return { ok: false, status: 'NOT_CONFIGURED', reason: gate.reason, called_provider: false };
@@ -362,5 +403,50 @@ export function readinessSummary(env) {
       'Make the legal and insurance decisions about routing minors on a schedule.',
       'Approve a Maps budget and create a restricted, IP-locked key.'
     ]
+  };
+}
+
+
+/* ---------------------------------------------------------------------------
+   THE SYNTHETIC MATRIX. Test controls only — see the gate in
+   computeTravelMatrix. Deterministic, so a screenshot taken twice is the same
+   screenshot, and shaped like a real road answer: minutes that grow with
+   distance, a road factor over straight-line, and a per-stop access cost.
+   --------------------------------------------------------------------------- */
+function syntheticRoadMatrix(points) {
+  /* A stable pseudo-coordinate per point, so two runs agree and two different
+     addresses do not collide. */
+  const coord = (p, i) => {
+    const key = String((p && (p.address || p.place_id)) || i);
+    let h = 0;
+    for (let c = 0; c < key.length; c++) h = (h * 31 + key.charCodeAt(c)) | 0;
+    return [((h >>> 8) % 200) / 10, ((h >>> 20) % 200) / 10];
+  };
+  const pts = points.map(coord);
+
+  const minutes = (i, j) => {
+    if (i === j) return 0;
+    const dx = pts[i][0] - pts[j][0], dy = pts[i][1] - pts[j][1];
+    /* Straight line, a road factor, and a couple of minutes of getting in and
+       out of the truck. */
+    return Math.max(3, Math.round(Math.sqrt(dx * dx + dy * dy) * 2.4 + 4));
+  };
+
+  return {
+    ok: true,
+    status: 'OK',
+    called_provider: false,
+    synthetic: true,
+    matrix: {
+      size: points.length,
+      providerName: 'SYNTHETIC (test controls)',
+      trafficAware: false,
+      buckets: [8 * 60],
+      degraded: false,
+      basis: 'REAL_ROAD_DATA',
+      minutes,
+      miles: (i, j) => Math.round(minutes(i, j) * (34 / 60) * 10) / 10,
+      peakSpread: () => 1.0
+    }
   };
 }

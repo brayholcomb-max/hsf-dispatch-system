@@ -15,6 +15,17 @@ import { categorizeOrders } from '../../_lib/eligibility.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
 import { buildOptInput, recommendPlan, defaultAssumptions, juniorEquivalent } from '../../_lib/optimizer/adapter.mjs';
+import { judgeOrders } from '../../_lib/priority.mjs';
+import { commitmentInterval } from '../../_lib/commitments.mjs';
+import { recommend as recommendDeferral, serveAllFeasible, laborCentsFor }
+  from '../../_lib/oversubscription.mjs';
+import { OBJECTIVE } from '../../_lib/priority.mjs';
+import { homeBasePoint } from '../../_lib/home-base.mjs';
+import { routeView } from '../../_lib/route-view.mjs';
+import { committedPlan, uncommittedOrders, repairSignals } from '../../_lib/committed-plan.mjs';
+import { repairPlan } from '../../_lib/repair-plan.mjs';
+import { reloadChoicesFor, planningShape } from '../../_lib/reload-points.mjs';
+import { loadInputs, dayTravelMatrix } from '../../_lib/day-inputs.mjs';
 import { computeTravelMatrix } from '../../_lib/geo-adapter.mjs';
 import { driverEvidence, rankDrivers } from '../../_lib/recommend.mjs';
 import { computeInputHash, preflight, buildCommit, assignmentsFingerprint, eligibleOrderIds }
@@ -23,94 +34,6 @@ import { issuePlanArtifact, verifyPlanSubmission, consumeArtifactStatement,
          casStatement, currentRevision, currentDateRevision, retentionStatements, PLAN_REFUSALS }
   from '../../_lib/plan-authority.mjs';
 
-async function loadInputs(db, date) {
-  const std = await getActiveStandards(db);
-
-  /* Unassigned orders, plus orders already on a route for this date (so a
-     re-plan sees the whole day, not just the leftovers).
-
-     PRODUCTION ONLY. There was no data_mode filter here, which meant a practice
-     order could be planned onto a real driver's route and approved — a teenager
-     sent to an address invented for a tutorial. Practice rows are excluded at
-     the source, not filtered out later by whoever remembers. */
-  /* SELECTED-DATE ONLY (0018): the plan's candidates are orders whose
-     EFFECTIVE date (planned_date, else requested_date) is this date — plus
-     orders already pending on this date's live routes. Orders for other days,
-     orders with no date, and orders hidden behind historical stops are all
-     handled by the eligibility service with named categories; none of them
-     silently joins this plan. */
-  const { results: orders = [] } = await db.prepare(
-    `SELECT o.* FROM orders o
-      WHERE o.order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')
-        AND o.archived_at IS NULL AND o.pre_cutover = 0
-        AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
-        AND (
-          COALESCE(o.planned_date, o.requested_date) = ?
-          OR EXISTS (SELECT 1 FROM route_stops s JOIN routes r ON r.id = s.route_id
-                      WHERE s.order_id = o.id AND r.route_date = ? AND r.status != 'CANCELED'
-                        AND s.status = 'PENDING')
-        )
-        AND NOT EXISTS (SELECT 1 FROM route_stops s2 JOIN routes r2 ON r2.id = s2.route_id
-                         WHERE s2.order_id = o.id AND r2.route_date != ?
-                           AND r2.status != 'CANCELED' AND s2.status = 'PENDING')
-      ORDER BY o.created_at`
-  ).bind(date, date, date).all();
-
-  /* Only drivers who said YES are planned with. PENDING drivers are reported
-     as coverage risk rather than silently assumed. */
-  const { results: availAll = [] } = await db.prepare(
-    `SELECT * FROM driver_availability WHERE delivery_date = ?`
-  ).bind(date).all();
-  const yes = availAll.filter((a) => a.response === 'YES');
-
-  const { results: drivers = [] } = await db.prepare(
-    `SELECT * FROM drivers WHERE active = 1 AND practice_session_id IS NULL`
-  ).all();
-  const yesIds = new Set(yes.map((a) => a.driver_id));
-  const planDrivers = drivers.filter((d) => yesIds.has(d.id));
-
-  const { results: trucks = [] } = await db.prepare(
-    `SELECT * FROM trucks WHERE active = 1 AND practice_session_id IS NULL`
-  ).all();
-
-  /* MIXED ITEMS (0018): each candidate carries its item rows and an
-     item-derived junior-equivalent total. A legacy order with no items keeps
-     the single-package path; a projected package of 'MIXED' must never reach
-     juniorEquivalent(), whose unknown-package fallback (0.5) would silently
-     misload a truck. */
-  if (orders.length) {
-    /* SCOPED TO THIS DAY (5.0H.19).
-
-       This read the ENTIRE order_items table — every line of every order ever
-       taken — to decorate the handful on one Saturday. It is bounded by nothing
-       and grows forever; the same defect took the Worker down when the local
-       database reached a few thousand orders. Chunked because D1 caps bound
-       parameters per statement well below SQLite's own limit. */
-    const dayOrderIds = orders.map((o) => o.id);
-    const itemRows = [];
-    for (let i = 0; i < dayOrderIds.length; i += 80) {
-      const slice = dayOrderIds.slice(i, i + 80);
-      const q = slice.map(() => '?').join(',');
-      const { results: chunk = [] } = await db.prepare(
-        `SELECT order_id, package, quantity, custom_pieces, seq
-           FROM order_items WHERE order_id IN (${q}) ORDER BY order_id, seq`
-      ).bind(...slice).all();
-      itemRows.push(...chunk);
-    }
-    const byOrder = new Map();
-    for (const r of itemRows) {
-      if (!byOrder.has(r.order_id)) byOrder.set(r.order_id, []);
-      byOrder.get(r.order_id).push(r);
-    }
-    for (const o of orders) {
-      o.items = byOrder.get(o.id) || null;
-      o.items_je = o.items
-        ? o.items.reduce((n, it) => n + it.quantity * juniorEquivalent(it.package, std, it.custom_pieces), 0)
-        : null;
-    }
-  }
-  return { std, orders, drivers, planDrivers, availability: yes, availAll, trucks };
-}
 
 /* WHAT THE PLAN DID NOT KNOW.
 
@@ -119,6 +42,19 @@ async function loadInputs(db, date) {
    see, before approving, exactly which facts the engine had to work around:
    an address that cannot be driven to, a truck whose capacity was guessed, a
    driver who never said yes. Each entry names the thing and says what to do. */
+/* The missing-input report for a day that has already been sent. Uses the same
+   loader and the same helper as the planning path — the point is that the two
+   screens cannot describe the same day differently. */
+async function committedMissingInputs(db, date) {
+  try {
+    const inputs = await loadInputs(db, date);
+    return missingInputs({
+      orders: inputs.orders, planDrivers: inputs.planDrivers, trucks: inputs.trucks,
+      availAll: inputs.availAll, drivers: inputs.drivers
+    });
+  } catch { return []; }
+}
+
 function missingInputs({ orders, planDrivers, trucks, availAll, drivers }) {
   const items = [];
 
@@ -128,7 +64,7 @@ function missingInputs({ orders, planDrivers, trucks, availAll, drivers }) {
       kind: 'INCOMPLETE_ADDRESS',
       severity: 'HIGH',
       count: noAddress.length,
-      what: noAddress.length + ' order(s) have no address',
+      what: noAddress.length + (noAddress.length === 1 ? ' order has no address' : ' orders have no address'),
       who: noAddress.map((o) => o.customer_name),
       do_this: 'Open each order and add the address, or the driver will have nowhere to go.'
     });
@@ -267,20 +203,6 @@ async function dayApprovedState(db, date) {
    the operator has confirmed one; otherwise the street address itself is the
    identity, which Routes resolves inside the routing request — so HSF never
    enables or pays for a second Google API. */
-async function homeBasePoint(db) {
-  const r = await db.prepare(
-    `SELECT street, city, state, zip, latitude, longitude, place_id
-       FROM load_points WHERE is_home_base = 1 AND active = 1 LIMIT 1`).first();
-  if (!r) return null;
-  const address = [r.street, r.city, r.state, r.zip].filter(Boolean).join(', ');
-  if (!address && !r.place_id && typeof r.latitude !== 'number') return null;
-  return {
-    address,
-    ...(r.place_id ? { place_id: r.place_id } : {}),
-    ...(typeof r.latitude === 'number' && typeof r.longitude === 'number'
-      ? { latitude: r.latitude, longitude: r.longitude } : {})
-  };
-}
 
 export const onRequestGet = handler(async (context) => {
   const { denied, actor } = await requireOperator(context); if (denied) return denied;
@@ -331,9 +253,19 @@ export const onRequestGet = handler(async (context) => {
           route_id: row.route_id, stops: []
         });
       }
+      /* NO PLANNED TIMES, DELIBERATELY (5.0H.44). A manually arranged day was
+         not scheduled by anything — the Operator chose the order by hand and
+         nobody computed when a truck reaches anyone. So the baseline is NULL,
+         which every reader treats as "no baseline", and the live view reports
+         progress without claiming the day is ahead or behind.
+
+         The alternative — carrying over times from the plan this arrangement
+         REPLACED — would be worse: it would measure a hand-built day against a
+         schedule for a different day and call the difference lateness. */
       byDriver.get(row.driver_id).stops.push({
         order_id: row.order_id, customer_name: row.customer_name,
-        stop_sequence: row.stop_sequence, service_minutes: null, package_label: ''
+        stop_sequence: row.stop_sequence, service_minutes: null, package_label: '',
+        planned_arrival_min: null, planned_departure_min: null
       });
     }
     const manualAssignments = [...byDriver.values()];
@@ -397,11 +329,161 @@ export const onRequestGet = handler(async (context) => {
       plan_date_revision: await currentDateRevision(db, date, 'PRODUCTION'),
       eligible_order_ids: manualEligible,
       day_approved: (await dayApprovedState(db, date)).approved,
-      plan: manualPlan,
+      plan: manualPlan && Object.assign(manualPlan, {
+        route_view: routeView(manualPlan, { date, travel_basis: manualPlan.travel_basis }) }),
       reason: manualPlan ? null : 'No stops have been arranged for that date yet',
       missing_inputs: [],
       top_drivers: []
     });
+  }
+
+  /* ======================================================================
+     A DAY THAT HAS BEEN SENT IS READ, NOT RE-DECIDED (5.0H.51, P0).
+
+     Everything below this block runs the optimizer. That is the right answer
+     for a day being planned and the wrong answer for a day already on the
+     drivers' phones: the optimizer is free to prefer a different assignment,
+     and after some deliveries land it usually does. The screen then disagrees
+     with the phones, and the screen is the one that is wrong.
+
+     So once the day is approved, the plan comes from the commitment — the
+     routes, the stops, the load bands, the frozen customer snapshot — and the
+     optimizer is not asked. Progress and live location move the projected
+     TIMES. Nothing here can move who carries whom; there is no code path in
+     `committed-plan.mjs` that could invent one.
+
+     Changing an approved day is a REPAIR: explicit, audited, and it writes a
+     new route version, which this same read then returns as the new
+     commitment.
+     ====================================================================== */
+  {
+    /* THE EXPLICIT DOOR BACK TO THE OPTIMIZER (Part 7).
+     *
+     * A sent day can still need changing — a driver drops out, a customer moves
+     * their window, a late order arrives. That is a REPAIR, and a repair is an
+     * act, not a side effect of looking. `?replan=1` is the act: it asks for a
+     * fresh plan and a fresh approval token, and the owner then approves it,
+     * which writes a new route version and a new commitment.
+     *
+     * Everything else — every ordinary read, every refresh, every map open —
+     * gets the day that was sent. */
+    const wantsReplan = url.searchParams.get('replan') === '1' ||
+                        url.searchParams.get('repair') === '1';
+    const approvedState = await dayApprovedState(db, date);
+
+    /* THE REPAIR THAT KNOWS WHAT HAS ALREADY HAPPENED (5.0H.52).
+     *
+     * `?replan=1` used to hand the whole day back to the optimizer, which then
+     * proposed moving deliveries that were already made — and the approval
+     * refused it. On a Saturday that is under way, the repair excludes finished
+     * and started work from the solve and carries it through untouched, so the
+     * proposal is one the approval can accept. */
+    if (approvedState.approved && wantsReplan) {
+      const repaired = await repairPlan(db, context.env, date).catch(() => null);
+      if (repaired && repaired.assignments.length) {
+        const eligible = await eligibleOrderIds(db, date);
+        const canonical = repaired.assignments.map((a) => ({
+          driver_id: a.driver_id,
+          stops: a.stops.map((st) => ({ order_id: st.order_id }))
+        }));
+        const repairHash = await computeInputHash(db, date);
+        const planId = 'repair_' + date + '_' + repairHash.slice(0, 16);
+        const artifact = await issuePlanArtifact(db, {
+          planId, date, source: 'REPAIR', dataMode: 'PRODUCTION',
+          operatorId: (actor && actor.identity) || null,
+          assignments: canonical, eligibleOrderIds: eligible,
+          inputHash: repairHash,
+          travelBasis: (repaired.committed && repaired.committed.travel_basis) || null
+        });
+        const shaped = {
+          source: 'REPAIR',
+          plan_kind: repaired.committed.plan_kind,
+          plan_kind_label: repaired.committed.plan_kind_label,
+          stop_order_is_road_aware: repaired.committed.stop_order_is_road_aware,
+          travel_basis: repaired.committed.travel_basis,
+          objective: repaired.committed.objective || {},
+          assignments: repaired.assignments,
+          unassigned: repaired.summary.unplaced,
+          notes: []
+        };
+        return ok({
+          delivery_date: date,
+          source: 'REPAIR',
+          plan_id: planId,
+          input_hash: repairHash,
+          plan_fingerprint: artifact ? artifact.fingerprint : null,
+          server_plan_token: artifact ? artifact.token : null,
+          plan_expires_at: artifact ? artifact.expires_at : null,
+          plan_revision: await currentRevision(db, date, 'PRODUCTION'),
+          plan_date_revision: await currentDateRevision(db, date, 'PRODUCTION'),
+          eligible_order_ids: eligible,
+          day_approved: true,
+          plan: shaped,
+          /* EVERYTHING A PERSON DECIDES ON, and nothing about the solver. */
+          repair_summary: repaired.summary,
+          missing_inputs: await committedMissingInputs(db, date),
+          top_drivers: []
+        });
+      }
+      /* No committed day to repair, or nothing left to plan: fall through to
+         the ordinary planning path rather than inventing an answer. */
+    }
+
+    if (approvedState.approved && !wantsReplan) {
+      const sent = await committedPlan(db, date);
+      if (sent) {
+        sent.route_view = routeView(sent, { date, travel_basis: sent.travel_basis });
+        const late = await uncommittedOrders(db, date);
+        return ok({
+          delivery_date: date,
+          source: 'COMMITTED',
+          plan_id: null,
+          input_hash: null,
+          plan_fingerprint: null,
+          /* NO TOKEN. A committed day is not an offer to approve — approving it
+             again is a repair, which has its own path and its own version. */
+          server_plan_token: null,
+          plan_expires_at: null,
+          plan_revision: await currentRevision(db, date, 'PRODUCTION'),
+          plan_date_revision: await currentDateRevision(db, date, 'PRODUCTION'),
+          eligibility: await categorizeOrders(db, date),
+          day_approved: true,
+          plan: sent,
+          /* Orders that arrived after the day went out. Named beside the
+             committed plan rather than folded into it, because putting a new
+             customer on a sent route is a repair. */
+          /* WHAT HAS CHANGED SINCE IT WENT OUT, and nothing about what to do —
+             deciding that is a repair, and a repair is an act. */
+          repair: await repairSignals(db, date, sent),
+          not_on_a_route: late.map((o) => ({
+            order_id: o.order_id, customer_name: o.customer_name,
+            package: o.package, amount_due_cents: o.amount_due_cents,
+            time_commitment: o.time_commitment || null
+          })),
+          /* THE SAME FACTS THE PLANNING SCREEN REPORTS. A day does not stop
+             having unverified addresses or an unmeasured truck because it was
+             sent, and hiding that after approval is how a known weakness
+             becomes a surprise on Saturday morning. Read from the same helper,
+             so the two screens cannot describe the day differently. */
+          missing_inputs: await committedMissingInputs(db, date),
+          top_drivers: [],
+          last_commit: await db.prepare(
+            `SELECT idempotency_key, status, plan_id, input_hash, created_at, created_by, result_json
+               FROM plan_commits WHERE delivery_date = ? AND status = 'COMMITTED'
+              ORDER BY created_at DESC LIMIT 1`).bind(date).first().then((r) => {
+                if (!r) return null;
+                let res = null;
+                try { res = r.result_json ? JSON.parse(r.result_json) : null; } catch { res = null; }
+                return {
+                  idempotency_key: r.idempotency_key, status: r.status, plan_id: r.plan_id,
+                  input_hash: r.input_hash, created_at: r.created_at, created_by: r.created_by,
+                  plan_version: res && res.plan_version,
+                  routes: res && res.routes ? res.routes.length : null
+                };
+              }).catch(() => null)
+        });
+      }
+    }
   }
 
   const { std, orders, drivers, planDrivers, availability, availAll, trucks } = await loadInputs(db, date);
@@ -448,24 +530,115 @@ export const onRequestGet = handler(async (context) => {
      adds a call, not a spending path. If ANYTHING comes back short of real
      data for every leg, buildOptInput falls back to the estimator on its own
      and the plan says ESTIMATED. A half-built road matrix is not road data. */
+  const roadHeader = testControlsEnabled(context.env)
+    ? context.request.headers.get('X-HSF-Test-Road') : null;
+
   const barnPoint = await homeBasePoint(db);
+  /* RELOADS THE OPERATOR HAS MOVED OFF THE BARN (5.0H.49).
+
+     Their points go into the SAME travel matrix as the customers, after them,
+     which is what makes the change real rather than cosmetic: the leg into the
+     reload, the leg out of it and every arrival that follows are measured, not
+     relabelled. Their indices continue past the customers and that ordering is
+     the contract buildOptInput relies on. */
+  const reloadChoices = await reloadChoicesFor(db, date);
+  const reloadShape = planningShape(reloadChoices, orders.length + 1);
   const travelPoints = barnPoint
-    ? [barnPoint, ...orders.map((o) => ({ address: o.address || '' }))]
+    ? [barnPoint, ...orders.map((o) => ({ address: o.address || '' })),
+       ...reloadShape.points.map((p) => (
+         typeof p.latitude === 'number' && typeof p.longitude === 'number'
+           ? { latitude: p.latitude, longitude: p.longitude,
+               ...(p.place_id ? { place_id: p.place_id } : {}) }
+           : { address: p.address || '' }))]
     : null;
   let matrix = null, travelNote = 'no home base on file';
   if (travelPoints) {
-    const road = await computeTravelMatrix(context.env, db, travelPoints, { mode: 'ROAD_NETWORK' });
+    const road = await computeTravelMatrix(context.env, db, travelPoints, {
+      mode: 'ROAD_NETWORK',
+      /* Test controls only — see computeTravelMatrix. Lets the visual suite
+         render the NORMAL road-aware Saturday on a machine with no Maps key,
+         instead of only ever photographing the degraded fallback.
+
+         Written in the house ternary shape on purpose: tests/backend/
+         test-controls.test.mjs proves every test-header read in this file sits
+         behind the gate, and it recognises that shape. Inventing a second
+         idiom would have meant loosening the guard to accommodate it. */
+      syntheticRoad: roadHeader === '1'
+    });
     if (road && road.ok && road.matrix) { matrix = road.matrix; travelNote = 'real road data'; }
     else travelNote = (road && (road.reason || road.status)) || 'travel provider unavailable';
   }
 
-  const input = buildOptInput({
+  /* WHO HSF PROTECTS, WORKED OUT BEFORE THE PLAN RATHER THAN AFTER (5.0H.45).
+
+     On the overwhelming majority of Saturdays this changes nothing at all: the
+     day fits, every customer is served, and the judgements only ever mattered
+     as a tie-break that never got consulted. They are computed anyway, because
+     the alternative is discovering on the one day it matters that the planner
+     has no idea which customers HSF has already made promises to. */
+  const judgements = await judgeOrders(db, orders, date, commitmentInterval);
+
+  /* TWO PHASES, AND THE FIRST ONE ANSWERS THE ONLY QUESTION THAT MATTERS.
+   *
+   * PHASE 1 asks whether ANY plan serves every customer, with the search
+   * steered hard toward finding one. If it does, that plan IS the day and this
+   * function is finished: no economics are consulted, no contribution figures
+   * compared, nobody deferred. Every candidate the search compared in this
+   * phase serves everybody, so the term that steered it contributes the same
+   * zero to all of them and cannot have changed which plan won.
+   *
+   * PHASE 2 only happens when no such plan could be found. The day is genuinely
+   * short, somebody has to be told next week, and only now does the shortfall
+   * objective apply — promises and stated urgency first, then revenue against
+   * driver labour, with no per-customer term at all.
+   *
+   * Before 5.0H.46 there was one phase and a $400-per-customer weight doing the
+   * work of this gate. It worked, but by asserting that a customer's existence
+   * was worth $400 — a claim nobody made, which meant three customers could
+   * beat one for hundreds of dollars less contribution. */
+  const buildFor = (objective) => buildOptInput({
     orders, drivers: planDrivers, trucks, availability, standards: std,
     loadPoint: { id: 'barn', name: 'The barn' }, assumptions: defaultAssumptions(),
-    matrix
+    matrix, judgements, objective,
+    reloadPoints: reloadShape.points, reloadPins: reloadShape.pins
   });
-  const plan = recommendPlan(input);
+
+  const serveAllInput = buildFor(OBJECTIVE.SERVE_ALL);
+  let plan = recommendPlan(serveAllInput, { judgements });
+  let objectiveUsed = OBJECTIVE.SERVE_ALL;
+
+  plan.over_capacity = null;
+  if (!serveAllFeasible(plan)) {
+    /* Genuinely short. Re-plan under the shortfall objective, which is where
+       revenue and labour finally get a say in WHO is served. */
+    objectiveUsed = OBJECTIVE.SHORTFALL;
+    plan = recommendPlan(buildFor(OBJECTIVE.SHORTFALL), { judgements });
+
+    /* Paid minutes live on plan.objective, not on the plan itself — reading
+       the wrong one left every economic figure null, so the recommendation
+       could say who to move but not what it saved. */
+    const paidMinutes = plan.objective ? plan.objective.paid_minutes : null;
+    plan.over_capacity = recommendDeferral({
+      candidates: [{ plan: { ...plan,
+        paid_minutes: paidMinutes,
+        labor_cents: laborCentsFor(paidMinutes) } }],
+      judgements,
+      allOrderIds: orders.map((x) => x.id),
+      date
+    });
+  }
   plan.travel_note = travelNote;
+  /* THE ONE VIEW MODEL (5.0H.48B, Part 4).
+
+     Attached to the plan itself so that every screen showing this Saturday —
+     the day summary, the driver route cards, and the map when it is built —
+     reads the SAME structure rather than each deriving its own. A component
+     that lays out route_view cannot disagree with the plan, because it has
+     nothing of its own to disagree with. */
+  plan.route_view = routeView(plan, { date, travel_basis: plan.travel_basis });
+  /* Stated so a screen or a test can tell which question was being answered,
+     without having to infer it from whether anybody was left out. */
+  plan.objective_mode = objectiveUsed;
 
   /* Per-driver deltas straight from the plan, so the top-three ranking is
      grounded in what the engine actually did rather than a guess. */
@@ -487,9 +660,30 @@ export const onRequestGet = handler(async (context) => {
   const planId = 'plan_' + date + '_' + inputHash.slice(0, 16);
 
   /* The exact assignment set this plan IS. POST checks the client sent back
-     this plan and not a quietly edited one. */
+     this plan and not a quietly edited one.
+
+     THE PLANNED TIMES RIDE ALONG (5.0H.44). The stored artifact is the SERVER'S
+     copy of its own plan, and buildCommit() approves from this copy rather than
+     from anything the browser posts — so this is the right place, and the only
+     safe place, for the times the baseline is frozen from. The Operator app
+     posts order ids and nothing else; if the baseline were read from the post
+     it would be null on every route, and a client that did send times would be
+     dictating what "on schedule" means.
+
+     Adding fields here cannot move the fingerprint: assignmentsFingerprint()
+     reads driver_id and the ordered order_ids and nothing else, which is what
+     makes it a fingerprint of the DECISION rather than of its presentation. */
   const offered = (plan.assignments || []).map((a) => ({
-    driver_id: a.driver_id, stops: a.stops.map((st) => ({ order_id: st.order_id }))
+    driver_id: a.driver_id,
+    starts_at_barn: a.starts_at_barn || null,
+    finishes: a.finishes || null,
+    paid_minutes: a.paid_minutes === undefined ? null : a.paid_minutes,
+    load_segments: a.load_segments || null,
+    stops: a.stops.map((st) => ({
+      order_id: st.order_id,
+      planned_arrival_min: st.planned_arrival_min === undefined ? null : st.planned_arrival_min,
+      planned_departure_min: st.planned_departure_min === undefined ? null : st.planned_departure_min
+    }))
   }));
   const planFingerprint = assignmentsFingerprint(offered);
 
@@ -596,6 +790,15 @@ export const onRequestPost = handler(async (context) => {
      "Cannot access 'manual' before initialization" on every approval. */
   const manual = String(body.source || '').toUpperCase() === 'MANUAL' ||
                  String(body.plan_id || '').indexOf('manual_') === 0;
+  /* A REPAIR IS ITS OWN KIND OF PLAN (5.0H.52).
+
+     The artifact records which of the three produced it, and the approval must
+     declare the same one — that is what stops an optimizer draft being approved
+     as a hand arrangement. A repair carries finished work through untouched and
+     is issued against its own artifact, so it needs its own name here rather
+     than being mistaken for either of the others. */
+  const isRepair = String(body.source || '').toUpperCase() === 'REPAIR' ||
+                   String(body.plan_id || '').indexOf('repair_') === 0;
 
   const missing = [];
   if (!planId) missing.push('plan_id');
@@ -650,7 +853,7 @@ export const onRequestPost = handler(async (context) => {
      request can change what is on the other side of the comparison. */
   const verified = await verifyPlanSubmission(db, {
     token: serverToken, planId, date,
-    source: manual ? 'MANUAL' : 'OPTIMIZER',
+    source: isRepair ? 'REPAIR' : (manual ? 'MANUAL' : 'OPTIMIZER'),
     dataMode: 'PRODUCTION',
     operatorId: (actor && actor.identity) || null,
     submittedAssignments: assignments,

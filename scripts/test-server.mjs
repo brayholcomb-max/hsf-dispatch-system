@@ -1,0 +1,173 @@
+/* THE ONE CONTROLLED TEST SERVER.
+ *
+ * WHY THIS EXISTS — the defect, exactly.
+ *
+ * `wrangler pages dev` treats a dropped proxy connection as a fatal error.
+ * When an HTTP client abandons a request that is still in flight — which
+ * happens every time a suite process exits with a fetch still open, whether
+ * from an uncaught exception, an unhandled rejection or a plain process.exit —
+ * the ProxyWorker's loopback fetch rejects with:
+ *
+ *     Error inside ProxyWorker
+ *       cause: { message: 'Network connection lost.' }
+ *
+ * ProxyController.onProxyWorkerMessage escalates that through emitErrorEvent,
+ * and wrangler's top-level handler treats ANY controller error as unrecoverable
+ * and exits the whole dev server. The console shows an ERROR banner with an
+ * empty message, which is why this was invisible for so long.
+ *
+ * Six occurrences in the wrangler logs between 2026-08-29 and 2026-09-01, all
+ * with that identical cause. It is not memory, not the file watcher, not a port
+ * collision, and not slow tests.
+ *
+ * NOT FIXED BY UPGRADING. wrangler 4.128.0 — the current release — contains the
+ * byte-identical escalation:
+ *     this.emitErrorEvent("Error inside ProxyWorker", message.error);
+ * so a version bump would move the crash, not remove it. The pinned 4.121.0
+ * stays.
+ *
+ * WHAT THE RELEASE GATE NEEDS INSTEAD: a server whose death is survivable and
+ * VISIBLE. One suite crashing must cost one suite, not the other ninety-four,
+ * and the artifact must say a restart happened.
+ *
+ * Readiness is a 200 from /api/health, never a sleep. A restart reuses the same
+ * local D1 directory, so fixture data written before a restart is still there
+ * afterwards — the database is a file, not server state.
+ */
+
+import { spawn, execSync } from 'node:child_process';
+import { openSync, mkdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+export const PORT = Number(process.env.HSF_TEST_PORT || 8788);
+const WRANGLER = 'wrangler@4.121.0';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** A 200 from /api/health. Anything else — including a listening socket that
+ *  never answers — is down. */
+export async function isUp(port = PORT, timeoutMs = 4000) {
+  try {
+    const res = await fetch('http://127.0.0.1:' + port + '/api/health',
+      { signal: AbortSignal.timeout(timeoutMs) });
+    if (res.status !== 200) return false;
+    /* HEALTHY MEANS THE WORKER ANSWERED, not that a socket accepted.
+       A freshly restarted wrangler serves a bare 503 for a moment after it
+       prints "Ready on", and it does not log those requests. A suite starting
+       in that window sees its first few calls fail with no fixture created and
+       no explanation — which is exactly how two browser suites failed in gate
+       round 2 while the identical round 1 was clean. The body has to be the
+       app's own JSON before this says yes. */
+    const body = await res.json().catch(() => null);
+    return !!(body && body.ok === true && body.d1_bound === true);
+  } catch { return false; }
+}
+
+/**
+ * Wait until the server is ready, and STAY ready.
+ *
+ * One good answer is not enough during a restart: the proxy can answer once and
+ * then drop the next three requests while the worker finishes booting. Two
+ * consecutive good answers a moment apart is the cheapest test that the server
+ * is actually serving rather than momentarily reachable.
+ */
+export async function waitReady(port = PORT, budgetMs = 90000) {
+  const deadline = Date.now() + budgetMs;
+  let consecutive = 0;
+  while (Date.now() < deadline) {
+    if (await isUp(port)) {
+      consecutive += 1;
+      if (consecutive >= 2) return true;
+      await sleep(400);
+      continue;
+    }
+    consecutive = 0;
+    await sleep(500);
+  }
+  return false;
+}
+
+function portHolders(port) {
+  try {
+    return execSync('lsof -ti tcp:' + port + ' -sTCP:LISTEN', { encoding: 'utf8' })
+      .trim().split('\n').filter(Boolean).map(Number);
+  } catch { return []; }
+}
+
+/** Free the port and wait for the socket to actually close. */
+export async function freePort(port = PORT, budgetMs = 20000) {
+  const deadline = Date.now() + budgetMs;
+  /* lsof names the workerd child that holds the socket. Killing only the child
+     leaves the wrangler parent alive to respawn it, so the port never frees —
+     a capture once hung at startup behind exactly that. Name the parent too. */
+  try { execSync('pkill -f "pages dev --port ' + port + '"', { stdio: 'ignore' }); } catch { /* none */ }
+  for (const pid of portHolders(port)) { try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ } }
+  while (Date.now() < deadline) {
+    if (!portHolders(port).length) return true;
+    await sleep(300);
+  }
+  for (const pid of portHolders(port)) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+  await sleep(500);
+  return !portHolders(port).length;
+}
+
+/**
+ * Bring a server up on `port`.
+ *
+ * If one is already answering, it is ADOPTED: the caller supervises it but does
+ * not own it, and will not shut it down at the end. That keeps the everyday
+ * "server in another terminal" workflow working while still making the gate
+ * deterministic — an adopted server that dies is replaced by one we own.
+ */
+export async function ensureServer(state = { child: null, adopted: false, restarts: [], starts: 0 },
+                                   port = PORT, reason = 'initial', opts = {}) {
+  if (await isUp(port)) {
+    if (!state.child) state.adopted = true;
+    return state;
+  }
+  await freePort(port);
+  mkdirSync(join(ROOT, 'release'), { recursive: true });
+  const logPath = join(ROOT, 'release', opts.logName || 'test-server.log');
+  const fd = openSync(logPath, 'a');
+  /* A DISPOSABLE DATABASE, when the caller wants one (5.0H.49B, Part 2).
+   *
+   * The visual matrix needs this and nothing else does. A shared local database
+   * accumulates every fixture every suite has ever written, which is how a QA
+   * screenshot came to be certified with a TODAY badge reading 325 — a number
+   * that is correct about the database and meaningless about the state being
+   * photographed. Expected counts are part of scenario truth, and they can only
+   * be asserted against a database that starts empty. */
+  const args = ['--yes', WRANGLER, 'pages', 'dev', '--port', String(port)];
+  if (opts.persistTo) args.push('--persist-to', opts.persistTo);
+  /* PER-PROCESS BINDINGS, so a credential can be handed to ONE server without
+     landing in .dev.vars where every suite would inherit it. The visual matrix
+     needs the road-data key to photograph a real route; the release gate, which
+     plans hundreds of synthetic days, must never have it — that would be real
+     Google billing for fake customers. Values are never logged here. */
+  for (const [k, v] of Object.entries(opts.bindings || {})) {
+    if (v === undefined || v === null || v === '') continue;
+    args.push('--binding', k + '=' + v);
+  }
+  const child = spawn('npx', args,
+    { cwd: ROOT, stdio: ['ignore', fd, fd], detached: true });
+  child.unref();
+  state.child = child;
+  state.adopted = false;
+  state.starts += 1;
+  const ready = await waitReady(port);
+  state.restarts.push({ at: new Date().toISOString(), reason, ready, pid: child.pid });
+  if (!ready) throw new Error('test server never became ready on port ' + port +
+    ' — see release/test-server.log');
+  return state;
+}
+
+/** Only ever stops a server this process started. */
+export async function stopServer(state) {
+  if (!state || !state.child || state.adopted) return false;
+  try { process.kill(-state.child.pid, 'SIGTERM'); } catch { /* already gone */ }
+  await sleep(600);
+  try { process.kill(-state.child.pid, 'SIGKILL'); } catch { /* already gone */ }
+  return true;
+}

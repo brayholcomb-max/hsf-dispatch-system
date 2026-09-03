@@ -355,6 +355,27 @@ try {
       { outstanding: mine.outstanding_cents,
         unattributed: mine.outstanding_unattributed_cents });
   }
+  /* THE HEADLINE MAY NEVER CONTRADICT THE LIST UNDER IT (5.0H.52).
+   *
+   * A screenshot caught "ALL THE MONEY IS IN — every delivery that has been
+   * made has been paid for" sitting directly above "NEEDS ACTION: Tomas Reyn
+   * $295.00 UNPAID". Both numbers were true of different scopes — the headline
+   * of a year, the list of all time — and the effect was the app telling the
+   * owner not to chase money it was simultaneously saying he was owed. */
+  {
+    const seen = await chrome.eval(`(function(){
+      var m = document.getElementById('main');
+      var t = m ? m.innerText : '';
+      return JSON.stringify({
+        claimsAllIn: /All the money is in/i.test(t),
+        unpaidRows: document.querySelectorAll('[data-money="UNPAID_RECORDED"]').length,
+        head: t.slice(0, 120)
+      });
+    })()`);
+    const m = JSON.parse(String(seen));
+    ok('the headline never says the money is in while something is not',
+       !(m.claimsAllIn && m.unpaidRows > 0), m);
+  }
 } finally {
   await chrome.close();
 }

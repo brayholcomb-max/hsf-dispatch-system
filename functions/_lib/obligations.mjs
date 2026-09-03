@@ -373,61 +373,95 @@ export async function deriveObligations(db, { date = null } = {}) {
     });
   }
 
-  /* ---- SOURCE_STALLED: an intake source has gone quiet ---- */
+  /* ---- ORDER SYNC: one exception for the whole of intake ----
+   *
+   * This raised one obligation PER SOURCE, each with its own paragraph, so a
+   * genuine outage filled the Operator's morning with two nearly identical
+   * essays about a Google bridge:
+   *
+   *     CURRENT WEBSITE orders are NOT reaching this app
+   *     The automatic bridge has never run, so nothing customers submit …
+   *     BACKUP FORM orders are NOT reaching this app
+   *     The automatic bridge has never run, so nothing customers submit …
+   *
+   * Harlan needs three things and no more: what is wrong, whether the orders are
+   * safe, and what to do. So order intake now raises ONE item however many
+   * feeds are affected, and names the feeds inside it.
+   *
+   * The review sheet stays separate and stays quiet — no delivery depends on
+   * it, and it must never sit on top of a Saturday morning. */
   const { results: sources = [] } = await db.prepare(
     `SELECT id, label, last_poll_at FROM order_sources WHERE active = 1`
   ).all();
-  for (const s of sources) {
-    /* NEVER CONNECTED IS NOT "NOT A FAULT" (5.0H.22, Part 3).
 
-       This skipped a source that had never been heard from, on the grounds that
-       it is a setup state rather than a failure and nagging about it daily is
-       noise. That reasoning is exactly backwards for the one state it covers:
-       a source that has never run means NO CUSTOMER ORDER CAN REACH THE APP AT
-       ALL. Checked against production the day this was written — the bridge was
-       configured, all three sheets registered, and `rows_imported` was 0 — and
-       the Operator screen said nothing at all about it.
+  const orderSources = sources.filter((s) => s.id !== 'REVIEW_SOURCE');
+  const neverRan = orderSources.filter((s) => !s.last_poll_at);
+  const wentQuiet = orderSources.filter((s) => s.last_poll_at && hoursSince(s.last_poll_at) >= 6);
+  const healthy = orderSources.filter((s) => s.last_poll_at && hoursSince(s.last_poll_at) < 6);
+  const broken = neverRan.concat(wentQuiet);
 
-       The whole point of showing intake health is so nobody has to wonder
-       whether orders are arriving. Staying silent in the one state where they
-       definitively are not is the failure the feature exists to prevent.
-
-       It is raised as a SETUP problem, not as a fault, because the wording
-       matters: "gone quiet" sends somebody looking for a breakage, and the real
-       answer is that a Google script has never been switched on. */
-    if (!s.last_poll_at) {
-      /* The review sheet never having run is genuinely a nuisance — no delivery
-         depends on it — and it must not sit on top of a Saturday morning. */
-      pending.push({
-        type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id,
-        urgency: s.id === 'REVIEW_SOURCE' ? 'LOW' : 'CRITICAL',
-        summary: s.id === 'REVIEW_SOURCE'
-          ? s.label + ' has never synced'
-          : s.label + ' orders are NOT reaching this app',
-        detail: s.id === 'REVIEW_SOURCE'
-          ? 'The review sheet has never been connected. Nothing about deliveries ' +
-            'depends on it.'
-          : 'The automatic bridge has never run, so nothing customers submit ' +
-            'arrives here on its own. Their orders are still safe in the ' +
-            'spreadsheet — nothing has been lost. Someone with the Google ' +
-            'account has to switch the bridge on once. Until then, use SYNC ' +
-            'SOURCES NOW to bring orders across by hand.'
-      });
-      continue;
-    }
-    if (hoursSince(s.last_poll_at) < 6) {
+  /* A HEALTHY FEED CLOSES THE EXCEPTION. Intake recovering on its own must not
+     leave a task behind for somebody to dismiss by hand. */
+  if (!broken.length) {
+    closing.push({ type: 'SOURCE_STALLED', entityType: 'source', entityId: 'ORDER_SYNC' });
+    for (const s of orderSources) {
       closing.push({ type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id });
-      continue;
     }
+  } else {
+    for (const s of healthy) {
+      closing.push({ type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id });
+    }
+    const names = broken.map((s) => s.label).join(' and ');
+    const everRan = wentQuiet.length && !neverRan.length;
     pending.push({
-      type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id,
-      /* Order intake stopping is a real problem. The review sheet stopping is
-         a nuisance — it must not sit at the top of a Saturday morning. */
-      urgency: s.id === 'REVIEW_SOURCE' ? 'LOW' : 'HIGH',
-      summary: s.label + ' order intake has gone quiet',
-      detail: 'Last heard from ' + s.last_poll_at.slice(0, 16).replace('T', ' ') +
-        '. The orders are still safe in the sheet — use SYNC SOURCES NOW.'
+      type: 'SOURCE_STALLED', entityType: 'source', entityId: 'ORDER_SYNC',
+      urgency: 'CRITICAL',
+      /* WHAT IS WRONG — in four words, naming the feeds rather than repeating
+         itself once per feed. */
+      summary: broken.length === orderSources.length
+        ? 'ORDER SYNC IS OFF'
+        : 'ORDER SYNC IS OFF — ' + names,
+      /* ARE THE ORDERS SAFE, and WHAT DO I DO. Nothing else. The history of how
+         the bridge came to be off belongs in diagnostics, not here. */
+      /* THE DISTINCTION THAT CHANGES THE FIX, in one clause rather than a
+         paragraph: a feed that has never run needs switching on once, and a
+         feed that has stopped needs a retry. Both need the same reassurance
+         first — the orders are not lost. */
+      /* WHAT IS WRONG, ARE THE ORDERS SAFE, WHAT DO I DO. Three sentences,
+         because that is the whole of what a person needs at seven on a
+         Saturday. The one variable clause is the one that changes the fix: a
+         bridge that has never been switched on needs switching on, and a bridge
+         that stopped needs a retry. Everything else about how it came to be off
+         is diagnostics and lives on the sources screen. */
+      detail: 'New orders are not arriving on their own. They are safe in ' +
+        'Google Sheets. ' +
+        (neverRan.length
+          ? 'The bridge has never been switched on — use SYNC SOURCES NOW meanwhile.'
+          : 'Use SYNC SOURCES NOW to bring them across.' +
+            (everRan ? ' Last arrived ' +
+              wentQuiet.map((s) => s.last_poll_at.slice(0, 16).replace('T', ' ')).sort().pop() + '.'
+             : ''))
     });
+  }
+
+  /* The review sheet, on its own terms and at its own volume. */
+  for (const s of sources.filter((x) => x.id === 'REVIEW_SOURCE')) {
+    if (!s.last_poll_at) {
+      pending.push({
+        type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id, urgency: 'LOW',
+        summary: s.label + ' has never synced',
+        detail: 'The review sheet has never been connected. Nothing about ' +
+          'deliveries depends on it.'
+      });
+    } else if (hoursSince(s.last_poll_at) >= 6) {
+      pending.push({
+        type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id, urgency: 'LOW',
+        summary: s.label + ' has gone quiet',
+        detail: 'Last heard from ' + s.last_poll_at.slice(0, 16).replace('T', ' ') + '.'
+      });
+    } else {
+      closing.push({ type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id });
+    }
   }
 
   await dischargeMany(db, closing);

@@ -329,7 +329,10 @@ console.log('\n== 9. a Driver COMPLETE on protected work ==');
             phone: '(555) 949-0009', address: (stamp % 90000) + ' Replan Rd',
             package: 'JUNIOR', service: 'DUMPED', requested_date: done.day,
             source_timestamp: new Date().toISOString() } });
-  const p2 = await call('/api/operator/plan?date=' + done.day);
+  /* A REPAIR, SO IT ASKS FOR ONE (5.0H.51). An ordinary read of a sent day
+     returns the commitment and no approval token — that is the point of the
+     committed-plan work. Re-approving is explicit. */
+  const p2 = await call('/api/operator/plan?date=' + done.day + '&replan=1');
   ok('setup: a re-plan token for the same day', !!p2.data.server_plan_token,
     p2.data && p2.data.reason);
   if (stop && driverToken && p2.data.server_plan_token) {
@@ -605,7 +608,7 @@ await nonInvalidation('availability for an UNRELATED date', async () => {
 await nonInvalidation('a REJECTED plan commit for the SAME date', async (ctx) => {
   /* A tampered approval for this very date is refused and writes its REJECTED
      receipt. Eligibility reads COMMITTED rows only, so nothing moved. */
-  const p2 = await call('/api/operator/plan?date=' + ctx.day);
+  const p2 = await call('/api/operator/plan?date=' + ctx.day + '&replan=1');
   const refused = await call('/api/operator/plan', {
     body: { date: ctx.day, action: 'APPROVE_ALL',
       plan_id: p2.data.plan_id, input_hash: p2.data.input_hash,
@@ -683,7 +686,7 @@ await nonInvalidation('editing a DATE NEEDED order (no effective date)', async (
             phone: '(555) 948-0023', address: (stamp % 90000) + ' Cancel Rd',
             package: 'JUNIOR', service: 'DUMPED', requested_date: ctx.day,
             source_timestamp: new Date().toISOString() } });
-  const p2 = await call('/api/operator/plan?date=' + ctx.day);
+  const p2 = await call('/api/operator/plan?date=' + ctx.day + '&replan=1');
   const problemsBefore = Number(sql(`SELECT COUNT(*) FROM exceptions`));
   const ev = await fetch(API + '/api/driver/events', {
     method: 'POST',

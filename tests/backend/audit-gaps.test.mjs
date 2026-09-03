@@ -522,8 +522,13 @@ console.log('\n== re-approval keeps what the driver counted ==');
   ok('  which is not the price it was booked at', JUN * 2 !== SOPH + JUN,
     { corrected: JUN * 2, booked: SOPH + JUN });
 
-  /* The Operator re-approves the same day. */
-  const again = await call('/api/operator/plan?date=' + day.date);
+  /* The Operator re-approves the same day.
+
+     A sent day is READ, not re-decided (5.0H.51). Re-approving it is a repair,
+     and a repair asks for a fresh plan on purpose — `?replan=1` is that ask.
+     An ordinary read here would return the commitment and no approval token,
+     which is exactly the behaviour this pass added. */
+  const again = await call('/api/operator/plan?date=' + day.date + '&replan=1');
   ok('the day can be re-planned', !!(again.data && again.data.plan), again.data && again.data.reason);
   const re = await call('/api/operator/plan', { method: 'POST', body: {
     date: day.date, action: 'APPROVE_ALL', plan_id: again.data.plan_id,
@@ -1359,7 +1364,17 @@ if (DB_FILE) {
         String(n.detail || '')).indexOf(LABEL) !== -1);
   };
 
-  /* NEVER CONNECTED — which is production's real state today. */
+  /* ONE FEED BROKEN, THE OTHER HEALTHY (5.0H.51, Part 3).
+
+     Intake now raises ONE exception however many feeds are affected, and names
+     the feeds only when naming them adds something — that is, when some are
+     working and some are not. This block scopes itself to CURRENT WEBSITE, so
+     it makes CURRENT WEBSITE the broken one and the backup form healthy, which
+     is both the informative case and the one the label filter can find. */
+  const healthyNow = new Date().toISOString();
+  sqlRawGap(`UPDATE order_sources SET last_poll_at = '${healthyNow}',
+                                      last_success_at = '${healthyNow}'
+              WHERE id = 'SOURCE_B'`);
   sqlRawGap(`UPDATE order_sources SET last_poll_at = NULL, last_success_at = NULL
               WHERE id = 'SOURCE_A'`);
   const broken = await intakeNeeds();
@@ -1368,12 +1383,23 @@ if (DB_FILE) {
       .map((n) => n.title).slice(0, 6));
   ok('  as something critical, not a footnote',
     broken.some((n) => n.severity === 'CRITICAL'), broken.map((n) => n.severity));
+  /* ONE EXCEPTION FOR THE WHOLE OF INTAKE (5.0H.51, Part 3). This used to raise
+     one obligation per feed, each with the same paragraph, so a real outage
+     filled a Saturday morning with two near-identical essays about a Google
+     bridge. It is now one item that names the feeds — and it still carries the
+     one distinction that changes what Harlan does: a bridge that has never run
+     needs switching on, a bridge that stopped needs a retry. */
   ok('  worded as setup rather than breakage',
-    broken.some((n) => /switch the bridge on|never run|not reaching/i.test(
+    broken.some((n) => /switched on|never been/i.test(
       String(n.detail || '') + String(n.title || ''))),
     broken.map((n) => n.detail).slice(0, 2));
+  ok('  and intake raises ONE item, not one per feed',
+    (await call('/api/operator/today')).data.needs_you
+      .filter((n) => /ORDER SYNC IS OFF/i.test(String(n.title || n.summary || ''))).length <= 1,
+    (await call('/api/operator/today')).data.needs_you
+      .map((n) => n.title).filter((x) => /ORDER SYNC/i.test(String(x))));
   ok('  and says the orders are still safe',
-    broken.some((n) => /still safe|still in the/i.test(String(n.detail || ''))),
+    broken.some((n) => /safe in Google Sheets|still safe|still in the/i.test(String(n.detail || ''))),
     broken.map((n) => n.detail).slice(0, 2));
   /* An internal code has UNDERSCORES. Matching any run of capitals flagged
      "CURRENT WEBSITE" — the source's own label — and the deliberate emphasis
@@ -1403,12 +1429,22 @@ if (DB_FILE) {
   sqlRawGap(`UPDATE order_sources SET last_poll_at = '${longAgo}',
                                       last_success_at = '${longAgo}'
               WHERE id = 'SOURCE_A'`);
+  sqlRawGap(`UPDATE order_sources SET last_poll_at = '${healthyNow}',
+                                      last_success_at = '${healthyNow}'
+              WHERE id = 'SOURCE_B'`);
   const stalled = await intakeNeeds();
   ok('a source that stops is raised again', stalled.length > 0,
     stalled.map((n) => n.title));
-  ok('  saying it has gone quiet, not that it was never set up',
-    stalled.some((n) => /gone quiet/i.test(String(n.summary || n.title || ''))),
-    stalled.map((n) => n.title));
+  /* A FEED THAT STOPPED IS TOLD APART FROM ONE THAT NEVER STARTED by what it
+     says to do, not by a different headline. The headline is the same four
+     words in both cases because the urgent fact is the same: orders are not
+     arriving, and they are safe. */
+  ok('  saying when orders last arrived, so it reads as a stoppage',
+    stalled.some((n) => /Last arrived/i.test(String(n.detail || ''))),
+    stalled.map((n) => n.detail).slice(0, 2));
+  ok('  and not telling Harlan to switch on a bridge that is already on',
+    !stalled.some((n) => /has never run/i.test(String(n.detail || ''))),
+    stalled.map((n) => n.detail).slice(0, 2));
   ok('  and points at the manual fallback',
     stalled.some((n) => /SYNC SOURCES NOW/i.test(String(n.detail || ''))),
     stalled.map((n) => n.detail).slice(0, 2));

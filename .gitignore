@@ -53,3 +53,7 @@ owner-setup/
 # exportable from the app. These local files are working copies of it and must
 # not reach GitHub, private repo or not.
 cutover/
+
+# the visual matrix's disposable database
+tests/visual/.visual-state/
+tests/visual/.owner-review-state/

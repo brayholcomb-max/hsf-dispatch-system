@@ -317,7 +317,37 @@ export function commitmentInterval(text) {
   const start = c.earliestMinutes === null ? DAY_START : c.earliestMinutes;
   const end = c.deadlineMinutes === null ? DAY_END : c.deadlineMinutes;
   if (!(end > start)) return null;
-  return { start, end, kind: c.kind, text: c.text };
+
+  /* THE ENVELOPE IS NOT THE PROMISE (5.0H.44).
+
+     `start` and `end` above are the OUTER BOUNDS of what the customer said.
+     For a single window they are the promise exactly. For every other kind
+     they are dangerously wrong, because the gap in the middle disappears:
+
+       "anytime except 11-1"     envelope 6:00-20:00   — the excluded hours
+                                                          are inside it
+       "8-9 or 4-5"              envelope 8:00-17:00   — noon is inside it
+
+     This function returned only the envelope, and the adapter — the one caller
+     that builds what the solver is actually given — wrapped it as the single
+     acceptable interval. So 5.0H.43's exclusion fix reached parseCommitment()
+     and checkCommitments() and stopped one function short of the code that
+     plans the route. A customer who said "anytime except 11-1" was scheduled
+     at 12:02, in the middle of the only hours they ruled out: the original
+     inverted-exclusion bug, still live in the path that mattered.
+
+     The engine has always been able to handle this — fitIntoIntervals() in
+     schedule.ts walks a list and waits for the next window to open. It was
+     simply never handed the list. Now it is.
+
+     `intervals` is the promise. `start`/`end` stay for callers that genuinely
+     want the envelope (a display range, a sort key), and are now documented as
+     the envelope so nobody mistakes one for the other again. */
+  const intervals = Array.isArray(c.intervals) && c.intervals.length
+    ? c.intervals.map((iv) => ({ start: iv.start, end: iv.end }))
+    : [{ start, end }];
+
+  return { start, end, intervals, kind: c.kind, text: c.text };
 }
 
 /* stops: [{ id, customer_name, service_minutes, time_commitment }] in delivery

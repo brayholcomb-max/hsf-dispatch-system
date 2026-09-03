@@ -51,8 +51,34 @@ export interface SolveResult {
   fromRestart: number;
 }
 
+/* How many restarts a day is worth.
+ *
+ * A flat six was costing real money on small days. Measured against the exact
+ * oracle in tests/backend/_oracle.mjs, six restarts sometimes stopped in a
+ * local optimum that had activated a SECOND DRIVER for a load one truck could
+ * carry — paying a whole extra shift's barn-and-travel overhead to deliver one
+ * Junior. On a five-stop day that was 85 wasted paid minutes, about $23.
+ *
+ * The reason six was chosen was CPU budget, and that reasoning was sound for a
+ * big day and wrong for a small one: a restart on a five-stop day costs about a
+ * millisecond, and on a twenty-eight-stop day about two hundred. Spending the
+ * same six either way under-searches exactly where searching is cheap.
+ *
+ * So the budget is the product instead: roughly constant total work, with the
+ * configured optimizerRestarts as a FLOOR so no day ever gets less search than
+ * it used to. Deterministic in problem size and nothing else — same day, same
+ * restarts, same plan, which is what route provenance depends on. */
+const RESTART_WORK_BUDGET = 1200;
+const RESTART_CEILING = 48;
+
+export function restartBudget(input: OptInput): number {
+  const floor = input.assumptions.optimizerRestarts ?? 6;
+  const work = Math.max(1, input.stops.length) * Math.max(1, input.drivers.length);
+  return Math.max(floor, Math.min(RESTART_CEILING, Math.round(RESTART_WORK_BUDGET / work)));
+}
+
 export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
-  const restarts = opts.restarts ?? input.assumptions.optimizerRestarts;
+  const restarts = opts.restarts ?? restartBudget(input);
   const maxPasses = opts.maxPasses ?? 40;
   const seed = opts.seed ?? input.assumptions.optimizerSeed;
 
@@ -67,7 +93,13 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
     const noise = r === 0 ? 0 : 0.25 + 0.75 * rng();
 
     let sol = construct(input, rng, noise);
+    applyReloadPins(sol, input);
     sol = localSearch(sol, input, maxPasses);
+    /* The search cannot MOVE a pinned load (the neighbourhood skips it), but it
+       can create, merge or reorder loads around one — so the pin is reasserted
+       against the final structure and the candidate is scored as it will
+       actually be flown. */
+    applyReloadPins(sol, input);
 
     const s = scoreSolution(sol, input);
     if (s < bestScore) {
@@ -90,6 +122,41 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
 // ---------------------------------------------------------------------------
 // Construction
 // ---------------------------------------------------------------------------
+
+/**
+ * WHERE THE OPERATOR SAID THIS RELOAD HAPPENS.
+ *
+ * Applied after construction and after every accepted move, so it is an
+ * INVARIANT of any solution this file returns rather than a preference the
+ * search might drift away from. Cheap: a pin is at most one field write per
+ * driver per pass, and days have a handful of loads.
+ *
+ * Load 1 is where the driver's day starts, so a pin on it is ignored — the
+ * question "where does this reload happen" only has meaning from load 2 on.
+ * A pin naming a load the day no longer has is ignored too; days shrink when
+ * customers move, and a stale pin must not invent a load to hold it.
+ */
+export function applyReloadPins(sol: Solution, input: OptInput): void {
+  const pins = input.reloadPins;
+  if (!pins || pins.length === 0) return;
+  for (const pin of pins) {
+    if (!pin || pin.loadIndex < 2) continue;
+    const d = input.drivers.findIndex((x) => x.driverId === pin.driverId);
+    if (d < 0) continue;
+    const load = sol.driverLoads[d] && sol.driverLoads[d][pin.loadIndex - 1];
+    if (!load) continue;
+    if (!input.loadPoints.some((p) => p.id === pin.loadPointId)) continue;
+    load.loadPointId = pin.loadPointId;
+  }
+}
+
+/** True when the search is free to move this load somewhere else. */
+function loadPointIsPinned(input: OptInput, driverIndex: number, loadIndex: number): boolean {
+  const pins = input.reloadPins;
+  if (!pins || pins.length === 0) return false;
+  const driverId = input.drivers[driverIndex] && input.drivers[driverIndex].driverId;
+  return pins.some((p) => p && p.driverId === driverId && p.loadIndex === loadIndex + 1);
+}
 
 /** Place everything the operator has pinned. Those decisions are not negotiable. */
 export function seedSolution(input: OptInput): { solution: Solution; placed: Set<number> } {
@@ -223,6 +290,10 @@ function rankInsertions(
 
     // As a brand new load, at any point in the driver's day.
     for (const point of input.loadPoints) {
+      /* NEW LOADS OPEN AT THE BARN, NEVER SOMEWHERE THE OWNER OFFERED ONCE.
+         See the long note on the load-point move below: a place Harlan named for
+         one reload is not a place HSF may decide to use for another. */
+      if (!point.isHomeBase) continue;
       if (!loadPointAllowsDriver(point, driver.driverId)) continue;
       if (input.stops[stopIndex].juniorEquivalent > driver.capacityJuniors + 1e-9) continue;
 
@@ -261,7 +332,19 @@ function applyPlacement(sol: Solution, p: Placement, stopIndex: number): void {
 // Local search
 // ---------------------------------------------------------------------------
 
-export function localSearch(start: Solution, input: OptInput, maxPasses: number): Solution {
+/* How much tidying an ejected candidate gets before it is compared. Enough to
+   undo the damage the ejection did to the stop order, not enough to matter to
+   the clock. */
+const EJECT_POLISH_PASSES = 3;
+
+/* `allowSetChanges` is false while polishing a candidate produced by a
+   set-changing move, which is what keeps that recursion one level deep. */
+export function localSearch(
+  start: Solution,
+  input: OptInput,
+  maxPasses: number,
+  allowSetChanges = true,
+): Solution {
   let current = start;
   let currentScore = scoreSolution(current, input);
 
@@ -269,7 +352,7 @@ export function localSearch(start: Solution, input: OptInput, maxPasses: number)
     let bestNeighbour: Solution | null = null;
     let bestScore = currentScore;
 
-    for (const candidate of neighbours(current, input)) {
+    for (const candidate of neighbours(current, input, allowSetChanges)) {
       const s = scoreSolution(candidate, input);
       if (s < bestScore - 1e-9) {
         bestScore = s;
@@ -284,11 +367,30 @@ export function localSearch(start: Solution, input: OptInput, maxPasses: number)
 
   // A last attempt to place anything that never fit — the structure has changed
   // a lot since construction, so a slot may have opened up.
-  if (current.unassigned.length > 0) {
+  //
+  // ONLY IF PLACING THEM ACTUALLY IMPROVES THE PLAN (5.0H.46).
+  //
+  // This used to place anybody a feasible slot could be found for, whatever it
+  // did to the score, and it ran AFTER local search had converged — so it could
+  // and did undo the search's own conclusion. On one four-customer day the
+  // search correctly settled on a plan scoring 150 and this pass put two $39
+  // customers back at about two hundred paid minutes each, handing back 213.
+  //
+  // It was harmless for as long as every order carried a flat $400 "serve
+  // everyone" term, because adding somebody was then almost always an
+  // improvement and the check would have passed anyway. Removing that term from
+  // the shortfall objective in 5.0H.46 is what exposed it.
+  //
+  // The behaviour on a normal day is unchanged, and deliberately so: under the
+  // serve-all objective the floor still makes adding a customer an improvement,
+  // so everyone who can be placed still is. What this stops is placing somebody
+  // on a day where doing so costs HSF more than they are paying — which only
+  // ever happens once the day is already known not to fit.
+  if (allowSetChanges && current.unassigned.length > 0) {
     const rescued: number[] = [];
     for (const stopIndex of current.unassigned) {
       const options = rankInsertions(current, input, stopIndex, 1);
-      if (options.length > 0) {
+      if (options.length > 0 && options[0].delta < 0) {
         applyPlacement(current, options[0], stopIndex);
         rescued.push(stopIndex);
       }
@@ -304,7 +406,11 @@ export function localSearch(start: Solution, input: OptInput, maxPasses: number)
  * clarity is worth more than the allocation, and every candidate is scored by
  * the same evaluator the UI sees, so nothing can drift between search and display.
  */
-function* neighbours(sol: Solution, input: OptInput): Generator<Solution> {
+function* neighbours(
+  sol: Solution,
+  input: OptInput,
+  allowSetChanges = true,
+): Generator<Solution> {
   const D = input.drivers.length;
 
   // --- stop-level ---------------------------------------------------------
@@ -364,6 +470,9 @@ function* neighbours(sol: Solution, input: OptInput): Generator<Solution> {
           // and the optimiser is allowed to say so.
           if (je > driver2.capacityJuniors + 1e-9) continue;
           for (const point of input.loadPoints) {
+            /* Same rule when a stop moves to another driver: the new load opens
+               at the barn. */
+            if (!point.isHomeBase) continue;
             if (!loadPointAllowsDriver(point, driver2.driverId)) continue;
             for (let lj = 0; lj <= loads2.length; lj++) {
               const next = cloneSolution(sol);
@@ -473,8 +582,29 @@ function* neighbours(sol: Solution, input: OptInput): Generator<Solution> {
     // Load somewhere else — staging instead of the barn, or the reverse.
     for (let li = 0; li < loads.length; li++) {
       if (loads[li].locked) continue;
+      // The operator placed this reload deliberately. Moving it back to the
+      // barn because that is cheaper in driver minutes would be the software
+      // overruling a decision made for reasons it cannot see.
+      if (loadPointIsPinned(input, d, li)) continue;
       for (const point of input.loadPoints) {
         if (point.id === loads[li].loadPointId) continue;
+        // THE SEARCH MAY ONLY EVER SEND A TRUCK TO THE BARN (5.0H.49B).
+        //
+        // Found by looking at a screenshot. The operator moved LOAD 2 to a
+        // street corner across town; the day had four loads; and the search
+        // moved loads 3 and 4 there as well, because from where those customers
+        // are it is nearer than the barn. Every assertion passed — the suite
+        // that covers this had two loads, so there was no third one to leak on
+        // to — and the route card cheerfully said "You are bringing this load to
+        // Maple Ridge" three times.
+        //
+        // It is cheaper. It is also the software committing the owner to two
+        // trips he never agreed to, in his own truck, on time it does not model.
+        // That decision is his, it is made per load, and the settled policy says
+        // plainly: HSF does not choose remote reload points to save driver
+        // minutes. Anywhere that is not the barn arrives here ONLY by an owner's
+        // pin, which applyReloadPins puts in and this loop must not take out.
+        if (!point.isHomeBase) continue;
         if (!loadPointAllowsDriver(point, input.drivers[d].driverId)) continue;
         const next = cloneSolution(sol);
         next.driverLoads[d][li].loadPointId = point.id;
@@ -503,6 +633,81 @@ function* neighbours(sol: Solution, input: OptInput): Generator<Solution> {
       const tmp = next.driverLoads[A.d][A.li];
       next.driverLoads[A.d][A.li] = next.driverLoads[B.d][B.li];
       next.driverLoads[B.d][B.li] = tmp;
+      yield next;
+    }
+  }
+
+  // --- eject one customer, then refill with whoever was left out -----------
+  //
+  // The move that makes an over-subscribed day solvable, and the one that was
+  // missing. Every move above REARRANGES the customers already in the plan; the
+  // rescue pass at the end of localSearch can only ADD. Nothing could take a
+  // customer OUT to make room, so once construction committed to an expensive
+  // one the choice was permanent.
+  //
+  // That is not theoretical. On a day with one customer three hours out and
+  // three close together, the planner served the distant one plus a neighbour —
+  // two customers, $404 — while the true best answer served all three
+  // neighbours for $327 with a quarter of the driving. The exact oracle scored
+  // that answer at 739 against production's 1192, so the objective already
+  // preferred it. The search simply could not get there: dropping the distant
+  // customer alone is worse, adding a neighbour alone is impossible, and every
+  // single step out of that valley goes uphill.
+  //
+  // So the step is compound. Take one customer out, then greedily put back
+  // whoever now fits, and offer the whole thing as one candidate. Best-
+  // improvement still decides — this only widens what it may choose from.
+  //
+  // On a day where everybody fits, this move can never be accepted: leaving a
+  // customer out costs more than the worst case of serving them (see
+  // SERVE_EVERYONE_WHO_FITS in _lib/priority.mjs), so every ejection scores
+  // worse and is discarded. Normal Saturdays are unaffected, which
+  // tests/backend/oversubscription.test.mjs checks directly rather than
+  // assuming.
+  if (allowSetChanges && sol.unassigned.length > 0) {
+    for (const ref of allPositions(sol)) {
+      const load = sol.driverLoads[ref.d][ref.li];
+      if (load.locked) continue;
+      if (load.lockedStops.includes(ref.stopIndex)) continue;
+
+      let next = cloneSolution(sol);
+      next.driverLoads[ref.d][ref.li].stops.splice(ref.pos, 1);
+      next.unassigned.push(ref.stopIndex);
+      pruneEmptyLoads(next);
+
+      // Refill with whoever is now WORTH adding — cheapest first, and only
+      // while adding somebody actually improves the plan.
+      //
+      // The `delta < 0` test is load-bearing and was missing until 5.0H.46.
+      // Without it the refill put customers back in whenever a feasible slot
+      // existed, whether or not doing so made the day better, so the move could
+      // only ever swap one customer for another and never simply drop one. That
+      // was invisible while every order carried a $400 "serve everyone" term,
+      // because adding anybody was then almost always an improvement. The
+      // moment that term was removed from the shortfall objective the defect
+      // showed: the planner kept two $39 Freshmen that cost about two hundred
+      // paid minutes each, scoring 213 where 150 was available, and the
+      // objective already preferred the smaller day.
+      let placed = true;
+      while (placed) {
+        placed = false;
+        let bestStop = -1, bestPlacement: Placement | null = null;
+        for (const candidate of next.unassigned) {
+          if (candidate === ref.stopIndex) continue;   // not straight back in
+          const options = rankInsertions(next, input, candidate, 1);
+          if (!options.length) continue;
+          if (options[0].delta >= 0) continue;         // not worth adding
+          if (!bestPlacement || options[0].delta < bestPlacement.delta) {
+            bestPlacement = options[0];
+            bestStop = candidate;
+          }
+        }
+        if (bestPlacement && bestStop >= 0) {
+          applyPlacement(next, bestPlacement, bestStop);
+          next.unassigned = next.unassigned.filter((s) => s !== bestStop);
+          placed = true;
+        }
+      }
       yield next;
     }
   }

@@ -18,6 +18,8 @@
 import { capacityOf } from '../trucks.mjs';
 import { PHYSICAL_PACKAGE_JE } from '../capacity-model.mjs';
 import { commitmentInterval } from '../commitments.mjs';
+import { itemsSummary } from '../order-items.mjs';
+import { deferPenalty, OBJECTIVE } from '../priority.mjs';
 import { solve } from './vendor/optimizer/solve.ts';
 import { evaluate } from './vendor/optimizer/evaluate.ts';
 import { weightsFromAssumptions } from './vendor/optimizer/model.ts';
@@ -77,7 +79,10 @@ export function defaultAssumptions(overrides = {}) {
     capacitySafetyMarginJE: 0.0,
     serviceLearningMinSample: 8,
     nearCapacityThreshold: 0.95,
-    optimizerRestarts: 6,          // trimmed from 10: a Worker has a CPU budget
+    /* The FLOOR, not the number. solve() scales restarts up on small days,
+       where they are cheap and where the oracle found the solver leaving
+       money on the table. See restartBudget() in vendor/optimizer/solve.ts. */
+    optimizerRestarts: 6,
     optimizerLocalSearchIterations: 4000,
     optimizerSeed: 20260809,
     /* HSF-specific service-time baselines, used to fill OptStop.serviceMinutes. */
@@ -264,8 +269,21 @@ export function estimateMatrix(pointCount, opts = {}) {
    Build OptInput from HSF rows.
    --------------------------------------------------------------------------- */
 export function buildOptInput({ orders, drivers, trucks, availability, standards, loadPoint,
-                                assumptions, matrix }) {
+                                assumptions, matrix, judgements, objective,
+                                reloadPoints, reloadPins }) {
   const a = assumptions || defaultAssumptions();
+
+  /* WHAT IT COSTS TO LEAVE EACH CUSTOMER OUT (5.0H.45).
+
+     Supplied by _lib/priority.mjs, which is the one place HSF's policy about
+     who gets deferred is written down. Absent — which is every caller that has
+     no opinion, including most tests — every stop falls back to the flat
+     penalty and the day plans exactly as it did before. */
+  const judgementByOrder = new Map(
+    (judgements || []).filter((j) => j && j.order_id).map((j) => [j.order_id, j]));
+  /* SERVE_ALL while probing for a plan that serves everybody; SHORTFALL once
+     that probe has shown none exists. See _lib/priority.mjs. */
+  const objectiveMode = objective || OBJECTIVE.SERVE_ALL;
 
   /* Point 0 is the barn; each order gets its own point index. */
   const stops = orders.map((o, i) => {
@@ -296,15 +314,43 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
       extraServiceMinutes: 0,
       hardStart: commitment ? commitment.start : null,
       hardEnd: commitment ? commitment.end : null,
-      hardIntervals: commitment ? [{ start: commitment.start, end: commitment.end }] : null,
+      /* EVERY window the customer offered, not the span from the first to the
+         last. Wrapping the envelope as a single interval here is what let the
+         planner schedule "anytime except 11-1" at noon — see the note on
+         commitmentInterval() in _lib/commitments.mjs. */
+      hardIntervals: commitment ? commitment.intervals.map((iv) => ({ ...iv })) : null,
+      /* Policy in, one number. The optimizer never learns why. */
+      deferPenalty: judgementByOrder.has(o.id)
+        ? deferPenalty(judgementByOrder.get(o.id), objectiveMode) : null,
       isCommitted: !!commitment,
       softStart: win ? win.start : null,
       softEnd: win ? win.end : null,
       presenceRequired: String(o.expected_home || '').toUpperCase() === 'YES',
       approximateLocation: true,          // no geocoding yet — never claim precision
       customerName: o.customer_name || '',
+      /* Carried through so a route card can show the promise and the price
+         without a second lookup. Display only — the solver reads hardIntervals
+         for timing and never these. */
+      timeCommitmentText: o.time_commitment || '',
+      amountDueCents: (o.amount_override_cents !== null && o.amount_override_cents !== undefined)
+        ? Number(o.amount_override_cents)
+        : (o.amount_due_cents === null || o.amount_due_cents === undefined
+            ? null : Number(o.amount_due_cents)),
       city: '',
-      packageLabel: pkg + (svc === 'DUMPED' ? ' (dumped)' : '')
+      /* WHAT THEY ORDERED, IN THE WORDS ON THE ORDER (5.0H.48B, Part 3C).
+
+         This was the enum: JUNIOR, SOPHOMORE, MIXED. A route card printed
+         "Marla Whitfield · $295.00" and nothing about the wood, so the one
+         thing the person loading the truck needs was the one thing missing —
+         and for a mixed order "MIXED" actively hid it.
+
+         The item lines are the authority and itemsSummary() is the one place
+         they are turned into words, so the route card, the order card and the
+         driver's phone cannot describe the same delivery differently. An order
+         with no item rows is legacy data and falls back to its package name. */
+      packageLabel: (Array.isArray(o.items) && o.items.length
+        ? itemsSummary(o.items)
+        : pkg[0] + pkg.slice(1).toLowerCase()) + (svc === 'DUMPED' ? ' (dumped)' : '')
     };
   });
 
@@ -384,12 +430,58 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
     ? matrix
     : estimateMatrix(stops.length + 1);
 
+  /* WHERE ELSE WOOD CAN BE PICKED UP TODAY (5.0H.49).
+
+     The barn is the default and remains the default. These are the places the
+     Operator has deliberately chosen for a particular reload — normally because
+     he is driving the wood out there himself rather than making a driver come
+     back for it.
+
+     They are handed to the engine as ordinary load points, which is the whole
+     reason this needs so little new machinery: the scheduler has always known
+     how to load a truck somewhere that is not the barn, cost the travel into
+     and out of it, and push every arrival after it. What was missing was
+     anybody telling it about a second place.
+
+     Their point indices continue past the customers. A point with no travel
+     index cannot be routed to, so it is dropped rather than planned around —
+     an unroutable reload is refused at the door in reload-points.js, and this
+     is the second gate. */
+  const extraPoints = (reloadPoints || [])
+    .filter((p) => p && p.id && Number.isInteger(p.pointIndex))
+    .map((p) => ({
+      id: p.id,
+      pointIndex: p.pointIndex,
+      kind: 'STAGING',
+      isHomeBase: false,
+      loadMinutesBase: a.loadWorkBaseMinutes,
+      loadMinutesPerJE: a.loadWorkPerJEMinutes,
+      /* HSF does not know when the wood will be there unless the owner said so,
+         and will not invent a time. Null means "no stated window", which the
+         scheduler treats as no constraint — the obligation to have the wood
+         there by the shown time is the owner's, and the route says so. */
+      availableFrom: Number.isFinite(p.availableFrom) ? p.availableFrom : null,
+      availableTo: Number.isFinite(p.availableTo) ? p.availableTo : null,
+      /* Likewise unknown. Claiming a quantity nobody counted is the inventory
+         mistake this product refuses to make. */
+      juniorsAvailable: null,
+      allowedDriverIds: Array.isArray(p.allowedDriverIds) ? p.allowedDriverIds : null,
+      /* Harlan's own trip out there is real and is NOT modelled — see
+         _lib/reload-points.mjs. Left null rather than guessed, so nothing can
+         quietly present a remote reload as a saving. */
+      stagingTripMinutes: null,
+      requiresTrailer: false,
+      name: p.name || 'Reload point'
+    }));
+
   return {
     matrix: usable,
     stops,
     drivers: optDrivers,
-    loadPoints: [barn],
+    loadPoints: [barn, ...extraPoints],
     homeBaseId: barn.id,
+    reloadPins: (reloadPins || []).filter(
+      (x) => x && x.driverId && x.loadPointId && Number(x.loadIndex) >= 2),
     assumptions: a,
     weights: weightsFromAssumptions(a)
   };
@@ -420,7 +512,10 @@ function windowMinutes(w) {
 export function recommendPlan(input, opts = {}) {
   const result = solve(input, {
     seed: opts.seed !== undefined ? opts.seed : input.assumptions.optimizerSeed,
-    restarts: opts.restarts !== undefined ? opts.restarts : input.assumptions.optimizerRestarts,
+    /* Left undefined on purpose: solve() sizes the restart budget to the day,
+       treating assumptions.optimizerRestarts as the floor. Pinning it here
+       would hold every day to the small-day number. */
+    restarts: opts.restarts,
     maxPasses: opts.maxPasses
   });
   const solution = result.solution;
@@ -444,12 +539,63 @@ export function recommendPlan(input, opts = {}) {
           junior_equivalent: round3(s.juniorEquivalent),
           service_minutes: s.serviceMinutes,
           committed: !!s.isCommitted,
+          /* WHAT THE CUSTOMER ACTUALLY SAID (5.0H.48).
+           *
+           * `committed` is a boolean, and the Operator screen rendered it as
+           * the words "time commitment" — which tells Harlan that a promise
+           * exists and not what it is. He then has to open the order to find
+           * out whether the driver has to be there by ten or by four. The
+           * promise itself travels now, and the money with it, so a route card
+           * can say "8:00-10:00" and "$295" without a second lookup. */
+          time_commitment: s.timeCommitmentText || '',
+          /* The promise as the scheduler understood it, so a screen can show
+             that the plan KEEPS it — arrival inside, finish inside — without
+             re-parsing the customer's words and possibly reading them
+             differently from the planner. */
+          commitment_intervals: Array.isArray(s.hardIntervals)
+            ? s.hardIntervals.map((iv) => ({ start: iv.start, end: iv.end })) : null,
+          amount_due_cents: s.amountDueCents === undefined ? null : s.amountDueCents,
           load_index: loadIndex + 1
         });
       });
     });
     if (!stops.length) return;
     stops.forEach((st, i) => { st.stop_sequence = i + 1; });
+
+    /* WHEN EACH CUSTOMER IS DUE (5.0H.44).
+
+       The scheduler has always computed a per-stop arrival and departure — it
+       is how it decides whether a promise can be kept at all — and this
+       function threw every one of them away, surfacing only the LOAD-level
+       first_arrival and last_finish. So the finest timing the system could
+       state about an individual customer was "somewhere in load 2".
+
+       That is not enough to freeze a baseline, and without a baseline there is
+       nothing for a live projection to be late against: a driver running an
+       hour behind still showed the customer the Thursday time. Carried through
+       now, per stop, in minutes from midnight — the scheduler's own unit, kept
+       as an integer so nothing has to re-parse a formatted clock later. */
+    const stopTimes = new Map();
+    const schedForStop = (evaluation.schedules || []).find((x) => x.driverIndex === driverIndex);
+    if (schedForStop) {
+      for (const ld of (schedForStop.loads || [])) {
+        for (const sst of (ld.stops || [])) {
+          const src = input.stops[sst.stopIndex];
+          if (!src) continue;
+          stopTimes.set(src.orderId, {
+            arrival: Math.round(sst.arrival),
+            departure: Math.round(sst.departure !== undefined && sst.departure !== null
+              ? sst.departure : sst.arrival + (sst.serviceMinutes || 0))
+          });
+        }
+      }
+    }
+    stops.forEach((st) => {
+      const t = stopTimes.get(st.order_id);
+      st.planned_arrival_min = t ? t.arrival : null;
+      st.planned_departure_min = t ? t.departure : null;
+      st.planned_arrival = t ? clockFromMinutes(t.arrival) : null;
+    });
 
     /* LOAD SEGMENTS (5.0H.12, Gate 2).
 
@@ -482,10 +628,22 @@ export function recommendPlan(input, opts = {}) {
       const used = round3(segStops.reduce((n, st) => n + Number(st.junior_equivalent || 0), 0));
       const sl = schedLoads[i] || null;
       const at = (v) => (Number.isFinite(v) ? clockFromMinutes(v) : null);
+      /* WHICH PLACE THIS LOAD ACTUALLY HAPPENS AT (5.0H.49).
+
+         This said BARN RELOAD for every load after the first, because there was
+         only ever one place to reload. Now that the Operator can send wood
+         somewhere else, the segment has to carry the point the SCHEDULER used —
+         not a guess made here — or the screen and the driver's phone could name
+         different street corners for the same trip. */
+      const point = input.loadPoints.find((pt) => pt.id === load.loadPointId) || null;
+      const atBarn = !point || point.isHomeBase;
       return {
         segment: i + 1,
         label: i === 0 ? 'LOAD 1' : 'LOAD ' + (i + 1),
-        starts_at: i === 0 ? 'THE BARN' : 'BARN RELOAD',
+        starts_at: i === 0 ? 'THE BARN' : (atBarn ? 'BARN RELOAD' : 'RELOAD'),
+        load_point_id: point ? point.id : null,
+        load_point_name: point ? point.name : 'The barn',
+        at_home_base: atBarn,
         is_reload: i > 0,
         /* Predicted, and named as predictions. */
         loading_starts: sl ? at(sl.loadStart) : null,
@@ -537,12 +695,23 @@ export function recommendPlan(input, opts = {}) {
 
   const unassigned = (solution.unassigned || []).map((idx) => {
     const s = input.stops[idx];
-    return s ? { order_id: s.orderId, customer_name: s.customerName } : null;
+    if (!s) return null;
+    /* Carried through so the Operator screen can say WHY this customer and not
+       another, in the customer's own terms, without re-deriving the policy. */
+    const j = (opts.judgements || []).find((x) => x && x.order_id === s.orderId) || null;
+    return {
+      order_id: s.orderId,
+      customer_name: s.customerName,
+      package_label: s.packageLabel,
+      revenue_cents: j ? j.revenue_cents : null,
+      tier: j ? j.tier : null,
+      tier_label: j ? j.tier_label : null,
+      reasons: j ? j.reasons : []
+    };
   }).filter(Boolean);
 
   const totalReloads = assignments.reduce((n, a) => n + a.reloads, 0);
   const paidMinutes = pickNumber(evaluation, ['paidMinutes', 'totalPaidMinutes', 'paid']);
-  const laborCents = pickNumber(evaluation, ['laborCents', 'laborDollars', 'cost']);
 
   const basis = input.matrix.basis || 'ESTIMATED';
 
@@ -550,6 +719,21 @@ export function recommendPlan(input, opts = {}) {
      business fact the owner has stated, not a missing input. So the cost is
      computed here whenever paid minutes are known, and COST INPUT NEEDED is
      reserved for a cost input that genuinely is not available. */
+  /* AND IT IS COMPUTED FROM MINUTES, NOT SCAVENGED FROM THE EVALUATION.
+   *
+   * This used to read pickNumber(evaluation, ['laborCents', 'laborDollars',
+   * 'cost']) and store whatever came back in a field called `labor_cents`. The
+   * evaluation has no `laborCents`; it has `laborDollars`, which is exactly
+   * what its name says. So the DOLLAR figure was stored as CENTS and every
+   * screen divided it by a hundred again: a thirteen-hour Saturday costing
+   * $211.20 of driver time was shown to the Operator as $2.11.
+   *
+   * A hundredfold error in the one number that says what a day costs, on the
+   * screen where the day is approved. The lesson is not "be careful" — it is
+   * that a name-based lookup across three differently-denominated fields will
+   * eventually pick the wrong one. Paid minutes and the settled rate are both
+   * known here, so the figure is derived rather than looked up, and there is no
+   * longer a field for it to be wrong about. */
   const LABOR_RATE_CENTS_PER_HOUR = 1600;
   const derivedLaborCents = paidMinutes === null ? null
     : Math.round((paidMinutes / 60) * LABOR_RATE_CENTS_PER_HOUR);
@@ -578,7 +762,7 @@ export function recommendPlan(input, opts = {}) {
       score: pickNumber(evaluation, ['score', 'total']),
       paid_minutes: paidMinutes,
       paid_hours: paidMinutes === null ? null : Math.round((paidMinutes / 60) * 10) / 10,
-      labor_cents: laborCents === null ? derivedLaborCents : laborCents,
+      labor_cents: derivedLaborCents,
       labor_rate_cents_per_hour: LABOR_RATE_CENTS_PER_HOUR,
       labor_basis: paidMinutes === null
         ? 'COST INPUT NEEDED — paid time could not be estimated'

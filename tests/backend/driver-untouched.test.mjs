@@ -34,7 +34,12 @@ const md5 = (p) => createHash('md5').update(readFileSync(p)).digest('hex');
 
 const RUNTIME = [
   'index.html', 'app.js', 'sop-data.js', 'pricing.js', 'styles.css',
-  'precache-manifest.js', 'service-worker.js', 'manifest.webmanifest'
+  'precache-manifest.js', 'service-worker.js', 'manifest.webmanifest',
+  /* The integration modules ship with the app and are cached by the same
+     generation, so a drift between source and deploy strands phones exactly
+     the way a drifted app.js does. 5.0H.50 added driver-location.mjs and it
+     belongs on this list for the same reason as the others. */
+  'driver-shared.mjs', 'driver-sync.mjs', 'event-queue.mjs', 'driver-location.mjs'
 ];
 
 console.log('== driver runtime files are byte-identical to what is served ==');

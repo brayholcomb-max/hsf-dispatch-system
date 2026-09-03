@@ -17,8 +17,9 @@ import {
   fetchTruckProfile, saveTruckProfile,
   correctOrderItems, fetchReadiness, recordReadinessItem, requestDeparture,
   applyRouteSync, planRouteSync, stopStarted,
-  fetchLoads, recordLoadEvent
+  fetchLoads, recordLoadEvent, locationRequest
 } from './driver-sync.mjs';
+import { createLocationSharing } from './driver-location.mjs';
 import { createEventQueue } from './event-queue.mjs';
 
 const TOKEN_KEY = 'hsfDriverDeviceToken_v1';
@@ -664,11 +665,72 @@ async function flushReadiness() {
 
 /* LEAVE BARN fails closed and names the missing item — the driver should never
    have to go and work out which box is empty. */
+/* ---------------------------------------------------------------------------
+   GATE 5 — WHERE THE TRUCK IS (5.0H.50)
+
+   Sharing is a consequence of work, never a setting a driver has to remember.
+   It starts when the truck leaves the barn on an approved route and stops when
+   the route is closed, and both of those already exist as things the driver
+   does. The only manual control is a way to turn it OFF, because a person must
+   always be able to stop being located.
+
+   The controller itself lives in driver-location.mjs and knows nothing about
+   tokens; this hands it a way to talk and a way to say what changed.
+   --------------------------------------------------------------------------- */
+const location = createLocationSharing({
+  post: (path, body, method) => locationRequest(body, method || 'POST'),
+  onChange: () => { const a = app(); if (a) a.renderIfIdle(); }
+});
+
+/** Start sharing for the route the driver is actually working. */
+async function startLocationSharing({ routeId, date, startedBy } = {}) {
+  if (!sharedDataEnabled()) return { ok: false };
+  const r = routeShapeForSharing();
+  const res = await location.start({
+    routeId: routeId || r.routeId, date: date || r.date,
+    startedBy: startedBy || 'DRIVER_STARTED',
+    /* A PRACTICE RUN MUST NOT TEACH THE MODEL (Part 29). The flag travels with
+       the session so every sample it ever holds is excluded at the source. */
+    practice: isPracticeMode()
+  });
+  const a = app(); if (a) a.render();
+  return res;
+}
+
+async function stopLocationSharing(reason = 'DRIVER_STOPPED') {
+  const res = await location.stop(reason);
+  const a = app(); if (a) a.render();
+  return res;
+}
+
+function routeShapeForSharing() {
+  try {
+    const a = app();
+    const shape = a && a.routeShape ? a.routeShape() : null;
+    if (shape) {
+      return { routeId: shape.route_id || shape.routeId || null,
+               date: shape.routeDate || shape.route_date || null };
+    }
+  } catch { /* the app may not be up yet */ }
+  const r = state.route || {};
+  return { routeId: r.route_id || r.id || null, date: r.route_date || r.date || null };
+}
+
+function isPracticeMode() {
+  try {
+    const a = app();
+    return !!(a && a.isPracticeMode && a.isPracticeMode());
+  } catch { return false; }
+}
+
 async function leaveBarn({ routeId, date }) {
   const res = await requestDeparture({ routeId, date,
     writeKey: 'dep_' + routeId + '_' + (date || '') });
   if (res.ok) {
     state.readiness = { ...(state.readiness || {}), departed: true };
+    /* THE MOMENT WORK STARTS. Nobody has to remember to turn this on, and the
+       driver is told in plain words on the home screen that it happened. */
+    startLocationSharing({ routeId, date, startedBy: 'DEPARTED' });
     toast('Have a good one');
   } else if (res.offline) {
     toast('No signal — try again when you have a bar');
@@ -712,6 +774,10 @@ function loadEventKey(routeId, loadIndex, event) {
 
 async function recordLoad({ routeId, loadIndex, event, note }) {
   if (!routeId) return { ok: false, error: 'NO_ROUTE' };
+  /* A truck on the road is a truck on the road, whichever button got it there. */
+  if (event === 'LEFT_BARN') {
+    startLocationSharing({ routeId, startedBy: 'LOAD_LEFT_BARN' });
+  }
   const writeKey = loadEventKey(routeId, loadIndex, event);
   const already = state.loadEventQueue.some((q) => q.writeKey === writeKey);
   if (!already) state.loadEventQueue.push({ routeId, loadIndex, event, note, writeKey });
@@ -1881,6 +1947,12 @@ const api = {
   correctionRemoveLine, submitCorrection, flushCorrections,
   loadReadiness, confirmReadiness, leaveBarn,
   loadLoads, recordLoad, flushLoadEvents, flushReadiness,
+  startLocationSharing, stopLocationSharing,
+  /* Read by the Driver's home screen and Settings so the phone can say, in
+     plain words, whether it is sharing and what kind of sharing it is. */
+  locationState: () => location.state(),
+  locationTarget: (t) => location.setTarget(t),
+  flushLocation: () => location.flush(),
   loadsState: () => state.loads,
   loadsStatus: () => ({ sync: state.loadsSync, queued: state.loadEventQueue.length }),
   correctionState: () => state.correction,

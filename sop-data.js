@@ -641,6 +641,44 @@ HSF.REFERENCE = [
       ] }
     ]
   },
+  /* THE RESILIENCE SECTION (5.0H.52, Part 20).
+   *
+   * Every other section here says what a good delivery looks like. This one
+   * says what to do when the SOFTWARE is the thing that is wrong — which, on
+   * the one Saturday it happens, is the only section a driver will search for.
+   *
+   * Its content is the Driver column of `HSF_DEGRADATION_MATRIX.md`, said in
+   * the second person. If that table changes, this changes with it; the
+   * governance gate holds them together. */
+  {
+    id: 'notworking',
+    title: 'If the app is not working',
+    tags: 'offline no signal broken app phone location map error stuck help resilience',
+    body: [
+      { t: 'note', v: 'The route is on your phone. None of this stops the delivery.' },
+      { t: 'ul', v: [
+        'NO SIGNAL: keep working exactly as normal. Loads, customers, deliveries, ' +
+          'payments and completion all work with no bars at all. Everything you ' +
+          'recorded sends itself the moment a bar comes back. Do not re-enter anything.',
+        'THE APP WILL NOT LOAD AT ALL: close it and open it again. If it still ' +
+          'will not, you already have the day — the stops, the addresses and the ' +
+          'amounts are what you were sent. Call the Operator and finish the route.',
+        'LOCATION SAYS IT IS OFF OR DELAYED: nothing to fix on the road. It is a ' +
+          'convenience for the Operator, never the route. Keep tapping arrived, ' +
+          'delivered and paid — that is what the business actually runs on.',
+        'A STOP LOOKS WRONG (wrong wood, wrong money, wrong address): do not ' +
+          'guess and do not adjust the price yourself. Call the Operator.',
+        'THE DAY CHANGED WHILE YOU WERE OUT: your phone will pick up the new ' +
+          'version when it next has signal, and it will say so. Finish the ' +
+          'customer in front of you first — a delivery already started is never ' +
+          'taken off you.',
+        'YOU RECORDED SOMETHING TWICE: it is counted once. HSF ignores a repeat ' +
+          'of the same event rather than double-counting it.'
+      ] },
+      { t: 'note', v: 'The one thing that is never a software problem: a customer ' +
+        'in front of you. Deliver the wood, record it, and tell the Operator afterwards.' }
+    ]
+  },
   {
     id: 'firstshift',
     title: 'Before your first solo shift',

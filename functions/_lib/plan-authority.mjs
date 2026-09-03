@@ -80,9 +80,36 @@ export async function issuePlanArtifact(db, {
   const token = newPlanToken();
   const ts = nowIso();
   const expires = new Date(Date.now() + PLAN_TTL_MS).toISOString();
+  /* CANONICAL, AND DELIBERATELY NARROW. The artifact is the DECISION — who
+     carries whom, in what order — and nothing else, so that nothing incidental
+     can ride along and become authoritative by accident.
+
+     The planned times are the one exception, added in 5.0H.44, and they earn it
+     for two reasons. They are computed by the server's own scheduler and never
+     supplied by a caller: `assignments` here comes from recommendPlan(), not
+     from a request body. And approval reads this row rather than the request,
+     so this is the only place the approved schedule can be frozen from — the
+     Operator app posts order ids alone, and a baseline read from the post would
+     be null on every route while every screen reported a perfect day.
+
+     They cannot move the fingerprint, which reads driver_id and the ordered
+     order_ids and nothing else. That is what makes it a fingerprint of the
+     decision rather than of its presentation, and it is checked by the
+     assertion in tests/backend/live-progress.test.mjs that an approval sending
+     only order ids still matches. */
+  const num = (v) => (v === null || v === undefined || !Number.isFinite(Number(v))
+    ? null : Math.round(Number(v)));
   const canonical = (assignments || []).map((a) => ({
     driver_id: String(a.driver_id),
-    stops: (a.stops || []).map((s) => ({ order_id: String(s.order_id) }))
+    starts_at_barn: a.starts_at_barn || null,
+    finishes: a.finishes || null,
+    paid_minutes: num(a.paid_minutes),
+    load_segments: Array.isArray(a.load_segments) ? a.load_segments : null,
+    stops: (a.stops || []).map((s) => ({
+      order_id: String(s.order_id),
+      planned_arrival_min: num(s.planned_arrival_min),
+      planned_departure_min: num(s.planned_departure_min)
+    }))
   }));
 
   await db.prepare(

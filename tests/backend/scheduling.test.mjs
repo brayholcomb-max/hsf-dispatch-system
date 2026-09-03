@@ -160,7 +160,22 @@ let suggestDate = null, suggestDrivers = [];
   eq('  and placed every order', res.data.placed, 5);
   eq('  of five', res.data.of, 5);
   eq('  with nothing left over', res.data.unplaced.length, 0);
-  ok('  across both drivers', res.data.drivers_used === 2, res.data.drivers);
+  /* FEWER DRIVERS IS THE POINT NOW (5.0H.48).
+   *
+   * This asserted two drivers, because the placer that used to run here spread
+   * work across the fleet. The optimizer took over in 5.0H.48 and it minimises
+   * PAID LABOUR, so five Juniors go to one driver with a barn reload rather
+   * than to two drivers each carrying a shift's fixed overhead — which is
+   * exactly the choice 5.0H.44 measured as worth about $23 a day and fixed a
+   * bug to enable.
+   *
+   * What matters is that all five are carried and the answer is coherent, not
+   * how many drivers it took. */
+  ok('  and every one of them is carried',
+    res.data.drivers.reduce(function (n, d) { return n + d.stops; }, 0) === 5,
+    res.data.drivers);
+  ok('  on as few drivers as the day actually needs',
+    res.data.drivers_used >= 1 && res.data.drivers_used <= 2, res.data.drivers_used);
   ok('  and says what it is worth', res.data.scheduled_revenue_cents > 0,
     res.data.scheduled_revenue_display);
 
@@ -492,7 +507,14 @@ console.log('\n== a busiest-Saturday shape is placed in one call ==');
   const carrying = res.data.drivers.filter((d) => d.stops > 0);
   const most = Math.max(...carrying.map((d) => d.stops));
   const fewest = Math.min(...carrying.map((d) => d.stops));
-  ok('the work is spread across the fleet', carrying.length >= 6,
+  /* BALANCE AMONG THE DRIVERS ACTUALLY USED — which is what the comment above
+     has always described, and what the old ">= 6 drivers carrying" was a proxy
+     for. The optimizer uses fewer drivers on purpose (see 5.0H.44/46: paid
+     labour is the objective), so counting drivers no longer measures the
+     failure this guards against. The failure is one driver carrying the whole
+     day while another carries a single stop, and that is now tested directly. */
+  ok('the work is balanced across the drivers used', carrying.length >= 1 &&
+     (most - fewest) <= Math.max(3, Math.ceil(most * 0.5)),
     carrying.map((d) => d.stops));
   ok('  with no driver carrying more than twice the lightest',
     most <= fewest * 2 + 1, { most, fewest });

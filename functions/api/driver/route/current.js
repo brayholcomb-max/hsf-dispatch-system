@@ -162,6 +162,14 @@ export const onRequestGet = handler(async (context) => {
       who.deviceId || null, view, new Date().toISOString()).run();
   }
 
+  /* Loads the Operator moved off the barn for this driver on this day. */
+  const { results: reloadPoints = [] } = await db.prepare(
+    `SELECT c.load_index, p.label, p.street AS address
+       FROM reload_point_choices c JOIN load_points p ON p.id = c.load_point_id
+      WHERE c.cleared_at IS NULL AND c.delivery_date = ? AND c.driver_id = ?
+      ORDER BY c.load_index`
+  ).bind(route.route_date, who.driverId).all().catch(() => ({ results: [] }));
+
   return ok({
     route: {
       route_id: route.id,
@@ -173,6 +181,22 @@ export const onRequestGet = handler(async (context) => {
       /* GATE 4: the shape of the day, so the phone can say "LOAD 2 of 3" and
          show the barn reload without replanning anything. */
       load_count: route.load_count == null ? 1 : Number(route.load_count),
+      /* WHERE EACH LOAD IS PICKED UP (5.0H.49).
+
+         Absent from this list means the barn, which is every load of almost
+         every Saturday. A load that appears here is one the Operator moved
+         because he is bringing the wood out — so the phone says GO TO RELOAD
+         and the address, instead of sending a driver back to a barn where the
+         wood is not.
+
+         The driver is told WHERE, and nothing about why. Choosing this was an
+         owner decision made for reasons that are not a driver's problem. */
+      load_points: reloadPoints.map((r) => ({
+        load_index: Number(r.load_index),
+        name: r.label || r.address || 'Reload point',
+        address: r.address || null,
+        at_home_base: false
+      })),
       capacity_je: route.capacity_je == null ? null : Number(route.capacity_je),
       stop_order_basis: 'CAPACITY AND WORKLOAD SUGGESTION, NOT ROAD ORDER',
       /* Stops the Operator has added since this day was approved, which have no

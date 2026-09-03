@@ -43,6 +43,18 @@ export interface OptStop {
   customerName: string;
   city: string;
   packageLabel: string;
+  /**
+   * What it costs the plan to leave THIS customer out, when the day cannot fit
+   * everyone. Null falls back to the flat assumptions.unassignedOrderPenalty,
+   * which is what every day used before there was a policy.
+   *
+   * The number is supplied by _lib/priority.mjs and the optimizer does not
+   * interpret it: deciding that one customer matters more than another is a
+   * business judgement, and a solver that formed its own opinion about customer
+   * importance would be a second, invisible policy competing with the written
+   * one. This is the whole of the optimizer's knowledge on the subject.
+   */
+  deferPenalty?: number | null;
 }
 
 export interface OptDriver {
@@ -94,6 +106,31 @@ export interface OptLoadPoint {
   name: string;
 }
 
+/**
+ * WHERE ONE PARTICULAR RELOAD HAPPENS, BECAUSE THE OPERATOR SAID SO.
+ *
+ * The barn is the default and stays the default: nobody should have to choose a
+ * reload point on an ordinary Saturday. But sometimes Harlan brings the wood out
+ * to the driver instead of making the driver drive back for it, and that is a
+ * real change to the day rather than a label — the leg into the reload, the
+ * reload itself, the leg out, and every arrival after it all move.
+ *
+ * A pin is scoped to ONE load of ONE driver on ONE day. Pinning load 2 says
+ * nothing about load 3, about another driver, or about next Saturday.
+ *
+ * The solver may still arrange the stops however it likes; it may not move a
+ * pinned load somewhere else. That division is deliberate: choosing to carry
+ * wood across town is an owner decision with a cost the software cannot see
+ * (Harlan's own driving), so the software must never make it on his behalf — and
+ * must never quietly undo it either.
+ */
+export interface ReloadPin {
+  driverId: string;
+  /** 1-based. Load 1 is where the day starts; a pin on it is ignored. */
+  loadIndex: number;
+  loadPointId: string;
+}
+
 /** A load or stop the operator has pinned. Survives every re-optimization. */
 export interface SeedLoad {
   key: string;
@@ -119,6 +156,8 @@ export interface OptInput {
   weights: OptWeights;
   /** Previously-planned structure, used only to honor locks. */
   seed?: SeedLoad[];
+  /** Reloads the operator has placed somewhere other than the barn. */
+  reloadPins?: ReloadPin[];
 }
 
 export interface OptWeights {

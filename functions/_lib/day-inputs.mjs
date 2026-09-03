@@ -1,0 +1,196 @@
+/* THE ONE SET OF FACTS A SATURDAY IS PLANNED FROM (5.0H.48B, Part 4).
+ *
+ * Two endpoints plan the same day. /api/operator/plan answers "what would HSF
+ * do?", and /api/operator/suggest-assignments writes that answer into the
+ * draft the Operator edits and sends. They called the same solver, which is
+ * why the "two planners" defect looked fixed — and they each built their own
+ * WORLD to hand it: their own order query, their own driver filter, their own
+ * assumptions. Same engine, two universes.
+ *
+ * The consequence a person saw: SUGGEST ASSIGNMENTS filled the board five and
+ * three, and the plan screen beside it — recomputed from the same database, one
+ * second later — said four and four. Nothing was broken. Nothing agreed either.
+ *
+ * The queries live here now, exactly once, and both endpoints call them. A day
+ * cannot be planned from facts that were never assembled in one place.
+ */
+
+import { getActiveStandards } from './standards.mjs';
+
+import { buildOptInput, recommendPlan, defaultAssumptions, juniorEquivalent }
+  from './optimizer/adapter.mjs';
+import { judgeOrders } from './priority.mjs';
+import { commitmentInterval } from './commitments.mjs';
+import { homeBasePoint } from './home-base.mjs';
+import { computeTravelMatrix } from './geo-adapter.mjs';
+
+export async function loadInputs(db, date) {
+  const std = await getActiveStandards(db);
+
+  /* Unassigned orders, plus orders already on a route for this date (so a
+     re-plan sees the whole day, not just the leftovers).
+
+     PRODUCTION ONLY. There was no data_mode filter here, which meant a practice
+     order could be planned onto a real driver's route and approved — a teenager
+     sent to an address invented for a tutorial. Practice rows are excluded at
+     the source, not filtered out later by whoever remembers. */
+  /* SELECTED-DATE ONLY (0018): the plan's candidates are orders whose
+     EFFECTIVE date (planned_date, else requested_date) is this date — plus
+     orders already pending on this date's live routes. Orders for other days,
+     orders with no date, and orders hidden behind historical stops are all
+     handled by the eligibility service with named categories; none of them
+     silently joins this plan. */
+  /* A DELIVERED STOP IS STILL PART OF THE DAY (5.0H.50).
+   *
+   * The comment above says a re-plan should see the whole day rather than the
+   * leftovers, and until this pass the query did not do that: an order became
+   * COMPLETED the moment the driver finished it and fell straight out of the
+   * planning input. Every read of the plan after that was an optimisation of
+   * what remained.
+   *
+   * The consequence was only visible with a shift actually running, which is
+   * why it survived: two drivers out, one completes two stops, and the next
+   * look at the Saturday screen shows ONE driver holding nine customers —
+   * including four that the other driver has on their phone and is at that
+   * moment driving to. The Operator's map, the route cards and the drivers'
+   * routes all disagreed, and the screen was the one that was wrong.
+   *
+   * An order on this date's live route belongs to this date's plan whatever
+   * the driver has already done with it. Progress is drawn on top of the day;
+   * it does not silently remove work from it. */
+  const { results: orders = [] } = await db.prepare(
+    `SELECT o.* FROM orders o
+      WHERE o.archived_at IS NULL AND o.pre_cutover = 0
+        AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+        AND (
+          (o.order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')
+            AND COALESCE(o.planned_date, o.requested_date) = ?)
+          OR EXISTS (SELECT 1 FROM route_stops s JOIN routes r ON r.id = s.route_id
+                      WHERE s.order_id = o.id AND r.route_date = ? AND r.status != 'CANCELED'
+                        AND s.status != 'CANCELED')
+        )
+        AND NOT EXISTS (SELECT 1 FROM route_stops s2 JOIN routes r2 ON r2.id = s2.route_id
+                         WHERE s2.order_id = o.id AND r2.route_date != ?
+                           AND r2.status != 'CANCELED' AND s2.status = 'PENDING')
+      ORDER BY o.created_at`
+  ).bind(date, date, date).all();
+
+  /* Only drivers who said YES are planned with. PENDING drivers are reported
+     as coverage risk rather than silently assumed. */
+  const { results: availAll = [] } = await db.prepare(
+    `SELECT * FROM driver_availability WHERE delivery_date = ?`
+  ).bind(date).all();
+  const yes = availAll.filter((a) => a.response === 'YES');
+
+  const { results: drivers = [] } = await db.prepare(
+    `SELECT d.*,
+            (SELECT COUNT(*) FROM driver_devices dv
+              WHERE dv.driver_id = d.id AND dv.active = 1) AS connected_devices
+       FROM drivers d
+      WHERE d.active = 1 AND d.practice_session_id IS NULL`
+  ).all();
+  const yesIds = new Set(yes.map((a) => a.driver_id));
+
+  /* WHO MAY BE PLANNED WITH — ONE RULE (5.0H.48B, Part 4).
+
+     The recommendation endpoint required only that a driver had said YES. The
+     endpoint that WRITES the draft additionally required READY training and a
+     connected phone. So the two produced different days from the same database
+     one second apart: five and three on the board, four and four on the plan
+     screen beside it.
+
+     THE RULE IS: THEY SAID YES, AND THEY DRIVE. Nothing else.
+
+     Not because training and a connected phone do not matter — they matter so
+     much that day-commit refuses to approve a day without them — but because
+     they are BLOCKERS, and this product has one way of handling a blocker: name
+     it on the board, say who fixes it and what the fix is, and refuse the
+     approval until it is done. The assignment board already draws exactly that,
+     per driver, in words. Silently dropping somebody out of the plan instead
+     would answer "why isn't Cole on Saturday?" with an empty space.
+
+     So a driver missing a phone appears in the plan AND appears on the board as
+     NOT READY with the repair beside them, and APPROVE & SEND is what will not
+     move until it is done. */
+  const planDrivers = drivers.filter((d) =>
+    yesIds.has(d.id) &&
+    (d.role === null || d.role === undefined || d.role === 'DRIVER' || d.role === 'BOTH'));
+
+  const { results: trucks = [] } = await db.prepare(
+    `SELECT * FROM trucks WHERE active = 1 AND practice_session_id IS NULL`
+  ).all();
+
+  /* MIXED ITEMS (0018): each candidate carries its item rows and an
+     item-derived junior-equivalent total. A legacy order with no items keeps
+     the single-package path; a projected package of 'MIXED' must never reach
+     juniorEquivalent(), whose unknown-package fallback (0.5) would silently
+     misload a truck. */
+  if (orders.length) {
+    /* SCOPED TO THIS DAY (5.0H.19).
+
+       This read the ENTIRE order_items table — every line of every order ever
+       taken — to decorate the handful on one Saturday. It is bounded by nothing
+       and grows forever; the same defect took the Worker down when the local
+       database reached a few thousand orders. Chunked because D1 caps bound
+       parameters per statement well below SQLite's own limit. */
+    const dayOrderIds = orders.map((o) => o.id);
+    const itemRows = [];
+    for (let i = 0; i < dayOrderIds.length; i += 80) {
+      const slice = dayOrderIds.slice(i, i + 80);
+      const q = slice.map(() => '?').join(',');
+      const { results: chunk = [] } = await db.prepare(
+        `SELECT order_id, package, quantity, custom_pieces, seq
+           FROM order_items WHERE order_id IN (${q}) ORDER BY order_id, seq`
+      ).bind(...slice).all();
+      itemRows.push(...chunk);
+    }
+    const byOrder = new Map();
+    for (const r of itemRows) {
+      if (!byOrder.has(r.order_id)) byOrder.set(r.order_id, []);
+      byOrder.get(r.order_id).push(r);
+    }
+    for (const o of orders) {
+      o.items = byOrder.get(o.id) || null;
+      o.items_je = o.items
+        ? o.items.reduce((n, it) => n + it.quantity * juniorEquivalent(it.package, std, it.custom_pieces), 0)
+        : null;
+    }
+  }
+  return { std, orders, drivers, planDrivers, availability: yes, availAll, trucks };
+}
+
+/* THE ONE TRAVEL MATRIX REQUEST, on the one gate.
+
+   The road header is a TEST control and is read through testControlsEnabled by
+   the caller — it never reaches production, where the argument is always null.
+   Kept as a parameter rather than read from the environment here so the gate
+   stays in the endpoint, where the guard suite can see it. */
+export async function dayTravelMatrix(env, db, orders, { syntheticRoad = false } = {}) {
+  const barnPoint = await homeBasePoint(db);
+  if (!barnPoint) return null;
+  const road = await computeTravelMatrix(env, db,
+    [barnPoint, ...orders.map((o) => ({ address: o.address || '' }))],
+    { mode: 'ROAD_NETWORK', syntheticRoad });
+  return road && road.ok && road.matrix ? road.matrix : null;
+}
+
+/**
+ * THE DAY, PLANNED. One function, so a recommendation and the draft written
+ * from it are the same arrangement rather than two answers a second apart.
+ *
+ * Returns the plan the optimizer produced plus the judgements it was given, so
+ * a caller that needs to explain a deferral does not re-derive the policy.
+ */
+export async function planDay(db, env, date, { syntheticRoad = false, objective } = {}) {
+  const inputs = await loadInputs(db, date);
+  const { std, orders, planDrivers, trucks } = inputs;
+  const judgements = await judgeOrders(db, orders, date, commitmentInterval);
+  const matrix = await dayTravelMatrix(env, db, orders, { syntheticRoad });
+  const buildFor = (obj) => buildOptInput({
+    orders, drivers: planDrivers, trucks, availability: inputs.availability,
+    standards: std, loadPoint: { id: 'barn', name: 'The barn' },
+    assumptions: defaultAssumptions(), matrix, judgements, objective: obj
+  });
+  return { inputs, judgements, matrix, buildFor,
+           plan: recommendPlan(buildFor(objective), { judgements }) };
+}

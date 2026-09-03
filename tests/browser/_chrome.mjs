@@ -83,14 +83,18 @@ export class Chrome {
     return c;
   }
 
-  send(method, params = {}) {
+  /* Thirty seconds is right for everything a test does. Rendering a review
+     document of twenty phone-height screenshots to PDF is not one of those
+     things, so the budget is a parameter rather than a constant somebody has
+     to raise for everybody. */
+  send(method, params = {}, budgetMs = 30000) {
     const id = ++this.id;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       this.ws.send(JSON.stringify({ id, method, params }));
       setTimeout(() => {
         if (this.pending.has(id)) { this.pending.delete(id); reject(new Error(method + ' timed out')); }
-      }, 30000);
+      }, budgetMs);
     });
   }
 
@@ -188,6 +192,32 @@ export class Chrome {
       writeFileSync(join(this.art, name + '.png'), Buffer.from(r.data, 'base64'));
       return name + '.png';
     } catch { return null; }
+  }
+
+  /* THE REVIEW PACK (5.0H.48B, Part 9).
+
+     Chrome already speaks this, so a PDF of the visual states needs no library
+     and no install — the same reason this file talks CDP rather than driving
+     Playwright. printBackground is on because the states being reviewed are
+     told apart by colour: a red panel and a quiet one look identical in ink. */
+  async printPdf(htmlPath, outPath) {
+    await this.goto('file://' + htmlPath);
+    await new Promise((r) => setTimeout(r, 1500));
+    /* The page shrinks its own screenshots to JPEG before printing — see the
+       script in the review document. Waiting for that is what keeps the PDF
+       under fifteen megabytes; without it Chrome embeds twenty full-size PNGs
+       and the file is unusable as a review pack. */
+    for (let i = 0; i < 60; i++) {
+      const done = await this.eval('window.__hsfShrunk === true');
+      if (done === true || done === 'true') break;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    const r = await this.send('Page.printToPDF', {
+      printBackground: true, preferCSSPageSize: true,
+      marginTop: 0.3, marginBottom: 0.3, marginLeft: 0.3, marginRight: 0.3
+    }, 240000);
+    writeFileSync(outPath, Buffer.from(r.data, 'base64'));
+    return outPath;
   }
 
   close() {
