@@ -1650,6 +1650,32 @@
   }
 
   /* A new order is the same shape, minus the history. */
+  /* THE KEY, AT THE TOP OF THE FORM (Part 22). Two lines, no explanation
+     needed: the shape of the star and the word beside it both say which is
+     which, so it does not rely on telling red from yellow. */
+  var ORDER_KEY_HTML =
+    '<div class="fkey">' +
+      '<span><span class="fmark fmark--req" aria-hidden="true">\u2605</span>' +
+        '<strong>Required</strong> — HSF cannot deliver without it</span>' +
+      '<span><span class="fmark fmark--help" aria-hidden="true">\u2605</span>' +
+        '<strong>Helpful</strong> — better delivery, but optional</span>' +
+    '</div>';
+
+  /* WHAT IS STILL MISSING, BY NAME (Part 27). "Invalid order" tells a person
+     nothing; "Needs a delivery address" tells them exactly what to type. */
+  function missingRequired(o) {
+    var missing = [];
+    if (!o.customer_name) missing.push('a customer name');
+    if (!o.phone) missing.push('a phone number');
+    if (!o.address) missing.push('a delivery address');
+    if (!o.items || !o.items.length) missing.push('a package');
+    if (!o.service) missing.push('stacked or dumped');
+    if (!o.requested_date) missing.push('a delivery date');
+    /* Only when somebody has said this customer genuinely needs a time. */
+    if (o.hard_time && !o.time_window) missing.push('the time this customer needs');
+    return missing;
+  }
+
   function openNewOrderSheet() {
     var draft = loadDraft() || {};
     var hasDraft = Object.keys(draft).some(function (k) {
@@ -1669,22 +1695,43 @@
           ? '<p class="note-inline"><strong>UNSAVED DRAFT</strong> — this was typed but never ' +
             'created. Finish it and tap CREATE ORDER, or clear the fields.</p>'
           : '') +
-        fieldHtml('n_name', 'Customer name', draft.n_name) +
-        fieldHtml('n_phone', 'Phone', draft.n_phone, { type: 'tel' }) +
-        fieldHtml('n_address', 'Address', draft.n_address) +
+        ORDER_KEY_HTML +
+        fieldHtml('n_name', 'Customer name', draft.n_name, { req: true }) +
+        fieldHtml('n_phone', 'Phone', draft.n_phone, { type: 'tel', req: true }) +
+        fieldHtml('n_address', 'Delivery address', draft.n_address, { req: true }) +
+        '<label class="field field--req"><span>Package and quantity' +
+          '<span class="fmark fmark--req" aria-hidden="true">\u2605</span>' +
+          '<span class="fmark-t">Required</span></span></label>' +
         '<div class="pkglines" id="n_lines"></div>' +
-        selectHtml('n_service', 'Stacked or dumped', draft.n_service, SERVICES) +
-        fieldHtml('n_requested', 'Requested date', draft.n_requested, { type: 'date' }) +
-        selectHtml('n_window', 'Time preference', draft.n_window, ['', 'MORNING', 'AFTERNOON', 'EVENING']) +
-        fieldHtml('n_place', 'Placement / access', draft.n_place) +
+        selectHtml('n_service', 'Stacked or dumped', draft.n_service, SERVICES, { req: true }) +
+        fieldHtml('n_requested', 'Delivery date', draft.n_requested, { type: 'date', req: true }) +
+        /* TIMING IS THE ONE THAT NEEDS NUANCE (Part 24). Most customers are
+           flexible, and making them invent a window is how a plan ends up
+           carrying promises nobody made. Blank means flexible. Tick the box and
+           the interval becomes a real operational promise. */
+        '<label class="field field--check"><input type="checkbox" id="n_hardtime"' +
+          (draft.n_hardtime ? ' checked' : '') + '>' +
+          '<span>This customer needs a specific time</span></label>' +
+        selectHtml('n_window', 'Customer time / preference', draft.n_window,
+                   ['', 'MORNING', 'AFTERNOON', 'EVENING'], { help: true }) +
+        '<p class="sub">Leave the time blank if the customer is flexible.</p>' +
+        fieldHtml('n_place', 'Stack location / access notes', draft.n_place, { help: true }) +
+        fieldHtml('n_pay', 'Payment preference', draft.n_pay, { help: true }) +
+        fieldHtml('n_email', 'Email', draft.n_email, { type: 'email', help: true }) +
+        fieldHtml('n_notes', 'Order notes', draft.n_notes, { help: true, textarea: true, rows: 2 }) +
+        '<div id="n_missing" class="reread" hidden></div>' +
         '<p class="sub">A repeat of the same customer and order within a few days is detected ' +
           'as a duplicate instead of becoming a second delivery.</p>',
       onSave: function () {
-        if (!newEditor.validate()) {
+        /* A package line that is TYPED WRONG is a different thing from no
+           package at all: the first is a mistake to correct in place, the
+           second is simply a required field nobody has filled in yet, and it
+           is named with the others below. Validating an empty editor would
+           report the wrong one. */
+        if (!newEditor.isEmpty() && !newEditor.validate()) {
           newEditor.render();
           return Promise.reject(new Error('Fix the package line marked in red, then create the order.'));
         }
-        if (newEditor.isEmpty()) return Promise.reject(new Error('An order needs at least one package.'));
         var body = {
           source_type: 'MANUAL',
           /* One id per open form. A double-tapped CREATE, or a retry after the
@@ -1697,8 +1744,40 @@
           placement_access: val('n_place') || null,
           source_timestamp: new Date().toISOString()
         };
-        if (!body.customer_name) return Promise.reject(new Error('A customer name is required.'));
-        if (!body.phone && !body.address) return Promise.reject(new Error('A phone number or an address is required.'));
+        /* An empty package list is a MISSING REQUIRED FIELD like any other, and
+           is named alongside the rest rather than as its own separate refusal —
+           being told one thing at a time is how a person ends up submitting a
+           form four times. */
+        if (newEditor.isEmpty()) body.items = [];
+        body.hard_time = !!(document.getElementById('n_hardtime') || {}).checked;
+        body.payment_preference = val('n_pay') || null;
+        body.email = val('n_email') || null;
+        body.notes = val('n_notes') || null;
+        if (body.hard_time && body.time_window) body.time_commitment = body.time_window;
+
+        /* NAMED, NOT REFUSED IN THE ABSTRACT. The draft is kept either way —
+           nothing typed is ever thrown away for being incomplete. */
+        var missing = missingRequired(body);
+        if (missing.length) {
+          var box = document.getElementById('n_missing');
+          if (box) {
+            box.hidden = false;
+            box.innerHTML = '<strong>Still needed before this can be planned:</strong> ' +
+              esc(missing.join(', ')) + '.<br><span class="sub">Everything typed is kept ' +
+              'as a draft — close this and come back to it.</span>';
+            /* AND TAKE THE PERSON TO IT. The order form is longer than a phone
+               screen, so this message rendered below the fold: the button did
+               nothing visible, and the explanation of why was off-screen. A
+               message nobody can see is not a message. */
+            if (box.scrollIntoView) box.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          }
+          /* THE BOX ABOVE ALREADY LISTS THEM, and it is now scrolled into view.
+             Repeating the whole list under the button said the same thing twice
+             on a small screen. */
+          return Promise.reject(new Error(missing.length === 1
+            ? 'Needs ' + missing[0] + '.'
+            : 'Needs ' + missing.length + ' more things — listed above.'));
+        }
         if (state.online === false) return Promise.reject(new Error('OFFLINE — the order was NOT sent. It is kept as a draft.'));
         return api('/operator/orders', { method: 'POST', body: body }).then(function (res) {
           toast(res.decision === 'DUPLICATE'
@@ -1720,15 +1799,20 @@
     if (srvNode) srvNode.addEventListener('change', function () { newEditor.reprice(); });
 
     /* Keep what is typed, so a reload does not lose it. */
-    var DRAFT_FIELDS = ['n_name', 'n_phone', 'n_address', 'n_service', 'n_requested', 'n_window', 'n_place'];
+    var DRAFT_FIELDS = ['n_name', 'n_phone', 'n_address', 'n_service', 'n_requested',
+                        'n_window', 'n_place', 'n_pay', 'n_email', 'n_notes'];
     var saveNow = function () {
       var d = {};
       DRAFT_FIELDS.forEach(function (k) { var e = document.getElementById(k); if (e) d[k] = e.value; });
+      var ht = document.getElementById('n_hardtime');
+      if (ht) d.n_hardtime = !!ht.checked;
       /* The package lines are part of the draft too — a half-typed mixed order
          that vanished on reload would be worse than no draft at all. */
       d.n_items = newEditor.items();
       saveDraft(d);
     };
+    var ht0 = document.getElementById('n_hardtime');
+    if (ht0) ht0.addEventListener('change', saveNow);
     DRAFT_FIELDS.forEach(function (id) {
       var node = document.getElementById(id);
       if (!node) return;
@@ -2272,6 +2356,16 @@
     host.innerHTML =
       '<div class="mp-legend" id="mapLegend"></div>' +
       '<div class="mp" id="mapCanvas"></div>' +
+      /* TWO CONTROLS, NOT A CONTROL PANEL (5.0H.54, Parts 32-33, 40).
+         FIT DAY is the "put it back" every map needs once a person has moved
+         it. EXPAND gives the map the screen without depending on the browser's
+         fullscreen, which behaves differently on every iOS version. The hint is
+         one short line rather than a paragraph about gestures. */
+      '<div class="mp-tools">' +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="map-fit">FIT DAY</button>' +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="map-expand">EXPAND</button>' +
+        '<span class="mp-hint">Drag to move · pinch or +/− to zoom</span>' +
+      '</div>' +
       '<div class="mp-strip" id="mapStrip" hidden></div>' +
       mapKeyHtml(map) +
       '<div id="mapDetail" class="mp-detail mp-detail--empty"><p class="sub">Tap a driver, a stop or a reload.</p></div>' +
@@ -2378,10 +2472,27 @@
     var canvas = el('mapCanvas');
     if (!canvas) return;
     var gmap = new gm.Map(canvas, {
-      mapTypeControl: false, streetViewControl: false, fullscreenControl: true,
-      /* Pinch zooms on a phone. The stacked +/− and pan boxes covered a quarter
-         of a 324px-wide map and sat on the route; fullscreen is enough. */
-      zoomControl: false, cameraControl: false, clickableIcons: false,
+      mapTypeControl: false, streetViewControl: false, fullscreenControl: false,
+      /* ONE FINGER HAS TO MOVE THE MAP (5.0H.54, Parts 29-31).
+       *
+       * The default gesture handling on a touch device is `auto`, which decides
+       * that a map inside a scrolling page should need TWO fingers to pan and
+       * shows a "use two fingers" overlay otherwise. On the Saturday screen —
+       * which is a long scrolling page — that meant Harlan could not simply drag
+       * the map to look down the county, and the failure was silent: the map
+       * just did not move. `greedy` gives one-finger pan and pinch zoom, which
+       * is what anybody expects of a map on a phone.
+       *
+       * Page scrolling is protected a different way: the map lives in its own
+       * bounded box, and the EXPAND control below gives it the screen when
+       * somebody actually wants to explore. */
+      gestureHandling: 'greedy',
+      /* AND VISIBLE +/− (Part 30). Pinch is not discoverable, and it is
+         genuinely hard for somebody holding a phone in one hand at the barn.
+         Bottom-right keeps them off the routes, which run north-south. */
+      zoomControl: true,
+      zoomControlOptions: { position: gm.ControlPosition.RIGHT_BOTTOM },
+      cameraControl: false, clickableIcons: false,
       /* Quiet. The route is the subject; the basemap is context. */
       styles: [{ featureType: 'poi', stylers: [{ visibility: 'off' }] },
                { featureType: 'transit', stylers: [{ visibility: 'off' }] }]
@@ -2520,7 +2631,43 @@
 
     state.mapShapes = perDriver;
     state.mapAll = all;
-    if (!all.isEmpty()) gmap.fitBounds(all, 40);
+
+    /* DO NOT FIGHT THE CAMERA THE HUMAN CHOSE (5.0H.54, Part 35).
+     *
+     * The map is redrawn whenever anything about the day is re-read — a driver
+     * event, an ETA recomputation, a repair. Every one of those used to snap
+     * the view back to the whole county, so a Harlan who had zoomed into Holly
+     * Springs to see where somebody actually was got thrown out of it seconds
+     * later, repeatedly, with no way to stay there.
+     *
+     * So the camera is only ever moved by an EXPLICIT event: the first draw,
+     * choosing a driver, FIT DAY, or a new committed route version. Once the
+     * person has panned or zoomed, refreshes leave the view exactly where they
+     * put it. */
+    var keep = state.mapCamera;
+    var sameDay = keep && keep.date === state.routeDate;
+    if (keep && sameDay && keep.userMoved && keep.center) {
+      gmap.setCenter(keep.center);
+      gmap.setZoom(keep.zoom);
+    } else if (!all.isEmpty()) {
+      gmap.fitBounds(all, 40);
+    }
+    if (!sameDay) state.mapCamera = { date: state.routeDate, userMoved: false };
+
+    /* What the person did, remembered. `dragend` and `zoom_changed` fire for
+       programmatic moves too, so the flag is only set from gestures — an
+       explicit fit sets `state.mapFitting` while it happens. */
+    var remember = function () {
+      if (state.mapFitting) return;
+      state.mapCamera = { date: state.routeDate, userMoved: true,
+                          center: gmap.getCenter(), zoom: gmap.getZoom() };
+    };
+    gmap.addListener('dragend', remember);
+    gmap.addListener('zoom_changed', function () {
+      /* A zoom that came from the +/- buttons is still the person's choice. */
+      if (state.mapFitting) return;
+      remember();
+    });
     /* The map opens in ALL mode, so apply the label rule immediately rather
        than waiting for the first tap. */
     applyNameLabels('ALL');
@@ -2644,6 +2791,52 @@
       String(named.filter(function (id) { return showAll || id === driverId; }).length));
   }
 
+  /* EVERY DELIBERATE CAMERA MOVE GOES THROUGH HERE, so `remember()` above can
+     tell "HSF moved the map" from "a person moved the map". */
+  function fitTo(bounds, pad) {
+    var gmap = state.gmap;
+    if (!gmap || !bounds || bounds.isEmpty()) return;
+    state.mapFitting = true;
+    gmap.fitBounds(bounds, pad || 40);
+    state.mapCamera = { date: state.routeDate, userMoved: false };
+    /* fitBounds is asynchronous; the flag has to outlive this tick. */
+    setTimeout(function () { state.mapFitting = false; }, 400);
+  }
+
+  function fitDay() {
+    fitTo(state.mapAll, 40);
+    var legend = el('mapLegend');
+    if (legend) {
+      Array.prototype.forEach.call(legend.querySelectorAll('.mp-key'), function (b) {
+        b.classList.toggle('mp-key--on', b.getAttribute('data-id') === 'ALL');
+      });
+    }
+    applyNameLabels('ALL');
+    var per = state.mapShapes || {};
+    Object.keys(per).forEach(function (id) {
+      per[id].shapes.forEach(function (sh) {
+        if (sh.getPath) sh.setOptions({ strokeOpacity: 0.85 });
+        else if (sh.setOptions) sh.setOptions({ opacity: 1 });
+      });
+    });
+    paintStrip('ALL');
+  }
+
+  function toggleMapExpanded() {
+    var card = el('mapCard');
+    if (!card) return;
+    var on = card.classList.toggle('mp-card--expanded');
+    document.body.classList.toggle('mp-body-locked', on);
+    var b = card.querySelector('[data-act="map-expand"]');
+    if (b) b.textContent = on ? 'CLOSE' : 'EXPAND';
+    /* The canvas changed size; Google needs telling, and the day should fill
+       the new space rather than staying at the old zoom in a bigger box. */
+    if (state.gmap && window.google && window.google.maps) {
+      window.google.maps.event.trigger(state.gmap, 'resize');
+    }
+    setTimeout(function () { fitDay(); }, 120);
+  }
+
   function focusDriver(driverId) {
     var gmap = state.gmap, per = state.mapShapes;
     if (!gmap || !per) return;
@@ -2667,10 +2860,12 @@
         else if (sh.setOptions) sh.setOptions({ opacity: on ? 1 : 0.25 });
       });
     });
+    /* SELECTING A DRIVER FITS THAT DRIVER (Part 34) — an explicit act, so it
+       is allowed to move the camera and resets the "person moved it" flag. */
     if (driverId === 'ALL') {
-      if (state.mapAll && !state.mapAll.isEmpty()) gmap.fitBounds(state.mapAll, 40);
+      fitTo(state.mapAll, 40);
     } else if (per[driverId] && !per[driverId].bounds.isEmpty()) {
-      gmap.fitBounds(per[driverId].bounds, 48);
+      fitTo(per[driverId].bounds, 48);
     }
     var host = el('byDriverBody');
     var cardEl = host && host.querySelector('[data-driver="' + driverId + '"]');
@@ -5384,6 +5579,10 @@
     if (act === 'map-stop') return paintMapDetail('stop', id);
     if (act === 'map-leg') return paintMapDetail('leg', id);
     if (act === 'map-driver') return focusDriver(id);
+    if (act === 'md-load') return loadManualDay();
+    if (act === 'md-save') return saveManualDay();
+    if (act === 'map-fit') return fitDay();
+    if (act === 'map-expand') return toggleMapExpanded();
     /* THE ONE DOOR OUT OF A COMMITTED DAY. It asks the server for a fresh plan
        — which is the only thing that can produce a different assignment — and
        shows it as a proposal. Approving it writes a new route version; walking
@@ -6335,6 +6534,7 @@
     { id: 'photos',    title: 'Completion photos', hint: 'What drivers recorded' },
     { id: 'problems',  title: 'Problems', hint: 'Anything still open' },
     { id: 'health',    title: 'System health', hint: 'One screen: is anything wrong?' },
+    { id: 'manualday', title: 'Record a manual day', hint: 'A Saturday HSF did not watch' },
     { id: 'sources',   title: 'Order sources', hint: 'Website and backup form intake' },
     { id: 'databackup', title: 'Data & backup', hint: 'Is everything safe, and get a copy' },
     { id: 'learning',  title: 'What Saturdays taught', hint: 'Timings worth acting on, and what was set aside' },
@@ -6422,7 +6622,7 @@
     { title: 'Is anything wrong?', ids: ['health'] },
     { title: 'Drivers & trucks', ids: ['drivers', 'avail', 'preferred', 'photos', 'preview'] },
     { title: 'Prices', ids: ['standards'] },
-    { title: 'Data & backup', ids: ['databackup', 'learning', 'sources', 'reviews', 'problems', 'data'] },
+    { title: 'Data & backup', ids: ['manualday', 'databackup', 'learning', 'sources', 'reviews', 'problems', 'data'] },
     { title: 'About', ids: ['about', 'devices', 'learn'] }
   ];
 
@@ -6594,6 +6794,20 @@
       return loadLearning();
     }
     if (which === 'problems') return renderProblems(head);
+    if (which === 'manualday') {
+      el('main').innerHTML = head +
+        '<section class="card">' +
+          '<p class="sub">For a Saturday that ran on the Google Sheet and text ' +
+            'messages because the app was not available. This records what ' +
+            'happened — it does not invent times, routes or positions nobody ' +
+            'measured.</p>' +
+          '<label class="field"><span>Which day</span>' +
+            '<input id="md_date" type="date" value="' + esc(state.routeDate || todayIso()) + '"></label>' +
+          '<button type="button" class="btn btn--primary" data-act="md-load">SHOW THAT DAY</button>' +
+        '</section>' +
+        '<div id="mdBody"></div>';
+      return;
+    }
     if (which === 'health') {
       el('main').innerHTML = head +
         '<section class="card"><div id="healthBody"><p class="empty">Checking…</p></div></section>';
@@ -6683,6 +6897,114 @@
     var hrs = Math.round(mins / 60);
     if (hrs < 36) return hrs + ' hours ago';
     return Math.round(hrs / 24) + ' days ago';
+  }
+
+  /* RECORDING A SATURDAY HSF DID NOT WATCH (5.0H.54, Parts 11-13).
+   *
+   * A manual day is dispatched in one decision and a handful of texts. Recording
+   * it one delivery at a time afterwards would cost ten flows for a day that
+   * cost four — which is the exact asymmetry this product exists to remove. So
+   * the whole day is one screen and one button.
+   *
+   * What it will not do is make the record prettier than the truth. There are
+   * no boxes here for arrival times, drive times or stop order, because nobody
+   * measured them; leaving them blank is the honest answer and a zero would be
+   * a lie the learning layer would believe. */
+  function loadManualDay() {
+    var date = (el('md_date') || {}).value || state.routeDate;
+    var host = el('mdBody');
+    if (!host || !date) return;
+    host.innerHTML = '<p class="empty">Loading…</p>';
+    return api('/operator/manual-day?date=' + encodeURIComponent(date)).then(function (d) {
+      state.manualDay = d;
+      var orders = d.orders || [];
+      if (!orders.length) {
+        host.innerHTML = '<section class="card"><p class="empty">No orders for ' +
+          esc(date) + '. Nothing to record.</p></section>';
+        return;
+      }
+      var drivers = d.drivers || [];
+      host.innerHTML =
+        (d.app_ran_this_day
+          ? '<div class="note-inline"><strong>HSF sent routes for this day.</strong> ' +
+            esc(d.note) + '</div>'
+          : '') +
+        '<section class="card">' +
+          '<h2>' + orders.length + ' customer' + (orders.length === 1 ? '' : 's') +
+            ' on ' + esc(date) + '</h2>' +
+          '<label class="field"><span>Why was this day run by hand?' +
+            '<span class="fmark fmark--req" aria-hidden="true">\u2605</span>' +
+            '<span class="fmark-t">Required</span></span>' +
+            '<input id="md_reason" placeholder="e.g. the app was unreachable Saturday morning"></label>' +
+          orders.map(function (o) {
+            if (o.already_recorded) {
+              return '<div class="rowcard rowcard--done"><div class="rowcard-top">' +
+                '<strong>' + esc(o.customer_name) + '</strong>' +
+                '<span class="pill pill--assigned">Already recorded</span></div>' +
+                '<p class="rowcard-meta">' + esc(o.already_on || '') + '</p></div>';
+            }
+            return '<div class="rowcard" data-md-order="' + esc(o.order_id) + '">' +
+              '<div class="rowcard-top"><strong>' + esc(o.customer_name) + '</strong>' +
+                (o.amount_due_display
+                  ? '<span class="pill">$' + esc(o.amount_due_display) + '</span>' : '') + '</div>' +
+              '<p class="rowcard-meta">' + esc(o.address || '') + '</p>' +
+              '<div class="mdrow">' +
+                '<label class="field field--check"><input type="checkbox" class="md-del" checked>' +
+                  '<span>Delivered</span></label>' +
+                '<label class="field"><span>Driver</span><select class="md-drv">' +
+                  '<option value="">Not sure</option>' +
+                  drivers.map(function (dr) {
+                    return '<option value="' + esc(dr.id) + '">' + esc(dr.name) + '</option>';
+                  }).join('') + '</select></label>' +
+                '<label class="field"><span>Money</span><select class="md-pay">' +
+                  '<option value="PAID">Collected</option>' +
+                  '<option value="UNPAID">Still owed</option>' +
+                  '<option value="UNKNOWN">Not sure</option>' +
+                '</select></label>' +
+              '</div></div>';
+          }).join('') +
+          '<div id="md_result"></div>' +
+          '<button type="button" class="btn btn--primary btn--big" data-act="md-save">' +
+            'RECORD THIS DAY</button>' +
+          '<p class="sub">No arrival times, drive times, stop order or driver ' +
+            'positions are recorded — nobody measured them, and a made-up number ' +
+            'would be worse than none.</p>' +
+        '</section>';
+    }).catch(function (e) {
+      host.innerHTML = '<p class="err">' + esc(e.message) + '</p>';
+    });
+  }
+
+  function saveManualDay() {
+    var date = (el('md_date') || {}).value;
+    var reason = (el('md_reason') || {}).value || '';
+    var box = el('md_result');
+    if (!String(reason).trim()) {
+      if (box) box.innerHTML = '<div class="reread"><strong>Needs a reason.</strong> ' +
+        'Say in a few words why this day was run by hand — it is the only ' +
+        'explanation anybody reading it later will have.</div>';
+      return;
+    }
+    var rows = Array.prototype.map.call(
+      document.querySelectorAll('[data-md-order]'), function (n) {
+        return {
+          order_id: n.getAttribute('data-md-order'),
+          delivered: !!(n.querySelector('.md-del') || {}).checked,
+          driver_id: (n.querySelector('.md-drv') || {}).value || null,
+          payment_state: (n.querySelector('.md-pay') || {}).value || 'UNKNOWN'
+        };
+      });
+    if (!rows.length) return;
+    if (box) box.innerHTML = '<p class="sub">Recording…</p>';
+    return api('/operator/manual-day', { method: 'POST',
+      body: { date: date, reason: reason, deliveries: rows } })
+      .then(function (r) {
+        toast(r.recorded_count + ' delivery(s) recorded');
+        loadManualDay();
+      })
+      .catch(function (e) {
+        if (box) box.innerHTML = '<div class="reread">' + esc(e.message) + '</div>';
+      });
   }
 
   function loadHealth() {
@@ -6783,7 +7105,28 @@
          working". That is exactly the quiet contradiction this screen exists to
          prevent. */
       var unhappy = states.filter(function (st2) { return !HEALTH_FINE[st2]; });
+
+      /* WHICH MODE CAN HSF RUN IN RIGHT NOW (5.0H.54, Part 47).
+       *
+       * A broken enhancement is not a broken business, and the words have to
+       * say which. Orders being reachable is what decides whether the app can
+       * plan a Saturday at all; the Sheet is what decides whether a person can.
+       * The second one has never failed and does not depend on HSF. */
+      var appMode = io === 'HEALTHY' || io === 'STALE';
+      var modeHtml =
+        '<div class="modebar">' +
+          '<span class="mode ' + (appMode ? 'mode--on' : 'mode--off') + '">' +
+            '<strong>APP MODE</strong> ' + (appMode ? 'available' : 'not available') + '</span>' +
+          '<span class="mode mode--on"><strong>MANUAL MODE</strong> always available</span>' +
+        '</div>' +
+        '<p class="sub">' + (appMode
+          ? 'Plan and send the Saturday as normal.'
+          : 'Run the Saturday from the Google Sheet and text the drivers their ' +
+            'routes — a normal way to run HSF. Record it afterwards in one ' +
+            'action: MORE → Record a manual day.') + '</p>';
+
       el('healthBody').innerHTML =
+        modeHtml +
         '<p class="sub">' +
           (unhappy.length === 0
             ? 'Everything that has to work is working.'
@@ -7796,6 +8139,26 @@
   }
 
   /* Small helpers so the sheets below stay readable. */
+  /* WHICH FIELDS HSF ACTUALLY NEEDS (5.0H.54, Parts 22-27).
+   *
+   * `req: true`   — HSF genuinely cannot plan or deliver without it.
+   * `help: true`  — makes the delivery better; an order is fine without it.
+   *
+   * The test for a star is not "the database has this column" and not "it would
+   * be nice to know". It is: could a driver do this delivery correctly if this
+   * were blank? If yes, it is not required, however much somebody wants it.
+   *
+   * NEVER COLOUR ALONE. The yellow star is genuinely yellow, and the same
+   * information is in the word beside it and in the field's own aria-label, so
+   * the form works for somebody who cannot tell the two stars apart. */
+  function fieldMark(opts) {
+    if (opts.req) return '<span class="fmark fmark--req" aria-hidden="true">\u2605</span>' +
+      '<span class="fmark-t">Required</span>';
+    if (opts.help) return '<span class="fmark fmark--help" aria-hidden="true">\u2605</span>' +
+      '<span class="fmark-t">Helpful</span>';
+    return '';
+  }
+
   function fieldHtml(id, label, value, opts) {
     opts = opts || {};
     var attrs = 'id="' + id + '"' +
@@ -7805,10 +8168,13 @@
     var input = opts.textarea
       ? '<textarea id="' + id + '" rows="' + (opts.rows || 3) + '">' + esc(value || '') + '</textarea>'
       : '<input ' + attrs + ' value="' + esc(value === null || value === undefined ? '' : value) + '">';
-    return '<label class="field"><span>' + esc(label) + '</span>' + input + '</label>';
+    return '<label class="field' + (opts.req ? ' field--req' : '') + '">' +
+      '<span>' + esc(label) + fieldMark(opts) + '</span>' + input + '</label>';
   }
-  function selectHtml(id, label, value, options) {
-    return '<label class="field"><span>' + esc(label) + '</span><select id="' + id + '">' +
+  function selectHtml(id, label, value, options, opts) {
+    opts = opts || {};
+    return '<label class="field' + (opts.req ? ' field--req' : '') + '">' +
+      '<span>' + esc(label) + fieldMark(opts) + '</span><select id="' + id + '">' +
       options.map(function (o) {
         var v = typeof o === 'string' ? o : o.value;
         var t = typeof o === 'string' ? (o || '—') : o.label;

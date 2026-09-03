@@ -142,6 +142,19 @@ console.log('\n== the sentence at the top agrees with the lines under it ==');
      claimsFine || /needs? a look/i.test(text), text.slice(0, 200));
 }
 
+console.log('\n== it says which way HSF can be run right now ==');
+{
+  /* A BROKEN ENHANCEMENT IS NOT A BROKEN BUSINESS (5.0H.54, Part 47). The
+     screen has to distinguish "the app can plan this Saturday" from "a person
+     can run this Saturday" — the second has never depended on HSF at all. */
+  ok('both operating modes are named', /APP MODE/i.test(text) && /MANUAL MODE/i.test(text),
+     text.slice(0, 300));
+  ok('  and manual is always available', /MANUAL MODE\s*always available/i.test(text),
+     text.slice(0, 300));
+  ok('  and nothing here implies the business stops',
+     !/business (is )?(down|stopped|halted)|cannot deliver/i.test(text), null);
+}
+
 console.log('\n== nothing secret reached the page ==');
 {
   ok('no bearer token is rendered', text.indexOf(OP) === -1, null);

@@ -257,13 +257,20 @@ async function tab(name) {
   await wait(1200);
 }
 
-async function frame(focus) {
-  await chrome.eval(`(function(){
-    var b = document.querySelector('#opSheet [data-sheet-cancel]');
-    if (b) { b.click(); return 'closed'; }
-    var s = document.getElementById('opSheet');
-    if (s && s.remove) { s.remove(); return 'removed'; }
-    return 'none'; })()`);
+async function frame(focus, keepSheet) {
+  /* A SHEET IS USUALLY LEFTOVER STATE, AND SOMETIMES IT IS THE SUBJECT.
+     Most shots want a clean screen, so an open sheet is closed. Two shots — the
+     order form's field key and the named-missing-field message — ARE the sheet,
+     and closing it photographed an empty orders list while the assertion
+     correctly said the key was not there. */
+  if (!keepSheet) {
+    await chrome.eval(`(function(){
+      var b = document.querySelector('#opSheet [data-sheet-cancel]');
+      if (b) { b.click(); return 'closed'; }
+      var s = document.getElementById('opSheet');
+      if (s && s.remove) { s.remove(); return 'removed'; }
+      return 'none'; })()`);
+  }
   await until('any toast to clear', async () =>
     (await chrome.eval(`(function(){var t=document.getElementById('toast');return !t||t.hidden;})()`)) === true,
     { budgetMs: 4000, every: 200 }).catch(() => null);
@@ -299,9 +306,9 @@ async function frame(focus) {
  * photograph of the routes screen adds no coverage and couples a picture of the
  * plan to the acknowledgement arithmetic of a fixture. TODAY shots keep the
  * assertion; this only exempts the others. */
-async function shot(id, title, { focus = null, expect = null, why = '', app = 'operator', launch = false, badge = true } = {}) {
+async function shot(id, title, { focus = null, expect = null, why = '', app = 'operator', launch = false, keepSheet = false, badge = true } = {}) {
   if (ONLY && !id.startsWith(ONLY)) return null;
-  await frame(focus);
+  await frame(focus, keepSheet);
   /* THE BADGE IS THE OPERATOR'S. The Driver app has no TODAY count and never
      should — a driver is shown their route, not the owner's workload. Asserting
      it there would be asserting the absence of a thing that was never meant to
@@ -876,6 +883,59 @@ await shot('09-today-quiet', 'TODAY with the correct count for this Saturday',
 
 await tab('money');
 await shot('13-money', 'The money for this Saturday', { why: 'What came in and what has not. The headline can never claim the money is in while a delivery below it is unpaid.',  launch: true,  focus: '#moneyCard' });
+
+/* ---- the two things 5.0H.54 added to the Operator ------------------------
+   The order form's field key, and the screen that records a Saturday HSF did
+   not watch. Both are things a person has to be able to read at a glance. */
+await chrome.eval(`(function(){
+  var t=document.querySelector('.tab[data-screen="orders"]'); if(t)t.click(); return 1; })()`);
+await wait(1500);
+await chrome.eval(`(function(){ try{localStorage.removeItem('hsf.op.draft');}catch(e){}
+  var b=document.querySelector('[data-act="new-order"]'); if(b)b.click(); return 1; })()`);
+await wait(1400);
+await shot('16-order-field-key', 'Which order fields HSF actually needs',
+  { keepSheet: true, focus: '#opSheet', expect: async () => {
+      const t = String(await chrome.eval(
+        `(function(){var s=document.getElementById('opSheet');return s?s.innerText:'';})()`));
+      if (!/Required/.test(t) || !/Helpful/.test(t)) return 'the key names both kinds';
+      /* NEVER COLOUR ALONE — the word must travel with the star. */
+      const marks = Number(await chrome.eval(
+        `(function(){return document.querySelectorAll('#opSheet .fmark-t').length;})()`));
+      if (marks < 5) return 'only ' + marks + ' fields carry the word as well as the star';
+      return true;
+    },
+    why: 'A star and the word beside it, so nobody has to guess which boxes stop ' +
+         'a Saturday being planned. Blank time means a flexible customer.' });
+
+/* An incomplete order names what is missing rather than refusing in the abstract. */
+await chrome.eval(`(function(){
+  var n=document.getElementById('n_name');
+  if(n){ n.value='ZZ Incomplete'; n.dispatchEvent(new Event('input',{bubbles:true})); }
+  var b=document.querySelector('#opSheet [data-sheet-ok]'); if(b)b.click(); return 1; })()`);
+await wait(1600);
+await shot('17-order-missing-named', 'An incomplete order says what is missing, by name',
+  { keepSheet: true, focus: '#n_missing', expect: async () => {
+      const t = String(await chrome.eval(
+        `(function(){var b=document.getElementById('n_missing');return b&&!b.hidden?b.innerText:'';})()`));
+      if (!t) return 'nothing named';
+      /* AND IT HAS TO BE ON SCREEN. The first version of this shot asserted the
+         DOM and photographed a form scrolled past the message. */
+      const seen = await chrome.eval(`(function(){
+        var b = document.getElementById('n_missing');
+        if (!b) return false;
+        var r = b.getBoundingClientRect();
+        return r.top >= 0 && r.bottom <= (window.innerHeight || 0) + 4;
+      })()`);
+      if (seen !== true) return 'the message is off-screen';
+      if (/invalid/i.test(t)) return 'refused in the abstract: ' + t.slice(0, 80);
+      if (!/draft/i.test(t)) return 'does not say the draft is kept';
+      return true;
+    },
+    why: 'Named, not refused — and everything typed is kept as a draft.' });
+await chrome.eval(`(function(){
+  var b=document.querySelector('#opSheet [data-sheet-cancel]'); if(b)b.click();
+  try{localStorage.removeItem('hsf.op.draft');}catch(e){} return 1; })()`);
+await wait(800);
 
 /* ---- 14: the one screen the launch runbook sends the owner to ------------
    `HSF_LAUNCH_RUNBOOK.md` says: when a Saturday looks wrong, open MORE →

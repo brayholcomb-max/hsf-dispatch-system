@@ -927,3 +927,72 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
  * Harlan. Grey says "nothing here", which is the whole message. */
 .card--stage-quiet { border-left-color: var(--line, #e5e7eb); }
 .card--stage-quiet .stage-state { font-weight: 700; }
+
+/* ============================================================
+   THE MAP IS SOMETHING YOU USE, NOT SOMETHING YOU LOOK AT
+   (5.0H.54, Parts 28-33)
+   ============================================================ */
+
+/* Two controls and one short hint, under the map so they never sit on top of
+   a route or the customer a driver is approaching. */
+.mp-tools {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin: 8px 0 2px;
+}
+.mp-tools .btn { min-height: 36px; }
+.mp-hint { font-size: 12px; color: var(--muted); }
+
+/* EXPANDED: the map takes the phone, without the browser's fullscreen — whose
+   behaviour differs across iOS versions and which hides HSF's own driver
+   selector and detail panel exactly when they are most useful. */
+.mp-card--expanded {
+  position: fixed; inset: 0; z-index: 900; margin: 0; border-radius: 0;
+  overflow-y: auto; background: var(--card, #fff);
+  padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
+}
+.mp-card--expanded .mp { height: 62vh; }
+.mp-card--expanded .mp-detail { max-height: 22vh; overflow-y: auto; }
+body.mp-body-locked { overflow: hidden; }
+
+/* ============================================================
+   WHICH ORDER FIELDS HSF ACTUALLY NEEDS (5.0H.54, Parts 22-27)
+   ============================================================ */
+
+.fkey {
+  display: flex; flex-direction: column; gap: 4px;
+  background: var(--surface-2, #f6f7f9); border-radius: 10px;
+  padding: 10px 12px; margin-bottom: 14px; font-size: 12.5px;
+}
+.fkey span { display: flex; align-items: center; gap: 6px; }
+
+/* THE STARS. Red-brown for required, a genuine yellow for helpful — and the
+   word next to each says the same thing, because a form that distinguishes two
+   things only by colour is a form somebody cannot fill in. */
+.fmark { font-size: 13px; line-height: 1; margin-left: 5px; }
+.fmark--req  { color: var(--brand, #b3122b); }
+.fmark--help { color: #d9a400; }
+.fkey .fmark { margin-left: 0; }
+.fmark-t {
+  font-size: 10.5px; font-weight: 700; letter-spacing: .05em;
+  text-transform: uppercase; color: var(--muted); margin-left: 4px;
+}
+.fkey .fmark-t { display: none; }
+
+.field--check { flex-direction: row; align-items: center; gap: 10px; }
+.field--check input { width: 20px; height: 20px; }
+.field--check span { font-weight: 600; }
+
+/* A manual day: three short answers per customer, side by side on a phone. */
+.mdrow { display: grid; grid-template-columns: auto 1fr 1fr; gap: 8px; align-items: end; }
+.mdrow .field { margin: 0; }
+.rowcard--done { opacity: .6; }
+
+/* WHICH MODE HSF CAN RUN IN (5.0H.54, Part 47). Two states, side by side, so a
+   failed enhancement never reads as a stopped business. */
+.modebar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.mode {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
+  border-radius: 999px; padding: 7px 12px; border: 1px solid var(--line, #e5e7eb);
+}
+.mode--on  { background: #dcfce7; color: #14532d; border-color: #bbf7d0; }
+.mode--off { background: #fef3c7; color: #92400e; border-color: #fde68a; }

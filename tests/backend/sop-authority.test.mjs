@@ -99,9 +99,16 @@ console.log('\n== the revision history is in the order it claims ==');
 
   /* THIS PASS IS IN IT. A standard that stops being written is a standard that
      stops being true. */
-  ok('this pass added a revision', /5\.0H\.52/.test(rev), null);
-  ok('  and it is about what happens when something breaks',
-     /breaks|degrad|failure/i.test(rev.split('\n').slice(0, 12).join('\n')), null);
+  /* THE NEWEST REVISION IS ABOUT THE CURRENT PASS. Pinning this to one pass
+     number meant the assertion aged the moment the next revision landed — it
+     was asserting history rather than currency. What matters is that the top of
+     the file is a real revision with an authority line, and that the standard
+     is still being written when behaviour changes. */
+  const head = rev.split('\n').slice(0, 20).join('\n');
+  ok('the newest revision names the pass that wrote it',
+     /Pass 5\.0H\.\d+/.test(head), head.slice(0, 200));
+  ok('  and says whose authority it is',
+     /Authority:\*{0,2}\s*owner/i.test(head), head.slice(0, 300));
 }
 
 /* ==========================================================================
