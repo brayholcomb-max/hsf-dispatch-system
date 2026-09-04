@@ -1664,16 +1664,65 @@
   /* WHAT IS STILL MISSING, BY NAME (Part 27). "Invalid order" tells a person
      nothing; "Needs a delivery address" tells them exactly what to type. */
   function missingRequired(o) {
+    /* EACH MISSING THING KNOWS WHICH BOX IT BELONGS TO (5.0H.55, Part 4), so
+       the message can be put beside the field instead of in a paragraph at the
+       bottom of a form longer than a phone screen. */
     var missing = [];
-    if (!o.customer_name) missing.push('a customer name');
-    if (!o.phone) missing.push('a phone number');
-    if (!o.address) missing.push('a delivery address');
-    if (!o.items || !o.items.length) missing.push('a package');
-    if (!o.service) missing.push('stacked or dumped');
-    if (!o.requested_date) missing.push('a delivery date');
+    var need = function (cond, field, says) {
+      if (cond) missing.push({ field: field, says: says });
+    };
+    need(!o.customer_name, 'n_name', 'Needed — who is this for?');
+    need(!o.phone, 'n_phone', 'Needed — a driver may have to ring them.');
+    need(!o.address, 'n_address', 'Needed — HSF cannot plan a stop without it.');
+    need(!o.items || !o.items.length, 'n_lines', 'Needed — add at least one package.');
+    need(!o.service, 'n_service', 'Needed — stacked or dumped?');
+    need(!o.requested_date, 'n_requested', 'Needed — which day is this for?');
     /* Only when somebody has said this customer genuinely needs a time. */
-    if (o.hard_time && !o.time_window) missing.push('the time this customer needs');
+    need(o.hard_time && !o.time_window, 'n_window',
+         'Needed — you marked this customer as needing a specific time.');
     return missing;
+  }
+
+  /* MARK THE FIELDS, AND TAKE THE PERSON TO THE FIRST ONE.
+   *
+   * Not colour alone: `aria-invalid` and `aria-describedby` carry the same fact
+   * to a screen reader, and the words sit under the box where somebody typing
+   * will actually read them. */
+  function markMissing(missing) {
+    Array.prototype.forEach.call(
+      document.querySelectorAll('#opSheet .fieldmsg'), function (n) { n.remove(); });
+    Array.prototype.forEach.call(
+      document.querySelectorAll('#opSheet .field--bad'), function (n) {
+        n.classList.remove('field--bad');
+        var i = n.querySelector('input,select,textarea');
+        if (i) { i.removeAttribute('aria-invalid'); i.removeAttribute('aria-describedby'); }
+      });
+
+    var first = null;
+    missing.forEach(function (m) {
+      var node = document.getElementById(m.field);
+      /* The package editor is a div, not an input; its wrapper carries the mark. */
+      var host = node && (node.closest ? (node.closest('label') || node.parentNode) : null);
+      if (!host) return;
+      host.classList.add('field--bad');
+      var msgId = m.field + '_msg';
+      var msg = document.createElement('p');
+      msg.className = 'fieldmsg';
+      msg.id = msgId;
+      msg.textContent = m.says;
+      host.appendChild(msg);
+      if (node.setAttribute && node.tagName !== 'DIV') {
+        node.setAttribute('aria-invalid', 'true');
+        node.setAttribute('aria-describedby', msgId);
+      }
+      if (!first) first = node;
+    });
+
+    if (first) {
+      if (first.scrollIntoView) first.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (first.focus) setTimeout(function () { try { first.focus(); } catch (e) { /* fine */ } }, 320);
+    }
+    return first;
   }
 
   function openNewOrderSheet() {
@@ -1719,7 +1768,14 @@
         fieldHtml('n_pay', 'Payment preference', draft.n_pay, { help: true }) +
         fieldHtml('n_email', 'Email', draft.n_email, { type: 'email', help: true }) +
         fieldHtml('n_notes', 'Order notes', draft.n_notes, { help: true, textarea: true, rows: 2 }) +
-        '<div id="n_missing" class="reread" hidden></div>' +
+        /* THE QUESTION HARLAN SHOULD NEVER HAVE TO ASK (5.0H.55, Part 3):
+           am I creating the real order, or just saving what I know?
+           There is no SAVE DRAFT button because there is nothing to press —
+           every keystroke is already kept. Adding one would be a second way to
+           do something that happens by itself. So the screen answers the
+           question instead of offering redundant work. */
+        '<p class="sub sub--kept">Kept as you type. Closing this loses nothing; ' +
+          'CREATE ORDER is what puts it on a Saturday.</p>' +
         '<p class="sub">A repeat of the same customer and order within a few days is detected ' +
           'as a duplicate instead of becoming a second delivery.</p>',
       onSave: function () {
@@ -1759,25 +1815,16 @@
            nothing typed is ever thrown away for being incomplete. */
         var missing = missingRequired(body);
         if (missing.length) {
-          var box = document.getElementById('n_missing');
-          if (box) {
-            box.hidden = false;
-            box.innerHTML = '<strong>Still needed before this can be planned:</strong> ' +
-              esc(missing.join(', ')) + '.<br><span class="sub">Everything typed is kept ' +
-              'as a draft — close this and come back to it.</span>';
-            /* AND TAKE THE PERSON TO IT. The order form is longer than a phone
-               screen, so this message rendered below the fold: the button did
-               nothing visible, and the explanation of why was off-screen. A
-               message nobody can see is not a message. */
-            if (box.scrollIntoView) box.scrollIntoView({ block: 'center', behavior: 'smooth' });
-          }
-          /* THE BOX ABOVE ALREADY LISTS THEM, and it is now scrolled into view.
-             Repeating the whole list under the button said the same thing twice
-             on a small screen. */
-          return Promise.reject(new Error(missing.length === 1
-            ? 'Needs ' + missing[0] + '.'
-            : 'Needs ' + missing.length + ' more things — listed above.'));
+          /* ONE PLACE, AT THE FIELD (5.0H.55, Parts 2 and 4). The old version
+             printed the whole list in a panel at the bottom AND again under the
+             button — the same sentence twice on a phone, neither of them next
+             to the box that was actually empty. */
+          markMissing(missing);
+          var e = new Error('Needs ' + missing.length + ' more.');
+          e.handled = true;      /* the sheet adds nothing; see openSheet */
+          return Promise.reject(e);
         }
+        markMissing([]);
         if (state.online === false) return Promise.reject(new Error('OFFLINE — the order was NOT sent. It is kept as a draft.'));
         return api('/operator/orders', { method: 'POST', body: body }).then(function (res) {
           toast(res.decision === 'DUPLICATE'
@@ -1833,9 +1880,27 @@
          not the browser's. */
       '<button type="button" class="btn btn--quiet btn--sm backlink" data-act="go-today">' +
         '\u2190 Today</button>' +
+
+      /* THE DECISION COMES FIRST (5.0H.55, Parts 6-8).
+       *
+       * A screenshot of this screen showed the whole first phone viewport spent
+       * on a date field, a Refresh button, a proposal button with a three-line
+       * explanation, two tool buttons and six metric cards — and not one word
+       * about the thing Harlan actually opened it to do, which is say who can
+       * drive. The decision was below the fold on every phone.
+       *
+       * So the driver decision is now the first content on the screen, and
+       * everything that used to sit above it is a compact utility row beneath.
+       * The metrics are not deleted — several of them genuinely matter once the
+       * decision is made — they are simply no longer standing in front of it. */
+      '<section class="card card--decide">' +
+        '<h2 class="decide-h">Who can drive ' + esc(satDateWords(state.routeDate)) + '?</h2>' +
+        '<div id="whoDrives"><p class="empty">Loading the roster…</p></div>' +
+      '</section>' +
+
       '<section class="card">' +
-        '<div class="row">' +
-          '<label class="field" style="flex:0 0 200px"><span>Route date</span>' +
+        '<div class="row utilrow">' +
+          '<label class="field" style="flex:0 0 170px"><span>Route date</span>' +
             '<input type="date" id="routeDate" value="' + esc(state.routeDate) + '"></label>' +
           '<button type="button" class="btn btn--quiet btn--sm" id="reload">Refresh</button>' +
         '</div>' +
@@ -4124,8 +4189,38 @@
           '</p>';
       }
 
+      /* THE DECISION IN ONE LINE, THEN THE ROUTE (5.0H.55, Part 9).
+       *
+       * The unsent plan led with five metric cards — drivers, paid hours,
+       * reloads, fits-the-day, labour — which is most of a phone screen spent
+       * on figures before a person can see the day they are deciding about. The
+       * facts are worth having; five separate cards is not how they earn their
+       * place above the route.
+       *
+       * So the same numbers become one sentence, and the route moves up behind
+       * it. The cards are still available under the fold for anybody who wants
+       * to read them one at a time. */
+      var o = pl.objective || {};
+      var planLine = d.source === 'COMMITTED' ? '' :
+        '<p class="planline">' +
+          '<strong>' + esc(o.drivers_used) + ' driver' + (o.drivers_used === 1 ? '' : 's') +
+          '</strong>' +
+          ' · ' + esc(o.reloads || 0) + ' barn trip' + (o.reloads === 1 ? '' : 's') +
+          (o.paid_hours === null || o.paid_hours === undefined
+            ? '' : ' · about ' + esc(o.paid_hours) + ' paid hours') +
+          (o.labor_cents === null || o.labor_cents === undefined
+            ? '' : ' · about $' + (o.labor_cents / 100).toFixed(2) + ' labour') +
+          ' · ' + (o.feasible === true
+            ? '<span class="ok-i">everyone fits</span>'
+            : (o.feasible === false
+                ? '<span class="bad-i">does NOT fit</span>'
+                : '<span class="warn-i">fit not checked</span>')) +
+        '</p>';
+
       el('planBody').innerHTML = sourceBanner + overCapacityHtml(pl.over_capacity, d, pl) +
-        (sentKpis || ('<div class="kpis">' +
+        planLine +
+        (sentKpis || ('<details class="det det--figs"><summary>The figures, one at a time</summary>' +
+          '<div class="kpis">' +
           '<div class="kpi"><div class="kpi-label">Drivers used</div><div class="kpi-value">' + esc(pl.objective.drivers_used) + '</div></div>' +
           '<div class="kpi"><div class="kpi-label">Paid hours (est.)</div><div class="kpi-value">' + esc(pl.objective.paid_hours === null ? '—' : pl.objective.paid_hours) + '</div></div>' +
           '<div class="kpi ' + (pl.objective.reloads ? 'kpi--warn' : 'kpi--ok') + '"><div class="kpi-label">Reloads</div><div class="kpi-value">' + esc(pl.objective.reloads) + '</div></div>' +
@@ -4149,7 +4244,7 @@
               ? 'Not worked out'
               : '$' + (pl.objective.labor_cents / 100).toFixed(2)) + '</div></div>' +
         '</div>' +
-        '<p class="sub">' + esc(pl.objective.labor_basis || '') + '</p>')) +
+        '<p class="sub">' + esc(pl.objective.labor_basis || '') + '</p></details>')) +
         /* ONE WARNING, ONCE (5.0H.48).
          *
          * A degraded plan used to say the same thing six times: a badge, a red
@@ -4457,6 +4552,8 @@
         paintAssignmentBoard(board);
         paintSaturday(board);
         paintByDriver();
+        /* The decision block at the top of the day screen (5.0H.55, Part 6). */
+        paintWhoDrives(board);
         return board;
       })
       .catch(function (err) {
@@ -5007,7 +5104,89 @@
         : '');
   }
 
-  function setAvailability(driverId, response) {
+  /* WHO CAN DRIVE, AS THE FIRST THING ON THE SCREEN (5.0H.55, Part 6).
+   *
+   * The preferred drivers first, because those are the ones Harlan asks first
+   * anyway, and everybody else behind a fold. Two taps per person, and the row
+   * says what it already knows — a driver who has answered is shown answered,
+   * not asked again.
+   *
+   * This does NOT replace the availability sheet, which does the asking, the
+   * group message and the wider roster. It puts the decision itself where the
+   * decision belongs. */
+  function whoDrivesHtml(board) {
+    var drivers = (board && board.drivers) || [];
+    if (!drivers.length) {
+      return '<p class="empty">No drivers on the roster yet. ' +
+        '<button type="button" class="linkbtn linkbtn--tap" data-act="more-open" ' +
+        'data-id="drivers">Add drivers</button></p>';
+    }
+    /* Preferred first, then anybody who has already answered, then the rest. */
+    /* WHO IS WORTH ASKING, IN ORDER. A driver who has already answered is
+       shown as answered rather than asked again; somebody who cannot be planned
+       at all — no truck on file, not trained — is behind the fold, because
+       putting them in front of the decision is how a roster of two hundred
+       buries the four people who actually drive. */
+    var rank = function (d) {
+      if (d.availability === 'YES') return 0;
+      if (d.eligible && d.availability === 'NOT_ASKED') return 1;
+      if (d.availability === 'NO') return 2;
+      return 3;
+    };
+    var sorted = drivers.slice().sort(function (a, b) {
+      var r = rank(a) - rank(b);
+      return r !== 0 ? r : String(a.driver_name || '').localeCompare(String(b.driver_name || ''));
+    });
+    var head = sorted.filter(function (d, i) { return i < 8; });
+    var rest = sorted.slice(8);
+
+    var row = function (d) {
+      var yes = d.availability === 'YES', no = d.availability === 'NO';
+      return '<div class="drow">' +
+        '<span class="drow-n">' + esc(d.driver_name || 'Driver') +
+          (d.eligible ? '' : '<span class="drow-tag">' +
+            esc((d.blockers && d.blockers[0] && (d.blockers[0].action || d.blockers[0].what)) ||
+                'not ready') + '</span>') + '</span>' +
+        '<span class="drow-b">' +
+          '<button type="button" class="btn btn--sm ' + (yes ? 'btn--ok' : 'btn--quiet') + '" ' +
+            'data-act="avail-set" data-driver="' + esc(d.driver_id) + '" data-response="YES"' +
+            (yes ? ' aria-pressed="true"' : '') + '>YES</button>' +
+          '<button type="button" class="btn btn--sm ' + (no ? 'btn--danger' : 'btn--quiet') + '" ' +
+            'data-act="avail-set" data-driver="' + esc(d.driver_id) + '" data-response="NO"' +
+            (no ? ' aria-pressed="true"' : '') + '>NO</button>' +
+        '</span></div>';
+    };
+
+    var yesCount = drivers.filter(function (d) { return d.availability === 'YES'; }).length;
+    return head.map(row).join('') +
+      (rest.length
+        ? '<details class="det"><summary>' + rest.length + ' more on the roster</summary>' +
+          rest.map(row).join('') + '</details>'
+        : '') +
+      '<p class="sub decide-n">' +
+        (yesCount === 0
+          ? 'Nobody has said yes yet. A Saturday needs at least one.'
+          : yesCount + ' driver' + (yesCount === 1 ? '' : 's') + ' can drive. ' +
+            'Plan the day when you are happy with that.') + '</p>';
+  }
+
+  function paintWhoDrives(board) {
+    var host = el('whoDrives');
+    if (host) host.innerHTML = whoDrivesHtml(board);
+  }
+
+  /* TWO FUNCTIONS WERE CALLED `setAvailability` (found 5.0H.55).
+   *
+   * One took (driverId, response) and repainted the availability sheet; the
+   * other, defined 2,400 lines later, took a button element. JavaScript hoists
+   * both and the LAST one wins, so every call to the first was silently
+   * running the second with the wrong arguments — no request, no error, no
+   * toast, nothing. The button simply did nothing, which is the worst way for a
+   * defect to present itself.
+   *
+   * Both are kept because they serve different screens, and both are now named
+   * for what they actually do. */
+  function setDriverAvailability(driverId, response) {
     return api('/operator/availability', { method: 'POST', body: {
       date: state.routeDate, driver_id: driverId, response: response
     } }).then(function () {
@@ -5016,6 +5195,13 @@
            list does not jump back to the top. */
         var host = el('sheetBody');
         if (host && board) host.innerHTML = availabilityHtml(board);
+        /* And the decision block on the screen behind it, which is now the
+           first thing on the page. */
+        if (board) paintWhoDrives(board);
+        /* The availability TOOL screen, when that is what is open. Repainting
+           whichever surface exists is why there is one of these functions
+           rather than two. */
+        if (el('availBody')) loadAvailability();
       });
     }).catch(function (err) { toast(err.message); });
   }
@@ -5485,7 +5671,8 @@
           }, function () { return askAvailability('ALL'); });
         });
     }
-    if (act === 'avail') return setAvailability(t);
+    if (act === 'avail') return setDriverAvailability(t.getAttribute('data-id'),
+                                                     t.getAttribute('data-resp'));
     if (act === 'pair-driver') return pairDriver(id);
     if (act === 'revoke-dev') {
       return openConfirm({
@@ -5600,7 +5787,8 @@
     }
     if (act === 'open-availability') return openAvailabilitySheet();
     if (act === 'avail-set') {
-      return setAvailability(t.getAttribute('data-driver'), t.getAttribute('data-response'));
+      return setDriverAvailability(t.getAttribute('data-driver'),
+                                   t.getAttribute('data-response'));
     }
     if (act === 'ask-drivers') return openAskDriversSheet();
     if (act === 'ask-truck') return openAskTruckSheet(t.getAttribute('data-driver'));
@@ -7464,13 +7652,6 @@
     }).catch(function (err) { toast('Failed: ' + err.message); });
   }
 
-  function setAvailability(btn) {
-    api('/operator/availability', {
-      method: 'POST',
-      body: { date: state.routeDate, driver_id: btn.getAttribute('data-id'), response: btn.getAttribute('data-resp') }
-    }).then(function () { loadAvailability(); }).catch(function (err) { toast('Failed: ' + err.message); });
-  }
-
   function loadReviews() {
     api('/operator/reviews').then(function (d) {
       el('revBody').innerHTML =
@@ -8125,6 +8306,12 @@
         okBtn.disabled = false;
         okBtn.textContent = label;
         var box = back.querySelector('[data-sheet-err]');
+        /* SAY IT ONCE (5.0H.55, Part 2). A caller that has already put the
+           explanation on the screen — beside the field it is about — marks the
+           rejection `handled`, and the sheet adds nothing. Printing the same
+           list a second time under the button is how a small phone screen ends
+           up saying one thing twice and neither of them well. */
+        if (err && err.handled) { box.hidden = true; box.textContent = ''; return; }
         box.textContent = (err && err.message) || 'That did not save. Your details are still here.';
         box.hidden = false;
       });

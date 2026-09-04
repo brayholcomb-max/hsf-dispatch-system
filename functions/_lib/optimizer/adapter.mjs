@@ -142,7 +142,10 @@ export function juniorEquivalent(pkg, standards, customPieces = null) {
     const pieces = Number(customPieces) || Math.round(juniorCount / 3);
     return pieces / juniorCount;
   }
-  if (key === 'FRESHMAN') return (p.FRESHMAN.count || 20) / juniorCount;
+  /* FRESHMAN is physical now and is handled by the table above; this branch
+     stays only so a standards file that predates the change still resolves
+     rather than falling through to the 0.5 default. */
+  if (key === 'FRESHMAN') return PHYSICAL_PACKAGE_JE.FRESHMAN;
   return 0.5;
 }
 

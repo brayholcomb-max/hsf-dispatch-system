@@ -222,7 +222,11 @@ ok('and uses no jargon', !/JE\b|MODEL_ESTIMATE|cu ft\b/i.test(words), words);
 eq('an unknown truck says nobody has said yet',
    /nobody has said/i.test(provenanceWords({})), true);
 
-eq('the model has a version, so a number can always be traced', CAPACITY_MODEL_REV, 2);
+/* THE REVISION MOVES WHEN THE MODEL DOES. Pinning it to a number meant this
+   assertion had to be edited every time the model was corrected, which is the
+   opposite of a guard — what matters is that a version exists and advances. */
+ok('the model has a version, so a number can always be traced',
+   Number.isInteger(CAPACITY_MODEL_REV) && CAPACITY_MODEL_REV >= 3, CAPACITY_MODEL_REV);
 
 /* ======================================================================
    9. REVISION 2 — WHAT HSF FILLS, NOT WHAT THE BROCHURE MEASURES
@@ -245,8 +249,12 @@ ok('which the rail-level model could not say', tacoma.rail_level_je < 1, tacoma)
 
 eq('stack height is box depth plus the cab standing above the rails',
    stackHeightIn(19.1), 19.1 + CAB_RISE_ABOVE_RAILS_IN);
-eq('and the cab rise is one documented number, not a per-truck invention',
-   CAB_RISE_ABOVE_RAILS_IN, 16);
+/* Rev 3 retired the cab-height assumption; the constant is now the EFFECTIVE
+   AVERAGE rise over the bed, and it is still one documented number rather than
+   something each truck invents for itself. */
+ok('and the rise above the rails is one documented number, not a per-truck invention',
+   Number.isFinite(CAB_RISE_ABOVE_RAILS_IN) && CAB_RISE_ABOVE_RAILS_IN > 0 &&
+   CAB_RISE_ABOVE_RAILS_IN < 16, CAB_RISE_ABOVE_RAILS_IN);
 
 /* The crown must not become a multiplier on the whole box. */
 ok('the slight centre crown is NOT folded into the height',
@@ -289,9 +297,15 @@ eq('and does NOT change when the saw does — the SOP calls it a volume',
    juniorEquivalent('SOPHOMORE', std(190)), juniorEquivalent('SOPHOMORE', std(210)));
 eq('which is the bug this fixes: it used to move', PHYSICAL_PACKAGE_JE.SOPHOMORE, 1 / 3);
 
-ok('a Freshman IS piece-derived, because the SOP says the count controls',
-   juniorEquivalent('FRESHMAN', std(190)) !== juniorEquivalent('FRESHMAN', std(210)));
-near('20 pieces of 210', juniorEquivalent('FRESHMAN', std(210)), 20 / 210, 0.0001);
+/* A FRESHMAN IS A PHOTOGRAPHED PILE TOO (5.0H.55, Part 22).
+   It was piece-derived because the code predated the owner stating the rule:
+   the package is the amount in the website photograph, and the piece TARGET
+   moves so that stays true when the wood is split smaller. A Freshman whose
+   volume fell every time the Junior target rose was the same defect this file
+   already fixed for the Sophomore. */
+eq('a Freshman does NOT change when the saw does',
+   juniorEquivalent('FRESHMAN', std(190)), juniorEquivalent('FRESHMAN', std(210)));
+near('and is the share it was pinned at', juniorEquivalent('FRESHMAN', std(210)), 20 / 210, 0.0001);
 
 ok('a custom order is piece-derived too',
    juniorEquivalent('CUSTOM', std(210), 105) !== juniorEquivalent('CUSTOM', std(210), 210));

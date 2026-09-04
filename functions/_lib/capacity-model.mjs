@@ -42,7 +42,7 @@
    It is a VOLUME AND FIT model. It says nothing about weight, payload, GVWR or
    whether a load is safe to drive, and it must never be presented as if it did. */
 
-export const CAPACITY_MODEL_REV = 2;
+export const CAPACITY_MODEL_REV = 3;
 
 /* ---------------------------------------------------------------------------
    REVISION 2 — WHAT HSF ACTUALLY FILLS, NOT WHAT THE BROCHURE MEASURES.
@@ -95,7 +95,67 @@ export const CAPACITY_MODEL_REV = 2;
    unmodelled upside rather than turned into a multiplier nobody can defend. The
    first real Saturday will measure it, and an observed load beats arithmetic.
    --------------------------------------------------------------------------- */
-export const CAB_RISE_ABOVE_RAILS_IN = 16.0;
+/* ---------------------------------------------------------------------------
+   REVISION 3 (5.0H.55): THE CAB-HEIGHT ASSUMPTION IS RETIRED.
+
+   Everything above this line describes revision 2, which assumed an HSF load
+   rises to about cab-roof height — 16 inches above the bed rails. That was the
+   owner's description when it was written. It is no longer his operating fact,
+   and it is kept above only so the history of the number is readable.
+
+   WHAT THE OWNER ACTUALLY DESCRIBES NOW:
+
+     Drivers load STACKED, using nearly the whole bed footprint, rounded over
+     the top. The CROWN — the tallest point, in the middle — may approach
+     roughly ten inches above the rails. That is rough. Some of it is given back
+     to the gaps needed to hook straps, and the wheelbarrow rides on top of the
+     wood. Nothing may be loaded so it can fall out or reach the back window.
+
+   WHY THIS IS NOT SIMPLY "CHANGE 16 TO 10".
+
+   Replacing one guess with a smaller guess is still a guess, and it would be
+   wrong in a specific, knowable way: **a crown is the tallest point of a
+   rounded load; capacity needs the effective AVERAGE extra height across the
+   whole bed.** A load that peaks ten inches over the rails in the middle and
+   tapers to nothing at the sides does not carry ten inches everywhere. So the
+   model now keeps the two apart:
+
+     MAX_CROWN_ABOVE_RAILS_IN        what the owner can see at the peak. Not
+                                     used for capacity. Recorded so the
+                                     distinction survives the next person.
+     EFFECTIVE_STACK_RISE_IN         the average extra height over the bed, and
+                                     the only one capacity uses.
+
+   THE EFFECTIVE AVERAGE IS AN OWNER ESTIMATE AND SAYS SO. A rounded crown
+   approaching ten inches at the centre and tapering to the rails averages
+   somewhere around four to six inches over the footprint. Five is taken as a
+   conservative middle. It is labelled OWNER_ESTIMATE, never MEASURED, and
+   `scripts/capacity-sensitivity.mjs` prints what three, five, seven and a
+   deliberately unrealistic flat ten would each do to every truck HSF owns.
+
+   WHAT THIS COSTS, STATED PLAINLY: it takes roughly a third off every modelled
+   truck. That is the point — the old number was flattering, and a plan built on
+   a truck that holds less than the plan believes ends in a reload nobody
+   budgeted for, or wood left at the barn.
+
+   AND IT IS STILL THE WEAKEST KIND OF EVIDENCE. One real load that left the
+   barn outranks every line of this arithmetic, which is why
+   `capacity-learning.mjs` exists and why an observed fit is never overwritten
+   by a model.
+   --------------------------------------------------------------------------- */
+
+/* The peak of the rounded load. NOT a capacity input — see above. */
+export const MAX_CROWN_ABOVE_RAILS_IN = 10.0;
+
+/* The average extra height over the whole bed, which is what capacity uses. */
+export const EFFECTIVE_STACK_RISE_IN = 5.0;
+
+/* Kept under its old name so revision-2 history and the sensitivity script can
+   still ask what the retired assumption said. Nothing in planning reads it. */
+export const RETIRED_CAB_RISE_ABOVE_RAILS_IN = 16.0;
+
+/* The default every capacity computation now uses. */
+export const CAB_RISE_ABOVE_RAILS_IN = EFFECTIVE_STACK_RISE_IN;
 
 /* Solid : stacked : loose, for split firewood. The stere is the standard
    stacked unit; the loose figure is the usual bulk-delivery equivalence. */
@@ -234,10 +294,13 @@ export function hsfOperationalCapacity({ boxCuft, boxDepthIn, boxSource,
     method:
       'Effective bed area = published box volume / published box depth, which keeps ' +
       'the wheel-well and taper losses the manufacturer already measured. Stack ' +
-      'height = box depth + ' + cabRise + ' in of cab standing above the rails, ' +
-      'because HSF loads stacked to about cab height with the tailgate closed. ' +
-      'The slight centre crown of a very full load is NOT included. Volume and fit ' +
-      'only: this says nothing about weight, payload or what is safe to drive.'
+      'height = box depth + ' + cabRise + ' in of effective average rise above the ' +
+      'rails. HSF loads stacked across nearly the whole bed and rounded over the ' +
+      'top; the crown may approach ' + MAX_CROWN_ABOVE_RAILS_IN + ' in at the ' +
+      'centre, but a crown is a peak and capacity needs the average, so the ' +
+      'average is what is used. That average is an OWNER ESTIMATE, not a ' +
+      'measurement. Volume and fit only: this says nothing about weight, payload ' +
+      'or what is safe to drive.'
   };
 }
 
@@ -266,13 +329,42 @@ export function railBoxCuftTwoTier({ floor_length_in, between_wheelhouses_in,
    re-cutting a Junior into 190 pieces changes what a Junior COSTS and how many
    pieces it CONTAINS without changing how much room it takes in a truck.
    --------------------------------------------------------------------------- */
+/* WHICH PACKAGES ARE A PHYSICAL AMOUNT, AND WHICH ARE A COUNT (5.0H.55, Part 22).
+ *
+ * The owner's rule, stated plainly: **the package is the pile in the website
+ * photograph.** When the average piece gets smaller, the piece TARGET goes up so
+ * the customer still receives the same physical amount. Piece count is a way of
+ * hitting the photo, not the definition of the product.
+ *
+ * That makes the failure mode precise. Raise the Junior target from 190 to 210
+ * because the wood was split smaller, and any package whose size is DERIVED
+ * from that count silently shrinks — same photo, same pile, same money, less
+ * volume in the planner, and every truck appears to hold more of them. Nothing
+ * physical changed.
+ *
+ * FRESHMAN JOINS THE PHYSICAL LIST. It was piece-derived because the code was
+ * written before that rule was stated, not because a Freshman is a count. It is
+ * a photographed product like the others. Its ratio is pinned at what the
+ * current standard already computes, so today's planning is unchanged and
+ * tomorrow's piece-count edit cannot move it.
+ *
+ * CUSTOM STAYS COUNT-DERIVED, and is the only one that should be: a custom
+ * order genuinely is an agreed number of pieces, with no photograph behind it.
+ *
+ * None of these is a measurement. Replacing any of them with a measured stacked
+ * volume is a straight improvement, and is the reason the numbers are named
+ * here rather than scattered. */
 export const PHYSICAL_PACKAGE_JE = {
   JUNIOR: 1,
   SOPHOMORE: 1 / 3,
-  SENIOR: 3
+  SENIOR: 3,
+  /* 20 of 210 at the standard in force when this was pinned. Kept as the
+     arithmetic rather than a rounded decimal so the origin stays readable. */
+  FRESHMAN: 20 / 210
 };
 
-export const PIECE_DERIVED_PACKAGES = ['FRESHMAN', 'CUSTOM'];
+/* The only package whose size legitimately follows the piece count. */
+export const PIECE_DERIVED_PACKAGES = ['CUSTOM'];
 
 /* A MODEL FROM WHAT A PERSON CAN ACTUALLY MEASURE.
 
@@ -280,7 +372,7 @@ export const PIECE_DERIVED_PACKAGES = ['FRESHMAN', 'CUSTOM'];
    on his phone has a tape measure, not a brochure: length, width and depth of
    his own bed. This turns those three numbers into the same rev-2 answer so
    that a truck added tomorrow needs no script, no migration and no pass — the
-   whole point of Lowell Hargrove being one fact away from working.
+   whole point of a truck being one fact away from being plannable.
 
    ONE ALLOWANCE IS APPLIED, AND IT IS NAMED. Somebody measuring rail to rail
    measures across the wheel housings, which are not usable for the lower part

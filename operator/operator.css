@@ -996,3 +996,49 @@ body.mp-body-locked { overflow: hidden; }
 }
 .mode--on  { background: #dcfce7; color: #14532d; border-color: #bbf7d0; }
 .mode--off { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+
+/* ============================================================
+   ONE MESSAGE, BESIDE THE FIELD IT IS ABOUT (5.0H.55, Parts 2-4)
+   ============================================================ */
+
+/* The field itself carries the state, so the explanation can be one short line
+   under the box rather than a paragraph at the bottom of a long form. */
+.field--bad input, .field--bad select, .field--bad textarea,
+.field--bad .pkglines { border-color: var(--brand, #b3122b); }
+.fieldmsg {
+  margin: 4px 0 0; font-size: 12.5px; font-weight: 600;
+  color: var(--brand, #b3122b);
+}
+.sub--kept { color: var(--muted); }
+
+/* ============================================================
+   THE DECISION, FIRST (5.0H.55, Parts 6-8)
+   ============================================================ */
+
+.card--decide { border-left: 4px solid var(--brand, #b3122b); }
+.decide-h { font-size: 20px; line-height: 1.2; margin-bottom: 10px; }
+
+.drow {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 0; border-bottom: 1px solid var(--line, #eef0f3);
+}
+.drow:last-of-type { border-bottom: 0; }
+.drow-n { font-weight: 700; font-size: 15px; }
+.drow-tag {
+  display: block; font-size: 11px; font-weight: 600; color: var(--muted);
+  text-transform: none; letter-spacing: 0;
+}
+.drow-b { display: flex; gap: 8px; flex: 0 0 auto; }
+.drow-b .btn { min-width: 58px; min-height: 40px; }
+.decide-n { margin-top: 10px; }
+
+/* The date and the tools no longer compete with the decision above them. */
+.utilrow { align-items: flex-end; }
+
+/* The plan's decision, in one line, above the route (5.0H.55, Part 9). */
+.planline { font-size: 14.5px; line-height: 1.5; margin: 10px 0 6px; }
+.planline .ok-i   { color: #047857; font-weight: 700; }
+.planline .bad-i  { color: #b91c1c; font-weight: 700; }
+.planline .warn-i { color: #92400e; font-weight: 700; }
+.det--figs { margin-bottom: 10px; }
+.det--figs summary { font-size: 13px; color: var(--muted); cursor: pointer; }

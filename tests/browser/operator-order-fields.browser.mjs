@@ -142,7 +142,7 @@ console.log('\n== a flexible customer does not have to invent a time ==');
      /flexible/i.test(t), t.slice(0, 600));
 }
 
-console.log('\n== an incomplete order is named, not refused in the abstract ==');
+console.log('\n== an incomplete order is named ONCE, beside the field ==');
 {
   await chrome.eval(`(function(){
     document.getElementById('n_name').value = 'ZZ Fields Test';
@@ -152,28 +152,68 @@ console.log('\n== an incomplete order is named, not refused in the abstract ==')
   await chrome.eval(`(function(){
     var b = document.querySelector('#opSheet [data-sheet-ok]');
     if (b) b.click(); return !!b; })()`);
-  await wait(1800);
+  await wait(2000);
 
   const after = JSON.parse(String(await chrome.eval(`(function(){
     var s = document.getElementById('opSheet');
-    var box = document.getElementById('n_missing');
+    var msgs = s.querySelectorAll('.fieldmsg');
+    var texts = [];
+    for (var i = 0; i < msgs.length; i++) texts.push(msgs[i].textContent);
+    var errBox = s.querySelector('[data-sheet-err]');
+    var focused = document.activeElement ? document.activeElement.id : '';
+    var firstBad = s.querySelector('.field--bad input, .field--bad select');
+    var seen = false;
+    if (firstBad) {
+      var r = firstBad.getBoundingClientRect();
+      seen = r.top >= 0 && r.bottom <= (window.innerHeight || 0) + 4;
+    }
     return JSON.stringify({
       stillOpen: !!s && !s.hidden,
-      missingShown: !!(box && !box.hidden),
-      missingText: box ? box.innerText : '',
-      nameKept: (document.getElementById('n_name') || {}).value || ''
+      /* ONE MESSAGE PER MISSING FIELD, and none anywhere else. */
+      fieldMsgs: texts.length,
+      texts: texts,
+      badFields: s.querySelectorAll('.field--bad').length,
+      /* The sheet's own error line must stay silent — the caller already spoke. */
+      bottomErrShown: !!(errBox && !errBox.hidden && (errBox.textContent || '').trim()),
+      bottomErrText: errBox ? errBox.textContent : '',
+      ariaInvalid: s.querySelectorAll('[aria-invalid="true"]').length,
+      ariaDescribed: s.querySelectorAll('[aria-describedby]').length,
+      focused: focused,
+      firstBadOnScreen: seen,
+      nameKept: (document.getElementById('n_name') || {}).value || '',
+      /* Whole-sheet text, to count how many times the explanation appears. */
+      sheetText: s.innerText
     });
   })()`)));
 
   ok('the form stays open', after.stillOpen, after);
-  ok('  and says what is still needed', after.missingShown, after);
-  ok('  by name — an address, not "invalid"',
-     /address/i.test(after.missingText) && !/invalid/i.test(after.missingText),
-     after.missingText.slice(0, 200));
-  ok('  and nothing typed was thrown away',
-     after.nameKept === 'ZZ Fields Test', after.nameKept);
-  ok('  and it says the draft is kept',
-     /draft/i.test(after.missingText), after.missingText.slice(0, 200));
+  ok('  and every missing field says so under its own box',
+     after.fieldMsgs >= 5, after);
+  ok('  and each is marked', after.badFields >= 5, after);
+
+  /* THE DEFECT THIS SUITE EXISTS FOR. The old form printed the whole list in a
+     panel AND again under the button — the same sentence twice on a phone. */
+  ok('  and the list is NOT repeated under the button',
+     !after.bottomErrShown, { text: after.bottomErrText });
+  const phrase = 'delivery address';
+  const occurrences = after.sheetText.split(phrase).length - 1;
+  ok('  "' + phrase + '" appears once as a label and once as its message, no more',
+     occurrences <= 2, { occurrences });
+
+  console.log('\n== the person is taken to the first thing to fix ==');
+  ok('the first missing field is on screen', after.firstBadOnScreen, after);
+  ok('  and focused', after.focused === 'n_phone', { focused: after.focused });
+
+  console.log('\n== and a screen reader is told the same thing ==');
+  ok('missing fields are aria-invalid', after.ariaInvalid >= 4, after);
+  ok('  and point at their message', after.ariaDescribed >= 4, after);
+
+  console.log('\n== nothing typed is lost, and the screen says so ==');
+  ok('what was typed is still there', after.nameKept === 'ZZ Fields Test', after.nameKept);
+  ok('  and the form says it is kept as you type',
+     /Kept as you type/i.test(after.sheetText), after.sheetText.slice(0, 200));
+  ok('  and says what CREATE ORDER actually does',
+     /CREATE ORDER is what puts it on a Saturday/i.test(after.sheetText), null);
 }
 
 console.log('\n== the draft survives closing the form ==');
