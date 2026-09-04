@@ -89,7 +89,7 @@ async function compare(db, date) {
        FROM route_load_events WHERE delivery_date = ? ORDER BY created_at ASC`
   ).bind(date).all();
 
-  const truckByDriver = await trucksByDriver(db);
+  const truckByDriver = await trucksByDriver(db, { date });
 
   /* ---- PER STOP: planned service minutes against the driveway clock ---- */
   const stopRows = [];

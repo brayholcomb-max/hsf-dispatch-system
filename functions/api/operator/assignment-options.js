@@ -142,7 +142,7 @@ export const onRequestGet = handler(async (context) => {
     load.set(p.driver_id, cur);
   }
 
-  const trucks = await trucksByDriver(db);
+  const trucks = await trucksByDriver(db, { date });
   const rdyByDriver = await readinessForDrivers(db, drivers.map((d) => d.id), date);
 
   /* By loading, not by dividing — the same walk the commit uses. Division says

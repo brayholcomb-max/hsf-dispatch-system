@@ -149,7 +149,7 @@ export const onRequestPost = handler(async (context) => {
     availability: 'YES', connected_devices: d.connected_devices
   })).sort((a, b) => String(a.display_name).localeCompare(String(b.display_name)));
 
-  const trucks = await trucksByDriver(db);
+  const trucks = await trucksByDriver(db, { date });
 
   const fleet = [];
   for (const d of drivers) {

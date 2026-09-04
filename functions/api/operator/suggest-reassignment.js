@@ -132,7 +132,7 @@ async function buildRepair(db, date) {
       ORDER BY d.display_name`
   ).bind(date).all();
 
-  const trucks = await trucksByDriver(db);
+  const trucks = await trucksByDriver(db, { date });
   const orphanIds = new Set(orphans.map((o) => o.stop_id));
 
   const fleet = [];

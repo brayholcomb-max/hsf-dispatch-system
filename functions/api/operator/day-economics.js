@@ -108,7 +108,7 @@ export const onRequestGet = handler(async (context) => {
     `SELECT driver_id, response FROM driver_availability WHERE delivery_date = ?`
   ).bind(date).all();
   const availByDriver = new Map(avail.map((a) => [a.driver_id, a.response]));
-  const truckByDriver = await trucksByDriver(db);
+  const truckByDriver = await trucksByDriver(db, { date });
 
   const { results: drivers = [] } = await db.prepare(
     `SELECT id, display_name, training_status, active FROM drivers WHERE active = 1`

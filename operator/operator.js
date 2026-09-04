@@ -115,13 +115,18 @@
     SOURCE_STALLED: 'Orders are not arriving',
     CAPACITY_UNKNOWN: 'Truck capacity not known'
   };
-  var FLAG_WORDS = {
-    NO_ADDRESS: 'No address',
-    ABSENT_NO_PLACEMENT: 'Nobody home, no drop instructions',
-    TIME_COMMITMENT: 'Promised a time',
-    OPEN_EXCEPTION: 'Has an open problem',
-    CUSTOM_ORDER: 'Custom order'
-  };
+  /* FLAG_WORDS IS GONE (5.0H.56 continuation).
+
+     It translated stop flags — ABSENT_NO_PLACEMENT into "Nobody home, no drop
+     instructions" — for `paintBoard`, which was deleted with the two cards that
+     said "Loading…" forever. Nothing else ever called it, and the server's
+     assignment board does not send flags at all, so there is nothing left to
+     translate.
+
+     Worth recording because a contract test asserted on this table and passed
+     for as long as the dead code holding it existed. A rule that guards
+     unreachable code guards nothing; the live rule is now that no raw enum
+     reaches the screen, which is what that rule was always trying to say. */
   function plainWords(map, code) {
     var key = String(code || '').toUpperCase();
     return map[key] || key.replace(/_/g, ' ').toLowerCase()
@@ -401,7 +406,10 @@
     if (who) who.textContent = IDENTITY_NAME[state.identity] || state.identity || 'Signed in';
     var ui = loadUi();
     if (ui.screen) state.screen = ui.screen;
-    if (ui.routeDate) state.routeDate = ui.routeDate;
+    /* A REMEMBERED DAY IS STILL A DAY THAT MUST BE REAL. A corrupted or
+       part-written localStorage value used to become the selected date
+       unchecked, and every heading on the screen then named `Invalid Date`. */
+    if (ui.routeDate) adoptRouteDate(ui.routeDate);
     requestPersistentStorage();
     render();
   }
@@ -736,6 +744,165 @@
     if (isNaN(dt)) return iso;
     return dt.toLocaleDateString(undefined,
       { weekday: 'long', month: 'long', day: 'numeric' }).toUpperCase();
+  }
+
+  /* ============================================================
+     ONE SELECTED DAY (5.0H.56 continuation, Item 1)
+     ============================================================
+
+     The screen showed WHO CAN DRIVE SATURDAY, SEPTEMBER 5? above a route date
+     field reading 02/24/2029. Both were drawn from `state.routeDate`, and both
+     were right when they were drawn — they were just drawn at different times,
+     because FOUR different places set the date and each one refreshed a
+     different subset of the screen:
+
+       the initial state          nextSaturday()
+       the restored session       whatever localStorage remembered
+       the date field             its own change handler
+       the Saturday stage button  sat.date, with no repaint of anything
+
+     That last one is how the contradiction got out. Tapping WHO'S DRIVING on
+     the Today card set the date and navigated; the heading was rendered from
+     the new date, and then a slower in-flight response painted the day that was
+     selected before the tap. Nothing was broken in any single function.
+
+     SO THE DATE NOW HAS ONE WRITER AND ONE FAN-OUT. Everything that changes the
+     day goes through `setRouteDate`, which updates the state, the stored
+     session, the date field and every dependent surface in one motion. Nothing
+     else assigns `state.routeDate`.
+
+     AND EVERY SURFACE SAYS WHICH DAY IT IS SHOWING. Each date-dependent card
+     is stamped `data-for-date` as it is painted. That turns "is anything on
+     this screen stale?" from a question needing one test per card — which is
+     how a stale heading survived several passes of tests that all passed —
+     into a single sweep that a new card cannot escape by being forgotten:
+     `dateTruth()` reports any card whose stamp disagrees with the selection. */
+
+  /* THE CARDS THAT ARE ABOUT A PARTICULAR DAY, and the loader that owns each.
+     A card listed here and never stamped is a bug this file can find. */
+  var DAY_SURFACES = [
+    { sel: '.card--decide',   owner: 'board' },
+    { sel: '#saturdayCard',   owner: 'board' },
+    { sel: '#assignCard',     owner: 'board' },
+    { sel: '#byDriverCard',   owner: 'board' },
+    { sel: '#planCard',       owner: 'plan' },
+    { sel: '#eligCard',       owner: 'plan' },
+    { sel: '#moneyCard',      owner: 'economics' },
+    { sel: '#mapCard',        owner: 'map' },
+    { sel: '#dbCard',         owner: 'comms' }
+  ];
+
+  /* Stamp a card with the day its contents are about. Called by each painter
+     with the date that was current WHEN THE REQUEST WENT OUT, never with
+     `state.routeDate` — a late response must stamp the day it actually
+     describes, so that a stale paint is visible rather than self-certifying. */
+  function stampDate(sel, iso) {
+    var n = document.querySelector(sel);
+    if (n) n.setAttribute('data-for-date', iso || '');
+  }
+
+  /* Any card whose contents are about a different day than the one selected.
+     Empty means the screen agrees with itself. */
+  function dateTruth() {
+    var want = state.routeDate, bad = [];
+    for (var i = 0; i < DAY_SURFACES.length; i++) {
+      var s = DAY_SURFACES[i];
+      var n = document.querySelector(s.sel);
+      if (!n || n.hidden) continue;
+      var got = n.getAttribute('data-for-date');
+      if (got !== want) bad.push({ card: s.sel, owner: s.owner, showing: got, selected: want });
+    }
+    var input = el('routeDate');
+    if (input && input.value !== want) {
+      bad.push({ card: '#routeDate', owner: 'input', showing: input.value, selected: want });
+    }
+    return bad;
+  }
+
+  /* A READ-ONLY DIAGNOSTIC, DELIBERATELY REACHABLE.
+
+     `dateTruth()` is the sweep that decides whether this screen agrees with
+     itself, so the regression suite must be able to ask it the same question
+     the app does. Re-implementing the sweep inside the test would mean a new
+     card could be added to DAY_SURFACES and the test would never know to check
+     it — which is precisely how a stale heading survived several passes of
+     tests that all passed.
+
+     It exposes no data: it returns card selectors and two dates that are
+     already rendered on the page. No token, no customer, no state. */
+  window.__hsfDateTruth = function () { return dateTruth(); };
+
+  /* THE ONLY WRITER. Everything that changes which Saturday is on the screen
+     calls this — the date field, the stage buttons, session restore, a deep
+     link. It is safe to call with the day already selected; `force` reloads
+     anyway, which is what Refresh wants. */
+  function setRouteDate(iso, why, force) {
+    var next = String(iso || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(next)) return false;
+    var changed = next !== state.routeDate;
+    if (!changed && !force) return false;
+    state.routeDate = next;
+    saveUi();
+
+    /* The field is part of the answer, not a separate opinion of it. When the
+       date changed from somewhere other than the field — a stage button, a
+       restored session — the field used to keep showing the old day. */
+    var input = el('routeDate');
+    if (input && input.value !== next) input.value = next;
+
+    /* Every heading that names the day, immediately — before any request comes
+       back. A heading that waits for a response is a heading that names the
+       wrong day for as long as the network takes. */
+    paintDayHeadings();
+
+    if (changed) {
+      /* Contents belonging to the old day are not evidence about the new one.
+         Blanking beats leaving last week's numbers under this week's heading,
+         which is the same contradiction in a different place. */
+      for (var i = 0; i < DAY_SURFACES.length; i++) stampDate(DAY_SURFACES[i].sel, '');
+      state.board = null; state.boardDate = null; state.plan = null;
+    }
+    refreshDay(why || 'date changed');
+    return true;
+  }
+
+  /* Every heading on the day screen that names the day. One function, so a new
+     heading is added in one place and cannot be the one that gets forgotten. */
+  function paintDayHeadings() {
+    var words = satDateWords(state.routeDate);
+    var set = function (id, text) { var n = el(id); if (n) n.textContent = text; };
+    set('decideH', 'Who can drive ' + words + '?');
+    set('assignH', 'Orders on ' + words);
+    set('moneyDayH', 'Money for ' + words);
+    set('byDriverH', words + ', driver by driver');
+    set('eligH', 'Every order for ' + words);
+    set('mapDayH', words + ' on a map');
+    set('dbH', 'Day-before texts for ' + words);
+  }
+
+  /* THE WHOLE DAY, RELOADED TOGETHER. Nothing may reload a subset: a screen
+     where the plan is Saturday's and the money is last week's is exactly the
+     defect this section exists to remove. */
+  function refreshDay(why) {
+    state.dayRefreshReason = why || '';
+    loadPlan(); loadBoard(); loadDayBefore(); loadDayEconomics(); loadMap();
+  }
+
+  /* THE OTHER LEGITIMATE WAY THE DAY CHANGES: a caller that is about to
+     re-render the whole screen anyway, so it needs the new date in place
+     BEFORE the render rather than a fan-out afterwards. It still goes through
+     one validated door, and still drops the previous day's cached answers —
+     which is the part that was missing and let one day's board survive into
+     another day's screen. */
+  function adoptRouteDate(iso) {
+    var next = String(iso || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(next)) return false;
+    if (next === state.routeDate) return false;
+    state.routeDate = next;
+    saveUi();
+    state.board = null; state.boardDate = null;
+    state.plan = null; state.planEnvelope = null; state.map = null;
+    return true;
   }
 
   /* THE DAY, AS ONE CARD WITH ONE BUTTON.
@@ -1671,15 +1838,27 @@
     var need = function (cond, field, says) {
       if (cond) missing.push({ field: field, says: says });
     };
+    /* SHORTER, BECAUSE THESE SIT UNDER THE BOX (5.0H.56 continuation, Item 6).
+
+       When these messages lived in a paragraph at the bottom of the form they
+       had to re-establish which field they were about, and explain themselves
+       — "Needed — a driver may have to ring them." Now that each one is
+       rendered directly beneath the box it belongs to, the field label has
+       already said what it is, and the reasoning is a line of text between a
+       person and finishing the order.
+
+       They still say WHY rather than just "required", because that is what
+       makes somebody willing to go and find a phone number instead of
+       inventing one. The reason is just no longer a sentence about drivers. */
     need(!o.customer_name, 'n_name', 'Needed — who is this for?');
-    need(!o.phone, 'n_phone', 'Needed — a driver may have to ring them.');
-    need(!o.address, 'n_address', 'Needed — HSF cannot plan a stop without it.');
-    need(!o.items || !o.items.length, 'n_lines', 'Needed — add at least one package.');
-    need(!o.service, 'n_service', 'Needed — stacked or dumped?');
-    need(!o.requested_date, 'n_requested', 'Needed — which day is this for?');
+    need(!o.phone, 'n_phone', 'Needed to reach the customer.');
+    need(!o.address, 'n_address', 'Needed to plan the stop.');
+    need(!o.items || !o.items.length, 'n_lines', 'Add at least one package.');
+    need(!o.service, 'n_service', 'Choose stacked or dumped.');
+    need(!o.requested_date, 'n_requested', 'Which day is this for?');
     /* Only when somebody has said this customer genuinely needs a time. */
     need(o.hard_time && !o.time_window, 'n_window',
-         'Needed — you marked this customer as needing a specific time.');
+         'You marked this customer as needing a specific time.');
     return missing;
   }
 
@@ -1904,7 +2083,15 @@
        * The metrics are not deleted — several of them genuinely matter once the
        * decision is made — they are simply no longer standing in front of it. */
       '<section class="card card--decide">' +
-        '<h2 class="decide-h">Who can drive ' + esc(satDateWords(state.routeDate)) + '?</h2>' +
+        /* THE HEADING IS REDRAWN WITH THE BOARD, NOT ONCE (5.0H.56, Part 1).
+           `renderRoutes` runs once; changing the date reloads the board without
+           re-rendering the screen. So the question kept naming the day it was
+           first drawn for while the date field showed the one Harlan had chosen
+           — "Who can drive Saturday, September 5?" above a field reading
+           02/24/2029. Saying who can drive on the wrong Saturday is not a
+           cosmetic defect. */
+        '<h2 class="decide-h" id="decideH">Who can drive ' +
+          esc(satDateWords(state.routeDate)) + '?</h2>' +
         '<div id="whoDrives"><p class="empty">Loading the roster…</p></div>' +
       '</section>' +
 
@@ -1978,9 +2165,11 @@
 
          It sits directly under the Saturday card because Part 2 begins "once a
          customer card is visible", and it was never visible. */
-      '<section class="card" id="assignCard"><h2>Orders on this day</h2>' +
+      '<section class="card" id="assignCard"><h2 id="assignH">Orders on ' +
+        esc(satDateWords(state.routeDate)) + '</h2>' +
         '<div id="unassignedBody"><p class="empty">Loading…</p></div></section>' +
-      '<section class="card" id="moneyCard"><h2>This day’s money</h2>' +
+      '<section class="card" id="moneyCard"><h2 id="moneyDayH">Money for ' +
+        esc(satDateWords(state.routeDate)) + '</h2>' +
         '<div id="moneyBody"><p class="empty">Loading…</p></div></section>' +
       /* THE DAY, GEOGRAPHICALLY (5.0H.49).
 
@@ -1988,30 +2177,43 @@
          about the same plan: the cards say what happens and when, the map says
          where and in what shape. It is hidden entirely when there is nothing to
          draw — a card headed "Map" containing an apology is worse than no card. */
-      '<section class="card" id="mapCard" hidden><h2>The day on a map</h2>' +
+      '<section class="card" id="mapCard" hidden><h2 id="mapDayH">' +
+        esc(satDateWords(state.routeDate)) + ' on a map</h2>' +
         '<div id="mapBody"></div></section>' +
       /* The day as the drivers will actually live it. */
-      '<section class="card" id="byDriverCard"><h2>The day by driver</h2>' +
+      '<section class="card" id="byDriverCard"><h2 id="byDriverH">' +
+        esc(satDateWords(state.routeDate)) + ', driver by driver</h2>' +
         '<div id="byDriverBody"><p class="empty">Loading…</p></div></section>' +
-      '<section class="card" id="eligCard"><h2>Orders for this date</h2>' +
+      '<section class="card" id="eligCard"><h2 id="eligH">Every order for ' +
+        esc(satDateWords(state.routeDate)) + '</h2>' +
         '<div id="eligBody"><p class="empty">Loading…</p></div></section>' +
       '<section class="card" id="planCard"><h2 id="planHeading">Recommended plan</h2><div id="planBody"><p class="empty">Loading…</p></div></section>' +
-      '<section class="card"><h2>Day-before texts</h2><div id="dbBody"><p class="empty">Loading…</p></div></section>' +
+      '<section class="card" id="dbCard"><h2 id="dbH">Day-before texts for ' +
+        esc(satDateWords(state.routeDate)) + '</h2>' +
+        '<div id="dbBody"><p class="empty">Loading…</p></div></section>' +
       '<details class="det"><summary>MANUAL ASSIGNMENT (only if you want to override the plan)</summary>' +
         '<div class="cols" style="margin-top:12px">' +
-          '<section class="card"><h2>Unassigned orders</h2><div id="unassigned"><p class="empty">Loading…</p></div></section>' +
-          '<section class="card"><h2>Drivers &amp; routes</h2><div id="board"><p class="empty">Loading…</p></div></section>' +
+          /* TWO CARDS THAT SAID "Loading…" FOREVER (found 5.0H.56 continuation).
+             `#unassigned` and `#board` were left behind when the day screen was
+             rebuilt around `#unassignedBody` and the per-driver cards. Nothing
+             has painted either of them since; `loadBoard` writes to
+             `unassignedBody`, `saturdayBody`, `byDriverBody` and `whoDrives`.
+             They sat inside this disclosure showing a spinner message that was
+             never going to be replaced, so anyone who opened it was told the
+             app was still working on something it had already finished. Both
+             are gone rather than wired up, because the cards above this
+             disclosure already show the same two things. */
         '</div>' +
       '</details>';
 
     el('routeDate').addEventListener('change', function (e) {
-      state.routeDate = e.target.value;
-      loadPlan(); loadBoard(); loadDayBefore(); loadDayEconomics(); loadMap();
+      setRouteDate(e.target.value, 'the date field');
     });
     el('reload').addEventListener('click', function () {
-      loadPlan(); loadBoard(); loadDayBefore(); loadDayEconomics(); loadMap();
+      setRouteDate(state.routeDate, 'Refresh', true);
     });
-    loadPlan(); loadBoard(); loadDayBefore(); loadDayEconomics();
+    paintDayHeadings();
+    refreshDay('the day screen opened');
 
     /* THE STAGE CARD'S BUTTON FINISHES ITS SENTENCE HERE.
 
@@ -2879,6 +3081,7 @@
   }
 
   function fitDay() {
+    state.mapFocus = 'ALL';
     fitTo(state.mapAll, 40);
     var legend = el('mapLegend');
     if (legend) {
@@ -2904,17 +3107,47 @@
     document.body.classList.toggle('mp-body-locked', on);
     var b = card.querySelector('[data-act="map-expand"]');
     if (b) b.textContent = on ? 'CLOSE' : 'EXPAND';
-    /* The canvas changed size; Google needs telling, and the day should fill
-       the new space rather than staying at the old zoom in a bigger box. */
-    if (state.gmap && window.google && window.google.maps) {
-      window.google.maps.event.trigger(state.gmap, 'resize');
+
+    /* EXPAND MUST MAKE THE ROUTE BIGGER (5.0H.56, Part 29).
+     *
+     * It did the opposite. The old version told Google to resize and then fit
+     * 120 ms later — but the canvas had not finished growing, so the fit was
+     * computed against the OLD, smaller box. The div then expanded around that
+     * same zoom level, and a route that filled the embedded map became a small
+     * cluster adrift in half of north Georgia. Tapping EXPAND made the thing
+     * you wanted to look at harder to see.
+     *
+     * The order has to be: let layout settle → tell Google its size changed →
+     * only then fit. Two animation frames is what "layout has settled" actually
+     * means in a browser; a timeout is a guess about how slow the phone is.
+     *
+     * And it fits what is SELECTED. Expanding while looking at one driver and
+     * being thrown back to the whole county is the same mistake in a different
+     * coat. */
+    var refit = function () {
+      if (state.gmap && window.google && window.google.maps) {
+        window.google.maps.event.trigger(state.gmap, 'resize');
+      }
+      var sel = state.mapFocus;
+      var per = state.mapShapes || {};
+      if (sel && sel !== 'ALL' && per[sel] && !per[sel].bounds.isEmpty()) {
+        fitTo(per[sel].bounds, 48);
+      } else {
+        fitTo(state.mapAll, 40);
+      }
+    };
+    if (window.requestAnimationFrame) {
+      requestAnimationFrame(function () { requestAnimationFrame(refit); });
+    } else {
+      setTimeout(refit, 160);
     }
-    setTimeout(function () { fitDay(); }, 120);
   }
 
   function focusDriver(driverId) {
     var gmap = state.gmap, per = state.mapShapes;
     if (!gmap || !per) return;
+    /* Remembered so EXPAND fits what the person is actually looking at. */
+    state.mapFocus = driverId;
     /* SELECTING A DRIVER SHOULD SAY SOMETHING ABOUT THAT DRIVER (5.0H.50).
        It used to only dim the other routes, which answers "which line is his"
        and nothing else. During a shift the question is "where is he and who is
@@ -3078,6 +3311,7 @@
         if (state.routeDate !== forDate) return null;
         state.map = m;
         paintMap(m);
+        stampDate('#mapCard', forDate);
         return m;
       })
       .catch(function () {
@@ -3324,6 +3558,7 @@
     api('/operator/day-economics?date=' + encodeURIComponent(forDate))
       .then(function (d) {
         if (state.routeDate !== forDate) return;
+        stampDate('#moneyCard', forDate);
         body.innerHTML = dayEconomicsHtml(d);
       })
       .catch(function (err) {
@@ -4021,9 +4256,22 @@
   function loadPlan(source) {
     var wanted = source || state.planSource || 'OPTIMIZER';
     state.planSource = wanted;
-    var q = '/operator/plan?date=' + encodeURIComponent(state.routeDate) +
+    /* THE PLAN HAD NO GUARD EITHER (found 5.0H.56 continuation, Item 1).
+
+       `loadDayEconomics` carries a comment saying the money, plan and
+       day-before loaders all capture the date they asked about. The money one
+       does. Neither of the other two did — and the plan is the card that
+       matters most, because it is the one Harlan reads before APPROVE & SEND.
+       A plan for the previous Saturday painted under this Saturday's heading is
+       the worst version of the date contradiction: not a wrong word, a wrong
+       set of customers on a screen whose next button dispatches drivers. */
+    var forDate = state.routeDate;
+    var q = '/operator/plan?date=' + encodeURIComponent(forDate) +
       (wanted === 'MANUAL' ? '&source=MANUAL' : '');
     api(q).then(function (d) {
+      if (state.routeDate !== forDate) return;
+      stampDate('#planCard', forDate);
+      stampDate('#eligCard', forDate);
       /* THE WHOLE ENVELOPE, NOT JUST THE PLAN.
 
          This stored `d.plan` alone, so `plan_id`, `input_hash`,
@@ -4405,6 +4653,7 @@
         '<p class="statusline" id="approveState" hidden></p>' +
         '<h3 style="margin-top:18px">Top three drivers for this day</h3>' + topHtml;
     }).catch(function (err) {
+      if (state.routeDate !== forDate) return;
       el('planBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>';
     });
   }
@@ -4520,7 +4769,15 @@
   }
 
   function loadDayBefore() {
-    api('/operator/comms?date=' + encodeURIComponent(state.routeDate)).then(function (d) {
+    /* THIS ONE HAD NO GUARD AT ALL (found 5.0H.56 continuation, Item 1).
+       Every other day loader remembers the date it asked about and drops a
+       response that arrives after the day has moved on. This one painted
+       whatever came back, so changing the date twice quickly left last
+       selection's day-before texts under the new day's heading. */
+    var forDate = state.routeDate;
+    api('/operator/comms?date=' + encodeURIComponent(forDate)).then(function (d) {
+      if (state.routeDate !== forDate) return;
+      stampDate('#dbCard', forDate);
       el('dbBody').innerHTML = d.needs_day_before.length
         ? '<p class="sub">Every scheduled delivery gets a day-before update. ' + d.count + ' still needs one.</p>' +
           d.needs_day_before.map(function (r) {
@@ -4534,7 +4791,10 @@
             '</div>';
           }).join('')
         : '<p class="empty">Nothing waiting for ' + esc(d.delivery_date) + '. Either no approved stops, or every customer already got theirs.</p>';
-    }).catch(function (err) { el('dbBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>'; });
+    }).catch(function (err) {
+      if (state.routeDate !== forDate) return;
+      el('dbBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>';
+    });
   }
 
   /* ONE REQUEST PER SELECTED DATE (5.0H.15, Gates 1 and 2).
@@ -4564,6 +4824,12 @@
         paintByDriver();
         /* The decision block at the top of the day screen (5.0H.55, Part 6). */
         paintWhoDrives(board);
+        /* WHICH DAY THESE FOUR CARDS ARE NOW SHOWING. `forDate`, not
+           `state.routeDate`: they describe the day that was asked for. */
+        stampDate('.card--decide', forDate);
+        stampDate('#saturdayCard', forDate);
+        stampDate('#assignCard', forDate);
+        stampDate('#byDriverCard', forDate);
         return board;
       })
       .catch(function (err) {
@@ -5150,6 +5416,36 @@
     var head = sorted.filter(function (d, i) { return i < 8; });
     var rest = sorted.slice(8);
 
+    /* WHICH TRUCK, ASKED ONLY OF THE DRIVER WHO HAS A CHOICE
+       (5.0H.56 continuation, Item 2).
+
+       Almost every driver has one truck. They see nothing here and their
+       Saturday is exactly as many taps as it was. Lowell has his Frontier and
+       his father's Silverado, so after he says YES there is one more question
+       with one tap in it, and it appears in the same row he was just tapping
+       rather than on some fleet screen.
+
+       It is only drawn after YES because the question is meaningless otherwise:
+       nobody needs to know which truck a driver who is not coming would have
+       brought. And it is never answered automatically — driving somebody
+       else's truck is a permission a person gives. */
+    var truckPick = function (d) {
+      if (!d.truck_choices || d.availability !== 'YES') return '';
+      var chosen = null;
+      for (var i = 0; i < d.truck_choices.length; i++) {
+        if (d.truck_choices[i].chosen) chosen = d.truck_choices[i];
+      }
+      return '<div class="trkpick' + (chosen ? ' trkpick--done' : '') + '">' +
+        '<span class="trkpick-q">' + (chosen ? 'Bringing' : 'Which truck?') + '</span>' +
+        d.truck_choices.map(function (t) {
+          return '<button type="button" class="btn btn--sm ' +
+            (t.chosen ? 'btn--ok' : 'btn--quiet') + '" data-act="truck-pick" ' +
+            'data-driver="' + esc(d.driver_id) + '" data-truck="' + esc(t.id) + '"' +
+            (t.chosen ? ' aria-pressed="true"' : '') + '>' +
+            esc(t.described_as) + '</button>';
+        }).join('') + '</div>';
+    };
+
     var row = function (d) {
       var yes = d.availability === 'YES', no = d.availability === 'NO';
       return '<div class="drow">' +
@@ -5164,10 +5460,13 @@
           '<button type="button" class="btn btn--sm ' + (no ? 'btn--danger' : 'btn--quiet') + '" ' +
             'data-act="avail-set" data-driver="' + esc(d.driver_id) + '" data-response="NO"' +
             (no ? ' aria-pressed="true"' : '') + '>NO</button>' +
-        '</span></div>';
+        '</span>' + truckPick(d) + '</div>';
     };
 
     var yesCount = drivers.filter(function (d) { return d.availability === 'YES'; }).length;
+    var needTruck = drivers.filter(function (d) {
+      return d.availability === 'YES' && d.needs_truck_choice;
+    }).length;
     return head.map(row).join('') +
       (rest.length
         ? '<details class="det"><summary>' + rest.length + ' more on the roster</summary>' +
@@ -5176,13 +5475,24 @@
       '<p class="sub decide-n">' +
         (yesCount === 0
           ? 'Nobody has said yes yet. A Saturday needs at least one.'
-          : yesCount + ' driver' + (yesCount === 1 ? '' : 's') + ' can drive. ' +
-            'Plan the day when you are happy with that.') + '</p>';
+          : needTruck === 0
+            ? yesCount + ' driver' + (yesCount === 1 ? '' : 's') + ' can drive. ' +
+              'Plan the day when you are happy with that.'
+            /* THE DAY CANNOT BE PLANNED AROUND A DRIVER WHOSE TRUCK NOBODY HAS
+               NAMED, and saying "3 drivers can drive" while one of them has no
+               capacity is the same class of contradiction as a stale heading. */
+            : yesCount + ' driver' + (yesCount === 1 ? '' : 's') + ' can drive, but ' +
+              (needTruck === 1 ? 'one still needs a truck picked' :
+               needTruck + ' still need a truck picked') + '. ' +
+              'Until then they get no customers.') + '</p>';
   }
 
   function paintWhoDrives(board) {
     var host = el('whoDrives');
     if (host) host.innerHTML = whoDrivesHtml(board);
+    /* And the question itself, so it always names the day being decided. */
+    var h = el('decideH');
+    if (h) h.textContent = 'Who can drive ' + satDateWords(state.routeDate) + '?';
   }
 
   /* TWO FUNCTIONS WERE CALLED `setAvailability` (found 5.0H.55).
@@ -5196,6 +5506,40 @@
    *
    * Both are kept because they serve different screens, and both are now named
    * for what they actually do. */
+  /* WHICH TRUCK THIS DRIVER IS BRINGING, ON THIS DAY (5.0H.56 continuation).
+
+     One tap, recorded against the day rather than the driver, because it is a
+     fact about Saturday and not a change to who owns what. Tapping the truck
+     that is already chosen clears it, which is the same gesture as un-choosing
+     anything else on this screen and is how a mistake gets undone without a
+     second control.
+
+     The board is reloaded rather than patched in place: the choice changes this
+     driver's capacity, which changes loads, reloads and who else can take a
+     customer. Repainting only the row he tapped would leave the rest of the
+     screen describing a day that no longer exists. */
+  function setDayTruck(driverId, truckId) {
+    var row = null, board = state.board;
+    if (board && board.drivers) {
+      for (var i = 0; i < board.drivers.length; i++) {
+        if (board.drivers[i].driver_id === driverId) row = board.drivers[i];
+      }
+    }
+    var already = row && row.truck_id === truckId;
+    var body = already
+      ? { date: state.routeDate, driver_id: driverId, clear: true }
+      : { date: state.routeDate, driver_id: driverId, truck_id: truckId };
+    return api('/operator/day-truck', { method: 'POST', body: body })
+      .then(function () {
+        /* The truck changes what fits, so the plan is no longer about this day
+           either. Everything reloads together, for the same reason the date
+           does. */
+        refreshDay('a truck was chosen');
+        toast(already ? 'Cleared — pick a truck before you plan' : 'Recorded');
+      })
+      .catch(function (err) { toast(err.message); });
+  }
+
   function setDriverAvailability(driverId, response) {
     return api('/operator/availability', { method: 'POST', body: {
       date: state.routeDate, driver_id: driverId, response: response
@@ -5378,139 +5722,21 @@
     });
   }
 
-  function paintUnassigned() {
-    var box = el('unassigned');
-    if (!box) return;
-    box.innerHTML = state.orders.length
-      ? state.orders.map(function (o) {
-          return orderCard(o, { selectable: true, selected: o.id === state.selectedOrderId });
-        }).join('')
-      : '<p class="empty">Nothing waiting. Every order is on a route.</p>';
+  /* TWO DEAD PAINTERS, REMOVED (5.0H.56 continuation, Item 1).
 
-    Array.prototype.forEach.call(box.querySelectorAll('[data-pick]'), function (node) {
-      node.addEventListener('click', function () {
-        state.selectedOrderId = node.getAttribute('data-pick');
-        paintUnassigned();
-      });
-    });
-  }
+     `paintUnassigned` and `paintBoard` drew into `#unassigned` and `#board` —
+     the two cards inside the day screen's disclosure that said "Loading…"
+     forever. Nothing called either one: `paintUnassigned`'s only caller was
+     itself, from its own click handler, and `paintBoard` had no caller at all.
+     The live day screen is painted by `loadBoard` into `unassignedBody`,
+     `saturdayBody`, `byDriverBody` and `whoDrives`.
 
-  function paintBoard(details) {
-    var byDriver = {};
-    (details || []).forEach(function (d) {
-      if (d && d.route) byDriver[d.route.driver_id] = d;
-    });
-
-    var html = state.drivers.map(function (drv) {
-      var detail = byDriver[drv.id];
-      var route = detail && detail.route;
-      var stops = (detail && detail.stops) || [];
-      var approved = route && route.status === 'APPROVED';
-
-      return '<div class="card" style="margin:0 0 12px;background:#fbfbfc">' +
-        '<div class="ordercard-head">' +
-          '<h3>' + esc(drv.display_name) + '</h3>' +
-          '<span class="pill">TIER ' + esc(drv.driver_tier) + '</span>' +
-          '<span class="pill' + (drv.training_status === 'READY' ? ' pill--assigned' : ' pill--warn') + '">' +
-            esc(trainingWords(drv.training_status)) + '</span>' +
-          (drv.device_count ? '<span class="pill">' + drv.device_count + ' DEVICE' + (drv.device_count > 1 ? 'S' : '') + '</span>'
-                            : '<span class="pill pill--bad">NO DEVICE</span>') +
-          (route ? '<span class="pill' + (approved ? ' pill--assigned' : ' pill--warn') + '">' +
-              esc(route.status) + ' v' + esc(route.version) + '</span>' : '') +
-        '</div>' +
-        (stops.length
-          ? stops.map(function (s, i) {
-              return '<div class="stoprow">' +
-                '<span class="seq">' + esc(s.stop_sequence) + '</span>' +
-                '<span class="stoprow-main"><b>' + esc(s.customer_name) + '</b>' +
-                  '<span class="sub">' + esc([s.package, s.service].filter(Boolean).join(' · ')) +
-                    (s.amount_due_display ? ' · $' + esc(s.amount_due_display) : '') +
-                    (s.time_commitment ? ' · ' + esc(s.time_commitment) : '') + '</span>' +
-                  (s.flags && s.flags.length
-                    ? '<span class="sub">' + s.flags.map(function (f) {
-                        return '<span class="pill pill--warn">' +
-                          esc(plainWords(FLAG_WORDS, f)) + '</span>';
-                      }).join(' ') + '</span>'
-                    : '') +
-                '</span>' +
-                '<span class="pill' + (s.status === 'COMPLETE' ? ' pill--assigned' : '') + '">' + esc(s.status) + '</span>' +
-                (s.status === 'PENDING'
-                  ? '<span class="movebtns">' +
-                      '<button type="button" class="btn btn--quiet btn--sm" data-move="up" ' +
-                        'data-route="' + esc(route.id) + '" data-idx="' + i + '"' +
-                        (i === 0 ? ' disabled' : '') + ' aria-label="Move earlier">&#9650;</button>' +
-                      '<button type="button" class="btn btn--quiet btn--sm" data-move="down" ' +
-                        'data-route="' + esc(route.id) + '" data-idx="' + i + '"' +
-                        (i === stops.length - 1 ? ' disabled' : '') + ' aria-label="Move later">&#9660;</button>' +
-                    '</span>'
-                  : '') +
-              '</div>';
-            }).join('')
-          : '<p class="empty">No stops assigned.</p>') +
-        '<div style="margin-top:10px">' +
-          /* A DISABLED BUTTON THAT DOES NOT SAY WHY IS A DEAD END
-             (5.0H.22, Part 11).
-
-             This greyed out whenever no order was selected, with nothing
-             anywhere saying that picking one from the list above is what makes
-             it work. The button now says what it is waiting for, which is both
-             the explanation and the instruction. */
-          '<button type="button" class="btn btn--primary btn--sm" data-assign="' + esc(drv.id) + '"' +
-            (state.selectedOrderId ? '' : ' disabled') + '>' +
-            (state.selectedOrderId
-              ? 'ASSIGN SELECTED ORDER'
-              : 'PICK AN ORDER ABOVE FIRST') + '</button>' +
-          (stops.length
-            ? '<button type="button" class="btn btn--quiet btn--sm" data-approve="' + esc(drv.id) + '">' +
-                'WHY NOT APPROVE JUST THIS ROUTE?</button>'
-            : '') +
-        '</div>' +
-      '</div>';
-    }).join('');
-
-    var box = el('board');
-    box.innerHTML = state.drivers.length ? html
-      : '<p class="empty">No active drivers. Create one with the dev seed script.</p>';
-
-    Array.prototype.forEach.call(box.querySelectorAll('[data-assign]'), function (btn) {
-      btn.addEventListener('click', function () { assignSelected(btn.getAttribute('data-assign'), byDriver); });
-    });
-    Array.prototype.forEach.call(box.querySelectorAll('[data-move]'), function (btn) {
-      btn.addEventListener('click', function () {
-        var routeId = btn.getAttribute('data-route');
-        var idx = parseInt(btn.getAttribute('data-idx'), 10);
-        var dir = btn.getAttribute('data-move') === 'up' ? -1 : 1;
-        var detail = null;
-        Object.keys(byDriver).forEach(function (k) {
-          if (byDriver[k] && byDriver[k].route && byDriver[k].route.id === routeId) detail = byDriver[k];
-        });
-        if (!detail) return;
-        moveStop(detail, idx, idx + dir);
-      });
-    });
-    /* THE SINGLE-ROUTE APPROVE BUTTON IS GONE.
-
-       It called /api/operator/routes/:id/approve, which updates stops, orders
-       and the route one statement at a time with no stale-input check, no
-       idempotency key, no protected-work check and no transaction. Every
-       protection built into the whole-day commit was bypassed by the button
-       sitting right next to it.
-
-       Rather than build a second commit service to the same standard for a
-       workflow nobody asked for, the manual path now does what it always really
-       was: arrange the stops by hand, then approve the DAY through the one safe
-       service. The board says so where the button used to be. */
-    Array.prototype.forEach.call(box.querySelectorAll('[data-approve]'), function (btn) {
-      btn.addEventListener('click', function () {
-        openInfo('Approve the whole day instead',
-          'Approving one route on its own skipped every safety check the day approval does — ' +
-          'it could not tell whether a driver had withdrawn, could not protect a stop somebody ' +
-          'had already delivered, and left the day half-changed if anything failed partway.\n\n' +
-          'Arrange the stops here, then scroll up: the panel will show YOUR ARRANGEMENT, ' +
-          'and APPROVE & SEND approves exactly that — every driver together, or none of them.');
-      });
-    });
-  }
+     They are deleted rather than repaired because the cards above the
+     disclosure already show unassigned orders and the day by driver, and
+     because `paintBoard` did `el('board').innerHTML` with no null guard — a
+     crash waiting for whoever wired it back up. The two-tap assign flow they
+     implemented lives on in the assignment board; nothing else in this file
+     produces `data-assign`, `data-move`, or a selectable order card. */
 
   /* Swap two stops and rewrite every sequence from 1. The route drops back to
      needing approval, which is the existing behaviour for any stop edit — the
@@ -5800,6 +6026,9 @@
       return setDriverAvailability(t.getAttribute('data-driver'),
                                    t.getAttribute('data-response'));
     }
+    if (act === 'truck-pick') {
+      return setDayTruck(t.getAttribute('data-driver'), t.getAttribute('data-truck'));
+    }
     if (act === 'ask-drivers') return openAskDriversSheet();
     if (act === 'ask-truck') return openAskTruckSheet(t.getAttribute('data-driver'));
     if (act === 'suggest-reassignment') return suggestReassignment();
@@ -5888,8 +6117,16 @@
        above it already said, in English, what is about to happen. */
     if (act === 'stage-go') {
       var stage = t.getAttribute('data-stage');
+      /* THE TAP THAT CAUSED THE CONTRADICTION (5.0H.56 continuation, Item 1).
+
+         This assigned `state.routeDate` and then navigated. The heading was
+         rendered from the new day, the field from the new day — and any request
+         already in flight for the PREVIOUS day landed afterwards and painted
+         its answer underneath. Setting the date before `render()` is still
+         right; doing it through the one writer is what makes the rest of the
+         screen follow. */
       var sat = state.todayData && state.todayData.saturday;
-      if (sat && sat.date) state.routeDate = sat.date;
+      if (sat && sat.date) adoptRouteDate(sat.date);
       if (stage === 'CLOSE_MONEY') { state.screen = 'money'; render(); return; }
       state.screen = 'routes';
       state.stageIntent = stage;
@@ -6135,7 +6372,7 @@
           'complete cost of doing business, and it is not profit.</p>' +
       '</section>';
     /* Neither answer has arrived yet, so neither may be claimed. */
-    state.moneyTotals = null; state.moneyOpen = null;
+    state.moneyTotals = null; state.moneyOpen = null; state.moneyOwedDisplay = null;
     loadRevenue();
     loadMoney(state.routeDate);
     loadExpenses();
@@ -6164,12 +6401,55 @@
         '<p class="sub">Every delivery that has been made has been paid for.</p>' +
       '</section>';
     }
-    /* Anything open, whichever side it came from, says so and sends you down. */
+    /* MONEY OWED IS MONEY OWED (5.0H.56, Part 31).
+     *
+     * This said "N deliveries still to settle" and then "Nothing is outstanding
+     * for 2026" directly above two unpaid deliveries worth $404. Both halves
+     * were true of different things — the revenue card counts one calendar
+     * year, the list does not — and together they read as the app telling Harlan
+     * he is owed nothing while showing him what he is owed.
+     *
+     * So the amount leads, because that is the fact he acts on, and the year
+     * scoping is stated as the footnote it actually is. */
     if (!out && open) {
+      /* TWO NUMBERS, BECAUSE THEY ARE TWO JOBS
+         (5.0H.56 continuation, Item 8).
+
+         Part 31 fixed the contradiction — "Nothing is outstanding" above $404
+         of unpaid deliveries — by leading with the amount. That was right and
+         it was not enough: one combined figure still mixes money a customer
+         will hand over next week with money from months ago that nobody is
+         going to collect in cash.
+
+         Harlan does two different things with those. The recent one he chases.
+         The old one he sits down and settles: rings them, writes it off, or
+         finds the payment that was never recorded. So the card names both,
+         and the recent number is the headline because it is the one that
+         changes this week. */
+      var now = state.moneyOwedNowDisplay;
+      var old = state.moneyToSortOutDisplay;
+      var oldN = state.moneyToSortOutCount || 0;
+      var hasNow = now && now !== '0.00';
+      var hasOld = oldN > 0 && old && old !== '0.00';
+
       return '<section class="card card--stage">' +
-        '<h2>' + open + ' deliver' + (open === 1 ? 'y' : 'ies') + ' still to settle</h2>' +
-        '<p class="sub">Nothing is outstanding for ' + esc(String((t && t.year) || 'this year')) +
-          ', but the deliveries below have not been reconciled. They are listed worst first.</p>' +
+        '<h2>' + (hasNow ? '$' + esc(now) + ' to collect' :
+                  hasOld ? 'Nothing new to collect' :
+                  open + ' deliver' + (open === 1 ? 'y' : 'ies') + ' still to settle') + '</h2>' +
+        (hasNow
+          ? '<p class="stage-when">From the last month of Saturdays. ' +
+              'Listed below, worst first.</p>'
+          : '<p class="stage-when">Every recent delivery has been paid for.</p>') +
+        (hasOld
+          ? '<p class="sub"><strong>Separately: $' + esc(old) + ' across ' + oldN +
+              ' older deliver' + (oldN === 1 ? 'y' : 'ies') + '.</strong> ' +
+              'Those are old enough that they are probably a record that never ' +
+              'got closed rather than somebody who still owes you. They need ' +
+              'sorting out, not chasing.</p>'
+          : '') +
+        '<p class="sub">The ' + esc(String((t && t.year) || 'this year')) +
+          ' totals further down count that calendar year only. That is why they ' +
+          'can read $0.00 while this is outstanding.</p>' +
       '</section>';
     }
     return '<section class="card card--stage">' +
@@ -6256,10 +6536,41 @@
     });
   }
 
+  /* A REVENUE ROW'S STATE, IN WORDS (5.0H.56 continuation).
+
+     The fallback branch below rendered `r.status` straight onto the pill, so a
+     row could show Harlan AWAITING_CONFIRMATION or ALREADY_IMPORTED — the
+     stored code, underscores and all. Every other state on this screen is a
+     sentence; these were the ones nobody had translated because the common
+     case, RECEIVED, was handled by name and the rest fell through. */
+  /* A review match's state, in words. NEEDS_REVIEW and EXACT_UNIQUE were being
+     rendered as stored — the same defect as the revenue pill above, on a table
+     Harlan reads when he is deciding whether a driver earned a $5 bonus. */
+  var REVIEW_MATCH_WORDS = {
+    MATCHED: 'Matched',
+    NEEDS_REVIEW: 'Needs your eye',
+    EXACT_UNIQUE: 'Exact match',
+    REJECTED: 'Not a match',
+    EARNED: 'Bonus earned',
+    COMPLETE: 'Done',
+    VOID: 'Voided'
+  };
+
+  var REVENUE_WORDS = {
+    RECEIVED: 'Received',
+    UNPAID: 'Not paid yet',
+    PARTIAL: 'Part paid',
+    AWAITING_CONFIRMATION: 'Waiting to be confirmed',
+    ALREADY_IMPORTED: 'Already imported',
+    IMPORTED: 'Imported',
+    VOID: 'Voided'
+  };
+
   function revenueCard(r) {
     var badge = r.needs_review ? '<span class="pill pill--bad">NEEDS REVIEW</span>'
       : (r.status === 'RECEIVED' ? '<span class="pill pill--assigned">RECEIVED</span>'
-        : '<span class="pill pill--warn">' + esc(r.status) + '</span>');
+        : '<span class="pill pill--warn">' +
+            esc(plainWords(REVENUE_WORDS, r.status)) + '</span>');
     return '<div class="rowcard">' +
       '<div class="rowcard-top"><strong>' + esc(r.customer_name || r.description || 'Revenue') + '</strong>' +
         '<span>$' + esc(r.amount_display) + '</span></div>' +
@@ -6488,6 +6799,51 @@
       .then(function (d) {
         var s = d.summary;
         state.moneyOpen = (d.needs_action_now || []).length;
+        /* What is actually owed on those rows, so the headline can lead with
+           the number rather than a count. */
+        var owedCents = (d.needs_action_now || []).reduce(function (n, r) {
+          var due = Number(r.due_cents);
+          var got = Number(r.verified_cents || 0);
+          return n + (Number.isFinite(due) ? Math.max(0, due - (Number.isFinite(got) ? got : 0)) : 0);
+        }, 0);
+        state.moneyOwedDisplay = owedCents > 0 ? (owedCents / 100).toFixed(2) : null;
+
+        /* TWO DIFFERENT PROBLEMS, WHICH THIS SCREEN USED TO PILE INTO ONE LIST
+           (5.0H.56 continuation, Item 8).
+
+           A delivery from last Saturday that has not been paid for is money
+           somebody owes HSF, and the job is to go and get it. A delivery from
+           four months ago sitting in the same list is almost never that — it is
+           paperwork that never got closed, and the job is to work out what
+           actually happened and write it down.
+
+           Putting them together produced the headline nobody could act on: a
+           big outstanding figure that is mostly ancient, so it never goes down,
+           so it stops meaning anything. Splitting them costs nothing and
+           changes no accounting: every row is still the same row with the same
+           amount and the same three buttons. What changes is which pile it is
+           in and what the words above the pile ask Harlan to do.
+
+           THIRTY DAYS is the line, because it is roughly a month of Saturdays.
+           A row older than that has survived four chances to be collected in
+           person, which is the evidence that it is not going to be. */
+        var STALE_DAYS = 30;
+        var todayMs = new Date(todayIso() + 'T12:00:00').getTime();
+        var ageDays = function (r) {
+          var t = new Date(String(r.route_date || '') + 'T12:00:00').getTime();
+          return isFinite(t) ? Math.round((todayMs - t) / 86400000) : 0;
+        };
+        var owedNow = (d.needs_action_now || []).filter(function (r) { return ageDays(r) <= STALE_DAYS; });
+        var toSortOut = (d.needs_action_now || []).filter(function (r) { return ageDays(r) > STALE_DAYS; });
+        var sumOf = function (rows) {
+          return rows.reduce(function (n, r) {
+            var due = Number(r.due_cents), got = Number(r.verified_cents || 0);
+            return n + (Number.isFinite(due) ? Math.max(0, due - (Number.isFinite(got) ? got : 0)) : 0);
+          }, 0);
+        };
+        state.moneyOwedNowDisplay = (sumOf(owedNow) / 100).toFixed(2);
+        state.moneyToSortOutDisplay = (sumOf(toSortOut) / 100).toFixed(2);
+        state.moneyToSortOutCount = toSortOut.length;
         paintMoneyHead();
         var bucket = function (title, rows, cls) {
           if (!rows.length) return '<div class="bucket"><h3>' + title + ' (0)</h3><p class="empty">Nothing here.</p></div>';
@@ -6517,7 +6873,14 @@
           '</div>' +
           '<p class="sub">Driver tips are never HSF revenue and never appear here.</p></section>' +
           '<section class="card">' +
-            bucket('NEEDS ACTION NOW', d.needs_action_now) +
+            /* The words say what to DO with each pile, not what state a row is
+               in. "Needs action now" was true of both and told Harlan nothing
+               about which action. */
+            bucket('GO AND COLLECT THIS — the last ' + STALE_DAYS + ' days', owedNow) +
+            (toSortOut.length
+              ? bucket('OLDER THAN ' + STALE_DAYS + ' DAYS — work out what happened',
+                       toSortOut)
+              : '') +
             bucket('RETURNING WITH DRIVER', d.returning_with_driver) +
             '<details class="det" style="margin-top:16px"><summary>RECONCILED (' + d.reconciled.length + ') — collapsed because it is fine</summary>' +
               bucket('Reconciled', d.reconciled) + '</details>' +
@@ -7680,7 +8043,8 @@
           ? '<table class="grid" style="margin-top:12px"><tr><th>Reviewer</th><th>Rating</th><th>Status</th><th>Driver</th><th>Credit</th></tr>' +
             d.matches.map(function (m) {
               return '<tr><td>' + esc(m.reviewer_name) + '</td><td>' + esc(m.rating || '—') + '</td>' +
-                '<td><span class="pill ' + (m.status === 'MATCHED' ? 'pill--assigned' : 'pill--warn') + '">' + esc(m.status) + '</span>' +
+                '<td><span class="pill ' + (m.status === 'MATCHED' ? 'pill--assigned' : 'pill--warn') + '">' +
+                  esc(plainWords(REVIEW_MATCH_WORDS, m.status)) + '</span>' +
                   (m.confidence ? ' <span class="pill">' + esc(m.confidence) + '</span>' : '') + '</td>' +
                 '<td>' + esc(m.driver_name || '—') + '</td>' +
                 '<td>' + (m.bonus_id ? '$' + ((m.amount_cents || 0) / 100).toFixed(2) : '—') + '</td></tr>';

@@ -25,7 +25,7 @@ import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
 import { readItems, itemsSummary, canonicalPricing } from '../../_lib/order-items.mjs';
-import { trucksByDriver, readiness } from '../../_lib/trucks.mjs';
+import { trucksByDriver, allTrucksByDriver, describeTruck, readiness } from '../../_lib/trucks.mjs';
 import { readinessForDrivers } from '../../_lib/readiness.mjs';
 import { packLoads } from '../../_lib/loads.mjs';
 import { checkCommitments } from '../../_lib/commitments.mjs';
@@ -119,7 +119,16 @@ export const onRequestGet = handler(async (context) => {
       ORDER BY d.display_name`
   ).bind(date).all();
 
-  const trucks = await trucksByDriver(db);
+  const trucks = await trucksByDriver(db, { date });
+  /* WHAT EACH DRIVER COULD BRING (5.0H.56 continuation, Item 2).
+
+     `trucks` is what they ARE bringing — one truck, or nothing when a driver
+     has several and nobody has chosen. That is the right input for capacity and
+     it is deliberately empty in the ambiguous case. But the screen has to ASK
+     the question, and a question needs its options, so the full list comes
+     along too. Almost every driver has one truck and will never see any of
+     this. */
+  const allTrucks = await allTrucksByDriver(db, {});
 
   /* ---- shape each order once ---- */
   const cards = [];
@@ -239,6 +248,8 @@ export const onRequestGet = handler(async (context) => {
   const driverRows = [];
   for (const d of drivers) {
     const truck = trucks.get(d.id) || null;
+    const myTrucks = allTrucks.get(d.id) || [];
+    const needsTruckChoice = myTrucks.length > 1 && !truck;
     const r = readiness(truck);
     const load = loadByDriver.get(d.id) || { je: 0, stops: 0, minutes: 0 };
     const rdy = readinessByDriver.get(d.id) || { ready: false, summary: 'Not checked yet.' };
@@ -258,7 +269,16 @@ export const onRequestGet = handler(async (context) => {
       blockers.push({ kind: 'PHONE', what: 'No connected phone',
         who: 'They ask for access; you approve it', action: 'CONNECT PHONE' });
     }
-    if (!r.ready) {
+    if (needsTruckChoice) {
+      /* ONE EXTRA CHOICE, AND ONLY FOR THE DRIVER WHO HAS ONE TO MAKE. This
+         replaces the generic truck blocker because "no truck" is the wrong
+         sentence for somebody who has two — it reads as a missing record when
+         the missing thing is an answer. */
+      blockers.push({ kind: 'TRUCK_CHOICE',
+        what: 'Has ' + myTrucks.length + ' trucks — nobody has said which one is coming',
+        who: 'You pick it, or the driver confirms it at the barn',
+        action: 'PICK THE TRUCK' });
+    } else if (!r.ready) {
       blockers.push({ kind: 'TRUCK', what: r.what, who: r.who, action: r.action });
     }
 
@@ -285,6 +305,16 @@ export const onRequestGet = handler(async (context) => {
       connected: !!d.connected_devices,
       truck_evidence: r.evidence,
       capacity_juniors: capacity,
+      /* THE ONE EXTRA QUESTION, and the answer if it has been given. A driver
+         with one truck gets `truck_choices: null` and nothing changes for
+         them. */
+      truck_id: truck ? truck.id : null,
+      truck_described_as: truck ? describeTruck(truck) : null,
+      needs_truck_choice: needsTruckChoice,
+      truck_choices: myTrucks.length > 1
+        ? myTrucks.map((t) => ({ id: t.id, described_as: describeTruck(t),
+                                 chosen: !!(truck && truck.id === t.id) }))
+        : null,
       assigned_je: Math.round(load.je * 100) / 100,
       assigned_stops: load.stops,
       /* Load bands the Operator can see BEFORE assigning one more. */

@@ -375,6 +375,36 @@ body {
   background: var(--card);
   padding-top: 10px;
   margin-top: 4px;
+  /* OPAQUE, AND SEPARATED. A sticky bar with a transparent edge lets the field
+     scrolling under it show through, which reads as a rendering fault rather
+     than as a bar. */
+  border-top: 1px solid var(--line, #eef0f3);
+  box-shadow: 0 -8px 12px -8px rgba(0, 0, 0, .10);
+}
+
+/* NOTHING SCROLLS TO A PLACE THE STICKY BAR COVERS
+   (5.0H.56 continuation, Item 6).
+
+   CREATE ORDER stays on screen while the form scrolls under it, which is right
+   — it is the thing a person is trying to reach. What is not right is a field
+   scrolling to a position the bar is sitting on: `scrollIntoView` and the
+   browser's own focus scrolling both aim for the viewport edge, and the bar is
+   ON that edge.
+
+   `scroll-margin-bottom` moves the target the scroll aims at, so a focused
+   field, the red message under it, and the last field in the form all come to
+   rest above the bar rather than behind it. The value clears the bar at its
+   tallest — two 44pt buttons, padding and the home indicator — because a
+   number that only works on one phone is not a fix.
+
+   The top margin is the sheet's own sticky header, which has the same problem
+   at the other edge. */
+.sheet .field,
+.sheet .fieldmsg,
+.sheet label,
+.sheet .pkgline {
+  scroll-margin-bottom: calc(96px + var(--safe-bottom, 0px));
+  scroll-margin-top: 76px;
 }
 
 /* Anything positioned from the top by script gets the inset too — see the
@@ -1040,6 +1070,28 @@ body.mp-body-locked { overflow: hidden; }
    geometry suite holds for the whole product. */
 .drow-b .btn { min-width: 60px; min-height: 44px; }
 .decide-n { margin-top: 10px; }
+
+/* WHICH TRUCK, FOR THE ONE DRIVER WHO HAS A CHOICE (5.0H.56 continuation).
+
+   It takes the full width under the driver's name rather than squeezing into
+   the YES/NO row, because a truck is named in words — "2018 Nissan Frontier",
+   "Dad's Silverado" — and two of those do not fit beside two buttons on a
+   375px phone. Wrapping the row instead keeps both truck names readable and
+   keeps every target at the same 44pt the rest of the app meets. */
+.drow { flex-wrap: wrap; }
+.trkpick {
+  flex: 1 0 100%;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin: 8px 0 2px; padding: 8px 10px;
+  background: var(--tint, #f6f7f9); border-radius: 10px;
+  border-left: 3px solid var(--brand, #b3122b);
+}
+/* Answered, so it stops asking. It stays on screen because "which truck is
+   Lowell bringing" is worth being able to read back, and worth being able to
+   change without hunting for the control that set it. */
+.trkpick--done { border-left-color: var(--ok, #1a7f37); background: transparent; padding-left: 10px; }
+.trkpick-q { font-size: 13px; font-weight: 700; color: var(--muted); flex: 0 0 auto; }
+.trkpick .btn { min-height: 44px; flex: 1 1 auto; }
 
 /* The date and the tools no longer compete with the decision above them. */
 .utilrow { align-items: flex-end; }

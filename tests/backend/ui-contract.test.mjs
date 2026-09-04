@@ -374,9 +374,40 @@ console.log('\n== no internal vocabulary reaches the screen ==');
   ok('  with a translation for each kind a driver can report',
     /UNPAID:/.test(op) && /PAYMENT_MISMATCH:/.test(op) &&
     /ORDER_CHANGE_AFFECTS_PLAN:/.test(op) && /DAMAGE:/.test(op));
-  ok('stop flags are words, not enum values',
-    /plainWords\(FLAG_WORDS, f\)/.test(op) &&
-    /ABSENT_NO_PLACEMENT: 'Nobody home/.test(op));
+  /* THIS RULE USED TO GUARD DEAD CODE (found 5.0H.56 continuation).
+
+     It asserted `plainWords(FLAG_WORDS, f)` and the ABSENT_NO_PLACEMENT
+     translation. Both lived only in `paintBoard` — an unreachable painter for
+     one of the two cards that said "Loading…" forever — and the server's
+     assignment board has never sent stop flags at all. So the rule passed for
+     as long as the dead code holding its strings existed, and failed the moment
+     that code was deleted, without anything a person can see having changed.
+
+     A rule that guards unreachable code guards nothing. What it was always
+     trying to say is the line below: no stored enum reaches the screen. That is
+     asserted against what the file actually renders, so deleting a screen can
+     no longer break it and adding one cannot escape it. */
+  const rendered = op.match(/esc\([A-Za-z_.]+\)/g) || [];
+  const rawEnum = rendered.filter((x) =>
+    /\.(flag|status|state|type|kind)s?\)$/i.test(x) &&
+    !/plainWords|Words\(|Label|Text|Display|_display|words/i.test(x))
+    /* `data-*` attributes are how a control carries its own identity back to
+       the handler that reads it. They are never seen, so they are not a
+       translation problem — the rule is about what a person reads. */
+    .filter((x) => !new RegExp('data-[a-z]+="\'\\s*\\+\\s*' +
+      x.replace(/[.()]/g, '\\$&')).test(op));
+  /* ONE EXCEPTION, STATED BY NAME. The driver-readiness pill renders
+     `r.status`, and the server sets that field to the literal strings 'READY'
+     and 'NOT READY' — it is already the sentence, so translating it again
+     would only add a second place for the two to disagree. Named here rather
+     than pattern-matched away, so a third value appearing on that endpoint
+     shows up as a failure. */
+  const allowed = new Set(['esc(r.status)']);
+  const offenders = rawEnum.filter((x) => !allowed.has(x));
+  ok('no stored enum is rendered straight to the screen',
+    offenders.length === 0, offenders.slice(0, 6));
+  ok('  and the translation helper is still the way codes become words',
+    /function plainWords\(/.test(op) && /plainWords\(PROBLEM_WORDS/.test(op));
   ok('a driver\'s training state is translated everywhere, not just on three screens',
     !/esc\(drv\.training_status\)/.test(op) && /trainingWords/.test(op));
 
@@ -407,9 +438,24 @@ console.log('\n== no internal vocabulary reaches the screen ==');
   ok('a money line does not carry a standards revision number',
     !/standards rev '/.test(op));
 
-  /* Part 11: a disabled control must say what it is waiting for. */
-  ok('the assign button says what it needs rather than just greying out',
-    /PICK AN ORDER ABOVE FIRST/.test(op));
+  /* Part 11: A DISABLED CONTROL MUST SAY WHAT IT IS WAITING FOR.
+
+     The original spelling of this rule looked for "PICK AN ORDER ABOVE FIRST",
+     the label on a greyed-out assign button in a screen that selected an order
+     in one region and assigned it in another. That screen is gone: assignment
+     is now two taps that start ON the customer — ASSIGN DRIVER opens the
+     picker — so there is no disabled control left to explain, and the phrase
+     survived only inside the dead painter that used to draw it.
+
+     The intent survives the screen, so it is asserted against the screen that
+     exists: the control is always live and says which of the two things it
+     does, and a customer who cannot be assigned carries the reason and the
+     repair in words beside them rather than a button that does nothing. */
+  ok('the assign control says which of the two things it does',
+    /'ASSIGN DRIVER' : 'MOVE TO ANOTHER DRIVER'/.test(op));
+  ok('  and a blocked customer carries the reason and the repair, not a dead button',
+    /blocker-line/.test(op) && /esc\(o\.blocker\.what\)/.test(op) &&
+    /esc\(o\.blocker\.action\)/.test(op));
 }
 
 /* ==========================================================================

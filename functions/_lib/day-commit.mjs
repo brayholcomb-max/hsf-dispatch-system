@@ -36,7 +36,8 @@
 import { newId, nowIso, selectIn } from './db.mjs';
 import { sha256Hex } from './auth.mjs';
 import { operationalSnapshot } from './orders.mjs';
-import { capacityOf, capacityDetail, trucksByDriver } from './trucks.mjs';
+import { capacityOf, capacityDetail, trucksByDriver, allTrucksByDriver,
+         describeTruck } from './trucks.mjs';
 import { juniorEquivalent, defaultAssumptions, serviceMinutesForItems,
          serviceMinutesFor } from './optimizer/adapter.mjs';
 import { packLoads } from './loads.mjs';
@@ -473,7 +474,13 @@ export async function preflight(db, { date, assignments, manual = false }) {
      with the time, so nobody can say they were not told. */
   const pfStd = await getActiveStandards(db);
   const pfAssumptions = defaultAssumptions();
-  const pfTrucks = await trucksByDriver(db);
+  const pfTrucks = await trucksByDriver(db, { date });
+  /* What each driver COULD bring, so a refusal can name the actual choice
+     rather than telling somebody to go and look it up. */
+  const pfAllTrucks = await allTrucksByDriver(db, {});
+  const { results: pfDrvRows = [] } = await db.prepare(
+    `SELECT id, display_name FROM drivers`).all();
+  const drvName = new Map(pfDrvRows.map((d) => [d.id, d.display_name]));
   const pfItems = new Map();
   for (let i = 0; i < ids.length; i += 80) {
     const slice = ids.slice(i, i + 80);
@@ -509,6 +516,37 @@ export async function preflight(db, { date, assignments, manual = false }) {
       .filter(Boolean);
     if (!mine.length) continue;
     const truck = pfTrucks.get(String(a.driver_id || '').trim()) || null;
+
+    /* NO RESOLVED TRUCK, NO APPROVAL (5.0H.56 continuation, Item 2).
+
+       `trucksByDriver` returns nothing for a driver who has several trucks and
+       no choice recorded for this day — that is the whole point of it, and
+       everything upstream is built to fail closed rather than pick one. This is
+       the last gate before drivers are dispatched, and it was the one place
+       where an unresolved truck did not stop anything: `capacityOf(null)` is
+       null, and `packLoads` with a null capacity does not refuse.
+
+       Approving here would send a driver a route planned against no truck at
+       all. Refused by name, with the question that answers it. */
+    if (!truck) {
+      const who = drvName.get(String(a.driver_id || '').trim()) || a.driver_id;
+      const opts = (pfAllTrucks.get(String(a.driver_id || '').trim()) || []);
+      problems.push({
+        kind: opts.length > 1 ? 'TRUCK_NOT_CHOSEN' : 'NO_TRUCK_FOR_DRIVER',
+        driver_id: a.driver_id,
+        customer_name: null,
+        what: opts.length > 1
+          ? who + ' has ' + opts.length + ' trucks and nobody has said which one is ' +
+            'coming on ' + date + '. The route was planned against no truck at all.'
+          : who + ' has ' + (mine.length === 1 ? '1 customer' : mine.length + ' customers') +
+            ' on this day and no truck on file. There is nothing to load.',
+        action: opts.length > 1
+          ? 'Pick the truck: ' + opts.map((t) => describeTruck(t)).join(' or ') + '.'
+          : 'Add ' + who + "'s truck, or move these customers to another driver."
+      });
+      continue;
+    }
+
     const packed = packLoads(
       mine.map((o) => ({ id: o.id, je: pfJe(o) })), capacityOf(truck));
 
@@ -628,7 +666,7 @@ export async function buildCommit(db, { date, assignments, actorId }) {
   const std = await getActiveStandards(db);
   /* Evidenced truck capacity per driver, read once — the load bands below are
      computed from it and from nothing else. */
-  const truckByDriver = await trucksByDriver(db);
+  const truckByDriver = await trucksByDriver(db, { date });
   const statements = [];
   const committedState = { delivery_date: date, routes: [] };
 
@@ -900,12 +938,17 @@ export async function buildCommit(db, { date, assignments, actorId }) {
     statements.push(db.prepare(
       `UPDATE routes SET load_count = ?, capacity_je = ?,
               approved_capacity_je = ?, approved_capacity_basis = ?,
-              approved_capacity_model_rev = ?, approved_truck_id = ?
+              approved_capacity_model_rev = ?, approved_truck_id = ?,
+              approved_truck_described_as = ?
         WHERE id = ?`
     ).bind(maxLoad, bandCapacity, bandCapacity,
       capDetail.basis || 'UNKNOWN',
       (bandTruck && bandTruck.capacity_model_rev) || null,
       (bandTruck && bandTruck.id) || null,
+      /* WHICH truck, in words. Now that a driver can have two, an id alone
+         leaves a person reading the history unable to tell whether Saturday was
+         approved against the Frontier or the Silverado. */
+      (bandTruck && describeTruck(bandTruck)) || null,
       routeId));
 
     /* THE ROUTE-LEVEL BASELINE (5.0H.44).

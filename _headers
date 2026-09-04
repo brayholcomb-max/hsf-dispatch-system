@@ -1,0 +1,44 @@
+# HSF response headers (5.0H.56, Parts 36-37)
+#
+# WHAT WAS ACTUALLY LIVE BEFORE THIS FILE: `x-content-type-options: nosniff` and
+# `referrer-policy: strict-origin-when-cross-origin`, both from Cloudflare's own
+# defaults. Nothing else. That was checked against the deployed site rather than
+# inferred from the repository, because the repository had no headers file at
+# all and inferring would have found nothing to infer from.
+#
+# THE ONE THAT MATTERS MOST is frame-ancestors. Neither app has any reason to be
+# inside somebody else's iframe, and both contain one-tap destructive controls —
+# SEND THE CHANGE, REVOKE DEVICE, MARK PAID. A clickjacking overlay is the
+# cheapest attack there is against a screen like that.
+#
+# CSP IS WRITTEN EXPLICITLY, NOT WITH unsafe-*. The two things that would
+# normally push a project into `unsafe-inline` are handled by name:
+#
+#   the Driver app's inline boot script   allowed by its sha256 hash, so if the
+#                                         script changes the hash must be
+#                                         updated deliberately — see below
+#   Google Maps                           its own script, tile, font and image
+#                                         origins are listed one at a time
+#
+# WHAT MUST NOT BREAK, and is covered by the directives below:
+#   the service worker (worker-src)       offline is the Driver app's whole point
+#   the PWA manifest (manifest-src)       installing to a home screen
+#   driver geolocation                    Permissions-Policy keeps it for self
+#   the map                               script/img/style/connect for Google
+#   the API                               same-origin connect-src
+#
+# IF THE INLINE BOOT SCRIPT IN index.html CHANGES, its hash changes and the
+# Driver app will not boot. Recompute with:
+#   node -e "const fs=require('fs'),c=require('crypto');
+#            const m=fs.readFileSync('index.html','utf8').match(/<script>([\s\S]*?)<\/script>/);
+#            console.log('sha256-'+c.createHash('sha256').update(m[1]).digest('base64'))"
+# `tests/backend/auth-posture.test.mjs` fails if the hash and the file drift
+# apart, so this cannot rot silently.
+
+/*
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: geolocation=(self), camera=(), microphone=(), payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=(), interest-cohort=()
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' 'sha256-jR1OAoMNhJzLiZe8iIfJY3YX/LgzTFWOb7yLWo4UVOw=' https://maps.googleapis.com https://maps.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https://maps.googleapis.com https://maps.gstatic.com https://*.googleapis.com https://*.gstatic.com https://*.ggpht.com; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' https://maps.googleapis.com https://*.googleapis.com; worker-src 'self'; manifest-src 'self'; frame-src 'none'

@@ -16,6 +16,7 @@
  */
 
 import { getActiveStandards } from './standards.mjs';
+import { allTrucksByDriver, trucksByDriver, describeTruck } from './trucks.mjs';
 
 import { buildOptInput, recommendPlan, defaultAssumptions, juniorEquivalent }
   from './optimizer/adapter.mjs';
@@ -116,9 +117,45 @@ export async function loadInputs(db, date) {
     yesIds.has(d.id) &&
     (d.role === null || d.role === undefined || d.role === 'DRIVER' || d.role === 'BOTH'));
 
-  const { results: trucks = [] } = await db.prepare(
-    `SELECT * FROM trucks WHERE active = 1 AND practice_session_id IS NULL`
-  ).all();
+  /* THE TRUCK FOR THIS DAY, NOT EVERY TRUCK ON FILE (5.0H.56 continuation,
+     Item 2).
+
+     This read every active truck and handed the list to the optimizer, which
+     kept the FIRST row it saw per driver. That was correct while a driver could
+     only have one truck. It is not correct now: one driver has his own Frontier
+     and access to his father's Silverado, and "whichever row SQLite returned
+     first" would plan Saturday against a truck he may not be bringing — and the
+     two have materially different beds, so the error is a real overload or a
+     real reload, not a cosmetic one.
+
+     `trucksByDriver` with a date resolves each driver to the truck chosen for
+     that day, or to their only truck when they have one, and DELIBERATELY
+     RESOLVES TO NOTHING when a driver has several and nobody has said which.
+     A driver with no resolved truck has no capacity, and the optimizer already
+     refuses to plan a driver it cannot answer for — so the day fails closed and
+     names the missing choice instead of guessing at it.
+
+     `allTrucks` is kept alongside for the screens that must show what a driver
+     COULD bring in order to ask the question. */
+  const allTrucks = await allTrucksByDriver(db, {});
+  const dayTruck = await trucksByDriver(db, { date });
+  const trucks = [];
+  for (const t of dayTruck.values()) trucks.push(t);
+
+  /* WHO STILL NEEDS TO BE ASKED. Named here, once, so the plan, the assignment
+     board and day-commit all read the same answer rather than each deciding
+     for itself what an unresolved driver means. */
+  const truckChoicesNeeded = [];
+  for (const d of drivers) {
+    const list = allTrucks.get(d.id) || [];
+    if (list.length > 1 && !dayTruck.has(d.id)) {
+      truckChoicesNeeded.push({
+        driver_id: d.id,
+        display_name: d.display_name,
+        options: list.map((t) => ({ id: t.id, described_as: describeTruck(t) }))
+      });
+    }
+  }
 
   /* MIXED ITEMS (0018): each candidate carries its item rows and an
      item-derived junior-equivalent total. A legacy order with no items keeps
@@ -156,7 +193,8 @@ export async function loadInputs(db, date) {
         : null;
     }
   }
-  return { std, orders, drivers, planDrivers, availability: yes, availAll, trucks };
+  return { std, orders, drivers, planDrivers, availability: yes, availAll, trucks,
+           allTrucks, dayTruck, truckChoicesNeeded };
 }
 
 /* THE ONE TRAVEL MATRIX REQUEST, on the one gate.

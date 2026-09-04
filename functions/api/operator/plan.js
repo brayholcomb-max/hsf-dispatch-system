@@ -50,13 +50,41 @@ async function committedMissingInputs(db, date) {
     const inputs = await loadInputs(db, date);
     return missingInputs({
       orders: inputs.orders, planDrivers: inputs.planDrivers, trucks: inputs.trucks,
+      truckChoicesNeeded: inputs.truckChoicesNeeded,
       availAll: inputs.availAll, drivers: inputs.drivers
     });
   } catch { return []; }
 }
 
-function missingInputs({ orders, planDrivers, trucks, availAll, drivers }) {
+function missingInputs({ orders, planDrivers, trucks, availAll, drivers, truckChoicesNeeded }) {
   const items = [];
+
+  /* NOBODY HAS SAID WHICH TRUCK (5.0H.56 continuation, Item 2).
+
+     A driver with two trucks and no choice for this day has no capacity, so the
+     optimizer leaves them out entirely. Without this blocker that reads as
+     "Lowell wasn't needed today" rather than "nobody answered a question", and
+     the day quietly plans around a driver who is available.
+
+     It is HIGH because it removes a whole driver from Saturday, and because the
+     answer takes one tap. */
+  const needChoice = truckChoicesNeeded || [];
+  const availableNeedChoice = needChoice.filter((c) =>
+    (planDrivers || []).some((d) => d.id === c.driver_id));
+  if (availableNeedChoice.length) {
+    items.push({
+      kind: 'TRUCK_NOT_CHOSEN',
+      severity: 'HIGH',
+      count: availableNeedChoice.length,
+      what: availableNeedChoice.length === 1
+        ? availableNeedChoice[0].display_name + ' can drive, but has more than one truck and nobody has said which one is coming'
+        : availableNeedChoice.length + ' drivers have more than one truck and nobody has said which one is coming',
+      who: availableNeedChoice.map((c) => c.display_name),
+      do_this: 'Tap the driver on WHO CAN DRIVE and pick the truck. ' +
+        'Until then they have no capacity and get no customers.',
+      choices: availableNeedChoice
+    });
+  }
 
   const noAddress = orders.filter((o) => !String(o.address || '').trim());
   if (noAddress.length) {
@@ -486,7 +514,8 @@ export const onRequestGet = handler(async (context) => {
     }
   }
 
-  const { std, orders, drivers, planDrivers, availability, availAll, trucks } = await loadInputs(db, date);
+  const { std, orders, drivers, planDrivers, availability, availAll, trucks,
+          truckChoicesNeeded } = await loadInputs(db, date);
 
   const dayJE = orders.reduce((n, o) =>
     n + (o.items_je != null ? o.items_je : juniorEquivalent(o.package, std, o.custom_pieces)), 0);
@@ -510,7 +539,18 @@ export const onRequestGet = handler(async (context) => {
       eligibility,
       day_junior_equivalents: round2(dayJE),
       top_drivers: rankDrivers(evidence, { dayJuniorEquivalents: dayJE }),
-      coverage: { accepted: 0, pending: availAll.filter((a) => a.response === 'PENDING').length, drivers_on_file: drivers.length }
+      /* DECLINED WAS MISSING HERE, AND ONLY HERE (found 5.0H.56 continuation).
+         The Operator renders "Accepted N · pending N · declined N of N
+         drivers" from this object. Every other return path builds it with all
+         four counts; this one — the path taken whenever nobody has accepted
+         yet, which is the state Harlan looks at FIRST every Saturday — omitted
+         `declined`, so the line read "declined undefined". */
+      coverage: {
+        accepted: 0,
+        pending: availAll.filter((a) => a.response === 'PENDING').length,
+        declined: availAll.filter((a) => a.response === 'NO').length,
+        drivers_on_file: drivers.length
+      }
     });
   }
 
@@ -746,7 +786,7 @@ export const onRequestGet = handler(async (context) => {
     standards_rev: std.rev,
     plan,
     /* Shown above the approve button, not buried. */
-    missing_inputs: missingInputs({ orders, planDrivers, trucks, availAll, drivers }),
+    missing_inputs: missingInputs({ orders, planDrivers, trucks, availAll, drivers, truckChoicesNeeded }),
     top_drivers: rankDrivers(evidence, { planDeltas, dayJuniorEquivalents: dayJE }),
     coverage: {
       accepted: availability.length,
@@ -893,7 +933,7 @@ export const onRequestPost = handler(async (context) => {
   {
     const assignedDriverIds = [...new Set(
       authoritativeAssignments.map((a) => a.driver_id || a.driverId).filter(Boolean))];
-    const truckMap = await trucksByDriver(db);
+    const truckMap = await trucksByDriver(db, { date });
     const { results: driverRows = [] } = assignedDriverIds.length
       ? await db.prepare(
           `SELECT d.id, d.display_name,

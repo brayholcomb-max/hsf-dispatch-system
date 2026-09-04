@@ -358,8 +358,30 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
   });
 
   const availByDriver = new Map((availability || []).map((r) => [r.driver_id, r]));
+  /* ONE TRUCK PER DRIVER, OR NONE — NEVER "THE FIRST ONE" (5.0H.56
+     continuation, Item 2).
+
+     This kept the first row it saw per driver and dropped the rest. While a
+     driver could only have one truck that was a harmless guard against
+     duplicate rows. Now that a driver may legitimately have two, "first one
+     wins" means the planner silently chooses which of Lowell's trucks Saturday
+     is built around — and the Frontier and the Silverado do not hold the same
+     amount, so the wrong pick is a real overload or a real wasted reload.
+
+     The caller (`loadInputs`) now resolves the day's truck before this point
+     and passes exactly one per driver, or none. Two rows for one driver
+     reaching here means that resolution was bypassed, so the driver is dropped
+     rather than guessed at: no capacity means no assignment, which the day
+     blockers already explain in words. Failing closed is the only safe
+     reading — driving somebody else's truck is a permission a person gives. */
   const truckByDriver = new Map();
-  (trucks || []).forEach((t) => { if (t.driver_id && !truckByDriver.has(t.driver_id)) truckByDriver.set(t.driver_id, t); });
+  const ambiguousDrivers = new Set();
+  (trucks || []).forEach((t) => {
+    if (!t.driver_id) return;
+    if (truckByDriver.has(t.driver_id)) { ambiguousDrivers.add(t.driver_id); return; }
+    truckByDriver.set(t.driver_id, t);
+  });
+  for (const id of ambiguousDrivers) truckByDriver.delete(id);
 
   /* NO TRUCK, NO CAPACITY, NO PLAN (5.0H.12, finding B).
 

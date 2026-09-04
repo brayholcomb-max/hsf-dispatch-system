@@ -32,6 +32,7 @@ import { driverGuard } from '../../_lib/auth.mjs';
 import { newId, nowIso } from '../../_lib/db.mjs';
 import { trucksByDriver, capacityOf } from '../../_lib/trucks.mjs';
 import { recordObservation } from '../../_lib/capacity-learning.mjs';
+import { truckForDriver } from '../../_lib/trucks.mjs';
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -83,7 +84,7 @@ export const onRequestGet = handler(async (context) => {
   /* Capacity is the driver's own evidence or nothing. `capacityOf` returns null
      for UNKNOWN and this passes the null straight through — a load screen that
      invented a denominator would be the capacity lie in a new place. */
-  const truckByDriver = await trucksByDriver(db);
+  const truckByDriver = await trucksByDriver(db, { date: route.route_date });
   const liveCapacity = capacityOf(truckByDriver.get(who.driverId) || null);
   /* The route's stored capacity is what the day was BANDED against. If the
      driver has since re-measured the truck, both numbers matter: the bands
@@ -219,7 +220,22 @@ export const onRequestPost = handler(async (context) => {
   if (!routeId) return badRequest('route_id is required');
 
   const route = await db.prepare(
-    `SELECT id, driver_id, route_date, status, load_count FROM routes WHERE id = ?`
+    /* `data_mode` WAS USED HERE AND NEVER SELECTED (found 5.0H.56 continuation).
+
+       Thirty lines below, the capacity observation is written with
+       `dataMode: route.data_mode || 'PRODUCTION'`. This SELECT did not include
+       the column, so `route.data_mode` was always undefined and every
+       observation claimed PRODUCTION — which is exactly the flag
+       `ineligibleReason` reads to keep rehearsals and fixtures out of the
+       capacity model. A practice Saturday was training the real trucks.
+
+       Nothing else in this file reads it; the column was named in the write
+       and missing from the read, which is the kind of defect that leaves no
+       trace at all until somebody asks why a truck's proven floor moved on a
+       day nobody delivered anything. */
+    `SELECT id, driver_id, route_date, status, load_count, data_mode,
+            approved_truck_id, approved_truck_described_as
+       FROM routes WHERE id = ?`
   ).bind(routeId).first();
   if (!route) return notFound('No such route');
   if (route.driver_id !== who.driverId) return forbidden('That is not your route');
@@ -296,9 +312,32 @@ export const onRequestPost = handler(async (context) => {
   const je = planned ? Number(planned.je) : null;
   if ((event === 'LEFT_BARN' || event === 'LOAD_DID_NOT_FIT') && je > 0) {
     try {
-      const truck = await db.prepare(
-        `SELECT id FROM trucks WHERE driver_id = ? AND active = 1 LIMIT 1`
-      ).bind(who.driverId).first();
+      /* WHICH TRUCK LEARNED THIS (5.0H.56 continuation, Item 3).
+
+         This was `SELECT id FROM trucks WHERE driver_id = ? LIMIT 1` — the
+         first row the database happened to return. That was correct while a
+         driver had one truck. It is now the most damaging line in the file:
+         Lowell leaves the barn in his Frontier and the evidence is written
+         against his father's Silverado, or the reverse.
+
+         And this evidence is not a soft signal. Observed bounds OUTRANK the
+         geometry model by design, permanently, and a load written against the
+         wrong truck raises a floor that truck never earned — so the planner
+         will one day load a Frontier to a Silverado's proven capacity and the
+         wood will not go on. Learning from a guess is worse than not learning.
+
+         THE ROUTE ALREADY KNOWS. `approved_truck_id` was frozen onto the route
+         when the day was approved, against the truck the plan was actually
+         built for. That is the authority here, because it is the truck the
+         load was sized against. The day's choice is the fallback for routes
+         approved before that column existed, and if neither answers, NOTHING
+         is recorded — an unattributed load teaches no truck anything. */
+      let truckId = route.approved_truck_id || null;
+      if (!truckId) {
+        const resolved = await truckForDriver(db, who.driverId, { date: route.route_date });
+        truckId = resolved ? resolved.id : null;
+      }
+      const truck = truckId ? { id: truckId } : null;
       const cut = await db.prepare(
         `SELECT cutover_at FROM go_live_cutover ORDER BY cutover_at DESC LIMIT 1`
       ).first().catch(() => null);

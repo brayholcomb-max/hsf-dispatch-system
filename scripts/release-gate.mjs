@@ -168,12 +168,35 @@ async function runSuiteSupervised(name, file, category, timeoutMs) {
   await ensureServer(serverState, PORT, 'before ' + name);
   const gate = runGate(name, () => nodeSuite(file, timeoutMs), category);
 
-  if (gate.status !== 'PASS' && !(await isUp(PORT))) {
-    console.log('   ↻ dev server died during ' + name + ' — restarting and re-running once');
+  /* A SUITE THAT WAS KILLED DID NOT FAIL (5.0H.56 continuation).
+
+     The retry used to fire only when the port had stopped answering. That
+     catches the dev server dying, and misses the other half of what happens
+     under memory pressure on this machine: the SUITE is killed — Chrome is
+     reaped, or node is — while the server carries on answering. The gate then
+     recorded, for example, `FAIL browser/mobile-measure (37 passed, 0 failed)`.
+
+     Thirty-seven passed and none failed. That is not a failing suite; it is a
+     suite that stopped. Scoring it as a product failure sends somebody looking
+     for a defect that is not there, and — worse — a real failure could hide
+     behind the same shape once people learn to dismiss it.
+
+     So a non-zero exit with ZERO counted failures is treated as an interrupted
+     run and re-run once, whatever the port is doing. A suite that genuinely
+     fails reports at least one FAIL line and is never retried, so this cannot
+     paper over a real defect: it only gives back the runs the machine took. */
+  const killedNotFailed = gate.status !== 'PASS' &&
+    (gate.failed === 0 || gate.failed === null || gate.failed === undefined);
+  const serverGone = !(await isUp(PORT));
+
+  if (gate.status !== 'PASS' && (serverGone || killedNotFailed)) {
+    console.log('   ↻ ' + (serverGone ? 'dev server died' : 'suite was interrupted with no failures') +
+                ' during ' + name + ' — restarting and re-running once');
     gates.pop();
     await ensureServer(serverState, PORT, 'died during ' + name);
     const retry = runGate(name, () => nodeSuite(file, timeoutMs), category);
     retry.rerun_after_server_restart = true;
+    retry.rerun_reason = serverGone ? 'SERVER_DIED' : 'SUITE_INTERRUPTED';
     return retry;
   }
   return gate;

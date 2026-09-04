@@ -110,6 +110,40 @@ export function capacityDetail(truck) {
   }
   if (base === null) { base = lower; basis = 'OBSERVED'; }
 
+  /* TWO REAL EVENTS THAT CANNOT BOTH BE TRUE (5.0H.56, Part 23).
+   *
+   * A load of 1.4 that fitted and a load of 1.2 that did not are both things
+   * somebody watched happen, and no arithmetic reconciles them. The old code
+   * would quietly take `upper - quantum` and plan against 1.15 — a number below
+   * an amount this truck has PROVED it can carry, produced by silently
+   * believing one witness over another.
+   *
+   * There are real explanations — a different stacking style, the wrong truck
+   * selected that day, a load record that was wrong, straps that would not
+   * reach — and every one of them is something a person resolves by knowing
+   * the business. So the contradiction is surfaced with both events attached
+   * and the truck FAILS CLOSED, which costs one conversation. Planning against
+   * a number invented from a contradiction costs a Saturday. */
+  if (lower !== null && upper !== null && lower >= upper) {
+    return {
+      planning_je: null,
+      basis: 'EVIDENCE_CONFLICT',
+      evidence,
+      model_je: num(truck.model_capacity_je),
+      model_planning_je: num(truck.model_planning_je),
+      observed_lower_je: lower,
+      observed_upper_je: upper,
+      conflict: {
+        what: 'This truck has carried ' + lower + ' Juniors and has also failed to ' +
+              'carry ' + upper + '. Both cannot be true.',
+        why: 'Usually a different stacking style, the wrong truck recorded, or a ' +
+             'load written down wrong.',
+        who: 'Somebody who was at the barn.',
+        action: 'CHECK THE TWO LOADS'
+      }
+    };
+  }
+
   let planning = base;
   if (lower !== null && lower > planning) { planning = lower; basis = 'OBSERVED'; }
   if (upper !== null && planning >= upper) {
@@ -185,26 +219,134 @@ export function readiness(truck) {
     why: null, who: null, action: null };
 }
 
-/* Every active production truck, keyed by driver. One query, because the
-   planner, the blockers and approval all need the same map. */
-export async function trucksByDriver(db, { practiceSessionId = null } = {}) {
+/* ---------------------------------------------------------------------------
+   A DRIVER MAY HAVE MORE THAN ONE TRUCK (5.0H.56).
+
+   One driver has his own truck and access to his father's, and the two have
+   materially different beds. So "the driver's truck" is no longer a question
+   with one answer — but "the driver's truck ON SATURDAY" is, and that is the
+   question every caller actually meant.
+
+   THE RESOLUTION ORDER, and why each step is in it:
+
+     1. the truck chosen for that day     somebody decided; that decision wins
+     2. the driver's only active truck    nothing to choose, so nothing to ask
+     3. NOTHING                           two or more, and nobody has said which
+
+   Step 3 is the point. Returning "the biggest" or "the last one used" would be
+   the software deciding which of somebody's vehicles they are bringing, which
+   is a permission a person gives. So it returns null and the day fails closed,
+   visibly, with a question a human can answer in one tap.
+   --------------------------------------------------------------------------- */
+
+/* Every truck a driver could bring, keyed by driver. */
+/* THE TRUCK, AS A PERSON WOULD SAY IT (5.0H.56 continuation, Item 2).
+ *
+ * "Which truck Saturday?" is only answerable if the options are the words the
+ * driver and the Operator already use. A row id is not an answer, and neither
+ * is "PICKUP / HALF_TON". Lowell has a Frontier and his father's Silverado, so
+ * the model name is what distinguishes them and it goes first.
+ *
+ * `name` is whatever was typed when the truck was created and is often the
+ * useful thing ("Dad's Silverado"), so it wins when it is more than a
+ * placeholder. Everything else is a fallback chain down to the id, because a
+ * screen asking a question must always be able to render both choices. */
+export function describeTruck(t) {
+  if (!t) return '';
+  const named = String(t.name || '').trim();
+  const built = [t.make, t.model].filter(Boolean).join(' ').trim();
+
+  /* A NAME THAT DISTINGUISHES NOTHING IS NOT A NAME. Most trucks were created
+     with whatever was in the field at the time — "Truck", "My truck", "Pickup".
+     Offering Lowell a choice between "Truck" and "Dad's Silverado" tells him
+     nothing about the first option, so a generic name loses to the make and
+     model, and a name that merely repeats the make and model adds nothing
+     either. A name a person actually chose beats both. */
+  const generic = /^(the )?(my )?(truck|pickup|vehicle|car|van|trailer|main|primary|default)s?$/i;
+  if (named && !generic.test(named) && named.toLowerCase() !== built.toLowerCase()) return named;
+  if (built) return (t.year ? String(t.year) + ' ' : '') + built;
+  if (named) return named;
+  const shape = [t.truck_size, t.truck_type].filter(Boolean).join(' ').replace(/_/g, ' ');
+  return shape || String(t.id || 'truck');
+}
+
+export async function allTrucksByDriver(db, { practiceSessionId = null } = {}) {
   const { results = [] } = practiceSessionId
     ? await db.prepare(`SELECT * FROM trucks WHERE active = 1 AND practice_session_id = ?`)
         .bind(practiceSessionId).all()
     : await db.prepare(`SELECT * FROM trucks WHERE active = 1 AND practice_session_id IS NULL`).all();
   const map = new Map();
-  for (const t of results) if (t.driver_id) map.set(t.driver_id, t);
+  for (const t of results) {
+    if (!t.driver_id) continue;
+    if (!map.has(t.driver_id)) map.set(t.driver_id, []);
+    map.get(t.driver_id).push(t);
+  }
   return map;
 }
 
-export async function truckForDriver(db, driverId, { practiceSessionId = null } = {}) {
-  return practiceSessionId
+/* Which truck each driver is bringing on one date. */
+export async function dayTruckChoices(db, date, { practiceSessionId = null } = {}) {
+  if (!date) return new Map();
+  const { results = [] } = practiceSessionId
     ? await db.prepare(
-        `SELECT * FROM trucks WHERE driver_id = ? AND active = 1 AND practice_session_id = ?`
-      ).bind(driverId, practiceSessionId).first()
+        `SELECT * FROM driver_day_truck WHERE delivery_date = ? AND practice_session_id = ?`
+      ).bind(date, practiceSessionId).all().catch(() => ({ results: [] }))
     : await db.prepare(
-        `SELECT * FROM trucks WHERE driver_id = ? AND active = 1 AND practice_session_id IS NULL`
-      ).bind(driverId).first();
+        `SELECT * FROM driver_day_truck WHERE delivery_date = ? AND practice_session_id IS NULL`
+      ).bind(date).all().catch(() => ({ results: [] }));
+  const map = new Map();
+  for (const r of results) map.set(r.driver_id, r);
+  return map;
+}
+
+/* THE MAP EVERY PLANNING CALLER WANTS: driver → the one truck for this day, or
+   absent when the driver has several and nobody has chosen. Callers that pass
+   no date keep the old single-truck behaviour, which is what a driver with one
+   truck has always meant. */
+export async function trucksByDriver(db, { practiceSessionId = null, date = null } = {}) {
+  const all = await allTrucksByDriver(db, { practiceSessionId });
+  const chosen = date ? await dayTruckChoices(db, date, { practiceSessionId }) : new Map();
+  const map = new Map();
+  for (const [driverId, list] of all) {
+    if (!list.length) continue;
+    const pick = chosen.get(driverId);
+    if (pick) {
+      const t = list.find((x) => x.id === pick.truck_id);
+      /* A choice naming a truck that is no longer active is not a choice. */
+      if (t) { map.set(driverId, t); continue; }
+    }
+    if (list.length === 1) { map.set(driverId, list[0]); continue; }
+    /* Several trucks, no choice: deliberately absent. */
+  }
+  return map;
+}
+
+/* Why a driver has no resolved truck, in the words a screen can use. */
+export async function truckAmbiguity(db, driverId, { practiceSessionId = null, date = null } = {}) {
+  const all = await allTrucksByDriver(db, { practiceSessionId });
+  const list = all.get(driverId) || [];
+  if (list.length <= 1) return null;
+  const chosen = date ? await dayTruckChoices(db, date, { practiceSessionId }) : new Map();
+  if (chosen.get(driverId)) return null;
+  return {
+    kind: 'TRUCK_NOT_CHOSEN',
+    what: 'This driver has more than one truck and nobody has said which one is coming.',
+    why: 'Which truck it is changes how much fits, so it changes the whole day.',
+    who: 'You, on this screen — one tap.',
+    action: 'CHOOSE TRUCK',
+    options: list.map((t) => ({
+      truck_id: t.id,
+      described_as: t.described_as || [t.year, t.make, t.model].filter(Boolean).join(' ') || 'Truck',
+      capacity_juniors: t.capacity_juniors === null || t.capacity_juniors === undefined
+        ? null : Number(t.capacity_juniors),
+      capacity_evidence: t.capacity_evidence || 'UNKNOWN'
+    }))
+  };
+}
+
+export async function truckForDriver(db, driverId, { practiceSessionId = null, date = null } = {}) {
+  const map = await trucksByDriver(db, { practiceSessionId, date });
+  return map.get(driverId) || null;
 }
 
 /* ---------------------------------------------------------------------------
