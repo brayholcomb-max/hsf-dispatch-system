@@ -68,8 +68,30 @@ echo "== 3.6/6 Does production have the schema this code needs? =="
 # the real database, before uploading anything, and refuses if the answer is no.
 # `|| true`: with pipefail set, grep finding nothing (which is the GOOD case —
 # no pending migrations) fails the pipeline and would abort the deploy.
-PENDING=$(npx --yes wrangler@4.121.0 d1 migrations list hsf-shared-data --remote 2>/dev/null \
-  | grep -oE "[0-9]{4}_[a-z0-9_]+\.sql" | sort -u || true)
+#
+# AND THE GUARD ITSELF HAS TO HAVE ACTUALLY RUN (5.0H.56 continuation).
+#
+# The version below this comment asked wrangler, threw away stderr, and treated
+# an empty answer as "nothing pending". Those are not the same thing. On the
+# 5.0H.56 deploy the command produced no output at all — and the script printed
+# "Production schema is up to date", uploaded code that needs a table
+# production did not have, and reported success.
+#
+# A check that cannot fail is not a check. So the raw output is captured once
+# and the script refuses unless it can SEE one of wrangler's two real answers.
+# Silence is now a refusal, not a pass.
+MIGRATION_OUT=$(npx --yes wrangler@4.121.0 d1 migrations list hsf-shared-data --remote 2>&1 || true)
+if ! echo "$MIGRATION_OUT" | grep -qiE "Migrations to be applied|No migrations to apply"; then
+  echo "REFUSING TO DEPLOY: could not read production's migration state."
+  echo ""
+  echo "$MIGRATION_OUT" | tail -12 | sed "s/^/  /"
+  echo ""
+  echo "This is not the same as 'nothing is pending'. Fix the connection or the"
+  echo "credentials and run this again — deploying now could put code live"
+  echo "against a schema that does not have what it needs."
+  exit 1
+fi
+PENDING=$(echo "$MIGRATION_OUT" | grep -oE "[0-9]{4}_[a-z0-9_]+\.sql" | sort -u || true)
 if [ -n "$PENDING" ]; then
   echo "REFUSING TO DEPLOY: production has not run these migrations:"
   echo "$PENDING" | sed "s/^/  /"
