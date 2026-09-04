@@ -658,9 +658,13 @@ try {
       var text = (sheet ? sheet.textContent : '') + ' ' + (body ? body.textContent : '');
       return JSON.stringify({
         open: !!body,
-        yes: document.querySelectorAll('[data-act="avail-set"][data-response="YES"]').length,
-        no: document.querySelectorAll('[data-act="avail-set"][data-response="NO"]').length,
-        unknown: document.querySelectorAll('[data-act="avail-set"][data-response="PENDING"]').length,
+        /* SCOPED TO THE SHEET THIS BLOCK IS ABOUT. Counting document-wide also
+           counted the day screen's own YES/NO decision block behind the sheet
+           (5.0H.55), which has no UNKNOWN — so the three counts stopped
+           matching and the assertion failed about the wrong thing. */
+        yes: sheet ? sheet.querySelectorAll('[data-act="avail-set"][data-response="YES"]').length : 0,
+        no: sheet ? sheet.querySelectorAll('[data-act="avail-set"][data-response="NO"]').length : 0,
+        unknown: sheet ? sheet.querySelectorAll('[data-act="avail-set"][data-response="PENDING"]').length : 0,
         askBtn: !!document.querySelector('[data-act="ask-drivers"]'),
         saysThisDay: /THIS day only/i.test(text),
         /* Rows outside the "everybody else" disclosure: what a person sees. */

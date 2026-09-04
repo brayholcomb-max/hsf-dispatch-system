@@ -21,6 +21,7 @@
 import { capacityOf, capacityDetail, readiness } from '../../functions/_lib/trucks.mjs';
 import { modelFromMeasuredBed } from '../../functions/_lib/capacity-model.mjs';
 import { readFileSync } from 'node:fs';
+import { CAPACITY_MODEL_REV } from '../../functions/_lib/capacity-model.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const TOKEN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -135,7 +136,12 @@ if (health.status === 200) {
       const t = rowsAfter[0];
       eq('the bed alone produced a MODEL estimate', t.capacity_evidence, 'MODEL_ESTIMATE');
       ok('with a planning capacity', Number(t.model_planning_je) > 0, t.model_planning_je);
-      ok('computed under the current model revision', Number(t.capacity_model_rev) === 2,
+      /* THE CURRENT REVISION, READ FROM THE MODEL. Hardcoding 2 meant this
+         assertion failed the moment the model was corrected — it was pinning
+         history rather than guarding the invariant, which is that a stored
+         capacity records WHICH revision computed it. */
+      ok('computed under the current model revision',
+         Number(t.capacity_model_rev) === CAPACITY_MODEL_REV,
          t.capacity_model_rev);
       ok('and he is now plannable', capacityOf(t) > 0, capacityOf(t));
       ok('the rail-level volume is kept beside it',

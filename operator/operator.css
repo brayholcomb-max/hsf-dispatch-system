@@ -1029,7 +1029,11 @@ body.mp-body-locked { overflow: hidden; }
   text-transform: none; letter-spacing: 0;
 }
 .drow-b { display: flex; gap: 8px; flex: 0 0 auto; }
-.drow-b .btn { min-width: 58px; min-height: 40px; }
+/* 44pt is the standard every other control on this app meets — a decision the
+   owner makes with a thumb, in a barn, deserves the same target as everything
+   else. 40 was not a rounding difference; it was below the line the mobile
+   geometry suite holds for the whole product. */
+.drow-b .btn { min-width: 60px; min-height: 44px; }
 .decide-n { margin-top: 10px; }
 
 /* The date and the tools no longer compete with the decision above them. */
