@@ -1003,8 +1003,13 @@ body.mp-body-locked { overflow: hidden; }
 
 /* The field itself carries the state, so the explanation can be one short line
    under the box rather than a paragraph at the bottom of a long form. */
-.field--bad input, .field--bad select, .field--bad textarea,
-.field--bad .pkglines { border-color: var(--brand, #b3122b); }
+/* SCOPED TIGHT. `.field--bad > *` rather than a descendant selector, so a mark
+   can never bleed onto inputs inside a nested container. */
+.field--bad > input, .field--bad > select, .field--bad > textarea {
+  border-color: var(--brand, #b3122b);
+}
+/* The package editor wears the mark itself. */
+.pkglines.field--bad { border: 1px solid var(--brand, #b3122b); border-radius: 10px; }
 .fieldmsg {
   margin: 4px 0 0; font-size: 12.5px; font-weight: 600;
   color: var(--brand, #b3122b);

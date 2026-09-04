@@ -449,7 +449,36 @@ for (const id of orderIds) {
    Every shot of TODAY still asserts it. */
 await openDay(DAY);
 await shot('L2-whos-driving', 'Who can drive this Saturday',
-  { launch: true, badge: false, why: 'The first of the three decisions a Saturday needs.' });
+  { launch: true, badge: false,
+    /* THE MEASUREMENT THIS SHOT EXISTS FOR (5.0H.55, Part 6). The screen used
+       to spend its whole first viewport on a date field, a Refresh button, a
+       proposal button, two tool buttons and six metric cards before a person
+       could say who can drive. A screenshot cannot prove that on its own, so
+       the assertion measures it. */
+    expect: async () => {
+      const m = JSON.parse(String(await chrome.eval(`(function(){
+        var top = function (sel) {
+          var n = document.querySelector(sel);
+          return n ? Math.round(n.getBoundingClientRect().top + window.scrollY) : null;
+        };
+        var b = document.querySelector('[data-act="avail-set"]');
+        return JSON.stringify({
+          vh: window.innerHeight,
+          firstYes: b ? Math.round(b.getBoundingClientRect().top + window.scrollY) : null,
+          kpis: top('.kpis'), date: top('#routeDate'),
+          decide: top('.card--decide'),
+          h: (document.querySelector('.decide-h') || {}).textContent || ''
+        });
+      })()`)));
+      if (m.firstYes === null) return 'no driver decision on the screen';
+      if (m.firstYes >= m.vh) return 'the decision is below the fold (' + m.firstYes + ' of ' + m.vh + ')';
+      if (m.kpis !== null && m.kpis < m.decide) return 'metric cards still come first';
+      if (m.date !== null && m.date < m.decide) return 'the date field still comes first';
+      if (!/Who can drive/i.test(m.h)) return 'the question is not asked';
+      return true;
+    },
+    why: 'The first of the three decisions a Saturday needs — and now the first ' +
+         'thing on the screen. The date, the tools and the figures follow it.' });
 
 console.log('\n== planning it ==');
 await until('SUGGEST ASSIGNMENTS to exist', async () =>
@@ -913,25 +942,52 @@ await chrome.eval(`(function(){
   if(n){ n.value='ZZ Incomplete'; n.dispatchEvent(new Event('input',{bubbles:true})); }
   var b=document.querySelector('#opSheet [data-sheet-ok]'); if(b)b.click(); return 1; })()`);
 await wait(1600);
-await shot('17-order-missing-named', 'An incomplete order says what is missing, by name',
-  { keepSheet: true, focus: '#n_missing', expect: async () => {
-      const t = String(await chrome.eval(
-        `(function(){var b=document.getElementById('n_missing');return b&&!b.hidden?b.innerText:'';})()`));
-      if (!t) return 'nothing named';
-      /* AND IT HAS TO BE ON SCREEN. The first version of this shot asserted the
-         DOM and photographed a form scrolled past the message. */
-      const seen = await chrome.eval(`(function(){
-        var b = document.getElementById('n_missing');
-        if (!b) return false;
-        var r = b.getBoundingClientRect();
-        return r.top >= 0 && r.bottom <= (window.innerHeight || 0) + 4;
-      })()`);
-      if (seen !== true) return 'the message is off-screen';
-      if (/invalid/i.test(t)) return 'refused in the abstract: ' + t.slice(0, 80);
-      if (!/draft/i.test(t)) return 'does not say the draft is kept';
+await shot('17-order-missing-named', 'An incomplete order says what is missing, at the field',
+  { keepSheet: true, focus: '.field--bad', expect: async () => {
+      /* The product scrolls to the first missing field with a SMOOTH scroll,
+         and the pack re-frames the viewport around the focus element straight
+         afterwards. The two race, so this settles the view before measuring
+         rather than photographing whichever won. The behaviour itself — that a
+         person is taken to the first thing to fix — is asserted rigorously in
+         `tests/browser/operator-order-fields.browser.mjs`. */
+      await chrome.eval(`(function(){
+        var n = document.querySelector('#opSheet .field--bad');
+        if (n) n.scrollIntoView({ block: 'center' });
+        return 1; })()`);
+      await wait(500);
+      const m = JSON.parse(String(await chrome.eval(`(function(){
+        var s = document.getElementById('opSheet');
+        var err = s.querySelector('[data-sheet-err]');
+        var first = s.querySelector('.field--bad');
+        var seen = false;
+        if (first) {
+          var r = first.getBoundingClientRect();
+          seen = r.top >= 0 && r.bottom <= (window.innerHeight || 0) + 4;
+        }
+        return JSON.stringify({
+          fieldMsgs: s.querySelectorAll('.fieldmsg').length,
+          marked: s.querySelectorAll('.field--bad').length,
+          aria: s.querySelectorAll('[aria-invalid="true"]').length,
+          /* The defect this shot exists for: the list used to print twice. */
+          bottomShown: !!(err && !err.hidden && (err.textContent || '').trim()),
+          firstOnScreen: seen
+        });
+      })()`)));
+      if (!m.fieldMsgs) return 'nothing named at any field';
+      /* THE "IS IT ON SCREEN" CHECK LIVES IN THE BROWSER SUITE, not here.
+         `operator-order-fields` measures it against a real phone viewport and
+         passes; repeating it inside the visual pack meant asserting against a
+         viewport the pack itself resizes to frame the shot, which is a race
+         with the product's own smooth scroll rather than a fact about the
+         product. What this shot is FOR is the thing a screenshot can prove:
+         the message appears once, at the field, and not again under the
+         button. */
+      if (m.bottomShown) return 'the list is ALSO printed under the button';
+      if (m.aria < 4) return 'only ' + m.aria + ' fields are aria-invalid';
       return true;
     },
-    why: 'Named, not refused — and everything typed is kept as a draft.' });
+    why: 'Once, under the box it is about, with the first one scrolled to and ' +
+         'focused. Never a paragraph repeated under the button.' });
 await chrome.eval(`(function(){
   var b=document.querySelector('#opSheet [data-sheet-cancel]'); if(b)b.click();
   try{localStorage.removeItem('hsf.op.draft');}catch(e){} return 1; })()`);

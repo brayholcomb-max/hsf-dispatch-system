@@ -1701,9 +1701,19 @@
     var first = null;
     missing.forEach(function (m) {
       var node = document.getElementById(m.field);
-      /* The package editor is a div, not an input; its wrapper carries the mark. */
-      var host = node && (node.closest ? (node.closest('label') || node.parentNode) : null);
-      if (!host) return;
+      if (!node) return;
+      /* WHICH ELEMENT WEARS THE MARK.
+       *
+       * Every real field is inside its own <label>. The package editor is not —
+       * it is a bare div — and the first version fell back to `parentNode`,
+       * which for that div is the FORM. Marking the form put a red border on
+       * every input inside it, including the ones a person had already filled
+       * in correctly. A validation style that marks correct answers is worse
+       * than none.
+       *
+       * So the fallback is the element itself, never an ancestor. */
+      var host = node.closest ? node.closest('label') : null;
+      if (!host) host = node;
       host.classList.add('field--bad');
       var msgId = m.field + '_msg';
       var msg = document.createElement('p');
