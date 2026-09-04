@@ -48,6 +48,12 @@ function openProblemStatement(db, { stopId, orderId = null, type, severity, mess
    here is silently rejected as BAD_EVENT_TYPE and the fact never arrives. */
 const EVENT_TYPES = new Set([
   'ARRIVED', 'PARKED', 'DELIVERED', 'PHOTO', 'PAYMENT', 'REVIEW', 'COMPLETE', 'EXCEPTION', 'NOTE',
+  /* 5.0H.57: the driver has set off toward this customer. The phone has always
+     known; the server never did, so a repair could reassign a customer
+     somebody was already driving to. Recorded, with no side effects — it
+     changes no status and moves no money; it exists so that EN_ROUTE work can
+     be protected the way STARTED work is. */
+  'STARTED_DRIVING',
   /* 5.0B: explicit exception-ish events the driver can report. */
   'RELOAD', 'CANCELLATION', 'COMPLAINT', 'DAMAGE', 'ORDER_CHANGE', 'CORRECTION',
   /* 5.0C: the rest of the connected Driver release's real actions. */

@@ -33,6 +33,7 @@ import { newId, nowIso } from '../../_lib/db.mjs';
 import { trucksByDriver, capacityOf } from '../../_lib/trucks.mjs';
 import { recordObservation } from '../../_lib/capacity-learning.mjs';
 import { truckForDriver } from '../../_lib/trucks.mjs';
+import { compositionSnapshot } from '../../_lib/onboard-inventory.mjs';
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -269,6 +270,56 @@ export const onRequestPost = handler(async (context) => {
       WHERE route_id = ? AND load_index = ?`
   ).bind(routeId, loadIndex).first();
 
+  /* WHAT IS ACTUALLY ON THE TRUCK, PHOTOGRAPHED AS IT PULLS AWAY (5.0H.57).
+   *
+   * `planned_je` above records HOW MUCH left. It cannot record WHAT left, and
+   * the difference decides whether a late order at half past eleven can be
+   * served from the bed or needs a trip back to the barn.
+   *
+   * It has to be frozen here rather than derived later, and the reason is
+   * specific: working out what is still aboard means matching deliveries
+   * against the customers who were loaded — and a mid-day repair rewrites
+   * exactly those route rows. By two o'clock the route says C belongs to
+   * Colby, and C's wood has been in Conrad's truck since eight.
+   *
+   * Only for LEFT_BARN. A load being confirmed or a truck coming back are
+   * different facts and neither of them is a departure. */
+  let compositionJson = null;
+  let truckIdForLoad = route.approved_truck_id || null;
+  if (event === 'LEFT_BARN') {
+    try {
+      const { results: lines = [] } = await db.prepare(
+        `SELECT s.order_id, s.load_je, o.customer_name
+           FROM route_stops s JOIN orders o ON o.id = s.order_id
+          WHERE s.route_id = ? AND s.load_index = ?
+            AND UPPER(s.status) NOT IN ('CANCELED')
+          ORDER BY s.stop_sequence`
+      ).bind(routeId, loadIndex).all();
+
+      const items = new Map();
+      const ids = lines.map((l) => l.order_id);
+      for (let i = 0; i < ids.length; i += 80) {
+        const slice = ids.slice(i, i + 80);
+        const q = slice.map(() => '?').join(',');
+        const { results: rows = [] } = await db.prepare(
+          `SELECT order_id, package, quantity, custom_pieces FROM order_items
+            WHERE order_id IN (${q}) ORDER BY order_id, seq`
+        ).bind(...slice).all();
+        for (const r of rows) {
+          if (!items.has(r.order_id)) items.set(r.order_id, []);
+          items.get(r.order_id).push(r);
+        }
+      }
+      compositionJson = JSON.stringify(compositionSnapshot(
+        lines.map((l) => ({ ...l, items: items.get(l.order_id) || null }))));
+    } catch (e) {
+      /* A snapshot is a bonus; the departure is the record. A driver leaving
+         the barn must never be blocked by bookkeeping — the inventory reads
+         back as UNKNOWN, which is what it honestly is. */
+      compositionJson = null;
+    }
+  }
+
   const ts = nowIso();
   /* CHECKING THEN INSERTING IS NOT IDEMPOTENT ON ITS OWN.
 
@@ -281,11 +332,12 @@ export const onRequestPost = handler(async (context) => {
   const res = await db.prepare(
     `INSERT OR IGNORE INTO route_load_events
        (id, route_id, driver_id, delivery_date, load_index, event, planned_je,
-        note, write_key, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        note, write_key, created_at, composition_json, truck_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(newId('rle'), routeId, who.driverId, route.route_date, loadIndex, event,
     planned ? Number(planned.je) : null,
-    String(body.note || '').trim() || null, writeKey || null, ts).run();
+    String(body.note || '').trim() || null, writeKey || null, ts,
+    compositionJson, truckIdForLoad).run();
 
   const wrote = !!(res && res.meta && res.meta.changes);
   if (!wrote && writeKey) {

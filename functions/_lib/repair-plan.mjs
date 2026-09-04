@@ -48,11 +48,24 @@ import { committedPlan } from './committed-plan.mjs';
    truck is there and the customer has seen it. */
 const STARTED_EVENTS = ['ARRIVED', 'PARKED', 'DELIVERED', 'PAYMENT', 'COMPLETE'];
 
+/* AND THE ONE THAT MEANS HE IS ON HIS WAY (5.0H.57, Part 3).
+ *
+ * Between "scheduled" and "arrived" there is a state this software had no word
+ * for: the driver has read the ETA, texted the customer, and set off. Nobody
+ * has arrived anywhere, so the old classifier called that customer FUTURE and
+ * a repair was free to give them to somebody else — while a truck was already
+ * driving to their house and a text had already promised a time.
+ *
+ * EN_ROUTE is protected by default for that reason, and it is protected
+ * DIFFERENTLY from STARTED: what is fixed is that this driver takes this
+ * customer NEXT. Everything after them is still the optimizer's to arrange. */
+const EN_ROUTE_EVENTS = ['STARTED_DRIVING'];
+
 /**
  * Classify every stop on a committed day.
  *
  * Returns a map of order_id → { state, driver_id, driver_name, stop_sequence,
- * load_index } where state is DONE | STARTED | FUTURE.
+ * load_index } where state is DONE | STARTED | EN_ROUTE | FUTURE.
  */
 export async function classifyWork(db, date) {
   const byOrder = new Map();
@@ -72,17 +85,25 @@ export async function classifyWork(db, date) {
      Saturday has a dozen stops and a repair should not cost a dozen round
      trips. */
   const started = new Set();
+  const enRoute = new Set();
   {
     const ids = stops.map((s) => s.stop_id);
+    const all = [...STARTED_EVENTS, ...EN_ROUTE_EVENTS];
     for (let i = 0; i < ids.length; i += 80) {
       const slice = ids.slice(i, i + 80);
       const marks = slice.map(() => '?').join(',');
       const { results = [] } = await db.prepare(
-        `SELECT DISTINCT route_stop_id FROM completion_events
+        `SELECT DISTINCT route_stop_id, event_type FROM completion_events
           WHERE route_stop_id IN (${marks})
-            AND event_type IN (${STARTED_EVENTS.map(() => '?').join(',')})`
-      ).bind(...slice, ...STARTED_EVENTS).all().catch(() => ({ results: [] }));
-      for (const r of results) started.add(r.route_stop_id);
+            AND event_type IN (${all.map(() => '?').join(',')})`
+      ).bind(...slice, ...all).all().catch(() => ({ results: [] }));
+      for (const r of results) {
+        if (EN_ROUTE_EVENTS.includes(String(r.event_type).toUpperCase())) {
+          enRoute.add(r.route_stop_id);
+        } else {
+          started.add(r.route_stop_id);
+        }
+      }
     }
   }
 
@@ -91,7 +112,12 @@ export async function classifyWork(db, date) {
                  String(s.status).toUpperCase() === 'CANCELED';
     byOrder.set(s.order_id, {
       stop_id: s.stop_id,
-      state: done ? 'DONE' : (started.has(s.stop_id) ? 'STARTED' : 'FUTURE'),
+      /* Order matters: a driver who set off and then arrived is STARTED, not
+         EN_ROUTE. The later fact is the truer one. */
+      state: done ? 'DONE'
+        : started.has(s.stop_id) ? 'STARTED'
+        : enRoute.has(s.stop_id) ? 'EN_ROUTE'
+        : 'FUTURE',
       driver_id: s.driver_id,
       driver_name: s.driver_name,
       stop_sequence: Number(s.stop_sequence),

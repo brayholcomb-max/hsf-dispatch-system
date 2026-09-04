@@ -883,11 +883,102 @@ function apply(remote, plan) {
   a.render();
 }
 
+/* A ROUTE CHECK AT A SAFE BOUNDARY (5.0H.57, Parts 32-37).
+ *
+ * The app checked for a newer route on open, on coming back to the foreground,
+ * on reconnecting, and when somebody tapped SYNC. Every one of those is a
+ * moment the driver is looking at the phone for some other reason — which was
+ * fine when a route changed once, before anybody left the barn.
+ *
+ * A live Saturday changes repeatedly: a new order at 9:15, another at 10:30, a
+ * cancellation at 12:05. A driver who keeps the app open all morning — which is
+ * exactly what a driver does — hits none of those triggers, so the newest route
+ * sat on the server while he drove the old one. Asking him to remember to tap
+ * SYNC is asking him to do the software's job while driving.
+ *
+ * FINISHING A CUSTOMER IS THE RIGHT MOMENT. He is parked, the truck is still,
+ * the delivery is done, and the next thing he is going to do is drive somewhere.
+ * It is the only point in the flow where a changed destination costs nothing.
+ *
+ * THREE RULES, because a check that gets any of them wrong is worse than none:
+ *
+ *   BOUNDED.        A driver on one bar of signal must not stand in a driveway
+ *                   waiting for Cloudflare. The check gives up quickly and the
+ *                   route already on the phone stays exactly as it was.
+ *   NEVER APPLIED.  It stores a pending update; a person taps to take it. A
+ *                   route that rearranges itself under somebody is worse than
+ *                   one that is out of date.
+ *   NEVER LOUD.     No toast when there is nothing new, which is most of the
+ *                   time. The screen shows an update when there is one.
+ */
+const BOUNDARY_CHECK_MS = 6000;
+
+async function checkAtBoundary() {
+  if (!sharedDataEnabled()) return { ok: false, reason: 'OFF' };
+  if (navigator.onLine === false) return { ok: false, reason: 'OFFLINE' };
+  if (state.pendingPlan) return { ok: true, reason: 'ALREADY_WAITING' };
+
+  /* The race IS the timeout. `sync` has no cancel — letting it finish in the
+     background is harmless and it will simply set `pendingPlan` a moment later
+     if it wins. What must not happen is the driver waiting on it. */
+  let timer = null;
+  const bounded = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ ok: false, reason: 'SLOW' }), BOUNDARY_CHECK_MS);
+  });
+  try {
+    const res = await Promise.race([sync({ manual: false }), bounded]);
+    return res || { ok: false, reason: 'NONE' };
+  } catch {
+    /* A failed check is not a failed delivery. */
+    return { ok: false, reason: 'ERROR' };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/* WHETHER THE PHONE IS HOLDING A NEWER ROUTE, for a screen that needs to say so
+   at a safe moment rather than the instant it arrives. */
+function pendingRouteSummary() {
+  if (!state.pendingPlan) return null;
+  const plan = state.pendingPlan.plan || {};
+  const remote = state.pendingPlan.remote || {};
+  return {
+    version: remote.version || (remote.route && remote.route.version) || null,
+    added: (plan.add || []).length,
+    removed: (plan.remove || []).length,
+    changed: (plan.update || []).length,
+    next: (plan.add || [])[0] ? ((plan.add || [])[0].name || null) : null
+  };
+}
+
 function acceptPending() {
   if (!state.pendingPlan) return;
   const { remote, plan } = state.pendingPlan;
+  const version = remote.version || (remote.route && remote.route.version) || null;
+  const routeId = remote.route_id || (remote.route && remote.route.route_id) || null;
   apply(remote, plan);
   toast('Route updated — started stops were kept');
+
+  /* AND THE OPERATOR NEEDS TO KNOW IT LANDED (5.0H.57, Part 39).
+   *
+   * `route_downloads` records that the phone FETCHED a version. That is not the
+   * same fact as the driver working from it, and when Harlan has just sent a
+   * time-sensitive change the difference decides whether he picks up the
+   * telephone. Reported through the same queue as everything else, so it
+   * survives a tunnel and is deduplicated by the server. */
+  reportAcceptance(routeId, version, 'APPLIED');
+}
+
+function reportAcceptance(routeId, version, stateName) {
+  if (!routeId || !version) return;
+  try {
+    fetch('/api/driver/route-accepted', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ route_id: routeId, route_version: version,
+                             state: stateName, recorded_at: new Date().toISOString() })
+    }).catch(() => { /* evidence is a bonus; the route is on the phone either way */ });
+  } catch { /* same */ }
 }
 
 /* ---------------------------------------------------------------------------
@@ -1699,17 +1790,41 @@ function panelHtml(routeName) {
   }
 
   if (st.pendingUpdate) {
+    /* WHAT A DRIVER NEEDS AT A SAFE BOUNDARY, AND NOTHING ELSE
+       (5.0H.57, Part 37).
+
+       This listed counts — "1 stop(s) added, 2 stop(s) updated" — which is an
+       accurate description of a diff and not an answer to the only question
+       somebody standing beside a truck is asking, which is WHERE AM I GOING
+       NOW. So the new next customer leads, the counts follow in one line, and
+       the reassurance that started work is kept stays because it is the thing
+       a driver would otherwise worry about.
+
+       Deliberately still two buttons. A route that changes under somebody is
+       worse than one that is out of date, so taking it remains a tap. */
     const p = state.pendingPlan.plan;
-    bits.push('<div class="alarm"><h3>UPDATED ROUTE AVAILABLE</h3>' +
-      '<p>' + esc(p.reason || 'The Operator changed your route.') + '</p>' +
-      '<ul style="text-align:left;margin:8px 0 0;padding-left:20px">' +
-        (p.add.length ? '<li>' + p.add.length + ' stop(s) added</li>' : '') +
-        (p.update.length ? '<li>' + p.update.length + ' stop(s) updated</li>' : '') +
-        (p.remove.length ? '<li>' + p.remove.length + ' stop(s) removed</li>' : '') +
-        (p.protectedStops.length ? '<li><strong>' + p.protectedStops.length + ' started stop(s) will be kept as they are</strong></li>' : '') +
-      '</ul>' +
+    const firstNew = (p.add || [])[0];
+    const counts = [
+      (p.add || []).length ? (p.add.length === 1 ? '1 new stop' : p.add.length + ' new stops') : '',
+      (p.update || []).length ? p.update.length + ' changed' : '',
+      (p.remove || []).length ? p.remove.length + ' removed' : ''
+    ].filter(Boolean).join(' · ');
+
+    bits.push('<div class="alarm"><h3>ROUTE UPDATED</h3>' +
+      (counts ? '<p>' + esc(counts) + '</p>' : '') +
+      (firstNew
+        ? '<p style="margin:6px 0 0"><strong>NEXT: ' +
+            esc(firstNew.name || firstNew.address || 'a new customer') + '</strong></p>'
+        : '') +
+      ((p.protectedStops || []).length
+        ? '<p class="sub" style="margin:6px 0 0">' +
+            (p.protectedStops.length === 1
+              ? 'The stop you already started stays as it is.'
+              : 'The ' + p.protectedStops.length + ' stops you already started stay as they are.') +
+          '</p>'
+        : '') +
       '<div class="btn-row" style="margin-top:10px">' +
-        '<button type="button" class="btn btn--primary" data-act="shared-accept">ACCEPT THE UPDATE</button>' +
+        '<button type="button" class="btn btn--primary" data-act="shared-accept">USE UPDATED ROUTE</button>' +
         '<button type="button" class="btn btn--ghost" data-act="shared-dismiss">NOT NOW</button>' +
       '</div></div>');
   }
@@ -1938,6 +2053,7 @@ function afterRender(routeName) {
    --------------------------------------------------------------------------- */
 const api = {
   boot, unpair, sync, flush, mirror, status, afterRender, acceptPending,
+  checkAtBoundary, pendingRouteSummary,
   requestPersistentStorage, clearRevoked,
   checkpoint, sendCheckpoint, checkForRecovery, dismissRecovery, compareProgress, recover,
   loadRoster, chooseDriver, requestAccess, checkRequest, cancelRequest, reconnect,

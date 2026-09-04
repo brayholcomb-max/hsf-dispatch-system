@@ -1691,9 +1691,11 @@
         '</div>' +
         '<div class="pkglines" id="o_lines"></div>' +
         selectHtml('o_service', 'Stacked or dumped', o.service, SERVICES) +
-        selectHtml('o_window', 'Time preference', o.time_window,
-          ['', 'MORNING', 'AFTERNOON', 'EVENING']) +
-        fieldHtml('o_commit', 'Hard commitment (only if promised)', o.time_commitment) +
+        /* REAL TIMES, AND THEY REACH THE PLANNER. The dropdown that used to be
+           here offered MORNING / AFTERNOON / EVENING, none of which
+           `commitmentInterval` reads as a constraint — so a "preference" set
+           here changed nothing about the route. */
+        timeWindowHtml('o_from', 'o_to', o.time_commitment || o.time_window) +
         selectHtml('o_home', 'Expected home', o.expected_home, ['', 'YES', 'NO', 'UNKNOWN']) +
         fieldHtml('o_place', 'Placement / access', o.placement_access) +
         selectHtml('o_review', 'Review context', o.review_status, ['', 'ASK', 'ALREADY', 'DO_NOT_ASK']) +
@@ -1751,7 +1753,13 @@
             address: val('o_address'), requested_date: val('o_requested') || null,
             planned_date: val('o_planned') || null,
             service: val('o_service') || null,
-            time_window: val('o_window') || null, time_commitment: val('o_commit') || null,
+            /* Both fields carry the same sentence. `time_commitment` is the one
+               the optimizer, the approval preflight and the mid-day repair all
+               read; `time_window` is what the order cards display. They were
+               allowed to disagree before, which is how a card could show a time
+               the route knew nothing about. */
+            time_window: timeWindowValue('o_from', 'o_to', o.time_commitment || o.time_window),
+            time_commitment: timeWindowValue('o_from', 'o_to', o.time_commitment || o.time_window),
             expected_home: val('o_home') || null, placement_access: val('o_place') || null,
             review_status: val('o_review') || null, payment_preference: val('o_pay') || null,
             preferred_driver_id: val('o_pref_driver') || null,
@@ -1857,7 +1865,7 @@
     need(!o.service, 'n_service', 'Choose stacked or dumped.');
     need(!o.requested_date, 'n_requested', 'Which day is this for?');
     /* Only when somebody has said this customer genuinely needs a time. */
-    need(o.hard_time && !o.time_window, 'n_window',
+    need(o.hard_time && !o.time_window, 'n_from',
          'You marked this customer as needing a specific time.');
     return missing;
   }
@@ -1950,9 +1958,7 @@
         '<label class="field field--check"><input type="checkbox" id="n_hardtime"' +
           (draft.n_hardtime ? ' checked' : '') + '>' +
           '<span>This customer needs a specific time</span></label>' +
-        selectHtml('n_window', 'Customer time / preference', draft.n_window,
-                   ['', 'MORNING', 'AFTERNOON', 'EVENING'], { help: true }) +
-        '<p class="sub">Leave the time blank if the customer is flexible.</p>' +
+        timeWindowHtml('n_from', 'n_to', draft.n_window, { help: true }) +
         fieldHtml('n_place', 'Stack location / access notes', draft.n_place, { help: true }) +
         fieldHtml('n_pay', 'Payment preference', draft.n_pay, { help: true }) +
         fieldHtml('n_email', 'Email', draft.n_email, { type: 'email', help: true }) +
@@ -1985,7 +1991,7 @@
           customer_name: val('n_name'), phone: val('n_phone'), address: val('n_address'),
           items: newEditor.items(), service: val('n_service'),
           requested_date: val('n_requested') || null,
-          time_window: val('n_window') || null,
+          time_window: timeWindowValue('n_from', 'n_to', draft.n_window),
           placement_access: val('n_place') || null,
           source_timestamp: new Date().toISOString()
         };
@@ -1998,7 +2004,13 @@
         body.payment_preference = val('n_pay') || null;
         body.email = val('n_email') || null;
         body.notes = val('n_notes') || null;
-        if (body.hard_time && body.time_window) body.time_commitment = body.time_window;
+        /* A TIME TYPED HERE IS A PROMISE, whether or not the box above is
+           ticked. Somebody who writes "between 5 and 10" has been told
+           something by a customer; requiring a second tick before the planner
+           was allowed to know it is how a promise gets made and not kept. The
+           tick still marks the customer as one who NEEDS a specific time, which
+           is a different fact and is still asked for. */
+        if (body.time_window) body.time_commitment = body.time_window;
 
         /* NAMED, NOT REFUSED IN THE ABSTRACT. The draft is kept either way —
            nothing typed is ever thrown away for being incomplete. */
@@ -2036,7 +2048,7 @@
 
     /* Keep what is typed, so a reload does not lose it. */
     var DRAFT_FIELDS = ['n_name', 'n_phone', 'n_address', 'n_service', 'n_requested',
-                        'n_window', 'n_place', 'n_pay', 'n_email', 'n_notes'];
+                        'n_from', 'n_to', 'n_place', 'n_pay', 'n_email', 'n_notes'];
     var saveNow = function () {
       var d = {};
       DRAFT_FIELDS.forEach(function (k) { var e = document.getElementById(k); if (e) d[k] = e.value; });
@@ -4335,23 +4347,114 @@
        *
        * When nothing has changed this renders one quiet line, because a sent
        * day that is going fine should not be offering to be rebuilt. */
+      /* SATURDAY CHANGED, AND HERE IS THE CHANGE (5.0H.57, Parts 29-31).
+       *
+       * This card used to say what had happened and offer BUILD THE CHANGE.
+       * That tap bought Harlan nothing: a proposal moves no customer, tells no
+       * driver anything, and writes nothing a person has not approved. He was
+       * being asked to authorise a calculation.
+       *
+       * So the change is already worked out by the time he reads this, and
+       * what the card shows is the ANSWER — who takes the new customer, where
+       * in their day, whether it needs a trip back to the barn, and what it
+       * costs in paid minutes. SEND is still his, and it is still the only
+       * thing that changes anything.
+       *
+       * ONE CARD FOR ONE THING. Two new orders, a completed delivery and a
+       * stale plan are one event — "Saturday changed" — not four notifications
+       * about the same Saturday. */
       function repairHtml(d) {
         var rep = d.repair || { needed: false, reasons: [] };
-        if (!rep.needed) {
+        var sum = d.repair_summary || null;
+        var placed = (sum && sum.placed) || [];
+        var refused = (sum && sum.refused) || [];
+
+        if (!rep.needed && !placed.length && !refused.length) {
           return '<p class="sub">Nothing has changed since this went out. ' +
             '<button type="button" class="linkbtn" data-act="plan-repair">Change the day</button></p>';
         }
-        var lines = rep.reasons.slice(0, 4).map(function (r) {
+
+        /* WHAT HAPPENED — the specifics, not a count of them.
+         *
+         * The first version of this card summarised the reasons into "1 change"
+         * and rendered the recommendation. That lost the sentence Harlan most
+         * needs: "Repair Driver can no longer drive this day". A driver
+         * withdrawing and a customer ordering late both arrive here, and they
+         * are not the same news. The counts are a headline; the reasons are the
+         * story, and both belong. */
+        var headline = [];
+        if (placed.length) {
+          headline.push(placed.length === 1 ? '1 new order' : placed.length + ' new orders');
+        }
+        if (sum && sum.done_count) {
+          headline.push(sum.done_count === 1 ? '1 delivery done' : sum.done_count + ' deliveries done');
+        }
+        if (sum && sum.en_route_count) {
+          headline.push(sum.en_route_count === 1 ? '1 driver on the way to somebody'
+            : sum.en_route_count + ' drivers on the way to somebody');
+        }
+        var reasons = (rep.reasons || []).slice(0, 4).map(function (r) {
           return '<li>' + esc(r.what) + '</li>';
         }).join('');
-        var more = rep.reasons.length > 4
+        var moreReasons = (rep.reasons || []).length > 4
           ? '<p class="sub">and ' + (rep.reasons.length - 4) + ' more.</p>' : '';
+
+        /* THE CHANGE ITSELF, as sentences. Harlan does not need solver output;
+           he needs to know whether to press the button. */
+        var moves = (sum && sum.moves) || [];
+        var reassigned = moves.filter(function (m) { return m.kind === 'MOVES'; });
+
+        var diff = placed.map(function (p) {
+          return '<li><strong>' + esc(p.customer_name || 'A new customer') + '</strong> \u2192 ' +
+            esc(p.driver_name || 'a driver') +
+            (p.after ? ' after ' + esc(p.after) : ', next') +
+            '<br><span class="sub">' +
+              (p.needs_reload
+                ? 'Needs a trip back to the barn'
+                : 'From the wood already on the truck \u2014 no reload') +
+              ' \u00b7 +' + Math.max(0, Number(p.extra_paid_minutes) || 0) + ' paid min' +
+            '</span></li>';
+        }).join('');
+
+        var movesHtml = reassigned.length
+          ? '<li>' + reassigned.slice(0, 3).map(function (m) {
+              return esc(m.who || 'A customer') + ' moves from ' + esc(m.from) + ' to ' + esc(m.to);
+            }).join('</li><li>') + '</li>'
+          : '';
+
+        /* A CUSTOMER WHO CANNOT BE FITTED IS NAMED, WITH WHAT IT WOULD COST. */
+        var cannot = refused.map(function (r) {
+          return '<li><strong>' + esc(r.customer_name || 'A customer') +
+            ' cannot be added today.</strong><br><span class="sub">' + esc(r.why || '') +
+            '</span></li>';
+        }).join('');
+
+        /* NOTHING MOVED EXCEPT ADDING A STOP — say exactly that, because it is
+           the most reassuring thing this card can tell somebody. */
+        var nothingElseMoved = placed.length && !reassigned.length
+          ? '<p class="sub">Nobody else\u2019s day changes.</p>' : '';
+
         return '<div class="repaircard">' +
-          '<h3>Something changed after this day went out</h3>' +
-          '<ul class="tight">' + lines + '</ul>' + more +
-          '<button type="button" class="btn btn--primary btn--sm" data-act="plan-repair">' +
-            'BUILD THE CHANGE' + '</button>' +
-          '<p class="sub mb0">Nothing moves until you send the new version. ' +
+          '<h3>Saturday changed</h3>' +
+          (headline.length ? '<p class="sub">' + esc(headline.join(' \u00b7 ')) + '</p>' : '') +
+          (reasons ? '<ul class="tight">' + reasons + '</ul>' + moreReasons : '') +
+          (diff || movesHtml
+            ? '<p class="repair-lead"><strong>Best change ready</strong></p>' +
+              '<ul class="tight">' + diff + movesHtml + '</ul>' + nothingElseMoved
+            : '') +
+          (cannot ? '<ul class="tight">' + cannot + '</ul>' : '') +
+          (sum && sum.extra_paid_minutes
+            ? '<p class="sub">All promised times still fit. ' +
+              '+' + sum.extra_paid_minutes + ' paid minutes in total' +
+              (sum.reloads_added ? ', ' + sum.reloads_added + ' extra barn trip' +
+                (sum.reloads_added === 1 ? '' : 's') : '') + '.</p>'
+            : '') +
+          (placed.length || reassigned.length
+            ? '<button type="button" class="btn btn--primary btn--sm" data-act="plan-repair">' +
+                'REVIEW THE CHANGE' + '</button>'
+            : '<button type="button" class="btn btn--quiet btn--sm" data-act="plan-repair">' +
+                'LOOK AGAIN' + '</button>') +
+          '<p class="sub mb0">Nothing moves until you send it. ' +
             'Deliveries already done stay done.</p>' +
         '</div>';
       }
@@ -8718,6 +8821,120 @@
     if (opts.help) return '<span class="fmark fmark--help" aria-hidden="true">\u2605</span>' +
       '<span class="fmark-t">Helpful</span>';
     return '';
+  }
+
+  /* ============================================================
+     THE TIME A CUSTOMER MUST BE DELIVERED BETWEEN
+     ============================================================
+
+     WHAT THIS REPLACES, AND WHY IT WAS WORSE THAN NOTHING.
+
+     The order form and the order editor both asked for a "time preference" and
+     offered MORNING, AFTERNOON or EVENING. Two things were wrong with that, and
+     the second one is serious:
+
+       Nobody says "morning". They say "between five and ten", or "after I get
+       home at four". A three-way dropdown cannot hold what the customer
+       actually said, so it was either left blank or filled in with something
+       approximately true.
+
+       AND IT NEVER REACHED THE LOGISTICS SYSTEM AT ALL. `commitmentInterval`
+       — the one function that turns a customer's promise into a constraint the
+       planner has to satisfy — returns NOTHING for "MORNING". It is not a hard
+       window, so it was never a hard window. Somebody could set a preference,
+       see it on the card, and the route would be built as though the customer
+       had said nothing.
+
+     So the control is now two real times, and what it writes is the field the
+     planner reads. `time_commitment` is consumed by the optimizer, by the
+     approval preflight, and by the mid-day repair — write a real interval there
+     and the whole chain honours it with no further change.
+
+     THE FORMAT IS CHOSEN TO BE UNDERSTOOD, not to be clever: `5:00am-10:00am`
+     is what `parseCommitment` already reads as a WINDOW, and what a person
+     reads as a sentence. One-sided answers use `after` and `before`, which it
+     also reads. (`not after 10:00am` parses as AFTER ten — the opposite of what
+     it says — so it is never written.) */
+
+  function hhmmToWords(v) {
+    var m = /^(\d{1,2}):(\d{2})/.exec(String(v || '').trim());
+    if (!m) return '';
+    var h = Number(m[1]), mm = m[2];
+    if (!isFinite(h) || h < 0 || h > 23) return '';
+    var ampm = h >= 12 ? 'pm' : 'am';
+    var h12 = h % 12 === 0 ? 12 : h % 12;
+    return h12 + ':' + mm + ampm;
+  }
+
+  /* Two boxes into the one sentence the planner reads. */
+  function timeWindowText(from, to) {
+    var a = hhmmToWords(from), b = hhmmToWords(to);
+    if (a && b) return a + '-' + b;
+    if (a) return 'after ' + a;
+    if (b) return 'before ' + b;
+    return null;
+  }
+
+  /* And back again, so editing an order shows the window it already has.
+     Only the shapes this app writes are read back into the boxes — anything
+     else a human typed is left alone and shown as their own words, because
+     silently emptying "anytime except 11-1" into two blank boxes and then
+     saving would destroy a real promise. */
+  function timeWindowFields(text) {
+    var t = String(text || '').trim();
+    if (!t) return { from: '', to: '', other: '' };
+    var to24 = function (h, m, ap) {
+      h = Number(h); m = m ? Number(m) : 0;
+      if (ap) { ap = ap.toLowerCase(); if (ap === 'pm' && h !== 12) h += 12; if (ap === 'am' && h === 12) h = 0; }
+      if (!isFinite(h) || h > 23 || m > 59) return '';
+      return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+    };
+    var T = '(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?';
+    var range = new RegExp('^' + T + '\\s*(?:-|–|to|and)\\s*' + T + '$', 'i').exec(t);
+    if (range) {
+      var f = to24(range[1], range[2], range[3] || range[6]);
+      var l = to24(range[4], range[5], range[6]);
+      if (f && l) return { from: f, to: l, other: '' };
+    }
+    var after = new RegExp('^(?:after|from|not before)\\s+' + T + '$', 'i').exec(t);
+    if (after) { var af = to24(after[1], after[2], after[3]); if (af) return { from: af, to: '', other: '' }; }
+    var before = new RegExp('^(?:before|by|not after)\\s+' + T + '$', 'i').exec(t);
+    if (before) { var bf = to24(before[1], before[2], before[3]); if (bf) return { from: '', to: bf, other: '' }; }
+    return { from: '', to: '', other: t };
+  }
+
+  /* The two boxes, as one row, with the customer's own words kept beside them
+     when they said something this form cannot hold. */
+  function timeWindowHtml(idFrom, idTo, text, opts) {
+    var f = timeWindowFields(text);
+    /* A DELIVERY WINDOW IS HELPFUL, NOT REQUIRED, and the form's own key
+       explains what that star means. The two boxes are one question, so the
+       mark goes on the question rather than on each box — a field marked twice
+       reads as two optional things instead of one. */
+    var mark = (opts && opts.help) ? fieldMark({ help: true }) : '';
+    return '<div class="twin">' +
+        '<span class="twin-q">Deliver between' + mark + '</span>' +
+        '<div class="row twin-row">' +
+          '<label class="field"><span>Not before</span>' +
+            '<input type="time" id="' + idFrom + '" value="' + esc(f.from) + '"></label>' +
+          '<label class="field"><span>Not after</span>' +
+            '<input type="time" id="' + idTo + '" value="' + esc(f.to) + '"></label>' +
+        '</div>' +
+        (f.other
+          ? '<p class="sub twin-other"><strong>This customer said:</strong> ' + esc(f.other) +
+            '<br>Leave the boxes blank to keep those words, or set times to replace them.</p>'
+          : '<p class="sub">Leave both blank if the customer is flexible. ' +
+            'A time here is a promise the route has to keep.</p>') +
+      '</div>';
+  }
+
+  /* What to save. `keepIfBlank` is the customer's existing words: two empty
+     boxes mean "unchanged", never "delete what they told us". */
+  function timeWindowValue(idFrom, idTo, keepIfBlank) {
+    var text = timeWindowText(val(idFrom), val(idTo));
+    if (text) return text;
+    var f = timeWindowFields(keepIfBlank);
+    return f.other ? keepIfBlank : null;
   }
 
   function fieldHtml(id, label, value, opts) {

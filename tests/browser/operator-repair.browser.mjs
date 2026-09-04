@@ -201,7 +201,11 @@ if (!chrome) {
 
   const card = await until('the change offer to be on screen', async () => {
     const t = String(await chrome.eval(`(function(){var b=document.getElementById('planBody');return b?b.innerText:'';})()`));
-    if (/Something changed after this day went out/i.test(t)) return { ok: true, t };
+    /* The heading became "Saturday changed" in 5.0H.57, when the card stopped
+       offering to BUILD a change and started showing one it had already worked
+       out. Matched on either, because what this suite is about is that the
+       screen tells Harlan the day moved — not which words it chose this year. */
+    if (/Saturday changed|Something changed after this day went out/i.test(t)) return { ok: true, t };
     /* Say what the screen IS showing, so a navigation failure does not read as
        a missing feature. */
     const where = String(await chrome.eval(`(function(){
@@ -212,7 +216,8 @@ if (!chrome) {
         dateValue: (document.getElementById('routeDate')||{}).value || null }); })()`));
     return { ok: false, t: t.slice(0, 80), where };
   }, { budgetMs: 25000 });
-  ok('the screen says something changed', /Something changed/i.test(card.t));
+  ok('the screen says the day changed',
+     /Saturday changed|Something changed/i.test(card.t), card.t.slice(0, 120));
   ok('  and names the driver who withdrew',
      /can no longer drive this day/i.test(card.t), card.t.slice(0, 200));
   ok('  and offers one button, not a rebuild by default',

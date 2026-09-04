@@ -1,0 +1,512 @@
+/* REPLANNING A SATURDAY FROM WHERE THE DRIVERS ACTUALLY ARE (5.0H.57).
+ *
+ * WHAT WAS WRONG WITH THE OLD ANSWER, which was not wrong so much as early.
+ *
+ * `repair-plan.mjs` already refuses to let the solver see the past: DONE and
+ * STARTED work is carried through untouched and only FUTURE work is replanned.
+ * That was the right first move and it fixed the thing that mattered most.
+ * What it still did was hand the future to an optimizer whose day begins at the
+ * barn — so a driver standing four minutes from a new customer was costed as
+ * though he were at the barn, twenty minutes away, with an empty truck. The
+ * file said so honestly in a footnote ("times are estimates for drivers already
+ * out"). An honest wrong number is still a wrong number, and it was quietly
+ * losing HSF the best answer on every late order.
+ *
+ * WHY THIS IS AN INSERTION ENGINE AND NOT A RE-SOLVE.
+ *
+ * The realistic mid-day question is small and specific: a customer has appeared
+ * (or vanished, or changed), and the rest of Saturday is already committed to
+ * people who have been texted times. It is not "arrange this day"; it is "where
+ * does this fit in a day that is already happening, and what does it cost".
+ *
+ * That question has three properties the barn-start solver does not serve well:
+ *
+ *   IT IS ANCHORED.        Every candidate leg starts from where a truck
+ *                          actually is, and that is the whole point.
+ *   IT MUST BE EXPLAINED.  "Conrad picks it up after Jones, no reload, +18
+ *                          paid minutes" is a sentence Harlan can act on.
+ *                          Solver output is not.
+ *   IT MUST NOT CHURN.     Re-solving the afternoon to add one stop reshuffles
+ *                          customers who have already been promised times, for
+ *                          no gain anybody can see.
+ *
+ * So this walks every legal position in every driver's remaining sequence,
+ * costs each one from the real anchor with the real matrix, checks it against
+ * promises and against the wood actually in the truck, and picks the cheapest
+ * that survives. The optimizer remains what it is good at — arranging a whole
+ * day from the barn — and is still what plans the morning.
+ *
+ * THE ORDER OF PROTECTION, which is lexicographic and never traded off:
+ *
+ *   1. DONE          delivered or cancelled; history
+ *   2. STARTED       the truck is in their driveway
+ *   3. EN_ROUTE      he is driving there and they have been texted a time
+ *   4. PROMISES      an existing customer's stated window
+ *   5. the new order, if it genuinely fits
+ *   6. the cheapest way to do it
+ *
+ * A late order NEVER makes an existing customer late. If the only way to serve
+ * somebody new is to break a promise already made, the answer is no, with the
+ * name of the customer it would have cost.
+ */
+
+import { driverAnchors } from './driver-anchor.mjs';
+import { onboardInventory, canServeFromOnboard } from './onboard-inventory.mjs';
+import { classifyWork } from './repair-plan.mjs';
+import { committedPlan } from './committed-plan.mjs';
+import { loadInputs } from './day-inputs.mjs';
+import { computeTravelMatrix } from './geo-adapter.mjs';
+import { homeBasePoint } from './home-base.mjs';
+import { commitmentInterval } from './commitments.mjs';
+import { capacityOf } from './trucks.mjs';
+import { serviceMinutesForItems, serviceMinutesFor, defaultAssumptions }
+  from './optimizer/adapter.mjs';
+
+/* Work that a repair may rearrange. Everything else is carried through. */
+const MOVEABLE = new Set(['FUTURE']);
+
+/* A driver whose position the app cannot establish is not planned INTO from a
+   position — his remaining route is left exactly as it is. Better a day that
+   does not improve than a day built on a guess about where a truck is. */
+function anchorUsable(a) {
+  return !!(a && a.confident && Number.isFinite(a.lat) && Number.isFinite(a.lng));
+}
+
+function minutesOfDay(d) { return d.getUTCHours() * 60 + d.getUTCMinutes(); }
+
+function hhmm(mins) {
+  const m = ((Math.round(mins) % 1440) + 1440) % 1440;
+  const h = Math.floor(m / 60), r = m % 60;
+  const ampm = h >= 12 ? 'pm' : 'am';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return h12 + (r ? ':' + String(r).padStart(2, '0') : '') + ampm;
+}
+
+/**
+ * Plan the rest of a day that is already happening.
+ *
+ * Returns null when there is nothing committed. Otherwise a proposal in the
+ * shape the approval accepts, plus everything a person needs to decide on it.
+ */
+export async function rollingRepair(db, env, date, {
+  now = Date.now(), syntheticRoad = false, localTimeMinutes = null
+} = {}) {
+  const committed = await committedPlan(db, date);
+  if (!committed) return null;
+
+  const work = await classifyWork(db, date);
+  const anchors = await driverAnchors(db, date, { now });
+  const inventory = await onboardInventory(db, date);
+  const inputs = await loadInputs(db, date);
+  const { std, planDrivers, trucks, orders } = inputs;
+
+  const assumptions = defaultAssumptions();
+  const nowMins = localTimeMinutes === null ? minutesOfDay(new Date(now)) : localTimeMinutes;
+
+  const orderById = new Map(orders.map((o) => [o.id, o]));
+  const truckByDriver = new Map();
+  for (const t of trucks) if (t.driver_id) truckByDriver.set(t.driver_id, t);
+
+  /* ---- EACH DRIVER'S REMAINING SEQUENCE, in the order they will drive it ---- */
+  const routes = new Map();       /* driver_id → { fixed[], remaining[], anchor, inv } */
+  for (const a of committed.assignments) {
+    const fixed = [], remaining = [];
+    for (const st of a.stops) {
+      const w = work.get(st.order_id);
+      const state = (w && w.state) || 'FUTURE';
+      const entry = { order_id: st.order_id, customer_name: st.customer_name, state,
+                      was_sequence: st.stop_sequence, load_index: st.load_index };
+      if (MOVEABLE.has(state)) remaining.push(entry); else fixed.push(entry);
+    }
+    fixed.sort((x, y) => (x.was_sequence || 0) - (y.was_sequence || 0));
+    remaining.sort((x, y) => (x.was_sequence || 0) - (y.was_sequence || 0));
+    routes.set(a.driver_id, {
+      driver_id: a.driver_id, driver_name: a.driver_name,
+      fixed, remaining,
+      anchor: anchors.get(a.driver_id) || null,
+      inv: inventory.get(a.driver_id) || null,
+      truck: truckByDriver.get(a.driver_id) || null
+    });
+  }
+
+  /* ---- A DRIVER WHO IS NO LONGER DRIVING ----
+   *
+   * The most realistic Saturday disruption there is, and the first version of
+   * this engine did not handle it: it built each driver's route from the
+   * committed day and then only placed orders that were on NOBODY's route. A
+   * withdrawn driver's customers are still on HIS route, so they were never
+   * unplaced, never moved, and the day quietly kept three stops assigned to
+   * somebody who had gone home.
+   *
+   * `planDrivers` is the set who said yes. Anybody on the committed day who is
+   * not in it has withdrawn, and their FUTURE work needs a new home.
+   *
+   * WHAT DOES NOT MOVE: anything they already did. A delivery they made is
+   * theirs, a customer they had arrived at is theirs, and a customer they were
+   * driving to is a harder question the Operator answers by ringing them — none
+   * of those can be undone by rearranging a plan. */
+  const stillDriving = new Set(planDrivers.map((d) => d.id));
+  const withdrawn = [];
+  for (const [driverId, r] of routes) {
+    if (stillDriving.has(driverId)) continue;
+    withdrawn.push({ driver_id: driverId, driver_name: r.driver_name,
+                     released: r.remaining.map((st) => st.order_id) });
+    /* Their remaining customers come off, and go back into the pot below. */
+    r.remaining = [];
+    r.withdrawn = true;
+  }
+
+  /* ---- WHAT NEEDS PLACING: on the day, not on the route of anybody driving ---- */
+  const onSomeRoute = new Set();
+  for (const r of routes.values()) {
+    for (const st of [...r.fixed, ...r.remaining]) onSomeRoute.add(st.order_id);
+  }
+  const unplaced = orders
+    .filter((o) => !onSomeRoute.has(o.id))
+    .filter((o) => !['CANCELED', 'COMPLETED'].includes(String(o.order_status || '').toUpperCase()));
+
+  /* ---- THE ROAD, FROM WHERE THE TRUCKS ARE ---- */
+  /* Anchors are matrix ORIGINS. That single fact is what makes this a repair
+     from the present rather than a re-run of the morning. */
+  const barn = await homeBasePoint(db);
+  const points = [];
+  const indexOfDriver = new Map();
+  const indexOfOrder = new Map();
+
+  points.push(barn ? { address: barn.address, latitude: barn.lat, longitude: barn.lng }
+                   : { address: '' });
+  for (const [driverId, r] of routes) {
+    if (!anchorUsable(r.anchor)) continue;
+    indexOfDriver.set(driverId, points.length);
+    points.push({ latitude: r.anchor.lat, longitude: r.anchor.lng });
+  }
+  const needed = new Set();
+  for (const r of routes.values()) for (const st of r.remaining) needed.add(st.order_id);
+  for (const o of unplaced) needed.add(o.id);
+  for (const id of needed) {
+    const o = orderById.get(id);
+    if (!o) continue;
+    indexOfOrder.set(id, points.length);
+    points.push({ address: o.address || '',
+      latitude: Number.isFinite(Number(o.geocode_lat)) ? Number(o.geocode_lat) : undefined,
+      longitude: Number.isFinite(Number(o.geocode_lng)) ? Number(o.geocode_lng) : undefined });
+  }
+
+  /* TRAFFIC AT THE HOUR THIS WILL ACTUALLY BE DRIVEN. A midday repair costed
+     with the morning's road times is the same class of error as planning from
+     the barn — the cache is bucketed by departure hour precisely so that this
+     can be asked for honestly. */
+  let matrix = null, roadBasis = 'ESTIMATED';
+  try {
+    const road = await computeTravelMatrix(env, db, points, {
+      mode: 'ROAD_NETWORK', syntheticRoad, departAt: new Date(now).toISOString()
+    });
+    if (road && road.ok && road.matrix) { matrix = road.matrix; roadBasis = road.matrix.basis || 'ROAD'; }
+  } catch { matrix = null; }
+
+  /* Without road data the engine still runs; it simply says its numbers are
+     estimates, the same way every other part of this product does. */
+  const legMinutes = (fromIdx, toIdx) => {
+    if (fromIdx === null || toIdx === null || fromIdx === undefined || toIdx === undefined) return null;
+    if (matrix) { try { return matrix.minutes(fromIdx, toIdx, nowMins); } catch { /* fall through */ } }
+    return fromIdx === toIdx ? 0 : (fromIdx === 0 || toIdx === 0 ? 15 : 12);
+  };
+
+  const serviceOf = (o) => {
+    if (!o) return 0;
+    const items = Array.isArray(o.items) && o.items.length ? o.items : null;
+    return (items
+      ? serviceMinutesForItems(items.map((i) => ({ package: i.package, quantity: i.quantity,
+          custom_pieces: i.custom_pieces })), o.service, assumptions, std)
+      : serviceMinutesFor(o.package, o.service, assumptions)) || 0;
+  };
+  const jeOf = (o) => {
+    if (!o) return 0;
+    return o.items_je !== null && o.items_je !== undefined ? Number(o.items_je) : 0;
+  };
+
+  /* WHAT A CUSTOMER WAS ACTUALLY PROMISED.
+   *
+   * `commitmentInterval` returns `{ start, end, intervals }`, and its own
+   * comments are emphatic that THE ENVELOPE IS NOT THE PROMISE: for "anytime
+   * except 11-1" the envelope is 6:00-20:00 and the excluded hours sit inside
+   * it, which is how a customer once got a delivery at 12:02 in the only two
+   * hours they had ruled out. `intervals` is the promise. Anything that reads
+   * `start`/`end` as a deadline is repeating that defect. */
+  function windowsFor(orderId) {
+    const o = orderById.get(orderId);
+    const c = commitmentInterval(o && (o.time_commitment || o.time_window));
+    if (!c || !Array.isArray(c.intervals) || !c.intervals.length) return null;
+    return { intervals: c.intervals.slice().sort((a, b) => a.start - b.start),
+             text: (o && (o.time_commitment || o.time_window)) || c.text || '' };
+  }
+
+  /* ---- WALK A DRIVER'S REMAINING DAY AND SAY WHEN HE REACHES EACH CUSTOMER ---- */
+  /* Arriving early is not a problem, it is a wait: a driver who reaches a
+     customer promised 12:00-1:00 at 11:40 sits for twenty minutes. That wait is
+     paid time and it moves everything after it, which is exactly why it belongs
+     in the walk rather than in a footnote. */
+  /* A RELOAD IS A REAL TRIP, AND IT HAS TO BE IN THE NUMBER.
+   *
+   * The first version of this engine tracked `needs_reload` as a flag, used it
+   * to break ties, and left it out of the minutes it reported. So a late order
+   * that required driving back to the barn, loading, and driving out again was
+   * costed at exactly the same "+42 paid minutes" as one served from the bed —
+   * and the screen showed Harlan two identical numbers for two very different
+   * afternoons. A cost model that omits the expensive part is not a cost model.
+   *
+   * `reloadBefore` is the index in the sequence at which the driver must call
+   * at the barn first. The walk then charges the drive there, the loading, and
+   * the drive out, the same way it charges everything else. */
+  function walk(r, sequence, reloadBefore = null) {
+    const from = indexOfDriver.has(r.driver_id) ? indexOfDriver.get(r.driver_id) : 0;
+    let cursor = from;
+    let t = nowMins;
+    const arrivals = [];
+    let drive = 0, wait = 0, loading = 0;
+    let late = null;
+
+    for (let i = 0; i < sequence.length; i++) {
+      const st = sequence[i];
+
+      if (reloadBefore !== null && i === reloadBefore) {
+        const toBarn = legMinutes(cursor, 0);
+        if (toBarn === null) return null;
+        drive += toBarn; t += toBarn;
+        /* The engine's own loading model, so a reload here and a reload in the
+           morning plan cost the same thing. */
+        const je = jeOf(orderById.get(st.order_id));
+        const work = assumptions.loadWorkBaseMinutes + assumptions.loadWorkPerJEMinutes * je;
+        loading += work; t += work;
+        cursor = 0;
+      }
+
+      const to = indexOfOrder.get(st.order_id);
+      if (to === undefined) return null;
+      const leg = legMinutes(cursor, to);
+      if (leg === null) return null;
+      drive += leg;
+      t += leg;
+
+      const w = windowsFor(st.order_id);
+      let servedAt = t;
+      if (w) {
+        /* The first window this arrival can still be served in. */
+        const usable = w.intervals.find((iv) => t <= iv.end + 1e-6);
+        if (!usable) {
+          if (!late) {
+            late = { order_id: st.order_id,
+                     who: st.customer_name || 'A customer',
+                     promised: w.text, arrives: hhmm(t) };
+          }
+        } else if (t < usable.start) {
+          wait += usable.start - t;
+          servedAt = usable.start;
+          t = usable.start;
+        }
+      }
+
+      arrivals.push({ order_id: st.order_id, at: servedAt,
+                      customer_name: st.customer_name });
+      t += serviceOf(orderById.get(st.order_id));
+      cursor = to;
+    }
+
+    /* Home at the end. Paid time does not stop when the last customer does. */
+    const backLeg = legMinutes(cursor, 0);
+    if (backLeg !== null) { drive += backLeg; t += backLeg; }
+    return { arrivals, finish: t, drive, wait, loading, late };
+  }
+
+  /* THE BASELINE: what the day costs if nothing changes. Every candidate is
+     measured against this, so "what does accepting this order change" has an
+     arithmetic answer rather than an adjective. */
+  const baseline = new Map();
+  for (const [driverId, r] of routes) {
+    baseline.set(driverId, walk(r, r.remaining));
+  }
+
+  /* ==========================================================================
+     PLACE EACH UNPLACED CUSTOMER AT THE CHEAPEST POSITION THAT SURVIVES
+     ========================================================================== */
+  const placements = [];
+  const refusals = [];
+  const working = new Map([...routes].map(([k, v]) => [k, v.remaining.slice()]));
+
+  for (const order of unplaced) {
+    const need = jeOf(order);
+    let best = null;
+    const tried = [];
+
+    for (const [driverId, r] of routes) {
+      /* Somebody who has gone home takes nothing else. */
+      if (r.withdrawn) continue;
+      const seq = working.get(driverId);
+      const base = walk(r, seq);
+      if (!base) { tried.push({ driver: r.driver_name, why: 'No road data for this driver.' }); continue; }
+
+      /* CAN HE CARRY IT WITHOUT GOING BACK? This is the question that decides
+         whether a late order is cheap or expensive, and it is answered from
+         what is in the truck — never from what the truck could hold. */
+      const onboard = canServeFromOnboard(r.inv, need);
+      const capacity = capacityOf(r.truck);
+      const reloadPossible = capacity !== null && capacity + 1e-9 >= need;
+
+      if (!onboard.ok && !reloadPossible) {
+        tried.push({ driver: r.driver_name,
+          why: onboard.unknown
+            ? onboard.why
+            : 'Not enough spare wood, and the truck could not carry it even reloaded.' });
+        continue;
+      }
+
+      /* Every position AFTER the work that is already fixed. Position 0 is
+         "next", which is legal only if he is not already driving to somebody —
+         and EN_ROUTE work is not in `remaining`, so that is already true. */
+      for (let pos = 0; pos <= seq.length; pos++) {
+        const trial = seq.slice();
+        trial.splice(pos, 0, { order_id: order.id, customer_name: order.customer_name,
+                               state: 'FUTURE', inserted: true });
+        /* Wood he already has needs no barn trip; wood he does not, does. */
+        const needsReload = !onboard.ok;
+        const w = walk(r, trial, needsReload ? pos : null);
+        if (!w) continue;
+
+        const broke = w.late;
+        if (broke) {
+          tried.push({ driver: r.driver_name, position: pos,
+            why: 'Would make ' + broke.who + ' late — they were promised ' +
+                 broke.promised + ' and this arrives about ' + broke.arrives + '.' });
+          continue;
+        }
+
+        /* A DRIVER'S DAY HAS AN END, and it is a promise to him. */
+        const av = (inputs.availAll || []).find((x) => x.driver_id === driverId);
+        const endHard = !!(av && (av.end_is_hard === 1 || av.end_is_hard === true));
+        const endMins = av && av.estimated_end ? hhmmToMins(av.estimated_end) : null;
+        if (endHard && endMins !== null && w.finish > endMins + 1e-6) {
+          tried.push({ driver: r.driver_name, position: pos,
+            why: r.driver_name + ' has to finish by ' + hhmm(endMins) +
+                 ' and this would run to about ' + hhmm(w.finish) + '.' });
+          continue;
+        }
+
+        const extraMinutes = Math.round(w.finish - base.finish);
+        const extraDrive = Math.round(w.drive - base.drive);
+        const extraLoading = Math.round((w.loading || 0) - (base.loading || 0));
+
+        const candidate = {
+          driver_id: driverId, driver_name: r.driver_name,
+          position: pos,
+          after: pos === 0 ? null : (seq[pos - 1] && seq[pos - 1].customer_name),
+          extra_paid_minutes: extraMinutes,
+          extra_drive_minutes: extraDrive,
+          extra_loading_minutes: extraLoading,
+          needs_reload: needsReload,
+          from_onboard: onboard.ok,
+          anchor: r.anchor,
+          onboard_why: onboard.why,
+          arrivals: w.arrivals
+        };
+        /* THE MINUTES NOW CARRY THE COST, so the ranking is simply the
+           minutes. The earlier version added a flat 45-minute penalty for a
+           reload BECAUSE the walk did not charge one — a thumb on the scale
+           standing in for arithmetic that was missing. With the barn trip in
+           the walk, the penalty would be charging for it twice. */
+        const score = extraMinutes;
+        if (!best || score < best.score) best = { ...candidate, score };
+      }
+    }
+
+    if (best) {
+      working.get(best.driver_id).splice(best.position, 0, {
+        order_id: order.id, customer_name: order.customer_name, state: 'FUTURE', inserted: true });
+      placements.push({ ...best, order_id: order.id, customer_name: order.customer_name,
+                        je: need });
+    } else {
+      /* WHY NOT, IN THE WORDS OF THE THING IT WOULD HAVE COST. */
+      const promise = tried.find((t) => /promised/.test(t.why || ''));
+      refusals.push({
+        order_id: order.id, customer_name: order.customer_name, je: need,
+        why: promise ? promise.why
+          : (tried[0] && tried[0].why) || 'No driver on this day can take it.',
+        alternatives: tried.slice(0, 4)
+      });
+    }
+  }
+
+  /* ---- THE PROPOSAL, in the shape the approval accepts ---- */
+  const assignments = [];
+  for (const [driverId, r] of routes) {
+    const seq = working.get(driverId);
+    const stops = [...r.fixed, ...seq].map((st, i) => ({
+      order_id: st.order_id,
+      customer_name: st.customer_name,
+      stop_sequence: i + 1,
+      fixed: !MOVEABLE.has(st.state),
+      state: st.state
+    }));
+    if (stops.length) {
+      assignments.push({ driver_id: driverId, driver_name: r.driver_name, stops });
+    }
+  }
+
+  /* ---- WHAT CHANGED, for a person ---- */
+  const wasDriver = new Map();
+  for (const a of committed.assignments) {
+    for (const st of a.stops) wasDriver.set(st.order_id, a.driver_name || a.driver_id);
+  }
+  const moves = [];
+  for (const a of assignments) {
+    for (const st of a.stops) {
+      const from = wasDriver.get(st.order_id);
+      const to = a.driver_name || a.driver_id;
+      if (!from) moves.push({ order_id: st.order_id, who: st.customer_name, from: null, to, kind: 'JOINS' });
+      else if (from !== to) moves.push({ order_id: st.order_id, who: st.customer_name, from, to, kind: 'MOVES' });
+    }
+  }
+
+  const protectedStates = ['DONE', 'STARTED', 'EN_ROUTE'];
+  const protectedMoved = moves.filter((m) => {
+    const w = work.get(m.order_id);
+    return w && protectedStates.includes(w.state);
+  });
+
+  const totalExtra = placements.reduce((n, p) => n + (p.extra_paid_minutes || 0), 0);
+  const reloadsAdded = placements.filter((p) => p.needs_reload).length;
+
+  return {
+    date,
+    kind: 'ROLLING',
+    assignments,
+    now_minutes: nowMins,
+    road_basis: roadBasis,
+    anchors: [...anchors.entries()].map(([driver_id, a]) => ({ driver_id, ...a })),
+    inventory: [...inventory.entries()].map(([driver_id, i]) => ({ driver_id, ...i })),
+    summary: {
+      placed: placements,
+      refused: refusals,
+      moves,
+      protected_moved: protectedMoved,
+      done_count: [...work.values()].filter((w) => w.state === 'DONE').length,
+      started_count: [...work.values()].filter((w) => w.state === 'STARTED').length,
+      en_route_count: [...work.values()].filter((w) => w.state === 'EN_ROUTE').length,
+      future_count: [...work.values()].filter((w) => w.state === 'FUTURE').length,
+      extra_paid_minutes: totalExtra,
+      reloads_added: reloadsAdded,
+      withdrawn,
+      sendable: protectedMoved.length === 0 && placements.length > 0,
+      /* Times are computed from real anchors and real road data, so they are
+         not the estimates the barn-start repair had to label. When the road
+         provider was unavailable they are, and this says which. */
+      times_are_estimates: roadBasis === 'ESTIMATED'
+    },
+    committed
+  };
+}
+
+function hhmmToMins(v) {
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(v || '').trim());
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}

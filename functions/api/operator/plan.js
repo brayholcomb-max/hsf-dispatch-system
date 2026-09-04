@@ -24,6 +24,7 @@ import { homeBasePoint } from '../../_lib/home-base.mjs';
 import { routeView } from '../../_lib/route-view.mjs';
 import { committedPlan, uncommittedOrders, repairSignals } from '../../_lib/committed-plan.mjs';
 import { repairPlan } from '../../_lib/repair-plan.mjs';
+import { rollingRepair } from '../../_lib/rolling-dispatch.mjs';
 import { reloadChoicesFor, planningShape } from '../../_lib/reload-points.mjs';
 import { loadInputs, dayTravelMatrix } from '../../_lib/day-inputs.mjs';
 import { computeTravelMatrix } from '../../_lib/geo-adapter.mjs';
@@ -186,6 +187,90 @@ function missingInputs({ orders, planDrivers, trucks, availAll, drivers, truckCh
    date is APPROVED, and the stops on them are exactly what the last commit
    recorded. If somebody has since moved a stop, added one, or created a route,
    this is false and the day genuinely does need approving again. */
+/* HAS SATURDAY MOVED SINCE IT WAS SENT? (5.0H.57, Part 30.)
+ *
+ * `plan_commits.input_hash` is what the day was approved AGAINST — the exact
+ * fingerprint of the orders, addresses, packages, windows and dates the plan
+ * was built from. Recomputing it now and comparing is the whole test: if the
+ * two differ, something a plan depends on has changed since the drivers were
+ * sent out, and there is a change worth calculating.
+ *
+ * It is deliberately the same hash the APPROVAL checks. If it were a different
+ * or looser test, this screen could offer a repair the approval would then
+ * refuse — or, worse, stay silent about a change the approval would have
+ * caught, which is how a customer goes missing.
+ *
+ * Cheap enough to run on an ordinary read: one hash over one day's orders.
+ */
+async function sentDayHasChanged(db, date) {
+  try {
+    const commit = await db.prepare(
+      `SELECT input_hash FROM plan_commits
+        WHERE delivery_date = ? AND status = 'COMMITTED'
+        ORDER BY created_at DESC LIMIT 1`
+    ).bind(date).first();
+    if (!commit || !commit.input_hash) return false;
+    const now = await computeInputHash(db, date);
+    return String(now) !== String(commit.input_hash);
+  } catch {
+    /* A day that cannot be checked is not declared changed. Offering a repair
+       on the strength of a failed query would put a proposal in front of Harlan
+       for a day nothing had happened to. */
+    return false;
+  }
+}
+
+/* The newest recommended change for a day that has moved since it was sent.
+ *
+ * Returns an empty object when nothing has changed, so an unchanged day carries
+ * no repair fields at all and the screen has nothing to render — rather than a
+ * "no change needed" object every consumer has to learn to ignore.
+ *
+ * Never throws: a day whose change cannot be computed is a day Harlan still
+ * needs to be able to open. */
+async function automaticChange(db, env, date) {
+  try {
+    if (!(await sentDayHasChanged(db, date))) return {};
+    const repaired = await rollingRepair(db, env, date).catch(() => null);
+    if (!repaired || !repaired.assignments.length) return {};
+    return {
+      repair_summary: repaired.summary,
+      repair_kind: repaired.kind || 'ROLLING',
+      repair_was_automatic: true,
+      repair_road_basis: repaired.road_basis || null,
+      driver_anchors: repaired.anchors || null,
+      onboard_inventory: repaired.inventory || null
+    };
+  } catch {
+    return {};
+  }
+}
+
+/* Has anybody actually done anything on this day yet?
+ *
+ * Deliberately broader than "is the committed state intact": a delivery that
+ * has been made is a fact about the world, and it stays a fact when somebody
+ * assigns a customer by hand five minutes later. */
+async function dayHasStartedWork(db, date) {
+  try {
+    const commit = await db.prepare(
+      `SELECT 1 AS ok FROM plan_commits
+        WHERE delivery_date = ? AND status = 'COMMITTED' LIMIT 1`).bind(date).first();
+    if (!commit) return false;
+    const row = await db.prepare(
+      `SELECT COUNT(*) AS n
+         FROM route_stops s JOIN routes r ON r.id = s.route_id
+        WHERE r.route_date = ? AND r.status != 'CANCELED'
+          AND (UPPER(s.status) IN ('COMPLETE','CANCELED')
+               OR EXISTS (SELECT 1 FROM completion_events e
+                           WHERE e.route_stop_id = s.id))`
+    ).bind(date).first();
+    return !!(row && Number(row.n) > 0);
+  } catch {
+    return false;
+  }
+}
+
 async function dayApprovedState(db, date) {
   const commit = await db.prepare(
     `SELECT * FROM plan_commits
@@ -406,8 +491,66 @@ export const onRequestGet = handler(async (context) => {
      * refused it. On a Saturday that is under way, the repair excludes finished
      * and started work from the solve and carries it through untouched, so the
      * proposal is one the approval can accept. */
-    if (approvedState.approved && wantsReplan) {
-      const repaired = await repairPlan(db, context.env, date).catch(() => null);
+    /* THE CHANGE IS CALCULATED WHETHER OR NOT SOMEBODY ASKED (5.0H.57, Part 30).
+     *
+     * `?replan=1` existed because building a repair was treated as an action
+     * with a cost — Harlan tapped BUILD THE CHANGE and then looked at what came
+     * back. But a proposal changes nothing: no route moves, no driver is told
+     * anything, nothing is written that a person has not approved. The tap was
+     * buying him the right to see information the software could simply have
+     * had ready.
+     *
+     * So when a sent day no longer matches what was sent, the newest repair is
+     * computed on the way past. Harlan opens the day and the answer is already
+     * there. SEND remains an explicit human act, and it is the only thing that
+     * changes anything.
+     *
+     * `?replan=1` still works, unchanged, because an Operator who wants to
+     * force a fresh look should be able to. */
+    /* A SENT DAY IS STILL WHAT THIS ENDPOINT RETURNS.
+     *
+     * The first version of this took the repair BRANCH whenever the day had
+     * changed, which quietly replaced the committed-day response — no
+     * `last_commit`, a different `source`, a different plan — on an ordinary
+     * read. Everything downstream that asks "what was sent" got a proposal
+     * instead, and a concurrency suite caught it by reading a field that had
+     * silently vanished.
+     *
+     * So the automatic repair is ATTACHED to the sent day (further down),
+     * never substituted for it. `?replan=1` is the explicit request to be
+     * given the proposal AS the plan, and only that takes this branch. */
+    /* A DAY THAT HAS STARTED MUST NOT BE OFFERED A NAKED RE-SOLVE
+     * (found 5.0H.57).
+     *
+     * `dayApprovedState` compares the committed day against the routes as they
+     * are now, and answers false the moment they differ — which includes the
+     * ordinary act of assigning a customer by hand on a Saturday that is under
+     * way. The endpoint then fell through to the normal planning path and
+     * offered a fresh optimizer plan: a whole-day re-solve, free to hand an
+     * already-delivered customer to somebody else.
+     *
+     * The approval refused it, correctly, with PROTECTED_WORK_MOVED. So nothing
+     * unsafe could ship — but Harlan was handed a plan he could not send and no
+     * way forward, at eleven o'clock on a Saturday, which is its own kind of
+     * failure.
+     *
+     * THE RULE: once a day has been sent and anybody has done anything, the
+     * only thing this endpoint may offer is a repair that knows what has
+     * happened. Whether a draft assignment has drifted the routes since is
+     * beside the point — the deliveries are still made. */
+    const started = approvedState.approved ? false : await dayHasStartedWork(db, date);
+    if ((approvedState.approved && wantsReplan) || (started && wantsReplan)) {
+      /* ROLLING FIRST: from where the trucks actually are, with the wood
+         actually in them. It falls back to the barn-start repair when the day
+         has not left the barn yet, or when no anchor can be established — that
+         is not a degraded answer, it is the correct one for a day that has not
+         started. */
+      let repaired = await rollingRepair(db, context.env, date).catch(() => null);
+      let repairKind = 'ROLLING';
+      if (!repaired || !repaired.assignments.length) {
+        repaired = await repairPlan(db, context.env, date).catch(() => null);
+        repairKind = 'BARN_START';
+      }
       if (repaired && repaired.assignments.length) {
         const eligible = await eligibleOrderIds(db, date);
         const canonical = repaired.assignments.map((a) => ({
@@ -431,7 +574,9 @@ export const onRequestGet = handler(async (context) => {
           travel_basis: repaired.committed.travel_basis,
           objective: repaired.committed.objective || {},
           assignments: repaired.assignments,
-          unassigned: repaired.summary.unplaced,
+          unassigned: repaired.summary.unplaced ||
+            (repaired.summary.refused || []).map((r) => ({
+              order_id: r.order_id, customer_name: r.customer_name, why: r.why })),
           notes: []
         };
         return ok({
@@ -449,6 +594,17 @@ export const onRequestGet = handler(async (context) => {
           plan: shaped,
           /* EVERYTHING A PERSON DECIDES ON, and nothing about the solver. */
           repair_summary: repaired.summary,
+          repair_kind: repairKind,
+          /* Where each truck was taken to be, and what was in it. Human-facing:
+             the day screen says "Just finished Jones, 4 min ago" rather than a
+             coordinate, and a person can tell at a glance whether the plan was
+             built on something real. */
+          driver_anchors: repaired.anchors || null,
+          onboard_inventory: repaired.inventory || null,
+          repair_road_basis: repaired.road_basis || null,
+          /* Automatic rather than asked for, so the screen can say so instead
+             of offering a button that computes what is already computed. */
+          repair_was_automatic: !wantsReplan,
           missing_inputs: await committedMissingInputs(db, date),
           top_drivers: []
         });
@@ -495,6 +651,18 @@ export const onRequestGet = handler(async (context) => {
              so the two screens cannot describe the day differently. */
           missing_inputs: await committedMissingInputs(db, date),
           top_drivers: [],
+          /* THE CHANGE, ALREADY WORKED OUT (5.0H.57, Part 30).
+           *
+           * A proposal changes nothing — no route moves, no driver is told
+           * anything, nothing is written that a person has not approved. So
+           * making Harlan tap BUILD THE CHANGE was charging him for a
+           * calculation. When the day no longer matches what was sent, the
+           * newest change is computed here and travels beside the sent day.
+           *
+           * The sent day remains the answer to "what did we send". This is the
+           * answer to "and what should we do about it", which is a different
+           * question and gets a different field. */
+          ...(await automaticChange(db, context.env, date)),
           last_commit: await db.prepare(
             `SELECT idempotency_key, status, plan_id, input_hash, created_at, created_by, result_json
                FROM plan_commits WHERE delivery_date = ? AND status = 'COMMITTED'

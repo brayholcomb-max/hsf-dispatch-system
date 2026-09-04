@@ -95,7 +95,18 @@ const form = JSON.parse(String(await chrome.eval(`(function(){
     keyText: (s.querySelector('.fkey') || {}).innerText || '',
     name: mark('n_name'), phone: mark('n_phone'), address: mark('n_address'),
     service: mark('n_service'), date: mark('n_requested'),
-    window: mark('n_window'), place: mark('n_place'), pay: mark('n_pay'),
+    /* The window became two real time inputs in 5.0H.57A — MORNING /
+       AFTERNOON / EVENING never reached the planner at all. They are one
+       question, so the helpful mark sits on the question rather than on each
+       box, and it is read from there. */
+    window: (function () {
+      var q = s.querySelector('.twin .twin-q');
+      if (!q) return 'NO FIELD';
+      if (q.querySelector('.fmark--req')) return 'REQ';
+      if (q.querySelector('.fmark--help')) return 'HELP';
+      return 'NONE';
+    })(),
+    place: mark('n_place'), pay: mark('n_pay'),
     email: mark('n_email'), notes: mark('n_notes'),
     hardTime: !!document.getElementById('n_hardtime'),
     reqStars: s.querySelectorAll('.fmark--req').length,

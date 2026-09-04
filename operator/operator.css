@@ -926,6 +926,12 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
   background: #fffbeb; border-radius: 6px; }
 .repaircard h3 { margin: 0 0 6px; font-size: 15px; }
 .repaircard ul.tight { margin: 0 0 8px; padding-left: 20px; }
+/* THE ANSWER, SET APART FROM WHAT PROMPTED IT (5.0H.57). The card says what
+   changed and then what to do about it; without a break between them the two
+   read as one paragraph and the recommendation is the part that gets skimmed. */
+.repaircard .repair-lead { margin: 10px 0 4px; }
+.repaircard li { margin-bottom: 6px; }
+.repaircard li:last-child { margin-bottom: 0; }
 .repaircard ul.tight li { margin: 2px 0; font-size: 14px; }
 .linkbtn { background: none; border: 0; padding: 0; color: #1d4ed8; font: inherit;
   text-decoration: underline; cursor: pointer; }
@@ -1103,3 +1109,20 @@ body.mp-body-locked { overflow: hidden; }
 .planline .warn-i { color: #92400e; font-weight: 700; }
 .det--figs { margin-bottom: 10px; }
 .det--figs summary { font-size: 13px; color: var(--muted); cursor: pointer; }
+
+/* THE DELIVERY WINDOW, AS TWO REAL TIMES (5.0H.57A).
+
+   Two time inputs read as one question, so they are grouped and given the
+   question as a heading rather than left as two unrelated fields called "Not
+   before" and "Not after" floating in a form. */
+.twin { margin: 10px 0; padding: 10px 12px; border-radius: 10px;
+        background: var(--tint, #f6f7f9); }
+.twin-q { display: block; font-size: 13px; font-weight: 700; color: var(--muted);
+          margin-bottom: 6px; }
+.twin-row { gap: 10px; }
+.twin-row .field { flex: 1 1 0; min-width: 0; }
+.twin-row input[type="time"] { min-height: 44px; }
+/* What the customer said, when it is something these two boxes cannot hold.
+   Kept visible so nobody replaces "anytime except 11-1" by accident. */
+.twin-other { margin-top: 8px; border-left: 3px solid var(--brand, #b3122b);
+              padding-left: 8px; }

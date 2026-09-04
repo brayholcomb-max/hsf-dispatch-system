@@ -6679,6 +6679,19 @@
         if (!stepGate(s).ok) { toast(stepGate(s).why || 'Send the ETA text first'); return; }
         if (s.flow.mapsArrival) s.plannedEta = addMinutes(s.flow.mapsArrival, 5);
         s.flow.startedDriving = true;
+        /* THE SERVER HAS TO KNOW HE IS DRIVING (5.0H.57, Part 4).
+         *
+         * This flag has existed since the first Driver release and never left
+         * the phone. It is the only evidence that a customer has been COMMITTED
+         * TO rather than merely scheduled — and without it a mid-day repair is
+         * free to hand that customer to somebody else while this driver is
+         * already on the road to them.
+         *
+         * Operational state, not location: no coordinates, nothing about where
+         * he is, only which customer he set off toward and when. Mirrored the
+         * same guarded way as every other action, so a rehearsal never writes
+         * it and a failure here never breaks a delivery. */
+        sharedMirror('STARTED_DRIVING', s, { at: nowHHMM() });
         s.flow.step = 'parked';
       });
     },
@@ -7203,6 +7216,31 @@
       toast(next
         ? 'Done — next: ' + (next.name || 'next stop') + (entry.status === 'SENT' ? '' : ' (COMPLETE in Outbox)')
         : 'Stop complete' + (entry.status === 'SENT' ? '' : ' — COMPLETE is in the Outbox'));
+
+      /* IS THERE A NEWER ROUTE? ASK NOW, BECAUSE NOW IS SAFE
+         (5.0H.57, Parts 32-37).
+
+         The app used to look for a newer route on open, on returning to the
+         foreground, on reconnecting, or when somebody tapped SYNC. A driver
+         who keeps the app open all morning — which is what a driver does —
+         hits none of those, so a change Harlan sent at half past ten sat on the
+         server while the old route was driven.
+
+         Finishing a customer is the one moment where a changed destination
+         costs nothing: he is parked, the truck is still, and the next thing he
+         does is drive. It is bounded and non-blocking, so a driveway with one
+         bar of signal never leaves him waiting — the route already on the
+         phone is untouched and he carries on. Nothing is applied here either;
+         it becomes an update he can take, and the render below shows it. */
+      if (window.HSF && HSF.shared && HSF.shared.checkAtBoundary && !practiceState.active) {
+        HSF.shared.checkAtBoundary().then(function () {
+          /* `renderIfIdle` rather than `render`: it declines while a field is
+             focused or a sheet is open, so a background answer can never yank
+             a screen out from under somebody mid-tap. */
+          if (window.HSFApp && window.HSFApp.renderIfIdle) window.HSFApp.renderIfIdle();
+        }).catch(function () { /* a failed check is not a failed delivery */ });
+      }
+
       if (next) go('stop/' + next.id);
       else go('endroute');
     },
