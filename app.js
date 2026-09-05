@@ -136,11 +136,11 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.9.3';
+  var APP_BUILD = 'Driver build 4.9.4';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
-  var APP_RELEASE = 'PAIR YOUR PHONE — SEP 5';
+  var APP_RELEASE = 'TEXT THE CUSTOMER — SEP 6';
 
   function defaultSettings() {
     return {
