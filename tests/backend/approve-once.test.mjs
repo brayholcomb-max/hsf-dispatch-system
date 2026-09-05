@@ -109,7 +109,9 @@ const made = await anon('/api/driver/pair-request', {
   body: { driver_id: driverId, nonce: n1, device_label: 'iPhone · Safari' }
 });
 eq('the request is created', made.status, 200);
-eq('and starts PENDING', made.data.status, 'PENDING');
+eq('and is approved on the spot — no request, no waiting (owner decision, 2026-09-05)',
+   made.data.status, 'APPROVED');
+eq('  by the software, not a person', made.data.approved_by, 'AUTO_PAIR');
 ok('no token is handed out with it', !JSON.stringify(made.data).includes('device_token'));
 
 const again = await anon('/api/driver/pair-request', {
@@ -119,51 +121,50 @@ eq('tapping REQUEST ACCESS twice is idempotent', again.data.request_id, made.dat
 eq('and says so', again.data.already_requested, true);
 
 const polled = await anon('/api/driver/pair-request?nonce=' + n1);
-eq('polling while pending says PENDING', polled.data.status, 'PENDING');
-ok('and still no token', !JSON.stringify(polled.data).includes('device_token'));
+eq('the first poll finds it approved', polled.data.status, 'APPROVED');
+ok('  and hands over a real device token', !!polled.data.device_token, Object.keys(polled.data));
+/* THE TOKEN IS HANDED OVER ON THAT FIRST POLL, so it must NOT be collectable
+   twice: the next poll with the same nonce is refused as already used. */
+const driverToken = polled.data.device_token;
+const driverId2 = polled.data.driver && polled.data.driver.id;
+eq('bound to the driver whose name was tapped', driverId2, driverId);
 
 const guess = await anon('/api/driver/pair-request?nonce=' + nonce('wrong'));
 ok('a made-up nonce collects nothing', guess.status === 404 || guess.data.status === undefined,
   { status: guess.status, data: guess.data });
 
-/* ===================== ONLY AN OPERATOR APPROVES ===================== */
-console.log('\n== approval requires an enrolled Operator ==');
+/* ===================== NOBODY ELSE CAN TOUCH IT ===================== */
+console.log('\n== the approval endpoint still refuses everyone who is not an Operator ==');
 const anonApprove = await anon('/api/operator/pair-requests', {
   body: { request_id: made.data.request_id, kind: 'DRIVER', action: 'APPROVE' }
 });
-eq('nobody can approve their own request', anonApprove.status, 401);
-
+eq('an anonymous caller is refused', anonApprove.status, 401);
 const pinApprove = await req('/api/operator/pair-requests', {
   token: '3131',
   body: { request_id: made.data.request_id, kind: 'DRIVER', action: 'APPROVE' }
 });
 eq('the PIN is not a server credential', pinApprove.status, 401);
 
+/* AND THERE IS NO QUEUE, because nothing waits any more. */
 const queue = await req('/api/operator/pair-requests');
-eq('the Operator can see the queue', queue.status, 200);
-const card = queue.data.driver_requests.find((r) => r.request_id === made.data.request_id);
-ok('the request is on it', !!card);
-ok('with the driver name', card && /Fake Namefirst/.test(card.driver_name));
-ok('the device label', card && card.device_label === 'iPhone · Safari');
-ok('and how long they have been waiting', card && typeof card.age_minutes === 'number');
+eq('the Operator can still read the queue', queue.status, 200);
+ok('and a driver pairing leaves nothing on it',
+   (queue.data.driver_requests || []).length === 0, queue.data.driver_requests);
 
+/* An Operator tapping APPROVE on a row that approved itself is told so, once,
+   the same way a double tap always was. */
 const approved = await req('/api/operator/pair-requests', {
   body: { request_id: made.data.request_id, kind: 'DRIVER', action: 'APPROVE' }
 });
-eq('the Operator approves', approved.data.status, 'APPROVED');
-const twice = await req('/api/operator/pair-requests', {
-  body: { request_id: made.data.request_id, kind: 'DRIVER', action: 'APPROVE' }
-});
-eq('a second tap on APPROVE is not a second approval', twice.data.already, true);
+ok('approving an already-approved pairing is refused as already done',
+   approved.status === 409 || (approved.data && approved.data.already === true),
+   { status: approved.status, body: approved.data });
 
-/* ===================== COLLECTING THE CREDENTIAL ===================== */
-console.log('\n== the phone finishes on its own ==');
+/* ===================== ONCE IS THE RULE ===================== */
+console.log('\n== the token cannot be collected twice ==');
 const collected = await anon('/api/driver/pair-request?nonce=' + n1);
-eq('the phone collects its token', collected.data.status, 'APPROVED');
-ok('a real device token arrives', !!collected.data.device_token);
-eq('bound to the driver who asked', collected.data.driver.id, driverId);
-
-const driverToken = collected.data.device_token;
+eq('a second poll with the same nonce is refused as already used', collected.status, 410);
+ok('and carries no token', !JSON.stringify(collected.data || {}).includes('device_token'));
 
 const replay = await anon('/api/driver/pair-request?nonce=' + n1);
 eq('the same request cannot be replayed for a second token', replay.status, 410);
@@ -180,21 +181,32 @@ ok('a consumed nonce cannot be reused to become a different driver',
   impersonate.data.already_requested === true && impersonate.data.status === 'CONSUMED',
   impersonate.data);
 
-/* ===================== DENY, EXPIRY, REVOKE ===================== */
-console.log('\n== denial, expiry, and revocation ==');
-const n2 = nonce('deny');
-const toDeny = await anon('/api/driver/pair-request', { body: { driver_id: otherId, nonce: n2 } });
-await req('/api/operator/pair-requests', {
-  body: { request_id: toDeny.data.request_id, kind: 'DRIVER', action: 'DENY' }
+/* ===================== REVOKE IS THE OWNER'S CONTROL ===================== */
+/* There is nothing to DENY any more — a phone pairs itself when a name is
+   tapped. What the owner has instead is REVOKE, and it has to stop the token
+   dead on the next request, or the name field has no lock on it. */
+console.log('\n== revoking a self-paired phone stops it ==');
+const n2 = nonce('revoke');
+const selfPaired = await anon('/api/driver/pair-request', { body: { driver_id: otherId, nonce: n2 } });
+eq('the phone pairs itself', selfPaired.data.status, 'APPROVED');
+const got = await anon('/api/driver/pair-request?nonce=' + n2);
+const revokeToken = got.data.device_token, revokeDevice = got.data.device_id;
+ok('and holds a working token', !!revokeToken && !!revokeDevice, Object.keys(got.data || {}));
+const before = await req('/api/driver/route/current', { token: revokeToken });
+ok('which the server accepts', before.status !== 401, before.status);
+const listed = await req('/api/operator/driver-devices');
+ok('the Operator can see that phone by name',
+   (listed.data.devices || []).some((v) => v.id === revokeDevice && v.active === 1), listed.status);
+const revokedNow = await req('/api/operator/driver-devices?id=' + encodeURIComponent(revokeDevice), { method: 'DELETE' });
+eq('the Operator revokes it', revokedNow.data && revokedNow.data.revoked, true);
+const after = await req('/api/driver/route/current', { token: revokeToken });
+eq('and the token is dead immediately', after.status, 401);
+const revokedAgain = await req('/api/operator/driver-devices?id=' + encodeURIComponent(revokeDevice), { method: 'DELETE' });
+eq('revoking twice is the same fact', revokedAgain.data && revokedAgain.data.already, true);
+const approveDone = await req('/api/operator/pair-requests', {
+  body: { request_id: selfPaired.data.request_id, kind: 'DRIVER', action: 'APPROVE' }
 });
-const deniedPoll = await anon('/api/driver/pair-request?nonce=' + n2);
-eq('a denied phone is told so', deniedPoll.data.status, 'DENIED');
-ok('and gets no token', !deniedPoll.data.device_token);
-
-const approveDenied = await req('/api/operator/pair-requests', {
-  body: { request_id: toDeny.data.request_id, kind: 'DRIVER', action: 'APPROVE' }
-});
-eq('a denied request cannot then be approved', approveDenied.status, 409);
+eq('a self-paired row cannot be "approved" again', approveDone.status, 409);
 
 const inactive = await anon('/api/driver/pair-request', {
   body: { driver_id: 'drv_does_not_exist', nonce: nonce('ghost') }
@@ -286,6 +298,11 @@ const n3 = nonce('today');
 const waiting = await anon('/api/driver/pair-request', {
   body: { driver_id: otherId, nonce: n3, device_label: 'iPhone · Safari' }
 });
+/* A request is not a phone until its token is collected; devices are minted on
+   consume. Without this the "second phone" below would have been the only one,
+   and the two-phones card could never appear. */
+await anon('/api/driver/pair-request?nonce=' + n3);
+
 const today = await req('/api/operator/today?date=' + day);
 /* 5.0H.13: TODAY caps each band and reports the overflow honestly. In a
    database carrying every suite's obligations the newest card can legitimately
@@ -293,29 +310,30 @@ const today = await req('/api/operator/today?date=' + day);
    being tested is that a waiting phone BECOMES an Operator obligation with the
    driver's name and enough to act on — not that it wins a race against 25
    older acknowledgments. */
-const cardT = today.data.needs_you.find((x) => x.request_id === waiting.data.request_id)
-  || (today.data.obligations || []).find((x) => x.entity_id === waiting.data.request_id)
-  || (today.data.needs_you.concat(today.data.obligations || []))
-       .find((x) => String(x.title || x.summary || '').indexOf('Fake Otherdriver ' + stamp) !== -1);
-/* The pairing endpoint is rate-limited per phone (5.0H.12, finding C), and in
-   a database where every suite pairs from the same client hint the limit can
-   legitimately refuse this one. That refusal IS the feature working, so it is
-   asserted as such rather than papered over — but when a request was actually
-   created, the card must be there. */
+/* WHAT REPLACED THE APPROVAL IS SIGHT, NOT A CARD. One phone pairing itself
+   is not something Harlan must act on, so TODAY says nothing; the drivers list
+   carries every phone with its Revoke. TODAY speaks only when two active
+   phones claim one name - the shape of somebody borrowing it. */
 const wasRateLimited = waiting.status === 429 || !waiting.data.request_id;
 if (wasRateLimited) {
-  ok('the pairing request was rate-limited, which is the bound working',
-    waiting.status === 429 || waiting.status === 200, waiting.status);
+  ok('the pairing was rate-limited, which is the bound working', waiting.status === 429, waiting.status);
 } else {
-  ok('a waiting driver phone appears in NEEDS YOU', !!cardT,
-    today.data.needs_you.map((x) => x.type));
+  const oneName = (today.data.needs_you || []).filter((x) => /Fake Otherdriver/.test(String(x.title || '')));
+  ok('a single self-paired phone puts nothing on NEEDS YOU', oneName.length === 0,
+     oneName.map((x) => x.type));
+  const n3 = nonce('second-phone');
+  const second = await anon('/api/driver/pair-request', { body: { driver_id: otherId, nonce: n3, device_label: 'Second iPhone' } });
+  const secondGot = await anon('/api/driver/pair-request?nonce=' + n3);
+  ok('a second phone can pair as the same driver', !!(secondGot.data && secondGot.data.device_token), second.status);
+  const today2 = await req('/api/operator/today');
+  const cardT = (today2.data.needs_you || []).find((x) =>
+    x.type === 'DRIVER_HAS_TWO_PHONES' && /Fake Otherdriver/i.test(String(x.title || '')));
+  ok('and THAT is on NEEDS YOU, as the one thing worth a person', !!cardT,
+    (today2.data.needs_you || []).map((x) => x.type).filter((t) => /PHONE/.test(t)));
+  ok('naming the driver', cardT && /FAKE OTHERDRIVER/.test(cardT.title), cardT && cardT.title);
+  ok('and carrying the phone to revoke', cardT && !!cardT.device_id, cardT);
 }
-if (!wasRateLimited) ok('with the driver name in the title', cardT && /Fake Otherdriver/.test(cardT.title));
-if (!wasRateLimited) ok('and it carries what the card needs to act', cardT && cardT.kind === 'DRIVER');
 
-await req('/api/operator/pair-requests', {
-  body: { request_id: waiting.data.request_id, kind: 'DRIVER', action: 'DENY' }
-});
 const todayAfter = await req('/api/operator/today?date=' + day);
 ok('once handled it stops nagging',
   !todayAfter.data.needs_you.some((x) => x.request_id === waiting.data.request_id));

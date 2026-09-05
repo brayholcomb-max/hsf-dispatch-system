@@ -261,17 +261,21 @@ let conradId, colbyId, conradToken;
   ok('and asking grants nothing at all',
     !(asked.data && asked.data.device_token), Object.keys(asked.data || {}));
 
+  /* NO APPROVAL STEP ANY MORE (owner decision, 2026-09-05). The row is created
+     already approved; the first poll collects the token. What an Operator's
+     APPROVE does to an already-approved row is refuse it as NOT_PENDING — which
+     is the honest answer, and is asserted below so a regression back to a
+     waiting queue shows up here. */
   const early = await req('/api/driver/pair-request?nonce=' + encodeURIComponent(nonce),
     { token: null });
-  eq('polling before approval says PENDING', early.data && early.data.status, 'PENDING');
-  ok('and still hands over nothing',
-    !(early.data && early.data.device_token), early.data);
-
+  eq('the first poll already finds it approved', early.data && early.data.status, 'APPROVED');
   const approved = await req('/api/operator/pair-requests', { method: 'POST', token: opToken,
-    body: { request_id: asked.data.request_id, action: 'APPROVE' } });
-  eq('an authenticated Operator approves that exact request', approved.status, 200);
-
-  const claim = await req('/api/driver/pair-request?nonce=' + encodeURIComponent(nonce),
+    body: { request_id: asked.data.request_id, kind: 'DRIVER', action: 'APPROVE' } });
+  ok('an Operator cannot approve it again — it is already done',
+     approved.status === 409 || (approved.data && approved.data.already === true),
+     { status: approved.status, body: approved.data });
+  const claim = early; /* the first poll IS the claim now */
+  const _unused = await req('/api/driver/pair-request?nonce=' + encodeURIComponent(nonce),
     { token: null });
   eq('the phone then collects its token', claim.status, 200);
   ok('and receives a real device token',
@@ -494,8 +498,7 @@ console.log('\n== driver route sync, privacy, and events ==');
   const nonce2 = 'colby-' + tag + '-' + 'y'.repeat(12);
   const asked2 = await req('/api/driver/pair-request', { method: 'POST', token: null,
     body: { driver_id: colbyId, nonce: nonce2, device_label: 'Colby phone' } });
-  await req('/api/operator/pair-requests', { method: 'POST', token: opToken,
-    body: { request_id: asked2.data.request_id, action: 'APPROVE' } });
+  /* Already approved on creation; no Operator tap. */
   const claim2 = await req('/api/driver/pair-request?nonce=' + encodeURIComponent(nonce2),
     { token: null });
   const colbyToken = claim2.data.device_token;

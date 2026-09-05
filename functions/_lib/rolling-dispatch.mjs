@@ -348,7 +348,9 @@ export async function rollingRepair(db, env, date, {
       /* CAN HE CARRY IT WITHOUT GOING BACK? This is the question that decides
          whether a late order is cheap or expensive, and it is answered from
          what is in the truck — never from what the truck could hold. */
-      const onboard = canServeFromOnboard(r.inv, need);
+      /* The truck he is driving TODAY, so wood loaded into a truck he swapped
+         out of is not counted as available to the one he swapped into. */
+      const onboard = canServeFromOnboard(r.inv, need, { currentTruck: r.truck });
       const capacity = capacityOf(r.truck);
       const reloadPossible = capacity !== null && capacity + 1e-9 >= need;
 
@@ -489,6 +491,10 @@ export async function rollingRepair(db, env, date, {
       moves,
       protected_moved: protectedMoved,
       done_count: [...work.values()].filter((w) => w.state === 'DONE').length,
+      /* Split out, because "2 deliveries done" over one delivery and one
+         cancellation is a sentence that is not true. */
+      delivered_count: [...work.values()].filter((w) => w.outcome === 'DELIVERED').length,
+      cancelled_count: [...work.values()].filter((w) => w.outcome === 'CANCELED').length,
       started_count: [...work.values()].filter((w) => w.state === 'STARTED').length,
       en_route_count: [...work.values()].filter((w) => w.state === 'EN_ROUTE').length,
       future_count: [...work.values()].filter((w) => w.state === 'FUTURE').length,

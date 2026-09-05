@@ -168,21 +168,36 @@ export const onRequestGet = handler(async (context) => {
     }
   }
 
-  /* ---- phones waiting to be trusted ----
-     These are the only "needs you" items a person is actively standing still
-     for, so they sort with the hard commitments rather than below them. */
-  const { results: pendingDriver = [] } = await db.prepare(
-    `SELECT r.id, r.device_label, r.created_at, d.display_name
-       FROM driver_pair_requests r
-       JOIN drivers d ON d.id = r.driver_id
-      WHERE r.status = 'PENDING' AND r.expires_at > ?
-      ORDER BY r.created_at`
-  ).bind(new Date().toISOString()).all();
-  for (const r of pendingDriver) {
-    add('HARD', 'DRIVER_PHONE_NEEDS_APPROVAL', 'DRIVER PHONE NEEDS APPROVAL — ' + r.display_name,
-      (r.device_label || 'phone') + ' · asked ' +
-        Math.max(0, Math.round((Date.now() - new Date(r.created_at).getTime()) / 60000)) + ' min ago',
-      { request_id: r.id, kind: 'DRIVER' });
+  /* ---- phones that paired themselves (owner decision, 2026-09-05) ----
+   *
+   * A driver picks their name and the phone is paired on the spot; nobody taps
+   * APPROVE any more. The first version of this announced EVERY new phone here
+   * as a HARD item for a day. That put "NEW PHONE - Conrad" on the one screen
+   * whose job is to say "nothing needs you", for twenty-four hours, for every
+   * phone the owner himself issued - and three release suites that assert a
+   * normal Saturday asks Harlan for nothing caught it.
+   *
+   * A phone pairing itself is not something Harlan must act on. The drivers
+   * list shows every phone beside its driver with a Revoke button; that is
+   * where SIGHT lives. TODAY speaks only for the shape that genuinely needs a
+   * person: one name, two active phones - which is what somebody borrowing a
+   * name looks like. Revoking is one tap, right here. */
+  const { results: doubled = [] } = await db.prepare(
+    `SELECT v.id, v.label, v.created_at, d.id AS driver_id, d.display_name
+       FROM driver_devices v JOIN drivers d ON d.id = v.driver_id
+      WHERE v.active = 1 AND v.created_at > ?
+        AND EXISTS (SELECT 1 FROM driver_devices v2
+                     WHERE v2.driver_id = v.driver_id AND v2.active = 1
+                       AND v2.created_at < v.created_at)
+      ORDER BY v.created_at DESC`
+  ).bind(new Date(Date.now() - 24 * 3600 * 1000).toISOString()).all();
+  for (const v of doubled) {
+    const ago = Math.max(0, Math.round((Date.now() - new Date(v.created_at).getTime()) / 60000));
+    add('HARD', 'DRIVER_HAS_TWO_PHONES',
+      'TWO PHONES ARE PAIRED AS ' + String(v.display_name || '').toUpperCase(),
+      (v.label || 'a phone') + ' paired ' + ago + ' min ago and an older one is still active. ' +
+      'If that is not ' + v.display_name + ' on both, revoke one here.',
+      { device_id: v.id, driver_id: v.driver_id });
   }
 
   const { results: pendingOperator = [] } = await db.prepare(

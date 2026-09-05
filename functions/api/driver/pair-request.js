@@ -197,8 +197,8 @@ export const onRequestPost = handler(async (context) => {
   await expireStale(db, 'driver_pair_requests');
   const hash = await nonceHash(nonce);
 
-  /* Idempotent: the same phone tapping REQUEST ACCESS twice gets the same
-     request back, not a second card in the Operator's queue. */
+  /* Idempotent: the same phone tapping its name twice gets the same row back,
+     not a second pairing. */
   const existing = await db.prepare(
     `SELECT * FROM driver_pair_requests WHERE nonce_hash = ?`
   ).bind(hash).first();
@@ -215,31 +215,50 @@ export const onRequestPost = handler(async (context) => {
   const hint = clientHint(context.request);
   if (await tooManyPending(db, 'driver_pair_requests', hint)) {
     return fail(429, 'TOO_MANY_REQUESTS',
-      'Too many pairing requests from this phone. Ask the Operator to approve the one already waiting.');
+      'This phone has tried to pair too many times in a row. Wait a few minutes and tap your name again.');
   }
 
+  /* PICKING A NAME IS THE PAIRING (owner decision, 2026-09-05).
+   *
+   * This used to create a PENDING request and wait for an Operator to tap
+   * APPROVE. The owner's instruction, after the risk was put to him plainly,
+   * is that the kids should click their name and that be it — no request, no
+   * waiting, nobody relaying. On the first real Saturday the approval step
+   * cost the day: the request expired before anyone saw it and the driver had
+   * to be rung and asked to tap again.
+   *
+   * WHAT IS UNCHANGED, on purpose: the token is still minted by `claimApproved`
+   * when the phone polls with its own nonce, exactly as before. The row is
+   * simply created already approved, by AUTO_PAIR, so the phone's first poll
+   * collects it. The mint path — the security-sensitive part — is not touched.
+   *
+   * WHAT THE OWNER GETS INSTEAD OF A TAP: every phone that pairs this way is
+   * visible on TODAY and on the Devices screen with a one-tap REVOKE, and a
+   * driver who ends up with two active phones is called out, because that is
+   * what somebody borrowing a name would look like. */
   const id = newId('dpr');
   const ts = nowIso();
   const expires = expiryIso();
 
   await db.prepare(
     `INSERT INTO driver_pair_requests
-       (id, driver_id, nonce_hash, device_label, client_hint, status, created_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?)`
-  ).bind(id, driver.id, hash, cleanLabel(body.device_label), hint, ts, expires).run();
+       (id, driver_id, nonce_hash, device_label, client_hint, status, created_at, expires_at,
+        approved_at, approved_by)
+     VALUES (?, ?, ?, ?, ?, 'APPROVED', ?, ?, ?, 'AUTO_PAIR')`
+  ).bind(id, driver.id, hash, cleanLabel(body.device_label), hint, ts, expires, ts).run();
 
   await audit(db, {
-    actorType: 'DRIVER', actorId: driver.id, action: 'DRIVER_PAIR_REQUESTED',
+    actorType: 'DRIVER', actorId: driver.id, action: 'DRIVER_PAIRED_BY_NAME',
     entityType: 'driver', entityId: driver.id,
-    after: { request_id: id, device_label: cleanLabel(body.device_label) }
+    after: { request_id: id, device_label: cleanLabel(body.device_label), approved_by: 'AUTO_PAIR' }
   });
 
   return ok({
     request_id: id,
-    status: 'PENDING',
+    status: 'APPROVED',
+    approved_by: 'AUTO_PAIR',
     driver_name: driver.display_name,
     expires_at: expires,
-    expires_in_minutes: REQUEST_TTL_MINUTES,
-    note: 'Waiting for an Operator to approve this phone.'
+    note: 'Setting up this phone.'
   });
 });

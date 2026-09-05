@@ -44,7 +44,11 @@ const today = () => new Date().toISOString().slice(0, 10);
    difference between "it would not fit" and "he chose to make two trips".
    Everything else on this list already happens on a normal Saturday. */
 const EVENTS = ['LOAD_STARTED', 'LOAD_CONFIRMED', 'LEFT_BARN', 'RETURNED_TO_BARN',
-                'LOAD_DID_NOT_FIT'];
+                'LOAD_DID_NOT_FIT',
+                /* 5.0H.57: wood aboard that no customer is owed. The one piece
+                   of inventory the software cannot derive — cancellations,
+                   downsizes and reassignments it works out for itself. */
+                'EXTRA_WOOD_ABOARD'];
 
 export const onRequestGet = handler(async (context) => {
   const db = requireDb(context.env);
@@ -329,13 +333,32 @@ export const onRequestPost = handler(async (context) => {
      statements — the same defect Codex found in the 5.0H.15 compare-and-swap,
      which only compared. The loser of the race gets the same honest answer the
      replay path gives, instead of a 500 at a barn with one bar of signal. */
+  /* WHAT SIZE THIS EVENT IS ABOUT.
+   *
+   * For every load event the answer is the planned load, read from the route —
+   * a phone is not trusted to state how much wood the barn put on a truck.
+   *
+   * EXTRA_WOOD_ABOARD is the one exception and it has to be: it is a driver
+   * saying there is wood aboard that no customer is owed, which is precisely
+   * the thing no route row records. It is bounded to something a person could
+   * plausibly mean by "a bit spare" — an eyeballed truck bed is not a
+   * measurement, and a mistyped 40 must not become forty Juniors of imaginary
+   * inventory that a late order is then planned against. */
+  let eventJe = planned ? Number(planned.je) : null;
+  if (event === 'EXTRA_WOOD_ABOARD') {
+    const stated = Number(body.je);
+    eventJe = Number.isFinite(stated) && stated >= 0 && stated <= 5
+      ? Math.round(stated * 100) / 100
+      : null;
+  }
+
   const res = await db.prepare(
     `INSERT OR IGNORE INTO route_load_events
        (id, route_id, driver_id, delivery_date, load_index, event, planned_je,
         note, write_key, created_at, composition_json, truck_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(newId('rle'), routeId, who.driverId, route.route_date, loadIndex, event,
-    planned ? Number(planned.je) : null,
+    eventJe,
     String(body.note || '').trim() || null, writeKey || null, ts,
     compositionJson, truckIdForLoad).run();
 

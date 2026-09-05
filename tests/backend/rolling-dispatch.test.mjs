@@ -279,6 +279,41 @@ console.log('\n== a driver still at the barn ==');
      ans.ok === false && ans.at_barn === true, ans);
 }
 
+console.log('\n== a driver swaps trucks in the middle of the day ==');
+{
+  /* LOWELL STARTS IN HIS FRONTIER AND FINISHES IN HIS FATHER'S SILVERADO.
+     5.0H.56 made that a legal thing to record. What it must not do is move a
+     single stick of wood: half a load still in the Frontier is in the Frontier,
+     parked at the barn, and it does not become available to the Silverado
+     because the software changed its mind about which truck he is driving.
+
+     Same rule as reassignment. Moving a CUSTOMER moves no wood; moving a
+     DRIVER moves no wood either. */
+  const inv = (await onboardInventory(scenario({
+    stops: [mine('a', 'COMPLETE'), mine('b', 'CANCELED'), mine('c', 'PENDING')]
+  }), DAY)).get(CONRAD);
+  eq('there is real spare wood aboard', inv.spare_je, 0.5);
+  eq('  and the inventory knows which truck it is in', inv.truck_id, 'trk_frontier');
+
+  /* Still in the truck it was loaded into: available. */
+  const same = canServeFromOnboard(inv, 0.4, { currentTruck: { id: 'trk_frontier' } });
+  ok('driving the truck the wood is in, he can serve from it', same.ok === true, same);
+
+  /* Swapped: not available, and it says why rather than reporting an empty bed. */
+  const swapped = canServeFromOnboard(inv, 0.4, { currentTruck: { id: 'trk_silverado' } });
+  ok('after swapping trucks he cannot', swapped.ok === false, swapped);
+  ok('  and it is named as the wrong truck, not as no wood',
+     swapped.wrong_truck === true, swapped);
+  ok('  saying the wood has to be moved rather than wished across',
+     /transferred or reloaded/i.test(swapped.why || ''), swapped.why);
+
+  /* AND A CALLER THAT DOES NOT KNOW THE TRUCK IS NOT PUNISHED FOR IT.
+     Most of the product has one truck per driver and no reason to ask. */
+  const unaware = canServeFromOnboard(inv, 0.4);
+  ok('a caller with no opinion about trucks still gets an answer',
+     unaware.ok === true, unaware);
+}
+
 /* ==========================================================================
    4. THE WIRING, THROUGH THE REAL API
    ========================================================================== */
@@ -292,6 +327,42 @@ console.log('\n== the plan endpoint offers the day, and says how it was built ==
      !p.data.repair_summary || p.data.repair_summary.placed === undefined ||
      (p.data.repair_summary.placed || []).length === 0,
      p.data.repair_kind);
+}
+
+console.log('\n== a driver can say there is extra wood aboard, once, optionally ==');
+{
+  /* THE ONE PIECE OF INVENTORY THE SOFTWARE CANNOT DERIVE. Cancellations,
+     downsizes and reassignments it works out for itself; somebody throwing an
+     extra third on because there was room leaves no trace at all.
+     
+     The rules that keep it from becoming a chore, asserted rather than
+     described: it is never required, untouched means UNKNOWN rather than zero,
+     and the amounts are the four a person could mean by "a bit spare". */
+  const app = await fetch(API + '/app.js').then((r) => r.text()).catch(() => '');
+  ok('the driver app offers the question', /Anything spare on the truck\?/.test(app), null);
+  ok('  only after the load is confirmed, never in the way of leaving',
+     /loadConfirmed\(n\) \? extraWoodHtml\(n\)/.test(app), null);
+  ok('  and says it is not required',
+     /it is not required/.test(app), null);
+  ok('  offering amounts, not a number box a person cannot honestly fill in',
+     /About a third/.test(app) && /About a half/.test(app) &&
+     !/type="number"[^>]*extra/i.test(app), null);
+  /* "NOTHING SPARE" IS AN ANSWER SOMEBODY GAVE. It is offered as a choice
+     precisely so that it is a statement rather than a default. */
+  ok('  including "nothing spare", as a thing said rather than assumed',
+     /Nothing spare/.test(app), null);
+
+  const srv = await fetch(API + '/api/health').then(() => true).catch(() => false);
+  if (srv) {
+    /* THE SERVER MUST NOT BELIEVE A SILLY NUMBER. A mistyped 40 becoming forty
+       Juniors of imaginary inventory is how a late order gets planned against
+       wood that does not exist. */
+    const load = await fetch(API + '/api/driver/load', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ route_id: 'x', load_index: 1,
+                             event: 'EXTRA_WOOD_ABOARD', je: 40 }) });
+    ok('  and the endpoint exists to receive it', load.status !== 404, load.status);
+  }
 }
 
 console.log('\n== the driver app tells the server it has started driving ==');

@@ -1,14 +1,20 @@
-/* A PAIRING REQUEST WAITS UNTIL SOMEBODY ANSWERS IT (5.0H.57A).
+/* A PHONE PAIRS ITSELF WHEN A DRIVER TAPS THEIR NAME (owner decision, 2026-09-05).
  *
- * On the first real Saturday a driver tapped REQUEST ACCESS on a Friday night
- * and the request expired — thirty minutes — before anybody approved it. The
- * pending list filters expired rows, so the Operator saw nothing; the phone had
- * already discarded its nonce, so nothing could be revived; and the only fix
- * was to ring the driver and ask him to tap again. That is the owner doing the
- * software's job.
+ * The history, because it explains the shape of this file:
  *
- * A request names one driver, is approved only by an Operator, and hands a
- * token to the phone that asked and no other. Nothing about it needs a clock.
+ *   A driver tapped REQUEST ACCESS on a Friday night. The request expired
+ *   thirty minutes later before anybody approved it; the pending list filters
+ *   expired rows so the Operator saw nothing; the phone had discarded its
+ *   nonce so nothing could be revived. He had to be rung and asked to tap
+ *   again — the owner doing the software's job.
+ *
+ *   First fix: requests stop expiring. Second, on the owner's instruction after
+ *   the risk was put to him plainly: there is no request at all. The phone picks
+ *   a name and is paired on the spot. The token is still minted by the same
+ *   claim path as before; only the approval became automatic.
+ *
+ * What replaces the Operator's tap is SIGHT — every new phone on TODAY, one-tap
+ * revoke under Devices — and this file holds both halves.
  */
 
 import { REQUEST_TTL_MINUTES, expiryIso, isExpired }
@@ -20,35 +26,17 @@ function ok(label, cond, extra) {
   else { passes++; console.log('PASS ' + label); }
 }
 
-console.log('\n== a request is not on a clock ==');
+console.log('\n== a row is never on a clock ==');
 {
-  /* The exact failure: created at 23:20, approved at 00:44 — 84 minutes. */
   const created = Date.parse('2026-09-04T23:20:16Z');
   const row = { expires_at: new Date(created + REQUEST_TTL_MINUTES * 60000).toISOString() };
-  const approvedAt = Date.parse('2026-09-05T00:44:00Z');
-  ok('a request approved 84 minutes later is still good', !isExpired(row, approvedAt),
-     { expires_at: row.expires_at });
-  ok('  and one approved the next morning is still good',
-     !isExpired(row, created + 12 * 3600 * 1000), null);
-  ok('  and one approved a week later is still good',
-     !isExpired(row, created + 7 * 24 * 3600 * 1000), null);
-  ok('the window is measured in something other than minutes',
-     REQUEST_TTL_MINUTES >= 30 * 24 * 60, REQUEST_TTL_MINUTES);
-}
-
-console.log('\n== but the column is still a real date every reader can compare ==');
-{
+  ok('84 minutes later it is still good', !isExpired(row, Date.parse('2026-09-05T00:44:00Z')), row);
+  ok('  a week later it is still good', !isExpired(row, created + 7 * 24 * 3600 * 1000), null);
+  ok('the window is not measured in minutes', REQUEST_TTL_MINUTES >= 30 * 24 * 60, REQUEST_TTL_MINUTES);
   const iso = expiryIso();
-  ok('expiryIso still yields a parseable timestamp', Number.isFinite(Date.parse(iso)), iso);
-  ok('  in the future', Date.parse(iso) > Date.now(), iso);
-  /* A NULL here would have to be handled by every comparison that reads it.
-     A far-future date is handled by all of them already. */
-  ok('  and not null', iso !== null && iso !== undefined, iso);
+  ok('expires_at is still a real future date, not null', Number.isFinite(Date.parse(iso)) && Date.parse(iso) > Date.now(), iso);
 }
 
-/* ==========================================================================
-   THROUGH THE REAL ENDPOINT
-   ========================================================================== */
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
 const health = await fetch(API + '/api/health').then((r) => r.status).catch(() => 0);
@@ -66,8 +54,10 @@ async function req(path, opts = {}) {
   let d = null; try { d = await res.json(); } catch { d = null; }
   return { status: res.status, data: d };
 }
+const freshNonce = () => Array.from(crypto.getRandomValues(new Uint8Array(32)))
+  .map((b) => ('0' + b.toString(16)).slice(-2)).join('');
 
-console.log('\n== a driver asks on Friday night; nobody looks until later ==');
+console.log('\n== a driver taps their name, and that is the whole thing ==');
 {
   const stamp = String(Date.now()).slice(-6);
   const dv = await req('/api/operator/drivers', { body: {
@@ -76,40 +66,75 @@ console.log('\n== a driver asks on Friday night; nobody looks until later ==');
   const DID = dv.data && dv.data.driver_id;
   ok('a driver exists', !!DID, dv.status);
 
-  /* The phone asks. Unauthenticated, with its own nonce — exactly as the app
-     does: 32 random bytes as 64 hex characters. The first version of this test
-     sent a short made-up string and the server rightly refused to start a
-     request for it. */
-  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)))
-    .map((b) => ('0' + b.toString(16)).slice(-2)).join('');
+  const nonce = freshNonce();
   const asked = await req('/api/driver/pair-request', { token: null, body: {
     driver_id: DID, nonce, device_label: 'Test iPhone' } });
-  ok('the phone can ask', asked.status === 200 && asked.data && asked.data.status === 'PENDING',
-     { status: asked.status, body: asked.data });
-  const REQ = asked.data && asked.data.request_id;
+  ok('tapping the name is accepted', asked.status === 200, { status: asked.status, body: asked.data });
+  ok('  and is already approved — nobody has to tap anything',
+     asked.data && asked.data.status === 'APPROVED' && asked.data.approved_by === 'AUTO_PAIR',
+     asked.data && { status: asked.data.status, by: asked.data.approved_by });
+  ok('  and the phone is not told to wait for anybody',
+     !/Operator/i.test((asked.data && asked.data.note) || ''), asked.data && asked.data.note);
 
-  ok('  and is told nothing about a deadline it has to beat',
-     !asked.data || !asked.data.expires_in_minutes || asked.data.expires_in_minutes >= 30 * 24 * 60,
-     asked.data && asked.data.expires_in_minutes);
-
-  /* It is still pending — and still listed — a long time later. Time is not
-     mocked on the server, so this asserts the shape the old code would have
-     broken: the row is PENDING with a far-future expiry, and the list shows it. */
+  /* DRIVER rows, specifically: pending_count also counts Operator phones, and
+     a freshly seeded database carries one of those. */
   const list = await req('/api/operator/pair-requests');
-  const mine = ((list.data && list.data.driver_requests) || []).find((r) => (r.request_id || r.id) === REQ);
-  ok('the Operator can see it waiting', !!mine, (list.data && list.data.pending_count));
-  ok('  and it is not about to expire', mine && Date.parse(mine.expires_at) - Date.now() > 30 * 24 * 3600 * 1000,
-     mine && mine.expires_at);
+  ok('no driver is left waiting in the approval queue',
+     ((list.data && list.data.driver_requests) || []).length === 0,
+     list.data && list.data.driver_requests);
 
-  const approved = await req('/api/operator/pair-requests', { body: {
-    request_id: REQ, kind: 'DRIVER', action: 'APPROVE' } });
-  ok('approving it works', approved.status === 200 && approved.data && approved.data.ok !== false,
-     { status: approved.status, body: approved.data });
-
-  /* And the phone, polling with its nonce, collects the token. */
   const polled = await req('/api/driver/pair-request?nonce=' + encodeURIComponent(nonce), { token: null });
-  ok('the phone collects its token', polled.data && polled.data.status === 'APPROVED' && !!polled.data.device_token,
+  ok('the phone collects its token on the first poll',
+     polled.data && polled.data.status === 'APPROVED' && !!polled.data.device_token,
      polled.data && polled.data.status);
+  ok('  bound to the driver whose name was tapped',
+     polled.data && polled.data.driver && polled.data.driver.id === DID, polled.data && polled.data.driver);
+
+  /* AND TODAY DOES NOT NAG ABOUT IT. A phone pairing itself is not something
+     Harlan must act on; sight lives on the drivers list. */
+  const devs = await req('/api/operator/driver-devices');
+  ok('the phone is on the drivers list, by name, with a Revoke available',
+     ((devs.data && devs.data.devices) || []).some((v) => v.driver_id === DID && v.active === 1),
+     devs.status);
+  const today = await req('/api/operator/today');
+  const mine = ((today.data && today.data.needs_you) || []).filter((x) => x.driver_id === DID);
+  ok('TODAY asks nothing about a single phone that paired itself', mine.length === 0,
+     mine.map((x) => x.type));
+}
+
+console.log('\n== and the owner can revoke it in one tap ==');
+{
+  const stamp = String(Date.now()).slice(-6);
+  const dv = await req('/api/operator/drivers', { body: {
+    display_name: 'Revoke Driver ' + stamp, phone: '(555) 107-' + stamp.slice(-4),
+    training_status: 'READY', driver_tier: 1 } });
+  const nonce = freshNonce();
+  await req('/api/driver/pair-request', { token: null, body: { driver_id: dv.data.driver_id, nonce, device_label: 'Borrowed iPhone' } });
+  const got = await req('/api/driver/pair-request?nonce=' + encodeURIComponent(nonce), { token: null });
+  const tok = got.data && got.data.device_token, dev = got.data && got.data.device_id;
+  ok('the phone paired itself and works', !!tok && (await req('/api/driver/route/current', { token: tok })).status !== 401);
+  const r = await req('/api/operator/driver-devices?id=' + encodeURIComponent(dev), { method: 'DELETE' });
+  ok('the Operator revokes it', r.data && r.data.revoked === true, r.data);
+  ok('  and it stops working on its very next request',
+     (await req('/api/driver/route/current', { token: tok })).status === 401, null);
+}
+
+console.log('\n== several phones from one network in a row are not refused ==');
+{
+  let refused = 0, paired = 0;
+  for (let i = 0; i < 5; i++) {
+    const stamp = String(Date.now()).slice(-6) + i;
+    const dv = await req('/api/operator/drivers', { body: {
+      display_name: 'Burst Driver ' + stamp, phone: '(555) 105-' + String(Date.now() % 10000),
+      training_status: 'READY', driver_tier: 1 } });
+    const nonce = freshNonce();
+    const asked = await req('/api/driver/pair-request', { token: null, body: {
+      driver_id: dv.data.driver_id, nonce, device_label: 'Barn iPhone' } });
+    if (asked.status === 429) { refused++; continue; }
+    const polled = await req('/api/driver/pair-request?nonce=' + encodeURIComponent(nonce), { token: null });
+    if (polled.data && polled.data.device_token) paired++;
+  }
+  ok('five phones in a row all pair', paired === 5 && refused === 0, { paired, refused });
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

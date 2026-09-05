@@ -396,13 +396,29 @@ console.log('\n== no internal vocabulary reaches the screen ==');
        translation problem — the rule is about what a person reads. */
     .filter((x) => !new RegExp('data-[a-z]+="\'\\s*\\+\\s*' +
       x.replace(/[.()]/g, '\\$&')).test(op));
-  /* ONE EXCEPTION, STATED BY NAME. The driver-readiness pill renders
-     `r.status`, and the server sets that field to the literal strings 'READY'
-     and 'NOT READY' — it is already the sentence, so translating it again
-     would only add a second place for the two to disagree. Named here rather
-     than pattern-matched away, so a third value appearing on that endpoint
-     shows up as a failure. */
-  const allowed = new Set(['esc(r.status)']);
+  /* TWO EXCEPTIONS, EACH STATED BY NAME AND EACH FOR THE SAME REASON.
+   *
+   *   `esc(rdy.status)` the driver-readiness pill. The server sets that field
+   *                     to the literal strings 'READY' and 'NOT READY'. It is
+   *                     `rdy` and not `r` on purpose: `esc(r.status)` was being
+   *                     written by this screen AND by a revenue pill that
+   *                     renders a stored code, so one allow-list entry excused
+   *                     both and the rule stopped catching the second.
+   *   `esc(dl.state)`   the route-delivery pill. `DELIVERY` in
+   *                     delivery-state.mjs is a set of sentences — 'WORKING
+   *                     FROM IT', 'ON THEIR PHONE, WAITING', 'DRIVER HAS OLDER
+   *                     VERSION' — written that way on purpose, because the
+   *                     whole point of that file is that its states are the
+   *                     words a person reads.
+   *
+   * Both are already the sentence. Translating them again would only create a
+   * second place for the two to disagree, which is the defect this rule exists
+   * to prevent rather than a way of satisfying it.
+   *
+   * They are named individually rather than pattern-matched away so that the
+   * rule keeps its teeth: a new value on either endpoint, or a third field that
+   * starts rendering a stored code, still fails here. */
+  const allowed = new Set(['esc(rdy.status)', 'esc(dl.state)']);
   const offenders = rawEnum.filter((x) => !allowed.has(x));
   ok('no stored enum is rendered straight to the screen',
     offenders.length === 0, offenders.slice(0, 6));

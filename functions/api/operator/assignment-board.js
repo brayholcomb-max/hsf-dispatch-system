@@ -26,6 +26,7 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
 import { readItems, itemsSummary, canonicalPricing } from '../../_lib/order-items.mjs';
 import { trucksByDriver, allTrucksByDriver, describeTruck, readiness } from '../../_lib/trucks.mjs';
+import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
 import { readinessForDrivers } from '../../_lib/readiness.mjs';
 import { packLoads } from '../../_lib/loads.mjs';
 import { checkCommitments } from '../../_lib/commitments.mjs';
@@ -118,6 +119,18 @@ export const onRequestGet = handler(async (context) => {
       WHERE d.active = 1 AND ${DRIVES_SQL_BARE} AND d.practice_session_id IS NULL
       ORDER BY d.display_name`
   ).bind(date).all();
+
+  /* DID THE CHANGE REACH THEM? (5.0H.57, Parts 40-41.)
+     After SEND CHANGE this is the only question Harlan has, and until now the
+     board could not answer it — a paired phone is not a delivered route. */
+  const delivery = await deliveryStatesForDate(db, date).catch(() => new Map());
+  const routeOfDriver = new Map();
+  {
+    const { results = [] } = await db.prepare(
+      `SELECT id, driver_id FROM routes WHERE route_date = ? AND status = 'APPROVED'`
+    ).bind(date).all().catch(() => ({ results: [] }));
+    for (const r of results) routeOfDriver.set(r.driver_id, r.id);
+  }
 
   const trucks = await trucksByDriver(db, { date });
   /* WHAT EACH DRIVER COULD BRING (5.0H.56 continuation, Item 2).
@@ -330,6 +343,19 @@ export const onRequestGet = handler(async (context) => {
       oversized_stops: packed.oversized,
       estimated_minutes: load.minutes,
       estimated_labor_cents: Math.round((load.minutes / 60) * LABOR_RATE_CENTS_PER_HOUR),
+      /* IN HARLAN'S WORDS, NOT SYNC VOCABULARY. "WORKING FROM IT" and "WAITING
+         FOR THEIR PHONE" are sentences about a person; DOWNLOADED and
+         route_version are facts about a database. The state string is already
+         written that way in delivery-state.mjs, so it travels as-is. */
+      route_delivery: (function () {
+        /* `dl`, not `d` — the loop variable is the driver, and shadowing it here
+           made this read the wrong object entirely. */
+        const dl = delivery.get(routeOfDriver.get(d.id) || '') || null;
+        return dl ? { state: dl.state, detail: dl.detail, version: dl.route_version,
+                      needs_a_call: !!dl.needs_a_call,
+                      waited_minutes: dl.waited_minutes === undefined ? null : dl.waited_minutes }
+                  : null;
+      })(),
       departure_ready: rdy.ready,
       departure_summary: rdy.summary,
       eligible: blockers.length === 0,

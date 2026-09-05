@@ -1281,7 +1281,15 @@
      the job is worse than a card with no button. */
   function todayExceptionHtml(nx) {
     var actions = '';
-    if (nx.request_id) {
+    /* A PHONE THAT PAIRED ITSELF (2026-09-05). The approval tap is gone; the
+       control that replaced it is right here, on the card that announced the
+       phone, so the owner never has to go looking for a Devices screen. */
+    if (nx.device_id) {
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="revoke-driver-dev" ' +
+            'data-id="' + esc(nx.device_id) + '">REVOKE THIS PHONE</button>' +
+        '</div>';
+    } else if (nx.request_id) {
       actions = '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--primary" data-act="pair-approve" ' +
             'data-id="' + esc(nx.request_id) + '" data-kind="' + esc(nx.kind) + '">APPROVE</button>' +
@@ -2685,6 +2693,11 @@
     var anyCustom = (map.drivers || []).some(function (d) {
       return (d.legs || []).some(function (l) { return l.is_reload && !l.at_home_base; }); });
     var anyLive = (map.drivers || []).some(function (d) { return d.live && d.live.position; });
+    /* Only named when there IS one. A key that lists a symbol the map is not
+       drawing is a lesson, not a key. */
+    var anyCurrent = (map.drivers || []).some(function (d) {
+      return (d.legs || []).some(function (l) {
+        return (l.stops || []).some(function (st) { return st.status === 'CURRENT'; }); }); });
     var item = function (mark, words) {
       return '<span class="mp-legend-item">' + mark + '<span>' + words + '</span></span>';
     };
@@ -2698,6 +2711,7 @@
         (anyLive ? item('<span class="mk mk--driver">Cole</span>', 'driver now') : '') +
         item('<span class="mk mk--barn">B</span>', 'barn') +
         item('<span class="mk mk--stop">1</span>', 'stop, in order') +
+        (anyCurrent ? item('<span class="mk mk--current">1</span>', 'happening now') : '') +
         item('<span class="mk mk--done">1</span>', 'delivered') +
         item('<span class="mk mk--reload"></span>', anyCustom ? 'reload' : 'barn reload') +
         (anyOwner ? item('<span class="mk mk--owner"></span>', 'you bring it') : '') +
@@ -2834,19 +2848,40 @@
           if (s.lat === null) return;
           var pos = new gm.LatLng(s.lat, s.lng);
           bounds.extend(pos); all.extend(pos);
+          /* THREE KINDS OF STOP, NOT TWO (5.0H.57, Part 50).
+
+             The map shaded finished stops and drew everything else the same
+             way, so a Saturday at half past eleven looked like a Saturday at
+             eight with some pins filled in. The customer a driver is AT, or
+             driving to, is neither history nor a future plan — it is the one
+             thing happening — and it now reads differently from both:
+
+               DONE     filled, faded, sitting behind everything
+               CURRENT  filled, full size, ringed heavily and on top
+               FUTURE   hollow, ordinary weight
+
+             Never "here now" about a person: CURRENT is a fact about a stop
+             the driver's own app reported starting, not a claim about where a
+             truck is parked. */
           var done = s.status === 'COMPLETED';
+          var current = s.status === 'CURRENT';
           var mk = new gm.Marker({
             position: pos, map: gmap,
             /* Earlier stops stack above later ones where two pins overlap, so
-               the reading order on the map matches the list; NEXT on top. */
-            zIndex: done ? 40 : 70 + (99 - Number(s.seq)) + (s.status === 'NEXT' ? 100 : 0),
-            title: s.customer_name,
-            label: { text: String(s.seq), color: done ? '#ffffff' : colour,
+               the reading order on the map matches the list; the live customer
+               above everything. */
+            zIndex: done ? 40
+              : 70 + (99 - Number(s.seq)) + (s.status === 'NEXT' ? 100 : 0) + (current ? 300 : 0),
+            title: s.customer_name + (current ? ' — happening now' : ''),
+            label: { text: String(s.seq), color: (done || current) ? '#ffffff' : colour,
                      fontWeight: '800', fontSize: '12px' },
             icon: {
-              path: gm.SymbolPath.CIRCLE, scale: s.status === 'NEXT' ? 15 : 13,
-              fillColor: done ? colour : '#ffffff', fillOpacity: done ? 0.9 : 1,
-              strokeColor: colour, strokeWeight: s.status === 'NEXT' ? 4 : 3
+              path: gm.SymbolPath.CIRCLE,
+              scale: current ? 16 : (s.status === 'NEXT' ? 15 : 13),
+              fillColor: (done || current) ? colour : '#ffffff',
+              fillOpacity: done ? 0.9 : 1,
+              strokeColor: current ? '#111111' : colour,
+              strokeWeight: current ? 5 : (s.status === 'NEXT' ? 4 : 3)
             },
             opacity: done ? 0.75 : 1
           });
@@ -3356,6 +3391,12 @@
     var view = state.plan && state.plan.route_view;
     var board = state.board || {};
 
+    /* driver_id → that driver's board row, for the two facts a route card
+       needs from the board rather than from the plan: whether the new route
+       has reached their phone, and how long it has been waiting. */
+    var boardDriver = {};
+    (board.drivers || []).forEach(function (r) { boardDriver[r.driver_id] = r; });
+
     /* order_id → the two board facts a route card needs. */
     var boardBy = {};
     var arranged = {};
@@ -3411,10 +3452,41 @@
       /* THE HEADLINE, IN THE ORDER A PERSON ASKS IT.
          Who, how many customers, what it is worth, when the day runs, and what
          the day COSTS — which is paid time, never service time. */
+      /* DID THE ROUTE REACH HIM? (5.0H.57, Parts 40-41.)
+       *
+       * After SEND CHANGE this is the only question Harlan has, and the card
+       * could not answer it — APPROVED meant "the server approved it", not
+       * "the driver has it". A change with a customer's promised time in it is
+       * worth nothing sitting on a server.
+       *
+       * Four words, no sync vocabulary. WORKING FROM IT is the only one that
+       * means the new route is being driven; ON THEIR PHONE, WAITING is the app
+       * correctly holding an update until he finishes the customer he is with,
+       * and should read as reassurance rather than silence. */
+      var dl = (boardDriver[d.driver_id] || {}).route_delivery || null;
+      var dlPill = '';
+      if (approved && dl && dl.state) {
+        var tone = dl.state === 'WORKING FROM IT' ? 'pill--ok'
+          : dl.state === 'ON THEIR PHONE, WAITING' ? 'pill--assigned'
+          : dl.needs_a_call ? 'pill--bad' : 'pill--warn';
+        dlPill = '<span class="pill ' + tone + '">' + esc(dl.state) + '</span>';
+      }
+
       var head =
         '<div class="card-head"><h3>' + esc(d.driver_name || 'Unnamed driver') + '</h3>' +
           (approved ? '<span class="pill pill--ok">APPROVED</span>'
-                    : '<span class="pill">DRAFT</span>') + '</div>' +
+                    : '<span class="pill">DRAFT</span>') + dlPill + '</div>' +
+        /* THE ONE OBLIGATION, and only when silence has actually gone on too
+           long. A driver between two stops is unreachable for a few minutes by
+           design; an app that says CALL HIM after ninety seconds teaches
+           people to ignore it. */
+        (dl && dl.needs_a_call
+          ? '<div class="reread reread--act"><strong>' +
+              esc(String(d.driver_name || 'This driver').split(' ')[0]) +
+              ' has not got the new route.</strong> It was sent ' +
+              esc(String(dl.waited_minutes || 0)) + ' minutes ago and his phone has not ' +
+              'taken it. Ring him or text him.</div>'
+          : '') +
         '<p class="sub sub--lead">' + d.deliveries + ' deliver' + (d.deliveries === 1 ? 'y' : 'ies') +
           ' · ' + esc(d.revenue_display || '') +
           (d.route_start && d.route_end
@@ -4386,8 +4458,18 @@
         if (placed.length) {
           headline.push(placed.length === 1 ? '1 new order' : placed.length + ' new orders');
         }
-        if (sum && sum.done_count) {
-          headline.push(sum.done_count === 1 ? '1 delivery done' : sum.done_count + ' deliveries done');
+        /* DELIVERED AND CANCELLED, COUNTED APART. `done_count` is both — they
+           are both immutable and neither may be moved — and printing it as
+           "2 deliveries done" told Harlan wood had gone out to a customer who
+           had rung up and cancelled. */
+        var delivered = sum && sum.delivered_count !== undefined
+          ? sum.delivered_count : (sum ? sum.done_count : 0);
+        if (delivered) {
+          headline.push(delivered === 1 ? '1 delivery done' : delivered + ' deliveries done');
+        }
+        if (sum && sum.cancelled_count) {
+          headline.push(sum.cancelled_count === 1 ? '1 cancelled'
+            : sum.cancelled_count + ' cancelled');
         }
         if (sum && sum.en_route_count) {
           headline.push(sum.en_route_count === 1 ? '1 driver on the way to somebody'
@@ -4962,12 +5044,20 @@
         var rows = d.drivers || [];
         host.innerHTML =
           (rows.length
-            ? rows.map(function (r) {
-                return '<div class="card ' + (r.ready ? '' : 'card--warn') + '">' +
-                  '<div class="card-head"><h3>' + esc(r.driver_name) + '</h3>' +
-                    '<span class="pill ' + (r.ready ? 'pill--ok' : 'pill--warn') + '">' +
-                      esc(r.status) + '</span>' +
-                    (r.departed ? '<span class="pill pill--ok">LEFT THE BARN</span>' : '') +
+            /* `rdy`, not `r`. The contract test that forbids rendering a
+               stored enum names its few exceptions by the exact expression, and
+               `esc(r.status)` was being written by two unrelated screens — this
+               one, where the server sends the literal words READY / NOT READY,
+               and a revenue pill where it sends AWAITING_CONFIRMATION. One
+               allow-list entry excused both, so the rule stopped catching the
+               second. A distinct name is all it takes for the exception to mean
+               only the thing it was granted for. */
+            ? rows.map(function (rdy) {
+                return '<div class="card ' + (rdy.ready ? '' : 'card--warn') + '">' +
+                  '<div class="card-head"><h3>' + esc(rdy.driver_name) + '</h3>' +
+                    '<span class="pill ' + (rdy.ready ? 'pill--ok' : 'pill--warn') + '">' +
+                      esc(rdy.status) + '</span>' +
+                    (rdy.departed ? '<span class="pill pill--ok">LEFT THE BARN</span>' : '') +
                   '</div>' +
                   '<p class="sub">' + esc(r.summary) + '</p>' +
                   (r.ready ? ''
@@ -6013,6 +6103,21 @@
     if (act === 'avail') return setDriverAvailability(t.getAttribute('data-id'),
                                                      t.getAttribute('data-resp'));
     if (act === 'pair-driver') return pairDriver(id);
+    if (act === 'revoke-driver-dev') {
+      return openConfirm({
+        title: 'Revoke this phone?',
+        body: 'That phone loses access immediately. To come back, the driver taps their name again.',
+        confirmLabel: 'YES, REVOKE IT',
+        danger: true
+      }, function () {
+        return fetch('/api/operator/driver-devices?id=' + encodeURIComponent(id), {
+          method: 'DELETE', headers: { Authorization: 'Bearer ' + state.token }, cache: 'no-store'
+        }).then(function () {
+          toast('Phone revoked');
+          if (state.screen === 'today') renderToday(); else loadDevices();
+        });
+      });
+    }
     if (act === 'revoke-dev') {
       return openConfirm({
         title: 'Revoke this device?',
@@ -8409,7 +8514,10 @@
   }
 
   function loadRoster() {
-    api('/operator/roster').then(function (d) {
+    api('/operator/driver-devices').then(function (dd) {
+      state.driverDevices = (dd && dd.devices) || [];
+    }).catch(function () { state.driverDevices = state.driverDevices || []; })
+    .then(function () { return api('/operator/roster'); }).then(function (d) {
       state.roster = d.drivers;
       el('rosterBody').innerHTML =
         '<p class="sub">' + d.counts.total + ' active · ' + d.counts.ready + ' READY · ' +
@@ -8425,7 +8533,15 @@
             (drivesRole(r)
               ? '<td><span class="pill ' + (r.training_status === 'READY' ? 'pill--assigned' : 'pill--bad') + '">' +
                   (r.training_status === 'READY' ? 'TRAINED / READY' : 'NEEDS TRAINING') + '</span></td>' +
-                '<td>' + (r.device_count ? '<span class="pill pill--assigned">PAIRED</span>' : '<span class="pill pill--bad">NOT PAIRED</span>') + '</td>' +
+                '<td>' + (r.device_count ? '<span class="pill pill--assigned">PAIRED</span>' : '<span class="pill pill--bad">NOT PAIRED</span>') +
+                  /* Each phone by name, each with its own Revoke — the owner's
+                     one control now that phones pair themselves. */
+                  ((state.driverDevices || []).filter(function (v) { return v.driver_id === r.id && v.active; })
+                    .map(function (v) {
+                      return '<div class="sub" style="margin-top:4px">' + esc(v.label || 'phone') +
+                        ' <button type="button" class="btn btn--quiet btn--sm" data-act="revoke-driver-dev" ' +
+                        'data-id="' + esc(v.id) + '">Revoke</button></div>';
+                    }).join('')) + '</td>' +
                 '<td><button type="button" class="btn btn--primary btn--sm" data-act="pair-driver" data-id="' + esc(r.id) + '">PAIR PHONE</button>' +
                   (r.training_status === 'READY'
                     ? '<button type="button" class="btn btn--quiet btn--sm" data-act="mark-needs-training" data-id="' + esc(r.id) + '">MARK NEEDS TRAINING</button>'
@@ -8508,7 +8624,9 @@
               (connected.length > 1 ? 's are' : ' is') + ' already connected.</strong></p>'
             : '<p class="sub">No phone is connected for this driver yet.</p>') +
           '<p class="sub">On their phone: open the HSF app → <strong>Settings</strong> → ' +
-          'type their first and last name → <strong>REQUEST ACCESS</strong>.</p>' +
+          'type their first and last name → <strong>THIS IS ME</strong>. That is all — ' +
+          'the phone is paired on the spot. It shows up on TODAY, and beside the driver ' +
+          'on this list, with a Revoke button in both places.</p>' +
           '<p class="sub">The request appears on your TODAY screen and you approve it there. ' +
           'There is no code to give them.</p>');
       })

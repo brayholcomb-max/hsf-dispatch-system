@@ -772,15 +772,20 @@ function loadEventKey(routeId, loadIndex, event) {
   return 'rle_' + routeId + '_' + loadIndex + '_' + event;
 }
 
-async function recordLoad({ routeId, loadIndex, event, note }) {
+async function recordLoad({ routeId, loadIndex, event, note, je = null }) {
   if (!routeId) return { ok: false, error: 'NO_ROUTE' };
   /* A truck on the road is a truck on the road, whichever button got it there. */
   if (event === 'LEFT_BARN') {
     startLocationSharing({ routeId, startedBy: 'LOAD_LEFT_BARN' });
   }
-  const writeKey = loadEventKey(routeId, loadIndex, event);
+  /* MOST LOAD EVENTS HAPPEN ONCE PER LOAD, so the write key is the event. An
+     EXTRA WOOD statement is a driver correcting himself — "actually about
+     half" — and must be allowed to replace the earlier one rather than being
+     swallowed as a duplicate, so its key carries the amount. */
+  const writeKey = loadEventKey(routeId, loadIndex, event) +
+    (je === null || je === undefined ? '' : ':' + je);
   const already = state.loadEventQueue.some((q) => q.writeKey === writeKey);
-  if (!already) state.loadEventQueue.push({ routeId, loadIndex, event, note, writeKey });
+  if (!already) state.loadEventQueue.push({ routeId, loadIndex, event, note, je, writeKey });
   const res = await flushLoadEvents();
   const a = app();
   if (a) a.render();
@@ -1383,7 +1388,7 @@ function paintNameRegion() {
   const hint = document.getElementById('driverNameHint');
   if (hint) {
     hint.textContent = state.chosenDriverId ? ''
-      : state.exactMatchId ? 'That is an exact match. Press Enter, tap it, or tap REQUEST ACCESS.'
+      : state.exactMatchId ? 'That is an exact match. Press Enter, tap it, or tap THIS IS ME.'
       : (state.nameMatches || []).length ? 'Tap your name in the list.'
       : '';
   }
@@ -1643,7 +1648,7 @@ function panelHtml(routeName) {
       '<p>Ask the Operator to connect it again. Anything already on this phone is still here, ' +
       'and the work you have done is saved.</p>' +
       '<button type="button" class="btn btn--primary btn--big" data-act="shared-reconnect">' +
-        'REQUEST ACCESS AGAIN</button>' +
+        'TRY AGAIN</button>' +
     '</div>';
   }
 
@@ -1656,7 +1661,7 @@ function panelHtml(routeName) {
       return '<div class="card card--brand">' +
         '<div class="card-head"><h3>Waiting for approval</h3><span class="pill pill--warn">ASKED</span></div>' +
         '<p>You asked to set this phone up as <strong>' + esc(req.driver_name) + '</strong>.</p>' +
-        '<p class="small muted">The Operator gets this on their phone. When they tap approve, this screen ' +
+        '<p class="small muted">Setting up this phone \u2014 a few seconds. ' +
           'finishes on its own — you can leave the app open and wait.</p>' +
         '<button type="button" class="btn btn--dark" data-act="shared-check-request">CHECK AGAIN NOW</button>' +
         '<button type="button" class="btn btn--ghost btn--sm" data-act="shared-cancel-request">That is not me — start over</button>' +
@@ -1748,11 +1753,11 @@ function panelHtml(routeName) {
 
     bitsOut.push('<div class="card card--brand">' +
       '<div class="card-head"><h3>WHO ARE YOU?</h3><span class="pill pill--warn">NEW PHONE</span></div>' +
-      '<p class="small muted" id="driverNameHelp">Type your name, then ask the Operator to approve ' +
+      '<p class="small muted" id="driverNameHelp">Type your name and tap it. That is all.' +
         'this phone. You only do this once — after that the phone remembers you.</p>' +
       picker +
       '<button type="button" class="btn btn--primary btn--big" data-act="shared-request-access"' +
-        (chosen || st.exactMatchId ? '' : ' disabled aria-disabled="true"') + '>REQUEST ACCESS</button>' +
+        (chosen || st.exactMatchId ? '' : ' disabled aria-disabled="true"') + '>THIS IS ME</button>' +
       '<p class="small muted mb0">Typing your name does not open anything on its own. ' +
         'The Operator has to approve this phone first.</p>' +
     '</div>');

@@ -114,6 +114,12 @@ export async function classifyWork(db, date) {
       stop_id: s.stop_id,
       /* Order matters: a driver who set off and then arrived is STARTED, not
          EN_ROUTE. The later fact is the truer one. */
+      /* DELIVERED AND CANCELLED ARE BOTH IMMUTABLE AND ARE NOT THE SAME NEWS.
+         The state is DONE for both, because neither may be moved by a repair.
+         But a screen that adds them together and says "2 deliveries done" is
+         telling Harlan wood went out to somebody who rang up and cancelled. */
+      outcome: String(s.status).toUpperCase() === 'CANCELED' ? 'CANCELED'
+             : (String(s.status).toUpperCase() === 'COMPLETE' ? 'DELIVERED' : null),
       state: done ? 'DONE'
         : started.has(s.stop_id) ? 'STARTED'
         : enRoute.has(s.stop_id) ? 'EN_ROUTE'

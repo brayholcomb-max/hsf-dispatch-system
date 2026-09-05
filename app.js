@@ -576,7 +576,7 @@
 
   /* A load timing, reported the same guarded way every other event is: never in
      practice, never in preview, and never allowed to break a delivery. */
-  function sharedLoadEvent(loadIndex, event, note) {
+  function sharedLoadEvent(loadIndex, event, note, je) {
     try {
       if (practiceState.active) return;
       if (previewMode()) return;
@@ -584,7 +584,9 @@
       if (!routeId) return;                 // a hand-entered day has no server route
       if (window.HSF && HSF.shared && HSF.shared.recordLoad) {
         HSF.shared.recordLoad({ routeId: routeId, loadIndex: loadIndex,
-          event: event, note: note || '' });
+          event: event, note: note || '',
+          /* Only EXTRA_WOOD_ABOARD carries a size the server cannot derive. */
+          je: je === undefined ? null : je });
       }
     } catch (e) { /* never let reporting break a load */ }
   }
@@ -2465,6 +2467,7 @@
           'CAPACITY AND WORKLOAD SUGGESTION, NOT ROAD ORDER') + '</p>' +
         manifest +
         nextNote +
+        (loadConfirmed(n) ? extraWoodHtml(n) : '') +
         (loadConfirmed(n)
           ? btn('Back to the route', 'goto-stops', 'btn--ghost')
           : ''),
@@ -2474,6 +2477,50 @@
         : btn('CONFIRM THIS LOAD IS ON THE TRUCK', 'load-confirm', 'btn--primary', { id: n })
     };
   };
+
+  /* ANYTHING SPARE ON THERE? ASKED ONCE, ANSWERABLE, NEVER REQUIRED
+     (5.0H.57, Part 18).
+
+     Every other kind of spare wood the software works out by itself: a customer
+     cancels, an order shrinks, a stop moves to another driver — the wood is
+     still in the bed and the app already knows. This is the only case no event
+     implies, and it is the one the owner described: somebody throws an extra
+     third on because there was room.
+
+     It appears AFTER the load is confirmed, so it is never in the way of
+     getting out of the barn, and nothing depends on it. Untouched means
+     UNKNOWN, which is the truth — "no extra" and "nobody said" are different
+     facts and the app must not answer the second on a driver's behalf.
+
+     Four amounts, no number box. A driver glancing at a truck bed is not
+     measuring it, and a field inviting 0.37 would be asking for a precision
+     nobody has. */
+  var EXTRA_WOOD_CHOICES = [
+    { je: 0,    label: 'Nothing spare' },
+    { je: 0.33, label: 'About a third' },
+    { je: 0.5,  label: 'About a half' },
+    { je: 1,    label: 'About a whole Junior' }
+  ];
+
+  function extraWoodHtml(n) {
+    var st = loadState(n);
+    var chosen = st.extraWoodJe;
+    var said = chosen !== undefined && chosen !== null;
+    return '<div class="card"><h2 class="h">Anything spare on the truck?</h2>' +
+      '<p class="small muted">' +
+        (said
+          ? 'Recorded. Tap a different one if you were wrong.'
+          : 'Only if you loaded extra on purpose. Skip this — it is not required, ' +
+            'and the app already knows about cancellations.') +
+      '</p><div class="btn-row btn-row--wrap">' +
+      EXTRA_WOOD_CHOICES.map(function (c) {
+        var on = said && Number(chosen) === c.je;
+        return btn(c.label, 'extra-wood',
+          'btn--sm ' + (on ? 'btn--primary' : 'btn--ghost'),
+          { load: n, je: c.je });
+      }).join('') +
+      '</div></div>';
+  }
 
   /* ---------- Optional load check ----------
 
@@ -6316,6 +6363,38 @@
       }
       go('load/' + n);
     },
+    /* WOOD ON THE TRUCK THAT NOBODY IS OWED (5.0H.57, Part 18).
+     *
+     * The software works out spare wood by itself in every case it can: a
+     * customer cancels, an order shrinks, a stop moves to another driver — the
+     * wood is still in the bed and the app knows it. There is exactly one case
+     * no event implies, and it is the one the owner described: somebody throws
+     * an extra third of a Junior on because there is room.
+     *
+     * SO IT IS ASKED ONCE, OPTIONALLY, AND NEVER AGAIN. It is not a question on
+     * the way out of the barn and it is not on the critical path — the button
+     * says NO on nobody's behalf, because "no extra" and "nobody said" are
+     * different facts and only one of them is true by default. Leaving it
+     * untouched means UNKNOWN, which is what it honestly is.
+     *
+     * Four amounts, because a driver eyeballing a truck bed is not measuring
+     * it, and offering a number box would invite a precision nobody has. */
+    'extra-wood': function (d) {
+      var n = Math.max(1, parseInt(d && d.load, 10) || activeLoad());
+      var je = Number(d && d.je);
+      if (!isFinite(je) || je < 0) return;
+      var st = loadState(n);
+      st.extraWoodJe = je;
+      st.extraWoodAt = new Date().toISOString();
+      saveShift();
+      /* Recorded as its own load event, so the Operator's inventory can tell
+         wood somebody deliberately loaded from wood that fell spare. */
+      sharedLoadEvent(n, 'EXTRA_WOOD_ABOARD',
+        je === 0 ? 'Driver says nothing spare' : 'Driver says about ' + je + ' JE spare', je);
+      toast(je === 0 ? 'Recorded: nothing spare' : 'Recorded: about ' + je + ' Junior spare');
+      render();
+    },
+
     'load-confirm': function (d) {
       var n = Math.max(1, parseInt(d && d.id, 10) || activeLoad());
       var st = loadState(n);

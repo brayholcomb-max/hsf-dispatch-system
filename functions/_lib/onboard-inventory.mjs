@@ -287,13 +287,34 @@ function spareWords(sources, spare) {
  * Answers with a reason either way, because the reason is what a person reads
  * when the answer is no. `null` inventory (UNKNOWN) is never a yes.
  */
-export function canServeFromOnboard(inv, needJe) {
+export function canServeFromOnboard(inv, needJe, { currentTruck = null } = {}) {
   const need = Number(needJe);
   if (!Number.isFinite(need) || need <= 0) {
     return { ok: false, why: 'That order has no size the app can read.' };
   }
   if (!inv) return { ok: false, unknown: true, why: 'Nothing is known about this truck.' };
   if (!inv.known) return { ok: false, unknown: true, why: inv.why };
+
+  /* THE WOOD IS IN THE TRUCK IT WAS LOADED INTO (5.0H.57, Part 47).
+   *
+   * A driver may swap trucks in the middle of a day — Lowell starts in his
+   * Frontier and finishes in his father's Silverado — and the day's chosen
+   * truck changes when he does. What does NOT change is where the wood is.
+   * Half a load still in the Frontier is in the Frontier, parked at the barn,
+   * and it does not become available to the Silverado because the software
+   * changed its mind about which truck he is driving.
+   *
+   * This is the same rule as reassignment: moving a customer moves no wood, and
+   * moving a DRIVER moves no wood either. Without this check the inventory
+   * would be read against the wrong vehicle and a late order would be served
+   * from a bed that is empty. */
+  if (currentTruck && inv.truck_id && String(currentTruck.id) !== String(inv.truck_id)) {
+    return {
+      ok: false, wrong_truck: true,
+      why: 'That wood is in the other truck. It was loaded into a different vehicle ' +
+        'and swapping trucks does not move it — it has to be transferred or reloaded.'
+    };
+  }
   if (inv.at_barn) {
     return { ok: false, at_barn: true,
       why: 'Still at the barn — this would be loaded, not taken from the truck.' };

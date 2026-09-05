@@ -81,11 +81,26 @@ export function looksLikeNonce(nonce) {
 /* Rate limit: a phone that taps REQUEST ACCESS repeatedly should not create a
    queue of identical cards for the Operator to wade through. Counting live
    PENDING requests is enough — approving or denying clears the way. */
+/* A BURST OF PHONES THAT NEVER FINISHED, not a count of phones that did.
+ *
+ * This counted PENDING rows, which was right while a row waited for an
+ * Operator. Driver rows are now created already approved, so PENDING would
+ * count nothing — and the first rewrite counted every row in the window by
+ * creation time instead. That refused the fourth phone to pair from the same
+ * network in half an hour with a message about "the one already waiting",
+ * which no longer exists. Several identical iPhones on the barn's Wi-Fi share
+ * a client hint; the fourth kid would have been turned away on a Saturday
+ * morning for no reason.
+ *
+ * A CONSUMED row is a phone that finished. It stops counting the moment it
+ * does, which is seconds — so an honest burst of kids pairing still passes,
+ * and what is limited is what was always meant to be: rows that pile up
+ * without ever collecting a token. */
 export async function tooManyPending(db, table, hint, limit = 5) {
   const cutoff = new Date(Date.now() - 30 * 60000).toISOString();
   const row = await db.prepare(
     `SELECT COUNT(*) AS n FROM ${table}
-      WHERE status = 'PENDING' AND created_at > ? AND client_hint = ?`
+      WHERE created_at > ? AND client_hint = ? AND status != 'CONSUMED'`
   ).bind(cutoff, hint).first();
   return Number((row && row.n) || 0) >= limit;
 }

@@ -890,6 +890,10 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
 .mk--barn { background: #111827; border-color: #fff; color: #fff;
   box-shadow: 0 0 0 1px #111827; }
 .mk--done { background: #1d4ed8; color: #fff; }
+/* THE STOP THAT IS HAPPENING NOW (5.0H.57). Heavier ring, dark outline: on a
+   map of a day in progress it is the one thing a person is looking for, and it
+   has to be findable without reading the numbers. */
+.mk--current { background: currentColor; color: #fff; box-shadow: 0 0 0 2px #111; }
 .mk--reload { border-radius: 2px; transform: rotate(45deg); width: 14px; height: 14px; }
 .mk--owner { border-radius: 2px; transform: rotate(45deg); width: 14px; height: 14px;
   background: #b45309; border-color: #b45309; }
@@ -1126,3 +1130,15 @@ body.mp-body-locked { overflow: hidden; }
    Kept visible so nobody replaces "anytime except 11-1" by accident. */
 .twin-other { margin-top: 8px; border-left: 3px solid var(--brand, #b3122b);
               padding-left: 8px; }
+
+/* THE ONE OBLIGATION, when a route change has not reached a driver (5.0H.57).
+
+   Louder than a note and quieter than an error, because it is neither: the
+   software has done its job and the answer is that a person has to make a
+   telephone call. It appears only after the silence has genuinely gone on too
+   long, so it must not look like the ambient warnings a person learns to skim
+   past. */
+.reread--act {
+  border-left: 4px solid var(--bad, #ba0c2f);
+  background: color-mix(in srgb, var(--bad, #ba0c2f) 7%, transparent);
+}

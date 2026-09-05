@@ -27,6 +27,8 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { routeView } from '../../_lib/route-view.mjs';
 import { reloadChoicesFor } from '../../_lib/reload-points.mjs';
 import { homeBasePoint } from '../../_lib/home-base.mjs';
+import { driverAnchors } from '../../_lib/driver-anchor.mjs';
+import { classifyWork } from '../../_lib/repair-plan.mjs';
 import { routeGeometry } from '../../_lib/route-geometry.mjs';
 import { liveLocationFor } from '../../_lib/tracking.mjs';
 import { driverStatus, PROVIDER_WORDS, freshness } from '../../_lib/location.mjs';
@@ -112,10 +114,39 @@ export const onRequestGet = handler(async (context) => {
     for (const r of results) progress.set(r.order_id, r);
   }
 
+  /* WHERE EACH TRUCK ACTUALLY IS, AND WHICH CUSTOMER IS THE LIVE ONE
+     (5.0H.57, Parts 50-51).
+   *
+   * The map drew a day as one line from the barn through every customer, with
+   * finished stops shaded. That is a picture of the PLAN. At half past eleven
+   * the useful picture is a different one: what has been done, where the truck
+   * is now, and what is left — and until this pass nothing on the map knew the
+   * middle one.
+   *
+   * `driverAnchors` is the same evidence the mid-day repair plans from, so the
+   * map and the plan cannot disagree about where somebody is. `classifyWork`
+   * marks the customer being served or driven to, which is the one stop that is
+   * neither history nor future. */
+  const anchors = await driverAnchors(db, date).catch(() => new Map());
+  const work = await classifyWork(db, date).catch(() => new Map());
+
   let unplaced = 0;
   let requestsThisCall = 0;
   const drivers = view.drivers.map((d, i) => ({
     driver_id: d.driver_id,
+    /* Where the future half of this driver's line should START. Never the
+       barn once he has left it — that is the picture that made a mid-day map
+       useless. `confident: false` means the app could not establish it, and
+       the map must say so rather than draw a line from a guess. */
+    anchor: (function () {
+      const a = anchors.get(d.driver_id);
+      if (!a) return null;
+      return { kind: a.kind, says: a.says, confident: !!a.confident,
+               lat: a.lat === undefined ? null : a.lat,
+               lng: a.lng === undefined ? null : a.lng,
+               at: a.at || null,
+               customer_name: a.customer_name || null };
+    })(),
     driver_name: d.driver_name,
     route_start: d.route_start,
     route_end: d.route_end,
@@ -158,9 +189,16 @@ export const onRequestGet = handler(async (context) => {
             address: addressOf.get(s.order_id) || null,
             lat: c ? c.lat : null,
             lng: c ? c.lng : null,
-            /* Truthful states. Never "here now". */
+            /* Truthful states. Never "here now".
+               CURRENT is new in 5.0H.57: the customer a driver has arrived at
+               or is driving to. It is neither done nor merely upcoming, and it
+               is the stop a person looking at this map is asking about. */
             status: p && p.status === 'COMPLETE' ? 'COMPLETED'
-              : (p && p.status === 'CANCELED' ? 'CANCELED' : 'UPCOMING')
+              : (p && p.status === 'CANCELED' ? 'CANCELED'
+              : ((work.get(s.order_id) || {}).state === 'STARTED' ||
+                 (work.get(s.order_id) || {}).state === 'EN_ROUTE'
+                   ? 'CURRENT' : 'UPCOMING')),
+            work_state: (work.get(s.order_id) || {}).state || null
           };
         })
       };
@@ -278,9 +316,17 @@ export const onRequestGet = handler(async (context) => {
   unplaced = drivers.reduce((n, d) => n + d.legs.reduce((m, l) =>
     m + l.stops.filter((s) => s.lat === null).length, 0), 0);
 
-  /* The NEXT stop of each driver, from what has actually been reported. */
+  /* The NEXT stop of each driver, from what has actually been reported.
+   *
+   * NOT WHEN SOMEBODY IS ALREADY ON THEIR WAY SOMEWHERE (5.0H.57). This marked
+   * the first UPCOMING stop as NEXT regardless, so a driver who had set off
+   * toward customer 2 got customer 2 drawn as CURRENT and customer 3 drawn as
+   * NEXT — the map saying, on the same screen, that two different people were
+   * the one he was going to. The stop he is driving to IS the next stop; there
+   * is nothing after it to promote. */
   for (const d of drivers) {
     const flat = d.legs.flatMap((l) => l.stops);
+    if (flat.some((s) => s.status === 'CURRENT')) continue;
     const next = flat.find((s) => s.status === 'UPCOMING');
     if (next) next.status = flat.some((s) => s.status === 'COMPLETED') ? 'NEXT' : 'UPCOMING';
   }
