@@ -5944,14 +5944,59 @@
       ? { date: state.routeDate, driver_id: driverId, clear: true }
       : { date: state.routeDate, driver_id: driverId, truck_id: truckId };
     return api('/operator/day-truck', { method: 'POST', body: body })
-      .then(function () {
+      .then(function (res) {
         /* The truck changes what fits, so the plan is no longer about this day
            either. Everything reloads together, for the same reason the date
            does. */
         refreshDay('a truck was chosen');
-        toast(already ? 'Cleared — pick a truck before you plan' : 'Recorded');
+        toast(already ? 'Cleared — pick a truck before you plan'
+          : (res && res.switched ? 'Recorded — plan the day again' : 'Recorded'));
       })
-      .catch(function (err) { toast(err.message); });
+      .catch(function (err) {
+        /* A SWITCH DURING A LIVE DAY NEEDS ONE MORE FACT (5.0H.59, Phase 2A).
+
+           Once the truck has left the barn, changing it is not a choice — there
+           is wood in the old truck and customers expecting it. The server
+           refuses until somebody says what happened to that wood, because the
+           app cannot work it out and guessing either way sends a driver to a
+           customer with nothing in the back. */
+        var e = err && err.payload && err.payload.error;
+        if (e && e.needs_wood_answer) return askAboutTheWood(driverId, truckId, e);
+        toast(err.message);
+      });
+  }
+
+  /* Three answers, and the difference between them matters more than the
+     wording: one keeps the customers already loaded for, one starts the truck
+     empty, and one refuses to promise anything until a person knows. */
+  function askAboutTheWood(driverId, truckId, refusal) {
+    var answers = refusal.answers || [];
+    state.woodAnswers = answers;
+    openSheet({
+      title: 'What happened to the wood?',
+      subtitle: 'He has already left the barn in the other truck',
+      okLabel: 'RECORD THIS',
+      focus: '#tw_answer',
+      body:
+        '<p class="lead">' + esc(refusal.message || '') + '</p>' +
+        selectHtml('tw_answer', 'What happened', answers.length ? answers[0].value : 'UNKNOWN',
+          answers.map(function (a) { return { value: a.value, label: a.label }; })) +
+        '<div class="note-inline" id="tw_means">' +
+          (answers.length ? esc(answers[0].means) : '') + '</div>' +
+        fieldHtml('tw_note', 'Anything worth writing down (optional)', '',
+          { textarea: true, rows: 2 }),
+      onSave: function () {
+        return api('/operator/day-truck', { method: 'POST', body: {
+          date: state.routeDate, driver_id: driverId, truck_id: truckId,
+          wood: val('tw_answer') || 'UNKNOWN', note: val('tw_note') || null
+        } }).then(function (res) {
+          refreshDay('a truck was switched');
+          toast((res && res.switched && res.switched.wood === 'UNKNOWN')
+            ? 'Recorded — nothing aboard will be promised'
+            : 'Recorded — plan the day again');
+        });
+      }
+    });
   }
 
   function setDriverAvailability(driverId, response) {
@@ -9336,6 +9381,18 @@
        having to remember to ask for it: the preview under the boxes repaints
        on every keystroke, so a mis-set AM/PM is visible while the person is
        still looking at the field. */
+    /* The wood question explains itself as you change the answer, because the
+       three are not obviously different until you read what each one means. */
+    var woodSel = back.querySelector('#tw_answer');
+    if (woodSel) {
+      woodSel.addEventListener('change', function () {
+        var box = back.querySelector('#tw_means');
+        var picked = (state.woodAnswers || []).filter(function (a) {
+          return a.value === woodSel.value; })[0];
+        if (box) box.textContent = picked ? picked.means : '';
+      });
+    }
+
     [['n_from', 'n_to'], ['o_from', 'o_to']].forEach(function (pair) {
       var a = back.querySelector('#' + pair[0]), b = back.querySelector('#' + pair[1]);
       if (!a && !b) return;
