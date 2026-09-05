@@ -621,7 +621,11 @@ export async function preflight(db, { date, assignments, manual = false }) {
        name, with the one screen that fixes it. */
     for (const o of mine) {
       const ds = String(o.distance_state || 'LOCAL').toUpperCase();
-      if (ds === 'LOCAL' || ds === 'FEE_ACCEPTED' || ds === 'FEE_WAIVED') continue;
+      /* UNCHECKED means the map is off, which is HSF's problem and not this
+         customer's — see roadFailureState in _lib/long-distance.mjs. It is
+         reported on the day rather than stopping it. */
+      if (ds === 'LOCAL' || ds === 'FEE_ACCEPTED' || ds === 'FEE_WAIVED' ||
+          ds === 'UNCHECKED') continue;
       problems.push({ kind: 'LONG_DISTANCE_PRICE_REQUIRED',
         order_id: o.id, customer_name: o.customer_name,
         driver_id: a.driver_id,
@@ -632,6 +636,22 @@ export async function preflight(db, { date, assignments, manual = false }) {
           'more than it pays.',
         action: 'Open the LONG-DISTANCE PRICE REQUIRED card on TODAY: send the ' +
           'customer the fee, or waive it with a reason.' });
+    }
+
+    /* SAID OUT LOUD, NEVER SILENTLY ASSUMED. A day planned while the map was
+       off has not had a single address checked for distance, and the honest
+       thing is to say so on the approval rather than let a green screen imply
+       somebody looked. */
+    const unchecked = mine.filter(
+      (o) => String(o.distance_state || '').toUpperCase() === 'UNCHECKED');
+    if (unchecked.length) {
+      warnings.push({ kind: 'DISTANCE_NOT_CHECKED',
+        driver_id: a.driver_id,
+        what: unchecked.length === 1
+          ? unchecked[0].customer_name + ' has not been checked for distance — the map is off.'
+          : unchecked.length + ' customers have not been checked for distance — the map is off.',
+        why: 'Nothing is blocked by this. Nobody has looked, so do not assume ' +
+          'these addresses are close to the barn.' });
     }
 
     for (const o of mine) {

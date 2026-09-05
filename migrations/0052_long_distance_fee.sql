@@ -45,7 +45,17 @@
 --    FEE_ACCEPTED                    the customer said yes
 --    FEE_WAIVED                      Harlan decided not to charge it, with a reason
 --    MANUAL_QUOTE_REQUIRED           too far for a formula to be honest about
---    NEEDS_REVIEW                    the road could not be measured
+--    NEEDS_REVIEW                    the map works and could not route THIS address
+--    UNCHECKED                       the map is off; nobody has been able to look
+--
+--  THE LAST TWO ARE NOT THE SAME, and the difference is worth a state of its
+--  own. NEEDS_REVIEW is a fact about the address: a map that cannot find it is
+--  a warning that a driver may not find it either, and it stops the day.
+--  UNCHECKED is a fact about HSF's tooling, and it stops nothing — a Saturday
+--  must go out whether or not a Google key is working. Neither ever reads as
+--  LOCAL and neither carries a fee, so the failure this feature exists to
+--  prevent, a long address treated as a short one by default, is prevented in
+--  both.
 --
 --  NULL means the same as LOCAL and is what every existing row holds. It is
 --  left nullable on purpose: backfilling 261 orders to a value the road has
@@ -105,7 +115,8 @@ CREATE TABLE IF NOT EXISTS order_distance_quotes (
 
   FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
   CHECK (state IN ('LOCAL', 'AWAITING_DISTANCE_FEE_APPROVAL', 'FEE_ACCEPTED',
-                   'FEE_WAIVED', 'MANUAL_QUOTE_REQUIRED', 'NEEDS_REVIEW')),
+                   'FEE_WAIVED', 'MANUAL_QUOTE_REQUIRED', 'NEEDS_REVIEW',
+                   'UNCHECKED')),
   CHECK (answered_as IS NULL OR answered_as IN ('ACCEPTED', 'EDITED', 'WAIVED'))
 );
 

@@ -85,7 +85,19 @@ console.log('\n== phone-first layout ==');
 ok('navigation is fixed to the bottom', /\.tabs \{[^}]*position: fixed/.test(flat(opCss)) || /position: fixed; left: 0; right: 0; bottom: 0/.test(flat(opCss)));
 ok('targets clear 44px', /min-height: 46px/.test(opCss) && /min-height: 56px/.test(opCss));
 ok('tables become cards below tablet width', /@media \(max-width: 767px\)/.test(opCss) && /\.rowcards/.test(opCss));
-ok('inputs are 16px so iOS does not zoom', /font-size: 16px/.test(opCss));
+/* 5.0H.58, Phase 5: the stylesheet is in rem now, so the phone's own text
+   setting actually moves it. `1rem` computes to 16px at the default root —
+   identical behaviour for the iOS zoom rule this guards, and better above it,
+   because a reader who has made their text larger keeps the protection. The
+   assertion checks the invariant rather than the literal it used to be
+   written as. */
+ok('inputs are at least 16px so iOS does not zoom on focus',
+  /input, select, textarea \{[^}]*font-size: (1rem|1[6-9]px|[2-9]\d?px)/.test(flat(opCss)) ||
+  /min-height: 46px; font-size: 1rem/.test(opCss));
+ok('and the sheet is written in rem, so the text setting reaches it',
+  (opCss.match(/font-size: [\d.]+rem/g) || []).length > 90 &&
+  (opCss.match(/font-size: \d+px/g) || []).length === 0,
+  'px font sizes left: ' + (opCss.match(/font-size: \d+px/g) || []).length);
 
 console.log('\n== no prototype language, no browser prompts ==');
 ok('no "prototype intake"', !/prototype intake/i.test(opJs));

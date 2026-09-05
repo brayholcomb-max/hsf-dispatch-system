@@ -933,11 +933,17 @@ try {
       if (!save) return Promise.resolve(JSON.stringify({ clicked: false }));
       save.click();
       return new Promise(function(r){setTimeout(function(){
+        var box = document.querySelector('[data-sheet-err]');
+        var msgs = Array.prototype.map.call(
+          document.querySelectorAll('#opSheet .fieldmsg'), function(n){ return n.textContent; });
         r(JSON.stringify({ clicked: true,
-          sheetGone: !document.getElementById('o_lines') }));
+          sheetGone: !document.getElementById('o_lines'),
+          err: box && !box.hidden ? box.textContent : '',
+          fieldMsgs: msgs }));
       }, 2500);});
     })()`));
     ok('SAVE is a real control on the sheet', saved.clicked, saved);
+    ok('  and the sheet did not refuse it', saved.sheetGone && !saved.err, saved);
 
     const back = await api('/api/operator/orders/' + mixId);
     const savedItems = (back.data && back.data.items) || [];
@@ -1305,116 +1311,52 @@ try {
     await chrome.goto(API + '/');
     await new Promise((r) => setTimeout(r, 2500));
 
-    const present = await chrome.eval(`!!document.getElementById('driverName')`);
+    const present = await chrome.eval(`!!document.getElementById('driverPick')`);
     if (!present) {
       skipped++;
       console.log('SKIP driver identity — the pairing screen did not render here');
     } else {
-      /* --- the defect itself: type with the field genuinely focused --- */
-      const focused = await chrome.focus('#driverName');
-      eq('the name field really has focus', focused, 'driverName');
-
-      await chrome.typeText('Casey');
-      const live = JSON.parse(await chrome.eval(`(function(){
+      /* 5.0H.58, Phase 1: THE TYPE-AHEAD IS GONE, BY THE OWNER'S DECISION.
+       *
+       * What this block used to prove was 5.0H.11's answer to a real
+       * complaint: a <select> of every active driver is a spinning wheel of
+       * other people's names. The owner has since watched drivers use the
+       * typed field and decided the other way — a dozen names is a list, not a
+       * wheel, and a fifteen-year-old with cold hands would rather scroll than
+       * spell. One dropdown, one tap, nobody to approve it.
+       *
+       * The assertions are rewritten rather than deleted, because the
+       * invariants underneath them did not change: the right names are
+       * offered, nothing is granted until a name is chosen, and a phone that
+       * merely looks at the list holds no credential. */
+      const list = JSON.parse(await chrome.eval(`(function(){
+        var sel = document.getElementById('driverPick');
         return JSON.stringify({
-          stillFocused: document.activeElement && document.activeActive === undefined
-            ? document.activeElement.id : null,
-          value: document.getElementById('driverName').value,
-          matches: document.querySelectorAll('#driverMatches [data-act="shared-pick-name"]').length,
-          expanded: document.getElementById('driverName').getAttribute('aria-expanded'),
-          status: (document.getElementById('driverNameStatus')||{}).textContent || ''
+          tag: sel.tagName,
+          options: Array.prototype.map.call(sel.options, function(o){
+            return { value: o.value, text: o.text }; })
         });
       })()`));
-      eq('the field keeps focus while typing', live.stillFocused, 'driverName');
-      eq('and holds what was typed', live.value, 'Casey');
-      ok('matches appear WHILE the keyboard is open — the 5.0H.11 defect',
-        live.matches >= 2, live);
-      eq('the combobox reports itself expanded', live.expanded, 'true');
-      ok('and the count is announced to a screen reader',
-        /\d+ matching drivers/.test(live.status), live.status);
-      artifacts.push(await chrome.screenshot('flow8-live-matches'));
+      eq('the control is one real dropdown', list.tag, 'SELECT');
 
-      /* --- two similar names must NEVER auto-select --- */
-      const ambiguous = JSON.parse(await chrome.eval(`(function(){
-        return JSON.stringify({
-          chosen: !!document.querySelector('.pickedname'),
-          requestDisabled: document.querySelector('[data-act="shared-request-access"]').disabled,
-          hint: (document.getElementById('driverNameHint')||{}).textContent || ''
-        });
-      })()`));
-      eq('two similar names select nothing', ambiguous.chosen, false);
-      eq('and REQUEST ACCESS stays disabled', ambiguous.requestDisabled, true);
-      ok('with a hint saying to tap one', /Tap your name/.test(ambiguous.hint), ambiguous.hint);
+      const offered = list.options.map((o) => o.text);
+      for (const n of names) {
+        ok('  ' + n + ' is on the list', offered.indexOf(n) !== -1, offered.slice(0, 8));
+      }
+      ok('two drivers who share a first name are BOTH offered, and neither is chosen',
+        offered.filter((t) => /^Casey /.test(t)).length >= 2 &&
+        list.options[0].value === '', offered.filter((t) => /^Casey /.test(t)));
+      ok('  the first option is an instruction, not somebody\'s name',
+        /choose your name/i.test(list.options[0].text), list.options[0].text);
+      ok('  and the last is the way out for a name that is missing',
+        list.options[list.options.length - 1].value === '__unlisted',
+        list.options[list.options.length - 1]);
 
-      /* Enter on an ambiguous match does nothing. */
-      await chrome.pressKey('Enter', 'Enter', 13);
-      eq('Enter on an ambiguous match still selects nothing',
-        await chrome.eval(`!!document.querySelector('.pickedname')`), false);
-
-      /* --- typo correction, by backspacing like a person --- */
-      await chrome.clearField();
-      await chrome.typeText('Casey Alvarze ' + tag);
-      eq('a typo matches nobody',
-        await chrome.eval(`document.querySelectorAll('#driverMatches [data-act="shared-pick-name"]').length`), 0);
-      ok('and the not-on-the-list recovery appears while focused',
-        await chrome.eval(`(function(){ var u=document.getElementById('driverUnlisted');
-          return !!u && u.hidden === false; })()`));
-
-      await chrome.clearField();
-      await chrome.typeText('Casey Alvarez ' + tag);
-      const exact = JSON.parse(await chrome.eval(`(function(){
-        return JSON.stringify({
-          matches: document.querySelectorAll('#driverMatches [data-act="shared-pick-name"]').length,
-          requestDisabled: document.querySelector('[data-act="shared-request-access"]').disabled,
-          hint: (document.getElementById('driverNameHint')||{}).textContent || '',
-          chosen: !!document.querySelector('.pickedname')
-        });
-      })()`));
-      eq('the corrected exact name matches exactly one driver', exact.matches, 1);
-      ok('REQUEST ACCESS becomes available for an exact unambiguous name',
-        exact.requestDisabled === false, exact);
-      ok('and the copy says how to confirm it',
-        /exact match/i.test(exact.hint), exact.hint);
-      ok('but nothing has been auto-selected', exact.chosen === false, exact);
-
-      /* --- reversed words and a prefix both find the same person --- */
-      await chrome.clearField();
-      await chrome.typeText(tag + ' Alvarez');
-      eq('reversed words still find them',
-        await chrome.eval(`document.querySelectorAll('#driverMatches [data-act="shared-pick-name"]').length`), 1);
-
-      await chrome.clearField();
-      await chrome.typeText('robin f');
-      ok('a short prefix finds a different driver',
-        await chrome.eval(`(function(){
-          return Array.prototype.some.call(
-            document.querySelectorAll('#driverMatches [data-act="shared-pick-name"]'),
-            function(b){ return b.textContent.indexOf('Robin Fell ' + ${JSON.stringify(tag)}) !== -1; });
-        })()`));
-
-      /* --- paste behaves like typing --- */
-      await chrome.clearField();
-      await chrome.pasteText('Robin Fell ' + tag);
-      eq('a pasted name matches exactly one driver',
-        await chrome.eval(`document.querySelectorAll('#driverMatches [data-act="shared-pick-name"]').length`), 1);
-
-      /* --- Enter on one exact unambiguous match confirms it --- */
-      await chrome.pressKey('Enter', 'Enter', 13);
-      const confirmed = JSON.parse(await chrome.eval(`(function(){
-        return JSON.stringify({
-          chosen: (document.querySelector('.pickedname strong')||{}).textContent || '',
-          requestDisabled: document.querySelector('[data-act="shared-request-access"]').disabled
-        });
-      })()`));
-      eq('Enter on an exact match confirms that driver', confirmed.chosen, 'Robin Fell ' + tag);
-      eq('and REQUEST ACCESS is now available', confirmed.requestDisabled, false);
-      artifacts.push(await chrome.screenshot('flow8-confirmed'));
-
-      /* --- a typed name grants nothing --- */
+      /* NOTHING IS GRANTED BY LOOKING AT THE LIST. */
       const granted = await chrome.eval(`(function(){
         try { return !!localStorage.getItem('hsfDriverDeviceToken_v1'); } catch (e) { return null; }
       })()`);
-      eq('choosing a name mints no credential', granted, false);
+      eq('opening the list mints no credential', granted, false);
 
       /* --- phone widths, with the keyboard taking half the screen --- */
       for (const w of [320, 375, 390, 430]) {
@@ -1426,27 +1368,26 @@ try {
           return JSON.stringify({
             doc: document.documentElement.scrollWidth,
             view: window.innerWidth,
-            input: r('#driverName'),
-            match: r('#driverMatches .namematch'),
-            request: r('[data-act="shared-request-access"]')
+            pick: r('#driverPick')
           });
         })()`));
         ok('at ' + w + 'px the page does not scroll sideways',
           geo.doc <= geo.view + 1, geo);
-        if (geo.input) ok('  the name field fits', geo.input.right <= geo.view + 1, geo.input);
-        if (geo.request) ok('  REQUEST ACCESS is at least 44pt tall',
-          geo.request.h >= 44, geo.request);
-        if (geo.match) ok('  a match row is at least 44pt tall', geo.match.h >= 44, geo.match);
+        if (geo.pick) {
+          ok('  the dropdown fits', geo.pick.right <= geo.view + 1, geo.pick);
+          ok('  and is at least 44pt tall', geo.pick.h >= 44, geo.pick);
+        }
       }
       await chrome.clearViewport();
-      artifacts.push(await chrome.screenshot('flow8-widths'));
+      artifacts.push(await chrome.screenshot('flow8-pick-widths'));
 
       /* --- the unlisted path still works, and is bounded ---
-         A name is confirmed at this point, so the input has been replaced by
-         the confirmed-name card. Undo that the way a driver would. */
+         Reached from the dropdown's last option rather than by failing to
+         match, which is the one thing about it that changed. */
       await chrome.eval(`(function(){
-        var b = document.querySelector('[data-act="shared-clear-name"]');
-        if (b) b.click();
+        var sel = document.getElementById('driverPick');
+        sel.value = '__unlisted';
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
         return new Promise(function(r){setTimeout(function(){r(1);}, 900);});
       })()`);
       await chrome.focus('#driverName');
@@ -1454,15 +1395,16 @@ try {
       await chrome.typeText('Zzz Nobody ' + tag);
       const unlisted = JSON.parse(await chrome.eval(`(function(){
         return JSON.stringify({
-          matches: document.querySelectorAll('#driverMatches [data-act="shared-pick-name"]').length,
           visible: (function(){ var u=document.getElementById('driverUnlisted');
             return !!u && u.hidden === false; })(),
-          hasAction: !!document.querySelector('[data-act="shared-ask-to-be-added"]')
+          hasAction: !!document.querySelector('[data-act="shared-ask-to-be-added"]'),
+          stillGranted: (function(){ try {
+            return !!localStorage.getItem('hsfDriverDeviceToken_v1'); } catch(e){ return null; } })()
         });
       })()`));
-      eq('an unlisted name matches nobody', unlisted.matches, 0);
-      ok('the recovery shows while the field is focused', unlisted.visible, unlisted);
+      ok('the recovery opens from the last option', unlisted.visible, unlisted);
       ok('with one direct action', unlisted.hasAction);
+      eq('and it still grants nothing', unlisted.stillGranted, false);
 
       await chrome.eval(`(function(){
         document.querySelector('[data-act="shared-ask-to-be-added"]').click();

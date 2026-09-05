@@ -19,7 +19,7 @@
  */
 
 import {
-  distanceQuote, customerMessage, isSettled, blocksPromise,
+  distanceQuote, customerMessage, isSettled, blocksPromise, roadFailureState,
   FREE_MINUTES, MANUAL_QUOTE_MINUTES, DRIVER_HOURLY_CENTS, MILEAGE_CENTS_PER_MILE,
   OVERHEAD_MULTIPLIER, MINIMUM_SURCHARGE_CENTS, RECOMMENDED_SUBTOTAL_CENTS, BARN_ADDRESS
 } from '../../functions/_lib/long-distance.mjs';
@@ -376,18 +376,35 @@ console.log('\n== over ninety minutes, no automatic price is offered ==');
      accept.data.error.message);
 }
 
-console.log('\n== a road that cannot be measured is not assumed to be local ==');
+console.log('\n== two ways of not knowing, and they are not the same ==');
 {
+  /* THE DEFECT THIS SECTION CAME FROM. A first version treated every failure
+     to measure as NEEDS_REVIEW, which blocks the day. Running the suites
+     caught what that means in practice: with the map switched off — a state
+     HSF is built to survive, and the second rule of this business is that it
+     runs whether the app works or not — editing ANY address made that order
+     unplannable. The software would have stopped a Saturday over a Google key. */
   const id = await makeOrder('ZZ LD Unknown', '800 Unmeasurable Rd, Nowhere, GA');
-  /* No stated road, no live map key: the endpoint cannot measure this. */
+  /* No stated road and no live map key here: the map is simply off. */
   const q = await req('/api/operator/distance', { method: 'POST', body: { order_id: id } });
-  eq('it needs review', q.data.state, 'NEEDS_REVIEW');
-  ok('  and says the drive could not be measured',
-     /could not be measured/i.test(String(q.data.why)), q.data.why);
+  eq('the map being off is UNCHECKED, not a problem with this address',
+     q.data.state, 'UNCHECKED');
+  ok('  and it says whose problem it is',
+     /no address is being checked/i.test(String(q.data.why)), q.data.why);
+  ok('  it is not a fee', q.data.surcharge_cents === null, q.data.surcharge_cents);
+
   const o = await readOrder(id);
-  eq('  the order is NOT local', o.distance_state, 'NEEDS_REVIEW');
-  ok('  and it holds the day up like any other unsettled order',
-     !isSettled(o.distance_state), o.distance_state);
+  eq('  the order is NOT local', o.distance_state, 'UNCHECKED');
+  ok('  and it does NOT hold the day up', isSettled(o.distance_state), o.distance_state);
+
+  /* The other kind is a fact about the address, and it does block. */
+  eq('an address a working map cannot route needs review',
+     roadFailureState('UNROUTABLE'), 'NEEDS_REVIEW');
+  eq('  as does one it cannot read at all', roadFailureState('UNREADABLE'), 'NEEDS_REVIEW');
+  eq('  and one with no address at all', roadFailureState('NO_ADDRESS'), 'NEEDS_REVIEW');
+  eq('the map being switched off is not', roadFailureState('NOT_CONFIGURED'), 'UNCHECKED');
+  eq('  nor the provider being unreachable', roadFailureState('ERROR'), 'UNCHECKED');
+  ok('  and NEEDS_REVIEW still blocks', !isSettled('NEEDS_REVIEW'), null);
 }
 
 console.log('\n== moving the address measures the drive again ==');
@@ -405,7 +422,10 @@ console.log('\n== moving the address measures the drive again ==');
   ok('  and the answer says the drive was re-measured', !!moved.data.distance, moved.data);
 
   const after = await readOrder(id);
-  ok('  the order is no longer simply local',
+  /* Re-measured with no stated road and the map off, so it lands on UNCHECKED
+     rather than keeping the LOCAL it was told earlier. The point of the
+     assertion is that the old answer did not survive the move. */
+  ok('  the order does not keep the answer for the OLD address',
      after.distance_state !== 'LOCAL', after.distance_state);
 
   const list = await req('/api/operator/distance');

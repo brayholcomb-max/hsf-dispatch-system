@@ -20,7 +20,7 @@ import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { computeTravelMatrix } from '../../_lib/geo-adapter.mjs';
 import { homeBasePoint } from '../../_lib/home-base.mjs';
 import { raiseMany, dischargeMany } from '../../_lib/obligations.mjs';
-import { distanceQuote, customerMessage, roadFromBarn, isSettled }
+import { distanceQuote, customerMessage, roadFromBarn, isSettled, roadFailureState }
   from '../../_lib/long-distance.mjs';
 
 const dollars = (cents) => '$' + (Math.round(Number(cents) || 0) / 100).toFixed(2);
@@ -56,16 +56,22 @@ export async function quoteOrder(env, db, order, {
 
   const q = road.available
     ? distanceQuote({ minutes: road.minutes, miles: road.miles, subtotalCents: subtotal })
-    : {
-        state: 'NEEDS_REVIEW', required: true, minutes: null, miles: null,
-        surcharge_cents: null, total_cents: null,
-        /* THE FAIL-CLOSED DIRECTION. A road that cannot be measured must never
-           read as a short one — that is the whole failure this feature exists
-           to prevent. */
-        why: 'The drive to this address could not be measured (' +
-          (road.reason || 'unknown') + '), so it cannot be treated as local. ' +
-          'Check the address, or turn the map on.'
-      };
+    : (function () {
+        /* THE FAIL-CLOSED DIRECTION, in both kinds. A road that could not be
+           measured never reads as a short one, and never carries a fee. What
+           differs is whose problem it is — see roadFailureState. */
+        const state = roadFailureState(road.reason);
+        return {
+          state, required: true, minutes: null, miles: null,
+          surcharge_cents: null, total_cents: null,
+          why: state === 'UNCHECKED'
+            ? 'The map is not answering (' + (road.reason || 'unknown') + '), so no ' +
+              'address is being checked for distance at the moment. Nothing is blocked ' +
+              'by this — but nobody has looked, so do not assume this one is close.'
+            : 'The drive to this address could not be worked out. A map that cannot ' +
+              'find it is a warning that a driver may not find it either. Check the address.'
+        };
+      })();
 
   const prior = await latestQuote(db, order.id);
   const version = prior ? Number(prior.quote_version) + 1 : 1;
@@ -150,7 +156,7 @@ export async function raiseDistanceObligations(db) {
   const { results: settled = [] } = await db.prepare(
     `SELECT o.id FROM orders o
       WHERE (o.distance_state IS NULL
-             OR o.distance_state IN ('LOCAL', 'FEE_ACCEPTED', 'FEE_WAIVED')
+             OR o.distance_state IN ('LOCAL', 'FEE_ACCEPTED', 'FEE_WAIVED', 'UNCHECKED')
              OR o.order_status IN ('CANCELED', 'VOID', 'COMPLETED')
              OR o.archived_at IS NOT NULL)
         AND EXISTS (SELECT 1 FROM operator_obligations b
@@ -189,7 +195,8 @@ export const onRequestGet = handler(async (context) => {
        LEFT JOIN order_distance_quotes q
          ON q.id = (SELECT id FROM order_distance_quotes q2
                      WHERE q2.order_id = o.id ORDER BY q2.quote_version DESC LIMIT 1)
-      WHERE o.distance_state IS NOT NULL AND o.distance_state != 'LOCAL'
+      WHERE o.distance_state IS NOT NULL
+        AND o.distance_state NOT IN ('LOCAL', 'UNCHECKED')
         AND o.order_status NOT IN ('CANCELED', 'VOID')
         AND o.archived_at IS NULL
       ORDER BY q.road_minutes DESC`

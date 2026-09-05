@@ -70,8 +70,34 @@ export const DISTANCE_STATES = [
   'FEE_ACCEPTED',                 // the customer said yes
   'FEE_WAIVED',                   // Harlan decided not to charge it, with a reason
   'MANUAL_QUOTE_REQUIRED',        // too far for a formula
-  'NEEDS_REVIEW'                  // the road could not be measured
+  'NEEDS_REVIEW',                 // the map is on and this address could not be routed
+  'UNCHECKED'                     // the map is off; nobody has been able to look
 ];
+
+/* TWO WAYS OF NOT KNOWING, AND THEY ARE NOT THE SAME.
+ *
+ * The first version of this treated every failure to measure as NEEDS_REVIEW,
+ * which blocks the day. Running the suites caught what that means in practice:
+ * with the map switched off — a state HSF is built to survive, and the second
+ * rule of this business is that it must be runnable whether the app works or
+ * not — editing ANY address made that order unplannable. The software would
+ * have stopped a Saturday over a Google key.
+ *
+ *   NEEDS_REVIEW   the map is working and it could not route THIS ADDRESS.
+ *                  That is a fact about the address, and it blocks: an address
+ *                  no map can find is one a driver may not find either.
+ *
+ *   UNCHECKED      the map is off, or the provider was unreachable. That is a
+ *                  fact about HSF's tooling, not about the customer. It does
+ *                  not block anything. It is said out loud on the day so
+ *                  nobody believes distances were checked when they were not.
+ *
+ * The failure this whole feature exists to prevent — a long address treated as
+ * a short one by default — is still prevented in both: neither reads as LOCAL,
+ * and neither carries a fee. */
+const MAP_IS_OFF = ['NOT_CONFIGURED', 'ERROR', 'NO_HOME_BASE', 'TOO_LARGE'];
+export const roadFailureState = (reason) =>
+  MAP_IS_OFF.indexOf(String(reason || '').toUpperCase()) === -1 ? 'NEEDS_REVIEW' : 'UNCHECKED';
 
 const money = (cents) => '$' + (Math.round(cents) / 100).toFixed(2);
 const roundUp = (cents, to) => Math.ceil(cents / to) * to;
@@ -205,7 +231,10 @@ export function customerMessage({ surchargeCents, totalCents }) {
    person. */
 export function isSettled(state) {
   const s = String(state || 'LOCAL').toUpperCase();
-  return s === 'LOCAL' || s === 'FEE_ACCEPTED' || s === 'FEE_WAIVED';
+  /* UNCHECKED is settled for the purpose of getting a Saturday out of the
+     barn, and unsettled for the purpose of telling the truth about it — see
+     the note on the two ways of not knowing, above. */
+  return s === 'LOCAL' || s === 'FEE_ACCEPTED' || s === 'FEE_WAIVED' || s === 'UNCHECKED';
 }
 
 export function blocksPromise(state) {

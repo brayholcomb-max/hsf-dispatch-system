@@ -65,7 +65,8 @@ export async function customerMessagesDue(db) {
            to, and take back a surcharge conversation before it happened. The
            order is not refused and not cancelled — it is waiting on one
            answer, and it comes back into this list the moment there is one. */
-        AND COALESCE(o.distance_state, 'LOCAL') IN ('LOCAL', 'FEE_ACCEPTED', 'FEE_WAIVED')
+        AND COALESCE(o.distance_state, 'LOCAL')
+              IN ('LOCAL', 'FEE_ACCEPTED', 'FEE_WAIVED', 'UNCHECKED')
         AND NOT EXISTS (
           SELECT 1 FROM communication_events c
            WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT')
