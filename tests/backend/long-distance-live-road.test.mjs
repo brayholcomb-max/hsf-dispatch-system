@@ -15,9 +15,25 @@
  * IT SKIPS ITSELF WITHOUT A KEY, and says so. A gate run on a machine with no
  * Maps key must not fail, and must not quietly pass either.
  *
- * Run with a live key:
- *   HSF_MAPS_API_KEY=... HSF_MAPS_ENABLED=true in .dev.vars, then
- *   node tests/backend/long-distance-live-road.test.mjs
+ * RUN IT SEPARATELY. DO NOT PUT THE KEY IN .dev.vars FOR A GATE ROUND.
+ *
+ * That was tried once and it broke ten suites that had been green minutes
+ * earlier — authority-races, plan-authority, plan-coherence, route-view,
+ * saturday-core, standards-propagation, reload-elsewhere, harlan-saturday,
+ * driver-correction, driver-readiness. None of them was wrong. With a live key
+ * EVERY suite that plans a day starts calling Google, gets real travel times
+ * instead of the model's, and depends on the network being up and fast. That
+ * is a different product under test, and a release gate has to be the same
+ * product every time it runs.
+ *
+ * So: the gate runs with the map off and this suite reports NOT RUN, which is
+ * the truth on that machine. The live proof is a separate, deliberate run:
+ *
+ *   1. add HSF_MAPS_API_KEY (from ~/.hsf/routes-key) and HSF_MAPS_ENABLED=true
+ *      to .dev.vars — it is git-ignored and never deployed
+ *   2. restart the dev server
+ *   3. node tests/backend/long-distance-live-road.test.mjs
+ *   4. TAKE THE KEY BACK OUT before running the gate
  */
 
 import { distanceQuote, FREE_MINUTES, MANUAL_QUOTE_MINUTES }
