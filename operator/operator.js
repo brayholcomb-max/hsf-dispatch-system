@@ -592,9 +592,26 @@
     if (state.screen === 'routes' || state.screen === 'saturday') return renderRoutes();
     if (state.screen === 'money') return renderMoney();
     if (state.screen === 'problems') return renderProblems();
-    if (state.screen && state.screen.indexOf('more:') === 0) return renderMoreSub(state.screen.slice(5));
-    return renderMore();
+    if (state.screen && state.screen.indexOf('more:') === 0) {
+      var out = renderMoreSub(state.screen.slice(5));
+      measureChrome();
+      return out;
+    }
+    var more = renderMore();
+    measureChrome();
+    return more;
   }
+
+  /* The bar's real height, after every paint and whenever the text size, the
+     orientation or the keyboard changes it. */
+  window.addEventListener('resize', function () { measureChrome(); });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', function () { measureChrome(); });
+  }
+
+  /* A hook for the geometry suite, and for nothing else. It returns numbers
+     about this screen — no token, no customer, no order. */
+  window.__hsfDisplayInfo = function () { return displayInfo(); };
 
   window.addEventListener('online', function () { state.online = true; if (state.token) render(); });
   window.addEventListener('offline', function () { state.online = false; if (state.token) render(); });
@@ -910,51 +927,141 @@
      Harlan should not have to know that planning and assigning and approving are
      separate operations underneath. He should know which of five things is true
      and what the next thing to tap is. */
+  /* WHAT EACH DRIVER IS DOING, ONE ROW EACH (5.0H.58, Phase 4).
+
+     TODAY had every piece of this and rendered none of it. The route list, the
+     live projection and the route-delivery receipt each lived somewhere else,
+     so answering "what is Conrad doing right now" meant leaving this screen
+     for ROUTES and reading three things.
+
+     Only what changes a decision is in a row: the name, the truthful state
+     (from the server since Phase 3, not from what a phone told itself), the
+     next customer, lateness worth acting on, and the one route-version fact
+     that means Harlan has to pick up a phone. */
+  function driverRowsHtml(sat) {
+    var rows = (sat && sat.drivers) || [];
+    if (!rows.length) return '';
+    return '<section class="card card--drivers"><h2>Drivers</h2>' +
+      rows.map(function (r) {
+        var late = r.late_minutes
+          ? '<span class="drow-late">' + esc(String(r.late_minutes)) + ' min behind</span>' : '';
+        var next = r.next_customer
+          ? '<span class="drow-next">Next: ' + esc(r.next_customer) +
+            (r.next_eta ? ' \u00b7 ' + esc(r.next_eta) : '') + '</span>'
+          : '';
+        var call = r.version_receipt
+          ? '<p class="drow-call"><strong>' + esc(r.version_receipt) + '</strong></p>' : '';
+        return '<div class="drow' + (r.working ? ' drow--out' : '') + '">' +
+            '<div class="drow-top">' +
+              '<span class="drow-who">' + esc(r.driver_name) + '</span>' +
+              '<span class="drow-state">' + esc(r.says || '') + '</span>' +
+            '</div>' +
+            '<div class="drow-sub">' +
+              '<span class="drow-done">' + esc(String(r.completed)) + ' of ' +
+                esc(String(r.stops)) + ' done</span>' +
+              next + late +
+            '</div>' +
+            call +
+          '</div>';
+      }).join('') +
+    '</section>';
+  }
+
+  /* THE DIAGNOSTICS, BEHIND A TAP (5.0H.58, Phase 4).
+
+     Three metric boxes, an estimate paragraph and a stage explanation stood
+     between Harlan and the route. None of them is wrong; none of them is what
+     he opened the app for. They are one <details> now, closed, and the day is
+     still one tap away. */
+  function dayDetailHtml(sat) {
+    var figure = function (v, l) {
+      return '<div class="satfig"><div class="satfig-v">' + esc(String(v)) + '</div>' +
+        '<div class="satfig-l">' + esc(l) + '</div></div>';
+    };
+    var out = sat.lifecycle === 'RUNNING' || sat.lifecycle === 'SENT' ||
+              sat.lifecycle === 'CLOSEOUT' || sat.lifecycle === 'COMPLETE';
+    return '<details class="daydetail"><summary>SEE FULL DAY</summary>' +
+      '<div class="satfigs">' +
+        figure(sat.orders, sat.orders === 1 ? 'order' : 'orders') +
+        figure(sat.booked_display, 'booked') +
+        (out ? figure(sat.routes, sat.routes === 1 ? 'driver out' : 'drivers out')
+             : figure(sat.drivers_available,
+                 sat.drivers_available === 1 ? 'driver can go' : 'drivers can go')) +
+      '</div>' +
+      '<p class="sub">' + esc(SAT_STAGE_HELP[sat.stage] || '') + '</p>' +
+      liveProgressHtml(sat.live_progress) +
+    '</details>';
+  }
+
   function saturdayStageHtml(sat) {
     if (!sat) return '';
 
-    /* A SATURDAY WITH NOTHING ON IT IS NOT A PROBLEM (5.0H.52, Part 8).
+    /* SIX DAYS, SIX SHAPES (5.0H.58, Phase 4).
      *
-     * The full card — three figures, a state line, a help paragraph and a big
-     * red button — was rendered for a day with no orders, so the screen read
-     * "0 orders · $0 booked · 0 drivers can go / Nobody has said they can drive
-     * yet / WHO'S DRIVING?". Nothing is wrong on that day and there is nothing
-     * to decide. One quiet line says so and takes up four lines less. */
+     * THE SCREENSHOT THAT CAUSED THIS. TODAY opened with a large status card,
+     * three metric boxes, two paragraphs of estimate, a warning and a
+     * navigation badge — and the route was below all of it. Every one of those
+     * was added for a reason and none of them was the reason Harlan opened the
+     * app.
+     *
+     * The fix is not more explaining. It is that a day in PREP and a day that
+     * is RUNNING are not the same screen and should never have shared one. So
+     * each lifecycle leads with the one thing that is true of it, offers the
+     * one action that moves it on, and puts everything else behind SEE FULL
+     * DAY.
+     *
+     * TODAY answers four questions and nothing else:
+     *   what needs Harlan now      the one obligation below this
+     *   is the day on track       the line at the top of this card
+     *   what is each driver doing driverRowsHtml, one row each
+     *   is any money unresolved   the CLOSEOUT lead, and the MONEY tab
+     */
     if (sat.stage === 'NO_DELIVERIES') {
       return '<section class="card card--stage card--stage-quiet">' +
         '<p class="stage-when">' + esc(satDateWords(sat.date)) + '</p>' +
         '<p class="stage-state"><strong>Nothing booked</strong></p>' +
         '<p class="sub">Orders arrive on their own. This day fills itself in.</p>' +
-        /* STILL A WAY IN. Removing the driver question must not remove the
-           door: a person looking ahead to a quiet Saturday still needs to be
-           able to open it. Quiet, because nothing here is asking to be done. */
         '<button type="button" class="linkbtn linkbtn--tap" data-act="stage-go" ' +
           'data-stage="NO_DELIVERIES">Open this Saturday</button>' +
       '</section>';
     }
 
-    var figure = function (v, l) {
-      return '<div class="satfig"><div class="satfig-v">' + esc(String(v)) + '</div>' +
-        '<div class="satfig-l">' + esc(l) + '</div></div>';
-    };
-    return '<section class="card card--stage">' +
+    /* THE LEAD. One sentence, and on a healthy running day it is the sentence
+       the owner asked for by name. */
+    var lead, sub = '';
+    if (sat.lifecycle === 'RUNNING') {
+      if (sat.on_track) { lead = 'On track. Nothing needs you.'; }
+      else {
+        var behind = (sat.drivers || []).filter(function (d) {
+          return d.late_minutes || d.needs_a_call; });
+        lead = behind.length === 1
+          ? behind[0].driver_name + ' needs a look.'
+          : behind.length + ' drivers need a look.';
+      }
+      sub = sat.stops_done + ' of ' + sat.stops + ' delivered.';
+    } else if (sat.lifecycle === 'SENT') {
+      lead = 'Saturday is on the drivers\u2019 phones.';
+      sub = 'Nobody has left the barn yet.';
+    } else if (sat.lifecycle === 'CLOSEOUT') {
+      lead = 'Everyone has been delivered.';
+      sub = sat.owed_display + ' still out.';
+    } else if (sat.lifecycle === 'COMPLETE') {
+      lead = 'Saturday is done.';
+      sub = sat.stops + (sat.stops === 1 ? ' delivery' : ' deliveries') +
+        ', ' + sat.booked_display + ' booked.';
+    } else {
+      lead = sat.stage_label;
+    }
+
+    return '<section class="card card--stage card--' + esc(String(sat.lifecycle || '').toLowerCase()) + '">' +
       '<p class="stage-when">' + esc(satDateWords(sat.date)) + '</p>' +
-      '<div class="satfigs">' +
-        figure(sat.orders, sat.orders === 1 ? 'order' : 'orders') +
-        figure(sat.booked_display, 'booked') +
-        (sat.stage === 'WITH_DRIVERS' || sat.stage === 'CLOSE_MONEY' || sat.stage === 'DONE'
-          ? figure(sat.routes, sat.routes === 1 ? 'driver out' : 'drivers out')
-          : figure(sat.drivers_available, sat.drivers_available === 1 ? 'driver can go' : 'drivers can go')) +
-      '</div>' +
-      '<p class="stage-state"><strong>' + esc(sat.stage_label) + '</strong></p>' +
-      '<p class="sub">' + esc(SAT_STAGE_HELP[sat.stage] || '') + '</p>' +
-      (sat.stage === 'CLOSE_MONEY'
-        ? '<p class="sub"><strong>' + esc(sat.owed_display) + ' still out.</strong></p>' : '') +
-      liveProgressHtml(sat.live_progress) +
+      '<p class="stage-state"><strong>' + esc(lead) + '</strong></p>' +
+      (sub ? '<p class="sub">' + esc(sub) + '</p>' : '') +
       (sat.stage_action
         ? '<button type="button" class="btn btn--primary btn--big" data-act="stage-go" ' +
             'data-stage="' + esc(sat.stage) + '">' + esc(sat.stage_action) + '</button>'
         : '') +
+      dayDetailHtml(sat) +
     '</section>';
   }
 
@@ -1205,8 +1312,14 @@
         '<section class="card"><p class="note-inline"><strong>OFFLINE — WHAT YOU ARE ' +
         'LOOKING AT MAY BE OUT OF DATE.</strong> This is the last thing that loaded. ' +
         'Changes are blocked until you are back on.</p></section>') +
-      '<div id="needsBody"><section class="card"><p class="empty">Loading…</p></section></div>' +
-      '<div id="stageBody"></div>';
+      /* THE DAY LEADS, NOT THE BACKLOG (5.0H.58, Phase 4).
+       *
+       * These two were the other way round, so TODAY opened with "46 THINGS
+       * NEED YOU" and a wall of identical red buttons, and the state of the
+       * Saturday — the reason the screen exists — was somewhere below them.
+       * Harlan's first question is what day he is in. */
+      '<div id="stageBody"></div>' +
+      '<div id="needsBody"><section class="card"><p class="empty">Loading…</p></section></div>';
 
     api('/operator/today?date=' + today).then(function (d) {
       state.todayData = d;
@@ -1224,10 +1337,13 @@
       });
       var others = real.filter(function (n) { return moneyOnes.indexOf(n) < 0; });
 
-      var cards = others.map(todayExceptionHtml).join('');
+      /* A LIST, not a string, so the first one can lead and the rest can be
+         put behind a tap. Money goes last on purpose: it is real work, and it
+         is never the thing that stops a Saturday leaving the barn. */
+      var cardList = others.map(todayExceptionHtml);
 
       if (moneyOnes.length) {
-        cards += exceptionCard(
+        cardList.push(exceptionCard(
           esc(moneyOnes.length === 1 ? moneyOnes[0].title
               : moneyOnes.length + ' deliveries have not been paid for'),
           moneyOnes.length === 1 ? esc(moneyOnes[0].detail || '')
@@ -1235,15 +1351,29 @@
           'Money that is owed does not chase itself.',
           '<div class="rowcard-actions">' +
             '<button type="button" class="btn btn--primary" data-act="go-money">OPEN THE MONEY SCREEN</button>' +
-          '</div>');
+          '</div>'));
       }
 
       var n = others.length + (moneyOnes.length ? 1 : 0);
       var sat = d.saturday;
 
+      /* ONE DOMINANT OBLIGATION (5.0H.58, Phase 4).
+       *
+       * Every card carried its own red primary button, so a morning with forty
+       * outstanding acknowledgements was forty red buttons of equal weight and
+       * no way to tell which one mattered. The first one leads; the rest are
+       * behind a tap, still one tap away, and still counted honestly. */
+      var first = cardList.length ? cardList[0] : '';
+      var rest = cardList.slice(1);
       el('needsBody').innerHTML = n
-        ? '<section class="card"><h2>' + n + ' thing' + (n === 1 ? '' : 's') + ' need' +
-            (n === 1 ? 's' : '') + ' you</h2>' + cards +
+        ? '<section class="card">' +
+            '<h2>' + (n === 1 ? 'One thing needs you' : n + ' things need you') + '</h2>' +
+            first +
+            (rest.length
+              ? '<details class="morework"><summary>' + rest.length +
+                  ' more' + (n > rest.length + 1 ? '' : '') + '</summary>' +
+                  rest.join('') + '</details>'
+              : '') +
             (d.needs_more_approvals
               ? '<p class="note-inline"><strong>' + d.needs_more_approvals +
                 ' more waiting on you.</strong> Clear these, and the next ones appear.</p>' : '') +
@@ -1259,7 +1389,7 @@
             '<p class="sub">Deliveries that go normally stay quiet on purpose.</p>' +
           '</section>';
 
-      el('stageBody').innerHTML = saturdayStageHtml(sat);
+      el('stageBody').innerHTML = saturdayStageHtml(sat) + driverRowsHtml(sat);
 
       /* THE BADGE IS THE SERVER'S NUMBER (5.0H.48B, Part 11).
 
@@ -1269,7 +1399,12 @@
          include. What needs a person now is a judgement, and judgements belong
          in one place. `n` above still decides the LAYOUT of the cards. */
       var badge = el('todayBadge');
-      var count = (d.action_count === undefined || d.action_count === null) ? n : d.action_count;
+      /* NO FALLBACK (5.0H.58, Phase 4). This used to fall back to `n`, the
+         number of cards on screen, whenever the server did not send a count —
+         which is how a badge ends up showing a backlog of historical records
+         instead of work. A badge with nothing authoritative behind it shows
+         nothing. */
+      var count = (d.action_count === undefined || d.action_count === null) ? 0 : d.action_count;
       if (badge) { if (count) { badge.textContent = count; badge.hidden = false; } else { badge.hidden = true; } }
     }).catch(function (err) {
       el('needsBody').innerHTML = '<section class="card"><p class="err">' + esc(err.message) + '</p></section>';
@@ -6051,7 +6186,9 @@
      Actions that only open a dialog stay instant — a confirmation on every
      harmless tap is how people learn to tap through confirmations. */
   var lastOpTap = { key: '', at: 0 };
-  var READ_ONLY_ACTS = { ack: 1, 'pair-driver': 1, 'lock-now': 1 };
+  var READ_ONLY_ACTS = {
+    /* Reading what this phone is doing with its own screen needs no network. */
+    'copy-display': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1 };
 
   /* THE ACTION DISPATCHER LISTENS WHERE THE BUTTONS ACTUALLY ARE (5.0H.19).
 
@@ -6088,6 +6225,16 @@
       setTimeout(function () { try { t.disabled = false; } catch (err) {} }, 900);
     }
 
+    if (act === 'copy-display') {
+      var txt = displayInfoText();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(txt).then(
+          function () { toast('Copied — paste it into a message'); },
+          function () { toast('Could not copy. Read it off the screen instead.'); });
+      }
+      toast('Copying is not available here. Read it off the screen instead.');
+      return;
+    }
     if (act === 'defer-move') return deferCustomers(t);
     if (act === 'defer-review') return toast(
       'The plan below shows everyone who fits. Nothing has moved yet.');
@@ -7339,6 +7486,7 @@
     { id: 'databackup', title: 'Data & backup', hint: 'Is everything safe, and get a copy' },
     { id: 'learning',  title: 'What Saturdays taught', hint: 'Timings worth acting on, and what was set aside' },
     { id: 'demand',    title: 'Demand & supply', hint: 'Wood coming up, and whether the days are getting tight' },
+    { id: 'display',   title: 'Display info', hint: 'What this phone is doing with the screen and the text size' },
     { id: 'data',      title: 'Raw rows', hint: 'Every table, one at a time' },
     { id: 'devices',   title: 'Devices & security', hint: 'Phones that can sign in' },
     { id: 'preview',   title: 'Preview the Driver app', hint: 'Click through it — nothing counts' },
@@ -7423,7 +7571,10 @@
     { title: 'Drivers & trucks', ids: ['drivers', 'avail', 'preferred', 'photos', 'preview'] },
     { title: 'Prices', ids: ['standards'] },
     { title: 'Data & backup', ids: ['manualday', 'databackup', 'learning', 'sources', 'reviews', 'problems', 'data'] },
-    { title: 'About', ids: ['about', 'devices', 'learn'] }
+    /* DELIBERATELY NOT ON TODAY. A diagnostic is something you go and find
+       when a screen is misbehaving, not something that sits on the screen you
+       open to run a Saturday. */
+    { title: 'About', ids: ['about', 'devices', 'display', 'learn'] }
   ];
 
   function renderMore() {
@@ -7539,10 +7690,99 @@
     });
   }
 
+  /* WHAT THIS PHONE IS DOING WITH THE SCREEN (5.0H.58, Phase 5).
+
+     Written because the honest answer to "the text is too big and things are
+     cut off" was, until now, a guess. Somebody reading this on a real iPhone
+     in Safari can copy nine facts that between them explain every layout
+     complaint: how wide the page thinks it is, how wide the visual viewport
+     is (they differ when the keyboard is up), the page zoom, whether the app
+     is installed to the home screen, the orientation, the notch insets, the
+     pixel ratio, and — the one that matters most here — the computed root and
+     body text size, which is what the whole stylesheet is now measured in.
+
+     NOTHING ABOUT THE BUSINESS IS IN IT. No customer, no driver, no order, no
+     token, no address. It is nine numbers about a piece of glass. */
+  function displayInfo() {
+    var d = document.documentElement;
+    var cs = window.getComputedStyle ? getComputedStyle(d) : null;
+    var bodyCs = window.getComputedStyle ? getComputedStyle(document.body) : null;
+    var vv = window.visualViewport || null;
+    var standalone = false;
+    try {
+      standalone = (window.matchMedia &&
+        window.matchMedia('(display-mode: standalone)').matches) ||
+        window.navigator.standalone === true;
+    } catch (e) { standalone = false; }
+    var orient = '';
+    try { orient = (screen.orientation && screen.orientation.type) || ''; } catch (e) { orient = ''; }
+    var prop = function (name) {
+      try { return (cs ? cs.getPropertyValue(name) : '').trim() || '0px'; } catch (e) { return '0px'; }
+    };
+    var nav = el('tabs');
+    return {
+      window: window.innerWidth + ' x ' + window.innerHeight + ' css px',
+      visual_viewport: vv ? (Math.round(vv.width) + ' x ' + Math.round(vv.height) +
+        ' css px, offset top ' + Math.round(vv.offsetTop)) : 'not reported',
+      page_zoom: vv ? String(Math.round(vv.scale * 100) / 100) : 'not reported',
+      device_pixel_ratio: String(window.devicePixelRatio || 1),
+      installed_to_home_screen: standalone ? 'yes' : 'no',
+      orientation: orient || 'not reported',
+      safe_area: 'top ' + prop('--safe-top') + ', bottom ' + prop('--safe-bottom') +
+        ', left ' + prop('--safe-left') + ', right ' + prop('--safe-right'),
+      root_text_size: cs ? cs.fontSize : 'unknown',
+      body_text_size: bodyCs ? bodyCs.fontSize : 'unknown',
+      bottom_bar_height: nav ? Math.round(nav.getBoundingClientRect().height) + 'px' : 'none',
+      page_scrolls_sideways:
+        (document.documentElement.scrollWidth > document.documentElement.clientWidth + 1)
+          ? 'YES — something is too wide' : 'no'
+    };
+  }
+
+  function displayInfoText() {
+    var info = displayInfo();
+    var pad = 0;
+    Object.keys(info).forEach(function (k) { pad = Math.max(pad, k.length); });
+    return Object.keys(info).map(function (k) {
+      return (k.replace(/_/g, ' ') + ':').padEnd(pad + 2) + info[k];
+    }).join('\n');
+  }
+
+  /* THE BOTTOM BAR IS MEASURED, NOT ASSUMED (5.0H.58, Phase 5).
+
+     `--nav-height` was the constant 56px, and body's bottom padding came from
+     it. The moment the tab labels wrap — which is exactly what large text
+     makes them do — the bar is taller than 56px and the last card on the page
+     sits underneath it. Measured after every paint and on every resize, so the
+     number is true rather than nominal. */
+  function measureChrome() {
+    var nav = el('tabs');
+    if (!nav || nav.hidden) return;
+    var h = Math.ceil(nav.getBoundingClientRect().height);
+    if (h > 0) {
+      document.documentElement.style.setProperty('--nav-height', h + 'px');
+    }
+  }
+
   function renderMoreSub(which) {
     var item = MORE_ITEMS.concat(ROUTE_TOOLS).filter(function (m) { return m.id === which; })[0];
     var head = moreHeader(item ? item.title : 'More');
 
+    if (which === 'display') {
+      el('main').innerHTML = head +
+        '<section class="card">' +
+          '<p class="sub">What this phone is actually doing with the screen. Nothing here ' +
+            'is about the business, and none of it leaves the phone unless you send it. ' +
+            'It exists so a screen that looks wrong can be described exactly, instead of ' +
+            'somebody being asked to make their text smaller.</p>' +
+          '<pre class="displayinfo" id="displayInfo"></pre>' +
+          '<button type="button" class="btn btn--primary btn--big" data-act="copy-display">' +
+            'COPY DISPLAY INFO</button>' +
+        '</section>';
+      var box = el('displayInfo');
+      if (box) box.textContent = displayInfoText();
+      return;
+    }
     if (which === 'learn') {
       el('main').innerHTML = head + '<div id="learnBody"><p class="empty">Loading…</p></div>';
       return loadLearn();

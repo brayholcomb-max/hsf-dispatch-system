@@ -17,15 +17,15 @@ body {
 }
 .banner {
   background: #1f2937; color: #fff; padding: 8px 14px;
-  font-size: 12.5px; font-weight: 700; letter-spacing: .02em; text-align: center;
+  font-size: 0.7812rem; font-weight: 700; letter-spacing: .02em; text-align: center;
 }
 .bar {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 14px 16px; background: #fff; border-bottom: 1px solid var(--line);
 }
-.bar h1 { margin: 0; font-size: 17px; letter-spacing: -.01em; }
+.bar h1 { margin: 0; font-size: 1.0625rem; letter-spacing: -.01em; }
 .bar h1 span {
-  color: var(--brand); font-size: 12px; font-weight: 800; letter-spacing: .1em;
+  color: var(--brand); font-size: 0.75rem; font-weight: 800; letter-spacing: .1em;
   margin-left: 6px; vertical-align: 2px;
 }
 .tabs {
@@ -34,25 +34,25 @@ body {
 }
 .tab {
   appearance: none; border: 0; background: transparent; cursor: pointer;
-  padding: 12px 14px; font: inherit; font-size: 13px; font-weight: 800;
+  padding: 12px 14px; font: inherit; font-size: 0.8125rem; font-weight: 800;
   letter-spacing: .07em; color: var(--muted); border-bottom: 3px solid transparent;
   white-space: nowrap;
 }
 .tab--on { color: var(--brand); border-bottom-color: var(--brand); }
 main { padding: 16px; max-width: 1180px; margin: 0 auto; }
-h2 { font-size: 15px; letter-spacing: .04em; text-transform: uppercase; margin: 0 0 10px; }
-h3 { font-size: 15px; margin: 0; }
+h2 { font-size: 0.9375rem; letter-spacing: .04em; text-transform: uppercase; margin: 0 0 10px; }
+h3 { font-size: 0.9375rem; margin: 0; }
 .card {
   background: var(--card); border: 1px solid var(--line); border-radius: 12px;
   padding: 16px; margin-bottom: 14px;
 }
 .cols { display: grid; grid-template-columns: 1fr; gap: 16px; }
 @media (min-width: 900px) { .cols { grid-template-columns: 1fr 1fr; } }
-.muted { color: var(--muted); font-size: 13.5px; }
-.err { color: var(--bad); font-size: 13.5px; font-weight: 700; }
+.muted { color: var(--muted); font-size: 0.8438rem; }
+.err { color: var(--bad); font-size: 0.8438rem; font-weight: 700; }
 .field { display: block; margin: 10px 0; }
 .field > span {
-  display: block; font-size: 11.5px; font-weight: 800; letter-spacing: .08em;
+  display: block; font-size: 0.7188rem; font-weight: 800; letter-spacing: .08em;
   text-transform: uppercase; color: var(--muted); margin-bottom: 4px;
 }
 input, select, textarea {
@@ -69,7 +69,7 @@ input, select, textarea {
 .btn--primary { background: var(--brand); color: #fff; }
 .btn--ok { background: var(--ok); color: #fff; }
 .btn--quiet { background: transparent; color: var(--muted); border-color: var(--line); }
-.btn--sm { padding: 7px 11px; font-size: 13px; }
+.btn--sm { padding: 7px 11px; font-size: 0.8125rem; }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 .btn + .btn { margin-left: 8px; }
 .ordercard {
@@ -78,14 +78,14 @@ input, select, textarea {
 }
 .ordercard.sel { border-color: var(--brand); box-shadow: 0 0 0 2px rgba(186,12,47,.14); }
 .ordercard-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-.ordercard-head strong { font-size: 16px; }
-.sub { color: var(--muted); font-size: 13.5px; margin: 3px 0 0; }
+.ordercard-head strong { font-size: 1rem; }
+.sub { color: var(--muted); font-size: 0.8438rem; margin: 3px 0 0; }
 /* The disclosure under a live projection. Deliberately quieter than the
    projection itself — it has to be readable and it must not compete with the
    customer names it is qualifying. */
-.sub--quiet { font-size: 12px; opacity: 0.75; margin-top: 6px; }
+.sub--quiet { font-size: 0.75rem; opacity: 0.75; margin-top: 6px; }
 .pill {
-  display: inline-block; font-size: 11px; font-weight: 800; letter-spacing: .06em;
+  display: inline-block; font-size: 0.6875rem; font-weight: 800; letter-spacing: .06em;
   padding: 3px 8px; border-radius: 999px; background: #eef0f3; color: #374151;
 }
 .pill--new { background: #e0f2fe; color: #075985; }
@@ -94,11 +94,11 @@ input, select, textarea {
 .pill--bad { background: #fee2e2; color: #991b1b; }
 details.det { margin-top: 8px; }
 details.det summary {
-  cursor: pointer; font-size: 12.5px; font-weight: 800; color: var(--muted);
+  cursor: pointer; font-size: 0.7812rem; font-weight: 800; color: var(--muted);
   letter-spacing: .05em;
 }
-details.det dl { margin: 8px 0 0; font-size: 13.5px; }
-details.det dt { color: var(--muted); font-size: 11.5px; font-weight: 800; letter-spacing: .06em; }
+details.det dl { margin: 8px 0 0; font-size: 0.8438rem; }
+details.det dt { color: var(--muted); font-size: 0.7188rem; font-weight: 800; letter-spacing: .06em; }
 details.det dd { margin: 0 0 7px; }
 .stoprow {
   display: flex; align-items: center; gap: 10px; padding: 9px 0;
@@ -107,48 +107,48 @@ details.det dd { margin: 0 0 7px; }
 .stoprow:last-child { border-bottom: 0; }
 .seq {
   flex: 0 0 30px; height: 30px; border-radius: 8px; background: #eef0f3;
-  display: grid; place-items: center; font-weight: 800; font-size: 13px;
+  display: grid; place-items: center; font-weight: 800; font-size: 0.8125rem;
 }
 .stoprow-main { flex: 1 1 auto; min-width: 0; }
-.stoprow-main b { display: block; font-size: 14.5px; }
-.empty { color: var(--muted); font-size: 13.5px; padding: 10px 0; }
+.stoprow-main b { display: block; font-size: 0.9062rem; }
+.empty { color: var(--muted); font-size: 0.8438rem; padding: 10px 0; }
 .toast {
   position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
   background: #16181d; color: #fff; padding: 11px 16px; border-radius: 10px;
-  font-size: 14px; font-weight: 700; z-index: 50; max-width: 92vw;
+  font-size: 0.875rem; font-weight: 700; z-index: 50; max-width: 92vw;
 }
 .stub { border-left: 3px solid var(--brand); padding-left: 12px; }
-code { background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+code { background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-size: 0.8125rem; }
 
 /* 5.0B additions */
 .badge {
   display: inline-block; min-width: 18px; margin-left: 6px; padding: 1px 5px;
-  border-radius: 999px; background: var(--bad); color: #fff; font-size: 11px; font-weight: 800;
+  border-radius: 999px; background: var(--bad); color: #fff; font-size: 0.6875rem; font-weight: 800;
 }
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
 .kpi { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: #fff; }
-.kpi-label { font-size: 11px; font-weight: 800; letter-spacing: .07em; color: var(--muted); text-transform: uppercase; }
-.kpi-value { font-size: 24px; font-weight: 800; margin-top: 3px; }
+.kpi-label { font-size: 0.6875rem; font-weight: 800; letter-spacing: .07em; color: var(--muted); text-transform: uppercase; }
+.kpi-value { font-size: 1.5rem; font-weight: 800; margin-top: 3px; }
 .kpi--warn .kpi-value { color: var(--warn); }
 .kpi--ok .kpi-value { color: var(--ok); }
 .kpi--bad .kpi-value { color: var(--bad); }
 .bucket { margin-top: 16px; }
-.bucket h3 { font-size: 13px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
+.bucket h3 { font-size: 0.8125rem; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
 .msgbox {
-  width: 100%; min-height: 92px; font: inherit; font-size: 14px; padding: 10px 12px;
+  width: 100%; min-height: 92px; font: inherit; font-size: 0.875rem; padding: 10px 12px;
   border: 1px solid #cbd5e1; border-radius: 8px; background: #fffdf7;
 }
 .reread { background: #fef3c7; border-left: 3px solid var(--warn); padding: 8px 10px; border-radius: 6px;
-  font-size: 12.5px; font-weight: 700; color: #92400e; margin: 8px 0; }
-.planbtn { width: 100%; padding: 20px; font-size: 19px; margin-top: 14px; }
+  font-size: 0.7812rem; font-weight: 700; color: #92400e; margin: 8px 0; }
+.planbtn { width: 100%; padding: 20px; font-size: 1.1875rem; margin-top: 14px; }
 .rank { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .rank-num { flex: 0 0 30px; height: 30px; border-radius: 8px; background: var(--brand); color: #fff;
   display: grid; place-items: center; font-weight: 800; }
-.lowdata { background: #e0f2fe; color: #075985; font-size: 11px; font-weight: 800; padding: 2px 7px; border-radius: 999px; }
+.lowdata { background: #e0f2fe; color: #075985; font-size: 0.6875rem; font-weight: 800; padding: 2px 7px; border-radius: 999px; }
 .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
 .gallery img { width: 100%; border-radius: 8px; border: 1px solid var(--line); }
-table.grid { width: 100%; border-collapse: collapse; font-size: 13.5px; }
-table.grid th { text-align: left; font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
+table.grid { width: 100%; border-collapse: collapse; font-size: 0.8438rem; }
+table.grid th { text-align: left; font-size: 0.6875rem; letter-spacing: .06em; text-transform: uppercase;
   color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--line); }
 table.grid td { padding: 7px 8px; border-bottom: 1px solid var(--line); }
 
@@ -160,7 +160,7 @@ table.grid td { padding: 7px 8px; border-bottom: 1px solid var(--line); }
   border-left: 4px solid var(--brand, #c8102e);
   background: rgba(200, 16, 46, .06);
   border-radius: 6px;
-  font-size: 15px;
+  font-size: 0.9375rem;
   line-height: 1.45;
 }
 
@@ -180,11 +180,11 @@ body { padding-bottom: 84px; }          /* room for the fixed nav */
 .bar-mark { border-radius: 8px; flex: 0 0 auto; }
 .bar-id { display: flex; flex-direction: column; line-height: 1.2; flex: 1 1 auto; min-width: 0; }
 .bar-id strong {
-  font-size: 12px; font-weight: 800; letter-spacing: .12em;
+  font-size: 0.75rem; font-weight: 800; letter-spacing: .12em;
   text-transform: uppercase; color: var(--brand);
 }
 .bar-id span {
-  font-size: 16px; font-weight: 600; color: var(--ink);
+  font-size: 1rem; font-weight: 600; color: var(--ink);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
@@ -204,7 +204,7 @@ body { padding-bottom: 84px; }          /* room for the fixed nav */
   content: ''; position: absolute; top: 0; left: 22%; right: 22%; height: 3px;
   background: var(--brand); border-radius: 0 0 3px 3px;
 }
-.tab-l { font-size: 13px; }
+.tab-l { font-size: 0.8125rem; }
 
 /* Every real control clears the thumb minimum — INCLUDING the small ones.
 
@@ -233,8 +233,8 @@ body { padding-bottom: 84px; }          /* room for the fixed nav */
   padding: 12px 14px; margin-bottom: 10px;
 }
 .rowcard-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-.rowcard-top strong { font-size: 17px; }
-.rowcard-meta { color: var(--muted); font-size: 14px; margin: 4px 0 0; }
+.rowcard-top strong { font-size: 1.0625rem; }
+.rowcard-meta { color: var(--muted); font-size: 0.875rem; margin: 4px 0 0; }
 .rowcard-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .rowcard-actions .btn { margin: 0; flex: 1 1 auto; }
 
@@ -245,11 +245,11 @@ body { padding-bottom: 84px; }          /* room for the fixed nav */
 }
 .figure--lead { grid-column: 1 / -1; }
 .figure dt {
-  font-size: 11.5px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase;
+  font-size: 0.7188rem; font-weight: 800; letter-spacing: .1em; text-transform: uppercase;
   color: var(--muted); margin: 0 0 4px;
 }
-.figure dd { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -.02em; }
-.figure--lead dd { font-size: 32px; }
+.figure dd { margin: 0; font-size: 1.5rem; font-weight: 700; letter-spacing: -.02em; }
+.figure--lead dd { font-size: 2rem; }
 .figure--warn dd { color: var(--warn); }
 .figure--bad dd { color: var(--bad); }
 
@@ -261,9 +261,9 @@ body { padding-bottom: 84px; }          /* room for the fixed nav */
   background: var(--card); border: 1px solid var(--line); border-radius: 12px;
   padding: 12px 16px; font: inherit; color: var(--ink); cursor: pointer;
 }
-.menu-item strong { display: block; font-size: 16px; }
-.menu-item span { display: block; color: var(--muted); font-size: 13.5px; margin-top: 2px; }
-.menu-item::after { content: '›'; color: var(--muted); font-size: 22px; line-height: 1; }
+.menu-item strong { display: block; font-size: 1rem; }
+.menu-item span { display: block; color: var(--muted); font-size: 0.8438rem; margin-top: 2px; }
+.menu-item::after { content: '›'; color: var(--muted); font-size: 1.375rem; line-height: 1; }
 
 /* Sheets: the replacement for browser prompt(). */
 .sheet-backdrop {
@@ -279,10 +279,10 @@ body { padding-bottom: 84px; }          /* room for the fixed nav */
   .sheet-backdrop { align-items: center; }
   .sheet { border-radius: 16px; }
 }
-.sheet h2 { margin: 0 0 4px; font-size: 20px; }
+.sheet h2 { margin: 0 0 4px; font-size: 1.25rem; }
 .sheet .field { margin-bottom: 12px; }
 .sheet input, .sheet select, .sheet textarea {
-  min-height: 46px; font-size: 16px;      /* 16px stops iOS zooming on focus */
+  min-height: 46px; font-size: 1rem;      /* 16px stops iOS zooming on focus */
 }
 .sheet-actions { display: flex; gap: 8px; margin-top: 6px; }
 .sheet-actions .btn { flex: 1 1 auto; margin: 0; }
@@ -291,8 +291,8 @@ body { padding-bottom: 84px; }          /* room for the fixed nav */
   background: #fff7f8; border: 1px solid #f3d0d6; border-radius: 10px;
   padding: 10px 12px; margin: 4px 0 12px;
 }
-.pricebox strong { font-size: 22px; }
-.pricebox span { color: var(--muted); font-size: 13px; display: block; margin-top: 2px; }
+.pricebox strong { font-size: 1.375rem; }
+.pricebox span { color: var(--muted); font-size: 0.8125rem; display: block; margin-top: 2px; }
 
 /* =============================================================
    5.0H.2 — SAFE AREAS.
@@ -454,7 +454,7 @@ img, table, pre, textarea { max-width: 100%; }
   border: 2px solid var(--line, #d4d4d8);
   border-radius: 10px;
   background: #fff;
-  font-size: 16px;
+  font-size: 1rem;
   line-height: 1.35;
   cursor: pointer;
 }
@@ -511,7 +511,7 @@ img, table, pre, textarea { max-width: 100%; }
   padding: 12px;
   background: #f8f8fa;
   border-radius: 8px;
-  font-size: 15px;
+  font-size: 0.9375rem;
   line-height: 1.35;
 }
 .variantrow { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
@@ -530,7 +530,7 @@ img, table, pre, textarea { max-width: 100%; }
    that is missed is indistinguishable from nothing having happened. */
 .statusline {
   margin: 10px 0 0; padding: 10px 12px; border-radius: 8px;
-  font-size: 15px; line-height: 1.4; background: #f4f4f5;
+  font-size: 0.9375rem; line-height: 1.4; background: #f4f4f5;
 }
 .statusline.okline { background: #ecfdf5; border-left: 4px solid #059669; }
 .statusline.errline { background: #fef2f2; border-left: 4px solid #dc2626; }
@@ -540,7 +540,7 @@ img, table, pre, textarea { max-width: 100%; }
 .planswitch {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   flex-wrap: wrap; margin: 0 0 12px; padding: 12px; border-radius: 8px;
-  border-left: 5px solid transparent; font-size: 15px; line-height: 1.4;
+  border-left: 5px solid transparent; font-size: 0.9375rem; line-height: 1.4;
 }
 .planswitch--auto   { background: #eff6ff; border-left-color: #2563eb; }
 .planswitch--manual { background: #fefce8; border-left-color: #ca8a04; }
@@ -603,9 +603,9 @@ img, table, pre, textarea { max-width: 100%; }
   border-left: 4px solid #b00020; background: #fdecef;
   padding: 10px 12px; border-radius: 0 8px 8px 0; margin: 8px 0;
 }
-.blocker strong { display: block; font-size: 15px; }
+.blocker strong { display: block; font-size: 0.9375rem; }
 .eligsec { margin: 14px 0; }
-.eligsec h3 { font-size: 15px; margin: 0 0 2px; display: flex; align-items: center; gap: 8px; }
+.eligsec h3 { font-size: 0.9375rem; margin: 0 0 2px; display: flex; align-items: center; gap: 8px; }
 .eligcount {
   font: 700 12px/1 inherit; background: var(--line, #e6e6ea); color: var(--muted);
   border-radius: 999px; padding: 4px 8px;
@@ -618,7 +618,7 @@ img, table, pre, textarea { max-width: 100%; }
   background: #fff; flex-wrap: wrap;
 }
 .eligrow-main { flex: 1 1 220px; min-width: 0; }
-.eligrow-main strong { font-size: 16px; }
+.eligrow-main strong { font-size: 1rem; }
 .eligrow-main .sub { margin: 2px 0 0; }
 .eligrow-blocker { color: #b00020; font: 600 13px/1.4 inherit; margin: 6px 0 0; }
 .eligrow-act { display: flex; gap: 8px; flex-wrap: wrap; flex: 0 0 auto; }
@@ -657,8 +657,8 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
 }
 .loadseg--reload .loadseg-head { background: #fff4e5; }
 .loadseg-head strong { font: 800 13px/1.3 inherit; letter-spacing: .05em; }
-.loadseg-from { color: var(--muted); font-size: 12px; letter-spacing: .04em; }
-.loadseg-cap { margin-left: auto; font-size: 12px; color: var(--muted); }
+.loadseg-from { color: var(--muted); font-size: 0.75rem; letter-spacing: .04em; }
+.loadseg-cap { margin-left: auto; font-size: 0.75rem; color: var(--muted); }
 .loadseg-cap--full { color: #92400e; font-weight: 700; }
 
 /* ---------- TWO-TAP ASSIGNMENT (5.0H.15) ---------------------------------- */
@@ -679,8 +679,8 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
    the text. */
 .driverpick--best { border-color: var(--ok, #1a7f37); border-width: 2px; }
 .driverpick-name { display: block; font: 800 16px/1.25 inherit; color: var(--ink, #111); }
-.driverpick-line { display: block; font-size: 12px; color: var(--muted); margin-top: 3px; }
-.driverpick-why { display: block; font-size: 12px; color: var(--brand, #c8102e); margin-top: 4px; }
+.driverpick-line { display: block; font-size: 0.75rem; color: var(--muted); margin-top: 3px; }
+.driverpick-why { display: block; font-size: 0.75rem; color: var(--brand, #c8102e); margin-top: 4px; }
 .blockeddrivers { margin-top: 12px; }
 .blockeddrivers summary {
   min-height: 44px; display: flex; align-items: center;
@@ -707,19 +707,19 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
   border-left: 4px solid var(--ok);
   background: color-mix(in srgb, var(--ok) 5%, var(--card, #fff));
 }
-.card--clear h2 { font-size: 24px; line-height: 1.2; margin-bottom: 6px; }
+.card--clear h2 { font-size: 1.5rem; line-height: 1.2; margin-bottom: 6px; }
 
 /* THE DAY, AS ONE CARD. */
 .card--stage { border-left: 4px solid var(--brand); }
 .stage-when {
-  font-size: 12.5px; font-weight: 700; letter-spacing: .07em;
+  font-size: 0.7812rem; font-weight: 700; letter-spacing: .07em;
   color: var(--muted); margin: 0 0 10px;
 }
-.stage-state { font-size: 22px; font-weight: 800; line-height: 1.25; margin: 12px 0 4px; }
+.stage-state { font-size: 1.375rem; font-weight: 800; line-height: 1.25; margin: 12px 0 4px; }
 
 .satfigs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-.satfig-v { font-size: 26px; font-weight: 700; line-height: 1.1; }
-.satfig-l { font-size: 12.5px; color: var(--muted); margin-top: 1px; }
+.satfig-v { font-size: 1.625rem; font-weight: 700; line-height: 1.1; }
+.satfig-l { font-size: 0.7812rem; color: var(--muted); margin-top: 1px; }
 
 /* ONE EXCEPTION, ONE SHAPE.
 
@@ -728,14 +728,14 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
    have to work out the shape of this one before reading it. */
 .exc { padding: 14px 0; border-top: 1px solid var(--line); }
 .exc:first-child { border-top: 0; padding-top: 2px; }
-.exc-who { font-size: 17px; font-weight: 700; line-height: 1.3; margin: 0 0 4px; }
+.exc-who { font-size: 1.0625rem; font-weight: 700; line-height: 1.3; margin: 0 0 4px; }
 .exc-what { margin: 0 0 4px; line-height: 1.45; }
-.exc-why { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.45; }
+.exc-why { margin: 0; color: var(--muted); font-size: 0.8438rem; line-height: 1.45; }
 .exc .rowcard-actions { margin-top: 10px; }
 
 /* Money, when the answer is a number. */
-.money-big { font-size: 34px; font-weight: 700; line-height: 1.1; margin: 2px 0 6px; }
-.money-mid { font-size: 22px; font-weight: 700; line-height: 1.15; margin: 0 0 2px; }
+.money-big { font-size: 2.125rem; font-weight: 700; line-height: 1.1; margin: 2px 0 6px; }
+.money-mid { font-size: 1.375rem; font-weight: 700; line-height: 1.15; margin: 0 0 2px; }
 
 /* Getting back to Today from the day view. */
 .backlink { margin: 0 0 10px; }
@@ -774,8 +774,8 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
   margin: 0 0 14px;
   background: var(--surface-2, rgba(0, 0, 0, 0.02));
 }
-.oc-head { margin: 0 0 4px; font-size: 15px; letter-spacing: 0.01em; }
-.oc-lede { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+.oc-head { margin: 0 0 4px; font-size: 0.9375rem; letter-spacing: 0.01em; }
+.oc-lede { margin: 0 0 10px; font-size: 0.9375rem; font-weight: 600; }
 .oc-list { margin: 4px 0 10px; padding-left: 18px; }
 .oc-list li { margin: 2px 0; }
 .oc-alts { margin: 10px 0; padding: 8px 10px; border-radius: 8px;
@@ -796,7 +796,7 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
 .leg {
   margin: 12px 0 6px; padding: 5px 10px; border-radius: 8px;
   background: var(--surface-3, rgba(0, 0, 0, 0.04));
-  font-size: 12px; font-weight: 800; letter-spacing: .05em;
+  font-size: 0.75rem; font-weight: 800; letter-spacing: .05em;
   color: var(--muted, #6b7280);
 }
 .leg .sub { display: inline; font-weight: 600; letter-spacing: 0; }
@@ -821,9 +821,9 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
    thumb-sized target — the pill is short, not small. */
 .mp-key { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line, #d1d5db);
           background: var(--surface, #fff); border-radius: 999px; padding: 9px 10px;
-          font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; color: inherit;
+          font: inherit; font-size: 0.75rem; font-weight: 700; cursor: pointer; color: inherit;
           min-height: 40px; white-space: nowrap; }
-.mp-key .sub { font-size: 11px; font-weight: 600; }
+.mp-key .sub { font-size: 0.6875rem; font-weight: 600; }
 .mp-key--on { border-color: var(--lane, currentColor); box-shadow: inset 0 0 0 2px var(--lane, currentColor); }
 .mp-legend .mp-key:not(.mp-key--on) { opacity: .6; }
 .mp-key--all { font-weight: 800; letter-spacing: .06em; }
@@ -831,7 +831,7 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
 .mp-detail { min-height: 46px; padding: 9px 11px; border-radius: 10px;
              background: var(--surface-3, rgba(0, 0, 0, .035)); margin-bottom: 8px; }
 .mp-detail p { margin: 3px 0 0; }
-.mp-note { font-size: 11.5px; }
+.mp-note { font-size: 0.7188rem; }
 
 /* A TASK THE OWNER TOOK ON, NOT A FAULT (5.0H.49C).
 
@@ -842,7 +842,7 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
 .task-inline {
   margin: 6px 0 10px; padding: 8px 10px; border-radius: 6px;
   border-left: 4px solid #b45309; background: rgba(180, 83, 9, .08);
-  font-size: 13px; line-height: 1.4;
+  font-size: 0.8125rem; line-height: 1.4;
 }
 
 /* THE ROUTE AS A TIMELINE (5.0H.49C, Part 23).
@@ -853,17 +853,17 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
    Editing controls are hidden until the row is tapped. */
 .leg { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .leg-main { min-width: 0; }
-.btn--xs { padding: 8px 12px; font-size: 11px; min-height: 44px; white-space: nowrap; flex: 0 0 auto; }
+.btn--xs { padding: 8px 12px; font-size: 0.6875rem; min-height: 44px; white-space: nowrap; flex: 0 0 auto; }
 .stoprow { display: flex; gap: 10px; align-items: flex-start; padding: 8px 4px;
            border-bottom: 1px solid var(--line, #e5e7eb); }
 .stoprow:last-child { border-bottom: 0; }
 .stoprow--editable { cursor: pointer; }
 .stoprow-seq { flex: 0 0 26px; height: 26px; border-radius: 50%; display: flex;
-               align-items: center; justify-content: center; font-size: 12px; font-weight: 800;
+               align-items: center; justify-content: center; font-size: 0.75rem; font-weight: 800;
                background: var(--surface-3, rgba(0, 0, 0, .06)); color: var(--muted, #6b7280); }
 .stoprow-main { flex: 1 1 auto; min-width: 0; }
-.stoprow-name { font-size: 15px; line-height: 1.3; }
-.stoprow-main .sub { margin: 2px 0 0; font-size: 13px; }
+.stoprow-name { font-size: 0.9375rem; line-height: 1.3; }
+.stoprow-main .sub { margin: 2px 0 0; font-size: 0.8125rem; }
 .stoprow { flex-wrap: wrap; }
 .stoprow-actions { flex: 0 0 100%; display: flex; gap: 6px; padding: 6px 0 0 36px; }
 /* `hidden` has to beat display:flex, or every row shows its buttons and the
@@ -876,16 +876,16 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
 .mp-detail--empty { background: transparent; min-height: 0; padding: 0 2px; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .card-head h3 { margin: 0; }
-.sub--lead { color: var(--ink, #111827); font-size: 14.5px; }
-.sub--quiet { font-size: 12px; opacity: .8; }
+.sub--lead { color: var(--ink, #111827); font-size: 0.9062rem; }
+.sub--quiet { font-size: 0.75rem; opacity: .8; }
 
 /* THE MAP'S SYMBOL KEY (5.0H.50) — every shape on the map, named.
    Small, quiet, and directly under the map so a reader never has to guess. */
 .mp-key-row { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 8px 0 2px;
-  font-size: 12px; color: #4b5563; }
+  font-size: 0.75rem; color: #4b5563; }
 .mp-legend-item { display: inline-flex; align-items: center; gap: 5px; }
 .mk { display: inline-flex; align-items: center; justify-content: center;
-  width: 18px; height: 18px; border-radius: 50%; font-size: 10px; font-weight: 800;
+  width: 18px; height: 18px; border-radius: 50%; font-size: 0.625rem; font-weight: 800;
   border: 2px solid #1d4ed8; color: #1d4ed8; background: #fff; flex: 0 0 auto; }
 .mk--barn { background: #111827; border-color: #fff; color: #fff;
   box-shadow: 0 0 0 1px #111827; }
@@ -907,7 +907,7 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
    circle in a cluster; these are 34px and in route order. */
 .mp-strip { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
 .mp-chip { min-width: 34px; height: 34px; border-radius: 17px; border: 2px solid #d1d5db;
-  background: #fff; color: #374151; font-weight: 800; font-size: 13px; padding: 0 8px;
+  background: #fff; color: #374151; font-weight: 800; font-size: 0.8125rem; padding: 0 8px;
   cursor: pointer; }
 .mp-chip--done { background: #eef2ff; border-color: #c7d2fe; color: #4338ca; }
 .mp-chip--next { border-color: #1d4ed8; color: #1d4ed8; border-width: 3px; }
@@ -916,11 +916,11 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
 
 /* THE KEY FOLDS AWAY (5.0H.51). Six rows of permanent explanation above a
    phone-sized map is more chrome than map. */
-.mp-keyfold { margin: 6px 0 2px; font-size: 12px; }
+.mp-keyfold { margin: 6px 0 2px; font-size: 0.75rem; }
 .mp-keyfold > summary { cursor: pointer; color: #4b5563; list-style: none;
   display: inline-flex; align-items: center; gap: 4px; padding: 2px 0; }
 .mp-keyfold > summary::-webkit-details-marker { display: none; }
-.mp-keyfold > summary::after { content: '▾'; font-size: 10px; }
+.mp-keyfold > summary::after { content: '▾'; font-size: 0.625rem; }
 .mp-keyfold[open] > summary::after { content: '▴'; }
 .mp-keyfold .mp-key-row { margin-top: 6px; }
 
@@ -928,7 +928,7 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
    a card only when the world has actually moved. */
 .repaircard { margin: 12px 0 4px; padding: 12px 14px; border-left: 4px solid #b45309;
   background: #fffbeb; border-radius: 6px; }
-.repaircard h3 { margin: 0 0 6px; font-size: 15px; }
+.repaircard h3 { margin: 0 0 6px; font-size: 0.9375rem; }
 .repaircard ul.tight { margin: 0 0 8px; padding-left: 20px; }
 /* THE ANSWER, SET APART FROM WHAT PROMPTED IT (5.0H.57). The card says what
    changed and then what to do about it; without a break between them the two
@@ -936,7 +936,7 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
 .repaircard .repair-lead { margin: 10px 0 4px; }
 .repaircard li { margin-bottom: 6px; }
 .repaircard li:last-child { margin-bottom: 0; }
-.repaircard ul.tight li { margin: 2px 0; font-size: 14px; }
+.repaircard ul.tight li { margin: 2px 0; font-size: 0.875rem; }
 .linkbtn { background: none; border: 0; padding: 0; color: #1d4ed8; font: inherit;
   text-decoration: underline; cursor: pointer; }
 
@@ -980,7 +980,7 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
   margin: 8px 0 2px;
 }
 .mp-tools .btn { min-height: 36px; }
-.mp-hint { font-size: 12px; color: var(--muted); }
+.mp-hint { font-size: 0.75rem; color: var(--muted); }
 
 /* EXPANDED: the map takes the phone, without the browser's fullscreen — whose
    behaviour differs across iOS versions and which hides HSF's own driver
@@ -1001,19 +1001,19 @@ body.mp-body-locked { overflow: hidden; }
 .fkey {
   display: flex; flex-direction: column; gap: 4px;
   background: var(--surface-2, #f6f7f9); border-radius: 10px;
-  padding: 10px 12px; margin-bottom: 14px; font-size: 12.5px;
+  padding: 10px 12px; margin-bottom: 14px; font-size: 0.7812rem;
 }
 .fkey span { display: flex; align-items: center; gap: 6px; }
 
 /* THE STARS. Red-brown for required, a genuine yellow for helpful — and the
    word next to each says the same thing, because a form that distinguishes two
    things only by colour is a form somebody cannot fill in. */
-.fmark { font-size: 13px; line-height: 1; margin-left: 5px; }
+.fmark { font-size: 0.8125rem; line-height: 1; margin-left: 5px; }
 .fmark--req  { color: var(--brand, #b3122b); }
 .fmark--help { color: #d9a400; }
 .fkey .fmark { margin-left: 0; }
 .fmark-t {
-  font-size: 10.5px; font-weight: 700; letter-spacing: .05em;
+  font-size: 0.6562rem; font-weight: 700; letter-spacing: .05em;
   text-transform: uppercase; color: var(--muted); margin-left: 4px;
 }
 .fkey .fmark-t { display: none; }
@@ -1031,7 +1031,7 @@ body.mp-body-locked { overflow: hidden; }
    failed enhancement never reads as a stopped business. */
 .modebar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .mode {
-  display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
+  display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem;
   border-radius: 999px; padding: 7px 12px; border: 1px solid var(--line, #e5e7eb);
 }
 .mode--on  { background: #dcfce7; color: #14532d; border-color: #bbf7d0; }
@@ -1051,7 +1051,7 @@ body.mp-body-locked { overflow: hidden; }
 /* The package editor wears the mark itself. */
 .pkglines.field--bad { border: 1px solid var(--brand, #b3122b); border-radius: 10px; }
 .fieldmsg {
-  margin: 4px 0 0; font-size: 12.5px; font-weight: 600;
+  margin: 4px 0 0; font-size: 0.7812rem; font-weight: 600;
   color: var(--brand, #b3122b);
 }
 .sub--kept { color: var(--muted); }
@@ -1061,16 +1061,16 @@ body.mp-body-locked { overflow: hidden; }
    ============================================================ */
 
 .card--decide { border-left: 4px solid var(--brand, #b3122b); }
-.decide-h { font-size: 20px; line-height: 1.2; margin-bottom: 10px; }
+.decide-h { font-size: 1.25rem; line-height: 1.2; margin-bottom: 10px; }
 
 .drow {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 9px 0; border-bottom: 1px solid var(--line, #eef0f3);
 }
 .drow:last-of-type { border-bottom: 0; }
-.drow-n { font-weight: 700; font-size: 15px; }
+.drow-n { font-weight: 700; font-size: 0.9375rem; }
 .drow-tag {
-  display: block; font-size: 11px; font-weight: 600; color: var(--muted);
+  display: block; font-size: 0.6875rem; font-weight: 600; color: var(--muted);
   text-transform: none; letter-spacing: 0;
 }
 .drow-b { display: flex; gap: 8px; flex: 0 0 auto; }
@@ -1100,19 +1100,19 @@ body.mp-body-locked { overflow: hidden; }
    Lowell bringing" is worth being able to read back, and worth being able to
    change without hunting for the control that set it. */
 .trkpick--done { border-left-color: var(--ok, #1a7f37); background: transparent; padding-left: 10px; }
-.trkpick-q { font-size: 13px; font-weight: 700; color: var(--muted); flex: 0 0 auto; }
+.trkpick-q { font-size: 0.8125rem; font-weight: 700; color: var(--muted); flex: 0 0 auto; }
 .trkpick .btn { min-height: 44px; flex: 1 1 auto; }
 
 /* The date and the tools no longer compete with the decision above them. */
 .utilrow { align-items: flex-end; }
 
 /* The plan's decision, in one line, above the route (5.0H.55, Part 9). */
-.planline { font-size: 14.5px; line-height: 1.5; margin: 10px 0 6px; }
+.planline { font-size: 0.9062rem; line-height: 1.5; margin: 10px 0 6px; }
 .planline .ok-i   { color: #047857; font-weight: 700; }
 .planline .bad-i  { color: #b91c1c; font-weight: 700; }
 .planline .warn-i { color: #92400e; font-weight: 700; }
 .det--figs { margin-bottom: 10px; }
-.det--figs summary { font-size: 13px; color: var(--muted); cursor: pointer; }
+.det--figs summary { font-size: 0.8125rem; color: var(--muted); cursor: pointer; }
 
 /* THE DELIVERY WINDOW, AS TWO REAL TIMES (5.0H.57A).
 
@@ -1121,7 +1121,7 @@ body.mp-body-locked { overflow: hidden; }
    before" and "Not after" floating in a form. */
 .twin { margin: 10px 0; padding: 10px 12px; border-radius: 10px;
         background: var(--tint, #f6f7f9); }
-.twin-q { display: block; font-size: 13px; font-weight: 700; color: var(--muted);
+.twin-q { display: block; font-size: 0.8125rem; font-weight: 700; color: var(--muted);
           margin-bottom: 6px; }
 .twin-row { gap: 10px; }
 .twin-row .field { flex: 1 1 0; min-width: 0; }
@@ -1150,9 +1150,225 @@ body.mp-body-locked { overflow: hidden; }
    a promise cut off mid-sentence is worse than no promise. */
 .twin-preview {
   margin: 8px 0 0; padding: 0;
-  font-size: 14px; line-height: 1.45; font-weight: 600;
+  font-size: 0.875rem; line-height: 1.45; font-weight: 600;
   color: var(--ink, #14181f);
   overflow-wrap: anywhere; word-break: break-word;
 }
 .twin-preview:empty { display: none; }
 .twin-preview--bad { color: var(--brand, #b3122b); font-weight: 700; }
+
+/* ===========================================================================
+   TODAY, PER LIFECYCLE (5.0H.58, Phase 4)
+
+   The screenshot that caused this pass opened with a status card, three metric
+   boxes, two paragraphs of estimate, a warning and a navigation badge — and
+   the route was below all of it. What follows is deliberately small: one lead
+   line, one action, a row per driver, and everything else behind SEE FULL DAY.
+
+   Every size here is in rem so it scales with the phone's own text setting,
+   and nothing has a fixed height. See Phase 5.
+   =========================================================================== */
+
+.daydetail { margin-top: 0.75rem; border-top: 1px solid var(--line, #e4e7ec); padding-top: 0.5rem; }
+.daydetail > summary {
+  cursor: pointer; list-style: none;
+  font-size: 0.8125rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--muted, #5b6472);
+  min-height: 44px; display: flex; align-items: center; gap: .4rem;
+}
+.daydetail > summary::-webkit-details-marker { display: none; }
+.daydetail > summary::before { content: '\25B8'; transition: transform .15s ease; }
+.daydetail[open] > summary::before { transform: rotate(90deg); }
+
+/* ---- one row per driver ---- */
+.card--drivers { margin-top: 0.75rem; }
+.drow {
+  padding: 0.625rem 0; border-top: 1px solid var(--line, #e4e7ec);
+}
+.drow:first-of-type { border-top: 0; }
+.drow-top {
+  display: flex; flex-wrap: wrap; align-items: baseline;
+  gap: 0.25rem 0.625rem;
+}
+.drow-who { font-size: 1.0625rem; font-weight: 800; overflow-wrap: anywhere; }
+.drow-state {
+  font-size: 0.8125rem; font-weight: 800; letter-spacing: .04em; text-transform: uppercase;
+  color: var(--muted, #5b6472);
+}
+.drow--out .drow-state { color: var(--ok, #1c7c43); }
+.drow-sub {
+  display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem;
+  margin-top: 0.25rem; font-size: 0.875rem; color: var(--muted, #5b6472);
+  overflow-wrap: anywhere;
+}
+.drow-late { color: var(--brand, #b3122b); font-weight: 700; }
+.drow-call {
+  margin: 0.375rem 0 0; padding: 0.5rem 0.625rem;
+  background: var(--warnbg, #fff6e5); border-left: 3px solid var(--brand, #b3122b);
+  border-radius: 6px; font-size: 0.875rem; line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* ===========================================================================
+   HARLAN'S TEXT SIZE IS NOT NEGOTIABLE (5.0H.58, Phase 5)
+
+   THE ANSWER THIS REPLACES was "make your text smaller", which is not an
+   answer. The owner reads this screen on a Saturday morning at whatever size
+   his phone is set to, and the app has to work there.
+
+   WHY IT DID NOT. Every font size in this file was in px — a hundred and two
+   of them — so the phone's own text setting changed literally nothing, and
+   the only way to make anything bigger was the browser's page zoom, which
+   scales the LAYOUT too and therefore pushes the page sideways. They are now
+   in rem, so the root size is the one dial and the layout below reflows around
+   it instead of being dragged along by it.
+
+   The rules below fix what breaks once the text really can grow. Each one is
+   here because a control disappeared, a number was clipped, or the page
+   scrolled sideways at 200%.
+   =========================================================================== */
+
+/* ---- 1. NOTHING SCROLLS SIDEWAYS, EVER ----
+   A horizontal scrollbar on a phone hides a control, and a hidden control on
+   TODAY is a decision that does not get made. */
+html, body { max-width: 100%; overflow-x: hidden; }
+main { overflow-x: hidden; }
+
+/* ---- 2. THE BOTTOM TABS ----
+   `white-space: nowrap` on .tab meant the three labels could not wrap, so at
+   200% they overflowed 320px and .tabs (overflow-x: auto) scrolled — putting
+   MONEY off the side of the screen. */
+.tabs { overflow-x: hidden; }
+.tab { white-space: normal; }
+.tabs .tab { min-width: 0; font-size: 0.75rem; line-height: 1.1; }
+.tab-l { overflow-wrap: anywhere; }
+
+/* The bar's own height is measured at runtime and written back into
+   --nav-height (see measureChrome() in operator.js), because a constant 56px
+   stops being true the moment the labels wrap and the last card on the page
+   ends up underneath it. */
+
+/* ---- 3. NO FIXED-HEIGHT TEXT ----
+   Route sequence numbers, rank numbers and map chips carry decision-relevant
+   digits and were boxes of a fixed pixel height with text inside them. */
+.seq, .rank-num, .stoprow-seq, .mk, .mk--driver, .mp-chip {
+  height: auto; min-height: 1.75rem;
+  min-width: 1.75rem; width: auto;
+  padding: 0.125rem 0.375rem;
+  display: inline-flex; align-items: center; justify-content: center;
+  line-height: 1.2; box-sizing: border-box;
+}
+
+/* ---- 4. MULTI-COLUMN COLLAPSES BEFORE IT OVERLAPS ----
+   Three metric boxes across 320px leave 77px each; a bold dollar figure at
+   200% is wider than that and lands on its neighbour. */
+.satfigs, .figures, .mdrow { min-width: 0; }
+.satfigs > *, .figures > *, .mdrow > * { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 460px) {
+  .satfigs { grid-template-columns: 1fr 1fr; }
+  .figures { grid-template-columns: 1fr; }
+  .mdrow { grid-template-columns: 1fr; }
+}
+
+/* ---- 5. NOTHING DECISION-CRITICAL IS TRUNCATED ----
+   A driver's name, the identity in the header and a CHANGE control were all
+   `nowrap` or ellipsis. A name cut off mid-word is a name you cannot act on. */
+.bar-id span, .mp-key, .btn--xs, .pill, .badge {
+  white-space: normal; text-overflow: clip; overflow: visible;
+  overflow-wrap: anywhere;
+}
+.mp-key { min-height: 44px; }
+
+/* ---- 6. EVERY CONTROL IS A THUMB TARGET ---- */
+.btn, .tab, .linkbtn, select, input, textarea, summary { min-height: 44px; }
+.btn--sm, .btn--xs, .btn--quiet { min-height: 44px; }
+.mp-tools .btn, .mp-chip { min-height: 44px; }
+.field--check input[type="checkbox"] { width: 1.5rem; height: 1.5rem; min-height: 1.5rem; }
+.field--check { min-height: 44px; display: flex; align-items: center; gap: 0.5rem; }
+
+/* ---- 7. IMPORTANT ACTIONS GO FULL WIDTH WHEN THEY HAVE TO ---- */
+.btn--big { width: 100%; box-sizing: border-box; }
+@media (max-width: 460px) {
+  .btn--primary, .btn--danger { width: 100%; box-sizing: border-box; }
+  .rowcard-actions, .sheet-actions, .btn-row { flex-wrap: wrap; }
+  .rowcard-actions > .btn, .sheet-actions > .btn, .btn-row > .btn { flex: 1 1 100%; }
+}
+
+/* ---- 8. TEXT WRAPS RATHER THAN OVERFLOWING ITS BOX ---- */
+h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
+.satfig-v, .exc h3, .rowcard, .note-inline, .fieldmsg {
+  overflow-wrap: anywhere; word-break: break-word; min-width: 0;
+}
+
+/* ---- 9. THE STICKY SAVE ROW NEVER COVERS THE FIELD BEING FILLED ----
+   The clearances were constants that assumed 44pt buttons. They now scale with
+   the text, so a focused field and its error message stay above the row when
+   the row itself has grown. */
+.sheet .field, .sheet .fieldmsg, .sheet .twin {
+  scroll-margin-bottom: calc(7rem + var(--safe-bottom, 0px));
+  scroll-margin-top: 5rem;
+}
+
+/* The display-info block: a fixed-width read of numbers, which is the one
+   place monospace earns its keep. It wraps rather than scrolling sideways. */
+.displayinfo {
+  margin: 0.5rem 0 0.75rem; padding: 0.75rem;
+  background: var(--wash, #f6f7f9); border: 1px solid var(--line, #e4e7ec);
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8125rem; line-height: 1.6;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+/* ---- 10. THE HEADER, WHICH THE FIRST SCREENSHOT CAUGHT ----
+
+   At 320px and 200% text the identity ("Operator / Harlan Ashcroft") grew to
+   three lines and ran UNDERNEATH the More and Lock buttons, while those two
+   were squeezed to a single character wide and read as vertical stacks of
+   letters. The geometry checks did not see it because they only measured
+   inside #main — a lesson worth keeping: the header is part of the app.
+
+   The bar wraps now. The identity takes the first line and the two controls
+   take the next one when there is no room, which is the ordinary answer and
+   costs nothing at normal sizes. */
+.bar { flex-wrap: wrap; row-gap: 0.5rem; }
+.bar-id { flex: 1 1 60%; min-width: 8rem; }
+.bar #moreBtn, .bar #lockBtn {
+  flex: 0 0 auto; min-width: 5.5rem; white-space: nowrap;
+  min-height: 44px;
+}
+@media (max-width: 460px) {
+  /* Once the identity needs the whole line, the two controls share the next
+     one rather than being crushed into the same row with it. */
+  .bar-id { flex: 1 1 100%; }
+  .bar #moreBtn, .bar #lockBtn { flex: 1 1 0; }
+}
+.bar-id strong, .bar-id span { overflow-wrap: anywhere; }
+
+/* The tab badge sits ON the label at large sizes. It moves inline instead. */
+.tabs .badge {
+  position: static; margin-left: 0.25rem;
+  min-width: 1.5rem; height: auto; padding: 0.0625rem 0.375rem;
+  line-height: 1.3;
+}
+.tabs .tab { flex-wrap: wrap; }
+
+/* The rest of the morning's work, behind one tap. Still one tap away, still
+   counted honestly in the heading above it. */
+.morework { margin-top: 0.75rem; border-top: 1px solid var(--line, #e4e7ec); padding-top: 0.5rem; }
+.morework > summary {
+  cursor: pointer; list-style: none;
+  font-size: 0.875rem; font-weight: 800; color: var(--brand, #b3122b);
+  min-height: 44px; display: flex; align-items: center; gap: .4rem;
+}
+.morework > summary::-webkit-details-marker { display: none; }
+.morework > summary::before { content: '\25B8'; transition: transform .15s ease; }
+.morework[open] > summary::before { transform: rotate(90deg); }
+
+/* The identity is a name, and a name cut off mid-word is a name you cannot
+   act on. The ellipsis rule this overrides was written when the bar could not
+   wrap; it can now. */
+.bar-id span {
+  overflow: visible; text-overflow: clip; white-space: normal;
+  overflow-wrap: anywhere;
+}

@@ -17,6 +17,7 @@ import { customerMessagesDue } from '../../_lib/messages.mjs';
 import { deriveObligations, openObligations, openObligationCount } from '../../_lib/obligations.mjs';
 import { liveProgress } from '../../_lib/reprediction.mjs';
 import { workStateFor } from '../../_lib/work-state.mjs';
+import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -91,6 +92,9 @@ export const onRequestGet = handler(async (context) => {
       {
         order_id: m.order_id,
         route_stop_id: m.route_stop_id || null,
+        /* Carried so the tab badge can tell a delivery that is coming from one
+           that came and went months ago — see the badge rule below. */
+        delivery_date: m.delivery_date || null,
         message_type: m.type,
         message_kind: m.kind,
         due_status: m.due_status,
@@ -449,10 +453,43 @@ export const onRequestGet = handler(async (context) => {
   const MONEY_KINDS = /^(MONEY|PAYMENT|UNPAID|RECONCILE)/;
   const isMoneyJob = (n) => MONEY_KINDS.test(String(n.type || '')) ||
     /money|paid|payment|owes|owed/i.test(String(n.title || ''));
-  const decisions = approvals.concat(actionable);
+
+  /* WHAT A BADGE IS ALLOWED TO MEAN (5.0H.58, Phase 4).
+   *
+   * The owner's screenshot showed a navigation badge reading 366. Every one of
+   * those was a routine acknowledgement for an order that had been sitting in
+   * the book for months — real records, and not one of them work that needed
+   * doing that morning. A number that large stops being read at all, which is
+   * worse than no number: it trains a person to ignore the one place the app
+   * has to shout from.
+   *
+   * So a routine customer message counts toward the badge only while the
+   * delivery it is about is still ahead, or was in the last few days. An
+   * acknowledgement for a delivery in January is history. It stays on the
+   * screen, it stays in needs_totals, and it stops inflating the badge.
+   *
+   * Anything OVERDUE, and anything that is not a routine message — a driver
+   * with no truck, a route that cannot be sent, a phone that has two devices —
+   * counts whatever its date, because those are what a badge is for. */
+  const ROUTINE_MESSAGE = /^CUSTOMER_MESSAGE_/;
+  const dayMs = 86400000;
+  const nowMs = Date.parse(date + 'T12:00:00Z');
+  const isCurrentWork = (n) => {
+    if (!ROUTINE_MESSAGE.test(String(n.type || ''))) return true;
+    if (String(n.due_status || '').toUpperCase() === 'OVERDUE') return true;
+    const when = n.delivery_date ? Date.parse(n.delivery_date + 'T12:00:00Z') : NaN;
+    if (!isFinite(when) || !isFinite(nowMs)) return true;   // no date: never hidden
+    const daysAway = (when - nowMs) / dayMs;
+    return daysAway >= -4 && daysAway <= 21;
+  };
+
+  const decisions = approvals.concat(actionable).filter(isCurrentWork);
   const moneyJobs = decisions.filter(isMoneyJob);
   const actionCount = decisions.filter((n) => !isMoneyJob(n)).length +
     (moneyJobs.length ? 1 : 0);
+  /* Said out loud, because a number that is smaller than the list under it
+     needs to explain itself rather than look like a bug. */
+  const backlogNotCounted = approvals.concat(actionable).length - decisions.length;
 
   const hidden = actionable.length - Math.min(actionable.length, LIMIT);
   const hiddenApprovals = approvals.length - Math.min(approvals.length, APPROVAL_LIMIT);
@@ -476,6 +513,7 @@ export const onRequestGet = handler(async (context) => {
       started_at: work.started_at
     });
   }
+  const anyoneWorking = dayRoutes.some((r) => r.working);
 
   const money = await db.prepare(
     `SELECT COUNT(*) AS completed FROM route_stops s
@@ -552,6 +590,16 @@ export const onRequestGet = handler(async (context) => {
   const sDone = Number((satRoutes && satRoutes.done) || 0);
   const sOwed = Number((satOwed && satOwed.owed) || 0);
 
+  /* THE SIX SHAPES A DAY CAN BE IN (5.0H.58, Phase 4).
+
+     `stage` is the older, finer answer and every screen that reads it keeps
+     working. `lifecycle` is the coarse one the TODAY screen lays itself out
+     from, and it exists because one of the six was missing: WITH_DRIVERS
+     covered both "sent, and nobody has left the barn" and "three drivers are
+     out there right now". Those are different days and need different screens.
+
+     RUNNING requires somebody to actually be working, which since Phase 3 is a
+     server fact and not a guess — see functions/_lib/work-state.mjs. */
   let stage, stageAction, stageLabel;
   if (sStops && sDone >= sStops && sRoutes && sApproved >= sRoutes) {
     stage = sOwed > 0 ? 'CLOSE_MONEY' : 'DONE';
@@ -608,9 +656,64 @@ export const onRequestGet = handler(async (context) => {
     }
   }
 
+  /* THE SIX LIFECYCLES, and the one distinction the old `stage` could not
+     make. WITH_DRIVERS meant both "sent, and nobody has left the barn yet" and
+     "three drivers are out there right now", which are different screens.
+
+     SENT and RUNNING are told apart by a server fact, not a guess: whether any
+     driver has actually departed. */
+  const lifecycle =
+    stage === 'NO_DELIVERIES' ? 'EMPTY'
+    : stage === 'DONE' ? 'COMPLETE'
+    : stage === 'CLOSE_MONEY' ? 'CLOSEOUT'
+    : stage === 'WITH_DRIVERS' ? (anyoneWorking || sDone > 0 ? 'RUNNING' : 'SENT')
+    : stage === 'REVIEW_SEND' ? 'READY_TO_SEND'
+    : 'PREP';
+
+  /* ONE ROW PER DRIVER, built from three things that already existed and were
+     never brought together on this screen: the route and its work state, the
+     live projection, and the route-delivery receipt. */
+  const receipts = await deliveryStatesForDate(db, satDate);
+  const liveByDriver = new Map();
+  for (const d of ((live && live.drivers) || [])) liveByDriver.set(d.driver_id, d);
+
+  const driverRows = dayRoutes.map((r) => {
+    const lv = liveByDriver.get(r.driver_id) || null;
+    const rc = receipts.get(r.route_id) || null;
+    const nextStop = lv && Array.isArray(lv.stops)
+      ? lv.stops.filter((st) => st.status === 'PENDING')
+          .sort((a, b) => (a.stop_sequence || 0) - (b.stop_sequence || 0))[0] || null
+      : null;
+    const behind = lv ? Number(lv.running_behind_minutes || 0) : 0;
+    return {
+      driver_id: r.driver_id,
+      driver_name: r.driver_name,
+      work_state: r.work_state,
+      working: r.working,
+      /* The words a person reads, and for a driver who is out there the
+         projection's own verdict is more useful than the state name. */
+      says: r.working ? (behind > 0 ? 'Running behind' : 'On the road') : r.work_words,
+      stops: r.stops,
+      completed: r.completed,
+      next_customer: nextStop ? nextStop.name : null,
+      next_eta: nextStop ? (nextStop.projected_arrival || nextStop.planned_arrival || null) : null,
+      /* Lateness only when it is worth acting on. A projection that is a
+         couple of minutes off is not news. */
+      late_minutes: behind >= 10 ? behind : 0,
+      route_delivery: rc ? rc.state : null,
+      needs_a_call: !!(rc && rc.needs_a_call),
+      /* The only route-version fact that changes what Harlan does: a change was
+         sent and this driver has not picked it up. */
+      version_receipt: rc && rc.needs_a_call
+        ? r.driver_name + ' has not got the new route yet. Ring him or text him.'
+        : null
+    };
+  });
+
   const saturday = {
     date: satDate,
     stage,
+    lifecycle,
     stage_label: stageLabel,
     stage_action: stageAction,
     orders: sOrders,
@@ -624,7 +727,19 @@ export const onRequestGet = handler(async (context) => {
     owed_cents: sOwed,
     owed_display: '$' + (sOwed / 100).toFixed(2),
     /* Null when the day has not started or is already finished. */
-    live_progress: live
+    live_progress: live,
+    /* WHAT EACH DRIVER IS DOING, IN ONE ROW EACH (5.0H.58, Phase 4).
+
+       TODAY had the pieces and rendered none of them: the routes list, the
+       live projection and the route-delivery receipt each lived somewhere
+       else, so answering "what is Conrad doing" meant leaving this screen.
+
+       Only what changes a decision goes in a row — the name, the truthful
+       state, the next customer, lateness worth acting on, and the receipt
+       when a driver has not picked up a change. */
+    drivers: driverRows,
+    /* The one sentence at the top of a healthy running day. */
+    on_track: driverRows.length > 0 && driverRows.every((d) => !d.late_minutes && !d.needs_a_call)
   };
 
   return ok({
@@ -654,7 +769,10 @@ export const onRequestGet = handler(async (context) => {
     action_count: actionCount,
     action_basis: 'Problems and approvals waiting on a person. Unpaid ' +
       'deliveries count once. Healthy states, reminders and normal progress ' +
-      'count for nothing.',
+      'count for nothing, and neither does a routine message about a delivery ' +
+      'that is not coming up.',
+    /* How many real records the badge deliberately does not count. */
+    action_backlog_not_counted: backlogNotCounted,
     needs_count: needs.filter((n) => n.severity !== 'INFO').length,
     routes: dayRoutes,
     progress: {
