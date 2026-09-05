@@ -51,6 +51,7 @@
  */
 
 import { driverAnchors } from './driver-anchor.mjs';
+import { switchesFor, onboardIsPromisable } from './truck-switch.mjs';
 import { onboardInventory, canServeFromOnboard } from './onboard-inventory.mjs';
 import { classifyWork } from './repair-plan.mjs';
 import { committedPlan } from './committed-plan.mjs';
@@ -97,6 +98,10 @@ export async function rollingRepair(db, env, date, {
   const work = await classifyWork(db, date);
   const anchors = await driverAnchors(db, date, { now });
   const inventory = await onboardInventory(db, date);
+  /* A DRIVER WHO SWAPPED TRUCKS WITHOUT SAYING WHERE THE WOOD WENT (5.0H.59,
+     Phase 2A). Nothing already aboard may be promised to anybody until somebody
+     says it came across — see functions/_lib/truck-switch.mjs. */
+  const switches = await switchesFor(db, date);
   const inputs = await loadInputs(db, date);
   const { std, planDrivers, trucks, orders } = inputs;
 
@@ -259,6 +264,22 @@ export async function rollingRepair(db, env, date, {
    * at the barn first. The walk then charges the drive there, the loading, and
    * the drive out, the same way it charges everything else. */
   function walk(r, sequence, reloadBefore = null) {
+    /* WHERE HE IS, OR THE BARN — AND THOSE ARE NOT THE SAME UNKNOWN
+       (5.0H.59, Phase 2).
+
+       Both a BARN anchor and an UNKNOWN one arrive here without coordinates,
+       and this line treated them identically: plan from index 0, the barn.
+
+       For BARN that is exactly right — he has not left, so the barn is where he
+       is. For UNKNOWN it is a guess dressed as a fact. driver-anchor.mjs says
+       so in as many words at the point it returns UNKNOWN: "deliberately not
+       the barn". A driver who departed at nine and whose phone has said nothing
+       since could be anywhere, and planning him from the barn quietly awards
+       him every nearby customer on the strength of a position nobody has.
+
+       An unknown driver is now not planned INTO at all — his remaining route is
+       left exactly as it is. Better a day that does not improve than a day
+       built on a guess about where a truck is. */
     const from = indexOfDriver.has(r.driver_id) ? indexOfDriver.get(r.driver_id) : 0;
     let cursor = from;
     let t = nowMins;
@@ -350,13 +371,43 @@ export async function rollingRepair(db, env, date, {
          what is in the truck — never from what the truck could hold. */
       /* The truck he is driving TODAY, so wood loaded into a truck he swapped
          out of is not counted as available to the one he swapped into. */
-      const onboard = canServeFromOnboard(r.inv, need, { currentTruck: r.truck });
+      /* NOBODY IS PLANNED FROM A POSITION NOBODY HAS. A driver who has left the
+         barn and whose anchor is UNKNOWN is skipped rather than planned from
+         the barn — see the note in walk(). */
+      if (r.anchor && r.anchor.kind === 'UNKNOWN') {
+        tried.push({ driver: r.driver_name,
+          why: r.driver_name + ' left the barn and the app does not know where he is, ' +
+            'so nothing can be added to his route without guessing.' });
+        continue;
+      }
+
+      /* THE WOOD ONLY COMES ACROSS WHEN SOMEBODY SAYS IT DID (5.0H.59, Phase 2A).
+
+         A driver who swapped trucks and left the wood question unanswered can
+         still be RELOADED at the barn for a new customer — but nothing already
+         aboard may be promised to anybody, because nobody knows which truck it
+         is in. Fails closed by making the inventory unknown rather than by
+         removing the driver, so he keeps every option that does not depend on
+         wood he may not have. */
+      const effectiveInv = onboardIsPromisable(switches.get(driverId))
+        ? r.inv
+        : { ...(r.inv || {}), known: false,
+            why: r.driver_name + ' changed trucks and nobody has said what happened ' +
+              'to the wood that was on the other one.' };
+
+      const onboard = canServeFromOnboard(effectiveInv, need, { currentTruck: r.truck });
       const capacity = capacityOf(r.truck);
       const reloadPossible = capacity !== null && capacity + 1e-9 >= need;
 
       if (!onboard.ok && !reloadPossible) {
+        /* THE REAL REASON, NOT A SUMMARY OF IT (5.0H.59, Phase 2).
+
+           `wrong_truck` and `at_barn` are not `unknown`, so both fell through
+           to "Not enough spare wood, and the truck could not carry it even
+           reloaded" — which for a truck swap is simply false, and sends
+           somebody looking for wood rather than for the other truck. */
         tried.push({ driver: r.driver_name,
-          why: onboard.unknown
+          why: (onboard.unknown || onboard.wrong_truck || onboard.at_barn)
             ? onboard.why
             : 'Not enough spare wood, and the truck could not carry it even reloaded.' });
         continue;

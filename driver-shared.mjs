@@ -86,6 +86,8 @@ const state = {
   loadsLoading: false,
   loadsSync: '',
   loadEventQueue: [],
+  /* Route acceptances the office has not been told about yet (5.0H.59). */
+  acceptQueue: [],
   requestState: null,          // PENDING | DENIED | EXPIRED | ERROR
   requestError: '',
   /* Set when the server says this device is no longer authorized. The route
@@ -873,6 +875,22 @@ async function sync({ manual = false } = {}) {
 
   /* Anything else waits for an explicit tap. */
   state.pendingPlan = { remote: result.remote, plan };
+
+  /* TELL THE OFFICE THE PHONE HAS IT (5.0H.59, Phase 2B).
+   *
+   * `ON THEIR PHONE, WAITING` has existed since 5.0H.57 — in the migration, in
+   * the API, and in both readers on the Operator side — and nothing ever sent
+   * it. `reportAcceptance` had exactly one call site and it hard-coded APPLIED.
+   *
+   * The cost was paid by the driver doing everything right. A phone that had
+   * fetched the new route and was correctly holding it until a safe boundary
+   * showed on the Operator's board as DRIVER HAS OLDER VERSION, and twelve
+   * minutes later asked Harlan to ring him about a route already on his phone. */
+  reportAcceptance(
+    result.remote.route_id || (result.remote.route && result.remote.route.route_id) || null,
+    result.remote.version || (result.remote.route && result.remote.route.version) || null,
+    'WAITING');
+
   a.render();
   if (manual) toast('UPDATED ROUTE AVAILABLE — review it before accepting');
   return { ok: true, action: 'UPDATE_AVAILABLE' };
@@ -975,16 +993,51 @@ function acceptPending() {
   reportAcceptance(routeId, version, 'APPLIED');
 }
 
+/* THE EVIDENCE HAS TO SURVIVE A DEAD SPOT (5.0H.59, Phase 2B).
+
+   This was a bare fetch with a swallowed rejection, under a comment claiming it
+   went "through the same queue as everything else". It did not. A driver who
+   accepted a new route in a hollow lost the only proof he had accepted it, and
+   the Operator's board went on saying the route had not reached him — which on
+   a Saturday means a phone call about a problem that does not exist.
+
+   It is kept locally until the server takes it, and retried on every flush,
+   like every other piece of driver evidence. The immediate attempt stays,
+   because with signal the office should know within the second. */
 function reportAcceptance(routeId, version, stateName) {
   if (!routeId || !version) return;
-  try {
-    fetch('/api/driver/route-accepted', {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + token(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ route_id: routeId, route_version: version,
-                             state: stateName, recorded_at: new Date().toISOString() })
-    }).catch(() => { /* evidence is a bonus; the route is on the phone either way */ });
-  } catch { /* same */ }
+  const writeKey = 'accept:' + routeId + ':' + version + ':' + stateName;
+  if (!state.acceptQueue.some((q) => q.writeKey === writeKey)) {
+    state.acceptQueue.push({ routeId, version, stateName, writeKey,
+                             recordedAt: new Date().toISOString() });
+  }
+  flushAcceptances();
+}
+
+async function flushAcceptances() {
+  if (!state.acceptQueue.length || !sharedDataEnabled()) return { ok: false };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { ok: false, offline: true };
+  }
+  const queued = state.acceptQueue.slice();
+  for (const q of queued) {
+    try {
+      const res = await timedFetch('/api/driver/route-accepted', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ route_id: q.routeId, route_version: q.version,
+                               state: q.stateName, recorded_at: q.recordedAt })
+      });
+      /* A refusal is final — the row is a duplicate, or the route is not this
+         driver's. Retrying it for ever would be a queue that never empties. */
+      if (res.ok || (res.status >= 400 && res.status < 500)) {
+        state.acceptQueue = state.acceptQueue.filter((x) => x.writeKey !== q.writeKey);
+      }
+    } catch {
+      return { ok: false, offline: true };     // no signal: keep it and try later
+    }
+  }
+  return { ok: true, left: state.acceptQueue.length };
 }
 
 /* ---------------------------------------------------------------------------
@@ -1012,6 +1065,8 @@ function flushSoon() {
 async function flush() {
   if (!sharedDataEnabled() || !queue) return { ok: false };
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return { ok: false, offline: true };
+  /* Route acceptances ride out on the same reconnection as everything else. */
+  flushAcceptances().catch(() => { /* retried on the next flush */ });
   const res = await queue.flush();
   if (res && res.unauthorized) markRevoked();
   if (res && res.dead) toast(res.dead + ' event(s) could not be accepted — see Settings');
@@ -2102,6 +2157,8 @@ const api = {
   flushLocation: () => location.flush(),
   loadsState: () => state.loads,
   loadsStatus: () => ({ sync: state.loadsSync, queued: state.loadEventQueue.length }),
+  acceptQueueSize: () => state.acceptQueue.length,
+  flushAcceptances,
   correctionState: () => state.correction,
   correctionStatus: () => ({ sync: state.correctionSync, error: state.correctionError,
     queued: state.correctionQueue.length }),

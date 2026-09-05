@@ -1372,3 +1372,11 @@ h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
   overflow: visible; text-overflow: clip; white-space: normal;
   overflow-wrap: anywhere;
 }
+
+/* The one timing pill (5.0H.59, Phase 1). A promise is loud, a preference is
+   ordinary, and no promise at all is quiet — three looks for three states, and
+   never two of them on one row. */
+.pill--quiet {
+  background: var(--wash, #f6f7f9); color: var(--muted, #5b6472);
+  border: 1px solid var(--line, #e4e7ec);
+}

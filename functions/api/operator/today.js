@@ -18,6 +18,7 @@ import { deriveObligations, openObligations, openObligationCount } from '../../_
 import { liveProgress } from '../../_lib/reprediction.mjs';
 import { workStateFor } from '../../_lib/work-state.mjs';
 import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
+import { unfinishedStops, saysAbout, needsAPerson } from '../../_lib/unfinished-stops.mjs';
 import { raiseDistanceObligations } from './distance.js';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
@@ -353,6 +354,25 @@ export const onRequestGet = handler(async (context) => {
       ? 'Checked today at ' + new Date(lastChecked.at).toLocaleTimeString() + ' by ' + (lastChecked.by || 'someone') + '.'
       : 'Orders and replies still arrive by text and are not pulled in automatically.',
     { checked_today: checkedToday, last_checked_at: lastChecked ? lastChecked.at : null });
+
+  /* A CUSTOMER ARRIVED AT AND NEVER FINISHED (5.0H.59, Phase 1).
+
+     The day's only question used to be "how does the projection compare to the
+     plan", so a driver who delivered to two customers and wrote down neither
+     read as "Running behind — 320 minutes". That number sends the owner to ask
+     why somebody is slow. The true sentence is that two deliveries were made,
+     neither was recorded, and nobody has billed for them. */
+  const openStops = await unfinishedStops(db, { date });
+  for (const u of openStops.filter(needsAPerson)) {
+    const words = saysAbout(u);
+    add(u.state === 'DAY_ENDED' || u.state === 'LEFT_OPEN' ? 'HARD' : 'WARN',
+      'STOP_LEFT_UNFINISHED', words.headline, words.detail, {
+        order_id: u.order_id, driver_id: u.driver_id, stop_id: u.stop_id,
+        recommended_action: words.action,
+        unfinished_state: u.state,
+        unrecorded_cents: u.unrecorded_cents
+      });
+  }
 
   needs.sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9));
 

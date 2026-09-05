@@ -15,6 +15,8 @@ import { importRawOrder, validateOrderPayload, windowVerdictFor } from '../../_l
 import { raise, raiseStatement } from '../../_lib/obligations.mjs';
 import { dollarStringFromCents } from '../../_lib/db.mjs';
 import { getActiveStandards, getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
+import { effectiveDate, timingState, promiseStartMinutes, sortForActive }
+  from '../../_lib/order-chronology.mjs';
 
 export const onRequestPost = handler(async (context) => {
   const { denied, actor } = await requireOperator(context);
@@ -285,6 +287,23 @@ export const onRequestGet = handler(async (context) => {
       amount_basis: priced.basis,
       needs_review: !!o.review_count,
       phone_ok: digits.length >= 10,
+      /* THE DAY THIS IS FOR, as a field rather than a convention. Migration
+         0018 wrote `COALESCE(planned_date, requested_date)` down as a comment
+         and every screen re-implemented it inline. */
+      effective_date: effectiveDate(o),
+      /* ONE TIMING STATE, RESOLVED ON THE SERVER (5.0H.59, Phase 1).
+
+         The card used to build this itself out of two consecutive `if` blocks,
+         and since 5.0H.57A writes the same clock sentence into both
+         `time_window` and `time_commitment`, every windowed order rendered
+         "5:00am-10:00am preferred — nice to hit, nothing promised" beside
+         "PROMISED 5:00am-10:00am". A screen arguing with itself about the same
+         six words. Resolved once, here, so it is mutually exclusive by
+         construction instead of by everyone remembering to write `else`. */
+      timing_state: timingState(o).state,
+      timing_says: timingState(o).says,
+      promised: timingState(o).promised,
+      promise_start_minutes: promiseStartMinutes(o),
       /* The SAME shape TODAY uses, built by the SAME rule, so the two screens
          cannot drift into showing different facts about one send. */
       acknowledgment: ack ? {
@@ -301,8 +320,19 @@ export const onRequestGet = handler(async (context) => {
     });
   }
   const truncated = matchTotal !== null && matchTotal > out.length;
+  /* EARLIER WORK ABOVE LATER WORK (5.0H.59, Phase 1).
+
+     `ORDER BY o.created_at DESC` is the order a database hands rows back in,
+     not the order a person plans a Saturday in. A delivery promised for
+     tomorrow morning sat below an order typed five minutes ago for three
+     weeks' time. The SQL still selects newest-first so the LIMIT keeps the
+     most recent 200 records, and the LIST is then put into the order the day
+     is actually worked. The COMPLETED tab reverses this on the client, because
+     history reads backwards from now and that was never the defect. */
   return ok({
-    orders: out,
+    orders: sortForActive(out),
+    ordering: 'Active work in delivery order: the day it is for, then promised ' +
+      'times in the order they fall due, then the flexible ones.',
     showing: out.length,
     total_matching: matchTotal,
     truncated,

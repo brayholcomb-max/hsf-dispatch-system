@@ -110,13 +110,25 @@ export async function onboardInventory(db, date, { std = null } = {}) {
   /* ---- WHAT LEFT, per driver, most recent load first ---- */
   const { results: loads = [] } = await db.prepare(
     `SELECT driver_id, route_id, load_index, planned_je, composition_json,
-            truck_id, created_at
+            truck_id, moved_to_truck_id, moved_at, created_at
        FROM route_load_events
       WHERE delivery_date = ? AND event = 'LEFT_BARN'
       ORDER BY driver_id, load_index DESC, created_at DESC`
   ).bind(date).all().catch(() => ({ results: [] }));
 
   /* ---- WOOD DELIBERATELY LOADED SPARE, when somebody said so ---- */
+  /* WHERE THE WOOD IS NOW (5.0H.59, Phase 2A).
+
+     `truck_id` is the truck it was LOADED into and is never rewritten — it is
+     what capacity learning is attributed by, and a load that fitted a Frontier
+     proves nothing about a Silverado. When a driver physically moves the
+     remaining wood into another truck, that is a second fact recorded against
+     the same load, and it is the one that answers "can he serve this customer
+     from what is on board right now". */
+  for (const l of loads) {
+    if (l.moved_to_truck_id) l.truck_id = l.moved_to_truck_id;
+  }
+
   const declaredExtra = new Map();
   {
     const { results = [] } = await db.prepare(

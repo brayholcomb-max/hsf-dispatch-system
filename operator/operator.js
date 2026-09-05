@@ -654,17 +654,9 @@
        single blur. They have completely different consequences: missing a
        preference is worth a text message; missing a promise stops the whole
        day being sent. */
-    var timing = (function () {
-      var parts = [];
-      if (o.time_window) {
-        parts.push(String(o.time_window).toLowerCase() +
-          ' preferred — nice to hit, nothing promised');
-      }
-      if (o.time_commitment) {
-        parts.push('Promised: ' + o.time_commitment);
-      }
-      return parts.join(' · ');
-    })();
+    /* The same defect this file had on the Orders row, fixed the same way and
+       for the same reason. See timingPillHtml. */
+    var timing = timingSays(o);
     return '' +
       '<div class="ordercard' + (opts.selected ? ' sel' : '') + '"' +
         (opts.selectable ? ' data-pick="' + esc(o.id) + '"' : '') +
@@ -1484,6 +1476,47 @@
       esc(nx.recommended_action || ''), actions);
   }
 
+  /* THE ONE THING A CARD SAYS ABOUT TIMING (5.0H.59, Phase 1).
+
+     The server resolves this — functions/_lib/order-chronology.mjs — and sends
+     `timing_state` and `timing_says`. This mirrors the rule only as a fallback
+     for a row that arrived from an older cached response, so a screen mid-
+     upgrade degrades to the same single answer rather than to the old
+     contradiction.
+
+     THE INVARIANT: exactly one of PROMISED / PREFERRED / FLEXIBLE, and the
+     words "nothing promised" can never appear beside the word PROMISED. */
+  function timingSays(o) {
+    if (o && o.timing_says) return o.timing_says;
+    var commitment = String((o && o.time_commitment) || '').trim();
+    if (commitment) return 'PROMISED ' + commitment;
+    var window = String((o && o.time_window) || '').trim();
+    if (window) {
+      /* A bare word is a preference; anything with a clock in it is a promise
+         the planner would honour, and calling that "nothing promised" is the
+         lie this function exists to stop. */
+      return /\d/.test(window)
+        ? 'PROMISED ' + window
+        : 'PREFERRED ' + window.toUpperCase() + ' \u00b7 NOT PROMISED';
+    }
+    return 'FLEXIBLE \u00b7 NOTHING PROMISED';
+  }
+
+  function timingStateOf(o) {
+    if (o && o.timing_state) return o.timing_state;
+    var says = timingSays(o);
+    return says.indexOf('PROMISED ') === 0 ? 'PROMISE'
+      : says.indexOf('PREFERRED') === 0 ? 'PREFERENCE' : 'NONE';
+  }
+
+  function timingPillHtml(o) {
+    var state = timingStateOf(o);
+    var cls = state === 'PROMISE' ? 'pill pill--warn'
+      : state === 'PREFERENCE' ? 'pill' : 'pill pill--quiet';
+    return '<p class="rowcard-meta"><span class="' + cls + '">' +
+      esc(timingSays(o)) + '</span></p>';
+  }
+
   function orderIsActive(o) {
     var st = String(o.order_status || '').toUpperCase();
     if (st === 'COMPLETED' || st === 'CANCELED' || st === 'VOID') return false;
@@ -1543,6 +1576,17 @@
       return [o.customer_name, o.address, o.phone].join(' ').toLowerCase().indexOf(q) !== -1;
     });
 
+    /* THE SERVER ALREADY SENT ACTIVE WORK IN DELIVERY ORDER — earliest day at
+       the top, promised times in the order they fall due. History is the one
+       list that reads backwards from now. */
+    if (tab === 'COMPLETED') {
+      rows = rows.slice().sort(function (a, b) {
+        var ca = String(a.created_at || ''), cb = String(b.created_at || '');
+        if (ca !== cb) return ca > cb ? -1 : 1;
+        return String(a.id || '') < String(b.id || '') ? -1 : 1;
+      });
+    }
+
     var title = el('orderListTitle');
     if (title) title.textContent = tab === 'ACTIVE' ? 'Active orders'
       : (tab === 'COMPLETED' ? 'Completed' : 'All orders');
@@ -1580,19 +1624,21 @@
 
          Same distinction as everywhere else: a preference is what they would
          like, a promise is something HSF agreed to and cannot miss. */
-      (function () {
-        var bits = [];
-        if (o.time_window) {
-          bits.push('<span class="sub">' +
-            esc(String(o.time_window).toLowerCase()) +
-            ' preferred \u2014 nice to hit, nothing promised</span>');
-        }
-        if (o.time_commitment) {
-          bits.push('<span class="pill pill--warn">PROMISED ' +
-            esc(o.time_commitment) + '</span>');
-        }
-        return bits.length ? '<p class="rowcard-meta">' + bits.join(' ') + '</p>' : '';
-      })() +
+      /* ONE TIMING STATE, NEVER TWO (5.0H.59, Phase 1).
+
+         This was two consecutive `if` blocks, not an if/else, and it was
+         defensible when `time_window` held MORNING and `time_commitment` held
+         a real interval — two different kinds of fact. 5.0H.57A then made the
+         form write the SAME clock sentence into both fields, deliberately, so
+         the card and the planner could not disagree. Nobody revisited the
+         renderer, and from that day every windowed order rendered one line
+         saying "5:00am-10:00am preferred — nice to hit, nothing promised"
+         beside "PROMISED 5:00am-10:00am".
+
+         The state is resolved on the server now — see
+         functions/_lib/order-chronology.mjs — so it is mutually exclusive by
+         construction rather than by everyone remembering to write `else`. */
+      timingPillHtml(o) +
       (o.address ? '<p class="rowcard-meta">' + esc(o.address) + '</p>' : '') +
       '<div class="rowcard-actions">' +
         '<button type="button" class="btn btn--quiet btn--sm" data-act="order-edit" data-id="' + esc(o.id) + '">' +

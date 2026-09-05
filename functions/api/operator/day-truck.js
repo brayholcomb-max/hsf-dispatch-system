@@ -29,6 +29,7 @@ import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../_l
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { allTrucksByDriver, dayTruckChoices, readiness } from '../../_lib/trucks.mjs';
+import { recordTruckSwitch, WOOD_ANSWERS } from '../../_lib/truck-switch.mjs';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -137,6 +138,40 @@ export const onRequestPost = handler(async (context) => {
     return badRequest('That truck is not on this driver’s list.');
   }
 
+  /* IS THIS A CHOICE, OR A SWITCH? (5.0H.59, Phase 2A)
+
+     Before the day is approved, picking a truck is just picking a truck. Once
+     the day is sent and the driver has left the barn, changing it is a
+     different event entirely: there is wood in the old truck, a route sized
+     against the old truck's capacity, and customers expecting it.
+
+     The software cannot work out what happened to the wood. Only the person
+     who moved it — or did not — can say. So a switch during a live day must
+     say, and until it does the new truck is treated as carrying nothing that
+     can be promised to anybody. */
+  const prior = await db.prepare(
+    `SELECT truck_id FROM driver_day_truck
+      WHERE delivery_date = ? AND driver_id = ? AND practice_session_id IS NULL`
+  ).bind(date, driverId).first();
+  const changingTruck = !!(prior && prior.truck_id && prior.truck_id !== truckId);
+
+  const switchInfo = changingTruck
+    ? await recordTruckSwitch(db, {
+        date, driverId,
+        fromTruckId: prior.truck_id, toTruckId: truckId,
+        wood: body.wood, transferredJe: body.transferred_je,
+        actorType: 'OPERATOR', actorId, note: body.note
+      })
+    : null;
+
+  if (switchInfo && switchInfo.error) {
+    return badRequest(switchInfo.error, {
+      needs_wood_answer: true,
+      from_truck_id: prior.truck_id, to_truck_id: truckId,
+      answers: WOOD_ANSWERS
+    });
+  }
+
   /* One choice per driver per day: a new answer replaces the old one rather
      than accumulating, so "which truck is he bringing" always has one answer. */
   await db.prepare(
@@ -166,6 +201,15 @@ export const onRequestPost = handler(async (context) => {
     /* Choosing a truck changes what fits, so anything already planned for this
        day is now planned against the wrong vehicle. Said plainly rather than
        left for somebody to discover at the barn. */
-    note: 'Plan the day again if it was already planned — how much fits has changed.'
+    /* A SWITCH SAYS MORE THAN A CHOICE DOES. */
+    switched: switchInfo ? {
+      from_truck_id: switchInfo.from_truck_id,
+      wood: switchInfo.wood,
+      transferred_je: switchInfo.transferred_je,
+      says: switchInfo.says
+    } : null,
+    note: switchInfo
+      ? switchInfo.says
+      : 'Plan the day again if it was already planned — how much fits has changed.'
   });
 });

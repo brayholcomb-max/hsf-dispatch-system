@@ -1,0 +1,244 @@
+/* A CUSTOMER WHO WAS ARRIVED AT AND NEVER FINISHED (5.0H.59, Phase 1).
+
+   WHAT HAPPENED ON SATURDAY 5 SEPTEMBER 2026, read out of production
+   afterwards and not invented for this file:
+
+     08:39  the truck was loaded
+     08:58  the driver left the barn
+     09:03  an ETA went to the first customer
+     09:04  he started driving
+     09:34  he PARKED at the first customer
+     11:56  he loaded a SECOND load at the barn
+     12:24  an ETA went to the second customer
+     12:58  he started driving, and PARKED at the second customer
+     14:38  his phone's last report — sitting on the FIRST customer's card
+
+   He did the whole day. Both customers were driven to and parked at, with a
+   barn reload in between, which is exactly the plan that was sent. And in the
+   database both stops are still PENDING, there is no DELIVERED, no PAYMENT and
+   no COMPLETE on either, no payment row, and $885 of booked work is recorded
+   as having happened to nobody.
+
+   THE APP'S DIAGNOSIS OF THIS WAS WRONG, and that is the defect. TODAY said
+   "Running behind — 320 minutes", because the only question the day knew how
+   to ask was "how does the projection compare to the plan". A number that says
+   LATE sends the owner to ask why somebody is slow. The true sentence is that
+   two deliveries were made and neither was written down, and the question is
+   whether the customers paid.
+
+   SO THERE IS A SECOND KIND OF TRUTH ABOUT A STOP, and it is not about time:
+
+     WORKING       arrived recently, still going. An ordinary delivery.
+     LEFT_OPEN     arrived, nothing since, and the driver has since worked a
+                   LATER customer. He has moved on and left this one unwritten.
+     STALLED       arrived, nothing since, and long enough that somebody should
+                   look — no later customer to prove he moved on.
+     DAY_ENDED     the delivery date has passed and the stop is still open.
+                   The wood almost certainly went; the money certainly did not
+                   get recorded.
+
+   WHAT THIS DELIBERATELY DOES NOT DO: decide that a delivery happened. Only a
+   person can say that, because only a person can ask the customer. It says
+   exactly what the evidence shows and what is unanswered — see
+   functions/api/operator/unfinished.js, which turns each of these into one
+   obligation naming the money at stake. */
+
+/* Events that mean somebody was physically at the customer. ETA_SENT and
+   STARTED_DRIVING are on the way there and are deliberately NOT in this list:
+   a driver who texted an ETA and then had the day fall apart has not arrived,
+   and reporting him as having left a customer open would be a lie. */
+export const ARRIVAL_EVENTS = ['ARRIVED', 'PARKED'];
+
+/* Events that mean the delivery itself is finished, whatever the stop status
+   column happens to say. */
+export const FINISHING_EVENTS = ['COMPLETE', 'DELIVERED'];
+
+/* Events that are the record of an order being called off rather than of work
+   at somebody's house. Kept identical to worked.mjs on purpose. */
+export const NON_WORK_EVENTS = ['CANCELLATION', 'ORDER_CHANGE'];
+
+/* How long after arriving, with nothing since, a stop stops looking like an
+   ordinary delivery in progress. A stacked Junior is about an hour of work, so
+   this is deliberately generous: the point is to catch a day that has gone
+   unrecorded, not to nag a driver who is stacking wood. */
+export const STALLED_AFTER_MINUTES = 150;
+
+export const UNFINISHED_STATES = ['WORKING', 'LEFT_OPEN', 'STALLED', 'DAY_ENDED'];
+
+const minutesBetween = (aIso, bMs) => {
+  const a = Date.parse(aIso);
+  if (!isFinite(a)) return null;
+  return Math.round((bMs - a) / 60000);
+};
+
+/* EVERY STOP ON A DAY THAT WAS ARRIVED AT AND NOT FINISHED.
+
+   One query for the stops and one for their events, because HSF does dozens of
+   deliveries a Saturday and a per-stop round trip would be a per-stop round
+   trip for ever. */
+export async function unfinishedStops(db, { date, now = Date.now(), lookBackDays = 21 } = {}) {
+  const day = String(date || new Date(now).toISOString().slice(0, 10));
+
+  /* A WINDOW, NOT A DAY. Conrad's Saturday was still unrecorded the following
+     morning, and a screen that only ever looks at the selected date would have
+     forgotten it the moment the clock rolled — which is precisely when the
+     money is most likely to be lost. It keeps asking until somebody answers,
+     and it stops at three weeks because beyond that it is an accounting job
+     rather than a thing to do today. */
+  const from = new Date(Date.parse(day + 'T12:00:00Z') - lookBackDays * 86400000)
+    .toISOString().slice(0, 10);
+
+  const { results: stops = [] } = await db.prepare(
+    `SELECT s.id AS stop_id, s.route_id, s.order_id, s.status, s.stop_sequence,
+            r.driver_id, r.route_date, r.version AS route_version,
+            d.display_name AS driver_name,
+            o.customer_name,
+            COALESCE(o.amount_override_cents, o.amount_due_cents, 0) AS due_cents,
+            (SELECT COALESCE(SUM(p.verified_amount_cents), 0)
+               FROM payment_status p WHERE p.route_stop_id = s.id) AS paid_cents
+       FROM route_stops s
+       JOIN routes r ON r.id = s.route_id
+       JOIN orders o ON o.id = s.order_id
+       LEFT JOIN drivers d ON d.id = r.driver_id
+      WHERE r.route_date BETWEEN ? AND ?
+        AND r.status != 'CANCELED'
+        AND r.practice_session_id IS NULL
+        AND (r.data_mode IS NULL OR r.data_mode = 'PRODUCTION')
+        AND s.status NOT IN ('COMPLETE', 'CANCELED')
+        AND o.order_status NOT IN ('CANCELED', 'VOID')
+        AND o.archived_at IS NULL
+      ORDER BY r.route_date, r.driver_id, s.stop_sequence`
+  ).bind(from, day).all();
+
+  if (!stops.length) return [];
+
+  const ids = stops.map((s) => s.stop_id);
+  const placeholders = ids.map(() => '?').join(',');
+  const { results: events = [] } = await db.prepare(
+    `SELECT route_stop_id, event_type, server_received_at
+       FROM completion_events
+      WHERE route_stop_id IN (${placeholders})
+      ORDER BY server_received_at`
+  ).bind(...ids).all();
+
+  const byStop = new Map();
+  for (const e of events) {
+    if (!byStop.has(e.route_stop_id)) byStop.set(e.route_stop_id, []);
+    byStop.get(e.route_stop_id).push(e);
+  }
+
+  /* THE LAST MOMENT ANY WORK HAPPENED ANYWHERE ON EACH DRIVER'S DAY. This is
+     what tells LEFT_OPEN from STALLED: a driver who parked at customer one and
+     then parked at customer two has demonstrably moved on. */
+  const dayKey = (s) => s.driver_id + '|' + s.route_date;
+  const lastSeqWorkedByDriver = new Map();
+  for (const s of stops) {
+    for (const e of (byStop.get(s.stop_id) || [])) {
+      if (NON_WORK_EVENTS.indexOf(e.event_type) !== -1) continue;
+      const k = dayKey(s);
+      const seq = Number(s.stop_sequence) || 0;
+      if ((lastSeqWorkedByDriver.get(k) || 0) < seq) lastSeqWorkedByDriver.set(k, seq);
+    }
+  }
+
+  const today = new Date(now).toISOString().slice(0, 10);
+  const out = [];
+
+  for (const s of stops) {
+    const mine = byStop.get(s.stop_id) || [];
+    const arrival = mine.filter((e) => ARRIVAL_EVENTS.indexOf(e.event_type) !== -1);
+    if (!arrival.length) continue;                     // never got there; not this problem
+    if (mine.some((e) => FINISHING_EVENTS.indexOf(e.event_type) !== -1)) continue;
+
+    const arrivedAt = arrival[0].server_received_at;
+    const lastHere = mine[mine.length - 1].server_received_at;
+    const sinceArrival = minutesBetween(arrivedAt, now);
+    const sinceAnything = minutesBetween(lastHere, now);
+
+    /* Did this driver work a LATER customer after leaving this one? That is the
+       difference between "he is still there" and "he moved on and left it". */
+    const latestSeqWorked = lastSeqWorkedByDriver.get(dayKey(s)) || 0;
+    const movedOn = latestSeqWorked > (Number(s.stop_sequence) || 0);
+
+    const dayIsPast = String(s.route_date) < today;
+
+    let state;
+    if (dayIsPast) state = 'DAY_ENDED';
+    else if (movedOn) state = 'LEFT_OPEN';
+    else if (sinceAnything !== null && sinceAnything >= STALLED_AFTER_MINUTES) state = 'STALLED';
+    else state = 'WORKING';
+
+    const owed = Math.max(0, Number(s.due_cents || 0) - Number(s.paid_cents || 0));
+
+    out.push({
+      stop_id: s.stop_id, route_id: s.route_id, order_id: s.order_id,
+      driver_id: s.driver_id, driver_name: s.driver_name || 'The driver',
+      customer_name: s.customer_name, stop_sequence: s.stop_sequence,
+      route_date: s.route_date, route_version: s.route_version,
+      state,
+      arrived_at: arrivedAt,
+      last_event_at: lastHere,
+      last_event_type: mine[mine.length - 1].event_type,
+      minutes_since_arrival: sinceArrival,
+      minutes_since_anything: sinceAnything,
+      events: mine.map((e) => e.event_type),
+      moved_on_to_a_later_customer: movedOn,
+      /* THE PART THAT COSTS MONEY. A delivery nobody wrote down is a delivery
+         nobody billed for. */
+      due_cents: Number(s.due_cents || 0),
+      paid_cents: Number(s.paid_cents || 0),
+      unrecorded_cents: owed,
+      payment_recorded: Number(s.paid_cents || 0) > 0
+    });
+  }
+  return out;
+}
+
+/* THE SENTENCE A PERSON READS. Deliberately says what is EVIDENCED and what is
+   UNANSWERED, and never guesses which. */
+export function saysAbout(u) {
+  const money = '$' + (u.unrecorded_cents / 100).toFixed(2);
+  const hours = u.minutes_since_arrival === null ? null
+    : Math.round(u.minutes_since_arrival / 60 * 10) / 10;
+
+  if (u.state === 'DAY_ENDED') {
+    return {
+      headline: u.customer_name + ' was never marked delivered',
+      detail: u.driver_name + ' arrived at ' + u.customer_name + ' on ' + u.route_date +
+        ' and the delivery was never finished on the phone. ' +
+        (u.payment_recorded ? 'A payment is recorded.' : money + ' is not recorded as paid.'),
+      action: 'Ask ' + u.driver_name + ' whether the wood went and whether they paid, ' +
+        'then record it under MORE — Record a manual day.'
+    };
+  }
+  if (u.state === 'LEFT_OPEN') {
+    return {
+      headline: u.driver_name + ' moved on with ' + u.customer_name + ' unfinished',
+      detail: u.driver_name + ' arrived at ' + u.customer_name +
+        (hours === null ? '' : ' ' + hours + ' hours ago') +
+        ' and has since worked a later customer without finishing this one. ' +
+        money + ' is not recorded as paid.',
+      action: 'Ring ' + u.driver_name + '. If the wood went, it needs finishing on ' +
+        'his phone or recording here — otherwise nobody has billed for it.'
+    };
+  }
+  if (u.state === 'STALLED') {
+    return {
+      headline: u.driver_name + ' has been at ' + u.customer_name + ' a long time',
+      detail: 'Arrived' + (hours === null ? '' : ' ' + hours + ' hours ago') +
+        ' and nothing has been recorded since. That is either a hard delivery or a ' +
+        'phone that stopped being tapped.',
+      action: 'Ring ' + u.driver_name + '.'
+    };
+  }
+  return {
+    headline: u.driver_name + ' is at ' + u.customer_name,
+    detail: 'Arrived' + (u.minutes_since_arrival === null ? ''
+      : ' ' + u.minutes_since_arrival + ' minutes ago') + '. Normal.',
+    action: null
+  };
+}
+
+/* Only the ones a person should be told about. WORKING is an ordinary delivery
+   and says nothing. */
+export const needsAPerson = (u) => u.state !== 'WORKING';

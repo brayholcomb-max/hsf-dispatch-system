@@ -1241,6 +1241,83 @@
     }
   }
 
+  /* TEXT THIS CUSTOMER (5.0H.59, Phase 1C).
+   *
+   * THE FIELD PROBLEM. A driver taps Share, picks Messages, and gets the
+   * prepared text in a blank message addressed to nobody. Messages has no idea
+   * which customer this is. Going back to HSF to find the number, then back to
+   * Messages, loses the thread — and the driver is standing in somebody's
+   * driveway holding a phone.
+   *
+   * The number was never missing. `s.phone` has been sitting in the same stop
+   * object the screen is already rendering; `shareText` simply took a string
+   * and threw the stop away.
+   *
+   * WHAT APPLE ACTUALLY SUPPORTS. The documented `sms:` URL carries a
+   * RECIPIENT and not a body. `?body=` is an undocumented trick that works on
+   * some versions and silently drops the text on others, and a message that
+   * arrives empty is worse than one that never opened. So HSF does the half
+   * that is guaranteed, in the order that survives either outcome:
+   *
+   *   1. copy the exact approved words to the clipboard FIRST
+   *   2. open Messages addressed to that customer
+   *   3. the driver holds and pastes
+   *
+   * If the copy fails, Messages is NOT opened — an addressed blank message the
+   * driver has to compose from memory is exactly the trap this replaces.
+   *
+   * PRACTICE NEVER OPENS A REAL THREAD. It cannot: the guard is the first line,
+   * before the number is even read. */
+  function textCustomer(phone, text, opts) {
+    opts = opts || {};
+    if (practiceState.active) {
+      toast('PRACTICE — nothing sent. On a route this opens Messages to the customer.');
+      return { opened: false, practice: true };
+    }
+    var digits = telDigits(phone);
+    if (!digits) {
+      /* No number on this stop. Copy anyway and say so plainly: the driver can
+         still send it from wherever they have the number, and a silent no-op
+         would read as a broken button. */
+      copyText(text);
+      toast('Copied. There is no phone number on this stop — tell the Operator.');
+      return { opened: false, reason: 'NO_PHONE' };
+    }
+
+    var go = function () {
+      /* The stop and the step are already in the URL hash, and iOS returns to
+         this page rather than reloading it — so coming back from Messages lands
+         exactly where the driver left. `location.href` rather than window.open:
+         a popup blocker cannot swallow it. */
+      try { window.location.href = 'sms:' + digits; }
+      catch (e) { toast('Could not open Messages. The text is copied — send it by hand.'); }
+    };
+
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        toast('Copied — paste it in Messages');
+        go();
+      }, function () {
+        /* THE ONE CASE WHERE MESSAGES MUST NOT OPEN. */
+        toast('Could not copy the message. Copy it by hand first, then text them.');
+      });
+      return { opened: true, phone_digits: digits.length };
+    }
+
+    copyText(text);
+    go();
+    return { opened: true, phone_digits: digits.length, legacy_copy: true };
+  }
+
+  /* The customer-message row: one dominant action that carries the number, and
+     COPY beside it for a driver who would rather do it their own way. */
+  function textCustomerRow(act, stopId) {
+    return '<div class="btn-row">' +
+      btn('Copy', act + '-copy', 'btn--dark', { id: stopId }) +
+      btn('TEXT CUSTOMER', act + '-text', 'btn--primary', { id: stopId }) +
+      '</div>';
+  }
+
   function shareText(text) {
     if (practiceState.active) {
       toast('PRACTICE — nothing sent. On a route this opens Messages.');
@@ -3293,7 +3370,7 @@
         rereadHtml('Check the name and the arrival time.') +
         '<div class="btn-row" style="margin-top:10px">' +
           btn('Copy', 'prearrival-copy', 'btn--dark', { id: s.id }) +
-          btn('Share', 'prearrival-share', 'btn--primary', { id: s.id }) +
+          btn('TEXT CUSTOMER', 'prearrival-text', 'btn--primary', { id: s.id }) +
         '</div>' +
         checkRow('etaTextSent', 'TAP TO CONFIRM: ETA TEXT SENT', f.etaTextSent, 'flow-absent-check', { data: { id: s.id }, needsNet: true });
     }
@@ -4203,7 +4280,7 @@
           rereadHtml('Check the name and that it matches what you are actually doing.') +
           '<div class="btn-row" style="margin-top:10px">' +
             btn('Copy', 'absent-copy', 'btn--dark', { id: s.id }) +
-            btn('Share', 'absent-share', 'btn--primary', { id: s.id }) +
+            btn('TEXT CUSTOMER', 'absent-text', 'btn--primary', { id: s.id }) +
           '</div>' +
           checkRow('absentTextSent', 'TAP TO CONFIRM: I sent that text', f.absentTextSent, 'flow-absent-check', { data: { id: s.id }, needsNet: true });
       }
@@ -4324,7 +4401,7 @@
         rereadHtml('Check the name and that it matches what you are actually doing.') +
         '<div class="btn-row" style="margin-top:10px">' +
           btn('Copy', 'absent-copy', 'btn--dark', { id: s.id }) +
-          btn('Share', 'absent-share', 'btn--primary', { id: s.id }) +
+          btn('TEXT CUSTOMER', 'absent-text', 'btn--primary', { id: s.id }) +
         '</div>' +
         checkRow('absentTextSent', 'TAP TO CONFIRM: I sent that text', f.absentTextSent, 'flow-absent-check', { data: { id: s.id }, needsNet: true }) +
 
@@ -4649,7 +4726,7 @@
           rereadHtml('Make sure the sentence flows naturally — name, topic, and review link.') +
           '<div class="btn-row" style="margin-top:10px">' +
             btn('Copy', 'thanks-copy', 'btn--dark', { id: s.id }) +
-            btn('Share', 'thanks-share', 'btn--primary', { id: s.id }) +
+            btn('TEXT CUSTOMER', 'thanks-text', 'btn--primary', { id: s.id }) +
           '</div>' +
           checkRow('thankYouSent', 'TAP TO CONFIRM: thank-you sent', f.thankYouSent, 'flow-absent-check', { data: { id: s.id }, needsNet: true }) +
         '</div>' +
@@ -7217,7 +7294,12 @@
     },
 
     'absent-copy': function (d) { var s = getStop(d.id); if (s) copyText(absentCurrentText(s)); },
-    'absent-share': function (d) { var s = getStop(d.id); if (s) shareText(absentCurrentText(s)); },
+    /* The number comes with the action (5.0H.59, Phase 1C). Share is gone from
+       the three customer messages: it opened Messages addressed to nobody. */
+    'absent-text': function (d) {
+      var s = getStop(d.id);
+      if (s) textCustomer(s.phone, absentCurrentText(s), { stopId: s.id, kind: 'ABSENT' });
+    },
 
     'help-copy': function (d) { copyText(currentMsgText()); },
     'help-share': function (d) { shareText(currentMsgText()); },
@@ -7536,7 +7618,9 @@
     'goto-outbox': function () { go('outbox'); },
 
     'prearrival-copy': function (d) { copyBoundTextarea('stop.' + d.id + '.flow.prearrivalText', d.id, 'prearrival'); },
-    'prearrival-share': function (d) { shareBoundTextarea('stop.' + d.id + '.flow.prearrivalText', d.id, 'prearrival'); },
+    'prearrival-text': function (d) {
+      textBoundTextarea('stop.' + d.id + '.flow.prearrivalText', d.id, 'ETA');
+    },
     'prearrival-reset': function (d) {
       withStop(d.id, function (s) { s.flow.prearrivalText = null; });
     },
@@ -7546,7 +7630,9 @@
     },
 
     'thanks-copy': function (d) { copyBoundTextarea('stop.' + d.id + '.flow.thankYouText', d.id, 'thanks'); },
-    'thanks-share': function (d) { shareBoundTextarea('stop.' + d.id + '.flow.thankYouText', d.id, 'thanks'); },
+    'thanks-text': function (d) {
+      textBoundTextarea('stop.' + d.id + '.flow.thankYouText', d.id, 'THANK_YOU');
+    },
 
     'complete-copy': function (d) {
       var s = getStop(d.id);
@@ -7695,6 +7781,16 @@
   function shareBoundTextarea(bind) {
     var ta = document.querySelector('[data-bind="' + bind + '"]');
     if (ta) shareText(ta.value);
+  }
+
+  /* THE EDITED WORDS, TO THE RIGHT CUSTOMER. The driver may have changed the
+     message in the box; what gets copied is what is on the screen, not the
+     template it started as. */
+  function textBoundTextarea(bind, stopId, kind) {
+    var ta = document.querySelector('[data-bind="' + bind + '"]');
+    var s = getStop(stopId);
+    if (!ta || !s) return;
+    textCustomer(s.phone, ta.value, { stopId: stopId, kind: kind });
   }
 
   /* Event delegation. `data-id` is the stop id; checklist item ids ride on
