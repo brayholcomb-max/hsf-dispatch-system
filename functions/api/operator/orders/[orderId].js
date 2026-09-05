@@ -18,6 +18,7 @@ import { getActiveStandards, getStandardsByRev, priceStop } from '../../../_lib/
 import { normalizeItems, writeItemStatements, amountStatement, priceItems,
          readItems, canonicalPricing, itemsFingerprint, itemsSummary } from '../../../_lib/order-items.mjs';
 import { juniorEquivalent } from '../../../_lib/optimizer/adapter.mjs';
+import { validateDeliveryWindow } from '../../../_lib/delivery-window.mjs';
 
 const EDITABLE = [
   'customer_name', 'title', 'phone', 'email', 'address', 'package', 'service',
@@ -172,6 +173,34 @@ export const onRequestPatch = handler(async (context) => {
     }
     fields[key] = v;
   }
+  /* THE DELIVERY WINDOW, CHECKED AGAINST WHAT THE ORDER WILL BE (5.0H.58, Phase 2).
+
+     Checked after the field loop so it sees the values this edit is actually
+     writing, and merged with what is already on file so "make it 2 to 2:10"
+     is judged against the packages the order really has — not against nothing
+     because the edit did not mention them.
+
+     A refusal writes nothing. The revision does not move, the plan built on
+     the old window stays valid, and the typed text comes back so the form can
+     put the sentence beside the box. */
+  const windowOpts = {
+    items: pendingItems || undefined,
+    package: fields.package !== undefined ? fields.package : before.package,
+    service: fields.service !== undefined ? fields.service : before.service
+  };
+  for (const key of ['time_commitment', 'time_window']) {
+    if (fields[key] === undefined) continue;
+    const raw = fields[key];
+    if (raw === null || String(raw).trim() === '') continue;
+    const v = validateDeliveryWindow(raw, windowOpts);
+    if (!v.ok) {
+      return badRequest(v.says,
+        { field: v.field, on: key, reason: v.code, entered: v.text });
+    }
+    /* Stored in the one shape the planner reads exactly as written. */
+    if (v.canonical) fields[key] = v.canonical;
+  }
+
   /* An override needs a reason, so a mystery number never appears later. */
   if (fields.amount_override_cents !== undefined && fields.amount_override_cents !== null) {
     const reason = fields.amount_override_reason || before.amount_override_reason;

@@ -1142,3 +1142,17 @@ body.mp-body-locked { overflow: hidden; }
   border-left: 4px solid var(--bad, #ba0c2f);
   background: color-mix(in srgb, var(--bad, #ba0c2f) 7%, transparent);
 }
+
+/* THE DELIVERY-WINDOW SENTENCE (5.0H.58, Phase 2).
+   Under the two time boxes, saying back what was entered in the words a person
+   would use — so a mis-set AM/PM is caught before the save, not after it. It
+   wraps rather than truncates: this line is the whole point of the control, and
+   a promise cut off mid-sentence is worse than no promise. */
+.twin-preview {
+  margin: 8px 0 0; padding: 0;
+  font-size: 14px; line-height: 1.45; font-weight: 600;
+  color: var(--ink, #14181f);
+  overflow-wrap: anywhere; word-break: break-word;
+}
+.twin-preview:empty { display: none; }
+.twin-preview--bad { color: var(--brand, #b3122b); font-weight: 700; }

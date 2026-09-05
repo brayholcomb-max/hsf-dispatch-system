@@ -1559,15 +1559,15 @@
           var st = (window.HSF && HSF.shared && HSF.shared.status) ? HSF.shared.status() : null;
           if (!st) return '';
           if (!st.paired) {
-            /* 5.0H.14: no code, anywhere. Type your name at the top of this
-               screen, ask for access, and the Operator approves this phone. */
+            /* 5.0H.58: choosing a name at the top of this screen IS the whole
+               setup. No code, no request, nobody to approve it. */
             return '<div class="card card--brand">' +
-              '<div class="card-head"><h3>Connect this phone</h3>' +
-                '<span class="pill pill--warn">NOT CONNECTED</span></div>' +
-              '<p class="small muted">Type your name at the top of this screen and tap ' +
-                'REQUEST ACCESS. The Operator approves this phone from theirs. Once it is ' +
-                'connected your assigned route arrives on its own — you never type a ' +
-                'customer in by hand, and you never type a code.</p>' +
+              '<div class="card-head"><h3>This phone is not set up yet</h3>' +
+                '<span class="pill pill--warn">NO NAME CHOSEN</span></div>' +
+              '<p class="small muted">Choose your name at the top of this screen. ' +
+                'That sets the phone up as yours, and your assigned route arrives on ' +
+                'its own — you never type a customer in by hand, and you never type a ' +
+                'code.</p>' +
             '</div>';
           }
           return '<div class="card">' +
@@ -1803,6 +1803,19 @@
   /* ---------- Home ---------- */
 
   /* One-tap interruption recovery: back to exactly where the driver was. */
+  /* A CUSTOMER WHO IS PART WAY THROUGH (5.0H.58, Phase 1).
+
+     The same test the resume card uses: a stop still PENDING whose service has
+     actually started. Anything before that — reading the card, driving there,
+     parking — is not work in progress and the logo may leave it freely. */
+  function midDeliveryStop() {
+    if (route.name !== 'stop' && route.name !== 'stops') return null;
+    var open = shift.stops.filter(function (s) {
+      return s.status === 'PENDING' && s.flow && s.flow.serviceStartedAt;
+    });
+    return open.length ? open[0] : null;
+  }
+
   function resumeCardHtml() {
     var inProgress = shift.stops.filter(function (s) {
       return s.status === 'PENDING' && s.flow.serviceStartedAt;
@@ -6165,10 +6178,15 @@
     'shared-recover': function () { if (window.HSF && HSF.shared) HSF.shared.recover(); },
     'shared-recover-dismiss': function () { if (window.HSF && HSF.shared) HSF.shared.dismissRecovery(); },
 
-    /* 5.0E — name first, then an Operator approves this phone.
-       5.0H.11 — the name is TYPED, not chosen from a roster dropdown. */
+    /* 5.0H.58 — CHOOSING A NAME PAIRS THE PHONE. The dropdown reports through
+       its own `change` listener in driver-shared.mjs, not through this table,
+       because a <select> is not a click. What is left here is the one recovery
+       action for a name the list does not have, and the way out of a wrong
+       choice. `shared-pick-name` is kept so a phone still running the previous
+       cached page — the type-ahead, whose buttons carry that action — is not
+       dead in the hand of somebody at the barn until the update reaches it. */
     'shared-pick-name': function (d) {
-      if (window.HSF && HSF.shared) HSF.shared.pickName(d.driver);
+      if (window.HSF && HSF.shared && HSF.shared.pairAs) HSF.shared.pairAs(d.driver);
     },
     'shared-clear-name': function () { if (window.HSF && HSF.shared) HSF.shared.clearName(); },
     'shared-ask-to-be-added': function () { if (window.HSF && HSF.shared) HSF.shared.askToBeAdded(); },
@@ -6255,7 +6273,8 @@
     'shared-unpair': function () {
       openModal({
         title: 'Unpair this phone?',
-        bodyHtml: '<p>The route already downloaded stays on the phone. You will need a new code from the Operator to reconnect.</p>',
+        bodyHtml: '<p>The route already downloaded stays on the phone. To use it again, ' +
+          'choose your name on the setup screen.</p>',
         confirmLabel: 'Unpair', danger: true,
         onConfirm: function () { if (window.HSF && HSF.shared) HSF.shared.unpair(); closeModal(); render(); }
       });
@@ -7739,6 +7758,49 @@
   });
 
   el('backBtn').addEventListener('click', goBack);
+
+  /* THE LOGO IS THE WAY HOME (5.0H.58, Phase 1).
+   *
+   * A driver who has wandered into SOP reference, the map, resources or
+   * settings has no obvious way back to the one thing they are doing, and the
+   * back arrow only helps if they remember how many screens deep they went.
+   * Tapping the mark is what everybody already tries.
+   *
+   * IT IS DELIBERATELY NOT A data-act. The click delegation above ends every
+   * action with saveShift() and a server checkpoint. Navigation is not work,
+   * and a tap on a logo must not write a progress record, a route event, a
+   * payment, a location fix or a learning observation. A direct listener, like
+   * the back arrow's, touches none of that.
+   *
+   * AND IT NEVER LEAVES A CUSTOMER HALF-DONE. Mid-delivery the screen holds
+   * the only copy of a decision the driver has made but not yet finished — so
+   * from a stop that is under way it asks first, and the answer that leaves
+   * the screen still throws nothing away: progress lives in `shift`, which is
+   * already saved, and RESUME on the home screen brings them straight back. */
+  var mark = el('appbarMark');
+  if (mark) {
+    mark.setAttribute('role', 'button');
+    mark.setAttribute('tabindex', '0');
+    mark.setAttribute('aria-label', 'Home');
+    var goHomeFromLogo = function () {
+      if (route.name === 'home') return;
+      var s = midDeliveryStop();
+      if (!s) { go('home'); return; }
+      openModal({
+        title: 'Go back to the main screen?',
+        bodyHtml: '<p>You are part way through <strong>' + esc(s.name || 'this customer') +
+          '</strong>. Nothing is lost — RESUME on the main screen brings you back to ' +
+          'exactly this step.</p>',
+        confirmLabel: 'GO TO MAIN SCREEN',
+        cancelLabel: 'STAY HERE',
+        onConfirm: function () { closeModal(); go('home'); }
+      });
+    };
+    mark.addEventListener('click', goHomeFromLogo);
+    mark.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goHomeFromLogo(); }
+    });
+  }
   el('operatorBtn').addEventListener('click', function () { go('operator'); });
   var resBtn = el('resourcesBtn');
   if (resBtn) resBtn.addEventListener('click', function () { go('resources'); });

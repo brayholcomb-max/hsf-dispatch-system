@@ -113,7 +113,8 @@ export const onRequestPost = handler(async (context) => {
   }
   if (isExpired(row)) {
     await db.prepare(`UPDATE ${table} SET status = 'EXPIRED' WHERE id = ?`).bind(requestId).run();
-    return fail(410, 'EXPIRED', 'That request expired. Ask them to tap REQUEST ACCESS again.');
+    return fail(410, 'EXPIRED', 'That pairing is finished. Ask them to choose their name ' +
+      'again on the phone.');
   }
 
   const ts = nowIso();

@@ -37,7 +37,9 @@ export const onRequestGet = handler(async (context) => {
     ).all();
     return ok({
       drivers: results.map((d) => ({ driver_id: d.id, display_name: d.display_name })),
-      note: 'Choosing a name only creates a request. An Operator has to approve this phone.'
+      note: 'Choosing a name sets that phone up as that driver, on the spot. No approval, ' +
+        'no code, no waiting. The Operator sees every paired phone on their Drivers list and ' +
+        'can revoke any of them with one tap.'
     });
   }
 

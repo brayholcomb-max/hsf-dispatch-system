@@ -9,6 +9,24 @@ import { newId, nowIso, audit, centsFromDollarString, auditStatement } from './d
 import { classifyIncoming, canonicalKeyFor, rawFingerprint } from './canonical.mjs';
 import { itemsSummary } from './order-items.mjs';
 import { getActiveStandards, priceStop } from './standards.mjs';
+import { validateDeliveryWindow } from './delivery-window.mjs';
+
+/* THE DELIVERY WINDOW ON A PAYLOAD, CHECKED ONCE (5.0H.58, Phase 2).
+
+   Both `time_commitment` — the field the planner reads — and `time_window`
+   carry the same clock sentence since 5.0H.57A, so both are checked. A
+   contradiction in either is a refusal rather than a value that gets stored
+   and then silently dropped by the parser downstream. */
+export function windowVerdictFor(p) {
+  const opts = { items: p.items, package: p.package, service: p.service };
+  for (const field of ['time_commitment', 'time_window']) {
+    const raw = p[field];
+    if (raw === undefined || raw === null || String(raw).trim() === '') continue;
+    const v = validateDeliveryWindow(raw, opts);
+    if (!v.ok) return { ...v, on: field };
+  }
+  return null;
+}
 
 /* Candidate window for duplicate comparison.
    Deliberately fetched and filtered in JS rather than matched in SQL: HSF does
@@ -114,6 +132,32 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
                                      buildExtraStatements = null) {
   const fields = fieldsFromPayload(payload);
 
+  /* THE WINDOW IS SETTLED BEFORE ANYTHING IS WRITTEN (5.0H.58, Phase 2).
+
+     A window this validator accepts is stored in the one shape parseCommitment
+     reads exactly as written — so "1-9pm" from a sheet becomes "1:00pm-9:00pm"
+     and the planner honours it, rather than the planner and the card reading
+     the same cell two different ways. One it refuses is not stored at all; see
+     the review flag below. */
+  const windowRefusedFor = windowVerdictFor({
+    time_commitment: fields.time_commitment, time_window: fields.time_window,
+    items: payload.items, package: fields.package, service: fields.service
+  });
+  if (windowRefusedFor) {
+    const words = String(windowRefusedFor.text || '').trim();
+    fields.time_commitment = null;
+    fields.time_window = null;
+    const carried = 'Customer\'s delivery time as it arrived: "' + words + '" (needs checking).';
+    fields.notes = fields.notes ? fields.notes + ' · ' + carried : carried;
+  } else {
+    for (const f of ['time_commitment', 'time_window']) {
+      if (fields[f] === null || fields[f] === undefined || String(fields[f]).trim() === '') continue;
+      const v = validateDeliveryWindow(fields[f],
+        { items: payload.items, package: fields.package, service: fields.service });
+      if (v.ok && v.canonical) fields[f] = v.canonical;
+    }
+  }
+
   /* A WEBSITE ORDER ARRIVES WITH NO PRICE ON IT (5.0H.23, Part 6).
 
      Customers do not type a price into a form, so the payload carries none and
@@ -214,6 +258,22 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
   /* An order taken without contact details is flagged so it surfaces for
      review rather than sitting quietly incomplete. */
   let reviewReasonExtra = null;
+
+  /* A CONTRADICTORY WINDOW ON AN IMPORTED ROW (5.0H.58, Phase 2).
+
+     An Operator typing a reversed window gets it back to fix. A row arriving
+     from a website form has nobody standing at the screen, and dropping the
+     whole customer over a bad time would lose real money. So the customer is
+     imported, the contradiction is NOT stored as a promise the planner would
+     have silently ignored anyway, the words are kept in the notes where a
+     person can read them, and the order is flagged for review. */
+  if (windowRefusedFor) {
+    reviewFlag = 1;
+    reviewReasonExtra = [reviewReasonExtra,
+      'The delivery time on this row does not make sense: "' + windowRefusedFor.text + '". ' +
+      windowRefusedFor.says + ' It was not saved as a promise — set the times on the order.']
+      .filter(Boolean).join(' · ');
+  }
   if (payload.contact_details_pending === true &&
       !String(payload.phone || '').trim() && !String(payload.address || '').trim()) {
     reviewFlag = 1;

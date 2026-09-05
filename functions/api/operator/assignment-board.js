@@ -30,6 +30,7 @@ import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
 import { readinessForDrivers } from '../../_lib/readiness.mjs';
 import { packLoads } from '../../_lib/loads.mjs';
 import { checkCommitments } from '../../_lib/commitments.mjs';
+import { validateDeliveryWindow } from '../../_lib/delivery-window.mjs';
 import { DRIVES_SQL_BARE } from '../../_lib/roles.mjs';
 import { serviceMinutesForItems, serviceMinutesFor, defaultAssumptions, juniorEquivalent }
   from '../../_lib/optimizer/adapter.mjs';
@@ -511,7 +512,36 @@ export const onRequestGet = handler(async (context) => {
     }
   }
 
+  /* A WINDOW THAT CONTRADICTS ITSELF BLOCKS THE DAY (5.0H.58, Phase 2).
+
+     Not a warning, and not the same thing as a commitment nobody could parse.
+     "When the kids are home" is words a person should read; "not before 9 PM,
+     not after 1 PM" is a promise no route can keep, and the planner's answer
+     to it was to plan the customer as though they had said nothing at all.
+     Named here, so Harlan sees it on the board before he approves rather than
+     discovering it when a driver is in the driveway. */
+  const impossibleWindows = [];
+  for (const c of cards) {
+    if (c.state === 'CANCELED') continue;
+    const w = validateDeliveryWindow(c.time_commitment,
+      { service_minutes: c.service_minutes });
+    if (w.ok) continue;
+    impossibleWindows.push({
+      order_id: c.order_id, customer_name: c.customer_name,
+      text: w.text, reason: w.code, says: w.says
+    });
+  }
+
   const dayBlockers = [];
+
+  for (const w of impossibleWindows) {
+    dayBlockers.push({ kind: 'TIME_COMMITMENT_IMPOSSIBLE',
+      order_id: w.order_id, customer_name: w.customer_name,
+      what: w.customer_name + ' has a delivery time no route can keep: "' + w.text + '"',
+      who: w.customer_name,
+      action: w.says });
+  }
+
 
   /* CAPACITY IS THE LOUDEST BLOCKER, WITH THE MONEY ON IT (5.0H.20, Parts 5, 9).
 
@@ -616,6 +646,8 @@ export const onRequestGet = handler(async (context) => {
       /* A commitment nobody could parse is NOT a satisfied commitment. It is
          reported so a person reads the words the customer was given. */
       commitments_not_understood: unparsedCommitments,
+      /* Distinct from the above: these are contradictions, not wording. */
+      impossible_windows: impossibleWindows,
       commitment_basis: 'Arrival times are estimated from the workload model — ' +
         'service time per stop, nominal minutes between houses, and the barn ' +
         'reload. There is no map or traffic in this.',

@@ -11,7 +11,7 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { normalizeItems, writeItemStatements, amountStatement, priceItems,
          itemsSummary, canonicalPricing, readItems, itemsFingerprint } from '../../_lib/order-items.mjs';
 import { operatorGuard, OPERATOR_ACTOR } from '../../_lib/auth.mjs';
-import { importRawOrder, validateOrderPayload } from '../../_lib/orders.mjs';
+import { importRawOrder, validateOrderPayload, windowVerdictFor } from '../../_lib/orders.mjs';
 import { raise, raiseStatement } from '../../_lib/obligations.mjs';
 import { dollarStringFromCents } from '../../_lib/db.mjs';
 import { getActiveStandards, getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
@@ -25,6 +25,19 @@ export const onRequestPost = handler(async (context) => {
   if (body === null) return badRequest('Body is not valid JSON');
   const invalid = validateOrderPayload(body);
   if (invalid) return badRequest(invalid);
+
+  /* A DELIVERY WINDOW THAT CONTRADICTS ITSELF IS NEVER SAVED (5.0H.58, Phase 2).
+
+     Before this, "not before 9 PM, not after 1 PM" was stored happily and then
+     dropped by the parser, so the card showed a promise the route knew nothing
+     about. The refusal names the field so the form can put the sentence beside
+     the box the person has to change, and carries the typed text back so
+     nothing they entered is lost. */
+  const badWindow = windowVerdictFor(body);
+  if (badWindow) {
+    return badRequest(badWindow.says,
+      { field: badWindow.field, on: badWindow.on, reason: badWindow.code, entered: badWindow.text });
+  }
 
   /* MIXED ITEMS (0018): a request may carry items[] — the canonical package
      lines. They are validated BEFORE the order is created, written through the

@@ -9,9 +9,9 @@
    made:
 
      CONNECT   — this is someone already on the roster, under a name they typed
-                 differently. Closes the task. Mints NOTHING: the phone still
-                 has to go through the ordinary REQUEST ACCESS approval, which
-                 is the only path that has ever issued a credential.
+                 differently. Closes the task. Mints NOTHING: the driver still
+                 chooses their name on the phone, which is the only path that
+                 has ever issued a credential.
      CREATE    — a genuinely new person. Creates the driver with the minimum
                  safe fields and closes the task. Also mints nothing.
      DENY      — closes the task with a reason. The phone is told nothing
@@ -54,8 +54,8 @@ export const onRequestGet = handler(async (context) => {
       };
     }),
     actions: ['CONNECT', 'CREATE', 'DENY'],
-    note: 'None of these gives the phone access. The phone still has to REQUEST ACCESS ' +
-      'and be approved in the normal way.'
+    note: 'None of these gives the phone access by itself. Once the name is on the Driver ' +
+      'list, the driver chooses it on their phone and that sets the phone up.'
   });
 });
 
@@ -155,7 +155,7 @@ export const onRequestPost = handler(async (context) => {
     granted_access: false,
     note: action === 'DENY'
       ? 'Closed. Nothing was created and nothing was granted.'
-      : 'Done. This phone still has to tap REQUEST ACCESS and be approved — ' +
-        'nothing here gave it access.'
+      : 'Done. Nothing here gave that phone access — the driver chooses their name on ' +
+        'the phone, and that is what sets it up.'
   });
 });

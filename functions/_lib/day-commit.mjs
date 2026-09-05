@@ -43,6 +43,7 @@ import { juniorEquivalent, defaultAssumptions, serviceMinutesForItems,
 import { packLoads } from './loads.mjs';
 import { isWorked, isCanceled, workEventCountSql } from './worked.mjs';
 import { checkCommitments, OPERATING_DAY_START, OPERATING_DAY_END } from './commitments.mjs';
+import { validateDeliveryWindow } from './delivery-window.mjs';
 import { getActiveStandards, priceStop } from './standards.mjs';
 
 /* THE APPROVED TIMES, CHECKED BEFORE THEY ARE FROZEN (5.0H.44).
@@ -600,6 +601,32 @@ export async function preflight(db, { date, assignments, manual = false }) {
           ', and this plan reaches them at about ' + c.estimated_arrival + '.',
         why: check.basis,
         action: c.fix });
+    }
+    /* A WINDOW THAT CONTRADICTS ITSELF IS NOT A WARNING (5.0H.58, Phase 2).
+
+       "Not before 9 PM, not after 1 PM" cannot be kept by any route, and the
+       parser's answer to it was silence — commitmentInterval returned null and
+       the solver planned the customer as though they had said nothing. It then
+       landed here as TIME_COMMITMENT_NOT_UNDERSTOOD, a warning nothing reads,
+       and the day was approved.
+
+       Since this pass no door writes one, so this can only be a row that
+       predates the validator or arrived around it. It is refused BY NAME, and
+       kept distinct from a genuine sentence a customer wrote — "when the kids
+       are home" is not a contradiction, it is words, and it stays a warning. */
+    for (const o of mine) {
+      const w = validateDeliveryWindow(o.time_commitment,
+        { service_minutes: pfMinutes(o), package: o.package, service: o.service });
+      if (w.ok) continue;
+      problems.push({ kind: 'TIME_COMMITMENT_IMPOSSIBLE',
+        order_id: o.id, customer_name: o.customer_name,
+        driver_id: a.driver_id,
+        what: o.customer_name + ' has a delivery time no route can keep: "' +
+          (w.text || o.time_commitment) + '". ' + w.says,
+        why: 'A window that closes before it opens is not a promise anyone can keep, ' +
+          'and planning around it silently is how a customer gets a delivery in the ' +
+          'hours they ruled out.',
+        action: 'Open the order and set the two times the right way round.' });
     }
     for (const u of check.unknown) {
       warnings.push({ kind: 'TIME_COMMITMENT_NOT_UNDERSTOOD',

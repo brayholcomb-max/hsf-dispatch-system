@@ -1751,6 +1751,18 @@
           if (editor.isEmpty()) {
             return Promise.reject(new Error('An order needs at least one package.'));
           }
+          /* THE WINDOW IS SETTLED BEFORE ANYTHING IS SENT (5.0H.58, Phase 2).
+             A reversed pair is refused here, beside the box, with nothing
+             saved and both typed values still on screen. */
+          var wv = windowVerdict(val('o_from'), val('o_to'));
+          if (!wv.ok) {
+            markMissing([{ field: wv.field === 'from' ? 'o_from' : 'o_to', says: wv.says }]);
+            paintWindowPreview('o_from', 'o_to');
+            var we = new Error(wv.says);
+            we.handled = true;
+            return Promise.reject(we);
+          }
+          markMissing([]);
           var payload = {
             /* The revision this form was opened at. If someone else saved in
                the meantime the server refuses the whole edit and says RELOAD
@@ -1781,6 +1793,12 @@
           }
           if (state.online === false) return Promise.reject(new Error('OFFLINE — nothing was sent. Your edits are still on screen.'));
           return api('/operator/orders/' + orderId, { method: 'PATCH', body: payload })
+            .catch(function (err) {
+              /* A refusal that names one of the two time boxes is shown there
+                 rather than as a sentence under the button. */
+              if (markServerField(err, 'o_from', 'o_to')) { err.handled = true; }
+              throw err;
+            })
             .then(function (res) {
               toast(res.corrected_record ? 'Correction saved and logged' : 'Saved');
               /* A CANCELLATION IS NOT JUST A SAVE (5.0H.21).
@@ -1991,6 +2009,14 @@
           newEditor.render();
           return Promise.reject(new Error('Fix the package line marked in red, then create the order.'));
         }
+        var nwv = windowVerdict(val('n_from'), val('n_to'));
+        if (!nwv.ok) {
+          markMissing([{ field: nwv.field === 'from' ? 'n_from' : 'n_to', says: nwv.says }]);
+          paintWindowPreview('n_from', 'n_to');
+          var nwe = new Error(nwv.says);
+          nwe.handled = true;
+          return Promise.reject(nwe);
+        }
         var body = {
           source_type: 'MANUAL',
           /* One id per open form. A double-tapped CREATE, or a retry after the
@@ -2035,7 +2061,12 @@
         }
         markMissing([]);
         if (state.online === false) return Promise.reject(new Error('OFFLINE — the order was NOT sent. It is kept as a draft.'));
-        return api('/operator/orders', { method: 'POST', body: body }).then(function (res) {
+        return api('/operator/orders', { method: 'POST', body: body })
+          .catch(function (err) {
+            if (markServerField(err, 'n_from', 'n_to')) { err.handled = true; }
+            throw err;
+          })
+          .then(function (res) {
           toast(res.decision === 'DUPLICATE'
             ? 'Detected as a duplicate and attached to the existing order'
             : 'Order created');
@@ -8913,6 +8944,24 @@
     });
 
     document.body.appendChild(back);
+
+    /* THE LIVE WINDOW SENTENCE (5.0H.58, Phase 2). Every sheet that carries a
+       pair of delivery-time boxes gets the same behaviour without each one
+       having to remember to ask for it: the preview under the boxes repaints
+       on every keystroke, so a mis-set AM/PM is visible while the person is
+       still looking at the field. */
+    [['n_from', 'n_to'], ['o_from', 'o_to']].forEach(function (pair) {
+      var a = back.querySelector('#' + pair[0]), b = back.querySelector('#' + pair[1]);
+      if (!a && !b) return;
+      var repaint = function () { paintWindowPreview(pair[0], pair[1]); };
+      [a, b].forEach(function (node) {
+        if (!node) return;
+        node.addEventListener('input', repaint);
+        node.addEventListener('change', repaint);
+      });
+      repaint();
+    });
+
     if (opts.focus) {
       var f = back.querySelector(opts.focus);
       if (f) setTimeout(function () { f.focus(); }, 60);
@@ -9038,6 +9087,7 @@
           '<label class="field"><span>Not after</span>' +
             '<input type="time" id="' + idTo + '" value="' + esc(f.to) + '"></label>' +
         '</div>' +
+        '<p class="twin-preview" id="' + idFrom + '_preview"></p>' +
         (f.other
           ? '<p class="sub twin-other"><strong>This customer said:</strong> ' + esc(f.other) +
             '<br>Leave the boxes blank to keep those words, or set times to replace them.</p>'
@@ -9048,6 +9098,96 @@
 
   /* What to save. `keepIfBlank` is the customer's existing words: two empty
      boxes mean "unchanged", never "delete what they told us". */
+  /* THE SAME RULE, ON THE SCREEN, BEFORE THE SAVE (5.0H.58, Phase 2).
+
+     The server is the authority — functions/_lib/delivery-window.mjs — and it
+     refuses a contradictory window at every door. This is the same structural
+     rule said instantly, beside the box, so a person is not told what they
+     typed was wrong only after a round trip. Anything only the server can
+     judge (how long this delivery takes) still comes back from the server and
+     is placed against the same box by markServerField().
+
+     WHAT IT MUST NEVER DO: swap the two times, or move the later one into
+     tomorrow. Both are ways of pretending to understand a contradiction. */
+  function windowMinutesOf(hhmm) {
+    var m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+    if (!m) return null;
+    var h = Number(m[1]), mm = Number(m[2]);
+    if (!isFinite(h) || h < 0 || h > 23 || mm < 0 || mm > 59) return null;
+    return h * 60 + mm;
+  }
+  function windowWords(mins) {
+    if (mins === null) return '';
+    var h = Math.floor(mins / 60), m = mins % 60;
+    var ap = h >= 12 ? 'PM' : 'AM';
+    var h12 = h % 12 === 0 ? 12 : h % 12;
+    return h12 + ':' + String(m).padStart(2, '0') + ' ' + ap;
+  }
+  function windowShort(mins) { return windowWords(mins).replace(':00 ', ' '); }
+
+  var DAY_OPEN = 6 * 60, DAY_SHUT = 20 * 60;
+
+  function windowVerdict(from, to) {
+    var a = windowMinutesOf(from), b = windowMinutesOf(to);
+    if (a !== null && b !== null) {
+      if (a === b) {
+        return { ok: false, field: 'to',
+          says: 'Latest time must be after earliest time. Both are ' + windowShort(a) +
+                ' — a delivery needs time between them.' };
+      }
+      if (b < a) {
+        return { ok: false, field: 'to',
+          says: 'Latest time must be after earliest time. For ' + windowShort(b) + '\u2013' +
+                windowShort(a) + ', enter ' + windowShort(b) + ' first.' };
+      }
+      return { ok: true, preview: 'Deliver between ' + windowWords(a) + ' and ' + windowWords(b) };
+    }
+    if (a !== null) {
+      if (a >= DAY_SHUT) {
+        return { ok: false, field: 'from',
+          says: 'After ' + windowShort(a) + ' leaves no delivery time that day. HSF delivers ' +
+                'between ' + windowShort(DAY_OPEN) + ' and ' + windowShort(DAY_SHUT) + '.' };
+      }
+      return { ok: true, preview: 'Deliver after ' + windowWords(a) };
+    }
+    if (b !== null) {
+      if (b <= DAY_OPEN) {
+        return { ok: false, field: 'to',
+          says: 'Before ' + windowShort(b) + ' leaves no delivery time that day. HSF delivers ' +
+                'between ' + windowShort(DAY_OPEN) + ' and ' + windowShort(DAY_SHUT) + '.' };
+      }
+      return { ok: true, preview: 'Deliver before ' + windowWords(b) };
+    }
+    return { ok: true, preview: '' };
+  }
+
+  /* THE SENTENCE UNDER THE TWO BOXES. It says back what was entered, in the
+     words a person would use, so a mis-set AM/PM is visible before saving. */
+  function paintWindowPreview(idFrom, idTo) {
+    var out = document.getElementById(idFrom + '_preview');
+    if (!out) return;
+    var v = windowVerdict(val(idFrom), val(idTo));
+    if (!v.ok) {
+      out.className = 'twin-preview twin-preview--bad';
+      out.textContent = v.says;
+      return;
+    }
+    out.className = 'twin-preview';
+    out.textContent = v.preview || 'Any time that day.';
+  }
+
+  /* A SERVER REFUSAL THAT NAMES A BOX GOES BESIDE THAT BOX. `from`/`to` are
+     what the API calls the two ends; the sheet knows its own element ids. */
+  function markServerField(err, idFrom, idTo) {
+    var e = err && err.payload && err.payload.error;
+    if (!e || !e.field) return false;
+    var id = e.field === 'from' ? idFrom : (e.field === 'to' ? idTo : null);
+    if (!id || !document.getElementById(id)) return false;
+    markMissing([{ field: id, says: e.message || 'Check this time.' }]);
+    paintWindowPreview(idFrom, idTo);
+    return true;
+  }
+
   function timeWindowValue(idFrom, idTo, keepIfBlank) {
     var text = timeWindowText(val(idFrom), val(idTo));
     if (text) return text;

@@ -49,21 +49,36 @@ const opJs = read('operator/operator.js');
 const opHtml = read('operator/index.html');
 
 ok('the Driver app leads with WHO ARE YOU?', /WHO ARE YOU\?/.test(shared));
-ok('and offers REQUEST ACCESS', /REQUEST ACCESS/.test(shared));
-ok('and says plainly that a name alone opens nothing',
-  /Typing your name does not open anything on its own/.test(shared));
-/* 5.0H.11, Gate 4: the roster dropdown is gone. Asserted as an absence, and
-   with the specific properties the typed flow has to keep. */
-ok('the roster dropdown is gone', !/TAP TO CHOOSE YOUR NAME/.test(shared) &&
-  !/id="driverPick"/.test(shared));
-ok('replaced by one typed name field', /Type your first and last name/.test(shared) &&
-  /id="driverName"/.test(shared));
-ok('with an accessible list of matches',
-  /role="listbox"/.test(shared) && /role="option"/.test(shared));
-ok('nothing auto-selects — a match is always a tap',
-  /shared-pick-name/.test(shared));
-ok('and an unlisted name has a real next step',
-  /not on the Driver list yet/.test(shared) && /shared-ask-to-be-added/.test(shared));
+
+/* 5.0H.58, Phase 1: THE OWNER OVERRULED THE TYPE-AHEAD.
+ *
+ * What this block used to assert was 5.0H.11's answer to a real complaint —
+ * a <select> holding every active driver is a spinning wheel of other
+ * people's names. The owner has since watched drivers use it and decided the
+ * other way: a dozen names is a list, not a wheel, and a fifteen-year-old
+ * with cold hands would rather scroll than spell. The requirement is now one
+ * dropdown, one tap, no confirmation and nobody to approve it.
+ *
+ * So the assertions are inverted rather than deleted. The dropdown is
+ * REQUIRED, and the vocabulary of approval is the thing asserted absent —
+ * the full banned-copy scan lives in pairing-is-one-tap.test.mjs. */
+ok('the dropdown is the control', /<select id="driverPick"/.test(shared));
+ok('and it invites a tap rather than a spelling',
+  /Tap here and choose your name/.test(shared));
+ok('choosing a name is stated to be the whole setup',
+  /Choose your name\. That sets this phone up/.test(shared));
+ok('THIS IS ME is gone — a name is not confirmed twice',
+  !/>THIS IS ME</.test(shared));
+/* Comments are stripped first: a comment describing the flow that was
+   replaced is the whole job of a comment, and asserting against the raw file
+   would forbid the code from explaining itself. Only what a driver can read
+   is checked here — and exhaustively in pairing-is-one-tap.test.mjs. */
+const sharedVisible = shared.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/^\s*\/\/.*$/gm, ' ');
+ok('no driver-visible approval survives',
+  !/REQUEST ACCESS/.test(sharedVisible) && !/Waiting for approval/.test(sharedVisible) &&
+  !/has to approve/.test(sharedVisible), 'approval copy survived in driver-shared.mjs');
+ok('and an unlisted name still has a real next step',
+  /not on this list/.test(shared) && /shared-ask-to-be-added/.test(shared));
 /* 5.0H.14: there is no code box to put anywhere. */
 ok('the Driver screen offers no code entry at all',
   !/Use a code instead/.test(shared) && !/pairCode/.test(shared) &&

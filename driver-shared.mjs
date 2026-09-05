@@ -49,6 +49,7 @@ const state = {
   roster: null,
   rosterLoading: false,
   chosenDriverId: '',
+  unlistedOpen: false,
   typedName: '',
   nameMatches: [],
   exactMatchId: '',
@@ -1343,60 +1344,36 @@ function matchDrivers(typed, roster) {
    caret, selection, IME composition and the keyboard all survive. */
 function paintNameRegion() {
   if (typeof document === 'undefined') return;
-  const list = document.getElementById('driverMatches');
   const input = document.getElementById('driverName');
-  if (!list || !input) return;
+  if (!input) return;
 
-  list.innerHTML = (state.nameMatches || []).map((d) =>
-    '<li role="option" aria-selected="false">' +
-      '<button type="button" class="btn btn--ghost namematch" ' +
-        'data-act="shared-pick-name" data-driver="' + esc(d.driver_id) + '">' +
-        esc(d.display_name) + '</button>' +
-    '</li>').join('');
-  input.setAttribute('aria-expanded', (state.nameMatches || []).length ? 'true' : 'false');
+  /* THE ONLY THING LEFT TO SAY WHILE SOMEBODY TYPES (5.0H.58, Phase 1).
 
-  /* Screen readers get the count as a live status, because a silent list
-     appearing under the caret is not an announcement. */
-  const status = document.getElementById('driverNameStatus');
-  if (status) {
-    const n = (state.nameMatches || []).length;
-    status.textContent = state.typedName.trim().length < 2 ? ''
-      : (n === 0 ? 'No matching driver'
-        : n + (n === 1 ? ' matching driver' : ' matching drivers') +
-          (state.exactMatchId ? ' — exact match, press Enter to choose it' : ''));
-  }
+     This used to paint a live suggestion list under a type-ahead. The
+     dropdown replaced that, and the field survives for one job: telling the
+     Operator about a name that is missing from the list. So the one useful
+     live answer is the opposite of the old one — if what they are typing IS
+     on the list, say so, because choosing it there sets the phone up now
+     instead of waiting for a person.
 
-  const unlisted = document.getElementById('driverUnlisted');
-  if (unlisted) {
-    unlisted.hidden = !(state.typedName.trim().length >= 2 &&
-                        !(state.nameMatches || []).length && !state.addMeAsked);
-  }
-
-  /* THE BUTTON TELLS THE TRUTH (finding A, second half).
-
-     5.0H.11 computed an exact match and then left REQUEST ACCESS disabled
-     because `chosenDriverId` was still empty, while the copy implied a typed
-     name was enough. Now an exact unambiguous name really does enable it —
-     pressing it confirms that driver — and anything ambiguous says what is
-     still needed. */
-  const btn = document.querySelector('[data-act="shared-request-access"]');
-  if (btn) {
-    const ready = !!(state.chosenDriverId || state.exactMatchId);
-    btn.disabled = !ready;
-    btn.setAttribute('aria-disabled', ready ? 'false' : 'true');
-  }
-  const hint = document.getElementById('driverNameHint');
-  if (hint) {
-    hint.textContent = state.chosenDriverId ? ''
-      : state.exactMatchId ? 'That is an exact match. Press Enter, tap it, or tap THIS IS ME.'
-      : (state.nameMatches || []).length ? 'Tap your name in the list.'
-      : '';
-  }
+     Repainted in place, never through a re-render: `afterRender()` replaces
+     the whole panel, which would take the keyboard down mid-word. */
+  const status = document.getElementById('driverPickStatus');
+  const found = (state.nameMatches || [])[0];
+  const note = document.getElementById('driverUnlistedHint');
+  const says = state.typedName.trim().length < 2 ? ''
+    : found ? found.display_name + ' is on the list above — choose it and this phone is set up.'
+    : '';
+  if (note) { note.textContent = says; note.hidden = !says; }
+  if (status) status.textContent = says;
 }
 
 function typeName(value) {
   state.typedName = String(value || '');
   state.nameMatches = matchDrivers(state.typedName, state.roster);
+  /* The suggestion list belongs to the old type-ahead screen, which the
+     dropdown replaced. matchDrivers() is kept because the unlisted-name note
+     still uses it to say "that name IS on the list, choose it above". */
   /* An exact, unambiguous, fully-typed name is allowed to CONTINUE — but only
      by enabling the button, never by selecting on the driver's behalf. */
   const exact = (state.roster || []).filter(
@@ -1482,8 +1459,40 @@ function reconnect() {
   state.chosenDriverId = '';
   state.typedName = '';
   state.requestState = null;
+  state.pairing = false;
   const a = app();
   if (a) a.render();
+}
+
+/* SELECTING A NAME PAIRS THE PHONE (5.0H.58, Phase 1).
+
+   THE DECISION THIS IMPLEMENTS, stated by the owner and now final: there is no
+   REQUEST ACCESS, no approval, no enrollment window, no code, no waiting on a
+   person, and no second confirmation. A driver opens the app on a new phone,
+   opens the dropdown, taps their name, and they are on their route.
+
+   What survives from the old flow is only the machinery: the phone still mints
+   a nonce, still POSTs, and still collects its token on the next poll — a
+   round trip that takes a second or two on barn wifi. That is a technical
+   state, and the driver is told what is technically true ("Pairing this
+   phone…"), never that somebody is deciding about them.
+
+   WHAT SELECTING A NAME STILL DOES NOT DO: hand out any customer or route
+   data. There is no token until the server answers, and with no token there is
+   no route, no customer and no address. The rate limit, the audit row and the
+   Operator's REVOKE are what stand behind that now — see
+   functions/api/driver/pair-request.js and the Operator's Drivers list. */
+async function pairAs(driverId) {
+  const id = String(driverId || '');
+  if (!id) return { ok: false };
+  state.chosenDriverId = id;
+  state.pairing = true;
+  state.requestError = '';
+  const a0 = app(); if (a0) a0.render();
+  const out = await requestAccess();
+  if (!out.ok) state.pairing = false;
+  const a1 = app(); if (a1) a1.render();
+  return out;
 }
 
 async function requestAccess() {
@@ -1576,15 +1585,26 @@ async function checkRequest() {
     clearRevoked();
     boot();
     requestPersistentStorage();
-    toast('Approved — you are set up as ' + (data.driver && data.driver.name));
+    state.pairing = false;
+    toast('This phone is set up as ' + (data.driver && data.driver.name));
     sync({ manual: false });
     const a = app(); if (a) a.render();
     return true;
   }
 
+  /* NOTHING DENIES OR EXPIRES A PAIRING ANY MORE (5.0H.58, Phase 1).
+
+     A row is created APPROVED and the TTL is a year, so neither status can
+     come back from a current server. Both are still handled, because a phone
+     that has been sitting on a stale cached page could still be holding an old
+     nonce from before this pass — and the honest answer to that is not to
+     explain a rule that no longer exists, but to throw the dead nonce away and
+     put the driver back at the list where one tap fixes it. */
   if (data.status === 'DENIED' || data.status === 'EXPIRED') {
     setStoredRequest(null);
-    state.requestState = data.status;
+    state.requestState = null;
+    state.pairing = false;
+    state.chosenDriverId = '';
     const a = app(); if (a) a.render();
     return true;
   }
@@ -1597,6 +1617,7 @@ async function checkRequest() {
 function cancelRequest() {
   setStoredRequest(null);
   state.requestState = null;
+  state.pairing = false;
   state.chosenDriverId = '';
   state.typedName = '';
   state.nameMatches = [];
@@ -1618,6 +1639,8 @@ function status() {
     revoked: state.revoked,
     request: storedRequest(),
     requestState: state.requestState,
+    pairing: state.pairing,
+    unlistedOpen: state.unlistedOpen,
     requestError: state.requestError,
     roster: state.roster,
     chosenDriverId: state.chosenDriverId,
@@ -1645,128 +1668,117 @@ function panelHtml(routeName) {
     if (routeName !== 'setup' && routeName !== 'stops') return '';
     return '<div class="alarm">' +
       '<h3>THIS PHONE WAS DISCONNECTED</h3>' +
-      '<p>Ask the Operator to connect it again. Anything already on this phone is still here, ' +
-      'and the work you have done is saved.</p>' +
+      '<p>The Operator took this phone off. Anything already on it is still here, and the ' +
+      'work you have done is saved. If that was a mistake, choose your name again below \u2014 ' +
+      'if they meant it, the Operator has to put you back on first.</p>' +
       '<button type="button" class="btn btn--primary btn--big" data-act="shared-reconnect">' +
-        'TRY AGAIN</button>' +
+        'CHOOSE MY NAME AGAIN</button>' +
     '</div>';
   }
 
   if (!st.paired) {
     if (routeName !== 'setup' && routeName !== 'stops') return '';
 
-    /* Already asked — this phone is just waiting on a person. */
-    const req = st.request;
-    if (req && st.requestState !== 'DENIED' && st.requestState !== 'EXPIRED') {
-      return '<div class="card card--brand">' +
-        '<div class="card-head"><h3>Waiting for approval</h3><span class="pill pill--warn">ASKED</span></div>' +
-        '<p>You asked to set this phone up as <strong>' + esc(req.driver_name) + '</strong>.</p>' +
-        '<p class="small muted">Setting up this phone \u2014 a few seconds. ' +
-          'finishes on its own — you can leave the app open and wait.</p>' +
-        '<button type="button" class="btn btn--dark" data-act="shared-check-request">CHECK AGAIN NOW</button>' +
-        '<button type="button" class="btn btn--ghost btn--sm" data-act="shared-cancel-request">That is not me — start over</button>' +
-      '</div>';
-    }
+    /* ==================================================================
+       PAIR YOUR PHONE (5.0H.58, Phase 1)
+
+       WHAT THIS REPLACES. Three screens: type your name, tap THIS IS ME,
+       then wait for the Operator to approve you. Every one of those steps
+       was a place a fifteen-year-old at a barn at seven in the morning
+       could get stuck, and the last one was not even true any more —
+       5.0H.57A made the server approve the row on the spot, while the
+       phone still said "Waiting for approval" and "The Operator has to
+       approve this phone first."
+
+       WHAT IT IS NOW. One dropdown. Open it, tap your name, you are on
+       your route. Nothing else, and nobody else involved.
+
+       WHY A DROPDOWN AND NOT THE TYPE-AHEAD. The type-ahead was added when
+       this screen was a select holding every active driver and the
+       complaint was scrolling a staff list. That reasoning was about a
+       list nobody could see the end of. This one names the people who
+       actually drive — a dozen or so — and a dropdown asks for a tap
+       instead of a spelling. A driver who cannot spell their own surname
+       the way the roster has it is not a hypothetical, and typing on a
+       phone with cold hands is worse than scrolling with them.
+       ================================================================== */
 
     const bitsOut = [];
-
-    if (st.requestState === 'DENIED') {
-      bitsOut.push('<div class="alarm"><h3>NOT APPROVED</h3>' +
-        '<p>The Operator did not approve this phone. Talk to them before trying again.</p>' +
-        '<button type="button" class="btn btn--ghost" data-act="shared-cancel-request">Start over</button></div>');
-    } else if (st.requestState === 'EXPIRED') {
-      bitsOut.push('<div class="note note--warn"><strong>That request timed out.</strong> Ask again below.</div>');
-    }
     if (st.requestError) {
       bitsOut.push('<div class="note note--warn">' + esc(st.requestError) + '</div>');
     }
 
-    /* THE MAIN EVENT: TYPE YOUR NAME (5.0H.11, Gate 4).
-
-       This was a <select> holding every active driver. On a phone that is a
-       spinning wheel of other people's names, and the first thing a new driver
-       does with the app is scroll through a staff list looking for themselves.
-       It also gets worse every time HSF hires: the control that is hardest to
-       use is the one used by the person with the least context.
-
-       A name is something you know. So: one big input, and matches appear as
-       you type. Nothing auto-selects — two similar names must always be a
-       deliberate tap — and typing a name still grants nothing on its own. */
     const roster = st.roster;
-    const typed = String(st.typedName || '');
-    const matches = st.nameMatches || [];
-    const chosen = roster && st.chosenDriverId
-      ? roster.find((d) => d.driver_id === st.chosenDriverId) : null;
+    const pairingNow = st.pairing || (st.request && !st.requestError);
+
+    /* THE ONE TECHNICAL STATE A DRIVER MAY SEE. It is a round trip, not a
+       person, and it says so. There is no CHECK AGAIN button, because there
+       is nothing for the driver to chase — the phone collects the token by
+       itself and this card replaces itself when it has one. */
+    if (pairingNow) {
+      const who = (st.request && st.request.driver_name) ||
+        (roster && st.chosenDriverId
+          ? (roster.find((d) => d.driver_id === st.chosenDriverId) || {}).display_name : '') || '';
+      bitsOut.push('<div class="card card--brand">' +
+        '<div class="card-head"><h3>Pairing this phone\u2026</h3></div>' +
+        (who ? '<p>Setting this phone up as <strong>' + esc(who) + '</strong>.</p>' : '') +
+        '<p class="small muted">A couple of seconds. Leave the app open.</p>' +
+        '<button type="button" class="btn btn--ghost btn--sm" data-act="shared-cancel-request">' +
+          'Wrong name \u2014 start over</button>' +
+      '</div>');
+      return bitsOut.join('');
+    }
 
     let picker;
     if (roster === null || roster === undefined) {
-      picker = '<p class="small muted">Loading…</p>';
-    } else if (chosen) {
-      /* Confirmed: show who this phone is about to be, and how to undo it. */
-      picker =
-        '<div class="pickedname">' +
-          '<strong>' + esc(chosen.display_name) + '</strong>' +
-          '<button type="button" class="btn btn--ghost btn--sm" data-act="shared-clear-name">' +
-            'Not me — type again</button>' +
-        '</div>';
+      picker = '<p class="small muted">Loading the driver list\u2026</p>';
+    } else if (!roster.length) {
+      picker = '<p class="small muted">No drivers are set up yet. Call the Operator.</p>';
     } else {
       picker =
-        '<div class="field-2">' +
-          '<label class="small muted" for="driverName" id="driverNameLabel">' +
-            'Type your first and last name</label>' +
-          '<input type="text" id="driverName" value="' + esc(typed) + '" ' +
-            'autocomplete="name" autocapitalize="words" autocorrect="off" spellcheck="false" ' +
-            'aria-describedby="driverNameHelp" aria-controls="driverMatches" ' +
-            'aria-expanded="' + (matches.length ? 'true' : 'false') + '" ' +
-            'role="combobox" aria-autocomplete="list" ' +
-            'style="font-size:20px;padding:14px;width:100%;box-sizing:border-box">' +
-        '</div>' +
-        /* Every region below is repainted IN PLACE by paintNameRegion() while
-           the field has focus, so the input node itself is never replaced. */
-        '<p class="small muted" id="driverNameHint"></p>' +
-        '<p class="sr-status" id="driverNameStatus" role="status" aria-live="polite"></p>' +
-        '<ul id="driverMatches" class="namematches" role="listbox" ' +
-          'aria-label="Matching drivers">' +
-          matches.map((d) =>
-            '<li role="option" aria-selected="false">' +
-              '<button type="button" class="btn btn--ghost namematch" ' +
-                'data-act="shared-pick-name" data-driver="' + esc(d.driver_id) + '">' +
-                esc(d.display_name) + '</button>' +
-            '</li>').join('') +
-        '</ul>' +
-        '<div class="note note--warn" id="driverUnlisted" role="status"' +
-          (typed.trim().length >= 2 && !matches.length && !st.addMeAsked ? '' : ' hidden') + '>' +
-          '<strong>Your name is not on the Driver list yet. Ask the Operator to add you.</strong>' +
-          '<p class="small muted">If they are not nearby, tap below and they will get it on ' +
-            'their phone with the name you typed.</p>' +
-          '<button type="button" class="btn btn--dark" data-act="shared-ask-to-be-added">' +
-            'ASK THE OPERATOR TO ADD ME</button>' +
-        '</div>' +
-        (st.addMeAsked
-          ? '<div class="note" role="status"><strong>The Operator has been told.</strong>' +
-            '<p class="small muted">Nothing is set up until they say so. You can leave this open.</p></div>'
-          : '') +
-        (!roster.length
-          ? '<p class="small muted">No drivers are set up yet. Call the Operator.</p>'
-          : '');
+        '<label class="small muted" for="driverPick" id="driverPickLabel">' +
+          'Your name</label>' +
+        '<select id="driverPick" class="pickdriver" aria-labelledby="driverPickLabel">' +
+          '<option value="">Tap here and choose your name\u2026</option>' +
+          roster.map((d) =>
+            '<option value="' + esc(d.driver_id) + '">' + esc(d.display_name) + '</option>').join('') +
+          '<option value="__unlisted">My name is not on this list</option>' +
+        '</select>' +
+        '<p class="sr-status" id="driverPickStatus" role="status" aria-live="polite"></p>';
     }
 
+    /* THE NAME THAT IS NOT ON THE LIST. Unchanged in substance: it creates a
+       task on the Operator's phone carrying a typed name and this device's
+       label, grants nothing, and never creates a driver. It is now reached
+       from the last option in the dropdown rather than by failing to match. */
+    const unlisted =
+      '<div class="note note--warn" id="driverUnlisted" role="status"' +
+        (st.unlistedOpen ? '' : ' hidden') + '>' +
+        '<strong>Tell the Operator your name should be on the list.</strong>' +
+        '<p class="small" id="driverUnlistedHint" role="status" aria-live="polite" hidden></p>' +
+        '<div class="field-2" style="margin-top:8px">' +
+          '<label class="small muted" for="driverName">Type your first and last name</label>' +
+          '<input type="text" id="driverName" value="' + esc(String(st.typedName || '')) + '" ' +
+            'autocomplete="name" autocapitalize="words" autocorrect="off" spellcheck="false" ' +
+            'style="font-size:20px;padding:14px;width:100%;box-sizing:border-box">' +
+        '</div>' +
+        '<button type="button" class="btn btn--dark" data-act="shared-ask-to-be-added">' +
+          'SEND THIS TO THE OPERATOR</button>' +
+      '</div>' +
+      (st.addMeAsked
+        ? '<div class="note" role="status"><strong>The Operator has your name.</strong>' +
+          '<p class="small muted">They will add you. You can close the app.</p></div>'
+        : '');
+
     bitsOut.push('<div class="card card--brand">' +
-      '<div class="card-head"><h3>WHO ARE YOU?</h3><span class="pill pill--warn">NEW PHONE</span></div>' +
-      '<p class="small muted" id="driverNameHelp">Type your name and tap it. That is all.' +
-        'this phone. You only do this once — after that the phone remembers you.</p>' +
+      '<div class="card-head"><h3>WHO ARE YOU?</h3>' +
+        '<span class="pill pill--warn">PAIR YOUR PHONE</span></div>' +
+      '<p class="small muted" id="driverPickHelp">Choose your name. That sets this phone up ' +
+        'as yours \u2014 there is nothing else to do, and you only do it once.</p>' +
       picker +
-      '<button type="button" class="btn btn--primary btn--big" data-act="shared-request-access"' +
-        (chosen || st.exactMatchId ? '' : ' disabled aria-disabled="true"') + '>THIS IS ME</button>' +
-      '<p class="small muted mb0">Typing your name does not open anything on its own. ' +
-        'The Operator has to approve this phone first.</p>' +
+      unlisted +
     '</div>');
 
-    /* 5.0H.14: THERE IS NO CODE. The fallback card that used to sit here — a
-       one-time code the Operator generated, texted, and the driver typed — is
-       gone, along with the endpoint behind it. A short code read aloud across a
-       barn is a shared secret with legs; asking the Operator to approve THIS
-       phone is both safer and one fewer thing for either of them to do. */
     return bitsOut.join('');
   }
 
@@ -2034,19 +2046,33 @@ function afterRender(routeName) {
      keystroke so the caret and the on-screen keyboard are never disturbed
      mid-word; the input's own value is left alone by the re-render because it
      is re-emitted with exactly what was typed. */
+  /* CHOOSING A NAME IS THE WHOLE FLOW (5.0H.58, Phase 1). A <select> reports
+     through `change`, not through the app's click delegation, so it is wired
+     here — one listener, and the tap that closes the wheel is the tap that
+     pairs the phone. */
+  const pick = document.getElementById('driverPick');
+  if (pick && !pick.dataset.wired) {
+    pick.dataset.wired = '1';
+    pick.addEventListener('change', function () {
+      const v = pick.value;
+      if (!v) return;
+      if (v === '__unlisted') {
+        state.unlistedOpen = true;
+        pick.value = '';
+        const a = app(); if (a) a.render();
+        return;
+      }
+      state.unlistedOpen = false;
+      pairAs(v);
+    });
+  }
+
   const nameInput = document.getElementById('driverName');
   if (nameInput && !nameInput.dataset.wired) {
     nameInput.dataset.wired = '1';
-    /* `input` covers typing, paste and autofill in one event. */
+    /* `input` covers typing, paste and autofill in one event. This field now
+       exists only to tell the Operator a name that is missing from the list. */
     nameInput.addEventListener('input', function () { typeName(nameInput.value); });
-    nameInput.addEventListener('keydown', function (e) {
-      if (e.key !== 'Enter') return;
-      e.preventDefault();
-      /* Enter on a fully-typed unambiguous name confirms it. Enter on anything
-         ambiguous does nothing — the driver taps the one they mean. */
-      if (state.exactMatchId) pickName(state.exactMatchId);
-    });
-    /* Restore the caret to the end after a re-render replaced the node. */
     if (document.activeElement !== nameInput && state.typedName) {
       try { nameInput.setSelectionRange(nameInput.value.length, nameInput.value.length); } catch {}
     }
@@ -2061,7 +2087,7 @@ const api = {
   checkAtBoundary, pendingRouteSummary,
   requestPersistentStorage, clearRevoked,
   checkpoint, sendCheckpoint, checkForRecovery, dismissRecovery, compareProgress, recover,
-  loadRoster, chooseDriver, requestAccess, checkRequest, cancelRequest, reconnect,
+  loadRoster, chooseDriver, pairAs, requestAccess, checkRequest, cancelRequest, reconnect,
   typeName, pickName, clearName, askToBeAdded, matchDrivers, foldName, paintNameRegion,
   loadTruck, saveTruck, flushTruckDraft, openTruck, closeTruck,
   openCorrection, closeCorrection, correctionSetLine, correctionAddLine,
