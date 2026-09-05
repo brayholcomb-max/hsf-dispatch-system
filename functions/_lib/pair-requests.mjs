@@ -12,10 +12,29 @@ import { nowIso } from './db.mjs';
 
 /* Long enough that guessing is not a strategy, short enough to type nowhere —
    the phone generates it, keeps it, and never shows it to anyone. */
-export const REQUEST_TTL_MINUTES = 30;
+/* A REQUEST WAITS UNTIL SOMEBODY ANSWERS IT (5.0H.57A).
+ *
+ * This was thirty minutes, on the reasoning that a driver who asked half an
+ * hour ago is probably standing somewhere else and should ask again. On the
+ * first real Saturday that reasoning cost the day: a driver tapped REQUEST
+ * ACCESS on a Friday night, the owner was relaying between the driver and the
+ * person doing the approving, and the request expired before anybody saw it.
+ * The pending list then showed nothing — an expired request is filtered out —
+ * so the only trace was a row in the database, and the driver's phone had
+ * already thrown away the nonce it would have needed to finish.
+ *
+ * Nothing about a pairing request needs a clock. It names one driver, it can
+ * only be approved by an Operator, the approval still hands a token to the
+ * phone that asked and no other, and a request that was a mistake is one tap
+ * to deny. What a timeout bought was a second round of "tap it again, and this
+ * time I'll be quick" — which is the owner doing the software's job.
+ *
+ * So a request now waits until it is approved or denied. `expires_at` is kept
+ * as a column and as a far-future stamp rather than NULL, because every reader
+ * compares it as a date and a year is long enough to mean "never" without
+ * teaching a single comparison to handle a missing value. */
+export const REQUEST_TTL_MINUTES = 365 * 24 * 60;
 
-/* A request is worth approving for half an hour. After that the driver is
-   probably standing somewhere else and should ask again. */
 export function expiryIso(minutes = REQUEST_TTL_MINUTES) {
   return new Date(Date.now() + minutes * 60000).toISOString();
 }
