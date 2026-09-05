@@ -6282,10 +6282,18 @@
 
     'goto-home': function () { go('home'); },
     'goto-setup': function () { go('setup'); },
-    'goto-start': function () {
-      if (!shift.startedAt) { shift.startedAt = Date.now(); saveShift(); }
-      go('start');
-    },
+    /* OPENING THE CHECKLIST IS NOT STARTING WORK (5.0H.58, Phase 3).
+     *
+     * This handler used to stamp `shift.startedAt` before navigating. The
+     * owner opened the app on his own phone, tapped in to look at the
+     * checklist, and from then on the app described him as working: no route,
+     * no truck, no barn, no customer, and a shift line with his name on it.
+     *
+     * A screen opening is navigation. Work starts at LEAVE THE BARN, which is
+     * a server call that checks the route, the day, the version, the truck and
+     * the readiness list before it writes anything — see
+     * functions/api/driver/readiness.js and functions/_lib/work-state.mjs. */
+    'goto-start': function () { go('start'); },
     'goto-startroute': function () { go('startroute'); },
     'goto-stops': function () { go('stops'); },
     /* A PERSON CAN ALWAYS STOP BEING LOCATED. No confirmation, no friction.

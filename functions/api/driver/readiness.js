@@ -18,6 +18,7 @@ import { driverGuard } from '../../_lib/auth.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
 import { readinessState, returnState, confirmStatements, DEPARTURE_ITEMS, RETURN_ITEMS }
   from '../../_lib/readiness.mjs';
+import { startRefusal, workStateFor } from '../../_lib/work-state.mjs';
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -64,12 +65,60 @@ export const onRequestPost = handler(async (context) => {
     if (!routeId) return badRequest('route_id is required to leave');
 
     const route = await db.prepare(
-      `SELECT id, driver_id, status, route_date FROM routes WHERE id = ?`).bind(routeId).first();
+      `SELECT id, driver_id, status, version, route_date, data_mode, practice_session_id
+         FROM routes WHERE id = ?`).bind(routeId).first();
     if (!route) return badRequest('No such route');
-    if (route.driver_id !== who.driverId) return forbidden('That is not your route');
-    if (route.status !== 'APPROVED') {
-      return badRequest('That route has not been approved yet. Nothing was changed.',
-        { blocked: true, reason: 'ROUTE_NOT_APPROVED' });
+
+    /* THE ONE DOOR INTO A PRODUCTION SESSION (5.0H.58, Phase 3).
+
+       Everything else a driver can tap in this app is navigation. So every
+       precondition that decides whether somebody is really working is checked
+       here, in one shared place — functions/_lib/work-state.mjs, which reads
+       the record this leaves and therefore must not be able to disagree with
+       the endpoint that writes it.
+
+       ALREADY-STARTED IS NOT AN ERROR. A double tap, a retry after a tunnel,
+       a second tab, a refresh and a replayed offline queue all mean what the
+       first tap meant. The write below is idempotent (COALESCE on
+       departed_at), so the answer is the ORIGINAL departure time and no
+       second session is created. */
+    const priorDeparture = await db.prepare(
+      `SELECT departed_at FROM route_departures WHERE route_id = ?`).bind(routeId).first();
+    /* THE DAY THE DRIVER IS ACTUALLY STANDING IN.
+     *
+     * An earlier draft of this check passed `route.route_date` as the current
+     * day, which compares the route's date with itself: the WRONG_DAY refusal
+     * could never fire, and a driver could start next Saturday's route today.
+     *
+     * The phone's own local date is the right source and the only correct one.
+     * The server's clock is UTC and Georgia is four or five hours behind it, so
+     * a driver leaving the barn at eight on a Saturday evening is already
+     * Sunday by UTC — comparing against the server's date would refuse an
+     * ordinary departure. `body.date` is what the phone says its day is.
+     *
+     * A DELIBERATE DECISION NOT TO SECOND-GUESS THE PHONE'S CLOCK. A draft of
+     * this also refused any claimed date more than a day from the server's,
+     * and that is the wrong trade: it invents a way for a real Saturday to be
+     * refused, in exchange for very little. A phone can only ever start a route
+     * that is ALREADY APPROVED and ALREADY ASSIGNED to that driver, for the
+     * exact date it claims — so the worst a wrong clock buys is starting your
+     * own route early, in the open, with an audited departure row and the
+     * Operator watching the day on TODAY. */
+    const claimed = String(body.date || today());
+
+    const refusal = startRefusal({
+      route, driverId: who.driverId, date: claimed,
+      prior: priorDeparture,
+      requestedVersion: body.route_version === undefined ? null : body.route_version
+    });
+    if (refusal && refusal.already) {
+      return ok({ departed: true, departed_at: priorDeparture.departed_at,
+        already: true, note: refusal.says,
+        work_state: await workStateFor(db, who.driverId, { date: route.route_date || date }) });
+    }
+    if (refusal) {
+      if (refusal.reason === 'NOT_YOUR_ROUTE') return forbidden(refusal.says);
+      return badRequest(refusal.says, { blocked: true, reason: refusal.reason });
     }
 
     const state = await readinessState(db, who.driverId, route.route_date || date);
@@ -115,7 +164,10 @@ export const onRequestPost = handler(async (context) => {
     const after = await db.prepare(
       `SELECT departed_at FROM route_departures WHERE route_id = ?`).bind(routeId).first();
     return ok({ departed: true, departed_at: after && after.departed_at,
-      note: 'Have a good one. The Operator can see you have left.' });
+      note: 'Have a good one. The Operator can see you have left.',
+      /* The state the server now holds, returned with the transition that
+         caused it, so the phone never has to guess whether it worked. */
+      work_state: await workStateFor(db, who.driverId, { date: route.route_date || date }) });
   }
 
   /* ---- one checklist confirmation ---- */

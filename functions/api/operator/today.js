@@ -16,6 +16,7 @@ import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
 import { customerMessagesDue } from '../../_lib/messages.mjs';
 import { deriveObligations, openObligations, openObligationCount } from '../../_lib/obligations.mjs';
 import { liveProgress } from '../../_lib/reprediction.mjs';
+import { workStateFor } from '../../_lib/work-state.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -458,12 +459,23 @@ export const onRequestGet = handler(async (context) => {
   const hiddenReminders = reminders.length - Math.min(reminders.length, REMINDER_LIMIT);
 
   /* ---- the quiet part: how the day is actually going ---- */
-  const dayRoutes = routes.map((r) => ({
-    route_id: r.id, driver_id: r.driver_id, driver_name: r.driver_name,
-    status: r.status, version: r.version,
-    stops: Number(r.stop_count), completed: Number(r.done_count),
-    paired: !!r.devices, training_status: r.training_status
-  }));
+  /* WHAT EACH DRIVER IS ACTUALLY DOING (5.0H.58, Phase 3). Derived on the
+     server from the route, the departure record and the stops — never from
+     what a phone last told itself. A driver who opened the app, read the
+     route, looked at the map or practised is NOT WORKING, and this is the
+     one place that decides it. */
+  const dayRoutes = [];
+  for (const r of routes) {
+    const work = await workStateFor(db, r.driver_id, { date });
+    dayRoutes.push({
+      route_id: r.id, driver_id: r.driver_id, driver_name: r.driver_name,
+      status: r.status, version: r.version,
+      stops: Number(r.stop_count), completed: Number(r.done_count),
+      paired: !!r.devices, training_status: r.training_status,
+      work_state: work.state, working: work.working, work_words: work.words,
+      started_at: work.started_at
+    });
+  }
 
   const money = await db.prepare(
     `SELECT COUNT(*) AS completed FROM route_stops s

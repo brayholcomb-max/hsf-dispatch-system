@@ -19,6 +19,7 @@ import { handler, ok, badRequest, notFound, readJson } from '../../_lib/http.mjs
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { drives, splitsOnly, normalizeRole, roleLabel } from '../../_lib/roles.mjs';
+import { workStateFor } from '../../_lib/work-state.mjs';
 
 const STATUSES = ['READY', 'IN_TRAINING', 'NEEDS_TRAINING'];
 
@@ -40,8 +41,22 @@ export const onRequestGet = handler(async (context) => {
     `SELECT * FROM training_events ORDER BY created_at DESC LIMIT 100`
   ).all();
 
+  /* WHAT EACH DRIVER IS DOING RIGHT NOW (5.0H.58, Phase 3), decided on the
+     server. `device_count` says a phone exists; this says whether the person
+     holding it is working, and only leaving the barn makes that true. */
+  const asOf = new URL(context.request.url).searchParams.get('date') ||
+    new Date().toISOString().slice(0, 10);
+  for (const d of results) {
+    const w = await workStateFor(db, d.id, { date: asOf });
+    d.work_state = w.state;
+    d.working = w.working;
+    d.work_words = w.words;
+    d.work_why = w.why;
+  }
+
   return ok({
     drivers: results,
+    work_state_date: asOf,
     preferred_group: results.filter((d) => d.preferred_group).map((d) => d.display_name),
     training_history: training,
     counts: {
