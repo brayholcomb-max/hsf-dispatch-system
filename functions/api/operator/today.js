@@ -18,6 +18,7 @@ import { deriveObligations, openObligations, openObligationCount } from '../../_
 import { liveProgress } from '../../_lib/reprediction.mjs';
 import { workStateFor } from '../../_lib/work-state.mjs';
 import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
+import { raiseDistanceObligations } from './distance.js';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -35,6 +36,12 @@ export const onRequestGet = handler(async (context) => {
      the same rows. Before this, TODAY computed its own reminders and a future
      notification layer would have computed slightly different ones. */
   await deriveObligations(db, { date });
+
+  /* A LONG ADDRESS IS A DECISION, RAISED WHERE EVERY OTHER DECISION IS
+     (5.0H.58, Phase 6). Deduplicated by raiseMany: an open obligation for the
+     same order is updated rather than added to, so a recompute on every TODAY
+     load cannot pile up identical cards. */
+  try { await raiseDistanceObligations(db); } catch { /* never blocks the screen */ }
   const obligations = await openObligations(db);
   /* The real number, even though only the worst few hundred were read. */
   const obligationTotal = await openObligationCount(db);

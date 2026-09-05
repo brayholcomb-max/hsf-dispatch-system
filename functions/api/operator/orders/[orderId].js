@@ -19,6 +19,7 @@ import { normalizeItems, writeItemStatements, amountStatement, priceItems,
          readItems, canonicalPricing, itemsFingerprint, itemsSummary } from '../../../_lib/order-items.mjs';
 import { juniorEquivalent } from '../../../_lib/optimizer/adapter.mjs';
 import { validateDeliveryWindow } from '../../../_lib/delivery-window.mjs';
+import { quoteOrder, raiseDistanceObligations } from '../distance.js';
 
 const EDITABLE = [
   'customer_name', 'title', 'phone', 'email', 'address', 'package', 'service',
@@ -514,8 +515,30 @@ export const onRequestPatch = handler(async (context) => {
     } catch { cancellation = null; }
   }
 
+  /* THE ADDRESS MOVED, SO THE DRIVE HAS TO BE MEASURED AGAIN (5.0H.58, Phase 6).
+   *
+   * A quote is about ONE address. Editing the address and keeping the old
+   * figure would be charging somebody for a drive nobody has made, or — the
+   * expensive direction — treating a new address forty minutes further out as
+   * though it were the one that was measured last week.
+   *
+   * Deliberately after the commit and deliberately swallowed: this is a
+   * network call to Google, and a slow or failing map must not turn a saved
+   * edit into a 500. The obligation is re-derived on every TODAY load anyway,
+   * so a missed recompute here surfaces there rather than being lost. */
+  let distance = null;
+  if (changedKeys.indexOf('address') !== -1 && String(after.address || '').trim()) {
+    try {
+      const q = await quoteOrder(context.env, db, after, { force: true });
+      distance = { state: q.quote.state, quote_version: q.version,
+        minutes: q.quote.minutes, fee_cents: q.quote.surcharge_cents,
+        why: q.quote.why };
+      await raiseDistanceObligations(db);
+    } catch { distance = { state: 'NEEDS_REVIEW', why: 'The new address could not be measured.' }; }
+  }
+
   return ok({
-    order: after, pricing, changed: changedKeys,
+    order: after, pricing, changed: changedKeys, distance,
     affects_route: affectsRoute, needs_reapproval: needsReapproval,
     corrected_record: isFinished || false,
     correction_reason: isFinished ? String(body.correction_reason) : null,

@@ -1,0 +1,250 @@
+/* AN ADDRESS THAT COSTS MORE TO REACH THAN IT PAYS (5.0H.58, Phase 6).
+
+   THE PROBLEM THIS IS FOR. HSF prices firewood, not driving. A Freshman
+   delivered eight minutes from the barn and the same Freshman fifty-five
+   minutes away are the same price and nothing like the same job: the second
+   one is nearly two hours of a driver's Saturday, there and back, before any
+   wood is moved. Nobody notices until the day is planned and the route is
+   impossible, and by then the customer has been told a price.
+
+   SO A LONG ADDRESS BECOMES A DECISION, TAKEN BEFORE ANYTHING IS PROMISED.
+
+   WHAT IS COMPUTED, AND WHAT IS NOT:
+
+     COMPUTED   one-way ROAD minutes and ROAD miles from the barn, from real
+                road data — never a straight line. A crow flies over Lake
+                Lambeth; a truck drives round it, and the difference is forty
+                minutes.
+
+     PROPOSED   a surcharge, from the arithmetic below, shown with every number
+                that produced it.
+
+     NEVER      a price. The proposal is a starting point for a conversation
+                Harlan has with a customer. Nothing here changes what anybody
+                owes until he records that the customer accepted it, edits the
+                figure, or waives it with a reason.
+
+   THE ARITHMETIC, stated so it can be argued with rather than reverse-
+   engineered from the code:
+
+     excess minutes    = one-way minutes − 45          the part beyond normal
+     excess miles      = miles × (excess minutes / one-way minutes)
+     labour            = 2 × (excess minutes / 60) × $16    there and back
+     mileage           = 2 × excess miles × $0.76           there and back
+     cost              = labour + mileage
+     surcharge         = ceil to the next $5 of (cost × 1.35), minimum $25
+
+   THE 1.35 IS NOT A MARGIN ON WOOD. It covers what the cost line does not:
+   the Saturday capacity this trip consumes, the reload it may force, and the
+   risk of a long drive going wrong far from the barn.
+
+   OVER NINETY MINUTES ONE WAY, no number is offered. Three hours of round trip
+   is a different business decision from a surcharge, and it defaults to a
+   manual quote or a polite decline.
+
+   AND THE PRODUCT SUBTOTAL MATTERS TOO. A single Freshman an hour away is not
+   worth the Saturday it costs even with the surcharge on it, so a minimum
+   sensible order is recommended alongside the fee. */
+
+export const BARN_ADDRESS = '4081 Timber Ridge Road, Ball Ground, GA';
+
+/* Beyond this, the drive is no longer ordinary. */
+export const FREE_MINUTES = 45;
+
+/* Beyond this, no automatic number is offered at all. */
+export const MANUAL_QUOTE_MINUTES = 90;
+
+export const DRIVER_HOURLY_CENTS = 1600;      // $16.00
+export const MILEAGE_CENTS_PER_MILE = 76;     // $0.76
+export const OVERHEAD_MULTIPLIER = 1.35;
+export const MINIMUM_SURCHARGE_CENTS = 2500;  // $25.00
+export const ROUNDING_CENTS = 500;            // up to the next $5
+
+/* The product subtotal below which a long trip is not worth the Saturday, even
+   with the surcharge on it. */
+export const RECOMMENDED_SUBTOTAL_CENTS = 10900;  // $109.00
+
+export const DISTANCE_STATES = [
+  'LOCAL',                        // inside the normal area; nothing to decide
+  'AWAITING_DISTANCE_FEE_APPROVAL', // a fee is proposed and nobody has answered
+  'FEE_ACCEPTED',                 // the customer said yes
+  'FEE_WAIVED',                   // Harlan decided not to charge it, with a reason
+  'MANUAL_QUOTE_REQUIRED',        // too far for a formula
+  'NEEDS_REVIEW'                  // the road could not be measured
+];
+
+const money = (cents) => '$' + (Math.round(cents) / 100).toFixed(2);
+const roundUp = (cents, to) => Math.ceil(cents / to) * to;
+
+/* ---------------------------------------------------------------------------
+   THE PROPOSAL
+   --------------------------------------------------------------------------- */
+
+/* `minutes` and `miles` are ONE WAY, from real road data. `subtotalCents` is
+   the wood, before any fee. Everything returned is either a measured number or
+   arithmetic on measured numbers — there is no estimate hiding in here. */
+export function distanceQuote({ minutes, miles, subtotalCents = null } = {}) {
+  const oneWayMinutes = Number(minutes);
+  const oneWayMiles = Number(miles);
+
+  if (!isFinite(oneWayMinutes) || oneWayMinutes <= 0) {
+    return {
+      state: 'NEEDS_REVIEW', required: true,
+      why: 'The drive to this address could not be measured, so it cannot be ' +
+        'treated as local. Check the address.',
+      minutes: null, miles: null, surcharge_cents: null
+    };
+  }
+
+  const measuredMiles = isFinite(oneWayMiles) && oneWayMiles > 0 ? oneWayMiles : null;
+
+  if (oneWayMinutes <= FREE_MINUTES) {
+    return {
+      state: 'LOCAL', required: false,
+      why: money(0) + ' — ' + Math.round(oneWayMinutes) + ' minutes from the barn is ' +
+        'inside the normal delivery area.',
+      minutes: Math.round(oneWayMinutes), miles: measuredMiles === null ? null : round1(measuredMiles),
+      surcharge_cents: 0
+    };
+  }
+
+  const excessMinutes = oneWayMinutes - FREE_MINUTES;
+  const excessMiles = measuredMiles === null
+    ? null : measuredMiles * (excessMinutes / oneWayMinutes);
+
+  const labourCents = 2 * (excessMinutes / 60) * DRIVER_HOURLY_CENTS;
+  const mileageCents = excessMiles === null ? 0 : 2 * excessMiles * MILEAGE_CENTS_PER_MILE;
+  const costCents = labourCents + mileageCents;
+  const withOverhead = costCents * OVERHEAD_MULTIPLIER;
+  const surcharge = Math.max(MINIMUM_SURCHARGE_CENTS, roundUp(withOverhead, ROUNDING_CENTS));
+
+  const tooFar = oneWayMinutes > MANUAL_QUOTE_MINUTES;
+
+  const subtotal = subtotalCents === null || subtotalCents === undefined
+    ? null : Number(subtotalCents);
+  const subtotalTooSmall = subtotal !== null && subtotal < RECOMMENDED_SUBTOTAL_CENTS;
+
+  return {
+    state: tooFar ? 'MANUAL_QUOTE_REQUIRED' : 'AWAITING_DISTANCE_FEE_APPROVAL',
+    required: true,
+    minutes: Math.round(oneWayMinutes),
+    miles: measuredMiles === null ? null : round1(measuredMiles),
+    excess_minutes: Math.round(excessMinutes),
+    excess_miles: excessMiles === null ? null : round1(excessMiles),
+    labour_cents: Math.round(labourCents),
+    mileage_cents: Math.round(mileageCents),
+    cost_cents: Math.round(costCents),
+    overhead_multiplier: OVERHEAD_MULTIPLIER,
+    surcharge_cents: tooFar ? null : surcharge,
+    surcharge_display: tooFar ? null : money(surcharge),
+    subtotal_cents: subtotal,
+    total_cents: (tooFar || subtotal === null) ? null : subtotal + surcharge,
+    total_display: (tooFar || subtotal === null) ? null : money(subtotal + surcharge),
+
+    /* The recommendation, kept separate from the fee: one is what to charge for
+       the drive, the other is whether the order is worth making at all. */
+    recommended_subtotal_cents: RECOMMENDED_SUBTOTAL_CENTS,
+    subtotal_below_recommended: subtotalTooSmall,
+    subtotal_note: subtotalTooSmall
+      ? 'This is ' + money(subtotal) + ' of wood ' + Math.round(oneWayMinutes) +
+        ' minutes away. HSF should not send a truck that far for less than ' +
+        money(RECOMMENDED_SUBTOTAL_CENTS) + ' unless it goes out with somebody ' +
+        'else on the same run, or you decide otherwise.'
+      : null,
+
+    why: tooFar
+      ? Math.round(oneWayMinutes) + ' minutes each way is ' +
+        (Math.round(oneWayMinutes * 2 / 60 * 10) / 10) + ' hours of driving before any ' +
+        'wood is moved. That is a decision, not a surcharge — quote it yourself or ' +
+        'tell them HSF does not deliver that far.'
+      : Math.round(oneWayMinutes) + ' minutes each way' +
+        (measuredMiles === null ? '' : ', ' + round1(measuredMiles) + ' miles') +
+        '. The first ' + FREE_MINUTES + ' minutes are normal; the extra ' +
+        Math.round(excessMinutes) + ' cost ' + money(costCents) + ' there and back in ' +
+        'wages and mileage. ' + money(surcharge) + ' covers that with the Saturday it ' +
+        'uses up.',
+
+    /* Every number that produced the answer, so a person can check it rather
+       than believe it. */
+    working: tooFar ? null : [
+      Math.round(oneWayMinutes) + ' min one way, ' + FREE_MINUTES + ' free → ' +
+        Math.round(excessMinutes) + ' min extra',
+      (excessMiles === null ? 'miles unknown'
+        : round1(excessMiles) + ' extra miles of ' + round1(measuredMiles) + ' total'),
+      'wages: 2 × ' + Math.round(excessMinutes) + ' min × ' +
+        money(DRIVER_HOURLY_CENTS) + '/hr = ' + money(labourCents),
+      'mileage: 2 × ' + (excessMiles === null ? '0' : round1(excessMiles)) + ' mi × ' +
+        money(MILEAGE_CENTS_PER_MILE) + ' = ' + money(mileageCents),
+      money(costCents) + ' × ' + OVERHEAD_MULTIPLIER + ' = ' + money(withOverhead),
+      'rounded up to the next $5, minimum ' + money(MINIMUM_SURCHARGE_CENTS) +
+        ' → ' + money(surcharge)
+    ]
+  };
+}
+
+const round1 = (n) => Math.round(Number(n) * 10) / 10;
+
+/* THE MESSAGE, WORD FOR WORD AS THE OWNER WROTE IT. Nothing is added to it and
+   nothing is softened: a sentence a person is going to send to a customer is
+   the owner's to write, not the software's. */
+export function customerMessage({ surchargeCents, totalCents }) {
+  if (surchargeCents === null || surchargeCents === undefined ||
+      totalCents === null || totalCents === undefined) return null;
+  return 'Thanks for your order. Your address is outside our standard delivery area, ' +
+    'so delivery has a ' + money(surchargeCents) + ' long-distance fee, making your total ' +
+    money(totalCents) + '. Would you like us to continue?';
+}
+
+/* ---------------------------------------------------------------------------
+   IS THIS ORDER ALLOWED TO BE PROMISED OR PLANNED?
+   --------------------------------------------------------------------------- */
+
+/* An order waiting on a distance decision must not be acknowledged with a
+   price, texted a day-before update, or finally planned into a Saturday. It is
+   not refused and it is not cancelled — it is waiting on one answer from one
+   person. */
+export function isSettled(state) {
+  const s = String(state || 'LOCAL').toUpperCase();
+  return s === 'LOCAL' || s === 'FEE_ACCEPTED' || s === 'FEE_WAIVED';
+}
+
+export function blocksPromise(state) {
+  return !isSettled(state);
+}
+
+/* ---------------------------------------------------------------------------
+   THE ROAD
+   --------------------------------------------------------------------------- */
+
+/* ONE-WAY ROAD MINUTES AND MILES FROM THE BARN. Real road data or nothing:
+   when the map is off, the key is missing, or the address cannot be routed,
+   this returns `available: false` and the caller must treat the order as
+   NEEDS_REVIEW. It must never assume the order is local — the whole failure
+   this feature exists to prevent is a long address being treated as a short
+   one by default. */
+export async function roadFromBarn(env, db, address, {
+  computeTravelMatrix, homeBasePoint, fetchImpl, force = false, syntheticRoad = false
+} = {}) {
+  const clean = String(address || '').trim();
+  if (!clean) return { available: false, reason: 'NO_ADDRESS' };
+
+  const home = await homeBasePoint(db);
+  if (!home) return { available: false, reason: 'NO_HOME_BASE' };
+
+  const res = await computeTravelMatrix(env, db, [home, { address: clean }], {
+    mode: 'ROAD_NETWORK', fetchImpl, force, syntheticRoad
+  });
+  if (!res || !res.ok) {
+    return { available: false, reason: (res && res.status) || 'ERROR' };
+  }
+  let minutes = null, miles = null;
+  try {
+    minutes = res.matrix.minutes(0, 1, 0);
+    miles = res.matrix.miles(0, 1, 0);
+  } catch {
+    return { available: false, reason: 'UNREADABLE' };
+  }
+  if (!isFinite(minutes) || minutes <= 0) return { available: false, reason: 'UNROUTABLE' };
+  return { available: true, minutes, miles: isFinite(miles) ? miles : null,
+           basis: res.basis || 'REAL_ROAD_DATA' };
+}

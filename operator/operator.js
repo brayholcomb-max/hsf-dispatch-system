@@ -1446,6 +1446,15 @@
           '<button type="button" class="btn btn--quiet btn--sm" data-act="thank-handled" ' +
             'data-id="' + esc(nx.entity_id) + '">ALREADY HANDLED</button>' +
         '</div>';
+    } else if (nx.obligation_type === 'LONG_DISTANCE_PRICE_REQUIRED') {
+      /* THE ONE CARD FOR AN ADDRESS THAT COSTS MORE TO REACH THAN IT PAYS
+         (5.0H.58, Phase 6). It opens the screen that holds the working, the
+         message and the three answers, because the decision needs all three
+         and none of them fits on a card. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="distance-open" ' +
+            'data-id="' + esc(nx.entity_id) + '">PRICE THIS DELIVERY</button>' +
+        '</div>';
     } else if (nx.obligation_type === 'MATCH_REVIEWER') {
       /* Deliberately no send action: we do not know who this is, and a button
          here would be pointed at a guess. */
@@ -6187,8 +6196,9 @@
      harmless tap is how people learn to tap through confirmations. */
   var lastOpTap = { key: '', at: 0 };
   var READ_ONLY_ACTS = {
-    /* Reading what this phone is doing with its own screen needs no network. */
-    'copy-display': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1 };
+    /* Reading what this phone is doing with its own screen needs no network, and
+       neither does copying a message that is already on the screen. */
+    'copy-display': 1, 'distance-copy': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1 };
 
   /* THE ACTION DISPATCHER LISTENS WHERE THE BUTTONS ACTUALLY ARE (5.0H.19).
 
@@ -6225,6 +6235,17 @@
       setTimeout(function () { try { t.disabled = false; } catch (err) {} }, 900);
     }
 
+    if (act === 'distance-open') return openDistanceSheet(id);
+    if (act === 'distance-copy') {
+      var msgBox = document.getElementById('dq_msg');
+      if (msgBox && navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(msgBox.value).then(
+          function () { toast('Copied — send it to them'); },
+          function () { msgBox.select(); toast('Select it and copy by hand'); });
+      }
+      if (msgBox) { msgBox.select(); toast('Select it and copy by hand'); }
+      return;
+    }
     if (act === 'copy-display') {
       var txt = displayInfoText();
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -7762,6 +7783,85 @@
     if (h > 0) {
       document.documentElement.style.setProperty('--nav-height', h + 'px');
     }
+  }
+
+  /* PRICING A LONG DELIVERY (5.0H.58, Phase 6).
+
+     Three answers, and the screen has to make the difference between them
+     obvious, because they are not the same decision:
+
+       SEND IT      the customer is asked, and nothing changes until they say
+                    yes. This is the ordinary path and it leads.
+       CHARGE A     Harlan knows something the arithmetic does not — they are
+       DIFFERENT    on the way to somewhere else, it is a repeat customer, the
+       FIGURE       road is better than Google thinks. It needs a reason.
+       DO NOT       the drive is on HSF. Also needs a reason: a fee that was
+       CHARGE       waived without one is a decision nobody can explain later.
+
+     The working is shown in full, not summarised. A person deciding whether to
+     ask a customer for forty dollars should be able to see the four lines of
+     arithmetic that produced the forty. */
+  function openDistanceSheet(orderId) {
+    api('/operator/distance').then(function (d) {
+      var row = (d.orders || []).filter(function (o) { return o.order_id === orderId; })[0];
+      if (!row) { toast('That order is no longer waiting on a price.'); renderToday(); return; }
+
+      var working = (row.working || []).map(function (w) {
+        return '<li>' + esc(w) + '</li>'; }).join('');
+
+      var body =
+        '<p class="lead">' + esc(row.customer_name || 'This customer') + '</p>' +
+        '<p class="sub">' + esc(row.area || '') + '</p>' +
+        '<p><strong>' + esc(row.why || '') + '</strong></p>' +
+        (row.subtotal_note
+          ? '<div class="note-inline"><strong>' + esc(row.subtotal_note) + '</strong></div>' : '') +
+        (working ? '<details class="daydetail"><summary>HOW THAT FIGURE IS WORKED OUT</summary>' +
+          '<ul class="list small">' + working + '</ul></details>' : '') +
+        (row.customer_message
+          ? '<label class="field"><span>The message to send them</span>' +
+              '<textarea id="dq_msg" rows="4">' + esc(row.customer_message) + '</textarea>' +
+            '</label>' +
+            '<button type="button" class="btn btn--dark btn--big" data-act="distance-copy">' +
+              'COPY THIS MESSAGE</button>'
+          : '<div class="note note--warn"><strong>No automatic price for this one.</strong>' +
+            '<p class="sub">Quote it yourself, or tell them HSF does not deliver that far.</p></div>') +
+        '<hr>' +
+        '<p class="sub">When you have an answer, record it here. Nothing changes until you do.</p>' +
+        selectHtml('dq_answer', 'What happened', 'ACCEPTED', [
+          { value: 'ACCEPTED', label: 'They said yes — charge ' +
+            (row.proposed_fee_display || 'the fee') },
+          { value: 'EDITED', label: 'Charge a different figure' },
+          { value: 'WAIVED', label: 'Do not charge for the drive' }
+        ]) +
+        fieldHtml('dq_fee', 'The figure to charge, in dollars (only if different)', '',
+          { inputmode: 'decimal', placeholder: 'e.g. 30' }) +
+        fieldHtml('dq_note', 'Why (needed unless they simply said yes)', '',
+          { textarea: true, rows: 2 });
+
+      openSheet({
+        title: 'Long-distance price',
+        subtitle: row.road_minutes ? row.road_minutes + ' minutes each way' : 'Outside the normal area',
+        body: body, okLabel: 'RECORD THIS', focus: '#dq_answer',
+        onSave: function () {
+          var answer = val('dq_answer') || 'ACCEPTED';
+          var payload = { order_id: orderId, answer: answer, note: val('dq_note') || null };
+          if (answer === 'EDITED') {
+            var dollarsTyped = val('dq_fee');
+            if (!dollarsTyped) {
+              return Promise.reject(new Error('Say what you are charging.'));
+            }
+            payload.fee_cents = Math.round(Number(dollarsTyped.replace(/[^0-9.]/g, '')) * 100);
+          }
+          return api('/operator/distance', { method: 'POST', body: payload })
+            .then(function (res) {
+              toast(res.state === 'FEE_WAIVED'
+                ? 'Recorded — the drive is not charged for'
+                : 'Recorded — ' + res.fee_display + ' for the drive');
+              renderToday();
+            });
+        }
+      });
+    }).catch(function (err) { toast('Could not open that: ' + err.message); });
   }
 
   function renderMoreSub(which) {

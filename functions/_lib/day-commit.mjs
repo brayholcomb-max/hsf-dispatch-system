@@ -334,7 +334,7 @@ export async function preflight(db, { date, assignments, manual = false }) {
 
   const orders = await selectIn(db, (q) =>
     `SELECT id, customer_name, address, order_status, data_mode,
-            package, custom_pieces, service, time_commitment
+            package, custom_pieces, service, time_commitment, distance_state
        FROM orders WHERE id IN (${q})`, ids);
   const byId = new Map(orders.map((o) => [o.id, o]));
 
@@ -614,6 +614,26 @@ export async function preflight(db, { date, assignments, manual = false }) {
        predates the validator or arrived around it. It is refused BY NAME, and
        kept distinct from a genuine sentence a customer wrote — "when the kids
        are home" is not a contradiction, it is words, and it stays a warning. */
+    /* AN ORDER WAITING ON A DISTANCE DECISION IS NOT FINALLY PLANNED
+       (5.0H.58, Phase 6). Approving the day is the moment HSF commits to a
+       customer, and committing before the price of reaching them is settled
+       is exactly the order the whole feature exists to prevent. Refused by
+       name, with the one screen that fixes it. */
+    for (const o of mine) {
+      const ds = String(o.distance_state || 'LOCAL').toUpperCase();
+      if (ds === 'LOCAL' || ds === 'FEE_ACCEPTED' || ds === 'FEE_WAIVED') continue;
+      problems.push({ kind: 'LONG_DISTANCE_PRICE_REQUIRED',
+        order_id: o.id, customer_name: o.customer_name,
+        driver_id: a.driver_id,
+        what: o.customer_name + ' is outside the normal delivery area and the price ' +
+          'of getting there has not been settled.',
+        why: 'Approving the day is when HSF commits to a customer. Committing before ' +
+          'the drive is priced is how a Saturday ends up carrying a job that costs ' +
+          'more than it pays.',
+        action: 'Open the LONG-DISTANCE PRICE REQUIRED card on TODAY: send the ' +
+          'customer the fee, or waive it with a reason.' });
+    }
+
     for (const o of mine) {
       const w = validateDeliveryWindow(o.time_commitment,
         { service_minutes: pfMinutes(o), package: o.package, service: o.service });

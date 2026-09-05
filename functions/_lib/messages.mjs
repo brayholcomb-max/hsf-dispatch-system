@@ -57,6 +57,15 @@ export async function customerMessagesDue(db) {
         AND o.archived_at IS NULL
         AND COALESCE(o.pre_cutover, 0) = 0
         AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+        /* AN UNSETTLED LONG-DISTANCE ORDER IS NOT PROMISED (5.0H.58, Phase 6).
+
+           The acknowledgement text tells a customer what they owe and that
+           HSF is coming. Sending it while the delivery fee for their address
+           is still an open question would promise a price nobody has agreed
+           to, and take back a surcharge conversation before it happened. The
+           order is not refused and not cancelled — it is waiting on one
+           answer, and it comes back into this list the moment there is one. */
+        AND COALESCE(o.distance_state, 'LOCAL') IN ('LOCAL', 'FEE_ACCEPTED', 'FEE_WAIVED')
         AND NOT EXISTS (
           SELECT 1 FROM communication_events c
            WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT')

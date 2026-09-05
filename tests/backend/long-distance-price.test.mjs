@@ -1,0 +1,418 @@
+/* AN ADDRESS THAT COSTS MORE TO REACH THAN IT PAYS (5.0H.58, Phase 6).
+ *
+ * HSF prices firewood, not driving. A Freshman eight minutes from the barn and
+ * the same Freshman fifty-five minutes away are the same price and nothing
+ * like the same job — the second is nearly two hours of a driver's Saturday,
+ * there and back, before any wood is moved. Nobody noticed until the day was
+ * planned and the route was impossible, and by then the customer had a price.
+ *
+ * WHAT THIS SUITE HOLDS:
+ *
+ *   the arithmetic, to the cent, at every boundary
+ *   real ROAD data or nothing — a straight line is never accepted
+ *   a road that cannot be measured NEVER reads as local
+ *   one obligation per order, deduplicated across recomputes
+ *   nothing is promised or finally planned until somebody answers
+ *   the fee is stored apart from what the wood is worth
+ *   the quote has a version, and an answered one is never rewritten
+ *   the address moving re-measures the drive
+ */
+
+import {
+  distanceQuote, customerMessage, isSettled, blocksPromise,
+  FREE_MINUTES, MANUAL_QUOTE_MINUTES, DRIVER_HOURLY_CENTS, MILEAGE_CENTS_PER_MILE,
+  OVERHEAD_MULTIPLIER, MINIMUM_SURCHARGE_CENTS, RECOMMENDED_SUBTOTAL_CENTS, BARN_ADDRESS
+} from '../../functions/_lib/long-distance.mjs';
+import { emptyDays } from '../fixture-day.mjs';
+
+let failures = 0, passes = 0;
+function ok(label, cond, extra) {
+  if (!cond) { failures++; console.log('FAIL ' + label + (extra !== undefined ? '  ' + JSON.stringify(extra) : '')); }
+  else { passes++; console.log('PASS ' + label); }
+}
+function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), a === b, { expected: b }); }
+
+const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
+const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
+
+async function req(path, { method = 'GET', body = null, headers = {} } = {}) {
+  const h = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + OP, ...headers };
+  const res = await fetch(API + path, { method, headers: h, body: body ? JSON.stringify(body) : undefined });
+  let data = null; try { data = await res.json(); } catch { data = null; }
+  return { status: res.status, data };
+}
+
+/* ==========================================================================
+   1. THE ARITHMETIC
+   ========================================================================== */
+
+console.log('\n== the barn is where the barn is ==');
+eq('measured from Timber Ridge Road', BARN_ADDRESS,
+   '4081 Timber Ridge Road, Ball Ground, GA');
+eq('the normal area is 45 minutes', FREE_MINUTES, 45);
+eq('past 90 minutes nothing is automatic', MANUAL_QUOTE_MINUTES, 90);
+eq('a driver costs $16 an hour', DRIVER_HOURLY_CENTS, 1600);
+eq('a mile costs 76 cents', MILEAGE_CENTS_PER_MILE, 76);
+eq('the multiplier is 1.35', OVERHEAD_MULTIPLIER, 1.35);
+eq('the minimum is $25', MINIMUM_SURCHARGE_CENTS, 2500);
+eq('and $109 of wood is the recommendation', RECOMMENDED_SUBTOTAL_CENTS, 10900);
+
+console.log('\n== inside the normal area, there is nothing to decide ==');
+{
+  for (const m of [1, 8, 30, 44, 45]) {
+    const q = distanceQuote({ minutes: m, miles: m * 0.75, subtotalCents: 29500 });
+    eq('  ' + m + ' minutes is local', q.state, 'LOCAL');
+    eq('    and costs nothing extra', q.surcharge_cents, 0);
+  }
+}
+
+console.log('\n== one minute past it, the minimum applies ==');
+{
+  const q = distanceQuote({ minutes: 46, miles: 32, subtotalCents: 29500 });
+  eq('46 minutes needs a decision', q.state, 'AWAITING_DISTANCE_FEE_APPROVAL');
+  /* The arithmetic gives about $2.15 — the minimum is what stops a surcharge
+     being smaller than the conversation it costs to have. */
+  eq('  and the fee is the $25 minimum', q.surcharge_cents, 2500);
+  eq('  the total is the wood plus the fee', q.total_cents, 29500 + 2500);
+  ok('  and the working shows the minimum doing the work',
+     q.working.some((w) => /minimum \$25\.00/.test(w)), q.working);
+}
+
+console.log('\n== the worked example, to the cent ==');
+{
+  /* 60 minutes, 45 miles:
+       excess minutes 15;  excess miles 45 × 15/60 = 11.25
+       wages   2 × 0.25 h × $16.00 = $8.00
+       mileage 2 × 11.25 mi × $0.76 = $17.10
+       cost    $25.10;  × 1.35 = $33.885
+       up to the next $5 → $35.00 */
+  const q = distanceQuote({ minutes: 60, miles: 45, subtotalCents: 29500 });
+  eq('the excess is 15 minutes', q.excess_minutes, 15);
+  eq('  and 11.3 miles', q.excess_miles, 11.3);
+  eq('wages are $8.00 there and back', q.labour_cents, 800);
+  eq('mileage is $17.10 there and back', q.mileage_cents, 1710);
+  eq('the cost is $25.10', q.cost_cents, 2510);
+  eq('and the fee is $35.00', q.surcharge_cents, 3500);
+  eq('  making the total $330.00', q.total_display, '$330.00');
+  eq('every step is shown', q.working.length, 6);
+}
+
+console.log('\n== the fee always lands on a five-dollar mark ==');
+{
+  for (const m of [46, 50, 55, 60, 65, 70, 75, 80, 85, 90]) {
+    const q = distanceQuote({ minutes: m, miles: m * 0.78, subtotalCents: 29500 });
+    ok('  ' + m + ' min → ' + q.surcharge_display + ' is a multiple of $5',
+       q.surcharge_cents % 500 === 0, q.surcharge_cents);
+    ok('    and never below the minimum', q.surcharge_cents >= 2500, q.surcharge_cents);
+  }
+}
+
+console.log('\n== past ninety minutes, no number is offered ==');
+{
+  const q = distanceQuote({ minutes: 91, miles: 75, subtotalCents: 29500 });
+  eq('91 minutes is a manual quote', q.state, 'MANUAL_QUOTE_REQUIRED');
+  eq('  with no fee', q.surcharge_cents, null);
+  eq('  and no total', q.total_cents, null);
+  ok('  and it says what to do instead',
+     /quote it yourself or tell them/i.test(q.why), q.why);
+  eq('  there is no message to send', customerMessage(
+     { surchargeCents: q.surcharge_cents, totalCents: q.total_cents }), null);
+  eq('90 exactly is still automatic',
+     distanceQuote({ minutes: 90, miles: 70, subtotalCents: 29500 }).state,
+     'AWAITING_DISTANCE_FEE_APPROVAL');
+}
+
+console.log('\n== a standalone Freshman that far is flagged separately ==');
+{
+  const small = distanceQuote({ minutes: 70, miles: 55, subtotalCents: 9500 });
+  eq('$95 of wood 70 minutes away is below the recommendation',
+     small.subtotal_below_recommended, true);
+  ok('  and says why, without refusing it',
+     /should not send a truck that far for less than \$109\.00/.test(small.subtotal_note),
+     small.subtotal_note);
+  ok('  it still gets a fee — this is advice, not a block', small.surcharge_cents > 0, small);
+  const big = distanceQuote({ minutes: 70, miles: 55, subtotalCents: 29500 });
+  eq('$295 of wood is above it', big.subtotal_below_recommended, false);
+  eq('  and says nothing about it', big.subtotal_note, null);
+}
+
+console.log('\n== a road that cannot be measured is never treated as local ==');
+{
+  for (const bad of [{ minutes: null }, { minutes: 0 }, { minutes: NaN },
+                     { minutes: undefined }, {}]) {
+    const q = distanceQuote({ ...bad, miles: 10, subtotalCents: 29500 });
+    eq('  ' + JSON.stringify(bad) + ' needs review', q.state, 'NEEDS_REVIEW');
+    ok('    and is not settled', !isSettled(q.state), q.state);
+  }
+}
+
+console.log('\n== the message is the owner\'s words, unchanged ==');
+{
+  const msg = customerMessage({ surchargeCents: 3500, totalCents: 33000 });
+  eq('word for word', msg,
+     'Thanks for your order. Your address is outside our standard delivery area, ' +
+     'so delivery has a $35.00 long-distance fee, making your total $330.00. ' +
+     'Would you like us to continue?');
+}
+
+console.log('\n== which states are settled, and which hold everything up ==');
+{
+  eq('local is settled', isSettled('LOCAL'), true);
+  eq('accepted is settled', isSettled('FEE_ACCEPTED'), true);
+  eq('waived is settled', isSettled('FEE_WAIVED'), true);
+  eq('awaiting is not', isSettled('AWAITING_DISTANCE_FEE_APPROVAL'), false);
+  eq('a manual quote is not', isSettled('MANUAL_QUOTE_REQUIRED'), false);
+  eq('needs review is not', isSettled('NEEDS_REVIEW'), false);
+  eq('and nothing unsettled may be promised',
+     blocksPromise('AWAITING_DISTANCE_FEE_APPROVAL'), true);
+}
+
+/* ==========================================================================
+   2. AGAINST THE SERVER
+   ========================================================================== */
+
+const health = await fetch(API + '/api/health').then((r) => r.status).catch(() => 0);
+if (health !== 200) {
+  console.log('\n   (no dev server — the API half of this suite needs one)');
+  failures++;
+  console.log('FAIL the API half of this suite could not run');
+  console.log('\nPASSED ' + passes + '   FAILED ' + failures);
+  process.exit(1);
+}
+
+const [DAY] = await emptyDays((p) => req(p).then((r) => r.data), { seed: 5823, count: 1 });
+const stamp = String(Date.now()).slice(-6);
+
+/* The road, stated outright. The planner's synthetic matrix cannot produce two
+   points more than about forty-one minutes apart, and every case that matters
+   here is past forty-five — so the suite says what the road is, through a
+   header gated by HSF_TEST_CONTROLS exactly like every other test control. */
+const road = (minutes, miles) => ({
+  'X-HSF-Test-Road-Minutes': String(minutes),
+  'X-HSF-Test-Road-Miles': String(miles)
+});
+
+async function makeOrder(name, address, extra = {}) {
+  const r = await req('/api/operator/orders', { method: 'POST', body: {
+    source_type: 'MANUAL', submission_id: 'ld-' + name.replace(/\W/g, '') + stamp,
+    customer_name: name + ' ' + stamp,
+    phone: '(555) 017-' + String(Math.floor(Math.random() * 9000) + 1000),
+    address, service: 'STACKED', requested_date: DAY,
+    items: [{ package: 'JUNIOR', quantity: 1 }], ...extra } });
+  return r.data && r.data.order_id;
+}
+const readOrder = async (id) => {
+  const r = await req('/api/operator/orders/' + id);
+  return (r.data && (r.data.order || r.data)) || {};
+};
+
+console.log('\n== a far address becomes one obligation, not a price change ==');
+let farId = null;
+{
+  farId = await makeOrder('ZZ LD Far', '400 Far Ridge Rd, Blairsville, GA 30512');
+  const q = await req('/api/operator/distance', { method: 'POST',
+    headers: road(60, 45), body: { order_id: farId } });
+  eq('the drive is measured', q.status, 200);
+  eq('  and it needs a decision', q.data.state, 'AWAITING_DISTANCE_FEE_APPROVAL');
+  eq('  the fee is $35.00', q.data.surcharge_display, '$35.00');
+  eq('  this is quote version 1', q.data.quote_version, 1);
+
+  const o = await readOrder(farId);
+  eq('the order says it is waiting', o.distance_state, 'AWAITING_DISTANCE_FEE_APPROVAL');
+  ok('  and NOTHING has been charged yet',
+     o.distance_fee_cents === null || o.distance_fee_cents === undefined, o.distance_fee_cents);
+  eq('  the wood is still worth exactly what it was', o.amount_due_cents, 29500);
+
+  const list = await req('/api/operator/distance');
+  const row = ((list.data && list.data.orders) || []).find((x) => x.order_id === farId);
+  ok('it is on the list of things waiting', !!row, null);
+  eq('  with the road minutes', row.road_minutes, 60);
+  eq('  the package subtotal', row.subtotal_display, '$295.00');
+  eq('  the suggested fee', row.proposed_fee_display, '$35.00');
+  eq('  the proposed total', row.proposed_total_display, '$330.00');
+  ok('  the working, so a person can check it', (row.working || []).length === 6, row.working);
+  ok('  and one message to copy',
+     /long-distance fee, making your total \$330\.00/.test(String(row.customer_message)),
+     row.customer_message);
+  ok('  the list gives the doorstep to nobody', !/\d+ Far Ridge/.test(JSON.stringify(row)),
+     row.area);
+}
+
+console.log('\n== the obligation is raised once, however many times it recomputes ==');
+{
+  for (let i = 0; i < 3; i++) {
+    await req('/api/operator/distance', { method: 'POST', headers: road(60, 45),
+      body: { order_id: farId } });
+    await req('/api/operator/today');
+  }
+  const t = await req('/api/operator/today');
+  /* Counted in the two lists separately: an obligation legitimately appears
+     once as a raw record and once as the card built from it. Adding them
+     together would be testing the response shape, not the deduplication. */
+  const cards = (t.data.needs_you || []).filter(
+    (n) => n.obligation_type === 'LONG_DISTANCE_PRICE_REQUIRED' && n.entity_id === farId);
+  eq('exactly one card for this order', cards.length, 1);
+  const obl = (t.data.obligations || []).filter(
+    (o) => o.type === 'LONG_DISTANCE_PRICE_REQUIRED' && o.entity_id === farId);
+  eq('  and exactly one open obligation', obl.length, 1);
+  ok('  naming the customer and the fee',
+     /LONG-DISTANCE PRICE REQUIRED/.test(obl[0].summary) &&
+     /\$35\.00/.test(String(obl[0].detail)), obl[0]);
+}
+
+console.log('\n== nothing is promised while it is waiting ==');
+{
+  const t = await req('/api/operator/today');
+  const acks = (t.data.needs_you || []).filter(
+    (n) => n.type === 'CUSTOMER_MESSAGE_ACK' && n.order_id === farId);
+  eq('the customer is NOT sent an acknowledgement with a price on it', acks.length, 0);
+}
+
+console.log('\n== and the day cannot be approved with it on ==');
+{
+  const drv = await req('/api/operator/drivers', { method: 'POST', body: {
+    display_name: 'ZZ LD Driver ' + stamp, phone: '(555) 018-' + stamp.slice(-4),
+    training_status: 'READY', driver_tier: 1, issue_device: true } });
+  const driverId = drv.data.driver_id;
+  await req('/api/operator/trucks', { method: 'POST', body: { driver_id: driverId,
+    truck_type: 'PICKUP', truck_size: 'HALF_TON', stacking_method: 'STACKED',
+    capacity_evidence: 'OBSERVED', capacity_juniors: 4,
+    evidence_note: 'Long-distance fixture. Not a real measurement.' } });
+  await req('/api/operator/availability', { method: 'POST', body: {
+    date: DAY, driver_id: driverId, response: 'YES' } });
+  await req('/api/operator/assign', { method: 'POST', body: {
+    order_id: farId, driver_id: driverId, date: DAY } });
+
+  const plan = await req('/api/operator/plan?date=' + DAY);
+  const ap = await req('/api/operator/plan', { method: 'POST', body: {
+    date: DAY, action: 'APPROVE_ALL', plan_id: plan.data.plan_id,
+    server_plan_token: plan.data.server_plan_token, input_hash: plan.data.input_hash,
+    plan_fingerprint: plan.data.plan_fingerprint, idempotency_key: 'ld-' + stamp,
+    assignments: (plan.data.plan.assignments || []).map((a) => ({
+      driver_id: a.driver_id, stops: a.stops.map((s) => ({ order_id: s.order_id })) })) } });
+  ok('the day is refused', ap.status >= 400, { status: ap.status });
+  const said = JSON.stringify(ap.data || {});
+  ok('  by name', /LONG_DISTANCE_PRICE_REQUIRED/.test(said), said.slice(0, 300));
+  ok('  saying the price of getting there is not settled',
+     /price of getting there has not been settled/.test(said), said.slice(0, 400));
+}
+
+console.log('\n== recording the answer settles it, and the fee stays apart from the wood ==');
+{
+  const bad = await req('/api/operator/distance', { method: 'POST',
+    body: { order_id: farId, answer: 'WAIVED' } });
+  eq('waiving without a reason is refused', bad.status, 400);
+  ok('  and says why a reason is needed', /why you are not charging/i.test(
+     String(bad.data.error.message)), bad.data.error.message);
+
+  const yes = await req('/api/operator/distance', { method: 'POST',
+    body: { order_id: farId, answer: 'ACCEPTED' } });
+  eq('the customer said yes', yes.status, 200);
+  eq('  and is charged the proposed fee', yes.data.fee_display, '$35.00');
+
+  const o = await readOrder(farId);
+  eq('the order is settled', o.distance_state, 'FEE_ACCEPTED');
+  eq('  and carries the fee', o.distance_fee_cents, 3500);
+  eq('  THE WOOD IS STILL WORTH WHAT THE WOOD IS WORTH', o.amount_due_cents, 29500);
+
+  const twice = await req('/api/operator/distance', { method: 'POST',
+    body: { order_id: farId, answer: 'WAIVED', note: 'changed my mind' } });
+  eq('an answered quote cannot be answered again', twice.status, 400);
+  ok('  and says to re-measure instead', /Re-measure/i.test(String(twice.data.error.message)),
+     twice.data.error.message);
+
+  const t = await req('/api/operator/today');
+  const still = (t.data.obligations || []).filter(
+    (x) => x.type === 'LONG_DISTANCE_PRICE_REQUIRED' && x.entity_id === farId);
+  eq('and the obligation is gone', still.length, 0);
+}
+
+console.log('\n== waiving needs a reason, and keeps it ==');
+{
+  const id = await makeOrder('ZZ LD Waive', '500 Waive Ridge Rd, Blairsville, GA 30512');
+  await req('/api/operator/distance', { method: 'POST', headers: road(70, 55),
+    body: { order_id: id } });
+  const w = await req('/api/operator/distance', { method: 'POST', body: {
+    order_id: id, answer: 'WAIVED', note: 'Going out with the Dawsonville run anyway' } });
+  eq('it is accepted with a reason', w.status, 200);
+  eq('  and nothing is charged', w.data.fee_cents, 0);
+  const o = await readOrder(id);
+  eq('  the order is settled as waived', o.distance_state, 'FEE_WAIVED');
+
+  const list = await req('/api/operator/distance');
+  const row = ((list.data && list.data.orders) || []).find((x) => x.order_id === id);
+  ok('  and the reason is on the record',
+     /Dawsonville run/.test(String(row && row.answered_note)), row && row.answered_note);
+}
+
+console.log('\n== a different figure needs a reason too ==');
+{
+  const id = await makeOrder('ZZ LD Edit', '600 Edit Ridge Rd, Blairsville, GA 30512');
+  await req('/api/operator/distance', { method: 'POST', headers: road(65, 50),
+    body: { order_id: id } });
+  const noReason = await req('/api/operator/distance', { method: 'POST', body: {
+    order_id: id, answer: 'EDITED', fee_cents: 2000 } });
+  eq('changing the figure without a reason is refused', noReason.status, 400);
+  const done = await req('/api/operator/distance', { method: 'POST', body: {
+    order_id: id, answer: 'EDITED', fee_cents: 2000,
+    note: 'Repeat customer, second delivery this season' } });
+  eq('with a reason it is recorded', done.status, 200);
+  eq('  at the figure Harlan chose', done.data.fee_cents, 2000);
+  const o = await readOrder(id);
+  eq('  and the order is settled', o.distance_state, 'FEE_ACCEPTED');
+}
+
+console.log('\n== over ninety minutes, no automatic price is offered ==');
+{
+  const id = await makeOrder('ZZ LD Too Far', '700 Too Far Rd, Hiawassee, GA 30546');
+  const q = await req('/api/operator/distance', { method: 'POST', headers: road(105, 88),
+    body: { order_id: id } });
+  eq('it is a manual quote', q.data.state, 'MANUAL_QUOTE_REQUIRED');
+  eq('  with no fee', q.data.surcharge_cents, null);
+  const accept = await req('/api/operator/distance', { method: 'POST', body: {
+    order_id: id, answer: 'ACCEPTED' } });
+  eq('and there is nothing to accept', accept.status, 400);
+  ok('  it says so', /no proposed fee to accept/i.test(String(accept.data.error.message)),
+     accept.data.error.message);
+}
+
+console.log('\n== a road that cannot be measured is not assumed to be local ==');
+{
+  const id = await makeOrder('ZZ LD Unknown', '800 Unmeasurable Rd, Nowhere, GA');
+  /* No stated road, no live map key: the endpoint cannot measure this. */
+  const q = await req('/api/operator/distance', { method: 'POST', body: { order_id: id } });
+  eq('it needs review', q.data.state, 'NEEDS_REVIEW');
+  ok('  and says the drive could not be measured',
+     /could not be measured/i.test(String(q.data.why)), q.data.why);
+  const o = await readOrder(id);
+  eq('  the order is NOT local', o.distance_state, 'NEEDS_REVIEW');
+  ok('  and it holds the day up like any other unsettled order',
+     !isSettled(o.distance_state), o.distance_state);
+}
+
+console.log('\n== moving the address measures the drive again ==');
+{
+  const id = await makeOrder('ZZ LD Moves', '900 Near Ln, Ball Ground, GA 30107');
+  await req('/api/operator/distance', { method: 'POST', headers: road(20, 14),
+    body: { order_id: id } });
+  const before = await readOrder(id);
+  eq('it starts local', before.distance_state, 'LOCAL');
+
+  const moved = await req('/api/operator/orders/' + id, { method: 'PATCH', body: {
+    expected_revision: before.revision,
+    address: '901 Long Way Off Rd, Blairsville, GA 30512' } });
+  eq('the address changes', moved.status, 200);
+  ok('  and the answer says the drive was re-measured', !!moved.data.distance, moved.data);
+
+  const after = await readOrder(id);
+  ok('  the order is no longer simply local',
+     after.distance_state !== 'LOCAL', after.distance_state);
+
+  const list = await req('/api/operator/distance');
+  const row = ((list.data && list.data.orders) || []).find((x) => x.order_id === id);
+  ok('  and there is a second quote version', !row || row.quote_version >= 2,
+     row && row.quote_version);
+}
+
+console.log('\nPASSED ' + passes + '   FAILED ' + failures);
+process.exit(failures ? 1 : 0);
