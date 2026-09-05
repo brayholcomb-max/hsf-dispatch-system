@@ -1,9 +1,9 @@
 -- ---------------------------------------------------------------------------
 -- A DRIVER CHANGES TRUCKS IN THE MIDDLE OF A DAY (5.0H.59, Phase 2A)
 --
--- NOT DESTRUCTIVE. One new table and two nullable columns. No row is deleted,
--- no column is rewritten, and a day where nobody swaps trucks reads exactly as
--- it does today.
+-- NOT DESTRUCTIVE. One new table. No row is deleted, no column is rewritten,
+-- and a day where nobody swaps trucks reads exactly as it does today.
+
 --
 -- WHY THIS NEEDS A RECORD OF ITS OWN.
 --
@@ -81,12 +81,16 @@ CREATE TABLE IF NOT EXISTS truck_switches (
 CREATE INDEX IF NOT EXISTS idx_truck_switch_day
   ON truck_switches (delivery_date, driver_id, switched_at);
 
--- 2. WHICH TRUCK THE WOOD IS ACTUALLY IN, on the load it came from.
+-- NOTHING ELSE IS ALTERED, AND THAT IS DELIBERATE.
 --
---    `route_load_events.truck_id` is the truck the wood was LOADED into and
---    must not be rewritten — it is what capacity learning is attributed by, and
---    a load that fitted a Frontier proves nothing about a Silverado. So the
---    move is recorded as its own fact against the load, leaving the original
---    intact.
-ALTER TABLE route_load_events ADD COLUMN moved_to_truck_id TEXT;
-ALTER TABLE route_load_events ADD COLUMN moved_at TEXT;
+-- A first draft of this migration added `moved_to_truck_id` and `moved_at` to
+-- `route_load_events` so a transfer could be stamped onto the load it moved.
+-- The database refused the write: migration 0029's trigger makes that table
+-- append-only. The refusal was right, and the columns are gone.
+--
+-- A load event is the record of something that happened at a moment. The truck
+-- it names is the truck that physically carried that load, and it is what
+-- capacity learning is attributed by — a load that fitted the Frontier proves
+-- nothing about the Silverado and must go on saying Frontier for ever. The
+-- transfer is a different fact about a different moment, and it lives in the
+-- table above. `onboardInventory` reads the two together.

@@ -126,20 +126,19 @@ export async function recordTruckSwitch(db, {
       ts, actorType, actorId, note ? String(note).trim() : null, ts)
   ];
 
-  /* THE WOOD FOLLOWS HIM ONLY WHEN SOMEBODY SAYS IT DID.
+  /* THE SWITCH ROW IS THE RECORD, AND NOTHING ELSE IS REWRITTEN.
 
-     Recorded against the load rather than by rewriting `truck_id`, because
-     `truck_id` is what capacity learning is attributed by and it has to keep
-     saying which truck actually carried the load that fitted. */
-  if (settled === 'TRANSFERRED' && fromTruckId) {
-    statements.push(db.prepare(
-      `UPDATE route_load_events
-          SET moved_to_truck_id = ?, moved_at = ?
-        WHERE delivery_date = ? AND driver_id = ? AND event = 'LEFT_BARN'
-          AND truck_id = ? AND moved_to_truck_id IS NULL`
-    ).bind(toTruckId, ts, date, driverId, fromTruckId));
-  }
+     A first version of this moved the wood by UPDATEing `route_load_events`
+     with a `moved_to_truck_id`. The database refused it — migration 0029's
+     trigger makes that table append-only — and the refusal was right. A load
+     event is the record of something that happened at a moment: the truck it
+     names is the truck that physically carried that load, and it is what
+     capacity learning is attributed by. A load that fitted the Frontier proves
+     nothing about the Silverado, and it must go on saying Frontier for ever.
 
+     So the transfer is its own fact, in its own table, and the inventory reads
+     the two together. The append-only guarantee is worth more than the
+     convenience of one UPDATE. */
   await db.batch(statements);
 
   await audit(db, {

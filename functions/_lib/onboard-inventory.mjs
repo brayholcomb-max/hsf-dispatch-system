@@ -110,7 +110,7 @@ export async function onboardInventory(db, date, { std = null } = {}) {
   /* ---- WHAT LEFT, per driver, most recent load first ---- */
   const { results: loads = [] } = await db.prepare(
     `SELECT driver_id, route_id, load_index, planned_je, composition_json,
-            truck_id, moved_to_truck_id, moved_at, created_at
+            truck_id, created_at
        FROM route_load_events
       WHERE delivery_date = ? AND event = 'LEFT_BARN'
       ORDER BY driver_id, load_index DESC, created_at DESC`
@@ -119,14 +119,26 @@ export async function onboardInventory(db, date, { std = null } = {}) {
   /* ---- WOOD DELIBERATELY LOADED SPARE, when somebody said so ---- */
   /* WHERE THE WOOD IS NOW (5.0H.59, Phase 2A).
 
-     `truck_id` is the truck it was LOADED into and is never rewritten — it is
-     what capacity learning is attributed by, and a load that fitted a Frontier
-     proves nothing about a Silverado. When a driver physically moves the
-     remaining wood into another truck, that is a second fact recorded against
-     the same load, and it is the one that answers "can he serve this customer
-     from what is on board right now". */
+     `route_load_events.truck_id` is the truck the load was LOADED into, and it
+     is never rewritten: the table is append-only by trigger, and that column is
+     what capacity learning is attributed by. A load that fitted the Frontier
+     proves nothing about the Silverado and must go on saying Frontier.
+
+     A driver who physically moves the remaining wood into another truck is a
+     SEPARATE fact, in `truck_switches`. The two are read together here, so the
+     question "can he serve this customer from what is on board right now" gets
+     the truck the wood is in today without any history being altered. */
+  const { results: switched = [] } = await db.prepare(
+    `SELECT driver_id, to_truck_id, from_truck_id, switched_at
+       FROM truck_switches
+      WHERE delivery_date = ? AND wood = 'TRANSFERRED' AND practice_session_id IS NULL
+      ORDER BY driver_id, switched_at`
+  ).bind(date).all().catch(() => ({ results: [] }));
+  const movedTo = new Map();
+  for (const sw of switched) movedTo.set(sw.driver_id, sw.to_truck_id);
   for (const l of loads) {
-    if (l.moved_to_truck_id) l.truck_id = l.moved_to_truck_id;
+    const to = movedTo.get(l.driver_id);
+    if (to) l.truck_id = to;
   }
 
   const declaredExtra = new Map();
