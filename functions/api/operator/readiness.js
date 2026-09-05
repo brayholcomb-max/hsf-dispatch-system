@@ -16,13 +16,14 @@ import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mj
 import { requireOperator } from '../../_lib/guard.mjs';
 import { readinessState, confirmStatements, outstandingCustody,
          DEPARTURE_ITEMS, RETURN_ITEMS } from '../../_lib/readiness.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 
 export const onRequestGet = handler(async (context) => {
   const { denied } = await requireOperator(context);
   if (denied) return denied;
   const db = requireDb(context.env);
   const url = new URL(context.request.url);
-  const date = url.searchParams.get('date') || new Date().toISOString().slice(0, 10);
+  const date = url.searchParams.get('date') || businessToday();
 
   /* Drivers who actually have work today — a readiness board listing eighteen
      roster names on a four-driver Saturday is noise. */
@@ -91,7 +92,7 @@ export const onRequestPost = handler(async (context) => {
   if (body === null) return badRequest('Body is not valid JSON');
 
   const driverId = String(body.driver_id || '').trim();
-  const date = String(body.date || new Date().toISOString().slice(0, 10));
+  const date = String(body.date || businessToday());
   const itemKey = String(body.item_key || '').trim().toUpperCase();
   const phase = String(body.phase || 'RETURN').toUpperCase();
   const state = String(body.state || 'CONFIRMED').toUpperCase();

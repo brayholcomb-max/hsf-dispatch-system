@@ -24,6 +24,7 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { recordCommunication, ACK_SENT, DAY_BEFORE_SENT } from '../../_lib/comms.mjs';
 import { recordAcknowledgment, businessLocalTime } from '../../_lib/acknowledgment.mjs';
 import { customerMessagesDue, commsSettings } from '../../_lib/messages.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
 
@@ -32,7 +33,7 @@ export const onRequestGet = handler(async (context) => {
   if (denied) return denied;
 
   const cfg = await commsSettings(db);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = businessToday();
   const due = await customerMessagesDue(db);
 
   /* ---- what has already gone out today, so it reads as finished ---- */

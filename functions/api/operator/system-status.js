@@ -26,6 +26,7 @@ import { handler, ok, requireDb, testControlsEnabled } from '../../_lib/http.mjs
 import { requireOperator } from '../../_lib/guard.mjs';
 import { mapsMode } from '../../_lib/geo-adapter.mjs';
 import { trialStatus, MAINTENANCE } from '../../_lib/maintenance.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 
 /* How stale an intake poll has to be before it is worth saying so. The bridge
    runs on a schedule; a gap of most of a day means it has stopped. */
@@ -81,7 +82,7 @@ export const onRequestGet = handler(async (context) => {
   ).first()) || null;
 
   /* ---- the day the Operator is about to plan --------------------------- */
-  const today = new Date().toISOString().slice(0, 10);
+  const today = businessToday();
   const openOrders = (await db.prepare(
     `SELECT COUNT(*) AS n FROM orders
       WHERE order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')

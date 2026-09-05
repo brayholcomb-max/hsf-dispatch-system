@@ -34,14 +34,24 @@
      STALLED       arrived, nothing since, and long enough that somebody should
                    look — no later customer to prove he moved on.
      DAY_ENDED     the delivery date has passed and the stop is still open.
-                   The wood almost certainly went; the money certainly did not
-                   get recorded.
+                   What was actually delivered and what was paid are both
+                   unanswered, and only the driver and the customer can say.
 
-   WHAT THIS DELIBERATELY DOES NOT DO: decide that a delivery happened. Only a
-   person can say that, because only a person can ask the customer. It says
-   exactly what the evidence shows and what is unanswered — see
-   functions/api/operator/unfinished.js, which turns each of these into one
-   obligation naming the money at stake. */
+   WHAT PARKED PROVES, AND WHAT IT DOES NOT (corrected in 5.0H.60).
+
+   A PARKED event is the driver's phone saying he reached that address. It is
+   real evidence and it is worth a lot: it shows he followed the sent route,
+   in order, including the barn reload. It proves nothing whatsoever about
+   whether wood came off the truck, whether anybody was home, or whether a
+   penny changed hands.
+
+   An earlier version of this file said the wood "almost certainly went". That
+   was an inference wearing the clothes of a finding, and a screen that reasons
+   like that will eventually reason wrongly about somebody's money. Every
+   sentence below now reports what is EVIDENCED and names what is UNANSWERED,
+   and the action is always to ask the driver rather than to conclude. */
+
+import { businessToday } from './business-date.mjs';
 
 /* Events that mean somebody was physically at the customer. ETA_SENT and
    STARTED_DRIVING are on the way there and are deliberately NOT in this list:
@@ -77,7 +87,7 @@ const minutesBetween = (aIso, bMs) => {
    deliveries a Saturday and a per-stop round trip would be a per-stop round
    trip for ever. */
 export async function unfinishedStops(db, { date, now = Date.now(), lookBackDays = 21 } = {}) {
-  const day = String(date || new Date(now).toISOString().slice(0, 10));
+  const day = String(date || businessToday(now));
 
   /* A WINDOW, NOT A DAY. Conrad's Saturday was still unrecorded the following
      morning, and a screen that only ever looks at the selected date would have
@@ -141,7 +151,7 @@ export async function unfinishedStops(db, { date, now = Date.now(), lookBackDays
     }
   }
 
-  const today = new Date(now).toISOString().slice(0, 10);
+  const today = businessToday(now);
   const out = [];
 
   for (const s of stops) {
@@ -204,36 +214,40 @@ export function saysAbout(u) {
   if (u.state === 'DAY_ENDED') {
     return {
       headline: u.customer_name + ' was never marked delivered',
-      detail: u.driver_name + ' arrived at ' + u.customer_name + ' on ' + u.route_date +
-        ' and the delivery was never finished on the phone. ' +
+      detail: u.driver_name + ' reached ' + u.customer_name + ' on ' + u.route_date +
+        ' and nothing was recorded after that. Whether the wood was delivered is ' +
+        'unanswered. ' +
         (u.payment_recorded ? 'A payment is recorded.' : money + ' is not recorded as paid.'),
-      action: 'Ask ' + u.driver_name + ' whether the wood went and whether they paid, ' +
-        'then record it under MORE — Record a manual day.'
+      action: 'Ask ' + u.driver_name + ' whether ' + u.customer_name + ' actually got ' +
+        'the wood, and how much they paid and by what method. Record only what he ' +
+        'confirms, under MORE — Record a manual day.'
     };
   }
   if (u.state === 'LEFT_OPEN') {
     return {
       headline: u.driver_name + ' moved on with ' + u.customer_name + ' unfinished',
-      detail: u.driver_name + ' arrived at ' + u.customer_name +
+      detail: u.driver_name + ' reached ' + u.customer_name +
         (hours === null ? '' : ' ' + hours + ' hours ago') +
         ' and has since worked a later customer without finishing this one. ' +
-        money + ' is not recorded as paid.',
-      action: 'Ring ' + u.driver_name + '. If the wood went, it needs finishing on ' +
-        'his phone or recording here — otherwise nobody has billed for it.'
+        'Whether the delivery happened is unanswered, and ' + money +
+        ' is not recorded as paid.',
+      action: 'Ring ' + u.driver_name + '. Ask whether ' + u.customer_name +
+        ' got the wood and what they paid — then finish it on his phone or record ' +
+        'it here. Nobody has billed for it either way.'
     };
   }
   if (u.state === 'STALLED') {
     return {
       headline: u.driver_name + ' has been at ' + u.customer_name + ' a long time',
-      detail: 'Arrived' + (hours === null ? '' : ' ' + hours + ' hours ago') +
+      detail: 'Reached them' + (hours === null ? '' : ' ' + hours + ' hours ago') +
         ' and nothing has been recorded since. That is either a hard delivery or a ' +
-        'phone that stopped being tapped.',
+        'phone that stopped being tapped, and the app cannot tell which.',
       action: 'Ring ' + u.driver_name + '.'
     };
   }
   return {
     headline: u.driver_name + ' is at ' + u.customer_name,
-    detail: 'Arrived' + (u.minutes_since_arrival === null ? ''
+    detail: 'Reached them' + (u.minutes_since_arrival === null ? ''
       : ' ' + u.minutes_since_arrival + ' minutes ago') + '. Normal.',
     action: null
   };

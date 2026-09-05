@@ -20,6 +20,7 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { drives, splitsOnly, normalizeRole, roleLabel } from '../../_lib/roles.mjs';
 import { workStateFor } from '../../_lib/work-state.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 
 const STATUSES = ['READY', 'IN_TRAINING', 'NEEDS_TRAINING'];
 
@@ -45,7 +46,7 @@ export const onRequestGet = handler(async (context) => {
      server. `device_count` says a phone exists; this says whether the person
      holding it is working, and only leaving the barn makes that true. */
   const asOf = new URL(context.request.url).searchParams.get('date') ||
-    new Date().toISOString().slice(0, 10);
+    businessToday();
   for (const d of results) {
     const w = await workStateFor(db, d.id, { date: asOf });
     d.work_state = w.state;

@@ -35,6 +35,8 @@
    `practice_session_id IS NULL` and `data_mode = 'PRODUCTION'`, so a route
    built in Practice or by a test fixture cannot make anybody working. */
 
+import { businessToday } from './business-date.mjs';
+
 export const WORK_STATES = [
   'UNPAIRED', 'PAIRED_IDLE', 'TODAY_ASSIGNED_NOT_STARTED', 'ACTIVE_PRODUCTION', 'CLOSED'
 ];
@@ -71,7 +73,7 @@ export const NOT_A_START = [
    and a route is a day in Georgia, not a day in UTC. */
 export async function workStateFor(db, driverId, { date, now = Date.now() } = {}) {
   const id = String(driverId || '').trim();
-  const day = String(date || new Date(now).toISOString().slice(0, 10));
+  const day = String(date || businessToday(now));
   if (!id) return blank('UNPAIRED', day, 'No driver');
 
   const device = await db.prepare(
@@ -133,7 +135,7 @@ export async function workStateFor(db, driverId, { date, now = Date.now() } = {}
   /* THE DAY HAS ROLLED. A session still open on a past date is not somebody
      working through the night; it is a day nobody closed. Reported as CLOSED
      with the reason, never as work in progress. */
-  const today = new Date(now).toISOString().slice(0, 10);
+  const today = businessToday(now);
   if (day < today) {
     return {
       state: 'CLOSED', working: false, words: WORK_STATE_WORDS.CLOSED,

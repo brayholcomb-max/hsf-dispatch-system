@@ -7,6 +7,7 @@
 
 import { dayBeforeText, DAY_BEFORE_SENT } from './comms.mjs';
 import { ACK_SENT, acknowledgmentVariants, acknowledgmentText } from './acknowledgment.mjs';
+import { businessToday } from './business-date.mjs';
 
 export const COMMS_DEFAULTS = {
   /* Hours an unacknowledged order may sit before it reads OVERDUE rather than
@@ -38,7 +39,7 @@ function windowPhrase(order) {
 
 export async function customerMessagesDue(db) {
   const cfg = await commsSettings(db);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = businessToday();
   const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
   const due = [];
 

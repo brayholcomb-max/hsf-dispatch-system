@@ -18,6 +18,8 @@
  * business facts — arrived, parked, delivered, paid — come from the driver's
  * own actions and nowhere else. A geofence may SUGGEST; it never records. */
 
+import { businessToday } from './business-date.mjs';
+
 /* ---------------------------------------------------------------------------
    STALENESS
    ---------------------------------------------------------------------------
@@ -180,7 +182,7 @@ export const SESSION_IDLE_TIMEOUT_MINUTES = 90;
 
 export function sessionShouldEnd(session, { now = Date.now(), today = null } = {}) {
   if (!session || session.ended_at) return null;
-  const day = today || new Date(now).toISOString().slice(0, 10);
+  const day = today || businessToday(now);
   if (String(session.delivery_date) < day) {
     return { ended_by: 'DAY_ROLLED',
              why: 'The delivery date has passed and the route was never closed.' };

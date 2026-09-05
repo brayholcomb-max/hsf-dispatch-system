@@ -18,6 +18,7 @@
       cannot drift from the truth. */
 
 import { newId, nowIso } from './db.mjs';
+import { businessToday } from './business-date.mjs';
 
 export const TYPES = [
   'ACKNOWLEDGE', 'DAY_BEFORE', 'APPROVE_ROUTE', 'REAPPROVE',
@@ -181,7 +182,7 @@ export { raise, raiseMany, raiseStatement, discharge, dischargeMany };
 /* Re-derive the whole picture. Cheap enough to run on every TODAY load, which
    keeps the list honest without a cron job to go wrong. */
 export async function deriveObligations(db, { date = null } = {}) {
-  const today = date || new Date().toISOString().slice(0, 10);
+  const today = date || businessToday();
   const tomorrow = new Date(Date.parse(today + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
 
   /* Everything this pass wants to raise, collected and written once.

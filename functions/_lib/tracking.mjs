@@ -14,8 +14,9 @@
 
 import { newId, nowIso } from './db.mjs';
 import { classifySample, sessionShouldEnd, freshness } from './location.mjs';
+import { businessToday } from './business-date.mjs';
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => businessToday();
 
 /** The driver's open session, if there is one — after closing it should it have
  *  timed out. Reading is the moment HSF notices a forgotten route. */

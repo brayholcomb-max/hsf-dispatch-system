@@ -19,8 +19,9 @@ import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
 import { readinessState, returnState, confirmStatements, DEPARTURE_ITEMS, RETURN_ITEMS }
   from '../../_lib/readiness.mjs';
 import { startRefusal, workStateFor } from '../../_lib/work-state.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => businessToday();
 
 export const onRequestGet = handler(async (context) => {
   const db = requireDb(context.env);

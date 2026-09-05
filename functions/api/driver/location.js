@@ -31,8 +31,9 @@ import { openSessionFor, startSession, stopTracking, recordSamples, lastGoodSamp
   from '../../_lib/tracking.mjs';
 import { CADENCE, cadenceFor, freshness, PROVIDER_WORDS, haversineMetres }
   from '../../_lib/location.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => businessToday();
 const PROVIDERS = ['NATIVE_BACKGROUND', 'WEB_FOREGROUND', 'MANUAL_TEST'];
 /* Enough for a phone that has been in a dead zone for an hour at the driving
    cadence, and small enough that one request stays one request. */

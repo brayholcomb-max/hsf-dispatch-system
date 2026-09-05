@@ -24,6 +24,7 @@ import { handler, ok, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { getStandardsByRev } from '../../_lib/standards.mjs';
 import { priceItems, normalizeItems } from '../../_lib/order-items.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 
 const METHODS = ['CASH', 'CHECK', 'VENMO', 'ZELLE'];
 const PHYSICAL = new Set(['CASH', 'CHECK']);
@@ -34,7 +35,7 @@ export const onRequestGet = handler(async (context) => {
   if (denied) return denied;
   const db = requireDb(context.env);
   const url = new URL(context.request.url);
-  const date = url.searchParams.get('date') || new Date().toISOString().slice(0, 10);
+  const date = url.searchParams.get('date') || businessToday();
 
   const { results: rows = [] } = await db.prepare(
     `SELECT s.id AS route_stop_id, s.status AS stop_status, s.standards_rev,

@@ -44,6 +44,7 @@
 
 import { juniorEquivalent } from './optimizer/adapter.mjs';
 import { juniorStackedCuft } from './capacity-model.mjs';
+import { businessToday } from './business-date.mjs';
 
 /* A cord is 128 stacked cubic feet, by definition — a legal measure in most of
    the United States, not an estimate. The Junior figure beside it is HSF's own
@@ -66,7 +67,7 @@ export function cuftFromJe(je) {
    knowing what is already in the barn, which nobody tracks on purpose.
    --------------------------------------------------------------------------- */
 export async function scheduledDemand(db, { fromDate, days = 28 } = {}) {
-  const start = fromDate || new Date().toISOString().slice(0, 10);
+  const start = fromDate || businessToday();
   const end = new Date(Date.parse(start + 'T12:00:00Z') + days * 86400000)
     .toISOString().slice(0, 10);
 
@@ -185,7 +186,7 @@ async function activeStandards(db) {
    --------------------------------------------------------------------------- */
 export async function capacityPressure(db, { lookbackDays = 90 } = {}) {
   const since = new Date(Date.now() - lookbackDays * 86400000).toISOString().slice(0, 10);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = businessToday();
 
   /* Delivery days that actually ran: a day with an approved route on it. */
   const daysRun = (await db.prepare(

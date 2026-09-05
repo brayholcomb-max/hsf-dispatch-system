@@ -34,8 +34,9 @@ import { trucksByDriver, capacityOf } from '../../_lib/trucks.mjs';
 import { recordObservation } from '../../_lib/capacity-learning.mjs';
 import { truckForDriver } from '../../_lib/trucks.mjs';
 import { compositionSnapshot } from '../../_lib/onboard-inventory.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => businessToday();
 
 /* The events a phone may record. Anything else is refused by name rather than
    stored as a string nobody will ever be able to interpret. */

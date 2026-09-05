@@ -20,6 +20,7 @@ import { workStateFor } from '../../_lib/work-state.mjs';
 import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
 import { unfinishedStops, saysAbout, needsAPerson } from '../../_lib/unfinished-stops.mjs';
 import { raiseDistanceObligations } from './distance.js';
+import { businessToday } from '../../_lib/business-date.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -30,7 +31,7 @@ export const onRequestGet = handler(async (context) => {
   if (denied) return denied;
 
   const url = new URL(context.request.url);
-  const date = url.searchParams.get('date') || new Date().toISOString().slice(0, 10);
+  const date = url.searchParams.get('date') || businessToday();
   const tomorrow = new Date(Date.parse(date + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
 
   /* 5.0H — obligations are derived once, here, and everything downstream reads
