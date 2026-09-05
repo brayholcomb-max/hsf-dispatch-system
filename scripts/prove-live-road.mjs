@@ -12,10 +12,27 @@
  * increasing distance from the barn. No customer address is used, no customer's
  * price is touched, and nothing is written to production.
  *
- * IT SKIPS ITSELF WITHOUT A KEY, and says so. A gate run on a machine with no
- * Maps key must not fail, and must not quietly pass either.
+ * WHY THIS IS A SCRIPT AND NOT A GATE SUITE.
  *
- * RUN IT SEPARATELY. DO NOT PUT THE KEY IN .dev.vars FOR A GATE ROUND.
+ * It was written as one, and that was wrong twice over.
+ *
+ * First, putting the key in `.dev.vars` so the gate could run it broke ten
+ * suites that had been green minutes earlier — authority-races, plan-authority,
+ * plan-coherence, route-view, saturday-core, standards-propagation,
+ * reload-elsewhere, harlan-saturday, driver-correction, driver-readiness. None
+ * of them was wrong. With a live key EVERY suite that plans a day starts
+ * calling Google, gets real travel times instead of the model's, and depends on
+ * the network. That is a different product under test.
+ *
+ * Second, taking the key back out made this suite report NOT RUN, and a release
+ * gate with a not-run suite is a gate that did not finish. Reporting NOT RUN
+ * for ever is not honesty, it is an unrunnable test.
+ *
+ * A GATE SUITE MUST RUN ANYWHERE. A proof that depends on a third party's API,
+ * a paid key and a working network is a RELEASE STEP: run deliberately, output
+ * kept as an artifact, reported by name. That is what this is.
+ *
+ * HOW TO RUN IT.
  *
  * That was tried once and it broke ten suites that had been green minutes
  * earlier — authority-races, plan-authority, plan-coherence, route-view,
@@ -32,12 +49,12 @@
  *   1. add HSF_MAPS_API_KEY (from ~/.hsf/routes-key) and HSF_MAPS_ENABLED=true
  *      to .dev.vars — it is git-ignored and never deployed
  *   2. restart the dev server
- *   3. node tests/backend/long-distance-live-road.test.mjs
+ *   3. node scripts/prove-live-road.mjs | tee release/LIVE_ROAD_PROOF.txt
  *   4. TAKE THE KEY BACK OUT before running the gate
  */
 
 import { distanceQuote, FREE_MINUTES, MANUAL_QUOTE_MINUTES }
-  from '../../functions/_lib/long-distance.mjs';
+  from '../functions/_lib/long-distance.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -59,9 +76,8 @@ async function req(path, { method = 'GET', body = null } = {}) {
 
 const health = await fetch(API + '/api/health').then((r) => r.status).catch(() => 0);
 if (health !== 200) {
-  console.log('No dev server on ' + API + ' — this suite needs one.');
-  console.log('\nPASSED 0   FAILED 0   NOT RUN 1');
-  process.exit(0);
+  console.log('No dev server on ' + API + ' — this needs one.');
+  process.exit(2);
 }
 
 /* IS THE MAP ACTUALLY ON? Asked of the server rather than of the environment,
@@ -77,8 +93,9 @@ if (road.mode !== 'LIVE') {
   console.log('   failed, and rather than quietly passing: a machine with no Maps');
   console.log('   key has not proven the live path, and the release report must not');
   console.log('   claim it has.');
-  console.log('\nPASSED 0   FAILED 0   NOT RUN 1');
-  process.exit(0);
+  console.log('');
+  console.log('   NOT PROVEN. Add the key and run it again before releasing.');
+  process.exit(2);
 }
 
 /* ==========================================================================
