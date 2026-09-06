@@ -7,7 +7,7 @@
 
 import { dayBeforeText, DAY_BEFORE_SENT } from './comms.mjs';
 import { ACK_SENT, acknowledgmentVariants, acknowledgmentText } from './acknowledgment.mjs';
-import { businessToday } from './business-date.mjs';
+import { businessToday, tomorrowOf, businessDayRange } from './business-date.mjs';
 
 export const COMMS_DEFAULTS = {
   /* Hours an unacknowledged order may sit before it reads OVERDUE rather than
@@ -40,7 +40,8 @@ function windowPhrase(order) {
 export async function customerMessagesDue(db) {
   const cfg = await commsSettings(db);
   const today = businessToday();
-  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const tomorrow = tomorrowOf(today);
+  const todayWindow = businessDayRange(today);
   const due = [];
 
   /* ARCHIVED AND PRE-CUTOVER WORK IS NOT WAITING FOR A REPLY (5.0H.37).
@@ -119,9 +120,9 @@ export async function customerMessagesDue(db) {
         AND NOT EXISTS (
           SELECT 1 FROM communication_events c
            WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT'
-             AND date(c.occurred_at) = date(?))
+             AND c.occurred_at >= ? AND c.occurred_at < ?)
       ORDER BY s.stop_sequence`
-  ).bind(tomorrow, DAY_BEFORE_SENT, today).all();
+  ).bind(tomorrow, DAY_BEFORE_SENT, todayWindow.startIso, todayWindow.endIso).all();
 
   const nowHHMM = new Date().toTimeString().slice(0, 5);
   /* Late enough that texting a customer would be rude rather than helpful. The

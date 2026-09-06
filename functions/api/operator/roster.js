@@ -220,7 +220,7 @@ export const onRequestPost = handler(async (context) => {
                   WHERE s.route_id = r.id AND s.status != 'PENDING') AS started_stops
            FROM routes r
           WHERE r.driver_id = ? AND r.status = 'APPROVED' AND r.route_date >= ?`
-      ).bind(driverId, ts.slice(0, 10)).all();
+      ).bind(driverId, businessToday()).all();
       routesNeedingReview = results.map((r) => ({
         route_id: r.id,
         route_date: r.route_date,

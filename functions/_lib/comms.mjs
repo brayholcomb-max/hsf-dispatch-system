@@ -13,6 +13,7 @@
    recorded send. */
 
 import { newId, nowIso, audit } from './db.mjs';
+import { businessToday, businessDayRange } from './business-date.mjs';
 
 export const ACK_SENT = 'ACK_SENT';
 export const DAY_BEFORE_SENT = 'DAY_BEFORE_SENT';
@@ -87,14 +88,15 @@ export async function dayBeforeQueue(db, deliveryDate) {
             d.display_name AS driver_name,
             (SELECT COUNT(*) FROM communication_events c
               WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT'
-                AND date(c.occurred_at) = date(?)) AS already_sent
+                AND c.occurred_at >= ? AND c.occurred_at < ?) AS already_sent
        FROM route_stops s
        JOIN routes r ON r.id = s.route_id
        JOIN orders o ON o.id = s.order_id
        LEFT JOIN drivers d ON d.id = r.driver_id
       WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status = 'PENDING'
       ORDER BY r.id, s.stop_sequence`
-  ).bind(DAY_BEFORE_SENT, nowIso().slice(0, 10), deliveryDate).all();
+  ).bind(DAY_BEFORE_SENT, ...(() => { const w = businessDayRange(businessToday());
+    return [w.startIso, w.endIso]; })(), deliveryDate).all();
 
   return results
     .filter((r) => !r.already_sent)

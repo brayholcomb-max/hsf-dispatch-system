@@ -160,6 +160,17 @@ export async function unfinishedStops(db, { date, now = Date.now(), lookBackDays
     if (!arrival.length) continue;                     // never got there; not this problem
     if (mine.some((e) => FINISHING_EVENTS.indexOf(e.event_type) !== -1)) continue;
 
+    /* DID HE SAY HE WAS MOVING ON? (5.0H.60, Phase 2)
+
+       Since this pass a driver cannot silently open another customer: the app
+       asks, and if he says he could not finish, that answer is an EXCEPTION
+       event with a reason. A stop he DECLARED he was leaving is a different
+       thing from one he simply walked away from — the first is a driver doing
+       the right thing with a bad customer, the second is the failure this
+       whole file exists to catch. Both need Harlan; only one is anybody's
+       fault. */
+    const declared = mine.some((e) => e.event_type === 'EXCEPTION');
+
     const arrivedAt = arrival[0].server_received_at;
     const lastHere = mine[mine.length - 1].server_received_at;
     const sinceArrival = minutesBetween(arrivedAt, now);
@@ -186,6 +197,9 @@ export async function unfinishedStops(db, { date, now = Date.now(), lookBackDays
       customer_name: s.customer_name, stop_sequence: s.stop_sequence,
       route_date: s.route_date, route_version: s.route_version,
       state,
+      /* True when the driver told us he was moving on, rather than us noticing
+         afterwards that he had. */
+      driver_said_so: declared,
       arrived_at: arrivedAt,
       last_event_at: lastHere,
       last_event_type: mine[mine.length - 1].event_type,
@@ -221,6 +235,19 @@ export function saysAbout(u) {
       action: 'Ask ' + u.driver_name + ' whether ' + u.customer_name + ' actually got ' +
         'the wood, and how much they paid and by what method. Record only what he ' +
         'confirms, under MORE — Record a manual day.'
+    };
+  }
+  if (u.state === 'LEFT_OPEN' && u.driver_said_so) {
+    /* HE TOLD US. Since 5.0H.60 the app asks before a driver can open another
+       customer, so this is a driver doing the right thing with a bad stop —
+       and the money is still unbilled, which is why it is still here. */
+    return {
+      headline: u.driver_name + ' could not finish ' + u.customer_name,
+      detail: u.driver_name + ' said he was moving on and gave a reason' +
+        (hours === null ? '' : ', ' + hours + ' hours ago') + '. ' +
+        'The delivery did not happen and ' + money + ' is not billed.',
+      action: 'Decide what to do about ' + u.customer_name + ': send somebody back, ' +
+        'move them to another Saturday, or ring them yourself.'
     };
   }
   if (u.state === 'LEFT_OPEN') {

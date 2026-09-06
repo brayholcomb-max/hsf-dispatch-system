@@ -18,7 +18,7 @@
       cannot drift from the truth. */
 
 import { newId, nowIso } from './db.mjs';
-import { businessToday } from './business-date.mjs';
+import { businessToday, businessDayRange } from './business-date.mjs';
 
 export const TYPES = [
   'ACKNOWLEDGE', 'DAY_BEFORE', 'APPROVE_ROUTE', 'REAPPROVE',
@@ -232,8 +232,10 @@ export async function deriveObligations(db, { date = null } = {}) {
         AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'
         AND NOT EXISTS (SELECT 1 FROM communication_events c
                          WHERE c.order_id = o.id AND c.type = 'DAY_BEFORE_SENT'
-                           AND c.status = 'SENT' AND date(c.occurred_at) = date(?))`
-  ).bind(tomorrow, today).all();
+                           AND c.status = 'SENT'
+                           AND c.occurred_at >= ? AND c.occurred_at < ?)`
+  ).bind(tomorrow, ...(() => { const w = businessDayRange(today);
+    return [w.startIso, w.endIso]; })()).all();
   for (const t of tomorrowStops) {
     pending.push({
       type: 'DAY_BEFORE', entityType: 'order', entityId: t.order_id,

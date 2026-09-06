@@ -27,6 +27,7 @@
 import { handler, ok, unauthorized, forbidden, notFound, requireDb } from '../../../_lib/http.mjs';
 import { driverGuard } from '../../../_lib/auth.mjs';
 import { dollarStringFromCents, newId } from '../../../_lib/db.mjs';
+import { businessToday, yesterdayOf } from '../../../_lib/business-date.mjs';
 
 const newDownloadId = () => newId('dl');
 
@@ -40,9 +41,11 @@ export const onRequestGet = handler(async (context) => {
   const pinned = url.searchParams.get('date');
   const view = (url.searchParams.get('view') || 'full').toLowerCase();
 
-  /* Yesterday's UTC date as the floor: a Saturday route stays reachable for a
-     driver finishing after midnight UTC (evening local time). */
-  const floor = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  /* Yesterday in Georgia as the floor. This used to be yesterday in UTC, a
+     deliberate fudge so a Saturday route stayed reachable for a driver still
+     working after midnight UTC — which is 8 PM at the customer's house. With
+     a real business date the fudge is unnecessary and the floor is honest. */
+  const floor = yesterdayOf(businessToday());
 
   const route = pinned
     ? await db.prepare(

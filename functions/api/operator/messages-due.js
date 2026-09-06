@@ -24,7 +24,7 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { recordCommunication, ACK_SENT, DAY_BEFORE_SENT } from '../../_lib/comms.mjs';
 import { recordAcknowledgment, businessLocalTime } from '../../_lib/acknowledgment.mjs';
 import { customerMessagesDue, commsSettings } from '../../_lib/messages.mjs';
-import { businessToday } from '../../_lib/business-date.mjs';
+import { businessToday, businessDayRange } from '../../_lib/business-date.mjs';
 
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
 
@@ -34,6 +34,9 @@ export const onRequestGet = handler(async (context) => {
 
   const cfg = await commsSettings(db);
   const today = businessToday();
+  /* `occurred_at` is a UTC instant and `today` is a Georgia date, so they
+     cannot be compared with SQLite's date(). Ask for the day's UTC window. */
+  const dayWindow = businessDayRange(today);
   const due = await customerMessagesDue(db);
 
   /* ---- what has already gone out today, so it reads as finished ---- */
@@ -41,10 +44,10 @@ export const onRequestGet = handler(async (context) => {
     `SELECT c.type, c.occurred_at, c.actor_id, o.customer_name, o.id AS order_id
        FROM communication_events c
        JOIN orders o ON o.id = c.order_id
-      WHERE c.status = 'SENT' AND date(c.occurred_at) = date(?)
+      WHERE c.status = 'SENT' AND c.occurred_at >= ? AND c.occurred_at < ?
         AND c.type IN (?, ?)
       ORDER BY c.occurred_at DESC`
-  ).bind(today, ACK_SENT, DAY_BEFORE_SENT).all();
+  ).bind(dayWindow.startIso, dayWindow.endIso, ACK_SENT, DAY_BEFORE_SENT).all();
 
   const rank = { OVERDUE: 0, 'DUE NOW': 1, 'DUE TODAY': 2 };
   due.sort((a, b) => (rank[a.due_status] ?? 9) - (rank[b.due_status] ?? 9));
@@ -133,8 +136,9 @@ export const onRequestPost = handler(async (context) => {
   const already = await db.prepare(
     `SELECT id FROM communication_events
       WHERE order_id = ? AND type = ? AND status = 'SENT'
-        AND date(occurred_at) = date(?) LIMIT 1`
-  ).bind(orderId, type, new Date().toISOString()).first();
+        AND occurred_at >= ? AND occurred_at < ? LIMIT 1`
+  ).bind(orderId, type, ...(() => { const w = businessDayRange(businessToday());
+    return [w.startIso, w.endIso]; })()).first();
   if (already) {
     return ok({ recorded: false, already: true, communication_id: already.id, type });
   }

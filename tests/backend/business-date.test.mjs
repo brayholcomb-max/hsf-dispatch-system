@@ -25,7 +25,8 @@
  */
 
 import { businessDate, businessToday, businessMinutes, addDays, tomorrowOf,
-         yesterdayOf, daysBetween, isPastBusinessDate, dayOfWeek, BUSINESS_TZ }
+         yesterdayOf, daysBetween, isPastBusinessDate, dayOfWeek, BUSINESS_TZ,
+         businessDayRange }
   from '../../functions/_lib/business-date.mjs';
 import { workStateFor } from '../../functions/_lib/work-state.mjs';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -140,17 +141,93 @@ console.log('\n== the defect cannot come back one file at a time ==');
   const files = walk(join(ROOT, 'functions'));
   ok('there is production code to check', files.length > 40, files.length);
 
+  /* THREE SHAPES OF THE SAME MISTAKE, and the first version of this guard only
+     caught one of them. That gap was not theoretical: it let eight files keep
+     the defect through a pass that was specifically about fixing it, and the
+     gate found them only because it happened to run at 8 PM Eastern.
+
+       1. `new Date().toISOString().slice(0, 10)`            — today, in UTC
+       2. `new Date(Date.now() ± N).toISOString().slice(0,10)` — a neighbouring
+          day derived from an instant, which is the same bug one day over
+       3. `someStoredTimestamp.slice(0, 10)`                 — an instant that
+          was WRITTEN in UTC, sliced back into a date and compared to a
+          business date. This is how a card checked ten seconds ago reported
+          that it had not been checked today.
+
+     Anchored string arithmetic — `Date.parse(day + 'T12:00:00Z')` — is
+     deliberately NOT matched. That is the correct pattern and the policy says
+     so; flagging it would push people away from the right answer. */
   const offenders = [];
+  const sliceOffenders = [];
   for (const f of files) {
     if (/business-date\.mjs$/.test(f)) continue;    // the module that explains it
     const src = readFileSync(f, 'utf8');
     /* Comments describe the defect on purpose; only code counts. */
     const code = src.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/^\s*\/\/.*$/gm, ' ');
-    if (/new Date\(\s*(?:now|Date\.now\(\))?\s*\)\.toISOString\(\)\.slice\(0,\s*10\)/.test(code)) {
-      offenders.push(f.replace(ROOT + '/', ''));
+    const rel = f.replace(ROOT + '/', '');
+
+    /* Shapes 1 and 2: an instant, optionally offset, turned into a date.
+       `Date.parse(<string> + 'T12:00:00Z')` is excluded by requiring that what
+       is inside `new Date(...)` is not a parse of an anchored day string. */
+    for (const m of code.matchAll(/new Date\(([^()]*(?:\([^()]*\)[^()]*)*)\)\.toISOString\(\)\.slice\(0,\s*10\)/g)) {
+      const inner = m[1];
+      if (/T12:00:00Z/.test(inner)) continue;        // anchored calendar arithmetic — correct
+      if (/^\s*(?:parsed|t|ta|tb)\s*$/.test(inner)) continue;  // a parsed external date, not "now"
+      offenders.push(rel + '  ←  new Date(' + inner.trim().slice(0, 40) + ')');
+    }
+
+    /* Shape 3: a stored instant sliced back to a date. Only flagged where the
+       result is compared with, or bound alongside, a business date — a bare
+       slice for display is wrong more quietly and is caught by review. */
+    for (const m of code.matchAll(/(\w+(?:\.\w+)*)\s*\|\|\s*''\)?\.slice\(0,\s*10\)\s*===|\bts\.slice\(0,\s*10\)/g)) {
+      sliceOffenders.push(rel + '  ←  ' + m[0].slice(0, 44));
     }
   }
   eq('no production file turns an instant into a UTC "today"', offenders.length, 0, offenders);
+  eq('and none compares a stored UTC instant against a business date',
+     sliceOffenders.length, 0, sliceOffenders);
+
+  /* SHAPE 4, AND THE ONE THAT HIDES BEST, because it reads like English:
+
+       WHERE date(c.occurred_at) = date(?)
+
+     `occurred_at` is a UTC instant, SQLite's `date()` gives its UTC date, and
+     the bound parameter is a Georgia business date. A day-before text
+     confirmed at 8:20 PM on Saturday was stored as Sunday and disappeared from
+     "sent today" the instant it was recorded. Three library files and one
+     endpoint carried this after the JavaScript had already been fixed.
+
+     Also flagged: `date(<column>, '-4 hours')` and any other literal hour
+     offset, which is the tempting wrong fix — right for half the year, wrong
+     on both DST weekends. `businessDayRange()` exists so neither is needed. */
+  const sqlOffenders = [];
+  for (const f of files) {
+    if (/business-date\.mjs$/.test(f)) continue;
+    const code = readFileSync(f, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/^\s*\/\/.*$/gm, ' ');
+    const rel = f.replace(ROOT + '/', '');
+    for (const m of code.matchAll(/date\(\s*\w+(?:\.\w+)?\s*\)\s*=\s*date\(/g)) {
+      sqlOffenders.push(rel + '  ←  ' + m[0]);
+    }
+    for (const m of code.matchAll(/date\(\s*\w+(?:\.\w+)?\s*,\s*'[+-]\d+\s*hours?'/g)) {
+      sqlOffenders.push(rel + '  ←  hard-coded offset ' + m[0].slice(0, 40));
+    }
+  }
+  eq('and no SQL compares a UTC instant date against a business date',
+     sqlOffenders.length, 0, sqlOffenders);
+
+  /* The window helper is DST-correct in both directions, which is the whole
+     reason it exists rather than a subtracted constant. */
+  const spring = businessDayRange('2026-03-08');   // clocks go forward
+  const fall = businessDayRange('2026-11-01');     // clocks go back
+  const hours = (w) => (Date.parse(w.endIso) - Date.parse(w.startIso)) / 3600000;
+  eq('the spring-forward business day is 23 hours long', hours(spring), 23);
+  eq('the fall-back business day is 25 hours long', hours(fall), 25);
+  eq('an ordinary business day is 24 hours long', hours(businessDayRange('2026-09-05')), 24);
+  eq('a business day starts at local midnight, expressed in UTC',
+     businessDayRange('2026-09-05').startIso, '2026-09-05T04:00:00.000Z');
+  ok('and the window is half-open, so midnight belongs to the day that starts',
+     businessDayRange('2026-09-05').endIso === businessDayRange('2026-09-06').startIso);
 
   /* And the helper is genuinely used, not merely present. */
   let users = 0;

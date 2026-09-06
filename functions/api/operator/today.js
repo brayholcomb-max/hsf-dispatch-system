@@ -20,7 +20,7 @@ import { workStateFor } from '../../_lib/work-state.mjs';
 import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
 import { unfinishedStops, saysAbout, needsAPerson } from '../../_lib/unfinished-stops.mjs';
 import { raiseDistanceObligations } from './distance.js';
-import { businessToday } from '../../_lib/business-date.mjs';
+import { businessToday, businessDate } from '../../_lib/business-date.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -348,7 +348,11 @@ export const onRequestGet = handler(async (context) => {
   ).first().catch(() => null);
   let lastChecked = null;
   try { lastChecked = checked && checked.value_json ? JSON.parse(checked.value_json) : null; } catch { lastChecked = null; }
-  const checkedToday = !!(lastChecked && String(lastChecked.at || '').slice(0, 10) === date);
+  /* `at` is a stored INSTANT, so slicing its ISO string gives the UTC date.
+     After 8 PM Eastern that is tomorrow, and a card checked ten seconds ago
+     reported itself as never checked today. Ask Georgia what day the instant
+     falls on, the same way `date` was derived. */
+  const checkedToday = !!(lastChecked && businessDate(lastChecked.at) === date);
 
   add(checkedToday ? 'INFO' : 'INFO', 'CHECK_TEXTS', 'CHECK CUSTOMER TEXTS',
     checkedToday

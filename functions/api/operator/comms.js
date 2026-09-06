@@ -9,9 +9,10 @@
 import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { dayBeforeQueue, recordCommunication, DAY_BEFORE_SENT } from '../../_lib/comms.mjs';
+import { businessToday, tomorrowOf } from '../../_lib/business-date.mjs';
 
 function tomorrowIso() {
-  return new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  return tomorrowOf(businessToday());
 }
 
 export const onRequestGet = handler(async (context) => {

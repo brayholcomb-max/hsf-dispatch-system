@@ -136,7 +136,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.9.4';
+  var APP_BUILD = 'Driver build 4.9.5';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -1891,6 +1891,117 @@
       return s.status === 'PENDING' && s.flow && s.flow.serviceStartedAt;
     });
     return open.length ? open[0] : null;
+  }
+
+  /* ONE CUSTOMER AT A TIME (5.0H.60, Phase 2).
+
+     THE SATURDAY THIS COMES FROM. A driver parked at the first customer at
+     9:34, did whatever he did there, then went back to the barn, reloaded, and
+     parked at the SECOND customer at 12:58 — with the first still open. The
+     app said nothing. Both stops ended the day PENDING and $885 went unbilled.
+
+     5.0H.59 added a RESUME card, which tells him. Telling is not enough: the
+     card sat on the home screen and he tapped past it, because nothing in the
+     ordinary path ever asked about it.
+
+     SO ORDINARY WORKFLOW NOW STOPS AT THE QUESTION. Opening another customer,
+     or starting another load, while one delivery is under way is not refused —
+     a driver stuck at a broken customer must never be trapped — but it cannot
+     happen SILENTLY. He either goes back and finishes, or he says he could not
+     finish and why, and that becomes a real event the Operator can see.
+
+     The three legitimate exits stay open: finish it, the customer cancels, or
+     say explicitly that you moved on. What is closed is the fourth one, which
+     is walking away without anybody knowing. */
+  function openStopOtherThan(targetId) {
+    var open = shift.stops.filter(function (s) {
+      return s.status === 'PENDING' && s.flow && s.flow.serviceStartedAt &&
+             s.id !== targetId;
+    });
+    return open.length ? open[0] : null;
+  }
+
+  /* Ask, then do what he says. `proceed` is the thing he was trying to do. */
+  function askAboutTheOpenCustomer(openStop, whatHeWasDoing, proceed) {
+    openModal({
+      title: 'You are part way through ' + (openStop.name || 'a customer'),
+      bodyHtml:
+        '<p><strong>' + esc(openStop.name || 'That customer') + '</strong> is not finished. ' +
+          'Nothing about them has been recorded yet — not the wood, not the payment.</p>' +
+        '<p class="small muted">If you go on to ' + esc(whatHeWasDoing) + ' now, HSF has to ' +
+          'know you meant to, or nobody will ever bill for them.</p>',
+      /* THE DOMINANT BUTTON IS THE SAFE ONE, and getting that round the wrong
+         way is how a confirmation dialog becomes a rubber stamp. The big
+         primary button sends him back to finish the customer; leaving them
+         unfinished is the quieter, deliberate choice. */
+      confirmLabel: 'GO BACK TO ' + String(openStop.name || 'THEM').toUpperCase(),
+      cancelLabel: 'I could not finish them',
+      onConfirm: function () { closeModal(); go('stop/' + openStop.id); },
+      onCancel: function () {
+        closeModal();
+        askWhyHeMovedOn(openStop, proceed);
+      }
+    });
+  }
+
+  /* A REASON, BECAUSE THE OPERATOR HAS TO ACT ON IT. "He moved on" with no
+     reason is a message nobody can do anything with. */
+  function askWhyHeMovedOn(openStop, proceed) {
+    var REASONS = [
+      { v: 'NOBODY_HOME', t: 'Nobody was home' },
+      { v: 'CANNOT_ACCESS', t: 'Could not get the truck in' },
+      { v: 'CUSTOMER_ASKED', t: 'The customer asked me to come back' },
+      { v: 'PROBLEM', t: 'Something went wrong — I will call the Operator' },
+      { v: 'OTHER', t: 'Something else' }
+    ];
+    openModal({
+      title: 'What happened at ' + (openStop.name || 'that customer') + '?',
+      bodyHtml:
+        '<p class="small muted">One tap. The Operator sees this straight away, so ' +
+          'they can ring the customer or send somebody back.</p>' +
+        '<div class="btn-col">' +
+          REASONS.map(function (r) {
+            return '<button type="button" class="btn btn--ghost" data-act="movedon-reason" ' +
+              'data-id="' + esc(openStop.id) + '" data-v="' + esc(r.v) + '">' +
+              esc(r.t) + '</button>';
+          }).join('') +
+        '</div>',
+      /* THE DOMINANT BUTTON IS THE SAFE ONE. Going back and finishing the
+         customer is what should happen most of the time, so it is the big
+         one; the reasons above it are the deliberate way out. */
+      confirmLabel: 'GO BACK TO ' + String(openStop.name || 'THEM').toUpperCase(),
+      cancelLabel: 'Not now',
+      onConfirm: function () { closeModal(); go('stop/' + openStop.id); },
+      onCancel: function () { closeModal(); }
+    });
+    pendingMoveOn = { stopId: openStop.id, proceed: proceed };
+  }
+
+  var pendingMoveOn = null;
+
+  /* Recording it is the whole point: the stop stays PENDING and unresolved, and
+     the Operator's day says so by name. */
+  function recordMovedOn(stopId, reason) {
+    var s = getStop(stopId);
+    if (!s) return;
+    var words = {
+      NOBODY_HOME: 'Nobody was home',
+      CANNOT_ACCESS: 'Could not get the truck in',
+      CUSTOMER_ASKED: 'The customer asked him to come back',
+      PROBLEM: 'Something went wrong',
+      OTHER: 'Moved on'
+    }[reason] || 'Moved on';
+    s.flow.movedOnAt = Date.now();
+    s.flow.movedOnReason = reason;
+    saveShift();
+    sharedMirror('EXCEPTION', s, {
+      severity: 'HIGH', type: 'DRIVER_MOVED_ON',
+      message: words + ' — the driver moved on with this customer unfinished.'
+    });
+    toast('Recorded. The Operator can see it.');
+    var next = pendingMoveOn && pendingMoveOn.proceed;
+    pendingMoveOn = null;
+    if (typeof next === 'function') next();
   }
 
   function resumeCardHtml() {
@@ -6458,6 +6569,21 @@
        not wait for a POST. The server deduplicates on a write key derived from
        the route, the load and the event, so a replay is the same event. */
     'goto-load': function (d) {
+      /* ONE CUSTOMER AT A TIME (5.0H.60, Phase 2). Starting the next load is
+         the OTHER half of what happened on 5 September: he went back to the
+         barn and loaded again with the first customer still open. */
+      var openBeforeLoad = openStopOtherThan(null);
+      if (openBeforeLoad && !practiceState.active) {
+        askAboutTheOpenCustomer(openBeforeLoad, 'the next load',
+          function () { Actions['goto-load-anyway'](d); });
+        return;
+      }
+      Actions['goto-load-anyway'](d);
+    },
+
+    /* The same thing, once the question has been answered. Kept separate so
+       the guard above cannot be bypassed by a stray caller. */
+    'goto-load-anyway': function (d) {
       var n = Math.max(1, parseInt(d && d.id, 10) || activeLoad());
       var st = loadState(n);
       if (!st.startedAt) {
@@ -6577,6 +6703,15 @@
       openSheet('Boot diagnostics', '<pre class="small" style="white-space:pre-wrap">' + esc(text) + '</pre>');
     },
     'goto-stop': function (d) {
+      /* ONE CUSTOMER AT A TIME (5.0H.60, Phase 2). Opening a different customer
+         while one is under way is the exact move that lost a Saturday. */
+      var openElsewhere = openStopOtherThan(d.id);
+      if (openElsewhere && !practiceState.active) {
+        askAboutTheOpenCustomer(openElsewhere,
+          'the next customer',
+          function () { go('stop/' + d.id); });
+        return;
+      }
       /* v4.6: an unconfigured stop routes back to its card until the
          essential choices are made — the wizard never runs on unknowns. */
       var s = getStop(d.id);
@@ -6587,6 +6722,7 @@
       }
       go('stop/' + d.id);
     },
+    'movedon-reason': function (d) { closeModal(); recordMovedOn(d.id, d.v); },
     'goto-stopedit': function (d) { go('stopedit/' + d.id); },
 
     /* ---- Practice Mode ---- */

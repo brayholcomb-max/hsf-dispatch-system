@@ -245,17 +245,43 @@ await wait(1800);
 await chrome.eval(`(function(){ var t=document.querySelector('.twin');
   if(t) t.scrollIntoView({block:'center'}); return !!t; })()`);
 await shot('05-time-window', 'The delivery window a customer must be served inside',
-  'Two real times. No morning, afternoon or evening — those never reached the planner.',
+  'Two real times. The customer\u2019s own words are quoted, never offered as a choice.',
   async () => {
+    /* WHAT THIS SHOT IS ACTUALLY ABOUT, corrected in 5.0H.60.
+     *
+     * The first version failed the shot whenever the word MORNING appeared
+     * anywhere on the sheet. It did appear — in the line "This customer said:
+     * MORNING" — and that line is the product being honest. The customer really
+     * did say morning at intake, HSF should not pretend otherwise, and the
+     * editor invites two real times to replace it rather than deleting what
+     * they told us.
+     *
+     * The invariant worth guarding is narrower and is the one that matters to
+     * the planner: MORNING/AFTERNOON/EVENING must never be something a person
+     * can CHOOSE — no option, no radio, no button — because the planner
+     * returns nothing for them. Quoted as a record: correct. Offered as a
+     * value: the defect. */
     const has = await chrome.eval(`(function(){
       var f=document.getElementById('o_from'), t=document.getElementById('o_to');
       var sheet=document.getElementById('opSheet');
-      return JSON.stringify({ boxes: !!f && !!t, types: f && t ? f.type + '/' + t.type : '',
-        oldWords: sheet ? /MORNING|AFTERNOON|EVENING/.test(sheet.innerText) : false }); })()`);
+      var choosable = [];
+      if (sheet) {
+        var sel = sheet.querySelectorAll('option, input[type=radio], button, [role=option]');
+        for (var i=0;i<sel.length;i++) {
+          var label = (sel[i].textContent || '') + ' ' + (sel[i].value || '');
+          if (/MORNING|AFTERNOON|EVENING/i.test(label)) choosable.push(label.trim().slice(0,40));
+        }
+      }
+      var quoted = sheet ? !!sheet.querySelector('.twin-other') : false;
+      return JSON.stringify({ boxes: !!f && !!t,
+        types: f && t ? f.type + '/' + t.type : '',
+        choosable: choosable, quoted: quoted }); })()`);
     const v = JSON.parse(String(has));
     if (!v.boxes) return 'the two time boxes are not on the editor';
     if (v.types !== 'time/time') return 'they are not real time inputs: ' + v.types;
-    if (v.oldWords) return 'MORNING/AFTERNOON/EVENING is still on the form';
+    if (v.choosable.length) {
+      return 'a vague window can still be chosen: ' + v.choosable.join(', ');
+    }
     return true;
   }, '.twin');
 
@@ -322,10 +348,80 @@ await shot('07-extra-wood', 'The one wood question the software cannot answer fo
 
 
 /* ---------------------------------------------------------------------------
+   ONE CUSTOMER AT A TIME (5.0H.60)
+   ---------------------------------------------------------------------------
+   The screens this pass added, photographed from the same running source. The
+   driver is put in the state Conrad was actually in on 5 September: parked at
+   one customer, nothing recorded, and about to open the next one. */
+await chrome.eval(`(function(){
+  var app = window.HSFApp; if (!app || !app.getShift) return 0;
+  var shift = app.getShift();
+  var open = shift.stops && shift.stops[0];
+  if (!open) return 0;
+  open.status = 'PENDING';
+  open.flow = open.flow || {};
+  open.flow.serviceStartedAt = Date.now() - 40 * 60000;
+  app.saveShift();
+  window.location.hash = '#/home';
+  if (app.render) app.render();
+  return 1; })()`);
+await wait(1600);
+await shot('08-resume-the-open-customer', 'The customer he is part way through, on the home screen',
+  'One obvious next action: the person whose delivery is unfinished, before anything else.',
+  async () => {
+    const t = await text('#main');
+    return /Delivery in progress/i.test(t) ||
+      'the home screen does not say a delivery is in progress';
+  });
+
+await chrome.eval(`(function(){
+  var app = window.HSFApp; if (!app) return 0;
+  window.location.hash = '#/stops'; if (app.render) app.render(); return 1; })()`);
+await wait(1200);
+await chrome.eval(`(function(){
+  var app = window.HSFApp; if (!app || !app.getShift) return 0;
+  var shift = app.getShift();
+  var next = shift.stops && shift.stops[1];
+  if (!next) return 0;
+  var b = document.querySelector('[data-act="goto-stop"][data-id="' + next.id + '"]');
+  if (b) { b.click(); return 1; }
+  return 0; })()`);
+await wait(1400);
+await shot('09-one-customer-at-a-time', 'Opening the next customer asks about the one still open',
+  'It says the work has not been recorded. It does not accuse the driver of anything.',
+  async () => {
+    const t = await text('#modal');
+    if (!/has been recorded yet/i.test(t)) return 'the question does not say the work is unrecorded';
+    const buttons = JSON.parse(String(await chrome.eval(`(function(){
+      return JSON.stringify(Array.prototype.map.call(
+        document.querySelectorAll('#modalActions button'),
+        function(b){ return (b.textContent||'').trim(); })); })()`)));
+    if (!buttons.length) return 'no buttons on the question';
+    if (!/GO BACK TO/i.test(buttons[0])) {
+      return 'the dominant button is not the safe one: ' + JSON.stringify(buttons);
+    }
+    return true;
+  }, '#modal');
+
+await chrome.eval(`(function(){
+  var b = Array.prototype.filter.call(document.querySelectorAll('#modalActions button'),
+    function(x){ return /could not finish/i.test(x.textContent || ''); })[0];
+  if (b) { b.click(); return 1; } return 0; })()`);
+await wait(1300);
+await shot('10-why-he-moved-on', 'Why he could not finish, in his words not a code',
+  'A driver is never trapped at a broken customer. He says what happened and moves on.',
+  async () => {
+    const t = await text('#modal');
+    return /could not|nobody|access|wrong|truck/i.test(t) ||
+      'the reasons for moving on are not offered';
+  }, '#modal');
+
+
+/* ---------------------------------------------------------------------------
    THE MANIFEST — what was photographed, from which source
    --------------------------------------------------------------------------- */
 const manifest = {
-  pass: '5.0H.57',
+  pass: '5.0H.60',
   taken_at: new Date().toISOString(),
   /* THE PROVENANCE THAT STOPS A PACK OUTLIVING ITS CODE. */
   source_sha: sha,

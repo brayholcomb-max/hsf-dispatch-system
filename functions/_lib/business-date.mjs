@@ -129,3 +129,64 @@ export function dayOfWeek(date) {
   if (!isFinite(t)) return null;
   return new Date(t).getUTCDay();
 }
+
+/* ---------------------------------------------------------------------------
+   THE UTC WINDOW OF A BUSINESS DAY
+   --------------------------------------------------------------------------- */
+
+/* THE FOURTH SHAPE OF THE SAME DEFECT, and the one that hides in SQL.
+
+   `date(c.occurred_at) = date(?)` reads naturally and is wrong for the same
+   reason everything else here was wrong: `occurred_at` is stored as a UTC
+   instant, SQLite's `date()` returns its UTC date, and the bound parameter is
+   a Georgia business date. A message confirmed at 8:20 PM on Saturday was
+   stored as Sunday and vanished from "sent today" the moment it was sent.
+
+   The fix is NOT `date(occurred_at, '-4 hours')`. A hard-coded offset is wrong
+   for half the year and wrong on both DST weekends. Instead the caller asks
+   for the half-open UTC window the business day occupies and compares
+   instants:
+
+     const { startIso, endIso } = businessDayRange(today);
+     ... WHERE c.occurred_at >= ? AND c.occurred_at < ?
+
+   Half-open on purpose: midnight belongs to the day that is starting, and a
+   closed upper bound would count one instant twice. */
+export function businessDayRange(date) {
+  const d = String(date || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return null;
+  return { startIso: startOfBusinessDay(d), endIso: startOfBusinessDay(addDays(d, 1)) };
+}
+
+/* The UTC instant at which a Georgia calendar day begins.
+
+   Found by asking what the offset is near that moment rather than by assuming
+   one. Noon on the day is used as the probe because it is never inside a DST
+   transition, then the midnight guess is corrected once using the offset that
+   actually applies at the guess — which resolves the spring-forward hour, when
+   local midnight itself is unambiguous but the offset either side is not. */
+function startOfBusinessDay(date) {
+  const guess = (off) => Date.parse(date + 'T00:00:00Z') + off;
+  let offset = offsetMsAt(Date.parse(date + 'T12:00:00Z'));
+  let t = guess(offset);
+  const refined = offsetMsAt(t);
+  if (refined !== offset) t = guess(refined);
+  return new Date(t).toISOString();
+}
+
+/* How far UTC is ahead of Georgia at a given instant, in milliseconds.
+   Positive: 4 hours in daylight time, 5 in standard time. */
+function offsetMsAt(instant) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: BUSINESS_TZ, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
+    }).formatToParts(new Date(instant));
+    const g = (t) => (parts.find((p) => p.type === t) || {}).value;
+    const asUtc = Date.parse(
+      g('year') + '-' + g('month') + '-' + g('day') + 'T' +
+      String(g('hour') % 24).padStart(2, '0') + ':' + g('minute') + ':' + g('second') + 'Z');
+    if (!isFinite(asUtc)) return 0;
+    return instant - asUtc;
+  } catch { return 0; }
+}

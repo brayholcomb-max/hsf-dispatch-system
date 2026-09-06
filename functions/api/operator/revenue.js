@@ -16,6 +16,7 @@ import {
   revenueTotals, statusFor, normalizeMode, auditRevenue,
   SOURCE_TYPES, STATUSES, DIFF_CLASSES, REAL_MONEY_SQL
 } from '../../_lib/revenue.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 
 /* What Harlan can actually be handed on a driveway. */
 export const PAYMENT_METHODS = ['CASH', 'CHECK', 'VENMO', 'ZELLE', 'OTHER'];
@@ -239,7 +240,9 @@ export const onRequestPost = handler(async (context) => {
     if (!PAYMENT_METHODS.includes(method)) {
       return badRequest('Payment method must be one of ' + PAYMENT_METHODS.join(', '));
     }
-    const paidOn = String(mp.date || '').trim() || ts.slice(0, 10);
+    /* A cash payment taken at the customer's door on a Saturday evening was
+       being dated Sunday, because `ts` is a UTC instant. */
+    const paidOn = String(mp.date || '').trim() || businessToday();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) {
       return badRequest('The payment date must look like 2026-08-30');
     }
