@@ -138,14 +138,36 @@ try {
     ok('a stop with no number still copies, and says so',
        /no phone number on this stop/.test(appJs), null);
 
-    /* PRACTICE CAN NEVER OPEN A REAL THREAD. The guard is the first line of
-       the function, before the number is even read. */
-    ok('Practice mode is refused before the number is read',
-       /function textCustomer\(phone, text, opts\) \{[\s\S]{0,220}practiceState\.active/.test(appJs),
-       null);
+    /* PRACTICE CAN NEVER OPEN A REAL THREAD.
+     *
+     * THIS USED TO ASSERT AN ORDERING — that `practiceState.active` appeared
+     * within 220 characters of the function signature, "before the number is
+     * even read". 5.0H.63 moved the digits above the guard on purpose: Tutorial
+     * Mode is allowed to open Messages to one reserved fictitious number, and
+     * deciding that requires the digits.
+     *
+     * Reading the number was never the risk. `telDigits` is a pure string
+     * function with no side effects; the risk is OPENING a thread. So this now
+     * asserts the property that actually matters — that no practice path can
+     * reach the launcher — instead of a character distance that happened to
+     * correlate with it. */
+    const fn = appJs.slice(appJs.indexOf('function textCustomer('),
+                           appJs.indexOf('function shareText('));
+    ok('the practice guard still stands between practice and the launcher',
+       fn.indexOf('practiceState.active') !== -1 &&
+       fn.indexOf('practiceState.active') < fn.indexOf("'sms:'"), null);
+    ok('  and ordinary practice returns without opening anything',
+       /return \{ opened: false, practice: true \}/.test(fn), null);
     ok('  and says what would happen on a real route',
        /PRACTICE — nothing sent\. On a route this opens Messages to the customer/.test(appJs),
        null);
+
+    /* AND THE ONE EXCEPTION IS BOUNDED TO A NUMBER THAT CANNOT BE REAL.
+       770-555-0134 is inside the NANP block reserved for fiction. */
+    ok('the tutorial exception is gated on a hard-coded fictitious number',
+       /TUTORIAL_DIGITS = '7705550134'/.test(appJs), null);
+    ok('  and any other number in a tutorial is refused',
+       /NOT_THE_TUTORIAL_NUMBER/.test(fn), null);
   }
 
   console.log('\n== the driver keeps their place ==');
