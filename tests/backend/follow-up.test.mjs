@@ -287,6 +287,35 @@ console.log('\n== a late confirmation is due now, and says so ==');
   }
 }
 
+console.log('\n== a stop finished the ordinary way, days later, is still late ==');
+{
+  /* WHAT PRODUCTION TAUGHT, on 2026-09-06. A driver finished two 5 September
+     stops through the ORDINARY wizard rather than the recovery path, so the
+     DELIVERED event carried the phone's clock — "delivered today" about wood
+     that went down on Saturday. Trusting that would open the customer's text
+     with "it's been about a day" three days after the fact.
+
+     Being late is a fact about the clock, not only about which path was used. */
+  const day = DAYS[7];
+  const s2 = await deliveredStop('H', day, {
+    deliveredAt: new Date(Date.now() - 2 * HOUR).toISOString() });
+  /* Conrad's exact shape: the route is a past Saturday, the DELIVERED event
+     carries today's clock, and nothing is labelled as a late confirmation
+     because the ordinary wizard does not label anything. */
+  const moved = await req('/api/test/backdate', { method: 'POST', body: {
+    route_id: s2.routeId, date: '2026-08-22' } });
+  eq('the fixture route can be moved into the past', moved.status, 200);
+  const cards = await dueFor(s2.stopId);
+  if (cards.length) {
+    eq('it is treated as late even with no late label', cards[0].late_confirmation, true);
+    eq('  and says which kind of late it is', cards[0].late_reason, 'RECORDED_AFTER_THE_DAY');
+    ok('  so the message never claims it has been about a day',
+       !/about a day/.test(cards[0].body), cards[0].body);
+  } else {
+    ok('a delivery recorded after its route date produces a card', false, 'no card');
+  }
+}
+
 console.log('\n== the wording follows the service, from real data ==');
 {
   const s = await deliveredStop('F', DAYS[5], {

@@ -179,7 +179,23 @@ export async function followUpsDue(db, { now = Date.now() } = {}) {
        smoothly?". Suppressing this is the whole reason the rating is read. */
     if (Number.isFinite(stars) && stars > 0 && stars <= 3) continue;
 
-    const late = isLateConfirmation(row);
+    /* LATE IS A FACT ABOUT THE CLOCK, NOT ONLY ABOUT THE PATH (5.0H.64).
+     *
+     * The late-closeout endpoint labels its events, and that was the only test
+     * here at first. Production immediately showed the other case: on
+     * 2026-09-06 a driver finished two 5 September stops through the ORDINARY
+     * wizard, which stamps DELIVERED with the phone's clock — so the event said
+     * "delivered today" about wood that went down on Saturday.
+     *
+     * Trusting that would have opened the customer's text with "it's been about
+     * a day since your delivery" three days after the fact. So a delivery event
+     * recorded well after the route's own date is treated as late whatever path
+     * produced it. The route date is the historical truth; the event time is
+     * only when somebody got round to typing it. */
+    const routeDay = String(row.route_date || '');
+    const eventDay = String(row.client_created_at || row.server_received_at || '').slice(0, 10);
+    const recordedLate = !!(routeDay && eventDay && eventDay > routeDay);
+    const late = isLateConfirmation(row) || recordedLate;
     /* `client_created_at` is the phone's own clock and is what the driver
        actually observed; receipt time is only a fallback for an event that
        arrived without one. */
@@ -211,6 +227,9 @@ export async function followUpsDue(db, { now = Date.now() } = {}) {
       delivered_at: deliveredAt,
       route_date: row.route_date,
       late_confirmation: late,
+      /* Which of the two made it late, so a reader can tell a driver who used
+         the recovery path from one who finished an old stop the ordinary way. */
+      late_reason: !late ? null : (isLateConfirmation(row) ? 'DRIVER_LATE_CLOSEOUT' : 'RECORDED_AFTER_THE_DAY'),
       due_at: isFinite(dueAtMs) ? new Date(dueAtMs).toISOString() : null,
       due_status: 'DUE NOW',
       body: followUpText({
