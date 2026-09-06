@@ -479,11 +479,16 @@ const app = () => (typeof window !== 'undefined' ? window.HSFApp : null);
 function toast(msg) { const a = app(); if (a && a.toast) a.toast(msg); }
 
 /* ---------------------------------------------------------------------------
-   CONNECTING — the driver types their own name, asks for access, and an
-   Operator approves that request. Nothing is typed but a name.
+   CONNECTING — the driver chooses their own name and the phone is paired.
+   Nothing is typed, nothing is asked for, and nobody approves it.
+   ---------------------------------------------------------------------------
+   pair(code) was deleted in 5.0H.14 along with /api/driver/pair. Since 5.0H.58
+   the server writes the row already APPROVED by AUTO_PAIR and this phone's
+   first poll collects the credential — so the function below is still called
+   `requestAccess`, but there is no longer anybody on the other end of the
+   request. The name is kept because it is the mint path and renaming a
+   security-sensitive function to tidy up a comment is a poor trade.
    --------------------------------------------------------------------------- */
-/* pair(code) was deleted in 5.0H.14 along with /api/driver/pair. A phone is
-   connected by requestAccess() plus an Operator approval, and by nothing else. */
 
 
 function unpair() {

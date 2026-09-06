@@ -505,10 +505,59 @@ await shot('13-closeout-question', 'Did this customer get the wood?',
 
 
 /* ---------------------------------------------------------------------------
+   THE 5.0H.63 STATES — pairing, and the tutorial that opens Messages
+   --------------------------------------------------------------------------- */
+await chrome.goto(API + '/?fresh=' + Date.now());
+await wait(1200);
+/* A GENUINELY FRESH PHONE. Nothing in storage, which is what a driver's phone
+   is the first time it is opened — and it lands on the setup screen, which is
+   where the pairing card lives. Two earlier attempts photographed the wrong
+   thing: `#/home` (the panel only renders on `setup` and `stops`) and `#main`
+   (the card is in `#sharedPanel`, a sibling). */
+await chrome.eval(`(function(){ try { localStorage.clear(); } catch (e) {} return 1; })()`);
+await chrome.goto(API + '/?fresh2=' + Date.now());
+await wait(3000);
+await shot('14-who-are-you', 'The first thing an unpaired phone asks',
+  'One question, a dropdown of names, and nobody to wait for.',
+  async () => {
+    /* The pairing card lives in #sharedPanel, which is a sibling of #main —
+       reading #main photographed the home screen and found nothing. */
+    const t = await text('#sharedPanel');
+    if (!/WHO ARE YOU/i.test(t)) return 'the first screen does not ask who they are';
+    if (/approv|request access|waiting for/i.test(t)) {
+      return 'the pairing screen still implies somebody has to decide';
+    }
+    return true;
+  }, '#sharedPanel');
+
+await chrome.eval(`(function(){
+  try {
+    localStorage.setItem('hsf_driver_settings_v1', JSON.stringify({
+      configured: true, settingsVersion: 3, driverName: 'ZZ Pack Driver' }));
+  } catch (e) {}
+  return 1; })()`);
+await chrome.goto(API + '/?tut=' + Date.now() + '#/practice');
+await wait(2000);
+await chrome.eval(`(function(){
+  var b = document.querySelector('[data-act="practice-start"][data-scenario="tutorialText"]');
+  if (b) { b.click(); return 1; } return 0; })()`);
+await wait(1600);
+await shot('15-tutorial-banner', 'Tutorial Mode, saying so',
+  'It really does open Messages, so the banner cannot claim nothing is sent.',
+  async () => {
+    const bar = await text('#practicebar');
+    if (!/TUTORIAL/.test(bar)) return 'the banner does not say TUTORIAL';
+    if (/nothing is sent/i.test(bar)) return 'the banner still claims nothing is sent';
+    if (!/fake number|nobody real/i.test(bar)) return 'it does not say the customer is fake';
+    return true;
+  }, '#practicebar');
+
+
+/* ---------------------------------------------------------------------------
    THE MANIFEST — what was photographed, from which source
    --------------------------------------------------------------------------- */
 const manifest = {
-  pass: '5.0H.62',
+  pass: '5.0H.63',
   taken_at: new Date().toISOString(),
   /* THE PROVENANCE THAT STOPS A PACK OUTLIVING ITS CODE. */
   source_sha: sha,

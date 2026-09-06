@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.62';
+  var OPERATOR_BUILD = 'Operator 5.0H.63';
 
   var state = {
     screen: 'today',
@@ -6429,7 +6429,9 @@
     }
 
     if (act === 'pair-approve' || act === 'pair-deny') {
-      var kind = t.getAttribute('data-kind') || 'DRIVER';
+      /* OPERATOR is the only kind that still has cards; the DRIVER default was
+         left over from when a driver's phone needed approving. */
+      var kind = t.getAttribute('data-kind') || 'OPERATOR';
       var approving = act === 'pair-approve';
       /* The card already names who is asking, so approving is one tap. Denying
          is the one that needs a beat of thought. */
@@ -8995,7 +8997,23 @@
             (drivesRole(r)
               ? '<td><span class="pill ' + (r.training_status === 'READY' ? 'pill--assigned' : 'pill--bad') + '">' +
                   (r.training_status === 'READY' ? 'TRAINED / READY' : 'NEEDS TRAINING') + '</span></td>' +
-                '<td>' + (r.device_count ? '<span class="pill pill--assigned">PAIRED</span>' : '<span class="pill pill--bad">NOT PAIRED</span>') +
+                /* ONE PHONE IS NORMAL. TWO IS AN EXCEPTION (5.0H.63).
+
+                   `device_count` has been on this row since pairing became
+                   automatic, and this cell ignored it: a driver with one phone
+                   and a driver with three both read PAIRED.
+
+                   TODAY calls out a SECOND phone for the first 24 hours after
+                   it pairs, deliberately — a standing alert for every phone the
+                   owner issued himself is how that screen stops meaning
+                   anything. But after a day the duplicate goes quiet, and this
+                   list was the only remaining place it could show. Anyone who
+                   knows a driver's name can pair a phone; that trade is only
+                   acceptable while a second one is visible somewhere. */
+                '<td>' + (Number(r.device_count) > 1
+                    ? '<span class="pill pill--bad">' + Number(r.device_count) + ' PHONES</span>'
+                    : (r.device_count ? '<span class="pill pill--assigned">PAIRED</span>'
+                                      : '<span class="pill pill--bad">NOT PAIRED</span>')) +
                   /* Each phone by name, each with its own Revoke — the owner's
                      one control now that phones pair themselves. */
                   ((state.driverDevices || []).filter(function (v) { return v.driver_id === r.id && v.active; })
@@ -9069,13 +9087,19 @@
     }).catch(function () { /* the roster above is still useful without this */ });
   }
 
-  /* CONNECTING A DRIVER'S PHONE (5.0H.14, Gate 3).
+  /* CONNECTING A DRIVER'S PHONE (5.0H.14 → corrected in 5.0H.63).
 
-     This used to mint a one-time code and show it in 44px type for the
-     Operator to read out. There is no code to show. A driver connects by
-     typing their own name on their own phone and asking; the Operator's job is
-     to approve that request, which is on TODAY where the rest of their
-     decisions are. */
+     THREE CONTRADICTORY INSTRUCTIONS IN ONE PARAGRAPH, all shipped. It told
+     Harlan the driver goes through Settings (they do not — the roster dropdown
+     is the first screen an unpaired phone shows), that they tap THIS IS ME
+     (banned copy since 5.0H.58 — choosing the name IS the act), that the phone
+     pairs on the spot (true), and, in the very next sentence, that the request
+     appears on TODAY for him to approve (false since 5.0H.58, and flatly
+     incompatible with the sentence before it).
+
+     The banned-copy scan that was supposed to catch exactly this only ever
+     walked the DRIVER-facing files. Everything above is Operator-facing, so no
+     test ever looked at it. That gap is closed in `pairing-is-one-tap`. */
   function pairDriver(driverId) {
     api('/operator/pair-requests?driver_id=' + encodeURIComponent(driverId))
       .then(function (r) {
@@ -9085,12 +9109,15 @@
             ? '<p class="sub"><strong>' + connected.length + ' phone' +
               (connected.length > 1 ? 's are' : ' is') + ' already connected.</strong></p>'
             : '<p class="sub">No phone is connected for this driver yet.</p>') +
-          '<p class="sub">On their phone: open the HSF app → <strong>Settings</strong> → ' +
-          'type their first and last name → <strong>THIS IS ME</strong>. That is all — ' +
-          'the phone is paired on the spot. It shows up on TODAY, and beside the driver ' +
-          'on this list, with a Revoke button in both places.</p>' +
-          '<p class="sub">The request appears on your TODAY screen and you approve it there. ' +
-          'There is no code to give them.</p>');
+          '<p class="sub"><strong>There is nothing for you to do.</strong> On their phone ' +
+          'they open HSF and <strong>choose their own name from the list</strong>. ' +
+          'That is the whole thing — choosing the name pairs the phone on the spot. ' +
+          'No code, no approval, nobody waiting on you.</p>' +
+          '<p class="sub">The phone then shows up beside the driver on this list, ' +
+          'with a <strong>Revoke</strong> button. Revoking is immediate, and they can ' +
+          'pair again the same way afterwards.</p>' +
+          '<p class="sub">If their name is not on the list, they can ask to be added ' +
+          'from the same screen — that one does come to you.</p>');
       })
       .catch(function (err) { toast('Could not read this driver\'s phones: ' + err.message); });
   }

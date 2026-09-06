@@ -269,11 +269,16 @@ let conradId, colbyId, conradToken;
   const early = await req('/api/driver/pair-request?nonce=' + encodeURIComponent(nonce),
     { token: null });
   eq('the first poll already finds it approved', early.data && early.data.status, 'APPROVED');
+  /* 5.0H.63 — the endpoint no longer accepts kind=DRIVER at all, so this now
+     asserts the retirement rather than a NOT_PENDING refusal. The old assertion
+     tolerated either 409 or `already`, which meant it kept passing after the
+     reason for the 409 changed completely — a test that cannot tell the two
+     apart is not watching anything. */
   const approved = await req('/api/operator/pair-requests', { method: 'POST', token: opToken,
     body: { request_id: asked.data.request_id, kind: 'DRIVER', action: 'APPROVE' } });
-  ok('an Operator cannot approve it again — it is already done',
-     approved.status === 409 || (approved.data && approved.data.already === true),
-     { status: approved.status, body: approved.data });
+  eq('an Operator cannot approve a driver pairing at all', approved.status, 409);
+  ok('  because drivers are not approved any more',
+     /do not need approving/i.test(JSON.stringify(approved.data)), approved.data);
   const claim = early; /* the first poll IS the claim now */
   const _unused = await req('/api/driver/pair-request?nonce=' + encodeURIComponent(nonce),
     { token: null });

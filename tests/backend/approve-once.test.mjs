@@ -166,14 +166,50 @@ eq('the Operator can still read the queue', queue.status, 200);
 ok('and a driver pairing leaves nothing on it',
    (queue.data.driver_requests || []).length === 0, queue.data.driver_requests);
 
-/* An Operator tapping APPROVE on a row that approved itself is told so, once,
-   the same way a double tap always was. */
+/* ===================== THE DRIVER APPROVAL PATH IS RETIRED (5.0H.63) =========
+ *
+ * This endpoint used to accept kind=DRIVER, and that survived five passes after
+ * the flow it served was replaced. It was not harmless: it is a CREDENTIAL-
+ * MINTING path. Nothing creates PENDING driver rows any more, so the only rows
+ * it could act on were historical ones — a request somebody abandoned weeks
+ * ago, moved to APPROVED by a stray tap or a replayed call, handing a real
+ * device token to a phone whose owner has long since moved on.
+ *
+ * Refusing kind=DRIVER outright is also the deliberate handling of any stale
+ * PENDING row: it can never become APPROVED, so it can never be claimed. The
+ * compatibility path is the one the driver already has — open HSF, choose your
+ * name. */
 const approved = await req('/api/operator/pair-requests', {
   body: { request_id: made.data.request_id, kind: 'DRIVER', action: 'APPROVE' }
 });
-ok('approving an already-approved pairing is refused as already done',
-   approved.status === 409 || (approved.data && approved.data.already === true),
-   { status: approved.status, body: approved.data });
+eq('approving a DRIVER pairing is refused outright', approved.status, 409);
+ok('  and says drivers do not need approving',
+   /do not need approving/i.test(JSON.stringify(approved.data)), approved.data);
+ok('  and tells the Operator what actually happens instead',
+   /choose their name/i.test(JSON.stringify(approved.data)), approved.data);
+
+const denied = await req('/api/operator/pair-requests', {
+  body: { request_id: made.data.request_id, kind: 'DRIVER', action: 'DENY' }
+});
+eq('and so is denying one', denied.status, 409);
+
+/* A STALE PENDING DRIVER ROW CANNOT BE MADE TO MINT ANYTHING. */
+const stalePending = await req('/api/operator/pair-requests', {
+  body: { request_id: 'dpr_does_not_exist_stale', kind: 'DRIVER', action: 'APPROVE' }
+});
+eq('  including one that does not resolve to a live request', stalePending.status, 409);
+
+/* ===================== BUT THE OPERATOR TRUST MODEL IS UNTOUCHED ===========
+ *
+ * A new Bray/Harlan handset can see every customer, every price and all the
+ * money. Making the DRIVER flow automatic must not have loosened this. */
+const opBadReq = await req('/api/operator/pair-requests', {
+  body: { request_id: 'opr_nope', kind: 'OPERATOR', action: 'APPROVE' }
+});
+ok('an OPERATOR request is still processed rather than refused by kind',
+   opBadReq.status === 404, { status: opBadReq.status, body: opBadReq.data });
+ok('  which is a "no such request", not "this kind is retired"',
+   !/do not need approving/i.test(JSON.stringify(opBadReq.data)), opBadReq.data);
 
 /* ===================== ONCE IS THE RULE ===================== */
 console.log('\n== the token cannot be collected twice ==');

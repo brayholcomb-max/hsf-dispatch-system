@@ -1,11 +1,22 @@
-/* Approve-once pairing — the rules both flows share.
+/* Pairing — the rules both flows share.
 
-   A phone identifies itself (a driver picks their name, an operator picks Bray
-   or Harlan), asks, and waits. Someone already trusted approves. Only then does
-   a credential exist.
+   THE TWO FLOWS ARE NO LONGER THE SAME SHAPE, and this header used to claim
+   they were. Since 5.0H.58:
 
-   The two flows are written once here because the failure mode of duplicating
-   them is that one of them quietly forgets a check. */
+     A DRIVER picks their own name from the roster and the phone is paired.
+     The row is written already APPROVED, by AUTO_PAIR, and nobody taps
+     anything. What the owner gets instead of an approval is visibility and a
+     one-tap revoke.
+
+     AN OPERATOR phone — a new handset for Bray or Harlan — still asks and still
+     waits for somebody already trusted to approve it. That is a different trust
+     model and it is deliberately unchanged: an Operator phone can see every
+     customer, every price and all the money.
+
+   What both still share is the part below: how a nonce is hashed, when a
+   request is stale, and how a credential is minted from an approved row. Those
+   are written once because the failure mode of duplicating them is that one
+   copy quietly forgets a check. */
 
 import { sha256Hex } from './auth.mjs';
 import { nowIso } from './db.mjs';

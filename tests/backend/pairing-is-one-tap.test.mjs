@@ -94,6 +94,80 @@ for (const file of DRIVER_FACING) {
   }
 }
 
+/* ==========================================================================
+   AND THE OPERATOR HAS TO BE TOLD THE SAME STORY (5.0H.63)
+   ==========================================================================
+
+   THE GAP THIS CLOSES, AND WHY IT MATTERED. Everything above walks
+   DRIVER_FACING files only. The Operator app was never scanned — and that is
+   exactly where the contradiction survived five passes. The Drivers screen told
+   Harlan, in one paragraph:
+
+     "open the HSF app → Settings → type their first and last name →
+      THIS IS ME. That is all — the phone is paired on the spot."
+     "The request appears on your TODAY screen and you approve it there."
+
+   Settings is not where an unpaired phone starts, THIS IS ME has been banned
+   copy since 5.0H.58, and the last sentence contradicts the one before it. A
+   scan that only looks at one side of a two-sided workflow will keep passing
+   while the other side tells people to do something that no longer exists. */
+const OPERATOR_FACING = ['operator/operator.js', 'operator/index.html'];
+
+/* The Operator's own phone IS still approved by a person, so this list is
+   narrower on purpose: only phrasing that is specifically about a DRIVER. */
+const BANNED_FOR_OPERATOR = [
+  { re: /THIS IS ME/, why: 'choosing the name is the whole act' },
+  { re: /request appears on your TODAY screen and you approve/i,
+    why: 'a driver pairing never reaches TODAY' },
+  { re: /approve (?:that|the|a) (?:driver|driver.s) request/i, why: 'drivers are not approved' },
+  { re: /driver[^.]{0,40}\bSettings\b[^.]{0,40}(?:pair|name)/i,
+    why: 'pairing is the first screen, not Settings' },
+  { re: /the driver (?:asks|requests) (?:for )?access/i, why: 'nobody asks any more' }
+];
+
+console.log('\n== and the Operator is told the same story ==');
+for (const file of OPERATOR_FACING) {
+  const text = visibleText(file);
+  for (const b of BANNED_FOR_OPERATOR) {
+    const hit = text.match(b.re);
+    ok('  ' + file + ' says nothing like /' + b.re.source.slice(0, 40) + '/  (' + b.why + ')',
+       !hit, hit ? { found: String(hit[0]).slice(0, 90) } : undefined);
+  }
+}
+
+console.log('\n== the Operator screen says what actually happens ==');
+{
+  const op = visibleText('operator/operator.js');
+  ok('it tells Harlan there is nothing for him to do',
+     /There is nothing for you to do/.test(op), null);
+  /* THE COPY HAS TO MATCH WHAT THE DRIVER ACTUALLY SEES. The first version of
+     this assertion looked for "PAIR THIS PHONE" — a button that does not exist.
+     The card is headed WHO ARE YOU? with a PAIR YOUR PHONE pill, and the select's
+     change handler calls pairAs(): choosing the name IS the act. A screenshot
+     caught it; a DOM assertion would not have, because the Operator's sentence
+     was internally consistent and simply described a different product. */
+  ok('  and describes choosing the name as the whole act',
+     /choose their own name/i.test(op) && /choosing the name pairs the phone/i.test(op), null);
+  ok('  without inventing a button the driver never sees',
+     !/PAIR THIS PHONE/.test(op), 'operator copy names a control that does not exist');
+  ok('  and that revoking is his lever, not approving',
+     /Revoke/.test(op), null);
+
+  /* The one thing that DOES still come to him. */
+  ok('an unrostered person asking to be added is still his decision',
+     /ask to be added/i.test(op), null);
+}
+
+console.log('\n== the Operator trust model is untouched ==');
+{
+  const op = visibleText('operator/operator.js');
+  /* A new Bray/Harlan handset sees every customer, every price and all the
+     money. It still asks, and a person still approves. Making the driver flow
+     automatic must not have loosened this. */
+  ok('an Operator phone still asks and is approved',
+     /asks for access and another connected Operator phone approves it/i.test(op), null);
+}
+
 console.log('\n== and the words that MUST be there, are ==');
 {
   const shared = visibleText('driver-shared.mjs');

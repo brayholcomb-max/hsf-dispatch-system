@@ -136,7 +136,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.9.7';
+  var APP_BUILD = 'Driver build 4.9.8';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -380,6 +380,17 @@
   }
 
   function savePractice() { writeJSON(PRACTICE_KEY, practiceState); }
+
+  /* TUTORIAL MODE (5.0H.63) — a Practice scenario that is allowed to open
+     Messages, to the reserved fictitious number and to nothing else.
+     It is a flag ON practice rather than a second mode, so every isolation
+     guard already written for Practice — no events, no checkpoints, no
+     revenue, no location, no learning, no route acceptance — applies to it
+     without being re-derived. There is exactly one behaviour that differs, and
+     it is the one being taught. */
+  function tutorialActive() {
+    return !!(practiceState.active && practiceState.tutorial);
+  }
 
   /* ---- Timing analytics (v3) ----
      Lightweight local record per completed stop so HSF can learn real service
@@ -1081,6 +1092,17 @@
        route being worked, and whether this is a practice run whose evidence
        must never reach the business model. */
     routeShape: function () { return routeShape(); },
+    /* Used only by the tutorial browser suite, to drive the REAL launch adapter
+       rather than a copy of it. It cannot reach a production stop: it reads the
+       current practice shift and nothing else. */
+    lastSmsUrl: function () { return lastSmsUrl; },
+    clearSmsForTest: function () { lastSmsUrl = null; },
+    textCustomerForTest: function () {
+      if (!practiceState.active) return { opened: false, refused: 'NOT_PRACTICE' };
+      var s = (shift.stops || [])[0];
+      if (!s) return { opened: false, refused: 'NO_STOP' };
+      return textCustomer(s.phone, 'Tutorial message for ' + (s.name || 'the customer'));
+    },
     /* Used only by the synthetic visual pack, to photograph the late-closeout
        card without standing up a real past route. Sets the list the screen
        reads; it cannot record anything, because recording goes to the server. */
@@ -1589,13 +1611,48 @@
    *
    * PRACTICE NEVER OPENS A REAL THREAD. It cannot: the guard is the first line,
    * before the number is even read. */
+  /* THE ONE NUMBER TUTORIAL MODE IS EVER ALLOWED TO OPEN (5.0H.63).
+   *
+   * 770-555-0134 is inside the NANP block reserved for fiction — 555-0100 to
+   * 555-0199 is guaranteed never to be assigned to a real subscriber — and it
+   * is already the number this repository's own message tests use.
+   *
+   * Two independent gates stand between Tutorial Mode and a real customer, and
+   * they are independent on purpose:
+   *
+   *   the tutorial's fixture stops carry this number and no other, AND
+   *   the adapter below re-derives the digits and compares them to this
+   *   constant before it will open anything.
+   *
+   * So substituting a real number would require a bug in BOTH the fixture and
+   * the launcher at the same time. A single mistake in either one fails
+   * closed. */
+  var lastSmsUrl = null;
+  var TUTORIAL_PHONE = '(770) 555-0134';
+  var TUTORIAL_DIGITS = '7705550134';
+
   function textCustomer(phone, text, opts) {
     opts = opts || {};
-    if (practiceState.active) {
-      toast('PRACTICE — nothing sent. On a route this opens Messages to the customer.');
-      return { opened: false, practice: true };
-    }
     var digits = telDigits(phone);
+
+    /* PRACTICE STILL NEVER OPENS A REAL THREAD. Tutorial Mode is the one
+       exception and only for the fictitious number above — because the whole
+       point of the tutorial is to teach the app-switch, and a driver who has
+       never left HSF for Messages has not been taught it. */
+    if (practiceState.active) {
+      if (!tutorialActive()) {
+        toast('PRACTICE — nothing sent. On a route this opens Messages to the customer.');
+        return { opened: false, practice: true };
+      }
+      if (digits !== TUTORIAL_DIGITS) {
+        /* Fail closed and loudly. Reaching here means a tutorial fixture is
+           carrying something other than the reserved number, which is a defect
+           and not a thing to paper over. */
+        toast('TUTORIAL — that is not the practice number. Nothing was opened.');
+        return { opened: false, tutorial: true, refused: 'NOT_THE_TUTORIAL_NUMBER' };
+      }
+    }
+
     if (!digits) {
       /* No number on this stop. Copy anyway and say so plainly: the driver can
          still send it from wherever they have the number, and a silent no-op
@@ -1605,12 +1662,22 @@
       return { opened: false, reason: 'NO_PHONE' };
     }
 
+    /* THE ONE PLACE THE APP LEAVES ITSELF (5.0H.63).
+     *
+     * Routed through a named seam so what HSF decided to open is inspectable.
+     * Before this, the only record that the launch happened at all was a
+     * `location.href` assignment inside a closure — untestable, and on iOS
+     * indistinguishable from doing nothing. `lastSmsUrl` is what the tutorial
+     * suite asserts on, and it is the difference between proving the adapter
+     * addressed the fictitious number and merely believing it did. */
     var go = function () {
+      var url = 'sms:' + digits;
+      lastSmsUrl = url;
       /* The stop and the step are already in the URL hash, and iOS returns to
          this page rather than reloading it — so coming back from Messages lands
          exactly where the driver left. `location.href` rather than window.open:
          a popup blocker cannot swallow it. */
-      try { window.location.href = 'sms:' + digits; }
+      try { window.location.href = url; }
       catch (e) { toast('Could not open Messages. The text is copied — send it by hand.'); }
     };
 
@@ -5713,9 +5780,15 @@
     };
   }
 
-  var SCENARIO_ORDER = ['typical', 'expectedAbsent', 'unexpectedEnough', 'unexpectedNotEnough', 'dumped', 'senior', 'zelle',
+  var SCENARIO_ORDER = ['tutorialText', 'typical', 'expectedAbsent', 'unexpectedEnough', 'unexpectedNotEnough', 'dumped', 'senior', 'zelle',
     'juniorCount', 'customFormula', 'betterValue', 'upgrade', 'downsize', 'switchCustom', 'invHelp',
     'cancel', 'cancelAfterUnload', 'correction', 'truckChange'];
+
+  /* WHICH SCENARIOS ARE TUTORIALS. A tutorial is a Practice scenario that is
+     additionally allowed to open Messages — to the reserved fictitious number
+     and to nothing else. Everything else about Practice isolation is unchanged
+     and applies to it unaltered. */
+  var TUTORIAL_SCENARIOS = { tutorialText: true };
 
   /* Scenario amounts always come from the CURRENT configured standards, so a
      package-settings change propagates into training too. */
@@ -5723,6 +5796,39 @@
   function dumpedPriceStr(k) { return money(fromCents(dumpedTotalCents(pkgPriceCents(k)))); }
 
   var SCENARIOS = {
+    /* THE ONE THING PRACTICE COULD NEVER TEACH (5.0H.63).
+     *
+     * Sending the customer their text is the step a driver does most often and
+     * the one Practice has always faked, because the guard in `textCustomer`
+     * refused to open Messages at all in Practice. That was the right call for
+     * a real customer's number and it left the hardest part untaught: leaving
+     * HSF, doing something in another app, and coming back.
+     *
+     * On 5 September a driver left for Maps and Messages repeatedly and the
+     * app never got him back to the customer he was part way through. Teaching
+     * the switch is teaching the thing that actually goes wrong.
+     *
+     * So this scenario uses the REAL control and the REAL launch adapter, and
+     * the only thing that is fictitious is who it opens to. */
+    tutorialText: {
+      title: 'Texting a customer',
+      sub: 'TUTORIAL · leave for Messages and come back',
+      tutorial: true,
+      build: function () {
+        return pStop({
+          name: 'Tutorial Customer', title: '', phone: TUTORIAL_PHONE,
+          address: '1 Tutorial Way, Ball Ground',
+          pkg: 'SOPHOMORE', service: 'STACKED',
+          notes: 'TUTORIAL: this is a practice customer on a reserved fake number. ' +
+            'TEACHING: HSF copies the exact words FIRST, then opens Messages to ' +
+            'them. Hold and paste. If the copy fails, Messages does NOT open — ' +
+            'that is deliberate, because an empty addressed message is worse ' +
+            'than none. Switch to Messages, then come back: HSF puts you back ' +
+            'on the same step with the same message still owed.'
+        });
+      }
+    },
+
     typical: {
       title: 'Typical delivery',
       sub: 'Sophomore · stacked · customer home',
@@ -6544,8 +6650,18 @@
     }
 
     var pb = el('practicebar');
-    if (pb) pb.hidden = !practiceState.active;
+    if (pb) {
+      pb.hidden = !practiceState.active;
+      /* TUTORIAL SAYS SO, ON EVERY SCREEN (5.0H.63). This is the one mode that
+         really does open Messages, so the banner cannot keep claiming nothing
+         leaves the phone — a driver who reads "nothing is sent" and then
+         watches Messages open learns to distrust the banner. */
+      pb.textContent = tutorialActive()
+        ? 'TUTORIAL — practice customer on a fake number, nothing reaches anybody real'
+        : 'PRACTICE MODE — training only, nothing is sent';
+    }
     document.body.classList.toggle('is-practice', practiceState.active);
+    document.body.classList.toggle('is-tutorial', tutorialActive());
     obBadgeRefresh();
 
     var fn = Screens[route.name] || Screens.home;
@@ -7250,6 +7366,9 @@
       practiceState.truck = JSON.parse(JSON.stringify(settings.truck));
       var st = sc.build();
       practiceState.scenario = d.scenario;
+      /* Set from the scenario table, never from a caller — so the flag that
+         unlocks Messages cannot be handed in from outside. */
+      practiceState.tutorial = !!TUTORIAL_SCENARIOS[d.scenario];
       practiceState.shift = newShift();
       practiceState.shift.driverName = settings.driverName || 'Practice Driver';
       practiceState.shift.startedAt = Date.now();
