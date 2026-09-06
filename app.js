@@ -136,7 +136,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.9.5';
+  var APP_BUILD = 'Driver build 4.9.6';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -574,6 +574,88 @@
     } catch (e) { /* never let reporting break a delivery */ }
   }
 
+  /* THE DELIVERED MILESTONE (5.0H.61).
+
+     WHAT WENT WRONG. Every business fact about a stop — that the wood was
+     delivered, how it was paid for, that the stop was finished — left the phone
+     in one burst, from one tap: FINISH STOP. On 5 September a driver reached
+     both customers, followed the route exactly, and never tapped it. $885 of
+     work recorded nothing at all. Not "recorded late" — nothing. The server
+     could not even say whether the wood had been delivered, because the app had
+     never had a way to say so on its own.
+
+     `/api/driver/events` has accepted a DELIVERED event since the beginning.
+     The Driver app never sent one. That is the whole defect.
+
+     WHEN THIS IS TRUE, AND NOT A MOMENT BEFORE. `checks.delivered` alone is a
+     tap; it is not a delivery. The truthful moment is when the driver has
+     confirmed delivery AND the count actually satisfies what was ordered —
+     which is exactly the gate the CONTINUE button already applies. So this
+     fires on the same condition the product already treats as "the wood is
+     there", and never merely because a checkbox was touched.
+
+     It does not infer payment. It does not complete the stop. It records the
+     one fact it knows. */
+  function maybeRecordDelivered(s) {
+    if (!s || !s.flow) return;
+    var truthful = !!s.flow.checks.delivered && countSatisfied(s) &&
+      (s.pkg !== 'CUSTOM' || s.flow.customFinal);
+    if (!truthful) return;
+    /* Idempotent on the phone as well as the server: one delivery, one event,
+       however many times the driver toggles the box or re-enters the step. */
+    if (s.flow.deliveredRecordedAt) return;
+    s.flow.deliveredRecordedAt = Date.now();
+    saveShift();
+    sharedMirror('DELIVERED', s, {
+      pieces: stopTotalPieces(s),
+      pkg: pkgLabel(s),
+      service: s.service,
+      custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
+      /* Facts known at this moment only. Payment is not one of them. */
+      counted_loads: (s.flow.loads || []).length,
+      at: new Date(s.flow.deliveredRecordedAt).toISOString()
+    });
+    sharedCheckpoint('COUNT', s);
+  }
+
+  /* THE PAYMENT MILESTONE (5.0H.61). See `maybeRecordDelivered` for why these
+     exist at all: one missed final tap used to take every business fact with it.
+
+     Idempotent per stop. A driver who goes BACK and changes the method sends a
+     correction rather than a second payment — the server keys on the stop, and
+     `paymentCorrection` below is the only path that revises it. */
+  function paymentMilestonePayload(s) {
+    return {
+      method: s.result.payMethod || 'UNPAID',
+      verified_amount_cents: String(s.result.amountCollected || '').trim() === ''
+        ? null : toCents(parseMoney(s.result.amountCollected)),
+      tip_cents: String(s.result.tipAmount || '').trim() === ''
+        ? 0 : toCents(parseMoney(s.result.tipAmount)),
+      due_cents: stopDueCents(s),
+      custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null
+    };
+  }
+
+  function recordPaymentMilestone(s) {
+    if (!s || !s.result || !s.result.payMethod) return;
+    if (s.flow.paymentRecordedAt) { paymentCorrection(s); return; }
+    s.flow.paymentRecordedAt = Date.now();
+    s.flow.paymentRecordedAs = JSON.stringify(paymentMilestonePayload(s));
+    sharedMirror('PAYMENT', s, paymentMilestonePayload(s));
+    sharedCheckpoint('PAYMENT', s);
+  }
+
+  /* A LATER CHANGE IS A CORRECTION, NOT A SECOND PAYMENT. Only sent when the
+     facts actually differ, so walking back and forth through the wizard cannot
+     manufacture money movement. */
+  function paymentCorrection(s) {
+    var now = JSON.stringify(paymentMilestonePayload(s));
+    if (now === s.flow.paymentRecordedAs) return;
+    s.flow.paymentRecordedAs = now;
+    sharedMirror('PAYMENT', s, paymentMilestonePayload(s));
+    sharedCheckpoint('PAYMENT', s);
+  }
+
   /* A load timing, reported the same guarded way every other event is: never in
      practice, never in preview, and never allowed to break a delivery. */
   function sharedLoadEvent(loadIndex, event, note, je) {
@@ -691,6 +773,8 @@
     return {
       step: 'navigate',
       parked: false,
+      deliveredRecordedAt: null,   /* 5.0H.61 — the DELIVERED milestone, once */
+      paymentRecordedAt: null,     /* 5.0H.61 — the PAYMENT milestone, once */
       cardReviewed: false,
       enoughWood: false,
       prearrivalSent: false,
@@ -2916,6 +3000,19 @@
       title: 'Route',
       showBack: true,
       html:
+        /* COMING BACK FROM ANOTHER APP LANDS ON THE OPEN CUSTOMER (5.0H.61).
+         *
+         * A delivery is full of leaving: Maps to drive, Camera for the photo,
+         * Messages for the ETA and the thank-you, the phone locking in a
+         * pocket. Every one of those returns is a chance to come back to the
+         * route list, see a tidy list of customers, and tap the next one --
+         * which is exactly what happened on 5 September.
+         *
+         * The resume card was on the home screen only, and the home screen is
+         * not where a working driver comes back to. It is here too now, above
+         * the list, so the customer he is part way through is the first thing
+         * he sees wherever he lands. */
+        resumeCardHtml() +
         (loadCount() > 1
           ? '<div class="note note--info"><strong>This day is ' + loadCount() +
               ' truckloads.</strong> The barn reload between them is a step on this ' +
@@ -7052,6 +7149,17 @@
             s.result.issue = appendIssue(s.result.issue,
               s.result.payMethod + ' payment $' + money(fromCents(col)) + ' exceeds amount due $' + money(fromCents(dueC)) + ' — Operator review');
           }
+          /* THE PAYMENT MILESTONE (5.0H.61). The driver has chosen a payment
+             status, the gate above accepted it, and he is leaving the screen.
+             That is when the payment fact becomes true — not two screens later
+             when FINISH STOP happens to fire, which on 5 September never did.
+
+             Note what this does NOT do: it does not fire because the payment
+             screen opened, and it does not decide that electronic money has
+             arrived. CASH/CHECK/VENMO/ZELLE/UNPAID stay exactly as explicit as
+             they were, and the existing reconciliation rules still own whether
+             an electronic payment counts as received. */
+          recordPaymentMilestone(s);
         }
         s.flow.step = seq[i + 1];
       });
@@ -7148,7 +7256,7 @@
     'flow-work-check': function (d) {
       withStop(d.id, function (s) {
         s.flow.checks[d.key] = !s.flow.checks[d.key];
-        stepAutoAdvance(s, d.key);
+        stepAutoAdvance(s, d.key);   /* withStop records the milestone */
       });
     },
 
@@ -7188,6 +7296,7 @@
       if (!c) return;
       c.arr.push(n);
       if (d.input) setLoadDraft(d.input, '');   // committed, so the draft goes
+      if (d.id) { var ls = getStop(d.id); if (ls) maybeRecordDelivered(ls); }
       saveShift();
       render();
     },
@@ -7499,23 +7608,37 @@
       s.status = 'COMPLETE';
 
       /* Report the facts the Operator needs, in the order they matter. */
-      /* THE TIP HAS TO LEAVE THE PHONE (5.0H.21).
+      /* PAYMENT IS NO LONGER RE-SENT FROM HERE (5.0H.61).
 
-         The tip field has always been on the payment screen and the server has
-         always had a column for it, and this payload never carried it — so a
-         driver typing a $20 tip had it go precisely nowhere, and every tips
-         figure the Operator has ever seen was zero. These are kids doing this
-         for money; it is their money, and it was being dropped between the
-         screen that collects it and the column that stores it. */
-      sharedMirror('PAYMENT', s, {
-        method: s.result.payMethod || 'UNPAID',
-        verified_amount_cents: String(s.result.amountCollected || '').trim() === ''
-          ? null : toCents(parseMoney(s.result.amountCollected)),
-        tip_cents: String(s.result.tipAmount || '').trim() === ''
-          ? 0 : toCents(parseMoney(s.result.tipAmount)),
-        due_cents: stopDueCents(s),
-        custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null
-      });
+         The tip has to leave the phone (5.0H.21) — it does, from the payment
+         milestone, which now carries the identical payload.
+
+         WHY THE UNCONDITIONAL RESEND HAD TO GO. This used to be the only place
+         payment was reported. Now the payment screen reports it when the driver
+         actually chooses, and a change of mind sends a correction. If this line
+         still fired unconditionally it would re-send whatever the stop object
+         happened to hold at FINISH STOP — which is the definition of a stale
+         final payload overwriting a newer correction, and exactly the failure
+         mode the design is meant to remove.
+
+         So it is a catch-up, not a resend: it fires only if the payment
+         milestone never went out at all (a driver who somehow reached the end
+         without leaving the payment step forwards), and otherwise it re-checks
+         for an unsent correction and nothing more. */
+      if (!s.flow.paymentRecordedAt) recordPaymentMilestone(s);
+      else paymentCorrection(s);
+
+      /* THE SERVICE CLOCK, STAMPED BEFORE IT IS REPORTED (5.0H.61).
+
+         `completed_at` was read into the COMPLETE payload on the line below and
+         only assigned two lines later, so every COMPLETE event this app has
+         ever sent carried the PREVIOUS value — null on a first completion. The
+         Operator's completion time came from the server's receipt time instead,
+         which is close enough to look right and wrong whenever the phone was
+         offline at the moment of finishing. */
+      if (!s.result.completedAt) s.result.completedAt = Date.now();
+      if (!s.flow.serviceEndedAt) s.flow.serviceEndedAt = s.result.completedAt;
+
       sharedMirror('REVIEW_STATUS', s, {
         outcome: s.result.reviewOutcome || 'NOT ASKED', detail: s.result.reviewDetail || ''
       });
@@ -7531,8 +7654,8 @@
       if (String(s.result.issue || '').trim()) {
         sharedMirror('EXCEPTION', s, { severity: 'WARN', type: 'DRIVER_ISSUE', message: String(s.result.issue).trim() });
       }
-      s.result.completedAt = Date.now();
-      if (!s.flow.serviceEndedAt) s.flow.serviceEndedAt = s.result.completedAt;
+      /* Stamped above, before the COMPLETE payload read it. Left as a comment
+         rather than a duplicate assignment so the ordering stays deliberate. */
       saveShift();
       if (practiceState.active) { finishPracticeScenario(s); return; }
       if (!s.timingRecorded) { recordTiming(s); s.timingRecorded = true; saveShift(); }
@@ -7895,6 +8018,11 @@
     var s = getStop(id);
     if (!s) return;
     mutate(s);
+    /* 5.0H.61 — the delivery fact can become true from several directions: the
+       delivered box, the final custom count, or a correction that brings the
+       count up to what was ordered. Checking here catches all of them rather
+       than relying on somebody remembering to add the call to the next one. */
+    maybeRecordDelivered(s);
     saveShift();
     render();
   }
@@ -8206,6 +8334,35 @@
          ready" while the phone has nothing (5.0H.52, Part 20). */
       window.addEventListener('offline', function () {
         try { render(); } catch (e) { /* a redraw must never break the route */ }
+      });
+
+      /* COMING BACK TO THE PHONE RECOVERS THE TASK (5.0H.61).
+       *
+       * A delivery is mostly spent outside this app. The driver leaves for
+       * Maps to drive there, Messages to send the ETA, Camera for the finished
+       * photo, Messages again for the thank-you -- and the phone locks in his
+       * pocket in between. Each of those is a return, and until now a return
+       * put him wherever he happened to have been, which on a route list looks
+       * exactly like "pick the next customer".
+       *
+       * WHAT THIS DELIBERATELY DOES NOT DO, because a helpful app that grabs
+       * the screen is worse than one that sits still:
+       *
+       *   - it never navigates. It redraws, and the resume card does the
+       *     talking. Yanking a driver to another screen while he is mid-tap is
+       *     how you get a wrong tap.
+       *   - it never interrupts typing or closes a sheet. `renderIfIdle`
+       *     declines while a field is focused or a modal is open, which is why
+       *     it is the call used here and not `render`.
+       *   - it never applies a route update on its own. Sync reports; applying
+       *     a change to a started route still needs a deliberate tap.
+       *   - it needs no background sync and no network. Offline, the card is
+       *     drawn from local state exactly the same way. */
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState !== 'visible') return;
+        try {
+          if (window.HSFApp && window.HSFApp.renderIfIdle) window.HSFApp.renderIfIdle();
+        } catch (e) { /* coming back must never break a delivery */ }
       });
     } catch (e) { /* a failure out here must not undo a good render */ }
   }

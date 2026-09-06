@@ -304,6 +304,50 @@ runGate('secret-scan', () => {
     status: hits.length ? 'FAIL' : 'PASS' };
 }, 'packaging');
 
+/* 6b. NO REAL CUSTOMER IN A PASS SUMMARY (5.0H.61)
+ *
+ * The secret scan above looks for credentials and always passed. It never
+ * looked for people, and `PASS_5_0H_58_SUMMARY.md` carried two real customer
+ * names all the way to GitHub — because the standing privacy rule listed
+ * "source, tests, fixtures, migrations" and a pass summary felt like a note
+ * about the work rather than part of it. It ships in the zip and it is the
+ * first file a new reader opens.
+ *
+ * The list is the real customers this repository has ever had reason to name.
+ * It is deliberately explicit: a heuristic for "looks like a person's name"
+ * would flag every driver, every Anthropic model and half the prose. Adding a
+ * new customer here is a one-line change and is the point — HSF has a handful
+ * of customers, not a database of them. */
+runGate('customer-privacy-scan', () => {
+  const REAL_CUSTOMERS = [
+    'Kevin Gallingham', 'Gregory Jones', 'Ben Collingham', 'Stephen Horbridge',
+    'Josh Yallingham', 'Theodore Scellingham', 'Rodney Bramwell'
+  ];
+  /* The financial reconciliation documents name customers on purpose: they are
+     the owner's own working papers about specific payments, and a redacted one
+     would be useless to him. They are listed here so the exemption is a
+     decision on the record rather than a gap in the scan. */
+  const OWNER_WORKING_PAPERS = new Set([
+    '2026_FINANCIAL_CROSSWALK.md', 'FINANCIAL_RECONCILIATION_REPORT.md',
+    'OWNER_FINANCIAL_QUESTIONS.md', 'REVENUE_TRACK_2026_RECONCILIATION.md',
+    'HSF_STATE_CURRENT.md'
+  ]);
+  const files = readdirSync(ROOT).filter((f) => /^PASS_.*\.md$/.test(f));
+  const hits = [];
+  for (const f of files) {
+    if (OWNER_WORKING_PAPERS.has(f)) continue;
+    let text = '';
+    try { text = readFileSync(join(ROOT, f), 'utf8'); } catch { continue; }
+    /* The privacy note itself explains what was redacted; it is not a leak. */
+    const body = text.replace(/^>.*$/gm, '');
+    for (const name of REAL_CUSTOMERS) {
+      if (body.indexOf(name) !== -1) hits.push(f + ' names a real customer');
+    }
+  }
+  return { command: 'PASS summary privacy scan', scanned: files.length, hits,
+    status: hits.length ? 'FAIL' : 'PASS' };
+}, 'packaging');
+
 /* ---- the artifact --------------------------------------------------------- */
 const byCategory = {};
 for (const g of gates) {

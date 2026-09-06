@@ -39,9 +39,19 @@ const ENTITIES = {
      progress checkpoints. */
   training_events: 'SELECT * FROM training_events ORDER BY created_at',
   order_changes: 'SELECT * FROM order_changes ORDER BY created_at',
+  /* 5.0H.61 — `checkpoint_json` is now exported.
+     It was omitted, and that omission is why the first attempt to work out what
+     happened on 5 September could say only "24 checkpoints, all type STEP". The
+     payload is where `step` lives, and `step` is the answer to "how far into the
+     delivery did the driver actually get" — the single most useful question
+     anybody has asked of this table.
+     There is no new exposure: the payload is the driver's own work state, it is
+     built from a server-side allow-list in `api/driver/checkpoint.js`, and this
+     endpoint already requires an operator. Withholding it protected nothing and
+     cost the one investigation it existed for. */
   driver_progress_checkpoints:
     'SELECT id, route_id, route_stop_id, driver_id, route_version, checkpoint_type, ' +
-    'client_updated_at, server_received_at, sequence, completed ' +
+    'checkpoint_json, client_updated_at, server_received_at, sequence, completed ' +
     'FROM driver_progress_checkpoints ORDER BY server_received_at',
 
   /* 5.0H.37 — evidence that existed only in the database until now.

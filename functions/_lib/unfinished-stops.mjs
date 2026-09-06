@@ -52,6 +52,7 @@
    and the action is always to ask the driver rather than to conclude. */
 
 import { businessToday } from './business-date.mjs';
+import { classifyStop, needsAttention } from './stop-outcome.mjs';
 
 /* Events that mean somebody was physically at the customer. ETA_SENT and
    STARTED_DRIVING are on the way there and are deliberately NOT in this list:
@@ -125,7 +126,8 @@ export async function unfinishedStops(db, { date, now = Date.now(), lookBackDays
   const ids = stops.map((s) => s.stop_id);
   const placeholders = ids.map(() => '?').join(',');
   const { results: events = [] } = await db.prepare(
-    `SELECT route_stop_id, event_type, server_received_at
+    `SELECT route_stop_id, event_type, event_payload_json,
+            client_created_at, server_received_at
        FROM completion_events
       WHERE route_stop_id IN (${placeholders})
       ORDER BY server_received_at`
@@ -158,7 +160,16 @@ export async function unfinishedStops(db, { date, now = Date.now(), lookBackDays
     const mine = byStop.get(s.stop_id) || [];
     const arrival = mine.filter((e) => ARRIVAL_EVENTS.indexOf(e.event_type) !== -1);
     if (!arrival.length) continue;                     // never got there; not this problem
-    if (mine.some((e) => FINISHING_EVENTS.indexOf(e.event_type) !== -1)) continue;
+
+    /* 5.0H.61 — THIS USED TO DROP THE STOP THE MOMENT A DELIVERED EVENT
+       EXISTED, because DELIVERED was in FINISHING_EVENTS and nothing ever
+       emitted one, so the branch was dead code that looked harmless.
+
+       It is not harmless now. The Driver app records DELIVERED as soon as the
+       wood is truthfully down, which is exactly the point — and under the old
+       rule a stop whose wood had arrived but whose payment and closeout were
+       still missing would vanish from Harlan's list at the moment it became
+       most worth asking about. A finished DELIVERY is not a finished STOP. */
 
     /* DID HE SAY HE WAS MOVING ON? (5.0H.60, Phase 2)
 
@@ -183,6 +194,18 @@ export async function unfinishedStops(db, { date, now = Date.now(), lookBackDays
 
     const dayIsPast = String(s.route_date) < today;
 
+    /* THE OUTCOME, from the shared classifier, so the Operator screens and
+       this list can never disagree about what happened at a customer. */
+    const outcome = classifyStop({
+      stop: { status: s.status, stop_sequence: s.stop_sequence },
+      events: mine, movedOn, dayIsPast
+    });
+    if (outcome.state === 'COMPLETE') continue;        // genuinely finished
+    if (!needsAttention(outcome.state) && outcome.state !== 'PARKED_IN_PROGRESS') continue;
+
+    /* The older time-shaped state is kept because the wording downstream reads
+       it, and because "he has been there four hours" is a different and still
+       useful fact from "nothing was recorded". */
     let state;
     if (dayIsPast) state = 'DAY_ENDED';
     else if (movedOn) state = 'LEFT_OPEN';
@@ -197,9 +220,17 @@ export async function unfinishedStops(db, { date, now = Date.now(), lookBackDays
       customer_name: s.customer_name, stop_sequence: s.stop_sequence,
       route_date: s.route_date, route_version: s.route_version,
       state,
+      /* THE OUTCOME STATE (5.0H.61): what is actually known about the wood and
+         the money, as opposed to how long he has been standing there. */
+      outcome: outcome.state,
+      outcome_words: outcome.words,
+      outcome_action: outcome.action,
+      delivery_recorded: outcome.delivery_recorded,
+      payment_event_recorded: outcome.payment_recorded,
+      moved_on_reason: outcome.moved_on_reason,
       /* True when the driver told us he was moving on, rather than us noticing
          afterwards that he had. */
-      driver_said_so: declared,
+      driver_said_so: declared || outcome.driver_said_so,
       arrived_at: arrivedAt,
       last_event_at: lastHere,
       last_event_type: mine[mine.length - 1].event_type,
@@ -235,6 +266,35 @@ export function saysAbout(u) {
       action: 'Ask ' + u.driver_name + ' whether ' + u.customer_name + ' actually got ' +
         'the wood, and how much they paid and by what method. Record only what he ' +
         'confirms, under MORE — Record a manual day.'
+    };
+  }
+  /* 5.0H.61 — THE TWO STATES WHERE SOMETHING IS ACTUALLY KNOWN.
+
+     Before this pass every one of these stops was the same shape of mystery:
+     the driver got there and nothing came back. Now the wood and the money
+     record themselves as they become true, so a stop can be part-finished — and
+     the wording has to say WHICH part, or a screen that knows the wood arrived
+     still sends Harlan to ask whether it did. */
+  if (u.outcome === 'PAYMENT_RECORDED_CLOSEOUT_OPEN') {
+    return {
+      headline: u.customer_name + ' is paid and not closed out',
+      detail: u.driver_name + ' recorded the delivery and the payment' +
+        (hours === null ? '' : ' ' + hours + ' hours ago') +
+        ', and never finished the stop on his phone. The money is recorded. ' +
+        'The stop is not.',
+      action: 'Nothing is at risk. Ask ' + u.driver_name + ' to open ' +
+        u.customer_name + ' and finish it, or close it out here.'
+    };
+  }
+  if (u.outcome === 'DELIVERED_CLOSEOUT_OPEN') {
+    return {
+      headline: u.customer_name + ' got the wood — the payment is unanswered',
+      detail: u.driver_name + ' recorded the delivery' +
+        (hours === null ? '' : ' ' + hours + ' hours ago') +
+        ' and never recorded how they paid. The wood is not in question. ' +
+        money + ' is.',
+      action: 'Ask ' + u.driver_name + ' how ' + u.customer_name +
+        ' paid, then finish the stop on his phone or record the payment here.'
     };
   }
   if (u.state === 'LEFT_OPEN' && u.driver_said_so) {

@@ -418,10 +418,43 @@ await shot('10-why-he-moved-on', 'Why he could not finish, in his words not a co
 
 
 /* ---------------------------------------------------------------------------
+   THE INCOMPLETE OUTCOMES (5.0H.61)
+   ---------------------------------------------------------------------------
+   The states that did not exist before this pass: a stop whose wood is
+   recorded and whose money is not, and a stop whose money is recorded and
+   which was never closed out. Photographed on the Operator's TODAY, because
+   the whole point of them is what Harlan reads. */
+await chrome.goto(API + '/operator/');
+await wait(2600);
+await chrome.eval(`(function(){
+  var p = document.getElementById('pinCard');
+  if (p && !p.hidden) { document.getElementById('pinInput').value='7171';
+    document.getElementById('pinBtn').click(); return 'PIN'; }
+  return 'OPEN'; })()`);
+await wait(3000);
+await chrome.eval(`(function(){
+  var t = document.querySelector('[data-act="go-today"], [data-tab="today"]');
+  if (t) { t.click(); return 1; } return 0; })()`);
+await wait(2600);
+
+await shot('11-outcome-states', 'What Harlan is asked when a stop is left part-finished',
+  'The question names what is actually missing — the wood, the money, or the closeout.',
+  async () => {
+    const t = await text('#main') || await text('body');
+    /* The pack's fixture day may or may not contain one of these states; what
+       must never appear is the old answer. */
+    if (/running behind/i.test(t) && !/not recorded|left open|delivery|payment/i.test(t)) {
+      return 'the day still reports a lost delivery as lateness';
+    }
+    return true;
+  });
+
+
+/* ---------------------------------------------------------------------------
    THE MANIFEST — what was photographed, from which source
    --------------------------------------------------------------------------- */
 const manifest = {
-  pass: '5.0H.60',
+  pass: '5.0H.61',
   taken_at: new Date().toISOString(),
   /* THE PROVENANCE THAT STOPS A PACK OUTLIVING ITS CODE. */
   source_sha: sha,

@@ -370,11 +370,28 @@ export const onRequestGet = handler(async (context) => {
   const openStops = await unfinishedStops(db, { date });
   for (const u of openStops.filter(needsAPerson)) {
     const words = saysAbout(u);
-    add(u.state === 'DAY_ENDED' || u.state === 'LEFT_OPEN' ? 'HARD' : 'WARN',
+    /* HOW LOUD, DECIDED BY WHAT IS ACTUALLY UNKNOWN (5.0H.61).
+
+       A stop whose delivery and payment are both recorded and which simply was
+       not closed out is a tidying job, not an emergency — and shouting about it
+       in the same voice as a customer nobody can account for is how a list
+       stops being read. An unanswered delivery is still HARD. */
+    const tidy = u.outcome === 'PAYMENT_RECORDED_CLOSEOUT_OPEN';
+    const severity = tidy ? 'INFO'
+      : (u.state === 'DAY_ENDED' || u.state === 'LEFT_OPEN' ? 'HARD' : 'WARN');
+    add(severity,
       'STOP_LEFT_UNFINISHED', words.headline, words.detail, {
         order_id: u.order_id, driver_id: u.driver_id, stop_id: u.stop_id,
         recommended_action: words.action,
         unfinished_state: u.state,
+        /* What is known about the wood and the money, separately, and never
+           inferred one from the other. */
+        outcome: u.outcome,
+        outcome_action: u.outcome_action,
+        delivery_recorded: u.delivery_recorded,
+        payment_event_recorded: u.payment_event_recorded,
+        moved_on_reason: u.moved_on_reason,
+        driver_said_so: !!u.driver_said_so,
         unrecorded_cents: u.unrecorded_cents
       });
   }
