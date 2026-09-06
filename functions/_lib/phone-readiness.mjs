@@ -129,19 +129,27 @@ export async function phonesNotReady(db, { date, now = Date.now() } = {}) {
         WHERE driver_id = ? ORDER BY checked_at DESC LIMIT 1`
     ).bind(s.driver_id).first();
 
-    /* NEVER REPORTED IS NOT THE SAME AS REPORTED BAD, and it is not the same
-       as fine either. A phone that has never told us anything is exactly the
-       situation on 5 September, and it is worth one line. */
-    if (!row) {
-      out.push({ driver_id: s.driver_id, driver_name: s.driver_name,
-        route_id: s.route_id, route_version: s.route_version,
-        verdict: 'UNKNOWN', reason_codes: [], checked_at: null, stale: true,
-        headline: (s.driver_name || 'A driver').toUpperCase() +
-          "'S PHONE HAS NOT CHECKED IN",
-        detail: 'HSF has never heard from this phone about being ready.',
-        action: 'Ask them to open HSF once while they have signal.' });
-      continue;
-    }
+    /* A PHONE THAT HAS NEVER REPORTED SAYS NOTHING. THIS IS DELIBERATE.
+
+       The first version of this raised a card for every scheduled driver with
+       no receipt, on the reasoning that "never told us anything" is exactly the
+       5 September situation. It is also indistinguishable from a phone that is
+       simply on a build older than the one that reports — which, on the day
+       this ships, is EVERY phone in the fleet.
+
+       So it would have put sixteen identical warnings on Harlan's screen at
+       once, and the thing a person does with sixteen identical warnings is stop
+       reading the list. That would destroy the feature permanently in order to
+       be technically thorough on its first day.
+
+       `phone-down.test.mjs` is the test that caught this, and it is the right
+       test: after a normal Saturday is sent, TODAY must ask Harlan for NOTHING.
+       Not "little". Nothing.
+
+       So a driver is only judged once his phone has proved it can report — one
+       receipt, ever. After that, silence about a new route IS meaningful, and
+       the stale branch below says so. */
+    if (!row) continue;
 
     const ageHours = (now - Date.parse(row.checked_at)) / 3600000;
     const stale = !isFinite(ageHours) || ageHours > RECEIPT_GOOD_FOR_HOURS;
@@ -154,19 +162,28 @@ export async function phonesNotReady(db, { date, now = Date.now() } = {}) {
 
     if (row.verdict === 'READY' && !stale && aboutThisRoute) continue;   // quiet
 
+    /* A READY RECEIPT ABOUT A DIFFERENT ROUTE IS NOT EVIDENCE ABOUT THIS ONE.
+
+       This is the subtle case and it needs its own words. A phone can honestly
+       report READY on Thursday and be genuinely not ready for a route that was
+       created or changed on Friday — the receipt is true, and it is true about
+       something else. Falling through to the generic "not ready" wording would
+       tell Harlan the phone is broken when the phone is merely behind. */
+    const readyButNotAboutThisRoute = row.verdict === 'READY' && (stale || !aboutThisRoute);
+
     const words = saysAboutPhone({ ...row, driver_name: s.driver_name });
     out.push({
       driver_id: s.driver_id, driver_name: s.driver_name,
       route_id: s.route_id, route_version: s.route_version,
       verdict: row.verdict, checked_at: row.checked_at, stale,
-      reason_codes: words.all_reasons || [],
-      headline: stale && row.verdict === 'READY'
+      reason_codes: readyButNotAboutThisRoute ? [] : (words.all_reasons || []),
+      headline: readyButNotAboutThisRoute
         ? (s.driver_name || 'A driver').toUpperCase() + "'S PHONE HAS NOT CHECKED IN SINCE THE ROUTE CHANGED"
         : words.headline,
-      detail: stale && row.verdict === 'READY'
-        ? 'The last word from it was ' + row.checked_at + ', before this route.'
+      detail: readyButNotAboutThisRoute
+        ? 'The last word from it was ' + row.checked_at + ', and it was about an earlier version of the day.'
         : words.detail,
-      action: stale && row.verdict === 'READY'
+      action: readyButNotAboutThisRoute
         ? 'Ask them to open HSF once while they have signal.'
         : words.action
     });
