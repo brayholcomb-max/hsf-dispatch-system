@@ -42,7 +42,22 @@ function saysAboutStop(stop, index) {
   }
 
   const last = stop.checkpoints[stop.checkpoints.length - 1];
-  const at = clock(last.client_updated_at || last.server_received_at);
+
+  /* WHEN HE GOT TO THAT SCREEN, NOT WHEN THE PHONE LAST SPOKE.
+   *
+   * The first version used the LAST checkpoint's time, and on the real
+   * 5 September data that produced "reached the customer card at 2:38 PM" —
+   * because the phone sat on that screen from 9:34 in the morning until 2:38 in
+   * the afternoon and the last checkpoint was the one at the end.
+   *
+   * That reads as though he arrived at the customer in the afternoon, which is
+   * false and would send him looking for a delivery he made in the morning. The
+   * useful fact is when he FIRST reached the step he never left. */
+  let firstAtStep = last;
+  for (const c of stop.checkpoints) {
+    if (c.step === last.step) { firstAtStep = c; break; }
+  }
+  const at = clock(firstAtStep.client_updated_at || firstAtStep.server_received_at);
 
   /* THE STEP IS THE USEFUL FACT. "Reached the customer card at 9:34 and never
      moved past it" tells him exactly where he stopped, which is a thing he can

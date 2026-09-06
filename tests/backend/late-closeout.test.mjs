@@ -54,13 +54,25 @@ console.log('\n== the message is generated from evidence, not written about anyb
      stopped, one with arrival events and no post-arrival checkpoint at all. */
   const text = driverReminder({ driverName: 'ZZ Testdriver Halvard', stops: [
     { route_date: '2026-09-05', arrived: true,
-      checkpoints: [{ step: 'card', client_updated_at: '2026-09-05T13:34:09Z' }] },
+      /* His real shape: five hours of checkpoints, all on the same step. The
+         time that matters is when he FIRST reached it. */
+      checkpoints: [
+        { step: 'navigate', client_updated_at: '2026-09-05T10:50:59Z' },
+        { step: 'parked',   client_updated_at: '2026-09-05T13:04:50Z' },
+        { step: 'card',     client_updated_at: '2026-09-05T13:34:09Z' },
+        { step: 'card',     client_updated_at: '2026-09-05T18:38:11Z' }
+      ] },
     { route_date: '2026-09-05', arrived: true, checkpoints: [] }
   ]});
 
   ok('it uses his first name', /^Hey ZZ,/.test(text), text.slice(0, 30));
   ok('  says both deliveries are open', /both of your Saturday deliveries are still open/.test(text), text);
   ok('  names where the first one stopped', /reached the customer card at 9:34\s?AM/.test(text), text);
+  /* THE TIME IS WHEN HE GOT THERE, NOT WHEN THE PHONE LAST SPOKE. The first
+     version used the last checkpoint and produced "reached the customer card at
+     2:38 PM" on this exact data — which reads as though he arrived in the
+     afternoon, and would send him looking for a morning delivery. */
+  ok('  and it is the time he ARRIVED at that screen', !/2:38\s?PM/.test(text), text);
   ok('  and that the second recorded nothing', /no app progress at all for the second stop/.test(text), text);
   ok('  tells him exactly what to tap', /Finish unresolved stops/.test(text), text);
   ok('  and that unknown beats guessing', /mark it unknown instead of guessing/.test(text), text);
