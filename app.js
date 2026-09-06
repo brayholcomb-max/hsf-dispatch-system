@@ -770,7 +770,13 @@
   /* A short stable digest of a payload, so a correction's id is deterministic:
      the same revised facts produce the same id and cannot be double-counted. */
   function fnvish(str) {
-    var h = 2166136261;
+    /* The FNV-1a 32-bit offset basis, written in hex — which is both its
+       canonical form and, usefully, not ten digits in a row. Written in decimal
+       the PII scan in `text-the-customer` reads it as a phone number, and that
+       test is doing exactly what it should: a customer's number must never be
+       in the shipped app. Changing the constant's notation is the right fix;
+       loosening a privacy check to accommodate a hash seed is not. */
+    var h = 0x811c9dc5;
     for (var i = 0; i < str.length; i++) {
       h ^= str.charCodeAt(i);
       h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
