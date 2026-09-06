@@ -22,6 +22,7 @@ import { handler, ok, badRequest, notFound, readJson } from '../../_lib/http.mjs
 import { nowIso } from '../../_lib/db.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { recordCommunication, ACK_SENT, DAY_BEFORE_SENT } from '../../_lib/comms.mjs';
+import { followUpsDue, FOLLOW_UP_SENT } from '../../_lib/follow-up.mjs';
 import { recordAcknowledgment, businessLocalTime } from '../../_lib/acknowledgment.mjs';
 import { customerMessagesDue, commsSettings } from '../../_lib/messages.mjs';
 import { businessToday, businessDayRange } from '../../_lib/business-date.mjs';
@@ -48,6 +49,16 @@ export const onRequestGet = handler(async (context) => {
         AND c.type IN (?, ?)
       ORDER BY c.occurred_at DESC`
   ).bind(dayWindow.startIso, dayWindow.endIso, ACK_SENT, DAY_BEFORE_SENT).all();
+
+  /* THE DAY-AFTER CHECK-INS LAND ON THE SAME LIST (5.0H.64). They are the same
+     job — a text Bray owes a customer — so they belong on the screen he already
+     works from rather than on a follow-up dashboard nobody would open. */
+  /* NO SILENT CATCH. An earlier draft swallowed any error here and returned an
+     empty list, which is exactly the failure mode this project keeps finding in
+     other people's code: a screen that says "nothing is due" because a query
+     broke. If the follow-up query fails, the endpoint fails and says why. */
+  const followUps = await followUpsDue(db);
+  for (const f of followUps) due.push(f);
 
   const rank = { OVERDUE: 0, 'DUE NOW': 1, 'DUE TODAY': 2 };
   due.sort((a, b) => (rank[a.due_status] ?? 9) - (rank[b.due_status] ?? 9));
@@ -92,8 +103,9 @@ export const onRequestPost = handler(async (context) => {
   const orderId = String(body.order_id || '').trim();
   const type = String(body.type || '').toUpperCase().trim();
   if (!orderId) return badRequest('order_id is required');
-  if (type !== ACK_SENT && type !== DAY_BEFORE_SENT) {
-    return badRequest('type must be ' + ACK_SENT + ' or ' + DAY_BEFORE_SENT);
+  if (type !== ACK_SENT && type !== DAY_BEFORE_SENT && type !== FOLLOW_UP_SENT) {
+    return badRequest('type must be ' + ACK_SENT + ', ' + DAY_BEFORE_SENT +
+      ' or ' + FOLLOW_UP_SENT);
   }
 
   const order = await db.prepare(`SELECT id, customer_name FROM orders WHERE id = ?`).bind(orderId).first();
@@ -128,6 +140,43 @@ export const onRequestPost = handler(async (context) => {
       sent_display: rec.sent_at
         ? 'SENT ' + businessLocalTime(rec.sent_at) + ' BY ' + (rec.sent_by || 'operator')
         : null
+    });
+  }
+
+  /* THE DAY-AFTER CHECK-IN CLOSES ON THE STOP, NOT THE DAY (5.0H.64).
+
+     A follow-up is owed once per delivered stop, for ever — not once per
+     calendar day like a day-before update. So the idempotency key is the route
+     stop, and recording it a second time is reported as already done rather
+     than writing a second communication. That is what makes the obligation
+     survive refreshes, replans and a double tap. */
+  if (type === FOLLOW_UP_SENT) {
+    const stopId = String(body.route_stop_id || '').trim();
+    if (!stopId) return badRequest('route_stop_id is required for a follow-up');
+    const done = await db.prepare(
+      `SELECT id, occurred_at, actor_id FROM communication_events
+        WHERE route_stop_id = ? AND type = ? AND status = 'SENT' LIMIT 1`
+    ).bind(stopId, FOLLOW_UP_SENT).first();
+    if (done) {
+      return ok({ recorded: false, already: true, communication_id: done.id, type,
+        occurred_at: done.occurred_at, by: done.actor_id,
+        sent_display: 'SENT ' + businessLocalTime(done.occurred_at) +
+          ' BY ' + (done.actor_id || 'operator') });
+    }
+    const rec = await recordCommunication(db, {
+      orderId, routeStopId: stopId, type,
+      channel: handled ? (body.channel || 'CALL') : (body.channel || 'SMS'),
+      bodyText: body.body_text || null,
+      actorType: 'OPERATOR', actorId: actor.identity,
+      note: body.note || null
+    });
+    return ok({
+      recorded: true, type, communication_id: rec.communication_id || rec.id || null,
+      already_handled: handled,
+      occurred_at: rec.occurred_at || rec.sent_at || null,
+      by: actor.identity,
+      sent_display: 'SENT ' + businessLocalTime(rec.occurred_at || rec.sent_at || new Date().toISOString()) +
+        ' BY ' + actor.identity
     });
   }
 

@@ -20,6 +20,7 @@ import { workStateFor } from '../../_lib/work-state.mjs';
 import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
 import { unfinishedStops, saysAbout, needsAPerson } from '../../_lib/unfinished-stops.mjs';
 import { phonesNotReady } from '../../_lib/phone-readiness.mjs';
+import { followUpsDue, saysAboutFollowUp } from '../../_lib/follow-up.mjs';
 import { raiseDistanceObligations } from './distance.js';
 import { businessToday, businessDate } from '../../_lib/business-date.mjs';
 
@@ -88,6 +89,29 @@ export const onRequestGet = handler(async (context) => {
      when the delivery is; day-before updates are due the day before, which is
      "tomorrow" relative to now rather than to whatever date is on screen. */
   const messagesDue = await customerMessagesDue(db);
+
+  /* THE DAY-AFTER CHECK-IN (5.0H.64). Same screen, same shape, because it is
+     the same job: a text Bray owes a customer. It is WARN rather than HARD —
+     nobody is waiting on it to work, and a delivery that went well should not
+     shout at the owner from the same rank as an unacknowledged order. */
+  let followUps = [];
+  try { followUps = await followUpsDue(db); } catch { followUps = []; }
+  for (const f of followUps) {
+    const words = saysAboutFollowUp(f);
+    add('WARN', 'CUSTOMER_FOLLOW_UP_DUE', words.headline, words.detail, {
+      order_id: f.order_id,
+      route_stop_id: f.route_stop_id,
+      recommended_action: words.action,
+      customer_first_name: f.customer_first_name,
+      driver_first_name: f.driver_first_name,
+      phone: f.phone,
+      phone_ok: f.phone_ok,
+      late_confirmation: f.late_confirmation,
+      review_stars: f.review_stars,
+      body_text: f.body
+    });
+  }
+
   for (const m of messagesDue) {
     add(m.due_status === 'OVERDUE' ? 'CRITICAL' : 'HARD',
       m.kind === 'ACKNOWLEDGMENT' ? 'CUSTOMER_MESSAGE_ACK' : 'CUSTOMER_MESSAGE_DAY_BEFORE',

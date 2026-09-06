@@ -122,22 +122,60 @@ CLOUDFLARE_ACCOUNT_ID=00000000000000000000000000000000 \
   $WRANGLER pages deploy --project-name=sop --branch=main --commit-dirty=true
 
 echo "== 6/6 Verifying live site =="
-# The alias can serve the PREVIOUS deployment for a short window after upload,
-# which once produced a verification that looked like a missing endpoint and a
-# stale build. Wait for the alias to actually carry this build before reading.
+# THE VERIFICATION MUST NOT READ A CACHE (5.0H.64).
+#
+# On the 5.0H.63 deploy this step printed "Live driver cache : hsf-driver-v32"
+# while the live file was actually v33, and then told the reader to expect v33 —
+# reporting a stale edge copy as production truth in the same breath as the
+# correct expectation. Two faults, and neither was the deploy:
+#
+#   every read here was a plain GET, so an edge or intermediary cache could
+#   answer it with the previous generation; and
+#
+#   when the wait loop gave up, the script printed whatever it last saw and
+#   carried on. A verification that cannot fail is not a verification — the
+#   same lesson the migration guard learned in 5.0H.56.
+#
+# So every read is cache-busted with a unique query and no-cache headers, and a
+# generation that never appears is a hard failure.
+fetch_fresh() {
+  curl -s -m 15 -H 'Cache-Control: no-cache, no-store' -H 'Pragma: no-cache' \
+    "$1?deploycheck=$(date +%s)-$RANDOM" || true
+}
+
+LIVE_CACHE=""
 for i in $(seq 1 20); do
-  SEEN=$(curl -s -m 15 "https://sop-20i.pages.dev/precache-manifest.js" | grep -o "hsf-driver-v[0-9]*" | head -1 || true)
-  [ "$SEEN" = "$CACHE" ] && break
+  LIVE_CACHE=$(fetch_fresh "https://sop-20i.pages.dev/precache-manifest.js" | grep -o "hsf-driver-v[0-9]*" | head -1)
+  [ "$LIVE_CACHE" = "$CACHE" ] && break
   sleep 3
 done
-LIVE_CACHE=$(curl -s -m 15 https://sop-20i.pages.dev/precache-manifest.js | grep -o "hsf-driver-v[0-9]*" | head -1 || true)
-LIVE_BUILD=$(curl -s -m 15 https://sop-20i.pages.dev/app.js | grep -o "Driver build [0-9.]*" | head -1 || true)
-LIVE_OP=$(curl -s -m 15 https://sop-20i.pages.dev/operator/operator.js | grep -o "OPERATOR_BUILD = '[^']*'" | tail -1 | sed "s/.*'\(.*\)'/\1/" || true)
-LIVE_API=$(curl -s -m 15 https://sop-20i.pages.dev/api/health || true)
+
+LIVE_BUILD=$(fetch_fresh https://sop-20i.pages.dev/app.js | grep -o "Driver build [0-9.]*" | head -1)
+LIVE_OP=$(fetch_fresh https://sop-20i.pages.dev/operator/operator.js | grep -o "OPERATOR_BUILD = '[^']*'" | tail -1 | sed "s/.*'\(.*\)'/\1/")
+LIVE_API=$(fetch_fresh https://sop-20i.pages.dev/api/health)
 echo "Live driver build : ${LIVE_BUILD:-unreachable}"
 echo "Live driver cache : ${LIVE_CACHE:-unreachable}"
 echo "Live operator     : ${LIVE_OP:-unreachable}"
 echo "Live API health   : ${LIVE_API:-unreachable}"
+
+# AND IT EITHER PROVES THE LIVE GENERATION OR FAILS.
+if [ "$LIVE_CACHE" != "$CACHE" ]; then
+  echo ""
+  echo "DEPLOY VERIFICATION FAILED: the live cache generation is"
+  echo "  '${LIVE_CACHE:-unreadable}' and this build is '$CACHE'."
+  echo ""
+  echo "The upload may have succeeded and the alias may still be catching up,"
+  echo "or the upload may not have carried precache-manifest.js at all. Do NOT"
+  echo "report this as deployed. Re-run this script, or read the file yourself:"
+  echo "  curl -s -H 'Cache-Control: no-cache' 'https://sop-20i.pages.dev/precache-manifest.js?x=1' | grep hsf-driver-v"
+  exit 1
+fi
+if [ -n "$BUILD" ] && [ "$LIVE_BUILD" != "$BUILD" ]; then
+  echo ""
+  echo "DEPLOY VERIFICATION FAILED: live driver build is '${LIVE_BUILD:-unreadable}',"
+  echo "this build is '$BUILD'. Not reporting a deploy that cannot be seen."
+  exit 1
+fi
 echo ""
 echo "Done. Phones pick up the Driver app on their next launch with signal."
 echo "Verify on any phone: Settings → About should show: $BUILD / cache $CACHE"

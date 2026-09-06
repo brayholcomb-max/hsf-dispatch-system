@@ -15,7 +15,11 @@ import { newId, nowIso, audit } from '../../_lib/db.mjs';
 
 const CATEGORIES = [
   'NEW_ORDER_NEEDS_ACK', 'ROUTE_NEEDS_APPROVAL', 'RELOAD_OR_LOGISTICS',
-  'UNPAID_OR_MISMATCH', 'SERIOUS_CUSTOMER_OR_SAFETY'
+  'UNPAID_OR_MISMATCH', 'SERIOUS_CUSTOMER_OR_SAFETY',
+  /* 5.0H.64 — the first category HSF actually delivers. A day-after check-in
+     is the one obligation that is invisible from inside the app: it becomes due
+     while nobody is looking at a screen. */
+  'CUSTOMER_FOLLOW_UP_DUE'
 ];
 
 export const onRequestPost = handler(async (context) => {
@@ -52,7 +56,7 @@ export const onRequestPost = handler(async (context) => {
         WHERE id = ?`
     ).bind(p256dh, auth, JSON.stringify(wanted), actor.identity,
       actor.deviceId || null, existing.id).run();
-    return ok({ subscription_id: existing.id, updated: true, categories: wanted, delivery: 'NOT_YET_IMPLEMENTED' });
+    return ok({ subscription_id: existing.id, updated: true, categories: wanted, delivery: 'CUSTOMER_FOLLOW_UP_DUE' });
   }
 
   const id = newId('push');
@@ -70,8 +74,9 @@ export const onRequestPost = handler(async (context) => {
 
   return ok({
     subscription_id: id, created: true, categories: wanted,
-    delivery: 'NOT_YET_IMPLEMENTED',
-    note: 'Stored. Nothing is delivered until VAPID keys and a sender exist — see docs/PUSH_NOTIFICATIONS.md.'
+    delivery: 'CUSTOMER_FOLLOW_UP_DUE',
+    note: 'Stored. Day-after customer check-ins are delivered by the notifier ' +
+      'Worker; every other category is still storage only.'
   });
 });
 
@@ -89,7 +94,7 @@ export const onRequestGet = handler(async (context) => {
       categories: (() => { try { return JSON.parse(r.categories_json || '[]'); } catch { return []; } })(),
       categories_json: undefined
     })),
-    delivery: 'NOT_YET_IMPLEMENTED',
+    delivery: 'CUSTOMER_FOLLOW_UP_DUE',
     available_categories: CATEGORIES
   });
 });

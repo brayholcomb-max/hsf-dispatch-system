@@ -136,7 +136,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.9.8';
+  var APP_BUILD = 'Driver build 4.9.9';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -1958,11 +1958,33 @@
         '<p class="lead center">High School Firewood — Driver</p>' +
         '<p class="sub center">Turn the Driver SOP into a guided route. Works with no service once it is set up.</p>' +
 
-        '<div class="card card--brand">' +
+        /* GREEN AND A BIG RED BUTTON SAYING DO IT ARE NOT BOTH TRUE (5.0H.64).
+
+           The owner's own screenshot of this screen showed OFFLINE READY and,
+           directly under it, a full-width primary button reading "Prepare for
+           offline use". A driver reads that as: it is ready, and it still needs
+           preparing. One of those has to be wrong, and it is the button.
+
+           It also competed with the real first-run job. On an unpaired phone
+           the only thing that matters is WHO ARE YOU?, and a second scarlet
+           button underneath it makes two equal-looking tasks out of one.
+
+           So: when readiness is green the state is shown and the repair shrinks
+           to a quiet "Check again". When it is not green the button stays big,
+           because then it IS the thing to do — and the sentence says to do it
+           while there is still signal, which is the part that matters. */
+        '<div class="card' + (offlineState.ready ? '' : ' card--brand') + '">' +
           '<h3 class="h3">1. Prepare for offline use</h3>' +
           offlineStripHtml() + missingHtml +
-          btn('Prepare for offline use', 'prepare-offline', 'btn--primary') +
-          '<p class="small muted mb0">Do this once while you still have signal. It saves the package photos, all three QR codes, and the whole app onto the phone.</p>' +
+          (offlineState.checked && offlineState.ready
+            ? btn('Check again', 'prepare-offline', 'btn--quiet btn--sm') +
+              '<p class="small muted mb0">This phone already has the whole app, the ' +
+                'package photos and all three QR codes saved on it. There is ' +
+                'nothing to do here.</p>'
+            : btn('Prepare for offline use', 'prepare-offline', 'btn--primary') +
+              '<p class="small muted mb0">Do this once <strong>while you still have ' +
+                'signal</strong>. It saves the package photos, all three QR codes, ' +
+                'and the whole app onto the phone.</p>') +
         '</div>' +
 
         '<div class="card">' +

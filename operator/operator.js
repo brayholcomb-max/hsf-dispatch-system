@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.63';
+  var OPERATOR_BUILD = 'Operator 5.0H.64';
 
   var state = {
     screen: 'today',
@@ -7596,6 +7596,7 @@
     { id: 'problems',  title: 'Problems', hint: 'Anything still open' },
     { id: 'health',    title: 'System health', hint: 'One screen: is anything wrong?' },
     { id: 'manualday', title: 'Record a manual day', hint: 'A Saturday HSF did not watch' },
+    { id: 'notifs',    title: 'Notifications', hint: 'Get told when a follow-up is due' },
     { id: 'sources',   title: 'Order sources', hint: 'Website and backup form intake' },
     { id: 'databackup', title: 'Data & backup', hint: 'Is everything safe, and get a copy' },
     { id: 'learning',  title: 'What Saturdays taught', hint: 'Timings worth acting on, and what was set aside' },
@@ -7682,6 +7683,7 @@
        here and nowhere else when something looks wrong, so it must not be buried
        among settings. */
     { title: 'Is anything wrong?', ids: ['health'] },
+    { title: 'This phone', ids: ['notifs'] },
     { title: 'Drivers & trucks', ids: ['drivers', 'avail', 'preferred', 'photos', 'preview'] },
     { title: 'Prices', ids: ['standards'] },
     { title: 'Data & backup', ids: ['manualday', 'databackup', 'learning', 'sources', 'reviews', 'problems', 'data'] },
@@ -7690,6 +7692,20 @@
        open to run a Saturday. */
     { title: 'About', ids: ['about', 'devices', 'display', 'learn'] }
   ];
+
+  /* The VAPID public key, as the byte array `pushManager.subscribe` wants. Not
+     a secret: it is the half that identifies HSF to the push service, and the
+     private half is a Cloudflare secret that appears nowhere in this app. */
+  var VAPID_PUBLIC_KEY_B64 =
+    'BKe2kySdYS2JGKnwh0gk6PgzzIqib5NsYgfdOlv7jP6h_Iq5p66CxSzIAFO_N_MaceVQtHFS37GiWrrsw_jmzjU';
+  function VAPID_PUBLIC_KEY_BYTES() {
+    var s = VAPID_PUBLIC_KEY_B64.replace(/-/g, '+').replace(/_/g, '/');
+    var pad = s + '='.repeat((4 - (s.length % 4)) % 4);
+    var bin = atob(pad);
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
 
   function renderMore() {
     var byId = {};
@@ -7960,6 +7976,109 @@
   function renderMoreSub(which) {
     var item = MORE_ITEMS.concat(ROUTE_TOOLS).filter(function (m) { return m.id === which; })[0];
     var head = moreHeader(item ? item.title : 'More');
+
+    /* NOTIFICATIONS (5.0H.64).
+     *
+     * A day-after check-in is the one obligation that becomes due while nobody
+     * is looking at a screen. Everything else Harlan finds because he opened the
+     * app; this one he would find on Tuesday.
+     *
+     * THE PROMPT IS NEVER SHOWN ON PAGE LOAD. A browser only gives you one
+     * chance at a permission prompt, and one that appears before the person
+     * knows what it is for is refused and cannot be asked again. So it happens
+     * on an explicit tap, after a sentence explaining what will arrive.
+     *
+     * AND EVERY UNSUPPORTED STATE IS EXPLAINED RATHER THAN HIDDEN — most of all
+     * the iPhone one, where Safari delivers push only to a web app that has
+     * been added to the Home Screen. A button that silently does nothing on the
+     * owner's own phone is worse than a sentence saying why. */
+    if (which === 'notifs') {
+      var supported = ('Notification' in window) && ('serviceWorker' in navigator) &&
+                      ('PushManager' in window);
+      var perm = supported ? Notification.permission : 'unsupported';
+      var standalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
+      var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+
+      el('main').innerHTML = head +
+        '<section class="card">' +
+          '<p class="sub">HSF can buzz this phone when a customer follow-up ' +
+            'becomes due — about a day after a delivery, which is the one thing ' +
+            'that comes up while nobody is looking at the app.</p>' +
+          '<p class="sub"><strong>The notification says only ' +
+            '&ldquo;HSF: a customer follow-up is due&rdquo;.</strong> No customer ' +
+            'name, no number, no amount — there is nothing in the message to ' +
+            'show on a lock screen, because HSF does not put anything in it.</p>' +
+          (!supported
+            ? '<p class="note-inline">This browser cannot do notifications. ' +
+                'Everything still works; you will find the follow-up on TODAY.</p>'
+            : (isIOS && !standalone
+              ? '<p class="note-inline"><strong>On an iPhone this only works from ' +
+                  'the Home Screen app.</strong> Share &rarr; Add to Home Screen, ' +
+                  'open HSF from the icon, then come back here.</p>'
+              : (perm === 'denied'
+                ? '<p class="note-inline">Notifications are blocked for this site ' +
+                    'in the phone\'s settings. iPhone: Settings &rarr; Apps &rarr; ' +
+                    'Safari, or the app\'s own entry in Settings.</p>'
+                : (perm === 'granted'
+                  ? '<p class="statusstrip statusstrip--ok" id="notifState">' +
+                      'NOTIFICATIONS ARE ON FOR THIS PHONE</p>' +
+                    '<button type="button" class="btn btn--quiet" id="notifOff">' +
+                      'Turn them off on this phone</button>'
+                  : '<button type="button" class="btn btn--primary btn--big" id="notifOn">' +
+                      'ENABLE NOTIFICATIONS</button>')))) +
+          '<p class="sub" id="notifMsg" hidden></p>' +
+          '<p class="sub">Turning this off never hides the work. A follow-up ' +
+            'stays on TODAY until you record that you sent the text.</p>' +
+        '</section>';
+
+      var say = function (m) { var n = el('notifMsg'); if (n) { n.hidden = false; n.textContent = m; } };
+      var onBtn = el('notifOn');
+      if (onBtn) {
+        onBtn.addEventListener('click', function () {
+          onBtn.disabled = true; say('Asking…');
+          navigator.serviceWorker.register('/operator/sw.js', { scope: '/operator/' })
+            .then(function (reg) {
+              return Notification.requestPermission().then(function (p) {
+                if (p !== 'granted') { throw new Error('Not allowed on this phone.'); }
+                return reg.pushManager.subscribe({
+                  userVisibleOnly: true,
+                  applicationServerKey: VAPID_PUBLIC_KEY_BYTES()
+                });
+              });
+            })
+            .then(function (sub) {
+              var j = sub.toJSON();
+              return api('/operator/push-subscription', { method: 'POST', body: {
+                endpoint: j.endpoint, keys: j.keys,
+                categories: ['CUSTOMER_FOLLOW_UP_DUE']
+              } });
+            })
+            .then(function () { renderMoreSub('notifs'); toast('Notifications are on'); })
+            .catch(function (err) {
+              onBtn.disabled = false;
+              say(err && err.message ? err.message : 'Could not turn them on.');
+            });
+        });
+      }
+      var offBtn = el('notifOff');
+      if (offBtn) {
+        offBtn.addEventListener('click', function () {
+          offBtn.disabled = true;
+          navigator.serviceWorker.ready.then(function (reg) {
+            return reg.pushManager.getSubscription();
+          }).then(function (sub) {
+            if (!sub) return null;
+            var ep = sub.endpoint;
+            return sub.unsubscribe().then(function () {
+              return api('/operator/push-subscription?endpoint=' + encodeURIComponent(ep),
+                { method: 'DELETE' });
+            });
+          }).then(function () { renderMoreSub('notifs'); toast('Notifications are off'); })
+            .catch(function () { offBtn.disabled = false; say('Could not turn them off.'); });
+        });
+      }
+      return;
+    }
 
     if (which === 'display') {
       el('main').innerHTML = head +
@@ -9218,7 +9337,25 @@
       '<textarea id="msgText" rows="6" style="width:100%;font:inherit;padding:10px">' +
         esc(variants.length ? variants[0].text : (row.suggested_text || '')) + '</textarea>' +
 
-      '<button type="button" class="btn btn--primary btn--big" id="msgCopy">COPY TEXT</button>' +
+      /* TEXT CUSTOMER (5.0H.64). The same discipline the Driver app uses:
+         COPY FIRST, then open Messages addressed to the customer, with no body
+         in the URL. `sms:` carries a recipient and not a body — `?body=` is an
+         undocumented trick that silently drops the text on some iOS versions,
+         and a message that arrives empty is worse than one that never opened.
+         If the copy fails, Messages is not opened at all.
+
+         Only offered when there is a number to open. */
+      (row.phone_ok
+        ? '<button type="button" class="btn btn--primary btn--big" id="msgText2">' +
+            'TEXT CUSTOMER</button>' +
+          '<p class="sub">Copies the words, then opens Messages to ' +
+            esc(row.customer_first_name || 'them') + '. Hold and paste.</p>'
+        : (row.phone === null || row.phone === undefined ? ''
+            : '<p class="note-inline">There is no usable phone number on this ' +
+              'order, so HSF cannot open Messages. Copy the text and send it ' +
+              'however you reach them.</p>')) +
+      '<button type="button" class="btn ' + (row.phone_ok ? 'btn--quiet' : 'btn--primary btn--big') +
+        '" id="msgCopy">COPY TEXT</button>' +
       '<p class="sub"><strong>HSF does not send this.</strong> Send it yourself from Google Voice ' +
         'or Messages, then tap below — that records what actually happened.</p>' +
       '<button type="button" class="btn btn--ok btn--big" id="msgSent">' +
@@ -9236,6 +9373,31 @@
         });
       });
     });
+
+    var textBtn = el('msgText2');
+    if (textBtn) {
+      textBtn.addEventListener('click', function () {
+        var text = el('msgText').value;
+        var digits = String(row.phone || '').replace(/\D/g, '');
+        if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
+        if (digits.length < 10) { toast('No usable number on this order'); return; }
+        var go = function () {
+          try { window.location.href = 'sms:' + digits; }
+          catch (e) { toast('Could not open Messages. The text is copied — send it by hand.'); }
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(go, function () {
+            /* THE ONE CASE WHERE MESSAGES MUST NOT OPEN. An addressed blank
+               message the sender has to retype from memory is exactly the trap
+               copy-first exists to avoid. */
+            toast('Could not copy the message. Copy it by hand first, then text them.');
+          });
+          return;
+        }
+        el('msgText').select();
+        toast('Copy the text first, then tap TEXT CUSTOMER again.');
+      });
+    }
 
     el('msgCopy').addEventListener('click', function () {
       var text = el('msgText').value;

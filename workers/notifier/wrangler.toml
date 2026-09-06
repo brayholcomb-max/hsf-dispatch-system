@@ -1,0 +1,18 @@
+# The notifier. One job, one binding, no routes.
+#
+# It shares the Pages app's D1 so there is exactly one definition of "due".
+# The VAPID private key is a secret and is never in this file:
+#   npx wrangler secret put HSF_VAPID_PRIVATE_KEY
+name = "hsf-notifier"
+main = "index.mjs"
+compatibility_date = "2026-01-01"
+
+# Fifteen minutes is plenty for "about a day later". The obligation has already
+# waited twenty-four hours.
+[triggers]
+crons = ["*/15 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "hsf-shared-data"
+database_id = "00000000-0000-0000-0000-000000000004"
