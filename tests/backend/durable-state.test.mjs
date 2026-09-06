@@ -365,7 +365,12 @@ const sub = await req('/api/operator/push-subscription', {
   }
 });
 eq('a subscription can be stored', sub.status, 200);
-eq('and the API says plainly that nothing is delivered yet', sub.data.delivery, 'NOT_YET_IMPLEMENTED');
+/* 5.0H.64 — ONE CATEGORY IS NOW ACTUALLY DELIVERED.
+   This asserted NOT_YET_IMPLEMENTED, which was the right thing to assert while
+   nothing was delivered: an enable button that produces no alerts teaches the
+   owner to distrust the app. `CUSTOMER_FOLLOW_UP_DUE` now arrives, so the
+   endpoint says what it delivers rather than what it does not. */
+eq('the API names the category it actually delivers', sub.data.delivery, 'CUSTOMER_FOLLOW_UP_DUE');
 ok('an unknown category is dropped rather than stored',
   !sub.data.categories.includes('NOT_A_REAL_CATEGORY'), sub.data.categories);
 ok('a real category is kept', sub.data.categories.includes('UNPAID_OR_MISMATCH'));
@@ -388,8 +393,23 @@ const off = await req('/api/operator/push-subscription?endpoint=' +
   encodeURIComponent('https://example.invalid/push/' + stamp), { method: 'DELETE' });
 eq('and it can be turned off', off.data.unsubscribed, true);
 
-ok('the Operator app does NOT offer an enable-notifications button yet',
-  !/enable.{0,12}notification/i.test(opJs));
+/* AND THE ENABLE CONTROL EXISTS — but the rules it must obey do not change.
+   The reason this test used to forbid the button was that promising alerts that
+   never arrive is worse than having none. Now they arrive, so what matters is
+   HOW it asks. */
+ok('the Operator app offers an enable-notifications control',
+  /ENABLE NOTIFICATIONS/.test(opJs));
+ok('  and only asks for permission on an explicit tap',
+  /notifOn[\s\S]{0,400}addEventListener\('click'[\s\S]{0,400}requestPermission/.test(opJs),
+  'permission is requested outside a click handler');
+ok('  never on page load',
+  !/^\s*Notification\.requestPermission\(\)/m.test(opJs), 'a bare requestPermission call exists');
+ok('  it explains the iPhone Home Screen requirement rather than failing silently',
+  /Home Screen app/.test(opJs), null);
+ok('  and says the notification carries no customer detail',
+  /a customer follow-up is due/.test(opJs), null);
+ok('  while making clear the work stays on TODAY either way',
+  /stays on TODAY/.test(opJs), null);
 
 console.log('\n' + (failures
   ? 'DURABLE-STATE FAILURES: ' + failures
