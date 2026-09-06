@@ -319,10 +319,23 @@ runGate('secret-scan', () => {
  * new customer here is a one-line change and is the point — HSF has a handful
  * of customers, not a database of them. */
 runGate('customer-privacy-scan', () => {
-  const REAL_CUSTOMERS = [
-    'Kevin Gallingham', 'Gregory Jones', 'Ben Collingham', 'Stephen Horbridge',
-    'Josh Yallingham', 'Theodore Scellingham', 'Rodney Bramwell'
-  ];
+  /* THE NAMES ARE HASHED, AND THAT IS NOT DECORATION.
+   *
+   * The first version of this gate listed the seven real customers in plain
+   * text — in source, which is the first place the standing privacy rule says
+   * they must never be. A scanner that leaks what it scans for is worse than no
+   * scanner, because it looks like diligence.
+   *
+   * So the gate holds sha256 prefixes of the lower-cased names and hashes every
+   * candidate two- and three-word phrase it finds in a PASS summary. It can
+   * still say "this file names a real customer" and it cannot be read to learn
+   * who they are. Adding a customer is one line: hash the name and paste the
+   * first sixteen hex characters. */
+  const REAL_CUSTOMER_HASHES = new Set([
+    '6c7b6826ba7327a5', '09bed2cc2fed798d', 'c52140d4b0c70df6', 'a97078ffe0d4fc2f',
+    '6ffde5037fdf3234', '4028673bbb99ca60', '70ac232d00585fe7'
+  ]);
+  const h = (t) => createHash('sha256').update(String(t).toLowerCase()).digest('hex').slice(0, 16);
   /* The financial reconciliation documents name customers on purpose: they are
      the owner's own working papers about specific payments, and a redacted one
      would be useless to him. They are listed here so the exemption is a
@@ -340,8 +353,17 @@ runGate('customer-privacy-scan', () => {
     try { text = readFileSync(join(ROOT, f), 'utf8'); } catch { continue; }
     /* The privacy note itself explains what was redacted; it is not a leak. */
     const body = text.replace(/^>.*$/gm, '');
-    for (const name of REAL_CUSTOMERS) {
-      if (body.indexOf(name) !== -1) hits.push(f + ' names a real customer');
+    /* Every capitalised two- and three-word phrase is a candidate name. */
+    const words = body.match(/\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2}\b/g) || [];
+    for (const phrase of words) {
+      const parts = phrase.split(/\s+/);
+      for (let n = 2; n <= Math.min(3, parts.length); n++) {
+        for (let i = 0; i + n <= parts.length; i++) {
+          if (REAL_CUSTOMER_HASHES.has(h(parts.slice(i, i + n).join(' ')))) {
+            hits.push(f + ' names a real customer');
+          }
+        }
+      }
     }
   }
   return { command: 'PASS summary privacy scan', scanned: files.length, hits,
