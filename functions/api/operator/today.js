@@ -19,6 +19,7 @@ import { liveProgress } from '../../_lib/reprediction.mjs';
 import { workStateFor } from '../../_lib/work-state.mjs';
 import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
 import { unfinishedStops, saysAbout, needsAPerson } from '../../_lib/unfinished-stops.mjs';
+import { phonesNotReady } from '../../_lib/phone-readiness.mjs';
 import { raiseDistanceObligations } from './distance.js';
 import { businessToday, businessDate } from '../../_lib/business-date.mjs';
 
@@ -394,6 +395,28 @@ export const onRequestGet = handler(async (context) => {
         driver_said_so: !!u.driver_said_so,
         unrecorded_cents: u.unrecorded_cents
       });
+  }
+
+  /* WHOSE PHONE WILL NOT WORK TOMORROW (5.0H.62).
+
+     Asked about the NEXT day with an approved route, because the evening
+     before is when this can still be fixed. At the barn on Saturday morning it
+     is already too late — there is no signal there, which is the entire
+     problem. Nothing appears when every scheduled phone is ready. */
+  for (const day of [date, tomorrow]) {
+    let phones = [];
+    try { phones = await phonesNotReady(db, { date: day }); } catch { phones = []; }
+    for (const p of phones) {
+      add(p.verdict === 'UNKNOWN' ? 'WARN' : 'HARD',
+        'DRIVER_PHONE_NOT_READY', p.headline, p.detail || '', {
+          driver_id: p.driver_id,
+          recommended_action: p.action,
+          for_date: day,
+          readiness_verdict: p.verdict,
+          reason_codes: p.reason_codes,
+          checked_at: p.checked_at
+        });
+    }
   }
 
   needs.sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9));

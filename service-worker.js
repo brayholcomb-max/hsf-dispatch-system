@@ -2,7 +2,7 @@
    Cache-first for everything we ship, so a driver with no signal still gets
    the full app, the package photos and both QR codes.
    Release marker (changes every deploy so the SW bytes change):
-   Driver build 4.9.6 / hsf-driver-v31
+   Driver build 4.9.7 / hsf-driver-v32
 
    5.0C: the Driver cache never touches the shared-data API or the Operator app.
    Both are live-data surfaces where a cached copy is always wrong, so the fetch
@@ -28,7 +28,9 @@ var PRECACHE = self.HSF_PRECACHE || [];
    stored under BOTH keys the app can ask for. */
 function cacheShell(cache) {
   return fetch('./', { cache: 'reload' }).then(function (res) {
-    if (!res || !res.ok) return null;
+    /* 5.0H.62 — a shell that did not arrive is a FAILED INSTALL, not a null.
+       See the install handler below for why swallowing this was the bug. */
+    if (!res || !res.ok) throw new Error('shell fetch failed');
     /* res may be `redirected`; building a fresh Response from its body drops
        that flag, which is what makes it storable. */
     return res.blob().then(function (body) {
@@ -44,32 +46,117 @@ function cacheShell(cache) {
         cache.put('./index.html', copy())
       ]);
     });
-  }).catch(function () { return null; });
+  });
+}
+
+/* Which files a cold, signal-less Driver boot cannot do without. Read from the
+   critical list the app itself checks, so the two can never disagree about what
+   "ready" means. */
+function criticalUrls() {
+  var out = [];
+  var list = self.HSF_CRITICAL || [];
+  for (var i = 0; i < list.length; i++) {
+    var u = list[i] && list[i].url;
+    if (u && u !== './' && u !== './index.html') out.push(u);
+  }
+  return out;
 }
 
 self.addEventListener('install', function (event) {
+  /* AN INCOMPLETE GENERATION MUST NEVER REPLACE A COMPLETE ONE (5.0H.62).
+   *
+   * THE CONTRADICTION THIS RESOLVES. The comments in this file said a Driver
+   * cache generation is installed as a complete set. The code did the opposite:
+   * every `cache.add()` failure was caught and turned into `null`, `cacheShell`
+   * caught its own failure and resolved `null`, so install ALWAYS succeeded.
+   * `skipWaiting()` then activated the new worker and `activate` deleted every
+   * older cache.
+   *
+   * So one transient fetch miss during an update — a flaky moment on the way
+   * out of the driveway — was enough to throw away a complete, working offline
+   * generation and replace it with one that is missing app.js. The phone then
+   * gets to the barn, has no signal, and does not load. That is a credible
+   * explanation class for the field complaint, and it is the reason this is now
+   * genuinely all-or-nothing.
+   *
+   * The rule the platform gives us for free: IF INSTALL REJECTS, THE BROWSER
+   * DISCARDS THE NEW WORKER AND THE OLD ONE STAYS ACTIVE WITH ITS CACHE INTACT.
+   * So the correct implementation of "all or nothing" is to let a critical
+   * failure throw.
+   *
+   * Non-critical assets keep the old forgiving behaviour, because a missing
+   * reference photo is a worse reason to strand a driver on an old build than
+   * it is a reason to ship without the photo. */
   event.waitUntil(
     caches.open(CACHE).then(function (cache) {
-      /* Added one at a time: a single 404 must not throw away the whole
-         precache the way cache.addAll() would. */
-      return Promise.all(PRECACHE.map(function (url) {
-        /* The shell is handled separately, below — see cacheShell. */
+      var critical = criticalUrls();
+      var isCritical = {};
+      critical.forEach(function (u) { isCritical[u] = true; });
+
+      /* CRITICAL: any rejection propagates and fails the whole install. */
+      var mustHave = Promise.all(critical.map(function (url) {
+        var req;
+        try { req = new Request(url, { cache: 'reload' }); }
+        catch (e) { req = url; }
+        return cache.add(req).catch(function (err) {
+          throw new Error('critical asset missing: ' + url + ' (' + err + ')');
+        });
+      }));
+
+      /* OPTIONAL: a single 404 must not throw away the whole precache. */
+      var niceToHave = Promise.all(PRECACHE.map(function (url) {
         if (url === './' || url === './index.html') return null;
+        if (isCritical[url]) return null;                 // already required above
         var req;
         try { req = new Request(url, { cache: 'reload' }); }
         catch (e) { req = url; }
         return cache.add(req).catch(function () { return null; });
-      })).then(function () { return cacheShell(cache); });
+      }));
+
+      /* The shell last, and it is critical: a missing shell is a blank screen. */
+      return mustHave
+        .then(function () { return niceToHave; })
+        .then(function () { return cacheShell(cache); })
+        .then(function () { return verifyComplete(cache); })
+        .catch(function (err) {
+          /* LEAVE NOTHING HALF-BUILT BEHIND. The browser will discard this
+             worker; delete the partial cache too so a later install starts
+             clean and `checkOfflineReady` can never find a half-generation. */
+          return caches.delete(CACHE).catch(function () { return null; })
+            .then(function () { throw err; });
+        });
     }).then(function () { return self.skipWaiting(); })
   );
 });
 
+/* Prove it rather than assume it: every critical URL, plus both shell keys,
+   must actually answer from the cache before this generation is installed. */
+function verifyComplete(cache) {
+  var urls = criticalUrls().concat(['./', './index.html']);
+  return Promise.all(urls.map(function (u) {
+    return cache.match(u).then(function (hit) {
+      if (!hit) throw new Error('critical asset did not store: ' + u);
+      return true;
+    });
+  }));
+}
+
 self.addEventListener('activate', function (event) {
+  /* The old generation is only retired once the new one is proven complete.
+     Install already guarantees that — activation cannot happen otherwise — but
+     this is the belt to install's braces, because deleting a driver's only
+     working offline copy is not a mistake worth making twice. */
   event.waitUntil(
-    caches.keys().then(function (keys) {
-      return Promise.all(keys.map(function (k) {
-        return k === CACHE ? null : caches.delete(k);
-      }));
+    caches.open(CACHE).then(verifyComplete).then(function () {
+      return caches.keys().then(function (keys) {
+        return Promise.all(keys.map(function (k) {
+          return k === CACHE ? null : caches.delete(k);
+        }));
+      });
+    }).catch(function () {
+      /* Incomplete: keep every older cache. A stale-but-working Driver app is
+         infinitely better than a current-but-blank one. */
+      return null;
     }).then(function () { return self.clients.claim(); })
   );
 });

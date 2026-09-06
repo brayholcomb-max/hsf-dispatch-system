@@ -451,10 +451,64 @@ await shot('11-outcome-states', 'What Harlan is asked when a stop is left part-f
 
 
 /* ---------------------------------------------------------------------------
+   THE 5.0H.62 STATES
+   ---------------------------------------------------------------------------
+   The screens this pass created: a driver being asked to close out a day the
+   app never recorded, and a phone that cannot save. Both are photographed on
+   the Driver app because both are things a driver sees. */
+await chrome.goto(API + '/');
+await wait(1500);
+
+/* THE LATE-CLOSEOUT CARD. Seeded through the app's own state rather than
+   through a real past route, because the subject of the shot is the card and
+   the questions — the server side is proved by `tests/backend/late-closeout`. */
+await chrome.eval(`(function(){
+  var a = window.HSFApp; if (!a) return 0;
+  window.__hsfTestUnresolved = [
+    { route_stop_id: 'stp_zz1', route_date: '2026-08-15', stop_sequence: 1,
+      customer_name: 'ZZ Pack Customer One', address: '1 Pack Way, Cumming',
+      package: 'JUNIOR', service: 'STACKED', due_cents: 29500,
+      reached_the_customer: true },
+    { route_stop_id: 'stp_zz2', route_date: '2026-08-15', stop_sequence: 2,
+      customer_name: 'ZZ Pack Customer Two', address: '2 Pack Way, Cumming',
+      package: 'JUNIOR', service: 'STACKED', due_cents: 29500,
+      reached_the_customer: true }
+  ];
+  if (a.setUnresolvedForTest) a.setUnresolvedForTest(window.__hsfTestUnresolved);
+  window.location.hash = '#/unresolved';
+  if (a.render) a.render();
+  return 1; })()`);
+await wait(1400);
+await shot('12-late-closeout', 'The stops a driver still has to account for',
+  'He finds them himself, and is asked only what he can truthfully remember.',
+  async () => {
+    const t = await text('#main');
+    if (!/do not remember|don.t remember/i.test(t)) {
+      return 'it does not tell him unknown is allowed';
+    }
+    if (!/GET THE WOOD/i.test(t)) return 'the question is not on the screen';
+    return true;
+  });
+
+await chrome.eval(`(function(){
+  var b = document.querySelector('[data-act="closeout-open"]');
+  if (b) { b.click(); return 1; } return 0; })()`);
+await wait(1000);
+await shot('13-closeout-question', 'Did this customer get the wood?',
+  'Three honest answers, and one of them is that he does not remember.',
+  async () => {
+    const t = await text('#modal');
+    if (!/YES/.test(t) || !/NO/.test(t)) return 'the two plain answers are missing';
+    if (!/REMEMBER/i.test(t)) return 'there is no way to say he does not remember';
+    return true;
+  }, '#modal');
+
+
+/* ---------------------------------------------------------------------------
    THE MANIFEST — what was photographed, from which source
    --------------------------------------------------------------------------- */
 const manifest = {
-  pass: '5.0H.61',
+  pass: '5.0H.62',
   taken_at: new Date().toISOString(),
   /* THE PROVENANCE THAT STOPS A PACK OUTLIVING ITS CODE. */
   source_sha: sha,

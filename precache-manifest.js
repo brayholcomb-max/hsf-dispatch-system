@@ -22,7 +22,7 @@
    YOUR OWN items, flashlight rule, shirt/meter handoff), no driver-facing
    backup language, customer personally uses the moisture meter, photos as
    pure volume references. */
-self.HSF_CACHE = 'hsf-driver-v31';
+self.HSF_CACHE = 'hsf-driver-v32';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */
@@ -68,6 +68,12 @@ self.HSF_CRITICAL = [
   { url: './sop-data.js', label: 'SOP reference text' },
   { url: './driver-shared.mjs', label: 'Route sync' },
   { url: './driver-sync.mjs', label: 'Route planner' },
+  /* 5.0H.62 — `driver-shared.mjs` imports this STATICALLY. Without it the
+     whole shared layer fails to load: no route sync, no event queue, no
+     milestones. It was in the precache list and not in the critical set, so
+     OFFLINE READY could report green on a phone that had no working route
+     layer at all. */
+  { url: './driver-location.mjs', label: 'Driver location' },
   { url: './event-queue.mjs', label: 'Offline outbox' },
   { url: './assets/img/ref-freshman.jpg', label: 'Freshman package photo' },
   { url: './assets/img/ref-sophomore.jpg', label: 'Sophomore package photo' },

@@ -141,11 +141,302 @@ function storagePersisted() {
   try { return localStorage.getItem(STORAGE_KEY) === '1'; } catch { return false; }
 }
 
+/* ---------------------------------------------------------------------------
+   IS THIS PHONE READY FOR SATURDAY? (5.0H.62, Phase 3)
+   ---------------------------------------------------------------------------
+
+   "Offline files are present" was the old answer and it is not the question.
+   A phone is field-ready when the business state needed to run the ASSIGNED
+   ROUTE is usable locally, cold, with no signal. Files on their own prove the
+   app will start; they say nothing about whether Saturday is on it.
+
+   Every component below is checked separately so a failure names its own layer.
+   One red light that could mean any of eight things sends somebody to guess.
+
+   IT MUST NOT NEED THE NETWORK. The whole point is that readiness is
+   established the evening before, so that at the barn there is nothing left to
+   download. Online, the route half is checked against the server; offline, it
+   is checked against what the phone already holds, and says so. */
+
+export const READY_REASONS = [
+  'NO_SERVICE_WORKER', 'CACHE_INCOMPLETE', 'MIXED_GENERATION',
+  'STORAGE_NOT_PERSISTED', 'STORAGE_PROBE_FAILED', 'QUEUE_PROBE_FAILED',
+  'QUEUE_CORRUPT', 'NOT_PAIRED', 'REVOKED',
+  'NO_ROUTE_ON_SERVER', 'ROUTE_NOT_DOWNLOADED', 'ROUTE_VERSION_STALE',
+  'STOP_COUNT_MISMATCH', 'TRUCK_MISMATCH', 'ROUTE_DATE_WRONG',
+  'UNSENT_WORK', 'DEAD_EVENTS'
+];
+
+/* A write/read/delete round trip on the storage the app actually uses. A phone
+   in a private-mode-like state accepts writes and keeps nothing, which no
+   try/catch would ever notice. */
+function storageProbe() {
+  const k = 'hsf_probe_v1';
+  const v = 'p' + Date.now();
+  try {
+    localStorage.setItem(k, v);
+    const back = localStorage.getItem(k);
+    localStorage.removeItem(k);
+    return back === v;
+  } catch { return false; }
+}
+
+/* THE PERSISTENCE REQUEST NOW REACHES PHONES THAT WERE ALREADY PAIRED.
+
+   `requestPersistentStorage()` was called in exactly one place: the moment a
+   NEW pairing was approved. Every phone paired before that change — which is
+   all of them — never asked the browser for persistent storage and never had
+   the flag written, so `storagePersisted()` answered false for ever, from a
+   `localStorage` value that had simply never been set. Asking again is free and
+   idempotent, so readiness asks the platform rather than reading the souvenir. */
+async function storageState() {
+  let persisted = null;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage) {
+      if (navigator.storage.persisted) persisted = await navigator.storage.persisted();
+      if (!persisted && navigator.storage.persist) {
+        persisted = await navigator.storage.persist();
+      }
+      try { localStorage.setItem(STORAGE_KEY, persisted ? '1' : '0'); } catch { /* fine */ }
+    }
+  } catch { persisted = null; }
+  return { persisted, probe: storageProbe() };
+}
+
+/* Does the cache hold every critical file, in ONE generation? */
+async function cacheState() {
+  const out = { controlling: false, complete: false, mixed: false, generation: null, missing: [] };
+  try {
+    out.generation = (typeof self !== 'undefined' && self.HSF_CACHE) || null;
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
+      out.controlling = !!navigator.serviceWorker.controller;
+    }
+    if (typeof caches === 'undefined' || !out.generation) return out;
+
+    /* MIXED GENERATION: more than one Driver cache on the phone means an
+       upgrade did not finish cleanly, and the fetch handler could serve from
+       either. Before this pass that was invisible. */
+    const keys = await caches.keys();
+    const driverCaches = keys.filter((k) => /^hsf-driver-v/.test(k));
+    out.mixed = driverCaches.length > 1;
+
+    const cache = await caches.open(out.generation);
+    const list = (typeof self !== 'undefined' && self.HSF_CRITICAL) || [];
+    for (const item of list) {
+      let hit = await cache.match(item.url, { ignoreSearch: true });
+      if (!hit && (item.url === './' || item.url === './index.html')) {
+        hit = await cache.match(item.url === './' ? './index.html' : './', { ignoreSearch: true });
+      }
+      if (!hit) out.missing.push(item.label || item.url);
+    }
+    out.complete = out.missing.length === 0;
+  } catch { /* leave the honest defaults */ }
+  return out;
+}
+
+/* THE WHOLE ANSWER. `opts.date` is the business date being asked about; when
+   omitted the phone asks about the route it currently holds. */
+export async function phoneReadiness(opts = {}) {
+  const reasons = [];
+  const push = (r) => { if (reasons.indexOf(r) === -1) reasons.push(r); };
+
+  /* ---- identity ---- */
+  const tok = token();
+  const driver = identity();
+  const identityOk = !!tok && !!driver && !state.revoked;
+  if (!tok || !driver) push('NOT_PAIRED');
+  else if (state.revoked) push('REVOKED');
+
+  /* ---- code and shell ---- */
+  const cache = await cacheState();
+  if (!cache.controlling) push('NO_SERVICE_WORKER');
+  if (!cache.complete) push('CACHE_INCOMPLETE');
+  if (cache.mixed) push('MIXED_GENERATION');
+
+  /* ---- storage ---- */
+  const store = await storageState();
+  if (store.persisted === false) push('STORAGE_NOT_PERSISTED');
+  if (!store.probe) push('STORAGE_PROBE_FAILED');
+  const qProbe = queue ? queue.probe() : false;
+  if (!qProbe) push('QUEUE_PROBE_FAILED');
+
+  /* ---- the outbox ---- */
+  let unsent = 0, dead = 0, corrupt = false;
+  try {
+    unsent = queue ? queue.pending().length : 0;
+    dead = queue ? queue.dead().length : 0;
+    corrupt = !!(queue && queue.corruptRaw());
+  } catch { corrupt = true; }
+  if (corrupt) push('QUEUE_CORRUPT');
+  if (dead > 0) push('DEAD_EVENTS');
+  /* Unsent work is a fact to report, not by itself a reason a phone cannot
+     work: the queue existing and retrying is the design. It becomes a reason
+     only when the phone also cannot write, which the probes above catch. */
+
+  /* ---- the route ---- */
+  /* THE ROUTE THE PHONE ACTUALLY HOLDS. It lives in the Driver app's shift as
+     `sharedRoute`, not in this module — the app is the working copy and this is
+     the reporting layer, and reading a second copy would be a second truth. */
+  let localRoute = null, localStops = null;
+  try {
+    const a = app();
+    localRoute = a && a.routeShape ? a.routeShape() : null;
+    const sh = a && a.getShift ? a.getShift() : null;
+    localStops = sh && Array.isArray(sh.stops) ? sh.stops.length : null;
+  } catch { /* the app may not be up yet, which is itself not a failure */ }
+  const localId = (localRoute && (localRoute.route_id || localRoute.routeId)) || null;
+  const lv = localRoute ? Number(localRoute.version) : NaN;
+  const localVersion = Number.isFinite(lv) ? lv : null;
+  const localDate = (localRoute && (localRoute.route_date || localRoute.routeDate)) || null;
+
+  let serverId = null, serverVersion = null, serverStops = null, truckMatches = null;
+  const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+
+  if (identityOk && online) {
+    try {
+      const res = await timedFetch('/api/driver/route/current' +
+        (opts.date ? '?date=' + encodeURIComponent(opts.date) : ''), {
+        headers: { Authorization: 'Bearer ' + tok }
+      });
+      const data = res && res.ok ? await res.json() : null;
+      const r = data && (data.route || null);
+      if (r) {
+        serverId = r.route_id || r.id || null;
+        serverVersion = Number(r.version);
+        serverStops = Array.isArray(r.stops) ? r.stops.length : null;
+        const lt = (localRoute && (localRoute.approved_truck_id || localRoute.approvedTruckId)) || null;
+        truckMatches = (!r.approved_truck_id || !lt) ? null : (r.approved_truck_id === lt);
+      }
+    } catch { /* offline mid-check is not a failure; the local half still counts */ }
+  }
+
+  /* A driver with no route assigned is not un-ready — he is not working. Only
+     a driver who HAS a route is judged on whether he holds it. */
+  const expectsRoute = !!serverId || !!localId;
+  if (expectsRoute) {
+    if (online && !serverId && !localId) push('NO_ROUTE_ON_SERVER');
+    if (serverId && !localId) push('ROUTE_NOT_DOWNLOADED');
+    if (serverId && localId && serverId !== localId) push('ROUTE_NOT_DOWNLOADED');
+    if (serverId && localId && serverId === localId &&
+        Number.isFinite(serverVersion) && Number.isFinite(localVersion) &&
+        serverVersion > localVersion) push('ROUTE_VERSION_STALE');
+    if (serverStops !== null && localStops !== null && serverStops !== localStops) {
+      push('STOP_COUNT_MISMATCH');
+    }
+    if (truckMatches === false) push('TRUCK_MISMATCH');
+    if (opts.date && localDate && String(localDate) !== String(opts.date)) push('ROUTE_DATE_WRONG');
+  }
+
+  /* ---- the verdict ----
+     UNKNOWN is reserved for a phone that cannot even examine itself. Anything
+     it CAN see and does not like is NOT_READY, which is actionable. */
+  const canSelfExamine = store.probe || cache.complete || identityOk;
+  const verdict = !canSelfExamine ? 'UNKNOWN' : (reasons.length ? 'NOT_READY' : 'READY');
+
+  return {
+    verdict,
+    reason_codes: reasons,
+    for_date: opts.date || localDate || null,
+    app_build: (typeof self !== 'undefined' && self.HSF_APP_BUILD) || null,
+    cache_generation: cache.generation,
+    sw_controlling: cache.controlling,
+    cache_complete: cache.complete,
+    cache_missing: cache.missing,
+    mixed_generation: cache.mixed,
+    storage_persisted: store.persisted,
+    storage_probe: store.probe,
+    queue_probe: qProbe,
+    queue_corrupt: corrupt,
+    identity_ok: identityOk,
+    online,
+    route_id: serverId,
+    route_version: Number.isFinite(serverVersion) ? serverVersion : null,
+    local_route_id: localId,
+    local_route_version: Number.isFinite(localVersion) ? localVersion : null,
+    stop_count_server: serverStops,
+    stop_count_local: localStops,
+    truck_matches: truckMatches,
+    unsent_events: unsent,
+    dead_events: dead
+  };
+}
+
+/* Send the receipt. Non-PII by construction: only the fields below are sent,
+   and the server drops anything else. Silent and best-effort — a phone that
+   cannot report its readiness is still a phone that can deliver firewood. */
+/* ---------------------------------------------------------------------------
+   LATE CLOSEOUT (5.0H.62, Phase 4)
+   ---------------------------------------------------------------------------
+   Deliberately NOT on the event queue. The queue is for facts a driver produced
+   while working, replayed until the server takes them. A late closeout is a
+   conversation: he answers, the server accepts or refuses, and he sees which.
+   Queuing it would mean telling him it was recorded before anybody knew. */
+async function getUnresolved() {
+  const t = token();
+  if (!t) return [];
+  const res = await timedFetch('/api/driver/late-closeout', {
+    headers: { Authorization: 'Bearer ' + t }
+  });
+  if (!res || !res.ok) return [];
+  const data = await res.json().catch(() => null);
+  return (data && data.unresolved) || [];
+}
+
+async function recordLateCloseout(body) {
+  const t = token();
+  if (!t) return { error: 'NOT_PAIRED' };
+  const res = await timedFetch('/api/driver/late-closeout', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t },
+    body: JSON.stringify(body || {})
+  });
+  const data = await res.json().catch(() => null);
+  if (!res || !res.ok) return { error: (data && data.error && data.error.message) || 'FAILED' };
+  return data;
+}
+
+export async function reportReadiness(opts = {}) {
+  const tok = token();
+  if (!tok) return null;
+  let r;
+  try { r = await phoneReadiness(opts); } catch { return null; }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return r;
+  try {
+    await timedFetch('/api/driver/phone-ready', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok },
+      body: JSON.stringify({
+        for_date: r.for_date, app_build: r.app_build,
+        cache_generation: r.cache_generation, verdict: r.verdict,
+        reason_codes: r.reason_codes,
+        sw_controlling: r.sw_controlling, cache_complete: r.cache_complete,
+        storage_persisted: r.storage_persisted, storage_probe: r.storage_probe,
+        queue_probe: r.queue_probe, queue_corrupt: r.queue_corrupt,
+        identity_ok: r.identity_ok,
+        route_id: r.route_id, route_version: r.route_version,
+        local_route_id: r.local_route_id, local_route_version: r.local_route_version,
+        stop_count_server: r.stop_count_server, stop_count_local: r.stop_count_local,
+        truck_matches: r.truck_matches,
+        unsent_events: r.unsent_events, dead_events: r.dead_events
+      })
+    });
+  } catch { /* the local verdict is still useful */ }
+  return r;
+}
+
 /* Shared data turns on when — and only when — this phone has been paired. */
 function boot() {
   const t = token();
   configureSharedData({ enabled: !!t, baseUrl: '', deviceToken: t });
   queue = createEventQueue({ baseUrl: '', deviceToken: t });
+  /* ASK FOR PERSISTENT STORAGE ON EVERY PAIRED BOOT, NOT ONLY AT PAIRING.
+
+     This used to run in exactly one place: the moment a NEW pairing was
+     approved. Every phone paired before that change therefore never asked the
+     browser to keep its data, and `storagePersisted()` answered false for ever
+     from a flag that had simply never been written. The request is free and
+     idempotent, so a paired phone asks each time it starts. */
+  if (t) { requestPersistentStorage().catch(() => { /* best effort */ }); }
   return !!t;
 }
 
@@ -1044,16 +1335,35 @@ async function flushAcceptances() {
    EVENTS — mirror real driver actions into the append-only queue.
    Local first, retried on reconnect, deduplicated by event_id server-side.
    --------------------------------------------------------------------------- */
-function mirror(type, stop, payload) {
-  if (!sharedDataEnabled() || !queue) return null;
-  if (!stop || !stop.sharedStopId) return null;      // manually-added stop: nothing to report
-  const ev = queue.enqueue({
-    route_stop_id: stop.sharedStopId,
-    event_type: type,
-    payload: payload || {}
-  });
+/* THE CALLER HAS TO BE ABLE TO TELL THESE THREE APART (5.0H.62):
+ *
+ *   { durable: true }              the event is on this phone and will replay
+ *   { durable: false, ... }        the write FAILED — nothing is recorded
+ *   { skipped: 'UNPAIRED'|'LOCAL' } there is nowhere to report to, which is
+ *                                   not a failure and not a success
+ *
+ * The old version returned null for the third case and for a thrown write
+ * alike, and `sharedMirror` in app.js caught the throw so a delivery could be
+ * marked recorded when nothing had been written anywhere. */
+function mirror(type, stop, payload, opts = {}) {
+  if (!sharedDataEnabled() || !queue) return { skipped: 'UNPAIRED', durable: false };
+  if (!stop || !stop.sharedStopId) return { skipped: 'LOCAL_STOP', durable: false };
+  let ev;
+  try {
+    ev = queue.enqueue({
+      route_stop_id: stop.sharedStopId,
+      event_type: type,
+      payload: payload || {},
+      /* A STABLE ID MAKES REPLAY AND REPAIR THE SAME EVENT. A milestone passes
+         one, so re-queueing it after a crash produces the identical event_id
+         and the server's own dedupe absorbs it. */
+      event_id: opts.eventId || undefined
+    });
+  } catch (e) {
+    return { durable: false, error: String((e && e.message) || e) };
+  }
   flushSoon();
-  return ev;
+  return { durable: !!ev.durable, event: ev, event_id: ev.event_id };
 }
 
 let flushTimer = null;
@@ -2139,6 +2449,18 @@ function afterRender(routeName) {
    --------------------------------------------------------------------------- */
 const api = {
   boot, unpair, sync, flush, mirror, status, afterRender, acceptPending,
+  /* 5.0H.62 — the phone has to be able to say whether it can actually keep a
+     promise, and whether a previous queue was found damaged. */
+  queueProbe: () => (queue ? queue.probe() : false),
+  queueCorruption: () => (queue ? queue.takeCorruption() : null),
+  queueCorruptRaw: () => (queue ? queue.corruptRaw() : null),
+  queuePending: () => (queue ? queue.pending() : []),
+  queueDead: () => (queue ? queue.dead() : []),
+  queueAcked: () => (queue ? queue.acked() : []),
+  /* 5.0H.62 — can this phone do Saturday, and tell the server so. */
+  phoneReadiness, reportReadiness, READY_REASONS,
+  /* 5.0H.62 — the driver who did the work closes it out himself. */
+  getUnresolved, recordLateCloseout,
   checkAtBoundary, pendingRouteSummary,
   requestPersistentStorage, clearRevoked,
   checkpoint, sendCheckpoint, checkForRecovery, dismissRecovery, compareProgress, recover,

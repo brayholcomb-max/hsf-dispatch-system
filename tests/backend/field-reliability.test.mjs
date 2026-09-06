@@ -330,7 +330,28 @@ eq('so do the messages', dueAnon.status, 401);
 
 /* ===================== TIER 2 CANNOT DAMAGE TIER 1 ===================== */
 console.log('\n== a Tier 2 failure is a status line, not a stopped delivery ==');
-ok('reporting never breaks a delivery', /never let reporting break a delivery/.test(appJs));
+/* THE PROPERTY, NOT THE SENTENCE (5.0H.62).
+
+   This used to grep for the comment "never let reporting break a delivery".
+   The comment moved during the 5.0H.62 rewrite of `sharedMirror` and both
+   copies of this assertion failed — while the guarantee itself was intact. A
+   test that watches a string is a test that fires on prose edits and stays
+   silent on real ones.
+
+   So it now checks the two things that actually make the guarantee true: the
+   reporting wrapper catches, and the milestones refuse to mark themselves
+   recorded unless the write is verified durable. */
+{
+  const mirror = appJs.slice(appJs.indexOf('function sharedMirror('),
+                             appJs.indexOf('function milestoneEventId('));
+  ok('the reporting wrapper catches everything', /catch \(e\)/.test(mirror), 'no catch in sharedMirror');
+  ok('  and returns a result rather than throwing',
+     /return \{ durable: false/.test(mirror), 'sharedMirror does not report failure');
+  ok('a milestone is only believed once the write is verified',
+     /if \(!mirroredDurably\(res\)\)/.test(appJs), 'milestones do not check durability');
+  ok('  and a failed write tells the driver, loudly',
+     /THIS PHONE COULD NOT SAVE YOUR PROGRESS/.test(appJs), 'no loud failure');
+}
 ok('checkpoints never block', /never blocks the route|never blocks/.test(appJs));
 ok('the shared module is optional by construction',
   /with no pairing, no signal, or no backend/.test(sharedFlat));

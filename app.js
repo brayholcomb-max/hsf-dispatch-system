@@ -136,7 +136,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.9.6';
+  var APP_BUILD = 'Driver build 4.9.7';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -564,14 +564,98 @@
     } catch (e) { /* the route still ends */ }
   }
 
-  function sharedMirror(type, stop, payload) {
+  /* Returns what actually happened, so a caller that is about to tell a driver
+     his delivery is recorded can check first. `durable` true means the event is
+     on this phone and will replay; `skipped` means there was nowhere to report
+     to, which is neither.
+
+     This still catches everything: nothing here may ever let reporting break a
+     delivery, and that has not changed. What HAS changed is that it no longer
+     pretends. A swallowed failure used to be indistinguishable from success,
+     and the caller went on to tell the driver his work was safe. */
+  function sharedMirror(type, stop, payload, opts) {
     try {
-      if (practiceState.active) return;
+      if (practiceState.active) return { skipped: 'PRACTICE', durable: false };
       /* Preview is a sandbox. No event, no checkpoint, no revenue, no capacity
          observation — nothing that could be mistaken later for real work. */
-      if (previewMode()) return;
-      if (window.HSF && HSF.shared && HSF.shared.mirror) HSF.shared.mirror(type, stop, payload);
-    } catch (e) { /* never let reporting break a delivery */ }
+      if (previewMode()) return { skipped: 'PREVIEW', durable: false };
+      if (window.HSF && HSF.shared && HSF.shared.mirror) {
+        return HSF.shared.mirror(type, stop, payload, opts || {}) ||
+               { durable: false, error: 'no result' };
+      }
+      return { skipped: 'NO_SHARED', durable: false };
+    } catch (e) {
+      return { durable: false, error: String((e && e.message) || e) };
+    }
+  }
+
+  /* A MILESTONE IS "RECORDED" ONLY WHEN SOMETHING DURABLE SAYS SO (5.0H.62).
+
+     THE CLIFF THIS REMOVES. 5.0H.61 made DELIVERED and PAYMENT leave the phone
+     the moment they became true, which was the right fix for the last-tap
+     problem. It left a smaller one behind, in the order of operations:
+
+       1. set flow.deliveredRecordedAt
+       2. saveShift()
+       3. sharedMirror('DELIVERED', ...)   <- and this swallowed every failure
+
+     `localStorage.setItem` throws on quota and in private-mode-like states, and
+     the queue's own `save()` let that throw escape into a caller that caught
+     it. So a phone that could not write produced a stop whose flag said the
+     delivery was recorded, whose idempotency guard then refused to try again,
+     and for which no replayable event existed anywhere. The UI was confident
+     and the fact was gone — which is worse than the bug it replaced, because
+     the driver has been told he is finished.
+
+     So the order is now inverted: WRITE FIRST, VERIFY, THEN BELIEVE.
+
+     A STABLE EVENT ID makes that safe. `stop:TYPE` is deterministic, so a
+     repair after a crash re-queues the identical id and the server's dedupe
+     absorbs it — one delivery, one event, however many times this runs. */
+  function milestoneEventId(stop, type) {
+    return 'ms-' + type + '-' + String((stop && stop.sharedStopId) || (stop && stop.id) || '?');
+  }
+
+  /* True when the phone genuinely holds the event. A stop that has nowhere to
+     report to — a hand-added stop, an unpaired phone, Practice — is not a
+     failure: there is no server fact to lose, and the local shift IS the
+     record. Those are `skipped`, and they are allowed to proceed. */
+  function mirroredDurably(res) {
+    if (!res) return false;
+    if (res.skipped) return true;
+    return !!res.durable;
+  }
+
+  /* THE LOUD, SIMPLE FAILURE. Not a toast, not a line in Settings. A driver
+     standing at a customer needs to know that this phone did not keep his work
+     and that moving on will lose it. */
+  var saveFailureShown = false;
+  function couldNotSaveProgress(what, retry) {
+    if (saveFailureShown) return;
+    saveFailureShown = true;
+    openModal({
+      title: 'THIS PHONE COULD NOT SAVE YOUR PROGRESS',
+      bodyHtml:
+        '<p><strong>DO NOT MOVE ON YET.</strong> HSF tried to record ' +
+          esc(what) + ' on this phone and the write did not stick.</p>' +
+        '<p>Nothing has been lost that you can see — but if you carry on to the ' +
+          'next customer, this one will not be recorded anywhere.</p>' +
+        '<p class="small muted">The usual cause is the phone being out of space. ' +
+          'Closing some other apps or freeing storage and trying again normally ' +
+          'fixes it.</p>',
+      confirmLabel: 'TRY AGAIN',
+      cancelLabel: 'Call the operator',
+      onConfirm: function () {
+        saveFailureShown = false;
+        closeModal();
+        if (typeof retry === 'function') retry();
+      },
+      onCancel: function () {
+        saveFailureShown = false;
+        closeModal();
+        go('resources');
+      }
+    });
   }
 
   /* THE DELIVERED MILESTONE (5.0H.61).
@@ -604,17 +688,27 @@
     /* Idempotent on the phone as well as the server: one delivery, one event,
        however many times the driver toggles the box or re-enters the step. */
     if (s.flow.deliveredRecordedAt) return;
-    s.flow.deliveredRecordedAt = Date.now();
-    saveShift();
-    sharedMirror('DELIVERED', s, {
+
+    /* WRITE FIRST, VERIFY, THEN BELIEVE. See `mirroredDurably` above for why
+       the obvious order was wrong. `at` is stamped before the write so the
+       event and the flag carry the same instant. */
+    var at = Date.now();
+    var res = sharedMirror('DELIVERED', s, {
       pieces: stopTotalPieces(s),
       pkg: pkgLabel(s),
       service: s.service,
       custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
       /* Facts known at this moment only. Payment is not one of them. */
       counted_loads: (s.flow.loads || []).length,
-      at: new Date(s.flow.deliveredRecordedAt).toISOString()
-    });
+      at: new Date(at).toISOString()
+    }, { eventId: milestoneEventId(s, 'DELIVERED') });
+
+    if (!mirroredDurably(res)) {
+      couldNotSaveProgress('this delivery', function () { maybeRecordDelivered(s); });
+      return;                      // the flag stays unset, so this WILL retry
+    }
+    s.flow.deliveredRecordedAt = at;
+    saveShift();
     sharedCheckpoint('COUNT', s);
   }
 
@@ -639,9 +733,17 @@
   function recordPaymentMilestone(s) {
     if (!s || !s.result || !s.result.payMethod) return;
     if (s.flow.paymentRecordedAt) { paymentCorrection(s); return; }
-    s.flow.paymentRecordedAt = Date.now();
-    s.flow.paymentRecordedAs = JSON.stringify(paymentMilestonePayload(s));
-    sharedMirror('PAYMENT', s, paymentMilestonePayload(s));
+    var at = Date.now();
+    var payload = paymentMilestonePayload(s);
+    var res = sharedMirror('PAYMENT', s, payload,
+      { eventId: milestoneEventId(s, 'PAYMENT') });
+    if (!mirroredDurably(res)) {
+      couldNotSaveProgress('this payment', function () { recordPaymentMilestone(s); });
+      return;
+    }
+    s.flow.paymentRecordedAt = at;
+    s.flow.paymentRecordedAs = JSON.stringify(payload);
+    saveShift();
     sharedCheckpoint('PAYMENT', s);
   }
 
@@ -651,9 +753,132 @@
   function paymentCorrection(s) {
     var now = JSON.stringify(paymentMilestonePayload(s));
     if (now === s.flow.paymentRecordedAs) return;
+    /* A CORRECTION IS A NEW EVENT, not a re-send of the milestone: it carries a
+       different id keyed on the revised facts, so the server sees a revision
+       rather than absorbing it as a duplicate of the original. */
+    var res = sharedMirror('PAYMENT', s, paymentMilestonePayload(s),
+      { eventId: milestoneEventId(s, 'PAYMENT') + '-c' + fnvish(now) });
+    if (!mirroredDurably(res)) {
+      couldNotSaveProgress('this payment change', function () { paymentCorrection(s); });
+      return;
+    }
     s.flow.paymentRecordedAs = now;
-    sharedMirror('PAYMENT', s, paymentMilestonePayload(s));
+    saveShift();
     sharedCheckpoint('PAYMENT', s);
+  }
+
+  /* A short stable digest of a payload, so a correction's id is deterministic:
+     the same revised facts produce the same id and cannot be double-counted. */
+  function fnvish(str) {
+    var h = 2166136261;
+    for (var i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+    }
+    return h.toString(16);
+  }
+
+  /* PUT BACK WHAT THIS PHONE THINKS IT ALREADY SENT (5.0H.62).
+   *
+   * Two ways a milestone flag and the durable event can come apart, and this
+   * handles both:
+   *
+   *   The event was queued and the shift write that follows it failed. The
+   *   event replays; the flag is missing; on the next confirmation the
+   *   milestone runs again with the SAME deterministic id and the server
+   *   absorbs it. Nothing to do here.
+   *
+   *   The flag was written and the event is gone — a queue that could not be
+   *   parsed and was quarantined, a storage wipe, a force-quit between the two
+   *   writes on an older build. The phone believes the delivery is recorded,
+   *   the idempotency guard will never try again, and no event exists anywhere.
+   *   THAT is what this repairs.
+   *
+   * A repair is cheap and safe precisely because the ids are deterministic: if
+   * the server already has the event, the re-queued copy is absorbed. */
+  function repairMilestones() {
+    if (practiceState.active || previewMode()) return;
+    if (!(window.HSF && HSF.shared && HSF.shared.queuePending)) return;
+    /* Anything already in flight, already refused, or already acknowledged is
+       accounted for. Only a milestone that is in NONE of those is orphaned. */
+    var queued = {};
+    try {
+      (HSF.shared.queuePending() || []).forEach(function (e) { queued[e.event_id] = true; });
+      (HSF.shared.queueDead() || []).forEach(function (e) { queued[e.event_id] = true; });
+      if (HSF.shared.queueAcked) {
+        (HSF.shared.queueAcked() || []).forEach(function (id) { queued[id] = true; });
+      }
+    } catch (e) { return; }
+
+    var repaired = 0;
+    (shift.stops || []).forEach(function (s) {
+      if (!s || !s.flow || !s.sharedStopId) return;
+      /* A stop the server has already acknowledged as COMPLETE needs nothing:
+         the acknowledged copy is meant to leave the queue. */
+      if (s.status === 'COMPLETE') return;
+
+      if (s.flow.deliveredRecordedAt) {
+        var did = milestoneEventId(s, 'DELIVERED');
+        if (!queued[did]) {
+          var r = sharedMirror('DELIVERED', s, {
+            pieces: stopTotalPieces(s), pkg: pkgLabel(s), service: s.service,
+            custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
+            counted_loads: (s.flow.loads || []).length,
+            at: new Date(s.flow.deliveredRecordedAt).toISOString()
+          }, { eventId: did });
+          if (mirroredDurably(r)) repaired++;
+        }
+      }
+      if (s.flow.paymentRecordedAt && s.result && s.result.payMethod) {
+        var pid = milestoneEventId(s, 'PAYMENT');
+        if (!queued[pid]) {
+          var p = sharedMirror('PAYMENT', s, paymentMilestonePayload(s), { eventId: pid });
+          if (mirroredDurably(p)) repaired++;
+        }
+      }
+    });
+    if (repaired) {
+      bootInfo.milestonesRepaired = repaired;
+      toast(repaired + ' recorded ' + (repaired === 1 ? 'fact was' : 'facts were') +
+            ' put back in the queue to send');
+    }
+
+    /* AND IF THE QUEUE ITSELF WAS FOUND DAMAGED, SAY SO ONCE. */
+    try {
+      var corrupt = HSF.shared.queueCorruption && HSF.shared.queueCorruption();
+      if (corrupt) {
+        bootInfo.queueCorruption = corrupt;
+        couldNotSaveProgress('work this phone had already saved (its queue was damaged and has been set aside)',
+          function () { try { repairMilestones(); } catch (e) {} });
+      }
+    } catch (e) { /* the repair above is the important half */ }
+  }
+
+  /* Refreshed after pairing, after a route arrives, after a service-worker
+     change, on an online foreground launch, and after a repair — the moments
+     the answer can have changed. Never in Practice or Preview: a sandbox must
+     not tell the Operator anything about a real phone. */
+  var lastReadinessAt = 0;
+  function reportPhoneReady(why) {
+    try {
+      if (practiceState.active || previewMode()) return;
+      if (!(window.HSF && HSF.shared && HSF.shared.reportReadiness)) return;
+      /* One report a minute is plenty; a controller change and a foreground
+         launch often arrive together. */
+      var now = Date.now();
+      if (why !== 'route' && now - lastReadinessAt < 60000) return;
+      lastReadinessAt = now;
+      HSF.shared.reportReadiness({ date: settings.deliveryDate || undefined })
+        .then(function (r) {
+          if (r) { readinessState = r; renderIfIdleSafe(); }
+        })
+        .catch(function () { /* a phone that cannot report can still deliver */ });
+    } catch (e) { /* never block anything */ }
+  }
+  var readinessState = null;
+  function renderIfIdleSafe() {
+    try { if (window.HSFApp && window.HSFApp.renderIfIdle) window.HSFApp.renderIfIdle(); }
+    catch (e) { /* fine */ }
   }
 
   /* A load timing, reported the same guarded way every other event is: never in
@@ -850,6 +1075,12 @@
        route being worked, and whether this is a practice run whose evidence
        must never reach the business model. */
     routeShape: function () { return routeShape(); },
+    /* Used only by the synthetic visual pack, to photograph the late-closeout
+       card without standing up a real past route. Sets the list the screen
+       reads; it cannot record anything, because recording goes to the server. */
+    setUnresolvedForTest: function (list) {
+      unresolvedDays = { checked: true, list: list || [] };
+    },
     isPracticeMode: function () { return !!practiceState.active; },
     newStop: function () { return newStop(); },
     replaceStops: function (stops, sharedRoute) {
@@ -2125,6 +2356,108 @@
       btn('Open Outbox', 'goto-outbox', 'btn--dark btn--sm') + '</div>';
   }
 
+  /* FINISH WHAT SATURDAY DID NOT RECORD (5.0H.62, Phase 4).
+   *
+   * Conrad's two 5 September stops have to be closed honestly. The wrong way
+   * is for Bray or Harlan to ring him, write down what he says and type it in:
+   * that makes the owner do a driver's job and turns a first-hand account into
+   * a second-hand one. The driver who did the work is the right person to
+   * record it, and he should not have to be told where to find it.
+   *
+   * So this sits ABOVE the resume card on the home screen. It is the one thing
+   * a driver with an unrecorded day should see first. */
+  var unresolvedDays = { checked: false, list: [] };
+
+  function submitCloseout(stopId, delivered, method) {
+    if (!(window.HSF && HSF.shared && HSF.shared.recordLateCloseout)) return;
+    HSF.shared.recordLateCloseout({
+      route_stop_id: stopId, delivered: delivered, payment_method: method
+    }).then(function (r) {
+      if (!r || r.error) {
+        toast('That did not save. Try again when you have signal.');
+        return;
+      }
+      toast(r.says || 'Recorded. Thank you.');
+      loadUnresolvedDays();
+      if (!unresolvedDays.list.length) go('home');
+    }).catch(function () {
+      toast('That did not save. Try again when you have signal.');
+    });
+  }
+
+  function unresolvedDaysCardHtml() {
+    var n = unresolvedDays.list.length;
+    if (!n) return '';
+    var days = {};
+    unresolvedDays.list.forEach(function (u) { days[u.route_date] = true; });
+    var dayCount = Object.keys(days).length;
+    return '<div class="card card--brand">' +
+      '<div class="card-head"><h3>' +
+        'Finish ' + n + ' unresolved stop' + (n === 1 ? '' : 's') +
+        (dayCount === 1 ? ' from ' + esc(prettyDay(unresolvedDays.list[0].route_date)) : ' from earlier days') +
+      '</h3><span class="pill pill--warn">Not recorded</span></div>' +
+      '<p class="small muted">HSF has no record of what happened at ' +
+        (n === 1 ? 'this customer' : 'these customers') + '. It is a couple of ' +
+        'questions each — and if you do not remember something, say so rather ' +
+        'than guessing.</p>' +
+      btn('FINISH ' + n + ' UNRESOLVED STOP' + (n === 1 ? '' : 'S'), 'goto-unresolved', 'btn--primary') +
+      '</div>';
+  }
+
+  function prettyDay(iso) {
+    try {
+      var d = new Date(String(iso) + 'T12:00:00Z');
+      return d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
+    } catch (e) { return String(iso); }
+  }
+
+  /* Asked once per app start, and again after a closeout is recorded. Silent
+     when there is nothing: a driver with a clean record must never see this. */
+  function loadUnresolvedDays() {
+    try {
+      if (practiceState.active || previewMode()) return;
+      if (!(window.HSF && HSF.shared && HSF.shared.status)) return;
+      var st = HSF.shared.status();
+      if (!st || !st.paired) return;
+      HSF.shared.getUnresolved().then(function (rows) {
+        unresolvedDays = { checked: true, list: rows || [] };
+        renderIfIdleSafe();
+      }).catch(function () { /* offline: ask again next time */ });
+    } catch (e) { /* never block a boot */ }
+  }
+
+  Screens.unresolved = function () {
+    var list = unresolvedDays.list;
+    if (!list.length) {
+      return { title: 'Unresolved stops', showBack: true,
+        html: '<div class="note note--ok">Nothing is waiting. Everything you have ' +
+              'delivered is recorded.</div>' + btn('Back', 'goto-home', 'btn--ghost') };
+    }
+    return {
+      title: 'Unresolved stops', showBack: true,
+      html:
+        '<div class="note note--info">These are customers from an earlier day ' +
+          'where HSF never recorded what happened. Answer what you actually ' +
+          'know. <strong>If you do not remember, say so</strong> — a guess is ' +
+          'worse than an honest blank.</div>' +
+        list.map(function (u) {
+          return '<div class="card">' +
+            '<div class="card-head"><h3>' + esc(u.customer_name || 'Customer') + '</h3>' +
+              '<span class="pill">' + esc(prettyDay(u.route_date)) + '</span></div>' +
+            '<dl class="kvlist">' +
+              '<div class="kv"><dt>Address</dt><dd>' + esc(u.address || '—') + '</dd></div>' +
+              '<div class="kv"><dt>Order</dt><dd>' + esc(u.package || '') + ' ' + esc(u.service || '') + '</dd></div>' +
+              (u.reached_the_customer
+                ? '<div class="kv"><dt>HSF has</dt><dd>You getting there. Nothing after that.</dd></div>'
+                : '<div class="kv"><dt>HSF has</dt><dd>No record of you getting there.</dd></div>') +
+            '</dl>' +
+            btn('DID THEY GET THE WOOD?', 'closeout-open', 'btn--primary', { id: u.route_stop_id }) +
+            '</div>';
+        }).join(''),
+      actionbar: btn('Back', 'goto-home', 'btn--ghost')
+    };
+  };
+
   Screens.home = function () {
     var done = shift.stops.filter(function (s) { return s.status !== 'PENDING'; }).length;
     var total = shift.stops.length;
@@ -2266,6 +2599,7 @@
          * line. Healthy infrastructure is a tick. Only a broken state is loud. */
         '<div class="pill-row" style="justify-content:center;margin-bottom:10px"><span class="pill pill--brand">DRIVER</span></div>' +
         (offlineState.checked && !offlineState.ready ? offlineStripHtml() : '') +
+        unresolvedDaysCardHtml() +
         resumeCardHtml() +
         outboxNoteHtml() +
         pendingPhotoNoteHtml() +
@@ -6581,6 +6915,53 @@
     'goto-start': function () { go('start'); },
     'goto-startroute': function () { go('startroute'); },
     'goto-stops': function () { go('stops'); },
+    'goto-unresolved': function () { go('unresolved'); },
+
+    /* THE THREE QUESTIONS, ONE AT A TIME (5.0H.62, Phase 4).
+       Only what a person can truthfully answer days later. Never the service
+       time, the completion time, the count timing, the route order or the
+       review outcome — he does not know those, and neither does anybody. */
+    'closeout-open': function (d) {
+      var u = unresolvedDays.list.filter(function (x) { return x.route_stop_id === d.id; })[0];
+      if (!u) return;
+      openModal({
+        title: 'Did ' + (u.customer_name || 'this customer') + ' get the wood?',
+        bodyHtml:
+          '<p class="small muted">' + esc(prettyDay(u.route_date)) + ' · ' +
+            esc(u.address || '') + '</p>' +
+          '<div class="btn-col">' +
+            btn('YES — THEY GOT IT', 'closeout-delivered', 'btn--primary', { id: d.id, v: 'YES' }) +
+            btn('NO — THEY DID NOT', 'closeout-delivered', 'btn--dark', { id: d.id, v: 'NO' }) +
+            btn('I DON\u2019T REMEMBER', 'closeout-delivered', 'btn--ghost', { id: d.id, v: 'UNKNOWN' }) +
+          '</div>',
+        single: true, cancelLabel: 'Not now',
+        onCancel: function () { closeModal(); }
+      });
+    },
+
+    'closeout-delivered': function (d) {
+      closeModal();
+      if (d.v !== 'YES') { submitCloseout(d.id, d.v, null); return; }
+      var u = unresolvedDays.list.filter(function (x) { return x.route_stop_id === d.id; })[0];
+      openModal({
+        title: 'How did ' + ((u && u.customer_name) || 'they') + ' pay?',
+        bodyHtml:
+          '<div class="btn-col">' +
+            ['CASH', 'CHECK', 'VENMO', 'ZELLE'].map(function (m) {
+              return btn(m, 'closeout-paid', 'btn--primary', { id: d.id, v: m });
+            }).join('') +
+            btn('THEY DID NOT PAY', 'closeout-paid', 'btn--dark', { id: d.id, v: 'UNPAID' }) +
+            btn('I DON\u2019T REMEMBER', 'closeout-paid', 'btn--ghost', { id: d.id, v: 'UNKNOWN' }) +
+          '</div>',
+        single: true, cancelLabel: 'Not now',
+        onCancel: function () { closeModal(); }
+      });
+    },
+
+    'closeout-paid': function (d) {
+      closeModal();
+      submitCloseout(d.id, 'YES', d.v);
+    },
     /* A PERSON CAN ALWAYS STOP BEING LOCATED. No confirmation, no friction.
        It lives in Settings rather than on the route screen (5.0H.51, Part 19):
        sharing starts and stops with the work, so turning it off is a privacy
@@ -8317,6 +8698,11 @@
       return;                          // do not pile network work on top of a broken boot
     }
 
+    /* STEP 1b — REPAIR ANYTHING THE LAST RUN BELIEVED BUT DID NOT KEEP.
+       Before any network work, and before the driver can act on a screen that
+       might be lying to him. */
+    try { repairMilestones(); } catch (e) { /* never block a boot */ }
+
     /* STEP 2 — everything else is best effort and strictly after the render.
        None of it can stop a delivery, so none of it gets to stop the screen. */
     try {
@@ -8363,7 +8749,25 @@
         try {
           if (window.HSFApp && window.HSFApp.renderIfIdle) window.HSFApp.renderIfIdle();
         } catch (e) { /* coming back must never break a delivery */ }
+        /* An online foreground launch is one of the moments a readiness
+           receipt is worth refreshing — see reportPhoneReady. */
+        reportPhoneReady('foreground');
       });
+
+      /* SAY WHETHER THIS PHONE CAN DO SATURDAY, WITHOUT BEING ASKED (5.0H.62).
+       *
+       * "Prepare for offline use" was a button, which made readiness a thing a
+       * teenager had to remember and a thing Harlan could only find out about
+       * afterwards. The phone reports instead, at the moments its answer can
+       * actually have changed. Silent, best-effort, and never in the way. */
+      window.addEventListener('online', function () { reportPhoneReady('online'); });
+      if (navigator.serviceWorker) {
+        navigator.serviceWorker.addEventListener('controllerchange', function () {
+          reportPhoneReady('controllerchange');
+        });
+      }
+      setTimeout(function () { reportPhoneReady('boot'); }, 4000);
+      setTimeout(loadUnresolvedDays, 2500);
     } catch (e) { /* a failure out here must not undo a good render */ }
   }
 

@@ -16,6 +16,11 @@
 
 const DEFAULT_KEY = 'hsfEventQueue_v1';
 
+/* How many acknowledged event ids to remember. A Saturday is a few dozen
+   events; 200 covers several days of them without the queue growing without
+   bound on a phone that is never reinstalled. */
+const ACK_MEMORY = 200;
+
 function uuid() {
   if (globalThis.crypto && crypto.randomUUID) return crypto.randomUUID();
   return 'ev-' + Date.now().toString(16) + '-' + Math.random().toString(16).slice(2, 10);
@@ -42,16 +47,59 @@ export function createEventQueue(opts = {}) {
   const baseUrl = (opts.baseUrl || '').replace(/\/$/, '');
   let deviceToken = opts.deviceToken || '';
 
+  /* A CORRUPT QUEUE IS NOT AN EMPTY QUEUE (5.0H.61 → 5.0H.62).
+
+     This used to catch a parse failure and return `{ pending: [], dead: [] }`.
+     The next `save()` then wrote that empty object over the raw bytes, so a
+     phone whose queue had been damaged — a half-written record, a quota abort
+     mid-write — silently threw away every unsent delivery and payment on it and
+     left no way to find out what had been lost.
+
+     Now the raw text is copied to a quarantine key first and a flag is raised.
+     The queue still starts empty, because a queue that cannot be parsed cannot
+     be replayed, but the evidence survives and somebody is told. */
+  let corruptionSeen = null;
   function load() {
+    let raw = null;
+    try { raw = storage.getItem(key); } catch (e) {
+      corruptionSeen = { kind: 'UNREADABLE', at: new Date().toISOString(),
+                         message: String((e && e.message) || e) };
+      return { pending: [], dead: [], acked: [] };
+    }
+    if (!raw) return { pending: [], dead: [] };
     try {
-      const raw = storage.getItem(key);
-      const parsed = raw ? JSON.parse(raw) : null;
-      if (parsed && Array.isArray(parsed.pending)) return parsed;
-    } catch { /* fall through to a fresh queue */ }
-    return { pending: [], dead: [] };
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.pending)) {
+        if (!Array.isArray(parsed.dead)) parsed.dead = [];
+        if (!Array.isArray(parsed.acked)) parsed.acked = [];
+        return parsed;
+      }
+      throw new Error('queue is not the shape a queue has');
+    } catch (e) {
+      corruptionSeen = { kind: 'CORRUPT', at: new Date().toISOString(),
+                         message: String((e && e.message) || e), bytes: raw.length };
+      /* Keep the evidence. Best-effort: if this write fails too the phone is in
+         real trouble and the flag above is what will say so. */
+      try { storage.setItem(key + '_corrupt', raw); } catch { /* nothing more to do */ }
+      return { pending: [], dead: [], acked: [] };
+    }
   }
+
+  /* EVERY WRITE IS VERIFIED, AND A FAILED WRITE SAYS SO (5.0H.62).
+
+     `storage.setItem` throws on quota and in private-mode-like conditions, and
+     it can also silently do nothing. The old `save()` did neither: it let the
+     throw escape into a caller that swallowed it, so the app went on believing
+     a business fact was safe when nothing had been written anywhere.
+
+     This returns true only when the bytes can be read back. */
   function save(state) {
-    storage.setItem(key, JSON.stringify(state));
+    const text = JSON.stringify(state);
+    try {
+      storage.setItem(key, text);
+      const back = storage.getItem(key);
+      return back === text;
+    } catch { return false; }
   }
 
   return {
@@ -70,15 +118,40 @@ export function createEventQueue(opts = {}) {
         attempts: 0
       };
       /* Re-enqueuing the same event_id is a no-op, not a second copy. */
-      if (!state.pending.some((e) => e.event_id === stored.event_id)) {
-        state.pending.push(stored);
-        save(state);
+      if (state.pending.some((e) => e.event_id === stored.event_id)) {
+        stored.durable = true;              // already safely on this phone
+        return stored;
       }
+      state.pending.push(stored);
+      /* THE CALLER HAS TO KNOW WHETHER THIS SURVIVED. A milestone may only be
+         shown as recorded once `durable` is true. */
+      stored.durable = save(state);
       return stored;
+    },
+
+    /* Was the last read damaged? Read once and cleared, so the app can raise it
+       exactly once rather than every time it looks at the queue. */
+    takeCorruption() { const c = corruptionSeen; corruptionSeen = null; return c; },
+    corruptRaw() { try { return storage.getItem(key + '_corrupt'); } catch { return null; } },
+    clearCorruptRaw() { try { storage.removeItem(key + '_corrupt'); } catch { /* fine */ } },
+
+    /* A HARMLESS STRUCTURAL PROBE (5.0H.62, Phase 3). Proves this phone can
+       actually persist and read back a queue-shaped write, without inventing a
+       business event to find out. */
+    probe() {
+      const probeKey = key + '_probe';
+      const text = JSON.stringify({ probe: true, at: Date.now() });
+      try {
+        storage.setItem(probeKey, text);
+        const back = storage.getItem(probeKey);
+        storage.removeItem(probeKey);
+        return back === text;
+      } catch { return false; }
     },
 
     pending() { return load().pending.slice(); },
     dead() { return load().dead.slice(); },
+    acked() { return (load().acked || []).slice(); },
     size() { return load().pending.length; },
 
     /* Send everything pending. Never throws: a failed flush leaves the queue
@@ -135,10 +208,19 @@ export function createEventQueue(opts = {}) {
       const stillPending = [], newlyDead = [];
       let sent = 0;
 
+      const newlyAcked = [];
       for (const e of state.pending) {
         const r = byId.get(e.event_id);
         if (!r) { stillPending.push(e); continue; }          // outside this batch
-        if (r.ok) { sent += 1; continue; }                    // RECORDED or DUPLICATE_IGNORED → done
+        /* RECORDED or DUPLICATE_IGNORED → done, and the id is remembered.
+
+           WHY REMEMBER IT (5.0H.62). An acknowledged event leaves the queue,
+           which is correct. But the boot repair added this pass looks for a
+           milestone whose flag is set and whose event is nowhere in the queue,
+           and re-queues it — so without a record of what has been acknowledged,
+           every successful send would be re-queued on the next boot, for ever.
+           A short ledger of ids closes that loop. */
+        if (r.ok) { sent += 1; newlyAcked.push(e.event_id); continue; }
         /* THE SERVER'S OWN VERDICT COMES FIRST.
 
            `retry: false` is the server saying, in the response, that this will
@@ -154,7 +236,12 @@ export function createEventQueue(opts = {}) {
         stillPending.push(e);
       }
 
-      const next = { pending: stillPending, dead: (state.dead || []).concat(newlyDead) };
+      /* Bounded: this is a loop-breaker, not an audit log. The server is the
+         audit log, and it dedupes anyway, so the worst case of falling off the
+         end of this list is one harmless re-send. */
+      const acked = (state.acked || []).concat(newlyAcked).slice(-ACK_MEMORY);
+      const next = { pending: stillPending, acked,
+                     dead: (state.dead || []).concat(newlyDead) };
       save(next);
       return { ok: true, sent, dead: newlyDead.length, remaining: stillPending.length };
     },

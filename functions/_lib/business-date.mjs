@@ -87,6 +87,23 @@ export function businessMinutes(instant = Date.now()) {
   } catch { return null; }
 }
 
+/* THE CLOCK TIME IN GEORGIA, IN WORDS. "9:34 AM".
+
+   Added in 5.0H.62 because `driver-reminder.mjs` needed to tell a driver what
+   time his phone stopped, and the guard below correctly refused to let it spell
+   `America/New_York` out for itself. A second file naming the timezone is a
+   second policy being born; the answer is to widen this module, not the
+   allow-list. */
+export function businessClock(instant) {
+  const d = instant instanceof Date ? instant : new Date(instant);
+  if (isNaN(d.getTime())) return null;
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: BUSINESS_TZ, hour: 'numeric', minute: '2-digit'
+    }).format(d);
+  } catch { return null; }
+}
+
 /* ---------------------------------------------------------------------------
    CALENDAR ARITHMETIC — deliberately NOT time-zone aware
    --------------------------------------------------------------------------- */
