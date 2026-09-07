@@ -290,6 +290,51 @@ runGate('source-deploy-parity', () => {
 }, 'packaging');
 
 /* 6. secret scan — the deliverables builder's own patterns, over the tree */
+/* 5b. NOTHING THE TESTS STARTED IS STILL RUNNING (5.0H.65)
+ *
+ * THE DEFECT THIS CATCHES. Four browser suites call `process.exit()` without
+ * closing their browser, and a spawned child is not killed when its parent
+ * exits — so every gate round orphaned four headless Chromes, each holding a
+ * couple of hundred megabytes. After a few rounds the machine had no headroom
+ * and the dev server started being killed mid-suite. That is what blocked the
+ * 5.0H.64 release: five rounds, five failures, a different suite each time, and
+ * every one of them passing on its own afterwards.
+ *
+ * `_chrome.mjs` now reaps its own children however a suite ends, so this should
+ * always find nothing. It exists because "should" is not a guarantee, and
+ * because a leak that only shows up as a mysterious death three suites later is
+ * the most expensive kind to diagnose.
+ *
+ * IT ONLY EVER LOOKS AT PROCESSES THIS HARNESS STARTED. The signature is the
+ * `hsf-chrome-` temp profile that `_chrome.mjs` creates and nothing else does.
+ * The owner runs their own Chrome on this machine with real windows open, and
+ * a broad `pkill Chrome` would take their work with it. */
+runGate('no-test-process-leak', () => {
+  let out = '';
+  try {
+    out = execFileSync('/bin/ps', ['ax', '-o', 'pid=,command='], { encoding: 'utf8' });
+  } catch {
+    return { command: 'ps', status: 'PASS', note: 'process list unavailable on this platform' };
+  }
+  const mine = out.split('\n')
+    .filter((l) => l.indexOf('hsf-chrome-') !== -1)
+    .map((l) => l.trim().split(/\s+/)[0])
+    .filter((pid) => /^\d+$/.test(pid));
+
+  /* Clean up what was found, so one leaked round does not poison the next. */
+  for (const pid of mine) {
+    try { process.kill(Number(pid), 'SIGKILL'); } catch { /* already gone */ }
+  }
+  return {
+    command: 'test-owned process scan',
+    leaked: mine.length,
+    status: mine.length ? 'FAIL' : 'PASS',
+    detail: mine.length
+      ? mine.length + ' browser process(es) the tests started were still running and have been killed'
+      : 'no test-owned browser processes survived the round'
+  };
+}, 'packaging');
+
 runGate('secret-scan', () => {
   const files = listJsFiles().concat(
     readdirSync(ROOT).filter((f) => /\.(md|toml|sql|sh|html)$/.test(f)));

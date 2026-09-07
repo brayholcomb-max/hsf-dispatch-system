@@ -42,6 +42,7 @@ export class Chrome {
        sitting in the working tree. The deliverables builder's secret scan caught
        nineteen of them and refused to write the bundle, which is the guard doing
        exactly its job. A browser profile is not an artifact worth keeping. */
+    installReaper();
     const profile = mkdtempSync(join(tmpdir(), 'hsf-chrome-'));
     const proc = spawn(bin, [
       '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
@@ -70,6 +71,21 @@ export class Chrome {
     });
     const c = new Chrome(proc, ws, art);
     c.profile = profile;
+    /* NO SUITE CAN LEAK A BROWSER, HOWEVER IT ENDS (5.0H.65).
+
+       Four suites — csp-does-not-break-the-app, date-truth,
+       driver-survives-saturday and operator-open-pin-work — call
+       `process.exit()` without ever calling `close()`. A spawned child is not
+       killed when its parent exits, so every gate round orphaned four headless
+       Chromes, each holding a couple of hundred megabytes. After a few rounds
+       the machine had no headroom left and the dev server started being killed
+       mid-suite — which is exactly what blocked the 5.0H.64 release, five
+       rounds in a row, on a different suite each time.
+
+       Fixing it in the four suites would leave the fifth one somebody writes
+       next year. Registering the child here means the leak cannot be
+       reintroduced by forgetting. */
+    LIVE.add(c);
     ws.addEventListener('message', (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.id && c.pending.has(msg.id)) {
@@ -221,8 +237,34 @@ export class Chrome {
   }
 
   close() {
+    LIVE.delete(this);
     try { this.ws.close(); } catch {}
     try { this.proc.kill(); } catch {}
     try { rmSync(this.profile, { recursive: true, force: true }); } catch {}
+  }
+}
+
+/* Every browser this process started and has not closed. */
+const LIVE = new Set();
+
+/* `process.on('exit')` may only do synchronous work, which is all this needs:
+   killing a pid and removing a directory are both sync. It runs after an
+   ordinary return, after `process.exit()`, and after an uncaught throw — the
+   three ways a suite actually ends. */
+let reaperInstalled = false;
+function installReaper() {
+  if (reaperInstalled) return;
+  reaperInstalled = true;
+  const reap = () => {
+    for (const c of LIVE) {
+      try { c.proc.kill('SIGKILL'); } catch { /* already gone */ }
+      try { rmSync(c.profile, { recursive: true, force: true }); } catch { /* fine */ }
+    }
+    LIVE.clear();
+  };
+  process.on('exit', reap);
+  /* A killed gate must not leave orphans behind either. */
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    process.on(sig, () => { reap(); process.exit(130); });
   }
 }
