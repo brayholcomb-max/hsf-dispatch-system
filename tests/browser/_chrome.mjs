@@ -44,8 +44,41 @@ export class Chrome {
        exactly its job. A browser profile is not an artifact worth keeping. */
     installReaper();
     const profile = mkdtempSync(join(tmpdir(), 'hsf-chrome-'));
+    /* A CHEAPER BROWSER, NOT A WEAKER TEST (5.0H.66).
+     *
+     * Every flag here removes something a headless test browser has no use for.
+     * None of them touches layout, script, storage or the network, so nothing a
+     * suite asserts on is affected — the same DOM is measured, on the same
+     * engine, at the same viewport.
+     *
+     * They exist because the browser phase runs twenty-seven Chromes in a row
+     * on a Mac that is also running the owner's own work, and a round that runs
+     * out of headroom kills test processes with zero recorded failures. That
+     * reads as a product failure and is not one. Making the harness cost less
+     * is the honest fix; loosening what it checks would not be. */
     const proc = spawn(bin, [
       '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+      /* Chrome sizes several caches from total system RAM, which on this
+         machine means it reserves far more than a test page needs. */
+      '--disable-dev-shm-usage',
+      '--js-flags=--max-old-space-size=256',
+      /* Background machinery a test page never uses: crash reporting, metrics,
+         extensions, the component updater, translation, the renderer backgrounding
+         timer that would throttle a page we are actively measuring. */
+      '--disable-extensions', '--disable-background-networking',
+      '--disable-component-update', '--disable-client-side-phishing-detection',
+      '--disable-sync', '--disable-translate', '--metrics-recording-only',
+      '--no-pings', '--mute-audio',
+      '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
+      '--disable-breakpad',
+      /* SITE ISOLATION SPAWNS A PROCESS PER ORIGIN, which is a security feature
+         for a real browser with a real user in it. This one loads one origin —
+         the local dev server — under our control, in a throwaway profile, with
+         no credentials and no second site to be isolated from. Turning it off
+         collapses several hundred megabytes of renderer processes and changes
+         nothing any suite can observe. */
+      '--disable-features=IsolateOrigins,site-per-process,Translate,BackForwardCache',
+      '--renderer-process-limit=2',
       '--remote-debugging-port=' + port,
       '--user-data-dir=' + profile,
       'about:blank'

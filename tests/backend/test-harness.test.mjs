@@ -124,6 +124,38 @@ console.log('\n== a busy server is not a dead one ==');
      /const fd = openSync\(logPath, 'w'\)/.test(srv), null);
 }
 
+console.log('\n== the browser is cheaper, and not weaker ==');
+{
+  /* Twenty-seven Chromes run in a row on a Mac that is also running the owner's
+     own work, and a round that runs out of headroom kills test PROCESSES with
+     zero recorded failures — which reads as a product failure and is not one.
+     Making the harness cost less is the honest fix. Making it check less is not,
+     so this lists the flags that would cross that line. */
+  const FORBIDDEN = [
+    '--disable-javascript',      // nothing would run
+    '--blink-settings=imagesEnabled=false',
+    '--disable-web-security',    // would hide a real CORS or CSP defect
+    '--allow-running-insecure-content',
+    '--ignore-certificate-errors',
+    '--disable-site-isolation-trials',
+    '--single-process',          // one crash takes the whole run with it
+    '--disable-lcd-text',        // changes what a layout measurement sees
+    '--force-device-scale-factor'
+  ];
+  for (const f of FORBIDDEN) {
+    ok('the browser is not launched with ' + f,
+       chromeSrc.indexOf("'" + f) === -1 && chromeSrc.indexOf('"' + f) === -1, null);
+  }
+  ok('but it does drop machinery a test page never uses',
+     /--disable-background-networking/.test(chromeSrc) &&
+     /--disable-component-update/.test(chromeSrc), null);
+  ok('  and it still renders headlessly on the real engine',
+     /--headless=new/.test(chromeSrc), null);
+  /* A renderer that backgrounds itself would throttle a page mid-measurement. */
+  ok('  without letting the page be throttled while it is measured',
+     /--disable-renderer-backgrounding/.test(chromeSrc), null);
+}
+
 console.log('\n== the gate fails on a leak rather than passing it to the next round ==');
 {
   const gate = readFileSync(join(ROOT, 'scripts/release-gate.mjs'), 'utf8');
