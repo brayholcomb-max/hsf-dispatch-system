@@ -48,6 +48,44 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** A 200 from /api/health. Anything else — including a listening socket that
  *  never answers — is down. */
+/* IS THE SERVER GENUINELY GONE, OR JUST BUSY? (5.0H.66)
+ *
+ * A SINGLE SLOW HEALTH CHECK IS NOT DEATH, and treating it as one is how the
+ * harness broke its own runs. `isUp` probes with a four-second timeout; during a
+ * heavy browser suite — dozens of asset requests, a wrangler process appending
+ * to a log file half a million lines long — one probe can exceed that while the
+ * server is perfectly alive. The gate then declared it dead, KILLED THE HEALTHY
+ * SERVER, restarted it, and the suite that was mid-request failed.
+ *
+ * The symptom was identical to the 5.0H.65 browser leak and had a different
+ * cause: suites failing in long rounds, passing alone, with memory fully
+ * recovered afterwards and not a single crash in the server's own log.
+ *
+ * THE FIX IS ACCURACY, NOT LENIENCE. Raising the timeout until the problem goes
+ * away would be exactly the thing the release policy forbids. Instead:
+ *
+ *   - if the process we started has EXITED, it is dead, immediately, no retry;
+ *   - if it is still running, a failed probe is retried a few times before we
+ *     are willing to say it died.
+ *
+ * A genuinely dead server is still caught at once. A genuinely wedged one still
+ * fails, after three probes rather than one. What no longer happens is a busy
+ * server being executed for being busy. */
+export async function confirmDown(state, port = PORT, { probes = 3, gapMs = 1500 } = {}) {
+  /* THE STRONGEST SIGNAL, AND IT IS FREE. A child we spawned that has exited
+     carries an exit code; nothing about load can fake that. */
+  const child = state && state.child;
+  if (child && !state.adopted && child.exitCode !== null) {
+    return { down: true, why: 'PROCESS_EXITED', exit_code: child.exitCode };
+  }
+  for (let i = 0; i < probes; i++) {
+    if (await isUp(port)) return { down: false, why: 'ANSWERED', probe: i + 1 };
+    if (i < probes - 1) await new Promise((r) => setTimeout(r, gapMs));
+  }
+  return { down: true, why: child && !state.adopted && child.exitCode === null
+    ? 'RUNNING_BUT_UNRESPONSIVE' : 'NO_ANSWER', probes };
+}
+
 export async function isUp(port = PORT, timeoutMs = 4000) {
   try {
     const res = await fetch('http://127.0.0.1:' + port + '/api/health',
@@ -130,7 +168,18 @@ export async function ensureServer(state = { child: null, adopted: false, restar
   await freePort(port);
   mkdirSync(join(ROOT, 'release'), { recursive: true });
   const logPath = join(ROOT, 'release', opts.logName || 'test-server.log');
-  const fd = openSync(logPath, 'a');
+  /* A FRESH LOG PER SERVER, NOT A GROWING ONE (5.0H.66).
+   *
+   * Opened 'a', this file reached 553,000 lines across a day of gate rounds —
+   * every asset request of every browser suite ever run, appended for ever.
+   * wrangler writes a line per request synchronously, so the file itself became
+   * part of why a health check could time out, and the log of the round that
+   * actually failed was buried under the four before it.
+   *
+   * 'w' rather than 'a'. Each server writes its own run, and the file is the
+   * evidence for THIS one. Anything worth keeping across rounds is in the
+   * release artifact, which is written per round and never overwritten. */
+  const fd = openSync(logPath, 'w');
   /* A DISPOSABLE DATABASE, when the caller wants one (5.0H.49B, Part 2).
    *
    * The visual matrix needs this and nothing else does. A shared local database

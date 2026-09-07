@@ -20,7 +20,7 @@ import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, statSy
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, relative } from 'node:path';
-import { ensureServer, stopServer, isUp, PORT } from './test-server.mjs';
+import { ensureServer, stopServer, isUp, confirmDown, PORT } from './test-server.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASE_LABEL = process.argv.includes('--release')
@@ -187,16 +187,23 @@ async function runSuiteSupervised(name, file, category, timeoutMs) {
      paper over a real defect: it only gives back the runs the machine took. */
   const killedNotFailed = gate.status !== 'PASS' &&
     (gate.failed === 0 || gate.failed === null || gate.failed === undefined);
-  const serverGone = !(await isUp(PORT));
+  /* CONFIRMED, NOT GUESSED (5.0H.66). One timed-out health probe under load was
+     enough to condemn a healthy server, whose restart then broke the suite that
+     was mid-request. `confirmDown` asks the process first and only then re-probes. */
+  const verdict = gate.status !== 'PASS' ? await confirmDown(serverState, PORT)
+                                         : { down: false, why: 'NOT_CHECKED' };
+  const serverGone = verdict.down;
 
   if (gate.status !== 'PASS' && (serverGone || killedNotFailed)) {
-    console.log('   ↻ ' + (serverGone ? 'dev server died' : 'suite was interrupted with no failures') +
+    console.log('   ↻ ' + (serverGone ? 'dev server died (' + verdict.why + ')'
+                                      : 'suite was interrupted with no failures') +
                 ' during ' + name + ' — restarting and re-running once');
     gates.pop();
     await ensureServer(serverState, PORT, 'died during ' + name);
     const retry = runGate(name, () => nodeSuite(file, timeoutMs), category);
     retry.rerun_after_server_restart = true;
     retry.rerun_reason = serverGone ? 'SERVER_DIED' : 'SUITE_INTERRUPTED';
+    retry.server_verdict = verdict;
     return retry;
   }
   return gate;

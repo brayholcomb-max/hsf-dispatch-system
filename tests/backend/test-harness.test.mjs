@@ -80,6 +80,50 @@ console.log('\n== the suites that used to leak are still the shape that would ==
   console.log('   (' + exitWithoutClose + ' suite(s) rely on the reaper rather than closing themselves)');
 }
 
+console.log('\n== a busy server is not a dead one ==');
+{
+  /* THE SECOND TIME THE HARNESS BROKE ITS OWN RUNS (5.0H.66).
+   *
+   * The leak was fixed in 5.0H.65 and the symptom came back in a different
+   * disguise: browser suites failing in long rounds, passing alone, with memory
+   * fully recovered afterwards and no crash anywhere in the server's own log.
+   *
+   * The cause was the liveness check. `isUp` probes with a four-second timeout,
+   * and during a heavy suite one probe can exceed that while the server is
+   * perfectly alive. The gate concluded the server had died, KILLED THE HEALTHY
+   * SERVER, restarted it, and the suite that was mid-request failed — so the
+   * harness manufactured the failure it was reacting to.
+   *
+   * The fix had to be accuracy, not lenience. Raising the timeout until the
+   * problem disappeared is the thing the release policy forbids by name. */
+  const srv = readFileSync(join(ROOT, 'scripts/test-server.mjs'), 'utf8');
+  const gate = readFileSync(join(ROOT, 'scripts/release-gate.mjs'), 'utf8');
+
+  ok('there is a confirmed-down check', /export async function confirmDown/.test(srv));
+  ok('  an exited process is dead immediately, with no retry',
+     /child\.exitCode !== null[\s\S]{0,140}PROCESS_EXITED/.test(srv), null);
+  ok('  and a failed probe is retried before condemning the server',
+     /for \(let i = 0; i < probes; i\+\+\)/.test(srv), null);
+  ok('  more than once', /probes = 3/.test(srv), null);
+  ok('the gate asks it rather than a single probe',
+     /const verdict = gate\.status !== 'PASS' \? await confirmDown/.test(gate), null);
+  ok('  and records WHY it thought the server was gone',
+     /retry\.server_verdict = verdict/.test(gate), null);
+
+  /* THE TIMEOUT ITSELF MUST NOT DRIFT UPWARDS. If a future pass "fixes" a slow
+     round by making this number bigger, that is the forbidden move and this
+     assertion is where it gets caught. */
+  const t = (srv.match(/isUp\(port = PORT, timeoutMs = (\d+)\)/) || [])[1];
+  ok('the health probe timeout has not been inflated', Number(t) <= 5000, t);
+
+  /* AND THE LOG DOES NOT GROW FOR EVER. Opened 'a', it reached 553,000 lines
+     across one day of rounds — every asset request of every suite ever run,
+     appended synchronously by wrangler, which is itself part of why a probe
+     could time out. */
+  ok('each server writes a fresh log rather than appending to a growing one',
+     /const fd = openSync\(logPath, 'w'\)/.test(srv), null);
+}
+
 console.log('\n== the gate fails on a leak rather than passing it to the next round ==');
 {
   const gate = readFileSync(join(ROOT, 'scripts/release-gate.mjs'), 'utf8');
