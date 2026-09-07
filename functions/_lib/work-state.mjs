@@ -36,9 +36,18 @@
    built in Practice or by a test fixture cannot make anybody working. */
 
 import { businessToday } from './business-date.mjs';
+import { dayCloseFor } from './day-close.mjs';
 
 export const WORK_STATES = [
-  'UNPAIRED', 'PAIRED_IDLE', 'TODAY_ASSIGNED_NOT_STARTED', 'ACTIVE_PRODUCTION', 'CLOSED'
+  'UNPAIRED', 'PAIRED_IDLE', 'TODAY_ASSIGNED_NOT_STARTED', 'ACTIVE_PRODUCTION',
+  /* 5.0H.66. DELIVERIES BEING DONE IS NOT THE DAY BEING DONE. This state used
+     not to exist, so the moment the last stop went COMPLETE the server said
+     CLOSED — with HSF's cash still in the truck, the shirt still on the driver,
+     and closed_at set to null. The driver is not delivering and is not
+     finished, and that is a real place to be for the twenty minutes it takes
+     to drive back. */
+  'DELIVERIES_DONE_CLOSEOUT_OPEN',
+  'CLOSED'
 ];
 
 /* The words a person reads. Deliberately not the enum: "NOT WORKING" is the
@@ -48,12 +57,24 @@ export const WORK_STATE_WORDS = {
   PAIRED_IDLE: 'Not working',
   TODAY_ASSIGNED_NOT_STARTED: 'Not started',
   ACTIVE_PRODUCTION: 'Working now',
+  DELIVERIES_DONE_CLOSEOUT_OPEN: 'Heading back',
   CLOSED: 'Finished'
 };
 
 /* Only ACTIVE_PRODUCTION is working. Everything else, including a driver who
-   has a route on their phone and has not left the barn, is not. */
+   has a route on their phone and has not left the barn, is not.
+
+   A DRIVER IN CLOSEOUT IS NOT "WORKING" EITHER (5.0H.66). They have no
+   customer left and nothing HSF is waiting on them to deliver. Overloading
+   this boolean to cover the drive home would have put every finished driver
+   back on the Operator's screen as active work. */
 export const isWorking = (state) => state === 'ACTIVE_PRODUCTION';
+
+/* Deliveries are finished — for a route summary, a money screen, anything that
+   asks "is there still a customer waiting". True for both of the last two
+   states, and the reason they are separate rather than one. */
+export const deliveriesDone = (state) =>
+  state === 'DELIVERIES_DONE_CLOSEOUT_OPEN' || state === 'CLOSED';
 
 /* THE THINGS THAT LOOK LIKE STARTING AND ARE NOT. Kept as a list because it
    is the requirement, and because a test can walk it. */
@@ -109,6 +130,11 @@ export async function workStateFor(db, driverId, { date, now = Date.now() } = {}
     `SELECT departed_at, released_at, blocked_reason FROM route_departures WHERE route_id = ?`
   ).bind(route.id).first();
 
+  /* THE ONLY THING THAT CLOSES A DAY (5.0H.66). One row, written by an
+     explicit FINISH DAY on the phone. Its absence is not an inference that
+     something is wrong — it is simply nobody having closed the day yet. */
+  const close = await dayCloseFor(db, route.id);
+
   const stops = await db.prepare(
     `SELECT COUNT(*) AS total,
             SUM(CASE WHEN status IN ('COMPLETE', 'CANCELED') THEN 1 ELSE 0 END) AS settled
@@ -118,6 +144,28 @@ export async function workStateFor(db, driverId, { date, now = Date.now() } = {}
   const total = Number((stops && stops.total) || 0);
   const settled = Number((stops && stops.settled) || 0);
   const everythingSettled = total > 0 && settled >= total;
+
+  /* A DAY SOMEBODY CLOSED IS CLOSED, whatever else is missing (5.0H.66).
+     Checked BEFORE the departure record, deliberately. A close is a durable
+     fact a driver created at the end of the day; a missing departure row is an
+     absence, and it has an ordinary cause — the DEPART request was made at a
+     barn with no signal and its queued event has not landed yet. Reading the
+     absence as "never started" would report a finished Saturday as one that
+     never happened. */
+  if (close) {
+    return {
+      state: 'CLOSED', working: false, words: WORK_STATE_WORDS.CLOSED,
+      why: 'Closed at ' + close.closed_at +
+        (close.return_kind === 'BARN' ? ', back at the barn.'
+          : close.return_kind === 'HANDOFF'
+            ? ', handed off at ' + (close.return_label || 'another location') + '.'
+            : '.'),
+      date: day, device_id: device.id, route_id: route.id, route_version: route.version,
+      started_at: departure ? departure.departed_at : null,
+      closed_at: close.closed_at, closed_by: 'FINISH_DAY', day_close: close,
+      stops_total: total, stops_settled: settled
+    };
+  }
 
   if (!departure || !departure.departed_at) {
     return {
@@ -139,19 +187,35 @@ export async function workStateFor(db, driverId, { date, now = Date.now() } = {}
   if (day < today) {
     return {
       state: 'CLOSED', working: false, words: WORK_STATE_WORDS.CLOSED,
-      why: 'That was ' + day + '. A day in the past is finished whatever the phone last said.',
+      why: close
+        ? 'That was ' + day + ', and it was closed at ' + close.closed_at + '.'
+        : 'That was ' + day + '. A day in the past is finished whatever the phone last said.',
       date: day, device_id: device.id, route_id: route.id, route_version: route.version,
-      started_at: departure.departed_at, closed_at: departure.departed_at,
-      closed_by: 'DAY_ROLLED'
+      started_at: departure.departed_at,
+      /* A REAL CLOSE TIME WHEN THERE IS ONE. Using the departure time as the
+         close time — which is what this did — said every driver finished the
+         moment they left the barn. */
+      closed_at: close ? close.closed_at : departure.departed_at,
+      closed_by: close ? 'FINISH_DAY' : 'DAY_ROLLED',
+      day_close: close || null
     };
   }
 
+  /* THE DAY IS CLOSED WHEN SOMEBODY CLOSED IT (5.0H.66), and not before.
+
+     This branch used to return CLOSED on `everythingSettled` alone, with
+     `closed_at: null` and `closed_by: 'ROUTE_COMPLETE'` — a finished day with
+     no finish time, decided by the last delivery rather than by the driver.
+     (The close itself is handled above, before the departure check.) */
   if (everythingSettled) {
     return {
-      state: 'CLOSED', working: false, words: WORK_STATE_WORDS.CLOSED,
-      why: 'Every stop is done or called off.',
+      state: 'DELIVERIES_DONE_CLOSEOUT_OPEN', working: false,
+      words: WORK_STATE_WORDS.DELIVERIES_DONE_CLOSEOUT_OPEN,
+      why: 'Every stop is done or called off, and the day has not been closed yet. ' +
+           'HSF property and money come back before it is.',
       date: day, device_id: device.id, route_id: route.id, route_version: route.version,
-      started_at: departure.departed_at, closed_at: null, closed_by: 'ROUTE_COMPLETE'
+      started_at: departure.departed_at, closed_at: null, closed_by: null,
+      day_close: null, stops_total: total, stops_settled: settled
     };
   }
 

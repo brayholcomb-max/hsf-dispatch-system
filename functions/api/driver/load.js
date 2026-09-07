@@ -45,6 +45,13 @@ const today = () => businessToday();
    difference between "it would not fit" and "he chose to make two trips".
    Everything else on this list already happens on a normal Saturday. */
 const EVENTS = ['LOAD_STARTED', 'LOAD_CONFIRMED', 'LEFT_BARN', 'RETURNED_TO_BARN',
+                /* 5.0H.66: A HANDOFF IS NOT A BARN. Some Saturdays end at a
+                   teammate's driveway or wherever the truck could be left, and
+                   until now the app called that RETURNED_TO_BARN because it was
+                   the only word it had. The learning layer then paid a shift
+                   against a barn arrival that never happened. Two words,
+                   because they are two facts. */
+                'RETURNED_TO_HANDOFF',
                 'LOAD_DID_NOT_FIT',
                 /* 5.0H.57: wood aboard that no customer is owed. The one piece
                    of inventory the software cannot derive — cancellations,

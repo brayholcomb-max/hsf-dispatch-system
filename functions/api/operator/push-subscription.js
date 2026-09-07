@@ -43,6 +43,27 @@ export const onRequestPost = handler(async (context) => {
     ? body.categories.filter((c) => CATEGORIES.includes(String(c).toUpperCase()))
     : CATEGORIES;
 
+
+/* A NEW LISTENER DESERVES THE ALERTS NOBODY EVER HEARD (5.0H.66).
+ *
+ * The notifier gives up on an undelivered notification after a bounded number
+ * of cron rounds, so a broken endpoint is not poked for ever. That limit is
+ * about a BROKEN PHONE, not about the obligation — and when a real phone
+ * subscribes for the first time, the reason those rounds failed has just
+ * changed.
+ *
+ * So subscribing clears the round count on everything still undelivered. It
+ * cannot cause a double buzz: `delivered` is untouched, and anything a push
+ * service already accepted stays settled for ever.
+ *
+ * This is the whole reason Harlan can turn notifications on for the first time
+ * on a Sunday and still be told about Saturday's check-ins. */
+async function wakeUndelivered(db) {
+  await db.prepare(
+    `UPDATE notification_sends SET rounds = 0 WHERE delivered = 0`
+  ).run().catch(() => null);
+}
+
   const ts = nowIso();
   const existing = await db.prepare(
     `SELECT id FROM push_subscriptions WHERE endpoint = ?`
@@ -56,6 +77,7 @@ export const onRequestPost = handler(async (context) => {
         WHERE id = ?`
     ).bind(p256dh, auth, JSON.stringify(wanted), actor.identity,
       actor.deviceId || null, existing.id).run();
+    await wakeUndelivered(db);
     return ok({ subscription_id: existing.id, updated: true, categories: wanted, delivery: 'CUSTOMER_FOLLOW_UP_DUE' });
   }
 
@@ -66,6 +88,8 @@ export const onRequestPost = handler(async (context) => {
      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`
   ).bind(id, actor.deviceId || null, actor.identity, endpoint, p256dh,
     auth, JSON.stringify(wanted), ts).run();
+
+  await wakeUndelivered(db);
 
   await audit(db, {
     actorType: 'OPERATOR', actorId: actor.identity, action: 'PUSH_SUBSCRIBE',

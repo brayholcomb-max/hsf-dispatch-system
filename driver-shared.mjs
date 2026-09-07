@@ -17,7 +17,7 @@ import {
   fetchTruckProfile, saveTruckProfile,
   correctOrderItems, fetchReadiness, recordReadinessItem, requestDeparture,
   applyRouteSync, planRouteSync, stopStarted,
-  fetchLoads, recordLoadEvent, locationRequest
+  fetchLoads, recordLoadEvent, postDayClose, locationRequest
 } from './driver-sync.mjs';
 import { createLocationSharing } from './driver-location.mjs';
 import { createEventQueue } from './event-queue.mjs';
@@ -1117,6 +1117,163 @@ async function flushLoadEvents() {
   return { ok: true };
 }
 
+
+/* ---------------------------------------------------------------------------
+   THE DAY CLOSE (5.0H.66) — the one fact a Saturday ends on.
+
+   THE BARN HAS NO SIGNAL. That is not an edge case at HSF, it is where the day
+   ends every single week. So FINISH DAY cannot be a request that succeeds or
+   fails; it has to be a local fact that later reaches the server.
+
+   ORDER OF OPERATIONS, and every step of it matters:
+
+     1. WRITE IT DOWN LOCALLY.
+     2. READ IT BACK. A write to localStorage can be silently refused — a full
+        disk, Private Browsing, a quota abort mid-write. If step 2 does not
+        return what step 1 wrote, the driver is NOT told the day is closed,
+        because it isn't.
+     3. ONLY THEN tell them, and queue it for the server.
+
+   IT LIVES IN ITS OWN KEY, not in the shift. "End shift and clear customer
+   data" wipes the shift, and the close has to outlive that: a day closed at a
+   barn with no bars, cleared on the way home, and synced from the driveway on
+   Sunday morning is an ordinary sequence, not a corner case.
+
+   BACKGROUND SYNC IS NOT A DEPENDENCY. This flushes on the ordinary reconnect
+   path like everything else. If the browser happens to offer a background sync
+   it is a bonus, never the mechanism.
+   --------------------------------------------------------------------------- */
+
+const DAYCLOSE_KEY = 'hsfDayClose_v1';
+
+function readDayClose() {
+  try { return JSON.parse(localStorage.getItem(DAYCLOSE_KEY) || 'null'); }
+  catch { return null; }
+}
+
+/* Returns the stored record, or null if the write did not survive. The caller
+   MUST treat null as "the day is not closed" and say so. */
+function writeDayClose(rec) {
+  try {
+    localStorage.setItem(DAYCLOSE_KEY, JSON.stringify(rec));
+  } catch (e) {
+    return null;
+  }
+  /* THE READ-BACK. Not paranoia: a quota failure on some browsers throws, and
+     on others it does not. The only way to know a fact was persisted is to go
+     and get it. */
+  const back = readDayClose();
+  if (!back || back.write_key !== rec.write_key) return null;
+  return back;
+}
+
+/* Was this day closed on this phone, and has the server heard? Everything the
+   UI needs to say something true. */
+function dayCloseState(routeId) {
+  const rec = readDayClose();
+  if (!rec) return { closed: false, synced: false, record: null };
+  if (routeId && rec.route_id && rec.route_id !== routeId) {
+    /* A close belonging to a different route is somebody else's day, or last
+       week's. It is not this one. */
+    return { closed: false, synced: false, record: null, other: rec.route_id };
+  }
+  return { closed: true, synced: !!rec.synced_at, record: rec };
+}
+
+/* FINISH DAY. Local first, always. */
+async function closeDay({ routeId, returnKind, returnAt, returnLabel,
+                          moneyHandoff, moneyNote, propertyHandoff, propertyNote,
+                          stopsTotal, stopsSettled }) {
+  const closedAt = new Date().toISOString();
+  const rec = {
+    route_id: routeId || '',
+    closed_at: closedAt,
+    return_kind: returnKind || 'NOT_RECORDED',
+    return_at: returnAt || null,
+    return_label: returnLabel || '',
+    money_handoff: moneyHandoff || null,
+    money_note: moneyNote || '',
+    property_handoff: propertyHandoff || null,
+    property_note: propertyNote || '',
+    stops_total: stopsTotal == null ? null : Number(stopsTotal),
+    stops_settled: stopsSettled == null ? null : Number(stopsSettled),
+    /* Derived once, here, so a replay is the same close however many times the
+       queue delivers it. */
+    write_key: 'dayclose:' + (routeId || 'local') + ':' + closedAt,
+    synced_at: null
+  };
+
+  const stored = writeDayClose(rec);
+  if (!stored) {
+    /* THE ONE CASE WHERE THE DRIVER IS NOT TOLD THE DAY IS CLOSED. Saying so
+       would be a promise the phone cannot keep: a force-quit would lose it and
+       nobody would ever know the day had been finished. */
+    return { ok: false, reason: 'LOCAL_WRITE_FAILED',
+      says: 'This phone could not save the closeout, so the day is NOT closed. ' +
+            'Free up some space and try again, or tell the Operator.' };
+  }
+
+  state.dayClose = stored;
+  const res = await flushDayClose();
+  const a = app();
+  if (a) a.renderIfIdle();
+  return { ok: true, record: stored, synced: !!(res && res.synced),
+    says: (res && res.synced) ? 'Day closed.' : 'DAY CLOSED ON THIS PHONE — WAITING TO SYNC' };
+}
+
+/* Sends it once. A close that is already synced does nothing; a close the
+   server has already recorded (duplicate) counts as synced, because it is. */
+async function flushDayClose() {
+  const rec = readDayClose();
+  if (!rec || rec.synced_at) return { ok: true, synced: !!(rec && rec.synced_at) };
+  if (!sharedDataEnabled()) return { ok: false, synced: false };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { ok: false, synced: false, offline: true };
+  }
+  if (!rec.route_id) {
+    /* A hand-entered day has no server route. It is genuinely closed on this
+       phone and there is nothing to send; saying WAITING TO SYNC for ever
+       would be a lie about a queue that does not exist. */
+    const done = { ...rec, synced_at: rec.closed_at, no_server_route: true };
+    writeDayClose(done); state.dayClose = done;
+    return { ok: true, synced: true, local_only: true };
+  }
+
+  let res;
+  try {
+    res = await postDayClose({
+      route_id: rec.route_id, closed_at: rec.closed_at,
+      return_kind: rec.return_kind, return_at: rec.return_at,
+      return_label: rec.return_label,
+      money_handoff: rec.money_handoff, money_note: rec.money_note,
+      property_handoff: rec.property_handoff, property_note: rec.property_note,
+      stops_total: rec.stops_total, stops_settled: rec.stops_settled,
+      write_key: rec.write_key
+    });
+  } catch (e) {
+    return { ok: false, synced: false, offline: true };
+  }
+  if (res && res.offline) return { ok: false, synced: false, offline: true };
+
+  if (res && res.ok && res.data && res.data.recorded) {
+    const done = { ...rec, synced_at: new Date().toISOString() };
+    writeDayClose(done); state.dayClose = done;
+    return { ok: true, synced: true, duplicate: !!res.data.duplicate };
+  }
+  /* A REFUSAL IS NOT A RETRY. The server said the close records something
+     untrue — an open stop, a hand-off with no place. The local close stands so
+     the driver has not lost their evening, and the reason is kept so the app
+     can say what is missing rather than spinning against a server that will
+     never accept it. */
+  if (res && !res.offline && res.error && res.error !== 'DEVICE_NOT_AUTHORIZED') {
+    const held = { ...rec, refused: res.error,
+                   refused_says: res.message || '' };
+    writeDayClose(held); state.dayClose = held;
+    return { ok: false, synced: false, refused: held.refused, says: held.refused_says };
+  }
+  return { ok: false, synced: false };
+}
+
 async function sync({ manual = false } = {}) {
   if (!sharedDataEnabled()) return { ok: false, error: 'NOT_PAIRED' };
   const a = app();
@@ -1382,6 +1539,10 @@ async function flush() {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return { ok: false, offline: true };
   /* Route acceptances ride out on the same reconnection as everything else. */
   flushAcceptances().catch(() => { /* retried on the next flush */ });
+  /* AND SO DOES THE DAY CLOSE (5.0H.66). This is the ordinary reconnect path,
+     which is deliberately the only mechanism: a Background Sync that the
+     browser may or may not grant must never be what a closed day depends on. */
+  flushDayClose().catch(() => { /* the local close stands; retried next time */ });
   const res = await queue.flush();
   if (res && res.unauthorized) markRevoked();
   if (res && res.dead) toast(res.dead + ' event(s) could not be accepted — see Settings');
@@ -2476,6 +2637,7 @@ const api = {
   correctionRemoveLine, submitCorrection, flushCorrections,
   loadReadiness, confirmReadiness, leaveBarn,
   loadLoads, recordLoad, flushLoadEvents, flushReadiness,
+  closeDay, flushDayClose, dayCloseState,
   startLocationSharing, stopLocationSharing,
   /* Read by the Driver's home screen and Settings so the phone can say, in
      plain words, whether it is sharing and what kind of sharing it is. */

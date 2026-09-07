@@ -53,6 +53,11 @@ export const onRequestGet = handler(async (context) => {
     d.working = w.working;
     d.work_words = w.words;
     d.work_why = w.why;
+    /* 5.0H.66 — WHEN THE DAY WAS ACTUALLY CLOSED, and null while it is not.
+       This used to be unanswerable: the server called a route closed on its
+       last delivery and had no close time to report. */
+    d.closed_at = w.closed_at || null;
+    d.closed_by = w.closed_by || null;
   }
 
   return ok({

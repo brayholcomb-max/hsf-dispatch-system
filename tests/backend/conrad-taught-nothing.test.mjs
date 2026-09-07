@@ -263,8 +263,13 @@ console.log('\n== what that day is allowed to teach ==');
   const shift = rows.filter((o) => o.metric === 'SHIFT_MINUTES');
   eq('  the day itself produced one shift observation', shift.length, 1);
   eq('    quarantined, not measured', shift[0].quality, 'QUARANTINED');
-  ok('    because the route was never closed',
-     /never closed/.test(shift[0].quality_reason), shift[0].quality_reason);
+  /* 5.0H.66 — the wording moved from "the route was never closed" to "nobody
+     closed this day", because the fact it reports changed: the end of a shift
+     is now the day-close record, not a RETURNED_TO_BARN load event that a tap
+     on "End route" could produce from a customer's driveway. */
+  ok('    because nobody closed the day',
+     /nobody closed this day|never closed/.test(shift[0].quality_reason),
+     shift[0].quality_reason);
   ok('    and it says an unclosed shift is not a long shift',
      /not a long shift/.test(shift[0].quality_reason), shift[0].quality_reason);
 }

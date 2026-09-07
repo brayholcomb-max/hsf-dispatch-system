@@ -98,7 +98,23 @@ for (const f of files) {
      that drops or rewrites data must say so in its own first lines, so that
      "is this safe to run against the live database" is answerable by reading
      the top of the file rather than the whole of it. */
-  const destructive = statements.filter((x) => /^\s*(DROP|DELETE|UPDATE)\b/i.test(x));
+  /* THE RULE IS ABOUT LOSING DATA, NOT ABOUT A KEYWORD (5.0H.66).
+     `DROP TRIGGER IF EXISTS x;` immediately followed by `CREATE TRIGGER x` is
+     the repository's own idiom for making an append-only guard re-runnable —
+     0025 does exactly this — and it destroys nothing. Catching it forced a
+     migration that only ADDS a table to announce itself as destructive, which
+     would have made the warning meaningless in the files that really need it. */
+  const droppedTriggers = new Set(
+    (sql.match(/DROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?([A-Za-z0-9_]+)/gi) || [])
+      .map((m) => m.replace(/.*\s/, '').toLowerCase()));
+  const recreated = (name) =>
+    new RegExp('CREATE\\s+TRIGGER\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?' + name, 'i').test(sql);
+  const destructive = statements.filter((x) => {
+    if (!/^\s*(DROP|DELETE|UPDATE)\b/i.test(x)) return false;
+    const trig = (x.match(/^\s*DROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?([A-Za-z0-9_]+)/i) || [])[1];
+    if (trig && droppedTriggers.has(trig.toLowerCase()) && recreated(trig)) return false;
+    return true;
+  });
   if (destructive.length && numbered >= RULE_FROM) {
     const head = sql.slice(0, 1200).toUpperCase();
     ok(f + ': a destructive migration says so at the top',

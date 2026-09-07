@@ -17,6 +17,7 @@ import { customerMessagesDue } from '../../_lib/messages.mjs';
 import { deriveObligations, openObligations, openObligationCount } from '../../_lib/obligations.mjs';
 import { liveProgress } from '../../_lib/reprediction.mjs';
 import { workStateFor } from '../../_lib/work-state.mjs';
+import { saysAboutOpenCloseout } from '../../_lib/day-close.mjs';
 import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
 import { unfinishedStops, saysAbout, needsAPerson } from '../../_lib/unfinished-stops.mjs';
 import { phonesNotReady } from '../../_lib/phone-readiness.mjs';
@@ -34,6 +35,11 @@ export const onRequestGet = handler(async (context) => {
 
   const url = new URL(context.request.url);
   const date = url.searchParams.get('date') || businessToday();
+
+  /* HOW LONG A DRIVE BACK IS ALLOWED TO TAKE before an unclosed day becomes
+     Harlan's problem. Ninety minutes covers the longest run HSF does plus
+     unloading, so an ordinary Saturday never produces this card at all. */
+  const CLOSEOUT_GRACE_MINUTES = 90;
   const tomorrow = new Date(Date.parse(date + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
 
   /* 5.0H — obligations are derived once, here, and everything downstream reads
@@ -157,7 +163,51 @@ export const onRequestGet = handler(async (context) => {
       ORDER BY d.display_name`
   ).bind(date).all();
 
+  /* WHAT EACH DRIVER IS DOING, read once and reused. The cards below are
+     assembled into the response further down this file, so anything raised
+     AFTER that point never reaches Harlan's screen — which is exactly what
+     happened to the first version of the closeout card. */
+  const workByRoute = new Map();
+
   for (const r of routes) {
+    /* A DRIVER WHO HAS NOT CLOSED THE DAY (5.0H.66) — and only once that has
+       stopped being normal.
+
+       HARLAN DOES NOT GET A CLOSEOUT DASHBOARD. A driver who finished the last
+       stop nine minutes ago is driving back, which is exactly what should be
+       happening, and putting that on TODAY would turn an ordinary Saturday
+       evening into a screen he has to watch. The card appears when the silence
+       has lasted long enough to mean something: the phone went in a pocket, the
+       app was never reopened, and HSF's cash and shirt are still out.
+
+       GRACE IS MEASURED FROM THE LAST DELIVERY, because the drive back is what
+       the grace is for. */
+    const work = await workStateFor(db, r.driver_id, { date });
+    workByRoute.set(r.id, work);
+    if (work.state === 'DELIVERIES_DONE_CLOSEOUT_OPEN') {
+      const last = await db.prepare(
+        `SELECT MAX(COALESCE(e.client_created_at, e.server_received_at)) AS at
+           FROM completion_events e JOIN route_stops s ON s.id = e.route_stop_id
+          WHERE s.route_id = ? AND e.event_type IN ('COMPLETE', 'DELIVERED')`
+      ).bind(r.id).first();
+      const lastAt = last && last.at ? Date.parse(last.at) : NaN;
+      const minutesOpen = Number.isFinite(lastAt)
+        ? Math.floor((Date.now() - lastAt) / 60000) : null;
+      if (minutesOpen !== null && minutesOpen >= CLOSEOUT_GRACE_MINUTES) {
+        const words = saysAboutOpenCloseout({
+          driverFirstName: String(r.driver_name || '').split(' ')[0],
+          stopsSettled: work.stops_settled, minutesOpen
+        });
+        add('WARN', 'DRIVER_CLOSEOUT_OPEN', words.headline, words.detail, {
+          driver_id: r.driver_id, driver_name: r.driver_name, route_id: r.id,
+          minutes_open: minutesOpen,
+          /* THE EXACT TEXT, BUILT FROM FACTS. Harlan should never have to read a
+             log to work out what to say to somebody. */
+          recommended_action: words.action
+        });
+      }
+    }
+
     /* THE MOST COMMON THING THAT GOES WRONG ON A SATURDAY (5.0H.42A).
 
        A driver saying no at eight in the morning is the ordinary failure, and
@@ -599,15 +649,20 @@ export const onRequestGet = handler(async (context) => {
      one place that decides it. */
   const dayRoutes = [];
   for (const r of routes) {
-    const work = await workStateFor(db, r.driver_id, { date });
+    /* Computed once, earlier, where the closeout card is raised — a second
+       call here would ask the same question of the same database twice. */
+    const work = workByRoute.get(r.id) || await workStateFor(db, r.driver_id, { date });
     dayRoutes.push({
       route_id: r.id, driver_id: r.driver_id, driver_name: r.driver_name,
       status: r.status, version: r.version,
       stops: Number(r.stop_count), completed: Number(r.done_count),
       paired: !!r.devices, training_status: r.training_status,
       work_state: work.state, working: work.working, work_words: work.words,
-      started_at: work.started_at
+      started_at: work.started_at,
+      closed_at: work.closed_at || null,
+      day_close: work.day_close || null
     });
+
   }
   const anyoneWorking = dayRoutes.some((r) => r.working);
 

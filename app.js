@@ -136,11 +136,11 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.9.10';
+  var APP_BUILD = 'Driver build 4.9.11';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
-  var APP_RELEASE = 'TEXT THE CUSTOMER — SEP 6';
+  var APP_RELEASE = 'FINISH DAY — SEP 7';
 
   function defaultSettings() {
     return {
@@ -284,6 +284,12 @@
       stops: [],
       endChecklist: {},
       endedAt: null,
+      /* 5.0H.66 — WHERE THE TRUCK ACTUALLY ENDED UP, confirmed by somebody who
+         was there. Null until they say so; never filled in by navigating to a
+         screen, and never guessed from the planned destination. */
+      returnConfirmedAt: null,
+      returnKind: '',            // BARN | HANDOFF
+      returnLabel: '',
       returningTo: settings.loadLocation || '',
       reviewsExpectedOverride: '',
       extraIssues: '',
@@ -6515,24 +6521,124 @@
     });
   }
 
+  /* IS THE DAY CLOSED, AND DOES THE SERVER KNOW? (5.0H.66)
+     Read through the shared layer so there is one answer, and defaulting to
+     "not closed" if the shared layer is not there at all — a phone that cannot
+     tell must never claim a day is finished. */
+  function dayClose() {
+    try {
+      if (window.HSF && HSF.shared && HSF.shared.dayCloseState) {
+        return HSF.shared.dayCloseState(sharedRouteId()) || { closed: false, synced: false };
+      }
+    } catch (e) { /* fall through */ }
+    return { closed: false, synced: false, record: null };
+  }
+
+  function sharedRouteId() {
+    return (shift.sharedRoute && (shift.sharedRoute.route_id || shift.sharedRoute.routeId)) || '';
+  }
+
+  /* EVERY CUSTOMER ANSWERED FOR. Not "no PENDING" — a stop in any state that
+     is not a settled one is unfinished work, and the day does not close over
+     the top of it. */
+  function unresolvedStops() {
+    return shift.stops.filter(function (s) {
+      return s.status !== 'COMPLETE' && s.status !== 'CANCELED' && s.status !== 'SKIPPED';
+    });
+  }
+
   Screens.endroute = function () {
     var rt = routeTotals();
     var pending = shift.stops.filter(function (s) { return s.status === 'PENDING'; }).length;
     var endDone = SOP.END_CHECKLIST.every(function (i) { return !!shift.endChecklist[i.id]; });
+    var open = unresolvedStops();
+    var dc = dayClose();
+    var returned = !!shift.returnConfirmedAt;
+    var goingTo = (shift.returningTo || settings.loadLocation || '').trim();
+    var toBarn = !goingTo || /barn/i.test(goingTo);
+
+    /* THE ONE NEXT ACTION, in the order a real evening happens: answer for
+       every customer, say where the truck ended up, then finish the day. */
+    var returnCard =
+      dc.closed ? '' :
+      returned
+        ? '<div class="card"><div class="card-head"><h3>Return</h3>' +
+            '<span class="pill">Confirmed</span></div>' +
+            '<p class="small muted mb0">' +
+              (shift.returnKind === 'HANDOFF'
+                ? 'Handed off at ' + esc(shift.returnLabel || goingTo) + ' at ' + esc(fmtClock(shift.returnConfirmedAt)) + '.'
+                : 'Back at the barn at ' + esc(fmtClock(shift.returnConfirmedAt)) + '.') +
+            '</p>' +
+            btn('That is not right — change it', 'undo-return', 'btn--ghost btn--sm') +
+          '</div>'
+        : '<div class="card card--brand">' +
+            '<div class="card-head"><h3>Where did you end up?</h3>' +
+              '<span class="pill pill--brand">Do this there</span></div>' +
+            '<p class="small muted">Tap this when you are actually there, not on the way. ' +
+              'It is what HSF pays the end of the day from.</p>' +
+            btn(toBarn ? 'I AM BACK AT THE BARN' : 'I AM BACK AT THE BARN',
+                'confirm-return-barn', 'btn--primary btn--big') +
+            btn('I HANDED OFF SOMEWHERE ELSE', 'confirm-return-handoff', 'btn--dark') +
+          '</div>';
+
+    /* FINISH DAY. Enabled only when every fact it would record is true. */
+    var blockers = [];
+    if (open.length) blockers.push(open.length === 1 ? 'One stop is still open.' : open.length + ' stops are still open.');
+    if (!returned) blockers.push('Confirm where you ended up.');
+    if (!endDone) blockers.push('Finish the closeout checklist.');
+
+    /* THE STATUS GOES IN THE PILL, AND THE BODY IS A SENTENCE (5.0H.66).
+       The first version put the whole shouted string into the paragraph, so a
+       driver read "DAY CLOSED ON THIS PHONE — WAITING TO SYNC." as prose. The
+       words are right; they are a label, not a sentence. */
+    var finishCard = dc.closed
+      ? '<div class="card ' + (dc.synced ? '' : 'card--brand') + '">' +
+          '<div class="card-head"><h3>Day closed</h3><span class="pill' +
+            (dc.synced ? '' : ' pill--brand') + '">' +
+            (dc.synced ? 'SYNCED' : 'WAITING TO SYNC') + '</span></div>' +
+          '<p class="small muted mb0">' +
+            (dc.synced
+              ? 'Closed at ' + esc(fmtClock(dc.record && dc.record.closed_at)) +
+                '. The Operator has it.'
+              : 'Closed at ' + esc(fmtClock(dc.record && dc.record.closed_at)) +
+                ' and saved on this phone. It goes up on its own the next time ' +
+                'you have signal. You can close the app.') +
+          '</p>' +
+        '</div>'
+      : '<div class="card">' +
+          '<div class="card-head"><h3>Finish day</h3></div>' +
+          (blockers.length
+            ? '<ul class="small muted" style="margin:0 0 10px;padding-left:20px">' +
+                blockers.map(function (b) { return '<li>' + esc(b) + '</li>'; }).join('') + '</ul>'
+            : '<p class="small muted">Everything is answered for. This closes the day.</p>') +
+          btn('FINISH DAY', 'finish-day', 'btn--primary btn--big', null, blockers.length > 0) +
+        '</div>';
 
     return {
       title: 'End route',
       showBack: true,
       html:
-        (pending ? '<div class="note note--warn">' + pending + ' stop' + (pending === 1 ? ' is' : 's are') + ' still pending on the route.</div>' : '') +
+        (open.length
+          ? '<div class="note note--danger"><strong>' + open.length + ' stop' +
+            (open.length === 1 ? ' is' : 's are') + ' still open.</strong> Finish ' +
+            (open.length === 1 ? 'it' : 'them') + ' or record what happened before you close the day.</div>'
+          : '') +
+        returnCard +
+        finishCard +
         /* GATE 5: HSF property comes back with a name on it, and the screen for
-           that is reachable from where the driver actually closes out. */
-        '<div class="card card--brand">' +
+           that is reachable from where the driver actually closes out.
+
+           ONE RED CARD AT A TIME (5.0H.66). This was always brand-red, so on a
+           closed day it shouted alongside "Day closed" and on an open one it
+           competed with the return question. It is loud while it is genuinely
+           the outstanding work, and quiet once the day is closed. */
+        '<div class="card' + (dc.closed ? '' : ' card--brand') + '">' +
           '<div class="card-head"><h3>HSF property and money</h3>' +
-            '<span class="pill pill--brand">Hand it over</span></div>' +
+            (dc.closed ? '' : '<span class="pill pill--brand">Hand it over</span>') + '</div>' +
           '<p class="small muted mb0">The shirt, the moisture meter, extra wood, ' +
             'cash and checks. Tick each one as it goes back.</p>' +
-          btn('OPEN THE RETURN CHECKLIST', 'goto-return', 'btn--primary') +
+          btn('OPEN THE RETURN CHECKLIST', 'goto-return',
+              dc.closed ? 'btn--ghost' : 'btn--primary') +
         '</div>' +
         '<h2 class="h">Money collected</h2>' +
         '<dl class="kvlist card">' +
@@ -6586,8 +6692,13 @@
           '</div>' +
         '</div>' +
         '<div style="margin-top:18px">' +
-          btn('End shift and clear customer data', 'clear-shift', 'btn--danger', null, !endDone) +
-          (endDone ? '' : '<p class="small muted center">Finish the closeout checklist first.</p>') +
+          /* CLEARING IS THE LAST THING, AND ONLY AFTER THE DAY IS CLOSED
+             (5.0H.66). It used to be gated on the checklist alone, so a phone
+             could erase every customer with the day never closed and the
+             closeout never recorded anywhere. */
+          btn('End shift and clear customer data', 'clear-shift', 'btn--danger', null, !dc.closed) +
+          (dc.closed ? '' : '<p class="small muted center">Finish the day first. ' +
+            'Clearing before then would erase work nobody has recorded.</p>') +
         '</div>'
     };
   };
@@ -6691,6 +6802,15 @@
     try {
       view = fn(route.id, route.extra);
     } catch (e) {
+      /* THE ERROR ITSELF, WHERE A TEST CAN SEE IT (5.0H.66). The driver gets
+         the same reassuring sentence they always did; what was missing was any
+         way for a suite — or a person with Web Inspector open — to find out
+         WHICH screen threw and why. A blank "something went wrong" turned a
+         one-line bug into an afternoon. */
+      try {
+        window.__lastRenderError = { screen: route.name,
+          message: String((e && e.message) || e), stack: String((e && e.stack) || '') };
+      } catch (e2) { /* never let diagnostics break the fallback */ }
       view = {
         title: 'Something went wrong',
         showBack: true,
@@ -7144,19 +7264,112 @@
       render();
     },
 
-    'goto-endroute': function () {
-      /* THE LAST RETURN TO THE BARN (5.0H.18, Gate 4).
+    /* THE PHYSICAL RETURN, CONFIRMED BY SOMEBODY WHO IS THERE (5.0H.66).
 
-         Recorded against the final load, because that is the segment whose
-         duration it closes. Between-loads returns are recorded by the reload
-         itself; this is the one at the end of the day. */
-      var last = loadCount();
-      var st = loadState(last);
-      if (!st.returnedAt && !nextPendingStop() && shift.stops.length) {
-        st.returnedAt = new Date().toISOString();
+       This is the fact that used to be produced by tapping "End route". It is
+       now its own action, on the closeout screen, worded so that tapping it
+       from the last customer's driveway would be a lie rather than an accident.
+
+       GPS IS NOT CONSULTED. It could corroborate this and it can never replace
+       it: a business fact about where HSF's wood and HSF's cash ended up is a
+       statement a person makes. */
+    'confirm-return-barn': function () {
+      recordReturn('BARN', '');
+    },
+    'confirm-return-handoff': function () {
+      var suggested = (shift.returningTo || '').trim();
+      openModal({
+        title: 'Where did you hand off?',
+        bodyHtml:
+          '<p>Not the barn — so where is the extra wood, the equipment and the cash?</p>' +
+          field('Hand-off location', textInput('shift.returnLabel', shift.returnLabel || suggested,
+            { placeholder: 'e.g. Colby\u2019s driveway' }),
+            'Somebody has to be able to find it on Monday.'),
+        confirmLabel: 'Confirm hand-off',
+        onConfirm: function () {
+          var where = (shift.returnLabel || suggested || '').trim();
+          if (!where) { toast('Say where you handed off'); return; }
+          closeModal();
+          recordReturn('HANDOFF', where);
+        }
+      });
+    },
+    'undo-return': function () {
+      shift.returnConfirmedAt = null;
+      shift.returnKind = '';
+      saveShift();
+      /* The load event and any server record stay exactly as they were. This
+         corrects what the phone will send next, not history. */
+      toast('Return cleared — confirm it again when you are there');
+      render();
+    },
+
+    /* FINISH DAY (5.0H.66). Local first, verified, then queued. */
+    'finish-day': function () {
+      var open = unresolvedStops();
+      if (open.length) { toast(open.length + ' stop(s) still open'); return; }
+      if (!shift.returnConfirmedAt) { toast('Confirm where you ended up first'); return; }
+      var endDone = SOP.END_CHECKLIST.every(function (i) { return !!shift.endChecklist[i.id]; });
+      if (!endDone) { toast('Finish the closeout checklist first'); return; }
+
+      var settled = shift.stops.length - open.length;
+      var api = (window.HSF && HSF.shared && HSF.shared.closeDay) ? HSF.shared.closeDay : null;
+      if (!api) {
+        /* No shared layer at all — a hand-run day. The close is still real and
+           still local; there is simply nothing to send it to. */
+        shift.endedAt = new Date().toISOString();
         saveShift();
-        sharedLoadEvent(last, 'RETURNED_TO_BARN');
+        endLocationSharing('DAY_CLOSED');
+        toast('Day closed');
+        render();
+        return;
       }
+
+      api({
+        routeId: sharedRouteId(),
+        returnKind: shift.returnKind || 'NOT_RECORDED',
+        returnAt: shift.returnConfirmedAt,
+        returnLabel: shift.returnLabel || '',
+        /* WHAT THE DRIVER ACTUALLY TICKED, not a default. The cash line and the
+           property lines are separate questions on the SOP checklist and are
+           reported separately. */
+        moneyHandoff: shift.endChecklist.cash ? 'DONE' : null,
+        propertyHandoff: (shift.endChecklist.shirt && shift.endChecklist.gear &&
+                          shift.endChecklist.wood) ? 'DONE' : null,
+        stopsTotal: shift.stops.length,
+        stopsSettled: settled
+      }).then(function (res) {
+        if (!res || !res.ok) {
+          /* THE DAY IS NOT CLOSED AND THE DRIVER IS TOLD SO. */
+          openModal({
+            title: 'The day is NOT closed',
+            bodyHtml: '<div class="note note--danger">' +
+              esc((res && res.says) || 'This phone could not save the closeout.') + '</div>' +
+              '<p>Nothing was lost. Try again, and tell the Operator if it keeps failing.</p>',
+            confirmLabel: 'OK'
+          });
+          return;
+        }
+        shift.endedAt = res.record.closed_at;
+        saveShift();
+        /* LOCATION SHARING ENDS ON THE CLOSE, not on copying a message. */
+        endLocationSharing('DAY_CLOSED');
+        toast(res.synced ? 'Day closed' : 'Day closed on this phone');
+        render();
+      });
+    },
+
+    'goto-endroute': function () {
+      /* NAVIGATION. NOTHING ELSE. (5.0H.66)
+
+         This used to set the final load's `returnedAt` to the current instant
+         and emit RETURNED_TO_BARN — from a tap that only ever meant "show me
+         the closeout screen". A driver standing in the last customer's driveway
+         wondering what was left recorded a physical arrival at a barn eleven
+         miles away, and the learning layer paid a shift against it.
+
+         The return is confirmed on the next screen, by somebody who is actually
+         there. See `confirm-return`. */
       go('endroute');
     },
     'goto-reference': function () { go('reference'); },
@@ -8454,26 +8667,21 @@
       });
     },
 
+    /* COPYING A MESSAGE IS NOT FINISHING A DAY (5.0H.66).
+
+       Both of these used to emit ROUTE_COMPLETE and end location sharing. A
+       COMMUNICATION action was the authority for a business fact: a driver who
+       never tapped Copy never closed the route, and one who tapped it twice
+       from the driveway closed it twice, early, from the wrong place.
+
+       They are what they look like now — a message going to the Operator. The
+       day is closed by FINISH DAY, and location sharing ends there. */
     'routecomplete-copy': function () {
       var e = obAdd('ROUTE COMPLETE', buildRouteCompleteMessage(), {});
-      (function () {
-        var done = shift.stops.filter(function (x) { return x.status === 'COMPLETE' && x.sharedStopId; });
-        if (done.length) sharedMirror('ROUTE_COMPLETE', done[done.length - 1], {
-          stops_complete: done.length, returning_to: shift.returningTo || ''
-        });
-        endLocationSharing('ROUTE_COMPLETE');
-      })();
       copyText(e.text);
     },
     'routecomplete-share': function () {
       var e = obAdd('ROUTE COMPLETE', buildRouteCompleteMessage(), {});
-      (function () {
-        var done = shift.stops.filter(function (x) { return x.status === 'COMPLETE' && x.sharedStopId; });
-        if (done.length) sharedMirror('ROUTE_COMPLETE', done[done.length - 1], {
-          stops_complete: done.length, returning_to: shift.returningTo || ''
-        });
-        endLocationSharing('ROUTE_COMPLETE');
-      })();
       obShare(e.id);
     },
 
@@ -8513,6 +8721,41 @@
     },
 
     'clear-shift': function () {
+      /* FAIL CLOSED (5.0H.66).
+
+         This guard used to live only in the render, as a disabled button. A
+         deep link, a stale bundle, a future refactor of the screen, or anything
+         calling the action directly would erase every customer on the phone —
+         including stops nobody had finished and a day nobody had recorded.
+
+         The two things that must be true are checked HERE, where the erasing
+         happens, and the refusal says which one is missing. */
+      var open = unresolvedStops();
+      if (open.length) {
+        openModal({
+          title: 'Not yet — there is unfinished work',
+          bodyHtml: '<div class="note note--danger"><strong>' + open.length + ' stop' +
+            (open.length === 1 ? ' is' : 's are') + ' still open.</strong></div>' +
+            '<p>Clearing now would erase the only record of ' +
+            (open.length === 1 ? 'that customer' : 'those customers') +
+            ' on this phone. Finish ' + (open.length === 1 ? 'it' : 'them') +
+            ' or record what happened first.</p>',
+          confirmLabel: 'OK'
+        });
+        return;
+      }
+      var dc = dayClose();
+      if (!dc.closed) {
+        openModal({
+          title: 'Finish the day first',
+          bodyHtml: '<p>The day has not been closed on this phone, so there is no ' +
+            'record of the closeout anywhere yet.</p>' +
+            '<p>Tap <strong>FINISH DAY</strong>, then clear.</p>',
+          confirmLabel: 'OK'
+        });
+        return;
+      }
+
       openModal({
         title: 'End shift and clear customer data?',
         bodyHtml:
@@ -8521,6 +8764,11 @@
             : '') +
           '<p>This permanently removes every customer name, phone number, address, note, completed checklist, and <strong>every already-SENT message</strong> from this phone. The app does not stay a browsable customer database.</p>' +
           '<p><strong>Copy or share the route summary first if the Operator still needs it.</strong></p>' +
+          (!dc.synced
+            ? '<div class="note note--warn"><strong>This day is closed on the phone and has not synced yet.</strong> ' +
+              'The closeout and anything still queued are kept and go up on their own. ' +
+              'Only the customer information is being cleared.</div>'
+            : '') +
           '<p class="small muted">Your settings, practice results, the anonymized timing log, the SOP reference and the offline files are kept.</p>',
         confirmLabel: 'Clear customer data',
         danger: true,
@@ -8532,6 +8780,11 @@
           outbox = outbox.filter(function (e) { return e.status === 'PENDING'; });
           outbox.forEach(function (e) { e.orphan = true; });
           writeJSON(OUTBOX_KEY, outbox);
+          /* WHAT SURVIVES, AND WHY (5.0H.66). The day-close record and the
+             offline event queue live in their own storage keys, deliberately
+             not in the shift, so that clearing customer data cannot destroy a
+             closeout or an unsent delivery. The shift is the browsable customer
+             database; that is the thing being erased, and only that. */
           realShift = shift = newShift();
           saveShift();
           closeModal();
@@ -8541,6 +8794,24 @@
       });
     }
   };
+
+  /* Records the physical return once, against the final load, and mirrors it
+     to the server with the word that is TRUE for where they actually are.
+     RETURNED_TO_BARN is only ever written for the barn. */
+  function recordReturn(kind, label) {
+    var at = new Date().toISOString();
+    shift.returnConfirmedAt = at;
+    shift.returnKind = kind;
+    if (kind === 'HANDOFF') shift.returnLabel = label || '';
+    var last = loadCount();
+    var st = loadState(last);
+    if (!st.returnedAt) st.returnedAt = at;
+    saveShift();
+    sharedLoadEvent(last, kind === 'BARN' ? 'RETURNED_TO_BARN' : 'RETURNED_TO_HANDOFF',
+      kind === 'HANDOFF' ? ('Handed off at ' + (label || '')) : '');
+    toast(kind === 'BARN' ? 'Back at the barn' : 'Hand-off recorded');
+    render();
+  }
 
   function withStop(id, mutate, d) {
     var s = getStop(id);

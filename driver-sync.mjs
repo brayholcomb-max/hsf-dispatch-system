@@ -376,7 +376,7 @@ if (typeof globalThis !== 'undefined') {
   ns.sharedData = {
     HSF_SHARED_DATA_ENABLED, configureSharedData, sharedDataEnabled,
     stopSeedFromSnapshot, stopStarted, planRouteSync, applyRouteSync,
-    routeShapeFromRemote, fetchLoads, recordLoadEvent,
+    routeShapeFromRemote, fetchLoads, recordLoadEvent, postDayClose,
     fetchAssignedRoute, checkForAssignedRoute
   };
 }
@@ -575,6 +575,15 @@ export function recordLoadEvent({ routeId, loadIndex, event, note, writeKey, je 
        itself. Every other load event's size is the planned load, which the
        server reads from the route — a client is not trusted to state it. */
     je: je === null || je === undefined ? undefined : Number(je) });
+}
+
+/* THE DAY CLOSE ON THE WIRE (5.0H.66).
+
+   Carries the phone's own close time and its write key, because the close
+   happened at the barn and this request may not leave the driveway until
+   Sunday. The server treats a replay of the same key as the same close. */
+export function postDayClose(payload) {
+  return driverPost('/api/driver/day-close', payload);
 }
 
 /* GATE 5: WHERE THE TRUCK IS (5.0H.50).

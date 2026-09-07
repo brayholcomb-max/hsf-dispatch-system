@@ -31,6 +31,14 @@ import { sendPush, VAPID_PUBLIC_KEY } from '../../functions/_lib/web-push.mjs';
 
 const CATEGORY = 'CUSTOMER_FOLLOW_UP_DUE';
 
+/* HOW MANY CRON ROUNDS AN UNDELIVERED ALERT IS RETRIED (5.0H.66).
+ *
+ * At a quarter-hour cron this is two hours of trying. Long enough to ride out a
+ * push service having a bad afternoon; short enough that a permanently broken
+ * endpoint is not poked until next Saturday. TODAY still shows the work either
+ * way — push is the convenience, never the record. */
+const ROUND_LIMIT = 8;
+
 /* Fifteen minutes is plenty for "about a day later". The obligation has already
    waited twenty-four hours; another quarter of an hour is not the problem, and
    a tighter cadence buys nothing but requests. */
@@ -101,23 +109,39 @@ export async function run(env, { now = Date.now(), fetchImpl = fetch,
   /* Which of these has already been buzzed about. One query, not one per item. */
   const ids = due.map((d) => d.route_stop_id);
   const ph = ids.map(() => '?').join(',');
-  /* A ROW THAT ATTEMPTED NOTHING IS NOT EVIDENCE OF A NOTIFICATION.
+  /* A NOTIFICATION THAT WAS TRIED IS NOT A NOTIFICATION THAT HAPPENED (5.0H.66).
    *
-   * `attempted > 0` rather than a bare existence check, because an earlier
-   * version wrote a ledger row even when there were no subscriptions at all —
-   * and production did exactly that on its first run, marking two real
-   * follow-ups as buzzed before anybody had enabled notifications. Those rows
-   * would have silenced the first two alerts for ever.
+   * This read `attempted > 0`: any row where a send had been ATTEMPTED counted
+   * as already buzzed. So one cron minute in which every push service happened
+   * to answer 503 — one bad minute at Apple, one flaky tunnel — silenced that
+   * follow-up permanently. Push exists precisely so Harlan can put the phone
+   * down after SEND; an alert that quietly never comes is the whole feature
+   * failing in the one direction nobody would notice.
    *
-   * The no-subscriber case is fixed below so it cannot recur, and this makes
-   * the rows it already wrote harmless: a buzz nobody was sent is not a buzz. */
+   * `delivered > 0` is the honest test. A push service ACCEPTED it, or it did
+   * not happen and will be tried again.
+   *
+   * (The earlier `attempted > 0` fixed a different bug — rows written when
+   * there were no subscriptions at all. That case is handled below by not
+   * writing a row, so this can safely become the stricter test.)
+   *
+   * ROUNDS BOUND THE RETRY. Without a limit an endpoint that is broken rather
+   * than busy would be poked every fifteen minutes until Saturday. After
+   * ROUND_LIMIT the notifier stops trying — and `rounds` is reset to zero when
+   * a new phone subscribes, so a genuinely new listener still hears about a
+   * follow-up that nobody ever received. */
   const { results: already = [] } = await db.prepare(
-    `SELECT subject_id FROM notification_sends
-      WHERE category = ? AND subject_type = 'route_stop' AND subject_id IN (${ph})
-        AND attempted > 0`
+    `SELECT subject_id, delivered, rounds FROM notification_sends
+      WHERE category = ? AND subject_type = 'route_stop' AND subject_id IN (${ph})`
   ).bind(CATEGORY, ...ids).all();
-  const seen = new Set(already.map((r) => r.subject_id));
-  const fresh = due.filter((d) => !seen.has(d.route_stop_id));
+  const ledger = new Map(already.map((r) => [r.subject_id, r]));
+  const settled = (id) => {
+    const row = ledger.get(id);
+    if (!row) return false;
+    if (Number(row.delivered) > 0) return true;               // somebody got it
+    return Number(row.rounds || 0) >= ROUND_LIMIT;            // tried enough
+  };
+  const fresh = due.filter((d) => !settled(d.route_stop_id));
   if (!fresh.length) return { ok: true, configured: true, due: due.length, sent: 0, all_seen: true };
 
   const { results: subs = [] } = await db.prepare(
@@ -177,21 +201,39 @@ export async function run(env, { now = Date.now(), fetchImpl = fetch,
       }
     }
 
-    /* RECORDED WHETHER OR NOT ANYBODY GOT IT. A send that reached nobody is
-       still a send: retrying it every fifteen minutes for ever is exactly the
-       lock-screen spam the ledger exists to prevent, and the work is still
-       visible on TODAY either way. */
+    /* THE LEDGER RECORDS WHAT HAPPENED, AND KEEPS COUNTING (5.0H.66).
+     *
+     * `DO NOTHING` was right when a single attempt settled the question for
+     * ever. Now an undelivered row is a row that will be tried again, so the
+     * write has to accumulate: one more round, the running totals, and the last
+     * error, so that a person reading the table can tell "nobody has
+     * subscribed" from "Apple refused us fourteen times".
+     *
+     * `delivered` is what the dedupe reads, and it only ever goes up. */
     await db.prepare(
       `INSERT INTO notification_sends
-         (id, category, subject_type, subject_id, sent_at, attempted, delivered, last_error, created_at)
-       VALUES (?,?,?,?,?,?,?,?,?)
-       ON CONFLICT(category, subject_type, subject_id) DO NOTHING`
+         (id, category, subject_type, subject_id, sent_at, attempted, delivered,
+          last_error, rounds, last_attempt_at, created_at)
+       VALUES (?,?,?,?,?,?,?,?,1,?,?)
+       ON CONFLICT(category, subject_type, subject_id) DO UPDATE SET
+         attempted       = notification_sends.attempted + excluded.attempted,
+         delivered       = notification_sends.delivered + excluded.delivered,
+         rounds          = notification_sends.rounds + 1,
+         last_attempt_at = excluded.last_attempt_at,
+         last_error      = excluded.last_error,
+         /* The FIRST time anybody actually got it is the interesting time, so
+            it is only stamped on a round that delivered something. */
+         sent_at         = CASE WHEN notification_sends.delivered = 0 AND excluded.delivered > 0
+                                THEN excluded.sent_at ELSE notification_sends.sent_at END`
     ).bind('nsend-' + item.route_stop_id + '-' + CATEGORY, CATEGORY, 'route_stop',
-      item.route_stop_id, ts, attempted, delivered, lastError, ts).run();
+      item.route_stop_id, ts, attempted, delivered, lastError, ts, ts).run();
 
     if (delivered) sent += 1;
   }
 
   return { ok: true, configured: true, due: due.length, fresh: fresh.length,
-           subscriptions: wanted.length, sent };
+           subscriptions: wanted.length, sent,
+           /* Honest about the difference between "nothing to do" and "tried and
+              nobody took it", because those need opposite responses. */
+           undelivered: fresh.length - sent };
 }

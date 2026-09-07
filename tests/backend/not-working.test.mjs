@@ -20,7 +20,7 @@
  * route, a stale version and anything from Practice.
  */
 
-import { WORK_STATES, WORK_STATE_WORDS, NOT_A_START, isWorking, startRefusal }
+import { WORK_STATES, WORK_STATE_WORDS, NOT_A_START, isWorking, deliveriesDone, startRefusal }
   from '../../functions/_lib/work-state.mjs';
 import { emptyDays } from '../fixture-day.mjs';
 import { readFileSync } from 'node:fs';
@@ -71,12 +71,28 @@ console.log('\n== opening a screen no longer starts a shift ==');
 
 console.log('\n== the state machine says what the words mean ==');
 {
-  eq('there are five states', WORK_STATES.length, 5);
+  /* SIX SINCE 5.0H.66. The new one sits between delivering and finished:
+     every stop is settled and nobody has closed the day. It used to be folded
+     into CLOSED, which said a driver was done while HSF's cash was still in
+     their truck and the close time was null. */
+  eq('there are six states', WORK_STATES.length, 6);
   eq('only one of them is working', WORK_STATES.filter(isWorking).length, 1);
   eq('  and it is the one that means it', isWorking('ACTIVE_PRODUCTION'), true);
   eq('a driver with a route who has not left is NOT working',
      isWorking('TODAY_ASSIGNED_NOT_STARTED'), false);
+  /* NOR IS A DRIVER DRIVING BACK. They have no customer left and HSF is not
+     waiting on them to deliver anything; calling that "working" would put every
+     finished driver back on the Operator's screen as live work. */
+  eq('a driver in closeout is NOT working',
+     isWorking('DELIVERIES_DONE_CLOSEOUT_OPEN'), false);
+  eq('  but their deliveries ARE done',
+     deliveriesDone('DELIVERIES_DONE_CLOSEOUT_OPEN'), true);
+  eq('  as are a closed day\'s', deliveriesDone('CLOSED'), true);
+  eq('  and an active driver\'s are not', deliveriesDone('ACTIVE_PRODUCTION'), false);
   eq('  and reads as such', WORK_STATE_WORDS.PAIRED_IDLE, 'Not working');
+  ok('  the new state reads as a place, not a status code',
+     /back/i.test(WORK_STATE_WORDS.DELIVERIES_DONE_CLOSEOUT_OPEN),
+     WORK_STATE_WORDS.DELIVERIES_DONE_CLOSEOUT_OPEN);
   ok('every listed non-start is named', NOT_A_START.length >= 15, NOT_A_START.length);
 }
 

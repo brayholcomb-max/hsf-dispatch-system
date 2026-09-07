@@ -34,6 +34,11 @@ import { dirname, join } from 'node:path';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 
+/* A fixed instant, so a retry sequence is a sequence of crons rather than of
+   whatever the clock happened to be doing. Quarter-hour steps are the real
+   schedule. */
+const T0 = 1767225600000;
+
 let failures = 0, passes = 0;
 function ok(label, cond, extra) {
   if (!cond) { failures++; console.log('FAIL ' + label + (extra !== undefined ? '  ' + JSON.stringify(extra) : '')); }
@@ -171,14 +176,19 @@ function fakeDb({ subs = [], sent = [] } = {}) {
         async all() {
           if (/FROM notification_sends/.test(sql)) {
             const ids = this._b.slice(1);
-            /* The real query filters on `attempted > 0` — a row that attempted
-               nothing is not evidence of a notification. The fake honours it,
-               so the self-healing behaviour is actually exercised. */
-            const attemptedOnly = /attempted > 0/.test(sql);
+            /* THE DEDUPE IS DECIDED IN THE WORKER, NOT HERE (5.0H.66).
+               This used to apply the `attempted > 0` filter itself, which meant
+               the fake — not the code under test — was deciding what counted as
+               already-notified. The rows come back as they are and `run()`
+               reads `delivered` and `rounds` the way D1 would. */
+            if (!/delivered/.test(sql) || !/rounds/.test(sql)) {
+              throw new Error('the dedupe must read delivered and rounds: ' + sql.slice(0, 80));
+            }
             return { results: state.sent
               .filter((s) => ids.indexOf(s.subject_id) !== -1)
-              .filter((s) => !attemptedOnly || Number(s.attempted) > 0)
-              .map((s) => ({ subject_id: s.subject_id })) };
+              .map((s) => ({ subject_id: s.subject_id,
+                             delivered: Number(s.delivered || 0),
+                             rounds: Number(s.rounds || 0) })) };
           }
           if (/FROM push_subscriptions/.test(sql)) {
             /* THE FAKE MUST KNOW THE REAL COLUMN NAMES. The first version
@@ -201,10 +211,29 @@ function fakeDb({ subs = [], sent = [] } = {}) {
             if (s) s.active = 0;
             return { success: true };
           }
+          if (/UPDATE notification_sends SET rounds = 0/.test(sql)) {
+            for (const r of state.sent) if (!Number(r.delivered)) r.rounds = 0;
+            return { success: true };
+          }
           if (/INSERT INTO notification_sends/.test(sql)) {
             const [, category, subject_type, subject_id, sent_at, attempted, delivered, last_error] = this._b;
-            if (!state.sent.some((s) => s.subject_id === subject_id && s.category === category)) {
-              state.sent.push({ category, subject_type, subject_id, sent_at, attempted, delivered, last_error });
+            const existing = state.sent.find((s) => s.subject_id === subject_id && s.category === category);
+            if (!existing) {
+              state.sent.push({ category, subject_type, subject_id, sent_at,
+                attempted: Number(attempted), delivered: Number(delivered),
+                last_error, rounds: 1 });
+            } else {
+              /* THE UPSERT ACCUMULATES (5.0H.66). `DO NOTHING` was right when
+                 one attempt settled the question for ever; now an undelivered
+                 row is retried, so the fake has to model the arithmetic or the
+                 round limit would never be reached in a test. */
+              if (!/ON CONFLICT[\s\S]*DO UPDATE/.test(sql)) {
+                throw new Error('an undelivered row must accumulate, not DO NOTHING');
+              }
+              existing.attempted = Number(existing.attempted || 0) + Number(attempted);
+              existing.delivered = Number(existing.delivered || 0) + Number(delivered);
+              existing.rounds = Number(existing.rounds || 0) + 1;
+              existing.last_error = last_error;
             }
             return { success: true };
           }
@@ -413,6 +442,152 @@ console.log('\n== no private key is anywhere in this repository ==');
 
   ok('the PUBLIC key is in source, which is correct',
      VAPID_PUBLIC_KEY.length > 80 && VAPID_PUBLIC_KEY.charAt(0) === 'B', VAPID_PUBLIC_KEY.slice(0, 12));
+}
+
+
+/* ==========================================================================
+   TRANSIENT FAILURE MUST NOT SILENCE AN ALERT FOR EVER (5.0H.66)
+   ==========================================================================
+
+   The ledger's dedupe read `attempted > 0`: a notification that had been TRIED
+   counted as one that had HAPPENED. So a single cron minute in which every push
+   service answered 503 — one bad afternoon at Apple, one flaky tunnel — marked
+   that follow-up buzzed and it was never sent again.
+
+   TODAY still showed the work, so no data was lost. But push exists precisely
+   so Harlan can put the phone down after SEND, and an alert that quietly never
+   arrives is that feature failing in the one direction nobody notices.
+*/
+
+console.log('\n== a push nobody accepted is not a push that happened ==');
+{
+  const subs = [{ id: 'sub_zz1', endpoint: 'https://push.example/zz1', active: 1,
+                  categories_json: '["CUSTOMER_FOLLOW_UP_DUE"]' }];
+  const db = fakeDb({ subs });
+  const due = [{ route_stop_id: 'stp_zz_transient' }];
+
+  /* ROUND ONE: the push service is having a bad minute. */
+  const r1 = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
+    { now: T0, fetchImpl: async () => ({ status: 503 }), dueFn: async () => due });
+  eq('it tried', r1.fresh, 1);
+  eq('  and nobody took it', r1.sent, 0);
+  eq('  and it says so rather than reporting success', r1.undelivered, 1);
+  const row = db._state.sent[0];
+  eq('the ledger records the attempt', Number(row.attempted), 1);
+  eq('  and records that nothing was delivered', Number(row.delivered), 0);
+  /* A 503 IS NOT A DEAD PHONE. */
+  eq('the subscription is left alone', db._state.deactivated.length, 0);
+
+  /* ROUND TWO: the service is back. Under the old rule this run did nothing. */
+  const r2 = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
+    { now: T0 + 900000, fetchImpl: async () => ({ status: 201 }), dueFn: async () => due });
+  eq('the next cron tries again', r2.fresh, 1);
+  eq('  and this time it arrives', r2.sent, 1);
+  eq('  the ledger now shows a delivery', Number(db._state.sent[0].delivered), 1);
+  eq('  and counted both rounds', Number(db._state.sent[0].rounds), 2);
+
+  /* ROUND THREE: settled for ever. This is the spam the ledger exists to stop. */
+  let calls = 0;
+  const r3 = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
+    { now: T0 + 1800000, fetchImpl: async () => { calls++; return { status: 201 }; },
+      dueFn: async () => due });
+  eq('a delivered follow-up is never buzzed again', r3.sent, 0);
+  eq('  and no push is even attempted', calls, 0);
+  ok('  it is reported as already seen', r3.all_seen === true, r3);
+}
+
+console.log('\n== retrying is bounded, so a broken endpoint is not poked for ever ==');
+{
+  const subs = [{ id: 'sub_zz2', endpoint: 'https://push.example/zz2', active: 1,
+                  categories_json: '["CUSTOMER_FOLLOW_UP_DUE"]' }];
+  const db = fakeDb({ subs });
+  const due = [{ route_stop_id: 'stp_zz_broken' }];
+  let attempts = 0;
+  const failing = async () => { attempts++; return { status: 500 }; };
+
+  let rounds = 0;
+  for (let i = 0; i < 20; i++) {
+    const r = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
+      { now: T0 + i * 900000, fetchImpl: failing, dueFn: async () => due });
+    if (r.fresh) rounds++;
+  }
+  ok('it gives up rather than trying for ever', rounds < 20, rounds);
+  eq('  after a bounded number of rounds', rounds, 8);
+  eq('  and it never claimed a delivery', Number(db._state.sent[0].delivered), 0);
+  ok('  every attempt is recorded', Number(db._state.sent[0].attempted) === attempts,
+     { ledger: db._state.sent[0].attempted, actual: attempts });
+  ok('  and the last error is kept for a person to read',
+     /REFUSED|500/.test(String(db._state.sent[0].last_error)), db._state.sent[0].last_error);
+
+  /* AND A NEW PHONE WAKES IT UP AGAIN. The round limit is about a broken
+     endpoint, not about the obligation — when a real phone subscribes for the
+     first time, the reason those rounds failed has just changed. */
+  for (const r of db._state.sent) if (!Number(r.delivered)) r.rounds = 0;   // what subscribing does
+  const back = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
+    { now: T0 + 30 * 900000, fetchImpl: async () => ({ status: 201 }), dueFn: async () => due });
+  eq('a new subscriber gets the alert nobody ever received', back.sent, 1);
+}
+
+console.log('\n== all endpoints dead, then a new phone ==');
+{
+  const subs = [{ id: 'sub_zz3', endpoint: 'https://push.example/zz3', active: 1,
+                  categories_json: '["CUSTOMER_FOLLOW_UP_DUE"]' }];
+  const db = fakeDb({ subs });
+  const due = [{ route_stop_id: 'stp_zz_dead' }];
+
+  const r1 = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
+    { now: T0, fetchImpl: async () => ({ status: 410 }), dueFn: async () => due });
+  eq('a 410 deactivates that phone', db._state.deactivated.length, 1);
+  eq('  and nothing was delivered', r1.sent, 0);
+
+  /* WITH EVERY ENDPOINT GONE the notifier must not keep writing rounds against
+     a follow-up nobody can receive — and must not mark it settled either. */
+  const r2 = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
+    { now: T0 + 900000, fetchImpl: async () => ({ status: 201 }), dueFn: async () => due });
+  eq('with nobody subscribed it sends nothing', r2.sent, 0);
+  eq('  and says why', r2.subscriptions, 0);
+  ok('  in words rather than a code', /no phone has enabled/.test(String(r2.note)), r2);
+
+  /* THE NEW PHONE. */
+  db._state.subs.push({ id: 'sub_zz4', endpoint: 'https://push.example/zz4', active: 1,
+                        categories_json: '["CUSTOMER_FOLLOW_UP_DUE"]' });
+  const r3 = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
+    { now: T0 + 1800000, fetchImpl: async () => ({ status: 201 }), dueFn: async () => due });
+  eq('the replacement phone receives the still-due alert', r3.sent, 1);
+}
+
+console.log('\n== subscribing wakes up everything nobody ever received ==');
+{
+  const src = readFileSync(join(ROOT, 'functions/api/operator/push-subscription.js'), 'utf8');
+  ok('subscribing resets the retry rounds', /wakeUndelivered/.test(src));
+  ok('  only on rows nobody received', /SET rounds = 0 WHERE delivered = 0/.test(src));
+  /* IT MAY NEVER RE-SEND SOMETHING ALREADY DELIVERED. */
+  /* THE SET CLAUSE ONLY. `delivered` appears in the WHERE — that is the whole
+     point of the statement — so a scan of the entire query would fail on a
+     correct one. What must never happen is `delivered` being ASSIGNED, which
+     would re-send something a push service already accepted. */
+  {
+    const body = src.slice(src.indexOf('wakeUndelivered'), src.indexOf('wakeUndelivered') + 900);
+    const setClause = (body.match(/SET\s+([\s\S]*?)\s+WHERE/) || [])[1] || '';
+    ok('  and it never assigns `delivered`', !/delivered/.test(setClause), setClause);
+    ok('  it only resets the round count', /^rounds\s*=\s*0$/.test(setClause.trim()), setClause);
+  }
+  ok('a brand new subscription resets too',
+     (src.match(/await wakeUndelivered\(db\)/g) || []).length >= 2);
+}
+
+console.log('\n== push never closes the obligation ==');
+{
+  const notifier = readFileSync(join(ROOT, 'workers/notifier/index.mjs'), 'utf8');
+  ok('the notifier never writes a communication event',
+     !/communication_events/.test(notifier));
+  ok('  never marks a follow-up sent', !/FOLLOW_UP_SENT/.test(notifier));
+  ok('  and never touches a route stop', !/UPDATE route_stops/.test(notifier));
+  /* The lock screen still says one fixed thing. */
+  ok('the dedupe is on delivery, not attempt',
+     /delivered > 0/.test(notifier) || /Number\(row\.delivered\) > 0/.test(notifier));
+  ok('  and the old attempt-based rule is gone',
+     !/AND attempted > 0/.test(notifier));
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');

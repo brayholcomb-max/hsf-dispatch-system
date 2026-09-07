@@ -468,6 +468,27 @@ const summary = {
   started_at: startedAt,
   finished_at: new Date().toISOString(),
   builds: { operator: OPERATOR_BUILD, driver: DRIVER_BUILD },
+  /* WHICH COMMIT WAS ACTUALLY TESTED (5.0H.66).
+     The artifact carried file fingerprints, which prove the bytes but do not
+     name the commit — so nothing in the release record tied a green round to a
+     SHA a person could go and read. `dirty` matters as much as the hash: a
+     round run over uncommitted edits is a round whose source no longer exists
+     anywhere once they are stashed. */
+  source: (() => {
+    const git = (args) => {
+      try {
+        return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim();
+      } catch { return null; }
+    };
+    const sha = git(['rev-parse', 'HEAD']);
+    const status = git(['status', '--porcelain']);
+    return {
+      sha, short: sha ? sha.slice(0, 7) : null,
+      branch: git(['rev-parse', '--abbrev-ref', 'HEAD']),
+      dirty: status === null ? null : status.length > 0,
+      dirty_files: status ? status.split('\n').filter(Boolean).length : 0
+    };
+  })(),
   fingerprints: {
     source_operator: fingerprintOf(['operator/operator.js', 'operator/index.html', 'operator/operator.css']),
     deploy_operator: fingerprintOf(['deploy/operator/operator.js', 'deploy/operator/index.html', 'deploy/operator/operator.css']),
