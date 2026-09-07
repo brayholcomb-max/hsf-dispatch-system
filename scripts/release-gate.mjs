@@ -482,8 +482,15 @@ const summary = {
     };
     const sha = git(['rev-parse', 'HEAD']);
     const status = git(['status', '--porcelain']);
+    /* PARSED WITH A REGEX, NOT A FIXED OFFSET. `git()` trims its output, which
+       strips the leading space of porcelain's " M path" — but only on the FIRST
+       line. A `slice(3)` therefore produced "elease/..." for one file and the
+       correct path for every other, so exactly one gate output was reported as
+       uncommitted product source. A tiny bug, and the kind that makes a release
+       record quietly wrong. */
     const changed = status ? status.split('\n').filter(Boolean)
-      .map((l) => l.slice(3).trim()) : [];
+      .map((l) => l.replace(/^\s*[A-Z?! ]{1,2}\s+/, '').replace(/^.* -> /, '').trim())
+      .filter(Boolean) : [];
     /* THE GATE DIRTIES THE TREE BY RUNNING. Every browser round rewrites its
        screenshots and the race inventory, so a plain `git status` reports sixty
        modified files on a perfectly clean checkout — and a `dirty` flag that is
