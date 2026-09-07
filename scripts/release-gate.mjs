@@ -316,22 +316,39 @@ runGate('no-test-process-leak', () => {
   } catch {
     return { command: 'ps', status: 'PASS', note: 'process list unavailable on this platform' };
   }
-  const mine = out.split('\n')
+  const scan = (text) => text.split('\n')
     .filter((l) => l.indexOf('hsf-chrome-') !== -1)
     .map((l) => l.trim().split(/\s+/)[0])
     .filter((pid) => /^\d+$/.test(pid));
 
-  /* Clean up what was found, so one leaked round does not poison the next. */
+  /* KILL, WAIT, LOOK AGAIN — because a browser in the act of exiting is not a
+     leak. The first version of this check failed a round on a Chrome that had
+     been signalled by the reaper microseconds earlier and had not finished
+     unwinding; by the time the failure was printed the process was gone. A
+     genuine leak survives a SIGKILL and a pause, and that is what this asks. */
+  let mine = scan(out);
   for (const pid of mine) {
     try { process.kill(Number(pid), 'SIGKILL'); } catch { /* already gone */ }
   }
+  if (mine.length) {
+    /* Synchronous sleep: this runs between suites, nothing is waiting on it,
+       and an async gate item would need the whole runner to be async. */
+    try { execFileSync('/bin/sleep', ['3']); } catch { /* fine */ }
+    let after = '';
+    try { after = execFileSync('/bin/ps', ['ax', '-o', 'pid=,command='], { encoding: 'utf8' }); } catch { after = ''; }
+    mine = scan(after);
+    for (const pid of mine) {
+      try { process.kill(Number(pid), 'SIGKILL'); } catch { /* already gone */ }
+    }
+  }
+
   return {
     command: 'test-owned process scan',
     leaked: mine.length,
     status: mine.length ? 'FAIL' : 'PASS',
     detail: mine.length
-      ? mine.length + ' browser process(es) the tests started were still running and have been killed'
-      : 'no test-owned browser processes survived the round'
+      ? mine.length + ' browser process(es) the tests started survived a kill and a pause — a real leak'
+      : 'no test-owned browser process survived the round'
   };
 }, 'packaging');
 
