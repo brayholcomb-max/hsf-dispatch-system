@@ -143,14 +143,23 @@ fetch_fresh() {
     "$1?deploycheck=$(date +%s)-$RANDOM" || true
 }
 
+# WAIT FOR EVERY FILE, NOT JUST THE FIRST ONE (5.0H.65).
+#
+# The 5.0H.64 fix waited for the cache generation and then read app.js once. The
+# alias carried them at slightly different moments, so a good deploy was
+# reported as a failure: cache v34 live, app.js still 4.9.8 — and a second later
+# app.js was 4.9.9 too. Failing loudly on that was better than the stale-read it
+# replaced, but it is still the wrong answer.
+#
+# So the loop waits for BOTH to be the build being shipped before it decides.
 LIVE_CACHE=""
-for i in $(seq 1 20); do
+LIVE_BUILD=""
+for i in $(seq 1 30); do
   LIVE_CACHE=$(fetch_fresh "https://sop-20i.pages.dev/precache-manifest.js" | grep -o "hsf-driver-v[0-9]*" | head -1)
-  [ "$LIVE_CACHE" = "$CACHE" ] && break
+  LIVE_BUILD=$(fetch_fresh https://sop-20i.pages.dev/app.js | grep -o "Driver build [0-9.]*" | head -1)
+  [ "$LIVE_CACHE" = "$CACHE" ] && [ "$LIVE_BUILD" = "$BUILD" ] && break
   sleep 3
 done
-
-LIVE_BUILD=$(fetch_fresh https://sop-20i.pages.dev/app.js | grep -o "Driver build [0-9.]*" | head -1)
 LIVE_OP=$(fetch_fresh https://sop-20i.pages.dev/operator/operator.js | grep -o "OPERATOR_BUILD = '[^']*'" | tail -1 | sed "s/.*'\(.*\)'/\1/")
 LIVE_API=$(fetch_fresh https://sop-20i.pages.dev/api/health)
 echo "Live driver build : ${LIVE_BUILD:-unreachable}"

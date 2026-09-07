@@ -171,10 +171,25 @@ function fakeDb({ subs = [], sent = [] } = {}) {
         async all() {
           if (/FROM notification_sends/.test(sql)) {
             const ids = this._b.slice(1);
-            return { results: state.sent.filter((s) => ids.indexOf(s.subject_id) !== -1)
+            /* The real query filters on `attempted > 0` — a row that attempted
+               nothing is not evidence of a notification. The fake honours it,
+               so the self-healing behaviour is actually exercised. */
+            const attemptedOnly = /attempted > 0/.test(sql);
+            return { results: state.sent
+              .filter((s) => ids.indexOf(s.subject_id) !== -1)
+              .filter((s) => !attemptedOnly || Number(s.attempted) > 0)
               .map((s) => ({ subject_id: s.subject_id })) };
           }
           if (/FROM push_subscriptions/.test(sql)) {
+            /* THE FAKE MUST KNOW THE REAL COLUMN NAMES. The first version
+               answered any push_subscriptions query, so a Worker asking for a
+               column that does not exist — `categories` instead of
+               `categories_json` — passed every test and threw on real D1. A
+               fake that is more forgiving than the thing it stands in for is
+               how a query reaches production untested. */
+            if (!/categories_json/.test(sql)) {
+              throw new Error('D1_ERROR: no such column: categories (the column is categories_json)');
+            }
             return { results: state.subs.filter((s) => s.active) };
           }
           throw new Error('unexpected query: ' + sql.slice(0, 60));
@@ -277,6 +292,52 @@ console.log('\n== with no key it is silent, not noisy ==');
   eq('  but says it is not configured', r.out.configured, false);
   eq('  and sent nothing', r.out.sent, 0);
   eq('  and wrote nothing to the ledger', r.db._state.sent.length, 0);
+}
+
+console.log('\n== a ledger row that reached nobody does not silence a real buzz ==');
+{
+  /* PRODUCTION WROTE TWO OF THESE before the no-subscriber case was fixed,
+     marking two genuine follow-ups as buzzed while nobody was subscribed. Those
+     rows exist and cannot be deleted from here — so they must be harmless. */
+  const due = [{ route_stop_id: 'stp_ghost' }];
+  const ghostRow = [{ category: 'CUSTOMER_FOLLOW_UP_DUE', subject_type: 'route_stop',
+                      subject_id: 'stp_ghost', attempted: 0, delivered: 0 }];
+  const r = await runWith({ due, sent: ghostRow,
+    subs: [{ id: 's', endpoint: 'https://web.push.apple.com/a', categories: null, active: 1 }],
+    fetchImpl: async () => ({ status: 201 }) });
+  eq('the follow-up still buzzes', r.out.sent, 1);
+  ok('  because a row that attempted nothing is not a notification', true);
+
+  /* And a row that DID reach somebody still suppresses. */
+  const realRow = [{ category: 'CUSTOMER_FOLLOW_UP_DUE', subject_type: 'route_stop',
+                     subject_id: 'stp_ghost', attempted: 1, delivered: 1 }];
+  const r2 = await runWith({ due, sent: realRow,
+    subs: [{ id: 's', endpoint: 'https://web.push.apple.com/a', categories: null, active: 1 }],
+    fetchImpl: async () => { throw new Error('should not be called'); } });
+  eq('a real previous buzz still suppresses', r2.out.sent, 0);
+}
+
+console.log('\n== with nobody subscribed, nothing is marked as buzzed ==');
+{
+  /* PRODUCTION FOUND THIS ON THE FIRST RUN. With zero subscriptions the loop
+     still wrote a ledger row per due follow-up, so the moment Harlan enabled
+     notifications the first ones would have been silently skipped for ever —
+     the exact failure the ledger exists to prevent, pointed backwards.
+
+     The ledger is a spam guard, and there is nobody to spam. */
+  const due = [{ route_stop_id: 'stp_nobody_1' }, { route_stop_id: 'stp_nobody_2' }];
+  const r = await runWith({ due, subs: [],
+    fetchImpl: async () => { throw new Error('should not be called'); } });
+  eq('it reports the work as due', r.out.due, 2);
+  eq('  and sends nothing', r.out.sent, 0);
+  eq('  and writes NOTHING to the ledger', r.db._state.sent.length, 0);
+  ok('  saying why', /no phone has enabled/.test(r.out.note || ''), r.out);
+
+  /* And once somebody subscribes, those same follow-ups still buzz. */
+  const later = await runWith({ due, subs: [
+      { id: 'now_here', endpoint: 'https://web.push.apple.com/x', categories: null, active: 1 }],
+    sent: r.db._state.sent, fetchImpl: async () => ({ status: 201 }) });
+  eq('the first follow-ups after enabling are not silently skipped', later.out.sent, 2);
 }
 
 console.log('\n== only subscriptions that asked for this category are used ==');

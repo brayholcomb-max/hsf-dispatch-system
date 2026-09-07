@@ -36,7 +36,12 @@ const CATEGORY = 'CUSTOMER_FOLLOW_UP_DUE';
    a tighter cadence buys nothing but requests. */
 export default {
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(run(env));
+    /* A scheduled run that throws is invisible. Logging the outcome — counts
+       only — is what makes a silent notifier diagnosable. */
+    ctx.waitUntil(run(env).then(
+      (out) => { console.log('notifier', JSON.stringify(out)); },
+      (e) => { console.log('notifier threw', String((e && e.message) || e)); }
+    ));
   },
 
   /* A manual trigger, for the owner and for a test. Guarded by the same
@@ -50,9 +55,22 @@ export default {
     if (!env.HSF_OPERATOR_TOKEN || token !== env.HSF_OPERATOR_TOKEN) {
       return new Response('Unauthorized', { status: 401 });
     }
-    const out = await run(env);
-    return new Response(JSON.stringify(out, null, 1),
-      { headers: { 'Content-Type': 'application/json' } });
+    /* OBSERVABILITY WITHOUT PII (5.0H.64 → 5.0H.65). A scheduled job nobody can
+       see is a job nobody can fix. This reports what it scanned, what it sent
+       and what went wrong — counts and error strings only, never a customer.
+       An exception is returned rather than thrown, because a Worker that throws
+       gives Cloudflare's error page and no explanation at all. */
+    try {
+      const out = await run(env);
+      return new Response(JSON.stringify(out, null, 1),
+        { headers: { 'Content-Type': 'application/json' } });
+    } catch (e) {
+      return new Response(JSON.stringify({
+        ok: false, reason: 'THREW',
+        error: String((e && e.message) || e),
+        stack: String((e && e.stack) || '').split('\n').slice(0, 4).join(' | ')
+      }, null, 1), { status: 500, headers: { 'Content-Type': 'application/json' } });
+    }
   }
 };
 
@@ -83,21 +101,53 @@ export async function run(env, { now = Date.now(), fetchImpl = fetch,
   /* Which of these has already been buzzed about. One query, not one per item. */
   const ids = due.map((d) => d.route_stop_id);
   const ph = ids.map(() => '?').join(',');
+  /* A ROW THAT ATTEMPTED NOTHING IS NOT EVIDENCE OF A NOTIFICATION.
+   *
+   * `attempted > 0` rather than a bare existence check, because an earlier
+   * version wrote a ledger row even when there were no subscriptions at all —
+   * and production did exactly that on its first run, marking two real
+   * follow-ups as buzzed before anybody had enabled notifications. Those rows
+   * would have silenced the first two alerts for ever.
+   *
+   * The no-subscriber case is fixed below so it cannot recur, and this makes
+   * the rows it already wrote harmless: a buzz nobody was sent is not a buzz. */
   const { results: already = [] } = await db.prepare(
     `SELECT subject_id FROM notification_sends
-      WHERE category = ? AND subject_type = 'route_stop' AND subject_id IN (${ph})`
+      WHERE category = ? AND subject_type = 'route_stop' AND subject_id IN (${ph})
+        AND attempted > 0`
   ).bind(CATEGORY, ...ids).all();
   const seen = new Set(already.map((r) => r.subject_id));
   const fresh = due.filter((d) => !seen.has(d.route_stop_id));
   if (!fresh.length) return { ok: true, configured: true, due: due.length, sent: 0, all_seen: true };
 
   const { results: subs = [] } = await db.prepare(
-    `SELECT id, endpoint, categories FROM push_subscriptions WHERE active = 1`
+    /* The column is `categories_json`, not `categories` — the schema has said so
+       since migration 0006 and this asked for the wrong name. It reached
+       production because the notifier's own suite drives `run()` with a fake
+       database that answered whatever it was asked; only a real D1 knew the
+       difference. The fake now models the real column name. */
+    `SELECT id, endpoint, categories_json AS categories
+       FROM push_subscriptions WHERE active = 1`
   ).all();
   const wanted = subs.filter((s) => {
     if (!s.categories) return true;
     try { return JSON.parse(s.categories).indexOf(CATEGORY) !== -1; } catch { return true; }
   });
+
+  /* NOTHING TO SEND TO IS NOT THE SAME AS ALREADY SENT (5.0H.65).
+   *
+   * Production found this the first time it ran: with zero subscriptions the
+   * loop below still wrote a ledger row for every due follow-up, marking them
+   * buzzed. The moment Harlan enabled notifications, the first two would have
+   * been silently skipped for ever — the exact failure the ledger exists to
+   * prevent, pointed the wrong way.
+   *
+   * The ledger is a spam guard, and there is no spam to guard against when
+   * there is nobody to spam. */
+  if (!wanted.length) {
+    return { ok: true, configured: true, due: due.length, fresh: fresh.length,
+             subscriptions: 0, sent: 0, note: 'no phone has enabled notifications' };
+  }
 
   const ts = new Date(now).toISOString();
   let sent = 0;
