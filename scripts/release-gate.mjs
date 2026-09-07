@@ -482,11 +482,28 @@ const summary = {
     };
     const sha = git(['rev-parse', 'HEAD']);
     const status = git(['status', '--porcelain']);
+    const changed = status ? status.split('\n').filter(Boolean)
+      .map((l) => l.slice(3).trim()) : [];
+    /* THE GATE DIRTIES THE TREE BY RUNNING. Every browser round rewrites its
+       screenshots and the race inventory, so a plain `git status` reports sixty
+       modified files on a perfectly clean checkout — and a `dirty` flag that is
+       always true tells a reader nothing.
+       What matters is whether the PRODUCT SOURCE that was tested still exists
+       in a commit somebody can go and read. Test outputs are reported
+       separately rather than hidden. */
+    const isGateOutput = (f) =>
+      f.startsWith('tests/browser/artifacts/') ||
+      f.startsWith('release/') ||
+      f.startsWith('deploy/');
+    const sourceDirty = changed.filter((f) => !isGateOutput(f));
     return {
       sha, short: sha ? sha.slice(0, 7) : null,
       branch: git(['rev-parse', '--abbrev-ref', 'HEAD']),
-      dirty: status === null ? null : status.length > 0,
-      dirty_files: status ? status.split('\n').filter(Boolean).length : 0
+      /* True only when the tested source is not the committed source. */
+      dirty: status === null ? null : sourceDirty.length > 0,
+      dirty_files: sourceDirty.length,
+      dirty_paths: sourceDirty.slice(0, 20),
+      gate_outputs_changed: changed.length - sourceDirty.length
     };
   })(),
   fingerprints: {
