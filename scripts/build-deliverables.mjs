@@ -132,8 +132,22 @@ const hits = [];
 /* The example env file and the test suites legitimately contain obvious
    placeholders. Anything else token-shaped stops the build. */
 const PLACEHOLDER = /local-dev|change-me|example|fake|your-token-here/i;
-/* Obviously-not-real numbers: the 555 range, and all-zero example numbers. */
-const FAKE_NUMBER = /^(555|\d{3}-000-0000$)/;
+/* Obviously-not-real numbers: the 555 range, all-zero example numbers, and the
+   NANP block reserved for fiction — 555-0100 to 555-0199 — carrying a real area
+   code in front of it.
+
+   THAT LAST ONE BLOCKED THE BUILD (5.0H.71). The lookahead above only refuses
+   to match a number whose AREA CODE is 555, so `770-555-0134` — the fictional
+   number the in-app example and two browser suites deliberately use, precisely
+   so the app formats it the way it formats a customer's — was reported as
+   somebody's real telephone number and stopped the deliverables from being
+   written at all.
+
+   The wrong fix is to loosen the phone pattern, which is the only thing
+   standing between a customer's number and a zip file that leaves this
+   machine. The right one is to teach it the block the NANP actually reserves:
+   any area code, exchange 555, line number 01xx. Nothing else is added. */
+const FAKE_NUMBER = /^(555|\d{3}-000-0000$|\d{3}-555-01\d\d$)/;
 for (const re of patterns) {
   const m = md.match(re);
   if (m) {
