@@ -11,6 +11,8 @@
 import { priceItems, normalizeItems } from '../../_lib/order-items.mjs';
 import { handler, ok, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
+import { assignOwnership, isMine, OWNERS } from '../../_lib/task-ownership.mjs';
+import { backOfficeNeeds } from '../../_lib/back-office.mjs';
 import { dollarStringFromCents } from '../../_lib/db.mjs';
 import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
 import { customerMessagesDue } from '../../_lib/messages.mjs';
@@ -30,8 +32,9 @@ import { businessToday, businessDate } from '../../_lib/business-date.mjs';
 const SEVERITY_RANK = { CRITICAL: 0, HARD: 1, WARN: 2, INFO: 3 };
 
 export const onRequestGet = handler(async (context) => {
-  const { denied, db } = await requireOperator(context);
+  const { denied, db, actor } = await requireOperator(context);
   if (denied) return denied;
+  const identity = (actor && actor.identity) || null;
 
   const url = new URL(context.request.url);
   const date = url.searchParams.get('date') || businessToday();
@@ -512,7 +515,48 @@ export const onRequestGet = handler(async (context) => {
     }
   }
 
+  /* ---- what the back office is on the hook for (5.0H.72) ----------------
+     People owed, cash still in a driver's pocket, two work records for one
+     Saturday, a customer owed a make-up delivery. These are assembled here so
+     that they are ranked, counted and owned exactly like every other card
+     rather than living on a screen of their own that nobody opens. */
+  try {
+    for (const n of await backOfficeNeeds(db)) {
+      add(n.severity, n.type, n.title, n.detail || '', {
+        recommended_action: n.recommended_action,
+        driver_id: n.driver_id, work_date: n.work_date,
+        record_ids: n.record_ids, owed_cents: n.owed_cents,
+        amount_cents: n.amount_cents, people: n.people, items: n.items,
+        service_recovery_id: n.service_recovery_id,
+        blocks_delivery: n.blocks_delivery === true
+      });
+    }
+  } catch { /* the back office being unreadable must not take TODAY down */ }
+
   needs.sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9));
+
+  /* ---- whose job is this? (5.0H.72) ----------------------------------------
+
+     The owner split the work: Lyle runs the customer and delivery side, Bray
+     owns the back office and HSF itself. This is where that becomes real.
+
+     IT HAPPENS HERE, BEFORE THE BANDS, ON PURPOSE. Hiding a card in the
+     browser would leave the badge counting it, the overflow counting it, and
+     every other reader of `needs_you` counting it — so Lyle would be told nine
+     things needed him while six were on the screen. Ownership is a property of
+     the work, and it is decided once, where the work is assembled.
+
+     NOTHING IS HIDDEN, ONLY REASSIGNED. The other owner's count travels with
+     the response, so a screen can say "and 3 for Bray" rather than pretending
+     that work does not exist. MONEY is still one tap away for either of them.
+     This decides whose TODAY it lands on, not who is allowed to look. */
+  const owned = assignOwnership(needs);
+  const forMe = owned.filter((n) => isMine(n, identity));
+  const forOther = owned.filter((n) => !isMine(n, identity));
+  const otherOwner = identity === OWNERS.BRAY ? OWNERS.LYLE
+    : (identity === OWNERS.LYLE ? OWNERS.BRAY : null);
+  needs.length = 0;
+  for (const n of forMe) needs.push(n);
 
   /* A list of two hundred things is the same as no list. The worst items are
      returned in full and the rest are counted, so the screen stays a place you
@@ -603,9 +647,20 @@ export const onRequestGet = handler(async (context) => {
      number of drivers scheduled, which at HSF is one to three, so keeping all
      of them costs the screen nothing. They stay in their normal sorted place
      when they fit; only the ones the cap would have dropped are added back. */
+  /* AND THE BACK OFFICE'S OWN SUMMARY CARDS (5.0H.72).
+
+     EMPLOYEE_OWED, CASH_WITH_DRIVER and SERVICE_RECOVERY_DUE are bounded the
+     same way, and more strongly: there is exactly ONE of the first two however
+     many people are owed or however many pockets hold cash, because they are
+     totals rather than one card per row. Losing them off the bottom of a busy
+     list would mean the one screen Bray owns silently stops mentioning the two
+     things he owns it for. */
+  const NEVER_CUT = new Set([
+    'DRIVER_PHONE_NOT_READY', 'EMPLOYEE_OWED', 'CASH_WITH_DRIVER',
+    'SERVICE_RECOVERY_DUE', 'POSSIBLE_DUPLICATE_WORK'
+  ]);
   const actionableShown = actionable.slice(0, LIMIT);
-  const rescuedPhones = actionable.slice(LIMIT)
-    .filter((n) => n.type === 'DRIVER_PHONE_NOT_READY');
+  const rescuedPhones = actionable.slice(LIMIT).filter((n) => NEVER_CUT.has(n.type));
 
   const shown = approvals.slice(0, APPROVAL_LIMIT)
     .concat(actionableShown)
@@ -945,6 +1000,14 @@ export const onRequestGet = handler(async (context) => {
     obligation_count: obligationTotal,
     obligations_returned: obligations.length,
     needs_you: shown,
+    /* WHOSE SCREEN THIS IS, said out loud. A reader who does not know which
+       identity asked cannot tell a quiet morning from a filtered one. */
+    viewer_identity: identity,
+    viewer_area_owner: identity === OWNERS.BRAY ? 'FINANCIAL_BACK_OFFICE + SYSTEM_MAINTENANCE'
+      : (identity === OWNERS.LYLE ? 'OPERATIONS' : 'ALL'),
+    other_owner: otherOwner,
+    other_owner_count: forOther.length,
+    other_owner_areas: [...new Set(forOther.map((n) => n.area))],
     needs_more: hidden,
     /* Per-band, so the screen can say which kind of thing is hidden rather than
        a single number that means nothing. */

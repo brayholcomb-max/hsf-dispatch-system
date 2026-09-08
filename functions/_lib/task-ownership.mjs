@@ -1,0 +1,203 @@
+/* WHOSE JOB IS THIS? (5.0H.72)
+ *
+ * The owner drew the line, and it is a line about WORK, not about secrets:
+ *
+ *   LYLE  runs the customer and delivery side. Routes, customers, texts he
+ *         must send, decisions that change service.
+ *   BRAY  owns the back office. Expenses, employee pay, payment
+ *         reconciliation, manual catch-up, and HSF itself when it breaks.
+ *
+ * WHAT THIS IS NOT. It is not a permission system and it must never become
+ * one. Lyle can open MONEY, read every number, and act on anything he likes.
+ * What this decides is narrower and more useful: whose TODAY a piece of work
+ * appears on as a thing they personally have to do.
+ *
+ * WHY IT IS SERVER-SIDE. Hiding a card with CSS leaves the badge counting it,
+ * the overflow counting it, and the next screen that reads `needs_you`
+ * counting it — so Lyle would still be told there are nine things needing him
+ * while seeing six. Ownership has to be a property of the work, decided once,
+ * where the work is assembled.
+ *
+ * THE ESCALATION RULE. Back-office work can become operational. Money nobody
+ * has counted is Bray's problem on Tuesday; a customer who cannot receive a
+ * delivery because of it is Lyle's problem today. Ownership therefore answers
+ * with an owner AND a condition under which that owner changes, rather than
+ * pretending the two sides never touch.
+ */
+
+export const OWNERS = { LYLE: 'OPERATOR', BRAY: 'BRAY' };
+
+export const AREAS = {
+  OPERATIONS: 'OPERATIONS',
+  FINANCIAL_BACK_OFFICE: 'FINANCIAL_BACK_OFFICE',
+  SYSTEM_MAINTENANCE: 'SYSTEM_MAINTENANCE',
+  DRIVER_EXECUTION: 'DRIVER_EXECUTION'
+};
+
+/* Default owner per area. DRIVER_EXECUTION never reaches an Operator screen —
+   it is on the phone of the person doing it — and is listed so that the map is
+   the whole truth rather than the part that happens to be rendered. */
+const AREA_OWNER = {
+  OPERATIONS: OWNERS.LYLE,
+  FINANCIAL_BACK_OFFICE: OWNERS.BRAY,
+  SYSTEM_MAINTENANCE: OWNERS.BRAY,
+  DRIVER_EXECUTION: null
+};
+
+/* ---------------------------------------------------------------------------
+   THE MAP.
+
+   Every card type this endpoint can emit appears exactly once. A type that is
+   missing is a type nobody decided about, so `areaOf` treats an unknown type
+   as OPERATIONS and says so — the safe direction, because the worst outcome of
+   guessing wrong here is Lyle seeing one card he could have been spared, and
+   the worst outcome of guessing the other way is money nobody is watching.
+   --------------------------------------------------------------------------- */
+const AREA_BY_TYPE = {
+  /* ---- the customer and the day: Lyle ---- */
+  CUSTOMER_MESSAGE_ACK: AREAS.OPERATIONS,
+  CUSTOMER_MESSAGE_DAY_BEFORE: AREAS.OPERATIONS,
+  CUSTOMER_FOLLOW_UP_DUE: AREAS.OPERATIONS,
+  OBLIGATION_APPROVE_ROUTE: AREAS.OPERATIONS,
+  OBLIGATION_REAPPROVE: AREAS.OPERATIONS,
+  OBLIGATION_THANK_REVIEWER: AREAS.OPERATIONS,
+  OBLIGATION_REVIEW_SERVICE_FOLLOW_UP: AREAS.OPERATIONS,
+  OBLIGATION_MATCH_REVIEWER: AREAS.OPERATIONS,
+  DRIVER_DROPPED_OUT: AREAS.OPERATIONS,
+  DRIVER_NOT_TRAINED: AREAS.OPERATIONS,
+  DRIVER_NOT_PAIRED: AREAS.OPERATIONS,
+  AVAILABILITY_GAP: AREAS.OPERATIONS,
+  BRING_LOAD: AREAS.OPERATIONS,
+  DRIVER_CLOSEOUT_OPEN: AREAS.OPERATIONS,
+  STOP_LEFT_UNFINISHED: AREAS.OPERATIONS,
+  SERVICE_RECOVERY_DUE: AREAS.OPERATIONS,
+  CHECK_TEXTS: AREAS.OPERATIONS,
+
+  /* A PHONE THAT WILL NOT WORK TOMORROW IS LYLE'S, AND THIS IS DELIBERATE.
+     It looks technical, and 5.0H.72's brief puts phone-readiness
+     infrastructure under maintenance. But read the action it actually asks
+     for: "ask Conrad to open HSF once while he has signal." That is a text
+     message to a teenage driver about tomorrow's delivery, and the person who
+     has that relationship is Lyle. Bray owns the machinery that DETECTS it;
+     the conversation it produces is operations. */
+  DRIVER_PHONE_NOT_READY: AREAS.OPERATIONS,
+
+  /* ---- problems a driver reported from the road: Lyle ----
+     These are `exceptions` rows, prefixed PROBLEM_. Access, a cancellation, a
+     reload, an order that changed after the route was approved: every one of
+     them is a decision about a delivery that is happening. */
+  PROBLEM_ACCESS: AREAS.OPERATIONS,
+  PROBLEM_CANCELLATION: AREAS.OPERATIONS,
+  PROBLEM_RELOAD: AREAS.OPERATIONS,
+  PROBLEM_ORDER_CHANGED_AFTER_APPROVAL: AREAS.OPERATIONS,
+  PROBLEM_ORDER_CHANGE_AFFECTS_PLAN: AREAS.OPERATIONS,
+  OBLIGATION_ACKNOWLEDGE: AREAS.OPERATIONS,
+  OBLIGATION_DAY_BEFORE: AREAS.OPERATIONS,
+  OBLIGATION_LONG_DISTANCE_PRICE_REQUIRED: AREAS.OPERATIONS,
+  OBLIGATION_SOURCE_ITEM_CONFLICT: AREAS.OPERATIONS,
+  CUSTOMER_MESSAGE_UPDATE: AREAS.OPERATIONS,
+  DRIVER_PHONE_NEEDS_APPROVAL: AREAS.OPERATIONS,
+
+  /* ---- the money: Bray ---- */
+  /* THESE THREE WERE READING AS OPERATIONS. `PROBLEM_UNPAID`,
+     `PROBLEM_PAYMENT_MISMATCH` and `PROBLEM_PAYMENT_UNVERIFIED` are driver-
+     reported exceptions, so they arrive through the same door as an access
+     problem — and they are money that has not been counted, which is exactly
+     the work the owner moved off Lyle's plate. */
+  PROBLEM_UNPAID: AREAS.FINANCIAL_BACK_OFFICE,
+  PROBLEM_PAYMENT_MISMATCH: AREAS.FINANCIAL_BACK_OFFICE,
+  PROBLEM_PAYMENT_UNVERIFIED: AREAS.FINANCIAL_BACK_OFFICE,
+  MONEY_MISMATCH: AREAS.FINANCIAL_BACK_OFFICE,
+  MONEY_UNPAID: AREAS.FINANCIAL_BACK_OFFICE,
+  PROBLEM_PAYMENT_UNVERIFIED: AREAS.FINANCIAL_BACK_OFFICE,
+  OBLIGATION_VERIFY_PAYMENT: AREAS.FINANCIAL_BACK_OFFICE,
+  OBLIGATION_FOLLOW_UP_UNPAID: AREAS.FINANCIAL_BACK_OFFICE,
+  EMPLOYEE_OWED: AREAS.FINANCIAL_BACK_OFFICE,
+  CASH_WITH_DRIVER: AREAS.FINANCIAL_BACK_OFFICE,
+  EXPENSE_NEEDS_DETAIL: AREAS.FINANCIAL_BACK_OFFICE,
+  MANUAL_RECORD_INCOMPLETE: AREAS.FINANCIAL_BACK_OFFICE,
+  POSSIBLE_DUPLICATE_WORK: AREAS.FINANCIAL_BACK_OFFICE,
+
+  /* ---- the machinery: Bray ---- */
+  OBLIGATION_SOURCE_STALLED: AREAS.SYSTEM_MAINTENANCE,
+  DRIVER_HAS_TWO_PHONES: AREAS.SYSTEM_MAINTENANCE,
+  NOTIFIER_SILENT: AREAS.SYSTEM_MAINTENANCE,
+  BACKUP_OVERDUE: AREAS.SYSTEM_MAINTENANCE,
+
+  /* A PERSON STANDING STILL BELONGS TO WHOEVER SEES IT. Approving a new
+     Operator phone takes one tap and blocks somebody from working until it
+     happens. Assigning it to one owner would mean the other watching a person
+     wait. */
+  OPERATOR_PHONE_NEEDS_APPROVAL: AREAS.OPERATIONS
+};
+
+export function areaOf(type) {
+  return AREA_BY_TYPE[String(type || '')] || AREAS.OPERATIONS;
+}
+
+/* Whether anybody actually decided about this type, as opposed to it landing on
+   Lyle by default. A test walks the endpoint's whole vocabulary against this so
+   that a card type added in a later pass cannot silently become Lyle's. */
+export function isMapped(type) {
+  return Object.prototype.hasOwnProperty.call(AREA_BY_TYPE, String(type || ''));
+}
+
+export const MAPPED_TYPES = Object.freeze(Object.keys(AREA_BY_TYPE));
+
+/* WHEN BACK-OFFICE WORK BECOMES OPERATIONAL.
+ *
+ * Only two things promote a card off Bray's list and onto Lyle's, and both are
+ * about a customer being affected today rather than about the size of a
+ * number:
+ *
+ *   · the card is CRITICAL and names a customer promise that is live now;
+ *   · the machinery is broken in a way that stops the day HSF is running.
+ *
+ * Money that is merely unreconciled never escalates, however old. Conrad's
+ * $590 has been unverified since 5 September and it has not stopped a single
+ * delivery — putting it on Lyle's screen every morning would teach him that
+ * his screen is full of things he cannot act on. */
+function escalates(need) {
+  if (!need) return false;
+  const type = String(need.type || '');
+  if (type === 'OBLIGATION_SOURCE_STALLED' && need.blocks_today === true) return true;
+  if (need.severity === 'CRITICAL' && need.blocks_delivery === true) return true;
+  return false;
+}
+
+/* The owner of one piece of work, and why. Returns the area, the identity that
+   owns it, and whether an escalation moved it. */
+export function ownerOf(need) {
+  const area = areaOf(need && need.type);
+  const base = AREA_OWNER[area] || OWNERS.LYLE;
+  if (base !== OWNERS.LYLE && escalates(need)) {
+    return { area, owner: OWNERS.LYLE, escalated: true, owned_by_default: base };
+  }
+  return { area, owner: base, escalated: false, owned_by_default: base };
+}
+
+/* Stamp a list of needs with ownership. Called once, where the list is built,
+   so that every consumer — the screen, the badge, the overflow count — reads
+   the same answer. */
+export function assignOwnership(needs) {
+  return (needs || []).map((n) => {
+    const o = ownerOf(n);
+    return { ...n, area: o.area, owner: o.owner, owner_escalated: o.escalated };
+  });
+}
+
+/* WHAT THIS IDENTITY IS PERSONALLY ON THE HOOK FOR.
+ *
+ * ADMIN sees everything: it is the break-glass identity and hiding work from it
+ * would be the one case where this map could cost somebody a Saturday.
+ *
+ * An unknown identity also sees everything, for the same reason — a filter that
+ * fails closed on work is a filter that loses work. */
+export function isMine(need, identity) {
+  if (!identity || identity === 'ADMIN') return true;
+  return ownerOf(need).owner === identity;
+}
+
+export function mine(needs, identity) {
+  return assignOwnership(needs).filter((n) => isMine(n, identity));
+}

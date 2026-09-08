@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.71';
+  var OPERATOR_BUILD = 'Operator 5.0H.72';
 
   var state = {
     screen: 'today',
@@ -6635,6 +6635,24 @@
     if (act === 'order-tab') { state.orderTab = id; renderOrders(); return; }
     if (act === 'add-revenue') return openRevenueSheet();
     if (act === 'add-expense') return openExpenseSheet();
+    if (act === 'pay-person') return openPaySheet(id);
+    if (act === 'pay-confirm') {
+      var method = (el('payMethod') || {}).value || '';
+      var amount = ((el('payAmount') || {}).value || '').trim();
+      var reason = ((el('payReason') || {}).value || '').trim();
+      var payload = { compensation_id: id, method: method };
+      if (amount) { payload.amount = amount; payload.reason = reason; }
+      return api('/api/operator/back-office', { method: 'POST', body: { pay: payload } })
+        .then(function (r) {
+          var d = (r && r.data) || {};
+          if (d.already) { toast('That was already recorded as paid.'); }
+          else { toast('Recorded: ' + (d.paid_display || 'paid') + '.'); }
+          closeSheet(); loadBackOffice(); renderPeopleToPay({});
+        }).catch(function (e) {
+          toast((e && e.message) || 'That did not save.');
+        });
+    }
+    if (act === 'cash-received') return confirmCashReceived(id);
     if (act === 'rec-accept') return decideRecommendation(t, true);
     if (act === 'rec-keep') return decideRecommendation(t, false);
     if (act === 'past-delivery') return openPastDeliverySheet(id);
@@ -6894,6 +6912,181 @@
      below the headline is there because something needs reconciling; on a clean
      week it is short.
      --------------------------------------------------------------------------- */
+  /* MARKING SOMEBODY PAID IS A STATEMENT ABOUT THE WORLD, so it is a sheet
+     with a method on it rather than a one-tap toggle. The default amount is
+     what is owed, because that is what usually happened; a different amount is
+     allowed and then it has to say why, so the difference is a decision on the
+     record rather than a discrepancy somebody finds in March. */
+  function openPaySheet(compensationId) {
+    openSheet({ title: 'Mark paid', okLabel: null, body:
+      '<label class="fld"><span>How was it paid?</span>' +
+        '<select id="payMethod">' +
+          '<option value="VENMO">Venmo</option>' +
+          '<option value="CASH">Cash</option>' +
+          '<option value="CHECK">Check</option>' +
+          '<option value="ZELLE">Zelle</option>' +
+          '<option value="OTHER">Other</option>' +
+        '</select></label>' +
+      '<label class="fld"><span>Amount, if it was not the amount owed</span>' +
+        '<input id="payAmount" type="text" inputmode="decimal" placeholder="leave blank for the full amount"></label>' +
+      '<label class="fld"><span>Why the difference?</span>' +
+        '<input id="payReason" type="text" placeholder="only if the amount is different"></label>' +
+      '<button type="button" class="btn btn--primary" data-act="pay-confirm" ' +
+        'data-id="' + esc(compensationId) + '">RECORD THE PAYMENT</button>' +
+      '<p class="sub">This records that a payment happened. HSF never decides ' +
+        'that on its own.</p>' });
+  }
+
+  function confirmCashReceived(custodyId) {
+    api('/api/operator/back-office', { method: 'POST', body: {
+      custody: { settle: custodyId, to: 'OWNER' } } }).then(function (r) {
+      toast((r && r.data && r.data.amount_display)
+        ? r.data.amount_display + ' recorded as received.'
+        : 'Recorded as received.');
+      loadBackOffice();
+    }).catch(function () { toast('That did not save.'); });
+  }
+
+  /* ---- THE BACK OFFICE, ON THE MONEY SCREEN (5.0H.72) --------------------
+
+     The owner asked for MONEY to become Bray's home rather than for a fourth
+     tab, so this is three short sections on a screen that already exists:
+     people to pay, cash that has not reached the business, and what HSF still
+     owes a customer in wood.
+
+     WHAT IT DELIBERATELY IS NOT: a dashboard. There are no charts, no ratios
+     and no profit line, because HSF does not know every cost it has and a
+     confident wrong number is worse than none. Every section answers one
+     question and offers one action. */
+  function loadBackOffice() {
+    api('/api/operator/back-office').then(function (r) {
+      var d = (r && r.data) || {};
+      renderPeopleToPay(d);
+      renderBackOfficeRest(d);
+    }).catch(function () {
+      var b = el('backOfficeBody');
+      /* A section that cannot load says so. It does not render zeros, because
+         a zero here reads as "nobody is owed anything". */
+      if (b) b.innerHTML = '<section class="card"><h2>Back office</h2>' +
+        '<p class="empty">This did not load. It is not saying there is nothing here.</p></section>';
+    });
+  }
+
+  function renderPeopleToPay(d) {
+    var box = el('payBody'); if (!box) return;
+    api('/api/operator/back-office?view=people-to-pay').then(function (r) {
+      var people = ((r && r.data && r.data.people) || []);
+      if (!people.length) {
+        box.innerHTML = '<section class="card"><h2>People to pay</h2>' +
+          '<p class="empty">Nobody is owed anything that HSF knows about.</p></section>';
+        return;
+      }
+      box.innerHTML = '<section class="card">' +
+        '<h2>People to pay</h2>' +
+        '<p class="sub">' + people.length + ' ' + (people.length === 1 ? 'person' : 'people') +
+          ' · ' + esc(r.data.total_owed_display) + ' owed</p>' +
+        people.map(function (p) {
+          return '<div class="rowcard">' +
+            '<p class="rowcard-title">' + esc(String(p.driver_name || '').split(/\s+/)[0]) +
+              ' · ' + esc(p.work_date) + '</p>' +
+            '<p class="sub">' + esc(p.hours_display) + ' hr × ' + esc(p.rate_display) +
+              ' = ' + esc(p.base_display) +
+              (p.bonus_display ? ' + ' + esc(p.bonus_display) + ' bonus' : '') + '</p>' +
+            '<p class="rowcard-strong">OWED ' + esc(p.owed_display) + '</p>' +
+            /* WHERE THE HOURS CAME FROM. A number derived from a day the app
+               watched and a number somebody remembered deserve different
+               confidence, and the person paying should be able to see which
+               one this is. */
+            '<p class="sub">' + (p.from_the_app
+              ? 'From the day the app recorded.'
+              : 'Entered by hand. HSF did not watch this day.') + '</p>' +
+            '<div class="rowcard-actions">' +
+              '<button type="button" class="btn btn--primary" data-act="pay-person" ' +
+                'data-id="' + esc(p.compensation_id) + '">MARK PAID</button>' +
+            '</div>' +
+          '</div>';
+        }).join('') +
+        '<p class="sub">This is what is owed. Nobody is marked paid until you ' +
+          'record a payment.</p>' +
+      '</section>';
+    }).catch(function () {
+      box.innerHTML = '<section class="card"><h2>People to pay</h2>' +
+        '<p class="empty">This did not load. It is not saying nobody is owed.</p></section>';
+    });
+  }
+
+  function renderBackOfficeRest(d) {
+    var box = el('backOfficeBody'); if (!box) return;
+    var html = '';
+
+    var cash = d.cash_with_driver || [];
+    html += '<section class="card"><h2>Cash not yet with HSF</h2>';
+    if (!cash.length) {
+      html += '<p class="empty">No cash is recorded as still being with a driver.</p>';
+    } else {
+      html += cash.map(function (c) {
+        return '<div class="rowcard">' +
+          '<p class="rowcard-title">' + esc(c.amount_display) + ' · ' +
+            esc(String(c.driver_name || 'somebody').split(/\s+/)[0]) + '</p>' +
+          '<p class="sub">' + esc(c.instrument === 'CHECK' ? 'A check' : 'Cash') +
+            ' collected on a delivery. Nobody has recorded it reaching HSF.</p>' +
+          '<div class="rowcard-actions">' +
+            '<button type="button" class="btn btn--primary" data-act="cash-received" ' +
+              'data-id="' + esc(c.id) + '">I HAVE IT</button>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+    }
+    html += '</section>';
+
+    var rec = d.service_recovery || [];
+    if (rec.length) {
+      html += '<section class="card"><h2>Wood HSF still owes</h2>' +
+        rec.map(function (r) {
+          return '<div class="rowcard">' +
+            '<p class="rowcard-title">' + esc(r.what) + '</p>' +
+            '<p class="sub">' + esc(r.reason) + '</p>' +
+            '<p class="sub">' + (r.pricing_treatment === 'COMPLIMENTARY'
+              ? 'Complimentary. No charge, and it is still a delivery to make.'
+              : (r.charge_display ? 'Charging ' + esc(r.charge_display) + '.'
+                                  : 'Price not decided yet.')) + '</p>' +
+            (r.blocked_reason
+              ? '<p class="sub"><strong>' + esc(r.blocked_reason) + '</strong> — it cannot ' +
+                'go on a Saturday until somebody says what it takes up in a truck.</p>'
+              : '') +
+          '</div>';
+        }).join('') +
+      '</section>';
+    }
+
+    /* THREE TOTALS, NEVER SUBTRACTED FROM ONE ANOTHER. */
+    var t = d.totals || {};
+    if (t.revenue) {
+      html += '<section class="card"><h2>Totals</h2>' +
+        '<p class="rowcard-title">' + esc(t.revenue.label) + ': ' +
+          esc(dollars(t.revenue.recognised_cents)) + '</p>' +
+        '<p class="sub">' + esc(dollars(t.revenue.received_cents)) + ' reported collected · ' +
+          esc(dollars(t.revenue.outstanding_cents)) + ' outstanding</p>' +
+        '<p class="rowcard-title">' + esc(t.expenses.label) + ': ' +
+          esc(dollars(t.expenses.total_cents)) + '</p>' +
+        '<p class="sub">' + esc(t.expenses.basis) + '</p>' +
+        '<p class="rowcard-title">' + esc(t.compensation.label) + ': ' +
+          esc(dollars(t.compensation.owed_cents)) + ' owed, ' +
+          esc(dollars(t.compensation.paid_cents)) + ' paid</p>' +
+        '<p class="sub">' + esc(t.compensation.basis) + '</p>' +
+        /* SAID OUT LOUD, because the absence of a profit line is a decision and
+           a reader is entitled to know it was one. */
+        '<p class="sub">' + esc(t.profit_basis) + '</p>' +
+      '</section>';
+    }
+    box.innerHTML = html;
+  }
+
+  function dollars(cents) {
+    var n = Number(cents) || 0;
+    return '$' + (n / 100).toFixed(2);
+  }
+
   function renderMoney() {
     el('main').innerHTML =
       '<div id="moneyHead"><section class="card"><p class="empty">Loading…</p></section></div>' +
@@ -6901,6 +7094,10 @@
       '<h2 class="h">Per driver</h2>' +
       '<div id="driverMoneyBody"><p class="empty">Loading…</p></div>' +
       '<div id="moneyBody"><p class="empty">Loading…</p></div>' +
+      /* PEOPLE TO PAY (5.0H.72). Not a payroll report — a list of people and
+         one button each. Bray should never have to open a report before he can
+         pay somebody. */
+      '<div id="payBody"></div>' +
       /* SPENDING LIVES WITH THE MONEY, and is deliberately small. Two fields,
          no categories, no accounting. It is a note that money left, not a
          ledger. */
@@ -6910,12 +7107,14 @@
         '<button type="button" class="btn btn--primary" data-act="add-expense">+ ADD EXPENSE</button>' +
         '<p class="sub">What HSF has spent that somebody wrote down. This is not a ' +
           'complete cost of doing business, and it is not profit.</p>' +
-      '</section>';
+      '</section>' +
+      '<div id="backOfficeBody"></div>';
     /* Neither answer has arrived yet, so neither may be claimed. */
     state.moneyTotals = null; state.moneyOpen = null; state.moneyOwedDisplay = null;
     loadRevenue();
     loadMoney(state.routeDate);
     loadExpenses();
+    loadBackOffice();
   }
 
   /* THE HEADLINE MUST AGREE WITH THE LIST UNDER IT (5.0H.52, Part 31).

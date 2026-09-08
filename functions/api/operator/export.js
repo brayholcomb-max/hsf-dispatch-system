@@ -68,6 +68,17 @@ const ENTITIES = {
   route_stops: 'SELECT * FROM route_stops ORDER BY route_id, stop_sequence',
   completion_events: 'SELECT * FROM completion_events ORDER BY server_received_at',
   payment_status: 'SELECT * FROM payment_status ORDER BY updated_at',
+  /* 5.0H.72 — THE BACK OFFICE IS EXPORTABLE FROM THE DAY IT EXISTS.
+     Every previous pass that added a table and forgot this one produced audits
+     that reported a confident ZERO for data that was sitting in the database,
+     because an entity the exporter has never heard of answers with an empty
+     list rather than an error. These are registered in the same commit that
+     creates them so that cannot happen again. */
+  employee_work: 'SELECT * FROM employee_work ORDER BY work_date, created_at',
+  employee_compensation: 'SELECT * FROM employee_compensation ORDER BY work_date, created_at',
+  cash_custody: 'SELECT * FROM cash_custody ORDER BY created_at',
+  service_recovery: 'SELECT * FROM service_recovery ORDER BY created_at',
+  supporting_documents: 'SELECT * FROM supporting_documents ORDER BY created_at',
   reconciliation_events: 'SELECT * FROM reconciliation_events ORDER BY created_at',
   exceptions: 'SELECT * FROM exceptions ORDER BY created_at',
   driver_availability: 'SELECT * FROM driver_availability ORDER BY delivery_date',

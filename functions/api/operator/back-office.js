@@ -1,0 +1,431 @@
+/* /api/operator/back-office — the ledger Bray owns.
+ *
+ *   GET                          → everything the back office is on the hook for
+ *   GET ?view=people-to-pay      → just the pay queue
+ *   POST { work: {...} }         → somebody worked (manual, or confirming an app day)
+ *   POST { derive_work: routeId }→ turn a closed day into a work record
+ *   POST { calculate: workId }   → work × rate = owed, as a candidate
+ *   POST { pay: {...} }          → a payment actually happened
+ *   POST { custody: {...} }      → cash moved, or reached the business
+ *   POST { recovery: {...} }     → HSF owes a customer a make-up delivery
+ *
+ * THE DIVIDING LINE THIS FILE DEFENDS: HSF may calculate what is owed for
+ * ever, and may never conclude that anybody was paid. Every `paid` column
+ * below is written only by an explicit statement that a payment happened.
+ */
+
+import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../_lib/http.mjs';
+import { requireOperator } from '../../_lib/guard.mjs';
+import { newId, nowIso, audit, dollarStringFromCents } from '../../_lib/db.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
+import {
+  driverHourlyCents, owedFrom, minutesFrom, duplicateWork, peopleToPay,
+  workWithoutCompensation, cashOutstanding, customerMoneyOpen,
+  openServiceRecovery, backOfficeTotals, deriveWorkFromDayClose, PAY_METHODS
+} from '../../_lib/back-office.mjs';
+
+const ACTOR = 'OPERATOR';
+const money = (c) => dollarStringFromCents(Number(c) || 0);
+
+function centsFrom(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const t = String(raw).replace(/[$,\s]/g, '');
+  if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
+  const [w, f = ''] = t.split('.');
+  return Number(w) * 100 + Number((f + '00').slice(0, 2));
+}
+
+export const onRequestGet = handler(async (context) => {
+  const { denied, actor } = await requireOperator(context); if (denied) return denied;
+  const db = requireDb(context.env);
+  const url = new URL(context.request.url);
+  const view = (url.searchParams.get('view') || '').trim();
+  const from = url.searchParams.get('from') || null;
+  const to = url.searchParams.get('to') || null;
+
+  const owed = await peopleToPay(db);
+  if (view === 'people-to-pay') {
+    return ok({
+      people: owed.map((r) => ({
+        compensation_id: r.id, driver_id: r.driver_id, driver_name: r.driver_name,
+        work_date: r.work_date, minutes: r.minutes,
+        hours_display: (r.minutes / 60).toFixed(2).replace(/\.00$/, ''),
+        rate_display: money(r.hourly_cents),
+        base_display: money(r.base_cents),
+        bonus_display: r.bonus_cents ? money(r.bonus_cents) : null,
+        bonus_reason: r.bonus_reason,
+        owed_display: money(r.still_owed_cents),
+        owed_cents: r.still_owed_cents,
+        /* Said plainly, because a number derived from a hand-typed shift and
+           one derived from a watched day deserve different confidence. */
+        evidence: r.work_evidence || 'STATED',
+        from_the_app: r.work_source === 'APP_DERIVED'
+      })),
+      total_owed_cents: owed.reduce((s, r) => s + r.still_owed_cents, 0),
+      total_owed_display: money(owed.reduce((s, r) => s + r.still_owed_cents, 0)),
+      note: 'Calculated from recorded work. Nobody is paid until a payment is recorded.'
+    });
+  }
+
+  const [dupes, uncalculated, cash, custMoney, recovery, totals] = await Promise.all([
+    duplicateWork(db), workWithoutCompensation(db), cashOutstanding(db),
+    customerMoneyOpen(db), openServiceRecovery(db), backOfficeTotals(db, { from, to })
+  ]);
+
+  return ok({
+    viewer_identity: (actor && actor.identity) || null,
+    totals,
+    people_to_pay: owed.length,
+    people_to_pay_display: money(owed.reduce((s, r) => s + r.still_owed_cents, 0)),
+    work_not_yet_calculated: uncalculated.length,
+    possible_duplicates: dupes.filter((d) => d.likely_duplicate),
+    cash_with_driver: cash.filter((c) => c.held_by_kind === 'DRIVER').map((c) => ({
+      id: c.id, amount_display: money(c.amount_cents), instrument: c.instrument,
+      driver_name: c.driver_name, since: c.created_at, source: c.source
+    })),
+    customer_money_open: custMoney.length,
+    service_recovery_open: recovery.length,
+    service_recovery: recovery.map((r) => ({
+      id: r.id, what: r.custom_description || ((r.quantity || '') + ' × ' + (r.package || '')),
+      reason: r.reason, status: r.status, plannable: r.plannable,
+      blocked_reason: r.blocked_reason, pricing_treatment: r.pricing_treatment,
+      charge_display: r.charge_cents === null || r.charge_cents === undefined
+        ? null : money(r.charge_cents)
+    }))
+  });
+});
+
+export const onRequestPost = handler(async (context) => {
+  const { denied, actor } = await requireOperator(context); if (denied) return denied;
+  const db = requireDb(context.env);
+  const body = (await readJson(context.request)) || {};
+  const ts = nowIso();
+  const who = (actor && actor.identity) || 'operator';
+
+  /* ================================================== somebody worked ===== */
+  if (body.work) {
+    const w = body.work;
+    const driverId = String(w.driver_id || '').trim();
+    if (!driverId) return badRequest('Which person worked?');
+    const driver = await db.prepare(`SELECT id, display_name FROM drivers WHERE id = ?`)
+      .bind(driverId).first();
+    if (!driver) return notFound('No such person');
+
+    const date = String(w.work_date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return badRequest('Which day did they work?');
+
+    const minutes = minutesFrom({
+      startAt: w.start_at, endAt: w.end_at, hours: w.hours, minutes: w.minutes });
+    /* UNKNOWN IS NOT ZERO. A work record with no duration would silently
+       become a $0 wage, which is the most expensive kind of blank. */
+    if (minutes === null) {
+      return badRequest('How long did they work? Either the times, or just the hours.');
+    }
+
+    /* A MANUAL RECORD NEVER CLAIMS TO HAVE BEEN WATCHED. Bray typing "6.5
+       hours" is a true and useful fact, and it is a STATED one. */
+    const source = w.source === 'APP_DERIVED' ? 'APP_DERIVED' : 'MANUAL_CONFIRMED';
+    const evidence = source === 'APP_DERIVED' ? 'OBSERVED' : 'STATED';
+
+    const id = newId('wrk');
+    await db.prepare(
+      `INSERT INTO employee_work (id, driver_id, work_date, work_type, start_at, end_at,
+         minutes, source, evidence, status, notes, data_mode, entered_by, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?, 'RECORDED', ?, 'PRODUCTION', ?, ?, ?)`
+    ).bind(id, driverId, date, String(w.work_type || 'DELIVERY_DRIVER'),
+      w.start_at || null, w.end_at || null, minutes, source, evidence,
+      String(w.notes || '').trim() || null, who, ts, ts).run();
+
+    await audit(db, { actorType: ACTOR, actorId: who, action: 'WORK_RECORDED',
+      entityType: 'employee_work', entityId: id,
+      after: { driver_id: driverId, work_date: date, minutes, source } });
+
+    /* Say immediately if this collides with a day the app already recorded,
+       rather than letting it surface as a surprise at payment time. */
+    const dupes = (await duplicateWork(db)).filter(
+      (d) => d.driver_id === driverId && d.work_date === date && d.likely_duplicate);
+
+    return ok({ work_id: id, saved: true, minutes,
+      hours_display: (minutes / 60).toFixed(2).replace(/\.00$/, ''),
+      source, evidence,
+      possible_duplicate: dupes.length > 0,
+      duplicate_note: dupes.length
+        ? 'The app already recorded a day for this person on this date. Nothing ' +
+          'has been paid on either; choose which one is true before paying.'
+        : null });
+  }
+
+  /* ======================================= a closed day becomes a record === */
+  if (body.derive_work) {
+    const routeId = String(body.derive_work).trim();
+    const d = await deriveWorkFromDayClose(db, { routeId, now: ts, entered_by: who });
+    if (!d.created) {
+      return ok({ created: false, reason: d.reason, why: d.why || null,
+        work_id: d.work_id || null,
+        note: d.reason === 'HOURS_UNKNOWN'
+          ? 'The day closed but HSF cannot say how long it took, so it recorded ' +
+            'nothing rather than a zero.'
+          : null });
+    }
+    const r = d.record;
+    const id = newId('wrk');
+    await db.prepare(
+      `INSERT INTO employee_work (id, driver_id, work_date, work_type, start_at, end_at,
+         minutes, source, evidence, route_id, day_close_id, status, data_mode,
+         entered_by, created_at, updated_at)
+       VALUES (?,?,?, 'DELIVERY_DRIVER', ?,?,?, 'APP_DERIVED', 'OBSERVED', ?,?, 'RECORDED',
+               'PRODUCTION', ?, ?, ?)`
+    ).bind(id, r.driver_id, r.work_date, r.start_at, r.end_at, r.minutes,
+      r.route_id, r.day_close_id, who, ts, ts).run();
+    await audit(db, { actorType: ACTOR, actorId: who, action: 'WORK_DERIVED',
+      entityType: 'employee_work', entityId: id, after: r });
+    return ok({ created: true, work_id: id, minutes: r.minutes,
+      hours_display: (r.minutes / 60).toFixed(2).replace(/\.00$/, '') });
+  }
+
+  /* ============================================ work becomes an amount ==== */
+  if (body.calculate) {
+    const workId = String(body.calculate).trim();
+    const w = await db.prepare(
+      `SELECT w.*, d.display_name AS driver_name FROM employee_work w
+         JOIN drivers d ON d.id = w.driver_id
+        WHERE w.id = ? AND w.status = 'RECORDED'`).bind(workId).first();
+    if (!w) return notFound('No such work record');
+
+    const existing = await db.prepare(
+      `SELECT id FROM employee_compensation
+        WHERE work_id = ? AND status = 'RECORDED' AND data_mode = 'PRODUCTION'`)
+      .bind(workId).first();
+    if (existing) {
+      return ok({ compensation_id: existing.id, already: true,
+        note: 'This work already has a pay record. It has not been counted twice.' });
+    }
+
+    const rate = await driverHourlyCents(db);
+    const bonus = centsFrom(body.bonus) || 0;
+    const adjust = body.adjustment === undefined ? 0 : (centsFrom(body.adjustment) || 0);
+    const { base_cents, owed_cents } = owedFrom({
+      minutes: w.minutes, hourlyCents: rate, bonusCents: bonus, adjustmentCents: adjust });
+
+    const id = newId('cmp');
+    await db.prepare(
+      `INSERT INTO employee_compensation (id, driver_id, work_id, work_date, minutes,
+         hourly_cents, base_cents, bonus_cents, bonus_reason, adjustment_cents,
+         adjustment_reason, owed_cents, payment_status, source, status, data_mode,
+         entered_by, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'OWED', 'SYSTEM_DERIVED', 'RECORDED', 'PRODUCTION',
+               ?, ?, ?)`
+    ).bind(id, w.driver_id, workId, w.work_date, w.minutes, rate, base_cents,
+      bonus, String(body.bonus_reason || '').trim() || null, adjust,
+      String(body.adjustment_reason || '').trim() || null, owed_cents, who, ts, ts).run();
+
+    await audit(db, { actorType: ACTOR, actorId: who, action: 'COMPENSATION_CALCULATED',
+      entityType: 'employee_compensation', entityId: id,
+      after: { work_id: workId, minutes: w.minutes, hourly_cents: rate, owed_cents } });
+
+    return ok({ compensation_id: id, driver_name: w.driver_name, work_date: w.work_date,
+      hours_display: (w.minutes / 60).toFixed(2).replace(/\.00$/, ''),
+      rate_display: money(rate), base_display: money(base_cents),
+      bonus_display: bonus ? money(bonus) : null,
+      owed_display: money(owed_cents), owed_cents,
+      note: 'This is what is owed. Nobody is paid until a payment is recorded.' });
+  }
+
+  /* ================================================ a payment happened ==== */
+  if (body.pay) {
+    const p = body.pay;
+    const compId = String(p.compensation_id || '').trim();
+    const c = await db.prepare(
+      `SELECT * FROM employee_compensation WHERE id = ? AND status = 'RECORDED'`)
+      .bind(compId).first();
+    if (!c) return notFound('No such pay record');
+    if (c.paid_cents !== null && c.paid_cents !== undefined) {
+      return ok({ compensation_id: compId, already: true,
+        paid_display: money(c.paid_cents), paid_at: c.paid_at,
+        note: 'That was already recorded as paid. It has not been paid twice.' });
+    }
+
+    /* The amount actually handed over, which may differ from what was owed and
+       is never assumed to equal it. */
+    const paid = p.amount === undefined || p.amount === null || p.amount === ''
+      ? c.owed_cents : centsFrom(p.amount);
+    if (paid === null || paid < 0) return badRequest('How much was actually paid?');
+    const method = String(p.method || '').trim().toUpperCase();
+    if (method && !PAY_METHODS.includes(method)) {
+      return badRequest('Unknown method. Use one of: ' + PAY_METHODS.join(', ') + '.');
+    }
+    const differs = paid !== c.owed_cents;
+    const reason = String(p.reason || '').trim();
+    if (differs && !reason) {
+      return badRequest('That is not the amount owed. Say why, so the difference ' +
+        'is a decision rather than a discrepancy.');
+    }
+    const paidAt = String(p.paid_at || '').trim() || businessToday();
+
+    await db.prepare(
+      `UPDATE employee_compensation
+          SET paid_cents = ?, paid_at = ?, paid_method = ?, paid_note = ?,
+              payment_status = ?, verified_by = ?, updated_at = ?
+        WHERE id = ?`
+    ).bind(paid, paidAt, method || null, reason || null,
+      paid >= c.owed_cents ? 'PAID' : 'PARTIAL', who, ts, compId).run();
+
+    await audit(db, { actorType: ACTOR, actorId: who, action: 'COMPENSATION_PAID',
+      entityType: 'employee_compensation', entityId: compId,
+      before: { owed_cents: c.owed_cents, payment_status: c.payment_status },
+      after: { paid_cents: paid, paid_at: paidAt, method, reason } });
+
+    return ok({ compensation_id: compId, paid: true, paid_display: money(paid),
+      owed_display: money(c.owed_cents), paid_at: paidAt, method: method || null,
+      status: paid >= c.owed_cents ? 'PAID' : 'PARTIAL' });
+  }
+
+  /* ==================================================== cash moved ======== */
+  if (body.custody) {
+    const k = body.custody;
+
+    /* A handoff is a NEW row that settles the old one, never an edit. "Who had
+       it on the 5th" has to stay answerable in March. */
+    if (k.settle) {
+      const row = await db.prepare(
+        `SELECT * FROM cash_custody WHERE id = ? AND status = 'OPEN'`)
+        .bind(String(k.settle)).first();
+      if (!row) return notFound('No open custody record with that id');
+      const toKind = String(k.to || 'OWNER').toUpperCase();
+      if (!['OWNER', 'DEPOSITED'].includes(toKind)) {
+        return badRequest('Cash moves to OWNER or DEPOSITED.');
+      }
+      const id = newId('csh');
+      await db.batch([
+        db.prepare(
+          `INSERT INTO cash_custody (id, amount_cents, instrument, revenue_entry_id,
+             route_stop_id, order_id, held_by_kind, held_by_identity, handed_over_at,
+             received_by, source, status, supersedes_id, notes, data_mode, entered_by,
+             created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?, 'MANUAL_CONFIRMED', ?, ?, ?, 'PRODUCTION', ?, ?, ?)`
+        ).bind(id, row.amount_cents, row.instrument, row.revenue_entry_id,
+          row.route_stop_id, row.order_id, toKind,
+          toKind === 'OWNER' ? who : null,
+          String(k.at || '').trim() || ts, who,
+          toKind === 'DEPOSITED' ? 'SETTLED' : 'OPEN',
+          row.id, String(k.notes || '').trim() || null, who, ts, ts),
+        db.prepare(`UPDATE cash_custody SET status = 'SETTLED', updated_at = ? WHERE id = ?`)
+          .bind(ts, row.id)
+      ]);
+      await audit(db, { actorType: ACTOR, actorId: who, action: 'CASH_HANDED_OVER',
+        entityType: 'cash_custody', entityId: id,
+        before: { from: row.held_by_kind, amount_cents: row.amount_cents },
+        after: { to: toKind } });
+      return ok({ custody_id: id, moved: true, to: toKind,
+        amount_display: money(row.amount_cents) });
+    }
+
+    const amount = centsFrom(k.amount);
+    if (amount === null || amount <= 0) return badRequest('How much cash?');
+    const kind = String(k.held_by_kind || 'DRIVER').toUpperCase();
+    if (!['DRIVER', 'OWNER', 'DEPOSITED', 'UNKNOWN'].includes(kind)) {
+      return badRequest('Who has it? DRIVER, OWNER, DEPOSITED or UNKNOWN.');
+    }
+    const id = newId('csh');
+    await db.prepare(
+      `INSERT INTO cash_custody (id, amount_cents, instrument, revenue_entry_id,
+         route_stop_id, order_id, held_by_kind, held_by_driver_id, held_by_identity,
+         source, status, notes, data_mode, entered_by, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?, 'OPEN', ?, 'PRODUCTION', ?, ?, ?)`
+    ).bind(id, amount, String(k.instrument || 'CASH').toUpperCase(),
+      k.revenue_entry_id || null, k.route_stop_id || null, k.order_id || null,
+      kind, kind === 'DRIVER' ? (k.driver_id || null) : null,
+      kind === 'OWNER' ? who : null,
+      k.source === 'APP_DERIVED' ? 'APP_DERIVED' : 'MANUAL_CONFIRMED',
+      String(k.notes || '').trim() || null, who, ts, ts).run();
+    await audit(db, { actorType: ACTOR, actorId: who, action: 'CASH_RECORDED',
+      entityType: 'cash_custody', entityId: id,
+      after: { amount_cents: amount, held_by_kind: kind } });
+    return ok({ custody_id: id, saved: true, amount_display: money(amount), held_by: kind });
+  }
+
+  /* ============================================== HSF owes wood =========== */
+  if (body.recovery) {
+    const r = body.recovery;
+    const reason = String(r.reason || '').trim();
+    if (!reason) return badRequest('Why does HSF owe this customer a delivery?');
+
+    const hasPackage = r.package && Number(r.quantity) > 0;
+    const hasCustom = String(r.custom_description || '').trim();
+    if (!hasPackage && !hasCustom) {
+      return badRequest('What is owed? A package and a quantity, or a description ' +
+        'such as "220 large sticks".');
+    }
+
+    /* PRICING IS EXPLICIT OR IT IS UNRESOLVED. A make-good with no stated
+       treatment is not quietly free and not quietly full price. */
+    const treatment = String(r.pricing_treatment || 'UNRESOLVED').toUpperCase();
+    const allowed = ['UNRESOLVED', 'STANDARD', 'PERCENT_DISCOUNT', 'DOLLAR_DISCOUNT',
+      'CUSTOM_PRICE', 'COMPLIMENTARY'];
+    if (!allowed.includes(treatment)) return badRequest('Unknown pricing treatment.');
+    /* AN UNREADABLE AMOUNT IS NOT AN ABSENT ONE.
+
+       `centsFrom` returns null both for "nothing was said" and for "-5.00",
+       because the pattern only accepts digits. Folding those together meant a
+       negative charge was quietly accepted as an unresolved one — the discount
+       floor this pass promised, defeated by a parser. They are separated here:
+       a value that was supplied and cannot be read is refused by name. */
+    let charge = null;
+    if (r.charge !== undefined && r.charge !== null && String(r.charge).trim() !== '') {
+      charge = centsFrom(r.charge);
+      if (charge === null) {
+        return badRequest('That charge cannot be read as an amount. A discount ' +
+          'can take a price to zero and no further, so a negative or malformed ' +
+          'number is refused rather than treated as "not decided yet".');
+      }
+    }
+    /* Complimentary means $0 charged. It does not mean $0 of work. */
+    if (treatment === 'COMPLIMENTARY') charge = 0;
+    if (charge !== null && charge < 0) return badRequest('A charge cannot be negative.');
+
+    /* LOAD SIZE IS NOT GUESSED. Without it the obligation is still recorded —
+       forgetting it is the real risk — and the planner is told, in words, that
+       it cannot size the load. */
+    const load = r.load_equivalent_juniors === undefined || r.load_equivalent_juniors === null
+      ? null : Number(r.load_equivalent_juniors);
+    if (load !== null && !(load > 0)) return badRequest('A load equivalent has to be positive.');
+
+    const id = newId('rec');
+    await db.prepare(
+      `INSERT INTO service_recovery (id, customer_id, original_order_id, original_date,
+         reason, package, quantity, custom_description, custom_quantity, custom_unit,
+         load_equivalent_juniors, load_evidence, charge_cents, pricing_treatment,
+         requested_date, due_by, status, notes, data_mode, entered_by, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'OPEN', ?, 'PRODUCTION', ?, ?, ?)`
+    ).bind(id, r.customer_id || null, r.original_order_id || null,
+      String(r.original_date || '').trim() || null, reason,
+      hasPackage ? String(r.package).toUpperCase() : null,
+      hasPackage ? Number(r.quantity) : null,
+      hasCustom || null,
+      Number(r.custom_quantity) > 0 ? Number(r.custom_quantity) : null,
+      String(r.custom_unit || '').trim() || null,
+      load, load === null ? null : String(r.load_evidence || 'ESTIMATED').toUpperCase(),
+      charge, treatment,
+      String(r.requested_date || '').trim() || null,
+      String(r.due_by || '').trim() || null,
+      String(r.notes || '').trim() || null, who, ts, ts).run();
+
+    await audit(db, { actorType: ACTOR, actorId: who, action: 'SERVICE_RECOVERY_OPENED',
+      entityType: 'service_recovery', entityId: id,
+      after: { reason, treatment, charge_cents: charge, load } });
+
+    return ok({ service_recovery_id: id, saved: true,
+      what: hasCustom || (r.quantity + ' × ' + r.package),
+      pricing_treatment: treatment,
+      charge_display: charge === null ? null : money(charge),
+      plannable: load !== null,
+      blocked_reason: load === null ? 'LOAD SIZE NEEDS CONFIRMATION' : null,
+      note: load === null
+        ? 'Recorded so it cannot be forgotten. It cannot be put on a Saturday ' +
+          'until somebody says what it takes up in a truck.'
+        : null });
+  }
+
+  return badRequest('Nothing to do. Send work, derive_work, calculate, pay, custody ' +
+    'or recovery.');
+});

@@ -11,11 +11,26 @@
    less than one filed under the wrong heading.
 
    Categories can come later, from real entries. Guessing the taxonomy first and
-   asking Harlan to maintain it is how a simple thing stops being used. */
+   asking Harlan to maintain it is how a simple thing stops being used.
+
+   5.0H.72 KEPT THAT PROMISE AND ADDED A SECOND DOOR.
+     POST { id, details: {...} }  → vendor, category, method, business date,
+                                    receipt reference, notes.
+   Every one of them is optional, none of them may be supplied to save an
+   expense, and they are collected AFTER the save or behind MORE DETAILS. A $42
+   tank of gas must never become a twelve-field form. They may also be passed
+   on the first POST for a caller that already knows them — the importer does —
+   but nothing asks a person for them up front.
+
+   ONE CATEGORY IS REFUSED: employee compensation. It has its own ledger, with
+   hours, a rate and a payment fact, and typing Conrad's $104 in here produces a
+   number no work record explains and double-counts the moment the ledger pays
+   it properly. */
 
 import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit, dollarStringFromCents } from '../../_lib/db.mjs';
+import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_REFUSED, PAY_METHODS } from '../../_lib/back-office.mjs';
 
 const OPERATOR_ACTOR = 'OPERATOR';
 
@@ -28,6 +43,48 @@ export function expenseCents(raw) {
   if (!t || !/^\d+(\.\d{1,2})?$/.test(t)) return null;
   const [whole, frac = ''] = t.split('.');
   return Number(whole) * 100 + Number((frac + '00').slice(0, 2));
+}
+
+/* The optional half. Returns { ok } or { error } — never a partial write, so
+   an unusable category cannot silently land next to a good vendor. */
+function readDetails(d) {
+  const out = {};
+  if (d.vendor !== undefined) {
+    const v = String(d.vendor || '').trim();
+    out.vendor = v ? v.slice(0, 120) : null;
+  }
+  if (d.category !== undefined) {
+    const c = String(d.category || '').trim().toUpperCase();
+    if (c === EXPENSE_CATEGORY_REFUSED) {
+      return { error: 'Employee pay is not an expense entry. It has its own ' +
+        'record with hours and a rate, so it can be checked and cannot be paid twice.' };
+    }
+    if (c && !EXPENSE_CATEGORIES.includes(c)) {
+      return { error: 'Unknown category. Use one of: ' + EXPENSE_CATEGORIES.join(', ') +
+        ' — or leave it out, which is always allowed.' };
+    }
+    out.category = c || null;
+  }
+  if (d.payment_method !== undefined) {
+    const m = String(d.payment_method || '').trim().toUpperCase();
+    if (m && !PAY_METHODS.includes(m)) {
+      return { error: 'Unknown payment method. Use one of: ' + PAY_METHODS.join(', ') + '.' };
+    }
+    out.payment_method = m || null;
+  }
+  if (d.business_date !== undefined) {
+    const b = String(d.business_date || '').trim();
+    if (b && !/^\d{4}-\d{2}-\d{2}$/.test(b)) {
+      return { error: 'The business date should look like 2026-09-12.' };
+    }
+    out.business_date = b || null;
+  }
+  if (d.document_id !== undefined) out.document_id = String(d.document_id || '').trim() || null;
+  if (d.notes !== undefined) {
+    const n = String(d.notes || '').trim();
+    out.notes = n ? n.slice(0, 1000) : null;
+  }
+  return { ok: out };
 }
 
 export const onRequestGet = handler(async (context) => {
@@ -59,7 +116,16 @@ export const onRequestGet = handler(async (context) => {
       was_display: r.original_amount_cents === null || r.original_amount_cents === undefined
         ? null : dollarStringFromCents(r.original_amount_cents),
       void_reason: r.void_reason,
-      entered_by: r.created_by
+      entered_by: r.created_by,
+      /* Shown so a missing receipt is visible later. It never blocked the save
+         and it does not block anything now. */
+      business_date: r.business_date || null,
+      vendor: r.vendor || null,
+      category: r.category || null,
+      payment_method: r.payment_method || null,
+      document_id: r.document_id || null,
+      has_document: !!r.document_id,
+      notes: r.notes || null
     })),
     total_cents: total,
     total_display: dollarStringFromCents(total),
@@ -78,6 +144,27 @@ export const onRequestPost = handler(async (context) => {
   const body = (await readJson(context.request)) || {};
   const ts = nowIso();
   const who = (actor && actor.identity) || 'operator';
+
+  /* ---- add the optional half, after the fact ---- */
+  if (body.id && body.details) {
+    const row = await db.prepare(`SELECT * FROM expenses WHERE id = ?`).bind(body.id).first();
+    if (!row) return notFound('No such expense');
+    if (row.status === 'VOID') return badRequest('That expense was voided.');
+    const parsed = readDetails(body.details === true ? {} : (body.details || {}));
+    if (parsed.error) return badRequest(parsed.error);
+    const d = parsed.ok;
+    const keys = Object.keys(d);
+    if (!keys.length) return badRequest('Nothing to add.');
+    /* Detail is not a correction: the amount and the description are untouched,
+       so `status` stays RECORDED and no original is stamped. */
+    await db.prepare(
+      `UPDATE expenses SET ` + keys.map((k) => k + ' = ?').join(', ') +
+      `, updated_at = ? WHERE id = ?`
+    ).bind(...keys.map((k) => d[k]), ts, body.id).run();
+    await audit(db, { actorType: OPERATOR_ACTOR, actorId: who, action: 'EXPENSE_DETAILED',
+      entityType: 'expense', entityId: body.id, after: d });
+    return ok({ id: body.id, detailed: true, ...d });
+  }
 
   /* ---- correct one ---- */
   if (body.id && body.correct) {
@@ -166,18 +253,27 @@ export const onRequestPost = handler(async (context) => {
       note: 'That one was just entered. It has not been counted twice.' });
   }
 
+  /* Optional detail may ride along for a caller that already has it. Nothing
+     asks a person for any of it before the save. */
+  const parsed = readDetails(body);
+  if (parsed.error) return badRequest(parsed.error);
+  const extra = parsed.ok;
+
   const id = newId('exp');
   const occurred = String(body.occurred_at || '').trim() || ts;
   await db.prepare(
     `INSERT INTO expenses (id, amount_cents, description, occurred_at, source, status,
-                           data_mode, created_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'OPERATOR', 'RECORDED', 'PRODUCTION', ?, ?, ?)`
-  ).bind(id, amount, description, occurred, who, ts, ts).run();
+                           data_mode, created_by, created_at, updated_at,
+                           business_date, vendor, category, payment_method, document_id, notes)
+     VALUES (?, ?, ?, ?, 'OPERATOR', 'RECORDED', 'PRODUCTION', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(id, amount, description, occurred, who, ts, ts,
+    extra.business_date ?? null, extra.vendor ?? null, extra.category ?? null,
+    extra.payment_method ?? null, extra.document_id ?? null, extra.notes ?? null).run();
 
   await audit(db, { actorType: OPERATOR_ACTOR, actorId: who, action: 'EXPENSE_RECORDED',
     entityType: 'expense', entityId: id,
     after: { amount_cents: amount, description, occurred_at: occurred } });
 
   return ok({ id, saved: true, amount_display: dollarStringFromCents(amount),
-    description, occurred_at: occurred });
+    description, occurred_at: occurred, ...extra });
 });

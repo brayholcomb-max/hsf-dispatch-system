@@ -27,6 +27,7 @@ import { driverGuard } from '../../_lib/auth.mjs';
 import { newId, nowIso } from '../../_lib/db.mjs';
 import { closeRefusal, recordedLate, dayCloseFor } from '../../_lib/day-close.mjs';
 import { deriveRoute } from '../operator/learning.js';
+import { deriveWorkFromDayClose } from '../../_lib/back-office.mjs';
 
 export const onRequestGet = handler(async (context) => {
   const db = requireDb(context.env);
@@ -160,9 +161,81 @@ export const onRequestPost = handler(async (context) => {
     await deriveRoute(db, routeId);
   } catch (e) { /* the day is closed; evidence can be derived again later */ }
 
+  /* ---- AND IT FEEDS THE BACK OFFICE (5.0H.72, Phase 20) -------------------
+   *
+   * The driver has just told HSF who he is, when he left the barn and that he
+   * is finished. Asking Bray to type that in again on Sunday, from memory,
+   * would be the app failing at the one thing it is for.
+   *
+   * TWO THINGS IT REFUSES TO DO:
+   *   · derive hours from a day closed on a LATER date. Conrad closed the 5th
+   *     on the 6th; that is a real confirmation and a useless clock, and using
+   *     it would say he worked twenty-six hours.
+   *   · decide that anybody was paid. It creates the work record. What that is
+   *     worth, and whether it was handed over, stay separate statements.
+   *
+   * It is also strictly best-effort: a back office that cannot be written must
+   * never stop a driver finishing his day at the barn. */
+  let workDerived = null;
+  try {
+    const d = await deriveWorkFromDayClose(db, { routeId, now: receivedAt, entered_by: 'FINISH_DAY' });
+    if (d.created) {
+      const r = d.record;
+      const workId = newId('wrk');
+      await db.prepare(
+        `INSERT INTO employee_work (id, driver_id, work_date, work_type, start_at, end_at,
+           minutes, source, evidence, route_id, day_close_id, status, data_mode,
+           entered_by, created_at, updated_at)
+         VALUES (?,?,?, 'DELIVERY_DRIVER', ?,?,?, 'APP_DERIVED', 'OBSERVED', ?,?, 'RECORDED',
+                 'PRODUCTION', 'FINISH_DAY', ?, ?)`
+      ).bind(workId, r.driver_id, r.work_date, r.start_at, r.end_at, r.minutes,
+        r.route_id, r.day_close_id, receivedAt, receivedAt).run();
+      workDerived = { work_id: workId, minutes: r.minutes };
+    }
+  } catch (e) { /* never block the close */ }
+
+  /* CASH THE DRIVER IS STILL CARRYING. `money_handoff` is what he actually
+     said at the return, and an EXCEPTION means the money did not change hands.
+     Recording it as custody is what turns "he still has it" from something
+     somebody has to remember into something the back office is holding open. */
+  try {
+    const { results: cashStops = [] } = await db.prepare(
+      `SELECT s.id AS route_stop_id, s.order_id,
+              COALESCE(p.verified_amount_cents, s.finalized_amount_cents, o.amount_due_cents) AS cents
+         FROM route_stops s
+         JOIN orders o ON o.id = s.order_id
+         LEFT JOIN payment_status p ON p.route_stop_id = s.id
+        WHERE s.route_id = ?
+          AND UPPER(COALESCE(p.method, '')) IN ('CASH','CHECK')
+          AND COALESCE(p.custody_state, '') <> 'WITH_OWNER'`
+    ).bind(routeId).all();
+    for (const c of cashStops) {
+      const cents = Number(c.cents);
+      /* UNKNOWN IS NOT ZERO. A cash stop with no amount anybody recorded is a
+         question for Bray, not a $0 custody row. */
+      if (!Number.isFinite(cents) || cents <= 0) continue;
+      const already = await db.prepare(
+        `SELECT id FROM cash_custody WHERE route_stop_id = ? AND status = 'OPEN'`)
+        .bind(c.route_stop_id).first();
+      if (already) continue;
+      await db.prepare(
+        `INSERT INTO cash_custody (id, amount_cents, instrument, route_stop_id, order_id,
+           held_by_kind, held_by_driver_id, source, status, notes, data_mode,
+           entered_by, created_at, updated_at)
+         VALUES (?, ?, 'CASH', ?, ?, 'DRIVER', ?, 'APP_DERIVED', 'OPEN', ?, 'PRODUCTION',
+                 'FINISH_DAY', ?, ?)`
+      ).bind(newId('csh'), cents, c.route_stop_id, c.order_id, route.driver_id,
+        'Collected on the day. Recorded at FINISH DAY, before anybody handed it over.',
+        receivedAt, receivedAt).run();
+    }
+  } catch (e) { /* never block the close */ }
+
   return ok({
     recorded: true, duplicate: false, route_id: routeId, close,
     recorded_late: late,
+    /* Reported so the Driver's own screen never has to mention it. This is a
+       back-office consequence of finishing, not a thing the driver did. */
+    work_recorded: workDerived,
     says: late
       ? 'Recorded. This closes ' + route.route_date + ', and it is marked as ' +
         'confirmed afterwards rather than on the day.'

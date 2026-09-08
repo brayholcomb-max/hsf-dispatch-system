@@ -321,8 +321,12 @@ export const onRequestPost = handler(async (context) => {
     /* 5.0H.13: a tip is recorded here so it can be SHOWN and deliberately kept
        out of every HSF figure. It is the driver's money; the app's job is to
        stop it being counted as HSF revenue by accident. */
-    `INSERT INTO payment_status (route_stop_id, method, verified_amount_cents, reconciliation_status, custody_state, custody_updated_at, tip_cents, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    /* 5.0H.72: verified_by / verified_at. A verified amount with nobody's name
+       on it cannot be questioned later, and reconciliation is now a named
+       person's job. They are written only when an amount is actually
+       verified — a row that stays unverified stays unattributed. */
+    `INSERT INTO payment_status (route_stop_id, method, verified_amount_cents, reconciliation_status, custody_state, custody_updated_at, tip_cents, updated_at, verified_by, verified_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(route_stop_id) DO UPDATE SET
        method = COALESCE(excluded.method, payment_status.method),
        verified_amount_cents = excluded.verified_amount_cents,
@@ -330,7 +334,9 @@ export const onRequestPost = handler(async (context) => {
        custody_state = excluded.custody_state,
        custody_updated_at = excluded.custody_updated_at,
        tip_cents = excluded.tip_cents,
-       updated_at = excluded.updated_at`
+       updated_at = excluded.updated_at,
+       verified_by = excluded.verified_by,
+       verified_at = excluded.verified_at`
   /* A RESOLVED UNPAID MUST STOP SAYING UNPAID.
 
      The method stayed 'UNPAID' after the Operator recorded a later payment or
@@ -344,7 +350,14 @@ export const onRequestPost = handler(async (context) => {
     body.tip_cents === undefined || body.tip_cents === null
       ? (current ? Number(current.tip_cents || 0) : 0)
       : Math.max(0, Number(body.tip_cents) || 0),
-    ts).run();
+    ts,
+    /* Only an actual verification is attributed. An amount that is still NULL
+       has not been checked by anybody, and saying otherwise would be the whole
+       failure this column exists to prevent. */
+    amount === null || amount === undefined ? (current ? current.verified_by : null)
+      : ((actor && actor.identity) || 'operator'),
+    amount === null || amount === undefined ? (current ? current.verified_at : null) : ts
+  ).run();
 
   /* Append-only: the previous state is preserved as history, not overwritten. */
   await db.prepare(
