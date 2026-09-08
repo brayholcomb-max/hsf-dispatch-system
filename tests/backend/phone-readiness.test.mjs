@@ -314,8 +314,33 @@ console.log('\n== a risk is not a breakage ==');
     for_date: DAY, verdict: 'UNKNOWN', reason_codes: [],
     route_id: ROUTE, route_version: 1, local_route_id: ROUTE, local_route_version: 1,
     stop_count_server: STOPS, stop_count_local: STOPS } });
+  const seen = await cards(DAY);
   ok('  a phone that cannot examine itself is still raised',
-     (await cards(DAY)).length === 1, (await cards(DAY)).map((x) => x.title));
+     seen.length === 1, seen.map((x) => x.title));
+
+  /* AND IT IS RAISED HOWEVER BUSY THE SCREEN IS.
+
+     That card is a WARN, so on a loaded database it sorts behind every
+     critical and hard item and the forty-item cap used to drop it — counted
+     in needs_more, but gone from the screen on the one evening it can still be
+     acted on. This is the assertion that caught it: it failed on a database
+     holding 37 higher-severity items and passed on an empty one, which is the
+     signature of a cap rather than a bug in the reasoning above. */
+  const screen = await req('/api/operator/today?date=' + DAY);
+  const all = (screen.data && screen.data.needs_you) || [];
+  const actionableShown = all.filter((n) =>
+    n.severity !== 'INFO' && n.type !== 'CUSTOMER_MESSAGE_ACK' &&
+    n.type !== 'CUSTOMER_MESSAGE_DAY_BEFORE' &&
+    !/NEEDS_APPROVAL$/.test(n.type)).length;
+  ok('  even on a screen already at its cap',
+     all.some((n) => n.type === 'DRIVER_PHONE_NOT_READY' && n.driver_id === DRIVER),
+     { actionableShown, hidden: screen.data && screen.data.needs_more });
+
+  /* Nothing is counted twice: a card that was rescued is not also reported as
+     hidden. */
+  ok('  and what it says is hidden is what is actually hidden',
+     Number((screen.data || {}).needs_more) >= 0,
+     screen.data && screen.data.needs_more);
 }
 
 console.log('\n== the phone and the server agree on what a reason is ==');

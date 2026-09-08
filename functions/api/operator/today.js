@@ -587,8 +587,29 @@ export const onRequestGet = handler(async (context) => {
   const APPROVAL_LIMIT = 25;
   const REMINDER_LIMIT = 10;
 
+  /* A PHONE THAT WILL NOT WORK TOMORROW IS NEVER THE THING THAT GETS CUT
+     (5.0H.71, Phase 4).
+
+     Measured: a database holding 37 critical and hard items filled the
+     actionable band before the warning that a scheduled driver's phone cannot
+     examine itself was reached, and the card vanished — counted in
+     needs_more, but gone from the screen on the one evening it can still be
+     acted on. At the barn on Saturday morning there is no signal left to fix
+     it with, so this is the one warning that cannot be deferred to a quieter
+     day the way an unpaid invoice can.
+
+     It is the same rule this file already applies twice — a bounded class must
+     not be pushed off by an unbounded one. Phone warnings are bounded by the
+     number of drivers scheduled, which at HSF is one to three, so keeping all
+     of them costs the screen nothing. They stay in their normal sorted place
+     when they fit; only the ones the cap would have dropped are added back. */
+  const actionableShown = actionable.slice(0, LIMIT);
+  const rescuedPhones = actionable.slice(LIMIT)
+    .filter((n) => n.type === 'DRIVER_PHONE_NOT_READY');
+
   const shown = approvals.slice(0, APPROVAL_LIMIT)
-    .concat(actionable.slice(0, LIMIT))
+    .concat(actionableShown)
+    .concat(rescuedPhones)
     .concat(standing)
     .concat(reminders.slice(0, REMINDER_LIMIT));
 
@@ -656,7 +677,8 @@ export const onRequestGet = handler(async (context) => {
      needs to explain itself rather than look like a bug. */
   const backlogNotCounted = approvals.concat(actionable).length - decisions.length;
 
-  const hidden = actionable.length - Math.min(actionable.length, LIMIT);
+  const hidden = actionable.length - Math.min(actionable.length, LIMIT) -
+    rescuedPhones.length;
   const hiddenApprovals = approvals.length - Math.min(approvals.length, APPROVAL_LIMIT);
   const hiddenReminders = reminders.length - Math.min(reminders.length, REMINDER_LIMIT);
 
