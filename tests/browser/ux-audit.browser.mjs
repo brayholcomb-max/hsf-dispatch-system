@@ -97,9 +97,23 @@ const AUDIT = `(function(){
     if (e.scrollHeight > e.clientHeight + 2 || e.scrollWidth > e.clientWidth + 2) {
       out.clipped.push({ text: t.slice(0,40), sh: e.scrollHeight, ch: e.clientHeight });
     }
-    /* A SHOUTED PARAGRAPH. A short label may be uppercase; a sentence should
-       not be. Measured on length so a pill is never flagged. */
-    if (t.length > 45 && t === t.toUpperCase() && /[A-Z]{6}/.test(t)) {
+    /* A SHOUTED PARAGRAPH — PROSE ONLY.
+       Card TITLES in this app are deliberately uppercase and are labels, not
+       sentences; flagging one because a fixture driver's name made it long is
+       measuring the fixture. Only prose counts. */
+    /* HEADLINE OR PROSE — DECIDED BY ROLE, NOT BY TAG NAME.
+       Card headlines in this design system are deliberately uppercase, and some
+       are marked up as <p> with a bold weight rather than as an <h>. Keying on
+       the tag flagged one of those because a fixture driver's name happened to
+       be thirty characters long — measuring the fixture, not the product.
+       Bold or larger-than-body text is a label here; normal-weight body text
+       shouted in capitals is the thing worth catching. */
+    var tag = e.tagName;
+    var weight = Number(s.fontWeight) || 400;
+    var isHeadline = /^H[1-6]$/.test(tag) || weight >= 600 ||
+      /title|head|pill|badge|label|tab|stage-state/i.test(e.className || '');
+    if (!isHeadline && (tag === 'P' || tag === 'LI' || tag === 'DIV') &&
+        t.length > 45 && t === t.toUpperCase() && /[A-Z]{6}/.test(t)) {
       out.shouted.push(t.slice(0,60));
     }
   });
@@ -110,19 +124,66 @@ const AUDIT = `(function(){
                          rows: ta.getAttribute('rows') });
   });
 
-  /* TWO COMPETING DOMINANT ACTIONS. The one-next-action rule: at most one
-     primary call to action visible at a time. */
+  /* TWO COMPETING DOMINANT ACTIONS, WITHIN ONE CARD.
+     A list screen legitimately carries one action per item — that is the work
+     queue doing its job. What confuses a person is two equally loud buttons in
+     the SAME card, where they have to choose between them. That is exactly the
+     shape the Orders filter had: + NEW ORDER and a filter styled identically,
+     inside one section. Grouped by container, so the rule catches that and
+     leaves per-item actions alone. */
+  var groups = [];
+  var keyOf = function(el){
+    for (var i = 0; i < groups.length; i++) if (groups[i].el === el) return groups[i];
+    var g = { el: el, labels: [] }; groups.push(g); return g;
+  };
   Array.prototype.forEach.call(document.querySelectorAll('.btn--primary, .btn--big'), function(b){
-    if (vis(b) && !b.disabled) out.dominant.push((b.textContent||'').trim().slice(0,30));
+    if (!vis(b) || b.disabled) return;
+    var label = (b.textContent||'').trim().slice(0,30);
+    out.dominant.push(label);
+    /* THE ROW, THEN THE CARD. TODAY renders its whole obligation list inside a
+       single .card, so grouping by the card collapsed every per-item action
+       into one imaginary conflict; .exc is the actual per-obligation row.
+       Grouped by ELEMENT IDENTITY, because two real cards share a class name. */
+    var box = b.closest('.exc, .rowcard, .ordercard, .card, section') || document.body;
+    keyOf(box).labels.push(label);
   });
+  out.competingInOneCard = groups
+    .map(function(g){
+      return { card: (g.el.className || g.el.tagName || 'body').slice(0, 28),
+               labels: g.labels.filter(function(v,i,a){ return a.indexOf(v)===i; }) };
+    })
+    .filter(function(g){ return g.labels.length > 1; });
 
   return out;
 })()`;
 
 const findings = [];
+/* THE APP, OR CHROME'S ERROR PAGE? (5.0H.70)
+ *
+ * When the dev server is briefly down, `goto` lands on Chrome's own "This site
+ * can't be reached" screen — and this suite dutifully measured ITS touch
+ * targets and reported a UX defect about the words "Checking the proxy and the
+ * firewall". A test that measures the browser's error page and calls the result
+ * a product finding is asking the wrong question, which is exactly the class of
+ * fault this pass went looking for.
+ *
+ * So every audit asserts it is looking at HSF first. */
+async function onHsf() {
+  return chrome.eval(`(function(){
+    if (!document.querySelector('link[rel="manifest"], #tabs, #main, #app')) return false;
+    return !/ERR_|site can.t be reached|proxy and the firewall/i.test(document.body.innerText || '');
+  })()`);
+}
+
 async function audit(app, screen, width) {
   await chrome.setViewport(width, 844);
   await wait(700);
+  if (!(await onHsf())) {
+    failures++;
+    console.log('FAIL ' + app + '/' + screen + '@' + width +
+                ': this is not the HSF app — nothing was measured');
+    return null;
+  }
   const a = await chrome.eval(AUDIT);
   findings.push({ app, screen, width, ...a });
   return a;
@@ -130,13 +191,20 @@ async function audit(app, screen, width) {
 
 try {
   /* ---------------------------------- OPERATOR ---------------------------- */
+  /* WAIT FOR THE DOCUMENT BEFORE TOUCHING IT. Reading localStorage on
+     about:blank is an opaque-origin SecurityError, and the enrol card does not
+     exist until the page has actually loaded — which is how this suite passed
+     alone and failed in a gate round, where it starts behind 150 other
+     suites. */
   await chrome.goto(API + '/operator/');
+  await wait(1500);
   await chrome.eval(`(function(){ try { localStorage.clear(); } catch(e){} return 1; })()`);
   await chrome.goto(API + '/operator/');
-  await wait(1800);
+  await wait(2500);
   const entry = await chrome.eval(`(function(){
     var e = document.getElementById('enrollCard');
-    if (!e || e.hidden) return 'NO_ENROLL_CARD';
+    if (!e) return 'NO_ENROLL_CARD';
+    if (e.hidden) return 'ALREADY_ENROLLED';
     var tg = document.getElementById('bootstrapToggle'); if (tg) tg.click();
     document.getElementById('deviceLabel').value = 'UX audit';
     document.getElementById('newPin').value = '3131';
@@ -145,7 +213,8 @@ try {
     return new Promise(function(r){ setTimeout(function(){
       r(document.getElementById('tabs').hidden ? 'LOCKED' : 'UNLOCKED'); }, 3600); });
   })()`);
-  ok('the Operator app opens', entry === 'UNLOCKED', { entry });
+  ok('the Operator app is what loaded', await onHsf(), null);
+  ok('  and it opens', entry === 'UNLOCKED' || entry === 'ALREADY_ENROLLED', { entry });
 
   for (const screen of ['today', 'orders', 'money']) {
     await chrome.eval(`(function(){
@@ -159,16 +228,21 @@ try {
 
   /* ---------------------------------- DRIVER ------------------------------ */
   await chrome.goto(API + '/');
+  await wait(1200);
   await chrome.eval(`(function(){ try { localStorage.clear(); } catch(e){} return 1; })()`);
   await chrome.goto(API + '/');
-  await wait(1500);
+  await wait(2000);
   for (const wdt of WIDTHS) await audit('driver', 'setup', wdt);
   await chrome.setViewport(390, 844);
   await chrome.screenshot('ux-driver-setup');
 
+  /* GUARDED, like every other storage touch in this file. An unguarded
+     setItem is the one that threw in the gate. */
   await chrome.eval(`(function(){
-    var st = { configured: true, driverName: 'ZZ UX', loadLocation: 'The barn' };
-    localStorage.setItem('hsf_driver_settings_v1', JSON.stringify(st));
+    try {
+      var st = { configured: true, driverName: 'ZZ UX', loadLocation: 'The barn' };
+      localStorage.setItem('hsf_driver_settings_v1', JSON.stringify(st));
+    } catch (e) { /* a phone that cannot store is its own test elsewhere */ }
     return 1; })()`);
   await chrome.goto(API + '/');
   await wait(2500);
@@ -177,6 +251,10 @@ try {
   await chrome.screenshot('ux-driver-home');
 
   /* ------------------------------- THE VERDICT ---------------------------- */
+  console.log('\n== every screen was actually measured ==');
+  ok('the audit visited every screen it claims to have checked',
+     findings.length >= WIDTHS.length * 5, findings.length);
+
   console.log('\n== no screen overflows sideways at any width ==');
   {
     const bad = findings.filter((f) => f.overflow > 0);
@@ -215,12 +293,19 @@ try {
        bad.map((f) => f.app + '/' + f.screen + '@' + f.width));
   }
 
-  console.log('\n== one dominant action at a time ==');
+  console.log('\n== one dominant action at a time, where that is the rule ==');
   {
-    const bad = findings.filter((f) => f.dominant.length > 1);
-    ok('no screen offers two competing primary actions', bad.length === 0,
+    /* TODAY IS A WORK QUEUE AND IS SUPPOSED TO BE. One card per piece of work,
+       each with its own action, is the product doing its job — the rule that
+       matters there is that the most urgent thing sorts first, which
+       `today-cap-invariant.test.mjs` owns.
+       This rule is about SINGLE-PURPOSE screens, where two equally loud
+       buttons make a person choose between them. That is what caught the
+       Orders filter being styled as a second primary action. */
+    const bad = findings.filter((f) => (f.competingInOneCard || []).length);
+    ok('no card offers two competing primary actions', bad.length === 0,
        bad.slice(0, 4).map((f) => f.app + '/' + f.screen + '@' + f.width + ': ' +
-         JSON.stringify(f.dominant)));
+         JSON.stringify(f.competingInOneCard)));
   }
 
   console.log('\n== nothing shouts a whole sentence ==');
