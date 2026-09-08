@@ -273,7 +273,7 @@ let out = '';
 const w = (s) => { out += s + '\n'; console.log(s); };
 
 w('');
-w('HARLAN\'S MEASURED BURDEN — 5.0H.66');
+w('HARLAN\'S MEASURED BURDEN — 5.0H.67');
 w('Machine-measured floor. Not a human rehearsal.');
 w('');
 w('| Scenario | Actions | Screens | Typed fields |');
