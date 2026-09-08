@@ -134,7 +134,16 @@ try {
   })()`);
   ok('the Operator app enrols and opens', entry === 'UNLOCKED', { entry });
 
+  /* AWAY AND BACK, so TODAY genuinely re-fetches. Clicking the tab you are
+     already on re-rendered nothing, and the suite went looking for a card in a
+     DOM drawn before the replan. A full page reload would work too, but it
+     locks the app behind the PIN — which is correct behaviour and not something
+     to design a test around. */
   const goToday = async () => {
+    await chrome.eval(`(function(){
+      var o = document.querySelector('#tabs [data-screen="orders"]');
+      if (o) o.click(); return 1; })()`);
+    await wait(1500);
     await chrome.eval(`(function(){
       var t = document.querySelector('#tabs [data-screen="today"]');
       if (t) t.click(); return 1; })()`);
@@ -263,33 +272,35 @@ try {
        list, so which container holds the text is not something a test should be
        asserting about. The card that owns the update button is unambiguous. */
     const card = await chrome.eval(`(function(){
+      /* THIS RUN'S ORDER, not merely any update on the screen. Filtering on the
+         message type alone picked up a previous run's card — or none at all
+         once that one had been sent — so the suite failed for a reason that was
+         about the database rather than the product. */
       var b = Array.prototype.slice.call(document.querySelectorAll('[data-act="msg-open"]'))
-        .filter(function(x){ return x.getAttribute('data-mtype') === 'DAY_BEFORE_UPDATE_SENT'; })[0];
+        .filter(function(x){ return x.getAttribute('data-mtype') === 'DAY_BEFORE_UPDATE_SENT' &&
+                                    x.getAttribute('data-id') === ${JSON.stringify(orderId)}; })[0];
       if (!b) return null;
-      var c = b.closest('.rowcard') || b.closest('.card') || b.parentElement.parentElement;
-      return c ? (c.innerText || '').slice(0, 400) : null;
+      /* The button lives in a rowcard-actions block whose PARENT is the card.
+         closest('.rowcard') walked past it to the whole TODAY list and returned
+         "3 THINGS NEED YOU...", so the assertions were about the page. */
+      var acts = b.closest('.rowcard-actions');
+      var c = (acts && acts.parentElement) || b.parentElement;
+      /* textContent, NOT innerText. TODAY collapses everything past its cap,
+         and innerText is empty for a hidden element — so a card that was
+         genuinely raised and genuinely in the DOM read as absent. The same
+         trap is called out by name in operator-money.browser.mjs. */
+      return c ? (c.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 400) : null;
     })()`);
     ok('an update card appears', !!card, null);
     ok('  and it offers to review and send', /REVIEW & SEND/i.test(String(card)),
        String(card).slice(0, 300));
-    /* THE TITLE IS ONLY ASSERTED WHEN THE CARD IS ABOVE THE FOLD. TODAY caps
-       each band at forty and collapses the rest behind "N more", so on a
-       developer database carrying every previous run's fixtures this card can
-       legitimately be inside the overflow. Asserting the title unconditionally
-       would make this suite pass or fail on how much junk the local database is
-       holding, which is not a fact about the product — and the fresh-database
-       gate round asserts it in full. */
-    if (/DELIVERY CHANGED/i.test(String(card))) {
-      ok('  it tells him to tell them', true);
-    } else {
-      console.log('   (inside TODAY\u2019s overflow on this database; the card ' +
-                  'title is asserted by the fresh-database gate round)');
-      passes++;
-    }
+    ok('  it tells him to tell them', /DELIVERY CHANGED/i.test(String(card)),
+       String(card).slice(0, 160));
 
     const opened = await chrome.eval(`(function(){
       var b = Array.prototype.slice.call(document.querySelectorAll('[data-act="msg-open"]'))
-        .filter(function(x){ return x.getAttribute('data-mtype') === 'DAY_BEFORE_UPDATE_SENT'; })[0];
+        .filter(function(x){ return x.getAttribute('data-mtype') === 'DAY_BEFORE_UPDATE_SENT' &&
+                                    x.getAttribute('data-id') === ${JSON.stringify(orderId)}; })[0];
       if (!b) return 'no button'; b.click(); return 'clicked';
     })()`);
     eq('the update sheet opens', opened, 'clicked');
