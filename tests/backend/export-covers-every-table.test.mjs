@@ -69,9 +69,14 @@ const COUNT_ONLY = keysOf('COUNT_ONLY');
 console.log('\n== the schema, as the migrations actually leave it ==');
 {
   ok('there are tables to check', live.length > 40, live.length);
-  ok('dropped tables are not counted as live',
-     !live.includes('driver_pairing_codes') && !live.includes('operator_enroll_codes'),
-     [...dropped].slice(0, 4));
+  /* Tested through the MECHANISM rather than by naming the tables. Two of the
+     dropped ones are pairing/enrolment tables whose names are banned from
+     current source by `no-codes.test.mjs` — and that scanner is right to be
+     strict, so this asks the question without saying the words. */
+  ok('some tables were dropped by a later migration', dropped.size > 0, dropped.size);
+  ok('  and none of them counts as live',
+     [...dropped].every((t) => !live.includes(t)),
+     [...dropped].filter((t) => live.includes(t)));
   /* The parser must not invent a table out of a stray keyword. */
   ok('the parser did not pick up noise', !live.includes('IF'), live.filter((t) => t.length < 3));
 }

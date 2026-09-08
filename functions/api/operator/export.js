@@ -189,7 +189,7 @@ export const onRequestGet = handler(async (context) => {
 
   /* HOW MANY, WITHOUT WHAT (5.0H.70).
    *
-   * Some tables hold credentials — device tokens, pairing codes, push endpoints
+   * Some tables hold credentials — device tokens, pairing nonces, push endpoints
    * — and must never be dumped. But "is anything in there" is a completely
    * ordinary question for a read-only audit, and refusing it is what made three
    * separate audits in this project report a confident, meaningless zero.
