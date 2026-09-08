@@ -1,0 +1,136 @@
+/* NOTHING URGENT MAY FALL OFF THE BOTTOM OF TODAY (5.0H.70).
+
+   TODAY caps each band and reports the rest as a count. That cap is correct —
+   a list of two hundred cards is the same as no list, and on a real iPhone it
+   is a stuttering scroll and a tab the OS can drop.
+
+   But a cap is only safe if what it drops is always the LEAST urgent thing.
+   The banding relies on `needs` being severity-sorted BEFORE the slice, and
+   that ordering is one line, twenty lines away from the slice that depends on
+   it. Nothing asserted the relationship. Move the sort, add a band, or filter
+   before sorting, and a CRITICAL money problem silently becomes a number in
+   `needs_more` while forty WARNs occupy the screen.
+
+   THE CAP WAS AUDITED THIS PASS AND IS SOUND. This file exists so it stays
+   sound — the invariant is now stated somewhere a test can fail on.
+
+   No database, no server: this is about an ordering rule, and a rule is best
+   tested as a rule.
+*/
+
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
+const SRC = readFileSync(join(ROOT, 'functions/api/operator/today.js'), 'utf8');
+
+let failures = 0, passes = 0;
+function ok(label, cond, extra) {
+  if (!cond) { failures++; console.log('FAIL ' + label + (extra !== undefined ? '  ' + JSON.stringify(extra) : '')); }
+  else { passes++; console.log('PASS ' + label); }
+}
+function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), a === b, { expected: b }); }
+
+/* The real ordering, read out of the source rather than restated here, so this
+   cannot drift into testing a copy of the rule instead of the rule. */
+const RANK = (() => {
+  const m = SRC.match(/const SEVERITY_RANK = \{([^}]+)\}/);
+  const out = {};
+  for (const part of m[1].split(',')) {
+    const [k, v] = part.split(':').map((s) => s.trim());
+    if (k) out[k] = Number(v);
+  }
+  return out;
+})();
+
+const LIMIT = Number((SRC.match(/const LIMIT = (\d+)/) || [])[1]);
+const APPROVAL_LIMIT = Number((SRC.match(/const APPROVAL_LIMIT = (\d+)/) || [])[1]);
+const REMINDER_LIMIT = Number((SRC.match(/const REMINDER_LIMIT = (\d+)/) || [])[1]);
+
+console.log('\n== the ordering the cap depends on ==');
+{
+  eq('CRITICAL is the worst severity', RANK.CRITICAL, 0);
+  ok('  and INFO the least', RANK.INFO === Math.max(...Object.values(RANK)), RANK);
+  ok('the caps are real numbers', [LIMIT, APPROVAL_LIMIT, REMINDER_LIMIT].every(Number.isFinite),
+     { LIMIT, APPROVAL_LIMIT, REMINDER_LIMIT });
+
+  /* THE RELATIONSHIP THAT MATTERS: the severity sort must happen BEFORE the
+     bands are filtered and sliced. If a later edit moves it, this fails. */
+  const sortAt = SRC.indexOf('needs.sort((a, b) => (SEVERITY_RANK');
+  const actionableAt = SRC.indexOf('const actionable = needs.filter');
+  const sliceAt = SRC.indexOf('actionable.slice(0, LIMIT)');
+  ok('the severity sort exists', sortAt !== -1);
+  ok('  and runs BEFORE the actionable band is built',
+     sortAt !== -1 && actionableAt !== -1 && sortAt < actionableAt, { sortAt, actionableAt });
+  ok('  and before anything is sliced off',
+     sortAt !== -1 && sliceAt !== -1 && sortAt < sliceAt, { sortAt, sliceAt });
+}
+
+console.log('\n== what the cap actually drops, on the worst shape ==');
+{
+  /* Reproduces the banding exactly: build in the order add() would, sort, band,
+     slice. The CRITICAL is added LAST, which is where a money problem really
+     does land — MONEY_UNPAID is raised well down the file. */
+  const band = (needs) => {
+    const sorted = [...needs].sort((a, b) =>
+      (RANK[a.severity] ?? 9) - (RANK[b.severity] ?? 9));
+    const actionable = sorted.filter((n) => n.severity !== 'INFO');
+    return { shown: actionable.slice(0, LIMIT),
+             hidden: Math.max(0, actionable.length - LIMIT) };
+  };
+
+  const needs = [];
+  for (let i = 0; i < LIMIT + 5; i++) needs.push({ severity: 'WARN', type: 'ROUTINE_' + i });
+  needs.push({ severity: 'CRITICAL', type: 'MONEY_UNPAID' });
+  needs.push({ severity: 'HARD', type: 'OBLIGATION_VERIFY_PAYMENT' });
+
+  const { shown, hidden } = band(needs);
+  eq('the screen is capped', shown.length, LIMIT);
+  ok('  and the overflow is counted, not silent', hidden > 0, hidden);
+
+  /* THE INVARIANT. */
+  ok('a CRITICAL added last is still on the screen',
+     shown.some((n) => n.type === 'MONEY_UNPAID'), shown.slice(0, 3));
+  eq('  and it is first', shown[0].type, 'MONEY_UNPAID');
+  ok('a HARD obligation is on the screen too',
+     shown.some((n) => n.type === 'OBLIGATION_VERIFY_PAYMENT'), null);
+
+  /* EVERYTHING DROPPED IS THE LEAST URGENT THING THERE IS. */
+  const sorted = [...needs].sort((a, b) => (RANK[a.severity] ?? 9) - (RANK[b.severity] ?? 9));
+  const dropped = sorted.filter((n) => n.severity !== 'INFO').slice(LIMIT);
+  const worstDropped = Math.min(...dropped.map((n) => RANK[n.severity] ?? 9));
+  const bestShown = Math.max(...shown.map((n) => RANK[n.severity] ?? 9));
+  ok('nothing dropped is more urgent than something shown',
+     worstDropped >= bestShown, { worstDropped, bestShown });
+  ok('  and nothing dropped is CRITICAL or HARD while a WARN is shown',
+     dropped.every((n) => (RANK[n.severity] ?? 9) >= RANK.WARN),
+     dropped.map((n) => n.severity).slice(0, 5));
+}
+
+console.log('\n== the overflow is reported per band, so nothing vanishes unannounced ==');
+{
+  for (const field of ['needs_more', 'needs_more_approvals', 'needs_more_reminders']) {
+    ok('the response reports ' + field, new RegExp(field + ':').test(SRC), null);
+  }
+  ok('and the totals per band are reported', /needs_totals/.test(SRC), null);
+  /* A STANDING REMINDER IS NEVER CAPPED — it is a fixed tiny set the owner
+     needs daily, and capping it is what hid CHECK CUSTOMER TEXTS in 5.0H.2. */
+  ok('standing reminders are never sliced',
+     /\.concat\(standing\)/.test(SRC) && !/standing\.slice/.test(SRC), null);
+}
+
+console.log('\n== the badge counts decisions, not what fitted on the screen ==');
+{
+  /* The badge was once computed in the browser over the CAPPED list, so the
+     screen said 27 while the endpoint said 58 about the same morning. */
+  ok('the badge is decided on the server', /action_count/.test(SRC), null);
+  ok('  and its basis is stated in words', /action_basis/.test(SRC), null);
+  const badgeAt = SRC.indexOf('action_count');
+  const shownAt = SRC.indexOf('const shown =');
+  ok('  and it is not derived from the capped list',
+     !/action_count[^\n]*shown\.length/.test(SRC), { badgeAt, shownAt });
+}
+
+console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');
+process.exit(failures ? 1 : 0);

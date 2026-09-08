@@ -236,6 +236,31 @@ body { padding-bottom: 84px; }          /* room for the fixed nav */
 .rowcard-top strong { font-size: 1.0625rem; }
 .rowcard-meta { color: var(--muted); font-size: 0.875rem; margin: 4px 0 0; }
 .rowcard-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+/* A SEGMENTED SELECTOR, NOT THREE BUTTONS (5.0H.70).
+   Filters describe what you are looking at; they must not compete with the one
+   action on the screen. One row, equal parts, no wrapping — and a selected
+   state that reads as selected rather than as "press me". */
+.segmented {
+  /* minmax(0, 1fr), NOT 1fr. A bare `1fr` carries an implicit min-content
+     floor, so at 200% text the three labels refused to shrink and pushed
+     "ALL" clean off the side of a 320-point screen. Caught by the large-text
+     suite the moment this control was added, which is exactly what it is for. */
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px; margin-top: 10px; padding: 2px;
+  background: var(--line); border-radius: 12px;
+}
+.segmented__opt {
+  appearance: none; border: 0; cursor: pointer;
+  /* 44 is Apple's floor for a thumb, and every one of these is pressed on a
+     phone that is often being held one-handed. */
+  min-height: 44px; padding: 6px 4px;
+  font: inherit; font-weight: 700; font-size: 0.85rem; letter-spacing: 0.02em;
+  color: var(--muted); background: transparent; border-radius: 10px;
+  /* At maximum text scaling the label wraps rather than escaping the box. */
+  min-width: 0; overflow-wrap: anywhere; line-height: 1.15; text-align: center;
+}
+.segmented__opt--on { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.10); }
 .rowcard-actions .btn { margin: 0; flex: 1 1 auto; }
 
 /* The money headline. One number should dominate. */
@@ -937,8 +962,13 @@ body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
 .repaircard li { margin-bottom: 6px; }
 .repaircard li:last-child { margin-bottom: 0; }
 .repaircard ul.tight li { margin: 2px 0; font-size: 0.875rem; }
-.linkbtn { background: none; border: 0; padding: 0; color: #1d4ed8; font: inherit;
-  text-decoration: underline; cursor: pointer; }
+/* AN HSF CONTROL, NOT A BROWSER LINK (5.0H.70).
+   This was #1d4ed8 — the blue the MAP uses deliberately for markers, so they do
+   not read as alerts. Borrowed for a text button it made "Open this Saturday"
+   look like an unstyled anchor dropped into a screen where every other control
+   is brand red. Same weight and quietness, HSF's own colour. */
+.linkbtn { background: none; border: 0; padding: 0; color: var(--brand); font: inherit;
+  font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 
 /* A QUIET CONTROL IS STILL A CONTROL (5.0H.52, Part 40).
  *

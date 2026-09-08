@@ -13,6 +13,52 @@
 import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 
+/* TABLES THAT MAY BE COUNTED BUT NEVER DUMPED (5.0H.70).
+ *
+ * Each of these holds a credential or a raw trace: a device token, a pairing
+ * code, a push endpoint, somebody's location history. "How many" is a fair
+ * question about all of them; "show me" is not. The reason is recorded beside
+ * each one so a later reader does not have to guess whether the omission was
+ * deliberate. */
+const COUNT_ONLY = {
+  driver_devices: 'holds device token hashes',
+  operator_devices: 'holds device token hashes',
+  driver_pair_requests: 'holds pairing nonces',
+  operator_pair_requests: 'holds pairing nonces',
+  push_subscriptions: 'holds push endpoints and keys — credentials for a phone',
+  device_access_history: 'device credential history',
+  driver_locations: 'raw location trace of a real person',
+  driver_tracking_sessions: 'raw location trace of a real person',
+  driver_live_eta: 'derived from a live location trace',
+
+  /* INTERNAL MACHINERY. Caches, compare-and-set guards, idempotency keys and
+     import staging. Counting them answers "is anything stuck in there"; the
+     rows themselves are meaningless outside the code that wrote them. */
+  geocode_cache: 'geocoding cache',
+  travel_matrix_cache: 'road-matrix cache',
+  route_geometry_cache: 'route geometry cache',
+  route_geometry_usage: 'geometry cache accounting',
+  write_keys: 'idempotency keys',
+  order_cas: 'compare-and-set guard for order writes',
+  plan_cas: 'compare-and-set guard for plan writes',
+  plan_commits: 'plan commit guard',
+  plan_artifacts: 'raw solver artifacts',
+  planning_authority: 'internal planning lock',
+  planning_authority_dates: 'internal planning lock',
+  order_item_sync_flags: 'import bookkeeping',
+  order_sources: 'raw import staging',
+  review_source_rows: 'raw import staging',
+  legacy_revenue_rows: 'raw import staging',
+  review_polls: 'review polling bookkeeping',
+  review_poll_days: 'review polling bookkeeping',
+  review_thankyous: 'review thank-you bookkeeping',
+  practice_owned_rows: 'practice-isolation bookkeeping',
+  load_points: 'reference data, edited through its own screen',
+  reload_point_choices: 'reload bookkeeping',
+  order_distance_quotes: 'long-distance quote cache',
+  amount_backfill_corrections: 'one-off historical correction log'
+};
+
 /* Allow-list, so an export can never be turned into arbitrary SQL. */
 const ENTITIES = {
   orders: 'SELECT * FROM orders ORDER BY created_at',
@@ -83,6 +129,31 @@ const ENTITIES = {
      day-close row and got "0" from an endpoint that had never heard of the
      table. The answer happened to be right and the question was never asked. */
   route_day_close: 'SELECT * FROM route_day_close ORDER BY closed_at DESC',
+
+  /* 5.0H.70 — TABLES THAT AN AUDIT KEPT ASKING FOR AND SILENTLY GETTING
+     NOTHING BACK. An unknown entity is refused with BAD_REQUEST, and a caller
+     that treats the empty result as "no rows" gets an answer that is always
+     "zero" and always wrong. Three separate read-only audits in this project
+     reported a count of 0 for a table the export had never heard of. */
+  device_readiness: 'SELECT * FROM device_readiness ORDER BY created_at DESC',
+  order_items: 'SELECT * FROM order_items ORDER BY order_id',
+  late_closeouts: 'SELECT * FROM late_closeouts ORDER BY created_at DESC',
+  equipment_custody: 'SELECT * FROM equipment_custody ORDER BY created_at DESC',
+  operator_obligations: 'SELECT * FROM operator_obligations ORDER BY created_at DESC',
+  route_downloads: 'SELECT * FROM route_downloads ORDER BY created_at DESC',
+  route_version_accepted: 'SELECT * FROM route_version_accepted ORDER BY created_at DESC',
+  practice_sessions: 'SELECT * FROM practice_sessions ORDER BY created_at DESC',
+  truck_switches: 'SELECT * FROM truck_switches ORDER BY created_at DESC',
+  driver_day_truck: 'SELECT * FROM driver_day_truck ORDER BY delivery_date DESC',
+  defer_decisions: 'SELECT * FROM defer_decisions ORDER BY created_at DESC',
+  operator_settings: 'SELECT * FROM operator_settings ORDER BY key',
+  revenue_entries: 'SELECT * FROM revenue_entries ORDER BY created_at DESC',
+  driver_readiness: 'SELECT * FROM driver_readiness ORDER BY delivery_date DESC',
+  readiness_events: 'SELECT * FROM readiness_events ORDER BY created_at DESC',
+  route_stop_amendments: 'SELECT * FROM route_stop_amendments ORDER BY created_at DESC',
+  plan_revisions: 'SELECT * FROM plan_revisions ORDER BY created_at DESC',
+  driver_working_confirmations:
+    'SELECT * FROM driver_working_confirmations ORDER BY created_at DESC',
   notification_sends: 'SELECT * FROM notification_sends ORDER BY created_at DESC',
   customer_message_snapshots:
     'SELECT * FROM customer_message_snapshots ORDER BY sent_at DESC'
@@ -109,9 +180,37 @@ export const onRequestGet = handler(async (context) => {
   if (entity === 'ALL') {
     return ok({
       available_entities: Object.keys(ENTITIES),
+      count_only_entities: Object.keys(COUNT_ONLY),
       usage: '/api/operator/export?entity=completion_events&format=csv',
+      counts: '/api/operator/export?entity=COUNTS  — row counts for everything, rows for nothing',
       note: 'Append-only tables export verbatim. Estimated/derived values are labelled in the row itself (e.g. trucks.capacity_source, plan_versions.engine); everything else is observed.'
     });
+  }
+
+  /* HOW MANY, WITHOUT WHAT (5.0H.70).
+   *
+   * Some tables hold credentials — device tokens, pairing codes, push endpoints
+   * — and must never be dumped. But "is anything in there" is a completely
+   * ordinary question for a read-only audit, and refusing it is what made three
+   * separate audits in this project report a confident, meaningless zero.
+   *
+   * So counts are answerable for everything and rows for only what is safe. */
+  if (entity === 'COUNTS') {
+    const counts = {};
+    const failed = [];
+    for (const name of Object.keys(ENTITIES).concat(Object.keys(COUNT_ONLY))) {
+      try {
+        const row = await db.prepare('SELECT COUNT(*) AS n FROM ' + name).first();
+        counts[name] = Number((row && row.n) || 0);
+      } catch (e) {
+        /* A table that cannot be counted is reported as unreadable, never as
+           empty. That distinction is the entire point of this branch. */
+        failed.push(name);
+      }
+    }
+    return ok({ entity: 'COUNTS', counts, unreadable: failed,
+      note: 'Row counts only. Tables holding credentials are counted here and ' +
+            'never exported as rows.' });
   }
 
   const sql = ENTITIES[entity];

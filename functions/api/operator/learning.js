@@ -40,7 +40,23 @@ async function cutoverAt(db) {
    Reads immutable raw events and writes derived observations beside them. Safe
    to run twice: the unique index means a Saturday opened again is counted once.
    --------------------------------------------------------------------------- */
-async function deriveDay(db, date) {
+/* EXPORTED SO A CLOSED DAY CAN DERIVE ITS OWN EVIDENCE (5.0H.70).
+
+   This was module-private, and the only caller was the Operator opening the
+   learning screen with a date. That made the whole learning layer PULL-BASED:
+   real evidence existed in `completion_events` and `route_load_events` all
+   along, but no observation row was ever created unless a person went looking.
+   Production has one real Saturday and zero observations for exactly that
+   reason.
+
+   Nothing was lost — derivation is a pure function of events that are still
+   there, so it can always be re-run. But "learns from every real Saturday" and
+   "learns if somebody remembers to open a screen" are different products, and
+   the owner asked for the first one.
+
+   It is safe to call more than once: `recordObservation` uses INSERT OR IGNORE
+   against a unique index over (metric, stop, route, load, driver, date). */
+export async function deriveDay(db, date) {
   const cut = await cutoverAt(db);
   const std = await getActiveStandards(db);
   const assumptions = defaultAssumptions();

@@ -446,6 +446,45 @@ console.log('\n== but a phone that went in a pocket does reach him ==');
   eq('the card disappears', gone.length, 0);
 }
 
+console.log('\n== closing the day is what makes it teach us something ==');
+{
+  /* THE LEARNING LAYER USED TO BE PULL-BASED (5.0H.70). Real evidence sat in
+     completion_events all along, but no observation existed until a person
+     opened the learning screen with a date — so production had one real
+     Saturday and zero observations. Closing the day is the natural boundary:
+     every event that day will ever have now exists. */
+  const obs = ((await req('/api/operator/export?entity=learning_observations&format=json'))
+    .data || {}).rows || [];
+  const mine = obs.filter((o) => o.route_id === ROUTE);
+  ok('closing the day produced evidence on its own', mine.length > 0, mine.length);
+
+  /* AND IT IS GRADED, NOT SWALLOWED. Every observation carries a quality and a
+     reason; nothing real disappears silently. */
+  for (const o of mine) {
+    ok('  ' + o.metric + ' is graded', ['ELIGIBLE', 'QUARANTINED', 'EXCLUDED'].includes(o.quality),
+       { metric: o.metric, quality: o.quality });
+    ok('    and says why', !!o.quality_reason || o.quality === 'ELIGIBLE',
+       { quality: o.quality, reason: o.quality_reason });
+    ok('    and names its source events', !!o.source_event_ids, o.source_event_ids);
+  }
+
+  /* IDEMPOTENT. The queued close can arrive twice; the evidence must not
+     double. */
+  const before = mine.length;
+  await req('/api/driver/day-close', { method: 'POST', token: TOKEN, body: {
+    route_id: ROUTE, closed_at: RETURN_AT, return_kind: 'BARN', return_at: RETURN_AT,
+    stops_total: 2, stops_settled: 2, write_key: WRITE_KEY } });
+  const again = (((await req('/api/operator/export?entity=learning_observations&format=json'))
+    .data || {}).rows || []).filter((o) => o.route_id === ROUTE);
+  eq('  and a replayed close does not double the evidence', again.length, before);
+
+  /* IT STILL LEARNS NOTHING BY ITSELF. No standard may move without a person. */
+  const revs = ((await req('/api/operator/export?entity=standards_revisions&format=json'))
+    .data || {}).rows || [];
+  const auto = revs.filter((r) => /learn|auto|derive/i.test(String(r.created_by || '')));
+  eq('  and no standard was auto-applied', auto.length, 0);
+}
+
 console.log('\n== a practice route closes nothing ==');
 {
   const r = await req('/api/driver/day-close', { method: 'POST', token: TOKEN, body: {

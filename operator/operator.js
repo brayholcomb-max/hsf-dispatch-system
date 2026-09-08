@@ -1534,10 +1534,23 @@
           '<label class="field" style="flex:1 1 auto"><span>Search</span>' +
             '<input id="orderSearch" placeholder="Name, address or phone" value="' + esc(state.orderQuery || '') + '"></label>' +
         '</div>' +
-        '<div class="rowcard-actions">' +
+        /* A FILTER IS NOT AN ACTION (5.0H.70).
+
+           These were `btn--primary` when selected — the same full-width brand
+           red as + NEW ORDER, directly beneath it. Two identical red blocks,
+           one of which does something and one of which describes what you are
+           looking at. And because `.rowcard-actions` lets buttons grow, the
+           three of them wrapped onto three separate rows at every width, so a
+           screen whose job is reading orders opened with four rows of chrome.
+
+           One row now, three equal parts, and the selected one reads as
+           SELECTED rather than as the thing to press. */
+        '<div class="segmented" role="group" aria-label="Which orders">' +
           ['ACTIVE', 'COMPLETED', 'ALL'].map(function (t) {
-            return '<button type="button" class="btn ' + (tab === t ? 'btn--primary' : 'btn--quiet') +
-              ' btn--sm" data-act="order-tab" data-id="' + t + '">' + t + '</button>';
+            return '<button type="button" class="segmented__opt' +
+              (tab === t ? ' segmented__opt--on' : '') + '" data-act="order-tab" ' +
+              'aria-pressed="' + (tab === t ? 'true' : 'false') +
+              '" data-id="' + t + '">' + t + '</button>';
           }).join('') +
         '</div>' +
       '</section>' +

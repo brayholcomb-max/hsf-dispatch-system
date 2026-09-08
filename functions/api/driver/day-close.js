@@ -26,6 +26,7 @@ import { handler, ok, badRequest, notFound, unauthorized, forbidden, readJson, r
 import { driverGuard } from '../../_lib/auth.mjs';
 import { newId, nowIso } from '../../_lib/db.mjs';
 import { closeRefusal, recordedLate, dayCloseFor } from '../../_lib/day-close.mjs';
+import { deriveDay } from '../operator/learning.js';
 
 export const onRequestGet = handler(async (context) => {
   const db = requireDb(context.env);
@@ -131,6 +132,30 @@ export const onRequestPost = handler(async (context) => {
   ).run();
 
   const close = await dayCloseFor(db, routeId);
+
+  /* THE DAY IS OVER, SO ITS EVIDENCE IS COMPLETE (5.0H.70).
+   *
+   * This is the natural moment to turn a finished Saturday into learning
+   * observations: every event that day will ever have now exists, it happens
+   * exactly once per route, and it costs the driver and the Operator nothing.
+   *
+   * Before this, observations were only created when somebody opened the
+   * learning screen with a date — so a real Saturday taught the system nothing
+   * until a human went looking, and production had one real route and zero
+   * observations.
+   *
+   * BEST-EFFORT, AND DELIBERATELY LAST. A driver at a barn with no signal has
+   * already been told their day is closed; a statistics failure must never
+   * turn that into an error. Derivation is idempotent and re-runnable from the
+   * raw events, so the worst case is that it happens later instead.
+   *
+   * IT LEARNS NOTHING BY ITSELF. Every observation is graded ELIGIBLE,
+   * QUARANTINED or EXCLUDED by the same rules as before, and no standard is
+   * auto-applied by any path. */
+  try {
+    await deriveDay(db, route.route_date);
+  } catch (e) { /* the day is closed; evidence can be derived again later */ }
+
   return ok({
     recorded: true, duplicate: false, route_id: routeId, close,
     recorded_late: late,
