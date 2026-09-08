@@ -271,6 +271,81 @@ console.log('\n== the receipt refuses anything that is not a short code ==');
   eq('and an unknown verdict is refused outright', bad.status, 400);
 }
 
+console.log('\n== a risk is not a breakage ==');
+{
+  /* 5.0H.71, Phase 4. Safari declining persistent storage is the NORMAL answer
+     on an iPhone. A phone whose cache is complete, whose storage and queue
+     round trips work, and which holds exactly the route that was sent, can run
+     the whole Saturday cold. Calling that phone an exception teaches Harlan to
+     stop reading the list.
+
+     Note the verdict below: NOT_READY, exactly as an un-updated phone in the
+     fleet reports it today. The server must reach its own conclusion from the
+     reasons rather than wait for every phone to update. */
+  await req('/api/driver/phone-ready', { method: 'POST', token: TOKEN, body: {
+    for_date: DAY, verdict: 'NOT_READY', reason_codes: ['STORAGE_NOT_PERSISTED'],
+    sw_controlling: true, cache_complete: true, storage_persisted: false,
+    storage_probe: true, queue_probe: true, queue_corrupt: false, identity_ok: true,
+    route_id: ROUTE, route_version: 1, local_route_id: ROUTE, local_route_version: 1,
+    stop_count_server: STOPS, stop_count_local: STOPS,
+    unsent_events: 0, dead_events: 0 } });
+  eq('a phone that can run the day raises nothing', (await cards(DAY)).length, 0);
+
+  /* And the fact is not thrown away: it is still on the receipt. */
+  const back = await req('/api/driver/phone-ready', { token: TOKEN });
+  ok('  and the durability fact is still recorded',
+     (back.data.readiness.reason_codes || []).indexOf('STORAGE_NOT_PERSISTED') !== -1,
+     back.data.readiness && back.data.readiness.reason_codes);
+
+  /* But it must not become a hiding place. The same phone, one real problem
+     added, is an exception again. */
+  await req('/api/driver/phone-ready', { method: 'POST', token: TOKEN, body: {
+    for_date: DAY, verdict: 'NOT_READY',
+    reason_codes: ['STORAGE_NOT_PERSISTED', 'CACHE_INCOMPLETE'],
+    route_id: ROUTE, route_version: 1, local_route_id: ROUTE, local_route_version: 1,
+    stop_count_server: STOPS, stop_count_local: STOPS } });
+  const c = await cards(DAY);
+  eq('  one real problem alongside it is still a card', c.length, 1, c.map((x) => x.title));
+  ok('    led by the thing that stops the day',
+     /CANNOT START THE APP WITHOUT SIGNAL/i.test(c[0].title), c[0].title);
+
+  /* A phone that cannot examine itself is not quietly runnable. */
+  await req('/api/driver/phone-ready', { method: 'POST', token: TOKEN, body: {
+    for_date: DAY, verdict: 'UNKNOWN', reason_codes: [],
+    route_id: ROUTE, route_version: 1, local_route_id: ROUTE, local_route_version: 1,
+    stop_count_server: STOPS, stop_count_local: STOPS } });
+  ok('  a phone that cannot examine itself is still raised',
+     (await cards(DAY)).length === 1, (await cards(DAY)).map((x) => x.title));
+}
+
+console.log('\n== the phone and the server agree on what a reason is ==');
+{
+  /* Three files list the reason codes: the phone that produces them, the
+     endpoint that stores them, and the screen that turns them into sentences.
+     A code the phone can send and the endpoint has never heard of is DROPPED
+     SILENTLY, so a drift here does not break a test — it deletes evidence. */
+  const shared = await import('../../driver-shared.mjs').catch(() => null);
+  const endpoint = await import('../../functions/api/driver/phone-ready.js').catch(() => null);
+  const words = await import('../../functions/_lib/phone-readiness.mjs').catch(() => null);
+  if (shared && endpoint && words) {
+    const a = [...(shared.READY_REASONS || [])].sort();
+    const b = [...(endpoint.READY_REASONS || [])].sort();
+    eq('the phone and the endpoint list the same reasons',
+       JSON.stringify(a), JSON.stringify(b));
+    const unworded = a.filter((r) => !words.REASONS || !words.REASONS[r]);
+    eq('every reason has words for the Operator', JSON.stringify(unworded), '[]');
+    eq('the phone and the server agree which reasons are only a risk',
+       JSON.stringify([...(shared.DURABILITY_REASONS || [])].sort()),
+       JSON.stringify([...(words.DURABILITY_REASONS || [])].sort()));
+    ok('  and a durability reason is a real reason, not an invented one',
+       (shared.DURABILITY_REASONS || []).every((r) => a.indexOf(r) !== -1),
+       shared.DURABILITY_REASONS);
+  } else {
+    ok('the reason lists could not be read, which is itself a failure', false,
+       { shared: !!shared, endpoint: !!endpoint, words: !!words });
+  }
+}
+
 console.log('\n== a phone can read back its own last receipt ==');
 {
   const r = await req('/api/driver/phone-ready', { token: TOKEN });

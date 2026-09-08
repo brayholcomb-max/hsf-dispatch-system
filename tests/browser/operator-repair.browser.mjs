@@ -306,8 +306,13 @@ if (!chrome) {
     const other = (now.data.plan.assignments || [])
       .map((a) => a.driver_id).find((id) => id !== working.driver_id);
     if (other) {
-      await req('/api/operator/availability', { method: 'POST', body: {
+      const withdrew = await req('/api/operator/availability', { method: 'POST', body: {
         date: DAY, driver_id: other, response: 'NO' } });
+      /* 5.0H.71: this response used to be ignored. A withdrawal the server
+         never recorded makes every assertion below meaningless, so it is now
+         a stated fact rather than an assumption. */
+      ok('the second driver\'s withdrawal was recorded', withdrew.status === 200,
+         { status: withdrew.status, driver: other });
 
       await chrome.eval(`(function(){ var i=document.getElementById('routeDate');
         i.value=${JSON.stringify(DAY)}; i.dispatchEvent(new Event('change',{bubbles:true})); return 1; })()`);
@@ -357,7 +362,9 @@ if (!chrome) {
         }
         ok('  the withdrawn driver carries nothing',
            !(after.p.plan.assignments || []).some((a) => a.driver_id === other),
-           (after.p.plan.assignments || []).map((a) => a.driver_name));
+           { withdrew: other, v0, vNow: after.p.last_commit && after.p.last_commit.plan_version,
+             carrying: (after.p.plan.assignments || []).map((a) => ({
+               id: a.driver_id, name: a.driver_name, stops: (a.stops || []).length })) });
         ok('  and everybody is still on somebody\'s route',
            (after.p.plan.assignments || []).flatMap((a) => a.stops).length ===
            (beforeSend.data.plan.assignments || []).flatMap((a) => a.stops).length,

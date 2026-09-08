@@ -275,9 +275,14 @@ runGate('worker-compile', () => {
 
 /* 5. source ↔ deploy parity */
 runGate('source-deploy-parity', () => {
+  /* business-date-client.js joined this list in 5.0H.71. It shipped in the same
+     pass that created it and was not checked, which is exactly how a file that
+     decides what day Georgia thinks it is drifts between the tree that was
+     tested and the tree that was deployed. */
   const driver = ['index.html', 'styles.css', 'pricing.js', 'app.js', 'sop-data.js',
     'precache-manifest.js', 'service-worker.js', 'manifest.webmanifest',
-    'driver-shared.mjs', 'driver-sync.mjs', 'event-queue.mjs'];
+    'driver-shared.mjs', 'driver-sync.mjs', 'event-queue.mjs',
+    'business-date-client.js'];
   const operator = ['operator/index.html', 'operator/operator.js', 'operator/operator.css',
     'operator/manifest.webmanifest'];
   const differing = [];
@@ -289,9 +294,9 @@ runGate('source-deploy-parity', () => {
       f.replace('operator/', 'operator/'))))) differing.push(f);
   }
   return {
-    command: 'byte comparison, 15 files',
+    command: 'byte comparison, ' + (driver.length + operator.length) + ' files',
     files: driver.concat(operator),
-    passed: 15 - differing.length, failed: differing.length,
+    passed: (driver.length + operator.length) - differing.length, failed: differing.length,
     differing, status: differing.length ? 'FAIL' : 'PASS'
   };
 }, 'packaging');

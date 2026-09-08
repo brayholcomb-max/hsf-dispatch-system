@@ -18,7 +18,7 @@ import { businessToday } from './business-date.mjs';
 
 /* One sentence and one action per reason. Ordered by how badly it stops the
    day, because a phone with three problems should be described by its worst. */
-const REASONS = {
+export const REASONS = {
   NOT_PAIRED: {
     rank: 0, says: 'has no HSF app set up',
     action: 'Their phone is not paired. Have them open HSF and pick their name.' },
@@ -63,7 +63,11 @@ const REASONS = {
     action: 'Ask them to open HSF with signal.' },
   STORAGE_NOT_PERSISTED: {
     rank: 5, says: 'may lose saved work if the phone gets full',
-    action: 'Not urgent. Installing HSF to the Home Screen makes this stick.' },
+    /* THE OLD ACTION SAID "Installing HSF to the Home Screen makes this stick."
+       Nobody has ever watched that happen on a physical iPhone, and iOS makes
+       no such promise. Telling Harlan to do a thing that may not work is worse
+       than telling him there is nothing to do. */
+    action: 'Nothing to do. The phone can still run the day.' },
   NO_ROUTE_ON_SERVER: {
     rank: 5, says: 'has no route assigned',
     action: 'Assign the day, or this driver is not working.' },
@@ -71,6 +75,17 @@ const REASONS = {
     rank: 5, says: 'has work still to send',
     action: 'Usually clears itself. Worth a look if it stays.' }
 };
+
+/* REASONS THAT DO NOT STOP SATURDAY (5.0H.71).
+
+   Must match DURABILITY_REASONS in driver-shared.mjs, which is what the phone
+   uses to decide its own verdict. This copy exists because the server cannot
+   trust the phone to be on the new build: every phone in the fleet reports
+   NOT_READY for this reason today, and they update whenever they update. So
+   the exception list makes its own judgement from the reasons, and a receipt
+   whose complaints are ALL durability complaints raises nothing — no matter
+   what verdict the phone put on it. */
+export const DURABILITY_REASONS = ['STORAGE_NOT_PERSISTED'];
 
 /* How stale a receipt may be before it stops meaning anything. A phone that
    last reported a week ago is not evidence about tomorrow. */
@@ -208,7 +223,18 @@ export async function phonesNotReady(db, { date, now = Date.now() } = {}) {
     const aboutThisRoute = row.route_id === s.route_id &&
       Number(row.local_route_version) >= Number(s.route_version);
 
-    if (row.verdict === 'READY' && !stale && aboutThisRoute) continue;   // quiet
+    /* WHAT THE PHONE ACTUALLY COMPLAINED ABOUT.
+
+       A phone on an older build sends NOT_READY when the only thing wrong is
+       that Safari declined persistent storage. It can run the whole day. It is
+       not an exception, and the server says so rather than waiting for every
+       phone in the fleet to update. */
+    let sent = [];
+    try { sent = JSON.parse(row.reason_codes || '[]'); } catch { sent = []; }
+    const blocking = sent.filter((r) => DURABILITY_REASONS.indexOf(r) === -1);
+    const runnable = row.verdict !== 'UNKNOWN' && blocking.length === 0;
+
+    if (runnable && !stale && aboutThisRoute) continue;   // quiet
 
     /* A READY RECEIPT ABOUT A DIFFERENT ROUTE IS NOT EVIDENCE ABOUT THIS ONE.
 
@@ -217,7 +243,7 @@ export async function phonesNotReady(db, { date, now = Date.now() } = {}) {
        created or changed on Friday — the receipt is true, and it is true about
        something else. Falling through to the generic "not ready" wording would
        tell Harlan the phone is broken when the phone is merely behind. */
-    const readyButNotAboutThisRoute = row.verdict === 'READY' && (stale || !aboutThisRoute);
+    const readyButNotAboutThisRoute = runnable && (stale || !aboutThisRoute);
 
     const words = saysAboutPhone({ ...row, driver_name: s.driver_name });
     out.push({

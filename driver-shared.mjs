@@ -167,6 +167,25 @@ export const READY_REASONS = [
   'UNSENT_WORK', 'DEAD_EVENTS'
 ];
 
+/* A RISK IS NOT A BREAKAGE (5.0H.71).
+
+   Every reason above used to mean the same thing: NOT_READY. That put a phone
+   which can run the whole Saturday cold, with no signal, on Harlan's exception
+   list — because Safari answered no to a request for persistent storage.
+
+   Those are two different facts. "This phone cannot execute the day" is an
+   emergency the evening before, because at the barn there is no signal left to
+   fix it with. "This phone's saved data could be evicted if the phone fills
+   up" is a durability risk over weeks, and it does not stop tomorrow: the
+   cache is complete, the storage round trip works, the queue writes and reads,
+   and the route on it is the route that was sent.
+
+   Declining persistence is also the NORMAL answer on an iPhone, not a fault.
+   So a durability reason is still recorded — it is true and somebody may want
+   it — but on its own it does not make a phone an exception, because a list
+   that cries wolf about the normal case is a list nobody reads. */
+export const DURABILITY_REASONS = ['STORAGE_NOT_PERSISTED'];
+
 /* A write/read/delete round trip on the storage the app actually uses. A phone
    in a private-mode-like state accepts writes and keeps nothing, which no
    try/catch would ever notice. */
@@ -331,11 +350,15 @@ export async function phoneReadiness(opts = {}) {
      UNKNOWN is reserved for a phone that cannot even examine itself. Anything
      it CAN see and does not like is NOT_READY, which is actionable. */
   const canSelfExamine = store.probe || cache.complete || identityOk;
-  const verdict = !canSelfExamine ? 'UNKNOWN' : (reasons.length ? 'NOT_READY' : 'READY');
+  /* Only a reason that stops the day decides the verdict. The durability ones
+     ride along in reason_codes so nothing is hidden. */
+  const blocking = reasons.filter((r) => DURABILITY_REASONS.indexOf(r) === -1);
+  const verdict = !canSelfExamine ? 'UNKNOWN' : (blocking.length ? 'NOT_READY' : 'READY');
 
   return {
     verdict,
     reason_codes: reasons,
+    blocking_reasons: blocking,
     for_date: opts.date || localDate || null,
     app_build: (typeof self !== 'undefined' && self.HSF_APP_BUILD) || null,
     cache_generation: cache.generation,
