@@ -6642,11 +6642,11 @@
       var reason = ((el('payReason') || {}).value || '').trim();
       var payload = { compensation_id: id, method: method };
       if (amount) { payload.amount = amount; payload.reason = reason; }
-      return api('/api/operator/back-office', { method: 'POST', body: { pay: payload } })
+      return api('/operator/back-office', { method: 'POST', body: { pay: payload } })
         .then(function (r) {
-          var d = (r && r.data) || {};
+          var d = r || {};
           if (d.already) { toast('That was already recorded as paid.'); }
-          else { toast('Recorded: ' + (d.paid_display || 'paid') + '.'); }
+          else { toast('Recorded: ' + (d.paid_display ? '$' + d.paid_display : 'paid') + '.'); }
           closeSheet(); loadBackOffice(); renderPeopleToPay({});
         }).catch(function (e) {
           toast((e && e.message) || 'That did not save.');
@@ -6938,10 +6938,10 @@
   }
 
   function confirmCashReceived(custodyId) {
-    api('/api/operator/back-office', { method: 'POST', body: {
+    api('/operator/back-office', { method: 'POST', body: {
       custody: { settle: custodyId, to: 'OWNER' } } }).then(function (r) {
-      toast((r && r.data && r.data.amount_display)
-        ? r.data.amount_display + ' recorded as received.'
+      toast((r && r.amount_display)
+        ? '$' + r.amount_display + ' recorded as received.'
         : 'Recorded as received.');
       loadBackOffice();
     }).catch(function () { toast('That did not save.'); });
@@ -6959,8 +6959,9 @@
      confident wrong number is worse than none. Every section answers one
      question and offers one action. */
   function loadBackOffice() {
-    api('/api/operator/back-office').then(function (r) {
-      var d = (r && r.data) || {};
+    api('/operator/back-office').then(function (r) {
+      /* api() returns the payload itself and prefixes /api on its own. */
+      var d = r || {};
       renderPeopleToPay(d);
       renderBackOfficeRest(d);
     }).catch(function () {
@@ -6974,8 +6975,8 @@
 
   function renderPeopleToPay(d) {
     var box = el('payBody'); if (!box) return;
-    api('/api/operator/back-office?view=people-to-pay').then(function (r) {
-      var people = ((r && r.data && r.data.people) || []);
+    api('/operator/back-office?view=people-to-pay').then(function (r) {
+      var people = ((r && r.people) || []);
       if (!people.length) {
         box.innerHTML = '<section class="card"><h2>People to pay</h2>' +
           '<p class="empty">Nobody is owed anything that HSF knows about.</p></section>';
@@ -6984,15 +6985,15 @@
       box.innerHTML = '<section class="card">' +
         '<h2>People to pay</h2>' +
         '<p class="sub">' + people.length + ' ' + (people.length === 1 ? 'person' : 'people') +
-          ' · ' + esc(r.data.total_owed_display) + ' owed</p>' +
+          ' · $' + esc(r.total_owed_display) + ' owed</p>' +
         people.map(function (p) {
           return '<div class="rowcard">' +
             '<p class="rowcard-title">' + esc(String(p.driver_name || '').split(/\s+/)[0]) +
               ' · ' + esc(p.work_date) + '</p>' +
-            '<p class="sub">' + esc(p.hours_display) + ' hr × ' + esc(p.rate_display) +
-              ' = ' + esc(p.base_display) +
-              (p.bonus_display ? ' + ' + esc(p.bonus_display) + ' bonus' : '') + '</p>' +
-            '<p class="rowcard-strong">OWED ' + esc(p.owed_display) + '</p>' +
+            '<p class="sub">' + esc(p.hours_display) + ' hr × $' + esc(p.rate_display) +
+              ' = $' + esc(p.base_display) +
+              (p.bonus_display ? ' + $' + esc(p.bonus_display) + ' bonus' : '') + '</p>' +
+            '<p class="rowcard-strong">OWED $' + esc(p.owed_display) + '</p>' +
             /* WHERE THE HOURS CAME FROM. A number derived from a day the app
                watched and a number somebody remembered deserve different
                confidence, and the person paying should be able to see which
@@ -7026,7 +7027,7 @@
     } else {
       html += cash.map(function (c) {
         return '<div class="rowcard">' +
-          '<p class="rowcard-title">' + esc(c.amount_display) + ' · ' +
+          '<p class="rowcard-title">$' + esc(c.amount_display) + ' · ' +
             esc(String(c.driver_name || 'somebody').split(/\s+/)[0]) + '</p>' +
           '<p class="sub">' + esc(c.instrument === 'CHECK' ? 'A check' : 'Cash') +
             ' collected on a delivery. Nobody has recorded it reaching HSF.</p>' +
@@ -7048,7 +7049,7 @@
             '<p class="sub">' + esc(r.reason) + '</p>' +
             '<p class="sub">' + (r.pricing_treatment === 'COMPLIMENTARY'
               ? 'Complimentary. No charge, and it is still a delivery to make.'
-              : (r.charge_display ? 'Charging ' + esc(r.charge_display) + '.'
+              : (r.charge_display ? 'Charging $' + esc(r.charge_display) + '.'
                                   : 'Price not decided yet.')) + '</p>' +
             (r.blocked_reason
               ? '<p class="sub"><strong>' + esc(r.blocked_reason) + '</strong> — it cannot ' +
