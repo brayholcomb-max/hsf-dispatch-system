@@ -37,6 +37,7 @@
    you it did not is worse than sending nothing. */
 
 import { businessToday } from './business-date.mjs';
+import { senderPhrase } from './sender-identity.mjs';
 
 export const FOLLOW_UP_SENT = 'FOLLOW_UP_SENT';
 
@@ -86,7 +87,7 @@ export const isLateConfirmation = (e) => {
      late confirmation   no "about a day", because it has not been */
 export function followUpText({
   customerFirstName, driverFirstName, stacked = true,
-  reviewStars = null, late = false, ownerName = 'Bray'
+  reviewStars = null, late = false, actor = null, ownerName = null
 } = {}) {
   const who = customerFirstName || 'there';
   const driver = driverFirstName || 'our driver';
@@ -100,7 +101,13 @@ export function followUpText({
     : 'the firewood, the delivery, and your experience with ' + driver;
 
   let text =
-    'Hi ' + who + ', this is ' + ownerName + ' with High School Firewood. ' +
+    /* WHOEVER IS SIGNED IN, RESOLVED WHEN THE DRAFT IS READ (5.0H.67). This
+       hard-coded 'Bray', so when the operator sent the day-after check-in it
+       introduced him to the customer as somebody else. `ownerName` survives as
+       an explicit override for a caller that genuinely knows better. */
+    'Hi ' + who + ', ' + (ownerName
+      ? 'this is ' + ownerName + ' with High School Firewood.'
+      : senderPhrase(actor)) + ' ' +
     opening + ' Did everything go smoothly with ' + what + '? ' +
     "If there's anything we could have done better, I'd genuinely appreciate " +
     'hearing it.';
@@ -125,7 +132,7 @@ export function followUpText({
    Returns items shaped like the existing `customerMessagesDue` entries, because
    they land on the same screen and a second shape would mean a second card
    design for the same job. */
-export async function followUpsDue(db, { now = Date.now() } = {}) {
+export async function followUpsDue(db, { now = Date.now(), actor = null } = {}) {
   const cutoff = new Date(now - FOLLOW_UP_STOPS_AFTER_DAYS * 86400000).toISOString();
 
   /* Delivered stops, with everything the message needs, and nothing it does
@@ -235,7 +242,7 @@ export async function followUpsDue(db, { now = Date.now() } = {}) {
       body: followUpText({
         customerFirstName: firstName(row.customer_name),
         driverFirstName: firstName(row.driver_name),
-        stacked, reviewStars: stars, late
+        stacked, reviewStars: stars, late, actor
       })
     });
   }

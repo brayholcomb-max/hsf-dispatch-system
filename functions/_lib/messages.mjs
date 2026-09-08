@@ -5,9 +5,12 @@
    copies of this query would drift, and the failure mode of drift here is a
    customer who never gets told their delivery is tomorrow. */
 
-import { dayBeforeText, DAY_BEFORE_SENT } from './comms.mjs';
+import { dayBeforeText, DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from './comms.mjs';
 import { ACK_SENT, acknowledgmentVariants, acknowledgmentText } from './acknowledgment.mjs';
 import { businessToday, tomorrowOf, businessDayRange } from './business-date.mjs';
+import { clockWords } from './delivery-window.mjs';
+import { arrivalRange, dayBeforeRouteText, dayBeforeUpdateText, whenWords,
+         materialChanges } from './day-before.mjs';
 
 export const COMMS_DEFAULTS = {
   /* Hours an unacknowledged order may sit before it reads OVERDUE rather than
@@ -37,7 +40,7 @@ function windowPhrase(order) {
   return '';
 }
 
-export async function customerMessagesDue(db) {
+export async function customerMessagesDue(db, actor = null) {
   const cfg = await commsSettings(db);
   const today = businessToday();
   const tomorrow = tomorrowOf(today);
@@ -104,17 +107,29 @@ export async function customerMessagesDue(db) {
         'then taps I SENT THIS TEXT.',
       action_label: reachable ? 'I SENT THIS TEXT' : null,
       blocked_reason: reachable ? null : 'PHONE NEEDED',
-      variants: reachable ? acknowledgmentVariants(o) : [],
-      suggested_text: reachable ? acknowledgmentText(o) : null
+      variants: reachable ? acknowledgmentVariants(o, actor) : [],
+      suggested_text: reachable ? acknowledgmentText(o, { actor }) : null
     });
   }
 
+  /* THE MESSAGE COMES FROM THE APPROVED ROUTE, NOT THE ORDER FORM (5.0H.67).
+     So this now selects the things the plan actually decided — who is driving,
+     the frozen arrival, the route version — instead of only the customer row.
+
+     PRACTICE AND NON-PRODUCTION ROUTES ARE EXCLUDED. A rehearsal must never
+     put a real customer on a list of people owed a text. */
   const { results: tomorrowStops = [] } = await db.prepare(
-    `SELECT o.*, s.id AS route_stop_id, r.route_date
+    `SELECT o.*, s.id AS route_stop_id, s.stop_sequence,
+            s.planned_arrival_min, s.status AS stop_status,
+            r.route_date, r.id AS route_id, r.version AS route_version,
+            r.driver_id, d.display_name AS driver_name
        FROM route_stops s
        JOIN routes r ON r.id = s.route_id
+       LEFT JOIN drivers d ON d.id = r.driver_id
        JOIN orders o ON o.id = s.order_id
       WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status = 'PENDING'
+        AND r.practice_session_id IS NULL
+        AND (r.data_mode IS NULL OR r.data_mode = 'PRODUCTION')
         AND o.archived_at IS NULL
         AND COALESCE(o.pre_cutover, 0) = 0
         AND NOT EXISTS (
@@ -134,18 +149,153 @@ export async function customerMessagesDue(db) {
   for (const o of tomorrowStops) {
     const overdue = nowHHMM > cfg.day_before_send_by;
     const tooLate = nowHHMM > TOO_LATE;
+
+    /* THE RANGE, OR AN HONEST REFUSAL. A stop with no frozen arrival, or one
+       whose approved arrival breaks the window this customer was promised, does
+       not get a reassuring text — it gets a card saying a person has to look. */
+    /* THE PROMISE LIVES ON THE ORDER. `route_stops` has the frozen arrival; the
+       hard window a customer was given is a property of what they ordered. */
+    const commitment = o.time_commitment || null;
+    const range = arrivalRange({ plannedArrivalMin: o.planned_arrival_min,
+                                 commitmentText: commitment });
+    const when = whenWords(o.route_date, today);
+    const driverFirst = firstName(o.driver_name);
+    const phoneDigits = String(o.phone || '').replace(/\D/g, '');
+    const reachable = phoneDigits.length >= 10;
+
     due.push({
       kind: 'DAY_BEFORE', type: DAY_BEFORE_SENT, order_id: o.id,
       route_stop_id: o.route_stop_id,
       customer_first_name: firstName(o.customer_name), customer_name: o.customer_name,
+      phone: o.phone || null, phone_ok: reachable,
       delivery_date: o.route_date, window: windowPhrase(o) || null,
+      /* The approved authority this draft was built from, carried so the send
+         can be snapshotted and later changes can be judged against it. */
+      route_id: o.route_id, route_version: o.route_version,
+      driver_id: o.driver_id || null, driver_name: o.driver_name || null,
+      driver_first_name: driverFirst,
+      planned_arrival_min: o.planned_arrival_min === null ||
+                           o.planned_arrival_min === undefined
+        ? null : Number(o.planned_arrival_min),
+      commitment,
+      range_start_min: range.start, range_end_min: range.end,
+      range_basis: range.basis,
+      needs_review: range.needs_review,
+      review_reason: range.needs_review ? range.why : null,
       due_status: overdue ? 'OVERDUE' : 'DUE TODAY',
       send_by: cfg.day_before_send_by,
       too_late_to_send: tooLate,
-      recommended_action: tooLate
-        ? 'OVERDUE — send or update first thing tomorrow morning, unless this customer is already expecting a late message.'
-        : (overdue ? 'Send this now — it is past ' + cfg.day_before_send_by + '.' : 'Send before ' + cfg.day_before_send_by + '.'),
-      suggested_text: dayBeforeText(o)
+      action_label: reachable && !range.needs_review ? 'I SENT THIS TEXT' : null,
+      blocked_reason: !reachable ? 'PHONE NEEDED'
+        : (range.needs_review ? 'TIMING NEEDS REVIEW' : null),
+      recommended_action: range.needs_review
+        ? range.why
+        : (tooLate
+          ? 'OVERDUE — send or update first thing tomorrow morning, unless this customer is already expecting a late message.'
+          : (overdue ? 'Send this now — it is past ' + cfg.day_before_send_by + '.'
+                     : 'Send before ' + cfg.day_before_send_by + '.')),
+      /* NO TEXT AT ALL WHEN THE TIMING CANNOT BE STATED TRUTHFULLY. An empty
+         draft is better than a confident wrong one; the card says what to fix. */
+      suggested_text: range.needs_review ? null : dayBeforeRouteText({
+        customerFirstName: firstName(o.customer_name),
+        driverFirstName: driverFirst, when,
+        rangeStart: range.start, rangeEnd: range.end, actor
+      })
+    });
+  }
+
+  /* ---- WHEN THE PLAN CHANGED AFTER SOMEBODY WAS ALREADY TOLD (5.0H.67) ----
+
+     The Friday message names a driver and gives a clock range, so a replan can
+     make it untrue. This is where that becomes ONE piece of work for a person,
+     and — just as importantly — where it does NOT.
+
+     THE OPTIMIZER MOVES STOPS ON EVERY REPLAN. A second text because a delivery
+     slid eleven minutes inside the window the customer already has is not
+     service; it is noise, and it trains them to ignore the message that
+     matters. `materialChanges` is the list of things a customer could actually
+     act on. */
+  const { results: sentDayBefore = [] } = await db.prepare(
+    `SELECT m.*, o.customer_name, o.phone, o.id AS order_id,
+            s.planned_arrival_min AS now_planned_arrival_min,
+            o.time_commitment AS now_commitment,
+            s.status AS now_stop_status,
+            r.route_date AS now_delivery_date, r.driver_id AS now_driver_id,
+            r.version AS now_route_version, r.status AS now_route_status,
+            d.display_name AS now_driver_name
+       FROM customer_message_snapshots m
+       JOIN orders o ON o.id = m.order_id
+       LEFT JOIN route_stops s ON s.id = m.route_stop_id
+       LEFT JOIN routes r ON r.id = s.route_id
+       LEFT JOIN drivers d ON d.id = r.driver_id
+      WHERE m.delivery_date >= ?
+        AND o.archived_at IS NULL
+        /* THE LATEST SNAPSHOT PER STOP IS WHAT THE CUSTOMER CURRENTLY BELIEVES.
+           Sending an update writes a new one, so the comparison below is always
+           against the most recent thing they were actually told — not against
+           Friday's original message for ever.
+
+           That is what makes repeated replans converge: after an update is
+           sent, the next replan is judged against the NEW range, so a stop that
+           settles back inside it raises nothing, and a stop that moves out
+           again correctly raises one card. */
+        AND m.sent_at = (
+          SELECT MAX(m2.sent_at) FROM customer_message_snapshots m2
+           WHERE m2.route_stop_id = m.route_stop_id)
+      ORDER BY m.sent_at`
+  ).bind(today).all();
+
+  for (const m of sentDayBefore) {
+    const nowFirst = firstName(m.now_driver_name);
+    const changes = materialChanges(
+      { driver_id: m.driver_id, driver_first_name: m.driver_first_name,
+        delivery_date: m.delivery_date, range_start_min: m.range_start_min,
+        range_end_min: m.range_end_min, commitment: m.commitment },
+      { driver_id: m.now_driver_id, driver_first_name: nowFirst,
+        delivery_date: m.now_delivery_date,
+        planned_arrival_min: m.now_planned_arrival_min,
+        commitment: m.now_commitment, stop_status: m.now_stop_status }
+    );
+    if (!changes.length) continue;
+
+    const range = arrivalRange({ plannedArrivalMin: m.now_planned_arrival_min,
+                                 commitmentText: m.now_commitment });
+    const when = whenWords(m.now_delivery_date || m.delivery_date, today);
+    const phoneDigits = String(m.phone || '').replace(/\D/g, '');
+    const reachable = phoneDigits.length >= 10;
+    /* A CANCELLED STOP IS A PHONE CALL, not a cheerful new time. */
+    const canceled = changes.some((c) => c.what === 'STOP_CANCELED');
+
+    due.push({
+      kind: 'DAY_BEFORE_UPDATE', type: DAY_BEFORE_UPDATE_SENT,
+      order_id: m.order_id, route_stop_id: m.route_stop_id,
+      customer_first_name: firstName(m.customer_name), customer_name: m.customer_name,
+      phone: m.phone || null, phone_ok: reachable,
+      delivery_date: m.now_delivery_date || m.delivery_date,
+      driver_first_name: nowFirst,
+      /* WHAT CHANGED, in words, so nobody has to compare two screens. */
+      changes,
+      change_summary: changes.map((c) => c.says).join(' '),
+      told_range_start_min: m.range_start_min, told_range_end_min: m.range_end_min,
+      told_driver_first_name: m.driver_first_name,
+      range_start_min: range.start, range_end_min: range.end,
+      needs_review: canceled || range.needs_review,
+      due_status: 'DUE NOW',
+      action_label: reachable && !canceled && !range.needs_review
+        ? 'I SENT THIS TEXT' : null,
+      blocked_reason: !reachable ? 'PHONE NEEDED'
+        : (canceled ? 'CALL THEM' : (range.needs_review ? 'TIMING NEEDS REVIEW' : null)),
+      recommended_action: canceled
+        ? 'This delivery is off the route and they are still expecting it. Call them.'
+        : (range.needs_review ? range.why
+          : 'They were told ' + (m.driver_first_name || 'a driver') +
+            ', between ' + clockWords(m.range_start_min) + ' and ' +
+            clockWords(m.range_end_min) + '. Send the update.'),
+      suggested_text: canceled || range.needs_review ? null : dayBeforeUpdateText({
+        customerFirstName: firstName(m.customer_name),
+        driverFirstName: nowFirst, when,
+        rangeStart: range.start, rangeEnd: range.end, actor
+      })
     });
   }
 

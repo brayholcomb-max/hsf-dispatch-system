@@ -120,10 +120,18 @@ export const onRequestGet = handler(async (context) => {
 
   for (const m of messagesDue) {
     add(m.due_status === 'OVERDUE' ? 'CRITICAL' : 'HARD',
-      m.kind === 'ACKNOWLEDGMENT' ? 'CUSTOMER_MESSAGE_ACK' : 'CUSTOMER_MESSAGE_DAY_BEFORE',
+      m.kind === 'ACKNOWLEDGMENT' ? 'CUSTOMER_MESSAGE_ACK'
+        : (m.kind === 'DAY_BEFORE_UPDATE' ? 'CUSTOMER_MESSAGE_UPDATE'
+                                          : 'CUSTOMER_MESSAGE_DAY_BEFORE'),
       (m.kind === 'ACKNOWLEDGMENT'
         ? 'ACKNOWLEDGE ORDER — ' + m.customer_first_name
-        : 'DAY-BEFORE UPDATE — ' + m.customer_first_name),
+        /* 5.0H.67 — a correction reads differently from a first message, because
+           the customer already holds one that is now wrong. */
+        : (m.kind === 'DAY_BEFORE_UPDATE'
+          ? 'TELL ' + String(m.customer_first_name || '').toUpperCase() +
+            ' THEIR DELIVERY CHANGED'
+          : 'TOMORROW\u2019S DELIVERY — ' + m.customer_first_name +
+            (m.driver_first_name ? ' with ' + m.driver_first_name : ''))),
       /* Only OVERDUE is worth a word; DUE NOW on every routine new order made a
          normal morning read like an incident (design critique, 5.0H.49C). */
       [m.due_status === 'OVERDUE' ? 'OVERDUE' : null,
@@ -140,6 +148,13 @@ export const onRequestGet = handler(async (context) => {
         due_status: m.due_status,
         recommended_action: m.recommended_action || null,
         too_late_to_send: !!m.too_late_to_send,
+        /* The Friday message is about a driver at a time; both belong on the
+           card so Harlan can see what he is about to promise without opening it. */
+        driver_first_name: m.driver_first_name || null,
+        range_start_min: m.range_start_min === undefined ? null : m.range_start_min,
+        range_end_min: m.range_end_min === undefined ? null : m.range_end_min,
+        needs_review: !!m.needs_review,
+        change_summary: m.change_summary || null,
         suggested_text: m.suggested_text
       });
   }

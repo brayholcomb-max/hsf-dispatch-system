@@ -21,7 +21,8 @@
 import { handler, ok, badRequest, notFound, readJson } from '../../_lib/http.mjs';
 import { nowIso } from '../../_lib/db.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
-import { recordCommunication, ACK_SENT, DAY_BEFORE_SENT } from '../../_lib/comms.mjs';
+import { recordCommunication, ACK_SENT, DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from '../../_lib/comms.mjs';
+import { materialChanges } from '../../_lib/day-before.mjs';
 import { followUpsDue, FOLLOW_UP_SENT } from '../../_lib/follow-up.mjs';
 import { recordAcknowledgment, businessLocalTime } from '../../_lib/acknowledgment.mjs';
 import { customerMessagesDue, commsSettings } from '../../_lib/messages.mjs';
@@ -30,7 +31,7 @@ import { businessToday, businessDayRange } from '../../_lib/business-date.mjs';
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
 
 export const onRequestGet = handler(async (context) => {
-  const { denied, db } = await requireOperator(context);
+  const { denied, actor, db } = await requireOperator(context);
   if (denied) return denied;
 
   const cfg = await commsSettings(db);
@@ -38,7 +39,7 @@ export const onRequestGet = handler(async (context) => {
   /* `occurred_at` is a UTC instant and `today` is a Georgia date, so they
      cannot be compared with SQLite's date(). Ask for the day's UTC window. */
   const dayWindow = businessDayRange(today);
-  const due = await customerMessagesDue(db);
+  const due = await customerMessagesDue(db, actor);
 
   /* ---- what has already gone out today, so it reads as finished ---- */
   const { results: sentToday = [] } = await db.prepare(
@@ -57,7 +58,7 @@ export const onRequestGet = handler(async (context) => {
      empty list, which is exactly the failure mode this project keeps finding in
      other people's code: a screen that says "nothing is due" because a query
      broke. If the follow-up query fails, the endpoint fails and says why. */
-  const followUps = await followUpsDue(db);
+  const followUps = await followUpsDue(db, { actor });
   for (const f of followUps) due.push(f);
 
   const rank = { OVERDUE: 0, 'DUE NOW': 1, 'DUE TODAY': 2 };
@@ -103,9 +104,10 @@ export const onRequestPost = handler(async (context) => {
   const orderId = String(body.order_id || '').trim();
   const type = String(body.type || '').toUpperCase().trim();
   if (!orderId) return badRequest('order_id is required');
-  if (type !== ACK_SENT && type !== DAY_BEFORE_SENT && type !== FOLLOW_UP_SENT) {
-    return badRequest('type must be ' + ACK_SENT + ', ' + DAY_BEFORE_SENT +
-      ' or ' + FOLLOW_UP_SENT);
+  if (type !== ACK_SENT && type !== DAY_BEFORE_SENT &&
+      type !== DAY_BEFORE_UPDATE_SENT && type !== FOLLOW_UP_SENT) {
+    return badRequest('type must be ' + ACK_SENT + ', ' + DAY_BEFORE_SENT + ', ' +
+      DAY_BEFORE_UPDATE_SENT + ' or ' + FOLLOW_UP_SENT);
   }
 
   const order = await db.prepare(`SELECT id, customer_name FROM orders WHERE id = ?`).bind(orderId).first();
@@ -182,6 +184,54 @@ export const onRequestPost = handler(async (context) => {
 
   /* Day-before updates keep the per-day rule, which is right for them: a
      delivery moved to next Saturday genuinely needs another one. */
+  /* AN UPDATE IS IDEMPOTENT AGAINST WHAT THE CUSTOMER ALREADY BELIEVES
+     (5.0H.67), not against the calendar day.
+
+     Two genuine changes to the same delivery on one evening are two things the
+     customer needs to know, so a per-day guard would swallow the second. But a
+     double tap must not send twice. The honest test is the one the obligation
+     itself uses: if nothing material has changed since the last thing this
+     customer was told, there is nothing to tell them, and this is a duplicate.
+
+     The snapshot is the record of what they believe, so the two can never
+     disagree about it. */
+  if (type === DAY_BEFORE_UPDATE_SENT) {
+    const stopId = String(body.route_stop_id || '').trim();
+    if (!stopId) return badRequest('route_stop_id is required for a customer update');
+
+    const last = await db.prepare(
+      `SELECT * FROM customer_message_snapshots
+        WHERE route_stop_id = ? ORDER BY sent_at DESC LIMIT 1`
+    ).bind(stopId).first();
+    const nowRow = await db.prepare(
+      `SELECT s.planned_arrival_min, o.time_commitment, s.status AS stop_status,
+              r.route_date, r.driver_id, d.display_name AS driver_name
+         FROM route_stops s
+         JOIN routes r ON r.id = s.route_id
+         JOIN orders o ON o.id = s.order_id
+         LEFT JOIN drivers d ON d.id = r.driver_id
+        WHERE s.id = ?`
+    ).bind(stopId).first();
+
+    if (last && nowRow) {
+      const first = (n) => String(n || '').trim().split(/\s+/)[0] || null;
+      const changes = materialChanges(
+        { driver_id: last.driver_id, driver_first_name: last.driver_first_name,
+          delivery_date: last.delivery_date, range_start_min: last.range_start_min,
+          range_end_min: last.range_end_min, commitment: last.commitment },
+        { driver_id: nowRow.driver_id, driver_first_name: first(nowRow.driver_name),
+          delivery_date: nowRow.route_date,
+          planned_arrival_min: nowRow.planned_arrival_min,
+          commitment: nowRow.time_commitment, stop_status: nowRow.stop_status }
+      );
+      if (!changes.length) {
+        return ok({ recorded: false, already: true, type,
+          says: 'This customer has already been told the current plan. Nothing has ' +
+                'changed since, so there is nothing to send.' });
+      }
+    }
+  }
+
   const already = await db.prepare(
     `SELECT id FROM communication_events
       WHERE order_id = ? AND type = ? AND status = 'SENT'
@@ -203,6 +253,58 @@ export const onRequestPost = handler(async (context) => {
     actorType: 'OPERATOR',
     actorId: actor.identity
   });
+
+  /* WHAT THE CUSTOMER WAS ACTUALLY TOLD, SNAPSHOTTED (5.0H.67).
+
+     Only for the day-before message, because it is the only one that makes a
+     statement about the future that a later replan can invalidate. An
+     acknowledgment promises nothing; a check-in describes the past.
+
+     Stored as facts rather than read back out of the prose later. Best-effort:
+     a snapshot that fails to write must never make the Operator think their
+     text did not send. The worst case is that a later change is not detected,
+     which is exactly where this feature stood before the row existed. */
+  if ((type === DAY_BEFORE_SENT || type === DAY_BEFORE_UPDATE_SENT) && body.route_stop_id) {
+    try {
+      const snap = await db.prepare(
+        `SELECT s.id, s.planned_arrival_min, o.time_commitment,
+                r.id AS route_id, r.version, r.route_date, r.driver_id,
+                d.display_name AS driver_name
+           FROM route_stops s
+           JOIN routes r ON r.id = s.route_id
+           JOIN orders o ON o.id = s.order_id
+           LEFT JOIN drivers d ON d.id = r.driver_id
+          WHERE s.id = ?`
+      ).bind(String(body.route_stop_id)).first();
+      if (snap) {
+        const first = (n) => String(n || '').trim().split(/\s+/)[0] || null;
+        await db.prepare(
+          `INSERT INTO customer_message_snapshots
+             (communication_id, order_id, route_stop_id, route_id, route_version,
+              driver_id, driver_first_name, delivery_date,
+              range_start_min, range_end_min, planned_arrival_min, commitment,
+              sent_at, created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(communication_id) DO NOTHING`
+        ).bind(
+          rec.id, orderId, String(body.route_stop_id), snap.route_id, snap.version,
+          snap.driver_id || null, first(snap.driver_name), snap.route_date,
+          /* THE RANGE THE OPERATOR ACTUALLY SAW. Sent by the client so the
+             record is of the message on the screen, not of a range recomputed
+             here from a route that may already have moved. Falls back to
+             deriving it only when the client did not say. */
+          body.range_start_min === undefined || body.range_start_min === null
+            ? null : Number(body.range_start_min),
+          body.range_end_min === undefined || body.range_end_min === null
+            ? null : Number(body.range_end_min),
+          snap.planned_arrival_min === null || snap.planned_arrival_min === undefined
+            ? null : Number(snap.planned_arrival_min),
+          snap.time_commitment || null,
+          rec.occurred_at, rec.occurred_at
+        ).run();
+      }
+    } catch (e) { /* the text was sent; the snapshot is a convenience */ }
+  }
 
   return ok({
     recorded: true, communication_id: rec.id, type,

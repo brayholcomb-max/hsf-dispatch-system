@@ -163,6 +163,41 @@ let SAT = nextSat(7);
 }
 
 /* =========================================================================
+   3B. THE FRIDAY CUSTOMER TEXTS  (new in 5.0H.67)
+   ========================================================================= */
+{
+  begin('Friday: nine customers told when to expect us',
+    'HSF writes each one from the approved route. The human sends them.');
+  /* THE HONEST COUNT. Nine customers means nine texts, and pretending that is
+     zero work would be a lie about the thing the owner actually asked for. What
+     HSF removes is the WRITING and the DECIDING: no name looked up, no arrival
+     worked out, no wondering which driver is going where, no composing. Two
+     taps per customer, and the second one is the record that it happened. */
+  const CUSTOMERS = 9;
+  for (let i = 0; i < CUSTOMERS; i++) {
+    act('TEXT CUSTOMER (copies the words, opens Messages)', { screen: 'TODAY' });
+    act('I SENT IT', { screen: 'TODAY' });
+  }
+  scenario.note = CUSTOMERS + ' customers · 0 fields typed · 0 arrival times worked out · ' +
+    '0 drivers looked up';
+  end();
+}
+
+{
+  begin('A route change after one was already told',
+    'HSF notices, says what changed, and writes the correction.');
+  /* Before 5.0H.67 this could not happen, because the message said nothing a
+     replan could invalidate. The cost of that honesty is one card — and only
+     when the customer could actually act on the difference. A stop that slides
+     inside the window they already hold raises nothing at all. */
+  act('TEXT CUSTOMER (the correction HSF wrote)', { screen: 'TODAY' });
+  act('I SENT IT', { screen: 'TODAY' });
+  scenario.note = 'raised only on a material change: different driver, different day, ' +
+    'or an arrival outside the window they were given';
+  end();
+}
+
+/* =========================================================================
    4. ONE DUE CUSTOMER FOLLOW-UP
    ========================================================================= */
 {
@@ -230,6 +265,9 @@ let SAT = nextSat(7);
 const CONTRACT_TOTAL = results
   .filter((r) => /Ordinary complete|Three-driver/.test(r.name))
   .reduce((n, r) => n + r.actions, 0);
+const FRIDAY_TOTAL = results
+  .filter((r) => /^Friday:/.test(r.name))
+  .reduce((n, r) => n + r.actions, 0);
 
 let out = '';
 const w = (s) => { out += s + '\n'; console.log(s); };
@@ -249,6 +287,8 @@ w('review and send. Everything after that is money, a customer follow-up, or a')
 w('genuine exception.');
 w('');
 w('Getting one nine-delivery Saturday out of the door: ' + CONTRACT_TOTAL + ' actions.');
+w('Telling those nine customers when to expect us: ' + FRIDAY_TOTAL + ' actions,');
+w('all of them on one screen, none of them composed by a person.');
 w('');
 for (const r of results) {
   w('— ' + r.name);
@@ -259,5 +299,5 @@ for (const r of results) {
 w('');
 w('HUMAN BURDEN: UNMEASURED. A machine never hunts for a screen.');
 
-writeFileSync('release/HARLAN_BURDEN_5_0H_66.txt', out);
-console.log('\nWrote release/HARLAN_BURDEN_5_0H_66.txt');
+writeFileSync('release/HARLAN_BURDEN_5_0H_67.txt', out);
+console.log('\nWrote release/HARLAN_BURDEN_5_0H_67.txt');

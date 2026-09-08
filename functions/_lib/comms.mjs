@@ -17,6 +17,12 @@ import { businessToday, businessDayRange } from './business-date.mjs';
 
 export const ACK_SENT = 'ACK_SENT';
 export const DAY_BEFORE_SENT = 'DAY_BEFORE_SENT';
+/* 5.0H.67 — a CORRECTION to a day-before message already sent. Its own type
+   rather than a second DAY_BEFORE_SENT, because the two are different facts: one
+   is "the customer has been told", the other is "what they were told changed and
+   they have been told again". Reporting, idempotency and the obligation that
+   closes on it all need to tell them apart. */
+export const DAY_BEFORE_UPDATE_SENT = 'DAY_BEFORE_UPDATE_SENT';
 
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
 

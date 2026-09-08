@@ -74,7 +74,18 @@ const ENTITIES = {
      recommendation rather than taking one on trust. */
   learning_observations: 'SELECT * FROM learning_observations ORDER BY delivery_date DESC, created_at DESC',
   standards_recommendations: 'SELECT * FROM standards_recommendations ORDER BY created_at DESC',
-  past_deliveries: 'SELECT * FROM past_deliveries ORDER BY delivered_on DESC'
+  past_deliveries: 'SELECT * FROM past_deliveries ORDER BY delivered_on DESC',
+
+  /* 5.0H.66 and 5.0H.67 — added here because they were NOT, and their absence
+     was silent. A read for an unknown entity is refused with BAD_REQUEST, and a
+     caller that treats the empty result as "no rows" gets a check that always
+     passes: the 5.0H.66 post-deploy verification asked whether Conrad had a
+     day-close row and got "0" from an endpoint that had never heard of the
+     table. The answer happened to be right and the question was never asked. */
+  route_day_close: 'SELECT * FROM route_day_close ORDER BY closed_at DESC',
+  notification_sends: 'SELECT * FROM notification_sends ORDER BY created_at DESC',
+  customer_message_snapshots:
+    'SELECT * FROM customer_message_snapshots ORDER BY sent_at DESC'
 };
 
 function toCsv(rows) {

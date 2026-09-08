@@ -55,9 +55,18 @@ console.log('\n== the message Bray actually sends ==');
 {
   const t = followUpText({
     customerFirstName: 'Dana', driverFirstName: 'Conrad',
-    stacked: true, reviewStars: 5
+    stacked: true, reviewStars: 5, actor: { identity: 'BRAY' }
   });
-  ok('it is from Bray, by name', /this is Bray with High School Firewood/.test(t), t);
+  /* WHO IT IS FROM DEPENDS ON WHO IS SENDING IT (5.0H.67). This used to be a
+     literal 'Bray' in the template, so when the operator sent the check-in it
+     introduced him to the customer as somebody else — and this assertion was
+     what locked the defect in. */
+  ok('it is from whoever is signed in, by name',
+     /this is Bray with High School Firewood/.test(t), t);
+  ok('  and the same message from Lyle says Lyle',
+     /this is Lyle with High School Firewood/.test(followUpText({
+       customerFirstName: 'Dana', driverFirstName: 'Conrad',
+       stacked: true, reviewStars: 5, actor: { identity: 'OPERATOR' } })), null);
   ok('  and opens on the timing', /been about a day since your delivery/.test(t), t);
   ok('  names the customer', /^Hi Dana,/.test(t), t.slice(0, 40));
   ok('  names the driver', /your experience with Conrad/.test(t), t);
@@ -209,7 +218,10 @@ console.log('\n== 24 hours: before, at, and after ==');
 
   const card = (await dueFor(past.stopId))[0];
   eq('  it is a FOLLOW_UP', card.kind, 'FOLLOW_UP');
-  ok('  carrying the prepared message', /this is Bray with High School Firewood/.test(card.body), card.body);
+  /* The suite authenticates with the admin secret, which is not a person, so
+     the truthful opening is the company rather than a guessed name. */
+  ok('  carrying the prepared message',
+     /this is High School Firewood\. I wanted to check in/.test(card.body), card.body);
   ok('  and the customer number to open', !!card.phone && card.phone_ok, card);
   ok('  and the driver first name', !!card.driver_first_name, card);
   eq('  and it is not marked as a late confirmation', card.late_confirmation, false);

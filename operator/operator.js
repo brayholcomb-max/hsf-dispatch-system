@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.66';
+  var OPERATOR_BUILD = 'Operator 5.0H.67';
 
   var state = {
     screen: 'today',
@@ -9281,6 +9281,12 @@
      record instead of two texts to one customer. It survives a reload because
      it is derived from the order, not generated fresh each time. */
   function messageIdempotencyKey(row) {
+    /* KEYED ON THE STOP WHERE THERE IS ONE (5.0H.67). An order-level key was
+       fine while every message type happened once per order. A day-before
+       update happens per DELIVERY and can legitimately happen twice on one
+       evening if the plan moves twice, so an order-level key would silently
+       swallow the second one. */
+    if (row.route_stop_id) return 'msg:' + row.route_stop_id + ':' + row.type;
     return 'ack:' + row.order_id + ':' + row.type;
   }
 
@@ -9289,8 +9295,20 @@
     if (existing) existing.remove();
 
     var isAck = row.kind === 'ACKNOWLEDGMENT';
+    var isUpdate = row.kind === 'DAY_BEFORE_UPDATE';
     var variants = row.variants || [];
     var chosen = 0;
+
+    /* THE TIME IN WORDS, from minutes past midnight. The card carries the range
+       as numbers so the send can be recorded truthfully; a person reads
+       "8:40 AM". */
+    var clock = function (m) {
+      if (m === null || m === undefined || isNaN(Number(m))) return null;
+      var t = ((Math.round(Number(m)) % 1440) + 1440) % 1440;
+      var h = Math.floor(t / 60), mm = t % 60;
+      var ap = h >= 12 ? 'PM' : 'AM', hh = (h % 12 === 0) ? 12 : h % 12;
+      return hh + ':' + (mm < 10 ? '0' : '') + mm + ' ' + ap;
+    };
 
     var box = document.createElement('div');
     box.className = 'card float-panel';
@@ -9304,7 +9322,47 @@
        is shown to the OPERATOR as context for checking they have the right
        person; it is deliberately not in the message. */
     box.innerHTML =
-      '<h2>' + (isAck ? 'Acknowledge the order' : 'Day-before update') + '</h2>' +
+      /* "DAY-BEFORE UPDATE" WAS WRONG FOR A FIRST MESSAGE (5.0H.67). Nothing is
+         being updated — this is the first thing the customer hears about
+         tomorrow, and calling it an update reads as though they already know. */
+      '<h2>' + (isAck ? 'Acknowledge the order'
+                      : (isUpdate ? 'Tell them it changed'
+                                  : 'Tomorrow\u2019s delivery')) + '</h2>' +
+
+      /* WHAT CHANGED, ABOVE THE MESSAGE (5.0H.67). Harlan should never have to
+         hold two screens in his head to see why this customer needs a second
+         text. */
+      (isUpdate && row.change_summary
+        ? '<div class="note-inline"><strong>WHAT CHANGED</strong><br>' +
+            esc(row.change_summary) +
+            (row.told_range_start_min !== null && row.told_range_start_min !== undefined
+              ? '<br><span class="sub">They were told ' +
+                esc(row.told_driver_first_name || 'a driver') + ', between ' +
+                esc(clock(row.told_range_start_min)) + ' and ' +
+                esc(clock(row.told_range_end_min)) + '.</span>'
+              : '') +
+          '</div>'
+        : '') +
+
+      /* THE FRIDAY MESSAGE IS ABOUT A SPECIFIC DRIVER AT A SPECIFIC TIME, so
+         the sheet shows both before the words. */
+      (!isAck && row.driver_first_name
+        ? '<div class="ackto">' +
+            '<div><span class="sub">Driver</span><br><strong>' +
+              esc(row.driver_first_name) + '</strong></div>' +
+            (clock(row.range_start_min)
+              ? '<div><span class="sub">We are telling them</span><br><strong>' +
+                esc(clock(row.range_start_min)) + ' – ' + esc(clock(row.range_end_min)) +
+                '</strong></div>'
+              : '') +
+          '</div>'
+        : '') +
+
+      /* A CARD THAT CANNOT STATE A TRUTHFUL TIME SAYS SO INSTEAD OF GUESSING. */
+      (row.needs_review
+        ? '<div class="note-inline note-inline--warn"><strong>THIS ONE NEEDS YOU</strong><br>' +
+            esc(row.review_reason || row.recommended_action || '') + '</div>'
+        : '') +
 
       (isAck
         ? '<div class="note-inline"><strong>SUGGESTED DRAFT</strong><br>' +
@@ -9334,7 +9392,11 @@
           '<p class="note-inline"><strong>Read it before you send it.</strong> ' +
             'Edit anything that is not right for this customer.</p>') +
 
-      '<textarea id="msgText" rows="6" style="width:100%;font:inherit;padding:10px">' +
+      /* TALL ENOUGH TO READ THE WHOLE THING (5.0H.67). At six rows the Friday
+         message clipped its own last line, and the screen directly above it
+         says "Read it before you send it." A person cannot check a sentence
+         they have to scroll a textarea to see. */
+      '<textarea id="msgText" rows="9" style="width:100%;font:inherit;padding:10px">' +
         esc(variants.length ? variants[0].text : (row.suggested_text || '')) + '</textarea>' +
 
       /* TEXT CUSTOMER (5.0H.64). The same discipline the Driver app uses:
@@ -9426,6 +9488,12 @@
           order_id: row.order_id, type: row.type,
           route_stop_id: row.route_stop_id || null,
           body_text: el('msgText').value,
+          /* THE RANGE ON THIS SCREEN, not one recomputed on the server from a
+             route that may already have moved (5.0H.67). What gets recorded has
+             to be what the customer was actually told, because that is what a
+             later change is judged against. */
+          range_start_min: row.range_start_min === undefined ? null : row.range_start_min,
+          range_end_min: row.range_end_min === undefined ? null : row.range_end_min,
           idempotency_key: messageIdempotencyKey(row)
         }
       }).then(function (res) {

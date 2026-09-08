@@ -39,7 +39,7 @@ async function pending(db) {
 }
 
 export const onRequestGet = handler(async (context) => {
-  const { denied, db } = await requireOperator(context);
+  const { denied, actor, db } = await requireOperator(context);
   if (denied) return denied;
 
   const rows = await pending(db);
@@ -77,7 +77,7 @@ export const onRequestGet = handler(async (context) => {
       driver_name: r.driver_name,
       critical,
       /* A poor review never gets the cheerful template. */
-      suggested_text: critical ? serviceFollowUpText(who) : thankYouText(who),
+      suggested_text: critical ? serviceFollowUpText(who, actor) : thankYouText(who, actor),
       kind: critical ? 'SERVICE_FOLLOW_UP' : 'THANK_YOU'
     });
   }

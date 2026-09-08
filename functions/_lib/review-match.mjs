@@ -25,6 +25,7 @@
    * AN AMBIGUOUS MATCH NEVER CREDITS A BONUS. It becomes a task for a person. */
 
 import { normalizePhone, normalizeAddress, lastNameOf } from './canonical.mjs';
+import { senderPhrase } from './sender-identity.mjs';
 
 export const CONFIDENCE = [
   'OPERATOR_CONFIRMED', 'RELATED_CUSTOMER', 'PHONE_EXACT',
@@ -172,9 +173,11 @@ export function canThank({ match, phone }) {
 
 const firstNameOf = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
 
-/* The owner's own wording, for a review that was positive or neutral. */
-export function thankYouText(name) {
-  return 'Hi ' + firstNameOf(name) + ', this is High School Firewood. Thank you so much for ' +
+/* The owner's own wording, for a review that was positive or neutral.
+   Signed by whoever is signed in (5.0H.67) — a customer replying to a thank-you
+   is replying to a person, not to a company. */
+export function thankYouText(name, actor = null) {
+  return 'Hi ' + firstNameOf(name) + ', ' + senderPhrase(actor) + ' Thank you so much for ' +
     'taking the time to leave us a review. We really appreciate your support of our business ' +
     'and our high school crew!';
 }
@@ -182,8 +185,11 @@ export function thankYouText(name) {
 /* A poor review gets a different message and a different task. Sending the
    cheerful template to someone who just said the delivery went badly is worse
    than saying nothing at all. */
-export function serviceFollowUpText(name) {
-  return 'Hi ' + firstNameOf(name) + ', this is High School Firewood. Thank you for taking the ' +
+export function serviceFollowUpText(name, actor = null) {
+  /* THIS ONE ALREADY SAID "I". A service-recovery text that says "I read it"
+     and then introduces itself as a company is the worst of both — a personal
+     apology from nobody in particular. */
+  return 'Hi ' + firstNameOf(name) + ', ' + senderPhrase(actor) + ' Thank you for taking the ' +
     'time to leave us feedback — I read it, and I would like to make it right. ' +
     'Could I give you a call?';
 }

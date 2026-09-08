@@ -33,7 +33,7 @@ export const onRequestPost = handler(async (context) => {
   const body = (await readJson(context.request)) || {};
 
   if (!body.confirm_sent) {
-    const card = await acknowledgmentCard(db, order);
+    const card = await acknowledgmentCard(db, order, actor);
     return ok({
       preview: true,
       order_id: orderId,
@@ -41,7 +41,7 @@ export const onRequestPost = handler(async (context) => {
       card,
       /* The old field name, kept so existing callers keep working. */
       suggested_text: card.variants.length
-        ? acknowledgmentText(order, { variant: body.variant })
+        ? acknowledgmentText(order, { variant: body.variant, actor })
         : null,
       phone: order.phone
     });
@@ -50,7 +50,7 @@ export const onRequestPost = handler(async (context) => {
   const rec = await recordAcknowledgment(db, {
     orderId,
     actorId: (actor && actor.identity) || 'operator',
-    bodyText: body.body_text || acknowledgmentText(order, { variant: body.variant }),
+    bodyText: body.body_text || acknowledgmentText(order, { variant: body.variant, actor }),
     alreadyHandled: !!body.already_handled,
     channel: body.channel,
     note: body.note,

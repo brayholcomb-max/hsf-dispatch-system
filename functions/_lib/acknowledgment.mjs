@@ -25,42 +25,49 @@ import { newId, nowIso, audit } from './db.mjs';
 
 export const ACK_SENT = 'ACK_SENT';
 
+import { senderPhrase } from './sender-identity.mjs';
+
 const firstName = (full) => {
   const n = String(full || '').trim().split(/\s+/)[0];
   return n || 'there';
 };
 
 /* THE THREE VARIANTS. All three mean exactly the same thing, so the owner can
-   pick the one that sounds like him without changing what was promised. */
+   pick the one that sounds like him without changing what was promised.
+
+   EACH ONE INTRODUCES THE PERSON SENDING IT (5.0H.67). They used to open "this
+   is High School Firewood", which is a company — and the customer is about to
+   text a person back. `senderPhrase` resolves that from whoever is actually
+   signed in when the draft is read. */
 export const ACK_VARIANTS = [
   {
     id: 'RECOMMENDED',
     label: 'RECOMMENDED',
-    build: (o) => 'Hi ' + firstName(o.customer_name) + ', this is High School Firewood. ' +
+    build: (o, actor) => 'Hi ' + firstName(o.customer_name) + ', ' + senderPhrase(actor) + ' ' +
       'Thanks for ordering from us. We received your online order and will follow up with delivery details.'
   },
   {
     id: 'SHORT',
     label: 'SHORT',
-    build: (o) => 'Hi ' + firstName(o.customer_name) + ', this is High School Firewood. ' +
+    build: (o, actor) => 'Hi ' + firstName(o.customer_name) + ', ' + senderPhrase(actor) + ' ' +
       'Your online order came through. We will follow up with delivery details. Thank you!'
   },
   {
     id: 'WARM',
     label: 'WARM',
-    build: (o) => 'Hi ' + firstName(o.customer_name) + ', this is High School Firewood. ' +
+    build: (o, actor) => 'Hi ' + firstName(o.customer_name) + ', ' + senderPhrase(actor) + ' ' +
       'Thanks for choosing us. We received your online order and will be in touch with delivery details.'
   }
 ];
 
-export function acknowledgmentVariants(order) {
-  return ACK_VARIANTS.map((v) => ({ id: v.id, label: v.label, text: v.build(order) }));
+export function acknowledgmentVariants(order, actor = null) {
+  return ACK_VARIANTS.map((v) => ({ id: v.id, label: v.label, text: v.build(order, actor) }));
 }
 
 export function acknowledgmentText(order, opts = {}) {
   const want = String(opts.variant || 'RECOMMENDED').toUpperCase();
   const v = ACK_VARIANTS.find((x) => x.id === want) || ACK_VARIANTS[0];
-  return v.build(order);
+  return v.build(order, opts.actor || null);
 }
 
 /* Wording this must never contain. Enforced by test, because the failure mode
@@ -253,7 +260,7 @@ export async function recordAcknowledgment(db, {
 
 /* Everything the acknowledgment card needs, in one shape, so TODAY and ORDERS
    cannot render two different versions of the same fact. */
-export async function acknowledgmentCard(db, order) {
+export async function acknowledgmentCard(db, order, actor = null) {
   const status = await acknowledgmentStatus(db, order.id);
   const phone = String(order.phone || '').replace(/\D/g, '');
   const reachable = phone.length >= 10;
@@ -272,7 +279,7 @@ export async function acknowledgmentCard(db, order) {
     caution: 'CHECK THE CUSTOMER, ORDER, AND WORDING BEFORE SENDING.',
     how_it_is_sent: 'HSF does not send this. Harlan sends it from Google Voice or Messages, ' +
       'then taps I SENT THIS TEXT.',
-    variants: reachable ? acknowledgmentVariants(order) : [],
+    variants: reachable ? acknowledgmentVariants(order, actor) : [],
     default_variant: 'RECOMMENDED',
 
     /* No phone means no send action at all — not a disabled button that looks
