@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.70';
+  var OPERATOR_BUILD = 'Operator 5.0H.71';
 
   var state = {
     screen: 'today',
@@ -136,12 +136,11 @@
     return String(status || '').toUpperCase() === 'READY' ? 'TRAINED' : 'NEEDS TRAINING';
   }
 
-  function nextSaturday() {
-    var d = new Date();
-    var delta = (6 - d.getDay() + 7) % 7;   // 6 = Saturday
-    d.setDate(d.getDate() + delta);
-    return d.toISOString().slice(0, 10);
-  }
+  /* THE SATURDAY EVERYBODY MEANS (5.0H.71).
+     This computed a delta from LOCAL parts and then serialised through UTC, so
+     after 8pm on a Saturday it returned NEXT Saturday — skipping the day the
+     drivers were still finishing. */
+  function nextSaturday() { return HSFBusinessDate.nextSaturday(); }
   var toastTimer = null;
   function toast(msg) {
     var t = el('toast');
@@ -396,7 +395,7 @@
       .catch(function () { return false; });
   }
 
-  var IDENTITY_NAME = { BRAY: 'Bray Holcomb', OPERATOR: 'Harlan Ashcroft', ADMIN: 'Admin' };
+  var IDENTITY_NAME = { BRAY: 'Bray Holcomb', OPERATOR: 'Lyle Ashcroft', ADMIN: 'Admin' };
 
   function showApp() {
     var pc = el('pinCard'); if (pc) pc.hidden = true;
@@ -1012,7 +1011,13 @@
       return '<section class="card card--stage card--stage-quiet">' +
         '<p class="stage-when">' + esc(satDateWords(sat.date)) + '</p>' +
         '<p class="stage-state"><strong>Nothing booked</strong></p>' +
-        '<p class="sub">Orders arrive on their own. This day fills itself in.</p>' +
+        /* AN ABSENCE OF ROWS IS NOT EVIDENCE THAT INTAKE IS HEALTHY (5.0H.71).
+           This card said "Orders arrive on their own. This day fills itself
+           in." while the card directly beneath it could say ORDER SYNC IS OFF —
+           "New orders are not arriving on their own." Both on one screen, and
+           only one of them true. The empty state now states the fact and lets
+           the intake exception speak for intake. */
+        '<p class="sub">No deliveries are booked for this Saturday yet.</p>' +
         '<button type="button" class="linkbtn linkbtn--tap" data-act="stage-go" ' +
           'data-stage="NO_DELIVERIES">Open this Saturday</button>' +
       '</section>';
@@ -1298,7 +1303,7 @@
   }
 
   function renderToday() {
-    var today = new Date().toISOString().slice(0, 10);
+    var today = HSFBusinessDate.today();
     el('main').innerHTML =
       (state.online ? '' :
         '<section class="card"><p class="note-inline"><strong>OFFLINE — WHAT YOU ARE ' +
@@ -1447,6 +1452,17 @@
           '<button type="button" class="btn btn--primary" data-act="distance-open" ' +
             'data-id="' + esc(nx.entity_id) + '">PRICE THIS DELIVERY</button>' +
         '</div>';
+    } else if (nx.obligation_type === 'SOURCE_STALLED') {
+      /* A CRITICAL CARD THAT NAMED AN ACTION AND OFFERED NONE (5.0H.71).
+         It told Lyle to use SYNC SOURCES NOW and then left him to find it,
+         through MORE, under Data & backup, on the Order sources screen — while
+         the card itself was the most urgent thing on the page. Every other
+         obligation with a next step already had a button; this one, the one
+         that stops orders arriving at all, did not. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="more-open" ' +
+            'data-id="sources">OPEN ORDER SOURCES</button>' +
+        '</div>';
     } else if (nx.obligation_type === 'MATCH_REVIEWER') {
       /* Deliberately no send action: we do not know who this is, and a button
          here would be pointed at a guess. */
@@ -1527,10 +1543,14 @@
     var tab = state.orderTab || 'ACTIVE';
     el('main').innerHTML =
       '<section class="card">' +
-        '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--primary" data-act="new-order">+ NEW ORDER</button>' +
-        '</div>' +
-        '<div class="row" style="margin-top:10px">' +
+        /* THE RAREST ACTION WAS THE LOUDEST THING ON THE SCREEN (5.0H.71).
+           HSF's orders arrive by themselves — all 263 in production came
+           through intake, and every order on the next real Saturday is a
+           website order. Manual entry is for the phone call and the text
+           message, and it was a full-width brand-red block above everything,
+           on a screen whose actual job is finding and reading orders.
+           It is one tap away and no longer the first thing the eye lands on. */
+        '<div class="row">' +
           '<label class="field" style="flex:1 1 auto"><span>Search</span>' +
             '<input id="orderSearch" placeholder="Name, address or phone" value="' + esc(state.orderQuery || '') + '"></label>' +
         '</div>' +
@@ -1553,6 +1573,8 @@
               '" data-id="' + t + '">' + t + '</button>';
           }).join('') +
         '</div>' +
+        '<button type="button" class="btn btn--quiet btn--sm addbyhand" data-act="new-order">' +
+          '+ Add an order by hand</button>' +
       '</section>' +
       '<section class="card"><h2 id="orderListTitle">Orders</h2>' +
         '<div id="orderList"><p class="empty">Loading…</p></div></section>';
@@ -1607,7 +1629,10 @@
     box.innerHTML = rows.length
       ? rows.map(orderRowCard).join('')
       : '<p class="empty">' + (tab === 'ACTIVE'
-          ? 'Nothing active. That is a good thing.'
+          /* "That is a good thing" is a claim about the world, and it is
+             false when intake is stalled — the orders exist, in Google Sheets,
+             and HSF simply cannot see them. State the fact only. */
+          ? 'No active orders in HSF.'
           : 'Nothing here yet.') + '</p>';
   }
 
@@ -6857,7 +6882,9 @@
      Harlan is the year: what HSF has captured, what actually arrived, what is
      still owed. Dates are a filter, and filters live further down. */
 
-  function todayIso() { return new Date().toISOString().slice(0, 10); }
+  /* Georgia's date, not the browser's UTC date. Between 8pm and midnight
+     Eastern those are different days, and this one feeds MONEY. */
+  function todayIso() { return HSFBusinessDate.today(); }
 
   /* ---------------------------------------------------------------------------
      MONEY — the top of this screen answers the whole question.
@@ -7105,7 +7132,7 @@
      alternative is the owner inventing a fake order to record a real cash sale,
      which corrupts both the order book and the revenue figure. */
   function openRevenueSheet() {
-    var today = new Date().toISOString().slice(0, 10);
+    var today = HSFBusinessDate.today();
     openSheet({
       title: 'Add revenue',
       subtitle: 'Money that did not come through a delivery in this app',
@@ -7160,7 +7187,7 @@
      It records no timings at all, and says so on the sheet, because inventing
      them would put fiction into the evidence the app learns from. */
   function openPastDeliverySheet(orderId) {
-    var today = new Date().toISOString().slice(0, 10);
+    var today = HSFBusinessDate.today();
     openSheet({
       title: 'Record a past delivery',
       subtitle: 'For wood that was actually delivered without going through the app',

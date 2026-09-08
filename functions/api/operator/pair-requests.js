@@ -13,7 +13,7 @@ import { nowIso, audit } from '../../_lib/db.mjs';
 import { expireStale, isExpired } from '../../_lib/pair-requests.mjs';
 
 const minutesAgo = (iso) => Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
-const IDENTITY_LABEL = { BRAY: 'Bray Holcomb', OPERATOR: 'Harlan Ashcroft' };
+const IDENTITY_LABEL = { BRAY: 'Bray Holcomb', OPERATOR: 'Lyle Ashcroft' };
 
 export const onRequestGet = handler(async (context) => {
   const { denied, db } = await requireOperator(context);

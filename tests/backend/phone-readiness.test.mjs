@@ -91,12 +91,92 @@ const cards = async (date) => {
     .filter((n) => n.type === 'DRIVER_PHONE_NOT_READY' && n.driver_id === DRIVER);
 };
 
-console.log('\n== a phone that has never reported says nothing ==');
+console.log('\n== a phone that has never reported gets a grace period, then a warning ==');
 {
+  /* UNTIL 5.0H.71 THIS SAID NOTHING, FOR EVER. The reasoning was right on the
+     day it shipped — every phone in the fleet was on an older build, so warning
+     about silence would have put sixteen identical cards on one screen and
+     taught Harlan to stop reading the list.
+
+     It expired. The query is scoped to drivers with an APPROVED PRODUCTION
+     ROUTE, and HSF sends one to three drivers on a Saturday, never sixteen. A
+     scheduled phone that has said nothing is the single fact most likely to
+     lose a Saturday, because at the barn there is no signal left to fix it. */
+  const { phonesNotReady, GRACE_AFTER_APPROVAL_HOURS } =
+    await import('../../functions/_lib/phone-readiness.mjs');
+  const { openDb } = await import('./_db.mjs').catch(() => ({ openDb: null }));
+
+  /* Inside the grace period the phone is simply still catching up. */
   const c = await cards(DAY);
-  eq('no card for a phone HSF has never heard from', c.length, 0,
-     c.map((x) => x.title));
-  ok('  because it cannot be told apart from a phone on an older build', true);
+  eq('nothing while the phone is still catching up', c.length, 0, c.map((x) => x.title));
+  ok('  and the grace is a few hours, not days',
+     GRACE_AFTER_APPROVAL_HOURS >= 1 && GRACE_AFTER_APPROVAL_HOURS <= 12,
+     GRACE_AFTER_APPROVAL_HOURS);
+
+  /* AND AFTER THE GRACE, IT SPEAKS. Driven against the rule itself with a fake
+     database and an injected clock, because the alternative is a test control
+     that back-dates a route approval in order to watch a clock move. */
+  const fakeDb = (scheduled, receipt) => ({
+    prepare(sql) {
+      return {
+        _b: [],
+        bind(...a) { this._b = a; return this; },
+        async all() {
+          if (/FROM routes/.test(sql)) return { results: scheduled };
+          throw new Error('unexpected query: ' + sql.slice(0, 50));
+        },
+        async first() {
+          if (/FROM device_readiness/.test(sql)) return receipt;
+          throw new Error('unexpected query: ' + sql.slice(0, 50));
+        }
+      };
+    }
+  });
+  const SCHEDULED = [{ driver_id: 'drv_zz', route_id: 'rte_zz', route_version: 1,
+    approved_at: '2026-09-11T18:00:00.000Z', updated_at: '2026-09-11T18:00:00.000Z',
+    driver_name: 'ZZ Silent Driver', stop_count: 3 }];
+  const hours = (n) => Date.parse('2026-09-11T18:00:00.000Z') + n * 3600000;
+
+  const quiet = await phonesNotReady(fakeDb(SCHEDULED, null),
+    { date: '2026-09-12', now: hours(GRACE_AFTER_APPROVAL_HOURS - 1) });
+  eq('inside the grace, still nothing', quiet.length, 0);
+
+  const spoke = await phonesNotReady(fakeDb(SCHEDULED, null),
+    { date: '2026-09-12', now: hours(GRACE_AFTER_APPROVAL_HOURS + 1) });
+  eq('after the grace, exactly one exception', spoke.length, 1);
+  if (spoke[0]) {
+    eq('  and it is NO EVIDENCE, not a failure report', spoke[0].verdict, 'NO_EVIDENCE');
+    ok('  it names the driver', /ZZ/.test(spoke[0].headline), spoke[0].headline);
+    ok('  it says what is at stake', /deliveries|delivery/.test(spoke[0].detail),
+       spoke[0].detail);
+    ok('  and why it cannot wait', /barn|signal/i.test(spoke[0].detail), spoke[0].detail);
+    ok('  the action is one sentence a person can act on',
+       /open HSF/i.test(spoke[0].action), spoke[0].action);
+    ok('  and it does not accuse the phone of being broken',
+       !/broken|failed|error/i.test(spoke[0].headline + spoke[0].detail), null);
+  }
+
+  /* IT SELF-CLOSES. A READY receipt about this exact route silences it. */
+  const ready = await phonesNotReady(fakeDb(SCHEDULED, {
+    driver_id: 'drv_zz', verdict: 'READY', reason_codes: '[]',
+    checked_at: new Date(hours(GRACE_AFTER_APPROVAL_HOURS)).toISOString(),
+    route_id: 'rte_zz', local_route_version: 1 }),
+    { date: '2026-09-12', now: hours(GRACE_AFTER_APPROVAL_HOURS + 1) });
+  eq('a READY receipt about this route closes it', ready.length, 0);
+
+  /* A NEW VERSION INVALIDATES AN OLD READY. */
+  const bumped = await phonesNotReady(
+    fakeDb([{ ...SCHEDULED[0], route_version: 2 }], {
+      driver_id: 'drv_zz', verdict: 'READY', reason_codes: '[]',
+      checked_at: new Date(hours(GRACE_AFTER_APPROVAL_HOURS)).toISOString(),
+      route_id: 'rte_zz', local_route_version: 1 }),
+    { date: '2026-09-12', now: hours(GRACE_AFTER_APPROVAL_HOURS + 1) });
+  eq('a READY about an older version does not count', bumped.length, 1);
+
+  /* AND NO ROUTE MEANS NO WARNING, EVER. */
+  const unscheduled = await phonesNotReady(fakeDb([], null),
+    { date: '2026-09-12', now: hours(99) });
+  eq('an unscheduled driver is never warned about', unscheduled.length, 0);
 }
 
 console.log('\n== a phone that reports READY stays quiet ==');

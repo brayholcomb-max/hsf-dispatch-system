@@ -160,6 +160,52 @@ console.log('\n== no Operator template hard-codes a person ==');
   }
 }
 
+console.log('\n== the app shows the same human it signs as ==');
+{
+  /* THE DEFECT: the Operator app displayed "Harlan Ashcroft" beside the OPERATOR
+     identity in five places, while this policy signed that identity's customer
+     texts as Lyle. One identity, two different people — in a product whose
+     entire point is that a customer replying to a text is replying to a
+     person. It was visible in a screenshot for three passes. */
+  const { FULL_NAMES, displayName } = await import('../../functions/_lib/sender-identity.mjs');
+
+  for (const identity of ['OPERATOR', 'BRAY']) {
+    const full = displayName(identity);
+    const sender = customerFacingSenderName(identity);
+    ok(identity + ' has a display name', !!full, full);
+    ok('  and a customer-facing name', !!sender, sender);
+    /* THE CONTRACT. The first word of the displayed name IS the name the
+       customer reads. Anything else is two people. */
+    eq('  and they are the same human', String(full).split(' ')[0], sender);
+  }
+  eq('the day-to-day Operator is Lyle', FULL_NAMES.OPERATOR, 'Lyle Ashcroft');
+  eq('  and the owner is Bray', FULL_NAMES.BRAY, 'Bray Holcomb');
+
+  /* AND NO FILE STILL NAMES THE OLD PERSON. Five places had to change; a sixth
+     added later must not quietly reintroduce the mismatch. */
+  const roots = ['operator', 'functions'];
+  const offenders = [];
+  const walkDir = (dir) => {
+    for (const name of readdirSync(dir)) {
+      if (['node_modules', '.git'].includes(name)) continue;
+      const p = join(dir, name);
+      let isDir = false;
+      try { isDir = statSync(p).isDirectory(); } catch { continue; }
+      if (isDir) { walkDir(p); continue; }
+      if (!/\.(js|mjs|html)$/.test(name)) continue;
+      const src = readFileSync(p, 'utf8');
+      const code = src.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/<!--[\s\S]*?-->/g, ' ');
+      /* Only where a NAME is bound to the OPERATOR identity. */
+      if (/OPERATOR['"]?\s*:\s*['"]Harlan/.test(code) ||
+          /value="OPERATOR"[^>]*>\s*Harlan/.test(code)) {
+        offenders.push(p.replace(ROOT + '/', ''));
+      }
+    }
+  };
+  for (const r of roots) walkDir(join(ROOT, r));
+  eq('no file still names the OPERATOR identity Harlan', offenders.length, 0, offenders);
+}
+
 console.log('\n== the internal identity is untouched ==');
 {
   /* Renaming the auth identity to make the copy read right would have made

@@ -21,8 +21,10 @@
    v11: 4.6.1 field-sync hotfix - checklist matches live SOP (clean-shaven,
    YOUR OWN items, flashlight rule, shirt/meter handoff), no driver-facing
    backup language, customer personally uses the moisture meter, photos as
-   pure volume references. */
-self.HSF_CACHE = 'hsf-driver-v37';
+   pure volume references.
+   v38: 5.0H.71 - business-date-client.js, so the phone computes Georgia's
+   business date rather than the browser's UTC date, offline included. */
+self.HSF_CACHE = 'hsf-driver-v38';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */
@@ -31,6 +33,10 @@ self.HSF_PRECACHE = [
   './index.html',
   './styles.css',
   './precache-manifest.js',
+  /* 5.0H.71 — the business-date policy. It MUST be cached: the Driver app reads
+     Georgia's date from it, and a cold launch at a barn with no signal would
+     otherwise find HSFBusinessDate undefined. */
+  './business-date-client.js',
   './pricing.js',
   './sop-data.js',
   './app.js',

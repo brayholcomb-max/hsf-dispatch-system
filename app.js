@@ -136,7 +136,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.9.12';
+  var APP_BUILD = 'Driver build 4.9.13';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -2876,7 +2876,9 @@
 
   function readinessDate() {
     var r = routeShape();
-    return r.routeDate || r.route_date || new Date().toISOString().slice(0, 10);
+    /* Georgia's date. A driver closing out at 8:30pm was asking the server
+       about tomorrow (5.0H.71). */
+    return r.routeDate || r.route_date || HSFBusinessDate.today();
   }
 
   function readinessRouteId() {

@@ -58,12 +58,23 @@ const AUDIT = `(function(){
 
   out.overflow = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
 
+  /* THE REAL QUESTION ABOUT A FIXED BOTTOM BAR: can the last thing on the page
+     be scrolled out from under it? That is the body's reserved bottom padding
+     against the bar's real height — 58 points here, not the 56 the variable
+     claims, because the safe-area inset is part of it. */
+  out.navReserve = null;
+
   /* The fixed bottom bar, if this app has one. */
   var nav = document.getElementById('tabs') || document.querySelector('.tabbar, .bottomnav');
   var navTop = null;
   if (nav) {
     var nr = nav.getBoundingClientRect();
-    if (nr.height > 0 && (window.innerHeight - nr.bottom) < 4) navTop = nr.top;
+    if (nr.height > 0 && (window.innerHeight - nr.bottom) < 4) {
+      navTop = nr.top;
+      var padded = parseFloat(getComputedStyle(document.body).paddingBottom) || 0;
+      out.navReserve = { navHeight: Math.round(nr.height), reserved: Math.round(padded),
+                         enough: padded >= nr.height };
+    }
   }
 
   var vis = function(e){
@@ -82,7 +93,13 @@ const AUDIT = `(function(){
     /* APPLE'S OWN FLOOR IS 44x44. A control smaller than that is a control a
        thumb misses, and every one of these is pressed in a driveway. */
     if (r.width < 44 || r.height < 44) out.smallTargets.push({ label: label, w: Math.round(r.width), h: Math.round(r.height) });
-    if (navTop !== null && r.top < navTop && r.bottom > navTop) out.underNav.push({ label: label });
+    /* NOT A SCROLL-POSITION TEST. A control that happens to sit on the nav
+       line right now is not hidden — the reader scrolls and it moves. What
+       matters is whether the page reserves enough room BELOW its content for
+       the last control to be scrolled clear of a fixed bar. Measured once,
+       below, as a property of the layout rather than of where we happen to be
+       looking. */
+    void navTop;
   });
 
   /* TEXT CLIPPED BY ITS OWN BOX. scrollHeight beyond clientHeight on an element
@@ -270,12 +287,14 @@ try {
          JSON.stringify(f.smallTargets.slice(0, 3))));
   }
 
-  console.log('\n== nothing is hidden behind the bottom bar ==');
+  console.log('\n== the page reserves room to scroll clear of the bottom bar ==');
   {
-    const bad = findings.filter((f) => f.underNav.length);
-    ok('no control sits under the fixed nav', bad.length === 0,
-       bad.slice(0, 3).map((f) => f.app + '/' + f.screen + '@' + f.width + ': ' +
-         JSON.stringify(f.underNav.slice(0, 2))));
+    const withNav = findings.filter((f) => f.navReserve);
+    ok('a fixed bar was found to measure against', withNav.length > 0, withNav.length);
+    const bad = withNav.filter((f) => !f.navReserve.enough);
+    ok('every screen reserves at least the bar\u2019s height', bad.length === 0,
+       bad.slice(0, 4).map((f) => f.app + '/' + f.screen + '@' + f.width + ': ' +
+         JSON.stringify(f.navReserve)));
   }
 
   console.log('\n== no text is clipped by its own box ==');

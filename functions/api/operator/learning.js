@@ -56,7 +56,52 @@ async function cutoverAt(db) {
 
    It is safe to call more than once: `recordObservation` uses INSERT OR IGNORE
    against a unique index over (metric, stop, route, load, driver, date). */
-export async function deriveDay(db, date) {
+/* AN OBSERVATION IS ONLY WRITTEN ONCE THE FACT IT DESCRIBES HAS HAPPENED
+   (5.0H.71).
+
+   THE DEFECT THIS ENDS, and it was proved against a real fixture rather than
+   reasoned about:
+
+     A driver is parked at his first customer, mid-Saturday. Somebody opens the
+     learning screen — or another driver on the same date taps FINISH DAY, which
+     since 5.0H.70 derives the whole date. Every stop that has not finished yet
+     has no PARKED→COMPLETE pair, so `minutesBetween` returns null, and the
+     observation is written with the sentinel `-1` and quality EXCLUDED.
+
+     He then finishes the day properly: forty real minutes at each stop.
+     Derivation runs again. `recordObservation` is INSERT OR IGNORE behind a
+     unique key, so the corrected row is refused — and `observed_value` and
+     `source_event_ids` are immutable by trigger, so nothing can repair it.
+
+     The real evidence is gone for ever, replaced by a number that was never
+     true. Two of two service observations, in the test that found this.
+
+   THE FIX IS NOT TO WEAKEN IMMUTABILITY. Immutability is right: what an
+   observation was derived from must not change underneath it. The error was
+   writing the observation before there was anything to derive.
+
+   ABSENCE IS RECOVERABLE; A FROZEN SENTINEL IS NOT. A stop with no completion
+   yet simply produces no row, and will produce a real one the moment it has
+   one. A day nobody ever finishes produces nothing, which is the truth.
+
+   This does NOT skip genuine exclusions: PRACTICE, TEST and PRE_CUTOVER rows
+   carry real conclusions about real facts and are still recorded. Only a value
+   that does not exist yet is withheld. */
+function isPending(value) {
+  return !Number.isFinite(value);
+}
+
+/* One route's evidence, bounded by that route. Day-close calls this rather than
+   sweeping the whole calendar date, so one driver finishing cannot write
+   anything about a driver who is still out. */
+export async function deriveRoute(db, routeId) {
+  const route = await db.prepare(
+    `SELECT id, route_date FROM routes WHERE id = ?`).bind(String(routeId)).first();
+  if (!route) return [];
+  return deriveDay(db, route.route_date, { onlyRouteId: route.id });
+}
+
+export async function deriveDay(db, date, { onlyRouteId = null } = {}) {
   const cut = await cutoverAt(db);
   const std = await getActiveStandards(db);
   const assumptions = defaultAssumptions();
@@ -68,6 +113,9 @@ export async function deriveDay(db, date) {
   if (!routes.length) return written;
 
   for (const route of routes) {
+    /* A day-close derives its OWN route. A date-level backfill still sweeps
+       every route, which is safe now that a pending fact writes nothing. */
+    if (onlyRouteId && route.id !== onlyRouteId) continue;
     /* ---- SERVICE: parked in the driveway to finished in the driveway ---- */
     const { results: stops = [] } = await db.prepare(
       `SELECT s.id, s.order_id, s.status, s.standards_rev, s.operational_snapshot_json,
@@ -87,6 +135,10 @@ export async function deriveDay(db, date) {
       };
       const parked = at('PARKED'), done = at('COMPLETE');
       const value = minutesBetween(parked, done);
+
+      /* NOT FINISHED YET IS NOT AN OBSERVATION. Writing one now would freeze a
+         sentinel that immutability then prevents anybody from correcting. */
+      if (isPending(value)) continue;
 
       let snap = {};
       try { snap = JSON.parse(s.operational_snapshot_json || '{}') || {}; } catch { snap = {}; }
@@ -136,6 +188,7 @@ export async function deriveDay(db, date) {
         return row ? row.created_at : null;
       };
       const value = minutesBetween(at('LOAD_STARTED'), at('LOAD_CONFIRMED'));
+      if (isPending(value)) continue;   // the load is not finished yet
       const environment = environmentOf({
         dataMode: route.data_mode, preCutover: false, cutoverAt: cut,
         observedAt: at('LOAD_CONFIRMED'), routeStatus: route.status });
@@ -183,7 +236,11 @@ export async function deriveDay(db, date) {
      * handoff can never train a barn arrival anywhere. */
     const endAt = learnableReturnAt(close);
     const shift = minutesBetween(firstStart && firstStart.created_at, endAt);
-    if (firstStart) {
+    /* A DAY WITH NO END IS NOT A SHIFT OBSERVATION YET. It used to be written
+       as a quarantined -1 the first time anything derived that date, which is
+       precisely the row that could never afterwards become the real one. A day
+       nobody ever closes simply has no shift observation, which is the truth. */
+    if (firstStart && !isPending(shift)) {
       const environment = environmentOf({
         dataMode: route.data_mode, preCutover: false, cutoverAt: cut,
         observedAt: endAt, routeStatus: route.status });

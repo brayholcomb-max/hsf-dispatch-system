@@ -24,7 +24,7 @@ import {
 } from '../../_lib/pair-requests.mjs';
 
 const IDENTITIES = ['BRAY', 'OPERATOR'];
-const LABEL = { BRAY: 'Bray Holcomb', OPERATOR: 'Harlan Ashcroft' };
+const LABEL = { BRAY: 'Bray Holcomb', OPERATOR: 'Lyle Ashcroft' };
 
 async function activeOperatorCount(db) {
   const row = await db.prepare(

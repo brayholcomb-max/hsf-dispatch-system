@@ -17,7 +17,7 @@ WRANGLER="npx --yes wrangler@4.121.0"
 echo "== 1/6 Rebuilding deploy/ from current source =="
 # deploy/ is generated and gitignored, so it may legitimately not exist yet.
 mkdir -p deploy deploy/operator
-cp index.html styles.css pricing.js app.js sop-data.js precache-manifest.js service-worker.js manifest.webmanifest deploy/
+cp index.html styles.css pricing.js app.js sop-data.js precache-manifest.js service-worker.js manifest.webmanifest business-date-client.js deploy/
 # Response headers (5.0H.56). Cloudflare Pages reads _headers from the output root.
 cp _headers deploy/
 cp driver-shared.mjs driver-sync.mjs event-queue.mjs driver-location.mjs deploy/

@@ -77,7 +77,12 @@ ok('problems are still reachable through MORE', /id: 'problems'/.test(opJs));
 console.log('\n== the header says who is signed in ==');
 ok('the HSF mark is in the header', /bar-mark/.test(opHtml) && /icon-192\.png/.test(opHtml));
 ok('with the signed-in identity', /barIdentity/.test(opHtml) && /IDENTITY_NAME/.test(opJs));
-ok('Harlan and Bray are named, not abbreviated', /Harlan Ashcroft/.test(opJs) && /Bray Holcomb/.test(opJs));
+/* 5.0H.71 — the day-to-day Operator identity displays as LYLE Ashcroft. It
+   showed Harlan while the same identity signed customer texts as Lyle: one
+   identity naming two different people. `sender-identity.test.mjs` owns the
+   contract that the displayed human and the texting human are the same. */
+ok('both operators are named in full, not abbreviated',
+   /Lyle Ashcroft/.test(opJs) && /Bray Holcomb/.test(opJs));
 ok('no build banner across the top', !/OPERATOR 5\.0/.test(opHtml));
 ok('the build lives in About', /Operator build/.test(opJs));
 

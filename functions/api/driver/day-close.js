@@ -26,7 +26,7 @@ import { handler, ok, badRequest, notFound, unauthorized, forbidden, readJson, r
 import { driverGuard } from '../../_lib/auth.mjs';
 import { newId, nowIso } from '../../_lib/db.mjs';
 import { closeRefusal, recordedLate, dayCloseFor } from '../../_lib/day-close.mjs';
-import { deriveDay } from '../operator/learning.js';
+import { deriveRoute } from '../operator/learning.js';
 
 export const onRequestGet = handler(async (context) => {
   const db = requireDb(context.env);
@@ -153,7 +153,11 @@ export const onRequestPost = handler(async (context) => {
    * QUARANTINED or EXCLUDED by the same rules as before, and no standard is
    * auto-applied by any path. */
   try {
-    await deriveDay(db, route.route_date);
+    /* THIS ROUTE, NOT THE WHOLE CALENDAR DATE (5.0H.71). Sweeping the date
+       meant the first driver to finish derived evidence about every driver
+       still out on the road — and a stop that had not finished was written as a
+       permanent sentinel that immutability then made uncorrectable. */
+    await deriveRoute(db, routeId);
   } catch (e) { /* the day is closed; evidence can be derived again later */ }
 
   return ok({

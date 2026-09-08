@@ -308,7 +308,7 @@ export const onRequestGet = handler(async (context) => {
     `SELECT id, identity, device_label, created_at FROM operator_pair_requests
       WHERE status = 'PENDING' AND expires_at > ? ORDER BY created_at`
   ).bind(new Date().toISOString()).all();
-  const OP_LABEL = { BRAY: 'Bray Holcomb', OPERATOR: 'Harlan Ashcroft' };
+  const OP_LABEL = { BRAY: 'Bray Holcomb', OPERATOR: 'Lyle Ashcroft' };
   for (const r of pendingOperator) {
     add('HARD', 'OPERATOR_PHONE_NEEDS_APPROVAL',
       'NEW OPERATOR PHONE — approve ' + (OP_LABEL[r.identity] || r.identity) + '?',
@@ -496,7 +496,11 @@ export const onRequestGet = handler(async (context) => {
     let phones = [];
     try { phones = await phonesNotReady(db, { date: day }); } catch { phones = []; }
     for (const p of phones) {
-      add(p.verdict === 'UNKNOWN' ? 'WARN' : 'HARD',
+      /* NO EVIDENCE IS A WARNING, NOT AN EMERGENCY (5.0H.71). "This phone
+         says it cannot run the route" is a harder fact than "this phone has
+         not spoken to us"; both need a person, and only one of them is a known
+         failure. */
+      add(p.verdict === 'UNKNOWN' || p.verdict === 'NO_EVIDENCE' ? 'WARN' : 'HARD',
         'DRIVER_PHONE_NOT_READY', p.headline, p.detail || '', {
           driver_id: p.driver_id,
           recommended_action: p.action,

@@ -236,42 +236,45 @@ console.log('\n== what that day is allowed to teach ==');
   const all = await req('/api/operator/learning');
   const rows = ((all.data && all.data.observations) || [])
     .filter((o) => o.driver_id === driverId && o.delivery_date === DAY);
-  ok('observations were written for it', rows.length > 0,
-     { rows: rows.length, derived: derived.data && derived.data.derived });
+  /* 5.0H.71 — THIS DAY NOW PRODUCES NOTHING AT ALL, and that is stronger than
+     what it used to produce.
 
-  /* THE ONE THAT MATTERS. */
+     It used to write one EXCLUDED row per unfinished stop, carrying the
+     sentinel -1. That row was the defect: `recordObservation` is INSERT OR
+     IGNORE behind a unique key and the source values are immutable by trigger,
+     so when Conrad closed both stops out the following day, his REAL forty-odd
+     minutes could never replace the -1. The evidence of the one real Saturday
+     HSF has would have been permanently a number that was never true.
+
+     A fact that has not happened yet is not an observation. Absence is
+     recoverable; a frozen sentinel is not. */
+  eq('a day still missing its completions writes nothing', rows.length, 0,
+     rows.map((o) => o.metric + '=' + o.observed_value + '/' + o.quality));
+
+  /* THE ONE THAT MATTERS, and it is satisfied more completely than before. */
   const eligible = rows.filter((o) => o.quality === 'ELIGIBLE');
   eq('NOTHING from this day is eligible to move a standard', eligible.length, 0,
      eligible.map((o) => o.metric + '=' + o.observed_value));
-
-  const service = rows.filter((o) => o.metric === 'SERVICE_MINUTES');
-  ok('  service time was looked at', service.length === 2, service.length);
-  for (const s of service) {
-    eq('    and excluded, because there is no COMPLETE', s.quality, 'EXCLUDED');
-    ok('      saying the pair is not both there', /INCOMPLETE/.test(s.quality_reason),
-       s.quality_reason);
-    ok('      and it is NOT a measured value', Number(s.observed_value) < 0,
-       s.observed_value);
-  }
-
-  const load = rows.filter((o) => o.metric === 'LOAD_MINUTES');
-  ok('  loading time was looked at', load.length >= 1, load.length);
-  for (const l of load) {
-    eq('    and excluded, because no load was ever confirmed', l.quality, 'EXCLUDED');
-  }
+  ok('  and no sentinel was fossilised in place of the real value',
+     rows.every((o) => Number(o.observed_value) >= 0), rows.map((o) => o.observed_value));
 
   const shift = rows.filter((o) => o.metric === 'SHIFT_MINUTES');
-  eq('  the day itself produced one shift observation', shift.length, 1);
-  eq('    quarantined, not measured', shift[0].quality, 'QUARANTINED');
-  /* 5.0H.66 — the wording moved from "the route was never closed" to "nobody
-     closed this day", because the fact it reports changed: the end of a shift
-     is now the day-close record, not a RETURNED_TO_BARN load event that a tap
-     on "End route" could produce from a customer's driveway. */
-  ok('    because nobody closed the day',
-     /nobody closed this day|never closed/.test(shift[0].quality_reason),
-     shift[0].quality_reason);
-  ok('    and it says an unclosed shift is not a long shift',
-     /not a long shift/.test(shift[0].quality_reason), shift[0].quality_reason);
+  /* 5.0H.71 — A DAY WITH NO END PRODUCES NO SHIFT OBSERVATION AT ALL, which is
+     stronger than the quarantined -1 this used to assert.
+     That sentinel was the row that could never afterwards become the real one:
+     `INSERT OR IGNORE` refused the correction and the source values are
+     immutable by trigger, so a day derived while it was still being worked was
+     frozen wrong for ever. Absence is recoverable; a frozen sentinel is not.
+     Conrad's day still teaches nothing — it now teaches nothing by saying
+     nothing, rather than by saying minus one. */
+  eq('  a day nobody closed produces no shift observation', shift.length, 0,
+     shift.map((o) => ({ v: o.observed_value, q: o.quality })));
+  ok('    and certainly not an eligible one',
+     shift.every((o) => o.quality !== 'ELIGIBLE'), null);
+  /* The wording that used to live here — "an unclosed shift is not a long
+     shift" — is still the rule, and `learning.mjs` still carries it for the
+     case where a shift value exists but is implausible. It simply no longer
+     has an observation to sit on, because there is no observation. */
 }
 
 console.log('\n== no truck learned anything about what it can carry ==');

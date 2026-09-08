@@ -32,6 +32,29 @@ const NAMES = {
   BRAY: 'Bray'        // the owner
 };
 
+/* THE SAME HUMAN, SPELLED OUT (5.0H.71).
+ *
+ * The app showed "Harlan Ashcroft" beside the OPERATOR identity in five places
+ * while this file signed that identity's customer texts as Lyle — one identity
+ * naming two different people, in a product whose whole point is that a
+ * customer replying to a text is replying to a person.
+ *
+ * Exported so the display name and the sender name cannot drift apart again:
+ * a test walks both. */
+export const FULL_NAMES = {
+  OPERATOR: 'Lyle Ashcroft',
+  BRAY: 'Bray Holcomb'
+};
+
+/* The first name a customer reads must be the first name of the person the
+   Operator app says is signed in. */
+export function displayName(actorOrIdentity) {
+  const identity = typeof actorOrIdentity === 'string'
+    ? actorOrIdentity
+    : (actorOrIdentity && actorOrIdentity.identity) || '';
+  return FULL_NAMES[String(identity).toUpperCase()] || null;
+}
+
 /* ADMIN is the emergency secret, not a person. Nobody is signed in as anybody,
    so no name is invented. */
 export function customerFacingSenderName(actorOrIdentity) {

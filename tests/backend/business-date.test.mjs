@@ -29,7 +29,7 @@ import { businessDate, businessToday, businessMinutes, addDays, tomorrowOf,
          businessDayRange }
   from '../../functions/_lib/business-date.mjs';
 import { workStateFor } from '../../functions/_lib/work-state.mjs';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -138,8 +138,36 @@ console.log('\n== the defect cannot come back one file at a time ==');
     }
     return out;
   };
-  const files = walk(join(ROOT, 'functions'));
+  /* EVERY ROOT THAT CAN DECIDE WHAT DAY IT IS (5.0H.71).
+   *
+   * This walked `functions/` and nothing else, so the whole CLIENT was exempt
+   * from a guard whose entire purpose is to stop this defect coming back one
+   * file at a time. It came back in six places: TODAY, MONEY, `nextSaturday`,
+   * the Add-revenue and Record-past-delivery prefills, and the Driver's
+   * readiness-date fallback — every one of them turning an instant into a date
+   * through UTC, and every one of them wrong for the last four hours of every
+   * working evening in Georgia.
+   *
+   * A guard that covers only the half of the codebase somebody remembered is
+   * not a guard. `deploy/` is excluded because it is a generated copy of these
+   * same files and would double-count every finding. */
+  const CLIENT_FILES = ['app.js', 'driver-shared.mjs', 'driver-sync.mjs',
+                        'driver-location.mjs', 'event-queue.mjs', 'sop-data.js',
+                        'pricing.js', 'service-worker.js', 'precache-manifest.js',
+                        'business-date-client.js'];
+  const files = walk(join(ROOT, 'functions'))
+    .concat(walk(join(ROOT, 'operator')))
+    .concat(walk(join(ROOT, 'workers')))
+    .concat(CLIENT_FILES.map((f) => join(ROOT, f)).filter((f) => existsSync(f)));
   ok('there is production code to check', files.length > 40, files.length);
+  ok('  and it includes the Operator app',
+     files.some((f) => /operator\/operator\.js$/.test(f)), null);
+  ok('  and the Driver app',
+     files.some((f) => /\/app\.js$/.test(f)), null);
+  ok('  and the notifier Worker',
+     files.some((f) => /workers\//.test(f)), null);
+  ok('  and never the generated deploy copy',
+     !files.some((f) => /\/deploy\//.test(f)), null);
 
   /* THREE SHAPES OF THE SAME MISTAKE, and the first version of this guard only
      caught one of them. That gap was not theoretical: it let eight files keep
@@ -161,6 +189,7 @@ console.log('\n== the defect cannot come back one file at a time ==');
   const sliceOffenders = [];
   for (const f of files) {
     if (/business-date\.mjs$/.test(f)) continue;    // the module that explains it
+    if (/business-date-client\.js$/.test(f)) continue;  // its client twin, same reason
     const src = readFileSync(f, 'utf8');
     /* Comments describe the defect on purpose; only code counts. */
     const code = src.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/^\s*\/\/.*$/gm, ' ');
@@ -259,7 +288,12 @@ console.log('\n== the defect cannot come back one file at a time ==');
     'functions/_lib/live-eta.mjs',
     'functions/_lib/location.mjs',
     'functions/_lib/delivery-window.mjs',
-    'functions/api/reviews/bridge.js'
+    'functions/api/reviews/bridge.js',
+    /* 5.0H.71, once this guard began covering the client too. */
+    'business-date-client.js',   // the client half of the policy — it IS the rule
+    'operator/operator.js'       // localTime(): formats a stored instant for a
+                                 // person to read in Georgia. A display format,
+                                 // not a business-date decision.
   ];
   const tzFiles = files.filter((f) => /America\/New_York/.test(readFileSync(f, 'utf8')))
     .map((f) => f.replace(ROOT + '/', ''));

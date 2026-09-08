@@ -76,6 +76,18 @@ const REASONS = {
    last reported a week ago is not evidence about tomorrow. */
 export const RECEIPT_GOOD_FOR_HOURS = 48;
 
+/* HOW LONG A PHONE HAS TO NOTICE A ROUTE IT WAS JUST SENT (5.0H.71).
+ *
+ * A route is approved and the driver's phone has to be opened, fetch it, and
+ * report. That is not instant and it should not be an alarm: sending a Saturday
+ * at nine on Thursday evening must not put a card on Harlan's screen at 9:01.
+ *
+ * Four hours is long enough that a phone in a pocket during dinner is not an
+ * exception, and short enough that a route sent on Friday evening still
+ * produces a warning the same night — which is the whole point, because at the
+ * barn on Saturday morning there is no signal and it is too late. */
+export const GRACE_AFTER_APPROVAL_HOURS = 4;
+
 export function saysAboutPhone(row) {
   let reasons = [];
   try { reasons = JSON.parse(row.reason_codes || '[]'); } catch { reasons = []; }
@@ -110,6 +122,7 @@ export async function phonesNotReady(db, { date, now = Date.now() } = {}) {
 
   const { results: scheduled = [] } = await db.prepare(
     `SELECT r.driver_id, r.id AS route_id, r.version AS route_version,
+            r.approved_at, r.updated_at,
             d.display_name AS driver_name,
             (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id) AS stop_count
        FROM routes r
@@ -147,9 +160,44 @@ export async function phonesNotReady(db, { date, now = Date.now() } = {}) {
        Not "little". Nothing.
 
        So a driver is only judged once his phone has proved it can report — one
-       receipt, ever. After that, silence about a new route IS meaningful, and
-       the stale branch below says so. */
-    if (!row) continue;
+       receipt, ever.
+
+       THAT REASONING EXPIRED (5.0H.71). It was right on the day it shipped and
+       is now the thing hiding the most dangerous case: a driver who is actually
+       scheduled and whose phone has said nothing at all.
+
+       The flood it protected against cannot happen. This query is already
+       scoped to drivers with an APPROVED PRODUCTION ROUTE for the day, and HSF
+       sends one to three drivers on a Saturday — never sixteen. Silence from a
+       phone that is carrying tomorrow's route is not noise; it is the single
+       fact most likely to lose a Saturday, because at the barn there is no
+       signal left to fix it with.
+
+       NO EVIDENCE IS NOT EVIDENCE OF SAFETY. It gets its own verdict and its
+       own words, because "we have not heard from this phone" and "this phone
+       told us it is broken" are different problems with different fixes. */
+    if (!row) {
+      const approvedAt = Date.parse(s.approved_at || s.updated_at || '');
+      const hoursSinceApproval = isFinite(approvedAt)
+        ? (now - approvedAt) / 3600000 : Infinity;
+      /* Inside the grace period the phone is simply still catching up. */
+      if (hoursSinceApproval < GRACE_AFTER_APPROVAL_HOURS) continue;
+      const first = String(s.driver_name || '').trim().split(/\s+/)[0] || 'This driver';
+      out.push({
+        driver_id: s.driver_id,
+        driver_name: s.driver_name,
+        verdict: 'NO_EVIDENCE',
+        reason_codes: ['NO_READINESS_RECEIPT'],
+        checked_at: null,
+        headline: first.toUpperCase() + '\u2019S PHONE HAS NOT CHECKED IN',
+        detail: 'It is carrying ' + (s.stop_count || 0) + ' ' +
+          ((s.stop_count === 1) ? 'delivery' : 'deliveries') +
+          ' and has not told HSF whether it can run them offline. That question ' +
+          'cannot be answered at the barn, where there is no signal.',
+        action: 'Ask ' + first + ' to open HSF once while he has signal.'
+      });
+      continue;
+    }
 
     const ageHours = (now - Date.parse(row.checked_at)) / 3600000;
     const stale = !isFinite(ageHours) || ageHours > RECEIPT_GOOD_FOR_HOURS;
