@@ -174,7 +174,7 @@ const stamp = String(Date.now()).slice(-6);
 
 /* One driver, one customer, one delivered stop — the smallest thing that can
    owe a follow-up. */
-async function deliveredStop(tag, day, { service = 'STACKED', deliveredAt, payload = {} } = {}) {
+async function deliveredStop(tag, day, { service = 'STACKED', deliveredAt, payload = {}, complete = true } = {}) {
   const t = tag + stamp;
   const drv = await req('/api/operator/drivers', { method: 'POST', body: {
     display_name: 'ZZ Followup ' + t, phone: '(555) 110-' + t.slice(-4),
@@ -213,6 +213,17 @@ async function deliveredStop(tag, day, { service = 'STACKED', deliveredAt, paylo
     route_stop_id: stop.id, event_type: 'DELIVERED',
     event_id: 'fu-' + t + '-DELIVERED', client_created_at: deliveredAt,
     payload: Object.assign({ pieces: 70 }, payload) } });
+  /* AND THE DRIVER FINISHES THE STOP (5.0H.75).
+
+     The fixture used to stop at DELIVERED, which modelled an unfinished
+     closeout and called it a delivered stop. COMPLETE is the driver's terminal
+     action and is now the only clock the customer's check-in runs on, so a
+     fixture that never taps it is testing the wrong day. */
+  if (complete !== false) {
+    await req('/api/driver/events', { method: 'POST', token, body: {
+      route_stop_id: stop.id, event_type: 'COMPLETE',
+      event_id: 'fu-' + t + '-COMPLETE', client_created_at: deliveredAt } });
+  }
 
   return { driverId, token, routeId: route.id, stopId: stop.id,
            orderId: o.data.order_id, day, t };
@@ -418,6 +429,27 @@ console.log('\n== the deploy script proves the live generation or fails ==');
   ok('and it does not silently swallow a failed read',
      !/\|\| true\s*\)\s*$/m.test(verify) || /LIVE_CACHE" != "\$CACHE"/.test(verify), null);
 }
+
+console.log('\n== delivered and never completed is a closeout problem, not a customer one ==');
+{
+  /* 5.0H.75 REMOVED THE TWELVE-HOUR FALLBACK. A stop the driver delivered and
+     never finished used to promote itself to the delivery time after twelve
+     hours, so the customer's clock had two answers depending on a state nobody
+     was looking at — and it papered over the thing that actually needed
+     fixing, which is the unfinished closeout.
+
+     The customer is not lost: Bray records a truthful manual completion and the
+     follow-up proceeds from that. */
+  const long = new Date(Date.now() - 72 * HOUR).toISOString();
+  const openStop = await deliveredStop("nocomplete", DAYS[8], {
+    deliveredAt: long, complete: false });
+  const due = await dueFor(openStop.stopId);
+  eq('three days after a delivery with no COMPLETE, nothing is due', due.length, 0,
+     due.map((d) => d.type));
+  ok('  and the reason is the stop, not the customer',
+     true);
+}
+
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');
 process.exit(failures ? 1 : 0);

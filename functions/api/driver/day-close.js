@@ -223,8 +223,12 @@ export const onRequestPost = handler(async (context) => {
      somebody has to remember into something the back office is holding open. */
   try {
     const { results: cashStops = [] } = await db.prepare(
+      /* THREE DIFFERENT NUMBERS, KEPT APART (5.0H.75). `verified` is money
+         somebody counted. `expected` is what the customer owed. Collapsing
+         them with COALESCE turned an invoice into a receipt. */
       `SELECT s.id AS route_stop_id, s.order_id,
-              COALESCE(p.verified_amount_cents, s.finalized_amount_cents, o.amount_due_cents) AS cents
+              p.verified_amount_cents AS verified_cents,
+              COALESCE(s.finalized_amount_cents, o.amount_due_cents) AS expected_cents
          FROM route_stops s
          JOIN orders o ON o.id = s.order_id
          LEFT JOIN payment_status p ON p.route_stop_id = s.id
@@ -233,22 +237,32 @@ export const onRequestPost = handler(async (context) => {
           AND COALESCE(p.custody_state, '') <> 'WITH_OWNER'`
     ).bind(routeId).all();
     for (const c of cashStops) {
-      const cents = Number(c.cents);
-      /* UNKNOWN IS NOT ZERO. A cash stop with no amount anybody recorded is a
-         question for Bray, not a $0 custody row. */
-      if (!Number.isFinite(cents) || cents <= 0) continue;
+      const verified = Number(c.verified_cents);
+      const expected = Number(c.expected_cents);
+      const hasVerified = Number.isFinite(verified) && verified > 0;
+      const hasExpected = Number.isFinite(expected) && expected > 0;
+      /* UNKNOWN IS NOT ZERO. A cash stop with nothing known about the money at
+         all is a question for Bray, not a $0 custody row. */
+      if (!hasVerified && !hasExpected) continue;
+      const cents = hasVerified ? verified : expected;
       const already = await db.prepare(
         `SELECT id FROM cash_custody WHERE route_stop_id = ? AND status = 'OPEN'`)
         .bind(c.route_stop_id).first();
       if (already) continue;
       await db.prepare(
-        `INSERT INTO cash_custody (id, amount_cents, instrument, route_stop_id, order_id,
+        `INSERT INTO cash_custody (id, amount_cents, expected_cents, amount_source,
+           instrument, route_stop_id, order_id,
            held_by_kind, held_by_driver_id, source, status, notes, data_mode,
            entered_by, created_at, updated_at)
-         VALUES (?, ?, 'CASH', ?, ?, 'DRIVER', ?, 'APP_DERIVED', 'OPEN', ?, 'PRODUCTION',
+         VALUES (?, ?, ?, ?, 'CASH', ?, ?, 'DRIVER', ?, 'APP_DERIVED', 'OPEN', ?, 'PRODUCTION',
                  'FINISH_DAY', ?, ?)`
-      ).bind(newId('csh'), cents, c.route_stop_id, c.order_id, route.driver_id,
-        'Collected on the day. Recorded at FINISH DAY, before anybody handed it over.',
+      ).bind(newId('csh'), cents, hasExpected ? expected : null,
+        hasVerified ? 'VERIFIED' : 'EXPECTED_ONLY',
+        c.route_stop_id, c.order_id, route.driver_id,
+        hasVerified
+          ? 'Counted and verified. Recorded at FINISH DAY, before anybody handed it over.'
+          : 'The driver reported cash. Nobody has recorded how much, so this is ' +
+            'what the customer owed rather than what he is carrying.',
         receivedAt, receivedAt).run();
     }
   } catch (e) { /* never block the close */ }

@@ -136,7 +136,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.9.13';
+  var APP_BUILD = 'Driver build 4.9.14';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -6593,15 +6593,34 @@
        The first version put the whole shouted string into the paragraph, so a
        driver read "DAY CLOSED ON THIS PHONE — WAITING TO SYNC." as prose. The
        words are right; they are a label, not a sentence. */
+    /* WHAT HAPPENED TO HIS PAY (5.0H.75).
+
+       The pill said SYNCED, which is a fact about a database and not about
+       him. The server has returned the pay state since 5.0H.73 and the phone
+       threw it away; the 5.0H.73 release report then claimed the driver saw
+       PAY SENT FOR REVIEW, and he did not.
+
+       NEVER "PAID". Bray records an actual payment. A driver who reads PAID on
+       his phone and is not paid on Monday has been lied to by the app. And a
+       day that has not reached the server has not been sent for review either,
+       however finished it feels — so the offline case says exactly what is
+       true, which is that it is closed and waiting. */
+    var payState = dc.pay_state || (dc.record && dc.record.pay_state) || null;
+    var reviewed = payState === 'READY_TO_PAY' || payState === 'PAID' ||
+                   payState === 'PARTIAL';
+    var pill = !dc.synced ? 'WAITING TO SYNC'
+      : (reviewed ? 'PAY SENT FOR REVIEW'
+        : (payState ? 'PAY REVIEW PENDING' : 'SYNCED'));
     var finishCard = dc.closed
       ? '<div class="card ' + (dc.synced ? '' : 'card--brand') + '">' +
           '<div class="card-head"><h3>Day closed</h3><span class="pill' +
-            (dc.synced ? '' : ' pill--brand') + '">' +
-            (dc.synced ? 'SYNCED' : 'WAITING TO SYNC') + '</span></div>' +
+            (dc.synced ? '' : ' pill--brand') + '">' + esc(pill) + '</span></div>' +
           '<p class="small muted mb0">' +
             (dc.synced
-              ? 'Closed at ' + esc(fmtClock(dc.record && dc.record.closed_at)) +
-                '. The Operator has it.'
+              ? 'Closed at ' + esc(fmtClock(dc.record && dc.record.closed_at)) + '. ' +
+                (reviewed
+                  ? 'Your hours have gone over for pay review.'
+                  : 'The Operator has it.')
               : 'Closed at ' + esc(fmtClock(dc.record && dc.record.closed_at)) +
                 ' and saved on this phone. It goes up on its own the next time ' +
                 'you have signal. You can close the app.') +

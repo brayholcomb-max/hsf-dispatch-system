@@ -169,8 +169,8 @@ export async function workWithoutCompensation(db, { dataMode = 'PRODUCTION' } = 
    the business. The open row is the money; a handoff is a new row. */
 export async function cashOutstanding(db, { dataMode = 'PRODUCTION' } = {}) {
   const { results = [] } = await db.prepare(
-    `SELECT c.id, c.amount_cents, c.instrument, c.held_by_kind,
-            c.held_by_driver_id, c.held_by_identity, c.order_id,
+    `SELECT c.id, c.amount_cents, c.expected_cents, c.amount_source, c.instrument,
+            c.held_by_kind, c.held_by_driver_id, c.held_by_identity, c.order_id,
             c.route_stop_id, c.source, c.created_at,
             d.display_name AS driver_name
        FROM cash_custody c
@@ -178,7 +178,15 @@ export async function cashOutstanding(db, { dataMode = 'PRODUCTION' } = {}) {
       WHERE c.status = 'OPEN' AND c.data_mode = ?
       ORDER BY c.created_at ASC`
   ).bind(dataMode).all();
-  return results;
+  /* AN ABSENT SOURCE IS AN UNVERIFIED ONE (5.0H.75). Rows written before the
+     column existed were derived from the invoice too, so treating a missing
+     value as "counted" would launder exactly the rows this fix exists for. */
+  return results.map((r) => ({
+    ...r,
+    verified: r.amount_source === 'VERIFIED',
+    expected_cents: r.expected_cents === null || r.expected_cents === undefined
+      ? r.amount_cents : r.expected_cents
+  }));
 }
 
 /* --------------------------------------------------- CUSTOMER MONEY, HONESTLY
@@ -407,12 +415,24 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
   const withDriver = cash.filter((c) => c.held_by_kind === 'DRIVER');
   if (withDriver.length) {
     const total = withDriver.reduce((s, c) => s + Number(c.amount_cents || 0), 0);
+    const unverified = withDriver.filter((c) => !c.verified).length;
+    /* THE HEADLINE STOPS SHORT OF WHAT HSF KNOWS (5.0H.75). It used to read
+       "$295 IN CASH IS STILL WITH A DRIVER" on the strength of an invoice.
+       When nobody has counted it, the number is what the customer owed and the
+       card says so. */
     out.push({ severity: 'WARN', type: 'CASH_WITH_DRIVER',
-      title: money(total) + ' IN CASH IS STILL WITH A DRIVER',
-      detail: 'Marked collected on a delivery. Nobody has recorded it reaching ' +
-              'the business.',
-      recommended_action: 'Record the handoff when you have it.',
-      amount_cents: total, items: withDriver.length });
+      title: unverified === withDriver.length
+        ? 'CASH FROM ' + withDriver.length +
+          (withDriver.length === 1 ? ' DELIVERY' : ' DELIVERIES') + ' IS STILL WITH A DRIVER'
+        : money(total) + ' IN CASH IS STILL WITH A DRIVER',
+      detail: unverified
+        ? 'Expected ' + money(total) + ' from what the customers owed. Nobody has ' +
+          'recorded how much was actually handed over, so that is not the amount ' +
+          'he is carrying — it is the amount he was owed.'
+        : 'Counted and still not recorded as reaching the business.',
+      recommended_action: 'Record the handoff, and the amount, when you have it.',
+      amount_cents: total, expected_only: unverified === withDriver.length,
+      unverified_items: unverified, items: withDriver.length });
   }
 
   const recovery = await openServiceRecovery(db, { dataMode });

@@ -46,22 +46,29 @@ export const FOLLOW_UP_SENT = 'FOLLOW_UP_SENT';
    look at the stack. */
 export const FOLLOW_UP_AFTER_HOURS = 24;
 
-/* HOW LONG A DELIVERED-BUT-NOT-COMPLETED STOP WAITS FOR ITS COMPLETE (5.0H.73).
+/* COMPLETE IS THE ONLY CLOCK (5.0H.75).
 
-   The owner asked for the check-in to be due "24 hours after the order has been
-   marked completed by the Driver", and COMPLETE is the driver's terminal action
-   on a stop: he taps it when he is finished there, seconds after DELIVERED and
-   the payment. So COMPLETE is the anchor.
+   5.0H.73 anchored the check-in to COMPLETE and added a twelve-hour fallback:
+   a stop that was DELIVERED and never completed would eventually use its
+   delivery time instead, so that a customer was not left unasked for ever over
+   a driver's bookkeeping omission.
 
-   But a stop can be delivered and never completed — 5 September is the proof,
-   where both stops sat PENDING with the wood delivered and nothing recorded.
-   Anchoring only to COMPLETE would mean that customer is never checked in on,
-   for ever, because of a bookkeeping omission that has nothing to do with them.
+   THE OWNER REMOVED THAT. His rule is one sentence — roughly 24 hours after the
+   driver marks the order COMPLETE — and a second, quieter policy that fires
+   twelve hours later on a different milestone is not that rule. It is a
+   fallback nobody asked for, invisible on every screen, and it makes the
+   question "when does the customer hear from us" have two answers depending on
+   a state nobody is looking at.
 
-   So after this many hours a DELIVERED stop with no COMPLETE falls back to its
-   delivery time. The customer's day-after does not wait on the driver's
-   paperwork. */
-export const COMPLETE_GRACE_HOURS = 12;
+   And it was solving the wrong problem in the wrong place. DELIVERED with no
+   COMPLETE is an UNFINISHED CLOSEOUT. That already has a card, an owner and a
+   name, and moving the customer's clock to paper over it hides the thing that
+   actually needs fixing.
+
+   The customer is not lost. When a delivery genuinely happened and the app did
+   not record it, Bray records a truthful manual completion and the follow-up
+   proceeds from that — with time-neutral wording, because by then it has not
+   been "about a day". */
 
 /* Beyond this a "how did it go" text is archaeology rather than customer care,
    and Harlan should not be handed a fortnight of them if something was broken. */
@@ -251,22 +258,18 @@ export async function followUpsDue(db, { now = Date.now(), actor = null } = {}) 
     const deliveredAt = row.client_created_at || row.server_received_at;
     const deliveredMs = Date.parse(deliveredAt);
 
-    /* THE ANCHOR (5.0H.73). COMPLETE is what the owner asked for and is the
-       driver's terminal action on the stop. When it exists, the clock runs from
-       it. When it does not, the clock runs from the delivery anyway once the
-       grace period has passed, so that a stop the driver forgot to complete
-       still produces a check-in rather than silence. */
+    /* THE ANCHOR, AND THE ONLY ONE (5.0H.75). COMPLETE is the driver's
+       terminal action on the stop, and it is what the owner asked for. There
+       is no second milestone and no timer that quietly promotes one. */
     const completed = completeFirst.get(row.route_stop_id);
     const completedMs = completed && isFinite(completed.t) ? completed.t : null;
-    const graceOverMs = isFinite(deliveredMs)
-      ? deliveredMs + COMPLETE_GRACE_HOURS * 3600000 : null;
-    const anchorMs = completedMs !== null ? completedMs
-      : (graceOverMs !== null && now >= graceOverMs ? deliveredMs : null);
 
-    /* Delivered, not completed, and still inside the grace period: the driver
-       may simply still be at the stop. Nothing is due yet, and nothing is
-       wrong. */
-    if (anchorMs === null && !late) continue;
+    /* DELIVERED WITH NO COMPLETE IS NOT A CUSTOMER PROBLEM. It is an unfinished
+       closeout, which has its own card and its own owner. Nothing is due here
+       until the stop is actually finished — or until somebody records, by hand,
+       that it was. */
+    if (completedMs === null && !late) continue;
+    const anchorMs = completedMs;
 
     const dueAtMs = late || !isFinite(anchorMs)
       ? deliveredMs || now                 /* late: due as soon as it is known */

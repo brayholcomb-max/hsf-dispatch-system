@@ -1200,7 +1200,9 @@ function dayCloseState(routeId) {
        week's. It is not this one. */
     return { closed: false, synced: false, record: null, other: rec.route_id };
   }
-  return { closed: true, synced: !!rec.synced_at, record: rec };
+  return { closed: true, synced: !!rec.synced_at, record: rec,
+    pay_state: rec.pay_state || null,
+    says: dayCloseSays(rec, !!rec.synced_at) };
 }
 
 /* FINISH DAY. Local first, always. */
@@ -1240,8 +1242,33 @@ async function closeDay({ routeId, returnKind, returnAt, returnLabel,
   const res = await flushDayClose();
   const a = app();
   if (a) a.renderIfIdle();
-  return { ok: true, record: stored, synced: !!(res && res.synced),
-    says: (res && res.synced) ? 'Day closed.' : 'DAY CLOSED ON THIS PHONE — WAITING TO SYNC' };
+  return { ok: true, record: readDayClose() || stored, synced: !!(res && res.synced),
+    says: dayCloseSays(readDayClose() || stored, !!(res && res.synced)) };
+}
+
+/* WHAT THE PHONE IS ALLOWED TO SAY ABOUT PAY (5.0H.75).
+ *
+ * Four states and not one of them is "PAID". Bray records an actual payment;
+ * the phone must never promise money on his behalf, and a driver who reads
+ * PAID on his phone and is not paid on Monday has been lied to by the app.
+ *
+ *   not synced        the server has not been told the day is closed, so
+ *                     nothing has been sent for review and saying otherwise
+ *                     would be a promise the phone cannot keep;
+ *   READY_TO_PAY      the back office has the amount;
+ *   anything else     it is closed and the pay side has not caught up. The
+ *                     driver is not shown a repair instruction: that is Bray's
+ *                     job and there is nothing the driver can do about it. */
+export function dayCloseSays(rec, synced) {
+  if (!synced) return 'DAY CLOSED ON THIS PHONE — WAITING TO SYNC';
+  const st = rec && rec.pay_state;
+  if (st === 'READY_TO_PAY' || st === 'PAID' || st === 'PARTIAL') {
+    return 'DAY CLOSED — PAY SENT FOR REVIEW';
+  }
+  if (st) return 'DAY CLOSED — PAY REVIEW PENDING';
+  /* An older local close, from before this was stored. It is genuinely synced
+     and the phone genuinely does not know the rest. */
+  return 'DAY CLOSED';
 }
 
 /* Sends it once. A close that is already synced does nothing; a close the
@@ -1279,9 +1306,23 @@ async function flushDayClose() {
   if (res && res.offline) return { ok: false, synced: false, offline: true };
 
   if (res && res.ok && res.data && res.data.recorded) {
-    const done = { ...rec, synced_at: new Date().toISOString() };
+    /* ---- WHAT HAPPENED TO HIS PAY (5.0H.75) ------------------------------
+     *
+     * The server has returned `pay` and `pay_says` since 5.0H.73 and this
+     * function threw them away, so the phone said "Day closed." and the
+     * release report claimed the driver saw PAY SENT FOR REVIEW. He did not.
+     * That was an overclaim and this is the fix.
+     *
+     * It is STORED, not recomputed, because the phone cannot know whether the
+     * back office managed to create the pay record — only the server does. It
+     * is stored on the close so it survives a force-quit, which is the whole
+     * reason the close is written locally in the first place. */
+    const done = { ...rec, synced_at: new Date().toISOString(),
+      pay_state: (res.data.pay && res.data.pay.state) || null,
+      pay_says: res.data.pay_says || null };
     writeDayClose(done); state.dayClose = done;
-    return { ok: true, synced: true, duplicate: !!res.data.duplicate };
+    return { ok: true, synced: true, duplicate: !!res.data.duplicate,
+      pay_state: done.pay_state };
   }
   /* A REFUSAL IS NOT A RETRY. The server said the close records something
      untrue — an open stop, a hand-off with no place. The local close stands so
