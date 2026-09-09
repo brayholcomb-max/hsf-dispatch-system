@@ -11,6 +11,7 @@
      npx wrangler pages dev --port 8788
      node tests/backend/saturday-core.test.mjs */
 
+import { emptyDays } from '../fixture-day.mjs';
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
 
@@ -35,9 +36,19 @@ const stamp = Date.now();
 /* A DATE THIS RUN OWNS. A fixed offset meant every run of this suite against
    the same database landed on the same day, so the second run met the first
    run's COMPLETED stop and was correctly refused as PROTECTED_WORK. The suite
-   was right and the fixture was wrong. */
-const date = new Date(Date.now() + 86400000 * (400 + (stamp % 900)))
-  .toISOString().slice(0, 10);
+   was right and the fixture was wrong.
+
+   AND A HAND-PICKED BAND WAS NOT ENOUGH EITHER (5.0H.75). `400 + (stamp % 900)`
+   owns a day against ITSELF and not against the other suites, and with the gate
+   now running 177 of them a collision stopped being unlikely: another suite's
+   orders landed on this suite's Saturday, the plan was not the one it expected,
+   and nine assertions failed on a day it never built. It passed alone every
+   time, which is the signature.
+
+   `emptyDays` asks the server which days are actually free, which is the only
+   answer that stays true as suites are added. */
+const date = (await emptyDays((path) => call(path).then((r) => r.data),
+  { seed: 7502, count: 1 }))[0];
 
 /* A driver with a real device token, so the DRIVER side is exercised as a
    driver and not through the Operator's key. */
