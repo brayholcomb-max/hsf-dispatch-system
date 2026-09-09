@@ -331,7 +331,7 @@ export const onRequestGet = handler(async (context) => {
      history reads backwards from now and that was never the defect. */
   /* ---- WHAT HSF STILL OWES IN WOOD, ON THE SCREEN WHERE ORDERS LIVE -------
    *
-   * The owner texted: "Manual order for Jones still NOT showing."
+   * The owner texted: "Manual order for [a customer] still NOT showing."
    *
    * 5.0H.72 recorded the make-up delivery he was asking about as a
    * `service_recovery` row, which was the right shape — a make-good is work

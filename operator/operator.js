@@ -1592,7 +1592,7 @@
     return api('/operator/orders').then(function (data) {
       state.orders = data.orders || [];
       /* WHAT HSF STILL OWES IN WOOD, ON THE ORDERS SCREEN (5.0H.73).
-         "Manual order for Jones still NOT showing" — because a make-good was
+         "Manual order for [a customer] still NOT showing" — because a make-good was
          recorded as a service recovery and rendered nowhere the owner looks. */
       state.recoveries = data.service_recovery || [];
       paintOrders();

@@ -23,7 +23,7 @@
  *
  *   IT IS ANCHORED.        Every candidate leg starts from where a truck
  *                          actually is, and that is the whole point.
- *   IT MUST BE EXPLAINED.  "Conrad picks it up after Jones, no reload, +18
+ *   IT MUST BE EXPLAINED.  "Conrad picks it up after Marsh, no reload, +18
  *                          paid minutes" is a sentence Harlan can act on.
  *                          Solver output is not.
  *   IT MUST NOT CHURN.     Re-solving the afternoon to add one stop reshuffles

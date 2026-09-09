@@ -671,7 +671,7 @@ export const onRequestGet = handler(async (context) => {
      It was excluded because it is one card per open make-good rather than a
      total, which made the rescued set unbounded. That was correct, and the fix
      was the ceiling below rather than the exclusion — because the owner's
-     actual complaint this pass was "Manual order for Jones still NOT showing",
+     actual complaint this pass was "Manual order for [a customer] still NOT showing",
      about a make-up delivery that HSF was holding and rendering nowhere. A
      promise to a customer that can silently fall off the bottom of a list is
      the thing being fixed, so it cannot be the thing that falls off.

@@ -596,7 +596,7 @@ export const onRequestGet = handler(async (context) => {
           repair_summary: repaired.summary,
           repair_kind: repairKind,
           /* Where each truck was taken to be, and what was in it. Human-facing:
-             the day screen says "Just finished Jones, 4 min ago" rather than a
+             the day screen says "Just finished Marsh, 4 min ago" rather than a
              coordinate, and a person can tell at a glance whether the plan was
              built on something real. */
           driver_anchors: repaired.anchors || null,

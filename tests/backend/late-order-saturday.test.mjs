@@ -55,7 +55,7 @@ const [DAY] = await emptyDays((p) => req(p).then((r) => r.data), { seed: 5702, c
    finished — that is the whole scenario. */
 const ADDR = {
   barnish:  '110 Academy St, Canton, GA 30114',
-  jones:    '1025 Univeter Rd, Canton, GA 30115',
+  marsh:    '1025 Univeter Rd, Canton, GA 30115',
   sarah:    '2020 Sixes Rd, Canton, GA 30114',
   wilson:   '600 Marietta Hwy, Canton, GA 30114',
   smith:    '1580 Riverstone Pkwy, Canton, GA 30114'
@@ -84,7 +84,7 @@ for (const id of [CONRAD, COLBY]) {
 
 const orders = {};
 for (const [key, who, addr, pkg] of [
-  ['jones',  'Jones',  ADDR.jones,  'JUNIOR'],
+  ['marsh',  'Marsh',  ADDR.marsh,  'JUNIOR'],
   ['sarah',  'Sarah',  ADDR.sarah,  'JUNIOR'],
   ['wilson', 'Wilson', ADDR.wilson, 'JUNIOR']
 ]) {
@@ -113,7 +113,7 @@ const approved = await req('/api/operator/plan', { method: 'POST', body: {
 eq('and it is sent', approved.status, 200);
 
 /* ---- CONRAD LEAVES THE BARN AND FINISHES ONE CUSTOMER ---- */
-console.log('\n== Conrad leaves, and delivers to Jones ==');
+console.log('\n== Conrad leaves, and delivers to Marsh ==');
 const route = await req('/api/driver/route/current?date=' + DAY, { token: CONRAD_TOKEN });
 const stops = (route.data && route.data.stops) || [];
 ok('Conrad has his route on the phone', stops.length === 3, stops.length);
@@ -132,7 +132,7 @@ ok('  including how much left the barn',
    conradInv && conradInv.left_with_je > 0, conradInv && conradInv.left_with_je);
 
 /* WHICH CUSTOMER IS FIRST IS THE PLANNER'S ANSWER, NOT THIS TEST'S.
-   The first version assumed the creation order and asserted that Jones stayed
+   The first version assumed the creation order and asserted that Marsh stayed
    first — the planner had sequenced Wilson first, so the suite failed on a
    correct app. The delivered customer is read back and every assertion below
    is stated against it. */
@@ -146,7 +146,7 @@ const done = await req('/api/driver/events', { token: CONRAD_TOKEN, method: 'POS
     { event_id: 'ev-done-' + stamp, route_stop_id: first.stop_id, event_type: 'COMPLETE',
       payload: {}, client_created_at: new Date().toISOString() }
   ] } });
-ok('Jones is delivered', done.status === 200, done.status);
+ok('Marsh is delivered', done.status === 200, done.status);
 
 /* ==========================================================================
    THE LATE ORDER
@@ -403,7 +403,7 @@ console.log('\n== a second late order, before the first change was sent ==');
 
   const second = await req('/api/operator/orders', { body: {
     customer_name: 'Second ' + stamp, phone: '(555) 088-' + stamp.slice(-4),
-    address: ADDR.jones, service: 'STACKED', requested_date: DAY, expected_home: 'YES',
+    address: ADDR.marsh, service: 'STACKED', requested_date: DAY, expected_home: 'YES',
     source_timestamp: new Date().toISOString(),
     items: [{ package: 'SOPHOMORE', quantity: 1 }] } });
   ok('a second customer arrives', second.status < 300, second.status);
