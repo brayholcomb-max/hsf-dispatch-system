@@ -21,7 +21,8 @@ import { businessToday } from '../../_lib/business-date.mjs';
 import {
   driverHourlyCents, owedFrom, minutesFrom, duplicateWork, peopleToPay,
   workWithoutCompensation, cashOutstanding, customerMoneyOpen,
-  openServiceRecovery, backOfficeTotals, deriveWorkFromDayClose, PAY_METHODS
+  openServiceRecovery, backOfficeTotals, deriveWorkFromDayClose, PAY_METHODS,
+  routePayReadiness, releasePayForRoute, sweepUnpaidClosedDays
 } from '../../_lib/back-office.mjs';
 
 const ACTOR = 'OPERATOR';
@@ -40,8 +41,15 @@ export const onRequestGet = handler(async (context) => {
   const db = requireDb(context.env);
   const url = new URL(context.request.url);
   const view = (url.searchParams.get('view') || '').trim();
+  const routeId = (url.searchParams.get('route_id') || '').trim();
   const from = url.searchParams.get('from') || null;
   const to = url.searchParams.get('to') || null;
+
+  /* WHERE ONE ROUTE'S PAY HAS GOT TO. Used by the Driver's own close response
+     and by the tests that hold the gate to its word. */
+  if (view === 'pay-readiness' && routeId) {
+    return ok({ readiness: await routePayReadiness(db, routeId) });
+  }
 
   const owed = await peopleToPay(db);
   if (view === 'people-to-pay') {
@@ -229,6 +237,18 @@ export const onRequestPost = handler(async (context) => {
       bonus_display: bonus ? money(bonus) : null,
       owed_display: money(owed_cents), owed_cents,
       note: 'This is what is owed. Nobody is paid until a payment is recorded.' });
+  }
+
+  /* ================================== the repair sweep, run on demand ===== */
+  if (body.sweep_unpaid) {
+    const r = await sweepUnpaidClosedDays(db, { now: ts });
+    await audit(db, { actorType: ACTOR, actorId: who, action: 'PAY_SWEEP_RUN',
+      entityType: 'employee_compensation', entityId: null, after: r });
+    return ok({ ...r,
+      note: r.released.length
+        ? r.released.length + ' closed ' + (r.released.length === 1 ? 'day' : 'days') +
+          ' had pay released that a failed write had left unmade.'
+        : 'Every closed day that is eligible for pay already has it.' });
   }
 
   /* ================================================ a payment happened ==== */

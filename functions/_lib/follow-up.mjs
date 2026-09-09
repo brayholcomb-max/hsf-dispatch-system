@@ -46,6 +46,23 @@ export const FOLLOW_UP_SENT = 'FOLLOW_UP_SENT';
    look at the stack. */
 export const FOLLOW_UP_AFTER_HOURS = 24;
 
+/* HOW LONG A DELIVERED-BUT-NOT-COMPLETED STOP WAITS FOR ITS COMPLETE (5.0H.73).
+
+   The owner asked for the check-in to be due "24 hours after the order has been
+   marked completed by the Driver", and COMPLETE is the driver's terminal action
+   on a stop: he taps it when he is finished there, seconds after DELIVERED and
+   the payment. So COMPLETE is the anchor.
+
+   But a stop can be delivered and never completed — 5 September is the proof,
+   where both stops sat PENDING with the wood delivered and nothing recorded.
+   Anchoring only to COMPLETE would mean that customer is never checked in on,
+   for ever, because of a bookkeeping omission that has nothing to do with them.
+
+   So after this many hours a DELIVERED stop with no COMPLETE falls back to its
+   delivery time. The customer's day-after does not wait on the driver's
+   paperwork. */
+export const COMPLETE_GRACE_HOURS = 12;
+
 /* Beyond this a "how did it go" text is archaeology rather than customer care,
    and Harlan should not be handed a fortnight of them if something was broken. */
 export const FOLLOW_UP_STOPS_AFTER_DAYS = 14;
@@ -100,26 +117,39 @@ export function followUpText({
     ? 'the firewood, the stacking, and your experience with ' + driver
     : 'the firewood, the delivery, and your experience with ' + driver;
 
+  /* THREE PARAGRAPHS, BECAUSE THE OWNER WROTE IT THAT WAY (5.0H.73).
+
+     It arrived as three paragraphs with blank lines between them, and it reads
+     as three: a greeting, a question, and an invitation to complain. Run
+     together into one block it reads as a form letter, which is the one thing
+     a message asking "how did we do" must not read as. */
   let text =
-    /* WHOEVER IS SIGNED IN, RESOLVED WHEN THE DRAFT IS READ (5.0H.67). This
-       hard-coded 'Bray', so when the operator sent the day-after check-in it
-       introduced him to the customer as somebody else. `ownerName` survives as
-       an explicit override for a caller that genuinely knows better. */
+    /* THE ROUTINE DAY-AFTER CHECK-IN IS BRAY'S, AND SIGNS AS BRAY (5.0H.73).
+
+       5.0H.67 made the sender whoever was signed in, which was right when
+       either owner might send any message. This particular message is now
+       Bray's job under the operating split — it is quality and reconciliation
+       work, not a delivery decision — so it signs as Bray unless a caller
+       explicitly overrides it. Lyle opening it and sending it would still be
+       Lyle doing Bray a favour, and it would still be honest, because Bray is
+       the person whose name is on the follow-up. */
     'Hi ' + who + ', ' + (ownerName
       ? 'this is ' + ownerName + ' with High School Firewood.'
-      : senderPhrase(actor)) + ' ' +
-    opening + ' Did everything go smoothly with ' + what + '? ' +
+      : senderPhrase(actor || 'BRAY')) + ' ' + opening + '\n\n' +
+    'Did everything go smoothly with ' + what + '?\n\n' +
     "If there's anything we could have done better, I'd genuinely appreciate " +
     'hearing it.';
 
-  const stars = Number(reviewStars);
-  if (Number.isFinite(stars) && stars >= 5) {
-    text += '\n\nAnd thank you again for taking the time to leave us such a ' +
-      'great Google review. It really means a lot to all of us.';
-  } else if (Number.isFinite(stars) && stars === 4) {
-    text += '\n\nAnd thank you again for taking the time to leave us a Google ' +
-      'review. It really means a lot to all of us.';
-  }
+  /* NO GOOGLE-REVIEW THANK-YOU ON THIS MESSAGE ANY MORE (5.0H.73).
+
+     A five-star review used to append a thank-you paragraph here. The owner's
+     latest wording for the routine check-in does not contain it, and bolting it
+     on turns a question into a thank-you note: a customer who has just been
+     asked what could have been better, and then thanked for a great review in
+     the same breath, is being told the answer before they give it.
+
+     `reviewStars` is still read, and still suppresses the whole message for a
+     one-to-three-star rating, which is the reason it was ever passed in. */
   return text;
 }
 
@@ -139,7 +169,7 @@ export async function followUpsDue(db, { now = Date.now(), actor = null } = {}) 
      not. One query: HSF does dozens of deliveries a Saturday and a per-stop
      round trip would be a per-stop round trip for ever. */
   const { results: rows = [] } = await db.prepare(
-    `SELECT c.route_stop_id, c.event_payload_json, c.client_created_at,
+    `SELECT c.route_stop_id, c.event_type, c.event_payload_json, c.client_created_at,
             c.server_received_at,
             s.order_id, s.status AS stop_status,
             r.route_date, r.driver_id,
@@ -154,7 +184,7 @@ export async function followUpsDue(db, { now = Date.now(), actor = null } = {}) 
        JOIN routes r ON r.id = s.route_id
        JOIN orders o ON o.id = s.order_id
        LEFT JOIN drivers d ON d.id = r.driver_id
-      WHERE c.event_type = 'DELIVERED'
+      WHERE c.event_type IN ('DELIVERED', 'COMPLETE')
         AND c.server_received_at >= ?
         AND r.practice_session_id IS NULL
         AND (r.data_mode IS NULL OR r.data_mode = 'PRODUCTION')
@@ -168,11 +198,23 @@ export async function followUpsDue(db, { now = Date.now(), actor = null } = {}) 
       ORDER BY c.server_received_at`
   ).bind(cutoff).all();
 
-  /* THE FIRST DELIVERED EVENT WINS. A correction or a replayed event must not
-     restart the clock — the customer's day-after is a day after the delivery,
-     not a day after somebody re-sent a record of it. */
+  /* THE FIRST EVENT OF EACH KIND WINS. A correction or a replayed event must
+     not restart the clock — the customer's day-after is a day after the
+     delivery, not a day after somebody re-sent a record of it.
+
+     Both kinds are collected per stop so the anchor below can prefer COMPLETE
+     and fall back to DELIVERED. */
+  const completeFirst = new Map();
+  for (const row of rows) {
+    if (row.event_type !== 'COMPLETE') continue;
+    const k = row.route_stop_id;
+    const t = Date.parse(row.client_created_at || row.server_received_at || '');
+    const prev = completeFirst.get(k);
+    if (!prev || (isFinite(t) && t < prev.t)) completeFirst.set(k, { t, row });
+  }
   const firstPerStop = new Map();
   for (const row of rows) {
+    if (row.event_type !== 'DELIVERED') continue;
     if (!firstPerStop.has(row.route_stop_id)) firstPerStop.set(row.route_stop_id, row);
   }
 
@@ -209,9 +251,26 @@ export async function followUpsDue(db, { now = Date.now(), actor = null } = {}) 
     const deliveredAt = row.client_created_at || row.server_received_at;
     const deliveredMs = Date.parse(deliveredAt);
 
-    const dueAtMs = late || !isFinite(deliveredMs)
+    /* THE ANCHOR (5.0H.73). COMPLETE is what the owner asked for and is the
+       driver's terminal action on the stop. When it exists, the clock runs from
+       it. When it does not, the clock runs from the delivery anyway once the
+       grace period has passed, so that a stop the driver forgot to complete
+       still produces a check-in rather than silence. */
+    const completed = completeFirst.get(row.route_stop_id);
+    const completedMs = completed && isFinite(completed.t) ? completed.t : null;
+    const graceOverMs = isFinite(deliveredMs)
+      ? deliveredMs + COMPLETE_GRACE_HOURS * 3600000 : null;
+    const anchorMs = completedMs !== null ? completedMs
+      : (graceOverMs !== null && now >= graceOverMs ? deliveredMs : null);
+
+    /* Delivered, not completed, and still inside the grace period: the driver
+       may simply still be at the stop. Nothing is due yet, and nothing is
+       wrong. */
+    if (anchorMs === null && !late) continue;
+
+    const dueAtMs = late || !isFinite(anchorMs)
       ? deliveredMs || now                 /* late: due as soon as it is known */
-      : deliveredMs + FOLLOW_UP_AFTER_HOURS * 3600000;
+      : anchorMs + FOLLOW_UP_AFTER_HOURS * 3600000;
 
     const ready = late ? true : now >= dueAtMs;
     if (!ready) continue;

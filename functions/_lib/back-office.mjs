@@ -303,7 +303,17 @@ export async function deriveWorkFromDayClose(db, { routeId, now = new Date().toI
      on the 6th: a real confirmation, and useless as a clock. Deriving hours
      from it would say he worked twenty-six hours. */
   const endAt = (Number(close.recorded_late) === 1) ? null : (close.closed_at || null);
-  const minutes = minutesFrom({ startAt, endAt });
+  let minutes = minutesFrom({ startAt, endAt });
+  /* A ZERO-MINUTE DAY IS NOT A DAY (5.0H.73).
+
+     A departure and a close recorded in the same second — a replayed sync, a
+     test fixture, a phone whose clock jumped — produces 0, which is a number,
+     which would sail past the null check below and become a work record worth
+     nothing. Somebody would then be shown as owed $0.00 for a Saturday he
+     worked. Unknown is not zero here either, so anything under a threshold no
+     real firewood delivery could fit inside is reported as unknown. */
+  const MIN_CREDIBLE_MINUTES = 15;
+  if (minutes !== null && minutes < MIN_CREDIBLE_MINUTES) minutes = null;
   if (minutes === null) {
     /* The day closed but HSF cannot say how long it took. That is a fact to
        report to Bray, not a zero to record. */
@@ -311,7 +321,8 @@ export async function deriveWorkFromDayClose(db, { routeId, now = new Date().toI
              work_date: close.delivery_date,
              why: (Number(close.recorded_late) === 1)
                ? 'The day was closed on a later date, so the close time is not a return time.'
-               : 'HSF has no departure time for that day.' };
+               : 'HSF has no usable departure time for that day, so it recorded ' +
+                 'nothing rather than a zero-hour shift.' };
   }
 
   const existing = await db.prepare(
@@ -327,7 +338,11 @@ export async function deriveWorkFromDayClose(db, { routeId, now = new Date().toI
       driver_id: close.driver_id, work_date: close.delivery_date,
       start_at: startAt, end_at: endAt, minutes,
       source: 'APP_DERIVED', evidence: 'OBSERVED',
-      route_id: routeId, day_close_id: close.id, entered_by,
+      /* `route_day_close` is keyed by route_id — it has no `id` column, and
+         reading one produced an undefined bind that D1 refused, which the
+         close's own try/catch then swallowed. The close's identity IS its
+         route. */
+      route_id: routeId, day_close_id: close.route_id, entered_by,
       created_at: now, updated_at: now
     }
   };
@@ -383,6 +398,177 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
         ? 'Confirm what this takes up in a truck.'
         : 'Put it on a Saturday.',
       service_recovery_id: r.id, blocks_delivery: false });
+  }
+  return out;
+}
+
+/* ===========================================================================
+   CLOSE YOUR WORK, AND PAY REVIEW FOLLOWS (5.0H.73)
+   ===========================================================================
+
+   The owner's idea, in his words: "we don't pay till they mark their orders
+   complete. Just tell them, when they do that, it triggers us to pay."
+
+   Two halves, and both matter.
+
+   THE GATE. A route's pay is not released until every stop on it has a
+   truthful terminal state and the day is durably closed. Not "mostly done",
+   not "the driver says so" — the stops themselves, read from the database.
+
+   THE PROMISE. Once those are true, HSF does the rest. Bray does not press
+   CALCULATE. The only thing left for a person is the payment itself, because
+   that is the only part that is a fact about the world rather than arithmetic.
+
+   WHAT IT IS NOT: a punishment. A driver who genuinely worked and whose day
+   never got recorded is still paid, through the manual path, and the record
+   says it was manual. The gate is an incentive to close the day, not a way to
+   avoid paying a seventeen-year-old for work he did. */
+
+export const PAY_STATES = [
+  'WORK_IN_PROGRESS', 'CLOSEOUT_INCOMPLETE', 'PAY_CALCULATION_PENDING',
+  'READY_TO_PAY', 'PARTIAL', 'PAID', 'NEEDS_MANUAL_REVIEW'
+];
+
+/* A stop is finished when it has an answer, not when somebody stopped looking
+   at it. COMPLETE is the ordinary one; a cancellation and a resolved exception
+   are the other two truthful ways a stop ends. */
+const TERMINAL_STOP_STATUSES = ['COMPLETE', 'CANCELED', 'RESOLVED'];
+
+export async function routePayReadiness(db, routeId) {
+  const route = await db.prepare(
+    `SELECT r.id, r.driver_id, r.route_date, r.status,
+            d.display_name AS driver_name
+       FROM routes r LEFT JOIN drivers d ON d.id = r.driver_id
+      WHERE r.id = ?`).bind(routeId).first();
+  if (!route) return { state: 'NEEDS_MANUAL_REVIEW', reason: 'NO_SUCH_ROUTE' };
+
+  const { results: stops = [] } = await db.prepare(
+    `SELECT id, status, order_id, stop_sequence FROM route_stops
+      WHERE route_id = ? ORDER BY stop_sequence`).bind(routeId).all();
+
+  const unfinished = stops.filter(
+    (s) => TERMINAL_STOP_STATUSES.indexOf(String(s.status || '').toUpperCase()) === -1);
+
+  const close = await db.prepare(
+    `SELECT route_id, closed_at FROM route_day_close WHERE route_id = ?`)
+    .bind(routeId).first();
+
+  const work = await db.prepare(
+    `SELECT id, minutes FROM employee_work
+      WHERE route_id = ? AND status = 'RECORDED' AND data_mode = 'PRODUCTION'`)
+    .bind(routeId).first();
+
+  const comp = work ? await db.prepare(
+    `SELECT id, owed_cents, paid_cents, payment_status FROM employee_compensation
+      WHERE work_id = ? AND status = 'RECORDED' AND data_mode = 'PRODUCTION'`)
+    .bind(work.id).first() : null;
+
+  const base = {
+    route_id: routeId, driver_id: route.driver_id, driver_name: route.driver_name,
+    work_date: route.route_date,
+    stops_total: stops.length, stops_finished: stops.length - unfinished.length,
+    unfinished: unfinished.map((s) => ({ stop_id: s.id, order_id: s.order_id,
+      seq: s.stop_sequence, status: s.status })),
+    day_closed: !!close, work_id: work ? work.id : null,
+    compensation_id: comp ? comp.id : null
+  };
+
+  if (comp && comp.payment_status === 'PAID') return { ...base, state: 'PAID' };
+  if (comp && comp.payment_status === 'PARTIAL') return { ...base, state: 'PARTIAL' };
+  if (comp) return { ...base, state: 'READY_TO_PAY', owed_cents: comp.owed_cents };
+
+  if (unfinished.length) return { ...base, state: 'WORK_IN_PROGRESS' };
+  if (!close) return { ...base, state: 'CLOSEOUT_INCOMPLETE' };
+
+  /* Everything the gate asks for is true and no pay record exists yet. That is
+     not a failure — it is the window between the close and the derivation, and
+     the repair sweep below closes it. */
+  return { ...base, state: 'PAY_CALCULATION_PENDING' };
+}
+
+/* WORK PLUS RATE, WRITTEN ONCE. Returns the compensation row, creating it only
+   if the gate is satisfied and one does not already exist. Idempotent by the
+   unique index on work_id as well as by the check here, because two syncs
+   arriving together must not produce two amounts owed. */
+export async function releasePayForRoute(db, routeId, { now, entered_by = 'SYSTEM' } = {}) {
+  const ready = await routePayReadiness(db, routeId);
+  if (ready.state !== 'PAY_CALCULATION_PENDING') {
+    return { created: false, state: ready.state, reason: ready.state, readiness: ready };
+  }
+  if (!ready.work_id) {
+    return { created: false, state: 'NEEDS_MANUAL_REVIEW', reason: 'NO_WORK_RECORD',
+             readiness: ready };
+  }
+
+  const work = await db.prepare(
+    `SELECT * FROM employee_work WHERE id = ?`).bind(ready.work_id).first();
+  const rate = await driverHourlyCents(db);
+  const { base_cents, owed_cents } = owedFrom({ minutes: work.minutes, hourlyCents: rate });
+  const ts = now || new Date().toISOString();
+  const id = 'cmp_' + [...crypto.getRandomValues(new Uint8Array(10))]
+    .map((b) => b.toString(16).padStart(2, '0')).join('');
+
+  try {
+    await db.prepare(
+      `INSERT INTO employee_compensation (id, driver_id, work_id, work_date, minutes,
+         hourly_cents, base_cents, bonus_cents, adjustment_cents, owed_cents,
+         payment_status, source, status, data_mode, entered_by, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,0,0,?, 'OWED', 'SYSTEM_DERIVED', 'RECORDED', 'PRODUCTION',
+               ?, ?, ?)`
+    ).bind(id, work.driver_id, work.id, work.work_date, work.minutes, rate,
+      base_cents, owed_cents, entered_by, ts, ts).run();
+  } catch (e) {
+    /* The unique index did its job: another sync got there first. That is a
+       success, not an error. */
+    const existing = await db.prepare(
+      `SELECT id FROM employee_compensation
+        WHERE work_id = ? AND status = 'RECORDED' AND data_mode = 'PRODUCTION'`)
+      .bind(work.id).first();
+    if (existing) return { created: false, state: 'READY_TO_PAY', compensation_id: existing.id,
+                           reason: 'ALREADY_RELEASED' };
+    throw e;
+  }
+  return { created: true, state: 'READY_TO_PAY', compensation_id: id,
+           owed_cents, minutes: work.minutes, driver_id: work.driver_id };
+}
+
+/* THE REPAIR SWEEP.
+
+   A post-close write can fail: the database is busy, the worker is evicted, the
+   request is cut off after the close was saved. The driver's day is closed
+   either way — that is the rule the close is built on — so the pay it should
+   have produced would otherwise sit unmade for ever, and nobody would know,
+   because the failure left no trace on any screen.
+
+   So every eligible closed day is swept. It is deterministic, it is safe to run
+   as often as anything likes, and it creates exactly one compensation record
+   per route because `releasePayForRoute` is idempotent. */
+export async function sweepUnpaidClosedDays(db, { now, limit = 50 } = {}) {
+  const { results: candidates = [] } = await db.prepare(
+    `SELECT c.route_id
+       FROM route_day_close c
+       JOIN routes r ON r.id = c.route_id
+       LEFT JOIN employee_work w
+              ON w.route_id = c.route_id AND w.status = 'RECORDED'
+             AND w.data_mode = 'PRODUCTION'
+       LEFT JOIN employee_compensation p
+              ON p.work_id = w.id AND p.status = 'RECORDED'
+             AND p.data_mode = 'PRODUCTION'
+      WHERE p.id IS NULL
+        AND r.practice_session_id IS NULL
+        AND (r.data_mode IS NULL OR r.data_mode = 'PRODUCTION')
+      ORDER BY c.closed_at DESC
+      LIMIT ?`).bind(limit).all();
+
+  const out = { checked: candidates.length, released: [], not_ready: [] };
+  for (const c of candidates) {
+    try {
+      const r = await releasePayForRoute(db, c.route_id, { now, entered_by: 'REPAIR_SWEEP' });
+      if (r.created) out.released.push({ route_id: c.route_id, compensation_id: r.compensation_id });
+      else out.not_ready.push({ route_id: c.route_id, state: r.state });
+    } catch (e) {
+      out.not_ready.push({ route_id: c.route_id, state: 'ERROR' });
+    }
   }
   return out;
 }

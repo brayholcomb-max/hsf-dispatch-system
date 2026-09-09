@@ -57,7 +57,15 @@ const AREA_BY_TYPE = {
   /* ---- the customer and the day: Lyle ---- */
   CUSTOMER_MESSAGE_ACK: AREAS.OPERATIONS,
   CUSTOMER_MESSAGE_DAY_BEFORE: AREAS.OPERATIONS,
-  CUSTOMER_FOLLOW_UP_DUE: AREAS.OPERATIONS,
+  /* THE ROUTINE DAY-AFTER CHECK-IN MOVED TO BRAY (5.0H.73).
+
+     It looks like customer contact, which is Lyle's side, and the owner moved
+     it anyway — deliberately. It is quality-and-reconciliation work: a standing
+     sweep over every delivered stop, sent a day later, signed by Bray, and the
+     thing it produces is a complaint to act on rather than a decision about a
+     delivery in flight. Putting one on Lyle's screen for every delivery would
+     be the routine bookkeeping the whole split exists to keep off it. */
+  CUSTOMER_FOLLOW_UP_DUE: AREAS.FINANCIAL_BACK_OFFICE,
   OBLIGATION_APPROVE_ROUTE: AREAS.OPERATIONS,
   OBLIGATION_REAPPROVE: AREAS.OPERATIONS,
   OBLIGATION_THANK_REVIEWER: AREAS.OPERATIONS,

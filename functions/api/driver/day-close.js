@@ -27,7 +27,7 @@ import { driverGuard } from '../../_lib/auth.mjs';
 import { newId, nowIso } from '../../_lib/db.mjs';
 import { closeRefusal, recordedLate, dayCloseFor } from '../../_lib/day-close.mjs';
 import { deriveRoute } from '../operator/learning.js';
-import { deriveWorkFromDayClose } from '../../_lib/back-office.mjs';
+import { deriveWorkFromDayClose, releasePayForRoute } from '../../_lib/back-office.mjs';
 
 export const onRequestGet = handler(async (context) => {
   const db = requireDb(context.env);
@@ -194,6 +194,29 @@ export const onRequestPost = handler(async (context) => {
     }
   } catch (e) { /* never block the close */ }
 
+  /* ---- AND PAY REVIEW FOLLOWS, WITHOUT ANYBODY PRESSING ANYTHING ----------
+   *
+   * The owner's idea: "we don't pay till they mark their orders complete...
+   * when they do it, then it tells us in Operator app to pay."
+   *
+   * 5.0H.72 got half of it. FINISH DAY created the work record, and Bray still
+   * had to press CALCULATE before the amount appeared on PEOPLE TO PAY. That
+   * is a button whose only possible answer is yes, which is a button that
+   * should not exist.
+   *
+   * `releasePayForRoute` checks the gate itself — every stop terminal, the day
+   * durably closed — so this cannot release pay for a day that is not actually
+   * finished, however it is called.
+   *
+   * BEST-EFFORT, LIKE EVERYTHING ELSE AFTER THE CLOSE. If it throws, the day
+   * stays closed and the repair sweep picks it up. A driver at the barn must
+   * never be told to try again because the back office had a bad moment. */
+  let payReleased = null;
+  try {
+    const rel = await releasePayForRoute(db, routeId, { now: receivedAt, entered_by: 'FINISH_DAY' });
+    payReleased = { state: rel.state, created: !!rel.created };
+  } catch (e) { payReleased = { state: 'PAY_CALCULATION_PENDING', created: false }; }
+
   /* CASH THE DRIVER IS STILL CARRYING. `money_handoff` is what he actually
      said at the return, and an EXCEPTION means the money did not change hands.
      Recording it as custody is what turns "he still has it" from something
@@ -236,6 +259,14 @@ export const onRequestPost = handler(async (context) => {
     /* Reported so the Driver's own screen never has to mention it. This is a
        back-office consequence of finishing, not a thing the driver did. */
     work_recorded: workDerived,
+    /* WHAT THE DRIVER IS TOLD. "Sent for review", never "paid" — Bray records
+       the payment, and the phone must not promise money on his behalf. */
+    pay: payReleased,
+    pay_says: payReleased && payReleased.state === 'READY_TO_PAY'
+      ? 'Pay sent for review.'
+      : (payReleased && payReleased.state === 'WORK_IN_PROGRESS'
+          ? 'Some work on this day is still unfinished.'
+          : 'Pay review will follow.'),
     says: late
       ? 'Recorded. This closes ' + route.route_date + ', and it is marked as ' +
         'confirmed afterwards rather than on the day.'

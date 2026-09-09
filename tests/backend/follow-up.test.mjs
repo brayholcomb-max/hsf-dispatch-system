@@ -73,7 +73,10 @@ console.log('\n== the message Bray actually sends ==');
   ok('  asks about the stacking', /the firewood, the stacking, and/.test(t), t);
   ok('  invites a complaint rather than only praise',
      /anything we could have done better/.test(t), t);
-  ok('  and thanks them for the review', /such a great Google review/.test(t), t);
+  /* 5.0H.73 removed the review thank-you from this message. See the section
+     below for why the owner took it out. */
+  ok('  and does not thank them for a review in the same breath',
+     !/Google review/.test(t), t);
 }
 
 console.log('\n== a dumped load has no stacking to ask about ==');
@@ -84,18 +87,39 @@ console.log('\n== a dumped load has no stacking to ask about ==');
      /the firewood, the delivery, and your experience with Conrad/.test(t), t);
 }
 
-console.log('\n== a review is only thanked for when there is one ==');
+console.log('\n== the routine check-in no longer thanks anybody for a review ==');
 {
+  /* IT USED TO, AND THE OWNER TOOK IT OUT (5.0H.73).
+
+     A five-star review appended a thank-you paragraph to this message. His
+     latest wording does not contain it, and the reason it is wrong is worth
+     keeping: a customer who has just been asked what could have been better,
+     and thanked for a great review in the same breath, has been told the
+     answer before they gave it.
+
+     The rating is still read. It still suppresses the whole message for one to
+     three stars, which is the only reason it was ever passed in. */
   const none = followUpText({ customerFirstName: 'Dana', driverFirstName: 'Conrad' });
   ok('no review means no thank-you at all', !/Google review/.test(none), none);
 
   const four = followUpText({ customerFirstName: 'Dana', driverFirstName: 'Conrad', reviewStars: 4 });
-  ok('four stars is thanked', /Google review/.test(four), four);
-  ok('  but never called great, because the customer knows what they gave',
-     !/such a great/.test(four), four);
+  ok('four stars adds nothing to the message', !/Google review/.test(four), four);
 
   const five = followUpText({ customerFirstName: 'Dana', driverFirstName: 'Conrad', reviewStars: 5 });
-  ok('five stars is thanked properly', /such a great Google review/.test(five), five);
+  ok('five stars adds nothing either', !/Google review/.test(five), five);
+  ok('  and the message is exactly the one the owner wrote', five === none, { five, none });
+}
+
+console.log('\n== the owner wrote three paragraphs, and it is three paragraphs ==');
+{
+  const t = followUpText({ customerFirstName: 'Sam', driverFirstName: 'Alton' });
+  const paras = t.split('\n\n');
+  eq('three paragraphs', paras.length, 3, paras);
+  ok('  the greeting and the reason are one', /^Hi Sam, this is Bray with High School Firewood\. I wanted to check in now that it's been about a day since your delivery\.$/.test(paras[0]), paras[0]);
+  ok('  the question is its own', /^Did everything go smoothly with the firewood, the stacking, and your experience with Alton\?$/.test(paras[1]), paras[1]);
+  ok('  and the invitation to complain is its own',
+     /^If there's anything we could have done better, I'd genuinely appreciate hearing it\.$/.test(paras[2]), paras[2]);
+  ok('and it signs as Bray, whose job this now is', /this is Bray with/.test(t), t);
 }
 
 console.log('\n== a late confirmation does not claim it has been a day ==');
