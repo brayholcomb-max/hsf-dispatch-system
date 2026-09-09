@@ -47,6 +47,10 @@ export const onRequestGet = handler(async (context) => {
   const { results = [] } = await db.prepare(sql).bind(...binds).all();
 
   let expectedCents = 0, reconciledCents = 0, attentionCents = 0;
+  /* 5.0H.73 — the four states counted apart. See `money_states` below. */
+  let customerOwesCents = 0, customerOwesCount = 0;
+  let awaitingVerificationCents = 0, awaitingVerificationCount = 0;
+  let withDriverCents = 0;
   const needsAction = [], returningWithDriver = [], reconciled = [];
 
   for (const row of results) {
@@ -122,6 +126,8 @@ export const onRequestGet = handler(async (context) => {
     } else if (!method || method === 'UNPAID') {
       entry.reason = 'UNPAID';
       attentionCents += dueCents;
+      /* THE ONLY ONE OF THE FOUR THAT IS A CUSTOMER OWING MONEY. */
+      customerOwesCents += dueCents; customerOwesCount += 1;
       needsAction.push(entry);
     } else if (ELECTRONIC.has(method) &&
                (verified === null || verified === undefined ||
@@ -138,6 +144,9 @@ export const onRequestGet = handler(async (context) => {
         ? 'ELECTRONIC AMOUNT NOT VERIFIED'
         : 'REPORTED BY THE DRIVER — NOT YET SEEN IN THE ACCOUNT';
       attentionCents += dueCents;
+      /* THE CUSTOMER PAID. Nobody has opened the account and looked. That is a
+         job, and it is not the same thing as being owed money. */
+      awaitingVerificationCents += dueCents; awaitingVerificationCount += 1;
       needsAction.push(entry);
     } else if (mismatch) {
       entry.reason = dueCents ? 'AMOUNT MISMATCH' : 'AMOUNT DUE UNKNOWN — MONEY TAKEN IN';
@@ -145,6 +154,8 @@ export const onRequestGet = handler(async (context) => {
       attentionCents += Math.abs((verified || 0) - dueCents);
       needsAction.push(entry);
     } else if (PHYSICAL.has(method) && row.custody_state !== 'RECEIVED') {
+      /* The customer paid. The money is in a seventeen-year-old's pocket. */
+      withDriverCents += dueCents;
       entry.reason = 'CASH/CHECK STILL WITH THE DRIVER';
       returningWithDriver.push(entry);
     } else {
@@ -155,6 +166,50 @@ export const onRequestGet = handler(async (context) => {
 
   return ok({
     delivery_date: date || 'ALL',
+    /* ---- FOUR DIFFERENT THINGS, NOT ONE NUMBER (5.0H.73) -----------------
+     *
+     * The owner sent a screenshot of his own MONEY screen. It said:
+     *
+     *     STILL OUT
+     *     $885.00
+     *     Everything below needs a decision from you.
+     *
+     * Both lines were wrong, and the second one irritated him, which is the
+     * more useful half of the feedback.
+     *
+     * The $885 was $590 a customer had paid by Venmo that nobody had checked
+     * the account for, plus $295 in cash sitting in a driver's pocket. Not one
+     * dollar of it was a customer who owed HSF money. "Still out" says the
+     * business is owed money it is not owed.
+     *
+     * And "needs a decision from you" was said to Lyle, about work that is
+     * Bray's under the operating split — verification and custody are back
+     * office. Lyle reading that every morning is exactly the routine
+     * bookkeeping the split exists to keep off his screen.
+     *
+     * So the states are counted apart. A screen may then say what is true for
+     * whoever is looking at it. */
+    money_states: {
+      customer_owes_cents: customerOwesCents,
+      customer_owes_display: dollarStringFromCents(customerOwesCents),
+      customer_owes_count: customerOwesCount,
+      awaiting_verification_cents: awaitingVerificationCents,
+      awaiting_verification_display: dollarStringFromCents(awaitingVerificationCents),
+      awaiting_verification_count: awaitingVerificationCount,
+      with_driver_cents: withDriverCents,
+      with_driver_display: dollarStringFromCents(withDriverCents),
+      with_driver_count: returningWithDriver.length,
+      reconciled_count: reconciled.length,
+      /* Everything that is not yet settled, however it got there. Kept because
+         a total is still useful — it just must not be called money a customer
+         owes. */
+      back_office_cents: customerOwesCents + awaitingVerificationCents + withDriverCents,
+      back_office_display: dollarStringFromCents(
+        customerOwesCents + awaitingVerificationCents + withDriverCents),
+      owner: 'BRAY',
+      basis: 'Verification and custody are back-office work. Only ' +
+             'customer_owes is money a customer has not paid.'
+    },
     summary: {
       expected_cents: expectedCents, expected_display: dollarStringFromCents(expectedCents),
       reconciled_cents: reconciledCents, reconciled_display: dollarStringFromCents(reconciledCents),

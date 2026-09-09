@@ -364,6 +364,86 @@ export const onRequestPost = handler(async (context) => {
     return ok({ custody_id: id, saved: true, amount_display: money(amount), held_by: kind });
   }
 
+  /* ================================ linking a make-good to its customer ==== */
+  if (body.link_recovery) {
+    const k = body.link_recovery;
+    const id = String(k.id || '').trim();
+    const rec = await db.prepare(`SELECT * FROM service_recovery WHERE id = ?`).bind(id).first();
+    if (!rec) return notFound('No such service recovery');
+
+    const fields = {}, sets = [];
+    if (k.original_order_id !== undefined) {
+      const o = await db.prepare(
+        `SELECT id, customer_name, requested_date FROM orders WHERE id = ?`)
+        .bind(String(k.original_order_id)).first();
+      if (!o) return notFound('No such order to link it to');
+      fields.original_order_id = o.id;
+      /* The original delivery's date is a fact HSF already holds. Taking it
+         from the order rather than asking somebody to retype it is the whole
+         point of linking. */
+      if (!rec.original_date && o.requested_date) fields.original_date = o.requested_date;
+      fields.customer_id = o.id;
+    }
+    if (k.load_equivalent_juniors !== undefined && k.load_equivalent_juniors !== null) {
+      const load = Number(k.load_equivalent_juniors);
+      if (!(load > 0)) return badRequest('A load equivalent has to be positive.');
+      fields.load_equivalent_juniors = load;
+      /* WHERE THE NUMBER CAME FROM MATTERS MORE THAN THE NUMBER. A measured
+         load and somebody's guess must never look the same to the planner. */
+      const ev = String(k.load_evidence || '').toUpperCase();
+      if (['MEASURED', 'OBSERVED', 'ESTIMATED'].indexOf(ev) === -1) {
+        return badRequest('Say where the load size came from: MEASURED, OBSERVED or ESTIMATED.');
+      }
+      fields.load_evidence = ev;
+    }
+    if (k.pricing_treatment !== undefined) {
+      const t = String(k.pricing_treatment).toUpperCase();
+      const allowed = ['UNRESOLVED', 'STANDARD', 'PERCENT_DISCOUNT', 'DOLLAR_DISCOUNT',
+        'CUSTOM_PRICE', 'COMPLIMENTARY'];
+      if (allowed.indexOf(t) === -1) return badRequest('Unknown pricing treatment.');
+      fields.pricing_treatment = t;
+      if (t === 'COMPLIMENTARY') fields.charge_cents = 0;
+      else if (k.charge !== undefined && k.charge !== null && String(k.charge).trim() !== '') {
+        const c = centsFrom(k.charge);
+        if (c === null || c < 0) {
+          return badRequest('That charge cannot be read as an amount, and a ' +
+            'discount can take a price to zero and no further.');
+        }
+        fields.charge_cents = c;
+      }
+      fields.pricing_set_by = who;
+      fields.pricing_set_at = ts;
+    }
+    if (k.requested_date !== undefined) {
+      const d = String(k.requested_date || '').trim();
+      if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) return badRequest('The date should look like 2026-09-12.');
+      fields.requested_date = d || null;
+    }
+    if (k.notes !== undefined) fields.notes = String(k.notes || '').trim() || null;
+
+    const keys = Object.keys(fields);
+    if (!keys.length) return badRequest('Nothing to link.');
+    for (const key of keys) sets.push(key + ' = ?');
+    await db.prepare(
+      `UPDATE service_recovery SET ` + sets.join(', ') + `, updated_at = ? WHERE id = ?`
+    ).bind(...keys.map((key) => fields[key]), ts, id).run();
+
+    await audit(db, { actorType: ACTOR, actorId: who, action: 'SERVICE_RECOVERY_LINKED',
+      entityType: 'service_recovery', entityId: id, before: {
+        original_order_id: rec.original_order_id, load: rec.load_equivalent_juniors,
+        treatment: rec.pricing_treatment }, after: fields });
+
+    const now = await db.prepare(`SELECT * FROM service_recovery WHERE id = ?`).bind(id).first();
+    return ok({ service_recovery_id: id, linked: true,
+      original_order_id: now.original_order_id, original_date: now.original_date,
+      pricing_treatment: now.pricing_treatment,
+      charge_display: now.charge_cents === null || now.charge_cents === undefined
+        ? null : money(now.charge_cents),
+      plannable: now.load_equivalent_juniors !== null && now.load_equivalent_juniors !== undefined,
+      blocked_reason: (now.load_equivalent_juniors === null || now.load_equivalent_juniors === undefined)
+        ? 'LOAD SIZE NEEDS CONFIRMATION' : null });
+  }
+
   /* ============================================== HSF owes wood =========== */
   if (body.recovery) {
     const r = body.recovery;

@@ -1414,3 +1414,18 @@ h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
   background: var(--wash, #f6f7f9); color: var(--muted, #5b6472);
   border: 1px solid var(--line, #e4e7ec);
 }
+
+/* HOW LONG THE DAY IS (5.0H.73). The owner had to text and ask whether four
+   Saturday orders was about eight hours. It reads as a headline because that is
+   the question somebody asks before ringing a driver, not as a metric. */
+.dayshape {
+  margin: 0.35rem 0 0.15rem;
+  font-size: 1.0625rem;
+  line-height: 1.45;
+}
+.dayshape strong { font-weight: 700; }
+
+/* A MAKE-UP DELIVERY IS NOT AN ORDER (5.0H.73). It sits in the same list
+   because that is where the owner looks for work HSF owes, and it is marked
+   apart because it is a promise rather than a sale. */
+.rowcard--recovery { border-left: 4px solid currentColor; }

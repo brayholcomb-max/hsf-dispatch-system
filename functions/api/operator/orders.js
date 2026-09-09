@@ -329,8 +329,59 @@ export const onRequestGet = handler(async (context) => {
      most recent 200 records, and the LIST is then put into the order the day
      is actually worked. The COMPLETED tab reverses this on the client, because
      history reads backwards from now and that was never the defect. */
+  /* ---- WHAT HSF STILL OWES IN WOOD, ON THE SCREEN WHERE ORDERS LIVE -------
+   *
+   * The owner texted: "Manual order for Jones still NOT showing."
+   *
+   * 5.0H.72 recorded the make-up delivery he was asking about as a
+   * `service_recovery` row, which was the right shape — a make-good is work
+   * with no revenue and is not a sale — and then rendered it precisely nowhere
+   * that he looks. A business obligation that exists only in a table is an
+   * obligation nobody will act on, and from his side it was indistinguishable
+   * from the order never having saved.
+   *
+   * So open recoveries ride along with the orders. They are marked as what they
+   * are, they carry the reason and the customer, and an unsized one says so
+   * rather than being quietly left out because the planner cannot use it yet. */
+  let recoveries = [];
+  try {
+    const { results = [] } = await db.prepare(
+      `SELECT r.id, r.reason, r.custom_description, r.custom_quantity, r.custom_unit,
+              r.package, r.quantity, r.requested_date, r.due_by, r.status,
+              r.pricing_treatment, r.charge_cents, r.load_equivalent_juniors,
+              r.original_order_id, r.original_date, r.created_at,
+              o.customer_name, o.address, o.phone
+         FROM service_recovery r
+         LEFT JOIN orders o ON o.id = r.original_order_id
+        WHERE r.status IN ('OPEN','SCHEDULED') AND r.data_mode = 'PRODUCTION'
+        ORDER BY COALESCE(r.due_by, r.requested_date, r.created_at)`).all();
+    recoveries = results.map((r) => ({
+      service_recovery_id: r.id,
+      kind: 'SERVICE_RECOVERY',
+      what: r.custom_description || ((r.quantity || '') + ' × ' + (r.package || '')),
+      reason: r.reason,
+      customer_name: r.customer_name || null,
+      address: r.address || null,
+      original_order_id: r.original_order_id || null,
+      original_date: r.original_date || null,
+      requested_date: r.requested_date || null,
+      status: r.status,
+      pricing_treatment: r.pricing_treatment,
+      charge_display: r.charge_cents === null || r.charge_cents === undefined
+        ? null : dollarStringFromCents(r.charge_cents),
+      /* Said plainly, in the list, so nobody has to open it to find out why it
+         is not on a Saturday yet. */
+      plannable: r.load_equivalent_juniors !== null && r.load_equivalent_juniors !== undefined,
+      blocked_reason: (r.load_equivalent_juniors === null || r.load_equivalent_juniors === undefined)
+        ? 'LOAD SIZE NEEDS CONFIRMATION' : null,
+      needs_customer: !r.original_order_id
+    }));
+  } catch { recoveries = []; }
+
   return ok({
     orders: sortForActive(out),
+    service_recovery: recoveries,
+    service_recovery_count: recoveries.length,
     ordering: 'Active work in delivery order: the day it is for, then promised ' +
       'times in the order they fall due, then the flexible ones.',
     showing: out.length,

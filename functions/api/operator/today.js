@@ -665,8 +665,23 @@ export const onRequestGet = handler(async (context) => {
      THE CEILING BELOW IS THE SECOND HALF OF THAT LESSON. Even a set of types
      believed to be bounded gets a hard limit, so that a wrong belief costs a
      truncated card rather than a screen a phone cannot render. */
+  /* SERVICE_RECOVERY_DUE JOINED THIS LIST IN 5.0H.73, and the reasoning that
+     kept it off in 5.0H.72 is worth keeping next to it.
+
+     It was excluded because it is one card per open make-good rather than a
+     total, which made the rescued set unbounded. That was correct, and the fix
+     was the ceiling below rather than the exclusion — because the owner's
+     actual complaint this pass was "Manual order for Jones still NOT showing",
+     about a make-up delivery that HSF was holding and rendering nowhere. A
+     promise to a customer that can silently fall off the bottom of a list is
+     the thing being fixed, so it cannot be the thing that falls off.
+
+     The ceiling is what makes that safe: eight is more make-goods than HSF has
+     ever owed at once, and if it ever owes more, the rest are counted in the
+     overflow like anything else rather than growing the page without limit. */
   const NEVER_CUT = new Set([
-    'DRIVER_PHONE_NOT_READY', 'EMPLOYEE_OWED', 'CASH_WITH_DRIVER'
+    'DRIVER_PHONE_NOT_READY', 'EMPLOYEE_OWED', 'CASH_WITH_DRIVER',
+    'SERVICE_RECOVERY_DUE'
   ]);
   const RESCUE_LIMIT = 8;
   const actionableShown = actionable.slice(0, LIMIT);

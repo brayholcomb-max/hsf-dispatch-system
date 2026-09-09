@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.72';
+  var OPERATOR_BUILD = 'Operator 5.0H.73';
 
   var state = {
     screen: 'today',
@@ -1591,6 +1591,10 @@
   function loadOrders() {
     return api('/operator/orders').then(function (data) {
       state.orders = data.orders || [];
+      /* WHAT HSF STILL OWES IN WOOD, ON THE ORDERS SCREEN (5.0H.73).
+         "Manual order for Jones still NOT showing" — because a make-good was
+         recorded as a service recovery and rendered nowhere the owner looks. */
+      state.recoveries = data.service_recovery || [];
       paintOrders();
     }).catch(function (err) {
       var box = el('orderList');
@@ -1626,14 +1630,48 @@
     if (title) title.textContent = tab === 'ACTIVE' ? 'Active orders'
       : (tab === 'COMPLETED' ? 'Completed' : 'All orders');
 
-    box.innerHTML = rows.length
-      ? rows.map(orderRowCard).join('')
+    /* MAKE-UP DELIVERIES ARE ACTIVE WORK (5.0H.73).
+
+       They ride at the top of the active list because they are the oldest
+       promise HSF is carrying, and because the owner could not find one at all
+       when it lived only in a table. They are visibly not orders — no price
+       where a price would be, and the reason in place of a package — so nobody
+       mistakes a make-good for a sale. */
+    var recs = (tab === 'ACTIVE') ? (state.recoveries || []) : [];
+    if (q) {
+      recs = recs.filter(function (r) {
+        return (String(r.customer_name || '') + ' ' + String(r.what || '') + ' ' +
+                String(r.reason || '')).toLowerCase().indexOf(q) !== -1;
+      });
+    }
+
+    box.innerHTML = (recs.length || rows.length)
+      ? recs.map(recoveryRowCard).join('') + rows.map(orderRowCard).join('')
       : '<p class="empty">' + (tab === 'ACTIVE'
           /* "That is a good thing" is a claim about the world, and it is
              false when intake is stalled — the orders exist, in Google Sheets,
              and HSF simply cannot see them. State the fact only. */
           ? 'No active orders in HSF.'
           : 'Nothing here yet.') + '</p>';
+  }
+
+  function recoveryRowCard(r) {
+    return '<div class="rowcard rowcard--recovery" data-act="recovery-open" ' +
+        'data-id="' + esc(r.service_recovery_id) + '">' +
+      '<div class="rowcard-top"><strong>' +
+        esc(r.customer_name || 'Customer not linked yet') + '</strong>' +
+        '<span>' + (r.pricing_treatment === 'COMPLIMENTARY' ? 'No charge'
+          : (r.charge_display ? '$' + esc(r.charge_display) : 'Price not set')) +
+      '</span></div>' +
+      '<p class="rowcard-meta"><strong>MAKE-UP DELIVERY</strong> · ' + esc(r.what) + '</p>' +
+      '<p class="sub">' + esc(r.reason) + '</p>' +
+      (r.blocked_reason
+        ? '<p class="sub"><strong>' + esc(r.blocked_reason) + '</strong> — it cannot go ' +
+          'on a Saturday until somebody says what it takes up in a truck.</p>'
+        : '') +
+      (r.needs_customer
+        ? '<p class="sub"><strong>Not linked to a customer yet.</strong></p>' : '') +
+    '</div>';
   }
 
   function orderRowCard(o) {
@@ -3758,6 +3796,33 @@
            trip home. It was a third of the day, on the line a person reads to
            judge what the day costs. Both numbers are here now and each says
            what it is. */
+        /* HOW LONG IS THIS DAY? (5.0H.73)
+
+           The owner asked, in a text message: "There r 4 orders this Sat.
+           Should that take approximately 8 hours? If so, let me know and I will
+           check w Alton to make sure he can do all of them."
+
+           He should not have to ask anybody. HSF has computed the whole thing
+           — the loading, the driving, the service at each customer, the reload
+           and the trip home — and it was written on the line below as a
+           sentence about paid time, which is the accounting word for it, not
+           the thing a person wants to know before they ring a teenager.
+
+           So the day now leads with what he actually needs to say on the phone:
+           how many deliveries, how many loads, how long, and between which two
+           times. The line underneath keeps the paid-time breakdown, because
+           what the day costs is a different question and still has to be
+           answerable. */
+        '<p class="dayshape">' +
+          '<strong>' + esc(d.stop_count || (d.stops || []).length) + ' ' +
+            ((d.stop_count || (d.stops || []).length) === 1 ? 'delivery' : 'deliveries') +
+            '</strong>' +
+          (d.loads ? ' · ' + esc(d.loads) + (d.loads === 1 ? ' load' : ' loads') : '') +
+          (d.paid_display ? ' · about ' + esc(d.paid_display) : '') +
+          (d.route_start && d.route_end
+            ? '<br>' + esc(d.route_start) + ' to ' + esc(d.route_end)
+            : '') +
+        '</p>' +
         '<p class="sub">' +
           '<strong>' + esc(d.paid_display || '—') + '</strong> expected paid time' +
           (d.service_display ? ' · ' + esc(d.service_display) + ' of it with customers' : '') +
@@ -7112,6 +7177,7 @@
       '<div id="backOfficeBody"></div>';
     /* Neither answer has arrived yet, so neither may be claimed. */
     state.moneyTotals = null; state.moneyOpen = null; state.moneyOwedDisplay = null;
+    state.moneyStates = null;
     loadRevenue();
     loadMoney(state.routeDate);
     loadExpenses();
@@ -7192,10 +7258,60 @@
           'can read $0.00 while this is outstanding.</p>' +
       '</section>';
     }
+    /* THE SCREENSHOT THAT CAUSED THIS (5.0H.73).
+
+       The owner sent his own MONEY screen. It read:
+
+           STILL OUT
+           $885.00
+           Everything below needs a decision from you.
+
+       Both lines were wrong. The $885 was $590 a customer had already paid by
+       Venmo that nobody had checked the account for, plus $295 of cash in a
+       driver's pocket. Not one dollar of it was a customer who owed HSF money,
+       and "still out" says the business is owed money it is not owed.
+
+       And "needs a decision from you" was addressed to Lyle, about work that is
+       Bray's — verification and custody are back office. Being told every
+       morning that something needs your decision, when it does not and is not
+       yours, is how a person learns to stop reading a screen.
+
+       So the states are named apart, and the sentence underneath depends on who
+       is looking. Lyle is not locked out of any of it — he is simply not told
+       it is his to decide. */
+    var ms = state.moneyStates || null;
+    if (ms) {
+      var owes = Number(ms.customer_owes_cents) || 0;
+      var mine = state.identity === 'BRAY' || state.identity === 'ADMIN';
+      var parts = [];
+      if (Number(ms.awaiting_verification_cents) > 0) {
+        parts.push('$' + esc(ms.awaiting_verification_display) + ' paid but not yet checked');
+      }
+      if (Number(ms.with_driver_cents) > 0) {
+        parts.push('$' + esc(ms.with_driver_display) + ' of cash still with a driver');
+      }
+      return '<section class="card card--stage">' +
+        (owes > 0
+          ? '<h2>$' + esc(ms.customer_owes_display) + ' a customer has not paid</h2>' +
+            '<p class="sub">' + esc(ms.customer_owes_count) +
+              (ms.customer_owes_count === 1 ? ' delivery' : ' deliveries') +
+              ' with nothing recorded against them.</p>'
+          : '<h2>No customer owes HSF money</h2>') +
+        (parts.length
+          ? '<p class="sub"><strong>Back office:</strong> ' + parts.join(' · ') + '.</p>' +
+            '<p class="sub">' + (mine
+              ? 'Checking those is your job. They are listed below.'
+              : 'Bray is handling those. Nothing here needs a decision from you.') +
+            '</p>'
+          : '<p class="sub">Nothing is waiting to be checked or handed over.</p>') +
+      '</section>';
+    }
+
+    /* Before the breakdown has arrived, say only what is certain. */
     return '<section class="card card--stage">' +
-      '<h2>Still out</h2>' +
+      '<h2>Not settled yet</h2>' +
       '<p class="money-big">$' + esc(t.outstanding_display) + '</p>' +
-      '<p class="sub">Everything below needs a decision from you.</p>' +
+      '<p class="sub">Reading what that is made of…</p>' +
     '</section>';
   }
 
@@ -7539,6 +7655,8 @@
       .then(function (d) {
         var s = d.summary;
         state.moneyOpen = (d.needs_action_now || []).length;
+        /* The four states, counted apart on the server (5.0H.73). */
+        state.moneyStates = d.money_states || null;
         /* What is actually owed on those rows, so the headline can lead with
            the number rather than a count. */
         var owedCents = (d.needs_action_now || []).reduce(function (n, r) {
