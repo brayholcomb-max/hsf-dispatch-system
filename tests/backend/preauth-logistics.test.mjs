@@ -698,6 +698,9 @@ const opCss = read('operator/operator.css');
 const todayJs = read('functions/api/operator/today.js');
 ok('every band of NEEDS YOU has a ceiling',
   /APPROVAL_LIMIT/.test(todayJs) && /REMINDER_LIMIT/.test(todayJs));
+/* Including the one that exists to defeat a ceiling. */
+ok('and so does the rescue that adds cards back',
+  /RESCUE_LIMIT/.test(todayJs) && /slice\(0, RESCUE_LIMIT\)/.test(todayJs));
 ok('approvals are sliced, not passed through whole',
   /approvals\.slice\(0, APPROVAL_LIMIT\)/.test(todayJs));
 ok('and each band reports what it is holding back',
@@ -707,10 +710,19 @@ ok('the screen tells the owner rather than silently dropping',
 
 const today = await call('/api/operator/today?date=' + new Date().toISOString().slice(0, 10));
 eq('the endpoint answers', today.status, 200);
-/* The bound is per-band: approvals 25 + actionable 40 + standing + reminders 10.
-   Standing reminders are deliberately never sliced, so the ceiling is the sum
-   of the caps plus however many standing items exist — not a single number. */
-ok('the returned list is bounded', (today.data.needs_you || []).length <= 80,
+/* The bound is per-band: approvals 25 + actionable 40 + standing + reminders 10,
+   plus the rescue ceiling of 8.
+
+   THE RESCUE IS PART OF THE BOUND, NOT AN EXEMPTION FROM IT (5.0H.73). A small
+   set of card types is added back after the actionable cap because losing them
+   is worse than a longer page: a phone that will not work tomorrow, somebody
+   owed wages, cash in a pocket, a customer owed a make-up delivery. Each is
+   bounded by something real — drivers scheduled, or a total per kind — and the
+   RESCUE_LIMIT is the backstop for when that belief is wrong. This assertion is
+   what caught the first version, which had no ceiling at all and made the
+   response unbounded again, so it is widened to the true ceiling rather than
+   removed. */
+ok('the returned list is bounded', (today.data.needs_you || []).length <= 88,
   { returned: (today.data.needs_you || []).length,
     totals: today.data.needs_totals });
 ok('and the totals are still reported in full',

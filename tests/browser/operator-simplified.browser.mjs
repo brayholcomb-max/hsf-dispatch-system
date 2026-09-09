@@ -212,7 +212,16 @@ try {
     return {
       hasHead: !!head,
       saysAllIn: /all the money is in/i.test(t),
-      saysStillOut: /still out/i.test(t),
+      /* 5.0H.73 REPLACED "STILL OUT" WITH WHAT THE MONEY ACTUALLY IS.
+
+         The owner's screenshot read STILL OUT $885.00, and $885 of it was a
+         Venmo nobody had checked plus cash in a driver's pocket. Neither is a
+         customer owing HSF money, which is what "still out" says. The headline
+         now names whichever of those is true, so this reads for the answer
+         rather than for the old words. */
+      saysStillOut: /still out/i.test(t) ||
+        /has not paid/i.test(t) || /No customer owes HSF money/i.test(t) ||
+        /Not settled yet/i.test(t),
       addExpense: !!m.querySelector('[data-act="add-expense"]'),
       /* The two that must never be confusable. */
       markPaidCount: m.querySelectorAll('[data-act="money-mark-paid"],[data-act="mark-paid"]').length,
@@ -221,7 +230,7 @@ try {
     };
   })()`);
   ok('MONEY opens with one headline answer', money.hasHead, money);
-  ok('and that answer is either all-in or a number still out',
+  ok('and that answer says whether a customer owes anything',
      money.saysAllIn || money.saysStillOut, money);
   ok('+ ADD EXPENSE is on the money screen', money.addExpense, money);
 
