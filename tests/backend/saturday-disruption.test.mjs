@@ -19,6 +19,7 @@
  *   node tests/backend/saturday-disruption.test.mjs
  */
 
+import { emptyDays } from '../fixture-day.mjs';
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const TOKEN = process.env.TOKEN || 'local-dev-operator-token-abc123';
 
@@ -47,7 +48,10 @@ const api = async (path, opts = {}) => {
 
 const SEED = 9142;
 const stamp = SEED * 100000 + (Date.now() % 100000);
-const day = new Date(Date.now() + 86400000 * (3400 + (stamp % 300))).toISOString().slice(0, 10);
+/* A DAY THIS RUN OWNS AGAINST EVERY OTHER SUITE (5.0H.75). The old band,
+   3400 to 3700, sat inside the range two other suites also start at. */
+const day = (await emptyDays((path) => api(path).then((r) => r.data),
+  { seed: 7504, count: 1 }))[0];
 
 const health = await api('/api/health');
 if (health.status !== 200) {

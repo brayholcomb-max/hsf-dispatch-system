@@ -19,6 +19,7 @@
      npx wrangler pages dev --port 8788
      node tests/backend/plan-authority.test.mjs */
 
+import { emptyDays } from '../fixture-day.mjs';
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
 
@@ -45,8 +46,16 @@ const call = async (path, opts = {}) => {
 const stamp = Date.now();
 const letters = 'abcdefghijklmnopqrstuvwxyz';
 const tag = String(stamp).split('').map((d) => letters[Number(d)]).join('');
-const day = new Date(stamp + (61000 + (stamp % 2000)) * 86400000).toISOString().slice(0, 10);
-const day2 = new Date(stamp + (63000 + (stamp % 2000)) * 86400000).toISOString().slice(0, 10);
+/* DAYS THIS RUN OWNS AGAINST EVERY OTHER SUITE (5.0H.75).
+
+   `61000 + (stamp % 2000)` owns a day against this suite's own earlier runs and
+   against nothing else. With the gate at 178 suites a collision stopped being
+   unlikely, and when one landed here the plan this suite read was not the plan
+   it built: seventeen assertions failed on a day it never made, and every one
+   of them passed when the suite was run alone. `emptyDays` asks the server
+   which days are actually free. */
+const [day, day2] = await emptyDays((path) => call(path).then((r) => r.data),
+  { seed: 7503, count: 2 });
 
 /* BEFORE ORDER, PRESENCE (5.0H.19).
 
