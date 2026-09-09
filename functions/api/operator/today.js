@@ -647,20 +647,32 @@ export const onRequestGet = handler(async (context) => {
      number of drivers scheduled, which at HSF is one to three, so keeping all
      of them costs the screen nothing. They stay in their normal sorted place
      when they fit; only the ones the cap would have dropped are added back. */
-  /* AND THE BACK OFFICE'S OWN SUMMARY CARDS (5.0H.72).
+  /* AND THE BACK OFFICE'S TWO SUMMARY CARDS (5.0H.72).
 
-     EMPLOYEE_OWED, CASH_WITH_DRIVER and SERVICE_RECOVERY_DUE are bounded the
-     same way, and more strongly: there is exactly ONE of the first two however
-     many people are owed or however many pockets hold cash, because they are
-     totals rather than one card per row. Losing them off the bottom of a busy
-     list would mean the one screen Bray owns silently stops mentioning the two
-     things he owns it for. */
+     EMPLOYEE_OWED and CASH_WITH_DRIVER are bounded more strongly than the
+     phone warnings: there is exactly ONE of each however many people are owed
+     or however many pockets hold cash, because they are totals rather than one
+     card per row. Losing them off the bottom would mean the screen Bray owns
+     silently stops mentioning the two things he owns it for.
+
+     SERVICE_RECOVERY_DUE AND POSSIBLE_DUPLICATE_WORK ARE NOT ON THIS LIST, and
+     the first version of this had them. They are one card per open make-good
+     and one per disputed day — unbounded by nature, exactly like the derived
+     reminders this file already learned to cap. Rescuing them made the
+     returned list unbounded again, which `preauth-logistics` caught by
+     measuring the response rather than trusting the reasoning.
+
+     THE CEILING BELOW IS THE SECOND HALF OF THAT LESSON. Even a set of types
+     believed to be bounded gets a hard limit, so that a wrong belief costs a
+     truncated card rather than a screen a phone cannot render. */
   const NEVER_CUT = new Set([
-    'DRIVER_PHONE_NOT_READY', 'EMPLOYEE_OWED', 'CASH_WITH_DRIVER',
-    'SERVICE_RECOVERY_DUE', 'POSSIBLE_DUPLICATE_WORK'
+    'DRIVER_PHONE_NOT_READY', 'EMPLOYEE_OWED', 'CASH_WITH_DRIVER'
   ]);
+  const RESCUE_LIMIT = 8;
   const actionableShown = actionable.slice(0, LIMIT);
-  const rescuedPhones = actionable.slice(LIMIT).filter((n) => NEVER_CUT.has(n.type));
+  const rescuedPhones = actionable.slice(LIMIT)
+    .filter((n) => NEVER_CUT.has(n.type))
+    .slice(0, RESCUE_LIMIT);
 
   const shown = approvals.slice(0, APPROVAL_LIMIT)
     .concat(actionableShown)

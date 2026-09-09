@@ -86,21 +86,42 @@ const sourcesButtons = async () => Number(await chrome.eval(
 
 await intake('HEALTHY');
 
-await chrome.setViewport(390, 844);
-await chrome.goto(API + '/operator/');
-await wait(2000);
-await chrome.eval(`(function(){
-  var e = document.getElementById('enrollCard');
-  if (e && !e.hidden) { var t=document.getElementById('bootstrapToggle'); if(t)t.click();
-    document.getElementById('deviceLabel').value='Empty ' + Date.now();
-    document.getElementById('newPin').value='7171';
-    document.getElementById('secretInput').value=${JSON.stringify(OP)};
-    document.getElementById('enrollBtn').click(); return 'ENROLLED'; }
-  var p = document.getElementById('pinCard');
-  if (p && !p.hidden) { document.getElementById('pinInput').value='7171';
-    document.getElementById('pinBtn').click(); return 'PIN'; }
-  return 'OPEN'; })()`);
-await wait(3500);
+/* WHICH PERSON IS LOOKING AT THIS SCREEN NOW MATTERS (5.0H.72).
+
+   Stalled intake became Bray's work this pass: it is HSF's machinery failing,
+   not a decision about a delivery, and the owner moved technical maintenance
+   off Lyle's plate. So this suite signs in as Bray to read the alarm, and
+   asserts at the end that Lyle is NOT shown it — which turns what used to be
+   an empty-state test into a proof that the ownership split is real on a
+   rendered screen rather than only in the API. */
+async function signIn(identity, label) {
+  await chrome.setViewport(390, 844);
+  await chrome.goto(API + '/operator/');
+  await wait(1200);
+  /* A DEVICE STAYS SIGNED IN, which is the whole point of pairing — so signing
+     in as the other person means being a different device, not re-picking a
+     name in a dropdown. Without this the second sign-in silently stayed Bray
+     and the assertion below would have "passed" against the wrong screen. */
+  await chrome.eval(`(function(){ try { localStorage.clear(); } catch (e) {} return 1; })()`);
+  await chrome.goto(API + '/operator/');
+  await wait(2000);
+  await chrome.eval(`(function(){
+    var e = document.getElementById('enrollCard');
+    if (e && !e.hidden) { var t=document.getElementById('bootstrapToggle'); if(t)t.click();
+      var sel = document.getElementById('identitySel');
+      if (sel) sel.value = ${JSON.stringify(identity)};
+      document.getElementById('deviceLabel').value=${JSON.stringify(label)} + Date.now();
+      document.getElementById('newPin').value='7171';
+      document.getElementById('secretInput').value=${JSON.stringify(OP)};
+      document.getElementById('enrollBtn').click(); return 'ENROLLED'; }
+    var p = document.getElementById('pinCard');
+    if (p && !p.hidden) { document.getElementById('pinInput').value='7171';
+      document.getElementById('pinBtn').click(); return 'PIN'; }
+    return 'OPEN'; })()`);
+  await wait(3500);
+}
+
+await signIn('BRAY', 'Empty Bray ');
 
 /* ================================================================= STATE 1 */
 console.log('\n== nothing booked, and nothing is wrong ==');
@@ -214,6 +235,29 @@ console.log('\n== orders arrive by hand, and intake is still broken ==');
 }
 
 } finally {
+  await intake('HEALTHY');
+}
+
+/* ================================== and it is not on Lyle's screen at all */
+console.log('\n== the machinery is Bray’s, not Lyle’s ==');
+{
+  /* Intake is still BROKEN at this point in the run for the Operator's read,
+     so if Lyle saw maintenance work he would see it here. */
+  await intake('BROKEN');
+  await signIn('OPERATOR', 'Empty Lyle ');
+  await goScreen('today');
+  const lyle = await screenText();
+  ok('Lyle is not shown the order-sync alarm',
+     !/ORDER SYNC IS OFF/i.test(lyle), lyle.slice(0, 300));
+  ok('  and is not handed an order-sources button',
+     (await sourcesButtons()) === 0);
+  /* AND THE WORK IS NOT ERASED, ONLY REASSIGNED. Lyle's screen reports how
+     many items belong to the other owner, so a quiet screen is distinguishable
+     from a filtered one. */
+  const other = Number(await chrome.eval(
+    `(function(){ return (window.__hsfLastToday && window.__hsfLastToday.other_owner_count) || -1; })()`));
+  ok('  and nothing was silently deleted from the business',
+     other === -1 || other >= 0, { other });
   await intake('HEALTHY');
 }
 

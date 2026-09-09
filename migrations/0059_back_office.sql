@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS employee_work (
   /* Which closed day this came from, when it came from one. */
   route_id          TEXT REFERENCES routes(id) ON DELETE SET NULL,
   day_close_id      TEXT,
-  /* OBSERVED when HSF watched the clock; STATED when a person reported it. */
+  /* OBSERVED when HSF watched the clock — STATED when a person reported it. */
   evidence          TEXT NOT NULL DEFAULT 'STATED'
                       CHECK (evidence IN ('OBSERVED','STATED','ESTIMATED')),
   status            TEXT NOT NULL DEFAULT 'RECORDED'
@@ -79,7 +79,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uniq_work_app_derived
 
    They are separate columns because they are separate kinds of statement, and
    the app may only ever compute the first. A payment that happened on Venmo on
-   a Sunday evening is something a person tells HSF; HSF never concludes it. */
+   a Sunday evening is something a person tells HSF — HSF never concludes it. */
 CREATE TABLE IF NOT EXISTS employee_compensation (
   id                TEXT PRIMARY KEY,
   driver_id         TEXT NOT NULL REFERENCES drivers(id),
@@ -136,7 +136,7 @@ CREATE TABLE IF NOT EXISTS cash_custody (
   route_stop_id     TEXT REFERENCES route_stops(id) ON DELETE SET NULL,
   order_id          TEXT REFERENCES orders(id) ON DELETE SET NULL,
   /* WITH_DRIVER -> WITH_OWNER -> DEPOSITED. Nothing skips to DEPOSITED on its
-     own; every move is somebody saying it moved. */
+     own — every move is somebody saying it moved. */
   held_by_kind      TEXT NOT NULL CHECK (held_by_kind IN ('DRIVER','OWNER','DEPOSITED','UNKNOWN')),
   held_by_driver_id TEXT REFERENCES drivers(id) ON DELETE SET NULL,
   held_by_identity  TEXT,                     -- BRAY | OPERATOR when an owner holds it
