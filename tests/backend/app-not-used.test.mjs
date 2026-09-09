@@ -163,9 +163,12 @@ const rec = await req('/api/operator/back-office', { body: { recovery: {
   pricing_treatment: 'COMPLIMENTARY' } } });
 eq('the make-up delivery was recorded', rec.status, 200, rec.data);
 eq('  as complimentary, so $0 is charged', rec.data.charge_display, '0.00');
-ok('  and it cannot be planned until somebody sizes the load',
-   rec.data.plannable === false && /LOAD SIZE NEEDS CONFIRMATION/.test(String(rec.data.blocked_reason)),
-   rec.data);
+/* 5.0H.74: HSF sizes it itself, from the piece count and the active Junior
+   standard, so a make-good recorded off-app is plannable the moment it is
+   recorded. */
+ok('  and HSF can already size it for a Saturday',
+   rec.data.plannable === true &&
+   rec.data.load_basis === 'PIECES_OVER_ACTIVE_JUNIOR_STANDARD', rec.data);
 
 console.log('\n== what the reconstruction is now worth ==');
 {
@@ -202,9 +205,20 @@ console.log('\n== and the money it produced is honest ==');
 {
   const bo = await req('/api/operator/back-office');
   /* Customer C paid by no method anybody knows. That has to stay unresolved:
-     a delivery is not a payment, and "we do not know" is the correct answer. */
-  ok('the customer nobody could account for is still open',
-     Number(bo.data.customer_money_open) >= 1, { open: bo.data.customer_money_open });
+     a delivery is not a payment, and "we do not know" is the correct answer.
+
+     Asked about THIS customer rather than about a global count, which was the
+     earlier version and depended on whatever other suites had left behind. */
+  const rev = await req('/api/operator/export?entity=revenue_entries&format=json');
+  const forC = (((rev.data || {}).rows) || []).filter((r) => r.order_id === orders[2]);
+  eq('the customer nobody could account for has no revenue recorded',
+     forC.length, 0, forC.map((r) => [r.status, r.amount_cents]));
+
+  const past = await req('/api/operator/export?entity=past_deliveries&format=json');
+  const rowC = (((past.data || {}).rows) || []).find((r) => r.order_id === orders[2]);
+  ok('  but the delivery itself is recorded', !!rowC, { order: orders[2] });
+  eq('    with the money state left as UNKNOWN, not UNPAID and not zero',
+     rowC && rowC.payment_state, 'UNKNOWN', rowC);
 
   const ppl = await req('/api/operator/back-office?view=people-to-pay');
   const still = (ppl.data.people || []).filter((p) => p.driver_id === DRIVER);

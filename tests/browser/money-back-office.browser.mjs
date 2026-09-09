@@ -114,8 +114,11 @@ await openMoney(390, 844);
   ok('wood HSF still owes is there', /Wood HSF still owes/i.test(t));
   ok('  described truthfully as sticks, not bent into a package',
      /220 large sticks/i.test(t), t.slice(0, 800));
-  ok('  and it says it cannot be planned yet',
-     /LOAD SIZE NEEDS CONFIRMATION/i.test(t), t.slice(0, 900));
+  /* 5.0H.74: it no longer says it cannot be planned, because it can — HSF
+     converts the piece count against the active Junior standard itself. What
+     it must still not do is pretend the promise is a sale. */
+  ok('  and it is not shown as something the customer is being charged for',
+     /No charge|Complimentary/i.test(t), t.slice(0, 900));
   ok('  and that complimentary still means a delivery to make',
      /still a delivery to make/i.test(t), t.slice(0, 900));
 

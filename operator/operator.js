@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.73';
+  var OPERATOR_BUILD = 'Operator 5.0H.74';
 
   var state = {
     screen: 'today',
@@ -973,12 +973,27 @@
               sat.lifecycle === 'CLOSEOUT' || sat.lifecycle === 'COMPLETE';
     return '<details class="daydetail"><summary>SEE FULL DAY</summary>' +
       '<div class="satfigs">' +
-        figure(sat.orders, sat.orders === 1 ? 'order' : 'orders') +
+        /* DELIVERIES, NOT ORDERS (5.0H.74). A free make-good is a delivery
+           somebody has to make, and calling the day "3 orders" because one of
+           them is free is how the owner and the app came to disagree about
+           what Saturday looked like. */
+        figure(sat.deliveries !== undefined ? sat.deliveries : sat.orders,
+               (sat.deliveries !== undefined ? sat.deliveries : sat.orders) === 1
+                 ? 'delivery' : 'deliveries') +
         figure(sat.booked_display, 'booked') +
         (out ? figure(sat.routes, sat.routes === 1 ? 'driver out' : 'drivers out')
              : figure(sat.drivers_available,
                  sat.drivers_available === 1 ? 'driver can go' : 'drivers can go')) +
       '</div>' +
+      (Number(sat.make_goods) > 0
+        ? '<p class="sub">' + esc(sat.sales) +
+            (Number(sat.sales) === 1 ? ' paid order' : ' paid orders') + ' and ' +
+            esc(sat.make_goods) +
+            (Number(sat.make_goods) === 1 ? ' make-good' : ' make-goods') +
+            '. The make-' + (Number(sat.make_goods) === 1 ? 'good is' : 'goods are') +
+            ' real deliveries at no charge, which is why the money is lower than ' +
+            'the number of stops.</p>'
+        : '') +
       '<p class="sub">' + esc(SAT_STAGE_HELP[sat.stage] || '') + '</p>' +
       liveProgressHtml(sat.live_progress) +
     '</details>';
@@ -6700,6 +6715,25 @@
     if (act === 'order-tab') { state.orderTab = id; renderOrders(); return; }
     if (act === 'add-revenue') return openRevenueSheet();
     if (act === 'add-expense') return openExpenseSheet();
+    if (act === 'recovery-open') return openRecoverySheet(id);
+    if (act === 'recovery-schedule') {
+      return api('/operator/orders', { method: 'POST', body: {
+        service_recovery_id: id,
+        requested_date: ((el('recDate') || {}).value || '').trim() || undefined } })
+        .then(function (r) {
+          toast('Scheduled. It is on the day as a delivery now.');
+          closeSheet(); loadOrders();
+        }).catch(function (e) { toast((e && e.message) || 'That did not save.'); });
+    }
+    if (act === 'recovery-price') {
+      var how = (el('recPrice') || {}).value || 'COMPLIMENTARY';
+      var amt = ((el('recAmount') || {}).value || '').trim();
+      var body = { link_recovery: { id: id, pricing_treatment: how } };
+      if (how !== 'COMPLIMENTARY' && amt) body.link_recovery.charge = amt;
+      return api('/operator/back-office', { method: 'POST', body: body })
+        .then(function () { toast('Price recorded.'); closeSheet(); loadOrders(); })
+        .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
+    }
     if (act === 'pay-person') return openPaySheet(id);
     if (act === 'pay-confirm') {
       var method = (el('payMethod') || {}).value || '';
@@ -6977,6 +7011,53 @@
      below the headline is there because something needs reconciling; on a clean
      week it is short.
      --------------------------------------------------------------------------- */
+  /* WHAT HSF OWES THIS CUSTOMER, ON ONE SHEET (5.0H.74).
+
+     The row has been tappable since 5.0H.73 and nothing happened when you
+     tapped it, which is its own small version of the complaint that started
+     that pass. It shows the facts a person needs and nothing about the table
+     underneath: what is owed, who to, when, what it costs the customer, and
+     whether it is on a day yet.
+
+     THE CUSTOMER'S PROMISE AND THE PLANNING NUMBER ARE NOT THE SAME SENTENCE.
+     "220 large sticks" is what was agreed. The Junior-equivalent is arithmetic
+     HSF does to load a truck, and is shown as that, underneath, in smaller
+     words. Nobody was ever promised 1.05 Juniors. */
+  function openRecoverySheet(id) {
+    var r = (state.recoveries || []).filter(function (x) {
+      return x.service_recovery_id === id; })[0];
+    if (!r) return;
+    var free = r.pricing_treatment === 'COMPLIMENTARY';
+    openSheet({ title: 'Make-up delivery', okLabel: null, body:
+      '<p class="rowcard-title">' + esc(r.customer_name || 'Customer not linked') + '</p>' +
+      '<p class="sub">What we owe: <strong>' + esc(r.what) + '</strong></p>' +
+      '<p class="sub">Why: ' + esc(r.reason) + '</p>' +
+      (r.original_date ? '<p class="sub">Original delivery: ' + esc(r.original_date) + '</p>' : '') +
+      '<p class="sub">Price to the customer: <strong>' +
+        (free ? 'FREE' : (r.charge_display ? '$' + esc(r.charge_display) : 'not decided')) +
+        '</strong></p>' +
+      (r.scheduled
+        ? '<p class="sub"><strong>On the day already.</strong> It is a delivery on the ' +
+          'route like any other.</p>'
+        : '<label class="fld"><span>Which day should it go on?</span>' +
+            '<input id="recDate" type="date" value="' + esc(r.requested_date || '') + '"></label>' +
+          '<button type="button" class="btn btn--primary" data-act="recovery-schedule" ' +
+            'data-id="' + esc(id) + '">PUT IT ON THAT DAY</button>' +
+          '<p class="sub">HSF works out what it takes up in the truck from the ' +
+            'piece count and the current Junior size. You do not have to.</p>') +
+      '<hr>' +
+      '<label class="fld"><span>Price</span>' +
+        '<select id="recPrice">' +
+          '<option value="COMPLIMENTARY"' + (free ? ' selected' : '') + '>Free — make-good</option>' +
+          '<option value="CUSTOM_PRICE">Charge a set amount</option>' +
+          '<option value="STANDARD">Charge the standard price</option>' +
+        '</select></label>' +
+      '<label class="fld"><span>Amount, if you are charging one</span>' +
+        '<input id="recAmount" type="text" inputmode="decimal" placeholder="leave blank if free"></label>' +
+      '<button type="button" class="btn btn--quiet" data-act="recovery-price" ' +
+        'data-id="' + esc(id) + '">SAVE THE PRICE</button>' });
+  }
+
   /* MARKING SOMEBODY PAID IS A STATEMENT ABOUT THE WORLD, so it is a sheet
      with a method on it rather than a one-tap toggle. The default amount is
      what is owed, because that is what usually happened; a different amount is

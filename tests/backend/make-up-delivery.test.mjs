@@ -70,9 +70,19 @@ const rec = await req('/api/operator/back-office', { body: { recovery: {
 eq('it saves', rec.status, 200, rec.data);
 const RECOVERY = rec.data.service_recovery_id;
 eq('  as what it actually is', rec.data.what, '220 large sticks');
-ok('  and it is not plannable, because nobody has sized it',
-   rec.data.plannable === false, rec.data);
-eq('    which it says out loud', rec.data.blocked_reason, 'LOAD SIZE NEEDS CONFIRMATION');
+/* 5.0H.74 REVERSED THIS, ON THE OWNER'S INSTRUCTION.
+
+   It used to say a make-good could not be planned until somebody typed in what
+   it took up in a truck. He declined to do that arithmetic and settled the
+   business rule instead: a custom piece count is divided by the ACTIVE Junior
+   piece standard, which `juniorEquivalent('CUSTOM', …)` has always done. A
+   recovery that knows how many pieces it owes is therefore plannable, and the
+   conversion happens at planning time against whatever standard is live then. */
+ok('  and it is plannable, because HSF does the arithmetic',
+   rec.data.plannable === true, rec.data);
+eq('    from the piece count and the live Junior standard',
+   rec.data.load_basis, 'PIECES_OVER_ACTIVE_JUNIOR_STANDARD');
+eq('    with nothing blocking it', rec.data.blocked_reason, null);
 
 console.log('\n== AND IT IS ON THE ORDERS SCREEN ==');
 {
@@ -88,8 +98,8 @@ console.log('\n== AND IT IS ON THE ORDERS SCREEN ==');
   ok('  carrying the reason', /Short load/.test(String(mine[0].reason)), mine[0]);
   ok('  and saying it still needs a customer',
      mine[0].needs_customer === true, mine[0]);
-  ok('  and why it is not on a Saturday yet',
-     mine[0].blocked_reason === 'LOAD SIZE NEEDS CONFIRMATION', mine[0]);
+  ok('  and that it can go on a Saturday whenever somebody puts it on one',
+     mine[0].plannable === true && mine[0].blocked_reason === null, mine[0]);
 }
 
 console.log('\n== linking it to the customer takes the facts HSF already has ==');
@@ -145,7 +155,8 @@ console.log('\n== a load size is evidence, and has to say where it came from =='
 {
   const noEvidence = await req('/api/operator/back-office', { body: { link_recovery: {
     id: RECOVERY, load_equivalent_juniors: 0.5 } } });
-  eq('a load size with no provenance is refused', noEvidence.status, 400, noEvidence.data);
+  eq('a hand-entered load size with no provenance is still refused',
+     noEvidence.status, 400, noEvidence.data);
   ok('  and it asks where the number came from',
      /MEASURED, OBSERVED or ESTIMATED/.test(String(noEvidence.data.error && noEvidence.data.error.message)),
      noEvidence.data.error);
@@ -153,7 +164,10 @@ console.log('\n== a load size is evidence, and has to say where it came from =='
   const sized = await req('/api/operator/back-office', { body: { link_recovery: {
     id: RECOVERY, load_equivalent_juniors: 0.5, load_evidence: 'MEASURED' } } });
   eq('with provenance it is accepted', sized.status, 200, sized.data);
-  ok('  and it becomes plannable', sized.data.plannable === true, sized.data);
+  /* A MEASUREMENT OUTRANKS THE CONVERSION, which is the only reason to keep
+     the field at all: if somebody ever weighs a stick load, that is evidence
+     and the division is an estimate. */
+  eq('  and a measured load says so', sized.data.load_basis, 'MEASURED');
   eq('    with nothing blocking it', sized.data.blocked_reason, null);
 
   const list = await req('/api/operator/orders');

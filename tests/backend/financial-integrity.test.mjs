@@ -210,9 +210,13 @@ console.log('\n== a discount cannot run past zero ==');
 console.log('\n== a make-up is not guessed into a truck ==');
 {
   const r = await req('/api/operator/back-office', { body: { recovery: {
-    reason: 'Unsized make-good.', custom_description: '220 large sticks' } } });
-  ok('without a load equivalent it is not plannable', r.data.plannable === false, r.data);
-  eq('  and it says why', r.data.blocked_reason, 'LOAD SIZE NEEDS CONFIRMATION');
+    reason: 'Unsized make-good.', custom_description: '220 large sticks',
+    custom_quantity: 220, custom_unit: 'LARGE_STICK' } } });
+  /* 5.0H.74: a recorded piece count is enough. HSF divides it by the active
+     Junior standard rather than asking a person to. */
+  ok('a recorded piece count is plannable on its own', r.data.plannable === true, r.data);
+  eq('  and it says where the load comes from',
+     r.data.load_basis, 'PIECES_OVER_ACTIVE_JUNIOR_STANDARD');
 
   const sized = await req('/api/operator/back-office', { body: { recovery: {
     reason: 'Sized make-good.', custom_description: '220 large sticks',

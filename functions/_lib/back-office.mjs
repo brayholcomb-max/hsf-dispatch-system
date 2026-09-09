@@ -197,21 +197,48 @@ export async function customerMoneyOpen(db, { dataMode = 'PRODUCTION' } = {}) {
 }
 
 /* -------------------------------------------------- WHAT HSF STILL OWES IN WOOD */
+/* CAN THIS MAKE-GOOD BE PUT ON A SATURDAY? (5.0H.74)
+ *
+ * It used to mean "has somebody typed in a load equivalent", and the answer for
+ * the real one was no, for ever, because that is arithmetic and the owner
+ * rightly refused to do it by hand.
+ *
+ * The business rule he settled: a custom piece count is converted to a planning
+ * load by dividing by the ACTIVE Junior piece standard, and
+ * `juniorEquivalent('CUSTOM', …)` has always done exactly that. So a recovery
+ * that knows how many pieces it owes IS plannable — HSF works the load out at
+ * planning time, from the standard that is live then rather than one frozen
+ * into this row.
+ *
+ * What genuinely cannot be planned is a promise nobody has quantified: "we owe
+ * them some wood". That still says so, and still says it in words. */
+export function recoveryPlanning(r) {
+  const pieces = Number(r && r.custom_quantity);
+  const qty = Number(r && r.quantity);
+  const hasPieces = Number.isFinite(pieces) && pieces > 0;
+  const hasPackage = !!(r && r.package) && Number.isFinite(qty) && qty > 0;
+  /* An explicit equivalent still wins when somebody measured one. */
+  const explicit = r && r.load_equivalent_juniors !== null &&
+    r.load_equivalent_juniors !== undefined;
+  const plannable = hasPieces || hasPackage || explicit;
+  return {
+    plannable,
+    /* Named for what is actually missing, which is the quantity, not a
+       conversion HSF is perfectly able to do itself. */
+    blocked_reason: plannable ? null : 'HOW MUCH IS OWED IS NOT RECORDED',
+    load_basis: explicit ? 'MEASURED'
+      : (hasPieces ? 'PIECES_OVER_ACTIVE_JUNIOR_STANDARD'
+        : (hasPackage ? 'PACKAGE' : null))
+  };
+}
+
 export async function openServiceRecovery(db, { dataMode = 'PRODUCTION' } = {}) {
   const { results = [] } = await db.prepare(
     `SELECT * FROM service_recovery
       WHERE status IN ('OPEN','SCHEDULED') AND data_mode = ?
       ORDER BY COALESCE(due_by, requested_date, created_at) ASC`
   ).bind(dataMode).all();
-  return results.map((r) => ({
-    ...r,
-    /* A make-good cannot be planned until somebody knows what it weighs in a
-       truck. Saying so is the honest answer; guessing a Junior to make the
-       solver accept it is not. */
-    plannable: r.load_equivalent_juniors !== null && r.load_equivalent_juniors !== undefined,
-    blocked_reason: (r.load_equivalent_juniors === null || r.load_equivalent_juniors === undefined)
-      ? 'LOAD SIZE NEEDS CONFIRMATION' : null
-  }));
+  return results.map((r) => ({ ...r, ...recoveryPlanning(r) }));
 }
 
 /* ------------------------------------------------------------ THE TOTALS

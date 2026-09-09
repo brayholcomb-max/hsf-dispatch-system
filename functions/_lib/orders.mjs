@@ -251,7 +251,24 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
   ).bind(cutoff).all();
 
   const incoming = { ...fields, source_timestamp: sourceTimestamp };
-  const verdict = classifyIncoming(incoming, candidates);
+
+  /* A MAKE-GOOD IS NEVER A DUPLICATE OF THE DELIVERY IT MAKES GOOD (5.0H.74).
+   *
+   * `classifyIncoming` merges a same-customer, compatible order arriving within
+   * a few days, which is right for a resubmitted website form and exactly wrong
+   * here: a make-up delivery is a SECOND, deliberate delivery to a customer who
+   * has already had one. Left to the classifier it silently attached itself to
+   * the original order and no new delivery existed — which is the same shape as
+   * the complaint that started 5.0H.73, "still NOT showing".
+   *
+   * The exemption is narrow on purpose. It applies only when a caller has
+   * already resolved a service_recovery row and is deliberately creating its
+   * fulfilment, never to an order arriving from a sheet or typed by hand. */
+  const verdict = payload.service_recovery_id
+    ? { decision: 'NEW',
+        reason: 'Fulfilment of a recorded make-up delivery, which is a second ' +
+                'delivery to this customer rather than a resubmission of the first' }
+    : classifyIncoming(incoming, candidates);
 
   let orderId = verdict.orderId || null;
   let reviewFlag = verdict.decision === 'AMBIGUOUS' ? 1 : 0;
@@ -477,7 +494,16 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
           `SELECT id, customer_name, phone, address, package, service, amount_due_cents, created_at
              FROM orders WHERE canonical_key = ?`).bind(key).first() : null;
 
-        if (winner && payload.allow_duplicate !== true) {
+        /* AND THE SAME EXEMPTION APPLIES HERE (5.0H.74).
+
+           This branch re-runs `classifyIncoming` on the row that won the key,
+           which is right for a race and wrong for a make-good: the fulfilment
+           of a recorded make-up delivery IS a second delivery to that customer,
+           so attaching it to the original is losing it. Without this the
+           exemption above was defeated one line later by the collision
+           handler, and the make-good silently became the order it was making
+           good — the same disappearance, by a different route. */
+        if (winner && payload.allow_duplicate !== true && !payload.service_recovery_id) {
           const recheck = classifyIncoming(incoming, [winner]);
           if (recheck.decision !== 'NEW') {
             return {

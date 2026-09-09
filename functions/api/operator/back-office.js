@@ -22,7 +22,7 @@ import {
   driverHourlyCents, owedFrom, minutesFrom, duplicateWork, peopleToPay,
   workWithoutCompensation, cashOutstanding, customerMoneyOpen,
   openServiceRecovery, backOfficeTotals, deriveWorkFromDayClose, PAY_METHODS,
-  routePayReadiness, releasePayForRoute, sweepUnpaidClosedDays
+  routePayReadiness, releasePayForRoute, sweepUnpaidClosedDays, recoveryPlanning
 } from '../../_lib/back-office.mjs';
 
 const ACTOR = 'OPERATOR';
@@ -439,9 +439,8 @@ export const onRequestPost = handler(async (context) => {
       pricing_treatment: now.pricing_treatment,
       charge_display: now.charge_cents === null || now.charge_cents === undefined
         ? null : money(now.charge_cents),
-      plannable: now.load_equivalent_juniors !== null && now.load_equivalent_juniors !== undefined,
-      blocked_reason: (now.load_equivalent_juniors === null || now.load_equivalent_juniors === undefined)
-        ? 'LOAD SIZE NEEDS CONFIRMATION' : null });
+      requested_date: now.requested_date,
+      ...recoveryPlanning(now) });
   }
 
   /* ============================================== HSF owes wood =========== */
@@ -518,12 +517,12 @@ export const onRequestPost = handler(async (context) => {
       what: hasCustom || (r.quantity + ' × ' + r.package),
       pricing_treatment: treatment,
       charge_display: charge === null ? null : money(charge),
-      plannable: load !== null,
-      blocked_reason: load === null ? 'LOAD SIZE NEEDS CONFIRMATION' : null,
-      note: load === null
-        ? 'Recorded so it cannot be forgotten. It cannot be put on a Saturday ' +
-          'until somebody says what it takes up in a truck.'
-        : null });
+      ...recoveryPlanning({ custom_quantity: hasCustom ? (Number(r.custom_quantity) || null) : null,
+        package: hasPackage ? String(r.package).toUpperCase() : null,
+        quantity: hasPackage ? Number(r.quantity) : null,
+        load_equivalent_juniors: load }),
+      note: 'Recorded so it cannot be forgotten. HSF works out what it takes up ' +
+        'in a truck from the piece count and the active Junior standard.' });
   }
 
   return badRequest('Nothing to do. Send work, derive_work, calculate, pay, custody ' +

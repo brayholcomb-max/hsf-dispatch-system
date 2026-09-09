@@ -5,7 +5,7 @@
      GET  — list canonical orders, optionally ?status=NEW|ACKNOWLEDGED|ASSIGNED
             plus ?unassigned=1 for the SATURDAY board's left column. */
 
-import { handler, ok, badRequest, unauthorized, fail, readJson, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
+import { handler, ok, badRequest, notFound, unauthorized, fail, readJson, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { businessLocalTime } from '../../_lib/acknowledgment.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { normalizeItems, writeItemStatements, amountStatement, priceItems,
@@ -14,6 +14,7 @@ import { operatorGuard, OPERATOR_ACTOR } from '../../_lib/auth.mjs';
 import { importRawOrder, validateOrderPayload, windowVerdictFor } from '../../_lib/orders.mjs';
 import { raise, raiseStatement } from '../../_lib/obligations.mjs';
 import { dollarStringFromCents } from '../../_lib/db.mjs';
+import { recoveryPlanning } from '../../_lib/back-office.mjs';
 import { getActiveStandards, getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
 import { effectiveDate, timingState, promiseStartMinutes, sortForActive }
   from '../../_lib/order-chronology.mjs';
@@ -25,6 +26,91 @@ export const onRequestPost = handler(async (context) => {
 
   const body = await readJson(context.request);
   if (body === null) return badRequest('Body is not valid JSON');
+  /* ---- A MAKE-UP DELIVERY BECOMES A REAL ORDER (5.0H.74) -----------------
+   *
+   * The owner settled the business rule: a custom piece count is converted to
+   * a planning load by dividing by the ACTIVE Junior piece standard, and he
+   * should never have to do that arithmetic. `juniorEquivalent('CUSTOM', …)`
+   * has always done exactly that, so the whole answer is to stop treating a
+   * make-good as a special kind of thing and let it become an ordinary CUSTOM
+   * order on the ordinary path.
+   *
+   * Everything then follows for free: the planner sizes it against the live
+   * standard, the truck capacity check sees it, the route carries it, the
+   * driver gets it, the Friday message covers it, and the day-after follow-up
+   * asks about it. No second pipeline, no second formula, no manual load field.
+   *
+   * The customer's details come from the ORIGINAL delivery rather than being
+   * retyped, because HSF already holds them and a make-good that went to a
+   * different address than the delivery it is making good would be a new bug.
+   */
+  let recovery = null;
+  if (body.service_recovery_id) {
+    recovery = await db.prepare(
+      `SELECT * FROM service_recovery WHERE id = ?`).bind(String(body.service_recovery_id)).first();
+    if (!recovery) return notFound('No such make-up delivery');
+    if (recovery.status === 'FULFILLED') {
+      return badRequest('That make-up has already been delivered.');
+    }
+    /* ONE RECOVERY, AT MOST ONE LIVE FULFILMENT. Two orders for one promise is
+       two deliveries of wood HSF only owes once. */
+    if (recovery.fulfilled_order_id) {
+      const live = await db.prepare(
+        `SELECT id, order_status FROM orders WHERE id = ?`)
+        .bind(recovery.fulfilled_order_id).first();
+      if (live && String(live.order_status || '').toUpperCase() !== 'CANCELED') {
+        return badRequest('That make-up is already scheduled as an order.',
+          { order_id: live.id });
+      }
+    }
+    if (recovery.original_order_id) {
+      const orig = await db.prepare(
+        `SELECT customer_name, phone, email, address, service, placement_access
+           FROM orders WHERE id = ?`).bind(recovery.original_order_id).first();
+      if (orig) {
+        body.customer_name = body.customer_name || orig.customer_name;
+        body.phone = body.phone || orig.phone;
+        body.email = body.email || orig.email;
+        body.address = body.address || orig.address;
+        body.service = body.service || orig.service;
+        if (!body.placement_access) body.placement_access = orig.placement_access;
+      }
+    }
+    /* THE PROMISE, AS THE CUSTOMER HEARD IT, becomes the order's line.
+
+       The order's own package columns are set too, not only the item line. The
+       canonical key is built from the order's content, so a make-up that left
+       them blank hashed to the same key as the original delivery and the insert
+       resolved straight back into it — the make-good vanishing into the order
+       it was making good, which is precisely the failure this pass exists to
+       end. */
+    if (!Array.isArray(body.items) && Number(recovery.custom_quantity) > 0) {
+      body.items = [{ package: 'CUSTOM', quantity: 1,
+        custom_pieces: Number(recovery.custom_quantity) }];
+    }
+    if (Number(recovery.custom_quantity) > 0) {
+      body.package = body.package || 'CUSTOM';
+      body.custom_pieces = body.custom_pieces || Number(recovery.custom_quantity);
+    } else if (recovery.package && !body.package) {
+      body.package = recovery.package;
+    }
+    if (!body.requested_date && recovery.requested_date) {
+      body.requested_date = recovery.requested_date;
+    }
+    /* A COMPLIMENTARY MAKE-GOOD IS $0, AND THE OVERRIDE SAYS WHY. The canonical
+       pricing still calculates what it would ordinarily have cost, which stays
+       on the order as the reference — useful for knowing what a make-good cost
+       the business, and never counted as revenue. */
+    if (String(recovery.pricing_treatment || '').toUpperCase() === 'COMPLIMENTARY') {
+      body.amount_override_cents = 0;
+      body.amount_override_reason = body.amount_override_reason ||
+        'Complimentary make-up delivery. No charge.';
+    }
+    body.source_type = body.source_type || 'SERVICE_RECOVERY';
+    body.source_key = body.source_key || 'recovery:' + recovery.id;
+    body.source_timestamp = body.source_timestamp || new Date().toISOString();
+  }
+
   const invalid = validateOrderPayload(body);
   if (invalid) return badRequest(invalid);
 
@@ -129,6 +215,34 @@ export const onRequestPost = handler(async (context) => {
   } else if (normalized) {
     result.items = normalized;
     result.pricing = priced;
+  }
+
+  /* ---- AND THE PROMISE POINTS AT THE WORK (5.0H.74) ----------------------
+   *
+   * The recovery stays the business obligation — what HSF owes and why. The
+   * order is the operational work. Linking them both ways is what makes "one
+   * recovery, at most one live fulfilment" checkable rather than hoped for,
+   * and what lets completing the delivery close the promise.
+   *
+   * `SCHEDULED`, not `FULFILLED`. Nothing has been delivered yet; a date on a
+   * plan is not wood in a driveway. */
+  if (recovery && result && result.order_id) {
+    const now = new Date().toISOString();
+    await db.prepare(
+      `UPDATE service_recovery
+          SET fulfilled_order_id = ?, status = 'SCHEDULED',
+              requested_date = COALESCE(requested_date, ?), updated_at = ?
+        WHERE id = ?`
+    ).bind(result.order_id, body.requested_date || null, now, recovery.id).run();
+    await db.prepare(
+      `UPDATE orders SET service_recovery_id = ?,
+              pricing_treatment = COALESCE(pricing_treatment, ?), updated_at = ?
+        WHERE id = ?`
+    ).bind(recovery.id, recovery.pricing_treatment || null, now, result.order_id).run();
+    result.service_recovery_id = recovery.id;
+    result.is_service_recovery = true;
+    result.customer_charge_display = String(recovery.pricing_treatment || '')
+      .toUpperCase() === 'COMPLIMENTARY' ? '0.00' : null;
   }
 
   return ok(result);
@@ -350,6 +464,7 @@ export const onRequestGet = handler(async (context) => {
               r.package, r.quantity, r.requested_date, r.due_by, r.status,
               r.pricing_treatment, r.charge_cents, r.load_equivalent_juniors,
               r.original_order_id, r.original_date, r.created_at,
+              r.fulfilled_order_id,
               o.customer_name, o.address, o.phone
          FROM service_recovery r
          LEFT JOIN orders o ON o.id = r.original_order_id
@@ -370,10 +485,12 @@ export const onRequestGet = handler(async (context) => {
       charge_display: r.charge_cents === null || r.charge_cents === undefined
         ? null : dollarStringFromCents(r.charge_cents),
       /* Said plainly, in the list, so nobody has to open it to find out why it
-         is not on a Saturday yet. */
-      plannable: r.load_equivalent_juniors !== null && r.load_equivalent_juniors !== undefined,
-      blocked_reason: (r.load_equivalent_juniors === null || r.load_equivalent_juniors === undefined)
-        ? 'LOAD SIZE NEEDS CONFIRMATION' : null,
+         is not on a Saturday yet. Since 5.0H.74 a recorded piece count IS
+         enough: HSF converts it against the live Junior standard at planning
+         time rather than asking a person for the division. */
+      ...recoveryPlanning(r),
+      fulfilled_order_id: r.fulfilled_order_id || null,
+      scheduled: !!r.fulfilled_order_id,
       needs_customer: !r.original_order_id
     }));
   } catch { recoveries = []; }

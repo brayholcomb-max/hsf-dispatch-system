@@ -815,8 +815,24 @@ export const onRequestGet = handler(async (context) => {
     ? date
     : new Date(Date.parse(date + 'T12:00:00Z') + (6 - dow) * 86400000).toISOString().slice(0, 10);
 
+  /* THREE PAID ORDERS AND ONE FREE ONE IS FOUR DELIVERIES (5.0H.74).
+   *
+   * The owner said there were four orders this Saturday and HSF reported three,
+   * because one of them is a make-good and a make-good is not a sale. Both were
+   * true and only one was useful: somebody loads, drives and stacks four times,
+   * and the driver is paid for four.
+   *
+   * So the count is deliveries — which it already was, the moment a make-good
+   * became an ordinary order — and the money is separated out beside it. The
+   * revenue figure was already right, because a complimentary order carries an
+   * override of zero and sums to nothing. What was missing was the sentence
+   * that tells a person why four deliveries are worth three orders' money. */
   const satOrders = await db.prepare(
-    `SELECT COUNT(*) AS n, COALESCE(SUM(COALESCE(amount_override_cents, amount_due_cents)), 0) AS cents
+    `SELECT COUNT(*) AS n,
+            COALESCE(SUM(COALESCE(amount_override_cents, amount_due_cents)), 0) AS cents,
+            SUM(CASE WHEN COALESCE(amount_override_cents, amount_due_cents, 0) > 0
+                     THEN 1 ELSE 0 END) AS sales,
+            SUM(CASE WHEN service_recovery_id IS NOT NULL THEN 1 ELSE 0 END) AS make_goods
        FROM orders
       WHERE COALESCE(planned_date, requested_date) = ?
         AND archived_at IS NULL AND pre_cutover = 0
@@ -991,6 +1007,10 @@ export const onRequestGet = handler(async (context) => {
     stage_label: stageLabel,
     stage_action: stageAction,
     orders: sOrders,
+    /* Named for what they are. `orders` stays for every existing reader. */
+    deliveries: sOrders,
+    sales: Number((satOrders && satOrders.sales) || 0),
+    make_goods: Number((satOrders && satOrders.make_goods) || 0),
     booked_cents: sCents,
     booked_display: '$' + (sCents / 100).toFixed(2),
     drivers_available: sAvail,
