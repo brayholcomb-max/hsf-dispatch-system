@@ -201,15 +201,47 @@ export function serviceMinutesForItems(items, service, assumptions, standards) {
     const base = a.serviceMinutesByPackage[key] !== undefined
       ? a.serviceMinutesByPackage[key]
       : a.serviceMinutesByPackage.SOPHOMORE;
-    /* CUSTOM is priced by the piece, so its handling scales with pieces
-       against the Sophomore piece count rather than being a flat guess. */
+    /* HOW LONG A CUSTOM LOAD TAKES TO HANDLE (rewritten 5.0H.75).
+     *
+     * THIS BRANCH NEVER RAN. It read `standards.packages.SOPHOMORE.pieces`, and
+     * the standards model has always called that field `count`. `per` was
+     * therefore 0, the guard below it failed, and every CUSTOM order — one
+     * piece or six hundred — was given the same flat 35 minutes. On the real
+     * Saturday that gave a 220-stick delivery the same handling as a token one,
+     * and the day was quietly understated.
+     *
+     * FIXING THE FIELD NAME WOULD HAVE BEEN THE WRONG FIX. Scaling from the
+     * Sophomore made a Junior-sized custom order cost 70 minutes against an
+     * actual Junior's 55 — a 27% surcharge for describing the same wood by the
+     * piece instead of by the package, growing to 190 against 165 at three
+     * Juniors. Nobody decided that; it was an artefact of which package the
+     * ratio happened to be taken from.
+     *
+     * So handling scales on the JUNIOR-EQUIVALENT, using `juniorEquivalent`
+     * itself — the same one conversion the owner settled on for load, and the
+     * same one the truck capacity check uses. There is now exactly one place
+     * that turns a piece count into an amount of wood, and both the space it
+     * takes and the time it takes are derived from it.
+     *
+     * What that produces against the packages HSF already prices:
+     *
+     *     20 pieces (a Freshman)    14.3 min   vs  15
+     *     70 pieces (a Sophomore)   25.0 min   vs  30
+     *    210 pieces (a Junior)      55.0 min   vs  55   exact
+     *    420 pieces (two Juniors)  100.0 min   vs 110
+     *
+     * The Sophomore sits five minutes low because a small load carries
+     * proportionally more handling than a big one, which the fixed arrival
+     * overhead only partly captures. That is a real curve and this is a
+     * straight line through the Junior. It is left straight deliberately: one
+     * conversion that is exact at the size HSF actually delivers beats two
+     * authorities and a fitted constant nobody can explain later. */
     let lineHandling = Math.max(0, base - arrival);
     if (key === 'CUSTOM' && line.custom_pieces && standards) {
-      const per = Number((standards.packages &&
-        standards.packages.SOPHOMORE && standards.packages.SOPHOMORE.pieces) || 0);
-      if (per > 0) {
-        const soph = Math.max(0, a.serviceMinutesByPackage.SOPHOMORE - arrival);
-        lineHandling = soph * (Number(line.custom_pieces) / per);
+      const je = juniorEquivalent('CUSTOM', standards, line.custom_pieces);
+      if (je > 0) {
+        const juniorHandling = Math.max(0, a.serviceMinutesByPackage.JUNIOR - arrival);
+        lineHandling = juniorHandling * je;
       }
     }
     handling += lineHandling * Math.max(1, Number(line.quantity) || 1);

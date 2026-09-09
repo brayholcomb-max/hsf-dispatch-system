@@ -2,6 +2,8 @@
 
      GET  ?date=YYYY-MM-DD  → each driver's state + the copy-paste group message
      POST { date, driver_id, response: YES|NO }        → record an answer
+     POST { ..., response: 'YES', must_be_done_by: '16:00' }
+            → a YES with a hard finish the planner must honour
      POST { date, driver_id, alt_start, alt_end }      → propose a different window
      POST { date, driver_id, accept_alt: true }        → the driver accepted it
      POST { date, requested_start, estimated_end, scope: PREFERRED|ALL }
@@ -142,11 +144,16 @@ export const onRequestPost = handler(async (context) => {
     if (!existing) {
       await db.prepare(
         `INSERT INTO driver_availability
-           (id, driver_id, delivery_date, requested_start, estimated_end, response, responded_at,
+           (id, driver_id, delivery_date, requested_start, estimated_end, end_is_hard,
+            response, responded_at,
             source, note, alt_start, alt_end, alt_status, alt_proposed_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(newId('avl'), driverId, date,
         fields.requested_start || null, fields.estimated_end || null,
+        /* 5.0H.75: the column has existed since 0038 and the optimizer has
+           always honoured it. Nothing ever wrote it, so no driver could say
+           "yes, but I have to be done by four". */
+        fields.end_is_hard ? 1 : 0,
         fields.response || 'PENDING', fields.responded_at || null,
         fields.source || 'GROUP_CHAT', fields.note || null,
         fields.alt_start || null, fields.alt_end || null,
@@ -156,6 +163,12 @@ export const onRequestPost = handler(async (context) => {
     const merged = {
       requested_start: fields.requested_start !== undefined ? fields.requested_start : existing.requested_start,
       estimated_end: fields.estimated_end !== undefined ? fields.estimated_end : existing.estimated_end,
+      /* A KNOWN HARD END IS NEVER ERASED BY A WRITE THAT DID NOT MENTION IT.
+         Every other field here follows the same rule, and this one matters
+         more than most: silently forgetting that a driver has to be home by
+         four is how a route gets sent that he cannot finish. */
+      end_is_hard: fields.end_is_hard !== undefined
+        ? (fields.end_is_hard ? 1 : 0) : (existing.end_is_hard ? 1 : 0),
       response: fields.response !== undefined ? fields.response : existing.response,
       responded_at: fields.responded_at !== undefined ? fields.responded_at : existing.responded_at,
       source: fields.source !== undefined ? fields.source : existing.source,
@@ -167,11 +180,13 @@ export const onRequestPost = handler(async (context) => {
     };
     await db.prepare(
       `UPDATE driver_availability
-          SET requested_start = ?, estimated_end = ?, response = ?, responded_at = ?,
+          SET requested_start = ?, estimated_end = ?, end_is_hard = ?, response = ?,
+              responded_at = ?,
               source = ?, note = ?, alt_start = ?, alt_end = ?, alt_status = ?,
               alt_proposed_at = ?, updated_at = ?
         WHERE id = ?`
-    ).bind(merged.requested_start, merged.estimated_end, merged.response, merged.responded_at,
+    ).bind(merged.requested_start, merged.estimated_end, merged.end_is_hard,
+      merged.response, merged.responded_at,
       merged.source, merged.note, merged.alt_start, merged.alt_end, merged.alt_status,
       merged.alt_proposed_at, ts, existing.id).run();
   }
@@ -280,11 +295,42 @@ export const onRequestPost = handler(async (context) => {
 
   const response = String(body.response || '').toUpperCase();
   if (['YES', 'NO', 'PENDING'].indexOf(response) === -1) return badRequest('response must be YES, NO or PENDING');
+
+  /* ---- "YES, BUT I HAVE TO BE DONE BY FOUR" (5.0H.75) ---------------------
+   *
+   * The owner asked whether Alton could work the whole route, which is a
+   * question the roster could not answer: YES meant "I can work", full stop.
+   *
+   * TWO DIFFERENT END TIMES, AND CONFUSING THEM WOULD BE THE BUG.
+   *   `estimated_end` on a round is the planner's expectation of when the day
+   *   finishes — an estimate, and a normal overrun is fine.
+   *   A hard end is the DRIVER'S CONSTRAINT: he has to be somewhere else.
+   *
+   * The column and the optimizer have honoured the second since 0038; nothing
+   * ever wrote it. It is written here, and only when a caller actually says so,
+   * so an ordinary YES stays an ordinary YES and nobody fills in a schedule. */
+  let mustBeDoneBy;
+  if (body.must_be_done_by !== undefined) {
+    const t = String(body.must_be_done_by || '').trim();
+    if (t && !/^\d{1,2}:\d{2}$/.test(t)) {
+      return badRequest('A finish time looks like 16:00. Leave it out if there is no limit.',
+        { field: 'must_be_done_by', entered: t });
+    }
+    if (t && response !== 'YES') {
+      return badRequest('A finish time only means something with a YES.');
+    }
+    mustBeDoneBy = t || null;
+  }
+
   await upsert(driverId, {
     response,
     responded_at: response === 'PENDING' ? null : ts,
     requested_start: body.requested_start,
-    estimated_end: body.estimated_end,
+    /* A hard finish IS the end time for planning purposes. There is one field
+       for when the day ends and one flag for whether it may slip. */
+    estimated_end: mustBeDoneBy !== undefined
+      ? (mustBeDoneBy || body.estimated_end) : body.estimated_end,
+    end_is_hard: mustBeDoneBy !== undefined ? !!mustBeDoneBy : undefined,
     source: body.source || 'GROUP_CHAT',
     note: body.note
   });
@@ -296,5 +342,10 @@ export const onRequestPost = handler(async (context) => {
 
   await audit(db, { actorType: 'OPERATOR', actorId: (actor && actor.identity) || 'operator', action: 'AVAILABILITY_' + response,
     entityType: 'availability', entityId: driverId, after: { date, response } });
-  return ok({ driver_id: driverId, delivery_date: date, response });
+  return ok({ driver_id: driverId, delivery_date: date, response,
+    must_be_done_by: mustBeDoneBy === undefined ? undefined : mustBeDoneBy,
+    says: mustBeDoneBy
+      ? 'Recorded. The planner will not build a day that finishes after ' +
+        mustBeDoneBy + '.'
+      : undefined });
 });
