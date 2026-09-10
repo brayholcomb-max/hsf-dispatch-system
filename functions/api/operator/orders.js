@@ -107,7 +107,27 @@ export const onRequestPost = handler(async (context) => {
         'Complimentary make-up delivery. No charge.';
     }
     body.source_type = body.source_type || 'SERVICE_RECOVERY';
-    body.source_key = body.source_key || 'recovery:' + recovery.id;
+    /* THE KEY IDENTIFIES THE FULFILMENT, NOT THE PROMISE (5.0H.76).
+     *
+     * It was `recovery:<id>`, which is the same string every time the promise
+     * is scheduled. That made a SECOND scheduling — after the first was taken
+     * off the day or cancelled — look like a replay of the first import, so it
+     * returned the old cancelled order and the make-good silently failed to
+     * come back onto a Saturday.
+     *
+     * Counting the orders already linked to this promise gives an episode
+     * number that is stable within one attempt, so a double tap still produces
+     * one order, and different between attempts, so re-scheduling works. The
+     * live-fulfilment check above remains the real guard against two active
+     * deliveries; this only stops a legitimate second attempt being mistaken
+     * for a retry of the first. */
+    if (!body.source_key) {
+      const prior = await db.prepare(
+        `SELECT COUNT(*) AS n FROM orders WHERE service_recovery_id = ?`)
+        .bind(recovery.id).first();
+      const episode = Number((prior && prior.n) || 0);
+      body.source_key = 'recovery:' + recovery.id + (episode ? ':' + episode : '');
+    }
     body.source_timestamp = body.source_timestamp || new Date().toISOString();
   }
 
@@ -457,6 +477,28 @@ export const onRequestGet = handler(async (context) => {
    * So open recoveries ride along with the orders. They are marked as what they
    * are, they carry the reason and the customer, and an unsized one says so
    * rather than being quietly left out because the planner cannot use it yet. */
+  /* ---- ONE BUSINESS OBLIGATION, ONE ACTIVE CARD (5.0H.76) ----------------
+   *
+   * The owner texted: "Odd… [a customer] is on the order page twice."
+   *
+   * He was right, and there was only ever one delivery. 5.0H.74 made a
+   * make-good become an ordinary order so the planner could size it, and left
+   * the recovery in this list as well — so the same physical job arrived as a
+   * recovery card AND as the order that fulfils it. One promise, two cards.
+   *
+   * THE RULE, DECIDED HERE RATHER THAN IN THE BROWSER. A promise with no live
+   * fulfilment is its own card, because a promise nobody has scheduled is
+   * exactly the thing that gets forgotten — that is what 5.0H.73 fixed. A
+   * promise that HAS a live fulfilment is already on the screen as the
+   * delivery, so it is not shown twice; the order carries the make-good
+   * wording instead.
+   *
+   * CANCEL THE FULFILMENT AND THE PROMISE COMES BACK. `liveFulfilment` is
+   * false for a cancelled order, so HSF returns to owing the customer wood and
+   * says so, which is the state that must never silently vanish.
+   *
+   * Hiding the card in CSS would have left every counter — the badge, the
+   * search, TODAY — still counting two. */
   let recoveries = [];
   try {
     const { results = [] } = await db.prepare(
@@ -465,14 +507,24 @@ export const onRequestGet = handler(async (context) => {
               r.pricing_treatment, r.charge_cents, r.load_equivalent_juniors,
               r.original_order_id, r.original_date, r.created_at,
               r.fulfilled_order_id,
+              f.order_status AS fulfilment_status,
+              f.planned_date AS fulfilment_planned_date,
+              f.requested_date AS fulfilment_requested_date,
               o.customer_name, o.address, o.phone
          FROM service_recovery r
          LEFT JOIN orders o ON o.id = r.original_order_id
+         LEFT JOIN orders f ON f.id = r.fulfilled_order_id
         WHERE r.status IN ('OPEN','SCHEDULED') AND r.data_mode = 'PRODUCTION'
         ORDER BY COALESCE(r.due_by, r.requested_date, r.created_at)`).all();
+    const DEAD = ['CANCELED', 'VOID'];
     recoveries = results.map((r) => ({
       service_recovery_id: r.id,
       kind: 'SERVICE_RECOVERY',
+      /* The one fact that decides whether this is its own card. */
+      live_fulfilment: !!(r.fulfilled_order_id && r.fulfilment_status &&
+        DEAD.indexOf(String(r.fulfilment_status).toUpperCase()) === -1),
+      fulfilment_status: r.fulfilment_status || null,
+      fulfilment_date: r.fulfilment_planned_date || r.fulfilment_requested_date || null,
       what: r.custom_description || ((r.quantity || '') + ' × ' + (r.package || '')),
       reason: r.reason,
       customer_name: r.customer_name || null,
@@ -495,10 +547,36 @@ export const onRequestGet = handler(async (context) => {
     }));
   } catch { recoveries = []; }
 
+  /* The active list gets only the promises that are NOT already on it as a
+     delivery. The full set stays available for a recovery-management view. */
+  const unscheduledRecoveries = recoveries.filter((r) => !r.live_fulfilment);
+
+  /* AND THE DELIVERY THAT IS A MAKE-GOOD SAYS SO. Without this the fourth
+     Saturday card would read as an ordinary order that happens to cost
+     nothing, which is how a free delivery gets mistaken for a pricing bug. */
+  const byFulfilment = new Map();
+  for (const r of recoveries) {
+    if (r.live_fulfilment) byFulfilment.set(r.fulfilled_order_id, r);
+  }
+  const decorated = sortForActive(out).map((o) => {
+    const r = byFulfilment.get(o.id);
+    if (!r) return o;
+    return { ...o,
+      is_service_recovery_fulfilment: true,
+      service_recovery_id: r.service_recovery_id,
+      recovery_status: r.status,
+      recovery_what: r.what,
+      recovery_reason: r.reason,
+      recovery_pricing_treatment: r.pricing_treatment };
+  });
+
   return ok({
-    orders: sortForActive(out),
-    service_recovery: recoveries,
-    service_recovery_count: recoveries.length,
+    orders: decorated,
+    service_recovery: unscheduledRecoveries,
+    service_recovery_count: unscheduledRecoveries.length,
+    /* Everything, including the scheduled ones, for a view that manages
+       promises rather than deliveries. Never rendered in the active list. */
+    service_recovery_all: recoveries,
     ordering: 'Active work in delivery order: the day it is for, then promised ' +
       'times in the order they fall due, then the flexible ones.',
     showing: out.length,

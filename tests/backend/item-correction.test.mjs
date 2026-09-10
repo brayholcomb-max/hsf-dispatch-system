@@ -6,6 +6,7 @@
 
      node tests/backend/item-correction.test.mjs */
 
+import { emptyDays } from '../fixture-day.mjs';
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
 
@@ -26,7 +27,13 @@ const call = async (path, opts = {}) => {
 };
 
 const stamp = Date.now();
-const date = new Date(Date.now() + 86400000 * (900 + (stamp % 800))).toISOString().slice(0, 10);
+/* A DAY THIS RUN OWNS AGAINST EVERY OTHER SUITE (5.0H.76).
+
+   `(stamp % N)` stops a suite colliding with its own earlier runs and does
+   nothing about the other 178. Three suites failed gates that way in 5.0H.75,
+   every one of them passing alone, which is how a collision announces itself.
+   `emptyDays` asks the server which days are actually free. */
+const date = (await emptyDays((path) => call(path).then((r) => r.data), { seed: 7611, count: 1 }))[0];
 
 const made = await call('/api/operator/drivers', { body: {
   display_name: 'ZZ Correct Driver ' + stamp, phone: '(555) 717-' + String(stamp).slice(-4),

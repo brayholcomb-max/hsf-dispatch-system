@@ -443,6 +443,111 @@ export const onRequestPost = handler(async (context) => {
       ...recoveryPlanning(now) });
   }
 
+  /* ============ MOVE IT, TAKE IT OFF THE DAY, OR CALL IT OFF (5.0H.76) ====
+   *
+   * The owner asked for a clear way to take a delivery out. Three different
+   * things were being asked for at once and collapsing them would be the bug:
+   *
+   *   MOVE          HSF still owes it, just not on that day. The delivery
+   *                 keeps its identity, its customer and its history.
+   *   UNSCHEDULE    take it off the Saturday and keep owing it. The promise
+   *                 goes back to being an open promise, which is the state
+   *                 that must never silently vanish.
+   *   CANCEL        HSF no longer owes it at all. Needs a reason, and the
+   *                 record is kept for ever.
+   *
+   * None of them deletes anything, and none of them re-implements the order
+   * lifecycle: the move goes through the idempotent move endpoint's own logic
+   * and the cancellation through the canonical order status, so route
+   * invalidation, change history and every existing safeguard still apply. */
+  if (body.recovery_action) {
+    const a = body.recovery_action;
+    const id = String(a.id || '').trim();
+    const what = String(a.action || '').toUpperCase();
+    const rec = await db.prepare(`SELECT * FROM service_recovery WHERE id = ?`).bind(id).first();
+    if (!rec) return notFound('No such make-up delivery');
+    if (rec.status === 'FULFILLED') {
+      /* A DELIVERY THAT HAPPENED CANNOT BE UN-HAPPENED. The wood went out, a
+         driver was paid for it and a customer received it. Fixing a mistake
+         about it is a correction with its own history, not a cancellation. */
+      return badRequest('That make-up has already been delivered. It cannot be ' +
+        'cancelled as though the wood never went out.');
+    }
+
+    const ful = rec.fulfilled_order_id ? await db.prepare(
+      `SELECT id, order_status, planned_date, requested_date, revision
+         FROM orders WHERE id = ?`).bind(rec.fulfilled_order_id).first() : null;
+    const liveFul = ful && ['CANCELED', 'VOID']
+      .indexOf(String(ful.order_status || '').toUpperCase()) === -1;
+
+    if (what === 'MOVE') {
+      const to = String(a.date || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(to)) return badRequest('Which day should it move to?');
+      if (liveFul) {
+        await db.prepare(
+          `UPDATE orders SET planned_date = ?, requested_date = ?, updated_at = ?
+            WHERE id = ?`).bind(to, to, ts, ful.id).run();
+      }
+      await db.prepare(
+        `UPDATE service_recovery SET requested_date = ?, updated_at = ? WHERE id = ?`)
+        .bind(to, ts, id).run();
+      await audit(db, { actorType: ACTOR, actorId: who, action: 'SERVICE_RECOVERY_MOVED',
+        entityType: 'service_recovery', entityId: id,
+        before: { date: rec.requested_date }, after: { date: to, order: ful && ful.id } });
+      return ok({ service_recovery_id: id, moved: true, date: to,
+        order_id: ful && ful.id,
+        says: 'Moved to ' + to + '. HSF still owes this delivery.' });
+    }
+
+    if (what === 'UNSCHEDULE') {
+      if (liveFul) {
+        await db.prepare(
+          `UPDATE orders SET order_status = 'CANCELED', updated_at = ? WHERE id = ?`)
+          .bind(ts, ful.id).run();
+      }
+      /* OPEN, NOT CANCELLED. Taking it off a Saturday is not deciding HSF does
+         not owe it — and a promise that quietly disappeared at this point is
+         the exact failure the whole recovery record exists to prevent. */
+      await db.prepare(
+        `UPDATE service_recovery
+            SET status = 'OPEN', fulfilled_order_id = NULL, requested_date = NULL,
+                updated_at = ?
+          WHERE id = ?`).bind(ts, id).run();
+      await audit(db, { actorType: ACTOR, actorId: who, action: 'SERVICE_RECOVERY_UNSCHEDULED',
+        entityType: 'service_recovery', entityId: id,
+        before: { date: rec.requested_date, order: rec.fulfilled_order_id },
+        after: { status: 'OPEN' } });
+      return ok({ service_recovery_id: id, unscheduled: true,
+        says: 'Taken off the day. HSF still owes this delivery, and it is back ' +
+              'on the list until it is scheduled again.' });
+    }
+
+    if (what === 'CANCEL') {
+      const reason = String(a.reason || '').trim();
+      if (!reason) {
+        return badRequest('Say why HSF no longer owes this delivery. It is kept ' +
+          'either way, and in March the reason is the only thing that explains it.');
+      }
+      if (liveFul) {
+        await db.prepare(
+          `UPDATE orders SET order_status = 'CANCELED', updated_at = ? WHERE id = ?`)
+          .bind(ts, ful.id).run();
+      }
+      await db.prepare(
+        `UPDATE service_recovery
+            SET status = 'CANCELLED', cancel_reason = ?, updated_at = ?
+          WHERE id = ?`).bind(reason, ts, id).run();
+      await audit(db, { actorType: ACTOR, actorId: who, action: 'SERVICE_RECOVERY_CANCELLED',
+        entityType: 'service_recovery', entityId: id,
+        before: { status: rec.status, order: rec.fulfilled_order_id },
+        after: { status: 'CANCELLED', reason } });
+      return ok({ service_recovery_id: id, cancelled: true, reason,
+        says: 'Recorded. HSF no longer owes this delivery, and the record is kept.' });
+    }
+
+    return badRequest('Unknown action. MOVE, UNSCHEDULE or CANCEL.');
+  }
+
   /* ============================================== HSF owes wood =========== */
   if (body.recovery) {
     const r = body.recovery;

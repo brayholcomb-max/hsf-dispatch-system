@@ -8,6 +8,7 @@
 
      node tests/backend/assignment.test.mjs */
 
+import { emptyDays } from '../fixture-day.mjs';
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
 
@@ -28,7 +29,13 @@ const call = async (path, opts = {}) => {
 };
 
 const stamp = Date.now();
-const dayA = new Date(Date.now() + 86400000 * (600 + (stamp % 700))).toISOString().slice(0, 10);
+/* A DAY THIS RUN OWNS AGAINST EVERY OTHER SUITE (5.0H.76).
+
+   `(stamp % N)` stops a suite colliding with its own earlier runs and does
+   nothing about the other 178. Three suites failed gates that way in 5.0H.75,
+   every one of them passing alone, which is how a collision announces itself.
+   `emptyDays` asks the server which days are actually free. */
+const dayA = (await emptyDays((path) => call(path).then((r) => r.data), { seed: 7610, count: 1 }))[0];
 const dayB = new Date(Date.parse(dayA) + 7 * 86400000).toISOString().slice(0, 10);
 
 const mkOrder = async (name, date, items) => {

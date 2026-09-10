@@ -192,6 +192,88 @@ const tooShort = runCase('window shorter than the delivery', makeInput({
    2. THE ORACLE MUST BE ABLE TO BEAT A BAD PLAN
    Otherwise it proves nothing.
    ====================================================================== */
+console.log('\n== the shape of the real Saturday: three Juniors and a make-good ==');
+{
+  /* 5.0H.76, Phase 14. 5.0H.75 said no exact four-stop oracle had been run
+     against the real day. This is that day's SHAPE — three paid Juniors and a
+     complimentary 220-piece make-good on a 2.65 JE truck, which forces a
+     reload — measured against every feasible plan rather than trusted.
+
+     The piece count is converted the way production converts it: divided by
+     the ACTIVE Junior standard. Nothing here hard-codes 1.0476. */
+  const pieces = 220;
+  const je = pieces / STD.packages.JUNIOR.count;
+
+  const orders = [
+    order(1), order(2), order(3),
+    /* The make-good: same physical work, no money. */
+    order(4, 'CUSTOM', { amount_due_cents: 0, amount_override_cents: 0,
+      custom_pieces: pieces,
+      items: [{ package: 'CUSTOM', quantity: 1, custom_pieces: pieces }] })
+  ];
+  const points = [[0, 0], [6, 2], [9, 7], [3, 9], [11, 3]];
+  const input = makeInput({ orders, drivers: ['alton'], capacities: [2.65], points });
+
+  const c = runCase('4 stops, 3 Juniors + 220-piece make-good', input);
+
+  ok('the day is feasible for one driver',
+     c.production.feasible && c.exact.feasible,
+     { prod: c.production.feasible, exact: c.exact.feasible });
+  eq('and HSF is exactly as good as the best plan that exists', c.gapMinutes, 0);
+  ok('  which was chosen from a real search, not a single guess',
+     c.exact.candidatesConsidered > 1, c.exact.candidatesConsidered);
+
+  /* THE MAKE-GOOD IS PHYSICAL WORK. It costs a load and it costs time, and it
+     earns nothing — which is the whole point of measuring it. */
+  const withoutMakeGood = makeInput({
+    orders: [order(1), order(2), order(3)], drivers: ['alton'],
+    capacities: [2.65], points: points.slice(0, 4) });
+  const c3 = compare(withoutMakeGood, solve);
+  ok('three deliveries is a shorter day than four',
+     c3.exact.paidMinutes < c.exact.paidMinutes,
+     { three: Math.round(c3.exact.paidMinutes), four: Math.round(c.exact.paidMinutes) });
+  ok('  and the free one adds real time',
+     c.exact.paidMinutes - c3.exact.paidMinutes > 30,
+     { added: Math.round(c.exact.paidMinutes - c3.exact.paidMinutes) });
+
+  /* 3 Juniors + the make-good exceeds a 2.65 JE truck, so a reload is forced.
+     If this ever stops being true the case has lost its point. */
+  ok('the load genuinely needs more than one trip', 3 + je > 2.65,
+     { total: Math.round((3 + je) * 1000) / 1000, capacity: 2.65 });
+}
+
+console.log('\n== and a second driver is not automatically better ==');
+{
+  /* PHASE 15. Two drivers finish sooner and cost more, or they do not. The
+     owner should be shown the trade rather than told that more drivers is
+     better — this asserts the comparison is real, whichever way it falls. */
+  const pieces = 220;
+  const orders = [order(1), order(2), order(3),
+    order(4, 'CUSTOM', { amount_due_cents: 0, amount_override_cents: 0,
+      custom_pieces: pieces,
+      items: [{ package: 'CUSTOM', quantity: 1, custom_pieces: pieces }] })];
+  const points = [[0, 0], [6, 2], [9, 7], [3, 9], [11, 3]];
+
+  const one = compare(makeInput({ orders, drivers: ['alton'],
+    capacities: [2.65], points }), solve);
+  const two = compare(makeInput({ orders, drivers: ['alton', 'second'],
+    capacities: [2.65, 2.65], points }), solve);
+
+  ok('both are feasible', one.exact.feasible && two.exact.feasible,
+     { one: one.exact.feasible, two: two.exact.feasible });
+  console.log('    one driver: ' + Math.round(one.exact.paidMinutes) + ' paid min' +
+    '   two drivers: ' + Math.round(two.exact.paidMinutes) + ' paid min');
+  /* Paid time is what HSF pays for. A second driver removes a reload and adds
+     a second trip from the barn, so it may go either way — what must be true
+     is that HSF matches the best plan in both cases and can therefore state
+     the trade honestly. */
+  eq('HSF matches the best one-driver plan', one.gapMinutes, 0);
+  eq('and the best two-driver plan', two.gapMinutes, 0);
+  ok('  so the labour difference is a real number, not a guess',
+     Number.isFinite(two.exact.paidMinutes - one.exact.paidMinutes),
+     { delta: Math.round(two.exact.paidMinutes - one.exact.paidMinutes) });
+}
+
 console.log('\n== the oracle is not just agreeing with production ==');
 {
   const input = makeInput({

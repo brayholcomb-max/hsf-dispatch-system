@@ -240,13 +240,26 @@ export function recoveryPlanning(r) {
   };
 }
 
-export async function openServiceRecovery(db, { dataMode = 'PRODUCTION' } = {}) {
+export async function openServiceRecovery(db, { dataMode = 'PRODUCTION', includeScheduled = true } = {}) {
+  /* THE FULFILMENT'S STATE COMES WITH IT (5.0H.76). A promise that is already
+     on a Saturday as a delivery must not also be a card telling somebody to put
+     it on a Saturday — that is the duplicate the owner reported. A promise
+     whose fulfilment was cancelled is owed again, and says so. */
   const { results = [] } = await db.prepare(
-    `SELECT * FROM service_recovery
-      WHERE status IN ('OPEN','SCHEDULED') AND data_mode = ?
-      ORDER BY COALESCE(due_by, requested_date, created_at) ASC`
+    `SELECT r.*, f.order_status AS fulfilment_status
+       FROM service_recovery r
+       LEFT JOIN orders f ON f.id = r.fulfilled_order_id
+      WHERE r.status IN ('OPEN','SCHEDULED') AND r.data_mode = ?
+      ORDER BY COALESCE(r.due_by, r.requested_date, r.created_at) ASC`
   ).bind(dataMode).all();
-  return results.map((r) => ({ ...r, ...recoveryPlanning(r) }));
+  const DEAD = ['CANCELED', 'VOID'];
+  const mapped = results.map((r) => ({
+    ...r,
+    ...recoveryPlanning(r),
+    live_fulfilment: !!(r.fulfilled_order_id && r.fulfilment_status &&
+      DEAD.indexOf(String(r.fulfilment_status).toUpperCase()) === -1)
+  }));
+  return includeScheduled ? mapped : mapped.filter((r) => !r.live_fulfilment);
 }
 
 /* ------------------------------------------------------------ THE TOTALS
@@ -435,7 +448,10 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
       unverified_items: unverified, items: withDriver.length });
   }
 
-  const recovery = await openServiceRecovery(db, { dataMode });
+  /* ONLY THE PROMISES THAT ARE NOT ALREADY A DELIVERY ON SOMEBODY'S SCREEN.
+     A make-good that is on Saturday is on TODAY as that Saturday's work; a
+     second card about the same job is the duplicate this pass removes. */
+  const recovery = await openServiceRecovery(db, { dataMode, includeScheduled: false });
   for (const r of recovery) {
     out.push({ severity: 'WARN', type: 'SERVICE_RECOVERY_DUE',
       title: 'A CUSTOMER IS OWED A MAKE-UP DELIVERY',

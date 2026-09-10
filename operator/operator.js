@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.75';
+  var OPERATOR_BUILD = 'Operator 5.0H.76';
 
   var state = {
     screen: 'today',
@@ -1652,6 +1652,8 @@
        when it lived only in a table. They are visibly not orders — no price
        where a price would be, and the reason in place of a package — so nobody
        mistakes a make-good for a sale. */
+    /* Only promises with nothing scheduled against them. The server decides
+       which those are — see the projection in orders.js. */
     var recs = (tab === 'ACTIVE') ? (state.recoveries || []) : [];
     if (q) {
       recs = recs.filter(function (r) {
@@ -1692,9 +1694,20 @@
   function orderRowCard(o) {
     var when = o.planned_date || o.requested_date || '';
     var money = o.amount_due_display ? '$' + o.amount_due_display : '';
-    return '<div class="rowcard">' +
+    /* A MAKE-GOOD SAYS SO ON THE DELIVERY (5.0H.76). Since the promise is no
+       longer a second card, this is the only place it can say it — and a free
+       delivery with nothing marking it reads as a pricing bug. */
+    return '<div class="rowcard' + (o.is_service_recovery_fulfilment ? ' rowcard--recovery' : '') + '"' +
+        (o.is_service_recovery_fulfilment
+          ? ' data-act="recovery-open" data-id="' + esc(o.service_recovery_id) + '"' : '') + '>' +
       '<div class="rowcard-top"><strong>' + esc(o.customer_name || 'Unnamed') + '</strong>' +
-        '<span>' + esc(money) + '</span></div>' +
+        '<span>' + (o.is_service_recovery_fulfilment
+          ? (o.recovery_pricing_treatment === 'COMPLIMENTARY' ? 'No charge' : esc(money))
+          : esc(money)) + '</span></div>' +
+      (o.is_service_recovery_fulfilment
+        ? '<p class="rowcard-meta"><strong>MAKE-GOOD</strong> · ' +
+            esc(o.recovery_what || '') + '</p>'
+        : '') +
       '<p class="rowcard-meta">' +
         /* WORDS A PERSON USES (5.0H.49C). "JUNIOR · STACKED · for 2181-06-09 ·
            NEW" was three enums and an ISO date on a customer's row. */
@@ -6716,6 +6729,28 @@
     if (act === 'add-revenue') return openRevenueSheet();
     if (act === 'add-expense') return openExpenseSheet();
     if (act === 'recovery-open') return openRecoverySheet(id);
+    if (act === 'recovery-move') {
+      var to = ((el('recMove') || {}).value || '').trim();
+      if (!to) { toast('Pick a day first.'); return; }
+      return api('/operator/back-office', { method: 'POST', body: {
+        recovery_action: { id: id, action: 'MOVE', date: to } } })
+        .then(function (r) { toast((r && r.says) || 'Moved.'); closeSheet(); loadOrders(); })
+        .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
+    }
+    if (act === 'recovery-unschedule') {
+      return api('/operator/back-office', { method: 'POST', body: {
+        recovery_action: { id: id, action: 'UNSCHEDULE' } } })
+        .then(function (r) { toast((r && r.says) || 'Taken off the day.'); closeSheet(); loadOrders(); })
+        .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
+    }
+    if (act === 'recovery-cancel') {
+      var why = ((el('recCancelReason') || {}).value || '').trim();
+      if (!why) { toast('Say why, so the record explains itself later.'); return; }
+      return api('/operator/back-office', { method: 'POST', body: {
+        recovery_action: { id: id, action: 'CANCEL', reason: why } } })
+        .then(function (r) { toast((r && r.says) || 'Cancelled.'); closeSheet(); loadOrders(); })
+        .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
+    }
     if (act === 'recovery-schedule') {
       return api('/operator/orders', { method: 'POST', body: {
         service_recovery_id: id,
@@ -7026,7 +7061,19 @@
   function openRecoverySheet(id) {
     var r = (state.recoveries || []).filter(function (x) {
       return x.service_recovery_id === id; })[0];
-    if (!r) return;
+    if (!r) {
+      /* A SCHEDULED MAKE-GOOD IS NO LONGER ITS OWN CARD (5.0H.76), so the
+         sheet is opened from the delivery instead and the facts are read off
+         that order. */
+      var o = (state.orders || []).filter(function (x) {
+        return x.service_recovery_id === id; })[0];
+      if (!o) return;
+      r = { service_recovery_id: id, customer_name: o.customer_name,
+            what: o.recovery_what, reason: o.recovery_reason,
+            pricing_treatment: o.recovery_pricing_treatment,
+            requested_date: o.planned_date || o.requested_date,
+            scheduled: true, charge_display: o.amount_due_display };
+    }
     var free = r.pricing_treatment === 'COMPLIMENTARY';
     openSheet({ title: 'Make-up delivery', okLabel: null, body:
       '<p class="rowcard-title">' + esc(r.customer_name || 'Customer not linked') + '</p>' +
@@ -7055,7 +7102,26 @@
       '<label class="fld"><span>Amount, if you are charging one</span>' +
         '<input id="recAmount" type="text" inputmode="decimal" placeholder="leave blank if free"></label>' +
       '<button type="button" class="btn btn--quiet" data-act="recovery-price" ' +
-        'data-id="' + esc(id) + '">SAVE THE PRICE</button>' });
+        'data-id="' + esc(id) + '">SAVE THE PRICE</button>' +
+      /* THREE DIFFERENT THINGS, AND THEY MUST NOT LOOK ALIKE (5.0H.76).
+         Moving it keeps the promise. Taking it off the day keeps the promise.
+         Cancelling it ends the promise, needs a reason, and is the only one
+         styled as the rare, destructive action it is. */
+      '<hr>' +
+      (r.scheduled || r.requested_date
+        ? '<label class="fld"><span>Move it to another day</span>' +
+            '<input id="recMove" type="date" value="' + esc(r.requested_date || '') + '"></label>' +
+          '<button type="button" class="btn btn--quiet" data-act="recovery-move" ' +
+            'data-id="' + esc(id) + '">MOVE TO THAT DAY</button>' +
+          '<button type="button" class="btn btn--quiet" data-act="recovery-unschedule" ' +
+            'data-id="' + esc(id) + '">TAKE IT OFF THE DAY</button>' +
+          '<p class="sub">Taking it off the day does not cancel it. HSF still owes ' +
+            'the delivery and it goes back on the list.</p>'
+        : '') +
+      '<label class="fld"><span>Why is HSF no longer doing this?</span>' +
+        '<input id="recCancelReason" type="text" placeholder="only needed to cancel"></label>' +
+      '<button type="button" class="btn btn--danger" data-act="recovery-cancel" ' +
+        'data-id="' + esc(id) + '">CANCEL THIS MAKE-UP</button>' });
   }
 
   /* MARKING SOMEBODY PAID IS A STATEMENT ABOUT THE WORLD, so it is a sheet

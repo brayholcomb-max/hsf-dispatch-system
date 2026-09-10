@@ -22,6 +22,7 @@
  *   node tests/backend/phone-down.test.mjs
  */
 
+import { emptyDays } from '../fixture-day.mjs';
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const TOKEN = process.env.TOKEN || 'local-dev-operator-token-abc123';
 
@@ -50,7 +51,13 @@ const api = async (path, opts = {}) => {
 
 const SEED = 5570;
 const stamp = SEED * 100000 + (Date.now() % 100000);
-const day = new Date(Date.now() + 86400000 * (3800 + (stamp % 300))).toISOString().slice(0, 10);
+/* A DAY THIS RUN OWNS AGAINST EVERY OTHER SUITE (5.0H.76).
+
+   `(stamp % N)` stops a suite colliding with its own earlier runs and does
+   nothing about the other 178. Three suites failed gates that way in 5.0H.75,
+   every one of them passing alone, which is how a collision announces itself.
+   `emptyDays` asks the server which days are actually free. */
+const day = (await emptyDays((path) => api(path).then((r) => r.data), { seed: 7612, count: 1 }))[0];
 
 const health = await api('/api/health');
 if (health.status !== 200) {
