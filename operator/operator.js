@@ -1099,7 +1099,14 @@
       '<p class="stage-when">' + esc(satDateWords(sat.date)) + '</p>' +
       '<p class="stage-state"><strong>' + esc(lead) + '</strong></p>' +
       (sub ? '<p class="sub">' + esc(sub) + '</p>' : '') +
-      (sat.stage_action
+      /* ONE PRIMARY ACTION ON THE SCREEN, NOT ONE PER CARD (5.0H.78).
+
+         The preflight above already names the single next thing and carries the
+         button for it. Rendering the lifecycle's own action underneath gave the
+         screen two equally strong buttons — which `operator-simplified` caught
+         immediately, and rightly: two primary actions is the same as none,
+         because the reader is back to choosing. */
+      (sat.stage_action && !(sat.preflight && sat.preflight.primary_action)
         ? '<button type="button" class="btn btn--primary btn--big" data-act="stage-go" ' +
             'data-stage="' + esc(sat.stage) + '">' + esc(sat.stage_action) + '</button>'
         : '') +
