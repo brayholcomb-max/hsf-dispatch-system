@@ -1434,3 +1434,40 @@ h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
    readers take the first stage card on the screen, and this answers a
    different question. */
 .card--preflight { margin-bottom: 0.5rem; }
+
+/* SATURDAY ON A PIECE OF PAPER (5.0H.78).
+
+   Sized in rem like everything else here, because a px font size re-breaks
+   large text — and this is the one screen somebody reads at arm's length in a
+   barn at seven in the morning. */
+.packet { line-height: 1.45; }
+.packet-title { margin: 0 0 0.25rem; }
+.packet-driver { margin-top: 1.25rem; padding-top: 0.75rem; border-top: 0.125rem solid currentColor; }
+.packet-driver h3 { margin: 0 0 0.25rem; font-size: 1.15rem; }
+.packet-stop { margin: 0.75rem 0; padding: 0.5rem 0 0.5rem 0.6rem; border-left: 0.1875rem solid currentColor; }
+.packet-stop p { margin: 0.15rem 0; }
+.packet-stop-head { font-size: 1.05rem; }
+/* NOT A COLOUR. A black and white printer turns grey into nothing, so a stop
+   that is already delivered says so in words as well. */
+.packet-stop--done { opacity: 0.75; border-left-style: dashed; }
+.packet-blank { margin-top: 0.4rem !important; letter-spacing: 0.02em; }
+.packet-foot { margin-top: 1rem; }
+
+/* WHAT COMES OUT OF THE PRINTER IS THE DAY, AND NOTHING ELSE.
+
+   Without this the printout carries the tab bar, the header and every button
+   on the screen, and the person at the barn is reading HSF's navigation
+   instead of their route. */
+@media print {
+  body { background: #fff; color: #000; }
+  header, nav, .tabbar, .btn, button, .float-panel, .sheet { display: none !important; }
+  #main { padding: 0 !important; }
+  .card { border: 0 !important; box-shadow: none !important; padding: 0 !important;
+          margin: 0 !important; background: #fff !important; }
+  .packet { color: #000; }
+  /* A DELIVERY MUST NOT BE SPLIT ACROSS TWO SHEETS. Half an address at the
+     bottom of page one is how a customer gets missed. */
+  .packet-stop, .packet-driver { break-inside: avoid; page-break-inside: avoid; }
+  .packet-driver { break-before: page; page-break-before: always; }
+  .packet-driver:first-of-type { break-before: auto; page-break-before: auto; }
+}

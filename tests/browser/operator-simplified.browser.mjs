@@ -138,8 +138,26 @@ try {
          exactly one way in, and it still says where it goes (5.0H.52). */
       stageBtn: (m.querySelector('.card--stage .btn--big, .card--stage .linkbtn') || {})
         .textContent || null,
-      stagePrimaries: m.querySelectorAll(
-        '.card--stage .btn--primary, .card--stage .linkbtn').length,
+      /* ONE WAY INTO THE DAY, counted without reference to its weight (5.0H.78).
+
+         This used to count btn--primary inside the stage card, which was the
+         same number while the stage card WAS the primary action. It is not any
+         more: the preflight above it names the single next thing, so the day
+         card is drawn quiet and this count went to zero — on a screen that was
+         behaving exactly as intended.
+
+         What has to stay true is that there is exactly ONE way into the day,
+         which is what the comment above always said it was about. */
+      stageWaysIn: m.querySelectorAll('.card--stage [data-act="stage-go"]').length,
+      /* AND ONE PRIMARY ACTION ON THE SCREEN. The invariant did not weaken; it
+         moved up a level, from the card to the page, which is where "one
+         screen, one primary next action" always meant it to live.
+
+         Counted as the big coloured button specifically. A first attempt
+         counted every btn--primary and linkbtn on the page and got thirty:
+         linkbtn is ordinary furniture on exception cards, and a count that
+         includes furniture is not measuring emphasis. */
+      screenPrimaries: m.querySelectorAll('.btn--primary.btn--big').length,
       headings: Array.prototype.map.call(m.querySelectorAll('h2'),
         function(h){ return h.textContent.trim(); }),
       /* The old screen's furniture, which should be gone. */
@@ -149,7 +167,9 @@ try {
   })()`);
 
   ok('TODAY shows the delivery day as one card', todayShape.stage, todayShape);
-  eq('and that card offers exactly one primary action', todayShape.stagePrimaries, 1);
+  eq('and that card offers exactly one way into the day', todayShape.stageWaysIn, 1);
+  eq('and the whole screen offers exactly one primary action',
+     todayShape.screenPrimaries, 1);
   ok('the stage card names what to do next in words',
      !!todayShape.stageBtn && /[A-Z]/.test(todayShape.stageBtn), todayShape);
   ok('the old routes table is gone from TODAY', !todayShape.routesTable, todayShape);

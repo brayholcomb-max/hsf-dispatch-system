@@ -36,6 +36,16 @@ export async function approveDay(call, date, opts = {}) {
       date,
       action: 'APPROVE_ALL',
       plan_id: plan.data.plan_id,
+      /* THE TOKEN THE SERVER MINTED FOR THIS EXACT OFFER (5.0H.78).
+
+         The approval contract grew `server_plan_token` and this helper did
+         not, so every call through it has been refused with a 400 ever since —
+         silently, because the helper returns `{ ok: false }` rather than
+         throwing, and the suites that needed a real approval had already
+         written their own inline version. A shared helper that cannot do the
+         one thing it exists for is worse than no helper: the next suite to
+         reach for it inherits a fixture that quietly sets nothing up. */
+      server_plan_token: plan.data.server_plan_token,
       input_hash: plan.data.input_hash,
       plan_fingerprint: plan.data.plan_fingerprint,
       idempotency_key: opts.idempotency_key || ('helper_' + date + '_' + Date.now() + '_' + (++seq)),

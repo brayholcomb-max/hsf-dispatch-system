@@ -169,6 +169,18 @@ export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers
   }
 
   if (blockers.length) {
+    /* A CUSTOMER NOBODY CAN TAKE IS A STAFFING QUESTION, NOT A ROUTING ONE
+       (5.0H.78).
+
+       This sent Lyle to the routes screen, where he would look at a plan that
+       is already the best plan available for the people who said yes, and find
+       nothing to change. The thing that would actually fix it is a phone call,
+       and HSF can now work out whose. */
+    if (blockers[0].code === 'UNASSIGNED') {
+      return answer('BLOCKED', 'Saturday cannot be sent yet.',
+        blockers[0].says + ' Nobody who said yes has room for it.',
+        { label: 'SEE WHO COULD TAKE IT', act: 'go-contingency' });
+    }
     return answer('BLOCKED', 'Saturday cannot be sent yet.',
       blockers[0].says, { label: 'OPEN SATURDAY', act: 'go-routes' });
   }

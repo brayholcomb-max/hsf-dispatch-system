@@ -154,6 +154,25 @@ console.log('\n== a plan that cannot keep its promises is a blocker ==');
      codes.indexOf('WINDOW_VIOLATION') !== -1, codes);
   ok('  in English rather than in codes',
      /nobody to take it/.test(p.blockers[0].says), p.blockers[0].says);
+
+  /* A CUSTOMER NOBODY CAN TAKE IS A STAFFING QUESTION (5.0H.78). Sending Lyle
+     to the routes screen means sending him to look at a plan that is already
+     the best one available for the people who said yes. The action that
+     actually fixes it is a phone call. */
+  ok('  and the next action is finding somebody, not re-reading the route',
+     p.primary_action && p.primary_action.act === 'go-contingency', p.primary_action);
+
+  /* A DIFFERENT BLOCKER IS NOT A STAFFING QUESTION. A promise that cannot be
+     kept by a driver who has room is something to look at on the route. */
+  const windowOnly = longDay({ plan: { assignments: [{
+    driver_id: 'd1', driver_name: 'Alton Hixon', paid_minutes: 562,
+    starts_at_barn: '8:00 AM', finishes: '5:22 PM', loads: 2, reloads: 1,
+    capacity_evidence: 'OBSERVED', load_segments: [] }],
+    unassigned: [], violations: ['x'] },
+    availabilityRows: [{ driver_id: 'd1', response: 'YES', estimated_end: '18:00', end_is_hard: 1 }] });
+  ok('a broken promise with everybody assigned opens the route instead',
+     windowOnly.state === 'BLOCKED' && windowOnly.primary_action.act === 'go-routes',
+     { state: windowOnly.state, act: windowOnly.primary_action });
 }
 
 console.log('\n== once it is on his phone it says so ==');

@@ -136,7 +136,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.9.14';
+  var APP_BUILD = 'Driver build 4.9.15';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -2007,6 +2007,9 @@
           '<h3 class="h3">3. Test it offline</h3>' +
           '<p class="small">Once the strip says OFFLINE READY: Airplane Mode on, open from the icon, confirm the photos and QRs appear, Airplane Mode off.</p>' +
           btn('Open the offline test page', 'goto-offlinetest', 'btn--ghost') +
+          /* And the one-sentence answer, for a driver who does not want to run
+             a test — he wants to know whether Saturday will work. */
+          btn('CHECK MY APP', 'goto-checkapp', 'btn--primary') +
         '</div>' +
 
         '<div class="card">' +
@@ -2290,6 +2293,151 @@
         '<figure class="qr"><img src="./assets/img/qr-zelle.png" alt="Official High School Firewood Zelle QR code"><figcaption>6. Zelle QR</figcaption></figure>' +
         btn('ALL SIX RESOURCES SHOW', 'resources-confirmed', 'btn--ok btn--big') +
         btn('Re-check offline status', 'recheck-offline', 'btn--ghost')
+    };
+  };
+
+  /* IS MY APP READY? (5.0H.78)
+   *
+   * The phone has been computing this verdict since 5.0H.62 and sending it to
+   * the Operator, and the driver has never been able to see it. So the first
+   * person to learn that Conrad's phone will not run Saturday is Harlan, on
+   * Thursday evening, whose only move is to text Conrad and ask him to open the
+   * app — which is exactly the thing Conrad could have checked himself.
+   *
+   * WRITTEN FOR THE DRIVER, NOT FOR THE OPERATOR. The Operator's list says
+   * "ask them to open HSF while they have signal", because he is talking about
+   * somebody else. The same fact said to the person holding the phone is
+   * "open this while you still have signal" — and that is the entire
+   * difference between a report and an instruction.
+   *
+   * IT NEVER SAYS "READY" ON EVIDENCE IT DOES NOT HAVE. A check that could not
+   * run says so. A green tick a driver trusts at the barn, where there is no
+   * signal to fix anything with, is the single most expensive lie this app
+   * could tell.
+   */
+  var APP_CHECK = { running: false, at: 0, result: null, error: '' };
+
+  /* One sentence per reason, in the second person, ordered worst first. Kept
+     beside the driver's screen rather than imported from the server's list:
+     the server's wording is about somebody else and must not leak here. */
+  var CHECK_SAYS = {
+    NOT_PAIRED:            { rank: 0, what: 'This phone is not set up yet.',
+                             fix: 'Pick your name on the first screen.' },
+    REVOKED:               { rank: 0, what: 'This phone was signed out of HSF.',
+                             fix: 'Pick your name again to reconnect.' },
+    ROUTE_NOT_DOWNLOADED:  { rank: 1, what: 'Your route is not on this phone yet.',
+                             fix: 'Stay on signal for a moment. It downloads by itself.' },
+    ROUTE_VERSION_STALE:   { rank: 1, what: 'The route changed and this phone has the old one.',
+                             fix: 'Stay on signal for a moment so the new one comes down.' },
+    STOP_COUNT_MISMATCH:   { rank: 1, what: 'This phone has a different number of stops than the plan.',
+                             fix: 'Stay on signal. If it does not settle, tell Lyle before Saturday.' },
+    ROUTE_DATE_WRONG:      { rank: 1, what: 'This phone is holding a different day.',
+                             fix: 'Stay on signal for a moment.' },
+    CACHE_INCOMPLETE:      { rank: 2, what: 'The app is not fully saved on this phone yet.',
+                             fix: 'On wifi, tap PREPARE FOR OFFLINE USE and leave it a minute.' },
+    NO_SERVICE_WORKER:     { rank: 2, what: 'The offline part of the app is not installed.',
+                             fix: 'On wifi, open HSF in Safari and add it to your Home Screen.' },
+    MIXED_GENERATION:      { rank: 2, what: 'An app update only half finished.',
+                             fix: 'On wifi, close HSF completely and open it again.' },
+    QUEUE_CORRUPT:         { rank: 3, what: 'Work saved on this phone cannot be read.',
+                             fix: 'Tell Bray before Saturday. Do not clear anything yourself.' },
+    DEAD_EVENTS:           { rank: 3, what: 'Something you recorded was refused and will not send by itself.',
+                             fix: 'Tell Bray before Saturday.' },
+    STORAGE_PROBE_FAILED:  { rank: 3, what: 'This phone cannot save anything right now.',
+                             fix: 'The phone is probably full. Free up space, then check again.' },
+    QUEUE_PROBE_FAILED:    { rank: 3, what: 'This phone cannot save anything right now.',
+                             fix: 'The phone is probably full. Free up space, then check again.' },
+    TRUCK_MISMATCH:        { rank: 4, what: 'The truck on this phone is not the truck in the plan.',
+                             fix: 'Check which truck you are taking and tell Lyle.' },
+    NO_ROUTE_ON_SERVER:    { rank: 5, what: 'You have no route for this day.',
+                             fix: 'Nothing to do. If you think you are working, ask Lyle.' },
+    UNSENT_WORK:           { rank: 5, what: 'There is work on this phone still to send.',
+                             fix: 'Usually clears itself on signal. Worth another look later.' },
+    STORAGE_NOT_PERSISTED: { rank: 6, what: 'The phone may drop saved work if it gets completely full.',
+                             fix: 'Nothing to do. This phone can still run the day.' }
+  };
+
+  /* A DURABILITY COMPLAINT IS NOT A BREAKAGE. Must agree with
+     DURABILITY_REASONS in driver-shared.mjs — a phone whose only complaint is
+     this one runs the whole Saturday cold, and telling a driver otherwise on
+     Friday night sends him looking for a problem he does not have. */
+  var CHECK_DURABILITY = ['STORAGE_NOT_PERSISTED'];
+
+  /* A REASON THIS SCREEN HAS NEVER HEARD OF STILL STOPS THE PHONE.
+   *
+   * The obvious way to write this is to filter the reason codes down to the
+   * ones CHECK_SAYS has wording for. That is a silent green tick waiting to
+   * happen: a later pass adds a reason to READY_REASONS in driver-shared.mjs,
+   * this list is not updated, the filter drops it, and a driver is told his
+   * phone is ready while the phone itself said it was not.
+   *
+   * So an unknown code keeps its place and gets a sentence that is honest about
+   * being unhelpful. A driver who rings Lyle because the app said something
+   * vague is in a far better position than one who drove to the barn believing
+   * a tick. */
+  var CHECK_UNKNOWN = { rank: 2.5,
+    what: 'This phone reported a problem this screen does not have words for.',
+    fix: 'Tell Lyle or Bray before Saturday, and say what the app showed.' };
+
+  function checkWords(code) { return CHECK_SAYS[code] || CHECK_UNKNOWN; }
+
+  function checkReasons(result) {
+    var codes = (result && result.reason_codes) || [];
+    return codes.slice().sort(function (a, b) {
+      return checkWords(a).rank - checkWords(b).rank; });
+  }
+
+  function checkStops(result) {
+    return checkReasons(result).filter(function (c) {
+      return CHECK_DURABILITY.indexOf(c) === -1; });
+  }
+
+  Screens.checkapp = function () {
+    var r = APP_CHECK.result;
+    var body = '';
+
+    if (APP_CHECK.running) {
+      body = '<div class="card card--brand"><h3 class="h3">Checking…</h3>' +
+        '<p class="small muted mb0">Looking at what this phone has saved, and ' +
+          'whether it matches the route.</p></div>';
+    } else if (APP_CHECK.error) {
+      /* NEVER GREEN ON NO EVIDENCE. */
+      body = '<div class="note note--warn"><strong>The check could not run.</strong> ' +
+        esc(APP_CHECK.error) + ' Try again on wifi. Do not assume the phone is ready.</div>';
+    } else if (!r) {
+      body = '<div class="card"><p class="small muted mb0">Nothing checked yet.</p></div>';
+    } else {
+      var stopping = checkStops(r);
+      var minor = checkReasons(r).filter(function (c) {
+        return CHECK_DURABILITY.indexOf(c) !== -1; });
+
+      body = stopping.length
+        ? '<div class="note note--danger"><strong>This phone is not ready for the route.</strong> ' +
+            'Fix ' + (stopping.length === 1 ? 'this' : 'these') + ' while you still have signal. ' +
+            'At the barn there is none.</div>'
+        : '<div class="note note--ok"><strong>This phone is ready.</strong> ' +
+            'The whole app, your route and the photos are saved on it. It will run with no signal.</div>';
+
+      body += stopping.concat(minor).map(function (c) {
+        var w = checkWords(c);
+        var quiet = CHECK_DURABILITY.indexOf(c) !== -1;
+        return '<div class="card' + (quiet ? '' : ' card--brand') + '">' +
+          '<p class="small mb0"><strong>' + esc(w.what) + '</strong></p>' +
+          '<p class="small muted mb0">' + esc(w.fix) + '</p>' +
+        '</div>';
+      }).join('');
+
+      body += '<p class="small muted">Checked ' + esc(fmtClock(APP_CHECK.at) || 'just now') +
+        '. Lyle sees this too, so you do not have to text him about it.</p>';
+    }
+
+    return {
+      title: 'Check my app',
+      showBack: true,
+      html: body +
+        btn(APP_CHECK.running ? 'Checking…' : 'CHECK AGAIN', 'run-app-check',
+            'btn--primary', null, APP_CHECK.running) +
+        '<p class="small muted">Best done on wifi, the night before you drive.</p>'
     };
   };
 
@@ -2794,6 +2942,11 @@
           '<div class="btn-row">' +
             btn('PREPARE FOR OFFLINE USE', 'prepare-offline', 'btn--dark btn--sm') +
             btn('CHECK OFFLINE RESOURCES', 'goto-offlinetest', 'btn--primary btn--sm') +
+            /* THE ONE THAT ANSWERS THE WHOLE QUESTION (5.0H.78). The two above
+               each check a piece; this runs the same verdict the Operator
+               reads and says, in one sentence, whether this phone will run the
+               route with no signal. */
+            btn('CHECK MY APP', 'goto-checkapp', 'btn--ghost btn--sm') +
           '</div>' +
           extLinkAction('CHECK WEATHER ' + netTag('Needs signal'), 'https://weather.com', 'btn--ghost btn--sm') +
           '<p class="small muted mb0">On iPhone, the built-in <strong>Apple Weather</strong> app is the preferred way to check manually — the button above is a reliable web fallback. Once checked, weather never blocks the route offline.</p>' +
@@ -7398,6 +7551,7 @@
     'goto-calculator': function () { go('calculator'); },
     'goto-resources': function () { go('resources'); },
     'goto-offlinetest': function () { go('offlinetest'); },
+    'goto-checkapp': function () { go('checkapp'); },
     'goto-bootdiag': function () { go('bootdiag'); },
     'goto-loadcheck': function () { go('loadcheck'); },
     /* GATE 5 (5.0H.18): the screens those four handlers never had. */
@@ -7675,6 +7829,33 @@
 
     'recheck-offline': function () {
       checkOfflineReady().then(function () { render(); });
+    },
+
+    /* THE SAME VERDICT THE OPERATOR READS, computed by the same function the
+       phone already reports with — so a driver who is told he is ready and an
+       Operator who is told the same are reading one fact, not two. */
+    'run-app-check': function () {
+      if (APP_CHECK.running) return;
+      APP_CHECK.running = true; APP_CHECK.error = ''; render();
+      var done = function (res, err) {
+        APP_CHECK.running = false;
+        APP_CHECK.result = res || null;
+        APP_CHECK.error = err || '';
+        APP_CHECK.at = Date.now();
+        render();
+      };
+      try {
+        if (!(window.HSF && HSF.shared && HSF.shared.reportReadiness)) {
+          return done(null, 'This build cannot check itself.');
+        }
+        /* No options: the readiness probe reads the phone every time it runs.
+           There is no cache to bust and no flag that would make it read
+           harder. */
+        HSF.shared.reportReadiness().then(function (res) {
+          if (!res) return done(null, 'This phone is not set up yet.');
+          done(res, '');
+        }, function () { done(null, 'Something went wrong.'); });
+      } catch (e) { done(null, 'Something went wrong.'); }
     },
 
     'finish-setup': function () {

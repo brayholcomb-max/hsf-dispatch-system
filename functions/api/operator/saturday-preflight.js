@@ -1,0 +1,73 @@
+/* /api/operator/saturday-preflight — IS ANYTHING STOPPING SATURDAY?
+ *
+ * Its own request, deliberately. Knowing whether the day is too long for the
+ * person driving it means knowing how long the day is, which means solving the
+ * route — and doing that inside TODAY made every load of the owner's home
+ * screen wait on the optimizer. Seven browser suites caught it as a stage card
+ * that had not appeared yet; on a phone it would simply have felt broken.
+ *
+ * So TODAY paints what it knows immediately, and this fills in the one card
+ * that needs a solved route. If it never answers, the screen is still correct —
+ * it is just missing the sentence about what to do next.
+ */
+
+import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
+import { requireOperator } from '../../_lib/guard.mjs';
+import { planDay } from '../../_lib/day-inputs.mjs';
+import { preflightFrom } from '../../_lib/saturday-preflight.mjs';
+import { phonesNotReady } from '../../_lib/phone-readiness.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
+
+export const onRequestGet = handler(async (context) => {
+  const { denied } = await requireOperator(context); if (denied) return denied;
+  const db = requireDb(context.env);
+  const url = new URL(context.request.url);
+  const date = url.searchParams.get('date') || businessToday();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return badRequest('date should look like 2026-09-12');
+
+  const counts = await db.prepare(
+    `SELECT COUNT(*) AS n,
+            SUM(CASE WHEN COALESCE(amount_override_cents, amount_due_cents, 0) > 0
+                     THEN 1 ELSE 0 END) AS sales,
+            SUM(CASE WHEN service_recovery_id IS NOT NULL THEN 1 ELSE 0 END) AS make_goods
+       FROM orders
+      WHERE COALESCE(planned_date, requested_date) = ?
+        AND archived_at IS NULL AND pre_cutover = 0
+        AND order_status NOT IN ('CANCELED', 'VOID')`).bind(date).first();
+
+  const avail = await db.prepare(
+    `SELECT driver_id, response, estimated_end, end_is_hard
+       FROM driver_availability WHERE delivery_date = ?`).bind(date).all();
+  const rows = (avail && avail.results) || [];
+
+  const routes = await db.prepare(
+    `SELECT COUNT(*) AS routes,
+            SUM(CASE WHEN status = 'APPROVED' THEN 1 ELSE 0 END) AS approved
+       FROM routes WHERE route_date = ? AND status != 'CANCELED'`).bind(date).first();
+
+  let plan = null;
+  try {
+    const pd = await planDay(db, context.env, date, {});
+    plan = pd && pd.plan;
+  } catch { plan = null; }
+
+  /* Phone trouble is Bray's, and it is a warning here rather than a task —
+     Lyle is told the driver's app needs attention, never how to fix it. */
+  let phones = [];
+  try { phones = await phonesNotReady(db, { date }); } catch { phones = []; }
+
+  return ok({
+    preflight: preflightFrom({
+      date,
+      orders: Number((counts && counts.n) || 0),
+      sales: Number((counts && counts.sales) || 0),
+      makeGoods: Number((counts && counts.make_goods) || 0),
+      availableDrivers: rows.filter((r) => r.response === 'YES').length,
+      plan,
+      routes: Number((routes && routes.routes) || 0),
+      approvedRoutes: Number((routes && routes.approved) || 0),
+      availabilityRows: rows,
+      phoneExceptions: phones.map((p) => ({ headline: p.headline }))
+    })
+  });
+});

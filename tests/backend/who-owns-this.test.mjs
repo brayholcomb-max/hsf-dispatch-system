@@ -238,5 +238,53 @@ console.log('\n== back-office work escalates only when a delivery is at stake ==
      m.ownerOf({ type: 'OBLIGATION_VERIFY_PAYMENT', severity: 'CRITICAL' }).owner, 'BRAY');
 }
 
+console.log('\n== a phone problem goes to whoever can actually fix it ==');
+{
+  /* 5.0H.72 put every phone problem on Lyle, reasoning that the action they ask
+     for is a text message to a teenage driver. That is right about most of the
+     list. It is wrong about the ones no text message fixes, and a card Lyle can
+     only forward to Bray teaches him to stop reading his own screen. */
+  const pr = await import('../../functions/_lib/phone-readiness.mjs');
+  const m = await import('../../functions/_lib/task-ownership.mjs');
+
+  eq('a phone that has not downloaded the route is a text Lyle sends',
+     pr.ownerForReasons(['ROUTE_NOT_DOWNLOADED']), 'LYLE');
+  eq('  so is a phone that cannot start without signal',
+     pr.ownerForReasons(['CACHE_INCOMPLETE']), 'LYLE');
+  eq('a phone that cannot save anything is nobody\u2019s text message',
+     pr.ownerForReasons(['STORAGE_PROBE_FAILED']), 'BRAY');
+  eq('  nor is work the server refused',
+     pr.ownerForReasons(['DEAD_EVENTS']), 'BRAY');
+  eq('  nor is a half-finished app update',
+     pr.ownerForReasons(['MIXED_GENERATION']), 'BRAY');
+
+  /* THE WORST COMPLAINT DECIDES, the same way it decides the headline — so the
+     card's owner and the card's sentence can never describe different
+     problems. DEAD_EVENTS outranks TRUCK_MISMATCH, so this phone is Bray's and
+     the sentence is about the refused work. */
+  eq('the worst complaint decides the owner, not the first one listed',
+     pr.ownerForReasons(['TRUCK_MISMATCH', 'DEAD_EVENTS']), 'BRAY');
+  eq('  and a driverish complaint outranking a technical one keeps it with Lyle',
+     pr.ownerForReasons(['DEAD_EVENTS', 'ROUTE_NOT_DOWNLOADED']), 'LYLE');
+
+  eq('an unrecognised reason does not silently become Bray\u2019s',
+     pr.ownerForReasons(['SOMETHING_NEW']), 'LYLE');
+  eq('  and neither does an empty list', pr.ownerForReasons([]), 'LYLE');
+
+  /* The two card types the endpoint emits land where they should. */
+  eq('the everyday phone card stays with Lyle',
+     m.areaOf('DRIVER_PHONE_NOT_READY'), 'OPERATIONS');
+  eq('the broken-machinery one is maintenance',
+     m.areaOf('DRIVER_PHONE_BROKEN'), 'SYSTEM_MAINTENANCE');
+  eq('  which means it is Bray\u2019s',
+     m.ownerOf({ type: 'DRIVER_PHONE_BROKEN' }).owner, 'BRAY');
+
+  /* AND IT ESCALATES LIKE ANYTHING ELSE. A phone that cannot record deliveries
+     on a day HSF is running is a delivery at stake, not a maintenance ticket. */
+  eq('  unless it is stopping a delivery today',
+     m.ownerOf({ type: 'DRIVER_PHONE_BROKEN', severity: 'CRITICAL',
+                 blocks_delivery: true }).owner, 'OPERATOR');
+}
+
 console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');
 process.exit(failures ? 1 : 0);

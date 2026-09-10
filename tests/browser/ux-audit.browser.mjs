@@ -243,6 +243,34 @@ try {
     await chrome.screenshot('ux-operator-' + screen);
   }
 
+  /* THE SCREENS THIS PASS ADDED (5.0H.78).
+
+     A pixel audit that only ever visits the three tabs proves the three tabs.
+     Each of these is a new page of dense text — a printable packet, a list of
+     phone calls with a sentence each — and dense text at 320 with large type
+     is exactly where a layout breaks. Reached through MORE rather than by
+     poking the router, so a broken route counts as a finding rather than
+     silently auditing an empty screen. */
+  for (const sub of ['packet']) {
+    /* MORE IS A HEADER ACTION, NOT A TAB — deliberately, so the four operating
+       tabs keep the whole bottom bar. Looking for it among the tabs is how a
+       previous version of this walk found nothing. */
+    const reached = await chrome.eval(`(function(){
+      var m = document.getElementById('moreBtn');
+      if (!m) return 'NO_MORE_BUTTON';
+      m.click();
+      var b = document.querySelector('[data-act="more-open"][data-id="${sub}"]');
+      if (!b) return 'NO_ENTRY';
+      b.click(); return 'OPENED';
+    })()`);
+    ok('MORE has a way into ' + sub, reached === 'OPENED', { reached });
+    if (reached !== 'OPENED') continue;
+    await wait(2000);
+    for (const wdt of WIDTHS) await audit('operator', 'more:' + sub, wdt);
+    await chrome.setViewport(390, 844);
+    await chrome.screenshot('ux-operator-' + sub);
+  }
+
   /* ---------------------------------- DRIVER ------------------------------ */
   await chrome.goto(API + '/');
   await wait(1200);
@@ -266,6 +294,48 @@ try {
   for (const wdt of WIDTHS) await audit('driver', 'home', wdt);
   await chrome.setViewport(390, 844);
   await chrome.screenshot('ux-driver-home');
+
+  /* CHECK MY APP (5.0H.78) — a screen a driver reads at seven in the morning
+     in a barn, which makes it exactly the kind of dense list that has to
+     survive 320 and large type. */
+  {
+    /* CHECK MY APP sits on the start-shift checklist and on SET UP THIS PHONE,
+       which is where a driver preparing for Saturday actually is — not on the
+       home screen, whose job is the route. */
+    const reached = await chrome.eval(`(function(){
+      var direct = document.querySelector('[data-act="goto-checkapp"]');
+      if (direct) { direct.click(); return 'OPENED'; }
+      var s = document.querySelector('[data-act="goto-start"]');
+      if (!s) return 'NO_WAY_TO_START';
+      s.click();
+      return 'WENT_TO_START';
+    })()`);
+    if (reached === 'WENT_TO_START') {
+      await wait(1500);
+      const second = await chrome.eval(`(function(){
+        var b = document.querySelector('[data-act="goto-checkapp"]');
+        if (!b) return 'NO_ENTRY';
+        b.click(); return 'OPENED';
+      })()`);
+      ok('the start checklist offers CHECK MY APP', second === 'OPENED', { second });
+      if (second === 'OPENED') {
+        await wait(1500);
+        for (const wdt of WIDTHS) await audit('driver', 'checkapp', wdt);
+        await chrome.setViewport(390, 844);
+        await chrome.screenshot('ux-driver-checkapp');
+      }
+    }
+    /* TWO WAYS IN ARE BOTH FINE: straight from wherever the driver is, or via
+       the start-shift checklist. What would not be fine is neither. */
+    ok('the Driver app has a way into CHECK MY APP',
+       reached === 'OPENED' || reached === 'WENT_TO_START', { reached });
+    if (reached === 'OPENED') {
+      await wait(1500);
+      for (const wdt of WIDTHS) await audit('driver', 'checkapp', wdt);
+      await chrome.setViewport(390, 844);
+      await chrome.screenshot('ux-driver-checkapp');
+    }
+  }
 
   /* ------------------------------- THE VERDICT ---------------------------- */
   console.log('\n== every screen was actually measured ==');

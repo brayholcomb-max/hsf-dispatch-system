@@ -87,6 +87,45 @@ export const REASONS = {
    what verdict the phone put on it. */
 export const DURABILITY_REASONS = ['STORAGE_NOT_PERSISTED'];
 
+/* WHOSE JOB IS THIS PHONE? (5.0H.78)
+ *
+ * 5.0H.72 put every phone problem on Lyle, and gave a good reason: the action
+ * these mostly ask for is "text Conrad and ask him to open HSF once", which is
+ * a conversation with a teenage driver and therefore operations. Bray owns the
+ * machinery that detects it; the conversation it produces is Lyle's.
+ *
+ * That reasoning is right about most of the list and wrong about the rest of
+ * it, and the difference is not technical-vs-not. It is whether a text message
+ * would fix it.
+ *
+ * "Ask them to open HSF with signal" is a text Lyle sends.
+ * "The phone is probably full and cannot record deliveries" is not — no message
+ * to a driver fixes it, and putting it on Lyle's screen gives him a card he can
+ * only forward to Bray. Same for work the server refused, and a queue that
+ * cannot be read: those are HSF failing, not a driver forgetting.
+ *
+ * So the routing is per reason rather than per card. A phone whose worst
+ * complaint Lyle can text about is Lyle's; a phone whose worst complaint needs
+ * somebody to look at the machinery is Bray's.
+ */
+export const BRAY_REASONS = Object.freeze([
+  'QUEUE_CORRUPT',          // work saved on the phone that cannot be read
+  'DEAD_EVENTS',            // work the server refused; it will never send itself
+  'STORAGE_PROBE_FAILED',   // the phone cannot save anything
+  'QUEUE_PROBE_FAILED',
+  'MIXED_GENERATION'        // a half-finished app update; a deploy problem
+]);
+
+/* The worst reason decides, the same way `saysAboutPhone` picks the headline —
+   so the card's owner and the card's sentence can never describe different
+   problems. */
+export function ownerForReasons(reasons) {
+  const known = (reasons || []).filter((r) => REASONS[r]);
+  known.sort((a, b) => REASONS[a].rank - REASONS[b].rank);
+  const worst = known[0];
+  return worst && BRAY_REASONS.indexOf(worst) !== -1 ? 'BRAY' : 'LYLE';
+}
+
 /* How stale a receipt may be before it stops meaning anything. A phone that
    last reported a week ago is not evidence about tomorrow. */
 export const RECEIPT_GOOD_FOR_HOURS = 48;
@@ -259,7 +298,10 @@ export async function phonesNotReady(db, { date, now = Date.now() } = {}) {
         : words.detail,
       action: readyButNotAboutThisRoute
         ? 'Ask them to open HSF once while they have signal.'
-        : words.action
+        : words.action,
+      /* WHO CAN ACTUALLY FIX THIS (5.0H.78). A phone that is merely behind is
+         always a text Lyle sends; only a real machinery complaint is Bray's. */
+      owner: readyButNotAboutThisRoute ? 'LYLE' : ownerForReasons(words.all_reasons || [])
     });
   }
   return out;

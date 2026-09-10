@@ -1107,13 +1107,31 @@
       (sub ? '<p class="sub">' + esc(sub) + '</p>' : '') +
       /* ONE PRIMARY ACTION ON THE SCREEN, NOT ONE PER CARD (5.0H.78).
 
-         The preflight above already names the single next thing and carries the
-         button for it. Rendering the lifecycle's own action underneath gave the
-         screen two equally strong buttons — which `operator-simplified` caught
-         immediately, and rightly: two primary actions is the same as none,
-         because the reader is back to choosing. */
-      (sat.stage_action && !(sat.preflight && sat.preflight.primary_action)
-        ? '<button type="button" class="btn btn--primary btn--big" data-act="stage-go" ' +
+         The preflight above names the single next thing and carries the button
+         for it. Rendering the lifecycle's own action at the same weight gave
+         the screen two equally strong buttons — which `operator-simplified`
+         caught immediately, and rightly: two primary actions is the same as
+         none, because the reader is back to choosing.
+
+         DECIDED HERE, ONCE, AND NEVER CHANGED AFTERWARDS. The first version
+         demoted this button from the preflight's own callback, which made the
+         screen's appearance depend on when a network request landed: the same
+         suite passed alone and failed in the gate, because the machine was
+         slower. A person would have seen the same thing — a big red button that
+         quietly turns grey a second after the screen paints.
+
+         `preflight_available` is on the TODAY payload precisely so this can be
+         known before anything is drawn. The button stays; only its weight
+         moves, because `stage-go` is how every flow opens the day. */
+      /* `btn--big` STAYS EITHER WAY. Only the EMPHASIS moves. Dropping the size
+         with the colour made the day card's control a small quiet button, which
+         is a worse tap target on a phone and stopped being the obvious way in
+         at all — the opposite of the intent, which was only ever that two
+         things should not compete to be the loudest. */
+      (sat.stage_action
+        ? '<button type="button" class="btn btn--big ' +
+            (sat.preflight_available ? 'btn--quiet' : 'btn--primary') +
+            '" data-act="stage-go" ' +
             'data-stage="' + esc(sat.stage) + '">' + esc(sat.stage_action) + '</button>'
         : '') +
       dayDetailHtml(sat) +
@@ -1444,11 +1462,27 @@
             '<p class="sub">Deliveries that go normally stay quiet on purpose.</p>' +
           '</section>';
 
-      /* THE ONE NEXT ACTION GOES FIRST (5.0H.78), above the day's shape and
-         above the driver rows. Everything below it is context for a decision
-         that has already been named. */
-      el('stageBody').innerHTML = preflightHtml(sat && sat.preflight) +
+      /* THE DAY PAINTS FIRST (5.0H.78). The one-next-action card needs a
+         solved route, so it arrives a moment later and slots in above. A
+         screen that appears immediately and fills in one card beats a screen
+         that waits for the optimizer. */
+      el('stageBody').innerHTML = '<div id="preflightBody"></div>' +
         saturdayStageHtml(sat) + driverRowsHtml(sat);
+      if (sat && sat.preflight_available && sat.date) {
+        api('/operator/saturday-preflight?date=' + encodeURIComponent(sat.date))
+          .then(function (r) {
+            var pf = r && r.preflight;
+            if (!pf) return;
+            state.preflight = pf;
+            var box = el('preflightBody');
+            if (box) box.innerHTML = preflightHtml(pf);
+            /* NOTHING ELSE ON THE SCREEN IS TOUCHED. The day card was already
+               drawn with the right emphasis, decided from `preflight_available`
+               before this request was even sent — see saturdayStageHtml(). A
+               callback that restyles a card the person is already looking at is
+               a race with their eye as well as with the test harness. */
+          }).catch(function () { /* the screen is still correct without it */ });
+      }
 
       /* THE BADGE IS THE SERVER'S NUMBER (5.0H.48B, Part 11).
 
@@ -2076,6 +2110,29 @@
                 'money honestly and records no timings, because nobody measured it.</p>' +
               '<button type="button" class="btn btn--ghost btn--sm" data-act="past-delivery" ' +
                 'data-id="' + esc(o.id) + '">RECORD PAST DELIVERY</button>' +
+            '</details>' +
+            /* CANCELLING A DELIVERY IS A THING PEOPLE DO (5.0H.78).
+             *
+             * It has been possible since 5.0H.21 and findable by nobody: you set
+             * the Status dropdown — twelve fields down a form, between
+             * COMPLETED and nothing — to CANCELED, and the software did the
+             * right and rather clever thing with the driver who is already out.
+             * Lyle would never have found it, and asked Bray instead, which is
+             * the exact failure this pass exists to remove.
+             *
+             * Same shape as RECORD PAST DELIVERY above: visible, named in the
+             * words a person would use, behind one tap, and never the easy way
+             * out of a normal day. The reason is asked for because a
+             * cancellation is a thing you will want to explain in November.
+             */
+            '<details class="det" style="margin-top:14px">' +
+              '<summary>This delivery is not happening</summary>' +
+              '<p class="sub" style="margin-top:8px">The customer called it off, or it is ' +
+                'not going out for some other reason. The order stays in the day\u2019s ' +
+                'history so you can see it was booked and that it was called off.</p>' +
+              fieldHtml('o_cancel_why', 'Why (kept on the record)', '') +
+              '<button type="button" class="btn btn--danger btn--sm" data-act="cancel-order" ' +
+                'data-id="' + esc(o.id) + '">CANCEL THIS DELIVERY</button>' +
             '</details>');
 
       var sheet = openSheet({
@@ -2152,7 +2209,9 @@
               if (res.canceled && res.cancellation) {
                 var c = res.cancellation;
                 openInfo(c.driver_already_out
-                  ? 'Cancelled — ' + esc(c.driver_name || 'the driver') + ' is already out'
+                  /* openInfo escapes its own title; esc() here would print
+                     an apostrophe as &#39; in a driver's name. */
+                  ? 'Cancelled — ' + (c.driver_name || 'the driver') + ' is already out'
                   : 'Cancelled',
                   '<p>' + esc(c.what_to_do) + '</p>' +
                   (c.stops_canceled
@@ -6795,7 +6854,23 @@
     }
     if (act === 'go-availability') { state.routeDate = (state.todayData && state.todayData.saturday &&
         state.today.saturday.date) || state.routeDate; return go('routes'); }
-    if (act === 'go-contingency') { return go('routes'); }
+    if (act === 'go-contingency') { return openContingencySheet(); }
+
+    if (act === 'packet-load') {
+      var pd = (val('packetDate') || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(pd)) { toast('Pick a day first'); return; }
+      var box = el('packetBody');
+      if (box) box.innerHTML = '<p class="sub">Building…</p>';
+      return api('/operator/fallback-packet?date=' + encodeURIComponent(pd))
+        .then(function (r) {
+          var b = el('packetBody'); if (b) b.innerHTML = packetHtml(r);
+        }).catch(function (err) {
+          var b = el('packetBody');
+          if (b) b.innerHTML = '<p class="note-inline">Could not build it: ' +
+            esc(err && err.message ? err.message : 'unknown') + '</p>';
+        });
+    }
+    if (act === 'packet-print') { try { window.print(); } catch (e) {} return; }
     if (act === 'recovery-open') return openRecoverySheet(id);
     if (act === 'recovery-move') {
       var to = ((el('recMove') || {}).value || '').trim();
@@ -6858,6 +6933,7 @@
     if (act === 'rec-accept') return decideRecommendation(t, true);
     if (act === 'rec-keep') return decideRecommendation(t, false);
     if (act === 'past-delivery') return openPastDeliverySheet(id);
+    if (act === 'cancel-order') return cancelOrder(id);
     if (act === 'revenue-classify') return openClassifySheet(id);
     if (act === 'legacy-import') return openLegacyImportSheet();
     if (act === 'texts-checked') return markTextsChecked();
@@ -6958,10 +7034,18 @@
     if (act === 'msg-open') {
       var mtype = t.getAttribute('data-mtype');
       return api('/operator/messages-due').then(function (d) {
-        var row = (d.due || []).filter(function (x) {
+        var todo = (d.due || []).filter(function (x) { return x.due_status !== 'SENT'; });
+        var row = todo.filter(function (x) {
           return x.order_id === id && x.type === mtype;
         })[0];
         if (!row) { toast('That message is no longer due'); return renderToday(); }
+        /* THE CARD HE TAPPED STARTS THE RUN (5.0H.78). Opening one message on a
+           Friday with four due used to end at TODAY, and he had to come back
+           and find the next card himself. This request already knows what the
+           others are; the rest of the stack costs nothing extra to queue, and
+           needs no button of its own. */
+        state.msgQueue = todo.filter(function (x) { return x !== row; });
+        state.msgQueueTotal = todo.length;
         openMessageSheet(row);
       }).catch(function (err) { toast('Failed: ' + err.message); });
     }
@@ -7125,10 +7209,10 @@
    * day replans the moment it is saved. */
   function openDriverHoursSheet(driverId) {
     var sat = state.todayData && state.todayData.saturday;
-    var pf = sat && sat.preflight;
+    var pf = state.preflight || null;
     openSheet({ title: 'What did he say?', okLabel: null, body:
       '<p class="sub">The plan has him out until <strong>' +
-        esc((sat && sat.preflight && sat.preflight.finishes_at) || 'the end of the day') +
+        esc((pf && pf.finishes_at) || 'the end of the day') +
         '</strong>.</p>' +
       '<button type="button" class="btn btn--primary btn--big" data-act="hours-allday" ' +
         'data-id="' + esc(driverId) + '">HE CAN WORK THE WHOLE DAY</button>' +
@@ -7140,6 +7224,229 @@
       '<button type="button" class="btn btn--danger" data-act="hours-cannot" ' +
         'data-id="' + esc(driverId) + '">HE CANNOT WORK SATURDAY</button>' +
       '<p class="sub">Saving replans the day straight away.</p>' });
+  }
+
+  /* THE PACKET, RENDERED FOR A PRINTER AND FOR A PERSON HOLDING IT.
+   *
+   * Everything on this page is a fact somebody has to act on with a pen: an
+   * address to drive to, a number to ring, an amount to collect. So nothing is
+   * abbreviated, nothing is behind a tap, and nothing is a colour that a black
+   * and white printer turns into nothing.
+   *
+   * A STOP ALREADY FINISHED IS STILL PRINTED. Dropping it would leave a person
+   * counting customers against the order Sheet and coming up short; it is
+   * marked done instead.
+   */
+  function packetHtml(p) {
+    if (!p) return '';
+    if (p.unavailable) {
+      return '<p class="note-inline">' + esc(p.unavailable) + '</p>';
+    }
+    var out = '<div class="packet">' +
+      '<h2 class="packet-title">Saturday ' + esc(p.date) + '</h2>' +
+      '<p class="sub">' + esc(String(p.stops)) +
+        (p.stops === 1 ? ' delivery' : ' deliveries') +
+        (p.money_expected ? ' · ' + esc(p.money_expected) + ' expected' : '') +
+        '</p>' +
+      (p.barn && p.barn.address
+        ? '<p class="sub">Barn: ' + esc(p.barn.address) + '</p>' : '');
+
+    (p.drivers || []).forEach(function (d) {
+      out += '<div class="packet-driver">' +
+        '<h3>' + esc(d.driver_name || 'Driver') +
+          (d.driver_phone ? ' — ' + esc(d.driver_phone) : '') + '</h3>' +
+        '<p class="sub">' + esc(d.truck_name || 'truck not recorded') + ' · ' +
+          esc(String((d.stops || []).length)) +
+          ((d.stops || []).length === 1 ? ' stop' : ' stops') +
+          (d.loads > 1 ? ' · ' + esc(String(d.loads)) + ' loads' : '') + '</p>';
+
+      (d.stops || []).forEach(function (st) {
+        out += '<div class="packet-stop' + (st.already_done ? ' packet-stop--done' : '') + '">' +
+          '<p class="packet-stop-head"><strong>' + esc(String(st.stop)) + '. ' +
+            esc(st.customer_name || 'Customer') + '</strong>' +
+            (st.load ? '  <span class="sub">load ' + esc(String(st.load)) + '</span>' : '') +
+            (st.already_done ? '  <span class="sub">ALREADY DELIVERED</span>' : '') +
+          '</p>' +
+          (st.address ? '<p>' + esc(st.address) + '</p>' : '') +
+          (st.phone ? '<p>' + esc(st.phone) + '</p>' : '') +
+          '<p>' + esc(st.wood || '') +
+            (st.amount ? '  —  ' + esc(st.amount) : '') +
+            (st.pays_by ? ' (' + esc(st.pays_by) + ')' : '') + '</p>' +
+          (st.promised ? '<p><strong>Promised:</strong> ' + esc(st.promised) + '</p>' : '') +
+          /* MARKED AS A PREDICTION, ALWAYS. On a manual Saturday this is a
+             starting order, not a commitment, and printing it as a time turns
+             every ordinary delay into a broken promise. */
+          (st.planned_arrival
+            ? '<p class="sub">Plan had him there about ' + esc(st.planned_arrival) +
+              ' — not something the customer was told.</p>' : '') +
+          (st.access ? '<p><strong>Access:</strong> ' + esc(st.access) + '</p>' : '') +
+          (st.expected_home ? '<p class="sub">Expected home: ' + esc(st.expected_home) + '</p>' : '') +
+          (st.notes ? '<p class="sub">' + esc(st.notes) + '</p>' : '') +
+          /* SOMEWHERE TO WRITE. The whole point of paper. */
+          '<p class="packet-blank">Delivered ______  Collected ______  Notes ______________</p>' +
+        '</div>';
+      });
+      out += '</div>';
+    });
+
+    out += '<p class="sub packet-foot">Printed from HSF ' + esc(p.generated_at || '') + '. ' +
+      'Anything recorded on paper still has to be entered afterwards — ' +
+      'MORE, then RECORD A MANUAL DAY.</p>' +
+    '</div>' +
+    '<button type="button" class="btn btn--primary btn--big" data-act="packet-print">PRINT THIS</button>';
+    return out;
+  }
+
+  /* WHO DO I CALL? (5.0H.78)
+   *
+   * The one screen in HSF that costs real money to open, so nothing opens it
+   * for you: it solves Saturday once per person on the list. That is why it is
+   * a sheet behind a button rather than a card on TODAY.
+   *
+   * IT DOES NOT TEXT ANYBODY. It produces the sentence Lyle then says on the
+   * phone, and the answer he gets back is recorded through the availability
+   * screen like any other answer. A driver's availability is a thing the driver
+   * states; this sheet has no standing to state it for them.
+   */
+  function openContingencySheet() {
+    var sat = state.todayData && state.todayData.saturday;
+    var date = sat && sat.date;
+    if (!date) return;
+    openSheet({ title: 'Who can I ask?', okLabel: null, body:
+      '<p class="sub">Working out what each phone call would be worth. This takes a few seconds.</p>' +
+      '<div id="contBody"></div>' });
+    api('/operator/contingency?date=' + encodeURIComponent(date)).then(function (r) {
+      var box = el('contBody'); if (!box) return;
+      var c = r && r.contingency;
+      if (!c) {
+        box.innerHTML = '<p class="sub">' +
+          esc((r && r.unavailable) || 'Nothing to compare against yet.') + '</p>';
+        return;
+      }
+      box.innerHTML = contingencyHtml(c);
+    }).catch(function () {
+      var box = el('contBody');
+      /* A FAILED WHAT-IF IS NOT A DAY WITHOUT OPTIONS. Saying "nobody can help"
+         because a request timed out would be the worst sentence on the screen. */
+      if (box) box.innerHTML = '<p class="sub">Could not work that out just now. ' +
+        'Try again, or open Saturday and look at the drivers yourself.</p>';
+    });
+  }
+
+  function contingencyHtml(c) {
+    var out = '';
+    var b = c.base || {};
+
+    out += '<p class="rowcard-title">As it stands</p>' +
+      '<p class="sub">' + esc(String(b.served || 0)) +
+        (b.served === 1 ? ' delivery' : ' deliveries') +
+        (b.deferred ? ', ' + esc(String(b.deferred)) + ' nobody can take' : '') +
+        (b.finish_at ? ' · done about ' + esc(b.finish_at) : '') + '</p>';
+
+    var rescues = c.rescues || [];
+    if (rescues.length) {
+      out += '<hr><p class="rowcard-title">Calls worth making</p>';
+      rescues.forEach(function (s) {
+        out += '<div class="rowcard">' +
+          '<p class="rowcard-title">' + esc(s.driver_name || 'Driver') + '</p>' +
+          '<p class="sub"><strong>' + esc(s.says) + '</strong></p>' +
+          (s.question ? '<p class="sub">Ask: "' + esc(s.question) + '"</p>' : '') +
+          (s.current_answer === 'NOT_ASKED'
+            ? '<p class="sub">He has not been asked yet.</p>'
+            : (s.current_answer === 'NO'
+                ? '<p class="sub">He said no when he was asked.</p>' : '')) +
+          '</div>';
+      });
+      out += '<button type="button" class="btn btn--primary btn--big" ' +
+        'data-act="go-availability">RECORD WHAT HE SAYS</button>';
+    } else {
+      out += '<hr><p class="sub">No phone call would change this day.</p>';
+    }
+
+    var risks = c.risks || [];
+    if (risks.length) {
+      out += '<hr><p class="rowcard-title">If somebody drops out</p>';
+      risks.forEach(function (s) {
+        out += '<p class="sub">' + esc(s.says) + '</p>';
+      });
+    }
+
+    var f = c.staffing_frontier;
+    if (f && f.says) {
+      out += '<hr><p class="rowcard-title">One driver or two</p>' +
+             '<p class="sub">' + esc(f.says) + '</p>';
+    }
+
+    /* NO SILENT TRUNCATION, AND TWO DIFFERENT CUTS SAID SEPARATELY. One is the
+       display cut; the other is people the engine never solved for at all.
+       Reporting only the first would imply the rest were considered and
+       rejected. */
+    if (c.truncated) {
+      out += '<p class="sub">Showing the ' + esc(String((c.scenarios || []).length)) +
+        ' that matter most, out of ' + esc(String(c.scenarios_total)) + '.</p>';
+    }
+    if (c.drivers_not_considered) {
+      out += '<p class="sub">' + esc(String(c.drivers_not_considered)) +
+        ' other ' + (c.drivers_not_considered === 1 ? 'driver was' : 'drivers were') +
+        ' not worked out. Ask them anyway if you want to.</p>';
+    }
+    if (c.no_truck_on_file) {
+      out += '<p class="sub">' + esc(String(c.no_truck_on_file)) +
+        (c.no_truck_on_file === 1 ? ' driver has' : ' drivers have') +
+        ' no truck on file for this day' +
+        ((c.no_truck_examples || []).length
+          ? ' (' + esc((c.no_truck_examples || []).join(', ')) +
+            (c.no_truck_on_file > (c.no_truck_examples || []).length ? ', and others' : '') + ')'
+          : '') +
+        ', so HSF cannot say whether asking would help.</p>';
+    }
+    return out;
+  }
+
+  /* CALLING OFF A DELIVERY, AND SAYING WHAT THAT MEANS FOR THE DRIVER.
+   *
+   * The server has done the hard half of this since 5.0H.21: it cancels the
+   * stop in the same batch as the order, and it works out whether a driver is
+   * already out holding it. This is the half that was missing — a way to reach
+   * it that does not require knowing which dropdown to open.
+   *
+   * IT ASKS ONCE, in the words of the consequence rather than the words of the
+   * database. "Cancel this delivery?" is a question about Saturday; "set status
+   * to CANCELED" is a question about a column.
+   */
+  function cancelOrder(orderId) {
+    var why = (val('o_cancel_why') || '').trim();
+    var o = (state.orders || []).filter(function (x) { return x.id === orderId; })[0];
+    var who = (o && o.customer_name) || 'this customer';
+    openConfirm({
+      title: 'Cancel this delivery?',
+      body: who + ' will not get wood on this day.',
+      detail: 'It stays in the history so you can see it was booked and called off. ' +
+              'This cannot be undone.',
+      danger: true,
+      confirmLabel: 'CANCEL THE DELIVERY'
+    }, function () {
+        if (state.online === false) {
+          toast('OFFLINE — nothing was sent.');
+          return;
+        }
+        return api('/operator/orders/' + orderId, { method: 'PATCH', body: {
+          expected_revision: o ? o.revision : undefined,
+          order_status: 'CANCELED',
+          cancel_reason: why || 'Cancelled'
+        } }).then(function (res) {
+          closeSheet();
+          var c = res && res.cancellation;
+          /* THE DRIVER ALREADY OUT IS THE WHOLE POINT OF SAYING ANYTHING. */
+          openInfo(c && c.driver_already_out
+            ? 'Cancelled \u2014 ' + ((c && c.driver_name) || 'the driver') + ' is already out'
+            : 'Cancelled',
+            '<p>' + esc((c && c.what_to_do) || 'The delivery was called off.') + '</p>');
+          loadOrders();
+        }).catch(function (err) {
+          toast(err && err.message ? err.message : 'That did not save.');
+        });
+    });
   }
 
   /* WHAT HSF OWES THIS CUSTOMER, ON ONE SHEET (5.0H.74).
@@ -8196,6 +8503,7 @@
     { id: 'photos',    title: 'Completion photos', hint: 'What drivers recorded' },
     { id: 'problems',  title: 'Problems', hint: 'Anything still open' },
     { id: 'health',    title: 'System health', hint: 'One screen: is anything wrong?' },
+    { id: 'packet',    title: 'Print Saturday', hint: 'The day on paper, for when the app is not there' },
     { id: 'manualday', title: 'Record a manual day', hint: 'A Saturday HSF did not watch' },
     { id: 'notifs',    title: 'Notifications', hint: 'Get told when a follow-up is due' },
     { id: 'sources',   title: 'Order sources', hint: 'Website and backup form intake' },
@@ -8284,6 +8592,11 @@
        here and nowhere else when something looks wrong, so it must not be buried
        among settings. */
     { title: 'Is anything wrong?', ids: ['health'] },
+    /* SECOND, AND FOR THE SATURDAY THE APP IS NOT THERE (5.0H.78). Printing the
+       day is a Friday-night job and is nobody's idea of a setting, so it does
+       not belong under Data & backup with the exports. It belongs next to the
+       other thing you go to MORE for when you are worried. */
+    { title: 'If the app is not there', ids: ['packet'] },
     { title: 'This phone', ids: ['notifs'] },
     { title: 'Drivers & trucks', ids: ['drivers', 'avail', 'preferred', 'photos', 'preview'] },
     { title: 'Prices', ids: ['standards'] },
@@ -8593,6 +8906,39 @@
      * the iPhone one, where Safari delivers push only to a web app that has
      * been added to the Home Screen. A button that silently does nothing on the
      * owner's own phone is worse than a sentence saying why. */
+    /* SATURDAY ON A PIECE OF PAPER (5.0H.78).
+     *
+     * The failure this is for: Cloudflare unreachable on a Saturday morning,
+     * both apps dark, and the barn — which has no signal on its best day — is
+     * where everybody is standing. Every fact needed to run the day exists only
+     * somewhere nobody can reach.
+     *
+     * So this is the Friday-night printout. It is deliberately not clever; it
+     * is the thing that works when the clever things do not.
+     *
+     * IT PRINTS FROM THE APPROVED ROUTES, never from the plan. The plan is what
+     * HSF would do and it changes every time it is asked. On Saturday morning
+     * the day that is happening is the day the drivers were sent.
+     */
+    if (which === 'packet') {
+      el('main').innerHTML = head +
+        '<section class="card">' +
+          '<p class="sub">Everything a person needs to run Saturday with no app: ' +
+            'who is driving, whose house, in what order, what wood, what they owe ' +
+            'and what they were promised.</p>' +
+          '<p class="note-inline"><strong>Print it on Friday night.</strong> ' +
+            'At the barn on Saturday there is no signal, and a page you meant to ' +
+            'load is a page you do not have.</p>' +
+          '<label class="fld"><span>Which day</span>' +
+            '<input id="packetDate" type="date" value="' +
+              esc(nextSaturday()) + '"></label>' +
+          '<button type="button" class="btn btn--primary btn--big" data-act="packet-load">' +
+            'BUILD THE PAGE</button>' +
+          '<div id="packetBody"></div>' +
+        '</section>';
+      return;
+    }
+
     if (which === 'notifs') {
       var supported = ('Notification' in window) && ('serviceWorker' in navigator) &&
                       ('PushManager' in window);
@@ -9891,6 +10237,36 @@
     return 'ack:' + row.order_id + ':' + row.type;
   }
 
+  /* FRIDAY IS A STACK OF TEXTS, NOT ONE TEXT (5.0H.78)
+   *
+   * Every due message has been a good screen since 5.0H.64: it shows the words,
+   * copies them, opens Messages addressed to the right person, and records what
+   * actually happened. What it has never been is a QUEUE.
+   *
+   * So on a Friday with four deliveries Lyle records one as sent, the sheet
+   * closes, TODAY re-renders, and he has to find the next card — four times,
+   * each time re-reading a screen to work out where he was. That is the exact
+   * shape of work this pass exists to remove: the software knows there are
+   * three more and makes the person keep count.
+   *
+   * The queue changes nothing about the message itself. Same sheet, same words,
+   * same "HSF does not send this". It only knows what comes next.
+   *
+   * NO NEW BUTTON. Tapping any due message on TODAY starts the run — that
+   * request already reads the whole due list, so the rest of the stack costs
+   * nothing to queue, and a "DO ALL FOUR" control would be a second way to
+   * start the same thing on a screen this pass is trying to shorten.
+   */
+  /* WHERE THE PERSON IS IN THE STACK. Only shown when there IS a stack: "1 of
+     1" is a number a person has to read and learn nothing from. */
+  function msgQueuePositionHtml() {
+    var total = state.msgQueueTotal || 0;
+    if (total < 2) return '';
+    var left = (state.msgQueue || []).length;
+    return '<p class="sub">Message ' + esc(String(total - left)) + ' of ' +
+           esc(String(total)) + '.</p>';
+  }
+
   function openMessageSheet(row) {
     var existing = el('msgSheet');
     if (existing) existing.remove();
@@ -9929,6 +10305,7 @@
       '<h2>' + (isAck ? 'Acknowledge the order'
                       : (isUpdate ? 'Tell them it changed'
                                   : 'Tomorrow\u2019s delivery')) + '</h2>' +
+      msgQueuePositionHtml() +
 
       /* WHAT CHANGED, ABOVE THE MESSAGE (5.0H.67). Harlan should never have to
          hold two screens in his head to see why this customer needs a second
@@ -10111,7 +10488,16 @@
            renderToday() unconditionally, which threw an Operator who acknowledged
            from ORDERS back to the home screen and hid the evidence they had just
            created. */
-        setTimeout(function () { box.remove(); render(); }, 900);
+        /* STRAIGHT ON TO THE NEXT ONE. Closing to TODAY after each send is
+           what made a Friday of four texts into four separate searches. */
+        setTimeout(function () {
+          box.remove();
+          var next = (state.msgQueue || []).shift();
+          if (next) { openMessageSheet(next); return; }
+          if (state.msgQueueTotal > 1) toast('That was the last one');
+          state.msgQueueTotal = 0;
+          render();
+        }, 900);
       }).catch(function (err) {
         /* THE RESPONSE MAY HAVE BEEN LOST AFTER THE SERVER COMMITTED.
 
@@ -10144,7 +10530,13 @@
       });
     });
 
-    el('msgClose').addEventListener('click', function () { box.remove(); });
+    /* NOT NOW ENDS THE RUN. Keeping the queue alive would mean the next
+       message opened from somewhere else says "3 of 4" about a stack that was
+       abandoned twenty minutes ago. */
+    el('msgClose').addEventListener('click', function () {
+      state.msgQueue = []; state.msgQueueTotal = 0;
+      box.remove();
+    });
   }
 
   /* 5.0G — one sheet component, and the end of browser prompt().

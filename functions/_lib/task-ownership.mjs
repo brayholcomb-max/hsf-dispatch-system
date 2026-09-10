@@ -90,6 +90,14 @@ const AREA_BY_TYPE = {
      the conversation it produces is operations. */
   DRIVER_PHONE_NOT_READY: AREAS.OPERATIONS,
 
+  /* THE PART OF IT THAT IS NOT A TEXT MESSAGE (5.0H.78). A phone that cannot
+     save anything, that is holding work the server refused, or that is running
+     a half-finished update is not a driver forgetting to open an app. Nothing
+     Lyle can say to Conrad fixes it, and a card he can only forward is a card
+     that teaches him to stop reading his own screen. See BRAY_REASONS in
+     _lib/phone-readiness.mjs for exactly which complaints land here. */
+  DRIVER_PHONE_BROKEN: AREAS.SYSTEM_MAINTENANCE,
+
   /* ---- problems a driver reported from the road: Lyle ----
      These are `exceptions` rows, prefixed PROBLEM_. Access, a cancellation, a
      reload, an order that changed after the route was approved: every one of

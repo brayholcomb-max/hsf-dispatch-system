@@ -220,15 +220,44 @@ export async function dayTravelMatrix(env, db, orders, { syntheticRoad = false }
  * a caller that needs to explain a deferral does not re-derive the policy.
  */
 export async function planDay(db, env, date, { syntheticRoad = false, objective } = {}) {
+  const world = await dayWorld(db, env, date, { syntheticRoad });
+  return { inputs: world.inputs, judgements: world.judgements, matrix: world.matrix,
+           buildFor: world.buildFor,
+           plan: recommendPlan(world.buildFor(objective), { judgements: world.judgements }) };
+}
+
+/* THE DAY, ASSEMBLED ONCE, SOLVABLE MANY TIMES (5.0H.78).
+ *
+ * `planDay` answers one question: what does HSF do with this Saturday? The
+ * contingency engine asks a different KIND of question — what would happen if
+ * one more person said yes, or if the person who said yes fell through — and
+ * answering it means solving the same day five or six times over.
+ *
+ * The expensive part of a solve is not the solver. It is `dayTravelMatrix`,
+ * which is a network request to a mapping provider, and re-issuing it once per
+ * scenario would turn a what-if into a bill. The geography does not change
+ * between scenarios; only who is driving does. So the world — orders,
+ * judgements, roads — is built ONCE, and `planWith` takes the roster as an
+ * argument.
+ *
+ * Everything still goes through `buildOptInput`, so a counterfactual day is
+ * built by exactly the same rules as the real one. A what-if that was assembled
+ * differently from the day it is being compared against would be worse than no
+ * what-if at all. */
+export async function dayWorld(db, env, date, { syntheticRoad = false } = {}) {
   const inputs = await loadInputs(db, date);
   const { std, orders, planDrivers, trucks } = inputs;
   const judgements = await judgeOrders(db, orders, date, commitmentInterval);
   const matrix = await dayTravelMatrix(env, db, orders, { syntheticRoad });
-  const buildFor = (obj) => buildOptInput({
-    orders, drivers: planDrivers, trucks, availability: inputs.availability,
+  const build = (drivers, availability, obj) => buildOptInput({
+    orders, drivers, trucks, availability,
     standards: std, loadPoint: { id: 'barn', name: 'The barn' },
     assumptions: defaultAssumptions(), matrix, judgements, objective: obj
   });
-  return { inputs, judgements, matrix, buildFor,
-           plan: recommendPlan(buildFor(objective), { judgements }) };
+  return {
+    inputs, judgements, matrix,
+    buildFor: (obj) => build(planDrivers, inputs.availability, obj),
+    planWith: (drivers, availability, obj) =>
+      recommendPlan(build(drivers, availability, obj), { judgements })
+  };
 }
