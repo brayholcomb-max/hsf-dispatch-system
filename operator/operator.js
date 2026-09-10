@@ -1013,7 +1013,13 @@
   function preflightHtml(pf) {
     if (!pf || !pf.state || pf.state === 'NOTHING_BOOKED') return '';
     var blocked = (pf.blockers || []).length > 0;
-    return '<section class="card card--stage' + (blocked ? ' card--danger' : '') + '">' +
+    /* ITS OWN CLASS, NOT `card--stage` (5.0H.78).
+
+       The first version reused the day card's class, so every selector that
+       grabs the first `.card--stage` — and several suites do — found this one
+       instead and reported NO_STAGE_CARD. A new card that answers a different
+       question is a different card. */
+    return '<section class="card card--preflight' + (blocked ? ' card--danger' : '') + '">' +
       '<h2>' + esc(pf.headline) + '</h2>' +
       (pf.detail ? '<p class="stage-when">' + esc(pf.detail) + '</p>' : '') +
       (pf.primary_action

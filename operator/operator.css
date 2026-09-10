@@ -1429,3 +1429,8 @@ h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
    because that is where the owner looks for work HSF owes, and it is marked
    apart because it is a promise rather than a sale. */
 .rowcard--recovery { border-left: 4px solid currentColor; }
+
+/* THE ONE NEXT ACTION (5.0H.78). Deliberately not `card--stage`: several
+   readers take the first stage card on the screen, and this answers a
+   different question. */
+.card--preflight { margin-bottom: 0.5rem; }
