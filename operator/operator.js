@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.76';
+  var OPERATOR_BUILD = 'Operator 5.0H.78';
 
   var state = {
     screen: 'today',
@@ -999,6 +999,36 @@
     '</details>';
   }
 
+  /* WHAT DO I DO NOW? (5.0H.78)
+   *
+   * The stage card says where Saturday is in its life. This says whether
+   * anything is stopping it and what the one next action is. It goes first,
+   * and it is the only thing on the card carrying a primary button, because a
+   * screen with three equally strong buttons is a screen that has not decided
+   * anything on the reader's behalf.
+   *
+   * Warnings sit under the action in small text. A warning is worth knowing and
+   * is never worth a button — the moment an unobserved truck capacity looks as
+   * urgent as a driver who cannot finish, both stop being read. */
+  function preflightHtml(pf) {
+    if (!pf || !pf.state || pf.state === 'NOTHING_BOOKED') return '';
+    var blocked = (pf.blockers || []).length > 0;
+    return '<section class="card card--stage' + (blocked ? ' card--danger' : '') + '">' +
+      '<h2>' + esc(pf.headline) + '</h2>' +
+      (pf.detail ? '<p class="stage-when">' + esc(pf.detail) + '</p>' : '') +
+      (pf.primary_action
+        ? '<button type="button" class="btn btn--primary btn--big" data-act="' +
+            esc(pf.primary_action.act) + '"' +
+            (pf.primary_action.id ? ' data-id="' + esc(pf.primary_action.id) + '"' : '') +
+          '>' + esc(pf.primary_action.label) + '</button>'
+        : '') +
+      (pf.blockers || []).slice(1).map(function (b) {
+        return '<p class="sub">' + esc(b.says) + '</p>'; }).join('') +
+      (pf.warnings || []).map(function (w) {
+        return '<p class="sub">' + esc(w.says) + '</p>'; }).join('') +
+    '</section>';
+  }
+
   function saturdayStageHtml(sat) {
     if (!sat) return '';
 
@@ -1401,7 +1431,11 @@
             '<p class="sub">Deliveries that go normally stay quiet on purpose.</p>' +
           '</section>';
 
-      el('stageBody').innerHTML = saturdayStageHtml(sat) + driverRowsHtml(sat);
+      /* THE ONE NEXT ACTION GOES FIRST (5.0H.78), above the day's shape and
+         above the driver rows. Everything below it is context for a decision
+         that has already been named. */
+      el('stageBody').innerHTML = preflightHtml(sat && sat.preflight) +
+        saturdayStageHtml(sat) + driverRowsHtml(sat);
 
       /* THE BADGE IS THE SERVER'S NUMBER (5.0H.48B, Part 11).
 
@@ -6728,6 +6762,27 @@
     if (act === 'order-tab') { state.orderTab = id; renderOrders(); return; }
     if (act === 'add-revenue') return openRevenueSheet();
     if (act === 'add-expense') return openExpenseSheet();
+    if (act === 'driver-hours') return openDriverHoursSheet(id);
+    if (act === 'hours-allday' || act === 'hours-by' || act === 'hours-cannot') {
+      var day = (state.todayData && state.todayData.saturday && state.today.saturday.date) ||
+                state.routeDate;
+      var body = { date: day, driver_id: id };
+      if (act === 'hours-cannot') { body.response = 'NO'; }
+      else if (act === 'hours-allday') { body.response = 'YES'; body.must_be_done_by = ''; }
+      else {
+        var by = ((el('hoursBy') || {}).value || '').trim();
+        if (!by) { toast('Pick a time first.'); return; }
+        body.response = 'YES'; body.must_be_done_by = by;
+      }
+      return api('/operator/availability', { method: 'POST', body: body })
+        .then(function (r) {
+          toast((r && r.says) || 'Recorded.');
+          closeSheet(); render();
+        }).catch(function (e) { toast((e && e.message) || 'That did not save.'); });
+    }
+    if (act === 'go-availability') { state.routeDate = (state.todayData && state.todayData.saturday &&
+        state.today.saturday.date) || state.routeDate; return go('routes'); }
+    if (act === 'go-contingency') { return go('routes'); }
     if (act === 'recovery-open') return openRecoverySheet(id);
     if (act === 'recovery-move') {
       var to = ((el('recMove') || {}).value || '').trim();
@@ -7046,6 +7101,34 @@
      below the headline is there because something needs reconciling; on a clean
      week it is short.
      --------------------------------------------------------------------------- */
+  /* HOW LONG CAN HE ACTUALLY WORK? (5.0H.78)
+   *
+   * Three answers, because there are three answers. He said yes to Saturday,
+   * which is not the same as yes to a nine and a half hour Saturday, and until
+   * somebody asks him HSF must not assume either way.
+   *
+   * No schedule form. No advanced settings. The middle option writes the
+   * canonical hard-end fields the optimizer has honoured since 0038, and the
+   * day replans the moment it is saved. */
+  function openDriverHoursSheet(driverId) {
+    var sat = state.todayData && state.todayData.saturday;
+    var pf = sat && sat.preflight;
+    openSheet({ title: 'What did he say?', okLabel: null, body:
+      '<p class="sub">The plan has him out until <strong>' +
+        esc((sat && sat.preflight && sat.preflight.finishes_at) || 'the end of the day') +
+        '</strong>.</p>' +
+      '<button type="button" class="btn btn--primary btn--big" data-act="hours-allday" ' +
+        'data-id="' + esc(driverId) + '">HE CAN WORK THE WHOLE DAY</button>' +
+      '<label class="fld"><span>Or he has to be done by</span>' +
+        '<input id="hoursBy" type="time"></label>' +
+      '<button type="button" class="btn btn--quiet" data-act="hours-by" ' +
+        'data-id="' + esc(driverId) + '">SAVE THAT TIME</button>' +
+      '<hr>' +
+      '<button type="button" class="btn btn--danger" data-act="hours-cannot" ' +
+        'data-id="' + esc(driverId) + '">HE CANNOT WORK SATURDAY</button>' +
+      '<p class="sub">Saving replans the day straight away.</p>' });
+  }
+
   /* WHAT HSF OWES THIS CUSTOMER, ON ONE SHEET (5.0H.74).
 
      The row has been tappable since 5.0H.73 and nothing happened when you

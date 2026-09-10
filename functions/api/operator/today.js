@@ -13,6 +13,8 @@ import { handler, ok, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { assignOwnership, isMine, OWNERS } from '../../_lib/task-ownership.mjs';
 import { backOfficeNeeds } from '../../_lib/back-office.mjs';
+import { preflightFrom } from '../../_lib/saturday-preflight.mjs';
+import { planDay } from '../../_lib/day-inputs.mjs';
 import { dollarStringFromCents } from '../../_lib/db.mjs';
 import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
 import { customerMessagesDue } from '../../_lib/messages.mjs';
@@ -890,6 +892,24 @@ export const onRequestGet = handler(async (context) => {
 
      RUNNING requires somebody to actually be working, which since Phase 3 is a
      server fact and not a guess — see functions/_lib/work-state.mjs. */
+  /* THE PLAN AS IT STANDS, read only when there is something to plan. It is
+     the only way to know how long the day actually is, and therefore whether
+     anybody has agreed to work it. A planner that cannot answer must not stop
+     TODAY from loading. */
+  let satPlan = null, satAvailRows = [];
+  if (sOrders) {
+    try {
+      const pd = await planDay(db, context.env, satDate, {});
+      satPlan = pd && pd.plan;
+    } catch { satPlan = null; }
+    try {
+      const { results = [] } = await db.prepare(
+        `SELECT driver_id, response, estimated_end, end_is_hard
+           FROM driver_availability WHERE delivery_date = ?`).bind(satDate).all();
+      satAvailRows = results;
+    } catch { satAvailRows = []; }
+  }
+
   let stage, stageAction, stageLabel;
   if (sStops && sDone >= sStops && sRoutes && sApproved >= sRoutes) {
     stage = sOwed > 0 ? 'CLOSE_MONEY' : 'DONE';
@@ -926,6 +946,19 @@ export const onRequestGet = handler(async (context) => {
     stageLabel = 'Nobody has said they can drive yet';
     stageAction = "WHO'S DRIVING?";
   }
+
+  const preflight = preflightFrom({
+    date: satDate,
+    orders: sOrders,
+    sales: Number((satOrders && satOrders.sales) || 0),
+    makeGoods: Number((satOrders && satOrders.make_goods) || 0),
+    availableDrivers: sAvail,
+    plan: satPlan,
+    routes: sRoutes,
+    approvedRoutes: sApproved,
+    availabilityRows: satAvailRows,
+    phoneExceptions: []
+  });
 
   /* HOW THE DAY IS ACTUALLY GOING (5.0H.44).
      
@@ -1007,6 +1040,11 @@ export const onRequestGet = handler(async (context) => {
     stage_label: stageLabel,
     stage_action: stageAction,
     orders: sOrders,
+    /* WHAT DO I DO NOW? (5.0H.78) The stage above says where the day is in its
+       life. This says whether anything is stopping it and what the one next
+       action is — which on 12 September is "check Alton can work until half
+       past five", a question no screen was asking. */
+    preflight,
     /* Named for what they are. `orders` stays for every existing reader. */
     deliveries: sOrders,
     sales: Number((satOrders && satOrders.sales) || 0),
