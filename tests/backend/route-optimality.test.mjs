@@ -192,12 +192,24 @@ const tooShort = runCase('window shorter than the delivery', makeInput({
    2. THE ORACLE MUST BE ABLE TO BEAT A BAD PLAN
    Otherwise it proves nothing.
    ====================================================================== */
-console.log('\n== the shape of the real Saturday: three Juniors and a make-good ==');
+console.log('\n== SYNTHETIC ORACLE: the SHAPE of the real Saturday, on grid geography ==');
 {
-  /* 5.0H.76, Phase 14. 5.0H.75 said no exact four-stop oracle had been run
-     against the real day. This is that day's SHAPE — three paid Juniors and a
-     complimentary 220-piece make-good on a 2.65 JE truck, which forces a
-     reload — measured against every feasible plan rather than trusted.
+  /* WHAT THIS PROVES, AND WHAT IT DOES NOT (corrected in 5.0H.77).
+     
+     5.0H.76 reported this case as proving the real Saturday route was
+     "provably optimal". It does not. The geography below is a synthetic
+     coordinate grid — sqrt(dx² + dy²) × 3 + 4 — not the road times HSF
+     actually plans against, and real geography is the thing route optimization
+     optimizes.
+     
+     What it DOES prove is worth having: the solver is exact on a
+     representative four-stop SHAPE — three paid Juniors and a complimentary
+     220-piece make-good on a 2.65 JE truck, which forces a reload. That is a
+     solver differential test.
+     
+     The real day is checked separately and ephemerally by
+     `scripts/real-day-oracle.mjs`, against the production planner's own
+     matrix. The two must never again be reported as the same thing.
 
      The piece count is converted the way production converts it: divided by
      the ACTIVE Junior standard. Nothing here hard-codes 1.0476. */
@@ -242,7 +254,7 @@ console.log('\n== the shape of the real Saturday: three Juniors and a make-good 
      { total: Math.round((3 + je) * 1000) / 1000, capacity: 2.65 });
 }
 
-console.log('\n== and a second driver is not automatically better ==');
+console.log('\n== SYNTHETIC ORACLE: a second driver is not automatically better ==');
 {
   /* PHASE 15. Two drivers finish sooner and cost more, or they do not. The
      owner should be shown the trade rather than told that more drivers is
