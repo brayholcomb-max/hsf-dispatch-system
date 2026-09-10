@@ -43,7 +43,13 @@ export const onRequestGet = handler(async (context) => {
      calling it the matrix would hand the oracle an easier day than the one the
      planner solved, so every departure bucket is returned. */
   const n = matrix && matrix.size ? matrix.size : 0;
-  const buckets = (matrix && matrix.buckets) ? [...matrix.buckets] : [8 * 60];
+  /* A MATRIX WITH NO BUCKETS IS NOT A MATRIX WITH NO TIMES. The real-road
+     provider is not traffic-aware today, so it samples once and reports an
+     EMPTY bucket list — and mapping over that produced a cube with no planes
+     at all, which is how a diagnostic ends up describing a day with no roads
+     in it. One bucket is the honest reading of "the same at any hour". */
+  const buckets = (matrix && matrix.buckets && matrix.buckets.length)
+    ? [...matrix.buckets] : [8 * 60];
   const minutes = buckets.map((depart) => {
     const plane = [];
     for (let i = 0; i < n; i++) {

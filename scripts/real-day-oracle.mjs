@@ -59,7 +59,8 @@ if (!body.stops.length) { console.log('\nnothing planned on that day.\n'); proce
    THE MATRIX IS TIME-DEPENDENT and is rebuilt as one, by nearest departure
    bucket, exactly as production reads it. Collapsing it to a single hour would
    hand the oracle an easier day than the planner actually solved. */
-const B = body.travel.buckets || [480];
+const B = (body.travel.buckets && body.travel.buckets.length)
+  ? body.travel.buckets : [480];
 const CUBE = body.travel.minutes;
 const MILES = body.travel.miles;
 const bucketFor = (departAt) => {
