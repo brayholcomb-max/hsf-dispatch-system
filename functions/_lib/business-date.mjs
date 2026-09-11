@@ -87,6 +87,19 @@ export function businessMinutes(instant = Date.now()) {
   } catch { return null; }
 }
 
+/* THE CLOCK TIME IN GEORGIA AS "HH:MM", for comparing with a stored setting
+   like `day_before_send_by: '18:00'` (5.0H.79G).
+
+   `messages.mjs` compared that setting with `new Date().toTimeString()`, which
+   on a Worker is UTC. From about 2 PM on a Friday every day-before card read
+   OVERDUE, and after 5:15 PM they told the owner to send Saturday's texts
+   "first thing tomorrow morning" — the evening he was meant to send them. */
+export function businessHHMM(instant = Date.now()) {
+  const m = businessMinutes(instant);
+  if (m === null) return null;
+  return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+}
+
 /* THE CLOCK TIME IN GEORGIA, IN WORDS. "9:34 AM".
 
    Added in 5.0H.62 because `driver-reminder.mjs` needed to tell a driver what

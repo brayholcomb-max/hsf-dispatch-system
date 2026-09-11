@@ -61,9 +61,15 @@ function finishMinutes(assignment) {
 /* ---------------------------------------------------------------------------
    THE ANSWER
    --------------------------------------------------------------------------- */
+/* The same minute as "17:42", the shape an availability end time is stored in,
+   so the answer to the question can be recorded as the time it asked about. */
+const hhmm24 = (mins) => Number.isFinite(mins)
+  ? String(Math.floor(mins / 60) % 24).padStart(2, '0') + ':' + String(Math.round(mins % 60)).padStart(2, '0')
+  : null;
+
 export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers,
                                 plan, routes, approvedRoutes, availabilityRows,
-                                phoneExceptions } = {}) {
+                                phoneExceptions, textsOwed } = {}) {
   const blockers = [], warnings = [];
   const assignments = (plan && plan.assignments) || [];
   const a = assignments[0] || null;
@@ -136,18 +142,25 @@ export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers
   const unconfirmed = [];
   for (const asn of assignments) {
     const av = byDriver.get(asn.driver_id);
-    const hardEnd = av && (av.end_is_hard === 1 || av.end_is_hard === true)
-      ? parseClock(av.estimated_end) : null;
+    const end = av ? parseClock(av.estimated_end) : null;
+    const hardEnd = av && (av.end_is_hard === 1 || av.end_is_hard === true) ? end : null;
     const finish = finishMinutes(asn);
+    /* AN ANSWER THAT COVERS THE ROUTE IS AN ANSWER (5.0H.79G). "He can work the
+       whole day" is recorded as his expected end at the route's finish plus the
+       buffer this question asks about — an estimate, never a limit. Only a hard
+       end counted before, so that answer could be given and never be heard, and
+       TODAY went on asking the question Lyle had just answered. */
+    const covered = end !== null && finish !== null && end >= finish;
     if (hardEnd !== null && finish !== null && finish > hardEnd) {
       blockers.push({ code: 'PAST_HARD_END', driver_id: asn.driver_id,
         driver_name: asn.driver_name,
         says: (asn.driver_name || 'The driver') + ' has to be done by ' +
               hhmm(hardEnd) + ' and this route runs to ' + asn.finishes + '.',
         over_by_minutes: finish - hardEnd });
-    } else if (hardEnd === null && finish !== null && paidMinutes >= LONG_DAY_MINUTES) {
+    } else if (hardEnd === null && finish !== null && paidMinutes >= LONG_DAY_MINUTES && !covered) {
       unconfirmed.push({ driver_id: asn.driver_id, driver_name: asn.driver_name,
-        finishes: asn.finishes, confirm_by: hhmm(finish + CONFIRM_BUFFER_MINUTES) });
+        finishes: asn.finishes, confirm_by: hhmm(finish + CONFIRM_BUFFER_MINUTES),
+        until: hhmm24(finish + CONFIRM_BUFFER_MINUTES) });
     }
   }
 
@@ -159,16 +172,9 @@ export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers
       { label: 'SEE WHAT WOULD FIX IT', act: 'go-contingency' });
   }
 
-  if (unconfirmed.length) {
-    const u = unconfirmed[0];
-    return answer('NEEDS_DRIVER_CONFIRMATION',
-      deliveries(shape.deliveries) + ' · ' + shape.starts_at + ' to ' + shape.finishes_at,
-      'Check ' + (u.driver_name || 'the driver') + ' can work until about ' +
-        u.confirm_by + '. He said yes to Saturday, not to a nine hour one.',
-      { label: 'RECORD HIS ANSWER', act: 'driver-hours', id: u.driver_id });
-  }
-
-  if (blockers.length) {
+  /* An unanswered hours question is still the first thing said (5.0H.78): it is
+     answered below, as the first of the things Saturday needs. */
+  if (!unconfirmed.length && blockers.length) {
     /* A CUSTOMER NOBODY CAN TAKE IS A STAFFING QUESTION, NOT A ROUTING ONE
        (5.0H.78).
 
@@ -201,15 +207,60 @@ export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers
   }
 
   const approved = Number(approvedRoutes || 0), total = Number(routes || 0);
-  if (total && approved >= total) {
-    return answer('SENT', "Saturday is on the driver's phone.",
-      deliveries(shape.deliveries) + ' · ' + shape.starts_at + ' to ' + shape.finishes_at,
-      { label: 'SEE SATURDAY', act: 'go-routes' });
+  const sent = total > 0 && approved >= total;
+  const textsKnown = textsOwed !== null && textsOwed !== undefined &&
+    Number.isFinite(Number(textsOwed));
+  const owed = textsKnown ? Number(textsOwed) : 0;
+  const dayLine = deliveries(shape.deliveries) + ' · ' + shape.sales + ' paid' +
+    (shape.make_goods ? ' and ' + shape.make_goods + ' make-good' : '') +
+    ' · ' + shape.starts_at + ' to ' + shape.finishes_at + '.';
+
+  /* SATURDAY NEEDS N THINGS, OR SATURDAY IS READY TONIGHT (5.0H.79G).
+   *
+   * The owner's requirement for Friday is "all routes planned today", and the
+   * card used to stop at "sent" — silent about the four customers still owed a
+   * time tonight, and claiming the route was "on the driver's phone", which is
+   * the phone's fact to report, not the server's. So Friday is a short list of
+   * the things a person still has to do, in the order they have to happen, and
+   * it ends in one sentence only when the list is empty. One button: the first
+   * thing. The rest are said, not buttoned. */
+  const things = [];
+  if (unconfirmed.length) {
+    const u = unconfirmed[0];
+    things.push({ code: 'DRIVER_HOURS',
+      says: 'Check ' + (u.driver_name || 'the driver') + ' can work until about ' +
+        u.confirm_by + '. He said yes to Saturday, not to a nine hour one.',
+      action: { label: 'RECORD HIS ANSWER', act: 'driver-hours', id: u.driver_id,
+                until: u.until } });
+  }
+  if (!sent) {
+    things.push({ code: 'SEND_ROUTE',
+      says: 'Look over the stop order, then approve and send it.',
+      action: { label: 'REVIEW & SEND SATURDAY', act: 'go-routes', date } });
+  } else if (owed > 0) {
+    things.push({ code: 'CUSTOMER_TEXTS',
+      says: 'Send the ' + owed + ' customer ' + (owed === 1 ? 'text' : 'texts') +
+        '. Each gives a general time and says a more precise time comes tomorrow.',
+      action: { label: 'SEND THE TEXTS', act: 'texts-open', date } });
   }
 
-  return answer('READY_TO_SEND', 'Saturday is ready.',
-    deliveries(shape.deliveries) + ' · ' + shape.sales + ' paid' +
-      (shape.make_goods ? ' and ' + shape.make_goods + ' make-good' : '') +
-      ' · ' + shape.starts_at + ' to ' + shape.finishes_at,
-    { label: 'REVIEW & SEND SATURDAY', act: 'go-routes' });
+  if (things.length) {
+    const n = things.length;
+    const state = unconfirmed.length ? 'NEEDS_DRIVER_CONFIRMATION'
+      : (!sent ? 'READY_TO_SEND' : 'NEEDS_TEXTS');
+    return { ...answer(state, 'Saturday needs ' + n + (n === 1 ? ' thing.' : ' things.'),
+      state === 'READY_TO_SEND' ? dayLine + ' ' + things[0].says : things[0].says,
+      things[0].action), things };
+  }
+
+  /* NOTHING LEFT FOR TONIGHT. "Sent", never "on his phone": whether the phone
+     has it is the phone's to say, and TODAY says so separately when it has not.
+     A texts count that could not be read is not "none owed". */
+  if (!textsKnown) {
+    return answer('SENT', 'Saturday is sent to the driver.',
+      dayLine + ' Check TODAY for the customer texts.',
+      { label: 'SEE SATURDAY', act: 'go-routes', date });
+  }
+  return { ...answer('SENT', 'Saturday is ready tonight.', 'Sent to the driver. ' + dayLine,
+    { label: 'SEE SATURDAY', act: 'go-routes', date }), things };
 }

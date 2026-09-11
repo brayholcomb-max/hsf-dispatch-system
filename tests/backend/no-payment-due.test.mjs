@@ -164,6 +164,23 @@ console.log('\n== the frozen snapshot carries it too ==');
   }
 }
 
+console.log('\n== the paper packet says it too (5.0H.79G) ==');
+{
+  /* THE MANUAL FALLBACK IS THE SAME AUTHORITY. It printed "$0.00" beside a
+     payment method for a stop the phone correctly said owed nothing. */
+  const r = await req('/api/operator/fallback-packet?date=' + DAY);
+  const all = ((r.data && r.data.drivers) || []).flatMap((d) => d.stops || []);
+  const noPay = all.filter((s) => s.amount === 'NO PAYMENT DUE');
+  eq('exactly one stop on the packet owes nothing', noPay.length, 1,
+     all.map((s) => s.amount));
+  ok('  and it says not to collect', !!noPay[0] && noPay[0].collect === false, noPay[0]);
+  ok('  with no payment method printed', !!noPay[0] && !noPay[0].pays_by, noPay[0]);
+  const zeroButOwed = all.filter((s) => s.amount === '$0.00');
+  ok('the uncounted custom order is still something to collect',
+     zeroButOwed.length === 1 && zeroButOwed[0].collect === true,
+     all.map((s) => [s.amount, s.collect]));
+}
+
 console.log('\n== a route approved before this release still behaves ==');
 {
   /* An older route's snapshot has no payment_obligation at all. The endpoint

@@ -175,12 +175,15 @@ console.log('\n== a plan that cannot keep its promises is a blocker ==');
      { state: windowOnly.state, act: windowOnly.primary_action });
 }
 
-console.log('\n== once it is on his phone it says so ==');
+console.log('\n== once it is sent it says so, and no more than it knows ==');
 {
-  const p = longDay({ routes: 1, approvedRoutes: 1,
+  /* 5.0H.79G: "on the driver's phone" was a claim only the phone can make.
+     Sent, with no texts owed, is ready tonight. */
+  const p = longDay({ routes: 1, approvedRoutes: 1, textsOwed: 0,
     availabilityRows: [{ driver_id: 'd1', response: 'YES', estimated_end: '18:00', end_is_hard: 1 }] });
   eq('the day is sent', p.state, 'SENT');
-  ok('  and says where it is', /on the driver's phone/.test(p.headline), p.headline);
+  eq('  and nothing is left for tonight', p.headline, 'Saturday is ready tonight.');
+  ok('  without claiming the phone has it', !/phone/.test(p.headline), p.headline);
 }
 
 console.log('\n== there is always exactly one primary action ==');

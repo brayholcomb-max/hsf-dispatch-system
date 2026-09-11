@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.79';
+  var OPERATOR_BUILD = 'Operator 5.0H.79G';
 
   var state = {
     screen: 'today',
@@ -1026,8 +1026,16 @@
         ? '<button type="button" class="btn btn--primary btn--big" data-act="' +
             esc(pf.primary_action.act) + '"' +
             (pf.primary_action.id ? ' data-id="' + esc(pf.primary_action.id) + '"' : '') +
+            /* THE DAY IT IS ABOUT (5.0H.79G). Without it, go-routes opened
+               whichever day ROUTES last showed. */
+            (pf.primary_action.date ? ' data-date="' + esc(pf.primary_action.date) + '"' : '') +
+            (pf.primary_action.until ? ' data-until="' + esc(pf.primary_action.until) + '"' : '') +
           '>' + esc(pf.primary_action.label) + '</button>'
         : '') +
+      /* THE OTHER THINGS SATURDAY NEEDS (5.0H.79G), said in order. Only the
+         first has a button. */
+      (pf.things || []).slice(1).map(function (x) {
+        return '<p class="sub">Then: ' + esc(x.says) + '</p>'; }).join('') +
       (pf.blockers || []).slice(1).map(function (b) {
         return '<p class="sub">' + esc(b.says) + '</p>'; }).join('') +
       (pf.warnings || []).map(function (w) {
@@ -1572,7 +1580,8 @@
          offers no way to release them. The way is approving tomorrow's route,
          which is on the ROUTES screen. */
       actions = '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--primary" data-act="go-routes">' +
+          '<button type="button" class="btn btn--primary" data-act="go-routes"' +
+            (nx.delivery_date ? ' data-date="' + esc(nx.delivery_date) + '"' : '') + '>' +
             'PLAN TOMORROW</button>' +
         '</div>';
     } else if (nx.type === 'CHECK_TEXTS') {
@@ -6939,11 +6948,20 @@
     if (act === 'add-expense') return openExpenseSheet();
     if (act === 'driver-hours') return openDriverHoursSheet(id);
     if (act === 'hours-allday' || act === 'hours-by' || act === 'hours-cannot') {
-      var day = (state.todayData && state.todayData.saturday && state.today.saturday.date) ||
+      /* `state.todayData`, NOT `state.today` (5.0H.79G). `state.today` is never
+         set, so all three answers threw here and nothing was ever saved. */
+      var day = (state.todayData && state.todayData.saturday && state.todayData.saturday.date) ||
                 state.routeDate;
       var body = { date: day, driver_id: id };
       if (act === 'hours-cannot') { body.response = 'NO'; }
-      else if (act === 'hours-allday') { body.response = 'YES'; body.must_be_done_by = ''; }
+      else if (act === 'hours-allday') {
+        body.response = 'YES'; body.must_be_done_by = '';
+        /* "THE WHOLE DAY" MEANS THIS ROUTE'S DAY (5.0H.79G): recorded as his
+           expected end at the finish the question asked about, never as a hard
+           limit. Recorded as nothing, the question could not be answered. */
+        var until = t.getAttribute('data-until');
+        if (until) body.estimated_end = until;
+      }
       else {
         var by = ((el('hoursBy') || {}).value || '').trim();
         if (!by) { toast('Pick a time first.'); return; }
@@ -6955,8 +6973,13 @@
           closeSheet(); render();
         }).catch(function (e) { toast((e && e.message) || 'That did not save.'); });
     }
-    if (act === 'go-availability') { state.routeDate = (state.todayData && state.todayData.saturday &&
-        state.today.saturday.date) || state.routeDate; return go('routes'); }
+    if (act === 'go-availability') {
+      /* Same `state.today` crash as the hours sheet (5.0H.79G); and the date goes
+         through the one writer, as `stage-go` does. */
+      var gad = state.todayData && state.todayData.saturday && state.todayData.saturday.date;
+      if (gad) adoptRouteDate(gad);
+      return go('routes');
+    }
     if (act === 'go-contingency') { return openContingencySheet(); }
 
     if (act === 'packet-load') {
@@ -7041,7 +7064,30 @@
     if (act === 'legacy-import') return openLegacyImportSheet();
     if (act === 'texts-checked') return markTextsChecked();
     if (act === 'go-avail') { state.screen = 'more:avail'; render(); return; }
-    if (act === 'go-routes') { state.screen = 'routes'; render(); return; }
+    if (act === 'go-routes') {
+      /* THE DAY THE BUTTON IS ABOUT (5.0H.79G). PLAN TOMORROW and the Saturday
+         card opened ROUTES on whichever day it last showed. A button that knows
+         its day says so; one that does not keeps the old behaviour. */
+      var grd = t.getAttribute('data-date');
+      if (grd) adoptRouteDate(grd);
+      state.screen = 'routes'; render(); return;
+    }
+    /* SEND THE TEXTS (5.0H.79G) — the Saturday card's way into the same send
+       queue a message card starts, holding only that day's texts, so "1 of 4"
+       means the four customers that day. */
+    if (act === 'texts-open') {
+      var tdate = t.getAttribute('data-date');
+      return api('/operator/messages-due').then(function (d) {
+        var todo = (d.due || []).filter(function (x) {
+          return x.due_status !== 'SENT' && /^DAY_BEFORE/.test(String(x.kind || '')) &&
+            (!tdate || x.delivery_date === tdate);
+        });
+        if (!todo.length) { toast('No customer texts are due for that day'); return renderToday(); }
+        state.msgQueue = todo.slice(1);
+        state.msgQueueTotal = todo.length;
+        openMessageSheet(todo[0]);
+      }).catch(function (err) { toast('Failed: ' + err.message); });
+    }
     if (act === 'go-money') { state.screen = 'money'; render(); return; }
     if (act === 'go-today') { state.screen = 'today'; render(); return; }
     if (act === 'msg-handled') return openAlreadyHandledSheet(id, t.getAttribute('data-mtype'));
@@ -7313,12 +7359,18 @@
   function openDriverHoursSheet(driverId) {
     var sat = state.todayData && state.todayData.saturday;
     var pf = state.preflight || null;
+    /* THE TIME THE QUESTION ASKED ABOUT (5.0H.79G), so "the whole day" is saved
+       as an answer to it rather than as nothing. */
+    var hoursThing = pf && (pf.things || []).filter(function (x) {
+      return x.code === 'DRIVER_HOURS' && x.action && x.action.id === driverId; })[0];
+    var until = hoursThing ? hoursThing.action.until : '';
     openSheet({ title: 'What did he say?', okLabel: null, body:
       '<p class="sub">The plan has him out until <strong>' +
         esc((pf && pf.finishes_at) || 'the end of the day') +
         '</strong>.</p>' +
       '<button type="button" class="btn btn--primary btn--big" data-act="hours-allday" ' +
-        'data-id="' + esc(driverId) + '">HE CAN WORK THE WHOLE DAY</button>' +
+        'data-id="' + esc(driverId) + '"' +
+        (until ? ' data-until="' + esc(until) + '"' : '') + '>HE CAN WORK THE WHOLE DAY</button>' +
       '<label class="fld"><span>Or he has to be done by</span>' +
         '<input id="hoursBy" type="time"></label>' +
       '<button type="button" class="btn btn--quiet" data-act="hours-by" ' +
@@ -7363,25 +7415,39 @@
           ((d.stops || []).length === 1 ? ' stop' : ' stops') +
           (d.loads > 1 ? ' · ' + esc(String(d.loads)) + ' loads' : '') + '</p>';
 
+      /* THE RELOAD, WHERE IT HAPPENS (5.0H.79G). A two-load day printed as one
+         list, so the trip back to the barn was a surprise on paper too. */
+      var lastLoad = null;
       (d.stops || []).forEach(function (st) {
+        if (d.loads > 1 && st.load && st.load !== lastLoad) {
+          out += '<p class="packet-reload"><strong>' +
+            (lastLoad === null ? 'LOAD ' + esc(String(st.load))
+              : 'BACK TO THE BARN. RELOAD. LOAD ' + esc(String(st.load))) +
+            '</strong></p>';
+          lastLoad = st.load;
+        }
         out += '<div class="packet-stop' + (st.already_done ? ' packet-stop--done' : '') + '">' +
           '<p class="packet-stop-head"><strong>' + esc(String(st.stop)) + '. ' +
             esc(st.customer_name || 'Customer') + '</strong>' +
             (st.load ? '  <span class="sub">load ' + esc(String(st.load)) + '</span>' : '') +
+            (st.make_good ? '  <span class="sub">MAKE-GOOD</span>' : '') +
             (st.already_done ? '  <span class="sub">ALREADY DELIVERED</span>' : '') +
           '</p>' +
           (st.address ? '<p>' + esc(st.address) + '</p>' : '') +
           (st.phone ? '<p>' + esc(st.phone) + '</p>' : '') +
           '<p>' + esc(st.wood || '') +
-            (st.amount ? '  —  ' + esc(st.amount) : '') +
-            (st.pays_by ? ' (' + esc(st.pays_by) + ')' : '') + '</p>' +
+            (st.collect !== false && st.amount ? '  —  ' + esc(st.amount) : '') +
+            (st.collect !== false && st.pays_by ? ' (' + esc(st.pays_by) + ')' : '') + '</p>' +
+          /* NO PAYMENT DUE, IN WORDS A PERSON AT THE DOOR ACTS ON (5.0H.79G). */
+          (st.collect === false
+            ? '<p><strong>NO PAYMENT DUE.</strong> Do not collect anything.</p>' : '') +
           (st.promised ? '<p><strong>Promised:</strong> ' + esc(st.promised) + '</p>' : '') +
           /* MARKED AS A PREDICTION, ALWAYS. On a manual Saturday this is a
              starting order, not a commitment, and printing it as a time turns
              every ordinary delay into a broken promise. */
           (st.planned_arrival
-            ? '<p class="sub">Plan had him there about ' + esc(st.planned_arrival) +
-              ' — not something the customer was told.</p>' : '') +
+            ? '<p class="sub">Planned arrival about ' + esc(st.planned_arrival) +
+              ' (an estimate, not a promise).</p>' : '') +
           (st.access ? '<p><strong>Access:</strong> ' + esc(st.access) + '</p>' : '') +
           (st.expected_home ? '<p class="sub">Expected home: ' + esc(st.expected_home) + '</p>' : '') +
           (st.notes ? '<p class="sub">' + esc(st.notes) + '</p>' : '') +

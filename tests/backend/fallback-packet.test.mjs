@@ -115,6 +115,14 @@ console.log('\n== the packet is the day the drivers were sent ==');
   eq('  with the address to drive to', s.address, STREET);
   ok('  and a number to ring', !!s.phone, s.phone);
   ok('  and what wood to load', !!s.wood, s.wood);
+  /* 5.0H.79G: the pieces, not the category; the load; the planned clock time. */
+  ok('  in pieces a person counts, not a category',
+     /1× Sophomore/.test(s.wood || '') && !/MIXED/.test(s.wood || ''), s.wood);
+  ok('  and whether it is stacked, in words', /STACK IT/.test(s.wood || ''), s.wood);
+  eq('  and which load it goes on', s.load, 1);
+  ok('  and the planned time as a clock a person reads',
+     /^\d{1,2}:\d\d (AM|PM)$/.test(s.planned_arrival || ''), s.planned_arrival);
+  eq('  and that money is collected at this door', s.collect, true);
 
   /* THE MONEY. A packet that prints a different number from the driver's phone
      is worse than a packet with no number at all. */

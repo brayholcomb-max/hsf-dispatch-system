@@ -7,7 +7,7 @@
 
 import { dayBeforeText, DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from './comms.mjs';
 import { ACK_SENT, acknowledgmentVariants, acknowledgmentText } from './acknowledgment.mjs';
-import { businessToday, tomorrowOf, businessDayRange } from './business-date.mjs';
+import { businessToday, tomorrowOf, businessDayRange, businessHHMM } from './business-date.mjs';
 import { clockWords } from './delivery-window.mjs';
 import { arrivalRange, dayBeforeRouteText, dayBeforeUpdateText, whenWords,
          materialChanges } from './day-before.mjs';
@@ -139,7 +139,11 @@ export async function customerMessagesDue(db, actor = null) {
       ORDER BY s.stop_sequence`
   ).bind(tomorrow, DAY_BEFORE_SENT, todayWindow.startIso, todayWindow.endIso).all();
 
-  const nowHHMM = new Date().toTimeString().slice(0, 5);
+  /* GEORGIA TIME, NOT THE WORKER'S (5.0H.79G). The Worker clock is UTC, so this
+     read four hours fast and called Friday evening's texts overdue-until-morning.
+     An unreadable clock reads as "not late": the card still shows either way,
+     and wrongly telling Lyle to wait until morning is the worse mistake. */
+  const nowHHMM = businessHHMM() || '00:00';
   /* Late enough that texting a customer would be rude rather than helpful. The
      obligation does NOT disappear — it stays on the list until someone handles
      it — but the advice changes from "send it" to "send it in the morning".

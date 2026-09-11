@@ -34,10 +34,31 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import { homeBasePoint } from '../../_lib/home-base.mjs';
 import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
+import { itemsSummary } from '../../_lib/order-items.mjs';
+import { NO_PAYMENT_DUE, WORK_MAKE_GOOD } from '../../_lib/payment-obligation.mjs';
 
 function money(cents) {
   if (cents === null || cents === undefined) return null;
   return '$' + (Number(cents) / 100).toFixed(2);
+}
+
+/* A planner minute as a clock a person reads: 591 -> "9:51 AM". */
+function clock(min) {
+  if (min === null || min === undefined || !Number.isFinite(Number(min))) return null;
+  const m = Math.round(Number(min)), h = Math.floor(m / 60) % 24;
+  return ((h % 12) || 12) + ':' + String(m % 60).padStart(2, '0') + ' ' + (h >= 12 ? 'PM' : 'AM');
+}
+
+/* WHAT GOES ON THE TRUCK, IN PIECES A PERSON COUNTS (5.0H.79G). The packet
+   read `snap.package_label`, which the snapshot never carried, so a mixed order
+   printed as "MIXED · STACK". The snapshot has the actual lines. */
+function woodWords(snap, pkg, service) {
+  const what = (snap && snap.items_summary) ||
+    (snap && Array.isArray(snap.items) && snap.items.length ? itemsSummary(snap.items) : null) ||
+    (pkg ? String(pkg).charAt(0) + String(pkg).slice(1).toLowerCase() : null);
+  const svc = String((snap && snap.service) || service || '').toUpperCase();
+  const how = /^STACK/.test(svc) ? 'STACK IT' : (/^DUMP/.test(svc) ? 'DUMP IT' : null);
+  return [what, how].filter(Boolean).join(' · ') || null;
 }
 
 export const onRequestGet = handler(async (context) => {
@@ -73,6 +94,7 @@ export const onRequestGet = handler(async (context) => {
     const { results: stops = [] } = await db.prepare(
       `SELECT s.id, s.stop_sequence, s.status, s.operational_snapshot_json,
               s.standards_rev, s.finalized_amount_cents,
+              s.load_index, s.planned_arrival_min,
               o.customer_name, o.phone, o.address, o.package, o.service,
               o.amount_due_cents, o.time_commitment, o.time_window,
               o.placement_access, o.expected_home, o.notes,
@@ -108,6 +130,10 @@ export const onRequestGet = handler(async (context) => {
         } catch { cents = null; }
       }
       if (cents !== null) totalCents += cents;
+      /* NO PAYMENT DUE, AS FROZEN (5.0H.79G). The decision the phone reads,
+         read from the same snapshot — "$0.00" on paper next to "NO PAYMENT DUE"
+         on the phone is two authorities about money. */
+      const noPay = snap.payment_obligation === NO_PAYMENT_DUE;
 
       out.push({
         stop: s.stop_sequence,
@@ -116,10 +142,15 @@ export const onRequestGet = handler(async (context) => {
         address: s.address || null,
         /* The words on the order, not a category name — the person loading the
            truck needs "2 Sophomores", not "MIXED". */
-        wood: snap.package_label || [s.package, s.service].filter(Boolean).join(' · '),
-        /* Which load it goes on, so a reload is not a surprise at the barn. */
-        load: snap.load_index || null,
-        amount: money(cents),
+        wood: woodWords(snap, s.package, s.service),
+        make_good: snap.work_kind === WORK_MAKE_GOOD,
+        /* Which load it goes on, so a reload is not a surprise at the barn. The
+           approval writes it to the stop's column; the snapshot never had it,
+           so every packet printed "1 load" (5.0H.79G). */
+        load: s.load_index !== null && s.load_index !== undefined
+          ? Number(s.load_index) : (snap.load_index || null),
+        amount: noPay ? 'NO PAYMENT DUE' : money(cents),
+        collect: !noPay,
         /* THE PROMISE AS A SENTENCE, not the planner's minute offsets — a
            person keeping a promise by hand reads "8:00am-10:00am", not a pair
            of integers. This is the commitment as HSF recorded it, which is
@@ -128,10 +159,13 @@ export const onRequestGet = handler(async (context) => {
         /* THE PREDICTED ARRIVAL, MARKED AS A PREDICTION. On a manual Saturday it
            is a starting order, not a commitment, and printing it as a time would
            turn every ordinary delay into a broken promise. */
-        planned_arrival: snap.arrival_display || null,
+        /* From the stop's column, which approval writes; `arrival_display` was
+           never written, so this was always empty (5.0H.79G). */
+        planned_arrival: clock(s.planned_arrival_min) || snap.arrival_display || null,
         access: s.placement_access || null,
         expected_home: s.expected_home || null,
-        pays_by: s.payment_preference || null,
+        /* A payment method beside NO PAYMENT DUE invites collecting it. */
+        pays_by: noPay ? null : (s.payment_preference || null),
         notes: s.notes || null,
         /* A stop already finished before the outage is not work to do. It is
            printed struck through rather than dropped, so a person counting

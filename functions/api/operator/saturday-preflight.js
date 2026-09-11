@@ -17,6 +17,7 @@ import { planDay } from '../../_lib/day-inputs.mjs';
 import { preflightFrom } from '../../_lib/saturday-preflight.mjs';
 import { phonesNotReady } from '../../_lib/phone-readiness.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
+import { customerMessagesDue } from '../../_lib/messages.mjs';
 
 export const onRequestGet = handler(async (context) => {
   const { denied } = await requireOperator(context); if (denied) return denied;
@@ -56,6 +57,17 @@ export const onRequestGet = handler(async (context) => {
   let phones = [];
   try { phones = await phonesNotReady(db, { date }); } catch { phones = []; }
 
+  /* THE TEXTS STILL OWED FOR THIS DAY (5.0H.79G). A sent route is not a
+     finished Friday: four customers are owed a general time tonight. Read from
+     the same list TODAY and the send queue read, so the count cannot disagree
+     with the cards. Unreadable is `null` — "unknown", never "none owed". */
+  let textsOwed = null;
+  try {
+    const due = await customerMessagesDue(db);
+    textsOwed = due.filter((m) => /^DAY_BEFORE/.test(String(m.kind || '')) &&
+      m.delivery_date === date).length;
+  } catch { textsOwed = null; }
+
   return ok({
     preflight: preflightFrom({
       date,
@@ -67,7 +79,8 @@ export const onRequestGet = handler(async (context) => {
       routes: Number((routes && routes.routes) || 0),
       approvedRoutes: Number((routes && routes.approved) || 0),
       availabilityRows: rows,
-      phoneExceptions: phones.map((p) => ({ headline: p.headline }))
+      phoneExceptions: phones.map((p) => ({ headline: p.headline })),
+      textsOwed
     })
   });
 });
