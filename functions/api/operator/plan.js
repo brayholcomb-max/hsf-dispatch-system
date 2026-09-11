@@ -35,6 +35,7 @@ import { issuePlanArtifact, verifyPlanSubmission, consumeArtifactStatement,
          casStatement, currentRevision, currentDateRevision, retentionStatements, PLAN_REFUSALS }
   from '../../_lib/plan-authority.mjs';
 import { loadRoutePins, pinsForOrders, planWithPins } from '../../_lib/route-pins.mjs';
+import { loadFitDecisions, separationsFrom, capsFrom, annotateLoadFit } from '../../_lib/load-fit.mjs';
 
 
 /* WHAT THE PLAN DID NOT KNOW.
@@ -811,11 +812,19 @@ export const onRequestGet = handler(async (context) => {
      _lib/route-pins.mjs. Only pins for orders actually on this day count. */
   const routePins = pinsForOrders(await loadRoutePins(db, date), orders.map((o) => o.id));
 
+  /* WHAT THE OWNER HAS SAID WILL AND WILL NOT GO ON THE TRUCK (5.0H.80).
+     A rejected combination is a physical constraint the solver honours, not a
+     capacity correction: see _lib/load-fit.mjs. */
+  const fitDecisions = await loadFitDecisions(db, date);
+  const loadSeparations = separationsFrom(fitDecisions);
+  const loadCaps = capsFrom(fitDecisions);
+
   const buildFor = (objective, extra) => buildOptInput({
     orders, drivers: planDrivers, trucks, availability, standards: std,
     loadPoint: { id: 'barn', name: 'The barn' }, assumptions: defaultAssumptions(),
     matrix, judgements, objective,
     reloadPoints: reloadShape.points, reloadPins: reloadShape.pins,
+    separations: loadSeparations, loadCaps,
     ...(extra || {})
   });
 
@@ -884,6 +893,14 @@ export const onRequestGet = handler(async (context) => {
     suggested_paid_minutes: pinResult.suggested && pinResult.suggested.objective
       ? pinResult.suggested.objective.paid_minutes : null
   };
+
+  /* WILL IT ACTUALLY FIT? (5.0H.80)
+
+     Physical contents first, the engine's junior-equivalents second, and the
+     capacity's evidence beside both — so a load packed against a MODEL_ESTIMATE
+     truck is never presented with the confidence of a measured one. */
+  plan.load_fit = annotateLoadFit(plan, {
+    decisions: fitDecisions, separations: loadSeparations });
 
   /* Per-driver deltas straight from the plan, so the top-three ranking is
      grounded in what the engine actually did rather than a guess. */

@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.79G';
+  var OPERATOR_BUILD = 'Operator 5.0H.80';
 
   var state = {
     screen: 'today',
@@ -2927,6 +2927,27 @@
     return String(Math.round(Number(n) * 10) / 10);
   }
 
+  /* THE SAME NUMBER, WITHOUT THE ROUNDING THAT HID IT (5.0H.80).
+
+     A load of 2.048 Juniors printed as "2 of 2.7" reads as comfortable. The
+     owner is being asked whether wood fits in a truck, so the number he is
+     shown has to be the number the engine used. */
+  function juniors2(n) {
+    if (n === null || n === undefined || isNaN(Number(n))) return '\u2014';
+    return Number(n).toFixed(2);
+  }
+
+  /* "2 deliveries · 430 pieces" — what is physically going on the truck. */
+  function loadPhysicalWords(seg) {
+    var parts = [];
+    var d = Number(seg.deliveries || (seg.orders || []).length) || 0;
+    if (d) parts.push(d + (d === 1 ? ' delivery' : ' deliveries'));
+    if (seg.pieces_total !== null && seg.pieces_total !== undefined) {
+      parts.push(seg.pieces_total + ' pieces');
+    }
+    return parts.join(' \u00b7 ');
+  }
+
   /* The customer's promise, in the customer's own words.
 
      The screen used to print "time commitment", which told Harlan that a promise
@@ -5144,6 +5165,16 @@
            what does it cost?" took a scroll past things that had nothing to do
            with it. It is the second line of the plan now. */
         routePinsSummaryHtml(pl, d) +
+        /* WHAT THE OWNER'S LOAD DECISION COST (5.0H.80), in the same place his
+           route-order override reports itself. Cleared on the next plan load. */
+        (state.loadFitNote
+          ? '<p class="planline"><strong>Your truck call:</strong> ' +
+            esc(state.loadFitNote) + '</p>' : '') +
+        /* WHAT HE HAS ALREADY DECIDED ABOUT THIS DAY'S LOADS (5.0H.80), and the
+           way back. Once a load is split the rejected combination no longer
+           exists on any load, so the CHANGE THAT on the load card goes with it —
+           and without this line the decision would be unreachable. */
+        loadFitSummaryHtml(pl) +
         (sentKpis || ('<details class="det det--figs"><summary>The figures, one at a time</summary>' +
           '<div class="kpis">' +
           '<div class="kpi"><div class="kpi-label">Drivers used</div><div class="kpi-value">' + esc(pl.objective.drivers_used) + '</div></div>' +
@@ -5240,23 +5271,32 @@
                 (a.reloads > 1 ? 's' : '') + '</span>' : '') + '</div>' +
             (segs.length
               ? segs.map(function (seg) {
+                  /* WHAT IS PHYSICALLY GOING ON THE TRUCK (5.0H.80).
+
+                     This head used to read "2 of 2.7 Juniors · 0.6 left" for a
+                     load of 2.048 against a capacity nobody has ever measured.
+                     Each part of that did harm: it led with engine units, it
+                     rounded a 2.05 load down to a comfortable-looking 2, and it
+                     called modelled headroom "left" as though it were space
+                     somebody had seen. Wood first, then the engine's estimate
+                     with its evidence, then the decision, where Lyle is already
+                     looking. */
+                  var decided = seg.owner_decision || null;
+                  var fitIds = (seg.orders || []).map(function (o2) { return o2.order_id; }).join(',');
                   return '<div class="loadseg' + (seg.is_reload ? ' loadseg--reload' : '') + '">' +
                     '<div class="loadseg-head">' +
                       '<strong>' + esc(seg.label) + '</strong>' +
                       '<span class="loadseg-from">' + esc(seg.starts_at) + '</span>' +
-                      '<span class="loadseg-cap' + (seg.at_capacity ? ' loadseg-cap--full' : '') + '">' +
-                        esc(juniors(seg.capacity_used)) + ' of ' +
-                        esc(juniors(seg.capacity_juniors)) +
-                        (Number(seg.capacity_juniors) === 1 ? ' Junior' : ' Juniors') +
-                        (seg.at_capacity ? ' — full'
-                          : ' · ' + esc(juniors(seg.capacity_remaining)) + ' left') + '</span>' +
+                      '<span class="loadseg-cap">' + esc(loadPhysicalWords(seg)) + '</span>' +
                     '</div>' +
                     a.stops.filter(function (st) { return st.load_index === seg.segment; })
                       .map(function (st) {
                         return '<div class="stoprow"><span class="seq">' + st.stop_sequence + '</span>' +
                           '<span class="stoprow-main"><b>' + esc(st.customer_name) + '</b>' +
-                          '<span class="sub">' + esc(st.package_label) + ' · ' +
-                          esc(juniors(st.junior_equivalent)) + (Number(st.junior_equivalent) === 1 ? ' Junior' : ' Juniors') +
+                          /* THE WOOD, SAID ONCE. "1x Custom (220 pieces) · 1
+                             Juniors" said the same thing twice, in two
+                             vocabularies, and invented a plural. */
+                          '<span class="sub">' + esc(st.physical_label || st.package_label) +
                           /* A time HSF does not hold is not printed as "about
                              min". The committed day carries what the driver was
                              sent, and service minutes were never part of it. */
@@ -5264,8 +5304,44 @@
                           (st.time_commitment
                             ? ' · <strong>' + esc(promiseWords(st.time_commitment)) + '</strong>'
                             : '') +
+                          /* The engine's contribution is secondary, and shown
+                             only where the fit itself is the question. */
+                          ((seg.needs_owner_confidence || decided) &&
+                           st.junior_equivalent !== undefined && st.junior_equivalent !== null
+                            ? '<span class="sub">Load impact ' + esc(juniors2(st.junior_equivalent)) +
+                              ' Juniors</span>' : '') +
                           '</span></span>' + pinControlsHtml(st, pl, d) + '</div>';
                       }).join('') +
+                    '<p class="sub loadseg-model">Modelled load ' + esc(juniors2(seg.capacity_used)) +
+                      ' of ' + esc(juniors2(seg.capacity_juniors)) + ' Juniors' +
+                      (seg.at_capacity ? ' (full by the model)'
+                        : ' (' + esc(juniors2(seg.capacity_remaining)) + ' spare by the model)') +
+                      '. ' + esc(seg.capacity_confidence || '') + '</p>' +
+                    (seg.separation_violation
+                      ? '<p class="reread">You said these deliveries cannot ride together, and this ' +
+                        'plan still has them together. Tell Bray before sending it.</p>' : '') +
+                    (seg.needs_owner_confidence
+                      ? '<div class="loadfit">' +
+                          '<p class="planline"><strong>Will these ' +
+                            esc(String(seg.deliveries || (seg.orders || []).length)) +
+                            ' go on the truck together?</strong> HSF is going by the model here, ' +
+                            'not by a load anybody has measured.</p>' +
+                          '<button type="button" class="btn btn--quiet btn--sm" data-act="fit-yes" ' +
+                            'data-date="' + esc(state.routeDate) + '" ' +
+                            'data-ids="' + esc(fitIds) + '">YES, THEY FIT</button> ' +
+                          '<button type="button" class="btn btn--primary btn--sm" data-act="fit-no" ' +
+                            'data-date="' + esc(state.routeDate) + '" ' +
+                            'data-ids="' + esc(fitIds) + '">NO, SPLIT THIS LOAD</button>' +
+                        '</div>'
+                      : (decided
+                        ? '<p class="sub loadseg-decided">' +
+                            (decided.verdict === 'DOES_NOT_FIT'
+                              ? 'You said these cannot ride together, so HSF split the day.'
+                              : 'You said these fit.') +
+                            ' <button type="button" class="linkbtn" data-act="fit-undo" ' +
+                              'data-date="' + esc(state.routeDate) + '" ' +
+                              'data-ids="' + esc(fitIds) + '">CHANGE THAT</button></p>'
+                        : '')) +
                   '</div>';
                 }).join('')
               : a.stops.map(function (st) {
@@ -5967,6 +6043,23 @@
      in driver minutes and dollars, never as a score, and never as guilt: Lyle
      may reasonably spend minutes getting a let-down customer their wood first.
      HSF's job is to state the price, not to argue him out of it. */
+  function loadFitSummaryHtml(pl) {
+    var fit = pl && pl.load_fit;
+    var made = (fit && fit.decisions) || [];
+    if (!made.length) return '';
+    return made.map(function (dec) {
+      var n = (dec.order_ids || []).length;
+      return '<p class="planline"><strong>Your truck call:</strong> ' +
+        (dec.verdict === 'DOES_NOT_FIT'
+          ? 'You said ' + n + ' deliveries cannot ride together, so HSF keeps them on ' +
+            'separate loads.'
+          : 'You said ' + n + ' deliveries ride together, so HSF plans them on one load.') +
+        ' <button type="button" class="linkbtn" data-act="fit-undo" ' +
+          'data-date="' + esc(state.routeDate) + '" ' +
+          'data-ids="' + esc((dec.order_ids || []).join(',')) + '">CHANGE THAT</button></p>';
+    }).join('');
+  }
+
   function routePinsSummaryHtml(pl, d) {
     var rp = pl && pl.route_pins;
     if (!rp) return '';
@@ -5997,6 +6090,52 @@
         'RESET TO HSF\u2019S SUGGESTED ORDER</button>';
     }
     return out;
+  }
+
+  /* THE OWNER'S PHYSICAL CALL ON A TRUCK LOAD (5.0H.80).
+   *
+   * He is never asked for a capacity number. He answers the question he can
+   * actually answer — will these go on together — and HSF works out what that
+   * costs: another load, another reload, a later finish, more paid time. The
+   * answer comes back with the day before and the day after, so the price of
+   * the safer plan is on the screen rather than left to be discovered. */
+  function setLoadFit(date, orderIds, verdict) {
+    var body = { date: date || state.routeDate };
+    if (orderIds && orderIds.length) body.order_ids = orderIds;
+    if (verdict === 'UNDO') body.action = 'UNDO'; else body.verdict = verdict;
+    state.loadFitNote = 'Working out what that means for the day...';
+    render();
+    return api('/operator/load-fit', { method: 'POST', body: body }).then(function (r) {
+      state.loadFitNote = loadFitWords(r, verdict);
+      loadPlan();
+    }).catch(function (err) {
+      state.loadFitNote = '';
+      toast(err && err.message ? err.message : 'That did not save.');
+      loadPlan();
+    });
+  }
+
+  /* Actual values only, and only the ones that changed. */
+  function loadFitWords(r, verdict) {
+    if (!r || !r.before || !r.after) return '';
+    var b = r.before, a = r.after;
+    if (verdict === 'FITS') {
+      return 'Recorded: they ride together. The day is unchanged.';
+    }
+    if (verdict === 'UNDO') return 'Forgotten. Back to what the model worked out.';
+    if (!r.changed) {
+      return 'Recorded. The plan already kept them apart, so nothing moved.';
+    }
+    var mins = (Number(a.paid_minutes) || 0) - (Number(b.paid_minutes) || 0);
+    var money = ((Number(a.labor_cents) || 0) - (Number(b.labor_cents) || 0)) / 100;
+    return 'Split. ' + b.loads + ' loads and ' + b.reloads + ' reload' +
+      (b.reloads === 1 ? '' : 's') + ', done about ' + b.finishes + ', becomes ' +
+      a.loads + ' loads and ' + a.reloads + ' reload' + (a.reloads === 1 ? '' : 's') +
+      ', done about ' + a.finishes + '. ' +
+      (mins > 0 ? 'That is ' + Math.round(mins) + ' more paid minutes and $' +
+        money.toFixed(2) + ' more labour.' : 'No extra paid time.') +
+      (r.make_good_still_first ? ' The make-good is still first.'
+                               : ' The first stop changed: check the order.');
   }
 
   function setRoutePin(orderId, action) {
@@ -6672,6 +6811,12 @@
       setTimeout(function () { try { t.disabled = false; } catch (err) {} }, 900);
     }
 
+    /* ---- 5.0H.80: will these deliveries actually go on the truck? ---- */
+    if (act === 'fit-yes' || act === 'fit-no' || act === 'fit-undo') {
+      return setLoadFit(t.getAttribute('data-date'),
+                        String(t.getAttribute('data-ids') || '').split(',').filter(Boolean),
+                        act === 'fit-yes' ? 'FITS' : (act === 'fit-no' ? 'DOES_NOT_FIT' : 'UNDO'));
+    }
     if (act === 'distance-open') return openDistanceSheet(id);
     if (act === 'distance-copy') {
       var msgBox = document.getElementById('dq_msg');

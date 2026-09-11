@@ -83,6 +83,7 @@ const ENTITIES = {
      the table holds order ids and reasons, no customer detail. Removed pins are
      kept (removed_at), so the export shows when Lyle changed his mind too. */
   route_order_pins: 'SELECT * FROM route_order_pins ORDER BY created_at',
+  load_fit_decisions: 'SELECT * FROM load_fit_decisions ORDER BY created_at',
   supporting_documents: 'SELECT * FROM supporting_documents ORDER BY created_at',
   reconciliation_events: 'SELECT * FROM reconciliation_events ORDER BY created_at',
   exceptions: 'SELECT * FROM exceptions ORDER BY created_at',

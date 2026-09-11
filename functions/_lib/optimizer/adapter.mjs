@@ -17,6 +17,7 @@
 
 import { capacityOf } from '../trucks.mjs';
 import { PHYSICAL_PACKAGE_JE } from '../capacity-model.mjs';
+import { piecesFor, physicalWords } from '../load-fit.mjs';
 import { commitmentInterval } from '../commitments.mjs';
 import { itemsSummary } from '../order-items.mjs';
 import { deferPenalty, OBJECTIVE } from '../priority.mjs';
@@ -305,7 +306,8 @@ export function estimateMatrix(pointCount, opts = {}) {
    --------------------------------------------------------------------------- */
 export function buildOptInput({ orders, drivers, trucks, availability, standards, loadPoint,
                                 assumptions, matrix, judgements, objective,
-                                reloadPoints, reloadPins, seed, firstPins }) {
+                                reloadPoints, reloadPins, seed, firstPins,
+                                separations, loadCaps }) {
   const a = assumptions || defaultAssumptions();
 
   /* WHAT IT COSTS TO LEAVE EACH CUSTOMER OUT (5.0H.45).
@@ -385,7 +387,15 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
          with no item rows is legacy data and falls back to its package name. */
       packageLabel: (Array.isArray(o.items) && o.items.length
         ? itemsSummary(o.items)
-        : pkg[0] + pkg.slice(1).toLowerCase()) + (svc === 'DUMPED' ? ' (dumped)' : '')
+        : pkg[0] + pkg.slice(1).toLowerCase()) + (svc === 'DUMPED' ? ' (dumped)' : ''),
+      /* THE PHYSICAL TRUTH, BESIDE THE ENGINE'S (5.0H.80). Junior-equivalents
+         are what the pagett needs; pieces of wood are what the person loading
+         the truck needs, and the Operator screen leads with them. */
+      pieces: piecesFor(o, standards),
+      physicalLabel: physicalWords(o, standards,
+        (Array.isArray(o.items) && o.items.length
+          ? itemsSummary(o.items)
+          : pkg[0] + pkg.slice(1).toLowerCase()) + (svc === 'DUMPED' ? ' (dumped)' : ''))
     };
   });
 
@@ -551,6 +561,18 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
     })).filter((sl) => sl.stops.length > 0),
     firstPins: (firstPins || []).filter(
       (x) => x && x.orderId && stops.some((st) => st.orderId === x.orderId)),
+    /* DELIVERIES THE OWNER SAYS CANNOT RIDE TOGETHER (5.0H.80). A physical
+       fact the junior-equivalent model cannot see, kept as a constraint on
+       load membership and nothing else. A pair naming an order this day does
+       not have is dropped rather than reaching the solver as a phantom. */
+    /* What a refused load proves about size, per delivery (5.0H.80). */
+    loadCaps: (loadCaps || []).filter(
+      (c) => c && c.orderId && Number.isFinite(Number(c.maxJuniorEquivalents)) &&
+        stops.some((st) => st.orderId === c.orderId)),
+    separations: (separations || []).filter(
+      (x) => x && x.orderIdA && x.orderIdB &&
+        stops.some((st) => st.orderId === x.orderIdA) &&
+        stops.some((st) => st.orderId === x.orderIdB)),
     assumptions: a,
     weights: weightsFromAssumptions(a)
   };
@@ -605,6 +627,9 @@ export function recommendPlan(input, opts = {}) {
           order_id: s.orderId,
           customer_name: s.customerName,
           package_label: s.packageLabel,
+          /* 5.0H.80: what physically goes on the truck for this stop. */
+          pieces: s.pieces === undefined ? null : s.pieces,
+          physical_label: s.physicalLabel || s.packageLabel,
           junior_equivalent: round3(s.juniorEquivalent),
           service_minutes: s.serviceMinutes,
           committed: !!s.isCommitted,
@@ -733,9 +758,18 @@ export function recommendPlan(input, opts = {}) {
         capacity_used: used,
         capacity_remaining: round3(Math.max(0, cap - used)),
         at_capacity: used >= cap - 0.0001,
+        /* WHAT IS PHYSICALLY ON THIS TRUCK (5.0H.80), so the Operator card can
+           lead with wood rather than with engine units. Null when no stop on
+           the load has a derivable piece count: an unknown is not a zero. */
+        pieces_total: segStops.some((st) => st.pieces !== null && st.pieces !== undefined)
+          ? segStops.reduce((n2, st) => n2 + (Number(st.pieces) || 0), 0)
+          : null,
+        deliveries: segStops.length,
         orders: segStops.map((st) => ({
           order_id: st.order_id, customer_name: st.customer_name,
-          package_label: st.package_label, junior_equivalent: st.junior_equivalent
+          package_label: st.package_label, junior_equivalent: st.junior_equivalent,
+          pieces: st.pieces === undefined ? null : st.pieces,
+          physical_label: st.physical_label || st.package_label
         }))
       };
     });

@@ -356,6 +356,7 @@ function rankInsertions(
       if (load.locked) continue;
       if (loadWeight(load, input) + input.stops[stopIndex].juniorEquivalent >
         driver.capacityJuniors + 1e-9) continue;
+      if (!loadAcceptsStop(load, stopIndex, input)) continue;
 
       for (let pos = 0; pos <= load.stops.length; pos++) {
         load.stops.splice(pos, 0, stopIndex);
@@ -527,6 +528,7 @@ function* neighbours(
             if (d2 === d && lj === li) continue;
             if (loads2[lj].locked) continue;
             if (loadWeight(loads2[lj], input) + je > driver2.capacityJuniors + 1e-9) continue;
+            if (!loadAcceptsStop(loads2[lj], stopIndex, input)) continue;
 
             for (let p2 = 0; p2 <= loads2[lj].stops.length; p2++) {
               const next = cloneSolution(sol);
@@ -595,6 +597,8 @@ function* neighbours(
       const jeB = input.stops[B.stopIndex].juniorEquivalent;
       if (loadWeight(loadA, input) - jeA + jeB > input.drivers[A.d].capacityJuniors + 1e-9) continue;
       if (loadWeight(loadB, input) - jeB + jeA > input.drivers[B.d].capacityJuniors + 1e-9) continue;
+      if (!loadAcceptsStop(loadA, B.stopIndex, input, A.stopIndex)) continue;
+      if (!loadAcceptsStop(loadB, A.stopIndex, input, B.stopIndex)) continue;
 
       const next = cloneSolution(sol);
       next.driverLoads[A.d][A.li].stops[A.pos] = B.stopIndex;
@@ -617,6 +621,11 @@ function* neighbours(
           input.drivers[d].capacityJuniors + 1e-9
         )
           continue;
+        /* A MERGE IS A MEMBERSHIP CHANGE (5.0H.80). Two loads the owner's
+           decision kept apart could otherwise be put back together here, which
+           is how a refused pile of wood was quietly rebuilt one customer at a
+           time. */
+        if (!loadsMayMerge(loads[a], loads[b], input)) continue;
         const next = cloneSolution(sol);
         const from = next.driverLoads[d][a];
         const into = next.driverLoads[d][b];
@@ -822,6 +831,71 @@ function allLoads(sol: Solution): Array<{ d: number; li: number }> {
     for (let li = 0; li < sol.driverLoads[d].length; li++) out.push({ d, li });
   }
   return out;
+}
+
+/* MAY THIS STOP RIDE WITH THE ONES ALREADY ON THIS LOAD? (5.0H.80)
+ *
+ * Capacity asks how much wood fits. This asks whether the owner has said these
+ * particular deliveries cannot go on the truck together — a physical fact he
+ * can see and the junior-equivalent model cannot. Checked wherever the search
+ * changes which stops share a load, so a separation is an invariant of any
+ * solution rather than a preference the search can drift away from.
+ *
+ * `ignoreStopIndex` is for a swap, where one stop is leaving as another lands.
+ */
+export function loadAcceptsStop(
+  load: SolLoad,
+  stopIndex: number,
+  input: OptInput,
+  ignoreStopIndex?: number,
+): boolean {
+  const incoming = input.stops[stopIndex];
+  if (!incoming) return true;
+  const id = incoming.orderId;
+  const seps = input.separations;
+  if (seps && seps.length) {
+    for (const s of load.stops) {
+      if (s === stopIndex || s === ignoreStopIndex) continue;
+      const other = input.stops[s];
+      if (!other) continue;
+      for (const sep of seps) {
+        if ((sep.orderIdA === id && sep.orderIdB === other.orderId) ||
+            (sep.orderIdB === id && sep.orderIdA === other.orderId)) return false;
+      }
+    }
+  }
+
+  /* AND NOT THAT MUCH WOOD WITH THIS DELIVERY ABOARD. A refused load is only
+     evidence about loads carrying the delivery that was refused; swapping an
+     equivalent customer in would rebuild the same pile. */
+  const caps = input.loadCaps;
+  if (caps && caps.length) {
+    const ids: string[] = [id];
+    let je = incoming.juniorEquivalent;
+    for (const s of load.stops) {
+      if (s === stopIndex || s === ignoreStopIndex) continue;
+      const other = input.stops[s];
+      if (!other) continue;
+      ids.push(other.orderId);
+      je += other.juniorEquivalent;
+    }
+    for (const cap of caps) {
+      if (ids.indexOf(cap.orderId) === -1) continue;
+      if (je > cap.maxJuniorEquivalents + 1e-9) return false;
+    }
+  }
+  return true;
+}
+
+/* May every stop of one load join another? Used by the merge operator, which
+   changes who rides with whom without ever adding a single stop. */
+export function loadsMayMerge(a: SolLoad, b: SolLoad, input: OptInput): boolean {
+  if (!input.separations?.length && !input.loadCaps?.length) return true;
+  const merged: SolLoad = { ...b, stops: b.stops.concat(a.stops) };
+  for (const s of a.stops) {
+    if (!loadAcceptsStop(merged, s, input)) return false;
+  }
+  return true;
 }
 
 export function loadWeight(load: SolLoad, input: OptInput): number {

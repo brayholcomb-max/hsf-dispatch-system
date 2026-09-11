@@ -168,10 +168,45 @@ export interface OptInput {
    * stop is still optimised around it.
    */
   firstPins?: FirstPin[];
+  /** Deliveries that may not share one truck load (5.0H.80). */
+  separations?: LoadSeparation[];
+  /** Ceilings a refused load proves, per delivery (5.0H.80). */
+  loadCaps?: LoadCap[];
 }
 
 export interface FirstPin {
   orderId: string;
+}
+
+/**
+ * Two deliveries the owner says cannot be on the truck at the same time
+ * (5.0H.80).
+ *
+ * The narrowest physical fact an owner can give the engine, and deliberately
+ * not a capacity correction: junior-equivalents are a model, and a person who
+ * has seen the wood and the truck bed knows something the model does not. It
+ * constrains membership of a load and nothing else — the search is still free
+ * to decide the order, the driver and where the extra reload goes.
+ */
+export interface LoadSeparation {
+  orderIdA: string;
+  orderIdB: string;
+}
+
+/**
+ * A ceiling on any load carrying one particular delivery (5.0H.80).
+ *
+ * What a refusal actually proves. When the owner says a 2.05-junior-equivalent
+ * load with a bulky 220-piece delivery on it will not go on the truck, the
+ * honest reading is neither "the truck is smaller than 2.65" nor "those two
+ * customers specifically" — swapping in an equivalent delivery would rebuild
+ * the same pile of wood. It is: not that much wood, with that delivery aboard.
+ * Strictly below the amount that was refused, and never applied to loads the
+ * delivery is not on.
+ */
+export interface LoadCap {
+  orderId: string;
+  maxJuniorEquivalents: number;
 }
 
 export interface OptWeights {
