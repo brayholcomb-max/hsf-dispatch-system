@@ -36,6 +36,7 @@
 import { newId, nowIso, selectIn } from './db.mjs';
 import { sha256Hex } from './auth.mjs';
 import { operationalSnapshot } from './orders.mjs';
+import { paymentObligationFor, workKindFor } from './payment-obligation.mjs';
 import { capacityOf, capacityDetail, trucksByDriver, allTrucksByDriver,
          describeTruck } from './trucks.mjs';
 import { juniorEquivalent, defaultAssumptions, serviceMinutesForItems,
@@ -181,6 +182,25 @@ export async function computeInputHash(db, date) {
       (r.stop_id || '') + '|' + (r.order_id || '') + '|' + (r.stop_sequence ?? '') + '|' +
       (r.stop_status || ''));
   }
+
+  /* THE OWNER'S ROUTE-ORDER DECISIONS ARE PLANNER INPUT (5.0H.79F).
+
+     A "this customer first" pin changes the plan, so it has to change this hash — the
+     plan id is derived from it, and without this a pin set AFTER approval would
+     leave the day reading as approved while the route Lyle now wants is not
+     the route the driver holds.
+
+     Added only when a pin exists, so a day nobody has pinned hashes exactly as
+     it did before and no open plan is invalidated by this release. A database
+     that has not run migration 0063 simply has no pins. */
+  try {
+    const { results: pins = [] } = await db.prepare(
+      `SELECT order_id, kind FROM route_order_pins
+        WHERE delivery_date = ? AND removed_at IS NULL
+        ORDER BY order_id, kind`
+    ).bind(date).all();
+    for (const p of pins) parts.push('pin:' + p.order_id + '|' + (p.kind || ''));
+  } catch { /* no pin table yet: no pins */ }
 
   /* TRAVEL AND LOCATION DATA, BY CONTENT — NOT BY ROW COUNT.
 
@@ -863,6 +883,33 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       snapshot.amount_due_cents = priced.amount_due_cents;
       snapshot.amount_due_basis = priced.basis;
       snapshot.target_count = priced.target_count;
+
+      /* IS THERE MONEY TO COLLECT AT THIS DOOR (5.0H.79).
+
+         Decided here, from the amount that was just priced and frozen, and
+         carried with it. The Driver's phone reads this decision rather than
+         re-deriving one from a dollar string — which is how a complimentary
+         make-good ended up asking a customer how they would like to pay
+         nothing. See _lib/payment-obligation.mjs.
+
+         Frozen ALONGSIDE the amount deliberately: if a later pass changes how
+         a price is computed, the obligation moves with it, and a route already
+         on a phone keeps the pair it was approved with. */
+      /* WHETHER A PERSON SET THE TOTAL — the explicit column, and nothing else.
+
+         `priced.basis` cannot answer this here. The `overrideCents` fallback
+         above hands a STORED amount_due_cents to priceStop as if it were an
+         override, and an uncounted CUSTOM order is stored with amount_due_cents
+         0 and no override. So priceStop reports ORDER_TOTAL_OVERRIDE for a
+         paying customer nobody has counted yet — the first end-to-end test of
+         this rule caught exactly that. A complimentary make-good, a full
+         discount and a correction to $0 all set amount_override_cents
+         explicitly; that column is the owner's decision, the basis is not. */
+      const priceSetByPerson = !!o && o.amount_override_cents !== null &&
+        o.amount_override_cents !== undefined;
+      snapshot.payment_obligation = paymentObligationFor(priced.amount_due_cents,
+        priceSetByPerson ? 'ORDER_TOTAL_OVERRIDE' : 'COMPUTED');
+      snapshot.work_kind = workKindFor(o);
 
       /* This stop's junior-equivalents and its band, both from the one shared
          packing above. */

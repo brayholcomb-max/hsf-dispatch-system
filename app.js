@@ -136,7 +136,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.9.15';
+  var APP_BUILD = 'Driver build 4.9.16';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -1179,6 +1179,9 @@
       pkg: '',
       customDesc: '',
       amountDue: '',
+      /* 5.0H.79 — frozen server decisions, never re-derived on the phone. */
+      paymentObligation: '',
+      workKind: '',
       std: {
         rev: (typeof settings === 'object' && settings && settings.pkgRev) || 1,
         packages: JSON.parse(JSON.stringify((typeof settings === 'object' && settings && settings.packages) || SOP.PACKAGE_DEFAULTS))
@@ -3761,6 +3764,35 @@
     { id: 'done', label: 'Done', steps: ['pullaway', 'complete'] }
   ];
 
+  /* IS THERE MONEY TO COLLECT AT THIS DOOR (5.0H.79).
+   *
+   * The server decided this at approve time and froze it beside the amount.
+   * The phone reads that decision. The fallback is for a route downloaded by an
+   * older build, which has no such field: deriving it from the frozen amount
+   * gives exactly the answer the server would have given.
+   *
+   * NOT a truthiness test on the displayed amount. `amountDue` is a dollar
+   * STRING, and "0.00" is truthy — reading it that way is how a free delivery
+   * came to ask a customer how they would like to pay nothing.
+   */
+  function paymentDue(s) {
+    var o = String((s && s.paymentObligation) || '');
+    if (o === 'NO_PAYMENT_DUE') return false;
+    if (o === 'PAYMENT_DUE') return true;
+    /* NO FROZEN DECISION MEANS COLLECT. The first version fell back to "an
+       amount of exactly zero is free" — and an UNCOUNTED CUSTOM order prices to
+       $0.00 until the pieces are counted (money-zero-due.test.mjs says so in its
+       first line). On this phone a deliberately free make-good and a paying
+       custom order nobody has counted yet both display as "0.00", so the phone
+       cannot tell them apart and must not try. Only the server, which knows
+       whether a person set the price to zero, may decide a stop is free. */
+    return true;
+  }
+
+  function isMakeGood(s) {
+    return String((s && s.workKind) || '') === 'MAKE_GOOD';
+  }
+
   function stepSequence(s) {
     var seq = ['navigate', 'parked', 'card', 'presentQ'];
     if (s.flow.present === false) {
@@ -3774,6 +3806,19 @@
     }
     if (s.pkg === 'CUSTOM') {
       seq = seq.filter(function (x) { return x !== 'photomatch'; });
+    }
+    /* A FREE DELIVERY HAS NO PAYMENT STEP AT ALL (5.0H.79).
+     *
+     * Not a payment step that says "$0.00" and lets him through — the step is
+     * removed. That is what makes the fix real rather than cosmetic: with no
+     * step there is no method to choose, no gate demanding one, no UNPAID, and
+     * nothing recorded about a payment that was never owed.
+     *
+     * Everything else about the stop is unchanged. He still delivers it, still
+     * counts it, still photographs it, still finishes it, and it still counts
+     * as his work. */
+    if (!paymentDue(s)) {
+      seq = seq.filter(function (x) { return x !== 'payment'; });
     }
     return seq;
   }
@@ -3808,18 +3853,36 @@
     if (fi === -1 || si > fi) { s.flow.far = s.flow.step; saveShift(); }
   }
 
-  function stepGroupIndex(step) {
-    for (var i = 0; i < STEP_GROUPS.length; i++) {
-      if (STEP_GROUPS[i].steps.indexOf(step) !== -1) return i;
+  /* THE GROUPS THIS PARTICULAR STOP HAS (5.0H.79).
+   *
+   * A free delivery has no payment step, so it has no Pay group. Everything
+   * that indexes groups must use the SAME list, or the tabs after Pay shift by
+   * one and jump-group sends the driver to the wrong screen. One function
+   * returns the list; every caller takes its index from that. */
+  function groupsFor(s) {
+    return paymentDue(s)
+      ? STEP_GROUPS
+      : STEP_GROUPS.filter(function (g) { return g.id !== 'pay'; });
+  }
+
+  function stepGroupIndex(step, s) {
+    var list = s ? groupsFor(s) : STEP_GROUPS;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].steps.indexOf(step) !== -1) return i;
     }
     return 0;
   }
 
   function stepperHtml(s) {
-    var curG = stepGroupIndex(s.flow.step);
-    var farG = stepGroupIndex(s.flow.far || s.flow.step);
+    /* A STOP WITH NO PAYMENT SHOWS NO PAY STEP (5.0H.79). Leaving "Pay" in the
+       progress bar of a free delivery is a small lie the driver has to resolve
+       for himself, and it is the kind that makes a person hunt for a screen
+       that does not exist. */
+    var groups = groupsFor(s);
+    var curG = stepGroupIndex(s.flow.step, s);
+    var farG = stepGroupIndex(s.flow.far || s.flow.step, s);
     if (farG < curG) farG = curG;
-    return '<nav class="stepper" aria-label="Delivery progress">' + STEP_GROUPS.map(function (g, i) {
+    return '<nav class="stepper" aria-label="Delivery progress">' + groups.map(function (g, i) {
       var cls = i < curG ? 'step step--done' : (i === curG ? 'step step--now' : 'step');
       var reachable = i <= farG;
       return '<button type="button" class="' + cls + '"' + (reachable ? '' : ' disabled style="opacity:.45"') +
@@ -3942,8 +4005,16 @@
           : pkgLabel(s)],
       ['Total pieces', totalPieces(s) ? String(totalPieces(s)) : '—'],
       ['Service', s.service || '—'],
-      ['Amount due', dueC ? '$' + money(fromCents(dueC)) + (overridden ? ' (order total override)' : '')
-                          : (s.pkg === 'CUSTOM' ? 'Priced from the count on site' : 'Not set')],
+      /* AMOUNT DUE, AND THE FREE CASE SAID PLAINLY (5.0H.79).
+
+         `dueC` of 0 is falsy, so a complimentary CUSTOM make-good fell into the
+         CUSTOM branch and read "Priced from the count on site" — which tells
+         the Driver to work out a price and collect it, at the one door where he
+         must do neither. The obligation decides this row now. */
+      ['Amount due', !paymentDue(s)
+        ? 'NO PAYMENT DUE'
+        : (dueC ? '$' + money(fromCents(dueC)) + (overridden ? ' (order total override)' : '')
+                : (s.pkg === 'CUSTOM' ? 'Priced from the count on site' : 'Not set'))],
       ['Review', s.reviewStatus === 'ASK' ? 'ASK FOR REVIEW' : (s.reviewStatus === 'ALREADY' ? 'ALREADY REVIEWED' : '—')],
       ['Expected home', s.expectedHome || '—'],
       ['Payment if known', s.payMethodKnown || '—'],
@@ -3954,6 +4025,26 @@
       '<div class="card-head"><h3>' + esc(s.name || 'Unnamed stop') + '</h3>' +
         '<span class="pill ' + (s.service === 'DUMPED' ? 'pill--warn' : 'pill--out') + '">' + esc(s.service) + '</span></div>' +
       (s.address ? '<p class="small muted">' + esc(s.address) + '</p>' : '') +
+      /* WHAT KIND OF JOB THIS IS, above everything else (5.0H.79).
+       *
+       * A make-good is physically an ordinary delivery — same wood, same
+       * stacking, same care — so nothing here changes how he does the work.
+       * What changes is what he says at the door and the fact that nobody is
+       * paying him for it, and both of those are worth knowing BEFORE he starts
+       * rather than discovering at the end.
+       *
+       * Deliberately no reference value, no discount, no revenue: those are
+       * back-office concepts and a customer can read a phone. */
+      (isMakeGood(s)
+        ? '<div class="note note--brand" style="margin-top:10px">' +
+            '<strong>MAKE-GOOD.</strong> HSF owes this customer this delivery. ' +
+            'Do the job exactly as normal.</div>'
+        : '') +
+      (!paymentDue(s)
+        ? '<div class="note note--ok" style="margin-top:8px">' +
+            '<strong>NO PAYMENT DUE.</strong> Do not collect anything. ' +
+            'There is no payment step on this stop.</div>'
+        : '') +
       '<dl class="kvlist">' + rows.map(function (r) {
         return '<div class="kv"><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd></div>';
       }).join('') + '</dl>' +
@@ -5445,7 +5536,15 @@
     /* v4.4: never invent an amount. Blank amount => method only, except
        UNPAID which always reports the known amount due. */
     var payment;
-    if (r.payMethod === 'UNPAID' || !r.payMethod) {
+    /* A FREE DELIVERY IS NOT AN UNPAID ONE (5.0H.79).
+     *
+     * With no payment step there is no method, and the branch below reads a
+     * missing method as UNPAID — so removing the screen alone would still have
+     * put "Payment: UNPAID $0.00" in front of the Operator for a delivery HSF
+     * chose to give away. The obligation is the authority here too. */
+    if (!paymentDue(s)) {
+      payment = 'NO PAYMENT DUE' + (isMakeGood(s) ? ' (make-good)' : '');
+    } else if (r.payMethod === 'UNPAID' || !r.payMethod) {
       payment = 'UNPAID $' + money(fromCents(stopDueCents(s)));
     } else if (String(r.amountCollected || '').trim() === '') {
       payment = r.payMethod;
@@ -8134,7 +8233,10 @@
         if (farIdx < curIdx) farIdx = curIdx;
         var first = -1, best = -1;
         for (var i = 0; i <= farIdx && i < seq.length; i++) {
-          if (stepGroupIndex(seq[i]) === target) { if (first === -1) first = i; best = i; }
+          /* Same group list the tabs were drawn from (5.0H.79) — otherwise a
+             free stop's tabs and this lookup disagree after the missing Pay
+             group and the driver lands on the wrong screen. */
+          if (stepGroupIndex(seq[i], s) === target) { if (first === -1) first = i; best = i; }
         }
         if (best === -1) return;
         s.flow.step = seq[curIdx === best && first !== -1 ? first : best];

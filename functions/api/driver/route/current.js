@@ -28,6 +28,7 @@ import { handler, ok, unauthorized, forbidden, notFound, requireDb } from '../..
 import { driverGuard } from '../../../_lib/auth.mjs';
 import { dollarStringFromCents, newId } from '../../../_lib/db.mjs';
 import { businessToday, yesterdayOf } from '../../../_lib/business-date.mjs';
+import { PAYMENT_DUE, WORK_DELIVERY } from '../../../_lib/payment-obligation.mjs';
 
 const newDownloadId = () => newId('dl');
 
@@ -299,6 +300,20 @@ export const onRequestGet = handler(async (context) => {
              amountDue as text and never does float math. */
           amount_due_display: (snap.amount_due_cents === null || snap.amount_due_cents === undefined)
             ? '' : dollarStringFromCents(snap.amount_due_cents),
+          /* WHETHER THERE IS ANYTHING TO COLLECT (5.0H.79).
+
+             Frozen at approve time and carried here. The fallback matters: a
+             route approved BEFORE this release has no `payment_obligation` in
+             its snapshot, and a phone reading `undefined` must not decide the
+             delivery is free. Deriving it from the same frozen amount gives an
+             old route exactly the answer a new one would get. */
+          /* A ROUTE APPROVED BEFORE THIS RELEASE COLLECTS. Its snapshot has no
+             decision, and its `amount_due_basis` cannot supply one: the approve
+             path reported ORDER_TOTAL_OVERRIDE for an uncounted custom order.
+             Failing closed keeps an old route exactly as it behaved before;
+             every route approved from now on carries the real decision. */
+          payment_obligation: snap.payment_obligation || PAYMENT_DUE,
+          work_kind: snap.work_kind || WORK_DELIVERY,
           snapshot: snap
         };
       });

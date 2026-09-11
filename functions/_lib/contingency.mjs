@@ -88,13 +88,29 @@ export function summarize(plan) {
   if (!plan) return null;
   const served = (plan.assignments || [])
     .reduce((n, a) => n + (a.stops ? a.stops.length : 0), 0);
+  /* WHEN THE LAST TRUCK IS HOME.
+   *
+   * THE BUG THIS REPLACES (found in production, 5.0H.78). This read
+   * `a.segments`. The optimizer adapter emits `load_segments`, so the loop
+   * never ran, `finish_at` was null for every plan, and half this engine was
+   * silently dead: the HELPS verdict, the "everyone served but two hours
+   * later" risk, and the whole one-driver-versus-two frontier all depend on a
+   * finish time. Served-count changes still worked, which is why the real
+   * Saturday answer looked right.
+   *
+   * `finishes` is the driver's own end clock and is what the Saturday preflight
+   * already trusts, so it is preferred here — two screens describing the same
+   * day must not read different fields. `load_segments` is the fallback for a
+   * plan shape that carries segments but no per-driver clock. */
   let finish = null;
+  const consider = (t) => {
+    const mins = clockToMinutes(t);
+    if (mins !== null && (finish === null || mins > finish)) finish = mins;
+  };
   for (const a of (plan.assignments || [])) {
-    for (const seg of (a.segments || [])) {
-      const t = seg && seg.last_finish;
-      if (!t) continue;
-      const mins = clockToMinutes(t);
-      if (mins !== null && (finish === null || mins > finish)) finish = mins;
+    if (a && a.finishes) { consider(a.finishes); continue; }
+    for (const seg of (a.load_segments || a.segments || [])) {
+      if (seg && seg.last_finish) consider(seg.last_finish);
     }
   }
   const obj = plan.objective || {};

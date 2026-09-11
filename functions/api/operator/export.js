@@ -78,6 +78,11 @@ const ENTITIES = {
   employee_compensation: 'SELECT * FROM employee_compensation ORDER BY work_date, created_at',
   cash_custody: 'SELECT * FROM cash_custody ORDER BY created_at',
   service_recovery: 'SELECT * FROM service_recovery ORDER BY created_at',
+  /* 5.0H.79F — the owner's route-order decisions. Exported with its rows: a later
+     evaluation has to know a slower route was a CHOICE, not a planner error, and
+     the table holds order ids and reasons, no customer detail. Removed pins are
+     kept (removed_at), so the export shows when Lyle changed his mind too. */
+  route_order_pins: 'SELECT * FROM route_order_pins ORDER BY created_at',
   supporting_documents: 'SELECT * FROM supporting_documents ORDER BY created_at',
   reconciliation_events: 'SELECT * FROM reconciliation_events ORDER BY created_at',
   exceptions: 'SELECT * FROM exceptions ORDER BY created_at',

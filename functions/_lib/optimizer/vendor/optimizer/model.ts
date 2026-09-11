@@ -158,6 +158,20 @@ export interface OptInput {
   seed?: SeedLoad[];
   /** Reloads the operator has placed somewhere other than the barn. */
   reloadPins?: ReloadPin[];
+  /**
+   * Stops the operator has put FIRST on their driver's day (5.0H.79F).
+   *
+   * The narrowest route-order decision an owner makes: "this customer first",
+   * and nothing about the rest. Reasserted after construction and after search,
+   * exactly like a reload pin, so it is an invariant of any solution returned
+   * rather than a preference the search might drift away from — and every other
+   * stop is still optimised around it.
+   */
+  firstPins?: FirstPin[];
+}
+
+export interface FirstPin {
+  orderId: string;
 }
 
 export interface OptWeights {

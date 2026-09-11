@@ -57,6 +57,11 @@ const AREA_BY_TYPE = {
   /* ---- the customer and the day: Lyle ---- */
   CUSTOMER_MESSAGE_ACK: AREAS.OPERATIONS,
   CUSTOMER_MESSAGE_DAY_BEFORE: AREAS.OPERATIONS,
+  /* TOMORROW'S CUSTOMER TIMES, WAITING ON THE ROUTE (5.0H.79F). The day-before
+     texts only exist once a route is approved, so before that they were simply
+     absent — Lyle saw nothing and could not know four texts were owed. This is
+     the card that makes the absence visible, and approving the route is his. */
+  CUSTOMER_TIMES_WAITING: AREAS.OPERATIONS,
   /* THE ROUTINE DAY-AFTER CHECK-IN MOVED TO BRAY (5.0H.73).
 
      It looks like customer contact, which is Lyle's side, and the owner moved

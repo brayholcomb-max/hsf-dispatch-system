@@ -36,10 +36,19 @@ const plan = (over = {}) => ({
     drivers_used: 1, paid_minutes: 562, labor_cents: 14987, violations: 0,
     feasible: true, ...(over.objective || {})
   },
+  /* THE ADAPTER'S REAL SHAPE, not a hand-invented one (5.0H.79).
+
+     These fixtures used a `segments` key, which the optimizer has never
+     emitted. The engine read the same wrong key, so the tests passed while
+     `finish_at` was null in production for every plan. A fixture built from an
+     assumption tests the assumption, not the code. The adapter emits a
+     per-driver `finishes` clock and a `load_segments` list; both appear here. */
   assignments: over.assignments !== undefined ? over.assignments : [{
     driver_id: 'd1', driver_name: 'Alton Hixon',
     stops: [{ order_id: 'o1' }, { order_id: 'o2' }, { order_id: 'o3' }, { order_id: 'o4' }],
-    segments: [
+    starts_at_barn: '8:00 AM',
+    finishes: '5:22 PM',
+    load_segments: [
       { label: 'LOAD 1', first_arrival: '8:41 AM', last_finish: '12:10 PM' },
       { label: 'LOAD 2', first_arrival: '1:35 PM', last_finish: '5:22 PM' }
     ]
@@ -62,24 +71,51 @@ const plan = (over = {}) => ({
      come back in whatever order the solver emitted them; a day "ends" when the
      last truck is home. */
   const two = plan({ assignments: [
-    { driver_id: 'd1', stops: [{}, {}], segments: [{ last_finish: '5:22 PM' }] },
-    { driver_id: 'd2', stops: [{}], segments: [{ last_finish: '2:05 PM' }] }
+    { driver_id: 'd1', stops: [{}, {}], load_segments: [{ last_finish: '5:22 PM' }] },
+    { driver_id: 'd2', stops: [{}], load_segments: [{ last_finish: '2:05 PM' }] }
   ] });
   eq('the day ends when the LAST truck is home', summarize(two).finish_at, '5:22 PM');
 
   const short = plan({ assignments: [
-    { driver_id: 'd2', stops: [{}], segments: [{ last_finish: '2:05 PM' }] },
-    { driver_id: 'd1', stops: [{}, {}], segments: [{ last_finish: '5:22 PM' }] }
+    { driver_id: 'd2', stops: [{}], load_segments: [{ last_finish: '2:05 PM' }] },
+    { driver_id: 'd1', stops: [{}, {}], load_segments: [{ last_finish: '5:22 PM' }] }
   ] });
   eq('  and array order does not decide it', summarize(short).finish_at, '5:22 PM');
 
   /* Noon and midnight are the two clock conversions that are wrong in most
      hand-rolled parsers, and a day that "ends at 12:10 AM" would read as a
      catastrophe rather than lunchtime. */
-  const noon = plan({ assignments: [{ stops: [{}], segments: [{ last_finish: '12:10 PM' }] }] });
+  const noon = plan({ assignments: [{ stops: [{}], load_segments: [{ last_finish: '12:10 PM' }] }] });
   eq('12:10 PM is after noon, not after midnight', summarize(noon).finish_minutes, 12 * 60 + 10);
-  const mid = plan({ assignments: [{ stops: [{}], segments: [{ last_finish: '12:10 AM' }] }] });
+  const mid = plan({ assignments: [{ stops: [{}], load_segments: [{ last_finish: '12:10 AM' }] }] });
   eq('12:10 AM is after midnight', summarize(mid).finish_minutes, 10);
+
+  /* THE FIELD NAME IS THE BUG THAT SHIPPED (5.0H.78, found in production).
+
+     The engine read `segments`; the adapter emits `load_segments` and a
+     per-driver `finishes`. So `finish_at` was null for every plan and the HELPS
+     verdict, the "served but hours later" risk and the whole staffing frontier
+     were unreachable. These assertions pin the real field names. */
+  {
+    const clockOnly = plan({ assignments: [
+      { stops: [{}], finishes: '4:15 PM' } ] });
+    eq('the driver’s own finish clock is read', summarize(clockOnly).finish_at, '4:15 PM');
+
+    const segsOnly = plan({ assignments: [
+      { stops: [{}], load_segments: [{ last_finish: '3:05 PM' }] } ] });
+    eq('load_segments works when there is no clock', summarize(segsOnly).finish_at, '3:05 PM');
+
+    /* The preflight reads `finishes`, so this engine must too — two screens
+       describing the same day must not quote different fields. */
+    const both = plan({ assignments: [
+      { stops: [{}], finishes: '5:22 PM',
+        load_segments: [{ last_finish: '12:10 PM' }] } ] });
+    eq('the clock wins over the segment list', summarize(both).finish_at, '5:22 PM');
+
+    const nothing = plan({ assignments: [{ stops: [{}] }] });
+    eq('a plan with no timing says so rather than guessing',
+       summarize(nothing).finish_at, null);
+  }
 
   eq('a missing plan summarizes to nothing', summarize(null), null);
 
@@ -99,7 +135,7 @@ const base = summarize(plan());
   /* SERVING ONE MORE CUSTOMER IS THE ONLY OUTCOME THAT IS A PROMISE KEPT. It
      outranks a shorter day and a cheaper day, both. */
   const baseShort = summarize(plan({ unassigned: [{ customer_name: 'X' }],
-                                     assignments: [{ stops: [{}, {}, {}], segments: [{ last_finish: '5:22 PM' }] }] }));
+                                     assignments: [{ stops: [{}, {}, {}], load_segments: [{ last_finish: '5:22 PM' }] }] }));
   const withHelp = summarize(plan());
   const fixes = verdictFor('ADD_DRIVER', baseShort, withHelp, 'Cole');
   eq('one more customer served is FIXES_IT', fixes.verdict, 'FIXES_IT');
@@ -107,12 +143,12 @@ const base = summarize(plan());
 
   /* An hour off the day is worth a call; four minutes is not, and offering it
      as one is how a rescue list becomes noise. */
-  const earlier = summarize(plan({ assignments: [{ stops: [{}, {}, {}, {}], segments: [{ last_finish: '3:40 PM' }] }] }));
+  const earlier = summarize(plan({ assignments: [{ stops: [{}, {}, {}, {}], load_segments: [{ last_finish: '3:40 PM' }] }] }));
   const helps = verdictFor('ADD_DRIVER', base, earlier, 'Cole');
   eq('a much shorter day is HELPS', helps.verdict, 'HELPS');
   ok('  and names both times', /3:40 PM/.test(helps.says) && /5:22 PM/.test(helps.says), helps.says);
 
-  const barely = summarize(plan({ assignments: [{ stops: [{}, {}, {}, {}], segments: [{ last_finish: '5:18 PM' }] }] }));
+  const barely = summarize(plan({ assignments: [{ stops: [{}, {}, {}, {}], load_segments: [{ last_finish: '5:18 PM' }] }] }));
   eq('four minutes earlier is NO_CHANGE', verdictFor('ADD_DRIVER', base, barely, 'Cole').verdict, 'NO_CHANGE');
   ok('  and says plainly that it would not help',
      /would not change/.test(verdictFor('ADD_DRIVER', base, barely, 'Cole').says));
@@ -136,7 +172,7 @@ const base = summarize(plan());
 
   const withoutHim = summarize(plan({
     unassigned: [{ customer_name: 'X' }, { customer_name: 'Y' }],
-    assignments: [{ stops: [{}, {}], segments: [{ last_finish: '3:00 PM' }] }],
+    assignments: [{ stops: [{}, {}], load_segments: [{ last_finish: '3:00 PM' }] }],
     objective: { feasible: false, drivers_used: 0 }
   }));
   const risk = verdictFor('REMOVE_DRIVER', base, withoutHim, 'Alton');
@@ -147,21 +183,21 @@ const base = summarize(plan());
   /* PLURALISATION IS NOT A DETAIL when the sentence is the product. */
   const loseOne = summarize(plan({
     unassigned: [{ customer_name: 'X' }],
-    assignments: [{ stops: [{}, {}, {}], segments: [{ last_finish: '4:00 PM' }] }]
+    assignments: [{ stops: [{}, {}, {}], load_segments: [{ last_finish: '4:00 PM' }] }]
   }));
   ok('one customer, singular', /1 customer does not get wood/.test(
      verdictFor('REMOVE_DRIVER', base, loseOne, 'Alton').says));
 
   /* A DRIVER THE DAY DOES NOT NEED IS NOT A RISK. Reporting them as one is how
      an owner learns to skip the risk list. */
-  const spare = summarize(plan({ assignments: [{ stops: [{}, {}, {}, {}], segments: [{ last_finish: '5:30 PM' }] }] }));
+  const spare = summarize(plan({ assignments: [{ stops: [{}, {}, {}, {}], load_segments: [{ last_finish: '5:30 PM' }] }] }));
   eq('losing a driver the day can absorb is COVERED',
      verdictFor('REMOVE_DRIVER', base, spare, 'Cole').verdict, 'COVERED');
   ok('  and says the day still works',
      /still works/.test(verdictFor('REMOVE_DRIVER', base, spare, 'Cole').says));
 
   /* Everyone still served, but two hours later, is a real thing to know. */
-  const later = summarize(plan({ assignments: [{ stops: [{}, {}, {}, {}], segments: [{ last_finish: '7:30 PM' }] }] }));
+  const later = summarize(plan({ assignments: [{ stops: [{}, {}, {}, {}], load_segments: [{ last_finish: '7:30 PM' }] }] }));
   const l = verdictFor('REMOVE_DRIVER', base, later, 'Cole');
   eq('everyone served but two hours later is AT_RISK', l.verdict, 'AT_RISK');
   ok('  and names the new finish', /7:30 PM/.test(l.says), l.says);
@@ -180,8 +216,8 @@ const base = summarize(plan());
   const two = summarize(plan({
     objective: { drivers_used: 2, paid_minutes: 700, labor_cents: 18667, feasible: true },
     assignments: [
-      { stops: [{}, {}], segments: [{ last_finish: '1:40 PM' }] },
-      { stops: [{}, {}], segments: [{ last_finish: '2:10 PM' }] }
+      { stops: [{}, {}], load_segments: [{ last_finish: '1:40 PM' }] },
+      { stops: [{}, {}], load_segments: [{ last_finish: '2:10 PM' }] }
     ]
   }));
 
@@ -206,7 +242,7 @@ const base = summarize(plan());
   /* Two scenarios that both use two drivers: the cheaper one is the point. */
   const twoDear = summarize(plan({
     objective: { drivers_used: 2, paid_minutes: 900, labor_cents: 24000, feasible: true },
-    assignments: [{ stops: [{}, {}, {}, {}], segments: [{ last_finish: '6:00 PM' }] }]
+    assignments: [{ stops: [{}, {}, {}, {}], load_segments: [{ last_finish: '6:00 PM' }] }]
   }));
   const cheapest = frontierFrom(one, [{ alt: twoDear }, { alt: two }]);
   eq('the cheapest way to use two drivers is the point', cheapest.points[1].paid_minutes, 700);
@@ -215,8 +251,8 @@ const base = summarize(plan());
   const twoServesMore = summarize(plan({
     objective: { drivers_used: 2, paid_minutes: 700, labor_cents: 18667, feasible: true },
     assignments: [
-      { stops: [{}, {}, {}], segments: [{ last_finish: '1:40 PM' }] },
-      { stops: [{}, {}, {}], segments: [{ last_finish: '2:10 PM' }] }
+      { stops: [{}, {}, {}], load_segments: [{ last_finish: '1:40 PM' }] },
+      { stops: [{}, {}, {}], load_segments: [{ last_finish: '2:10 PM' }] }
     ]
   }));
   ok('when two drivers serve more, the sentence says that first',

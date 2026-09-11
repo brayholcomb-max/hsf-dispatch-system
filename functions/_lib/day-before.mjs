@@ -166,10 +166,19 @@ export function dayBeforeRouteText({
 }) {
   const who = customerFirstName || 'there';
   const driver = driverFirstName || 'your driver';
+  /* THE GENERAL TIME TODAY, THE PRECISE ONE TOMORROW (5.0H.79F).
+
+     The owner's instruction: plan every route the day before, give each
+     customer a general time now, and tell them a more precise one is coming on
+     the day. The range is the frozen planned arrival widened for the
+     uncertainty of a whole Saturday, and the new last sentence says plainly
+     that this is not the final word — so a customer is never left holding a
+     day-before estimate as though it were a promise to the minute. */
   return 'Hi ' + who + ', ' + senderPhrase(actor) + ' Just wanted to let you know that ' +
     driver + ' is scheduled to deliver your firewood ' + (when || 'soon') + '. ' +
     'We currently expect them to arrive between ' + clockWords(rangeStart) +
     ' and ' + clockWords(rangeEnd) + '. ' +
+    'I’ll send you a more precise arrival time tomorrow. ' +
     'If that timing creates any issue, just let me know. Thanks!';
 }
 

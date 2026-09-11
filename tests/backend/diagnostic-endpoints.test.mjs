@@ -151,6 +151,20 @@ console.log('\n== asking what a phone call would be worth ==');
 
   if (c) {
     ok('  with the deliveries it currently serves', typeof c.base.served === 'number', c.base);
+
+    /* A FEASIBLE PLAN HAS A FINISH TIME (5.0H.79).
+
+       This assertion exists because it did not. The engine read a field the
+       optimizer does not emit, so every plan reported `finish_at: null` in
+       production while the unit tests — built on the same wrong assumption —
+       passed. Anything that renames the adapter's output now fails here. */
+    if (c.base.feasible && c.base.served > 0) {
+      ok('  and a real finish time, not null',
+         typeof c.base.finish_at === 'string' && /\d/.test(c.base.finish_at),
+         { finish_at: c.base.finish_at, finish_minutes: c.base.finish_minutes });
+      ok('  carried as minutes too, for comparing',
+         typeof c.base.finish_minutes === 'number', c.base.finish_minutes);
+    }
     ok('  and a bounded list of scenarios',
        Array.isArray(c.scenarios) && c.scenarios.length <= 6, (c.scenarios || []).length);
 

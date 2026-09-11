@@ -24,6 +24,7 @@ import { judgeOrders } from './priority.mjs';
 import { commitmentInterval } from './commitments.mjs';
 import { homeBasePoint } from './home-base.mjs';
 import { computeTravelMatrix } from './geo-adapter.mjs';
+import { loadRoutePins, pinsForOrders, planWithPins } from './route-pins.mjs';
 
 export async function loadInputs(db, date) {
   const std = await getActiveStandards(db);
@@ -221,9 +222,16 @@ export async function dayTravelMatrix(env, db, orders, { syntheticRoad = false }
  */
 export async function planDay(db, env, date, { syntheticRoad = false, objective } = {}) {
   const world = await dayWorld(db, env, date, { syntheticRoad });
+  /* THE OWNER'S PINS APPLY HERE TOO (5.0H.79F). The preflight and the planner
+     diagnostic read this; if they planned without Lyle's "make-good first" they
+     would describe a different Saturday from the one he is about to send. */
+  const r = planWithPins({
+    build: (extra) => world.buildFor(objective, extra),
+    recommend: (inp) => recommendPlan(inp, { judgements: world.judgements }),
+    pins: world.pins
+  });
   return { inputs: world.inputs, judgements: world.judgements, matrix: world.matrix,
-           buildFor: world.buildFor,
-           plan: recommendPlan(world.buildFor(objective), { judgements: world.judgements }) };
+           buildFor: world.buildFor, plan: r.plan, suggested: r.suggested, pins: r };
 }
 
 /* THE DAY, ASSEMBLED ONCE, SOLVABLE MANY TIMES (5.0H.78).
@@ -249,15 +257,23 @@ export async function dayWorld(db, env, date, { syntheticRoad = false } = {}) {
   const { std, orders, planDrivers, trucks } = inputs;
   const judgements = await judgeOrders(db, orders, date, commitmentInterval);
   const matrix = await dayTravelMatrix(env, db, orders, { syntheticRoad });
-  const build = (drivers, availability, obj) => buildOptInput({
+  const pins = pinsForOrders(await loadRoutePins(db, date), orders.map((o) => o.id));
+  const build = (drivers, availability, obj, extra) => buildOptInput({
     orders, drivers, trucks, availability,
     standards: std, loadPoint: { id: 'barn', name: 'The barn' },
-    assumptions: defaultAssumptions(), matrix, judgements, objective: obj
+    assumptions: defaultAssumptions(), matrix, judgements, objective: obj,
+    ...(extra || {})
   });
   return {
-    inputs, judgements, matrix,
-    buildFor: (obj) => build(planDrivers, inputs.availability, obj),
-    planWith: (drivers, availability, obj) =>
-      recommendPlan(build(drivers, availability, obj), { judgements })
+    inputs, judgements, matrix, pins,
+    buildFor: (obj, extra) => build(planDrivers, inputs.availability, obj, extra),
+    /* EVERY CONTINGENCY HONOURS THE PINS. "What if Cole says yes" is a question
+       about the day Lyle has decided on, so a scenario must keep the make-good first
+       rather than quietly comparing against a route nobody is going to drive. */
+    planWith: (drivers, availability, obj) => planWithPins({
+      build: (extra) => build(drivers, availability, obj, extra),
+      recommend: (inp) => recommendPlan(inp, { judgements }),
+      pins
+    }).plan
   };
 }

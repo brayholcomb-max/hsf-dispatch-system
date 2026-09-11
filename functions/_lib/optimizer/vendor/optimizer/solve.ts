@@ -94,12 +94,20 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
 
     let sol = construct(input, rng, noise);
     applyReloadPins(sol, input);
+    applyFirstPins(sol, input);
     sol = localSearch(sol, input, maxPasses);
     /* The search cannot MOVE a pinned load (the neighbourhood skips it), but it
        can create, merge or reorder loads around one — so the pin is reasserted
        against the final structure and the candidate is scored as it will
        actually be flown. */
     applyReloadPins(sol, input);
+    /* Same reasoning for a stop the operator put first: resequencing within a
+       load is always allowed (pinning fixes who delivers it, not the order), so
+       the search is free to drift it off position 0. Reasserting HERE, before
+       scoring, is what makes the best-of-restarts choice the best plan WITH the
+       owner's decision rather than the best plan the decision was later forced
+       onto. */
+    applyFirstPins(sol, input);
 
     const s = scoreSolution(sol, input);
     if (s < bestScore) {
@@ -109,7 +117,28 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
     }
   }
 
-  const solution = best ?? seedSolution(input).solution;
+  /* THE FALLBACK MUST ACCOUNT FOR EVERY STOP (5.0H.79F).
+
+     If no restart produced a finite score, this returned the seed alone — and
+     `seedSolution` builds on `emptySolution`, whose `unassigned` is []. So every
+     stop the seed did not place disappeared: not on a route, not listed as
+     unassigned, simply gone. Before operator pins existed no seed was ever
+     passed and the same line returned an empty day that ALSO claimed nothing
+     was left out; a "this customer first" pin made it reachable, and on a day with a
+     customer promised 8 to 10 it quietly dropped that customer and reported the
+     result as a saving of 117 minutes.
+
+     A plan must say who it could not serve. Every stop the seed did not place
+     is unassigned, which is the truth, and which every caller already knows how
+     to explain to a person. */
+  let solution: Solution;
+  if (best) {
+    solution = best;
+  } else {
+    const fallback = seedSolution(input);
+    solution = fallback.solution;
+    solution.unassigned = input.stops.map((_, i) => i).filter((i) => !fallback.placed.has(i));
+  }
   pruneEmptyLoads(solution);
 
   return {
@@ -148,6 +177,56 @@ export function applyReloadPins(sol: Solution, input: OptInput): void {
     if (!input.loadPoints.some((p) => p.id === pin.loadPointId)) continue;
     load.loadPointId = pin.loadPointId;
   }
+}
+
+/**
+ * THIS CUSTOMER FIRST, BECAUSE THE OPERATOR SAID SO (5.0H.79F).
+ *
+ * The caller seeds a first-pinned stop as a LOCKED stop on its driver's first
+ * load, so construction packs everything else around it and the search can
+ * never carry it to another load or another driver (canRemoveStop). What the
+ * search CAN do is resequence within that load, because pinning a stop has
+ * always meant who delivers it, not in what order — so position 0 is restored
+ * here as an invariant, the same way applyReloadPins restores a load point.
+ *
+ * If the stop is somehow not on its driver's first load, it is moved there
+ * rather than left wherever it drifted: a "first" that is actually third is the
+ * one thing this must never quietly produce. Any capacity consequence is left
+ * for evaluate() to report as a violation, which the caller turns into a
+ * refusal — a pin is never allowed to overload a truck silently.
+ *
+ * A pin naming a stop the day no longer has is ignored, like a stale reload
+ * pin: days shrink when customers move, and a pin must not invent a stop.
+ */
+export function applyFirstPins(sol: Solution, input: OptInput): void {
+  const pins = input.firstPins;
+  if (!pins || pins.length === 0) return;
+  for (const pin of pins) {
+    if (!pin || !pin.orderId) continue;
+    const stopIndex = input.stops.findIndex((s) => s.orderId === pin.orderId);
+    if (stopIndex < 0) continue;
+
+    let holderD = -1;
+    let holderL = -1;
+    for (let d = 0; d < sol.driverLoads.length && holderD < 0; d++) {
+      const loads = sol.driverLoads[d];
+      for (let l = 0; l < loads.length; l++) {
+        if (loads[l].stops.includes(stopIndex)) { holderD = d; holderL = l; break; }
+      }
+    }
+    if (holderD < 0) continue; // unassigned: nothing to put first
+
+    const loads = sol.driverLoads[holderD];
+    const from = loads[holderL];
+    from.stops = from.stops.filter((s) => s !== stopIndex);
+    const wasLocked = from.lockedStops.includes(stopIndex);
+    if (wasLocked) from.lockedStops = from.lockedStops.filter((s) => s !== stopIndex);
+
+    const first = loads[0];
+    first.stops.unshift(stopIndex);
+    if (wasLocked || !first.lockedStops.includes(stopIndex)) first.lockedStops.push(stopIndex);
+  }
+  pruneEmptyLoads(sol);
 }
 
 /** True when the search is free to move this load somewhere else. */

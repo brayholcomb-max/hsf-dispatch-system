@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.78';
+  var OPERATOR_BUILD = 'Operator 5.0H.79';
 
   var state = {
     screen: 'today',
@@ -1565,6 +1565,15 @@
       actions = '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" ' +
             'data-id="reviews">OPEN REVIEWS</button>' +
+        '</div>';
+    } else if (nx.type === 'CUSTOMER_TIMES_WAITING') {
+      /* THE ONE THING THAT RELEASES TOMORROW'S TEXTS (5.0H.79F). Without a
+         button this card would be a dead end: it says texts are waiting and
+         offers no way to release them. The way is approving tomorrow's route,
+         which is on the ROUTES screen. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="go-routes">' +
+            'PLAN TOMORROW</button>' +
         '</div>';
     } else if (nx.type === 'CHECK_TEXTS') {
       actions = nx.checked_today ? '<p class="sub">Done for today.</p>'
@@ -5120,6 +5129,12 @@
 
       el('planBody').innerHTML = sourceBanner + overCapacityHtml(pl.over_capacity, d, pl) +
         planLine +
+        /* WHAT LYLE DECIDED, DIRECTLY UNDER THE DAY'S ONE-LINE SUMMARY
+           (5.0H.79F). The first placement was just above the driver cards —
+           below the road and capacity warnings — so "what did I override, and
+           what does it cost?" took a scroll past things that had nothing to do
+           with it. It is the second line of the plan now. */
+        routePinsSummaryHtml(pl, d) +
         (sentKpis || ('<details class="det det--figs"><summary>The figures, one at a time</summary>' +
           '<div class="kpis">' +
           '<div class="kpi"><div class="kpi-label">Drivers used</div><div class="kpi-value">' + esc(pl.objective.drivers_used) + '</div></div>' +
@@ -5240,7 +5255,7 @@
                           (st.time_commitment
                             ? ' · <strong>' + esc(promiseWords(st.time_commitment)) + '</strong>'
                             : '') +
-                          '</span></span></div>';
+                          '</span></span>' + pinControlsHtml(st, pl, d) + '</div>';
                       }).join('') +
                   '</div>';
                 }).join('')
@@ -5250,7 +5265,7 @@
                     '<span class="sub">' + esc(st.package_label) + (st.service_minutes ? ' · ~' + esc(st.service_minutes) + ' min' : '') +
                     (st.time_commitment
                       ? ' · <strong>' + esc(promiseWords(st.time_commitment)) + '</strong>'
-                      : '') + '</span></span></div>';
+                      : '') + '</span></span>' + pinControlsHtml(st, pl, d) + '</div>';
                 }).join('')) +
           '</div>';
         }).join('') +
@@ -5907,6 +5922,91 @@
         '</div>';
       }).join('');
     host.appendChild(box);
+  }
+
+  /* ---------------------------------------------------------------------------
+     HSF SUGGESTS THE ORDER; LYLE DECIDES IT (5.0H.79F)
+
+     EARLIER and LATER below still swap two rows on a draft route. They cannot
+     do what Lyle asked for, because approving the day rewrites every stop from
+     a fresh plan — a Friday reorder would be undone by the approval that sends
+     it. MAKE FIRST is stored against the day and the delivery instead, every
+     plan honours it, and HSF optimises every other stop around it.
+
+     QUIET BUTTONS ON PURPOSE. A day that needs no changes is read, not
+     operated, and the one loud button on this screen is still APPROVE.
+     --------------------------------------------------------------------------- */
+  function pinnedOrderIds(pl) {
+    return (pl && pl.route_pins && pl.route_pins.applied) || [];
+  }
+
+  function pinControlsHtml(st, pl, d) {
+    var sent = d && d.source === 'COMMITTED';
+    if (pinnedOrderIds(pl).indexOf(st.order_id) !== -1) {
+      return ' <span class="pill pill--brand">PINNED FIRST</span>' +
+        (sent ? '' : ' <button type="button" class="btn btn--quiet btn--xs" data-act="pin-unpin" ' +
+          'data-id="' + esc(st.order_id) + '">UNPIN</button>');
+    }
+    /* Nothing to offer on a day already sent, or on a stop that is already
+       first — a MAKE FIRST that changes nothing is a button that lies. */
+    if (sent || Number(st.stop_sequence) === 1) return '';
+    return ' <button type="button" class="btn btn--quiet btn--xs" data-act="pin-first" ' +
+      'data-id="' + esc(st.order_id) + '">MAKE FIRST</button>';
+  }
+
+  /* WHAT HSF SUGGESTED, WHAT LYLE DECIDED, AND WHAT THE DIFFERENCE COSTS. Said
+     in driver minutes and dollars, never as a score, and never as guilt: Lyle
+     may reasonably spend minutes getting a let-down customer their wood first.
+     HSF's job is to state the price, not to argue him out of it. */
+  function routePinsSummaryHtml(pl, d) {
+    var rp = pl && pl.route_pins;
+    if (!rp) return '';
+    var sent = d && d.source === 'COMMITTED';
+    var applied = rp.applied || [];
+    var out = '';
+    /* A REFUSAL IS A WARNING, NOT AN ERROR — amber, like the other things on
+       this screen a person should read before approving. */
+    if (rp.refused) {
+      out += '<div class="reread"><strong>' + esc(rp.refused.says) +
+        '</strong> HSF is showing its suggested order instead.</div>';
+    }
+    /* LYLE'S DECISION, STATED PLAINLY. The first version drew this in the
+       brand-red box the screen uses for "road data is unavailable", which made
+       an owner's deliberate choice look like something had gone wrong — the
+       opposite of the intent, and a quiet nudge back toward the shortest route.
+       It is a second summary line now, in the same voice as the one above it. */
+    if (applied.length) {
+      out += '<p class="planline"><strong>Your route:</strong> ' +
+        (applied.length === 1 ? 'one delivery pinned first'
+                              : applied.length + ' deliveries pinned first') +
+        ', the rest optimised around ' + (applied.length === 1 ? 'it' : 'them') + '.' +
+        (rp.cost && rp.cost.says ? ' Versus HSF\u2019s suggestion: ' + esc(rp.cost.says) : '') +
+        '</p>';
+    }
+    if ((rp.pins || []).length && !sent) {
+      out += '<button type="button" class="btn btn--quiet btn--sm" data-act="pin-reset">' +
+        'RESET TO HSF\u2019S SUGGESTED ORDER</button>';
+    }
+    return out;
+  }
+
+  function setRoutePin(orderId, action) {
+    var body = { date: state.routeDate, action: action };
+    if (orderId) body.order_id = orderId;
+    /* A pin made from this screen is the owner's own decision. The narrower
+       CUSTOMER_PRIORITY reason is kept for when that is what it was. */
+    if (action === 'FIRST') body.reason = 'OWNER_DECISION';
+    return api('/operator/route-pins', { method: 'POST', body: body }).then(function (r) {
+      toast((r && r.says) || (action === 'RESET' ? 'Back to HSF\u2019s suggested order'
+                                                 : (action === 'UNPIN' ? 'Unpinned' : 'Pinned first')));
+      loadPlan();
+    }).catch(function (err) {
+      /* A REFUSED PIN IS NEWS, NOT A FAILURE TO HIDE. The server says why — a
+         customer promise it would break, or two deliveries both wanting to be
+         first — and that sentence is what Lyle needs to see. */
+      toast(err && err.message ? err.message : 'That did not save.');
+      loadPlan();
+    });
   }
 
   /* ---------------------------------------------------------------------------
@@ -6753,6 +6853,9 @@
 
     /* ---- 5.0H.19: the scheduling actions ---- */
     if (act === 'suggest-assignments') return suggestAssignments();
+    if (act === 'pin-first') return setRoutePin(id, 'FIRST');
+    if (act === 'pin-unpin') return setRoutePin(id, 'UNPIN');
+    if (act === 'pin-reset') return setRoutePin(null, 'RESET');
     if (act === 'stop-earlier') return moveStop(id, 'EARLIER');
     if (act === 'stop-later') return moveStop(id, 'LATER');
     if (act === 'stop-undo-move') {

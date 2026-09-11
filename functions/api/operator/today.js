@@ -162,6 +162,48 @@ export const onRequestGet = handler(async (context) => {
       });
   }
 
+  /* ---- TOMORROW'S CUSTOMER TIMES, WAITING ON THE ROUTE (5.0H.79F) ----
+
+     THE DEFECT THIS CLOSES. Lyle opened the app on a Friday and saw no
+     customer texts for Saturday. Nothing was wrong with the messages: a
+     day-before text is created from an APPROVED route stop, tomorrow had no
+     approved route, so no text existed — and nothing on this screen said so.
+     Four customers owed a time today, and the evidence of that was an absence.
+
+     A text that is due today must never silently disappear. So until the route
+     is approved, the texts are counted here as WAITING, with the one thing that
+     releases them. Once the route is approved they become the real day-before
+     cards above and this card goes away — the two never count the same
+     customer, because this only counts deliveries not yet on an approved route.
+
+     Tomorrow is taken from NOW, exactly as customerMessagesDue() does, so this
+     card and the messages it stands in for always mean the same Saturday. */
+  try {
+    const bizToday = businessToday();
+    const tmr = new Date(Date.parse(bizToday + 'T12:00:00Z') + 86400000)
+      .toISOString().slice(0, 10);
+    const waitingRow = await db.prepare(
+      `SELECT COUNT(*) AS n FROM orders o
+        WHERE COALESCE(o.planned_date, o.requested_date) = ?
+          AND o.order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')
+          AND o.archived_at IS NULL AND COALESCE(o.pre_cutover, 0) = 0
+          AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+          AND NOT EXISTS (
+            SELECT 1 FROM route_stops s JOIN routes r ON r.id = s.route_id
+             WHERE s.order_id = o.id AND r.route_date = ? AND r.status = 'APPROVED'
+               AND s.status != 'CANCELED')`).bind(tmr, tmr).first();
+    const waiting = Number((waitingRow && waitingRow.n) || 0);
+    if (waiting > 0) {
+      add('HARD', 'CUSTOMER_TIMES_WAITING',
+        waiting + (waiting === 1 ? ' CUSTOMER TIME' : ' CUSTOMER TIMES') +
+          ' WAITING ON TOMORROW\u2019S ROUTE',
+        'Each customer gets a general time today, but only once tomorrow\u2019s route is ' +
+          'approved. Approving does not text anyone.',
+        { delivery_date: tmr, count: waiting,
+          recommended_action: 'Open tomorrow, check the order of stops, and approve the route.' });
+    }
+  } catch { /* a count that cannot be read must never take TODAY down */ }
+
   /* ---- routes for the day: approval, pairing, availability ---- */
   const { results: routes = [] } = await db.prepare(
     `SELECT r.*, d.display_name AS driver_name, d.training_status,

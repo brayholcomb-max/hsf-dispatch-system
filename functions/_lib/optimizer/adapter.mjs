@@ -305,7 +305,7 @@ export function estimateMatrix(pointCount, opts = {}) {
    --------------------------------------------------------------------------- */
 export function buildOptInput({ orders, drivers, trucks, availability, standards, loadPoint,
                                 assumptions, matrix, judgements, objective,
-                                reloadPoints, reloadPins }) {
+                                reloadPoints, reloadPins, seed, firstPins }) {
   const a = assumptions || defaultAssumptions();
 
   /* WHAT IT COSTS TO LEAVE EACH CUSTOMER OUT (5.0H.45).
@@ -539,6 +539,18 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
     homeBaseId: barn.id,
     reloadPins: (reloadPins || []).filter(
       (x) => x && x.driverId && x.loadPointId && Number(x.loadIndex) >= 2),
+    /* THE OWNER'S ROUTE-ORDER DECISIONS (5.0H.79F). `seed` places a pinned
+       stop on its driver's first load before construction, so everything else
+       is packed around it; `firstPins` holds it at position 0 through the
+       search. Both are built by _lib/route-pins.mjs and are absent — exactly
+       the old behaviour — on any day nobody has pinned. Orders that are not on
+       this day are dropped here rather than reaching the solver as phantoms. */
+    seed: (seed || []).map((sl) => ({
+      ...sl,
+      stops: (sl.stops || []).filter((x) => stops.some((st) => st.orderId === x.orderId))
+    })).filter((sl) => sl.stops.length > 0),
+    firstPins: (firstPins || []).filter(
+      (x) => x && x.orderId && stops.some((st) => st.orderId === x.orderId)),
     assumptions: a,
     weights: weightsFromAssumptions(a)
   };

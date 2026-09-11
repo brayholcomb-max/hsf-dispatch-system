@@ -34,6 +34,7 @@ import { computeInputHash, preflight, buildCommit, assignmentsFingerprint, eligi
 import { issuePlanArtifact, verifyPlanSubmission, consumeArtifactStatement,
          casStatement, currentRevision, currentDateRevision, retentionStatements, PLAN_REFUSALS }
   from '../../_lib/plan-authority.mjs';
+import { loadRoutePins, pinsForOrders, planWithPins } from '../../_lib/route-pins.mjs';
 
 
 /* WHAT THE PLAN DID NOT KNOW.
@@ -804,15 +805,26 @@ export const onRequestGet = handler(async (context) => {
    * work of this gate. It worked, but by asserting that a customer's existence
    * was worth $400 — a claim nobody made, which meant three customers could
    * beat one for hundreds of dollars less contribution. */
-  const buildFor = (objective) => buildOptInput({
+  /* THE OWNER'S ROUTE-ORDER DECISIONS (5.0H.79F). The optimizer suggests the
+     order; Lyle decides it. A pin is read here, honoured as a solver invariant,
+     and refused out loud if it would break a hard limit — see
+     _lib/route-pins.mjs. Only pins for orders actually on this day count. */
+  const routePins = pinsForOrders(await loadRoutePins(db, date), orders.map((o) => o.id));
+
+  const buildFor = (objective, extra) => buildOptInput({
     orders, drivers: planDrivers, trucks, availability, standards: std,
     loadPoint: { id: 'barn', name: 'The barn' }, assumptions: defaultAssumptions(),
     matrix, judgements, objective,
-    reloadPoints: reloadShape.points, reloadPins: reloadShape.pins
+    reloadPoints: reloadShape.points, reloadPins: reloadShape.pins,
+    ...(extra || {})
   });
 
-  const serveAllInput = buildFor(OBJECTIVE.SERVE_ALL);
-  let plan = recommendPlan(serveAllInput, { judgements });
+  let pinResult = planWithPins({
+    build: (extra) => buildFor(OBJECTIVE.SERVE_ALL, extra),
+    recommend: (inp) => recommendPlan(inp, { judgements }),
+    pins: routePins
+  });
+  let plan = pinResult.plan;
   let objectiveUsed = OBJECTIVE.SERVE_ALL;
 
   plan.over_capacity = null;
@@ -820,7 +832,13 @@ export const onRequestGet = handler(async (context) => {
     /* Genuinely short. Re-plan under the shortfall objective, which is where
        revenue and labour finally get a say in WHO is served. */
     objectiveUsed = OBJECTIVE.SHORTFALL;
-    plan = recommendPlan(buildFor(OBJECTIVE.SHORTFALL), { judgements });
+    /* A short day still honours the owner's pins — never silently dropped. */
+    pinResult = planWithPins({
+      build: (extra) => buildFor(OBJECTIVE.SHORTFALL, extra),
+      recommend: (inp) => recommendPlan(inp, { judgements }),
+      pins: routePins
+    });
+    plan = pinResult.plan;
 
     /* Paid minutes live on plan.objective, not on the plan itself — reading
        the wrong one left every economic figure null, so the recommendation
@@ -847,6 +865,25 @@ export const onRequestGet = handler(async (context) => {
   /* Stated so a screen or a test can tell which question was being answered,
      without having to infer it from whether anybody was left out. */
   plan.objective_mode = objectiveUsed;
+
+  /* WHAT HSF SUGGESTED, WHAT LYLE DECIDED, AND WHAT THE DIFFERENCE COSTS
+     (5.0H.79F). Carried on the plan so the screen can show both orders side by
+     side and say the price in driver minutes, without re-solving anything. The
+     driver only ever receives the final order; this is for the Operator. */
+  plan.route_pins = {
+    pins: routePins.map((p) => ({ order_id: p.order_id, kind: p.kind, reason: p.reason || null })),
+    applied: pinResult.applied || [],
+    refused: pinResult.refused || null,
+    conflicts: pinResult.conflicts || [],
+    cost: pinResult.cost || null,
+    suggested: (pinResult.suggested && pinResult.suggested.assignments || []).map((a) => ({
+      driver_id: a.driver_id,
+      finishes: a.finishes || null,
+      order_ids: (a.stops || []).map((st) => st.order_id)
+    })),
+    suggested_paid_minutes: pinResult.suggested && pinResult.suggested.objective
+      ? pinResult.suggested.objective.paid_minutes : null
+  };
 
   /* Per-driver deltas straight from the plan, so the top-three ranking is
      grounded in what the engine actually did rather than a guess. */

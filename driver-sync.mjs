@@ -117,6 +117,16 @@ export function stopSeedFromSnapshot(remoteStop) {
        Blank means "price it from the current standard", which is exactly what
        the app already does. */
     amountDue: remoteStop.amount_due_display || '',
+    /* WHETHER ANYTHING IS OWED HERE, and what kind of work this is (5.0H.79).
+
+       Both are decisions the server froze at approve time. The phone carries
+       them so the payment step can be skipped truthfully on a free delivery
+       instead of asking a customer how they would like to pay nothing.
+
+       A route downloaded by an older build simply lacks them; `paymentDue()`
+       in app.js falls back to the amount, which is the same answer. */
+    paymentObligation: remoteStop.payment_obligation || '',
+    workKind: remoteStop.work_kind || '',
     service: unknownToBlank(s.service),
     expectedHome: unknownToBlank(s.expected_home),
     reviewStatus: unknownToBlank(s.review_status),
