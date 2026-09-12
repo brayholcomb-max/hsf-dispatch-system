@@ -177,8 +177,19 @@ ok('skipping changes nothing about the route',
   /Skipped — nothing about your route changes/.test(appFlat));
 ok('reporting it is wrapped so a failure cannot escape',
   /try \{\s*sharedMirror\('LOAD_CHECK'[\s\S]{0,300}catch/.test(appJs));
-ok('START THE ROUTE does not depend on the load check',
-  /'start-route-now', 'btn--primary', null, !\(complete && shift\.truckConfirmed\)/.test(appJs));
+/* THE INTENT, NOT THE EXACT SOURCE LINE (5.0H.81). This pinned the whole
+   disabled expression as a string, so adding the route-truth condition — which
+   is what stops a driver leaving the barn believing he has a route he does not
+   have — read as a regression. What must stay true is that departure turns on
+   the checklist and the truck, and never on the OPTIONAL load check. */
+{
+  const bar = appJs.slice(appJs.indexOf("'start-route-now', 'btn--primary'") - 400,
+                          appJs.indexOf("'start-route-now', 'btn--primary'") + 200);
+  ok('START THE ROUTE turns on the checklist and the truck',
+     /complete && shift\.truckConfirmed/.test(bar), bar.slice(-220));
+  ok('  and never on the optional load check',
+     !/loadCheck|loadcheck|counted/i.test(bar), bar.slice(-220));
+}
 ok('it refuses to invent a planned piece count',
   /would be worse than nothing/i.test(appFlat));
 ok('and says so on screen when it cannot work one out',
