@@ -243,6 +243,16 @@ console.log('\n== driver cannot see an unapproved route ==');
 {
   const early = await req('/api/driver/route/current?date=' + routeDate, { token: tokenA });
   eq('DRAFT route is invisible to the driver → 404', early.status, 404);
+  /* "NOT SENT YET" IS A DIFFERENT FACT FROM "NO ROUTE" (5.0H.81). On
+     2026-09-12 the phone was told nothing existed while a draft sat on the
+     Operator's screen all morning. Still a 404: nothing here may be acted on. */
+  eq('  and the phone is told a route is being planned', early.data.error.draft_pending, true);
+  eq('    for which day', early.data.error.draft_date, routeDate);
+  /* Driver B has a draft on this day too; what matters is that the answer is
+     a fact, never missing. */
+  const other = await req('/api/driver/route/current?date=' + routeDate, { token: tokenB });
+  ok('every 404 carries the fact as a boolean', typeof other.data.error.draft_pending === 'boolean',
+     other.data.error);
 }
 
 console.log('\n== approve → the driver’s phone receives the route ==');

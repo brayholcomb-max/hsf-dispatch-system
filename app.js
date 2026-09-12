@@ -136,11 +136,11 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.9.16';
+  var APP_BUILD = 'Driver build 4.10.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
-  var APP_RELEASE = 'FINISH DAY — SEP 7';
+  var APP_RELEASE = 'ONE DRIVER TRUTH — SEP 12';
 
   function defaultSettings() {
     return {
@@ -943,7 +943,7 @@
         if (st && st.driver && st.driver.name) return st.driver.name;
       }
     } catch (e) { /* fall through to the local setting */ }
-    return shift.driverName || settings.driverName || '';
+    return canonicalDriverName();
   }
 
   /* PREVIEW: Harlan or Bray clicking through the app without becoming a driver.
@@ -1311,6 +1311,52 @@
   function routeShape() {
     return (shift.sharedRoute && typeof shift.sharedRoute === 'object')
       ? shift.sharedRoute : {};
+  }
+
+  /* ONE ROUTE TRUTH, ONE DRIVER (5.0H.81 Stage A).
+
+     On 2026-09-12 the phone's readiness check said "ready", the departure
+     checklist accepted every item, and Home offered "Start shift checklist",
+     while no route existed on the phone or the server. Every one of those
+     surfaces had its own idea of the route. They all read this now: what is on
+     this phone (the shift, which is the execution store) and what the server
+     said last time it was asked. */
+  function routeTruthNow() {
+    try {
+      if (window.HSF && HSF.shared && HSF.shared.routeTruth) return HSF.shared.routeTruth();
+    } catch (e) { /* fall through to the local view */ }
+    var r = routeShape();
+    return { hasRoute: !!r.routeId, routeId: r.routeId || null, version: r.routeVersion || null,
+      date: r.routeDate || null, stops: shift.stops.length, server: 'UNKNOWN',
+      syncing: false, pendingUpdate: false, checkedAt: null };
+  }
+  /* The paired identity is the driver. A typed name is only a fallback for a
+     phone that has never been paired (Practice, or the very first minute). */
+  function pairedName() {
+    try {
+      var st = window.HSF && HSF.shared && HSF.shared.status ? HSF.shared.status() : null;
+      return st && st.paired && st.driver && st.driver.name ? String(st.driver.name) : '';
+    } catch (e) { return ''; }
+  }
+  function canonicalDriverName() {
+    return pairedName() || settings.driverName || shift.driverName || '';
+  }
+  /* The two older copies follow the paired identity, so nothing that still
+     reads them can disagree with WHO ARE YOU?. */
+  function syncIdentityCopies() {
+    var p = pairedName();
+    if (!p) return;
+    var changed = false;
+    if (settings.driverName !== p) { settings.driverName = p; changed = true; }
+    if (shift.driverName !== p) { shift.driverName = p; saveShift(); }
+    if (changed) saveSettings();
+  }
+  /* The one sentence about a route that is not on this phone, from what the
+     server said last: being planned, none, or could not ask. */
+  function routeMissingWords(truth) {
+    if (truth.server === 'DRAFT') return 'Lyle has not sent your route yet. It is still being planned.';
+    if (truth.server === 'NONE') return 'No route is assigned to you yet.';
+    return 'Could not reach HSF to check for your route. Get on signal and try again.';
   }
 
   function stopLoad(stop) {
@@ -2012,12 +2058,19 @@
           btn('Open the offline test page', 'goto-offlinetest', 'btn--ghost') +
           /* And the one-sentence answer, for a driver who does not want to run
              a test — he wants to know whether Saturday will work. */
-          btn('CHECK MY APP', 'goto-checkapp', 'btn--primary') +
+          btn('READY FOR TOMORROW', 'goto-checkapp', 'btn--primary') +
         '</div>' +
 
+        /* ONE DRIVER PER PHONE (5.0H.81 Stage A). WHO ARE YOU? at the top of
+           this screen is the identity. A typed name beside it was a second
+           answer to the same question; it is gone. SWITCH DRIVER is explicit. */
         '<div class="card">' +
           '<h3 class="h3">4. Driver</h3>' +
-          field('Driver name', textInput('settings.driverName', s.driverName, { placeholder: 'Your name', autocomplete: 'name' })) +
+          (pairedName()
+            ? '<p class="lead" style="font-size:18px">' + esc(pairedName()) + '</p>' +
+              btn('SWITCH DRIVER', 'shared-unpair', 'btn--quiet btn--sm')
+            : '<p class="small muted mb0">Choose your name at the top of this screen. ' +
+              'That is who this phone belongs to.</p>') +
         '</div>' +
 
         /* LOCATION, WHERE A PRIVACY DECISION BELONGS (5.0H.51, Part 19).
@@ -2077,8 +2130,7 @@
               '<div class="kv"><dt>Waiting to send</dt><dd>' + st.queued + '</dd></div>' +
               (st.dead ? '<div class="kv"><dt>Rejected</dt><dd>' + st.dead + ' (tell the Operator)</dd></div>' : '') +
             '</dl>' +
-            btn('SYNC ASSIGNED ROUTE', 'shared-sync', 'btn--dark') +
-            btn('Unpair this phone', 'shared-unpair', 'btn--quiet btn--sm') +
+            btn('SWITCH DRIVER', 'shared-unpair', 'btn--quiet btn--sm') +
           '</div>';
         })() +
 
@@ -2092,6 +2144,9 @@
           '</div>' +
           '<p class="small muted mb0">' + esc(APP_BUILD) + ' · cache ' + esc(self.HSF_CACHE) + ' · standards rev ' + (settings.pkgRev || 1) + '</p>' +
           btn('BOOT DIAGNOSTICS', 'goto-bootdiag', 'btn--ghost btn--sm') +
+          /* A repair control, not a normal step: the same sync the app runs on
+             its own. Here so a person helping over the phone can name it. */
+          btn('GET LATEST ROUTE (repair)', 'shared-sync', 'btn--ghost btn--sm') +
         '</div>' +
 
         '<div class="card">' +
@@ -2395,52 +2450,87 @@
       return CHECK_DURABILITY.indexOf(c) === -1; });
   }
 
+  /* READY FOR TOMORROW (5.0H.81 Stage A), which replaces CHECK MY APP.
+
+     Four lines a driver reads the night before: who this phone is, whether
+     the route is on it, whether the app will run with no signal, and a
+     verdict. The old screen judged only the phone and said "your route ...
+     saved on it" to a phone holding no route at all. This one cannot say
+     YOU'RE READY without a route, and it says which of the four is missing. */
   Screens.checkapp = function () {
     var r = APP_CHECK.result;
-    var body = '';
+    var truth = routeTruthNow();
+    var who = canonicalDriverName();
+    var paired = !!pairedName();
+    var stopping = r ? checkStops(r).filter(function (c) {
+      return c !== 'ROUTE_NOT_DOWNLOADED' && c !== 'NO_ROUTE_ON_SERVER'; }) : [];
+    var minor = r ? checkReasons(r).filter(function (c) {
+      return CHECK_DURABILITY.indexOf(c) !== -1; }) : [];
+    var phoneOk = !!r && !APP_CHECK.error && stopping.length === 0;
+    var ready = paired && truth.hasRoute && phoneOk && !APP_CHECK.running;
 
-    if (APP_CHECK.running) {
-      body = '<div class="card card--brand"><h3 class="h3">Checking…</h3>' +
-        '<p class="small muted mb0">Looking at what this phone has saved, and ' +
-          'whether it matches the route.</p></div>';
-    } else if (APP_CHECK.error) {
-      /* NEVER GREEN ON NO EVIDENCE. */
-      body = '<div class="note note--warn"><strong>The check could not run.</strong> ' +
-        esc(APP_CHECK.error) + ' Try again on wifi. Do not assume the phone is ready.</div>';
-    } else if (!r) {
-      body = '<div class="card"><p class="small muted mb0">Nothing checked yet.</p></div>';
+    var step = function (n, label, ok, words, extra) {
+      return '<div class="card' + (ok ? '' : ' card--brand') + '">' +
+        '<div class="card-head"><h3>' + n + '. ' + esc(label) + '</h3>' +
+          (ok ? '<span class="pill pill--ok">' + '\u2713' + '</span>'
+              : '<span class="pill pill--warn">NOT YET</span>') + '</div>' +
+        '<p class="small mb0">' + words + '</p>' + (extra || '') +
+      '</div>';
+    };
+
+    var whoWords = paired ? '<strong>' + esc(who) + '</strong>'
+      : 'This phone has no driver yet. Choose your name in Settings.';
+    var routeWords, routeExtra = '';
+    if (truth.hasRoute) {
+      routeWords = '<strong>' + truth.stops + ' stop' + (truth.stops === 1 ? '' : 's') + '</strong>' +
+        (truth.date ? ' for ' + esc(truth.date) : '') + '. Route downloaded.' +
+        (truth.pendingUpdate ? ' An updated route is waiting: tap USE UPDATED ROUTE on Home.' : '');
+    } else if (truth.syncing || APP_CHECK.running) {
+      routeWords = 'Getting your route\u2026';
     } else {
-      var stopping = checkStops(r);
-      var minor = checkReasons(r).filter(function (c) {
-        return CHECK_DURABILITY.indexOf(c) !== -1; });
-
-      body = stopping.length
-        ? '<div class="note note--danger"><strong>This phone is not ready for the route.</strong> ' +
-            'Fix ' + (stopping.length === 1 ? 'this' : 'these') + ' while you still have signal. ' +
-            'At the barn there is none.</div>'
-        : '<div class="note note--ok"><strong>This phone is ready.</strong> ' +
-            'The whole app, your route and the photos are saved on it. It will run with no signal.</div>';
-
-      body += stopping.concat(minor).map(function (c) {
+      routeWords = esc(routeMissingWords(truth));
+      routeExtra = btn('GET LATEST ROUTE', 'route-get', 'btn--primary btn--sm');
+    }
+    var offlineWords, offlineExtra = '';
+    if (APP_CHECK.running) offlineWords = 'Checking what this phone has saved\u2026';
+    else if (APP_CHECK.error) offlineWords = 'The check could not run. ' + esc(APP_CHECK.error) + ' Do not assume the phone is ready.';
+    else if (!r) offlineWords = 'Not checked yet.';
+    else if (stopping.length) {
+      offlineWords = 'Fix ' + (stopping.length === 1 ? 'this' : 'these') + ' while you still have signal:';
+      offlineExtra = stopping.map(function (c) {
         var w = checkWords(c);
-        var quiet = CHECK_DURABILITY.indexOf(c) !== -1;
-        return '<div class="card' + (quiet ? '' : ' card--brand') + '">' +
-          '<p class="small mb0"><strong>' + esc(w.what) + '</strong></p>' +
-          '<p class="small muted mb0">' + esc(w.fix) + '</p>' +
-        '</div>';
+        return '<div class="card card--brand"><p class="small mb0"><strong>' + esc(w.what) +
+          '</strong></p><p class="small muted mb0">' + esc(w.fix) + '</p></div>';
       }).join('');
-
-      body += '<p class="small muted">Checked ' + esc(fmtClock(APP_CHECK.at) || 'just now') +
-        '. Lyle sees this too, so you do not have to text him about it.</p>';
+    } else {
+      offlineWords = 'The whole app and the photos are saved on this phone. It will run with no signal.';
+      offlineExtra = minor.map(function (c) {
+        var w = checkWords(c);
+        return '<p class="small muted mb0">' + esc(w.what) + ' ' + esc(w.fix) + '</p>';
+      }).join('');
     }
 
+    var verdict = ready
+      ? '<div class="note note--ok"><strong>YOU\u2019RE READY.</strong> ' + esc(who) + ' \u00b7 ' +
+          truth.stops + ' stop' + (truth.stops === 1 ? '' : 's') + ' \u00b7 route downloaded \u00b7 offline ready.</div>'
+      : '<div class="note note--warn"><strong>NOT READY YET.</strong> ' +
+          (!paired ? 'Choose your name first.'
+            : (!truth.hasRoute ? 'Your route is not on this phone.'
+              : (APP_CHECK.running || !r ? 'Checking\u2026' : 'Fix the item below while you have signal.'))) +
+        '</div>';
+
     return {
-      title: 'Check my app',
+      /* The bar title is short because 320px with large type clips anything
+         longer; the screen says the whole phrase in its own verdict. */
+      title: 'Tomorrow',
       showBack: true,
-      html: body +
-        btn(APP_CHECK.running ? 'Checking…' : 'CHECK AGAIN', 'run-app-check',
+      html: verdict +
+        step(1, 'Who you are', paired, whoWords) +
+        step(2, 'Your route', truth.hasRoute, routeWords, routeExtra) +
+        step(3, 'Offline ready', phoneOk, offlineWords, offlineExtra) +
+        btn(APP_CHECK.running ? 'Checking\u2026' : 'CHECK AGAIN', 'run-app-check',
             'btn--primary', null, APP_CHECK.running) +
-        '<p class="small muted">Best done on wifi, the night before you drive.</p>'
+        '<p class="small muted">Best done on wifi, the night before you drive. Lyle sees this too, so you do not have to text him about it.</p>'
     };
   };
 
@@ -2717,8 +2807,20 @@
     var next = nextPendingStop();
 
     var primary;
-    if (!shift.startedAt) {
-      primary = btn('Start shift checklist', 'goto-start', 'btn--primary btn--big');
+    var truth = routeTruthNow();
+    if (!shift.startedAt && !truth.hasRoute && !shift.manualMode) {
+      /* DEPARTURE MUST NOT OUTRUN ROUTE TRUTH (5.0H.81 Stage A). With no route
+         on this phone the morning starts by getting it, automatically when
+         there is signal and by a tap when there was none, and never by a
+         checklist that would let a driver believe he has one. Running the day
+         without a route is a real mode; it is chosen, not fallen into. */
+      primary = (truth.syncing
+        ? '<div class="note note--info"><strong>GETTING TODAY’S ROUTE…</strong></div>'
+        : btn('GET TODAY’S ROUTE', 'route-get', 'btn--primary btn--big')) +
+        '<p class="small muted">' + esc(routeMissingWords(truth)) + '</p>' +
+        btn('Run today without a route', 'manual-mode', 'btn--quiet btn--sm');
+    } else if (!shift.startedAt) {
+      primary = btn('START TODAY', 'goto-start', 'btn--primary btn--big');
     } else if (!startDone) {
       primary = btn('Finish start-shift checklist', 'goto-start', 'btn--primary btn--big');
     } else if (!shift.startRouteSent) {
@@ -2860,6 +2962,11 @@
         primary +
         '<h2 class="h" style="margin-top:22px">Everything else</h2>' +
         '<div class="hubgrid">' +
+          /* THE NIGHT-BEFORE SCREEN IS A FIRST-CLASS DESTINATION (5.0H.81).
+             It used to hang off the start-shift checklist only, which a driver
+             with no route can no longer open — and the night before is exactly
+             when he needs it. */
+          btn('Ready for tomorrow<small>Route &amp; offline check</small>', 'goto-checkapp', 'btn--ghost') +
           btn('Stops<small>' + done + ' of ' + total + ' done</small>', 'goto-stops', 'btn--ghost') +
           (loadCount() > 1
             ? btn('This load<small>' + esc(loadLabel(activeLoad())) + '</small>', 'goto-load', 'btn--ghost',
@@ -2949,7 +3056,7 @@
                each check a piece; this runs the same verdict the Operator
                reads and says, in one sentence, whether this phone will run the
                route with no signal. */
-            btn('CHECK MY APP', 'goto-checkapp', 'btn--ghost btn--sm') +
+            btn('READY FOR TOMORROW', 'goto-checkapp', 'btn--ghost btn--sm') +
           '</div>' +
           extLinkAction('CHECK WEATHER ' + netTag('Needs signal'), 'https://weather.com', 'btn--ghost btn--sm') +
           '<p class="small muted mb0">On iPhone, the built-in <strong>Apple Weather</strong> app is the preferred way to check manually — the button above is a reliable web fallback. Once checked, weather never blocks the route offline.</p>' +
@@ -2962,6 +3069,18 @@
         /* GATE 5: the checklist that actually gates leaving, above the optional
            one, because a driver reads down and the required thing comes first. */
         (function () {
+          var t = routeTruthNow();
+          /* THE CHECKLIST COMES AFTER THE ROUTE (5.0H.81). On 2026-09-12 every
+             departure item was ticked against a route that did not exist. */
+          if (!t.hasRoute && !shift.manualMode) {
+            return '<div class="card card--brand">' +
+              '<div class="card-head"><h3>Today’s route is not on this phone</h3>' +
+                '<span class="pill pill--warn">NEEDED FIRST</span></div>' +
+              '<p class="small muted">' + esc(routeMissingWords(t)) + '</p>' +
+              btn(t.syncing ? 'GETTING TODAY’S ROUTE…' : 'GET TODAY’S ROUTE', 'route-get',
+                  'btn--primary', null, !!t.syncing) +
+            '</div>';
+          }
           var rd = readinessData();
           var ready = !!(rd && rd.ready);
           var gone = !!(rd && rd.departed);
@@ -2989,10 +3108,15 @@
           btn('OPTIONAL LOAD CHECK', 'goto-loadcheck', 'btn--ghost btn--sm') +
         '</div>' +
         btn('Starting away from the barn? Send a start notice', 'goto-startroute', 'btn--quiet btn--sm'),
-      actionbar: btn(
-        !shift.truckConfirmed ? 'Confirm your truck first' :
-        (complete ? 'START THE ROUTE' : 'Confirm every item first'),
-        'start-route-now', 'btn--primary', null, !(complete && shift.truckConfirmed))
+      actionbar: (function () {
+        var t = routeTruthNow();
+        var haveRoute = t.hasRoute || !!shift.manualMode;
+        return btn(
+          !haveRoute ? 'Get today’s route first' :
+          !shift.truckConfirmed ? 'Confirm your truck first' :
+          (complete ? 'START THE ROUTE' : 'Confirm every item first'),
+          'start-route-now', 'btn--primary', null, !(complete && shift.truckConfirmed && haveRoute));
+      })()
     };
   };
 
@@ -3488,7 +3612,11 @@
       html:
         '<div class="note note--info">Only needed when you start <strong>away from the barn</strong> or the Operator is not there to see you off. A normal barn start needs no start text — live location sharing and the first customer ETA text cover it.</div>' +
         '<div class="card">' +
-          field('Driver name', textInput('shift.driverName', shift.driverName, { placeholder: 'Your name', autocomplete: 'name' })) +
+          /* The driver is the paired identity (5.0H.81); a typed name here was a
+             third answer to WHO ARE YOU?. Shown, not edited, once paired. */
+          (pairedName()
+            ? '<p class="small"><strong>Driver:</strong> ' + esc(pairedName()) + '</p>'
+            : field('Driver name', textInput('shift.driverName', shift.driverName, { placeholder: 'Your name', autocomplete: 'name' }))) +
           field('First customer', selectInput('shift.startRouteCustomerId', shift.startRouteCustomerId, stopOptions),
             shift.stops.length ? '' : 'Add stops first, or type the name below.') +
           (shift.stops.length ? '' : field('First customer name', textInput('shift.startRouteCustomerName', shift.startRouteCustomerName || '', { placeholder: 'Customer name' }))) +
@@ -3510,7 +3638,15 @@
   Screens.stops = function () {
     var rows;
     if (!shift.stops.length) {
-      rows = '<div class="note">No stops yet. Add each stop from the route the operator gave you.</div>';
+      /* NO ROUTE ON THIS PHONE, SAID AS THE FACT IT IS (5.0H.81). "Add each
+         stop by hand" is the manual mode, offered only once it is chosen. */
+      var t0 = routeTruthNow();
+      rows = shift.manualMode
+        ? '<div class="note">No stops yet. Add each stop from the printed route.</div>'
+        : '<div class="note"><strong>Today\u2019s route is not on this phone.</strong> ' +
+            esc(routeMissingWords(t0)) + '</div>' +
+          btn(t0.syncing ? 'GETTING TODAY\u2019S ROUTE\u2026' : 'GET TODAY\u2019S ROUTE', 'route-get',
+              'btn--primary', null, !!t0.syncing);
     } else {
       /* THE BARN RELOAD IS A STEP, NOT A GAP (5.0H.18, Gate 4).
 
@@ -7037,6 +7173,7 @@
 
 
   function render() {
+    syncIdentityCopies();
     route = parseHash();
 
     if (!settings.configured && route.name !== 'setup' && route.name !== 'offlinetest') {
@@ -7328,6 +7465,23 @@
       if (!window.HSF || !HSF.shared) { toast('Shared data is not loaded'); return; }
       toast('Checking for your assigned route…');
       HSF.shared.sync({ manual: true }).then(function () { render(); });
+    },
+    /* THE ONE NORMAL WAY TO GET A ROUTE (5.0H.81 Stage A): the same sync the
+       app runs by itself on open, return and reconnect, started by a tap from
+       the place the driver is looking. Settings' copy is a buried repair. */
+    'route-get': function () {
+      if (!window.HSF || !HSF.shared) { toast('This phone is not set up yet'); return; }
+      render();
+      HSF.shared.sync({ manual: true }).then(function () { render(); },
+                                              function () { render(); });
+    },
+    /* Running the day without a route is a real operating mode (the app and
+       the paper packet are both official). It is chosen on purpose. */
+    'manual-mode': function () {
+      shift.manualMode = true;
+      saveShift();
+      toast('Running today without a route on the phone');
+      go('start');
     },
     'shared-accept': function () { if (window.HSF && HSF.shared) HSF.shared.acceptPending(); },
     'shared-dismiss': function () { if (window.HSF && HSF.shared) HSF.shared.dismissPending(); },
@@ -7879,7 +8033,7 @@
          unlocks Messages cannot be handed in from outside. */
       practiceState.tutorial = !!TUTORIAL_SCENARIOS[d.scenario];
       practiceState.shift = newShift();
-      practiceState.shift.driverName = settings.driverName || 'Practice Driver';
+      practiceState.shift.driverName = canonicalDriverName() || 'Practice Driver';
       practiceState.shift.startedAt = Date.now();
       practiceState.shift.startRouteSent = true;
       practiceState.shift.stops = [st];
@@ -7950,7 +8104,13 @@
         /* No options: the readiness probe reads the phone every time it runs.
            There is no cache to bust and no flag that would make it read
            harder. */
-        HSF.shared.reportReadiness().then(function (res) {
+        /* GET THE ROUTE, THEN JUDGE THE PHONE (5.0H.81). The check used to only
+           look; a phone with no route was told it was ready. Now it runs the
+           one sync first, so "not on this phone yet" is a fact after trying. */
+        var syncFirst = (navigator.onLine !== false && HSF.shared.sync)
+          ? HSF.shared.sync({ manual: false }).then(null, function () { return null; })
+          : Promise.resolve(null);
+        syncFirst.then(function () { return HSF.shared.reportReadiness(); }).then(function (res) {
           if (!res) return done(null, 'This phone is not set up yet.');
           done(res, '');
         }, function () { done(null, 'Something went wrong.'); });
@@ -7958,12 +8118,12 @@
     },
 
     'finish-setup': function () {
-      if (!settings.driverName.trim()) { toast('Enter the driver name'); return; }
+      if (!canonicalDriverName().trim()) { toast('Choose your name first'); return; }
       if (!truckUsable(settings.truck)) { toast('Enter the truck year, make, and model'); return; }
       settings.configured = true;
       saveSettings();
       checkPkgRev();
-      if (!shift.driverName) { shift.driverName = settings.driverName; saveShift(); }
+      if (!shift.driverName) { shift.driverName = canonicalDriverName(); saveShift(); }
       go('home');
     },
 
@@ -8090,6 +8250,11 @@
        so no routine start text is created. Remote starts use the start-notice
        screen instead. */
     'start-route-now': function () {
+      var t = routeTruthNow();
+      if (!t.hasRoute && !shift.manualMode) {
+        toast(routeMissingWords(t));
+        return;
+      }
       shift.startRouteSent = true;
       if (!shift.startedAt) shift.startedAt = Date.now();
       saveShift();

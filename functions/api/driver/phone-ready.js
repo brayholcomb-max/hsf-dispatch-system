@@ -85,8 +85,9 @@ export const onRequestPost = handler(async (context) => {
         queue_probe, queue_corrupt, identity_ok,
         route_id, route_version, local_route_id, local_route_version,
         stop_count_server, stop_count_local, truck_matches,
-        unsent_events, dead_events, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+        unsent_events, dead_events, created_at,
+        route_ready, route_on_server)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
   ).bind(
     id, who.driverId, who.deviceId || null, ts,
     str(body.for_date, 10) || businessToday(),
@@ -98,7 +99,12 @@ export const onRequestPost = handler(async (context) => {
     str(body.route_id, 40), num(body.route_version),
     str(body.local_route_id, 40), num(body.local_route_version),
     num(body.stop_count_server), num(body.stop_count_local), bit(body.truck_matches),
-    num(body.unsent_events), num(body.dead_events), ts
+    num(body.unsent_events), num(body.dead_events), ts,
+    /* Route truth beside the verdict (5.0H.81): does the phone hold a route
+       for the day, and what did the server say — ROUTE, DRAFT, NONE, UNKNOWN. */
+    body.route_ready === undefined || body.route_ready === null ? null : bit(body.route_ready),
+    ['ROUTE', 'DRAFT', 'NONE', 'UNKNOWN'].indexOf(String(body.route_on_server || '').toUpperCase()) === -1
+      ? null : String(body.route_on_server).toUpperCase()
   ).run();
 
   return ok({ recorded: true, readiness_id: id, checked_at: ts, verdict, reason_codes: reasons });

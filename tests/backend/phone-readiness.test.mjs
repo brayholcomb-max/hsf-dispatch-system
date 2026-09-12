@@ -380,6 +380,31 @@ console.log('\n== a phone can read back its own last receipt ==');
      r.data.readiness && r.data.readiness.reason_codes);
 }
 
+console.log('\n== route truth rides beside the verdict (5.0H.81) ==');
+{
+  /* Both of the real driver's phones said READY all morning on 2026-09-12
+     with no route anywhere. The verdict is about the phone; whether it holds
+     a route is its own fact, recorded so TODAY can tell the two apart. */
+  const r = await req('/api/driver/phone-ready', { method: 'POST', token: TOKEN, body: {
+    for_date: DAY, app_build: 'Driver build 4.10.0', cache_generation: 'hsf-driver-v42',
+    verdict: 'READY', reason_codes: [],
+    sw_controlling: true, cache_complete: true, storage_persisted: true,
+    storage_probe: true, queue_probe: true, queue_corrupt: false, identity_ok: true,
+    route_ready: false, route_on_server: 'DRAFT',
+    route_id: null, route_version: null, local_route_id: null, local_route_version: null,
+    stop_count_server: null, stop_count_local: 0, truck_matches: null,
+    unsent_events: 0, dead_events: 0 } });
+  eq('a READY phone with no route is still accepted', r.status, 200);
+  const back = await req('/api/driver/phone-ready', { token: TOKEN });
+  eq('  and reads back as holding no route', Number(back.data.readiness.route_ready), 0);
+  eq('  with what the server said', back.data.readiness.route_on_server, 'DRAFT');
+  const junk = await req('/api/driver/phone-ready', { method: 'POST', token: TOKEN, body: {
+    for_date: DAY, verdict: 'READY', reason_codes: [], route_on_server: 'WHATEVER' } });
+  eq('a made-up server state is dropped, not stored', junk.status, 200);
+  const back2 = await req('/api/driver/phone-ready', { token: TOKEN });
+  eq('  read back as unknown', back2.data.readiness.route_on_server, null);
+}
+
 console.log('\n== no customer detail can reach this table ==');
 {
   const rows = await req('/api/operator/export?entity=device_readiness&format=json');

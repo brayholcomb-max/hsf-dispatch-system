@@ -24,7 +24,7 @@
    day for deep-offline use must revisit this; see
    docs/NEXT_DRIVER_SHARED_DATA_CANDIDATE.md. */
 
-import { handler, ok, unauthorized, forbidden, notFound, requireDb } from '../../../_lib/http.mjs';
+import { handler, ok, unauthorized, forbidden, notFound, requireDb, fail } from '../../../_lib/http.mjs';
 import { driverGuard } from '../../../_lib/auth.mjs';
 import { dollarStringFromCents, newId } from '../../../_lib/db.mjs';
 import { businessToday, yesterdayOf } from '../../../_lib/business-date.mjs';
@@ -59,7 +59,25 @@ export const onRequestGet = handler(async (context) => {
           ORDER BY route_date ASC LIMIT 1`
       ).bind(who.driverId, floor).first();
 
-  if (!route) return notFound('No approved route is assigned to you yet');
+  if (!route) {
+    /* "NOT SENT YET" IS A DIFFERENT FACT FROM "NO ROUTE" (5.0H.81 Stage A).
+
+       On 2026-09-12 the Operator wrote seven DRAFT routes for the driver and
+       never approved one. The phone asked here all morning and was told, in
+       effect, nothing exists — so it said "ready", the driver ticked every
+       departure item, and the day ran off-app. A draft is invisible to the
+       phone by design (approve == send), but the phone may know that one is
+       being planned, so it can say "Lyle has not sent today's route yet"
+       instead of implying nobody is coming. Still a 404: nothing here is a
+       route the driver may act on. */
+    const draft = await db.prepare(
+      `SELECT route_date FROM routes
+        WHERE driver_id = ? AND status NOT IN ('APPROVED', 'CANCELED')
+          AND route_date >= ? ORDER BY route_date ASC LIMIT 1`
+    ).bind(who.driverId, pinned || floor).first();
+    return fail(404, 'NOT_FOUND', 'No approved route is assigned to you yet',
+      { draft_pending: !!draft, draft_date: draft ? draft.route_date : null });
+  }
 
   const { results: stops = [] } = await db.prepare(
     /* THE REVISION THE DRIVER IS ACTUALLY LOOKING AT (5.0H.16, Gate 3).

@@ -363,7 +363,13 @@ export async function fetchAssignedRoute() {
   let data = null;
   try { data = await res.json(); } catch { data = null; }
 
-  if (res.status === 404) return { ok: false, error: 'NO_ROUTE_ASSIGNED' };
+  if (res.status === 404) {
+    /* The server says whether a route is being planned for this driver
+       (5.0H.81): "not sent yet" and "no route" are different sentences. */
+    const err = (data && data.error) || {};
+    return { ok: false, error: 'NO_ROUTE_ASSIGNED',
+      draftPending: !!err.draft_pending, draftDate: err.draft_date || null };
+  }
   if (res.status === 401 || res.status === 403) return { ok: false, error: 'DEVICE_NOT_AUTHORIZED' };
   if (!res.ok || !data || data.ok === false) {
     return { ok: false, error: (data && data.error && data.error.message) || ('HTTP ' + res.status) };

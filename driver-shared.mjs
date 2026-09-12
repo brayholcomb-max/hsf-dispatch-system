@@ -38,6 +38,9 @@ const CKPT_KEY = 'hsfCheckpointPending_v1';
 const CORRQ_KEY = 'hsfCorrectionQueue_v1';
 const CKPT_SEQ_KEY = 'hsfCheckpointSeq_v1';
 const REQ_KEY = 'hsfPairRequest_v1';        // { nonce, request_id, driver_name, at }
+/* The last departure/return checklist the server sent, kept so a cold open
+   with no signal at the barn still shows the list (5.0H.81 Stage A). */
+const READINESS_CACHE_KEY = 'hsfReadinessCache_v1';
 
 const state = {
   pairing: false,
@@ -309,6 +312,9 @@ export async function phoneReadiness(opts = {}) {
   const localDate = (localRoute && (localRoute.route_date || localRoute.routeDate)) || null;
 
   let serverId = null, serverVersion = null, serverStops = null, truckMatches = null;
+  /* What the server said about a route for this driver: ROUTE, DRAFT (being
+     planned, not sent), NONE, or UNKNOWN (could not ask). */
+  let serverKnown = 'UNKNOWN';
   const online = typeof navigator === 'undefined' || navigator.onLine !== false;
 
   if (identityOk && online) {
@@ -317,12 +323,20 @@ export async function phoneReadiness(opts = {}) {
         (opts.date ? '?date=' + encodeURIComponent(opts.date) : ''), {
         headers: { Authorization: 'Bearer ' + tok }
       });
-      const data = res && res.ok ? await res.json() : null;
-      const r = data && (data.route || null);
+      let data = null;
+      try { data = await res.json(); } catch { data = null; }
+      if (res && res.status === 404) {
+        serverKnown = (data && data.error && data.error.draft_pending) ? 'DRAFT' : 'NONE';
+      } else if (res && !res.ok) serverKnown = 'UNKNOWN';
+      const r = res && res.ok && data ? (data.route || null) : null;
       if (r) {
+        serverKnown = 'ROUTE';
         serverId = r.route_id || r.id || null;
         serverVersion = Number(r.version);
-        serverStops = Array.isArray(r.stops) ? r.stops.length : null;
+        /* The server puts `stops` beside `route`, not inside it (5.0H.79
+           Phase 0 finding); read both so the count comparison can fire. */
+        serverStops = Array.isArray(data.stops) ? data.stops.length
+          : (Array.isArray(r.stops) ? r.stops.length : null);
         const lt = (localRoute && (localRoute.approved_truck_id || localRoute.approvedTruckId)) || null;
         truckMatches = (!r.approved_truck_id || !lt) ? null : (r.approved_truck_id === lt);
       }
@@ -355,8 +369,21 @@ export async function phoneReadiness(opts = {}) {
   const blocking = reasons.filter((r) => DURABILITY_REASONS.indexOf(r) === -1);
   const verdict = !canSelfExamine ? 'UNKNOWN' : (blocking.length ? 'NOT_READY' : 'READY');
 
+  /* ROUTE TRUTH IS ITS OWN FACT (5.0H.81 Stage A).
+
+     `verdict` answers "can this phone run a route": app cached, storage kept,
+     identity intact. On 2026-09-12 both of the driver's phones answered READY
+     all morning while no route existed anywhere, and CHECK MY APP said "your
+     route ... saved on it". Whether THIS phone holds a route for the day is a
+     separate question with its own answer, carried beside the verdict so a
+     screen can never say ready-for-tomorrow without a route, and TODAY can
+     tell "phone fine, route missing" from "phone broken". */
+  const routeReady = !!localId && (!opts.date || !localDate || String(localDate) === String(opts.date));
+
   return {
     verdict,
+    route_ready: routeReady,
+    route_on_server: serverKnown,
     reason_codes: reasons,
     blocking_reasons: blocking,
     for_date: opts.date || localDate || null,
@@ -436,6 +463,7 @@ export async function reportReadiness(opts = {}) {
         storage_persisted: r.storage_persisted, storage_probe: r.storage_probe,
         queue_probe: r.queue_probe, queue_corrupt: r.queue_corrupt,
         identity_ok: r.identity_ok,
+        route_ready: r.route_ready, route_on_server: r.route_on_server,
         route_id: r.route_id, route_version: r.route_version,
         local_route_id: r.local_route_id, local_route_version: r.local_route_version,
         stop_count_server: r.stop_count_server, stop_count_local: r.stop_count_local,
@@ -848,8 +876,22 @@ async function loadReadiness(date) {
   if (res.ok) {
     state.readiness = mergeLocalReadiness(res.data, date);
     state.readinessSync = 'SYNCED';
-  } else if (res.offline) state.readinessSync = 'PENDING SYNC';
-  else state.readinessSync = 'BLOCKED';
+    try { localStorage.setItem(READINESS_CACHE_KEY, JSON.stringify({ date, data: res.data })); } catch {}
+  } else if (res.offline) {
+    state.readinessSync = 'PENDING SYNC';
+    /* NO SIGNAL AT THE BARN IS THE ORDINARY STATE OF THE BARN. The list of
+       things to confirm does not change between the driveway and the yard, so
+       the copy fetched last time — usually the night before — is shown, and
+       what he ticks goes up when he has a bar. */
+    if (!state.readiness) {
+      try {
+        const cached = JSON.parse(localStorage.getItem(READINESS_CACHE_KEY) || 'null');
+        if (cached && cached.date === date && cached.data) {
+          state.readiness = mergeLocalReadiness(cached.data, date);
+        }
+      } catch { /* an unreadable cache is the same as no cache */ }
+    }
+  } else state.readinessSync = 'BLOCKED';
   const a = app();
   if (a) a.renderIfIdle();
 }
@@ -1365,9 +1407,16 @@ async function sync({ manual = false } = {}) {
       return { ok: false, error: 'DEVICE_NOT_AUTHORIZED' };
     }
     if (result.error === 'NO_ROUTE_ASSIGNED') {
-      /* Say so plainly and NEVER erase what is already on the phone. */
-      if (manual) toast('No route is assigned to you yet');
-      return { ok: false, error: 'NO_ROUTE_ASSIGNED' };
+      /* Say so plainly and NEVER erase what is already on the phone. "Not sent
+         yet" and "no route" are different sentences (5.0H.81): on 2026-09-12
+         the Operator had a draft all morning and the phone implied nobody was
+         coming. */
+      state.routeCheck = { at: Date.now(), server: result.draftPending ? 'DRAFT' : 'NONE',
+        draftDate: result.draftDate || null };
+      if (manual) toast(result.draftPending
+        ? 'Lyle has not sent your route yet. It is still being planned.'
+        : 'No route is assigned to you yet');
+      return { ok: false, error: 'NO_ROUTE_ASSIGNED', draftPending: !!result.draftPending };
     }
     if (manual) toast('Sync failed: ' + (result.error || 'unknown'));
     return result;
@@ -1375,6 +1424,9 @@ async function sync({ manual = false } = {}) {
 
   const plan = result.plan;
   state.lastResult = { ok: true, plan };
+  state.routeCheck = { at: Date.now(), server: 'ROUTE',
+    routeId: (result.remote && (result.remote.route_id || (result.remote.route && result.remote.route.route_id))) || null,
+    version: (result.remote && (result.remote.version || (result.remote.route && result.remote.route.version))) || null };
   try { localStorage.setItem(LASTSYNC_KEY, new Date().toISOString()); } catch {}
 
   if (plan.action === 'UP_TO_DATE') {
@@ -1384,10 +1436,22 @@ async function sync({ manual = false } = {}) {
 
   /* A first install with nothing started can be applied straight away — there
      is nothing to disturb. */
-  if (plan.action === 'INSTALL' && !anyStopStarted(shift)) {
+  /* A NEWER ROUTE BEFORE ANY WORK HAS STARTED IS NOT A DECISION (5.0H.81).
+
+     `INSTALL` is the first download; `UPDATE_AVAILABLE` is a changed day. Both
+     used to be treated the same only in the first case, so a driver who had
+     the route already was asked to approve every change the Operator made
+     before he left the barn — including the ones made to fix his day. Nothing
+     of his can be lost while nothing has started, so it installs and says so.
+     The moment a stop is started, an update waits for a tap: a route that
+     rearranges itself under somebody mid-delivery is worse than a stale one. */
+  if ((plan.action === 'INSTALL' || plan.action === 'UPDATE_AVAILABLE') && !anyStopStarted(shift)) {
+    const hadRoute = !!(shift.sharedRoute && shift.sharedRoute.routeId);
     apply(result.remote, plan);
-    toast('Route downloaded — ' + plan.add.length + ' stop(s), nothing to retype');
-    return { ok: true, action: 'INSTALLED' };
+    toast(hadRoute
+      ? 'ROUTE UPDATED — ' + (plan.add.length + (plan.update ? plan.update.length : 0)) + ' stop(s)'
+      : 'Route downloaded — ' + plan.add.length + ' stop(s), nothing to retype');
+    return { ok: true, action: 'INSTALLED', updated: hadRoute };
   }
 
   /* Anything else waits for an explicit tap. */
@@ -2581,7 +2645,23 @@ function panelHtml(routeName) {
         (st.queued ? '<strong>' + st.queued + ' update(s) waiting to send.</strong>' : 'Everything sent.') +
       '</p>' +
       (st.online ? '' : '<div class="note note--warn small">OFFLINE — USING LAST DOWNLOADED ROUTE</div>') +
-      '<button type="button" class="btn btn--dark" data-act="shared-sync">SYNC ASSIGNED ROUTE</button>' +
+      /* THE PANEL READS THE SAME ROUTE TRUTH AS EXECUTION (5.0H.81 Stage A) and
+         offers the one normal way to get a route only when there is none. It
+         used to carry its own SYNC ASSIGNED ROUTE beside Settings' copy: two
+         buttons, one meaning, and neither said whether the phone had a route. */
+      (function () {
+        const t = api.routeTruth ? api.routeTruth() : { hasRoute: false, stops: 0, server: 'UNKNOWN' };
+        if (t.hasRoute) {
+          return '<p class="small mb0"><strong>' + t.stops + ' stop' + (t.stops === 1 ? '' : 's') +
+            '</strong>' + (t.date ? ' for ' + esc(t.date) : '') + ' · route downloaded.</p>';
+        }
+        const why = t.server === 'DRAFT' ? 'Lyle has not sent your route yet. It is still being planned.'
+          : (t.server === 'NONE' ? 'No route is assigned to you yet.'
+            : 'Could not reach HSF to check for your route.');
+        return '<p class="small mb0">' + esc(why) + '</p>' +
+          '<button type="button" class="btn btn--primary btn--sm" data-act="route-get">' +
+          (t.syncing ? 'GETTING YOUR ROUTE…' : 'GET LATEST ROUTE') + '</button>';
+      })() +
       /* REFERENCE, NOT INSTRUCTION.
 
          Three lines about browser storage sat at the same level as the button a
@@ -2716,6 +2796,29 @@ const api = {
   correctionStatus: () => ({ sync: state.correctionSync, error: state.correctionError,
     queued: state.correctionQueue.length }),
   readinessState: () => state.readiness,
+  /* THE ONE ROUTE TRUTH EVERY SCREEN READS (5.0H.81 Stage A): what is on this
+     phone (from the shift, the execution store) and what the server said last
+     time it was asked. No screen keeps its own copy. */
+  routeTruth: () => {
+    const a = app();
+    const shift = a && a.getShift ? a.getShift() : null;
+    const shape = a && a.routeShape ? a.routeShape() : {};
+    const stops = shift && Array.isArray(shift.stops) ? shift.stops.length : 0;
+    return {
+      hasRoute: !!(shape && shape.routeId),
+      routeId: (shape && shape.routeId) || null,
+      version: (shape && shape.routeVersion) || null,
+      date: (shape && shape.routeDate) || null,
+      stops,
+      server: state.routeCheck ? state.routeCheck.server : 'UNKNOWN',
+      serverDraftDate: state.routeCheck ? state.routeCheck.draftDate || null : null,
+      checkedAt: state.routeCheck ? state.routeCheck.at : null,
+      pendingUpdate: !!state.pendingPlan,
+      syncing: !!state.syncing
+    };
+  },
+  /* SWITCH DRIVER is the explicit secondary action; unpairing is what it is. */
+  switchDriver: () => { unpair(); const a = app(); if (a) a.render(); },
   /* Read by the Driver's BEFORE YOU LEAVE screen so it can say NO SIGNAL
      honestly rather than showing a checklist that looks shared and is not. */
   readinessSyncState: () => state.readinessSync,
