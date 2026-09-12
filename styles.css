@@ -205,6 +205,16 @@ p:last-child { margin-bottom: 0; }
 .btn-row > .btn { margin-bottom: 0; }
 .btn-row:last-child { margin-bottom: 0; }
 
+/* WRAPS WHEN THE WORDS GET BIG (5.0H.81).
+
+   `.btn-row--wrap` was used in app.js and never defined here, so it did
+   nothing: a row of three buttons fitted at 100% text and pushed the page 80px
+   sideways at 200% — which is the size a driver at seven in the morning
+   actually uses. The buttons may shrink as well as wrap, so a long label
+   re-flows instead of forcing the page wider than the phone. */
+.btn-row--wrap { flex-wrap: wrap; }
+.btn-row--wrap > .btn { flex: 1 1 auto; min-width: 0; }
+
 .btn-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
 .btn-grid2 > .btn { margin-bottom: 0; }
 

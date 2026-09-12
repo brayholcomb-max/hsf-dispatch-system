@@ -3049,7 +3049,10 @@
         '<div class="card">' +
           '<h2 class="h">Offline & weather</h2>' +
           offlineStripHtml() +
-          '<div class="btn-row">' +
+          /* WRAPS AT LARGE TEXT (5.0H.81). Three buttons in a fixed row fit at
+             100% and pushed the page 80px sideways at 200%, which is the size
+             a driver at seven in the morning actually uses. */
+          '<div class="btn-row btn-row--wrap">' +
             btn('PREPARE FOR OFFLINE USE', 'prepare-offline', 'btn--dark btn--sm') +
             btn('CHECK OFFLINE RESOURCES', 'goto-offlinetest', 'btn--primary btn--sm') +
             /* THE ONE THAT ANSWERS THE WHOLE QUESTION (5.0H.78). The two above
