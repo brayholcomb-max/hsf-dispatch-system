@@ -358,7 +358,14 @@ button:focus, a:focus {
 :focus:not(:focus-visible) { outline: none; }
 :focus-visible { outline: 3px solid var(--info); outline-offset: 2px; }
 
-.field-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+/* TWO COLUMNS WHEN THERE IS ROOM, ONE WHEN THERE IS NOT (5.0H.81).
+
+   A fixed `1fr 1fr` fits at 100% text and overflows its card by about 10px at
+   200%, which intermittently pushed the whole page sideways on the delivery
+   step. `auto-fit` collapses it to a single column instead, and `min-width: 0`
+   lets a long label wrap rather than set the column's floor. */
+.field-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: 10px; }
+.field-2 > * { min-width: 0; }
 
 /* ---------- Message block ---------- */
 

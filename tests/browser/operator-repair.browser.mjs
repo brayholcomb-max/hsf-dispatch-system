@@ -344,11 +344,24 @@ if (!chrome) {
       if (offers === 1) {
         const v0 = beforeSend.data.last_commit && beforeSend.data.last_commit.plan_version;
         await chrome.eval(`(function(){ var b=document.querySelector('[data-act="repair-approve"]'); if(b)b.click(); return 1; })()`);
+        /* WAIT FOR THE CONDITION UNDER TEST, NOT FOR A VERSION NUMBER.
+
+           This waited only for the committed version to change and then read
+           the PROPOSAL in that same response. Under a loaded gate the proposal
+           can still be the one computed before the repair committed, so a
+           correct product failed here while passing standalone. It now waits
+           for what it is about to assert — the day has been re-committed AND
+           the withdrawn driver carries nothing — and still fails honestly if
+           that never becomes true inside the budget. */
+        let lastSeen = null;
         const after = await until('the repair to land', async () => {
           const p = await req('/api/operator/plan?date=' + DAY);
           const v = p.data.last_commit && p.data.last_commit.plan_version;
-          return v && v !== v0 ? { ok: true, p: p.data } : { ok: false, v };
-        }, { budgetMs: 40000 });
+          lastSeen = p.data;
+          const settled = v && v !== v0 &&
+            !(p.data.plan.assignments || []).some((a) => a.driver_id === other);
+          return settled ? { ok: true, p: p.data } : { ok: false, v };
+        }, { budgetMs: 40000 }).catch(() => ({ p: lastSeen }));
 
         /* THE ASSERTION THIS WHOLE PASS EXISTS FOR. */
         for (const d of doneNow) {
