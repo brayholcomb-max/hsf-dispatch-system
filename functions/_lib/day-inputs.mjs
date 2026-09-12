@@ -25,7 +25,6 @@ import { commitmentInterval } from './commitments.mjs';
 import { homeBasePoint } from './home-base.mjs';
 import { computeTravelMatrix } from './geo-adapter.mjs';
 import { loadRoutePins, pinsForOrders, planWithPins } from './route-pins.mjs';
-import { loadFitDecisions, separationsFrom, capsFrom } from './load-fit.mjs';
 
 export async function loadInputs(db, date) {
   const std = await getActiveStandards(db);
@@ -232,8 +231,7 @@ export async function planDay(db, env, date, { syntheticRoad = false, objective 
     pins: world.pins
   });
   return { inputs: world.inputs, judgements: world.judgements, matrix: world.matrix,
-           buildFor: world.buildFor, plan: r.plan, suggested: r.suggested, pins: r,
-           fitDecisions: world.fitDecisions, separations: world.separations };
+           buildFor: world.buildFor, plan: r.plan, suggested: r.suggested, pins: r };
 }
 
 /* THE DAY, ASSEMBLED ONCE, SOLVABLE MANY TIMES (5.0H.78).
@@ -260,22 +258,18 @@ export async function dayWorld(db, env, date, { syntheticRoad = false } = {}) {
   const judgements = await judgeOrders(db, orders, date, commitmentInterval);
   const matrix = await dayTravelMatrix(env, db, orders, { syntheticRoad });
   const pins = pinsForOrders(await loadRoutePins(db, date), orders.map((o) => o.id));
-  /* WHAT THE OWNER HAS SAID ABOUT THE TRUCK (5.0H.80). A rejected combination
-     is a physical constraint on every solve of this day — the plan, the
-     preflight, and every contingency what-if — because a day Lyle has already
-     said will not load is not a day to compare anything against. */
-  const fitDecisions = await loadFitDecisions(db, date);
-  const separations = separationsFrom(fitDecisions);
-  const loadCaps = capsFrom(fitDecisions);
+  /* THE CANONICAL TRUCK CAPACITY IS THE PLANNING AUTHORITY (owner decision,
+     2026-09-12). The optimizer does the load math from each delivery's demand
+     and the truck's current capacity; nobody is asked to confirm it, and no
+     per-day manual load constraint is read here any more. */
   const build = (drivers, availability, obj, extra) => buildOptInput({
     orders, drivers, trucks, availability,
     standards: std, loadPoint: { id: 'barn', name: 'The barn' },
     assumptions: defaultAssumptions(), matrix, judgements, objective: obj,
-    separations, loadCaps,
     ...(extra || {})
   });
   return {
-    inputs, judgements, matrix, pins, fitDecisions, separations, loadCaps,
+    inputs, judgements, matrix, pins,
     buildFor: (obj, extra) => build(planDrivers, inputs.availability, obj, extra),
     /* EVERY CONTINGENCY HONOURS THE PINS. "What if Cole says yes" is a question
        about the day Lyle has decided on, so a scenario must keep the make-good first

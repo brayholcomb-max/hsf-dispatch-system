@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.80';
+  var OPERATOR_BUILD = 'Operator 5.0H.80H';
 
   var state = {
     screen: 'today',
@@ -200,18 +200,59 @@
       cache: 'no-store',
       body: options.body ? JSON.stringify(options.body) : undefined
     }).then(function (res) {
-      return res.json().catch(function () { return { ok: false, error: { message: 'Bad JSON from server' } }; })
-        .then(function (data) {
-          if (!res.ok || data.ok === false) {
-            var msg = (data.error && data.error.message) || ('HTTP ' + res.status);
-            var err = new Error(msg);
-            err.status = res.status;
-            err.payload = data;
-            throw err;
-          }
-          return data;
-        });
+      /* NOT EVERY ANSWER IS DATA (5.0H.80H, the Saturday-morning hotfix).
+
+         This called res.json() on whatever came back and turned any failure
+         into "Bad JSON from server". On a Saturday morning at the barn that is
+         what the owner saw after SUGGEST ASSIGNMENTS had already written the
+         draft — so a suggestion that had worked read as one that had failed,
+         and he pressed it three times. Two things can hand this app a body
+         that is not JSON: Cloudflare answering for a Worker that hit a limit
+         or timed out (an HTML error page), and a phone with weak signal whose
+         body was cut off part-way. Neither is "bad JSON"; each has a plain
+         cause and a plain thing to do next, and they are told apart here. */
+      return res.text().then(function (text) {
+        var data = null;
+        try { data = JSON.parse(text); } catch (e) { data = null; }
+        var ct = String(res.headers.get('content-type') || '').toLowerCase();
+        if (data === null || typeof data !== 'object') {
+          var err0 = new Error(notDataWords(res.status, ct, text));
+          err0.status = res.status;
+          err0.notData = true;
+          err0.bodyHead = String(text || '').slice(0, 200);
+          throw err0;
+        }
+        if (!res.ok || data.ok === false) {
+          var msg = (data.error && data.error.message) || ('HTTP ' + res.status);
+          var err = new Error(msg);
+          err.status = res.status;
+          err.payload = data;
+          throw err;
+        }
+        return data;
+      });
     });
+  }
+
+  /* The sentence for an answer that was not data — status and kind, never a
+     guess at what the body meant. */
+  function notDataWords(status, contentType, text) {
+    var head = String(text || '').trim();
+    var html = /html/.test(contentType) || /^<!doctype|^<html/i.test(head);
+    if (!head) {
+      return 'HSF sent back an empty answer (HTTP ' + status + '). ' +
+        'Check your signal and try again.';
+    }
+    if (html && status >= 500) {
+      return 'HSF had a problem answering (HTTP ' + status + '). ' +
+        'Anything you saved before this is kept. Try again in a moment.';
+    }
+    if (html) {
+      return 'Something between this phone and HSF answered instead of HSF ' +
+        '(HTTP ' + status + '). Check your signal or Wi-Fi sign-in and try again.';
+    }
+    return 'The answer from HSF was cut off before it finished (HTTP ' + status + '). ' +
+      'Check your signal and try again. Anything you saved before this is kept.';
   }
 
   /* ---------- device enrollment + local PIN ----------
@@ -5167,14 +5208,6 @@
         routePinsSummaryHtml(pl, d) +
         /* WHAT THE OWNER'S LOAD DECISION COST (5.0H.80), in the same place his
            route-order override reports itself. Cleared on the next plan load. */
-        (state.loadFitNote
-          ? '<p class="planline"><strong>Your truck call:</strong> ' +
-            esc(state.loadFitNote) + '</p>' : '') +
-        /* WHAT HE HAS ALREADY DECIDED ABOUT THIS DAY'S LOADS (5.0H.80), and the
-           way back. Once a load is split the rejected combination no longer
-           exists on any load, so the CHANGE THAT on the load card goes with it —
-           and without this line the decision would be unreachable. */
-        loadFitSummaryHtml(pl) +
         (sentKpis || ('<details class="det det--figs"><summary>The figures, one at a time</summary>' +
           '<div class="kpis">' +
           '<div class="kpi"><div class="kpi-label">Drivers used</div><div class="kpi-value">' + esc(pl.objective.drivers_used) + '</div></div>' +
@@ -5271,18 +5304,8 @@
                 (a.reloads > 1 ? 's' : '') + '</span>' : '') + '</div>' +
             (segs.length
               ? segs.map(function (seg) {
-                  /* WHAT IS PHYSICALLY GOING ON THE TRUCK (5.0H.80).
-
-                     This head used to read "2 of 2.7 Juniors · 0.6 left" for a
-                     load of 2.048 against a capacity nobody has ever measured.
-                     Each part of that did harm: it led with engine units, it
-                     rounded a 2.05 load down to a comfortable-looking 2, and it
-                     called modelled headroom "left" as though it were space
-                     somebody had seen. Wood first, then the engine's estimate
-                     with its evidence, then the decision, where Lyle is already
-                     looking. */
-                  var decided = seg.owner_decision || null;
-                  var fitIds = (seg.orders || []).map(function (o2) { return o2.order_id; }).join(',');
+                  /* WHAT IS PHYSICALLY GOING ON THE TRUCK (5.0H.80). Wood first,
+                     then the engine's estimate to the hundredth. */
                   return '<div class="loadseg' + (seg.is_reload ? ' loadseg--reload' : '') + '">' +
                     '<div class="loadseg-head">' +
                       '<strong>' + esc(seg.label) + '</strong>' +
@@ -5304,44 +5327,19 @@
                           (st.time_commitment
                             ? ' · <strong>' + esc(promiseWords(st.time_commitment)) + '</strong>'
                             : '') +
-                          /* The engine's contribution is secondary, and shown
-                             only where the fit itself is the question. */
-                          ((seg.needs_owner_confidence || decided) &&
-                           st.junior_equivalent !== undefined && st.junior_equivalent !== null
-                            ? '<span class="sub">Load impact ' + esc(juniors2(st.junior_equivalent)) +
-                              ' Juniors</span>' : '') +
                           '</span></span>' + pinControlsHtml(st, pl, d) + '</div>';
                       }).join('') +
+                    /* THE ENGINE'S NUMBER, UNROUNDED, AND NOTHING TO DECIDE (5.0H.81).
+
+                       The owner's rule: the canonical truck capacity is the
+                       planning authority, the optimizer does the load math, and
+                       a person is never asked to confirm ordinary arithmetic.
+                       Evidence about the truck belongs on the truck's own
+                       screen and in the learning review, not here as a chore. */
                     '<p class="sub loadseg-model">Modelled load ' + esc(juniors2(seg.capacity_used)) +
                       ' of ' + esc(juniors2(seg.capacity_juniors)) + ' Juniors' +
-                      (seg.at_capacity ? ' (full by the model)'
-                        : ' (' + esc(juniors2(seg.capacity_remaining)) + ' spare by the model)') +
-                      '. ' + esc(seg.capacity_confidence || '') + '</p>' +
-                    (seg.separation_violation
-                      ? '<p class="reread">You said these deliveries cannot ride together, and this ' +
-                        'plan still has them together. Tell Bray before sending it.</p>' : '') +
-                    (seg.needs_owner_confidence
-                      ? '<div class="loadfit">' +
-                          '<p class="planline"><strong>Will these ' +
-                            esc(String(seg.deliveries || (seg.orders || []).length)) +
-                            ' go on the truck together?</strong> HSF is going by the model here, ' +
-                            'not by a load anybody has measured.</p>' +
-                          '<button type="button" class="btn btn--quiet btn--sm" data-act="fit-yes" ' +
-                            'data-date="' + esc(state.routeDate) + '" ' +
-                            'data-ids="' + esc(fitIds) + '">YES, THEY FIT</button> ' +
-                          '<button type="button" class="btn btn--primary btn--sm" data-act="fit-no" ' +
-                            'data-date="' + esc(state.routeDate) + '" ' +
-                            'data-ids="' + esc(fitIds) + '">NO, SPLIT THIS LOAD</button>' +
-                        '</div>'
-                      : (decided
-                        ? '<p class="sub loadseg-decided">' +
-                            (decided.verdict === 'DOES_NOT_FIT'
-                              ? 'You said these cannot ride together, so HSF split the day.'
-                              : 'You said these fit.') +
-                            ' <button type="button" class="linkbtn" data-act="fit-undo" ' +
-                              'data-date="' + esc(state.routeDate) + '" ' +
-                              'data-ids="' + esc(fitIds) + '">CHANGE THAT</button></p>'
-                        : '')) +
+                      (seg.at_capacity ? ' (full)'
+                        : ' (' + esc(juniors2(seg.capacity_remaining)) + ' spare)') + '.</p>' +
                   '</div>';
                 }).join('')
               : a.stops.map(function (st) {
@@ -5983,10 +5981,18 @@
       /* The plan envelope holds a token taken BEFORE this mutation; leaving it
          stale means APPROVE & SEND is refused until the Operator refreshes by
          hand, which reads as the app being broken. */
+      /* THE SUGGESTION IS SAVED BEFORE THIS LINE. Whatever fails from here on
+         is the SCREEN failing to refresh, and it must say so: the owner pressed
+         this three times on a Saturday morning because a refresh error read as
+         the suggestion having failed. */
       return loadBoard().then(function () {
         paintSuggestionResult(res);
         return loadPlan();
-      }).then(function () { return loadMap(); });
+      }).then(function () { return loadMap(); })
+        .catch(function (err) {
+          toast('Saved. The screen could not refresh: ' +
+            ((err && err.message) || 'unknown') + ' Reopen the day to see it.');
+        });
     }).catch(function (err) { toast(err.message); });
   }
 
@@ -6043,23 +6049,6 @@
      in driver minutes and dollars, never as a score, and never as guilt: Lyle
      may reasonably spend minutes getting a let-down customer their wood first.
      HSF's job is to state the price, not to argue him out of it. */
-  function loadFitSummaryHtml(pl) {
-    var fit = pl && pl.load_fit;
-    var made = (fit && fit.decisions) || [];
-    if (!made.length) return '';
-    return made.map(function (dec) {
-      var n = (dec.order_ids || []).length;
-      return '<p class="planline"><strong>Your truck call:</strong> ' +
-        (dec.verdict === 'DOES_NOT_FIT'
-          ? 'You said ' + n + ' deliveries cannot ride together, so HSF keeps them on ' +
-            'separate loads.'
-          : 'You said ' + n + ' deliveries ride together, so HSF plans them on one load.') +
-        ' <button type="button" class="linkbtn" data-act="fit-undo" ' +
-          'data-date="' + esc(state.routeDate) + '" ' +
-          'data-ids="' + esc((dec.order_ids || []).join(',')) + '">CHANGE THAT</button></p>';
-    }).join('');
-  }
-
   function routePinsSummaryHtml(pl, d) {
     var rp = pl && pl.route_pins;
     if (!rp) return '';
@@ -6090,52 +6079,6 @@
         'RESET TO HSF\u2019S SUGGESTED ORDER</button>';
     }
     return out;
-  }
-
-  /* THE OWNER'S PHYSICAL CALL ON A TRUCK LOAD (5.0H.80).
-   *
-   * He is never asked for a capacity number. He answers the question he can
-   * actually answer — will these go on together — and HSF works out what that
-   * costs: another load, another reload, a later finish, more paid time. The
-   * answer comes back with the day before and the day after, so the price of
-   * the safer plan is on the screen rather than left to be discovered. */
-  function setLoadFit(date, orderIds, verdict) {
-    var body = { date: date || state.routeDate };
-    if (orderIds && orderIds.length) body.order_ids = orderIds;
-    if (verdict === 'UNDO') body.action = 'UNDO'; else body.verdict = verdict;
-    state.loadFitNote = 'Working out what that means for the day...';
-    render();
-    return api('/operator/load-fit', { method: 'POST', body: body }).then(function (r) {
-      state.loadFitNote = loadFitWords(r, verdict);
-      loadPlan();
-    }).catch(function (err) {
-      state.loadFitNote = '';
-      toast(err && err.message ? err.message : 'That did not save.');
-      loadPlan();
-    });
-  }
-
-  /* Actual values only, and only the ones that changed. */
-  function loadFitWords(r, verdict) {
-    if (!r || !r.before || !r.after) return '';
-    var b = r.before, a = r.after;
-    if (verdict === 'FITS') {
-      return 'Recorded: they ride together. The day is unchanged.';
-    }
-    if (verdict === 'UNDO') return 'Forgotten. Back to what the model worked out.';
-    if (!r.changed) {
-      return 'Recorded. The plan already kept them apart, so nothing moved.';
-    }
-    var mins = (Number(a.paid_minutes) || 0) - (Number(b.paid_minutes) || 0);
-    var money = ((Number(a.labor_cents) || 0) - (Number(b.labor_cents) || 0)) / 100;
-    return 'Split. ' + b.loads + ' loads and ' + b.reloads + ' reload' +
-      (b.reloads === 1 ? '' : 's') + ', done about ' + b.finishes + ', becomes ' +
-      a.loads + ' loads and ' + a.reloads + ' reload' + (a.reloads === 1 ? '' : 's') +
-      ', done about ' + a.finishes + '. ' +
-      (mins > 0 ? 'That is ' + Math.round(mins) + ' more paid minutes and $' +
-        money.toFixed(2) + ' more labour.' : 'No extra paid time.') +
-      (r.make_good_still_first ? ' The make-good is still first.'
-                               : ' The first stop changed: check the order.');
   }
 
   function setRoutePin(orderId, action) {
@@ -6811,12 +6754,6 @@
       setTimeout(function () { try { t.disabled = false; } catch (err) {} }, 900);
     }
 
-    /* ---- 5.0H.80: will these deliveries actually go on the truck? ---- */
-    if (act === 'fit-yes' || act === 'fit-no' || act === 'fit-undo') {
-      return setLoadFit(t.getAttribute('data-date'),
-                        String(t.getAttribute('data-ids') || '').split(',').filter(Boolean),
-                        act === 'fit-yes' ? 'FITS' : (act === 'fit-no' ? 'DOES_NOT_FIT' : 'UNDO'));
-    }
     if (act === 'distance-open') return openDistanceSheet(id);
     if (act === 'distance-copy') {
       var msgBox = document.getElementById('dq_msg');

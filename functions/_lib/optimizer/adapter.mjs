@@ -17,7 +17,7 @@
 
 import { capacityOf } from '../trucks.mjs';
 import { PHYSICAL_PACKAGE_JE } from '../capacity-model.mjs';
-import { piecesFor, physicalWords } from '../load-fit.mjs';
+import { piecesFor, physicalWords } from '../physical-load.mjs';
 import { commitmentInterval } from '../commitments.mjs';
 import { itemsSummary } from '../order-items.mjs';
 import { deferPenalty, OBJECTIVE } from '../priority.mjs';
