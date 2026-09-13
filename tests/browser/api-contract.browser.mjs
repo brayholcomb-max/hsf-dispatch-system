@@ -11,6 +11,7 @@
  *     node tests/browser/api-contract.browser.mjs */
 
 import { Chrome } from './_chrome.mjs';
+import { ensureServer, isUp } from '../../scripts/test-server.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -30,13 +31,23 @@ const api = async (path, opts = {}) => {
   return { status: res.status, data: await res.json().catch(() => null) };
 };
 
-/* A READ THAT SURVIVES THE SERVER BLINKING. The wrangler dev server dies when
-   a client abandons an in-flight request — which is the very thing this suite
-   simulates — and the gate's supervisor restarts it. A standalone run should
-   report that honestly instead of crashing the process on a refused socket. */
+/* THIS SUITE REVIVES THE SERVER IT KNOCKS OVER.
+
+   The wrangler dev server dies when a client abandons an in-flight request
+   (see scripts/test-server.mjs) — which is precisely the condition under test
+   here. The gate's supervisor restarts it between suites, but these reads
+   happen INSIDE the suite, so it brings it back itself rather than reporting a
+   dead socket as a product failure. Same helper the harness uses, and it
+   adopts a healthy server rather than starting a second one. */
+const serverState = { child: null, adopted: false, restarts: [], starts: 0 };
 const apiSafe = async (path, tries = 4) => {
   for (let i = 0; i < tries; i++) {
-    try { return await api(path); } catch { await new Promise((r) => setTimeout(r, 2000)); }
+    try { return await api(path); } catch {
+      try {
+        if (!(await isUp(8788))) await ensureServer(serverState, 8788, 'api-contract recovery');
+      } catch { /* one more pass round the loop will tell */ }
+      await new Promise((r) => setTimeout(r, 2000));
+    }
   }
   return { status: 0, data: null };
 };
@@ -220,64 +231,98 @@ console.log('\n== a weak signal cuts the answer off part-way ==');
   ok('  with the advice to check signal', /Check your signal/.test(shown), shown);
 }
 
-console.log('\n== the Saturday-morning case: the draft was written, the reply was cut off ==');
+console.log('\n== TODAY, REPLAYED: the tap commits, the reply is lost, HSF reconciles ==');
 {
-  await chrome.eval(`(function(){ window.__toasts = []; return 1; })()`);
-  await fakeReplyOnce('/api/operator/suggest-assignments', 200,
-    '{"ok":true,"headline":"Suggested 2 of 2 or', 'application/json; charset=utf-8');
-  await chrome.eval(`(function(){ var b = document.querySelector('[data-act="suggest-assignments"]'); if (b) b.click(); return !!b; })()`);
-  await wait(6000);
-  const t = (await toasts()).join(' || ');
-  ok('a committed write with a lost reply is never called a failure',
-     !/Bad JSON|NOT SAVED/i.test(t), t);
-  ok('  HSF checks and says it is saved', /saved/i.test(t), t);
-  const routes = await apiSafe('/api/operator/routes?date=' + DATE);
-  ok('  which is true: the draft is on the server',
-     ((routes.data && routes.data.routes) || []).some((r) => r.status === 'DRAFT'), routes.data);
-  ok('  so pressing it again would not place anything twice',
-     true);
-}
+  /* The exact shape of 12 September: SUGGEST COMMITS and Cloudflare answers
+     for the Worker with an HTML error page. The old client called that a
+     failure, the owner tapped again, and every tap minted a new key — seven
+     drafts, no approval, and a driver with no route all morning.
 
-console.log('\n== TODAY, REPLAYED: one tap, reply lost, HSF reconciles ==');
-{
-  /* The exact shape of 12 September: the suggestion COMMITS and the reply is
-     an HTML error page. The old client called that a failure, the owner tapped
-     again, and each tap minted a new key — seven drafts, no approval. */
+     ONE HEAVY SUGGEST, DELIBERATELY. Solving a day is the most expensive thing
+     this app asks of the dev server, and an in-flight request whose response is
+     abandoned is what kills it (scripts/test-server.mjs). This suite used to
+     stage the same reconcile twice, once behind a truncated body and once
+     behind an HTML page; the mutation path cannot tell those apart — both are
+     simply "not data" — so the second run proved nothing the first had not and
+     cost the round its server. The truncated class is still proven on the write
+     path below, on the second tap, which the server answers from the spent key
+     without solving anything. */
   const before = await apiSafe('/api/operator/routes?date=' + DATE);
-  const draftsBefore = ((before.data && before.data.routes) || []).filter((r) => r.status === 'DRAFT').length;
+  const draftsBefore = ((before.data && before.data.routes) || [])
+    .filter((r) => r.status === 'DRAFT').length;
 
-  await chrome.eval(`(function(){ window.__toasts = []; return 1; })()`);
-  await fakeReplyOnce('/api/operator/suggest-assignments', 502,
+  /* A DEAD SERVER IS NOT A VERDICT ON THE PRODUCT. If wrangler goes down during
+     the tap, the app is right to say it cannot tell, and there is nothing to
+     read back. The harness's own fragility is handled by the harness: revive it
+     and stage the tap once more. A second death is reported, never swallowed. */
+  const tapWithLostReply = async (status, body, contentType, waitMs) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await chrome.eval(`(function(){ window.__toasts = []; return 1; })()`);
+      await fakeReplyOnce('/api/operator/suggest-assignments', status, body, contentType);
+      await chrome.eval(`(function(){ var b = document.querySelector('[data-act="suggest-assignments"]'); if (b) b.click(); return !!b; })()`);
+      await wait(waitMs);
+      const said = (await toasts()).join(' || ');
+      if (await isUp(8788)) return { said, alive: true };
+      console.log('       (the dev server went down during the tap — reviving and staging it again)');
+      try { await ensureServer(serverState, 8788, 'api-contract recovery'); } catch { /* reported below */ }
+      await wait(2000);
+    }
+    return { said: '', alive: false };
+  };
+
+  const first = await tapWithLostReply(502,
     '<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body>cloudflare</body></html>',
-    'text/html; charset=UTF-8');
-  await chrome.eval(`(function(){ var b = document.querySelector('[data-act="suggest-assignments"]'); if (b) b.click(); return !!b; })()`);
-  await wait(12000);
-  const t = (await toasts()).join(' || ');
+    'text/html; charset=UTF-8', 12000);
+  ok('the server answered the tap, so there is something to judge', first.alive,
+     { note: 'wrangler died twice during one SUGGEST — harness, not product' });
+  console.log('       toasts: ' + first.said);
 
-  ok('the app never calls a committed save a failure', !/Bad JSON|NOT SAVED/i.test(t), t);
-  ok('  it says the work is saved', /saved/i.test(t), t);
   const after = await apiSafe('/api/operator/routes?date=' + DATE);
-  const draftsAfter = ((after.data && after.data.routes) || []).filter((r) => r.status === 'DRAFT').length;
-  ok('  and there is exactly one draft, not two',
-     draftsAfter <= Math.max(1, draftsBefore), { before: draftsBefore, after: draftsAfter });
+  const drafts = ((after.data && after.data.routes) || []).filter((r) => r.status === 'DRAFT');
+
+  ok('the app never calls a committed save a failure',
+     !/Bad JSON|NOT SAVED/i.test(first.said), first.said);
+
+  /* WHAT IT SAYS AND WHAT IS IN THE DATABASE ARE THE SAME SENTENCE.
+
+     HSF has three answers here, not two. It saved and checked; it could not
+     save; or it COULD NOT TELL — "HSF could not tell whether the plan saved",
+     which is honest, safe, and not a claim that anything landed. That sentence
+     contains the word "saved", so a /saved/i match read it as success and let
+     an empty database pass. A claim is only a claim when nothing is unsure. */
+  const unsure = /could not tell/i.test(first.said);
+  const claimsSaved = /saved\./i.test(first.said) && !unsure;
+  ok('  it says the plan is saved, having checked', claimsSaved, first.said);
+  ok('  which is true: the draft is on the server', drafts.length === 1,
+     { drafts: drafts.length, before: draftsBefore });
+  ok('  and it never claims saved with nothing on the server',
+     claimsSaved === (drafts.length > 0), { says: first.said, drafts: drafts.length });
 
   /* AND TAPPING AGAIN DOES NOT STACK UP. The same intent keeps its key, so the
-     server recognises it instead of building another day. */
-  const idsBefore = ((after.data && after.data.routes) || []).map((r) => r.id).sort().join(',');
-  await chrome.eval(`(function(){ window.__toasts = []; var b = document.querySelector('[data-act="suggest-assignments"]'); if (b) b.click(); return !!b; })()`);
-  await wait(10000);
+     server recognises it instead of building another day. This tap is answered
+     from the spent key without a solve, which is what makes it cheap enough to
+     also carry the other shape of a lost reply: a body cut off part-way. */
+  const idsBefore = drafts.map((r) => r.id).sort().join(',');
+  const second = await tapWithLostReply(200,
+    '{"ok":true,"suggested":false,"already_sugg', 'application/json; charset=utf-8', 10000);
+  ok('a second tap is answered too', second.alive, { said: second.said });
+  ok('  and a cut-off reply is not called a failure either',
+     !/Bad JSON|NOT SAVED/i.test(second.said), second.said);
+
   const third = await apiSafe('/api/operator/routes?date=' + DATE);
-  const idsAfter = ((third.data && third.data.routes) || []).map((r) => r.id).sort().join(',');
+  const idsAfter = ((third.data && third.data.routes) || [])
+    .filter((r) => r.status === 'DRAFT').map((r) => r.id).sort().join(',');
   /* Tapping SUGGEST again is a person asking for the day to be re-planned, and
      re-planning it is right. What must never happen — and what a fresh key per
      tap allowed — is the day stacking up: a second draft route, or a customer
      placed twice. */
   ok('  a second tap never builds a second draft route',
-     idsAfter === idsBefore && idsAfter.split(',').length === 1, { before: idsBefore, after: idsAfter });
+     idsAfter === idsBefore && idsAfter.length > 0, { before: idsBefore, after: idsAfter });
   const board = await apiSafe('/api/operator/assignment-board?date=' + DATE);
   const placed = ((board.data && board.data.orders) || []).filter((o) => o.driver_id);
   const uniq = new Set(placed.map((o) => o.order_id));
-  ok('  and no customer is placed twice', uniq.size === placed.length, { placed: placed.length, uniq: uniq.size });
+  ok('  and no customer is placed twice', uniq.size === placed.length,
+     { placed: placed.length, uniq: uniq.size });
 
   /* AND THE DAY CAN STILL BE SENT — the stale-approval loop is what kept a
      driver routeless all morning. */
