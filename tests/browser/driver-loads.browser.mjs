@@ -126,6 +126,14 @@ try {
   eq('the server put two customers on load 1', load1Addresses.length, 2);
   eq('and one on load 2', load2Addresses.length, 1);
 
+  /* COUNT OR NO COUNT ARRIVES WITH THE ROUTE (5.0H.81E). Load 1 has a reload
+     after it, so it is NO COUNT; load 2 is the last load, counted to
+     ceil(210 x 1.05) = 221. The phone is told, never works it out. */
+  const barn = ((route.data.route && route.data.route.barn_events) || [])
+    .map((e) => [e.load_index, e.count, e.deliveries, e.count_target_pieces]);
+  eq('the download says load 1 NO COUNT and load 2 COUNT 221', barn,
+    [[1, 'NO_COUNT', 2, null], [2, 'COUNT', 1, 221]]);
+
   /* ---------------------------------------------------------------------
      THE REAL APP
      --------------------------------------------------------------------- */
@@ -338,6 +346,25 @@ try {
     ok('  and is still shown after the reload', afterReload.shownConfirmed, afterReload);
     eq('  and the day is still two loads', afterReload.stillTwoLoads, 2);
 
+    /* ---- LOAD 1 IS NO COUNT: NO BARN COUNTER (5.0H.81E) ---- */
+    await chrome.eval(`(function(){ window.location.hash = '#/loadcheck'; window.HSFApp.render(); return 1; })()`);
+    await wait(1500);
+    const check1 = JSON.parse(await chrome.eval(`(function(){
+      var shift = window.HSFApp.getShift();
+      var text = document.getElementById('main').innerText;
+      return JSON.stringify({
+        stored: (shift.sharedRoute && shift.sharedRoute.barnEvents || []).map(function(e){ return e.count; }),
+        noCount: /NO COUNT/.test(text) && /FILL THE TRUCK/i.test(text),
+        counter: /Counted \\d+/.test(text) || !!document.querySelector('[data-act="load-add"], [data-act="load-remove"]'),
+        wholeDay: /663|441/.test(text)
+      });
+    })()`));
+    eq('the phone keeps the approved barn events offline', JSON.stringify(check1.stored), JSON.stringify(['NO_COUNT', 'COUNT']));
+    ok('on load 1 the load check says NO COUNT, fill the truck', check1.noCount, check1);
+    ok('  with no barn counter to use', !check1.counter, check1);
+    ok('  and no whole-day piece total anywhere', !check1.wholeDay, check1);
+    artifacts.push(await chrome.screenshot('c1-load1-no-count'));
+
     /* ---- THE RELOAD BECOMES THE NEXT ACTION ---- */
     /* Deliver load 1's two customers, the way completing a stop marks them,
        then ask the HOME screen what to do next. Before this pass it said
@@ -418,6 +445,23 @@ try {
     ok('  the return to the barn was timed', load2Screen.returned1, load2Screen);
     ok('  and load 2\'s loading started', load2Screen.started2, load2Screen);
     artifacts.push(await chrome.screenshot('gate4-load2-manifest'));
+
+    /* ---- LOAD 2 IS THE FINAL LOAD: ONE COUNT, THIS LOAD ONLY (5.0H.81E) ---- */
+    await chrome.eval(`(function(){ window.location.hash = '#/loadcheck'; window.HSFApp.render(); return 1; })()`);
+    await wait(1500);
+    const check2 = JSON.parse(await chrome.eval(`(function(){
+      var text = document.getElementById('main').innerText;
+      return JSON.stringify({
+        finalLoad: /FINAL DELIVERY LOAD/i.test(text),
+        target221: /target 221 pieces/.test(text),
+        wholeDay: /663|441/.test(text),
+        noCount: /NO COUNT/.test(text)
+      });
+    })()`));
+    ok('on load 2 the load check is the final delivery load', check2.finalLoad && !check2.noCount, check2);
+    ok('  with one total target, 221, for this load alone', check2.target221, check2);
+    ok('  never the whole day (441 or 663)', !check2.wholeDay, check2);
+    artifacts.push(await chrome.screenshot('c1-load2-count'));
 
     /* The server has the whole segment history, which is what a later
        planned-versus-actual comparison is built from. */
