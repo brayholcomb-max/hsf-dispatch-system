@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.81B';
+  var OPERATOR_BUILD = 'Operator 5.0H.81C';
 
   var state = {
     screen: 'today',
@@ -26,7 +26,6 @@
     drivers: [],
     routes: [],
     routeDetail: null,
-    selectedOrderId: '',
     routeDate: nextSaturday(),
     plan: null,
     identity: '',
@@ -6248,16 +6247,35 @@
       return o.stop_id === stopId; })) || null;
     var driver = order && (state.board.drivers || []).find(function (d) {
       return d.driver_id === order.assigned_driver_id; });
-    return api('/operator/reorder', { method: 'POST', body: {
+    /* THROUGH THE ONE SAFE TRANSPORT (5.0H.81C). This called `api()` directly,
+       so a lost reply on a move read as a failed move — the same defect that
+       wrote seven drafts on 12 September, on a smaller button. `verify` asks
+       the board where the stop actually ended up. */
+    var seqBefore = order && order.stop_sequence;
+    return mutate('/operator/reorder', {
       stop_id: stopId, direction: direction,
       expected_version: order && order.route_version !== undefined
         ? order.route_version : undefined
-    } }).then(function (res) {
-      if (!res.moved) { toast(res.note); return null; }
-      state.lastStopUndo = res.undo;
-      toast(res.note);
+    }, {
+      verify: function () {
+        return api('/operator/assignment-board?date=' + state.routeDate).then(function (b) {
+          var now = ((b && b.orders) || []).find(function (o) { return o.stop_id === stopId; });
+          return !!now && now.stop_sequence !== seqBefore;
+        }, function () { return false; });
+      }
+    }).then(function (out) {
+      var res = out.data || {};
+      /* CONSEQUENCE ONLY. The server says where the delivery ended up —
+         "moved earlier, now stop 3 of 5" — and a refusal says why. Neither is
+         a description of what the button did. */
+      if (out.state === 'COMMITTED' || out.state === 'SAVED') {
+        if (res.moved) state.lastStopUndo = res.undo;
+        toast(res.note || (out.state === 'SAVED' ? 'Moved. The reply was lost, so HSF checked.' : 'Moved.'));
+      } else {
+        toast(mutationWords(out, 'That move'));
+      }
       return loadBoard();
-    }).catch(function (err) { toast(err.message); return loadBoard(); });
+    });
   }
 
   /* ---------------------------------------------------------------------------
@@ -6770,74 +6788,30 @@
      implemented lives on in the assignment board; nothing else in this file
      produces `data-assign`, `data-move`, or a selectable order card. */
 
-  /* Swap two stops and rewrite every sequence from 1. The route drops back to
-     needing approval, which is the existing behaviour for any stop edit — the
-     driver's phone shows UPDATED ROUTE AVAILABLE rather than silently changing
-     under them mid-day. */
-  function moveStop(detail, from, to) {
-    var stops = (detail.stops || []).slice();
-    if (from < 0 || to < 0 || from >= stops.length || to >= stops.length) return;
-    var moved = stops.splice(from, 1)[0];
-    stops.splice(to, 0, moved);
+  /* THREE DEAD FUNCTIONS, REMOVED (5.0H.81C) — and one of them was breaking a
+     live control every time it was tapped.
 
-    return api('/operator/routes/' + detail.route.id + '/stops', {
-      method: 'POST',
-      body: {
-        stops: stops.map(function (st, i) {
-          return { order_id: st.order_id, stop_sequence: i + 1 };
-        })
-      }
-    }).then(function () {
-      /* The arrangement just changed, so the panel above must BE the
-         arrangement — not the capacity draft it was showing a moment ago. */
-      toast('Stop order changed. Check YOUR ARRANGEMENT above, then APPROVE & SEND.');
-      loadPlan('MANUAL');
-      loadBoard();
-    }).catch(function (err) { toast('Could not move that stop: ' + err.message); });
-  }
+     A SECOND `moveStop` LIVED HERE. It took `(detail, from, to)` — a route
+     object and two array positions — and belonged to the two-tap manual
+     assign flow whose painters were deleted earlier (see the note above).
+     Nothing called it. But function declarations hoist, and the LAST one in a
+     scope wins, so it silently replaced the `moveStop(stopId, direction)` that
+     EARLIER and LATER actually call. Every tap passed a stop id where a route
+     object was expected, walked through a guard that compares a string to a
+     number ('EARLIER' < 0 is false, and so is 'EARLIER' >= 0), and died on
+     `detail.route.id` with "Cannot read properties of undefined". No toast, no
+     change, no complaint — and the sentence ASSIGN shows on success has been
+     telling the Operator to "change the order with EARLIER and LATER" the
+     whole time.
 
-  function assignSelected(driverId, byDriver) {
-    if (!state.selectedOrderId) { toast('Pick an order first'); return; }
-    var detail = byDriver[driverId];
-    var existingStops = (detail && detail.stops) || [];
-    var suggested = existingStops.length + 1;
-    /* 5.0G: was a browser prompt(). A prompt cannot be cancelled cleanly on
-       iOS, loses what you typed if anything re-renders, and reads like a
-       browser error rather than part of the app. */
-    openSheet({
-      title: 'Where on the route?',
-      subtitle: '1 is the first stop of the day',
-      okLabel: 'ADD TO ROUTE',
-      focus: '#stopPos',
-      body: fieldHtml('stopPos', 'Position', String(suggested), { type: 'number', inputmode: 'numeric' }),
-      onSave: function () {
-        var seq = parseInt(val('stopPos'), 10);
-        if (!isFinite(seq) || seq < 1) return Promise.reject(new Error('Enter a position of 1 or more.'));
-        return finishAssign(driverId, detail, seq);
-      }
-    });
-  }
+     `assignSelected` and `finishAssign` went with it. They read a selected
+     order id off the state object, which nothing has set since the selectable
+     order cards were removed; the two-tap assign they implemented lives in the
+     driver sheet.
 
-  function finishAssign(driverId, detail, seq) {
-    var routePromise = detail
-      ? Promise.resolve(detail.route.id)
-      : api('/operator/routes', {
-          method: 'POST',
-          body: { route_date: state.routeDate, driver_id: driverId }
-        }).then(function (r) { return r.route.id; });
-
-    routePromise.then(function (routeId) {
-      return api('/operator/routes/' + routeId + '/stops', {
-        method: 'POST',
-        body: { order_id: state.selectedOrderId, stop_sequence: seq }
-      });
-    }).then(function () {
-      toast('Assigned. Check YOUR ARRANGEMENT above, then APPROVE & SEND.');
-      state.selectedOrderId = '';
-      loadPlan('MANUAL');
-      loadBoard();
-    }).catch(function (err) { toast('Assign failed: ' + err.message); });
-  }
+     The rule this cost us: a file this size cannot be trusted to have one
+     definition of anything. `tests/browser/operator-flows.browser.mjs` now
+     checks for duplicate function declarations outright. */
 
   /* ---------- stubs ---------- */
 

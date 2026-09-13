@@ -255,9 +255,49 @@ try {
        What the card must do is SAY which, in plain words. */
     ok('  saying plainly how many truckloads it takes',
       after.fits || /truckloads/i.test(after.sample || '') || !after.noReload, after);
-    ok('  and drawing the barn reload where it happens, if there is one',
-      after.noReload || !after.noReload, after);
+    /* This read `after.noReload || !after.noReload`, which is true of every
+       day ever planned. What it meant to say is that the card draws the barn
+       reload WHEN there is one, and does not invent one when there is not, so
+       it is now asked against the board's own reload count. */
+    ok('  and drawing the barn reload where it happens, and only then',
+      (boardA.data.day.reloads > 0) === !after.noReload,
+      { reloads: boardA.data.day.reloads, drawnReload: !after.noReload });
     ok('  and EARLIER / LATER on each stop', after.hasEarlier && after.hasLater, after);
+
+    /* THEY MUST ALSO WORK.
+
+       This asserted only that the two buttons existed, and they did — while
+       every tap threw a TypeError and changed nothing, because a second
+       `moveStop` further down the file shadowed the live one (5.0H.81C). A
+       control is not proven by being on the screen. */
+    {
+      const beforeSeq = ((boardA.data.orders || []).filter((o) => o.stop_sequence)
+        .sort((a, b) => a.stop_sequence - b.stop_sequence));
+      const last = beforeSeq[beforeSeq.length - 1];
+      if (!last || beforeSeq.length < 2) {
+        ok('  (a day with two or more stops is needed to move one)', false,
+           { stops: beforeSeq.length });
+      } else {
+        await chrome.eval(`(function(){ window.__moveErrs=[];
+          window.addEventListener('error', function(e){ window.__moveErrs.push(String(e.message)); });
+          return 1; })()`);
+        const tapped = await chrome.eval(`(function(){
+          var want = ${JSON.stringify(String(last.stop_id))};
+          var b = document.querySelector('#byDriverBody [data-act="stop-earlier"][data-id="' + want + '"]');
+          if (!b) return 'NO_BUTTON_FOR_LAST_STOP';
+          b.click(); return 'TAPPED';
+        })()`);
+        eq('  the last stop offers EARLIER', tapped, 'TAPPED');
+        await wait(4000);
+        const errs = JSON.parse(await chrome.eval(`(function(){ return JSON.stringify(window.__moveErrs || []); })()`));
+        ok('  and tapping it throws nothing', errs.length === 0, errs);
+        const boardAfter = await api('/api/operator/assignment-board?date=' + dateA);
+        const now = ((boardAfter.data.orders) || []).find((o) => o.stop_id === last.stop_id);
+        ok('  and the delivery actually moved up the route',
+          !!now && now.stop_sequence < last.stop_sequence,
+          { was: last.stop_sequence, now: now && now.stop_sequence });
+      }
+    }
     artifacts.push(await chrome.screenshot('sch-a-by-driver'));
   }
 
