@@ -162,8 +162,12 @@ ok('and refuses to try without one',
 
 /* Manual arrangement must be a real workflow, not just an API. */
 ok('the UI can load the manual arrangement', /source=MANUAL/.test(opJsCode));
+/* 5.0H.81C: this matched `loadPlan('MANUAL')`, whose only occurrences were
+   inside two dead functions. Deleting them broke the assertion without
+   touching the workflow, which is reached from the plan card's own switch. */
 ok('and arranging switches the panel to it',
-  /loadPlan\('MANUAL'\)/.test(opJsCode));
+  /data-act="plan-source"[\s\S]{0,200}MANUAL/.test(opJsCode) &&
+  /'plan-source'[\s\S]{0,120}loadPlan\(/.test(opJsCode));
 ok('with an unmistakable banner', /planswitch--manual/.test(opJsCode));
 ok('no stale "approve the route again" wording remains',
   !/approve the route again/i.test(opJsCode));

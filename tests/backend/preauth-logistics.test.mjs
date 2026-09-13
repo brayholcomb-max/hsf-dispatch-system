@@ -679,8 +679,25 @@ ok('the approve button is gated on an acknowledgement',
 ok('the acknowledgement only exists for a draft',
   /plan_kind === 'CAPACITY_DRAFT'[\s\S]{0,200}I have read the stop order/.test(opJs));
 ok('the owner can reorder stops by hand', /function moveStop\(/.test(opJs));
-ok('and reordering renumbers the whole route rather than one stop',
-  /moveStop[\s\S]{0,900}stop_sequence: i \+ 1/.test(opJs));
+/* THE RENUMBERING IS THE SERVER'S, AND THAT IS THE POINT (5.0H.81C).
+
+   This asserted that the browser rewrote every `stop_sequence: i + 1` itself.
+   It matched — against a SECOND, dead `moveStop` that shadowed the live one
+   and threw on every tap. The assertion passed for as long as the control was
+   broken, and failed the moment it was fixed.
+
+   What matters is that one authority renumbers the route. The browser asks for
+   a move and renders what comes back; `functions/api/operator/reorder.js`
+   swaps the pair inside one batch and hands back the whole new order. Its
+   behaviour is proven in `tests/backend/scheduling.test.mjs` ("from third to
+   second", "handing back the whole new order") and in
+   `tests/browser/operator-scheduling.browser.mjs`, which taps EARLIER and
+   reads the board. */
+ok('and the browser asks for the move instead of rewriting the route itself',
+  /mutate\('\/operator\/reorder'/.test(opJs) &&
+  !/stop_sequence: i \+ 1/.test(opJs));
+ok('  sending the version the screen was drawn from',
+  /moveStop[\s\S]{0,1200}expected_version/.test(opJs));
 
 /* ==========================================================================
    6b. THE PHONE LAYOUT — the two defects that measuring found
