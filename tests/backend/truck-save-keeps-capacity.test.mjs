@@ -84,5 +84,16 @@ console.log('\n== measuring the bed of an unknown truck ==');
   eq('but never overrules recorded evidence', w && w.capacity_evidence, 'OBSERVED');
 }
 
+console.log('\n== a model number cannot outlive the bed it came from ==');
+{
+  const db = fakeDb();
+  const modelled = { id: 'trk_3', name: 'Truck', capacity_evidence: 'MODEL_ESTIMATE', capacity_juniors: 0,
+    model_planning_je: 2.65, bed_length_in: 96, bed_width_in: 60, side_height_in: 20 };
+  writeProfileStatements(db, { driver_id: 'd1', capacity_evidence: 'UNKNOWN' }, { ...who, existing: modelled });
+  const w = written(db);
+  eq('saved without its bed, it is UNKNOWN', w && w.capacity_evidence, 'UNKNOWN');
+  eq('  and the stale planning number is cleared', w && w.model_planning_je, null);
+}
+
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);
 process.exit(failures ? 1 : 0);

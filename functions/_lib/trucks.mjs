@@ -496,6 +496,19 @@ export function writeProfileStatements(db, p, { actorType, actorId, existing }) 
       measured.hsf_envelope_cuft + ' cu ft / ' + measured.junior_stacked_cuft +
       ' cu ft per stacked Junior. Real loading will improve this on its own. ' +
       'Volume and fit only — nothing here is a weight or safety rating.';
+  } else if ((fields.capacity_evidence === 'UNKNOWN' || fields.capacity_evidence === 'MODEL_ESTIMATE') &&
+             fields.bed_length_in === null && fields.bed_width_in === null && fields.side_height_in === null) {
+    /* NO BED, NO MODEL (5.0H.81E). This save clears the measurements, so the
+       model number worked out from them cannot survive it. It used to: the truck
+       read UNKNOWN and not ready, while capacityOf still planned it from a stale
+       model_planning_je. Readiness, blockers and the planner now give one answer. */
+    fields.capacity_evidence = 'UNKNOWN';
+    fields.capacity_source = 'UNKNOWN';
+    fields.capacity_juniors = 0;
+    fields.evidence_note = null;
+    fields.model_capacity_je = null;
+    fields.model_planning_je = null;
+    fields.model_computed_at = null;
   }
 
   const statements = [];

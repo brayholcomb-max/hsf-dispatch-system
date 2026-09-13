@@ -131,8 +131,9 @@ try {
      ceil(210 x 1.05) = 221. The phone is told, never works it out. */
   const barn = ((route.data.route && route.data.route.barn_events) || [])
     .map((e) => [e.load_index, e.count, e.deliveries, e.count_target_pieces]);
-  eq('the download says load 1 NO COUNT and load 2 COUNT 221', barn,
-    [[1, 'NO_COUNT', 2, null], [2, 'COUNT', 1, 221]]);
+  /* Compared as JSON: this suite's eq is ===, which two arrays never pass. */
+  eq('the download says load 1 NO COUNT and load 2 COUNT 221', JSON.stringify(barn),
+    JSON.stringify([[1, 'NO_COUNT', 2, null], [2, 'COUNT', 1, 221]]));
 
   /* ---------------------------------------------------------------------
      THE REAL APP
