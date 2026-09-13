@@ -1566,6 +1566,3 @@ h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
 .sheetpick + .sheetpick { margin-left: 0; }
 .sheetpick .sub { display: block; }
 
-.attn-quick { display: flex; flex-wrap: wrap; gap: .5rem; }
-.attn-quick .btn { margin: 0; }
-.attn-quick-lead { margin-top: .5rem; }

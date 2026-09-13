@@ -272,6 +272,15 @@ export function routeShapeFromRemote(remote) {
       address: p.address || null
     })) : [],
     capacityJe: r.capacity_je == null ? null : Number(r.capacity_je),
+    /* COUNT OR NO COUNT per load, as approved (5.0H.81E). Null for a route from
+       before barn events existed, which the phone treats as unknown. */
+    barnEvents: Array.isArray(r.barn_events) ? r.barn_events.map((e) => ({
+      load_index: Number(e.load_index),
+      count: e.count === 'COUNT' ? 'COUNT' : (e.count === 'NO_COUNT' ? 'NO_COUNT' : null),
+      why: e.why || null,
+      deliveries: Number(e.deliveries) || 0,
+      count_target_pieces: e.count_target_pieces == null ? null : Number(e.count_target_pieces)
+    })) : null,
     stopOrderBasis: r.stop_order_basis || 'CAPACITY AND WORKLOAD SUGGESTION, NOT ROAD ORDER',
     routeVersion: r.version == null ? null : Number(r.version),
     routeId: r.route_id || '',

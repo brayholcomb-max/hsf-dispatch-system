@@ -410,10 +410,21 @@ export function validateProfile(p) {
    is the backstop; this is the ordinary path. */
 export function writeProfileStatements(db, p, { actorType, actorId, existing }) {
   const ts = nowIso();
-  const evidence = String(p.capacity_evidence || 'UNKNOWN').toUpperCase().trim();
+  /* A SAVE THAT DOES NOT MENTION CAPACITY KEEPS WHAT IS KNOWN (5.0H.81E).
+     A truck profile saved from the phone (make, model, bed) arrived without a
+     capacity_evidence field and was written as UNKNOWN, wiping recorded
+     evidence (seen 2026-09-11). The Operator's truck sheet no longer asks
+     anyone to guess a capacity either, so it omits the field too. Only a caller
+     that names capacity_evidence changes it. */
+  const keepCapacity = !!existing &&
+    !Object.prototype.hasOwnProperty.call(p || {}, 'capacity_evidence');
+  const evidence = keepCapacity
+    ? String(existing.capacity_evidence || 'UNKNOWN').toUpperCase().trim()
+    : String(p.capacity_evidence || 'UNKNOWN').toUpperCase().trim();
   /* UNKNOWN stores no number at all — the 0020 trigger refuses anything else,
      and this is where that rule is honoured rather than tripped over. */
-  const capacity = evidence === 'UNKNOWN' ? 0 : Number(p.capacity_juniors);
+  const capacity = evidence === 'UNKNOWN' ? 0
+    : Number(keepCapacity ? existing.capacity_juniors : p.capacity_juniors);
   const num = (v) => (v === undefined || v === null || v === '' ? null : Number(v));
   const str = (v) => (v === undefined || v === null || v === '' ? null : String(v).toUpperCase().trim());
 
@@ -431,7 +442,8 @@ export function writeProfileStatements(db, p, { actorType, actorId, existing }) 
     side_height_in: num(p.side_height_in),
     stacking_method: str(p.stacking_method), cover_method: str(p.cover_method),
     capacity_evidence: evidence, capacity_juniors: capacity,
-    evidence_note: evidence === 'UNKNOWN' ? null : String(p.evidence_note || '').trim(),
+    evidence_note: evidence === 'UNKNOWN' ? null
+      : String((keepCapacity ? existing.evidence_note : p.evidence_note) || '').trim(),
     entered_by: actorType, entered_at: ts,
     /* The legacy column is kept in step so nothing reading it sees a different
        story, but it is no longer consulted for a decision anywhere. */

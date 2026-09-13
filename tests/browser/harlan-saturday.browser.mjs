@@ -379,21 +379,31 @@ try {
     !!blockerText && !/CAPACITY_EVIDENCE|TRUCK_CAPACITY_UNKNOWN/.test(blockerText));
   artifacts.push(await chrome.screenshot('harlan-3-capacity-blocker'));
 
-  /* ONE TAP: what Harlan already knows. 5.0H.81D: on the #wsAttn item now. */
-  const tapped = await chrome.eval(`(function(){
-    var b = document.querySelector('#wsAttn [data-act="quick-cap"][data-driver="' +
-      ${JSON.stringify(unmeasured.id)} + '"][data-juniors="2"]');
+  /* 5.0H.81E: NOBODY GUESSES WHAT A TRUCK HOLDS. The fix is the truck bed,
+     recorded in the sheet the blocker opens; the model turns it into capacity. */
+  ok('there is no capacity guess to tap', !(await chrome.eval(`!!document.querySelector('[data-act="quick-cap"]')`)));
+  const opened = await chrome.eval(`(function(){
+    var b = document.querySelector('#wsAttn [data-act="fix-truck"][data-id="' + ${JSON.stringify(unmeasured.id)} + '"]');
     if (!b) return 'NO_BUTTON';
     b.click();
-    return new Promise(function(r){ setTimeout(function(){ r('CLICKED'); }, 3500); });
+    return 'CLICKED';
   })()`);
-  eq('one tap records what he knows the truck holds', tapped, 'CLICKED');
+  eq('the blocker opens the truck', opened, 'CLICKED');
+  await waitFor(`document.querySelector('#sheetBody #t_len')`, 15000);
+  const savedBed = await chrome.eval(`(function(){
+    function set(id, v){ var e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); }
+    set('t_len', '78.9'); set('t_wid', '62.5'); set('t_side', '20.8');
+    document.querySelector('[data-sheet-ok]').click();
+    return new Promise(function(r){ setTimeout(function(){ r('SAVED'); }, 3500); });
+  })()`);
+  eq('the measured bed is saved', savedBed, 'SAVED');
 
   const truck = await api('/api/operator/trucks');
   const theirs = (truck.data.drivers || []).find((r) => r.driver_id === unmeasured.id);
-  eq('  stored as his estimate, not as a measurement',
-    theirs.profile.capacity_evidence, 'ESTIMATED');
-  eq('  at the number he tapped', Number(theirs.profile.capacity_juniors), 2);
+  eq('  and HSF works out what it holds from the bed',
+    theirs.profile.capacity_evidence, 'MODEL_ESTIMATE');
+  ok('  as a planning number nobody typed',
+    !!theirs.profile.capacity_display && theirs.profile.capacity_display !== 'Not set', theirs.profile);
 
   /* 5.0H.81D: SUGGEST ASSIGNMENTS removed — the plan is read. It must fill the
      day with no suggest step, and the workspace must draw that plan. */

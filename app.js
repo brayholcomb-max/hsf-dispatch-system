@@ -136,7 +136,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.10.0';
+  var APP_BUILD = 'Driver build 4.11.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -3104,12 +3104,24 @@
               'goto-readiness', ready || gone ? 'btn--ghost btn--sm' : 'btn--primary') +
           '</div>';
         })() +
-        '<div class="card">' +
-          '<div class="card-head"><h3>Optional load check</h3><span class="pill">OPTIONAL</span></div>' +
-          '<p class="small muted mb0">Count what actually goes on the truck at the barn. ' +
-            'Useful, never required — <strong>the route can start without it</strong>.</p>' +
-          btn('OPTIONAL LOAD CHECK', 'goto-loadcheck', 'btn--ghost btn--sm') +
-        '</div>' +
+        /* 5.0H.81E: the barn count follows the engine. A NO COUNT load offers no
+           counter anywhere; a COUNT load names its one total target. */
+        (function () {
+          var ev = barnEventFor(activeLoad());
+          if (ev && ev.count === 'NO_COUNT') {
+            return '<div class="card"><div class="card-head"><h3>' + esc(loadLabel(activeLoad())) +
+              '</h3><span class="pill">NO COUNT</span></div>' +
+              '<p class="small muted mb0">Fill the truck. You come back for more wood later.</p></div>';
+          }
+          var target = plannedPiecesNeeded();
+          return '<div class="card">' +
+            '<div class="card-head"><h3>' + (target ? 'Final delivery load' : 'Optional load check') +
+              '</h3><span class="pill">' + (target ? 'COUNT ' + target : 'OPTIONAL') + '</span></div>' +
+            '<p class="small muted mb0">Count what actually goes on the truck at the barn. ' +
+              'Useful, never required — <strong>the route can start without it</strong>.</p>' +
+            btn('OPTIONAL LOAD CHECK', 'goto-loadcheck', 'btn--ghost btn--sm') +
+          '</div>';
+        })() +
         btn('Starting away from the barn? Send a start notice', 'goto-startroute', 'btn--quiet btn--sm'),
       actionbar: (function () {
         var t = routeTruthNow();
@@ -3535,25 +3547,50 @@
      waits for it, and if the planned demand cannot be worked out from the route
      already on the phone the screen says so rather than inventing a number. */
 
+  /* THE BARN COUNT IS THE ENGINE'S, FOR THE LOAD THE DRIVER IS ON (5.0H.81E).
+
+     This summed every stop left in the day and called it the amount "before a
+     reload", which was wrong on any day with a reload. COUNT or NO COUNT and
+     the one total target now arrive with the approved route (barn events),
+     derived once on the server; the phone does no arithmetic of its own. */
+  function barnEventFor(n) {
+    var list = routeShape().barnEvents;
+    if (!list || !list.length) return null;
+    for (var i = 0; i < list.length; i++) {
+      if (Number(list[i].load_index) === Number(n)) return list[i];
+    }
+    return null;
+  }
+
   function plannedPiecesNeeded() {
     /* Only from the route that is actually on this phone. A guess here would be
        worse than nothing: it would tell a driver they have enough wood. */
-    var pending = shift.stops.filter(function (s) { return s.status === 'PENDING'; });
-    if (!pending.length) return null;
-    var total = 0;
-    for (var i = 0; i < pending.length; i++) {
-      var s = pending[i];
-      var target = stopTargetCount(s, stdPk(s));
-      if (!target) return null;             // one unknown package makes the sum a lie
-      total += target;
-    }
-    return total;
+    var e = barnEventFor(activeLoad());
+    if (!e || e.count !== 'COUNT') return null;
+    var target = Number(e.count_target_pieces);
+    return target > 0 ? target : null;
   }
 
   Screens.loadcheck = function () {
     var need = plannedPiecesNeeded();
     var counted = loadCheckTotal();
     var enough = (need !== null) && counted >= need;
+    var ev = barnEventFor(activeLoad());
+
+    /* NO COUNT: another trip to the barn comes later, so counting this load is
+       paid time that buys nothing. No counter, no target. */
+    if (ev && ev.count === 'NO_COUNT') {
+      return {
+        title: loadLabel(activeLoad()) + ' · NO COUNT',
+        showBack: true,
+        html:
+          '<div class="note note--info"><strong>NO COUNT — FILL THE TRUCK.</strong><br>' +
+            'You come back to the barn for more wood later, so nothing is counted on this load. ' +
+            'Every customer is still counted at their house.</div>' +
+          btn('BACK', 'loadcheck-skip', 'btn--ghost'),
+        actionbar: ''
+      };
+    }
 
     return {
       title: 'Optional load check',
@@ -3570,11 +3607,11 @@
         }) +
         (need === null
           ? '<div class="note note--warn"><strong>No planned piece count available.</strong> ' +
-              'Your route is not on this phone yet, or a package on it has no standard count. ' +
+              'Your route is not on this phone yet, or HSF has no count for this load. ' +
               'Count if you want the number for later — the app will not guess what you need.</div>'
           : '<div class="note ' + (enough ? 'note--ok' : 'note--warn') + '">' +
-              '<strong>' + (enough ? 'ENOUGH FOR PLANNED LOAD' : 'CHECK LOAD') + '</strong><br>' +
-              'Counted ' + counted + ' · planned ' + need + ' piece(s) before a reload.' +
+              '<strong>' + (enough ? 'COUNT REACHED — LOAD READY' : 'FINAL DELIVERY LOAD · COUNT') + '</strong><br>' +
+              'Counted ' + counted + ' · target ' + need + ' pieces for this last load (5% extra included).' +
               (enough ? '' : ' Short by ' + (need - counted) + '.') +
             '</div>') +
         '<p class="small muted">This is a <strong>driver count of what was loaded</strong> — not what gets ' +

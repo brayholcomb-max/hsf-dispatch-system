@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.81D';
+  var OPERATOR_BUILD = 'Operator 5.0H.81E';
 
   var state = {
     screen: 'today',
@@ -2740,10 +2740,8 @@
         title: b.what || 'Something is stopping this day', says: b.action || b.why || '',
         act: truck && b.driver_id ? 'fix-truck' : null, id: b.driver_id || null,
         label: b.kind === 'DRIVER_HAS_NO_TRUCK' ? 'ADD THE TRUCK' : 'RECORD TRUCK SIZE',
-        /* THE ONE-TAP ESTIMATE, kept from the Saturday card it used to live on:
-           when HSF does not know how much a truck carries, the owner's
-           conservative guess unblocks the day now; the full setup replaces it. */
-        quick: b.kind === 'TRUCK_CAPACITY_UNKNOWN' && b.driver_id ? b.driver_id : null,
+        /* 5.0H.81E: no "ABOUT N JUNIORS" guess here. Capacity comes from the
+           model and field evidence; the fix is to record the truck bed. */
         /* A BLOCKER ONLY WHEN IT BLOCKS (loop 1). A second driver with no truck
            on file stopped a day the first driver already covers, and took the
            primary action from REVIEW PLAN. Worth knowing; not a reason Lyle
@@ -3037,14 +3035,6 @@
         '<strong>' + esc(a.title) + '</strong>' +
         (a.says ? '<p class="sub">' + esc(a.says) + '</p>' : '') +
         (a.act ? wsBtn(a, m.primary) : '') +
-        (a.quick
-          ? '<p class="sub attn-quick-lead">Or give HSF your own estimate for now:</p>' +
-            '<div class="attn-quick">' + [1, 2, 3].map(function (j) {
-              return '<button type="button" class="btn btn--quiet btn--sm" data-act="quick-cap" ' +
-                'data-driver="' + esc(a.quick) + '" data-juniors="' + j + '">ABOUT ' + j +
-                (j === 1 ? ' JUNIOR' : ' JUNIORS') + '</button>';
-            }).join('') + '</div>'
-          : '') +
       '</div>';
     }).join('') +
       (items.length > 5 ? '<p class="sub">and ' + (items.length - 5) + ' more on the Orders tab.</p>' : '');
@@ -4539,31 +4529,10 @@
         '<p class="note-inline"><strong>' + esc(p.strength || 'Unknown — nothing has been recorded.') +
           '</strong></p>' +
 
-        /* THE QUICK ANSWER, BEFORE THE LONG FORM (5.0H.22, Part 9).
-
-           Everything below this is a research task: truck type, bed dimensions,
-           stacking method, an evidence dropdown. All of it is worth having and
-           none of it is what stops Harlan on a Saturday morning. What stops him
-           is one truck with no capacity on a day he is trying to send, and what
-           he actually knows is "that one can take a Junior".
-
-           So that answer is available in one tap, at the top, and it is recorded
-           honestly as HIS estimate — not as something anyone measured. A day can
-           then be sent, and the real evidence can arrive later from a load that
-           actually happened. */
-        '<div class="note-inline"><strong>Know this already?</strong><br>' +
-          '<span class="sub">What do you know this truck can safely handle on a ' +
-          'delivery? This is recorded as your estimate, not as a measurement.</span>' +
-          '<div class="rowcard-actions" style="margin-top:8px">' +
-            '<button type="button" class="btn btn--ok btn--sm" data-act="quick-cap" ' +
-              'data-driver="' + esc(driverId) + '" data-juniors="1">ABOUT 1 JUNIOR</button>' +
-            '<button type="button" class="btn btn--ok btn--sm" data-act="quick-cap" ' +
-              'data-driver="' + esc(driverId) + '" data-juniors="2">ABOUT 2 JUNIORS</button>' +
-            '<button type="button" class="btn btn--ok btn--sm" data-act="quick-cap" ' +
-              'data-driver="' + esc(driverId) + '" data-juniors="3">ABOUT 3 JUNIORS</button>' +
-          '</div>' +
-        '</div>' +
-
+        /* 5.0H.81E: NOBODY GUESSES WHAT A TRUCK HOLDS. The owner retired the
+           one-tap "ABOUT N JUNIORS" estimate: capacity is the model's arithmetic
+           from the measured bed plus what real loads prove. The sheet asks for
+           the bed, which is a fact a driver can read off a tape measure. */
         '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--dark btn--sm" data-act="ask-truck" ' +
             'data-driver="' + esc(driverId) + '">WHAT DO I ASK HIM?</button>' +
@@ -4600,17 +4569,11 @@
         '</div>' +
         '<p class="sub">Size and dimensions describe the truck. They are never used to ' +
           'work out how much fits — only recorded evidence does that.</p>' +
-        selectHtml('t_ev', 'How much fits — what do we actually know?', p.capacity_evidence,
-          [{ value: 'UNKNOWN', label: 'UNKNOWN — nobody has measured it' },
-           { value: 'ESTIMATED', label: 'ESTIMATED — worked out, not yet seen' },
-           { value: 'OBSERVED', label: 'OBSERVED — this is what actually fit' }]) +
-        fieldHtml('t_cap', 'Juniors it holds', p.capacity_juniors,
-          { inputmode: 'decimal' }) +
-        fieldHtml('t_note', 'What is that based on?', p.evidence_note,
-          { textarea: true, rows: 2 }) +
-        '<p class="sub">UNKNOWN is a real answer. It is better than a number nobody ' +
-          'can stand behind — you can still put customers with this driver, and ' +
-          'the day cannot be SENT until somebody records what fits.</p>' +
+        '<p class="note-inline"><strong>What HSF plans with: ' +
+          esc(p.capacity_display || 'not known yet') + '</strong>' +
+          (p.capacity_basis ? '<br><span class="sub">' + esc(p.capacity_basis) + '</span>' : '') +
+          '<br><span class="sub">Worked out from the bed measurements and improved by real ' +
+          'loads. Nobody types a guess here.</span></p>' +
 
         '<div class="note-inline"><strong>What is worth asking about a load:</strong>' +
           '<ul>' +
@@ -4636,10 +4599,8 @@
             truck_type: val('t_type') || null, truck_size: val('t_size') || null,
             stacking_method: val('t_stack') || null, cover_method: val('t_cover') || null,
             bed_length_in: val('t_len') || null, bed_width_in: val('t_wid') || null,
-            side_height_in: val('t_side') || null,
-            capacity_evidence: val('t_ev') || 'UNKNOWN',
-            capacity_juniors: val('t_cap') || null,
-            evidence_note: val('t_note') || null
+            side_height_in: val('t_side') || null
+            /* No capacity fields: the server keeps what is known (5.0H.81E). */
           } }).then(function (res) {
             toast(res.readiness && res.readiness.ready
               ? 'Saved — this truck can be planned with'
@@ -5902,26 +5863,8 @@
                  : 'Select the text and copy it yourself');
       return;
     }
-    if (act === 'quick-cap') {
-      /* One tap, recorded as what it is: the owner's conservative estimate.
-         Never OBSERVED — nobody watched this load go on a truck. */
-      var qDriver = t.getAttribute('data-driver');
-      var qJun = Number(t.getAttribute('data-juniors')) || 1;
-      return api('/operator/trucks', { method: 'POST', body: {
-        driver_id: qDriver,
-        capacity_evidence: 'ESTIMATED',
-        capacity_juniors: qJun,
-        evidence_note: 'Operator estimate: this truck can safely take ' + qJun +
-          ' Junior' + (qJun === 1 ? '' : 's') + ' on a delivery. Nobody has ' +
-          'measured a real load yet — replace this when one has actually run.'
-      } })
-        .then(function () {
-          toast('Recorded — your estimate of ' + qJun + ' Junior' + (qJun === 1 ? '' : 's'));
-          closeSheet();
-          render();
-        })
-        .catch(function (err) { toast('Could not save: ' + err.message); });
-    }
+    /* 5.0H.81E: 'quick-cap' (ABOUT N JUNIORS) is retired; nobody guesses what a
+       truck holds. The truck sheet records the bed and shows what HSF plans with. */
     if (act === 'fix-truck') return openTruckSheet(id);
     if (act === 'rdy-returned') {
       return api('/operator/readiness', { method: 'POST', body: {
@@ -9443,10 +9386,6 @@
                 '</span>' : '') + '</p>' +
             (known ? ''
               : '<div class="rowcard-actions">' +
-                  '<button type="button" class="btn btn--ok btn--sm" data-act="quick-cap" ' +
-                    'data-driver="' + esc(r.driver_id) + '" data-juniors="1">ABOUT 1 JUNIOR</button>' +
-                  '<button type="button" class="btn btn--ok btn--sm" data-act="quick-cap" ' +
-                    'data-driver="' + esc(r.driver_id) + '" data-juniors="2">ABOUT 2 JUNIORS</button>' +
                   '<button type="button" class="btn btn--primary btn--sm" ' +
                     'data-act="fix-truck" data-id="' + esc(r.driver_id) + '">FULL TRUCK SETUP</button>' +
                 '</div>') +

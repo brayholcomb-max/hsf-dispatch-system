@@ -166,21 +166,22 @@ export async function dayBlockers(db, date) {
 
   /* Trucks and capacity evidence for the drivers who DID accept. */
   const { results: accepted = [] } = await db.prepare(
-    `SELECT d.id, d.display_name,
-            (SELECT COUNT(*) FROM trucks t
-              WHERE t.driver_id = d.id AND t.active = 1 AND t.practice_session_id IS NULL) AS trucks,
-            -- 5.0H.12: capacity_evidence is the only operational field, and a
-            -- positive number must accompany it. capacity_source is legacy and
-            -- is deliberately not consulted.
-            (SELECT COUNT(*) FROM trucks t
-              WHERE t.driver_id = d.id AND t.active = 1 AND t.practice_session_id IS NULL
-                AND t.capacity_evidence IN ('OBSERVED','ESTIMATED')
-                AND COALESCE(t.capacity_juniors, 0) > 0) AS with_capacity
+    `SELECT d.id, d.display_name
        FROM driver_availability a JOIN drivers d ON d.id = a.driver_id
       WHERE a.delivery_date = ? AND a.response = 'YES'
         AND d.practice_session_id IS NULL`
   ).bind(date).all();
   for (const d of accepted) {
+    /* THE PLANNER'S OWN ANSWER (5.0H.81E). This counted a truck as usable only
+       when a person had typed OBSERVED or ESTIMATED, so a truck the capacity
+       model can plan from its measured bed (MODEL_ESTIMATE), or one with a
+       field-proven lower bound, raised a blocker the planner did not have.
+       `capacityOf` is what plans the day, so it is what decides here. */
+    const { results: rows = [] } = await db.prepare(
+      `SELECT * FROM trucks WHERE driver_id = ? AND active = 1 AND practice_session_id IS NULL`
+    ).bind(d.id).all();
+    d.trucks = rows.length;
+    d.with_capacity = rows.filter((t) => (capacityOf(t) || 0) > 0).length;
     if (!d.trucks) {
       blockers.push({
         kind: 'DRIVER_HAS_NO_TRUCK', driver_id: d.id, driver_name: d.display_name,
@@ -193,9 +194,9 @@ export async function dayBlockers(db, date) {
       blockers.push({
         kind: 'TRUCK_CAPACITY_UNKNOWN', driver_id: d.id, driver_name: d.display_name,
         what: d.display_name + '\u2019s truck has no capacity evidence.',
-        why: 'UNKNOWN capacity cannot be turned into a safe load — a truck size is not a capacity.',
-        who: 'The driver records what fit last time, or the Operator enters an explicit estimate.',
-        action: 'Set capacity to ESTIMATED with its assumption, or record an observed load.'
+        why: 'HSF cannot work out a safe load for a truck it has no measurements for.',
+        who: 'The driver or the Operator records the truck bed; real loads improve it from there.',
+        action: 'Record the truck bed length, width and side height. Until then HSF plans without this truck.'
       });
     }
   }

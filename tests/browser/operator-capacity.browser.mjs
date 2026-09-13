@@ -299,17 +299,16 @@ try {
       !!item && item.fixId === unknownDriver.id && item.fixLabel === 'RECORD TRUCK SIZE' && item.fixPrimary, item);
     artifacts.push(await chrome.screenshot('cap-b-capacity-blocker'));
 
-    /* THE ANSWER IS ON THE BLOCKER, NOT BEHIND IT (5.0H.22, Part 11). */
+    /* NOBODY IS ASKED TO GUESS WHAT A TRUCK HOLDS (5.0H.81E). The owner retired
+       the one-tap "ABOUT N JUNIORS" estimate; the blocker's one fix is to record
+       the truck bed, which the capacity model turns into a planning number. */
     const quick = item ? item.quick : [];
-    /* 5.0H.81D: quick-cap moved from the Saturday card to the #wsAttn item. */
-    ok('the blocker offers the answer directly', quick.length >= 3, quick);
-    ok('  in Junior language, not junior-equivalents',
-      quick.some((q) => /^ABOUT 1 JUNIOR$/.test(q.label)), quick.map((q) => q.label));
-    /* 5.0H.81D: copy is now "Or give HSF your own estimate for now". */
-    ok('  asking the question in plain words', !!item && /your own estimate/i.test(item.text), item && item.text.slice(0, 300));
-    ok('  each naming the driver it acts on',
-      quick.length > 0 && quick.every((q) => q.driver === unknownDriver.id), quick.map((q) => q.driver));
-    ok('  and full setup is still available for the real details',
+    eq('the blocker offers no capacity guess', quick.length, 0);
+    ok('  nowhere on the day either',
+      !(await js(`!!document.querySelector('[data-act="quick-cap"]')`)) && !/ABOUT \d JUNIOR|your own estimate/i.test(attA.text),
+      attA.text.slice(0, 300));
+    ok('  it asks for the truck bed instead', !!item && /bed/i.test(item.text), item && item.text.slice(0, 300));
+    ok('  and its one fix opens the truck for that driver',
       !!item && item.fixId === unknownDriver.id, item);
 
     /* Pressing it for real is proved in its own section at the end of this
@@ -382,7 +381,7 @@ try {
   {
     /* 5.0H.81D: fix-truck moved from #saturdayBody to the #wsAttn item. */
     await click('#wsAttn [data-act="fix-truck"][data-id="' + unknownDriver.id + '"]');
-    await waitFor(`document.querySelector('#sheetBody #t_cap')`, 15000);
+    await waitFor(`document.querySelector('#sheetBody #t_len')`, 15000);
 
     const form = JSON.parse(await chrome.eval(`(function(){
       var body = document.getElementById('sheetBody');
@@ -396,6 +395,8 @@ try {
         bed: !!document.getElementById('t_bed'),
         evidence: !!document.getElementById('t_ev'),
         capacity: !!document.getElementById('t_cap'),
+        bedMeasures: !!document.getElementById('t_len') && !!document.getElementById('t_wid') && !!document.getElementById('t_side'),
+        statesPlanning: /What HSF plans with/i.test(text) && /Nobody types a guess/i.test(text),
         askButton: !!document.querySelector('[data-act="ask-truck"]'),
         /* Part 6: identity must never become capacity. */
         saysNotCapacity: /never used to work out how much fits|never become a capacity|describe the truck/i.test(text),
@@ -404,7 +405,11 @@ try {
     })()`));
     ok('the truck form opens', form.open, form);
     ok('  asking year, make, model and bed', form.year && form.make && form.model && form.bed, form);
-    ok('  and the capacity evidence separately', form.evidence && form.capacity, form);
+    /* 5.0H.81E: no capacity dropdown or number to guess; the bed is measured and
+       the sheet states what HSF plans with. */
+    ok('  and no capacity to guess', !form.evidence && !form.capacity, form);
+    ok('  asking for the bed measurements instead', form.bedMeasures, form);
+    ok('  and stating what HSF plans with', form.statesPlanning, form);
     ok('  with WHAT DO I ASK HIM', form.askButton, form);
     ok('  a checklist of what is worth asking about a load', form.checklist, form);
     ok('  and it says identity is not capacity', form.saysNotCapacity, form);
@@ -688,26 +693,33 @@ try {
       blockersOf(blocked).map((b) => b.kind));
 
     ok('the day is on screen', await openDay(dateQ));
-    /* 5.0H.81D: quick-cap moved from #saturdayBody to the #wsAttn item. */
+    /* 5.0H.81E: the fix is the truck bed, recorded in the truck sheet the
+       blocker opens. No capacity number is typed or guessed anywhere. */
     const pressed = await chrome.eval(`(function(){
-      var b = document.querySelector(
-        '#wsAttn [data-act="quick-cap"][data-driver="' +
-        ${JSON.stringify(drvH.id)} + '"][data-juniors="2"]');
+      var b = document.querySelector('#wsAttn [data-act="fix-truck"][data-id="' + ${JSON.stringify(drvH.id)} + '"]');
       if (!b) return 'NO_BUTTON';
       b.click();
-      return new Promise(function(r){ setTimeout(function(){ r('CLICKED'); }, 3500); });
+      return 'CLICKED';
     })()`);
-    eq('the answer is on the blocker itself', pressed, 'CLICKED');
+    eq('the blocker opens the truck', pressed, 'CLICKED');
+    ok('  and the sheet asks for the bed, not a capacity',
+      await waitFor(`document.querySelector('#sheetBody #t_len') && !document.querySelector('#sheetBody #t_cap, #sheetBody #t_ev')`, 15000));
+    const saved = await chrome.eval(`(function(){
+      function set(id, v){ var e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); }
+      set('t_len', '78.9'); set('t_wid', '62.5'); set('t_side', '20.8');
+      document.querySelector('[data-sheet-ok]').click();
+      return new Promise(function(r){ setTimeout(function(){ r('SAVED'); }, 3500); });
+    })()`);
+    eq('the bed is saved', saved, 'SAVED');
 
     const truckH = await api('/api/operator/trucks');
     const mineH = (truckH.data.drivers || []).find((r) => r.driver_id === drvH.id);
-    eq('the truck now has a capacity',
-      Number(mineH.profile.capacity_juniors), 2);
-    eq('  recorded as an estimate, NOT as something measured',
-      mineH.profile.capacity_evidence, 'ESTIMATED');
-    ok('  and the note says whose estimate it is',
-      /operator estimate/i.test(String(mineH.profile.evidence_note || '')),
-      mineH.profile.evidence_note);
+    eq('the truck now has a planning capacity from its measured bed',
+      mineH.profile.capacity_evidence, 'MODEL_ESTIMATE');
+    ok('  which HSF states as a number, nobody typed',
+      !!mineH.profile.capacity_display && mineH.profile.capacity_display !== 'Not set', mineH.profile);
+    ok('  and no note claims an operator estimate',
+      !/operator estimate/i.test(String(mineH.profile.evidence_note || '')), mineH.profile.evidence_note);
 
     /* 5.0H.81D: board.can_approve → the server plan places it with no blocker, and REVIEW offers APPROVE & SEND. */
     let sendable = null;
