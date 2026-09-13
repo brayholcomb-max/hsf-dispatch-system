@@ -263,14 +263,17 @@ export async function recordObservation(db, o) {
     `INSERT OR IGNORE INTO learning_observations
        (id, metric, subject, driver_id, route_id, route_stop_id, order_id, load_index,
         delivery_date, observed_value, planned_value, environment, quality, quality_reason,
-        source_event_ids, observed_at, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+        source_event_ids, observed_at, created_at, provenance)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
   ).bind(id, o.metric, o.subject || null, o.driver_id || null, o.route_id || null,
     o.route_stop_id || null, o.order_id || null,
     o.load_index === undefined ? null : o.load_index,
     o.delivery_date || null, Number(o.observed_value),
     Number.isFinite(o.planned_value) ? Number(o.planned_value) : null,
     o.environment, o.quality, o.quality_reason || null,
-    JSON.stringify(o.source_event_ids || []), o.observed_at || ts, ts).run();
+    JSON.stringify(o.source_event_ids || []), o.observed_at || ts, ts,
+    /* 5.0H.81E: every observation says how it is known. Only the app's own
+       events are derived here, so APP_OBSERVED, or PRACTICE for a rehearsal. */
+    o.provenance || (String(o.environment || '').toUpperCase() === 'PRACTICE' ? 'PRACTICE' : 'APP_OBSERVED')).run();
   return id;
 }

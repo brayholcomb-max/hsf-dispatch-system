@@ -161,6 +161,14 @@ export const onRequestPost = handler(async (context) => {
     await deriveRoute(db, routeId);
   } catch (e) { /* the day is closed; evidence can be derived again later */ }
 
+  /* A CLOSED DAY'S STATE CONVERGES WITH ITS EVIDENCE (5.0H.81E, P0). Any stop
+     whose COMPLETE reached the server while its derived state did not advance is
+     brought into line now. Guarded and idempotent; best-effort like the above. */
+  try {
+    const { convergeCompletedDeliveries } = await import('../../_lib/reconcile.mjs');
+    await convergeCompletedDeliveries(db, { actor: 'SYSTEM:day-close' });
+  } catch (e) { /* the day is closed; TODAY converges it on the next load */ }
+
   /* ---- AND IT FEEDS THE BACK OFFICE (5.0H.72, Phase 20) -------------------
    *
    * The driver has just told HSF who he is, when he left the barn and that he

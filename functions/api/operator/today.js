@@ -22,6 +22,7 @@ import { workStateFor } from '../../_lib/work-state.mjs';
 import { saysAboutOpenCloseout } from '../../_lib/day-close.mjs';
 import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
 import { unfinishedStops, saysAbout, needsAPerson } from '../../_lib/unfinished-stops.mjs';
+import { convergeCompletedDeliveries, findContradictions, historicalQuestions } from '../../_lib/reconcile.mjs';
 import { phonesNotReady } from '../../_lib/phone-readiness.mjs';
 import { followUpsDue, saysAboutFollowUp } from '../../_lib/follow-up.mjs';
 import { raiseDistanceObligations } from './distance.js';
@@ -530,6 +531,25 @@ export const onRequestGet = handler(async (context) => {
         unrecorded_cents: u.unrecorded_cents
       });
   }
+
+  /* BUSINESS TRUTH CONVERGES BEFORE ANYONE IS ASKED (5.0H.81E, P0).
+
+     Authoritative completion evidence first closes what it proves (guarded and
+     idempotent, so every TODAY load can afford it). What remains is a past day
+     HSF has no evidence for at all: one Bray-owned line per date, never one card
+     per order, and never a guess about what happened. */
+  try {
+    await convergeCompletedDeliveries(db, { actor: 'SYSTEM:today' });
+    const questions = historicalQuestions(await findContradictions(db, { today: businessToday() }));
+    for (const q of questions) {
+      add('WARN', 'HISTORICAL_CLOSEOUT_NEEDED',
+        q.date + ': ' + q.count + (q.count === 1 ? ' delivery has' : ' deliveries have') + ' no closeout in HSF',
+        'The app has no record that ' + (q.count === 1 ? 'it' : 'they') + ' happened. Confirm what was ' +
+          'delivered in MORE → Record a manual day. Nothing is filled in for you.',
+        { business_date: q.date, order_ids: q.order_ids,
+          recommended_action: 'Record a manual day for ' + q.date });
+    }
+  } catch (e) { /* reconciliation never blocks the screen */ }
 
   /* WHOSE PHONE WILL NOT WORK TOMORROW (5.0H.62).
 

@@ -167,6 +167,12 @@ export const onRequestPost = handler(async (context) => {
     const already = await db.prepare(
       `SELECT id FROM past_deliveries WHERE order_id = ?`).bind(orderId).first();
     if (already) { skipped.push({ order_id: orderId, why: 'ALREADY_RECORDED' }); continue; }
+    /* THE APP ALREADY KNOWS (5.0H.81E). A delivery a driver completed in HSF is
+       not recorded again by hand; its evidence is stronger than a confirmation. */
+    const inApp = await db.prepare(
+      `SELECT 1 AS yes FROM route_stops s JOIN completion_events e ON e.route_stop_id = s.id
+        WHERE s.order_id = ? AND e.event_type = 'COMPLETE' LIMIT 1`).bind(orderId).first();
+    if (inApp) { skipped.push({ order_id: orderId, why: 'COMPLETED_IN_APP' }); continue; }
 
     /* THE AMOUNT. What was actually collected if somebody knows it, otherwise
        what the order says is due. Never a guess dressed as a measurement. */
@@ -189,10 +195,14 @@ export const onRequestPost = handler(async (context) => {
       `SELECT id FROM revenue_entries WHERE order_id = ?`).bind(orderId).first();
     let revenueEntryId = existing ? existing.id : null;
     const matched = !!existing;
+    /* ONE DELIVERY, ONE ATOMIC RECORD (5.0H.81E). These were separate writes,
+       so a failure half-way could leave revenue with no delivery record, or an
+       order COMPLETED with its stop still PENDING. */
+    const statements = [];
 
     if (!existing && amount !== null && paymentState === 'PAID') {
       revenueEntryId = newId('rev');
-      await db.prepare(
+      statements.push(db.prepare(
         `INSERT INTO revenue_entries
            (id, occurred_date, amount_cents, received_cents, status, payment_method,
             source_type, order_id, customer_name, description, created_by,
@@ -205,14 +215,14 @@ export const onRequestPost = handler(async (context) => {
         'MANUAL_EXECUTION', orderId, order.customer_name || null,
         'Delivered on a manual Saturday, ' + date,
         actorId || 'OPERATOR', ts, ts,
-        'Recorded by hand: ' + reason).run();
+        'Recorded by hand: ' + reason));
     }
 
-    await db.prepare(
+    statements.push(db.prepare(
       `INSERT INTO past_deliveries
          (id, order_id, delivered_on, driver_id, amount_cents, payment_state, payment_method,
-          reason, revenue_entry_id, matched_existing, recorded_by, recorded_at, note)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          reason, revenue_entry_id, matched_existing, recorded_by, recorded_at, note, source)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
     ).bind(newId('pd'), orderId, date,
       String(entry.driver_id || '').trim() || null,
       amount, paymentState,
@@ -222,11 +232,22 @@ export const onRequestPost = handler(async (context) => {
       'MANUAL DAY (' + batchId + '): ' + reason,
       revenueEntryId, matched ? 1 : 0,
       actorId || 'OPERATOR', ts,
-      String(entry.note || '').trim() || null).run();
+      String(entry.note || '').trim() || null,
+      /* A person confirmed it. It closes business truth and teaches no timing. */
+      'MANUAL_CONFIRMED'));
 
-    await db.prepare(
+    statements.push(db.prepare(
       `UPDATE orders SET order_status = 'COMPLETED', updated_at = ? WHERE id = ?`
-    ).bind(ts, orderId).run();
+    ).bind(ts, orderId));
+    /* THE STOP CLOSES WITH THE ORDER (5.0H.81E). On a day the app sent, this left
+       the order COMPLETED and its stop PENDING, so the day read as unfinished
+       forever. No completion EVENT is written: the learner needs none, and no
+       time is invented. */
+    statements.push(db.prepare(
+      `UPDATE route_stops SET status = 'COMPLETE', updated_at = ?
+        WHERE order_id = ? AND UPPER(status) = 'PENDING'`
+    ).bind(ts, orderId));
+    await db.batch(statements);
 
     recorded.push({
       order_id: orderId, customer_name: order.customer_name,

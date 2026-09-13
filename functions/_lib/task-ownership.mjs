@@ -83,6 +83,11 @@ const AREA_BY_TYPE = {
   BRING_LOAD: AREAS.OPERATIONS,
   DRIVER_CLOSEOUT_OPEN: AREAS.OPERATIONS,
   STOP_LEFT_UNFINISHED: AREAS.OPERATIONS,
+  /* A PAST DAY HSF CANNOT CLOSE FROM ITS OWN EVIDENCE (5.0H.81E). Orders dated
+     before today, still open, with no completion or delivery event anywhere:
+     a day run off the app. Confirming what happened is historical bookkeeping,
+     not a decision about a delivery in flight, so it is Bray's. */
+  HISTORICAL_CLOSEOUT_NEEDED: AREAS.FINANCIAL_BACK_OFFICE,
   SERVICE_RECOVERY_DUE: AREAS.OPERATIONS,
   CHECK_TEXTS: AREAS.OPERATIONS,
 

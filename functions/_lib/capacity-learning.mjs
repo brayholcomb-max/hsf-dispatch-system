@@ -55,7 +55,10 @@ export function ineligibleReason({ dataMode, preCutover, cutoverAt, observedAt, 
 export async function recordObservation(db, {
   truckId, driverId, kind, je, routeId = null, loadIndex = null, deliveryDate = null,
   dataMode = 'PRODUCTION', preCutover = false, routeStatus = null,
-  cutoverAt = null, observedAt = null, recordedBy = 'SYSTEM', note = null
+  cutoverAt = null, observedAt = null, recordedBy = 'SYSTEM', note = null,
+  /* 5.0H.81E: how this fact is known. The driver's app writing a return with
+     delivered wood is APP_OBSERVED; practice is PRACTICE and never eligible. */
+  provenance = null
 }) {
   if (!truckId || !driverId) return { recorded: false, why: 'no truck or driver' };
   if (!OBSERVATION_KINDS.includes(kind)) return { recorded: false, why: 'unknown kind' };
@@ -69,11 +72,12 @@ export async function recordObservation(db, {
   await db.prepare(
     `INSERT INTO capacity_observations
        (id, truck_id, driver_id, kind, je, route_id, load_index, delivery_date,
-        data_mode, eligible, ineligible_why, observed_at, recorded_at, recorded_by, note)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+        data_mode, eligible, ineligible_why, observed_at, recorded_at, recorded_by, note, provenance)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
   ).bind(newId('cap'), truckId, driverId, kind, amount, routeId, loadIndex, deliveryDate,
     String(dataMode || 'PRODUCTION').toUpperCase(), eligible ? 1 : 0, why,
-    when, nowIso(), recordedBy, note).run();
+    when, nowIso(), recordedBy, note,
+    provenance || (String(dataMode || '').toUpperCase() === 'PRACTICE' ? 'PRACTICE' : 'APP_OBSERVED')).run();
 
   if (!eligible) return { recorded: true, eligible: false, why };
   return { recorded: true, eligible: true, ...(await refreshBounds(db, truckId)) };
