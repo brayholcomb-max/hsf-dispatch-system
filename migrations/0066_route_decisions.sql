@@ -13,11 +13,11 @@
  * promise, overload a truck, or leave somebody undelivered.
  *
  *   FIRST     this delivery first (0063). target_driver_id optional.
- *   DRIVER    this delivery goes with target_driver_id; HSF picks where.
+ *   DRIVER    this delivery goes with target_driver_id. HSF picks where.
  *   SEQUENCE  this delivery is at seq_rank in target_driver_id's order, as Lyle
  *             arranged it. HSF recomputes the loads, the reload, the times.
  *
- * ADDITIVE ONLY. Two nullable columns; every existing FIRST row reads exactly
+ * ADDITIVE ONLY. Two nullable columns. Every existing FIRST row reads exactly
  * as before. One live decision per order per day stays the rule (0063's unique
  * index), so a delivery cannot be both "with Alton" and "third for Cole".
  */

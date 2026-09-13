@@ -66,8 +66,21 @@ function runGate(name, fn, category = 'product') {
   const line = gate.status + '  ' + name +
     (gate.passed !== undefined ? '  (' + gate.passed + ' passed, ' + (gate.failed || 0) + ' failed)' : '');
   console.log(line);
+  /* EVERY ATTEMPT IS KEPT ON DISK AS IT HAPPENS (5.0H.81D).
+     The round record is written only at the end. Round 1 of 81D died on a
+     server restart two thirds of the way through, and the thirteen FAIL lines
+     of a suite that ran before the crash went with it: a real failure nobody
+     could read. This file is evidence, not a verdict. It also keeps the first
+     attempt of a suite the supervisor re-ran, which the record pops. */
+  attempts.push(gate);
+  try {
+    mkdirSync(join(ROOT, 'release'), { recursive: true });
+    writeFileSync(join(ROOT, 'release', 'RELEASE_PROGRESS_' + RELEASE_LABEL.replace(/\./g, '_') +
+      '_round' + round + '.json'), JSON.stringify({ started_at: startedAt, attempts }, null, 2));
+  } catch { /* evidence only: never fails the gate */ }
   return gate;
 }
+const attempts = [];
 
 function nodeSuite(file, timeoutMs = 600000) {
   const r = spawnSync('node', [file], { cwd: ROOT, encoding: 'utf8', timeout: timeoutMs });
