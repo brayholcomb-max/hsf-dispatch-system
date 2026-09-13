@@ -22,6 +22,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { Chrome } from './_chrome.mjs';
+import { emptyDays } from '../fixture-day.mjs';
+import { seedProductionDay } from '../fixtures/production-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -94,6 +96,15 @@ try {
             address: '12 Measure St', package: 'JUNIOR', service: 'DUMPED',
             requested_date: day, source_timestamp: new Date().toISOString() }
   });
+
+  /* 5.0H.81D: a production-shaped day with a plan (one driver, four deliveries,
+     a reload), so the workspace, REVIEW and EDIT ROUTE controls all exist to be
+     measured. On a day proved empty, not one assumed empty. */
+  const [MEASURE_DAY] = await emptyDays((p) => api(p).then((r) => r.data), { seed: 4413, count: 1 });
+  const measureDay = await seedProductionDay(api, { date: MEASURE_DAY, scenario: 'four',
+    stamp: String(stamp).slice(-5) });
+  ok('a production-shaped day exists to measure', measureDay.orders.every(Boolean) &&
+    measureDay.drivers.every(Boolean), { orders: measureDay.orders.length });
 
   /* A device this run owns, enrolled through the real form. */
   await chrome.goto(API + '/operator/');
@@ -319,40 +330,82 @@ try {
       else { var b = document.querySelector('.tab[data-screen="today"]'); if (b) b.click(); }
       return 1; })()`);
 
-    /* ROUTES → the eligibility board and the SUGGEST PLAN action. */
-    const board = JSON.parse(await chrome.eval(`(function(){
-      /* Into the day the way Harlan goes: TODAY, then the stage card. */
-      var tries = 0;
-      (function step(){
-        if (document.getElementById('routeDate')) return;
-        var s = document.querySelector('[data-act="stage-go"]');
-        if (s) s.click();
-        else { var h = document.querySelector('.tab[data-screen="today"]'); if (h) h.click(); }
-        if (++tries < 10) setTimeout(step, 600);
+    /* 5.0H.81D: SUGGEST PLAN, MOVE TO THIS DATE, #eligBody OPEN and fix-truck were measured on the
+       seventeen-card day screen, which is gone. Their replacements are the controls a person taps on
+       the WORKSPACE and the REVIEW (and EDIT ROUTE mode), on a production-shaped day that has a plan,
+       so every one of them is REQUIRED to be present — no silent skip. */
+    const day = JSON.parse(await chrome.eval(`(function(){
+      function wait(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+      function until(fn, ms){ var t0 = Date.now(); return new Promise(function(res){
+        (function poll(){ var v = false; try { v = fn(); } catch (e) {}
+          if (v || Date.now() - t0 > ms) return res(!!v); setTimeout(poll, 300); })(); }); }
+      function click(sel){ var b = document.querySelector(sel); if (!b) return false; b.click(); return true; }
+      function box(sel){ var e = document.querySelector(sel); if (!e) return null;
+        if (e.checkVisibility && !e.checkVisibility()) return { hidden: true };
+        e.scrollIntoView({ block: 'center' });
+        var b = e.getBoundingClientRect();
+        return { w: Math.round(b.width), h: Math.round(b.height),
+                 left: Math.round(b.left), right: Math.round(b.right) }; }
+      function sideways(){ return document.documentElement.scrollWidth > window.innerWidth + 1; }
+      var out = { view: window.innerWidth };
+      return (async function(){
+        /* Into the day the way Harlan goes: TODAY, then the stage card. */
+        click('[data-act="close-review"]'); await wait(300);
+        var tab = document.querySelector('.tab[data-screen="today"]'); if (tab) tab.click();
+        await until(function(){ return document.querySelector('[data-act="stage-go"]'); }, 8000);
+        click('[data-act="stage-go"]');
+        await until(function(){ return document.getElementById('routeDate') || document.querySelector('[data-act="close-review"]'); }, 10000);
+        if (!document.getElementById('routeDate')) {
+          click('[data-act="close-review"]');
+          await until(function(){ return document.getElementById('routeDate'); }, 10000);
+        }
+        var d = document.getElementById('routeDate');
+        if (!d) return JSON.stringify(out);
+        d.value = ${JSON.stringify(MEASURE_DAY)}; d.dispatchEvent(new Event('change'));
+        out.workspaceReady = await until(function(){
+          return document.querySelector('#wsPlan [data-act="open-review"]') && document.querySelector('#wsAvail .avl-counts'); }, 30000);
+        window.scrollTo(0, 0);
+        out.workspace = { sideways: sideways(),
+          open_availability: box('#main [data-act="open-availability"]'),
+          open_review: box('#main [data-act="open-review"]') };
+        window.scrollTo(0, 0);
+        click('[data-act="open-review"]');
+        out.reviewReady = await until(function(){ return document.querySelector('#reviewRoutes .route [data-act="stop-open"]'); }, 30000);
+        window.scrollTo(0, 0);
+        out.review = { sideways: sideways(),
+          edit_route: box('[data-act="edit-route"]'),
+          stop_open: box('[data-act="stop-open"]'),
+          approve_all: box('[data-act="approve-all"]') };
+        window.scrollTo(0, 0);
+        click('[data-act="edit-route"]');
+        out.editReady = await until(function(){ return document.querySelector('[data-drag-handle]') && document.querySelector('[data-act="stop-up"]'); }, 10000);
+        window.scrollTo(0, 0);
+        out.edit = { sideways: sideways(),
+          drag_handle: box('[data-drag-handle]'),
+          stop_up: box('[data-act="stop-up"]') };
+        click('[data-act="edit-route"]'); await wait(200);
+        click('[data-act="close-review"]'); await wait(300);
+        return JSON.stringify(out);
       })();
-      return new Promise(function(res){setTimeout(function(){
-        function box(sel){ var e=document.querySelector(sel); if(!e) return null;
-          var b=e.getBoundingClientRect();
-          return { w: Math.round(b.width), h: Math.round(b.height), right: Math.round(b.right) }; }
-        res(JSON.stringify({
-          doc: document.documentElement.scrollWidth,
-          view: window.innerWidth,
-          suggest: box('[data-act="suggest-plan"]'),
-          move: box('[data-act="order-move"]'),
-          open: box('#eligBody [data-act="order-edit"]'),
-          fix: box('[data-act="fix-truck"]')
-        }));
-      }, 3200);});
     })()`));
-    ok(w.w + ' ROUTES: the page does not scroll sideways',
-      board.doc <= board.view + 1, board);
-    for (const [name, b] of Object.entries({ 'SUGGEST PLAN': board.suggest,
-      'MOVE TO THIS DATE': board.move, 'OPEN': board.open, 'fix truck': board.fix })) {
-      if (!b) continue;
-      ok(w.w + ' ' + name + ' is at least 44pt tall', b.h >= 44, b);
-      ok(w.w + ' ' + name + ' fits the viewport', b.right <= board.view + 1, b);
+    ok(w.w + ' day workspace opened with a plan to review', !!day.workspaceReady, day);
+    ok(w.w + ' review opened with stops', !!day.reviewReady, day);
+    ok(w.w + ' EDIT ROUTE mode opened', !!day.editReady, day);
+    for (const [view, controls] of [['workspace', ['open_availability', 'open_review']],
+                                    ['review', ['edit_route', 'stop_open', 'approve_all']],
+                                    ['edit', ['drag_handle', 'stop_up']]]) {
+      const v = day[view];
+      ok(w.w + ' ' + view + ': the page does not scroll sideways', !!v && v.sideways === false, v);
+      for (const name of controls) {
+        const b = v && v[name];
+        ok(w.w + ' ' + view + ' ' + name + ' is on screen', !!b && !b.hidden, b);
+        ok(w.w + ' ' + view + ' ' + name + ' is at least 44pt tall', !!b && b.h >= 44, b);
+        ok(w.w + ' ' + view + ' ' + name + ' is at least 44pt wide', !!b && b.w >= 44, b);
+        ok(w.w + ' ' + view + ' ' + name + ' fits the viewport',
+          !!b && !b.hidden && b.left >= -1 && b.right <= day.view + 1, b);
+      }
     }
-    measurements.push({ viewport: w.w, screen: 'routes-eligibility', rects: board });
+    measurements.push({ viewport: w.w, screen: 'day-workspace-review', rects: day });
   }
 
   console.log('\nWrote artifacts/mobile-measurements.json and one screenshot per viewport.');

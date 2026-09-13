@@ -14,12 +14,21 @@
  * green suites shipped that contradiction. So this suite does not check
  * headings one at a time. It asserts the property:
  *
- *     EVERY CARD ON THE DAY SCREEN IS ABOUT THE SELECTED DAY.
+ *     EVERY SURFACE ON THE DAY SCREEN IS ABOUT THE SELECTED DAY.
  *
- * Each date-dependent card is stamped `data-for-date` by whichever loader
+ * Each date-dependent surface is stamped `data-for-date` by whichever loader
  * painted it, with the day THAT REQUEST asked for — never with the current
- * selection, which would let a stale paint certify itself. A card added later
- * and forgotten shows up here as an unstamped card, not as a silent gap.
+ * selection, which would let a stale paint certify itself. A surface added
+ * later and forgotten shows up here as an unstamped surface, not a silent gap.
+ *
+ * 5.0H.81D: the seventeen-card planning screen became a WORKSPACE (#availRegion,
+ * #planRegion, #attnRegion — hidden when empty) and a separate REVIEW
+ * (#reviewRoutes). The day is named by #dayTitle and #reviewTitle. The old
+ * "at least five cards stamped" threshold assumed nine cards; the same rigour
+ * against the new list is: EVERY visible surface in DAY_SURFACES carries the
+ * selected day, with the two workspace regions (and the review's routes)
+ * required to be visible — and the diagnostic is asked after every change,
+ * including after REVIEW opens and closes.
  *
  * The interesting cases are the ones that produced the bug: changing the date
  * twice quickly so a slow response for the abandoned day lands afterwards, and
@@ -74,18 +83,23 @@ for (const [day, nDrivers, nOrders] of [[DAY_A, 1, 2], [DAY_B, 2, 4]]) {
   seeded[day] = { drivers: 0, orders: 0 };
   for (let i = 0; i < nDrivers; i++) {
     const d = await req('/api/operator/drivers', { body: {
-      display_name: 'DateTruth ' + day.slice(5) + '-' + i + ' ' + stamp,
+      display_name: 'ZZ DateTruth ' + day.slice(5) + '-' + i + ' ' + stamp,
       phone: '(555) 060-' + String(runStamp + i * 31 + day.charCodeAt(8) * 7).slice(-4),
       training_status: 'READY', driver_tier: 1 } });
     const id = d.data && d.data.driver_id;
     if (id) {
+      /* 5.0H.81D: a truck, so the day has a plan and REVIEW has routes to stamp. */
+      await req('/api/operator/trucks', { body: { driver_id: id,
+        truck_type: 'PICKUP', truck_size: 'HALF_TON', stacking_method: 'STACKED',
+        capacity_evidence: 'OBSERVED', capacity_juniors: 3,
+        evidence_note: 'DateTruth fixture. Not a real measurement.' } });
       await req('/api/operator/availability', { body: { date: day, driver_id: id, response: 'YES' } });
       seeded[day].drivers++;
     }
   }
   for (let i = 0; i < nOrders; i++) {
     const o = await req('/api/operator/orders', { body: {
-      customer_name: 'DT Cust ' + day.slice(5) + '-' + i + ' ' + stamp,
+      customer_name: 'ZZ DT Cust ' + day.slice(5) + '-' + i + ' ' + stamp,
       phone: '(555) 061-' + String(runStamp + i * 41 + day.charCodeAt(9)).slice(-4),
       address: '110 Academy St, Canton, GA 30114', service: 'STACKED',
       requested_date: day, expected_home: 'YES',
@@ -122,6 +136,25 @@ await chrome.eval(`(function(){
 await wait(3200);
 
 /* ---- helpers that read the screen the way a person does ---- */
+
+/* The app's DAY_SURFACES (operator.js), as the contract names them. The
+   diagnostic itself is the app's own sweep; this list is what the suite
+   independently requires to be visible and stamped. */
+const SURFACES = ['#availRegion', '#planRegion', '#attnRegion', '#reviewRoutes'];
+const PLACEHOLDERS = ['Loading…', 'Loading...', 'Loading the roster…',
+                      'Loading the drivers…', 'Working out the day…'];
+
+async function waitFor(cond, ms = 20000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (await chrome.eval(`(function(){ try { return !!(${cond}); } catch (e) { return false; } })()`)) return true;
+    await wait(300);
+  }
+  return false;
+}
+const WORKSPACE_READY = `document.querySelector('#wsAvail .avl-counts') && document.querySelector('#wsPlan .plan-driver, #wsPlan .plan-big')`;
+const REVIEW_READY = `document.querySelector('#reviewRoutes .route, #reviewRoutes .plan-big')`;
+
 async function gotoRoutes() {
   await chrome.eval(`(function(){
     var s=document.querySelector('[data-act="stage-go"]'); if(s){s.click(); return 'STAGE';}
@@ -129,11 +162,17 @@ async function gotoRoutes() {
     return 'NONE'; })()`);
   await wait(1500);
 }
+/* A stage intent can open REVIEW directly; the date field lives on the workspace. */
+async function ensureWorkspace() {
+  const inReview = await chrome.eval(`(function(){ var b=document.querySelector('[data-act="close-review"]'); if(b){b.click(); return 1;} return 0; })()`);
+  if (inReview) await waitFor(`document.getElementById('routeDate')`, 10000);
+  return !!inReview;
+}
 async function pickDate(iso) {
   await chrome.eval(`(function(){ var i=document.getElementById('routeDate'); if(!i) return 0;
     i.value=${JSON.stringify(iso)}; i.dispatchEvent(new Event('change',{bubbles:true})); return 1; })()`);
 }
-async function screen() {
+async function screen(iso) {
   return JSON.parse(String(await chrome.eval(`(function(){
     var words = function (iso) {
       var d = new Date(iso + 'T12:00:00');
@@ -141,37 +180,71 @@ async function screen() {
         { weekday:'long', month:'long', day:'numeric' }).toUpperCase();
     };
     var txt = function (id) { var n=document.getElementById(id); return n ? n.textContent.trim() : null; };
-    var cards = {};
+    var stamps = {};
     Array.prototype.forEach.call(document.querySelectorAll('[data-for-date]'), function (n) {
-      cards[n.id || n.className] = n.getAttribute('data-for-date');
+      stamps[n.id || n.className] = n.getAttribute('data-for-date');
+    });
+    var surfaces = {};
+    ${JSON.stringify(SURFACES)}.forEach(function (s) {
+      var n = document.querySelector(s);
+      if (!n) return;
+      var r = n.getBoundingClientRect();
+      surfaces[s] = { visible: !n.hidden && n.offsetParent !== null && r.height > 0,
+                      stamp: n.getAttribute('data-for-date') };
     });
     var sel = (document.getElementById('routeDate')||{}).value || '';
+    var about = ${JSON.stringify(iso || null)} || sel;
+    var ph = ${JSON.stringify(PLACEHOLDERS)};
     return JSON.stringify({
       selected: sel,
-      words: words(sel),
-      headings: { decideH: txt('decideH'), assignH: txt('assignH'), moneyDayH: txt('moneyDayH'),
-                  byDriverH: txt('byDriverH'), eligH: txt('eligH'), dbH: txt('dbH'),
-                  mapDayH: txt('mapDayH') },
-      stamps: cards,
+      /* 5.0H.81D audit: stamps are self-reported, so the content is read too — the counts line and the review's routes. */
+      counts: ((document.querySelector('#wsAvail .avl-counts') || {}).textContent || '').trim(),
+      routes: Array.prototype.map.call(document.querySelectorAll('#reviewRoutes .route'), function (r) {
+        return { driver: r.getAttribute('data-route'),
+                 stops: Array.prototype.map.call(r.querySelectorAll('.ev--stop'), function (s) { return s.getAttribute('data-stop'); }) };
+      }),
+      words: words(about),
+      /* 5.0H.81D: decideH/assignH/moneyDayH/byDriverH/eligH/dbH/mapDayH are gone;
+         #dayTitle (workspace) and #reviewTitle (review) are the headings naming the day. */
+      headings: { dayTitle: txt('dayTitle'), reviewTitle: txt('reviewTitle') },
+      stamps: stamps,
+      surfaces: surfaces,
       disagreements: (window.__hsfDateTruth ? window.__hsfDateTruth() : 'NO DIAGNOSTIC'),
-      /* A CARD WHOSE ONLY CONTENT IS A SPINNER MESSAGE. Two cards on this
+      /* A SURFACE WHOSE ONLY CONTENT IS A SPINNER MESSAGE. Two cards on this
          screen said "Loading…" permanently because the code that painted them
          had been removed years of passes ago and nothing replaced it. */
       loadingForever: Array.prototype.filter.call(
-        document.querySelectorAll('#main .card'), function (c) {
+        document.querySelectorAll('#main .card, #reviewRoutes'), function (c) {
+          if (c.hidden) return false;
           var h = c.querySelector('h2');
           var head = h ? h.textContent : '';
-          var rest = c.textContent.replace(head, '').replace(/\s+/g, ' ').trim();
-          return rest === 'Loading…' || rest === 'Loading...' || rest === 'Loading the roster…';
+          var rest = c.textContent.replace(head, '').replace(/\\s+/g, ' ').trim();
+          return ph.indexOf(rest) !== -1;
         }).map(function (c) {
           var h = c.querySelector('h2');
-          return (h ? h.textContent : '(no heading)').trim().slice(0, 50);
+          return (h ? h.textContent : (c.id || '(no heading)')).trim().slice(0, 50);
         })
     });
   })()`)));
 }
 
+/* EVERY VISIBLE DAY SURFACE CARRIES THE SELECTED DAY, and the ones this view
+   must show are visible. A view that silently drew none of them would
+   otherwise pass a sweep over "whatever is visible". */
+function surfacesAgree(prefix, s, iso, required) {
+  for (const sel of required) {
+    const v = s.surfaces[sel];
+    ok(prefix + sel + ' is on the screen and stamped with the selected day',
+       !!v && v.visible && v.stamp === iso, { surface: v || 'MISSING', selected: iso });
+  }
+  const visible = Object.entries(s.surfaces).filter(([, v]) => v.visible);
+  ok(prefix + 'every visible day surface carries the selected day (' + visible.length + ' visible)',
+     visible.length >= required.length && visible.every(([, v]) => v.stamp === iso),
+     { surfaces: s.surfaces, selected: iso });
+}
+
 await gotoRoutes();
+await ensureWorkspace();
 
 /* ==========================================================================
    1. EVERY HEADING NAMES THE SELECTED DAY
@@ -179,18 +252,22 @@ await gotoRoutes();
 
 console.log('\n== the screen agrees with itself on day A ==');
 await pickDate(DAY_A);
+await waitFor(WORKSPACE_READY, 20000);
 await wait(6000);
 const a = await screen();
 {
   ok('the date field holds day A', a.selected === DAY_A, a.selected);
-  for (const [id, text] of Object.entries(a.headings)) {
-    if (text === null) continue;
-    ok('  ' + id + ' names the selected day', text.toUpperCase().indexOf(a.words) > -1,
-       { heading: text, expected: a.words });
-  }
-  ok('no card is about another day', Array.isArray(a.disagreements) && a.disagreements.length === 0,
+  /* 5.0H.81D: was a loop over seven headings that skipped absent ones; the one heading is now required. */
+  ok('  #dayTitle names the selected day',
+     !!a.headings.dayTitle && a.headings.dayTitle.toUpperCase().indexOf(a.words) > -1,
+     { heading: a.headings.dayTitle, expected: a.words });
+  ok('no surface is about another day', Array.isArray(a.disagreements) && a.disagreements.length === 0,
      a.disagreements);
-  ok('  and the cards actually stamped themselves', Object.keys(a.stamps).length >= 5, a.stamps);
+  /* 5.0H.81D: "≥5 cards stamped" assumed nine cards; now every visible DAY_SURFACE, with both workspace regions required. */
+  surfacesAgree('  and ', a, DAY_A, ['#availRegion', '#planRegion']);
+  /* 5.0H.81D audit: a stale paint stamped with the right day would pass the stamps; day A's own yes-count must be on screen. */
+  ok('  and the availability line counts day A\'s ' + seeded[DAY_A].drivers + ' yes',
+     a.counts.indexOf(seeded[DAY_A].drivers + ' yes') === 0, a.counts);
 }
 
 /* ==========================================================================
@@ -199,34 +276,81 @@ const a = await screen();
 
 console.log('\n== moving to day B moves the whole screen ==');
 await pickDate(DAY_B);
+await waitFor(WORKSPACE_READY, 20000);
 await wait(6000);
 const b = await screen();
 {
   ok('the date field holds day B', b.selected === DAY_B, b.selected);
   ok('  and day B is a different day from day A', DAY_A !== DAY_B, { DAY_A, DAY_B });
 
-  for (const [id, text] of Object.entries(b.headings)) {
-    if (text === null) continue;
-    ok('  ' + id + ' moved with it', text.toUpperCase().indexOf(b.words) > -1,
-       { heading: text, expected: b.words });
-    /* THE EXACT DEFECT: a heading still naming the day before. */
-    ok('    and no longer names day A', text.toUpperCase().indexOf(a.words) === -1,
-       { heading: text, stale: a.words });
-  }
+  ok('  #dayTitle moved with it',
+     !!b.headings.dayTitle && b.headings.dayTitle.toUpperCase().indexOf(b.words) > -1,
+     { heading: b.headings.dayTitle, expected: b.words });
+  /* THE EXACT DEFECT: a heading still naming the day before. */
+  ok('    and no longer names day A',
+     !!b.headings.dayTitle && b.headings.dayTitle.toUpperCase().indexOf(a.words) === -1,
+     { heading: b.headings.dayTitle, stale: a.words });
 
-  ok('every card is about day B', Array.isArray(b.disagreements) && b.disagreements.length === 0,
+  ok('every surface is about day B', Array.isArray(b.disagreements) && b.disagreements.length === 0,
      b.disagreements);
 
   const stampsB = Object.values(b.stamps);
-  ok('  no card kept day A\'s stamp', stampsB.indexOf(DAY_A) === -1, b.stamps);
-  ok('  and every stamped card carries day B', stampsB.every((v) => v === DAY_B), b.stamps);
+  ok('  no surface kept day A\'s stamp', stampsB.indexOf(DAY_A) === -1, b.stamps);
+  /* 5.0H.81D: "every stamped card carries day B" is now every visible DAY_SURFACE, workspace regions required. */
+  surfacesAgree('  and ', b, DAY_B, ['#availRegion', '#planRegion']);
+  /* 5.0H.81D audit: day B's content, not only its stamp — it has a different number of yes answers from day A. */
+  ok('  and the availability line counts day B\'s ' + seeded[DAY_B].drivers + ' yes',
+     b.counts.indexOf(seeded[DAY_B].drivers + ' yes') === 0, b.counts);
+}
+
+/* ==========================================================================
+   2b. REVIEW IS ABOUT THE SELECTED DAY TOO (5.0H.81D)
+   ========================================================================== */
+
+console.log('\n== opening REVIEW on day B ==');
+{
+  const opened = await chrome.eval(`(function(){ var b=document.querySelector('[data-act="open-review"]'); if(!b) return false; b.click(); return true; })()`);
+  ok('REVIEW PLAN is there to open on day B', opened === true, opened);
+  ok('  and the review draws the day', await waitFor(REVIEW_READY, 30000));
+  await wait(1500);
+  const r = await screen(DAY_B);
+  ok('  the review replaced the workspace regions',
+     !r.surfaces['#availRegion'] && !r.surfaces['#planRegion'] && !!r.surfaces['#reviewRoutes'], r.surfaces);
+  ok('  #reviewTitle names day B',
+     !!r.headings.reviewTitle && r.headings.reviewTitle.toUpperCase().indexOf(r.words) > -1,
+     { heading: r.headings.reviewTitle, expected: r.words });
+  ok('    and not day A',
+     !!r.headings.reviewTitle && r.headings.reviewTitle.toUpperCase().indexOf(a.words) === -1,
+     { heading: r.headings.reviewTitle, stale: a.words });
+  ok('  window.__hsfDateTruth() is [] on the review',
+     Array.isArray(r.disagreements) && r.disagreements.length === 0, r.disagreements);
+  surfacesAgree('  and ', r, DAY_B, ['#reviewRoutes']);
+  ok('  no stamp on the review is day A', Object.values(r.stamps).indexOf(DAY_A) === -1, r.stamps);
+  ok('  and the route is not stuck on a spinner message', r.loadingForever.length === 0, r.loadingForever);
+  /* 5.0H.81D audit: the review's routes must be day B's plan — same number of routes, same stops in the server's order. */
+  const serverB = ((await req('/api/operator/plan?date=' + DAY_B)).data || {});
+  const wantB = ((serverB.plan && serverB.plan.assignments) || []).map((x) => ({ driver: x.driver_id, stops: x.stops.map((s) => s.order_id) }));
+  ok('  the review draws one route per driver in day B\'s plan',
+     wantB.length > 0 && r.routes.length === wantB.length, { screen: r.routes.length, server: wantB.length });
+  ok('  and each route\'s stops are the server\'s, in the server\'s order',
+     wantB.every((w) => { const s = r.routes.find((x) => x.driver === w.driver); return !!s && JSON.stringify(s.stops) === JSON.stringify(w.stops); }),
+     { screen: r.routes, server: wantB });
+
+  await chrome.eval(`(function(){ var b=document.querySelector('[data-act="close-review"]'); if(b) b.click(); return 1; })()`);
+  await waitFor(WORKSPACE_READY, 20000);
+  await wait(4000);
+  const back = await screen();
+  ok('closing REVIEW returns to day B', back.selected === DAY_B, back.selected);
+  ok('  window.__hsfDateTruth() is [] after closing REVIEW',
+     Array.isArray(back.disagreements) && back.disagreements.length === 0, back.disagreements);
+  surfacesAgree('  and ', back, DAY_B, ['#availRegion', '#planRegion']);
 }
 
 /* ==========================================================================
    3. THE RACE THAT CAUSED IT — two changes, back to back
    ========================================================================== */
 
-console.log('\n== changing the day twice quickly cannot leave a card behind ==');
+console.log('\n== changing the day twice quickly cannot leave a surface behind ==');
 {
   /* No settle between them: the first day's responses are still in flight when
      the second selection is made. Whatever lands afterwards must not paint. */
@@ -238,10 +362,12 @@ console.log('\n== changing the day twice quickly cannot leave a card behind ==')
   ok('the selection is day B', race.selected === DAY_B, race.selected);
   ok('  and nothing painted day A over it',
      Array.isArray(race.disagreements) && race.disagreements.length === 0, race.disagreements);
-  ok('  every heading names day B',
-     Object.values(race.headings).filter(Boolean).every((t) => t.toUpperCase().indexOf(b.words) > -1),
+  ok('  the heading names day B',
+     !!race.headings.dayTitle && race.headings.dayTitle.toUpperCase().indexOf(b.words) > -1,
      race.headings);
   ok('  and no stamp is day A', Object.values(race.stamps).indexOf(DAY_A) === -1, race.stamps);
+  /* 5.0H.81D: the race must also leave every visible surface on day B, not merely "not A". */
+  surfacesAgree('  and ', race, DAY_B, ['#availRegion', '#planRegion']);
 }
 
 /* ==========================================================================
@@ -253,28 +379,54 @@ console.log('\n== arriving from the Today card ==');
 {
   await chrome.eval(`(function(){ var t=document.querySelector('[data-act="go-today"]'); if(t)t.click(); return 1; })()`);
   await wait(2500);
+  /* 5.0H.81D audit: the day the Today card names BEFORE the tap is the reference; #routeDate after the tap would certify itself. */
+  const todayNamed = (((await req('/api/operator/today')).data || {}).saturday || {}).date || null;
+  const cardWords = String(await chrome.eval(`((document.querySelector('.card--stage .stage-when')||{}).textContent||'').trim()`));
+  ok('the Today card names a Saturday before the tap', /^\d{4}-\d{2}-\d{2}$/.test(todayNamed || '') && cardWords.length > 0,
+     { todayNamed, cardWords });
   const went = await chrome.eval(`(function(){
     var s=document.querySelector('[data-act="stage-go"]'); if(s){s.click(); return 1;}
     var r=document.querySelector('[data-act="go-routes"]'); if(r){r.click(); return 2;}
     return 0; })()`);
   await wait(7000);
-  const t = await screen();
+  let t = await screen();
+  /* 5.0H.81D: a REVIEW_SEND stage opens REVIEW directly; that arrival is held to the same rule. */
+  if (!t.selected && t.surfaces['#reviewRoutes']) {
+    const rev = t;
+    await ensureWorkspace();
+    await waitFor(WORKSPACE_READY, 20000);
+    await wait(4000);
+    t = await screen();
+    ok('the review the stage opened was about the selected day',
+       Array.isArray(rev.disagreements) && rev.disagreements.length === 0, rev.disagreements);
+    ok('  and #reviewTitle named the day the field holds',
+       !!rev.headings.reviewTitle && rev.headings.reviewTitle.toUpperCase().indexOf(t.words) > -1,
+       { heading: rev.headings.reviewTitle, field: t.selected });
+  }
   ok('the day screen opened', went !== 0 && !!t.selected, { went, selected: t.selected });
-  ok('  the heading names the day the field holds',
-     !t.headings.decideH || t.headings.decideH.toUpperCase().indexOf(t.words) > -1,
-     { heading: t.headings.decideH, field: t.selected });
+  /* 5.0H.81D: was decideH (skipped when absent); #dayTitle is required. */
+  /* 5.0H.81D audit: compared with the day Today named before the tap, not with the field the tap itself set. */
+  ok('  the day opened is the one the Today card named', !!todayNamed && t.selected === todayNamed,
+     { opened: t.selected, todayNamed });
+  const namedWords = todayNamed ? new Date(todayNamed + 'T12:00:00').toLocaleDateString(undefined,
+    { weekday: 'long', month: 'long', day: 'numeric' }).toUpperCase() : '(none)';
+  ok('  #dayTitle names the day the Today card named',
+     !!t.headings.dayTitle && t.headings.dayTitle.toUpperCase().indexOf(t.words) > -1 &&
+       t.words === namedWords,
+     { heading: t.headings.dayTitle, field: t.selected, todayNamed, namedWords });
   ok('  and nothing on the screen is about another day',
      Array.isArray(t.disagreements) && t.disagreements.length === 0, t.disagreements);
+  surfacesAgree('  and ', t, t.selected, ['#availRegion', '#planRegion']);
 }
 
 /* ==========================================================================
    5. NOTHING SAYS "Loading…" FOREVER
    ========================================================================== */
 
-console.log('\n== no card is stuck telling Harlan to wait ==');
+console.log('\n== no surface is stuck telling Harlan to wait ==');
 {
   const t = await screen();
-  ok('no card is still showing only a spinner message',
+  ok('no surface is still showing only a spinner message',
      Array.isArray(t.loadingForever) && t.loadingForever.length === 0, t.loadingForever);
 }
 
@@ -298,10 +450,15 @@ console.log('\n== a corrupted saved session does not name an Invalid Date ==');
   await wait(3200);
   await gotoRoutes();
   await wait(4000);
+  const first = await screen();
+  await ensureWorkspace();
+  await wait(1500);
   const c = await screen();
   ok('the selected day is a real date', /^\d{4}-\d{2}-\d{2}$/.test(c.selected || ''), c.selected);
+  ok('  a heading names the day', !!(c.headings.dayTitle || first.headings.reviewTitle), [first.headings, c.headings]);
   ok('  and no heading reads Invalid Date',
-     Object.values(c.headings).filter(Boolean).every((t) => !/invalid date/i.test(t)), c.headings);
+     [first.headings, c.headings].flatMap((h) => Object.values(h)).filter(Boolean)
+       .every((t) => !/invalid date/i.test(t)), [first.headings, c.headings]);
 }
 
 try { chrome.proc.kill(); } catch { /* already gone */ }

@@ -24,6 +24,14 @@
  *   `setAvailability`; the later definition won, so the YES and NO buttons ran
  *   the wrong one with the wrong arguments and silently did nothing at all.
  *
+ * 5.0H.81D: the day screen is a workspace (#availRegion first) and a separate
+ * REVIEW with an EDIT ROUTE mode. The placeholder scan covers all three.
+ *
+ * 5.0H.81D, ALSO: the page-side regexes here were written `\\\\b` inside a
+ * template literal, which reaches the page as /\\bundefined\\b/ — a literal
+ * backslash — so the "undefined / NaN / Invalid Date" scans could never fail.
+ * They are now `\\b`, which reaches the page as a word boundary.
+ *
  * So this walks the real path and asserts what a person would notice.
  */
 
@@ -70,7 +78,7 @@ console.log('\n== a Saturday with work on it and nobody asked yet ==');
 const drivers = [];
 for (let i = 0; i < 2; i++) {
   const d = await api('/api/operator/drivers', { body: {
-    display_name: 'Flow Driver ' + i + ' ' + stamp,
+    display_name: 'ZZ Flow Driver ' + i + ' ' + stamp,
     phone: '(555) 071-' + String(runStamp + i * 17).slice(-4),
     training_status: 'READY', driver_tier: 1, issue_device: true } });
   if (d.data && d.data.driver_id) {
@@ -83,7 +91,7 @@ for (let i = 0; i < 2; i++) {
 }
 for (let i = 0; i < 3; i++) {
   await api('/api/operator/orders', { body: {
-    customer_name: 'Flow Cust ' + i + ' ' + stamp,
+    customer_name: 'ZZ Flow Cust ' + i + ' ' + stamp,
     phone: '(555) 072-' + String(runStamp + i * 23).slice(-4),
     address: '110 Academy St, Canton, GA 30114', service: 'STACKED',
     requested_date: DAY, expected_home: 'YES',
@@ -99,6 +107,46 @@ if (!chrome) {
   process.exit(0);
 }
 await chrome.setViewport(390, 844);
+
+async function waitFor(cond, ms = 20000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (await chrome.eval(`(function(){ try { return !!(${cond}); } catch (e) { return false; } })()`)) return true;
+    await wait(300);
+  }
+  return false;
+}
+
+/* ONE SCAN FOR WHAT A PERSON WOULD NOTICE, used on every day view. innerText
+   for what is drawn, plus textContent so a collapsed Details block is read too. */
+const SCAN = `(function(){
+  var main = document.getElementById('main');
+  var text = main ? (main.innerText + '\\n' + main.textContent).replace(/\\s+/g, ' ') : '';
+  var ph = ['Loading…', 'Loading...', 'Loading the roster…', 'Loading the drivers…', 'Working out the day…'];
+  /* A SURFACE WHOSE ONLY CONTENT IS A SPINNER MESSAGE. */
+  var stuck = main ? Array.prototype.filter.call(main.querySelectorAll('.card, #reviewRoutes'), function (c) {
+    if (c.hidden) return false;
+    var h = c.querySelector('h2');
+    var rest = c.textContent.replace(h ? h.textContent : '', '').replace(/\\s+/g, ' ').trim();
+    return ph.indexOf(rest) !== -1;
+  }).map(function (c) { var h = c.querySelector('h2'); return h ? h.textContent.trim() : (c.id || '?'); }) : ['NO MAIN'];
+  return JSON.stringify({
+    chars: text.length,
+    stuck: stuck,
+    undefinedOnScreen: /\\bundefined\\b/.test(text),
+    nanOnScreen: /\\bNaN\\b/.test(text),
+    invalidDate: /invalid date/i.test(text),
+    dateAgrees: (window.__hsfDateTruth ? window.__hsfDateTruth() : 'NO DIAGNOSTIC')
+  });
+})()`;
+function scanChecks(where, s) {
+  ok('no surface on ' + where + ' is stuck saying Loading', s.stuck.length === 0, s.stuck);
+  ok('nothing on ' + where + ' reads "undefined"', s.undefinedOnScreen === false, s);
+  ok('  or NaN', s.nanOnScreen === false, s);
+  ok('  or Invalid Date', s.invalidDate === false, s);
+  ok('  and every surface is about the day he selected',
+     Array.isArray(s.dateAgrees) && s.dateAgrees.length === 0, s.dateAgrees);
+}
 
 /* ==========================================================================
    1. OPEN, AND THE PIN
@@ -139,7 +187,7 @@ console.log('\n== and he is in (' + entered + ') ==');
 {
   const home = JSON.parse(String(await chrome.eval(`(function(){
     var main = document.getElementById('main');
-    var text = main ? main.innerText.replace(/\\\\s+/g, ' ') : '';
+    var text = main ? main.innerText.replace(/\\s+/g, ' ') : '';
     /* THE SIGNAL IS data-locked ON THE BODY, not the auth shell's own hidden
        flag — the shell is a container that stays put while the PIN and
        enrolment cards inside it hide. Asserting on the wrapper reported a
@@ -154,11 +202,11 @@ console.log('\n== and he is in (' + entered + ') ==');
       stageCard: !!document.querySelector('.card--stage'),
       firstButton: (function(){
         var b = main ? main.querySelector('button, .btn') : null;
-        return b ? b.textContent.replace(/\\\\s+/g,' ').trim().slice(0, 44) : null;
+        return b ? b.textContent.replace(/\\s+/g,' ').trim().slice(0, 44) : null;
       })(),
       /* NOTHING SHOWING A PLACEHOLDER VALUE. */
-      undefinedOnScreen: /\\\\bundefined\\\\b/.test(text),
-      nanOnScreen: /\\\\bNaN\\\\b/.test(text),
+      undefinedOnScreen: /\\bundefined\\b/.test(text),
+      nanOnScreen: /\\bNaN\\b/.test(text),
       invalidDate: /invalid date/i.test(text)
     });
   })()`)));
@@ -183,47 +231,34 @@ console.log('\n== one tap takes him to the decision ==');
     var s=document.querySelector('[data-act="stage-go"]'); if(s){ s.click(); return 'STAGE'; }
     var r=document.querySelector('[data-act="go-routes"]'); if(r){ r.click(); return 'ROUTES'; }
     return 'NONE'; })()`));
-  await wait(1500);
+  await waitFor(`document.getElementById('routeDate') || document.querySelector('[data-act="close-review"]')`, 10000);
+  await chrome.eval(`(function(){ var b=document.querySelector('[data-act="close-review"]'); if(b) b.click(); return 1; })()`);
+  await waitFor(`document.getElementById('routeDate')`, 10000);
   await chrome.eval(`(function(){ var i=document.getElementById('routeDate'); if(!i) return 0;
     i.value=${JSON.stringify(DAY)}; i.dispatchEvent(new Event('change',{bubbles:true})); return 1; })()`);
-  await wait(6000);
+  /* 5.0H.81D audit: wait for THIS day's stamped regions, not whatever plan is still on screen. */
+  ok('the selected day opens on the workspace',
+     await waitFor(`document.getElementById('planRegion') && document.getElementById('planRegion').getAttribute('data-for-date') === ${JSON.stringify(DAY)} && document.getElementById('availRegion') && document.getElementById('availRegion').getAttribute('data-for-date') === ${JSON.stringify(DAY)} && document.querySelector('#wsAvail .avl-counts') && document.querySelector('#wsPlan .plan-driver, #wsPlan .plan-big')`, 30000));
+  await wait(3000);
 
   const day = JSON.parse(String(await chrome.eval(`(function(){
-    var main = document.getElementById('main');
-    var text = main ? main.innerText.replace(/\\\\s+/g, ' ') : '';
-    var decide = document.querySelector('.card--decide');
-    var yes = decide ? decide.querySelectorAll('[data-act="avail-set"][data-response="YES"]') : [];
-    /* A CARD WHOSE ONLY CONTENT IS A SPINNER MESSAGE. */
-    var stuck = Array.prototype.filter.call(main.querySelectorAll('.card'), function (c) {
-      var h = c.querySelector('h2');
-      var rest = c.textContent.replace(h ? h.textContent : '', '').replace(/\\\\s+/g, ' ').trim();
-      return rest === 'Loading…' || rest === 'Loading...' || rest === 'Loading the roster…';
-    }).map(function (c) { var h = c.querySelector('h2'); return h ? h.textContent.trim() : '?'; });
+    /* 5.0H.81D: ".card--decide" → #availRegion. */
+    var avail = document.getElementById('availRegion');
     return JSON.stringify({
-      went: ${JSON.stringify('')} ,
-      decideFirst: !!decide,
-      decideTop: decide ? Math.round(decide.getBoundingClientRect().top + window.scrollY) : null,
-      yesButtons: yes.length,
-      stuck: stuck,
-      undefinedOnScreen: /\\\\bundefined\\\\b/.test(text),
-      nanOnScreen: /\\\\bNaN\\\\b/.test(text),
-      invalidDate: /invalid date/i.test(text),
-      dateAgrees: (window.__hsfDateTruth ? window.__hsfDateTruth() : 'NO DIAGNOSTIC')
+      decideFirst: !!avail && !avail.hidden,
+      decideTop: avail ? Math.round(avail.getBoundingClientRect().top + window.scrollY) : null,
+      updateButton: !!(avail && avail.querySelector('[data-act="open-availability"]'))
     });
   })()`)));
 
   ok('the driver decision is on the screen (' + went + ')', day.decideFirst === true, day);
   ok('  above the fold, without scrolling', day.decideTop !== null && day.decideTop < 400,
      { top: day.decideTop });
-  ok('  with a YES for each driver to say', day.yesButtons >= 2, day.yesButtons);
+  /* 5.0H.81D: "a YES for each driver" → UPDATE AVAILABILITY here; the YES per driver is asserted in the sheet below. */
+  ok('  with UPDATE AVAILABILITY in it', day.updateButton === true, day);
 
   /* THE DEFECT THAT SHIPPED. */
-  ok('no card is stuck saying Loading', day.stuck.length === 0, day.stuck);
-  ok('nothing on the day screen reads "undefined"', day.undefinedOnScreen === false, day);
-  ok('  or NaN', day.nanOnScreen === false, day);
-  ok('  or Invalid Date', day.invalidDate === false, day);
-  ok('  and every card is about the day he selected',
-     Array.isArray(day.dateAgrees) && day.dateAgrees.length === 0, day.dateAgrees);
+  scanChecks('the day workspace', JSON.parse(String(await chrome.eval(SCAN))));
 }
 
 /* ==========================================================================
@@ -240,8 +275,17 @@ console.log('\n== saying YES actually records it ==');
   const yesBefore = ((before.data && before.data.drivers) || [])
     .filter((d) => String(d.response).toUpperCase() === 'YES').length;
 
+  await chrome.eval(`(function(){ var b=document.querySelector('#availRegion [data-act="open-availability"]'); if(b) b.click(); return !!b; })()`);
+  await waitFor(`document.querySelector('#opSheet [data-act="avail-set"]')`, 15000);
+  /* 5.0H.81D: the YES buttons live in the availability sheet now. */
+  const inSheet = await chrome.eval(`(function(){
+    var ids = ${JSON.stringify(drivers)};
+    return ids.filter(function (id) {
+      return !!document.querySelector('#opSheet [data-act="avail-set"][data-response="YES"][data-driver="' + id + '"]'); }).length; })()`);
+  ok('  the sheet has a YES for each driver to say', inSheet === drivers.length, { inSheet, drivers: drivers.length });
+
   const tapped = await chrome.eval(`(function(){
-    var b = document.querySelector('.card--decide [data-act="avail-set"][data-response="YES"]');
+    var b = document.querySelector('#opSheet [data-act="avail-set"][data-response="YES"][data-driver="' + ${JSON.stringify(drivers[0] || '')} + '"]');
     if (!b) return 0; b.click(); return 1; })()`);
   await wait(3500);
 
@@ -254,14 +298,45 @@ console.log('\n== saying YES actually records it ==');
      { before: yesBefore, after: yesAfter });
 
   const shown = JSON.parse(String(await chrome.eval(`(function(){
-    var decide = document.querySelector('.card--decide');
-    return JSON.stringify({
-      pressed: decide ? decide.querySelectorAll('[data-act="avail-set"][aria-pressed="true"]').length : 0,
-      note: decide ? (decide.querySelector('.decide-n') || {}).textContent || '' : ''
-    });
+    var b = document.querySelector('#opSheet [data-act="avail-set"][data-response="YES"][data-driver="' + ${JSON.stringify(drivers[0] || '')} + '"]');
+    var s = document.getElementById('opSheet'); if (s) { var c = s.querySelector('[data-sheet-cancel]'); if (c) c.click(); }
+    return JSON.stringify({ pressed: !!(b && b.className.indexOf('btn--ok') !== -1) });
   })()`)));
-  ok('  and the screen shows it was pressed', shown.pressed >= 1, shown);
-  ok('  and says where the day stands', /can drive|said yes|needs/i.test(shown.note), shown.note);
+  /* 5.0H.81D: aria-pressed on the old roster → the sheet draws that YES as the chosen answer. */
+  ok('  and the screen shows it was pressed', shown.pressed === true, shown);
+  await waitFor(`/^1 yes/.test(((document.querySelector('#wsAvail .avl-counts')||{}).textContent||'').trim())`, 20000);
+  const note = JSON.parse(String(await chrome.eval(`JSON.stringify({
+    counts: ((document.querySelector('#wsAvail .avl-counts')||{}).textContent||'').trim(),
+    yes: [].map.call(document.querySelectorAll('#wsAvail li.avl-yes'), function(li){ return li.textContent; }) })`)));
+  /* 5.0H.81D: ".decide-n" → the availability summary: the driver listed and the counts line. */
+  ok('  and says where the day stands',
+     /* 5.0H.81D loop 1: labelled counts ("1 yes · N no · N not asked"), read by label. */
+     /^1 yes · \d+ no\b/.test(note.counts) && note.yes.some((t) => t.indexOf('ZZ Flow Driver 0 ' + stamp) !== -1), note);
+}
+
+/* ==========================================================================
+   3b. THE REVIEW, AND EDIT ROUTE, READ CLEANLY TOO (5.0H.81D)
+   ========================================================================== */
+
+console.log('\n== the review reads cleanly ==');
+{
+  const offered = await waitFor(`document.querySelector('#wsPlan [data-act="open-review"]')`, 30000);
+  ok('once somebody can drive, the plan offers REVIEW', offered);
+  await chrome.eval(`(function(){ var b=document.querySelector('[data-act="open-review"]'); if(b) b.click(); return !!b; })()`);
+  ok('  and the review draws the routes', await waitFor(`document.querySelector('#reviewRoutes .route')`, 30000));
+  await wait(1500);
+  scanChecks('the review', JSON.parse(String(await chrome.eval(SCAN))));
+
+  await chrome.eval(`(function(){ var b=document.querySelector('[data-act="edit-route"]'); if(b) b.click(); return !!b; })()`);
+  ok('EDIT ROUTE opens edit mode', await waitFor(`document.querySelector('[data-drag-handle]') && document.querySelector('[data-act="stop-up"]')`, 15000));
+  await chrome.eval(`(function(){ var b=document.querySelector('[data-act="stop-open"]'); if(b) b.click(); return !!b; })()`);
+  ok('  and a tapped stop opens its menu', await waitFor(`document.querySelector('.ev--open .ev-actions')`, 10000)); /* 5.0H.81D audit: scan the open-stop state only once it exists. */
+  scanChecks('the review in edit mode (a stop open)', JSON.parse(String(await chrome.eval(SCAN))));
+
+  await chrome.eval(`(function(){ var b=document.querySelector('[data-act="edit-route"]'); if(b) b.click(); return 1; })()`);
+  await wait(300);
+  await chrome.eval(`(function(){ var b=document.querySelector('[data-act="close-review"]'); if(b) b.click(); return 1; })()`);
+  await waitFor(`document.getElementById('wsPlan')`, 10000);
 }
 
 /* ==========================================================================
@@ -280,16 +355,24 @@ console.log('\n== and to the money ==');
   await wait(4000);
   const money = JSON.parse(String(await chrome.eval(`(function(){
     var main = document.getElementById('main');
-    var text = main ? main.innerText.replace(/\\\\s+/g, ' ') : '';
+    var text = main ? main.innerText.replace(/\\s+/g, ' ') : '';
     return JSON.stringify({
       chars: text.length,
-      undefinedOnScreen: /\\\\bundefined\\\\b/.test(text),
-      nanOnScreen: /\\\\bNaN\\\\b/.test(text),
-      dollarUndefined: /\\\\$\\\\s*(undefined|NaN)/i.test(text),
+      undefinedOnScreen: /\\bundefined\\b/.test(text),
+      nanOnScreen: /\\bNaN\\b/.test(text),
+      dollarUndefined: /\\$\\s*(undefined|NaN)/i.test(text),
       /* THE CONTRADICTION: nothing outstanding, printed above what is
          outstanding. */
-      saysNothingOwed: /\\\\$0\\\\.00 outstanding|nothing is outstanding/i.test(text),
-      listsOwed: /to collect|still owed|go and collect/i.test(text)
+      /* 5.0H.81D rerun: the HEADLINE is where "nothing owed" would be claimed. Read
+         over the whole screen, the revenue card's "RECEIVED $0.00 · OUTSTANDING
+         $287.62" flattened into "$0.00 OUTSTANDING" and read as that claim. */
+      saysNothingOwed: /\\$0\\.00 outstanding|nothing is outstanding|all the money is in/i.test(((document.getElementById('moneyHead')||{}).innerText||'').replace(/\\s+/g, ' ')),
+      /* 5.0H.81D rerun: an AMOUNT owed, or a collect list that is not empty. The
+         heading "GO AND COLLECT THIS — THE LAST 30 DAYS (0)" is not money owed. */
+      listsOwed: /\\$[\\d,]+\\.\\d\\d\\s*(to collect|still owed)/i.test(text) ||
+        /go and collect this[^()]*\\((?!0\\))\\d+\\)/i.test(text),
+      headText: ((document.getElementById('moneyHead')||{}).innerText||'').replace(/\\s+/g, ' ').slice(0, 160),
+      owedSample: ((text.match(/[^.]{0,60}\\$[\\d,]+\\.\\d\\d\\s*(to collect|still owed)/i) || [''])[0]).slice(0, 120)
     });
   })()`)));
   ok('the money screen opened (' + gone + ')', money.chars > 80, money);

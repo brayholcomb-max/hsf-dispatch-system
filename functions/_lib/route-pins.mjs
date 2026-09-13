@@ -12,7 +12,13 @@
  * one of them reads pins through here.
  */
 
+import { keepsPromise } from './route-view.mjs';
+
 export const PIN_FIRST = 'FIRST';
+/* 5.0H.81D: the Operator's other two route decisions. See migration 0066. */
+export const PIN_DRIVER = 'DRIVER';
+export const PIN_SEQUENCE = 'SEQUENCE';
+export const PIN_KINDS = Object.freeze([PIN_FIRST, PIN_DRIVER, PIN_SEQUENCE]);
 
 /* Why the owner overrode the suggestion. Kept as a small closed vocabulary so a
    later evaluation can tell a customer-service choice from anything else. */
@@ -25,14 +31,25 @@ export const PIN_REASONS = Object.freeze(['CUSTOMER_PRIORITY', 'OWNER_DECISION']
 export async function loadRoutePins(db, date) {
   try {
     const { results = [] } = await db.prepare(
-      `SELECT id, order_id, kind, reason, created_by, created_at
+      `SELECT id, order_id, kind, reason, target_driver_id, seq_rank, created_by, created_at
          FROM route_order_pins
         WHERE delivery_date = ? AND removed_at IS NULL
         ORDER BY created_at, id`
     ).bind(date).all();
     return results;
   } catch {
-    return [];
+    /* A database that has 0063 but not 0066: the FIRST pins still read. */
+    try {
+      const { results = [] } = await db.prepare(
+        `SELECT id, order_id, kind, reason, created_by, created_at
+           FROM route_order_pins
+          WHERE delivery_date = ? AND removed_at IS NULL
+          ORDER BY created_at, id`
+      ).bind(date).all();
+      return results;
+    } catch {
+      return [];
+    }
   }
 }
 
@@ -58,26 +75,54 @@ export function pinsForOrders(pins, orderIds) {
 export function pinExtrasFrom(suggested, pins) {
   const seed = [];
   const firstPins = [];
+  const driverPins = [];
+  const sequencePins = [];
   const conflicts = [];
   const unplaced = [];
   const firstForDriver = new Map();
+  const groups = new Map();
   for (const p of (pins || [])) {
-    if (!p || p.kind && p.kind !== PIN_FIRST) continue;
+    if (!p) continue;
+    const kind = p.kind || PIN_FIRST;
+
+    /* WHO DELIVERS IT (5.0H.81D). HSF still decides where on that driver's day. */
+    if (kind === PIN_DRIVER) {
+      if (p.target_driver_id) driverPins.push({ orderId: p.order_id, driverId: p.target_driver_id });
+      continue;
+    }
+    /* THE ORDER OF A DRIVER'S DAY (5.0H.81D), gathered per driver and read in
+       Lyle's order. */
+    if (kind === PIN_SEQUENCE) {
+      if (!p.target_driver_id) continue;
+      if (!groups.has(p.target_driver_id)) groups.set(p.target_driver_id, []);
+      groups.get(p.target_driver_id).push(p);
+      continue;
+    }
+    if (kind !== PIN_FIRST) continue;
+
     const asn = ((suggested && suggested.assignments) || []).find((a) =>
       (a.stops || []).some((s) => s.order_id === p.order_id));
-    if (!asn) { unplaced.push(p); continue; }
-    if (firstForDriver.has(asn.driver_id)) {
-      conflicts.push({ order_id: p.order_id, with_order_id: firstForDriver.get(asn.driver_id),
+    /* A FIRST pin that also names a driver is first ON THAT DRIVER; otherwise
+       it stays with the driver HSF would have given it anyway. */
+    const driverId = p.target_driver_id || (asn && asn.driver_id);
+    if (!driverId) { unplaced.push(p); continue; }
+    if (firstForDriver.has(driverId)) {
+      conflicts.push({ order_id: p.order_id, with_order_id: firstForDriver.get(driverId),
         why: 'Two deliveries cannot both be first for the same driver.' });
       continue;
     }
-    firstForDriver.set(asn.driver_id, p.order_id);
+    firstForDriver.set(driverId, p.order_id);
     firstPins.push({ orderId: p.order_id });
-    seed.push({ key: 'pin-first-' + asn.driver_id, driverId: asn.driver_id,
+    seed.push({ key: 'pin-first-' + driverId, driverId,
                 loadPointId: 'barn', locked: false,
                 stops: [{ orderId: p.order_id, locked: true }] });
+    if (p.target_driver_id) driverPins.push({ orderId: p.order_id, driverId });
   }
-  return { seed, firstPins, conflicts, unplaced };
+  for (const [driverId, rows] of groups) {
+    rows.sort((x, y) => (Number(x.seq_rank) || 0) - (Number(y.seq_rank) || 0));
+    sequencePins.push({ driverId, orderIds: rows.map((r) => r.order_id) });
+  }
+  return { seed, firstPins, driverPins, sequencePins, conflicts, unplaced };
 }
 
 /* A PIN MAY COST MINUTES. IT MAY NOT BREAK A PROMISE.
@@ -118,12 +163,17 @@ export function pinIsSafe(suggested, pinned) {
   if (lost.length) {
     return { safe: false, reason: 'UNSERVED', lost_order_ids: lost,
       says: lost.length === 1
-        ? 'Putting this delivery first would leave another customer off the route.'
-        : 'Putting this delivery first would leave ' + lost.length + ' customers off the route.' };
+        ? 'That would leave another customer off the route.'
+        : 'That would leave ' + lost.length + ' customers off the route.' };
   }
   const va = Number(((suggested && suggested.objective) || {}).violations || 0);
   const vb = Number(((pinned && pinned.objective) || {}).violations || 0);
   if (vb > va) {
+    /* WHICH LIMIT, IN WORDS (5.0H.81D). The count says something broke; the
+       plan's own violations and stops say what, so Lyle reads "it would miss
+       the 1 PM promise" rather than a generic refusal. */
+    const named = limitWords(suggested, pinned);
+    if (named) return { safe: false, reason: named.reason, lost_order_ids: [], says: named.says };
     return { safe: false, reason: 'BREAKS_PROMISE', lost_order_ids: [],
       says: 'Cannot make this delivery first without breaking a customer’s promised time.' };
   }
@@ -151,41 +201,236 @@ export function pinCost(suggested, pinned) {
   return { extra_paid_minutes: paid, extra_labor_cents: cents, extra_reloads: reloads, says };
 }
 
+/* The customer whose promise a changed plan stops keeping, if there is one. */
+function brokenPromise(before, after) {
+  const keptBefore = new Map();
+  for (const a of ((before && before.assignments) || [])) {
+    for (const st of (a.stops || [])) keptBefore.set(st.order_id, keepsPromise(st));
+  }
+  for (const a of ((after && after.assignments) || [])) {
+    for (const st of (a.stops || [])) {
+      if (keepsPromise(st) === false && keptBefore.get(st.order_id) !== false) return st;
+    }
+  }
+  return null;
+}
+
+function violationKinds(plan) {
+  const m = new Map();
+  for (const v of ((plan && plan.violations) || [])) m.set(v.kind, (m.get(v.kind) || 0) + 1);
+  return m;
+}
+
+function limitWords(before, after) {
+  const stop = brokenPromise(before, after);
+  if (stop) {
+    return { reason: 'BREAKS_PROMISE',
+      says: 'It would miss ' + (stop.customer_name || 'a customer') + '’s promised time' +
+        (stop.time_commitment ? ' (' + stop.time_commitment + ')' : '') + '.' };
+  }
+  const b = violationKinds(before), a = violationKinds(after);
+  const grew = (k) => (a.get(k) || 0) > (b.get(k) || 0);
+  /* AN ARRANGEMENT NO RESTART COULD SCHEDULE HAS NO STOP TIMES, so the promise
+     check above cannot see it. The scheduler's own violation still names the
+     customer it cannot reach in time; the stop list says what they were promised. */
+  if (grew('HARD_WINDOW')) {
+    const msgs = ((after && after.violations) || []).filter((v) => v.kind === 'HARD_WINDOW')
+      .map((v) => String(v.message || ''));
+    for (const asn of ((after && after.assignments) || [])) {
+      for (const st of (asn.stops || [])) {
+        if (st.customer_name && st.time_commitment && msgs.some((m) => m.includes(' at ' + st.customer_name + ' '))) {
+          return { reason: 'BREAKS_PROMISE',
+            says: 'It would miss ' + st.customer_name + '’s promised time (' + st.time_commitment + ').' };
+        }
+      }
+    }
+  }
+  if (grew('CAPACITY')) return { reason: 'OVERLOADS', says: 'That puts more wood on a truck than it can carry.' };
+  if (grew('DRIVER_END')) return { reason: 'PAST_DRIVER_END', says: 'The driver would still be out after he has to stop.' };
+  if (grew('MAX_HOURS')) return { reason: 'PAST_MAX_HOURS', says: 'That goes over the driver’s paid-hours limit.' };
+  if (grew('HARD_WINDOW')) return { reason: 'BREAKS_PROMISE', says: 'That would miss a customer’s promised time.' };
+  return null;
+}
+
+/* WAS LYLE'S DECISION ACTUALLY KEPT? (5.0H.81D)
+ *
+ * The solver skips a decision it cannot apply — most often a driver who is not
+ * driving this day any more. Serving everybody and breaking nothing is not the
+ * same as doing what Lyle said, so it is checked against the plan itself: every
+ * DRIVER decision's delivery is on that driver, and every SEQUENCE is in Lyle's
+ * relative order on that driver. */
+export function decisionsKept(plan, extras, drivingIds) {
+  const where = new Map();
+  for (const a of ((plan && plan.assignments) || [])) {
+    (a.stops || []).forEach((st, i) => where.set(st.order_id, { driver_id: a.driver_id, i }));
+  }
+  const onDriver = new Set(((plan && plan.assignments) || []).map((a) => a.driver_id));
+  /* WHO IS ACTUALLY DRIVING THIS DAY comes from the solver's own input when the
+     caller has it; a driver with no stops is absent from the plan but very much
+     on the day, and must not be reported as gone. */
+  const notOnDay = (id) => (drivingIds ? !drivingIds.has(id) : !onDriver.has(id));
+  for (const p of ((extras && extras.driverPins) || [])) {
+    const w = where.get(p.orderId);
+    if (!w || w.driver_id !== p.driverId) {
+      return { kept: false, order_id: p.orderId, driver_id: p.driverId,
+               why: notOnDay(p.driverId) ? 'DRIVER_NOT_ON_DAY' : 'NOT_PLACED' };
+    }
+  }
+  for (const g of ((extras && extras.sequencePins) || [])) {
+    let last = -1;
+    for (const o of g.orderIds) {
+      const w = where.get(o);
+      if (!w || w.driver_id !== g.driverId) {
+        return { kept: false, order_id: o, driver_id: g.driverId,
+                 why: notOnDay(g.driverId) ? 'DRIVER_NOT_ON_DAY' : 'NOT_PLACED' };
+      }
+      if (w.i < last) return { kept: false, order_id: o, driver_id: g.driverId, why: 'ORDER' };
+      last = w.i;
+    }
+  }
+  return { kept: true };
+}
+
+function notKeptWords(keep) {
+  if (keep.why === 'DRIVER_NOT_ON_DAY') {
+    return 'That driver is not driving this day, so the change cannot be kept.';
+  }
+  if (keep.why === 'ORDER') return 'HSF could not keep the stops in that order.';
+  return 'HSF could not put that delivery with that driver.';
+}
+
+/* THE CONSEQUENCE OF ONE EDIT (5.0H.81D), in the numbers Lyle compares: time,
+ * trips back to the barn, promises, and when each affected driver is done.
+ * Never a solver score, and only numbers both plans actually carry. */
+function brokenCount(plan) {
+  let n = 0;
+  for (const a of ((plan && plan.assignments) || [])) {
+    for (const st of (a.stops || [])) if (keepsPromise(st) === false) n++;
+  }
+  return n;
+}
+
+export function changeBetween(before, after) {
+  const bo = (before && before.objective) || {};
+  const ao = (after && after.objective) || {};
+  const num = (x) => (x === null || x === undefined ? NaN : Number(x));
+  const paid = (Number.isFinite(num(ao.paid_minutes)) && Number.isFinite(num(bo.paid_minutes)))
+    ? Math.round(num(ao.paid_minutes) - num(bo.paid_minutes)) : null;
+  const labor = (Number.isFinite(num(ao.labor_cents)) && Number.isFinite(num(bo.labor_cents)))
+    ? num(ao.labor_cents) - num(bo.labor_cents) : null;
+  const reloads = (Number.isFinite(num(ao.reloads)) && Number.isFinite(num(bo.reloads)))
+    ? num(ao.reloads) - num(bo.reloads) : null;
+  const atRisk = brokenCount(after);
+
+  const finishBefore = new Map(((before && before.assignments) || [])
+    .map((a) => [a.driver_id, a.finishes || null]));
+  const driverOf = (plan) => {
+    const m = new Map();
+    for (const a of ((plan && plan.assignments) || [])) {
+      for (const st of (a.stops || [])) m.set(st.order_id, { id: a.driver_id, name: a.driver_name, customer: st.customer_name });
+    }
+    return m;
+  };
+  const was = driverOf(before), now = driverOf(after);
+  const moved = [];
+  for (const [orderId, n] of now) {
+    const w = was.get(orderId);
+    if (w && w.id !== n.id) {
+      moved.push({ order_id: orderId, customer_name: n.customer, from: w.name || w.id, to: n.name || n.id });
+    }
+  }
+  const afterIds = new Set(((after && after.assignments) || []).map((a) => a.driver_id));
+  const dropped = ((before && before.assignments) || [])
+    .filter((a) => !afterIds.has(a.driver_id))
+    .map((a) => ({ driver_id: a.driver_id, driver_name: a.driver_name || null }));
+  const finishes = ((after && after.assignments) || [])
+    .filter((a) => a.finishes && finishBefore.get(a.driver_id) !== a.finishes)
+    .map((a) => ({ driver_id: a.driver_id, driver_name: a.driver_name || null,
+                   before: finishBefore.get(a.driver_id) || null, after: a.finishes }));
+
+  const headline = paid === null ? 'Plan updated'
+    : (Math.abs(paid) < 5 ? 'No real change in time'
+       : (paid > 0 ? '+' + paid + ' min' : '\u2212' + Math.abs(paid) + ' min'));
+  const lines = [];
+  if (reloads !== null) {
+    lines.push(reloads === 0 ? 'Same number of loads'
+      : reloads > 0 ? (reloads === 1 ? 'One more reload' : reloads + ' more reloads')
+      : (reloads === -1 ? 'One fewer reload' : Math.abs(reloads) + ' fewer reloads'));
+  }
+  lines.push(atRisk === 0 ? 'All customer promises still good'
+    : atRisk + (atRisk === 1 ? ' customer promise' : ' customer promises') + ' at risk');
+  for (const f of finishes) {
+    lines.push(String(f.driver_name || 'The driver').split(' ')[0] + ' done about ' + f.after);
+  }
+  for (const d of dropped) {
+    lines.push(String(d.driver_name || 'A driver').split(' ')[0] + ' is not needed now');
+  }
+  return { paid_minutes_delta: paid, labor_cents_delta: labor, reloads_delta: reloads,
+           promises_at_risk: atRisk, finishes, moved, dropped_drivers: dropped, headline, lines,
+           says: [headline].concat(lines).join(' \u00b7 ') };
+}
+
 /**
  * PLAN THE DAY, HONOURING THE OWNER'S PINS. The one two-pass, used by every
  * planner so they cannot disagree about the same Saturday.
  *
  *   build(extra)    -> an optimizer input, with `extra` merged in
  *   recommend(inp)  -> a plan
+ *   suggested       -> optional: HSF's own plan, when the caller already has it
  *
  * Returns the plan to use, the unpinned suggestion beside it, and whether the
- * owner's pins were applied or refused — never a pinned plan that breaks a hard
- * limit, and never a pin silently ignored.
+ * owner's decisions were applied or refused — never a decided plan that breaks a
+ * hard limit, never one that quietly did not do what Lyle said, and never a
+ * decision silently ignored.
  */
-export function planWithPins({ build, recommend, pins }) {
-  const suggested = recommend(build({}));
-  const live = (pins || []).filter((p) => p && (!p.kind || p.kind === PIN_FIRST));
+export function planWithPins({ build, recommend, pins, suggested: given }) {
+  const suggested = given || recommend(build({}));
+  const live = (pins || []).filter((p) => p && PIN_KINDS.includes(p.kind || PIN_FIRST));
   if (!live.length) {
     return { plan: suggested, suggested, pinned: false, applied: [], refused: null,
              conflicts: [], cost: null };
   }
   const extras = pinExtrasFrom(suggested, live);
-  if (!extras.firstPins.length) {
+  if (!extras.firstPins.length && !extras.driverPins.length && !extras.sequencePins.length) {
     return { plan: suggested, suggested, pinned: false, applied: [], refused: null,
              conflicts: extras.conflicts, unplaced: extras.unplaced, cost: null };
   }
-  const pinnedPlan = recommend(build({ seed: extras.seed, firstPins: extras.firstPins }));
+  const decidedInput = build({ seed: extras.seed, firstPins: extras.firstPins,
+    driverPins: extras.driverPins, sequencePins: extras.sequencePins });
+  const pinnedPlan = recommend(decidedInput);
+  const drivingIds = decidedInput && Array.isArray(decidedInput.drivers)
+    ? new Set(decidedInput.drivers.map((d) => d.driverId)) : null;
+  const decided = [...new Set([
+    ...extras.firstPins.map((f) => f.orderId),
+    ...extras.driverPins.map((p) => p.orderId),
+    ...extras.sequencePins.flatMap((g) => g.orderIds)
+  ])];
+
+  /* SAFETY FIRST, THEN "DID IT DO WHAT LYLE SAID": a broken promise is the
+     more useful sentence when both are true. */
+  const early = pinIsSafe(suggested, pinnedPlan);
+  if (!early.safe && early.reason !== 'UNSERVED') {
+    return { plan: suggested, suggested, pinned: false, applied: [],
+             refused: { ...early, order_ids: decided },
+             conflicts: extras.conflicts, unplaced: extras.unplaced, cost: null };
+  }
+  const keep = decisionsKept(pinnedPlan, extras, drivingIds);
+  if (!keep.kept) {
+    return { plan: suggested, suggested, pinned: false, applied: [],
+             refused: { safe: false, reason: 'NOT_KEPT', lost_order_ids: [],
+                        says: notKeptWords(keep), order_ids: decided },
+             conflicts: extras.conflicts, unplaced: extras.unplaced, cost: null };
+  }
   const check = pinIsSafe(suggested, pinnedPlan);
   if (!check.safe) {
     /* REFUSED OUT LOUD. The suggestion is used, and the reason travels with it
        so the screen says why Lyle's choice was not applied instead of looking
        as though it never registered. */
     return { plan: suggested, suggested, pinned: false,
-             applied: [], refused: { ...check, order_ids: extras.firstPins.map((f) => f.orderId) },
+             applied: [], refused: { ...check, order_ids: decided },
              conflicts: extras.conflicts, unplaced: extras.unplaced, cost: null };
   }
-  return { plan: pinnedPlan, suggested, pinned: true,
-           applied: extras.firstPins.map((f) => f.orderId),
+  return { plan: pinnedPlan, suggested, pinned: true, applied: decided,
            refused: null, conflicts: extras.conflicts, unplaced: extras.unplaced,
            cost: pinCost(suggested, pinnedPlan) };
 }

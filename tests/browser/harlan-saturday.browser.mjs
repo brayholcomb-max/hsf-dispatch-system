@@ -1,4 +1,5 @@
 /* Pass 5.0H.23, Parts 6/9/10 — one realistic Saturday, end to end.
+   Migrated to the one-workspace planning screen in 5.0H.81D.
 
    THE QUESTION THIS SUITE ASKS is not "do the endpoints work" — 3,000 backend
    assertions already answer that. It is the one the product is actually judged
@@ -24,10 +25,15 @@
    nobody has measured, an owner estimate, a reload, cash, an electronic
    payment, and a correction.
 
+   5.0H.81D: the Saturday card, its quick-cap buttons and SUGGEST ASSIGNMENTS
+   are gone on purpose. The blocker and the one-tap estimate live in Needs
+   attention, and the plan is read rather than requested.
+
      npx wrangler pages dev --port 8788
      node tests/browser/harlan-saturday.browser.mjs */
 
 import { Chrome } from './_chrome.mjs';
+import { emptyDays } from '../fixture-day.mjs';
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 
@@ -60,15 +66,60 @@ const api = async (path, opts = {}) => {
   return { status: res.status, data: await res.json().catch(() => null) };
 };
 
+const health = await api('/api/health').catch(() => ({ status: 0 }));
+if (health.status !== 200) {
+  console.log('\nNOT RUN — no dev server on ' + API);
+  console.log('\nPASSED 0   FAILED 0   NOT RUN 1');
+  process.exit(0);
+}
+
 const stamp = Date.now();
-const RUN = (((stamp % 100000) * 7919) % 4000);
-const date = new Date(stamp + 86400000 * (5900 + 16 * RUN)).toISOString().slice(0, 10);
+/* 5.0H.81D: the main Saturday and the no-driver Saturday are proved empty by
+   tests/fixture-day.mjs instead of `5900 + 16 * RUN` / `5930 + 16 * RUN`. */
+const [date, orphanDate] = await emptyDays((p) => api(p).then((r) => r.data), { seed: 5900, count: 2 });
 let phoneSeq = 0;
 const phone = () => '(555) 2' + String(10 + (++phoneSeq)).slice(-2) + '-' + String(stamp).slice(-4);
 
 const chrome = await Chrome.launch('tests/browser/artifacts');
 const artifacts = [];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const js = (expr) => chrome.eval(expr);
+
+async function waitFor(cond, ms = 20000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (await js(`(function(){ try { return !!(${cond}); } catch (e) { return false; } })()`)) return true;
+    await wait(300);
+  }
+  return false;
+}
+async function until(fn, ms = 30000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (await fn()) return true;
+    await wait(500);
+  }
+  return false;
+}
+
+/* THE SERVER'S DAY. */
+const planOf = async (d) => (await api('/api/operator/plan?date=' + d)).data || {};
+const assignmentsOf = (env) => (env && env.plan && env.plan.assignments) || [];
+const placedIds = (env) => assignmentsOf(env).flatMap((a) => a.stops.map((s) => s.order_id));
+const unassignedOf = (env) => (env && env.plan && env.plan.unassigned) || [];
+const routeViewOf = (env) => (env && env.plan && env.plan.route_view && env.plan.route_view.drivers) || [];
+const blockersOf = (env) => (env && env.eligibility && env.eligibility.day_blockers) || [];
+const nWords = (n, one, many) => n + ' ' + (Number(n) === 1 ? one : many);
+const primaryLabels = () => js(`[].slice.call(document.querySelectorAll('#main .btn--primary')).filter(function(b){
+  var r=b.getBoundingClientRect(); return b.offsetParent!==null && r.width>2 && r.height>2; })
+  .map(function(b){ return (b.textContent||'').replace(/\\s+/g,' ').trim(); })`);
+const attention = () => js(`(function(){
+  return { text: (document.getElementById('wsAttn')||{}).textContent || '',
+    items: [].slice.call(document.querySelectorAll('#wsAttn .attn-item')).map(function(it){
+      return { title: ((it.querySelector('strong')||{}).textContent||'').trim(),
+        says: ((it.querySelector('p.sub')||{}).textContent||'').trim(),
+        orderIds: [].slice.call(it.querySelectorAll('[data-act="order-edit"]')).map(function(b){ return b.getAttribute('data-id'); }) }; }) };
+})()`);
 
 /* The bridge secret this deployment is running with. Read from the local dev
    vars, never printed. */
@@ -125,7 +176,9 @@ async function openTab(screen) {
 
 /* Harlan reaches the delivery day from TODAY's stage card since 5.0H.36 —
    ROUTES is no longer a tab, because a tab is a standing job. Two renders may
-   be needed: Today has to load before its stage card exists. */
+   be needed: Today has to load before its stage card exists. Since 5.0H.81D
+   the day is ready when the workspace has drawn the plan and availability for
+   THIS date, rather than after a fixed sleep. */
 async function openDay(d) {
   if (await openTab('today') !== 'OK') return 'NO_TAB';
   const reached = await chrome.eval(`(function(){
@@ -147,8 +200,10 @@ async function openDay(d) {
     el.value = ${JSON.stringify(d)};
     el.dispatchEvent(new Event('change'));
     return 'OK'; })()`);
-  await wait(4500);
-  return set;
+  if (set !== 'OK') return set;
+  const drawn = await waitFor(`(document.getElementById('planRegion')||{getAttribute:function(){return null}}).getAttribute('data-for-date')===${JSON.stringify(d)}
+    && document.querySelector('#wsPlan .plan-driver, #wsPlan .plan-big') && document.querySelector('#wsAvail .avl-counts')`, 30000);
+  return drawn ? 'OK' : 'NOT_DRAWN';
 }
 
 try {
@@ -255,6 +310,11 @@ try {
       await api('/api/operator/trucks', { body: { driver_id: id,
         capacity_evidence: 'OBSERVED', capacity_juniors: cap,
         evidence_note: 'Saturday fixture. Not a real measurement.' } });
+    } else {
+      /* 5.0H.81D: the truck is on file but nobody has measured it. The
+         workspace offers the one-tap estimate for exactly that state
+         (TRUCK_CAPACITY_UNKNOWN); "no truck at all" is a different repair. */
+      await api('/api/operator/trucks', { body: { driver_id: id, capacity_evidence: 'UNKNOWN' } });
     }
     await api('/api/operator/availability', { body: { date, driver_id: id, response: 'YES' } });
     return { id, token: d.data.device_token, name };
@@ -282,7 +342,7 @@ try {
     /nothing promised/i.test(ordersText), ordersText.slice(0, 400));
 
   /* ======================================================================
-     4 — SATURDAY: CAPACITY, SUGGEST, SEND
+     4 — SATURDAY: CAPACITY, THE PLAN, SEND
      ====================================================================== */
   console.log('\n== 4: Harlan builds and sends Saturday ==');
   eq('the day opens', await openDay(date), 'OK');
@@ -293,25 +353,35 @@ try {
     order_id: others[0], driver_id: unmeasured.id, date } });
   eq('the day reopens with that assignment', await openDay(date), 'OK');
 
-  const blockedBoard = await api('/api/operator/assignment-board?date=' + date);
-  ok('the day cannot be sent while a truck is unmeasured',
-    blockedBoard.data.day.can_approve === false, blockedBoard.data.day.can_approve);
-  ok('  and the reason names capacity',
-    (blockedBoard.data.day.needs_capacity || []).length > 0,
-    (blockedBoard.data.day.blocker_list || []).map((b) => b.kind));
+  const blockedPlan = await planOf(date);
+  const blk = blockersOf(blockedPlan).find((b) => b.driver_id === unmeasured.id) || null;
+  const primary4 = await primaryLabels();
+  /* 5.0H.81D: the owner's rule (2026-09-12) is that the canonical truck capacity
+     plans the day, so HSF never puts work on a truck it cannot answer for, and a
+     day the measured trucks cover can be sent. The protection is therefore: no
+     delivery rides on the unmeasured truck, and the screen says why that truck is
+     idle — without blocking a day that does not depend on it. */
+  const onUnmeasured = ((blockedPlan.plan && blockedPlan.plan.assignments) || [])
+    .filter((a) => a.driver_id === unmeasured.id).reduce((n, a) => n + (a.stops || []).length, 0);
+  const attnText = await chrome.eval(`((document.getElementById('wsAttn')||{}).textContent||'')`);
+  ok('no delivery rides on a truck whose size is unknown',
+    !!blk && onUnmeasured === 0 && attnText.indexOf(unmeasured.name || '') !== -1 && /RECORD TRUCK SIZE/.test(attnText),
+    { blocker: blk && blk.kind, onUnmeasured, primary: primary4, attn: attnText.slice(0, 200) });
+  ok('  and the reason names capacity', !!blk && blk.kind === 'TRUCK_CAPACITY_UNKNOWN',
+    blockersOf(blockedPlan).map((b) => b.kind));
 
-  const blockerText = await chrome.eval(
-    `(document.getElementById('saturdayBody') || {}).textContent || ''`);
+  /* 5.0H.81D: #saturdayBody → #wsAttn, which must carry the server's own sentence. */
+  const blockerText = (await attention()).text;
   ok('the screen says it in words, not a code',
-    /don.t know what this truck can carry|need capacity/i.test(blockerText),
+    !!blk && blockerText.indexOf(blk.what) !== -1 && /truck/i.test(blockerText),
     blockerText.slice(0, 400));
   ok('  and never shows the internal evidence code',
-    !/CAPACITY_EVIDENCE/.test(blockerText));
+    !!blockerText && !/CAPACITY_EVIDENCE|TRUCK_CAPACITY_UNKNOWN/.test(blockerText));
   artifacts.push(await chrome.screenshot('harlan-3-capacity-blocker'));
 
-  /* ONE TAP: what Harlan already knows. */
+  /* ONE TAP: what Harlan already knows. 5.0H.81D: on the #wsAttn item now. */
   const tapped = await chrome.eval(`(function(){
-    var b = document.querySelector('#saturdayBody [data-act="quick-cap"][data-driver="' +
+    var b = document.querySelector('#wsAttn [data-act="quick-cap"][data-driver="' +
       ${JSON.stringify(unmeasured.id)} + '"][data-juniors="2"]');
     if (!b) return 'NO_BUTTON';
     b.click();
@@ -325,36 +395,50 @@ try {
     theirs.profile.capacity_evidence, 'ESTIMATED');
   eq('  at the number he tapped', Number(theirs.profile.capacity_juniors), 2);
 
-  /* SUGGEST fills the rest of the day. */
-  const suggested = await api('/api/operator/suggest-assignments', {
-    body: { date, apply: true } });
-  ok('SUGGEST places the day', suggested.status === 200, suggested.data && suggested.data.error);
+  /* 5.0H.81D: SUGGEST ASSIGNMENTS removed — the plan is read. It must fill the
+     day with no suggest step, and the workspace must draw that plan. */
+  let afterPlan = await planOf(date);
+  await until(async () => {
+    afterPlan = await planOf(date);
+    return !blockersOf(afterPlan).some((b) => b.driver_id === unmeasured.id);
+  });
+  const drawn = await waitFor(`document.querySelectorAll('#wsPlan .plan-driver').length === ${routeViewOf(afterPlan).length}`, 30000);
+  ok('the plan fills the day with no suggest step',
+    !!afterPlan.plan && routeViewOf(afterPlan).length > 0 && drawn,
+    { reason: afterPlan.reason, drivers: routeViewOf(afterPlan).length, drawn });
 
-  const afterSuggest = await api('/api/operator/assignment-board?date=' + date);
-  const placed = (afterSuggest.data.orders || []).filter((c) => c.state !== 'UNASSIGNED').length;
-  ok('most of the day now has a driver', placed >= 8,
-    { placed, total: (afterSuggest.data.orders || []).length });
+  ok('most of the day now has a driver', placedIds(afterPlan).length >= 8,
+    { placed: placedIds(afterPlan).length, total: 11 });
 
   /* ANYTHING IT COULD NOT PLACE MUST EXPLAIN ITSELF, BY NAME (Part 12).
 
-     The screen used to say "UNASSIGNED 2" in a warning colour and stop. */
-  const unplaced = afterSuggest.data.day.unassigned_list || [];
-  eq('the count and the named list agree',
-    unplaced.length, Number(afterSuggest.data.day.unassigned || 0));
-  for (const u of unplaced) {
-    ok('an unplaced order names the customer', !!u.customer_name, u);
+     The screen used to say "UNASSIGNED 2" in a warning colour and stop.
+     5.0H.81D: the server's plan.unassigned against the "has no driver" items in
+     Needs attention (the region shows five items, then points to ORDERS). */
+  const unplaced = unassignedOf(afterPlan);
+  await waitFor(`document.querySelectorAll('#wsAttn .attn-item').length >= ${Math.min(unplaced.length, 5)}`, 15000);
+  const att4 = await attention();
+  const noDriver = att4.items.filter((it) => /has no driver$/.test(it.title));
+  eq('the count and the named list agree', noDriver.length, Math.min(unplaced.length, 5));
+  unplaced.forEach((u, i) => {
+    const it = noDriver.find((x) => x.orderIds.includes(u.order_id)) || null;
+    const onScreen = i < 5;
+    ok('an unplaced order names the customer',
+      !!u.customer_name && (!onScreen || (!!it && it.title.indexOf(u.customer_name) !== -1)), { u, it });
     ok('  and says why in a sentence, not a code',
-      !!u.why && /[a-z]{4}\s+[a-z]{2}/i.test(u.why) && !/[A-Z_]{6,}/.test(u.why), u.why);
-    ok('  and carries something to press', !!u.action || !!u.driver_id, u);
-    ok('  and says what it is worth', u.amount_due_cents !== undefined, u);
-  }
+      !onScreen || (!!it && /[a-z]{4}\s+[a-z]{2}/i.test(it.says) && !/[A-Z_]{6,}/.test(it.says)), it && it.says);
+    ok('  and carries something to press', !onScreen || (!!it && it.orderIds.includes(u.order_id)), it);
+    ok('  and says what it is worth', u.revenue_cents !== undefined, u);
+  });
   if (unplaced.length > 1) {
-    ok('  biggest money first', unplaced[0].amount_due_cents >= unplaced[1].amount_due_cents,
-      unplaced.map((u) => u.amount_due_cents));
+    /* 5.0H.81D: NO EQUIVALENT FOUND — the attention list keeps the server's
+       order and does not sort by money. Kept on the server's list, and reported. */
+    ok('  biggest money first', (unplaced[0].revenue_cents || 0) >= (unplaced[1].revenue_cents || 0),
+      unplaced.map((u) => u.revenue_cents));
   }
 
   /* ======================================================================
-     4b — AN ORDER NOBODY CAN TAKE SAYS SO, BY NAME (Part 12)
+     4b — AN ORDER NOBODY CAN TAKE SAYS SO (Part 12)
 
      Its own date, because it has to be genuinely unplaceable and the main
      Saturday above is deliberately solvable. The commonest real version of
@@ -362,8 +446,6 @@ try {
      ====================================================================== */
   console.log('\n== 4b: an order with nobody to deliver it explains itself ==');
   {
-    const orphanDate = new Date(stamp + 86400000 * (5930 + 16 * RUN))
-      .toISOString().slice(0, 10);
     const bigId = await api('/api/operator/orders', { body: {
       source_type: 'MANUAL', source_key: 'orphan-' + stamp,
       customer_name: 'ZZ Orphan Big ' + stamp, phone: phone(),
@@ -399,11 +481,20 @@ try {
     /* And it is on the screen, not just in the payload. */
     eq('the day opens', await openDay(orphanDate), 'OK');
     const seen = await chrome.eval(
-      `(document.getElementById('saturdayBody') || {}).textContent || ''`);
-    ok('the screen names the customer with nobody to deliver to them',
-      seen.indexOf('ZZ Orphan Big') !== -1, seen.slice(0, 400));
+      `(document.getElementById('wsPlan') || {}).textContent || ''`);
+    const primaryO = await primaryLabels();
+    /* 5.0H.81D: customer names are deliberately not drawn on the workspace.
+       The equivalent: the plan region says NEED A DRIVER for exactly the
+       deliveries the server has booked. */
+    ok('the screen says the booked customers have nobody to deliver to them',
+      /NEED A DRIVER/.test(seen) && seen.indexOf(nWords(list.length, 'delivery', 'deliveries') + ' booked') !== -1,
+      seen.slice(0, 400));
+    /* 5.0H.81D: the why is "nobody has said yes yet", with UPDATE AVAILABILITY as the one action. */
+    /* 5.0H.81D loop 1: "nobody has said yes" is said once, by the availability region. */
+    const availSeen = await chrome.eval(`(document.getElementById('wsAvail') || {}).textContent || ''`);
     ok('  and says why on the screen',
-      /said they can drive|trained/i.test(seen), seen.slice(0, 400));
+      /nobody has said yes/i.test(availSeen) && JSON.stringify(primaryO) === JSON.stringify(['UPDATE AVAILABILITY']),
+      { text: availSeen.slice(0, 200), primary: primaryO });
     artifacts.push(await chrome.screenshot('harlan-5-nobody-to-deliver'));
   }
 

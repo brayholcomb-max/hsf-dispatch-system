@@ -160,15 +160,16 @@ ok('the UI sends the server plan token',
 ok('and refuses to try without one',
   /!env\.server_plan_token/.test(opJsCode));
 
-/* Manual arrangement must be a real workflow, not just an API. */
-ok('the UI can load the manual arrangement', /source=MANUAL/.test(opJsCode));
-/* 5.0H.81C: this matched `loadPlan('MANUAL')`, whose only occurrences were
-   inside two dead functions. Deleting them broke the assertion without
-   touching the workflow, which is reached from the plan card's own switch. */
-ok('and arranging switches the panel to it',
-  /data-act="plan-source"[\s\S]{0,200}MANUAL/.test(opJsCode) &&
-  /'plan-source'[\s\S]{0,120}loadPlan\(/.test(opJsCode));
-ok('with an unmistakable banner', /planswitch--manual/.test(opJsCode));
+/* ONE PLAN, NOT TWO (5.0H.81D). The planning screen offered HSF'S PLAN and
+   YOUR ARRANGEMENT side by side, with a switch between them — two plans for one
+   Saturday, one of which had no times and was overwritten by approval. Lyle's
+   changes are now decisions inside the one plan, so the switch is gone. The
+   server's MANUAL source is untouched; the screen simply no longer needs it. */
+ok('the screen no longer offers a second, arranged plan to switch to',
+  !/data-act="plan-source"/.test(opJsCode) && !/source=MANUAL/.test(opJsCode));
+ok('and the one plan says when it includes Lyle\'s own changes',
+  /Includes your changes/.test(opJsCode));
+ok('with one way back to HSF\'s own plan', /data-act="pin-reset"/.test(opJsCode));
 ok('no stale "approve the route again" wording remains',
   !/approve the route again/i.test(opJsCode));
 
@@ -441,16 +442,17 @@ console.log('\n== no internal vocabulary reaches the screen ==');
   /* The limitation is still stated — once, and only when it is true. Six
      restatements of "no road data" was what the 5.0H.48 screenshots found; the
      wording moved, the honesty did not. */
+  /* 5.0H.81D: the limitation lives in the review's Details, stated once. */
   ok('  and states the real limitation when road data is missing',
-    /Road data is unavailable/.test(op) &&
-    /checked against a map/.test(op));
+    /Road data was not available/.test(op) &&
+    /Read the stop order before sending/.test(op));
   /* The count that matters: the 5.0H.48 screenshots said this six times on one
      screen. Matched on the phrase that survives the source's line breaks. */
   ok('  said exactly once, not six times',
-    (op.match(/checked against a map/g) || []).length === 1,
-    (op.match(/checked against a map/g) || []).length);
+    (op.match(/Road data was not available/g) || []).length === 1,
+    (op.match(/Road data was not available/g) || []).length);
   ok('  and gated on the plan actually being degraded',
-    /var isDegraded = String\(pl\.travel_basis/.test(op));
+    /var degraded = String\(pl\.travel_basis/.test(op));
   ok('a road-aware plan says its stop order uses real driving times',
     /Stop order uses real driving times/.test(op));
 
@@ -471,11 +473,14 @@ console.log('\n== no internal vocabulary reaches the screen ==');
      exists: the control is always live and says which of the two things it
      does, and a customer who cannot be assigned carries the reason and the
      repair in words beside them rather than a button that does nothing. */
-  ok('the assign control says which of the two things it does',
-    /'ASSIGN DRIVER' : 'MOVE TO ANOTHER DRIVER'/.test(op));
-  ok('  and a blocked customer carries the reason and the repair, not a dead button',
-    /blocker-line/.test(op) && /esc\(o\.blocker\.what\)/.test(op) &&
-    /esc\(o\.blocker\.action\)/.test(op));
+  /* 5.0H.81D: moving a delivery to another driver is one control, offered
+     only when somebody else has said yes — never a button with nobody to pick. */
+  ok('the assign control is offered only when there is another driver to give it to',
+    /others\.length[\s\S]{0,220}ANOTHER DRIVER/.test(op) &&
+    /x\.eligible !== false && !x\.needs_truck_choice/.test(op));
+  ok('  and a delivery nobody can take carries the reason and the repair, not a dead button',
+    /' has no driver'/.test(op) && /var why = \(u\.reasons \|\| \[\]\)\[0\]/.test(op) &&
+    /act: 'order-edit', id: u\.order_id/.test(op));
 }
 
 /* ==========================================================================
@@ -485,24 +490,33 @@ console.log('\n== counts name their customers, controls name their effect ==');
 {
   const op = code(read('operator/operator.js'));
 
+  /* 5.0H.81D: every delivery the plan cannot place is its own attention item,
+     named, with why and one action. WHAT IT IS WORTH moved to MONEY with the
+     rest of the day's money (decision: money is back office, not planning). */
   ok('the day names every order that has no driver',
-    /unassigned_list/.test(op) && /needs?<\/h3>|need' \+/.test(op));
-  ok('  saying why each one is stuck',
-    /esc\(u\.why\)/.test(op));
-  ok('  what it is worth',
-    /u\.amount_display/.test(op));
-  ok('  and offering the fix on the spot',
-    /data-act="quick-cap"[\s\S]{0,400}u\.driver_id/.test(op) ||
-    /u\.driver_id[\s\S]{0,400}data-act="quick-cap"/.test(op));
+    /m\.unassigned\.slice\(\)\.sort\([\s\S]{0,160}\.forEach/.test(op) && /u\.customer_name \|\| 'A delivery'/.test(op));
+  ok('  saying why each one is stuck, in the plan\'s own reasons, biggest first',
+    /var why = \(u\.reasons \|\| \[\]\)\[0\]/.test(op) && /Number\(b\.revenue_cents\)/.test(op));
+  ok('  and the day\'s money is on MONEY, not on the planning workspace',
+    (() => { /* 5.0H.81D audit: a renamed function made slice(-1) read the wrong text and pass; a missing anchor fails. */
+             if ([op.indexOf('function renderRoutes()'), op.indexOf('function dayModel()'), op.indexOf('function renderMoney()')].some((i) => i === -1)) return false;
+             const r = op.slice(op.indexOf('function renderRoutes()'), op.indexOf('function dayModel()'));
+             const m = op.slice(op.indexOf('function renderMoney()'), op.indexOf('function renderMoney()') + 1800);
+             return !/dayMoneyCard|moneyCard/.test(r) && /id="dayMoneyCard"/.test(m) && /loadDayEconomics\(\)/.test(m); })());
+  ok('  and offering the fix on the spot when the blocker is a truck',
+    /truck && b\.driver_id \? 'fix-truck'/.test(op));
 
   /* Two big primary buttons both saying "suggest", where only one changed
      anything. The prominent one was the one that did nothing to the day. */
   ok('the control that only previews is not called SUGGEST PLAN',
     !/SUGGEST PLAN FOR THIS DAY/.test(op));
-  ok('  and says plainly that it assigns nobody',
-    /does not assign anybody/.test(op));
-  ok('the control that fills the day keeps the name',
-    /SUGGEST ASSIGNMENTS<\/button>/.test(op));
+  /* 5.0H.81D: the two "suggest" buttons are gone altogether. HSF's plan is
+     read, not requested: one GET of the one plan, which is also what approval
+     commits. There is no draft stage for Lyle to trigger. */
+  ok('  and there is no longer a second "suggest" control that fills a draft',
+    !/data-act="suggest-plan"/.test(op) && !/data-act="suggest-assignments"/.test(op));
+  ok('the plan on screen is the one plan the server approves',
+    /api\('\/operator\/plan\?date=' \+ encodeURIComponent\(forDate\)\)/.test(op));
 }
 
 /* ======================================================================

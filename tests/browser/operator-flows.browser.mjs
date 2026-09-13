@@ -23,6 +23,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { Chrome } from './_chrome.mjs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -74,17 +75,27 @@ const api = async (path, opts = {}) => {
 
 const stamp = Date.now();
 
-/* A DELIVERY DATE ROUGHLY TWO CENTURIES OUT, ON PURPOSE.
+/* NO DEV SERVER IS NOT RUN, never a crash and never a pass. */
+{
+  const health = await api('/api/health').catch(() => ({ status: 0 }));
+  if (health.status !== 200) {
+    console.log('\nNOT RUN — no dev server on ' + API);
+    console.log('\n---------------------------------------------');
+    console.log('PASSED 0   FAILED 0   NOT RUN 1');
+    process.exit(0);
+  }
+}
 
-   Approval is per-day and now carries a plan revision per (date, data_mode), so
-   two suites that pick the same near date fight over the same day and fail each
-   other intermittently. Pushing ~195 years out with a per-run offset makes a
-   collision effectively impossible, and makes this suite's rows obvious in a
-   database someone is reading by hand.
+/* EVERY DAY THIS SUITE WRITES TO IS PROVED EMPTY FIRST.
 
-   It does mean the screenshots in artifacts/ show dates like 2223-07-28. That is
-   this line, not a date bug in the product. */
-const day = new Date(stamp + (71000 + (stamp % 1500)) * 86400000).toISOString().slice(0, 10);
+   Approval is per-day, so two suites that share a Saturday fail each other.
+   5.0H.81D: the hand-rolled "two centuries out" offsets are replaced by
+   tests/fixture-day.mjs emptyDays, asked once for every day the suite uses,
+   before any fixture is written (so no two flows can be handed the same day).
+     [0] flows 1/2/4/6  [3] flow 7 selected day  [4] flow 7 order's own date
+     [5] flow 3  [6] flow 4c  [7] flow 4c other day  [8] flow 10 */
+const FLOW_DAYS = await emptyDays((p) => api(p).then((r) => r.data), { seed: 5005, count: 9 });
+const day = FLOW_DAYS[0];
 const letters = 'abcdefghijklmnopqrstuvwxyz';
 const tag = String(stamp).split('').map((d) => letters[Number(d)]).join('');
 
@@ -192,59 +203,70 @@ try {
   })()`);
   await recordRequests();
 
+  /* THE DAY WORKSPACE (5.0H.81D) — the same helpers as
+     tests/browser/day-workspace.browser.mjs: TODAY → stage-go → #routeDate,
+     wait for the plan region and the availability summary; REVIEW is its own
+     screen behind [data-act="open-review"]. */
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const js = (expr) => chrome.eval(expr);
+  async function waitFor(cond, ms = 20000) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      if (await js(`(function(){ try { return !!(${cond}); } catch (e) { return false; } })()`)) return true;
+      await wait(300);
+    }
+    return false;
+  }
+  const clickSel = (sel) => js(`(function(){var b=document.querySelector(${JSON.stringify(sel)});if(!b||b.disabled)return false;b.click();return true;})()`);
+  async function openDay(date) {
+    await js(`(function(){var s=document.querySelector('[data-act="close-review"]');if(s)s.click();return 1;})()`);
+    await wait(300);
+    await js(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s){s.click();return 1}
+      var h=document.querySelector('.tab[data-screen="today"]');if(h)h.click();return 2;})()`);
+    await wait(2200);
+    await js(`(function(){if(document.getElementById('routeDate'))return 0;
+      var s=document.querySelector('[data-act="stage-go"]')||document.querySelector('[data-act="go-routes"]');if(s)s.click();return 1;})()`);
+    await waitFor(`document.getElementById('routeDate')`, 10000);
+    await js(`(function(){var d=document.getElementById('routeDate');if(!d)return 0;d.value=${JSON.stringify(date)};d.dispatchEvent(new Event('change'));return 1;})()`);
+    /* THIS DAY'S OWN ANSWER: the previous day's plan stays on screen for a moment after the
+     date changes, so waiting for "a plan" can act on the wrong day (screenshot loop 1). */
+  return waitFor(`document.getElementById('planRegion') && document.getElementById('planRegion').getAttribute('data-for-date') === ${JSON.stringify(date)} && document.getElementById('availRegion') && document.getElementById('availRegion').getAttribute('data-for-date') === ${JSON.stringify(date)} && document.querySelector('#wsPlan .plan-driver, #wsPlan .plan-big') && document.querySelector('#wsAvail .avl-counts')`, 30000);
+  }
+  async function openReview() {
+    await clickSel('[data-act="open-review"]');
+    return waitFor(`document.querySelector('#reviewRoutes .route, #reviewRoutes .plan-big')`, 30000);
+  }
+  const planOf = async (date) => (await api('/api/operator/plan?date=' + date)).data;
+
   /* ======================================================================
      FLOW 1 — approve the optimizer plan from the real button
      ====================================================================== */
   console.log('\n== flow 1: APPROVE & SEND, from the actual control ==');
 
-  await chrome.eval(`(function(){
-    (function(){
-        /* THE DAY HANGS OFF TODAY'S STAGE CARD SINCE 5.0H.36.
-
-           Getting there can take two renders — Today has to load before its
-           stage card exists — so this keeps trying until the day view's date
-           control is actually on screen. The old one-shot tab click could not
-           fail; this one can, so it says so rather than hanging. */
-        window.__onDay = false;
-        var tries = 0;
-        (function step(){
-          if (document.getElementById('routeDate')) { window.__onDay = true; return; }
-          var s = document.querySelector('[data-act="stage-go"]');
-          if (s) s.click();
-          else {
-            var home = document.querySelector('.tab[data-screen="today"]');
-            if (home) home.click();
-          }
-          if (++tries < 12) setTimeout(step, 700);
-        })();
-      })();
-    return new Promise(function(r){setTimeout(function(){
-      (function setDate(n){
-          var d = document.getElementById('routeDate');
-          if (!d) { if (n < 14) return void setTimeout(function(){ setDate(n+1); }, 600); return; }
-          d.value = ${JSON.stringify(day)};
-          d.dispatchEvent(new Event('change'));
-        })(0);
-      setTimeout(function(){r(1);}, 3000);
-    }, 800);});
-  })()`);
-
-  const panel = await chrome.eval(`JSON.stringify({
-    banner: (document.querySelector('.planswitch') || {}).textContent || null,
-    hasButton: !!document.querySelector('[data-act="approve-all"]'),
-    hasCheckbox: !!document.getElementById('orderChecked')
-  })`);
-  const panelState = JSON.parse(panel);
-  ok('the ROUTES panel shows which plan it is', !!panelState.banner, panelState);
-  ok('and offers the approve control', panelState.hasButton);
+  ok('the day opens on the workspace', await openDay(day));
+  const env1 = await planOf(day);
+  const panelState = JSON.parse(await chrome.eval(`JSON.stringify({
+    heading: (document.getElementById('planH') || {}).textContent || null,
+    plan: ((document.getElementById('wsPlan') || {}).textContent || '').replace(/\\s+/g, ' ').slice(0, 160)
+  })`));
+  /* 5.0H.81D: .planswitch (HSF's plan / MY ARRANGEMENT) is gone — there is one plan; its heading must name the plan the SERVER returned ("Your plan" only when the server applied Lyle's decisions). */
+  const decided1 = !!(env1 && env1.plan && env1.plan.route_pins && (env1.plan.route_pins.applied || []).length);
+  ok('the ROUTES panel shows which plan it is',
+     !!(env1 && env1.plan) && panelState.heading === (decided1 ? 'Your plan' : 'HSF’s plan'),
+     { panelState, decided: decided1, reason: env1 && env1.reason });
+  /* 5.0H.81D: APPROVE & SEND moved from the planning card to the REVIEW screen's #reviewBar; it is pressed below and the POST body is what proves it works. */
+  ok('and offers the approve control',
+     (await openReview()) && await waitFor(`document.querySelector('#reviewBar [data-act="approve-all"]')`),
+     await chrome.eval(`((document.getElementById('reviewBar')||{}).textContent||'').slice(0,160)`));
+  await recordRequests();
 
   const approved = await chrome.eval(`(function(){
     var cb=document.getElementById('orderChecked'); if (cb) cb.checked = true;
-    document.querySelector('[data-act="approve-all"]').click();
+    var btn=document.querySelector('#reviewBar [data-act="approve-all"]');
+    if (!btn) return JSON.stringify({ sent: null, why: 'no APPROVE & SEND in #reviewBar' });
+    btn.click();
     return new Promise(function(r){setTimeout(function(){
-      var p=document.querySelector('.float-panel')||document.getElementById('opSheet');
-      var yes=p && Array.prototype.filter.call(p.querySelectorAll('button'),
-        function(b){return /YES, SEND THEM/i.test(b.textContent);})[0];
+      var yes=document.querySelector('.float-panel [data-yes]');
       if (yes) yes.click();
       setTimeout(function(){
         var req=(window.__reqs||[]).filter(function(x){return /\\/plan$/.test(x.url);}).pop();
@@ -288,16 +310,21 @@ try {
     ok('with at least one stop', committedStopIds.length >= 1);
   }
 
-  const durable = await chrome.eval(`(function(){
-    var btn=document.querySelector('[data-act="approve-all"]');
-    var okline=document.querySelector('.statusline.okline');
-    var repair=document.querySelector('[data-act="plan-repair"]');
-    return JSON.stringify({ btnText: btn && btn.textContent.trim(),
-      btnDisabled: btn && btn.disabled, approvePresent: !!btn, repairPresent: !!repair,
-      approved: okline && okline.textContent.trim().slice(0,90) });
-  })()`);
-  const d1 = JSON.parse(durable);
-  ok('the screen shows the approval durably', !!d1.approved, d1);
+  /* 5.0H.81D: the durable evidence moved from `.statusline.okline` to the review bar's "Sent — the drivers have version N.", and N is checked against the version the SERVER committed. */
+  await waitFor(`/Sent/.test((document.getElementById('reviewBar')||{}).textContent||'')`, 60000);
+  const sentEnv = await planOf(day);
+  const serverVersion = sentEnv && sentEnv.last_commit && sentEnv.last_commit.plan_version;
+  const d1 = JSON.parse(await chrome.eval(`(function(){
+    var bar=document.getElementById('reviewBar');
+    return JSON.stringify({
+      approvePresent: !!document.querySelector('[data-act="approve-all"]'),
+      repairPresent: !!document.querySelector('[data-act="plan-repair"]'),
+      approved: bar ? bar.textContent.replace(/\\s+/g,' ').trim().slice(0,90) : null });
+  })()`));
+  eq('the server says the day is sent', sentEnv && sentEnv.day_approved, true);
+  ok('the screen shows the approval durably',
+     !!serverVersion && (d1.approved || '').indexOf('Sent — the drivers have version ' + serverVersion + '.') !== -1,
+     { d1, serverVersion });
   /* A SENT DAY OFFERS NO APPROVAL AT ALL (5.0H.51). It used to show the same
      button greyed out, which is a weaker guarantee than not being there — a
      disabled button is one attribute away from being pressed, and it kept the
@@ -305,7 +332,9 @@ try {
      goes through the repair path, which is a different act with its own
      confirmation. */
   ok('and does not offer to approve it again', d1.approvePresent === false, d1);
-  ok('  offering the deliberate change instead', d1.repairPresent === true, d1);
+  /* 5.0H.81D: UPDATE PLAN ([data-act="plan-repair"]) is now drawn only when the server reports repair.needed — a day sent a moment ago has nothing to change, so the offer must match the server exactly. Pressing it is driven in tests/browser/operator-repair.browser.mjs. */
+  eq('  offering the deliberate change exactly when the server says the day changed',
+     d1.repairPresent, !!(sentEnv && sentEnv.repair && sentEnv.repair.needed));
 
   /* ======================================================================
      FLOW 2 — the approved state survives a full reload
@@ -317,49 +346,30 @@ try {
     var p=document.getElementById('pinCard');
     if (p && !p.hidden) { document.getElementById('pinInput').value='3131';
       document.getElementById('pinBtn').click(); }
-    return new Promise(function(r){setTimeout(function(){
-      (function(){
-        /* THE DAY HANGS OFF TODAY'S STAGE CARD SINCE 5.0H.36.
-
-           Getting there can take two renders — Today has to load before its
-           stage card exists — so this keeps trying until the day view's date
-           control is actually on screen. The old one-shot tab click could not
-           fail; this one can, so it says so rather than hanging. */
-        window.__onDay = false;
-        var tries = 0;
-        (function step(){
-          if (document.getElementById('routeDate')) { window.__onDay = true; return; }
-          var s = document.querySelector('[data-act="stage-go"]');
-          if (s) s.click();
-          else {
-            var home = document.querySelector('.tab[data-screen="today"]');
-            if (home) home.click();
-          }
-          if (++tries < 12) setTimeout(step, 700);
-        })();
-      })();
-      setTimeout(function(){
-        (function setDate(n){
-          var d = document.getElementById('routeDate');
-          if (!d) { if (n < 14) return void setTimeout(function(){ setDate(n+1); }, 600); return; }
-          d.value = ${JSON.stringify(day)};
-          d.dispatchEvent(new Event('change'));
-        })(0);
-        setTimeout(function(){r(1);}, 3000);
-      }, 900);
-    }, 1800);});
+    return new Promise(function(r){setTimeout(function(){ r(1); }, 1800);});
   })()`);
-
-  const afterReload = JSON.parse(await chrome.eval(`(function(){
-    var btn=document.querySelector('[data-act="approve-all"]');
-    var okline=document.querySelector('.statusline.okline');
-    var repair=document.querySelector('[data-act="plan-repair"]');
-    return JSON.stringify({ approvePresent: !!btn, repairPresent: !!repair,
-      approved: okline && okline.textContent.trim().slice(0,90) });
+  const reopened = await openDay(day);
+  const reloadedEnv = await planOf(day);
+  const reloadedVersion = reloadedEnv && reloadedEnv.last_commit && reloadedEnv.last_commit.plan_version;
+  const ws2 = JSON.parse(await chrome.eval(`(function(){
+    return JSON.stringify({ heading: (document.getElementById('planH')||{}).textContent || null,
+      plan: ((document.getElementById('wsPlan')||{}).textContent || '').replace(/\\s+/g,' ') });
   })()`));
-  ok('the approval evidence survives a reload', !!afterReload.approved, afterReload);
+  /* 5.0H.81D: after a reload the evidence is the workspace plan region — "Sent to the drivers" and "The drivers have version N." — with N the server's committed version, unchanged by the reload. */
+  ok('the approval evidence survives a reload',
+     reopened && ws2.heading === 'Sent to the drivers' && reloadedVersion === serverVersion &&
+       ws2.plan.indexOf('The drivers have version ' + reloadedVersion + '.') !== -1,
+     { reopened, heading: ws2.heading, plan: ws2.plan.slice(0, 200), reloadedVersion, serverVersion });
+  /* 5.0H.81D: APPROVE & SEND only ever lives in REVIEW, so REVIEW is opened after the reload before its absence means anything. */
+  const review2 = (await openReview()) &&
+    await waitFor(`/Sent/.test((document.getElementById('reviewBar')||{}).textContent||'')`, 30000);
+  const afterReload = JSON.parse(await chrome.eval(`(function(){
+    var bar=document.getElementById('reviewBar');
+    return JSON.stringify({ approvePresent: !!document.querySelector('[data-act="approve-all"]'),
+      bar: bar ? bar.textContent.replace(/\\s+/g,' ').trim().slice(0,90) : null });
+  })()`));
   ok('and a reload does not resurrect the approve button',
-     afterReload.approvePresent === false, afterReload);
+     review2 === true && afterReload.approvePresent === false, afterReload);
   artifacts.push(await chrome.screenshot('flow2-after-reload'));
 
   /* ======================================================================
@@ -367,7 +377,7 @@ try {
      ====================================================================== */
   console.log('\n== flow 3: the page cannot approve a plan it edited ==');
 
-  const day2 = new Date(stamp + (73000 + (stamp % 1500)) * 86400000).toISOString().slice(0, 10);
+  const day2 = FLOW_DAYS[5];
   await api('/api/operator/availability', {
     body: { date: day2, driver_id: driverId, response: 'YES',
             requested_start: '08:00', estimated_end: '15:00' }
@@ -709,9 +719,9 @@ try {
      ====================================================================== */
   console.log('\n== flow 4c: ordinary work does not force a replan ==');
   {
-    const cDay = new Date(stamp + (72000 + (stamp % 1200)) * 86400000).toISOString().slice(0, 10);
+    const cDay = FLOW_DAYS[6];
     const cDrv = await api('/api/operator/drivers', {
-      body: { display_name: 'Concurrent Driver ' + tag, training_status: 'CLEARED', driver_tier: 2 } });
+      body: { display_name: 'ZZ Concurrent Driver ' + tag, training_status: 'CLEARED', driver_tier: 2 } });
     await api('/api/operator/availability', {
       body: { date: cDay, driver_id: cDrv.data.driver_id, response: 'YES' } });
     /* 5.0H.12: this driver also needs evidenced capacity, or approval fails
@@ -731,34 +741,9 @@ try {
               package: 'JUNIOR', service: 'DUMPED', requested_date: cDay,
               source_timestamp: new Date().toISOString() } });
 
-    /* Open ROUTES on the real page and land on the plan. */
-    await chrome.eval(`(function(){
-      (function(){
-        /* THE DAY HANGS OFF TODAY'S STAGE CARD SINCE 5.0H.36.
-
-           Getting there can take two renders — Today has to load before its
-           stage card exists — so this keeps trying until the day view's date
-           control is actually on screen. The old one-shot tab click could not
-           fail; this one can, so it says so rather than hanging. */
-        window.__onDay = false;
-        var tries = 0;
-        (function step(){
-          if (document.getElementById('routeDate')) { window.__onDay = true; return; }
-          var s = document.querySelector('[data-act="stage-go"]');
-          if (s) s.click();
-          else {
-            var home = document.querySelector('.tab[data-screen="today"]');
-            if (home) home.click();
-          }
-          if (++tries < 12) setTimeout(step, 700);
-        })();
-      })();
-      return new Promise(function(r){ setTimeout(function(){
-        var d = document.getElementById('routeDate');
-        if (d) { d.value = ${JSON.stringify(cDay)}; d.dispatchEvent(new Event('change')); }
-        setTimeout(function(){ r(1); }, 3000);
-      }, 800); });
-    })()`);
+    /* Open the day on the real page and land on the plan. The plan envelope read
+       here is the one APPROVE & SEND posts back after the ordinary work below. */
+    ok('the concurrent day opens with its plan', await openDay(cDay));
 
     /* THE ORDINARY WORK, while the plan sits on screen. */
     const ackR = await api('/api/operator/orders/' + ackTarget.data.order_id + '/acknowledge', {
@@ -783,34 +768,43 @@ try {
         assignments: [{ driver_id: 'x', stops: [{ order_id: 'y' }] }] } });
     ok('a tampered approval was refused meanwhile (REJECTED receipt written)',
       tamper.status === 400);
-    const otherDay = new Date(stamp + (74000 + (stamp % 1200)) * 86400000).toISOString().slice(0, 10);
+    const otherDay = FLOW_DAYS[7];
     const availR = await api('/api/operator/availability', {
       body: { date: otherDay, driver_id: cDrv.data.driver_id, response: 'YES' } });
     ok('availability changed for ANOTHER day meanwhile', availR.status === 200);
 
+    /* 5.0H.81D: APPROVE & SEND lives in REVIEW. Opening REVIEW for the same date reuses the envelope read before the ordinary work (renderReview only re-reads a missing or other-day plan), so this still proves ordinary work does not force a replan. */
+    ok('review opens on the plan read before the ordinary work', await openReview());
+
     /* Now press the real button. */
     const pressed = await chrome.eval(`(function(){
       var cb = document.getElementById('orderChecked'); if (cb) cb.checked = true;
-      var btn = document.querySelector('[data-act="approve-all"]');
-      if (!btn) return Promise.resolve(JSON.stringify({ why: 'no button' }));
+      var btn = document.querySelector('#reviewBar [data-act="approve-all"]');
+      if (!btn) return Promise.resolve(JSON.stringify({ why: 'no APPROVE & SEND in #reviewBar',
+        bar: ((document.getElementById('reviewBar')||{}).textContent||'').slice(0,160) }));
       btn.click();
       return new Promise(function(r){ setTimeout(function(){
-        var p = document.querySelector('.float-panel') || document.getElementById('opSheet');
-        var yes = p && Array.prototype.filter.call(p.querySelectorAll('button'),
-          function(b){ return /YES|APPROVE/i.test(b.textContent); })[0];
+        var yes = document.querySelector('.float-panel [data-yes]');
         if (yes) yes.click();
-        setTimeout(function(){
+        var t0 = Date.now();
+        (function poll(){
           var main = document.getElementById('main').textContent;
+          var bar = (document.getElementById('reviewBar')||{}).textContent || '';
+          var done = /Sent/.test(bar) || /REPLAN REQUIRED/i.test(main);
+          if (!done && Date.now() - t0 < 30000) return void setTimeout(poll, 400);
           r(JSON.stringify({
+            sawConfirm: !!yes,
             replanShown: /REPLAN REQUIRED/i.test(main),
-            approvedShown: /APPROVED|ALREADY APPROVED/i.test(main)
+            approvedShown: /Sent — the drivers have version \\d+\\./.test(bar),
+            bar: bar.replace(/\\s+/g,' ').slice(0, 120)
           }));
-        }, 4000);
+        })();
       }, 1200); });
     })()`);
     const pr = JSON.parse(pressed);
     ok('no REPLAN REQUIRED appeared for ordinary work', pr.replanShown === false, pr);
-    ok('the day approved on the first press', pr.approvedShown === true, pr);
+    /* 5.0H.81D: "APPROVED" in the page text became the review bar's "Sent — the drivers have version N."; the server check follows. */
+    ok('the day approved on the first press', pr.sawConfirm === true && pr.approvedShown === true, pr);
     const committed = await api('/api/operator/routes?date=' + cDay);
     ok('and the route is real on the server',
       ((committed.data.routes || [])[0] || {}).status === 'APPROVED');
@@ -995,7 +989,7 @@ try {
      (5.0H.11, Gate 5). This is the founding case: a real order for a
      date, visible exactly once, with the day blocker stated separately.
      ====================================================================== */
-  console.log('\n== flow 7: eligibility board + MOVE TO THIS DATE ==');
+  console.log('\n== flow 7: an order for another day, and MOVE TO THIS DAY ==');
   {
     /* THE WAYNE SHAPE, EXACTLY (5.0H.12).
 
@@ -1003,105 +997,96 @@ try {
        accepted driver availability — the state in which 5.0H.9 showed the
        Operator an empty screen. It needs its own date: `day` above now has an
        accepted driver with an evidenced truck, so it has no day blockers and
-       could not prove the thing this flow exists to prove. */
+       could not prove the thing this flow exists to prove.
+
+       5.0H.81D: the eligibility board (#eligCard) is gone. Normal orders
+       disappear into the plan; exceptions are items in Needs attention
+       (#wsAttn). So this now proves: the order dated for another day is ONE
+       attention item with MOVE TO THIS DAY; the move is confirmed and lands on
+       the server once; afterwards it is no longer an exception, the plan region
+       counts it as booked, and the server holds it in exactly one category. */
     const wayneName = 'ZZ Wayne Browser ' + Date.now();
-    const wayneDay = new Date(Date.parse(day) + 21 * 86400000).toISOString().slice(0, 10);
-    const otherDay = new Date(Date.parse(day) + 28 * 86400000).toISOString().slice(0, 10);
+    const wayneDay = FLOW_DAYS[3];
+    const otherDay = FLOW_DAYS[4];
+    const catsOf = (env, id) => Object.entries((env && env.eligibility && env.eligibility.categories) || {})
+      .filter(([, rows]) => (rows || []).some((o) => o.order_id === id)).map(([k]) => k);
     const made = await api('/api/operator/orders', { body: {
       source_type: 'MANUAL', source_key: 'browser-wayne-' + Date.now(),
       customer_name: wayneName, phone: '(555) 914-' + String(Date.now()).slice(-4),
       address: '2 Turner Rd', service: 'STACKED',
-      requested_date: otherDay, source_timestamp: new Date().toISOString(),
+      /* 5.0H.81D: an exception ABOUT THIS DAY — the customer asked for this
+         Saturday and the order is planned for another. An order nobody asked to
+         have on this day belongs on ORDERS, not in this day's attention list
+         (the whole order book appeared here in screenshot loop 1). */
+      requested_date: wayneDay, planned_date: otherDay, source_timestamp: new Date().toISOString(),
       items: [{ package: 'JUNIOR', quantity: 2 }]
     } });
     const wayneId = made.data && made.data.order_id;
     ok('an order exists, dated for another day', !!wayneId, made.data);
 
     await chrome.goto(API + '/operator/');
-    const board = JSON.parse(await chrome.eval(`(function(){
+    await chrome.eval(`(function(){
       var pc=document.getElementById('pinCard');
       if (pc && !pc.hidden) { document.getElementById('pinInput').value='3131';
         document.getElementById('pinBtn').click(); }
-      return new Promise(function(r){setTimeout(function(){
-        (function(){
-        /* THE DAY HANGS OFF TODAY'S STAGE CARD SINCE 5.0H.36.
-
-           Getting there can take two renders — Today has to load before its
-           stage card exists — so this keeps trying until the day view's date
-           control is actually on screen. The old one-shot tab click could not
-           fail; this one can, so it says so rather than hanging. */
-        window.__onDay = false;
-        var tries = 0;
-        (function step(){
-          if (document.getElementById('routeDate')) { window.__onDay = true; return; }
-          var s = document.querySelector('[data-act="stage-go"]');
-          if (s) s.click();
-          else {
-            var home = document.querySelector('.tab[data-screen="today"]');
-            if (home) home.click();
-          }
-          if (++tries < 12) setTimeout(step, 700);
-        })();
-      })();
-        setTimeout(function(){
-        (function setDate(n){
-          var d = document.getElementById('routeDate');
-          if (!d) { if (n < 14) return void setTimeout(function(){ setDate(n+1); }, 600); return; }
-          d.value = ${JSON.stringify(wayneDay)};
-          d.dispatchEvent(new Event('change'));
-        })(0);
-        setTimeout(function(){
-          var body = document.getElementById('eligBody');
-          var text = body ? body.textContent : '';
-          var name = ${JSON.stringify(wayneName)};
-          var rows = Array.prototype.filter.call(
-            document.querySelectorAll('#eligBody .eligrow'),
-            function(n){ return n.textContent.indexOf(name) !== -1; });
-          r(JSON.stringify({
-            present: !!body,
-            appearances: rows.length,
-            rowText: rows.length ? rows[0].textContent : '',
-            /* The category is the SECTION heading the row sits in — that is
-               where a person reads it, so that is what is asserted. */
-            section: rows.length && rows[0].closest('.eligsec')
-              ? rows[0].closest('.eligsec').querySelector('h3').textContent : '',
-            hasMove: rows.length ? !!rows[0].querySelector('[data-act="order-move"]') : false,
-            blockers: document.querySelectorAll('#eligBody .blocker').length,
-            blockerText: (document.querySelector('#eligBody .blocker')||{}).textContent || '',
-            saysExactlyOnce: /appears exactly once/.test(text)
-          }));
-        }, 3500);
-        }, 900);
-      }, 1800);});
+      return new Promise(function(r){setTimeout(function(){ r(1); }, 1800);});
+    })()`);
+    ok('the selected day opens on the workspace', await openDay(wayneDay));
+    const nameIn = (sel) => `Array.prototype.filter.call(document.querySelectorAll(${JSON.stringify(sel)}),
+      function(n){ return n.textContent.indexOf(${JSON.stringify(wayneName)}) !== -1; })`;
+    await waitFor(`${nameIn('#wsAttn .attn-item')}.length > 0`, 30000);
+    const envBefore = await planOf(wayneDay);
+    const srvRow = ((envBefore && envBefore.eligibility && envBefore.eligibility.categories &&
+      envBefore.eligibility.categories.ON_ANOTHER_DATE) || []).find((o) => o.order_id === wayneId) || null;
+    const board = JSON.parse(await chrome.eval(`(function(){
+      var region = document.getElementById('attnRegion');
+      var items = ${nameIn('#wsAttn .attn-item')};
+      var first = items[0];
+      var move = first ? first.querySelector('[data-act="order-move"]') : null;
+      return JSON.stringify({
+        present: !!region && !region.hidden,
+        appearances: items.length,
+        inPlan: ((document.getElementById('wsPlan')||{}).textContent||'').indexOf(${JSON.stringify(wayneName)}) !== -1,
+        inAvail: ((document.getElementById('wsAvail')||{}).textContent||'').indexOf(${JSON.stringify(wayneName)}) !== -1,
+        rowText: first ? first.textContent : '',
+        title: first && first.querySelector('strong') ? first.querySelector('strong').textContent : '',
+        moveId: move ? move.getAttribute('data-id') : null,
+        moveLabel: move ? move.textContent.trim() : ''
+      });
     })()`));
-    ok('ROUTES renders an eligibility board', board.present, board);
-    eq('the order appears EXACTLY once', board.appearances, 1);
-    ok('under a plain-English category heading',
-      /Wants a different date/.test(board.section), board.section);
+    /* 5.0H.81D: #eligCard is gone; an order that is an exception appears in Needs attention (#attnRegion). */
+    ok('ROUTES renders the exception in Needs attention', board.present, board);
+    /* 5.0H.81D: exactly once across the whole workspace — attention, plan and availability regions. */
+    eq('the order appears EXACTLY once',
+      board.appearances + (board.inPlan ? 1 : 0) + (board.inAvail ? 1 : 0), 1);
+    /* 5.0H.81D: the "Wants a different date" section heading became the item's own title, "<customer> is dated for <date>", drawn from the server's ON_ANOTHER_DATE row. */
+    ok('under a plain-English statement of what is wrong, from the server\'s category',
+      !!srvRow && board.title === wayneName + ' is dated for ' + (srvRow.other_date || 'another day'),
+      { title: board.title, srvRow });
+    /* 5.0H.81D: NO EQUIVALENT — the attention item names the customer and the date only; package lines are not drawn for an order outside a plan anywhere on the workspace. Kept unchanged (expected to FAIL) and reported. */
     ok('and the row carries its package lines, not the word MIXED',
       /JUNIOR/i.test(board.rowText) && !/\bMIXED\b/.test(board.rowText),
       board.rowText.slice(0, 250));
-    ok('day blockers are rendered separately from the orders',
-      board.blockers >= 1, { blockers: board.blockers, text: board.blockerText.slice(0, 160) });
-    ok('and the board states the exactly-once rule', board.saysExactlyOnce);
-    ok('the row offers MOVE TO THIS DATE', board.hasMove);
-    artifacts.push(await chrome.screenshot('flow7-eligibility-board'));
+    /* 5.0H.81D: the board's "appears exactly once" sentence is gone; the rule is asserted where it is enforced — the server's eligibility holds the order in exactly one category. */
+    eq('and the server holds the order in exactly one category', JSON.stringify(catsOf(envBefore, wayneId)), JSON.stringify(['ON_ANOTHER_DATE']));
+    /* 5.0H.81D: MOVE TO THIS DATE became [data-act="order-move"] "MOVE TO THIS DAY" on the attention item. */
+    ok('the row offers MOVE TO THIS DAY, for this order',
+      board.moveId === wayneId && /MOVE TO THIS DAY/.test(board.moveLabel), board);
+    artifacts.push(await chrome.screenshot('flow7-needs-attention'));
 
     /* Tap MOVE, confirm in the app's own dialog. */
-    const moved = JSON.parse(await chrome.eval(`(function(){
-      var name = ${JSON.stringify(wayneName)};
-      var rows = Array.prototype.filter.call(
-        document.querySelectorAll('#eligBody .eligrow'),
-        function(n){ return n.textContent.indexOf(name) !== -1; });
-      rows[0].querySelector('[data-act="order-move"]').click();
-      return new Promise(function(r){setTimeout(function(){
-        var yes = document.querySelector('.float-panel [data-yes]');
-        var sawDialog = !!yes;
-        if (yes) yes.click();
-        setTimeout(function(){ r(JSON.stringify({ sawDialog: sawDialog })); }, 3000);
-      }, 900);});
-    })()`));
-    ok('moving asks for confirmation first', moved.sawDialog);
+    await chrome.eval(`(function(){
+      var items = ${nameIn('#wsAttn .attn-item')};
+      var b = items[0] && items[0].querySelector('[data-act="order-move"]');
+      if (b) b.click(); return !!b; })()`);
+    const sawDialog = await waitFor(`document.querySelector('.float-panel [data-yes]')`, 15000);
+    ok('moving asks for confirmation first', sawDialog);
+    await clickSel('.float-panel [data-yes]');
+    for (let i = 0; i < 40; i++) {
+      const o = await api('/api/operator/orders/' + wayneId);
+      if (o.data && o.data.order && o.data.order.planned_date === wayneDay) break;
+      await wait(400);
+    }
 
     const after = await api('/api/operator/orders/' + wayneId);
     eq('the order is now planned for the selected date',
@@ -1119,26 +1104,34 @@ try {
       .filter(function(c){ return c.field === 'planned_date'; });
     eq('still exactly one planned_date change row', hist2.length, 1);
 
+    await chrome.eval(`(function(){ var d=document.getElementById('routeDate');
+      if (d) d.dispatchEvent(new Event('change')); return 1; })()`);
+    await waitFor(`${nameIn('#wsAttn .attn-item')}.length === 0 && /NEED A DRIVER/.test((document.getElementById('wsPlan')||{}).textContent||'')`, 30000);
+    const envAfter = await planOf(wayneDay);
     const reloaded = JSON.parse(await chrome.eval(`(function(){
-      return new Promise(function(r){setTimeout(function(){
-        var d=document.getElementById('routeDate');
-        d.dispatchEvent(new Event('change'));
-        setTimeout(function(){
-          var name = ${JSON.stringify(wayneName)};
-          var rows = Array.prototype.filter.call(
-            document.querySelectorAll('#eligBody .eligrow'),
-            function(n){ return n.textContent.indexOf(name) !== -1; });
-          r(JSON.stringify({ appearances: rows.length,
-            text: rows.length ? rows[0].textContent : '',
-            section: rows.length && rows[0].closest('.eligsec')
-              ? rows[0].closest('.eligsec').querySelector('h3').textContent : '' }));
-        }, 3500);
-      }, 500);});
+      var vis=function(n){ var r=n.getBoundingClientRect(); return n.offsetParent!==null && r.width>2 && r.height>2; };
+      return JSON.stringify({
+        appearances: ${nameIn('#wsAttn .attn-item')}.length,
+        plan: ((document.getElementById('wsPlan')||{}).textContent||'').replace(/\\s+/g,' '),
+        primary: [].slice.call(document.querySelectorAll('#main .btn--primary')).filter(vis)
+          .map(function(b){ return (b.textContent||'').replace(/\\s+/g,' ').trim(); })
+      });
     })()`));
-    eq('after refreshing it is still visible exactly once', reloaded.appearances, 1);
-    ok('now under a ready heading, not duplicated',
-      /Ready for this date|Already on a route/.test(reloaded.section),
-      { section: reloaded.section, row: reloaded.text.slice(0, 160) });
+    /* 5.0H.81D: a ready order disappears into the plan — after the move it is no longer an exception on screen, and the plan region counts it as the day's one booked delivery. */
+    eq('after refreshing it is no longer shown as an exception', reloaded.appearances, 0);
+    ok('  and the plan region counts it as booked, once',
+      /1 delivery booked/.test(reloaded.plan), reloaded.plan.slice(0, 200));
+    /* 5.0H.81D: the "Ready for this date" heading became the server's category, checked for exactly one. */
+    ok('now in a ready category on the server, not duplicated',
+      /^\["(READY_FOR_THIS_DATE|ALREADY_ON_THIS_DATE)"\]$/.test(JSON.stringify(catsOf(envAfter, wayneId))),
+      catsOf(envAfter, wayneId));
+    /* 5.0H.81D: `.blocker` rows are gone. With nobody YES, the blocker is the plan region's NEED A DRIVER and the one primary action UPDATE AVAILABILITY — separate from the orders — backed by the server's day_blockers. */
+    ok('day blockers are rendered separately from the orders',
+      (((envAfter && envAfter.eligibility) || {}).day_blockers || []).length >= 1 &&
+        /NEED A DRIVER/.test(reloaded.plan) &&
+        JSON.stringify(reloaded.primary) === JSON.stringify(['UPDATE AVAILABILITY']),
+      { blockers: (((envAfter && envAfter.eligibility) || {}).day_blockers || []).length,
+        plan: reloaded.plan.slice(0, 160), primary: reloaded.primary });
     artifacts.push(await chrome.screenshot('flow7-after-move'));
   }
 
@@ -1476,8 +1469,7 @@ try {
 {
   console.log('\n== FLOW 10: this day\'s money on ROUTES ==');
   const tag = String(Date.now());
-  const day = new Date(Date.now() + 86400000 * (3600 + (Date.now() % 200)))
-    .toISOString().slice(0, 10);
+  const day = FLOW_DAYS[8];
 
   /* One order with a driver and a measured truck, one with nobody — so the card
      has both a real figure and a real risk to show. */
@@ -1544,29 +1536,23 @@ try {
     entered === 'PIN' || entered === 'ENROLLED' || entered === 'ALREADY_OPEN', { entered });
   await new Promise((r) => setTimeout(r, 1200));
 
+  /* 5.0H.81D: the day's money card (#moneyCard) left the planning screen; the contract moves it to the MONEY tab. The day is selected on the workspace (MONEY reads state.routeDate), then MONEY is opened and its whole screen is read.
+     The day's money card was restored on the MONEY tab (renderMoney → loadDayEconomics, #dayMoneyCard), so these assertions run against MONEY. */
+  ok('the day opens on the workspace', await openDay(day));
   const opened = await chrome.eval(`(function(){
-    var t = document.querySelector('[data-act="stage-go"]') ||
-            document.querySelector('.tab[data-screen="routes"]');
-    if (!t) return 'NO_ROUTES_TAB';
+    var t = document.querySelector('.tab[data-screen="money"]');
+    if (!t) return 'NO_MONEY_TAB';
     t.click();
     return 'CLICKED'; })()`);
-  eq('the ROUTES tab is reachable', opened, 'CLICKED');
+  eq('the MONEY tab is reachable', opened, 'CLICKED');
+  await waitFor(`document.getElementById('moneyBody') && !/Loading/.test(document.getElementById('moneyBody').textContent)`, 20000);
   await new Promise((r) => setTimeout(r, 1500));
 
-  const dated = await chrome.eval(`(function(){
-    var d = document.getElementById('routeDate');
-    if (!d) return 'NO_DATE_INPUT';
-    d.value = ${JSON.stringify(day)};
-    d.dispatchEvent(new Event('change'));
-    return 'SET'; })()`);
-  eq('the route date control accepts this day', dated, 'SET');
-  await new Promise((r) => setTimeout(r, 4500));
-
   const card = JSON.parse(await chrome.eval(`(function(){
-    var body = document.getElementById('moneyBody');
+    var body = document.getElementById('main');
     var text = body ? body.textContent : '';
     return JSON.stringify({
-      present: !!body,
+      present: /Revenue at risk|Scheduled/.test(text),
       scheduled: /Scheduled/.test(text),
       atRiskHeading: /Revenue at risk/.test(text),
       /* The unassigned customer, by name, with dollars and a repair. */
@@ -1585,7 +1571,9 @@ try {
       /* The label, and the disclaimer, both on the screen. */
       wageLabel: /Revenue after estimated Driver wages/.test(text),
       notProfit: /This is not profit/i.test(text),
-      noProfitClaim: !/\\bprofit\\b/i.test(text.replace(/not profit/gi, '')),
+      /* 5.0H.81D: the day's money card now lives on MONEY beside back office, which
+         rightly says it "does not compute profit". The rule is about THIS card. */
+      noProfitClaim: !/\\bprofit\\b/i.test(((document.getElementById('dayMoneyCard')||{}).textContent||'').replace(/not profit/gi, '')) && !!document.getElementById('dayMoneyCard'),
       wagesRefused: /NOT MEASURED YET/.test(text),
       byDriver: /ZZ Money Driver/.test(text),
       oneLoadPill: /ONE LOAD/.test(text),
@@ -1595,7 +1583,7 @@ try {
     });
   })()`));
 
-  ok('ROUTES renders a money card', card.present, card);
+  ok('MONEY renders this day\'s money card', card.present, card);
   ok('  with the scheduled figure', card.scheduled, card);
   ok('  and dollar amounts', card.hasDollars, card);
   ok('  a REVENUE AT RISK section', card.atRiskHeading, card);

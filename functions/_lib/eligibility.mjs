@@ -75,6 +75,9 @@ export async function categorizeOrders(db, date, { includeClosed = false } = {})
       customer_name: o.customer_name,
       order_status: o.order_status,
       effective_date: o.effective_date,
+      /* The day the customer asked for, so a screen about one Saturday can show
+         only the orders somebody wanted on it (5.0H.81D). */
+      requested_date: o.requested_date || null,
       items_summary: o.items_summary || o.package || null,
       expected_home: o.expected_home,
       preferred_driver_id: o.preferred_driver_id || null

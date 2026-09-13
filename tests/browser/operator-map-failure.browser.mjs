@@ -17,6 +17,7 @@
  *   node tests/browser/operator-map-failure.browser.mjs */
 
 import { Chrome } from './_chrome.mjs';
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -42,9 +43,9 @@ if (health.status !== 200) {
 }
 
 const stamp = Date.now();
-const RUN_BLOCK = (((stamp % 100000) * 7919) % 4000);
-const rough = new Date(stamp + 86400000 * (7400 + 16 * RUN_BLOCK));
-const day = new Date(rough.getTime() + ((6 - rough.getUTCDay() + 7) % 7) * 86400000).toISOString().slice(0, 10);
+/* 5.0H.81D: the Saturday is proved empty by tests/fixture-day.mjs rather than
+   picked with a hand-rolled RUN_BLOCK offset. */
+const [day] = await emptyDays((p) => api(p).then((r) => r.data), { seed: 7400 });
 
 const d = await api('/api/operator/drivers', { body: { display_name: 'ZZ Map Fail ' + stamp,
   phone: '(555) 761-' + String(stamp).slice(-4), training_status: 'READY', driver_tier: 1, issue_device: true } });
@@ -59,12 +60,43 @@ for (let i = 0; i < 3; i++) {
     source_timestamp: new Date().toISOString(), items: [{ package: 'SOPHOMORE', quantity: 1 }] } });
   ids.push(o.data.order_id);
 }
+/* Backend setup only: the screen no longer requests a plan (5.0H.81D, the plan
+   is read), but the endpoint still exists and this keeps the fixture identical. */
 await api('/api/operator/suggest-assignments', { body: { date: day, write_key: 'mf_' + stamp } });
 await api('/api/operator/test-geocode', { body: { date: day, order_ids: ids } });
 
 const chrome = await Chrome.launch('tests/browser/artifacts');
 if (!chrome) { console.log('\nNOT RUN — no Chrome'); console.log('\nPASSED 0   FAILED 0   NOT RUN 1'); process.exit(0); }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* THE DAY WORKSPACE (5.0H.81D) — the helpers of
+   tests/browser/day-workspace.browser.mjs. */
+async function waitFor(cond, ms = 20000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (await chrome.eval(`(function(){ try { return !!(${cond}); } catch (e) { return false; } })()`)) return true;
+    await wait(300);
+  }
+  return false;
+}
+async function openDay(date) {
+  await chrome.eval(`(function(){var s=document.querySelector('[data-act="close-review"]');if(s)s.click();return 1;})()`);
+  await wait(300);
+  await chrome.eval(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s){s.click();return 1}
+    var h=document.querySelector('.tab[data-screen="today"]');if(h)h.click();return 2;})()`);
+  await wait(2200);
+  await chrome.eval(`(function(){if(document.getElementById('routeDate'))return 0;
+    var s=document.querySelector('[data-act="stage-go"]')||document.querySelector('[data-act="go-routes"]');if(s)s.click();return 1;})()`);
+  await waitFor(`document.getElementById('routeDate')`, 10000);
+  await chrome.eval(`(function(){var d=document.getElementById('routeDate');if(!d)return 0;d.value=${JSON.stringify(date)};d.dispatchEvent(new Event('change'));return 1;})()`);
+  /* THIS DAY'S OWN ANSWER: the previous day's plan stays on screen for a moment after the
+     date changes, so waiting for "a plan" can act on the wrong day (screenshot loop 1). */
+  return waitFor(`document.getElementById('planRegion') && document.getElementById('planRegion').getAttribute('data-for-date') === ${JSON.stringify(date)} && document.getElementById('availRegion') && document.getElementById('availRegion').getAttribute('data-for-date') === ${JSON.stringify(date)} && document.querySelector('#wsPlan .plan-driver, #wsPlan .plan-big') && document.querySelector('#wsAvail .avl-counts')`, 30000);
+}
+async function openReview() {
+  await chrome.eval(`(function(){var b=document.querySelector('[data-act="open-review"]');if(b&&!b.disabled)b.click();return 1;})()`);
+  return waitFor(`document.querySelector('#reviewRoutes .route, #reviewRoutes .plan-big')`, 30000);
+}
 
 /* THE FAILURE: the Maps script never arrives. */
 await chrome.send('Network.enable');
@@ -80,12 +112,10 @@ await chrome.eval(`(function(){var e=document.getElementById('enrollCard');
   document.getElementById('secretInput').value=${JSON.stringify(ADMIN)};
   document.getElementById('enrollBtn').click();}})()`);
 await wait(3200);
-await chrome.eval(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s){s.click();return;}
-  var h=document.querySelector('.tab[data-screen="today"]');if(h)h.click();})()`);
-await wait(2000);
-await chrome.eval(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s)s.click();})()`);
-await wait(1500);
-await chrome.eval(`(function(){var x=document.getElementById('routeDate');if(x){x.value=${JSON.stringify(day)};x.dispatchEvent(new Event('change'));}})()`);
+const dayOpened = await openDay(day);
+/* 5.0H.81D: the map is no longer on the planning screen; it is REVIEW → MAP ([data-act="review-map"]). */
+const reviewOpened = dayOpened && await openReview();
+await chrome.eval(`(function(){var b=document.querySelector('[data-act="review-map"]');if(b)b.click();return !!b;})()`);
 
 let state = '';
 for (let i = 0; i < 40; i++) {
@@ -98,6 +128,8 @@ const mapText = String(await chrome.eval(`((document.getElementById('mapBody')||
 const config = await api('/api/operator/route-map?date=' + day);
 
 console.log('\n== the street map cannot load ==');
+ok('the day opens, and its review, with MAP pressed', dayOpened === true && reviewOpened === true,
+   { dayOpened, reviewOpened });
 ok('the server offered a Google basemap (a key is configured here)',
    config.data && config.data.basemap && config.data.basemap.mode === 'GOOGLE', config.data && config.data.basemap && config.data.basemap.mode);
 ok('and with the script blocked the card says so in one line',
@@ -107,11 +139,45 @@ ok('  and without an essay', mapText.length < 220, mapText.length);
 ok('  no dashed schematic, no straight lines', !/order of the visits|dashed/i.test(mapText));
 
 console.log('\n== and nothing else cares ==');
-const cards = String(await chrome.eval(`((document.getElementById('byDriverBody')||{}).innerText||'').replace(/\\s+/g,' ')`));
-ok('the route list is still there', /expected paid time/.test(cards), cards.slice(0, 120));
-ok('  with every customer on it', ids.length === 3 && /ZZ MapFail 0/.test(cards) && /ZZ MapFail 2/.test(cards));
-const sendBtn = await chrome.eval(`!!document.querySelector('[data-act="approve-all"]')`);
-ok('  and the day can still be approved and sent', sendBtn === true, sendBtn);
+const planEnv = (await api('/api/operator/plan?date=' + day)).data;
+const shown = JSON.parse(String(await chrome.eval(`(function(){ return JSON.stringify({
+  routes: [].slice.call(document.querySelectorAll('#reviewRoutes .route')).map(function(s){ return s.getAttribute('data-route'); }),
+  stops: [].slice.call(document.querySelectorAll('#reviewRoutes .ev--stop')).map(function(s){ return s.getAttribute('data-stop'); }),
+  text: ((document.getElementById('reviewRoutes')||{}).innerText||'').replace(/\\s+/g,' '),
+  details: ((document.getElementById('reviewDetailsBody')||{}).textContent||'').replace(/\\s+/g,' ') }); })()`)));
+const planDrivers = ((planEnv && planEnv.plan && planEnv.plan.assignments) || []).map((a) => a.driver_id).sort();
+/* 5.0H.81D: the driver-by-driver card (#byDriverBody, "expected paid time") became REVIEW's #reviewRoutes (one section per plan driver) with the paid-time figure in #reviewDetailsBody; the routes drawn must be the server plan's. */
+ok('the route list is still there',
+   planDrivers.length === 1 && JSON.stringify(shown.routes.slice().sort()) === JSON.stringify(planDrivers) &&
+     /paid driver time/.test(shown.details),
+   { routes: shown.routes, planDrivers, details: shown.details.slice(0, 120) });
+/* 5.0H.81D: every customer is on the review's stops — by the server's order id and by name. */
+ok('  with every customer on it',
+   ids.length === 3 && ids.every((id) => shown.stops.indexOf(id) !== -1) &&
+     /ZZ MapFail 0/.test(shown.text) && /ZZ MapFail 2/.test(shown.text),
+   { ids, stops: shown.stops });
+/* 5.0H.81D: proved by SENDING with the map still unavailable — APPROVE & SEND in #reviewBar, confirm [data-yes], "Sent — the drivers have version N." — and the server records the day as approved; the button merely existing is no longer the evidence. */
+const sendResult = JSON.parse(String(await chrome.eval(`(function(){
+  var cb=document.getElementById('orderChecked'); if (cb) cb.checked = true;
+  var b=document.querySelector('#reviewBar [data-act="approve-all"]');
+  if (!b) return JSON.stringify({ pressed: false, bar: ((document.getElementById('reviewBar')||{}).textContent||'').slice(0,160) });
+  b.click();
+  return new Promise(function(r){ setTimeout(function(){
+    var y=document.querySelector('.float-panel [data-yes]'); if (y) y.click();
+    var t0=Date.now();
+    (function poll(){
+      var bar=(document.getElementById('reviewBar')||{}).textContent||'';
+      if (!/Sent/.test(bar) && Date.now()-t0 < 30000) return void setTimeout(poll, 400);
+      r(JSON.stringify({ pressed: true, confirmed: !!y, bar: bar.replace(/\\s+/g,' ').slice(0,120),
+        map: document.body.getAttribute('data-hsf-map')||'' }));
+    })();
+  }, 1000); });
+})()`)));
+const sentEnv = (await api('/api/operator/plan?date=' + day)).data;
+ok('  and the day can still be approved and sent',
+   sendResult.pressed === true && sendResult.confirmed === true &&
+     /Sent — the drivers have version \d+\./.test(sendResult.bar) && !!sentEnv && sentEnv.day_approved === true,
+   { sendResult, day_approved: sentEnv && sentEnv.day_approved });
 ok('  because the map failing is not the route failing',
    config.data && config.data.drivers && config.data.drivers.length === 1);
 

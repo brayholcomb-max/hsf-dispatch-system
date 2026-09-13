@@ -20,10 +20,26 @@
  * NOTHING HERE SENDS ANYTHING. No route is approved, no driver is told, no
  * customer is texted. It changes the plan Lyle is looking at, and nothing else.
  *
- *   GET  ?date=YYYY-MM-DD                          -> the live pins for that day
- *   POST { date, order_id, action: 'FIRST', reason? } -> put this delivery first
- *   POST { date, order_id, action: 'UNPIN' }          -> remove one pin
- *   POST { date, action: 'RESET' }                    -> back to HSF's suggested order
+ *   GET  ?date=YYYY-MM-DD                                   -> the live decisions for that day
+ *   POST { date, order_id, action: 'FIRST', reason? }        -> put this delivery first
+ *   POST { date, order_id, action: 'ASSIGN', driver_id }     -> this delivery goes with that driver
+ *   POST { date, order_id, action: 'MOVE', after_order_id, driver_id? }
+ *                                                           -> put it straight after that stop
+ *                                                              (null = first), on that driver
+ *   POST { date, action: 'RESTORE', order_ids, rows }        -> put those decisions back (undo)
+ *   POST { date, order_id, action: 'UNPIN' }                 -> remove one decision
+ *   POST { date, action: 'RESET' }                           -> back to HSF's own plan
+ *
+ * 5.0H.81D — EVERY ROUTE EDIT IS A DECISION HERE. EARLIER, LATER, drag, "move to
+ * another driver" used to rewrite DRAFT rows the approval then overwrote, with
+ * no times, no loads and no promise check. Now each one is recorded against the
+ * day and the order, checked by planning the day with it BEFORE anything is
+ * written, and answered with its consequence — "+10 min · same number of loads
+ * · all customer promises still good" — and the exact undo.
+ *
+ * ABSOLUTE, SO A RETRY IS HARMLESS. Every body names the state it wants ("after
+ * that stop, on that driver"), never a relative step, so the safe Operator
+ * transport can resend a request whose reply was lost and nothing moves twice.
  */
 
 import { handler, ok, badRequest, fail, readJson, requireDb } from '../../_lib/http.mjs';
@@ -31,9 +47,17 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { dayWorld } from '../../_lib/day-inputs.mjs';
 import { recommendPlan } from '../../_lib/optimizer/adapter.mjs';
-import { loadRoutePins, planWithPins, PIN_FIRST, PIN_REASONS } from '../../_lib/route-pins.mjs';
+import { loadRoutePins, planWithPins, changeBetween,
+         PIN_FIRST, PIN_DRIVER, PIN_SEQUENCE, PIN_KINDS, PIN_REASONS } from '../../_lib/route-pins.mjs';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/* What a decision row is, as the client and the undo see it. */
+const rowOut = (r) => ({
+  order_id: r.order_id, kind: r.kind || PIN_FIRST, reason: r.reason || null,
+  target_driver_id: r.target_driver_id || null,
+  seq_rank: r.seq_rank === undefined || r.seq_rank === null ? null : Number(r.seq_rank)
+});
 
 export const onRequestGet = handler(async (context) => {
   const { denied } = await requireOperator(context); if (denied) return denied;
@@ -55,7 +79,7 @@ export const onRequestPost = handler(async (context) => {
   const who = (actor && actor.identity) || 'operator';
   const ts = nowIso();
 
-  /* ---- back to the suggestion ---- */
+  /* ---- back to HSF's own plan ---- */
   if (action === 'RESET') {
     const r = await db.prepare(
       `UPDATE route_order_pins SET removed_at = ?, removed_by = ?
@@ -68,10 +92,10 @@ export const onRequestPost = handler(async (context) => {
   }
 
   const orderId = String(body.order_id || '').trim();
-  if (!orderId) return badRequest('order_id is required');
 
-  /* ---- remove one pin ---- */
+  /* ---- remove one decision ---- */
   if (action === 'UNPIN') {
+    if (!orderId) return badRequest('order_id is required');
     const r = await db.prepare(
       `UPDATE route_order_pins SET removed_at = ?, removed_by = ?
         WHERE delivery_date = ? AND order_id = ? AND removed_at IS NULL`)
@@ -82,51 +106,188 @@ export const onRequestPost = handler(async (context) => {
     return ok({ date, order_id: orderId, removed });
   }
 
-  if (action !== PIN_FIRST) return badRequest('action must be FIRST, UNPIN or RESET');
+  if (![PIN_FIRST, 'ASSIGN', 'MOVE', 'RESTORE'].includes(action)) {
+    return badRequest('action must be FIRST, ASSIGN, MOVE, RESTORE, UNPIN or RESET');
+  }
+  if (action !== 'RESTORE' && !orderId) return badRequest('order_id is required');
 
-  const reason = PIN_REASONS.includes(String(body.reason || '').toUpperCase())
-    ? String(body.reason).toUpperCase() : 'OWNER_DECISION';
-
-  /* ---- is this delivery on this day at all? ---- */
+  /* ---- the day as it stands, and HSF's own plan for it ---- */
   const world = await dayWorld(db, context.env, date, {});
-  const onDay = (world.inputs.orders || []).some((o) => o.id === orderId);
-  if (!onDay) {
-    return badRequest('That delivery is not on this day, so it cannot go first on it.',
+  const onDay = (id) => (world.inputs.orders || []).some((o) => o.id === id);
+  if (action !== 'RESTORE' && !onDay(orderId)) {
+    return badRequest('That delivery is not on this day, so it cannot be arranged on it.',
       { pinned: false });
   }
-  if (world.pins.some((p) => p.order_id === orderId)) {
-    return ok({ date, order_id: orderId, pinned: true, already: true,
-                says: 'That delivery is already first.' });
+  const build = (extra) => world.buildFor(undefined, extra);
+  const recommend = (inp) => recommendPlan(inp, { judgements: world.judgements });
+  const rows = world.pins;
+  const suggested = recommend(build({}));
+  const current = planWithPins({ build, recommend, pins: rows, suggested });
+  const currentPlan = current.plan;
+
+  const holderIn = (plan, id) => {
+    for (const a of ((plan && plan.assignments) || [])) {
+      const i = (a.stops || []).findIndex((st) => st.order_id === id);
+      if (i >= 0) return { driver_id: a.driver_id, driver_name: a.driver_name, order: a.stops.map((st) => st.order_id), index: i };
+    }
+    return null;
+  };
+  const without = (ids) => { const s = new Set(ids); return rows.filter((r) => !s.has(r.order_id)); };
+  const drivingToday = (id) => (world.inputs.planDrivers || []).some((d) => d.id === id);
+
+  /* ---- plan it with the change, and only then write it ---- */
+  async function decide(candidate, affected, extra = {}) {
+    const result = planWithPins({ build, recommend, pins: candidate, suggested });
+    const conflict = (result.conflicts || []).find((c) => affected.includes(c.order_id));
+    if (conflict) return fail(409, 'PIN_CONFLICT', conflict.why, { pinned: false });
+    if (result.refused) {
+      return fail(409, 'PIN_REFUSED', result.refused.says,
+        { pinned: false, reason: result.refused.reason });
+    }
+    const kept = new Set(candidate.filter((r) => r.id).map((r) => r.id));
+    const removed = rows.filter((r) => !kept.has(r.id));
+    const inserts = candidate.filter((r) => !r.id);
+    const statements = [];
+    for (const r of removed) {
+      statements.push(db.prepare(
+        `UPDATE route_order_pins SET removed_at = ?, removed_by = ? WHERE id = ? AND removed_at IS NULL`)
+        .bind(ts, who, r.id));
+    }
+    for (const r of inserts) {
+      statements.push(db.prepare(
+        `INSERT INTO route_order_pins
+           (id, delivery_date, order_id, kind, reason, target_driver_id, seq_rank, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(newId('pin'), date, r.order_id, r.kind, r.reason || 'OWNER_DECISION',
+              r.target_driver_id || null,
+              r.seq_rank === undefined || r.seq_rank === null ? null : Number(r.seq_rank),
+              who, ts));
+    }
+    if (statements.length) await db.batch(statements);
+
+    const change = changeBetween(currentPlan, result.plan);
+    /* THE EXACT UNDO: put back precisely the decisions this replaced, for
+       precisely the deliveries it touched. Absolute, so it is safe to retry. */
+    const touched = [...new Set(removed.map((r) => r.order_id).concat(inserts.map((r) => r.order_id)))];
+    const undo = { action: 'RESTORE', order_ids: touched, rows: removed.map(rowOut) };
+    await audit(db, { actorType: 'OPERATOR', actorId: who,
+      action: action === PIN_FIRST ? 'ROUTE_PIN_FIRST' : 'ROUTE_DECISION_' + action,
+      entityType: action === 'RESTORE' ? 'delivery_date' : 'order',
+      entityId: action === 'RESTORE' ? date : orderId,
+      after: { date, inserted: inserts.map(rowOut), removed: removed.map(rowOut),
+               change: { paid_minutes_delta: change.paid_minutes_delta, reloads_delta: change.reloads_delta,
+                         promises_at_risk: change.promises_at_risk } } });
+    return ok({ date, order_id: orderId || null, applied: true, pinned: true, action,
+                change, cost: result.cost, versus_hsf: result.cost,
+                says: change.says, undo, decisions: candidate.map(rowOut), ...extra });
   }
 
-  /* ---- would it fit? Checked BEFORE anything is written ---- */
-  const candidate = world.pins.concat([{ order_id: orderId, kind: PIN_FIRST, reason }]);
-  const result = planWithPins({
-    build: (extra) => world.buildFor(undefined, extra),
-    recommend: (inp) => recommendPlan(inp, { judgements: world.judgements }),
-    pins: candidate
-  });
-
-  const conflict = (result.conflicts || []).find((c) => c.order_id === orderId);
-  if (conflict) {
-    return fail(409, 'PIN_CONFLICT', conflict.why, { pinned: false });
-  }
-  if (result.refused) {
-    return fail(409, 'PIN_REFUSED', result.refused.says,
-      { pinned: false, reason: result.refused.reason });
-  }
-  if (!(result.applied || []).includes(orderId)) {
-    return fail(409, 'PIN_REFUSED',
-      'That delivery is not on anybody’s route yet, so it cannot be put first.', { pinned: false });
+  /* ---- undo ---- */
+  if (action === 'RESTORE') {
+    const ids = Array.isArray(body.order_ids) ? body.order_ids.map(String) : [];
+    const back = (Array.isArray(body.rows) ? body.rows : [])
+      .filter((r) => r && r.order_id && PIN_KINDS.includes(String(r.kind || '').toUpperCase()))
+      .map((r) => ({ order_id: String(r.order_id), kind: String(r.kind).toUpperCase(),
+                     reason: PIN_REASONS.includes(String(r.reason || '').toUpperCase()) ? String(r.reason).toUpperCase() : 'OWNER_DECISION',
+                     target_driver_id: r.target_driver_id || null,
+                     seq_rank: r.seq_rank === undefined || r.seq_rank === null ? null : Number(r.seq_rank) }));
+    const all = [...new Set(ids.concat(back.map((r) => r.order_id)))];
+    if (!all.length) return badRequest('Nothing to put back.');
+    const same = JSON.stringify(rows.filter((r) => all.includes(r.order_id)).map(rowOut)
+      .sort((a, b) => a.order_id.localeCompare(b.order_id))) ===
+      JSON.stringify(back.slice().sort((a, b) => a.order_id.localeCompare(b.order_id)));
+    if (same) return ok({ date, applied: true, already: true, action, says: 'Already back how it was.' });
+    return decide(without(all).concat(back), all);
   }
 
-  await db.prepare(
-    `INSERT INTO route_order_pins (id, delivery_date, order_id, kind, reason, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .bind(newId('pin'), date, orderId, PIN_FIRST, reason, who, ts).run();
-  await audit(db, { actorType: 'OPERATOR', actorId: who, action: 'ROUTE_PIN_FIRST',
-    entityType: 'order', entityId: orderId, after: { date, reason, cost: result.cost } });
+  const here = holderIn(currentPlan, orderId);
 
-  return ok({ date, order_id: orderId, pinned: true, cost: result.cost,
-              says: result.cost && result.cost.says });
+  /* ---- this delivery with that driver ---- */
+  if (action === 'ASSIGN') {
+    const driverId = String(body.driver_id || '').trim();
+    if (!driverId) return badRequest('driver_id is required');
+    if (!drivingToday(driverId)) {
+      return fail(409, 'PIN_REFUSED', 'That driver is not driving this day.', { pinned: false, reason: 'DRIVER_NOT_ON_DAY' });
+    }
+    /* ALREADY TRUE IS NOT ALREADY DECIDED (probe finding). When HSF's plan happened
+       to have the delivery with that driver, this answered "Already with …" and
+       stored nothing — so the next edit re-planned the day and silently moved it
+       away. Lyle said where it goes; that is recorded whether or not it is already
+       so. Only an identical stored decision is "already". */
+    const sameDecision = rows.some((r) => r.order_id === orderId && r.kind === PIN_DRIVER &&
+      r.target_driver_id === driverId);
+    if (sameDecision) {
+      return ok({ date, order_id: orderId, applied: true, already: true, action,
+                  says: 'Already with ' + String((here && here.driver_name) || 'that driver').split(' ')[0] + '.' });
+    }
+    return decide(without([orderId]).concat([{ order_id: orderId, kind: PIN_DRIVER,
+      reason: 'OWNER_DECISION', target_driver_id: driverId }]), [orderId]);
+  }
+
+  /* ---- put it straight after that stop ---- */
+  const moveTo = (driverId, afterId) => {
+    const target = holderIn(currentPlan, afterId || '__none__');
+    const list = ((currentPlan.assignments || []).find((a) => a.driver_id === driverId) || { stops: [] })
+      .stops.map((st) => st.order_id).filter((id) => id !== orderId);
+    if (afterId && !list.includes(afterId)) return { error: true, target };
+    const at = afterId ? list.indexOf(afterId) + 1 : 0;
+    const next = list.slice(); next.splice(at, 0, orderId);
+    return { next };
+  };
+
+  if (action === 'MOVE' || action === PIN_FIRST) {
+    const reason = PIN_REASONS.includes(String(body.reason || '').toUpperCase())
+      ? String(body.reason).toUpperCase() : 'OWNER_DECISION';
+    const requestedDriver = String(body.driver_id || '').trim();
+    const driverId = requestedDriver || (here && here.driver_id) || '';
+    const afterId = action === PIN_FIRST ? null
+      : (body.after_order_id === null || body.after_order_id === undefined || body.after_order_id === ''
+          ? null : String(body.after_order_id));
+    if (afterId === orderId) return badRequest('A delivery cannot go after itself.');
+    if (!driverId) {
+      return fail(409, 'PIN_REFUSED',
+        'That delivery is not on anybody’s route yet, so it cannot be put first.', { pinned: false });
+    }
+    if (requestedDriver && !drivingToday(requestedDriver)) {
+      return fail(409, 'PIN_REFUSED', 'That driver is not driving this day.', { pinned: false, reason: 'DRIVER_NOT_ON_DAY' });
+    }
+
+    const sequenced = rows.some((r) => (r.kind === PIN_SEQUENCE) && r.target_driver_id === driverId);
+
+    /* A PLAIN "FIRST" STAYS A FIRST PIN — the 5.0H.79F decision, unchanged —
+       unless Lyle has already arranged that driver's order, in which case
+       first is simply the top of his arrangement. */
+    if (action === PIN_FIRST && !sequenced && !requestedDriver) {
+      if (rows.some((p) => p.order_id === orderId && (p.kind || PIN_FIRST) === PIN_FIRST)) {
+        return ok({ date, order_id: orderId, pinned: true, already: true, applied: true, action,
+                    says: 'That delivery is already first.' });
+      }
+      return decide(without([orderId]).concat([{ order_id: orderId, kind: PIN_FIRST, reason }]), [orderId]);
+    }
+
+    const placed = moveTo(driverId, afterId);
+    if (placed.error) {
+      return fail(409, 'PIN_REFUSED',
+        'The stop to put it after is not on that route any more. Refresh and try again.', { pinned: false });
+    }
+    /* Same rule as ASSIGN: "already in that place" only when Lyle's arrangement of
+       that route is ALREADY RECORDED in exactly this order — not when HSF's plan
+       merely happens to match it. */
+    const recorded = placed.next.every((id, i) => rows.some((r) => r.order_id === id &&
+      r.kind === PIN_SEQUENCE && r.target_driver_id === driverId && Number(r.seq_rank) === i));
+    if (recorded && here && here.driver_id === driverId &&
+        JSON.stringify(here.order) === JSON.stringify(placed.next)) {
+      return ok({ date, order_id: orderId, applied: true, already: true, action,
+                  says: action === PIN_FIRST ? 'That delivery is already first.' : 'Already in that place.' });
+    }
+    /* THE WHOLE ORDER OF THAT DRIVER'S DAY BECOMES LYLE'S. A reorder is a
+       statement about every stop's position relative to the others, so every
+       stop on that route is recorded in the new order; the loads, the reload
+       and the times are recomputed from it. */
+    const seqRows = placed.next.map((id, i) => ({ order_id: id, kind: PIN_SEQUENCE, reason,
+      target_driver_id: driverId, seq_rank: i }));
+    return decide(without(placed.next).concat(seqRows), placed.next);
+  }
+
+  return badRequest('Unrecognised action.');
 });

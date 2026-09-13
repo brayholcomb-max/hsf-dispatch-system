@@ -27,6 +27,7 @@
  * operator sees it rather than the optimiser quietly dropping it.
  */
 
+import type { DriverPin } from "./model.ts";
 import {
   cloneSolution,
   emptySolution,
@@ -85,6 +86,15 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
   let best: Solution | null = null;
   let bestScore = INFEASIBLE_SCORE;
   let bestRestart = 0;
+  /* WHAT LYLE ARRANGED, EVEN WHEN NO RESTART CAN MAKE IT WORK (5.0H.81D). A
+     plan built from an Operator decision is only ever used to decide whether
+     that decision is safe. If every restart is infeasible, falling back to the
+     empty seed below would report every customer as unassigned — and the
+     refusal would then describe a day nobody arranged. Keeping the arranged,
+     infeasible solution lets evaluate() say which promise or truck it breaks. */
+  const decided = !!((input.driverPins && input.driverPins.length) ||
+    (input.sequencePins && input.sequencePins.length));
+  let arranged: Solution | null = null;
 
   for (let r = 0; r < restarts; r++) {
     const rng = mulberry32(seed + r * 7919);
@@ -93,6 +103,8 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
     const noise = r === 0 ? 0 : 0.25 + 0.75 * rng();
 
     let sol = construct(input, rng, noise);
+    applyDriverPins(sol, input);
+    applySequencePins(sol, input);
     applyReloadPins(sol, input);
     applyFirstPins(sol, input);
     sol = localSearch(sol, input, maxPasses);
@@ -100,6 +112,8 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
        can create, merge or reorder loads around one — so the pin is reasserted
        against the final structure and the candidate is scored as it will
        actually be flown. */
+    applyDriverPins(sol, input);
+    applySequencePins(sol, input);
     applyReloadPins(sol, input);
     /* Same reasoning for a stop the operator put first: resequencing within a
        load is always allowed (pinning fixes who delivers it, not the order), so
@@ -110,6 +124,7 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
     applyFirstPins(sol, input);
 
     const s = scoreSolution(sol, input);
+    if (decided && !arranged) arranged = sol;
     if (s < bestScore) {
       bestScore = s;
       best = sol;
@@ -134,6 +149,8 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
   let solution: Solution;
   if (best) {
     solution = best;
+  } else if (arranged) {
+    solution = arranged;
   } else {
     const fallback = seedSolution(input);
     solution = fallback.solution;
@@ -225,6 +242,144 @@ export function applyFirstPins(sol: Solution, input: OptInput): void {
     const first = loads[0];
     first.stops.unshift(stopIndex);
     if (wasLocked || !first.lockedStops.includes(stopIndex)) first.lockedStops.push(stopIndex);
+  }
+  pruneEmptyLoads(sol);
+}
+
+/** Where a stop currently is, or null when it is unassigned. */
+function holderOf(sol: Solution, stopIndex: number): { d: number; l: number } | null {
+  for (let d = 0; d < sol.driverLoads.length; d++) {
+    const loads = sol.driverLoads[d];
+    for (let l = 0; l < loads.length; l++) {
+      if (loads[l].stops.includes(stopIndex)) return { d, l };
+    }
+  }
+  return null;
+}
+
+/**
+ * THIS DELIVERY GOES WITH THIS DRIVER (5.0H.81D).
+ *
+ * The same shape of invariant as a first pin, for the Operator's other common
+ * decision. The stop is taken from wherever construction or the search put it,
+ * placed on the named driver at the cheapest feasible position, and locked to
+ * that driver — which is exactly what `lockedStops` has always meant: it may be
+ * resequenced and may move between that driver's own loads, and never to
+ * anybody else.
+ *
+ * If nowhere on that driver's day is feasible, it is given a load of its own at
+ * the end rather than silently left with the driver Lyle moved it away from.
+ * evaluate() then reports what that breaks, and the caller turns it into a
+ * refusal in words. A decision is never quietly not kept.
+ *
+ * Members of a sequence pin are driver pins too: an order is only meaningful
+ * among the deliveries of the driver it is about.
+ */
+export function applyDriverPins(sol: Solution, input: OptInput): void {
+  const pins: DriverPin[] = [];
+  for (const p of input.driverPins || []) if (p && p.orderId && p.driverId) pins.push(p);
+  for (const g of input.sequencePins || []) {
+    if (!g || !g.driverId) continue;
+    for (const orderId of g.orderIds || []) pins.push({ orderId, driverId: g.driverId });
+  }
+  if (pins.length === 0) return;
+
+  for (const pin of pins) {
+    const stopIndex = input.stops.findIndex((s) => s.orderId === pin.orderId);
+    const d = input.drivers.findIndex((x) => x.driverId === pin.driverId);
+    if (stopIndex < 0 || d < 0) continue; // not on the day, or that driver is not driving it
+
+    const here = holderOf(sol, stopIndex);
+    if (here && here.d === d) {
+      const load = sol.driverLoads[d][here.l];
+      if (!load.lockedStops.includes(stopIndex)) load.lockedStops.push(stopIndex);
+      continue;
+    }
+    if (here) {
+      const from = sol.driverLoads[here.d][here.l];
+      if (from.locked) continue; // a wholesale-pinned load is a prior, stronger decision
+      from.stops = from.stops.filter((s) => s !== stopIndex);
+      from.lockedStops = from.lockedStops.filter((s) => s !== stopIndex);
+    } else {
+      sol.unassigned = sol.unassigned.filter((s) => s !== stopIndex);
+    }
+
+    const options = rankInsertions(sol, input, stopIndex, 100000).filter((o) => o.driver === d);
+    if (options.length > 0) {
+      applyPlacement(sol, options[0], stopIndex);
+    } else {
+      sol.driverLoads[d].push({ ...newLoad(input.homeBaseId), stops: [stopIndex] });
+    }
+    const now = holderOf(sol, stopIndex);
+    if (now) {
+      const load = sol.driverLoads[now.d][now.l];
+      if (!load.lockedStops.includes(stopIndex)) load.lockedStops.push(stopIndex);
+    }
+  }
+  pruneEmptyLoads(sol);
+}
+
+/**
+ * THIS DRIVER'S DELIVERIES IN THE ORDER THE OPERATOR ARRANGED (5.0H.81D).
+ *
+ * Reasserted after construction and again after the search, before scoring,
+ * for the reason applyFirstPins gives: resequencing within a load is always
+ * allowed, so the search may drift a stop out of the arranged order, and the
+ * best-of-restarts choice must be the best plan WITH Lyle's order rather than a
+ * better plan his order was later forced onto.
+ *
+ * Relative order only. The arranged deliveries take the positions they already
+ * hold in the driver's day, in Lyle's order; everything else keeps its place.
+ *
+ * THE LOADS ARE RECOMPUTED, NEVER TRUSTED. A new order changes what is on the
+ * truck when, so the day is re-split into contiguous loads by capacity in the
+ * new order. For a fixed sequence that is the fewest trips back to the barn
+ * there can be, and it is what makes "one more reload" a consequence HSF
+ * reports rather than something Lyle has to work out.
+ */
+export function applySequencePins(sol: Solution, input: OptInput): void {
+  const groups = input.sequencePins;
+  if (!groups || groups.length === 0) return;
+  for (const g of groups) {
+    if (!g || !g.driverId) continue;
+    const d = input.drivers.findIndex((x) => x.driverId === g.driverId);
+    if (d < 0) continue;
+    const loads = sol.driverLoads[d];
+    if (loads.some((l) => l.locked)) continue;
+
+    const flat: number[] = [];
+    for (const l of loads) flat.push(...l.stops);
+    const wanted = (g.orderIds || [])
+      .map((o) => input.stops.findIndex((s) => s.orderId === o))
+      .filter((i) => i >= 0 && flat.includes(i));
+    if (wanted.length < 2) continue;
+
+    const slots: number[] = [];
+    flat.forEach((s, i) => { if (wanted.includes(s)) slots.push(i); });
+    const ordered = flat.slice();
+    slots.forEach((slot, k) => { ordered[slot] = wanted[k]; });
+    if (ordered.every((s, i) => s === flat[i])) continue;
+
+    const lockedSet = new Set<number>();
+    for (const l of loads) for (const s of l.lockedStops) lockedSet.add(s);
+    const firstPoint = loads.length ? loads[0].loadPointId : input.homeBaseId;
+    const cap = input.drivers[d].capacityJuniors;
+
+    const rebuilt: SolLoad[] = [];
+    let current: SolLoad | null = null;
+    let weight = 0;
+    for (const s of ordered) {
+      const je = input.stops[s].juniorEquivalent;
+      if (!current || (current.stops.length > 0 && weight + je > cap + 1e-9)) {
+        current = newLoad(rebuilt.length === 0 ? firstPoint : input.homeBaseId);
+        rebuilt.push(current);
+        weight = 0;
+      }
+      current.stops.push(s);
+      weight += je;
+      if (lockedSet.has(s)) current.lockedStops.push(s);
+    }
+    sol.driverLoads[d] = rebuilt;
   }
   pruneEmptyLoads(sol);
 }

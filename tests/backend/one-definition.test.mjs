@@ -70,37 +70,32 @@ for (const f of FILES) {
      { found: seen.size, expected_at_least: f.atLeast, path: f.path });
 }
 
-console.log('\n== and the control that cost us this suite still calls the live one ==');
+console.log('\n== the control that cost us this suite is now a recorded decision ==');
 {
+  /* 5.0H.81D retired `moveStop` altogether: EARLIER and LATER wrote DRAFT rows
+     that approval overwrote. A move is now a decision the planner keeps, sent
+     through the one safe transport. */
   const src = readFileSync('operator/operator.js', 'utf8');
-  const decls = (src.match(/^  function moveStop\s*\(/gm) || []).length;
-  ok('there is exactly one moveStop', decls === 1, { declarations: decls });
-  ok('  and it takes a stop and a direction',
-     /^  function moveStop\s*\(\s*stopId\s*,\s*direction\s*\)/m.test(src));
-  /* The dead one wrote through /operator/routes/{id}/stops. Nothing on this
-     screen should reach for that endpoint again. */
+  ok('no moveStop remains to be shadowed', !/^  function moveStop\s*\(/m.test(src));
   ok('  and nothing rewrites a whole route from the browser',
-     !/\/operator\/routes\/'\s*\+\s*\w+\.route\.id\s*\+\s*'\/stops/.test(src));
-}
-
-console.log('\n== a move goes through the one safe transport ==');
-{
-  const src = readFileSync('operator/operator.js', 'utf8');
-  const body = src.slice(src.indexOf('function moveStop'), src.indexOf('function moveStop') + 2200);
-  ok('moveStop mutates through mutate(), not a bare api() write',
-     /mutate\('\/operator\/reorder'/.test(body), body.slice(0, 200));
-  ok('  and it verifies where the stop actually landed',
-     /verify:/.test(body) && /assignment-board/.test(body));
-  /* CONSEQUENCE, NOT CONFIRMATION. The server says "moved earlier — now stop 3
-     of 5"; the app must not talk over it with a sentence of its own. */
-  ok('  and it says what the server says happened',
-     /res\.note/.test(body), body.slice(0, 200));
+     !/\/operator\/routes\/'\s*\+\s*\w+\.route\.id\s*\+\s*'\/stops/.test(src) && !/\/operator\/reorder/.test(src));
+  const body = src.slice(src.indexOf('function decide('), src.indexOf('function decide(') + 2400);
+  ok('a route edit mutates through mutate(), not a bare api() write',
+     /mutate\('\/operator\/route-pins'/.test(body), body.slice(0, 160));
+  ok('  and it can tell whether the edit landed when the reply is lost',
+     /verify:/.test(body) && /decisionLanded/.test(body));
+  ok('  and it shows the server\'s consequence, not a sentence of its own',
+     /data\.change/.test(body) && /data\.undo/.test(body));
 }
 
 console.log('\n== dead code that the deletion was supposed to take with it ==');
 {
   const src = readFileSync('operator/operator.js', 'utf8');
-  for (const name of ['assignSelected', 'finishAssign'])
+  for (const name of ['assignSelected', 'finishAssign',
+      /* 5.0H.81D: the painters of the four competing day renderings. */
+      'paintSaturday', 'paintAssignmentBoard', 'paintByDriver', 'arrangementHtml', 'renderEligibility',
+      'suggestPlan', 'suggestAssignments', 'openDriverSheet', 'assignTo', 'setRoutePin',
+      'loadDayBefore', 'whoDrivesHtml'])
     ok('no ' + name + ' remains', !new RegExp('function ' + name + '\\s*\\(').test(src));
   ok('and nothing reads state.selectedOrderId',
      !/state\.selectedOrderId/.test(src));

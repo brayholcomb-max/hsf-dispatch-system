@@ -307,6 +307,7 @@ export function estimateMatrix(pointCount, opts = {}) {
 export function buildOptInput({ orders, drivers, trucks, availability, standards, loadPoint,
                                 assumptions, matrix, judgements, objective,
                                 reloadPoints, reloadPins, seed, firstPins,
+                                driverPins, sequencePins,
                                 separations, loadCaps }) {
   const a = assumptions || defaultAssumptions();
 
@@ -561,6 +562,18 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
     })).filter((sl) => sl.stops.length > 0),
     firstPins: (firstPins || []).filter(
       (x) => x && x.orderId && stops.some((st) => st.orderId === x.orderId)),
+    /* THE OPERATOR'S OTHER ROUTE DECISIONS (5.0H.81D): who delivers, and the
+       order of a driver's day. Built by _lib/route-pins.mjs; orders not on this
+       day are dropped here like every other pin. A decision naming a driver who
+       is not driving this day reaches the solver, which skips it — and the
+       caller then sees the decision was not kept and says so, rather than the
+       filter hiding it. */
+    driverPins: (driverPins || []).filter(
+      (x) => x && x.orderId && x.driverId && stops.some((st) => st.orderId === x.orderId)),
+    sequencePins: (sequencePins || [])
+      .map((g) => ({ driverId: g && g.driverId,
+        orderIds: ((g && g.orderIds) || []).filter((o) => stops.some((st) => st.orderId === o)) }))
+      .filter((g) => g.driverId && g.orderIds.length),
     /* DELIVERIES THE OWNER SAYS CANNOT RIDE TOGETHER (5.0H.80). A physical
        fact the junior-equivalent model cannot see, kept as a constraint on
        load membership and nothing else. A pair naming an order this day does

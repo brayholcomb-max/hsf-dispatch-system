@@ -19,6 +19,8 @@
 
 import { mkdirSync } from 'node:fs';
 import { Chrome } from './_chrome.mjs';
+import { emptyDays } from '../fixture-day.mjs';
+import { seedProductionDay } from '../fixtures/production-day.mjs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -219,6 +221,77 @@ try {
     }, 2200); });
   })()`);
   ok('and back returns to Today', backHome === true, { backHome });
+
+  /* ------------------- 4b. THE DAY WORKSPACE AND REVIEW (5.0H.81D) -------------------
+     The same two rules TODAY holds — one primary action, no machinery words —
+     now hold on the day workspace and on REVIEW, measured on a production-shaped
+     day that has a plan, so the one primary is a real one (REVIEW PLAN, then
+     APPROVE & SEND) rather than "none" on an empty Saturday. */
+  const [WS_DAY] = await emptyDays((p) => api(p).then((r) => r.data), { seed: SEED, count: 1 });
+  const wsDay = await seedProductionDay(api, { date: WS_DAY, scenario: 'four', stamp: String(stamp).slice(-5) });
+  ok('a production-shaped day exists for the workspace checks',
+     wsDay.orders.every(Boolean) && wsDay.drivers.every(Boolean), { orders: wsDay.orders.length });
+
+  const waitFor = async (cond, ms = 20000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      if (await chrome.eval(`(function(){ try { return !!(${cond}); } catch (e) { return false; } })()`)) return true;
+      await sleep(300);
+    }
+    return false;
+  };
+  /* Visible .btn--primary in #main, plus the machinery words, read from
+     textContent so a collapsed Details block cannot hide one. SEQUENCE is the
+     pin kind and is matched in capitals only; "sequence" is ordinary English. */
+  const dayRules = `(function(){
+    var main = document.getElementById('main');
+    var vis = function (n) { var r = n.getBoundingClientRect(); return n.offsetParent !== null && r.width > 2 && r.height > 2; };
+    var t = main.textContent || '';
+    var bad = ['matrix','geocode','optimizer','optimiser','provider','payload','endpoint','D1','SQL',
+               'idempotency','nonce','write_key','route_pins'].filter(function (w) {
+      return new RegExp('\\\\b' + w + '\\\\b', 'i').test(t); });
+    if (/\\bSEQUENCE\\b/.test(t)) bad.push('SEQUENCE');
+    return JSON.stringify({
+      primaries: [].slice.call(main.querySelectorAll('.btn--primary')).filter(vis)
+        .map(function (b) { return (b.textContent || '').replace(/\\s+/g, ' ').trim(); }),
+      machinery: bad });
+  })()`;
+
+  await chrome.eval(`(function(){ document.querySelector('[data-screen="today"]').click(); return 1; })()`);
+  await waitFor(`document.querySelector('[data-act="stage-go"]')`, 10000);
+  await chrome.eval(`(function(){ var s=document.querySelector('[data-act="stage-go"]'); if(s) s.click(); return 1; })()`);
+  await waitFor(`document.getElementById('routeDate') || document.querySelector('[data-act="close-review"]')`, 10000);
+  await chrome.eval(`(function(){ var b=document.querySelector('[data-act="close-review"]'); if(b) b.click(); return 1; })()`);
+  await waitFor(`document.getElementById('routeDate')`, 10000);
+  await chrome.eval(`(function(){ var d=document.getElementById('routeDate'); d.value=${JSON.stringify(WS_DAY)};
+    d.dispatchEvent(new Event('change')); return 1; })()`);
+  /* 5.0H.81D audit: the previous day's plan lingers after a date change; wait for THIS day's stamped regions. */
+  ok('the day workspace draws the plan',
+     await waitFor(`document.getElementById('planRegion') && document.getElementById('planRegion').getAttribute('data-for-date') === ${JSON.stringify(WS_DAY)} && document.getElementById('availRegion') && document.getElementById('availRegion').getAttribute('data-for-date') === ${JSON.stringify(WS_DAY)} && document.querySelector('#wsPlan .plan-driver') && document.querySelector('#wsAvail .avl-counts') && document.querySelector('#main .btn--primary')`, 30000));
+  await sleep(1200);
+  const ws = JSON.parse(String(await chrome.eval(dayRules)));
+  eq('the day workspace offers exactly one visible primary action', ws.primaries.length, 1);
+  eq('  and it is REVIEW PLAN', JSON.stringify(ws.primaries), JSON.stringify(['REVIEW PLAN'])); /* 5.0H.81D audit: identify the one primary. */
+  eq('no machinery words reach the day workspace', JSON.stringify(ws.machinery), '[]');
+
+  await chrome.eval(`(function(){ var b=document.querySelector('[data-act="open-review"]'); if(b) b.click(); return !!b; })()`);
+  ok('REVIEW opens with routes', await waitFor(`document.querySelector('#reviewRoutes .route')`, 30000));
+  await sleep(1200);
+  const rv = JSON.parse(String(await chrome.eval(dayRules)));
+  eq('REVIEW offers exactly one visible primary action', rv.primaries.length, 1);
+  eq('  and it is APPROVE & SEND', JSON.stringify(rv.primaries), JSON.stringify(['APPROVE & SEND'])); /* 5.0H.81D audit: the 'four' fixture has no blocker, so review's primary is APPROVE & SEND. */
+  eq('no machinery words reach REVIEW', JSON.stringify(rv.machinery), '[]');
+
+  await chrome.eval(`(function(){ var b=document.querySelector('[data-act="edit-route"]'); if(b) b.click(); return !!b; })()`);
+  ok('EDIT ROUTE opens edit mode', await waitFor(`document.querySelector('[data-drag-handle]')`, 10000)); /* 5.0H.81D audit: judge edit mode only once it is open. */
+  const ed = JSON.parse(String(await chrome.eval(dayRules)));
+  eq('REVIEW in edit mode still offers exactly one visible primary action', ed.primaries.length, 1);
+  eq('  and it is APPROVE & SEND', JSON.stringify(ed.primaries), JSON.stringify(['APPROVE & SEND'])); /* 5.0H.81D audit */
+  eq('no machinery words reach REVIEW in edit mode', JSON.stringify(ed.machinery), '[]');
+  await chrome.eval(`(function(){ var b=document.querySelector('[data-act="edit-route"]'); if(b) b.click(); return 1; })()`);
+  await sleep(300);
+  await chrome.eval(`(function(){ var b=document.querySelector('[data-act="close-review"]'); if(b) b.click(); return 1; })()`);
+  await sleep(1500);
 
   /* ------------------------------------------------------- 5. MONEY, ONE ANSWER */
   await chrome.eval(`(function(){

@@ -111,15 +111,21 @@ export const onRequestGet = handler(async (context) => {
 
   /* ---- candidate drivers, with everything that decides eligibility ---- */
   const { results: drivers = [] } = await db.prepare(
-    `SELECT d.id, d.display_name, d.training_status, d.driver_tier,
+    `SELECT d.id, d.display_name, d.training_status, d.driver_tier, d.created_at,
             (SELECT response FROM driver_availability a
               WHERE a.driver_id = d.id AND a.delivery_date = ?) AS availability,
+            (SELECT requested_start FROM driver_availability a
+              WHERE a.driver_id = d.id AND a.delivery_date = ?) AS avail_start,
+            (SELECT estimated_end FROM driver_availability a
+              WHERE a.driver_id = d.id AND a.delivery_date = ?) AS avail_end,
+            (SELECT end_is_hard FROM driver_availability a
+              WHERE a.driver_id = d.id AND a.delivery_date = ?) AS avail_end_hard,
             (SELECT COUNT(*) FROM driver_devices dv
               WHERE dv.driver_id = d.id AND dv.active = 1) AS connected_devices
        FROM drivers d
       WHERE d.active = 1 AND ${DRIVES_SQL_BARE} AND d.practice_session_id IS NULL
       ORDER BY d.display_name`
-  ).bind(date).all();
+  ).bind(date, date, date, date).all();
 
   /* DID THE CHANGE REACH THEM? (5.0H.57, Parts 40-41.)
      After SEND CHANGE this is the only question Harlan has, and until now the
@@ -314,7 +320,16 @@ export const onRequestGet = handler(async (context) => {
     driverRows.push({
       driver_id: d.id,
       driver_name: d.display_name,
+      /* When they joined the roster, so a list of people nobody has asked yet can
+         put the newest first — the driver being set up this week (5.0H.81D). */
+      created_at: d.created_at || null,
       availability,
+      /* WHEN THEY SAID THEY CAN WORK (5.0H.81D), so the planning screen can say
+         "YES · until 5:45" in the line it already shows, without a second read.
+         An end the driver has to keep is marked apart from an estimate. */
+      available_from: d.avail_start || null,
+      available_until: d.avail_end || null,
+      until_is_hard: !!d.avail_end_hard,
       trained: d.training_status === 'READY',
       connected: !!d.connected_devices,
       truck_evidence: r.evidence,

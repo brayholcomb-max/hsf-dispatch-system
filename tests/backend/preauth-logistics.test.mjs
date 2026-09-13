@@ -678,26 +678,21 @@ ok('the approve button is gated on an acknowledgement',
   /orderChecked[\s\S]{0,400}Read the stop order first/.test(opJs));
 ok('the acknowledgement only exists for a draft',
   /plan_kind === 'CAPACITY_DRAFT'[\s\S]{0,200}I have read the stop order/.test(opJs));
-ok('the owner can reorder stops by hand', /function moveStop\(/.test(opJs));
-/* THE RENUMBERING IS THE SERVER'S, AND THAT IS THE POINT (5.0H.81C).
+/* 5.0H.81D: A REORDER IS A DECISION THE PLANNER KEEPS.
 
-   This asserted that the browser rewrote every `stop_sequence: i + 1` itself.
-   It matched — against a SECOND, dead `moveStop` that shadowed the live one
-   and threw on every tap. The assertion passed for as long as the control was
-   broken, and failed the moment it was fixed.
-
-   What matters is that one authority renumbers the route. The browser asks for
-   a move and renders what comes back; `functions/api/operator/reorder.js`
-   swaps the pair inside one batch and hands back the whole new order. Its
-   behaviour is proven in `tests/backend/scheduling.test.mjs` ("from third to
-   second", "handing back the whole new order") and in
-   `tests/browser/operator-scheduling.browser.mjs`, which taps EARLIER and
-   reads the board. */
-ok('and the browser asks for the move instead of rewriting the route itself',
-  /mutate\('\/operator\/reorder'/.test(opJs) &&
-  !/stop_sequence: i \+ 1/.test(opJs));
-ok('  sending the version the screen was drawn from',
-  /moveStop[\s\S]{0,1200}expected_version/.test(opJs));
+   EARLIER and LATER used to swap rows on a DRAFT route, which approval then
+   rewrote from a fresh solve — the edit was undone by the button that sent it,
+   and the arrangement had no times, loads or promise check. They now record the
+   Operator's order through /operator/route-pins, where the day is planned with
+   it before anything is stored. Proven behaviourally in
+   tests/backend/route-decisions*.test.mjs and the review browser suite; these
+   are the source guarantees nothing at runtime can show. */
+ok('the owner can reorder stops by hand', /data-act="stop-up"/.test(opJs) && /data-drag-handle/.test(opJs));
+ok('and a reorder is a recorded decision, not a rewrite of draft rows',
+  /action: 'MOVE', order_id: orderId, driver_id: driverId, after_order_id/.test(opJs) &&
+  !/\/operator\/reorder/.test(opJs) && !/stop_sequence: i \+ 1/.test(opJs));
+ok('  named absolutely, so a resent move cannot move a stop twice',
+  /after_order_id/.test(opJs) && /sameKeyRetry: true/.test(opJs));
 
 /* ==========================================================================
    6b. THE PHONE LAYOUT — the two defects that measuring found

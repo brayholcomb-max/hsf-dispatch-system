@@ -172,6 +172,31 @@ export interface OptInput {
   separations?: LoadSeparation[];
   /** Ceilings a refused load proves, per delivery (5.0H.80). */
   loadCaps?: LoadCap[];
+  /** Operator decisions about who delivers (5.0H.81D). */
+  driverPins?: DriverPin[];
+  /** Operator decisions about the order of a driver's day (5.0H.81D). */
+  sequencePins?: SequencePin[];
+}
+
+/**
+ * THIS DELIVERY GOES WITH THIS DRIVER, BECAUSE THE OPERATOR SAID SO (5.0H.81D).
+ * The solver places it on that driver wherever it costs least and locks it
+ * there; where on the route stays the optimizer's choice.
+ */
+export interface DriverPin {
+  orderId: string;
+  driverId: string;
+}
+
+/**
+ * THIS DRIVER'S DELIVERIES IN THIS ORDER, BECAUSE THE OPERATOR ARRANGED THEM
+ * (5.0H.81D). Relative order only: the loads, where the reload falls, and the
+ * times are recomputed from it, and any delivery not named is placed by the
+ * optimizer around the ones that are.
+ */
+export interface SequencePin {
+  driverId: string;
+  orderIds: string[];
 }
 
 export interface FirstPin {

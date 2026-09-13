@@ -13,6 +13,7 @@
  */
 
 import { Chrome } from './_chrome.mjs';
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -25,10 +26,6 @@ function ok(label, cond, extra) {
 function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), a === b, { expected: b }); }
 
 const runStamp = 5217 * 100000 + (Date.now() % 100000) + Math.floor(Math.random() * 90000);
-const RUN_BLOCK = (((runStamp % 100000) * 7919) % 4000);
-const rough = new Date(Date.now() + 86400000 * (3800 + 16 * RUN_BLOCK));
-const DAY = new Date(rough.getTime() + ((6 - rough.getUTCDay() + 7) % 7) * 86400000)
-  .toISOString().slice(0, 10);
 const stamp = String(runStamp).slice(-6);
 
 async function req(path, { method = 'GET', token = OP, body = null } = {}) {
@@ -59,6 +56,10 @@ if (health !== 200) {
   process.exit(0);
 }
 
+/* 5.0H.81D: the Saturday is proved empty by tests/fixture-day.mjs rather than
+   picked with a hand-rolled RUN_BLOCK offset. */
+const [DAY] = await emptyDays((p) => req(p).then((r) => r.data), { seed: 5217 });
+
 const AREA = [
   '215 Valley St, Ball Ground, GA 30107',
   '110 Academy St, Canton, GA 30114',
@@ -81,7 +82,7 @@ const drivers = [];
      is asserted by the "will not fit" path rather than by running out here. */
   for (let i = 0; i < 4; i++) {
     const d = await req('/api/operator/drivers', { method: 'POST', body: {
-      display_name: 'Repair Driver ' + i + ' ' + stamp,
+      display_name: 'ZZ Repair Driver ' + i + ' ' + stamp,
       phone: '(555) 041-' + String(runStamp + i).slice(-4),
       training_status: 'READY', driver_tier: 1, issue_device: true } });
     await req('/api/operator/trucks', { method: 'POST', body: {
@@ -91,13 +92,13 @@ const drivers = [];
     await req('/api/operator/availability', { method: 'POST', body: {
       date: DAY, driver_id: d.data.driver_id, response: 'YES' } });
     drivers.push({ id: d.data.driver_id, token: d.data.device_token,
-                   name: 'Repair Driver ' + i + ' ' + stamp });
+                   name: 'ZZ Repair Driver ' + i + ' ' + stamp });
   }
   /* EIGHT CUSTOMERS ACROSS THE SERVICE AREA. */
   for (let i = 0; i < 8; i++) {
     await req('/api/operator/orders', { method: 'POST', body: {
       source_type: 'MANUAL', source_key: 'rep-' + stamp + '-' + i,
-      customer_name: 'Repair Customer ' + i + ' ' + stamp,
+      customer_name: 'ZZ Repair Customer ' + i + ' ' + stamp,
       phone: '(555) 042-' + String(runStamp + i * 11).slice(-4),
       address: AREA[i % AREA.length], service: 'STACKED', requested_date: DAY,
       expected_home: 'YES', source_timestamp: new Date().toISOString(),
@@ -155,6 +156,29 @@ let sentShape = null, completedOrder = null, versionBefore = null;
   ok('the day uses more than one driver', onDay.length >= 2, { onDay: onDay.length });
   const withdrawing = onDay.find((id) => id !== drivers[0].id) || onDay[0];
   drivers.withdrawn = withdrawing;
+
+  /* 5.0H.81D audit: completedOrder was never assigned, so "the completed delivery is still on the day" never ran.
+     A real COMPLETE, through the driver events API, by a driver who stays on the day. */
+  {
+    const staying = drivers.find((d) => d.id !== withdrawing && onDay.includes(d.id));
+    let completeStatus = null;
+    if (staying && staying.token) {
+      const route = await req('/api/driver/route/current?date=' + DAY, { token: staying.token });
+      const first = ((route.data && route.data.stops) || []).find((s) => s.status === 'PENDING');
+      if (first) {
+        const id = first.stop_id || first.route_stop_id || first.id;
+        const ev = await req('/api/driver/events', { method: 'POST', token: staying.token, body: {
+          event_id: 'rep_first_' + stamp + '_' + id, route_stop_id: id, event_type: 'COMPLETE',
+          client_created_at: new Date().toISOString(), payload: { method: 'CASH' } } });
+        completeStatus = ev.status;
+        if (ev.status === 200) completedOrder = first.order_id || null;
+      }
+    }
+    ok('a delivery is made before the dropout', !!completedOrder, { staying: staying && staying.id, completeStatus });
+    const done = ((await req('/api/operator/plan?date=' + DAY)).data.plan.assignments || [])
+      .flatMap((a) => a.stops || []).find((s) => s.order_id === completedOrder);
+    ok('  and the server records it as delivered', !!done && done.status === 'COMPLETE', done);
+  }
   await req('/api/operator/availability', { method: 'POST', body: {
     date: DAY, driver_id: withdrawing, response: 'NO' } });
 
@@ -173,6 +197,33 @@ if (!chrome) {
   console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 1');
   process.exit(failures ? 1 : 0);
 }
+/* THE DAY WORKSPACE (5.0H.81D) — the helpers of
+   tests/browser/day-workspace.browser.mjs. */
+async function waitFor(cond, ms = 20000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (await chrome.eval(`(function(){ try { return !!(${cond}); } catch (e) { return false; } })()`)) return true;
+    await wait(300);
+  }
+  return false;
+}
+async function openDay(date) {
+  await chrome.eval(`(function(){var s=document.querySelector('[data-act="close-review"]');if(s)s.click();return 1;})()`);
+  await wait(300);
+  /* Navigate without depending on the stage button alone, which a Saturday
+     with nothing booked does not draw (5.0H.52, Part 8). */
+  await chrome.eval(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s){s.click();return 1}
+    var h=document.querySelector('.tab[data-screen="today"]');if(h)h.click();return 2;})()`);
+  await wait(2200);
+  await chrome.eval(`(function(){if(document.getElementById('routeDate'))return 0;
+    var s=document.querySelector('[data-act="stage-go"]')||document.querySelector('[data-act="go-routes"]');if(s)s.click();return 1;})()`);
+  await waitFor(`document.getElementById('routeDate')`, 10000);
+  await chrome.eval(`(function(){var d=document.getElementById('routeDate');if(!d)return 0;
+    d.value=${JSON.stringify(date)};d.dispatchEvent(new Event('change',{bubbles:true}));return 1;})()`);
+  /* THIS DAY'S OWN ANSWER: the previous day's plan stays on screen for a moment after the
+     date changes, so waiting for "a plan" can act on the wrong day (screenshot loop 1). */
+  return waitFor(`document.getElementById('planRegion') && document.getElementById('planRegion').getAttribute('data-for-date') === ${JSON.stringify(date)} && document.getElementById('availRegion') && document.getElementById('availRegion').getAttribute('data-for-date') === ${JSON.stringify(date)} && document.querySelector('#wsPlan .plan-driver, #wsPlan .plan-big') && document.querySelector('#wsAvail .avl-counts')`, 30000);
+}
 {
   await chrome.goto(API + '/operator/');
   await wait(2000);
@@ -188,19 +239,11 @@ if (!chrome) {
       document.getElementById('pinBtn').click(); return 'PIN'; }
     return 'OPEN'; })()`);
   await wait(3200);
-  /* Navigate without depending on the stage button, which a Saturday with
-     nothing booked no longer draws (5.0H.52, Part 8). */
-  await chrome.eval(`(function(){
-    var s=document.querySelector('[data-act="stage-go"]'); if(s){s.click(); return 'STAGE';}
-    var r=document.querySelector('[data-act="go-routes"]'); if(r){r.click(); return 'ROUTES';}
-    return 'NONE'; })()`);
-  await wait(900);
-  await chrome.eval(`(function(){ var i=document.getElementById('routeDate'); if(!i) return 0;
-    i.value=${JSON.stringify(DAY)}; i.dispatchEvent(new Event('change',{bubbles:true})); return 1; })()`);
-  await wait(2500);
+  ok('the sent day opens on the workspace', await openDay(DAY));
 
   const card = await until('the change offer to be on screen', async () => {
-    const t = String(await chrome.eval(`(function(){var b=document.getElementById('planBody');return b?b.innerText:'';})()`));
+    /* 5.0H.81D: the planning card's #planBody became the workspace plan region #wsPlan, which draws "SATURDAY CHANGED · …" plus the server's repair reasons when repair.needed. */
+    const t = String(await chrome.eval(`(function(){var b=document.getElementById('wsPlan');return b?b.innerText:'';})()`));
     /* The heading became "Saturday changed" in 5.0H.57, when the card stopped
        offering to BUILD a change and started showing one it had already worked
        out. Matched on either, because what this suite is about is that the
@@ -211,7 +254,8 @@ if (!chrome) {
     const where = String(await chrome.eval(`(function(){
       return JSON.stringify({ screen: (document.querySelector('main')||{}).innerText ?
         (document.querySelector('main').innerText.slice(0,80)) : 'no main',
-        hasPlanCard: !!document.getElementById('planCard'),
+        hasPlanRegion: !!document.getElementById('planRegion'),
+        heading: (document.getElementById('planH')||{}).textContent || null,
         hasDate: !!document.getElementById('routeDate'),
         dateValue: (document.getElementById('routeDate')||{}).value || null }); })()`));
     return { ok: false, t: t.slice(0, 80), where };
@@ -220,8 +264,18 @@ if (!chrome) {
      /Saturday changed|Something changed/i.test(card.t), card.t.slice(0, 120));
   ok('  and names the driver who withdrew',
      /can no longer drive this day/i.test(card.t), card.t.slice(0, 200));
+  /* 5.0H.81D: "one button" is now checked as the ONE primary action — exactly one visible .btn--primary on the workspace, and it is [data-act="plan-repair"] UPDATE PLAN inside #wsPlan — while the server still reports repair.needed. */
+  const offer = JSON.parse(String(await chrome.eval(`(function(){
+    var vis=function(n){ var r=n.getBoundingClientRect(); return n.offsetParent!==null && r.width>2 && r.height>2; };
+    var prim=[].slice.call(document.querySelectorAll('#main .btn--primary')).filter(vis);
+    return JSON.stringify({
+      primary: prim.map(function(b){ return { act: b.getAttribute('data-act'), text: (b.textContent||'').replace(/\\s+/g,' ').trim() }; }),
+      inPlan: document.querySelectorAll('#wsPlan [data-act="plan-repair"]').length }); })()`)));
+  const repairNow = (await req('/api/operator/plan?date=' + DAY)).data.repair;
   ok('  and offers one button, not a rebuild by default',
-     (await chrome.eval(`document.querySelectorAll('[data-act="plan-repair"]').length`)) >= 1);
+     !!repairNow && repairNow.needed === true && offer.inPlan === 1 && offer.primary.length === 1 &&
+       offer.primary[0].act === 'plan-repair' && offer.primary[0].text === 'UPDATE PLAN',
+     { offer, repairNeeded: repairNow && repairNow.needed });
 
   /* NOTHING HAS CHANGED YET. */
   eq('opening the day changed nothing',
@@ -255,6 +309,7 @@ if (!chrome) {
 
   /* THE ASSERTION THIS SUITE EXISTS FOR: a repair may move future work and may
      never touch work that is done. */
+  ok('there is a completed delivery to protect through the repair', !!completedOrder); /* 5.0H.81D audit: the guard below must not skip silently. */
   if (completedOrder) {
     const still = (settled.plan.plan.assignments || []).flatMap((a) => a.stops || [])
       .find((s) => s.order_id === completedOrder);
@@ -305,6 +360,7 @@ if (!chrome) {
     /* Now take away the OTHER driver, so a re-plan has to reshuffle. */
     const other = (now.data.plan.assignments || [])
       .map((a) => a.driver_id).find((id) => id !== working.driver_id);
+    ok('a second driver is on the repaired day', !!other, (now.data.plan.assignments || []).map((a) => a.driver_id)); /* 5.0H.81D audit: the section below must not skip silently. */
     if (other) {
       const withdrew = await req('/api/operator/availability', { method: 'POST', body: {
         date: DAY, driver_id: other, response: 'NO' } });
@@ -314,10 +370,10 @@ if (!chrome) {
       ok('the second driver\'s withdrawal was recorded', withdrew.status === 200,
          { status: withdrew.status, driver: other });
 
-      await chrome.eval(`(function(){ var i=document.getElementById('routeDate');
-        i.value=${JSON.stringify(DAY)}; i.dispatchEvent(new Event('change',{bubbles:true})); return 1; })()`);
-      await wait(2500);
-      await chrome.eval(`(function(){ var b=document.querySelector('[data-act="plan-repair"]'); if(b)b.click(); return 1; })()`);
+      ok('the day reopens on the workspace', await openDay(DAY));
+      /* 5.0H.81D: UPDATE PLAN is drawn only once the server reports this second change, so wait for it in #wsPlan instead of a fixed 2.5 s. */
+      await waitFor(`document.querySelector('#wsPlan [data-act="plan-repair"]')`, 25000);
+      await chrome.eval(`(function(){ var b=document.querySelector('#wsPlan [data-act="plan-repair"]'); if(b)b.click(); return 1; })()`);
       const sheet2 = await until('the second proposal', async () => {
         const t = String(await chrome.eval(`(function(){var s=document.getElementById('sheetBody');return s?s.innerText:'';})()`));
         return /cannot be sent|What changes|Nobody moves|will not fit/i.test(t)

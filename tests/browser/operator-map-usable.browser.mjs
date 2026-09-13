@@ -177,7 +177,29 @@ await chrome.eval(`(function(){
 await wait(900);
 await chrome.eval(`(function(){ var i=document.getElementById('routeDate'); if(!i) return 0;
   i.value=${JSON.stringify(DAY)}; i.dispatchEvent(new Event('change',{bubbles:true})); return 1; })()`);
-await wait(4500);
+async function waitFor(cond, ms = 20000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (await chrome.eval(`(function(){ try { return !!(${cond}); } catch (e) { return false; } })()`)) return true;
+    await wait(300);
+  }
+  return false;
+}
+
+/* 5.0H.81D: the map is no longer on the day workspace — it lives in REVIEW, behind MAP. */
+console.log('\n== the map is one tap away in REVIEW, not on the workspace ==');
+{
+  ok('the day workspace opens with the sent day', await waitFor(`document.querySelector('#wsPlan [data-act="open-review"]')`, 30000),
+     String(await chrome.eval(`(function(){ var p=document.getElementById('wsPlan'); return p ? p.textContent.slice(0,200) : 'NO WORKSPACE'; })()`)));
+  ok('  and the workspace draws no map', !(await chrome.eval(`!!document.getElementById('mapCanvas') || !!(document.getElementById('mapCard') && !document.getElementById('mapCard').hidden)`)));
+  await chrome.eval(`(function(){ var b=document.querySelector('#wsPlan [data-act="open-review"]'); if(b) b.click(); return !!b; })()`);
+  ok('REVIEW opens with a MAP control', await waitFor(`document.querySelector('#reviewTools [data-act="review-map"]')`, 30000));
+  ok('  and the map is hidden until asked for', await chrome.eval(`!!(document.getElementById('mapCard') && document.getElementById('mapCard').hidden)`));
+  await chrome.eval(`(function(){ var b=document.querySelector('#reviewTools [data-act="review-map"]'); if(b) b.click(); return !!b; })()`);
+  ok('MAP shows the map card', await waitFor(`document.getElementById('mapCard') && !document.getElementById('mapCard').hidden && document.getElementById('mapCanvas')`, 30000));
+  ok('  and the control now says HIDE MAP',
+     await waitFor(`/HIDE MAP/.test((document.querySelector('#reviewTools [data-act="review-map"]')||{}).textContent||'')`));
+}
 
 /* Google has to have actually drawn. Everything below is about a real map. */
 const drew = await (async () => {
@@ -419,6 +441,17 @@ console.log('\n== and the routes are still the real ones ==');
      line without road data would mean one was invented. */
   ok('  each has a real road line', m.lines === 2, m);
   ok('  and every stop is pinned', m.pins >= 6, m);
+}
+
+/* 5.0H.81D: the map is a REVIEW tool now, so putting it away is part of using it. */
+console.log('\n== HIDE MAP puts it away again ==');
+{
+  const clicked = await chrome.eval(`(function(){ var b=document.querySelector('#reviewTools [data-act="review-map"]'); if(!b) return false; b.click(); return true; })()`);
+  ok('HIDE MAP is clickable', clicked);
+  ok('  and the map card is hidden', await waitFor(`document.getElementById('mapCard') && document.getElementById('mapCard').hidden`));
+  ok('  and the control says MAP again',
+     await waitFor(`/^\\s*MAP\\s*$/.test((document.querySelector('#reviewTools [data-act="review-map"]')||{}).textContent||'')`));
+  ok('  and the route list is still there', await chrome.eval(`!!document.querySelector('#reviewRoutes .route')`));
 }
 
 try { await chrome.close(); } catch { /* the browser is not the subject */ }

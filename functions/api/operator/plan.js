@@ -871,7 +871,9 @@ export const onRequestGet = handler(async (context) => {
      side and say the price in driver minutes, without re-solving anything. The
      driver only ever receives the final order; this is for the Operator. */
   plan.route_pins = {
-    pins: routePins.map((p) => ({ order_id: p.order_id, kind: p.kind, reason: p.reason || null })),
+    pins: routePins.map((p) => ({ order_id: p.order_id, kind: p.kind, reason: p.reason || null,
+      target_driver_id: p.target_driver_id || null,
+      seq_rank: p.seq_rank === undefined || p.seq_rank === null ? null : Number(p.seq_rank) })),
     applied: pinResult.applied || [],
     refused: pinResult.refused || null,
     conflicts: pinResult.conflicts || [],

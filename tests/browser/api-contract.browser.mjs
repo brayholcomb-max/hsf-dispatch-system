@@ -1,17 +1,24 @@
-/* NOT EVERY ANSWER IS DATA (5.0H.80H)
+/* NOT EVERY ANSWER IS DATA (5.0H.80H, migrated 5.0H.81D)
  *
  * On a Saturday morning at the barn the Operator app said "Bad JSON from
  * server" after SUGGEST ASSIGNMENTS had already written the draft. The owner
  * read that as the suggestion having failed and pressed it three times. Two
  * things hand a browser a body that is not JSON: Cloudflare answering for a
  * Worker (an HTML error page) and a weak-signal phone whose body was cut off.
- * This proves the app now tells those apart, in words, and that a refresh
- * failing AFTER a successful write never reads as the write failing.
+ * This proves the app now tells those apart, in words, and that a write whose
+ * REPLY is lost never reads as the write failing.
+ *
+ * 5.0H.81D: SUGGEST ASSIGNMENTS no longer exists — the plan is read, not
+ * requested. The write the Operator now makes on a Saturday morning is a
+ * route edit (POST /operator/route-pins), so the lost-reply invariants are
+ * proven there: the words match the database in both directions, a repeat of
+ * the same absolute edit never stacks up, and the day can still be sent.
  *
  *     node tests/browser/api-contract.browser.mjs */
 
 import { Chrome } from './_chrome.mjs';
 import { ensureServer, isUp } from '../../scripts/test-server.mjs';
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -40,9 +47,9 @@ const api = async (path, opts = {}) => {
    dead socket as a product failure. Same helper the harness uses, and it
    adopts a healthy server rather than starting a second one. */
 const serverState = { child: null, adopted: false, restarts: [], starts: 0 };
-const apiSafe = async (path, tries = 4) => {
+const apiSafe = async (path, tries = 4, opts = {}) => {
   for (let i = 0; i < tries; i++) {
-    try { return await api(path); } catch {
+    try { return await api(path, opts); } catch {
       try {
         if (!(await isUp(8788))) await ensureServer(serverState, 8788, 'api-contract recovery');
       } catch { /* one more pass round the loop will tell */ }
@@ -62,35 +69,46 @@ if (health !== 200) {
 
 const stamp = Date.now();
 const tail = String(stamp).slice(-4);
-const RUN_BLOCK = (((stamp % 100000) * 5197) % 4000);
-const DATE = new Date(stamp + 86400000 * (1700 + 16 * RUN_BLOCK)).toISOString().slice(0, 10);
+const [DATE] = await emptyDays((p) => api(p).then((r) => r.data), { seed: 5197, count: 1 });
 let phoneSeq = 0;
 const phone = () => '(555) 7' + String(100 + (++phoneSeq)).slice(-2) + '-' + tail;
 
 const drv = await api('/api/operator/drivers', { body: {
   display_name: 'ZZ Contract ' + stamp, phone: phone(), training_status: 'READY', driver_tier: 1,
-  /* The suggestion endpoint only plans with a driver who has a connected phone. */
   issue_device: true } });
 const DRIVER = drv.data && drv.data.driver_id;
 await api('/api/operator/trucks', { body: { driver_id: DRIVER,
   truck_type: 'PICKUP', truck_size: 'THREE_QUARTER', stacking_method: 'STACKED',
   capacity_evidence: 'OBSERVED', capacity_juniors: 4, evidence_note: 'Contract fixture.' } });
-/* The suggestion endpoint counts a driver available only with a start and an
-   end, unlike the plan screen. Both are given so the draft is really written. */
+/* A start and an end, so the driver really is available to plan with. */
 await api('/api/operator/availability', { body: { date: DATE, driver_id: DRIVER, response: 'YES',
   requested_start: '08:00', estimated_end: '17:00' } });
-for (const label of ['East', 'West']) {
-  await api('/api/operator/orders', { body: {
+/* THREE stops: the edits below move the first stop down twice, which needs a
+   stop after it both times. */
+const ORDERS = [];
+for (const label of ['East', 'West', 'North']) {
+  const r = await api('/api/operator/orders', { body: {
     source_type: 'MANUAL', source_key: 'contract-' + stamp + '-' + label,
     customer_name: 'ZZ Contract ' + label + ' ' + stamp, phone: phone(),
     address: label + ' Contract Way, Cumming', service: 'STACKED',
     requested_date: DATE, planned_date: DATE, source_timestamp: new Date().toISOString(),
     items: [{ package: 'JUNIOR', quantity: 1 }] } });
+  ORDERS.push(r.data && r.data.order_id);
 }
-ok('a two-stop day was set up', !!DRIVER, { DRIVER });
+ok('a three-stop day was set up', !!DRIVER && ORDERS.every(Boolean), { DRIVER, ORDERS });
 
 const chrome = await Chrome.launch('tests/browser/artifacts');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(cond, ms = 20000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    let v = false;
+    try { v = await chrome.eval(`(function(){ try { return !!(${cond}); } catch (e) { return false; } })()`); } catch { v = false; }
+    if (v) return true;
+    await wait(300);
+  }
+  return false;
+}
 
 async function openOperator() {
   await chrome.goto(API + '/operator/');
@@ -172,14 +190,17 @@ const fakeOnce = (pathPart, status, body, contentType) => chrome.eval(`(function
   return 'FAKED'; })()`);
 
 /* The real request goes to the server and its write happens; only the REPLY
-   is replaced — which is what a weak signal does to a phone at the barn. */
+   is replaced — which is what a weak signal does to a phone at the barn.
+   5.0H.81D: POST only, so the app's own read-back of route-pins stays real. */
 const fakeReplyOnce = (pathPart, status, body, contentType) => chrome.eval(`(function(){
   var real = window.fetch;
   var done = false;
   window.fetch = function (url, opts) {
-    if (!done && String(url).indexOf(${JSON.stringify(pathPart)}) !== -1) {
+    if (!done && String(url).indexOf(${JSON.stringify(pathPart)}) !== -1 &&
+        opts && String(opts.method || 'GET').toUpperCase() === 'POST') {
       done = true;
       window.fetch = real;
+      window.__fakeFired = (window.__fakeFired || 0) + 1; /* 5.0H.81D audit: record that the lost reply was really staged. */
       /* READ THE REAL BODY BEFORE REPLACING IT. Abandoning an in-flight
          response is what kills the wrangler dev server (see
          scripts/test-server.mjs), so the fake would take the server down
@@ -203,7 +224,8 @@ ok('the Operator app opens', /ENROLLED|PIN|ALREADY_OPEN/.test(entry), { entry })
 ok('the day opens', (await openDay(DATE)) === 'OK');
 await armToastLog();
 
-const planText = () => chrome.eval(`(function(){ var b=document.getElementById('planBody'); return b ? b.textContent.replace(/\\s+/g,' ').trim().slice(0,300) : ''; })()`);
+/* 5.0H.81D: the plan's words live in the workspace's #wsPlan (was #planBody). */
+const planText = () => chrome.eval(`(function(){ var b=document.getElementById('wsPlan'); return b ? b.textContent.replace(/\\s+/g,' ').trim().slice(0,300) : ''; })()`);
 
 console.log('\n== Cloudflare answers for the Worker with an HTML error page ==');
 {
@@ -215,7 +237,9 @@ console.log('\n== Cloudflare answers for the Worker with an HTML error page ==')
   await chrome.eval(`(function(){ var b=document.getElementById('reload'); if(b) b.click(); return !!b; })()`);
   await wait(5000);
   const shown = String(await planText());
-  ok('the app never says "Bad JSON"', !/Bad JSON/i.test(shown), shown);
+  /* 5.0H.81D audit: "Bad JSON" in a toast or anywhere on the page is the same defect as in the plan region. */
+  const anywhere = [shown].concat(await toasts(), [String(await chrome.eval(`document.body.innerText`))]).join(' || ');
+  ok('the app never says "Bad JSON"', !/Bad JSON/i.test(anywhere), anywhere.slice(0, 400));
   ok('  it says HSF had a problem, with the status', /HSF had a problem answering \(HTTP 502\)/.test(shown), shown);
   ok('  and that anything saved before is kept', /saved before this is kept/.test(shown), shown);
 }
@@ -227,42 +251,75 @@ console.log('\n== a weak signal cuts the answer off part-way ==');
   await chrome.eval(`(function(){ var b=document.getElementById('reload'); if(b) b.click(); return !!b; })()`);
   await wait(5000);
   const shown = String(await planText());
+  /* 5.0H.81D audit: the truncated read is held to the same "never Bad JSON" rule, in toasts and the page too. */
+  const anywhere = [shown].concat(await toasts(), [String(await chrome.eval(`document.body.innerText`))]).join(' || ');
+  ok('the app never says "Bad JSON" for a cut-off body', !/Bad JSON/i.test(anywhere), anywhere.slice(0, 400));
   ok('a truncated body is named as cut off', /cut off before it finished/.test(shown), shown);
   ok('  with the advice to check signal', /Check your signal/.test(shown), shown);
 }
 
-console.log('\n== TODAY, REPLAYED: the tap commits, the reply is lost, HSF reconciles ==');
+console.log('\n== TODAY, REPLAYED ON A ROUTE EDIT: the tap commits, the reply is lost, HSF reconciles ==');
 {
-  /* The exact shape of 12 September: SUGGEST COMMITS and Cloudflare answers
+  /* The exact shape of 12 September: the write COMMITS and Cloudflare answers
      for the Worker with an HTML error page. The old client called that a
-     failure, the owner tapped again, and every tap minted a new key — seven
-     drafts, no approval, and a driver with no route all morning.
+     failure, the owner tapped again, and every tap minted a new key.
 
-     ONE HEAVY SUGGEST, DELIBERATELY. Solving a day is the most expensive thing
-     this app asks of the dev server, and an in-flight request whose response is
-     abandoned is what kills it (scripts/test-server.mjs). This suite used to
-     stage the same reconcile twice, once behind a truncated body and once
-     behind an HTML page; the mutation path cannot tell those apart — both are
-     simply "not data" — so the second run proved nothing the first had not and
-     cost the round its server. The truncated class is still proven on the write
-     path below, on the second tap, which the server answers from the spent key
-     without solving anything. */
-  const before = await apiSafe('/api/operator/routes?date=' + DATE);
-  const draftsBefore = ((before.data && before.data.routes) || [])
-    .filter((r) => r.status === 'DRAFT').length;
+     5.0H.81D: SUGGEST ASSIGNMENTS moved to "the plan is read, not requested";
+     the Saturday write is now a route edit, so the same invariants are proven
+     on a real ↓ tap in REVIEW → EDIT ROUTE.
+
+     HEAVY SOLVES. Each accepted edit plans the whole day before storing it,
+     and an abandoned in-flight response is what kills the dev server. The fake
+     below always reads the real body first, and the app's same-key resend is
+     answered "already in that place" without a second solve. Two edits carry a
+     faked reply (one HTML page, one cut-off body) because no screen control
+     repeats an absolute edit; the repeat itself is sent straight to the server. */
+  const reviewPins = async () => (((await apiSafe('/api/operator/route-pins?date=' + DATE)).data || {}).pins || []);
+  const serverOrder = async () => ((((await apiSafe('/api/operator/plan?date=' + DATE)).data || {}).plan || {}).assignments || [])
+    .filter((a) => a.driver_id === DRIVER).flatMap((a) => a.stops.map((s) => s.order_id));
+  const waitForDomOrder = (want) => waitFor(`JSON.stringify([].slice.call(document.querySelectorAll('.route[data-route=${JSON.stringify(DRIVER)}] .ev--stop')).map(function(r){return r.getAttribute('data-stop');}))===${JSON.stringify(JSON.stringify(want))}`, 30000);
+
+  const openEditing = async () => {
+    await chrome.eval(`(function(){ var b=document.getElementById('reload'); if(b) b.click(); return !!b; })()`);
+    const planned = await waitFor(`document.querySelector('#wsPlan [data-act="open-review"]')`, 30000);
+    if (!planned) return false;
+    await chrome.eval(`(function(){ var b=document.querySelector('#wsPlan [data-act="open-review"]'); if(b) b.click(); return !!b; })()`);
+    if (!(await waitFor(`document.querySelector('#reviewTools [data-act="edit-route"]')`, 30000))) return false;
+    await chrome.eval(`(function(){ var b=document.querySelector('#reviewTools [data-act="edit-route"]'); if(b && b.getAttribute('aria-pressed')!=='true') b.click(); return 1; })()`);
+    return waitFor(`document.querySelector('.route[data-route=${JSON.stringify(DRIVER)}] [data-act="stop-down"]')`, 30000);
+  };
+
+  ok('the real plan comes back after the faked reads, and REVIEW → EDIT ROUTE opens', await openEditing(), await planText());
+  const hsf = await serverOrder();
+  ok('HSF planned all three stops on the one driver', hsf.length === 3, hsf);
+  ok('  and the screen shows that order', await waitForDomOrder(hsf));
 
   /* A DEAD SERVER IS NOT A VERDICT ON THE PRODUCT. If wrangler goes down during
      the tap, the app is right to say it cannot tell, and there is nothing to
      read back. The harness's own fragility is handled by the harness: revive it
-     and stage the tap once more. A second death is reported, never swallowed. */
-  const tapWithLostReply = async (status, body, contentType, waitMs) => {
+     and stage the tap once more — but only if the server does not already hold
+     the edit, because re-tapping ↓ on a stop that already moved is a DIFFERENT
+     absolute edit. A second death, or an edit that landed during a death, is
+     reported, never swallowed. */
+  const tapWithLostReply = async (orderId, notYet, status, body, contentType) => {
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt > 0) {
+        await openOperator();
+        await openDay(DATE);
+        await armToastLog();
+        if (!(await openEditing())) continue;
+        if (!(await notYet())) return { said: '', alive: true, unjudged: true };
+      }
       await chrome.eval(`(function(){ window.__toasts = []; return 1; })()`);
-      await fakeReplyOnce('/api/operator/suggest-assignments', status, body, contentType);
-      await chrome.eval(`(function(){ var b = document.querySelector('[data-act="suggest-assignments"]'); if (b) b.click(); return !!b; })()`);
-      await wait(waitMs);
-      const said = (await toasts()).join(' || ');
-      if (await isUp(8788)) return { said, alive: true };
+      const firedBefore = Number(await chrome.eval(`window.__fakeFired || 0`)); /* 5.0H.81D audit */
+      await fakeReplyOnce('/api/operator/route-pins', status, body, contentType);
+      const tapped = await chrome.eval(`(function(){ var b = document.querySelector('.route[data-route=${JSON.stringify(DRIVER)}] [data-act="stop-down"][data-id=${JSON.stringify(orderId)}]'); if (!b || b.disabled) return false; b.click(); return true; })()`);
+      if (!tapped) return { said: 'NO ↓ CONTROL FOR ' + orderId, alive: true, tapped: false };
+      await waitFor(`!document.querySelector('.rvedit--busy') && document.querySelector('.rvedit--ok, .rvedit--no, .rvedit--unknown')`, 60000);
+      const banner = String(await chrome.eval(`(function(){ var b=document.querySelector('#reviewEdit .rvedit'); return b ? b.textContent.replace(/\\s+/g,' ').trim() : ''; })()`));
+      const said = [banner].concat(await toasts()).filter(Boolean).join(' || ');
+      const fired = Number(await chrome.eval(`window.__fakeFired || 0`)) > firedBefore; /* 5.0H.81D audit */
+      if (await isUp(8788)) return { said, banner, fired, alive: true, tapped: true };
       console.log('       (the dev server went down during the tap — reviving and staging it again)');
       try { await ensureServer(serverState, 8788, 'api-contract recovery'); } catch { /* reported below */ }
       await wait(2000);
@@ -270,65 +327,97 @@ console.log('\n== TODAY, REPLAYED: the tap commits, the reply is lost, HSF recon
     return { said: '', alive: false };
   };
 
-  const first = await tapWithLostReply(502,
-    '<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body>cloudflare</body></html>',
-    'text/html; charset=UTF-8', 12000);
-  ok('the server answered the tap, so there is something to judge', first.alive,
-     { note: 'wrangler died twice during one SUGGEST — harness, not product' });
-  console.log('       toasts: ' + first.said);
-
-  const after = await apiSafe('/api/operator/routes?date=' + DATE);
-  const drafts = ((after.data && after.data.routes) || []).filter((r) => r.status === 'DRAFT');
-
-  ok('the app never calls a committed save a failure',
-     !/Bad JSON|NOT SAVED/i.test(first.said), first.said);
-
   /* WHAT IT SAYS AND WHAT IS IN THE DATABASE ARE THE SAME SENTENCE.
 
      HSF has three answers here, not two. It saved and checked; it could not
-     save; or it COULD NOT TELL — "HSF could not tell whether the plan saved",
-     which is honest, safe, and not a claim that anything landed. That sentence
-     contains the word "saved", so a /saved/i match read it as success and let
-     an empty database pass. A claim is only a claim when nothing is unsure. */
-  const unsure = /could not tell/i.test(first.said);
-  const claimsSaved = /saved\./i.test(first.said) && !unsure;
-  ok('  it says the plan is saved, having checked', claimsSaved, first.said);
-  ok('  which is true: the draft is on the server', drafts.length === 1,
-     { drafts: drafts.length, before: draftsBefore });
-  ok('  and it never claims saved with nothing on the server',
-     claimsSaved === (drafts.length > 0), { says: first.said, drafts: drafts.length });
+     save; or it COULD NOT TELL — "NOT SURE IT SAVED", which is honest, safe, and
+     not a claim that anything landed. That sentence contains the word "SAVED",
+     so a bare /SAVED/ match would read it as success and let an empty database
+     pass. A claim is only a claim when nothing is unsure. */
+  const judge = async (label, out, moved, before, expected) => {
+    ok(label + ': the server answered the tap, so there is something to judge', out.alive,
+       { note: 'wrangler died twice during one edit — harness, not product' });
+    ok(label + ': the ↓ control was there to tap', out.tapped !== false, out.said);
+    ok(label + ': the words could be judged (the edit did not land during a server death)', !out.unjudged, out);
+    console.log('       said: ' + out.said);
+    /* 5.0H.81D audit: without these, an ordinary COMMITTED edit (fake never fired, or reply read normally) passed every check below. */
+    ok(label + ': the faked reply really replaced the server\'s answer', out.fired === true, out);
+    ok(label + ': and the banner says HSF checked because the reply was lost', /reply was lost/i.test(out.banner || ''), out.banner);
+    ok(label + ': never "Bad JSON", never "NOT SAVED", never raw HTML',
+       !/Bad JSON|NOT SAVED|DOCTYPE|Unexpected token/i.test(out.said), out.said);
+    const unsure = /NOT SURE IT SAVED|could not tell/i.test(out.said);
+    const claimsSaved = !unsure && /SAVED|MIN\b|NO REAL CHANGE/.test(out.said);
+    const pins = await reviewPins();
+    const mine = pins.find((p) => p.order_id === moved && p.kind === 'SEQUENCE' && p.target_driver_id === DRIVER);
+    const landed = !!mine && Number(mine.seq_rank) === expected.indexOf(moved);
+    const after = await serverOrder();
+    ok(label + ': it says the move is saved, having checked', claimsSaved, out.said);
+    ok(label + ': which is true: the SEQUENCE decision for that driver is on the server', landed, { pins });
+    ok(label + ': and the plan order changed exactly once',
+       JSON.stringify(after) === JSON.stringify(expected), { before, after, expected });
+    ok(label + ': it never claims saved with nothing on the server', claimsSaved === landed,
+       { says: out.said, landed });
+    ok(label + ': "NOT SURE IT SAVED" only when nothing landed',
+       !unsure || (!landed && JSON.stringify(after) === JSON.stringify(before)), { says: out.said, landed, after });
+    ok(label + ': and the screen shows the server\'s order', await waitForDomOrder(after));
+    return after;
+  };
 
-  /* AND TAPPING AGAIN DOES NOT STACK UP. The same intent keeps its key, so the
-     server recognises it instead of building another day. This tap is answered
-     from the spent key without a solve, which is what makes it cheap enough to
-     also carry the other shape of a lost reply: a body cut off part-way. */
-  const idsBefore = drafts.map((r) => r.id).sort().join(',');
-  const second = await tapWithLostReply(200,
-    '{"ok":true,"suggested":false,"already_sugg', 'application/json; charset=utf-8', 10000);
-  ok('a second tap is answered too', second.alive, { said: second.said });
-  ok('  and a cut-off reply is not called a failure either',
-     !/Bad JSON|NOT SAVED/i.test(second.said), second.said);
+  const [A, B, C] = hsf;
+  const one = [B, A, C];
+  const first = await tapWithLostReply(A, async () => JSON.stringify(await serverOrder()) === JSON.stringify(hsf), 502,
+    '<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body>cloudflare</body></html>',
+    'text/html; charset=UTF-8');
+  const afterOne = await judge('HTML 502 on ↓', first, A, hsf, one);
 
-  const third = await apiSafe('/api/operator/routes?date=' + DATE);
-  const idsAfter = ((third.data && third.data.routes) || [])
-    .filter((r) => r.status === 'DRAFT').map((r) => r.id).sort().join(',');
-  /* Tapping SUGGEST again is a person asking for the day to be re-planned, and
-     re-planning it is right. What must never happen — and what a fresh key per
-     tap allowed — is the day stacking up: a second draft route, or a customer
-     placed twice. */
-  ok('  a second tap never builds a second draft route',
-     idsAfter === idsBefore && idsAfter.length > 0, { before: idsBefore, after: idsAfter });
-  const board = await apiSafe('/api/operator/assignment-board?date=' + DATE);
-  const placed = ((board.data && board.data.orders) || []).filter((o) => o.driver_id);
-  const uniq = new Set(placed.map((o) => o.order_id));
-  ok('  and no customer is placed twice', uniq.size === placed.length,
-     { placed: placed.length, uniq: uniq.size });
+  /* THE OTHER SHAPE OF A LOST REPLY: a body cut off part-way, on a second edit. */
+  const two = [B, C, A];
+  const second = await tapWithLostReply(A, async () => JSON.stringify(await serverOrder()) === JSON.stringify(afterOne), 200,
+    '{"ok":true,"applied":true,"change":{"head', 'application/json; charset=utf-8');
+  await judge('cut-off body on a second ↓', second, A, afterOne, two);
+
+  /* AND DOING IT AGAIN DOES NOT STACK UP. The same absolute edit — that stop,
+     after that stop, on that driver, with the key the app derives for it — is
+     answered as already done, and the decisions are exactly what they were. */
+  const rowsBefore = await reviewPins();
+  const norm = (rows) => JSON.stringify(rows.map((r) => [r.order_id, r.kind, r.target_driver_id || null,
+    r.seq_rank === undefined ? null : r.seq_rank]).sort());
+  const again = await apiSafe('/api/operator/route-pins', 4, { body: {
+    date: DATE, action: 'MOVE', order_id: A, driver_id: DRIVER, after_order_id: C,
+    write_key: 'dec_' + DATE + '_MOVE_' + A + '_' + DRIVER + '_' + C } });
+  ok('the same absolute edit again is answered as already done',
+     again.status === 200 && again.data && again.data.already === true, { status: again.status, data: again.data });
+  const rowsAfter = await reviewPins();
+  ok('  and it writes no new decision rows', norm(rowsAfter) === norm(rowsBefore),
+     { before: rowsBefore.length, after: rowsAfter.length });
+  ok('  with one live decision per delivery, no duplicates',
+     rowsAfter.length > 0 && new Set(rowsAfter.map((r) => r.order_id)).size === rowsAfter.length, rowsAfter);
+  ok('  and the order is still the one edit put there', JSON.stringify(await serverOrder()) === JSON.stringify(two));
+
+  /* 5.0H.81D: "no customer is placed twice" was read off the assignment board, which only holds a driver
+     once a day is committed; the one plan is where a placement lives now. */
+  const env = (await apiSafe('/api/operator/plan?date=' + DATE)).data || {};
+  const placed = ((env.plan && env.plan.assignments) || []).flatMap((a) => a.stops.map((s) => s.order_id));
+  ok('  and no customer is placed twice', placed.length === ORDERS.length && new Set(placed).size === placed.length,
+     { placed });
 
   /* AND THE DAY CAN STILL BE SENT — the stale-approval loop is what kept a
      driver routeless all morning. */
-  const plan = await apiSafe('/api/operator/plan?date=' + DATE);
   ok('  the plan still offers a token to approve with',
-     !!(plan.data && plan.data.server_plan_token && plan.data.plan_id), Object.keys(plan.data || {}));
+     !!(env.server_plan_token && env.plan_id), Object.keys(env));
+  /* 5.0H.81D audit: a token existing is not the day being sendable — approve it the way approveAll() does, from a fresh read. */
+  const fresh = (await apiSafe('/api/operator/plan?date=' + DATE)).data || {};
+  const sent = await apiSafe('/api/operator/plan', 4, { body: {
+    date: DATE, action: 'APPROVE_ALL', plan_id: fresh.plan_id, input_hash: fresh.input_hash,
+    plan_fingerprint: fresh.plan_fingerprint, server_plan_token: fresh.server_plan_token,
+    source: fresh.source || 'OPTIMIZER', idempotency_key: 'contract_ap_' + stamp,
+    assignments: ((fresh.plan && fresh.plan.assignments) || []).map((a) => ({
+      driver_id: a.driver_id, stops: a.stops.map((s) => ({ order_id: s.order_id })) })),
+    objective: fresh.plan && fresh.plan.objective, engine: fresh.plan && fresh.plan.engine, notes: fresh.plan && fresh.plan.notes } });
+  ok('  and the day really can be sent after the lost replies', sent.status === 200,
+     { status: sent.status, error: sent.data && sent.data.error });
+  ok('  and the server then reads the day as approved',
+     ((await apiSafe('/api/operator/plan?date=' + DATE)).data || {}).day_approved === true);
 }
 
 await chrome.close();
