@@ -2789,8 +2789,14 @@
           'Move it to this day if that is what was agreed.',
         act: 'order-move', id: o.order_id, label: 'MOVE TO THIS DAY', block: false });
     });
+    /* THE SAME RULE FOR THE REST (gate round 1). These buckets are business-wide
+       too: a Saturday in November showed five source reviews from other months
+       and a region that should have been hidden. Only this day's own orders earn
+       attention here; undated ones live on ORDERS under date needed. */
     ['MISSING_ADDRESS', 'NEEDS_SOURCE_REVIEW'].forEach(function (k) {
-      wsRows(m.elig, k).forEach(function (o) {
+      wsRows(m.elig, k).filter(function (o) {
+        return (o.effective_date || o.requested_date) === m.date;
+      }).forEach(function (o) {
         out.push({ key: k + '-' + o.order_id, title: o.customer_name || 'An order',
           says: o.action || (CATEGORY_COPY[k] && CATEGORY_COPY[k].says) || '',
           act: 'order-edit', id: o.order_id, label: 'OPEN ORDER', block: false });
