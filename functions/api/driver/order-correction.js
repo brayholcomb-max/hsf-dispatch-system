@@ -87,9 +87,14 @@ export const onRequestPost = handler(async (context) => {
      retries five times produces one correction and four identical answers. */
   const writeKey = String(body.write_key || '').trim();
   if (writeKey) {
+    /* EXACT, NOT LIKE (5.0H.81B). The key was pasted into a LIKE pattern where
+       `_` and `%` are wildcards, so one driver's key could match another key's
+       audit row — answering "already recorded" and silently dropping a real
+       correction to a customer's wood and price. `json_extract` compares the
+       stored value itself. */
     const seen = await db.prepare(
       `SELECT id FROM audit_log WHERE action = 'DRIVER_ITEM_CORRECTION'
-         AND after_json LIKE ?`).bind('%"write_key":"' + writeKey + '"%').first();
+         AND json_extract(after_json, '$.write_key') = ?`).bind(writeKey).first();
     if (seen) {
       /* A REPLAY MUST ANSWER WITH THE SAME SHAPE AS THE FIRST ATTEMPT.
 

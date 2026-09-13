@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.81A';
+  var OPERATOR_BUILD = 'Operator 5.0H.81B';
 
   var state = {
     screen: 'today',
@@ -232,6 +232,82 @@
         return data;
       });
     });
+  }
+
+  /* ONE SAFE MUTATION (5.0H.81B).
+   *
+   * On 12 September the Operator tapped SUGGEST ASSIGNMENTS three times before
+   * nine in the morning. Every tap COMMITTED a draft and every reply came back
+   * unreadable, so all three read as failures — and each tap minted a fresh
+   * write key, which made each one a genuinely new operation the server was
+   * right to perform. Seven drafts, no approval, and a driver at the barn with
+   * no route.
+   *
+   * The lesson is not "show a better error". It is that a mutation has FOUR
+   * outcomes, not two, and the client has to tell them apart:
+   *
+   *   COMMITTED  the server answered and it worked.
+   *   REJECTED   the server answered and said no, with a reason. An answer.
+   *   SAVED      the reply was lost or unreadable, and asking again proved the
+   *              work is there. Not a failure.
+   *   RETRY      the reply was lost, and asking again proved it is not there.
+   *
+   * A LOGICAL INTENT KEEPS ITS KEY. The key identifies what the person meant,
+   * not which tap they made, so repeating the same intent converges instead of
+   * stacking up. Where an endpoint spends keys (SUGGEST), asking again with the
+   * same key IS the reconciliation: the server either does it or says it is
+   * already done. Where the end state is what matters (assign, pin), the
+   * canonical state is read back instead.
+   */
+  function mutate(path, body, opts) {
+    opts = opts || {};
+    var payload = {};
+    for (var k in (body || {})) if (Object.prototype.hasOwnProperty.call(body, k)) payload[k] = body[k];
+    if (opts.intent) payload[opts.keyField || 'idempotency_key'] = opts.intent;
+
+    var send = function () {
+      return api(path, { method: opts.method || 'POST', body: payload });
+    };
+    return send().then(function (data) {
+      return { state: 'COMMITTED', data: data };
+    }, function (err) {
+      /* A refusal HSF wrote itself is an answer; nothing is unknown about it. */
+      if (err && err.payload && err.payload.error && !err.notData) {
+        return { state: 'REJECTED', message: err.message, error: err.payload.error };
+      }
+      /* Anything else — an error page, a cut-off body, a dead connection —
+         leaves the commit state unknown, which is the state that hurt. */
+      if (opts.intent && opts.sameKeyRetry) {
+        return send().then(function (data) {
+          return { state: 'SAVED', data: data, recovered: true };
+        }, function (again) {
+          if (again && again.payload && again.payload.error && !again.notData) {
+            return { state: 'REJECTED', message: again.message, error: again.payload.error };
+          }
+          return verifyOrRetry(opts, err);
+        });
+      }
+      return verifyOrRetry(opts, err);
+    });
+  }
+
+  function verifyOrRetry(opts, err) {
+    var words = (err && err.message) || 'HSF did not answer';
+    if (!opts.verify) return Promise.resolve({ state: 'UNKNOWN', message: words });
+    return opts.verify().then(function (landed) {
+      return landed
+        ? { state: 'SAVED', message: 'Saved.', recovered: true }
+        : { state: 'RETRY', message: words };
+    }, function () { return { state: 'UNKNOWN', message: words }; });
+  }
+
+  /* What the person is told, from the outcome and what they were doing. */
+  function mutationWords(res, what) {
+    if (res.state === 'COMMITTED') return null;
+    if (res.state === 'SAVED') return what + ' saved. The reply was lost, so HSF checked.';
+    if (res.state === 'REJECTED') return res.message;
+    if (res.state === 'RETRY') return 'NOT SAVED — ' + what.toLowerCase() + ' did not go through. Try again.';
+    return 'HSF could not tell whether ' + what.toLowerCase() + ' saved. Reopen the day before trying again.';
   }
 
   /* The sentence for an answer that was not data — status and kind, never a
@@ -5206,8 +5282,6 @@
            what does it cost?" took a scroll past things that had nothing to do
            with it. It is the second line of the plan now. */
         routePinsSummaryHtml(pl, d) +
-        /* WHAT THE OWNER'S LOAD DECISION COST (5.0H.80), in the same place his
-           route-order override reports itself. Cleared on the next plan load. */
         (sentKpis || ('<details class="det det--figs"><summary>The figures, one at a time</summary>' +
           '<div class="kpis">' +
           '<div class="kpi"><div class="kpi-label">Drivers used</div><div class="kpi-value">' + esc(pl.objective.drivers_used) + '</div></div>' +
@@ -5394,8 +5468,13 @@
         '<p class="statusline" id="approveState" hidden></p>' +
         '<h3 style="margin-top:18px">Top three drivers for this day</h3>' + topHtml;
     }).catch(function (err) {
-      if (state.routeDate !== forDate) return;
+      if (state.routeDate !== forDate) return { ok: false, error: err };
       el('planBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>';
+      /* RESOLVED, NOT RE-THROWN, AND NOT SILENT (5.0H.81B). A caller that has
+         just saved something needs to know the SCREEN failed rather than the
+         save; swallowing this made "Saved. The screen could not refresh"
+         unreachable. */
+      return { ok: false, error: err };
     });
   }
 
@@ -5577,7 +5656,10 @@
         if (gen !== boardGen) return null;
         var host = el('unassignedBody') || el('routesBody');
         if (host) host.innerHTML = '<p class="err">' + esc(err.message) + '</p>';
-        return null;
+        /* The board failed to REFRESH. Marked so a caller that has just saved
+           something can say so, rather than reporting its own save as lost
+           (5.0H.81B). */
+        return { ok: false, error: err };
       });
   }
 
@@ -5972,11 +6054,40 @@
     var date = state.routeDate;
     /* What is happening, in words Harlan would use. Not "building matrix". */
     toast('Planning the roads\u2026');
-    return api('/operator/suggest-assignments', { method: 'POST', body: {
-      date: date,
-      write_key: 'sug_' + date + '_' + Date.now()
-    } }).then(function (res) {
-      toast(res.headline || 'Draft filled');
+    /* ONE KEY PER INTENT, NOT PER TAP (5.0H.81B).
+
+       This was `Date.now()`, so three taps on a morning with no signal were
+       three different operations and the server was right to perform all
+       three. The intent is "fill this day's draft from the facts as they stand
+       now", and the facts are identified by the plan's input hash when the
+       screen has one. Tap it twice with nothing changed and the second is
+       recognised as the same request; change the day and it is a new one. */
+    var facts = (state.planEnvelope && state.planEnvelope.input_hash) || 'boot';
+    var intent = 'sug_' + date + '_' + String(facts).slice(0, 24);
+    return mutate('/operator/suggest-assignments', { date: date },
+      { intent: intent, keyField: 'write_key', sameKeyRetry: true }
+    ).then(function (out) {
+      if (out.state === 'REJECTED' || out.state === 'RETRY' || out.state === 'UNKNOWN') {
+        toast(mutationWords(out, 'The plan'));
+        return null;
+      }
+      var res = out.data || {};
+      if (out.recovered) toast('Plan saved. The reply was lost, so HSF checked.');
+      return res;
+    }).then(function (res) {
+      if (!res) return null;
+      return finishSuggestion(res);
+    });
+  }
+
+  /* The part that runs once the draft is on the server: paint what it did, then
+     refresh the screen. A refresh that fails from here says so — it is not the
+     suggestion failing (5.0H.81B). */
+  function finishSuggestion(res) {
+    return Promise.resolve(res).then(function (res) {
+      toast(res.already_suggested
+        ? 'That plan was already saved. Nothing was placed twice.'
+        : (res.headline || 'Draft filled'));
       state.lastSuggestion = res;
       /* The plan envelope holds a token taken BEFORE this mutation; leaving it
          stale means APPROVE & SEND is refused until the Operator refreshes by
@@ -5985,15 +6096,25 @@
          is the SCREEN failing to refresh, and it must say so: the owner pressed
          this three times on a Saturday morning because a refresh error read as
          the suggestion having failed. */
-      return loadBoard().then(function () {
+      return loadBoard().then(function (board) {
         paintSuggestionResult(res);
-        return loadPlan();
-      }).then(function () { return loadMap(); })
-        .catch(function (err) {
-          toast('Saved. The screen could not refresh: ' +
-            ((err && err.message) || 'unknown') + ' Reopen the day to see it.');
+        return loadPlan().then(function (plan) {
+          return { board: board, plan: plan };
         });
-    }).catch(function (err) { toast(err.message); });
+      }).then(function (got) {
+        return loadMap().then(function () { return got; }, function () { return got; });
+      }).then(function (got) {
+        var boardFailed = got && got.board && got.board.ok === false;
+        var planFailed = got && got.plan && got.plan.ok === false;
+        if (boardFailed || planFailed) {
+          toast('Plan saved. The screen could not refresh it. Reopen the day to see it.');
+        }
+        return res;
+      }, function () {
+        toast('Plan saved. The screen could not refresh it. Reopen the day to see it.');
+        return res;
+      });
+    });
   }
 
   /* What the suggestion could NOT do, with the money and the repair — shown
@@ -6087,15 +6208,25 @@
     /* A pin made from this screen is the owner's own decision. The narrower
        CUSTOMER_PRIORITY reason is kept for when that is what it was. */
     if (action === 'FIRST') body.reason = 'OWNER_DECISION';
-    return api('/operator/route-pins', { method: 'POST', body: body }).then(function (r) {
-      toast((r && r.says) || (action === 'RESET' ? 'Back to HSF\u2019s suggested order'
-                                                 : (action === 'UNPIN' ? 'Unpinned' : 'Pinned first')));
-      loadPlan();
-    }).catch(function (err) {
-      /* A REFUSED PIN IS NEWS, NOT A FAILURE TO HIDE. The server says why — a
-         customer promise it would break, or two deliveries both wanting to be
-         first — and that sentence is what Lyle needs to see. */
-      toast(err && err.message ? err.message : 'That did not save.');
+    /* END-STATE AGAIN (5.0H.81B): the pin is either there or it is not, so a
+       lost reply is settled by reading the pins back. A REFUSED pin is still
+       news — the server's sentence is what Lyle needs to see. */
+    return mutate('/operator/route-pins', body, {
+      verify: function () {
+        return api('/operator/route-pins?date=' + encodeURIComponent(state.routeDate))
+          .then(function (r) {
+            var pins = (r && r.pins) || [];
+            if (action === 'RESET') return pins.length === 0;
+            var has = pins.some(function (p) { return p.order_id === orderId; });
+            return action === 'UNPIN' ? !has : has;
+          });
+      }
+    }).then(function (out) {
+      toast(out.state === 'COMMITTED'
+        ? ((out.data && out.data.says) ||
+           (action === 'RESET' ? 'Back to HSF\u2019s suggested order'
+                               : (action === 'UNPIN' ? 'Unpinned' : 'Pinned first')))
+        : mutationWords(out, 'That change'));
       loadPlan();
     });
   }
@@ -6591,20 +6722,34 @@
     var board = state.board;
     var order = board && (board.orders || []).find(function (o) { return o.order_id === orderId; });
     closeSheet();
-    return api('/operator/assign', { method: 'POST', body: {
+    /* AN END-STATE MUTATION (5.0H.81B): what matters is which driver this
+       customer ends up with, so a lost reply is answered by reading the board
+       back rather than by asking the person to tap again and hope. */
+    var wantDriver = driverId || null;
+    return mutate('/operator/assign', {
       order_id: orderId,
-      driver_id: driverId || null,
+      driver_id: wantDriver,
       date: state.routeDate,
       restore_sequence: restoreSequence === undefined || restoreSequence === null
         ? undefined : restoreSequence,
       expected_revision: order ? order.revision : undefined
-    } }).then(function (res) {
-      state.lastUndo = { order_id: res.undo.order_id, driver_id: res.undo.driver_id,
-        restore_sequence: res.undo.restore_sequence, label: res.customer_name };
-      toast(res.note);
-      return loadBoard();
-    }).catch(function (err) {
-      toast(err.message);
+    }, {
+      verify: function () {
+        return api('/operator/assignment-board?date=' + encodeURIComponent(state.routeDate))
+          .then(function (b) {
+            var row = ((b && b.orders) || []).find(function (o) { return o.order_id === orderId; });
+            if (!row) return false;
+            return wantDriver ? row.driver_id === wantDriver : !row.driver_id;
+          });
+      }
+    }).then(function (out) {
+      if (out.state === 'COMMITTED' && out.data && out.data.undo) {
+        state.lastUndo = { order_id: out.data.undo.order_id, driver_id: out.data.undo.driver_id,
+          restore_sequence: out.data.undo.restore_sequence, label: out.data.customer_name };
+      }
+      toast(out.state === 'COMMITTED'
+        ? (out.data && out.data.note) || 'Assigned'
+        : mutationWords(out, 'That assignment'));
       return loadBoard();
     });
   }

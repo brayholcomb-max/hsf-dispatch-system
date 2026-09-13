@@ -57,9 +57,21 @@ export const onRequestPost = handler(async (context) => {
 
   const writeKey = String(body.write_key || '').trim();
   if (writeKey) {
+    /* THE SPENT-KEY TABLE, NOT A LIKE OVER AUDIT JSON (5.0H.81B).
+
+       This searched `audit_log.after_json` with the key pasted into a LIKE
+       pattern, where `_` and `%` are WILDCARDS. Two real consequences, both
+       bad: a key containing an underscore — which every key HSF mints does —
+       could match a DIFFERENT key's audit row and report "already applied",
+       placing nothing and losing the work silently; and a longer key made
+       SQLite refuse the pattern outright ("LIKE or GLOB pattern too complex"),
+       which surfaced as a 500 on a normal tap.
+
+       `write_keys` already holds the spent key under an exact primary key, and
+       the batch below is what spends it. Ask that, exactly. */
     const seen = await db.prepare(
-      `SELECT id FROM audit_log WHERE action = 'DRAFT_SUGGESTED'
-         AND after_json LIKE ?`).bind('%"write_key":"' + writeKey + '"%').first();
+      `SELECT write_key FROM write_keys WHERE write_key = ?`
+    ).bind('sug:' + date + ':' + writeKey).first();
     if (seen) {
       return ok({ suggested: false, already_suggested: true,
         note: 'That suggestion was already applied. Nothing was placed twice.' });
