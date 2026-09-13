@@ -256,7 +256,7 @@ for (const f of fleetRows) {
 }
 
 for (const s of stmts) {
-  execFileSync('npx', ['wrangler', 'd1', 'execute', 'hsf-shared-data', WHERE, '--command', s],
+  execFileSync('npx', ['--yes', 'wrangler@4.121.0', 'd1', 'execute', 'hsf-shared-data', WHERE, '--command', s],
     { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: 'pipe' });
 }
 console.log('   ' + stmts.length + ' statements applied');
@@ -298,7 +298,7 @@ const fleetJson = JSON.stringify(fleetRows.map((f) => ({
   evidence: 'MODEL_ESTIMATE', model_rev: CAPACITY_MODEL_REV
 })));
 
-execFileSync('npx', ['wrangler', 'd1', 'execute', 'hsf-shared-data', WHERE, '--command',
+execFileSync('npx', ['--yes', 'wrangler@4.121.0', 'd1', 'execute', 'hsf-shared-data', WHERE, '--command',
   `INSERT INTO go_live_cutover
     (id, cutover_at, actor, driver_build, operator_build, git_commit, schema_migrations,
      standards_rev, road_aware, pre_cutover_order_ids, pre_cutover_order_count,
