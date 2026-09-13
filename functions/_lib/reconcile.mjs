@@ -89,10 +89,16 @@ export async function findContradictions(db, { today }) {
   /* A PAST DAY WITH OPEN ORDERS AND NO APP CLOSEOUT. The date is the order's
      own (planned, else requested). Not already confirmed by hand, and no
      completion or delivery evidence of any kind on any of its stops. */
+  /* PRE-CUTOVER ORDERS ARE ASKED ABOUT TOO (2026-09-13 production audit). Two
+     live open orders predate the cutover (one from 2026-08-29); leaving them out
+     would hide exactly the historical deliveries this question exists for. They
+     are only ever asked about, never converged. */
   const { results: pastOpen = [] } = await db.prepare(
-    `SELECT o.id AS order_id, COALESCE(o.planned_date, o.requested_date) AS business_date, o.order_status
+    `SELECT o.id AS order_id, COALESCE(o.planned_date, o.requested_date) AS business_date,
+            o.order_status, COALESCE(o.pre_cutover, 0) AS pre_cutover
        FROM orders o
-      WHERE ${PROD_ORDER} AND o.order_status IN ${OPEN_ORDER}
+      WHERE (o.data_mode IS NULL OR o.data_mode = 'PRODUCTION') AND o.practice_session_id IS NULL
+        AND o.archived_at IS NULL AND o.order_status IN ${OPEN_ORDER}
         AND COALESCE(o.planned_date, o.requested_date) IS NOT NULL
         AND COALESCE(o.planned_date, o.requested_date) < ?
         AND NOT EXISTS (SELECT 1 FROM past_deliveries p WHERE p.order_id = o.id)
