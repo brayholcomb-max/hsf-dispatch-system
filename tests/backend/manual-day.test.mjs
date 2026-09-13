@@ -31,6 +31,8 @@
  * A "not delivered" answer is a real answer, and those orders stay open.
  */
 
+import { emptyDays } from '../fixture-day.mjs';
+
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
 
@@ -42,10 +44,11 @@ function ok(label, cond, extra) {
 function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), a === b, { expected: b }); }
 
 const runStamp = 5402 * 100000 + (Date.now() % 100000) + Math.floor(Math.random() * 90000);
-const RUN_BLOCK = (((runStamp % 100000) * 7919) % 4000);
-const rough = new Date(Date.now() + 86400000 * (3800 + 16 * RUN_BLOCK));
-const DAY = new Date(rough.getTime() + ((6 - rough.getUTCDay() + 7) % 7) * 86400000)
-  .toISOString().slice(0, 10);
+/* A SATURDAY PROVED EMPTY (81D gate round 2). `3800 + 16 * block` separates two
+   runs of this suite and nothing else: the watched day below landed on a
+   Saturday operator-capacity had already filled, its whole-day approval was
+   refused, and the suite reported a manual day the app never ran. */
+const [DAY] = await emptyDays((p) => req(p).then((r) => r.data).catch(() => null), { seed: 5402, count: 1 });
 const stamp = String(runStamp).slice(-6);
 
 async function req(path, { method = 'GET', body = null } = {}) {
@@ -188,9 +191,7 @@ console.log('\n== a day the app DID watch is flagged, not silently re-recorded =
   /* Build a second day, approve it through the app, then ask about recording it
      by hand. HSF should say the app ran it. */
   const runStamp2 = runStamp + 7;
-  const rough2 = new Date(Date.now() + 86400000 * (3800 + 16 * ((((runStamp2 % 100000) * 7919) % 4000))));
-  const DAY2 = new Date(rough2.getTime() + ((6 - rough2.getUTCDay() + 7) % 7) * 86400000)
-    .toISOString().slice(0, 10);
+  const [DAY2] = await emptyDays((p) => req(p).then((r) => r.data), { seed: 5409, count: 1 });
   const st2 = String(runStamp2).slice(-6);
 
   const d = await req('/api/operator/drivers', { method: 'POST', body: {
@@ -221,12 +222,16 @@ console.log('\n== a day the app DID watch is flagged, not silently re-recorded =
     }
   }
   const off = await req('/api/operator/plan?date=' + DAY2);
+  ok('the watched day has a plan to approve', !!(off.data && off.data.plan), off.status);
   if (off.data && off.data.plan) {
-    await req('/api/operator/plan', { method: 'POST', body: {
+    const ap2 = await req('/api/operator/plan', { method: 'POST', body: {
       date: DAY2, action: 'APPROVE_ALL', plan_id: off.data.plan_id,
       server_plan_token: off.data.server_plan_token, input_hash: off.data.input_hash,
       plan_fingerprint: off.data.plan_fingerprint, idempotency_key: 'w_ap_' + st2,
       assignments: off.data.plan.assignments || [] } });
+    /* The setup's own answer is asserted: a refused approval used to fall
+       through to the checks below and read as a product failure. */
+    eq('  and the app approves it', ap2.status, 200);
   }
   const v2 = await req('/api/operator/manual-day?date=' + DAY2);
   ok('HSF knows the app ran this day', v2.data && v2.data.app_ran_this_day === true, v2.data && v2.data.note);

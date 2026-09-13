@@ -27,6 +27,8 @@
  * file, and none may ever be added to it.
  */
 
+import { emptyDays } from '../fixture-day.mjs';
+
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
 
@@ -38,10 +40,9 @@ function ok(label, cond, extra) {
 function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), a === b, { expected: b }); }
 
 const runStamp = 5601 * 100000 + (Date.now() % 100000) + Math.floor(Math.random() * 90000);
-const RUN_BLOCK = (((runStamp % 100000) * 7919) % 4000);
-const rough = new Date(Date.now() + 86400000 * (3800 + 16 * RUN_BLOCK));
-const DAY = new Date(rough.getTime() + ((6 - rough.getUTCDay() + 7) % 7) * 86400000)
-  .toISOString().slice(0, 10);
+/* A Saturday proved empty (81D): this suite approves a whole day, and a day
+   another suite filled is refused. Null on no server, which is then NOT RUN. */
+const [DAY] = await emptyDays((p) => req(p).then((r) => r.data).catch(() => null), { seed: 5601, count: 1 });
 const stamp = String(runStamp).slice(-6);
 
 async function req(path, { method = 'GET', body = null } = {}) {

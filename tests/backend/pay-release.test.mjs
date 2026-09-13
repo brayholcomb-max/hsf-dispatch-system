@@ -18,6 +18,8 @@
  * for work he actually did. The last section is the one that matters most.
  */
 
+import { emptyDays } from '../fixture-day.mjs';
+
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
 
@@ -46,10 +48,9 @@ if (health !== 200) {
 }
 
 const runStamp = 7311 * 100000 + (Date.now() % 100000) + Math.floor(Math.random() * 90000);
-const blk = (((runStamp % 100000) * 7919) % 4000);
-const rough = new Date(Date.now() + 86400000 * (3800 + 16 * blk));
-const BASE_DAY = new Date(rough.getTime() + ((6 - rough.getUTCDay() + 7) % 7) * 86400000)
-  .toISOString().slice(0, 10);
+/* A Saturday proved empty (81D): this suite approves a whole day, and a day
+   another suite filled is refused. */
+const [BASE_DAY] = await emptyDays((p) => req(p).then((r) => r.data), { seed: 7311, count: 1 });
 const DAY = BASE_DAY;
 const stamp = String(runStamp).slice(-6);
 let seq = 0;

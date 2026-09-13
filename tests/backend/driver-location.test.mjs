@@ -17,6 +17,7 @@ import { classifySample, freshness, cadenceFor, sessionShouldEnd, driverStatus,
   from '../../functions/_lib/location.mjs';
 import { shouldRecompute, etaWords } from '../../functions/_lib/live-eta.mjs';
 import { locationSituation, LOCATION_STATES } from '../../driver-location.mjs';
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -39,10 +40,10 @@ function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), a === b, { e
    The run stamp has to be unique per RUN, not per hundred-second bucket. */
 const runStamp = 5017 * 100000 + (Date.now() % 100000) +
                  Math.floor(Math.random() * 90000);
-const RUN_BLOCK = (((runStamp % 100000) * 7919) % 4000);
-const rough = new Date(Date.now() + 86400000 * (3800 + 16 * RUN_BLOCK));
-const FIXTURE_DAY = new Date(rough.getTime() + ((6 - rough.getUTCDay() + 7) % 7) * 86400000)
-  .toISOString().slice(0, 10);
+/* 81D: the block convention separates runs of THIS suite only; a Saturday is
+   now proved empty by asking the server. Null on no server; the health check
+   further down says NOT RUN. */
+const [FIXTURE_DAY] = await emptyDays((p) => req(p).then((r) => r.data).catch(() => null), { seed: 5017, count: 1 });
 
 const stamp = String(runStamp).slice(-6);
 const uniq = (s) => s + ' ' + stamp;
