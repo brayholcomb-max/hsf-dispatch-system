@@ -18,6 +18,7 @@
  *   node tests/backend/reload-elsewhere.test.mjs
  */
 
+import { emptyDays } from '../fixture-day.mjs';
 import { readyByMinutes, planningShape, effectOfChoice, COST_BASIS }
   from '../../functions/_lib/reload-points.mjs';
 
@@ -122,10 +123,15 @@ if (health.status !== 200) {
 }
 
 const stamp = 4917 * 100000 + (Date.now() % 100000);
-const RUN_BLOCK = (((stamp % 100000) * 7919) % 4000);
-const rough = new Date(Date.now() + 86400000 * (3800 + 16 * RUN_BLOCK));
-const day = new Date(rough.getTime() + ((6 - rough.getUTCDay() + 7) % 7) * 86400000)
-  .toISOString().slice(0, 10);
+
+/* A SATURDAY PROVED EMPTY, NOT ASSUMED EMPTY (see tests/fixture-day.mjs).
+
+   This picked its day with `3800 + 16 * RUN_BLOCK`, the scheme that separates
+   two runs of the SAME suite and nothing else. In the 5.0H.81B gate it landed
+   on a Saturday another suite had already filled: the fixture makes ONE driver
+   and FOUR Juniors, and the plan came back with two drivers and six
+   deliveries. Three assertions failed about a day this file never built. */
+const [day] = await emptyDays((p) => api(p).then((r) => r.data), { seed: 4917 });
 
 let seq = 0;
 async function makeDriver(name, je) {
