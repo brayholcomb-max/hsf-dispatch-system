@@ -814,6 +814,9 @@ export const onRequestGet = handler(async (context) => {
   const dayMs = 86400000;
   const nowMs = Date.parse(date + 'T12:00:00Z');
   const isCurrentWork = (n) => {
+    /* 5.0H.81E: a past day to confirm is history by definition. It stays on
+       Bray's screen and in the totals, and never inflates a badge. */
+    if (String(n.type || '') === 'HISTORICAL_CLOSEOUT_NEEDED') return false;
     if (!ROUTINE_MESSAGE.test(String(n.type || ''))) return true;
     if (String(n.due_status || '').toUpperCase() === 'OVERDUE') return true;
     const when = n.delivery_date ? Date.parse(n.delivery_date + 'T12:00:00Z') : NaN;

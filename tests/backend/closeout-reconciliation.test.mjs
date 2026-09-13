@@ -146,13 +146,39 @@ const old = await req('/api/operator/orders', { body: {
   requested_date: past, items: [{ package: 'JUNIOR', quantity: 1 }] } });
 const OLD = old.data && old.data.order_id;
 ok('a past-dated open order exists', !!OLD, old.status);
+/* Never on a route: a stale record, not a delivery HSF planned. */
+const stale = await req('/api/operator/orders', { body: {
+  source_type: 'MANUAL', submission_id: 'recon-stale-' + stamp, customer_name: 'ZZ Recon Stale ' + stamp,
+  phone: '(555) 091-' + stamp.slice(-4), address: '10 Recon Way, Cumming', service: 'STACKED',
+  requested_date: past, items: [{ package: 'JUNIOR', quantity: 1 }] } });
+const STALE = stale.data && stale.data.order_id;
+/* The past order HSF planned: it is on that day's route. */
+const onRoute = await req('/api/operator/assign', { body: { order_id: OLD, driver_id: DRIVER, date: past } });
+eq('the past order is put on that day\'s route', onRoute.status, 200);
+const statusBeforeToday = sql(`SELECT order_status FROM orders WHERE id = ${lit(OLD)}`);
 const t3 = await req('/api/operator/today');
-const text = JSON.stringify(t3.data || {});
-ok('TODAY raises HISTORICAL_CLOSEOUT_NEEDED for that date',
-  text.indexOf('HISTORICAL_CLOSEOUT_NEEDED') !== -1 && text.indexOf(past + ':') !== -1 && text.indexOf(OLD) !== -1,
-  text.slice(0, 300));
-eq('  and the order stays open, nothing inferred', sql(`SELECT order_status FROM orders WHERE id = ${lit(OLD)}`), 'NEW');
-ok('  the fixture\'s future day is not asked about', text.indexOf(DAY + ':') === -1);
+/* Only the historical-closeout cards are inspected: the same orders legitimately
+   appear on other TODAY cards (an unacknowledged order, for one). */
+const historical = [];
+(function collect(v) {
+  if (Array.isArray(v)) { v.forEach(collect); return; }
+  if (v && typeof v === 'object') {
+    if (v.type === 'HISTORICAL_CLOSEOUT_NEEDED') historical.push(v);
+    Object.values(v).forEach(collect);
+  }
+})(t3.data || {});
+const idsOf = (c) => (c.order_ids || (c.extra && c.extra.order_ids) || []);
+const forPast = historical.filter((c) => idsOf(c).includes(OLD));
+ok('TODAY raises HISTORICAL_CLOSEOUT_NEEDED for the planned past order',
+  forPast.length >= 1 && forPast.every((c) => String(c.title || '').indexOf(past + ':') === 0),
+  historical.map((c) => ({ title: c.title, ids: idsOf(c).length })));
+ok('  an old order that never reached a route is not asked about',
+  !!STALE && !historical.some((c) => idsOf(c).includes(STALE)), historical.map((c) => c.title));
+const statusAfterToday = sql(`SELECT order_status FROM orders WHERE id = ${lit(OLD)}`);
+ok('  and the order stays as it was, nothing inferred',
+  statusAfterToday === statusBeforeToday && statusAfterToday !== 'COMPLETED', { before: statusBeforeToday, after: statusAfterToday });
+ok('  the fixture\'s future day is not asked about',
+  !historical.some((c) => String(c.title || '').indexOf(DAY + ':') === 0), historical.map((c) => c.title));
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);
 process.exit(failures ? 1 : 0);

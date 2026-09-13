@@ -431,7 +431,10 @@ console.log('\n== more wood than truck: the shortfall is named and priced ==');
 {
   const date = dateFor(6);
   const drv = await makeDriver('ZZ Sch Small');
-  await giveTruck(call, drv.id, { capacity_juniors: 2,
+  /* 5.0H.81E: 2.2, not 2. The last load is counted with 5% extra, so two
+     Juniors need 2.1 of truck; on a 2.0 truck the day correctly becomes three
+     loads. 2.2 keeps this the two-load, one-reload day it describes. */
+  await giveTruck(call, drv.id, { capacity_juniors: 2.2,
     evidence_note: 'Test fixture: two Juniors observed. Not a real measurement.' });
   await call('/api/operator/availability', { body: { date, driver_id: drv.id, response: 'YES' } });
 

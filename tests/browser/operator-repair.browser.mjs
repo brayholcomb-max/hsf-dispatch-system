@@ -87,7 +87,12 @@ const drivers = [];
       training_status: 'READY', driver_tier: 1, issue_device: true } });
     await req('/api/operator/trucks', { method: 'POST', body: {
       driver_id: d.data.driver_id, truck_type: 'PICKUP', truck_size: 'THREE_QUARTER',
-      stacking_method: 'STACKED', capacity_evidence: 'OBSERVED', capacity_juniors: 3,
+      /* 5.0H.81E: 3.2, not 3. A driver's last load is counted with 5% extra, so
+         three Juniors need 3.15 of truck; on 3.0 trucks the repaired day is
+         arranged differently (in the 81E gate it put all future work on one
+         driver, and this suite needs a second driver to withdraw). 3.2 keeps the
+         two-driver repaired day the protected-work section depends on. */
+      stacking_method: 'STACKED', capacity_evidence: 'OBSERVED', capacity_juniors: 3.2,
       evidence_note: 'Test fixture capacity. Not a real measurement.' } });
     await req('/api/operator/availability', { method: 'POST', body: {
       date: DAY, driver_id: d.data.driver_id, response: 'YES' } });

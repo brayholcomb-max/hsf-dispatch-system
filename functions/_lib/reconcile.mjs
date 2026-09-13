@@ -102,6 +102,12 @@ export async function findContradictions(db, { today }) {
         AND COALESCE(o.planned_date, o.requested_date) IS NOT NULL
         AND COALESCE(o.planned_date, o.requested_date) < ?
         AND NOT EXISTS (SELECT 1 FROM past_deliveries p WHERE p.order_id = o.id)
+        /* A DELIVERY HSF PLANNED. An old order that never reached a route is a
+           stale record, not a day that happened off the app, and asking about it
+           would put a backlog on TODAY (the badge counts current work). All six
+           production rows the 2026-09-13 audit found were on routes. */
+        AND EXISTS (SELECT 1 FROM route_stops s WHERE s.order_id = o.id
+                     AND UPPER(s.status) <> 'CANCELED')
         AND NOT EXISTS (SELECT 1 FROM route_stops s JOIN completion_events e ON e.route_stop_id = s.id
                          WHERE s.order_id = o.id AND e.event_type IN ('COMPLETE','DELIVERED'))`
   ).bind(today).all();

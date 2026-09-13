@@ -144,7 +144,10 @@ if (ep) {
    somebody has to be moved, and Harlan is told who and why. The morning is wide
    enough now for that to be the real answer. */
 console.log('\n== a Saturday that genuinely will not fit ==');
-await makeDriver('Tight', 1, hardDay);
+/* 5.0H.81E: 1.1, not 1. A final load is counted with 5% extra, so a 1.0 truck
+   cannot carry even one counted Junior and nobody would be served at all; 1.1
+   holds one counted Junior and not two, which keeps this day over-subscribed. */
+await makeDriver('Tight', 1.1, hardDay);
 const hard = [];
 hard.push(await makeOrder(hardDay, 11, 'JUNIOR', { time_commitment: '8-12' }));
 hard.push(await makeOrder(hardDay, 12, 'JUNIOR', { time_commitment: '8-12' }));
@@ -306,7 +309,8 @@ console.log('\n== the owner picks somebody else ==');
   /* A customer who has been told a time is protected. Moving them anyway must
      be possible, and must not be possible QUIETLY. */
   const day3 = satFor(4056 + spread);
-  await makeDriver('Override', 1, day3);
+  /* 5.0H.81E: 1.1 so one counted Junior fits and two do not (see 'Tight'). */
+  await makeDriver('Override', 1.1, day3);
   const a = await makeOrder(day3, 21, 'JUNIOR', { time_commitment: '8-9' });
   const b = await makeOrder(day3, 22, 'JUNIOR', { time_commitment: '8-9' });
   ok('two customers, one truck, same hour', !!a && !!b, [a, b]);
