@@ -32,6 +32,8 @@
    expression the 0018 authority triggers, the input hash and loadInputs()
    use. Keep the four in lockstep. */
 
+import { capacityOf } from './trucks.mjs';
+
 export const CATEGORIES = [
   'READY_FOR_THIS_DATE', 'ALREADY_ON_THIS_DATE', 'ON_ANOTHER_DATE',
   'DATE_NEEDED', 'MISSING_ADDRESS', 'NEEDS_SOURCE_REVIEW',
