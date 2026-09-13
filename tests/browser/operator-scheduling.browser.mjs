@@ -540,7 +540,8 @@ try {
     await click('#wsAttn [data-act="fix-truck"][data-id="' + unknownG.id + '"]');
     ok('  but has a one-tap repair',
       !!item && item.fixId === unknownG.id && item.fixLabel === wantLabel &&
-      await waitFor(`document.querySelector('#sheetBody #t_cap')`, 15000),
+      /* 5.0H.81E: the truck form asks for the bed; no capacity field to guess. */
+      await waitFor(`document.querySelector('#sheetBody #t_len')`, 15000),
       { fixId: item && item.fixId, label: item && item.fixLabel, want: wantLabel });
     artifacts.push(await chrome.screenshot('sch-g-blocked-driver'));
     await js(`(function(){
