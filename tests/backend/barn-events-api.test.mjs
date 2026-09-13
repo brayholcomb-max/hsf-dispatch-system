@@ -1,0 +1,159 @@
+/* BARN EVENTS TRAVEL WITH THE APPROVED ROUTE (5.0H.81E, Stage C1)
+ *
+ * The engine derives COUNT / NO COUNT once (count.ts). This proves, against a
+ * real server and database, that the one answer is what every surface gets:
+ *
+ *   1. approval freezes the barn events beside the load bands;
+ *   2. the plan envelope, the Driver's route download, the Driver's load read
+ *      and the printed packet all carry the SAME events;
+ *   3. when a driver starts a load, that departure's event is photographed and
+ *      becomes history (route_load_events.barn_event_json);
+ *   4. leaving the barn is no longer filed as capacity evidence, and a returning
+ *      truck proves exactly the wood it delivered from that load.
+ *
+ * FAKE DATA ONLY. Every driver, customer and date is stamped to this run; no
+ * message is sent and no real route is touched.
+ *
+ *   npx wrangler pages dev --port 8788
+ *   node tests/backend/barn-events-api.test.mjs */
+
+import { randomUUID } from 'node:crypto';
+import { emptyDays } from '../fixture-day.mjs';
+
+const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
+const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
+
+let failures = 0, passes = 0;
+function ok(label, cond, extra) {
+  if (!cond) { failures++; console.log('FAIL ' + label + (extra !== undefined ? '  ' + JSON.stringify(extra) : '')); }
+  else { passes++; console.log('PASS ' + label); }
+}
+const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(a) === JSON.stringify(b), { expected: b });
+
+async function req(path, opts = {}) {
+  const res = await fetch(API + path, {
+    method: opts.method || (opts.body ? 'POST' : 'GET'),
+    headers: { Authorization: 'Bearer ' + (opts.token || OP), 'Content-Type': 'application/json' },
+    body: opts.body ? JSON.stringify(opts.body) : undefined });
+  let d = null; try { d = await res.json(); } catch { d = null; }
+  return { status: res.status, data: d && d.data !== undefined && d.ok !== undefined ? d.data : d };
+}
+
+const health = await fetch(API + '/api/health').then((r) => r.status).catch(() => 0);
+if (health !== 200) {
+  console.log('\nNOT RUN — no dev server on ' + API);
+  console.log('\nPASSED 0   FAILED 0   NOT RUN 1');
+  process.exit(0);
+}
+
+const [DAY] = await emptyDays((p) => req(p).then((r) => r.data), { seed: 8105, count: 1 });
+const stamp = String(Date.now()).slice(-6);
+
+const drv = await req('/api/operator/drivers', { body: {
+  display_name: 'ZZ Count Driver ' + stamp, phone: '(555) 081-' + stamp.slice(-4),
+  training_status: 'READY', driver_tier: 1, issue_device: true } });
+const DRIVER = drv.data && drv.data.driver_id, TOKEN = drv.data && drv.data.device_token;
+ok('the driver exists with a phone', !!DRIVER && !!TOKEN, drv.status);
+
+/* Two Juniors plus their counted 5% (441 pieces, 2.1 Juniors) fit; three do not. */
+const truck = await req('/api/operator/trucks', { body: {
+  driver_id: DRIVER, truck_type: 'PICKUP', truck_size: 'THREE_QUARTER',
+  stacking_method: 'STACKED', capacity_evidence: 'OBSERVED', capacity_juniors: 2.2,
+  name: 'ZZ Count Truck ' + stamp, described_as: 'ZZ Count Truck ' + stamp,
+  evidence_note: 'Barn events fixture. Not a real measurement.' } });
+const TRUCK = truck.data && (truck.data.truck_id || (truck.data.truck && truck.data.truck.id));
+ok('the truck exists', !!TRUCK, truck.status);
+
+await req('/api/operator/availability', { body: { date: DAY, driver_id: DRIVER, response: 'YES' } });
+await req('/api/operator/day-truck', { body: { date: DAY, driver_id: DRIVER, truck_id: TRUCK } });
+const orderIds = [];
+for (let i = 0; i < 4; i++) {
+  const o = await req('/api/operator/orders', { body: {
+    source_type: 'MANUAL', submission_id: 'cnt-' + stamp + '-' + i,
+    customer_name: 'ZZ Count Cust ' + i + ' ' + stamp,
+    phone: '(555) 082-' + i + stamp.slice(-3),
+    address: (i + 1) + ' Count Way, Cumming', service: 'STACKED',
+    requested_date: DAY, items: [{ package: 'JUNIOR', quantity: 1 }] } });
+  if (o.data && o.data.order_id) orderIds.push(o.data.order_id);
+  await req('/api/operator/assign', { body: { order_id: o.data && o.data.order_id, driver_id: DRIVER, date: DAY } });
+}
+eq('four Junior orders are on the day', orderIds.length, 4);
+
+const shape = (events) => (events || []).map((e) => [e.count, e.deliveries, e.count_target_pieces]);
+
+console.log('\n== the plan HSF offers carries COUNT / NO COUNT ==');
+const plan = await req('/api/operator/plan?date=' + DAY);
+const asg = ((plan.data && plan.data.plan && plan.data.plan.assignments) || []).find((a) => a.driver_id === DRIVER);
+ok('the plan has this driver', !!asg, plan.status);
+const planShape = shape(asg && asg.barn_events);
+eq('LOAD 1 NO COUNT with two deliveries, LOAD 2 COUNT with two, target 441', planShape,
+   [['NO_COUNT', 2, null], ['COUNT', 2, 441]]);
+
+console.log('\n== approval freezes the same answer ==');
+const ap = await req('/api/operator/plan', { body: {
+  date: DAY, action: 'APPROVE_ALL', plan_id: plan.data.plan_id,
+  server_plan_token: plan.data.server_plan_token, input_hash: plan.data.input_hash,
+  plan_fingerprint: plan.data.plan_fingerprint, idempotency_key: 'cnt-' + stamp,
+  assignments: plan.data.plan.assignments.map((a) => ({
+    driver_id: a.driver_id, stops: a.stops.map((s) => ({ order_id: s.order_id })) })) } });
+eq('the day is approved', ap.status, 200);
+const routes = await req('/api/operator/routes?date=' + DAY);
+const ROUTE = (((routes.data && routes.data.routes) || []).find((r) => r.driver_id === DRIVER) || {}).id || null;
+ok('the route exists', !!ROUTE, routes.status);
+
+const current = await req('/api/driver/route/current?date=' + DAY, { token: TOKEN });
+const routeView = (current.data && current.data.route) || {};
+eq('the Driver\'s download carries the frozen events', shape(routeView.barn_events), planShape);
+eq('  and its load count agrees with them', routeView.load_count, (routeView.barn_events || []).length);
+
+const loads = await req('/api/driver/load?date=' + DAY, { token: TOKEN });
+eq('the Driver\'s load read says the same per load',
+   ((loads.data && loads.data.loads) || []).map((l) => l.count && [l.count.count, l.count.count_target_pieces]),
+   planShape.map((s) => [s[0], s[2]]));
+
+const packet = await req('/api/operator/fallback-packet?date=' + DAY);
+const printed = ((packet.data && packet.data.drivers) || []).find((d) => d.driver_id === DRIVER) || {};
+eq('the printed packet carries the same events, no arithmetic of its own', shape(printed.barn_events), planShape);
+
+console.log('\n== starting a load makes that departure history ==');
+const started = await req('/api/driver/load', { token: TOKEN, body: {
+  route_id: ROUTE, load_index: 1, event: 'LOAD_STARTED', write_key: 'cnt-ls-' + stamp } });
+ok('the driver starts load 1', started.status < 300, started.status);
+const rle = await req('/api/operator/export?entity=route_load_events&format=json');
+const myRows = ((rle.data && rle.data.rows) || []).filter((r) => r.route_id === ROUTE);
+const startRow = myRows.find((r) => r.event === 'LOAD_STARTED' && Number(r.load_index) === 1) || null;
+let frozen = null;
+try { frozen = startRow && startRow.barn_event_json ? JSON.parse(startRow.barn_event_json) : null; } catch { frozen = null; }
+ok('the start row photographs the barn event', !!frozen, startRow);
+eq('  as NO COUNT, executed, for the approved route version',
+   frozen && [frozen.count, frozen.executed, Number.isFinite(Number(frozen.route_version))], ['NO_COUNT', true, true]);
+eq('  with the deliveries it was loaded for', frozen && frozen.order_ids && frozen.order_ids.length, 2);
+
+console.log('\n== leaving the barn proves nothing about the truck yet ==');
+const left = await req('/api/driver/load', { token: TOKEN, body: {
+  route_id: ROUTE, load_index: 1, event: 'LEFT_BARN', write_key: 'cnt-lb-' + stamp } });
+ok('the truck leaves the barn', left.status < 300, left.status);
+const obsOf = async () => ((await req('/api/operator/export?entity=capacity_observations&format=json')).data || {}).rows || [];
+eq('no capacity observation is filed for a departure', (await obsOf()).filter((r) => r.route_id === ROUTE).length, 0);
+
+console.log('\n== a returning truck proves what it delivered ==');
+const stops = (current.data && current.data.stops) || [];
+const loadOne = stops.filter((s) => Number(s.load_index) === 1);
+eq('load 1 has two stops on the download', loadOne.length, 2);
+for (const s of loadOne) {
+  const done = await req('/api/driver/events', { token: TOKEN, body: {
+    event_id: randomUUID(), route_stop_id: s.route_stop_id || s.stop_id || s.id,
+    event_type: 'COMPLETE', payload: {}, client_created_at: new Date().toISOString() } });
+  ok('  a stop on load 1 is completed', done.status < 300, done.data);
+}
+const back = await req('/api/driver/load', { token: TOKEN, body: {
+  route_id: ROUTE, load_index: 1, event: 'RETURNED_TO_BARN', write_key: 'cnt-rb-' + stamp } });
+ok('the truck comes back for LOAD 2', back.status < 300, back.status);
+const mine = (await obsOf()).filter((r) => r.route_id === ROUTE);
+eq('one observation is filed', mine.length, 1);
+eq('  a load that fitted, of exactly the two Juniors delivered',
+   mine[0] && [mine[0].kind, Math.round(Number(mine[0].je) * 1000) / 1000, Number(mine[0].load_index)], ['LOAD_FIT', 2, 1]);
+eq('  against the truck the day was approved with', mine[0] && mine[0].truck_id, TRUCK);
+
+console.log('\nPASSED ' + passes + '   FAILED ' + failures);
+process.exit(failures ? 1 : 0);

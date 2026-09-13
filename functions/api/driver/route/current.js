@@ -220,6 +220,13 @@ export const onRequestGet = handler(async (context) => {
         at_home_base: false
       })),
       capacity_je: route.capacity_je == null ? null : Number(route.capacity_je),
+      /* COUNT OR NO COUNT, AS APPROVED (5.0H.81E). Frozen with the load bands at
+         approval, from the one derivation. The phone never works it out; a
+         route approved before this pass carries null, which means unknown. */
+      barn_events: (() => {
+        try { return route.barn_events_json ? JSON.parse(route.barn_events_json) : null; }
+        catch { return null; }
+      })(),
       stop_order_basis: 'CAPACITY AND WORKLOAD SUGGESTION, NOT ROAD ORDER',
       /* Stops the Operator has added since this day was approved, which have no
          frozen customer, price or load yet. Named rather than silently missing. */

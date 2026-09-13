@@ -73,7 +73,7 @@ export const onRequestGet = handler(async (context) => {
        frozen answer from the moment the route was sent. Reading the driver's
        current truck instead would print whichever truck they have TODAY, and a
        driver with two of them would find the packet naming the wrong one. */
-    `SELECT r.id, r.driver_id, r.version, r.approved_at,
+    `SELECT r.id, r.driver_id, r.version, r.approved_at, r.barn_events_json,
             d.display_name AS driver_name, d.phone AS driver_phone,
             COALESCE(r.approved_truck_described_as, t.name) AS truck_name
        FROM routes r
@@ -186,7 +186,14 @@ export const onRequestGet = handler(async (context) => {
       /* HOW MANY TIMES THIS TRUCK COMES BACK. Derived from the loads the stops
          are actually on rather than stored separately, so it cannot disagree
          with the list underneath it. */
-      loads: out.reduce((n, s) => Math.max(n, Number(s.load) || 1), 1)
+      loads: out.reduce((n, s) => Math.max(n, Number(s.load) || 1), 1),
+      /* COUNT OR NO COUNT AND THE TARGET, as approved (5.0H.81E). The same frozen
+         events the phone downloads; paper does no arithmetic of its own. Null for
+         a day approved before barn events existed. */
+      barn_events: (() => {
+        try { return r.barn_events_json ? JSON.parse(r.barn_events_json) : null; }
+        catch { return null; }
+      })()
     });
   }
 

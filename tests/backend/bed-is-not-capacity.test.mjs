@@ -128,7 +128,9 @@ const stopsOf = (p) => JSON.stringify((p.assignments || []).map((a) =>
 eq('and precisely the same stops in the same order', stopsOf(redescribed), stopsOf(observed));
 
 console.log('\n== raising the EVIDENCED capacity does change it ==');
-const bigger = planWith({ ...BOWMAN, capacity_juniors: 3, capacity_evidence: 'OBSERVED' });
+/* 5.0H.81E: 3.2, not 3. One load is its own COUNT load, counted to ceil(630 x
+   1.05) = 662 pieces, so "three Juniors fit" needs room for the 5% too. */
+const bigger = planWith({ ...BOWMAN, capacity_juniors: 3.2, capacity_evidence: 'OBSERVED' });
 eq('three Juniors now fit in one load', (bigger.objective || {}).reloads, 0);
 ok('which is a different day from the two-Junior plan',
    (bigger.objective || {}).loads !== (observed.objective || {}).loads,

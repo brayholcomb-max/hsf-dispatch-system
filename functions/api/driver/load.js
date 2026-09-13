@@ -58,6 +58,32 @@ const EVENTS = ['LOAD_STARTED', 'LOAD_CONFIRMED', 'LEFT_BARN', 'RETURNED_TO_BARN
                    downsizes and reassignments it works out for itself. */
                 'EXTRA_WOOD_ABOARD'];
 
+/* Junior-equivalents actually delivered from one departed load: the lines
+   frozen onto its LEFT_BARN event whose stops are now complete. Null when the
+   load never left with a composition, because then nothing is known. */
+async function deliveredFromLoad(db, routeId, loadIndex) {
+  const left = await db.prepare(
+    `SELECT composition_json FROM route_load_events
+      WHERE route_id = ? AND load_index = ? AND event = 'LEFT_BARN'
+      ORDER BY created_at DESC LIMIT 1`
+  ).bind(routeId, loadIndex).first();
+  let comp = null;
+  try { comp = left && left.composition_json ? JSON.parse(left.composition_json) : null; }
+  catch { comp = null; }
+  const lines = comp && Array.isArray(comp.lines) ? comp.lines : null;
+  if (!lines || !lines.length) return null;
+  const ids = lines.map((l) => l.order_id);
+  const { results: done = [] } = await db.prepare(
+    `SELECT order_id FROM route_stops
+      WHERE route_id = ? AND order_id IN (${ids.map(() => '?').join(',')})
+        AND UPPER(status) IN ('COMPLETE', 'COMPLETED')`
+  ).bind(routeId, ...ids).all();
+  const delivered = new Set(done.map((r) => r.order_id));
+  const je = lines.reduce((n, l) =>
+    n + (delivered.has(l.order_id) && Number.isFinite(Number(l.je)) ? Number(l.je) : 0), 0);
+  return Math.round(je * 1000) / 1000;
+}
+
 export const onRequestGet = handler(async (context) => {
   const db = requireDb(context.env);
   const who = await driverGuard(context, db);
@@ -68,7 +94,7 @@ export const onRequestGet = handler(async (context) => {
   const date = url.searchParams.get('date') || today();
 
   const route = await db.prepare(
-    `SELECT id, route_date, status, version, load_count, capacity_je
+    `SELECT id, route_date, status, version, load_count, capacity_je, barn_events_json
        FROM routes
       WHERE driver_id = ? AND route_date = ? AND status = 'APPROVED'`
   ).bind(who.driverId, date).first();
@@ -161,6 +187,11 @@ export const onRequestGet = handler(async (context) => {
     route.load_count == null ? 1 : Number(route.load_count),
     ...(byLoad.size ? [...byLoad.keys()] : [1]));
 
+  /* COUNT / NO COUNT per load, from the approved route (5.0H.81E). */
+  let barnEvents = null;
+  try { barnEvents = route.barn_events_json ? JSON.parse(route.barn_events_json) : null; }
+  catch { barnEvents = null; }
+
   const loads = [];
   for (let i = 1; i <= loadCount; i++) {
     const mine = byLoad.get(i) || [];
@@ -173,6 +204,11 @@ export const onRequestGet = handler(async (context) => {
     loads.push({
       load_index: i,
       load_count: loadCount,
+      /* Null when the route predates barn events: unknown, never NO COUNT. */
+      count: (() => {
+        const e = Array.isArray(barnEvents) ? barnEvents.find((x) => Number(x.load_index) === i) : null;
+        return e ? { count: e.count, why: e.why, count_target_pieces: e.count_target_pieces } : null;
+      })(),
       /* The barn trip is stated, not implied by a gap in the numbering. */
       requires_reload_first: i > 1,
       stops: mine,
@@ -247,7 +283,8 @@ export const onRequestPost = handler(async (context) => {
        trace at all until somebody asks why a truck's proven floor moved on a
        day nobody delivered anything. */
     `SELECT id, driver_id, route_date, status, load_count, data_mode,
-            approved_truck_id, approved_truck_described_as
+            approved_truck_id, approved_truck_described_as,
+            version, approved_capacity_model_rev, barn_events_json
        FROM routes WHERE id = ?`
   ).bind(routeId).first();
   if (!route) return notFound('No such route');
@@ -360,15 +397,37 @@ export const onRequestPost = handler(async (context) => {
       : null;
   }
 
+  /* THE BARN EVENT AS IT STOOD WHEN LOADING BEGAN (5.0H.81E).
+   *
+   * COUNT or NO COUNT, the target, the deliveries it was for, the route version
+   * and the capacity model it was derived under, photographed the moment the
+   * driver starts this load. After this the departure is history: a later
+   * cancellation or new order re-derives the future and never this row. Only
+   * for LOAD_STARTED, and only when the approved route carried barn events. */
+  let barnEventJson = null;
+  if (event === 'LOAD_STARTED') {
+    try {
+      const all = route.barn_events_json ? JSON.parse(route.barn_events_json) : null;
+      const mineEvent = Array.isArray(all)
+        ? all.find((e) => Number(e.load_index) === loadIndex) : null;
+      if (mineEvent) {
+        barnEventJson = JSON.stringify({ ...mineEvent, executed: true,
+          route_version: route.version == null ? null : Number(route.version),
+          capacity_model_rev: route.approved_capacity_model_rev || null,
+          frozen_at: ts });
+      }
+    } catch (e) { barnEventJson = null; }
+  }
+
   const res = await db.prepare(
     `INSERT OR IGNORE INTO route_load_events
        (id, route_id, driver_id, delivery_date, load_index, event, planned_je,
-        note, write_key, created_at, composition_json, truck_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        note, write_key, created_at, composition_json, truck_id, barn_event_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(newId('rle'), routeId, who.driverId, route.route_date, loadIndex, event,
     eventJe,
     String(body.note || '').trim() || null, writeKey || null, ts,
-    compositionJson, truckIdForLoad).run();
+    compositionJson, truckIdForLoad, barnEventJson).run();
 
   const wrote = !!(res && res.meta && res.meta.changes);
   if (!wrote && writeKey) {
@@ -392,8 +451,22 @@ export const onRequestPost = handler(async (context) => {
      single call and there is one place that can be wrong. A failure here must
      never fail the driver's request: the load event is the operational fact and
      it is already written. */
-  const je = planned ? Number(planned.je) : null;
-  if ((event === 'LEFT_BARN' || event === 'LOAD_DID_NOT_FIT') && je > 0) {
+  /* WHAT A LOAD ACTUALLY PROVES (5.0H.81E). Leaving the barn used to file the
+     PLANNED size of the load as proof the truck holds at least that much. On a
+     NO COUNT load nobody measured what went on, and a load that left is not yet
+     a load that was carried: the planned number was a prediction filed as an
+     observation. What a returning truck proves is the wood it actually
+     delivered from that load, read from the composition frozen when it left and
+     the stops since completed. A load with no frozen composition proves nothing.
+     A reported DID NOT FIT is a person's statement about the planned load and is
+     unchanged. */
+  let je = null;
+  if (event === 'LOAD_DID_NOT_FIT') je = planned ? Number(planned.je) : null;
+  if (event === 'RETURNED_TO_BARN' || event === 'RETURNED_TO_HANDOFF') {
+    je = await deliveredFromLoad(db, routeId, loadIndex).catch(() => null);
+  }
+  if ((event === 'RETURNED_TO_BARN' || event === 'RETURNED_TO_HANDOFF' ||
+       event === 'LOAD_DID_NOT_FIT') && je > 0) {
     try {
       /* WHICH TRUCK LEARNED THIS (5.0H.56 continuation, Item 3).
 
@@ -427,7 +500,7 @@ export const onRequestPost = handler(async (context) => {
       if (truck && truck.id) {
         await recordObservation(db, {
           truckId: truck.id, driverId: who.driverId,
-          kind: event === 'LEFT_BARN' ? 'LOAD_FIT' : 'LOAD_DID_NOT_FIT',
+          kind: event === 'LOAD_DID_NOT_FIT' ? 'LOAD_DID_NOT_FIT' : 'LOAD_FIT',
           je, routeId, loadIndex, deliveryDate: route.route_date,
           dataMode: route.data_mode || 'PRODUCTION',
           routeStatus: route.status,

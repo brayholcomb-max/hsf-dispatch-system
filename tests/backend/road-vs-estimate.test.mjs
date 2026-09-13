@@ -73,7 +73,9 @@ const orders = [1, 2, 3, 4, 5, 6].map((n) => J(n));
 const shift = (n) => ({ driver_id: 'drv_' + n, requested_start: '08:00',
                         estimated_end: '14:45', end_is_hard: 1 });
 const common = {
-  orders, drivers: [drv(1), drv(2)], trucks: [trk(1, 3), trk(2, 3)],
+  /* 5.0H.81E: 3.2 so each truck carries one end of the county's three Juniors
+     with the 5% count, as 3.0 did before the count took room. */
+  orders, drivers: [drv(1), drv(2)], trucks: [trk(1, 3.2), trk(2, 3.2)],
   availability: [shift(1), shift(2)], standards: STANDARDS, loadPoint: BARN,
   assumptions: defaultAssumptions()
 };

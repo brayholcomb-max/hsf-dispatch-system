@@ -15,6 +15,8 @@ export interface OptStop {
   /** Index into the travel matrix. */
   pointIndex: number;
   juniorEquivalent: number;
+  /** Physical pieces of wood, for the COUNT target (count.ts). Null when unknown. */
+  pieces?: number | null;
   serviceMinutes: number;
   /** Operator's extra-time allowance, already included in serviceMinutes. */
   extraServiceMinutes: number;

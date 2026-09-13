@@ -38,6 +38,7 @@ import {
   type Solution,
 } from "./model.ts";
 import { evaluate, INFEASIBLE_SCORE, scoreSolution, type Evaluation } from "./evaluate.ts";
+import { repairFinalLoad, type BandItem } from "./count.ts";
 
 export interface SolveOptions {
   restarts?: number;
@@ -78,6 +79,79 @@ export function restartBudget(input: OptInput): number {
   return Math.max(floor, Math.min(RESTART_CEILING, Math.round(RESTART_WORK_BUDGET / work)));
 }
 
+/* EVERY DRIVER'S FINAL LOAD CAN HOLD ITS COUNT TARGET (5.0H.81E).
+ *
+ * Applied wherever load structure is reasserted, and before scoring, so the
+ * restart that wins is the best day WITH the 5% on the truck. The partition
+ * logic itself lives in count.ts, which the approval pagett also uses; this is
+ * only the translation between solver loads and band items. Delivery order
+ * never changes: a boundary moves earlier, or the reload that is actually needed
+ * is added. A split-off final load starts at the home base; applyReloadPins,
+ * which runs next, restores an Operator's reload point by load index.
+ */
+export function repairFinalLoads(sol: Solution, input: OptInput): void {
+  const home = input.loadPoints.find((p) => p.isHomeBase) || input.loadPoints[0];
+  for (let d = 0; d < sol.driverLoads.length; d++) {
+    const driver = input.drivers[d];
+    const loads = sol.driverLoads[d].filter((l) => l.stops.length > 0);
+    if (!driver || !loads.length) continue;
+    const bands: BandItem[][] = loads.map((l) => l.stops.map((s) => ({
+      id: String(s),
+      je: input.stops[s].juniorEquivalent,
+      pieces: input.stops[s].pieces === undefined ? null : (input.stops[s].pieces as number | null),
+    })));
+    const repaired = repairFinalLoad(bands, driver.capacityJuniors, loads.map((l) => l.locked));
+    const same = repaired.length === loads.length &&
+      repaired.every((b, i) => b.length === loads[i].stops.length);
+    if (same) continue;
+    const pinned = new Set<number>();
+    for (const l of loads) for (const s of l.lockedStops) pinned.add(s);
+    sol.driverLoads[d] = repaired.map((band, i) => {
+      const stops = band.map((it) => Number(it.id));
+      const base = i < loads.length ? loads[i] : null;
+      return {
+        loadPointId: base ? base.loadPointId : (home ? home.id : loads[0].loadPointId),
+        stops,
+        lockedStops: stops.filter((s) => pinned.has(s)),
+        locked: base ? base.locked : false,
+      };
+    });
+  }
+}
+
+/* THE LAST RESORT FOR A COUNT THAT CANNOT FIT: take a customer off that load.
+ *
+ * After repartitioning, a final load that still cannot hold its count has no
+ * arrangement on this truck that works. The biggest unpinned delivery on it goes
+ * back to unassigned — the truthful state, and one the rescue pass may then
+ * place on another truck or load where it does fit — and the check repeats. A
+ * pinned stop is never removed; a day that only a pinned stop breaks stays
+ * infeasible and is refused with its reason, as any other hard violation is.
+ */
+export function restoreCountFeasibility(sol: Solution, input: OptInput): void {
+  for (let guard = 0; guard < input.stops.length + 1; guard++) {
+    repairFinalLoads(sol, input);
+    pruneEmptyLoads(sol);
+    const e = evaluate(sol, input, false);
+    const broken = e.violations.filter((v) => v.kind === "COUNT_TARGET");
+    if (!broken.length) return;
+    let removed = false;
+    for (const v of broken) {
+      const loads = sol.driverLoads[v.driverIndex].filter((l) => l.stops.length > 0);
+      const last = loads[loads.length - 1];
+      if (!last || last.locked) continue;
+      const movable = last.stops.filter((s) => last.lockedStops.indexOf(s) === -1);
+      if (!movable.length) continue;
+      const biggest = movable.reduce((a, b) =>
+        input.stops[b].juniorEquivalent > input.stops[a].juniorEquivalent ? b : a);
+      last.stops.splice(last.stops.indexOf(biggest), 1);
+      sol.unassigned.push(biggest);
+      removed = true;
+    }
+    if (!removed) return;
+  }
+}
+
 export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
   const restarts = opts.restarts ?? restartBudget(input);
   const maxPasses = opts.maxPasses ?? 40;
@@ -105,6 +179,7 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
     let sol = construct(input, rng, noise);
     applyDriverPins(sol, input);
     applySequencePins(sol, input);
+    repairFinalLoads(sol, input);
     applyReloadPins(sol, input);
     applyFirstPins(sol, input);
     sol = localSearch(sol, input, maxPasses);
@@ -114,6 +189,7 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
        actually be flown. */
     applyDriverPins(sol, input);
     applySequencePins(sol, input);
+    repairFinalLoads(sol, input);
     applyReloadPins(sol, input);
     /* Same reasoning for a stop the operator put first: resequencing within a
        load is always allowed (pinning fixes who delivers it, not the order), so
@@ -443,7 +519,7 @@ function construct(input: OptInput, rng: () => number, noise: number): Solution 
     let chosenRegret = -Infinity;
 
     for (const stopIndex of pending) {
-      const options = rankInsertions(solution, input, stopIndex, 3);
+      const options = rankInsertions(solution, input, stopIndex, 3, 0);
       if (options.length === 0) continue;
 
       const best = options[0];
@@ -469,7 +545,7 @@ function construct(input: OptInput, rng: () => number, noise: number): Solution 
     }
 
     if (chosen < 0 || !chosenPlacement) break; // nothing else can be placed
-    applyPlacement(solution, chosenPlacement, chosen);
+    applyPlacement(solution, chosenPlacement, chosen, input);
     pending.delete(chosen);
   }
 
@@ -490,14 +566,67 @@ interface Placement {
   delta: number;
 }
 
+/* A PLACEMENT IS JUDGED AS IT WILL BE FLOWN (5.0H.81E). Inserting a stop can
+   leave a final load too full to count with its 5%, which scores infeasible —
+   and the insertion used to be dropped, so construction and the rescue pass left
+   customers unassigned on days that fit (oversubscription seed 3). The plain
+   score is tried first; only an infeasible one is re-scored on a repaired copy,
+   so ordinary insertions cost nothing extra. */
+function scoreWithRepair(sol: Solution, input: OptInput, weight = 1): number {
+  const s = softScore(sol, input, weight);
+  if (s.feasible) return s.score;
+  const copy = cloneSolution(sol);
+  repairFinalLoads(copy, input);
+  const r = softScore(copy, input, weight);
+  return r.feasible ? r.score : s.score;
+}
+
+/* THE SEARCH MAY WALK THROUGH A COUNT THAT DOES NOT FIT YET (5.0H.81E).
+ *
+ * A Junior on a one-Junior truck is only possible on a NO COUNT load, with a
+ * smaller delivery counted after it. Reaching that day takes two moves, and the
+ * first one alone (the Junior on the truck with nothing after it) is a final
+ * load that cannot hold its count. Scored as impossible, the search could never
+ * take that step, and customers the exact optimum serves were left unassigned.
+ *
+ * So, for the SEARCH only, a day whose sole violations are COUNT_TARGET is
+ * priced rather than refused: a flat step plus the overrun. The step is below
+ * the price of leaving a customer out, so placing them and then finding a
+ * follower is a walk downhill. Every other violation stays infeasible. Nothing
+ * scored this way can be returned: localSearch hands back only a fully
+ * feasible day, and solve() compares restarts on the true score. */
+const COUNT_SEARCH_STEP = 150;
+const COUNT_SEARCH_PER_JE = 1000;
+/* If the walk ends on an unfinished count, it continues from there with the
+   price raised, until leaving the violation is cheaper than any saving it buys.
+   The last level is effectively a hard constraint. */
+const COUNT_SEARCH_LEVELS = [1, 4, 16, 64, 256];
+
+function softScore(sol: Solution, input: OptInput, weight = 1): { score: number; feasible: boolean } {
+  const e = evaluate(sol, input, false);
+  if (e.feasible) return { score: e.score, feasible: true };
+  let excess = 0;
+  for (const v of e.violations) {
+    if (v.kind !== "COUNT_TARGET") return { score: INFEASIBLE_SCORE, feasible: false };
+    excess += Number.isFinite(Number(v.excessJe)) ? Number(v.excessJe) : 0.05;
+  }
+  return { score: e.score + weight * (COUNT_SEARCH_STEP + COUNT_SEARCH_PER_JE * excess), feasible: false };
+}
+
 /** The `count` cheapest feasible ways to add `stopIndex`, cheapest first. */
 function rankInsertions(
   sol: Solution,
   input: OptInput,
   stopIndex: number,
   count: number,
+  /* How much an unfinished count costs here. Construction passes 0: a partial
+     day's last load is not its last load yet, and pricing it steered every
+     Junior away from a small truck that should carry them on NO COUNT loads
+     with a smaller delivery counted after (route-optimality seed 1). Local
+     search then enforces the count with rising weight. */
+  countWeight = 1,
 ): Placement[] {
-  const base = scoreSolution(sol, input);
+  const base = softScore(sol, input, countWeight).score;
   const baseline = Number.isFinite(base) ? base : 0;
   const found: Placement[] = [];
 
@@ -515,7 +644,7 @@ function rankInsertions(
 
       for (let pos = 0; pos <= load.stops.length; pos++) {
         load.stops.splice(pos, 0, stopIndex);
-        const s = scoreSolution(sol, input);
+        const s = scoreWithRepair(sol, input, countWeight);
         load.stops.splice(pos, 1);
         if (Number.isFinite(s)) {
           found.push({ driver: d, loadIndex: li, position: pos, delta: s - baseline });
@@ -535,7 +664,7 @@ function rankInsertions(
       for (let li = 0; li <= loads.length; li++) {
         const fresh: SolLoad = { ...newLoad(point.id), stops: [stopIndex] };
         loads.splice(li, 0, fresh);
-        const s = scoreSolution(sol, input);
+        const s = scoreWithRepair(sol, input, countWeight);
         loads.splice(li, 1);
         if (Number.isFinite(s)) {
           found.push({
@@ -554,13 +683,15 @@ function rankInsertions(
   return found.slice(0, Math.max(count, 1));
 }
 
-function applyPlacement(sol: Solution, p: Placement, stopIndex: number): void {
+function applyPlacement(sol: Solution, p: Placement, stopIndex: number, input?: OptInput): void {
   if (p.newLoadPointId) {
     const fresh: SolLoad = { ...newLoad(p.newLoadPointId), stops: [stopIndex] };
     sol.driverLoads[p.driver].splice(p.loadIndex, 0, fresh);
   } else {
     sol.driverLoads[p.driver][p.loadIndex].stops.splice(p.position, 0, stopIndex);
   }
+  /* The placement was scored repaired (scoreWithRepair), so it is applied repaired. */
+  if (input) repairFinalLoads(sol, input);
 }
 
 // ---------------------------------------------------------------------------
@@ -581,14 +712,30 @@ export function localSearch(
   allowSetChanges = true,
 ): Solution {
   let current = start;
-  let currentScore = scoreSolution(current, input);
+  const first = softScore(current, input);
+  let currentScore = first.score;
+  /* The best day with no violation at all, kept so the walk through an
+     unfinished count (softScore) can never be what this returns. */
+  let bestFeasible: Solution | null = first.feasible ? current : null;
+  let bestFeasibleScore = first.feasible ? first.score : INFEASIBLE_SCORE;
 
+  for (const weight of COUNT_SEARCH_LEVELS) {
+  currentScore = softScore(current, input, weight).score;
   for (let pass = 0; pass < maxPasses; pass++) {
     let bestNeighbour: Solution | null = null;
     let bestScore = currentScore;
 
     for (const candidate of neighbours(current, input, allowSetChanges)) {
-      const s = scoreSolution(candidate, input);
+      /* 5.0H.81E: a move that leaves a final load too full to count is not
+         thrown away; its loads are repartitioned first (every neighbour is a
+         fresh clone), so merges and cross-driver moves stay in the search. */
+      repairFinalLoads(candidate, input);
+      const judged = softScore(candidate, input, weight);
+      if (judged.feasible && judged.score < bestFeasibleScore - 1e-9) {
+        bestFeasibleScore = judged.score;
+        bestFeasible = candidate;
+      }
+      const s = judged.score;
       if (s < bestScore - 1e-9) {
         bestScore = s;
         bestNeighbour = candidate;
@@ -598,6 +745,9 @@ export function localSearch(
     if (!bestNeighbour) break;
     current = bestNeighbour;
     currentScore = bestScore;
+  }
+  /* A finished count ends the walk; an unfinished one continues, dearer. */
+  if (softScore(current, input).feasible) break;
   }
 
   // A last attempt to place anything that never fit — the structure has changed
@@ -621,18 +771,31 @@ export function localSearch(
   // so everyone who can be placed still is. What this stops is placing somebody
   // on a day where doing so costs HSF more than they are paying — which only
   // ever happens once the day is already known not to fit.
+  /* 5.0H.81E: the search may have stopped on a day with an unfinished count.
+     It lands on a feasible day from where it stopped (the customers a count
+     cannot hold go back to unassigned, for the rescue below to place where they
+     truly fit), or on the best feasible day it saw, whichever scores better.
+     Falling back to an early day alone left a Saturday with nobody served. */
+  if (!softScore(current, input).feasible) {
+    const restored = cloneSolution(current);
+    restoreCountFeasibility(restored, input);
+    const r = softScore(restored, input);
+    if (r.feasible && r.score < bestFeasibleScore) current = restored;
+    else if (bestFeasible) current = cloneSolution(bestFeasible);
+  }
   if (allowSetChanges && current.unassigned.length > 0) {
-    const rescued: number[] = [];
-    for (const stopIndex of current.unassigned) {
+    for (const stopIndex of current.unassigned.slice()) {
       const options = rankInsertions(current, input, stopIndex, 1);
       if (options.length > 0 && options[0].delta < 0) {
-        applyPlacement(current, options[0], stopIndex);
-        rescued.push(stopIndex);
+        const trial = cloneSolution(current);
+        applyPlacement(trial, options[0], stopIndex, input);
+        trial.unassigned = trial.unassigned.filter((s) => s !== stopIndex);
+        if (scoreSolution(trial, input) < scoreSolution(current, input) - 1e-9) current = trial;
       }
     }
-    current.unassigned = current.unassigned.filter((s) => !rescued.includes(s));
   }
 
+  if (!softScore(current, input).feasible && bestFeasible) return bestFeasible;
   return current;
 }
 

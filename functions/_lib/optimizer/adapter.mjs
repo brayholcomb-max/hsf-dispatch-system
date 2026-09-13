@@ -24,6 +24,7 @@ import { deferPenalty, OBJECTIVE } from '../priority.mjs';
 import { solve } from './vendor/optimizer/solve.ts';
 import { evaluate } from './vendor/optimizer/evaluate.ts';
 import { weightsFromAssumptions } from './vendor/optimizer/model.ts';
+import { deriveBarnEvents } from './vendor/optimizer/count.ts';
 
 /* ---------------------------------------------------------------------------
    Assumptions. The engine's Assumptions type is large; these are the fields the
@@ -787,7 +788,27 @@ export function recommendPlan(input, opts = {}) {
       };
     });
 
+    /* COUNT / NO COUNT, FROM THE ONE DERIVATION (5.0H.81E). The same function
+       the approval pagett calls, over the loads the solver actually built, so
+       the plan the Operator reviews and the route that is approved name the
+       same counted departure and the same target. */
+    const barnEvents = deriveBarnEvents(
+      (loads || []).filter((l) => l.stops && l.stops.length).map((l) => l.stops.map((si) => {
+        const s = input.stops[si];
+        return { id: s.orderId, je: s.juniorEquivalent,
+          pieces: s.pieces === undefined ? null : s.pieces };
+      })), cap);
+    segments.forEach((sg, i) => {
+      const e = barnEvents[i];
+      if (!e) return;
+      sg.count = e.count;
+      sg.count_why = e.why;
+      sg.count_target_pieces = e.count_target_pieces;
+      sg.outbound_je = e.outbound_je;
+    });
+
     assignments.push({
+      barn_events: barnEvents,
       driver_id: driver.driverId,
       driver_name: driver.driverName,
       truck_name: driver.truckName,

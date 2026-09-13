@@ -142,7 +142,10 @@ ok('the cluster matrix builds', clustered.ok, clustered.reason);
 const pCluster = recommendPlan(buildOptInput({
   orders: [1, 2, 3, 4, 5, 6].map((n) => order(n)),
   drivers: [driver(1), driver(2)],
-  trucks: [truck(1, 3), truck(2, 3)],
+  /* 5.0H.81E: 3.2 holds one cluster's three Juniors WITH the 5% count, which
+     is what "exactly one cluster's worth" has to mean now; 3.0 would force a
+     reload and change the question this part asks. */
+  trucks: [truck(1, 3.2), truck(2, 3.2)],
   availability: [avail(1, '08:00', '14:00'), avail(2, '08:00', '14:00')],
   standards: STANDARDS, loadPoint: BARN, assumptions: defaultAssumptions(),
   matrix: clustered.matrix

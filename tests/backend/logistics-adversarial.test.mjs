@@ -79,8 +79,11 @@ function invariants(label, p, orders) {
 /* ---------------- A: 6 orders, 2 drivers, no reload ---------------- */
 console.log('== A. six orders, two drivers, capacity to spare ==');
 {
+  /* 5.0H.81E: "capacity to spare" means room for the COUNT too. Six Juniors
+     counted with 5% extra is 6.3, so a 6-Junior truck would have to reload;
+     7 keeps this the no-reload day it is meant to be. */
   const orders = [1, 2, 3, 4, 5, 6].map(J);
-  const p = plan({ orders, drivers: [drv(1), drv(2)], trucks: [trk(1, 6), trk(2, 6)],
+  const p = plan({ orders, drivers: [drv(1), drv(2)], trucks: [trk(1, 7), trk(2, 7)],
                    availability: [av(1), av(2)] });
   const { got } = invariants('A', p, orders);
   eq('A: all six delivered', got.length, 6);
@@ -234,12 +237,15 @@ console.log('\n== J. a truck nobody has measured gets no work ==');
 /* ---------------- K: an upgrade creates a reload ---------------- */
 console.log('\n== K. a customer upgrading forces a return to the barn ==');
 {
+  /* 5.0H.81E: a one-load day is its own COUNT load, counted to 441 pieces, so
+     "two Juniors fit" needs a truck with room for the 5% too: 2.2, not 2.0. The
+     upgrade to three Juniors still cannot fit, which is what K is about. */
   const smallDay = [J(1), J(2)];
-  const before = plan({ orders: smallDay, drivers: [drv(1)], trucks: [trk(1, 2)], availability: [av(1)] });
+  const before = plan({ orders: smallDay, drivers: [drv(1)], trucks: [trk(1, 2.2)], availability: [av(1)] });
   eq('K: two Juniors fit in one load', (before.objective || {}).reloads, 0);
   const upgraded = [J(1, { items: [{ package: 'JUNIOR', quantity: 2 }], items_je: 2,
                            amount_due_cents: 59000 }), J(2)];
-  const after = plan({ orders: upgraded, drivers: [drv(1)], trucks: [trk(1, 2)], availability: [av(1)] });
+  const after = plan({ orders: upgraded, drivers: [drv(1)], trucks: [trk(1, 2.2)], availability: [av(1)] });
   invariants('K', after, upgraded);
   ok('K: the upgrade now needs a reload  ' + (after.objective || {}).reloads,
      (after.objective || {}).reloads >= 1, after.objective);
@@ -248,12 +254,13 @@ console.log('\n== K. a customer upgrading forces a return to the barn ==');
 /* ---------------- L: a cancellation removes one ---------------- */
 console.log('\n== L. a cancellation removes the reload it caused ==');
 {
+  /* 5.0H.81E: 2.2, so two Juniors plus their 5% count fit one load (see K). */
   const three = [J(1), J(2), J(3)];
-  const withAll = plan({ orders: three, drivers: [drv(1)], trucks: [trk(1, 2)], availability: [av(1)] });
+  const withAll = plan({ orders: three, drivers: [drv(1)], trucks: [trk(1, 2.2)], availability: [av(1)] });
   ok('L: three Juniors on a two-Junior truck need a reload',
      (withAll.objective || {}).reloads >= 1, withAll.objective);
   const two = [J(1), J(2)];
-  const after = plan({ orders: two, drivers: [drv(1)], trucks: [trk(1, 2)], availability: [av(1)] });
+  const after = plan({ orders: two, drivers: [drv(1)], trucks: [trk(1, 2.2)], availability: [av(1)] });
   invariants('L', after, two);
   eq('L: cancelling the third removes the reload', (after.objective || {}).reloads, 0);
 }

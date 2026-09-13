@@ -20,27 +20,37 @@
    is impossible, and a plan that approves an impossible load is worse than a
    plan that refuses. */
 
-/* items: [{ id, je }] in the order they will be delivered.
+import { repairFinalLoad, deriveBarnEvents, countFits } from './optimizer/vendor/optimizer/count.ts';
+
+/* items: [{ id, je, pieces? }] in the order they will be delivered.
    capacity: evidenced junior-equivalents, or null for an unmeasured truck.
 
    Returns { loads, reloads, bands: Map(id → loadIndex), perLoad: [je…],
-             oversized: [id…] }. */
+             oversized: [id…], barnEvents: [...], countTargetFits }.
+
+   5.0H.81E: the walk is followed by the same final-load repair the solver uses
+   (count.ts), so a final load always holds its own COUNT target, and the barn
+   events (COUNT / NO COUNT, target, inventory) come from that one derivation. */
 export function packLoads(items, capacity) {
   const list = Array.isArray(items) ? items : [];
   const bands = new Map();
-  const perLoad = [];
   const oversized = [];
+  const band = (it) => ({ id: it.id, je: Number(it.je) || 0,
+    pieces: it.pieces === undefined ? null : it.pieces });
 
   if (capacity === null || capacity === undefined || !(capacity > 0)) {
     /* UNKNOWN capacity is unknown. One band, no claim about reloads, and the
        caller is expected to say so rather than print a number. */
     for (const it of list) bands.set(it.id, 1);
+    const one = list.length ? [list.map(band)] : [];
     return { loads: list.length ? 1 : 0, reloads: 0, bands,
       perLoad: [list.reduce((n, i) => n + (Number(i.je) || 0), 0)],
-      oversized, capacity_known: false };
+      oversized, capacity_known: false,
+      barnEvents: deriveBarnEvents(one, null), countTargetFits: false };
   }
 
-  let index = 0, used = 0;
+  const walked = [];
+  let current = [], used = 0;
   for (const it of list) {
     const je = Number(it.je) || 0;
     /* A stop that cannot fit in an empty truck can never fit. Banded on its own
@@ -48,19 +58,23 @@ export function packLoads(items, capacity) {
     if (je > capacity + 0.0001) oversized.push(it.id);
 
     if (used > 0 && used + je > capacity + 0.0001) {
-      perLoad[index] = used;
-      index += 1;
+      walked.push(current);
+      current = [];
       used = 0;
     }
-    if (index === 0 && used === 0 && perLoad.length === 0) index = 0;
     used += je;
-    bands.set(it.id, index + 1);
+    current.push(band(it));
   }
-  if (list.length) perLoad[index] = used;
+  if (current.length) walked.push(current);
 
-  const loads = list.length ? index + 1 : 0;
+  const repaired = repairFinalLoad(walked, capacity);
+  const perLoad = repaired.map((l) => l.reduce((n, it) => n + it.je, 0));
+  repaired.forEach((l, i) => { for (const it of l) bands.set(it.id, i + 1); });
+  const loads = repaired.length;
   return { loads, reloads: Math.max(0, loads - 1), bands, perLoad, oversized,
-    capacity_known: true };
+    capacity_known: true,
+    barnEvents: deriveBarnEvents(repaired, capacity),
+    countTargetFits: !loads || countFits(repaired[loads - 1], capacity) };
 }
 
 /* The number a screen shows. Same walk, no allocation of the map. */

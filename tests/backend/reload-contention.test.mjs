@@ -73,11 +73,14 @@ if (a13) {
 /* ============ PART 14 — three trucks, one barn ============ */
 console.log('\n== three drivers reloading, ONE loading position vs THREE ==');
 /* Six Juniors across three 1-Junior trucks: everyone must return to the barn,
-   and the day is symmetric so they arrive back together. */
+   and the day is symmetric so they arrive back together.
+   5.0H.81E: 1.1 rather than 1.0. A final load is counted with 5% extra, so a
+   truck holding exactly one Junior cannot carry a counted Junior at all; 1.1
+   holds one plus its count and still not two, which is what this part needs. */
 const many = {
   orders: [1, 2, 3, 4, 5, 6].map((n) => order(n)),
   drivers: [driver(1), driver(2), driver(3)],
-  trucks: [truck(1, 1), truck(2, 1), truck(3, 1)],
+  trucks: [truck(1, 1.1), truck(2, 1.1), truck(3, 1.1)],
   availability: [avail(1, '08:00', '18:00'), avail(2, '08:00', '18:00'), avail(3, '08:00', '18:00')]
 };
 const one = plan({ ...many, assumptions: defaultAssumptions({ reloadPositions: 1 }) });

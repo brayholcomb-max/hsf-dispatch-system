@@ -246,6 +246,8 @@ function limitWords(before, after) {
     }
   }
   if (grew('CAPACITY')) return { reason: 'OVERLOADS', says: 'That puts more wood on a truck than it can carry.' };
+  /* 5.0H.81E: the final load is counted with 5% extra, and that has to fit too. */
+  if (grew('COUNT_TARGET')) return { reason: 'OVERLOADS', says: 'That leaves a last load too full to count with 5% extra.' };
   if (grew('DRIVER_END')) return { reason: 'PAST_DRIVER_END', says: 'The driver would still be out after he has to stop.' };
   if (grew('MAX_HOURS')) return { reason: 'PAST_MAX_HOURS', says: 'That goes over the driver’s paid-hours limit.' };
   if (grew('HARD_WINDOW')) return { reason: 'BREAKS_PROMISE', says: 'That would miss a customer’s promised time.' };

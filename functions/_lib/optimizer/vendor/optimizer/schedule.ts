@@ -32,6 +32,7 @@ import {
   ReloadYard,
 } from "./barn.ts";
 import type { OptInput, OptLoadPoint, SolLoad, Solution } from "./model.ts";
+import { countFits, countLoadJe } from "./count.ts";
 
 export interface ScheduledStop {
   stopIndex: number;
@@ -89,9 +90,13 @@ export interface Violation {
     | "MAX_HOURS"
     | "STAGING_SUPPLY"
     | "STAGING_DRIVER"
-    | "SUPPLIER_MISUSE";
+    | "SUPPLIER_MISUSE"
+    /** The driver's final load cannot hold its own COUNT target (count.ts). */
+    | "COUNT_TARGET";
   driverIndex: number;
   detail: string;
+  /** COUNT_TARGET only: junior-equivalents the count target overruns the truck by. */
+  excessJe?: number;
 }
 
 export interface DaySchedule {
@@ -231,6 +236,24 @@ function activeDrivers(sol: Solution, input: OptInput, violations: Violation[]):
     if (loads.length === 0) continue;
 
     const driver = input.drivers[d];
+
+    /* THE 5% IS WOOD (5.0H.81E). The last load is counted to ceil(pieces x 1.05),
+       and that target has to be on the truck. A final load whose deliveries fit
+       but whose count does not is infeasible; solve() repartitions before
+       scoring, so this only survives when no partition can help. */
+    const finalLoad = loads[loads.length - 1];
+    const finalItems = finalLoad.stops.map((s) => ({
+      id: String(s), je: input.stops[s].juniorEquivalent,
+      pieces: input.stops[s].pieces === undefined ? null : (input.stops[s].pieces as number | null),
+    }));
+    if (!countFits(finalItems, driver.capacityJuniors)) {
+      violations.push({
+        kind: "COUNT_TARGET",
+        driverIndex: d,
+        excessJe: Math.max(0, countLoadJe(finalItems) - driver.capacityJuniors),
+        detail: `${driver.driverName}'s last load would need ${countLoadJe(finalItems).toFixed(2)} Juniors counted onto a ${driver.capacityJuniors.toFixed(2)} truck.`,
+      });
+    }
 
     for (const load of loads) {
       const je = loadJE(load, input);

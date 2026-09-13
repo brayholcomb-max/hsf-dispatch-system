@@ -33,6 +33,7 @@ import { recordObservation, refreshBounds, ineligibleReason }
   from '../../functions/_lib/capacity-learning.mjs';
 import { capacityDetail } from '../../functions/_lib/trucks.mjs';
 import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { emptyDays } from '../fixture-day.mjs';
 
 let failures = 0, passes = 0;
@@ -221,12 +222,40 @@ console.log('\n== a whole approved Saturday, driven, teaching one truck ==');
       if (!token) {
         ok('the driver has a phone to tap LEFT BARN on', false, 'no device token');
       } else {
-        const left = await fetch(API + '/api/driver/load', {
+        const drive = (body) => fetch(API + '/api/driver/load', {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ route_id: routeId, load_index: 1, event: 'LEFT_BARN' })
+          body: JSON.stringify(body)
         });
+        const left = await drive({ route_id: routeId, load_index: 1, event: 'LEFT_BARN' });
         ok('the driver left the barn', left.status < 300, left.status);
+
+        /* 5.0H.81E: LEAVING IS NOT CARRYING. Departure used to file the planned
+           load as proof; on a NO COUNT load nobody measured it, so it proves
+           nothing yet. The evidence is what a returning truck delivered. */
+        const early = await req('/api/operator/export?entity=capacity_observations&format=json');
+        const earlyRows = (early.data && (early.data.rows || early.data.capacity_observations ||
+                           early.data.records)) || [];
+        eq('leaving the barn files no capacity evidence',
+           earlyRows.filter((r) => r.route_id === routeId).length, 0);
+
+        const cur = await fetch(API + '/api/driver/route/current?date=' + DAY, {
+          headers: { Authorization: 'Bearer ' + token } }).then((r) => r.json()).catch(() => null);
+        const curStops = (cur && ((cur.data && cur.data.stops) || cur.stops)) || [];
+        const loadOne = curStops.filter((s) => Number(s.load_index) === 1);
+        ok('load 1 has deliveries to make', loadOne.length > 0, curStops.length);
+        for (const s of loadOne) {
+          const done = await fetch(API + '/api/driver/events', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ event_id: randomUUID(),
+              route_stop_id: s.route_stop_id || s.stop_id || s.id, event_type: 'COMPLETE',
+              payload: {}, client_created_at: new Date().toISOString() })
+          });
+          ok('  a delivery on load 1 is completed', done.status < 300, done.status);
+        }
+        const back = await drive({ route_id: routeId, load_index: 1, event: 'RETURNED_TO_BARN' });
+        ok('and the truck came back having delivered them', back.status < 300, back.status);
 
         /* WHAT TO ASSERT, AND WHAT NOT TO.
 

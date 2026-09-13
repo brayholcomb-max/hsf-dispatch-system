@@ -42,6 +42,7 @@ import { capacityOf, capacityDetail, trucksByDriver, allTrucksByDriver,
 import { juniorEquivalent, defaultAssumptions, serviceMinutesForItems,
          serviceMinutesFor } from './optimizer/adapter.mjs';
 import { packLoads } from './loads.mjs';
+import { piecesFor } from './physical-load.mjs';
 import { isWorked, isCanceled, workEventCountSql } from './worked.mjs';
 import { checkCommitments, OPERATING_DAY_START, OPERATING_DAY_END } from './commitments.mjs';
 import { validateDeliveryWindow } from './delivery-window.mjs';
@@ -569,7 +570,9 @@ export async function preflight(db, { date, assignments, manual = false }) {
     }
 
     const packed = packLoads(
-      mine.map((o) => ({ id: o.id, je: pfJe(o) })), capacityOf(truck));
+      mine.map((o) => ({ id: o.id, je: pfJe(o),
+        pieces: piecesFor({ items: pfItems.get(o.id) || null, package: o.package,
+          custom_pieces: o.custom_pieces }, pfStd) })), capacityOf(truck));
 
     /* A LOAD THAT CANNOT BE LOADED IS A PROBLEM, NOT A WARNING (5.0H.19).
 
@@ -590,6 +593,22 @@ export async function preflight(db, { date, assignments, manual = false }) {
           'truck was measured at ' + cap + '. It cannot go on in one trip, ' +
           'however the day is arranged.',
         action: 'Move this customer to a bigger truck, or split the order.' });
+    }
+    /* THE LAST LOAD IS COUNTED WITH 5% EXTRA, AND THAT HAS TO FIT (5.0H.81E).
+       packLoads repartitions until it does, so this only survives when one
+       delivery on its own cannot be counted onto the truck. The day is refused
+       with who and why; nobody is asked to guess a truck size to make it pass. */
+    if (packed.capacity_known && packed.countTargetFits === false && !packed.oversized.length) {
+      const events = packed.barnEvents || [];
+      const last = events[events.length - 1] || null;
+      const who = drvName.get(String(a.driver_id || '').trim()) || a.driver_id;
+      problems.push({ kind: 'COUNT_TARGET_OVER_CAPACITY',
+        driver_id: a.driver_id, customer_name: null,
+        what: who + '’s last load would need ' +
+          (last && last.count_target_je !== null ? last.count_target_je : '?') +
+          ' Junior-equivalents counted onto a truck measured at ' + capacityOf(truck) +
+          '. The count includes 5% extra, and that wood has to fit too.',
+        action: 'Move a customer on that load to another driver or another day.' });
     }
     const check = checkCommitments(
       mine.map((o) => ({ id: o.id, customer_name: o.customer_name,
@@ -845,7 +864,11 @@ export async function buildCommit(db, { date, assignments, actorId }) {
         ? lines.reduce((n, it) => n + (Number(it.quantity) || 1) *
             juniorEquivalent(it.package, std, it.custom_pieces), 0)
         : juniorEquivalent(o ? o.package : null, std, o ? o.custom_pieces : null);
-      return { id: oid, je };
+      /* 5.0H.81E: the physical pieces beside the engine number, so the COUNT
+         target is derived from wood a person counts. Unknown stays null. */
+      const pieces = piecesFor({ items: lines && lines.length ? lines : null,
+        package: o ? o.package : null, custom_pieces: o ? o.custom_pieces : null }, std);
+      return { id: oid, je, pieces };
     });
     const banded = packLoads(bandItems, bandCapacity);
     const jeByOrder = new Map(bandItems.map((b) => [b.id, b.je]));
@@ -1053,7 +1076,7 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       `UPDATE routes SET load_count = ?, capacity_je = ?,
               approved_capacity_je = ?, approved_capacity_basis = ?,
               approved_capacity_model_rev = ?, approved_truck_id = ?,
-              approved_truck_described_as = ?
+              approved_truck_described_as = ?, barn_events_json = ?
         WHERE id = ?`
     ).bind(maxLoad, bandCapacity, bandCapacity,
       capDetail.basis || 'UNKNOWN',
@@ -1063,6 +1086,9 @@ export async function buildCommit(db, { date, assignments, actorId }) {
          leaves a person reading the history unable to tell whether Saturday was
          approved against the Frontier or the Silverado. */
       (bandTruck && describeTruck(bandTruck)) || null,
+      /* 5.0H.81E: COUNT / NO COUNT and the target, derived with the bands above
+         by the same function, frozen with them. */
+      JSON.stringify(banded.barnEvents || []),
       routeId));
 
     /* THE ROUTE-LEVEL BASELINE (5.0H.44).

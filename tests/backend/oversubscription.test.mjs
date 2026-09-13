@@ -54,6 +54,13 @@ function gridMatrix(points) {
   };
 }
 
+/* A "ONE-JUNIOR TRUCK" IS 1.1 (5.0H.81E). A final load is counted with 5% extra,
+   so a truck holding exactly 1.0 can never deliver a Junior on its counted load
+   and every designed case below would stop being about economics and start
+   being about the count. 1.1 holds one counted Junior and still not two. With
+   1.0 the remote-order gap measured $91.58; with 1.1 it is back to its
+   documented $48.42. The randomised sweep keeps its tight trucks unchanged. */
+
 /* An order plus the facts that decide its tier, declared together so a case
    reads as a business situation rather than as a fixture. */
 const CENTS = { FRESHMAN: 3900, SOPHOMORE: 10900, JUNIOR: 29500 };
@@ -123,7 +130,7 @@ const bigVsThree = runCase('big order vs three efficient small ones', {
     customer(1, 'JUNIOR'),                        /* $295, far away */
     customer(2, 'SOPHOMORE'), customer(3, 'SOPHOMORE'), customer(4, 'SOPHOMORE')
   ],
-  drivers: ['d0'], capacities: [1],
+  drivers: ['d0'], capacities: [1.1],
   points: [[0, 0], [9, 9], [1, 0], [1, 1], [2, 1]]
 });
 
@@ -149,7 +156,7 @@ const recovery = runCase('service recovery vs a much larger order', {
     customer(1, 'FRESHMAN', { serviceRecovery: true }),
     customer(2, 'JUNIOR')
   ],
-  drivers: ['d0'], capacities: [1],
+  drivers: ['d0'], capacities: [1.1],
   points: [[0, 0], [1, 0], [7, 7]]
 });
 
@@ -188,7 +195,7 @@ const extraReload = runCase('one order forces another trip to the barn', {
   people: [customer(1, 'JUNIOR', {}, { time_commitment: '8-10' }),
            customer(2, 'JUNIOR', {}, { time_commitment: '8-10' }),
            customer(3, 'SOPHOMORE')],
-  drivers: ['d0'], capacities: [1],
+  drivers: ['d0'], capacities: [1.1],
   points: [[0, 0], [2, 0], [3, 0], [4, 0]]
 });
 
@@ -214,7 +221,7 @@ const remote = runCase('a valuable order a very long way out', {
     customer(2, 'SOPHOMORE', {}, { time_commitment: '8-11' }),
     customer(3, 'SOPHOMORE', {}, { time_commitment: '8-11' }),
     customer(4, 'SOPHOMORE', {}, { time_commitment: '8-11' })],
-  drivers: ['d0'], capacities: [1],
+  drivers: ['d0'], capacities: [1.1],
   points: [[0, 0], [55, 55], [1, 0], [1, 1], [2, 0]]
 });
 
@@ -235,7 +242,7 @@ const threeVsOneValue = runCase('three cheap+costly vs one high-value', {
     customer(1, 'JUNIOR'),                                   /* $295, close in */
     customer(2, 'FRESHMAN'), customer(3, 'FRESHMAN'), customer(4, 'FRESHMAN')
   ],
-  drivers: ['d0'], capacities: [1],
+  drivers: ['d0'], capacities: [1.1],
   /* The three Freshmen are each $39 and each a long way out in a different
      direction: three separate trips for $117 total. */
   points: [[0, 0], [1, 0], [46, 4], [4, 48], [48, 46]]
@@ -256,7 +263,7 @@ const smallOnRoute = runCase('a $39 order already on the way', {
 const richButCostly = runCase('a big order that eats a whole driver', {
   people: [customer(1, 'JUNIOR'), customer(2, 'SOPHOMORE'),
            customer(3, 'SOPHOMORE'), customer(4, 'SOPHOMORE')],
-  drivers: ['d0'], capacities: [1],
+  drivers: ['d0'], capacities: [1.1],
   points: [[0, 0], [60, 60], [1, 0], [1, 1], [2, 0]]
 });
 
@@ -578,7 +585,7 @@ console.log('\n== a driver goes home sick at eleven ==');
   const { input, judgements, buildFor } = build({
     people: remaining,
     drivers: ['d0'],                          /* the second driver has gone home */
-    capacities: [1],
+    capacities: [1.1],
     points: [[0, 0], [3, 1], [4, 2], [5, 1], [50, 40]]
   });
   /* Half the day is already gone. */
