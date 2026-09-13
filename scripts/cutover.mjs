@@ -39,8 +39,12 @@ const WHERE = REMOTE ? '--remote' : '--local';
 const ACTOR = 'Bray Holcomb (cutover)';
 
 function sql(command) {
+  /* PINNED (5.0H.81E). Unpinned `npx wrangler` resolved 4.131.1 while the dev
+     server and migrations run 4.121.0, so two wranglers opened one local D1
+     file; a fresh-DB campaign then failed here with a miniflare "internal
+     error" that did not reproduce. Same version as everything else. */
   const out = execFileSync('npx',
-    ['wrangler', 'd1', 'execute', 'hsf-shared-data', WHERE, '--json', '--command', command],
+    ['--yes', 'wrangler@4.121.0', 'd1', 'execute', 'hsf-shared-data', WHERE, '--json', '--command', command],
     { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   const parsed = JSON.parse(out.slice(out.indexOf('['), out.lastIndexOf(']') + 1));
   if (!parsed[0] || parsed[0].results === undefined) throw new Error('query returned no results');
