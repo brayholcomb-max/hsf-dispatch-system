@@ -170,8 +170,25 @@ try {
 
   ok('TODAY shows the delivery day as one card', todayShape.stage, todayShape);
   eq('and that card offers exactly one way into the day', todayShape.stageWaysIn, 1);
-  eq('and the whole screen offers exactly one primary action',
-     todayShape.screenPrimaries, 1);
+  /* WHAT THE SERVER SAYS THERE IS TO DO, NOT WHAT THIS SUITE HOPES (5.0H.81E).
+     This asserted one big primary whatever the Saturday held, so it passed only
+     when some other suite had booked the real upcoming Saturday first. On an
+     empty Saturday the server gives no stage action and no preflight, and the
+     screen deliberately draws no big button (an evening gate round proved it).
+     The rule is unchanged: one primary when there is a next thing, none when
+     there is nothing to do, and never two. */
+  const todayNow = (await api('/api/operator/today?date=' + encodeURIComponent(
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date())))).data || {};
+  const satNow = todayNow.saturday || {};
+  let preflightPrimary = null;
+  if (satNow.preflight_available && satNow.date) {
+    const pfr = (await api('/api/operator/saturday-preflight?date=' + encodeURIComponent(satNow.date))).data || {};
+    preflightPrimary = (pfr.preflight && pfr.preflight.primary_action) || null;
+  }
+  const expectedPrimaries = (satNow.preflight_available ? preflightPrimary : satNow.stage_action) ? 1 : 0;
+  eq('and the whole screen offers exactly the primary actions the server has (one next thing, or none)',
+     todayShape.screenPrimaries, expectedPrimaries);
+  ok('  never more than one', todayShape.screenPrimaries <= 1, todayShape.screenPrimaries);
   ok('the stage card names what to do next in words',
      !!todayShape.stageBtn && /[A-Z]/.test(todayShape.stageBtn), todayShape);
   ok('the old routes table is gone from TODAY', !todayShape.routesTable, todayShape);
