@@ -36,9 +36,9 @@
  */
 
 import { spawn, execSync } from 'node:child_process';
-import { openSync, mkdirSync } from 'node:fs';
+import { openSync, mkdirSync, existsSync, statSync, renameSync, readdirSync, unlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { dirname, join, basename } from 'node:path';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const PORT = Number(process.env.HSF_TEST_PORT || 8788);
@@ -179,6 +179,24 @@ export async function ensureServer(state = { child: null, adopted: false, restar
    * 'w' rather than 'a'. Each server writes its own run, and the file is the
    * evidence for THIS one. Anything worth keeping across rounds is in the
    * release artifact, which is written per round and never overwritten. */
+  /* BUT THE LOG OF A SERVER THAT DIED IS EVIDENCE (5.0H.81E). Opening 'w' threw
+     away the only record of why the previous server stopped: the 81E gate round 2
+     lost three servers (NO_ANSWER, process gone) and each restart overwrote the
+     log that could have said why. The previous file is set aside with its time,
+     and only the newest few are kept, so the one-server-one-log rule stands. */
+  try {
+    if (existsSync(logPath) && statSync(logPath).size > 0) {
+      const stamp = new Date(statSync(logPath).mtimeMs).toISOString().replace(/[:.]/g, '-');
+      renameSync(logPath, logPath.replace(/\.log$/, '') + '.' + stamp + '.log');
+      const base = (opts.logName || 'test-server.log').replace(/\.log$/, '');
+      const old = readdirSync(join(ROOT, 'release'))
+        .filter((f) => f.startsWith(base + '.') && f.endsWith('.log') && f !== basename(logPath))
+        .sort();
+      for (const f of old.slice(0, Math.max(0, old.length - 6))) {
+        try { unlinkSync(join(ROOT, 'release', f)); } catch { /* already gone */ }
+      }
+    }
+  } catch { /* keeping a log must never stop a server starting */ }
   const fd = openSync(logPath, 'w');
   /* A DISPOSABLE DATABASE, when the caller wants one (5.0H.49B, Part 2).
    *
