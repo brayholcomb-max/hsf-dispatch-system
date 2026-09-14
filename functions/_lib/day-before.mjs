@@ -4,7 +4,7 @@
 
    The old day-before message said, in full:
 
-     "Hi Kevin, this is High School Firewood. You're still on our route for
+     "Hi ZZ, this is High School Firewood. You're still on our route for
       tomorrow. We currently expect afternoon. Your driver will text you again
       with an ETA before heading your way."
 
@@ -178,7 +178,13 @@ export function dayBeforeRouteText({
     driver + ' is scheduled to deliver your firewood ' + (when || 'soon') + '. ' +
     'We currently expect them to arrive between ' + clockWords(rangeStart) +
     ' and ' + clockWords(rangeEnd) + '. ' +
-    'I’ll send you a more precise arrival time tomorrow. ' +
+    /* WHO SENDS THE PRECISE TIME (5.0H.83). The day-of ETA is texted from the
+       driver's phone just before they head out, signed by the driver. "I'll
+       send you" was signed by Lyle and promised a text Lyle does not send.
+       And "tomorrow" is only true when the delivery is tomorrow. */
+    driver.charAt(0).toUpperCase() + driver.slice(1) + ' will text you a more precise arrival time ' +
+    (when === 'tomorrow' ? 'tomorrow' : (when === 'today' ? 'today' : 'that day')) +
+    ' before heading your way. ' +
     'If that timing creates any issue, just let me know. Thanks!';
 }
 

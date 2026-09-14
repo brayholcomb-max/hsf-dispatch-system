@@ -44,19 +44,23 @@ export const ACK_VARIANTS = [
     id: 'RECOMMENDED',
     label: 'RECOMMENDED',
     build: (o, actor) => 'Hi ' + firstName(o.customer_name) + ', ' + senderPhrase(actor) + ' ' +
-      'Thanks for ordering from us. We received your online order and will follow up with delivery details.'
+      'Thanks for ordering from us. We received your online order and will follow up with delivery details the day before your order.'
   },
+  /* THE OWNER'S WORDING, WORD FOR WORD (5.0H.83). The recommended variant is the
+     canonical acknowledgement. "The day before your order" is a promise HSF
+     keeps: the day-before message is planned and drafted for every delivery.
+     It names no day and no time, so it still schedules nothing. */
   {
     id: 'SHORT',
     label: 'SHORT',
     build: (o, actor) => 'Hi ' + firstName(o.customer_name) + ', ' + senderPhrase(actor) + ' ' +
-      'Your online order came through. We will follow up with delivery details. Thank you!'
+      'Your online order came through. We will follow up with delivery details the day before your order. Thank you!'
   },
   {
     id: 'WARM',
     label: 'WARM',
     build: (o, actor) => 'Hi ' + firstName(o.customer_name) + ', ' + senderPhrase(actor) + ' ' +
-      'Thanks for choosing us. We received your online order and will be in touch with delivery details.'
+      'Thanks for choosing us. We received your online order and will be in touch with delivery details the day before your order.'
   }
 ];
 
@@ -78,7 +82,9 @@ export function acknowledgmentText(order, opts = {}) {
    letters of "eta" — a checker that cries wolf gets switched off, and then the
    real thing slips through. */
 export const FORBIDDEN_ACK_PATTERNS = [
-  /\bsaturday\b/, /\bsunday\b/, /\bday[ -]before\b/, /\beta\b/, /\betas\b/,
+  /* "the day before your order" is the approved promise (5.0H.83); any other
+     "day before" (a named day, "the day before Saturday") still schedules. */
+  /\bsaturday\b/, /\bsunday\b/, /\bday[ -]before\b(?! your order\b)/, /\beta\b/, /\betas\b/,
   /\bwe have you down\b/, /\bwork for you\b/, /\byour driver will\b/,
   /\btext you again\b/, /we[’']ll text/, /\bschedul(e|ed|ing)\b/,
   /\btime window\b/, /\bwe['’]ve got you down\b/, /\bconfirm(ed)? (your|the) (date|day|time)\b/

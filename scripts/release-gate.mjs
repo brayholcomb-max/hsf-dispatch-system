@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, relative } from 'node:path';
 import { ensureServer, stopServer, isUp, confirmDown, PORT } from './test-server.mjs';
+import { runPlanned, roundVerdict, suitesLine, harnessFailureGate, HARNESS_FAILURE, NOT_RUN } from './gate-accounting.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASE_LABEL = process.argv.includes('--release')
@@ -62,6 +63,14 @@ function runGate(name, fn, category = 'product') {
     gate.error = String((err && err.message) || err).slice(0, 500);
   }
   gate.finished_at = new Date().toISOString();
+  return recordGate(gate);
+}
+
+/* Every outcome, including NOT RUN and HARNESS FAILURE records that no suite
+   produced, goes through here: into the round, onto the console, and onto disk
+   at once. */
+function recordGate(gate) {
+  const name = gate.name;
   gates.push(gate);
   const line = gate.status + '  ' + name +
     (gate.passed !== undefined ? '  (' + gate.passed + ' passed, ' + (gate.failed || 0) + ' failed)' : '');
@@ -222,6 +231,38 @@ async function runSuiteSupervised(name, file, category, timeoutMs) {
   return gate;
 }
 
+/* ---- WHAT THIS ROUND MUST RUN, decided before anything runs (5.0H.83) -----
+   The verdict compares the record against this list, so a suite that never got
+   a record is counted, not forgotten. */
+const BACKEND = readdirSync(join(ROOT, 'tests/backend')).filter((f) => f.endsWith('.test.mjs')).sort();
+const BROWSER = readdirSync(join(ROOT, 'tests/browser'))
+  .filter((f) => f.endsWith('.browser.mjs')).sort();
+const PLANNED_SUITES = [
+  ...BACKEND.map((f) => ({ name: 'backend/' + f, file: 'tests/backend/' + f, category: 'product' })),
+  { name: 'migration/migration.test.mjs', file: 'tests/migration/migration.test.mjs', category: 'migration' },
+  ...BROWSER.map((f) => {
+    const isMobile = /mobile-measure/.test(f);
+    return { name: 'browser/' + f.replace(/\.browser\.mjs$/, ''), file: 'tests/browser/' + f,
+      category: isMobile ? 'mobile' : 'browser', timeout: isMobile ? 1500000 : 900000 };
+  })
+];
+const PLANNED = ['syntax', ...PLANNED_SUITES.map((s) => s.name), 'worker-compile',
+  'source-deploy-parity', 'no-test-process-leak', 'secret-scan', 'customer-privacy-scan'];
+const harnessState = { harness: null };
+
+/* THE GATE ITSELF DYING IS A RESULT TOO. Anything that escapes (a throw outside
+   the supervised loop, a rejected promise) writes the round record with a
+   HARNESS FAILURE and every unrecorded planned gate NOT RUN, and exits 1. */
+let finishing = false;
+const onHarnessCrash = async (err) => {
+  if (finishing) { console.error(err); process.exit(1); }
+  console.error('\nHARNESS FAILURE: the gate process itself failed: ' + String((err && err.message) || err));
+  recordGate(harnessFailureGate('gate-process', 'harness', err));
+  await finishRound();
+};
+process.on('uncaughtException', onHarnessCrash);
+process.on('unhandledRejection', onHarnessCrash);
+
 /* ========================================================================== */
 console.log('== release gate, round ' + round + ' ==\n');
 
@@ -245,11 +286,14 @@ runGate('syntax', () => {
 }, 'syntax');
 
 /* 2. backend suites */
-const BACKEND = readdirSync(join(ROOT, 'tests/backend')).filter((f) => f.endsWith('.test.mjs')).sort();
-for (const f of BACKEND) await runSuiteSupervised('backend/' + f, 'tests/backend/' + f, 'product');
-
-/* 2b. migration paths, as their own category */
-await runSuiteSupervised('migration/migration.test.mjs', 'tests/migration/migration.test.mjs', 'migration');
+/* 2b. migration paths, as their own category, run straight after the backend
+       suites; 3. every browser suite. All of them through runPlanned, so a
+       harness that dies on one records HARNESS FAILURE there and NOT RUN for
+       every suite after it, instead of killing the gate with no record. */
+const SERVER_SUITES = PLANNED_SUITES;
+await runPlanned(SERVER_SUITES,
+  (s) => runSuiteSupervised(s.name, s.file, s.category, s.timeout),
+  recordGate, harnessState);
 
 /* 3. browser suites — these refuse to run against a stale deploy/, which is
       part of the gate, not an inconvenience. */
@@ -264,14 +308,7 @@ await runSuiteSupervised('migration/migration.test.mjs', 'tests/migration/migrat
 
    mobile-measure keeps its own category and its longer budget: it measures
    geometry on an emulated device and is slow for a reason. */
-const BROWSER = readdirSync(join(ROOT, 'tests/browser'))
-  .filter((f) => f.endsWith('.browser.mjs')).sort();
-for (const f of BROWSER) {
-  const isMobile = /mobile-measure/.test(f);
-  await runSuiteSupervised('browser/' + f.replace(/\.browser\.mjs$/, ''),
-    'tests/browser/' + f, isMobile ? 'mobile' : 'browser',
-    isMobile ? 1500000 : 900000);
-}
+/* (the browser list is discovered with the backend list, in PLANNED_SUITES) */
 
 /* 4. worker compilation */
 runGate('worker-compile', () => {
@@ -457,15 +494,21 @@ runGate('customer-privacy-scan', () => {
     status: hits.length ? 'FAIL' : 'PASS' };
 }, 'packaging');
 
+await finishRound();
+
 /* ---- the artifact --------------------------------------------------------- */
+async function finishRound() {
+finishing = true;
+const verdict = roundVerdict(PLANNED, gates);
 const byCategory = {};
 for (const g of gates) {
   const c = g.category || 'product';
-  byCategory[c] = byCategory[c] || { suites: 0, passed: 0, failed: 0, not_run: 0 };
+  byCategory[c] = byCategory[c] || { suites: 0, passed: 0, failed: 0, not_run: 0, harness_failure: 0 };
   byCategory[c].suites += 1;
   byCategory[c].passed += g.passed || 0;
   byCategory[c].failed += g.failed || 0;
-  if (g.status === 'NOT RUN') byCategory[c].not_run += 1;
+  if (g.status === NOT_RUN) byCategory[c].not_run += 1;
+  if (g.status === HARNESS_FAILURE) byCategory[c].harness_failure += 1;
 }
 /* The raced-writer count comes from the inventory the race suite GENERATED
    during this very round — never typed. */
@@ -563,12 +606,19 @@ const summary = {
   totals_by_category: byCategory,
   raced_writer_classes: raceInventory ? raceInventory.raced_writer_classes : 'NOT RUN',
   non_invalidation_cases: raceInventory ? raceInventory.non_invalidation_cases : 'NOT RUN',
+  /* Counted against the PLANNED list: a gate with no record is NOT RUN. */
   suites: {
     total: gates.length,
-    pass: gates.filter((g) => g.status === 'PASS').length,
-    fail: gates.filter((g) => g.status === 'FAIL').length,
-    not_run: gates.filter((g) => g.status === 'NOT RUN').length
+    planned: verdict.counts.planned,
+    pass: verdict.counts.pass,
+    fail: verdict.counts.fail,
+    not_run: verdict.counts.not_run,
+    harness_failure: verdict.counts.harness_failure,
+    missing: verdict.missing
   },
+  verdict: verdict.verdict,
+  green: verdict.green,
+  harness_failure: harnessState.harness,
   gates
 };
 
@@ -582,11 +632,13 @@ for (const [c, t] of Object.entries(byCategory)) {
 }
 console.log('  raced writer classes: ' + summary.raced_writer_classes +
   ' · non-invalidation cases: ' + summary.non_invalidation_cases);
-console.log('suites: ' + summary.suites.pass + ' PASS, ' + summary.suites.fail + ' FAIL, ' +
-  summary.suites.not_run + ' NOT RUN');
+console.log(suitesLine(verdict.counts));
+if (verdict.missing.length) console.log('never recorded: ' + verdict.missing.slice(0, 20).join(', '));
 if (serverState.restarts.length) {
   console.log('test server: started by the gate ' + serverState.starts + ' time(s)');
   for (const r of serverState.restarts) console.log('   ' + r.at + '  ' + r.reason + '  ready=' + r.ready);
 }
-await stopServer(serverState);
-process.exit(summary.suites.fail || summary.suites.not_run ? 1 : 0);
+console.log('ROUND VERDICT: ' + verdict.verdict + ' ON ' + (summary.source.short || 'unknown'));
+try { await stopServer(serverState); } catch { /* the verdict is already written */ }
+process.exit(verdict.green ? 0 : 1);
+}

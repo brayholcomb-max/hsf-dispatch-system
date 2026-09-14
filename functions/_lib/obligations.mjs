@@ -253,6 +253,33 @@ export async function deriveObligations(db, { date = null } = {}) {
       WHERE r.status = 'DRAFT' AND r.route_date >= ? AND r.route_date <= ?
         AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'`
   ).bind(today, tomorrow).all();
+  /* A ROUTE THAT NO LONGER NEEDS APPROVING STOPS ASKING (5.0H.83).
+
+     This section only ever RAISED. The 2026-09-12 draft was raised on Friday,
+     the day ran off-app, and on Monday TODAY still showed Lyle a CRITICAL
+     "Approve the 2026-09-12 route": approving a day that already happened.
+     Whatever is not in this pass's set (approved, cancelled, emptied, or its
+     date has gone by) is discharged here. A past day that never ran on the app
+     is a closeout question for Bray, not an approval for Lyle. */
+  const stillDraft = new Set(draftRoutes.filter((r0) => Number(r0.stops)).map((r0) => r0.id));
+  const { results: openApprovals = [] } = await db.prepare(
+    `SELECT o.entity_id, r.route_date, r.status FROM operator_obligations o
+       LEFT JOIN routes r ON r.id = o.entity_id
+      WHERE o.type IN ('APPROVE_ROUTE', 'REAPPROVE') AND o.entity_type = 'route'
+        AND o.completed_at IS NULL`
+  ).all();
+  for (const ob of openApprovals) {
+    const past = !ob.route_date || ob.route_date < today;
+    if (!stillDraft.has(ob.entity_id)) {
+      closing.push({ type: 'APPROVE_ROUTE', entityType: 'route', entityId: ob.entity_id,
+        evidence: past ? 'ROUTE_DATE_PASSED' : 'ROUTE_NOT_AWAITING_APPROVAL:' + (ob.status || 'MISSING') });
+    }
+    if (past) {
+      closing.push({ type: 'REAPPROVE', entityType: 'route', entityId: ob.entity_id,
+        evidence: 'ROUTE_DATE_PASSED' });
+    }
+  }
+
   for (const r0 of draftRoutes) {
     if (!Number(r0.stops)) continue;              // an empty draft is not work
     pending.push({

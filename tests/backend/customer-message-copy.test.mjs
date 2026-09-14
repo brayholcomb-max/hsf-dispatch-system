@@ -1,0 +1,120 @@
+/* WHAT THE CUSTOMER IS TOLD, FROM ORDER TO FOLLOW-UP (5.0H.83, Phase 12).
+ *
+ * Four texts reach a customer, and each makes a promise somebody has to keep:
+ *
+ *   ACKNOWLEDGEMENT  Lyle, when the order arrives. The owner's wording, word for
+ *                    word, promises delivery details "the day before your
+ *                    order" and nothing more.
+ *   DAY-BEFORE       Lyle, the day before. A general window, and that a precise
+ *                    time is coming. It used to say "I'll send you a more
+ *                    precise arrival time tomorrow", signed by Lyle; the precise
+ *                    time is texted from the DRIVER's phone, so that was a
+ *                    promise in the wrong name. And "tomorrow" was said even
+ *                    when the delivery was not tomorrow.
+ *   DAY-OF ETA       The driver, before driving. No test read its wording.
+ *   FOLLOW-UP        Bray, about a day after COMPLETE (the clock itself is held
+ *                    by follow-up.test.mjs).
+ *
+ * Across all four: the customer's first name, the right sender, the right
+ * driver, stacking wording only when stacked, no review request that could be
+ * false, no payment language that could be false, no em dash in anything Lyle
+ * sends. No server: these are the templates themselves.
+ */
+
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import vm from 'node:vm';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
+let failures = 0, passes = 0;
+function ok(label, cond, extra) {
+  if (!cond) { failures++; console.log('FAIL ' + label + (extra !== undefined ? '  ' + JSON.stringify(extra) : '')); }
+  else { passes++; console.log('PASS ' + label); }
+}
+const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), a === b, { expected: b });
+
+const { acknowledgmentText, acknowledgmentVariants, acknowledgmentCopyProblems } =
+  await import('../../functions/_lib/acknowledgment.mjs');
+const { dayBeforeRouteText } = await import('../../functions/_lib/day-before.mjs');
+const { followUpText } = await import('../../functions/_lib/follow-up.mjs');
+
+const REVIEW = /\b(review|google|stars?|rate us|rating)\b/i;
+const PAYMENT = /\b(paid|payment|pay|venmo|zelle|cash|owe|balance|invoice|receipt|\$\d)/i;
+const EM_DASH = /—/;
+
+console.log('\n== 1. the acknowledgement is the owner\'s wording, word for word ==');
+{
+  const order = { customer_name: 'ZZ Test Customer' };
+  const text = acknowledgmentText(order, { actor: 'OPERATOR' });
+  eq('Lyle, RECOMMENDED', text,
+    'Hi ZZ, this is Lyle with High School Firewood. Thanks for ordering from us. ' +
+    'We received your online order and will follow up with delivery details the day before your order.');
+  eq('the approved wording passes its own forbidden-words check', acknowledgmentCopyProblems(text).length, 0);
+  ok('a named day is still refused', acknowledgmentCopyProblems('We will text you the day before Saturday.').length > 0);
+  for (const v of acknowledgmentVariants(order, 'OPERATOR')) {
+    ok(v.id + ': no review language', !REVIEW.test(v.text), v.text);
+    ok(v.id + ': no payment language', !PAYMENT.test(v.text), v.text);
+    ok(v.id + ': no em dash', !EM_DASH.test(v.text));
+    ok(v.id + ': same promise (the day before your order)', /the day before your order/.test(v.text), v.text);
+    eq(v.id + ': passes the forbidden-words check', acknowledgmentCopyProblems(v.text).length, 0);
+  }
+}
+
+console.log('\n== 2. day-before: a general window, and who sends the precise time ==');
+{
+  const base = { customerFirstName: 'ZZ', driverFirstName: 'Sam', rangeStart: 540, rangeEnd: 630, actor: 'OPERATOR' };
+  const t = dayBeforeRouteText({ ...base, when: 'tomorrow' });
+  ok('greets the customer by first name', t.startsWith('Hi ZZ, '), t.slice(0, 20));
+  ok('signed by Lyle', /this is Lyle with High School Firewood\./.test(t), t);
+  ok('names the assigned driver', /Sam is scheduled to deliver your firewood tomorrow\./.test(t), t);
+  ok('gives a general window', /expect them to arrive between 9:00 AM and 10:30 AM\./.test(t), t);
+  ok('says the DRIVER texts the precise time, tomorrow', /Sam will text you a more precise arrival time tomorrow before heading your way\./.test(t), t);
+  ok('no longer promises a text in Lyle\'s name', !/I[’']ll send you/.test(t), t);
+  ok('no review language', !REVIEW.test(t));
+  ok('no payment language', !PAYMENT.test(t));
+  ok('no em dash', !EM_DASH.test(t));
+
+  const later = dayBeforeRouteText({ ...base, when: 'on Saturday, September 19' });
+  ok('when the delivery is not tomorrow, it never says tomorrow', !/tomorrow/.test(later), later);
+  ok('  it says that day', /precise arrival time that day before heading your way/.test(later), later);
+  const noDriver = dayBeforeRouteText({ ...base, driverFirstName: null, when: 'tomorrow' });
+  ok('with no driver name, the sentence still starts with a capital', /Your driver will text you a more precise arrival time/.test(noDriver), noDriver);
+}
+
+console.log('\n== 3. the day-of ETA, from the driver\'s phone ==');
+{
+  const ctx = { console };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(readFileSync(join(ROOT, 'sop-data.js'), 'utf8'), ctx, { filename: 'sop-data.js' });
+  const HSF = ctx.HSF || (ctx.window && ctx.window.HSF);
+  let preArrival = null;
+  for (const k of Object.keys(HSF || {})) {
+    if (HSF[k] && typeof HSF[k] === 'object' && typeof HSF[k].preArrival === 'function') preArrival = HSF[k].preArrival;
+  }
+  ok('the day-of ETA template exists', typeof preArrival === 'function');
+  if (preArrival) {
+    const t = preArrival({ partOfDay: 'Morning', title: '', firstName: 'ZZ', driver: 'Sam', eta: '10:15 AM' });
+    ok('greets the customer by first name', /Good morning, .*ZZ\./.test(t), t);
+    ok('signed by the driver, not Lyle', /This is Sam with High School Firewood\./.test(t) && !/Lyle/.test(t), t);
+    ok('says they are headed there now with a precise time', /headed your way now and expect to arrive around 10:15 AM\./.test(t), t);
+    ok('no review language', !REVIEW.test(t));
+    ok('no payment language', !PAYMENT.test(t));
+  }
+}
+
+console.log('\n== 4. the follow-up, a day after COMPLETE ==');
+{
+  const t = followUpText({ customerFirstName: 'ZZ', driverFirstName: 'Sam', stacked: true });
+  ok('greets the customer by first name', t.startsWith('Hi ZZ, '));
+  ok('signed by Bray (the routine check-in is Bray\'s)', /this is Bray with High School Firewood\./.test(t), t);
+  ok('asks about the stacking when it was stacked', /the firewood, the stacking, and your experience with Sam\?/.test(t), t);
+  const dumped = followUpText({ customerFirstName: 'ZZ', driverFirstName: 'Sam', stacked: false });
+  ok('never mentions stacking when it was not stacked', !/stacking/.test(dumped), dumped);
+  ok('no review request', !REVIEW.test(t), t);
+  ok('no payment language', !PAYMENT.test(t), t);
+}
+
+console.log('\nPASSED ' + passes + '   FAILED ' + failures);
+process.exit(failures ? 1 : 0);

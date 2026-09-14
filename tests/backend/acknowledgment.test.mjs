@@ -78,7 +78,7 @@ ok('there are three variants', (card.variants || []).length === 3, card.variants
    "eta", and a checker that flags the approved wording is a checker nobody
    keeps. */
 const REJECTED = [
-  /\bsaturday\b/, /\bday[ -]before\b/, /\beta\b/, /\bwe have you down\b/,
+  /\bsaturday\b/, /\bday[ -]before\b(?! your order\b)/, /\beta\b/, /\bwe have you down\b/,
   /\bwork for you\b/, /\byour driver will\b/, /\btext you again\b/,
   /\bschedul(e|ed|ing)\b/, /\btime window\b/
 ];
@@ -98,7 +98,7 @@ const rec = card.variants.find((v) => v.id === 'RECOMMENDED');
 eq('the recommended variant is the owner-approved wording',
   rec.text,
   'Hi ZZ, this is High School Firewood. Thanks for ordering from us. ' +
-  'We received your online order and will follow up with delivery details.');
+  'We received your online order and will follow up with delivery details the day before your order.');
 
 /* The rejected wording is gone from the codebase, not merely unused. */
 const { readFileSync } = await import('node:fs');

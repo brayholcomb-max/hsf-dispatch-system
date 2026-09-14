@@ -224,7 +224,7 @@ let orderA, orderB, orderC;
   ok('it says the order was received',
     /received your online order|order came through/i.test(draft));
   ok('and it schedules nothing at all',
-    !/(saturday|day[ -]before|\beta\b|work for you|time window)/i.test(draft), draft);
+    !/(saturday|day[ -]before(?! your order)|\beta\b|work for you|time window)/i.test(draft), draft);
   ok('the three approved wordings are all offered',
     (preview.data.card && preview.data.card.variants || []).length === 3);
   eq('and it is labelled a draft, not a message',

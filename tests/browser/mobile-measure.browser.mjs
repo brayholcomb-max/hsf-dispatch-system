@@ -365,6 +365,33 @@ try {
         out.workspaceReady = await until(function(){
           return document.querySelector('#wsPlan [data-act="open-review"]') && document.querySelector('#wsAvail .avl-counts'); }, 30000);
         window.scrollTo(0, 0);
+        /* 5.0H.83: THE DAY HEADER. The owner reported the Route Date and Refresh
+           controls overlapping on the phone. Every control in the header, and
+           the sticky app header above it, must not overlap one another and must
+           sit inside the viewport. Measured at the top of the page, where a
+           person first taps them. */
+        var headCtl = [].slice.call(document.querySelectorAll('.dayhead input, .dayhead button, .dayhead a, .dayhead select'))
+          .filter(function (n) { var r = n.getBoundingClientRect(); return r.width > 1 && r.height > 1; });
+        var stickyTop = [].slice.call(document.querySelectorAll('body *')).filter(function (n) {
+          var cs = getComputedStyle(n); return cs.position === 'sticky' && cs.top === '0px' && !n.closest('.dayhead'); })
+          .map(function (n) { return n.getBoundingClientRect(); }).filter(function (r) { return r.height > 1 && r.top <= 1; });
+        var headOverlaps = [];
+        for (var i = 0; i < headCtl.length; i++) {
+          var a = headCtl[i].getBoundingClientRect();
+          for (var j = i + 1; j < headCtl.length; j++) {
+            var b = headCtl[j].getBoundingClientRect();
+            if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1)
+              headOverlaps.push((headCtl[i].id || headCtl[i].textContent.trim().slice(0, 12)) + ' x ' + (headCtl[j].id || headCtl[j].textContent.trim().slice(0, 12)));
+          }
+          for (var k = 0; k < stickyTop.length; k++) {
+            var s = stickyTop[k];
+            if (a.top < s.bottom - 1 && s.top < a.bottom - 1) headOverlaps.push((headCtl[i].id || 'control') + ' under the sticky header');
+          }
+        }
+        out.dayhead = { controls: headCtl.length, overlaps: headOverlaps,
+          outside: headCtl.filter(function (n) { var r = n.getBoundingClientRect(); return r.left < -1 || r.right > window.innerWidth + 1; }).length,
+          date: box('#routeDate'), refresh: box('#reload') };
+        window.scrollTo(0, 0);
         out.workspace = { sideways: sideways(),
           open_availability: box('#main [data-act="open-availability"]'),
           open_review: box('#main [data-act="open-review"]') };
@@ -391,6 +418,11 @@ try {
     ok(w.w + ' day workspace opened with a plan to review', !!day.workspaceReady, day);
     ok(w.w + ' review opened with stops', !!day.reviewReady, day);
     ok(w.w + ' EDIT ROUTE mode opened', !!day.editReady, day);
+    const dh = day.dayhead || {};
+    ok(w.w + ' day header: Route Date and Refresh are both there', dh.controls >= 2 && !!dh.date && !!dh.refresh, dh);
+    ok(w.w + ' day header: no control overlaps another or the sticky header', Array.isArray(dh.overlaps) && dh.overlaps.length === 0, dh);
+    ok(w.w + ' day header: every control is inside the viewport', dh.outside === 0, dh);
+    ok(w.w + ' day header: Refresh is at least 44pt tall', !!dh.refresh && dh.refresh.h >= 44, dh.refresh);
     for (const [view, controls] of [['workspace', ['open_availability', 'open_review']],
                                     ['review', ['edit_route', 'stop_open', 'approve_all']],
                                     ['edit', ['drag_handle', 'stop_up']]]) {

@@ -232,6 +232,17 @@ export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers
         u.confirm_by + '. He said yes to Saturday, not to a nine hour one.',
       action: { label: 'RECORD HIS ANSWER', act: 'driver-hours', id: u.driver_id,
                 until: u.until } });
+    /* A BLOCKER IS NEVER HIDDEN BEHIND A QUESTION (5.0H.83). With an hours
+       question open, the early BLOCKED return above is skipped, and a customer
+       nobody could take used to vanish from the count: "Saturday needs 2
+       things" while three stood between Lyle and a sendable day. Each true
+       blocker is one of the things, said after the question it waits on. */
+    for (const b of blockers) {
+      things.push({ code: b.code, says: b.says, blocker: true,
+        action: b.code === 'UNASSIGNED'
+          ? { label: 'SEE WHO COULD TAKE IT', act: 'go-contingency' }
+          : { label: 'OPEN SATURDAY', act: 'go-routes', date } });
+    }
   }
   if (!sent) {
     things.push({ code: 'SEND_ROUTE',
