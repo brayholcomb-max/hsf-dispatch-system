@@ -14,9 +14,15 @@ ROUND="${1:-1}"
 # temp profile and nothing else on the machine does, so that is the signature.
 ps ax -o pid=,command= | grep "hsf-chrome-" | grep -v grep | awk '{print $1}' | xargs -r kill -9 2>/dev/null
 pkill -f "pages dev" 2>/dev/null; sleep 2
-pkill -9 -f workerd 2>/dev/null; sleep 1
+pkill -9 -f workerd 2>/dev/null
+# WAIT UNTIL IT IS ACTUALLY GONE (5.0H.82). A fixed one-second sleep let the
+# database wipe and the migration race a workerd still releasing the SQLite file;
+# 82 round 1 failed at "migrations failed" with the output thrown away.
+for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f workerd >/dev/null || break; sleep 1; done
 rm -rf .wrangler/state/v3/d1
-npx --yes wrangler@4.121.0 d1 migrations apply hsf-shared-data --local >/dev/null 2>&1 || { echo "migrations failed"; exit 1; }
+# KEEP THE OUTPUT. A setup failure nobody can read cannot be classified.
+npx --yes wrangler@4.121.0 d1 migrations apply hsf-shared-data --local > /tmp/gate-migrate-$ROUND.log 2>&1 || {
+  echo "migrations failed"; grep -v -E '^\s*$' /tmp/gate-migrate-$ROUND.log | tail -15; exit 1; }
 node --input-type=module -e "
 import { ensureServer, isUp } from './scripts/test-server.mjs';
 const st = { child: null, adopted: false, restarts: [], starts: 0 };
