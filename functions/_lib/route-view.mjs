@@ -172,6 +172,11 @@ export function routeView(plan, opts = {}) {
       owner_brings_wood: !!(seg.is_reload && seg.at_home_base === false),
       capacity_juniors: seg.capacity_juniors,
       capacity_used: seg.capacity_used,
+      /* COUNT or NO COUNT, as the engine derived it (5.0H.81F). Null means the
+         day has no barn events, which a screen shows as nothing, never NO COUNT. */
+      count: seg.count === 'COUNT' || seg.count === 'NO_COUNT' ? seg.count : null,
+      count_why: seg.count_why || null,
+      count_target_pieces: seg.count_target_pieces == null ? null : Number(seg.count_target_pieces),
       stops: stops.filter((s) => s.load_index === seg.segment).map(viewStop)
     }));
 

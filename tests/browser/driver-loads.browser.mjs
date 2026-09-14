@@ -366,6 +366,25 @@ try {
     ok('  and no whole-day piece total anywhere', !check1.wholeDay, check1);
     artifacts.push(await chrome.screenshot('c1-load1-no-count'));
 
+    /* ---- C2: LOAD 1 ON ITS OWN LOAD SCREEN IS FILL THE TRUCK, THEN GO (5.0H.81F) ---- */
+    await chrome.eval(`(function(){ window.location.hash = '#/load/1'; window.HSFApp.render(); return 1; })()`);
+    await wait(1200);
+    const noCountLoad = JSON.parse(await chrome.eval(`(function(){
+      var text = document.getElementById('main').innerText;
+      var go = document.querySelector('[data-act="load-left-barn"]');
+      return JSON.stringify({
+        fill: /NO COUNT\\. FILL THE TRUCK\\./.test(text),
+        counters: document.querySelectorAll('[data-act="load-add"]').length,
+        countFinal: /COUNT FINAL LOAD/.test(text),
+        go: go ? go.textContent.trim() : null
+      });
+    })()`));
+    ok('C2: load 1\'s load screen says NO COUNT, FILL THE TRUCK', noCountLoad.fill, noCountLoad);
+    eq('  with no counter on it', noCountLoad.counters, 0);
+    ok('  and never COUNT FINAL LOAD', !noCountLoad.countFinal, noCountLoad);
+    eq('  and once the load is ready the next action is GO', noCountLoad.go, 'GO');
+    artifacts.push(await chrome.screenshot('c2-load1-no-count-go'));
+
     /* ---- THE RELOAD BECOMES THE NEXT ACTION ---- */
     /* Deliver load 1's two customers, the way completing a stop marks them,
        then ask the HOME screen what to do next. Before this pass it said
@@ -447,22 +466,102 @@ try {
     ok('  and load 2\'s loading started', load2Screen.started2, load2Screen);
     artifacts.push(await chrome.screenshot('gate4-load2-manifest'));
 
-    /* ---- LOAD 2 IS THE FINAL LOAD: ONE COUNT, THIS LOAD ONLY (5.0H.81E) ---- */
+    /* ---- LOAD 2 IS THE FINAL LOAD: COUNT FINAL LOAD, ONE COUNTER (5.0H.81E, 5.0H.81F) ----
+       The old load-check address now opens the load screen itself, so there is
+       one counter for this wood and no second, hidden counting flow. */
     await chrome.eval(`(function(){ window.location.hash = '#/loadcheck'; window.HSFApp.render(); return 1; })()`);
     await wait(1500);
     const check2 = JSON.parse(await chrome.eval(`(function(){
       var text = document.getElementById('main').innerText;
+      var ready = document.querySelector('[data-act="load-confirm"]');
       return JSON.stringify({
-        finalLoad: /FINAL DELIVERY LOAD/i.test(text),
-        target221: /target 221 pieces/.test(text),
+        finalLoad: /COUNT FINAL LOAD/.test(text),
+        target221: /TARGET 221/.test(text),
         wholeDay: /663|441/.test(text),
-        noCount: /NO COUNT/.test(text)
+        noCount: /NO COUNT/.test(text),
+        optional: /Optional load check/i.test(text),
+        counters: document.querySelectorAll('[data-act="load-add"]').length,
+        barnCounters: document.querySelectorAll('[data-act="load-add"][data-scope="barn"]').length,
+        ready: ready ? ready.textContent.trim() : null
       });
     })()`));
-    ok('on load 2 the load check is the final delivery load', check2.finalLoad && !check2.noCount, check2);
+    ok('on load 2 the screen is COUNT FINAL LOAD', check2.finalLoad && !check2.noCount, check2);
     ok('  with one total target, 221, for this load alone', check2.target221, check2);
     ok('  never the whole day (441 or 663)', !check2.wholeDay, check2);
+    ok('  and no optional second count flow', !check2.optional, check2);
+    eq('  exactly one counter on the screen', check2.counters, 1);
+    eq('  and it is the barn counter for this load', check2.barnCounters, 1);
+    eq('  LOAD READY says how far the count is', check2.ready, 'LOAD READY (0 of 221)');
     artifacts.push(await chrome.screenshot('c1-load2-count'));
+
+    /* The driver counts one wheelbarrow into the existing counter. */
+    await chrome.eval(`(function(){
+      var i = document.getElementById('loadin-barn-2-0'); if (i) i.value = '230';
+      var b = document.querySelector('[data-act="load-add"][data-scope="barn"]'); if (b) b.click();
+      return 1; })()`);
+    await wait(900);
+    const reached = JSON.parse(await chrome.eval(`(function(){
+      var shift = window.HSFApp.getShift();
+      var l2 = shift.loads && shift.loads['2'] || {};
+      var text = document.getElementById('main').innerText;
+      var ready = document.querySelector('[data-act="load-confirm"]');
+      return JSON.stringify({ started: !!l2.countStartedAt, reachedWords: /COUNT REACHED\\. LOAD READY\\./.test(text),
+        ready: ready ? ready.textContent.trim() : null });
+    })()`));
+    ok('C2: counting started is timed from the first number', reached.started, reached);
+    ok('  230 of 221 reads COUNT REACHED. LOAD READY.', reached.reachedWords, reached);
+    eq('  and the button is plain LOAD READY', reached.ready, 'LOAD READY');
+
+    /* THE SCREEN AT EVERY PHONE WIDTH, AND WITH LARGE TEXT. */
+    for (const w of [320, 375, 390, 430]) {
+      await chrome.setViewport(w, 800);
+      await chrome.eval(`(function(){ window.HSFApp.render(); return 1; })()`);
+      await wait(500);
+      const fit = JSON.parse(await chrome.eval(`(function(){
+        var d = document.documentElement;
+        var b = document.querySelector('[data-act="load-confirm"]');
+        var r = b ? b.getBoundingClientRect() : null;
+        return JSON.stringify({ sideways: d.scrollWidth > window.innerWidth + 1,
+          clipped: !r || r.right > window.innerWidth + 1 || r.left < -1 });
+      })()`));
+      ok('  at ' + w + 'px nothing scrolls sideways and LOAD READY is whole', !fit.sideways && !fit.clipped, fit);
+      artifacts.push(await chrome.screenshot('c2-count-final-load-' + w));
+    }
+    await chrome.setViewport(320, 800);
+    await chrome.eval(`(function(){ document.documentElement.style.fontSize = '32px'; window.HSFApp.render(); return 1; })()`);
+    await wait(600);
+    const big = JSON.parse(await chrome.eval(`(function(){
+      var d = document.documentElement;
+      return JSON.stringify({ sideways: d.scrollWidth > window.innerWidth + 1,
+        target: /TARGET 221/.test(document.getElementById('main').innerText) });
+    })()`));
+    ok('  with large text at 320px the target still reads and nothing scrolls sideways', !big.sideways && big.target, big);
+    artifacts.push(await chrome.screenshot('c2-count-final-load-320-large'));
+    await chrome.eval(`(function(){ document.documentElement.style.fontSize = ''; return 1; })()`);
+    await chrome.setViewport(390, 844);
+
+    /* LOAD READY records the count, then GO. */
+    await chrome.eval(`(function(){ var b = document.querySelector('[data-act="load-confirm"]'); if (b) b.click(); return 1; })()`);
+    await wait(2500);
+    const readyDone = JSON.parse(await chrome.eval(`(function(){
+      var shift = window.HSFApp.getShift();
+      var l2 = shift.loads && shift.loads['2'] || {};
+      var go = document.querySelector('[data-act="load-left-barn"]');
+      return JSON.stringify({ counted: l2.countedPieces, completed: !!l2.countCompletedAt,
+        go: go ? go.textContent.trim() : null,
+        counters: document.querySelectorAll('[data-act="load-add"]').length });
+    })()`));
+    eq('C2: LOAD READY keeps the count on the phone', readyDone.counted, 230);
+    ok('  with when counting finished', readyDone.completed, readyDone);
+    eq('  then the next action is GO', readyDone.go, 'GO');
+    eq('  and the counter is gone from a ready load', readyDone.counters, 0);
+    artifacts.push(await chrome.screenshot('c2-load2-ready-go'));
+
+    const countedLoads = await api('/api/driver/load?date=' + date, { token: driverToken });
+    const c2 = ((countedLoads.data && countedLoads.data.loads) || []).find((l) => l.load_index === 2) || {};
+    eq('the server has the barn count for load 2', c2.counted && c2.counted.pieces, 230);
+    ok('  and how long it took, from the phone\'s own times',
+      !!(c2.counted && Number.isFinite(c2.counted.seconds) && c2.counted.seconds >= 0), c2.counted);
 
     /* The server has the whole segment history, which is what a later
        planned-versus-actual comparison is built from. */
@@ -516,6 +615,75 @@ try {
     eq('  while still listing all three stops', single.shown, 3);
     ok('  and the big button is the next customer, not "add a stop"',
        single.barLeadsWithNext, single);
+
+    /* ---- C2: WHAT LYLE SEES FOR THIS DAY (5.0H.81F) ----
+       The Operator REVIEW names COUNT or NO COUNT on each barn step, Details says
+       why, and the printed packet says the same. Read from the real Operator app
+       on the sent day, not from the API. */
+    await chrome.setViewport(390, 844);
+    await chrome.goto(API + '/operator/');
+    await wait(1800);
+    await chrome.eval(`(function(){
+      var pc=document.getElementById('pinCard');
+      if(pc&&!pc.hidden){document.getElementById('pinInput').value='3131';document.getElementById('pinBtn').click();return new Promise(function(r){setTimeout(function(){r('PIN')},2200)})}
+      var e=document.getElementById('enrollCard');
+      if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
+        document.getElementById('deviceLabel').value='Loads '+Date.now();
+        document.getElementById('newPin').value='3131';document.getElementById('secretInput').value=${JSON.stringify(ADMIN)};
+        document.getElementById('enrollBtn').click();
+        return new Promise(function(r){setTimeout(function(){r('ENROLLED')},3200)})}
+      return 'OPEN';})()`);
+    await wait(800);
+    const until = async (cond, ms) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        const v = await chrome.eval(`(function(){ try { return !!(${cond}); } catch (e) { return false; } })()`);
+        if (v === true || v === 'true') return true;
+        await wait(300);
+      }
+      return false;
+    };
+    await chrome.eval(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s){s.click();return 1}
+      var h=document.querySelector('.tab[data-screen="today"]');if(h)h.click();return 2;})()`);
+    await wait(2200);
+    await chrome.eval(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s)s.click();return 1;})()`);
+    await until(`document.getElementById('routeDate')`, 10000);
+    await chrome.eval(`(function(){var d=document.getElementById('routeDate');d.value=${JSON.stringify(date)};d.dispatchEvent(new Event('change'));return 1;})()`);
+    const dayOpen = await until(`document.getElementById('planRegion') && document.getElementById('planRegion').getAttribute('data-for-date') === ${JSON.stringify(date)} && document.querySelector('[data-act="open-review"]')`, 30000);
+    ok('C2: Lyle opens this sent day', dayOpen);
+    await chrome.eval(`(function(){var b=document.querySelector('[data-act="open-review"]');if(b)b.click();return 1;})()`);
+    const reviewOpen = await until(`document.querySelector('#reviewRoutes .route[data-route=${JSON.stringify(driverId)}]')`, 30000);
+    ok("  and REVIEW draws this driver's route", reviewOpen);
+    const review = JSON.parse(await chrome.eval(`(function(){
+      var r = document.querySelector('#reviewRoutes .route[data-route=${JSON.stringify(driverId)}]');
+      var slots = r ? [].slice.call(r.querySelectorAll('[data-count-slot]')).map(function(s){ return s.textContent.trim(); }) : [];
+      var titles = r ? [].slice.call(r.querySelectorAll('.ev--load .ev-title, .ev--finish .ev-title')).map(function(s){ return s.textContent.trim(); }) : [];
+      var det = document.getElementById('reviewDetails'); if (det) det.open = true;
+      var body = document.getElementById('reviewDetailsBody');
+      return JSON.stringify({ slots: slots, titles: titles, details: body ? body.innerText : '',
+        sideways: document.documentElement.scrollWidth > window.innerWidth + 1 });
+    })()`));
+    eq('  each barn step says COUNT or NO COUNT', JSON.stringify(review.slots), JSON.stringify(['NO COUNT', 'COUNT 221']));
+    eq('  in the order the day happens: BARN, RELOAD, FINISH', JSON.stringify(review.titles),
+      JSON.stringify(['BARN · LOAD 1', 'BARN · RELOAD · LOAD 2', 'FINISH']));
+    ok('  Details says why load 1 is not counted', /Load 1: NO COUNT\. Another trip to the barn comes later/.test(review.details), review.details);
+    ok('  and why load 2 is counted to 221', /Load 2: COUNT 221 pieces\. The last load of the day/.test(review.details), review.details);
+    ok('  and nothing on REVIEW scrolls sideways', !review.sideways, review);
+    artifacts.push(await chrome.screenshot('c2-operator-review-counts'));
+
+    await chrome.eval(`(function(){var d=document.getElementById('reviewDetails'); if (d) d.open = false;
+      var b=document.getElementById('moreBtn'); if (b) b.click(); return 1;})()`);
+    await wait(900);
+    await chrome.eval(`(function(){var b=document.querySelector('[data-act="more-open"][data-id="packet"]'); if (b) b.click(); return 1;})()`);
+    await until(`document.getElementById('packetDate')`, 8000);
+    await chrome.eval(`(function(){var d=document.getElementById('packetDate'); d.value=${JSON.stringify(date)};
+      var b=document.querySelector('[data-act="packet-load"]'); if (b) b.click(); return 1;})()`);
+    const printed = await until(`/BACK TO THE BARN\\. RELOAD\\. LOAD 2/.test((document.getElementById('packetBody')||{}).innerText||'')`, 20000);
+    const paper = await chrome.eval(`(document.getElementById('packetBody')||{}).innerText||''`);
+    ok('C2: the printed packet is built for this day', printed, String(paper).slice(0, 300));
+    ok('  saying LOAD 1 · NO COUNT, FILL THE TRUCK', /LOAD 1 · NO COUNT, FILL THE TRUCK/.test(paper), String(paper).slice(0, 300));
+    ok('  and the reload to LOAD 2 · COUNT 221 PIECES', /RELOAD\. LOAD 2 · COUNT 221 PIECES/.test(paper), String(paper).slice(0, 400));
+    artifacts.push(await chrome.screenshot('c2-printed-packet-counts'));
   }
 } catch (err) {
   failures++;

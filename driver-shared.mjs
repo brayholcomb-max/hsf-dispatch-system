@@ -1136,7 +1136,8 @@ function loadEventKey(routeId, loadIndex, event) {
   return 'rle_' + routeId + '_' + loadIndex + '_' + event;
 }
 
-async function recordLoad({ routeId, loadIndex, event, note, je = null }) {
+async function recordLoad({ routeId, loadIndex, event, note, je = null,
+  counted = null, countStartedAt = null, countCompletedAt = null }) {
   if (!routeId) return { ok: false, error: 'NO_ROUTE' };
   /* A truck on the road is a truck on the road, whichever button got it there. */
   if (event === 'LEFT_BARN') {
@@ -1146,10 +1147,14 @@ async function recordLoad({ routeId, loadIndex, event, note, je = null }) {
      EXTRA WOOD statement is a driver correcting himself — "actually about
      half" — and must be allowed to replace the earlier one rather than being
      swallowed as a duplicate, so its key carries the amount. */
+  /* A BARN COUNT is keyed by what was counted, so a recount is a new fact and a
+     replay of the same count is the same fact (5.0H.81F). */
   const writeKey = loadEventKey(routeId, loadIndex, event) +
-    (je === null || je === undefined ? '' : ':' + je);
+    (je === null || je === undefined ? '' : ':' + je) +
+    (counted === null || counted === undefined ? '' : ':n' + counted);
   const already = state.loadEventQueue.some((q) => q.writeKey === writeKey);
-  if (!already) state.loadEventQueue.push({ routeId, loadIndex, event, note, je, writeKey });
+  if (!already) state.loadEventQueue.push({ routeId, loadIndex, event, note, je, writeKey,
+    counted, countStartedAt, countCompletedAt });
   const res = await flushLoadEvents();
   const a = app();
   if (a) a.render();

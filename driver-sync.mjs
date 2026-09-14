@@ -593,9 +593,14 @@ export function requestDeparture({ routeId, date, writeKey }) {
 export function fetchLoads(date) {
   return driverGet('/api/driver/load' + (date ? '?date=' + encodeURIComponent(date) : ''));
 }
-export function recordLoadEvent({ routeId, loadIndex, event, note, writeKey, je = null }) {
+export function recordLoadEvent({ routeId, loadIndex, event, note, writeKey, je = null,
+  counted = null, countStartedAt = null, countCompletedAt = null }) {
   return driverPost('/api/driver/load', {
     route_id: routeId, load_index: loadIndex, event, note, write_key: writeKey,
+    /* LOAD_COUNTED only (5.0H.81F): the barn count and the phone's two times. */
+    counted_pieces: counted === null || counted === undefined ? undefined : Number(counted),
+    count_started_at: countStartedAt || undefined,
+    count_completed_at: countCompletedAt || undefined,
     /* Only EXTRA_WOOD_ABOARD carries a number the server cannot work out for
        itself. Every other load event's size is the planned load, which the
        server reads from the route — a client is not trusted to state it. */

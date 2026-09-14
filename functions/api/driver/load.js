@@ -56,7 +56,10 @@ const EVENTS = ['LOAD_STARTED', 'LOAD_CONFIRMED', 'LEFT_BARN', 'RETURNED_TO_BARN
                 /* 5.0H.57: wood aboard that no customer is owed. The one piece
                    of inventory the software cannot derive — cancellations,
                    downsizes and reassignments it works out for itself. */
-                'EXTRA_WOOD_ABOARD'];
+                'EXTRA_WOOD_ABOARD',
+                /* 5.0H.81F: what the driver counted onto a COUNT load, with when
+                   counting began and ended. Refused on a NO COUNT load. */
+                'LOAD_COUNTED'];
 
 /* Junior-equivalents actually delivered from one departed load: the lines
    frozen onto its LEFT_BARN event whose stops are now complete. Null when the
@@ -178,7 +181,8 @@ export const onRequestGet = handler(async (context) => {
   }
 
   const { results: events = [] } = await db.prepare(
-    `SELECT load_index, event, created_at, note
+    `SELECT load_index, event, created_at, note,
+            counted_pieces, count_started_at, count_completed_at
        FROM route_load_events
       WHERE route_id = ? ORDER BY created_at ASC`
   ).bind(route.id).all();
@@ -235,7 +239,16 @@ export const onRequestGet = handler(async (context) => {
       started_at: at('LOAD_STARTED'),
       confirmed_at: at('LOAD_CONFIRMED'),
       left_barn_at: at('LEFT_BARN'),
-      returned_at: at('RETURNED_TO_BARN')
+      returned_at: at('RETURNED_TO_BARN'),
+      /* THE BARN COUNT, latest recount wins (5.0H.81F). Null when nobody counted. */
+      counted: (() => {
+        const row = mineEvents.filter((e) => e.event === 'LOAD_COUNTED').pop();
+        if (!row) return null;
+        const secs = row.count_started_at && row.count_completed_at
+          ? Math.round((Date.parse(row.count_completed_at) - Date.parse(row.count_started_at)) / 1000) : null;
+        return { pieces: Number(row.counted_pieces), started_at: row.count_started_at || null,
+          completed_at: row.count_completed_at || null, seconds: secs, recorded_at: row.created_at };
+      })()
     });
   }
 
@@ -295,6 +308,37 @@ export const onRequestPost = handler(async (context) => {
   if (loadIndex > declared) {
     return badRequest('This day has ' + declared + ' load(s). There is no load ' +
       loadIndex + ' to record.', { recorded: false, load_count: declared });
+  }
+
+  /* THE BARN COUNT (5.0H.81F, Stage C2).
+   *
+   * Only a COUNT load is counted, so a count against a NO COUNT load (or a day
+   * with no barn events) is refused: it would be evidence of work HSF told the
+   * driver not to do. The pieces are what the driver counted onto the truck.
+   * The two times are the phone's own; they are kept only when they describe a
+   * possible count (both real, in order, under six hours), otherwise null.
+   * Count time is learned from real stamps, never filled in. */
+  let countedPieces = null, countStartedAt = null, countCompletedAt = null;
+  if (event === 'LOAD_COUNTED') {
+    let all = null;
+    try { all = route.barn_events_json ? JSON.parse(route.barn_events_json) : null; }
+    catch { all = null; }
+    const be = Array.isArray(all) ? all.find((e) => Number(e.load_index) === loadIndex) : null;
+    if (!be || be.count !== 'COUNT') {
+      return badRequest('Load ' + loadIndex + ' is not a COUNT load, so there is no barn count to record.',
+        { recorded: false, reason: 'NOT_A_COUNT_LOAD' });
+    }
+    const n = Number(body.counted_pieces);
+    if (!Number.isInteger(n) || n <= 0 || n > 5000) {
+      return badRequest('counted_pieces must be the whole number of pieces counted onto the truck.',
+        { recorded: false, reason: 'BAD_COUNT' });
+    }
+    countedPieces = n;
+    const s = Date.parse(body.count_started_at || ''), c = Date.parse(body.count_completed_at || '');
+    if (Number.isFinite(s) && Number.isFinite(c) && s <= c && c - s <= 6 * 3600 * 1000) {
+      countStartedAt = new Date(s).toISOString();
+      countCompletedAt = new Date(c).toISOString();
+    }
   }
 
   /* IDEMPOTENT REPLAY. The phone records these offline and flushes later; a
@@ -422,12 +466,14 @@ export const onRequestPost = handler(async (context) => {
   const res = await db.prepare(
     `INSERT OR IGNORE INTO route_load_events
        (id, route_id, driver_id, delivery_date, load_index, event, planned_je,
-        note, write_key, created_at, composition_json, truck_id, barn_event_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        note, write_key, created_at, composition_json, truck_id, barn_event_json,
+        counted_pieces, count_started_at, count_completed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(newId('rle'), routeId, who.driverId, route.route_date, loadIndex, event,
     eventJe,
     String(body.note || '').trim() || null, writeKey || null, ts,
-    compositionJson, truckIdForLoad, barnEventJson).run();
+    compositionJson, truckIdForLoad, barnEventJson,
+    countedPieces, countStartedAt, countCompletedAt).run();
 
   const wrote = !!(res && res.meta && res.meta.changes);
   if (!wrote && writeKey) {

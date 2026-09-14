@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.81E';
+  var OPERATOR_BUILD = 'Operator 5.0H.81F';
 
   var state = {
     screen: 'today',
@@ -2652,10 +2652,12 @@
         is_reload: !!seg.is_reload, at_barn: seg.at_home_base !== false,
         place: seg.location || 'THE BARN', leaves: seg.leaves || null,
         line: seg.reload_line || null, owner_brings_wood: !!seg.owner_brings_wood,
-        /* STAGE C WRITES HERE. COUNT / NO COUNT is a property of a load, so the
-           review already has a place for it on every barn event: 'COUNT' or
-           'NO_COUNT' and the pieces to count. Nothing sets it in this pass. */
-        count: null
+        /* COUNT / NO COUNT is a property of a load (5.0H.81F): what the engine
+           derived for this departure, or null for a day with no barn events. */
+        count: seg.count === 'COUNT' || seg.count === 'NO_COUNT'
+          ? { count: seg.count, target: seg.count_target_pieces == null ? null : Number(seg.count_target_pieces),
+              why: seg.count_why || null }
+          : null
       });
       (seg.stops || []).forEach(function (st) {
         var r = raw[st.order_id] || {};
@@ -3112,8 +3114,13 @@
             (e.is_reload ? 'RELOAD · ' : '') + 'LOAD ' + e.load_number + '</span>' +
             '<span class="ev-sub">' + esc(e.is_reload ? (e.line || '') : (e.leaves ? 'Leaves ' + e.leaves : '')) +
               (e.owner_brings_wood ? ' · you bring this load' : '') + '</span></div>' +
-          /* The COUNT / NO COUNT slot (Stage C). Empty, and hidden while empty. */
-          '<span class="ev-count" data-count-slot="' + e.load_number + '"></span>' +
+          /* COUNT or NO COUNT (5.0H.81F). The main view says which; Details says
+             why. Empty, and hidden while empty, for a day with no barn events. */
+          '<span class="ev-count' + (e.count ? (e.count.count === 'COUNT' ? ' ev-count--count' : ' ev-count--no') : '') +
+            '" data-count-slot="' + e.load_number + '">' +
+            (!e.count ? '' : e.count.count === 'COUNT'
+              ? 'COUNT' + (e.count.target ? ' ' + esc(String(e.count.target)) : '')
+              : 'NO COUNT') + '</span>' +
         '</div>';
       }
       if (e.kind === 'FINISH') {
@@ -3257,7 +3264,19 @@
         (d.capacity_evidence && d.capacity_evidence !== 'OBSERVED' ? ' (not yet measured on a real load)' : '') +
         '</li>';
     }).join('');
+    /* WHY EACH LOAD IS COUNTED OR NOT (5.0H.81F). HSF decides; Lyle reads the
+       reason here and never has to approve it. */
+    var counts = (m.drivers || []).map(function (d) {
+      var lines = d.events.filter(function (e) { return e.kind === 'LOAD' && e.count; }).map(function (e) {
+        return 'Load ' + e.load_number + ': ' + (e.count.count === 'COUNT'
+          ? 'COUNT' + (e.count.target ? ' ' + e.count.target + ' pieces' : '') +
+            '. The last load of the day, so the driver counts it once: the pieces still to deliver plus 5%, which fits the truck.'
+          : 'NO COUNT. Another trip to the barn comes later, so the driver fills the truck and counts nothing.');
+      });
+      return lines.length ? '<li><strong>' + esc(d.name) + '</strong><br>' + lines.map(esc).join('<br>') + '</li>' : '';
+    }).join('');
     host.innerHTML =
+      (counts ? '<p class="sub"><strong>Barn counts</strong></p><ul class="tight rvcounts">' + counts + '</ul>' : '') +
       (trucks ? '<ul class="tight rvtrucks">' + trucks + '</ul>' : '') +
       '<p class="sub">About ' + esc(t.paid_display || '—') + ' of paid driver time' +
         (t.labor_display ? ', about ' + esc(t.labor_display) + ' of labour' : '') +
@@ -6330,6 +6349,15 @@
     if (p.unavailable) {
       return '<p class="note-inline">' + esc(p.unavailable) + '</p>';
     }
+    /* COUNT OR NO COUNT ON PAPER (5.0H.81F), from the frozen barn events the
+       phone also has. Paper does no arithmetic of its own. */
+    var countWords = function (d, n) {
+      var e = (d.barn_events || []).filter(function (x) { return Number(x.load_index) === Number(n); })[0];
+      if (!e) return '';
+      return e.count === 'COUNT'
+        ? ' · COUNT' + (e.count_target_pieces ? ' ' + esc(String(e.count_target_pieces)) + ' PIECES' : '')
+        : ' · NO COUNT, FILL THE TRUCK';
+    };
     var out = '<div class="packet">' +
       '<h2 class="packet-title">Saturday ' + esc(p.date) + '</h2>' +
       '<p class="sub">' + esc(String(p.stops)) +
@@ -6346,7 +6374,9 @@
         '<p class="sub">' + esc(d.truck_name || 'truck not recorded') + ' · ' +
           esc(String((d.stops || []).length)) +
           ((d.stops || []).length === 1 ? ' stop' : ' stops') +
-          (d.loads > 1 ? ' · ' + esc(String(d.loads)) + ' loads' : '') + '</p>';
+          (d.loads > 1 ? ' · ' + esc(String(d.loads)) + ' loads' : '') + '</p>' +
+        (d.loads <= 1 && d.barn_events && d.barn_events.length
+          ? '<p class="packet-reload"><strong>LOAD 1' + countWords(d, 1) + '</strong></p>' : '');
 
       /* THE RELOAD, WHERE IT HAPPENS (5.0H.79G). A two-load day printed as one
          list, so the trip back to the barn was a surprise on paper too. */
@@ -6355,7 +6385,7 @@
         if (d.loads > 1 && st.load && st.load !== lastLoad) {
           out += '<p class="packet-reload"><strong>' +
             (lastLoad === null ? 'LOAD ' + esc(String(st.load))
-              : 'BACK TO THE BARN. RELOAD. LOAD ' + esc(String(st.load))) +
+              : 'BACK TO THE BARN. RELOAD. LOAD ' + esc(String(st.load))) + countWords(d, st.load) +
             '</strong></p>';
           lastLoad = st.load;
         }

@@ -354,7 +354,7 @@ HSF.REFERENCE = [
         'In Settings, run PREPARE FOR OFFLINE USE and CHECK OFFLINE RESOURCES: all six field resources (Freshman, Sophomore, and Junior package photos, plus the Google review, Venmo, and Zelle QRs) must show on your phone with no signal.',
         'You do not need to memorize the whole route before leaving. Each stop opens on NAVIGATE / SEND ETA and shows the full customer card — package, amount due, STACKED/DUMPED, placement, expected-home status, and review status — when you need it.',
         'If a stop says ASK FOR REVIEW, plan to ask. If it says ALREADY REVIEWED, do not ask that person again.',
-        'At the barn the app tells you how to load. NO COUNT: fill the truck — you come back for more wood later, so nothing is counted. COUNT (your last load of the day): count one total to the target the app shows, which already includes 5% extra; leftover wood comes home. Either way, stack the wood in the truck and strap the wheelbarrow securely. Every customer is still counted at their house.',
+        'At the barn the app tells you how to load, on the load screen. NO COUNT: fill the truck — you come back for more wood later, so nothing is counted; tap LOAD READY, then GO. COUNT FINAL LOAD (your last load of the day): count one total into the counter to the target the app shows, which already includes 5% extra; tap LOAD READY, then GO. Leftover wood comes home. Either way, stack the wood in the truck and strap the wheelbarrow securely. Every customer is still counted at their house.',
         'No routine start text is needed when the Operator sees you off at the barn — live location sharing and your first customer ETA text cover it. Starting away from the barn? Send the start notice from Start shift.'
       ] }
     ]

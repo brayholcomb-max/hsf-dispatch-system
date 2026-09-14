@@ -371,6 +371,25 @@ ok('an offline sync keeps the downloaded route',
 ok('the load check reports through the same optional path',
   /sharedMirror\('LOAD_CHECK'/.test(appJs));
 
+/* TEST 12, PRACTICE ISOLATION (5.0H.81F). A barn count made in practice never
+   leaves the phone: the one sender of load events returns before reaching the
+   server while practice is on, and LOAD_COUNTED has no other way out. */
+{
+  const sender = /function sharedLoadEvent\([^)]*\) \{([\s\S]*?)\n  \}/.exec(appJs);
+  const body = sender ? sender[1] : '';
+  ok('practice returns before any load event is recorded',
+    body.indexOf('if (practiceState.active) return;') !== -1 &&
+    body.indexOf('if (practiceState.active) return;') < body.indexOf('recordLoad('));
+  /* The app has exactly one call that reaches the server's load door, and it is
+     inside the sender checked above. A second call anywhere would be a way for a
+     practice count to leave the phone. */
+  ok('  and a barn count is sent only through that one sender',
+    (appJs.match(/'LOAD_COUNTED'/g) || []).length === 1 &&
+    /sharedLoadEvent\(n, 'LOAD_COUNTED'/.test(appJs) &&
+    (appJs.match(/HSF\.shared\.recordLoad\(/g) || []).length === 1 &&
+    body.indexOf('HSF.shared.recordLoad(') !== -1);
+}
+
 console.log('\n' + (failures
   ? 'FIELD-RELIABILITY FAILURES: ' + failures
   : 'FIELD RELIABILITY VERIFIED — ' + passes + ' assertions'));

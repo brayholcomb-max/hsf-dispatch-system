@@ -482,7 +482,7 @@ export async function runDriverScenarios(ctx) {
         if (!/Pieces to load/.test(t)) return 'no piece count';
         if (nextPlace && !t.includes('After this load you go to ' + nextPlace.name)) return 'the manifest does not say load 2 is at ' + nextPlace.name;
         if (nextPlace && !t.includes(nextPlace.address)) return 'the reload address is missing';
-        if (!/CONFIRM THIS LOAD IS ON THE TRUCK/.test(String(dom.bar))) return 'no CONFIRM THIS LOAD control';
+        if (!/CONFIRM THIS LOAD IS ON THE TRUCK|LOAD READY/.test(String(dom.bar))) return 'no CONFIRM THIS LOAD control';
         if (info.stops !== N) return 'phone stop count ' + info.stops;
         return true;
       } });
@@ -842,7 +842,7 @@ export async function runDriverScenarios(ctx) {
         for (const s of mine) if (!t.includes(stopNamed(s)) && !t.includes(stopAddr(s))) return 'load 2 customer ' + stopAddr(s) + ' is missing';
         for (const s of later) if (t.includes(stopAddr(s)) || t.includes(stopNamed(s))) return 'a later customer is on load 2';
         for (const s of inLoad(1)) if (t.includes(stopAddr(s)) || t.includes(stopNamed(s))) return 'a load 1 customer is on load 2';
-        if (!/CONFIRM THIS LOAD IS ON THE TRUCK/.test(String(dom.bar))) return 'no CONFIRM control';
+        if (!/CONFIRM THIS LOAD IS ON THE TRUCK|LOAD READY/.test(String(dom.bar))) return 'no CONFIRM control';
         return true;
       } });
     await click('[data-act="load-confirm"][data-id="2"]');

@@ -1550,6 +1550,8 @@ h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
 .ev-sub.ev-promise--bad { color: #b91c1c; }
 .ev-promise--bad { color: #b91c1c; font-weight: 800; }
 .ev-count:empty { display: none; }
+.ev-count { flex: 0 0 auto; align-self: center; padding: .125rem .5rem; border: 1px solid var(--line); border-radius: 999px; background: #fff; font-weight: 800; font-size: .8125rem; letter-spacing: .04em; white-space: nowrap; }
+.ev-count--count { background: var(--ink); border-color: var(--ink); color: #fff; }
 .ev-handle { flex: 0 0 auto; min-width: 2.75rem; min-height: 2.75rem; border: 1px solid var(--line); border-radius: .5rem; background: #fff; font-size: 1.25rem; line-height: 1; cursor: grab; touch-action: none; }
 .ev-updown { display: flex; gap: .25rem; }
 .ev-updown .btn { min-width: 2.75rem; margin: 0; }

@@ -62,7 +62,7 @@ function packageWords(pkg, snapshot) {
  */
 export async function committedPlan(db, date) {
   const { results: routes = [] } = await db.prepare(
-    `SELECT r.id, r.driver_id, r.version, d.display_name AS driver_name
+    `SELECT r.id, r.driver_id, r.version, r.barn_events_json, d.display_name AS driver_name
        FROM routes r JOIN drivers d ON d.id = r.driver_id
       WHERE r.route_date = ? AND r.status = 'APPROVED'
       ORDER BY d.display_name`
@@ -209,8 +209,24 @@ export async function committedPlan(db, date) {
       };
     });
 
+    /* COUNT / NO COUNT AS APPROVED (5.0H.81F). A sent day shows the frozen barn
+       events, never a re-derivation, so Lyle reviews what the drivers received. */
+    let barnEvents = null;
+    try { barnEvents = r.barn_events_json ? JSON.parse(r.barn_events_json) : null; }
+    catch { barnEvents = null; }
+    if (Array.isArray(barnEvents)) {
+      for (const seg of segments) {
+        const e = barnEvents.find((x) => Number(x.load_index) === Number(seg.segment));
+        if (!e) continue;
+        seg.count = e.count;
+        seg.count_why = e.why || null;
+        seg.count_target_pieces = e.count_target_pieces == null ? null : Number(e.count_target_pieces);
+      }
+    }
+
     const reloads = segments.filter((s) => s.is_reload).length;
     return {
+      barn_events: Array.isArray(barnEvents) ? barnEvents : null,
       driver_id: r.driver_id,
       driver_name: r.driver_name || null,
       truck_name: truck.truck_type

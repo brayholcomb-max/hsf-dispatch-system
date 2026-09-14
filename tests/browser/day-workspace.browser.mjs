@@ -183,9 +183,16 @@ console.log('\n== REVIEW reads like the physical day ==');
   eq('BARN · LOAD, the stops, BARN · RELOAD, the stops, FINISH — as the server schedules it', shape, want);
   ok('  and the plan does need a reload (the day this shape is for)', segs.length >= 2, segs.length);
   eq('the stops are in the server\'s order', await domOrder(alton), orderOf(env1, alton));
-  eq('every barn load has a COUNT / NO COUNT slot for Stage C, empty today',
-     await js(`[].slice.call(document.querySelectorAll('.ev--load [data-count-slot]')).map(function(s){return s.textContent;}).join('|')`),
-     segs.map(() => '').join('|'));
+  /* STAGE C2 (5.0H.81F): the slot that was empty in 81D now carries the engine's
+     answer, word for word from the server's segments. Every load has one, and
+     only the last load is counted. */
+  eq('every barn load says COUNT or NO COUNT, as the server derived it',
+     await js(`[].slice.call(document.querySelectorAll('.route[data-route=${JSON.stringify(alton)}] .ev--load [data-count-slot]')).map(function(s){return s.textContent;}).join('|')`),
+     segs.map((sg) => sg.count === 'COUNT'
+       ? 'COUNT' + (sg.count_target_pieces ? ' ' + sg.count_target_pieces : '')
+       : (sg.count === 'NO_COUNT' ? 'NO COUNT' : 'MISSING')).join('|'));
+  eq('  every load has an answer, and only the last load is counted',
+     segs.map((sg) => sg.count), segs.map((sg, i) => (i === segs.length - 1 ? 'COUNT' : 'NO_COUNT')));
 }
 
 console.log('\n== EDIT ROUTE: a move is decided by the server, with its consequence ==');

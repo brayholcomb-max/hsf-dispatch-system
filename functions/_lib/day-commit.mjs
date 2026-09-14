@@ -42,6 +42,7 @@ import { capacityOf, capacityDetail, trucksByDriver, allTrucksByDriver,
 import { juniorEquivalent, defaultAssumptions, serviceMinutesForItems,
          serviceMinutesFor } from './optimizer/adapter.mjs';
 import { packLoads } from './loads.mjs';
+import { deriveBarnEvents } from './optimizer/vendor/optimizer/count.ts';
 import { piecesFor } from './physical-load.mjs';
 import { isWorked, isCanceled, workEventCountSql } from './worked.mjs';
 import { checkCommitments, OPERATING_DAY_START, OPERATING_DAY_END } from './commitments.mjs';
@@ -871,6 +872,38 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       return { id: oid, je, pieces };
     });
     const banded = packLoads(bandItems, bandCapacity);
+
+    /* A DEPARTURE THAT HAPPENED IS HISTORY (5.0H.81F, Stage C2).
+
+       Re-approving a day mid-Saturday re-derives only the future. A load the
+       driver already started keeps the COUNT / NO COUNT and target photographed
+       at LOAD_STARTED; the FINAL rule then applies to the loads still to come. */
+    if (route && banded.capacity_known) {
+      const executed = [];
+      try {
+        const { results: started = [] } = await db.prepare(
+          `SELECT load_index, barn_event_json FROM route_load_events
+            WHERE route_id = ? AND event = 'LOAD_STARTED' AND barn_event_json IS NOT NULL`
+        ).bind(routeId).all();
+        for (const row of started) {
+          try {
+            const e = JSON.parse(row.barn_event_json);
+            if (e && (e.count === 'COUNT' || e.count === 'NO_COUNT')) {
+              executed.push({ load_index: Number(row.load_index), count: e.count,
+                count_target_pieces: e.count_target_pieces == null ? null : Number(e.count_target_pieces) });
+            }
+          } catch { /* an unreadable photograph is not history anybody can use */ }
+        }
+      } catch { /* no history readable: the day is derived as if nothing had left */ }
+      if (executed.length) {
+        const byLoad = [];
+        for (const b of bandItems) {
+          const i = (banded.bands.get(b.id) || 1) - 1;
+          (byLoad[i] = byLoad[i] || []).push(b);
+        }
+        banded.barnEvents = deriveBarnEvents(byLoad.filter(Boolean), bandCapacity, executed);
+      }
+    }
     const jeByOrder = new Map(bandItems.map((b) => [b.id, b.je]));
     const maxLoad = Math.max(1, banded.loads);
 

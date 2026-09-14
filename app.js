@@ -136,7 +136,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.11.0';
+  var APP_BUILD = 'Driver build 4.12.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -906,7 +906,7 @@
 
   /* A load timing, reported the same guarded way every other event is: never in
      practice, never in preview, and never allowed to break a delivery. */
-  function sharedLoadEvent(loadIndex, event, note, je) {
+  function sharedLoadEvent(loadIndex, event, note, je, count) {
     try {
       if (practiceState.active) return;
       if (previewMode()) return;
@@ -916,7 +916,11 @@
         HSF.shared.recordLoad({ routeId: routeId, loadIndex: loadIndex,
           event: event, note: note || '',
           /* Only EXTRA_WOOD_ABOARD carries a size the server cannot derive. */
-          je: je === undefined ? null : je });
+          je: je === undefined ? null : je,
+          /* Only LOAD_COUNTED carries the barn count and its two times (5.0H.81F). */
+          counted: count ? count.counted : null,
+          countStartedAt: count ? count.startedAt : null,
+          countCompletedAt: count ? count.completedAt : null });
       }
     } catch (e) { /* never let reporting break a load */ }
   }
@@ -3107,11 +3111,21 @@
         /* 5.0H.81E: the barn count follows the engine. A NO COUNT load offers no
            counter anywhere; a COUNT load names its one total target. */
         (function () {
-          var ev = barnEventFor(activeLoad());
+          var n0 = activeLoad();
+          var ev = barnEventFor(n0);
           if (ev && ev.count === 'NO_COUNT') {
-            return '<div class="card"><div class="card-head"><h3>' + esc(loadLabel(activeLoad())) +
+            return '<div class="card"><div class="card-head"><h3>' + esc(loadLabel(n0)) +
               '</h3><span class="pill">NO COUNT</span></div>' +
-              '<p class="small muted mb0">Fill the truck. You come back for more wood later.</p></div>';
+              '<p class="small muted mb0">Fill the truck. You come back for more wood later.</p>' +
+              btn('LOAD THE TRUCK', 'goto-load', 'btn--ghost btn--sm', { id: n0 }) + '</div>';
+          }
+          /* 5.0H.81F: the count happens on the load screen, the one counter. */
+          if (ev && ev.count === 'COUNT') {
+            var t0 = plannedPiecesNeeded();
+            return '<div class="card"><div class="card-head"><h3>' + esc(loadLabel(n0)) +
+              '</h3><span class="pill">' + (t0 ? 'COUNT ' + t0 : 'COUNT') + '</span></div>' +
+              '<p class="small muted mb0">Your last load of the day. Count it once, as one total.</p>' +
+              btn('COUNT FINAL LOAD', 'goto-load', 'btn--ghost btn--sm', { id: n0 }) + '</div>';
           }
           var target = plannedPiecesNeeded();
           return '<div class="card">' +
@@ -3453,6 +3467,44 @@
             'After it, the return checklist.</div>'
           : '');
 
+    /* COUNT OR NO COUNT, FROM THE APPROVED ROUTE (5.0H.81F, Stage C2).
+       NO COUNT: fill the truck, no counter. COUNT: the final load, one total
+       target, counted here with the existing counter. A route with no barn
+       events shows neither. */
+    var bev = barnEventFor(n);
+    var countTarget = bev && bev.count === 'COUNT' && Number(bev.count_target_pieces) > 0
+      ? Number(bev.count_target_pieces) : null;
+    var counted = barnCountTotal(n);
+    var bc = loadState(n).barnCount || { loads: [], adj: 0 };
+    var countHtml = '';
+    if (bev && bev.count === 'NO_COUNT') {
+      countHtml = '<div class="note note--info"><strong>NO COUNT. FILL THE TRUCK.</strong><br>' +
+        'You come back to the barn for more wood later, so nothing is counted on this load. ' +
+        'Every customer is still counted at their house.</div>';
+    } else if (bev && bev.count === 'COUNT') {
+      var reached = countTarget !== null && counted >= countTarget;
+      countHtml = '<div class="card" id="barnCount">' +
+        '<div class="card-head"><h2 class="h" style="margin:0">COUNT FINAL LOAD</h2>' +
+          '<span class="pill ' + (reached ? 'pill--ok' : 'pill--brand') + '">' +
+            (countTarget ? 'TARGET ' + countTarget : 'COUNT') + '</span></div>' +
+        (loadConfirmed(n)
+          ? '<p class="small mb0">Counted ' + counted + (countTarget ? ' of ' + countTarget : '') + ' pieces onto the truck.</p>'
+          : '<p class="small">This is your last load of the day. Count every piece that goes on, as one total. ' +
+              (countTarget ? 'The target is the pieces for your remaining customers plus 5%, and it fits your truck.'
+                           : 'HSF has no piece target for this load, so count what goes on.') + '</p>' +
+            loadCounterHtml({ scope: 'barn', id: String(n), sec: 0,
+              loads: bc.loads || [], adj: bc.adj || 0, target: countTarget || 0 }) +
+            (countTarget
+              ? '<div class="note ' + (reached ? 'note--ok' : 'note--warn') + '"><strong>' +
+                  (reached ? 'COUNT REACHED. LOAD READY.' : 'Counted ' + counted + ' of ' + countTarget + '.') +
+                  '</strong>' + (reached ? '' : ' Short by ' + (countTarget - counted) + '.') + '</div>'
+              : '')) +
+        '</div>';
+    }
+    var readyLabel = !bev ? 'CONFIRM THIS LOAD IS ON THE TRUCK'
+      : (countTarget !== null && counted < countTarget
+          ? 'LOAD READY (' + counted + ' of ' + countTarget + ')' : 'LOAD READY');
+
     var reloadFirst = n > 1
       ? '<div class="note note--brand"><strong>Reload first.</strong> ' +
           'This load starts at the barn, not at a customer. Load ' + (n - 1) +
@@ -3478,6 +3530,7 @@
           : '') +
         reloadFirst +
         fitHtml +
+        countHtml +
         '<div class="card"><h2 class="h">This load</h2>' + timings + '</div>' +
         '<h2 class="h">What goes on the truck</h2>' +
         '<p class="small muted">' + esc(routeShape().stopOrderBasis ||
@@ -3488,10 +3541,12 @@
         (loadConfirmed(n)
           ? btn('Back to the route', 'goto-stops', 'btn--ghost')
           : ''),
+      /* LOAD READY, THEN GO (5.0H.81F). Never blocked by the count: a short
+         count is recorded as short, and the route goes on. */
       actionbar: loadConfirmed(n)
         ? (st.leftBarnAt ? btn('Go to the route', 'goto-stops', 'btn--primary')
-                         : btn('LEFT THE BARN', 'load-left-barn', 'btn--primary', { id: n }))
-        : btn('CONFIRM THIS LOAD IS ON THE TRUCK', 'load-confirm', 'btn--primary', { id: n })
+                         : btn(bev ? 'GO' : 'LEFT THE BARN', 'load-left-barn', 'btn--primary', { id: n }))
+        : btn(readyLabel, 'load-confirm', 'btn--primary', { id: n })
     };
   };
 
@@ -3571,7 +3626,17 @@
     return target > 0 ? target : null;
   }
 
+  /* What the driver has counted onto load n at the barn. */
+  function barnCountTotal(n) {
+    var bc = loadState(n).barnCount;
+    return bc ? sumLoads(bc.loads || [], bc.adj || 0) : 0;
+  }
+
   Screens.loadcheck = function () {
+    /* ONE COUNTER (5.0H.81F). A COUNT load is counted on its own load screen,
+       so this older screen never offers a second counter for the same wood. */
+    var evNow = barnEventFor(activeLoad());
+    if (evNow && evNow.count === 'COUNT') return Screens.load(String(activeLoad()));
     var need = plannedPiecesNeeded();
     var counted = loadCheckTotal();
     var enough = (need !== null) && counted >= need;
@@ -3737,7 +3802,15 @@
                     '<span class="pill' + (loadConfirmed(band) ? ' pill--ok' : ' pill--brand') + '">' +
                     (loadConfirmed(band) ? 'Reloaded' : 'Reload') + '</span></div>' +
                   '<p class="small mb0">Load ' + lastBand + ' is finished and the truck is empty. ' +
-                    'Drive back and load ' + band + ' of ' + loadCount() + '.</p>' +
+                    'Drive back and load ' + band + ' of ' + loadCount() + '.' +
+                    (function () {
+                      /* The reload says how to load before the driver arrives (5.0H.81F). */
+                      var be = barnEventFor(band);
+                      if (!be) return '';
+                      return be.count === 'COUNT'
+                        ? ' <strong>COUNT FINAL LOAD' + (Number(be.count_target_pieces) > 0 ? ': ' + be.count_target_pieces + ' pieces' : '') + '.</strong>'
+                        : ' <strong>NO COUNT: fill the truck.</strong>';
+                    })() + '</p>' +
                   btn(loadConfirmed(band) ? 'Open load ' + band : 'RELOAD — LOAD ' + band,
                     allDoneBefore ? 'load-returned' : 'goto-load',
                     'btn--primary btn--sm', { id: allDoneBefore ? lastBand : band }) +
@@ -4690,6 +4763,20 @@
         arr: shift.loadCheck.loads,
         adj: shift.loadCheck.adj || 0,
         setAdj: function (v) { shift.loadCheck.adj = v; }
+      };
+    }
+    /* THE BARN COUNT OF ONE COUNT LOAD (5.0H.81F). Kept on that load, so a
+       recount after a page reload is the same count. The first touch of the
+       counter is when counting began. */
+    if (d.scope === 'barn') {
+      var bs = loadState(parseInt(d.id, 10) || activeLoad());
+      if (!bs.barnCount) bs.barnCount = { loads: [], adj: 0 };
+      if (!Array.isArray(bs.barnCount.loads)) bs.barnCount.loads = [];
+      if (!bs.countStartedAt) bs.countStartedAt = new Date().toISOString();
+      return {
+        arr: bs.barnCount.loads,
+        adj: bs.barnCount.adj || 0,
+        setAdj: function (v) { bs.barnCount.adj = v; }
       };
     }
     if (d.scope === 'calc') {
@@ -7933,9 +8020,21 @@
       var st = loadState(n);
       if (st.confirmedAt) { render(); return; }
       st.confirmedAt = new Date().toISOString();
+      /* THE BARN COUNT IS EVIDENCE (5.0H.81F). On a COUNT load, what was counted
+         and when counting began and ended. Nothing is sent when nothing was
+         counted: an empty counter is not a count of zero. */
+      var bevC = barnEventFor(n);
+      if (bevC && bevC.count === 'COUNT') {
+        st.countedPieces = barnCountTotal(n);
+        st.countCompletedAt = st.confirmedAt;
+      }
       saveShift();
+      if (bevC && bevC.count === 'COUNT' && st.countedPieces > 0) {
+        sharedLoadEvent(n, 'LOAD_COUNTED', '', undefined, { counted: st.countedPieces,
+          startedAt: st.countStartedAt || null, completedAt: st.countCompletedAt });
+      }
       sharedLoadEvent(n, 'LOAD_CONFIRMED');
-      toast('Load ' + n + ' confirmed');
+      toast(bevC ? 'Load ' + n + ' ready' : 'Load ' + n + ' confirmed');
       render();
     },
     'load-left-barn': function (d) {

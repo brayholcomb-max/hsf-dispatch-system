@@ -155,5 +155,73 @@ eq('  a load that fitted, of exactly the two Juniors delivered',
    mine[0] && [mine[0].kind, Math.round(Number(mine[0].je) * 1000) / 1000, Number(mine[0].load_index)], ['LOAD_FIT', 2, 1]);
 eq('  against the truck the day was approved with', mine[0] && mine[0].truck_id, TRUCK);
 
+console.log('\n== C2: a sent day shows Lyle the frozen COUNT / NO COUNT ==');
+const sent = await req('/api/operator/plan?date=' + DAY);
+eq('the approved day reads back as COMMITTED', sent.data && sent.data.source, 'COMMITTED');
+const sentDriver = (((sent.data && sent.data.plan && sent.data.plan.route_view) || {}).drivers || [])
+  .find((d) => d.driver_id === DRIVER) || {};
+eq('  its review segments carry COUNT / NO COUNT and the target',
+   (sentDriver.segments || []).map((s) => [s.count, s.count_target_pieces]), [['NO_COUNT', null], ['COUNT', 441]]);
+
+console.log('\n== C2: only a COUNT load is counted ==');
+const countOn = (load, body, key) => req('/api/driver/load', { token: TOKEN, body: {
+  route_id: ROUTE, load_index: load, event: 'LOAD_COUNTED', write_key: key, ...body } });
+const wrongLoad = await countOn(1, { counted_pieces: 220 }, 'cnt-c1-' + stamp);
+eq('a count against the NO COUNT load is refused', wrongLoad.status, 400);
+const reasonOf = (d) => (d && (d.reason || (d.error && d.error.reason) || (d.details && d.details.reason))) || null;
+eq('  saying why', reasonOf(wrongLoad.data), 'NOT_A_COUNT_LOAD');
+const badCount = await countOn(2, { counted_pieces: -3 }, 'cnt-bad-' + stamp);
+eq('a count that is not a whole number of pieces is refused', badCount.status, 400);
+
+const began = new Date(Date.now() - 9 * 60000).toISOString(), ended = new Date().toISOString();
+const counted = await countOn(2, { counted_pieces: 448, count_started_at: began, count_completed_at: ended }, 'cnt-c2-' + stamp);
+ok('the final load count is recorded', counted.status < 300 && counted.data && counted.data.recorded !== false, counted);
+
+/* TEST 10, A LOST RESPONSE: the phone never heard back and sends the same count again. */
+const replay = await countOn(2, { counted_pieces: 448, count_started_at: began, count_completed_at: ended }, 'cnt-c2-' + stamp);
+ok('a replay of the same count is the same count', replay.status < 300 && replay.data && replay.data.already_recorded === true, replay.data);
+const rows2 = ((await req('/api/operator/export?entity=route_load_events&format=json')).data || {}).rows || [];
+const countRows = rows2.filter((r) => r.route_id === ROUTE && r.event === 'LOAD_COUNTED');
+eq('  one count row exists, for load 2', countRows.map((r) => [Number(r.load_index), Number(r.counted_pieces)]), [[2, 448]]);
+eq('  with the phone\'s start and finish times, not invented ones',
+   countRows[0] && [countRows[0].count_started_at, countRows[0].count_completed_at], [began, ended]);
+
+const readBack = await req('/api/driver/load?date=' + DAY, { token: TOKEN });
+const l2 = ((readBack.data && readBack.data.loads) || []).find((l) => l.load_index === 2) || {};
+eq('the load read gives the count and how long it took',
+   l2.counted && [l2.counted.pieces, l2.counted.seconds], [448, 540]);
+const l1 = ((readBack.data && readBack.data.loads) || []).find((l) => l.load_index === 1) || {};
+eq('  and nothing for the NO COUNT load', l1.counted, null);
+
+const impossible = await countOn(2, { counted_pieces: 450, count_started_at: ended, count_completed_at: began }, 'cnt-c3-' + stamp);
+ok('a recount with times out of order is kept as a count', impossible.status < 300, impossible.status);
+const rows3 = ((await req('/api/operator/export?entity=route_load_events&format=json')).data || {}).rows || [];
+const recount = rows3.find((r) => r.route_id === ROUTE && r.write_key === 'cnt-c3-' + stamp) || {};
+eq('  with no times at all, because those times were not possible', [recount.count_started_at, recount.count_completed_at], [null, null]);
+
+/* A COUNT IS NOT CAPACITY EVIDENCE. It is wood put on a truck, not wood that fit a trip. */
+eq('no capacity observation comes from counting', (await obsOf()).filter((r) => r.route_id === ROUTE).length, 1);
+
+console.log('\n== C2: a re-approved day keeps the departure that happened ==');
+const replan = await req('/api/operator/plan?date=' + DAY + '&source=MANUAL');
+if (replan.data && replan.data.plan && replan.data.plan_id) {
+  const again = await req('/api/operator/plan', { body: {
+    date: DAY, action: 'APPROVE_ALL', source: 'MANUAL', plan_id: replan.data.plan_id,
+    server_plan_token: replan.data.server_plan_token, input_hash: replan.data.input_hash,
+    plan_fingerprint: replan.data.plan_fingerprint, idempotency_key: 'cnt-again-' + stamp,
+    assignments: replan.data.plan.assignments.map((a) => ({
+      driver_id: a.driver_id, stops: a.stops.map((s) => ({ order_id: s.order_id })) })) } });
+  if (again.status === 200) {
+    const pk = await req('/api/operator/fallback-packet?date=' + DAY);
+    const after = (((pk.data && pk.data.drivers) || []).find((d) => d.driver_id === DRIVER) || {}).barn_events || [];
+    eq('  load 1 is still NO COUNT and marked as history', after[0] && [after[0].count, after[0].executed], ['NO_COUNT', true]);
+    eq('  and the last load is still the counted one', after.length && after[after.length - 1].count, 'COUNT');
+  } else {
+    ok('  the re-approval answers with a reason a person can act on', again.status >= 400 && again.status < 500, again.status);
+  }
+} else {
+  ok('  a sent day with a started load is not silently re-planned', !!(replan.data && (replan.data.source === 'COMMITTED' || replan.data.reason)), replan.data && replan.data.source);
+}
+
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);
 process.exit(failures ? 1 : 0);
