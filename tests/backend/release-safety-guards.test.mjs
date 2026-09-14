@@ -168,7 +168,9 @@ const acc = await import('../../scripts/gate-accounting.mjs');
   eq('a partial round (one planned suite with no record) is never green', acc.roundVerdict(planned, partial).green, false);
   eq('  its verdict is INCOMPLETE', acc.roundVerdict(planned, partial).verdict, 'INCOMPLETE');
   eq('an empty plan is never green', acc.roundVerdict([], []).green, false);
-  eq('a NOT RUN suite (PASSED 0 FAILED 0) is never green',
+  /* The label must not contain the summary format itself: the 83 gate's parser
+     read this assertion's name as the suite's own summary and scored it NOT RUN. */
+  eq('a NOT RUN suite (zero assertions) is never green',
     acc.roundVerdict(planned, [...all.slice(0, 2), { name: 'backend/b', status: 'NOT RUN' }]).green, false);
   eq('a FAIL is FAIL', acc.roundVerdict(planned, [...all.slice(0, 2), { name: 'backend/b', status: 'FAIL' }]).verdict, 'FAIL');
   eq('an unknown status is never green', acc.roundVerdict(planned, [...all.slice(0, 2), { name: 'backend/b', status: 'MAYBE' }]).green, false);
@@ -185,6 +187,8 @@ console.log('\n== 7. release-gate.mjs and gate-round.sh are wired to it ==');
   ok('and a rejected promise does too', /process\.on\('unhandledRejection', onHarnessCrash\)/.test(gate));
   ok('exit is decided by the verdict, not by fail/not_run alone', /process\.exit\(verdict\.green \? 0 : 1\)/.test(gate));
   ok('it prints ROUND VERDICT', /ROUND VERDICT: /.test(gate));
+  ok('the suite summary is the LAST summary line, never text inside an assertion label',
+    /summaries\[summaries\.length - 1\]/.test(gate) && /matchAll\(\/\^PASSED/.test(gate));
   const round = readFileSync(join(ROOT, 'scripts/gate-round.sh'), 'utf8');
   ok('gate-round deletes the previous log before running', /rm -f \/tmp\/gate-round-\$ROUND\.log/.test(round));
   ok('  and the previous round record', /RELEASE_RESULTS_\$\{LABEL\}_round\$ROUND\.json/.test(round));

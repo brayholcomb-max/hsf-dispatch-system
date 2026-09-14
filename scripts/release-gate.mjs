@@ -100,7 +100,11 @@ function nodeSuite(file, timeoutMs = 600000) {
      knew one format; the number must come from the output, so the parser has
      to speak all of them. */
   let passed = null, failed = null, m;
-  if ((m = out.match(/PASSED (\d+)\s+FAILED (\d+)/))) {
+  /* THE LAST SUMMARY, NOT THE FIRST (5.0H.83). A PASS line whose label quoted
+     "PASSED 0 FAILED 0" was read as the suite's summary, and a suite that passed
+     81 assertions was recorded NOT RUN. A suite prints its summary last. */
+  const summaries = [...out.matchAll(/^PASSED (\d+)\s+FAILED (\d+)/gm)];
+  if ((m = summaries[summaries.length - 1] || null)) {
     passed = Number(m[1]); failed = Number(m[2]);
   } else if ((m = out.match(/ALL (\d+) [A-Z -]*ASSERTIONS PASS/))) {
     passed = Number(m[1]); failed = 0;
