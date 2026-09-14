@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.83';
+  var OPERATOR_BUILD = 'Operator 5.0H.84';
 
   var state = {
     screen: 'today',
@@ -7053,7 +7053,6 @@
     add(Number(c.payments_to_verify || 0), 'payment to verify', 'payments to verify');
     add(Number(c.historical_deliveries_to_confirm || 0), 'past delivery to confirm', 'past deliveries to confirm');
     add(Number(c.data_questions || 0), 'question about money', 'questions about money');
-    add(Number(c.tracker_rows_not_synced || 0), 'delivery not confirmed in Revenue Track', 'deliveries not confirmed in Revenue Track');
     return parts;
   }
 
@@ -7126,12 +7125,6 @@
               ' money lines</p><p class="sub">HSF charges each real order once. Say which line is right on the ' +
               'revenue list below.</p></div>';
           }).join('')
-        : '') +
-      (Number(c.tracker_rows_not_synced || 0)
-        ? '<h3 class="h">Revenue Track</h3><div class="rowcard"><p class="sub">' +
-            esc(String(c.tracker_rows_not_synced)) + (Number(c.tracker_rows_not_synced) === 1 ? ' delivery is' : ' deliveries are') +
-            ' in HSF Money but not yet confirmed in Revenue Track. The tracker is only changed after a preview is ' +
-            'approved; HSF Money is the record either way.</p></div>'
         : '');
     openSheet({ title: 'Needs attention', subtitle: 'Delivered is not paid. Charged is not received.',
       body: body || '<p class="sub">Nothing needs you.</p>', okLabel: null, cancelLabel: 'Done',

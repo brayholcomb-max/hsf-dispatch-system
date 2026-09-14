@@ -13,9 +13,10 @@
  *   27  complimentary make-good → completes, $0 charge, NO_PAYMENT_DUE, no receivable
  *   28  COMPLETE twice, payment verification twice, manual catch-up twice,
  *       reconciliation twice, tracker preview twice → one of each
- *   29  the tracker already has the row → matched, never duplicated; a conflict is
- *       surfaced, never overwritten
- *   30  the tracker is unavailable → HSF money unchanged, sync pending
+ *   29  the tracker already has the row → matched by name and date, never
+ *       duplicated; only a date or a blank Paid is CORRECTED, a different order is
+ *       ASKED, never overwritten; no hidden HSF key is ever proposed (5.0H.84)
+ *   30  no tracker rows → HSF money unchanged and nothing recorded anywhere
  *   and a lump recorded for two orders is linked, so confirming them books nothing twice.
  *
  *   npx wrangler pages dev --port 8788
@@ -231,43 +232,48 @@ eq('  no new line for either order, and the lump is untouched',
        (SELECT amount_cents || ':' || received_cents FROM revenue_entries WHERE id = ${lit(LUMP)})`), '0/59000:59000');
 
 console.log('\n== 29: the tracker already has rows ==');
+/* Revenue Track v2 is the owner's informal sheet (5.0H.84): rows carry no HSF key,
+   figures are the owner's own, and HSF only offers lines to add or correct. */
 const trackerRows = [
-  { row_ordinal: 1, name: 'ZZ Money Cust3 ' + stamp, date: DAY, order: 'Junior', due: '295', paid: '320', hsf_key: key(C) },
+  { row_ordinal: 1, name: 'ZZ Money Cust3 ' + stamp, date: DAY, order: 'Junior', due: '295', paid: '320' },
   { row_ordinal: 2, name: 'ZZ Money Cust2 ' + stamp, date: DAY, order: 'Junior', due: '295', paid: '' },
-  { row_ordinal: 3, name: 'ZZ Money Cust1 ' + stamp, date: DAY, order: 'Junior', due: '295', paid: '295' },
+  { row_ordinal: 3, name: 'ZZ Money Cust1 ' + stamp, date: DAY, order: '3 x Jr', due: '295', paid: '295' },
   { row_ordinal: 4, name: 'ZZ Somebody Else ' + stamp, date: DAY, order: 'Junior', due: '295', paid: '295' }
 ];
+const syncBefore = sql(`SELECT COUNT(*) FROM external_sync_state`);
 const prev = await req('/api/operator/money-truth', { body: { action: 'TRACKER_PREVIEW', from: DAY, rows: trackerRows } });
 eq('the preview runs and writes nothing external', prev.data && [prev.status, prev.data.dry_run, prev.data.wrote_external], [200, true, false]);
-/* A delivery missing from the plan is a FAIL line, never a crash that hides the
-   assertions after it. */
-const act = (o) => ((prev.data && prev.data.plan || []).find((p) => p.order_id === o) ||
-  { action: null, matched_by: null, existing_tracker_row: null, would_write: null, issues: [] });
-eq('  a row found by its HSF key and matching is left alone', [act(C).action, act(C).matched_by, act(C).existing_tracker_row], ['NO_CHANGE', 'SOURCE_KEY', 1]);
-eq('  a row found by name and date gets only what HSF verified (Paid 200) and its key',
-  [act(B).action, act(B).would_write], ['UPDATE', { HSF_KEY: key(B), Paid: 200 }]);
-eq('  a tracker Paid that HSF has not verified is a question, not an overwrite',
-  [act(A).action, act(A).would_write, act(A).issues.some((s) => /not verified/.test(s))], ['NEEDS_CONFIRMATION', null, true]);
-eq('  a delivery missing from the tracker is added once, Paid blank because nobody verified it',
-  [act(E).action, act(E).would_write && act(E).would_write.Paid, act(E).would_write && act(E).would_write.HSF_KEY], ['ADD', '', key(E)]);
-eq('  the make-good is added as FREE', [act(D).action, act(D).would_write && act(D).would_write.Due], ['ADD', 'FREE']);
+const act = (o) => {
+  const p = (prev.data && prev.data.plan || []).find((x) => x.order_id === o) ||
+    { action: null, matched_by: null, existing_tracker_row: null, would_write: null };
+  /* An older answer without these lists is a FAIL line, never a crash that hides the rest. */
+  return { ...p, corrections: Array.isArray(p.corrections) ? p.corrections : [], asks: Array.isArray(p.asks) ? p.asks : [] };
+};
+eq('  a matching row with the owner\'s own Paid (a tip included) is left alone',
+  [act(C).action, act(C).existing_tracker_row, act(C).corrections.length], ['NO_CHANGE', 1, 0]);
+eq('  a blank Paid is corrected to what HSF verified, and nothing else',
+  [act(B).action, JSON.stringify(act(B).corrections)], ['CORRECT', JSON.stringify([{ field: 'Paid', current: '', next: '200' }])]);
+eq('  a row describing a different order is a question, never changed',
+  [act(A).action, act(A).corrections.length, act(A).asks.some((s) => /3 Juniors, HSF says 1/.test(s))], ['ASK', 0, true]);
+eq('  a delivery missing from the tracker is one ADD line in the sheet\'s own columns',
+  [act(E).action, act(E).would_write], ['ADD', { Name: 'ZZ Money Cust5 ' + stamp, Date: DAY, Order: 'Junior', Due: '295', Paid: '' }]);
+eq('  the make-good is added as 0 / 0', [act(D).action, act(D).would_write && act(D).would_write.Due, act(D).would_write && act(D).would_write.Paid], ['ADD', '0', '0']);
 eq('  a tracker row HSF cannot match is left alone', (prev.data.tracker_only || []).map((t) => t.tracker_row), [4]);
-const syncRows = () => sql(`SELECT COUNT(*) || '/' || COUNT(DISTINCT source_key) FROM external_sync_state
-  WHERE external_system = 'REVENUE_TRACK_V2' AND source_key IN (${[A, B, C, D, E].map((o) => lit(key(o))).join(',')})`);
-eq('  one intended row per delivery', syncRows(), '5/5');
+const LINES = (prev.data && prev.data.lines) || null;
+ok('  the answer carries plain lines', !!LINES && Array.isArray(LINES.add), prev.data && Object.keys(prev.data));
+ok('  no HSF key, source key or sync word anywhere in the lines', !!LINES && !/HSF-ORDER|HSF_KEY|SYNC/i.test(JSON.stringify(LINES)), LINES);
+eq('  the lines are exactly Name | Date | Order | Due | Paid', !!LINES && (LINES.add || []).length > 0 && LINES.add.every((l) => l.split(' | ').length === 5), true);
 await req('/api/operator/money-truth', { body: { action: 'TRACKER_PREVIEW', from: DAY, rows: trackerRows } });
-eq('28: previewing again still one intended row per delivery', syncRows(), '5/5');
-eq('  and the matched row is recorded as in sync', sql(`SELECT last_sync_result FROM external_sync_state WHERE source_key = ${lit(key(C))}`), 'IN_SYNC');
+eq('28: previewing twice records nothing at all', sql(`SELECT COUNT(*) FROM external_sync_state`), syncBefore);
 
-console.log('\n== 30: the tracker is unavailable ==');
+console.log('\n== 30: no tracker rows given ==');
 const moneyBefore = sql(`SELECT GROUP_CONCAT(id || ':' || amount_cents || ':' || received_cents || ':' || status, ',') FROM revenue_entries
   WHERE source_key IN (${[A, B, C, D, E].map((o) => lit(key(o))).join(',')}) ORDER BY id`);
 const down = await req('/api/operator/money-truth', { body: { action: 'TRACKER_PREVIEW', from: DAY, unavailable: true } });
-eq('the preview says the tracker was unavailable', down.data && [down.status, down.data.available, down.data.wrote_external], [200, false, false]);
+eq('the preview says nothing was compared', down.data && [down.status, down.data.available, down.data.wrote_external], [200, false, false]);
 eq('  HSF money is exactly as it was', sql(`SELECT GROUP_CONCAT(id || ':' || amount_cents || ':' || received_cents || ':' || status, ',') FROM revenue_entries
   WHERE source_key IN (${[A, B, C, D, E].map((o) => lit(key(o))).join(',')}) ORDER BY id`), moneyBefore);
-eq('  and the sync is pending for every delivery', sql(`SELECT COUNT(*) FROM external_sync_state WHERE last_sync_result = 'UNAVAILABLE'
-  AND source_key IN (${[A, B, C, D, E].map((o) => lit(key(o))).join(',')})`), '5');
+eq('  and nothing was recorded', sql(`SELECT COUNT(*) FROM external_sync_state`), syncBefore);
 eq('  the day still loads for the Operator', (await req('/api/operator/today')).status, 200);
 
 console.log('\n== 28: money marked paid on the revenue screen survives a replayed COMPLETE ==');
@@ -289,8 +295,8 @@ console.log('\n== the tracker matcher never guesses (pure, no server) ==');
   ]);
   eq('two tracker rows that fit one delivery equally: a question, no row claimed, nothing added',
     [tie.plan[0].action, tie.plan[0].existing_tracker_row, tie.plan[0].would_write,
-      tie.plan[0].issues.some((s) => /more than one tracker row/.test(s)), tie.tracker_only.map((t) => t.tracker_row)],
-    ['NEEDS_CONFIRMATION', null, null, true, [7, 8]]);
+      tie.plan[0].asks.some((s) => /more than one row/.test(s)), tie.tracker_only.map((t) => t.tracker_row)],
+    ['ASK', null, null, true, [7, 8]]);
   const due = planTracker([intent('o2', 'Pat Fake Rivers', 29500)], [
     { row_ordinal: 1, name: 'Pat Fake Rivers', date: '2031-03-01', order: 'Soph', due: '109', paid: '' },
     { row_ordinal: 2, name: 'Pat Fake Rivers', date: '2031-03-01', order: 'Junior', due: '295', paid: '' }
@@ -303,9 +309,9 @@ console.log('\n== the tracker matcher never guesses (pure, no server) ==');
 }
 
 console.log('\n== ownership: none of this is Lyle\'s ==');
-eq('payment, historical, tracker and data questions are the back office\'s',
-  ['PAYMENT_NEEDS_VERIFICATION', 'HISTORICAL_DELIVERY_NEEDS_CONFIRMATION', 'TRACKER_SYNC_MISSING', 'MONEY_DATA_QUESTION', 'HISTORICAL_CLOSEOUT_NEEDED'].map(areaOf),
-  Array(5).fill('FINANCIAL_BACK_OFFICE'));
+eq('payment, historical and data questions are the back office\'s',
+  ['PAYMENT_NEEDS_VERIFICATION', 'HISTORICAL_DELIVERY_NEEDS_CONFIRMATION', 'MONEY_DATA_QUESTION', 'HISTORICAL_CLOSEOUT_NEEDED'].map(areaOf),
+  Array(4).fill('FINANCIAL_BACK_OFFICE'));
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);
 process.exit(failures ? 1 : 0);

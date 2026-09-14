@@ -22,9 +22,11 @@
  *   fact writes old value, new value, who, when and why to economic_corrections
  *   in the same transaction as the change.
  *
- *   THE TRACKER IS PREVIEWED, NEVER WRITTEN HERE. The bridge computes the rows
- *   the tracker should hold, matched by HSF key first, and records the intent in
- *   external_sync_state. Conflicts are surfaced, not resolved by overwriting.
+ *   THE TRACKER IS THE OWNER'S, NEVER WRITTEN HERE (5.0H.84). Revenue Track v2 is
+ *   informal and kept by hand. HSF only answers, when asked, with plain lines to
+ *   add, correct or ask about, in the sheet's own words. No sync state, no hidden
+ *   key column, nothing written. (5.0H.82's external_sync_state rows are kept as
+ *   history and no longer written.)
  *
  * PRODUCTION only. Practice and test rows are never charged or previewed.
  */
@@ -359,14 +361,10 @@ export async function moneyNeeds(db, { today, trackerFrom = '2026-01-01' } = {})
   const findings = today ? await findContradictions(db, { today }) : [];
   const historical = historicalQuestions(findings);
 
-  const trackerRow = await db.prepare(
-    `SELECT COUNT(*) AS n FROM revenue_entries r
-      WHERE r.data_mode = 'PRODUCTION' AND r.status <> 'VOID' AND r.source_key IS NOT NULL
-        AND r.occurred_date >= ?
-        AND NOT EXISTS (SELECT 1 FROM external_sync_state x
-                         WHERE x.external_system = ? AND x.source_key = r.source_key
-                           AND x.last_sync_result IN ('IN_SYNC','SYNCED'))`
-  ).bind(trackerFrom, TRACKER_SYSTEM).first();
+  /* NO REVENUE TRACK COUNT (5.0H.84). Revenue Track v2 is the owner's informal,
+     human-maintained sheet. It is never an HSF obligation, so "deliveries not
+     confirmed in Revenue Track" is not work anybody owes. HSF only offers lines
+     to add or correct when asked (TRACKER_PREVIEW). */
 
   const questions = [];
   const { results: dupes = [] } = await db.prepare(
@@ -403,7 +401,6 @@ export async function moneyNeeds(db, { today, trackerFrom = '2026-01-01' } = {})
     counts: {
       payments_to_verify: Number((payCount && payCount.n) || 0),
       historical_deliveries_to_confirm: historical.reduce((n, h) => n + h.count, 0),
-      tracker_rows_not_synced: Number((trackerRow && trackerRow.n) || 0),
       data_questions: questions.length
     },
     payments, historical, data_questions: questions
@@ -460,7 +457,7 @@ const PAYMENT_WORDS = {
 export async function trackerIntents(db, { from, today }) {
   const intents = [];
   const { results: entries = [] } = await db.prepare(
-    `SELECT r.*, (SELECT GROUP_CONCAT(COALESCE(i.quantity, 1) || 'x ' || i.package, ' + ')
+    `SELECT r.*, (SELECT GROUP_CONCAT(COALESCE(i.quantity, 1) || 'x ' || i.package || CASE WHEN i.custom_pieces IS NOT NULL THEN '@' || i.custom_pieces ELSE '' END, ' + ')
                     FROM order_items i WHERE i.order_id = r.order_id) AS items,
             o.package AS order_package
        FROM revenue_entries r LEFT JOIN orders o ON o.id = r.order_id
@@ -491,7 +488,7 @@ export async function trackerIntents(db, { from, today }) {
     if (!covered.length) continue;
     const { results: os = [] } = await db.prepare(
       `SELECT o.id, o.customer_name, o.package, COALESCE(o.amount_override_cents, o.amount_due_cents) AS due,
-              (SELECT GROUP_CONCAT(COALESCE(i.quantity, 1) || 'x ' || i.package, ' + ') FROM order_items i WHERE i.order_id = o.id) AS items
+              (SELECT GROUP_CONCAT(COALESCE(i.quantity, 1) || 'x ' || i.package || CASE WHEN i.custom_pieces IS NOT NULL THEN '@' || i.custom_pieces ELSE '' END, ' + ') FROM order_items i WHERE i.order_id = o.id) AS items
          FROM orders o WHERE o.id IN (${covered.map(() => '?').join(',')})`).bind(...covered).all();
     const total = os.reduce((n, o) => n + (Number(o.due) || 0), 0);
     const fullyPaid = Number(r.received_cents) === total && total > 0;
@@ -513,7 +510,7 @@ export async function trackerIntents(db, { from, today }) {
     const { results: os = [] } = await db.prepare(
       `SELECT o.id, o.customer_name, o.package, COALESCE(o.planned_date, o.requested_date) AS d,
               COALESCE(o.amount_override_cents, o.amount_due_cents) AS due, o.service_recovery_id,
-              (SELECT GROUP_CONCAT(COALESCE(i.quantity, 1) || 'x ' || i.package, ' + ') FROM order_items i WHERE i.order_id = o.id) AS items
+              (SELECT GROUP_CONCAT(COALESCE(i.quantity, 1) || 'x ' || i.package || CASE WHEN i.custom_pieces IS NOT NULL THEN '@' || i.custom_pieces ELSE '' END, ' + ') FROM order_items i WHERE i.order_id = o.id) AS items
          FROM orders o WHERE o.id IN (${unconfirmed.map(() => '?').join(',')})`).bind(...unconfirmed).all();
     for (const o of os) {
       if (!iso(o.d) || o.d < from) continue;
@@ -525,108 +522,125 @@ export async function trackerIntents(db, { from, today }) {
   return intents.sort((a, b) => String(a.business_date).localeCompare(String(b.business_date)));
 }
 
+/* THE SHEET'S OWN WORDS FOR AN ORDER (5.0H.84). "1x JUNIOR" becomes "Junior",
+   "2x JUNIOR" becomes "2 x Jr", a make-good says what it was. The owner copies
+   these by hand, so they read like the rows already there. */
+const PKG_ONE = { FRESHMAN: 'Freshman', SOPHOMORE: 'Sophomore', JUNIOR: 'Junior', SENIOR: 'Senior' };
+const PKG_MANY = { FRESHMAN: 'Fresh', SOPHOMORE: 'Soph', JUNIOR: 'Jr', SENIOR: 'Senior' };
+export function simpleOrder(orderText, { complimentary = false } = {}) {
+  const parts = String(orderText || '').split('+').map((x) => x.trim()).filter(Boolean).map((x) => {
+    const m = /^(\d+)\s*x\s*([A-Z_]+)(?:@(\d+))?$/i.exec(x);
+    if (!m) return x;
+    const q = Number(m[1]), pkg = m[2].toUpperCase(), pieces = m[3] ? Number(m[3]) : null;
+    if (pkg === 'CUSTOM') {
+      return (complimentary ? 'Custom make-good' : 'Custom') + (pieces ? ' - ' + pieces + ' pieces' : '');
+    }
+    const one = PKG_ONE[pkg] || (pkg.charAt(0) + pkg.slice(1).toLowerCase());
+    return q > 1 ? q + ' x ' + (PKG_MANY[pkg] || one) : one;
+  });
+  return parts.join(' + ');
+}
+
 /* Compare HSF's intended rows with the tracker as it stands. Pure: the same
-   inputs always give the same plan, and nothing is written anywhere. */
+   inputs always give the same answer, and nothing is written anywhere.
+
+   REVENUE TRACK V2 IS THE OWNER'S INFORMAL SHEET (5.0H.84). HSF Money is the
+   structured truth; the tracker is kept by hand, in its own words. So this
+   never proposes a hidden HSF column, never treats a row as wrong because it
+   lacks HSF's bookkeeping, and never argues with the owner's own figures (a
+   Paid that includes a tip, a discounted Due). It answers three things only:
+
+     ADD      a confirmed delivery with no row
+     CORRECT  a row HSF can fix with certainty: its date, or a blank Paid now
+              that the payment is known
+     ASK      something only the owner can settle (two rows fit, or the row
+              describes a different order); nothing is changed on a guess
+
+   A delivery HSF has not confirmed is HSF's own open question, not a tracker
+   line. */
 export function planTracker(intents, trackerRows, { fallbackYear = null, from = null } = {}) {
   const rows = (trackerRows || []).map((t, i) => ({
     ordinal: t.row_ordinal || t.sheet_row_ordinal || i + 1,
-    name: t.name || '', order: t.order || '', hsf_key: t.hsf_key ? String(t.hsf_key).trim() : null,
+    name: t.name || '', order: t.order || '',
+    raw_date: t.date === undefined || t.date === null ? '' : String(t.date),
     date: trackerDate(t.date, fallbackYear), due: trackerCents(t.due), paid: trackerCents(t.paid), used: false
   }));
   const plan = [];
+  const money = (c) => String(Math.round(Number(c)) % 100 === 0 ? Number(c) / 100 : (Number(c) / 100).toFixed(2));
   for (const it of intents) {
-    let match = rows.find((t) => !t.used && t.hsf_key && t.hsf_key === it.source_key) || null;
-    let how = match ? 'SOURCE_KEY' : null;
-    let ambiguous = false;
-    if (!match) {
-      /* Best name, then the row whose Due is this charge, then the nearest date.
-         Two rows that still fit equally are never guessed between: neither is
-         claimed, and the delivery becomes a question instead of an ADD. */
-      const scored = rows.filter((t) => !t.used && !t.hsf_key && t.date && it.business_date &&
-          nameScore(t.name, it.name) >= 0.5 && Math.abs(dayNum(t.date) - dayNum(it.business_date)) <= 10)
-        .map((t) => ({ t, s: nameScore(t.name, it.name), dueOk: t.due === it.due_cents,
-          gap: Math.abs(dayNum(t.date) - dayNum(it.business_date)) }))
-        .sort((a, b) => (b.s - a.s) || (Number(b.dueOk) - Number(a.dueOk)) || (a.gap - b.gap));
-      if (scored.length) {
-        const [best, next] = scored;
-        if (next && next.s === best.s && next.dueOk === best.dueOk && next.gap === best.gap) ambiguous = true;
-        else { match = best.t; how = 'NAME_AND_DATE'; }
-      }
+    const order = simpleOrder(it.order_text, { complimentary: it.complimentary });
+    const due = it.complimentary ? 0 : it.due_cents;
+    const base = { source_key: it.source_key, order_id: it.order_id, business_date: it.business_date,
+      name: it.name, order_text: order, due_cents: due, paid_cents: it.paid_cents,
+      payment_status: it.payment_status, complimentary: it.complimentary };
+    if (!it.confirmed) {
+      plan.push({ ...base, action: 'HSF_QUESTION', existing_tracker_row: null, matched_by: null,
+        corrections: [], asks: [], issues: ['HSF has not confirmed this delivery yet'], would_write: null });
+      continue;
+    }
+    /* Best name, then the row whose Due is this charge, then the nearest date.
+       Two rows that still fit equally are never guessed between. */
+    let match = null, ambiguous = false;
+    const scored = rows.filter((t) => !t.used && t.date && it.business_date &&
+        nameScore(t.name, it.name) >= 0.5 && Math.abs(dayNum(t.date) - dayNum(it.business_date)) <= 10)
+      .map((t) => ({ t, s: nameScore(t.name, it.name), dueOk: t.due === due,
+        gap: Math.abs(dayNum(t.date) - dayNum(it.business_date)) }))
+      .sort((a, b) => (b.s - a.s) || (Number(b.dueOk) - Number(a.dueOk)) || (a.gap - b.gap));
+    if (scored.length) {
+      const [best, next] = scored;
+      if (next && next.s === best.s && next.dueOk === best.dueOk && next.gap === best.gap) ambiguous = true;
+      else match = best.t;
     }
     if (match) match.used = true;
 
-    const issues = [];
-    let fillPaid = false;
-    const usd = (c) => '$' + (Number(c) / 100).toFixed(2);
-    if (ambiguous) issues.push('more than one tracker row fits this delivery equally');
-    if (!it.confirmed) issues.push('HSF has no confirmed delivery for this order yet');
+    const corrections = [], asks = [];
+    if (ambiguous) asks.push('more than one row could be this delivery');
     if (match) {
-      if (match.date !== it.business_date) issues.push('dates differ: tracker ' + match.date + ', HSF ' + it.business_date);
-      if (match.due === undefined) issues.push('tracker Due is unreadable');
-      else if (match.due !== null && match.due !== it.due_cents) issues.push('Due differs: tracker ' + usd(match.due) + ', HSF ' + usd(it.due_cents));
-      if (match.paid === undefined) issues.push('tracker Paid is unreadable');
-      else if (it.paid_cents === null && match.paid !== null) issues.push('tracker shows Paid ' + usd(match.paid) + '; HSF has not verified any payment');
-      else if (it.paid_cents !== null && match.paid === null) fillPaid = true;
-      else if (it.paid_cents !== null && match.paid !== null && it.paid_cents !== match.paid) issues.push('Paid differs: tracker ' + usd(match.paid) + ', HSF ' + usd(it.paid_cents));
+      if (match.date !== it.business_date) {
+        corrections.push({ field: 'Date', current: match.raw_date, next: it.business_date });
+      }
+      if (match.paid === null && it.paid_cents !== null && it.paid_cents !== undefined) {
+        corrections.push({ field: 'Paid', current: '', next: money(it.paid_cents) });
+      }
+      if (match.due !== null && match.due !== undefined && match.due !== due && !match.dueOk) {
+        asks.push('Due is ' + money(match.due) + ' on the sheet and ' + money(due) + ' in HSF');
+      }
       const tj = juniors(match.order), hj = juniors(it.order_text) ?? (/junior/i.test(it.order_text) ? 1 : null);
-      if (tj !== null && hj !== null && tj !== hj) issues.push('order differs: tracker ' + tj + ' Junior, HSF ' + hj + ' Junior');
+      if (tj !== null && hj !== null && tj !== hj) {
+        asks.push('the sheet says ' + tj + ' Junior' + (tj === 1 ? '' : 's') + ', HSF says ' + hj);
+      }
     }
     let action;
-    if (issues.length) action = 'NEEDS_CONFIRMATION';
-    else if (!match) action = 'ADD';
-    else if (fillPaid || !match.hsf_key) action = 'UPDATE';
+    if (!match && !ambiguous) action = 'ADD';
+    else if (corrections.length) action = 'CORRECT';
+    else if (asks.length) action = 'ASK';
     else action = 'NO_CHANGE';
-    plan.push({
-      action, source_key: it.source_key, order_id: it.order_id, business_date: it.business_date,
-      name: it.name, order_text: it.order_text, due_cents: it.due_cents, paid_cents: it.paid_cents,
-      payment_status: it.payment_status, complimentary: it.complimentary,
-      existing_tracker_row: match ? match.ordinal : null, matched_by: how, issues,
+    plan.push({ ...base, action, existing_tracker_row: match ? match.ordinal : null,
+      matched_by: match ? 'NAME_AND_DATE' : null, corrections, asks, issues: asks,
       would_write: action === 'ADD'
-        ? { Name: it.name, Date: it.business_date, Order: it.order_text,
-            Due: it.complimentary ? 'FREE' : it.due_cents / 100,
-            Paid: it.paid_cents === null ? '' : it.paid_cents / 100, HSF_KEY: it.source_key }
-        : (action === 'UPDATE'
-            ? Object.assign({ HSF_KEY: it.source_key }, fillPaid ? { Paid: it.paid_cents / 100 } : {})
-            : null)
-    });
+        ? { Name: it.name, Date: it.business_date, Order: order, Due: money(due),
+            Paid: it.complimentary ? '0' : (it.paid_cents === null || it.paid_cents === undefined ? '' : money(it.paid_cents)) }
+        : null });
   }
   const trackerOnly = rows.filter((t) => !t.used && (!from || !t.date || t.date >= from))
     .map((t) => ({ tracker_row: t.ordinal, date: t.date, action: 'LEAVE_ALONE', note: 'no HSF order matched' }));
-  const counts = { NO_CHANGE: 0, ADD: 0, UPDATE: 0, NEEDS_CONFIRMATION: 0 };
+  const counts = { NO_CHANGE: 0, ADD: 0, CORRECT: 0, ASK: 0, HSF_QUESTION: 0 };
   for (const p of plan) counts[p.action]++;
   return { plan, tracker_only: trackerOnly, counts };
 }
 
-function checksum(s) {
-  let h = 5381;
-  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
-  return (h >>> 0).toString(16);
-}
-
-/* One intended row per key per system, recorded so HSF knows whether each real
-   business event reached the tracker. A retried preview updates the same row. */
-export async function recordSyncIntent(db, plan, { available }) {
-  const ts = nowIso();
-  const statements = plan.map((p) => {
-    const intended = JSON.stringify({ action: p.action, would_write: p.would_write, issues: p.issues,
-      business_date: p.business_date, due_cents: p.due_cents, paid_cents: p.paid_cents,
-      payment_status: p.payment_status, complimentary: p.complimentary });
-    const result = !available ? 'UNAVAILABLE'
-      : (p.action === 'NO_CHANGE' ? 'IN_SYNC' : 'DRY_RUN_' + p.action);
-    return db.prepare(
-      `INSERT INTO external_sync_state
-         (id, external_system, source_key, intended_json, source_checksum, last_synced_at,
-          last_sync_result, external_ref, detail, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
-       ON CONFLICT(external_system, source_key) DO UPDATE SET
-         intended_json = excluded.intended_json, source_checksum = excluded.source_checksum,
-         last_sync_result = excluded.last_sync_result,
-         external_ref = COALESCE(excluded.external_ref, external_sync_state.external_ref),
-         detail = excluded.detail, updated_at = excluded.updated_at`
-    ).bind(newId('xsync'), TRACKER_SYSTEM, p.source_key, intended, checksum(intended), result,
-      p.existing_tracker_row ? 'row:' + p.existing_tracker_row : null,
-      p.issues.length ? p.issues.join('; ') : null, ts, ts);
-  });
-  for (let i = 0; i < statements.length; i += 50) await db.batch(statements.slice(i, i + 50));
-  return { recorded: statements.length };
+/* The lines a person copies, in the sheet's own columns and nothing else. */
+export function trackerLines(plan) {
+  const add = [], correct = [], ask = [];
+  for (const p of plan || []) {
+    if (p.action === 'ADD' && p.would_write) {
+      const w = p.would_write;
+      add.push([w.Name, w.Date, w.Order, w.Due, w.Paid].join(' | '));
+    }
+    for (const c of p.corrections || []) {
+      correct.push(p.name + ' | ' + c.field + ': ' + (c.current === '' ? 'blank' : c.current) + ' -> ' + c.next);
+    }
+    for (const a of p.asks || []) ask.push(p.name + ' | ' + a);
+  }
+  return { add, correct, ask };
 }

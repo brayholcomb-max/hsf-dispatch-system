@@ -434,7 +434,7 @@ console.log('\n== step 17: the 24-hour follow-up is due after 24 hours, not befo
 }
 
 /* ======================================================================== */
-console.log('\n== step 18: Revenue Track export intent ==');
+console.log('\n== step 18: Revenue Track lines to add (a helper, never a write) ==');
 {
   orderList = ((await req('/api/operator/orders')).data || {}).orders || [];
   const prev = await req('/api/operator/money-truth', { body: { action: 'TRACKER_PREVIEW', from: DAY, rows: [] } });
@@ -443,9 +443,9 @@ console.log('\n== step 18: Revenue Track export intent ==');
   for (const id of ORDERS) {
     const mine = plan.filter((x) => x.order_id === id);
     const due = Number((orderList.find((o) => o.id === id) || {}).amount_due_cents) / 100;
-    eq('  ' + id.slice(0, 14) + ' listed once as ADD, Due ' + due + ', Paid blank, keyed',
-      mine.map((x) => [x.action, x.would_write && x.would_write.Due, x.would_write && x.would_write.Paid, x.would_write && x.would_write.HSF_KEY, x.business_date]),
-      [['ADD', due, '', 'HSF-ORDER-' + id, DAY]]);
+    eq('  ' + id.slice(0, 14) + ' listed once as ADD, Due ' + due + ', Paid blank, in the sheet\'s own columns',
+      mine.map((x) => [x.action, x.would_write && x.would_write.Due, x.would_write && x.would_write.Paid, x.would_write && Object.keys(x.would_write).join(','), x.business_date]),
+      [['ADD', String(due), '', 'Name,Date,Order,Due,Paid', DAY]]);
   }
 }
 

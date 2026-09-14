@@ -421,14 +421,7 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
           recommended_action: 'Open MONEY → REVIEW and record what actually arrived.',
           amount_cents: due, items: c.payments_to_verify });
       }
-      if (c.tracker_rows_not_synced) {
-        out.push({ severity: 'INFO', type: 'TRACKER_SYNC_MISSING',
-          title: c.tracker_rows_not_synced + (c.tracker_rows_not_synced === 1 ? ' DELIVERY IS' : ' DELIVERIES ARE') +
-            ' NOT CONFIRMED IN REVENUE TRACK',
-          detail: 'HSF Money has them. The human-readable tracker has not been checked against them.',
-          recommended_action: 'Open MONEY → REVIEW and preview the tracker rows.',
-          items: c.tracker_rows_not_synced });
-      }
+      /* Revenue Track is the owner's informal sheet, never a back-office task (5.0H.84). */
       for (const q of truth.data_questions) {
         out.push({ severity: 'WARN', type: 'MONEY_DATA_QUESTION',
           title: q.type === 'UNLINKED_MONEY_MAY_COVER_ORDERS'

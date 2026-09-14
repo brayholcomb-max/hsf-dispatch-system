@@ -3,22 +3,22 @@
 
      GET  ?from=YYYY-MM-DD      converge the ledger (cheap, idempotent), then say
                                 what still needs a person: payments to verify,
-                                historical deliveries to confirm, tracker rows not
-                                synced, data questions.
+                                historical deliveries to confirm, data questions.
      POST { action: 'CONVERGE' }
      POST { action: 'VERIFY_PAYMENT', order_id, paid_cents, method, tip_cents,
             payment_date, source, reason }
      POST { action: 'LINK_ENTRY', entry_id, order_ids, reason }
      POST { action: 'TRACKER_PREVIEW', from, rows: [...] | unavailable: true }
-                                DRY RUN. Computes the rows Revenue Track v2 should
-                                hold and records the intent. Never writes the sheet. */
+                                A HELPER. Compares HSF truth with the Revenue Track
+                                rows it is given and answers with plain ADD /
+                                CORRECT / ASK lines. Writes nothing anywhere. */
 
 import { handler, ok, badRequest, readJson } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import {
   convergeLedger, moneyNeeds, recordPaymentTruth, linkLedgerEntry,
-  trackerIntents, planTracker, recordSyncIntent, TRACKER_SYSTEM
+  trackerIntents, planTracker, trackerLines, TRACKER_SYSTEM
 } from '../../_lib/money-truth.mjs';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -88,11 +88,16 @@ export const onRequestPost = handler(async (context) => {
             existing_tracker_row: null, matched_by: null,
             issues: ['the tracker could not be read, so nothing was compared'], would_write: null })),
           tracker_only: [], counts: { UNAVAILABLE: intents.length } };
-    await recordSyncIntent(db, result.plan, { available });
+    /* A HELPER, NOT A SYNC (5.0H.84). Revenue Track v2 is the owner's informal,
+       human-maintained sheet. HSF reads what it is given and answers with plain
+       lines in the sheet's own style (ADD / CORRECT / ASK) for a person to copy.
+       It records no sync state, proposes no hidden key column, and writes
+       nothing anywhere: not the sheet, not the database. */
     return ok({ system: TRACKER_SYSTEM, dry_run: true, wrote_external: false, available, from, ...result,
+      lines: available ? trackerLines(result.plan) : { add: [], correct: [], ask: [] },
       note: available
-        ? 'Dry run. Nothing was written to the tracker. Each row is keyed by its HSF source key.'
-        : 'The tracker was unavailable. HSF Money is unaffected; the rows are recorded as pending.' });
+        ? 'Lines to copy into Revenue Track by hand, if you want them. Nothing was written.'
+        : 'The tracker rows were not provided, so nothing was compared. HSF Money is unaffected.' });
   }
 
   return badRequest('Unknown action', { actions: ['CONVERGE', 'VERIFY_PAYMENT', 'LINK_ENTRY', 'TRACKER_PREVIEW'] });

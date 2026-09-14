@@ -206,17 +206,18 @@ const P1 = await previewMine();
   for (const id of ORDERS) {
     const i = ORDERS.indexOf(id);
     eq('  ' + id.slice(0, 14) + ' listed once as ADD, Due from the order, Paid ' + (i === 0 ? 'as stated' : 'blank'),
-      P1.mine.filter((p) => p.order_id === id).map((p) => [p.action, p.would_write && p.would_write.Due, p.would_write && p.would_write.Paid, p.would_write && p.would_write.HSF_KEY]),
-      [['ADD', dueOf(id) / 100, i === 0 ? dueOf(id) / 100 : '', 'HSF-ORDER-' + id]]);
+      P1.mine.filter((p) => p.order_id === id).map((p) => [p.action, p.would_write && p.would_write.Due, p.would_write && p.would_write.Paid, p.would_write && Object.keys(p.would_write).join(',')]),
+      [['ADD', String(dueOf(id) / 100), i === 0 ? String(dueOf(id) / 100) : '', 'Name,Date,Order,Due,Paid']]);
   }
 }
 const P2 = await previewMine();
 eq('a second preview is identical for these orders', JSON.stringify(P2.mine), JSON.stringify(P1.mine));
-eq('  no NEEDS_CONFIRMATION appeared', P2.mine.filter((p) => p.action === 'NEEDS_CONFIRMATION').length, 0);
+eq('  no ASK appeared', P2.mine.filter((p) => p.action === 'ASK').length, 0);
 {
+  /* Revenue Track is the owner's informal sheet (5.0H.84): previewing records nothing. */
   const sync = (await rows('external_sync_state')).filter((s) => s.external_system === 'REVENUE_TRACK_V2' &&
     ORDERS.some((id) => s.source_key === 'HSF-ORDER-' + id));
-  eq('  one intended tracker row per order after two previews', [sync.length, new Set(sync.map((s) => s.source_key)).size], [3, 3]);
+  eq('  two previews recorded no sync state for these orders', sync.length, 0);
 }
 
 console.log('\n== recording the day again changes nothing ==');
