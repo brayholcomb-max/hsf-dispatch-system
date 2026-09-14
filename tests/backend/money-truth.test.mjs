@@ -175,6 +175,10 @@ eq('  the ledger keeps Due, received, money handed over, tip and the unexplained
   '29500|29500|32000|2000|500|UNCLASSIFIED');
 const after26 = await yearTotals();
 eq('  and only the $295 charge counts as received revenue', after26.received_cents - before26.received_cents, 29500);
+await complete(stopOf.get(C));
+eq('28: a COMPLETE replay after Bray verified the payment changes nothing he recorded',
+  sql(`SELECT amount_cents || '|' || received_cents || '|' || paid_raw_cents || '|' || tip_cents || '|' || difference_cents || '|' || difference_class FROM revenue_entries WHERE source_key = ${lit(key(C))}`),
+  '29500|29500|32000|2000|500|UNCLASSIFIED');
 
 console.log('\n== 27: a complimentary make-good ==');
 const capturedBefore = (await yearTotals()).captured_cents;
@@ -265,6 +269,14 @@ eq('  HSF money is exactly as it was', sql(`SELECT GROUP_CONCAT(id || ':' || amo
 eq('  and the sync is pending for every delivery', sql(`SELECT COUNT(*) FROM external_sync_state WHERE last_sync_result = 'UNAVAILABLE'
   AND source_key IN (${[A, B, C, D, E].map((o) => lit(key(o))).join(',')})`), '5');
 eq('  the day still loads for the Operator', (await req('/api/operator/today')).status, 200);
+
+console.log('\n== 28: money marked paid on the revenue screen survives a replayed COMPLETE ==');
+const entryA = sql(`SELECT id FROM revenue_entries WHERE source_key = ${lit(key(A))}`);
+const paidA = await req('/api/operator/revenue', { body: { id: entryA, mark_paid: { amount: '295', method: 'VENMO', date: DAY } } });
+eq('Bray marks the $295 paid on the revenue screen', paidA.status, 200);
+eq('  the ledger shows it received', ledger(A), '1|29500|29500|RECEIVED|1|CHARGED');
+await complete(stopOf.get(A));
+eq('  a new COMPLETE from a phone that never saw that payment does not lower it', ledger(A), '1|29500|29500|RECEIVED|1|CHARGED');
 
 console.log('\n== the tracker matcher never guesses (pure, no server) ==');
 {

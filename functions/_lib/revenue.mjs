@@ -103,16 +103,24 @@ export function deliveryRevenueStatement(db, {
     return db.prepare(
       `UPDATE revenue_entries
           SET amount_cents = ?,
-              received_cents = MAX(COALESCE(received_cents, 0), ?),
+              /* A STATED VERIFICATION IS FINAL FOR THE PHONE (5.0H.82). Once Bray
+                 has recorded what arrived (paid_raw_cents set), a replayed COMPLETE
+                 reads the stop's payment row, which holds the total handed over, and
+                 would fold a tip back into received revenue. It leaves received,
+                 status and difference exactly as recorded. */
+              received_cents = CASE WHEN paid_raw_cents IS NOT NULL THEN received_cents
+                                    ELSE MAX(COALESCE(received_cents, 0), ?) END,
               status = CASE
                 WHEN ? = 1 THEN 'NO_PAYMENT_DUE'
+                WHEN paid_raw_cents IS NOT NULL THEN status
                 WHEN MAX(COALESCE(received_cents, 0), ?) >= ? AND ? > 0 THEN 'RECEIVED'
                 WHEN MAX(COALESCE(received_cents, 0), ?) > 0 THEN 'PARTIAL'
                 ELSE ? END,
               payment_method = COALESCE(?, payment_method),
               customer_name = ?, driver_id = ?, occurred_date = ?, standards_rev = ?,
               data_mode = ?, note = COALESCE(?, note),
-              difference_cents = MAX(COALESCE(received_cents, 0), ?) - ?,
+              difference_cents = CASE WHEN paid_raw_cents IS NOT NULL THEN difference_cents
+                                      ELSE MAX(COALESCE(received_cents, 0), ?) - ? END,
               difference_class = COALESCE(?, difference_class),
               source_key = COALESCE(source_key, ?),
               charge_kind = ?,
