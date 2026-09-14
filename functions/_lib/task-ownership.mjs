@@ -88,6 +88,12 @@ const AREA_BY_TYPE = {
      a day run off the app. Confirming what happened is historical bookkeeping,
      not a decision about a delivery in flight, so it is Bray's. */
   HISTORICAL_CLOSEOUT_NEEDED: AREAS.FINANCIAL_BACK_OFFICE,
+  /* 5.0H.82: money truth is Bray's. An unmapped type falls to operations, which is
+     Lyle, so each of these is named here or it would land on his TODAY. */
+  PAYMENT_NEEDS_VERIFICATION: AREAS.FINANCIAL_BACK_OFFICE,
+  HISTORICAL_DELIVERY_NEEDS_CONFIRMATION: AREAS.FINANCIAL_BACK_OFFICE,
+  TRACKER_SYNC_MISSING: AREAS.FINANCIAL_BACK_OFFICE,
+  MONEY_DATA_QUESTION: AREAS.FINANCIAL_BACK_OFFICE,
   SERVICE_RECOVERY_DUE: AREAS.OPERATIONS,
   CHECK_TEXTS: AREAS.OPERATIONS,
 

@@ -13,6 +13,7 @@ import { handler, ok, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { assignOwnership, isMine, OWNERS } from '../../_lib/task-ownership.mjs';
 import { backOfficeNeeds } from '../../_lib/back-office.mjs';
+import { convergeLedger } from '../../_lib/money-truth.mjs';
 import { dollarStringFromCents } from '../../_lib/db.mjs';
 import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
 import { customerMessagesDue } from '../../_lib/messages.mjs';
@@ -540,6 +541,9 @@ export const onRequestGet = handler(async (context) => {
      per order, and never a guess about what happened. */
   try {
     await convergeCompletedDeliveries(db, { actor: 'SYSTEM:today' });
+    /* A completed delivery also converges to exactly one charge (5.0H.82).
+       Invisible here: Lyle is never shown ledger work. */
+    await convergeLedger(db, { actor: 'SYSTEM:today' });
     const questions = historicalQuestions(await findContradictions(db, { today: businessToday() }));
     for (const q of questions) {
       add('WARN', 'HISTORICAL_CLOSEOUT_NEEDED',

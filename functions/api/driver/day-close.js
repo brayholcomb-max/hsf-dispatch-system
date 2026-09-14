@@ -167,6 +167,9 @@ export const onRequestPost = handler(async (context) => {
   try {
     const { convergeCompletedDeliveries } = await import('../../_lib/reconcile.mjs');
     await convergeCompletedDeliveries(db, { actor: 'SYSTEM:day-close' });
+    /* And every completed delivery has exactly one charge (5.0H.82). */
+    const { convergeLedger } = await import('../../_lib/money-truth.mjs');
+    await convergeLedger(db, { actor: 'SYSTEM:day-close' });
   } catch (e) { /* the day is closed; TODAY converges it on the next load */ }
 
   /* ---- AND IT FEEDS THE BACK OFFICE (5.0H.72, Phase 20) -------------------

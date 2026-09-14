@@ -410,6 +410,9 @@ body {
   border-top: 1px solid var(--line, #eef0f3);
   box-shadow: 0 -8px 12px -8px rgba(0, 0, 0, .10);
 }
+/* A sheet with nothing to save (5.0H.82): Done sits after the content, so no
+   control in a long list is ever under it. Two classes, so it wins either way. */
+.sheet-actions.sheet-actions--static { position: static; box-shadow: none; }
 
 /* NOTHING SCROLLS TO A PLACE THE STICKY BAR COVERS
    (5.0H.56 continuation, Item 6).

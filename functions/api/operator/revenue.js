@@ -71,10 +71,10 @@ export const onRequestGet = handler(async (context) => {
   const { results: needsAction = [] } = await db.prepare(
     `SELECT * FROM revenue_entries
       WHERE ${REAL_MONEY_SQL}
-        AND (status IN ('UNPAID', 'PARTIAL', 'AWAITING_CONFIRMATION')
+        AND (status IN ('UNPAID', 'PARTIAL', 'AWAITING_CONFIRMATION', 'PAYMENT_UNKNOWN')
              OR difference_class = 'UNCLASSIFIED')
       ORDER BY CASE
-                 WHEN status = 'AWAITING_CONFIRMATION' THEN 0
+                 WHEN status IN ('AWAITING_CONFIRMATION', 'PAYMENT_UNKNOWN') THEN 0
                  WHEN status IN ('UNPAID', 'PARTIAL') THEN 1
                  ELSE 2
                END,
@@ -91,7 +91,7 @@ export const onRequestGet = handler(async (context) => {
   const outstandingTotal = await db.prepare(
     `SELECT COUNT(*) AS n FROM revenue_entries
       WHERE ${REAL_MONEY_SQL}
-        AND (status IN ('UNPAID', 'PARTIAL', 'AWAITING_CONFIRMATION')
+        AND (status IN ('UNPAID', 'PARTIAL', 'AWAITING_CONFIRMATION', 'PAYMENT_UNKNOWN')
              OR difference_class = 'UNCLASSIFIED')`
   ).first();
   const needsActionTotal = outstandingTotal ? Number(outstandingTotal.n) : needsAction.length;

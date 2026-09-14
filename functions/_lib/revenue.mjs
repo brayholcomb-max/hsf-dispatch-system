@@ -14,7 +14,11 @@ import { newId, nowIso, audit, dollarStringFromCents } from './db.mjs';
 
 export const MODES = ['PRODUCTION', 'TRAINING', 'PRACTICE', 'SANDBOX', 'TEST'];
 export const SOURCE_TYPES = ['APP_DELIVERY', 'MANUAL', 'LEGACY_REVENUE_TRACK', 'ADJUSTMENT'];
-export const STATUSES = ['RECEIVED', 'UNPAID', 'PARTIAL', 'ADJUSTED', 'VOID', 'AWAITING_CONFIRMATION'];
+/* 5.0H.82: NO_PAYMENT_DUE is a complimentary make-good ($0 charged, nothing to
+   chase). PAYMENT_UNKNOWN is a real charge on a delivery nobody has said was
+   paid or unpaid; it is outstanding and unverified, never assumed paid. */
+export const STATUSES = ['RECEIVED', 'UNPAID', 'PARTIAL', 'ADJUSTED', 'VOID', 'AWAITING_CONFIRMATION',
+  'NO_PAYMENT_DUE', 'PAYMENT_UNKNOWN'];
 export const DIFF_CLASSES = ['UNCLASSIFIED', 'DRIVER_TIP', 'HSF_REVENUE', 'OTHER'];
 
 /* Only PRODUCTION is real money. Everything else exists so people can learn the
@@ -58,13 +62,21 @@ export function deliveryRevenueStatement(db, {
   existingId = null,
   routeStopId, orderId, driverId, customerName, amountCents,
   receivedCents = 0, paymentMethod = null, occurredDate,
-  standardsRev = null, dataMode = 'PRODUCTION', createdBy = 'system', note = null
+  standardsRev = null, dataMode = 'PRODUCTION', createdBy = 'system', note = null,
+  complimentary = false
 }) {
   const sourceRef = 'stop:' + routeStopId;
+  /* ONE ECONOMIC KEY PER REAL ORDER (5.0H.82). The same key reconciliation,
+     manual catch-up and the tracker bridge use, so none of them can book this
+     delivery a second time. */
+  const sourceKey = orderId ? 'HSF-ORDER-' + orderId : null;
   const ts = nowIso();
-  const amt = Number(amountCents) || 0;
+  /* A COMPLIMENTARY MAKE-GOOD IS WORK, NOT REVENUE (5.0H.82). $0 charged and
+     nothing to chase: statusFor(0, 0) said UNPAID, which put a free delivery in
+     the customer-owes queue. */
+  const amt = complimentary ? 0 : (Number(amountCents) || 0);
   const got = Number(receivedCents) || 0;
-  const status = statusFor(amt, got, { reportedMethod: paymentMethod });
+  const status = complimentary ? 'NO_PAYMENT_DUE' : statusFor(amt, got, { reportedMethod: paymentMethod });
 
   /* MONEY THAT ARRIVED AND WAS NOT EXPECTED HAS TO BE EXPLAINED.
 
@@ -83,18 +95,35 @@ export function deliveryRevenueStatement(db, {
   const diffClass = difference > 0 ? 'UNCLASSIFIED' : null;
 
   if (existingId) {
+    /* A REPLAY NEVER UNDOES A VERIFIED PAYMENT (5.0H.82). The line this updates
+       may already carry money Bray verified (the payment screen, or a manual
+       catch-up that got there before a phone's queued COMPLETE). Received money
+       only ever rises here, and the status follows the money actually on the
+       row, not the phone's older view of it. */
     return db.prepare(
       `UPDATE revenue_entries
-          SET amount_cents = ?, received_cents = ?, status = ?, payment_method = ?,
+          SET amount_cents = ?,
+              received_cents = MAX(COALESCE(received_cents, 0), ?),
+              status = CASE
+                WHEN ? = 1 THEN 'NO_PAYMENT_DUE'
+                WHEN MAX(COALESCE(received_cents, 0), ?) >= ? AND ? > 0 THEN 'RECEIVED'
+                WHEN MAX(COALESCE(received_cents, 0), ?) > 0 THEN 'PARTIAL'
+                ELSE ? END,
+              payment_method = COALESCE(?, payment_method),
               customer_name = ?, driver_id = ?, occurred_date = ?, standards_rev = ?,
-              data_mode = ?, note = ?,
-              difference_cents = ?,
+              data_mode = ?, note = COALESCE(?, note),
+              difference_cents = MAX(COALESCE(received_cents, 0), ?) - ?,
               difference_class = COALESCE(?, difference_class),
+              source_key = COALESCE(source_key, ?),
+              charge_kind = ?,
               updated_at = ?
         WHERE id = ?`
-    ).bind(amt, got, status, paymentMethod, customerName || null,
+    ).bind(amt, got,
+      complimentary ? 1 : 0, got, amt, amt, got, status,
+      paymentMethod, customerName || null,
       driverId || null, occurredDate, standardsRev, normalizeMode(dataMode), note,
-      difference, diffClass, ts,
+      got, amt, diffClass,
+      sourceKey, complimentary ? 'COMPLIMENTARY' : 'CHARGED', ts,
       existingId);
   }
 
@@ -103,16 +132,28 @@ export function deliveryRevenueStatement(db, {
        (id, occurred_date, amount_cents, received_cents, status, payment_method,
         source_type, source_ref, order_id, route_stop_id, driver_id, customer_name,
         standards_rev, data_mode, note, created_by, created_at, updated_at,
-        difference_cents, difference_class)
-     VALUES (?, ?, ?, ?, ?, ?, 'APP_DELIVERY', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        difference_cents, difference_class, source_key, charge_kind)
+     VALUES (?, ?, ?, ?, ?, ?, 'APP_DELIVERY', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(newId('rev'), occurredDate, amt, got, status, paymentMethod,
     sourceRef, orderId || null, routeStopId, driverId || null, customerName || null,
     standardsRev, normalizeMode(dataMode), note, createdBy, ts, ts,
-    difference, diffClass);
+    difference, diffClass, sourceKey, complimentary ? 'COMPLIMENTARY' : 'CHARGED');
 }
 
-/* The id of an existing APP_DELIVERY line for a stop, or null. */
-export async function existingDeliveryRevenueId(db, routeStopId) {
+/* The id of the ledger line a delivery's COMPLETE should update, or null.
+
+   5.0H.82: the ORDER's economic line wins when one exists (a manual catch-up or
+   reconciliation may have booked the charge before the phone's queued COMPLETE
+   arrived, or the order was re-routed onto a second stop). Updating that line
+   instead of inserting another is what keeps one charge per real order; an
+   insert would also collide with the unique source key and abort the delivery. */
+export async function existingDeliveryRevenueId(db, routeStopId, orderId = null) {
+  if (orderId) {
+    const byKey = await db.prepare(
+      `SELECT id FROM revenue_entries WHERE source_key = ?`
+    ).bind('HSF-ORDER-' + orderId).first();
+    if (byKey) return byKey.id;
+  }
   const row = await db.prepare(
     `SELECT id FROM revenue_entries WHERE source_type = 'APP_DELIVERY' AND source_ref = ?`
   ).bind('stop:' + routeStopId).first();
@@ -218,7 +259,7 @@ export async function revenueTotals(db, { year = null } = {}) {
     `SELECT COUNT(*) AS entries,
             COALESCE(SUM(amount_cents), 0) AS captured_cents,
             COALESCE(SUM(received_cents), 0) AS received_cents,
-            COALESCE(SUM(CASE WHEN status IN ('UNPAID','PARTIAL','AWAITING_CONFIRMATION')
+            COALESCE(SUM(CASE WHEN status IN ('UNPAID','PARTIAL','AWAITING_CONFIRMATION','PAYMENT_UNKNOWN')
                               THEN amount_cents - received_cents ELSE 0 END), 0) AS outstanding_cents,
             COALESCE(SUM(CASE WHEN status = 'AWAITING_CONFIRMATION'
                               THEN amount_cents ELSE 0 END), 0) AS awaiting_cents

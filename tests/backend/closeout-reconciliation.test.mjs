@@ -124,6 +124,10 @@ eq('  closing its stop as well as its order',
 eq('  with source MANUAL_CONFIRMED', sql(`SELECT source FROM past_deliveries WHERE order_id = ${lit(O2)}`), 'MANUAL_CONFIRMED');
 eq('  and no completion event invented for it',
   sql(`SELECT COUNT(*) FROM completion_events WHERE route_stop_id = ${lit(S2)}`), '0');
+/* 5.0H.82: a confirmed delivery is charged exactly once, and delivered is not paid. */
+eq('  charged exactly once, keyed to the order, with nothing received and payment unknown',
+  sql(`SELECT COUNT(*) || '/' || MAX(source_key = 'HSF-ORDER-' || order_id) || '/' || MAX(received_cents) || '/' || MAX(status)
+         FROM revenue_entries WHERE order_id = ${lit(O2)} AND status <> 'VOID'`), '1/1/0/PAYMENT_UNKNOWN');
 
 console.log('\n== TODAY converges what the evidence proves ==');
 const before = counts();

@@ -29,6 +29,7 @@
 import { handler, ok, badRequest, notFound, readJson } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit, dollarStringFromCents } from '../../_lib/db.mjs';
+import { convergeLedger, economicKey } from '../../_lib/money-truth.mjs';
 
 function centsFrom(v) {
   if (v === null || v === undefined || v === '') return null;
@@ -84,8 +85,12 @@ export const onRequestPost = handler(async (context) => {
    * would double the day's revenue. So an existing entry is matched, said so,
    * and left alone. */
   const existingRevenue = await db.prepare(
-    `SELECT id, amount_cents, received_cents FROM revenue_entries WHERE order_id = ?`
-  ).bind(orderId).first();
+    `SELECT id, amount_cents, received_cents FROM revenue_entries
+      WHERE status <> 'VOID'
+        AND (order_id = ? OR source_key = ?
+             OR (covers_order_ids_json IS NOT NULL AND instr(covers_order_ids_json, ?) > 0))
+      LIMIT 1`
+  ).bind(orderId, economicKey(orderId), '"' + orderId + '"').first();
 
   let revenueEntryId = existingRevenue ? existingRevenue.id : null;
   let matched = !!existingRevenue;
@@ -95,13 +100,14 @@ export const onRequestPost = handler(async (context) => {
     await db.prepare(
       `INSERT INTO revenue_entries
          (id, occurred_date, amount_cents, received_cents, status, payment_method,
-          source_type, order_id, customer_name, description, created_by, created_at, updated_at, note)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          source_type, order_id, customer_name, description, created_by, created_at, updated_at, note,
+          source_key, charge_kind, payment_verification_source)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'CHARGED','MANUAL_STATEMENT')`
     ).bind(revenueEntryId, deliveredOn, amount, amount, 'RECEIVED',
       String(body.payment_method || '').toUpperCase() || null,
       'PAST_DELIVERY', orderId, order.customer_name || null,
       'Delivered off the app on ' + deliveredOn, actorId || 'OPERATOR', ts, ts,
-      'Recorded by hand: ' + reason).run();
+      'Recorded by hand: ' + reason, economicKey(orderId)).run();
   }
 
   const id = newId('pd');
@@ -123,6 +129,10 @@ export const onRequestPost = handler(async (context) => {
   await db.prepare(
     `UPDATE orders SET order_status = 'COMPLETED', updated_at = ? WHERE id = ?`
   ).bind(ts, orderId).run();
+
+  /* The delivery is charged exactly once, paid or not (5.0H.82). */
+  try { await convergeLedger(db, { actor: 'SYSTEM:past-delivery' }); }
+  catch (e) { /* TODAY and MONEY converge it on their next load */ }
 
   await audit(db, { actorType: 'OPERATOR', actorId, action: 'PAST_DELIVERY_RECORDED',
     entityType: 'order', entityId: orderId,

@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.81F';
+  var OPERATOR_BUILD = 'Operator 5.0H.82';
 
   var state = {
     screen: 'today',
@@ -5949,6 +5949,41 @@
         });
     }
     if (act === 'packet-print') { try { window.print(); } catch (e) {} return; }
+    if (act === 'truth-review') { return openMoneyTruthSheet(); }
+    if (act === 'truth-verify') {
+      var tvRow = document.querySelector('[data-truth-pay="' + id + '"]');
+      if (!tvRow) return;
+      var tvSays = tvRow.querySelector('.tv-says');
+      var tvRaw = String((tvRow.querySelector('.tv-paid') || {}).value || '').replace(/[$,\s]/g, '');
+      if (!/^\d+(\.\d{1,2})?$/.test(tvRaw)) {
+        if (tvSays) tvSays.textContent = 'Type the amount that actually arrived, like 295 or 200.50.';
+        return;
+      }
+      if (tvSays) tvSays.textContent = 'Saving…';
+      return api('/operator/money-truth', { method: 'POST', body: {
+        action: 'VERIFY_PAYMENT', order_id: id, paid_cents: Math.round(parseFloat(tvRaw) * 100),
+        method: (tvRow.querySelector('.tv-method') || {}).value,
+        source: (tvRow.querySelector('.tv-source') || {}).value,
+        reason: 'Verified on MONEY → Needs attention' } })
+        .then(function (r) {
+          if (tvSays) tvSays.textContent = r.changed === false ? 'Already recorded. Nothing changed.'
+            : 'Saved. ' + truthDollars(r.received_cents) + ' received' +
+              (r.outstanding_cents ? ', ' + truthDollars(r.outstanding_cents) + ' still owed.' : '.');
+          loadMoneyTruth();
+        })
+        .catch(function (e) { if (tvSays) tvSays.textContent = e.message; });
+    }
+    if (act === 'truth-link') {
+      var tlBtn = document.querySelector('[data-act="truth-link"][data-id="' + id + '"]');
+      var tlSays = tlBtn && tlBtn.parentNode.querySelector('.tv-says');
+      if (tlSays) tlSays.textContent = 'Saving…';
+      return api('/operator/money-truth', { method: 'POST', body: {
+        action: 'LINK_ENTRY', entry_id: id,
+        order_ids: String((tlBtn && tlBtn.getAttribute('data-orders')) || '').split(',').filter(Boolean),
+        reason: 'Confirmed on MONEY → Needs attention' } })
+        .then(function () { if (tlSays) tlSays.textContent = 'Linked. That money is counted once.'; loadMoneyTruth(); })
+        .catch(function (e) { if (tlSays) tlSays.textContent = e.message; });
+    }
     if (act === 'recovery-open') return openRecoverySheet(id);
     if (act === 'recovery-move') {
       var to = ((el('recMove') || {}).value || '').trim();
@@ -6957,6 +6992,9 @@
   function renderMoney() {
     el('main').innerHTML =
       '<div id="moneyHead"><section class="card"><p class="empty">Loading…</p></section></div>' +
+      /* NEEDS ATTENTION (5.0H.82). Bray's money work, as one line of counts and
+         one REVIEW. Everything HSF could settle from evidence is already settled. */
+      '<div id="truthBody"></div>' +
       '<div id="revBody"></div>' +
       '<section class="card" id="dayMoneyCard"><h2 id="dayMoneyH">Money for ' +
         esc(satDateWords(state.routeDate)) + '</h2>' +
@@ -6987,6 +7025,117 @@
     loadMoney(state.routeDate);
     loadExpenses();
     loadBackOffice();
+    loadMoneyTruth();
+  }
+
+  /* ---------- MONEY TRUTH: WHAT STILL NEEDS BRAY (5.0H.82) ----------
+
+     Not an accounting screen. One line of counts, one REVIEW, and inside it one
+     action per item. The sheet is the app's ordinary sheet, which is one scroll
+     container, so nothing here scrolls inside something else that scrolls. */
+  function loadMoneyTruth() {
+    var box = el('truthBody');
+    if (!box) return;
+    return api('/operator/money-truth').then(function (d) {
+      state.moneyTruth = d || null;
+      paintMoneyTruth();
+    }).catch(function () {
+      var b = el('truthBody');
+      if (b) b.innerHTML = '<section class="card"><h2>Needs attention</h2>' +
+        '<p class="empty">This did not load. It is not saying nothing needs you.</p></section>';
+    });
+  }
+
+  function truthCounts(d) {
+    var c = (d && d.counts) || {};
+    var parts = [];
+    var add = function (n, one, many) { if (n) parts.push(n + ' ' + (n === 1 ? one : many)); };
+    add(Number(c.payments_to_verify || 0), 'payment to verify', 'payments to verify');
+    add(Number(c.historical_deliveries_to_confirm || 0), 'past delivery to confirm', 'past deliveries to confirm');
+    add(Number(c.data_questions || 0), 'question about money', 'questions about money');
+    add(Number(c.tracker_rows_not_synced || 0), 'delivery not confirmed in Revenue Track', 'deliveries not confirmed in Revenue Track');
+    return parts;
+  }
+
+  function paintMoneyTruth() {
+    var box = el('truthBody');
+    var d = state.moneyTruth;
+    if (!box || !d) return;
+    var parts = truthCounts(d);
+    box.innerHTML = '<section class="card" id="truthCard"><h2>Needs attention</h2>' +
+      (parts.length
+        ? '<ul class="tight">' + parts.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul>' +
+          '<button type="button" class="btn btn--primary" data-act="truth-review">REVIEW</button>'
+        : '<p class="sub">Nothing. Every completed delivery is charged once, and nothing is waiting on you.</p>') +
+      '</section>';
+  }
+
+  function truthDollars(c) { return '$' + (Number(c || 0) / 100).toFixed(2); }
+
+  function openMoneyTruthSheet() {
+    var d = state.moneyTruth || {};
+    var pays = d.payments || [];
+    var hist = d.historical || [];
+    var qs = d.data_questions || [];
+    var c = d.counts || {};
+    var words = { AWAITING_CONFIRMATION: 'driver reported it, not checked', PAYMENT_UNKNOWN: 'nobody said',
+      UNPAID: 'not paid', PARTIAL: 'part paid' };
+    var body =
+      (pays.length
+        ? '<h3 class="h">Payments to verify</h3>' + pays.map(function (p) {
+            var oid = esc(p.order_id);
+            return '<div class="rowcard" data-truth-pay="' + oid + '">' +
+              '<p class="rowcard-title">' + esc(p.customer_name || 'Customer') + ' · ' + esc(p.occurred_date) + '</p>' +
+              '<p class="sub">Charged ' + esc(truthDollars(p.amount_cents)) + ' · received ' +
+                esc(truthDollars(p.received_cents)) + ' · ' + esc(words[p.status] || p.status) + '</p>' +
+              '<label class="field"><span>Amount actually received ($)</span>' +
+                '<input type="text" inputmode="decimal" class="tv-paid" autocomplete="off"></label>' +
+              '<label class="field"><span>How it was paid</span><select class="tv-method">' +
+                '<option value="CASH">Cash</option><option value="CHECK">Check</option>' +
+                '<option value="VENMO">Venmo</option><option value="ZELLE">Zelle</option></select></label>' +
+              '<label class="field"><span>How you checked</span><select class="tv-source">' +
+                '<option value="CASH_COUNTED">Counted the cash</option>' +
+                '<option value="CHECK_DEPOSITED">Check deposited</option>' +
+                '<option value="VENMO_ACCOUNT">Seen in Venmo</option>' +
+                '<option value="ZELLE_ACCOUNT">Seen in the bank</option></select></label>' +
+              '<button type="button" class="btn btn--primary" data-act="truth-verify" data-id="' + oid + '">SAVE</button>' +
+              '<p class="sub tv-says" aria-live="polite"></p>' +
+            '</div>';
+          }).join('')
+        : '') +
+      (hist.length
+        ? '<h3 class="h">Past deliveries to confirm</h3>' + hist.map(function (h) {
+            return '<div class="rowcard"><p class="rowcard-title">' + esc(h.date) + ' · ' + h.count +
+              (h.count === 1 ? ' delivery' : ' deliveries') + '</p>' +
+              '<p class="sub">HSF has no record they happened. Confirm them in MORE → Record a manual day. ' +
+                'Nothing is filled in for you.</p></div>';
+          }).join('')
+        : '') +
+      (qs.length
+        ? '<h3 class="h">Questions about money</h3>' + qs.map(function (q) {
+            if (q.type === 'UNLINKED_MONEY_MAY_COVER_ORDERS') {
+              return '<div class="rowcard"><p class="rowcard-title">Does ' + esc(truthDollars(q.amount_cents)) +
+                ' recorded on ' + esc(q.entry_date) + ' cover ' + q.order_ids.length +
+                (q.order_ids.length === 1 ? ' delivery' : ' deliveries') + ' from ' + esc(q.business_date) + '?</p>' +
+                '<p class="sub">It is exactly what they were charged. Saying yes stops that money being counted twice.</p>' +
+                '<button type="button" class="btn btn--primary" data-act="truth-link" data-id="' + esc(q.entry_id) + '" ' +
+                  'data-orders="' + esc(q.order_ids.join(',')) + '">YES, IT COVERS THEM</button>' +
+                '<p class="sub tv-says" aria-live="polite"></p></div>';
+            }
+            return '<div class="rowcard"><p class="rowcard-title">One order has ' + esc(String(q.entries)) +
+              ' money lines</p><p class="sub">HSF charges each real order once. Say which line is right on the ' +
+              'revenue list below.</p></div>';
+          }).join('')
+        : '') +
+      (Number(c.tracker_rows_not_synced || 0)
+        ? '<h3 class="h">Revenue Track</h3><div class="rowcard"><p class="sub">' +
+            esc(String(c.tracker_rows_not_synced)) + (Number(c.tracker_rows_not_synced) === 1 ? ' delivery is' : ' deliveries are') +
+            ' in HSF Money but not yet confirmed in Revenue Track. The tracker is only changed after a preview is ' +
+            'approved; HSF Money is the record either way.</p></div>'
+        : '');
+    openSheet({ title: 'Needs attention', subtitle: 'Delivered is not paid. Charged is not received.',
+      body: body || '<p class="sub">Nothing needs you.</p>', okLabel: null, cancelLabel: 'Done',
+      staticActions: true });
   }
 
   /* THE HEADLINE MUST AGREE WITH THE LIST UNDER IT (5.0H.52, Part 31).
@@ -8530,10 +8679,13 @@
                   drivers.map(function (dr) {
                     return '<option value="' + esc(dr.id) + '">' + esc(dr.name) + '</option>';
                   }).join('') + '</select></label>' +
+                /* NOT SURE FIRST (5.0H.82). The first option is what gets saved when
+                   nobody touches it, and "Collected" recorded money as received for
+                   every delivery somebody only confirmed happened. */
                 '<label class="field"><span>Money</span><select class="md-pay">' +
+                  '<option value="UNKNOWN">Not sure</option>' +
                   '<option value="PAID">Collected</option>' +
                   '<option value="UNPAID">Still owed</option>' +
-                  '<option value="UNKNOWN">Not sure</option>' +
                 '</select></label>' +
               '</div></div>';
           }).join('') +
@@ -9850,7 +10002,10 @@
            before the request, which is the whole thing this pass moved to the
            server. */
         '<div id="sheetBody">' + (opts.body || '') + '</div>' +
-        '<div class="sheet-actions">' +
+        /* staticActions (5.0H.82): a sheet with nothing to save keeps its Done at
+           the end of the content, so a long list never folds a control under a
+           sticky bar. Sheets with a Save keep the sticky bar. */
+        '<div class="sheet-actions' + (opts.staticActions ? ' sheet-actions--static' : '') + '">' +
           (opts.okLabel === null ? ''
             : '<button type="button" class="btn ' + (opts.danger ? 'btn--danger' : 'btn--primary') + '" data-sheet-ok>' +
               esc(opts.okLabel || 'SAVE') + '</button>') +

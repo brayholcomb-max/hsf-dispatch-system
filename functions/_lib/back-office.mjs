@@ -399,9 +399,49 @@ export async function deriveWorkFromDayClose(db, { routeId, now = new Date().toI
 /* --------------------------------------------------------- THE BRAY QUEUE
    Everything the back office is currently on the hook for, in one read, so
    that MONEY can show one next action rather than a dashboard. */
+import { moneyNeeds } from './money-truth.mjs';
+
 export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.now() } = {}) {
   const out = [];
   const money = (c) => '$' + (Math.abs(Number(c) || 0) / 100).toFixed(2);
+
+  /* MONEY TRUTH (5.0H.82). Bray's work only where automation could not decide.
+     The historical-delivery question is already its own card
+     (HISTORICAL_CLOSEOUT_NEEDED), so it is not repeated here. */
+  if (dataMode === 'PRODUCTION') {
+    try {
+      const truth = await moneyNeeds(db, {});
+      const c = truth.counts;
+      if (c.payments_to_verify) {
+        const due = truth.payments.reduce((s, p) => s + Math.max(0, Number(p.amount_cents || 0) - Number(p.received_cents || 0)), 0);
+        out.push({ severity: 'WARN', type: 'PAYMENT_NEEDS_VERIFICATION',
+          title: c.payments_to_verify + (c.payments_to_verify === 1 ? ' PAYMENT TO VERIFY' : ' PAYMENTS TO VERIFY'),
+          detail: money(due) + ' is charged on completed deliveries with no verified payment. ' +
+            'Delivered is not paid, and expected is not received.',
+          recommended_action: 'Open MONEY → REVIEW and record what actually arrived.',
+          amount_cents: due, items: c.payments_to_verify });
+      }
+      if (c.tracker_rows_not_synced) {
+        out.push({ severity: 'INFO', type: 'TRACKER_SYNC_MISSING',
+          title: c.tracker_rows_not_synced + (c.tracker_rows_not_synced === 1 ? ' DELIVERY IS' : ' DELIVERIES ARE') +
+            ' NOT CONFIRMED IN REVENUE TRACK',
+          detail: 'HSF Money has them. The human-readable tracker has not been checked against them.',
+          recommended_action: 'Open MONEY → REVIEW and preview the tracker rows.',
+          items: c.tracker_rows_not_synced });
+      }
+      for (const q of truth.data_questions) {
+        out.push({ severity: 'WARN', type: 'MONEY_DATA_QUESTION',
+          title: q.type === 'UNLINKED_MONEY_MAY_COVER_ORDERS'
+            ? 'DOES ' + money(q.amount_cents) + ' RECORDED ON ' + q.entry_date + ' COVER ' + q.order_ids.length +
+              (q.order_ids.length === 1 ? ' DELIVERY?' : ' DELIVERIES?')
+            : 'ONE ORDER HAS ' + q.entries + ' MONEY LINES',
+          detail: q.type === 'UNLINKED_MONEY_MAY_COVER_ORDERS'
+            ? 'It matches what the ' + q.business_date + ' orders were due. Linking it stops that money being booked twice.'
+            : 'HSF books one charge per real order. A person has to say which line is right.',
+          recommended_action: 'Open MONEY → REVIEW.', record_ids: q.entry_id ? [q.entry_id] : [q.order_id] });
+      }
+    } catch { /* money truth being unreadable must not take the back office down */ }
+  }
 
   for (const d of await duplicateWork(db, { dataMode })) {
     if (!d.likely_duplicate) continue;

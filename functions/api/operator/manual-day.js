@@ -38,6 +38,7 @@
 import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit, dollarStringFromCents } from '../../_lib/db.mjs';
+import { convergeLedger, economicKey } from '../../_lib/money-truth.mjs';
 
 /* One place, so a batch and a single record cannot drift apart. */
 function centsFrom(v) {
@@ -184,15 +185,23 @@ export const onRequestPost = handler(async (context) => {
     /* THE STATES THE LEDGER ALLOWS, and no others. `past_deliveries` constrains
        this to PAID / UNPAID / UNKNOWN, and UNKNOWN is a real answer for a day
        nobody wrote the money down on — it is not the same as UNPAID. */
+    /* DELIVERED IS NOT PAID (5.0H.82). A known amount used to default to PAID,
+       so confirming that a delivery happened also recorded the customer's money
+       as received. Nobody said that. Unless a person states the payment, it is
+       UNKNOWN and Bray verifies it later. */
     const asked = String(entry.payment_state || '').toUpperCase();
-    const paymentState = ['PAID', 'UNPAID', 'UNKNOWN'].indexOf(asked) >= 0
-      ? asked
-      : (amount === null ? 'UNKNOWN' : 'PAID');
+    const paymentState = ['PAID', 'UNPAID', 'UNKNOWN'].indexOf(asked) >= 0 ? asked : 'UNKNOWN';
 
     /* MONEY IS MATCHED, NEVER DOUBLED. An order that already carries revenue —
-       because somebody marked it paid during the day — keeps the entry it has. */
+       because somebody marked it paid during the day, or recorded one lump for
+       several orders — keeps the entry it has (5.0H.82: by order, by economic
+       key, or named by a covering lump). */
     const existing = await db.prepare(
-      `SELECT id FROM revenue_entries WHERE order_id = ?`).bind(orderId).first();
+      `SELECT id FROM revenue_entries
+        WHERE status <> 'VOID'
+          AND (order_id = ? OR source_key = ?
+               OR (covers_order_ids_json IS NOT NULL AND instr(covers_order_ids_json, ?) > 0))
+        LIMIT 1`).bind(orderId, economicKey(orderId), '"' + orderId + '"').first();
     let revenueEntryId = existing ? existing.id : null;
     const matched = !!existing;
     /* ONE DELIVERY, ONE ATOMIC RECORD (5.0H.81E). These were separate writes,
@@ -206,8 +215,8 @@ export const onRequestPost = handler(async (context) => {
         `INSERT INTO revenue_entries
            (id, occurred_date, amount_cents, received_cents, status, payment_method,
             source_type, order_id, customer_name, description, created_by,
-            created_at, updated_at, note)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+            created_at, updated_at, note, source_key, charge_kind, payment_verification_source)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'CHARGED','MANUAL_STATEMENT')`
       ).bind(revenueEntryId, date, amount, amount, 'RECEIVED',
         String(entry.payment_method || '').toUpperCase() || null,
         /* The source_type is the provenance: this money came from a day HSF did
@@ -215,7 +224,7 @@ export const onRequestPost = handler(async (context) => {
         'MANUAL_EXECUTION', orderId, order.customer_name || null,
         'Delivered on a manual Saturday, ' + date,
         actorId || 'OPERATOR', ts, ts,
-        'Recorded by hand: ' + reason));
+        'Recorded by hand: ' + reason, economicKey(orderId)));
     }
 
     statements.push(db.prepare(
@@ -254,6 +263,15 @@ export const onRequestPost = handler(async (context) => {
       amount_display: amount === null ? null : dollarStringFromCents(amount),
       payment_state: paymentState, matched_existing_revenue: matched
     });
+  }
+
+  /* EVERY CONFIRMED DELIVERY IS CHARGED EXACTLY ONCE (5.0H.82). A delivery
+     confirmed without a stated payment still happened and is still owed: the one
+     reconciliation path books its charge as PAYMENT_UNKNOWN (or $0 for a
+     make-good), keyed so a retry books nothing new. */
+  if (recorded.length) {
+    try { await convergeLedger(db, { actor: 'SYSTEM:manual-day' }); }
+    catch (e) { /* TODAY and MONEY converge it on their next load */ }
   }
 
   await audit(db, { actorType: 'OPERATOR', actorId, action: 'MANUAL_DAY_RECORDED',

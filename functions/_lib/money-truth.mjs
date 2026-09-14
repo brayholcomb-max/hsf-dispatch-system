@@ -1,0 +1,632 @@
+/* MONEY TRUTH (5.0H.82) — business completion, economic truth, the tracker bridge.
+ *
+ * HSF Money (`revenue_entries`) is the canonical structured economic ledger.
+ * Revenue Track v2 is a human-readable report of it, never operational
+ * authority. This module keeps the invariants that make that true:
+ *
+ *   ONE CHARGE PER REAL ORDER. Every economic line for an order carries the
+ *   stable key 'HSF-ORDER-<order id>', unique in the database. A replayed
+ *   COMPLETE, a retried manual catch-up, reconciliation run twice and a tracker
+ *   sync retried after a lost reply all land on the same line.
+ *
+ *   COMPLETION AND PAYMENT ARE SEPARATE. A delivery that happened is charged
+ *   (or is complimentary) whether or not anybody knows it was paid. Expected is
+ *   never verified: a charge with no payment evidence is PAYMENT_UNKNOWN, a
+ *   driver's report is AWAITING_CONFIRMATION, and only a stated verification
+ *   moves money into received.
+ *
+ *   A MAKE-GOOD IS WORK, NOT REVENUE. $0 charged, NO_PAYMENT_DUE, nothing to
+ *   chase; any reference value is kept apart and never booked.
+ *
+ *   HISTORY IS NEVER OVERWRITTEN SILENTLY. Every change to a verified money
+ *   fact writes old value, new value, who, when and why to economic_corrections
+ *   in the same transaction as the change.
+ *
+ *   THE TRACKER IS PREVIEWED, NEVER WRITTEN HERE. The bridge computes the rows
+ *   the tracker should hold, matched by HSF key first, and records the intent in
+ *   external_sync_state. Conflicts are surfaced, not resolved by overwriting.
+ *
+ * PRODUCTION only. Practice and test rows are never charged or previewed.
+ */
+
+import { newId, nowIso, audit } from './db.mjs';
+import { statusFor } from './revenue.mjs';
+import { findContradictions, historicalQuestions } from './reconcile.mjs';
+import { discharge } from './obligations.mjs';
+
+export const TRACKER_SYSTEM = 'REVENUE_TRACK_V2';
+export const economicKey = (orderId) => 'HSF-ORDER-' + orderId;
+
+const PROD_ORDER = `(o.data_mode IS NULL OR o.data_mode = 'PRODUCTION') AND o.practice_session_id IS NULL
+  AND o.archived_at IS NULL`;
+/* An order already has its economic line: by order, by key, or named by a lump
+   a person recorded for several orders at once. */
+const COVERED = `EXISTS (SELECT 1 FROM revenue_entries r WHERE r.status <> 'VOID'
+  AND (r.order_id = o.id OR r.source_key = 'HSF-ORDER-' || o.id
+       OR (r.covers_order_ids_json IS NOT NULL AND instr(r.covers_order_ids_json, '"' || o.id || '"') > 0)))`;
+
+const iso = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+const cents = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/* Money in hand from a payment row, by the rule COMPLETE already uses: cash or a
+   check counts once it reached the business; an electronic payment counts once
+   somebody verified it. A driver saying "Venmo" is not money. */
+export function receivedFromPayment(pay, dueCents) {
+  if (!pay) return 0;
+  const method = String(pay.method || '').toUpperCase();
+  const physical = method === 'CASH' || method === 'CHECK';
+  const settled = ['VERIFIED', 'RECONCILED'].includes(String(pay.reconciliation_status || '').toUpperCase());
+  const verified = pay.verified_amount_cents !== null && pay.verified_amount_cents !== undefined;
+  const got = (physical && pay.custody_state === 'RECEIVED') || (!physical && settled && verified);
+  if (!got) return 0;
+  return verified ? Number(pay.verified_amount_cents) : (Number(dueCents) || 0);
+}
+
+/* ---------------------------------------------------------------- CONVERGE */
+
+/* Every completed real delivery converges to exactly one economic line, and
+   every existing line tied to one order carries that order's key. Bounded,
+   guarded and idempotent: a second run changes nothing. */
+export async function convergeLedger(db, { actor = 'SYSTEM:money-truth', limit = 200 } = {}) {
+  const ts = nowIso();
+  const created = [], keyed = [], questions = [];
+
+  const { results: rows = [] } = await db.prepare(
+    `SELECT o.id, o.customer_name, o.amount_due_cents, o.amount_override_cents,
+            o.planned_date, o.requested_date,
+            p.delivered_on, p.payment_state, p.payment_method, p.amount_cents AS pd_amount,
+            p.driver_id AS pd_driver,
+            sr.pricing_treatment, sr.charge_cents AS recovery_charge_cents
+       FROM orders o
+       LEFT JOIN past_deliveries p ON p.order_id = o.id
+       LEFT JOIN service_recovery sr ON (sr.id = o.service_recovery_id OR sr.fulfilled_order_id = o.id)
+      WHERE ${PROD_ORDER} AND o.order_status = 'COMPLETED'
+        AND (p.id IS NOT NULL OR EXISTS (
+              SELECT 1 FROM route_stops s JOIN completion_events e ON e.route_stop_id = s.id
+               WHERE s.order_id = o.id AND e.event_type = 'COMPLETE'))
+        AND NOT ${COVERED}
+      LIMIT ?`
+  ).bind(limit).all();
+
+  const seen = new Set();
+  for (const o of rows) {
+    if (seen.has(o.id)) continue;
+    seen.add(o.id);
+
+    const stop = await db.prepare(
+      `SELECT s.id, s.finalized_amount_cents, s.operational_snapshot_json, r.route_date, r.driver_id,
+              (SELECT 1 FROM completion_events e WHERE e.route_stop_id = s.id
+                 AND e.event_type = 'COMPLETE' LIMIT 1) AS app_complete
+         FROM route_stops s JOIN routes r ON r.id = s.route_id
+        WHERE s.order_id = ? AND UPPER(s.status) <> 'CANCELED'
+          AND (s.data_mode IS NULL OR s.data_mode = 'PRODUCTION') AND s.practice_session_id IS NULL
+        ORDER BY app_complete DESC, s.updated_at DESC LIMIT 1`
+    ).bind(o.id).first();
+
+    let snap = {};
+    try { snap = stop && stop.operational_snapshot_json ? JSON.parse(stop.operational_snapshot_json) : {}; } catch { snap = {}; }
+    const noPaymentDue = String(snap.payment_obligation || '').toUpperCase() === 'NO_PAYMENT_DUE';
+    const complimentary = String(o.pricing_treatment || '').toUpperCase() === 'COMPLIMENTARY' ||
+      (o.pricing_treatment !== null && o.pricing_treatment !== undefined && Number(o.recovery_charge_cents) === 0) ||
+      (noPaymentDue && String(snap.work_kind || '').toUpperCase() === 'MAKE_GOOD');
+    const zero = complimentary || noPaymentDue;
+
+    const due = zero ? 0
+      : (cents(stop && stop.finalized_amount_cents) ?? cents(o.amount_override_cents) ?? cents(o.amount_due_cents));
+    if (due === null) { questions.push({ type: 'CHARGE_UNKNOWN', order_id: o.id }); continue; }
+
+    const appEvidence = !!(stop && stop.app_complete);
+    const date = o.delivered_on || (stop && stop.route_date) || o.planned_date || o.requested_date;
+    if (!iso(date)) { questions.push({ type: 'DELIVERY_DATE_UNKNOWN', order_id: o.id }); continue; }
+
+    let received = 0, status, method = null, verificationSource = null;
+    if (zero) {
+      status = 'NO_PAYMENT_DUE';
+    } else if (appEvidence) {
+      const pay = await db.prepare(
+        `SELECT method, verified_amount_cents, custody_state, reconciliation_status
+           FROM payment_status WHERE route_stop_id = ?`).bind(stop.id).first();
+      method = pay && pay.method ? String(pay.method).toUpperCase() : null;
+      received = receivedFromPayment(pay, due);
+      /* The same rule COMPLETE applies when it writes the line itself, so a
+         delivery booked late reads exactly like one booked on time. */
+      status = statusFor(due, received, { reportedMethod: method && method !== 'UNPAID' ? method : null });
+      if (received > 0) verificationSource = 'APP_PAYMENT_VERIFIED';
+    } else {
+      const state = String(o.payment_state || '').toUpperCase();
+      method = o.payment_method ? String(o.payment_method).toUpperCase() : null;
+      if (state === 'UNPAID') status = 'UNPAID';
+      else if (state === 'PAID' && Number(o.pd_amount) > 0) {
+        received = Math.min(Number(o.pd_amount), due);
+        status = statusFor(due, received);
+        verificationSource = 'MANUAL_STATEMENT';
+      } else status = 'PAYMENT_UNKNOWN';
+    }
+
+    const key = economicKey(o.id);
+    const res = await db.prepare(
+      `INSERT OR IGNORE INTO revenue_entries
+         (id, occurred_date, amount_cents, received_cents, status, payment_method,
+          source_type, source_ref, source_key, charge_kind, order_id, route_stop_id, driver_id,
+          customer_name, description, data_mode, note, created_by, created_at, updated_at,
+          payment_verification_source, difference_cents)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PRODUCTION', ?, ?, ?, ?, ?, ?)`
+    ).bind(newId('rev'), date, due, received, status, method,
+      appEvidence ? 'APP_DELIVERY' : 'MANUAL_CONFIRMED',
+      appEvidence ? 'stop:' + stop.id : 'order:' + o.id,
+      key, complimentary ? 'COMPLIMENTARY' : 'CHARGED',
+      o.id, stop ? stop.id : null, (stop && stop.driver_id) || o.pd_driver || null,
+      o.customer_name || null, complimentary ? 'Make-good delivery (no charge)' : 'Delivery',
+      'Booked by reconciliation: the delivery completed and its ledger line was missing.',
+      actor, ts, ts, verificationSource, received - due
+    ).run();
+    if (res && res.meta && res.meta.changes) {
+      created.push({ order_id: o.id, source_key: key, amount_cents: due, received_cents: received, status });
+      await audit(db, { actorType: 'SYSTEM', actorId: actor, action: 'RECONCILED_LEDGER_ENTRY_CREATED',
+        entityType: 'order', entityId: o.id,
+        after: { source_key: key, amount_cents: due, received_cents: received, status,
+          basis: appEvidence ? 'APP_COMPLETE' : 'MANUAL_CONFIRMED' } });
+    }
+  }
+
+  /* Existing lines for one order learn that order's key. Two live lines for one
+     order are never picked between: that is a data question for a person. */
+  const { results: unkeyed = [] } = await db.prepare(
+    `SELECT order_id, COUNT(*) AS n, MIN(id) AS one_id,
+            SUM(CASE WHEN source_key IS NULL THEN 0 ELSE 1 END) AS keyed
+       FROM revenue_entries
+      WHERE status <> 'VOID' AND order_id IS NOT NULL AND data_mode = 'PRODUCTION'
+      GROUP BY order_id
+     HAVING SUM(CASE WHEN source_key IS NULL THEN 1 ELSE 0 END) > 0
+      LIMIT ?`
+  ).bind(limit).all();
+  for (const u of unkeyed) {
+    if (Number(u.n) > 1) { questions.push({ type: 'DUPLICATE_CHARGE', order_id: u.order_id, entries: Number(u.n) }); continue; }
+    const key = economicKey(u.order_id);
+    try {
+      const res = await db.prepare(
+        `UPDATE revenue_entries
+            SET source_key = ?,
+                charge_kind = COALESCE(charge_kind,
+                  CASE WHEN status = 'NO_PAYMENT_DUE' THEN 'COMPLIMENTARY' ELSE 'CHARGED' END),
+                updated_at = ?
+          WHERE id = ? AND source_key IS NULL
+            AND NOT EXISTS (SELECT 1 FROM revenue_entries x WHERE x.source_key = ?)`
+      ).bind(key, ts, u.one_id, key).run();
+      if (res && res.meta && res.meta.changes) {
+        keyed.push({ order_id: u.order_id, source_key: key });
+        await audit(db, { actorType: 'SYSTEM', actorId: actor, action: 'RECONCILED_LEDGER_KEY_SET',
+          entityType: 'revenue_entry', entityId: u.one_id, after: { source_key: key } });
+      }
+    } catch { questions.push({ type: 'DUPLICATE_CHARGE', order_id: u.order_id, entries: 2 }); }
+  }
+
+  return { created, keyed, questions };
+}
+
+/* ---------------------------------------------------------------- PAYMENT */
+
+/* A stated payment fact for one order's charge. Due, received, money handed
+   over, tip and unexplained overpayment are kept apart; the change and its
+   history commit together; the same statement twice changes nothing. */
+export async function recordPaymentTruth(db, {
+  orderId, paidCents, method = null, source, paymentDate = null, tipCents = 0, actor, reason = null
+}) {
+  const paid = Number(paidCents);
+  if (!orderId) return { ok: false, code: 'ORDER_REQUIRED' };
+  if (!Number.isInteger(paid) || paid < 0) return { ok: false, code: 'BAD_AMOUNT' };
+  if (!source) return { ok: false, code: 'SOURCE_REQUIRED' };
+  if (paymentDate !== null && paymentDate !== undefined && paymentDate !== '' && !iso(paymentDate)) {
+    return { ok: false, code: 'BAD_PAYMENT_DATE' };
+  }
+  const key = economicKey(orderId);
+  const entry = await db.prepare(
+    `SELECT * FROM revenue_entries
+      WHERE status <> 'VOID' AND (source_key = ? OR (source_key IS NULL AND order_id = ?))
+      ORDER BY CASE WHEN source_key = ? THEN 0 ELSE 1 END LIMIT 1`
+  ).bind(key, orderId, key).first();
+  if (!entry) return { ok: false, code: 'NO_CHARGE' };
+
+  const due = Number(entry.amount_cents) || 0;
+  const complimentary = entry.charge_kind === 'COMPLIMENTARY' || entry.status === 'NO_PAYMENT_DUE';
+  const received = Math.min(paid, due);
+  const over = paid - received;
+  const tip = Math.min(Math.max(0, Math.round(Number(tipCents) || 0)), over);
+  const unexplained = over - tip;
+  const priorClass = entry.difference_class;
+  const next = {
+    received_cents: received,
+    paid_raw_cents: paid,
+    tip_cents: tip,
+    difference_cents: paid - tip - due,
+    difference_class: unexplained > 0
+      ? (priorClass && Number(entry.difference_cents) === paid - tip - due ? priorClass : 'UNCLASSIFIED')
+      : (priorClass === 'UNCLASSIFIED' ? null : priorClass),
+    payment_method: method ? String(method).toUpperCase() : entry.payment_method,
+    payment_verification_source: String(source).toUpperCase(),
+    payment_date: paymentDate || entry.payment_date || null,
+    status: complimentary ? 'NO_PAYMENT_DUE' : statusFor(due, received)
+  };
+  const same = (a, b) => (a === null || a === undefined ? null : String(a)) === (b === null || b === undefined ? null : String(b));
+  const changed = Object.keys(next).filter((k) => !same(entry[k], next[k]));
+  if (!changed.length) return { ok: true, changed: false, entry_id: entry.id, source_key: entry.source_key || key, status: entry.status };
+
+  const ts = nowIso();
+  const who = actor || 'OPERATOR';
+  const statements = [db.prepare(
+    `UPDATE revenue_entries SET ${changed.map((k) => k + ' = ?').join(', ')},
+            source_key = COALESCE(source_key, ?), updated_at = ?
+      WHERE id = ? AND updated_at = ?`
+  ).bind(...changed.map((k) => next[k]), key, ts, entry.id, entry.updated_at)];
+  /* History commits only if the change did: each row is conditional on the line
+     now carrying this write's timestamp. */
+  for (const k of changed) {
+    statements.push(db.prepare(
+      `INSERT INTO economic_corrections
+         (id, revenue_entry_id, source_key, field, old_value, new_value, actor, source, reason, created_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (SELECT 1 FROM revenue_entries WHERE id = ? AND updated_at = ?)`
+    ).bind(newId('ecor'), entry.id, entry.source_key || key, k,
+      entry[k] === null || entry[k] === undefined ? null : String(entry[k]),
+      next[k] === null || next[k] === undefined ? null : String(next[k]),
+      who, String(source).toUpperCase(), reason, ts, entry.id, ts));
+  }
+  /* One truth for the stop too, so the day's money screen stops asking. */
+  if (entry.route_stop_id) {
+    const m = String(next.payment_method || '').toUpperCase();
+    statements.push(db.prepare(
+      `INSERT INTO payment_status (route_stop_id, method, verified_amount_cents, tip_cents,
+                                   reconciliation_status, custody_state, custody_updated_at,
+                                   updated_at, verified_by, verified_at)
+       SELECT ?, ?, ?, ?, 'RECONCILED', ?, ?, ?, ?, ?
+        WHERE EXISTS (SELECT 1 FROM revenue_entries WHERE id = ? AND updated_at = ?)
+       ON CONFLICT(route_stop_id) DO UPDATE SET
+         method = excluded.method, verified_amount_cents = excluded.verified_amount_cents,
+         tip_cents = excluded.tip_cents, reconciliation_status = excluded.reconciliation_status,
+         custody_state = excluded.custody_state, custody_updated_at = excluded.custody_updated_at,
+         updated_at = excluded.updated_at, verified_by = excluded.verified_by, verified_at = excluded.verified_at`
+    ).bind(entry.route_stop_id, m || null, paid, tip,
+      m === 'CASH' || m === 'CHECK' ? 'RECEIVED' : 'N/A', ts, ts, who, ts, entry.id, ts));
+  }
+  const results = await db.batch(statements);
+  const applied = results && results[0] && results[0].meta && results[0].meta.changes;
+  if (!applied) return { ok: false, code: 'CHANGED_UNDERNEATH' };
+
+  try {
+    await discharge(db, { type: 'VERIFY_PAYMENT', entityType: 'revenue_entry', entityId: entry.id,
+      by: who, evidence: 'money-truth:' + String(source).toUpperCase() });
+  } catch { /* the payment is recorded either way */ }
+  await audit(db, { actorType: 'OPERATOR', actorId: who, action: 'PAYMENT_TRUTH_RECORDED',
+    entityType: 'revenue_entry', entityId: entry.id,
+    before: Object.fromEntries(changed.map((k) => [k, entry[k]])),
+    after: Object.fromEntries(changed.map((k) => [k, next[k]])) });
+  return { ok: true, changed: true, entry_id: entry.id, source_key: entry.source_key || key,
+    fields: changed, status: next.status, received_cents: received, due_cents: due,
+    outstanding_cents: complimentary ? 0 : Math.max(0, due - received), tip_cents: tip,
+    unexplained_overpayment_cents: unexplained };
+}
+
+/* A money line a person recorded for several orders names the orders it covers.
+   Nothing is split or re-booked; confirming those orders later finds it. */
+export async function linkLedgerEntry(db, { entryId, orderIds, actor, reason }) {
+  const ids = [...new Set((orderIds || []).map((x) => String(x || '').trim()).filter(Boolean))].sort();
+  if (!entryId || !ids.length) return { ok: false, code: 'ENTRY_AND_ORDERS_REQUIRED' };
+  if (!reason) return { ok: false, code: 'REASON_REQUIRED' };
+  const entry = await db.prepare(`SELECT * FROM revenue_entries WHERE id = ? AND status <> 'VOID'`).bind(entryId).first();
+  if (!entry) return { ok: false, code: 'NO_SUCH_ENTRY' };
+  if (entry.order_id) return { ok: false, code: 'ENTRY_ALREADY_BELONGS_TO_AN_ORDER' };
+  const json = JSON.stringify(ids);
+  if (entry.covers_order_ids_json === json) return { ok: true, changed: false, entry_id: entryId };
+  if (entry.covers_order_ids_json) return { ok: false, code: 'ENTRY_ALREADY_LINKED' };
+  const { results: found = [] } = await db.prepare(
+    `SELECT id FROM orders WHERE id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all();
+  if (found.length !== ids.length) return { ok: false, code: 'NO_SUCH_ORDER' };
+  const ts = nowIso();
+  const results = await db.batch([
+    db.prepare(`UPDATE revenue_entries SET covers_order_ids_json = ?, updated_at = ?
+                 WHERE id = ? AND covers_order_ids_json IS NULL AND order_id IS NULL`).bind(json, ts, entryId),
+    db.prepare(`INSERT INTO economic_corrections
+                  (id, revenue_entry_id, source_key, field, old_value, new_value, actor, source, reason, created_at)
+                SELECT ?, ?, NULL, 'covers_order_ids_json', NULL, ?, ?, 'OWNER_LINK', ?, ?
+                 WHERE EXISTS (SELECT 1 FROM revenue_entries WHERE id = ? AND covers_order_ids_json = ?)`)
+      .bind(newId('ecor'), entryId, json, actor || 'OPERATOR', reason, ts, entryId, json)
+  ]);
+  const applied = results && results[0] && results[0].meta && results[0].meta.changes;
+  return applied ? { ok: true, changed: true, entry_id: entryId, covers: ids } : { ok: false, code: 'CHANGED_UNDERNEATH' };
+}
+
+/* ---------------------------------------------------------------- BRAY'S QUEUE */
+
+const PAY_OPEN = `('AWAITING_CONFIRMATION','PAYMENT_UNKNOWN','UNPAID','PARTIAL')`;
+
+export async function moneyNeeds(db, { today, trackerFrom = '2026-01-01' } = {}) {
+  const { results: payments = [] } = await db.prepare(
+    `SELECT id, order_id, source_key, occurred_date, amount_cents, received_cents, status, payment_method,
+            customer_name
+       FROM revenue_entries
+      WHERE data_mode = 'PRODUCTION' AND status IN ${PAY_OPEN}
+        AND COALESCE(charge_kind, 'CHARGED') <> 'COMPLIMENTARY' AND order_id IS NOT NULL
+      ORDER BY occurred_date DESC, created_at DESC LIMIT 200`
+  ).all();
+  /* The count is the real count. The list is capped for the screen, and a capped
+     length would under-report the work once there are more than 200. */
+  const payCount = await db.prepare(
+    `SELECT COUNT(*) AS n FROM revenue_entries
+      WHERE data_mode = 'PRODUCTION' AND status IN ${PAY_OPEN}
+        AND COALESCE(charge_kind, 'CHARGED') <> 'COMPLIMENTARY' AND order_id IS NOT NULL`
+  ).first();
+
+  const findings = today ? await findContradictions(db, { today }) : [];
+  const historical = historicalQuestions(findings);
+
+  const trackerRow = await db.prepare(
+    `SELECT COUNT(*) AS n FROM revenue_entries r
+      WHERE r.data_mode = 'PRODUCTION' AND r.status <> 'VOID' AND r.source_key IS NOT NULL
+        AND r.occurred_date >= ?
+        AND NOT EXISTS (SELECT 1 FROM external_sync_state x
+                         WHERE x.external_system = ? AND x.source_key = r.source_key
+                           AND x.last_sync_result IN ('IN_SYNC','SYNCED'))`
+  ).bind(trackerFrom, TRACKER_SYSTEM).first();
+
+  const questions = [];
+  const { results: dupes = [] } = await db.prepare(
+    `SELECT order_id, COUNT(*) AS n FROM revenue_entries
+      WHERE status <> 'VOID' AND data_mode = 'PRODUCTION' AND order_id IS NOT NULL
+      GROUP BY order_id HAVING COUNT(*) > 1`
+  ).all();
+  for (const d of dupes) questions.push({ type: 'DUPLICATE_CHARGE', order_id: d.order_id, entries: Number(d.n) });
+
+  /* A person's unlinked money line whose amount is exactly what a listed past
+     day's open orders were due: ask once whether it covers them, rather than
+     letting that day's confirmation book the money a second time. */
+  for (const h of historical) {
+    if (!h.order_ids.length || !iso(h.date)) continue;
+    const { results: dues = [] } = await db.prepare(
+      `SELECT id, COALESCE(amount_override_cents, amount_due_cents) AS due FROM orders
+        WHERE id IN (${h.order_ids.map(() => '?').join(',')})`).bind(...h.order_ids).all();
+    const total = dues.reduce((n, r) => n + (Number(r.due) || 0), 0);
+    if (!total) continue;
+    const { results: lumps = [] } = await db.prepare(
+      `SELECT id, occurred_date, amount_cents, received_cents, source_type FROM revenue_entries
+        WHERE status <> 'VOID' AND data_mode = 'PRODUCTION' AND order_id IS NULL
+          AND covers_order_ids_json IS NULL AND amount_cents = ?
+          AND occurred_date BETWEEN date(?, '-3 days') AND date(?, '+3 days')`
+    ).bind(total, h.date, h.date).all();
+    for (const l of lumps) {
+      questions.push({ type: 'UNLINKED_MONEY_MAY_COVER_ORDERS', entry_id: l.id, business_date: h.date,
+        entry_date: l.occurred_date, amount_cents: Number(l.amount_cents), received_cents: Number(l.received_cents),
+        order_ids: h.order_ids, orders_due_cents: total });
+    }
+  }
+
+  return {
+    counts: {
+      payments_to_verify: Number((payCount && payCount.n) || 0),
+      historical_deliveries_to_confirm: historical.reduce((n, h) => n + h.count, 0),
+      tracker_rows_not_synced: Number((trackerRow && trackerRow.n) || 0),
+      data_questions: questions.length
+    },
+    payments, historical, data_questions: questions
+  };
+}
+
+/* ---------------------------------------------------------------- TRACKER BRIDGE */
+
+/* Tracker cells as the sheet historically wrote them: "295", "$590", "free". An
+   unreadable cell is undefined, never zero. */
+export function trackerCents(v) {
+  const s = String(v === null || v === undefined ? '' : v).trim();
+  if (!s) return null;
+  if (/^free$/i.test(s)) return 0;
+  const t = s.replace(/[$,\s]/g, '');
+  if (!/^-?\d+(\.\d+)?$/.test(t)) return undefined;
+  return Math.round(parseFloat(t) * 100);
+}
+
+export function trackerDate(raw, fallbackYear) {
+  const s = String(raw || '').trim();
+  if (iso(s)) return s;
+  const m = s.match(/^(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?/);
+  if (!m) return null;
+  let y = m[3] || String(fallbackYear || '');
+  if (!y) return null;
+  if (y.length === 2) y = '20' + y;
+  return y + '-' + String(m[1]).padStart(2, '0') + '-' + String(m[2]).padStart(2, '0');
+}
+
+/* Digits stay: "Unit 2" and "Unit 3" are different people, and stripping them
+   made distinct names identical, so a tie silently picked a row. */
+const tokens = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 1);
+function nameScore(a, b) {
+  const A = tokens(a), B = tokens(b);
+  if (!A.length || !B.length) return 0;
+  const hits = A.filter((w) => B.includes(w));
+  /* A real name word has to be shared. A number alone (a house number, a year, an
+     id) is never evidence two names are the same person; it only separates
+     names that are otherwise equal. */
+  if (!hits.some((w) => w.length >= 3 && /[a-z]/.test(w))) return 0;
+  return hits.length / Math.max(A.length, B.length);
+}
+const dayNum = (d) => Math.round(Date.parse(d + 'T12:00:00Z') / 86400000);
+const juniors = (t) => { const m = String(t || '').match(/(\d+)\s*x?\s*j(?:r|unior)/i); return m ? Number(m[1]) : null; };
+
+const PAYMENT_WORDS = {
+  RECEIVED: 'VERIFIED', PARTIAL: 'PARTIAL', AWAITING_CONFIRMATION: 'UNVERIFIED', UNPAID: 'OUTSTANDING',
+  PAYMENT_UNKNOWN: 'UNKNOWN', NO_PAYMENT_DUE: 'NO_PAYMENT_DUE', ADJUSTED: 'WRITTEN_OFF'
+};
+
+/* What the tracker should show, from HSF truth: one intended row per real order
+   on or after `from`, including listed past deliveries HSF has not confirmed. */
+export async function trackerIntents(db, { from, today }) {
+  const intents = [];
+  const { results: entries = [] } = await db.prepare(
+    `SELECT r.*, (SELECT GROUP_CONCAT(COALESCE(i.quantity, 1) || 'x ' || i.package, ' + ')
+                    FROM order_items i WHERE i.order_id = r.order_id) AS items,
+            o.package AS order_package
+       FROM revenue_entries r LEFT JOIN orders o ON o.id = r.order_id
+      WHERE r.data_mode = 'PRODUCTION' AND r.status <> 'VOID' AND r.occurred_date >= ?
+        AND (r.order_id IS NOT NULL OR r.covers_order_ids_json IS NOT NULL)
+      ORDER BY r.occurred_date, r.created_at`
+  ).bind(from).all();
+
+  const paidOf = (r) => {
+    if (r.status === 'NO_PAYMENT_DUE') return cents(r.paid_raw_cents);
+    if (r.status === 'RECEIVED' || r.status === 'PARTIAL' || Number(r.received_cents) > 0) {
+      return cents(r.paid_raw_cents) ?? Number(r.received_cents);
+    }
+    return null;
+  };
+
+  for (const r of entries) {
+    if (r.order_id) {
+      intents.push({ source_key: r.source_key || economicKey(r.order_id), order_id: r.order_id,
+        business_date: r.occurred_date, name: r.customer_name || '', order_text: r.items || r.order_package || '',
+        due_cents: Number(r.amount_cents) || 0, paid_cents: paidOf(r),
+        payment_status: PAYMENT_WORDS[r.status] || r.status,
+        complimentary: r.charge_kind === 'COMPLIMENTARY' || r.status === 'NO_PAYMENT_DUE', confirmed: true });
+      continue;
+    }
+    let covered = [];
+    try { covered = JSON.parse(r.covers_order_ids_json) || []; } catch { covered = []; }
+    if (!covered.length) continue;
+    const { results: os = [] } = await db.prepare(
+      `SELECT o.id, o.customer_name, o.package, COALESCE(o.amount_override_cents, o.amount_due_cents) AS due,
+              (SELECT GROUP_CONCAT(COALESCE(i.quantity, 1) || 'x ' || i.package, ' + ') FROM order_items i WHERE i.order_id = o.id) AS items
+         FROM orders o WHERE o.id IN (${covered.map(() => '?').join(',')})`).bind(...covered).all();
+    const total = os.reduce((n, o) => n + (Number(o.due) || 0), 0);
+    const fullyPaid = Number(r.received_cents) === total && total > 0;
+    for (const o of os) {
+      intents.push({ source_key: economicKey(o.id), order_id: o.id, business_date: r.occurred_date,
+        name: o.customer_name || '', order_text: o.items || o.package || '', due_cents: Number(o.due) || 0,
+        paid_cents: fullyPaid ? Number(o.due) || 0 : null,
+        payment_status: fullyPaid ? 'VERIFIED' : 'UNVERIFIED', complimentary: false, confirmed: true,
+        covered_by_entry: r.id });
+    }
+  }
+
+  const have = new Set(intents.map((i) => i.order_id));
+  const findings = today ? await findContradictions(db, { today }) : [];
+  const unconfirmed = [...new Set(findings
+    .filter((f) => f.class === 'MANUAL_HISTORICAL_CONFIRMATION_NEEDED' && f.order_id && !have.has(f.order_id))
+    .map((f) => f.order_id))];
+  if (unconfirmed.length) {
+    const { results: os = [] } = await db.prepare(
+      `SELECT o.id, o.customer_name, o.package, COALESCE(o.planned_date, o.requested_date) AS d,
+              COALESCE(o.amount_override_cents, o.amount_due_cents) AS due, o.service_recovery_id,
+              (SELECT GROUP_CONCAT(COALESCE(i.quantity, 1) || 'x ' || i.package, ' + ') FROM order_items i WHERE i.order_id = o.id) AS items
+         FROM orders o WHERE o.id IN (${unconfirmed.map(() => '?').join(',')})`).bind(...unconfirmed).all();
+    for (const o of os) {
+      if (!iso(o.d) || o.d < from) continue;
+      intents.push({ source_key: economicKey(o.id), order_id: o.id, business_date: o.d, name: o.customer_name || '',
+        order_text: o.items || o.package || '', due_cents: Number(o.due) || 0, paid_cents: null,
+        payment_status: 'UNKNOWN', complimentary: !!o.service_recovery_id && Number(o.due) === 0, confirmed: false });
+    }
+  }
+  return intents.sort((a, b) => String(a.business_date).localeCompare(String(b.business_date)));
+}
+
+/* Compare HSF's intended rows with the tracker as it stands. Pure: the same
+   inputs always give the same plan, and nothing is written anywhere. */
+export function planTracker(intents, trackerRows, { fallbackYear = null, from = null } = {}) {
+  const rows = (trackerRows || []).map((t, i) => ({
+    ordinal: t.row_ordinal || t.sheet_row_ordinal || i + 1,
+    name: t.name || '', order: t.order || '', hsf_key: t.hsf_key ? String(t.hsf_key).trim() : null,
+    date: trackerDate(t.date, fallbackYear), due: trackerCents(t.due), paid: trackerCents(t.paid), used: false
+  }));
+  const plan = [];
+  for (const it of intents) {
+    let match = rows.find((t) => !t.used && t.hsf_key && t.hsf_key === it.source_key) || null;
+    let how = match ? 'SOURCE_KEY' : null;
+    let ambiguous = false;
+    if (!match) {
+      /* Best name, then the row whose Due is this charge, then the nearest date.
+         Two rows that still fit equally are never guessed between: neither is
+         claimed, and the delivery becomes a question instead of an ADD. */
+      const scored = rows.filter((t) => !t.used && !t.hsf_key && t.date && it.business_date &&
+          nameScore(t.name, it.name) >= 0.5 && Math.abs(dayNum(t.date) - dayNum(it.business_date)) <= 10)
+        .map((t) => ({ t, s: nameScore(t.name, it.name), dueOk: t.due === it.due_cents,
+          gap: Math.abs(dayNum(t.date) - dayNum(it.business_date)) }))
+        .sort((a, b) => (b.s - a.s) || (Number(b.dueOk) - Number(a.dueOk)) || (a.gap - b.gap));
+      if (scored.length) {
+        const [best, next] = scored;
+        if (next && next.s === best.s && next.dueOk === best.dueOk && next.gap === best.gap) ambiguous = true;
+        else { match = best.t; how = 'NAME_AND_DATE'; }
+      }
+    }
+    if (match) match.used = true;
+
+    const issues = [];
+    let fillPaid = false;
+    const usd = (c) => '$' + (Number(c) / 100).toFixed(2);
+    if (ambiguous) issues.push('more than one tracker row fits this delivery equally');
+    if (!it.confirmed) issues.push('HSF has no confirmed delivery for this order yet');
+    if (match) {
+      if (match.date !== it.business_date) issues.push('dates differ: tracker ' + match.date + ', HSF ' + it.business_date);
+      if (match.due === undefined) issues.push('tracker Due is unreadable');
+      else if (match.due !== null && match.due !== it.due_cents) issues.push('Due differs: tracker ' + usd(match.due) + ', HSF ' + usd(it.due_cents));
+      if (match.paid === undefined) issues.push('tracker Paid is unreadable');
+      else if (it.paid_cents === null && match.paid !== null) issues.push('tracker shows Paid ' + usd(match.paid) + '; HSF has not verified any payment');
+      else if (it.paid_cents !== null && match.paid === null) fillPaid = true;
+      else if (it.paid_cents !== null && match.paid !== null && it.paid_cents !== match.paid) issues.push('Paid differs: tracker ' + usd(match.paid) + ', HSF ' + usd(it.paid_cents));
+      const tj = juniors(match.order), hj = juniors(it.order_text) ?? (/junior/i.test(it.order_text) ? 1 : null);
+      if (tj !== null && hj !== null && tj !== hj) issues.push('order differs: tracker ' + tj + ' Junior, HSF ' + hj + ' Junior');
+    }
+    let action;
+    if (issues.length) action = 'NEEDS_CONFIRMATION';
+    else if (!match) action = 'ADD';
+    else if (fillPaid || !match.hsf_key) action = 'UPDATE';
+    else action = 'NO_CHANGE';
+    plan.push({
+      action, source_key: it.source_key, order_id: it.order_id, business_date: it.business_date,
+      name: it.name, order_text: it.order_text, due_cents: it.due_cents, paid_cents: it.paid_cents,
+      payment_status: it.payment_status, complimentary: it.complimentary,
+      existing_tracker_row: match ? match.ordinal : null, matched_by: how, issues,
+      would_write: action === 'ADD'
+        ? { Name: it.name, Date: it.business_date, Order: it.order_text,
+            Due: it.complimentary ? 'FREE' : it.due_cents / 100,
+            Paid: it.paid_cents === null ? '' : it.paid_cents / 100, HSF_KEY: it.source_key }
+        : (action === 'UPDATE'
+            ? Object.assign({ HSF_KEY: it.source_key }, fillPaid ? { Paid: it.paid_cents / 100 } : {})
+            : null)
+    });
+  }
+  const trackerOnly = rows.filter((t) => !t.used && (!from || !t.date || t.date >= from))
+    .map((t) => ({ tracker_row: t.ordinal, date: t.date, action: 'LEAVE_ALONE', note: 'no HSF order matched' }));
+  const counts = { NO_CHANGE: 0, ADD: 0, UPDATE: 0, NEEDS_CONFIRMATION: 0 };
+  for (const p of plan) counts[p.action]++;
+  return { plan, tracker_only: trackerOnly, counts };
+}
+
+function checksum(s) {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(16);
+}
+
+/* One intended row per key per system, recorded so HSF knows whether each real
+   business event reached the tracker. A retried preview updates the same row. */
+export async function recordSyncIntent(db, plan, { available }) {
+  const ts = nowIso();
+  const statements = plan.map((p) => {
+    const intended = JSON.stringify({ action: p.action, would_write: p.would_write, issues: p.issues,
+      business_date: p.business_date, due_cents: p.due_cents, paid_cents: p.paid_cents,
+      payment_status: p.payment_status, complimentary: p.complimentary });
+    const result = !available ? 'UNAVAILABLE'
+      : (p.action === 'NO_CHANGE' ? 'IN_SYNC' : 'DRY_RUN_' + p.action);
+    return db.prepare(
+      `INSERT INTO external_sync_state
+         (id, external_system, source_key, intended_json, source_checksum, last_synced_at,
+          last_sync_result, external_ref, detail, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
+       ON CONFLICT(external_system, source_key) DO UPDATE SET
+         intended_json = excluded.intended_json, source_checksum = excluded.source_checksum,
+         last_sync_result = excluded.last_sync_result,
+         external_ref = COALESCE(excluded.external_ref, external_sync_state.external_ref),
+         detail = excluded.detail, updated_at = excluded.updated_at`
+    ).bind(newId('xsync'), TRACKER_SYSTEM, p.source_key, intended, checksum(intended), result,
+      p.existing_tracker_row ? 'row:' + p.existing_tracker_row : null,
+      p.issues.length ? p.issues.join('; ') : null, ts, ts);
+  });
+  for (let i = 0; i < statements.length; i += 50) await db.batch(statements.slice(i, i + 50));
+  return { recorded: statements.length };
+}

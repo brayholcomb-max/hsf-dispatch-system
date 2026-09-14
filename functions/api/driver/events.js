@@ -438,14 +438,27 @@ export const onRequestPost = handler(async (context) => {
              could be. Inside one transaction the trade-off disappears. If the
              ledger write fails, nothing commits, and the phone's next retry
              does the whole thing properly. */
-          fx.push(deliveryRevenueStatement(db, {
-            existingId: await existingDeliveryRevenueId(db, stopId),
-            routeStopId: stopId, orderId: stop.order_id, driverId: who.driverId,
-            customerName: stop.customer_name, amountCents: cents,
-            receivedCents, paymentMethod: pay ? pay.method : null,
-            occurredDate: stop.route_date, standardsRev: stop.standards_rev,
-            dataMode: stop.data_mode, createdBy: 'driver:' + who.driverId
-          }));
+          /* A PERSON-DECIDED $0 IS NOT A DEBT (5.0H.82). Approval froze whether this
+             stop owes anything; a make-good or a full discount books $0 with
+             nothing to chase, instead of an UNPAID line for a free delivery. */
+          const noPaymentDue = String((snap && snap.payment_obligation) || '').toUpperCase() === 'NO_PAYMENT_DUE';
+          /* LEDGER PROPAGATION CAN FAIL AFTER THE DELIVERY COMMITS (5.0H.82, test 23).
+             Test controls only: the completion commits without its ledger line, the
+             way a lost or failed write would leave it, so the test can prove that
+             reconciliation later books exactly one charge. */
+          const dropLedger = testControlsEnabled(context.env) &&
+            String(context.request.headers.get('X-HSF-Test-Fail-At') || '').toUpperCase() === 'LEDGER';
+          if (!dropLedger) {
+            fx.push(deliveryRevenueStatement(db, {
+              existingId: await existingDeliveryRevenueId(db, stopId, stop.order_id),
+              routeStopId: stopId, orderId: stop.order_id, driverId: who.driverId,
+              customerName: stop.customer_name, amountCents: cents,
+              receivedCents, paymentMethod: pay ? pay.method : null,
+              occurredDate: stop.route_date, standardsRev: stop.standards_rev,
+              dataMode: stop.data_mode, createdBy: 'driver:' + who.driverId,
+              complimentary: noPaymentDue
+            }));
+          }
         }
       }
     }
