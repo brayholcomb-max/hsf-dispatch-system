@@ -207,12 +207,18 @@ console.log('\n== and the money it produced is honest ==');
   /* Customer C paid by no method anybody knows. That has to stay unresolved:
      a delivery is not a payment, and "we do not know" is the correct answer.
 
+     5.0H.82: the delivery happened, so it is charged exactly once, and the
+     payment stays unknown. This assertion used to demand NO revenue line at all,
+     which left a real delivery out of the books; the owner's rule now is one
+     charge, nothing received, PAYMENT_UNKNOWN, never RECEIVED.
+
      Asked about THIS customer rather than about a global count, which was the
      earlier version and depended on whatever other suites had left behind. */
   const rev = await req('/api/operator/export?entity=revenue_entries&format=json');
-  const forC = (((rev.data || {}).rows) || []).filter((r) => r.order_id === orders[2]);
-  eq('the customer nobody could account for has no revenue recorded',
-     forC.length, 0, forC.map((r) => [r.status, r.amount_cents]));
+  const forC = (((rev.data || {}).rows) || []).filter((r) => r.order_id === orders[2] && r.status !== 'VOID');
+  eq('the customer nobody could account for is charged once, with nothing received and payment unknown',
+     JSON.stringify(forC.map((r) => [r.status, Number(r.received_cents), r.source_key === 'HSF-ORDER-' + orders[2]])),
+     JSON.stringify([['PAYMENT_UNKNOWN', 0, true]]), forC.map((r) => [r.status, r.amount_cents, r.received_cents]));
 
   const past = await req('/api/operator/export?entity=past_deliveries&format=json');
   const rowC = (((past.data || {}).rows) || []).find((r) => r.order_id === orders[2]);

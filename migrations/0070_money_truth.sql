@@ -9,7 +9,7 @@
  *   reconciliation run and a tracker sync can never book the same charge twice.
  *
  * revenue_entries.charge_kind
- *   CHARGED or COMPLIMENTARY. A make-good is real physical work with $0 revenue;
+ *   CHARGED or COMPLIMENTARY. A make-good is real physical work with $0 revenue.
  *   reference_value_cents keeps what the wood would have cost, separately, and
  *   is never booked as revenue.
  *
@@ -27,7 +27,7 @@
  *
  * economic_corrections
  *   Old value, new value, who or what changed it, when, why. The current value
- *   on revenue_entries may move; this history never does.
+ *   on revenue_entries may move, and this history never does.
  *
  * external_sync_state
  *   One row per external system per HSF source key: the row HSF intends the
