@@ -33,8 +33,17 @@ async function call(path, method = 'GET', body) {
 }
 
 function nextSaturday() {
-  const d = new Date();
-  d.setDate(d.getDate() + ((6 - d.getDay() + 7) % 7));
+  /* THE BUSINESS DATE, NOT UTC (5.0H.81E). This added days to the local date and
+     then printed it with toISOString(), which is UTC: a gate seeded after 20:00
+     ET on a Sunday booked the demo route for Sunday the 20th instead of Saturday
+     the 19th, TODAY's Saturday was empty, and operator-simplified correctly found
+     no primary action. The date is worked out in America/New_York, as TODAY does,
+     and never converted. */
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York',
+    year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const [y, m, day] = parts.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1, day));
+  d.setUTCDate(d.getUTCDate() + ((6 - d.getUTCDay() + 7) % 7));
   return d.toISOString().slice(0, 10);
 }
 
