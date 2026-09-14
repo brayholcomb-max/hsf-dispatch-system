@@ -22,7 +22,7 @@
  */
 
 import { Chrome } from './_chrome.mjs';
-import { ensureServer, isUp, freePort } from '../../scripts/test-server.mjs';
+import { ensureServer, isUp, freePort, stopServer } from '../../scripts/test-server.mjs';
 import { rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,6 +53,17 @@ function ok(label, cond, extra) {
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let server = { child: null, adopted: false, restarts: [], starts: 0 };
+/* THE SERVER THIS SUITE STARTS, IT STOPS (5.0H.82). Every exit used to be a bare
+   process.exit, so the 8799 server and its workerd survived every run, detached.
+   In the 82 gate one ran through the whole late half of round 2 beside the gate's
+   own server, on battery, and the Operator suites after it timed out. stopServer
+   only stops a server this process started, never an adopted one. */
+async function finish(code) {
+  try { await stopServer(server); } catch { /* already gone */ }
+  process.exit(code);
+}
+process.once('uncaughtException', (e) => { console.log('FAIL the run threw  ' + String((e && e.stack) || e)); finish(1); });
+process.once('unhandledRejection', (e) => { console.log('FAIL the run threw  ' + String((e && e.stack) || e)); finish(1); });
 {
   await freePort(PORT);
   try { rmSync(PERSIST, { recursive: true, force: true }); } catch { /* first run */ }
@@ -72,7 +83,7 @@ let server = { child: null, adopted: false, restarts: [], starts: 0 };
   if (!(await isUp(PORT))) {
     console.log('\nNOT RUN — the map server would not start on ' + PORT);
     console.log('\nPASSED 0   FAILED 0   NOT RUN 1');
-    process.exit(0);
+    await finish(0);
   }
 }
 
@@ -92,14 +103,14 @@ const mapKey = !!(status.data && status.data.map && status.data.map.browser_key_
 if (!mapKey) {
   console.log('\nNOT RUN — this machine has no browser map key, so there is no map to drive.');
   console.log('\nPASSED 0   FAILED 0   NOT RUN 1');
-  process.exit(0);
+  await finish(0);
 }
 
 const chrome = await Chrome.launch('/tmp');
 if (!chrome) {
   console.log('\nNOT RUN — no Chrome on this machine');
   console.log('\nPASSED 0   FAILED 0   NOT RUN 1');
-  process.exit(0);
+  await finish(0);
 }
 
 /* ---- a day with two drivers on it, so ALL vs ONE means something ---- */
@@ -215,7 +226,7 @@ ok('the map drew', !!drew, drew);
 if (!drew) {
   try { await chrome.close(); } catch { /* ignore */ }
   console.log('\nPASSED ' + passes + '   FAILED ' + failures);
-  process.exit(failures ? 1 : 0);
+  await finish(failures ? 1 : 0);
 }
 
 console.log('\n== the map can be moved and zoomed by a person ==');
@@ -456,4 +467,4 @@ console.log('\n== HIDE MAP puts it away again ==');
 
 try { await chrome.close(); } catch { /* the browser is not the subject */ }
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);
-process.exit(failures ? 1 : 0);
+await finish(failures ? 1 : 0);
