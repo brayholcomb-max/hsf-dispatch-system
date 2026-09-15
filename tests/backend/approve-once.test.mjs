@@ -83,11 +83,14 @@ ok('and an unlisted name still has a real next step',
 ok('the Driver screen offers no code entry at all',
   !/Use a code instead/.test(shared) && !/pairCode/.test(shared) &&
   !/PAIRING CODE/.test(shared), 'a code affordance survived in driver-shared.mjs');
-ok('the Operator enrollment leads with REQUEST DEVICE ACCESS', /REQUEST DEVICE ACCESS/.test(opHtml));
+/* 5.0H.85: the approval path is still the normal one, now worded as the job the
+   person is doing (CONNECT THIS PHONE, approved from a phone already connected). */
+ok('the Operator enrollment leads with asking a connected phone to approve',
+  /id="requestDeviceBtn">CONNECT THIS PHONE</.test(opHtml) && /other phone will get a card to approve it/.test(opHtml));
 ok('the owner-secret recovery box is hidden by default',
   /id="bootstrapBox" hidden/.test(opHtml));
-ok('and it explains when that box is for',
-  /No Operator phone is connected yet/.test(opHtml));
+ok('and it explains when that box is for, one tap away',
+  /<summary>What is the owner secret\?<\/summary>/.test(opHtml) && /first Operator phone, so it is connected with the owner/.test(opHtml));
 ok('and it asks for the owner secret, never a short code',
   /Owner secret/.test(opHtml) && !/6-character/.test(opHtml) &&
   !/One-time setup code/.test(opHtml), 'a code affordance survived in operator/index.html');

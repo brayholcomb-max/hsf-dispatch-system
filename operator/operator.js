@@ -5373,39 +5373,33 @@
       '</div>';
     };
 
-    /* FIRST WAVE FIRST, EVERYONE ELSE ONE TAP AWAY (5.0H.85). When the roster
-       names a first wave, those drivers are the list, with anybody else who has
-       already answered or is carrying work. The rest of the roster sits behind
-       ASK MORE DRIVERS instead of competing at equal size. A roster with no
-       first wave keeps the list above. */
+    /* FIRST WAVE FIRST, NOBODY ACTIONABLE HIDDEN (5.0H.85).
+
+       When the roster names a first wave, those drivers are the top of the sheet:
+       who Lyle asks first. Everybody else keeps the list above, unchanged, under
+       them: anybody who has answered or is carrying work, then drivers nobody has
+       asked who could drive, newest first. The 5.0H.81D rule stands: a driver who
+       could drive is one tap from YES, never behind a fold. (The first cut of
+       this pass folded them behind ASK MORE DRIVERS; the release gate caught it.)
+       Outreach order only: nothing here decides planning or assignment. */
     var wave = rows.filter(function (d) { return d.preferred_group; });
     if (wave.length) {
-      /* Somebody outside the first wave who said yes, or is already carrying work,
-         matters to Saturday and stays in view. Somebody who said no does not need
-         three buttons on the screen; they are one tap away. */
-      var others = rows.filter(function (d) {
-        return !d.preferred_group && (d.availability === 'YES' || d.assigned_stops > 0);
-      });
-      var saidNo = rows.filter(function (d) {
-        return !d.preferred_group && d.availability === 'NO' && !(d.assigned_stops > 0);
-      });
-      var more = rows.filter(function (d) {
-        return wave.indexOf(d) === -1 && others.indexOf(d) === -1 && saidNo.indexOf(d) === -1;
-      });
+      var nonWave = function (list) { return list.filter(function (d) { return !d.preferred_group; }); };
+      var inPlayOthers = nonWave(answered).concat(nonWave(could).slice(0, Math.max(0, 40 - nonWave(answered).length)));
+      var restOthers = rows.filter(function (d) { return !d.preferred_group && inPlayOthers.indexOf(d) === -1; });
       return '<h3 class="avl-wave-h">First wave · ask these first</h3>' +
         wave.map(oneRow).join('') +
-        (others.length ? '<h3 class="avl-wave-h">Also available</h3>' + others.map(oneRow).join('') : '') +
-        (saidNo.length
-          ? '<details class="blockeddrivers"><summary>SAID NO (' + saidNo.length + ')</summary>' +
-              saidNo.map(oneRow).join('') + '</details>'
-          : '') +
         '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--quiet btn--sm" data-act="ask-drivers">ASK DRIVERS</button>' +
         '</div>' +
-        (more.length
-          ? '<details class="blockeddrivers"><summary>ASK MORE DRIVERS (' + more.length + ')</summary>' +
-              more.slice(0, 40).map(oneRow).join('') +
-              (more.length > 40 ? '<p class="sub">and ' + (more.length - 40) + ' more on the roster</p>' : '') +
+        (inPlayOthers.length
+          ? '<h3 class="avl-wave-h">Other drivers</h3>' + inPlayOthers.map(oneRow).join('')
+          : '') +
+        (restOthers.length
+          ? '<details class="blockeddrivers"><summary>EVERYBODY ELSE (' + restOthers.length + ')</summary>' +
+              '<p class="sub">These have not been asked about this day.</p>' +
+              restOthers.slice(0, 40).map(oneRow).join('') +
+              (restOthers.length > 40 ? '<p class="sub">and ' + (restOthers.length - 40) + ' more on the roster</p>' : '') +
             '</details>'
           : '');
     }

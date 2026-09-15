@@ -7,8 +7,9 @@
  *   1  CONNECT THIS PHONE is one job: who, a name, a PIN, one button. The owner
  *      secret field appears only when the first phone needs it, and the
  *      explanation of it is behind "What is the owner secret?".
- *   2  The availability sheet puts the first wave first and everyone else behind
- *      ASK MORE DRIVERS; the day is in words; "THIS day only" is said once.
+ *   2  The availability sheet puts the first wave first; a driver nobody has asked
+ *      who could drive is still one tap from YES (never behind a fold); the day
+ *      is in words; "THIS day only" is said once.
  *   3  Refresh is a quiet fallback, not a button competing with the plan.
  *   4  Coming back to the app reloads the day by itself, without moving the page.
  *   5  A sent day offers PRINT SATURDAY right there, and the print page has one
@@ -101,11 +102,16 @@ try {
   })()`));
   ok('  titled "Set up this phone"', setup.title === 'Set up this phone', setup);
   ok('  one primary action: CONNECT THIS PHONE', setup.primaries.length === 1 && setup.primaries[0] === 'CONNECT THIS PHONE', setup);
-  ok('  who, device name, PIN and (first phone) the owner secret, nothing else', JSON.stringify(setup.inputs) === JSON.stringify(['identitySel', 'deviceLabel', 'newPin', 'secretInput']), setup.inputs);
+  /* The first phone ever is connected with the owner secret; every later phone
+     asks a connected phone to approve it and keeps the secret one tap away. */
+  const firstPhone = setup.inputs.indexOf('secretInput') !== -1;
+  ok('  who, device name, PIN' + (firstPhone ? ' and the owner secret (first phone)' : ' (a phone is already connected, so no secret field)') + ', nothing else',
+    JSON.stringify(setup.inputs) === JSON.stringify(firstPhone ? ['identitySel', 'deviceLabel', 'newPin', 'secretInput'] : ['identitySel', 'deviceLabel', 'newPin']), setup.inputs);
   ok('  the explanation is behind "What is the owner secret?", closed', setup.whyClosed && !setup.secretExplained, setup);
   ok('  no paragraph to read before connecting', setup.longProse.length === 0, setup.longProse);
   await chrome.screenshot('field-ready-1-setup-375');
   /* A PIN typed into the secret box is still caught before the server. */
+  if (!firstPhone) await js(`(function(){ var t=document.getElementById('bootstrapToggle'); if (t && !t.hidden) t.click(); return 1; })()`);
   await js(`(function(){ document.getElementById('newPin').value='3131'; document.getElementById('secretInput').value='3131'; document.getElementById('enrollBtn').click(); return 1; })()`);
   ok('  a PIN in the secret box is explained, not sent', await waitFor(`!document.getElementById('enrollErr').hidden && /looks like a PIN/.test(document.getElementById('enrollErr').textContent)`, 5000));
   await js(`(function(){ document.getElementById('deviceLabel').value='ZZ Field phone'; document.getElementById('secretInput').value=${JSON.stringify(ADMIN)}; document.getElementById('enrollBtn').click(); return 1; })()`);
@@ -119,34 +125,39 @@ try {
   const [DAY, SENT_DAY] = await emptyDays((p) => api(p).then((r) => r.data), { seed: 8501, count: 2 });
   const stamp = String(Date.now()).slice(-5);
   const day = await seedProductionDay(api, { date: DAY, scenario: 'four', stamp });
-  /* Four drivers of this fixture become the first wave, as the owner named four. */
-  for (const id of day.drivers.slice(0, 4)) await api('/api/operator/roster', { body: { driver_id: id, preferred_group: true } });
+  /* Four drivers of this fixture become the first wave, as the owner named four.
+     Drivers 5-8: first-wave membership is outreach order and needs no truck. That
+     leaves driver 2 (a truck, a phone, READY, nobody asked) as a driver who could
+     drive and is NOT in the first wave, which is who the one-tap rule is about. */
+  const WAVE = day.drivers.slice(4, 8);
+  const UNASKED = day.drivers[1];
+  for (const id of WAVE) await api('/api/operator/roster', { body: { driver_id: id, preferred_group: true } });
   await click('.tab[data-screen="today"]'); await wait(1200);
   if (!(await click('[data-act="stage-go"]'))) await click('[data-act="go-routes"]');
   await waitFor(`document.getElementById('routeDate')`, 15000);
   await js(`(function(){var d=document.getElementById('routeDate');d.value=${JSON.stringify(DAY)};d.dispatchEvent(new Event('change',{bubbles:true}));return 1;})()`);
   ok('the day loads', await waitFor(`document.getElementById('planRegion') && document.getElementById('planRegion').getAttribute('data-for-date') === ${JSON.stringify(DAY)} && !!document.querySelector('#wsPlan .plan-driver, #wsPlan .plan-big') && /First wave/.test((document.getElementById('wsAvail')||{}).textContent||'')`, 30000));
   const region = await js(`(document.getElementById('wsAvail')||{}).textContent||''`);
-  ok('  the availability region says how the first wave answered', /First wave: \d of 4 said yes/.test(region), region.slice(0, 160));
+  ok('  the availability region says how the first wave answered', /First wave: \d+ of \d+ said yes/.test(region), region.slice(0, 160));
   await click('[data-act="open-availability"]');
   ok('  UPDATE AVAILABILITY opens the sheet', await waitFor(`document.querySelector('#opSheet [data-act="avail-set"]')`, 10000));
   const sheet = JSON.parse(await js(`(function(){
     var s = document.querySelector('#opSheet .sheet'); var t = s.innerText;
     var h = [].slice.call(s.querySelectorAll('.avl-wave-h')).map(function (x) { return x.textContent.trim(); });
-    var more = [].slice.call(s.querySelectorAll('details.blockeddrivers')).find(function (x) { return /^ASK MORE DRIVERS/.test(x.querySelector('summary').textContent.trim()); }) || null;
     var firstRows = []; var n = s.querySelector('.avl-wave-h');
     while (n && (n = n.nextElementSibling) && n.classList.contains('rowcard')) firstRows.push(n);
-    return JSON.stringify({ headings: h, firstRows: firstRows.length, moreClosed: !!more && !more.open,
-      moreSays: more ? more.querySelector('summary').textContent.trim() : '',
-      saidNo: (function () { var d = [].slice.call(s.querySelectorAll('details.blockeddrivers')).find(function (x) { return /^SAID NO \\(\\d+\\)$/.test(x.querySelector('summary').textContent.trim()); });
-        return d ? { closed: !d.open, rows: d.querySelectorAll('.rowcard').length } : null; })(),
+    var mine = ${JSON.stringify(WAVE)};
+    var unasked = ${JSON.stringify(UNASKED)};
+    var inWave = mine.filter(function (id) { return firstRows.some(function (r) { return !!r.querySelector('[data-driver="' + id + '"]'); }); }).length;
+    var yesBtn = s.querySelector('[data-act="avail-set"][data-response="YES"][data-driver="' + unasked + '"]');
+    return JSON.stringify({ headings: h, firstRows: firstRows.length, inWave: inWave,
+      unaskedOneTap: !!yesBtn && !yesBtn.closest('details:not([open])'),
       thisDayOnce: (t.match(/THIS day only/g) || []).length, isoDate: /\\d{4}-\\d{2}-\\d{2}/.test(s.querySelector('h2, .sheet-title, h3') ? s.innerText.split('\\n')[0] : ''),
       measured: /Juniors measured/.test(t) });
   })()`));
   ok('  the first heading is the first wave', sheet.headings[0] === 'First wave · ask these first', sheet);
-  ok('  with the four first-wave drivers under it', sheet.firstRows === 4, sheet);
-  ok('  everyone else is behind ASK MORE DRIVERS, closed', sheet.moreClosed && /^ASK MORE DRIVERS \(\d+\)$/.test(sheet.moreSays), sheet);
-  ok('  drivers outside the first wave who said no are behind SAID NO, closed', !!sheet.saidNo && sheet.saidNo.closed && sheet.saidNo.rows > 0, sheet.saidNo);
+  ok('  with this run\'s four first-wave drivers under it', sheet.inWave === 4 && sheet.firstRows >= 4, sheet);
+  ok('  a driver nobody has asked is still one tap from YES, nothing to expand', sheet.unaskedOneTap, sheet);
   ok('  "THIS day only" is said once', sheet.thisDayOnce === 1, sheet);
   ok('  the title names the day in words', !sheet.isoDate, sheet);
   ok('  no model language ("Juniors measured")', !sheet.measured, sheet);
