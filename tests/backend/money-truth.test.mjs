@@ -306,6 +306,19 @@ console.log('\n== the tracker matcher never guesses (pure, no server) ==');
     { row_ordinal: 3, name: 'Kim Other 4412', date: '2031-03-01', order: 'Junior', due: '295', paid: '295' }
   ]);
   eq('  a shared number alone never makes two names one person', [numberOnly.plan[0].action, numberOnly.plan[0].existing_tracker_row], ['ADD', null]);
+  /* 5.0H.84 field case: one customer, a paid order and a later $0 make-good; the
+     paid order's row spells the first name differently. Neither row may be
+     claimed by the other delivery, and no correct date may be "corrected". */
+  const sameCustomer = planTracker([
+    { ...intent('p1', 'Pat Fake Rivers', 59000), business_date: '2031-03-01', order_text: '2x JUNIOR', paid_cents: 59000 },
+    { ...intent('p2', 'Pat Fake Rivers', 0), business_date: '2031-03-08', order_text: '1x CUSTOM@220', paid_cents: null, complimentary: true }
+  ], [
+    { row_ordinal: 1, name: 'Patt Fake Rivers', date: '2031-03-01', order: '2 x Jr', due: '590', paid: '590' },
+    { row_ordinal: 2, name: 'Pat Fake Rivers', date: '2031-03-08', order: 'Custom make-good - 220 pieces', due: '0', paid: '0' }
+  ]);
+  eq('  one customer\'s paid order and make-good each keep their own row (Due and date before spelling)',
+    sameCustomer.plan.map((p) => [p.order_id, p.existing_tracker_row, p.action, p.corrections.length]),
+    [['p1', 1, 'NO_CHANGE', 0], ['p2', 2, 'NO_CHANGE', 0]]);
 }
 
 console.log('\n== ownership: none of this is Lyle\'s ==');

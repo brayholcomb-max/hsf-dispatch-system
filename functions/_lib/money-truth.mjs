@@ -578,14 +578,19 @@ export function planTracker(intents, trackerRows, { fallbackYear = null, from = 
         corrections: [], asks: [], issues: ['HSF has not confirmed this delivery yet'], would_write: null });
       continue;
     }
-    /* Best name, then the row whose Due is this charge, then the nearest date.
-       Two rows that still fit equally are never guessed between. */
+    /* THE ROW THAT IS THIS DELIVERY: its Due first, then its date, then the name
+       (5.0H.84). A name alone ranked first used to cross one customer's two
+       deliveries: the $590 order matched the $0 make-good row (spelled exactly
+       as HSF spells the name) instead of its own row (spelled a little
+       differently), and the helper proposed swapping two correct dates. A
+       person's spelling varies; the money and the day are what identify a
+       delivery. Two rows that still fit equally are never guessed between. */
     let match = null, ambiguous = false;
     const scored = rows.filter((t) => !t.used && t.date && it.business_date &&
         nameScore(t.name, it.name) >= 0.5 && Math.abs(dayNum(t.date) - dayNum(it.business_date)) <= 10)
       .map((t) => ({ t, s: nameScore(t.name, it.name), dueOk: t.due === due,
         gap: Math.abs(dayNum(t.date) - dayNum(it.business_date)) }))
-      .sort((a, b) => (b.s - a.s) || (Number(b.dueOk) - Number(a.dueOk)) || (a.gap - b.gap));
+      .sort((a, b) => (Number(b.dueOk) - Number(a.dueOk)) || (a.gap - b.gap) || (b.s - a.s));
     if (scored.length) {
       const [best, next] = scored;
       if (next && next.s === best.s && next.dueOk === best.dueOk && next.gap === best.gap) ambiguous = true;
