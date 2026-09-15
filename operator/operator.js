@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.84';
+  var OPERATOR_BUILD = 'Operator 5.0H.85';
 
   var state = {
     screen: 'today',
@@ -433,10 +433,9 @@
              approved with the owner's already-configured admin secret, run
              once as an audited command — nothing is minted, texted, displayed
              or typed as a short code. */
-          el('bootstrapWhy').innerHTML = '<strong>First phone.</strong> ' +
-            'No Operator phone is connected yet, so this one is approved with the ' +
-            'owner secret. Every phone after it is approved from a phone that is ' +
-            'already connected.';
+          el('bootstrapWhy').textContent = 'This is the first Operator phone, so it is ' +
+            'connected with the owner secret. Every phone after it is approved from a ' +
+            'phone that is already connected.';
         }
       })
       .catch(function () {
@@ -445,8 +444,8 @@
         el('approveOnceBox').hidden = true;
         el('bootstrapBox').hidden = false;
         el('bootstrapToggle').hidden = true;
-        el('bootstrapWhy').innerHTML = '<strong>Could not reach the server.</strong> ' +
-          'Try again with a connection. Approving a phone needs the server.';
+        el('bootstrapWhy').textContent = 'Could not reach the server. Connecting a phone ' +
+          'needs a connection; try again when you have one.';
       });
   }
 
@@ -594,7 +593,7 @@
             /* The owner secret is never stored — only the device token is. */
             state.token = res.d.device_token;
             state.identity = res.d.identity;
-            toast('This device is registered as ' + res.d.identity + '. From now on it just asks for your PIN.');
+            toast('This phone is connected. From now on it just asks for your PIN.');
             showApp();
           });
         })
@@ -728,7 +727,52 @@
      about this screen — no token, no customer, no order. */
   window.__hsfDisplayInfo = function () { return displayInfo(); };
 
-  window.addEventListener('online', function () { state.online = true; if (state.token) render(); });
+  window.addEventListener('online', function () {
+    state.online = true;
+    if (!state.token) return;
+    if (dayOnScreen()) autoRefreshDay('the phone reconnected'); else render();
+  });
+
+  /* THE DAY KEEPS ITSELF CURRENT (5.0H.85). Lyle should not have to know when
+     to press Refresh. When the app comes back into view, or the phone gets its
+     connection back, the day screen reloads its two answers quietly. Never while
+     a sheet is open or a field has the keyboard (that is somebody in the middle
+     of something), never more than once every 20 seconds, and the scroll
+     position is put back if the repaint moved it. No polling. */
+  var lastAutoRefreshAt = 0;
+  /* When Lyle last touched, scrolled or typed. A refresh may only put the page
+     back if it moved by itself (a repaint that briefly shortened the page), never
+     if Lyle moved it: restoring against a finger is exactly the shaky scroll the
+     field recording showed. Passive listeners, so scrolling is never delayed. */
+  var lastUserInputAt = 0;
+  ['touchstart', 'touchmove', 'wheel', 'pointerdown', 'keydown'].forEach(function (evt) {
+    window.addEventListener(evt, function () { lastUserInputAt = Date.now(); }, { passive: true, capture: true });
+  });
+  function dayOnScreen() {
+    return !!el('planRegion') || !!el('reviewRoutes');
+  }
+  function autoRefreshDay(why) {
+    if (!state.token || !dayOnScreen()) return false;
+    if (document.getElementById('opSheet')) return false;
+    var a = document.activeElement;
+    if (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) return false;
+    if (Date.now() - lastAutoRefreshAt < 20000) return false;
+    lastAutoRefreshAt = Date.now();
+    state.autoRefreshCount = (state.autoRefreshCount || 0) + 1;
+    var y = window.scrollY, startedAt = Date.now();
+    refreshDay(why);
+    setTimeout(function () {
+      var touchedSince = lastUserInputAt >= startedAt;
+      var pushedUp = window.scrollY < y - 2;
+      var roomToGoBack = document.documentElement.scrollHeight >= y + window.innerHeight;
+      if (!touchedSince && pushedUp && roomToGoBack) window.scrollTo(0, y);
+    }, 1500);
+    return true;
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') autoRefreshDay('came back to the app');
+  });
+  window.__hsfAutoRefresh = function (why) { lastAutoRefreshAt = 0; return autoRefreshDay(why || 'test'); };
   window.addEventListener('offline', function () { state.online = false; if (state.token) render(); });
 
   document.getElementById('tabs').addEventListener('click', function (e) {
@@ -2587,9 +2631,12 @@
           '← Today</button>' +
         '<h1 class="dayhead-title" id="dayTitle">' + esc(satDateWords(state.routeDate)) + '</h1>' +
         '<div class="dayhead-tools">' +
+          /* 5.0H.85: the day changes itself (after every save, when the app comes
+             back into view, when the phone reconnects). Refresh is the fallback,
+             so it is a quiet link beside the day, not a button the size of a plan. */
           '<label class="dayhead-date"><span class="sr">Delivery day</span>' +
             '<input type="date" id="routeDate" value="' + esc(state.routeDate) + '"></label>' +
-          '<button type="button" class="btn btn--quiet btn--sm" id="reload">Refresh</button>' +
+          '<button type="button" class="dayhead-refresh" id="reload">Refresh</button>' +
         '</div>' +
       '</div>' +
       '<section class="card wsp wsp--avail" id="availRegion" aria-labelledby="availH">' +
@@ -2863,7 +2910,16 @@
         '<span class="avl-until">YES' + esc(when) + '</span>' +
         (d.needs_truck_choice ? ' <span class="pill pill--warn">pick a truck</span>' : '') + '</li>';
     }).join('');
-    host.innerHTML =
+    /* THE FIRST WAVE, FIRST (5.0H.85). Who Lyle asks first; outreach order, never
+       an assignment. Only shown when the roster has one. */
+    var wave = ((m.board && m.board.drivers) || []).filter(function (d) { return d.preferred_group; });
+    var waveYes = wave.filter(function (d) { return d.availability === 'YES'; }).length;
+    var waveOpen = wave.filter(function (d) { return d.availability !== 'YES' && d.availability !== 'NO'; }).length;
+    var waveLine = wave.length
+      ? '<p class="avl-wave">First wave: ' + waveYes + ' of ' + wave.length + ' said yes' +
+          (waveOpen ? ' · ' + waveOpen + ' still to answer' : '') + '</p>'
+      : '';
+    host.innerHTML = waveLine +
       (yes ? '<ul class="avl-list">' + yes + '</ul>' : '<p class="avl-none">Nobody has said yes yet.</p>') +
       '<p class="avl-counts">' + m.yes.length + ' yes · ' + m.no.length + ' no' +
         (m.waiting.length ? ' · ' + m.waiting.length + ' waiting for a reply' : '') +
@@ -2929,7 +2985,11 @@
               ' HSF has the change worked out. Nothing moves until you send it.</div>' +
             wsBtn({ act: 'plan-repair', key: 'repair', label: 'UPDATE PLAN' }, m.primary)
           : '') +
-        wsBtn({ act: 'open-review', key: 'view', label: 'VIEW ROUTE' }, m.primary);
+        wsBtn({ act: 'open-review', key: 'view', label: 'VIEW ROUTE' }, m.primary) +
+        /* THE FALLBACK, WHERE IT IS NEEDED (5.0H.85): the moment the day is sent is
+           the moment the paper copy exists. One quiet tap, not a hunt through MORE. */
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" data-id="packet" ' +
+          'data-date="' + esc(m.date) + '">PRINT SATURDAY</button>';
       return;
     }
 
@@ -4338,7 +4398,12 @@
      An empty list renders nothing — a reassuring "all inputs present" banner on
      a day that happens to have no orders would be its own kind of lie. */
   function missingInputsHtml(items) {
-    if (!items || !items.length) return '';
+    /* 5.0H.85: A NOTICE WITH NOTHING TO DO IS NOT SHOWN TO LYLE. "N address(es)
+       have never been checked on a map. Nothing to fix today" appeared on every
+       review because geocoding is not switched on. It stays in the plan for
+       diagnostics; the review screen keeps only what somebody can act on. */
+    items = (items || []).filter(function (m) { return m && m.kind !== 'UNVERIFIED_LOCATION'; });
+    if (!items.length) return '';
     var order = { HIGH: 0, MEDIUM: 1, LOW: 2 };
     return '<div class="card" style="margin:12px 0 0">' +
       '<h3>What this plan did not know</h3>' +
@@ -5221,7 +5286,7 @@
     var board = state.board;
     if (!board) return toast('Load the day first');
     openSheet({
-      title: 'Who is driving on ' + board.delivery_date + '?',
+      title: 'Who is driving ' + satDateWords(board.delivery_date) + '?',
       subtitle: 'One tap each. This changes THIS day only.',
       okLabel: null,
       body: availabilityHtml(board)
@@ -5288,11 +5353,8 @@
       return '<div class="rowcard">' +
         '<div class="rowcard-main"><strong>' + esc(d.driver_name) + '</strong> ' +
           pill(d.availability) +
-          '<div class="sub">' +
-            esc(d.capacity_juniors
-              ? d.capacity_juniors + ' Juniors measured'
-              : 'Truck not measured') +
-          '</div>' +
+          /* Only the truck fact somebody has to act on (5.0H.85). */
+          (d.capacity_juniors ? '' : '<div class="sub">Truck not measured</div>') +
         '</div>' +
         '<div class="rowcard-actions">' +
           btn(d, 'YES', 'CAN DRIVE', 'btn--ok') +
@@ -5311,9 +5373,44 @@
       '</div>';
     };
 
-    return '<p class="sub">This changes THIS day only. Next Saturday is a ' +
-        'separate question.</p>' +
-      '<div class="rowcard-actions">' +
+    /* FIRST WAVE FIRST, EVERYONE ELSE ONE TAP AWAY (5.0H.85). When the roster
+       names a first wave, those drivers are the list, with anybody else who has
+       already answered or is carrying work. The rest of the roster sits behind
+       ASK MORE DRIVERS instead of competing at equal size. A roster with no
+       first wave keeps the list above. */
+    var wave = rows.filter(function (d) { return d.preferred_group; });
+    if (wave.length) {
+      /* Somebody outside the first wave who said yes, or is already carrying work,
+         matters to Saturday and stays in view. Somebody who said no does not need
+         three buttons on the screen; they are one tap away. */
+      var others = rows.filter(function (d) {
+        return !d.preferred_group && (d.availability === 'YES' || d.assigned_stops > 0);
+      });
+      var saidNo = rows.filter(function (d) {
+        return !d.preferred_group && d.availability === 'NO' && !(d.assigned_stops > 0);
+      });
+      var more = rows.filter(function (d) {
+        return wave.indexOf(d) === -1 && others.indexOf(d) === -1 && saidNo.indexOf(d) === -1;
+      });
+      return '<h3 class="avl-wave-h">First wave · ask these first</h3>' +
+        wave.map(oneRow).join('') +
+        (others.length ? '<h3 class="avl-wave-h">Also available</h3>' + others.map(oneRow).join('') : '') +
+        (saidNo.length
+          ? '<details class="blockeddrivers"><summary>SAID NO (' + saidNo.length + ')</summary>' +
+              saidNo.map(oneRow).join('') + '</details>'
+          : '') +
+        '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="ask-drivers">ASK DRIVERS</button>' +
+        '</div>' +
+        (more.length
+          ? '<details class="blockeddrivers"><summary>ASK MORE DRIVERS (' + more.length + ')</summary>' +
+              more.slice(0, 40).map(oneRow).join('') +
+              (more.length > 40 ? '<p class="sub">and ' + (more.length - 40) + ' more on the roster</p>' : '') +
+            '</details>'
+          : '');
+    }
+
+    return '<div class="rowcard-actions">' +
         '<button type="button" class="btn btn--dark btn--sm" data-act="ask-drivers">' +
           'ASK DRIVERS</button>' +
       '</div>' +
@@ -5942,6 +6039,9 @@
       return api('/operator/fallback-packet?date=' + encodeURIComponent(pd))
         .then(function (r) {
           var b = el('packetBody'); if (b) b.innerHTML = packetHtml(r);
+          /* ONE PRIMARY AT A TIME: once the page is built, PRINT THIS is the thing to do. */
+          var bb = el('packetBuild');
+          if (bb && b && b.querySelector('[data-act="packet-print"]')) bb.className = 'btn btn--quiet btn--sm';
         }).catch(function (err) {
           var b = el('packetBody');
           if (b) b.innerHTML = '<p class="note-inline">Could not build it: ' +
@@ -6104,7 +6204,11 @@
       render();
       return;
     }
-    if (act === 'more-open') { state.screen = 'more:' + id; render(); return; }
+    if (act === 'more-open') {
+      var moreDate = t.getAttribute('data-date');
+      if (moreDate && /^\d{4}-\d{2}-\d{2}$/.test(moreDate)) state.packetDate = moreDate;
+      state.screen = 'more:' + id; render(); return;
+    }
     if (act === 'more-back') { state.screen = 'more'; render(); return; }
     if (act === 'back-routes') { state.screen = 'routes'; render(); return; }
     if (act === 'confirm-driver') {
@@ -6456,7 +6560,11 @@
       out += '</div>';
     });
 
-    out += '<p class="sub packet-foot">Printed from HSF ' + esc(p.generated_at || '') + '. ' +
+    var printedAt = p.generated_at ? new Date(p.generated_at) : null;
+    var printedWords = printedAt && !isNaN(printedAt)
+      ? printedAt.toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+      : '';
+    out += '<p class="sub packet-foot">Printed from HSF ' + esc(printedWords) + '. ' +
       'Anything recorded on paper still has to be entered afterwards — ' +
       'MORE, then RECORD A MANUAL DAY.</p>' +
     '</div>' +
@@ -8340,16 +8448,12 @@
     if (which === 'packet') {
       el('main').innerHTML = head +
         '<section class="card">' +
-          '<p class="sub">Everything a person needs to run Saturday with no app: ' +
-            'who is driving, whose house, in what order, what wood, what they owe ' +
-            'and what they were promised.</p>' +
-          '<p class="note-inline"><strong>Print it on Friday night.</strong> ' +
-            'At the barn on Saturday there is no signal, and a page you meant to ' +
-            'load is a page you do not have.</p>' +
+          /* 5.0H.85: one line. The page itself shows what is on it. */
+          '<p class="sub">The sent day on paper, for when the app is not there. Print it Friday night.</p>' +
           '<label class="fld"><span>Which day</span>' +
             '<input id="packetDate" type="date" value="' +
-              esc(nextSaturday()) + '"></label>' +
-          '<button type="button" class="btn btn--primary btn--big" data-act="packet-load">' +
+              esc(state.packetDate || nextSaturday()) + '"></label>' +
+          '<button type="button" class="btn btn--primary btn--big" id="packetBuild" data-act="packet-load">' +
             'BUILD THE PAGE</button>' +
           '<div id="packetBody"></div>' +
         '</section>';

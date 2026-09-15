@@ -72,11 +72,13 @@
   </section>
 
   <section class="card" id="enrollCard" hidden>
-    <h2>Set up this device</h2>
-    <p class="muted">One time only. After this, opening the app just asks for the PIN.</p>
+    <!-- 5.0H.85: one screen, one job. Who, a name, a PIN, one button. The owner
+         secret appears only for the very first phone, and every explanation of it
+         is one tap away. Element ids are unchanged. -->
+    <h2>Set up this phone</h2>
 
     <label class="field">
-      <span>Who is this device for?</span>
+      <span>Who is using it?</span>
       <select id="identitySel">
         <option value="OPERATOR">Lyle Ashcroft</option>
         <option value="BRAY">Bray Holcomb</option>
@@ -87,41 +89,41 @@
       <input type="text" id="deviceLabel" placeholder="Owner iPhone" autocomplete="off">
     </label>
     <label class="field">
-      <span>Choose the PIN for this device</span>
-      <input type="password" id="newPin" inputmode="numeric" maxlength="8" placeholder="3131"
+      <span>Choose a PIN</span>
+      <input type="password" id="newPin" inputmode="numeric" maxlength="8" placeholder="4 digits"
              style="font-size:24px;letter-spacing:.3em;text-align:center">
     </label>
 
-    <!-- The normal path: someone already trusted approves this phone. -->
+    <!-- The normal path: a phone that is already connected approves this one. -->
     <div id="approveOnceBox" hidden>
-      <button type="button" class="btn btn--primary btn--big" id="requestDeviceBtn">REQUEST DEVICE ACCESS</button>
-      <p class="sub">The other phone that is already set up will get a card asking to approve this one.
-        No code to type.</p>
+      <button type="button" class="btn btn--primary btn--big" id="requestDeviceBtn">CONNECT THIS PHONE</button>
+      <p class="sub">Your other phone will get a card to approve it.</p>
     </div>
 
     <!-- Waiting on a person. -->
     <div id="approveWaitBox" hidden>
       <p class="note-inline"><strong>Waiting for approval.</strong>
-        <span id="approveWaitWho"></span> — this finishes on its own once they tap approve.</p>
+        <span id="approveWaitWho"></span> It finishes by itself once they tap approve.</p>
       <button type="button" class="btn btn--dark" id="requestCheckBtn">CHECK AGAIN NOW</button>
       <button type="button" class="btn btn--quiet btn--sm" id="requestCancelBtn">Start over</button>
     </div>
 
-    <!-- Recovery only: the first phone ever, or nobody left to approve. -->
+    <!-- The first phone ever, or nobody left to approve. -->
     <div id="bootstrapBox" hidden>
-      <p class="note-inline" id="bootstrapWhy"><strong>First phone.</strong>
-        No Operator phone is connected yet, so this one is approved with the owner secret.</p>
-      <p class="sub"><strong>The owner secret is not the PIN.</strong> It is the long secret
-        the owner already holds. The PIN above is what you will type from tomorrow on.
-        There is no short code to ask for, generate or type.</p>
       <label class="field">
         <span>Owner secret</span>
         <input type="password" id="secretInput" autocomplete="off"
-               autocorrect="off" spellcheck="false" placeholder="The long owner secret, not your PIN">
-        <button type="button" class="btn btn--quiet btn--sm" id="showSecretBtn"
-                style="margin-top:6px">Show what I typed</button>
+               autocorrect="off" spellcheck="false" placeholder="The long secret, not your PIN">
       </label>
-      <button type="button" class="btn btn--primary btn--big" id="enrollBtn">REGISTER THIS DEVICE</button>
+      <button type="button" class="btn btn--primary btn--big" id="enrollBtn">CONNECT THIS PHONE</button>
+      <details class="enroll-why">
+        <summary>What is the owner secret?</summary>
+        <p class="sub" id="bootstrapWhy">This is the first Operator phone, so it is connected with the owner
+          secret. Every phone after it is approved from a phone that is already connected.</p>
+        <p class="sub">It is the long secret the owner already holds, not your PIN. After today this phone
+          only asks for the PIN.</p>
+        <button type="button" class="btn btn--quiet btn--sm" id="showSecretBtn">Show what I typed</button>
+      </details>
     </div>
 
     <button type="button" class="btn btn--quiet btn--sm" id="bootstrapToggle" hidden>

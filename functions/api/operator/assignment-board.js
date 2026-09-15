@@ -111,7 +111,7 @@ export const onRequestGet = handler(async (context) => {
 
   /* ---- candidate drivers, with everything that decides eligibility ---- */
   const { results: drivers = [] } = await db.prepare(
-    `SELECT d.id, d.display_name, d.training_status, d.driver_tier, d.created_at,
+    `SELECT d.id, d.display_name, d.training_status, d.driver_tier, d.created_at, d.preferred_group,
             (SELECT response FROM driver_availability a
               WHERE a.driver_id = d.id AND a.delivery_date = ?) AS availability,
             (SELECT requested_start FROM driver_availability a
@@ -323,6 +323,9 @@ export const onRequestGet = handler(async (context) => {
       /* When they joined the roster, so a list of people nobody has asked yet can
          put the newest first — the driver being set up this week (5.0H.81D). */
       created_at: d.created_at || null,
+      /* THE FIRST WAVE (5.0H.85): who Lyle asks first. Outreach order only; it
+         never decides who can be planned or who gets a delivery. */
+      preferred_group: !!d.preferred_group,
       availability,
       /* WHEN THEY SAID THEY CAN WORK (5.0H.81D), so the planning screen can say
          "YES · until 5:45" in the line it already shows, without a second read.
