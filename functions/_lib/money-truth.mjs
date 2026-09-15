@@ -208,6 +208,27 @@ export async function convergeLedger(db, { actor = 'SYSTEM:money-truth', limit =
 
 /* ---------------------------------------------------------------- PAYMENT */
 
+/* A VERIFIED PAYMENT CLOSES THE PROBLEM ABOUT THE PAYMENT (5.0H.84).
+
+   The driver's "Venmo, amount not seen" opens a PAYMENT_UNVERIFIED problem on the
+   stop. The money screen's own verify path closed it (5.0H.21); this path did
+   not, so after the owner confirmed the Sep 5 payment the problem stayed on
+   Bray's list for money that was already verified. Any stated verification
+   answers "unverified"; UNPAID and a mismatch are answered once the charge is
+   received in full. Idempotent, and never a reason for the payment to fail. */
+async function settleStopProblems(db, { stopId, status, source, ts }) {
+  if (!stopId) return 0;
+  const types = status === 'RECEIVED' || status === 'NO_PAYMENT_DUE'
+    ? ['PAYMENT_UNVERIFIED', 'UNPAID', 'PAYMENT_MISMATCH'] : ['PAYMENT_UNVERIFIED'];
+  try {
+    const r = await db.prepare(
+      `UPDATE exceptions SET resolved = 1, resolved_at = ?, resolved_by = 'money-truth', resolution_note = ?
+        WHERE route_stop_id = ? AND resolved = 0 AND type IN (${types.map(() => '?').join(',')})`
+    ).bind(ts, 'Payment verified (' + String(source).toUpperCase() + ').', stopId, ...types).run();
+    return (r && r.meta && r.meta.changes) || 0;
+  } catch { return 0; }
+}
+
 /* A stated payment fact for one order's charge. Due, received, money handed
    over, tip and unexplained overpayment are kept apart; the change and its
    history commit together; the same statement twice changes nothing. */
@@ -251,7 +272,11 @@ export async function recordPaymentTruth(db, {
   };
   const same = (a, b) => (a === null || a === undefined ? null : String(a)) === (b === null || b === undefined ? null : String(b));
   const changed = Object.keys(next).filter((k) => !same(entry[k], next[k]));
-  if (!changed.length) return { ok: true, changed: false, entry_id: entry.id, source_key: entry.source_key || key, status: entry.status };
+  if (!changed.length) {
+    /* Saying it again still closes a problem an earlier write left open. */
+    await settleStopProblems(db, { stopId: entry.route_stop_id, status: entry.status, source, ts: nowIso() });
+    return { ok: true, changed: false, entry_id: entry.id, source_key: entry.source_key || key, status: entry.status };
+  }
 
   const ts = nowIso();
   const who = actor || 'OPERATOR';
@@ -298,6 +323,7 @@ export async function recordPaymentTruth(db, {
     await discharge(db, { type: 'VERIFY_PAYMENT', entityType: 'revenue_entry', entityId: entry.id,
       by: who, evidence: 'money-truth:' + String(source).toUpperCase() });
   } catch { /* the payment is recorded either way */ }
+  await settleStopProblems(db, { stopId: entry.route_stop_id, status: next.status, source, ts });
   await audit(db, { actorType: 'OPERATOR', actorId: who, action: 'PAYMENT_TRUTH_RECORDED',
     entityType: 'revenue_entry', entityId: entry.id,
     before: Object.fromEntries(changed.map((k) => [k, entry[k]])),

@@ -118,6 +118,9 @@ const dueV = Number(sql(`SELECT amount_cents FROM revenue_entries WHERE source_k
 const dueK = Number(sql(`SELECT amount_cents FROM revenue_entries WHERE source_key = ${lit(key(K))}`));
 ok('both charges exist, reported but not received', dueV > 0 && dueK > 0 &&
   /\|0\|AWAITING_CONFIRMATION\|/.test(ledger(V)) && /\|0\|AWAITING_CONFIRMATION\|/.test(ledger(K)), [ledger(V), ledger(K)]);
+const stopV = (stops.find((x) => x.order === V) || {}).id;
+const openProblem = () => sql(`SELECT COUNT(*) FROM exceptions WHERE route_stop_id = ${lit(stopV)} AND resolved = 0 AND type = 'PAYMENT_UNVERIFIED'`);
+eq('the driver\'s "Venmo, amount not seen" opened a payment-unverified problem', openProblem(), '1');
 const rV = await verify(V, dueV, 'Owner confirmed paid in full');
 const rK = await verify(K, dueK, 'Owner confirmed paid in full');
 eq('the owner\'s confirmation is recorded for both', [rV.status, rK.status], [200, 200], [rV.data, rK.data]);
@@ -126,6 +129,12 @@ eq('  received equals the charge, the driver\'s VENMO kept, source OWNER_CONFIRM
 eq('  and CASH kept on the other', ledger(K), '1|' + dueK + '|' + dueK + '|RECEIVED|CASH|OWNER_CONFIRMED');
 const again = await verify(V, dueV, 'Owner confirmed paid in full');
 eq('saying it twice changes nothing', [again.status, again.data && again.data.changed], [200, false]);
+eq('  the verified payment closed the payment-unverified problem', openProblem(), '0');
+eq('  with a note saying how',
+  sql(`SELECT resolution_note FROM exceptions WHERE route_stop_id = ${lit(stopV)} AND type = 'PAYMENT_UNVERIFIED'`), 'Payment verified (OWNER_CONFIRMED).');
+sql(`UPDATE exceptions SET resolved = 0, resolved_at = NULL WHERE route_stop_id = ${lit(stopV)} AND type = 'PAYMENT_UNVERIFIED'`);
+await verify(V, dueV, 'Owner confirmed paid in full');
+eq('  a problem left open by an earlier build is closed by saying it again (the Sep 5 case)', openProblem(), '0');
 eq('  still one money line each', [ledger(V).split('|')[0], ledger(K).split('|')[0]], ['1', '1']);
 eq('  and the change is in the history with who and why',
   sql(`SELECT COUNT(*) || '|' || MIN(source) || '|' || MIN(reason) FROM economic_corrections
