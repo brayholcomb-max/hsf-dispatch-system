@@ -5385,7 +5385,12 @@
     var wave = rows.filter(function (d) { return d.preferred_group; });
     if (wave.length) {
       var nonWave = function (list) { return list.filter(function (d) { return !d.preferred_group; }); };
-      var inPlayOthers = nonWave(answered).concat(nonWave(could).slice(0, Math.max(0, 40 - nonWave(answered).length)));
+      /* THE LIST STILL STOPS AT FORTY ROWS, first wave included (gate round 1,
+         second attempt: the first wave came on top of forty, and the sheet showed
+         fifty). The first wave and anybody who has answered are always shown;
+         drivers nobody has asked fill the rest, newest first. */
+      var inPlayOthers = nonWave(answered).concat(
+        nonWave(could).slice(0, Math.max(0, 40 - wave.length - nonWave(answered).length)));
       var restOthers = rows.filter(function (d) { return !d.preferred_group && inPlayOthers.indexOf(d) === -1; });
       return '<h3 class="avl-wave-h">First wave · ask these first</h3>' +
         wave.map(oneRow).join('') +
