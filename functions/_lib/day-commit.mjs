@@ -45,6 +45,7 @@ import { packLoads } from './loads.mjs';
 import { deriveBarnEvents } from './optimizer/vendor/optimizer/count.ts';
 import { piecesFor } from './physical-load.mjs';
 import { isWorked, isCanceled, workEventCountSql } from './worked.mjs';
+import { unpricedOrders } from './order-readiness.mjs';
 import { checkCommitments, OPERATING_DAY_START, OPERATING_DAY_END } from './commitments.mjs';
 import { validateDeliveryWindow } from './delivery-window.mjs';
 import { getActiveStandards, priceStop } from './standards.mjs';
@@ -676,6 +677,17 @@ export async function preflight(db, { date, assignments, manual = false }) {
           'more than it pays.',
         action: 'Open the LONG-DISTANCE PRICE REQUIRED card on TODAY: send the ' +
           'customer the fee, or waive it with a reason.' });
+    }
+
+    /* A DELIVERY NOBODY HAS SIZED OR PRICED IS NOT READY TO SEND (Saturday hotfix, 2026-09-16).
+       A custom order with no piece count reached the route at a made-up size and $0 due, and the
+       Driver app shows $0 as NO PAYMENT DUE. The Saturday preflight now says so before the button;
+       this is the same definition asked again at the last gate, so the screen and the send agree. */
+    for (const u of await unpricedOrders(db, date, { orderIds: mine.map((o) => o.id) })) {
+      problems.push({ kind: 'ORDER_NOT_PRICED',
+        order_id: u.order_id, customer_name: u.customer_name, driver_id: a.driver_id,
+        what: u.customer_name + ': ' + u.says,
+        action: u.do_this });
     }
 
     /* SAID OUT LOUD, NEVER SILENTLY ASSUMED. A day planned while the map was

@@ -18,6 +18,7 @@ import { preflightFrom } from '../../_lib/saturday-preflight.mjs';
 import { phonesNotReady } from '../../_lib/phone-readiness.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import { customerMessagesDue } from '../../_lib/messages.mjs';
+import { unpricedOrders, statedWindowConflicts } from '../../_lib/order-readiness.mjs';
 
 export const onRequestGet = handler(async (context) => {
   const { denied } = await requireOperator(context); if (denied) return denied;
@@ -52,6 +53,20 @@ export const onRequestGet = handler(async (context) => {
     plan = pd && pd.plan;
   } catch { plan = null; }
 
+  /* SATURDAY HOTFIX: what the plan cannot see for itself. A read that fails is reported as
+     nothing found rather than taking the card down — but the approval gate asks again. */
+  let unpriced = [], windowConflicts = [];
+  try { unpriced = await unpricedOrders(db, date); } catch { unpriced = []; }
+  try {
+    const ids = ((plan && plan.assignments) || []).flatMap((x) => (x.stops || []).map((st) => st.order_id));
+    if (ids.length) {
+      const { results: ords = [] } = await db.prepare(
+        `SELECT id, customer_name, time_window, time_commitment FROM orders
+          WHERE id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all();
+      windowConflicts = statedWindowConflicts(plan.assignments, new Map(ords.map((o) => [o.id, o])));
+    }
+  } catch { windowConflicts = []; }
+
   /* Phone trouble is Bray's, and it is a warning here rather than a task —
      Lyle is told the driver's app needs attention, never how to fix it. */
   let phones = [];
@@ -78,6 +93,8 @@ export const onRequestGet = handler(async (context) => {
       plan,
       routes: Number((routes && routes.routes) || 0),
       approvedRoutes: Number((routes && routes.approved) || 0),
+      unpriced,
+      windowConflicts,
       availabilityRows: rows,
       phoneExceptions: phones.map((p) => ({ headline: p.headline })),
       textsOwed

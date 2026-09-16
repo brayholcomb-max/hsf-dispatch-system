@@ -69,7 +69,8 @@ const hhmm24 = (mins) => Number.isFinite(mins)
 
 export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers,
                                 plan, routes, approvedRoutes, availabilityRows,
-                                phoneExceptions, textsOwed } = {}) {
+                                phoneExceptions, textsOwed,
+                                unpriced = [], windowConflicts = [] } = {}) {
   const blockers = [], warnings = [];
   const assignments = (plan && plan.assignments) || [];
   const a = assignments[0] || null;
@@ -84,6 +85,9 @@ export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers
     sales: Number(sales || 0),
     make_goods: Number(makeGoods || 0),
     drivers_available: Number(availableDrivers || 0),
+    /* Deliveries nobody has sized or priced yet. Counted apart from "paid" so a $0 that is
+       really "not priced" never reads as free (Saturday hotfix). */
+    not_priced: (unpriced || []).length,
     paid_minutes: paidMinutes || null,
     starts_at: a ? a.starts_at_barn : null,
     finishes_at: a ? a.finishes : null,
@@ -126,6 +130,23 @@ export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers
     blockers.push({ code: 'UNASSIGNED',
       says: unassigned + (unassigned === 1 ? ' delivery has' : ' deliveries have') +
             ' nobody to take ' + (unassigned === 1 ? 'it' : 'them') + '.' });
+  }
+  /* SATURDAY HOTFIX (2026-09-16). Two facts the plan cannot see for itself. Each is a
+     blocker, because either one sends a driver out with something wrong: a stop with nothing
+     to collect from a paying customer, or a customer met outside the time they asked for. */
+  const np = (unpriced || []).length;
+  if (np) {
+    blockers.push({ code: 'ORDER_NOT_PRICED', count: np, order_ids: unpriced.map((u) => u.order_id),
+      says: np === 1 ? unpriced[0].says
+        : np + ' deliveries have no price or size yet, so the driver would not know what to load or collect.',
+      do_this: unpriced[0].do_this });
+  }
+  const wc = (windowConflicts || []).length;
+  if (wc) {
+    blockers.push({ code: 'CUSTOMER_TIME_NOT_KEPT', count: wc, order_ids: windowConflicts.map((w) => w.order_id),
+      says: wc === 1 ? windowConflicts[0].says
+        : wc + ' customers would be reached outside the time they asked for.',
+      do_this: windowConflicts[0].do_this });
   }
   if (violations) {
     blockers.push({ code: 'WINDOW_VIOLATION',
@@ -187,8 +208,15 @@ export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers
         blockers[0].says + ' Nobody who said yes has room for it.',
         { label: 'SEE WHO COULD TAKE IT', act: 'go-contingency' });
     }
+    const first = blockers[0];
+    const also = blockers.length > 1 ? ' (' + (blockers.length - 1) + ' more to sort out.)' : '';
+    if (first.code === 'ORDER_NOT_PRICED' || first.code === 'CUSTOMER_TIME_NOT_KEPT') {
+      return answer('BLOCKED', 'Saturday cannot be sent yet.',
+        first.says + ' ' + first.do_this + also,
+        { label: 'OPEN THE ORDER', act: 'order-edit', id: first.order_ids[0], date });
+    }
     return answer('BLOCKED', 'Saturday cannot be sent yet.',
-      blockers[0].says, { label: 'OPEN SATURDAY', act: 'go-routes' });
+      first.says + also, { label: 'OPEN SATURDAY', act: 'go-routes' });
   }
 
   /* ---- warnings, which never stop a Saturday ---- */
@@ -213,6 +241,7 @@ export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers
   const owed = textsKnown ? Number(textsOwed) : 0;
   const dayLine = deliveries(shape.deliveries) + ' · ' + shape.sales + ' paid' +
     (shape.make_goods ? ' and ' + shape.make_goods + ' make-good' : '') +
+    (shape.not_priced ? ' · ' + shape.not_priced + ' not priced yet' : '') +
     ' · ' + shape.starts_at + ' to ' + shape.finishes_at + '.';
 
   /* SATURDAY NEEDS N THINGS, OR SATURDAY IS READY TONIGHT (5.0H.79G).
