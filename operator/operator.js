@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.85.1';
+  var OPERATOR_BUILD = 'Operator 5.0H.85.2';
 
   var state = {
     screen: 'today',
@@ -1948,6 +1948,26 @@
      to the additive base — a browser adding up per-package prices would quote
      a different figure from the one an approval stamps. */
 
+  /* PRICING CODES ARE HSF'S, NOT LYLE'S (custom-order hotfix, 2026-09-16). The order sheet
+     printed CUSTOM_FORMULA under a $0.00 that was never going to be the price. Said in words,
+     and anything unrecognised says nothing rather than a code. */
+  var PRICE_BASIS_WORDS = {
+    STANDARD: 'Standard package price',
+    ADDITIVE_ITEMS: 'Packages added together',
+    CUSTOM_FORMULA: 'Custom price, worked out from the piece count',
+    ORDER_TOTAL_OVERRIDE: 'Price set by hand',
+    'EXPLICIT OVERRIDE': 'Price set by hand'
+  };
+  function priceBasisWords(code) { return PRICE_BASIS_WORDS[String(code || '')] || ''; }
+
+  /* An order with a CUSTOM line and no piece count has no price yet, whatever $0 says. */
+  function customLineUncounted(items) {
+    return (items || []).some(function (i) {
+      return String(i.package || '').toUpperCase() === 'CUSTOM' &&
+        !(Number(i.custom_pieces) > 0);
+    });
+  }
+
   function LineEditor(root, initialItems, opts) {
     opts = opts || {};
     var self = {};
@@ -2073,8 +2093,16 @@
             '<div class="pkgtotal-row pkgtotal-row--due"><span>Customer pays</span><strong>$' +
               esc(r.amount_due_display || '—') + '</strong></div>' +
             '<p class="sub">' + esc(r.summary || '') + ' · ' +
-              esc(String(r.junior_equivalents)) + ' junior-equivalents of load · ' +
-              esc(r.basis || '') + '</p>';
+              esc(String(r.junior_equivalents)) + ' junior-equivalents of load' +
+              (priceBasisWords(r.basis) ? ' · ' + esc(priceBasisWords(r.basis)) : '') + '</p>';
+          /* The header above the form follows the live price, so it never shows a stale $0
+             beside the real figure. */
+          var now = document.getElementById('priceNow');
+          var why = document.getElementById('priceBasis');
+          if (now) now.textContent = '$' + (r.amount_due_display || '—');
+          if (why) why.textContent = priceBasisWords(r.basis);
+          var pbox = document.getElementById('priceBox');
+          if (pbox) pbox.classList.remove('pricebox--unpriced');
         }).catch(function () {
           if (box) box.insertAdjacentHTML('beforeend',
             '<p class="sub">Could not reach the price service — the numbers above may be stale.</p>');
@@ -2148,10 +2176,15 @@
         }).map(function (r) { return { value: r.id, label: r.display_name }; }));
 
       var body =
-        '<div class="pricebox" id="priceBox">' +
-          '<strong id="priceNow">$' + esc(d.pricing.amount_due_display || '—') + '</strong>' +
-          '<span id="priceBasis">' + esc(d.pricing.basis || '') + '</span>' +
-        '</div>' +
+        (customLineUncounted(d.items)
+          ? '<div class="pricebox pricebox--unpriced" id="priceBox">' +
+              '<strong id="priceNow">Not priced yet</strong>' +
+              '<span id="priceBasis">Enter how many pieces below and the price appears.</span>' +
+            '</div>'
+          : '<div class="pricebox" id="priceBox">' +
+              '<strong id="priceNow">$' + esc(d.pricing.amount_due_display || '—') + '</strong>' +
+              '<span id="priceBasis">' + esc(priceBasisWords(d.pricing.basis)) + '</span>' +
+            '</div>') +
         (finished ? '<p class="note-inline"><strong>This job is finished.</strong> ' +
           'Changing it is a correction: the original delivery record is kept and your reason is logged.</p>' : '') +
         fieldHtml('o_name', 'Customer name', o.customer_name) +

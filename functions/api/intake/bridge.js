@@ -100,8 +100,25 @@ export function parseLineItems(raw) {
     if (one) out.push({ package: one[1].toUpperCase(), quantity: 1 });
   }
   /* \bcustom\b, not indexOf('CUSTOM') — the substring test matched the word
-     "customer" and turned ordinary sentences into custom orders. */
-  if (!out.length && /\bcustom\b/i.test(text)) out.push({ package: 'CUSTOM', quantity: 1 });
+     "customer" and turned ordinary sentences into custom orders.
+
+     THE STICK COUNT IS THE ORDER (custom-order hotfix, 2026-09-16). The website writes a custom
+     line as "Custom — ~120 sticks (est. $172.14, subject to change)", or, with no count,
+     "Custom — Fill the space shown on arrival — …". This used to keep only the word Custom, so a
+     customer who named 120 sticks arrived with no piece count, could not be priced, sat at $0 and
+     was routed at a made-up size. The count is read from the number written before "sticks" or
+     "pieces" — never from the price in the same text — and a custom line beside packages is kept
+     too, instead of being dropped because a package line was found first. "Fill the space" has no
+     count and still invents none. */
+  const customAt = text.search(/\bcustom\b/i);
+  if (customAt !== -1) {
+    const tail = text.slice(customAt);
+    const piecesMatch = /~?\s*(\d{1,5})\s*(?:sticks?|pieces?|pcs)\b/i.exec(tail.split('|')[0]);
+    const pieces = piecesMatch ? Number(piecesMatch[1]) : null;
+    out.push(pieces && pieces > 0
+      ? { package: 'CUSTOM', quantity: 1, custom_pieces: pieces }
+      : { package: 'CUSTOM', quantity: 1 });
+  }
   return out;
 }
 

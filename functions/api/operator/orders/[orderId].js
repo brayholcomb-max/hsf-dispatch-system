@@ -63,8 +63,21 @@ export const onRequestGet = handler(async (context) => {
   ).bind(order.id).first();
 
   const pricingView = await priceView(db, order);
+  /* AN ORDER WITH NO LINES STILL SAYS WHAT IT IS (custom-order hotfix, 2026-09-16).
+     A website custom order whose stick count intake could not read was stored with no item
+     lines and package CUSTOM. The order sheet builds its editor from `items`, so it opened with
+     an empty "Choose a package" line: the Operator could type the sticks and SAVE would refuse
+     before anything was sent, because the line had no package. The order's own package is shown
+     as its one line instead — CUSTOM selected, the piece count empty and asked for beside it. */
+  const LEGACY = ['FRESHMAN', 'SOPHOMORE', 'JUNIOR', 'SENIOR', 'CUSTOM'];
+  const legacyPkg = String(order.package || '').toUpperCase();
+  const sheetItems = pricingView.items && pricingView.items.length ? pricingView.items
+    : (LEGACY.includes(legacyPkg)
+      ? [{ package: legacyPkg, quantity: 1,
+           custom_pieces: legacyPkg === 'CUSTOM' && Number(order.custom_pieces) > 0 ? Number(order.custom_pieces) : null }]
+      : []);
   return ok({ order, pricing: pricingView,
-    items: pricingView.items, items_summary: pricingView.items_summary,
+    items: sheetItems, items_summary: pricingView.items_summary,
     sources, changes, assignment: stop || null });
 });
 
