@@ -587,7 +587,12 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
       (x) => x && x.orderIdA && x.orderIdB &&
         stops.some((st) => st.orderId === x.orderIdA) &&
         stops.some((st) => st.orderId === x.orderIdB)),
-    assumptions: a,
+    /* A DRIVER WHO SAID "7:00" STARTS AT 7:00 (S10, 2026-09-18). The engine floors every barn arrival at
+       dayEarliestStartMin (8:00), so a recorded earlier start was silently ignored and an 8:00–9:13 customer
+       could not be reached by anyone. The floor now follows the earliest start a driver actually gave; a driver
+       who gave none still starts no earlier than 8:00, because their availableStart is 8:00. */
+    assumptions: { ...a, dayEarliestStartMin: Math.min(a.dayEarliestStartMin,
+      ...optDrivers.map((d) => d.availableStart).filter((m) => Number.isFinite(m))) },
     weights: weightsFromAssumptions(a)
   };
 }
