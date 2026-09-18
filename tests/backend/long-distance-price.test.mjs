@@ -215,7 +215,11 @@ let farId = null;
   eq('the drive is measured', q.status, 200);
   eq('  and it needs a decision', q.data.state, 'AWAITING_DISTANCE_FEE_APPROVAL');
   eq('  the fee is $35.00', q.data.surcharge_display, '$35.00');
-  eq('  this is quote version 1', q.data.quote_version, 1);
+  /* S11: creation itself now measures every new order (see distance-on-arrival.test.mjs), so this
+     order was already quoted once — UNCHECKED, since `makeOrder` states no road at creation — and
+     this explicit MEASURE with the real road is the SECOND version, not the first. */
+  eq('  this is quote version 2 — creation already measured it once (UNCHECKED, no road stated)',
+     q.data.quote_version, 2);
 
   const o = await readOrder(farId);
   eq('the order says it is waiting', o.distance_state, 'AWAITING_DISTANCE_FEE_APPROVAL');

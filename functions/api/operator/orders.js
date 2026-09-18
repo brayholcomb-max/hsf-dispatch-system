@@ -13,6 +13,7 @@ import { normalizeItems, writeItemStatements, amountStatement, priceItems,
 import { operatorGuard, OPERATOR_ACTOR } from '../../_lib/auth.mjs';
 import { importRawOrder, validateOrderPayload, windowVerdictFor } from '../../_lib/orders.mjs';
 import { raise, raiseStatement } from '../../_lib/obligations.mjs';
+import { quoteNewOrder } from '../../_lib/distance-on-arrival.mjs';
 import { dollarStringFromCents } from '../../_lib/db.mjs';
 import { recoveryPlanning } from '../../_lib/back-office.mjs';
 import { getActiveStandards, getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
@@ -236,6 +237,9 @@ export const onRequestPost = handler(async (context) => {
     result.items = normalized;
     result.pricing = priced;
   }
+
+  /* A NEW order is measured for distance now, not whenever somebody next opens it (S11). */
+  if (result && result.decision === 'NEW') await quoteNewOrder(context.env, db, result.order_id, context.request);
 
   /* ---- AND THE PROMISE POINTS AT THE WORK (5.0H.74) ----------------------
    *

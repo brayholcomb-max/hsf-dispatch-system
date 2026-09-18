@@ -19,6 +19,7 @@
 import { handler, ok, badRequest, unauthorized, requireDb, readJson } from '../../_lib/http.mjs';
 import { nowIso, newId, audit } from '../../_lib/db.mjs';
 import { importRawOrder } from '../../_lib/orders.mjs';
+import { quoteNewOrder } from '../../_lib/distance-on-arrival.mjs';
 import { normalizeItems, priceItems, writeItemStatements, amountStatement, readItems }
   from '../../_lib/order-items.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
@@ -486,6 +487,9 @@ export const onRequestPost = handler(async (context) => {
     if (verdict.decision === 'NEW') imported++;
     else if (verdict.decision === 'AMBIGUOUS') ambiguous++;
     else duplicates++;
+
+    /* A NEW order is measured for distance now, not whenever somebody next opens it (S11). */
+    if (verdict.decision === 'NEW') await quoteNewOrder(context.env, db, verdict.order_id, context.request);
 
     results.push({ row_number: rowNumber, decision: verdict.decision, order_id: verdict.order_id });
   }

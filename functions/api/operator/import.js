@@ -18,6 +18,7 @@
 import { handler, ok, badRequest, readJson } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { importRawOrder } from '../../_lib/orders.mjs';
+import { quoteNewOrder } from '../../_lib/distance-on-arrival.mjs';
 import { centsFromDollarString } from '../../_lib/db.mjs';
 
 /* Header aliases seen in the two real sheets. Matching is case/punctuation
@@ -173,6 +174,8 @@ export const onRequestPost = handler(async (context) => {
       payload.amount_override_reason = 'Submitted website total';
     }
     const res = await importRawOrder(db, payload, { type: 'OPERATOR', id: actor.identity });
+    /* A NEW order is measured for distance now, not whenever somebody next opens it (S11). */
+    if (res.decision === 'NEW') await quoteNewOrder(context.env, db, res.order_id, context.request);
     results.push({ ok: true, customer_name: payload.customer_name, ...res });
   }
 
