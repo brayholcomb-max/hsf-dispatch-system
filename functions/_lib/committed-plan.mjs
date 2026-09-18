@@ -41,6 +41,7 @@
 
 import { itemsSummary } from './order-items.mjs';
 import { reloadChoicesFor } from './reload-points.mjs';
+import { hhmmToMinutes, minutesToHHMM } from './optimizer/adapter.mjs';
 
 /** Human words for a package when the order has no itemised summary. */
 function packageWords(pkg, snapshot) {
@@ -331,7 +332,7 @@ export async function repairSignals(db, date, committed) {
   if (driverIds.length) {
     const marks = driverIds.map(() => '?').join(',');
     const { results = [] } = await db.prepare(
-      `SELECT driver_id, response FROM driver_availability
+      `SELECT driver_id, response, estimated_end, end_is_hard FROM driver_availability
         WHERE delivery_date = ? AND driver_id IN (${marks})`
     ).bind(date, ...driverIds).all().catch(() => ({ results: [] }));
     const said = new Map(results.map((r) => [r.driver_id, r.response]));
@@ -342,6 +343,46 @@ export async function repairSignals(db, date, committed) {
           kind: 'DRIVER_WITHDREW', driver_id: id,
           what: (nameOf.get(id) || 'A driver') + ' can no longer drive this day',
           who: [nameOf.get(id) || id]
+        });
+      }
+    }
+
+    /* A DRIVER WHOSE HOURS TIGHTENED AFTER THE DAY WAS SENT (S12, 2026-09-18).
+     *
+     * `DRIVER_WITHDREW` catches a driver who is no longer coming. It never
+     * caught the case a Saturday actually produced: Warrick Chalmers stayed YES, but
+     * his answer changed from "done around 4" to "must be done by 2:00, hard"
+     * — an hour after his sent route's last stop was still planned to depart.
+     * Nothing here disagreed. `repairSignals` returned `needed: false`, the
+     * Operator screen showed no UPDATE PLAN button, and a route that no longer
+     * fits its own driver's day would have sat there looking fine.
+     *
+     * Checked against the LAST stop's planned departure — not arrival — because
+     * a driver is not done with paid work the moment he knocks; the minutes
+     * that get him back in the truck are still his hard end's problem. A driver
+     * with no stated HARD end is not checked: an ordinary estimate is allowed
+     * to slip, same as it always has, and only a stated hard limit is a promise
+     * this could break. */
+    const endByDriver = new Map(results
+      .filter((r) => r.end_is_hard)
+      .map((r) => [r.driver_id, hhmmToMinutes(r.estimated_end, null)]));
+    if (endByDriver.size) {
+      for (const a of committed.assignments) {
+        const hardEnd = endByDriver.get(a.driver_id);
+        if (hardEnd === null || hardEnd === undefined) continue;
+        const stops = (a.stops || []).filter((s) => String(s.status).toUpperCase() !== 'CANCELED');
+        if (!stops.length) continue;
+        const last = stops[stops.length - 1];
+        const lastMinute = Number.isFinite(last.planned_departure_min) ? last.planned_departure_min
+          : Number.isFinite(last.planned_arrival_min) ? last.planned_arrival_min : null;
+        if (lastMinute === null || lastMinute <= hardEnd) continue;
+        const overBy = lastMinute - hardEnd;
+        reasons.push({
+          kind: 'DRIVER_HARD_END_EXCEEDED', driver_id: a.driver_id,
+          what: (a.driver_name || 'A driver') + '’s sent route now runs about ' +
+            Math.round(overBy) + ' minutes past the ' + minutesToHHMM(hardEnd) +
+            ' hard end recorded for this day',
+          who: [a.driver_name || a.driver_id]
         });
       }
     }

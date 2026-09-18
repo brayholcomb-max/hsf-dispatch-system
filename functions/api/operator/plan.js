@@ -548,9 +548,31 @@ export const onRequestGet = handler(async (context) => {
          started. */
       let repaired = await rollingRepair(db, context.env, date).catch(() => null);
       let repairKind = 'ROLLING';
+      /* ROLLING FIXES ORDERS. IT DOES NOT FIX DRIVERS (S12, 2026-09-18).
+       *
+       * ROLLING's whole job is inserting a new or changed ORDER into a day that is already
+       * happening, anchored to where trucks actually are. It has nothing to offer when what
+       * changed is a DRIVER: a confirmed driver's own hours tightened after the day was sent, so
+       * his sent route's last stop now runs past his (possibly hard) end — no order moved, so
+       * ROLLING correctly finds nothing to insert and hands back the day exactly as sent, which
+       * `repairSignals` (below) now also checks independently and would call needing a repair.
+       * A day that ROLLING would offer as its own answer while a real signal says otherwise is
+       * not what a person should be sent to send. `repairPlan` re-solves the whole future
+       * honestly, which is always safe here because nothing has actually started. */
       if (!repaired || !repaired.assignments.length) {
         repaired = await repairPlan(db, context.env, date).catch(() => null);
         repairKind = 'BARN_START';
+      } else {
+        const startedCount = (repaired.summary.started_count || 0) + (repaired.summary.en_route_count || 0) +
+          (repaired.summary.done_count || 0);
+        if (!startedCount) {
+          const committedForSignal = await committedPlan(db, date).catch(() => null);
+          const signals = committedForSignal ? await repairSignals(db, date, committedForSignal) : { needed: false };
+          if (signals.needed && signals.reasons.some((r) => r.kind === 'DRIVER_HARD_END_EXCEEDED')) {
+            repaired = await repairPlan(db, context.env, date).catch(() => null) || repaired;
+            repairKind = repaired ? 'BARN_START' : repairKind;
+          }
+        }
       }
       if (repaired && repaired.assignments.length) {
         const eligible = await eligibleOrderIds(db, date);
