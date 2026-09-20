@@ -20,6 +20,8 @@ import { normalizeItems, writeItemStatements, amountStatement, priceItems,
 import { juniorEquivalent } from '../../../_lib/optimizer/adapter.mjs';
 import { validateDeliveryWindow } from '../../../_lib/delivery-window.mjs';
 import { quoteOrder, raiseDistanceObligations } from '../distance.js';
+import { deliveredBy, deliveredByWords } from '../../../_lib/delivered-by.mjs';
+import { reviewRequestFor } from '../../../_lib/review-request.mjs';
 
 const EDITABLE = [
   'customer_name', 'title', 'phone', 'email', 'address', 'package', 'service',
@@ -76,9 +78,20 @@ export const onRequestGet = handler(async (context) => {
       ? [{ package: legacyPkg, quantity: 1,
            custom_pieces: legacyPkg === 'CUSTOM' && Number(order.custom_pieces) > 0 ? Number(order.custom_pieces) : null }]
       : []);
+  /* WHO DELIVERED IT (P5A, 2026-09-20). The owner opened old orders and could not tell. He was
+     right: this response carried the stop, the route id, the route date and the route version,
+     and never joined `drivers` at all. The answer was in the database and on no screen.
+     `deliveredBy` reads the immutable chain and says which of three things it knows — see
+     _lib/delivered-by.mjs; nothing is guessed and no new column was needed. */
+  const attribution = await deliveredBy(db, order.id).catch(() => null);
+
   return ok({ order, pricing: pricingView,
     items: sheetItems, items_summary: pricingView.items_summary,
-    sources, changes, assignment: stop || null });
+    sources, changes, assignment: stop || null,
+    delivered_by: attribution,
+    delivered_by_words: attribution ? deliveredByWords(attribution) : null,
+    /* The review ask, ready to copy, for any delivery that is eligible. Never sent by HSF. */
+    review_request: await reviewRequestFor(db, order).catch(() => null) });
 });
 
 /* Which edits would bring a canceled order back to life. Anything else — a

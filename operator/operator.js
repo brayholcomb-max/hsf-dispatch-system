@@ -2185,6 +2185,29 @@
     return self;
   }
 
+  /* A delivery time a person can read. The stamp is the phone's own, so it is local wall clock
+     already; this only makes it look like a date rather than an ISO string. */
+  function niceStamp(iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(iso || ''));
+    if (!m) return String(iso || '');
+    var MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    var h = Number(m[4]), ap = h >= 12 ? 'PM' : 'AM';
+    if (h === 0) h = 12; else if (h > 12) h -= 12;
+    return MON[Number(m[2]) - 1] + ' ' + Number(m[3]) + ' \u00b7 ' + h + ':' + m[5] + ' ' + ap;
+  }
+
+  /* WHY THE REVIEW ASK IS NOT OFFERED, in words rather than an enum. A button that silently
+     disappears teaches somebody the app is broken; a sentence teaches them the rule. */
+  function reviewBlockWords(blockers) {
+    var b = blockers || [];
+    if (b.indexOf('OPEN_SERVICE_ISSUE') !== -1) return 'not yet — this customer is owed a make-good first';
+    if (b.indexOf('ALREADY_ASKED') !== -1) return 'already asked';
+    if (b.indexOf('ALREADY_REVIEWED') !== -1) return 'they have already left one';
+    if (b.indexOf('NOT_DELIVERED_YET') !== -1) return 'after it has been delivered';
+    if (b.indexOf('ARCHIVED') !== -1) return 'this order is archived';
+    return 'not available for this one';
+  }
+
   function openOrderSheet(orderId) {
     api('/operator/orders/' + orderId).then(function (d) {
       var o = d.order;
@@ -2194,6 +2217,42 @@
           var role = String(r.role || '').toUpperCase();
           return role === '' || role === 'DRIVER' || role === 'BOTH';
         }).map(function (r) { return { value: r.id, label: r.display_name }; }));
+
+      /* WHO DELIVERED IT, AND THE REVIEW ASK (P5A, 2026-09-20).
+       *
+       * The owner opened old orders and could not tell which driver delivered them. The first
+       * version of this answered him at the BOTTOM of the sheet, under fifteen editable fields
+       * and the correction reason — which is the same complaint with extra scrolling. It belongs
+       * with the order's other FACTS, above the form, because that is what it is: something HSF
+       * knows about this delivery, not something anybody types.
+       *
+       * Three different sentences for three different claims — a delivery the app saw, a round
+       * somebody was merely assigned, and no record at all. See _lib/delivered-by.mjs. It is left
+       * out entirely for an order nobody has taken yet, where "not recorded" states the obvious.
+       *
+       * The review ask sits with it, because "who delivered this" and "may we ask them for a
+       * review" are one thought. When something blocks the ask the reason is named, rather than
+       * the button quietly vanishing. */
+      var attribution = '';
+      if (d.delivered_by_words && (finished ||
+          (d.delivered_by && d.delivered_by.basis !== 'UNKNOWN'))) {
+        attribution +=
+          '<div class="note-inline">' +
+            '<strong>' + esc(d.delivered_by_words.label) + ': ' +
+            esc(d.delivered_by_words.value) + '</strong>' +
+            (d.delivered_by && d.delivered_by.delivered_at
+              ? '<br><span class="sub">' + esc(niceStamp(d.delivered_by.delivered_at)) + '</span>' : '') +
+            (d.delivered_by_words.note
+              ? '<br><span class="sub">' + esc(d.delivered_by_words.note) + '</span>' : '') +
+            (d.review_request
+              ? (d.review_request.eligible
+                ? '<br><button type="button" class="btn btn--quiet" data-act="review-copy" ' +
+                    'data-id="' + esc(o.id) + '" style="margin-top:10px">COPY REVIEW REQUEST</button>'
+                : '<br><span class="sub">Review request: ' +
+                    esc(reviewBlockWords(d.review_request.blockers)) + '</span>')
+              : '') +
+          '</div>';
+      }
 
       var body =
         (customLineUncounted(d.items)
@@ -2207,6 +2266,7 @@
             '</div>') +
         (finished ? '<p class="note-inline"><strong>This job is finished.</strong> ' +
           'Changing it is a correction: the original delivery record is kept and your reason is logged.</p>' : '') +
+        attribution +
         fieldHtml('o_name', 'Customer name', o.customer_name) +
         fieldHtml('o_phone', 'Phone', o.phone, { type: 'tel' }) +
         fieldHtml('o_email', 'Email', o.email, { type: 'email' }) +
@@ -2239,6 +2299,7 @@
         (finished ? fieldHtml('o_reason', 'Reason for this correction (required)', '') : '') +
         '<p class="sub">Source: ' + esc(o.source_type || 'manual') +
           (d.assignment ? ' · on the ' + esc(d.assignment.route_date) + ' route' : '') + '</p>' +
+
         /* THE RARE ONE, KEPT RARE.
 
            Only offered for work that has not finished in the app, because that
@@ -5768,6 +5829,15 @@
       setTimeout(function () { try { t.disabled = false; } catch (err) {} }, 900);
     }
 
+    if (act === 'review-copy') {
+      /* Copy only. HSF never sends a review request — Bray or Lyle does, from their own phone. */
+      return api('/operator/orders/' + encodeURIComponent(id)).then(function (d) {
+        var rr = d && d.review_request;
+        if (!rr || !rr.text) { toast('No review request for this one'); return; }
+        copyText(rr.text);
+        toast('Review request copied — send it yourself');
+      }).catch(function (e) { toast('Could not copy that: ' + e.message); });
+    }
     if (act === 'day-review') return dayReviewSheet(t.getAttribute('data-date') || '');
     if (act === 'distance-open') return openDistanceSheet(id);
     if (act === 'distance-copy') {

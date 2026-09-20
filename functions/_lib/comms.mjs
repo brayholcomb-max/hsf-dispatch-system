@@ -23,6 +23,10 @@ export const DAY_BEFORE_SENT = 'DAY_BEFORE_SENT';
    they have been told again". Reporting, idempotency and the obligation that
    closes on it all need to tell them apart. */
 export const DAY_BEFORE_UPDATE_SENT = 'DAY_BEFORE_UPDATE_SENT';
+/* P5A — the Google review ask, recorded only when a person says it actually went out (the comms
+   endpoint requires `confirm_sent`). It is what makes ALREADY_ASKED true, so a customer is never
+   asked twice. See _lib/review-request.mjs for why the ask itself is neutral. */
+export const REVIEW_REQUEST_SENT = 'REVIEW_REQUEST_SENT';
 
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
 
