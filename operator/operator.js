@@ -8631,6 +8631,20 @@
     }
 
     if (which === 'notifs') {
+      /* WHY THIS SCREEN WAS REBUILT (P4, 2026-09-20).
+       *
+       * It used to decide everything from `Notification.permission`. Granted meant it printed
+       * NOTIFICATIONS ARE ON FOR THIS PHONE and offered one button: turn them off. It never asked
+       * whether a push subscription existed, and never asked whether the server had it.
+       *
+       * Production had ZERO registered subscriptions while the owner's phone was being told
+       * notifications were on. Nothing could ever arrive, the screen insisted everything was
+       * fine, and — because the ENABLE button only renders when permission is NOT granted — there
+       * was no way to try again. That is the whole of the "notifications do not work" report.
+       *
+       * Permission is now one of four links, each checked and each shown. The screen can say I AM
+       * NOT SET UP while permission is granted, because that is a real state and it was the state
+       * the owner was actually in. */
       var supported = ('Notification' in window) && ('serviceWorker' in navigator) &&
                       ('PushManager' in window);
       var perm = supported ? Notification.permission : 'unsupported';
@@ -8646,75 +8660,166 @@
             '&ldquo;HSF: a customer follow-up is due&rdquo;.</strong> No customer ' +
             'name, no number, no amount — there is nothing in the message to ' +
             'show on a lock screen, because HSF does not put anything in it.</p>' +
-          (!supported
-            ? '<p class="note-inline">This browser cannot do notifications. ' +
-                'Everything still works; you will find the follow-up on TODAY.</p>'
-            : (isIOS && !standalone
-              ? '<p class="note-inline"><strong>On an iPhone this only works from ' +
-                  'the Home Screen app.</strong> Share &rarr; Add to Home Screen, ' +
-                  'open HSF from the icon, then come back here.</p>'
-              : (perm === 'denied'
-                ? '<p class="note-inline">Notifications are blocked for this site ' +
-                    'in the phone\'s settings. iPhone: Settings &rarr; Apps &rarr; ' +
-                    'Safari, or the app\'s own entry in Settings.</p>'
-                : (perm === 'granted'
-                  ? '<p class="statusstrip statusstrip--ok" id="notifState">' +
-                      'NOTIFICATIONS ARE ON FOR THIS PHONE</p>' +
-                    '<button type="button" class="btn btn--quiet" id="notifOff">' +
-                      'Turn them off on this phone</button>'
-                  : '<button type="button" class="btn btn--primary btn--big" id="notifOn">' +
-                      'ENABLE NOTIFICATIONS</button>')))) +
+          '<div id="notifChain"><p class="sub">Checking this phone…</p></div>' +
           '<p class="sub" id="notifMsg" hidden></p>' +
           '<p class="sub">Turning this off never hides the work. A follow-up ' +
             'stays on TODAY until you record that you sent the text.</p>' +
         '</section>';
 
-      var say = function (m) { var n = el('notifMsg'); if (n) { n.hidden = false; n.textContent = m; } };
-      var onBtn = el('notifOn');
-      if (onBtn) {
-        onBtn.addEventListener('click', function () {
-          onBtn.disabled = true; say('Asking…');
-          navigator.serviceWorker.register('/operator/sw.js', { scope: '/operator/' })
-            .then(function (reg) {
-              return Notification.requestPermission().then(function (p) {
-                if (p !== 'granted') { throw new Error('Not allowed on this phone.'); }
-                return reg.pushManager.subscribe({
-                  userVisibleOnly: true,
-                  applicationServerKey: VAPID_PUBLIC_KEY_BYTES()
+      /* EVERY LINK, CHECKED RATHER THAN ASSUMED. The browser half can only be known here; the
+         server half can only be known there; an answer needs both. */
+      var chainState = { supported: supported, perm: perm, sw: null, sub: null, server: null };
+      var renderChain = function () {
+        var box = el('notifChain');
+        if (!box) return;
+        var row = function (label, okState, detail) {
+          var mark = okState === true ? '\u2713' : (okState === false ? '\u2717' : '?');
+          return '<li><strong>' + mark + ' ' + esc(label) + '</strong>' +
+            (detail ? '<br><span class="sub">' + esc(detail) + '</span>' : '') + '</li>';
+        };
+        if (!chainState.supported) {
+          box.innerHTML = '<p class="note-inline">This browser cannot do notifications. ' +
+            'Everything still works; you will find the follow-up on TODAY.</p>';
+          return;
+        }
+        if (isIOS && !standalone) {
+          box.innerHTML = '<p class="note-inline"><strong>On an iPhone this only works from ' +
+            'the Home Screen app.</strong> Share &rarr; Add to Home Screen, open HSF from the ' +
+            'icon, then come back here.</p>';
+          return;
+        }
+        var live = chainState.perm === 'granted' && !!chainState.sub &&
+                   !!chainState.server && chainState.server.active_here > 0;
+        var html = '';
+        html += live
+          ? '<p class="statusstrip statusstrip--ok">ALERTS ARE SET UP ON THIS PHONE</p>'
+          : '<p class="statusstrip">NOT SET UP ON THIS PHONE YET</p>';
+        html += '<ul class="list small">' +
+          row('Phone allows notifications',
+              chainState.perm === 'granted' ? true : (chainState.perm === 'denied' ? false : null),
+              chainState.perm === 'denied'
+                ? 'Blocked in the phone\u2019s settings. iPhone: Settings \u2192 Apps \u2192 the HSF app.'
+                : (chainState.perm === 'granted' ? null : 'Not asked yet.')) +
+          row('HSF background service running', chainState.sw === null ? null : !!chainState.sw) +
+          row('This phone has a subscription', chainState.sub === null ? null : !!chainState.sub,
+              chainState.sub ? null : 'Nothing for a push to arrive on.') +
+          /* The advice depends on whether an action is actually offered: when the phone has
+             blocked notifications there is no button below, and telling somebody to press one is
+             the kind of small lie that makes a screen untrustworthy. (Found by reading the
+             320px screenshot of the blocked state, not by a test.) */
+          row('HSF has it on record',
+              chainState.server === null ? null : chainState.server.active_here > 0,
+              chainState.server && chainState.server.active_here === 0
+                ? (chainState.perm === 'denied'
+                  ? 'Nothing is registered for this phone. Unblock notifications first.'
+                  : 'The phone and HSF disagree \u2014 press the button below to fix it.')
+                : null) +
+          '</ul>';
+        if (chainState.perm !== 'denied') {
+          html += '<button type="button" class="btn btn--primary btn--big" id="notifOn">' +
+            (live ? 'CHECK IT AGAIN' : 'TURN ON ALERTS FOR THIS PHONE') + '</button>';
+        }
+        if (live) {
+          html += '<button type="button" class="btn btn--quiet" id="notifTest">SEND A TEST TO THIS PHONE</button>' +
+                  '<button type="button" class="btn btn--quiet btn--sm" id="notifOff">Turn them off on this phone</button>';
+        }
+        box.innerHTML = html;
+        wireNotifButtons();
+      };
+
+      var refreshChain = function () {
+        if (!supported || (isIOS && !standalone)) { renderChain(); return; }
+        chainState.perm = Notification.permission;
+        navigator.serviceWorker.getRegistration('/operator/')
+          .then(function (reg) {
+            chainState.sw = !!(reg && (reg.active || reg.installing || reg.waiting));
+            return reg ? reg.pushManager.getSubscription() : null;
+          })
+          .catch(function () { chainState.sw = false; return null; })
+          .then(function (sub) { chainState.sub = sub || false; renderChain(); return api('/operator/push-test'); })
+          .then(function (d) { chainState.server = (d && d.server) || null; renderChain(); })
+          .catch(function () { renderChain(); });
+      };
+
+      var wireNotifButtons = function () {
+        var say = function (m) { var n = el('notifMsg'); if (n) { n.hidden = false; n.textContent = m; } };
+
+        var onBtn = el('notifOn');
+        if (onBtn) {
+          onBtn.addEventListener('click', function () {
+            onBtn.disabled = true; say('Setting this phone up\u2026');
+            /* EVERY LINK, EVERY TIME. Re-registering the worker and re-subscribing is safe and
+               idempotent, and it is what repairs the exact state the owner was stuck in: the
+               phone had permission and HSF had no record of it. */
+            navigator.serviceWorker.register('/operator/sw.js', { scope: '/operator/' })
+              .then(function (reg) {
+                return navigator.serviceWorker.ready.then(function () { return reg; });
+              })
+              .then(function (reg) {
+                return Notification.requestPermission().then(function (p) {
+                  if (p !== 'granted') { throw new Error('This phone is not allowing notifications.'); }
+                  return reg.pushManager.getSubscription().then(function (existing) {
+                    return existing || reg.pushManager.subscribe({
+                      userVisibleOnly: true,
+                      applicationServerKey: VAPID_PUBLIC_KEY_BYTES()
+                    });
+                  });
                 });
+              })
+              .then(function (sub) {
+                var j = sub.toJSON();
+                return api('/operator/push-subscription', { method: 'POST', body: {
+                  endpoint: j.endpoint, keys: j.keys,
+                  categories: ['CUSTOMER_FOLLOW_UP_DUE']
+                } });
+              })
+              .then(function () { say('Set up. Send yourself a test to be sure.'); refreshChain(); })
+              .catch(function (err) {
+                onBtn.disabled = false;
+                say(err && err.message ? err.message : 'Could not set this phone up.');
               });
-            })
-            .then(function (sub) {
-              var j = sub.toJSON();
-              return api('/operator/push-subscription', { method: 'POST', body: {
-                endpoint: j.endpoint, keys: j.keys,
-                categories: ['CUSTOMER_FOLLOW_UP_DUE']
-              } });
-            })
-            .then(function () { renderMoreSub('notifs'); toast('Notifications are on'); })
-            .catch(function (err) {
-              onBtn.disabled = false;
-              say(err && err.message ? err.message : 'Could not turn them on.');
-            });
-        });
-      }
-      var offBtn = el('notifOff');
-      if (offBtn) {
-        offBtn.addEventListener('click', function () {
-          offBtn.disabled = true;
-          navigator.serviceWorker.ready.then(function (reg) {
-            return reg.pushManager.getSubscription();
-          }).then(function (sub) {
-            if (!sub) return null;
-            var ep = sub.endpoint;
-            return sub.unsubscribe().then(function () {
-              return api('/operator/push-subscription?endpoint=' + encodeURIComponent(ep),
-                { method: 'DELETE' });
-            });
-          }).then(function () { renderMoreSub('notifs'); toast('Notifications are off'); })
-            .catch(function () { offBtn.disabled = false; say('Could not turn them off.'); });
-        });
-      }
+          });
+        }
+
+        var testBtn = el('notifTest');
+        if (testBtn) {
+          testBtn.addEventListener('click', function () {
+            testBtn.disabled = true; say('Sending\u2026');
+            api('/operator/push-test', { method: 'POST', body: {} })
+              .then(function (d) {
+                testBtn.disabled = false;
+                /* THE PRECISE WORD. HSF knows the push service took it. It does not know the
+                   phone showed it, and it does not say DELIVERED. */
+                say((d && d.says) || 'Sent.');
+              })
+              .catch(function (err) {
+                testBtn.disabled = false;
+                say(err && err.message ? err.message : 'Could not send a test.');
+                refreshChain();
+              });
+          });
+        }
+
+        var offBtn = el('notifOff');
+        if (offBtn) {
+          offBtn.addEventListener('click', function () {
+            offBtn.disabled = true;
+            navigator.serviceWorker.ready.then(function (reg) {
+              return reg.pushManager.getSubscription();
+            }).then(function (sub) {
+              if (!sub) return null;
+              var ep = sub.endpoint;
+              return sub.unsubscribe().then(function () {
+                return api('/operator/push-subscription?endpoint=' + encodeURIComponent(ep),
+                  { method: 'DELETE' });
+              });
+            }).then(function () { say('Off for this phone.'); refreshChain(); })
+              .catch(function () { offBtn.disabled = false; say('Could not turn them off.'); });
+          });
+        }
+      };
+
+      refreshChain();
       return;
     }
 

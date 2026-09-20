@@ -1,0 +1,156 @@
+/* /api/operator/push-test — prove the notification pipeline, or say exactly where it stops.
+ *
+ * P4, 2026-09-20. THE REPORT THIS EXISTS FOR: the owner tried the notification flow and nothing
+ * arrived. The pipeline was not missing — VAPID signing, the notifier Worker on its cron, the
+ * dedupe ledger and the service worker were all built and correct. What was missing was any way
+ * to find that out. Production held ZERO push subscriptions while the Operator screen, reading
+ * `Notification.permission === 'granted'` and nothing else, said NOTIFICATIONS ARE ON FOR THIS
+ * PHONE — and offered only a button to turn them off. A dead end that reported success.
+ *
+ *   GET   → the state of every link in the chain, for this identity, honestly
+ *   POST  → send one real push through the real path to this identity's phones
+ *
+ * WHAT "HONESTLY" MEANS HERE, and it is the whole point of the endpoint: HSF knows whether a push
+ * service ACCEPTED a message. It does not know whether a phone displayed it, and it must never
+ * say DELIVERED when all it has is a 201 from Apple. The two are reported as different facts.
+ *
+ * The test push is the same bodiless message as every other: there is no payload, so there is
+ * nothing in it to leak onto a lock screen. See _lib/web-push.mjs.
+ */
+import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
+import { requireOperator } from '../../_lib/guard.mjs';
+import { nowIso, audit } from '../../_lib/db.mjs';
+import { sendPush, VAPID_PUBLIC_KEY, NOTIFICATION_TEXT } from '../../_lib/web-push.mjs';
+
+/* Everything the server can say about whether this phone could ever be buzzed. The browser half —
+   permission, service worker, the subscription object itself — is only knowable on the device, so
+   the app fills that in beside this. Neither half alone is an answer. */
+async function serverState(db, identity) {
+  const { results: subs = [] } = await db.prepare(
+    `SELECT id, identity, operator_device_id, active, created_at, last_used_at, last_error
+       FROM push_subscriptions ORDER BY created_at DESC`
+  ).all();
+  const mine = subs.filter((s) => !identity || s.identity === identity);
+  const active = mine.filter((s) => Number(s.active) === 1);
+  return {
+    registered_here: mine.length,
+    active_here: active.length,
+    registered_any_identity: subs.length,
+    active_any_identity: subs.filter((s) => Number(s.active) === 1).length,
+    /* Named rather than dumped: an endpoint is a credential for talking to somebody's phone. */
+    devices: active.map((s) => ({
+      subscription_id: s.id, device_id: s.operator_device_id || null,
+      created_at: s.created_at, last_used_at: s.last_used_at || null,
+      last_error: s.last_error || null
+    })),
+    vapid_public_key_configured: !!VAPID_PUBLIC_KEY,
+    /* The private half lives on the notifier Worker, not here. Pages cannot see it, so this
+       endpoint reports what it can prove and says the rest is unknown from where it stands. */
+    signing_key_present: null
+  };
+}
+
+export const onRequestGet = handler(async (context) => {
+  const { denied, actor } = await requireOperator(context);
+  if (denied) return denied;
+  const db = requireDb(context.env);
+  const identity = (actor && actor.identity) || null;
+
+  const server = await serverState(db, identity);
+  const { results: recent = [] } = await db.prepare(
+    `SELECT category, subject_id, sent_at, attempted, delivered, last_error, last_attempt_at
+       FROM notification_sends ORDER BY sent_at DESC LIMIT 5`
+  ).all().catch(() => ({ results: [] }));
+
+  return ok({
+    identity,
+    server,
+    recent_sends: recent,
+    /* The sentence that would appear. Stated so a person can see there is nothing private in it. */
+    message_text: NOTIFICATION_TEXT,
+    blocking: server.active_here === 0
+      ? 'NO_SUBSCRIPTION_REGISTERED_FOR_THIS_IDENTITY'
+      : null
+  });
+});
+
+export const onRequestPost = handler(async (context) => {
+  const { denied, actor } = await requireOperator(context);
+  if (denied) return denied;
+  const db = requireDb(context.env);
+  const identity = (actor && actor.identity) || null;
+
+  const priv = context.env && context.env.HSF_VAPID_PRIVATE_KEY;
+  if (!priv) {
+    /* Pages does not hold the signing key today — the notifier Worker does. Saying so precisely
+       beats a 500, and beats pretending the phone is at fault. */
+    return badRequest(
+      'This app cannot sign a push: HSF_VAPID_PRIVATE_KEY is not set on the Pages project. ' +
+      'The notifier Worker holds it, so scheduled notifications still work; only this test button ' +
+      'needs the key here.',
+      { reason: 'NO_SIGNING_KEY_ON_PAGES', fix: 'npx wrangler pages secret put HSF_VAPID_PRIVATE_KEY --project-name=sop' });
+  }
+
+  const { results: subs = [] } = await db.prepare(
+    `SELECT id, endpoint, p256dh, auth, identity FROM push_subscriptions
+      WHERE active = 1` + (identity ? ` AND identity = ?` : '')
+  ).bind(...(identity ? [identity] : [])).all();
+
+  if (!subs.length) {
+    return badRequest(
+      'No phone is registered for alerts under this login, so there is nothing to send to. ' +
+      'Open MORE → Notifications on the phone you want buzzed and turn them on there.',
+      { reason: 'NO_SUBSCRIPTION', registered: 0 });
+  }
+
+  const ts = nowIso();
+  const results = [];
+  for (const s of subs) {
+    let r = null;
+    try {
+      r = await sendPush({
+        subscription: { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
+        privateKeyD: priv, publicKey: VAPID_PUBLIC_KEY,
+        subject: 'mailto:highschool.firewood@gmail.com'
+      });
+    } catch (e) {
+      r = { ok: false, status: 0, error: String((e && e.message) || e) };
+    }
+    /* A push service that says the subscription is gone is a fact worth keeping: that phone will
+       never be buzzed again until it re-subscribes, and the screen should stop claiming it can. */
+    if (r && r.dead) {
+      await db.prepare(`UPDATE push_subscriptions SET active = 0, last_error = ? WHERE id = ?`)
+        .bind('Push service says this subscription is gone (' + (r.status || r.reason) + ')', s.id).run().catch(() => null);
+    } else if (r && !r.ok) {
+      await db.prepare(`UPDATE push_subscriptions SET last_error = ? WHERE id = ?`)
+        .bind(String(r.error || r.reason || ('HTTP ' + r.status)).slice(0, 200), s.id).run().catch(() => null);
+    } else if (r && r.ok) {
+      await db.prepare(`UPDATE push_subscriptions SET last_used_at = ?, last_error = NULL WHERE id = ?`)
+        .bind(ts, s.id).run().catch(() => null);
+    }
+    results.push({ subscription_id: s.id, accepted: !!(r && r.ok), status: (r && r.status) || 0,
+      gone: !!(r && r.dead),
+      error: r && !r.ok ? String(r.error || r.reason || ('HTTP ' + r.status)).slice(0, 200) : null });
+  }
+
+  const accepted = results.filter((x) => x.accepted).length;
+  await audit(db, {
+    actorType: 'OPERATOR', actorId: identity || 'operator', action: 'PUSH_TEST_SENT',
+    entityType: 'push_subscription', entityId: null,
+    after: { phones: results.length, accepted }
+  });
+
+  return ok({
+    phones: results.length,
+    accepted,
+    results,
+    /* THE PRECISE WORD. A push service accepting a message is not a phone showing it, and this
+       endpoint will not claim the second from evidence of the first. */
+    says: accepted
+      ? 'Sent to ' + accepted + ' phone' + (accepted === 1 ? '' : 's') +
+        '. The push service accepted it — that is not the same as your phone showing it, so ' +
+        'check the phone.'
+      : 'Nothing was accepted. See the reason against each phone.',
+    delivered_proof: false
+  });
+});

@@ -94,8 +94,16 @@ const sel = `document.querySelector('[data-act="day-review"][data-date="${PAST}"
 ok('TODAY shows the day-after review, without anybody going looking for it',
    await waitFor(sel, 40000));
 
+/* Scoped to the element that actually holds THIS button. `.card` can wrap several cards, so a
+   loose closest() reads a neighbour's text and fails for reasons that have nothing to do with
+   the review. */
 const text = await js(`(function(){var b=${sel};if(!b)return '';
-  var card=b.closest('.rowcard, .card, section')||b.parentElement;return card.innerText||'';})()`);
+  var n=b, hops=0;
+  while (n && hops++ < 6) {
+    if (n.classList && (n.classList.contains('rowcard') || n.classList.contains('needs-item'))) break;
+    n = n.parentElement;
+  }
+  return ((n || b.parentElement).innerText) || '';})()`);
 ok('  and it says which day and what it is for',
    /review/i.test(text) && /deliver/i.test(text), text);
 
