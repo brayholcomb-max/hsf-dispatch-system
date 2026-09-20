@@ -262,8 +262,8 @@ export async function dayWorld(db, env, date, { syntheticRoad = false } = {}) {
      2026-09-12). The optimizer does the load math from each delivery's demand
      and the truck's current capacity; nobody is asked to confirm it, and no
      per-day manual load constraint is read here any more. */
-  const build = (drivers, availability, obj, extra) => buildOptInput({
-    orders, drivers, trucks, availability,
+  const build = (drivers, availability, obj, extra, dayTrucks, dayOrders) => buildOptInput({
+    orders: dayOrders || orders, drivers, trucks: dayTrucks || trucks, availability,
     standards: std, loadPoint: { id: 'barn', name: 'The barn' },
     assumptions: defaultAssumptions(), matrix, judgements, objective: obj,
     ...(extra || {})
@@ -274,8 +274,17 @@ export async function dayWorld(db, env, date, { syntheticRoad = false } = {}) {
     /* EVERY CONTINGENCY HONOURS THE PINS. "What if Cole says yes" is a question
        about the day Lyle has decided on, so a scenario must keep the make-good first
        rather than quietly comparing against a route nobody is going to drive. */
-    planWith: (drivers, availability, obj) => planWithPins({
-      build: (extra) => build(drivers, availability, obj, extra),
+    /* `extraTrucks` (S5): a what-if may give a driver HSF has no plannable truck for a PROVISIONAL
+       one, so the question "would it help if they came?" can be answered at all. It replaces that
+       driver's truck for this solve only; nothing is written, and the real day keeps refusing to
+       plan an unknown truck. */
+    /* `orders` (P3): a staffing what-if may ask "could this crew also take one more Junior?". The
+       hypothetical order exists for the length of one solve and is never written, never routed and
+       never shown to a customer — see _lib/staffing-tightness.mjs. */
+    planWith: (drivers, availability, obj, { extraTrucks = null, orders: withOrders = null } = {}) => planWithPins({
+      build: (extra) => build(drivers, availability, obj, extra, extraTrucks && extraTrucks.length
+        ? trucks.filter((t) => !extraTrucks.some((x) => x.driver_id === t.driver_id)).concat(extraTrucks)
+        : null, withOrders),
       recommend: (inp) => recommendPlan(inp, { judgements }),
       pins
     }).plan

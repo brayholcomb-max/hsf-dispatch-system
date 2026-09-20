@@ -294,7 +294,22 @@ export const onRequestPost = handler(async (context) => {
   }
 
   const response = String(body.response || '').toUpperCase();
-  if (['YES', 'NO', 'PENDING'].indexOf(response) === -1) return badRequest('response must be YES, NO or PENDING');
+  /* SOFT AVAILABILITY IS ITS OWN ANSWER (P3, 2026-09-20).
+   *
+   * "I could maybe drive, around 7, for one delivery" is not YES and it is not NO, and until now
+   * it had to be recorded as one of them. Recorded as YES it becomes a driver the planner will
+   * build a real route around — work promised to somebody who never agreed to it. Recorded as NO
+   * it vanishes from the bench entirely, so HSF forgets the one person who could have covered a
+   * late stop.
+   *
+   * MAYBE is stored with the window the driver actually gave and whatever limitation they stated,
+   * and it is deliberately NOT a plannable answer: every reader of this column matches 'YES'
+   * exactly, so a MAYBE driver can never be planned into a route or counted as confirmed. That is
+   * the invariant — availability is not assignment — and it holds here for free rather than by
+   * a rule somebody has to remember. */
+  if (['YES', 'NO', 'PENDING', 'MAYBE'].indexOf(response) === -1) {
+    return badRequest('response must be YES, NO, MAYBE or PENDING');
+  }
 
   /* ---- "YES, BUT I HAVE TO BE DONE BY FOUR" (5.0H.75) ---------------------
    *

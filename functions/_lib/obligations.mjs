@@ -27,7 +27,10 @@ export const TYPES = [
   /* 5.0H.1 — customer relationship, not Saturday work. */
   'THANK_REVIEWER', 'MATCH_REVIEWER', 'REVIEW_SERVICE_FOLLOW_UP',
   /* P1 — the day is over and nobody has settled it. See _lib/day-review.mjs. */
-  'DAY_REVIEW'
+  'DAY_REVIEW',
+  /* P3 — how many drivers this day needs, and whose truck nobody has measured.
+     See _lib/staffing-decision.mjs. */
+  'DAY_STAFFING', 'GET_TRUCK_INFO'
 ];
 
 export const URGENCY_RANK = { CRITICAL: 0, HIGH: 1, NORMAL: 2, LOW: 3 };
@@ -56,7 +59,11 @@ const GRACE_HOURS = {
   REVIEW_SERVICE_FOLLOW_UP: 4,
   /* The morning after. Present the moment the day is over, because the owner is looking for it
      then — and because money nobody has counted gets harder to reconstruct every day it waits. */
-  DAY_REVIEW: 0
+  DAY_REVIEW: 0,
+  /* A day that cannot be staffed is today's problem, not tomorrow's. */
+  DAY_STAFFING: 0,
+  /* A truck nobody has measured is Bray's errand, and a slack one. */
+  GET_TRUCK_INFO: 24
 };
 
 const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;

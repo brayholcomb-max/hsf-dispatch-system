@@ -83,6 +83,10 @@ const AREA_BY_TYPE = {
    * person holding the facts. The money detail inside it is still Bray's to action, and ownership
    * has never restricted reading anything. */
   OBLIGATION_DAY_REVIEW: AREAS.OPERATIONS,
+  /* P3 — how many drivers Saturday needs is Lyle's call; a truck nobody has measured is Bray's
+     errand. Same split as everything else: the day is operations, the fleet record is back office. */
+  OBLIGATION_DAY_STAFFING: AREAS.OPERATIONS,
+  OBLIGATION_GET_TRUCK_INFO: AREAS.SYSTEM_MAINTENANCE,
   OBLIGATION_THANK_REVIEWER: AREAS.OPERATIONS,
   OBLIGATION_REVIEW_SERVICE_FOLLOW_UP: AREAS.OPERATIONS,
   OBLIGATION_MATCH_REVIEWER: AREAS.OPERATIONS,

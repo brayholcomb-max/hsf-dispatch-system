@@ -1,0 +1,431 @@
+/* HOW MANY DRIVERS, AND WHO TO ASK (S5, owner rules of 2026-09-18).
+ *
+ * THE OWNER'S RULES, in the order they bind:
+ *
+ *   1. CUSTOMER WINDOWS ARE HARD. A window "10:00 AM – 2:00 PM" means arrive no earlier than 10:00 and be FINISHED
+ *      by 2:00. The planner already enforces exactly that (schedule.ts fitIntoIntervals, since 5.0H.48B), so every
+ *      plan compared here is judged by the same rule; a plan that breaks one is not "cheaper", it is not a plan.
+ *   2. AMONG PLANS THAT KEEP EVERY PROMISE, THE MOST PROFITABLE WINS. Revenue is the same whoever drives the
+ *      booked orders, so that means the lowest SUPPORTED fulfillment cost — the planner's own paid-time labor
+ *      (paid minutes × the settled rate), which already includes barn, travel, service, loading, reloads and the
+ *      final count. Nothing is invented: no fuel, mileage, risk or overtime figure HSF does not hold.
+ *   3. TIES GO TO FEWER DRIVERS. No materiality threshold is invented; equal cents is a tie.
+ *
+ * THREE ANSWERS, and the difference between them is the point:
+ *
+ *   REQUIRED   the confirmed drivers cannot keep every promise; N more are the fewest that can.
+ *   SUGGESTED  the confirmed drivers can do it, but N more are expected to cost less.
+ *   ENOUGH     the confirmed drivers can do it and nothing cheaper exists.
+ *
+ * A long day is not a reason. If one driver is the cheapest way to keep every promise, the answer is one driver.
+ *
+ * HOW IT DECIDES. The day is assembled once (dayWorld: orders, roads, judgements) and solved several times by the
+ * same planner for different rosters: the confirmed drivers; each of the best few people to ask added; and the best
+ * pairs. The planner itself is free to leave an offered driver unused, so "offered but not used" is read, honestly,
+ * as "not needed".
+ *
+ * A DRIVER WITH NO KNOWN TRUCK SIZE IS STILL A DRIVER. They are solved with a PROVISIONAL capacity from HSF's own
+ * fleet evidence (same make and model first, then the truck's own model figure, then the fleet median), marked
+ * ESTIMATED everywhere it appears, and Bray is asked to get the truck details. The real day keeps refusing to send a
+ * route on an estimate — that guard (Stage K) is unchanged; this is only the question of who to ask.
+ *
+ * WHAT IT NEVER DOES: text a driver, record an answer for anyone, or change a plan. It says what a phone call would
+ * be worth and to whom.
+ */
+import { dayWorld } from './day-inputs.mjs';
+import { summarize } from './contingency.mjs';
+/* ONE LINE OF `staffing-readiness.mjs` (P3, 2026-09-20). The staged branch kept this in a
+   518-line module the rest of which live does not have and does not need. The predicate itself is
+   three lines over two helpers live already owns, so it is stated here rather than dragging a
+   module across to carry it: the only capacity a plan may be built from is approval's answer, in
+   Juniors, or null. Null means "cannot be planned" — never 0, because 0 is a number and
+   arithmetic carries it into a route. */
+import { capacityOf, readiness } from './trucks.mjs';
+const planningCapacityOf = (truck) => (readiness(truck).ready ? capacityOf(truck) : null);
+import { raiseMany, dischargeMany } from './obligations.mjs';
+import { absorptionScenarios, resilienceOption } from './staffing-tightness.mjs';
+
+/* People solved for, before any solving: bounded because every one is a full solve, and one solve of a six-delivery
+   Saturday costs about two seconds of Worker CPU in production (measured 2026-09-18). Four singles and one pair keep
+   the whole decision to six solves. */
+export const MAX_CANDIDATES = 4;
+/* Of those, how many are paired to price a two-more roster (2 → one pair). */
+export const PAIR_POOL = 2;
+
+const median = (xs) => {
+  const a = xs.filter((x) => Number.isFinite(x)).sort((p, q) => p - q);
+  if (!a.length) return null;
+  const m = Math.floor(a.length / 2);
+  return a.length % 2 ? a[m] : Math.round(((a[m - 1] + a[m]) / 2) * 100) / 100;
+};
+const modelKey = (t) => (t && t.make && t.model) ? (String(t.make) + ' ' + String(t.model)).trim().toLowerCase() : null;
+
+/* THE TRUCK A WHAT-IF MAY USE for one driver. Known → itself. Otherwise an ESTIMATED stand-in. */
+export function provisionalTruckFor(driverId, ownTruck, fleet) {
+  const known = ownTruck ? planningCapacityOf(ownTruck) : null;
+  if (known !== null && known !== undefined) {
+    return { truck: ownTruck, je: known, estimated: false, basis: 'RECORDED' };
+  }
+  const plannable = (fleet || []).map((t) => ({ t, je: planningCapacityOf(t) })).filter((x) => Number.isFinite(x.je));
+  let je = null, basis = null;
+  const key = modelKey(ownTruck);
+  if (key) {
+    je = median(plannable.filter((x) => modelKey(x.t) === key).map((x) => x.je));
+    if (je !== null) basis = 'SAME_MODEL_IN_FLEET';
+  }
+  if (je === null && ownTruck && Number.isFinite(Number(ownTruck.model_planning_je)) && Number(ownTruck.model_planning_je) > 0) {
+    je = Number(ownTruck.model_planning_je); basis = 'THIS_TRUCK_MODEL_FIGURE';
+  }
+  if (je === null) { je = median(plannable.map((x) => x.je)); basis = je === null ? null : 'FLEET_MEDIAN'; }
+  if (je === null) return { truck: null, je: null, estimated: true, basis: 'NO_FLEET_EVIDENCE' };
+  return {
+    truck: {
+      ...(ownTruck || {}),
+      id: (ownTruck && ownTruck.id) || ('provisional:' + driverId),
+      driver_id: driverId,
+      active: 1,
+      capacity_evidence: 'MODEL_ESTIMATE',
+      capacity_juniors: 0,
+      model_planning_je: je,
+      observed_lower_je: null, observed_upper_je: null,
+      name: (ownTruck && ownTruck.name) || 'Truck (size estimated)'
+    },
+    je, estimated: true, basis
+  };
+}
+
+const keepsEveryPromise = (s) => !!(s && s.feasible && s.deferred === 0 && s.violations === 0);
+const cents = (s) => (s && Number.isFinite(Number(s.labor_cents)) ? Number(s.labor_cents) : Infinity);
+
+/* PURE: the answer from the solved options. `options` are { added: [driver ids], summary }. */
+export function decide({ confirmed, base, options }) {
+  const all = [{ added: [], summary: base }, ...(options || [])];
+  const feasible = all.filter((o) => keepsEveryPromise(o.summary));
+  /* The used-driver count is what the plan actually needs; an offered driver the planner left home is not "more". */
+  const more = (o) => Math.max(0, (o.summary.drivers_used || 0) - confirmed);
+  const best = feasible.slice().sort((a, b) =>
+    (cents(a.summary) - cents(b.summary)) || (a.summary.drivers_used - b.summary.drivers_used) || (a.added.length - b.added.length))[0] || null;
+
+  if (keepsEveryPromise(base)) {
+    if (!best || best === all[0] || more(best) === 0 || cents(best.summary) >= cents(base)) {
+      return { state: 'ENOUGH', confirmed, required_more: 0, optimal_more: 0, best_option: all[0] };
+    }
+    return { state: 'SUGGESTED', confirmed, required_more: 0, optimal_more: more(best), best_option: best,
+      saves_cents: cents(base) - cents(best.summary) };
+  }
+  if (!feasible.length) {
+    return { state: 'REQUIRED', confirmed, required_more: null, optimal_more: null, best_option: null,
+      tried_up_to: Math.max(0, ...all.map((o) => o.added.length)) };
+  }
+  const fewest = feasible.slice().sort((a, b) => more(a) - more(b) || cents(a.summary) - cents(b.summary))[0];
+  return { state: 'REQUIRED', confirmed, required_more: more(fewest), optimal_more: more(best), best_option: best,
+    fewest_option: fewest };
+}
+
+/* WHAT LYLE READS. The conclusion and the action; the comparison stays behind Details. */
+export function staffingWords(d) {
+  const drivers = (n) => n + (n === 1 ? ' driver' : ' drivers');
+  if (d.state === 'NO_DELIVERIES') return { headline: null, detail: null };
+  if (d.state === 'ENOUGH') {
+    return { headline: 'STAFFING READY', detail: drivers(d.confirmed) + ' confirmed · no one else needed.' };
+  }
+  if (d.state === 'SUGGESTED') {
+    return { headline: (d.optimal_more === 1 ? '1 MORE DRIVER' : d.optimal_more + ' MORE DRIVERS') + ' SUGGESTED',
+      detail: 'Both plans work, but ' + drivers(d.confirmed + d.optimal_more) + ' are expected to cost less.' };
+  }
+  if (d.required_more === null) {
+    return { headline: 'FIND MORE DRIVERS',
+      detail: d.confirmed + ' confirmed · even ' + (d.confirmed + d.tried_up_to) + ' could not keep every promise. ' +
+        'Move a delivery or find more drivers.' };
+  }
+  return { headline: 'FIND ' + (d.required_more === 1 ? '1 MORE DRIVER' : d.required_more + ' MORE DRIVERS'),
+    detail: d.confirmed + ' confirmed · ' + (d.confirmed + d.required_more) + ' required.' };
+}
+
+const ANSWER_RANK = { PENDING: 0, NOT_ASKED: 1 };
+
+/**
+ * THE STAFFING DECISION FOR ONE DAY. Read-only.
+ */
+export async function staffingDecision(db, env, date, { syntheticRoad = false, dataMode = 'PRODUCTION' } = {}) {
+  const world = await dayWorld(db, env, date, { syntheticRoad });
+  const { inputs } = world;
+  const orders = inputs.orders || [];
+  if (!orders.length) return { date, state: 'NO_DELIVERIES', confirmed: 0, words: { headline: null, detail: null } };
+
+  const yes = inputs.availability || [];
+  const answered = new Map((inputs.availAll || []).map((a) => [a.driver_id, String(a.response || '').toUpperCase()]));
+  const drivers = inputs.drivers || [];
+  const byId = new Map(drivers.map((d) => [d.id, d]));
+  const fleet = [...(inputs.allTrucks ? [...inputs.allTrucks.values()].flat() : (inputs.trucks || []))]
+    .filter((t) => t && (t.active === undefined || Number(t.active) === 1) && !t.practice_session_id);
+  const dayTruck = inputs.dayTruck || new Map();
+
+  /* THE CONFIRMED ROSTER, every YES — including a YES whose truck size is unknown, solved on an estimate. */
+  const confirmedDrivers = yes.map((a) => byId.get(a.driver_id)).filter(Boolean);
+  const estimates = new Map();
+  const truckFor = (id) => {
+    if (!estimates.has(id)) estimates.set(id, provisionalTruckFor(id, dayTruck.get(id) || null, fleet));
+    return estimates.get(id);
+  };
+  const extraTrucksFor = (ids) => ids.map(truckFor).filter((p) => p.estimated && p.truck).map((p) => p.truck);
+  /* Each solve also keeps every driver's own day from THAT plan: barn arrival, the end of paid time (return + closeout)
+     and paid minutes at the plan's own rate — so "ask Colby" can say what Colby's day would be (S7, owner). */
+  const solve = (roster, avail) => {
+    const plan = world.planWith(roster, avail, undefined, { extraTrucks: extraTrucksFor(roster.map((d) => d.id)) });
+    const sum = summarize(plan);
+    if (sum && plan) {
+      const rate = Number((plan.objective || {}).labor_rate_cents_per_hour) || null;
+      sum.work_by_driver = {};
+      for (const a of (plan.assignments || [])) {
+        if (!a || !a.driver_id || !(a.stops || []).length) continue;
+        const paid = Number(a.paid_minutes);
+        sum.work_by_driver[a.driver_id] = { starts_at: a.starts_at_barn || null, ends_at: a.finishes || null,
+          paid_minutes: Number.isFinite(paid) ? Math.round(paid) : null,
+          pay_cents: Number.isFinite(paid) && rate ? Math.round(paid / 60 * rate) : null,
+          deliveries: (a.stops || []).length, reloads: a.reloads || 0 };
+      }
+    }
+    return sum;
+  };
+  const base = solve(confirmedDrivers, yes);
+
+  /* WHO COULD BE ASKED. Active, trained drivers (role DRIVER / BOTH), not already confirmed, and not somebody who
+     has already said NO to this day — asking again is a person's call, not HSF's suggestion. */
+  const confirmedIds = new Set(confirmedDrivers.map((d) => d.id));
+  const eligible = drivers.filter((d) => !confirmedIds.has(d.id) &&
+    (d.role === null || d.role === undefined || d.role === 'DRIVER' || d.role === 'BOTH') &&
+    String(d.training_status || '').toUpperCase() === 'READY' &&
+    answered.get(d.id) !== 'NO' && answered.get(d.id) !== 'YES');
+  const readinessOf = async (d) => {
+    const routes = await db.prepare(`SELECT COUNT(*) AS n FROM routes WHERE driver_id = ? AND status IN ('APPROVED', 'COMPLETED')`).bind(d.id).first().catch(() => ({ n: 0 }));
+    return { phone: Number(d.connected_devices || 0) > 0, past_routes: Number((routes && routes.n) || 0) };
+  };
+  const facts = new Map();
+  for (const d of eligible) facts.set(d.id, await readinessOf(d));
+  /* Ranked from facts in hand before any solve: preferred first, closest to a yes, a truck HSF knows, a phone that
+     works, a route driven before. Then the solves decide. */
+  const pre = eligible.slice().sort((a, b) => {
+    const k = (d) => [d.preferred_group ? 0 : 1, ANSWER_RANK[answered.get(d.id) || 'NOT_ASKED'] ?? 2,
+      truckFor(d.id).estimated ? 1 : 0, facts.get(d.id).phone ? 0 : 1, -facts.get(d.id).past_routes, Number(d.driver_tier || 9)];
+    const ka = k(a), kb = k(b);
+    for (let i = 0; i < ka.length; i++) if (ka[i] !== kb[i]) return ka[i] - kb[i];
+    return String(a.display_name || '').localeCompare(String(b.display_name || ''));
+  }).filter((d) => truckFor(d.id).je !== null);
+  const pool = pre.slice(0, MAX_CANDIDATES);
+  /* A WHAT-IF USES THE HOURS THE PERSON ACTUALLY GAVE (P3, 2026-09-20).
+   *
+   * This used to hand every candidate the same invented 08:00–17:00 day. For somebody who has
+   * said nothing that is a reasonable placeholder. For somebody who has TOLD HSF their hours it
+   * is a lie with consequences: the owner's own example is a driver who can do one delivery
+   * around seven in the evening. Planned as an eight-to-five driver he appears to solve a morning
+   * shortage he cannot reach, HSF names him as the person to ask, and somebody rings a teenager
+   * to offer him work he already said he could not do.
+   *
+   * So a candidate with a recorded availability row is solved inside THAT row's window, hard end
+   * and all. Only a candidate who has never answered gets the placeholder, and the ask card says
+   * which of the two it was, because "about 9–2" means something very different when HSF made the
+   * hours up. */
+  const availRow = new Map((inputs.availAll || []).map((a) => [a.driver_id, a]));
+  const asCandidate = (d) => {
+    const row = availRow.get(d.id);
+    const start = row && row.requested_start ? row.requested_start : null;
+    const end = row && row.estimated_end ? row.estimated_end : null;
+    return {
+      driver_id: d.id, delivery_date: date, response: 'YES',
+      requested_start: start || '08:00',
+      estimated_end: end || '17:00',
+      /* A stated finish is honoured as a real limit; an assumed one never is. */
+      end_is_hard: end ? (row && row.end_is_hard ? 1 : 0) : 0,
+      __hours_stated: !!(start || end)
+    };
+  };
+  const hoursStated = (d) => asCandidate(d).__hours_stated;
+
+  const options = [];
+  for (const d of pool) {
+    options.push({ added: [d.id], summary: solve(confirmedDrivers.concat([d]), yes.concat([asCandidate(d)])) });
+  }
+  /* TWO MORE: the best few singles, paired. Needed to say "2 more required", and to price a bigger crew honestly. */
+  const singles = options.slice().sort((a, b) => (keepsEveryPromise(b.summary) - keepsEveryPromise(a.summary)) ||
+    (cents(a.summary) - cents(b.summary)));
+  const top = singles.slice(0, PAIR_POOL).map((o) => byId.get(o.added[0]));
+  for (let i = 0; i < top.length; i++) {
+    for (let j = i + 1; j < top.length; j++) {
+      options.push({ added: [top[i].id, top[j].id],
+        summary: solve(confirmedDrivers.concat([top[i], top[j]]), yes.concat([asCandidate(top[i]), asCandidate(top[j])])) });
+    }
+  }
+
+  const decision = decide({ confirmed: confirmedDrivers.length, base, options });
+
+  /* WHO TO ASK, best first — only when somebody is needed. A person whose call would not help is not on the list. */
+  const singleFor = new Map(options.filter((o) => o.added.length === 1).map((o) => [o.added[0], o.summary]));
+  const helps = (s) => keepsEveryPromise(s) && (!keepsEveryPromise(base) || cents(s) < cents(base));
+  let ask = [];
+  if (decision.state === 'REQUIRED' || decision.state === 'SUGGESTED') {
+    const inBest = new Set((decision.best_option && decision.best_option.added) || []);
+    /* Cheapest plan first; among equals a truck HSF knows beats an estimate; then the order facts gave them. */
+    ask = pool.filter((d) => helps(singleFor.get(d.id)) || inBest.has(d.id)).sort((a, b) =>
+      (cents(singleFor.get(a.id)) - cents(singleFor.get(b.id))) ||
+      ((truckFor(a.id).estimated ? 1 : 0) - (truckFor(b.id).estimated ? 1 : 0)) || (pool.indexOf(a) - pool.indexOf(b)))
+      .map((d) => {
+        const t = truckFor(d.id);
+        return { driver_id: d.id, name: d.display_name, answer: answered.get(d.id) || 'NOT_ASKED',
+          truck_estimated: t.estimated, truck_basis: t.basis, capacity_je: t.je,
+          phone_ready: facts.get(d.id).phone, past_routes: facts.get(d.id).past_routes,
+          plan_labor_cents: cents(singleFor.get(d.id)) === Infinity ? null : cents(singleFor.get(d.id)),
+          /* THEIR day, from THEIR best plan — never a generic shift. */
+          work: ((singleFor.get(d.id) || {}).work_by_driver || {})[d.id] || null,
+          /* Whether those hours came from the person or from HSF's placeholder. A screen that
+             cannot tell the difference will quote invented hours down a phone. */
+          hours_stated: hoursStated(d),
+          stated_window: hoursStated(d)
+            ? { start: asCandidate(d).requested_start, end: asCandidate(d).estimated_end,
+                hard_end: !!asCandidate(d).end_is_hard,
+                note: (availRow.get(d.id) || {}).note || null }
+            : null,
+          soft: String(answered.get(d.id) || '').toUpperCase() === 'MAYBE',
+          says: 'Ask ' + String(d.display_name || '').split(' ')[0] };
+      });
+    /* When no single person fixes it but a pair does, the pair is the ask. */
+    if (!ask.length && decision.best_option) {
+      ask = decision.best_option.added.map((id) => byId.get(id)).filter(Boolean).map((d) => ({
+        driver_id: d.id, name: d.display_name, answer: answered.get(d.id) || 'NOT_ASKED',
+        truck_estimated: truckFor(d.id).estimated, truck_basis: truckFor(d.id).basis, capacity_je: truckFor(d.id).je,
+        phone_ready: facts.get(d.id).phone, past_routes: facts.get(d.id).past_routes,
+        says: 'Ask ' + String(d.display_name || '').split(' ')[0] }));
+    }
+  }
+
+  /* TRUCK DETAILS BRAY SHOULD GET: every confirmed driver on an estimate, and the people Lyle is told to ask. */
+  const truckInfoNeeded = [...confirmedDrivers, ...ask.slice(0, 3).map((a) => byId.get(a.driver_id))]
+    .filter((d) => d && truckFor(d.id).estimated)
+    .map((d) => ({ driver_id: d.id, name: d.display_name, basis: truckFor(d.id).basis, estimate_je: truckFor(d.id).je }));
+
+  /* BRAY'S DETAILS: the best plan for each crew OFFERED (confirmed + asked), in the numbers that decided it. The
+     planner may leave an offered driver home; that is shown as used < offered, never folded into a smaller crew. */
+  const bySize = new Map();
+  for (const o of [{ added: [], summary: base }, ...options]) {
+    const s = o.summary; if (!s) continue;
+    const n = confirmedDrivers.length + o.added.length;
+    const cur = bySize.get(n);
+    const better = !cur || (keepsEveryPromise(s) && !keepsEveryPromise(cur.summary)) ||
+      (keepsEveryPromise(s) === keepsEveryPromise(cur.summary) && cents(s) < cents(cur.summary));
+    if (better) bySize.set(n, o);
+  }
+  const comparison = [...bySize.entries()].sort((a, b) => a[0] - b[0]).map(([n, o]) => ({
+    drivers: n, used: o.summary.drivers_used, keeps_every_promise: keepsEveryPromise(o.summary), deliveries_left_over: o.summary.deferred,
+    paid_minutes: o.summary.paid_minutes === null ? null : Math.round(o.summary.paid_minutes),
+    labor_cents: o.summary.labor_cents, finish_at: o.summary.finish_at,
+    with: o.added.map((id) => (byId.get(id) || {}).display_name).filter(Boolean),
+    estimated_trucks: o.added.concat([...confirmedIds]).filter((id) => truckFor(id).estimated).length }));
+
+  /* ---- HOW MUCH MORE COULD THIS DAY TAKE? (P3) ----
+   *
+   * Asked only of the CONFIRMED crew, and only when they can already serve what is booked: a day
+   * that is short of drivers has a REQUIRED answer, and telling Lyle it is also "getting tight"
+   * would be two headlines for one problem. Every solve here is a what-if against orders that do
+   * not exist; nothing is written and no hypothetical order ever reaches a route. */
+  let tightness = null;
+  if (keepsEveryPromise(base) && confirmedDrivers.length) {
+    try {
+      tightness = await absorptionScenarios({
+        orders, standards: inputs.std || inputs.standards || null,
+        solveWith: async (withExtra) => {
+          const plan = world.planWith(confirmedDrivers, yes,
+            undefined, { extraTrucks: extraTrucksFor(confirmedDrivers.map((d) => d.id)), orders: withExtra });
+          return summarize(plan);
+        }
+      });
+    } catch { tightness = null; }
+  }
+
+  /* ---- CHEAPEST versus BETTER PREPARED (P3) ----
+   *
+   * The cheapest feasible plan is and stays the baseline. An alternative is offered beside it only
+   * when it costs no more than the owner's ceiling AND buys something nameable — and the naming is
+   * done from what the solve actually shows, never from a general belief that more drivers are
+   * safer. */
+  let resilience = null;
+  if (keepsEveryPromise(base)) {
+    const alts = [];
+    for (const o of options) {
+      if (!o.added.length || !keepsEveryPromise(o.summary)) continue;
+      const names = o.added.map((id) => (byId.get(id) || {}).display_name).filter(Boolean);
+      const benefits = [];
+      /* A benefit has to be visible in the numbers. */
+      const fewerReloads = (base.reloads || 0) - (o.summary.reloads || 0);
+      if (fewerReloads > 0) {
+        benefits.push('removes ' + fewerReloads + ' reload' + (fewerReloads === 1 ? '' : 's'));
+      }
+      for (const id of o.added) {
+        if ((facts.get(id) || {}).past_routes === 0) {
+          benefits.push('gives ' + String((byId.get(id) || {}).display_name || 'a trained driver').split(' ')[0] +
+            ' their first route');
+        }
+      }
+      if (tightness && tightness.tight) {
+        benefits.push('room for another ' + String(tightness.tightest).toLowerCase());
+      }
+      alts.push({ key: names.join(' + '), summary: o.summary, benefits });
+    }
+    resilience = resilienceOption({ cheapest: base, alternatives: alts });
+  }
+
+  const words = staffingWords(decision);
+  return {
+    date, state: decision.state, confirmed: decision.confirmed,
+    tightness, resilience,
+    required_more: decision.required_more, optimal_more: decision.optimal_more,
+    saves_cents: decision.saves_cents || null,
+    words, ask, truck_info_needed: truckInfoNeeded, comparison,
+    base: { keeps_every_promise: keepsEveryPromise(base), deliveries_left_over: base ? base.deferred : null,
+      labor_cents: base ? base.labor_cents : null, finish_at: base ? base.finish_at : null,
+      estimated_trucks: [...confirmedIds].filter((id) => truckFor(id).estimated).length },
+    solves: 1 + options.length, considered: pool.length, not_considered: Math.max(0, pre.length - pool.length),
+    rules: 'Arrive no earlier than a window opens and finish before it closes; lowest paid-time cost among plans that keep every promise; ties go to fewer drivers.'
+  };
+}
+
+/* ONE DAY-LEVEL CARD, AND BRAY'S TRUCK QUESTIONS. Raised, updated and discharged here only. */
+export function staffingObligations(decision) {
+  const raise = [], keepTypes = ['DAY_STAFFING', 'GET_TRUCK_INFO'];
+  if (decision && (decision.state === 'REQUIRED' || decision.state === 'SUGGESTED')) {
+    const names = (decision.ask || []).slice(0, 3).map((a) => String(a.name || '').split(' ')[0]).filter(Boolean);
+    raise.push({ type: 'DAY_STAFFING', entityType: 'delivery_day', entityId: decision.date,
+      urgency: decision.state === 'REQUIRED' ? 'HIGH' : 'NORMAL',
+      summary: decision.words.headline + ' — ' + decision.date,
+      detail: decision.words.detail + (names.length ? ' Best to ask: ' + names.join(', ') + '.' : '') });
+  }
+  for (const t of (decision && decision.truck_info_needed) || []) {
+    raise.push({ type: 'GET_TRUCK_INFO', entityType: 'driver', entityId: t.driver_id, urgency: 'NORMAL',
+      summary: 'Get truck info — ' + t.name,
+      detail: 'HSF is planning ' + String(t.name || '').split(' ')[0] + ' on an estimated truck size. Enter the truck ' +
+        'and how much it really carries (MORE → Drivers & trucks), and the plan recomputes on its own.' });
+  }
+  return { raise, keepTypes };
+}
+
+/* KEEP THE CARDS TRUE. The day's staffing card is raised or updated while someone is needed and closed the moment
+   nobody is; a truck question is closed once that driver's truck can be planned. Evidence closes them, not a button. */
+export async function syncStaffingObligations(db, decision) {
+  const { raise } = staffingObligations(decision);
+  const close = [];
+  if (!raise.some((r) => r.type === 'DAY_STAFFING')) {
+    close.push({ type: 'DAY_STAFFING', entityType: 'delivery_day', entityId: decision.date,
+      evidence: 'STAFFING_' + decision.state });
+  }
+  const { results: truckQs = [] } = await db.prepare(
+    `SELECT entity_id FROM operator_obligations WHERE type = 'GET_TRUCK_INFO' AND completed_at IS NULL`).all();
+  for (const q of truckQs) {
+    const t = await db.prepare(`SELECT * FROM trucks WHERE driver_id = ? AND active = 1`).bind(q.entity_id).all()
+      .then((r) => r.results || []).catch(() => []);
+    if (t.some((x) => planningCapacityOf(x) !== null && planningCapacityOf(x) !== undefined)) {
+      close.push({ type: 'GET_TRUCK_INFO', entityType: 'driver', entityId: q.entity_id, evidence: 'TRUCK_NOW_PLANNABLE' });
+    }
+  }
+  if (close.length) await dischargeMany(db, close);
+  if (raise.length) await raiseMany(db, raise.filter((r) => !close.some((c) => c.type === r.type && c.entityId === r.entityId)));
+  return { raised: raise.length, closed: close.length };
+}
