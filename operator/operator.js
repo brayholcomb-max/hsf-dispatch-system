@@ -1619,6 +1619,18 @@
           '<button type="button" class="btn btn--quiet btn--sm" data-act="thank-handled" ' +
             'data-id="' + esc(nx.entity_id) + '">ALREADY HANDLED</button>' +
         '</div>';
+    } else if (nx.obligation_type === 'DAY_STAFFING') {
+      /* HOW MANY DRIVERS THAT DAY NEEDS (P3, 2026-09-20). Advisory: it opens the day so Lyle can
+         see who is confirmed and record an answer. It never messages anybody and never assigns. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="go-routes" ' +
+            'data-date="' + esc(nx.entity_id) + '">OPEN THAT DAY</button>' +
+        '</div>';
+    } else if (nx.obligation_type === 'GET_TRUCK_INFO') {
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" ' +
+            'data-id="drivers">OPEN DRIVERS &amp; TRUCKS</button>' +
+        '</div>';
     } else if (nx.obligation_type === 'DAY_REVIEW') {
       /* THE DAY-AFTER REVIEW (P1, 2026-09-20). The owner finished a Saturday, opened this screen
          on Sunday morning looking for exactly this, and found nothing — so the one thing this
