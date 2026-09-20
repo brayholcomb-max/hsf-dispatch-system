@@ -22,6 +22,8 @@ import { validateDeliveryWindow } from '../../../_lib/delivery-window.mjs';
 import { quoteOrder, raiseDistanceObligations } from '../distance.js';
 import { deliveredBy, deliveredByWords } from '../../../_lib/delivered-by.mjs';
 import { reviewRequestFor } from '../../../_lib/review-request.mjs';
+import { followUpFor } from '../../../_lib/customer-follow-up.mjs';
+import { businessToday } from '../../../_lib/business-date.mjs';
 
 const EDITABLE = [
   'customer_name', 'title', 'phone', 'email', 'address', 'package', 'service',
@@ -91,7 +93,10 @@ export const onRequestGet = handler(async (context) => {
     delivered_by: attribution,
     delivered_by_words: attribution ? deliveredByWords(attribution) : null,
     /* The review ask, ready to copy, for any delivery that is eligible. Never sent by HSF. */
-    review_request: await reviewRequestFor(db, order).catch(() => null) });
+    review_request: await reviewRequestFor(db, order).catch(() => null),
+    /* The day-after check-in, and whatever the customer said back. Separate from the review ask
+       on purpose: somebody with a problem gets asked about the problem, not for a review. */
+    follow_up: await followUpFor(db, order, { today: businessToday() }).catch(() => null) });
 });
 
 /* Which edits would bring a canceled order back to life. Anything else — a

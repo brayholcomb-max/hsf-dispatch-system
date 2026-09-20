@@ -1631,6 +1631,18 @@
           '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" ' +
             'data-id="drivers">OPEN DRIVERS &amp; TRUCKS</button>' +
         '</div>';
+    } else if (nx.obligation_type === 'CUSTOMER_FOLLOW_UP') {
+      /* THE DAY AFTER A DELIVERY (P5A, 2026-09-20). The owner asked that every completed
+         delivery get a check-in the next day. COPY is the primary action because the whole
+         task is "somebody sends this from their own phone" — HSF has never sent a customer
+         message on its own and this does not start. Recording the send is a separate,
+         deliberate confirmation, so a copied-but-never-sent message never counts as sent. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="followup-copy" ' +
+            'data-id="' + esc(nx.entity_id) + '">COPY THE MESSAGE</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="order-edit" ' +
+            'data-id="' + esc(nx.entity_id) + '">OPEN THE ORDER</button>' +
+        '</div>';
     } else if (nx.obligation_type === 'DAY_REVIEW') {
       /* THE DAY-AFTER REVIEW (P1, 2026-09-20). The owner finished a Saturday, opened this screen
          on Sunday morning looking for exactly this, and found nothing — so the one thing this
@@ -2208,6 +2220,20 @@
     return 'not available for this one';
   }
 
+  /* One button per outcome, because the three answers are equally ordinary — a quiet row of
+     three, not a primary action and two afterthoughts. */
+  function outcomeBtn(orderId, outcome, label) {
+    return '<button type="button" class="btn btn--quiet btn--sm" data-act="followup-outcome" ' +
+      'data-id="' + esc(orderId) + '" data-outcome="' + esc(outcome) + '">' + esc(label) + '</button>';
+  }
+
+  function outcomeWords(type) {
+    if (type === 'FOLLOW_UP_ALL_GOOD') return 'They said it was fine.';
+    if (type === 'FOLLOW_UP_PROBLEM') return 'They reported a problem.';
+    if (type === 'FOLLOW_UP_NO_REPLY') return 'No reply — which is normal.';
+    return 'Recorded.';
+  }
+
   function openOrderSheet(orderId) {
     api('/operator/orders/' + orderId).then(function (d) {
       var o = d.order;
@@ -2252,6 +2278,30 @@
                     esc(reviewBlockWords(d.review_request.blockers)) + '</span>')
               : '') +
           '</div>';
+      }
+
+      /* THE DAY-AFTER CHECK-IN (P5A, 2026-09-20), kept separate from the review ask above it
+         on purpose: a customer with a problem is asked about the problem, not for a review.
+         Once it has gone out, what the customer said back is the question — and "no reply" is
+         one of the three answers, because it is what usually happens and it is not a failure. */
+      if (d.follow_up && (d.follow_up.eligible || d.follow_up.sent_at)) {
+        var fu = d.follow_up;
+        attribution += '<div class="note-inline">' +
+          (fu.sent_at
+            ? '<strong>Checked in ' + esc(niceStamp(fu.sent_at)) + '</strong>' +
+              (fu.outcome
+                ? '<br><span class="sub">' + esc(outcomeWords(fu.outcome)) + '</span>'
+                : '<br><span class="sub">Nothing recorded about what they said back.</span>' +
+                  '<div class="rowcard-actions" style="margin-top:8px">' +
+                    outcomeBtn(o.id, 'ALL_GOOD', 'ALL GOOD') +
+                    outcomeBtn(o.id, 'PROBLEM', 'A PROBLEM') +
+                    outcomeBtn(o.id, 'NO_REPLY', 'NO REPLY') +
+                  '</div>')
+            : '<strong>Check in about this delivery</strong>' +
+              '<br><span class="sub">The words are ready. HSF does not send it — you do.</span>' +
+              '<br><button type="button" class="btn btn--quiet" data-act="followup-copy" ' +
+                'data-id="' + esc(o.id) + '" style="margin-top:10px">COPY THE MESSAGE</button>') +
+        '</div>';
       }
 
       var body =
@@ -5837,6 +5887,43 @@
         copyText(rr.text);
         toast('Review request copied — send it yourself');
       }).catch(function (e) { toast('Could not copy that: ' + e.message); });
+    }
+    if (act === 'followup-copy') {
+      /* Copy, then ASK. The two are separate on purpose: copying is not sending, and a
+         follow-up recorded as sent because somebody tapped a button is exactly the kind of
+         record that makes a customer get the same message twice. */
+      return api('/operator/orders/' + encodeURIComponent(id)).then(function (d) {
+        var f = d && d.follow_up;
+        if (!f || !f.text) { toast('No follow-up for this one'); return; }
+        copyText(f.text);
+        openConfirm({
+          title: 'Did you send it?',
+          body: 'The message is on your clipboard. Send it from your own phone, then say so ' +
+            'here — that is what stops this customer being asked twice.',
+          confirmLabel: 'YES, I SENT IT'
+        }, function () {
+          return api('/operator/comms', { method: 'POST', body: {
+            order_id: id, type: 'FOLLOW_UP_SENT', body_text: f.text,
+            confirm_sent: true, channel: 'SMS' } })
+            .then(function () { toast('Recorded — thank you'); (state.screen === 'today' ? renderToday() : null); })
+            .catch(function (err) { toast('Could not record that: ' + err.message); });
+        });
+      }).catch(function (e) { toast('Could not copy that: ' + e.message); });
+    }
+    if (act === 'followup-outcome') {
+      /* WHAT THE CUSTOMER SAID BACK. A problem raises an ISSUE rather than quietly creating a
+         make-good: what HSF owes somebody is a decision a person makes, and the app's job is
+         only to make sure it is not forgotten in the meantime. */
+      var outcome = t.getAttribute('data-outcome') || '';
+      return api('/operator/comms', { method: 'POST',
+        body: { order_id: id, outcome: outcome } })
+        .then(function () {
+          toast(outcome === 'PROBLEM'
+            ? 'Recorded — it is on the list as something to fix'
+            : 'Recorded');
+          closeSheet(); (state.screen === 'today' ? renderToday() : null);
+        })
+        .catch(function (err) { toast('Could not record that: ' + err.message); });
     }
     if (act === 'day-review') return dayReviewSheet(t.getAttribute('data-date') || '');
     if (act === 'distance-open') return openDistanceSheet(id);
@@ -10056,6 +10143,42 @@
   /* One clear confirmation for decisions that change who drives, what a customer
      is charged, or which phone can see a route. Deliberately not used for
      ordinary taps — a confirm on everything trains people to tap through it. */
+  /* COPY A PREPARED MESSAGE TO THE CLIPBOARD (P5A, 2026-09-20).
+   *
+   * Written because it was ASSUMED. The first version of the review ask called a `copyText`
+   * that did not exist anywhere in this file, so the button would have thrown the moment
+   * anybody tapped it — and the browser suite proved only that the button was on the screen,
+   * never that it did anything. Both are fixed: this exists, and the suite taps it.
+   *
+   * The async clipboard API is not available on every browser HSF runs on, and it rejects
+   * outright when the page is not in a secure context or the tap is not trusted. So there is a
+   * fallback, and if BOTH fail the person is told to copy it by hand rather than being left
+   * with a button that silently did nothing. */
+  function copyText(text, okWords) {
+    var said = okWords || 'Copied — send it yourself';
+    function fallback() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', 'readonly');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        var done = document.execCommand && document.execCommand('copy');
+        ta.remove();
+        toast(done ? said : 'Could not copy it. Open the order and copy it by hand.');
+      } catch (e) {
+        toast('Could not copy it. Open the order and copy it by hand.');
+      }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(
+        function () { toast(said); }, fallback);
+    }
+    fallback();
+  }
+
   function openConfirm(opts, onYes) {
     var box = document.createElement('div');
     box.className = 'card';

@@ -170,8 +170,21 @@ console.log('\n== the screen is empty because orders are not arriving ==');
     .filter((n) => n.type === 'OBLIGATION_SOURCE_STALLED');
   ok('the server knows intake has stalled', stalled.length > 0,
      { needs: ((t.data && t.data.needs_you) || []).length });
-  ok('  and calls it critical', stalled.every((n) => n.severity === 'CRITICAL'),
-     stalled.map((n) => n.severity));
+  /* THE ORDER FEED, NOT EVERY FEED (found 2026-09-20).
+   *
+   * This asserted that EVERY stalled source was CRITICAL, and the review sheet is deliberately
+   * not: it raises the same obligation type at LOW because, as the code that raises it says,
+   * nothing about deliveries depends on it. So an unsynced review sheet made this fail while
+   * the thing it is actually about — orders not arriving — was reported correctly all along.
+   * The assertion now names the feed it means. */
+  const orderStall = stalled.filter((n) => n.entity_id === 'ORDER_SYNC');
+  ok('  and the ORDER feed is called critical',
+     orderStall.length > 0 && orderStall.every((n) => n.severity === 'CRITICAL'),
+     stalled.map((n) => n.entity_id + '=' + n.severity));
+  ok('  while the review sheet is not dressed up as an emergency',
+     stalled.filter((n) => n.entity_id === 'REVIEW_SOURCE')
+            .every((n) => n.severity !== 'CRITICAL'),
+     stalled.map((n) => n.entity_id + '=' + n.severity));
 
   await goScreen('orders');
   await goScreen('today');

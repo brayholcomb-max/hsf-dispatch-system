@@ -20,6 +20,7 @@
 import { newId, nowIso } from './db.mjs';
 import { businessToday, businessDayRange } from './business-date.mjs';
 import { daysNeedingReview, dayReviewTitle } from './day-review.mjs';
+import { followUpsDue, followUpsSettled, followUpTitle } from './customer-follow-up.mjs';
 
 export const TYPES = [
   'ACKNOWLEDGE', 'DAY_BEFORE', 'APPROVE_ROUTE', 'REAPPROVE',
@@ -30,7 +31,10 @@ export const TYPES = [
   'DAY_REVIEW',
   /* P3 — how many drivers this day needs, and whose truck nobody has measured.
      See _lib/staffing-decision.mjs. */
-  'DAY_STAFFING', 'GET_TRUCK_INFO'
+  'DAY_STAFFING', 'GET_TRUCK_INFO',
+  /* P5A — the day after a delivery, ask the customer whether it was alright.
+     See _lib/customer-follow-up.mjs. */
+  'CUSTOMER_FOLLOW_UP'
 ];
 
 export const URGENCY_RANK = { CRITICAL: 0, HIGH: 1, NORMAL: 2, LOW: 3 };
@@ -63,7 +67,12 @@ const GRACE_HOURS = {
   /* A day that cannot be staffed is today's problem, not tomorrow's. */
   DAY_STAFFING: 0,
   /* A truck nobody has measured is Bray's errand, and a slack one. */
-  GET_TRUCK_INFO: 24
+  GET_TRUCK_INFO: 24,
+  /* Present the morning after, because that is when it is worth doing. It is NORMAL urgency
+     and therefore never notified: a message HSF wants somebody to send is not worth waking
+     anyone up for, and the fastest way to make notifications ignored is to send one per
+     delivery. */
+  CUSTOMER_FOLLOW_UP: 0
 };
 
 const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
@@ -585,6 +594,35 @@ export async function deriveObligations(db, { date = null } = {}) {
       });
     }
   } catch { /* A review that cannot be derived must never take TODAY down with it. */ }
+
+  /* ---- CUSTOMER_FOLLOW_UP: the day after a delivery (P5A, 2026-09-20) ----
+   *
+   * One per delivery that actually happened, from the day after until the window runs out.
+   * Derived on every TODAY load for the same reason DAY_REVIEW is: a cron that did not fire,
+   * a phone that was off, or three days nobody opened the app must not turn into customers who
+   * never heard from anybody.
+   *
+   * AND IT CLOSES ITSELF. P1's report was stale customer-message tasks that sat for ever. A
+   * follow-up about a delivery three weeks ago is not a task anybody is going to do, so past
+   * the window it is discharged rather than left in the list making the list less believable.
+   * `followUpFor` is what decides eligibility — this only raises and closes. */
+  try {
+    const due = await followUpsDue(db, { today });
+    for (const f of due) {
+      pending.push({
+        type: 'CUSTOMER_FOLLOW_UP', entityType: 'order', entityId: f.order_id,
+        urgency: 'NORMAL',
+        summary: followUpTitle(f.customer_name),
+        detail: 'Delivered ' + (f.delivered_date || 'recently') +
+          (f.delivered_by && f.delivered_by.driver_name
+            ? ' by ' + f.delivered_by.driver_name : '') +
+          '. The words are ready to copy — HSF does not send it.'
+      });
+    }
+    for (const orderId of await followUpsSettled(db, { today, dueOrderIds: due.map((f) => f.order_id) })) {
+      closing.push({ type: 'CUSTOMER_FOLLOW_UP', entityType: 'order', entityId: orderId });
+    }
+  } catch { /* Same rule: a follow-up that cannot be derived must not take TODAY down. */ }
 
   await dischargeMany(db, closing);
   const raised = await raiseMany(db, pending);

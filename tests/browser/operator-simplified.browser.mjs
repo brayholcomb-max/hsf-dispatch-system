@@ -160,6 +160,12 @@ try {
          linkbtn is ordinary furniture on exception cards, and a count that
          includes furniture is not measuring emphasis. */
       screenPrimaries: m.querySelectorAll('.btn--primary.btn--big').length,
+      /* WHICH ONES, NOT JUST HOW MANY (added 2026-09-20). A count that disagrees with the
+         server tells you nothing about WHY, and this assertion has now twice been diagnosed by
+         re-running batches until it reproduced. The label and the action name say it outright. */
+      primaryButtons: Array.prototype.map.call(m.querySelectorAll('.btn--primary.btn--big'),
+        function(b){ return (b.getAttribute('data-act')||'?') + ':' +
+          (b.textContent||'').trim().slice(0,30) + (b.getAttribute('data-date')||''); }),
       headings: Array.prototype.map.call(m.querySelectorAll('h2'),
         function(h){ return h.textContent.trim(); }),
       /* The old screen's furniture, which should be gone. */
@@ -185,10 +191,34 @@ try {
     const pfr = (await api('/api/operator/saturday-preflight?date=' + encodeURIComponent(satNow.date))).data || {};
     preflightPrimary = (pfr.preflight && pfr.preflight.primary_action) || null;
   }
-  const expectedPrimaries = (satNow.preflight_available ? preflightPrimary : satNow.stage_action) ? 1 : 0;
-  eq('and the whole screen offers exactly the primary actions the server has (one next thing, or none)',
-     todayShape.screenPrimaries, expectedPrimaries);
-  ok('  never more than one', todayShape.screenPrimaries <= 1, todayShape.screenPrimaries);
+  /* WHAT "THE SERVER HAS" ACTUALLY MEANS (corrected 2026-09-20).
+   *
+   * This counted only the SATURDAY stage action, and P1 later gave the day-after review card a
+   * big primary on purpose — "REVIEW THAT DAY", because the owner opened the app on a Sunday
+   * looking for exactly that and found nothing. So on any run where a finished day was still
+   * unsettled, the screen was right and this assertion called it a fault. It was diagnosed
+   * twice by re-running batches until it reproduced, which is the other half of the cost.
+   *
+   * The rule is unchanged: the screen may emphasise what the SERVER says there is to do, and
+   * nothing else. The list of what that is just has to be complete. */
+  const dayReviews = (todayNow.needs_you || [])
+    .filter((n) => n.obligation_type === 'DAY_REVIEW');
+  const expectedPrimaries =
+    ((satNow.preflight_available ? preflightPrimary : satNow.stage_action) ? 1 : 0) +
+    (dayReviews.length ? 1 : 0);
+  ok('and the whole screen offers exactly the primary actions the server has (one next thing, or none)' +
+     '  got=' + JSON.stringify(todayShape.screenPrimaries),
+     todayShape.screenPrimaries === expectedPrimaries,
+     { expected: expectedPrimaries, on_screen: todayShape.primaryButtons,
+       stage_action: satNow.stage_action || null, preflight: preflightPrimary });
+  /* THE STYLING RULE, WHERE IT WAS AIMED. "One primary action" is about the stage card being
+     the one obvious way into the day — not about forbidding a genuine second thing the server
+     is reporting. The stage area is still held to exactly one. */
+  ok('  and the stage card still offers exactly one way in', todayShape.stageWaysIn === 1,
+     { stageWaysIn: todayShape.stageWaysIn, on_screen: todayShape.primaryButtons });
+  ok('  with no primary the server did not ask for',
+     todayShape.screenPrimaries <= expectedPrimaries,
+     { on_screen: todayShape.primaryButtons, expected: expectedPrimaries });
   ok('the stage card names what to do next in words',
      !!todayShape.stageBtn && /[A-Z]/.test(todayShape.stageBtn), todayShape);
   ok('the old routes table is gone from TODAY', !todayShape.routesTable, todayShape);
