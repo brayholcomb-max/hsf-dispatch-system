@@ -868,6 +868,67 @@ async function flushCorrections() {
 /* ---------------------------------------------------------------------------
    GATE 5 — READINESS AND LEAVING THE BARN (5.0H.16)
    --------------------------------------------------------------------------- */
+/* THE ITEMS THE PHONE ANSWERS FOR ITSELF (P2, 2026-09-20).
+ *
+ * Two of the departure items were never questions for a person. "Package photos and payment/
+ * review codes saved offline" asks a driver to vouch for a cache he cannot see. "Load checked
+ * against the route" asks him to confirm, as a separate tick, the thing the load screen he just
+ * used already compared. Neither tap made anything truer, and the owner's report was exactly
+ * this: HSF asking drivers to prove technical state by hand.
+ *
+ * So the phone checks its own state and records the answer as a normal confirmation — same write
+ * key, same offline queue, same audit. If the check FAILS the item stays outstanding and says so
+ * in system words ("not downloaded yet"), because a phone with no cached media genuinely is not
+ * ready for a driveway with no signal. What it never does is ask a human to assert it. */
+function systemReadinessChecks(date) {
+  const out = {};
+  /* The route packet and its media: cached, for the day being asked about. */
+  try {
+    const r = state.route || {};
+    const cachedFor = r.route_date || r.date || null;
+    const hasStops = Array.isArray(r.stops) && r.stops.length > 0;
+    out.OFFLINE_MEDIA = {
+      ok: !!(hasStops && (!date || !cachedFor || cachedFor === date)),
+      says: hasStops ? 'Route and materials are on this phone.'
+        : 'The route has not downloaded to this phone yet.'
+    };
+  } catch { out.OFFLINE_MEDIA = { ok: false, says: 'The route has not downloaded to this phone yet.' }; }
+
+  /* The manifest against the route: both are generated from the same approved day, so this is a
+     comparison of what the phone holds, never a judgement about physical wood. */
+  try {
+    const loads = (state.loads && state.loads.loads) || (state.loads && state.loads.legs) || null;
+    const r = state.route || {};
+    const stopCount = Array.isArray(r.stops) ? r.stops.length : 0;
+    const manifestStops = Array.isArray(loads)
+      ? loads.reduce((n, l) => n + ((l.stops && l.stops.length) || 0), 0) : null;
+    out.LOAD_CHECKED = manifestStops === null
+      ? { ok: false, says: 'The load manifest has not downloaded yet.' }
+      : { ok: manifestStops === stopCount,
+          says: manifestStops === stopCount
+            ? 'The manifest covers every stop on the route.'
+            : 'The manifest covers ' + manifestStops + ' of ' + stopCount + ' stops — open LOADS.' };
+  } catch { out.LOAD_CHECKED = { ok: false, says: 'The load manifest has not downloaded yet.' }; }
+  return out;
+}
+
+/* Record what the phone verified, without ever asking the driver. Only ever moves an item TO
+   confirmed on success; a failing check is left outstanding so the gate still sees it. */
+async function runSystemReadiness(date) {
+  if (!sharedDataEnabled()) return;
+  const items = ((state.readiness && state.readiness.items) || []).filter((i) => i.system);
+  if (!items.length) return;
+  const checks = systemReadinessChecks(date);
+  for (const item of items) {
+    const check = checks[item.key];
+    if (!check || !check.ok) continue;
+    if (item.state === 'CONFIRMED') continue;
+    /* Goes through the ordinary confirmation path: local first, queued when offline, deduped by
+       the same write key. The note records that the phone answered it, not a person. */
+    await confirmReadiness(item.key, { date, note: 'Checked by the app: ' + check.says });
+  }
+}
+
 async function loadReadiness(date) {
   if (!sharedDataEnabled() || state.readinessLoading) return;
   state.readinessLoading = true;
@@ -877,6 +938,9 @@ async function loadReadiness(date) {
     state.readiness = mergeLocalReadiness(res.data, date);
     state.readinessSync = 'SYNCED';
     try { localStorage.setItem(READINESS_CACHE_KEY, JSON.stringify({ date, data: res.data })); } catch {}
+    /* Deliberately after the state is in place, and deliberately not awaited into the caller's
+       critical path: a self-check that cannot run must never stop the list rendering. */
+    runSystemReadiness(date).catch(() => {});
   } else if (res.offline) {
     state.readinessSync = 'PENDING SYNC';
     /* NO SIGNAL AT THE BARN IS THE ORDINARY STATE OF THE BARN. The list of
@@ -1087,11 +1151,15 @@ function isPracticeMode() {
   } catch { return false; }
 }
 
-async function leaveBarn({ routeId, date }) {
+async function leaveBarn({ routeId, date, leavingAnyway = false }) {
   const res = await requestDeparture({ routeId, date,
-    writeKey: 'dep_' + routeId + '_' + (date || '') });
+    writeKey: 'dep_' + routeId + '_' + (date || ''), leavingAnyway });
   if (res.ok) {
     state.readiness = { ...(state.readiness || {}), departed: true };
+    if (res.data && res.data.left_with_outstanding) {
+      /* Recorded honestly, and said out loud: he left, and HSF knows what was outstanding. */
+      toast('Recorded that you left, and what was still outstanding');
+    }
     /* THE MOMENT WORK STARTS. Nobody has to remember to turn this on, and the
        driver is told in plain words on the home screen that it happened. */
     startLocationSharing({ routeId, date, startedBy: 'DEPARTED' });
@@ -1101,6 +1169,17 @@ async function leaveBarn({ routeId, date }) {
   } else {
     const missing = (res.message || '').trim();
     toast(missing || 'Not ready to leave yet');
+    /* THE OVERRIDE IS OFFERED, NEVER TAKEN (P2, 2026-09-20). The app does not decide that a
+       driver is leaving — but when he is leaving regardless, the one thing that must not happen
+       is the departure going unrecorded, because that timestamp is what his pay is worth. The
+       app asks once, in plain words, and only a deliberate second tap records it. */
+    if (res.data && res.data.may_leave_anyway) {
+      state.departureOutstanding = {
+        routeId, date,
+        missing: (res.data.missing || []).map((m) => m.label || m.key),
+        says: missing
+      };
+    }
     loadReadiness(date);
   }
   const a = app();

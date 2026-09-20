@@ -123,7 +123,28 @@ export const onRequestPost = handler(async (context) => {
     }
 
     const state = await readinessState(db, who.driverId, route.route_date || date);
-    if (!state.ready) {
+
+    /* A CHECKLIST MAY REFUSE TO BLESS A DEPARTURE. IT MAY NOT REFUSE TO RECORD ONE (P2, 2026-09-20).
+     *
+     * WHAT THIS COST, on a real Saturday. On 2026-09-19 Bowman hit this gate with eleven items
+     * outstanding. The gate did what it was built to do: it refused, wrote `blocked_reason`, and
+     * recorded no departure time. He drove anyway — all four of his deliveries completed, the
+     * first of them hours before the refusal was even logged. Warrick never tapped it at all.
+     *
+     * So the truck left and HSF did not write down when. `departed_at` stayed NULL for both
+     * drivers, which is the one timestamp that decides how long a shift was, which is what
+     * decides what a driver is owed. The day-after review had to report HOURS UNKNOWN for both
+     * of them, and the owner cannot pay two people from a number the app threw away.
+     *
+     * A gate on a phone does not hold a truck. It only ever decided whether reality got written
+     * down. So: the refusal stays exactly as it was for an ordinary tap — the driver is told what
+     * is missing, by name, and nothing is recorded as a departure. But a driver who says he is
+     * leaving anyway is reporting a fact, and a fact is recorded: the time he left, and the list
+     * of what was still outstanding when he did, audited as its own kind of event so that nobody
+     * can later mistake it for a clean departure. Truth about a Saturday that actually happened
+     * beats a tidy record of one that did not. */
+    const leavingAnyway = body.leaving_anyway === true;
+    if (!state.ready && !leavingAnyway) {
       /* Refusal is recorded, so "I said I was ready" and "the app said I was
          not" cannot both be true later. Nothing else is mutated. */
       await db.prepare(
@@ -140,7 +161,43 @@ export const onRequestPost = handler(async (context) => {
         reason: 'DEPARTURE_CHECKLIST_INCOMPLETE',
         missing: state.missing,
         problems: state.problems,
+        /* The phone needs to know an override exists; it must never take it on its own. */
+        may_leave_anyway: true,
         departed: false
+      });
+    }
+
+    if (!state.ready && leavingAnyway) {
+      const ts = nowIso();
+      const outstanding = state.summary;
+      await db.batch([
+        db.prepare(
+          `INSERT INTO route_departures
+             (id, route_id, driver_id, delivery_date, departed_at, blocked_reason,
+              write_key, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (route_id) DO UPDATE SET
+             departed_at = COALESCE(route_departures.departed_at, excluded.departed_at),
+             /* The outstanding list is KEPT, not cleared: this departure is a real one and an
+                incomplete one, and both halves are true at once. */
+             blocked_reason = excluded.blocked_reason,
+             updated_at = excluded.updated_at`
+        ).bind(newId('dep'), routeId, who.driverId, route.route_date || date, ts,
+          outstanding, body.write_key || null, ts, ts),
+        auditStatement(db, {
+          actorType: 'DRIVER', actorId: who.driverId, action: 'ROUTE_DEPARTED_WITH_OUTSTANDING',
+          entityType: 'route', entityId: routeId,
+          after: { departed_at: ts, outstanding: state.missing.map((m) => m.key) }
+        })
+      ]);
+      const after = await db.prepare(
+        `SELECT departed_at FROM route_departures WHERE route_id = ?`).bind(routeId).first();
+      return ok({
+        departed: true, departed_at: after && after.departed_at,
+        left_with_outstanding: true,
+        outstanding: state.missing,
+        note: 'Recorded that you left, and what was still outstanding when you did.',
+        work_state: await workStateFor(db, who.driverId, { date: route.route_date || date })
       });
     }
 

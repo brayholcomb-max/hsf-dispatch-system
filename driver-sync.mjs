@@ -579,9 +579,12 @@ export function fetchReadiness(date) {
 export function recordReadinessItem(payload) {
   return driverPost('/api/driver/readiness', payload);
 }
-export function requestDeparture({ routeId, date, writeKey }) {
+export function requestDeparture({ routeId, date, writeKey, leavingAnyway = false }) {
   return driverPost('/api/driver/readiness',
-    { action: 'DEPART', route_id: routeId, date, write_key: writeKey });
+    { action: 'DEPART', route_id: routeId, date, write_key: writeKey,
+      /* Only ever true when a driver has deliberately tapped through the override. The server
+         records the departure and keeps the outstanding list; see readiness.js. */
+      leaving_anyway: !!leavingAnyway });
 }
 
 /* GATE 4: the truckload manifests, and the timing of each load.
