@@ -1619,6 +1619,14 @@
           '<button type="button" class="btn btn--quiet btn--sm" data-act="thank-handled" ' +
             'data-id="' + esc(nx.entity_id) + '">ALREADY HANDLED</button>' +
         '</div>';
+    } else if (nx.obligation_type === 'DAY_REVIEW') {
+      /* THE DAY-AFTER REVIEW (P1, 2026-09-20). The owner finished a Saturday, opened this screen
+         on Sunday morning looking for exactly this, and found nothing — so the one thing this
+         card must do is be impossible to miss and open the whole review in one tap. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary btn--big" data-act="day-review" ' +
+            'data-date="' + esc(nx.entity_id) + '">REVIEW THAT DAY</button>' +
+        '</div>';
     } else if (nx.obligation_type === 'LONG_DISTANCE_PRICE_REQUIRED') {
       /* THE ONE CARD FOR AN ADDRESS THAT COSTS MORE TO REACH THAN IT PAYS
          (5.0H.58, Phase 6). It opens the screen that holds the working, the
@@ -5748,6 +5756,7 @@
       setTimeout(function () { try { t.disabled = false; } catch (err) {} }, 900);
     }
 
+    if (act === 'day-review') return dayReviewSheet(t.getAttribute('data-date') || '');
     if (act === 'distance-open') return openDistanceSheet(id);
     if (act === 'distance-copy') {
       var msgBox = document.getElementById('dq_msg');
@@ -8442,6 +8451,123 @@
         }
       });
     }).catch(function (err) { toast('Could not open that: ' + err.message); });
+  }
+
+  /* ------------------------------------------------------------------ THE DAY-AFTER REVIEW
+   *
+   * HOW DID WE DO YESTERDAY? (P1, 2026-09-20)
+   *
+   * The owner ran a delivery day, opened this app the next morning expecting exactly this, and
+   * found nothing — there had never been a prior-day review. The shape here is deliberately the
+   * owner's order of questions and not the old money screen's: first whether HSF's money came
+   * back, then what the drivers are owed, then only the things that genuinely need a decision.
+   *
+   * A CLEAN DAY IS A NUMBER AND A BUTTON. Seven deliveries with nothing wrong must not produce
+   * ten cards; the exceptions list is empty and CONFIRM is right there.
+   */
+  function dayReviewSheet(date) {
+    api('/operator/day-review?date=' + encodeURIComponent(date)).then(function (d) {
+      var r = d.review;
+      if (!r) { toast('Nothing to review for that day.'); return; }
+      var m = r.money;
+
+      var lines = function (rows) {
+        return '<ul class="list small">' + rows.map(function (x) {
+          return '<li>' + x + '</li>'; }).join('') + '</ul>';
+      };
+
+      /* Every driver, in the three groups that matter: HSF's money, their tips (which are not
+         HSF's money and never counted as such), and what HSF owes them. */
+      var drivers = (r.drivers || []).map(function (dr) {
+        var owed = dr.display.owed
+          ? '<strong>Pay by Venmo: ' + esc(dr.display.owed) + '</strong>'
+          : '<strong class="err">Cannot work out what he is owed</strong>' +
+            '<br><span class="sub">' + esc(dr.hours_unknown_why || '') + '</span>';
+        return '<section class="card">' +
+          '<h3 class="h">' + esc(dr.driver_name) + '</h3>' +
+          '<p class="sub">' + dr.deliveries + ' ' +
+            (dr.deliveries === 1 ? 'delivery' : 'deliveries') + ' · ' +
+            esc(dr.display.business_expected) + ' of HSF money</p>' +
+          lines([
+            'Cash he said he took, not yet counted in: <strong>' +
+              esc(dr.display.cash_counted_not_back) + '</strong>',
+            (dr.cash_unreported_cents
+              ? 'Deliveries where nobody recorded what was collected: <strong>' +
+                esc(dr.display.cash_unreported) + '</strong> owed'
+              : 'Every delivery has a collected figure'),
+            'Hours: <strong>' + esc(dr.paid_hours_display || 'not known') + '</strong>' +
+              (dr.display.hourly_pay ? ' · ' + esc(dr.display.hourly_pay) : ''),
+            'Review bonuses: <strong>' + esc(dr.display.review_bonus) + '</strong>' +
+              (dr.review_bonus_count ? '' : ' (none confirmed)'),
+            'Tips he keeps: <strong>' + esc(dr.display.tips) + '</strong>'
+          ]) +
+          '<p>' + owed + '</p>' +
+        '</section>';
+      }).join('');
+
+      var exceptions = (r.exceptions || []).map(function (x) {
+        return '<div class="note note--warn">' +
+          '<strong>' + esc(x.what) + '</strong>' +
+          '<p class="sub">' + esc(x.evidence || '') + '</p>' +
+        '</div>';
+      }).join('');
+
+      var body =
+        '<p class="lead">' + esc(m.headline) + '</p>' +
+        '<section class="card">' +
+          '<h3 class="h">HSF’s money</h3>' +
+          lines([
+            'Deliveries: <strong>' + r.deliveries.completed + '</strong>' +
+              (r.deliveries.canceled ? ' · ' + r.deliveries.canceled + ' called off' : '') +
+              (r.deliveries.unaccounted
+                ? ' · <strong class="err">' + r.deliveries.unaccounted +
+                  ' unaccounted for</strong>' : ''),
+            'Charged to customers: <strong>' + esc(m.display.business_expected) + '</strong>',
+            'Cash reported taken, not yet counted in: <strong>' +
+              esc(m.display.cash_counted_not_back) + '</strong>',
+            'Deliveries with no collected figure: <strong>' +
+              esc(m.display.cash_unreported) + '</strong> owed',
+            'Paid by Venmo or Zelle: <strong>' + esc(m.display.non_cash) + '</strong>'
+          ]) +
+        '</section>' +
+        drivers +
+        (exceptions
+          ? '<h3 class="h">Needs a decision</h3>' + exceptions
+          : '<div class="note note--ok"><strong>Nothing needs a decision on this day.</strong></div>') +
+        '<p class="sub">' + esc(m.tips_note) + '</p>' +
+        (r.settled
+          ? '<div class="note note--ok"><strong>Already settled.</strong>' +
+            '<p class="sub">Confirmed ' + esc(String(r.settled_at || '').slice(0, 16).replace('T', ' ')) +
+            '.</p></div>'
+          : '');
+
+      openSheet({
+        title: date === todayMinusOne() ? 'Yesterday' : date,
+        subtitle: r.deliveries.completed + ' deliveries · ' + r.deliveries.drivers_used +
+          ' ' + (r.deliveries.drivers_used === 1 ? 'driver' : 'drivers'),
+        body: body,
+        okLabel: r.settled ? null : 'CONFIRM SETTLEMENT',
+        cancelLabel: r.settled ? 'CLOSE' : 'NOT YET',
+        onSave: r.settled ? null : function () {
+          return api('/operator/day-review', { method: 'POST', body: { date: date } })
+            .then(function () {
+              toast('Settled — ' + (date === todayMinusOne() ? 'yesterday' : date) + ' is closed out');
+              renderToday();
+            });
+        }
+      });
+    }).catch(function (err) { toast('Could not open the review: ' + err.message); });
+  }
+
+  /* Yesterday, in the business's own date arithmetic — used only to decide whether to say
+     "Yesterday" or name the date, so a three-day-old Saturday is never called yesterday. */
+  function todayMinusOne() {
+    /* `state.todayData`, NOT `state.today` — the latter is never set (5.0H.79G). */
+    var t = (state.todayData && state.todayData.date) || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(t)) return '';
+    var d = new Date(t + 'T12:00:00Z');
+    d.setUTCDate(d.getUTCDate() - 1);
+    return d.toISOString().slice(0, 10);
   }
 
   function renderMoreSub(which) {

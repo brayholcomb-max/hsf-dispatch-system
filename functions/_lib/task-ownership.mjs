@@ -73,6 +73,16 @@ const AREA_BY_TYPE = {
   CUSTOMER_FOLLOW_UP_DUE: AREAS.FINANCIAL_BACK_OFFICE,
   OBLIGATION_APPROVE_ROUTE: AREAS.OPERATIONS,
   OBLIGATION_REAPPROVE: AREAS.OPERATIONS,
+  /* THE DAY-AFTER REVIEW IS THE PERSON WHO RAN THE DAY'S (P1, 2026-09-20).
+   *
+   * Every individual money card on a finished Saturday is back-office work and stays Bray's:
+   * verifying a Zelle payment, counting cash in, chasing a customer who did not pay. But the
+   * owner's report was not about any of those — it was that he finished a delivery day, opened
+   * the app for the day-after review, and the app had nothing to say about the day he had just
+   * run. That review is operational: it closes out the day, and the person who ran it is the
+   * person holding the facts. The money detail inside it is still Bray's to action, and ownership
+   * has never restricted reading anything. */
+  OBLIGATION_DAY_REVIEW: AREAS.OPERATIONS,
   OBLIGATION_THANK_REVIEWER: AREAS.OPERATIONS,
   OBLIGATION_REVIEW_SERVICE_FOLLOW_UP: AREAS.OPERATIONS,
   OBLIGATION_MATCH_REVIEWER: AREAS.OPERATIONS,

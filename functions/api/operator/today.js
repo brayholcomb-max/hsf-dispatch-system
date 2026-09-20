@@ -27,6 +27,7 @@ import { convergeCompletedDeliveries, findContradictions, historicalQuestions } 
 import { phonesNotReady } from '../../_lib/phone-readiness.mjs';
 import { followUpsDue, saysAboutFollowUp } from '../../_lib/follow-up.mjs';
 import { raiseDistanceObligations } from './distance.js';
+import { describeException } from '../../_lib/exception-cards.mjs';
 import { businessToday, businessDate } from '../../_lib/business-date.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
@@ -364,19 +365,63 @@ export const onRequestGet = handler(async (context) => {
       { request_id: r.id, kind: 'OPERATOR' });
   }
 
-  /* ---- open problems the drivers actually reported ---- */
+  /* ---- open problems the drivers actually reported ----
+   *
+   * EVERY CARD SAYS WHAT IS WRONG AND WHAT TO DO (P1, 2026-09-20). This used to render
+   * `type.replace(/_/g, ' ')` as the headline and the driver's raw sentence as the body, which
+   * produced "DRIVER ISSUE — Mike Dollingham — Was told not to" on the owner's Sunday morning: a
+   * warning that named no problem, offered no action, and turned out to mean the customer had
+   * told the driver not to bother asking for a review. See `_lib/exception-cards.mjs`.
+   *
+   * The context each description needs is fetched with the exception rather than looked up per
+   * card: what the stop and order came to, whether the day is behind us, and what the driver
+   * recorded about the review — because that last one is what separates "something went wrong"
+   * from "he explained why he did not ask". */
   const { results: problems = [] } = await db.prepare(
-    `SELECT e.id, e.type, e.severity, e.message, o.customer_name
+    `SELECT e.id, e.type, e.severity, e.message, e.route_stop_id,
+            o.customer_name, o.id AS order_id, o.order_status,
+            s.status AS stop_status, r.route_date,
+            (SELECT ce.event_payload_json FROM completion_events ce
+              WHERE ce.route_stop_id = e.route_stop_id AND ce.event_type = 'REVIEW_STATUS'
+              ORDER BY ce.server_received_at DESC LIMIT 1) AS review_json
        FROM exceptions e
        LEFT JOIN route_stops s ON s.id = e.route_stop_id
+       LEFT JOIN routes r ON r.id = s.route_id
        LEFT JOIN orders o ON o.id = s.order_id
       WHERE e.resolved = 0
       ORDER BY CASE e.severity WHEN 'CRITICAL' THEN 0 ELSE 1 END, e.created_at DESC`
   ).all();
+
+  /* A CARD IS A CLAIM ABOUT THE PRESENT. One that stopped being true — a route to re-approve for
+     a day already delivered, a "problem" that was only ever an explanation — is closed here by
+     evidence, so the owner never has to dismiss a problem that no longer exists. */
+  const resolveNow = [];
   for (const p of problems) {
-    add(p.severity === 'CRITICAL' ? 'CRITICAL' : 'WARN', 'PROBLEM_' + p.type,
-      p.type.replace(/_/g, ' '), (p.customer_name ? p.customer_name + ' — ' : '') + (p.message || ''),
-      { exception_id: p.id });
+    let review = null;
+    try { review = p.review_json ? JSON.parse(p.review_json) : null; } catch { review = null; }
+    const card = describeException(p, {
+      stop_status: p.stop_status, order_status: p.order_status,
+      route_date: p.route_date, today: date,
+      review_outcome: review && review.outcome
+    });
+    if (card.resolved_now) {
+      resolveNow.push({ id: p.id, why: card.resolve_because || 'NO_LONGER_TRUE' });
+      continue;
+    }
+    add(card.severity === 'CRITICAL' ? 'CRITICAL' : 'WARN', 'PROBLEM_' + p.type,
+      card.title, card.what,
+      { exception_id: p.id, order_id: p.order_id || null,
+        why_it_matters: card.evidence, blocks_delivery: card.blocks,
+        recommended_action: card.action_label,
+        card_action: card.action, card_action_label: card.action_label });
+  }
+  if (resolveNow.length) {
+    try {
+      await db.batch(resolveNow.map((r) => db.prepare(
+        `UPDATE exceptions SET resolved = 1, resolved_at = ?, resolved_by = 'SYSTEM',
+                resolution_note = ? WHERE id = ? AND resolved = 0`
+      ).bind(new Date().toISOString(), 'Resolved automatically: ' + r.why, r.id)));
+    } catch { /* A card that fails to close must never take the screen down with it. */ }
   }
 
   /* ---- money that needs a human ---- */

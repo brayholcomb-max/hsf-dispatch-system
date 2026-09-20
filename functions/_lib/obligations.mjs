@@ -19,12 +19,15 @@
 
 import { newId, nowIso } from './db.mjs';
 import { businessToday, businessDayRange } from './business-date.mjs';
+import { daysNeedingReview, dayReviewTitle } from './day-review.mjs';
 
 export const TYPES = [
   'ACKNOWLEDGE', 'DAY_BEFORE', 'APPROVE_ROUTE', 'REAPPROVE',
   'VERIFY_PAYMENT', 'FOLLOW_UP_UNPAID', 'ISSUE', 'SOURCE_STALLED',
   /* 5.0H.1 — customer relationship, not Saturday work. */
-  'THANK_REVIEWER', 'MATCH_REVIEWER', 'REVIEW_SERVICE_FOLLOW_UP'
+  'THANK_REVIEWER', 'MATCH_REVIEWER', 'REVIEW_SERVICE_FOLLOW_UP',
+  /* P1 — the day is over and nobody has settled it. See _lib/day-review.mjs. */
+  'DAY_REVIEW'
 ];
 
 export const URGENCY_RANK = { CRITICAL: 0, HIGH: 1, NORMAL: 2, LOW: 3 };
@@ -50,7 +53,10 @@ const GRACE_HOURS = {
      less credible. */
   THANK_REVIEWER: 48,
   MATCH_REVIEWER: 48,
-  REVIEW_SERVICE_FOLLOW_UP: 4
+  REVIEW_SERVICE_FOLLOW_UP: 4,
+  /* The morning after. Present the moment the day is over, because the owner is looking for it
+     then — and because money nobody has counted gets harder to reconstruct every day it waits. */
+  DAY_REVIEW: 0
 };
 
 const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
@@ -245,6 +251,41 @@ export async function deriveObligations(db, { date = null } = {}) {
     });
   }
 
+  /* A DAY-BEFORE MESSAGE ABOUT A DELIVERY THAT HAS HAPPENED IS NOT WORK (P1, 2026-09-20).
+   *
+   * This section only ever RAISED — there was no discharge anywhere in the file for DAY_BEFORE.
+   * So the obligation raised on the Friday survived the Saturday, the delivery, and the closeout:
+   * on the morning of 2026-09-20 the owner's TODAY still carried "Day-before update for Mike
+   * Dollingham" for a delivery Bowman had completed the previous afternoon. Telling somebody to warn a
+   * customer about a delivery they have already received is the app inventing work, and it is
+   * exactly the kind of thing that teaches an owner to stop trusting the list.
+   *
+   * The rule is the delivery's own truth rather than a clock: the stop is finished or called off,
+   * the order is finished or called off, or the delivery is simply no longer tomorrow's. A
+   * message that is genuinely still owed after the fact is a POST-delivery obligation with its
+   * own type — it is not this one kept alive. */
+  const stillDueTomorrow = new Set(tomorrowStops.map((t) => t.order_id));
+  const { results: openDayBefore = [] } = await db.prepare(
+    `SELECT b.entity_id, o.order_status,
+            (SELECT COUNT(*) FROM route_stops s2 JOIN routes r2 ON r2.id = s2.route_id
+              WHERE s2.order_id = b.entity_id AND r2.route_date >= ?
+                AND s2.status = 'PENDING' AND r2.status = 'APPROVED') AS still_pending
+       FROM operator_obligations b
+       LEFT JOIN orders o ON o.id = b.entity_id
+      WHERE b.type = 'DAY_BEFORE' AND b.entity_type = 'order' AND b.completed_at IS NULL`
+  ).bind(today).all();
+  for (const ob of openDayBefore) {
+    if (stillDueTomorrow.has(ob.entity_id)) continue;
+    const status = String((ob.order_status || '')).toUpperCase();
+    const finished = ['COMPLETED', 'CANCELED', 'VOID'].includes(status);
+    /* No pending future stop and not on tomorrow's list: whatever this message was for is behind
+       us. `finished` is named separately only so the evidence says which it was. */
+    if (finished || !Number(ob.still_pending)) {
+      closing.push({ type: 'DAY_BEFORE', entityType: 'order', entityId: ob.entity_id,
+        evidence: finished ? 'DELIVERY_' + status : 'NOT_DELIVERING_TOMORROW' });
+    }
+  }
+
   /* ---- APPROVE_ROUTE: work planned for today or tomorrow, not approved ---- */
   const { results: draftRoutes = [] } = await db.prepare(
     `SELECT r.id, r.route_date, d.display_name,
@@ -290,14 +331,29 @@ export async function deriveObligations(db, { date = null } = {}) {
     });
   }
 
-  /* ---- REAPPROVE: something material changed after approval ---- */
+  /* ---- REAPPROVE: something material changed after approval ----
+   *
+   * DISCHARGED FOR BEING IN THE PAST, THEN IMMEDIATELY RAISED AGAIN (P1, 2026-09-20).
+   *
+   * The block above closes a REAPPROVE whose route date has gone by — correct, and added in
+   * 5.0H.83 for exactly that reason. This one then re-raised it in the same pass, because the
+   * `order_changes` row that caused it is still there and always will be: it is history. The
+   * result was an obligation that came back every single time TODAY loaded, on a Saturday that
+   * had already been delivered. The owner reported it as tasks that "keep appearing after they
+   * were confirmed", and it is the same shape as the closeout complaint: something completed
+   * being resurrected by a derivation that never asked whether it still applied.
+   *
+   * Re-approving is an act with a future in it — it changes what a driver's phone will show. A
+   * date that has passed has no future to change, so it is not raised. The day's own review
+   * (DAY_REVIEW) is what a finished day gets instead. */
   const { results: changed = [] } = await db.prepare(
     `SELECT DISTINCT s.route_id, r.route_date FROM order_changes oc
        JOIN route_stops s ON s.id = oc.route_stop_id
        JOIN routes r ON r.id = s.route_id
       WHERE oc.needs_reapproval = 1 AND r.status = 'APPROVED'
-        AND oc.created_at > COALESCE(r.approved_at, '')`
-  ).all();
+        AND oc.created_at > COALESCE(r.approved_at, '')
+        AND r.route_date >= ?`
+  ).bind(today).all();
   for (const c of changed) {
     pending.push({
       type: 'REAPPROVE', entityType: 'route', entityId: c.route_id,
@@ -493,6 +549,35 @@ export async function deriveObligations(db, { date = null } = {}) {
       closing.push({ type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id });
     }
   }
+
+  /* ---- DAY_REVIEW: a delivery day finished and nobody has settled it (P1, 2026-09-20) ----
+   *
+   * THIS IS THE CATCH-UP, AND IT IS THE WHOLE POINT OF DERIVING IT HERE.
+   *
+   * The owner ran a Saturday, opened the app on Sunday morning for the day-after review, and
+   * found nothing — because there was no such thing. Whatever else this becomes, the rule it has
+   * to keep is that a missed cron, a failed push, a phone that was off, or an owner who did not
+   * open the app for three days can never turn into a missed review. So it is not scheduled and
+   * not notified into existence: every TODAY load asks the database which finished delivery days
+   * have not been settled, and raises one obligation per day. Older days first, because the
+   * oldest unreconciled money is the money that is hardest to reconstruct.
+   *
+   * It cannot resurrect a settled day: `daysNeedingReview` filters out any date whose DAY_REVIEW
+   * obligation is already completed, so confirming a settlement is final unless somebody
+   * deliberately reopens it. There is no second "settled" flag to disagree with. */
+  try {
+    const owed = await daysNeedingReview(db, { today });
+    for (const d of owed) {
+      pending.push({
+        type: 'DAY_REVIEW', entityType: 'delivery_date', entityId: d.date,
+        urgency: 'HIGH',
+        summary: dayReviewTitle(d.date, today),
+        detail: d.completed + ' ' + (d.completed === 1 ? 'delivery' : 'deliveries') + ' · ' +
+          d.drivers + ' ' + (d.drivers === 1 ? 'driver' : 'drivers') +
+          '. Check the money came back and confirm what the drivers are owed.'
+      });
+    }
+  } catch { /* A review that cannot be derived must never take TODAY down with it. */ }
 
   await dischargeMany(db, closing);
   const raised = await raiseMany(db, pending);
