@@ -343,7 +343,10 @@ await chrome.screenshot('fq-queue-after-390');
     /review/i.test(document.getElementById('revBody').innerText||'')`, 20000);
   ok('the reviews screen opens', shown);
   const txt = await js(`(document.getElementById('revBody')||{}).innerText||''`);
-  ok('  it says how many can credit a driver', /can be credited|ready to credit/i.test(txt), txt.slice(0, 300));
+  /* P5C: with only unrated reviews the screen leads with the source diagnostic —
+     "N reviews … NONE of them can ever credit a driver" — which is the count and the why. */
+  ok('  it says how many can credit a driver',
+     /can be credited|ready to credit|NONE of them can ever credit a driver/i.test(txt), txt.slice(0, 300));
   /* WHY, NOT JUST HOW MANY — a bare zero is indistinguishable from a broken screen.
      Asserted against THIS suite's own reviews rather than the whole database: another suite
      legitimately imports rated reviews, and a test that owns none of the rows it judges is a

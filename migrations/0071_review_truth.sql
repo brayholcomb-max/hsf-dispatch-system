@@ -1,6 +1,10 @@
 -- ---------------------------------------------------------------------------
 -- 0071 — REVIEW TRUTH (P5C, 2026-09-20)
 --
+-- DESTRUCTIVE: THIS MIGRATION REWRITES review_date. The 168 bulk dates move to
+-- confirmed_date and review_date is cleared, because it never held a review
+-- date. (Header added in P2R; applied to production 2026-09-20 unchanged.)
+--
 -- THE AUDIT THAT MADE THIS NECESSARY. HSF holds 168 reviews. None carries a
 -- star rating, none carries review text, and every one carries the SAME date:
 -- 2026-08-12. That date is not when anybody reviewed anything — it is the

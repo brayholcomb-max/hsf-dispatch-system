@@ -751,7 +751,14 @@ console.log('\n== REVIEWS → DRIVER CREDIT ==');
     method: 'POST', body: { review_match_id: amb.data.results[0].match_id, route_stop_id: twinStop.id }
   });
   eq('resolving matches it', resolved.data.status, 'MATCHED');
-  ok('and only then is the credit created', !!resolved.data.bonus_id);
+  /* P5C: a review with no known date is ADVISORY — matching it never pays by
+     itself; a person confirms the bonus, and only then is the credit created. */
+  ok('and matching alone does not pay a review with no known date',
+     !resolved.data.bonus_id && resolved.data.bonus_advisory === true, resolved.data);
+  const paid = await req('/api/operator/reviews', {
+    method: 'POST', body: { review_match_id: amb.data.results[0].match_id, route_stop_id: twinStop.id, confirm_bonus: true }
+  });
+  ok('and only when a person confirms it is the credit created', !!paid.data.bonus_id, paid.data);
 }
 
 /* =========================================================================

@@ -37,6 +37,7 @@
 import { committedPlan } from './committed-plan.mjs';
 import { newId, nowIso } from './db.mjs';
 import { requireDb } from './http.mjs';
+import { businessDate, businessMinutes } from './business-date.mjs';
 import { getActiveStandards } from './standards.mjs';
 import { trucksByDriver, capacityOf } from './trucks.mjs';
 import { packLoads } from './loads.mjs';
@@ -340,15 +341,11 @@ export async function deviationFromPlan(db, routeStopId, actualIso, { tzOffsetMi
   /* ONLY ON THE ROUTE'S OWN DAY. A time of day means nothing against a schedule
      for a different date — the first version compared them anyway and called a
      phone's clock on one day "hours late" for a route on another. */
-  const onDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(d);
-  if (row.route_date && onDay !== row.route_date) return null;
-  /* Minutes of the business day in Eastern time — the schedule's own clock. */
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York',
-    hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(d);
-  const h = Number((parts.find((p) => p.type === 'hour') || {}).value);
-  const m = Number((parts.find((p) => p.type === 'minute') || {}).value);
-  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
-  return (h % 24) * 60 + m - Number(row.planned_arrival_min);
+  if (row.route_date && businessDate(d) !== row.route_date) return null;
+  /* Minutes of the business day in Georgia — the schedule's own clock. */
+  const mins = businessMinutes(d);
+  if (mins === null) return null;
+  return mins - Number(row.planned_arrival_min);
 }
 
 /* KEEP THE PLAN PHYSICALLY TRUE AFTER A TRUCK-FULL REPORT (P2R).

@@ -397,10 +397,11 @@ eq('and it can be turned off', off.data.unsubscribed, true);
    The reason this test used to forbid the button was that promising alerts that
    never arrive is worse than having none. Now they arrive, so what matters is
    HOW it asks. */
+/* P4 renamed the button to what it does on THIS phone; the rule is unchanged. */
 ok('the Operator app offers an enable-notifications control',
-  /ENABLE NOTIFICATIONS/.test(opJs));
+  /TURN ON ALERTS FOR THIS PHONE/.test(opJs));
 ok('  and only asks for permission on an explicit tap',
-  /notifOn[\s\S]{0,400}addEventListener\('click'[\s\S]{0,400}requestPermission/.test(opJs),
+  /onBtn = el\('notifOn'\)[\s\S]{0,200}addEventListener\('click'[\s\S]{0,900}requestPermission/.test(opJs),
   'permission is requested outside a click handler');
 ok('  never on page load',
   !/^\s*Notification\.requestPermission\(\)/m.test(opJs), 'a bare requestPermission call exists');

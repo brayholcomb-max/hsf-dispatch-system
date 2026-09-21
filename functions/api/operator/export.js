@@ -130,6 +130,12 @@ const ENTITIES = {
   expenses: 'SELECT * FROM expenses ORDER BY occurred_at',
   capacity_model: 'SELECT * FROM capacity_model ORDER BY rev',
   capacity_observations: 'SELECT * FROM capacity_observations ORDER BY observed_at',
+  /* P2R (0072) — today's truck truth, driver proposals, repair decisions, and
+     the stops a repair removed. */
+  truck_day_capacity: 'SELECT * FROM truck_day_capacity ORDER BY delivery_date, recorded_at',
+  order_correction_proposals: 'SELECT * FROM order_correction_proposals ORDER BY created_at',
+  repair_attempts: 'SELECT * FROM repair_attempts ORDER BY started_at',
+  route_stop_tombstones: 'SELECT * FROM route_stop_tombstones ORDER BY removed_at',
   go_live_cutover: 'SELECT * FROM go_live_cutover ORDER BY cutover_at',
 
   /* 5.0H.40 — the learning layer, in full. The judgement AND what it was
