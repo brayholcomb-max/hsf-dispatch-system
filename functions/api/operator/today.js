@@ -16,7 +16,7 @@ import { convergeLedger } from '../../_lib/money-truth.mjs';
 import { dollarStringFromCents } from '../../_lib/db.mjs';
 import { getStandardsByRev } from '../../_lib/standards.mjs';
 import { expectedStopCents } from '../../_lib/money-by-driver.mjs';
-import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
+import { refreshStaffingInBackground, staffingFreshness } from '../../_lib/staffing-refresh.mjs';
 import { customerMessagesDue } from '../../_lib/messages.mjs';
 import { deriveObligations, openObligations, openObligationCount } from '../../_lib/obligations.mjs';
 import { liveProgress } from '../../_lib/reprediction.mjs';
@@ -95,6 +95,20 @@ export const onRequestGet = handler(async (context) => {
       o.summary || o.type.replace(/_/g, ' '), o.detail || '',
       { obligation_id: o.id, obligation_type: o.type,
         entity_type: o.entity_type, entity_id: o.entity_id });
+  }
+
+  /* A STAFFING ANSWER IS NEVER SHOWN AS CURRENT WHEN IT IS NOT (CR1). If the day's orders,
+     drivers or trucks changed since the card was worked out, it says so; the refresh started
+     below brings it current within seconds. Hashes only — nothing is solved here. */
+  if (needs.some((n) => n.obligation_type === 'DAY_STAFFING')) {
+    let stale = new Set();
+    try { stale = await staffingFreshness(db); } catch { stale = new Set(); }
+    for (const n of needs) {
+      if (n.obligation_type === 'DAY_STAFFING' && stale.has(n.entity_id)) {
+        n.staffing_updating = true;
+        n.detail = 'STAFFING UPDATING — something changed since this was worked out. ' + (n.detail || '');
+      }
+    }
   }
 
   /* ---- customer messages owed ----

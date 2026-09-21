@@ -16,8 +16,8 @@
  *
  * The last fingerprint and answer live in `operator_settings` under `staffing_fp:<date>` — no new
  * table. A TODAY load with nothing changed reads a few rows and solves nothing. When something did
- * change, the solve runs in the background after the response (`waitUntil`), bounded per request,
- * so TODAY never waits on the optimizer.
+ * change, the solve runs in the background after the response (`waitUntil`), one run at a time,
+ * coalesced, so TODAY never waits on the optimizer and a burst of edits is one solve.
  *
  * Nothing here texts a driver, records an answer, or assigns anybody. Bray still sends outreach. */
 import { sha256Hex } from './auth.mjs';
@@ -26,32 +26,57 @@ import { staffingDecision, syncStaffingObligations } from './staffing-decision.m
 import { dischargeMany } from './obligations.mjs';
 import { businessToday, addDays } from './business-date.mjs';
 import { nowIso } from './db.mjs';
+import { testControlsEnabled } from './http.mjs';
 
 export const REFRESH_VERSION = 'staffing-refresh-1';
 export const HORIZON_DAYS = 21;
-/* Each day can mean up to six solves; two days per request keeps a background refresh well
-   inside the Worker's CPU budget. The next load picks up whatever is left. */
-export const MAX_DAYS_PER_REFRESH = 1;
-/* AT MOST ONE REFRESH RUN A MINUTE, CLAIMED ATOMICALLY. A solve is several optimizer runs; two
-   TODAY loads a second apart must not both start one, and a busy morning of edits must not keep
-   the Worker solving. The answer can trail a change by about a minute — the next load after that
-   brings it current. (Measured in CR1: unthrottled, a test round's background solves slowed every
-   other request enough to time pages out.) */
-export const MIN_SECONDS_BETWEEN_RUNS = 60;
+/* MEASURED (CR1, local dev): one staffing decision for a 3-order day took 50–75 ms and for an
+   8-order day ~550 ms; TODAY with nothing changed ~55 ms; an availability change ~10 ms. A single
+   solve is cheap and fits easily inside a background task's lifetime, so this runs in
+   `waitUntil` rather than a Queue. What hurt was FREQUENCY: unthrottled, every request in a busy
+   test round started another solve, and day-review went from ~20 s to ~127 s.
 
-async function claimRun(db, seconds = MIN_SECONDS_BETWEEN_RUNS) {
+   So: one run at a time, claimed atomically, at most one run per COALESCE_SECONDS, one day per
+   run (nearest first). A burst of edits becomes one solve; the change shows within seconds of the
+   next TODAY load or mutation after the window. */
+export const MAX_DAYS_PER_REFRESH = 1;
+export const COALESCE_SECONDS = 20;
+
+async function claimRun(db, seconds = COALESCE_SECONDS) {
   const now = new Date();
   const cutoff = new Date(now.getTime() - seconds * 1000).toISOString();
   const res = await db.prepare(
     `INSERT INTO operator_settings (key, value_json, updated_at, updated_by)
-     VALUES ('staffing_refresh_last', '{}', ?, 'SYSTEM:staffing-refresh')
-     ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at
+     VALUES ('staffing_refresh_last', '{"runs":1}', ?, 'SYSTEM:staffing-refresh')
+     ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at,
+       value_json = json_set(COALESCE(operator_settings.value_json, '{}'), '$.runs',
+                             COALESCE(json_extract(operator_settings.value_json, '$.runs'), 0) + 1)
        WHERE operator_settings.updated_at < ?`
   ).bind(now.toISOString(), cutoff).run().catch(() => null);
   return !!(res && res.meta && res.meta.changes);
 }
 
 const key = (date) => 'staffing_fp:' + date;
+
+async function lastAnswer(db, date) {
+  const row = await db.prepare(`SELECT value_json FROM operator_settings WHERE key = ?`)
+    .bind(key(date)).first().catch(() => null);
+  try { return row ? JSON.parse(row.value_json) : null; } catch { return null; }
+}
+async function putAnswer(db, date, value) {
+  await db.prepare(
+    `INSERT INTO operator_settings (key, value_json, updated_at, updated_by) VALUES (?, ?, ?, 'SYSTEM:staffing-refresh')
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at,
+                                    updated_by = excluded.updated_by`
+  ).bind(key(date), JSON.stringify(value), nowIso()).run();
+}
+
+/* FOR TODAY: which days' staffing answers are out of date right now. Hashes only — no solve —
+   so TODAY can label a card STAFFING UPDATING instead of presenting a known-stale answer. */
+export async function staffingFreshness(db, opts = {}) {
+  const { stale } = await staleStaffingDays(db, opts);
+  return new Set(stale.map((s) => s.date));
+}
 
 export async function staffingFingerprint(db, date) {
   const parts = [REFRESH_VERSION, await computeInputHash(db, date)];
@@ -102,10 +127,7 @@ export async function staleStaffingDays(db, opts = {}) {
   const stale = [];
   for (const date of days) {
     const fp = await staffingFingerprint(db, date);
-    const row = await db.prepare(`SELECT value_json FROM operator_settings WHERE key = ?`)
-      .bind(key(date)).first().catch(() => null);
-    let last = null;
-    try { last = row ? JSON.parse(row.value_json) : null; } catch { last = null; }
+    const last = await lastAnswer(db, date);
     if (!last || last.fingerprint !== fp) stale.push({ date, fingerprint: fp });
   }
   return { stale, past };
@@ -124,14 +146,31 @@ export async function refreshStaffing(db, env, { today = businessToday(), max = 
   }
   const todo = stale.filter((s) => !only || s.date === only);
   for (const s of todo.slice(0, max)) {
-    const decision = await staffingDecision(db, env, s.date);
-    await syncStaffingObligations(db, decision);
-    await db.prepare(
-      `INSERT INTO operator_settings (key, value_json, updated_at, updated_by) VALUES (?, ?, ?, 'SYSTEM:staffing-refresh')
-       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at,
-                                      updated_by = excluded.updated_by`
-    ).bind(key(s.date), JSON.stringify({ fingerprint: s.fingerprint, state: decision.state,
-      tight: !!(decision.tightness && decision.tightness.tight), computed_at: nowIso() }), nowIso()).run();
+    const prev = await lastAnswer(db, s.date);
+    let decision = null;
+    try {
+      /* Test controls only (absent in production): prove a failed solve keeps the last answer. */
+      if (testControlsEnabled(env)) {
+        const f = await db.prepare(`SELECT value_json FROM operator_settings WHERE key = 'staffing_refresh_fail_next'`)
+          .first().catch(() => null);
+        if (f) {
+          await db.prepare(`DELETE FROM operator_settings WHERE key = 'staffing_refresh_fail_next'`).run();
+          throw new Error('TEST: staffing solve failed on purpose');
+        }
+      }
+      decision = await staffingDecision(db, env, s.date);
+      await syncStaffingObligations(db, decision);
+    } catch (e) {
+      /* A FAILED SOLVE NEVER ERASES THE LAST GOOD ANSWER. The card stays as it was; the record
+         keeps the old fingerprint, so the day still reads as out of date (STAFFING UPDATING)
+         and the next run tries again. */
+      await putAnswer(db, s.date, { ...(prev || {}), failed_at: nowIso(),
+        failure: String((e && e.message) || e).slice(0, 200) });
+      out.failed = (out.failed || []).concat([s.date]);
+      continue;
+    }
+    await putAnswer(db, s.date, { fingerprint: s.fingerprint, state: decision.state,
+      tight: !!(decision.tightness && decision.tightness.tight), computed_at: nowIso() });
     out.refreshed.push({ date: s.date, state: decision.state });
   }
   out.remaining = Math.max(0, todo.length - out.refreshed.length);
