@@ -37,6 +37,11 @@
 import { committedPlan } from './committed-plan.mjs';
 import { newId, nowIso } from './db.mjs';
 import { requireDb } from './http.mjs';
+import { getActiveStandards } from './standards.mjs';
+import { trucksByDriver, capacityOf } from './trucks.mjs';
+import { packLoads } from './loads.mjs';
+import { piecesFor } from './physical-load.mjs';
+import { juniorEquivalent } from './optimizer/adapter.mjs';
 
 /* Every threshold that decides whether a change is worth making, in one place. */
 export const REPAIR_POLICY = {
@@ -198,12 +203,15 @@ export async function considerRepair(db, env, date, { trigger, ref = null, now =
     const after = envelope.plan.assignments || [];
     const refused = (envelope.repair_summary && envelope.repair_summary.refused) || [];
     const decision = classifyRepair({ before, after, refused, trigger });
+    /* WHAT IT DOES TO EACH DRIVER'S DAY, stored beside the reasons so the card
+       Lyle reads can say it. See loadImpact. */
+    const impact = await loadImpact(db, date, after);
 
     if (decision.verdict === 'NO_CHANGE') {
       await finish('NO_CHANGE', decision); return decision;
     }
     if (decision.verdict === 'NEEDS_APPROVAL') {
-      await finish('NEEDS_APPROVAL', { ...decision, plan_id: envelope.plan_id });
+      await finish('NEEDS_APPROVAL', { ...decision, reasons: withImpact(decision.reasons, impact), plan_id: envelope.plan_id });
       return { ...decision, plan_id: envelope.plan_id };
     }
 
@@ -225,7 +233,7 @@ export async function considerRepair(db, env, date, { trigger, ref = null, now =
                                  what: p.what || p.message || 'The approval refused this repair' }))
         : [{ kind: 'REFUSED', what: (post.data && post.data.error && post.data.error.message) ||
              'The approval refused this repair' }];
-      await finish('NEEDS_APPROVAL', { reasons, plan_id: envelope.plan_id });
+      await finish('NEEDS_APPROVAL', { reasons: withImpact(reasons, impact), plan_id: envelope.plan_id });
       return { verdict: 'NEEDS_APPROVAL', reasons, plan_id: envelope.plan_id, refused_by_preflight: true };
     }
     const version = post.data && (post.data.plan_version || (post.data.data && post.data.data.plan_version));
@@ -234,7 +242,7 @@ export async function considerRepair(db, env, date, { trigger, ref = null, now =
       `INSERT INTO audit_log (id, actor_type, actor_id, action, entity_type, entity_id,
          before_json, after_json, created_at)
        VALUES (?, 'SYSTEM', 'AUTO_REPAIR', 'ROUTE_REPAIR_AUTO_APPLIED', 'delivery_date', ?, NULL, ?, ?)`
-    ).bind(newId('aud'), date, JSON.stringify({ trigger, ref, reasons: decision.reasons,
+    ).bind(newId('aud'), date, JSON.stringify({ trigger, ref, reasons: decision.reasons, impact,
       plan_id: envelope.plan_id, plan_version: version || null }), nowIso()).run().catch(() => null);
     return { ...decision, verdict: 'AUTO_APPLIED', plan_version: version || null };
   } catch (e) {
@@ -269,6 +277,59 @@ export async function repairInBackground(context, date, trigger, ref = null) {
 
 /* HOW FAR FROM THE SENT PLAN A DRIVER ACTUALLY IS, in minutes, from a real
    execution timestamp against the approved schedule. Positive is late. */
+/* WHAT THE REPAIR DOES TO EACH DRIVER'S DAY: loads before (the routes that
+   were sent) against loads after (the proposed plan, packed exactly as the
+   approval packs it, with today's truck truth). The rolling engine reports its
+   own reload count, but it is taken BEFORE wood at the barn is re-banded, so on
+   a truck-full day it can say "no change" about a day that gained a reload. No
+   minutes or dollars are shown: nothing here can work them out honestly before
+   the day is committed. */
+export async function loadImpact(db, date, after) {
+  try {
+    const ids = [...new Set((after || []).flatMap((a) => (a.stops || []).map((s) => s.order_id)))];
+    if (!ids.length) return null;
+    const std = await getActiveStandards(db);
+    const trucks = await trucksByDriver(db, { date });
+    const orders = new Map(), items = new Map();
+    for (let i = 0; i < ids.length; i += 80) {
+      const slice = ids.slice(i, i + 80), q = slice.map(() => '?').join(',');
+      const { results: o = [] } = await db.prepare(
+        `SELECT id, package, custom_pieces FROM orders WHERE id IN (${q})`).bind(...slice).all();
+      for (const r of o) orders.set(r.id, r);
+      const { results: it = [] } = await db.prepare(
+        `SELECT order_id, package, quantity, custom_pieces FROM order_items
+          WHERE order_id IN (${q}) ORDER BY order_id, seq`).bind(...slice).all();
+      for (const r of it) { if (!items.has(r.order_id)) items.set(r.order_id, []); items.get(r.order_id).push(r); }
+    }
+    const je = (id) => {
+      const lines = items.get(id), o = orders.get(id) || {};
+      return lines && lines.length
+        ? lines.reduce((n, l) => n + (Number(l.quantity) || 1) * juniorEquivalent(l.package, std, l.custom_pieces), 0)
+        : juniorEquivalent(o.package, std, o.custom_pieces);
+    };
+    const { results: sent = [] } = await db.prepare(
+      `SELECT r.driver_id, MAX(COALESCE(s.load_index, 1)) AS loads
+         FROM routes r JOIN route_stops s ON s.route_id = r.id
+        WHERE r.route_date = ? AND UPPER(COALESCE(s.status, '')) != 'CANCELED'
+        GROUP BY r.driver_id`).bind(date).all().catch(() => ({ results: [] }));
+    const before = new Map(sent.map((r) => [String(r.driver_id), Number(r.loads) || 0]));
+    const drivers = [];
+    for (const a of after || []) {
+      const truck = trucks.get(String(a.driver_id).trim()) || null;
+      const packed = packLoads((a.stops || []).map((s) => {
+        const o = orders.get(s.order_id) || {};
+        return { id: s.order_id, je: je(s.order_id),
+          pieces: piecesFor({ items: items.get(s.order_id) || null, package: o.package,
+            custom_pieces: o.custom_pieces }, std) };
+      }), capacityOf(truck));
+      const was = before.get(String(a.driver_id)) || 0;
+      if (packed.loads !== was) drivers.push({ driver_id: a.driver_id, loads_before: was, loads_after: packed.loads });
+    }
+    return { kind: 'IMPACT', drivers };
+  } catch { return null; }
+}
+const withImpact = (reasons, impact) => (impact ? (reasons || []).concat([impact]) : (reasons || []));
+
 export async function deviationFromPlan(db, routeStopId, actualIso, { tzOffsetMinutes = null } = {}) {
   const row = await db.prepare(
     `SELECT s.planned_arrival_min, r.route_date FROM route_stops s JOIN routes r ON r.id = s.route_id

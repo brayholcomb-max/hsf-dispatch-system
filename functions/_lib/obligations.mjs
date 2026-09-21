@@ -724,6 +724,8 @@ export async function deriveObligations(db, { date = null } = {}) {
     for (const w of waiting) {
       let reasons = [];
       try { reasons = JSON.parse(w.reasons_json || '[]') || []; } catch { reasons = []; }
+      const impact = reasons.find((r) => r && r.kind === 'IMPACT') || null;
+      reasons = reasons.filter((r) => !(r && r.kind === 'IMPACT'));
       const SHOWN = 4;
       const said = [];
       for (const r of reasons.slice(0, SHOWN)) said.push(await say(r));
@@ -733,9 +735,18 @@ export async function deriveObligations(db, { date = null } = {}) {
         summary: 'A new plan for ' + w.delivery_date + ' is ready and needs you',
         detail: 'What happened: ' + (w.trigger_kind === 'CAPACITY_MISS'
             ? 'a truck would not take its planned load.' : 'the day changed after it was sent.') +
-          ' Why it needs you: ' + (said.length ? said.join('; ')
+          ' Why it needs you: ' + (said.length ? said.map((x) => String(x).replace(/\.+$/, '')).join('; ')
             : 'it changes more than the order of one driver\u2019s stops') +
           (reasons.length > SHOWN ? ' (and ' + (reasons.length - SHOWN) + ' more).' : '.') +
+          (impact && impact.drivers && impact.drivers.length
+            ? ' Driver impact: ' + (await Promise.all(impact.drivers.map(async (d) => {
+                const who = (await nameOf('drivers', 'display_name', d.driver_id)) || 'A driver';
+                const diff = d.loads_after - d.loads_before;
+                return who + ' ' + (diff > 0 ? diff + ' more reload' + (diff === 1 ? '' : 's')
+                  : (-diff) + ' fewer reload' + (diff === -1 ? '' : 's')) +
+                  ' (' + d.loads_before + ' load' + (d.loads_before === 1 ? '' : 's') + ' → ' + d.loads_after + ')';
+              }))).join('; ') + '.'
+            : '') +
           ' Blocking: yes — drivers are still on the old plan. Action: open the day and approve the repair.'
       });
     }

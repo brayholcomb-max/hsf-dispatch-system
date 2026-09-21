@@ -188,6 +188,7 @@ ok('TODAY carries the repair that waits', await waitFor(`document.querySelector(
      /What happened/.test(w) && /Why it needs you/.test(w) && /Blocking: yes/.test(w) && /Action/.test(w), w.slice(0, 600));
   ok('  naming who moves, from whom, to whom', /ZzrepR2 Exec\d+ moves from Zzleave Execdriver \d+ to Zzstay Execdriver \d+/.test(w), w.slice(0, 600));
   ok('  and who leaves the day', /Zzleave Execdriver \d+ leaves the day/.test(w), w.slice(0, 600));
+  ok('  and never a number it could not work out', !/NaN|undefined|null/.test(w), w.slice(0, 700));
   ok('  with one way in', /OPEN THE NEW PLAN/.test(w), w.slice(0, 600));
 }
 await chrome.screenshot('p2r-op-today-390');

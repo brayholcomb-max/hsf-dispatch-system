@@ -312,6 +312,10 @@ console.log('\n== a repair that would break a promise is NEVER applied by itself
   const card = (today.data.needs_you || []).find((n) => n.obligation_type === 'ROUTE_REPAIR_NEEDS_APPROVAL' &&
     n.entity_id === date);
   ok('  and Lyle has a card for it', !!card, (today.data.needs_you || []).map((n) => n.obligation_type));
+  ok('  naming the promise it would break', card && /promised 8:00am-10:00am/.test(card.detail), card && card.detail);
+  ok('  and what it does to the driver\u2019s day: one more reload', card &&
+     /Driver impact: ZZ Promise \d+ 1 more reload \(1 load → 2\)\./.test(card.detail), card && card.detail);
+  ok('  in clean sentences', card && !/\.\./.test(card.detail), card && card.detail);
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);

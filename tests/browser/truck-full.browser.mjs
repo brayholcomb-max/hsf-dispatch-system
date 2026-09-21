@@ -207,11 +207,19 @@ try {
   ok('the same report replayed by hand is recognised as the same report',
      again.data && again.data.already_recorded === true, again.data);
 
-  await js(`(function(){ if (window.HSF && HSF.shared && HSF.shared.sync) HSF.shared.sync({ manual: true }); return 1; })()`);
   /* At the barn nothing has been started, so the new route installs itself and
-     says so; mid-route it would wait for a tap. Either way the words are plain. */
-  ok('the phone shows ROUTE UPDATED, in plain words', await waitFor(
-    `/ROUTE UPDATED/i.test(document.body.innerText) && /adjusted your remaining stops/i.test(document.body.innerText)`, 20000),
+     says so; mid-route it would wait for a tap. Either way the words are plain.
+     Photographed the moment it is on screen — a later sync replaces the notice
+     with "Route is up to date", which proves nothing about this. */
+  let sawUpdated = await waitFor(
+    `/ROUTE UPDATED/i.test(document.body.innerText) && /adjusted your remaining stops/i.test(document.body.innerText)`, 8000);
+  if (!sawUpdated) {
+    await js(`(function(){ if (window.HSF && HSF.shared && HSF.shared.sync) HSF.shared.sync({ manual: true }); return 1; })()`);
+    sawUpdated = await waitFor(
+      `/ROUTE UPDATED/i.test(document.body.innerText) && /adjusted your remaining stops/i.test(document.body.innerText)`, 20000);
+  }
+  if (sawUpdated) await chrome.screenshot('p2r-updated-notice-390');
+  ok('the phone shows ROUTE UPDATED, in plain words', sawUpdated,
     await js(`(document.querySelector('.toast')||document.body).innerText.slice(0,300)`));
   const phoneLoads = await js(`(function(){ return (window.HSFApp.getShift().stops || [])
     .filter(function(s){ return s.sharedOrderId; }).map(function(s){ return s.loadIndex; }); })()`);
