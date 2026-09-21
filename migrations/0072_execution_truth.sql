@@ -149,3 +149,22 @@ CREATE TABLE IF NOT EXISTS repair_attempts (
   finished_at     TEXT
 );
 CREATE INDEX IF NOT EXISTS repair_attempts_date ON repair_attempts (delivery_date, started_at);
+
+-- ---------------------------------------------------------------------------
+-- 6. A STOP A RE-PLAN REMOVED, REMEMBERED.
+--
+-- A commit deletes any stop the new plan no longer holds — deliberately, so a
+-- cancelled delivery does not linger on a driver's phone. But a phone that was
+-- offline still holds that stop and replays events for it, and a deleted row
+-- could only be answered NOT_YOURS: true, and unhelpful. The driver was never
+-- told the customer had CANCELLED, which is the whole point of STOP_CANCELED
+-- (5.0H.21). Automatic repairs make re-plans more frequent, so this is recorded
+-- in the same batch as the delete, and the refusal stays precise.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS route_stop_tombstones (
+  stop_id     TEXT PRIMARY KEY,
+  order_id    TEXT,
+  route_id    TEXT,
+  driver_id   TEXT,
+  removed_at  TEXT NOT NULL
+);

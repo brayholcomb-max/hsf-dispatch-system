@@ -1185,6 +1185,14 @@ export async function buildCommit(db, { date, assignments, actorId }) {
     const stillWanted = assignments.some((a) =>
       (a.stops || []).some((x) => String(x.order_id) === s.order_id));
     if (!stillWanted) {
+      /* REMEMBERED, IN THE SAME BATCH (P2R). A phone that was offline still holds
+         this stop; the tombstone is what lets its replayed events be refused with
+         the real reason instead of a bare NOT_YOURS. */
+      statements.push(db.prepare(
+        `INSERT OR REPLACE INTO route_stop_tombstones (stop_id, order_id, route_id, driver_id, removed_at)
+         SELECT s.id, s.order_id, s.route_id, r.driver_id, ?
+           FROM route_stops s JOIN routes r ON r.id = s.route_id WHERE s.id = ?`
+      ).bind(ts, s.id));
       statements.push(db.prepare(`DELETE FROM route_stops WHERE id = ?`).bind(s.id));
       removed.push({ stop_id: s.id, order_id: s.order_id });
     }

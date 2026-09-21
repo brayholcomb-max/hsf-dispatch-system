@@ -152,11 +152,18 @@ export async function considerRepair(db, env, date, { trigger, ref = null, now =
   const started = new Date(now).toISOString();
   const id = newId('rpa');
 
-  /* COALESCE. A run that began moments ago is still the answer. */
+  /* COALESCE A BURST OF THE SAME THING, NEVER A DIFFERENT THING.
+   *
+   * Ten arrival stamps flushed together on reconnect are one question, and one
+   * run answers it. But a truck-full report arriving a few seconds after a
+   * deviation run is a DIFFERENT fact that run never saw — the first version
+   * coalesced it anyway, so the day kept a route built for a truck that did not
+   * exist. Only a recent run for the same kind of trigger stands in for this one. */
   const recent = await db.prepare(
     `SELECT id, started_at FROM repair_attempts
-      WHERE delivery_date = ? AND verdict != 'COALESCED' ORDER BY started_at DESC LIMIT 1`
-  ).bind(date).first().catch(() => null);
+      WHERE delivery_date = ? AND trigger_kind = ? AND verdict != 'COALESCED'
+      ORDER BY started_at DESC LIMIT 1`
+  ).bind(date, trigger || '').first().catch(() => null);
   if (recent && (now - Date.parse(recent.started_at)) < REPAIR_POLICY.COALESCE_SECONDS * 1000) {
     await recordAttempt(db, { id, date, trigger, ref, verdict: 'COALESCED',
       reasons: [{ kind: 'COALESCED', what: 'A repair was already worked out moments ago' }],
@@ -263,10 +270,16 @@ export async function repairInBackground(context, date, trigger, ref = null) {
    execution timestamp against the approved schedule. Positive is late. */
 export async function deviationFromPlan(db, routeStopId, actualIso, { tzOffsetMinutes = null } = {}) {
   const row = await db.prepare(
-    `SELECT planned_arrival_min FROM route_stops WHERE id = ?`).bind(routeStopId).first().catch(() => null);
+    `SELECT s.planned_arrival_min, r.route_date FROM route_stops s JOIN routes r ON r.id = s.route_id
+      WHERE s.id = ?`).bind(routeStopId).first().catch(() => null);
   if (!row || row.planned_arrival_min === null || row.planned_arrival_min === undefined) return null;
   const d = new Date(actualIso);
   if (Number.isNaN(d.getTime())) return null;
+  /* ONLY ON THE ROUTE'S OWN DAY. A time of day means nothing against a schedule
+     for a different date — the first version compared them anyway and called a
+     phone's clock on one day "hours late" for a route on another. */
+  const onDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(d);
+  if (row.route_date && onDay !== row.route_date) return null;
   /* Minutes of the business day in Eastern time — the schedule's own clock. */
   const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York',
     hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(d);

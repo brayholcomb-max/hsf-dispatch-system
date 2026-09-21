@@ -94,6 +94,10 @@ const versionBefore = before.route && before.route.version;
 ok('on a known route version', !!routeId && versionBefore !== undefined, before.route);
 
 
+/* P3's staffing engine, BEFORE anything is learned — to prove below that it reads
+   the same truth the repair does, with no second capacity calculation. */
+const staffBefore = ((await call('/api/operator/staffing-decision?date=' + DATE)).data || {}).staffing || {};
+
 console.log('\n== at the barn: the third Junior will not go on ==');
 await call('/api/driver/load', { token: drv.token, body: {
   route_id: routeId, load_index: 1, event: 'LOAD_STARTED', write_key: 'miss-start-' + stamp } });
@@ -127,6 +131,19 @@ ok('  now over TWO loads', after.route && after.route.load_count === 2, after.ro
 ok('  with the reload before the wood that would not go on',
    stops1.filter((s) => s.load_index === 2).length === 1, stops1.map((s) => s.load_index));
 eq('  planned against the truck as it actually is today', after.route && after.route.capacity_je, 2.1);
+
+console.log('\n== P3 staffing sees today\u2019s truth too ==');
+{
+  const staffAfter = ((await call('/api/operator/staffing-decision?date=' + DATE)).data || {}).staffing || {};
+  const b = staffBefore.base || {}, a = staffAfter.base || {};
+  ok('staffing answered before and after', !!staffBefore.state && !!staffAfter.state,
+     { before: staffBefore.state, after: staffAfter.state });
+  /* The same one driver now needs a reload the morning did not, so the same day
+     costs more paid time — read from the same date-scoped trucks the repair used. */
+  ok('  and the same roster now costs more paid time, because the truck is smaller today',
+     Number(a.labor_cents) > Number(b.labor_cents),
+     { before: b.labor_cents, after: a.labor_cents, finish_before: b.finish_at, finish_after: a.finish_at });
+}
 
 console.log('\n== tomorrow is planned exactly as before ==');
 {

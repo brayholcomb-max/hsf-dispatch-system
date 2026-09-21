@@ -553,6 +553,13 @@ try {
     expected_revision: ownerStop.order_revision ??
       (ownerStop.snapshot && ownerStop.snapshot.order_revision) } });
   eq('a correction at the door is accepted', corrected.status, 200);
+  /* P2R: the driver PROPOSES; the money moves when a person approves it. */
+  eq('  as a proposal', corrected.data && corrected.data.proposed, true);
+  eq('  and until then the finalized amount has NOT moved', sql(
+    `SELECT COALESCE(finalized_amount_cents, 0) FROM route_stops WHERE id='${ownerStop.stop_id}'`) === '59000', false);
+  const approvedCorr = await api('/api/operator/correction-proposals', { method: 'POST',
+    body: { proposal_id: corrected.data.proposal_id, decision: 'APPROVE' } });
+  eq('Harlan approves it', approvedCorr.data && approvedCorr.data.status, 'APPROVED');
   eq('  and the finalized amount follows it', sql(
     `SELECT finalized_amount_cents FROM route_stops WHERE id='${ownerStop.stop_id}'`),
     '59000');

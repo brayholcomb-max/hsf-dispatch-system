@@ -3394,6 +3394,12 @@
           (spare > 0 ? esc(oneDp(spare)) + ' left' : 'full') + '.</div>';
     }
 
+    /* REPORTED, NOT YET RE-PLANNED (P2R): see the fit note below. */
+    var fullReported = !!st.truckFullSentAt && !loadConfirmed(n) &&
+      String(routeShape().version == null ? null : routeShape().version) === String(st.truckFullVersion == null ? null : st.truckFullVersion);
+    var leftSet = {};
+    if (fullReported) (st.truckFullLeft || []).forEach(function (k) { leftSet[k] = true; });
+
     var manifest = stops.length
       ? '<ul class="list">' + stops.map(function (s, i) {
           var lines = stopLines(s);
@@ -3434,7 +3440,9 @@
             : (s.name || s.address || 'Customer');
           return '<li class="card" style="margin-bottom:10px">' +
             '<div class="card-head"><h3>' + (i + 1) + '. ' + esc(heading) +
-              '</h3>' + doneBadge + '</div>' +
+              '</h3>' + doneBadge +
+              (leftSet[s.sharedStopId] ? '<span class="pill pill--warn">STAYS AT THE BARN</span>' : '') +
+            '</div>' +
             (!privateFuture && s.address ? '<div class="small muted">' + esc(s.address) + '</div>' : '') +
             lineHtml + promise +
             (s.service ? '<div class="small muted">' + esc(String(s.service).toLowerCase()) + '</div>' : '') +
@@ -3446,9 +3454,10 @@
       '<dl class="kvlist">' +
         '<div class="kv"><dt>Customers</dt><dd>' + stops.length +
           (delivered ? ' (' + delivered + ' delivered)' : '') + '</dd></div>' +
+        (fullReported ? '' :
         '<div class="kv"><dt>Pieces to load</dt><dd>' +
           (pieces === null ? 'Cannot be worked out from this route' : esc(String(pieces))) +
-          '</dd></div>' +
+          '</dd></div>') +
         (st.startedAt ? '<div class="kv"><dt>Loading started</dt><dd>' + esc(fmtClock(st.startedAt)) + '</dd></div>' : '') +
         (st.confirmedAt ? '<div class="kv"><dt>Load confirmed</dt><dd>' + esc(fmtClock(st.confirmedAt)) + '</dd></div>' : '') +
         (st.leftBarnAt ? '<div class="kv"><dt>Left the barn</dt><dd>' + esc(fmtClock(st.leftBarnAt)) + '</dd></div>' : '') +
@@ -3518,21 +3527,38 @@
         stops.filter(function (x) { return x.status === 'PENDING' && x.sharedStopId; }).map(function (x) {
           var cur = (nextPendingStop() && nextPendingStop().id === x.id);
           var label = (!!x.sharedOrderId && !cur) ? (x.address || 'Address on file') : (x.name || x.address || 'Customer');
-          var on = !!picks[x.sharedStopId];
-          return '<button type="button" class="btn ' + (on ? 'btn--primary' : 'btn--ghost') +
-            '" data-act="truck-full-pick" data-id="' + esc(x.sharedStopId) + '" data-load="' + n + '">' +
-            (on ? '\u2713 ' : '') + esc(label) + ' \u00b7 ' + esc(pkgLabel(x)) + '</button>';
+          /* The app's own tick-box row: a choice looks like a choice, and the
+             red button at the bottom stays the one action on the screen. */
+          return checkRow(x.sharedStopId, label + ' \u00b7 ' + pkgLabel(x), !!picks[x.sharedStopId],
+            'truck-full-pick', { data: { id: x.sharedStopId, load: n } });
         }).join('') +
         '<h3 class="h" style="margin-top:12px">Why?</h3>' +
-        btn('It physically would not fit', 'truck-full-cause', st.truckFullCause === 'OTHER' ? 'btn--ghost' : 'btn--primary',
-            { id: 'SPACE_LIMITED', load: n }) +
-        btn('Something else', 'truck-full-cause', st.truckFullCause === 'OTHER' ? 'btn--primary' : 'btn--ghost',
-            { id: 'OTHER', load: n }) +
+        optRow('It physically would not fit', 'truck-full-cause', st.truckFullCause !== 'OTHER', '',
+                 { id: 'SPACE_LIMITED', load: n }) +
+        optRow('Something else', 'truck-full-cause', st.truckFullCause === 'OTHER', '',
+               { id: 'OTHER', load: n }) +
+        (st.truckFullCause === 'OTHER'
+          ? '<p class="small muted">HSF still re-plans today, but will not treat this as evidence about the size of your truck.</p>'
+          : '') +
       '</div>';
     }
 
+    /* REPORTED, NOT YET RE-PLANNED (P2R). The phone cannot re-plan; until the
+       new route arrives it stops claiming the load fits or asking for a count
+       target built on wood the driver just said is still at the barn. */
+    if (fullReported) {
+      var leftNames = stops.filter(function (x) { return leftSet[x.sharedStopId]; }).map(function (x) {
+        var cur = (nextPendingStop() && nextPendingStop().id === x.id);
+        return esc((!!x.sharedOrderId && !cur) ? (x.address || 'Address on file') : (x.name || x.address || 'Customer'));
+      });
+      fitHtml = '<div class="note note--warn" id="truckFullReported"><strong>TRUCK IS FULL — REPORTED.</strong><br>' +
+        (leftNames.length ? 'Stays at the barn: ' + leftNames.join(', ') + '.<br>' : '') +
+        'Load everything else. HSF sends your updated route as soon as there is signal.</div>';
+      countHtml = '';
+    }
+
     var readyLabel = !bev ? 'CONFIRM THIS LOAD IS ON THE TRUCK'
-      : (countTarget !== null && counted < countTarget
+      : (!fullReported && countTarget !== null && counted < countTarget
           ? 'LOAD READY (' + counted + ' of ' + countTarget + ')' : 'LOAD READY');
 
     var reloadFirst = n > 1
@@ -3540,6 +3566,21 @@
           'This load starts at the barn, not at a customer. Load ' + (n - 1) +
           ' is finished and the truck is empty.</div>'
       : '';
+
+    /* ONE QUESTION AT A TIME (P2R). While the driver is saying the truck is full,
+       that question IS the screen — the counter and the manifest are for a load
+       that fits, and leaving them above the question put the choices below the
+       fold with only a SEND button in sight. */
+    if (st.truckFullOpen && !loadConfirmed(n)) {
+      return {
+        title: loadLabel(n),
+        showBack: true,
+        html: truckFullHtml +
+          btn('Never mind — it fits', 'truck-full-cancel', 'btn--ghost', { id: n }),
+        actionbar: btn(truckFullReady(st) ? 'SEND — THE REST STAYS AT THE BARN' : 'Tap whose wood is still at the barn',
+          'truck-full-send', 'btn--primary', { id: n }, !truckFullReady(st))
+      };
+    }
 
     return {
       title: loadLabel(n),
@@ -3569,7 +3610,7 @@
         truckFullHtml +
         /* The way in is quiet on purpose: most loads fit, and LOAD READY stays
            the one obvious next action. */
-        (!loadConfirmed(n) && !st.truckFullOpen && hasSharedRoute()
+        (!loadConfirmed(n) && !st.truckFullOpen && !fullReported && hasSharedRoute()
           ? btn('Truck is full', 'truck-full-open', 'btn--ghost', { id: n }) : '') +
         nextNote +
         (loadConfirmed(n) ? extraWoodHtml(n) : '') +
@@ -8107,6 +8148,11 @@
       st.truckFullOpen = true; st.truckFullPicks = {}; st.truckFullCause = 'SPACE_LIMITED';
       saveShift(); render();
     },
+    'truck-full-cancel': function (d) {
+      var st = loadState(Math.max(1, parseInt(d && d.id, 10) || activeLoad()));
+      st.truckFullOpen = false; st.truckFullPicks = {};
+      saveShift(); render();
+    },
     'truck-full-pick': function (d) {
       var st = loadState(Number(d.load) || 1);
       if (!st.truckFullPicks) st.truckFullPicks = {};
@@ -8129,6 +8175,9 @@
         undefined, undefined, { leftBehind: left, cause: st.truckFullCause || 'SPACE_LIMITED' });
       st.truckFullSentAt = new Date().toISOString();
       st.truckFullLeft = left;
+      /* Which route the report was about: while this is still the route on the
+         phone, the screen must not keep saying the load fits. */
+      st.truckFullVersion = routeShape().version == null ? null : String(routeShape().version);
       st.truckFullOpen = false;
       saveShift();
       toast('Sent. Your route updates as soon as there is signal.');

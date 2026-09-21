@@ -830,6 +830,43 @@ async function submitCorrection() {
   return res;
 }
 
+function reconcileDecidedCorrections(remote) {
+  try {
+    const a = app();
+    if (!a || !a.getShift) return;
+    const remoteStops = (remote && (remote.stops || (remote.data && remote.data.stops))) || [];
+    const byStop = new Map(remoteStops.map((rs) => [rs.stop_id, rs]));
+    let decided = 0, approved = 0;
+    for (const stop of (a.getShift().stops || [])) {
+      if (!stop.correctionPending || !stop.sharedStopId) continue;
+      const rs = byStop.get(stop.sharedStopId);
+      if (!rs || rs.detail_withheld || rs.correction_pending) continue;
+      const snap = rs.snapshot || {};
+      const items = Array.isArray(snap.items) ? snap.items : null;
+      const wasSummary = JSON.stringify((stop.items || []).map((i) => [i.package, i.quantity]));
+      if (items && items.length) {
+        stop.items = items.map((l, i) => ({ package: String(l.package || '').toUpperCase(),
+          quantity: Math.max(1, Number(l.quantity) || 1),
+          customPieces: l.custom_pieces == null ? null : Number(l.custom_pieces),
+          seq: l.seq == null ? i + 1 : Number(l.seq), done: 0 }));
+        stop.pkg = stop.items.length === 1 ? stop.items[0].package : 'MIXED';
+      }
+      if (rs.amount_due_display !== undefined) {
+        stop.amountDue = String(rs.amount_due_display || '').replace('$', '');
+      }
+      if (JSON.stringify((stop.items || []).map((i) => [i.package, i.quantity])) !== wasSummary) approved++;
+      stop.correctionPending = null;
+      decided++;
+    }
+    if (decided) {
+      if (typeof a.saveShift === 'function') a.saveShift();
+      toast(approved
+        ? 'The Operator approved your correction — the stop now shows it'
+        : 'The Operator kept the original order for this stop');
+    }
+  } catch { /* a reconciliation must never break a sync */ }
+}
+
 function applyCorrectionToStop(stopId, data) {
   const a = app();
   if (!a || !a.stopById) return;
@@ -1577,6 +1614,14 @@ async function sync({ manual = false } = {}) {
     version: (result.remote && (result.remote.version || (result.remote.route && result.remote.route.version))) || null };
   try { localStorage.setItem(LASTSYNC_KEY, new Date().toISOString()); } catch {}
 
+  /* A CORRECTION THE OPERATOR HAS NOW DECIDED (P2R, 2026-09-21).
+     The route diff compares customers, their order and their loads — not their
+     item lines — so an APPROVED correction arrives as "up to date" and would
+     otherwise never reach the stop. Any stop this phone marked as waiting whose
+     server copy is no longer waiting takes the server's decided version: the
+     corrected lines and amount if it was approved, the original if it was not. */
+  reconcileDecidedCorrections(result.remote);
+
   if (plan.action === 'UP_TO_DATE') {
     if (manual) toast('Route is up to date');
     return { ok: true, action: 'UP_TO_DATE' };
@@ -1596,8 +1641,13 @@ async function sync({ manual = false } = {}) {
   if ((plan.action === 'INSTALL' || plan.action === 'UPDATE_AVAILABLE') && !anyStopStarted(shift)) {
     const hadRoute = !!(shift.sharedRoute && shift.sharedRoute.routeId);
     apply(result.remote, plan);
+    state.routeUpdate = '';
+    /* SAME CUSTOMERS, NEW ORDER OR RELOAD (P2R): said plainly. A count of
+       "changed" stops is accurate and tells a driver at the barn nothing. */
+    const sameCustomers = !(plan.add || []).length && !(plan.remove || []).length;
     toast(hadRoute
-      ? 'ROUTE UPDATED — ' + (plan.add.length + (plan.update ? plan.update.length : 0)) + ' stop(s)'
+      ? (sameCustomers ? 'ROUTE UPDATED — we\u2019ve adjusted your remaining stops'
+                       : 'ROUTE UPDATED — ' + (plan.add.length + (plan.update ? plan.update.length : 0)) + ' stop(s)')
       : 'Route downloaded — ' + plan.add.length + ' stop(s), nothing to retype');
     return { ok: true, action: 'INSTALLED', updated: hadRoute };
   }

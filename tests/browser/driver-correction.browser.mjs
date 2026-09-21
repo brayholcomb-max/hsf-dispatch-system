@@ -228,6 +228,38 @@ try {
     })()`));
     ok('the save reported a result', saveState.sync === 'SYNCED', saveState);
 
+    /* ---- P2R: A DRIVER PROPOSES, A PERSON DECIDES ----
+       The driver's correction used to rewrite the order the moment SAVE was
+       pressed. It is now a PROPOSAL: nothing about the order, the route or the
+       money moves until Lyle or Bray approves it — and then the same transaction
+       runs, so everything below this block must still be true afterwards. */
+    {
+      const before = await api('/api/operator/orders/' + orderId);
+      eq('until somebody decides, the ORDER is unchanged', (before.data.items || []).length, 2);
+      const waiting = JSON.parse(await chrome.eval(`(function(){
+        var s = (window.HSFApp.getShift().stops || []).filter(function(x){
+          return /ZZ UI Customer/.test(x.name || ''); })[0];
+        return JSON.stringify({ pending: !!(s && s.correctionPending),
+          lines: s && s.items ? s.items.length : 0,
+          amount: s ? s.amountDue : null });
+      })()`));
+      ok('the phone marks the stop as waiting on the Operator', waiting.pending, waiting);
+      eq('  and still shows what was APPROVED', waiting.lines, 2);
+      ok('  with the amount due intact, not emptied', String(waiting.amount || '').length > 0, waiting);
+      artifacts.push(await chrome.screenshot('p2r-correction-waiting'));
+
+      const list = await api('/api/operator/correction-proposals');
+      const mine = (list.data.proposals || []).find((p) => p.order_id === orderId);
+      ok('the Operator sees one proposal for this stop', !!mine, list.data);
+      const decided = await api('/api/operator/correction-proposals', { method: 'POST',
+        body: { proposal_id: mine.id, decision: 'APPROVE' } });
+      eq('the Operator approves it', decided.data && decided.data.status, 'APPROVED');
+
+      /* The phone learns on its next sync, without the driver doing anything. */
+      await chrome.eval(`(function(){ return window.HSF.shared.sync({ manual: false }).then(function(){ return 1; }); })()`);
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+
     /* ---- THE SERVER IS THE JUDGE ---- */
     const detail = await api('/api/operator/orders/' + orderId);
     const items = detail.data.items || [];

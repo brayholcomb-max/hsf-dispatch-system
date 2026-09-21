@@ -128,12 +128,22 @@ eq('an owner estimate beats the model', capacityOf(owned), 2);
 eq('and says so', capacityDetail(owned).basis, 'OWNER_ESTIMATE');
 
 /* ======================================================================
-   5. REAL LOADS MOVE THE NUMBER, IN ONE DIRECTION EACH
+   5. REAL LOADS MOVE THE NUMBER — BY THE OWNER'S 1 / 2 / 3 RULE (P2R)
+
+   This section used to assert that ONE real load moved the plan at once: a fit
+   of 1.8 raised the truck to 1.8, a "did not fit" at 1.2 planned it at 1.15, for
+   every future day. The owner's standing policy replaced that: one strong
+   observation is STORED, two raise a concern, and only three consistent ones
+   may promote a WORKING estimate (`learnCapacity` → working_capacity_je). The
+   single raw bounds are still kept — they explain the number and they detect a
+   contradiction — but no single observation sets the plan any more. The full
+   rule is proved in capacity-policy.test.mjs.
    ====================================================================== */
 console.log('\n== what a real Saturday proves ==');
 const withBigLoad = { ...modelled, observed_lower_je: 1.8 };
-eq('a load of 1.8 that fitted raises capacity to 1.8', capacityOf(withBigLoad), 1.8);
-eq('and the reason becomes observation', capacityDetail(withBigLoad).basis, 'OBSERVED');
+eq('ONE load of 1.8 that fitted is stored, and does not move the plan', capacityOf(withBigLoad), 1.45);
+eq('  the plan still says where it came from', capacityDetail(withBigLoad).basis, 'MODEL_ESTIMATE');
+eq('  while the load itself is kept to explain it', capacityDetail(withBigLoad).observed_lower_je, 1.8);
 
 const withSmallLoad = { ...modelled, observed_lower_je: 0.5 };
 eq('a SMALL load that fitted never shrinks the truck', capacityOf(withSmallLoad), 1.45);
@@ -141,12 +151,20 @@ ok('because a quiet Saturday is not evidence of a smaller truck',
    capacityOf(withSmallLoad) === capacityOf(modelled));
 
 const didNotFit = { ...modelled, observed_upper_je: 1.2 };
-ok('a load that did not fit lowers capacity below it', capacityOf(didNotFit) < 1.2, capacityOf(didNotFit));
-eq('and never plans exactly the amount that was refused', capacityOf(didNotFit), 1.15);
-eq('the reason names the upper bound', capacityDetail(didNotFit).basis, 'OBSERVED_UPPER_BOUND');
+eq('ONE load that did not fit does not shrink the truck for every future day', capacityOf(didNotFit), 1.45);
 
-const both = { ...modelled, observed_lower_je: 1.6, observed_upper_je: 1.9 };
-eq('with both bounds, planning sits on the proven lower one', capacityOf(both), 1.6);
+const promotedDown = { ...modelled, working_capacity_je: 1.15 };
+eq('THREE consistent loads promote a working estimate, and that is planned', capacityOf(promotedDown), 1.15);
+eq('  named for what it is — learned, not measured', capacityDetail(promotedDown).basis, 'WORKING_ESTIMATE');
+
+const promotedUp = { ...modelled, working_capacity_je: 1.6 };
+eq('it learns upward too', capacityOf(promotedUp), 1.6);
+
+const conflict = { ...modelled, observed_lower_je: 1.9, observed_upper_je: 1.6 };
+eq('two real events that cannot both be true still fail closed', capacityDetail(conflict).basis, 'EVIDENCE_CONFLICT');
+
+const today = { ...modelled, day_capacity_je: 1.052381 };
+eq('today\u2019s own truth lowers today at once, exactly', capacityOf(today), 1.052381);
 
 const onlyLower = { capacity_evidence: 'UNKNOWN', capacity_juniors: 0, observed_lower_je: 1.3 };
 eq('a real load alone is enough to plan a truck that had no model', capacityOf(onlyLower), 1.3);

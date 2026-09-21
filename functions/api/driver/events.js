@@ -121,6 +121,28 @@ export const onRequestPost = handler(async (context) => {
       continue;
     }
 
+    /* A STOP A RE-PLAN REMOVED (P2R). The tombstone says whose it was and which
+       order; if that order was cancelled, the phone gets the precise terminal
+       answer it would have had before the re-plan. Otherwise it is told the stop
+       left its route — also terminal, also with a reason. */
+    if (!stop) {
+      const tomb = await db.prepare(
+        `SELECT t.driver_id, t.order_id, o.order_status, o.customer_name
+           FROM route_stop_tombstones t LEFT JOIN orders o ON o.id = t.order_id
+          WHERE t.stop_id = ?`).bind(stopId).first().catch(() => null);
+      if (tomb && tomb.driver_id === who.driverId) {
+        const cancelled = String(tomb.order_status || '').toUpperCase() === 'CANCELED';
+        results.push({ event_id: eventId, ok: false,
+          code: cancelled ? 'STOP_CANCELED' : 'STOP_REMOVED', retry: false,
+          message: cancelled
+            ? (tomb.customer_name || 'That customer') + ' cancelled. This stop is no longer on ' +
+              'your route — do not deliver to them.'
+            : 'This stop was moved off your route when the day was re-planned. Check your ' +
+              'updated route before going there.' });
+        continue;
+      }
+    }
+
     if (!stop || stop.driver_id !== who.driverId) {
       results.push({ event_id: eventId, ok: false, code: 'NOT_YOURS' });
       continue;

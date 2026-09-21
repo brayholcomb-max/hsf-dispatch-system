@@ -607,9 +607,16 @@ export function fetchLoads(date) {
   return driverGet('/api/driver/load' + (date ? '?date=' + encodeURIComponent(date) : ''));
 }
 export function recordLoadEvent({ routeId, loadIndex, event, note, writeKey, je = null,
-  counted = null, countStartedAt = null, countCompletedAt = null }) {
+  counted = null, countStartedAt = null, countCompletedAt = null,
+  leftBehind = null, cause = null }) {
   return driverPost('/api/driver/load', {
     route_id: routeId, load_index: loadIndex, event, note, write_key: writeKey,
+    /* TRUCK IS FULL (P2R): whose wood is still at the barn, and why. The first
+       version queued these on the phone and then dropped them here, so the server
+       received a truck-full report it could not measure and re-planned the day at
+       the truck's full size. Only an end-to-end test of the real screen found it. */
+    left_behind_stop_ids: Array.isArray(leftBehind) && leftBehind.length ? leftBehind : undefined,
+    cause: cause || undefined,
     /* LOAD_COUNTED only (5.0H.81F): the barn count and the phone's two times. */
     counted_pieces: counted === null || counted === undefined ? undefined : Number(counted),
     count_started_at: countStartedAt || undefined,
