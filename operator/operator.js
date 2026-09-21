@@ -5451,15 +5451,15 @@
                       esc(rdy.status) + '</span>' +
                     (rdy.departed ? '<span class="pill pill--ok">LEFT THE BARN</span>' : '') +
                   '</div>' +
-                  '<p class="sub">' + esc(r.summary) + '</p>' +
-                  (r.ready ? ''
+                  '<p class="sub">' + esc(rdy.summary) + '</p>' +
+                  (rdy.ready ? ''
                     : '<details><summary>What is missing</summary>' +
-                      (r.missing || []).map(function (m) {
+                      (rdy.missing || []).map(function (m) {
                         return '<div class="stoprow"><span class="stoprow-main"><b>' +
                           esc(m.label) + '</b><span class="sub">' + esc(m.why || '') +
                           '</span></span></div>';
                       }).join('') +
-                      (r.problems || []).map(function (pb) {
+                      (rdy.problems || []).map(function (pb) {
                         return '<div class="blocker"><strong>' + esc(pb.label) +
                           '</strong><p class="sub">' + esc(pb.note || '') + '</p></div>';
                       }).join('') +
