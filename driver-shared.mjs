@@ -36,6 +36,11 @@ const CKPT_KEY = 'hsfCheckpointPending_v1';
    sign that anything had been lost. A promise the app could not keep, on the
    one path built for bad signal. (Codex audit round 3, 5.0H.21.) */
 const CORRQ_KEY = 'hsfCorrectionQueue_v1';
+/* P2R: the barn-event queue survives a refresh too. It did not — it lived only in
+   memory, so a barn with no signal plus a cold open lost every queued load event,
+   a TRUCK IS FULL report included. The correction queue beside it was always
+   persisted; this was the one that had been missed. */
+const LOADQ_KEY = 'hsfLoadEventQueue_v1';
 const CKPT_SEQ_KEY = 'hsfCheckpointSeq_v1';
 const REQ_KEY = 'hsfPairRequest_v1';        // { nonce, request_id, driver_name, at }
 /* The last departure/return checklist the server sent, kept so a cold open
@@ -88,7 +93,16 @@ const state = {
   loads: null,
   loadsLoading: false,
   loadsSync: '',
-  loadEventQueue: [],
+  loadEventQueue: (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LOADQ_KEY) || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch { return []; }
+  })(),
+  /* P2R: a TRUCK IS FULL report changes today's route. While it is still on this
+     phone the driver keeps the last safe route and is told an update is waiting;
+     once it has reached the server, a fresh route is pulled straight away. */
+  routeUpdate: '',                 // '' | 'WAITING_FOR_CONNECTION' | 'COMING'
   /* Route acceptances the office has not been told about yet (5.0H.59). */
   acceptQueue: [],
   requestState: null,          // PENDING | DENIED | EXPIRED | ERROR
@@ -551,8 +565,10 @@ function unpair() {
      flushed somebody else's corrections under their own token — refused by the
      server, but attempted, and reported to the wrong person as failed work.
      (Codex audit round 5, 5.0H.21.) */
-  try { localStorage.removeItem(CORRQ_KEY); } catch {}
+  try { localStorage.removeItem(CORRQ_KEY); localStorage.removeItem(LOADQ_KEY); } catch {}
   state.correctionQueue = [];
+  state.loadEventQueue = [];
+  state.routeUpdate = '';
   state.correction = null;
   state.correctionSync = '';
   state.correctionError = '';
@@ -754,9 +770,15 @@ async function submitCorrection() {
     applyCorrectionToStop(c.stopId, res.data);
     state.correction = null;
     state.correctionSync = 'SYNCED';
-    toast(res.data.operator_notified
-      ? 'Recorded — the Operator has been told the route changed'
-      : 'Recorded — ' + res.data.amount_due_display);
+    /* P2R: the driver has told HSF what they saw; the Operator decides the
+       order and the price. What the customer actually PAYS is the driver's own
+       fact to record, so that is what the message asks for — it does not tell
+       the driver what to charge, because that is exactly what is being decided. */
+    toast(res.data.proposed
+      ? 'Sent to the Operator. Record what the customer actually pays.'
+      : (res.data.operator_notified
+          ? 'Recorded — the Operator has been told the route changed'
+          : 'Recorded — ' + res.data.amount_due_display));
   } else if (res.offline) {
     /* Queued with the SAME write key, so the replay is this correction and not
        another one. Deliberately NOT applied locally: the amount is the
@@ -813,6 +835,20 @@ function applyCorrectionToStop(stopId, data) {
   if (!a || !a.stopById) return;
   const stop = a.stopById(stopId);
   if (!stop) return;
+  /* A PROPOSAL CHANGES NOTHING ON THE STOP (P2R, 2026-09-21).
+     The driver's correction is now a proposal the Operator decides. The stop
+     keeps what was APPROVED — items and amount due — and is marked as waiting.
+     Applying the reply as though it were a correction would have emptied the
+     amount due, because a proposal carries a PROPOSED amount, not a new one. */
+  if (data && data.proposed) {
+    stop.correctionPending = {
+      proposal_id: data.proposal_id || null,
+      proposed: data.proposed_items_summary || null,
+      proposed_amount_display: data.proposed_amount_display || null
+    };
+    if (typeof a.saveShift === 'function') a.saveShift();
+    return;
+  }
   stop.items = (data.items || []).map((l, i) => ({
     package: l.package, quantity: l.quantity,
     customPieces: l.custom_pieces == null ? null : l.custom_pieces,
@@ -829,6 +865,11 @@ function applyCorrectionToStop(stopId, data) {
 /* The queue is written to storage every time it changes. Quota or a private
    window can refuse; a correction still in memory is better than an exception,
    so a failure here is not allowed to lose the one that just succeeded. */
+function saveLoadEventQueue() {
+  try { localStorage.setItem(LOADQ_KEY, JSON.stringify(state.loadEventQueue)); }
+  catch { /* the in-memory queue is still there for this session */ }
+}
+
 function saveCorrectionQueue() {
   try { localStorage.setItem(CORRQ_KEY, JSON.stringify(state.correctionQueue)); }
   catch { /* the in-memory queue is still there for this session */ }
@@ -843,13 +884,14 @@ async function flushCorrections() {
       routeStopId: c.sharedStopId, items: c.lines, reason: c.reason,
       writeKey: c.writeKey, expectedRevision: c.expectedRevision
     });
-    if (res.ok || (res.data && res.data.already_applied)) {
+    if (res.ok || (res.data && (res.data.already_applied || res.data.already_recorded))) {
       /* A replay now answers with the same shape as the first attempt, so it
          is applied too — that is the case where the correction committed and
          the reply was lost. Guarded anyway: a response without item lines must
          never be written over the stop, because that empties the driver's
          screen. */
-      if (res.data && Array.isArray(res.data.items) && res.data.items.length) {
+      if (res.data && (res.data.proposed ||
+          (Array.isArray(res.data.items) && res.data.items.length))) {
         applyCorrectionToStop(c.stopId, res.data);
       }
       state.correctionQueue = state.correctionQueue.filter((x) => x.writeKey !== c.writeKey);
@@ -1216,7 +1258,8 @@ function loadEventKey(routeId, loadIndex, event) {
 }
 
 async function recordLoad({ routeId, loadIndex, event, note, je = null,
-  counted = null, countStartedAt = null, countCompletedAt = null }) {
+  counted = null, countStartedAt = null, countCompletedAt = null,
+  leftBehind = null, cause = null }) {
   if (!routeId) return { ok: false, error: 'NO_ROUTE' };
   /* A truck on the road is a truck on the road, whichever button got it there. */
   if (event === 'LEFT_BARN') {
@@ -1232,8 +1275,14 @@ async function recordLoad({ routeId, loadIndex, event, note, je = null,
     (je === null || je === undefined ? '' : ':' + je) +
     (counted === null || counted === undefined ? '' : ':n' + counted);
   const already = state.loadEventQueue.some((q) => q.writeKey === writeKey);
-  if (!already) state.loadEventQueue.push({ routeId, loadIndex, event, note, je, writeKey,
-    counted, countStartedAt, countCompletedAt });
+  if (!already) {
+    state.loadEventQueue.push({ routeId, loadIndex, event, note, je, writeKey,
+      counted, countStartedAt, countCompletedAt, leftBehind, cause });
+    /* WRITTEN DOWN BEFORE ANY ATTEMPT TO SEND IT, so a refresh at a barn with no
+       signal cannot lose it. */
+    saveLoadEventQueue();
+  }
+  if (event === 'LOAD_DID_NOT_FIT') state.routeUpdate = 'WAITING_FOR_CONNECTION';
   const res = await flushLoadEvents();
   const a = app();
   if (a) a.render();
@@ -1247,11 +1296,14 @@ async function flushLoadEvents() {
     return { ok: false, offline: true };
   }
   const queued = state.loadEventQueue.slice();
+  let repairSent = false;
   for (const q of queued) {
     const res = await recordLoadEvent(q);
     if (res.ok || (res.data && res.data.already_recorded)) {
       state.loadEventQueue = state.loadEventQueue.filter((x) => x.writeKey !== q.writeKey);
+      saveLoadEventQueue();
       state.loadsSync = 'SYNCED';
+      if (q.event === 'LOAD_DID_NOT_FIT') repairSent = true;
     } else if (res.offline) {
       state.loadsSync = 'PENDING SYNC';
       return { ok: false, offline: true };
@@ -1260,8 +1312,20 @@ async function flushLoadEvents() {
          loaded the truck, so the local record stands and the timing is lost
          rather than the load being blocked. */
       state.loadEventQueue = state.loadEventQueue.filter((x) => x.writeKey !== q.writeKey);
+      saveLoadEventQueue();
       state.loadsSync = 'BLOCKED';
     }
+  }
+  /* THE REPORT HAS LANDED, so the new route is worked out on the server. Pull it
+     now rather than on the next scheduled sync — the driver is at the barn
+     deciding what to put on the truck. */
+  if (repairSent) {
+    state.routeUpdate = 'COMING';
+    /* `sync` is the module-level route check. (A first version called the
+       `maybeSync` closure that lives inside the boot block — out of scope here,
+       so it threw, and the try/catch would have hidden that the route was never
+       pulled.) */
+    setTimeout(() => { sync({ manual: false }).catch(() => null); }, 1500);
   }
   return { ok: true };
 }
@@ -2549,6 +2613,21 @@ function panelHtml(routeName) {
     }
   }
 
+  /* A TRUCK IS FULL REPORT THAT HAS NOT LEFT THIS PHONE (P2R, 2026-09-21).
+     The optimizer runs on the server, not here, so HSF does not pretend to
+     re-plan offline. What the driver needs to know is that the report is safe,
+     that the route he is holding is still the one to follow, and that it will
+     change by itself the moment there is signal. */
+  if (!st.pendingUpdate && state.routeUpdate === 'WAITING_FOR_CONNECTION') {
+    bits.push('<div class="note note--warn"><strong>ROUTE UPDATE WAITING FOR CONNECTION</strong><br>' +
+      'Your truck-full report is saved on this phone. Keep using this route — it updates as soon ' +
+      'as you have signal.</div>');
+  } else if (!st.pendingUpdate && state.routeUpdate === 'COMING') {
+    bits.push('<div class="note note--info"><strong>YOUR ROUTE IS BEING UPDATED</strong><br>' +
+      'HSF has your truck-full report and is working out the rest of your day.</div>');
+  }
+  if (st.pendingUpdate) state.routeUpdate = '';
+
   if (st.pendingUpdate) {
     /* WHAT A DRIVER NEEDS AT A SAFE BOUNDARY, AND NOTHING ELSE
        (5.0H.57, Part 37).
@@ -2570,8 +2649,13 @@ function panelHtml(routeName) {
       (p.remove || []).length ? p.remove.length + ' removed' : ''
     ].filter(Boolean).join(' · ');
 
+    /* SAME CUSTOMERS, NEW ORDER OR RELOAD (P2R): the diff lists every stop as
+       "changed", which is true and unhelpful. Said plainly instead. */
+    const onlyAdjusted = !(p.add || []).length && !(p.remove || []).length;
     bits.push('<div class="alarm"><h3>ROUTE UPDATED</h3>' +
-      (counts ? '<p>' + esc(counts) + '</p>' : '') +
+      (onlyAdjusted
+        ? '<p>We\u2019ve adjusted your remaining stops. Same customers.</p>'
+        : (counts ? '<p>' + esc(counts) + '</p>' : '')) +
       (firstNew
         ? '<p style="margin:6px 0 0"><strong>NEXT: ' +
             esc(firstNew.name || firstNew.address || 'a new customer') + '</strong></p>'
@@ -2874,6 +2958,7 @@ const api = {
   flushLocation: () => location.flush(),
   loadsState: () => state.loads,
   loadsStatus: () => ({ sync: state.loadsSync, queued: state.loadEventQueue.length }),
+  routeUpdateState: () => state.routeUpdate,
   acceptQueueSize: () => state.acceptQueue.length,
   flushAcceptances,
   correctionState: () => state.correction,

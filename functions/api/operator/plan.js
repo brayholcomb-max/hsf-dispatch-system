@@ -25,6 +25,7 @@ import { routeView } from '../../_lib/route-view.mjs';
 import { committedPlan, uncommittedOrders, repairSignals } from '../../_lib/committed-plan.mjs';
 import { repairPlan } from '../../_lib/repair-plan.mjs';
 import { rollingRepair } from '../../_lib/rolling-dispatch.mjs';
+import { respectBarnWood, barnWoodConstraints } from '../../_lib/route-repair-auto.mjs';
 import { reloadChoicesFor, planningShape } from '../../_lib/reload-points.mjs';
 import { loadInputs, dayTravelMatrix } from '../../_lib/day-inputs.mjs';
 import { computeTravelMatrix } from '../../_lib/geo-adapter.mjs';
@@ -575,6 +576,11 @@ export const onRequestGet = handler(async (context) => {
         }
       }
       if (repaired && repaired.assignments.length) {
+        /* WOOD STILL AT THE BARN GOES AFTER WOOD ON THE TRUCK (P2R). Applied here,
+           where every repair is built, so what Lyle approves and what applies on
+           its own are the same plan. See respectBarnWood. */
+        repaired.assignments = respectBarnWood(repaired.assignments,
+          await barnWoodConstraints(db, date).catch(() => []));
         const eligible = await eligibleOrderIds(db, date);
         const canonical = repaired.assignments.map((a) => ({
           driver_id: a.driver_id,

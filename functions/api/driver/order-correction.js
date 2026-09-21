@@ -136,189 +136,105 @@ export const onRequestPost = handler(async (context) => {
   const normalized = normalizeItems(body.items);
   if (normalized.error) return badRequest(normalized.error, { changed: false });
 
-  /* PRICED AT THE STANDARDS THIS DAY WAS SOLD AT (5.0H.21).
-
-     This used the ACTIVE standards. Raise the Junior price on Thursday and a
-     driver correcting a Saturday that was quoted, approved and half-delivered
-     under the old numbers would have re-priced it at the new ones — the
-     customer charged something they were never quoted, on the strength of a
-     correction about which WOOD was delivered.
-
-     The stop carries the revision it was frozen at. That is the one this
-     correction prices against, and it is recorded on the amendment. */
+  /* A DRIVER PROPOSES; A PERSON DECIDES (P2R, 2026-09-21).
+   *
+   * This used to APPLY the correction the moment the driver pressed save: new
+   * item lines on the ORDER, the order's amount, the stop's finalized amount and
+   * the revenue ledger, all rewritten on the driver's word, with an exception
+   * raised afterwards to say it had happened. The observation was always
+   * legitimate — a driver who finds a Sophomore where HSF expected a Junior has
+   * seen something real — but the ordered package and the money are canonical
+   * order truth, and the owner's rule is that a driver never silently rewrites
+   * them.
+   *
+   * So it is recorded as a PROPOSAL: exactly what was seen, what it would change,
+   * and what it would cost. It becomes a card Lyle or Bray cannot miss, and the
+   * same transaction runs, once, when one of them approves it
+   * (`_lib/stop-correction.mjs`). Nothing about the order, the route or the
+   * money moves until then. What the customer actually paid is a separate fact
+   * the driver records at the door, and the money screen shows the difference
+   * honestly until somebody decides. */
   const std = await getStandardsByRev(db, stop.standards_rev);
   const before = await readItems(db, stop.order_id);
   const priced = priceItems(std, normalized.items, { service: stop.service });
-
-  /* An override the Operator set by hand is a human decision and is not
-     silently replaced by a recalculated total. */
-  const amountCents = stop.amount_override_cents != null
+  const toCents = stop.amount_override_cents != null
     ? Number(stop.amount_override_cents) : priced.amount_due_cents;
+  const fromRow = await db.prepare(
+    `SELECT COALESCE(finalized_amount_cents, amount_due_cents) AS c FROM route_stops s
+       JOIN orders o ON o.id = s.order_id WHERE s.id = ?`).bind(stopId).first().catch(() => null);
+  const fromCents = fromRow && fromRow.c !== null && fromRow.c !== undefined ? Number(fromRow.c) : null;
 
   const ts = nowIso();
-  const statements = [];
 
-  const written = writeItemStatements(db, {
-    orderId: stop.order_id, items: normalized.items,
-    actorId: who.driverId, standardsRev: std.rev });
-  statements.push(...written.statements);
-  statements.push(amountStatement(db, stop.order_id, amountCents, ts));
-
-  /* THE CORRECTION IS AN AMENDMENT, NOT AN EDIT (5.0H.18).
-
-     5.0H.16 tried to rewrite `operational_snapshot_json` in place. That was
-     wrong twice over: the rewrite silently did not take (so the correction
-     reverted on the next route download), and it would have destroyed the only
-     record of what the Operator actually approved.
-
-     The snapshot stays exactly as it was. This adds a row that supersedes it,
-     so the system answers both questions truthfully — what was approved, and
-     what the driver must now deliver. The route download composes the two.
-
-     `seq` is taken inside the batch from the current maximum, and the unique
-     index on (route_stop_id, seq) means two simultaneous corrections cannot
-     both claim the same sequence: the loser is refused and told to reload. */
-  statements.push(db.prepare(
-    `INSERT INTO route_stop_amendments
-       (id, route_stop_id, order_id, seq, items_json, items_summary,
-        amount_due_cents, service, standards_rev, reason, actor_type, actor_id,
-        order_revision, write_key, created_at)
-     SELECT ?, ?, ?,
-            COALESCE((SELECT MAX(seq) FROM route_stop_amendments WHERE route_stop_id = ?), 0) + 1,
-            ?, ?, ?, ?, ?, ?, 'DRIVER', ?, ?, ?, ?`
-  ).bind(
-    newId('amd'), stopId, stop.order_id, stopId,
-    JSON.stringify(normalized.items.map((i) => ({
-      package: i.package, quantity: i.quantity,
-      custom_pieces: i.custom_pieces === undefined ? null : i.custom_pieces }))),
-    itemsSummary(normalized.items), amountCents, stop.service, std.rev,
-    String(body.reason).trim(), who.driverId, Number(stop.revision),
-    writeKey || null, ts));
-
-  /* THE CORRECTION IS THE NEW FINAL AMOUNT (5.0H.21, Part 2).
-
-     The amendment recorded what changed at the door. What it did NOT do was
-     move the one figure everything downstream reads — so a mixed order
-     corrected from "Sophomore + Junior" to "2 Juniors" was $590 on the phone
-     and $404 on the Operator's money screen and in the revenue ledger.
-
-     Written in the same batch as the amendment, so the record of the change and
-     the amount it produced can never disagree. */
-  statements.push(db.prepare(
-    `UPDATE route_stops
-        SET finalized_amount_cents = ?, finalized_basis = ?, finalized_at = ?,
-            updated_at = ?
-      WHERE id = ?`
-  ).bind(amountCents, 'CORRECTION:driver', ts, ts, stopId));
-
-  /* AND THE LEDGER, IF THE SALE HAS ALREADY BEEN RECORDED.
-
-     A correction is normally made before the stop is completed, so the ledger
-     line does not exist yet and the completion writes it from the finalized
-     amount. But a driver can correct a stop AFTER completing it — they realise
-     at the next house that they miscounted — and then the revenue line already
-     exists, at the old figure. The finalized amount moved and the ledger did
-     not, which is the exact disagreement this pass exists to end, arriving
-     through the one door nobody had checked.
-
-     Written in the same batch as the amount it follows, so the two cannot
-     diverge. If no line exists yet this does nothing. (Codex audit round 2,
-     5.0H.21.) */
-  const ledgerId = await existingDeliveryRevenueId(db, stopId);
-  if (ledgerId) {
-    /* ONLY THE AMOUNT MOVES, AND IT MOVES WITHOUT A READ.
-
-       The first version of this read the row's received_cents, method, date and
-       note and then wrote all of them back. Between that read and this batch the
-       Operator can confirm the payment — and the write-back would then restore
-       the stale zero receipt and erase the confirmation. A correction to what
-       the wood was worth has no business touching what arrived.
-
-       So: one statement, no read, changing only what this correction actually
-       decides. The status is recomputed in SQL from whatever `received_cents`
-       is at write time, so it stays consistent without anyone having read it.
-       An UNPAID or awaiting row keeps its own status — a repricing does not
-       resolve a payment question. (Codex audit round 3, 5.0H.21.) */
-    statements.push(db.prepare(
-      `UPDATE revenue_entries
-          SET amount_cents = ?,
-              status = CASE
-                WHEN received_cents >= ? THEN 'RECEIVED'
-                WHEN received_cents > 0  THEN 'PARTIAL'
-                ELSE status
-              END,
-              note = COALESCE(note, '') || ?,
-              updated_at = ?
-        WHERE id = ?`
-    ).bind(amountCents, amountCents,
-      '\nRepriced to ' + (amountCents / 100).toFixed(2) +
-        ' by a driver correction at the customer.',
-      ts, ledgerId));
-  }
-
-  /* The revision moves, so an Operator screen opened before this correction
-     is told to reload rather than writing over it. */
-  statements.push(db.prepare(
-    `UPDATE orders SET revision = revision + 1, updated_at = ? WHERE id = ?`
-  ).bind(ts, stop.order_id));
-
-  /* AN APPROVED ROUTE THAT MOVED HAS TO SAY SO.
-
-     If this stop is on a route the Operator already approved and sent, the
-     wood and the money just changed underneath that approval. The exception is
-     written in the SAME batch — an approved day that quietly changed is the
-     failure this whole contract exists to prevent. */
-  let raisedException = false;
-  if (stop.route_status === 'APPROVED') {
-    const open = await db.prepare(
-      `SELECT id FROM exceptions
-        WHERE route_stop_id = ? AND type = 'ORDER_CHANGED_AFTER_APPROVAL' AND resolved = 0`
-    ).bind(stopId).first();
-    if (!open) {
-      raisedException = true;
-      statements.push(db.prepare(
-        `INSERT INTO exceptions (id, type, route_stop_id, order_id, severity, message,
-                                 resolved, created_at)
-         VALUES (?, 'ORDER_CHANGED_AFTER_APPROVAL', ?, ?, 'HIGH', ?, 0, ?)`
-      ).bind(newId('exc'), stopId, stop.order_id,
-        stop.customer_name + ' — the driver corrected the order at the door: ' +
-        itemsSummary(before) + ' → ' + itemsSummary(normalized.items) + '. ' +
-        String(body.reason).trim(), ts));
+  /* A REPLAY IS ANSWERED BEFORE ANYTHING IS TOUCHED. The first version
+     superseded older proposals and THEN tried the insert — so the phone's own
+     offline retry of a proposal superseded that very proposal, the insert was
+     ignored as a duplicate, and the one proposal Lyle was meant to decide on was
+     gone. The write key is checked first; a replay changes nothing. */
+  if (writeKey) {
+    const seen = await db.prepare(
+      `SELECT id, status FROM order_correction_proposals WHERE write_key = ?`).bind(writeKey).first();
+    if (seen) {
+      return ok({ applied: false, proposed: true, already_recorded: true,
+        proposal_id: seen.id, status: seen.status, order_id: stop.order_id,
+        note: 'Already sent to the Operator. Nothing was sent a second time.' });
     }
   }
 
-  statements.push(auditStatement(db, {
-    actorType: 'DRIVER', actorId: who.driverId, action: 'DRIVER_ITEM_CORRECTION',
-    entityType: 'order', entityId: stop.order_id,
-    before: { items: before.map((i) => ({ package: i.package, quantity: i.quantity,
-      custom_pieces: i.custom_pieces })), summary: itemsSummary(before) },
-    after: { items: normalized.items, summary: itemsSummary(normalized.items),
-      amount_due_cents: amountCents, reason: String(body.reason).trim(),
-      write_key: writeKey || null, route_status: stop.route_status }
-  }));
+  /* One open proposal per stop. A genuinely NEW one from the driver replaces the
+     older one rather than stacking two different answers for Lyle to choose between. */
+  await db.prepare(
+    `UPDATE order_correction_proposals SET status = 'SUPERSEDED', decided_at = ?,
+            decision_note = 'Replaced by a later proposal from the driver'
+      WHERE route_stop_id = ? AND status = 'PROPOSED'`).bind(ts, stopId).run();
 
-  try {
-    await db.batch(statements);
-  } catch (err) {
-    /* Nothing partial: the batch either replaced every line and the total, or
-       left the old order exactly as it was. */
-    return badRequest('That correction could not be saved. Nothing was changed — ' +
-      'the order is still ' + itemsSummary(before) + '.',
-      { changed: false, detail: String((err && err.message) || err) });
+  const proposalId = newId('ocp');
+  const res = await db.prepare(
+    `INSERT OR IGNORE INTO order_correction_proposals
+       (id, route_stop_id, order_id, driver_id, from_items_json, to_items_json,
+        from_summary, to_summary, from_amount_cents, to_amount_cents, reason,
+        expected_revision, write_key, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PROPOSED', ?)`
+  ).bind(proposalId, stopId, stop.order_id, who.driverId,
+    JSON.stringify(before.map((i) => ({ package: i.package, quantity: i.quantity,
+      custom_pieces: i.custom_pieces }))),
+    JSON.stringify(normalized.items.map((i) => ({ package: i.package, quantity: i.quantity,
+      custom_pieces: i.custom_pieces === undefined ? null : i.custom_pieces }))),
+    itemsSummary(before), itemsSummary(normalized.items), fromCents, toCents,
+    String(body.reason).trim(), Number(stop.revision), writeKey || null, ts).run();
+
+  if (!(res && res.meta && res.meta.changes)) {
+    /* The same write key twice: the offline queue replaying. Same answer. */
+    const seen = await db.prepare(
+      `SELECT id, status FROM order_correction_proposals WHERE write_key = ?`).bind(writeKey).first();
+    return ok({ applied: false, proposed: true, already_recorded: true,
+      proposal_id: seen ? seen.id : null, status: seen ? seen.status : 'PROPOSED',
+      order_id: stop.order_id,
+      note: 'Already sent to the Operator. Nothing was sent a second time.' });
   }
 
-  const after = await readItems(db, stop.order_id);
+  await db.batch([auditStatement(db, {
+    actorType: 'DRIVER', actorId: who.driverId, action: 'DRIVER_CORRECTION_PROPOSED',
+    entityType: 'order', entityId: stop.order_id,
+    before: { summary: itemsSummary(before), amount_cents: fromCents },
+    after: { summary: itemsSummary(normalized.items), amount_cents: toCents,
+      reason: String(body.reason).trim(), write_key: writeKey || null, proposal_id: proposalId }
+  })]);
+
+  /* The ORDER is unchanged, and the reply says so plainly — the phone keeps
+     showing what was approved, marked as waiting on a decision. */
   return ok({
-    applied: true,
+    applied: false,
+    proposed: true,
+    proposal_id: proposalId,
     order_id: stop.order_id,
-    items: after.map((i) => ({ package: i.package, quantity: i.quantity,
+    items: before.map((i) => ({ package: i.package, quantity: i.quantity,
       custom_pieces: i.custom_pieces, seq: i.seq })),
-    items_summary: itemsSummary(after),
-    amount_due_cents: amountCents,
-    amount_due_display: '$' + (amountCents / 100).toFixed(2),
-    operator_notified: raisedException,
-    note: raisedException
-      ? 'Recorded. The Operator has been told the approved route changed.'
-      : 'Recorded. The new total is $' + (amountCents / 100).toFixed(2) + '.'
+    items_summary: itemsSummary(before),
+    proposed_items_summary: itemsSummary(normalized.items),
+    proposed_amount_cents: toCents,
+    proposed_amount_display: '$' + (toCents / 100).toFixed(2),
+    note: 'Sent to the Operator: ' + itemsSummary(before) + ' → ' +
+      itemsSummary(normalized.items) + '. Nothing changes until they approve it.'
   });
 });

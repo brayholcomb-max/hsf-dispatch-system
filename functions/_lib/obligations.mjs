@@ -34,7 +34,13 @@ export const TYPES = [
   'DAY_STAFFING', 'GET_TRUCK_INFO',
   /* P5A — the day after a delivery, ask the customer whether it was alright.
      See _lib/customer-follow-up.mjs. */
-  'CUSTOMER_FOLLOW_UP'
+  'CUSTOMER_FOLLOW_UP',
+  /* P2R — a driver saw something different at the door; a person decides. */
+  'ORDER_CORRECTION_PROPOSED',
+  /* P2R — HSF worked out a repair it is not allowed to apply on its own. */
+  'ROUTE_REPAIR_NEEDS_APPROVAL',
+  /* P2R — two consistent loads say a truck's capacity may be wrong. */
+  'TRUCK_CAPACITY_CONCERN'
 ];
 
 export const URGENCY_RANK = { CRITICAL: 0, HIGH: 1, NORMAL: 2, LOW: 3 };
@@ -72,7 +78,14 @@ const GRACE_HOURS = {
      and therefore never notified: a message HSF wants somebody to send is not worth waking
      anyone up for, and the fastest way to make notifications ignored is to send one per
      delivery. */
-  CUSTOMER_FOLLOW_UP: 0
+  CUSTOMER_FOLLOW_UP: 0,
+  /* A driver standing in a driveway with a different package than HSF expected
+     is waiting on this, and so is the money. */
+  ORDER_CORRECTION_PROPOSED: 0,
+  /* A day that no longer works is today's problem. */
+  ROUTE_REPAIR_NEEDS_APPROVAL: 0,
+  /* A question for Bray, not an emergency: nothing changes until a third load agrees. */
+  TRUCK_CAPACITY_CONCERN: 24
 };
 
 const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
@@ -632,6 +645,93 @@ export async function deriveObligations(db, { date = null } = {}) {
       closing.push({ type: 'CUSTOMER_FOLLOW_UP', entityType: 'order', entityId: orderId });
     }
   } catch { /* Same rule: a follow-up that cannot be derived must not take TODAY down. */ }
+
+  /* ---- P2R: the three things a delivery day can now ask a person ---- */
+  try {
+    /* A DRIVER'S PROPOSED CORRECTION (P2R). One card per proposal, in P1's card
+       contract — what, the evidence, why it matters, whether it blocks, what to
+       do — because "something needs correcting" is not a thing anybody can act on.
+       It closes itself the moment somebody approves or rejects it. */
+    const { results: props = [] } = await db.prepare(
+      `SELECT p.id, p.order_id, p.from_summary, p.to_summary, p.from_amount_cents,
+              p.to_amount_cents, p.reason, p.status, o.customer_name, d.display_name AS driver_name
+         FROM order_correction_proposals p
+         JOIN orders o ON o.id = p.order_id
+         LEFT JOIN drivers d ON d.id = p.driver_id`).all().catch(() => ({ results: [] }));
+    for (const p of props) {
+      if (p.status !== 'PROPOSED') {
+        closing.push({ type: 'ORDER_CORRECTION_PROPOSED', entityType: 'correction_proposal', entityId: p.id });
+        continue;
+      }
+      const money = (c) => (c === null || c === undefined) ? '?' : '$' + (Number(c) / 100).toFixed(2);
+      const moneyMoves = p.from_amount_cents !== p.to_amount_cents;
+      pending.push({
+        type: 'ORDER_CORRECTION_PROPOSED', entityType: 'correction_proposal', entityId: p.id,
+        urgency: 'HIGH',
+        summary: (p.driver_name || 'A driver') + ' says ' + (p.customer_name || 'a customer') +
+          ' should be ' + (p.to_summary || 'different') + ', not ' + (p.from_summary || 'what was ordered'),
+        detail: 'Evidence: the driver\u2019s own report at the door — "' + (p.reason || 'no reason given') + '". ' +
+          'Why it matters: ' + (moneyMoves
+            ? 'the price would go from ' + money(p.from_amount_cents) + ' to ' + money(p.to_amount_cents) + ', '
+            : '') + 'and what was delivered becomes this customer\u2019s history. ' +
+          'Blocking: ' + (moneyMoves ? 'yes — the money for this delivery waits on it.' : 'no.') +
+          ' Action: approve it or reject it. Nothing about the order has changed yet.'
+      });
+    }
+
+    /* A REPAIR HSF MAY NOT APPLY ON ITS OWN (P2R). The newest decision per day
+       that is still NEEDS_APPROVAL and has not been overtaken by a later run. */
+    const { results: waiting = [] } = await db.prepare(
+      `SELECT a.* FROM repair_attempts a
+        WHERE a.verdict = 'NEEDS_APPROVAL'
+          AND a.started_at = (SELECT MAX(b.started_at) FROM repair_attempts b
+                               WHERE b.delivery_date = a.delivery_date
+                                 AND b.verdict NOT IN ('COALESCED', 'RUNNING'))
+          AND a.delivery_date >= ?`).bind(today).all().catch(() => ({ results: [] }));
+    const waitingDates = new Set(waiting.map((w) => w.delivery_date));
+    for (const w of waiting) {
+      let reasons = [];
+      try { reasons = JSON.parse(w.reasons_json || '[]') || []; } catch { reasons = []; }
+      const first = reasons[0] || {};
+      pending.push({
+        type: 'ROUTE_REPAIR_NEEDS_APPROVAL', entityType: 'delivery_date', entityId: w.delivery_date,
+        urgency: 'HIGH',
+        summary: 'A new plan for ' + w.delivery_date + ' is ready and needs you',
+        detail: 'What happened: ' + (w.trigger_kind === 'CAPACITY_MISS'
+            ? 'a truck would not take its planned load.' : 'the day changed after it was sent.') +
+          ' Why it needs you: ' + (first.what || 'it changes more than the order of one driver\u2019s stops') +
+          (reasons.length > 1 ? ' (and ' + (reasons.length - 1) + ' more).' : '.') +
+          ' Blocking: yes — drivers are still on the old plan. Action: open the day and approve the repair.'
+      });
+    }
+    const { results: openRepairs = [] } = await db.prepare(
+      `SELECT entity_id FROM operator_obligations
+        WHERE type = 'ROUTE_REPAIR_NEEDS_APPROVAL' AND completed_at IS NULL`).all().catch(() => ({ results: [] }));
+    for (const r of openRepairs) {
+      if (!waitingDates.has(r.entity_id)) {
+        closing.push({ type: 'ROUTE_REPAIR_NEEDS_APPROVAL', entityType: 'delivery_date', entityId: r.entity_id });
+      }
+    }
+
+    /* A TRUCK WHOSE CAPACITY MAY BE WRONG (P2R). Raised by the second consistent
+       strong observation; closed when the third settles it or a person does. */
+    const { results: trucks = [] } = await db.prepare(
+      `SELECT t.id, t.capacity_concern, t.described_as, d.display_name AS driver_name
+         FROM trucks t LEFT JOIN drivers d ON d.id = t.driver_id`).all().catch(() => ({ results: [] }));
+    for (const t of trucks) {
+      if (t.capacity_concern === 'TRUCK_CAPACITY_MAY_BE_OFF') {
+        pending.push({
+          type: 'TRUCK_CAPACITY_CONCERN', entityType: 'truck', entityId: t.id, urgency: 'NORMAL',
+          summary: 'Truck capacity may be off' + (t.driver_name ? ' — ' + t.driver_name + '\u2019s truck' : ''),
+          detail: 'Two real loads agree this truck holds a different amount than HSF plans. ' +
+            'Nothing has changed yet; one more consistent load would move the plan. ' +
+            'If you know the right number, set it on the truck.'
+        });
+      } else {
+        closing.push({ type: 'TRUCK_CAPACITY_CONCERN', entityType: 'truck', entityId: t.id });
+      }
+    }
+  } catch { /* Same rule as everything above: this must never take TODAY down. */ }
 
   await dischargeMany(db, closing);
   const raised = await raiseMany(db, pending);

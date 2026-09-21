@@ -35,6 +35,11 @@ import { recordObservation } from '../../_lib/capacity-learning.mjs';
 import { truckForDriver } from '../../_lib/trucks.mjs';
 import { compositionSnapshot } from '../../_lib/onboard-inventory.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
+import { considerRepair } from '../../_lib/route-repair-auto.mjs';
+import { countLoadJe } from '../../_lib/optimizer/vendor/optimizer/count.ts';
+import { piecesFor } from '../../_lib/physical-load.mjs';
+import { getActiveStandards } from '../../_lib/standards.mjs';
+import { testControlsEnabled } from '../../_lib/http.mjs';
 
 const today = () => businessToday();
 
@@ -508,6 +513,83 @@ export const onRequestPost = handler(async (context) => {
      unchanged. */
   let je = null;
   if (event === 'LOAD_DID_NOT_FIT') je = planned ? Number(planned.je) : null;
+
+  /* TRUCK IS FULL — WHAT DID GO ON (P2R, 2026-09-21).
+   *
+   * This used to record only the WHOLE planned load as "did not fit", which
+   * threw away the one number that actually says what the truck holds: what
+   * DID go on. The driver is not asked to work that out in Junior-equivalents
+   * — he taps which customers' wood is still at the barn, and the arithmetic
+   * happens here, from the same per-stop sizes the load was planned with.
+   *
+   * WHY is asked too, because it decides whether this is evidence about the
+   * truck at all. "It physically would not fit" is. "I chose two trips", "the
+   * schedule moved" or "not sure" are facts about the day; they are stored and
+   * never teach the truck anything. */
+  let missFitJe = null, missCause = null, leftBehind = [];
+  let missLeftOrders = [], missLoadedOrders = [];
+  if (event === 'LOAD_DID_NOT_FIT') {
+    missCause = String(body.cause || 'SPACE_LIMITED').toUpperCase();
+    const ids = Array.isArray(body.left_behind_stop_ids)
+      ? body.left_behind_stop_ids.map(String).filter(Boolean) : [];
+    if (ids.length) {
+      const { results: onLoad = [] } = await db.prepare(
+        `SELECT s.id, s.order_id, s.load_je, o.package, o.custom_pieces
+           FROM route_stops s JOIN orders o ON o.id = s.order_id
+          WHERE s.route_id = ? AND s.load_index = ?`
+      ).bind(routeId, loadIndex).all().catch(() => ({ results: [] }));
+      /* Only stops that really are on THIS load count. A stale phone naming a
+         stop from another load must not make the truck look smaller. */
+      const named = new Set(ids);
+      leftBehind = onLoad.filter((r) => named.has(r.id)).map((r) => r.id);
+      missLeftOrders = onLoad.filter((r) => named.has(r.id)).map((r) => r.order_id);
+      missLoadedOrders = onLoad.filter((r) => !named.has(r.id)).map((r) => r.order_id);
+      /* PIECES, EXACTLY AS THE PAGETT COUNTS THEM. A counted load's spare is
+         ceil(pieces x 1.05) whole sticks — 221 for a Junior, not 220.5 — so the
+         room it takes has to be worked out from pieces the same way day-commit
+         does, or the truck that just carried a Junior and its spare is judged
+         unable to carry exactly that. */
+      const std = await getActiveStandards(db).catch(() => null);
+      const lineRows = new Map();
+      const oids = onLoad.map((r) => r.order_id);
+      if (oids.length) {
+        const q = oids.map(() => '?').join(',');
+        const { results: rows = [] } = await db.prepare(
+          `SELECT order_id, package, quantity, custom_pieces FROM order_items
+            WHERE order_id IN (${q}) ORDER BY order_id, seq`).bind(...oids).all()
+          .catch(() => ({ results: [] }));
+        for (const r of rows) {
+          if (!lineRows.has(r.order_id)) lineRows.set(r.order_id, []);
+          lineRows.get(r.order_id).push(r);
+        }
+      }
+      const went = onLoad.filter((r) => !named.has(r.id)).map((r) => {
+        const lines = lineRows.get(r.order_id);
+        const pieces = std ? piecesFor({ items: lines && lines.length ? lines : null,
+          package: r.package, custom_pieces: r.custom_pieces }, std) : null;
+        return { id: r.id, je: Number(r.load_je) || 0, pieces: pieces === undefined ? null : pieces };
+      });
+      /* WHAT PHYSICALLY WENT ON, ON THE SAME BASIS CAPACITY IS JUDGED ON.
+       *
+       * The last load of a day is COUNTED, and its 5% spare rides on the truck
+       * too — count.ts is explicit that "the 5% is wood, so it takes room". The
+       * first version of this subtracted plain delivery sizes, which on a
+       * counted load under-reports what the truck held by exactly that spare,
+       * and today's plan then refused its own repair for want of 5%. So the
+       * one function that computes a counted load's room is asked here too. */
+      let counted = false;
+      try {
+        const events = route.barn_events_json ? JSON.parse(route.barn_events_json) : null;
+        const ev = Array.isArray(events) ? events.find((e) => Number(e.load_index) === loadIndex) : null;
+        counted = !!(ev && ev.count === 'COUNT');
+      } catch (e) { counted = false; }
+      const f = went.length ? (counted ? countLoadJe(went) : went.reduce((t, x) => t + x.je, 0)) : 0;
+      /* Kept to six places, not three. Rounding a PROVEN load down under-reports
+         it: a Junior and its counted spare is 221/210 = 1.052381, and 1.052 is a
+         truck that could not carry what it just carried. */
+      missFitJe = f > 0 && leftBehind.length ? Math.round(f * 1e6) / 1e6 : null;
+    }
+  }
   if (event === 'RETURNED_TO_BARN' || event === 'RETURNED_TO_HANDOFF') {
     je = await deliveredFromLoad(db, routeId, loadIndex).catch(() => null);
   }
@@ -544,7 +626,7 @@ export const onRequestPost = handler(async (context) => {
         `SELECT cutover_at FROM go_live_cutover ORDER BY cutover_at DESC LIMIT 1`
       ).first().catch(() => null);
       if (truck && truck.id) {
-        await recordObservation(db, {
+        const learned = await recordObservation(db, {
           truckId: truck.id, driverId: who.driverId,
           kind: event === 'LOAD_DID_NOT_FIT' ? 'LOAD_DID_NOT_FIT' : 'LOAD_FIT',
           je, routeId, loadIndex, deliveryDate: route.route_date,
@@ -554,11 +636,67 @@ export const onRequestPost = handler(async (context) => {
           observedAt: ts, recordedBy: 'DRIVER:' + who.driverId,
           note: event === 'LOAD_DID_NOT_FIT'
             ? (String(body.note || '').trim() || 'Driver reported the load did not fit')
-            : null
+            : null,
+          cause: missCause, fitJe: missFitJe
         });
+
+        /* TODAY'S TRUTH, AT ONCE. A truck that would not take its planned load
+           is planned as the truck it actually is for the rest of TODAY — without
+           waiting for three Saturdays of learning, and without touching what
+           tomorrow is planned at. Only a space-limited miss with a real "what did
+           go on" does this: a driver's choice is not evidence the truck is
+           smaller. A second report the same day replaces the first. */
+        if (event === 'LOAD_DID_NOT_FIT' && missCause === 'SPACE_LIMITED' && missFitJe > 0 &&
+            String(route.data_mode || 'PRODUCTION').toUpperCase() !== 'PRACTICE') {
+          await db.prepare(
+            `INSERT INTO truck_day_capacity
+               (id, delivery_date, truck_id, driver_id, capacity_je, planned_je,
+                observation_id, route_id, load_index, loaded_order_ids_json,
+                left_behind_order_ids_json, recorded_at, recorded_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (delivery_date, truck_id) DO UPDATE SET
+               capacity_je = excluded.capacity_je, planned_je = excluded.planned_je,
+               observation_id = excluded.observation_id, route_id = excluded.route_id,
+               load_index = excluded.load_index,
+               loaded_order_ids_json = excluded.loaded_order_ids_json,
+               left_behind_order_ids_json = excluded.left_behind_order_ids_json,
+               recorded_at = excluded.recorded_at, recorded_by = excluded.recorded_by`
+          ).bind(newId('tdc'), route.route_date, truck.id, who.driverId, missFitJe,
+            Number(je) || null, learned && learned.observation_id ? learned.observation_id : null,
+            routeId, loadIndex, JSON.stringify(missLoadedOrders), JSON.stringify(missLeftOrders),
+            ts, 'DRIVER:' + who.driverId).run().catch(() => null);
+        }
       }
     } catch (e) { /* evidence is a bonus; the load event is the record */ }
   }
 
-  return ok({ recorded: true, event, load_index: loadIndex, at: ts });
+  /* THE MISS REPAIRS TODAY, AT ONCE (P2R, 2026-09-21).
+   *
+   * Nobody at a desk has to notice. The repair is worked out the moment the
+   * driver says the truck is full, and — because the same driver keeps the same
+   * customers and only the reload moves — it applies on its own through the one
+   * approval path, whose preflight still refuses anything that breaks a promise.
+   * Run in the background: a driver standing at a barn with one bar of signal
+   * gets his answer now, not after a route optimization. */
+  let repair = null;
+  if (event === 'LOAD_DID_NOT_FIT' && String(route.data_mode || 'PRODUCTION').toUpperCase() !== 'PRACTICE') {
+    const run = considerRepair(db, context.env, route.route_date, {
+      trigger: 'CAPACITY_MISS', ref: writeKey || routeId + ':' + loadIndex });
+    /* Waiting is a test aid only: in production a barn request never blocks on
+       an optimization, whatever the client asks for. */
+    const wait = body.wait_for_repair === true && testControlsEnabled(context.env);
+    if (context.waitUntil && !wait) {
+      context.waitUntil(run.catch(() => null));
+    } else {
+      repair = await run.catch(() => null);
+    }
+  }
+
+  return ok({ recorded: true, event, load_index: loadIndex, at: ts,
+    ...(repair ? { repair: { verdict: repair.verdict, reasons: repair.reasons || [] } } : {}),
+    /* The miss changes today's route, so the phone is told a new route is on
+       its way rather than being left to guess (P2R). */
+    ...(event === 'LOAD_DID_NOT_FIT' ? {
+      left_behind_stop_ids: leftBehind, fit_je: missFitJe, cause: missCause,
+      route_update_expected: true } : {}) });
 });

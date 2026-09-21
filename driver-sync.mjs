@@ -135,7 +135,17 @@ export function stopSeedFromSnapshot(remoteStop) {
     windowPart: unknownToBlank(s.time_window),
     timeCommit: s.time_commitment || '',
     notes: s.notes || '',
-    lastToldEta: ''                             // optional by design; the ETA text sets it
+    /* THE APPROVED PROMISE (P2R). Parsed by the server with the same parser the
+       planner uses; the phone compares its live ETA against this, never against
+       a remembered "last told" time. Null means no hard promise. */
+    promiseOpenMin: remoteStop.promise_open_min == null ? null : Number(remoteStop.promise_open_min),
+    promiseCloseMin: remoteStop.promise_close_min == null ? null : Number(remoteStop.promise_close_min),
+    promiseKind: remoteStop.promise_kind || null,
+    serviceMinutes: (remoteStop.planned_arrival_min != null && remoteStop.planned_departure_min != null)
+      ? Math.max(0, Number(remoteStop.planned_departure_min) - Number(remoteStop.planned_arrival_min))
+      : null,
+    /* A correction this driver proposed that nobody has decided yet (P2R). */
+    correctionPending: remoteStop.correction_pending || null
   };
 }
 

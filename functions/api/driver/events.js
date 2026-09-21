@@ -23,6 +23,7 @@ import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
 import { deliveryRevenueStatement, existingDeliveryRevenueId }
   from '../../_lib/revenue.mjs';
 
+import { repairInBackground, deviationFromPlan, REPAIR_POLICY } from '../../_lib/route-repair-auto.mjs';
 /* Open a problem at most once per stop per type. A replayed event, or three
    payment corrections in a row, must not stack three identical alerts. */
 /* ONE OPEN EXCEPTION PER STOP AND TYPE, AS A STATEMENT (5.0H.20, Part 1B).
@@ -79,6 +80,7 @@ export const onRequestPost = handler(async (context) => {
 
   const results = [];
 
+  const materialDates = new Map();
   for (const ev of batch) {
     const eventId = String(ev.event_id || '').trim();
     const stopId = String(ev.route_stop_id || '').trim();
@@ -520,6 +522,25 @@ export const onRequestPost = handler(async (context) => {
     }
 
     results.push({ event_id: eventId, ok: true, status: 'RECORDED' });
+
+    /* IS THIS DRIVER MATERIALLY OFF THE SENT PLAN? (P2R) Judged from the real
+       arrival stamp against the approved schedule, with the threshold kept in
+       one place. A few minutes either way is ordinary drift, and re-planning for
+       it is churn. */
+    if (type === 'ARRIVED' && stop && stop.route_date && ev.client_created_at) {
+      const dev = await deviationFromPlan(db, stopId, ev.client_created_at).catch(() => null);
+      if (dev !== null && Math.abs(dev) >= REPAIR_POLICY.DEVIATION_MIN) {
+        materialDates.set(stop.route_date, stopId);
+      }
+    }
+  }
+
+  /* ONE REPAIR PER DAY PER BATCH, not one per event. A phone coming back into
+     signal flushes a whole morning at once; re-planning for each timestamp would
+     plan the same day ten times in one second. The coalescing guard inside
+     `considerRepair` covers separate batches too. */
+  for (const [date, ref] of materialDates) {
+    await repairInBackground(context, date, 'DRIVER_DEVIATION', ref);
   }
 
   return ok({

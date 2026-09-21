@@ -1644,6 +1644,31 @@
           '<button type="button" class="btn btn--primary" data-act="followup-queue">' +
             'REVIEW FOLLOW-UPS</button>' +
         '</div>';
+    } else if (nx.obligation_type === 'ORDER_CORRECTION_PROPOSED') {
+      /* A DRIVER SAW SOMETHING DIFFERENT AT THE DOOR (P2R, 2026-09-21).
+         The card already says the problem, the evidence, why it matters and
+         whether it blocks; the decision is one tap either way. Nothing about the
+         order or the money has moved until one of these is pressed. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="correction-decide" ' +
+            'data-id="' + esc(nx.entity_id) + '" data-decision="APPROVE">APPROVE</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="correction-decide" ' +
+            'data-id="' + esc(nx.entity_id) + '" data-decision="REJECT">REJECT</button>' +
+        '</div>';
+    } else if (nx.obligation_type === 'ROUTE_REPAIR_NEEDS_APPROVAL') {
+      /* THE REPAIR IS ALREADY WORKED OUT; it needs a person because it moves a
+         customer between drivers, adds or drops somebody, or cannot keep a
+         promise. Opening the day shows it ready to send — no waiting on a
+         calculation after the tap. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="go-routes" ' +
+            'data-date="' + esc(nx.entity_id) + '">OPEN THE NEW PLAN</button>' +
+        '</div>';
+    } else if (nx.obligation_type === 'TRUCK_CAPACITY_CONCERN') {
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" ' +
+            'data-id="drivers">OPEN DRIVERS &amp; TRUCKS</button>' +
+        '</div>';
     } else if (nx.obligation_type === 'DAY_REVIEW') {
       /* THE DAY-AFTER REVIEW (P1, 2026-09-20). The owner finished a Saturday, opened this screen
          on Sunday morning looking for exactly this, and found nothing — so the one thing this
@@ -6058,6 +6083,21 @@
         copyText(rr.text);
         toast('Review request copied — send it yourself');
       }).catch(function (e) { toast('Could not copy that: ' + e.message); });
+    }
+    if (act === 'correction-decide') {
+      /* APPROVE applies the one correction transaction exactly once on the
+         server; REJECT changes nothing but the proposal. Either way the card
+         closes itself on the next read. */
+      var decision = t.getAttribute('data-decision') === 'REJECT' ? 'REJECT' : 'APPROVE';
+      return api('/operator/correction-proposals', { method: 'POST',
+        body: { proposal_id: id, decision: decision } })
+        .then(function (r) {
+          toast(decision === 'APPROVE'
+            ? (r && r.amount_due_display ? 'Approved — the order is now ' + r.amount_due_display : 'Approved')
+            : 'Rejected — nothing about the order changed');
+          if (state.screen === 'today') renderToday();
+        })
+        .catch(function (e) { toast('Could not record that: ' + e.message); });
     }
     if (act === 'followup-queue') return followUpQueueSheet();
 

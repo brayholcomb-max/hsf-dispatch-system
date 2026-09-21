@@ -29,6 +29,7 @@ import { driverGuard } from '../../../_lib/auth.mjs';
 import { dollarStringFromCents, newId } from '../../../_lib/db.mjs';
 import { businessToday, yesterdayOf } from '../../../_lib/business-date.mjs';
 import { PAYMENT_DUE, WORK_DELIVERY } from '../../../_lib/payment-obligation.mjs';
+import { commitmentInterval } from '../../../_lib/commitments.mjs';
 
 const newDownloadId = () => newId('dl');
 
@@ -100,6 +101,7 @@ export const onRequestGet = handler(async (context) => {
     `SELECT s.id, s.order_id, s.stop_sequence, s.status, s.version,
             s.operational_snapshot_json, o.revision AS order_revision,
             s.load_index, s.load_je, s.finalized_amount_cents,
+            s.planned_arrival_min, s.planned_departure_min,
             a.items_json      AS amend_items,
             a.items_summary   AS amend_summary,
             a.amount_due_cents AS amend_amount,
@@ -139,6 +141,21 @@ export const onRequestGet = handler(async (context) => {
         AND TRIM(s.operational_snapshot_json) != ''
       ORDER BY s.stop_sequence`
   ).bind(route.id).all();
+
+  /* PROPOSED CORRECTIONS STILL WAITING ON A DECISION, per stop (P2R). */
+  const pendingByStop = new Map();
+  if (stops.length) {
+    const marks = stops.map(() => '?').join(',');
+    const { results: pend = [] } = await db.prepare(
+      `SELECT route_stop_id, id, to_summary, to_amount_cents, created_at
+         FROM order_correction_proposals
+        WHERE status IN ('PROPOSED', 'APPLYING') AND route_stop_id IN (${marks})`
+    ).bind(...stops.map((x) => x.id)).all().catch(() => ({ results: [] }));
+    for (const p of pend) {
+      pendingByStop.set(p.route_stop_id, { proposal_id: p.id, proposed: p.to_summary,
+        proposed_amount_cents: p.to_amount_cents, since: p.created_at });
+    }
+  }
 
   /* If anything was withheld for that reason, the route says so rather than
      quietly being short a customer. */
@@ -300,6 +317,11 @@ export const onRequestGet = handler(async (context) => {
              wherever this number changes between consecutive stops. */
           load_index: s.load_index == null ? 1 : Number(s.load_index),
           load_je: s.load_je == null ? null : Number(s.load_je),
+          /* The approved schedule for this stop (0045). Departure minus arrival is
+             the service time the plan allowed — which the phone needs, because a
+             promise's END is the latest COMPLETION, not the latest arrival (P2R). */
+          planned_arrival_min: s.planned_arrival_min == null ? null : Number(s.planned_arrival_min),
+          planned_departure_min: s.planned_departure_min == null ? null : Number(s.planned_departure_min),
           status: s.status,
           stop_version: s.version,
           /* The address is always visible: the driver needs to see the whole
@@ -339,6 +361,27 @@ export const onRequestGet = handler(async (context) => {
              every route approved from now on carries the real decision. */
           payment_obligation: snap.payment_obligation || PAYMENT_DUE,
           work_kind: snap.work_kind || WORK_DELIVERY,
+          /* THE APPROVED PROMISE, AS NUMBERS (P2R, 2026-09-21).
+           *
+           * The phone's "call the customer" rule compared a new ETA with the time
+           * the customer was LAST TOLD — a field the driver typed or the ETA text
+           * filled in. That is a stale communication timestamp making a live
+           * decision, and the owner asked for it gone. What the driver should
+           * compare against is what HSF PROMISED: the window, parsed once, here,
+           * by the same parser the planner and the approval use — so the phone
+           * never becomes a second implementation of what a promise means.
+           * WINDOW START is the earliest allowed ARRIVAL; WINDOW END is the latest
+           * allowed COMPLETION. A preference is not a promise and sends nothing. */
+          ...(() => {
+            const iv = commitmentInterval(snap.time_commitment || '');
+            return iv ? { promise_open_min: iv.start, promise_close_min: iv.end,
+                          promise_kind: iv.kind, promise_text: iv.text }
+                      : { promise_open_min: null, promise_close_min: null,
+                          promise_kind: null, promise_text: null };
+          })(),
+          /* A correction the driver proposed that nobody has decided yet. The
+             stop keeps showing what was APPROVED, marked as waiting (P2R). */
+          correction_pending: pendingByStop.get(s.id) || null,
           snapshot: snap
         };
       });

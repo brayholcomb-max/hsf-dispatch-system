@@ -18,6 +18,7 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { availabilityMessage, alternateWindowMessage } from '../../_lib/recommend.mjs';
 
+import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 function dayLabel(iso) {
   const d = new Date(iso + 'T12:00:00Z');
@@ -357,6 +358,14 @@ export const onRequestPost = handler(async (context) => {
 
   await audit(db, { actorType: 'OPERATOR', actorId: (actor && actor.identity) || 'operator', action: 'AVAILABILITY_' + response,
     entityType: 'availability', entityId: driverId, after: { date, response } });
+
+  /* A SENT DAY WHOSE DRIVER JUST CHANGED (P2R). Withdrawing, or a hard end that
+     tightened, is exactly what `repairSignals` looks for; the repair is worked
+     out now, in the background, so Lyle opens the day to an answer rather than
+     a question. It moves customers between drivers, so it waits for him. */
+  await repairInBackground(context, date, response === 'YES' ? 'DRIVER_HOURS_CHANGED' : 'DRIVER_WITHDREW',
+    driverId);
+
   return ok({ driver_id: driverId, delivery_date: date, response,
     must_be_done_by: mustBeDoneBy === undefined ? undefined : mustBeDoneBy,
     says: mustBeDoneBy

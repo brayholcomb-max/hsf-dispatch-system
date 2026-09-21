@@ -1,0 +1,332 @@
+/* WHEN THE DAY STOPS MATCHING THE PLAN, WORK OUT THE NEW ONE AT ONCE (P2R, 2026-09-21)
+ *
+ * WHAT EXISTED, AND WHAT THIS ADDS. HSF already had the hard part:
+ *
+ *   rolling-dispatch.mjs   an anchored repair from where the trucks actually are
+ *   repair-plan.mjs        the barn-start fallback that never moves finished work
+ *   committed-plan.mjs     `repairSignals` — what has changed since the day was sent
+ *   plan.js                the ONE approval path: tokens, whole-day check,
+ *                          preflight (which REFUSES a plan that breaks a customer's
+ *                          promise), commit, audit
+ *
+ * And since 5.0H.57 a repair was already COMPUTED "on the way past" — but only
+ * when an Operator opened the day, and it was never applied without him pressing
+ * SEND. Two gaps followed from that. A driver whose truck would not take its load
+ * at 9:40 kept a route built for a truck that does not exist until somebody at a
+ * desk happened to look. And Lyle was asked to approve changes that changed
+ * nothing he cares about: the same driver, the same customers, a reload fifteen
+ * minutes earlier.
+ *
+ * THIS FILE CREATES NO SECOND REPAIR ENGINE AND NO SECOND WRITE PATH. It asks
+ * plan.js for a repair exactly as the Operator's screen does (GET ?replan=1),
+ * decides whether that repair is one the owner has said may apply on its own,
+ * and if so approves it through plan.js's own POST — the same tokens, the same
+ * preflight, the same commit. Every guard that protects an Operator's approval
+ * protects this one, including the refusal of any plan that breaks a promise.
+ *
+ * THE OWNER'S BOUNDARY (Phase 4 / 5):
+ *
+ *   APPLIES BY ITSELF     same driver for every customer, same customers, no
+ *                         driver added or removed, every promise kept — a
+ *                         reorder or a moved reload and nothing else.
+ *   NEEDS LYLE            a customer changes driver, a driver joins or leaves, a
+ *                         customer is added or dropped, a promise cannot be kept,
+ *                         or HSF cannot place somebody at all. The repair is still
+ *                         computed first, so APPROVE never waits on a calculation.
+ */
+import { committedPlan } from './committed-plan.mjs';
+import { newId, nowIso } from './db.mjs';
+import { requireDb } from './http.mjs';
+
+/* Every threshold that decides whether a change is worth making, in one place. */
+export const REPAIR_POLICY = {
+  /* A driver this far ahead of or behind the sent plan may change a decision;
+     less than this is ordinary drift and re-planning for it is churn. */
+  DEVIATION_MIN: 15,
+  /* Runs closer together than this are one run. Ten queued events arriving in
+     one second on reconnect must not re-plan the day ten times. */
+  COALESCE_SECONDS: 30
+};
+
+/* Triggers that mean the LOADS are wrong even when nobody changes driver: the
+   truck is not the truck the plan was built for. For these, "same customers in
+   the same order" is not "no change" — re-committing re-bands the loads against
+   today's real capacity, which moves the reload. */
+const REBANDING_TRIGGERS = new Set(['CAPACITY_MISS']);
+
+const byOrder = (assignments) => {
+  const m = new Map();
+  for (const a of assignments || []) {
+    for (const [i, st] of (a.stops || []).entries()) {
+      m.set(String(st.order_id), { driver_id: String(a.driver_id), seq: i });
+    }
+  }
+  return m;
+};
+
+/* THE DECISION, as a pure function over two plans. Kept pure so every rule the
+   owner stated can be tested without a database, and so it exists once. */
+export function classifyRepair({ before, after, refused = [], trigger = null }) {
+  const reasons = [];
+  const b = byOrder(before);
+  const a = byOrder(after);
+
+  /* Somebody HSF could not place at all is not a detail to apply around. */
+  for (const r of refused || []) {
+    reasons.push({ kind: 'CANNOT_PLACE', order_id: r.order_id,
+      what: (r.customer_name || 'A customer') + ' cannot be placed: ' + (r.why || 'no driver can take them') });
+  }
+
+  for (const [id, was] of b) {
+    const now = a.get(id);
+    if (!now) {
+      reasons.push({ kind: 'CUSTOMER_DROPPED', order_id: id,
+        what: 'A customer on the sent routes is not on the new ones' });
+    } else if (now.driver_id !== was.driver_id) {
+      reasons.push({ kind: 'CHANGES_DRIVER', order_id: id,
+        what: 'A customer moves from one driver to another' });
+    }
+  }
+  for (const id of a.keys()) {
+    if (!b.has(id)) {
+      reasons.push({ kind: 'NEW_COMMITMENT', order_id: id,
+        what: 'A customer joins a route that did not have them' });
+    }
+  }
+  const driversBefore = new Set((before || []).filter((x) => (x.stops || []).length).map((x) => String(x.driver_id)));
+  const driversAfter = new Set((after || []).filter((x) => (x.stops || []).length).map((x) => String(x.driver_id)));
+  for (const d of driversAfter) if (!driversBefore.has(d)) {
+    reasons.push({ kind: 'DRIVER_ADDED', driver_id: d, what: 'A driver is added to the day' });
+  }
+  for (const d of driversBefore) if (!driversAfter.has(d)) {
+    reasons.push({ kind: 'DRIVER_REMOVED', driver_id: d, what: 'A driver leaves the day' });
+  }
+
+  if (reasons.length) return { verdict: 'NEEDS_APPROVAL', reasons };
+
+  const reordered = [...b].some(([id, was]) => a.get(id).seq !== was.seq);
+  if (!reordered && !REBANDING_TRIGGERS.has(trigger)) {
+    return { verdict: 'NO_CHANGE', reasons: [] };
+  }
+  return {
+    verdict: 'AUTO_APPLY',
+    reasons: [{ kind: reordered ? 'SAME_DRIVER_REORDER' : 'RELOAD_MOVED',
+      what: reordered
+        ? 'The same drivers keep the same customers in a better order'
+        : 'The same drivers keep the same customers; the reload moves to fit the real truck' }]
+  };
+}
+
+/* CALL plan.js AS THE OPERATOR'S SCREEN WOULD, in-process. The admin bearer is
+   the server's own secret and never leaves this process. */
+async function planCall(env, method, date, body = null) {
+  const plan = await import('../api/operator/plan.js');
+  const url = 'https://hsf.internal/api/operator/plan?date=' + encodeURIComponent(date) +
+    (method === 'GET' ? '&replan=1' : '');
+  const request = new Request(url, {
+    method,
+    headers: { Authorization: 'Bearer ' + (env && env.HSF_OPERATOR_TOKEN || ''),
+               'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const handler = method === 'GET' ? plan.onRequestGet : plan.onRequestPost;
+  const res = await handler({ request, env, params: {}, waitUntil: () => {} });
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+  return { status: res.status, data };
+}
+
+async function recordAttempt(db, row) {
+  await db.prepare(
+    `INSERT INTO repair_attempts (id, delivery_date, trigger_kind, trigger_ref, verdict,
+       reasons_json, plan_id, plan_version, started_at, finished_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(row.id, row.date, row.trigger, row.ref || null, row.verdict,
+    JSON.stringify(row.reasons || []), row.plan_id || null, row.plan_version || null,
+    row.started_at, nowIso()).run().catch(() => null);
+}
+
+/* THE WHOLE LOOP. Safe to call from any event that might have made the sent day
+   wrong; the coalescing guard and the verdict decide whether anything happens. */
+export async function considerRepair(db, env, date, { trigger, ref = null, now = Date.now() } = {}) {
+  const started = new Date(now).toISOString();
+  const id = newId('rpa');
+
+  /* COALESCE. A run that began moments ago is still the answer. */
+  const recent = await db.prepare(
+    `SELECT id, started_at FROM repair_attempts
+      WHERE delivery_date = ? AND verdict != 'COALESCED' ORDER BY started_at DESC LIMIT 1`
+  ).bind(date).first().catch(() => null);
+  if (recent && (now - Date.parse(recent.started_at)) < REPAIR_POLICY.COALESCE_SECONDS * 1000) {
+    await recordAttempt(db, { id, date, trigger, ref, verdict: 'COALESCED',
+      reasons: [{ kind: 'COALESCED', what: 'A repair was already worked out moments ago' }],
+      started_at: started });
+    return { verdict: 'COALESCED' };
+  }
+  /* Claim the slot before the slow part, so a second event arriving during it
+     coalesces instead of starting a parallel run. */
+  await recordAttempt(db, { id, date, trigger, ref, verdict: 'RUNNING', reasons: [], started_at: started });
+  const finish = (verdict, extra = {}) => db.prepare(
+    `UPDATE repair_attempts SET verdict = ?, reasons_json = ?, plan_id = ?, plan_version = ?,
+       finished_at = ? WHERE id = ?`
+  ).bind(verdict, JSON.stringify(extra.reasons || []), extra.plan_id || null,
+    extra.plan_version || null, nowIso(), id).run().catch(() => null);
+
+  try {
+    const committed = await committedPlan(db, date);
+    if (!committed) { await finish('NO_CHANGE', { reasons: [{ kind: 'NOT_SENT' }] }); return { verdict: 'NO_CHANGE' }; }
+
+    const env1 = await planCall(env, 'GET', date);
+    const envelope = env1.data || {};
+    if (env1.status !== 200 || envelope.source !== 'REPAIR' || !envelope.plan) {
+      await finish('NO_CHANGE', { reasons: [{ kind: 'NO_REPAIR_PROPOSED' }] });
+      return { verdict: 'NO_CHANGE' };
+    }
+
+    const before = committed.assignments.map((x) => ({
+      driver_id: x.driver_id,
+      stops: (x.stops || []).filter((s) => String(s.status || '').toUpperCase() !== 'CANCELED')
+        .map((s) => ({ order_id: s.order_id })) }));
+    const after = envelope.plan.assignments || [];
+    const refused = (envelope.repair_summary && envelope.repair_summary.refused) || [];
+    const decision = classifyRepair({ before, after, refused, trigger });
+
+    if (decision.verdict === 'NO_CHANGE') {
+      await finish('NO_CHANGE', decision); return decision;
+    }
+    if (decision.verdict === 'NEEDS_APPROVAL') {
+      await finish('NEEDS_APPROVAL', { ...decision, plan_id: envelope.plan_id });
+      return { ...decision, plan_id: envelope.plan_id };
+    }
+
+    /* APPLY — through the one approval path, so its preflight has the last word.
+       A plan that breaks a customer's promise is refused there, and a refusal
+       turns into a question for Lyle rather than a silent failure. */
+    const post = await planCall(env, 'POST', date, {
+      date, action: 'APPROVE_ALL', plan_id: envelope.plan_id,
+      server_plan_token: envelope.server_plan_token, input_hash: envelope.input_hash,
+      plan_fingerprint: envelope.plan_fingerprint, source: 'REPAIR',
+      idempotency_key: 'auto_repair_' + date + '_' + String(envelope.plan_fingerprint || envelope.input_hash || id).slice(0, 24),
+      assignments: after
+    });
+    if (post.status !== 200) {
+      const problems = (post.data && post.data.error && (post.data.error.problems ||
+        (post.data.error.details && post.data.error.details.problems))) || [];
+      const reasons = problems.length
+        ? problems.map((p) => ({ kind: p.kind || 'REFUSED', order_id: p.order_id || null,
+                                 what: p.what || p.message || 'The approval refused this repair' }))
+        : [{ kind: 'REFUSED', what: (post.data && post.data.error && post.data.error.message) ||
+             'The approval refused this repair' }];
+      await finish('NEEDS_APPROVAL', { reasons, plan_id: envelope.plan_id });
+      return { verdict: 'NEEDS_APPROVAL', reasons, plan_id: envelope.plan_id, refused_by_preflight: true };
+    }
+    const version = post.data && (post.data.plan_version || (post.data.data && post.data.data.plan_version));
+    await finish('AUTO_APPLIED', { ...decision, plan_id: envelope.plan_id, plan_version: version || null });
+    await db.prepare(
+      `INSERT INTO audit_log (id, actor_type, actor_id, action, entity_type, entity_id,
+         before_json, after_json, created_at)
+       VALUES (?, 'SYSTEM', 'AUTO_REPAIR', 'ROUTE_REPAIR_AUTO_APPLIED', 'delivery_date', ?, NULL, ?, ?)`
+    ).bind(newId('aud'), date, JSON.stringify({ trigger, ref, reasons: decision.reasons,
+      plan_id: envelope.plan_id, plan_version: version || null }), nowIso()).run().catch(() => null);
+    return { ...decision, verdict: 'AUTO_APPLIED', plan_version: version || null };
+  } catch (e) {
+    await finish('FAILED', { reasons: [{ kind: 'ERROR', what: String((e && e.message) || e) }] });
+    return { verdict: 'FAILED', error: String((e && e.message) || e) };
+  }
+}
+
+/* FIRE AND FORGET, BUT ONLY WHEN THERE IS SOMETHING TO REPAIR (P2R).
+ *
+ * Called from the endpoints where a material fact changes — a driver's
+ * availability, an order's window or status, a driver running materially ahead
+ * or behind. A day that was never sent has nothing to repair and costs one
+ * indexed read. Everything else happens after the response has gone, so the
+ * person who made the change never waits on an optimization. */
+export async function repairInBackground(context, date, trigger, ref = null) {
+  try {
+    /* The codebase's own accessor, not a guessed binding name. A first version
+       read `env.DB` — the binding is HSF_DB — so every trigger returned false
+       without a word and no repair ever ran. */
+    if (!date) return false;
+    const db = requireDb(context.env);
+    const sent = await db.prepare(
+      `SELECT 1 AS ok FROM plan_commits WHERE delivery_date = ? AND status = 'COMMITTED' LIMIT 1`
+    ).bind(date).first().catch(() => null);
+    if (!sent) return false;
+    const run = considerRepair(db, context.env, date, { trigger, ref }).catch(() => null);
+    if (context.waitUntil) context.waitUntil(run); else await run;
+    return true;
+  } catch { return false; }
+}
+
+/* HOW FAR FROM THE SENT PLAN A DRIVER ACTUALLY IS, in minutes, from a real
+   execution timestamp against the approved schedule. Positive is late. */
+export async function deviationFromPlan(db, routeStopId, actualIso, { tzOffsetMinutes = null } = {}) {
+  const row = await db.prepare(
+    `SELECT planned_arrival_min FROM route_stops WHERE id = ?`).bind(routeStopId).first().catch(() => null);
+  if (!row || row.planned_arrival_min === null || row.planned_arrival_min === undefined) return null;
+  const d = new Date(actualIso);
+  if (Number.isNaN(d.getTime())) return null;
+  /* Minutes of the business day in Eastern time — the schedule's own clock. */
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York',
+    hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(d);
+  const h = Number((parts.find((p) => p.type === 'hour') || {}).value);
+  const m = Number((parts.find((p) => p.type === 'minute') || {}).value);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+  return (h % 24) * 60 + m - Number(row.planned_arrival_min);
+}
+
+/* KEEP THE PLAN PHYSICALLY TRUE AFTER A TRUCK-FULL REPORT (P2R).
+ *
+ * A capacity miss happens at the barn, while loading. Some customers' wood is
+ * on the truck and some is still on the ground. The repair engines re-plan by
+ * capacity and road, and they do not know WHOSE wood is aboard — so re-banding
+ * the same sequence could put a customer whose wood is still at the barn first
+ * on the new load, and send the driver to a house with somebody else's wood in
+ * the bed. (The first capacity-miss test passed only because it left the LAST
+ * customer's wood behind.)
+ *
+ * The rule a person would apply: deliver what is aboard first, then reload for
+ * the rest. Within each driver's sequence, every customer whose wood stayed
+ * behind moves to just after the last customer whose wood is aboard, keeping
+ * their relative order. Same driver, same customers — a reorder, which is what
+ * the owner allows to apply on its own. Pure, so it is tested without a
+ * database, and applied inside plan.js where every repair is built, so the
+ * Operator's view and the automatic path can never disagree. */
+export function respectBarnWood(assignments, constraints) {
+  if (!Array.isArray(assignments) || !constraints || !constraints.length) return assignments;
+  return assignments.map((a) => {
+    const stops = (a.stops || []).slice();
+    let changed = false;
+    for (const c of constraints) {
+      const left = new Set((c.left_behind || []).map(String));
+      const loaded = new Set((c.loaded || []).map(String));
+      if (!left.size) continue;
+      const ids = stops.map((st) => String(st.order_id));
+      /* Only a driver who actually holds these customers is touched. */
+      if (!ids.some((id) => left.has(id))) continue;
+      let lastLoaded = -1;
+      ids.forEach((id, i) => { if (loaded.has(id)) lastLoaded = i; });
+      if (lastLoaded < 0) continue;
+      const moving = stops.filter((st) => left.has(String(st.order_id)) &&
+        ids.indexOf(String(st.order_id)) < lastLoaded && !st.fixed);
+      if (!moving.length) continue;
+      const rest = stops.filter((st) => !moving.includes(st));
+      const anchor = rest.findIndex((st) => String(st.order_id) === ids[lastLoaded]);
+      rest.splice(anchor + 1, 0, ...moving);
+      stops.length = 0; stops.push(...rest);
+      changed = true;
+    }
+    if (!changed) return a;
+    return { ...a, stops: stops.map((st, i) => ({ ...st, stop_sequence: i + 1 })) };
+  });
+}
+
+export async function barnWoodConstraints(db, date) {
+  const { results = [] } = await db.prepare(
+    `SELECT loaded_order_ids_json, left_behind_order_ids_json FROM truck_day_capacity
+      WHERE delivery_date = ?`).bind(date).all().catch(() => ({ results: [] }));
+  const parse = (v) => { try { const x = JSON.parse(v || '[]'); return Array.isArray(x) ? x : []; } catch { return []; } };
+  return results.map((r) => ({ loaded: parse(r.loaded_order_ids_json), left_behind: parse(r.left_behind_order_ids_json) }))
+    .filter((c) => c.left_behind.length);
+}

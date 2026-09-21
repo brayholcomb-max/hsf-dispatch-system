@@ -71,6 +71,12 @@ const detail = await call('/api/operator/routes/' + route.id);
 const stop = (detail.data.stops || []).find((s) => s.order_id === orderId);
 ok('and has a stop', !!stop);
 
+/* P2R: A DRIVER PROPOSES, A PERSON DECIDES. The driver's correction no longer rewrites the
+   order on its own; it becomes a proposal, and the same transaction runs when the Operator
+   approves it. Every guarantee this suite checked still holds — it just holds after approval. */
+const decide = (proposalId, decision, note = null) => call('/api/operator/correction-proposals',
+  { body: { proposal_id: proposalId, decision, note } });
+
 console.log('\n== the correction names the LINE that changed ==');
 {
   const noReason = await call('/api/driver/order-correction', { token: driverToken, body: {
@@ -84,14 +90,27 @@ console.log('\n== the correction names the LINE that changed ==');
     reason: 'Customer swapped the Sophomore for a second Junior at the door',
     write_key: 'corr-' + stamp } });
   eq('the correction is accepted', corrected.status, 200);
-  eq('  and the lines are what the driver said', corrected.data.items.length, 1);
-  eq('  with the quantity they said', corrected.data.items[0].quantity, 2);
-  eq('  priced by the SERVER from live standards', corrected.data.amount_due_cents, jun * 2);
-  ok('  which is not the old total', corrected.data.amount_due_cents !== soph + jun,
-    { old: soph + jun, now: corrected.data.amount_due_cents });
-  ok('  and the summary reads as two Juniors',
-    /2/.test(corrected.data.items_summary) && /JUNIOR/i.test(corrected.data.items_summary),
-    corrected.data.items_summary);
+  /* THE OWNER'S RULE: a driver never silently rewrites canonical order truth. */
+  eq('  as a PROPOSAL', corrected.data.proposed, true);
+  eq('  not an edit', corrected.data.applied, false);
+  eq('  priced by the SERVER from live standards', corrected.data.proposed_amount_cents, jun * 2);
+  {
+    const d = await call('/api/operator/orders/' + orderId);
+    eq('  and the ORDER is untouched until somebody decides', (d.data.items || []).length, 2);
+  }
+  const decided = await decide(corrected.data.proposal_id, 'APPROVE');
+  ok('the approval answers', decided.status === 200, { status: decided.status, body: decided.data });
+  eq('the Operator approves it', decided.data.status, 'APPROVED');
+  eq('  priced by the SERVER from the standards the day was sold at', decided.data.amount_due_cents, jun * 2);
+  ok('  which is not the old total', decided.data.amount_due_cents !== soph + jun,
+    { old: soph + jun, now: decided.data.amount_due_cents });
+  const d = await call('/api/operator/orders/' + orderId);
+  eq('  now the lines are what the driver said', (d.data.items || []).length, 1);
+  eq('  with the quantity they said', d.data.items[0].quantity, 2);
+  const again = await decide(corrected.data.proposal_id, 'APPROVE');
+  eq('approving twice is one approval', again.data.already_decided, true);
+  const d2 = await call('/api/operator/orders/' + orderId);
+  eq('  still exactly one line', (d2.data.items || []).length, 1);
 }
 
 console.log('\n== an offline replay changes nothing twice ==');
@@ -101,7 +120,7 @@ console.log('\n== an offline replay changes nothing twice ==');
     reason: 'Customer swapped the Sophomore for a second Junior at the door',
     write_key: 'corr-' + stamp } });
   eq('the replay is accepted', replay.status, 200);
-  eq('  and reports it was already applied', replay.data.already_applied, true);
+  eq('  and reports it was already sent', replay.data.already_recorded, true);
   const d = await call('/api/operator/orders/' + orderId);
   eq('  the order still has exactly one line', (d.data.items || []).length, 1);
   eq('  with quantity 2, not 4', d.data.items[0].quantity, 2);
@@ -156,14 +175,39 @@ console.log('\n== a correction on an APPROVED route tells the Operator ==');
     route_stop_id: stop2.id, items: [{ package: 'JUNIOR', quantity: 1 }],
     reason: 'Customer only wanted one after all', write_key: 'corr-appr-' + stamp } });
   eq('the correction is accepted', after.status, 200);
-  eq('  and the Operator is told the approved route moved', after.data.operator_notified, true);
-  eq('  repriced to one Junior', after.data.amount_due_cents, jun);
+  eq('  as a proposal', after.data.proposed, true);
+  const dec = await decide(after.data.proposal_id, 'APPROVE');
+  eq('  approved, and repriced to one Junior', dec.data.amount_due_cents, jun);
 
   const problems = await call('/api/operator/problems');
   const raised = (problems.data.problems || []).some(
     (p) => p.type === 'ORDER_CHANGED_AFTER_APPROVAL' && p.order_id === orderId);
   ok('  and it is on the Operator\'s problems list', raised,
     (problems.data.problems || []).map((p) => p.type).slice(0, 6));
+}
+
+console.log('\n== a REJECTED proposal changes nothing at all ==');
+{
+  const before = await call('/api/operator/orders/' + orderId);
+  const beforeItems = JSON.stringify((before.data.items || []).map((i) => [i.package, i.quantity]));
+  const beforeAmt = before.data.order.amount_due_cents;
+  const rts = await call('/api/operator/routes?date=' + date);
+  const r3 = (rts.data.routes || []).find((r) => r.driver_id === driverId);
+  const d3 = await call('/api/operator/routes/' + r3.id);
+  const stop3 = (d3.data.stops || []).find((s) => s.order_id === orderId);
+  const prop = await call('/api/driver/order-correction', { token: driverToken, body: {
+    route_stop_id: stop3.id, items: [{ package: 'FRESHMAN', quantity: 3 }],
+    reason: 'Thought it was three Freshmen', write_key: 'corr-rej-' + stamp } });
+  eq('the driver proposes', prop.data.proposed, true);
+  const rej = await decide(prop.data.proposal_id, 'REJECT', 'It was the Junior');
+  eq('the Operator rejects it', rej.data.status, 'REJECTED');
+  eq('  and says nothing changed', rej.data.changed, false);
+  const after = await call('/api/operator/orders/' + orderId);
+  eq('  the lines are exactly as before',
+     JSON.stringify((after.data.items || []).map((i) => [i.package, i.quantity])), beforeItems);
+  eq('  and so is the money', after.data.order.amount_due_cents, beforeAmt);
+  const late = await decide(prop.data.proposal_id, 'APPROVE');
+  eq('  a rejected proposal cannot be approved afterwards', late.data.already_decided, true);
 }
 
 console.log('\n' + passes + ' passed / ' + failures + ' failed');

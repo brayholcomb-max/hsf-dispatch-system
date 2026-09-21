@@ -87,6 +87,11 @@ const AREA_BY_TYPE = {
      never came back. This one is somebody asking a customer whether their delivery was alright,
      which is the part of the business Lyle runs. */
   OBLIGATION_CUSTOMER_FOLLOW_UP: AREAS.OPERATIONS,
+  /* P2R. A driver's correction is decided by whoever is running the day; a repair
+     that needs approval is the day itself. A truck's capacity is Bray's question. */
+  OBLIGATION_ORDER_CORRECTION_PROPOSED: AREAS.OPERATIONS,
+  OBLIGATION_ROUTE_REPAIR_NEEDS_APPROVAL: AREAS.OPERATIONS,
+  OBLIGATION_TRUCK_CAPACITY_CONCERN: AREAS.FINANCIAL_BACK_OFFICE,
   /* P3 — how many drivers Saturday needs is Lyle's call; a truck nobody has measured is Bray's
      errand. Same split as everything else: the day is operations, the fleet record is back office. */
   OBLIGATION_DAY_STAFFING: AREAS.OPERATIONS,

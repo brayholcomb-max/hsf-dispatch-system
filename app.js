@@ -906,7 +906,7 @@
 
   /* A load timing, reported the same guarded way every other event is: never in
      practice, never in preview, and never allowed to break a delivery. */
-  function sharedLoadEvent(loadIndex, event, note, je, count) {
+  function sharedLoadEvent(loadIndex, event, note, je, count, miss) {
     try {
       if (practiceState.active) return;
       if (previewMode()) return;
@@ -920,7 +920,11 @@
           /* Only LOAD_COUNTED carries the barn count and its two times (5.0H.81F). */
           counted: count ? count.counted : null,
           countStartedAt: count ? count.startedAt : null,
-          countCompletedAt: count ? count.completedAt : null });
+          countCompletedAt: count ? count.completedAt : null,
+          /* TRUCK IS FULL (P2R): whose wood is still at the barn, and why. The
+             server does the arithmetic — the driver never works in Juniors. */
+          leftBehind: miss ? miss.leftBehind : null,
+          cause: miss ? miss.cause : null });
       }
     } catch (e) { /* never let reporting break a load */ }
   }
@@ -1200,7 +1204,6 @@
       windowPart: '',
       timeCommit: '',
       notes: '',
-      lastToldEta: '',
       plannedEta: '',
       status: 'PENDING',      // PENDING | COMPLETE | SKIPPED | CANCELED
       atDoorDump: false,      // service changed to DUMPED at the door: no discount
@@ -3501,6 +3504,33 @@
               : '')) +
         '</div>';
     }
+    /* TRUCK IS FULL (P2R, 2026-09-21).
+       One question the driver can actually answer — whose wood is still at the
+       barn — and one about why. Nothing to work out in Junior-equivalents: the
+       server knows every stop's size and does the sum. Future customers are
+       named by ADDRESS, exactly as the manifest above names them. */
+    var truckFullHtml = '';
+    if (st.truckFullOpen && !loadConfirmed(n)) {
+      var picks = st.truckFullPicks || {};
+      truckFullHtml = '<div class="card" id="truckFull">' +
+        '<h2 class="h">The truck is full</h2>' +
+        '<p class="small">Tap whose wood is still at the barn. HSF works out a new route from what actually fit.</p>' +
+        stops.filter(function (x) { return x.status === 'PENDING' && x.sharedStopId; }).map(function (x) {
+          var cur = (nextPendingStop() && nextPendingStop().id === x.id);
+          var label = (!!x.sharedOrderId && !cur) ? (x.address || 'Address on file') : (x.name || x.address || 'Customer');
+          var on = !!picks[x.sharedStopId];
+          return '<button type="button" class="btn ' + (on ? 'btn--primary' : 'btn--ghost') +
+            '" data-act="truck-full-pick" data-id="' + esc(x.sharedStopId) + '" data-load="' + n + '">' +
+            (on ? '\u2713 ' : '') + esc(label) + ' \u00b7 ' + esc(pkgLabel(x)) + '</button>';
+        }).join('') +
+        '<h3 class="h" style="margin-top:12px">Why?</h3>' +
+        btn('It physically would not fit', 'truck-full-cause', st.truckFullCause === 'OTHER' ? 'btn--ghost' : 'btn--primary',
+            { id: 'SPACE_LIMITED', load: n }) +
+        btn('Something else', 'truck-full-cause', st.truckFullCause === 'OTHER' ? 'btn--primary' : 'btn--ghost',
+            { id: 'OTHER', load: n }) +
+      '</div>';
+    }
+
     var readyLabel = !bev ? 'CONFIRM THIS LOAD IS ON THE TRUCK'
       : (countTarget !== null && counted < countTarget
           ? 'LOAD READY (' + counted + ' of ' + countTarget + ')' : 'LOAD READY');
@@ -3536,6 +3566,11 @@
         '<p class="small muted">' + esc(routeShape().stopOrderBasis ||
           'CAPACITY AND WORKLOAD SUGGESTION, NOT ROAD ORDER') + '</p>' +
         manifest +
+        truckFullHtml +
+        /* The way in is quiet on purpose: most loads fit, and LOAD READY stays
+           the one obvious next action. */
+        (!loadConfirmed(n) && !st.truckFullOpen && hasSharedRoute()
+          ? btn('Truck is full', 'truck-full-open', 'btn--ghost', { id: n }) : '') +
         nextNote +
         (loadConfirmed(n) ? extraWoodHtml(n) : '') +
         (loadConfirmed(n)
@@ -3546,9 +3581,20 @@
       actionbar: loadConfirmed(n)
         ? (st.leftBarnAt ? btn('Go to the route', 'goto-stops', 'btn--primary')
                          : btn(bev ? 'GO' : 'LEFT THE BARN', 'load-left-barn', 'btn--primary', { id: n }))
-        : btn(readyLabel, 'load-confirm', 'btn--primary', { id: n })
+        : (st.truckFullOpen
+            ? btn(truckFullReady(st) ? 'SEND — THE REST STAYS AT THE BARN' : 'Tap whose wood is still at the barn',
+                  'truck-full-send', 'btn--primary', { id: n }, !truckFullReady(st))
+            : btn(readyLabel, 'load-confirm', 'btn--primary', { id: n }))
     };
   };
+
+  function truckFullReady(st) {
+    var p = st.truckFullPicks || {};
+    return Object.keys(p).some(function (k) { return p[k]; });
+  }
+  function hasSharedRoute() {
+    return !!(shift.sharedRoute && (shift.sharedRoute.route_id || shift.sharedRoute.routeId));
+  }
 
   /* ANYTHING SPARE ON THERE? ASKED ONCE, ANSWERABLE, NEVER REQUIRED
      (5.0H.57, Part 18).
@@ -3963,11 +4009,13 @@
           field('Special notes', textArea(b + 'notes', s.notes, { rows: 3 })) +
         '</div>' +
 
-        '<div class="card">' +
-          '<h2 class="h">Timing</h2>' +
-          field('Time the customer was last told (optional)', textInput(b + 'lastToldEta', s.lastToldEta, { type: 'time' }),
-            'Leave blank if you do not know what the Operator told them. Used only for the 45-minute call rule; your ETA text updates it automatically.') +
-        '</div>' +
+        /* P2R: "Time the customer was last told" is gone. It was a communication
+           timestamp driving a live decision, and it was stale the moment it was
+           typed. What a driver needs to know is what HSF PROMISED, and that
+           comes from the approved route — it is shown, never typed. */
+        (promiseWords(s)
+          ? '<div class="card"><h2 class="h">Promised</h2><p class="lead">' + esc(promiseWords(s)) + '</p></div>'
+          : '') +
 
         (function () {
           var missing = stopIncomplete(s);
@@ -3981,11 +4029,29 @@
 
   /* ---------- Stop flow ---------- */
 
-  function etaGap(s) {
-    var told = hhmmToMinutes(s.lastToldEta);
-    var planned = hhmmToMinutes(s.plannedEta);
-    if (told === null || planned === null) return null;
-    return Math.abs(planned - told);
+  /* THE APPROVED PROMISE, IN WORDS (P2R). Sent by the server as numbers, parsed
+     there by the same parser the planner and the approval use, so the phone never
+     becomes a second opinion about what a customer was promised. */
+  function promiseWords(s) {
+    if (!s || s.promiseOpenMin === null || s.promiseOpenMin === undefined) return '';
+    var o = minutesToHHMM(s.promiseOpenMin), c = minutesToHHMM(s.promiseCloseMin);
+    if (s.promiseKind === 'BEFORE') return 'Done by ' + fmtTime12(c);
+    if (s.promiseKind === 'AFTER') return 'Not before ' + fmtTime12(o);
+    return 'Between ' + fmtTime12(o) + ' and ' + fmtTime12(c);
+  }
+
+  /* DOES TODAY'S LIVE ESTIMATE BREAK THE PROMISE? Window start is the earliest
+     allowed ARRIVAL; window end is the latest allowed COMPLETION. A customer with
+     no hard window has no promise to break, so there is nothing to call about —
+     the ETA text is the whole conversation. */
+  function promiseBreach(s, arrivalHHMM) {
+    if (!s || s.promiseOpenMin === null || s.promiseOpenMin === undefined) return null;
+    var arr = hhmmToMinutes(arrivalHHMM);
+    if (arr === null) return null;
+    var service = Number(s.serviceMinutes) > 0 ? Number(s.serviceMinutes) : 0;
+    if (arr < s.promiseOpenMin) return { kind: 'EARLY', by: s.promiseOpenMin - arr };
+    if (arr + service > s.promiseCloseMin) return { kind: 'LATE', by: arr + service - s.promiseCloseMin };
+    return null;
   }
 
   /* ---- Step wizard (v4): one primary decision per screen ----
@@ -4455,10 +4521,22 @@
       showBack: true,
       html: stepperHtml(s) +
         (s.flow.parked ? quickToolsHtml(s) : '') +
-        driftHtml + reopenedHtml + changedFromNote(s) + body.html,
+        driftHtml + reopenedHtml + changedFromNote(s) + correctionPendingNote(s) + body.html,
       actionbar: body.actionbar || ''
     };
   };
+
+  /* A CORRECTION THIS DRIVER PROPOSED THAT NOBODY HAS DECIDED YET (P2R).
+     The stop still shows what was APPROVED; this says a different answer is with
+     the Operator, so the driver is not surprised by either outcome. */
+  function correctionPendingNote(s) {
+    var p = s && s.correctionPending;
+    if (!p) return '';
+    return '<div class="note note--info"><strong>WAITING ON THE OPERATOR</strong><br>' +
+      'You said this should be ' + esc(p.proposed || 'different') +
+      (p.proposed_amount_display ? ' (' + esc(p.proposed_amount_display) + ')' : '') +
+      '. Until they decide, this stop shows what was approved. Record what the customer actually pays.</div>';
+  }
 
   /* ----- Step renderers: one primary decision per screen ----- */
 
@@ -4467,14 +4545,23 @@
   function renderStepNavigate(s) {
     var f = s.flow;
     var told = f.mapsArrival ? addMinutes(f.mapsArrival, 5) : '';
-    var gap = told && s.lastToldEta ? Math.abs(hhmmToMinutes(told) - hhmmToMinutes(s.lastToldEta)) : null;
 
+    /* CALL WHEN THE PROMISE IS AT RISK (P2R, 2026-09-21).
+       This compared the new ETA with the time the customer was "last told" — a
+       field the driver typed or the previous ETA text filled in, which is a
+       stale communication timestamp making a live decision. It now compares the
+       live estimate with the window HSF actually PROMISED. */
+    var breach = told ? promiseBreach(s, told) : null;
     var callBanner = '';
-    if (gap !== null && gap >= 45) {
+    if (breach) {
       callBanner =
         '<div class="alarm"><h3>CALL THE CUSTOMER</h3>' +
-          '<p>The new ETA (' + esc(fmtTime12(told)) + ') is <strong>' + gap + ' minutes</strong> from the ' +
-          esc(fmtTime12(s.lastToldEta)) + ' they were last told. A text is not enough at 45 minutes or more.</p>' +
+          '<p>You will get there at ' + esc(fmtTime12(told)) + '. They were promised <strong>' +
+          esc(promiseWords(s)) + '</strong>' +
+          (breach.kind === 'LATE'
+            ? ' — this runs about <strong>' + breach.by + ' minutes</strong> past it.'
+            : ' — this is about <strong>' + breach.by + ' minutes</strong> early.') +
+          ' A text is not enough when a promise moves.</p>' +
           phoneAction('Call ' + esc(s.name || 'customer'), s.phone, '') +
         '</div>';
     }
@@ -4540,8 +4627,8 @@
         '<h2 class="h" style="margin-top:16px">2. Read the arrival time while parked</h2>' +
         '<div class="field-2">' +
           field('MAPS/WAZE ARRIVAL TIME', textInput('stop.' + s.id + '.flow.mapsArrival', f.mapsArrival, { type: 'time' })) +
-          field('Customer was last told', textInput('stop.' + s.id + '.lastToldEta', s.lastToldEta, { type: 'time' })) +
         '</div>' +
+        (promiseWords(s) ? '<p class="small">Promised: <strong>' + esc(promiseWords(s)) + '</strong></p>' : '') +
         callBanner +
         etaText +
         '<div class="note small">The stop timer does not start until you park at the customer.</div>',
@@ -6308,7 +6395,6 @@
   function pStop(cfg) {
     var st = newStop();
     Object.keys(cfg).forEach(function (k) { st[k] = cfg[k]; });
-    if (!st.lastToldEta) st.lastToldEta = nowHHMM();
     if (!st.plannedEta) st.plannedEta = nowHHMM();
     return st;
   }
@@ -7484,7 +7570,7 @@
   /* Fields that change what is drawn elsewhere on the screen. */
   var RERENDER_ON_CHANGE = [
     '.pkg', '.service', '.amountDue', '.reviewStatus', '.expectedHome',
-    '.lastToldEta', '.plannedEta', '.title', '.name',
+    '.plannedEta', '.title', '.name',
     'shift.startRouteCustomerId', 'shift.startRouteEta', 'shift.driverName',
     'shift.calcCount', 'shift.calcOperatorTotal', 'settings.zelleRecipient',
     '.result.amountCollected', '.result.tipAmount', '.result.conversationTopic',
@@ -8015,6 +8101,39 @@
       render();
     },
 
+    'truck-full-open': function (d) {
+      var n = Math.max(1, parseInt(d && d.id, 10) || activeLoad());
+      var st = loadState(n);
+      st.truckFullOpen = true; st.truckFullPicks = {}; st.truckFullCause = 'SPACE_LIMITED';
+      saveShift(); render();
+    },
+    'truck-full-pick': function (d) {
+      var st = loadState(Number(d.load) || 1);
+      if (!st.truckFullPicks) st.truckFullPicks = {};
+      st.truckFullPicks[d.id] = !st.truckFullPicks[d.id];
+      saveShift(); render();
+    },
+    'truck-full-cause': function (d) {
+      var st = loadState(Number(d.load) || 1);
+      st.truckFullCause = d.id === 'OTHER' ? 'OTHER' : 'SPACE_LIMITED';
+      saveShift(); render();
+    },
+    'truck-full-send': function (d) {
+      var n = Math.max(1, parseInt(d && d.id, 10) || activeLoad());
+      var st = loadState(n);
+      if (!truckFullReady(st)) return;
+      var left = Object.keys(st.truckFullPicks).filter(function (k) { return st.truckFullPicks[k]; });
+      /* Queued locally first (driver-shared persists it), so a barn with no
+         signal loses nothing; the route updates when the report lands. */
+      sharedLoadEvent(n, 'LOAD_DID_NOT_FIT', st.truckFullCause === 'OTHER' ? 'Driver: something else' : '',
+        undefined, undefined, { leftBehind: left, cause: st.truckFullCause || 'SPACE_LIMITED' });
+      st.truckFullSentAt = new Date().toISOString();
+      st.truckFullLeft = left;
+      st.truckFullOpen = false;
+      saveShift();
+      toast('Sent. Your route updates as soon as there is signal.');
+      render();
+    },
     'load-confirm': function (d) {
       var n = Math.max(1, parseInt(d && d.id, 10) || activeLoad());
       var st = loadState(n);
@@ -8619,14 +8738,14 @@
           s.flow.waitStartedAt = null;
           s.flow.waitDone = false;
         }
-        /* v4.6: the moment the ETA text is confirmed sent, the buffered time
-           in that text IS what the customer was last told — the 45-minute
-           rule must compare against it from now on. */
-        if (d.key === 'etaTextSent' && s.flow.etaTextSent && s.flow.mapsArrival) {
-          s.lastToldEta = addMinutes(s.flow.mapsArrival, 5);
-        }
+        /* P2R: what the customer was told is still RECORDED — in the shared
+           audit mirror, where communication history belongs — but it no longer
+           lives on the stop or drives any decision. The call rule reads the
+           approved promise instead. */
         if (d.key === 'etaTextSent' && s.flow.etaTextSent) {
-          sharedMirror('ETA_SENT', s, { told_eta: s.lastToldEta, maps_arrival: s.flow.mapsArrival });
+          sharedMirror('ETA_SENT', s, {
+            told_eta: s.flow.mapsArrival ? addMinutes(s.flow.mapsArrival, 5) : null,
+            maps_arrival: s.flow.mapsArrival });
         }
       });
     },

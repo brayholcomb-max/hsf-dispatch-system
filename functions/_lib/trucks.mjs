@@ -84,6 +84,20 @@ export function capacityOf(truck) {
 
    Returns planning_je: null for "cannot be planned", never 0, because 0 is a
    number and arithmetic will carry it happily into a plan. */
+/* WHAT A TRUCK IS PLANNED AT BEFORE ANY LEARNING (P2R).
+   The owner's stated number when he gave one, otherwise the model from the
+   bed's published size. Learning is judged against THIS — a "miss" only means
+   something below it, a "fit" only teaches anything above it — so it is stated
+   once and shared, rather than re-derived in two files that could drift. */
+export function baseCapacity(truck) {
+  if (!truck) return null;
+  const evidence = String(truck.capacity_evidence || 'UNKNOWN').toUpperCase();
+  const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
+  const stated = (evidence === 'ESTIMATED' || evidence === 'OBSERVED') ? num(truck.capacity_juniors) : null;
+  if (stated !== null) return stated;
+  return num(truck.model_planning_je);
+}
+
 export function capacityDetail(truck) {
   const none = { planning_je: null, basis: 'NO_TRUCK', model_je: null,
                  observed_lower_je: null, observed_upper_je: null, evidence: 'NO_TRUCK' };
@@ -145,16 +159,49 @@ export function capacityDetail(truck) {
   }
 
   let planning = base;
-  if (lower !== null && lower > planning) { planning = lower; basis = 'OBSERVED'; }
-  if (upper !== null && planning >= upper) {
-    planning = upper - quantum;
-    basis = 'OBSERVED_UPPER_BOUND';
+  /* THE OWNER'S 1 / 2 / 3 RULE (P2R, 2026-09-21).
+   *
+   * This used to plan at `upper - quantum` the moment ONE "did not fit" existed,
+   * and at the largest single fit the moment one existed — both permanently,
+   * for every future day, from a single observation of any quality. The owner's
+   * policy is that one strong observation is STORED, two raise a concern, and
+   * only three consistent ones may move the number. `learnCapacity` applies
+   * that rule and writes `working_capacity_je`; this only reads the result.
+   *
+   * The raw bounds above are still used — to detect a contradiction and fail
+   * closed, and to explain the number on a screen — but no single observation
+   * sets the plan any more. */
+  const working = num(truck.working_capacity_je);
+  if (working !== null) {
+    planning = working;
+    basis = 'WORKING_ESTIMATE';
   }
 
   /* Down to the grid, never up. Fake precision in one direction is a rounding
      error; in the other it is a driver arriving without enough wood. */
   planning = Math.floor((planning + 1e-9) / quantum) * quantum;
   planning = Math.round(planning * 1000) / 1000;
+
+  /* TODAY'S TRUTH, which does not wait for three Saturdays — and is applied AFTER
+   * the grid floor above, on purpose. That floor exists to stop an ESTIMATE
+   * claiming precision it does not have. Today's number is not an estimate: the
+   * truck physically carried exactly this, counted spare and all, this morning.
+   * Flooring it to the grid planned the truck below a load it had just carried
+   * (1.052 became 1.05), and the repair was then refused for a truck that could
+   * not hold one Junior and its spare — which it had just held.
+   *
+   * A truck that would not take its planned load this morning is planned as the
+   * truck it actually is for the rest of THIS day. `day_capacity_je` is attached
+   * only when the truck was loaded for a specific date (see trucksByDriver), so
+   * tomorrow's plan cannot see it — which is the whole point of keeping it apart
+   * from learning. It can only ever LOWER today's number: a report that the
+   * truck was full is not evidence it holds more. */
+  const today = num(truck.day_capacity_je);
+  if (today !== null && today < planning) {
+    planning = today;
+    basis = 'TODAY_OBSERVED';
+  }
+
   if (!(planning > 0)) return { ...none, evidence, planning_je: null, basis: 'UNKNOWN' };
 
   return {
@@ -164,7 +211,10 @@ export function capacityDetail(truck) {
     model_je: num(truck.model_capacity_je),
     model_planning_je: num(truck.model_planning_je),
     observed_lower_je: lower,
-    observed_upper_je: upper
+    observed_upper_je: upper,
+    working_capacity_je: working,
+    day_capacity_je: today,
+    capacity_concern: truck.capacity_concern || null
   };
 }
 
@@ -303,6 +353,17 @@ export async function dayTruckChoices(db, date, { practiceSessionId = null } = {
    absent when the driver has several and nobody has chosen. Callers that pass
    no date keep the old single-truck behaviour, which is what a driver with one
    truck has always meant. */
+/* TODAY'S CAPACITY TRUTH for every truck on a date (P2R). A copy of the truck
+   carries it; the shared truck object is never mutated, so tomorrow's plan —
+   which asks for a different date — cannot pick it up. */
+async function withDayCapacity(db, date, truck) {
+  if (!truck || !date) return truck;
+  const row = await db.prepare(
+    `SELECT capacity_je FROM truck_day_capacity WHERE delivery_date = ? AND truck_id = ?`)
+    .bind(date, truck.id).first().catch(() => null);
+  return row && Number(row.capacity_je) > 0 ? { ...truck, day_capacity_je: Number(row.capacity_je) } : truck;
+}
+
 export async function trucksByDriver(db, { practiceSessionId = null, date = null } = {}) {
   const all = await allTrucksByDriver(db, { practiceSessionId });
   const chosen = date ? await dayTruckChoices(db, date, { practiceSessionId }) : new Map();
@@ -317,6 +378,9 @@ export async function trucksByDriver(db, { practiceSessionId = null, date = null
     }
     if (list.length === 1) { map.set(driverId, list[0]); continue; }
     /* Several trucks, no choice: deliberately absent. */
+  }
+  if (date) {
+    for (const [driverId, t] of map) map.set(driverId, await withDayCapacity(db, date, t));
   }
   return map;
 }

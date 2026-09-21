@@ -211,7 +211,17 @@ console.log('\n== corrected at the door: every screen follows ==');
     write_key: 'amt_corr_' + stamp,
     expected_revision: stop.order_revision } });
   eq('the correction is accepted', corrected.status, 200);
-  eq('  and the driver is told the new total', corrected.data.amount_due_cents, JUN * 2);
+  /* P2R: the driver PROPOSES; nothing moves until the Operator approves. */
+  eq('  as a proposal the Operator decides on', corrected.data.proposed, true);
+  eq('  showing what it would cost', corrected.data.proposed_amount_cents, JUN * 2);
+  {
+    const pre = await everyAnswer(mixed);
+    eq('  and until then the finalized amount has NOT moved', pre.finalized === JUN * 2, false);
+  }
+  const approved = await call('/api/operator/correction-proposals', { body: {
+    proposal_id: corrected.data.proposal_id, decision: 'APPROVE' } });
+  eq('the Operator approves it', approved.data && approved.data.status, 'APPROVED');
+  eq('  at the new total', approved.data && approved.data.amount_due_cents, JUN * 2);
 
   const a = await everyAnswer(mixed);
   eq('the finalized amount followed the correction', a.finalized, JUN * 2);

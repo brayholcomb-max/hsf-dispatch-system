@@ -25,6 +25,7 @@ import { reviewRequestFor } from '../../../_lib/review-request.mjs';
 import { followUpFor } from '../../../_lib/customer-follow-up.mjs';
 import { businessToday } from '../../../_lib/business-date.mjs';
 
+import { repairInBackground } from '../../../_lib/route-repair-auto.mjs';
 const EDITABLE = [
   'customer_name', 'title', 'phone', 'email', 'address', 'package', 'service',
   'custom_pieces', 'expected_home', 'review_status', 'review_on_file',
@@ -566,6 +567,17 @@ export const onRequestPatch = handler(async (context) => {
         why: q.quote.why };
       await raiseDistanceObligations(db);
     } catch { distance = { state: 'NEEDS_REVIEW', why: 'The new address could not be measured.' }; }
+  }
+
+  /* A CHANGE THAT TOUCHES A SENT ROUTE (P2R). A moved window, a cancellation,
+     a package change: the repair is worked out now in the background. If it only
+     reorders one driver's stops and keeps every promise, it applies itself;
+     otherwise it waits for Lyle, already computed. */
+  if (affectsRoute || cancellingNow) {
+    const routeDate = after.planned_date || after.requested_date || before.planned_date || before.requested_date;
+    await repairInBackground(context, routeDate,
+      cancellingNow ? 'ORDER_CANCELLED' : (changedKeys.some((k) => /time_|window/.test(k)) ? 'WINDOW_CHANGED' : 'ORDER_CHANGED'),
+      orderId);
   }
 
   return ok({
