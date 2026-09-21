@@ -15,6 +15,7 @@ import { freshDb, ins } from './_memory-db.mjs';
 import { learnFromEvidence, recordObservation, qualityOf, CAPACITY_POLICY }
   from '../../functions/_lib/capacity-learning.mjs';
 import { capacityDetail, capacityOf } from '../../functions/_lib/trucks.mjs';
+import { deriveObligations } from '../../functions/_lib/obligations.mjs';
 
 let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 400) : '')); } else { passes++; console.log('PASS ' + l); } };
@@ -139,9 +140,19 @@ console.log('\n== recorded end to end, against the real schema ==');
   await rec(1.52);
   eq('two: a concern for Bray', row().capacity_concern, 'TRUCK_CAPACITY_MAY_BE_OFF');
   eq('  still planned at 2', capacityOf(row()), 2);
+  /* The flag has to reach a screen. Its query once named a column trucks does
+     not have, failed quietly, and no card was ever raised anywhere. */
+  await deriveObligations(db).catch((e) => console.log('derive threw', e && e.message));
+  const flag = raw.prepare(`SELECT * FROM operator_obligations WHERE type = 'TRUCK_CAPACITY_CONCERN'
+    AND entity_id = 'trk_p' AND completed_at IS NULL`).get();
+  ok('  and it is a card on TODAY', !!flag);
+  ok('  naming the driver whose truck it is', flag && /Bowman Jolliffe/.test(flag.summary), flag && flag.summary);
 
   await rec(1.55);
   eq('three: a working estimate', row().working_capacity_je, 1.5);
+  await deriveObligations(db).catch(() => null);
+  ok('  and the question is closed, because the evidence answered it', !raw.prepare(`SELECT 1 FROM operator_obligations
+    WHERE type = 'TRUCK_CAPACITY_CONCERN' AND entity_id = 'trk_p' AND completed_at IS NULL`).get());
   eq('  now planned at it', capacityOf(row()), 1.5);
   eq('  the owner’s stated number is STILL untouched', row().capacity_juniors, 2);
   ok('  the basis says it was learned, not measured', /LEARNED_3_CONSISTENT_DOWN/.test(row().working_capacity_basis || ''),

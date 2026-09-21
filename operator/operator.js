@@ -10455,6 +10455,19 @@
     }).catch(function (err) { el('rosterBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>'; });
   }
 
+  /* WHAT REAL LOADS SAID (P2R). The rule is 1 stored, 2 flagged, 3 planned on,
+     and weak evidence never counts; this shows which of those a truck is at and
+     why, in the words the rule itself produced. */
+  function learningHtml(l) {
+    if (!l) return '';
+    var loads = l.loads_recorded + ' real load' + (l.loads_recorded === 1 ? '' : 's') + ' recorded' +
+      (l.weak_loads ? ' (' + l.weak_loads + ' not counted as evidence about size)' : '');
+    return '<div class="note-inline" data-truck-learning="1">' +
+      (l.headline ? '<strong>' + esc(l.headline) + '</strong><br>' : '') +
+      (l.why ? esc(l.why) + '<br>' : '') +
+      '<span class="sub">' + esc(loads) + '</span></div>';
+  }
+
   function loadTruckList() {
     api('/operator/trucks').then(function (d) {
       var host = el('rosterBody');
@@ -10481,6 +10494,7 @@
               esc(p.capacity_display || 'Not set') + '</strong>' +
               (p.capacity_basis ? ' <span class="sub">\u00b7 ' + esc(p.capacity_basis) +
                 '</span>' : '') + '</p>' +
+            learningHtml(r.learning) +
             (known ? ''
               : '<div class="rowcard-actions">' +
                   '<button type="button" class="btn btn--primary btn--sm" ' +

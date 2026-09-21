@@ -80,16 +80,17 @@ export function classifyRepair({ before, after, refused = [], trigger = null }) 
   for (const [id, was] of b) {
     const now = a.get(id);
     if (!now) {
-      reasons.push({ kind: 'CUSTOMER_DROPPED', order_id: id,
+      reasons.push({ kind: 'CUSTOMER_DROPPED', order_id: id, from_driver_id: was.driver_id,
         what: 'A customer on the sent routes is not on the new ones' });
     } else if (now.driver_id !== was.driver_id) {
       reasons.push({ kind: 'CHANGES_DRIVER', order_id: id,
+        from_driver_id: was.driver_id, to_driver_id: now.driver_id,
         what: 'A customer moves from one driver to another' });
     }
   }
   for (const id of a.keys()) {
     if (!b.has(id)) {
-      reasons.push({ kind: 'NEW_COMMITMENT', order_id: id,
+      reasons.push({ kind: 'NEW_COMMITMENT', order_id: id, to_driver_id: a.get(id).driver_id,
         what: 'A customer joins a route that did not have them' });
     }
   }

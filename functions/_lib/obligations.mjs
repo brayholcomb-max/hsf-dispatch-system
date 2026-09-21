@@ -84,8 +84,10 @@ const GRACE_HOURS = {
   ORDER_CORRECTION_PROPOSED: 0,
   /* A day that no longer works is today's problem. */
   ROUTE_REPAIR_NEEDS_APPROVAL: 0,
-  /* A question for Bray, not an emergency: nothing changes until a third load agrees. */
-  TRUCK_CAPACITY_CONCERN: 24
+  /* A question for Bray, not an emergency: nothing changes until a third load
+     agrees. Shown at once (NORMAL, so never a notification) — a flag that stays
+     hidden for a day is not a flag. */
+  TRUCK_CAPACITY_CONCERN: 0
 };
 
 const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
@@ -687,20 +689,53 @@ export async function deriveObligations(db, { date = null } = {}) {
           AND a.started_at = (SELECT MAX(b.started_at) FROM repair_attempts b
                                WHERE b.delivery_date = a.delivery_date
                                  AND b.verdict NOT IN ('COALESCED', 'RUNNING'))
+          /* A person sent the day after HSF worked the repair out: decided. */
+          AND NOT EXISTS (SELECT 1 FROM plan_commits c
+                           WHERE c.delivery_date = a.delivery_date AND c.status = 'COMMITTED'
+                             AND c.created_at > COALESCE(a.finished_at, a.started_at))
           AND a.delivery_date >= ?`).bind(today).all().catch(() => ({ results: [] }));
     const waitingDates = new Set(waiting.map((w) => w.delivery_date));
+    /* Names, not "a customer": the card is the plan's summary, and Lyle decides
+       faster knowing it is the Smiths moving from Bowman to Warrick. */
+    const nameCache = new Map();
+    const nameOf = async (table, col, id) => {
+      if (!id) return null;
+      const k = table + ':' + id;
+      if (!nameCache.has(k)) {
+        const r = await db.prepare(`SELECT ${col} AS n FROM ${table} WHERE id = ?`).bind(id).first().catch(() => null);
+        nameCache.set(k, (r && r.n) || null);
+      }
+      return nameCache.get(k);
+    };
+    const say = async (r) => {
+      const cust = (await nameOf('orders', 'customer_name', r.order_id)) || 'A customer';
+      const from = await nameOf('drivers', 'display_name', r.from_driver_id);
+      const to = await nameOf('drivers', 'display_name', r.to_driver_id);
+      const drv = (await nameOf('drivers', 'display_name', r.driver_id)) || 'A driver';
+      switch (r.kind) {
+        case 'CHANGES_DRIVER': return cust + ' moves' + (from ? ' from ' + from : '') + (to ? ' to ' + to : ' to another driver');
+        case 'CUSTOMER_DROPPED': return cust + ' is not on the new routes';
+        case 'NEW_COMMITMENT': return cust + ' joins ' + (to ? to + '\u2019s route' : 'a route that did not have them');
+        case 'DRIVER_ADDED': return drv + ' is added to the day';
+        case 'DRIVER_REMOVED': return drv + ' leaves the day';
+        default: return r.what || 'it changes more than the order of one driver\u2019s stops';
+      }
+    };
     for (const w of waiting) {
       let reasons = [];
       try { reasons = JSON.parse(w.reasons_json || '[]') || []; } catch { reasons = []; }
-      const first = reasons[0] || {};
+      const SHOWN = 4;
+      const said = [];
+      for (const r of reasons.slice(0, SHOWN)) said.push(await say(r));
       pending.push({
         type: 'ROUTE_REPAIR_NEEDS_APPROVAL', entityType: 'delivery_date', entityId: w.delivery_date,
         urgency: 'HIGH',
         summary: 'A new plan for ' + w.delivery_date + ' is ready and needs you',
         detail: 'What happened: ' + (w.trigger_kind === 'CAPACITY_MISS'
             ? 'a truck would not take its planned load.' : 'the day changed after it was sent.') +
-          ' Why it needs you: ' + (first.what || 'it changes more than the order of one driver\u2019s stops') +
-          (reasons.length > 1 ? ' (and ' + (reasons.length - 1) + ' more).' : '.') +
+          ' Why it needs you: ' + (said.length ? said.join('; ')
+            : 'it changes more than the order of one driver\u2019s stops') +
+          (reasons.length > SHOWN ? ' (and ' + (reasons.length - SHOWN) + ' more).' : '.') +
           ' Blocking: yes — drivers are still on the old plan. Action: open the day and approve the repair.'
       });
     }
@@ -716,7 +751,7 @@ export async function deriveObligations(db, { date = null } = {}) {
     /* A TRUCK WHOSE CAPACITY MAY BE WRONG (P2R). Raised by the second consistent
        strong observation; closed when the third settles it or a person does. */
     const { results: trucks = [] } = await db.prepare(
-      `SELECT t.id, t.capacity_concern, t.described_as, d.display_name AS driver_name
+      `SELECT t.id, t.capacity_concern, d.display_name AS driver_name
          FROM trucks t LEFT JOIN drivers d ON d.id = t.driver_id`).all().catch(() => ({ results: [] }));
     for (const t of trucks) {
       if (t.capacity_concern === 'TRUCK_CAPACITY_MAY_BE_OFF') {

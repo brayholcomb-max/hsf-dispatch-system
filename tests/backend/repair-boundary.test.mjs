@@ -150,6 +150,18 @@ if (!up) {
      (repair.data.plan.assignments || []).some((a) => a.driver_id === d1.id &&
        a.stops.some((s) => s.order_id === orderIds[1])),
      (repair.data.plan.assignments || []).map((a) => [a.driver_id, a.stops.map((s) => s.order_id)]));
+
+  /* Lyle sends it. The card was a question; once answered it must not stay on TODAY. */
+  const approved = await call('/api/operator/plan', { method: 'POST', body: { date, action: 'APPROVE_ALL',
+    plan_id: repair.data.plan_id, server_plan_token: repair.data.server_plan_token,
+    input_hash: repair.data.input_hash, plan_fingerprint: repair.data.plan_fingerprint,
+    idempotency_key: 'wd-fix-' + stamp, assignments: repair.data.plan.assignments.map((a) => ({
+      driver_id: a.driver_id, stops: a.stops.map((s) => ({ order_id: s.order_id })) })) } });
+  ok('Lyle sends the repaired day', approved.status === 200, approved.data);
+  const after = await call('/api/operator/today?date=' + date);
+  ok('  and the card is gone', !(after.data.needs_you || []).some((n) =>
+    n.obligation_type === 'ROUTE_REPAIR_NEEDS_APPROVAL' && n.entity_id === date),
+    (after.data.needs_you || []).filter((n) => n.obligation_type === 'ROUTE_REPAIR_NEEDS_APPROVAL'));
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);

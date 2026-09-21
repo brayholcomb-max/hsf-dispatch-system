@@ -14,8 +14,9 @@ import { DRIVES_SQL_BARE } from '../../_lib/roles.mjs';
 import {
   validateProfile, writeProfileStatements, profileView, readiness,
   truckForDriver, trucksByDriver, allTrucksByDriver,
-  TRUCK_TYPES, TRUCK_SIZES, STACKING, COVER, EVIDENCE
+  TRUCK_TYPES, TRUCK_SIZES, STACKING, COVER, EVIDENCE, baseCapacity
 } from '../../_lib/trucks.mjs';
+import { learnFromEvidence, qualityOf, CAPACITY_POLICY } from '../../_lib/capacity-learning.mjs';
 
 export const onRequestGet = handler(async (context) => {
   const { denied } = await requireOperator(context);
@@ -35,6 +36,36 @@ export const onRequestGet = handler(async (context) => {
      and one unknown one can still drive. */
   const all = await allTrucksByDriver(db);
 
+  /* WHAT REAL LOADS HAVE SAID ABOUT EACH TRUCK (P2R). Derived here from the
+     observations every time, with the same rule the planner's truck row was
+     written by, so the Operator reads the reason and not just the number. */
+  const { results: obs = [] } = await db.prepare(
+    `SELECT truck_id, kind, je, fit_je, quality, cause, eligible, observed_at
+       FROM capacity_observations`).all().catch(() => ({ results: [] }));
+  const obsByTruck = new Map();
+  for (const o of obs) {
+    if (!obsByTruck.has(o.truck_id)) obsByTruck.set(o.truck_id, []);
+    obsByTruck.get(o.truck_id).push(o);
+  }
+  const learningFor = (truck) => {
+    const list = truck ? (obsByTruck.get(truck.id) || []) : [];
+    if (!list.length) return null;
+    const v = learnFromEvidence({ base: baseCapacity(truck), observations: list });
+    const strong = list.filter((o) => Number(o.eligible) === 1 &&
+      qualityOf(o) === CAPACITY_POLICY.QUALITY_HIGH).length;
+    return {
+      headline: v.concern === 'TRUCK_CAPACITY_MAY_BE_OFF' ? 'TRUCK CAPACITY MAY BE OFF'
+        : v.concern === 'CONTRADICTORY_EVIDENCE' ? 'REAL LOADS DISAGREE'
+        : v.working_je !== null ? 'PLANNED FROM REAL LOADS' : null,
+      why: v.why || null,
+      working_je: v.working_je,
+      direction: v.direction,
+      loads_recorded: list.length,
+      strong_loads: strong,
+      weak_loads: list.length - strong
+    };
+  };
+
   const rows = drivers.map((d) => {
     const list = all.get(d.id) || [];
     const readied = list.map((t) => ({ t, r: readiness(t) }));
@@ -49,6 +80,7 @@ export const onRequestGet = handler(async (context) => {
       capacity_juniors: r.capacity,
       blocker: r.ready ? null : { what: r.what, why: r.why, who: r.who, action: r.action },
       profile: profileView(truck),
+      learning: learningFor(truck),
       /* Every truck this driver could bring, so a screen can offer the choice. */
       truck_count: list.length,
       trucks: readied.map((x) => ({

@@ -666,7 +666,9 @@ export function profileView(truck) {
       if (je === null) return 'Not set';
       return je === 1 ? '1 Junior' : je + ' Juniors';
     })(),
-    capacity_basis: r.evidence === 'OBSERVED' ? 'Measured on a real run'
+    capacity_basis: Number(truck.working_capacity_je) > 0
+        ? 'Working estimate from real loads — not a measurement'
+      : r.evidence === 'OBSERVED' ? 'Measured on a real run'
       : r.evidence === 'ESTIMATED' ? 'Your estimate'
       : r.evidence === 'MODEL_ESTIMATE'
         ? 'Worked out from the bed — not measured on a real run yet'
