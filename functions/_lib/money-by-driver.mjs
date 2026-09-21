@@ -13,12 +13,64 @@
  */
 import { getStandardsByRev } from './standards.mjs';
 import { priceItems, normalizeItems } from './order-items.mjs';
+import { customerAmountFor } from './price-truth.mjs';
 
 const METHODS = ['CASH', 'CHECK', 'VENMO', 'ZELLE'];
 const PHYSICAL = new Set(['CASH', 'CHECK']);
 const money = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
 
 export { PHYSICAL, METHODS };
+
+/* WHAT THIS DELIVERY SHOULD HAVE COLLECTED — THE ONE RULE (CR1, extracted unchanged).
+
+   Money-by-driver has always owned this precedence, and TODAY carried its own
+   copy that read a field priceItems() does not return (`.totalCents`), so a
+   completed MIXED order showed a blank amount and a false "does not match".
+   One function now, read by both, so the review, the money screen and TODAY's
+   alerts cannot disagree about what a customer owed.
+
+   finalized amount (approval froze it, or a correction superseded it)
+     → else the snapshot's item lines, priced
+     → else the legacy stop's own stamped amount
+   and an order-level override applies only when nothing was finalized. */
+export function expectedStopCents(row, snap, std) {
+  let expected = 0;
+  let lines = null;
+  const snapItems = Array.isArray(snap && snap.items) ? snap.items : null;
+  const finalized = row.finalized_amount_cents !== null && row.finalized_amount_cents !== undefined;
+  if (finalized) {
+    expected = Number(row.finalized_amount_cents);
+    if (snapItems && snapItems.length) {
+      const norm = normalizeItems(snapItems);
+      lines = norm.items.map((i) => ({
+        package: i.package, quantity: i.quantity, custom_pieces: i.custom_pieces }));
+    }
+  } else if (snapItems && snapItems.length) {
+    const norm = normalizeItems(snapItems);
+    const priced = priceItems(std, norm.items, { service: (snap && snap.service) || row.service });
+    expected = Number(priced.amount_due_cents || 0);
+    lines = norm.items.map((i) => ({
+      package: i.package, quantity: i.quantity, custom_pieces: i.custom_pieces }));
+  } else {
+    /* Legacy stop with no item lines in its snapshot. Its own stamped amount
+       is still the honest answer for that day. */
+    expected = Number(row.amount_override_cents != null
+      ? row.amount_override_cents : (row.amount_due_cents || 0));
+  }
+  /* AN OVERRIDE DOES NOT OUTRANK THE FINALIZED AMOUNT (5.0H.21): it only applies
+     to a stop that has no finalized amount at all. */
+  if (row.amount_override_cents != null && !finalized) {
+    expected = Number(row.amount_override_cents);
+  }
+  /* AN ACCEPTED LONG-DISTANCE FEE (CR1). A finalized amount already carries it —
+     approval froze the customer amount. Anything priced here is the wood, so the
+     accepted fee is added once, and a make-good stays $0. */
+  if (!finalized) {
+    const customer = customerAmountFor(row, { product: expected }).customer_amount_cents;
+    if (customer !== null && customer !== undefined) expected = customer;
+  }
+  return { expected, lines };
+}
 
 /* Every completed stop on that date, by driver. Pure: reads, returns, writes nothing. */
 export async function moneyByDriver(db, date) {
@@ -27,6 +79,7 @@ export async function moneyByDriver(db, date) {
             s.operational_snapshot_json,
             o.id AS order_id, o.customer_name, o.package, o.service,
             o.amount_due_cents, o.amount_override_cents, s.finalized_amount_cents,
+            o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
             r.driver_id, d.display_name AS driver_name,
             p.method, p.verified_amount_cents, p.reconciliation_status,
             p.custody_state, p.tip_cents
@@ -58,55 +111,8 @@ export async function moneyByDriver(db, date) {
     /* THE FROZEN MIXED AMOUNT. The snapshot's item lines priced at the
        snapshot's own standards revision — not `orders.package`, which reads
        'MIXED' and prices as nothing meaningful. */
-    let expected = 0;
-    let lines = null;
     const std = await getStandardsByRev(db, row.standards_rev);
-    const snapItems = Array.isArray(snap.items) ? snap.items : null;
-
-    /* THE ONE AUTHORITY, NOT A FOURTH OPINION (5.0H.21, Part 2).
-
-       This re-priced the SNAPSHOT'S item lines from scratch and never looked at
-       `route_stop_amendments`. So a mixed order the driver corrected at the door
-       showed the pre-correction price here while the phone showed the corrected
-       one — the Operator reconciling money against a figure the customer was
-       never charged.
-
-       `finalized_amount_cents` is what approval froze, or what a correction
-       superseded it with. When it is present it IS the answer, and the item
-       lines below are shown for context rather than recomputed into a price. */
-    if (row.finalized_amount_cents !== null && row.finalized_amount_cents !== undefined) {
-      expected = Number(row.finalized_amount_cents);
-      if (snapItems && snapItems.length) {
-        const norm = normalizeItems(snapItems);
-        lines = norm.items.map((i) => ({
-          package: i.package, quantity: i.quantity, custom_pieces: i.custom_pieces }));
-      }
-    } else if (snapItems && snapItems.length) {
-      const norm = normalizeItems(snapItems);
-      const priced = priceItems(std, norm.items, { service: snap.service || row.service });
-      expected = Number(priced.amount_due_cents || 0);
-      lines = norm.items.map((i) => ({
-        package: i.package, quantity: i.quantity, custom_pieces: i.custom_pieces }));
-    } else {
-      /* Legacy stop with no item lines in its snapshot. Its own stamped amount
-         is still the honest answer for that day. */
-      expected = Number(row.amount_override_cents != null
-        ? row.amount_override_cents : (row.amount_due_cents || 0));
-    }
-    /* AN OVERRIDE DOES NOT OUTRANK THE FINALIZED AMOUNT (5.0H.21).
-
-       This applied `orders.amount_override_cents` unconditionally, AFTER the
-       finalized amount had been read — so a mutable order field silently
-       overwrote the one authority, and a door-side correction was lost again on
-       exactly the orders that carry an override.
-
-       An override is a human decision about the BOOKED price, and approval
-       folds it into the finalized amount when the day is frozen. It only
-       applies here for a legacy stop that has no finalized amount at all. */
-    if (row.amount_override_cents != null &&
-        (row.finalized_amount_cents === null || row.finalized_amount_cents === undefined)) {
-      expected = Number(row.amount_override_cents);
-    }
+    const { expected, lines } = expectedStopCents(row, snap, std);
 
     const key = row.driver_id || 'UNASSIGNED';
     if (!byDriver.has(key)) {

@@ -33,6 +33,7 @@
 
 import { newId, nowIso, audit } from './db.mjs';
 import { statusFor } from './revenue.mjs';
+import { customerAmountFor, customerAmountSql } from './price-truth.mjs';
 import { findContradictions, historicalQuestions } from './reconcile.mjs';
 import { discharge } from './obligations.mjs';
 
@@ -75,6 +76,7 @@ export async function convergeLedger(db, { actor = 'SYSTEM:money-truth', limit =
 
   const { results: rows = [] } = await db.prepare(
     `SELECT o.id, o.customer_name, o.amount_due_cents, o.amount_override_cents,
+            o.distance_state, o.distance_fee_cents, o.service_recovery_id, o.pricing_treatment AS order_pricing_treatment,
             o.planned_date, o.requested_date,
             p.delivered_on, p.payment_state, p.payment_method, p.amount_cents AS pd_amount,
             p.driver_id AS pd_driver,
@@ -114,7 +116,7 @@ export async function convergeLedger(db, { actor = 'SYSTEM:money-truth', limit =
     const zero = complimentary || noPaymentDue;
 
     const due = zero ? 0
-      : (cents(stop && stop.finalized_amount_cents) ?? cents(o.amount_override_cents) ?? cents(o.amount_due_cents));
+      : (cents(stop && stop.finalized_amount_cents) ?? customerAmountFor({ ...o, pricing_treatment: o.order_pricing_treatment }).customer_amount_cents);
     if (due === null) { questions.push({ type: 'CHARGE_UNKNOWN', order_id: o.id }); continue; }
 
     const appEvidence = !!(stop && stop.app_complete);
@@ -406,7 +408,7 @@ export async function moneyNeeds(db, { today, trackerFrom = '2026-01-01' } = {})
   for (const h of historical) {
     if (!h.order_ids.length || !iso(h.date)) continue;
     const { results: dues = [] } = await db.prepare(
-      `SELECT id, COALESCE(amount_override_cents, amount_due_cents) AS due FROM orders
+      `SELECT id, ${customerAmountSql('')} AS due FROM orders
         WHERE id IN (${h.order_ids.map(() => '?').join(',')})`).bind(...h.order_ids).all();
     const total = dues.reduce((n, r) => n + (Number(r.due) || 0), 0);
     if (!total) continue;
@@ -513,7 +515,7 @@ export async function trackerIntents(db, { from, today }) {
     try { covered = JSON.parse(r.covers_order_ids_json) || []; } catch { covered = []; }
     if (!covered.length) continue;
     const { results: os = [] } = await db.prepare(
-      `SELECT o.id, o.customer_name, o.package, COALESCE(o.amount_override_cents, o.amount_due_cents) AS due,
+      `SELECT o.id, o.customer_name, o.package, ${customerAmountSql('o')} AS due,
               (SELECT GROUP_CONCAT(COALESCE(i.quantity, 1) || 'x ' || i.package || CASE WHEN i.custom_pieces IS NOT NULL THEN '@' || i.custom_pieces ELSE '' END, ' + ') FROM order_items i WHERE i.order_id = o.id) AS items
          FROM orders o WHERE o.id IN (${covered.map(() => '?').join(',')})`).bind(...covered).all();
     const total = os.reduce((n, o) => n + (Number(o.due) || 0), 0);
@@ -535,7 +537,7 @@ export async function trackerIntents(db, { from, today }) {
   if (unconfirmed.length) {
     const { results: os = [] } = await db.prepare(
       `SELECT o.id, o.customer_name, o.package, COALESCE(o.planned_date, o.requested_date) AS d,
-              COALESCE(o.amount_override_cents, o.amount_due_cents) AS due, o.service_recovery_id,
+              ${customerAmountSql('o')} AS due, o.service_recovery_id,
               (SELECT GROUP_CONCAT(COALESCE(i.quantity, 1) || 'x ' || i.package || CASE WHEN i.custom_pieces IS NOT NULL THEN '@' || i.custom_pieces ELSE '' END, ' + ') FROM order_items i WHERE i.order_id = o.id) AS items
          FROM orders o WHERE o.id IN (${unconfirmed.map(() => '?').join(',')})`).bind(...unconfirmed).all();
     for (const o of os) {

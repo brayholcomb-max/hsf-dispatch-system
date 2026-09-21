@@ -20,6 +20,7 @@ import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { computeTravelMatrix } from '../../_lib/geo-adapter.mjs';
 import { homeBasePoint } from '../../_lib/home-base.mjs';
 import { raiseMany, dischargeMany } from '../../_lib/obligations.mjs';
+import { convergeChargeExpectation } from '../../_lib/price-truth.mjs';
 import { distanceQuote, customerMessage, roadFromBarn, isSettled, roadFailureState }
   from '../../_lib/long-distance.mjs';
 
@@ -381,11 +382,22 @@ export const onRequestPost = handler(async (context) => {
     after: { state, fee_cents: fee, quote_version: current.quote_version, note: note || null }
   });
 
+  /* THE ANSWER IS THE ONLY HUMAN STEP (CR1, distance fee). What the customer owes,
+     what the driver is told to collect on a day already sent, and an existing
+     charge all follow it here. Nobody adds the fee anywhere else. */
+  let charge = null;
+  try {
+    charge = await convergeChargeExpectation(db, { orderId, actor: actor.identity,
+      reason: 'DISTANCE_FEE_' + answer, includePendingStops: true });
+  } catch { charge = null; }
+
   return ok({
     order_id: orderId, state, fee_cents: fee, fee_display: dollars(fee),
     quote_version: current.quote_version,
+    customer_amount_cents: charge ? charge.customer_amount_cents : null,
+    driver_stops_updated: charge ? charge.stops_updated : 0,
     note: answer === 'WAIVED'
       ? 'Recorded. The drive is not charged for, and the reason is on the order.'
-      : 'Recorded. The fee is kept apart from what the wood is worth.'
+      : 'Recorded. The fee is added to what the customer owes, what the driver collects and the charge. The wood is still recorded as wood.'
   });
 });

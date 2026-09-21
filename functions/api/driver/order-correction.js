@@ -40,6 +40,7 @@ import { driverGuard } from '../../_lib/auth.mjs';
 import { existingDeliveryRevenueId } from '../../_lib/revenue.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
 import { getActiveStandards, getStandardsByRev } from '../../_lib/standards.mjs';
+import { customerAmountFor } from '../../_lib/price-truth.mjs';
 import { normalizeItems, priceItems, writeItemStatements, amountStatement, readItems,
          itemsSummary } from '../../_lib/order-items.mjs';
 
@@ -63,7 +64,8 @@ export const onRequestPost = handler(async (context) => {
   const stop = await db.prepare(
     `SELECT s.id, s.order_id, s.status, s.route_id, s.standards_rev,
             r.driver_id, r.status AS route_status, r.route_date,
-            o.revision, o.customer_name, o.service, o.amount_override_cents
+            o.revision, o.customer_name, o.service, o.amount_override_cents,
+            o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id
        FROM route_stops s
        JOIN routes r ON r.id = s.route_id
        JOIN orders o ON o.id = s.order_id
@@ -157,8 +159,9 @@ export const onRequestPost = handler(async (context) => {
   const std = await getStandardsByRev(db, stop.standards_rev);
   const before = await readItems(db, stop.order_id);
   const priced = priceItems(std, normalized.items, { service: stop.service });
-  const toCents = stop.amount_override_cents != null
-    ? Number(stop.amount_override_cents) : priced.amount_due_cents;
+  /* What the customer would owe, accepted long-distance fee included (CR1). */
+  const toCents = customerAmountFor(stop, { product: stop.amount_override_cents != null
+    ? Number(stop.amount_override_cents) : priced.amount_due_cents }).customer_amount_cents;
   const fromRow = await db.prepare(
     `SELECT COALESCE(finalized_amount_cents, amount_due_cents) AS c FROM route_stops s
        JOIN orders o ON o.id = s.order_id WHERE s.id = ?`).bind(stopId).first().catch(() => null);

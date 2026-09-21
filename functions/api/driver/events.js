@@ -20,10 +20,12 @@ import { handler, ok, badRequest, unauthorized, forbidden, readJson, requireDb,
 import { driverGuard, DRIVER_ACTOR } from '../../_lib/auth.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
 import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
+import { customerAmountFor } from '../../_lib/price-truth.mjs';
 import { deliveryRevenueStatement, existingDeliveryRevenueId }
   from '../../_lib/revenue.mjs';
 
 import { repairInBackground, deviationFromPlan, REPAIR_POLICY } from '../../_lib/route-repair-auto.mjs';
+import { driverPaymentCustodyStatements } from '../../_lib/cash-custody.mjs';
 /* Open a problem at most once per stop per type. A replayed event, or three
    payment corrections in a row, must not stack three identical alerts. */
 /* ONE OPEN EXCEPTION PER STOP AND TYPE, AS A STATEMENT (5.0H.20, Part 1B).
@@ -95,7 +97,8 @@ export const onRequestPost = handler(async (context) => {
               COALESCE(s.data_mode, 'PRODUCTION') AS data_mode,
               r.driver_id, r.route_date,
               s.finalized_amount_cents,
-              o.customer_name, o.package, o.service, o.amount_due_cents
+              o.customer_name, o.package, o.service, o.amount_due_cents,
+              o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id
          FROM route_stops s
          JOIN routes r ON r.id = s.route_id
          JOIN orders o ON o.id = s.order_id
@@ -237,6 +240,11 @@ export const onRequestPost = handler(async (context) => {
         received
       ));
 
+      /* HSF CASH THE DRIVER NOW CARRIES (CR1): recorded in the custody ledger the
+         moment it is reported, in this same batch — not only at FINISH DAY. */
+      fx.push(...driverPaymentCustodyStatements(db, {
+        stopId, method, cents: (cents === null || isNaN(cents)) ? null : cents, newId, ts: received }));
+
       /* LOUD: money that may need chasing. Quiet: everything that is fine. */
       if (method === 'UNPAID') {
         fx.push(openProblemStatement(db, {
@@ -261,7 +269,8 @@ export const onRequestPost = handler(async (context) => {
            (Codex audit, 5.0H.21.) */
         const stopRow = await db.prepare(
           `SELECT s.standards_rev, s.finalized_amount_cents,
-                  o.package, o.service, o.amount_due_cents
+                  o.package, o.service, o.amount_due_cents,
+                  o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id
              FROM route_stops s JOIN orders o ON o.id = s.order_id WHERE s.id = ?`
         ).bind(stopId).first();
         if (stopRow) {
@@ -297,10 +306,16 @@ export const onRequestPost = handler(async (context) => {
                   customPieces: p.custom_pieces || null,
                   amountOverrideCents: stopRow.amount_due_cents, atDoorDump: !!p.at_door_dump
                 }).amount_due_cents);
-          if (due && cents !== due) {
+          /* AN ACCEPTED LONG-DISTANCE FEE (CR1): a price worked out here (a count in
+             this payload, or a legacy stop) is the wood; the customer also owes an
+             accepted fee. A finalized amount already includes it. */
+          const owed = (countedNow !== null || stopRow.finalized_amount_cents === null ||
+                        stopRow.finalized_amount_cents === undefined)
+            ? customerAmountFor(stopRow, { product: due }).customer_amount_cents : due;
+          if (owed && cents !== owed) {
             fx.push(openProblemStatement(db, {
               stopId, orderId: stop.order_id, type: 'PAYMENT_MISMATCH', severity: 'WARN',
-              message: 'Collected ' + (cents / 100).toFixed(2) + ' vs due ' + (due / 100).toFixed(2)
+              message: 'Collected ' + (cents / 100).toFixed(2) + ' vs due ' + (owed / 100).toFixed(2)
             }));
           }
         }
@@ -312,7 +327,8 @@ export const onRequestPost = handler(async (context) => {
     if ((type === 'DELIVERED' || type === 'COMPLETE' || type === 'CORRECTION') &&
         p.custom_pieces !== undefined && p.custom_pieces !== null && p.custom_pieces !== '') {
       const stopRow = await db.prepare(
-        `SELECT s.standards_rev, s.order_id, o.package, o.service, o.amount_due_cents
+        `SELECT s.standards_rev, s.order_id, o.package, o.service, o.amount_due_cents,
+                o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id
            FROM route_stops s JOIN orders o ON o.id = s.order_id WHERE s.id = ?`
       ).bind(stopId).first();
       if (stopRow && String(stopRow.package).toUpperCase() === 'CUSTOM') {
@@ -331,14 +347,14 @@ export const onRequestPost = handler(async (context) => {
            so the sale was recorded at the old value while the money collected
            was the new one — captured revenue quietly wrong on exactly the orders
            that are hardest to check. Carried across so both use one number. */
-        repricedCents = priced.amount_due_cents;
+        repricedCents = customerAmountFor(stopRow, { product: priced.amount_due_cents }).customer_amount_cents;
         /* And it becomes the one downstream figure, in the same batch. */
         fx.push(db.prepare(
           `UPDATE route_stops
               SET finalized_amount_cents = ?, finalized_basis = ?, finalized_at = ?,
                   updated_at = ?
             WHERE id = ?`
-        ).bind(priced.amount_due_cents, 'CORRECTION:driver-custom-count',
+        ).bind(repricedCents, 'CORRECTION:driver-custom-count',
           received, received, stopId));
       }
     }
@@ -418,7 +434,7 @@ export const onRequestPost = handler(async (context) => {
               customPieces: snap.custom_pieces || null,
               amountOverrideCents: stop.amount_due_cents, atDoorDump: false
             });
-            cents = priced.amount_due_cents || 0;
+            cents = customerAmountFor(stop, { product: priced.amount_due_cents || 0 }).customer_amount_cents || 0;
           }
 
           const pay = await db.prepare(

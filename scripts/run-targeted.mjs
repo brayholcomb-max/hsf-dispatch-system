@@ -52,7 +52,7 @@ try {
     'cp index.html styles.css pricing.js app.js sop-data.js precache-manifest.js service-worker.js manifest.webmanifest business-date-client.js _headers deploy/',
     'cp driver-shared.mjs driver-sync.mjs event-queue.mjs driver-location.mjs deploy/',
     'rsync -a --delete assets/ deploy/assets/',
-    'cp operator/index.html operator/operator.js operator/operator.css operator/manifest.webmanifest deploy/operator/'
+    'cp operator/index.html operator/operator.js operator/operator.css operator/manifest.webmanifest operator/sw.js deploy/operator/'
   ].join(' && ')]);
   if (sync.status !== 0) throw new Error('deploy sync failed');
 

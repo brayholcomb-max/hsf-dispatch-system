@@ -26,6 +26,7 @@ import { followUpFor } from '../../../_lib/customer-follow-up.mjs';
 import { businessToday } from '../../../_lib/business-date.mjs';
 
 import { repairInBackground } from '../../../_lib/route-repair-auto.mjs';
+import { refreshStaffingInBackground } from '../../../_lib/staffing-refresh.mjs';
 const EDITABLE = [
   'customer_name', 'title', 'phone', 'email', 'address', 'package', 'service',
   'custom_pieces', 'expected_home', 'review_status', 'review_on_file',
@@ -579,6 +580,9 @@ export const onRequestPatch = handler(async (context) => {
       cancellingNow ? 'ORDER_CANCELLED' : (changedKeys.some((k) => /time_|window/.test(k)) ? 'WINDOW_CHANGED' : 'ORDER_CHANGED'),
       orderId);
   }
+  /* STAFFING FOLLOWS THE DAY (CR1): recomputed in the background only if what it
+     depends on changed. See staffing-refresh.mjs. */
+  refreshStaffingInBackground(context, db);
 
   return ok({
     order: after, pricing, changed: changedKeys, distance,

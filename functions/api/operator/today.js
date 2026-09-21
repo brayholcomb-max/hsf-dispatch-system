@@ -8,14 +8,15 @@
 
      GET ?date=YYYY-MM-DD  (defaults to today) */
 
-import { priceItems, normalizeItems } from '../../_lib/order-items.mjs';
 import { handler, ok, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { assignOwnership, isMine, OWNERS } from '../../_lib/task-ownership.mjs';
 import { backOfficeNeeds } from '../../_lib/back-office.mjs';
 import { convergeLedger } from '../../_lib/money-truth.mjs';
 import { dollarStringFromCents } from '../../_lib/db.mjs';
-import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
+import { getStandardsByRev } from '../../_lib/standards.mjs';
+import { expectedStopCents } from '../../_lib/money-by-driver.mjs';
+import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
 import { customerMessagesDue } from '../../_lib/messages.mjs';
 import { deriveObligations, openObligations, openObligationCount } from '../../_lib/obligations.mjs';
 import { liveProgress } from '../../_lib/reprediction.mjs';
@@ -52,6 +53,9 @@ export const onRequestGet = handler(async (context) => {
      the same rows. Before this, TODAY computed its own reminders and a future
      notification layer would have computed slightly different ones. */
   await deriveObligations(db, { date });
+  /* STAFFING FOLLOWS THE DAY (CR1): recomputed in the background only if what it
+     depends on changed. See staffing-refresh.mjs. */
+  refreshStaffingInBackground(context, db);
 
   /* A LONG ADDRESS IS A DECISION, RAISED WHERE EVERY OTHER DECISION IS
      (5.0H.58, Phase 6). Deduplicated by raiseMany: an open obligation for the
@@ -427,7 +431,8 @@ export const onRequestGet = handler(async (context) => {
   /* ---- money that needs a human ---- */
   const { results: moneyRows = [] } = await db.prepare(
     `SELECT s.id AS route_stop_id, s.standards_rev, s.operational_snapshot_json,
-            o.package, o.service, o.amount_due_cents AS order_amount_cents, o.customer_name,
+            o.package, o.service, o.amount_due_cents, o.amount_override_cents, o.customer_name,
+            o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
             s.finalized_amount_cents,
             p.method, p.verified_amount_cents, p.custody_state
        FROM route_stops s
@@ -452,25 +457,10 @@ export const onRequestGet = handler(async (context) => {
        TODAY's alerts told the Operator what a customer owed by re-pricing the
        snapshot's lines. A door-side correction never reached it, so the alert
        chased the pre-correction figure. */
-    let due;
-    const snapItems = Array.isArray(snap.items) ? snap.items : null;
-    if (row.finalized_amount_cents !== null && row.finalized_amount_cents !== undefined) {
-      due = Number(row.finalized_amount_cents);
-    } else if (snapItems && snapItems.length) {
-      const norm = normalizeItems(snapItems);
-      due = priceItems(std, norm.items, { service: snap.service || row.service }).totalCents;
-      if (row.order_amount_cents != null && String(row.package || '') !== 'MIXED') {
-        /* A single-package order may still carry a human override. */
-        due = Number(row.order_amount_cents);
-      }
-    } else {
-      const priced = priceStop(std, {
-        pkg: row.package, service: row.service,
-        customPieces: snap.custom_pieces || null,
-        amountOverrideCents: row.order_amount_cents, atDoorDump: false
-      });
-      due = priced.amount_due_cents || 0;
-    }
+    /* CR1: the same rule the review and the money screen use. The copy that
+       lived here read `priceItems(...).totalCents`, a field that does not exist,
+       so a completed MIXED order showed a blank amount and a false mismatch. */
+    const due = expectedStopCents(row, snap, std).expected;
     const method = String(row.method || '').toUpperCase();
     const verified = row.verified_amount_cents;
 

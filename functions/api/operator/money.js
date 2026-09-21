@@ -15,6 +15,8 @@ import { newId, nowIso, audit, dollarStringFromCents } from '../../_lib/db.mjs';
 import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
 import { statusFor } from '../../_lib/revenue.mjs';
 import { discharge } from '../../_lib/obligations.mjs';
+import { customerAmountFor } from '../../_lib/price-truth.mjs';
+import { receivedCustodyStatement } from '../../_lib/cash-custody.mjs';
 
 const ELECTRONIC = new Set(['VENMO', 'ZELLE']);
 const PHYSICAL = new Set(['CASH', 'CHECK']);
@@ -30,6 +32,7 @@ export const onRequestGet = handler(async (context) => {
             s.operational_snapshot_json,
             o.id AS order_id, o.customer_name, o.package, o.service,
             o.amount_due_cents AS order_amount_cents,
+            o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
             s.finalized_amount_cents,
             r.route_date, r.driver_id, d.display_name AS driver_name,
             p.method, p.verified_amount_cents, p.reconciliation_status,
@@ -76,7 +79,7 @@ export const onRequestGet = handler(async (context) => {
       const dueCents = (row.finalized_amount_cents !== null &&
                         row.finalized_amount_cents !== undefined)
         ? Number(row.finalized_amount_cents)
-        : (priced.amount_due_cents || 0);
+        : (customerAmountFor(row, { product: priced.amount_due_cents || 0 }).customer_amount_cents || 0);
 
     const entry = {
       route_stop_id: row.route_stop_id,
@@ -413,6 +416,13 @@ export const onRequestPost = handler(async (context) => {
       : ((actor && actor.identity) || 'operator'),
     amount === null || amount === undefined ? (current ? current.verified_at : null) : ts
   ).run();
+
+  /* THE DRIVER NO LONGER HOLDS IT (CR1). Received by the business means the open
+     custody row that said "with the driver" is settled, or the day-after review
+     would keep saying he is carrying money this screen says arrived. */
+  if (toCustody === 'RECEIVED') {
+    await receivedCustodyStatement(db, { stopId, ts, who: (actor && actor.identity) || 'operator' }).run();
+  }
 
   /* Append-only: the previous state is preserved as history, not overwritten. */
   await db.prepare(

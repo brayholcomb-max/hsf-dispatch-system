@@ -18,6 +18,7 @@
 import { existingDeliveryRevenueId } from './revenue.mjs';
 import { newId, nowIso, auditStatement } from './db.mjs';
 import { getStandardsByRev } from './standards.mjs';
+import { customerAmountFor } from './price-truth.mjs';
 import { priceItems, writeItemStatements, amountStatement, readItems, itemsSummary }
   from './order-items.mjs';
 
@@ -41,8 +42,12 @@ export async function applyStopCorrection(db, {
 
   /* An override the Operator set by hand is a human decision and is not
      silently replaced by a recalculated total. */
-  const amountCents = stop.amount_override_cents != null
+  const woodCents = stop.amount_override_cents != null
     ? Number(stop.amount_override_cents) : priced.amount_due_cents;
+  /* THE ORDER KEEPS THE WOOD; THE DRIVER'S FIGURE, THE AMENDMENT AND THE CHARGE
+     CARRY WHAT THE CUSTOMER OWES (CR1) — so a correction about which wood was
+     delivered never drops an accepted long-distance fee. */
+  const amountCents = customerAmountFor(stop, { product: woodCents }).customer_amount_cents ?? woodCents;
 
   const ts = nowIso();
   const statements = [];
@@ -51,7 +56,7 @@ export async function applyStopCorrection(db, {
     orderId: stop.order_id, items: items,
     actorId, standardsRev: std.rev });
   statements.push(...written.statements);
-  statements.push(amountStatement(db, stop.order_id, amountCents, ts));
+  statements.push(amountStatement(db, stop.order_id, woodCents, ts));
 
   /* THE CORRECTION IS AN AMENDMENT, NOT AN EDIT (5.0H.18).
 

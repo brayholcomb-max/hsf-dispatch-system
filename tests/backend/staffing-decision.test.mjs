@@ -131,6 +131,13 @@ console.log('\n== E/F. an order arrives, then one cancels: the need follows ==')
   eq('one cancels: back to 1 more', [d.state, d.required_more], ['REQUIRED', 1]);
 }
 
+/* CR1: a staffed day may still carry ONE heads-up card — STAFFING READY — GETTING TIGHT (NORMAL)
+   — when one more order of something HSF sells would not fit. It is never a request for a driver. */
+const staffedCardOk = (raw, d) => {
+  const open = raw.prepare(`SELECT summary, urgency FROM operator_obligations WHERE type = 'DAY_STAFFING' AND completed_at IS NULL`).all();
+  if (d.tightness && d.tightness.tight) return open.length === 1 && open[0].urgency === 'NORMAL' && /GETTING TIGHT/.test(open[0].summary) && !/FIND/.test(open[0].summary);
+  return open.length === 0;
+};
 console.log('\n== H/G. a driver says YES, then the other says NO ==');
 {
   const { raw, db, b, c } = W;
@@ -138,7 +145,8 @@ console.log('\n== H/G. a driver says YES, then the other says NO ==');
   let d = await decideDay(db);
   eq('Cole says yes: staffing ready', [d.state, d.confirmed], ['ENOUGH', 2]);
   await syncStaffingObligations(db, d);
-  eq('  and there is no staffing card', raw.prepare(`SELECT COUNT(*) n FROM operator_obligations WHERE type = 'DAY_STAFFING' AND completed_at IS NULL`).get().n, 0);
+  ok('  and no card asks for a driver (at most a NORMAL "getting tight" heads-up)', staffedCardOk(raw, d),
+     raw.prepare(`SELECT summary, urgency FROM operator_obligations WHERE type = 'DAY_STAFFING' AND completed_at IS NULL`).all());
   yes(raw, b, 'NO');
   d = await decideDay(db);
   eq('Bowman says no: 1 more required again', [d.state, d.confirmed, d.required_more], ['REQUIRED', 1, 1]);
@@ -152,7 +160,8 @@ console.log('\n== H/G. a driver says YES, then the other says NO ==');
   yes(raw, b);
   d = await decideDay(db);
   await syncStaffingObligations(db, d);
-  eq('  and it closes on its own when someone says yes', raw.prepare(`SELECT COUNT(*) n FROM operator_obligations WHERE type = 'DAY_STAFFING' AND completed_at IS NULL`).get().n, 0);
+  ok('  and the request for a driver closes on its own when someone says yes', staffedCardOk(raw, d),
+     raw.prepare(`SELECT summary, urgency FROM operator_obligations WHERE type = 'DAY_STAFFING' AND completed_at IS NULL`).all());
 }
 
 console.log('\n== I/J. the person to ask has no known truck size ==');

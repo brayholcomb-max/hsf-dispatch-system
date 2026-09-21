@@ -37,6 +37,7 @@ import { newId, nowIso, selectIn } from './db.mjs';
 import { sha256Hex } from './auth.mjs';
 import { operationalSnapshot } from './orders.mjs';
 import { paymentObligationFor, workKindFor } from './payment-obligation.mjs';
+import { customerAmountFor } from './price-truth.mjs';
 import { capacityOf, capacityDetail, trucksByDriver, allTrucksByDriver,
          describeTruck } from './trucks.mjs';
 import { juniorEquivalent, defaultAssumptions, serviceMinutesForItems,
@@ -948,7 +949,13 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       snapshot.standards_rev = std.rev;
       snapshot.custom_pieces = o ? o.custom_pieces : null;
       snapshot.amount_override_reason = (o && o.amount_override_reason) || null;
-      snapshot.amount_due_cents = priced.amount_due_cents;
+      /* WHAT THE DRIVER COLLECTS IS THE CUSTOMER AMOUNT (CR1, distance fee): the
+         wood as priced plus an ACCEPTED long-distance fee, and $0 for a make-good.
+         The wood and the fee stay visible beside it. See price-truth.mjs. */
+      const customer = customerAmountFor(o || {}, { product: priced.amount_due_cents });
+      snapshot.product_amount_cents = priced.amount_due_cents;
+      snapshot.surcharge_cents = customer.surcharge_cents;
+      snapshot.amount_due_cents = customer.customer_amount_cents;
       snapshot.amount_due_basis = priced.basis;
       snapshot.target_count = priced.target_count;
 
@@ -975,7 +982,7 @@ export async function buildCommit(db, { date, assignments, actorId }) {
          explicitly; that column is the owner's decision, the basis is not. */
       const priceSetByPerson = !!o && o.amount_override_cents !== null &&
         o.amount_override_cents !== undefined;
-      snapshot.payment_obligation = paymentObligationFor(priced.amount_due_cents,
+      snapshot.payment_obligation = paymentObligationFor(snapshot.amount_due_cents,
         priceSetByPerson ? 'ORDER_TOTAL_OVERRIDE' : 'COMPUTED');
       snapshot.work_kind = workKindFor(o);
 
@@ -1098,7 +1105,7 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       ).bind(ts, orderId));
 
       frozen.push({ stop_id: stopId, order_id: orderId, stop_sequence: seq,
-                    amount_due_cents: priced.amount_due_cents });
+                    amount_due_cents: snapshot.amount_due_cents });
     }
 
     /* The route records how many loads the day needs and what the truck was

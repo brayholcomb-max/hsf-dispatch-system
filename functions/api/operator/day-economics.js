@@ -36,6 +36,7 @@ import { selectIn } from '../../_lib/db.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { trucksByDriver, capacityOf } from '../../_lib/trucks.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
+import { customerAmountFor } from '../../_lib/price-truth.mjs';
 import { juniorEquivalent } from '../../_lib/optimizer/adapter.mjs';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -60,6 +61,7 @@ export const onRequestGet = handler(async (context) => {
   const { results: orders = [] } = await db.prepare(
     `SELECT o.id, o.customer_name, o.package, o.custom_pieces, o.service,
             o.order_status, o.amount_due_cents, o.preferred_driver_id,
+            o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
             o.time_commitment,
             COALESCE(o.planned_date, o.requested_date) AS effective_date
        FROM orders o
@@ -133,7 +135,7 @@ export const onRequestGet = handler(async (context) => {
     const amount = (p && p.finalized_amount_cents !== null &&
                     p.finalized_amount_cents !== undefined)
       ? Number(p.finalized_amount_cents)
-      : (Number(o.amount_due_cents) || 0);
+      : (customerAmountFor(o, { product: Number(o.amount_due_cents) || 0 }).customer_amount_cents || 0);
     scheduledCents += amount;
 
     if (p) {
@@ -242,7 +244,7 @@ export const onRequestGet = handler(async (context) => {
         ? Number(p.finalized_amount_cents)
         : (() => {
             const order = orders.find((o) => o.id === p.order_id);
-            return order ? Number(order.amount_due_cents) || 0 : 0;
+            return order ? (customerAmountFor(order, { product: Number(order.amount_due_cents) || 0 }).customer_amount_cents || 0) : 0;
           })();
   }
 

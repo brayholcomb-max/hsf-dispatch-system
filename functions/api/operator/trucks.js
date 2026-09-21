@@ -9,6 +9,7 @@
      POST { driver_id, ... }    → create or correct one profile */
 
 import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mjs';
+import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { DRIVES_SQL_BARE } from '../../_lib/roles.mjs';
 import {
@@ -163,6 +164,9 @@ export const onRequestPost = handler(async (context) => {
 
   const saved = await db.prepare(
     `SELECT * FROM trucks WHERE id = ?`).bind(built.truckId).first();
+  /* STAFFING FOLLOWS THE DAY (CR1): recomputed in the background only if what it
+     depends on changed. See staffing-refresh.mjs. */
+  refreshStaffingInBackground(context, db);
   return ok({ truck_id: built.truckId, profile: profileView(saved),
     readiness: readiness(saved) });
 });

@@ -312,8 +312,11 @@ export async function rollingRepair(db, env, date, {
       const w = windowsFor(st.order_id);
       let servedAt = t;
       if (w) {
-        /* The first window this arrival can still be served in. */
-        const usable = w.intervals.find((iv) => t <= iv.end + 1e-6);
+        /* The first window this visit can still be served AND FINISHED in (arrive no earlier than it
+           opens, be finished by the close; CR1, from d933ec4). This compared only the arrival, so a
+           mid-day repair could call a stop kept that would still be unloading after the promise ended. */
+        const svc = serviceOf(orderById.get(st.order_id));
+        const usable = w.intervals.find((iv) => Math.max(t, iv.start) + svc <= iv.end + 1e-6);
         if (!usable) {
           if (!late) {
             late = { order_id: st.order_id,

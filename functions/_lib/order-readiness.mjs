@@ -87,7 +87,11 @@ export function statedWindowConflicts(assignments, ordersById) {
       const at = Number(s.planned_arrival_min);
       if (!iv || !Number.isFinite(at)) continue;
       const intervals = iv.intervals && iv.intervals.length ? iv.intervals : [iv];
-      const inside = intervals.some((x) => at >= x.start && at <= x.end);
+      /* ARRIVE NO EARLIER THAN IT OPENS AND BE FINISHED BY THE CLOSE (owner rule; ported onto live in
+         CR1 from integration-live-r2 d933ec4). This compared only the arrival, so a 55-minute visit
+         starting at 5:55 for "1–6 PM" read as kept. */
+      const service = Number(s.service_minutes) || 0;
+      const inside = intervals.some((x) => at >= x.start && at + service <= x.end);
       if (inside) continue;
       out.push({
         order_id: o.id,

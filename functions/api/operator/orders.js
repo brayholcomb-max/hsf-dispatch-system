@@ -6,6 +6,7 @@
             plus ?unassigned=1 for the SATURDAY board's left column. */
 
 import { handler, ok, badRequest, notFound, unauthorized, fail, readJson, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
+import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
 import { businessLocalTime } from '../../_lib/acknowledgment.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { normalizeItems, writeItemStatements, amountStatement, priceItems,
@@ -269,6 +270,9 @@ export const onRequestPost = handler(async (context) => {
       .toUpperCase() === 'COMPLIMENTARY' ? '0.00' : null;
   }
 
+  /* STAFFING FOLLOWS THE DAY (CR1): recomputed in the background only if what it
+     depends on changed. See staffing-refresh.mjs. */
+  refreshStaffingInBackground(context, db);
   return ok(result);
 });
 

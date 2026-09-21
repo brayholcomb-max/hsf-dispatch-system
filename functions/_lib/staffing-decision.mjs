@@ -397,6 +397,14 @@ export function staffingObligations(decision) {
       urgency: decision.state === 'REQUIRED' ? 'HIGH' : 'NORMAL',
       summary: decision.words.headline + ' — ' + decision.date,
       detail: decision.words.detail + (names.length ? ' Best to ask: ' + names.join(', ') + '.' : '') });
+  } else if (decision && decision.state === 'ENOUGH' && decision.tightness && decision.tightness.tight) {
+    /* GETTING TIGHT (CR1): staffed for today's orders, but one more order of something HSF
+       routinely sells would not fit. A heads-up, not an emergency — NORMAL, never notified —
+       and it closes itself the moment the day has room again. READY with room raises nothing. */
+    raise.push({ type: 'DAY_STAFFING', entityType: 'delivery_day', entityId: decision.date,
+      urgency: 'NORMAL',
+      summary: 'STAFFING READY — GETTING TIGHT — ' + decision.date,
+      detail: (decision.words.detail || '') + ' ' + (decision.tightness.says || '') });
   }
   for (const t of (decision && decision.truck_info_needed) || []) {
     raise.push({ type: 'GET_TRUCK_INFO', entityType: 'driver', entityId: t.driver_id, urgency: 'NORMAL',
