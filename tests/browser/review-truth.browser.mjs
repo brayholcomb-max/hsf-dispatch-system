@@ -81,10 +81,10 @@ const mk = (suffix, reviewDate) => {
         review_date, confirmed_date, review_date_basis, phone, imported_at)
        VALUES (${lit(rid)}, 'GOOGLE', ${lit('ext_' + stamp + suffix)}, ${lit(CUST)},
                ${lit(CUST.toLowerCase().replace(/[^a-z]/g, ''))}, 5,
-               ${lit(reviewDate)}, NULL, 'REAL', ${lit(PHONE)}, datetime('now'));`);
+               ${lit(reviewDate)}, NULL, 'REAL', ${lit(PHONE)}, strftime('%Y-%m-%dT%H:%M:%fZ','now'));`);
   const mid = 'mat_bt_' + stamp + '_' + suffix;
   sql(`INSERT INTO review_matches (id, review_event_id, status, confidence, created_at, decided_candidates)
-       VALUES (${lit(mid)}, ${lit(rid)}, 'NEEDS_REVIEW', 'NO_CANDIDATE', datetime('now'), 0);`);
+       VALUES (${lit(mid)}, ${lit(rid)}, 'NEEDS_REVIEW', 'NO_CANDIDATE', strftime('%Y-%m-%dT%H:%M:%fZ','now'), 0);`);
   return mid;
 };
 /* FIRST, THE PRODUCTION SHAPE: reviews with no rating at all. The diagnostic only means
@@ -96,10 +96,10 @@ const noRating = (suffix) => {
        VALUES (${lit(rid)}, 'GOOGLE', ${lit('extnr_' + stamp + suffix)},
                ${lit('Strangerzz ' + suffix + stamp)},
                ${lit(('strangerzz' + suffix + stamp).toLowerCase())}, NULL,
-               NULL, '2026-08-12', 'CONFIRMED_ONLY', datetime('now'));`);
+               NULL, '2026-08-12', 'CONFIRMED_ONLY', strftime('%Y-%m-%dT%H:%M:%fZ','now'));`);
   sql(`INSERT INTO review_matches (id, review_event_id, status, confidence, created_at, decided_candidates)
        VALUES (${lit('mat_nr_' + stamp + '_' + suffix)}, ${lit(rid)}, 'NEEDS_REVIEW',
-               'NO_CANDIDATE', datetime('now'), 0);`);
+               'NO_CANDIDATE', strftime('%Y-%m-%dT%H:%M:%fZ','now'), 0);`);
 };
 noRating('a'); noRating('b');
 /* THE UNRATED SOURCE CAN ONLY BE STAGED IN A DATABASE WITH NO RATINGS IN IT (P2R-FINAL).
@@ -197,10 +197,10 @@ const POSSIBLE_MATCH = (() => {
         review_date, confirmed_date, review_date_basis, imported_at)
        VALUES (${lit(rid)}, 'GOOGLE', ${lit('extps_' + stamp)}, ${lit(CUST)},
                ${lit(CUST.toLowerCase().replace(/[^a-z]/g, ''))}, 5,
-               '2026-06-01', NULL, 'REAL', datetime('now'));`);
+               '2026-06-01', NULL, 'REAL', strftime('%Y-%m-%dT%H:%M:%fZ','now'));`);
   const mid = 'mat_ps_' + stamp;
   sql(`INSERT INTO review_matches (id, review_event_id, status, confidence, created_at, decided_candidates)
-       VALUES (${lit(mid)}, ${lit(rid)}, 'NEEDS_REVIEW', 'NO_CANDIDATE', datetime('now'), 0);`);
+       VALUES (${lit(mid)}, ${lit(rid)}, 'NEEDS_REVIEW', 'NO_CANDIDATE', strftime('%Y-%m-%dT%H:%M:%fZ','now'), 0);`);
   return mid;
 })();
 

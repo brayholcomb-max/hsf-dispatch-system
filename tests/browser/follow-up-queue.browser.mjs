@@ -264,7 +264,8 @@ await wait(2500);
   ok('  and the list is one shorter, in place',
      await waitFor(`document.querySelectorAll('[data-followup]').length === ${TOTAL - 1}`, 20000));
   ok('  with the sent one now waiting on an answer',
-     await waitFor(`document.querySelectorAll('[data-act="followup-outcome"]').length === 3`, 20000));
+     /* This suite's sent one: other suites may leave their own sent follow-ups waiting too. */
+     await waitFor(`document.querySelectorAll('[data-act="followup-outcome"][data-id="${FIRST_ID}"]').length === 3`, 20000));
 }
 
 /* ------------------------------------------------- skipping keeps the reason */
