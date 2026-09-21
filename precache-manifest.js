@@ -23,8 +23,10 @@
    backup language, customer personally uses the moisture meter, photos as
    pure volume references.
    v38: 5.0H.71 - business-date-client.js, so the phone computes Georgia's
-   business date rather than the browser's UTC date, offline included. */
-self.HSF_CACHE = 'hsf-driver-v44';
+   business date rather than the browser's UTC date, offline included.
+   v45: P2R - truck-full report saved on the phone, promise-based call rule,
+   proposed corrections, ROUTE UPDATE WAITING FOR CONNECTION. */
+self.HSF_CACHE = 'hsf-driver-v45';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */
