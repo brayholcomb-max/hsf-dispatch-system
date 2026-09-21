@@ -16,6 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { Chrome } from './_chrome.mjs';
 import { giveTruck } from '../backend/_approve-helper.mjs';
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -43,8 +44,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const stamp = Date.now();
 const tail = String(stamp).slice(-4);
-const RUN_BLOCK = (((stamp % 100000) * 6007) % 4000);
-const date = new Date(stamp + 86400000 * (1700 + 16 * RUN_BLOCK)).toISOString().slice(0, 10);
+/* A day nobody else has booked (P2R-FINAL): a hand-rolled far-future date collided with
+   another suite's fixture in a gate round and the plan came back empty. */
+const [date] = await emptyDays((p) => call(p).then((r) => r.data), { seed: 9103, count: 1 });
 let ph = 0; const phone = () => '(555) 7' + String(10 + (++ph)).slice(-2) + '-' + tail;
 const mk = async (name) => { const m = await call('/api/operator/drivers', { body: {
   display_name: name + ' ' + tail, phone: phone(), training_status: 'READY', driver_tier: 1, issue_device: true } });
@@ -132,7 +134,8 @@ sql(`UPDATE trucks SET capacity_concern = 'TRUCK_CAPACITY_MAY_BE_OFF', capacity_
      /nothing moves/.test(t.learning.why), t && t.learning);
   eq('  and planning is unchanged on two', t && t.profile.capacity_display, '8 Juniors');
   const today = (await call('/api/operator/today?date=' + date)).data;
-  const flag = [...(today.needs_you || []), ...(today.needs_more || []), ...(today.obligations || [])]
+  const arr = (x) => (Array.isArray(x) ? x : []);
+  const flag = [...arr(today.needs_you), ...arr(today.needs_more), ...arr(today.obligations)]
     .find((n) => (n.obligation_type || n.type) === 'TRUCK_CAPACITY_CONCERN' && n.entity_id === concernTruck.truck_id);
   ok('  and HSF raises the flag', !!flag, { viewer: today.viewer_identity,
     types: (today.obligations || []).map((o) => o.type).slice(0, 40) });

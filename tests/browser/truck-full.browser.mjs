@@ -15,6 +15,7 @@
  */
 import { Chrome } from './_chrome.mjs';
 import { giveTruck } from '../backend/_approve-helper.mjs';
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -33,7 +34,9 @@ if ((await api('/api/health').catch(() => ({ status: 0 }))).status !== 200) {
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const stamp = Date.now();
-const date = new Date(Date.now() + 86400000 * (1400 + (stamp % 600))).toISOString().slice(0, 10);
+/* A day nobody else has booked (P2R-FINAL): a hand-rolled far-future date collided with
+   another suite's fixture in a gate round and the plan came back empty. */
+const [date] = await emptyDays((p) => api(p).then((r) => r.data), { seed: 9101, count: 1 });
 const dv = await api('/api/operator/drivers', { body: { display_name: 'ZZ Full Driver ' + stamp,
   phone: '(555) 838-' + String(stamp).slice(-4), training_status: 'READY', driver_tier: 1, issue_device: true } });
 const driverId = dv.data.driver_id, driverToken = dv.data.device_token;

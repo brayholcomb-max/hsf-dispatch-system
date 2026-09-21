@@ -55,6 +55,7 @@ const daysBefore = (n) => {
 
 const stamp = String(Date.now()).slice(-6);
 const N = 5;
+let TOTAL = N;
 const [DAY] = await emptyDays((p) => call(p).then((r) => r.data), { seed: 6910, count: 1 });
 
 const drv = await call('/api/operator/drivers', { body: { display_name: 'Bowmanzz Queuedriver ' + stamp,
@@ -137,8 +138,13 @@ ok('and a backlog of ' + N + ' spread across ' + N + ' days exists', true);
 /* ---------------------------------------------------------------- server half */
 {
   const q = await call('/api/operator/comms?follow_ups=1');
+  /* THIS SUITE'S ROWS (P2R-FINAL). The queue is database-wide, and earlier suites in a gate
+     round legitimately leave follow-ups of their own; judging theirs made this fail on
+     somebody else's fixture. The screen half compares with the server's own total. */
+  const MINE = q.data.follow_ups.filter((f) => orderIds.includes(f.order_id));
+  TOTAL = q.data.count;
   /* WHICH ONES, NOT JUST HOW MANY — a count that disagrees is not diagnosable on its own. */
-  const shape = q.data.follow_ups.map((f) => f.days_ago + 'd:' + f.band);
+  const shape = MINE.map((f) => f.days_ago + 'd:' + f.band);
   const why = [];
   for (const id of orderIds) {
     const d = await call('/api/operator/orders/' + id);
@@ -146,24 +152,24 @@ ok('and a backlog of ' + N + ' spread across ' + N + ' days exists', true);
     why.push((f ? f.days_ago + 'd' : '?') + ':' + (f ? (f.eligible ? 'due' : f.blockers.join('+')) : 'none') +
              ':' + (d.data && d.data.order ? d.data.order.order_status : '?'));
   }
-  ok('the queue holds every one of them', q.data.count === N,
-     { got: q.data.count, expected: N, shape, per_order: why });
+  ok('the queue holds every one of them', MINE.length === N,
+     { got: MINE.length, expected: N, shape, per_order: why });
   ok('  the customer HSF had to fix something for is FIRST',
-     q.data.follow_ups[0].order_id === HURT, q.data.follow_ups[0]);
-  ok('  even though newer ones exist', q.data.follow_ups[0].days_ago ===
-     Math.max(...q.data.follow_ups.map((f) => f.days_ago)), q.data.follow_ups.map((f) => f.days_ago));
-  const newest = q.data.follow_ups[1];
+     MINE[0].order_id === HURT, MINE[0]);
+  ok('  even though newer ones exist', MINE[0].days_ago ===
+     Math.max(...MINE.map((f) => f.days_ago)), MINE.map((f) => f.days_ago));
+  const newest = MINE[1];
   ok('  then the newest routine one', newest.days_ago === 1, newest.days_ago);
   ok('  whose message says yesterday', /yesterday/.test(newest.text), newest.text.slice(0, 160));
-  const oldest = q.data.follow_ups.find((f) => f.days_ago >= 3);
+  const oldest = MINE.find((f) => f.days_ago >= 3);
   ok('  while a week-old one does NOT say yesterday', !/yesterday/.test(oldest.text),
      oldest.text.slice(0, 160));
   ok('    calling it a recent delivery instead', /recent firewood delivery/.test(oldest.text),
      oldest.text.slice(0, 160));
   ok('  every row carries who delivered it',
-     q.data.follow_ups.every((f) => f.delivered_by_words && f.delivered_by_words.value),
-     q.data.follow_ups.map((f) => f.delivered_by_words && f.delivered_by_words.label));
-  ok('  and a number to send it to', q.data.follow_ups.every((f) => f.phone));
+     MINE.every((f) => f.delivered_by_words && f.delivered_by_words.value),
+     MINE.map((f) => f.delivered_by_words && f.delivered_by_words.label));
+  ok('  and a number to send it to', MINE.every((f) => f.phone));
 }
 
 const chrome = await Chrome.launch('tests/browser/artifacts');
@@ -202,7 +208,7 @@ ok('  and no per-customer follow-up card survives anywhere on it',
     var n=b.parentElement;
     for(var i=0;i<6&&n;i++){var t=(n.innerText||'').trim(); if(t.length>40) return t; n=n.parentElement;}
     return '';})()`);
-  ok('  the card states the count', new RegExp(N + ' customer follow-ups waiting').test(words), words.slice(0, 300));
+  ok('  the card states the count', new RegExp(TOTAL + ' customer follow-ups waiting').test(words), words.slice(0, 300));
   ok('  and how far back the oldest goes', /older, back to \d{4}-\d{2}-\d{2}/.test(words), words.slice(0, 300));
   ok('  and that one of them had a problem HSF fixed', /come first/.test(words), words.slice(0, 300));
   ok('  never showing a machine word', !/CUSTOMER_FOLLOW_UP|BACKLOG|undefined/.test(words), words.slice(0, 300));
@@ -211,13 +217,14 @@ await chrome.screenshot('fq-today-390');
 
 /* ----------------------------------------------------------- one tap, one list */
 await js(`document.querySelector('[data-act="followup-queue"]').click()`);
-ok('one tap opens the queue', await waitFor(`document.querySelectorAll('[data-followup]').length === ${N}`, 20000));
+ok('one tap opens the queue', await waitFor(`document.querySelectorAll('[data-followup]').length === ${TOTAL}`, 20000));
 {
-  const first = await js(`(function(){var r=document.querySelector('[data-followup]');return r?(r.innerText||''):'';})()`);
+  /* This suite's first row: rows from other suites' fixtures may sit above it. */
+  const first = await js(`(function(){var r=(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})();return r?(r.innerText||''):'';})()`);
   ok('  the first row is the customer HSF had to fix something for',
      /had to fix something for them/i.test(first), first.slice(0, 260));
   ok('  each row carries the message already written',
-     await js(`document.querySelectorAll('.fu-msg').length === ${N}`));
+     await js(`document.querySelectorAll('.fu-msg').length === ${TOTAL}`));
   ok('  and says who delivered it', /Delivered by: Bowmanzz/.test(first), first.slice(0, 260));
   ok('  and how long ago', /Delivered .*days ago|Delivered yesterday/.test(first), first.slice(0, 260));
   ok('  with TEXT as the primary action',
@@ -237,8 +244,8 @@ await js(`(function(){
   try{Object.defineProperty(navigator,'clipboard',{configurable:true,
     value:{writeText:function(t){window.__copied.push(t);return Promise.resolve();}}});}catch(e){}
   return 1;})()`);
-const FIRST_ID = await js(`document.querySelector('[data-followup]').getAttribute('data-followup')`);
-await js(`document.querySelector('[data-followup] [data-act="followup-copy"]').click()`);
+const FIRST_ID = await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().getAttribute('data-followup')`);
+await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().querySelector('[data-act="followup-copy"]').click()`);
 await wait(1500);
 {
   const copied = await js(`(window.__copied||[])[0]||''`);
@@ -255,14 +262,14 @@ await wait(2500);
   const after = await call('/api/operator/comms?order_id=' + FIRST_ID);
   ok('saying yes records it', (after.data.events || []).some((e) => e.type === 'FOLLOW_UP_SENT'));
   ok('  and the list is one shorter, in place',
-     await waitFor(`document.querySelectorAll('[data-followup]').length === ${N - 1}`, 20000));
+     await waitFor(`document.querySelectorAll('[data-followup]').length === ${TOTAL - 1}`, 20000));
   ok('  with the sent one now waiting on an answer',
      await waitFor(`document.querySelectorAll('[data-act="followup-outcome"]').length === 3`, 20000));
 }
 
 /* ------------------------------------------------- skipping keeps the reason */
-const SKIP_ID = await js(`document.querySelector('[data-followup]').getAttribute('data-followup')`);
-await js(`document.querySelector('[data-followup] [data-act="followup-skip"]').click()`);
+const SKIP_ID = await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().getAttribute('data-followup')`);
+await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().querySelector('[data-act="followup-skip"]').click()`);
 ok('SKIP asks for a reason', await waitFor(`document.getElementById('fuSkipWhy')`, 15000));
 {
   await js(`document.querySelector('[data-sheet-ok]').click()`);
@@ -427,7 +434,9 @@ for (const n of [1, 3, 4, 5, 6]) {
 }
 {
   const left = await call('/api/operator/today?date=' + BUSINESS_TODAY);
-  const mine = (left.data.needs_you || []).filter((n) => n.obligation_type === 'DAY_REVIEW');
+  const ownDays = [1, 3, 4, 5, 6].map(daysBefore);
+  const mine = (left.data.needs_you || []).filter((n) => n.obligation_type === 'DAY_REVIEW' &&
+    ownDays.includes(n.entity_id));
   ok('and the days this suite invented do not follow it around', mine.length === 0,
      mine.map((n) => n.entity_id));
 }

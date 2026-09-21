@@ -18,6 +18,7 @@
  *   node tests/backend/capacity-miss-repair.test.mjs      (needs the dev server)
  */
 import { giveTruck } from './_approve-helper.mjs';
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -37,8 +38,10 @@ if ((await call('/api/health').catch(() => ({ status: 0 }))).status !== 200) {
 
 const stamp = Date.now();
 const tail = String(stamp).slice(-4);
-const RUN_BLOCK = (((stamp % 100000) * 7919) % 4000);
-const dateFor = (n) => new Date(stamp + 86400000 * (1300 + n + 16 * RUN_BLOCK)).toISOString().slice(0, 10);
+/* A day nobody else has booked (P2R-FINAL): a hand-rolled far-future date collided with
+   another suite's fixture in a gate round and the plan came back empty. */
+const DAYS = await emptyDays((p) => call(p).then((r) => r.data), { seed: 9105, count: 6 });
+const dateFor = (n) => DAYS[n];
 let phoneSeq = 0;
 const phone = () => '(555) 5' + String(10 + (++phoneSeq)).slice(-2) + '-' + tail;
 

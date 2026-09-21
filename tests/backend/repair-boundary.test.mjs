@@ -12,6 +12,7 @@
  */
 import { classifyRepair, respectBarnWood, REPAIR_POLICY } from '../../functions/_lib/route-repair-auto.mjs';
 import { giveTruck } from './_approve-helper.mjs';
+import { emptyDays } from '../fixture-day.mjs';
 
 let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 500) : '')); } else { passes++; console.log('PASS ' + l); } };
@@ -93,8 +94,7 @@ if (!up) {
   console.log('\n== a driver withdraws from a sent day: the repair is ready, and waits ==');
   const stamp = Date.now();
   const tail = String(stamp).slice(-4);
-  const RUN_BLOCK = (((stamp % 100000) * 7919) % 4000);
-  const date = new Date(stamp + 86400000 * (1500 + 16 * RUN_BLOCK)).toISOString().slice(0, 10);
+  const [date] = await emptyDays((p) => call(p).then((r) => r.data), { seed: 9104, count: 1 });
   let ph = 0; const phone = () => '(555) 6' + String(10 + (++ph)).slice(-2) + '-' + tail;
   const mk = async (name) => { const m = await call('/api/operator/drivers', { body: {
     display_name: name + ' ' + stamp, phone: phone(), training_status: 'READY', driver_tier: 1, issue_device: true } });

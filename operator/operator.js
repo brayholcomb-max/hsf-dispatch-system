@@ -1493,6 +1493,11 @@
       /* A LIST, not a string, so the first one can lead and the rest can be
          put behind a tap. Money goes last on purpose: it is real work, and it
          is never the thing that stops a Saturday leaving the barn. */
+      /* ONE BIG "REVIEW THAT DAY", however many days wait (P2R-FINAL). The oldest
+         unsettled day is the primary; any others keep their button, demoted, so
+         the screen never offers several competing primaries. */
+      todayPrimaryReview = others.filter(function (n) { return n.obligation_type === 'DAY_REVIEW'; })
+        .map(function (n) { return String(n.entity_id); }).sort()[0] || null;
       var cardList = others.map(todayExceptionHtml);
 
       if (moneyOnes.length) {
@@ -1587,6 +1592,7 @@
   /* One exception, rendered in the one shape. The action set is chosen by what
      the obligation actually supports — a card with a button that cannot finish
      the job is worse than a card with no button. */
+  var todayPrimaryReview = null;
   function todayExceptionHtml(nx) {
     var actions = '';
     /* A PHONE THAT PAIRED ITSELF (2026-09-05). The approval tap is gone; the
@@ -1674,7 +1680,9 @@
          on Sunday morning looking for exactly this, and found nothing — so the one thing this
          card must do is be impossible to miss and open the whole review in one tap. */
       actions = '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--primary btn--big" data-act="day-review" ' +
+          '<button type="button" class="btn ' +
+            (String(nx.entity_id) === todayPrimaryReview ? 'btn--primary btn--big' : 'btn--dark') +
+            '" data-act="day-review" ' +
             'data-date="' + esc(nx.entity_id) + '">REVIEW THAT DAY</button>' +
         '</div>';
     } else if (nx.obligation_type === 'LONG_DISTANCE_PRICE_REQUIRED') {

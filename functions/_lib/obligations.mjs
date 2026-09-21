@@ -597,12 +597,17 @@ export async function deriveObligations(db, { date = null } = {}) {
    * obligation is already completed, so confirming a settlement is final unless somebody
    * deliberately reopens it. There is no second "settled" flag to disagree with. */
   try {
-    const owed = await daysNeedingReview(db, { today });
+    /* AGAINST THE REAL DAY, NEVER THE DAY BEING VIEWED (P2R-FINAL). TODAY accepts a
+       `date` to show another Saturday; using it here made "finished" mean "before
+       whatever date somebody looked at", so viewing a future day raised reviews for
+       days relative to it — and those cards stayed open for everyone. */
+    const realToday = businessToday();
+    const owed = await daysNeedingReview(db, { today: realToday });
     for (const d of owed) {
       pending.push({
         type: 'DAY_REVIEW', entityType: 'delivery_date', entityId: d.date,
         urgency: 'HIGH',
-        summary: dayReviewTitle(d.date, today),
+        summary: dayReviewTitle(d.date, realToday),
         detail: d.completed + ' ' + (d.completed === 1 ? 'delivery' : 'deliveries') + ' · ' +
           d.drivers + ' ' + (d.drivers === 1 ? 'driver' : 'drivers') +
           '. Check the money came back and confirm what the drivers are owed.'

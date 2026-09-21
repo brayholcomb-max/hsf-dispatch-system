@@ -233,7 +233,10 @@ body { padding-bottom: 84px; }          /* room for the fixed nav */
   padding: 12px 14px; margin-bottom: 10px;
 }
 .rowcard-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-.rowcard-top strong { font-size: 1.0625rem; }
+.rowcard-top strong { font-size: 1.0625rem; min-width: 0; overflow-wrap: anywhere; }
+/* An amount or pill beside a long name must never be squeezed below its own width
+   (a "$287.62" clipped at 320px with 200% text, P2R-FINAL gate). The name wraps instead. */
+.rowcard-top > span { flex-shrink: 0; }
 .rowcard-meta { color: var(--muted); font-size: 0.875rem; margin: 4px 0 0; }
 .rowcard-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 
