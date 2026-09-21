@@ -24,10 +24,15 @@
  * raises an ISSUE, which is already how HSF says "somebody needs to fix this" — rather than a
  * second, parallel idea of trouble that no other screen would know about.
  */
-import { deliveredBy, BASIS } from './delivered-by.mjs';
+import { deliveredBy, deliveredByWords, BASIS } from './delivered-by.mjs';
 
 /* Sent by a person, confirmed by a person. */
 export const FOLLOW_UP_SENT = 'FOLLOW_UP_SENT';
+
+/* DELIBERATELY PASSED OVER, with a reason, by a person. This is not the same as never having
+   done it: the queue stops asking, and the record says who decided and why. P5B added it so the
+   12-deep historical backlog could be worked honestly instead of silently cleared. */
+export const FOLLOW_UP_SKIPPED = 'FOLLOW_UP_SKIPPED';
 
 /* WHAT CAME BACK. Three outcomes, because those are the three things that actually happen, and
    the difference between them changes what HSF does next. */
@@ -44,20 +49,55 @@ export const WINDOW_DAYS = 14;
 const dayNumber = (isoDate) => Math.floor(Date.parse(String(isoDate) + 'T00:00:00.000Z') / 86400000);
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || null;
 
+/* HOW LATE IS THIS ONE, in words Lyle can read at a glance.
+ *
+ * P5B. The card used to say "yesterday" whatever the date was. With a backlog that is simply
+ * false, and it also hides the thing he most needs to know before he sends: how late he is. */
+export function deliveredWords(daysAgo, deliveredDate) {
+  const n = Number(daysAgo);
+  if (!Number.isFinite(n)) return deliveredDate ? 'Delivered ' + deliveredDate : 'Delivered';
+  if (n <= 0) return 'Delivered today';
+  if (n === 1) return 'Delivered yesterday';
+  if (n < 7) return 'Delivered ' + n + ' days ago' + (deliveredDate ? ' · ' + deliveredDate : '');
+  return 'Delivered ' + deliveredDate + ' · ' + n + ' days ago';
+}
+
 /* THE WORDS.
  *
  * Short, because it is read on a phone and answered on a phone. It names the driver only when
  * the app actually saw that person deliver it — an ASSIGNED_ONLY guess put into a customer's
  * message is HSF telling somebody something it does not know. And it asks one question, so
  * there is one thing to answer. */
-export function followUpText({ order, deliveredByName = null, senderName = 'Bray' } = {}) {
+export function followUpText({ order, deliveredByName = null, senderName = 'Bray',
+                               daysAgo = 1 } = {}) {
   const who = firstName(order && order.customer_name);
   const hi = who ? 'Hi ' + who + ', ' : 'Hi, ';
-  const dropped = deliveredByName
-    ? firstName(deliveredByName) + ' dropped your firewood off yesterday'
-    : 'we delivered your firewood yesterday';
-  return hi + 'this is High School Firewood. ' + dropped + ' — I just wanted to check ' +
-    'everything was alright with it and that it ended up where you wanted it.\n\n' +
+
+  /* TRUTHFUL ABOUT WHEN (P5B). The first version said "yesterday" for every follow-up, which is
+     a lie the moment there is a backlog — and P5A's first production load had twelve of them,
+     the oldest eight days old. A customer who reads "yesterday" about a delivery from last week
+     learns that HSF's messages are automated and not read, which is the opposite of the point.
+     Past the first couple of days the sentence stops claiming a day at all.
+
+     It does NOT apologise for being late. An apology for a workflow the customer never knew
+     about draws attention to a problem that was not theirs, and the owner's tone is plain. */
+  const recent = Number(daysAgo) <= 2;
+  const driver = deliveredByName ? firstName(deliveredByName) : null;
+
+  /* Two shapes, because there are two situations. Yesterday's delivery is a moment somebody
+     remembers, so the sentence names it. A delivery from last week is "your recent delivery",
+     which is true whether it was five days ago or twelve, and does not make HSF sound like it
+     has lost track of its own week. */
+  const opening = recent
+    ? (driver ? driver + ' dropped your firewood off yesterday'
+              : 'we delivered your firewood yesterday') +
+      ' — I just wanted to check everything was alright with it and that it ended up where you ' +
+      'wanted it.'
+    : 'I wanted to follow up on your recent firewood delivery' +
+      (driver ? ' that ' + driver + ' dropped off' : '') +
+      ' and make sure everything was alright with it and that it ended up where you wanted it.';
+
+  return hi + 'this is High School Firewood. ' + opening + '\n\n' +
     'If anything is not right, tell me and we will come fix it.\n— ' + senderName;
 }
 
@@ -89,11 +129,26 @@ export async function followUpFor(db, order, { today, senderName = 'Bray' } = {}
       ORDER BY occurred_at DESC LIMIT 1`).bind(order.id, FOLLOW_UP_SENT).first().catch(() => null);
   if (sent) blockers.push('ALREADY_SENT');
 
+  /* PASSED OVER ON PURPOSE. A skip is a decision somebody made and it is kept as one — the queue
+     stops offering it, and the reason stays readable. It is not "done" and it is not "never
+     happened". */
+  const skipped = await db.prepare(
+    `SELECT id, occurred_at, body_text FROM communication_events
+      WHERE order_id = ? AND type = ? ORDER BY occurred_at DESC LIMIT 1`)
+    .bind(order.id, FOLLOW_UP_SKIPPED).first().catch(() => null);
+  if (skipped) blockers.push('SKIPPED');
+
   /* Somebody is already fixing something for this customer. They do not also need to be asked
      whether everything was fine. */
   const openRecovery = await db.prepare(
     `SELECT id FROM service_recovery
-      WHERE original_order_id = ? AND status NOT IN ('FULFILLED', 'CANCELED', 'RESOLVED')
+      /* THE SPELLING IS THE BUG (found P5B, 2026-09-20). The schema's CHECK constraint writes
+         CANCELLED with two Ls; this list had one, so a cancelled make-good matched none of
+         these values and went on counting as OPEN — permanently blocking that customer's
+         review ask and their follow-up, for an issue that had been called off. Both spellings
+         are listed now: the schema's, and the one a future migration might use. */
+      WHERE original_order_id = ?
+        AND status NOT IN ('FULFILLED', 'CANCELLED', 'CANCELED', 'RESOLVED')
       LIMIT 1`).bind(order.id).first().catch(() => null);
   if (openRecovery) blockers.push('OPEN_SERVICE_ISSUE');
 
@@ -107,14 +162,25 @@ export async function followUpFor(db, order, { today, senderName = 'Bray' } = {}
   const namedDriver = attribution && attribution.basis === BASIS.CONFIRMED
     ? attribution.driver_name : null;
 
+  const daysAgo = (today && deliveredDate) ? dayNumber(today) - dayNumber(deliveredDate) : 1;
+
   return {
     order_id: order.id,
     eligible: blockers.length === 0,
     blockers,
     delivered_date: deliveredDate || null,
+    days_ago: daysAgo,
+    /* Said in words, because "3" on a card is not an answer to "how late am I?". */
+    delivered_words: deliveredWords(daysAgo, deliveredDate),
+    backlog: daysAgo > 2,
     delivered_by: attribution || null,
-    text: followUpText({ order, deliveredByName: namedDriver, senderName }),
+    /* The same three sentences the order sheet uses, so the queue and the order can never
+       disagree about who delivered something. */
+    delivered_by_words: attribution ? deliveredByWords(attribution) : null,
+    text: followUpText({ order, deliveredByName: namedDriver, senderName, daysAgo }),
     sent_at: sent ? sent.occurred_at : null,
+    skipped_at: skipped ? skipped.occurred_at : null,
+    skipped_reason: skipped ? (skipped.body_text || null) : null,
     outcome: outcome ? outcome.type : null,
     outcome_at: outcome ? outcome.occurred_at : null,
     /* Said on the object, so the next person to read this code does not have to infer it. */
@@ -125,7 +191,7 @@ export async function followUpFor(db, order, { today, senderName = 'Bray' } = {}
 
 /* EVERY DELIVERY THAT IS OWED ONE, oldest first — because the oldest is the one closest to
    being too late to bother with. */
-export async function followUpsDue(db, { today, limit = 50 } = {}) {
+export async function followUpsDue(db, { today, limit = 50, senderName = 'Bray' } = {}) {
   if (!today) return [];
   const { results = [] } = await db.prepare(
     `SELECT o.id, o.customer_name, o.phone, o.order_status, o.archived_at,
@@ -147,10 +213,135 @@ export async function followUpsDue(db, { today, limit = 50 } = {}) {
 
   const out = [];
   for (const row of results) {
-    const f = await followUpFor(db, row, { today });
+    const f = await followUpFor(db, row, { today, senderName });
     if (f && f.eligible) out.push({ ...f, customer_name: row.customer_name, phone: row.phone });
   }
   return out;
+}
+
+/* THE QUEUE — ONE SURFACE, MANY RECORDS (P5B, 2026-09-20).
+ *
+ * P5A raised one obligation per delivery. On its first production load that was twelve cards,
+ * and TODAY went from about 31 items to 43. Each card was legitimate and the screen was still
+ * wrong: a list where routine courtesy outnumbers everything else stops being a list of what
+ * needs doing. So TODAY now carries ONE card for the whole category, and this is what it
+ * summarises. The individual follow-ups stay separate records underneath — nothing was merged
+ * away, only the presentation changed.
+ *
+ * ORDERING, and it is the part that matters most:
+ *
+ *   1. A CUSTOMER WHO REPORTED A PROBLEM and is still owed something. They go first, always.
+ *      Burying an unhappy customer under nine routine check-ins is the specific failure this
+ *      ordering exists to prevent.
+ *   2. THE NEWEST ROUTINE FOLLOW-UPS. Yesterday's delivery is the one where a check-in still
+ *      feels like a person paying attention.
+ *   3. THE OLDER BACKLOG, oldest last — still worth doing, least time-sensitive, and honest
+ *      about its own age.
+ *
+ * `urgent` is not "older than N days". Age makes a follow-up LESS useful, not more urgent; the
+ * only thing here that is genuinely urgent is somebody with an unresolved problem.
+ */
+export const BANDS = { ISSUE: 'OPEN_ISSUE', NEW: 'NEW', BACKLOG: 'BACKLOG' };
+
+export async function followUpQueue(db, { today, limit = 100, senderName = 'Bray' } = {}) {
+  const due = await followUpsDue(db, { today, limit, senderName });
+  const awaiting = await followUpsAwaitingReply(db, { today });
+
+  /* Which of these customers is HSF still in the middle of fixing something for? A follow-up is
+     suppressed entirely while a service recovery is OPEN (that is `followUpFor`'s job), so what
+     lands here is somebody whose issue has been RESOLVED and who is owed the check-in anyway —
+     and they are still the most important person in the list. */
+  const ids = due.map((f) => f.order_id);
+  const hadIssue = new Set();
+  if (ids.length) {
+    const marks = ids.map(() => '?').join(',');
+    const { results = [] } = await db.prepare(
+      `SELECT DISTINCT original_order_id AS id FROM service_recovery
+        WHERE original_order_id IN (${marks})`).bind(...ids).all().catch(() => ({ results: [] }));
+    for (const r of results) hadIssue.add(r.id);
+  }
+
+  const band = (f) => hadIssue.has(f.order_id) ? BANDS.ISSUE
+    : (f.backlog ? BANDS.BACKLOG : BANDS.NEW);
+  const rank = { [BANDS.ISSUE]: 0, [BANDS.NEW]: 1, [BANDS.BACKLOG]: 2 };
+
+  const items = due.map((f) => ({ ...f, band: band(f) })).sort((a, b) => {
+    if (rank[a.band] !== rank[b.band]) return rank[a.band] - rank[b.band];
+    /* Inside a band: newest first, so the message that still feels timely is the one on top. */
+    return (a.days_ago || 0) - (b.days_ago || 0);
+  });
+
+  const oldest = items.length
+    ? items.reduce((o, f) => (f.days_ago > o.days_ago ? f : o), items[0]) : null;
+
+  return {
+    count: items.length,
+    items,
+    /* Sent, and waiting on an answer. Not part of `count`: these are not owed a message, they
+       are owed a moment of Lyle's attention if the customer replied. */
+    awaiting_reply: awaiting,
+    awaiting_count: awaiting.length,
+    /* What the one card says without opening it. */
+    oldest_date: oldest ? oldest.delivered_date : null,
+    oldest_days_ago: oldest ? oldest.days_ago : null,
+    backlog_count: items.filter((f) => f.band === BANDS.BACKLOG).length,
+    new_count: items.filter((f) => f.band === BANDS.NEW).length,
+    issue_count: items.filter((f) => f.band === BANDS.ISSUE).length
+  };
+}
+
+/* SENT, AND NOBODY HAS SAID WHAT CAME BACK (P5B).
+ *
+ * The other half of the job, and the half that would otherwise send Lyle hunting through orders.
+ * A follow-up that has gone out leaves the due list immediately — correct, because it does not
+ * need sending again — but the question "what did they say?" arrives a few hours later and had
+ * nowhere to live. These are the ones waiting on that answer.
+ *
+ * It expires on its own. A check-in sent a fortnight ago whose reply nobody recorded is not a
+ * task; it is silence, and silence is a legitimate outcome that needs no button pressed.
+ */
+export async function followUpsAwaitingReply(db, { today, days = 7 } = {}) {
+  if (!today) return [];
+  const since = isoDaysBefore(today, days) + 'T00:00:00.000Z';
+  const { results = [] } = await db.prepare(
+    `SELECT c.order_id, c.occurred_at, o.customer_name, o.phone
+       FROM communication_events c
+       JOIN orders o ON o.id = c.order_id
+      WHERE c.type = ? AND c.status = 'SENT' AND c.occurred_at >= ?
+        AND o.archived_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM communication_events x
+                         WHERE x.order_id = c.order_id
+                           AND x.type IN (${OUTCOME_TYPES.map(() => '?').join(',')}))
+      GROUP BY c.order_id
+      ORDER BY c.occurred_at DESC`
+  ).bind(FOLLOW_UP_SENT, since, ...OUTCOME_TYPES).all().catch(() => ({ results: [] }));
+  return results.map((r) => ({
+    order_id: r.order_id, customer_name: r.customer_name, phone: r.phone,
+    sent_at: r.occurred_at
+  }));
+}
+
+/* THE ONE CARD'S WORDS. Deliberately a count and a date, because that is the whole decision:
+   how many people are waiting, and how late the worst one is. */
+export function queueTitle(count) {
+  if (!count) return 'No customer follow-ups waiting';
+  return count === 1 ? '1 customer follow-up waiting'
+                     : count + ' customer follow-ups waiting';
+}
+
+export function queueDetail(q) {
+  if (!q || !q.count) return 'Nobody is owed a check-in.';
+  const bits = [];
+  if (q.issue_count) {
+    bits.push(q.issue_count === 1
+      ? '1 had a problem HSF fixed — they come first'
+      : q.issue_count + ' had problems HSF fixed — they come first');
+  }
+  if (q.new_count) bits.push(q.new_count + ' from the last couple of days');
+  if (q.backlog_count) {
+    bits.push(q.backlog_count + ' older, back to ' + (q.oldest_date || 'earlier'));
+  }
+  return bits.join(' · ') + '. HSF does not send these — you do.';
 }
 
 /* FOLLOW-UPS THAT NO LONGER NEED DOING.

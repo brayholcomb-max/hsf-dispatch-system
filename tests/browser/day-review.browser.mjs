@@ -42,7 +42,19 @@ const lit = (s) => "'" + String(s).replace(/'/g, "''") + "'";
 /* A real delivered day, moved into the past — same fixture shape as the backend suite. */
 const [DAY] = await emptyDays((p) => call(p).then((r) => r.data), { seed: 6320, count: 1 });
 const stamp = String(Date.now()).slice(-6);
-const PAST = new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10);
+/* TWO DAYS BACK IN GEORGIA, NOT IN UTC.
+ *
+ * `Date.now() - 2 days` is computed in UTC, and between about 8pm and midnight Eastern the UTC
+ * date is already tomorrow — so this "two days ago" was really business-YESTERDAY, and a suite
+ * that legitimately settled yesterday made this one's card impossible to raise. The server's
+ * own business date is the only correct starting point. */
+const BUSINESS_TODAY = (await call('/api/operator/today')).data.date ||
+  new Date().toISOString().slice(0, 10);
+const PAST = (() => {
+  const d = new Date(BUSINESS_TODAY + 'T00:00:00.000Z');
+  d.setUTCDate(d.getUTCDate() - 2);
+  return d.toISOString().slice(0, 10);
+})();
 
 const drv = await call('/api/operator/drivers', { body: { display_name: 'ZZ DayRev ' + stamp,
   phone: '(555) 026-' + String(Math.floor(Math.random() * 9000) + 1000),

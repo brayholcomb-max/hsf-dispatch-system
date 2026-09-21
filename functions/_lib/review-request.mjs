@@ -72,7 +72,13 @@ export async function reviewRequestFor(db, order, { senderName = 'Bray' } = {}) 
      who never said a word about how they felt. */
   const openRecovery = await db.prepare(
     `SELECT id FROM service_recovery
-      WHERE original_order_id = ? AND status NOT IN ('FULFILLED', 'CANCELED', 'RESOLVED')
+      /* THE SPELLING IS THE BUG (found P5B, 2026-09-20). The schema's CHECK constraint writes
+         CANCELLED with two Ls; this list had one, so a cancelled make-good matched none of
+         these values and went on counting as OPEN — permanently blocking that customer's
+         review ask and their follow-up, for an issue that had been called off. Both spellings
+         are listed now: the schema's, and the one a future migration might use. */
+      WHERE original_order_id = ?
+        AND status NOT IN ('FULFILLED', 'CANCELLED', 'CANCELED', 'RESOLVED')
       LIMIT 1`).bind(order.id).first().catch(() => null);
   if (openRecovery) blockers.push('OPEN_SERVICE_ISSUE');
 

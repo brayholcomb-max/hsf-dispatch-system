@@ -46,7 +46,18 @@ const lit = (s) => "'" + String(s).replace(/'/g, "''") + "'";
 /* A delivery that really happened, moved to yesterday so the check-in is owed today. */
 const [DAY] = await emptyDays((p) => call(p).then((r) => r.data), { seed: 6720, count: 1 });
 const stamp = String(Date.now()).slice(-6);
-const YESTERDAY = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+/* YESTERDAY IN GEORGIA, NOT IN UTC.
+ *
+ * Between about 8pm and midnight Eastern the browser's UTC date is already tomorrow, so
+ * `Date.now() - 86400000` produces a date the server still calls TODAY — and the follow-up
+ * comes back TOO_SOON. HSF has been bitten by this in dev-seed before. The server's own
+ * business date is the only correct starting point. */
+const BUSINESS_TODAY = (await call('/api/operator/comms?follow_ups=1')).data.today;
+const YESTERDAY = (() => {
+  const d = new Date(BUSINESS_TODAY + 'T00:00:00.000Z');
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+})();
 
 const drv = await call('/api/operator/drivers', { body: { display_name: 'Bowmanzz Followdriver ' + stamp,
   phone: '(555) 032-' + String(Math.floor(Math.random() * 9000) + 1000),
@@ -104,20 +115,24 @@ await js(`(function(){var pc=document.getElementById('pinCard');
   return 1;})()`);
 ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 60000));
 
-/* THE CARD ON TODAY. The owner's ask was that this appear on its own, the day after. */
-ok('a check-in card is waiting on TODAY',
-   await waitFor(`document.querySelector('[data-act="followup-copy"]')`, 40000));
+/* THE CARD ON TODAY (reshaped by P5B, 2026-09-20).
+ *
+ * P5A put one card here per delivery, which this suite asserted. P5B replaced that with ONE
+ * card for the whole category, because twelve of them on a real morning took TODAY from about
+ * 31 items to 43. The check-in itself did not change — it moved behind one door. */
+ok('a follow-up card is waiting on TODAY',
+   await waitFor(`document.querySelector('[data-act="followup-queue"]')`, 40000));
 /* TODAY collapses everything past the first card behind "N more". Open it, or the card under
    test is present in the DOM and invisible to the person the screen is for. */
 await js(`(function(){
-  var d=document.querySelector('[data-act="followup-copy"]');
+  var d=document.querySelector('[data-act="followup-queue"]');
   var det=d&&d.closest('details'); if(det)det.open=true;
   var more=document.querySelector('[data-act="needs-more"], .needs-more');
   if(more&&more.click)more.click();
   return 1;})()`);
 await wait(600);
 ok('  and a person can actually see it, not just the DOM', await js(`(function(){
-  var b=document.querySelector('[data-act="followup-copy"]');
+  var b=document.querySelector('[data-act="followup-queue"]');
   if(!b) return false;
   var r=b.getBoundingClientRect();
   return r.width > 0 && r.height > 0;})()`));
@@ -126,7 +141,7 @@ ok('  and a person can actually see it, not just the DOM', await js(`(function()
      Naming a class here is what broke this twice: a guessed `.card` walks past the row and
      reads a NEIGHBOURING card's words, which is how a test passes on somebody else's text. */
   const words = await js(`(function(){
-    var b=document.querySelector('[data-act="followup-copy"]');
+    var b=document.querySelector('[data-act="followup-queue"]');
     if(!b) return '';
     var n=b.parentElement;
     for(var i=0;i<6&&n;i++){
@@ -135,11 +150,18 @@ ok('  and a person can actually see it, not just the DOM', await js(`(function()
       n=n.parentElement;
     }
     return n?(n.innerText||''):'';})()`);
-  ok('  naming the customer, not a machine word',
-     /Jeffreyzz/.test(words) && !/CUSTOMER_FOLLOW_UP/.test(words), words.slice(0, 300));
-  ok('  and saying HSF does not send it', /does not send|you do/i.test(words), words.slice(0, 300));
+  ok('  counting who is waiting rather than listing them',
+     /customer follow-up(s)? waiting/.test(words), words.slice(0, 300));
+  ok('  and saying HSF does not send them', /does not send|you do/i.test(words), words.slice(0, 300));
+  ok('  never showing a machine word', !/CUSTOMER_FOLLOW_UP/.test(words), words.slice(0, 300));
 }
 await chrome.screenshot('follow-up-today-390');
+
+/* ONE TAP TO THE LIST, and this customer is in it by name. */
+await js(`document.querySelector('[data-act="followup-queue"]').click()`);
+ok('one tap opens the queue', await waitFor(`document.querySelectorAll('[data-followup]').length > 0`, 20000));
+ok('  with this customer in it by name',
+   await js(`/Jeffreyzz/.test((document.getElementById('sheetBody')||{}).innerText||'')`));
 
 /* THE TAP. This is the assertion the review-ask suite was missing: the clipboard write is
    captured, so the handler has to actually run and hand it the right words. */
@@ -149,7 +171,7 @@ await js(`(function(){
     value:{writeText:function(t){window.__copied.push(t);return Promise.resolve();}}});}catch(e){
     window.__copyPatchFailed=String(e);}
   return 1;})()`);
-await js(`document.querySelector('[data-act="followup-copy"]').click()`);
+await js(`document.querySelector('[data-followup="' + ${JSON.stringify(orderId)} + '"] [data-act="followup-copy"]').click()`);
 await wait(1500);
 {
   const copied = await js(`(window.__copied||[])[0]||''`);
@@ -178,45 +200,14 @@ await wait(2500);
   ok('  and nobody is asked twice', d.data.follow_up.eligible === false &&
      d.data.follow_up.blockers.includes('ALREADY_SENT'), d.data.follow_up);
 }
-ok('the card leaves TODAY once it is done',
-   await waitFor(`!document.querySelector('[data-act="followup-copy"]')`, 20000));
+ok('the row leaves the queue once it is done',
+   await waitFor(`!document.querySelector('[data-followup=' + JSON.stringify(${JSON.stringify(orderId)}) + ']')`, 20000));
 
-/* WHAT THEY SAID BACK. */
-await js(`(function(){
-  var b=document.createElement('button');
-  b.setAttribute('data-act','order-edit');
-  b.setAttribute('data-id',${JSON.stringify(orderId)});
-  document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
-ok('the order sheet offers the three answers',
-   await waitFor(`document.querySelectorAll('[data-act="followup-outcome"]').length === 3`, 20000));
-{
-  const labels = await js(`Array.prototype.map.call(
-    document.querySelectorAll('[data-act="followup-outcome"]'), function(b){return b.textContent;}).join('|')`);
-  ok('  including no reply, which is not a failure', /NO REPLY/.test(labels), labels);
-  await chrome.screenshot('follow-up-outcome-390');
-  await js(`document.querySelector('[data-act="followup-outcome"][data-outcome="PROBLEM"]').click()`);
-  await wait(2500);
-  const d = await call('/api/operator/orders/' + orderId);
-  ok('a problem is recorded on the order', d.data.follow_up.outcome === 'FOLLOW_UP_PROBLEM',
-     d.data.follow_up);
-  /* AND IT GOES WHERE PROBLEMS GO. Not a new kind of task with no way to close it — the
-     PROBLEMS screen, which already has a resolve path, a severity and somewhere to read it. */
-  const probs = await call('/api/operator/problems');
-  const mine = (probs.data.problems || probs.data.exceptions || [])
-    .filter((p) => p.order_id === orderId);
-  ok('  and it becomes a problem somebody can actually resolve',
-     mine.length === 1 && mine[0].resolved === 0, mine);
-  ok('  saying who said it and that they said it on the check-in',
-     /Jeffreyzz/.test(mine[0].message || '') && /checked in with/i.test(mine[0].message || ''),
-     mine[0] && mine[0].message);
-  /* Resolved here so the next suite's screen is not carrying this one's fixture. */
-  await call('/api/operator/problems', { body: { exception_id: mine[0].id, action: 'RESOLVE',
-    note: 'Fixture cleanup — browser/customer-follow-up' } });
-}
-
-/* The review ask's own copy button — the one that would have thrown. The sheet closes itself
-   when an outcome is recorded (that is deliberate: the answer is given and the sheet is done),
-   so it is reopened here. */
+/* THE REVIEW ASK'S OWN COPY BUTTON — the one that would have thrown.
+ *
+ * Checked BEFORE any outcome is recorded, because a reported problem correctly pauses the
+ * review ask: asking afterwards would be testing the paused state and calling it a missing
+ * button. */
 {
   await js(`(function(){
     var b=document.createElement('button');
@@ -246,11 +237,49 @@ ok('the order sheet offers the three answers',
  * was the thing telling the truth about somebody else's screen. So it settles its own day. */
 await call('/api/operator/day-review', { body: { date: YESTERDAY, confirm: true } });
 {
-  const left = await call('/api/operator/today?date=' + new Date().toISOString().slice(0, 10));
+  const left = await call('/api/operator/today?date=' + BUSINESS_TODAY);
   ok('and the day this suite invented does not follow it around',
      !((left.data.needs_you || []).some((n) => n.obligation_type === 'DAY_REVIEW' &&
        n.entity_id === YESTERDAY)),
      (left.data.needs_you || []).filter((n) => n.obligation_type === 'DAY_REVIEW').map((n) => n.entity_id));
+}
+
+/* WHAT THEY SAID BACK. */
+await js(`(function(){
+  var b=document.createElement('button');
+  b.setAttribute('data-act','order-edit');
+  b.setAttribute('data-id',${JSON.stringify(orderId)});
+  document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
+ok('the order sheet offers the three answers',
+   await waitFor(`document.querySelectorAll('[data-act="followup-outcome"]').length === 3`, 20000));
+{
+  const labels = await js(`Array.prototype.map.call(
+    document.querySelectorAll('[data-act="followup-outcome"]'), function(b){return b.textContent;}).join('|')`);
+  ok('  including no reply, which is not a failure', /NO REPLY/.test(labels), labels);
+  await chrome.screenshot('follow-up-outcome-390');
+  await js(`document.querySelector('[data-act="followup-outcome"][data-outcome="PROBLEM"]').click()`);
+  await wait(2500);
+  const d = await call('/api/operator/orders/' + orderId);
+  ok('a problem is recorded on the order', d.data.follow_up.outcome === 'FOLLOW_UP_PROBLEM',
+     d.data.follow_up);
+  /* AND IT BECOMES SOMETHING HSF OWES THEM (changed by P5B, 2026-09-20).
+   *
+   * P5A opened an `exceptions` row — better than the ISSUE obligation it replaced, but still
+   * only a note on a screen. P5B moved it to `service_recovery`, the table that actually means
+   * "HSF owes this customer something": it has a resolution state, money treatment that starts
+   * UNRESOLVED, and it is what pauses the review ask. */
+  const back = await call('/api/operator/back-office');
+  const rows = (back.data && back.data.service_recovery) || [];
+  const mine = rows.filter((r) => /problem/i.test(r.reason || ''));
+  ok('  and it becomes a service recovery somebody can actually resolve', mine.length >= 1,
+     { open: back.data && back.data.service_recovery_open, rows: rows.slice(0, 3) });
+  ok('    left OPEN, with the money deliberately undecided',
+     mine.every((r) => r.status === 'OPEN' && r.pricing_treatment === 'UNRESOLVED'), mine);
+  ok('    and it pauses that customer\u2019s review ask', await (async () => {
+    const d2 = await call('/api/operator/orders/' + orderId);
+    return d2.data.review_request.eligible === false &&
+           d2.data.review_request.blockers.includes('OPEN_SERVICE_ISSUE');
+  })());
 }
 
 await chrome.close();

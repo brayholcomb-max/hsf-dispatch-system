@@ -20,7 +20,7 @@
 import { newId, nowIso } from './db.mjs';
 import { businessToday, businessDayRange } from './business-date.mjs';
 import { daysNeedingReview, dayReviewTitle } from './day-review.mjs';
-import { followUpsDue, followUpsSettled, followUpTitle } from './customer-follow-up.mjs';
+import { followUpQueue, followUpsSettled, queueTitle, queueDetail } from './customer-follow-up.mjs';
 
 export const TYPES = [
   'ACKNOWLEDGE', 'DAY_BEFORE', 'APPROVE_ROUTE', 'REAPPROVE',
@@ -595,31 +595,40 @@ export async function deriveObligations(db, { date = null } = {}) {
     }
   } catch { /* A review that cannot be derived must never take TODAY down with it. */ }
 
-  /* ---- CUSTOMER_FOLLOW_UP: the day after a delivery (P5A, 2026-09-20) ----
+  /* ---- CUSTOMER_FOLLOW_UP: one queue, not one card per customer (P5A, reshaped P5B) ----
    *
-   * One per delivery that actually happened, from the day after until the window runs out.
-   * Derived on every TODAY load for the same reason DAY_REVIEW is: a cron that did not fire,
-   * a phone that was off, or three days nobody opened the app must not turn into customers who
-   * never heard from anybody.
+   * P5A raised ONE OBLIGATION PER DELIVERY. On its first production load that was twelve cards
+   * and TODAY went from about 31 items to 43 — every card legitimate, and the screen still
+   * wrong. A list where routine courtesy outnumbers money, staffing and promises at risk stops
+   * being a list of what needs doing, and the owner said so.
    *
-   * AND IT CLOSES ITSELF. P1's report was stale customer-message tasks that sat for ever. A
-   * follow-up about a delivery three weeks ago is not a task anybody is going to do, so past
-   * the window it is discharged rather than left in the list making the list less believable.
-   * `followUpFor` is what decides eligibility — this only raises and closes. */
+   * So the category gets ONE obligation, keyed on a constant rather than an order. The
+   * individual follow-ups are still separate records underneath — `followUpQueue` derives them
+   * on demand, nothing was merged away, and opening the card shows all of them in the order
+   * that puts a customer HSF has already had to fix ahead of nine routine check-ins.
+   *
+   * Still derived on every TODAY load, for the same reason as before: a cron that did not fire
+   * or three days nobody opened the app must not turn into customers who never heard from
+   * anybody. And still NORMAL, so it never competes with a promise at risk or missing money,
+   * and is never notified.
+   */
   try {
-    const due = await followUpsDue(db, { today });
-    for (const f of due) {
+    const q = await followUpQueue(db, { today });
+    if (q.count) {
       pending.push({
-        type: 'CUSTOMER_FOLLOW_UP', entityType: 'order', entityId: f.order_id,
+        type: 'CUSTOMER_FOLLOW_UP', entityType: 'follow_up_queue', entityId: 'QUEUE',
         urgency: 'NORMAL',
-        summary: followUpTitle(f.customer_name),
-        detail: 'Delivered ' + (f.delivered_date || 'recently') +
-          (f.delivered_by && f.delivered_by.driver_name
-            ? ' by ' + f.delivered_by.driver_name : '') +
-          '. The words are ready to copy — HSF does not send it.'
+        summary: queueTitle(q.count),
+        detail: queueDetail(q)
       });
+    } else {
+      closing.push({ type: 'CUSTOMER_FOLLOW_UP', entityType: 'follow_up_queue', entityId: 'QUEUE' });
     }
-    for (const orderId of await followUpsSettled(db, { today, dueOrderIds: due.map((f) => f.order_id) })) {
+    /* P5A raised one per ORDER. Those rows still exist on production and nothing else would
+       ever close them, so every open per-order follow-up is discharged here — the queue card
+       now carries all of them, and a card nothing can close is what P1 was about. */
+    for (const orderId of await followUpsSettled(db, { today, dueOrderIds: [] })) {
+      if (orderId === 'QUEUE') continue;
       closing.push({ type: 'CUSTOMER_FOLLOW_UP', entityType: 'order', entityId: orderId });
     }
   } catch { /* Same rule: a follow-up that cannot be derived must not take TODAY down. */ }

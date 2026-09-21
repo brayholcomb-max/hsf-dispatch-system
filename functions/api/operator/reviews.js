@@ -17,6 +17,8 @@ import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../_l
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { normalizeName } from '../../_lib/canonical.mjs';
+import { attributionAudit, auditWords, matchTier, tierWords, bonusDecision }
+  from '../../_lib/review-attribution.mjs';
 
 const BONUS_CENTS = 500;
 
@@ -149,9 +151,27 @@ export const onRequestGet = handler(async (context) => {
   } catch { matchTotal = null; }
   const truncated = matchTotal !== null && matchTotal > results.length;
 
+  /* WHAT CAN EVER PAY ANYBODY (P5B).
+   *
+   * The owner asked how many of these reviews can be attributed to a driver. The answer on
+   * 2026-09-20 was none, and the reason was not a matching failure: no review in the dataset
+   * carries a star rating, and the rating IS the business rule. A screen that reports "0
+   * bonuses" without that sentence is indistinguishable from a broken screen, so the audit and
+   * its words are returned together. */
+  let attribution = null;
+  try {
+    attribution = await attributionAudit(db);
+    attribution.words = auditWords(attribution);
+  } catch { attribution = null; }
+
   return ok({
     status,
-    matches: results.map((r) => ({ ...r, evidence: safeParse(r.evidence_json) })),
+    attribution,
+    matches: results.map((r) => ({
+      ...r, evidence: safeParse(r.evidence_json),
+      /* Per row, so the list can say why this one is not paying anybody. */
+      tier: matchTier(r), tier_words: tierWords(matchTier(r))
+    })),
     showing: results.length,
     total_matching: matchTotal,
     truncated,

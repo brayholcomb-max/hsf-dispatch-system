@@ -1632,16 +1632,17 @@
             'data-id="drivers">OPEN DRIVERS &amp; TRUCKS</button>' +
         '</div>';
     } else if (nx.obligation_type === 'CUSTOMER_FOLLOW_UP') {
-      /* THE DAY AFTER A DELIVERY (P5A, 2026-09-20). The owner asked that every completed
-         delivery get a check-in the next day. COPY is the primary action because the whole
-         task is "somebody sends this from their own phone" — HSF has never sent a customer
-         message on its own and this does not start. Recording the send is a separate,
-         deliberate confirmation, so a copied-but-never-sent message never counts as sent. */
+      /* ONE CARD FOR THE WHOLE CATEGORY (P5A card, reshaped P5B, 2026-09-20).
+       *
+       * P5A put one card here per delivery. Its first production load raised twelve and took
+       * TODAY from about 31 items to 43 — every card legitimate, and the screen still wrong: a
+       * list where routine courtesy outnumbers money, staffing and promises at risk stops being
+       * a list of what needs doing. The individual follow-ups did not go away; they moved
+       * behind one door, in an order that puts a customer HSF has already had to fix ahead of
+       * nine routine check-ins. */
       actions = '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--primary" data-act="followup-copy" ' +
-            'data-id="' + esc(nx.entity_id) + '">COPY THE MESSAGE</button>' +
-          '<button type="button" class="btn btn--quiet btn--sm" data-act="order-edit" ' +
-            'data-id="' + esc(nx.entity_id) + '">OPEN THE ORDER</button>' +
+          '<button type="button" class="btn btn--primary" data-act="followup-queue">' +
+            'REVIEW FOLLOW-UPS</button>' +
         '</div>';
     } else if (nx.obligation_type === 'DAY_REVIEW') {
       /* THE DAY-AFTER REVIEW (P1, 2026-09-20). The owner finished a Saturday, opened this screen
@@ -2218,6 +2219,176 @@
     if (b.indexOf('NOT_DELIVERED_YET') !== -1) return 'after it has been delivered';
     if (b.indexOf('ARCHIVED') !== -1) return 'this order is archived';
     return 'not available for this one';
+  }
+
+  /* COPYING IS NOT SENDING, AND NEITHER IS OPENING A DRAFT.
+   *
+   * Both COPY and TEXT end here, because both of them hand the words to a person and neither is
+   * evidence that a customer heard anything. HSF records FOLLOW_UP_SENT only when somebody says
+   * it went out — which is the thing that stops a customer being asked twice. */
+  function followUpConfirmSend(orderId, text) {
+    openConfirm({
+      title: 'Did you send it?',
+      body: 'Send it from your own phone, then say so here — that is what stops this customer ' +
+        'being asked twice.',
+      confirmLabel: 'YES, I SENT IT'
+    }, function () {
+      return api('/operator/comms', { method: 'POST', body: {
+        order_id: orderId, type: 'FOLLOW_UP_SENT', body_text: text,
+        confirm_sent: true, channel: 'SMS' } })
+        .then(function () {
+          toast('Recorded — thank you');
+          /* Straight back to the list, minus the one just done. */
+          if (document.getElementById('opSheet')) loadFollowUpQueue();
+          if (state.screen === 'today') renderToday();
+        })
+        .catch(function (err) { toast('Could not record that: ' + err.message); });
+    });
+  }
+
+  /* THE FOLLOW-UP QUEUE (P5B, 2026-09-20).
+   *
+   * One door, opened from one TODAY card, behind which Lyle works down a list. The whole design
+   * goal is that he opens HSF, sees "12 follow-ups", taps once, and sends through them — without
+   * hunting orders, remembering who delivered, copying names or rewriting messages.
+   *
+   * Each row carries the three things a decision needs — who, when, and who delivered it — and
+   * then the message itself, already written. The primary action is TEXT, which hands the phone
+   * its own Messages app with the words and the number filled in; HSF still sends nothing.
+   */
+  function followUpQueueSheet() {
+    openSheet({
+      title: 'Customer follow-ups',
+      subtitle: 'HSF does not send these — you do.',
+      okLabel: null, cancelLabel: 'Done', staticActions: true,
+      body: '<p class="empty">Loading…</p>'
+    });
+    loadFollowUpQueue();
+  }
+
+  function loadFollowUpQueue() {
+    api('/operator/comms?follow_ups=1').then(function (d) {
+      var box = document.getElementById('sheetBody');
+      if (!box) return;
+      var items = d.follow_ups || [];
+      if (!items.length) {
+        box.innerHTML = '<p class="empty">Nobody is owed a check-in right now.</p>' +
+          followUpAwaitingBlock(d);
+        return;
+      }
+      /* THE COUNTS FIRST, so he knows the shape of the job before the first row. */
+      box.innerHTML =
+        '<div class="note-inline"><strong>' + esc(followUpCountWords(d)) + '</strong>' +
+          (d.oldest_date ? '<br><span class="sub">Oldest: ' + esc(d.oldest_date) + '</span>' : '') +
+        '</div>' +
+        items.map(followUpRow).join('') +
+        followUpAwaitingBlock(d);
+      fitFollowUpMessages();
+      watchFollowUpMessages();
+    }).catch(function (e) {
+      var box = document.getElementById('sheetBody');
+      if (box) box.innerHTML = '<p class="err">Could not load these: ' + esc(e.message) + '</p>';
+    });
+  }
+
+  /* SHOW THE WHOLE MESSAGE.
+   *
+   * A fixed `rows` clipped the longer backlog wording mid-sentence, so the person about to send
+   * something to a customer could not read all of it without scrolling a box inside a sheet.
+   * Each one is grown to its own content instead. It stays a textarea rather than becoming a
+   * paragraph so the words can still be selected and copied by hand on a browser that refuses
+   * the clipboard API. */
+  function fitFollowUpMessages() {
+    var boxes = document.querySelectorAll('.fu-msg');
+    for (var i = 0; i < boxes.length; i++) {
+      var b = boxes[i];
+      b.style.height = 'auto';
+      b.style.height = (b.scrollHeight + 2) + 'px';
+    }
+  }
+
+  /* AND AGAIN WHENEVER THE SHAPE CHANGES.
+   *
+   * A height measured at one width is wrong at another: the same message wraps to more lines on
+   * a narrower phone, and the box kept its old height and clipped the last line. Rotation does
+   * it, and so does turning up the phone's text size — which is the case that matters most,
+   * because the person most likely to need bigger text is the one this screen was built for.
+   *
+   * A `resize` listener alone is not enough: a text-size change reflows the page without
+   * necessarily resizing the window. A ResizeObserver on the sheet body fires for BOTH, because
+   * it watches the layout rather than guessing at its causes. The listener stays as the fallback
+   * for anything without the observer. */
+  var fuObserver = null;
+  function watchFollowUpMessages() {
+    if (typeof ResizeObserver !== 'function') return;
+    var body = document.getElementById('sheetBody');
+    if (!body) return;
+    if (fuObserver) fuObserver.disconnect();
+    var fitting = false;
+    fuObserver = new ResizeObserver(function () {
+      /* The fit changes the body's height, which would call this again for ever. */
+      if (fitting) return;
+      fitting = true;
+      fitFollowUpMessages();
+      setTimeout(function () { fitting = false; }, 0);
+    });
+    fuObserver.observe(body);
+  }
+
+  window.addEventListener('resize', function () {
+    if (document.querySelector('.fu-msg')) fitFollowUpMessages();
+  });
+
+  function followUpCountWords(d) {
+    var n = d.count || 0;
+    return n === 1 ? '1 customer is owed a check-in'
+                   : n + ' customers are owed a check-in';
+  }
+
+  /* SENT, AND WAITING ON AN ANSWER.
+   *
+   * Without this, recording what a customer said back means finding their order — which is
+   * exactly the hunting this screen exists to remove. It is deliberately below the list of
+   * people still owed a message, because sending is the job and answering is the follow-on. */
+  function followUpAwaitingBlock(d) {
+    var rows = (d && d.awaiting_reply) || [];
+    if (!rows.length) return '';
+    return '<h3 class="sub" style="margin-top:18px">Sent — what did they say?</h3>' +
+      rows.map(function (a) {
+        return '<div class="rowcard">' +
+          '<strong>' + esc(a.customer_name || 'Customer') + '</strong>' +
+          '<br><span class="sub">Checked in ' + esc(niceStamp(a.sent_at)) + '</span>' +
+          '<div class="rowcard-actions">' +
+            outcomeBtn(a.order_id, 'ALL_GOOD', 'ALL GOOD') +
+            outcomeBtn(a.order_id, 'PROBLEM', 'A PROBLEM') +
+            outcomeBtn(a.order_id, 'NO_REPLY', 'NO REPLY') +
+          '</div>' +
+        '</div>';
+      }).join('');
+  }
+
+  /* One row. Deliberately not a form: the decisions are send, skip, or say what came back. */
+  function followUpRow(f) {
+    var w = f.delivered_by_words || null;
+    var who = w ? (w.label + ': ' + w.value) : 'Not recorded';
+    return '<div class="rowcard" data-followup="' + esc(f.order_id) + '">' +
+      '<strong>' + esc(f.customer_name || 'Customer') + '</strong>' +
+      (f.band === 'OPEN_ISSUE'
+        ? '<br><span class="sub"><strong>HSF had to fix something for them.</strong></span>' : '') +
+      '<br><span class="sub">' + esc(f.delivered_words || '') + '</span>' +
+      '<br><span class="sub">' + esc(who) + '</span>' +
+      '<textarea class="fu-msg" rows="5" readonly>' + esc(f.text || '') + '</textarea>' +
+      '<div class="rowcard-actions">' +
+        (f.phone
+          ? '<button type="button" class="btn btn--primary" data-act="followup-text" ' +
+              'data-id="' + esc(f.order_id) + '">TEXT</button>'
+          : '') +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="followup-copy" ' +
+          'data-id="' + esc(f.order_id) + '">COPY</button>' +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="followup-skip" ' +
+          'data-id="' + esc(f.order_id) + '">SKIP</button>' +
+      '</div>' +
+    '</div>';
   }
 
   /* One button per outcome, because the three answers are equally ordinary — a quiet row of
@@ -5888,6 +6059,49 @@
         toast('Review request copied — send it yourself');
       }).catch(function (e) { toast('Could not copy that: ' + e.message); });
     }
+    if (act === 'followup-queue') return followUpQueueSheet();
+
+    if (act === 'followup-text') {
+      /* HANDS THE PHONE ITS OWN MESSAGES APP, with the number and the words already in it.
+       *
+       * This is as close to sending as HSF goes, and it is deliberately not sending: the
+       * message opens in a draft that a person reads and presses send on. So it CANNOT record
+       * anything as sent by itself — opening a draft is not evidence a customer heard from
+       * anybody, and the confirmation is a separate, deliberate tap. */
+      return api('/operator/orders/' + encodeURIComponent(id)).then(function (d) {
+        var f = d && d.follow_up;
+        var phone = d && d.order && d.order.phone;
+        if (!f || !f.text) { toast('No follow-up for this one'); return; }
+        if (phone) {
+          var sep = /iPhone|iPad|Macintosh/.test(navigator.userAgent) ? '&' : '?';
+          window.location.href = 'sms:' + String(phone).replace(/[^0-9+]/g, '') +
+            sep + 'body=' + encodeURIComponent(f.text);
+        } else {
+          copyText(f.text, 'No number on file — copied instead');
+        }
+        followUpConfirmSend(id, f.text);
+      }).catch(function (e) { toast('Could not open that: ' + e.message); });
+    }
+
+    if (act === 'followup-skip') {
+      /* SKIPPING IS A DECISION SOMEBODY MAKES, AND IT IS KEPT AS ONE. The reason is required:
+         a skip with no reason is indistinguishable from a bug, and the owner's instruction was
+         that nothing in the backlog gets cleared silently. */
+      return openSheet({
+        title: 'Skip this follow-up?',
+        subtitle: 'It stays on the record with your reason. Nothing is deleted.',
+        okLabel: 'SKIP IT', focus: '#fuSkipWhy',
+        body: fieldHtml('fuSkipWhy', 'Why are you skipping it?', '', { textarea: true, rows: 3 }),
+        onSave: function () {
+          var why = val('fuSkipWhy');
+          if (!why) { toast('A reason is required'); return Promise.reject(new Error('reason required')); }
+          return api('/operator/comms', { method: 'POST',
+            body: { order_id: id, skip: true, reason: why } })
+            .then(function () { toast('Skipped — the reason is on the record'); followUpQueueSheet(); });
+        }
+      });
+    }
+
     if (act === 'followup-copy') {
       /* Copy, then ASK. The two are separate on purpose: copying is not sending, and a
          follow-up recorded as sent because somebody tapped a button is exactly the kind of
@@ -5896,24 +6110,14 @@
         var f = d && d.follow_up;
         if (!f || !f.text) { toast('No follow-up for this one'); return; }
         copyText(f.text);
-        openConfirm({
-          title: 'Did you send it?',
-          body: 'The message is on your clipboard. Send it from your own phone, then say so ' +
-            'here — that is what stops this customer being asked twice.',
-          confirmLabel: 'YES, I SENT IT'
-        }, function () {
-          return api('/operator/comms', { method: 'POST', body: {
-            order_id: id, type: 'FOLLOW_UP_SENT', body_text: f.text,
-            confirm_sent: true, channel: 'SMS' } })
-            .then(function () { toast('Recorded — thank you'); (state.screen === 'today' ? renderToday() : null); })
-            .catch(function (err) { toast('Could not record that: ' + err.message); });
-        });
+        followUpConfirmSend(id, f.text);
       }).catch(function (e) { toast('Could not copy that: ' + e.message); });
     }
     if (act === 'followup-outcome') {
-      /* WHAT THE CUSTOMER SAID BACK. A problem raises an ISSUE rather than quietly creating a
-         make-good: what HSF owes somebody is a decision a person makes, and the app's job is
-         only to make sure it is not forgotten in the meantime. */
+      /* WHAT THE CUSTOMER SAID BACK. A problem opens a SERVICE RECOVERY — the record that
+         means HSF owes this customer something — with its money treatment UNRESOLVED, because
+         what HSF owes them is a decision a person makes. It is also what pauses the review ask,
+         so "fix it before you ask them for anything" runs off the record somebody resolves. */
       var outcome = t.getAttribute('data-outcome') || '';
       return api('/operator/comms', { method: 'POST',
         body: { order_id: id, outcome: outcome } })
@@ -5921,7 +6125,12 @@
           toast(outcome === 'PROBLEM'
             ? 'Recorded — it is on the list as something to fix'
             : 'Recorded');
-          closeSheet(); (state.screen === 'today' ? renderToday() : null);
+          /* Stay where the work is: from the queue, reload the queue; from an order sheet,
+             close it, because the question that sheet was asking has been answered. */
+          if (document.getElementById('opSheet') && document.querySelector('[data-followup], h3.sub')) {
+            loadFollowUpQueue();
+          } else { closeSheet(); }
+          if (state.screen === 'today') renderToday();
         })
         .catch(function (err) { toast('Could not record that: ' + err.message); });
     }
@@ -9719,9 +9928,35 @@
     }).catch(function (err) { toast('Failed: ' + err.message); });
   }
 
+  function tierShort(tier) {
+    if (tier === 'CONFIDENT') return 'Confident';
+    if (tier === 'POSSIBLE') return 'Possible';
+    return 'Unmatched';
+  }
+
+  /* One line: how many of these could ever become somebody's $5. */
+  function attributionHeadline(a) {
+    if (!a || !a.reviews) return 'No reviews imported yet';
+    if (!a.bonus_eligible) return 'No review can be credited to a driver yet';
+    return a.bonus_eligible === 1 ? '1 review is ready to credit a driver'
+                                  : a.bonus_eligible + ' reviews are ready to credit a driver';
+  }
+
   function loadReviews() {
     api('/operator/reviews').then(function (d) {
       el('revBody').innerHTML =
+        /* WHAT CAN EVER PAY ANYBODY (P5B, 2026-09-20).
+         *
+         * The owner asked how many of these reviews can be attributed to a driver. On the day
+         * this was built the answer was none — and the reason was not a matching failure: not
+         * one of the 168 imported reviews carried a star rating, and the rating IS the rule.
+         * A screen reporting "0 credits" without that sentence is indistinguishable from a
+         * broken screen, so the reason is printed beside the number. */
+        (d.attribution
+          ? '<div class="note-inline"><strong>' + esc(attributionHeadline(d.attribution)) + '</strong>' +
+              '<br><span class="sub">' + esc(d.attribution.words || '') + '</span>' +
+            '</div>'
+          : '') +
         '<p class="sub">$5 is credited only for a confirmed five-star review matched to a completed delivery — never for asking. ' +
           'Earned so far: <strong>$' + (d.bonuses.earned_cents / 100).toFixed(2) + '</strong> across ' + d.bonuses.earned_count + ' credit(s).</p>' +
         '<label class="field"><span>Paste reviewer names (one per line: Name | rating | date)</span>' +
@@ -9739,7 +9974,10 @@
               return '<tr><td>' + esc(m.reviewer_name) + '</td><td>' + esc(m.rating || '—') + '</td>' +
                 '<td><span class="pill ' + (m.status === 'MATCHED' ? 'pill--assigned' : 'pill--warn') + '">' +
                   esc(plainWords(REVIEW_MATCH_WORDS, m.status)) + '</span>' +
-                  (m.confidence ? ' <span class="pill">' + esc(m.confidence) + '</span>' : '') + '</td>' +
+                  /* SHORT IN THE CELL, the full sentence in the headline above. A table on a
+                     390px phone has no room for an explanation, and `NO_CANDIDATE` — which was
+                     here before — is not one anyway. */
+                  (m.tier ? ' <span class="pill">' + esc(tierShort(m.tier)) + '</span>' : '') + '</td>' +
                 '<td>' + esc(m.driver_name || '—') + '</td>' +
                 '<td>' + (m.bonus_id ? '$' + ((m.amount_cents || 0) / 100).toFixed(2) : '—') + '</td></tr>';
             }).join('') + '</table>'

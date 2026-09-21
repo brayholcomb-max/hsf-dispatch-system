@@ -1593,3 +1593,29 @@ h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
   min-height: 2.75rem; display: flex; align-items: center; cursor: pointer;
   font-size: .9375rem; font-weight: 600; color: var(--muted, #6b7280);
 }
+
+/* =============================================================
+   THE FOLLOW-UP QUEUE (P5B, 2026-09-20).
+
+   One sheet, worked top to bottom. The message is shown in full rather than
+   truncated, because a person about to send something to a customer should be
+   able to read the whole of it first — and `readonly` rather than disabled so
+   it can still be selected and copied by hand on a browser where the clipboard
+   API is refused.
+   ============================================================= */
+.fu-msg {
+  width: 100%;
+  margin-top: 8px;
+  font: inherit;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  resize: vertical;
+  /* Grown to its content by `fitFollowUpMessages`; this is the floor if that never runs. */
+  min-height: 7.5em;
+  overflow: hidden;
+}

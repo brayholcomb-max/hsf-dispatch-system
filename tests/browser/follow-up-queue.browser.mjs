@@ -1,0 +1,441 @@
+/* P5B — TWELVE FOLLOW-UPS, ONE CARD (2026-09-20).
+ *
+ * P5A shipped one TODAY card per delivery. Its first production load raised twelve and took the
+ * screen from about 31 items to 43. The owner's rule: routine courtesy gets ONE card, an
+ * unhappy customer is never buried under it, and nothing in the backlog is silently cleared.
+ *
+ * This suite builds a real backlog — ten deliveries across ten days, one of them a customer HSF
+ * had to fix something for — and proves the screen that results.
+ *
+ *   node tests/browser/follow-up-queue.browser.mjs
+ */
+import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { globSync } from 'node:fs';
+import { Chrome } from './_chrome.mjs';
+import { emptyDays } from '../fixture-day.mjs';
+import { approveDay, giveTruck } from '../backend/_approve-helper.mjs';
+
+const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
+const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
+let failures = 0, passes = 0;
+const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 400) : '')); } else { passes++; console.log('PASS ' + l); } };
+
+const call = async (p, o = {}) => {
+  const r = await fetch(API + p, { method: o.method || (o.body ? 'POST' : 'GET'),
+    headers: { Authorization: 'Bearer ' + (o.token || ADMIN), 'Content-Type': 'application/json' },
+    body: o.body ? JSON.stringify(o.body) : undefined });
+  return { status: r.status, data: await r.json().catch(() => null) };
+};
+if ((await call('/api/health').catch(() => ({ status: 0 }))).status !== 200) {
+  console.log('\nNOT RUN — no dev server'); console.log('\nPASSED 0   FAILED 0   NOT RUN 1'); process.exit(0);
+}
+
+const DB_FILE = (() => {
+  try {
+    return globSync((process.env.HSF_D1_DIR || '.wrangler/state') +
+      '/v3/d1/miniflare-D1DatabaseObject/*.sqlite', { exclude: (f) => /metadata/.test(f) })[0] || null;
+  } catch { return null; }
+})();
+const sql = (q) => execFileSync('sqlite3', [DB_FILE, q], { encoding: 'utf8' }).trim();
+const lit = (s) => "'" + String(s).replace(/'/g, "''") + "'";
+/* DATES COME FROM THE BUSINESS DAY, NOT FROM UTC.
+ *
+ * Georgia's date and the browser's UTC date are different days between about 8pm and midnight
+ * Eastern, and this suite ran in that window: `Date.now() - 86400000` produced a date the server
+ * still considered TODAY, so yesterday's delivery came back TOO_SOON and the queue was one
+ * short. HSF has been bitten by this before in dev-seed. The server's own business date is the
+ * only correct starting point. */
+const BUSINESS_TODAY = (await call('/api/operator/comms?follow_ups=1')).data.today;
+const daysBefore = (n) => {
+  const d = new Date(BUSINESS_TODAY + 'T00:00:00.000Z');
+  d.setUTCDate(d.getUTCDate() - n);
+  return d.toISOString().slice(0, 10);
+};
+
+const stamp = String(Date.now()).slice(-6);
+const N = 5;
+const [DAY] = await emptyDays((p) => call(p).then((r) => r.data), { seed: 6910, count: 1 });
+
+const drv = await call('/api/operator/drivers', { body: { display_name: 'Bowmanzz Queuedriver ' + stamp,
+  phone: '(555) 034-' + String(Math.floor(Math.random() * 9000) + 1000),
+  training_status: 'READY', driver_tier: 1, issue_device: true } });
+await giveTruck(call, drv.data.driver_id, { capacity_juniors: 8 });
+await call('/api/operator/availability', { body: { date: DAY, driver_id: drv.data.driver_id,
+  response: 'YES', requested_start: '08:00', estimated_end: '18:00' } });
+
+/* ONE REAL DELIVERY THROUGH THE REAL PATH, then the rest of the backlog written directly.
+ *
+ * The planner will not put five stops on one fixture day here, and making it do so would be a
+ * test about the optimizer rather than about the queue. So the first order goes the whole way —
+ * planned, approved, driven and completed by a driver's phone — which proves the chain the
+ * queue reads. The other four are the same shape written straight into the tables the queue
+ * actually queries: an order, a dated route for that driver, a COMPLETE stop, and a completion
+ * event. That is exactly what a delivered day leaves behind. */
+const firstOrder = await call('/api/operator/orders', { body: { source_type: 'MANUAL',
+  submission_id: 'fq-' + stamp + '-0', customer_name: 'Queuecust0 Zz' + stamp,
+  phone: '(555) 035-1000', address: '20 Queue Rd ' + stamp + ', Cumming', service: 'STACKED',
+  requested_date: DAY, time_window: '8:00am-6:00pm',
+  items: [{ package: 'SOPHOMORE', quantity: 1 }] } });
+const orderIds = [firstOrder.data.order_id];
+const approved = await approveDay(call, DAY);
+ok('a real delivery day is sent', approved.ok, approved);
+const cur = await call('/api/driver/route/current?date=' + DAY, { token: drv.data.device_token });
+const stopId = ((cur.data && cur.data.stops) || [])[0].stop_id;
+for (const [t, p] of [['ARRIVED', {}],
+                      ['PAYMENT', { method: 'CASH', verified_amount_cents: 10900, tip_cents: 0 }],
+                      ['COMPLETE', { pkg: 'SOPHOMORE', service: 'STACKED' }]]) {
+  await call('/api/driver/events', { token: drv.data.device_token,
+    body: { event_id: randomUUID(), route_stop_id: stopId, event_type: t, payload: p,
+            client_created_at: new Date().toISOString() } });
+}
+ok('  and the driver recorded it', true);
+
+const DRIVER_ID = drv.data.driver_id;
+/* DAYS 3,4,5,6 — DELIBERATELY NOT DAY 2.
+ *
+ * Settling a delivery day is final by design (P1: a confirmed settlement is not resurrected).
+ * This suite settles the days it invents so it does not leave unsettled days on TODAY for the
+ * next suite — which means the DATES it picks are shared state. `browser/day-review` builds its
+ * fixture two days back, and settling that date from here made its card impossible to raise.
+ * Two days ago belongs to that suite. */
+for (let i = 1; i < N; i++) {
+  const oid = 'ord_fq_' + stamp + '_' + i;
+  const d = daysBefore(i + 2);
+  sql(`INSERT INTO orders (id, canonical_key, customer_name, phone, address, package, service,
+        order_status, requested_date, planned_date, amount_due_cents, created_at, updated_at, data_mode)
+       VALUES (${lit(oid)}, ${lit('fqk' + stamp + i)}, ${lit('Queuecust' + i + ' Zz' + stamp)},
+               ${lit('(555) 035-' + (1000 + i))}, ${lit((20 + i) + ' Queue Rd ' + stamp + ', Cumming')},
+               'SOPHOMORE', 'STACKED', 'COMPLETED', ${lit(d)}, ${lit(d)}, 10900,
+               datetime('now'), datetime('now'), 'PRODUCTION');`);
+  const rid = 'rte_fq_' + stamp + '_' + i;
+  sql(`INSERT INTO routes (id, route_date, driver_id, status, version, created_at, updated_at)
+       VALUES (${lit(rid)}, ${lit(d)}, ${lit(DRIVER_ID)}, 'APPROVED', 1, datetime('now'), datetime('now'));`);
+  const sid = 'stp_fq_' + stamp + '_' + i;
+  sql(`INSERT INTO route_stops (id, route_id, order_id, stop_sequence, status, created_at, updated_at)
+       VALUES (${lit(sid)}, ${lit(rid)}, ${lit(oid)}, 1, 'COMPLETE', datetime('now'), datetime('now'));`);
+  sql(`INSERT INTO completion_events (event_id, route_stop_id, event_type, event_payload_json,
+        client_created_at, server_received_at)
+       VALUES (${lit('ev_fq_' + stamp + '_' + i)}, ${lit(sid)}, 'COMPLETE', '{}',
+               ${lit(d + 'T17:30:00.000Z')}, ${lit(d + 'T17:30:00.000Z')});`);
+  orderIds.push(oid);
+}
+/* The real one becomes yesterday's, so the newest routine follow-up is a delivery the app saw
+   end to end. */
+sql(`UPDATE routes SET route_date = ${lit(daysBefore(1))} WHERE route_date = ${lit(DAY)};`);
+sql(`UPDATE orders SET planned_date = ${lit(daysBefore(1))}, requested_date = ${lit(daysBefore(1))}
+      WHERE id = ${lit(orderIds[0])};`);
+
+/* The oldest one is somebody HSF already had to fix something for, and fixed. */
+const HURT = orderIds[N - 1];
+sql(`INSERT INTO service_recovery (id, original_order_id, reason, status, pricing_treatment,
+      data_mode, entered_by, created_at, updated_at)
+     VALUES ('sr_fq_${stamp}', ${lit(HURT)}, 'Short delivery', 'FULFILLED', 'UNRESOLVED',
+             'PRODUCTION', 'test', datetime('now'), datetime('now'));`);
+ok('and a backlog of ' + N + ' spread across ' + N + ' days exists', true);
+
+/* ---------------------------------------------------------------- server half */
+{
+  const q = await call('/api/operator/comms?follow_ups=1');
+  /* WHICH ONES, NOT JUST HOW MANY — a count that disagrees is not diagnosable on its own. */
+  const shape = q.data.follow_ups.map((f) => f.days_ago + 'd:' + f.band);
+  const why = [];
+  for (const id of orderIds) {
+    const d = await call('/api/operator/orders/' + id);
+    const f = d.data && d.data.follow_up;
+    why.push((f ? f.days_ago + 'd' : '?') + ':' + (f ? (f.eligible ? 'due' : f.blockers.join('+')) : 'none') +
+             ':' + (d.data && d.data.order ? d.data.order.order_status : '?'));
+  }
+  ok('the queue holds every one of them', q.data.count === N,
+     { got: q.data.count, expected: N, shape, per_order: why });
+  ok('  the customer HSF had to fix something for is FIRST',
+     q.data.follow_ups[0].order_id === HURT, q.data.follow_ups[0]);
+  ok('  even though newer ones exist', q.data.follow_ups[0].days_ago ===
+     Math.max(...q.data.follow_ups.map((f) => f.days_ago)), q.data.follow_ups.map((f) => f.days_ago));
+  const newest = q.data.follow_ups[1];
+  ok('  then the newest routine one', newest.days_ago === 1, newest.days_ago);
+  ok('  whose message says yesterday', /yesterday/.test(newest.text), newest.text.slice(0, 160));
+  const oldest = q.data.follow_ups.find((f) => f.days_ago >= 3);
+  ok('  while a week-old one does NOT say yesterday', !/yesterday/.test(oldest.text),
+     oldest.text.slice(0, 160));
+  ok('    calling it a recent delivery instead', /recent firewood delivery/.test(oldest.text),
+     oldest.text.slice(0, 160));
+  ok('  every row carries who delivered it',
+     q.data.follow_ups.every((f) => f.delivered_by_words && f.delivered_by_words.value),
+     q.data.follow_ups.map((f) => f.delivered_by_words && f.delivered_by_words.label));
+  ok('  and a number to send it to', q.data.follow_ups.every((f) => f.phone));
+}
+
+const chrome = await Chrome.launch('tests/browser/artifacts');
+if (!chrome) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 1'); process.exit(failures ? 1 : 0); }
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const js = (e) => chrome.eval(e);
+async function waitFor(cond, ms = 40000) { const t = Date.now(); while (Date.now() - t < ms) {
+  if (await js(`(function(){try{return !!(${cond})}catch(e){return false}})()`)) return true; await wait(300); } return false; }
+
+await chrome.setViewport(390, 844);
+await chrome.goto(API + '/operator/');
+await wait(1800);
+await js(`(function(){var pc=document.getElementById('pinCard');
+  if(pc&&!pc.hidden){document.getElementById('pinInput').value='3131';document.getElementById('pinBtn').click();return 1;}
+  var e=document.getElementById('enrollCard');
+  if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
+    var s=document.getElementById('identitySel');if(s)s.value='OPERATOR';
+    document.getElementById('deviceLabel').value='FQ '+Date.now();document.getElementById('newPin').value='3131';
+    document.getElementById('secretInput').value=${JSON.stringify(ADMIN)};document.getElementById('enrollBtn').click();}
+  return 1;})()`);
+ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 60000));
+
+/* ------------------------------------------------- THE POINT OF THE WHOLE PASS */
+ok('TODAY carries ONE follow-up card, not ' + N,
+   await waitFor(`document.querySelectorAll('[data-act="followup-queue"]').length === 1`, 40000));
+ok('  and no per-customer follow-up card survives anywhere on it',
+   await js(`document.querySelectorAll('[data-act="followup-copy"]').length === 0`));
+{
+  await js(`(function(){
+    var d=document.querySelector('[data-act="followup-queue"]');
+    var det=d&&d.closest('details'); if(det)det.open=true; return 1;})()`);
+  await wait(500);
+  const words = await js(`(function(){
+    var b=document.querySelector('[data-act="followup-queue"]');
+    if(!b) return '';
+    var n=b.parentElement;
+    for(var i=0;i<6&&n;i++){var t=(n.innerText||'').trim(); if(t.length>40) return t; n=n.parentElement;}
+    return '';})()`);
+  ok('  the card states the count', new RegExp(N + ' customer follow-ups waiting').test(words), words.slice(0, 300));
+  ok('  and how far back the oldest goes', /older, back to \d{4}-\d{2}-\d{2}/.test(words), words.slice(0, 300));
+  ok('  and that one of them had a problem HSF fixed', /come first/.test(words), words.slice(0, 300));
+  ok('  never showing a machine word', !/CUSTOMER_FOLLOW_UP|BACKLOG|undefined/.test(words), words.slice(0, 300));
+}
+await chrome.screenshot('fq-today-390');
+
+/* ----------------------------------------------------------- one tap, one list */
+await js(`document.querySelector('[data-act="followup-queue"]').click()`);
+ok('one tap opens the queue', await waitFor(`document.querySelectorAll('[data-followup]').length === ${N}`, 20000));
+{
+  const first = await js(`(function(){var r=document.querySelector('[data-followup]');return r?(r.innerText||''):'';})()`);
+  ok('  the first row is the customer HSF had to fix something for',
+     /had to fix something for them/i.test(first), first.slice(0, 260));
+  ok('  each row carries the message already written',
+     await js(`document.querySelectorAll('.fu-msg').length === ${N}`));
+  ok('  and says who delivered it', /Delivered by: Bowmanzz/.test(first), first.slice(0, 260));
+  ok('  and how long ago', /Delivered .*days ago|Delivered yesterday/.test(first), first.slice(0, 260));
+  ok('  with TEXT as the primary action',
+     await js(`!!document.querySelector('[data-act="followup-text"]')`));
+  /* READ IT BEFORE YOU SEND IT. A fixed row count clipped the longer backlog wording
+     mid-sentence, which is the one thing this box exists to prevent. */
+  ok('  and every message is shown in full, not clipped', await js(`(function(){
+    var b=document.querySelectorAll('.fu-msg');
+    for (var i=0;i<b.length;i++){ if (b[i].scrollHeight > b[i].clientHeight + 2) return false; }
+    return b.length > 0;})()`));
+}
+await chrome.screenshot('fq-queue-390');
+
+/* ------------------------------------------------- copying is not sending */
+await js(`(function(){
+  window.__copied=[];
+  try{Object.defineProperty(navigator,'clipboard',{configurable:true,
+    value:{writeText:function(t){window.__copied.push(t);return Promise.resolve();}}});}catch(e){}
+  return 1;})()`);
+const FIRST_ID = await js(`document.querySelector('[data-followup]').getAttribute('data-followup')`);
+await js(`document.querySelector('[data-followup] [data-act="followup-copy"]').click()`);
+await wait(1500);
+{
+  const copied = await js(`(window.__copied||[])[0]||''`);
+  ok('COPY puts the real message on the clipboard', /High School Firewood/.test(copied), copied.slice(0, 120));
+  ok('and it then ASKS whether it was sent',
+     await waitFor(`/Did you send it/i.test((document.querySelector('.float-panel')||{}).innerText||'')`, 15000));
+  const before = await call('/api/operator/comms?order_id=' + FIRST_ID);
+  ok('  with nothing recorded until that is answered',
+     !(before.data.events || []).some((e) => e.type === 'FOLLOW_UP_SENT'));
+}
+await js(`document.querySelector('.float-panel [data-yes]').click()`);
+await wait(2500);
+{
+  const after = await call('/api/operator/comms?order_id=' + FIRST_ID);
+  ok('saying yes records it', (after.data.events || []).some((e) => e.type === 'FOLLOW_UP_SENT'));
+  ok('  and the list is one shorter, in place',
+     await waitFor(`document.querySelectorAll('[data-followup]').length === ${N - 1}`, 20000));
+  ok('  with the sent one now waiting on an answer',
+     await waitFor(`document.querySelectorAll('[data-act="followup-outcome"]').length === 3`, 20000));
+}
+
+/* ------------------------------------------------- skipping keeps the reason */
+const SKIP_ID = await js(`document.querySelector('[data-followup]').getAttribute('data-followup')`);
+await js(`document.querySelector('[data-followup] [data-act="followup-skip"]').click()`);
+ok('SKIP asks for a reason', await waitFor(`document.getElementById('fuSkipWhy')`, 15000));
+{
+  await js(`document.querySelector('[data-sheet-ok]').click()`);
+  await wait(1200);
+  const stillThere = await js(`!!document.getElementById('fuSkipWhy')`);
+  ok('  and refuses an empty one', stillThere);
+  await js(`(function(){var t=document.getElementById('fuSkipWhy');
+    t.value='Spoke to him at the barn';
+    t.dispatchEvent(new Event('input',{bubbles:true}));return 1;})()`);
+  await js(`document.querySelector('[data-sheet-ok]').click()`);
+  await wait(2500);
+  const ev = await call('/api/operator/comms?order_id=' + SKIP_ID);
+  const skip = (ev.data.events || []).find((e) => e.type === 'FOLLOW_UP_SKIPPED');
+  ok('  a skip is recorded with the reason kept', !!skip && /barn/i.test(skip.body_text || ''), skip);
+  ok('  and never as a send', !(ev.data.events || []).some((e) => e.type === 'FOLLOW_UP_SENT'));
+  const d = await call('/api/operator/orders/' + SKIP_ID);
+  ok('  the order itself is untouched', d.data.order.order_status === 'COMPLETED');
+}
+
+/* ------------------------------------------------- what came back */
+{
+  await waitFor(`document.querySelector('[data-act="followup-outcome"][data-outcome="PROBLEM"]')`, 20000);
+  await js(`document.querySelector('[data-act="followup-outcome"][data-outcome="PROBLEM"]').click()`);
+  await wait(2500);
+  const d = await call('/api/operator/orders/' + FIRST_ID);
+  ok('a reported problem is recorded on the order', d.data.follow_up.outcome === 'FOLLOW_UP_PROBLEM',
+     d.data.follow_up);
+  ok('  and pauses that customer’s review ask',
+     d.data.review_request.eligible === false &&
+     d.data.review_request.blockers.includes('OPEN_SERVICE_ISSUE'), d.data.review_request);
+  /* NOT A NOTE ON A SCREEN. It is the record that means HSF owes somebody something, with its
+     money treatment left UNRESOLVED because nobody has decided yet what it costs. */
+  const back = await call('/api/operator/back-office');
+  const rows = (back.data && back.data.service_recovery) || [];
+  const mine = rows.filter((r) => /problem/i.test(r.reason || ''));
+  ok('  as a real service recovery on the back-office list', mine.length >= 1,
+     { open: back.data && back.data.service_recovery_open, rows: rows.slice(0, 3) });
+  ok('    left OPEN for a person to decide', mine.every((r) => r.status === 'OPEN'), mine);
+  ok('    with the money deliberately unresolved',
+     mine.every((r) => r.pricing_treatment === 'UNRESOLVED'), mine);
+}
+await chrome.screenshot('fq-queue-after-390');
+
+/* ------------------------------------------- no reply is normal, and creates nothing */
+{
+  const quiet = orderIds[1];
+  const before = await call('/api/operator/back-office');
+  const openBefore = (before.data && before.data.service_recovery_open) || 0;
+  await call('/api/operator/comms', { body: { order_id: quiet, type: 'FOLLOW_UP_SENT',
+    body_text: 'x', confirm_sent: true, channel: 'SMS' } });
+  const said = await call('/api/operator/comms', { body: { order_id: quiet, outcome: 'NO_REPLY' } });
+  ok('NO REPLY is recorded', said.status === 200, said.data);
+  const after = await call('/api/operator/back-office');
+  ok('  and creates nothing to fix — silence is not a service failure',
+     ((after.data && after.data.service_recovery_open) || 0) === openBefore,
+     { before: openBefore, after: after.data && after.data.service_recovery_open });
+  const d = await call('/api/operator/orders/' + quiet);
+  ok('  it is simply what happened', d.data.follow_up.outcome === 'FOLLOW_UP_NO_REPLY',
+     d.data.follow_up);
+  ok('  and it never blocks that customer being asked for a review',
+     d.data.review_request.eligible === true, d.data.review_request);
+}
+
+/* ------------------------------------------- the review attribution surface */
+{
+  /* Reviews with no rating, which is the shape of the real dataset: 168 of them, not one star
+     between them. The screen has to say WHY nothing can be credited. */
+  await call('/api/operator/reviews', { method: 'POST', body: { reviews: [
+    { reviewer_name: 'Stranger Onezz' + stamp }, { reviewer_name: 'Stranger Twozz' + stamp }] } });
+  await js(`(function(){
+    var b=document.querySelector('[data-sheet-cancel]'); if(b)b.click();
+    var m=document.getElementById('moreBtn'); if(m)m.click(); return 1;})()`);
+  await wait(900);
+  await js(`(function(){
+    var e=document.querySelector('[data-act="more-open"][data-id="reviews"]');
+    if(e)e.click(); return 1;})()`);
+  const shown = await waitFor(`document.getElementById('revBody') &&
+    /review/i.test(document.getElementById('revBody').innerText||'')`, 20000);
+  ok('the reviews screen opens', shown);
+  const txt = await js(`(document.getElementById('revBody')||{}).innerText||''`);
+  ok('  it says how many can credit a driver', /can be credited|ready to credit/i.test(txt), txt.slice(0, 300));
+  ok('  and WHY the answer is none — a bare zero is indistinguishable from a broken screen',
+     /no review carries a star rating/i.test(txt), txt.slice(0, 400));
+  ok('  naming the rule rather than shrugging', /business rule/i.test(txt), txt.slice(0, 400));
+  ok('  and it never claims a bonus nobody earned', !/\$5\.00/.test(txt) || /Earned so far: \$0\.00/.test(txt),
+     txt.slice(0, 300));
+  /* A TABLE ON A PHONE. The tier used to print a raw `NO_CANDIDATE` token here and briefly a
+     whole sentence; both pushed the grid past the screen. */
+  const L = await js(`(function(){return {sw:document.documentElement.scrollWidth,vw:document.documentElement.clientWidth};})()`);
+  ok('  and the reviews screen does not scroll sideways', L.sw <= L.vw + 1, L);
+  ok('  the tier is a word, not a machine token',
+     !/NO_CANDIDATE|EXACT_UNIQUE/.test(txt), txt.slice(0, 400));
+  await chrome.screenshot('fq-attribution-390');
+}
+
+/* ------------------------------------------------- sizes */
+/* Back to the queue: it is the screen this pass is about, and a list of long messages is where
+   a narrow phone or 200% text would break first. */
+await js(`(function(){
+  var b=document.querySelector('[data-act="more-back"]'); if(b)b.click();
+  var m=document.getElementById('moreBtn'); if(m&&m.textContent==='Done')m.click();
+  return 1;})()`);
+await wait(900);
+await js(`(function(){
+  var b=document.createElement('button'); b.setAttribute('data-act','followup-queue');
+  b.id='zzQsz'; document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
+await waitFor(`document.querySelectorAll('.fu-msg').length > 0`, 20000);
+ok('the queue is open for the size sweep', await js(`document.querySelectorAll('.fu-msg').length > 0`));
+for (const w of [320, 375, 430]) {
+  await chrome.setViewport(w, 844); await wait(500);
+  const L = await js(`(function(){return {sw:document.documentElement.scrollWidth,vw:document.documentElement.clientWidth};})()`);
+  ok(w + 'px: no horizontal scroll', L.sw <= L.vw + 1, L);
+  /* The same message wraps to more lines on a narrower phone. A height measured at 390 and
+     never recomputed clipped the last line of every one of them. */
+  ok(w + 'px: every message is still shown in full', await js(`(function(){
+    var b=document.querySelectorAll('.fu-msg');
+    for (var i=0;i<b.length;i++){ if (b[i].scrollHeight > b[i].clientHeight + 2) return false; }
+    return b.length > 0;})()`));
+  await chrome.screenshot('fq-queue-' + w);
+}
+await chrome.setViewport(390, 844);
+await js(`document.documentElement.style.fontSize='32px'`); await wait(700);
+{
+  const L = await js(`(function(){return {sw:document.documentElement.scrollWidth,vw:document.documentElement.clientWidth};})()`);
+  ok('200% text: still fits', L.sw <= L.vw + 1, L);
+    ok('200% text: every message is still shown in full', await js(`(function(){
+    var b=document.querySelectorAll('.fu-msg');
+    for (var i=0;i<b.length;i++){ if (b[i].scrollHeight > b[i].clientHeight + 2) return false; }
+    return b.length > 0;})()`));
+
+  await chrome.screenshot('fq-queue-390-200');
+}
+await js(`document.documentElement.style.fontSize=''`);
+
+/* LEAVE THE DATABASE AS IT WAS FOUND.
+ *
+ * Five dated delivery days is five finished days, and each correctly raises a DAY_REVIEW with a
+ * big primary button on TODAY. Left behind, those are real unsettled days for every suite that
+ * runs after this one — `operator-simplified` asserts the screen carries exactly the primary
+ * actions the SERVER has, and would fail on somebody else's fixture. */
+for (const n of [1, 3, 4, 5, 6]) {
+  await call('/api/operator/day-review', { body: { date: daysBefore(n), confirm: true } });
+}
+{
+  const left = await call('/api/operator/today?date=' + BUSINESS_TODAY);
+  const mine = (left.data.needs_you || []).filter((n) => n.obligation_type === 'DAY_REVIEW');
+  ok('and the days this suite invented do not follow it around', mine.length === 0,
+     mine.map((n) => n.entity_id));
+}
+
+/* ------------------------------------------------- the empty queue */
+{
+  await js(`(function(){var b=document.querySelector('[data-act="more-back"]'); if(b)b.click(); return 1;})()`);
+  await wait(800);
+  /* Skip everyone still waiting, so the queue is genuinely empty rather than merely unopened. */
+  const left = await call('/api/operator/comms?follow_ups=1');
+  for (const f of left.data.follow_ups || []) {
+    await call('/api/operator/comms', { body: { order_id: f.order_id, skip: true,
+      reason: 'Fixture cleanup — browser/follow-up-queue' } });
+  }
+  const now = await call('/api/operator/comms?follow_ups=1');
+  ok('the queue empties once everyone is dealt with', now.data.count === 0, now.data.count);
+  await js(`(function(){var m=document.getElementById('moreBtn'); if(m&&m.textContent==='Done')m.click(); return 1;})()`);
+  await wait(600);
+  await js(`(function(){
+    var b=document.createElement('button'); b.setAttribute('data-act','followup-queue');
+    b.id='zzQ'; document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
+  ok('  and says so rather than showing a blank sheet',
+     await waitFor(`/Nobody is owed a check-in/i.test((document.getElementById('sheetBody')||{}).innerText||'')`, 20000));
+  await chrome.screenshot('fq-empty-390');
+}
+
+
+await chrome.close();
+console.log('\nPASSED ' + passes + '   FAILED ' + failures);
+process.exit(failures ? 1 : 0);

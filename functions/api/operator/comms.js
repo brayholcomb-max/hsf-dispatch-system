@@ -11,12 +11,25 @@
 import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { dayBeforeQueue, recordCommunication, DAY_BEFORE_SENT } from '../../_lib/comms.mjs';
-import { followUpsDue, OUTCOMES } from '../../_lib/customer-follow-up.mjs';
+import { followUpQueue, OUTCOMES, FOLLOW_UP_SKIPPED } from '../../_lib/customer-follow-up.mjs';
 import { newId } from '../../_lib/db.mjs';
+import { deliveredBy } from '../../_lib/delivered-by.mjs';
 import { businessToday, tomorrowOf } from '../../_lib/business-date.mjs';
 
 function tomorrowIso() {
   return tomorrowOf(businessToday());
+}
+
+/* WHO IS SIGNING IT.
+ *
+ * The operator signs as Lyle and Bray signs as Bray, and a name hard-coded into a template is a message
+ * from the wrong person. The identity on the device decides it; anything unrecognised falls back
+ * to the business rather than guessing at a human being. */
+function senderFor(actor) {
+  const who = String((actor && (actor.display_name || actor.identity)) || '').toUpperCase();
+  if (who.includes('LYLE')) return 'Lyle';
+  if (who.includes('BRAY')) return 'Bray';
+  return 'High School Firewood';
 }
 
 export const onRequestGet = handler(async (context) => {
@@ -36,8 +49,11 @@ export const onRequestGet = handler(async (context) => {
      queue answers, pointed the other way: which customers is somebody owed a message to. */
   if (url.searchParams.get('follow_ups')) {
     const today = url.searchParams.get('today') || businessToday();
-    const due = await followUpsDue(db, { today });
-    return ok({ today, follow_ups: due, count: due.length });
+    /* THE WHOLE QUEUE IN ONE CALL (P5B). One card on TODAY opens one sheet, and the sheet needs
+       every follow-up with its message already prepared — so Lyle taps once and works down the
+       list rather than opening an order at a time. */
+    const q = await followUpQueue(db, { today, senderName: senderFor(actor) });
+    return ok({ today, ...q, follow_ups: q.items });
   }
 
   const date = url.searchParams.get('date') || tomorrowIso();
@@ -72,27 +88,76 @@ export const onRequestPost = handler(async (context) => {
       bodyText: body.note || null, actorId: actor && actor.id ? actor.id : 'operator'
     });
     if (type === OUTCOMES.PROBLEM) {
-      /* IT BECOMES A PROBLEM, ON THE PROBLEMS SCREEN.
+      /* A REPORTED PROBLEM IS A SERVICE RECOVERY (P5B).
        *
-       * The first version of this raised an ISSUE obligation instead, which read well and was
-       * wrong: nothing in HSF can discharge one. It would have sat on TODAY for ever with no
-       * button — which is precisely the complaint P1 was about, re-introduced by the code that
-       * was supposed to have learned from it. `exceptions` is the mechanism that already has a
-       * resolve path (/operator/problems), a severity, and a screen, so a problem a customer
-       * reported goes where every other problem goes. */
-      const o = await db.prepare(`SELECT customer_name FROM orders WHERE id = ?`)
+       * P5A opened an `exceptions` row, which was better than the ISSUE obligation it replaced
+       * but still only a note on a screen. A customer who says their delivery was wrong is owed
+       * something, and `service_recovery` is the table that means exactly that: it has the
+       * reason, the order, a resolution state, and money treatment that starts UNRESOLVED. Its
+       * package and load columns stay NULL on purpose — the schema already says NULL means
+       * nobody has worked out what this costs yet, which is the honest state the minute a
+       * customer tells you something is wrong.
+       *
+       * It is also what PAUSES the review ask, so the "fix it before you ask them for
+       * anything" rule now runs off the same record a person resolves. That is the whole
+       * reason to use this table rather than invent a parallel idea of trouble.
+       *
+       * ONE PER ORDER WHILE ONE IS OPEN. Saying PROBLEM twice is a person pressing a button
+       * twice, not two separate things HSF owes somebody. */
+      const o = await db.prepare(
+        `SELECT customer_name, planned_date, requested_date FROM orders WHERE id = ?`)
         .bind(body.order_id).first().catch(() => null);
-      const excId = newId('exc');
-      await db.prepare(
-        `INSERT INTO exceptions (id, route_stop_id, order_id, severity, type, message, resolved, created_at)
-         VALUES (?, NULL, ?, 'WARN', 'CUSTOMER_REPORTED_PROBLEM', ?, 0, ?)`
-      ).bind(excId, body.order_id,
-        (o && o.customer_name ? o.customer_name : 'A customer') +
-          ' reported a problem when they were checked in with after their delivery.' +
-          (body.note ? ' They said: ' + String(body.note) : ''),
-        rec.occurred_at).run().catch(() => null);
+      const open = await db.prepare(
+        `SELECT id FROM service_recovery
+          WHERE original_order_id = ?
+            AND status NOT IN ('FULFILLED', 'CANCELLED', 'CANCELED', 'RESOLVED')
+          LIMIT 1`).bind(body.order_id).first().catch(() => null);
+
+      if (!open) {
+        const attribution = await deliveredBy(db, body.order_id).catch(() => null);
+        /* The driver is recorded in the NOTES, with the basis, and never as a blamed party: an
+           ASSIGNED_ONLY name attached to a complaint is an accusation HSF cannot support. */
+        const who = attribution && attribution.driver_name
+          ? (attribution.basis === 'CONFIRMED_IN_APP'
+              ? 'Delivered by ' + attribution.driver_name + ' (confirmed in the app).'
+              : 'Assigned to ' + attribution.driver_name +
+                ' — the app never saw the delivery recorded, so this is not proof they did it.')
+          : 'HSF has no record of who delivered this one.';
+        const recId = newId('sr');
+        const ts2 = rec.occurred_at;
+        await db.prepare(
+          `INSERT INTO service_recovery
+             (id, original_order_id, original_date, reason, status, pricing_treatment,
+              notes, data_mode, entered_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'OPEN', 'UNRESOLVED', ?, 'PRODUCTION', ?, ?, ?)`
+        ).bind(recId, body.order_id,
+          (o && (o.planned_date || o.requested_date)) || null,
+          (body.note ? String(body.note)
+                     : 'Reported a problem when they were checked in with after their delivery.'),
+          who + ' Nobody has decided yet what HSF is doing about it.',
+          (actor && actor.identity) || 'operator', ts2, ts2).run().catch(() => null);
+        return ok({ recorded: rec, outcome: type, service_recovery_id: recId, created: true });
+      }
+      return ok({ recorded: rec, outcome: type, service_recovery_id: open.id, created: false });
     }
     return ok({ recorded: rec, outcome: type });
+  }
+
+  /* PASSED OVER ON PURPOSE (P5B).
+   *
+   * The historical backlog had to be workable without lying about it. A skip is not "sent" and
+   * it is not "this never happened": it records that a person looked at this one and decided
+   * against it, with their reason, and the queue stops offering it. Nothing is destroyed — the
+   * delivery, the attribution and the order are untouched, and the reason stays readable. */
+  if (body.skip) {
+    const reason = String(body.reason || '').trim();
+    if (!reason) return badRequest('reason is required to skip a follow-up — a skip with no reason is indistinguishable from a bug');
+    const rec = await recordCommunication(db, {
+      orderId: body.order_id, type: FOLLOW_UP_SKIPPED, channel: 'NONE',
+      bodyText: reason, status: 'SKIPPED',
+      actorId: (actor && actor.identity) || 'operator'
+    });
+    return ok({ recorded: rec, skipped: true });
   }
 
   if (!body.confirm_sent) return badRequest('confirm_sent is required — only record a message that actually went out');
