@@ -266,5 +266,45 @@ console.log('\n== the FIRST customer\u2019s wood stays behind: deliver what is a
      firstNow.load_index);
 }
 
+console.log('\n== a repair that would break a promise is NEVER applied by itself ==');
+{
+  /* The customer promised 8 to 10 has to be first — a Junior is 55 minutes of
+     work. When their wood is the wood left at the barn, the only way to reach
+     them is after a reload, long past 10. Re-sequencing on its own would keep
+     every customer and every driver and still break a promise HSF made, so it
+     must wait for Lyle, and the driver's route must stay as it was. */
+  const date = dateFor(5);
+  const d4 = await makeDriver('ZZ Promise');
+  await giveTruck(call, d4.id, { capacity_juniors: 4,
+    evidence_note: 'Test fixture: four Juniors stated. Not a real measurement.' });
+  await call('/api/operator/availability', { body: { date, driver_id: d4.id, response: 'YES' } });
+  const early = await makeOrder(date, 'P1', [{ package: 'JUNIOR', quantity: 1 }]);
+  await call('/api/operator/orders/' + early, { method: 'PATCH', body: { time_commitment: '8:00-10:00' } });
+  for (const label of ['P2', 'P3']) await makeOrder(date, label, [{ package: 'JUNIOR', quantity: 1 }]);
+  const a4 = await approve(date, 'promise');
+  ok('a one-load day with an 8-to-10 promise is sent', a4.ok, a4.data);
+  const dl = await download(d4.token, date);
+  const st = (dl.stops || []).slice().sort((x, y) => x.stop_sequence - y.stop_sequence);
+  const promised = st.find((x) => x.order_id === early);
+  ok('  the promised customer is first', promised && promised.stop_sequence === st[0].stop_sequence,
+     st.map((x) => [x.order_id === early ? 'PROMISED' : 'OTHER', x.stop_sequence]));
+  const versionBefore = dl.route.version;
+  await call('/api/driver/load', { token: d4.token, body: { route_id: dl.route.route_id, load_index: 1,
+    event: 'LOAD_STARTED', write_key: 'promise-s-' + stamp } });
+  const m4 = await call('/api/driver/load', { token: d4.token, body: { route_id: dl.route.route_id,
+    load_index: 1, event: 'LOAD_DID_NOT_FIT', left_behind_stop_ids: [promised.stop_id], cause: 'SPACE_LIMITED',
+    write_key: 'promise-full-' + stamp, wait_for_repair: true } });
+  ok('the report is recorded', m4.status === 200, m4.data);
+  ok('  the repair is NOT applied on its own', m4.data.repair && m4.data.repair.verdict === 'NEEDS_APPROVAL',
+     m4.data.repair);
+  console.log('  (why: ' + JSON.stringify((m4.data.repair && m4.data.repair.reasons) || null).slice(0, 400) + ')');
+  const after4 = await download(d4.token, date);
+  eq('  the driver\u2019s route is untouched', after4.route.version, versionBefore);
+  const today = await call('/api/operator/today?date=' + date);
+  const card = (today.data.needs_you || []).find((n) => n.obligation_type === 'ROUTE_REPAIR_NEEDS_APPROVAL' &&
+    n.entity_id === date);
+  ok('  and Lyle has a card for it', !!card, (today.data.needs_you || []).map((n) => n.obligation_type));
+}
+
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);
 process.exit(failures ? 1 : 0);

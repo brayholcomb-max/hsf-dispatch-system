@@ -30,6 +30,8 @@ import { dollarStringFromCents, newId } from '../../../_lib/db.mjs';
 import { businessToday, yesterdayOf } from '../../../_lib/business-date.mjs';
 import { PAYMENT_DUE, WORK_DELIVERY } from '../../../_lib/payment-obligation.mjs';
 import { commitmentInterval } from '../../../_lib/commitments.mjs';
+import { defaultAssumptions, serviceMinutesForItems } from '../../../_lib/optimizer/adapter.mjs';
+import { getActiveStandards } from '../../../_lib/standards.mjs';
 
 const newDownloadId = () => newId('dl');
 
@@ -259,7 +261,20 @@ export const onRequestGet = handler(async (context) => {
         : null
     },
     view,
-    stops: (() => {
+    stops: await (async () => {
+      /* HOW LONG THE WORK AT THE DOOR TAKES, from the same model the approval
+         checks promises with (P2R). The planned departure minus the planned
+         arrival is NOT that number: when a driver is early the planner waits for
+         the window to open, and the wait is in there too — which told a driver
+         forty-five minutes early to call because he would be "late". */
+      const std = await getActiveStandards(db).catch(() => null);
+      const assumptions = defaultAssumptions();
+      const workMinutes = (snap) => {
+        try {
+          const m = serviceMinutesForItems(snap.items || [], snap.service, assumptions, std);
+          return Number(m) > 0 ? Math.round(Number(m)) : null;
+        } catch { return null; }
+      };
       /* The current/next stop is the first one still PENDING. */
       const currentIdx = stops.findIndex((s) => s.status === 'PENDING');
       return stops.map((s, i) => {
@@ -382,6 +397,7 @@ export const onRequestGet = handler(async (context) => {
           /* A correction the driver proposed that nobody has decided yet. The
              stop keeps showing what was APPROVED, marked as waiting (P2R). */
           correction_pending: pendingByStop.get(s.id) || null,
+          service_minutes: workMinutes(snap),
           snapshot: snap
         };
       });

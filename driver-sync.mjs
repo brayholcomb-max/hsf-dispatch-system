@@ -141,9 +141,9 @@ export function stopSeedFromSnapshot(remoteStop) {
     promiseOpenMin: remoteStop.promise_open_min == null ? null : Number(remoteStop.promise_open_min),
     promiseCloseMin: remoteStop.promise_close_min == null ? null : Number(remoteStop.promise_close_min),
     promiseKind: remoteStop.promise_kind || null,
-    serviceMinutes: (remoteStop.planned_arrival_min != null && remoteStop.planned_departure_min != null)
-      ? Math.max(0, Number(remoteStop.planned_departure_min) - Number(remoteStop.planned_arrival_min))
-      : null,
+    /* The work at the door, from the planner's own model. Never departure minus
+       arrival: that includes any wait for the window to open (P2R). */
+    serviceMinutes: Number(remoteStop.service_minutes) > 0 ? Number(remoteStop.service_minutes) : null,
     /* A correction this driver proposed that nobody has decided yet (P2R). */
     correctionPending: remoteStop.correction_pending || null
   };
