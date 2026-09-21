@@ -67,11 +67,17 @@ const stopFor = (raw, orderId, driverId, confirmed) => {
   }
   return sid;
 };
-const review = (raw, { name = 'Gregory Jones', rating = 5, text = 'Great wood' } = {}) => {
+/* A review HSF can date. P5C: `review_date` now means the day somebody WROTE the review, and
+   `review_date_basis` says whether HSF really has that or only a confirmation date. A review on
+   or after the ledger cutover is one HSF's own bonus record covers. */
+const review = (raw, { name = 'Gregory Jones', rating = 5, text = 'Great wood',
+                       date = '2026-09-21', basis = 'REAL' } = {}) => {
   const id = 'rev_r' + (++seq);
   ins(raw, 'review_events', { id, source: 'GOOGLE', reviewer_name: name,
     normalized_name: name.toLowerCase().replace(/[^a-z]/g, ''), rating, review_text: text,
-    review_date: '2026-09-20', imported_at: ts });
+    review_date: basis === 'REAL' ? date : null,
+    confirmed_date: basis === 'REAL' ? null : date,
+    review_date_basis: basis, imported_at: ts });
   return id;
 };
 const match = (raw, reviewId, orderId, confidence, status = 'MATCHED') => {
@@ -81,7 +87,8 @@ const match = (raw, reviewId, orderId, confidence, status = 'MATCHED') => {
   return id;
 };
 const rowOf = (raw, id) => raw.prepare(
-  `SELECT m.*, e.rating, e.review_text FROM review_matches m
+  `SELECT m.*, e.rating, e.review_text, e.review_date, e.confirmed_date, e.review_date_basis
+     FROM review_matches m
      LEFT JOIN review_events e ON e.id = m.review_event_id WHERE m.id = ?`).get(id);
 
 console.log('\n== the tiers, and why paying is stricter than matching ==');

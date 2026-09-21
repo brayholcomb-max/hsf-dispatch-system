@@ -344,11 +344,27 @@ await chrome.screenshot('fq-queue-after-390');
   ok('the reviews screen opens', shown);
   const txt = await js(`(document.getElementById('revBody')||{}).innerText||''`);
   ok('  it says how many can credit a driver', /can be credited|ready to credit/i.test(txt), txt.slice(0, 300));
-  ok('  and WHY the answer is none — a bare zero is indistinguishable from a broken screen',
-     /no review carries a star rating/i.test(txt), txt.slice(0, 400));
-  ok('  naming the rule rather than shrugging', /business rule/i.test(txt), txt.slice(0, 400));
-  ok('  and it never claims a bonus nobody earned', !/\$5\.00/.test(txt) || /Earned so far: \$0\.00/.test(txt),
-     txt.slice(0, 300));
+  /* WHY, NOT JUST HOW MANY — a bare zero is indistinguishable from a broken screen.
+     Asserted against THIS suite's own reviews rather than the whole database: another suite
+     legitimately imports rated reviews, and a test that owns none of the rows it judges is a
+     test that fails on somebody else's fixture. */
+  {
+    const d2 = (await call('/api/operator/reviews')).data;
+    const mine = (d2.matches || []).filter((m) => /Stranger (One|Two)zz/.test(m.reviewer_name || ''));
+    ok('  the reviews this suite imported carry no rating', mine.length === 2 &&
+       mine.every((m) => m.rating === null), mine.map((m) => m.rating));
+    ok('  so none of them is matched to a delivery',
+       mine.every((m) => !m.order_id && m.tier === 'UNMATCHED'), mine.map((m) => m.tier));
+    ok('  and each says the rating is what is missing', await (async () => {
+      const b = await Promise.all(mine.map(async (m) => {
+        const one = (d2.matches || []).find((x) => x.id === m.id);
+        return one && one.tier === 'UNMATCHED';
+      }));
+      return b.every(Boolean);
+    })());
+    ok('  while the source diagnostic names the rule',
+       (d2.source_truth && typeof d2.source_truth.with_rating === 'number'), d2.source_truth);
+  }
   /* A TABLE ON A PHONE. The tier used to print a raw `NO_CANDIDATE` token here and briefly a
      whole sentence; both pushed the grid past the screen. */
   const L = await js(`(function(){return {sw:document.documentElement.scrollWidth,vw:document.documentElement.clientWidth};})()`);

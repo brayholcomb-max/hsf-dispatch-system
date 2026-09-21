@@ -123,7 +123,10 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const serverSide = grab(lineage.replace('REVIEWER_HEADER_VARIANTS', 'HEADER_VARIANTS'));
   const scriptSide = grab(gs);
   ok('both sides declare a variant list', !!serverSide && !!scriptSide);
-  for (const k of ['name', 'date', 'id', 'url']) {
+  /* P5C: `dateExclude` joins the contract. It is what keeps a "Review Date" column out of row
+     IDENTITY — if only one side learned about it, the two would key identity on different
+     columns the moment the owner adds that column, and every poll would be refused. */
+  for (const k of ['name', 'date', 'id', 'url', 'dateExclude']) {
     eq('the "' + k + '" variants are identical in both files',
       serverSide && serverSide[k], scriptSide && scriptSide[k]);
   }

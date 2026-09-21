@@ -279,13 +279,27 @@ function pollReviewSource() {
      source shows stale in Operator — loud, not silently blind. */
   var HEADER_VARIANTS = {
     name: ['google reviewer', 'reviewer name', 'reviewer'],
-    date: ['confirmed date', 'review confirmed', 'date'],
+    /* IDENTITY IS BUILT FROM THE CONFIRMATION DATE, NEVER FROM A REVIEW DATE (P5C, 2026-09-20).
+       HSF asks the owner to add a "Review Date" column, because it currently holds no real
+       review dates at all. The bare 'date' needle below matches any header containing the word
+       and takes the FIRST one in column order — so on a sheet where "Review Date" sits to the
+       left of "Review Confirmed Date", THIS builder would key identity on one column while the
+       server keyed it on another, and every poll would be refused as inconsistent. The
+       exclusion list is what stops that, and it is part of the contract the identity suite
+       checks against functions/_lib/review-lineage.mjs. */
+    date: ['confirmed date', 'review confirmed', 'date confirmed', 'date'],
+    dateExclude: ['review date', 'date of review', 'reviewed on', 'create time', 'createtime'],
     id:   ['review id', 'google review id', 'review_id'],
     url:  ['review link', 'review url', 'permalink']
   };
-  function findHeader(needles) {
+  function findHeader(needles, exclude) {
     for (var h = 0; h < headers.length; h++) {
       var low = String(headers[h] || '').toLowerCase();
+      var barred = false;
+      for (var x = 0; exclude && x < exclude.length; x++) {
+        if (low.indexOf(exclude[x]) !== -1) { barred = true; break; }
+      }
+      if (barred) continue;
       for (var n = 0; n < needles.length; n++) {
         if (low.indexOf(needles[n]) !== -1) return String(headers[h]);
       }
@@ -293,7 +307,11 @@ function pollReviewSource() {
     return null;
   }
   var nameHeader = findHeader(HEADER_VARIANTS.name);
-  var dateHeader = findHeader(HEADER_VARIANTS.date);
+  /* An explicit confirmation header wins wherever it sits; a bare "Date" is only the fallback.
+     Column ORDER must never decide what a row's identity is. */
+  var dateHeader = findHeader(['confirmed date', 'review confirmed', 'date confirmed'],
+                              HEADER_VARIANTS.dateExclude) ||
+                   findHeader(['date'], HEADER_VARIANTS.dateExclude);
   var idHeader = findHeader(HEADER_VARIANTS.id);
   var urlHeader = findHeader(HEADER_VARIANTS.url);
   if (!nameHeader || !dateHeader) {

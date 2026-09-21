@@ -6282,6 +6282,16 @@
       return api('/operator/reviews', { method: 'POST', body: {
         review_match_id: id, route_stop_id: t.getAttribute('data-stop') } })
         .then(function (r) {
+          /* MATCHED IS NOT THE SAME AS PAID (P5C, 2026-09-20).
+           *
+           * A five-star review from before HSF's bonus ledger existed may already have been
+           * paid by hand — the owner's sheet has a column for exactly that, and it is empty on
+           * every row, so HSF knows nothing either way. The match is recorded; the money waits
+           * for somebody to say it was not already handed over. */
+          if (r.bonus_advisory) {
+            loadReviews();
+            return reviewBonusVerifySheet(id, t.getAttribute('data-stop'), r.bonus_decision);
+          }
           toast(r.bonus_id ? 'Matched — $5 credited' : 'Matched');
           loadReviews();
         })
@@ -9928,6 +9938,80 @@
     }).catch(function (err) { toast('Failed: ' + err.message); });
   }
 
+  /* HISTORICAL REVIEW BONUS — VERIFY BEFORE PAYING (P5C, 2026-09-20).
+   *
+   * Deliberately not a PAY button. It states what HSF does and does not know about whether this
+   * $5 already changed hands, and asks a question only the owner can answer. The wording exists
+   * because the honest answer here is "we have no record", and "no record" read as "not paid"
+   * is how somebody gets paid twice. */
+  function reviewBonusVerifySheet(matchId, stopId, decision) {
+    var prior = (decision && decision.prior_payment) || null;
+    var known = prior && prior.known;
+    openSheet({
+      title: 'Historical review bonus — verify before paying',
+      subtitle: 'This review is older than HSF’s own bonus record.',
+      okLabel: 'YES, PAY THE $5', cancelLabel: 'Leave it',
+      staticActions: true,
+      body:
+        '<div class="note-inline">' +
+          '<strong>' + esc(decision && decision.driver_name
+            ? decision.driver_name + ' would be credited $5'
+            : 'A $5 credit is being considered') + '</strong>' +
+          '<br><span class="sub">' + esc((decision && decision.policy) || '') + '</span>' +
+        '</div>' +
+        '<div class="' + (known ? 'note-inline' : 'note-inline note-inline--warn') + '">' +
+          '<strong>' + esc(known ? 'What HSF found' : 'HSF has no record either way') + '</strong>' +
+          (known
+            ? (prior.evidence || []).map(function (e) {
+                return '<br><span class="sub">· ' + esc(e.detail) + '</span>';
+              }).join('')
+            : '<br><span class="sub">Nothing in HSF’s bonus record, and nothing in the ' +
+              'sheet’s bonus column. That is not the same as knowing it was never paid — ' +
+              'only you know whether this one was already handed over.</span>') +
+        '</div>',
+      onSave: function () {
+        return api('/operator/reviews', { method: 'POST', body: {
+          review_match_id: matchId, route_stop_id: stopId, confirm_bonus: true } })
+          .then(function (r) {
+            toast(r.bonus_id ? '$5 credited' : 'Nothing was credited');
+            loadReviews();
+          });
+      }
+    });
+  }
+
+  /* A PRECISE QUESTION, NOT A DATA DUMP (P5C).
+   *
+   * A review reaches POSSIBLE when the names line up and nothing else does — plausible, and not
+   * enough to move money. So it becomes one short question with the evidence HSF actually has,
+   * and two answers. Reviews with nothing to go on are NOT shown here: an unanswerable question
+   * is noise, and noise is what stops a list being read. */
+  function possibleMatchBlock(d) {
+    var rows = (d.matches || []).filter(function (m) { return m.tier === 'POSSIBLE'; });
+    if (!rows.length) return '';
+    return '<h3 style="margin-top:16px">' +
+        esc(rows.length === 1 ? '1 review needs you' : rows.length + ' reviews need you') +
+      '</h3>' +
+      rows.slice(0, 20).map(function (m) {
+        return '<div class="rowcard" data-review="' + esc(m.id) + '">' +
+          '<strong>' + esc(m.reviewer_name || 'A reviewer') + '</strong>' +
+          (m.review_date ? '<br><span class="sub">Reviewed ' + esc(m.review_date) + '</span>' : '') +
+          '<br><span class="sub">Looks like: ' + esc(m.customer_name || 'a completed delivery') +
+            (m.driver_name ? ' · delivered by ' + esc(m.driver_name) : '') + '</span>' +
+          '<br><span class="sub">' + esc(m.tier_words || '') + '</span>' +
+          '<div class="rowcard-actions">' +
+            (m.route_stop_id
+              ? '<button type="button" class="btn btn--primary btn--sm" data-act="review-match" ' +
+                  'data-id="' + esc(m.id) + '" data-stop="' + esc(m.route_stop_id) + '">' +
+                  'YES, THAT IS THEM</button>'
+              : '') +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="review-reject" ' +
+              'data-id="' + esc(m.id) + '">NOT ENOUGH EVIDENCE</button>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+  }
+
   function tierShort(tier) {
     if (tier === 'CONFIDENT') return 'Confident';
     if (tier === 'POSSIBLE') return 'Possible';
@@ -9952,11 +10036,35 @@
          * one of the 168 imported reviews carried a star rating, and the rating IS the rule.
          * A screen reporting "0 credits" without that sentence is indistinguishable from a
          * broken screen, so the reason is printed beside the number. */
-        (d.attribution
+        /* ONE PANEL, NOT TWO. When the source cannot ever pay anybody, the warning below says
+           so AND names the column to add — so this one would be the same sentence twice, in the
+           same colour, above it. It is shown only when the counts are the interesting part. */
+        (d.attribution && !(d.source_truth && !d.source_truth.can_ever_pay && d.source_truth.reviews)
           ? '<div class="note-inline"><strong>' + esc(attributionHeadline(d.attribution)) + '</strong>' +
               '<br><span class="sub">' + esc(d.attribution.words || '') + '</span>' +
             '</div>'
           : '') +
+
+        /* WHETHER THE SOURCE CAN EVER PAY ANYBODY (P5C, 2026-09-20).
+         *
+         * The review sheet reported HEALTHY while carrying data that could never produce a
+         * bonus: no rating column at all, and one bulk confirmation date repeated on all 168
+         * rows. "Healthy" was true and useless. This says what is missing and names the exact
+         * column to add, because the fix is the owner's and it is one column wide. */
+        (d.source_truth && !d.source_truth.can_ever_pay && d.source_truth.reviews
+          ? '<div class="note-inline note-inline--warn">' +
+              '<strong>The review sheet is missing what a bonus needs</strong>' +
+              '<br><span class="sub">' + esc(d.source_truth.words || '') + '</span>' +
+              (d.source_truth.missing_fields || []).map(function (m) {
+                return '<br><span class="sub">· Add a <strong>' + esc(m.column) +
+                  '</strong> column — ' + esc(m.why) + '</span>';
+              }).join('') +
+            '</div>'
+          : '') +
+
+        /* THE ONLY REVIEWS THAT NEED A PERSON. Not a 168-row spreadsheet: the handful where
+           HSF has a real candidate and will not choose between them on its own. */
+        possibleMatchBlock(d) +
         '<p class="sub">$5 is credited only for a confirmed five-star review matched to a completed delivery — never for asking. ' +
           'Earned so far: <strong>$' + (d.bonuses.earned_cents / 100).toFixed(2) + '</strong> across ' + d.bonuses.earned_count + ' credit(s).</p>' +
         '<label class="field"><span>Paste reviewer names (one per line: Name | rating | date)</span>' +

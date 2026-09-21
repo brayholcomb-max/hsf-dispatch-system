@@ -45,6 +45,63 @@ const POSSIBLE_CONFIDENCE = new Set(['EXACT_UNIQUE', 'HOUSEHOLD_AND_NAME']);
 export const BONUS_CENTS = 500;
 export const QUALIFYING_RATING = 5;
 
+/* WHEN HSF'S OWN BONUS LEDGER BECAME THE RECORD (P5C, 2026-09-20).
+ *
+ * A review written before this date predates HSF being the place bonuses are decided. The owner
+ * may well have handed somebody $5 at the time — the source sheet even has a "5-Star Bonus
+ * Paid?" column for exactly that — and on 2026-09-20 every one of its 168 rows was EMPTY, as was
+ * "Driver Credited", and `driver_bonuses` held nothing. So HSF does not know that no bonus was
+ * paid; it knows NOTHING EITHER WAY, and those are different.
+ *
+ * Paying from "we have no record" is how somebody gets paid twice. So anything from before this
+ * line is ADVISORY — it says what the evidence supports and asks a person to check before money
+ * moves. After this line HSF's ledger is authoritative and the UNIQUE index on
+ * `driver_bonuses.review_match_id` makes a second bonus impossible. */
+export const LEDGER_CUTOVER = '2026-09-20';
+
+export const BONUS_CLASS = {
+  AUTOMATIC: 'AUTOMATIC',                 // HSF's ledger covers this period; dedupe is certain
+  ADVISORY: 'ADVISORY_VERIFY_BEFORE_PAYING'
+};
+
+/* WHAT HSF KNOWS ABOUT WHETHER THIS ONE WAS ALREADY PAID, by hand or otherwise. Every source is
+   named, so a person reading the card knows what was actually checked. */
+export async function priorPaymentEvidence(db, match) {
+  const seen = [];
+  const ledger = await db.prepare(
+    `SELECT id, status FROM driver_bonuses WHERE review_match_id = ?`)
+    .bind(match.id).first().catch(() => null);
+  if (ledger) seen.push({ source: 'HSF_LEDGER', detail: 'Already recorded as ' + ledger.status });
+
+  /* The owner's own sheet columns, which exist precisely to record this. */
+  const row = await db.prepare(
+    `SELECT r.bonus_paid, r.driver_credited FROM review_source_rows r
+       JOIN review_events e ON e.source_row_id = r.id
+      WHERE e.id = ? LIMIT 1`).bind(match.review_event_id).first().catch(() => null);
+  if (row && String(row.bonus_paid || '').trim()) {
+    seen.push({ source: 'SOURCE_SHEET', detail: 'The sheet says: ' + String(row.bonus_paid).trim() });
+  }
+  if (row && String(row.driver_credited || '').trim()) {
+    seen.push({ source: 'SOURCE_SHEET', detail: 'Credited to ' + String(row.driver_credited).trim() });
+  }
+  return {
+    known: seen.length > 0,
+    already_paid: seen.some((x) => x.source === 'HSF_LEDGER') ||
+      seen.some((x) => /yes|paid|true|\bx\b|✓/i.test(x.detail)),
+    evidence: seen
+  };
+}
+
+/* Historical or not — decided by the review's REAL date, never by a confirmation date and never
+   by when HSF happened to import it. A review with no real date cannot be shown to be recent,
+   so it is treated as historical: the safe direction. */
+export function bonusClassFor(event) {
+  const basis = String((event && event.review_date_basis) || '').toUpperCase();
+  const date = event && event.review_date;
+  if (basis === 'REAL' && date && String(date) >= LEDGER_CUTOVER) return BONUS_CLASS.AUTOMATIC;
+  return BONUS_CLASS.ADVISORY;
+}
+
 export function matchTier(match) {
   if (!match || !match.order_id) return TIER.UNMATCHED;
   if (String(match.status || '').toUpperCase() === 'REJECTED') return TIER.UNMATCHED;
@@ -95,8 +152,22 @@ export async function bonusDecision(db, match, { existingBonus = null } = {}) {
 
   if (existingBonus) blockers.push('ALREADY_PAID_OR_EARNED');
 
+  /* HISTORICAL OR NOT (P5C). A review from before HSF's ledger existed may already have been
+     paid by hand, and HSF has no record either way — so it never creates money on its own. It
+     becomes a recommendation with the evidence attached, and a person decides. */
+  const klass = bonusClassFor(match);
+  let prior = null;
+  if (klass === BONUS_CLASS.ADVISORY && db && match && match.id) {
+    prior = await priorPaymentEvidence(db, match).catch(() => null);
+    if (prior && prior.already_paid) blockers.push('ALREADY_PAID_OR_EARNED');
+  }
+
   return {
     review_match_id: match ? match.id : null,
+    bonus_class: klass,
+    /* Eligible on the evidence, but not HSF's to pay without a person looking first. */
+    needs_human_before_paying: klass === BONUS_CLASS.ADVISORY,
+    prior_payment: prior,
     tier,
     tier_words: tierWords(tier),
     rating,
@@ -118,13 +189,23 @@ export async function bonusDecision(db, match, { existingBonus = null } = {}) {
  * `driver_bonuses` has a UNIQUE index on review_match_id, so a second bonus for the same review
  * is refused by the DATABASE rather than by this function remembering to check. The check here
  * exists to give a person a sentence; the index is what makes it true. */
-export async function createBonus(db, match, { newId, now, actor = 'operator' } = {}) {
+export async function createBonus(db, match, { newId, now, actor = 'operator',
+                                               confirmedByPerson = false } = {}) {
   const existing = await db.prepare(
     `SELECT id, status FROM driver_bonuses WHERE review_match_id = ?`)
     .bind(match.id).first().catch(() => null);
 
   const decision = await bonusDecision(db, match, { existingBonus: existing });
   if (!decision.eligible) return { created: false, bonus_id: existing ? existing.id : null, decision };
+
+  /* A HISTORICAL BONUS IS NEVER CREATED BY MACHINERY. It is created when a person, having been
+     shown what HSF does and does not know about whether it was already paid, says to. Without
+     that this function refuses and says which question is outstanding. */
+  if (decision.needs_human_before_paying && !confirmedByPerson) {
+    return { created: false, bonus_id: null, advisory: true,
+      decision: { ...decision, eligible: false,
+        blockers: decision.blockers.concat('NEEDS_HUMAN_VERIFY_BEFORE_PAYING') } };
+  }
 
   const id = newId('bon');
   try {
