@@ -169,11 +169,19 @@ console.log('\n== tomorrow is planned exactly as before ==');
 
 console.log('\n== the same report twice is one report ==');
 {
+  const loadsOf = async () => {
+    const t = ((await call('/api/operator/trucks')).data.drivers || []).find((r) => r.driver_id === drv.id);
+    return t && t.learning ? t.learning.loads_recorded : 0;
+  };
+  const obsBefore = await loadsOf();
   const again = await call('/api/driver/load', { token: drv.token, body: {
     route_id: routeId, load_index: 1, event: 'LOAD_DID_NOT_FIT',
     left_behind_stop_ids: [last.stop_id], cause: 'SPACE_LIMITED',
     write_key: 'miss-full-' + stamp, wait_for_repair: true } });
   ok('a replay is recognised', again.data && again.data.already_recorded === true, again.data);
+  /* A second observation from one report would count as a second load under the
+     1/2/3 rule and raise TRUCK CAPACITY MAY BE OFF from a single event. */
+  eq('  and the truck has still heard it once', await loadsOf(), obsBefore);
 }
 
 console.log('\n== a miss on a LATER load never rewrites what was already delivered ==');
