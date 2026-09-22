@@ -10,6 +10,8 @@
 import { handler, ok, badRequest, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { staffingDecision, syncStaffingObligations } from '../../_lib/staffing-decision.mjs';
+import { storeAnswer } from '../../_lib/staffing-refresh.mjs';
+import { syncOutreachObligations } from '../../_lib/outreach.mjs';
 
 export const onRequestGet = handler(async (context) => {
   const { denied, db, actor } = await requireOperator(context);
@@ -20,6 +22,9 @@ export const onRequestGet = handler(async (context) => {
   const syntheticRoad = testControlsEnabled(context.env) && context.request.headers.get('X-HSF-Test-Road') === '1';
   const decision = await staffingDecision(db, context.env, date, { syntheticRoad });
   try { await syncStaffingObligations(db, decision); } catch { /* the answer stands even if the card could not be saved */ }
+  /* A solve on demand is an answer like any other: kept, so outreach reads it (DO1). (The synthetic
+     road exists only under test controls, where it is the day's road.) */
+  try { await storeAnswer(db, date, null, decision); await syncOutreachObligations(db, date); } catch { /* reading still answers */ }
   const isBray = actor && (actor.identity === 'BRAY' || actor.identity === 'ADMIN');
   return ok({ date, staffing: isBray ? decision : { ...decision, comparison: undefined } });
 });

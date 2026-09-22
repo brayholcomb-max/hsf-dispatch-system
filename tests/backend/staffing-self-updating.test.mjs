@@ -40,7 +40,10 @@ console.log('\n== the card lifecycle, as rules ==');
   const tight = cardOf({ ...base, state: 'ENOUGH', tightness: { tight: true, says: 'Another junior would likely need one more driver.' } });
   ok('READY but tight: one NORMAL "GETTING TIGHT" card', tight && tight.urgency === 'NORMAL' && /GETTING TIGHT/.test(tight.summary), tight);
   const sug = cardOf({ ...base, state: 'SUGGESTED', words: { headline: '1 MORE DRIVER SUGGESTED', detail: 'd.' } });
-  ok('SUGGESTED: a NORMAL card naming who to ask', sug && sug.urgency === 'NORMAL' && /SUGGESTED/.test(sug.summary) && /Warrick/.test(sug.detail), sug);
+  /* DO1: who to ask is Bray's (he texts drivers, from his own outreach card). Lyle's card says where
+     the day stands and whose move it is — never a name he is expected to text. */
+  ok('SUGGESTED: a NORMAL card, and whose move it is', sug && sug.urgency === 'NORMAL' && /SUGGESTED/.test(sug.summary) &&
+     /Bray contacts drivers/.test(sug.detail) && !/Warrick/.test(sug.detail), sug);
   const req = cardOf({ ...base, state: 'REQUIRED', words: { headline: 'FIND 1 MORE DRIVER', detail: 'd.' } });
   ok('REQUIRED: a HIGH card', req && req.urgency === 'HIGH' && /FIND 1 MORE DRIVER/.test(req.summary), req);
   ok('all four are the SAME card (one entity per day), so a change updates it in place',

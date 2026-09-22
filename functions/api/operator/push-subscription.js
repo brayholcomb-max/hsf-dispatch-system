@@ -24,7 +24,9 @@ const CATEGORIES = [
      of each is in operator-events.mjs (PUSH). The follow-up above stays a known category so an
      old phone's subscription still parses, but it is no longer pushed (owner decision, OCP1). */
   'DRIVER_REQUIRED', 'PROMISE_TIGHT', 'PROMISE_URGENT', 'PROMISE_MISS',
-  'REPAIR_APPROVAL', 'DRIVER_DROPPED', 'SYSTEM_FAILURE'
+  'REPAIR_APPROVAL', 'DRIVER_DROPPED', 'SYSTEM_FAILURE',
+  /* DO1: a driver who confirmed work this week changed plans. */
+  'COMMITTED_DRIVER_CHANGED'
 ];
 
 export const onRequestPost = handler(async (context) => {

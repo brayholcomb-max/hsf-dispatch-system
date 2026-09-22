@@ -23,6 +23,7 @@
 import { sha256Hex } from './auth.mjs';
 import { computeInputHash } from './day-commit.mjs';
 import { staffingDecision, syncStaffingObligations } from './staffing-decision.mjs';
+import { syncOutreachObligations } from './outreach.mjs';
 import { dischargeMany } from './obligations.mjs';
 import { businessToday, addDays } from './business-date.mjs';
 import { nowIso } from './db.mjs';
@@ -104,7 +105,7 @@ export async function staffingFingerprint(db, date) {
 }
 
 /* Days whose staffing answer matters now. */
-export async function staffingDays(db, { today = businessToday(), horizon = HORIZON_DAYS } = {}) {
+export async function staffingDays(db, { today = businessToday(), horizon = HORIZON_DAYS, include = [] } = {}) {
   const until = addDays(today, horizon);
   const [{ results: withOrders = [] }, { results: carded = [] }] = await Promise.all([db.prepare(
     `SELECT DISTINCT COALESCE(planned_date, requested_date) AS d FROM orders
@@ -118,6 +119,8 @@ export async function staffingDays(db, { today = businessToday(), horizon = HORI
       WHERE type = 'DAY_STAFFING' AND completed_at IS NULL`).all().catch(() => ({ results: [] }))]);
   const days = new Set();
   for (const r of withOrders) if (/^\d{4}-\d{2}-\d{2}$/.test(String(r.d || ''))) days.add(r.d);
+  /* A day somebody opened, however far out (DO1): Bray staffing a day next month gets an answer. */
+  for (const d of include || []) if (/^\d{4}-\d{2}-\d{2}$/.test(String(d || '')) && d >= today) days.add(d);
   const past = [];
   for (const r of carded) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(r.d || ''))) continue;
@@ -142,10 +145,10 @@ export async function staleStaffingDays(db, opts = {}) {
 
 /* Recompute the stale days (nearest first, bounded) and close cards for days that have passed. */
 export async function refreshStaffing(db, env, { today = businessToday(), max = MAX_DAYS_PER_REFRESH,
-  only = null, throttle = true } = {}) {
+  only = null, throttle = true, include = [] } = {}) {
   const out = { refreshed: [], closed_past: 0, remaining: 0, throttled: false };
   if (throttle && !(await claimRun(db))) { out.throttled = true; return out; }
-  const { stale, past } = await staleStaffingDays(db, { today });
+  const { stale, past } = await staleStaffingDays(db, { today, include });
   if (past.length) {
     out.closed_past = past.length;
     await dischargeMany(db, past.map((d) => ({ type: 'DAY_STAFFING', entityType: 'delivery_day',
@@ -176,12 +179,49 @@ export async function refreshStaffing(db, env, { today = businessToday(), max = 
       out.failed = (out.failed || []).concat([s.date]);
       continue;
     }
-    await putAnswer(db, s.date, { fingerprint: s.fingerprint, state: decision.state,
-      tight: !!(decision.tightness && decision.tightness.tight), computed_at: nowIso() });
+    /* The answer itself is kept (DO1): outreach reads who to ask and each person's shift from here
+       and never runs the optimizer while Bray waits. */
+    await storeAnswer(db, s.date, s.fingerprint, decision);
+    /* Bray's outreach cards follow the new answer at once (DO1). A failure here never costs the
+       staffing answer itself. */
+    await syncOutreachObligations(db, s.date, { today }).catch(() => null);
     out.refreshed.push({ date: s.date, state: decision.state });
   }
   out.remaining = Math.max(0, todo.length - out.refreshed.length);
   return out;
+}
+
+/* KEEP AN ANSWER THAT WAS JUST WORKED OUT, whoever worked it out (the background refresh, or the
+   details screen solving on demand), against the inputs it was worked out from. */
+export async function storeAnswer(db, date, fingerprint, decision) {
+  await putAnswer(db, date, { fingerprint: fingerprint || await staffingFingerprint(db, date), state: decision.state,
+    tight: !!(decision.tightness && decision.tightness.tight), computed_at: nowIso(),
+    decision: storedDecision(decision) });
+}
+
+/* THE PARTS OF A STAFFING DECISION OUTREACH READS, and nothing about the comparison Bray's details
+   screen re-derives on demand. */
+export function storedDecision(d) {
+  if (!d) return null;
+  const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o ? o[k] : null]));
+  return {
+    date: d.date, state: d.state, confirmed: d.confirmed, required_more: d.required_more,
+    optimal_more: d.optimal_more, saves_cents: d.saves_cents || null, words: d.words,
+    ask: d.ask || [], bench: d.bench || [], best_added: d.best_added || [], fewest_added: d.fewest_added || [],
+    best_work: d.best_work || {}, fewest_work: d.fewest_work || {}, crew_work: d.crew_work || {},
+    tightness: d.tightness ? pick(d.tightness, ['tight', 'tightest', 'says']) : null,
+    resilience: d.resilience && d.resilience.recommended ? { ceiling_pct: d.resilience.ceiling_pct,
+      recommended: d.resilience.recommended } : null,
+    base: d.base || null
+  };
+}
+
+/* The last worked-out answer for a day, and whether it is still current. */
+export async function storedStaffing(db, date) {
+  const [last, fp] = await Promise.all([lastAnswer(db, date), staffingFingerprint(db, date).catch(() => null)]);
+  if (!last || !last.decision) return { decision: null, fresh: false, computed_at: last ? last.computed_at || null : null };
+  return { decision: last.decision, fresh: !!fp && last.fingerprint === fp, computed_at: last.computed_at || null,
+    failed_at: last.failed_at || null };
 }
 
 /* Fire-and-forget from a request: never blocks the response, never throws into it. */

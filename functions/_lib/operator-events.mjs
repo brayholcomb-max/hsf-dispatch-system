@@ -50,7 +50,10 @@ export const PUSH = {
   PROMISE_MISS: 'A delivery is projected to miss its promised window. Open TODAY.',
   REPAIR_APPROVAL: 'A new plan for {day} is ready and needs your approval.',
   DRIVER_DROPPED: 'A driver dropped out with deliveries still to go.',
-  SYSTEM_FAILURE: 'New orders are not arriving on their own. Order sync is off.'
+  SYSTEM_FAILURE: 'New orders are not arriving on their own. Order sync is off.',
+  /* DO1: somebody HSF had confirmed real work with changed plans, this week. Time-sensitive: the
+     day may now be short. Routine outreach (who to ask, soft asks, answers) never buzzes. */
+  COMMITTED_DRIVER_CHANGED: 'A driver who confirmed work for {day} changed plans. Open TODAY.'
 };
 /* A shortage three weeks out is a job for this week, not an interruption. */
 export const STAFFING_PUSH_WITHIN_DAYS = 7;
@@ -136,6 +139,22 @@ function obligationEvent(o, today) {
       return { ...base, event_type: 'UNPAID_DELIVERY', severity: 'ATTENTION', open_screen: 'money' };
     case 'CUSTOMER_FOLLOW_UP':
       return { ...base, event_type: 'FOLLOW_UPS_WAITING', severity: 'ATTENTION', open_screen: 'today' };
+    case 'DRIVER_OUTREACH': {
+      const d = /^(\d{4}-\d{2}-\d{2})/.exec(String(o.entity_id || ''));
+      return { ...base, delivery_date: d ? d[1] : null, event_type: 'DRIVER_OUTREACH_NEEDED', severity: 'ATTENTION',
+        action_required: 1, open_screen: 'today', level: u };
+    }
+    case 'DRIVER_SHIFT_CHANGED': {
+      const d = /^(\d{4}-\d{2}-\d{2})/.exec(String(o.entity_id || ''));
+      return { ...base, delivery_date: d ? d[1] : null, event_type: 'COMMITTED_SHIFT_AT_RISK',
+        severity: 'ACTION_REQUIRED', action_required: 1, open_screen: 'today' };
+    }
+    case 'DRIVER_COMMITMENT_CHANGED': {
+      const d = /^(\d{4}-\d{2}-\d{2})/.exec(String(o.entity_id || ''));
+      return { ...base, delivery_date: d ? d[1] : null, event_type: 'COMMITTED_DRIVER_CHANGED',
+        severity: u === 'CRITICAL' ? 'URGENT' : 'ACTION_REQUIRED', action_required: 1, open_screen: 'today',
+        push_category: u === 'CRITICAL' ? 'COMMITTED_DRIVER_CHANGED' : null };
+    }
     case 'SOURCE_STALLED': {
       if (o.entity_id !== 'ORDER_SYNC') return null;     // the review sheet never interrupts anybody
       return { ...base, event_type: 'SYSTEM_FAILURE', severity: 'URGENT', action_required: 1,
@@ -152,7 +171,7 @@ async function deriveDesired(db, { today, now }) {
   const since = new Date(Date.parse(now) - 7 * 86400000).toISOString();
   const tomorrow = addDays(today, 1);
   const q = (sql, ...b) => db.prepare(sql).bind(...b).all().then((r) => r.results || []).catch(() => []);
-  const [obls, avail, repairs, dropped, recovery, cash, staffingFails] = await Promise.all([
+  const [obls, avail, repairs, dropped, recovery, cash, staffingFails, outreach] = await Promise.all([
     q(`SELECT id, type, entity_type, entity_id, urgency, summary, created_at FROM operator_obligations
         WHERE completed_at IS NULL`),
     q(`SELECT a.driver_id, a.delivery_date, a.response, a.updated_at, a.created_at, d.display_name
@@ -175,7 +194,11 @@ async function deriveDesired(db, { today, now }) {
         WHERE c.status = 'OPEN' AND c.held_by_kind = 'DRIVER' AND r.route_date < ?
           AND COALESCE(c.data_mode, 'PRODUCTION') = 'PRODUCTION'
         GROUP BY c.held_by_driver_id, r.route_date`, today),
-    q(`SELECT key, value_json FROM operator_settings WHERE key LIKE 'staffing_fp:%'`)
+    q(`SELECT key, value_json FROM operator_settings WHERE key LIKE 'staffing_fp:%'`),
+    q(`SELECT o.id, o.driver_id, o.delivery_date, o.kind, o.state, o.answer, o.sent_at, o.answered_at, o.window_start,
+              o.window_end, d.display_name
+         FROM driver_outreach o LEFT JOIN drivers d ON d.id = o.driver_id
+        WHERE (o.answered_at >= ? OR o.sent_at >= ?) AND o.delivery_date >= ?`, since, since, today)
   ]);
 
   const active = new Map();
@@ -239,6 +262,27 @@ async function deriveDesired(db, { today, now }) {
         shortDay(a.delivery_date),
       occurred_at: at, state_key: 'AVAIL:' + a.driver_id + ':' + a.delivery_date,
       dedupe_key: 'AVAIL:' + a.driver_id + ':' + a.delivery_date + ':' + says + ':' + at });
+  }
+  /* WHAT DRIVERS SAID (DO1), as history on Bray's feed: an offer he says he sent, and each answer. */
+  for (const o of outreach) {
+    const who = String(o.display_name || 'A driver').split(' ')[0];
+    const day = shortDay(o.delivery_date);
+    const own = ownerFor('OBLIGATION_DRIVER_OUTREACH');
+    if (o.sent_at && o.kind === 'WORK_OFFER') {
+      info.push({ source: 'OUTREACH', event_type: 'WORK_OFFER_SENT', severity: 'INFO', subject_type: 'driver',
+        subject_id: o.driver_id, delivery_date: o.delivery_date, owner: own, open_screen: 'today',
+        summary: 'Work offered to ' + who + ' for ' + day + ' (you sent it)', occurred_at: o.sent_at,
+        state_key: 'OFFERSENT:' + o.id, dedupe_key: 'OFFERSENT:' + o.id });
+    }
+    if (o.answered_at && o.answer) {
+      const t = o.answer === 'NO' ? 'DRIVER_DECLINED'
+        : (o.kind === 'WORK_OFFER' && o.answer === 'YES' ? 'DRIVER_CONFIRMED' : 'SOFT_AVAILABILITY_RECEIVED');
+      info.push({ source: 'OUTREACH', event_type: t, severity: t === 'DRIVER_DECLINED' ? 'ATTENTION' : 'INFO',
+        subject_type: 'driver', subject_id: o.driver_id, delivery_date: o.delivery_date, owner: own, open_screen: 'today',
+        summary: who + (t === 'DRIVER_CONFIRMED' ? ' confirmed work for ' : (t === 'DRIVER_DECLINED' ? ' can\u2019t work ' :
+          (o.answer === 'MAYBE' ? ' is not sure yet about ' : ' could work, not booked, '))) + day,
+        occurred_at: o.answered_at, state_key: 'ANSWER:' + o.id, dedupe_key: 'ANSWER:' + o.id + ':' + o.answer });
+    }
   }
   for (const r of repairs) {
     const at = r.finished_at || r.started_at;
@@ -576,5 +620,12 @@ export const EVENT_WORDS = {
   FOLLOW_UPS_WAITING: 'Follow-ups waiting',
   DRIVER_DROPPED_OUT: 'Driver dropped out',
   SYSTEM_FAILURE: 'Order sync off',
-  PLANNER_FAILURE: 'Staffing answer failed'
+  PLANNER_FAILURE: 'Staffing answer failed',
+  DRIVER_OUTREACH_NEEDED: 'Drivers to contact',
+  COMMITTED_SHIFT_AT_RISK: 'Confirmed shift changed',
+  COMMITTED_DRIVER_CHANGED: 'Confirmed driver changed plans',
+  WORK_OFFER_SENT: 'Work offer sent',
+  DRIVER_CONFIRMED: 'Driver confirmed',
+  DRIVER_DECLINED: 'Driver declined',
+  SOFT_AVAILABILITY_RECEIVED: 'Driver could work'
 };

@@ -142,7 +142,9 @@ export function staffingWords(d) {
     detail: d.confirmed + ' confirmed · ' + (d.confirmed + d.required_more) + ' required.' };
 }
 
-const ANSWER_RANK = { PENDING: 0, NOT_ASKED: 1 };
+/* Closest to a yes first (DO1): somebody who has said they COULD work, with hours, before somebody
+   asked and silent, before somebody never asked. A soft "not sure" ranks with the silent. */
+const ANSWER_RANK = { SOFT_AVAILABLE: -1, PENDING: 0, NOT_ASKED: 1 };
 
 /**
  * THE STAFFING DECISION FOR ONE DAY. Read-only.
@@ -205,8 +207,13 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
   for (const d of eligible) facts.set(d.id, await readinessOf(d));
   /* Ranked from facts in hand before any solve: preferred first, closest to a yes, a truck HSF knows, a phone that
      works, a route driven before. Then the solves decide. */
+  const softLevel = new Map((inputs.availAll || []).map((a) => [a.driver_id, String(a.soft_level || '').toUpperCase()]));
+  const rankKey = (id) => {
+    const r = answered.get(id) || 'NOT_ASKED';
+    return r === 'MAYBE' ? (softLevel.get(id) === 'AVAILABLE' ? 'SOFT_AVAILABLE' : 'PENDING') : r;
+  };
   const pre = eligible.slice().sort((a, b) => {
-    const k = (d) => [d.preferred_group ? 0 : 1, ANSWER_RANK[answered.get(d.id) || 'NOT_ASKED'] ?? 2,
+    const k = (d) => [d.preferred_group ? 0 : 1, ANSWER_RANK[rankKey(d.id)] ?? 2,
       truckFor(d.id).estimated ? 1 : 0, facts.get(d.id).phone ? 0 : 1, -facts.get(d.id).past_routes, Number(d.driver_tier || 9)];
     const ka = k(a), kb = k(b);
     for (let i = 0; i < ka.length; i++) if (ka[i] !== kb[i]) return ka[i] - kb[i];
@@ -368,14 +375,42 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
       if (tightness && tightness.tight) {
         benefits.push('room for another ' + String(tightness.tightest).toLowerCase());
       }
-      alts.push({ key: names.join(' + '), summary: o.summary, benefits });
+      alts.push({ key: names.join(' + '), summary: o.summary, benefits, added: o.added });
     }
     resilience = resilienceOption({ cheapest: base, alternatives: alts });
   }
 
   const words = staffingWords(decision);
+  /* WHAT OUTREACH NEEDS (DO1), all of it already worked out above — nothing extra is solved:
+     the ranked bench (who to ask when nobody is needed YET), each plan's own shifts for the people
+     it adds, and the confirmed crew's shifts in the cheapest plan, so a driver who accepted real
+     work can be told when that work moved. */
+  const workOf = (summary, ids) => Object.fromEntries((ids || []).map((id) => [id,
+    ((summary || {}).work_by_driver || {})[id] || null]));
+  const bench = pre.slice(0, 6).map((d) => {
+    const t = truckFor(d.id);
+    return { driver_id: d.id, name: d.display_name, answer: answered.get(d.id) || 'NOT_ASKED',
+      soft_level: softLevel.get(d.id) || null, preferred: !!d.preferred_group,
+      truck_estimated: t.estimated, truck_basis: t.basis, capacity_je: t.je,
+      phone_ready: facts.get(d.id).phone, past_routes: facts.get(d.id).past_routes,
+      hours_stated: hoursStated(d), solved: pool.includes(d),
+      work: pool.includes(d) ? ((singleFor.get(d.id) || {}).work_by_driver || {})[d.id] || null : null,
+      keeps_every_promise_with: pool.includes(d) ? keepsEveryPromise(singleFor.get(d.id)) : null };
+  });
+  const bestAdded = (decision.best_option && decision.best_option.added) || [];
+  const fewestAdded = (decision.fewest_option && decision.fewest_option.added) || bestAdded;
+  const optionFor = (added) => options.find((o) => o.added.length === added.length && o.added.every((x) => added.includes(x)));
+  if (resilience && resilience.recommended) {
+    const alt = options.find((o) => o.added.length && o.added.map((id) => (byId.get(id) || {}).display_name).filter(Boolean).join(' + ') === resilience.recommended.key);
+    if (alt) { resilience.recommended.added = alt.added; resilience.recommended.work = workOf(alt.summary, alt.added); }
+  }
   return {
     date, state: decision.state, confirmed: decision.confirmed,
+    bench,
+    best_added: bestAdded, fewest_added: fewestAdded,
+    best_work: decision.best_option ? workOf(decision.best_option.summary, bestAdded) : {},
+    fewest_work: (optionFor(fewestAdded) || decision.best_option) ? workOf((optionFor(fewestAdded) || decision.best_option).summary, fewestAdded) : {},
+    crew_work: workOf(base, confirmedDrivers.map((d) => d.id)),
     tightness, resilience,
     required_more: decision.required_more, optimal_more: decision.optimal_more,
     saves_cents: decision.saves_cents || null,
@@ -392,11 +427,12 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
 export function staffingObligations(decision) {
   const raise = [], keepTypes = ['DAY_STAFFING', 'GET_TRUCK_INFO'];
   if (decision && (decision.state === 'REQUIRED' || decision.state === 'SUGGESTED')) {
-    const names = (decision.ask || []).slice(0, 3).map((a) => String(a.name || '').split(' ')[0]).filter(Boolean);
     raise.push({ type: 'DAY_STAFFING', entityType: 'delivery_day', entityId: decision.date,
       urgency: decision.state === 'REQUIRED' ? 'HIGH' : 'NORMAL',
       summary: decision.words.headline + ' — ' + decision.date,
-      detail: decision.words.detail + (names.length ? ' Best to ask: ' + names.join(', ') + '.' : '') });
+      /* WHO TO ASK IS BRAY'S (DO1): he sends driver outreach, from his own card. Lyle's card says
+         where the day stands; the names stay on the outreach card. */
+      detail: decision.words.detail + ' Bray contacts drivers.' });
   } else if (decision && decision.state === 'ENOUGH' && decision.tightness && decision.tightness.tight) {
     /* GETTING TIGHT (CR1): staffed for today's orders, but one more order of something HSF
        routinely sells would not fit. A heads-up, not an emergency — NORMAL, never notified —

@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.87';
+  var OPERATOR_BUILD = 'Operator 5.0H.88';
 
   var state = {
     screen: 'today',
@@ -1477,6 +1477,136 @@
     '</div>';
   }
 
+  /* ---------------------------------------------------------------------------
+     DRIVER OUTREACH (DO1, 2026-09-22)
+
+     Bray's sheet for one day. The staffing engine already decided who is needed; this shows who to
+     text, which KIND of ask it is — a SOFT ASK promises nothing, a WORK OFFER is real work from the
+     current plan — the words, and a one-line way to record the reply. HSF never sends: TEXT copies
+     the words and opens Messages, I SENT IT is Bray's own confirmation.
+     --------------------------------------------------------------------------- */
+  var OUTREACH_PILL = {
+    WORK_CONFIRMED: 'pill--ok', ASSIGNED: 'pill--ok', WORK_OFFERED: 'pill--warn',
+    SOFT_AVAILABLE: 'pill--soft', UNSURE: 'pill--quiet', ASKED: 'pill--quiet', NOT_ASKED: 'pill--quiet',
+    UNAVAILABLE: 'pill--quiet'
+  };
+  function money2(c) { return (c === null || c === undefined) ? '' : '$' + (Number(c) / 100).toFixed(0); }
+  function outreachCardHtml(c, lead, date) {
+    var type = c.outreach_type;
+    var badge = type === 'WORK_OFFER'
+      ? '<p class="dro-kind dro-kind--offer">WORK OFFER · real work from the plan</p>'
+      : (type === 'SOFT_ASK' ? '<p class="dro-kind">SOFT ASK · no work promised</p>' : '');
+    var facts = [];
+    if (c.available_words) facts.push(['Available', c.available_words]);
+    if (c.work) {
+      facts.push([type === 'WORK_OFFER' || c.status === 'WORK_OFFERED' ? 'The work' : (c.status === 'WORK_CONFIRMED' ? 'Confirmed for' : 'Would work'),
+        c.work.starts + ' to ' + c.work.ends + ' (estimate)']);
+      if (c.work.paid_words) facts.push(['Paid', 'about ' + c.work.paid_words + (c.work.pay_cents ? ' · about ' + money2(c.work.pay_cents) : '')]);
+    }
+    if (c.truck) facts.push(['Truck', c.truck === 'ESTIMATED' ? 'size estimated' : (c.truck === 'OBSERVED' ? 'seen on a real load' : 'size stated')]);
+    var msg = c.message
+      ? '<p class="riskmsg" id="omsg_' + esc(c.driver_id) + '">' + esc(c.message) + '</p>' : '';
+    var live = c.live && (c.live.state === 'COPIED' || c.live.state === 'SENT');
+    var actions = '';
+    if (c.message && !live) {
+      actions += '<button type="button" class="btn ' + (lead ? 'btn--primary' : 'btn--dark') + '" data-act="outreach-text" ' +
+        'data-id="' + esc(c.driver_id) + '" data-kind="' + esc(type) + '" data-date="' + esc(date) + '">TEXT ' +
+        esc(String(c.first || '').toUpperCase()) + '</button>';
+    }
+    if (live && c.live.state === 'COPIED') {
+      actions += '<button type="button" class="btn btn--dark" data-act="outreach-sent" data-id="' + esc(c.driver_id) +
+        '" data-kind="' + esc(c.live.kind) + '" data-date="' + esc(date) + '">I SENT IT</button>';
+    }
+    if (c.status !== 'ASSIGNED') {
+      actions += '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-answer-open" data-id="' +
+        esc(c.driver_id) + '">RECORD ANSWER</button>';
+    }
+    var changed = c.shift_changed
+      ? '<p class="note-inline"><strong>Shift changed.</strong> ' + esc(c.shift_changed.words) + '</p>' +
+        (c.shift_changed.kind === 'WORK_REMOVED'
+          ? '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-release" data-id="' + esc(c.driver_id) +
+              '" data-date="' + esc(date) + '">RELEASE ' + esc(String(c.first || '').toUpperCase()) + '</button>' : '')
+      : '';
+    return '<div class="dro' + (c.usable === false ? ' dro--muted' : '') + '" data-oc="' + esc(c.driver_id) + '">' +
+      '<p class="dro-head"><strong>' + esc(c.name) + '</strong> <span class="pill ' + (OUTREACH_PILL[c.status] || '') + '">' +
+        esc(String(c.status_words || '').toUpperCase()) + '</span></p>' +
+      (c.why ? '<p class="sub">' + esc(c.why) + '</p>' : '') +
+      (c.usable === false && c.unusable ? '<p class="sub">' + esc(c.unusable) + '</p>' : '') +
+      (!c.usable || !c.type_why || c.usable === false ? '' : '<p class="sub">' + esc(c.type_why) + '</p>') +
+      (facts.length ? '<dl class="dro-facts">' + facts.map(function (f) {
+        return '<dt>' + esc(f[0]) + '</dt><dd>' + esc(f[1]) + '</dd>'; }).join('') + '</dl>' : '') +
+      (c.note ? '<p class="sub">They said: “' + esc(c.note) + '”</p>' : '') +
+      (c.reconfirm && c.reconfirm.length ? '<p class="note-inline">' + esc(c.reconfirm.join(' ')) + '</p>' : '') +
+      changed + badge + msg +
+      (live ? '<p class="sub">' + (c.live.state === 'SENT' ? 'You sent this. Waiting on the answer.'
+        : 'Copied into Messages. Tap I SENT IT once it is sent.') + '</p>' : '') +
+      (actions ? '<div class="rowcard-actions">' + actions + '</div>' : '') +
+      '<div class="dro-answer" id="oans_' + esc(c.driver_id) + '" hidden>' +
+        '<p class="sub"><strong>What did ' + esc(c.first) + ' say?</strong>' +
+          (type === 'WORK_OFFER' || c.status === 'WORK_OFFERED'
+            ? ' YES accepts the shift above.' : ' Hours if he gave any: "7-12", "all day", "until 3".') + '</p>' +
+        '<label class="fld"><span>Their words</span><input type="text" data-oans-said="' + esc(c.driver_id) + '" ' +
+          'placeholder="e.g. yes, 7-12"></label>' +
+        '<div class="dro-ampm" data-oans-ampm="' + esc(c.driver_id) + '" hidden><p class="sub">Was that morning or evening?</p>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-ampm" data-id="' + esc(c.driver_id) + '" data-ampm="AM">MORNING</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-ampm" data-id="' + esc(c.driver_id) + '" data-ampm="PM">EVENING</button></div>' +
+        '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--ok btn--sm" data-act="outreach-answer" data-id="' + esc(c.driver_id) + '" data-date="' + esc(date) + '" data-answer="YES">YES</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-answer" data-id="' + esc(c.driver_id) + '" data-date="' + esc(date) + '" data-answer="MAYBE">NOT SURE</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-answer" data-id="' + esc(c.driver_id) + '" data-date="' + esc(date) + '" data-answer="NO">NO</button>' +
+        '</div></div>' +
+    '</div>';
+  }
+  function outreachBodyHtml(v) {
+    var d = v.date;
+    var choice = '';
+    var ch = v.choices || {};
+    if (ch.suggested && !ch.suggested.chosen) {
+      choice += '<div class="dro dro--choice"><p class="dro-head"><strong>A cheaper plan</strong></p>' +
+        '<p class="sub">With ' + esc(ch.suggested.drivers.join(' and ')) + ' the day is expected to cost about ' +
+          money2(ch.suggested.saves_cents) + ' less. Nobody is contacted unless you choose it.</p>' +
+        '<div class="rowcard-actions"><button type="button" class="btn btn--dark btn--sm" data-act="outreach-choose" ' +
+          'data-date="' + esc(d) + '" data-option="SUGGESTED">USE THIS PLAN</button></div></div>';
+    }
+    if (ch.resilience && !ch.resilience.chosen) {
+      choice += '<div class="dro dro--choice"><p class="dro-head"><strong>A better-prepared plan</strong></p>' +
+        '<p class="sub">' + esc(ch.resilience.drivers.join(' and ')) + ': about ' + money2(ch.resilience.extra_cents) +
+          ' more (' + esc(ch.resilience.premium_pct) + '%), and it ' + esc((ch.resilience.benefits || []).join('; ')) +
+          '. The cheapest plan stays the plan unless you choose this.</p>' +
+        '<div class="rowcard-actions"><button type="button" class="btn btn--dark btn--sm" data-act="outreach-choose" ' +
+          'data-date="' + esc(d) + '" data-option="RESILIENCE">USE THIS PLAN</button></div></div>';
+    }
+    var lead = true;
+    var cards = (v.candidates || []).filter(function (c) { return c.status !== 'NOT_ASKED' || c.outreach_type !== 'NONE' || c.why; })
+      .map(function (c) {
+        var isLead = lead && c.message && !(c.live && (c.live.state === 'COPIED' || c.live.state === 'SENT'));
+        if (isLead) lead = false;
+        return outreachCardHtml(c, isLead, d);
+      });
+    return (v.lyle ? '<p class="dro-lyle">' + esc(v.lyle) + '</p>' : '') +
+      (v.updating ? '<p class="note-inline">STAFFING UPDATING — something changed; the answer below is being worked out again.</p>' : '') +
+      choice + (cards.length ? cards.join('') : '<p class="empty">Nobody to contact for this day.</p>') +
+      '<p class="sub"><strong>HSF does not send these.</strong> TEXT copies the words and opens Messages; you send it.</p>';
+  }
+  function openOutreachSheet(date) {
+    state.outreachDate = date;
+    openSheet({ title: 'Drivers for ' + satDateWords(date), subtitle: 'Who to text, and what they said.', okLabel: null,
+      cancelLabel: 'Done', staticActions: true, body: '<p class="empty">Loading…</p>' });
+    return refreshOutreachSheet();
+  }
+  function refreshOutreachSheet() {
+    var date = state.outreachDate;
+    if (!date) return null;
+    return api('/operator/outreach?date=' + encodeURIComponent(date)).then(function (v) {
+      state.outreach = v;
+      var body = document.getElementById('sheetBody');
+      if (body) body.innerHTML = outreachBodyHtml(v);
+    }).catch(function (e) { toast('Could not load drivers: ' + e.message); });
+  }
+  function outreachPost(body) {
+    return api('/operator/outreach', { method: 'POST', body: body });
+  }
+
   /* WHAT CHANGED (OCP1). The feed is a different question from TODAY: not "what do I do" but "what
      happened". Active items that still need a person come first and clear themselves when done;
      resolved ones and plain news are quieter. Nothing here sends anything to anybody. */
@@ -1735,6 +1865,15 @@
             'data-id="' + esc(nx.order_id) + '" data-mtype="' + esc(nx.message_type) + '">REVIEW &amp; SEND</button>' +
           '<button type="button" class="btn btn--quiet btn--sm" data-act="msg-handled" ' +
             'data-id="' + esc(nx.order_id) + '" data-mtype="' + esc(nx.message_type) + '">ALREADY HANDLED</button>' +
+        '</div>';
+    } else if (nx.obligation_type === 'DRIVER_OUTREACH' || nx.obligation_type === 'DRIVER_SHIFT_CHANGED' ||
+               nx.obligation_type === 'DRIVER_COMMITMENT_CHANGED') {
+      /* BRAY'S DRIVER OUTREACH (DO1): one sheet for the day — who to text, the words, and a fast way
+         to record what they said. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="outreach-open" data-date="' +
+            esc(String(nx.entity_id || '').split('|')[0]) + '">' +
+            (nx.obligation_type === 'DRIVER_OUTREACH' ? 'CONTACT DRIVERS' : 'OPEN DRIVERS FOR THAT DAY') + '</button>' +
         '</div>';
     } else if (nx.queued) {
       /* ONE QUEUE FOR A PER-REVIEW KIND OF WORK (OCP1): the records are on the reviews screen. */
@@ -6309,6 +6448,76 @@
     }
     if (act === 'day-review') return dayReviewSheet(t.getAttribute('data-date') || '');
     if (act === 'distance-open') return openDistanceSheet(id);
+    if (act === 'outreach-open') return openOutreachSheet(t.getAttribute('data-date'));
+    if (act === 'outreach-text') {
+      /* COPY FIRST, then Messages addressed to him with no body (the 5.0H.64 rule): an empty draft
+         he has to retype is worse than none, so if the copy fails Messages does not open. */
+      var oc = ((state.outreach || {}).candidates || []).find(function (x) { return x.driver_id === id; });
+      if (!oc || !oc.message) return;
+      var digits = String(oc.phone || '').replace(/\D/g, '');
+      if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
+      var record = function () {
+        return outreachPost({ date: t.getAttribute('data-date'), driver_id: id, action: 'copied',
+          kind: t.getAttribute('data-kind'), text: oc.message }).then(refreshOutreachSheet);
+      };
+      var go = function () {
+        toast(digits.length >= 10 ? 'Copied — paste it into Messages and send' : 'Copied — no number on file, send it however you reach him');
+        record();
+        if (digits.length >= 10) { try { window.location.href = 'sms:' + digits; } catch (e2) { /* the copy stands */ } }
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(oc.message).then(go, function () {
+          toast('Could not copy the message. Copy it by hand first, then text him.');
+        });
+      }
+      toast('Copying is not available here. Select the text and copy it by hand.');
+      return;
+    }
+    if (act === 'outreach-sent') {
+      return outreachPost({ date: t.getAttribute('data-date'), driver_id: id, action: 'sent', kind: t.getAttribute('data-kind') })
+        .then(function () { toast('Recorded as sent'); return refreshOutreachSheet(); })
+        .catch(function (e) { toast('Could not record that: ' + e.message); });
+    }
+    if (act === 'outreach-answer-open') {
+      var panel = document.getElementById('oans_' + id);
+      if (panel) { panel.hidden = !panel.hidden; var inp = panel.querySelector('input'); if (inp && !panel.hidden) inp.focus(); }
+      return;
+    }
+    if (act === 'outreach-ampm') {
+      var box = document.querySelector('[data-oans-ampm="' + id + '"]');
+      if (box) box.setAttribute('data-chosen', t.getAttribute('data-ampm'));
+      Array.prototype.forEach.call((box || document).querySelectorAll('[data-act="outreach-ampm"]'), function (b) {
+        b.classList.toggle('btn--dark', b === t); b.classList.toggle('btn--quiet', b !== t); });
+      return;
+    }
+    if (act === 'outreach-answer') {
+      var saidEl = document.querySelector('[data-oans-said="' + id + '"]');
+      var ampmBox = document.querySelector('[data-oans-ampm="' + id + '"]');
+      var body = { date: t.getAttribute('data-date'), driver_id: id, action: 'answer', answer: t.getAttribute('data-answer'),
+        said: saidEl ? saidEl.value : '' };
+      if (ampmBox && ampmBox.getAttribute('data-chosen')) body.am_pm = ampmBox.getAttribute('data-chosen');
+      return outreachPost(body).then(function (r) {
+        toast(r.status === 'WORK_CONFIRMED' ? 'Work confirmed' : (r.answer === 'NO' ? 'Recorded: can\u2019t'
+          : 'Recorded: could work, not booked'));
+        return refreshOutreachSheet();
+      }).catch(function (e) {
+        if (e.payload && e.payload.error && e.payload.error.code === 'NEEDS_AM_PM' && ampmBox) {
+          ampmBox.hidden = false; toast('Morning or evening?'); return;
+        }
+        toast('Could not record that: ' + e.message);
+      });
+    }
+    if (act === 'outreach-choose') {
+      return outreachPost({ date: t.getAttribute('data-date'), action: 'choose', option: t.getAttribute('data-option') })
+        .then(function () { toast('Plan chosen. The work offers are written below.'); return refreshOutreachSheet(); })
+        .catch(function (e) { toast('Could not choose that: ' + e.message); });
+    }
+    if (act === 'outreach-release') {
+      if (!window.confirm('He accepted this work. Release him? HSF will write the text; you send it.')) return;
+      return outreachPost({ date: t.getAttribute('data-date'), driver_id: id, action: 'withdraw', confirm_release: true })
+        .then(function (r) { if (r.release_text) copyText(r.release_text, 'Released — the text is copied, send it to him'); return refreshOutreachSheet(); })
+        .catch(function (e) { toast('Could not release: ' + e.message); });
+    }
     if (act === 'risk-copy') {
       var riskBox = document.getElementById('riskmsg_' + id);
       var selectRisk = function () {
@@ -9345,7 +9554,7 @@
                   /* OCP1: the few alerts worth interrupting for. The day-after
                      follow-up is not one of them any more; it waits on TODAY. */
                   categories: ['DRIVER_REQUIRED', 'PROMISE_TIGHT', 'PROMISE_URGENT', 'PROMISE_MISS',
-                               'REPAIR_APPROVAL', 'DRIVER_DROPPED', 'SYSTEM_FAILURE']
+                               'REPAIR_APPROVAL', 'DRIVER_DROPPED', 'SYSTEM_FAILURE', 'COMMITTED_DRIVER_CHANGED']
                 } });
               })
               .then(function () { say('Set up. Send yourself a test to be sure.'); refreshChain(); })
