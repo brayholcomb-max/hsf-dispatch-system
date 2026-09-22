@@ -30,7 +30,7 @@ import { storedStaffing } from './staffing-refresh.mjs';
 import { readAvailability, windowWords } from './availability-words.mjs';
 import { raiseMany, dischargeMany } from './obligations.mjs';
 import { defaultAssumptions } from './optimizer/adapter.mjs';
-import { businessToday } from './business-date.mjs';
+import { businessToday, businessDate } from './business-date.mjs';
 
 /* Operating choices, not optimized truths. One place to change them. */
 export const OUTREACH_POLICY = Object.freeze({
@@ -537,7 +537,7 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
       /* TAKING BACK ACCEPTED WORK needs Bray to say so, in so many words. */
       if (!confirm_release) throw new OutreachError('CONFIRM_RELEASE', 'He accepted this work. Releasing him needs confirm_release.');
       await writeAvailability(db, date, driverId, { response: 'MAYBE', soft_level: 'AVAILABLE', commit_offer_id: null,
-        note: ((prev.note ? prev.note + ' ' : '') + '(Work released by ' + actor + ' ' + ts.slice(0, 10) + '.)').trim() }, ts);
+        note: ((prev.note ? prev.note + ' ' : '') + '(Work released by ' + actor + ' on ' + businessDate(ts) + '.)').trim() }, ts);
       await db.prepare(`UPDATE driver_outreach SET withdrawn_at = ? WHERE id = ?`).bind(ts, prev.commit_offer_id).run();
     }
     if (liveRow) await db.prepare(`UPDATE driver_outreach SET state = 'WITHDRAWN', withdrawn_at = ? WHERE id = ?`).bind(ts, liveRow.id).run();
