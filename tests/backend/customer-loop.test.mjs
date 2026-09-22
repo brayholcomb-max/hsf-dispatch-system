@@ -250,6 +250,30 @@ console.log('\n== 22-25. the quiet rules ==');
   ok('   and it is signed and introduced by the same person', /this is Lyle with High School Firewood/.test(t) && /— Lyle/.test(t), t);
 }
 
+console.log('\n== the shapes production already holds ==');
+{
+  /* PRODUCTION HAS 13 COMMUNICATION ROWS WITH NO IDEMPOTENCY KEY, written before the column
+     existed. NULL never collides in a unique index, so they must be left exactly as they are
+     while new rows still dedupe. A fresh test database would never contain one. */
+  const { raw, db } = world();
+  for (const type of ['ACK_SENT', 'DAY_BEFORE_SENT', 'FOLLOW_UP_SENT']) {
+    raw.prepare(`INSERT INTO communication_events
+      (id, order_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at)
+      VALUES (?, 'ord_1', ?, 'SMS', NULL, 'OPERATOR', 'BRAY', 'SENT', ?, ?)`)
+      .run('legacy_' + type, type, TS, TS);
+  }
+  const key = updateKey({ orderId: 'ord_1', level: 'PUSH', estimateMin: 925 });
+  const first = await recordCommunication(db, { orderId: 'ord_1', type: 'CUSTOMER_UPDATE_SENT', idempotencyKey: key });
+  const again = await recordCommunication(db, { orderId: 'ord_1', type: 'CUSTOMER_UPDATE_SENT', idempotencyKey: key });
+  eq('old rows with no dedupe key are left alone',
+    raw.prepare(`SELECT COUNT(*) AS n FROM communication_events WHERE idempotency_key IS NULL`).all()[0].n, 3);
+  ok('  and a new message still records once', again.already === true && again.id === first.id, again);
+  /* And the legacy FOLLOW_UP_SENT row — keyed on the order, as the canonical queue writes it —
+     still settles that customer's check-in. */
+  const f = await followUpFor(db, await order(db), { today: TODAY });
+  eq('  a check-in sent before this pass still counts as sent', f.blocker, 'ALREADY_SENT');
+}
+
 console.log('\n== the review ask, and the policy it must never break ==');
 {
   const text = reviewRequestText({ order: { customer_name: 'Dana Fields' }, senderName: 'Lyle' });
