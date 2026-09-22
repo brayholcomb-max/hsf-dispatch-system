@@ -51,7 +51,10 @@ LIVE_CACHE_BEFORE=$(curl -s -m 15 https://sop-20i.pages.dev/precache-manifest.js
 DRIVER_CHANGED=0
 for f in index.html app.js sop-data.js pricing.js styles.css driver-shared.mjs driver-sync.mjs event-queue.mjs; do
   LIVE_F=$(mktemp)
-  if curl -s -m 15 -H 'Cache-Control: no-cache' "https://sop-20i.pages.dev/$f?cachegate=$RANDOM" -o "$LIVE_F" \
+  # -L: Pages answers /index.html with a 308 to /, and an empty body was read as "cannot
+  # read the live file", which demanded a cache bump on a release that changed no Driver
+  # code (OCP1). Follow the redirect and compare what phones are actually served.
+  if curl -sL -m 15 -H 'Cache-Control: no-cache' "https://sop-20i.pages.dev/$f?cachegate=$RANDOM" -o "$LIVE_F" \
      && [ -s "$LIVE_F" ]; then
     cmp -s "$f" "$LIVE_F" || DRIVER_CHANGED=1
   else
