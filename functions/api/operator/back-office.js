@@ -16,6 +16,7 @@
 
 import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
+import { resolveRecovery, RESOLUTION_WORDS } from '../../_lib/service-recovery-close.mjs';
 import { newId, nowIso, audit, dollarStringFromCents } from '../../_lib/db.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import {
@@ -484,6 +485,22 @@ export const onRequestPost = handler(async (context) => {
          FROM orders WHERE id = ?`).bind(rec.fulfilled_order_id).first() : null;
     const liveFul = ful && ['CANCELED', 'VOID']
       .indexOf(String(ful.order_status || '').toUpperCase()) === -1;
+
+    /* SETTLED ANOTHER WAY (CL1). A case does not only end by the wood going out: a person talks
+       to the customer, credits them, or looks at it and decides nothing is owed. Until this pass
+       the only exit the app offered was CANCEL — which asserts HSF no longer owes the delivery,
+       and is a false statement about a case that was settled. The resolution is recorded with the
+       name of whoever said so. */
+    if (what === 'RESOLVE') {
+      const res = await resolveRecovery(db, { id, resolution: String(a.resolution || '').toUpperCase(),
+        note: a.note, actor: who, now: ts });
+      if (!res.ok) return badRequest(res.message || res.code);
+      return ok({ service_recovery_id: id, resolved: !res.already, already: !!res.already,
+        resolution: res.resolution,
+        says: res.already ? 'That was already settled.'
+          : (RESOLUTION_WORDS[res.resolution] || 'Settled.') + ' This customer can be followed up ' +
+            'and asked for a review again.' });
+    }
 
     if (what === 'MOVE') {
       const to = String(a.date || '').trim();

@@ -28,6 +28,12 @@ export const DAY_BEFORE_UPDATE_SENT = 'DAY_BEFORE_UPDATE_SENT';
    asked twice. See _lib/review-request.mjs for why the ask itself is neutral. */
 export const REVIEW_REQUEST_SENT = 'REVIEW_REQUEST_SENT';
 
+/* THE RUNNING-LATE TEXT, ONCE IT HAS ACTUALLY GONE (CL1). The draft has existed since OCP1 and
+   the only thing a screen could do with it was copy it, so HSF never knew whether a customer had
+   been told. The row carries WHAT THEY WERE TOLD in its idempotency key — the risk level and the
+   time quoted — because that, not a timestamp, is what decides whether they need telling again. */
+export const CUSTOMER_UPDATE_SENT = 'CUSTOMER_UPDATE_SENT';
+
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
 
 /* THE ACKNOWLEDGMENT COPY LIVES IN acknowledgment.mjs AND ONLY THERE.
@@ -54,15 +60,27 @@ export function dayBeforeText(order, opts = {}) {
 
 export async function recordCommunication(db, {
   orderId, routeStopId = null, type, channel = 'SMS', bodyText = null,
-  actorType = 'OPERATOR', actorId = 'operator', status = 'SENT'
+  actorType = 'OPERATOR', actorId = 'operator', status = 'SENT', idempotencyKey = null
 }) {
   const id = newId('com');
   const ts = nowIso();
+  /* SAYING IT TWICE IS NOT SENDING IT TWICE (CL1). A caller that knows what makes this message
+     unique passes that identity; the unique index on `idempotency_key` (0013) then makes a second
+     tap a no-op rather than a second row, and the caller is told which happened. Rows written
+     before that column existed carry NULL, and NULL never collides — old history stays as it is. */
+  if (idempotencyKey) {
+    const seen = await db.prepare(
+      `SELECT id, occurred_at FROM communication_events WHERE idempotency_key = ? LIMIT 1`)
+      .bind(idempotencyKey).first().catch(() => null);
+    if (seen) return { id: seen.id, occurred_at: seen.occurred_at, already: true };
+  }
   await db.prepare(
     `INSERT INTO communication_events
-       (id, order_id, route_stop_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).bind(id, orderId, routeStopId, type, channel, bodyText, actorType, actorId, status, ts, ts).run();
+       (id, order_id, route_stop_id, type, channel, body_text, actor_type, actor_id, status,
+        occurred_at, created_at, idempotency_key)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(id, orderId, routeStopId, type, channel, bodyText, actorType, actorId, status, ts, ts,
+    idempotencyKey).run();
 
   /* ACKNOWLEDGED is a consequence of a real send, never a button on its own. */
   if (type === ACK_SENT && status === 'SENT' && orderId) {

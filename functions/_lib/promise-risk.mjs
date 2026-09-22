@@ -123,6 +123,58 @@ export function customerUpdateDraft({ customerName, forecastArrivalMin, minutesO
            estimate_min: around, sends_itself: false };
 }
 
+/* ------------------------------------------------ WHEN A CUSTOMER NEEDS TELLING AGAIN (CL1)
+ *
+ * Preparing the draft was the whole loop: the card offered COPY and nothing else, so sending the
+ * text changed nothing HSF could see. The card cleared only when the forecast recovered, which
+ * meant the one thing a person could actually do about it was invisible, and the same draft came
+ * back on every refresh.
+ *
+ * An update that was sent is now recorded against WHAT THE CUSTOMER WAS TOLD, not against a
+ * clock: the level HSF was at, and the time it quoted. That identity is what makes a repeat
+ * honest. A customer told "around 3:20" does not need another text because the forecast moved to
+ * 3:22; they do need one when it becomes 4:15, and they need one when a tight promise becomes a
+ * projected miss.
+ *
+ * MATERIAL means one of two things, and nothing else:
+ *   the level got worse          ATTENTION -> PUSH -> URGENT -> MISS
+ *   the quoted time moved by at least RE_UPDATE_AFTER_MIN
+ * A quieter forecast never triggers a text. Nobody wants "good news, we are less late". */
+export const RE_UPDATE_AFTER_MIN = 20;
+
+/* The stable identity of an update: who, at what level, quoting what time. The estimate is
+   bucketed to the same five minutes the draft quotes, so a one-minute wobble is the same promise
+   to the customer and the same key here. */
+export function updateKey({ orderId, routeStopId, level, estimateMin }) {
+  const est = Number.isFinite(estimateMin) ? Math.ceil(estimateMin / 5) * 5 : 'none';
+  return ['CUSTOMER_UPDATE', orderId || routeStopId || 'unknown', level || 'NONE', est].join('|');
+}
+
+/* Has this customer already been told this? `sent` is the last recorded update for the stop
+   ({ level, estimate_min }), or null. */
+export function updateAlreadySent(sent, { level, estimateMin }) {
+  if (!sent) return false;
+  if (rankOf(level) > rankOf(sent.level)) return false;            // it got worse: tell them
+  const before = num(sent.estimate_min);
+  const now = Number.isFinite(estimateMin) ? Math.ceil(estimateMin / 5) * 5 : null;
+  if (before === null || now === null) return true;                 // no time to compare: told
+  /* LATER ONLY. A forecast that improves is good news, and nobody texts a customer to say they
+     are slightly less late than the last text said. */
+  return (now - before) < RE_UPDATE_AFTER_MIN;
+}
+
+/* Why a second update is warranted, in words a person can check. */
+export function reUpdateReason(sent, { level, estimateMin }) {
+  if (!sent) return null;
+  if (rankOf(level) > rankOf(sent.level)) return 'It got worse since you told them.';
+  const before = num(sent.estimate_min);
+  const now = Number.isFinite(estimateMin) ? Math.ceil(estimateMin / 5) * 5 : null;
+  if (before !== null && now !== null && (now - before) >= RE_UPDATE_AFTER_MIN) {
+    return 'The time has moved ' + (now - before) + ' minutes later since you told them.';
+  }
+  return null;
+}
+
 /* What a card or a push says about a level. No customer name: this is also the lock-screen text. */
 export function levelWords(level) {
   switch (level) {

@@ -101,7 +101,29 @@ console.log('\n== no stale "last told" dependency ==');
   const ev = readFileSync(new URL('../../functions/_lib/operator-events.mjs', import.meta.url), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '');
   ok('  and neither does the event engine', !/last_?told|lastToldEta|customer_message_snapshots/i.test(ev));
-  ok('  and neither sends a customer message', !/sendSms|twilio|communication_events/i.test(src + ev));
+  ok('  and neither sends a customer message', !/sendSms|twilio/i.test(src + ev));
+  /* CL1 CHANGED WHAT THE ENGINE MAY READ, AND WHAT IT STILL MAY NOT.
+   *
+   * The engine now reads one thing out of `communication_events`: whether a person confirmed
+   * sending this customer the running-late text, so the same draft is not offered again on every
+   * refresh. That is dedupe and a record, and it is the whole reason the loop can close.
+   *
+   * The invariant that matters is unchanged and is asserted directly: the RISK ITSELF — the
+   * slack, the level, the decision to raise a card — is computed only from the approved promise
+   * and the current forecast. `promise-risk.mjs` still touches no message history at all, and the
+   * engine reads it only for CUSTOMER_UPDATE_SENT. */
+  ok('  the risk math itself reads no message history',
+     !/communication_events|customer_message_snapshots/i.test(src));
+  const commReads = (ev.match(/communication_events/g) || []).length;
+  const updateReads = (ev.match(/CUSTOMER_UPDATE_SENT/g) || []).length;
+  ok('  and the engine reads message history only to know the customer was already told',
+     commReads > 0 && updateReads > 0 && commReads <= updateReads, { commReads, updateReads });
+  /* The two calls that decide a risk, read literally: neither is handed anything about a
+     message. `closeSlack` gets the promise and the forecast; `nextLevel` gets the previous level
+     and the slack. */
+  const calls = (ev.match(/(closeSlack|nextLevel)\([^)]*\)/g) || []);
+  ok('  the calls that decide a risk take the promise and the forecast, nothing else',
+     calls.length >= 2 && calls.every((c) => !/told|sent|communication/i.test(c)), calls);
 }
 eq('levels are ordered worst last', LEVELS.map(rankOf), [0, 1, 2, 3, 4]);
 

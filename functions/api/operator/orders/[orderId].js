@@ -49,7 +49,7 @@ async function priceView(db, order) {
 }
 
 export const onRequestGet = handler(async (context) => {
-  const { denied, db } = await requireOperator(context);
+  const { denied, db, actor } = await requireOperator(context);
   if (denied) return denied;
   const order = await db.prepare(`SELECT * FROM orders WHERE id = ?`).bind(context.params.orderId).first();
   if (!order) return notFound('No such order');
@@ -95,10 +95,12 @@ export const onRequestGet = handler(async (context) => {
     delivered_by: attribution,
     delivered_by_words: attribution ? deliveredByWords(attribution) : null,
     /* The review ask, ready to copy, for any delivery that is eligible. Never sent by HSF. */
-    review_request: await reviewRequestFor(db, order).catch(() => null),
+    review_request: await reviewRequestFor(db, order,
+      { actor: actor && actor.identity }).catch(() => null),
     /* The day-after check-in, and whatever the customer said back. Separate from the review ask
        on purpose: somebody with a problem gets asked about the problem, not for a review. */
-    follow_up: await followUpFor(db, order, { today: businessToday() }).catch(() => null) });
+    follow_up: await followUpFor(db, order, { today: businessToday(),
+      actor: actor && actor.identity }).catch(() => null) });
 });
 
 /* Which edits would bring a canceled order back to life. Anything else — a

@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.89';
+  var OPERATOR_BUILD = 'Operator 5.0H.90';
 
   var state = {
     screen: 'today',
@@ -1839,14 +1839,25 @@
         '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--primary" data-act="risk-copy" data-id="' +
             esc(nx.route_stop_id) + '">COPY THE TEXT</button>' +
+          /* COPYING IS NOT SENDING (CL1). The draft could only ever be copied, so a person who
+             sent it had no way to say so and the same words came back on every refresh. This is
+             the separate, deliberate tap that closes the loop. */
+          '<button type="button" class="btn" data-act="risk-sent" data-id="' +
+            esc(nx.route_stop_id) + '" data-order="' + esc(nx.order_id || '') + '" data-level="' +
+            esc(nx.promise_level || '') + '" data-estimate="' + esc(cu.estimate_min || '') +
+            '">I SENT IT</button>' +
           (nx.order_id ? '<button type="button" class="btn btn--quiet btn--sm" data-act="order-edit" data-id="' +
             esc(nx.order_id) + '">Open the order</button>' : '') +
         '</div>'
       : (nx.order_id ? '<div class="rowcard-actions"><button type="button" class="btn btn--quiet btn--sm" ' +
           'data-act="order-edit" data-id="' + esc(nx.order_id) + '">Open the order</button></div>' : '');
+    /* Already told, and still true: say when, instead of offering the same words again. */
+    var toldLine = (cu && cu.reason === 'ALREADY_TOLD')
+      ? '<p class="sub">\u2713 You told them ' + esc(cu.why || 'already') + '</p>'
+      : ((cu && cu.again_because) ? '<p class="sub">' + esc(cu.again_because) + '</p>' : '');
     return '<div class="exc exc--risk exc--' + esc(String(nx.promise_level || '').toLowerCase()) + '">' +
       '<p class="exc-who">' + esc(nx.title) + '</p>' +
-      '<p class="exc-what">' + esc(nx.detail || '') + '</p>' +
+      '<p class="exc-what">' + esc(nx.detail || '') + '</p>' + toldLine +
       (nx.recommended_action ? '<p class="exc-why">' + esc(nx.recommended_action) + '</p>' : '') +
       box + '</div>';
   }
@@ -2703,6 +2714,23 @@
   function outcomeBtn(orderId, outcome, label) {
     return '<button type="button" class="btn btn--quiet btn--sm" data-act="followup-outcome" ' +
       'data-id="' + esc(orderId) + '" data-outcome="' + esc(outcome) + '">' + esc(label) + '</button>';
+  }
+
+  /* THE REVIEW ASK, OFFERED AFTER AN ANSWER (CL1) — never because the answer was a good one.
+     One neutral message, copied by a person and sent by a person, and recorded so nobody is
+     asked twice. */
+  function offerReviewAsk(orderId, rq) {
+    openSheet({ title: 'Ask for a review?', okLabel: null, body:
+      '<p class="sub">Asked of every delivered customer the same way. HSF never asks for a rating, ' +
+        'never asks anybody to mention a driver, and never picks who to ask by how they felt.</p>' +
+      '<p class="riskmsg" id="reviewmsg_' + esc(orderId) + '">' + esc(rq.text) + '</p>' +
+      '<div class="rowcard-actions">' +
+        '<button type="button" class="btn btn--primary" data-act="review-ask-copy" data-id="' +
+          esc(orderId) + '">COPY THE TEXT</button>' +
+        '<button type="button" class="btn" data-act="review-ask-sent" data-id="' +
+          esc(orderId) + '">I SENT IT</button>' +
+      '</div>' +
+      '<p class="sub">Not now is fine. It stays available on the order.</p>' });
   }
 
   function outcomeWords(type) {
@@ -6443,18 +6471,45 @@
       var outcome = t.getAttribute('data-outcome') || '';
       return api('/operator/comms', { method: 'POST',
         body: { order_id: id, outcome: outcome } })
-        .then(function () {
+        .then(function (r) {
+          /* AN ANSWER THAT IS NOT A PROBLEM NOW LEADS SOMEWHERE (CL1). Recording it settles the
+             check-in, and when this customer is eligible on the ordinary rules the review ask is
+             offered as the next tap. The offer is a convenience of this screen: eligibility never
+             reads what they said, so a customer who never replied is offered it too. */
+          var rq = r && r.review_request;
           toast(outcome === 'PROBLEM'
             ? 'Recorded — it is on the list as something to fix'
             : 'Recorded');
-          /* Stay where the work is: from the queue, reload the queue; from an order sheet,
-             close it, because the question that sheet was asking has been answered. */
-          if (document.getElementById('opSheet') && document.querySelector('[data-followup], h3.sub')) {
+          /* ONE SHEET AT A TIME (CL1). The queue reload writes into the same sheet a moment
+             later, so offering the review ask AND reloading the list meant the offer was wiped
+             off the screen. When there is an ask to make, it is the next thing a person sees;
+             the queue is refreshed when that sheet closes. */
+          if (rq && rq.text) {
+            offerReviewAsk(id, rq);
+          } else if (document.getElementById('opSheet') && document.querySelector('[data-followup], h3.sub')) {
             loadFollowUpQueue();
           } else { closeSheet(); }
           if (state.screen === 'today') renderToday();
         })
         .catch(function (err) { toast('Could not record that: ' + err.message); });
+    }
+    if (act === 'review-ask-copy') {
+      var rbox = document.getElementById('reviewmsg_' + id);
+      if (rbox && navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(rbox.textContent).then(
+          function () { toast('Copied — send it from your phone'); },
+          function () { toast('Select it and copy by hand'); });
+      }
+      return;
+    }
+    if (act === 'review-ask-sent') {
+      /* Recorded only when a person says it went out. This is what makes ALREADY_ASKED true, and
+         until CL1 nothing wrote it, so a customer could be asked again and again. */
+      return api('/operator/comms', { method: 'POST', body: {
+        order_id: id, type: 'REVIEW_REQUEST_SENT', confirm_sent: true } })
+        .then(function () { toast('Recorded — they will not be asked again.'); closeSheet();
+          if (state.screen === 'today') renderToday(); })
+        .catch(function () { toast('That did not save.'); });
     }
     if (act === 'day-review') return dayReviewSheet(t.getAttribute('data-date') || '');
     if (act === 'distance-open') return openDistanceSheet(id);
@@ -6541,6 +6596,22 @@
       }
       if (riskBox) selectRisk();
       return;
+    }
+    /* I SENT IT — the running-late text (CL1). Recorded against what the customer was told (the
+       level and the time quoted), so the same state never asks again and a materially later time
+       does. HSF sends nothing. */
+    if (act === 'risk-sent') {
+      var orderId = t.getAttribute('data-order');
+      if (!orderId) { toast('That one has no order to record against.'); return; }
+      var estimate = t.getAttribute('data-estimate');
+      return api('/operator/comms', { method: 'POST', body: {
+        order_id: orderId, route_stop_id: id, type: 'CUSTOMER_UPDATE_SENT', confirm_sent: true,
+        level: t.getAttribute('data-level'),
+        estimate_min: estimate ? Number(estimate) : null
+      } }).then(function (r) {
+        toast(r && r.recorded && r.recorded.already ? 'Already recorded.' : 'Recorded — they have been told.');
+        renderToday();
+      }).catch(function () { toast('That did not save.'); });
     }
     if (act === 'go-activity') { state.screen = 'activity'; render(); return; }
     if (act === 'activity-open') {
@@ -6927,6 +6998,15 @@
         .catch(function (e) { if (tlSays) tlSays.textContent = e.message; });
     }
     if (act === 'recovery-open') return openRecoverySheet(id);
+    if (act === 'recovery-resolve') {
+      return api('/operator/back-office', { method: 'POST', body: { recovery_action: {
+        id: id, action: 'RESOLVE',
+        resolution: (el('recResolution') || {}).value || 'RESOLVED_WITH_CUSTOMER',
+        note: ((el('recResolveNote') || {}).value || '').trim() || null } } })
+        .then(function (r) { toast((r && r.says) || 'Settled.'); closeSheet();
+          if (state.screen === 'today') renderToday(); else render(); })
+        .catch(function () { toast('That did not save.'); });
+    }
     if (act === 'recovery-move') {
       var to = ((el('recMove') || {}).value || '').trim();
       if (!to) { toast('Pick a day first.'); return; }
@@ -7671,6 +7751,23 @@
           '<p class="sub">Taking it off the day does not cancel it. HSF still owes ' +
             'the delivery and it goes back on the list.</p>'
         : '') +
+      /* SETTLED ANOTHER WAY (CL1). Until this pass the only way out of a case was CANCEL, which
+         says HSF no longer owes the delivery — false for a customer who was talked to, credited,
+         or who never needed anything. Settling it is not cancelling it, so it is not styled like
+         it, and it is what lets that customer be followed up and asked for a review again. */
+      '<label class="fld"><span>Settled another way?</span>' +
+        '<select id="recResolution">' +
+          '<option value="RESOLVED_WITH_CUSTOMER">Talked to them, they are satisfied</option>' +
+          '<option value="REFUND_OR_CREDIT">Refunded or credited them instead</option>' +
+          '<option value="NO_ACTION_NEEDED">Looked at it, nothing was owed</option>' +
+        '</select></label>' +
+      '<label class="fld"><span>Anything worth remembering</span>' +
+        '<input id="recResolveNote" type="text" placeholder="optional"></label>' +
+      '<button type="button" class="btn" data-act="recovery-resolve" ' +
+        'data-id="' + esc(id) + '">MARK IT SETTLED</button>' +
+      '<p class="sub">A make-up delivery that actually went out closes itself. This is for the ' +
+        'times it was settled some other way.</p>' +
+      '<hr>' +
       '<label class="fld"><span>Why is HSF no longer doing this?</span>' +
         '<input id="recCancelReason" type="text" placeholder="only needed to cancel"></label>' +
       '<button type="button" class="btn btn--danger" data-act="recovery-cancel" ' +

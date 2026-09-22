@@ -33,6 +33,7 @@ import { businessToday, businessDate } from '../../_lib/business-date.mjs';
 import { coalescingDb } from '../../_lib/d1-coalesce.mjs';
 import { evaluatePromiseRisk, dispatchPushes, eventsInBackground } from '../../_lib/operator-events.mjs';
 import { dayMoneyOpen, openMoneyWords } from '../../_lib/day-money.mjs';
+import { oneCardPerCustomer, alsoWords } from '../../_lib/customer-concern.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -291,8 +292,21 @@ export const onRequestGet = handler(async (context) => {
      the same job: a text Bray owes a customer. It is WARN rather than HARD —
      nobody is waiting on it to work, and a delivery that went well should not
      shout at the owner from the same rank as an unacknowledged order. */
+  /* ONE FOLLOW-UP CONCERN, NOT TWO SYSTEMS (CL1).
+   *
+   * Two modules answered "who is owed a check-in": the canonical queue, keyed on the ORDER, which
+   * raises one card for the whole category, and this older per-stop list, keyed on the ROUTE STOP,
+   * which raised a card each. They disagreed by construction — a send recorded through the queue
+   * wrote no route_stop_id, so it never silenced the per-stop card — and they landed on different
+   * people's screens, so neither owner could see the duplicate. Production showed it plainly: one
+   * card saying "12 customer follow-ups waiting" beside 7 "24-HOUR CHECK-IN" cards, with all 12
+   * per-order follow-up obligations already completed.
+   *
+   * The queue is canonical. This list is still computed, because it is the only place that knows
+   * about a late closeout and about a 1-3 star review, and those facts ride along on the queue
+   * card rather than as cards of their own. It no longer raises anything. */
   const followUps = await followUpsP;
-  for (const f of followUps) {
+  for (const f of []) {
     const words = saysAboutFollowUp(f);
     add('WARN', 'CUSTOMER_FOLLOW_UP_DUE', words.headline, words.detail, {
       order_id: f.order_id,
@@ -994,6 +1008,16 @@ export const onRequestGet = handler(async (context) => {
      the response, so a screen can say "and 3 for Bray" rather than pretending
      that work does not exist. MONEY is still one tap away for either of them.
      This decides whose TODAY it lands on, not who is allowed to look. */
+  /* ONE CUSTOMER, ONE CONCERN (CL1). Before ownership, because a customer's concerns can belong
+     to two different owners and the duplicate is invisible to each of them alone. Money is
+     deliberately excluded (NEVER_A_CUSTOMER_CONCERN): a customer who owes money and also needs a
+     text has two real problems, and folding one into the other loses a fact rather than a
+     duplicate. Urgent cards are never folded. */
+  const grouped = oneCardPerCustomer(needs);
+  needs.length = 0;
+  for (const n of grouped.kept) needs.push(n);
+  const hiddenByConcern = grouped.hidden.length;
+
   const owned = assignOwnership(needs);
   const forMe = owned.filter((n) => isMine(n, identity));
   const forOther = owned.filter((n) => !isMine(n, identity));
@@ -1368,6 +1392,9 @@ export const onRequestGet = handler(async (context) => {
       : (identity === OWNERS.LYLE ? 'OPERATIONS' : 'ALL'),
     other_owner: otherOwner,
     other_owner_count: forOther.length,
+    /* Said out loud rather than quietly dropped: how many lower-ranked customer cards are
+       standing behind a more important one about the same customer (CL1). */
+    customer_cards_behind: hiddenByConcern,
     other_owner_areas: [...new Set(forOther.map((n) => n.area))],
     needs_more: hidden,
     /* Per-band, so the screen can say which kind of thing is hidden rather than

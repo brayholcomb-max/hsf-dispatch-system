@@ -35,7 +35,10 @@ import { newId, nowIso } from './db.mjs';
 import { ownerOf } from './task-ownership.mjs';
 import { businessToday, addDays } from './business-date.mjs';
 import { liveProgress } from './reprediction.mjs';
-import { closeSlack, nextLevel, rankOf, levelWords, customerUpdateDraft, PROMISE_POLICY } from './promise-risk.mjs';
+import { closeSlack, nextLevel, rankOf, levelWords, customerUpdateDraft, updateAlreadySent,
+  reUpdateReason, PROMISE_POLICY } from './promise-risk.mjs';
+import { clockWords } from './delivery-window.mjs';
+import { closeDeliveredRecoveries } from './service-recovery-close.mjs';
 import { sendPush, VAPID_PUBLIC_KEY, NOTIFICATION_TEXT } from './web-push.mjs';
 
 export const SEVERITY = { INFO: 'INFO', ATTENTION: 'ATTENTION', ACTION_REQUIRED: 'ACTION_REQUIRED', URGENT: 'URGENT' };
@@ -356,11 +359,28 @@ async function applyDesired(db, desired, activeRows, { info = [], ts = nowIso() 
    active risk rows, and a batch only when a level changed. Returns what TODAY shows. */
 export async function evaluatePromiseRisk(db, { date = businessToday(), live = null, now = nowIso(),
                                                policy = PROMISE_POLICY, actor = null } = {}) {
-  const [lv, { results: activeRows = [] }] = await Promise.all([
+  /* WHAT EACH CUSTOMER HAS ALREADY BEEN TOLD (CL1). Read with the risk itself, in the same turn,
+     so the loop costs no extra round trip: one row per stop, the most recent update a person
+     confirmed sending, carrying the level and the time it quoted in its idempotency key. */
+  const [lv, { results: activeRows = [] }, { results: toldRows = [] }] = await Promise.all([
     live ? Promise.resolve(live) : liveProgress(db, date),
     db.prepare(`SELECT * FROM operator_events WHERE source = 'PROMISE_RISK' AND resolved_at IS NULL`).all()
-      .catch(() => ({ results: [] }))
+      .catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT c.route_stop_id, c.order_id, c.idempotency_key, c.occurred_at
+         FROM communication_events c
+         JOIN route_stops s ON s.id = c.route_stop_id
+         JOIN routes r ON r.id = s.route_id
+        WHERE c.type = 'CUSTOMER_UPDATE_SENT' AND c.status = 'SENT' AND r.route_date = ?
+        ORDER BY c.occurred_at ASC`).bind(date).all().catch(() => ({ results: [] }))
   ]);
+  /* The key is CUSTOMER_UPDATE|<order or stop>|<level>|<estimate>; the last one written wins. */
+  const toldByStop = new Map();
+  for (const t of toldRows) {
+    const parts = String(t.idempotency_key || '').split('|');
+    toldByStop.set(t.route_stop_id, { level: parts[2] || null,
+      estimate_min: parts[3] && parts[3] !== 'none' ? Number(parts[3]) : null, at: t.occurred_at });
+  }
   const prevByStop = new Map(activeRows.map((r) => [r.subject_id, r]));
   const desired = new Map();
   const risks = [];
@@ -377,6 +397,26 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
         const minutesOver = cs.slack < 0 ? -cs.slack : 0;
         const draft = customerUpdateDraft({ customerName: s.name, forecastArrivalMin: cs.forecast_arrival,
           minutesOver, stale: !!d.projection_is_stale, actor, policy });
+        /* TOLD, AND STILL TRUE (CL1). A customer who was told "around 3:20" at this level does not
+           need another text because the forecast moved four minutes. They do when it gets worse,
+           and when the time they were given has moved materially. Until then the draft is marked
+           handled and the card says when they were told, instead of offering the same words again
+           on every refresh. */
+        const told = toldByStop.get(s.route_stop_id) || null;
+        const alreadyTold = draft.needed &&
+          updateAlreadySent(told, { level, estimateMin: draft.estimate_min });
+        if (alreadyTold) {
+          draft.needed = false;
+          draft.reason = 'ALREADY_TOLD';
+          draft.told_at = told.at;
+          draft.told_estimate_min = told.estimate_min;
+          draft.why = 'You told them at ' + clockWords(told.estimate_min) +
+            ', and nothing has changed materially since.';
+        } else if (told) {
+          draft.again_because = reUpdateReason(told, { level, estimateMin: draft.estimate_min });
+          draft.told_at = told.at;
+          draft.told_estimate_min = told.estimate_min;
+        }
         const first = String(s.name || 'A customer').split(' ')[0];
         const summary = first + ': ' + levelWords(level).toLowerCase() +
           (cs.slack < 0 ? ' by ' + minutesOver + ' min' : ' (' + cs.slack + ' min to spare)');
@@ -392,7 +432,8 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
           minutes_over: minutesOver, promise: cs.promise, window_end: cs.window_end,
           forecast_arrival_min: cs.forecast_arrival, forecast_finish_min: cs.forecast_finish,
           waits_minutes: cs.waits_minutes, projection_is_stale: !!d.projection_is_stale,
-          customer_update: draft, words: levelWords(level) });
+          customer_update: draft, customer_told: toldByStop.get(s.route_stop_id) || null,
+          words: levelWords(level) });
       }
     }
   }
@@ -419,6 +460,11 @@ async function claimSync(db, seconds = SYNC_COALESCE_SECONDS) {
 export async function syncOperatorEvents(db, env, { now = nowIso(), today = businessToday(), throttle = true,
                                                      push = true } = {}) {
   if (throttle && !(await claimSync(db))) return { throttled: true, activated: [], pushed: [] };
+  /* A MAKE-GOOD THAT WENT OUT CLOSES ITS CASE (CL1), before the feed is derived, so the same run
+     that would have re-raised CUSTOMER_ISSUE sees the case finished instead. It is a derivation
+     from evidence the database already holds — the make-up order completed — and it never
+     invents a human decision: a case with no delivered fulfilment stays open. */
+  const recoveriesClosed = await closeDeliveredRecoveries(db, { now }).catch(() => ({ closed: 0 }));
   const [desired, { results: activeRows = [] }] = await Promise.all([
     deriveDesired(db, { today, now }),
     db.prepare(`SELECT * FROM operator_events WHERE resolved_at IS NULL AND source <> 'PROMISE_RISK'`).all()
@@ -428,7 +474,8 @@ export async function syncOperatorEvents(db, env, { now = nowIso(), today = busi
   const risk = await evaluatePromiseRisk(db, { date: today, now }).catch(() => ({ activated: [] }));
   const all = activated.concat(risk.activated || []);
   const pushed = push ? await dispatchPending(db, env, { now }) : [];
-  return { throttled: false, activated: all.map((e) => e.dedupe_key), pushed };
+  return { throttled: false, activated: all.map((e) => e.dedupe_key), pushed,
+    recoveries_closed: (recoveriesClosed && recoveriesClosed.closed) || 0 };
 }
 
 /* Fire-and-forget from any request that changes or reveals the day. Never blocks, never throws. */

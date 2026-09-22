@@ -534,7 +534,11 @@ export const onRequestGet = handler(async (context) => {
         DEAD.indexOf(String(r.fulfilment_status).toUpperCase()) === -1),
       fulfilment_status: r.fulfilment_status || null,
       fulfilment_date: r.fulfilment_planned_date || r.fulfilment_requested_date || null,
-      what: r.custom_description || ((r.quantity || '') + ' × ' + (r.package || '')),
+      /* NOT WORKED OUT YET IS A SENTENCE, NOT A SYMBOL (CL1). A case opened from a customer
+         saying something was wrong has no package and no quantity — nobody has decided what HSF
+         owes them. This printed a bare "×" on the card and in the sheet. */
+      what: r.custom_description ||
+        ((r.quantity && r.package) ? (r.quantity + ' × ' + r.package) : 'Not worked out yet'),
       reason: r.reason,
       customer_name: r.customer_name || null,
       address: r.address || null,

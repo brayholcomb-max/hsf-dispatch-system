@@ -25,6 +25,7 @@
  * second, parallel idea of trouble that no other screen would know about.
  */
 import { deliveredBy, deliveredByWords, BASIS } from './delivered-by.mjs';
+import { senderPhrase, customerFacingSenderName } from './sender-identity.mjs';
 
 /* Sent by a person, confirmed by a person. */
 export const FOLLOW_UP_SENT = 'FOLLOW_UP_SENT';
@@ -68,7 +69,7 @@ export function deliveredWords(daysAgo, deliveredDate) {
  * the app actually saw that person deliver it — an ASSIGNED_ONLY guess put into a customer's
  * message is HSF telling somebody something it does not know. And it asks one question, so
  * there is one thing to answer. */
-export function followUpText({ order, deliveredByName = null, senderName = 'Bray',
+export function followUpText({ order, deliveredByName = null, senderName = null, actor = null,
                                daysAgo = 1 } = {}) {
   const who = firstName(order && order.customer_name);
   const hi = who ? 'Hi ' + who + ', ' : 'Hi, ';
@@ -97,15 +98,20 @@ export function followUpText({ order, deliveredByName = null, senderName = 'Bray
       (driver ? ' that ' + driver + ' dropped off' : '') +
       ' and make sure everything was alright with it and that it ended up where you wanted it.';
 
-  return hi + 'this is High School Firewood. ' + opening + '\n\n' +
-    'If anything is not right, tell me and we will come fix it.\n— ' + senderName;
+  /* SIGNED AND INTRODUCED BY THE SAME PERSON (CL1). The opening hard-coded the company while the
+     signature carried a name, so a check-in read "this is High School Firewood … — Bray". Both
+     ends now come from `sender-identity.mjs`, which is the one place that knows what a customer
+     may be told about who is writing. */
+  return hi + senderPhrase(actor) + ' ' + opening + '\n\n' +
+    'If anything is not right, tell me and we will come fix it.\n— ' +
+    (senderName || customerFacingSenderName(actor) || 'High School Firewood');
 }
 
 /* WHY A PARTICULAR ORDER IS OR IS NOT WORTH FOLLOWING UP ON.
  *
  * Every test is about the delivery, the clock, or what HSF has already said. None of them is
  * about the customer. */
-export async function followUpFor(db, order, { today, senderName = 'Bray' } = {}) {
+export async function followUpFor(db, order, { today, senderName = null, actor = null } = {}) {
   if (!order || !order.id) return null;
   const blockers = [];
 
@@ -171,6 +177,8 @@ export async function followUpFor(db, order, { today, senderName = 'Bray' } = {}
     order_id: order.id,
     eligible: blockers.length === 0,
     blockers,
+    /* The one a screen shows, named the same way the review ask names its own (CL1). */
+    blocker: blockers[0] || null,
     delivered_date: deliveredDate || null,
     days_ago: daysAgo,
     /* Said in words, because "3" on a card is not an answer to "how late am I?". */
@@ -180,7 +188,7 @@ export async function followUpFor(db, order, { today, senderName = 'Bray' } = {}
     /* The same three sentences the order sheet uses, so the queue and the order can never
        disagree about who delivered something. */
     delivered_by_words: attribution ? deliveredByWords(attribution) : null,
-    text: followUpText({ order, deliveredByName: namedDriver, senderName, daysAgo }),
+    text: followUpText({ order, deliveredByName: namedDriver, senderName, actor, daysAgo }),
     sent_at: sent ? sent.occurred_at : null,
     skipped_at: skipped ? skipped.occurred_at : null,
     skipped_reason: skipped ? (skipped.body_text || null) : null,
@@ -194,7 +202,7 @@ export async function followUpFor(db, order, { today, senderName = 'Bray' } = {}
 
 /* EVERY DELIVERY THAT IS OWED ONE, oldest first — because the oldest is the one closest to
    being too late to bother with. */
-export async function followUpsDue(db, { today, limit = 50, senderName = 'Bray' } = {}) {
+export async function followUpsDue(db, { today, limit = 50, senderName = null, actor = null } = {}) {
   if (!today) return [];
   const { results = [] } = await db.prepare(
     `SELECT o.id, o.customer_name, o.phone, o.order_status, o.archived_at,
@@ -215,7 +223,7 @@ export async function followUpsDue(db, { today, limit = 50, senderName = 'Bray' 
   ).bind(today, isoDaysBefore(today, WINDOW_DAYS + 3), FOLLOW_UP_SENT, limit).all().catch(() => ({ results: [] }));
 
   /* All candidates at once (OCP1): order is kept, only the waiting is shared. */
-  const facts = await Promise.all(results.map((row) => followUpFor(db, row, { today, senderName })));
+  const facts = await Promise.all(results.map((row) => followUpFor(db, row, { today, senderName, actor })));
   const out = [];
   results.forEach((row, i) => {
     const f = facts[i];
@@ -248,9 +256,9 @@ export async function followUpsDue(db, { today, limit = 50, senderName = 'Bray' 
  */
 export const BANDS = { ISSUE: 'OPEN_ISSUE', NEW: 'NEW', BACKLOG: 'BACKLOG' };
 
-export async function followUpQueue(db, { today, limit = 100, senderName = 'Bray' } = {}) {
+export async function followUpQueue(db, { today, limit = 100, senderName = null, actor = null } = {}) {
   const [due, awaiting] = await Promise.all([
-    followUpsDue(db, { today, limit, senderName }),
+    followUpsDue(db, { today, limit, senderName, actor }),
     followUpsAwaitingReply(db, { today })
   ]);
 

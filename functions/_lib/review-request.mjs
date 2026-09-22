@@ -24,6 +24,7 @@
  * phone, exactly like every other customer message in this system.
  */
 import { deliveredBy, BASIS } from './delivered-by.mjs';
+import { customerFacingSenderName } from './sender-identity.mjs';
 
 /* The owner's own review link. Kept as one constant so it cannot drift between screens. */
 export const REVIEW_LINK = 'https://g.page/r/CfjM3MezTkQxEBM/review';
@@ -50,8 +51,10 @@ export function reviewRequestText({ order, senderName = 'Bray' } = {}) {
   const who = addressCustomer(order || {});
   const name = who.greeting ? ' ' + who.greeting : '';
   return 'Thank you again for trusting High School Firewood' + name + '. ' +
+    /* NO EM DASH IN A CUSTOMER DRAFT (owner rule). The sign-off dash is HSF's own convention
+       and stays; the sentence itself now reads as a sentence. */
     'If you have a moment, we would really appreciate an honest Google review about your ' +
-    'experience — good or bad, it helps other people find us and it helps us get better.\n\n' +
+    'experience. Good or bad, it helps other people find us and it helps us get better.\n\n' +
     REVIEW_LINK + '\n\n' +
     'Thank you again for the chance to earn your business.\n— ' + senderName;
 }
@@ -59,7 +62,10 @@ export function reviewRequestText({ order, senderName = 'Bray' } = {}) {
 /* IS THIS ONE FAIR TO ASK?
  *
  * Every test here is about the DELIVERY or an OPEN ISSUE. None of them is about sentiment. */
-export async function reviewRequestFor(db, order, { senderName = 'Bray' } = {}) {
+export async function reviewRequestFor(db, order, { senderName = null, actor = null } = {}) {
+  /* SIGNED BY WHOEVER IS ASKING (CL1). The default was the literal string 'Bray', so every review
+     ask the order sheet produced signed "Bray" whoever was signed in. */
+  const signer = senderName || customerFacingSenderName(actor) || 'High School Firewood';
   if (!order || !order.id) return null;
   const status = String(order.order_status || '').toUpperCase();
 
@@ -100,8 +106,10 @@ export async function reviewRequestFor(db, order, { senderName = 'Bray' } = {}) 
   return {
     eligible: blockers.length === 0,
     blockers,
+    /* The first blocker is the one a screen shows; the list is for the record. */
+    blocker: blockers[0] || null,
     link: REVIEW_LINK,
-    text: reviewRequestText({ order, senderName }),
+    text: reviewRequestText({ order, senderName: signer }),
     asked_at: asked ? asked.occurred_at : null,
     /* Carried for the later bonus question — who would earn it if a review turns up naming them.
        It is never put into the message. */

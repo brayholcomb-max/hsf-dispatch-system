@@ -10,10 +10,12 @@
 
 import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
-import { dayBeforeQueue, recordCommunication, DAY_BEFORE_SENT } from '../../_lib/comms.mjs';
-import { followUpQueue, OUTCOMES, FOLLOW_UP_SKIPPED } from '../../_lib/customer-follow-up.mjs';
+import { dayBeforeQueue, recordCommunication, DAY_BEFORE_SENT, CUSTOMER_UPDATE_SENT } from '../../_lib/comms.mjs';
+import { updateKey } from '../../_lib/promise-risk.mjs';
+import { followUpQueue, OUTCOMES, FOLLOW_UP_SKIPPED, FOLLOW_UP_SENT } from '../../_lib/customer-follow-up.mjs';
 import { newId } from '../../_lib/db.mjs';
 import { deliveredBy } from '../../_lib/delivered-by.mjs';
+import { reviewRequestFor } from '../../_lib/review-request.mjs';
 import { businessToday, tomorrowOf } from '../../_lib/business-date.mjs';
 
 function tomorrowIso() {
@@ -140,7 +142,28 @@ export const onRequestPost = handler(async (context) => {
       }
       return ok({ recorded: rec, outcome: type, service_recovery_id: open.id, created: false });
     }
-    return ok({ recorded: rec, outcome: type });
+    /* WHAT AN ANSWER THAT IS NOT A PROBLEM NOW DOES (CL1).
+     *
+     * ALL_GOOD and NO_REPLY used to return here and do nothing at all, which made recording them
+     * feel like filing paperwork into a drawer. They settle the check-in — that is what the
+     * queue reads — and ALL_GOOD additionally tells the caller whether a review ask is available,
+     * so the sheet can offer it as the obvious next tap.
+     *
+     * THE EligibILITY IS NOT THE OUTCOME. `reviewRequestFor` is asked the same question it is
+     * always asked, and it never reads sentiment: a customer who said nothing, or who had a
+     * problem that has since been settled, is exactly as eligible as a delighted one. Offering
+     * the ask HERE is a convenience of the screen; it is not a gate, and the test suite proves
+     * a NO_REPLY customer is still eligible. */
+    let review = null;
+    try {
+      const order = await db.prepare(
+        `SELECT * FROM orders WHERE id = ?`).bind(body.order_id).first();
+      if (order) review = await reviewRequestFor(db, order, { actor: actor && actor.identity });
+    } catch { /* the outcome is recorded either way */ }
+    return ok({ recorded: rec, outcome: type,
+      settles_follow_up: true,
+      review_request: review && review.eligible ? review : null,
+      review_blocked_because: review && !review.eligible ? review.blocker : null });
   }
 
   /* PASSED OVER ON PURPOSE (P5B).
@@ -162,12 +185,44 @@ export const onRequestPost = handler(async (context) => {
 
   if (!body.confirm_sent) return badRequest('confirm_sent is required — only record a message that actually went out');
 
+  /* WHICH MESSAGES A PERSON MAY SAY THEY SENT (CL1).
+   *
+   * Two of these could not be recorded at all before this pass, and both cost the app the ability
+   * to tell a finished job from an unfinished one:
+   *
+   *   REVIEW_REQUEST_SENT   the constant existed and was the ALREADY_ASKED test, and nothing ever
+   *                         wrote it — so the block could never come true and a customer could be
+   *                         asked for a review again and again with no record.
+   *   CUSTOMER_UPDATE_SENT  the running-late text was drafted and could only be copied, so a
+   *                         person who sent it had no way to say so and the same draft came back
+   *                         on the next refresh.
+   *
+   * A FOLLOW-UP SEND IS KEYED BOTH WAYS. The queue keys a send on the order and the older
+   * per-stop card keys it on the route stop, so a send recorded by one was invisible to the
+   * other and the same customer appeared on two screens. When the caller knows the stop, it is
+   * recorded; when it does not, it is looked up, so one send silences both. */
+  const type = body.type || DAY_BEFORE_SENT;
+  let routeStopId = body.route_stop_id || null;
+  if (!routeStopId && (type === FOLLOW_UP_SENT || type === CUSTOMER_UPDATE_SENT)) {
+    const s = await db.prepare(
+      `SELECT s.id FROM route_stops s JOIN routes r ON r.id = s.route_id
+        WHERE s.order_id = ? AND UPPER(s.status) <> 'CANCELED'
+        ORDER BY s.updated_at DESC LIMIT 1`).bind(body.order_id).first().catch(() => null);
+    routeStopId = (s && s.id) || null;
+  }
+
   const rec = await recordCommunication(db, {
     orderId: body.order_id,
-    routeStopId: body.route_stop_id || null,
-    type: body.type || DAY_BEFORE_SENT,
+    routeStopId,
+    type,
     channel: body.channel || 'SMS',
-    bodyText: body.body_text || null
+    bodyText: body.body_text || null,
+    /* WHAT THE CUSTOMER WAS ACTUALLY TOLD, so a repeat can be judged against it rather than
+       against a clock (promise-risk.mjs `updateAlreadySent`). */
+    idempotencyKey: type === CUSTOMER_UPDATE_SENT
+      ? updateKey({ orderId: body.order_id, routeStopId,
+          level: body.level, estimateMin: Number(body.estimate_min) })
+      : (body.idempotency_key || null)
   });
-  return ok({ recorded: rec });
+  return ok({ recorded: rec, type, message_sent_by_hsf: false });
 });
