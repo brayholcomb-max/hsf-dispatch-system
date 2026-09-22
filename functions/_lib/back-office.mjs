@@ -422,6 +422,22 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
      never departed from in the app has no start time, so no work record is derived, so no pay
      is released — and the app went quiet about it. Production's 2026-09-19 is exactly this:
      both routes closed at the barn, neither has a departure, nobody has been paid. */
+  /* A TIP BIGGER THAN THE DELIVERY IS A QUESTION, NOT A FACT (MB1). Production's 2026-09-19 has
+     a $305.00 tip recorded against a $295.00 delivery — almost certainly the whole payment typed
+     into the tip box. A tip is the driver's money and HSF will not quietly reclassify it, so it
+     asks. */
+  const oddTipP = quiet(db.prepare(
+    `SELECT s.id AS route_stop_id, o.customer_name, p.tip_cents,
+            COALESCE(s.finalized_amount_cents, o.amount_due_cents) AS due_cents, r.route_date
+       FROM payment_status p
+       JOIN route_stops s ON s.id = p.route_stop_id
+       JOIN routes r ON r.id = s.route_id
+       JOIN orders o ON o.id = s.order_id
+      WHERE COALESCE(p.tip_cents, 0) > 0
+        AND COALESCE(p.tip_cents, 0) >= COALESCE(s.finalized_amount_cents, o.amount_due_cents, 0)
+        AND COALESCE(r.data_mode, 'PRODUCTION') = ?
+      ORDER BY r.route_date DESC LIMIT 5`
+  ).bind(dataMode).all());
   const hoursP = quiet(db.prepare(
     `SELECT r.id AS route_id, r.route_date, r.driver_id, d.display_name AS driver_name,
             dep.departed_at, c.recorded_late
@@ -483,6 +499,15 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
               'payment is actually recorded.',
       recommended_action: 'Open PEOPLE TO PAY.',
       owed_cents: total, people: owed.length });
+  }
+
+  for (const t of (((await oddTipP) || {}).results || [])) {
+    out.push({ severity: 'WARN', type: 'TIP_LOOKS_WRONG',
+      title: money(t.tip_cents) + ' TIP ON A ' + money(t.due_cents) + ' DELIVERY?',
+      detail: 'A tip at least as large as the delivery usually means the whole payment was typed ' +
+        'into the tip box. A tip is the driver\u2019s money, so HSF will not change it on its own.',
+      recommended_action: 'Open MONEY and correct the payment if that is what happened.',
+      record_ids: [t.route_stop_id], amount_cents: t.tip_cents, work_date: t.route_date });
   }
 
   /* PAY HOURS NEED REVIEW — never a $0 day, and never silence. */

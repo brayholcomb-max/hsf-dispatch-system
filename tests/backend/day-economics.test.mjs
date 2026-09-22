@@ -332,33 +332,31 @@ console.log('\n== recorded load timings produce a measured wage, labelled as one
 
   const d = (await econ(approvedDate)).data;
   const row = (d.drivers || []).find((x) => x.driver_id === approvedDriver.id);
-  ok('the driver row now has measured minutes', row && row.measured_minutes !== null,
-    row && row.measured_minutes);
-  ok('  and a wage from them', row && row.measured_wage_cents !== null,
-    row && row.measured_wage_cents);
-  ok('  labelled as measured, not estimated',
-    /Measured elapsed time/.test(row && row.wage_basis), row && row.wage_basis);
-  ok('  with the after-wages figure carrying its own label',
-    row && row.after_wages_label === 'Revenue after estimated Driver wages',
-    row && row.after_wages_label);
-  /* The rate itself, not just the subtraction: minutes ÷ 60 × $16.00. Checking
-     `after = revenue - wage` would have passed on any wage at all, including a
-     wrong one. */
-  eq('  the wage is the measured minutes at $16.00/hour',
-    row && row.measured_wage_cents,
-    row && Math.round((row.measured_minutes / 60) * 1600));
-  eq('  and the after-wages figure is revenue minus that wage',
-    row && row.after_wages_cents, row && (row.revenue_cents - row.measured_wage_cents));
+  /* A SPAN TOO SHORT TO BE A DAY IS NOT A DAY (MB1).
+   *
+   * These load events are posted by the test milliseconds apart, so the measured span rounds to
+   * zero minutes. This block used to assert `measured_wage_cents === 0` and `after_wages ===
+   * revenue` — it was encoding the defect: a $0 wage stated as a measurement, which made the
+   * after-wages figure report the whole day's revenue as though the labour were free. The pay
+   * ledger has refused sub-15-minute days since 5.0H.75; the economics screen does now too, and
+   * says it has not measured anything rather than saying zero. */
+  ok('a span too short to be a day is not reported as a measured wage',
+    row && row.measured_minutes === null && row.measured_wage_cents === null,
+    row && [row.measured_minutes, row.measured_wage_cents]);
+  ok('  and it says so plainly instead of showing $0.00',
+    /NOT MEASURED YET/.test(row && row.wage_basis), row && row.wage_basis);
+  ok('  so no after-wages figure is invented for that driver',
+    row && row.after_wages_cents === null, row && row.after_wages_cents);
 
-  /* Every driver on the day has recorded, so the DAY figure appears. */
-  ok('the day now reports measured wages', d.economics.measured_wages_cents !== null,
-    d.economics.measured_wages_cents);
-  ok('  and an after-wages total', d.economics.after_wages_cents !== null,
+  /* And the day withholds its own figure rather than publishing a partial one. */
+  ok('the day reports no measured wage while a driver has no credible span',
+    d.economics.measured_wages_cents === null, d.economics.measured_wages_cents);
+  ok('  and no after-wages total', d.economics.after_wages_cents === null,
     d.economics.after_wages_cents);
   ok('  still saying it is not profit',
     /NOT profit/.test(d.economics.not_profit), d.economics.not_profit);
-  ok('  and stating the basis as measured timings',
-    /Measured load timings/.test(d.economics.wages_basis), d.economics.wages_basis);
+  ok('  and saying which question it cannot answer yet',
+    /NOT MEASURED YET/.test(d.economics.wages_basis), d.economics.wages_basis);
 }
 
 /* ==========================================================================
