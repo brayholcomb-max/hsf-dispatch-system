@@ -118,7 +118,10 @@ let feed = { events: [] };
 for (let i = 0; i < 20; i++) {
   feed = (await call('/api/operator/events?limit=200')).data;
   const have = new Set((feed.events || []).map((e) => e.event_type));
-  if (['NEW_ORDER', 'ROUTE_REPAIR_NEEDS_APPROVAL', 'DRIVER_REQUIRED'].every((t) => have.has(t))) break;
+  /* THIS run's short day, not any driver-required event: earlier suites in the same database
+     leave their own, and stopping on theirs read the feed before this one was recorded. */
+  const mine = (feed.events || []).some((e) => e.subject_id === SHORT && e.event_type === 'DRIVER_REQUIRED');
+  if (mine && ['NEW_ORDER', 'ROUTE_REPAIR_NEEDS_APPROVAL'].every((t) => have.has(t))) break;
   await wait(4000);
 }
 const types = new Set((feed.events || []).map((e) => e.event_type));

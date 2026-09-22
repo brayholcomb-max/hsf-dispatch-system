@@ -251,8 +251,11 @@ const flagOpen = sql(`SELECT COUNT(*) FROM operator_obligations WHERE type = 'TR
   AND entity_id = ${lit(concernTruck.truck_id)} AND completed_at IS NULL`);
 ok('the flag is raised for Bray', flagOpen === '1', flagOpen);
 const onScreen = await waitFor(
+  /* A TODAY CARD, not any text on the screen: since OCP1 the WHAT CHANGED card at the foot of
+     TODAY can carry the same words, and reading it as the card skipped the fallback below. */
   `(function(){document.querySelectorAll('details').forEach(function(d){d.open=true;});
-    return /Truck capacity may be off/i.test(document.getElementById('main').innerText);})()`, 20000);
+    return Array.prototype.some.call(document.querySelectorAll('#needsBody .exc, #urgentBody .exc'),
+      function(c){ return /Truck capacity may be off/i.test(c.innerText); });})()`, 20000);
 const openCount = Number(sql(`SELECT COUNT(*) FROM operator_obligations WHERE completed_at IS NULL`));
 if (openCount < 40) {
   ok('Bray\u2019s TODAY carries TRUCK CAPACITY MAY BE OFF', onScreen);
