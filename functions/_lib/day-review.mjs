@@ -61,6 +61,14 @@ export async function daysNeedingReview(db, { today = null, lookbackDays = CATCH
   const asOf = today || businessToday();
   const from = addDays(asOf, -lookbackDays);
 
+  /* Both reads start together (OCP1): the settled list is tiny, and asking for it only after the
+     first answer came back cost TODAY a round trip. */
+  const settledP = db.prepare(
+    `SELECT entity_id, completed_at FROM operator_obligations
+      WHERE type = 'DAY_REVIEW' AND entity_type = 'delivery_date'
+        AND completed_at IS NOT NULL`
+  ).all();
+  settledP.catch(() => {});
   const { results: days = [] } = await db.prepare(
     `SELECT r.route_date AS date,
             COUNT(DISTINCT CASE WHEN s.status = 'COMPLETE' THEN s.id END) AS completed,
@@ -79,11 +87,7 @@ export async function daysNeedingReview(db, { today = null, lookbackDays = CATCH
   /* SETTLED IS AN OBLIGATION THAT WAS COMPLETED, and that is deliberately the only record of it.
      A second "settled" flag somewhere else is how two screens start disagreeing about whether a
      day is done — which is the bug class this whole pass exists to end. */
-  const { results: settled = [] } = await db.prepare(
-    `SELECT entity_id, completed_at FROM operator_obligations
-      WHERE type = 'DAY_REVIEW' AND entity_type = 'delivery_date'
-        AND completed_at IS NOT NULL`
-  ).all();
+  const { results: settled = [] } = await settledP;
   const done = new Set(settled.map((s) => s.entity_id));
 
   return days.filter((d) => !done.has(d.date))

@@ -7,6 +7,7 @@
 
 import { handler, ok, badRequest, notFound, unauthorized, fail, readJson, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
+import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { businessLocalTime } from '../../_lib/acknowledgment.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { normalizeItems, writeItemStatements, amountStatement, priceItems,
@@ -272,7 +273,7 @@ export const onRequestPost = handler(async (context) => {
 
   /* STAFFING FOLLOWS THE DAY (CR1): recomputed in the background only if what it
      depends on changed. See staffing-refresh.mjs. */
-  refreshStaffingInBackground(context, db);
+  eventsInBackground(context, db, { after: refreshStaffingInBackground(context, db) });
   return ok(result);
 });
 

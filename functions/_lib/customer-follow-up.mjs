@@ -112,7 +112,42 @@ export async function followUpFor(db, order, { today, senderName = 'Bray' } = {}
   if (String(order.order_status || '').toUpperCase() !== 'COMPLETED') blockers.push('NOT_DELIVERED_YET');
   if (order.archived_at) blockers.push('ARCHIVED');
 
-  const attribution = await deliveredBy(db, order.id).catch(() => null);
+  /* EVERY FACT ABOUT THIS ORDER IS ASKED FOR AT ONCE (OCP1). These five reads do not depend on
+     each other, and awaiting them one by one cost TODAY ~75 sequential D1 round trips on
+     production's 13 candidate orders — ~3.4 s of a 7.8 s screen. Asked together they travel as
+     one batch when the caller's binding coalesces (see d1-coalesce.mjs), and still in parallel
+     when it does not. The rules below are unchanged. */
+  const [attribution, sent, skipped, openRecovery, outcome] = await Promise.all([
+    deliveredBy(db, order.id).catch(() => null),
+    db.prepare(
+      `SELECT id, occurred_at FROM communication_events
+        WHERE order_id = ? AND type = ? AND status = 'SENT'
+        ORDER BY occurred_at DESC LIMIT 1`).bind(order.id, FOLLOW_UP_SENT).first().catch(() => null),
+    /* PASSED OVER ON PURPOSE. A skip is a decision somebody made and it is kept as one — the
+       queue stops offering it, and the reason stays readable. It is not "done" and it is not
+       "never happened". */
+    db.prepare(
+      `SELECT id, occurred_at, body_text FROM communication_events
+        WHERE order_id = ? AND type = ? ORDER BY occurred_at DESC LIMIT 1`)
+      .bind(order.id, FOLLOW_UP_SKIPPED).first().catch(() => null),
+    /* Somebody is already fixing something for this customer. They do not also need to be
+       asked whether everything was fine. */
+    db.prepare(
+      `SELECT id FROM service_recovery
+        /* THE SPELLING IS THE BUG (found P5B, 2026-09-20). The schema's CHECK constraint writes
+           CANCELLED with two Ls; this list had one, so a cancelled make-good matched none of
+           these values and went on counting as OPEN — permanently blocking that customer's
+           review ask and their follow-up, for an issue that had been called off. Both spellings
+           are listed now: the schema's, and the one a future migration might use. */
+        WHERE original_order_id = ?
+          AND status NOT IN ('FULFILLED', 'CANCELLED', 'CANCELED', 'RESOLVED')
+        LIMIT 1`).bind(order.id).first().catch(() => null),
+    db.prepare(
+      `SELECT type, occurred_at FROM communication_events
+        WHERE order_id = ? AND type IN (${OUTCOME_TYPES.map(() => '?').join(',')})
+        ORDER BY occurred_at DESC LIMIT 1`)
+      .bind(order.id, ...OUTCOME_TYPES).first().catch(() => null)
+  ]);
   const deliveredDate = (attribution && attribution.route_date) || order.planned_date || order.requested_date;
 
   /* NOT BEFORE THE DAY IS OVER. Texting somebody "how was yesterday" on the same afternoon the
@@ -122,41 +157,9 @@ export async function followUpFor(db, order, { today, senderName = 'Bray' } = {}
     if (age < 1) blockers.push('TOO_SOON');
     else if (age > WINDOW_DAYS) blockers.push('TOO_LATE');
   }
-
-  const sent = await db.prepare(
-    `SELECT id, occurred_at FROM communication_events
-      WHERE order_id = ? AND type = ? AND status = 'SENT'
-      ORDER BY occurred_at DESC LIMIT 1`).bind(order.id, FOLLOW_UP_SENT).first().catch(() => null);
   if (sent) blockers.push('ALREADY_SENT');
-
-  /* PASSED OVER ON PURPOSE. A skip is a decision somebody made and it is kept as one — the queue
-     stops offering it, and the reason stays readable. It is not "done" and it is not "never
-     happened". */
-  const skipped = await db.prepare(
-    `SELECT id, occurred_at, body_text FROM communication_events
-      WHERE order_id = ? AND type = ? ORDER BY occurred_at DESC LIMIT 1`)
-    .bind(order.id, FOLLOW_UP_SKIPPED).first().catch(() => null);
   if (skipped) blockers.push('SKIPPED');
-
-  /* Somebody is already fixing something for this customer. They do not also need to be asked
-     whether everything was fine. */
-  const openRecovery = await db.prepare(
-    `SELECT id FROM service_recovery
-      /* THE SPELLING IS THE BUG (found P5B, 2026-09-20). The schema's CHECK constraint writes
-         CANCELLED with two Ls; this list had one, so a cancelled make-good matched none of
-         these values and went on counting as OPEN — permanently blocking that customer's
-         review ask and their follow-up, for an issue that had been called off. Both spellings
-         are listed now: the schema's, and the one a future migration might use. */
-      WHERE original_order_id = ?
-        AND status NOT IN ('FULFILLED', 'CANCELLED', 'CANCELED', 'RESOLVED')
-      LIMIT 1`).bind(order.id).first().catch(() => null);
   if (openRecovery) blockers.push('OPEN_SERVICE_ISSUE');
-
-  const outcome = await db.prepare(
-    `SELECT type, occurred_at FROM communication_events
-      WHERE order_id = ? AND type IN (${OUTCOME_TYPES.map(() => '?').join(',')})
-      ORDER BY occurred_at DESC LIMIT 1`)
-    .bind(order.id, ...OUTCOME_TYPES).first().catch(() => null);
 
   /* The driver's name goes in the message only when the app saw them deliver it. */
   const namedDriver = attribution && attribution.basis === BASIS.CONFIRMED
@@ -211,11 +214,13 @@ export async function followUpsDue(db, { today, limit = 50, senderName = 'Bray' 
      exactly the rule would silently drop the cases where the two disagree. */
   ).bind(today, isoDaysBefore(today, WINDOW_DAYS + 3), FOLLOW_UP_SENT, limit).all().catch(() => ({ results: [] }));
 
+  /* All candidates at once (OCP1): order is kept, only the waiting is shared. */
+  const facts = await Promise.all(results.map((row) => followUpFor(db, row, { today, senderName })));
   const out = [];
-  for (const row of results) {
-    const f = await followUpFor(db, row, { today, senderName });
+  results.forEach((row, i) => {
+    const f = facts[i];
     if (f && f.eligible) out.push({ ...f, customer_name: row.customer_name, phone: row.phone });
-  }
+  });
   return out;
 }
 
@@ -244,8 +249,10 @@ export async function followUpsDue(db, { today, limit = 50, senderName = 'Bray' 
 export const BANDS = { ISSUE: 'OPEN_ISSUE', NEW: 'NEW', BACKLOG: 'BACKLOG' };
 
 export async function followUpQueue(db, { today, limit = 100, senderName = 'Bray' } = {}) {
-  const due = await followUpsDue(db, { today, limit, senderName });
-  const awaiting = await followUpsAwaitingReply(db, { today });
+  const [due, awaiting] = await Promise.all([
+    followUpsDue(db, { today, limit, senderName }),
+    followUpsAwaitingReply(db, { today })
+  ]);
 
   /* Which of these customers is HSF still in the middle of fixing something for? A follow-up is
      suppressed entirely while a service recovery is OPEN (that is `followUpFor`'s job), so what

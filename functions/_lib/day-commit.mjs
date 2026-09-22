@@ -92,6 +92,67 @@ function plannedPair(stop) {
    for them. */
 export async function computeInputHash(db, date) {
   const parts = [];
+  /* EVERY INPUT IS READ AT ONCE (OCP1). The reads are independent and the hash is assembled below in
+     exactly the old order, so the value for the same data is unchanged; asked together they are one
+     D1 round trip (one consistent snapshot, when the binding coalesces) instead of nine. A read that
+     fails still fails where it always did, inside its own section. */
+  const quiet = (p) => { p.catch(() => {}); return p; };
+  const pre = {
+    orders: quiet(db.prepare(
+        `SELECT o.id, o.address, o.package, o.service, o.amount_override_cents, o.custom_pieces,
+                o.time_window, o.time_commitment, o.expected_home,
+                (SELECT GROUP_CONCAT(i.package || 'x' || i.quantity ||
+                        COALESCE('@' || i.custom_pieces, ''), ',')
+                   FROM order_items i WHERE i.order_id = o.id
+                  ORDER BY i.seq) AS items
+           FROM orders o
+          WHERE o.order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')
+            AND o.archived_at IS NULL AND o.pre_cutover = 0
+            AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+            AND COALESCE(o.planned_date, o.requested_date) = ?
+          ORDER BY o.id`
+      ).bind(date).all()),
+    avail: quiet(db.prepare(
+        `SELECT driver_id, response, requested_start, estimated_end
+           FROM driver_availability WHERE delivery_date = ? ORDER BY driver_id`
+      ).bind(date).all()),
+    drivers: quiet(db.prepare(
+        `SELECT id, active, training_status, driver_tier, role FROM drivers
+          WHERE practice_session_id IS NULL ORDER BY id`
+      ).all()),
+    trucks: quiet(db.prepare(
+        /* 5.0H.12: the hash must move when the EVIDENCE moves. It read
+           capacity_source only, so recording a real observation left an approved
+           plan looking current when its capacity basis had changed underneath. */
+        `SELECT id, driver_id, capacity_juniors, capacity_source, capacity_evidence,
+                evidence_note, active FROM trucks
+          WHERE practice_session_id IS NULL ORDER BY id`
+      ).all()),
+    routeState: quiet(db.prepare(
+        `SELECT r.id, r.status, r.version, r.driver_id,
+                s.id AS stop_id, s.order_id, s.stop_sequence, s.status AS stop_status
+           FROM routes r LEFT JOIN route_stops s ON s.route_id = r.id
+          WHERE r.route_date = ?
+            AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'
+            AND r.practice_session_id IS NULL
+          ORDER BY r.id, s.stop_sequence`
+      ).bind(date).all()),
+    orderPins: quiet(db.prepare(
+          `SELECT order_id, kind FROM route_order_pins
+            WHERE delivery_date = ? AND removed_at IS NULL
+            ORDER BY order_id, kind`
+        ).bind(date).all()),
+    legs: quiet(db.prepare(
+        `SELECT origin_key, dest_key, departure_bucket, duration_seconds, distance_meters, status
+           FROM travel_matrix_cache
+          ORDER BY origin_key, dest_key, departure_bucket`
+      ).all().catch(() => ({ results: [] }))),
+    pins: quiet(db.prepare(
+        `SELECT address_key, status, latitude, longitude, place_id, confidence, invalidated_at
+           FROM geocode_cache ORDER BY address_key, created_at`
+      ).all().catch(() => ({ results: [] })))
+  };
+  const stdP = quiet(getActiveStandards(db));
 
   /* EXACTLY THE FIELDS THE PLANNER READS, AND NOTHING THAT MERELY TICKED.
 
@@ -113,20 +174,7 @@ export async function computeInputHash(db, date) {
      items line makes mixed packages part of the content. A mechanical test
      (authority-contract) diffs these columns against the 0018 trigger WHEN
      fields, so the two lists cannot drift silently. */
-  const { results: orders = [] } = await db.prepare(
-    `SELECT o.id, o.address, o.package, o.service, o.amount_override_cents, o.custom_pieces,
-            o.time_window, o.time_commitment, o.expected_home,
-            (SELECT GROUP_CONCAT(i.package || 'x' || i.quantity ||
-                    COALESCE('@' || i.custom_pieces, ''), ',')
-               FROM order_items i WHERE i.order_id = o.id
-              ORDER BY i.seq) AS items
-       FROM orders o
-      WHERE o.order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')
-        AND o.archived_at IS NULL AND o.pre_cutover = 0
-        AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
-        AND COALESCE(o.planned_date, o.requested_date) = ?
-      ORDER BY o.id`
-  ).bind(date).all();
+  const { results: orders = [] } = await pre.orders;
   for (const o of orders) {
     parts.push('o:' + o.id + '|' +
       (o.address || '') + '|' + (o.package || '') + '|' + (o.service || '') + '|' +
@@ -135,52 +183,31 @@ export async function computeInputHash(db, date) {
       (o.expected_home || '') + '|' + (o.items || ''));
   }
 
-  const { results: avail = [] } = await db.prepare(
-    `SELECT driver_id, response, requested_start, estimated_end
-       FROM driver_availability WHERE delivery_date = ? ORDER BY driver_id`
-  ).bind(date).all();
+  const { results: avail = [] } = await pre.avail;
   for (const a of avail) {
     parts.push('a:' + a.driver_id + '|' + (a.response || '') + '|' +
       (a.requested_start || '') + '|' + (a.estimated_end || ''));
   }
 
-  const { results: drivers = [] } = await db.prepare(
-    `SELECT id, active, training_status, driver_tier, role FROM drivers
-      WHERE practice_session_id IS NULL ORDER BY id`
-  ).all();
+  const { results: drivers = [] } = await pre.drivers;
   for (const d of drivers) {
     parts.push('d:' + d.id + '|' + d.active + '|' + (d.training_status || '') + '|' +
       (d.driver_tier ?? '') + '|' + (d.role || ''));
   }
 
-  const { results: trucks = [] } = await db.prepare(
-    /* 5.0H.12: the hash must move when the EVIDENCE moves. It read
-       capacity_source only, so recording a real observation left an approved
-       plan looking current when its capacity basis had changed underneath. */
-    `SELECT id, driver_id, capacity_juniors, capacity_source, capacity_evidence,
-            evidence_note, active FROM trucks
-      WHERE practice_session_id IS NULL ORDER BY id`
-  ).all();
+  const { results: trucks = [] } = await pre.trucks;
   for (const t of trucks) {
     parts.push('t:' + t.id + '|' + (t.driver_id || '') + '|' + t.capacity_juniors + '|' +
       (t.capacity_source || '') + '|' + (t.capacity_evidence || '') + '|' +
       (t.evidence_note || '') + '|' + t.active);
   }
 
-  const std = await getActiveStandards(db);
+  const std = await stdP;
   parts.push('std:' + std.rev);
 
   /* The same-day route and stop state. A stop somebody completed while the plan
      sat on screen changes what a commit is allowed to do to it. */
-  const { results: routeState = [] } = await db.prepare(
-    `SELECT r.id, r.status, r.version, r.driver_id,
-            s.id AS stop_id, s.order_id, s.stop_sequence, s.status AS stop_status
-       FROM routes r LEFT JOIN route_stops s ON s.route_id = r.id
-      WHERE r.route_date = ?
-        AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'
-        AND r.practice_session_id IS NULL
-      ORDER BY r.id, s.stop_sequence`
-  ).bind(date).all();
+  const { results: routeState = [] } = await pre.routeState;
   for (const r of routeState) {
     parts.push('r:' + r.id + '|' + r.status + '|' + r.version + '|' + (r.driver_id || '') + '|' +
       (r.stop_id || '') + '|' + (r.order_id || '') + '|' + (r.stop_sequence ?? '') + '|' +
@@ -198,12 +225,8 @@ export async function computeInputHash(db, date) {
      it did before and no open plan is invalidated by this release. A database
      that has not run migration 0063 simply has no pins. */
   try {
-    const { results: pins = [] } = await db.prepare(
-      `SELECT order_id, kind FROM route_order_pins
-        WHERE delivery_date = ? AND removed_at IS NULL
-        ORDER BY order_id, kind`
-    ).bind(date).all();
-    for (const p of pins) parts.push('pin:' + p.order_id + '|' + (p.kind || ''));
+    const { results: orderPins = [] } = await pre.orderPins;
+    for (const p of orderPins) parts.push('pin:' + p.order_id + '|' + (p.kind || ''));
   } catch { /* no pin table yet: no pins */ }
 
   /* TRAVEL AND LOCATION DATA, BY CONTENT — NOT BY ROW COUNT.
@@ -217,20 +240,13 @@ export async function computeInputHash(db, date) {
      The values themselves go into the hash, so any change to what the plan was
      computed from changes the hash. Same for geocodes: a corrected pin moves the
      stop, and a plan built on the old one is stale. */
-  const { results: legs = [] } = await db.prepare(
-    `SELECT origin_key, dest_key, departure_bucket, duration_seconds, distance_meters, status
-       FROM travel_matrix_cache
-      ORDER BY origin_key, dest_key, departure_bucket`
-  ).all().catch(() => ({ results: [] }));
+  const { results: legs = [] } = await pre.legs;
   for (const l of legs) {
     parts.push('tm:' + l.origin_key + '>' + l.dest_key + '@' + l.departure_bucket +
       '=' + l.duration_seconds + '/' + (l.distance_meters ?? '') + '/' + l.status);
   }
 
-  const { results: pins = [] } = await db.prepare(
-    `SELECT address_key, status, latitude, longitude, place_id, confidence, invalidated_at
-       FROM geocode_cache ORDER BY address_key, created_at`
-  ).all().catch(() => ({ results: [] }));
+  const { results: pins = [] } = await pre.pins;
   for (const g of pins) {
     parts.push('geo:' + g.address_key + '=' + g.status + '/' + (g.latitude ?? '') + ',' +
       (g.longitude ?? '') + '/' + (g.place_id || '') + '/' + (g.confidence || '') +

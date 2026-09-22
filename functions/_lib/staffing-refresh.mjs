@@ -79,21 +79,26 @@ export async function staffingFreshness(db, opts = {}) {
 }
 
 export async function staffingFingerprint(db, date) {
-  const parts = [REFRESH_VERSION, await computeInputHash(db, date)];
-  const { results: avail = [] } = await db.prepare(
-    `SELECT * FROM driver_availability WHERE delivery_date = ? ORDER BY driver_id`).bind(date).all()
-    .catch(() => ({ results: [] }));
+  /* Asked together (OCP1): the planner's hash and the three staffing-only reads are independent,
+     and TODAY waits on this whenever a staffing card is on screen. */
+  const [inputHash, { results: avail = [] }, { results: trucks = [] }, { results: today = [] }] =
+    await Promise.all([
+      computeInputHash(db, date),
+      db.prepare(`SELECT * FROM driver_availability WHERE delivery_date = ? ORDER BY driver_id`)
+        .bind(date).all().catch(() => ({ results: [] })),
+      db.prepare(
+        `SELECT id, working_capacity_je, capacity_concern, model_planning_je FROM trucks
+          WHERE practice_session_id IS NULL ORDER BY id`).all().catch(() => ({ results: [] })),
+      db.prepare(
+        `SELECT truck_id, capacity_je FROM truck_day_capacity WHERE delivery_date = ? ORDER BY truck_id`)
+        .bind(date).all().catch(() => ({ results: [] }))
+    ]);
+  const parts = [REFRESH_VERSION, inputHash];
   for (const a of avail) {
     const { updated_at, created_at, ...rest } = a;   // when it was saved is not what it says
     parts.push('a:' + JSON.stringify(rest));
   }
-  const { results: trucks = [] } = await db.prepare(
-    `SELECT id, working_capacity_je, capacity_concern, model_planning_je FROM trucks
-      WHERE practice_session_id IS NULL ORDER BY id`).all().catch(() => ({ results: [] }));
   for (const t of trucks) parts.push('t:' + JSON.stringify(t));
-  const { results: today = [] } = await db.prepare(
-    `SELECT truck_id, capacity_je FROM truck_day_capacity WHERE delivery_date = ? ORDER BY truck_id`)
-    .bind(date).all().catch(() => ({ results: [] }));
   for (const d of today) parts.push('d:' + JSON.stringify(d));
   return sha256Hex(parts.join('\n'));
 }
@@ -101,16 +106,16 @@ export async function staffingFingerprint(db, date) {
 /* Days whose staffing answer matters now. */
 export async function staffingDays(db, { today = businessToday(), horizon = HORIZON_DAYS } = {}) {
   const until = addDays(today, horizon);
-  const { results: withOrders = [] } = await db.prepare(
+  const [{ results: withOrders = [] }, { results: carded = [] }] = await Promise.all([db.prepare(
     `SELECT DISTINCT COALESCE(planned_date, requested_date) AS d FROM orders
       WHERE order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')
         AND COALESCE(data_mode, 'PRODUCTION') = 'PRODUCTION' AND practice_session_id IS NULL
         AND archived_at IS NULL
         AND COALESCE(planned_date, requested_date) >= ? AND COALESCE(planned_date, requested_date) <= ?`)
-    .bind(today, until).all().catch(() => ({ results: [] }));
-  const { results: carded = [] } = await db.prepare(
+    .bind(today, until).all().catch(() => ({ results: [] })),
+  db.prepare(
     `SELECT entity_id AS d FROM operator_obligations
-      WHERE type = 'DAY_STAFFING' AND completed_at IS NULL`).all().catch(() => ({ results: [] }));
+      WHERE type = 'DAY_STAFFING' AND completed_at IS NULL`).all().catch(() => ({ results: [] }))]);
   const days = new Set();
   for (const r of withOrders) if (/^\d{4}-\d{2}-\d{2}$/.test(String(r.d || ''))) days.add(r.d);
   const past = [];
@@ -124,12 +129,14 @@ export async function staffingDays(db, { today = businessToday(), horizon = HORI
 /* What changed since the last answer. Cheap: hashes only, no solve. */
 export async function staleStaffingDays(db, opts = {}) {
   const { days, past } = await staffingDays(db, opts);
+  /* Every day at once (OCP1); the list keeps its date order. */
+  const seen = await Promise.all(days.map((date) =>
+    Promise.all([staffingFingerprint(db, date), lastAnswer(db, date)])));
   const stale = [];
-  for (const date of days) {
-    const fp = await staffingFingerprint(db, date);
-    const last = await lastAnswer(db, date);
+  days.forEach((date, i) => {
+    const [fp, last] = seen[i];
     if (!last || last.fingerprint !== fp) stale.push({ date, fingerprint: fp });
-  }
+  });
   return { stale, past };
 }
 

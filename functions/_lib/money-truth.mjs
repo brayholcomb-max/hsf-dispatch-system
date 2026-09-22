@@ -74,6 +74,22 @@ export async function convergeLedger(db, { actor = 'SYSTEM:money-truth', limit =
   const ts = nowIso();
   const created = [], keyed = [], questions = [];
 
+  /* THE SECOND QUESTION IS ASKED WITH THE FIRST (OCP1). Which ledger lines have no key yet does
+     not depend on the first loop unless that loop booked a line — so it is read up front, in the
+     same round trip, and read again only when something was actually booked. On an ordinary
+     load nothing is, and TODAY saves a round trip. */
+  const unkeyedRead = () => db.prepare(
+    `SELECT order_id, COUNT(*) AS n, MIN(id) AS one_id,
+            SUM(CASE WHEN source_key IS NULL THEN 0 ELSE 1 END) AS keyed
+       FROM revenue_entries
+      WHERE status <> 'VOID' AND order_id IS NOT NULL AND data_mode = 'PRODUCTION'
+      GROUP BY order_id
+     HAVING SUM(CASE WHEN source_key IS NULL THEN 1 ELSE 0 END) > 0
+      LIMIT ?`
+  ).bind(limit).all();
+  const unkeyedFirst = unkeyedRead();
+  unkeyedFirst.catch(() => {});
+
   const { results: rows = [] } = await db.prepare(
     `SELECT o.id, o.customer_name, o.amount_due_cents, o.amount_override_cents,
             o.distance_state, o.distance_fee_cents, o.service_recovery_id, o.pricing_treatment AS order_pricing_treatment,
@@ -175,15 +191,8 @@ export async function convergeLedger(db, { actor = 'SYSTEM:money-truth', limit =
 
   /* Existing lines for one order learn that order's key. Two live lines for one
      order are never picked between: that is a data question for a person. */
-  const { results: unkeyed = [] } = await db.prepare(
-    `SELECT order_id, COUNT(*) AS n, MIN(id) AS one_id,
-            SUM(CASE WHEN source_key IS NULL THEN 0 ELSE 1 END) AS keyed
-       FROM revenue_entries
-      WHERE status <> 'VOID' AND order_id IS NOT NULL AND data_mode = 'PRODUCTION'
-      GROUP BY order_id
-     HAVING SUM(CASE WHEN source_key IS NULL THEN 1 ELSE 0 END) > 0
-      LIMIT ?`
-  ).bind(limit).all();
+  /* Asked before the first loop ran; asked again only if that loop booked anything (OCP1). */
+  const { results: unkeyed = [] } = created.length ? await unkeyedRead() : await unkeyedFirst;
   for (const u of unkeyed) {
     if (Number(u.n) > 1) { questions.push({ type: 'DUPLICATE_CHARGE', order_id: u.order_id, entries: Number(u.n) }); continue; }
     const key = economicKey(u.order_id);
@@ -370,23 +379,33 @@ export async function linkLedgerEntry(db, { entryId, orderIds, actor, reason }) 
 const PAY_OPEN = `('AWAITING_CONFIRMATION','PAYMENT_UNKNOWN','UNPAID','PARTIAL')`;
 
 export async function moneyNeeds(db, { today, trackerFrom = '2026-01-01' } = {}) {
-  const { results: payments = [] } = await db.prepare(
+  /* The four independent reads start together (OCP1): one round trip, not four. */
+  const quiet = (p) => { p.catch(() => {}); return p; };
+  const dupesP = quiet(db.prepare(
+    `SELECT order_id, COUNT(*) AS n FROM revenue_entries
+      WHERE status <> 'VOID' AND data_mode = 'PRODUCTION' AND order_id IS NOT NULL
+      GROUP BY order_id HAVING COUNT(*) > 1`
+  ).all());
+  const findingsP = today ? quiet(findContradictions(db, { today })) : Promise.resolve([]);
+  const paymentsP = quiet(db.prepare(
     `SELECT id, order_id, source_key, occurred_date, amount_cents, received_cents, status, payment_method,
             customer_name
        FROM revenue_entries
       WHERE data_mode = 'PRODUCTION' AND status IN ${PAY_OPEN}
         AND COALESCE(charge_kind, 'CHARGED') <> 'COMPLIMENTARY' AND order_id IS NOT NULL
       ORDER BY occurred_date DESC, created_at DESC LIMIT 200`
-  ).all();
+  ).all());
   /* The count is the real count. The list is capped for the screen, and a capped
      length would under-report the work once there are more than 200. */
-  const payCount = await db.prepare(
+  const payCountP = quiet(db.prepare(
     `SELECT COUNT(*) AS n FROM revenue_entries
       WHERE data_mode = 'PRODUCTION' AND status IN ${PAY_OPEN}
         AND COALESCE(charge_kind, 'CHARGED') <> 'COMPLIMENTARY' AND order_id IS NOT NULL`
-  ).first();
+  ).first());
+  const { results: payments = [] } = await paymentsP;
+  const payCount = await payCountP;
 
-  const findings = today ? await findContradictions(db, { today }) : [];
+  const findings = await findingsP;
   const historical = historicalQuestions(findings);
 
   /* NO REVENUE TRACK COUNT (5.0H.84). Revenue Track v2 is the owner's informal,
@@ -395,11 +414,7 @@ export async function moneyNeeds(db, { today, trackerFrom = '2026-01-01' } = {})
      to add or correct when asked (TRACKER_PREVIEW). */
 
   const questions = [];
-  const { results: dupes = [] } = await db.prepare(
-    `SELECT order_id, COUNT(*) AS n FROM revenue_entries
-      WHERE status <> 'VOID' AND data_mode = 'PRODUCTION' AND order_id IS NOT NULL
-      GROUP BY order_id HAVING COUNT(*) > 1`
-  ).all();
+  const { results: dupes = [] } = await dupesP;
   for (const d of dupes) questions.push({ type: 'DUPLICATE_CHARGE', order_id: d.order_id, entries: Number(d.n) });
 
   /* A person's unlinked money line whose amount is exactly what a listed past

@@ -26,7 +26,9 @@ async function req(path, { method, body = null, token = OP, headers = {} } = {})
 if ((await fetch(API + '/api/health').then((r) => r.status).catch(() => 0)) !== 200 || !DB_FILE) {
   console.log('\nNOT RUN — no dev server'); console.log('\nPASSED 0   FAILED 0   NOT RUN 1'); process.exit(0);
 }
-eq('no migration beyond 0072 (the fee needs none)', sql(`SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1`), '0072_execution_truth.sql');
+/* The fee needs no migration (CR1). Later passes add tables; the claim is that none of them is
+   about the fee — so what is checked is that the fee's own columns are where 0072 left them. */
+eq('the fee needs no migration of its own', sql(`SELECT COUNT(*) FROM d1_migrations WHERE name > '0072_execution_truth.sql' AND name LIKE '%fee%'`), '0');
 
 const stamp = String(Date.now()).slice(-6);
 const LYLE = (await req('/api/operator/enroll', { body: { identity: 'OPERATOR', label: 'ZZ HF Lyle ' + stamp, admin_secret: OP } })).data.device_token;

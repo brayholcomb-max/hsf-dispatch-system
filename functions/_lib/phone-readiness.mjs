@@ -190,11 +190,13 @@ export async function phonesNotReady(db, { date, now = Date.now() } = {}) {
   if (!scheduled.length) return [];
 
   const out = [];
-  for (const s of scheduled) {
-    const row = await db.prepare(
-      `SELECT * FROM device_readiness
-        WHERE driver_id = ? ORDER BY checked_at DESC LIMIT 1`
-    ).bind(s.driver_id).first();
+  /* Every scheduled driver's latest receipt, asked for at once (OCP1). */
+  const receipts = await Promise.all(scheduled.map((s) => db.prepare(
+    `SELECT * FROM device_readiness
+      WHERE driver_id = ? ORDER BY checked_at DESC LIMIT 1`
+  ).bind(s.driver_id).first()));
+  for (const [i, s] of scheduled.entries()) {
+    const row = receipts[i];
 
     /* A PHONE THAT HAS NEVER REPORTED SAYS NOTHING. THIS IS DELIBERATE.
 

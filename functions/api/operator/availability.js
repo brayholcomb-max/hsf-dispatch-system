@@ -15,6 +15,7 @@
 
 import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mjs';
 import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
+import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { availabilityMessage, alternateWindowMessage } from '../../_lib/recommend.mjs';
@@ -368,7 +369,7 @@ export const onRequestPost = handler(async (context) => {
     driverId);
   /* STAFFING FOLLOWS THE DAY (CR1): recomputed in the background only if what it
      depends on changed. See staffing-refresh.mjs. */
-  refreshStaffingInBackground(context, db);
+  eventsInBackground(context, db, { after: refreshStaffingInBackground(context, db) });
 
   return ok({ driver_id: driverId, delivery_date: date, response,
     must_be_done_by: mustBeDoneBy === undefined ? undefined : mustBeDoneBy,

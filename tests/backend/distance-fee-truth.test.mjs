@@ -38,7 +38,14 @@ function ins(table, values) {
   s.prepare(`INSERT INTO ${table} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...keys.map((k) => row[k]));
   return row;
 }
-eq('NO NEW MIGRATION for the fee: the schema ends at 0072', migs.at(-1), '0072_execution_truth.sql');
+/* The fee needs no migration of its own. Pinned first as "the schema ends at 0072" (CR1); later
+   passes add tables, so the claim is kept as what it meant: nothing after 0072 touches the fee. */
+{
+  const after = migs.filter((m) => m > '0072_execution_truth.sql');
+  const touches = after.filter((m) => /distance_fee|distance_state|order_distance_quotes/.test(
+    readFileSync(new URL(m, dir), 'utf8')));
+  eq('NO NEW MIGRATION for the fee: nothing after 0072 touches it', touches, []);
+}
 
 const DAY = '2031-03-08';
 ins('drivers', { id: 'drv_h', display_name: 'ZZ Hotfix Driver', active: 1 });

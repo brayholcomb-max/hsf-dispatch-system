@@ -77,6 +77,8 @@ const ENTITIES = {
   employee_work: 'SELECT * FROM employee_work ORDER BY work_date, created_at',
   employee_compensation: 'SELECT * FROM employee_compensation ORDER BY work_date, created_at',
   cash_custody: 'SELECT * FROM cash_custody ORDER BY created_at',
+  /* OCP1: the event feed, exportable from the day it exists. */
+  operator_events: 'SELECT * FROM operator_events ORDER BY occurred_at',
   service_recovery: 'SELECT * FROM service_recovery ORDER BY created_at',
   /* 5.0H.79F — the owner's route-order decisions. Exported with its rows: a later
      evaluation has to know a slower route was a CHOICE, not a planner error, and

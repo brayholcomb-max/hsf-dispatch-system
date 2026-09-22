@@ -408,7 +408,7 @@ ok('  never on page load',
 ok('  it explains the iPhone Home Screen requirement rather than failing silently',
   /Home Screen app/.test(opJs), null);
 ok('  and says the notification carries no customer detail',
-  /a customer follow-up is due/.test(opJs), null);
+  /No customer[\s\S]{0,80}name, no number, no amount/.test(opJs), null);
 ok('  while making clear the work stays on TODAY either way',
   /stays on TODAY/.test(opJs), null);
 

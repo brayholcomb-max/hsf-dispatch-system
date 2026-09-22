@@ -120,8 +120,13 @@ export async function operatorAuth(context, db) {
       `SELECT id, identity FROM operator_devices WHERE device_token_hash = ? AND active = 1`
     ).bind(hash).first();
     if (row) {
-      await db.prepare(`UPDATE operator_devices SET last_seen_at = ? WHERE id = ?`)
+      /* "Last seen" is bookkeeping, not an answer anybody is waiting for: when the platform can
+         finish it after the response (waitUntil), it does, and the request stops paying a D1
+         round trip for it (OCP1). Without waitUntil it is awaited exactly as before. */
+      const seen = db.prepare(`UPDATE operator_devices SET last_seen_at = ? WHERE id = ?`)
         .bind(nowIso(), row.id).run();
+      if (context && typeof context.waitUntil === 'function') context.waitUntil(seen.catch(() => null));
+      else await seen;
       return { identity: row.identity, deviceId: row.id, via: 'DEVICE_TOKEN' };
     }
   }

@@ -1,0 +1,141 @@
+/* IS A CUSTOMER'S PROMISE GETTING TIGHT? (OCP1, 2026-09-22)
+ *
+ * THE MEASURE. For every delivery still to come on the day, CLOSE SLACK:
+ *
+ *     close slack  =  the promise's window end  −  the forecast time the delivery is FINISHED
+ *
+ * Finished, not arrived: the window's end is the latest the delivery may be COMPLETE (the planner,
+ * the approval preflight and the live projection all hold that rule — `promiseRisk` in
+ * reprediction.mjs, "service-contained"). The window's START is only the earliest ARRIVAL: a driver
+ * ahead of the plan waits at the kerb, as the planner already makes them, so an early forecast is
+ * never a risk and never a reason to text anybody.
+ *
+ * THE INPUTS ARE ONLY PROMISE TRUTH. The approved customer promise (`orders.time_commitment`, read
+ * through `commitmentInterval` — the one reader of a promise) and the live forecast (`reproject`).
+ * What a customer was last told is not read here and must never be: P2R removed it from execution,
+ * and a risk measured against a text message is a risk measured against the wrong thing.
+ *
+ * THE LEVELS ARE OPERATING THRESHOLDS, NOT STATISTICS. The owner's starting policy, kept here and
+ * nowhere else so the evidence of a few Saturdays can move them in one edit.
+ */
+import { commitmentInterval } from './commitments.mjs';
+import { clockWords } from './delivery-window.mjs';
+import { senderPhrase } from './sender-identity.mjs';
+
+export const PROMISE_POLICY = Object.freeze({
+  ATTENTION_AT_MIN: 30,     // ≤ 30 minutes of slack: Lyle should see it
+  PUSH_AT_MIN: 20,          // ≤ 20: worth interrupting him
+  URGENT_AT_MIN: 5,         // ≤ 5: about to go
+  /* < 0 is a PROJECTED MISS. A miss by a few minutes is watched briefly — a stop finishing four
+     minutes late usually does not warrant a text. Past this, HSF prepares one. */
+  CUSTOMER_UPDATE_OVER_MIN: 5,
+  /* A level eases only once the slack is this much better than the line it crossed, so a
+     forecast wobbling 19 → 21 → 19 → 22 stays one state and buzzes nobody twice. */
+  HYSTERESIS_MIN: 5
+});
+
+/* Worst last. The rank is the only thing the code compares. */
+export const LEVELS = ['NORMAL', 'ATTENTION', 'PUSH', 'URGENT', 'MISS'];
+const RANK = Object.fromEntries(LEVELS.map((l, i) => [l, i]));
+export const rankOf = (level) => (RANK[level] === undefined ? 0 : RANK[level]);
+
+/* The level a slack reads as, with no memory. */
+export function rawLevel(slack, policy = PROMISE_POLICY) {
+  if (slack === null || slack === undefined || !Number.isFinite(slack)) return 'NORMAL';
+  if (slack < 0) return 'MISS';
+  if (slack <= policy.URGENT_AT_MIN) return 'URGENT';
+  if (slack <= policy.PUSH_AT_MIN) return 'PUSH';
+  if (slack <= policy.ATTENTION_AT_MIN) return 'ATTENTION';
+  return 'NORMAL';
+}
+
+/* The level, given where it stood. Worse is immediate; better only once clearly better. */
+export function nextLevel(previous, slack, policy = PROMISE_POLICY) {
+  const now = rawLevel(slack, policy);
+  const prev = LEVELS.includes(previous) ? previous : 'NORMAL';
+  if (rankOf(now) >= rankOf(prev)) return now;
+  const eased = rawLevel(slack - policy.HYSTERESIS_MIN, policy);
+  return rankOf(eased) < rankOf(prev) ? eased : prev;
+}
+
+/* CLOSE SLACK FOR ONE STOP.
+ *
+ *   stop:     { time_commitment, planned_arrival_min, planned_departure_min, planned_service_minutes }
+ *   arrival:  the forecast arrival in minutes past local midnight
+ *
+ * Returns null when there is no promise to keep (a soft preference is not one), or when there is
+ * no forecast. Otherwise the window it is being measured against, the effective arrival (after
+ * any wait for the window to open), the forecast finish and the slack. */
+export function closeSlack(stop, arrival) {
+  const text = (stop && stop.time_commitment) || '';
+  const iv = text ? commitmentInterval(text) : null;
+  if (!iv || !iv.intervals || !iv.intervals.length) return null;
+  if (arrival === null || arrival === undefined || !Number.isFinite(Number(arrival))) return null;
+  const a = Number(arrival);
+  const pa = num(stop.planned_arrival_min), pd = num(stop.planned_departure_min);
+  const service = pa !== null && pd !== null && pd >= pa ? pd - pa : (num(stop.planned_service_minutes) || 0);
+
+  /* Which of the customer's windows is this delivery aiming at? The one the approved plan put it
+     in; failing that, the first one it can still reach. A driver early for that window waits. */
+  const ranges = iv.intervals.slice().sort((x, y) => x.start - y.start);
+  const planned = pa !== null ? ranges.find((r) => pa >= r.start && pa <= r.end) : null;
+  const target = planned || ranges.find((r) => a <= r.end) || ranges[ranges.length - 1];
+  const effectiveArrival = Math.max(a, target.start);
+  const finish = effectiveArrival + service;
+  return {
+    promise: text,
+    window_start: target.start,
+    window_end: target.end,
+    forecast_arrival: a,
+    effective_arrival: effectiveArrival,
+    waits_minutes: Math.max(0, target.start - a),
+    forecast_finish: finish,
+    slack: target.end - finish
+  };
+}
+
+/* THE CUSTOMER UPDATE HSF PREPARES — AND NEVER SENDS.
+ *
+ * Only when the forecast is clearly outside the promise: inside it, nobody is texted; a few minutes
+ * over is watched. The time is the forecast rounded UP to five minutes and said as "around", because
+ * the projection is built from the plan's estimates and a driver's reports, not from live traffic,
+ * and a customer should not be handed a minute HSF does not know. A projection resting on a long
+ * silence gives no time at all — the driver gets a call first.
+ *
+ * HSF stores no title for a customer, so a "Mr." or "Mrs." is never guessed: the draft uses the
+ * first name, as every HSF customer text does. No em dash (owner rule for customer drafts). */
+export function customerUpdateDraft({ customerName, forecastArrivalMin, minutesOver, stale = false,
+                                      actor = null, policy = PROMISE_POLICY } = {}) {
+  if (!Number.isFinite(minutesOver) || minutesOver <= policy.CUSTOMER_UPDATE_OVER_MIN) {
+    return { needed: false, reason: minutesOver > 0 ? 'WATCHING' : 'INSIDE_PROMISE', text: null };
+  }
+  if (stale || !Number.isFinite(forecastArrivalMin)) {
+    return { needed: true, reason: 'CALL_THE_DRIVER_FIRST', text: null,
+      why: 'The forecast rests on a report that is too old to give a customer a time. ' +
+           'Call the driver, then text the customer.' };
+  }
+  const first = String(customerName || '').trim().split(/\s+/)[0] || '';
+  const around = Math.ceil(forecastArrivalMin / 5) * 5;
+  const text = (first ? 'Hi ' + first + ', ' : 'Hi, ') + senderPhrase(actor) +
+    ' We’re running a little behind the window we gave you. Our current estimate is around ' +
+    clockWords(around) + '. I wanted to keep you updated, and I appreciate your patience.';
+  return { needed: true, reason: 'OUTSIDE_PROMISE', text: text.replace(/—/g, ','),
+           estimate_min: around, sends_itself: false };
+}
+
+/* What a card or a push says about a level. No customer name: this is also the lock-screen text. */
+export function levelWords(level) {
+  switch (level) {
+    case 'ATTENTION': return 'Getting close to the promised window';
+    case 'PUSH': return 'Close to the promised window';
+    case 'URGENT': return 'About to run past the promised window';
+    case 'MISS': return 'Projected to miss the promised window';
+    default: return 'Inside the promised window';
+  }
+}
+
+function num(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}

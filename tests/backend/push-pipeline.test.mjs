@@ -36,7 +36,9 @@ const call = async (path, { method, body } = {}) => {
 
 console.log('\n== the message carries nothing, by construction ==');
 {
-  eq('one fixed sentence, the same every time', NOTIFICATION_TEXT, 'HSF: a customer follow-up is due');
+  /* OCP1: the fixed sentence is now the TEST alert's; each real alert has its own constant per
+     category (operator-events.mjs PUSH). None of them can hold a customer. */
+  eq('one fixed sentence, the same every time', NOTIFICATION_TEXT, 'HSF: test alert. This phone will get HSF alerts.');
   ok('  naming no customer, no amount and no driver',
      !/\$|[0-9]{3}|customer_name/.test(NOTIFICATION_TEXT), NOTIFICATION_TEXT);
   ok('the app and the server sign with the SAME public key — a mismatch is a silent dead end',

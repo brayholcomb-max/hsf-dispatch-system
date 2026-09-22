@@ -26,6 +26,7 @@ import { deliveryRevenueStatement, existingDeliveryRevenueId }
 
 import { repairInBackground, deviationFromPlan, REPAIR_POLICY } from '../../_lib/route-repair-auto.mjs';
 import { driverPaymentCustodyStatements } from '../../_lib/cash-custody.mjs';
+import { eventsInBackground } from '../../_lib/operator-events.mjs';
 /* Open a problem at most once per stop per type. A replayed event, or three
    payment corrections in a row, must not stack three identical alerts. */
 /* ONE OPEN EXCEPTION PER STOP AND TYPE, AS A STATEMENT (5.0H.20, Part 1B).
@@ -581,6 +582,8 @@ export const onRequestPost = handler(async (context) => {
     await repairInBackground(context, date, 'DRIVER_DEVIATION', ref);
   }
 
+  /* An arrival, a delivery or a payment changes what the day's promises look like; the alerts catch up after the response, coalesced (OCP1). */
+  eventsInBackground(context, db);
   return ok({
     accepted: results.filter((r) => r.ok).length,
     rejected: results.filter((r) => !r.ok).length,

@@ -24,6 +24,7 @@ import { normalizeItems, priceItems, writeItemStatements, amountStatement, readI
   from '../../_lib/order-items.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
 import { sha256Hex } from '../../_lib/auth.mjs';
+import { eventsInBackground } from '../../_lib/operator-events.mjs';
 
 const SOURCE_LABELS = { SOURCE_A: 'CURRENT WEBSITE', SOURCE_B: 'BACKUP FORM' };
 
@@ -507,6 +508,9 @@ export const onRequestPost = handler(async (context) => {
     after: { rows: rows.length, imported, duplicates, ambiguous, unparseable }
   });
 
+  /* The bridge polls on its own clock, every day of the week: the one heartbeat HSF has when
+     nobody is driving. New orders and a stalled sync are noticed here (OCP1), after the response. */
+  eventsInBackground(context, db);
   return ok({
     source_id: sourceId, label: SOURCE_LABELS[sourceId],
     received: rows.length, new_orders: imported, duplicates,

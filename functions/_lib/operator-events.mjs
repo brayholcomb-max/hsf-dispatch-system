@@ -1,0 +1,580 @@
+/* WHAT IMPORTANTLY CHANGED — THE OPERATOR EVENT FEED AND ITS ALERTS (OCP1, 2026-09-22).
+ *
+ * TWO QUESTIONS, TWO SURFACES. TODAY answers "what do I need to do?". The feed answers "what
+ * changed?". They are not merged: a feed of every card would bury the work, and a TODAY of every
+ * change would bury the day.
+ *
+ * NO SECOND SOURCE OF TRUTH. Every event is a transition of a record HSF already keeps:
+ *
+ *   an obligation raised, changed level, or closed     (operator_obligations — the canonical work)
+ *   a delivery's promise getting tight, and recovering (the live forecast vs the approved promise)
+ *   a driver's answer changing                          (driver_availability)
+ *   a plan HSF repaired on its own                     (repair_attempts)
+ *   a driver who dropped out with work left            (routes + driver_availability)
+ *   a make-good owed, cash still out after the day     (service_recovery, cash_custody)
+ *   the staffing planner failing                        (the staffing answer's own failure mark)
+ *
+ * The desired set of ACTIVE events is derived from those records each time; the table is diffed
+ * against it. So an event is active exactly while its truth holds, it resolves when the truth
+ * resolves (never by a person dismissing it), history is kept, and re-deriving the same truth on
+ * every TODAY load writes nothing.
+ *
+ * DEDUPE. `state_key` names the business state (this obligation; this stop's promise); one active
+ * row per key. `dedupe_key` names the state AT A LEVEL; one row per key ever. A state that clears
+ * and comes back reopens its own row — which is also why it cannot buzz a phone twice.
+ *
+ * PUSH IS RARE. Only the categories in PUSH below, only on a transition INTO them, and only once per
+ * subject per category for ever (the `notification_sends` ledger, 5.0H.64). Escalating to a worse
+ * category may push again; the same state re-derived, a routine follow-up, an INFO event or a
+ * resolved one never does. The lock-screen sentence is a constant per category, never a customer.
+ *
+ * NOTHING HERE TEXTS A CUSTOMER OR A DRIVER. A customer update is PREPARED (promise-risk.mjs) for
+ * Bray or Lyle to send from their own phone.
+ */
+import { newId, nowIso } from './db.mjs';
+import { ownerOf } from './task-ownership.mjs';
+import { businessToday, addDays } from './business-date.mjs';
+import { liveProgress } from './reprediction.mjs';
+import { closeSlack, nextLevel, rankOf, levelWords, customerUpdateDraft, PROMISE_POLICY } from './promise-risk.mjs';
+import { sendPush, VAPID_PUBLIC_KEY, NOTIFICATION_TEXT } from './web-push.mjs';
+
+export const SEVERITY = { INFO: 'INFO', ATTENTION: 'ATTENTION', ACTION_REQUIRED: 'ACTION_REQUIRED', URGENT: 'URGENT' };
+const SEV_RANK = { INFO: 0, ATTENTION: 1, ACTION_REQUIRED: 2, URGENT: 3 };
+
+/* THE PUSH SET. Everything not named here is feed-only. The sentence is the whole lock-screen
+   message: a category and at most a day, never a person. */
+export const PUSH = {
+  DRIVER_REQUIRED: 'A driver is still needed for {day}.',
+  PROMISE_TIGHT: 'A delivery is close to the end of its promised window.',
+  PROMISE_URGENT: 'A delivery is about to run past its promised window.',
+  PROMISE_MISS: 'A delivery is projected to miss its promised window. Open TODAY.',
+  REPAIR_APPROVAL: 'A new plan for {day} is ready and needs your approval.',
+  DRIVER_DROPPED: 'A driver dropped out with deliveries still to go.',
+  SYSTEM_FAILURE: 'New orders are not arriving on their own. Order sync is off.'
+};
+/* A shortage three weeks out is a job for this week, not an interruption. */
+export const STAFFING_PUSH_WITHIN_DAYS = 7;
+/* A push that could not be sent when it was due is not sent hours later. */
+export const PUSH_FRESH_MINUTES = 30;
+/* How often the full sync may run. A burst of requests is one sync. */
+export const SYNC_COALESCE_SECONDS = 15;
+
+/* THE CUSTOMER FOLLOW-UP IS NOT A PUSH (owner direction, OCP1). The day-after check-in is
+   important and never urgent; it lives in TODAY's one queue card and in the feed. Until now it was
+   the ONLY push HSF had (5.0H.64: the notifier Worker's cron). With zero phones subscribed it never
+   reached anybody, so this retires a behaviour nobody has received — recorded here, in the
+   notifier (PUSH_FOLLOW_UPS), and in the release notes, rather than quietly removed. */
+export const FEED_ONLY_BY_DECISION = ['CUSTOMER_FOLLOW_UP', 'MATCH_REVIEWER', 'THANK_REVIEWER'];
+
+const shortDay = (iso) => {
+  const d = new Date(String(iso) + 'T12:00:00Z');
+  return isNaN(d) ? String(iso || '')
+    : d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
+};
+export function pushSentence(category, ev = {}) {
+  const t = PUSH[category];
+  return t ? 'HSF: ' + t.replace('{day}', ev.delivery_date ? shortDay(ev.delivery_date) : 'the day') : null;
+}
+const ownerFor = (cardType) => ownerOf({ type: cardType }).owner;
+/* One line a person reads: dates as days ("Sat Sep 26", never 2026-09-26) and a card's shouted
+   headline in plain sentence case. */
+export function tidySummary(text) {
+  let t = String(text || '');
+  const letters = t.replace(/\d{4}-\d{2}-\d{2}/g, '').replace(/[^A-Za-z]/g, '');
+  if (letters.length > 6 && letters === letters.toUpperCase()) {
+    t = t.toLowerCase();
+    t = t.charAt(0).toUpperCase() + t.slice(1);
+  }
+  return t.replace(/\b(\d{4}-\d{2}-\d{2})\b/g, (m) => shortDay(m));
+}
+const daysBetween = (a, b) => Math.round((Date.parse(b + 'T12:00:00Z') - Date.parse(a + 'T12:00:00Z')) / 86400000);
+
+/* ------------------------------------------------------------------ obligations → events */
+
+/* Which obligations are worth a line in the feed, and how loud. Unlisted types (per-review thank-
+   yous, reviewer matching, the day-before rows TODAY renders as messages) are routine volume, not
+   change: 168 "match this reviewer" rows would drown the one line that matters. */
+function obligationEvent(o, today) {
+  const t = o.type, u = String(o.urgency || 'NORMAL').toUpperCase();
+  const base = { source: 'OBLIGATION', obligation_id: o.id, subject_type: o.entity_type, subject_id: o.entity_id,
+    summary: tidySummary(o.summary || t.replace(/_/g, ' ')), owner: ownerFor('OBLIGATION_' + t), level: u };
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(o.entity_id || '')) ? o.entity_id : null;
+  switch (t) {
+    case 'ACKNOWLEDGE':
+      return { ...base, event_type: 'NEW_ORDER', severity: 'ATTENTION', action_required: 1, open_screen: 'orders',
+        summary: 'New order — ' + tidySummary(String(o.summary || '').replace(/^Acknowledge\s+/i, '')) };
+    case 'DAY_STAFFING': {
+      const tight = /GETTING TIGHT/i.test(String(o.summary || ''));
+      const required = u === 'HIGH' || u === 'CRITICAL';
+      const near = day && daysBetween(today, day) <= STAFFING_PUSH_WITHIN_DAYS;
+      return { ...base, delivery_date: day, open_screen: day ? 'day:' + day : 'today',
+        event_type: required ? 'DRIVER_REQUIRED' : (tight ? 'STAFFING_GETTING_TIGHT' : 'STAFFING_SHORT'),
+        severity: required ? 'ACTION_REQUIRED' : 'ATTENTION', action_required: required ? 1 : 0,
+        push_category: required && near ? 'DRIVER_REQUIRED' : null,
+        level: required ? 'REQUIRED' : (tight ? 'TIGHT' : 'SHORT') };
+    }
+    case 'ROUTE_REPAIR_NEEDS_APPROVAL':
+      return { ...base, delivery_date: day, event_type: 'ROUTE_REPAIR_NEEDS_APPROVAL', severity: 'ACTION_REQUIRED',
+        action_required: 1, open_screen: day ? 'day:' + day : 'today', push_category: 'REPAIR_APPROVAL' };
+    case 'APPROVE_ROUTE': case 'REAPPROVE':
+      return { ...base, event_type: 'ROUTE_NEEDS_APPROVAL', severity: 'ACTION_REQUIRED', action_required: 1, open_screen: 'today' };
+    case 'TRUCK_CAPACITY_CONCERN':
+      return { ...base, event_type: 'TRUCK_CAPACITY_ISSUE', severity: 'ATTENTION', open_screen: 'today' };
+    case 'GET_TRUCK_INFO':
+      return { ...base, event_type: 'TRUCK_INFO_NEEDED', severity: 'ATTENTION', open_screen: 'today' };
+    case 'LONG_DISTANCE_PRICE_REQUIRED':
+      return { ...base, event_type: 'LONG_DISTANCE_FEE_DECISION', severity: 'ACTION_REQUIRED', action_required: 1, open_screen: 'today' };
+    case 'DAY_REVIEW':
+      return { ...base, delivery_date: day, event_type: 'PRIOR_DAY_REVIEW_DUE', severity: 'ACTION_REQUIRED', action_required: 1, open_screen: 'today' };
+    case 'ORDER_CORRECTION_PROPOSED':
+      return { ...base, event_type: 'DRIVER_CORRECTION_PROPOSED', severity: 'ACTION_REQUIRED', action_required: 1, open_screen: 'today' };
+    case 'REVIEW_SERVICE_FOLLOW_UP':
+      return { ...base, event_type: 'CUSTOMER_ISSUE', severity: 'ACTION_REQUIRED', action_required: 1, open_screen: 'today' };
+    case 'VERIFY_PAYMENT':
+      return { ...base, event_type: 'PAYMENT_TO_VERIFY', severity: 'ATTENTION', open_screen: 'money' };
+    case 'FOLLOW_UP_UNPAID':
+      return { ...base, event_type: 'UNPAID_DELIVERY', severity: 'ATTENTION', open_screen: 'money' };
+    case 'CUSTOMER_FOLLOW_UP':
+      return { ...base, event_type: 'FOLLOW_UPS_WAITING', severity: 'ATTENTION', open_screen: 'today' };
+    case 'SOURCE_STALLED': {
+      if (o.entity_id !== 'ORDER_SYNC') return null;     // the review sheet never interrupts anybody
+      return { ...base, event_type: 'SYSTEM_FAILURE', severity: 'URGENT', action_required: 1,
+        open_screen: 'today', push_category: 'SYSTEM_FAILURE' };
+    }
+    default:
+      return null;
+  }
+}
+
+/* ------------------------------------------------------------------ the rest of the truth */
+
+async function deriveDesired(db, { today, now }) {
+  const since = new Date(Date.parse(now) - 7 * 86400000).toISOString();
+  const tomorrow = addDays(today, 1);
+  const q = (sql, ...b) => db.prepare(sql).bind(...b).all().then((r) => r.results || []).catch(() => []);
+  const [obls, avail, repairs, dropped, recovery, cash, staffingFails] = await Promise.all([
+    q(`SELECT id, type, entity_type, entity_id, urgency, summary, created_at FROM operator_obligations
+        WHERE completed_at IS NULL`),
+    q(`SELECT a.driver_id, a.delivery_date, a.response, a.updated_at, a.created_at, d.display_name
+         FROM driver_availability a LEFT JOIN drivers d ON d.id = a.driver_id
+        WHERE COALESCE(a.updated_at, a.created_at) >= ? AND a.delivery_date >= ?`, since, today),
+    q(`SELECT id, delivery_date, trigger_kind, finished_at, started_at FROM repair_attempts
+        WHERE verdict = 'AUTO_APPLIED' AND COALESCE(finished_at, started_at) >= ?`, since),
+    q(`SELECT r.id AS route_id, r.route_date, r.driver_id, d.display_name,
+              (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id AND s.status NOT IN ('COMPLETE','CANCELED')) AS open_stops
+         FROM routes r JOIN driver_availability a ON a.driver_id = r.driver_id AND a.delivery_date = r.route_date
+         LEFT JOIN drivers d ON d.id = r.driver_id
+        WHERE r.route_date IN (?, ?) AND r.status = 'APPROVED' AND UPPER(a.response) = 'NO'
+          AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'`, today, tomorrow),
+    q(`SELECT id, created_at FROM service_recovery
+        WHERE status NOT IN ('FULFILLED','CANCELLED','CANCELED','RESOLVED')
+          AND COALESCE(data_mode, 'PRODUCTION') = 'PRODUCTION'`),
+    q(`SELECT c.held_by_driver_id AS driver_id, r.route_date, COUNT(*) AS n, d.display_name
+         FROM cash_custody c JOIN route_stops s ON s.id = c.route_stop_id JOIN routes r ON r.id = s.route_id
+         LEFT JOIN drivers d ON d.id = c.held_by_driver_id
+        WHERE c.status = 'OPEN' AND c.held_by_kind = 'DRIVER' AND r.route_date < ?
+          AND COALESCE(c.data_mode, 'PRODUCTION') = 'PRODUCTION'
+        GROUP BY c.held_by_driver_id, r.route_date`, today),
+    q(`SELECT key, value_json FROM operator_settings WHERE key LIKE 'staffing_fp:%'`)
+  ]);
+
+  const active = new Map();
+  const put = (ev) => {
+    const lvl = ev.level || 'ON';
+    active.set(ev.state_key, { ...ev, dedupe_key: ev.state_key + '#' + lvl });
+  };
+  for (const o of obls) {
+    const ev = obligationEvent(o, today);
+    if (!ev) continue;
+    /* A staffing card is one state per day, whatever its level; everything else is its own
+       obligation. The obligation id is the identity: a new one after a close is a new state. */
+    ev.state_key = o.type === 'DAY_STAFFING' ? 'STAFFING:' + o.entity_id : 'OBL:' + o.id;
+    ev.occurred_at = o.created_at;
+    put(ev);
+  }
+  for (const r of dropped) {
+    if (!Number(r.open_stops)) continue;
+    put({ source: 'ROUTE', event_type: 'DRIVER_DROPPED_OUT', severity: 'URGENT', action_required: 1,
+      subject_type: 'route', subject_id: r.route_id, delivery_date: r.route_date,
+      owner: ownerFor('DRIVER_DROPPED_OUT'), open_screen: 'day:' + r.route_date,
+      summary: (String(r.display_name || 'A driver').split(' ')[0]) + ' is no longer driving ' +
+        shortDay(r.route_date) + ' — ' + r.open_stops + ' deliveries still on the route',
+      state_key: 'DROPPED:' + r.route_id, push_category: 'DRIVER_DROPPED' });
+  }
+  for (const s of recovery) {
+    put({ source: 'RECOVERY', event_type: 'CUSTOMER_ISSUE', severity: 'ATTENTION', action_required: 1,
+      subject_type: 'service_recovery', subject_id: s.id, owner: ownerFor('SERVICE_RECOVERY_DUE'),
+      open_screen: 'today', summary: 'A customer is owed a make-up delivery', occurred_at: s.created_at,
+      state_key: 'RECOVERY:' + s.id });
+  }
+  for (const c of cash) {
+    put({ source: 'CUSTODY', event_type: 'BUSINESS_CASH_OUTSTANDING', severity: 'ATTENTION',
+      subject_type: 'driver', subject_id: c.driver_id || 'unknown', delivery_date: c.route_date,
+      owner: ownerFor('CASH_WITH_DRIVER'), open_screen: 'money',
+      summary: 'Cash from ' + c.n + (Number(c.n) === 1 ? ' delivery' : ' deliveries') + ' on ' + shortDay(c.route_date) +
+        ' is still with ' + (String(c.display_name || 'a driver').split(' ')[0]),
+      state_key: 'CASH:' + (c.driver_id || 'unknown') + ':' + c.route_date });
+  }
+  for (const s of staffingFails) {
+    let v = null; try { v = JSON.parse(s.value_json); } catch { v = null; }
+    if (!v || !v.failed_at) continue;
+    const day = String(s.key).slice('staffing_fp:'.length);
+    if (day < today) continue;
+    put({ source: 'SYSTEM', event_type: 'PLANNER_FAILURE', severity: 'ATTENTION', subject_type: 'delivery_date',
+      subject_id: day, delivery_date: day, owner: ownerFor('OBLIGATION_SOURCE_STALLED'), open_screen: 'day:' + day,
+      summary: 'The staffing answer for ' + shortDay(day) + ' could not be worked out. The last good answer is kept.',
+      occurred_at: v.failed_at, state_key: 'PLANNER:' + day });
+  }
+
+  /* History only: born resolved. */
+  const info = [];
+  for (const a of avail) {
+    const at = a.updated_at || a.created_at;
+    const who = String(a.display_name || 'A driver').split(' ')[0];
+    const says = String(a.response || '').toUpperCase();
+    info.push({ source: 'AVAILABILITY', event_type: 'DRIVER_AVAILABILITY_CHANGED',
+      severity: says === 'NO' ? 'ATTENTION' : 'INFO', subject_type: 'driver', subject_id: a.driver_id,
+      delivery_date: a.delivery_date, owner: ownerFor('OBLIGATION_DAY_STAFFING'), open_screen: 'day:' + a.delivery_date,
+      summary: who + (says === 'YES' ? ' can drive ' : says === 'NO' ? ' cannot drive ' : ' said ' + (says || 'something') + ' for ') +
+        shortDay(a.delivery_date),
+      occurred_at: at, state_key: 'AVAIL:' + a.driver_id + ':' + a.delivery_date,
+      dedupe_key: 'AVAIL:' + a.driver_id + ':' + a.delivery_date + ':' + says + ':' + at });
+  }
+  for (const r of repairs) {
+    const at = r.finished_at || r.started_at;
+    info.push({ source: 'REPAIR', event_type: 'ROUTE_REPAIR_APPLIED', severity: 'INFO', subject_type: 'delivery_date',
+      subject_id: r.delivery_date, delivery_date: r.delivery_date, owner: ownerFor('OBLIGATION_ROUTE_REPAIR_NEEDS_APPROVAL'),
+      open_screen: 'day:' + r.delivery_date,
+      summary: 'HSF reordered a route for ' + shortDay(r.delivery_date) + ' on its own' +
+        (r.trigger_kind === 'CAPACITY_MISS' ? ' after a truck came up short' : '') + '. Every promise still holds.',
+      occurred_at: at, state_key: 'REPAIR:' + r.id, dedupe_key: 'REPAIR:' + r.id });
+  }
+  return { active, info };
+}
+
+/* ------------------------------------------------------------------ applying a desired set */
+
+const insertEvent = (db, ev, ts, { resolved = false } = {}) => db.prepare(
+  `INSERT OR IGNORE INTO operator_events
+     (id, event_type, severity, action_required, occurred_at, subject_type, subject_id, delivery_date, owner,
+      summary, open_screen, state_key, dedupe_key, level, obligation_id, source, resolved_at, resolved_reason,
+      push_category, data_mode, created_at)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PRODUCTION', ?)`
+).bind(newId('oev'), ev.event_type, ev.severity, ev.action_required ? 1 : 0, ev.occurred_at || ts,
+  ev.subject_type, String(ev.subject_id), ev.delivery_date || null, ev.owner || null, String(ev.summary).slice(0, 300),
+  ev.open_screen || null, ev.state_key, ev.dedupe_key, ev.level || null, ev.obligation_id || null, ev.source,
+  resolved ? (ev.occurred_at || ts) : null, resolved ? 'HISTORY' : null, ev.push_category || null, ts);
+
+/* Diff `desired` (Map state_key → event) against the ACTIVE rows of the given sources and write the
+   difference in one batch. Returns the rows that became active (for push). */
+async function applyDesired(db, desired, activeRows, { info = [], ts = nowIso() } = {}) {
+  const stmts = [];
+  const activated = [];
+  const byKey = new Map(activeRows.map((r) => [r.state_key, r]));
+  for (const row of activeRows) {
+    const want = desired.get(row.state_key);
+    if (want && want.dedupe_key === row.dedupe_key) {
+      /* Same state, same level: nothing to record. The words may have moved (a staffing card's
+         names, a stop's minutes), and the one line keeps up with them. */
+      if (want.summary && want.summary !== row.summary) {
+        stmts.push(db.prepare(`UPDATE operator_events SET summary = ? WHERE id = ?`).bind(String(want.summary).slice(0, 300), row.id));
+      }
+      continue;
+    }
+    const reason = !want ? 'RESOLVED'
+      : (rankOf(want.level) > rankOf(row.level) || SEV_RANK[want.severity] > SEV_RANK[row.severity] ? 'ESCALATED' : 'CHANGED');
+    stmts.push(db.prepare(`UPDATE operator_events SET resolved_at = ?, resolved_reason = ? WHERE id = ? AND resolved_at IS NULL`)
+      .bind(ts, reason, row.id));
+  }
+  for (const [key, ev] of desired) {
+    const row = byKey.get(key);
+    if (row && row.dedupe_key === ev.dedupe_key) continue;
+    /* A state that changed level happened NOW, whenever its obligation was first raised — that is
+       what makes an escalation fresh enough to push. A state seen for the first time keeps the
+       moment its truth began. */
+    const evx = row ? { ...ev, occurred_at: ts } : ev;
+    stmts.push(insertEvent(db, evx, ts));
+    /* A state that was here before, at this level, comes back as its own row. */
+    stmts.push(db.prepare(
+      `UPDATE operator_events SET resolved_at = NULL, resolved_reason = NULL, summary = ?, occurred_at = ?
+        WHERE dedupe_key = ? AND resolved_at IS NOT NULL`).bind(String(ev.summary).slice(0, 300), ts, ev.dedupe_key));
+    activated.push(evx);
+  }
+  for (const ev of info) stmts.push(insertEvent(db, ev, ts, { resolved: true }));
+  if (stmts.length) await db.batch(stmts);
+  return activated;
+}
+
+/* ------------------------------------------------------------------ promise risk */
+
+/* THE DAY'S PROMISES, AGAINST THE LIVE FORECAST. Only on the delivery day itself (off the day there
+   is no clock, and the plan already keeps every promise). One read of the forecast, one of the
+   active risk rows, and a batch only when a level changed. Returns what TODAY shows. */
+export async function evaluatePromiseRisk(db, { date = businessToday(), live = null, now = nowIso(),
+                                               policy = PROMISE_POLICY, actor = null } = {}) {
+  const [lv, { results: activeRows = [] }] = await Promise.all([
+    live ? Promise.resolve(live) : liveProgress(db, date),
+    db.prepare(`SELECT * FROM operator_events WHERE source = 'PROMISE_RISK' AND resolved_at IS NULL`).all()
+      .catch(() => ({ results: [] }))
+  ]);
+  const prevByStop = new Map(activeRows.map((r) => [r.subject_id, r]));
+  const desired = new Map();
+  const risks = [];
+  const owner = ownerFor('PROMISE_AT_RISK');
+  if (lv && lv.is_delivery_day) {
+    for (const d of lv.drivers || []) {
+      for (const s of d.stops || []) {
+        if (String(s.status || '').toUpperCase() !== 'PENDING') continue;
+        const cs = closeSlack({ ...s, time_commitment: s.promise }, s.projected_arrival_min);
+        if (!cs) continue;
+        const prev = prevByStop.get(s.route_stop_id);
+        const level = nextLevel(prev ? prev.level : 'NORMAL', cs.slack, policy);
+        if (level === 'NORMAL') continue;
+        const minutesOver = cs.slack < 0 ? -cs.slack : 0;
+        const draft = customerUpdateDraft({ customerName: s.name, forecastArrivalMin: cs.forecast_arrival,
+          minutesOver, stale: !!d.projection_is_stale, actor, policy });
+        const first = String(s.name || 'A customer').split(' ')[0];
+        const summary = first + ': ' + levelWords(level).toLowerCase() +
+          (cs.slack < 0 ? ' by ' + minutesOver + ' min' : ' (' + cs.slack + ' min to spare)');
+        const ev = { source: 'PROMISE_RISK', event_type: level === 'MISS' ? 'PROJECTED_PROMISE_MISS' : 'PROMISE_GETTING_TIGHT',
+          severity: level === 'ATTENTION' ? 'ATTENTION' : (level === 'PUSH' ? 'ACTION_REQUIRED' : 'URGENT'),
+          action_required: level === 'ATTENTION' ? 0 : 1, subject_type: 'route_stop', subject_id: s.route_stop_id,
+          delivery_date: date, owner, open_screen: 'today', summary, level,
+          state_key: 'RISK:' + s.route_stop_id, dedupe_key: 'RISK:' + s.route_stop_id + '#' + level,
+          push_category: level === 'PUSH' ? 'PROMISE_TIGHT' : (level === 'URGENT' ? 'PROMISE_URGENT' : (level === 'MISS' ? 'PROMISE_MISS' : null)) };
+        desired.set(ev.state_key, ev);
+        risks.push({ route_stop_id: s.route_stop_id, order_id: s.order_id, customer_name: s.name,
+          driver_id: d.driver_id, driver_name: d.driver_name, level, slack_minutes: cs.slack,
+          minutes_over: minutesOver, promise: cs.promise, window_end: cs.window_end,
+          forecast_arrival_min: cs.forecast_arrival, forecast_finish_min: cs.forecast_finish,
+          waits_minutes: cs.waits_minutes, projection_is_stale: !!d.projection_is_stale,
+          customer_update: draft, words: levelWords(level) });
+      }
+    }
+  }
+  const activated = await applyDesired(db, desired, activeRows, { ts: now });
+  risks.sort((a, b) => a.slack_minutes - b.slack_minutes);
+  return { risks, activated, evaluated: !!(lv && lv.is_delivery_day), policy };
+}
+
+/* ------------------------------------------------------------------ the full sync */
+
+async function claimSync(db, seconds = SYNC_COALESCE_SECONDS) {
+  const now = new Date();
+  const res = await db.prepare(
+    `INSERT INTO operator_settings (key, value_json, updated_at, updated_by)
+     VALUES ('events_sync_last', '{"runs":1}', ?, 'SYSTEM:events')
+     ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at,
+       value_json = json_set(COALESCE(operator_settings.value_json, '{}'), '$.runs',
+                             COALESCE(json_extract(operator_settings.value_json, '$.runs'), 0) + 1)
+       WHERE operator_settings.updated_at < ?`
+  ).bind(now.toISOString(), new Date(now.getTime() - seconds * 1000).toISOString()).run().catch(() => null);
+  return !!(res && res.meta && res.meta.changes);
+}
+
+export async function syncOperatorEvents(db, env, { now = nowIso(), today = businessToday(), throttle = true,
+                                                     push = true } = {}) {
+  if (throttle && !(await claimSync(db))) return { throttled: true, activated: [], pushed: [] };
+  const [desired, { results: activeRows = [] }] = await Promise.all([
+    deriveDesired(db, { today, now }),
+    db.prepare(`SELECT * FROM operator_events WHERE resolved_at IS NULL AND source <> 'PROMISE_RISK'`).all()
+      .catch(() => ({ results: [] }))
+  ]);
+  const activated = await applyDesired(db, desired.active, activeRows, { info: desired.info, ts: now });
+  const risk = await evaluatePromiseRisk(db, { date: today, now }).catch(() => ({ activated: [] }));
+  const all = activated.concat(risk.activated || []);
+  const pushed = push ? await dispatchPending(db, env, { now }) : [];
+  return { throttled: false, activated: all.map((e) => e.dedupe_key), pushed };
+}
+
+/* Fire-and-forget from any request that changes or reveals the day. Never blocks, never throws. */
+export function eventsInBackground(context, db, { after = null } = {}) {
+  const job = Promise.resolve(after).catch(() => null)
+    .then(() => syncOperatorEvents(db, context && context.env))
+    /* Never thrown into a request — but never silent either: a sync that keeps failing is a feed
+       that quietly stops, and the message (no data, just what went wrong) is how anyone finds out. */
+    .catch((e) => { try { console.log('operator events sync failed: ' + String((e && e.message) || e).slice(0, 300)); } catch { /* nothing */ } return null; });
+  if (context && typeof context.waitUntil === 'function') context.waitUntil(job);
+  return job;
+}
+
+/* ------------------------------------------------------------------ push */
+
+/* SEND THE PUSH FOR EACH FRESH PUSH-WORTHY EVENT, BY THE NOTIFIER'S OWN LEDGER RULES (5.0H.64–66).
+ *
+ *   · NOTHING TO SEND TO WRITES NOTHING. With no subscribed phone for the owner, no ledger row is
+ *     written — otherwise the first alert after somebody subscribes would already count as sent
+ *     (production found that exact bug in 5.0H.65).
+ *   · DELIVERED IS DONE; TRIED IS NOT. A round a push service refused is tried again on a later
+ *     heartbeat, while the event is fresh, up to ROUND_LIMIT rounds.
+ *   · ONE SENDER PER ROUND. The round is claimed by an upsert that only succeeds for the first
+ *     sender in a minute, so the Pages app and the notifier Worker never double-buzz a phone.
+ *   · ONCE PER SUBJECT PER CATEGORY, EVER. The same staffing shortage re-derived, or a promise
+ *     wobbling back to a level it already buzzed for, finds `delivered > 0` and sends nothing.
+ */
+export const ROUND_LIMIT = 8;
+export async function dispatchPushes(db, env, events, { now = nowIso(), fetchImpl } = {}) {
+  const due = (events || []).filter((e) => e && e.push_category && PUSH[e.push_category]);
+  if (!due.length) return [];
+  const priv = env && env.HSF_VAPID_PRIVATE_KEY;
+  /* No key here: the event waits for a sender that has one (the notifier Worker's cron). */
+  if (!priv) return [];
+  const nowMs = Date.parse(now);
+  const out = [];
+  for (const ev of due) {
+    const occurred = Date.parse(ev.occurred_at || now);
+    /* Not news any more. (An obligation Lyle has been looking at all week must not buzz his phone
+       the first time this runs, and an alert nobody could send an hour ago is not sent now.) */
+    if (Number.isFinite(occurred) && nowMs - occurred > PUSH_FRESH_MINUTES * 60000) continue;
+    const { results: all = [] } = await db.prepare(
+      `SELECT id, endpoint, p256dh, auth, categories_json FROM push_subscriptions WHERE active = 1 AND identity = ?`)
+      .bind(ev.owner || 'OPERATOR').all().catch(() => ({ results: [] }));
+    const subs = all.filter((x) => {
+      if (!x.categories_json) return true;
+      try { return JSON.parse(x.categories_json).indexOf(ev.push_category) !== -1; } catch { return true; }
+    });
+    if (!subs.length) continue;
+    const subjectId = String(ev.subject_id);
+    const claim = await db.prepare(
+      `INSERT INTO notification_sends (id, category, subject_type, subject_id, sent_at, attempted, delivered,
+                                       rounds, last_attempt_at, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, 0, 1, ?, ?)
+       ON CONFLICT(category, subject_type, subject_id) DO UPDATE SET
+         rounds = notification_sends.rounds + 1, last_attempt_at = excluded.last_attempt_at
+       WHERE notification_sends.delivered = 0 AND notification_sends.rounds < ?
+         AND COALESCE(notification_sends.last_attempt_at, '') < ?`
+    ).bind(newId('ntf'), ev.push_category, ev.subject_type, subjectId, now, now, now,
+      ROUND_LIMIT, new Date(nowMs - 60000).toISOString()).run().catch(() => null);
+    if (!(claim && claim.meta && claim.meta.changes)) continue;
+    let delivered = 0, lastError = null;
+    for (const sub of subs) {
+      const r = await sendPush({ subscription: { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+        privateKeyD: priv, publicKey: (env && env.HSF_VAPID_PUBLIC_KEY) || VAPID_PUBLIC_KEY,
+        subject: (env && env.HSF_VAPID_SUBJECT) || 'mailto:highschool.firewood@gmail.com',
+        ...(fetchImpl ? { fetchImpl } : {}) }).catch((e) => ({ ok: false, reason: 'THREW', error: String(e) }));
+      if (r && r.ok) { delivered++; continue; }
+      lastError = String((r && (r.error || (r.reason + (r.status ? ' ' + r.status : '')))) || 'FAILED').slice(0, 200);
+      /* Only a real 404/410 unsubscribes a phone; a bad minute at a push service does not. */
+      if (r && r.dead) await db.prepare(`UPDATE push_subscriptions SET active = 0, last_error = ? WHERE id = ?`)
+        .bind('Push service says this subscription is gone', sub.id).run().catch(() => null);
+    }
+    const stmts = [db.prepare(
+      `UPDATE notification_sends SET attempted = attempted + ?, delivered = delivered + ?, last_error = ?,
+              sent_at = CASE WHEN delivered = 0 AND ? > 0 THEN ? ELSE sent_at END
+        WHERE category = ? AND subject_type = ? AND subject_id = ?`)
+      .bind(subs.length, delivered, delivered ? null : lastError, delivered, now,
+        ev.push_category, ev.subject_type, subjectId)];
+    if (delivered) {
+      stmts.push(db.prepare(`UPDATE operator_events SET pushed_at = ?, push_attempted = push_attempted + ?,
+                                    push_delivered = push_delivered + ? WHERE dedupe_key = ?`)
+        .bind(now, subs.length, delivered, ev.dedupe_key));
+      stmts.push(db.prepare(`UPDATE push_subscriptions SET last_used_at = ?, last_error = NULL
+                              WHERE active = 1 AND identity = ?`).bind(now, ev.owner || 'OPERATOR'));
+    } else {
+      stmts.push(db.prepare(`UPDATE operator_events SET push_attempted = push_attempted + ? WHERE dedupe_key = ?`)
+        .bind(subs.length, ev.dedupe_key));
+    }
+    await db.batch(stmts).catch(() => null);
+    out.push({ dedupe_key: ev.dedupe_key, category: ev.push_category, phones: subs.length, delivered, error: lastError });
+  }
+  return out;
+}
+
+/* Every push-worthy event still active, not yet pushed, and fresh. Either sender may call this;
+   the notification_sends claim makes it exactly-once between them. */
+export async function dispatchPending(db, env, { now = nowIso(), fetchImpl } = {}) {
+  if (!(env && env.HSF_VAPID_PRIVATE_KEY)) return [];
+  const since = new Date(Date.parse(now) - PUSH_FRESH_MINUTES * 60000).toISOString();
+  const { results = [] } = await db.prepare(
+    `SELECT * FROM operator_events
+      WHERE push_category IS NOT NULL AND pushed_at IS NULL AND resolved_at IS NULL AND occurred_at >= ?
+      ORDER BY occurred_at`).bind(since).all().catch(() => ({ results: [] }));
+  return dispatchPushes(db, env, results, { now, fetchImpl });
+}
+
+/* What the service worker shows for the newest push to this phone: a fixed sentence and where to go.
+   The phone proves which subscription it is with its own endpoint (a capability URL only the push
+   service and HSF hold); nothing about a customer is returned. */
+export async function latestPushFor(db, endpoint, { withinMinutes = 120, now = Date.now() } = {}) {
+  if (!endpoint) return null;
+  const sub = await db.prepare(`SELECT identity FROM push_subscriptions WHERE endpoint = ? AND active = 1`)
+    .bind(String(endpoint)).first().catch(() => null);
+  if (!sub) return null;
+  const ev = await db.prepare(
+    `SELECT id, push_category, delivery_date, open_screen, pushed_at FROM operator_events
+      WHERE pushed_at IS NOT NULL AND pushed_at >= ? AND owner = ?
+      ORDER BY pushed_at DESC LIMIT 1`)
+    .bind(new Date(now - withinMinutes * 60000).toISOString(), sub.identity).first().catch(() => null);
+  /* A TEST from MORE → Notifications, if it is the newest thing sent to this owner. */
+  const t = await db.prepare(`SELECT value_json FROM operator_settings WHERE key = 'push_test_last'`)
+    .first().catch(() => null);
+  let test = null; try { test = t ? JSON.parse(t.value_json) : null; } catch { test = null; }
+  if (test && test.at && (!test.identity || test.identity === sub.identity || test.identity === 'ADMIN') &&
+      Date.parse(test.at) >= now - 5 * 60000 && (!ev || String(test.at) > String(ev.pushed_at))) {
+    return { title: 'High School Firewood', body: NOTIFICATION_TEXT, tag: 'hsf-test', url: '/operator/#today' };
+  }
+  /* THE NOTIFIER THAT IS LIVE TODAY STILL SENDS ONE KIND OF PUSH (the day-after follow-up, 5.0H.64)
+     until it is redeployed with this release's code. If its send is the newest, say what it was
+     about rather than something newer it was not. */
+  const fu = await db.prepare(
+    `SELECT sent_at FROM notification_sends WHERE category = 'CUSTOMER_FOLLOW_UP_DUE' AND delivered > 0
+      ORDER BY sent_at DESC LIMIT 1`).first().catch(() => null);
+  if (fu && fu.sent_at && Date.parse(fu.sent_at) >= now - withinMinutes * 60000 &&
+      (!ev || String(fu.sent_at) > String(ev.pushed_at))) {
+    return { title: 'High School Firewood', body: 'HSF: a customer follow-up is due', tag: 'hsf-followup',
+      url: '/operator/#today' };
+  }
+  if (!ev) return null;
+  return { title: 'High School Firewood', body: pushSentence(ev.push_category, ev),
+    tag: 'hsf-' + String(ev.push_category).toLowerCase(), url: '/operator/#' + (ev.open_screen || 'today'),
+    event_id: ev.id };
+}
+
+/* ------------------------------------------------------------------ the feed */
+
+export async function eventFeed(db, { identity = null, limit = 60, days = 14 } = {}) {
+  const since = new Date(Date.now() - days * 86400000).toISOString();
+  const mineOnly = identity && identity !== 'ADMIN';
+  const { results = [] } = await db.prepare(
+    `SELECT id, event_type, severity, action_required, occurred_at, subject_type, subject_id, delivery_date,
+            owner, summary, open_screen, level, resolved_at, resolved_reason, push_category, pushed_at
+       FROM operator_events
+      WHERE (occurred_at >= ? OR resolved_at IS NULL)` + (mineOnly ? ` AND (owner = ? OR owner IS NULL)` : '') + `
+      ORDER BY CASE WHEN resolved_at IS NULL AND action_required = 1 THEN 0 ELSE 1 END,
+               occurred_at DESC
+      LIMIT ?`).bind(since, ...(mineOnly ? [identity] : []), limit).all().catch(() => ({ results: [] }));
+  return results.map((r) => ({ ...r, active: !r.resolved_at, action_required: !!r.action_required,
+    words: (r.level && RISK_WORDS[r.level] && /PROMISE/.test(r.event_type)) ? RISK_WORDS[r.level]
+      : (EVENT_WORDS[r.event_type] || String(r.event_type).replace(/_/g, ' ').toLowerCase()) }));
+}
+
+/* A promise's label says how close it is, not only that it is close. */
+const RISK_WORDS = { ATTENTION: 'Promise getting close', PUSH: 'Promise getting tight',
+  URGENT: 'Promise about to be missed', MISS: 'Projected to miss the promise' };
+
+/* The feed never shows a database name. */
+export const EVENT_WORDS = {
+  NEW_ORDER: 'New order',
+  DRIVER_REQUIRED: 'Driver needed',
+  STAFFING_GETTING_TIGHT: 'Staffing getting tight',
+  STAFFING_SHORT: 'Staffing short',
+  DRIVER_AVAILABILITY_CHANGED: 'Driver answer',
+  ROUTE_REPAIR_APPLIED: 'Route repaired',
+  ROUTE_REPAIR_NEEDS_APPROVAL: 'New plan needs you',
+  ROUTE_NEEDS_APPROVAL: 'Route to approve',
+  TRUCK_CAPACITY_ISSUE: 'Truck capacity',
+  TRUCK_INFO_NEEDED: 'Truck info needed',
+  PROMISE_GETTING_TIGHT: 'Promise getting tight',
+  PROJECTED_PROMISE_MISS: 'Projected to miss the promise',
+  LONG_DISTANCE_FEE_DECISION: 'Long-distance fee to decide',
+  BUSINESS_CASH_OUTSTANDING: 'Cash still out',
+  CUSTOMER_ISSUE: 'Customer issue',
+  PRIOR_DAY_REVIEW_DUE: 'Day to review',
+  DRIVER_CORRECTION_PROPOSED: 'Driver correction',
+  PAYMENT_TO_VERIFY: 'Payment to verify',
+  UNPAID_DELIVERY: 'Unpaid delivery',
+  FOLLOW_UPS_WAITING: 'Follow-ups waiting',
+  DRIVER_DROPPED_OUT: 'Driver dropped out',
+  SYSTEM_FAILURE: 'Order sync off',
+  PLANNER_FAILURE: 'Staffing answer failed'
+};

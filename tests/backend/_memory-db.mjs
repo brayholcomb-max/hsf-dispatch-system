@@ -44,7 +44,9 @@ function d1(raw) {
     batch: async (stmts) => {
       raw.exec('BEGIN');
       try {
-        const out = stmts.map((s) => ({ success: true, meta: { changes: run(raw, s.__sql, s.__args).changes } }));
+        /* Like D1: a SELECT in a batch returns its rows (OCP1 batches reads). */
+        const out = stmts.map((s) => { const r = run(raw, s.__sql, s.__args);
+          return { success: true, results: r.rows, meta: { changes: r.changes } }; });
         raw.exec('COMMIT');
         return out;
       } catch (e) { raw.exec('ROLLBACK'); throw e; }

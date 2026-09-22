@@ -232,15 +232,124 @@ export async function deriveObligations(db, { date = null } = {}) {
   const pending = [];
   const closing = [];
 
+  /* EVERY READ THIS PASS MAKES, STARTED TOGETHER (OCP1, 2026-09-22).
+
+     None of these depends on another: each section below reads the database as it stood when
+     TODAY opened, decides in memory, and the writes go out together at the end. Awaiting them
+     one at a time cost a D1 round trip each (~45 ms in production) — on 2026-09-22, about 100
+     trips and 4.5 s of a 7.8 s TODAY. Started together, a coalescing binding sends them as one
+     batch (d1-coalesce.mjs) and a plain one runs them in parallel. `quiet` only stops a read
+     that fails before its section is reached from being reported as unhandled; the section
+     still sees the failure exactly where it used to. */
+  const quiet = (p) => { p.catch(() => {}); return p; };
+  const pre = {
+    unacked: quiet(db.prepare(
+        `SELECT o.id, o.customer_name, o.created_at FROM orders o
+          WHERE o.order_status = 'NEW'
+            AND o.archived_at IS NULL AND o.pre_cutover = 0
+            AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+            AND NOT EXISTS (SELECT 1 FROM communication_events c
+                             WHERE c.order_id = o.id AND c.type = 'ACK_SENT' AND c.status = 'SENT')`
+      ).all()),
+    acked: quiet(db.prepare(
+        `SELECT DISTINCT c.order_id, c.id AS comm_id FROM communication_events c
+          WHERE c.type = 'ACK_SENT' AND c.status = 'SENT'`
+      ).all()),
+    tomorrowStops: quiet(db.prepare(
+        `SELECT s.id AS stop_id, o.id AS order_id, o.customer_name
+           FROM route_stops s
+           JOIN routes r ON r.id = s.route_id
+           JOIN orders o ON o.id = s.order_id
+          WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status = 'PENDING'
+            AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'
+            AND NOT EXISTS (SELECT 1 FROM communication_events c
+                             WHERE c.order_id = o.id AND c.type = 'DAY_BEFORE_SENT'
+                               AND c.status = 'SENT'
+                               AND c.occurred_at >= ? AND c.occurred_at < ?)`
+      ).bind(tomorrow, ...(() => { const w = businessDayRange(today);
+        return [w.startIso, w.endIso]; })()).all()),
+    openDayBefore: quiet(db.prepare(
+        `SELECT b.entity_id, o.order_status,
+                (SELECT COUNT(*) FROM route_stops s2 JOIN routes r2 ON r2.id = s2.route_id
+                  WHERE s2.order_id = b.entity_id AND r2.route_date >= ?
+                    AND s2.status = 'PENDING' AND r2.status = 'APPROVED') AS still_pending
+           FROM operator_obligations b
+           LEFT JOIN orders o ON o.id = b.entity_id
+          WHERE b.type = 'DAY_BEFORE' AND b.entity_type = 'order' AND b.completed_at IS NULL`
+      ).bind(today).all()),
+    draftRoutes: quiet(db.prepare(
+        `SELECT r.id, r.route_date, d.display_name,
+                (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id) AS stops
+           FROM routes r LEFT JOIN drivers d ON d.id = r.driver_id
+          WHERE r.status = 'DRAFT' AND r.route_date >= ? AND r.route_date <= ?
+            AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'`
+      ).bind(today, tomorrow).all()),
+    openApprovals: quiet(db.prepare(
+        `SELECT o.entity_id, r.route_date, r.status FROM operator_obligations o
+           LEFT JOIN routes r ON r.id = o.entity_id
+          WHERE o.type IN ('APPROVE_ROUTE', 'REAPPROVE') AND o.entity_type = 'route'
+            AND o.completed_at IS NULL`
+      ).all()),
+    changed: quiet(db.prepare(
+        `SELECT DISTINCT s.route_id, r.route_date FROM order_changes oc
+           JOIN route_stops s ON s.id = oc.route_stop_id
+           JOIN routes r ON r.id = s.route_id
+          WHERE oc.needs_reapproval = 1 AND r.status = 'APPROVED'
+            AND oc.created_at > COALESCE(r.approved_at, '')
+            AND r.route_date >= ?`
+      ).bind(today).all()),
+    awaiting: quiet(db.prepare(
+        `SELECT re.id, re.customer_name, re.payment_method, re.occurred_date, re.route_stop_id
+           FROM revenue_entries re
+          WHERE re.data_mode = 'PRODUCTION' AND re.status = 'AWAITING_CONFIRMATION'`
+      ).all()),
+    unpaid: quiet(db.prepare(
+        `SELECT id, customer_name, occurred_date FROM revenue_entries
+          WHERE data_mode = 'PRODUCTION' AND status IN ('UNPAID', 'PARTIAL')
+            AND route_stop_id IS NOT NULL`
+      ).all()),
+    reviews: quiet(db.prepare(
+        `SELECT re.id, re.reviewer_name, re.rating, re.phone AS sheet_phone,
+                m.status AS match_status, m.confidence, m.order_id,
+                o.customer_name, o.phone AS order_phone,
+                (SELECT COUNT(*) FROM review_thankyous t WHERE t.review_event_id = re.id) AS thanked
+           FROM review_events re
+           LEFT JOIN review_matches m ON m.review_event_id = re.id
+           LEFT JOIN orders o ON o.id = m.order_id`
+      ).all()),
+    sources: quiet(db.prepare(
+        `SELECT id, label, last_poll_at FROM order_sources WHERE active = 1`
+      ).all()),
+    props: quiet(db.prepare(
+          `SELECT p.id, p.order_id, p.from_summary, p.to_summary, p.from_amount_cents,
+                  p.to_amount_cents, p.reason, p.status, o.customer_name, d.display_name AS driver_name
+             FROM order_correction_proposals p
+             JOIN orders o ON o.id = p.order_id
+             LEFT JOIN drivers d ON d.id = p.driver_id`).all().catch(() => ({ results: [] }))),
+    waiting: quiet(db.prepare(
+          `SELECT a.* FROM repair_attempts a
+            WHERE a.verdict = 'NEEDS_APPROVAL'
+              AND a.started_at = (SELECT MAX(b.started_at) FROM repair_attempts b
+                                   WHERE b.delivery_date = a.delivery_date
+                                     AND b.verdict NOT IN ('COALESCED', 'RUNNING'))
+              /* A person sent the day after HSF worked the repair out: decided. */
+              AND NOT EXISTS (SELECT 1 FROM plan_commits c
+                               WHERE c.delivery_date = a.delivery_date AND c.status = 'COMMITTED'
+                                 AND c.created_at > COALESCE(a.finished_at, a.started_at))
+              AND a.delivery_date >= ?`).bind(today).all().catch(() => ({ results: [] }))),
+    openRepairs: quiet(db.prepare(
+          `SELECT entity_id FROM operator_obligations
+            WHERE type = 'ROUTE_REPAIR_NEEDS_APPROVAL' AND completed_at IS NULL`).all().catch(() => ({ results: [] }))),
+    trucks: quiet(db.prepare(
+          `SELECT t.id, t.capacity_concern, d.display_name AS driver_name
+             FROM trucks t LEFT JOIN drivers d ON d.id = t.driver_id`).all().catch(() => ({ results: [] })))
+  };
+  const owedP = quiet(daysNeedingReview(db, { today: businessToday() }));
+  const queueP = quiet(followUpQueue(db, { today }));
+  const settledP = quiet(followUpsSettled(db, { today, dueOrderIds: [] }));
+
   /* ---- ACKNOWLEDGE: an order arrived and nobody has replied ---- */
-  const { results: unacked = [] } = await db.prepare(
-    `SELECT o.id, o.customer_name, o.created_at FROM orders o
-      WHERE o.order_status = 'NEW'
-        AND o.archived_at IS NULL AND o.pre_cutover = 0
-        AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
-        AND NOT EXISTS (SELECT 1 FROM communication_events c
-                         WHERE c.order_id = o.id AND c.type = 'ACK_SENT' AND c.status = 'SENT')`
-  ).all();
+  const { results: unacked = [] } = await pre.unacked;
   for (const o of unacked) {
     const late = hoursSince(o.created_at) >= GRACE_HOURS.ACKNOWLEDGE;
     pending.push({
@@ -251,28 +360,13 @@ export async function deriveObligations(db, { date = null } = {}) {
     });
   }
   /* Discharged by the acknowledgment itself. */
-  const { results: acked = [] } = await db.prepare(
-    `SELECT DISTINCT c.order_id, c.id AS comm_id FROM communication_events c
-      WHERE c.type = 'ACK_SENT' AND c.status = 'SENT'`
-  ).all();
+  const { results: acked = [] } = await pre.acked;
   for (const a of acked) {
     closing.push({ type: 'ACKNOWLEDGE', entityType: 'order', entityId: a.order_id, evidence: a.comm_id });
   }
 
   /* ---- DAY_BEFORE: delivering tomorrow, customer not told ---- */
-  const { results: tomorrowStops = [] } = await db.prepare(
-    `SELECT s.id AS stop_id, o.id AS order_id, o.customer_name
-       FROM route_stops s
-       JOIN routes r ON r.id = s.route_id
-       JOIN orders o ON o.id = s.order_id
-      WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status = 'PENDING'
-        AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'
-        AND NOT EXISTS (SELECT 1 FROM communication_events c
-                         WHERE c.order_id = o.id AND c.type = 'DAY_BEFORE_SENT'
-                           AND c.status = 'SENT'
-                           AND c.occurred_at >= ? AND c.occurred_at < ?)`
-  ).bind(tomorrow, ...(() => { const w = businessDayRange(today);
-    return [w.startIso, w.endIso]; })()).all();
+  const { results: tomorrowStops = [] } = await pre.tomorrowStops;
   for (const t of tomorrowStops) {
     pending.push({
       type: 'DAY_BEFORE', entityType: 'order', entityId: t.order_id,
@@ -296,15 +390,7 @@ export async function deriveObligations(db, { date = null } = {}) {
    * message that is genuinely still owed after the fact is a POST-delivery obligation with its
    * own type — it is not this one kept alive. */
   const stillDueTomorrow = new Set(tomorrowStops.map((t) => t.order_id));
-  const { results: openDayBefore = [] } = await db.prepare(
-    `SELECT b.entity_id, o.order_status,
-            (SELECT COUNT(*) FROM route_stops s2 JOIN routes r2 ON r2.id = s2.route_id
-              WHERE s2.order_id = b.entity_id AND r2.route_date >= ?
-                AND s2.status = 'PENDING' AND r2.status = 'APPROVED') AS still_pending
-       FROM operator_obligations b
-       LEFT JOIN orders o ON o.id = b.entity_id
-      WHERE b.type = 'DAY_BEFORE' AND b.entity_type = 'order' AND b.completed_at IS NULL`
-  ).bind(today).all();
+  const { results: openDayBefore = [] } = await pre.openDayBefore;
   for (const ob of openDayBefore) {
     if (stillDueTomorrow.has(ob.entity_id)) continue;
     const status = String((ob.order_status || '')).toUpperCase();
@@ -318,13 +404,7 @@ export async function deriveObligations(db, { date = null } = {}) {
   }
 
   /* ---- APPROVE_ROUTE: work planned for today or tomorrow, not approved ---- */
-  const { results: draftRoutes = [] } = await db.prepare(
-    `SELECT r.id, r.route_date, d.display_name,
-            (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id) AS stops
-       FROM routes r LEFT JOIN drivers d ON d.id = r.driver_id
-      WHERE r.status = 'DRAFT' AND r.route_date >= ? AND r.route_date <= ?
-        AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'`
-  ).bind(today, tomorrow).all();
+  const { results: draftRoutes = [] } = await pre.draftRoutes;
   /* A ROUTE THAT NO LONGER NEEDS APPROVING STOPS ASKING (5.0H.83).
 
      This section only ever RAISED. The 2026-09-12 draft was raised on Friday,
@@ -334,12 +414,7 @@ export async function deriveObligations(db, { date = null } = {}) {
      date has gone by) is discharged here. A past day that never ran on the app
      is a closeout question for Bray, not an approval for Lyle. */
   const stillDraft = new Set(draftRoutes.filter((r0) => Number(r0.stops)).map((r0) => r0.id));
-  const { results: openApprovals = [] } = await db.prepare(
-    `SELECT o.entity_id, r.route_date, r.status FROM operator_obligations o
-       LEFT JOIN routes r ON r.id = o.entity_id
-      WHERE o.type IN ('APPROVE_ROUTE', 'REAPPROVE') AND o.entity_type = 'route'
-        AND o.completed_at IS NULL`
-  ).all();
+  const { results: openApprovals = [] } = await pre.openApprovals;
   for (const ob of openApprovals) {
     const past = !ob.route_date || ob.route_date < today;
     if (!stillDraft.has(ob.entity_id)) {
@@ -377,14 +452,7 @@ export async function deriveObligations(db, { date = null } = {}) {
    * Re-approving is an act with a future in it — it changes what a driver's phone will show. A
    * date that has passed has no future to change, so it is not raised. The day's own review
    * (DAY_REVIEW) is what a finished day gets instead. */
-  const { results: changed = [] } = await db.prepare(
-    `SELECT DISTINCT s.route_id, r.route_date FROM order_changes oc
-       JOIN route_stops s ON s.id = oc.route_stop_id
-       JOIN routes r ON r.id = s.route_id
-      WHERE oc.needs_reapproval = 1 AND r.status = 'APPROVED'
-        AND oc.created_at > COALESCE(r.approved_at, '')
-        AND r.route_date >= ?`
-  ).bind(today).all();
+  const { results: changed = [] } = await pre.changed;
   for (const c of changed) {
     pending.push({
       type: 'REAPPROVE', entityType: 'route', entityId: c.route_id,
@@ -395,11 +463,7 @@ export async function deriveObligations(db, { date = null } = {}) {
   }
 
   /* ---- VERIFY_PAYMENT: delivered, money reported, nobody confirmed ---- */
-  const { results: awaiting = [] } = await db.prepare(
-    `SELECT re.id, re.customer_name, re.payment_method, re.occurred_date, re.route_stop_id
-       FROM revenue_entries re
-      WHERE re.data_mode = 'PRODUCTION' AND re.status = 'AWAITING_CONFIRMATION'`
-  ).all();
+  const { results: awaiting = [] } = await pre.awaiting;
   for (const a of awaiting) {
     const late = hoursSince(a.occurred_date + 'T12:00:00.000Z') >= GRACE_HOURS.VERIFY_PAYMENT;
     pending.push({
@@ -412,11 +476,7 @@ export async function deriveObligations(db, { date = null } = {}) {
   }
 
   /* ---- FOLLOW_UP_UNPAID: delivered and still not paid ---- */
-  const { results: unpaid = [] } = await db.prepare(
-    `SELECT id, customer_name, occurred_date FROM revenue_entries
-      WHERE data_mode = 'PRODUCTION' AND status IN ('UNPAID', 'PARTIAL')
-        AND route_stop_id IS NOT NULL`
-  ).all();
+  const { results: unpaid = [] } = await pre.unpaid;
   for (const u of unpaid) {
     if (hoursSince(u.occurred_date + 'T12:00:00.000Z') < GRACE_HOURS.FOLLOW_UP_UNPAID) continue;
     pending.push({
@@ -434,15 +494,7 @@ export async function deriveObligations(db, { date = null } = {}) {
 
      Two things this must never do: text a number we guessed, and send cheerful
      thanks to someone who just complained. */
-  const { results: reviews = [] } = await db.prepare(
-    `SELECT re.id, re.reviewer_name, re.rating, re.phone AS sheet_phone,
-            m.status AS match_status, m.confidence, m.order_id,
-            o.customer_name, o.phone AS order_phone,
-            (SELECT COUNT(*) FROM review_thankyous t WHERE t.review_event_id = re.id) AS thanked
-       FROM review_events re
-       LEFT JOIN review_matches m ON m.review_event_id = re.id
-       LEFT JOIN orders o ON o.id = m.order_id`
-  ).all();
+  const { results: reviews = [] } = await pre.reviews;
 
   for (const rv of reviews) {
     if (Number(rv.thanked) > 0) {
@@ -507,9 +559,7 @@ export async function deriveObligations(db, { date = null } = {}) {
    *
    * The review sheet stays separate and stays quiet — no delivery depends on
    * it, and it must never sit on top of a Saturday morning. */
-  const { results: sources = [] } = await db.prepare(
-    `SELECT id, label, last_poll_at FROM order_sources WHERE active = 1`
-  ).all();
+  const { results: sources = [] } = await pre.sources;
 
   const orderSources = sources.filter((s) => s.id !== 'REVIEW_SOURCE');
   const neverRan = orderSources.filter((s) => !s.last_poll_at);
@@ -602,7 +652,7 @@ export async function deriveObligations(db, { date = null } = {}) {
        whatever date somebody looked at", so viewing a future day raised reviews for
        days relative to it — and those cards stayed open for everyone. */
     const realToday = businessToday();
-    const owed = await daysNeedingReview(db, { today: realToday });
+    const owed = await owedP;
     for (const d of owed) {
       pending.push({
         type: 'DAY_REVIEW', entityType: 'delivery_date', entityId: d.date,
@@ -633,7 +683,7 @@ export async function deriveObligations(db, { date = null } = {}) {
    * and is never notified.
    */
   try {
-    const q = await followUpQueue(db, { today });
+    const q = await queueP;
     if (q.count) {
       pending.push({
         type: 'CUSTOMER_FOLLOW_UP', entityType: 'follow_up_queue', entityId: 'QUEUE',
@@ -647,7 +697,7 @@ export async function deriveObligations(db, { date = null } = {}) {
     /* P5A raised one per ORDER. Those rows still exist on production and nothing else would
        ever close them, so every open per-order follow-up is discharged here — the queue card
        now carries all of them, and a card nothing can close is what P1 was about. */
-    for (const orderId of await followUpsSettled(db, { today, dueOrderIds: [] })) {
+    for (const orderId of await settledP) {
       if (orderId === 'QUEUE') continue;
       closing.push({ type: 'CUSTOMER_FOLLOW_UP', entityType: 'order', entityId: orderId });
     }
@@ -659,12 +709,7 @@ export async function deriveObligations(db, { date = null } = {}) {
        contract — what, the evidence, why it matters, whether it blocks, what to
        do — because "something needs correcting" is not a thing anybody can act on.
        It closes itself the moment somebody approves or rejects it. */
-    const { results: props = [] } = await db.prepare(
-      `SELECT p.id, p.order_id, p.from_summary, p.to_summary, p.from_amount_cents,
-              p.to_amount_cents, p.reason, p.status, o.customer_name, d.display_name AS driver_name
-         FROM order_correction_proposals p
-         JOIN orders o ON o.id = p.order_id
-         LEFT JOIN drivers d ON d.id = p.driver_id`).all().catch(() => ({ results: [] }));
+    const { results: props = [] } = await pre.props;
     for (const p of props) {
       if (p.status !== 'PROPOSED') {
         closing.push({ type: 'ORDER_CORRECTION_PROPOSED', entityType: 'correction_proposal', entityId: p.id });
@@ -688,17 +733,7 @@ export async function deriveObligations(db, { date = null } = {}) {
 
     /* A REPAIR HSF MAY NOT APPLY ON ITS OWN (P2R). The newest decision per day
        that is still NEEDS_APPROVAL and has not been overtaken by a later run. */
-    const { results: waiting = [] } = await db.prepare(
-      `SELECT a.* FROM repair_attempts a
-        WHERE a.verdict = 'NEEDS_APPROVAL'
-          AND a.started_at = (SELECT MAX(b.started_at) FROM repair_attempts b
-                               WHERE b.delivery_date = a.delivery_date
-                                 AND b.verdict NOT IN ('COALESCED', 'RUNNING'))
-          /* A person sent the day after HSF worked the repair out: decided. */
-          AND NOT EXISTS (SELECT 1 FROM plan_commits c
-                           WHERE c.delivery_date = a.delivery_date AND c.status = 'COMMITTED'
-                             AND c.created_at > COALESCE(a.finished_at, a.started_at))
-          AND a.delivery_date >= ?`).bind(today).all().catch(() => ({ results: [] }));
+    const { results: waiting = [] } = await pre.waiting;
     const waitingDates = new Set(waiting.map((w) => w.delivery_date));
     /* Names, not "a customer": the card is the plan's summary, and Lyle decides
        faster knowing it is the Smiths moving from Bowman to Warrick. */
@@ -713,10 +748,13 @@ export async function deriveObligations(db, { date = null } = {}) {
       return nameCache.get(k);
     };
     const say = async (r) => {
-      const cust = (await nameOf('orders', 'customer_name', r.order_id)) || 'A customer';
-      const from = await nameOf('drivers', 'display_name', r.from_driver_id);
-      const to = await nameOf('drivers', 'display_name', r.to_driver_id);
-      const drv = (await nameOf('drivers', 'display_name', r.driver_id)) || 'A driver';
+      const [c0, from, to, d0] = await Promise.all([
+        nameOf('orders', 'customer_name', r.order_id),
+        nameOf('drivers', 'display_name', r.from_driver_id),
+        nameOf('drivers', 'display_name', r.to_driver_id),
+        nameOf('drivers', 'display_name', r.driver_id)]);
+      const cust = c0 || 'A customer';
+      const drv = d0 || 'A driver';
       switch (r.kind) {
         case 'CHANGES_DRIVER': return cust + ' moves' + (from ? ' from ' + from : '') + (to ? ' to ' + to : ' to another driver');
         case 'CUSTOMER_DROPPED': return cust + ' is not on the new routes';
@@ -732,8 +770,7 @@ export async function deriveObligations(db, { date = null } = {}) {
       const impact = reasons.find((r) => r && r.kind === 'IMPACT') || null;
       reasons = reasons.filter((r) => !(r && r.kind === 'IMPACT'));
       const SHOWN = 4;
-      const said = [];
-      for (const r of reasons.slice(0, SHOWN)) said.push(await say(r));
+      const said = await Promise.all(reasons.slice(0, SHOWN).map(say));
       pending.push({
         type: 'ROUTE_REPAIR_NEEDS_APPROVAL', entityType: 'delivery_date', entityId: w.delivery_date,
         urgency: 'HIGH',
@@ -755,9 +792,7 @@ export async function deriveObligations(db, { date = null } = {}) {
           ' Blocking: yes — drivers are still on the old plan. Action: open the day and approve the repair.'
       });
     }
-    const { results: openRepairs = [] } = await db.prepare(
-      `SELECT entity_id FROM operator_obligations
-        WHERE type = 'ROUTE_REPAIR_NEEDS_APPROVAL' AND completed_at IS NULL`).all().catch(() => ({ results: [] }));
+    const { results: openRepairs = [] } = await pre.openRepairs;
     for (const r of openRepairs) {
       if (!waitingDates.has(r.entity_id)) {
         closing.push({ type: 'ROUTE_REPAIR_NEEDS_APPROVAL', entityType: 'delivery_date', entityId: r.entity_id });
@@ -766,9 +801,7 @@ export async function deriveObligations(db, { date = null } = {}) {
 
     /* A TRUCK WHOSE CAPACITY MAY BE WRONG (P2R). Raised by the second consistent
        strong observation; closed when the third settles it or a person does. */
-    const { results: trucks = [] } = await db.prepare(
-      `SELECT t.id, t.capacity_concern, d.display_name AS driver_name
-         FROM trucks t LEFT JOIN drivers d ON d.id = t.driver_id`).all().catch(() => ({ results: [] }));
+    const { results: trucks = [] } = await pre.trucks;
     for (const t of trucks) {
       if (t.capacity_concern === 'TRUCK_CAPACITY_MAY_BE_OFF') {
         pending.push({

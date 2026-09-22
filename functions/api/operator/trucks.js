@@ -10,6 +10,7 @@
 
 import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mjs';
 import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
+import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { DRIVES_SQL_BARE } from '../../_lib/roles.mjs';
 import {
@@ -166,7 +167,7 @@ export const onRequestPost = handler(async (context) => {
     `SELECT * FROM trucks WHERE id = ?`).bind(built.truckId).first();
   /* STAFFING FOLLOWS THE DAY (CR1): recomputed in the background only if what it
      depends on changed. See staffing-refresh.mjs. */
-  refreshStaffingInBackground(context, db);
+  eventsInBackground(context, db, { after: refreshStaffingInBackground(context, db) });
   return ok({ truck_id: built.truckId, profile: profileView(saved),
     readiness: readiness(saved) });
 });

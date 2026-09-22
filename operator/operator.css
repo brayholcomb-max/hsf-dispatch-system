@@ -1622,3 +1622,29 @@ h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
   min-height: 7.5em;
   overflow: hidden;
 }
+
+/* ---- OCP1: what cannot wait, what changed ---------------------------------------------- */
+/* Red is spent only here: a promise about to be missed, a driver gone, orders not arriving. */
+.card--urgent { border-color: var(--bad); border-width: 2px; }
+.card--urgent h2 { color: var(--bad); }
+.exc--risk .exc-who { overflow-wrap: anywhere; }
+.exc--attention .exc-who, .exc--push .exc-who { color: var(--warn); }
+.exc--urgent .exc-who, .exc--miss .exc-who { color: var(--bad); }
+.riskmsg-label { margin: 0.5rem 0 0.25rem; }
+.riskmsg {
+  margin: 0; padding: 0.625rem 0.75rem; font-size: 1rem; line-height: 1.45; color: var(--ink);
+  border: 1px solid var(--line); border-radius: 0.5rem; background: #fafafa;
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text;
+}
+.evlist { list-style: none; margin: 0; padding: 0; }
+.evrow { padding: 0.75rem 0; border-top: 1px solid var(--line); }
+.evrow:first-child { border-top: 0; padding-top: 0.125rem; }
+.evrow-head { margin: 0 0 0.25rem; line-height: 1.35; overflow-wrap: anywhere; }
+.evrow-when { color: var(--muted); font-size: 0.8125rem; white-space: nowrap; }
+.evrow-what { margin: 0 0 0.375rem; line-height: 1.45; overflow-wrap: anywhere; }
+.evrow--done .evrow-head strong, .evrow--done .evrow-what { color: var(--muted); font-weight: 600; }
+.evrow--urgent .evrow-head strong { color: var(--bad); }
+
+/* ONE OBVIOUS ACTION ON THE SCREEN (OCP1). The first card leads; a card opened from behind the
+   "more" fold keeps its button and its class, and loses only the red that says "this one first". */
+.morework .exc .btn--primary { background: var(--ink); border-color: var(--ink); }

@@ -21,6 +21,7 @@ import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { nowIso, audit } from '../../_lib/db.mjs';
 import { sendPush, VAPID_PUBLIC_KEY, NOTIFICATION_TEXT } from '../../_lib/web-push.mjs';
+import { PUSH, pushSentence } from '../../_lib/operator-events.mjs';
 
 /* Everything the server can say about whether this phone could ever be buzzed. The browser half —
    permission, service worker, the subscription object itself — is only knowable on the device, so
@@ -68,6 +69,8 @@ export const onRequestGet = handler(async (context) => {
     recent_sends: recent,
     /* The sentence that would appear. Stated so a person can see there is nothing private in it. */
     message_text: NOTIFICATION_TEXT,
+    /* OCP1: every alert HSF can send, as the lock screen would show it. Nothing else is ever sent. */
+    alert_texts: Object.keys(PUSH).map((c) => ({ category: c, says: pushSentence(c, { delivery_date: '2026-09-26' }) })),
     blocking: server.active_here === 0
       ? 'NO_SUBSCRIPTION_REGISTERED_FOR_THIS_IDENTITY'
       : null
@@ -104,6 +107,13 @@ export const onRequestPost = handler(async (context) => {
   }
 
   const ts = nowIso();
+  /* The phone asks HSF what a push was about (sw.js → /api/push/latest). Said here first, so the
+     answer to this one is the test sentence and not the newest real alert. */
+  await db.prepare(
+    `INSERT INTO operator_settings (key, value_json, updated_at, updated_by) VALUES ('push_test_last', ?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at,
+                                    updated_by = excluded.updated_by`
+  ).bind(JSON.stringify({ identity, at: ts }), ts, 'PUSH_TEST').run().catch(() => null);
   const results = [];
   for (const s of subs) {
     let r = null;

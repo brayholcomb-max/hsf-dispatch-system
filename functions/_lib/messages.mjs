@@ -41,11 +41,86 @@ function windowPhrase(order) {
 }
 
 export async function customerMessagesDue(db, actor = null) {
-  const cfg = await commsSettings(db);
   const today = businessToday();
   const tomorrow = tomorrowOf(today);
   const todayWindow = businessDayRange(today);
   const due = [];
+  /* The settings and the three reads below do not depend on each other; they start together
+     (OCP1) so TODAY pays one round trip for them, not four. */
+  const quiet = (p) => { p.catch(() => {}); return p; };
+  const pre = {
+    unacked: quiet(db.prepare(
+        `SELECT o.* FROM orders o
+          WHERE o.order_status = 'NEW'
+            AND o.archived_at IS NULL
+            AND COALESCE(o.pre_cutover, 0) = 0
+            AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+            /* AN UNSETTLED LONG-DISTANCE ORDER IS NOT PROMISED (5.0H.58, Phase 6).
+    
+               The acknowledgement text tells a customer what they owe and that
+               HSF is coming. Sending it while the delivery fee for their address
+               is still an open question would promise a price nobody has agreed
+               to, and take back a surcharge conversation before it happened. The
+               order is not refused and not cancelled — it is waiting on one
+               answer, and it comes back into this list the moment there is one. */
+            AND COALESCE(o.distance_state, 'LOCAL')
+                  IN ('LOCAL', 'FEE_ACCEPTED', 'FEE_WAIVED', 'UNCHECKED')
+            AND NOT EXISTS (
+              SELECT 1 FROM communication_events c
+               WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT')
+          ORDER BY o.created_at`
+      ).bind(ACK_SENT).all()),
+    tomorrowStops: quiet(db.prepare(
+        `SELECT o.*, s.id AS route_stop_id, s.stop_sequence,
+                s.planned_arrival_min, s.status AS stop_status,
+                r.route_date, r.id AS route_id, r.version AS route_version,
+                r.driver_id, d.display_name AS driver_name
+           FROM route_stops s
+           JOIN routes r ON r.id = s.route_id
+           LEFT JOIN drivers d ON d.id = r.driver_id
+           JOIN orders o ON o.id = s.order_id
+          WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status = 'PENDING'
+            AND r.practice_session_id IS NULL
+            AND (r.data_mode IS NULL OR r.data_mode = 'PRODUCTION')
+            AND o.archived_at IS NULL
+            AND COALESCE(o.pre_cutover, 0) = 0
+            AND NOT EXISTS (
+              SELECT 1 FROM communication_events c
+               WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT'
+                 AND c.occurred_at >= ? AND c.occurred_at < ?)
+          ORDER BY s.stop_sequence`
+      ).bind(tomorrow, DAY_BEFORE_SENT, todayWindow.startIso, todayWindow.endIso).all()),
+    sentDayBefore: quiet(db.prepare(
+        `SELECT m.*, o.customer_name, o.phone, o.id AS order_id,
+                s.planned_arrival_min AS now_planned_arrival_min,
+                o.time_commitment AS now_commitment,
+                s.status AS now_stop_status,
+                r.route_date AS now_delivery_date, r.driver_id AS now_driver_id,
+                r.version AS now_route_version, r.status AS now_route_status,
+                d.display_name AS now_driver_name
+           FROM customer_message_snapshots m
+           JOIN orders o ON o.id = m.order_id
+           LEFT JOIN route_stops s ON s.id = m.route_stop_id
+           LEFT JOIN routes r ON r.id = s.route_id
+           LEFT JOIN drivers d ON d.id = r.driver_id
+          WHERE m.delivery_date >= ?
+            AND o.archived_at IS NULL
+            /* THE LATEST SNAPSHOT PER STOP IS WHAT THE CUSTOMER CURRENTLY BELIEVES.
+               Sending an update writes a new one, so the comparison below is always
+               against the most recent thing they were actually told — not against
+               Friday's original message for ever.
+    
+               That is what makes repeated replans converge: after an update is
+               sent, the next replan is judged against the NEW range, so a stop that
+               settles back inside it raises nothing, and a stop that moves out
+               again correctly raises one card. */
+            AND m.sent_at = (
+              SELECT MAX(m2.sent_at) FROM customer_message_snapshots m2
+               WHERE m2.route_stop_id = m.route_stop_id)
+          ORDER BY m.sent_at`
+      ).bind(today).all())
+  };
+  const cfg = await commsSettings(db);
 
   /* ARCHIVED AND PRE-CUTOVER WORK IS NOT WAITING FOR A REPLY (5.0H.37).
 
@@ -56,27 +131,7 @@ export async function customerMessagesDue(db, actor = null) {
 
      An order that has been archived, or that was handled before the app went
      live, owes nobody a message. */
-  const { results: unacked = [] } = await db.prepare(
-    `SELECT o.* FROM orders o
-      WHERE o.order_status = 'NEW'
-        AND o.archived_at IS NULL
-        AND COALESCE(o.pre_cutover, 0) = 0
-        AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
-        /* AN UNSETTLED LONG-DISTANCE ORDER IS NOT PROMISED (5.0H.58, Phase 6).
-
-           The acknowledgement text tells a customer what they owe and that
-           HSF is coming. Sending it while the delivery fee for their address
-           is still an open question would promise a price nobody has agreed
-           to, and take back a surcharge conversation before it happened. The
-           order is not refused and not cancelled — it is waiting on one
-           answer, and it comes back into this list the moment there is one. */
-        AND COALESCE(o.distance_state, 'LOCAL')
-              IN ('LOCAL', 'FEE_ACCEPTED', 'FEE_WAIVED', 'UNCHECKED')
-        AND NOT EXISTS (
-          SELECT 1 FROM communication_events c
-           WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT')
-      ORDER BY o.created_at`
-  ).bind(ACK_SENT).all();
+  const { results: unacked = [] } = await pre.unacked;
 
   for (const o of unacked) {
     const age = hoursSince(o.created_at);
@@ -118,26 +173,7 @@ export async function customerMessagesDue(db, actor = null) {
 
      PRACTICE AND NON-PRODUCTION ROUTES ARE EXCLUDED. A rehearsal must never
      put a real customer on a list of people owed a text. */
-  const { results: tomorrowStops = [] } = await db.prepare(
-    `SELECT o.*, s.id AS route_stop_id, s.stop_sequence,
-            s.planned_arrival_min, s.status AS stop_status,
-            r.route_date, r.id AS route_id, r.version AS route_version,
-            r.driver_id, d.display_name AS driver_name
-       FROM route_stops s
-       JOIN routes r ON r.id = s.route_id
-       LEFT JOIN drivers d ON d.id = r.driver_id
-       JOIN orders o ON o.id = s.order_id
-      WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status = 'PENDING'
-        AND r.practice_session_id IS NULL
-        AND (r.data_mode IS NULL OR r.data_mode = 'PRODUCTION')
-        AND o.archived_at IS NULL
-        AND COALESCE(o.pre_cutover, 0) = 0
-        AND NOT EXISTS (
-          SELECT 1 FROM communication_events c
-           WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT'
-             AND c.occurred_at >= ? AND c.occurred_at < ?)
-      ORDER BY s.stop_sequence`
-  ).bind(tomorrow, DAY_BEFORE_SENT, todayWindow.startIso, todayWindow.endIso).all();
+  const { results: tomorrowStops = [] } = await pre.tomorrowStops;
 
   /* GEORGIA TIME, NOT THE WORKER'S (5.0H.79G). The Worker clock is UTC, so this
      read four hours fast and called Friday evening's texts overdue-until-morning.
@@ -219,35 +255,7 @@ export async function customerMessagesDue(db, actor = null) {
      service; it is noise, and it trains them to ignore the message that
      matters. `materialChanges` is the list of things a customer could actually
      act on. */
-  const { results: sentDayBefore = [] } = await db.prepare(
-    `SELECT m.*, o.customer_name, o.phone, o.id AS order_id,
-            s.planned_arrival_min AS now_planned_arrival_min,
-            o.time_commitment AS now_commitment,
-            s.status AS now_stop_status,
-            r.route_date AS now_delivery_date, r.driver_id AS now_driver_id,
-            r.version AS now_route_version, r.status AS now_route_status,
-            d.display_name AS now_driver_name
-       FROM customer_message_snapshots m
-       JOIN orders o ON o.id = m.order_id
-       LEFT JOIN route_stops s ON s.id = m.route_stop_id
-       LEFT JOIN routes r ON r.id = s.route_id
-       LEFT JOIN drivers d ON d.id = r.driver_id
-      WHERE m.delivery_date >= ?
-        AND o.archived_at IS NULL
-        /* THE LATEST SNAPSHOT PER STOP IS WHAT THE CUSTOMER CURRENTLY BELIEVES.
-           Sending an update writes a new one, so the comparison below is always
-           against the most recent thing they were actually told — not against
-           Friday's original message for ever.
-
-           That is what makes repeated replans converge: after an update is
-           sent, the next replan is judged against the NEW range, so a stop that
-           settles back inside it raises nothing, and a stop that moves out
-           again correctly raises one card. */
-        AND m.sent_at = (
-          SELECT MAX(m2.sent_at) FROM customer_message_snapshots m2
-           WHERE m2.route_stop_id = m.route_stop_id)
-      ORDER BY m.sent_at`
-  ).bind(today).all();
+  const { results: sentDayBefore = [] } = await pre.sentDayBefore;
 
   for (const m of sentDayBefore) {
     const nowFirst = firstName(m.now_driver_name);

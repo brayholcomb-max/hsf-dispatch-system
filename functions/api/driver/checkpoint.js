@@ -16,6 +16,7 @@
 import { handler, ok, badRequest, unauthorized, forbidden, readJson, requireDb } from '../../_lib/http.mjs';
 import { driverGuard } from '../../_lib/auth.mjs';
 import { newId, nowIso } from '../../_lib/db.mjs';
+import { eventsInBackground } from '../../_lib/operator-events.mjs';
 
 const TYPES = new Set(['STEP', 'COUNT', 'PAYMENT', 'REVIEW', 'COMPLETE', 'CLOSEOUT', 'ROUTE']);
 
@@ -99,6 +100,8 @@ export const onRequestPost = handler(async (context) => {
     body.completed ? 1 : 0
   ).run();
 
+  /* A driver's progress is the delivery day's heartbeat: it is what moves a promise toward its window's end, so each stored checkpoint gives the alerts (coalesced, after the response) a chance to notice (OCP1). */
+  eventsInBackground(context, db);
   return ok({ stored: true, checkpoint_id: id, sequence, server_received_at: ts });
 });
 

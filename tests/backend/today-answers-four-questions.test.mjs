@@ -47,13 +47,19 @@ async function req(path, { method = 'GET', body = null, token = OP } = {}) {
    1. THE SCREEN'S OWN SHAPE
    ========================================================================== */
 
-console.log('\n== the day leads, and the backlog does not ==');
+console.log('\n== urgent, then what needs me, then the day, then what changed (OCP1) ==');
 {
+  /* 5.0H.58 put the day above the list because the list was a wall of forty red buttons. The
+     owner's order since OCP1 is urgent → needs me → is the day ready → routine and what changed;
+     the wall is gone (one card per kind of routine work, one card leads). */
   const js = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
-  const order = js.indexOf("'<div id=\"stageBody\"></div>' +");
+  const urgent = js.indexOf("'<div id=\"urgentBody\"></div>' +");
   const needs = js.indexOf("'<div id=\"needsBody\">");
-  ok('the stage card is written before the needs list', order > 0 && order < needs,
-     { stageAt: order, needsAt: needs });
+  const order = js.indexOf("'<div id=\"stageBody\"></div>' +");
+  const changed = js.indexOf("'<div id=\"activityBody\"></div>'");
+  ok('urgent, then the needs list, then the stage card, then what changed',
+     urgent > 0 && urgent < needs && needs < order && order < changed,
+     { urgentAt: urgent, needsAt: needs, stageAt: order, changedAt: changed });
 
   ok('one obligation leads and the rest are behind a tap',
      /var first = cardList\.length \? cardList\[0\] : '';/.test(js) &&

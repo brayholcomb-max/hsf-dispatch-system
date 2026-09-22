@@ -27,7 +27,7 @@ import {
   vapidToken, audienceOf, sendPush, DEAD_STATUSES,
   VAPID_PUBLIC_KEY, NOTIFICATION_TEXT
 } from '../../functions/_lib/web-push.mjs';
-import { run } from '../../workers/notifier/index.mjs';
+import { run, PUSH_FOLLOW_UPS } from '../../workers/notifier/index.mjs';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -259,7 +259,9 @@ async function runWith({ due, subs, sent = [], fetchImpl, priv = TEST_PRIV }) {
                         The production public key is a constant in source and
                         its private half is a Cloudflare secret. */
                      HSF_VAPID_PUBLIC_KEY: TEST_PUB },
-                   { fetchImpl, dueFn: async () => due }),
+                   /* The follow-up machinery is exercised explicitly: since OCP1 the production
+                      default does not push follow-ups at all (asserted at the end). */
+                   { fetchImpl, dueFn: async () => due, followUps: true, events: false }),
     db
   };
 }
@@ -388,12 +390,16 @@ console.log('\n== only subscriptions that asked for this category are used ==');
 
 console.log('\n== the notification text is a constant, and holds no customer ==');
 {
-  ok('there is one fixed sentence', typeof NOTIFICATION_TEXT === 'string' && NOTIFICATION_TEXT.length > 0);
-  eq('and it is the one on the lock screen', NOTIFICATION_TEXT, 'HSF: a customer follow-up is due');
+  ok('there is one fixed sentence for a test', typeof NOTIFICATION_TEXT === 'string' && NOTIFICATION_TEXT.length > 0);
+  ok('  and it names no customer', !/customer/i.test(NOTIFICATION_TEXT), NOTIFICATION_TEXT);
 
   const sw = readFileSync(join(ROOT, 'operator/sw.js'), 'utf8');
-  ok('the service worker holds the same sentence',
-     sw.indexOf('a customer follow-up is due') !== -1, null);
+  /* OCP1: the worker asks HSF what the push was about (a fixed sentence per category) and falls
+     back to its own constant when it cannot. */
+  ok('the service worker asks what the push was about, with its own endpoint',
+     /\/api\/push\/latest/.test(sw) && /sub\.endpoint/.test(sw), null);
+  ok('  and holds a fixed fallback sentence for when it cannot',
+     /HSF: something needs you/.test(sw), null);
   ok('  and never reads a payload, because there is not one',
      !/event\.data/.test(sw), 'the operator service worker reads a push payload');
   ok('  it always shows something, as userVisibleOnly requires',
@@ -468,7 +474,7 @@ console.log('\n== a push nobody accepted is not a push that happened ==');
 
   /* ROUND ONE: the push service is having a bad minute. */
   const r1 = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
-    { now: T0, fetchImpl: async () => ({ status: 503 }), dueFn: async () => due });
+    { now: T0, fetchImpl: async () => ({ status: 503 }), dueFn: async () => due, followUps: true, events: false });
   eq('it tried', r1.fresh, 1);
   eq('  and nobody took it', r1.sent, 0);
   eq('  and it says so rather than reporting success', r1.undelivered, 1);
@@ -480,7 +486,7 @@ console.log('\n== a push nobody accepted is not a push that happened ==');
 
   /* ROUND TWO: the service is back. Under the old rule this run did nothing. */
   const r2 = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
-    { now: T0 + 900000, fetchImpl: async () => ({ status: 201 }), dueFn: async () => due });
+    { now: T0 + 900000, fetchImpl: async () => ({ status: 201 }), dueFn: async () => due, followUps: true, events: false });
   eq('the next cron tries again', r2.fresh, 1);
   eq('  and this time it arrives', r2.sent, 1);
   eq('  the ledger now shows a delivery', Number(db._state.sent[0].delivered), 1);
@@ -490,7 +496,7 @@ console.log('\n== a push nobody accepted is not a push that happened ==');
   let calls = 0;
   const r3 = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
     { now: T0 + 1800000, fetchImpl: async () => { calls++; return { status: 201 }; },
-      dueFn: async () => due });
+      dueFn: async () => due, followUps: true, events: false });
   eq('a delivered follow-up is never buzzed again', r3.sent, 0);
   eq('  and no push is even attempted', calls, 0);
   ok('  it is reported as already seen', r3.all_seen === true, r3);
@@ -508,7 +514,7 @@ console.log('\n== retrying is bounded, so a broken endpoint is not poked for eve
   let rounds = 0;
   for (let i = 0; i < 20; i++) {
     const r = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
-      { now: T0 + i * 900000, fetchImpl: failing, dueFn: async () => due });
+      { now: T0 + i * 900000, fetchImpl: failing, dueFn: async () => due, followUps: true, events: false });
     if (r.fresh) rounds++;
   }
   ok('it gives up rather than trying for ever', rounds < 20, rounds);
@@ -524,7 +530,7 @@ console.log('\n== retrying is bounded, so a broken endpoint is not poked for eve
      first time, the reason those rounds failed has just changed. */
   for (const r of db._state.sent) if (!Number(r.delivered)) r.rounds = 0;   // what subscribing does
   const back = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
-    { now: T0 + 30 * 900000, fetchImpl: async () => ({ status: 201 }), dueFn: async () => due });
+    { now: T0 + 30 * 900000, fetchImpl: async () => ({ status: 201 }), dueFn: async () => due, followUps: true, events: false });
   eq('a new subscriber gets the alert nobody ever received', back.sent, 1);
 }
 
@@ -536,14 +542,14 @@ console.log('\n== all endpoints dead, then a new phone ==');
   const due = [{ route_stop_id: 'stp_zz_dead' }];
 
   const r1 = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
-    { now: T0, fetchImpl: async () => ({ status: 410 }), dueFn: async () => due });
+    { now: T0, fetchImpl: async () => ({ status: 410 }), dueFn: async () => due, followUps: true, events: false });
   eq('a 410 deactivates that phone', db._state.deactivated.length, 1);
   eq('  and nothing was delivered', r1.sent, 0);
 
   /* WITH EVERY ENDPOINT GONE the notifier must not keep writing rounds against
      a follow-up nobody can receive — and must not mark it settled either. */
   const r2 = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
-    { now: T0 + 900000, fetchImpl: async () => ({ status: 201 }), dueFn: async () => due });
+    { now: T0 + 900000, fetchImpl: async () => ({ status: 201 }), dueFn: async () => due, followUps: true, events: false });
   eq('with nobody subscribed it sends nothing', r2.sent, 0);
   eq('  and says why', r2.subscriptions, 0);
   ok('  in words rather than a code', /no phone has enabled/.test(String(r2.note)), r2);
@@ -552,7 +558,7 @@ console.log('\n== all endpoints dead, then a new phone ==');
   db._state.subs.push({ id: 'sub_zz4', endpoint: 'https://push.example/zz4', active: 1,
                         categories_json: '["CUSTOMER_FOLLOW_UP_DUE"]' });
   const r3 = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
-    { now: T0 + 1800000, fetchImpl: async () => ({ status: 201 }), dueFn: async () => due });
+    { now: T0 + 1800000, fetchImpl: async () => ({ status: 201 }), dueFn: async () => due, followUps: true, events: false });
   eq('the replacement phone receives the still-due alert', r3.sent, 1);
 }
 
@@ -588,6 +594,18 @@ console.log('\n== push never closes the obligation ==');
      /delivered > 0/.test(notifier) || /Number\(row\.delivered\) > 0/.test(notifier));
   ok('  and the old attempt-based rule is gone',
      !/AND attempted > 0/.test(notifier));
+}
+
+console.log('\n== the day-after follow-up is feed-only (owner decision, OCP1) ==');
+{
+  eq('the notifier does not push follow-ups by default', PUSH_FOLLOW_UPS, false);
+  const db = fakeDb({ subs: [{ id: 'sub_a', endpoint: 'https://web.push.apple.com/a', categories: null, active: 1 }], sent: [] });
+  let calls = 0;
+  const r = await run({ DB: db, HSF_VAPID_PRIVATE_KEY: TEST_PRIV, HSF_VAPID_PUBLIC_KEY: TEST_PUB },
+    { fetchImpl: async () => { calls++; return { status: 201 }; },
+      dueFn: async () => [{ route_stop_id: 'stp_fu' }], events: false });
+  eq('  a due follow-up buzzes nobody', calls, 0);
+  eq('  and says why', r.follow_ups, 'FEED_ONLY');
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');

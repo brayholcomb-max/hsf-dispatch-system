@@ -28,8 +28,21 @@
 
 import { followUpsDue } from '../../functions/_lib/follow-up.mjs';
 import { sendPush, VAPID_PUBLIC_KEY } from '../../functions/_lib/web-push.mjs';
+import { syncOperatorEvents } from '../../functions/_lib/operator-events.mjs';
 
 const CATEGORY = 'CUSTOMER_FOLLOW_UP_DUE';
+
+/* THE DAY-AFTER FOLLOW-UP IS NO LONGER A PUSH (owner decision, OCP1, 2026-09-22).
+ *
+ * It is important and it is never urgent: it waits in TODAY's one follow-up queue. The machinery
+ * below — dedupe, bounded retries, dead-phone handling — is kept intact and tested, because it is
+ * exactly the machinery the new alerts reuse, and because turning this back on is one constant.
+ *
+ * WHAT THIS WORKER DOES NOW, every fifteen minutes: bring the Operator event feed up to date and
+ * send any fresh alert that is waiting (operator-events.mjs). Pages Functions have no clock of
+ * their own; this cron is the heartbeat that notices a staffing shortage or a stalled order sync
+ * on a day nobody opens the app. */
+export const PUSH_FOLLOW_UPS = false;
 
 /* HOW MANY CRON ROUNDS AN UNDELIVERED ALERT IS RETRIED (5.0H.66).
  *
@@ -89,9 +102,23 @@ export default {
    query instead of the scheduler. The default is the production path and no
    caller in production passes anything else. */
 export async function run(env, { now = Date.now(), fetchImpl = fetch,
-                                 dueFn = followUpsDue } = {}) {
+                                 dueFn = followUpsDue, followUps = PUSH_FOLLOW_UPS,
+                                 events = true } = {}) {
   const db = env.DB;
   if (!db) return { ok: false, reason: 'NO_DATABASE' };
+
+  /* The feed and its alerts first: they are what this cron is for now. Never allowed to stop the
+     rest of the run, and never allowed to throw out of a scheduled handler. */
+  let alerts = null;
+  if (events) {
+    alerts = await syncOperatorEvents(db, env, { now: new Date(now).toISOString(), throttle: false })
+      .then((r) => ({ activated: r.activated.length, pushed: r.pushed.length,
+                      delivered: r.pushed.reduce((n, p) => n + (p.delivered || 0), 0) }))
+      .catch((e) => ({ error: String((e && e.message) || e).slice(0, 200) }));
+  }
+  if (!followUps) {
+    return { ok: true, configured: !!env.HSF_VAPID_PRIVATE_KEY, follow_ups: 'FEED_ONLY', alerts, sent: 0 };
+  }
 
   const priv = env.HSF_VAPID_PRIVATE_KEY;
   if (!priv) {

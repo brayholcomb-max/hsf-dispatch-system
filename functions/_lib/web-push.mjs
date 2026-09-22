@@ -136,7 +136,7 @@ export async function sendPush({ subscription, privateKeyD, publicKey, subject,
 export const VAPID_PUBLIC_KEY =
   'BKe2kySdYS2JGKnwh0gk6PgzzIqib5NsYgfdOlv7jP6h_Iq5p66CxSzIAFO_N_MaceVQtHFS37GiWrrsw_jmzjU';
 
-/* The one sentence a lock screen ever shows. Deliberately a constant: it is the
-   same for every notification HSF sends, so no code path can ever put a
-   customer into it. */
-export const NOTIFICATION_TEXT = 'HSF: a customer follow-up is due';
+/* What a TEST push says (the P4 SEND A TEST button). Deliberately a constant, so no code path can
+   put a customer into it. Real alerts (OCP1) each have their own fixed sentence, chosen by category
+   in operator-events.mjs — also constants, never a customer. */
+export const NOTIFICATION_TEXT = 'HSF: test alert. This phone will get HSF alerts.';

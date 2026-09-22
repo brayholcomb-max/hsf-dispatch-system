@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.86';
+  var OPERATOR_BUILD = 'Operator 5.0H.87';
 
   var state = {
     screen: 'today',
@@ -524,9 +524,26 @@
        part-written localStorage value used to become the selected date
        unchecked, and every heading on the screen then named `Invalid Date`. */
     if (ui.routeDate) adoptRouteDate(ui.routeDate);
+    /* A TAPPED ALERT OPENS WHERE IT IS ABOUT (OCP1). The service worker sends the phone to
+       /operator/#<screen> — #today, #activity, #money, #orders or #day:YYYY-MM-DD. */
+    adoptDeepLink();
     requestPersistentStorage();
     render();
   }
+
+  function adoptDeepLink() {
+    var h = String(location.hash || '').replace(/^#/, '');
+    if (!h) return false;
+    var took = false;
+    if (/^day:\d{4}-\d{2}-\d{2}$/.test(h)) { adoptRouteDate(h.slice(4)); state.screen = 'routes'; took = true; }
+    else if (['today', 'orders', 'money', 'activity'].indexOf(h) !== -1) { state.screen = h; took = true; }
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* cosmetic */ }
+    return took;
+  }
+  window.addEventListener('hashchange', function () {
+    if (state.locked || !state.token) return;
+    if (adoptDeepLink()) render();
+  });
 
   function unlockWith(device) {
     state.token = device.token;
@@ -686,7 +703,8 @@
   function render() {
     /* The day view is reached FROM Today, so while it is open Today stays lit.
        A tab bar with nothing lit reads as "you are lost". */
-    var lit = (state.screen === 'routes' || state.screen === 'saturday') ? 'today' : state.screen;
+    var lit = (state.screen === 'routes' || state.screen === 'saturday' || state.screen === 'activity')
+      ? 'today' : state.screen;
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
       t.classList.toggle('tab--on', t.getAttribute('data-screen') === lit);
     });
@@ -706,6 +724,7 @@
     if (state.screen === 'routes' || state.screen === 'saturday') return renderRoutes();
     if (state.screen === 'money') return renderMoney();
     if (state.screen === 'problems') return renderProblems();
+    if (state.screen === 'activity') return renderActivity();
     if (state.screen && state.screen.indexOf('more:') === 0) {
       var out = renderMoreSub(state.screen.slice(5));
       measureChrome();
@@ -1458,6 +1477,68 @@
     '</div>';
   }
 
+  /* WHAT CHANGED (OCP1). The feed is a different question from TODAY: not "what do I do" but "what
+     happened". Active items that still need a person come first and clear themselves when done;
+     resolved ones and plain news are quieter. Nothing here sends anything to anybody. */
+  function eventAgo(iso) {
+    var ms = Date.now() - Date.parse(iso);
+    if (!isFinite(ms)) return '';
+    var m = Math.max(0, Math.round(ms / 60000));
+    if (m < 1) return 'just now';
+    if (m < 60) return m + ' min ago';
+    var h = Math.round(m / 60);
+    if (h < 24) return h + (h === 1 ? ' hour ago' : ' hours ago');
+    var dd = Math.round(h / 24);
+    return dd + (dd === 1 ? ' day ago' : ' days ago');
+  }
+  function eventRowHtml(e) {
+    var cls = 'evrow' + (e.active ? ' evrow--active' : ' evrow--done') +
+      (e.active && e.severity === 'URGENT' ? ' evrow--urgent' : '');
+    var tag = e.active ? (e.action_required ? 'NEEDS YOU' : 'OPEN') : (e.resolved_reason === 'HISTORY' ? '' : 'DONE');
+    return '<li class="' + cls + '">' +
+      '<p class="evrow-head"><strong>' + esc(e.words) + '</strong>' +
+        (tag ? ' <span class="pill' + (e.active && e.action_required ? ' pill--warn' : ' pill--quiet') + '">' + esc(tag) + '</span>' : '') +
+        ' <span class="evrow-when">' + esc(eventAgo(e.occurred_at)) + '</span></p>' +
+      '<p class="evrow-what">' + esc(e.summary) + '</p>' +
+      (e.active && e.open_screen
+        ? '<button type="button" class="btn btn--quiet btn--sm" data-act="activity-open" data-screen="' +
+            esc(e.open_screen) + '">OPEN</button>' : '') +
+    '</li>';
+  }
+  function loadActivityPeek() {
+    api('/operator/events?limit=3&days=2').then(function (r) {
+      var box = el('activityBody');
+      if (!box) return;
+      var evs = (r && r.events) || [];
+      box.innerHTML = '<section class="card"><h2>What changed</h2>' +
+        (evs.length ? '<ul class="evlist">' + evs.map(eventRowHtml).join('') + '</ul>'
+                    : '<p class="sub">Nothing new in the last two days.</p>') +
+        '<div class="rowcard-actions"><button type="button" class="btn btn--quiet btn--sm" data-act="go-activity">' +
+          'SEE EVERYTHING THAT CHANGED</button></div></section>';
+    }).catch(function () { /* the feed is a convenience; TODAY stands without it */ });
+  }
+  function renderActivity() {
+    el('main').innerHTML =
+      '<section class="card"><button type="button" class="btn btn--quiet btn--sm" data-act="go-today">\u2039 Today</button>' +
+        '<h2 style="margin-top:8px">What changed</h2>' +
+        '<p class="sub">Newest first. Anything that still needs you is at the top and clears itself ' +
+          'when it is done. HSF does not text anybody from here.</p></section>' +
+      '<div id="activityList"><section class="card"><p class="empty">Loading…</p></section></div>';
+    api('/operator/events?limit=80&days=14').then(function (r) {
+      var evs = (r && r.events) || [];
+      var open = evs.filter(function (e) { return e.active; });
+      var past = evs.filter(function (e) { return !e.active; });
+      el('activityList').innerHTML =
+        (open.length ? '<section class="card"><h2>Still open</h2><ul class="evlist">' + open.map(eventRowHtml).join('') + '</ul></section>' : '') +
+        '<section class="card"><h2>History</h2>' +
+          (past.length ? '<ul class="evlist">' + past.map(eventRowHtml).join('') + '</ul>'
+                       : '<p class="sub">Nothing has changed in the last two weeks.</p>') +
+        '</section>';
+    }).catch(function (err) {
+      el('activityList').innerHTML = '<section class="card"><p class="err">Could not load: ' + esc(err.message) + '</p></section>';
+    });
+  }
+
   function renderToday() {
     var today = HSFBusinessDate.today();
     el('main').innerHTML =
@@ -1465,18 +1546,30 @@
         '<section class="card"><p class="note-inline"><strong>OFFLINE — WHAT YOU ARE ' +
         'LOOKING AT MAY BE OUT OF DATE.</strong> This is the last thing that loaded. ' +
         'Changes are blocked until you are back on.</p></section>') +
-      /* THE DAY LEADS, NOT THE BACKLOG (5.0H.58, Phase 4).
+      /* FOUR QUESTIONS, IN THIS ORDER (OCP1, owner direction):
+       *   1. what is urgent?   2. what needs me?   3. is the day ready?   4. what routine
+       *   work is waiting, and what changed?
        *
-       * These two were the other way round, so TODAY opened with "46 THINGS
-       * NEED YOU" and a wall of identical red buttons, and the state of the
-       * Saturday — the reason the screen exists — was somewhere below them.
-       * Harlan's first question is what day he is in. */
+       * 5.0H.58 put the day first because TODAY then opened with "46 THINGS NEED YOU" and a
+       * wall of identical red buttons. That wall is gone — routine work is queued into one card
+       * per kind, and only the first card leads — so the day no longer has to be protected from
+       * the list, and the few things that genuinely cannot wait go above both. */
+      '<div id="urgentBody"></div>' +
+      '<div id="needsBody"><section class="card"><p class="empty">Loading…</p></section></div>' +
       '<div id="stageBody"></div>' +
-      '<div id="needsBody"><section class="card"><p class="empty">Loading…</p></section></div>';
+      '<div id="activityBody"></div>';
 
     api('/operator/today?date=' + today).then(function (d) {
       state.todayData = d;
-      var real = (d.needs_you || []).filter(function (n) { return n.severity !== 'INFO'; });
+      var real = (d.needs_you || []).filter(function (n) { return n.severity !== 'INFO' && !n.urgent; });
+      /* THE FEW THINGS THAT CANNOT WAIT FOR THE LIST (OCP1): a promise about to be missed, a
+         driver who dropped out, orders not arriving. Each shown in full, above everything. */
+      var urgent = (d.needs_you || []).filter(function (n) { return n.urgent; });
+      el('urgentBody').innerHTML = urgent.length
+        ? '<section class="card card--urgent"><h2>' + (urgent.length === 1 ? 'Urgent' : urgent.length + ' urgent') + '</h2>' +
+            urgent.map(todayExceptionHtml).join('') + '</section>'
+        : '';
+      loadActivityPeek();
 
       /* ONE MONEY EXCEPTION, NOT ONE PER PAYMENT.
 
@@ -1593,7 +1686,33 @@
      the obligation actually supports — a card with a button that cannot finish
      the job is worse than a card with no button. */
   var todayPrimaryReview = null;
+  /* A CUSTOMER'S PROMISE AT RISK (OCP1). What is happening, by how much, and — only once the
+     forecast is clearly outside the promise — the text to send, written and ready. HSF never
+     sends it: the button copies it, and Lyle sends it from his own phone. */
+  function promiseRiskHtml(nx) {
+    var cu = nx.customer_update;
+    var box = cu && cu.text
+      /* Shown whole, as text that wraps at any width and any text size — a fixed-height box
+         clipped it at 200%. COPY takes it exactly as shown. */
+      ? '<p class="sub riskmsg-label">Text for the customer — you send it</p>' +
+        '<p class="riskmsg" id="riskmsg_' + esc(nx.route_stop_id) + '">' + esc(cu.text) + '</p>' +
+        '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="risk-copy" data-id="' +
+            esc(nx.route_stop_id) + '">COPY THE TEXT</button>' +
+          (nx.order_id ? '<button type="button" class="btn btn--quiet btn--sm" data-act="order-edit" data-id="' +
+            esc(nx.order_id) + '">Open the order</button>' : '') +
+        '</div>'
+      : (nx.order_id ? '<div class="rowcard-actions"><button type="button" class="btn btn--quiet btn--sm" ' +
+          'data-act="order-edit" data-id="' + esc(nx.order_id) + '">Open the order</button></div>' : '');
+    return '<div class="exc exc--risk exc--' + esc(String(nx.promise_level || '').toLowerCase()) + '">' +
+      '<p class="exc-who">' + esc(nx.title) + '</p>' +
+      '<p class="exc-what">' + esc(nx.detail || '') + '</p>' +
+      (nx.recommended_action ? '<p class="exc-why">' + esc(nx.recommended_action) + '</p>' : '') +
+      box + '</div>';
+  }
+
   function todayExceptionHtml(nx) {
+    if (nx.type === 'PROMISE_AT_RISK') return promiseRiskHtml(nx);
     var actions = '';
     /* A PHONE THAT PAIRED ITSELF (2026-09-05). The approval tap is gone; the
        control that replaced it is right here, on the card that announced the
@@ -1616,6 +1735,12 @@
             'data-id="' + esc(nx.order_id) + '" data-mtype="' + esc(nx.message_type) + '">REVIEW &amp; SEND</button>' +
           '<button type="button" class="btn btn--quiet btn--sm" data-act="msg-handled" ' +
             'data-id="' + esc(nx.order_id) + '" data-mtype="' + esc(nx.message_type) + '">ALREADY HANDLED</button>' +
+        '</div>';
+    } else if (nx.queued) {
+      /* ONE QUEUE FOR A PER-REVIEW KIND OF WORK (OCP1): the records are on the reviews screen. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" ' +
+            'data-id="reviews">OPEN REVIEWS</button>' +
         '</div>';
     } else if (nx.obligation_type === 'THANK_REVIEWER' ||
                nx.obligation_type === 'REVIEW_SERVICE_FOLLOW_UP') {
@@ -6184,6 +6309,27 @@
     }
     if (act === 'day-review') return dayReviewSheet(t.getAttribute('data-date') || '');
     if (act === 'distance-open') return openDistanceSheet(id);
+    if (act === 'risk-copy') {
+      var riskBox = document.getElementById('riskmsg_' + id);
+      var selectRisk = function () {
+        try { var r = document.createRange(); r.selectNodeContents(riskBox);
+              var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r); } catch (e) { /* nothing */ }
+        toast('Select it and copy by hand');
+      };
+      if (riskBox && navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(riskBox.textContent).then(
+          function () { toast('Copied — send it from your phone'); }, selectRisk);
+      }
+      if (riskBox) selectRisk();
+      return;
+    }
+    if (act === 'go-activity') { state.screen = 'activity'; render(); return; }
+    if (act === 'activity-open') {
+      var where = String(t.getAttribute('data-screen') || 'today');
+      if (/^day:\d{4}-\d{2}-\d{2}$/.test(where)) { adoptRouteDate(where.slice(4)); state.screen = 'routes'; }
+      else state.screen = ['orders', 'money', 'today'].indexOf(where) !== -1 ? where : 'today';
+      render(); return;
+    }
     if (act === 'distance-copy') {
       var msgBox = document.getElementById('dq_msg');
       if (msgBox && navigator.clipboard && navigator.clipboard.writeText) {
@@ -9077,17 +9223,19 @@
 
       el('main').innerHTML = head +
         '<section class="card">' +
-          '<p class="sub">HSF can buzz this phone when a customer follow-up ' +
-            'becomes due — about a day after a delivery, which is the one thing ' +
-            'that comes up while nobody is looking at the app.</p>' +
-          '<p class="sub"><strong>The notification says only ' +
-            '&ldquo;HSF: a customer follow-up is due&rdquo;.</strong> No customer ' +
+          '<p class="sub">HSF buzzes this phone only for what cannot wait: a driver ' +
+            'still needed this week, a delivery about to run past its promised window, ' +
+            'a new plan waiting for your approval, a driver dropping out, or order sync ' +
+            'going off. Routine work — follow-ups, reviews, money to tidy — waits on ' +
+            'TODAY and never buzzes.</p>' +
+          '<p class="sub"><strong>The notification says only what kind of thing it is,</strong> ' +
+            'like &ldquo;HSF: a driver is still needed for Sat Sep 26.&rdquo; No customer ' +
             'name, no number, no amount — there is nothing in the message to ' +
             'show on a lock screen, because HSF does not put anything in it.</p>' +
           '<div id="notifChain"><p class="sub">Checking this phone…</p></div>' +
           '<p class="sub" id="notifMsg" hidden></p>' +
-          '<p class="sub">Turning this off never hides the work. A follow-up ' +
-            'stays on TODAY until you record that you sent the text.</p>' +
+          '<p class="sub">Turning this off never hides the work. Everything that ' +
+            'buzzes also stays on TODAY until it is done.</p>' +
         '</section>';
 
       /* EVERY LINK, CHECKED RATHER THAN ASSUMED. The browser half can only be known here; the
@@ -9194,7 +9342,10 @@
                 var j = sub.toJSON();
                 return api('/operator/push-subscription', { method: 'POST', body: {
                   endpoint: j.endpoint, keys: j.keys,
-                  categories: ['CUSTOMER_FOLLOW_UP_DUE']
+                  /* OCP1: the few alerts worth interrupting for. The day-after
+                     follow-up is not one of them any more; it waits on TODAY. */
+                  categories: ['DRIVER_REQUIRED', 'PROMISE_TIGHT', 'PROMISE_URGENT', 'PROMISE_MISS',
+                               'REPAIR_APPROVAL', 'DRIVER_DROPPED', 'SYSTEM_FAILURE']
                 } });
               })
               .then(function () { say('Set up. Send yourself a test to be sure.'); refreshChain(); })

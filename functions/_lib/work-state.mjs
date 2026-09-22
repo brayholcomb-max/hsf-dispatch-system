@@ -97,18 +97,20 @@ export async function workStateFor(db, driverId, { date, now = Date.now() } = {}
   const day = String(date || businessToday(now));
   if (!id) return blank('UNPAIRED', day, 'No driver');
 
-  const device = await db.prepare(
+  /* The phone and the route are asked for together, and so are the three facts about the route
+     further down (OCP1): two round trips per driver instead of five. The rules are unchanged. */
+  const deviceP = db.prepare(
     `SELECT id, last_seen_at FROM driver_devices
       WHERE driver_id = ? AND active = 1
       ORDER BY COALESCE(last_seen_at, created_at) DESC LIMIT 1`
   ).bind(id).first();
-  if (!device) return blank('UNPAIRED', day, 'No phone is paired to this driver');
+  deviceP.catch(() => {});
 
   /* THE ONE ROUTE THAT COULD MEAN WORK: approved, this driver's, this day,
      production. A draft, a canceled route, yesterday's and tomorrow's are all
      excluded by this WHERE clause rather than by a later check somebody could
      forget. */
-  const route = await db.prepare(
+  const routeP = db.prepare(
     `SELECT id, status, version, route_date, data_mode, practice_session_id
        FROM routes
       WHERE driver_id = ? AND route_date = ? AND status = 'APPROVED'
@@ -116,6 +118,10 @@ export async function workStateFor(db, driverId, { date, now = Date.now() } = {}
         AND (data_mode IS NULL OR data_mode = 'PRODUCTION')
       ORDER BY version DESC LIMIT 1`
   ).bind(id, day).first();
+  routeP.catch(() => {});
+  const device = await deviceP;
+  if (!device) return blank('UNPAIRED', day, 'No phone is paired to this driver');
+  const route = await routeP;
 
   if (!route) {
     return {
@@ -126,20 +132,20 @@ export async function workStateFor(db, driverId, { date, now = Date.now() } = {}
     };
   }
 
-  const departure = await db.prepare(
-    `SELECT departed_at, released_at, blocked_reason FROM route_departures WHERE route_id = ?`
-  ).bind(route.id).first();
-
-  /* THE ONLY THING THAT CLOSES A DAY (5.0H.66). One row, written by an
-     explicit FINISH DAY on the phone. Its absence is not an inference that
-     something is wrong — it is simply nobody having closed the day yet. */
-  const close = await dayCloseFor(db, route.id);
-
-  const stops = await db.prepare(
-    `SELECT COUNT(*) AS total,
-            SUM(CASE WHEN status IN ('COMPLETE', 'CANCELED') THEN 1 ELSE 0 END) AS settled
-       FROM route_stops WHERE route_id = ?`
-  ).bind(route.id).first();
+  /* THE ONLY THING THAT CLOSES A DAY (5.0H.66) is `close`: one row, written by an explicit
+     FINISH DAY on the phone. Its absence is not an inference that something is wrong — it is
+     simply nobody having closed the day yet. */
+  const [departure, close, stops] = await Promise.all([
+    db.prepare(
+      `SELECT departed_at, released_at, blocked_reason FROM route_departures WHERE route_id = ?`
+    ).bind(route.id).first(),
+    dayCloseFor(db, route.id),
+    db.prepare(
+      `SELECT COUNT(*) AS total,
+              SUM(CASE WHEN status IN ('COMPLETE', 'CANCELED') THEN 1 ELSE 0 END) AS settled
+         FROM route_stops WHERE route_id = ?`
+    ).bind(route.id).first()
+  ]);
 
   const total = Number((stops && stops.total) || 0);
   const settled = Number((stops && stops.settled) || 0);

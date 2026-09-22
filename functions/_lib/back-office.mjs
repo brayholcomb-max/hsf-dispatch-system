@@ -408,9 +408,19 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
   /* MONEY TRUTH (5.0H.82). Bray's work only where automation could not decide.
      The historical-delivery question is already its own card
      (HISTORICAL_CLOSEOUT_NEEDED), so it is not repeated here. */
+  /* THE FIVE QUESTIONS START TOGETHER (OCP1). None reads what another decides; asked one after
+     another they cost TODAY a D1 round trip each. The order the cards are added in — and so the
+     order Bray reads them in — is unchanged. */
+  const quiet = (p) => { p.catch(() => {}); return p; };
+  const truthP = dataMode === 'PRODUCTION' ? quiet(moneyNeeds(db, {})) : null;
+  const dupP = quiet(duplicateWork(db, { dataMode }));
+  const owedP = quiet(peopleToPay(db, { dataMode }));
+  const cashP = quiet(cashOutstanding(db, { dataMode }));
+  const recoveryP = quiet(openServiceRecovery(db, { dataMode, includeScheduled: false }));
+
   if (dataMode === 'PRODUCTION') {
     try {
-      const truth = await moneyNeeds(db, {});
+      const truth = await truthP;
       const c = truth.counts;
       if (c.payments_to_verify) {
         const due = truth.payments.reduce((s, p) => s + Math.max(0, Number(p.amount_cents || 0) - Number(p.received_cents || 0)), 0);
@@ -436,14 +446,14 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
     } catch { /* money truth being unreadable must not take the back office down */ }
   }
 
-  for (const d of await duplicateWork(db, { dataMode })) {
+  for (const d of await dupP) {
     if (!d.likely_duplicate) continue;
     out.push({ severity: 'HARD', type: 'POSSIBLE_DUPLICATE_WORK',
       title: d.headline, detail: d.detail, recommended_action: d.action,
       driver_id: d.driver_id, work_date: d.work_date, record_ids: d.record_ids });
   }
 
-  const owed = await peopleToPay(db, { dataMode });
+  const owed = await owedP;
   if (owed.length) {
     const total = owed.reduce((s, r) => s + r.still_owed_cents, 0);
     out.push({ severity: 'WARN', type: 'EMPLOYEE_OWED',
@@ -457,7 +467,7 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
       owed_cents: total, people: owed.length });
   }
 
-  const cash = await cashOutstanding(db, { dataMode });
+  const cash = await cashP;
   const withDriver = cash.filter((c) => c.held_by_kind === 'DRIVER');
   if (withDriver.length) {
     const total = withDriver.reduce((s, c) => s + Number(c.amount_cents || 0), 0);
@@ -484,7 +494,7 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
   /* ONLY THE PROMISES THAT ARE NOT ALREADY A DELIVERY ON SOMEBODY'S SCREEN.
      A make-good that is on Saturday is on TODAY as that Saturday's work; a
      second card about the same job is the duplicate this pass removes. */
-  const recovery = await openServiceRecovery(db, { dataMode, includeScheduled: false });
+  const recovery = await recoveryP;
   for (const r of recovery) {
     out.push({ severity: 'WARN', type: 'SERVICE_RECOVERY_DUE',
       title: 'A CUSTOMER IS OWED A MAKE-UP DELIVERY',

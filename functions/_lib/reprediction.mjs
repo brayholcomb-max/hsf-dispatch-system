@@ -216,6 +216,8 @@ export function reproject(stops, opts = {}) {
     const actualDep = num(s.actual_departure_min);
 
     let arrival, basis;
+    /* The driver's own pace, before any wait for a window: what "running ahead" is measured by. */
+    let paceArrival = null;
 
     if (actualArr !== null) {
       arrival = actualArr;
@@ -264,11 +266,22 @@ export function reproject(stops, opts = {}) {
         basis = BASIS.PROJECTED;
         deviated = true;
       }
+      /* A DRIVER AHEAD OF THE PLAN WAITS FOR THE WINDOW (OCP1). The window's start is the
+         earliest ARRIVAL: the planner already makes a driver wait at the kerb rather than knock
+         early, so a projection that walks forward from an early morning must wait too — at this
+         stop, and for every stop after it. Only for the window the approved plan aimed at: a
+         plan outside every window is a broken promise and stays one. */
+      if (arrival !== null && plannedArr !== null && s.time_commitment) {
+        const iv = commitmentInterval(s.time_commitment);
+        const aimed = iv && iv.intervals && iv.intervals.find((r) => plannedArr >= r.start && plannedArr <= r.end);
+        if (aimed && arrival < aimed.start) { paceArrival = arrival; arrival = aimed.start; }
+      }
       if (arrival !== null) carry = arrival + serviceOf(s, plannedArr, plannedDep);
     }
 
     const delta = (arrival !== null && plannedArr !== null) ? arrival - plannedArr : null;
-    if (delta !== null && basis !== BASIS.PLANNED) slipMinutes = delta;
+    const paceDelta = paceArrival !== null && plannedArr !== null ? paceArrival - plannedArr : delta;
+    if (paceDelta !== null && basis !== BASIS.PLANNED) slipMinutes = paceDelta;
 
     out.push({
       route_stop_id: s.route_stop_id,
@@ -278,6 +291,8 @@ export function reproject(stops, opts = {}) {
       status: s.status || 'PENDING',
       load_index: s.load_index === undefined ? null : s.load_index,
       planned_arrival_min: plannedArr,
+      planned_departure_min: plannedDep,
+      planned_service_minutes: num(s.planned_service_minutes),
       planned_arrival: clockFromMinutes(plannedArr),
       projected_arrival_min: arrival,
       projected_arrival: clockFromMinutes(arrival),

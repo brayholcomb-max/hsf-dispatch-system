@@ -9,26 +9,39 @@
  * worse failure than an app that needs signal.
  *
  * WHAT A NOTIFICATION SAYS. HSF sends a BODILESS push — there is no payload at
- * all — and the sentence below is a constant held here. That is what makes the
- * privacy guarantee structural: a lock screen in a coffee shop cannot show a
- * customer's name because the message never carried one. */
+ * all — so nothing a customer said can ride inside it. On receipt this worker
+ * asks HSF what the newest alert for THIS phone was, proving which phone it is
+ * with its own push endpoint, and gets back a fixed sentence for the category
+ * ("A driver is still needed for Sat Sep 26.") and the screen to open. No
+ * customer, driver or amount is ever in that answer (OCP1). If the question
+ * cannot be answered — no signal, an old server — the fallback below is shown,
+ * because a push that shows nothing gets the subscription revoked. */
 
-var TEXT = 'HSF: a customer follow-up is due';
+var FALLBACK = { title: 'High School Firewood', body: 'HSF: something needs you. Open TODAY.',
+                 tag: 'hsf-alert', url: '/operator/#today' };
 
 self.addEventListener('install', function () { self.skipWaiting(); });
 self.addEventListener('activate', function (e) { e.waitUntil(self.clients.claim()); });
 
 self.addEventListener('push', function (event) {
   /* `userVisibleOnly` was promised at subscribe time, so a notification MUST be
-     shown for every push — a silent one gets the subscription revoked by the
-     browser. The tag collapses several due follow-ups into one line rather than
-     stacking a pile of identical alerts. */
+     shown for every push. The tag is the category, so a second alert of the same
+     kind replaces the first on the lock screen rather than stacking. */
   event.waitUntil(
-    self.registration.showNotification('High School Firewood', {
-      body: TEXT,
-      tag: 'hsf-followup',
-      renotify: false,
-      data: { url: '/operator/#today' }
+    self.registration.pushManager.getSubscription().then(function (sub) {
+      if (!sub) return FALLBACK;
+      return fetch('/api/push/latest', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ endpoint: sub.endpoint }), cache: 'no-store'
+      }).then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (j) { return (j && j.body) ? j : FALLBACK; });
+    }).catch(function () { return FALLBACK; }).then(function (n) {
+      return self.registration.showNotification(n.title || FALLBACK.title, {
+        body: n.body || FALLBACK.body,
+        tag: n.tag || FALLBACK.tag,
+        renotify: true,
+        data: { url: n.url || FALLBACK.url }
+      });
     })
   );
 });
