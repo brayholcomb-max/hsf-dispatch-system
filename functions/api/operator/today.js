@@ -1060,7 +1060,12 @@ export const onRequestGet = handler(async (context) => {
     (APPROVAL_PRIORITY[b.type] === undefined ? 3 : APPROVAL_PRIORITY[b.type]));
   const standing = needs.filter((n) => n.severity === 'INFO' && !isApproval(n) && isStanding(n));
   const reminders = needs.filter((n) => n.severity === 'INFO' && !isApproval(n) && !isStanding(n));
-  const actionable = needs.filter((n) => n.severity !== 'INFO' && !isApproval(n));
+  /* A CUSTOMER'S PROMISE AT RISK IS NEVER CUT (OCP1). The gate's crowded database proved it: forty
+     older HARD cards filled the band and an ATTENTION promise fell off TODAY's answer. They are
+     bounded by the day's stops, so they get their own band, ahead of the capped one. */
+  const isPromise = (n) => n.type === 'PROMISE_AT_RISK';
+  const promises = needs.filter((n) => isPromise(n) && !isApproval(n));
+  const actionable = needs.filter((n) => n.severity !== 'INFO' && !isApproval(n) && !isPromise(n));
 
   /* 5.0H.2 — EVERY BAND IS CAPPED, INCLUDING THIS ONE.
 
@@ -1139,7 +1144,9 @@ export const onRequestGet = handler(async (context) => {
     .filter((n) => NEVER_CUT.has(n.type))
     .slice(0, RESCUE_LIMIT);
 
-  const shown = approvals.slice(0, APPROVAL_LIMIT)
+  const PROMISE_LIMIT = 25;
+  const shown = promises.slice(0, PROMISE_LIMIT)
+    .concat(approvals.slice(0, APPROVAL_LIMIT))
     .concat(actionableShown)
     .concat(rescuedPhones)
     .concat(standing)
@@ -1204,13 +1211,13 @@ export const onRequestGet = handler(async (context) => {
     return daysAway >= -4 && daysAway <= 21;
   };
 
-  const decisions = approvals.concat(actionable).filter(isCurrentWork);
+  const decisions = promises.concat(approvals, actionable).filter(isCurrentWork);
   const moneyJobs = decisions.filter(isMoneyJob);
   const actionCount = decisions.filter((n) => !isMoneyJob(n)).length +
     (moneyJobs.length ? 1 : 0);
   /* Said out loud, because a number that is smaller than the list under it
      needs to explain itself rather than look like a bug. */
-  const backlogNotCounted = approvals.concat(actionable).length - decisions.length;
+  const backlogNotCounted = promises.concat(approvals, actionable).length - decisions.length;
 
   const hidden = actionable.length - Math.min(actionable.length, LIMIT) -
     rescuedPhones.length;
@@ -1367,6 +1374,7 @@ export const onRequestGet = handler(async (context) => {
     needs_totals: {
       approvals: approvals.length,
       actionable: actionable.length,
+      promises: promises.length,
       standing: standing.length,
       reminders: reminders.length
     },

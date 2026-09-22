@@ -31,7 +31,9 @@ const soon = addDays(today, 4);
 const count = (sql) => raw.prepare(sql).get().n;
 const events = () => raw.prepare(`SELECT * FROM operator_events ORDER BY created_at, id`).all();
 const active = (t) => raw.prepare(`SELECT * FROM operator_events WHERE resolved_at IS NULL AND event_type = ?`).all(t);
-let clock = Date.parse(today + 'T15:00:00Z');
+/* The real clock: obligations are stamped with it, and a fake one hours away makes a fresh card
+   look stale (found in gate round 2, run after midnight Eastern). */
+let clock = Date.now();
 const tick = (min = 1) => { clock += min * 60000; return new Date(clock).toISOString(); };
 const sync = () => syncOperatorEvents(db, ENV, { now: tick(), today, throttle: false, push: false });
 const pushNow = () => dispatchPending(db, ENV, { now: new Date(clock).toISOString(), fetchImpl });

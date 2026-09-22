@@ -37,7 +37,6 @@ import { compositionSnapshot } from '../../_lib/onboard-inventory.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import { considerRepair } from '../../_lib/route-repair-auto.mjs';
 import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
-import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { countLoadJe } from '../../_lib/optimizer/vendor/optimizer/count.ts';
 import { piecesFor } from '../../_lib/physical-load.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
@@ -685,7 +684,10 @@ export const onRequestPost = handler(async (context) => {
     const run = considerRepair(db, context.env, route.route_date, {
       trigger: 'CAPACITY_MISS', ref: writeKey || routeId + ':' + loadIndex });
     /* A miss can move the truck's working capacity; staffing follows (CR1, coalesced). */
-    eventsInBackground(context, db, { after: refreshStaffingInBackground(context, db) });
+    /* No event sync here (OCP1): this request may already be running a route repair in the
+       background, and the gate proved a sync beside that solve takes the local runtime down. The
+       feed catches up on the next checkpoint, TODAY load or notifier run. */
+    refreshStaffingInBackground(context, db);
     /* Waiting is a test aid only: in production a barn request never blocks on
        an optimization, whatever the client asks for. */
     const wait = body.wait_for_repair === true && testControlsEnabled(context.env);

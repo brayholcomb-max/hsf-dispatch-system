@@ -116,7 +116,7 @@ ok('the repair waiting on approval is on TODAY',
    15 s — so it is read until it has caught up (it is never on Lyle's critical path). */
 let feed = { events: [] };
 for (let i = 0; i < 20; i++) {
-  feed = (await call('/api/operator/events?limit=80')).data;
+  feed = (await call('/api/operator/events?limit=200')).data;
   const have = new Set((feed.events || []).map((e) => e.event_type));
   if (['NEW_ORDER', 'ROUTE_REPAIR_NEEDS_APPROVAL', 'DRIVER_REQUIRED'].every((t) => have.has(t))) break;
   await wait(4000);
@@ -247,6 +247,12 @@ for (const c of cases) {
   sql(`UPDATE orders SET order_status = 'CANCELED' WHERE id = ${lit(c.order)}`);
 }
 sql(`UPDATE repair_attempts SET verdict = 'COALESCED' WHERE id = 'rpa_cp${stamp}'`);
+/* And the cards this run raised: a later suite reads TODAY in the same database, and forty extra
+   HIGH cards is how its own card falls off the list (state-dependent suites, 5.0H.8x). */
+sql(`UPDATE orders SET order_status = 'CANCELED' WHERE customer_name LIKE '%Zzcp${stamp}'`);
+sql(`UPDATE operator_obligations SET completed_at = ${lit(new Date().toISOString())}, completed_by = 'TEST_CLEANUP'
+      WHERE completed_at IS NULL AND ((type = 'DAY_STAFFING' AND entity_id IN (${lit(SHORT)}, ${lit(TODAY)}))
+         OR (type = 'ROUTE_REPAIR_NEEDS_APPROVAL' AND entity_id = ${lit(REPAIRDAY)}))`);
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);
 process.exit(failures ? 1 : 0);
