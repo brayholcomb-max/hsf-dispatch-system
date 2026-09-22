@@ -138,7 +138,9 @@ export async function staleStaffingDays(db, opts = {}) {
   const stale = [];
   days.forEach((date, i) => {
     const [fp, last] = seen[i];
-    if (!last || last.fingerprint !== fp) stale.push({ date, fingerprint: fp });
+    /* An answer kept before DO1 has a fingerprint but no decision: outreach cannot read it, so it
+       is worked out again once even though nothing changed. */
+    if (!last || !last.decision || last.fingerprint !== fp) stale.push({ date, fingerprint: fp });
   });
   return { stale, past };
 }

@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { freshDb, ins } from './_memory-db.mjs';
 import { staffingDecision } from '../../functions/_lib/staffing-decision.mjs';
-import { storedDecision, staffingFingerprint } from '../../functions/_lib/staffing-refresh.mjs';
+import { storedDecision, staffingFingerprint, staleStaffingDays } from '../../functions/_lib/staffing-refresh.mjs';
 import { buildView, outreachView, recordOutreach, syncOutreachObligations, commitmentFindings,
          softAskText, workOfferText, OUTREACH_POLICY } from '../../functions/_lib/outreach.mjs';
 import { readAvailability } from '../../functions/_lib/availability-words.mjs';
@@ -258,6 +258,21 @@ console.log('\n== the real engine: answers flow into planning ==');
     const vv = await outreachView(db, DATE, { today: '2031-05-12' });
     eq('  and his status is WORK CONFIRMED', vv.candidates.find((c) => c.driver_id === offerNow.driver_id).status, 'WORK_CONFIRMED');
   } else ok('(an offer should exist)', false, d2.state);
+}
+
+console.log('\n== an answer kept before DO1 (fingerprint, no decision) is worked out again ==');
+{
+  const { raw, db } = freshDb();
+  const ts = '2031-05-12T12:00:00.000Z';
+  const fp = await staffingFingerprint(db, DAY);
+  raw.prepare(`INSERT INTO operator_settings (key, value_json, updated_at, updated_by) VALUES (?, ?, ?, 'test')`)
+    .run('staffing_fp:' + DAY, JSON.stringify({ fingerprint: fp, state: 'ENOUGH', computed_at: ts }), ts);
+  const before = (await staleStaffingDays(db, { today: TODAY, include: [DAY] })).stale.map((s) => s.date);
+  ok('a pre-DO1 answer with an unchanged fingerprint still reads as stale', before.includes(DAY), before);
+  raw.prepare(`UPDATE operator_settings SET value_json = ? WHERE key = ?`)
+    .run(JSON.stringify({ fingerprint: fp, state: 'ENOUGH', computed_at: ts, decision: { date: DAY, state: 'ENOUGH' } }), 'staffing_fp:' + DAY);
+  const after = (await staleStaffingDays(db, { today: TODAY, include: [DAY] })).stale.map((s) => s.date);
+  ok('  and once a decision is kept, it is current again', !after.includes(DAY), after);
 }
 
 console.log('\n== what HSF never does ==');
