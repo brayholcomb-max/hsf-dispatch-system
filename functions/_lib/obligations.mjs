@@ -47,6 +47,9 @@ export const URGENCY_RANK = { CRITICAL: 0, HIGH: 1, NORMAL: 2, LOW: 3 };
 
 /* How long each kind may sit before it is worth interrupting someone about.
    Deliberately generous: the owner asked for next actions, not event spam. */
+/* Money in words, for cards. A missing amount is a question mark, never a zero. */
+const money = (c) => ((c === null || c === undefined) ? '?' : '$' + (Number(c) / 100).toFixed(2));
+
 const GRACE_HOURS = {
   /* 5.0H.3: was 18. An acknowledgment obligation now exists from the moment the
      order lands — the grace only ever controlled how URGENT it looked, but the
@@ -299,8 +302,10 @@ export async function deriveObligations(db, { date = null } = {}) {
             AND r.route_date >= ?`
       ).bind(today).all()),
     awaiting: quiet(db.prepare(
-        `SELECT re.id, re.customer_name, re.payment_method, re.occurred_date, re.route_stop_id
+        `SELECT re.id, re.customer_name, re.payment_method, re.occurred_date, re.route_stop_id,
+                p.verified_amount_cents, re.amount_cents
            FROM revenue_entries re
+           LEFT JOIN payment_status p ON p.route_stop_id = re.route_stop_id
           WHERE re.data_mode = 'PRODUCTION' AND re.status = 'AWAITING_CONFIRMATION'`
       ).all()),
     unpaid: quiet(db.prepare(
@@ -470,8 +475,15 @@ export async function deriveObligations(db, { date = null } = {}) {
       type: 'VERIFY_PAYMENT', entityType: 'revenue_entry', entityId: a.id,
       urgency: late ? 'HIGH' : 'NORMAL',
       summary: 'Confirm payment from ' + (a.customer_name || 'a customer'),
-      detail: 'The driver reported ' + (a.payment_method || 'a payment') +
-        '. It is not counted as received until you have seen it.'
+      /* SAY WHAT IS ACTUALLY KNOWN (MB1). Every one of these cards read "The driver reported
+         CASH", including the deliveries where a method was recorded and no amount ever was —
+         so a card about an unknown amount looked exactly like a card about a counted one. */
+      detail: 'The driver reported ' + (a.payment_method || 'a payment') + '. ' +
+        (a.verified_amount_cents === null || a.verified_amount_cents === undefined
+          ? 'Nobody recorded how much, so HSF does not know what was collected' +
+            (a.amount_cents ? ' — the delivery was worth ' + money(a.amount_cents) : '') + '.'
+          : money(a.verified_amount_cents) + ' was reported. ') +
+        ' It is not counted as received until you have seen it.'
     });
   }
 
@@ -715,7 +727,6 @@ export async function deriveObligations(db, { date = null } = {}) {
         closing.push({ type: 'ORDER_CORRECTION_PROPOSED', entityType: 'correction_proposal', entityId: p.id });
         continue;
       }
-      const money = (c) => (c === null || c === undefined) ? '?' : '$' + (Number(c) / 100).toFixed(2);
       const moneyMoves = p.from_amount_cents !== p.to_amount_cents;
       pending.push({
         type: 'ORDER_CORRECTION_PROPOSED', entityType: 'correction_proposal', entityId: p.id,

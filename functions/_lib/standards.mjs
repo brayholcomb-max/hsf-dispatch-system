@@ -267,10 +267,16 @@ export async function saveStandards(db, input, actor) {
 
   await db.prepare(`UPDATE standards_revisions SET active = 0`).run();
   await db.prepare(
+    /* THE WAGE IS CARRIED FORWARD, NOT RE-DEFAULTED (MB1). A new revision took the column's
+       DEFAULT of 1600, so changing a wood price silently reset the driver hourly rate to $16.00
+       — a pay cut nobody typed and nobody would see. A revision is about prices; it leaves
+       compensation exactly as it found it. */
     `INSERT INTO standards_revisions
        (id, rev, packages_json, dump_discount_bp, better_value_bp, senior_sections,
-        recheck_tolerance_bp, note, created_at, created_by, active)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+        recheck_tolerance_bp, note, created_at, created_by, active, driver_hourly_cents)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1,
+            COALESCE((SELECT driver_hourly_cents FROM standards_revisions
+                       ORDER BY rev DESC LIMIT 1), 1600)`
   ).bind(id, rev, JSON.stringify(packages), dumpBp, bvBp, sections, recheckBp,
     input.note || null, ts, (actor && actor.id) || 'operator').run();
 

@@ -36,6 +36,7 @@ import { statusFor } from './revenue.mjs';
 import { customerAmountFor, customerAmountSql } from './price-truth.mjs';
 import { findContradictions, historicalQuestions } from './reconcile.mjs';
 import { discharge } from './obligations.mjs';
+import { receivedCustodyStatements } from './cash-custody.mjs';
 
 export const TRACKER_SYSTEM = 'REVENUE_TRACK_V2';
 export const economicKey = (orderId) => 'HSF-ORDER-' + orderId;
@@ -312,6 +313,11 @@ export async function recordPaymentTruth(db, {
   /* One truth for the stop too, so the day's money screen stops asking. */
   if (entry.route_stop_id) {
     const m = String(next.payment_method || '').toUpperCase();
+    /* A TIP IS THE DRIVER'S, AND VERIFYING A PAYMENT MUST NOT TAKE IT (MB1). The tip column was
+       written with this verification's own figure, which for a payment of exactly the amount due
+       is zero — so counting in the cash on a stop where the driver had recorded a $20 tip erased
+       the $20. The door the driver uses has always kept the larger figure (driver/events.js),
+       and so does this one. */
     statements.push(db.prepare(
       `INSERT INTO payment_status (route_stop_id, method, verified_amount_cents, tip_cents,
                                    reconciliation_status, custody_state, custody_updated_at,
@@ -320,11 +326,21 @@ export async function recordPaymentTruth(db, {
         WHERE EXISTS (SELECT 1 FROM revenue_entries WHERE id = ? AND updated_at = ?)
        ON CONFLICT(route_stop_id) DO UPDATE SET
          method = excluded.method, verified_amount_cents = excluded.verified_amount_cents,
-         tip_cents = excluded.tip_cents, reconciliation_status = excluded.reconciliation_status,
+         tip_cents = MAX(COALESCE(payment_status.tip_cents, 0), COALESCE(excluded.tip_cents, 0)),
+         reconciliation_status = excluded.reconciliation_status,
          custody_state = excluded.custody_state, custody_updated_at = excluded.custody_updated_at,
          updated_at = excluded.updated_at, verified_by = excluded.verified_by, verified_at = excluded.verified_at`
     ).bind(entry.route_stop_id, m || null, paid, tip,
       m === 'CASH' || m === 'CHECK' ? 'RECEIVED' : 'N/A', ts, ts, who, ts, entry.id, ts));
+    /* THE LEDGER HEARS ABOUT IT TOO (MB1). This path set custody_state = 'RECEIVED' on the
+       payment and left the `cash_custody` row OPEN, so the day-after review and the CASH STILL
+       WITH A DRIVER card went on reporting money this screen had just counted in. The other
+       door (MONEY → CASH RECEIVED) has settled the ledger since CR1; this one did not. */
+    if (m === 'CASH' || m === 'CHECK') {
+      statements.push(...receivedCustodyStatements(db, {
+        stopId: entry.route_stop_id, ts, who, newId
+      }));
+    }
   }
   const results = await db.batch(statements);
   const applied = results && results[0] && results[0].meta && results[0].meta.changes;

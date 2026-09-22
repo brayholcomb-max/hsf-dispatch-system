@@ -73,11 +73,59 @@ export function driverPaymentCustodyStatements(db, { stopId, method, cents, newI
   ];
 }
 
-/* The business recorded this payment RECEIVED: the driver no longer holds it. */
+/* The business recorded this payment RECEIVED: the driver no longer holds it.
+   Kept as a single statement for callers written against it; the ledger now carries the money
+   forward as well, which is `receivedCustodyStatements`. */
 export function receivedCustodyStatement(db, { stopId, ts, who }) {
   return db.prepare(
     `UPDATE cash_custody SET status = 'SETTLED', updated_at = ?,
+            handed_over_at = COALESCE(handed_over_at, ?), received_by = COALESCE(received_by, ?),
             notes = COALESCE(notes, '') || ' Recorded received by ' || ? || '.'
       WHERE route_stop_id = ? AND status = 'OPEN' AND held_by_kind = 'DRIVER'`
-  ).bind(ts, who || 'the operator', stopId);
+  ).bind(ts, ts, who || 'the operator', who || 'the operator', stopId);
+}
+
+/* RECEIVED IS NOT BANKED (MB1). Settling the driver's row used to be the end of the trail, so
+   the moment cash reached the house it left the record and nobody could say how much was sitting
+   there. The same ledger now carries it one link further: the driver's row settles, and an OWNER
+   row opens for the same money, which the deposit queue reads and a deposit settles.
+
+   Only a counted figure is carried forward. A row that never had an amount (the driver said
+   "cash" and nobody said how much) settles and stops there — carrying an invoice figure into
+   "cash in the house" would be inventing money that may never have existed.
+
+   Idempotent: the carry-forward inserts nothing if an OWNER row already supersedes that row. */
+export function receivedCustodyStatements(db, { stopId, ts, who, newId }) {
+  return [
+    receivedCustodyStatement(db, { stopId, ts, who }),
+    db.prepare(
+      `INSERT INTO cash_custody (id, amount_cents, expected_cents, amount_source, instrument,
+         route_stop_id, order_id, held_by_kind, held_by_identity, source, status, supersedes_id,
+         notes, data_mode, entered_by, created_at, updated_at)
+       SELECT ?, c.amount_cents, c.expected_cents, c.amount_source, c.instrument,
+              c.route_stop_id, c.order_id, 'OWNER', ?, c.source, 'OPEN', c.id,
+              'Counted in by ' || ? || '. Waiting to be deposited.',
+              c.data_mode, ?, ?, ?
+         FROM cash_custody c
+        WHERE c.route_stop_id = ? AND c.status = 'SETTLED' AND c.held_by_kind = 'DRIVER'
+          AND c.amount_source = 'VERIFIED' AND COALESCE(c.amount_cents, 0) > 0
+          AND NOT EXISTS (SELECT 1 FROM cash_custody o WHERE o.supersedes_id = c.id)
+        LIMIT 1`
+    ).bind(newId ? newId('csh') : 'csh_' + stopId + '_owner', who || 'the operator', who || 'the operator',
+      who || 'the operator', ts, ts, stopId)
+  ];
+}
+
+/* The owner banked what was in the house. One statement, and depositing twice is not possible:
+   only an OPEN owner row can be settled. */
+export function depositStatement(db, { ids, ts, who, reference }) {
+  const list = (ids || []).filter(Boolean);
+  if (!list.length) return null;
+  return db.prepare(
+    `UPDATE cash_custody
+        SET status = 'SETTLED', held_by_kind = 'DEPOSITED', deposited_at = ?, deposit_reference = ?,
+            updated_at = ?, notes = COALESCE(notes, '') || ' Deposited by ' || ? || '.'
+      WHERE status = 'OPEN' AND held_by_kind = 'OWNER'
+        AND id IN (${list.map(() => '?').join(',')})`
+  ).bind(ts, reference || null, ts, who || 'the operator', ...list);
 }

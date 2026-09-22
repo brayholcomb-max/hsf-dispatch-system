@@ -16,7 +16,7 @@ import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
 import { statusFor } from '../../_lib/revenue.mjs';
 import { discharge } from '../../_lib/obligations.mjs';
 import { customerAmountFor } from '../../_lib/price-truth.mjs';
-import { receivedCustodyStatement } from '../../_lib/cash-custody.mjs';
+import { receivedCustodyStatements } from '../../_lib/cash-custody.mjs';
 
 const ELECTRONIC = new Set(['VENMO', 'ZELLE']);
 const PHYSICAL = new Set(['CASH', 'CHECK']);
@@ -157,8 +157,14 @@ export const onRequestGet = handler(async (context) => {
       attentionCents += Math.abs((verified || 0) - dueCents);
       needsAction.push(entry);
     } else if (PHYSICAL.has(method) && row.custody_state !== 'RECEIVED') {
-      /* The customer paid. The money is in a seventeen-year-old's pocket. */
-      withDriverCents += dueCents;
+      /* The customer paid. The money is in a seventeen-year-old's pocket.
+
+         WHAT HE IS CARRYING, NOT WHAT IT WAS WORTH (MB1). This added the amount DUE, while the
+         per-driver card added what was COLLECTED — so a $300 payment on a $590 delivery read as
+         $590 with the driver here and $300 there, on the same screen, in the same load. The
+         counted figure is the money; a delivery nobody counted adds nothing, because HSF has no
+         evidence of the amount and saying otherwise accuses him of carrying it. */
+      withDriverCents += (verified === null || verified === undefined) ? 0 : Number(verified);
       entry.reason = 'CASH/CHECK STILL WITH THE DRIVER';
       returningWithDriver.push(entry);
     } else {
@@ -421,7 +427,10 @@ export const onRequestPost = handler(async (context) => {
      custody row that said "with the driver" is settled, or the day-after review
      would keep saying he is carrying money this screen says arrived. */
   if (toCustody === 'RECEIVED') {
-    await receivedCustodyStatement(db, { stopId, ts, who: (actor && actor.identity) || 'operator' }).run();
+    /* MB1: and the money is carried forward as cash in the house, so the deposit queue can
+       answer "how much is sitting here". Settling used to be the end of the trail. */
+    await db.batch(receivedCustodyStatements(db,
+      { stopId, ts, who: (actor && actor.identity) || 'operator', newId }));
   }
 
   /* Append-only: the previous state is preserved as history, not overwritten. */

@@ -93,6 +93,7 @@ export async function moneyByDriver(db, date) {
   ).bind(date).all();
 
   const byDriver = new Map();
+  const stdCache = new Map();
 
   for (const row of rows) {
     /* An unfinished or canceled delivery is not money. Counting it would make
@@ -111,7 +112,11 @@ export async function moneyByDriver(db, date) {
     /* THE FROZEN MIXED AMOUNT. The snapshot's item lines priced at the
        snapshot's own standards revision — not `orders.package`, which reads
        'MIXED' and prices as nothing meaningful. */
-    const std = await getStandardsByRev(db, row.standards_rev);
+    /* ONE LOOKUP PER PRICE REVISION, NOT PER DELIVERY (MB1). `getStandardsByRev` is uncached, so
+       a twenty-stop Saturday made twenty sequential round trips (~45 ms each) before this screen
+       could answer. Every stop on a day shares a handful of revisions. */
+    if (!stdCache.has(row.standards_rev)) stdCache.set(row.standards_rev, await getStandardsByRev(db, row.standards_rev));
+    const std = stdCache.get(row.standards_rev);
     const { expected, lines } = expectedStopCents(row, snap, std);
 
     const key = row.driver_id || 'UNASSIGNED';
@@ -122,6 +127,10 @@ export async function moneyByDriver(db, date) {
         by_method: { CASH: 0, CHECK: 0, VENMO: 0, ZELLE: 0, UNRECORDED: 0 },
         reconciled_cents: 0, collected_cents: 0, outstanding_cents: 0,
         physical_with_driver_cents: 0,
+        /* Electronic money, split by whether anybody has actually seen it arrive. `by_method`
+           holds what each delivery was WORTH, which is not the same question and must never be
+           printed as "paid by Venmo or Zelle" (MB1). */
+        non_cash_received_cents: 0, non_cash_awaiting_cents: 0,
         needs_verification: [], unpaid: [], mismatches: [], short_paid: [],
         written_off: [], written_off_cents: 0,
         tips_cents: 0
@@ -184,6 +193,12 @@ export async function moneyByDriver(db, date) {
        amount, which is the "confirmed received, nobody retyped it" case. */
     const collectedHere = reported !== null ? reported : (settledHere ? expected : 0);
     card.collected_cents += collectedHere;
+
+    /* An electronic payment is money when somebody verified it, and a claim until then. */
+    if (!wasWrittenOff && (bucket === 'VENMO' || bucket === 'ZELLE')) {
+      if (settledHere && reported !== null) card.non_cash_received_cents += reported;
+      else card.non_cash_awaiting_cents += expected;
+    }
 
     if (status === 'VERIFIED' || status === 'RECONCILED') {
       card.reconciled_cents += reported !== null ? reported : expected;
@@ -346,6 +361,8 @@ export async function moneyByDriver(db, date) {
     c.display = {
       cash: money(c.by_method.CASH), checks: money(c.by_method.CHECK),
       venmo: money(c.by_method.VENMO), zelle: money(c.by_method.ZELLE),
+      non_cash_received: money(c.non_cash_received_cents),
+      non_cash_awaiting: money(c.non_cash_awaiting_cents),
       expected: money(c.expected_cents), reconciled: money(c.reconciled_cents),
       outstanding: money(c.outstanding_cents),
       physical_with_driver: money(c.physical_with_driver_cents),

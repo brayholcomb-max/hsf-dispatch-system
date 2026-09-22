@@ -160,8 +160,13 @@ export async function dayReview(db, date) {
   const outstandingByDriver = new Map();
   for (const c of custody) {
     const key = c.held_by_driver_id || 'UNKNOWN';
-    const amount = Number(c.expected_cents === null || c.expected_cents === undefined
-      ? c.amount_cents : c.expected_cents) || 0;
+    /* COUNTED MEANS THE FIGURE HE COUNTED (MB1). This read `expected_cents` first, which is
+       what the customer owed — so a driver who counted $300 against a $590 invoice was reported
+       under "COUNTED" as carrying $590. The counted figure is `amount_cents`; the invoice is
+       only the fallback for a row where nobody counted anything. */
+    const amount = Number(c.amount_source === 'VERIFIED'
+      ? (c.amount_cents === null || c.amount_cents === undefined ? c.expected_cents : c.amount_cents)
+      : (c.expected_cents === null || c.expected_cents === undefined ? c.amount_cents : c.expected_cents)) || 0;
     const cur = outstandingByDriver.get(key) ||
       { counted_cents: 0, counted_items: 0, unreported_cents: 0, unreported_items: 0,
         driver_name: c.driver_name };
@@ -193,18 +198,27 @@ export async function dayReview(db, date) {
   ).bind(date).all();
   const recordedByDriver = new Map(recorded.map((r) => [r.driver_id, r]));
 
-  /* Review bonuses: only a match somebody CONFIRMED. An unmatched review is a question (the
-     existing MATCH_REVIEWER card asks it), never a payment. */
+  /* REVIEW BONUSES THAT HSF ACTUALLY EARNED (MB1).
+   *
+   * This asked for `m.status = 'CONFIRMED'`, and a match is never CONFIRMED: the statuses a
+   * match can hold are MATCHED, NEEDS_REVIEW and REJECTED. So the query could not return a row
+   * whatever the reviews said, and every day review has always printed "Review bonuses: $0.00
+   * (none confirmed)" — which reads as a finding rather than a filter that cannot match.
+   *
+   * It also ignored `driver_bonuses`, which is where a bonus actually lives once a person
+   * decides it. The ledger is the authority now; a matched 5-star review with no bonus row
+   * has not been decided yet and is not money owed. */
   const { results: bonuses = [] } = await db.prepare(
-    `SELECT m.driver_id, COUNT(*) AS n
-       FROM review_matches m
-       JOIN review_events e ON e.id = m.review_event_id
-      WHERE m.status = 'CONFIRMED' AND e.rating = 5
+    `SELECT b.driver_id, COUNT(*) AS n, COALESCE(SUM(b.amount_cents), 0) AS cents
+       FROM driver_bonuses b
+       JOIN review_matches m ON m.id = b.review_match_id
+      WHERE b.status IN ('EARNED','PAID')
         AND m.order_id IN (SELECT s.order_id FROM route_stops s JOIN routes r ON r.id = s.route_id
                             WHERE r.route_date = ?)
-      GROUP BY m.driver_id`
+      GROUP BY b.driver_id`
   ).bind(date).all();
   const bonusByDriver = new Map(bonuses.map((b) => [b.driver_id, Number(b.n) || 0]));
+  const bonusCentsByDriver = new Map(bonuses.map((b) => [b.driver_id, Number(b.cents) || 0]));
 
   const drivers = (byDriver.drivers || []).map((m) => {
     const close = closeByDriver.get(m.driver_id) || null;
@@ -230,7 +244,9 @@ export async function dayReview(db, date) {
     }
 
     const bonusCount = bonusByDriver.get(m.driver_id) || 0;
-    const bonusCents = bonusCount * REVIEW_BONUS_CENTS;
+    /* What the ledger says those bonuses are worth, not what the standing rule would price them
+       at today — a bonus decided at $5 stays $5 however the rule changes later. */
+    const bonusCents = bonusCentsByDriver.get(m.driver_id) || (bonusCount * REVIEW_BONUS_CENTS);
     const rate = already && Number(already.hourly_cents) ? Number(already.hourly_cents) : hourlyCents;
     const pay = already && already.owed_cents !== null && already.owed_cents !== undefined
       ? { base_cents: Number(already.owed_cents) - Number(already.bonus_cents || 0),
@@ -287,8 +303,14 @@ export async function dayReview(db, date) {
   const customersOwingCents = drivers.reduce((n, d) => n + d.customers_still_owing_cents, 0);
   const payOwedCents = drivers.reduce((n, d) => n + (d.owed_cents || 0), 0);
   const tipsCents = drivers.reduce((n, d) => n + d.tips_cents, 0);
+  /* PAID BY VENMO OR ZELLE MEANS PAID (MB1). `by_method` holds what each delivery was WORTH,
+     not what arrived, so this line printed expected money under a heading that claims it is in
+     the account — beside cash figures that are genuinely verified. It is the verified part now,
+     and what is still unchecked is reported separately as exactly that. */
   const nonCashCents = (byDriver.drivers || []).reduce(
-    (n, d) => n + Number(d.by_method.VENMO || 0) + Number(d.by_method.ZELLE || 0), 0);
+    (n, d) => n + Number(d.non_cash_received_cents || 0), 0);
+  const nonCashAwaitingCents = (byDriver.drivers || []).reduce(
+    (n, d) => n + Number(d.non_cash_awaiting_cents || 0), 0);
 
   /* ---- what still genuinely needs a person ---- */
   const exceptions = [];
@@ -387,6 +409,7 @@ export async function dayReview(db, date) {
       cash_unreported_cents: cashUnreportedCents,
       customers_still_owing_cents: customersOwingCents,
       non_cash_cents: nonCashCents,
+      non_cash_awaiting_cents: nonCashAwaitingCents,
       driver_tips_cents: tipsCents,
       driver_pay_owed_cents: payOwedCents,
       display: {
@@ -395,6 +418,7 @@ export async function dayReview(db, date) {
         cash_unreported: money(cashUnreportedCents),
         customers_still_owing: money(customersOwingCents),
         non_cash: money(nonCashCents),
+        non_cash_awaiting: money(nonCashAwaitingCents),
         driver_tips: money(tipsCents),
         driver_pay_owed: money(payOwedCents)
       },

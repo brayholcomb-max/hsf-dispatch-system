@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.88';
+  var OPERATOR_BUILD = 'Operator 5.0H.89';
 
   var state = {
     screen: 'today',
@@ -1706,10 +1706,17 @@
          Money obligations arrive one per customer. Six unpaid deliveries is one
          job — open MONEY and work through it — not six cards that push the
          truck problem off the screen. */
-      var moneyKinds = { MONEY: 1, PAYMENT: 1, UNPAID: 1, RECONCILE: 1 };
+      /* WAGES ARE NOT UNPAID DELIVERIES (MB1). The old test matched any title containing
+         "owed", so "BOWMAN IS OWED $104" was swept into the money pile and the collapsed card
+         announced "2 deliveries have not been paid for" — about a driver HSF owes, not a
+         customer who owes HSF. Cash still with a driver, meanwhile, matched nothing and sat
+         outside as its own card. Both are decided by type now, not by a word in a sentence. */
+      var CUSTOMER_MONEY = { MONEY_UNPAID: 1, MONEY_MISMATCH: 1, VERIFY_PAYMENT: 1,
+        FOLLOW_UP_UNPAID: 1, PAYMENT_NEEDS_VERIFICATION: 1, PROBLEM_UNPAID: 1,
+        PROBLEM_PAYMENT_MISMATCH: 1, PROBLEM_PAYMENT_UNVERIFIED: 1, MONEY_DATA_QUESTION: 1,
+        CASH_WITH_DRIVER: 1 };
       var moneyOnes = real.filter(function (n) {
-        return moneyKinds[String(n.type || '').split('_')[0]] ||
-               /money|paid|payment|owes|owed/i.test(String(n.title || ''));
+        return !!CUSTOMER_MONEY[String(n.obligation_type || n.type || '')];
       });
       var others = real.filter(function (n) { return moneyOnes.indexOf(n) < 0; });
 
@@ -1724,9 +1731,12 @@
       var cardList = others.map(todayExceptionHtml);
 
       if (moneyOnes.length) {
+        /* One sentence for however many money problems there are, and it counts problems
+           rather than claiming they are all the same kind (MB1). */
+        var moneyHeadline = moneyOnes.length === 1 ? moneyOnes[0].title
+          : moneyOnes.length + ' things about the money need you';
         cardList.push(exceptionCard(
-          esc(moneyOnes.length === 1 ? moneyOnes[0].title
-              : moneyOnes.length + ' deliveries have not been paid for'),
+          esc(moneyHeadline),
           moneyOnes.length === 1 ? esc(moneyOnes[0].detail || '')
             : 'They are all on the money screen, worst first.',
           'Money that is owed does not chase itself.',
@@ -6958,6 +6968,39 @@
         .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
     }
     if (act === 'pay-person') return openPaySheet(id);
+
+    /* THE DAY'S MONEY (MB1). Depositing is one tap on what is actually in the house; a second
+       tap moves nothing, and says so rather than pretending it worked. */
+    if (act === 'dm-deposit') {
+      var dmDate = (state.dayMoney && state.dayMoney.date) || state.routeDate;
+      return api('/operator/day-money', { method: 'POST', body: { date: dmDate, action: 'deposit' } })
+        .then(function (r) {
+          var d = r || {};
+          toast(d.already ? 'That cash was already deposited.'
+            : 'Deposited ' + dmMoney(d.amount_cents) + '.');
+          if (d.day) { state.dayMoney = d.day; paintDayMoney(); }
+          loadBackOffice();
+        }).catch(function () { toast('That did not save.'); });
+    }
+    if (act === 'dm-hours') return openHoursSheet(t.getAttribute('data-driver'), t.getAttribute('data-date'));
+    if (act === 'dm-hours-save') {
+      var hrs = ((el('dmHours') || {}).value || '').trim();
+      if (!hrs || !(Number(hrs) > 0)) { toast('How many hours?'); return; }
+      return api('/operator/back-office', { method: 'POST', body: { work: {
+        driver_id: t.getAttribute('data-driver'), work_date: t.getAttribute('data-date'), hours: hrs
+      } } }).then(function (r) {
+        /* Recording the hours is only half the job: what HSF owes is worked out from them in
+           the same breath, so the answer is on the screen before Bray looks away. */
+        var wid = r && r.work_id;
+        return wid ? api('/operator/back-office', { method: 'POST', body: { calculate: wid } })
+          : null;
+      }).then(function () {
+        toast('Hours recorded.');
+        closeSheet();
+        loadDayMoney(t.getAttribute('data-date'));
+        loadBackOffice();
+      }).catch(function () { toast('That did not save.'); });
+    }
     if (act === 'pay-confirm') {
       var method = (el('payMethod') || {}).value || '';
       var amount = ((el('payAmount') || {}).value || '').trim();
@@ -7634,6 +7677,125 @@
         'data-id="' + esc(id) + '">CANCEL THIS MAKE-UP</button>' });
   }
 
+  /* ---------- THE DAY'S MONEY (MB1) ----------------------------------------
+
+     Six questions in the owner's own order, and one action at a time. No ratios, no profit
+     line: HSF does not know every cost it has, and a confident wrong number is worse than
+     none. A figure nobody counted is never printed as money — it is printed as a delivery
+     nobody has a figure for. */
+  function dmMoney(c) { return '$' + (Math.max(0, Number(c || 0)) / 100).toFixed(2); }
+
+  function loadDayMoney(date) {
+    var body = el('dmBody');
+    if (!body) return;
+    api('/operator/day-money?date=' + encodeURIComponent(date)).then(function (r) {
+      state.dayMoney = r || null;
+      paintDayMoney();
+    }).catch(function () {
+      var b = el('dmBody');
+      if (b) b.innerHTML = '<p class="empty">That did not load.</p>';
+    });
+  }
+
+  function paintDayMoney() {
+    var b = el('dmBody');
+    var d = state.dayMoney;
+    if (!b) return;
+    if (!d) { b.innerHTML = '<p class="empty">That did not load.</p>'; return; }
+    if (!d.open || !d.open.deliveries) {
+      b.innerHTML = '<p class="empty">No deliveries to count money for on this day.</p>';
+      return;
+    }
+    var o = d.open;
+    var lines = [];
+    /* RED IS FOR WHAT IS WRONG, NOT FOR EVERY FIGURE. Money still out is ordinary work and
+       reads as a sentence; only money nobody can account for is coloured. */
+    lines.push('<div class="kv"><dt>HSF money</dt><dd>' +
+      (o.open_deliveries ? esc(d.words.open_short || d.words.open)
+        : '\u2713 all accounted for') + '</dd></div>');
+    lines.push('<div class="kv"><dt>Cash to deposit</dt><dd>' +
+      (d.cash.to_deposit_cents > 0 ? dmMoney(d.cash.to_deposit_cents) : 'nothing waiting') + '</dd></div>');
+    var owedPeople = (d.drivers || []).filter(function (x) { return (x.owed_cents || 0) > (x.paid_cents || 0); });
+    var owedCents = owedPeople.reduce(function (n, x) { return n + ((x.owed_cents || 0) - (x.paid_cents || 0)); }, 0);
+    var needHours = (d.drivers || []).filter(function (x) { return x.pay_state === 'HOURS_NEED_REVIEW'; });
+    lines.push('<div class="kv"><dt>Driver pay</dt><dd>' +
+      (needHours.length
+        ? '<span class="err">' + needHours.length + (needHours.length === 1 ? ' person\u2019s hours need review' : ' people\u2019s hours need review') + '</span>'
+        : owedPeople.length
+          ? owedPeople.length + (owedPeople.length === 1 ? ' person' : ' people') + ' \u00b7 ' + dmMoney(owedCents)
+          : 'nobody is waiting on money') + '</dd></div>');
+    lines.push('<div class="kv"><dt>Unknown</dt><dd>' +
+      (o.unknown_collection_deliveries
+        ? o.unknown_collection_deliveries + (o.unknown_collection_deliveries === 1
+            ? ' delivery with no collected figure' : ' deliveries with no collected figure')
+        : 'nothing') + '</dd></div>');
+
+    /* One primary action, chosen by what is actually in the way. */
+    var actions = '';
+    if (d.cash.to_deposit_cents > 0) {
+      actions += '<button type="button" class="btn btn--primary" data-act="dm-deposit">DEPOSIT ' +
+        esc(dmMoney(d.cash.to_deposit_cents)) + '</button>';
+    }
+    actions += '<button type="button" class="btn' + (d.cash.to_deposit_cents > 0 ? '' : ' btn--primary') +
+      '" data-act="day-review" data-date="' + esc(d.date) + '">REVIEW &amp; CLOSE</button>';
+
+    var people = (d.drivers || []).map(function (x) {
+      var rows = [];
+      rows.push('<div class="kv"><dt>Business cash to return</dt><dd>' +
+        (x.cash_to_return_cents > 0 ? dmMoney(x.cash_to_return_cents)
+          : x.cash_uncounted_deliveries
+            ? '<span class="err">' + x.cash_uncounted_deliveries +
+              (x.cash_uncounted_deliveries === 1 ? ' delivery' : ' deliveries') + ' with no counted figure</span>'
+            : '\u2713 nothing out') + '</dd></div>');
+      if (x.tips_kept_cents > 0) {
+        rows.push('<div class="kv"><dt>Tips he keeps</dt><dd>' + dmMoney(x.tips_kept_cents) + '</dd></div>');
+      }
+      rows.push('<div class="kv"><dt>Hours</dt><dd>' +
+        (x.hours && x.hours.minutes !== null
+          ? Math.floor(x.hours.minutes / 60) + 'h ' + (x.hours.minutes % 60) + 'm'
+          : '<span class="err">need review</span>') + '</dd></div>');
+      if (x.hours && x.hours.needs_review) {
+        rows.push('<p class="sub">' + esc(x.hours.why || '') + '</p>');
+      }
+      if (x.bonus_cents > 0) {
+        rows.push('<div class="kv"><dt>Review bonuses</dt><dd>' + dmMoney(x.bonus_cents) + '</dd></div>');
+      }
+      if (x.bonus_advisory > 0) {
+        rows.push('<p class="sub">' + x.bonus_advisory + ' older review bonus' +
+          (x.bonus_advisory === 1 ? '' : 'es') + ' to check before paying \u2014 HSF has no record either way.</p>');
+      }
+      rows.push('<div class="kv"><dt>HSF owes</dt><dd>' +
+        (x.pay_state === 'PAID' ? '\u2713 paid' + (x.paid_method ? ' by ' + esc(String(x.paid_method).toLowerCase()) : '')
+          : x.owed_cents === null ? '<span class="err">cannot work it out yet</span>'
+          : dmMoney(Math.max(0, (x.owed_cents || 0) - (x.paid_cents || 0)))) + '</dd></div>');
+      var act = x.pay_state === 'HOURS_NEED_REVIEW'
+        ? '<button type="button" class="btn" data-act="dm-hours" data-driver="' + esc(x.driver_id) +
+            '" data-date="' + esc(d.date) + '">ENTER HOURS</button>'
+        : (x.pay_state === 'READY_TO_PAY' || x.pay_state === 'PART_PAID')
+          ? '<button type="button" class="btn" data-act="pay-person" data-id="' + esc(x.comp_id || '') + '">MARK PAID</button>'
+          : '';
+      return '<section class="card"><h3>' + esc(x.driver_name || 'Driver') + '</h3>' +
+        rows.join('') + (act ? '<div class="rowcard-actions">' + act + '</div>' : '') + '</section>';
+    }).join('');
+
+    b.innerHTML = lines.join('') +
+      '<div class="rowcard-actions">' + actions + '</div>' +
+      (people ? '<h3 class="h">Each driver</h3>' + people : '') +
+      '<p class="sub">Tips are the driver\u2019s money and are never part of an HSF figure. ' +
+      esc(d.position && d.position.basis ? d.position.basis : '') + '</p>';
+  }
+
+  /* Hours HSF could not work out are typed once, by a person, and recorded as stated. */
+  function openHoursSheet(driverId, date) {
+    openSheet({ title: 'Hours worked', okLabel: null, body:
+      '<p class="sub">HSF has no usable start and end for this day, so nobody can be paid from ' +
+        'what the app recorded. What you enter is kept as your statement, not as a measurement.</p>' +
+      '<label class="fld"><span>Hours worked</span>' +
+        '<input id="dmHours" type="text" inputmode="decimal" placeholder="for example 6.5"></label>' +
+      '<button type="button" class="btn btn--primary" data-act="dm-hours-save" ' +
+        'data-driver="' + esc(driverId) + '" data-date="' + esc(date) + '">RECORD THE HOURS</button>' });
+  }
+
   /* MARKING SOMEBODY PAID IS A STATEMENT ABOUT THE WORLD, so it is a sheet
      with a method on it rather than a one-tap toggle. The default amount is
      what is owed, because that is what usually happened; a different amount is
@@ -7935,6 +8097,11 @@
       /* NEEDS ATTENTION (5.0H.82). Bray's money work, as one line of counts and
          one REVIEW. Everything HSF could settle from evidence is already settled. */
       '<div id="truthBody"></div>' +
+      /* THE DAY'S MONEY, IN THE ORDER THE OWNER ASKS IT (MB1): is it all accounted for, what is
+         still out, what is in the house, what does HSF owe each driver, what is unknown. */
+      '<section class="card" id="dmCard"><h2 id="dmH">Money for ' +
+        esc(satDateWords(state.routeDate)) + '</h2>' +
+        '<div id="dmBody"><p class="empty">Loading\u2026</p></div></section>' +
       '<div id="revBody"></div>' +
       '<section class="card" id="dayMoneyCard"><h2 id="dayMoneyH">Money for ' +
         esc(satDateWords(state.routeDate)) + '</h2>' +
@@ -7961,6 +8128,7 @@
     state.moneyTotals = null; state.moneyOpen = null; state.moneyOwedDisplay = null;
     state.moneyStates = null;
     loadRevenue();
+    loadDayMoney(state.routeDate);
     loadDayEconomics();
     loadMoney(state.routeDate);
     loadExpenses();
@@ -8568,7 +8736,11 @@
            the number rather than a count. */
         var owedCents = (d.needs_action_now || []).reduce(function (n, r) {
           var due = Number(r.due_cents);
-          var got = Number(r.verified_cents || 0);
+          /* The server sends `verified_amount_cents`; this read `verified_cents`, which is
+             always undefined, so the headline was the gross amount due and never came down when
+             a customer part-paid (MB1). */
+          var got = Number(r.verified_amount_cents === null || r.verified_amount_cents === undefined
+            ? 0 : r.verified_amount_cents);
           return n + (Number.isFinite(due) ? Math.max(0, due - (Number.isFinite(got) ? got : 0)) : 0);
         }, 0);
         state.moneyOwedDisplay = owedCents > 0 ? (owedCents / 100).toFixed(2) : null;
@@ -9318,7 +9490,11 @@
               esc(m.display.cash_counted_not_back) + '</strong>',
             'Deliveries with no collected figure: <strong>' +
               esc(m.display.cash_unreported) + '</strong> owed',
-            'Paid by Venmo or Zelle: <strong>' + esc(m.display.non_cash) + '</strong>'
+            /* VERIFIED, NOT EXPECTED (MB1). This printed what the Venmo/Zelle deliveries were
+               WORTH under a heading that says the money arrived. */
+            'Venmo or Zelle, checked and in: <strong>' + esc(m.display.non_cash) + '</strong>' +
+              (m.non_cash_awaiting_cents > 0
+                ? ' \u00b7 ' + esc(m.display.non_cash_awaiting) + ' not checked yet' : '')
           ]) +
         '</section>' +
         drivers +

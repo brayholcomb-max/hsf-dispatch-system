@@ -32,6 +32,7 @@ import { describeException } from '../../_lib/exception-cards.mjs';
 import { businessToday, businessDate } from '../../_lib/business-date.mjs';
 import { coalescingDb } from '../../_lib/d1-coalesce.mjs';
 import { evaluatePromiseRisk, dispatchPushes, eventsInBackground } from '../../_lib/operator-events.mjs';
+import { dayMoneyOpen, openMoneyWords } from '../../_lib/day-money.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -732,18 +733,13 @@ export const onRequestGet = handler(async (context) => {
               WHERE r3.route_date = ? AND r3.status != 'CANCELED' AND s3.status = 'COMPLETE') AS done
        FROM routes r WHERE r.route_date = ? AND r.status != 'CANCELED'`
   ).bind(satDate, satDate, satDate).first());
-  const satOwedP = quiet(db.prepare(
-    `SELECT COALESCE(SUM(
-              MAX(0, COALESCE(o.amount_override_cents, o.amount_due_cents, 0)
-                     - COALESCE(p.verified_amount_cents, 0))), 0) AS owed
-       FROM orders o
-       JOIN route_stops s ON s.order_id = o.id
-       JOIN routes r ON r.id = s.route_id
-       LEFT JOIN payment_status p ON p.route_stop_id = s.id
-      WHERE r.route_date = ? AND r.status != 'CANCELED' AND s.status = 'COMPLETE'
-        AND o.archived_at IS NULL AND o.pre_cutover = 0
-        AND o.order_status NOT IN ('CANCELED', 'VOID')`
-  ).bind(satDate).first());
+  /* IS SATURDAY'S MONEY FINISHED? (MB1)
+     This was a raw `amount_due - verified_amount` sum, which knew about none of the decisions a
+     person had already made: not the amount frozen at approval, not a write-off, not cash
+     recorded received without re-typing the figure, and not the day review being confirmed. So
+     CLOSE OUT THE MONEY stayed on the screen whatever Lyle did — the "closeout keeps showing
+     after confirming" report. One shared derivation answers it now, for every money surface. */
+  const satMoneyP = quiet(dayMoneyOpen(db, satDate));
   const receiptsP = quiet(deliveryStatesForDate(db, satDate));
 
   /* WHOSE PHONE WILL NOT WORK TOMORROW (5.0H.62).
@@ -831,11 +827,9 @@ export const onRequestGet = handler(async (context) => {
 
   const satRoutes = await satRoutesP;
 
-  /* What is still out on the day. `payment_status` is keyed by route stop, not
-     by order, and a stop with no row has simply not been paid yet — so the
-     LEFT JOIN and the COALESCE are both load-bearing. Tips are not money owed
-     and are not in this sum; they never were HSF revenue. */
-  const satOwed = await satOwedP;
+  /* What is still out on the day, and whether anything is left to do about it. Tips are never
+     in this figure; they were never HSF revenue. */
+  const satMoney = await satMoneyP;
 
   const sOrders = Number((satOrders && satOrders.n) || 0);
   const sCents = Number((satOrders && satOrders.cents) || 0);
@@ -844,7 +838,11 @@ export const onRequestGet = handler(async (context) => {
   const sApproved = Number((satRoutes && satRoutes.approved) || 0);
   const sStops = Number((satRoutes && satRoutes.stops) || 0);
   const sDone = Number((satRoutes && satRoutes.done) || 0);
-  const sOwed = Number((satOwed && satOwed.owed) || 0);
+  const sMoney = satMoney || null;
+  /* Known open money, for the screens that print a figure. Deliveries whose collection
+     nobody recorded are counted, never priced. */
+  const sOwed = Number((sMoney && sMoney.known_open_cents) || 0);
+  const sMoneyOpen = !!(sMoney && sMoney.open);
 
   /* THE SIX SHAPES A DAY CAN BE IN (5.0H.58, Phase 4).
 
@@ -871,9 +869,9 @@ export const onRequestGet = handler(async (context) => {
      screen that waits for the optimizer. */
   let stage, stageAction, stageLabel;
   if (sStops && sDone >= sStops && sRoutes && sApproved >= sRoutes) {
-    stage = sOwed > 0 ? 'CLOSE_MONEY' : 'DONE';
-    stageLabel = sOwed > 0 ? 'Everyone has been delivered' : 'Saturday is done';
-    stageAction = sOwed > 0 ? 'CLOSE OUT THE MONEY' : 'SEE SATURDAY';
+    stage = sMoneyOpen ? 'CLOSE_MONEY' : 'DONE';
+    stageLabel = sMoneyOpen ? 'Everyone has been delivered' : 'Saturday is done';
+    stageAction = sMoneyOpen ? 'CLOSE OUT THE MONEY' : 'SEE SATURDAY';
   } else if (sRoutes && sApproved >= sRoutes) {
     stage = 'WITH_DRIVERS';
     stageLabel = "Saturday is on the drivers' phones";
@@ -1329,6 +1327,11 @@ export const onRequestGet = handler(async (context) => {
     stops_done: sDone,
     owed_cents: sOwed,
     owed_display: '$' + (sOwed / 100).toFixed(2),
+    /* The same answer in words, and what kind of open money it is (MB1). */
+    money_open: sMoneyOpen,
+    money_says: sMoney ? openMoneyWords(sMoney) : null,
+    money_settled: !!(sMoney && sMoney.settled),
+    money_unknown_deliveries: Number((sMoney && sMoney.unknown_collection_deliveries) || 0),
     /* Null when the day has not started or is already finished. */
     live_progress: live,
     /* WHAT EACH DRIVER IS DOING, IN ONE ROW EACH (5.0H.58, Phase 4).

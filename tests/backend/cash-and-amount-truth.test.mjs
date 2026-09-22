@@ -89,8 +89,13 @@ const stopOf = (o) => (stops.find((s) => s.order_id === o) || {}).stop_id;
 const finalized = (o) => Number(sql(`SELECT finalized_amount_cents FROM route_stops WHERE id = ${lit(stopOf(o))}`));
 const event = (o, type, payload) => call('/api/driver/events', { token: TOKEN, body: { event_id: randomUUID(),
   route_stop_id: stopOf(o), event_type: type, payload, client_created_at: new Date().toISOString() } });
+/* WHAT THE DRIVER IS HOLDING. Since MB1 the ledger keeps going after the business counts the
+   money in — a settled driver row is followed by an owner row for the same cash, waiting to be
+   deposited — so these assertions say which link they mean rather than reading the whole chain. */
 const custody = (o) => sql(`SELECT status || ':' || amount_source || ':' || amount_cents FROM cash_custody
-  WHERE route_stop_id = ${lit(stopOf(o))} ORDER BY created_at`).split('\n').filter(Boolean);
+  WHERE route_stop_id = ${lit(stopOf(o))} AND held_by_kind = 'DRIVER' ORDER BY created_at`).split('\n').filter(Boolean);
+const inTheHouse = (o) => sql(`SELECT status || ':' || amount_cents FROM cash_custody
+  WHERE route_stop_id = ${lit(stopOf(o))} AND held_by_kind = 'OWNER' ORDER BY created_at`).split('\n').filter(Boolean);
 
 const dueA = finalized(A), dueE = finalized(E);
 ok('the mixed order has a real frozen amount', dueE > dueA, { dueA, dueE });
@@ -132,6 +137,7 @@ console.log('\n== the business records A received ==');
 const rec = await call('/api/operator/money', { body: { route_stop_id: stopOf(A), action: 'CASH_RECEIVED' } });
 eq('recorded', rec.status, 200);
 eq('A: no longer with the driver', custody(A), ['SETTLED:VERIFIED:' + dueA]);
+eq('A: and the cash is now in the house, waiting to be deposited (MB1)', inTheHouse(A), ['OPEN:' + dueA]);
 
 console.log('\n== FINISH DAY ==');
 const closedAt = new Date().toISOString();

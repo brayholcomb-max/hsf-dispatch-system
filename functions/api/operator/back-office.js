@@ -318,17 +318,22 @@ export const onRequestPost = handler(async (context) => {
       const id = newId('csh');
       await db.batch([
         db.prepare(
-          `INSERT INTO cash_custody (id, amount_cents, instrument, revenue_entry_id,
-             route_stop_id, order_id, held_by_kind, held_by_identity, handed_over_at,
-             received_by, source, status, supersedes_id, notes, data_mode, entered_by,
-             created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?, 'MANUAL_CONFIRMED', ?, ?, ?, 'PRODUCTION', ?, ?, ?)`
-        ).bind(id, row.amount_cents, row.instrument, row.revenue_entry_id,
-          row.route_stop_id, row.order_id, toKind,
+          /* THE MONEY KEEPS ITS PROVENANCE WHEN IT MOVES (MB1). `expected_cents` and
+             `amount_source` were left off, so a row a driver had COUNTED became a row with no
+             source the moment it was handed over — and an absent source is read as unverified
+             (cashOutstanding), which is exactly the laundering 0062 exists to prevent. */
+          `INSERT INTO cash_custody (id, amount_cents, expected_cents, amount_source, instrument,
+             revenue_entry_id, route_stop_id, order_id, held_by_kind, held_by_identity,
+             handed_over_at, received_by, source, status, supersedes_id, notes, data_mode,
+             entered_by, created_at, updated_at, deposited_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'MANUAL_CONFIRMED', ?, ?, ?, 'PRODUCTION', ?, ?, ?, ?)`
+        ).bind(id, row.amount_cents, row.expected_cents, row.amount_source, row.instrument,
+          row.revenue_entry_id, row.route_stop_id, row.order_id, toKind,
           toKind === 'OWNER' ? who : null,
           String(k.at || '').trim() || ts, who,
           toKind === 'DEPOSITED' ? 'SETTLED' : 'OPEN',
-          row.id, String(k.notes || '').trim() || null, who, ts, ts),
+          row.id, String(k.notes || '').trim() || null, who, ts, ts,
+          toKind === 'DEPOSITED' ? (String(k.at || '').trim() || ts) : null),
         db.prepare(`UPDATE cash_custody SET status = 'SETTLED', updated_at = ? WHERE id = ?`)
           .bind(ts, row.id)
       ]);

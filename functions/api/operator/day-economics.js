@@ -268,10 +268,17 @@ export const onRequestGet = handler(async (context) => {
     const evs = measuredByDriver.get(row.driver_id) || [];
     /* First thing recorded to last thing recorded. Deliberately crude: it is a
        measured elapsed span, not a timesheet, and it is labelled as such. */
-    const measuredMinutes = evs.length >= 2
+    /* A SPAN TOO SHORT TO BE A DAY IS NOT A DAY (MB1). Two load events a second apart gave 0
+       minutes, which became a $0 wage, which made "after wages" report the whole day's revenue
+       as if the labour were free. The pay ledger has refused sub-15-minute days since 5.0H.75
+       (back-office.mjs MIN_CREDIBLE_MINUTES); this screen now refuses them too, and says it
+       does not know rather than saying zero. */
+    const MIN_CREDIBLE_MINUTES = 15;
+    const rawMinutes = evs.length >= 2
       ? Math.max(0, Math.round(
           (Date.parse(evs[evs.length - 1].created_at) - Date.parse(evs[0].created_at)) / 60000))
       : null;
+    const measuredMinutes = rawMinutes === null || rawMinutes < MIN_CREDIBLE_MINUTES ? null : rawMinutes;
 
     const wageCents = measuredMinutes === null ? null
       : Math.round((measuredMinutes / 60) * LABOR_RATE_CENTS_PER_HOUR);
