@@ -276,25 +276,33 @@ async function recycleServer(why) {
 async function runSuiteSupervised(name, file, category, timeoutMs) {
   const isBrowser = category === 'browser' || category === 'mobile';
 
-  if (isBrowser) {
-    /* Anything still alive here belongs to a suite that has already finished. */
-    sweepOrphanBrowsers('before ' + name);
-
-    if (suitesOnThisServer >= SERVER_SUITE_LIFE) {
-      console.log('   ⟲ replacing the dev server after ' + suitesOnThisServer + ' suites');
-      await recycleServer('bounded life before ' + name);
-    }
-
-    const freeMb = freeMemoryMb();
-    if (freeMb !== null && freeMb < LOW_MEMORY_MB) {
-      /* Say it in the record. A round that ran thin is worth knowing about even when it passes. */
-      memoryNotes.push({ before: name, free_mb: freeMb });
-      console.log('   ⟲ ' + freeMb + ' MB free before ' + name + ' — reclaiming');
-      await recycleServer('low memory before ' + name);
-      const after = freeMemoryMb();
-      if (after !== null) console.log('   ⟲ ' + after + ' MB free after reclaiming');
-    }
+  /* EVERY SUITE, NOT ONLY THE BROWSER ONES.
+   *
+   * The first cut of this guarded the browser phase alone, on the reasoning that browsers are
+   * what eat a machine. The very next round died in the BACKEND phase instead — one dev server,
+   * a hundred and nineteen suites in, killed at `one-obligation-one-card`, a hundred and
+   * forty-seven suites never run and not a single reclaim fired, because none of them were
+   * eligible. Most backend suites drive the same server the browser ones do. The server's
+   * bounded life and the memory check belong to the round, not to a category. */
+  if (suitesOnThisServer >= SERVER_SUITE_LIFE) {
+    console.log('   ⟲ replacing the dev server after ' + suitesOnThisServer + ' suites');
+    if (isBrowser) sweepOrphanBrowsers('server recycle before ' + name);
+    await recycleServer('bounded life before ' + name);
   }
+
+  const freeMb = freeMemoryMb();
+  if (freeMb !== null && freeMb < LOW_MEMORY_MB) {
+    /* Say it in the record. A round that ran thin is worth knowing about even when it passes. */
+    memoryNotes.push({ before: name, free_mb: freeMb });
+    console.log('   ⟲ ' + freeMb + ' MB free before ' + name + ' — reclaiming');
+    sweepOrphanBrowsers('low memory before ' + name);
+    await recycleServer('low memory before ' + name);
+    const after = freeMemoryMb();
+    if (after !== null) console.log('   ⟲ ' + after + ' MB free after reclaiming');
+  }
+
+  /* An orphaned browser only exists after a browser suite, so this stays where it is. */
+  if (isBrowser) sweepOrphanBrowsers('before ' + name);
 
   await ensureServer(serverState, PORT, 'before ' + name);
   suitesOnThisServer += 1;
