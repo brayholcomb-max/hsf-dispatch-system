@@ -178,7 +178,11 @@ await wait(1500);
   ok('COPY puts the real message on the clipboard',
      /High School Firewood/.test(copied) && /Jeffreyzz/.test(copied), copied.slice(0, 200));
   ok('  the same words the server prepared, not a placeholder',
-     /alright/i.test(copied) && /come fix it/i.test(copied), copied.slice(0, 200));
+     /how everything went/i.test(copied) && /come fix it/i.test(copied), copied.slice(0, 200));
+  /* CL1.1: the first message is a check on the delivery. The review conversation is separate,
+     and it starts with a question, not a link. */
+  ok('  and it mentions no review and carries no link',
+     !/review|g\.page/i.test(copied), copied.slice(0, 200));
 }
 
 /* COPYING IS NOT SENDING. */
@@ -216,15 +220,19 @@ ok('the row leaves the queue once it is done',
     document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
   await waitFor(`document.querySelector('[data-act="review-copy"]')`, 20000);
   await js(`window.__copied=[]`);
-  const has = await js(`!!document.querySelector('[data-act="review-copy"]')`);
+  /* CL1.1: the order sheet no longer copies a review request in one tap, because the link is no
+     longer the first thing a customer receives. It opens the conversation at the step this
+     customer is at, and the first step is the question. */
+  const has = await js(`!!document.querySelector('[data-act="review-step"]')`);
   if (has) {
-    await js(`document.querySelector('[data-act="review-copy"]').click()`);
-    await wait(1500);
-    const copied = await js(`(window.__copied||[])[0]||''`);
-    ok('COPY REVIEW REQUEST copies too — it used to call a helper that did not exist',
-       /g\.page/.test(copied), copied.slice(0, 160));
+    await js(`document.querySelector('[data-act="review-step"]').click()`);
+    await wait(1800);
+    const sheetText = await js(`(document.getElementById('sheetBody')||{}).innerText||''`);
+    ok('the review step opens at the question, and hands over no link',
+       /willing to leave us an honest Google review/.test(sheetText) && !/g\.page/.test(sheetText),
+       sheetText.slice(0, 200));
   } else {
-    ok('COPY REVIEW REQUEST copies too', false, 'the button was not on the sheet');
+    ok('the review step is on the order sheet', false, 'the button was not on the sheet');
   }
 }
 

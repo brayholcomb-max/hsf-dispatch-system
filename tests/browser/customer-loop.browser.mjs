@@ -87,11 +87,13 @@ ok('a delivered customer is owed a check-in, with the text written', !!(f && f.e
 {
   const txt = (f && f.text) || '';
   const intro = /this is High School Firewood\./.test(txt) || /this is \w+ with High School Firewood\./.test(txt);
-  const signoff = (txt.match(/—\s*(.+)$/) || [])[1] || '';
+  /* CL1.1: the sign-off lost its em dash (owner rule covers sign-offs too). */
+  const signoff = (txt.match(/\nThanks,\n(.+)$/) || [])[1] || '';
   ok('  it is introduced by one canonical identity', intro, txt.slice(0, 80));
   ok('  and signed by the same one, never a different name',
-    /High School Firewood/.test(signoff) || txt.indexOf('this is ' + signoff.trim() + ' with') !== -1,
+    !!signoff && (/High School Firewood/.test(signoff) || txt.indexOf('this is ' + signoff.trim() + ' with') !== -1),
     { signoff, intro: txt.slice(0, 60) });
+  ok('  with no em dash anywhere in it', !/—/.test(txt), txt.slice(-60));
 }
 
 await call('/api/operator/comms', { body: { order_id: HAPPY, type: 'FOLLOW_UP_SENT', confirm_sent: true } });
@@ -99,18 +101,19 @@ const sent = await followUp(HAPPY);
 ok('once it is sent it stops being asked for', sent && !sent.eligible && sent.blocker === 'ALREADY_SENT', sent && sent.blocker);
 
 const allGood = await call('/api/operator/comms', { body: { order_id: HAPPY, outcome: 'ALL_GOOD' } });
-ok('"everything was fine" settles the check-in and offers the review ask',
-  allGood.data && allGood.data.settles_follow_up === true && !!(allGood.data.review_request || {}).text,
+/* CL1.1: what an answer unlocks is the QUESTION, not the link. */
+ok('"everything was fine" settles the check-in and offers the review question',
+  allGood.data && allGood.data.settles_follow_up === true && !!(allGood.data.review_next || {}).text,
   allGood.data && Object.keys(allGood.data));
-ok('  and the ask never mentions stars or a driver',
-  !/star|driver/i.test(((allGood.data.review_request || {}).text) || 'x'),
-  ((allGood.data.review_request || {}).text || '').slice(0, 90));
+ok('  and the question never mentions stars, a driver, or a link',
+  !/star|driver|g\.page/i.test(((allGood.data.review_next || {}).text) || 'x'),
+  ((allGood.data.review_next || {}).text || '').slice(0, 110));
 
 /* A customer who never replied is offered it just the same. */
 await call('/api/operator/comms', { body: { order_id: UNHAPPY, type: 'FOLLOW_UP_SENT', confirm_sent: true } });
 const noReply = await call('/api/operator/comms', { body: { order_id: UNHAPPY, outcome: 'NO_REPLY' } });
-ok('a customer who said nothing is offered the same ask (no review gating)',
-  !!(noReply.data && (noReply.data.review_request || {}).text), noReply.data && noReply.data.review_blocked_because);
+ok('a customer who said nothing is offered the same question (no review gating)',
+  !!(noReply.data && (noReply.data.review_next || {}).text), noReply.data && noReply.data.review_stage);
 
 /* One customer has been texted and nobody has recorded what they said: that is the state the
    queue offers the three answers for. */
@@ -121,9 +124,9 @@ const problem = await call('/api/operator/comms', { body: { order_id: UNHAPPY, o
   note: 'The stacking was not finished.' } });
 const RECOVERY = problem.data && problem.data.service_recovery_id;
 ok('a reported problem opens one precise case', !!RECOVERY && problem.data.created === true, problem.data);
-const blocked = (await call('/api/operator/orders/' + UNHAPPY)).data.review_request;
-ok('  and the review ask waits while HSF owes them something',
-  blocked && blocked.eligible === false && blocked.blocker === 'OPEN_SERVICE_ISSUE', blocked && blocked.blockers);
+const blocked = (await call('/api/operator/orders/' + UNHAPPY)).data.review_consent;
+ok('  and the review question waits while HSF owes them something',
+  blocked && blocked.stage === 'ISSUE_OPEN' && !blocked.text, blocked && blocked.stage);
 
 /* ------------------------------------------------------------ the screens */
 const launch = async (identity) => {
@@ -210,9 +213,15 @@ if (queueOpen) {
       return m ? m.textContent : '';})()`);
     ok('    the message itself asks for no stars, no driver and no particular content',
       msg.length > 40 && !/star|rating|mention|driver/i.test(msg) && /honest/.test(msg), msg.slice(0, 160));
-    ok('    and the sheet states the policy it is following',
-      /never asks for a rating/i.test(rt) && /never picks who to ask by how they felt/i.test(rt), rt.slice(0, 200));
-    ok('    it is offered, never forced', /Not now is fine/.test(rt), rt.slice(-120));
+    ok('    and the first step hands over no link (CL1.1)', !/g\.page|http/i.test(msg), msg.slice(0, 160));
+    /* CL1.1: the policy paragraph left Lyle's screen for the code and the SOP, and the sheet
+       shows the ONE next step instead. What it must still say is what this message is and what
+       happens after it. */
+    ok('    the sheet says what this step is, without a policy lecture',
+      /The link goes out after they say yes/.test(rt) &&
+      !/never asks for a rating|never picks who to ask/i.test(rt), rt.slice(-160));
+    ok('    and it offers one message and one confirmation, nothing else',
+      /COPY THE TEXT/.test(rt) && /I SENT IT/.test(rt), rt.slice(-160));
     await fitsAll(lyle, 'review-ask');
   }
   await lyle.eval(`(function(){var b=document.querySelector('[data-act="sheet-close"],#sheetClose'); if(b)b.click(); return 1;})()`);
@@ -236,8 +245,9 @@ if (recOpen) {
   await lyle.eval(`(function(){var s=document.getElementById('recResolution'); s.value='RESOLVED_WITH_CUSTOMER';
     document.querySelector('[data-act="recovery-resolve"]').click(); return 1;})()`);
   await wait(2500);
-  const after = (await call('/api/operator/orders/' + UNHAPPY)).data.review_request;
-  ok('settling it lets that customer be asked again (B)', after && after.eligible === true, after && after.blockers);
+  const after = (await call('/api/operator/orders/' + UNHAPPY)).data.review_consent;
+  ok('settling it lets that customer be asked again (B)',
+    after && after.stage === 'ASK_PERMISSION', after && after.stage);
   await lyle.screenshot('cl1-recovery-settled-390');
 }
 lyle.close();

@@ -112,20 +112,20 @@ if (opened) {
      /Delivered by/i.test(t) && /ZZ Attr Driver/.test(t), t.slice(0, 400));
   ok('  with when', /(AM|PM)/.test(t), t.slice(0, 400));
   ok('  and the review ask is right there, not in settings',
-     await js(`!!document.querySelector('[data-act="review-copy"]')`));
+     await js(`!!document.querySelector('[data-act="review-step"]')`));
 
   /* THE POINT OF THE WHOLE ITEM. The first build put this answer at the BOTTOM of the sheet,
      under fifteen editable fields — which is the owner's original complaint with extra
      scrolling. It has to come BEFORE the form he would have to scroll past. */
   ok('  and it is above the editing, not buried under it',
      await js(`(function(){
-       var b=document.querySelector('[data-act="review-copy"]');
+       var b=document.querySelector('[data-act="review-step"]');
        var n=document.getElementById('o_name');
        if(!b||!n) return false;
        return !!(b.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING);
      })()`));
   ok('  and visible without scrolling the sheet', await js(`(function(){
-       var b=document.querySelector('[data-act="review-copy"]');
+       var b=document.querySelector('[data-act="review-step"]');
        var s=document.querySelector('#opSheet, .sheet-backdrop');
        if(!b||!s) return false;
        return b.getBoundingClientRect().top < window.innerHeight;
@@ -136,7 +136,7 @@ if (opened) {
     const L = await js(`(function(){var s=document.querySelector('#opSheet, .sheet-backdrop');
       return {sw:document.documentElement.scrollWidth,vw:document.documentElement.clientWidth};})()`);
     ok(w + 'px: no horizontal scroll', L.sw <= L.vw + 1, L);
-    await js(`(function(){var b=document.querySelector('[data-act="review-copy"]');if(b)b.scrollIntoView({block:'center'});return 1;})()`);
+    await js(`(function(){var b=document.querySelector('[data-act="review-step"]');if(b)b.scrollIntoView({block:'center'});return 1;})()`);
     await chrome.screenshot('delivered-by-' + w);
   }
   await chrome.setViewport(390, 844);
@@ -147,11 +147,11 @@ if (opened) {
     /* The sheet's action bar is sticky, so content passes UNDER it — which is right, as long as
        the review button can still be scrolled out from behind it. At 200% text the bar is at its
        tallest and this is where that would fail. */
-    await js(`(function(){var b=document.querySelector('[data-act="review-copy"]');
+    await js(`(function(){var b=document.querySelector('[data-act="review-step"]');
       if(b)b.scrollIntoView({block:'center'});return 1;})()`);
     await wait(500);
     const clear = await js(`(function(){
-      var b=document.querySelector('[data-act="review-copy"]');
+      var b=document.querySelector('[data-act="review-step"]');
       var bar=document.querySelector('.sheet-actions');
       if(!b||!bar) return null;
       var r=b.getBoundingClientRect(), a=bar.getBoundingClientRect();
