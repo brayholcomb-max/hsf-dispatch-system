@@ -132,5 +132,24 @@ console.log('\n== the badge counts decisions, not what fitted on the screen ==')
      !/action_count[^\n]*shown\.length/.test(SRC), { badgeAt, shownAt });
 }
 
+/* WHAT MAY NEVER BE CUT (CL1).
+ *
+ * The cap is sound about severity, but some cards are not about severity at all: they are the
+ * ones the screen exists for. A busy week pushed the day-after review past the forty-card cap in
+ * a gate round, and with it went the only way into that Saturday's money. The set is small and
+ * every member is bounded — promises by the day's stops, reviews by the thirty-day catch-up
+ * window — so this cannot become "nothing is ever cut". */
+{
+  const m = SRC.match(/const NEVER_CUT = new Set\(\[([\s\S]*?)\]\)/);
+  const members = m ? (m[1].match(/'([A-Z_]+)'/g) || []).map((x) => x.replace(/'/g, '')) : [];
+  ok('the day-after review can never be cut off the bottom of TODAY',
+     members.includes('OBLIGATION_DAY_REVIEW'), members);
+  ok('  and the promise-at-risk card still cannot either',
+     members.includes('PROMISE_AT_RISK'), members);
+  ok('  the set stays small enough to mean something', members.length <= 10, members.length);
+  ok('  and every rescue is still bounded by a limit',
+     /RESCUE_LIMIT\s*=\s*\d+/.test(SRC) && /\.slice\(0, RESCUE_LIMIT\)/.test(SRC), null);
+}
+
 console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');
 process.exit(failures ? 1 : 0);

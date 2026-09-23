@@ -1158,7 +1158,13 @@ export const onRequestGet = handler(async (context) => {
     'SERVICE_RECOVERY_DUE',
     /* A customer's promise at risk on the day itself is bounded by the day's stops and is the
        one thing TODAY exists to show early (OCP1). */
-    'PROMISE_AT_RISK'
+    'PROMISE_AT_RISK',
+    /* THE DAY-AFTER REVIEW IS NOT AN OPTIONAL CARD (CL1). The owner finished a Saturday, opened
+       this screen on Sunday morning looking for exactly this, and found nothing — which is why
+       the card exists at all. It was still subject to the forty-card cap, so a busy week could
+       push a Saturday's review off the screen and the money for that day with it. Bounded by the
+       thirty-day catch-up window, so this cannot grow without limit. */
+    'OBLIGATION_DAY_REVIEW'
   ]);
   const RESCUE_LIMIT = 8;
   const actionableShown = actionable.slice(0, LIMIT);
