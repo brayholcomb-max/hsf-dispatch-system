@@ -28,6 +28,22 @@ const minutesBetween = (a, b) => {
   return Number.isFinite(ms) ? Math.round((ms / 60000) * 10) / 10 : null;
 };
 
+/* THE PLAN'S OWN CLOCK. The frozen baseline stores times the way the planner prints them —
+   "8:00 AM", not an instant — so `Date.parse` returns NaN for every one of them. Reading them
+   with the wrong parser would quietly produce null and leave the prediction missing all over
+   again, which is the defect this was meant to close. */
+const planClockMinutes = (words) => {
+  const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(String(words || '').trim());
+  if (!m) return null;
+  let h = Number(m[1]) % 12;
+  if (/pm/i.test(m[3])) h += 12;
+  return h * 60 + Number(m[2]);
+};
+const planMinutesBetween = (a, b) => {
+  const s = planClockMinutes(a), e = planClockMinutes(b);
+  return (s === null || e === null || e < s) ? null : e - s;
+};
+
 async function cutoverAt(db) {
   const r = await db.prepare(
     `SELECT cutover_at FROM go_live_cutover ORDER BY cutover_at DESC LIMIT 1`).first();
@@ -107,8 +123,21 @@ export async function deriveDay(db, date, { onlyRouteId = null } = {}) {
   const assumptions = defaultAssumptions();
   const written = [];
 
+  /* THE PLAN THIS DAY WAS APPROVED AGAINST (LC1, 2026-09-23).
+   *
+   * Two of the three metrics recorded an observation with no prediction beside it. The service
+   * time HSF assumed is compared with the service time it got; the load and the shift were only
+   * ever counted. So the one question a learning layer exists to answer — is HSF's picture of a
+   * Saturday right — could not be asked about either of them, and the screen showed a planned
+   * figure of 0, which reads as "we predicted nothing" rather than "we did not look".
+   *
+   * The prediction was already there. `planned_schedule_json` is frozen at approval precisely so
+   * a day cannot quietly rewrite its own plan to match what happened (day-commit.mjs), and it
+   * carries the paid minutes and each load segment. Nothing new is measured here and nothing is
+   * applied; the observation simply stops throwing away half of itself. */
   const { results: routes = [] } = await db.prepare(
-    `SELECT id, driver_id, status, route_date, COALESCE(data_mode,'PRODUCTION') AS data_mode
+    `SELECT id, driver_id, status, route_date, planned_schedule_json,
+            COALESCE(data_mode,'PRODUCTION') AS data_mode
        FROM routes WHERE route_date = ?`).bind(date).all();
   if (!routes.length) return written;
 
@@ -116,6 +145,25 @@ export async function deriveDay(db, date, { onlyRouteId = null } = {}) {
     /* A day-close derives its OWN route. A date-level backfill still sweeps
        every route, which is safe now that a pending fact writes nothing. */
     if (onlyRouteId && route.id !== onlyRouteId) continue;
+
+    /* The frozen plan, if this day was ever approved. A draft has none, and then the metrics
+       below carry no prediction — which is the truth, and different from predicting zero. */
+    let plan = null;
+    try { plan = route.planned_schedule_json ? JSON.parse(route.planned_schedule_json) : null; }
+    catch { plan = null; }
+    const plannedLoadMinutes = (loadIndex) => {
+      const segs = (plan && Array.isArray(plan.load_segments)) ? plan.load_segments : null;
+      if (!segs) return null;
+      /* `segment` is 1-based in the baseline, matching load_index on the events. */
+      const seg = segs.find((s) => Number(s.segment) === Number(loadIndex)) || null;
+      const m = seg ? planMinutesBetween(seg.loading_starts, seg.leaves_barn) : null;
+      return Number.isFinite(m) && m >= 0 ? m : null;
+    };
+    const plannedShiftMinutes = () => {
+      const m = plan ? Number(plan.paid_minutes) : NaN;
+      return Number.isFinite(m) && m > 0 ? m : null;
+    };
+
     /* ---- SERVICE: parked in the driveway to finished in the driveway ---- */
     const { results: stops = [] } = await db.prepare(
       `SELECT s.id, s.order_id, s.status, s.standards_rev, s.operational_snapshot_json,
@@ -198,7 +246,7 @@ export async function deriveDay(db, date, { onlyRouteId = null } = {}) {
         driver_id: route.driver_id, route_id: route.id, load_index: loadIndex,
         delivery_date: date,
         observed_value: Number.isFinite(value) ? value : -1,
-        planned_value: null, environment,
+        planned_value: plannedLoadMinutes(loadIndex), environment,
         quality: verdict.quality, quality_reason: verdict.reason,
         source_event_ids: evs.map((e) => e.id),
         observed_at: at('LOAD_CONFIRMED') || nowIso()
@@ -257,7 +305,7 @@ export async function deriveDay(db, date, { onlyRouteId = null } = {}) {
         metric: 'SHIFT_MINUTES', subject: 'DAY',
         driver_id: route.driver_id, route_id: route.id, delivery_date: date,
         observed_value: Number.isFinite(shift) ? shift : -1,
-        planned_value: null, environment,
+        planned_value: plannedShiftMinutes(), environment,
         quality: verdict.quality, quality_reason: verdict.reason,
         source_event_ids: [firstStart.id].filter(Boolean),
         observed_at: endAt || firstStart.created_at

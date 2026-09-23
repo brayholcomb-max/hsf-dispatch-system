@@ -177,7 +177,7 @@ async function deriveDesired(db, { today, now }) {
   const [obls, avail, repairs, dropped, recovery, cash, staffingFails, outreach] = await Promise.all([
     q(`SELECT id, type, entity_type, entity_id, urgency, summary, created_at FROM operator_obligations
         WHERE completed_at IS NULL`),
-    q(`SELECT a.driver_id, a.delivery_date, a.response, a.updated_at, a.created_at, d.display_name
+    q(`SELECT a.driver_id, a.delivery_date, a.response, a.source, a.updated_at, a.created_at, d.display_name
          FROM driver_availability a LEFT JOIN drivers d ON d.id = a.driver_id
         WHERE COALESCE(a.updated_at, a.created_at) >= ? AND a.delivery_date >= ?`, since, today),
     q(`SELECT id, delivery_date, trigger_kind, finished_at, started_at FROM repair_attempts
@@ -258,11 +258,16 @@ async function deriveDesired(db, { today, now }) {
     const at = a.updated_at || a.created_at;
     const who = String(a.display_name || 'A driver').split(' ')[0];
     const says = String(a.response || '').toUpperCase();
+    /* WHO PUT IT THERE (LC1). An answer somebody had to chase and an answer that arrived on its
+       own are different news, and the feed said the same sentence for both. Now that a driver can
+       update himself, "he told us" is worth the three words it costs — it is the difference
+       between a roster Bray is maintaining and one that is maintaining itself. */
+    const himself = String(a.source || '') === 'DRIVER_APP' ? ', himself' : '';
     info.push({ source: 'AVAILABILITY', event_type: 'DRIVER_AVAILABILITY_CHANGED',
       severity: says === 'NO' ? 'ATTENTION' : 'INFO', subject_type: 'driver', subject_id: a.driver_id,
       delivery_date: a.delivery_date, owner: ownerFor('OBLIGATION_DAY_STAFFING'), open_screen: 'day:' + a.delivery_date,
       summary: who + (says === 'YES' ? ' can drive ' : says === 'NO' ? ' cannot drive ' : ' said ' + (says || 'something') + ' for ') +
-        shortDay(a.delivery_date),
+        shortDay(a.delivery_date) + himself,
       occurred_at: at, state_key: 'AVAIL:' + a.driver_id + ':' + a.delivery_date,
       dedupe_key: 'AVAIL:' + a.driver_id + ':' + a.delivery_date + ':' + says + ':' + at });
   }
