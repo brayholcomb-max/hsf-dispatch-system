@@ -78,25 +78,34 @@ export function defaultAssumptions(overrides = {}) {
     dayEarliestStartMin: 8 * 60,
     dayLatestReturnMin: 19 * 60,
     fairnessSpreadToleranceHours: 1.5,
-    /* SPREADING THE WORK IS NOT A BUSINESS GOAL — AND THIS IS WHERE IT IS DECIDED (LC1, 2026-09-23).
+    /* A DECISION THAT WAS RECORDED IN A FILE THAT DOES NOT RUN (found in LC1, 2026-09-23).
      *
-     * The owner settled this in 5.0H.48B, Part 13, and the decision was written down: the long
-     * comment in vendor/domain/assumptions.ts explains why HSF does not split a Saturday across
-     * more teenagers so everybody gets a shift, and sets the penalty to 0.
+     * READ THIS BEFORE CHANGING THE NUMBER BELOW.
      *
-     * It was set to 0 in a file that does not run. The vendored optimizer imports Assumptions with
-     * `import type` only, so that copy is a type declaration and nothing reads its values. Every
-     * live plan is built from THIS object, and this object still charged $9 an hour against any
-     * day where one driver's hours differed from another's by more than ninety minutes. So the
-     * objective the owner retired has been shaping real routes ever since — quietly paying to even
-     * out shifts on a day that should have been solved for the cheapest way to keep every promise.
+     * The owner settled this in 5.0H.48B, Part 13, and the decision was written down at length:
+     * the twenty-line comment in vendor/domain/assumptions.ts explains that HSF does not split a
+     * Saturday across more teenagers so everybody gets a shift, and sets the penalty to 0.
      *
-     * Retired here, where it actually binds. The tolerance above is kept, as the other file says,
-     * so the term can be reinstated with one number if the owner ever decides a balanced day is
-     * worth paying for. `minimumShiftMinutes` below is NOT fairness and is unchanged: calling a
-     * teenager out to the barn for seventy minutes wastes their morning whichever way the work is
-     * divided. */
-    fairnessPenaltyPerHour: 0,
+     * That file is imported with `import type` only. Nothing reads its values, so the decision has
+     * never taken effect. Every live plan is built from THIS object, which still charges $9 an
+     * hour against any day where one driver's hours differ from another's by more than ninety
+     * minutes — so HSF has been paying to even out shifts on days it decided not to care about
+     * evening out.
+     *
+     * WHY IT IS STILL 9. Setting it to 0 is one character and it is very probably right. It is
+     * also a change to the shape of every plan the business makes, and it showed that immediately:
+     * `browser/operator-repair` went 35/0 to 26/1, because its fixture's two-driver repaired day
+     * was being produced by this penalty rather than by the work. The product was correct in both
+     * runs — a repair now consolidates onto one driver, nothing goes unserved — but the suite's
+     * precondition ("a second driver is on the repaired day", which it needs in order to withdraw
+     * one) no longer holds, and two attempts to re-establish it from the work rather than from the
+     * objective did not hold either.
+     *
+     * So it does not ride along inside a pass about driver availability. It needs its own slice,
+     * with that fixture rebuilt so the scenario stands on the work. `tests/backend/
+     * logistics-objective.test.mjs` pins this discrepancy so it cannot be forgotten, and flipping
+     * that test is the first step of the slice that fixes it. */
+    fairnessPenaltyPerHour: 9,
     preferenceValuePerHour: { STRONGLY_PREFERRED: -4, PREFERRED: -2, NORMAL: 0, USE_LESS: 5 },
     softWindowPenaltyPerMinute: 0.05,
     unassignedOrderPenalty: 400,

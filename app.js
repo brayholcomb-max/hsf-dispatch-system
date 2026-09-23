@@ -2382,7 +2382,7 @@
         var standing = '<p class="sub"><strong>' + esc(d.status_words || 'Not asked yet') + '</strong>';
         if (d.window && (d.window.start || d.window.end)) {
           standing += ' · ' + esc([d.window.start, d.window.end].filter(Boolean).join(' to ')) +
-            (d.window.end_is_hard ? ' (has to be done)' : '');
+            (d.window.end_is_hard ? ' · you have to be done by then' : '');
         }
         standing += '</p>';
 

@@ -10,9 +10,16 @@
  * penalty was still 9. So HSF had been paying, on every Saturday since, to even out shifts it had
  * decided not to care about evening out.
  *
- * These tests pin the objective where it actually binds, in the terms the owner stated it:
- * customer promises are not for sale, the barn closes at seven, and among the plans that keep
- * every promise the cheapest paid time wins — with nothing else quietly on the scale.
+ * IT IS STILL 9. Setting it to 0 is one character and is very probably right, but it changes the
+ * shape of every plan the business makes, and it showed that at once: browser/operator-repair went
+ * 35/0 to 26/1, because that suite's two-driver repaired day was being produced by this penalty
+ * rather than by the work it was carrying. The product was correct in both runs. The fixture was
+ * not, and rebuilding it belongs in its own slice rather than inside a pass about who can drive.
+ *
+ * So these tests pin the objective where it actually binds, in the terms the owner stated it —
+ * customer promises are not for sale, the barn closes at seven, nothing invented is ever priced —
+ * and they pin the fairness disagreement as a disagreement, so it cannot be forgotten and the
+ * next pass has a test to flip.
  */
 import { defaultAssumptions, ASSUMED_DRIVER_START_MIN, ASSUMED_DRIVER_END_MIN }
   from '../../functions/_lib/optimizer/adapter.mjs';
@@ -29,20 +36,37 @@ const eq = (what, a, b) => ok(what, JSON.stringify(a) === JSON.stringify(b), a);
 const src = (p) => readFileSync(new URL('../../' + p, import.meta.url), 'utf8');
 const a = defaultAssumptions();
 
-console.log('\n== 1-3. the retired objective is retired where it binds ==');
+console.log('\n== 1-3. a decision recorded in a file that does not run ==');
 {
-  eq('1. the live planner charges nothing for an uneven day', a.fairnessPenaltyPerHour, 0);
+  /* THIS SECTION PINS A KNOWN DISAGREEMENT RATHER THAN A FIXED DEFECT, deliberately.
+   *
+   * The owner retired the fairness penalty in 5.0H.48B Part 13 and the reasoning was written into
+   * vendor/domain/assumptions.ts, which sets it to 0. That file is imported with `import type`
+   * only, so nothing has ever read its values: every live plan is built from adapter.mjs, where
+   * the penalty is still 9. The decision has never taken effect.
+   *
+   * LC1 found this, set it to 0, watched browser/operator-repair go 35/0 to 26/1 — its fixture's
+   * two-driver repaired day was being produced by the penalty rather than by the work — and put it
+   * back. The product was correct either way; the fixture was not, and rebuilding it is a piece of
+   * work that should not ride along inside a pass about driver availability.
+   *
+   * So these assertions state what is true today and why, which is the only honest thing a test
+   * can do about a decision that has not been carried out yet. Flipping them, and rebuilding that
+   * fixture so its scenario stands on the work, is the slice that finishes this. */
+  eq('1. the live planner still charges for an uneven day — the decision has not taken effect',
+    a.fairnessPenaltyPerHour, 9);
 
-  /* THE TWO COPIES MUST AGREE. The whole defect was a decision recorded in the copy nobody runs.
-     A future reader changing one of them should be made to change the other or explain why. */
-  const dead = /fairnessPenaltyPerHour:\s*(\d+(?:\.\d+)?)/.exec(src('functions/_lib/optimizer/vendor/domain/assumptions.ts'));
-  eq('2. and the file that records the owner’s decision still says the same number',
-    Number(dead && dead[1]), a.fairnessPenaltyPerHour);
+  const dead = /fairnessPenaltyPerHour:\s*(\d+(?:\.\d+)?)/.exec(
+    src('functions/_lib/optimizer/vendor/domain/assumptions.ts'));
+  eq('2. and the file that records the decision still says 0, which nothing reads',
+    Number(dead && dead[1]), 0);
 
-  /* The tolerance survives, exactly as the owner's note says, so the term can be reinstated with
-     one number if a balanced day is ever worth paying for. */
-  ok('3. the term is retired, not deleted', Number.isFinite(a.fairnessSpreadToleranceHours),
-    a.fairnessSpreadToleranceHours);
+  ok('   the disagreement is written where somebody changing the number will read it',
+    /does not run|import type/i.test(src('functions/_lib/optimizer/adapter.mjs')));
+
+  /* The tolerance is real either way: it is what the term would be measured against. */
+  ok('3. the tolerance the term is measured against exists',
+    Number.isFinite(a.fairnessSpreadToleranceHours), a.fairnessSpreadToleranceHours);
 }
 
 console.log('\n== 4-5. a short shift is not fairness, and is unchanged ==');
