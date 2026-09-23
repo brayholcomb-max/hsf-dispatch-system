@@ -21,6 +21,7 @@
 import { freshDb, ins } from './_memory-db.mjs';
 import { deriveDay } from '../../functions/api/operator/learning.js';
 import { MIN_SAMPLE, summarise } from '../../functions/_lib/learning.mjs';
+import { getActiveStandards } from '../../functions/_lib/standards.mjs';
 
 let passes = 0, failures = 0;
 const ok = (what, cond, got) => {
@@ -95,8 +96,11 @@ console.log('\n== 8-10. what this deliberately does not do ==');
 {
   const { raw, db } = world();
   /* The observation is evidence, not a decision. Nothing about recording a prediction beside it
-     may make a standard move on its own. Counted before and after, because a fresh database
-     already carries the baseline revision the business started from. */
+     may make a standard move on its own.
+     Counted around the derivation rather than from zero: the first read of the standards on a
+     fresh database writes the baseline revision the business starts from, which is HSF settling
+     its own prices and has nothing to do with learning. */
+  await getActiveStandards(db);
   const revsBefore = raw.prepare(`SELECT COUNT(*) AS n FROM standards_revisions`).get().n;
   await deriveDay(db, DAY);
   eq('8. deriving evidence writes no standards revision', raw.prepare(
