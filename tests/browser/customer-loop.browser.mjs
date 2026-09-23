@@ -65,11 +65,16 @@ for (const o of [HAPPY, UNHAPPY, WAITING, ANSWERING]) {
   await event(o, 'PAYMENT', { method: 'CASH', verified_amount_cents: 29500 });
   await event(o, 'COMPLETE', {});
 }
-/* A check-in is owed the day AFTER a delivery, so the fixture day is moved to yesterday — real
-   yesterday, because that is the clock the queue reads. */
-sql(`UPDATE orders SET planned_date = date('now','-1 day'), requested_date = date('now','-1 day')
+/* A check-in is owed the day AFTER a delivery, so the fixture delivery is moved into the past.
+   TWO DAYS, NOT ONE, AND DELIBERATELY: `date('now')` in sqlite is UTC while the queue counts in
+   the business day (America/New_York), so after 8pm ET "yesterday" by UTC is still today in the
+   business clock and every one of these customers reads TOO_SOON. A gate round that starts in
+   the evening would fail on the clock rather than on the code. Two days is unambiguous at every
+   hour and still well inside the fourteen-day window. */
+const BACK = "'-2 day'";
+sql(`UPDATE orders SET planned_date = date('now', ${BACK}), requested_date = date('now', ${BACK})
       WHERE id IN (${lit(HAPPY)}, ${lit(UNHAPPY)}, ${lit(WAITING)}, ${lit(ANSWERING)})`);
-sql(`UPDATE routes SET route_date = date('now','-1 day')
+sql(`UPDATE routes SET route_date = date('now', ${BACK})
       WHERE id IN (SELECT route_id FROM route_stops WHERE order_id IN (${lit(HAPPY)}, ${lit(UNHAPPY)}, ${lit(WAITING)}, ${lit(ANSWERING)}))`);
 
 /* --------------------------------------------------------- the answers */
@@ -179,6 +184,8 @@ if (queueOpen) {
   const t = await lyle.eval(`document.getElementById('sheetBody').innerText`);
   const sheetAll = await lyle.eval(`(document.getElementById('opSheet')||document.body).innerText`);
   ok('the queue says plainly that HSF does not send these', /HSF does not send these/i.test(sheetAll), sheetAll.slice(0, 200));
+  /* A full gate round leaves other suites' customers in this queue, so this asks whether OUR
+     customer is in it, never how many are. */
   ok('  a customer still owed a check-in is listed with the words ready',
     /ZZLoop C/.test(t) && /check-in/i.test(sheetAll), t.slice(0, 300));
   ok('  a customer already texted is asked what they said',
