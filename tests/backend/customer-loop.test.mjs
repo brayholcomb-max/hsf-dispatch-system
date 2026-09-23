@@ -246,7 +246,9 @@ console.log('\n== 22-25. the quiet rules ==');
 
   const { db: udb } = world();
   const t = followUpText({ order: { customer_name: 'Dana Fields' }, deliveredByName: null, actor: 'OPERATOR' });
-  ok('25. with no confirmed driver the check-in names nobody', !/Bowman/.test(t) && /we delivered your firewood/.test(t), t);
+  ok('25. with no confirmed driver the check-in names nobody', !/Bowman/.test(t) && /We delivered your firewood/.test(t), t);
+  ok('   and the words the customer reads carry no em dash (owner rule)',
+    !/—/.test(t.split('\n—')[0]), t.split('\n—')[0].slice(-90));
   ok('   and it is signed and introduced by the same person', /this is Lyle with High School Firewood/.test(t) && /— Lyle/.test(t), t);
 }
 

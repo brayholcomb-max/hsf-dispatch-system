@@ -249,8 +249,18 @@ console.log('\n== the words, with nothing to go on ==');
   ok('no name still greets them', /^Hi, /.test(t), t);
   ok('  and it is signed by whoever is sending it', /— Lyle$/.test(t), t);
   ok('  never a hard-coded name', !/Bray/.test(t), t);
+  /* WITH NOBODY NAMED, THE TRUTHFUL SIGNATURE IS THE COMPANY (CL1).
+     This asserted that a message with no stated sender signs "Bray" — which is how every
+     follow-up the order sheet produced came out signed Bray whoever was signed in, because that
+     screen passed no sender at all. A name nobody supplied is a guess, and HSF does not guess
+     who is writing to a customer. */
   const b = followUpText({ order: { customer_name: 'Gregory Jones' } });
-  ok('  defaulting to Bray when nobody says', /— Bray$/.test(b), b);
+  ok('  with nobody named it signs as the company, never a guessed person',
+     /— High School Firewood$/.test(b) && !/Bray/.test(b), b);
+  ok('  and the same identity opens the message', /this is High School Firewood\./.test(b), b.slice(0, 70));
+  const j = followUpText({ order: { customer_name: 'Gregory Jones' }, actor: 'OPERATOR' });
+  ok('  with a person signed in, both ends are that person',
+     /this is Lyle with High School Firewood\./.test(j) && /— Lyle$/.test(j), j.slice(0, 70));
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);

@@ -89,10 +89,13 @@ export function followUpText({ order, deliveredByName = null, senderName = null,
      remembers, so the sentence names it. A delivery from last week is "your recent delivery",
      which is true whether it was five days ago or twelve, and does not make HSF sound like it
      has lost track of its own week. */
+  /* A SENTENCE STARTS WITH A CAPITAL. With no confirmed driver this read
+     "this is High School Firewood. we delivered your firewood yesterday" — the introduction ends
+     the sentence, so what follows begins one. */
   const opening = recent
     ? (driver ? driver + ' dropped your firewood off yesterday'
-              : 'we delivered your firewood yesterday') +
-      ' — I just wanted to check everything was alright with it and that it ended up where you ' +
+              : 'We delivered your firewood yesterday') +
+      '. I just wanted to check everything was alright with it and that it ended up where you ' +
       'wanted it.'
     : 'I wanted to follow up on your recent firewood delivery' +
       (driver ? ' that ' + driver + ' dropped off' : '') +
