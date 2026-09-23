@@ -145,7 +145,7 @@ ok('and reports which assigned routes now need review',
   Array.isArray(demoted.data.routes_needing_review));
 
 /* Not-trained drivers must not be offered for a solo route. */
-await req('/api/operator/availability', { body: { date: day, ask_all: true, requested_start: '08:00', estimated_end: '15:00' } });
+await req('/api/operator/availability', { body: { confirm_unusual_day: true, /* LC1.1: a fixture Saturday is years out on purpose. */  date: day, ask_all: true, requested_start: '08:00', estimated_end: '15:00' } });
 await req('/api/operator/availability', { body: { date: day, driver_id: traineeId, response: 'YES' } });
 const plan = await req('/api/operator/plan?date=' + day);
 const top = (plan.data.top_drivers || []).find((t) => t.driver_id === traineeId);

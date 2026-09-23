@@ -138,8 +138,13 @@ console.log('\n== nobody available: the one action is UPDATE AVAILABILITY ==');
   ok('  and recording YES still takes one tap', await waitFor(`document.querySelector('#opSheet [data-until-input=${JSON.stringify(firstDriver)}]')`));
   const saved = await api('/api/operator/availability?date=' + DAY_NONE);
   ok('  the server has the answer', ((saved.data && saved.data.drivers) || []).some((d) => d.driver_id === firstDriver && d.response === 'YES'), saved.data && saved.data.stage);
-  await js(`(function(){var i=document.querySelector('#opSheet [data-until-input=${JSON.stringify(firstDriver)}]');i.value='16:30';return 1;})()`);
-  await js(`(function(){var b=document.querySelector('#opSheet [data-act="avail-until"][data-driver=${JSON.stringify(firstDriver)}]');if(b)b.click();return !!b;})()`);
+  /* LC1.1: the end time and the start time are two fields now, and the one save action appears
+     only once something has changed. `input` is dispatched because setting `.value` from script
+     fires nothing, and the button is hidden until a real edit happens. */
+  await js(`(function(){var i=document.querySelector('#opSheet [data-until-input=${JSON.stringify(firstDriver)}]');i.value='16:30';i.dispatchEvent(new Event('input',{bubbles:true}));return 1;})()`);
+  ok('  the save action appears only once something changed',
+     await waitFor(`(function(){var b=document.querySelector('#opSheet [data-act="avail-hours"][data-driver=${JSON.stringify(firstDriver)}]');return !!b && !b.hidden;})()`));
+  await js(`(function(){var b=document.querySelector('#opSheet [data-act="avail-hours"][data-driver=${JSON.stringify(firstDriver)}]');if(b)b.click();return !!b;})()`);
   ok('  and YES UNTIL is recorded against that driver', await waitFor(`/until|done by/.test(document.getElementById('wsAvail').textContent)`, 30000),
      await js(`document.getElementById('wsAvail').textContent`));
   /* 5.0H.81D audit: the words on screen are not the record — the server must hold 16:30 as that driver's end. */

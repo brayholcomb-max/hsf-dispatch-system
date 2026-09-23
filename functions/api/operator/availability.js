@@ -20,6 +20,7 @@ import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { availabilityMessage, alternateWindowMessage } from '../../_lib/recommend.mjs';
 
 import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 function dayLabel(iso) {
   const d = new Date(iso + 'T12:00:00Z');
@@ -223,6 +224,36 @@ export const onRequestPost = handler(async (context) => {
       return badRequest('scope must be PREFERRED or ALL');
     }
 
+    /* A TYPO MUST NOT OPEN A ROUND NOBODY WILL EVER SEE (LC1.1).
+     *
+     * Production carries eighteen PENDING rows on 2027-09-16 — a Thursday, three hundred and
+     * fifty-eight days after they were created, one day before the same eighteen drivers were
+     * asked again about the real Saturday. Somebody typed the wrong year. Nothing refused it,
+     * nothing surfaced it, and nothing will ever clear it: every screen looks at days HSF is
+     * working, and that day is not one, so the rows are invisible for ever.
+     *
+     * The discriminator is the horizon, not the weekday. HSF plans three weeks out; a round
+     * opened for a day a year away is not an early ask, it is a mistake. Ninety days is
+     * deliberately generous — four times the planning horizon — so asking early is never
+     * inconvenienced and a wrong year is always caught.
+     *
+     * ONLY THE BULK ASK. Recording what one named driver said is a deliberate act about a
+     * person; this is the action that writes a row for the whole roster at once, and it is the
+     * one that went wrong. An override exists because a genuinely unusual day is a real thing,
+     * and it has to be typed on purpose. */
+    const ASK_HORIZON_DAYS = 90;
+    const daysOut = Math.round(
+      (Date.parse(date + 'T12:00:00Z') - Date.parse(businessToday() + 'T12:00:00Z')) / 86400000);
+    if (!body.confirm_unusual_day && (daysOut < 0 || daysOut > ASK_HORIZON_DAYS)) {
+      return badRequest(
+        daysOut < 0
+          ? 'That day has already gone. Check the date before opening a round.'
+          : 'That is ' + daysOut + ' days away, and HSF plans about three weeks ahead. ' +
+            'Check the year before opening a round for the whole roster.',
+        { field: 'date', entered: date, days_out: daysOut,
+          horizon_days: ASK_HORIZON_DAYS, override: 'confirm_unusual_day' });
+    }
+
     /* Splitters are never asked to drive. */
     const whereRole = `(role IS NULL OR role IN ('DRIVER', 'BOTH'))`;
     const sql = scope === 'PREFERRED'
@@ -341,8 +372,17 @@ export const onRequestPost = handler(async (context) => {
       return badRequest('A finish time looks like 16:00. Leave it out if there is no limit.',
         { field: 'must_be_done_by', entered: t });
     }
-    if (t && response !== 'YES') {
-      return badRequest('A finish time only means something with a YES.');
+    /* A MAYBE CAN HAVE A DEADLINE TOO (LC1.1).
+     *
+     * This refused anything but a YES, and that was one writer disagreeing with another: the
+     * driver's own path has always recorded a hard end on a MAYBE, and the staffing engine reads
+     * exactly that when it solves a what-if for a candidate. "I could maybe help, but I have to
+     * be done by two" is a real sentence, and refusing it here meant the same fact was storable
+     * from a phone and not from the roster.
+     *
+     * A NO still refuses, because a finish time under a no is a contradiction. */
+    if (t && response !== 'YES' && response !== 'MAYBE') {
+      return badRequest('A finish time only means something with a YES or a MAYBE.');
     }
     mustBeDoneBy = t || null;
   }

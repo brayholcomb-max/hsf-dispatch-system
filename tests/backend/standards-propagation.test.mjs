@@ -72,7 +72,7 @@ await req('/api/operator/orders', {
     source_timestamp: new Date().toISOString()
   }
 });
-await req('/api/operator/availability', { body: { date: day, ask_all: true, requested_start: '08:00', estimated_end: '15:00' } });
+await req('/api/operator/availability', { body: { confirm_unusual_day: true, /* LC1.1: a fixture Saturday is years out on purpose. */  date: day, ask_all: true, requested_start: '08:00', estimated_end: '15:00' } });
 await req('/api/operator/availability', { body: { date: day, driver_id: driverId, response: 'YES' } });
 
 const plan = await req('/api/operator/plan?date=' + day);

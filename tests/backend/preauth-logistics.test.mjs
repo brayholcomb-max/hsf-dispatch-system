@@ -570,7 +570,7 @@ ok('waiting-for-reply is the plain label, not PENDING',
   before.data.response_labels.PENDING === 'WAITING FOR REPLY');
 
 const startRound = await call('/api/operator/availability', {
-  body: { date: availDate, scope: 'PREFERRED', requested_start: '08:00', estimated_end: '15:00' }
+  body: { confirm_unusual_day: true, /* LC1.1: a fixture Saturday is years out on purpose. */  date: availDate, scope: 'PREFERRED', requested_start: '08:00', estimated_end: '15:00' }
 });
 eq('starting the round is accepted', startRound.status, 200);
 eq('and reports that no message was sent', startRound.data.message_sent, false);
@@ -584,7 +584,7 @@ ok('and it knows when to widen', !!afterStart.data.widen_after || afterStart.dat
 
 /* Idempotent: tapping start twice must not double anything. */
 const startAgain = await call('/api/operator/availability', {
-  body: { date: availDate, scope: 'PREFERRED', requested_start: '08:00', estimated_end: '15:00' }
+  body: { confirm_unusual_day: true, /* LC1.1: a fixture Saturday is years out on purpose. */  date: availDate, scope: 'PREFERRED', requested_start: '08:00', estimated_end: '15:00' }
 });
 const afterAgain = await call('/api/operator/availability?date=' + availDate);
 eq('tapping start twice leaves the same number waiting',
@@ -598,7 +598,7 @@ if (someone) {
     body: { date: availDate, driver_id: someone.driver_id, response: 'YES' }
   });
   const widen = await call('/api/operator/availability', {
-    body: { date: availDate, scope: 'ALL', requested_start: '08:00', estimated_end: '15:00' }
+    body: { confirm_unusual_day: true, /* LC1.1: a fixture Saturday is years out on purpose. */  date: availDate, scope: 'ALL', requested_start: '08:00', estimated_end: '15:00' }
   });
   eq('widening is accepted', widen.status, 200);
   eq('and it too sends nothing', widen.data.message_sent, false);

@@ -2412,11 +2412,14 @@
           hours =
             '<h3 class="h3" style="margin-top:16px">What times?</h3>' +
             '<p class="small muted">Leave these blank if any time works. ' + esc(availState.assumed || '') + '</p>' +
-            '<div class="field-2">' +
-              field('From', textInput('avail.start', draft.start, { type: 'time', id: 'availStart' })) +
-              field('Until', textInput('avail.end', draft.end, { type: 'time', id: 'availEnd' })) +
-            '</div>' +
-            checkRow('availHard', 'I have to be done by then', draft.hard, 'avail-hard', { data: { date: d.date } }) +
+            /* ONE VOCABULARY (LC1.1). The Operator roster asks "Available from" and "Must be
+               done by"; so does this. Two screens using different words for the same column is
+               how two people end up believing different things about the same Saturday.
+               Stacked, not side by side: a native time control beside another one is the layout
+               that put a Save button on top of an input on the Operator's phone. */
+            field('Available from', textInput('avail.start', draft.start, { type: 'time', id: 'availStart' })) +
+            field('Must be done by', textInput('avail.end', draft.end, { type: 'time', id: 'availEnd' })) +
+            checkRow('availHard', 'I absolutely have to be done by then', draft.hard, 'avail-hard', { data: { date: d.date } }) +
             '<p class="small muted">Tick that only if it is a real deadline. Otherwise HSF treats ' +
               'the finish as an estimate, and running a little over is normal.</p>' +
             field('Anything HSF should know (optional)',

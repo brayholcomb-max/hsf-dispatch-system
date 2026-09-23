@@ -1503,8 +1503,31 @@ h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
 .avl-until { color: var(--ok); font-weight: 800; font-size: .875rem; white-space: nowrap; }
 .avl-none { margin: 0; font-weight: 800; font-size: 1.0625rem; }
 .avl-counts { margin: .25rem 0 0; color: var(--muted); font-size: .875rem; }
-.avl-untilrow { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .5rem; margin-top: .5rem; }
-.avl-untilrow .btn { margin: 0; }
+/* THE AVAILABILITY HOURS BLOCK (LC1.1).
+ *
+ * This was `.avl-untilrow`: a flex row holding a native time input and a SAVE TIME button. On the
+ * owner's phone the button sat on top of the input. A native time control has its own intrinsic
+ * width and its own picker affordance, and there is no width at which it shares a 320px row with
+ * a button and stays tappable — so it does not share one. Everything is stacked, full width, and
+ * the action gets its own line.
+ *
+ * `rem`, not `px`: the suite measures this at 200% text and a px size re-breaks it. */
+/* FOUR ANSWERS, TWO BY TWO (LC1.1). `flex: 1 1 auto` stacked them four deep on a 320px screen,
+   which on a nineteen-driver roster is a very long scroll to find one name. A 40% basis pairs
+   them on any phone and still lets them stack when the text is at 200%. */
+.avl-answers .btn { flex: 1 1 40%; min-width: 7.5rem; }
+
+.avl-hours { display: block; margin-top: .625rem; padding-top: .625rem;
+  border-top: 1px solid var(--line); }
+.avl-hours .fld { display: block; margin: 0 0 .625rem; }
+.avl-hours .fld span { display: block; font-size: .875rem; color: var(--muted); margin-bottom: .25rem; }
+/* Full width, and tall enough to hit without aiming. */
+.avl-hours .fld input[type="time"] { display: block; width: 100%; box-sizing: border-box;
+  min-height: 2.75rem; font-size: 1rem; }
+.avl-hours .check-inline { margin: 0 0 .625rem; }
+.avl-hours .avl-said { margin: 0 0 .625rem; }
+.avl-hours .avl-save { display: block; width: 100%; margin: 0; }
+.avl-hours .avl-save[hidden] { display: none; }
 
 .plan-driver { padding: .5rem 0; border-top: 1px solid var(--line); }
 .plan-driver:first-child { border-top: 0; padding-top: 0; }

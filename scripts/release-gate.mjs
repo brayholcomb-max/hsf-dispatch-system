@@ -20,7 +20,7 @@ import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, statSy
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, relative } from 'node:path';
-import { ensureServer, stopServer, isUp, confirmDown, PORT } from './test-server.mjs';
+import { ensureServer, stopServer, isUp, confirmDown, freePort, PORT } from './test-server.mjs';
 import { runPlanned, roundVerdict, suitesLine, harnessFailureGate, HARNESS_FAILURE, NOT_RUN } from './gate-accounting.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -92,7 +92,12 @@ function recordGate(gate) {
 const attempts = [];
 
 function nodeSuite(file, timeoutMs = 600000) {
-  const r = spawnSync('node', [file], { cwd: ROOT, encoding: 'utf8', timeout: timeoutMs });
+  /* 64 MB, matching run-targeted.mjs (LC1.1). Node's default is 1 MiB, and a suite that printed
+     more than that came back with status null and no output — which this parser scored as
+     NOT RUN. A talkative suite was indistinguishable from a suite that never ran, in a gate whose
+     whole job is telling those two apart. */
+  const r = spawnSync('node', [file], { cwd: ROOT, encoding: 'utf8', timeout: timeoutMs,
+    maxBuffer: 64 * 1024 * 1024 });
   const out = (r.stdout || '') + (r.stderr || '');
   /* Every summary format the suites actually print — and when a suite prints
      none, its PASS/FAIL lines are counted directly rather than inferred. The
@@ -190,9 +195,113 @@ const DRIVER_BUILD = (readFileSync(join(ROOT, 'app.js'), 'utf8')
    One crashed suite now costs one suite. */
 const serverState = { child: null, adopted: false, restarts: [], starts: 0 };
 
+/* ------------------------------------------------------------------ KEEPING THE ROUND ALIVE
+ *
+ * WHAT ACTUALLY WENT WRONG (LC1.1, after three rounds died the same way).
+ *
+ * Suites run strictly one at a time, so there was never more than one browser alive by design.
+ * The round still ate the machine, and the reason is that nothing reclaimed anything BETWEEN
+ * suites:
+ *
+ *   1. `_chrome.mjs` reaps its browser on `exit`, `SIGINT`, `SIGTERM` and `SIGHUP` — every way a
+ *      suite can end except the one that happens under memory pressure. macOS SIGKILLs the suite,
+ *      the reaper never runs, and a headless Chrome (~200 MB) plus its profile survive. The next
+ *      suite starts with less room, and the spiral ends in HARNESS FAILURE with thirty suites
+ *      never run. The sweep that would catch it already existed — as a PACKAGING GATE, after all
+ *      fifty-seven browser suites had already run. It was right, and it was last.
+ *   2. One wrangler/workerd served all ninety-odd suites and was replaced only when it died.
+ *   3. The one-shot retry launches a second browser at the exact moment the machine is tightest.
+ *
+ * So: sweep orphans between suites, give the dev server a bounded life, and look at free memory
+ * before starting a browser rather than after losing one. No suite is skipped and no coverage is
+ * reduced — this only stops the round destroying its own machine. */
+
+/* Only this harness's own browsers. `hsf-chrome-` is the temp-profile signature `_chrome.mjs`
+   creates and nothing else on the machine uses it, which is what makes this safe to run against
+   a desktop somebody is working on. The owner's own Chrome is never matched. */
+function orphanHarnessPids() {
+  let out = '';
+  try { out = execFileSync('/bin/ps', ['ax', '-o', 'pid=,command='], { encoding: 'utf8' }); }
+  catch { return []; }
+  return out.split('\n')
+    .filter((l) => l.indexOf('hsf-chrome-') !== -1)
+    .map((l) => l.trim().split(/\s+/)[0])
+    .filter((pid) => /^\d+$/.test(pid));
+}
+
+let sweptTotal = 0;
+function sweepOrphanBrowsers(why) {
+  const pids = orphanHarnessPids();
+  for (const pid of pids) {
+    try { process.kill(Number(pid), 'SIGKILL'); } catch { /* already gone */ }
+  }
+  if (pids.length) {
+    sweptTotal += pids.length;
+    console.log('   ⟲ reclaimed ' + pids.length + ' orphaned test browser' +
+      (pids.length === 1 ? '' : 's') + ' (' + why + ')');
+  }
+  return pids.length;
+}
+
+/* Free memory in MB, or null where the platform will not say. Advisory only: it decides whether
+   to reclaim before the next suite, never whether a suite runs. */
+function freeMemoryMb() {
+  try {
+    const out = execFileSync('/usr/bin/vm_stat', [], { encoding: 'utf8' });
+    const size = Number((out.match(/page size of (\d+) bytes/) || [])[1] || 4096);
+    const free = Number((out.match(/Pages free:\s+(\d+)/) || [])[1] || 0);
+    const spec = Number((out.match(/Pages speculative:\s+(\d+)/) || [])[1] || 0);
+    return Math.round(((free + spec) * size) / 1048576);
+  } catch { return null; }
+}
+
+/* A dev server that has served this many suites is replaced on purpose. Nothing is wrong with it;
+   it has simply been accumulating for an hour, and a fresh one costs a few seconds. */
+const SERVER_SUITE_LIFE = 20;
+/* Below this, reclaim before starting another browser. Chrome needs a few hundred MB to launch;
+   rounds died at 131 MB free. */
+const LOW_MEMORY_MB = 900;
+let suitesOnThisServer = 0;
+const memoryNotes = [];
+
+async function recycleServer(why) {
+  try { await stopServer(serverState); } catch { /* it may already be gone */ }
+  try { await freePort(PORT); } catch { /* best effort */ }
+  serverState.child = null;
+  serverState.adopted = false;
+  suitesOnThisServer = 0;
+  await ensureServer(serverState, PORT, why);
+}
+
 async function runSuiteSupervised(name, file, category, timeoutMs) {
+  const isBrowser = category === 'browser' || category === 'mobile';
+
+  if (isBrowser) {
+    /* Anything still alive here belongs to a suite that has already finished. */
+    sweepOrphanBrowsers('before ' + name);
+
+    if (suitesOnThisServer >= SERVER_SUITE_LIFE) {
+      console.log('   ⟲ replacing the dev server after ' + suitesOnThisServer + ' suites');
+      await recycleServer('bounded life before ' + name);
+    }
+
+    const freeMb = freeMemoryMb();
+    if (freeMb !== null && freeMb < LOW_MEMORY_MB) {
+      /* Say it in the record. A round that ran thin is worth knowing about even when it passes. */
+      memoryNotes.push({ before: name, free_mb: freeMb });
+      console.log('   ⟲ ' + freeMb + ' MB free before ' + name + ' — reclaiming');
+      await recycleServer('low memory before ' + name);
+      const after = freeMemoryMb();
+      if (after !== null) console.log('   ⟲ ' + after + ' MB free after reclaiming');
+    }
+  }
+
   await ensureServer(serverState, PORT, 'before ' + name);
+  suitesOnThisServer += 1;
   const gate = runGate(name, () => nodeSuite(file, timeoutMs), category);
+  /* And again afterwards: a suite that was killed leaves its browser behind, and the next thing
+     that happens is either a retry or another suite. */
+  if (isBrowser) sweepOrphanBrowsers('after ' + name);
 
   /* A SUITE THAT WAS KILLED DID NOT FAIL (5.0H.56 continuation).
 
@@ -606,6 +715,17 @@ const summary = {
     adopted_existing: serverState.adopted,
     started_by_gate: serverState.starts,
     restarts: serverState.restarts
+  },
+  /* WHAT IT TOOK TO KEEP THE ROUND ALIVE (LC1.1). A green round that had to reclaim memory six
+     times is still green, and it is also telling you something — so it is in the record rather
+     than only in the scrollback. `orphans_reclaimed` above zero means suites are being killed
+     without unwinding, which is the signature of a machine that is too small for this round. */
+  machine: {
+    orphans_reclaimed: sweptTotal,
+    low_memory_pauses: memoryNotes,
+    server_suite_life: SERVER_SUITE_LIFE,
+    low_memory_floor_mb: LOW_MEMORY_MB,
+    free_mb_at_end: freeMemoryMb()
   },
   totals_by_category: byCategory,
   raced_writer_classes: raceInventory ? raceInventory.raced_writer_classes : 'NOT RUN',

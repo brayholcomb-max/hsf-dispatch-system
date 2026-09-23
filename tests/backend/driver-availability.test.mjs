@@ -284,6 +284,17 @@ console.log('\n== 28-30. which days he is asked about ==');
     pre_cutover: 0, data_mode: 'PRODUCTION', created_at: TS, updated_at: TS });
   ok('30. a day that has already gone is not offered',
     !(await answerableDays(db, { today: TODAY })).includes('2031-05-03'));
+
+  /* THE 2027 ROWS (LC1.1). Production carries eighteen PENDING availability rows on a Thursday a
+     year out, from a typed year nobody caught. They must never appear on a driver's phone as a
+     day to answer about, and they do not: the horizon bounds this query, so a round on a day HSF
+     is not planning is invisible here exactly as it is invisible everywhere else. */
+  const wayOut = addDays(TODAY, HORIZON_DAYS + 300);
+  ins(raw, 'driver_availability', { id: 'avl_stale', driver_id: 'drv_1', delivery_date: wayOut,
+    response: 'PENDING', requested_start: '08:00', estimated_end: '15:00', end_is_hard: 0,
+    source: 'GROUP_CHAT', created_at: TS, updated_at: TS });
+  ok('30b. a stale round a year out is not a day he is asked about',
+    !(await answerableDays(db, { today: TODAY })).includes(wayOut), wayOut);
 }
 
 console.log('\n== 31-33. the small readers ==');

@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.92';
+  var OPERATOR_BUILD = 'Operator 5.0H.93';
 
   var state = {
     screen: 'today',
@@ -6003,12 +6003,17 @@
 
     var pill = function (a) {
       if (a === 'YES') return '<span class="pill pill--ok">CAN DRIVE</span>';
+      if (a === 'MAYBE') return '<span class="pill pill--warn">MAYBE</span>';
       if (a === 'NO') return '<span class="pill pill--bad">CAN\u2019T</span>';
       return '<span class="pill">NOT ASKED</span>';
     };
     var btn = function (d, response, label, cls) {
+      /* NOT ASKED is the highlighted answer only when there is genuinely no answer. Before MAYBE
+         existed this read "not YES and not NO", which lit NOT ASKED under a driver who had said
+         MAYBE — the screen contradicting the record. */
       var on = d.availability === response ||
-        (response === 'PENDING' && d.availability !== 'YES' && d.availability !== 'NO');
+        (response === 'PENDING' && d.availability !== 'YES' && d.availability !== 'NO' &&
+         d.availability !== 'MAYBE');
       return '<button type="button" class="btn btn--sm ' + (on ? cls : 'btn--quiet') + '" ' +
         'data-act="avail-set" data-driver="' + esc(d.driver_id) + '" ' +
         'data-response="' + esc(response) + '">' + esc(label) + '</button>';
@@ -6047,6 +6052,65 @@
     var inPlay = answered.concat(could.slice(0, Math.max(0, 40 - answered.length)));
     var rest = rows.filter(function (d) { return inPlay.indexOf(d) === -1; });
 
+    /* WHAT A DRIVER ACTUALLY TOLD HSF, AND WHAT HSF IS ASSUMING (LC1.1).
+     *
+     * The owner opened this sheet on a phone and found HAS TO BE DONE BY with a native time
+     * input and a SAVE TIME button fighting each other for the same row. Two things were wrong
+     * and only one of them was the layout.
+     *
+     * The layout: a flex row with a native time control and a button in it has no good answer on
+     * a 320px screen. Vertical space on a phone is cheap and tap accuracy is not, so the fields
+     * are stacked full width and the action is its own row underneath.
+     *
+     * The model: the form could only express an END. A driver who says "I can start after noon"
+     * had nowhere to put it, and HSF has always had somewhere to put it — `requested_start` has
+     * been read by the planner since the beginning. So there are two fields now, both optional,
+     * because those are four different real answers: from only, by only, both, neither.
+     *
+     * NEITHER IS NOT A BLANK. A missing bound means the planner uses its ordinary operating day,
+     * which is an ASSUMPTION and is labelled as one — never written back as though he said it. */
+    var hoursFor = function (d) {
+      if (d.availability !== 'YES' && d.availability !== 'MAYBE') return '';
+      var from = d.available_from || '';
+      /* An end the driver has to keep and an end the planner merely expects are the same column
+         and a different promise. Both are shown; the tick is what tells them apart. */
+      var by = d.available_until || '';
+      var hard = !!d.until_is_hard;
+      var said = [];
+      if (from) said.push('from ' + from);
+      if (by) said.push((hard ? 'must finish by ' : 'expects to finish about ') + by);
+      return '<div class="avl-hours" data-hours-for="' + esc(d.driver_id) + '" ' +
+        'data-answer="' + esc(d.availability) + '">' +
+        '<label class="fld"><span>Available from</span>' +
+          '<input type="time" data-from-input="' + esc(d.driver_id) + '" value="' + esc(from) + '">' +
+        '</label>' +
+        '<label class="fld"><span>Must be done by</span>' +
+          '<input type="time" data-until-input="' + esc(d.driver_id) + '" value="' + esc(by) + '">' +
+        '</label>' +
+        /* THE OPERATOR APP'S OWN CHECKBOX, not the Driver app's (LC1.1). The first cut used the
+           Driver's `.check` button pattern, which this stylesheet has never defined — so it drew
+           a bare tick that looked ticked while it was off. A control that lies about its own
+           state is worse than no control. `.check-inline` is this app's idiom, it is a real
+           checkbox, and it already carries the 44pt hit area the mobile gate requires. */
+        '<label class="check-inline avl-hard"><input type="checkbox" data-hard-input="' +
+          esc(d.driver_id) + '"' + (hard ? ' checked' : '') + '> ' +
+          'He absolutely has to be done by that time</label>' +
+        /* SAID versus ASSUMED, in one line, and only when there is something to say. */
+        /* Phrased as the RECORD, not as the form. It sits above a field somebody may be halfway
+           through typing into, and "he gave no times" beside a filled box reads as a
+           contradiction; "nothing on file" is true either way, and it is the distinction that
+           matters — what he said versus what HSF is assuming for planning. */
+        (said.length
+          ? '<p class="sub avl-said">On file: ' + esc(said.join(', ')) + '.</p>'
+          : '<p class="sub avl-said">No times on file. HSF plans him for an ordinary day ' +
+            'unless you enter some.</p>') +
+        /* ONE ACTION, AND ONLY ONCE THERE IS SOMETHING TO SAVE (LC1.1). A permanent SAVE button
+           on every card invites a tap that saves nothing and reads as though it did. */
+        '<button type="button" class="btn btn--primary btn--sm avl-save" data-act="avail-hours" ' +
+          'data-driver="' + esc(d.driver_id) + '" hidden>SAVE AVAILABILITY</button>' +
+      '</div>';
+    };
+
     var oneRow = function (d) {
       return '<div class="rowcard">' +
         '<div class="rowcard-main"><strong>' + esc(d.driver_name) + '</strong> ' +
@@ -6054,20 +6118,16 @@
           /* Only the truck fact somebody has to act on (5.0H.85). */
           (d.capacity_juniors ? '' : '<div class="sub">Truck not measured</div>') +
         '</div>' +
-        '<div class="rowcard-actions">' +
+        '<div class="rowcard-actions avl-answers">' +
           btn(d, 'YES', 'CAN DRIVE', 'btn--ok') +
+          btn(d, 'MAYBE', 'MAYBE', 'btn--warn') +
           btn(d, 'NO', 'CAN\u2019T', 'btn--danger') +
           btn(d, 'PENDING', 'NOT ASKED', 'btn--dark') +
         '</div>' +
-        /* YES UNTIL (5.0H.81D). Only for somebody who said yes: the time he has
-           to be finished by, which the planner treats as a hard end. */
-        (d.availability === 'YES'
-          ? '<div class="avl-untilrow"><label class="fld"><span>Has to be done by</span>' +
-              '<input type="time" data-until-input="' + esc(d.driver_id) + '" value="' +
-              esc(d.until_is_hard && d.available_until ? d.available_until : '') + '"></label>' +
-              '<button type="button" class="btn btn--quiet btn--sm" data-act="avail-until" ' +
-              'data-driver="' + esc(d.driver_id) + '">SAVE TIME</button></div>'
-          : '') +
+        /* Hours belong to an answer. A driver nobody has asked gets no scheduling controls at
+           all — an empty form under every unasked name was most of what made this sheet
+           unreadable on a phone. */
+        hoursFor(d) +
       '</div>';
     };
 
@@ -6398,6 +6458,29 @@
     if (!sel || sel.id !== 'recPrice') return;
     var row = document.getElementById('recAmountRow');
     if (row) row.hidden = sel.value !== 'CUSTOM_PRICE';
+  });
+
+  /* SAVE APPEARS WHEN THERE IS SOMETHING TO SAVE (LC1.1).
+   *
+   * A permanent SAVE on every driver card invites a tap that writes nothing and reads as though
+   * it wrote something. The button is hidden until a field on that card actually changes, so the
+   * card is quiet while Lyle is reading it and offers exactly one action once he has typed. */
+  function availDirty(driverId) {
+    if (!driverId) return;
+    var save = document.querySelector('[data-act="avail-hours"][data-driver="' + driverId + '"]');
+    if (save) save.hidden = false;
+  }
+
+  /* A native time control fires `input` as it is filled and `change` when it settles; a phone
+     picker does not reliably send both, so both are listened for. */
+  ['input', 'change'].forEach(function (evt) {
+    document.addEventListener(evt, function (e) {
+      var f = e.target;
+      if (!f || !f.getAttribute) return;
+      var who = f.getAttribute('data-from-input') || f.getAttribute('data-until-input') ||
+        f.getAttribute('data-hard-input');
+      if (who) availDirty(who);
+    });
   });
 
   document.addEventListener('click', function (e) {
@@ -6875,13 +6958,33 @@
       if (!undoBody) return;
       return decide(undoBody, 'Undo', null);
     }
-    if (act === 'avail-until') {
-      var untilDriver = t.getAttribute('data-driver');
-      var untilInput = document.querySelector('[data-until-input="' + untilDriver + '"]');
-      var by = ((untilInput && untilInput.value) || '').trim();
-      if (!by) { toast('Pick a time first.'); return; }
-      return api('/operator/availability', { method: 'POST', body: {
-        date: state.routeDate, driver_id: untilDriver, response: 'YES', must_be_done_by: by } })
+    /* ONE WRITE FOR THE WHOLE CARD (LC1.1).
+     *
+     * Was `avail-until`, which could only send an end and always sent it as hard. Both fields go
+     * together now, each one optional, and an end is only a deadline when somebody said so.
+     *
+     * NOTHING IS INVENTED HERE. A blank field sends an empty string, which the endpoint stores as
+     * NULL; it never substitutes an operating default, because a default is HSF's assumption and
+     * writing it back would put words in a driver's mouth. */
+    if (act === 'avail-hours') {
+      var hd = t.getAttribute('data-driver');
+      var fromEl = document.querySelector('[data-from-input="' + hd + '"]');
+      var untilEl = document.querySelector('[data-until-input="' + hd + '"]');
+      var hardEl = document.querySelector('[data-hard-input="' + hd + '"]');
+      var from = ((fromEl && fromEl.value) || '').trim();
+      var by = ((untilEl && untilEl.value) || '').trim();
+      var isHard = !!(hardEl && hardEl.checked);
+      /* His answer is whatever it already is; this is about hours, not about changing a yes into
+         a maybe. The card only shows these fields for YES and MAYBE. */
+      var box = document.querySelector('[data-hours-for="' + hd + '"]');
+      var current = (box && box.getAttribute('data-answer')) || 'YES';
+      var hoursBody = { date: state.routeDate, driver_id: hd, response: current,
+        requested_start: from };
+      /* A hard end IS the end; a soft one is an expectation. One field, one flag, and the
+         endpoint refuses a hard end on anything but a YES. */
+      if (isHard && by && current === 'YES') hoursBody.must_be_done_by = by;
+      else { hoursBody.estimated_end = by; if (current === 'YES') hoursBody.must_be_done_by = ''; }
+      return api('/operator/availability', { method: 'POST', body: hoursBody })
         .then(function (r) {
           toast((r && r.says) || 'Recorded.');
           return loadBoard().then(function (board) {
