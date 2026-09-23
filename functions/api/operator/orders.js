@@ -18,6 +18,16 @@ import { raise, raiseStatement } from '../../_lib/obligations.mjs';
 import { quoteNewOrder } from '../../_lib/distance-on-arrival.mjs';
 import { dollarStringFromCents } from '../../_lib/db.mjs';
 import { recoveryPlanning } from '../../_lib/back-office.mjs';
+
+/* Dollars as a person types them, in cents, or null when it cannot be read. Deliberately strict:
+   a price nobody can read is a price nobody agreed. */
+function centsFromText(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const t = String(raw).replace(/[$,\s]/g, '');
+  if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
+  const [w, f = ''] = t.split('.');
+  return Number(w) * 100 + Number((f + '00').slice(0, 2));
+}
 import { getActiveStandards, getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
 import { effectiveDate, timingState, promiseStartMinutes, sortForActive }
   from '../../_lib/order-chronology.mjs';
@@ -99,6 +109,37 @@ export const onRequestPost = handler(async (context) => {
     }
     if (!body.requested_date && recovery.requested_date) {
       body.requested_date = recovery.requested_date;
+    }
+    /* SCHEDULING A MAKE-GOOD IS ONE DECISION, SO IT IS ONE COMMAND (CL1.1).
+     *
+     * The sheet used to ask twice: a date behind SCHEDULE, and a price behind its own SAVE THE
+     * PRICE button. Nothing made a person do them in the right order, and the order mattered —
+     * the created order reads the price off this row, so saving the price afterwards left the
+     * delivery already priced the old way. Half-saved truth, produced by a button.
+     *
+     * The price now arrives with the date and is written to the promise BEFORE the delivery is
+     * created from it, so the two can never disagree. An unreadable amount refuses the whole
+     * thing rather than scheduling a delivery at a price nobody chose. */
+    if (body.pricing_treatment !== undefined) {
+      const t = String(body.pricing_treatment).toUpperCase();
+      const ALLOWED = ['STANDARD', 'CUSTOM_PRICE', 'COMPLIMENTARY'];
+      if (ALLOWED.indexOf(t) === -1) return badRequest('Say what the customer pays: free, the standard price, or an amount.');
+      let charge = t === 'COMPLIMENTARY' ? 0 : null;
+      if (t === 'CUSTOM_PRICE') {
+        charge = centsFromText(body.charge);
+        if (charge === null || charge < 0) {
+          return badRequest('That amount cannot be read. Give the amount the customer pays, or choose free.');
+        }
+      }
+      await db.prepare(
+        `UPDATE service_recovery
+            SET pricing_treatment = ?, charge_cents = COALESCE(?, charge_cents),
+                pricing_set_by = ?, pricing_set_at = ?, updated_at = ?
+          WHERE id = ?`
+      ).bind(t, charge, (actor && actor.identity) || 'operator',
+        new Date().toISOString(), new Date().toISOString(), recovery.id).run();
+      recovery.pricing_treatment = t;
+      if (charge !== null) recovery.charge_cents = charge;
     }
     /* A COMPLIMENTARY MAKE-GOOD IS $0, AND THE OVERRIDE SAYS WHY. The canonical
        pricing still calculates what it would ordinarily have cost, which stays

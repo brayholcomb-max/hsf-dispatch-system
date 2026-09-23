@@ -85,7 +85,12 @@ console.log('\n== the day after a real delivery ==');
   ok('  and the words are ready', typeof f.text === 'string' && f.text.length > 40, f.text);
   ok('  addressed to them by name', f.text.includes('Jeffrey'), f.text);
   ok('  naming the driver the app actually saw deliver it', /Bowman/.test(f.text), f.text);
-  ok('  asking one question, about the delivery', /alright/i.test(f.text), f.text);
+  /* CL1.1: the question is open and about the delivery. It used to ask whether everything was
+     "alright with it and ended up where you wanted it", which is two questions and a shape that
+     invites yes. */
+  ok('  asking one open question, about the delivery',
+     /how everything went/i.test(f.text), f.text);
+  ok('  and mentioning no review and no link', !/review|g\.page/i.test(f.text), f.text);
   ok('  offering to fix it', /come fix it/i.test(f.text), f.text);
 
   /* THE LINE THAT MATTERS MOST. */
@@ -247,7 +252,9 @@ console.log('\n== the words, with nothing to go on ==');
 {
   const t = followUpText({ order: {}, senderName: 'Lyle' });
   ok('no name still greets them', /^Hi, /.test(t), t);
-  ok('  and it is signed by whoever is sending it', /— Lyle$/.test(t), t);
+  /* CL1.1 (owner rule): no em dash in a customer draft, sign-off included. */
+  ok('  and it is signed by whoever is sending it', /\nThanks,\nLyle$/.test(t), t.slice(-30));
+  ok('  with no em dash anywhere in it', !/—/.test(t), t);
   ok('  never a hard-coded name', !/Bray/.test(t), t);
   /* WITH NOBODY NAMED, THE TRUTHFUL SIGNATURE IS THE COMPANY (CL1).
      This asserted that a message with no stated sender signs "Bray" — which is how every
@@ -256,11 +263,11 @@ console.log('\n== the words, with nothing to go on ==');
      who is writing to a customer. */
   const b = followUpText({ order: { customer_name: 'Gregory Jones' } });
   ok('  with nobody named it signs as the company, never a guessed person',
-     /— High School Firewood$/.test(b) && !/Bray/.test(b), b);
+     /\nThanks,\nHigh School Firewood$/.test(b) && !/Bray/.test(b), b.slice(-40));
   ok('  and the same identity opens the message', /this is High School Firewood\./.test(b), b.slice(0, 70));
   const j = followUpText({ order: { customer_name: 'Gregory Jones' }, actor: 'OPERATOR' });
   ok('  with a person signed in, both ends are that person',
-     /this is Lyle with High School Firewood\./.test(j) && /— Lyle$/.test(j), j.slice(0, 70));
+     /this is Lyle with High School Firewood\./.test(j) && /\nThanks,\nLyle$/.test(j), j.slice(0, 70));
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);

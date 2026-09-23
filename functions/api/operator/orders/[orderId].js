@@ -22,6 +22,7 @@ import { validateDeliveryWindow } from '../../../_lib/delivery-window.mjs';
 import { quoteOrder, raiseDistanceObligations } from '../distance.js';
 import { deliveredBy, deliveredByWords } from '../../../_lib/delivered-by.mjs';
 import { reviewRequestFor } from '../../../_lib/review-request.mjs';
+import { reviewConsentFor } from '../../../_lib/review-consent.mjs';
 import { followUpFor } from '../../../_lib/customer-follow-up.mjs';
 import { businessToday } from '../../../_lib/business-date.mjs';
 
@@ -95,7 +96,12 @@ export const onRequestGet = handler(async (context) => {
     delivered_by: attribution,
     delivered_by_words: attribution ? deliveredByWords(attribution) : null,
     /* The review ask, ready to copy, for any delivery that is eligible. Never sent by HSF. */
+    /* THE STAGE THIS CUSTOMER IS AT (CL1.1): ask, wait, send the link, or done. The old
+       one-shot ask is still served for anything that reads it, but the conversation is what the
+       screen works from. */
     review_request: await reviewRequestFor(db, order,
+      { actor: actor && actor.identity }).catch(() => null),
+    review_consent: await reviewConsentFor(db, order,
       { actor: actor && actor.identity }).catch(() => null),
     /* The day-after check-in, and whatever the customer said back. Separate from the review ask
        on purpose: somebody with a problem gets asked about the problem, not for a review. */

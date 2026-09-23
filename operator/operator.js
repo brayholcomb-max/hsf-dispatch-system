@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.90';
+  var OPERATOR_BUILD = 'Operator 5.0H.91';
 
   var state = {
     screen: 'today',
@@ -2719,18 +2719,40 @@
   /* THE REVIEW ASK, OFFERED AFTER AN ANSWER (CL1) — never because the answer was a good one.
      One neutral message, copied by a person and sent by a person, and recorded so nobody is
      asked twice. */
-  function offerReviewAsk(orderId, rq) {
-    openSheet({ title: 'Ask for a review?', okLabel: null, body:
-      '<p class="sub">Asked of every delivered customer the same way. HSF never asks for a rating, ' +
-        'never asks anybody to mention a driver, and never picks who to ask by how they felt.</p>' +
-      '<p class="riskmsg" id="reviewmsg_' + esc(orderId) + '">' + esc(rq.text) + '</p>' +
-      '<div class="rowcard-actions">' +
-        '<button type="button" class="btn btn--primary" data-act="review-ask-copy" data-id="' +
-          esc(orderId) + '">COPY THE TEXT</button>' +
-        '<button type="button" class="btn" data-act="review-ask-sent" data-id="' +
-          esc(orderId) + '">I SENT IT</button>' +
-      '</div>' +
-      '<p class="sub">Not now is fine. It stays available on the order.</p>' });
+  /* THE REVIEW CONVERSATION, ONE STEP AT A TIME (CL1.1).
+     Ask whether they are willing; send the link only to somebody who said yes. The policy that
+     governs this lives in the code and the SOP, not on Lyle's screen: he needs the next action,
+     not a paragraph about Google every time he texts somebody. */
+  function reviewStepSheet(orderId, view) {
+    if (!view) return;
+    var stage = view.stage || '';
+    if (stage === 'ASK_PERMISSION' || stage === 'SEND_LINK') {
+      var isLink = stage === 'SEND_LINK';
+      openSheet({ title: isLink ? 'Send the review link' : 'Ask about a review', okLabel: null, body:
+        '<p class="riskmsg" id="reviewmsg_' + esc(orderId) + '">' + esc(view.text) + '</p>' +
+        '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="review-step-copy" data-id="' +
+            esc(orderId) + '">COPY THE TEXT</button>' +
+          '<button type="button" class="btn" data-act="review-step-sent" data-id="' + esc(orderId) +
+            '" data-type="' + esc(view.next_type || '') + '">I SENT IT</button>' +
+        '</div>' +
+        '<p class="sub">' + (isLink ? 'They said yes, so this is the link.'
+          : 'Just the question. The link goes out after they say yes.') + '</p>' });
+      return;
+    }
+    if (stage === 'WAITING_ON_ANSWER') {
+      openSheet({ title: 'What did they say?', okLabel: null, body:
+        '<p class="sub">You asked whether they would be willing to leave a review.</p>' +
+        '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="review-answer" data-id="' +
+            esc(orderId) + '" data-answer="YES">THEY SAID YES</button>' +
+          '<button type="button" class="btn" data-act="review-answer" data-id="' + esc(orderId) +
+            '" data-answer="NO">THEY SAID NO</button>' +
+        '</div>' +
+        '<p class="sub">No answer is normal. Leave it and nothing else happens.</p>' });
+      return;
+    }
+    toast(view.says || 'Nothing to send.');
   }
 
   function outcomeWords(type) {
@@ -2776,12 +2798,18 @@
               ? '<br><span class="sub">' + esc(niceStamp(d.delivered_by.delivered_at)) + '</span>' : '') +
             (d.delivered_by_words.note
               ? '<br><span class="sub">' + esc(d.delivered_by_words.note) + '</span>' : '') +
-            (d.review_request
-              ? (d.review_request.eligible
-                ? '<br><button type="button" class="btn btn--quiet" data-act="review-copy" ' +
-                    'data-id="' + esc(o.id) + '" style="margin-top:10px">COPY REVIEW REQUEST</button>'
-                : '<br><span class="sub">Review request: ' +
-                    esc(reviewBlockWords(d.review_request.blockers)) + '</span>')
+            /* THE REVIEW CONVERSATION, PICKED UP WHERE IT STANDS (CL1.1). One button, and what
+               it does depends on the stage: ask whether they are willing, record what they said,
+               or send the link. When there is nothing to do it says so quietly instead of
+               offering a button that would repeat a message. */
+            (d.review_consent
+              ? (d.review_consent.text || d.review_consent.stage === 'WAITING_ON_ANSWER'
+                ? '<br><button type="button" class="btn btn--quiet" data-act="review-step" ' +
+                    'data-id="' + esc(o.id) + '" style="margin-top:10px">' +
+                    esc(d.review_consent.stage === 'SEND_LINK' ? 'SEND THE REVIEW LINK'
+                      : (d.review_consent.stage === 'WAITING_ON_ANSWER' ? 'WHAT DID THEY SAY?'
+                        : 'ASK ABOUT A REVIEW')) + '</button>'
+                : '<br><span class="sub">Review: ' + esc(d.review_consent.says || '') + '</span>')
               : '') +
           '</div>';
       }
@@ -6362,6 +6390,16 @@
 
      Bound to `document` now, which is where a delegated handler for a UI with
      overlays belongs. The behaviour for anything inside `#main` is unchanged. */
+  /* A FIELD THAT ONLY EXISTS WHEN IT MEANS SOMETHING (CL1.1). The amount box appears when the
+     answer to "what should the customer pay" is an amount, and not before. A select fires
+     `change`, never `click`, so it needs its own delegation. */
+  document.addEventListener('change', function (e) {
+    var sel = e.target;
+    if (!sel || sel.id !== 'recPrice') return;
+    var row = document.getElementById('recAmountRow');
+    if (row) row.hidden = sel.value !== 'CUSTOM_PRICE';
+  });
+
   document.addEventListener('click', function (e) {
     var t = e.target.closest && e.target.closest('[data-act]');
     if (!t) return;
@@ -6385,14 +6423,13 @@
       setTimeout(function () { try { t.disabled = false; } catch (err) {} }, 900);
     }
 
-    if (act === 'review-copy') {
-      /* Copy only. HSF never sends a review request — Bray or Lyle does, from their own phone. */
+    if (act === 'review-step') {
+      /* Opens at whatever step this customer is actually at. HSF sends nothing either way. */
       return api('/operator/orders/' + encodeURIComponent(id)).then(function (d) {
-        var rr = d && d.review_request;
-        if (!rr || !rr.text) { toast('No review request for this one'); return; }
-        copyText(rr.text);
-        toast('Review request copied — send it yourself');
-      }).catch(function (e) { toast('Could not copy that: ' + e.message); });
+        var view = d && d.review_consent;
+        if (!view) { toast('Nothing to send for this one.'); return; }
+        reviewStepSheet(id, view);
+      }).catch(function (e) { toast('Could not open that: ' + e.message); });
     }
     if (act === 'correction-decide') {
       /* APPROVE applies the one correction transaction exactly once on the
@@ -6476,7 +6513,7 @@
              check-in, and when this customer is eligible on the ordinary rules the review ask is
              offered as the next tap. The offer is a convenience of this screen: eligibility never
              reads what they said, so a customer who never replied is offered it too. */
-          var rq = r && r.review_request;
+          var rq = r && r.review_next;
           toast(outcome === 'PROBLEM'
             ? 'Recorded — it is on the list as something to fix'
             : 'Recorded');
@@ -6485,7 +6522,7 @@
              off the screen. When there is an ask to make, it is the next thing a person sees;
              the queue is refreshed when that sheet closes. */
           if (rq && rq.text) {
-            offerReviewAsk(id, rq);
+            reviewStepSheet(id, rq);
           } else if (document.getElementById('opSheet') && document.querySelector('[data-followup], h3.sub')) {
             loadFollowUpQueue();
           } else { closeSheet(); }
@@ -6493,22 +6530,38 @@
         })
         .catch(function (err) { toast('Could not record that: ' + err.message); });
     }
-    if (act === 'review-ask-copy') {
+    if (act === 'review-step-copy') {
       var rbox = document.getElementById('reviewmsg_' + id);
       if (rbox && navigator.clipboard && navigator.clipboard.writeText) {
         return navigator.clipboard.writeText(rbox.textContent).then(
-          function () { toast('Copied — send it from your phone'); },
+          function () { toast('Copied. Send it from your phone.'); },
           function () { toast('Select it and copy by hand'); });
       }
       return;
     }
-    if (act === 'review-ask-sent') {
-      /* Recorded only when a person says it went out. This is what makes ALREADY_ASKED true, and
-         until CL1 nothing wrote it, so a customer could be asked again and again. */
+    if (act === 'review-step-sent') {
+      /* Recorded only when a person says it went out, and the server refuses to record a link
+         for anybody who has not said yes. */
+      var sentType = t.getAttribute('data-type') || 'REVIEW_PERMISSION_ASK_SENT';
       return api('/operator/comms', { method: 'POST', body: {
-        order_id: id, type: 'REVIEW_REQUEST_SENT', confirm_sent: true } })
-        .then(function () { toast('Recorded — they will not be asked again.'); closeSheet();
-          if (state.screen === 'today') renderToday(); })
+        order_id: id, type: sentType, confirm_sent: true } })
+        .then(function () {
+          toast(sentType === 'REVIEW_LINK_SENT' ? 'Link sent.' : 'Asked. Record what they say.');
+          closeSheet();
+          if (state.screen === 'today') renderToday(); else render();
+        })
+        .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
+    }
+    if (act === 'review-answer') {
+      var answer = t.getAttribute('data-answer') || '';
+      return api('/operator/comms', { method: 'POST', body: {
+        order_id: id, review_answer: answer } })
+        .then(function (r) {
+          toast(answer === 'YES' ? 'Recorded. Send them the link.' : 'Recorded. They will not be asked again.');
+          closeSheet();
+          if (r && r.review_next && r.review_next.text) { reviewStepSheet(id, r.review_next); }
+          else if (state.screen === 'today') renderToday(); else render();
+        })
         .catch(function () { toast('That did not save.'); });
     }
     if (act === 'day-review') return dayReviewSheet(t.getAttribute('data-date') || '');
@@ -7029,23 +7082,26 @@
         .then(function (r) { toast((r && r.says) || 'Cancelled.'); closeSheet(); loadOrders(); })
         .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
     }
+    if (act === 'recovery-price-change') {
+      /* The amount box exists only when an amount is what you chose. */
+      var sel = el('recPrice'), row = el('recAmountRow');
+      if (sel && row) row.hidden = sel.value !== 'CUSTOM_PRICE';
+      return;
+    }
     if (act === 'recovery-schedule') {
-      return api('/operator/orders', { method: 'POST', body: {
-        service_recovery_id: id,
-        requested_date: ((el('recDate') || {}).value || '').trim() || undefined } })
-        .then(function (r) {
+      /* ONE COMMAND: the day and the price together, so the delivery cannot be created at a
+         price nobody chose. The server refuses the whole thing if the amount cannot be read. */
+      var how = (el('recPrice') || {}).value || 'COMPLIMENTARY';
+      var amt = ((el('recAmount') || {}).value || '').trim();
+      if (how === 'CUSTOM_PRICE' && !amt) { toast('How much should the customer pay?'); return; }
+      var payload = { service_recovery_id: id, pricing_treatment: how,
+        requested_date: ((el('recDate') || {}).value || '').trim() || undefined };
+      if (how === 'CUSTOM_PRICE') payload.charge = amt;
+      return api('/operator/orders', { method: 'POST', body: payload })
+        .then(function () {
           toast('Scheduled. It is on the day as a delivery now.');
           closeSheet(); loadOrders();
         }).catch(function (e) { toast((e && e.message) || 'That did not save.'); });
-    }
-    if (act === 'recovery-price') {
-      var how = (el('recPrice') || {}).value || 'COMPLIMENTARY';
-      var amt = ((el('recAmount') || {}).value || '').trim();
-      var body = { link_recovery: { id: id, pricing_treatment: how } };
-      if (how !== 'COMPLIMENTARY' && amt) body.link_recovery.charge = amt;
-      return api('/operator/back-office', { method: 'POST', body: body })
-        .then(function () { toast('Price recorded.'); closeSheet(); loadOrders(); })
-        .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
     }
     if (act === 'pay-person') return openPaySheet(id);
 
@@ -7713,29 +7769,37 @@
       '<p class="sub">What we owe: <strong>' + esc(r.what) + '</strong></p>' +
       '<p class="sub">Why: ' + esc(r.reason) + '</p>' +
       (r.original_date ? '<p class="sub">Original delivery: ' + esc(r.original_date) + '</p>' : '') +
-      '<p class="sub">Price to the customer: <strong>' +
-        (free ? 'FREE' : (r.charge_display ? '$' + esc(r.charge_display) : 'not decided')) +
-        '</strong></p>' +
+      /* Only once it is a fact. While it is still being decided, the question below is the
+         place to answer it, and saying "not decided" above the form that decides it is noise. */
       (r.scheduled
-        ? '<p class="sub"><strong>On the day already.</strong> It is a delivery on the ' +
-          'route like any other.</p>'
+        ? '<p class="sub">Price to the customer: <strong>' +
+            (free ? 'FREE' : (r.charge_display ? '$' + esc(r.charge_display) : 'not decided')) +
+          '</strong></p>'
+        : '') +
+      /* ONE DECISION, ONE ACTION (CL1.1).
+         Scheduling a make-good used to ask twice: a date behind one button and a price behind a
+         standalone SAVE THE PRICE, with nothing making a person do them in the right order, and
+         the order mattered. Now the day and what the customer pays are one form and one tap, and
+         the amount box only exists when an amount is what you chose. */
+      (r.scheduled
+        ? '<p class="sub"><strong>Scheduled:</strong> ' + esc(satDateWords(r.requested_date) || r.requested_date || 'on the day') + '</p>' +
+          '<p class="sub"><strong>Customer pays:</strong> ' +
+            (free ? 'FREE' : (r.charge_display ? '$' + esc(r.charge_display) : 'not decided')) + '</p>' +
+          '<p class="sub">It is a delivery on the route like any other.</p>'
         : '<label class="fld"><span>Which day should it go on?</span>' +
             '<input id="recDate" type="date" value="' + esc(r.requested_date || '') + '"></label>' +
+          '<label class="fld"><span>What should the customer pay?</span>' +
+            '<select id="recPrice" data-act="recovery-price-change">' +
+              '<option value="COMPLIMENTARY"' + (free ? ' selected' : '') + '>Free to customer</option>' +
+              '<option value="STANDARD">Standard price</option>' +
+              '<option value="CUSTOM_PRICE">Custom amount</option>' +
+            '</select></label>' +
+          '<label class="fld" id="recAmountRow" hidden><span>Amount the customer pays</span>' +
+            '<input id="recAmount" type="text" inputmode="decimal" placeholder="for example 120"></label>' +
           '<button type="button" class="btn btn--primary" data-act="recovery-schedule" ' +
-            'data-id="' + esc(id) + '">PUT IT ON THAT DAY</button>' +
+            'data-id="' + esc(id) + '">SCHEDULE MAKE-GOOD</button>' +
           '<p class="sub">HSF works out what it takes up in the truck from the ' +
             'piece count and the current Junior size. You do not have to.</p>') +
-      '<hr>' +
-      '<label class="fld"><span>Price</span>' +
-        '<select id="recPrice">' +
-          '<option value="COMPLIMENTARY"' + (free ? ' selected' : '') + '>Free — make-good</option>' +
-          '<option value="CUSTOM_PRICE">Charge a set amount</option>' +
-          '<option value="STANDARD">Charge the standard price</option>' +
-        '</select></label>' +
-      '<label class="fld"><span>Amount, if you are charging one</span>' +
-        '<input id="recAmount" type="text" inputmode="decimal" placeholder="leave blank if free"></label>' +
-      '<button type="button" class="btn btn--quiet" data-act="recovery-price" ' +
-        'data-id="' + esc(id) + '">SAVE THE PRICE</button>' +
       /* THREE DIFFERENT THINGS, AND THEY MUST NOT LOOK ALIKE (5.0H.76).
          Moving it keeps the promise. Taking it off the day keeps the promise.
          Cancelling it ends the promise, needs a reason, and is the only one
@@ -7757,7 +7821,7 @@
          it, and it is what lets that customer be followed up and asked for a review again. */
       '<label class="fld"><span>Settled another way?</span>' +
         '<select id="recResolution">' +
-          '<option value="RESOLVED_WITH_CUSTOMER">Talked to them, they are satisfied</option>' +
+          '<option value="RESOLVED_WITH_CUSTOMER">Resolved with customer</option>' +
           '<option value="REFUND_OR_CREDIT">Refunded or credited them instead</option>' +
           '<option value="NO_ACTION_NEEDED">Looked at it, nothing was owed</option>' +
         '</select></label>' +

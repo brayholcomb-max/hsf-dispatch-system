@@ -92,22 +92,30 @@ export function followUpText({ order, deliveredByName = null, senderName = null,
   /* A SENTENCE STARTS WITH A CAPITAL. With no confirmed driver this read
      "this is High School Firewood. we delivered your firewood yesterday" — the introduction ends
      the sentence, so what follows begins one. */
+  /* THE FIRST MESSAGE IS A CHECK, AND NOTHING ELSE (CL1.1). It mentions no review, carries no
+     link, and asks one open question a person can answer in three words. Whatever they say back
+     is recorded as business truth; it is not a score, and it is not what decides whether HSF may
+     ask them about a review later. */
   const opening = recent
     ? (driver ? driver + ' dropped your firewood off yesterday'
               : 'We delivered your firewood yesterday') +
-      '. I just wanted to check everything was alright with it and that it ended up where you ' +
-      'wanted it.'
-    : 'I wanted to follow up on your recent firewood delivery' +
+      '. I wanted to check in and see how everything went.'
+    : 'I wanted to check in about your recent firewood delivery' +
       (driver ? ' that ' + driver + ' dropped off' : '') +
-      ' and make sure everything was alright with it and that it ended up where you wanted it.';
+      ' and see how everything went.';
 
   /* SIGNED AND INTRODUCED BY THE SAME PERSON (CL1). The opening hard-coded the company while the
      signature carried a name, so a check-in read "this is High School Firewood … — Bray". Both
      ends now come from `sender-identity.mjs`, which is the one place that knows what a customer
      may be told about who is writing. */
+  /* SIGNED WITHOUT A DASH (CL1.1, owner rule). The sign-off carried an em dash, which the owner
+     does not want anywhere in a customer draft, sign-off included. */
+  /* Somebody signs it, always: the person if HSF knows who is writing, the company otherwise.
+     A message that trails off unsigned reads like it came from a machine. */
+  const signer = senderName || customerFacingSenderName(actor) || 'High School Firewood';
   return hi + senderPhrase(actor) + ' ' + opening + '\n\n' +
-    'If anything is not right, tell me and we will come fix it.\n— ' +
-    (senderName || customerFacingSenderName(actor) || 'High School Firewood');
+    'If anything is not right, tell me and we will come fix it.' +
+    '\n\nThanks,\n' + signer;
 }
 
 /* WHY A PARTICULAR ORDER IS OR IS NOT WORTH FOLLOWING UP ON.

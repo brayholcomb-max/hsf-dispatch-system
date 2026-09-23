@@ -15,7 +15,8 @@ import { updateKey } from '../../_lib/promise-risk.mjs';
 import { followUpQueue, OUTCOMES, FOLLOW_UP_SKIPPED, FOLLOW_UP_SENT } from '../../_lib/customer-follow-up.mjs';
 import { newId } from '../../_lib/db.mjs';
 import { deliveredBy } from '../../_lib/delivered-by.mjs';
-import { reviewRequestFor } from '../../_lib/review-request.mjs';
+import { reviewConsentFor, PERMISSION_ASK_SENT, PERMISSION_YES, PERMISSION_NO, LINK_SENT }
+  from '../../_lib/review-consent.mjs';
 import { businessToday, tomorrowOf } from '../../_lib/business-date.mjs';
 
 function tomorrowIso() {
@@ -154,16 +155,43 @@ export const onRequestPost = handler(async (context) => {
      * problem that has since been settled, is exactly as eligible as a delighted one. Offering
      * the ask HERE is a convenience of the screen; it is not a gate, and the test suite proves
      * a NO_REPLY customer is still eligible. */
-    let review = null;
+    let consent = null;
     try {
       const order = await db.prepare(
         `SELECT * FROM orders WHERE id = ?`).bind(body.order_id).first();
-      if (order) review = await reviewRequestFor(db, order, { actor: actor && actor.identity });
+      if (order) consent = await reviewConsentFor(db, order, { actor: actor && actor.identity });
     } catch { /* the outcome is recorded either way */ }
+    /* WHAT COMES NEXT IS THE QUESTION, NOT THE LINK (CL1.1). The step offered here is asking
+       whether they are willing; the link is a separate message that only a yes unlocks. And the
+       step is offered on the SERVICE state, never on what they said: a customer who reported
+       nothing, and one whose problem has been settled, reach it the same way. */
     return ok({ recorded: rec, outcome: type,
       settles_follow_up: true,
-      review_request: review && review.eligible ? review : null,
-      review_blocked_because: review && !review.eligible ? review.blocker : null });
+      review_next: consent && consent.text ? consent : null,
+      review_stage: consent ? consent.stage : null,
+      review_says: consent ? consent.says : null });
+  }
+
+  /* WHAT THE CUSTOMER SAID TO THE REVIEW QUESTION (CL1.1).
+   *
+   * Not a send, so it is not behind `confirm_sent` — the same reasoning as a follow-up outcome.
+   * A no is ordinary and final for this delivery: it is recorded, nothing is raised, nobody is
+   * asked again, and no case is opened. Silence is recorded as nothing at all, which is what it
+   * is: the question stays asked and the link stays unsent. */
+  if (body.review_answer) {
+    const answer = String(body.review_answer).toUpperCase();
+    const type = answer === 'YES' ? PERMISSION_YES : (answer === 'NO' ? PERMISSION_NO : null);
+    if (!type) return badRequest('review_answer must be YES or NO');
+    const rec = await recordCommunication(db, {
+      orderId: body.order_id, type, channel: body.channel || 'SMS',
+      bodyText: body.note || null, actorId: (actor && actor.identity) || 'operator'
+    });
+    const order = await db.prepare(`SELECT * FROM orders WHERE id = ?`).bind(body.order_id).first();
+    const next = order ? await reviewConsentFor(db, order, { actor: actor && actor.identity })
+      .catch(() => null) : null;
+    return ok({ recorded: rec, review_answer: answer,
+      review_next: next && next.text ? next : null,
+      review_stage: next ? next.stage : null, review_says: next ? next.says : null });
   }
 
   /* PASSED OVER ON PURPOSE (P5B).
@@ -202,6 +230,17 @@ export const onRequestPost = handler(async (context) => {
    * other and the same customer appeared on two screens. When the caller knows the stop, it is
    * recorded; when it does not, it is looked up, so one send silences both. */
   const type = body.type || DAY_BEFORE_SENT;
+  /* THE LINK IS NEVER SENT WITHOUT A YES (CL1.1). This is the one place a review link can be
+     recorded as having gone out, so it is the one place that has to refuse. */
+  if (type === LINK_SENT) {
+    const said = await db.prepare(
+      `SELECT id FROM communication_events
+        WHERE order_id = ? AND type = ? AND status = 'SENT' LIMIT 1`)
+      .bind(body.order_id, PERMISSION_YES).first().catch(() => null);
+    if (!said) {
+      return badRequest('That customer has not said yes to a review yet. Ask first, then send the link.');
+    }
+  }
   let routeStopId = body.route_stop_id || null;
   if (!routeStopId && (type === FOLLOW_UP_SENT || type === CUSTOMER_UPDATE_SENT)) {
     const s = await db.prepare(
