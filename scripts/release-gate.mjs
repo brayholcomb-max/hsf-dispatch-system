@@ -276,33 +276,44 @@ async function recycleServer(why) {
 async function runSuiteSupervised(name, file, category, timeoutMs) {
   const isBrowser = category === 'browser' || category === 'mobile';
 
-  /* EVERY SUITE, NOT ONLY THE BROWSER ONES.
+  /* WHY ONLY THE BROWSER PHASE, MEASURED RATHER THAN REASONED.
    *
-   * The first cut of this guarded the browser phase alone, on the reasoning that browsers are
-   * what eat a machine. The very next round died in the BACKEND phase instead — one dev server,
-   * a hundred and nineteen suites in, killed at `one-obligation-one-card`, a hundred and
-   * forty-seven suites never run and not a single reclaim fired, because none of them were
-   * eligible. Most backend suites drive the same server the browser ones do. The server's
-   * bounded life and the memory check belong to the round, not to a category. */
-  if (suitesOnThisServer >= SERVER_SUITE_LIFE) {
-    console.log('   ⟲ replacing the dev server after ' + suitesOnThisServer + ' suites');
-    if (isBrowser) sweepOrphanBrowsers('server recycle before ' + name);
-    await recycleServer('bounded life before ' + name);
-  }
+   * These guards were widened to every suite after a round died in the backend phase, on the
+   * reasoning that backend suites drive the same dev server. That made it dramatically worse:
+   * 18 suites in, 246 NOT RUN, and `authority-races` and `audit-gaps` picking up REAL assertion
+   * failures rather than the killed-and-no-failures signature.
+   *
+   * The reason is that recycling the dev server is not free. Backend suites run in seconds, so a
+   * memory floor that is near the machine's resting level fires between nearly every one of them,
+   * and a race suite whose server is replaced underneath it does not fail because the product is
+   * wrong. A browser suite runs for a minute or more and leaves a browser behind; a recycle
+   * between those is cheap and is what a round needs.
+   *
+   * Measured, on the same tree and the same machine:
+   *   guards on the browser phase   265 PASS, 2 FAIL, 0 NOT RUN
+   *   guards on every suite          18 PASS, 2 FAIL, 246 NOT RUN
+   *
+   * So it stays here. A backend phase that dies is a different problem and wants a different
+   * answer than the one that works for browsers. */
+  if (isBrowser) {
+    /* Anything still alive here belongs to a suite that has already finished. */
+    sweepOrphanBrowsers('before ' + name);
 
-  const freeMb = freeMemoryMb();
-  if (freeMb !== null && freeMb < LOW_MEMORY_MB) {
-    /* Say it in the record. A round that ran thin is worth knowing about even when it passes. */
-    memoryNotes.push({ before: name, free_mb: freeMb });
-    console.log('   ⟲ ' + freeMb + ' MB free before ' + name + ' — reclaiming');
-    sweepOrphanBrowsers('low memory before ' + name);
-    await recycleServer('low memory before ' + name);
-    const after = freeMemoryMb();
-    if (after !== null) console.log('   ⟲ ' + after + ' MB free after reclaiming');
-  }
+    if (suitesOnThisServer >= SERVER_SUITE_LIFE) {
+      console.log('   ⟲ replacing the dev server after ' + suitesOnThisServer + ' suites');
+      await recycleServer('bounded life before ' + name);
+    }
 
-  /* An orphaned browser only exists after a browser suite, so this stays where it is. */
-  if (isBrowser) sweepOrphanBrowsers('before ' + name);
+    const freeMb = freeMemoryMb();
+    if (freeMb !== null && freeMb < LOW_MEMORY_MB) {
+      /* Say it in the record. A round that ran thin is worth knowing about even when it passes. */
+      memoryNotes.push({ before: name, free_mb: freeMb });
+      console.log('   ⟲ ' + freeMb + ' MB free before ' + name + ' — reclaiming');
+      await recycleServer('low memory before ' + name);
+      const after = freeMemoryMb();
+      if (after !== null) console.log('   ⟲ ' + after + ' MB free after reclaiming');
+    }
+  }
 
   await ensureServer(serverState, PORT, 'before ' + name);
   suitesOnThisServer += 1;
