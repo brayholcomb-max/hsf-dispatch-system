@@ -104,11 +104,17 @@ console.log('\n== 4bb. a plan that WANTS to offer him work is not an offer he ha
      own screen it would mean tapping "yes, I can work" books him onto a shift with a barn time,
      a finish and pay he has never seen. */
   const { raw, db } = world();
-  /* A staffing answer that names him as somebody to offer work to — but nothing sent. */
+  /* A STORED STAFFING ANSWER THAT PUTS HIM IN THE PLAN'S MOUTH — and nothing sent to him.
+     The shape matters: `outreachView` only reads a driver as somebody to make a WORK OFFER to
+     when the day is REQUIRED, he is among `fewest_added` within `required_more`, and there is a
+     shift with both ends. Anything looser leaves him a SOFT_ASK and the mutation this pins would
+     survive its own test. */
+  const shift = { starts_at: '8:00 AM', ends_at: '3:00 PM',
+    paid_minutes: 420, pay_cents: 11200, deliveries: 3, reloads: 0 };
   ins(raw, 'operator_settings', { key: 'staffing_fp:' + DAY, updated_at: TS, updated_by: 'SYSTEM',
     value_json: JSON.stringify({ fp: 'x', decision: { date: DAY, state: 'REQUIRED',
-      ask: [{ driver_id: 'drv_1', work: { starts_at: '8:00 AM', ends_at: '3:00 PM',
-        paid_minutes: 420, pay_cents: 11200, deliveries: 3, reloads: 0 } }] } }) });
+      required_more: 1, fewest_added: ['drv_1'], fewest_work: { drv_1: shift },
+      ask: [{ driver_id: 'drv_1', work: shift }] } }) });
 
   await answer(db, { answer: 'YES', start: '09:00', end: '14:00' });
   const stored = row(raw);
