@@ -45,6 +45,14 @@ export const onRequestGet = handler(async (context) => {
             d.preferred_group, d.role,
             a.id AS availability_id, a.requested_start, a.estimated_end, a.response,
             a.responded_at, a.updated_at AS asked_at, a.source, a.note,
+            /* A HARD FINISH THE OPERATOR CAN SEE (LC1). Honoured by the planner since 0038 and
+               written since 5.0H.75 — and this screen, the one place a person looks to find out
+               what a driver said, never selected it. So "Warrick can only work until two" was a
+               deadline the plan obeyed and the roster could not show. The soft level is here for
+               the same reason: it is the difference between "could work" and "not sure", and it
+               was equally invisible. (No backticks in this comment: it is inside a template
+               literal, and one would end the SQL string.) */
+            a.end_is_hard, a.soft_level,
             a.alt_start, a.alt_end, a.alt_status
        FROM drivers d
        LEFT JOIN driver_availability a ON a.driver_id = d.id AND a.delivery_date = ?

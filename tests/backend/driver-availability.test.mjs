@@ -94,6 +94,32 @@ console.log('\n== 4b. the same tap, once there IS work on the table ==');
     raw.prepare(`SELECT state, answer FROM driver_outreach WHERE id = 'dox_1'`).get(), { state: 'ANSWERED', answer: 'YES' });
 }
 
+console.log('\n== 4bb. a plan that WANTS to offer him work is not an offer he has been sent ==');
+{
+  /* THE DEFECT THIS PINS, which the browser suite found. When the caller does not say what kind
+     of answer it is recording, `recordOutreach` falls back to what the current plan would like to
+     do — and if the staffing engine has this driver down as somebody to send work to, a YES is
+     read as ACCEPTING that work, writing an offer row for terms he was never sent.
+     On Bray's screen that is right: the offer is the subject of the call he is on. On a driver's
+     own screen it would mean tapping "yes, I can work" books him onto a shift with a barn time,
+     a finish and pay he has never seen. */
+  const { raw, db } = world();
+  /* A staffing answer that names him as somebody to offer work to — but nothing sent. */
+  ins(raw, 'operator_settings', { key: 'staffing_fp:' + DAY, updated_at: TS, updated_by: 'SYSTEM',
+    value_json: JSON.stringify({ fp: 'x', decision: { date: DAY, state: 'REQUIRED',
+      ask: [{ driver_id: 'drv_1', work: { starts_at: '8:00 AM', ends_at: '3:00 PM',
+        paid_minutes: 420, pay_cents: 11200, deliveries: 3, reloads: 0 } }] } }) });
+
+  await answer(db, { answer: 'YES', start: '09:00', end: '14:00' });
+  const stored = row(raw);
+  eq('a yes is still only availability while nothing has been sent to him', stored.response, 'MAYBE');
+  eq('  he is not tied to terms he has never seen', stored.commit_offer_id, null);
+  eq('  and his own hours survive, rather than the plan’s',
+    [stored.requested_start, stored.estimated_end], ['09:00', '14:00']);
+  eq('  no work offer is invented behind him', raw.prepare(
+    `SELECT COUNT(*) AS n FROM driver_outreach WHERE driver_id = 'drv_1' AND kind = 'WORK_OFFER'`).get().n, 0);
+}
+
 console.log('\n== 4c. an end time is an estimate unless he says it is a deadline ==');
 {
   const { raw, db } = world();

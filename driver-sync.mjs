@@ -597,6 +597,26 @@ export function requestDeparture({ routeId, date, writeKey, leavingAnyway = fals
       leaving_anyway: !!leavingAnyway });
 }
 
+/* LC1: WHETHER HE CAN WORK, ANSWERED BY HIM.
+ *
+ * Deliberately NOT queued through the outbox the way a delivery event is. An outbox event is a
+ * record of something that already happened in a driveway, and replaying it later changes nothing
+ * about the fact. An availability answer is the opposite: it is an input to a plan that is being
+ * worked out now, and a yes that arrives on Saturday morning because the phone was in a dead spot
+ * on Thursday is worse than no answer at all — HSF would already have staffed around its absence.
+ *
+ * So this is online-only and says so. The screen tells him it did not go through and leaves his
+ * answer on the screen to send again, rather than promising to deliver it later. */
+export function fetchMyAvailability(date) {
+  return driverGet('/api/driver/availability' + (date ? '?date=' + encodeURIComponent(date) : ''));
+}
+export function sendMyAvailability({ date, answer, start, end, endIsHard, note }) {
+  return driverPost('/api/driver/availability', {
+    date, answer, start: start || null, end: end || null,
+    end_is_hard: !!endIsHard, note: note || null
+  }, 12000);
+}
+
 /* GATE 4: the truckload manifests, and the timing of each load.
 
    `fetchLoads` is a read of what the server banded at approval — the phone

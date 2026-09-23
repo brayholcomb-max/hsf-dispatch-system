@@ -17,7 +17,8 @@ import {
   fetchTruckProfile, saveTruckProfile,
   correctOrderItems, fetchReadiness, recordReadinessItem, requestDeparture,
   applyRouteSync, planRouteSync, stopStarted,
-  fetchLoads, recordLoadEvent, postDayClose, locationRequest
+  fetchLoads, recordLoadEvent, postDayClose, locationRequest,
+  fetchMyAvailability, sendMyAvailability
 } from './driver-sync.mjs';
 import { createLocationSharing } from './driver-location.mjs';
 import { createEventQueue } from './event-queue.mjs';
@@ -3045,6 +3046,14 @@ const api = {
      draft's. Returns false until the profile has actually been read. */
   truckReady: () => !!state.truckReady,
   dismissPending() { state.pendingPlan = null; const a = app(); if (a) a.render(); },
+
+  /* LC1: WHETHER HE CAN WORK. Straight through to the server both ways, with no local copy kept.
+     Availability is a fact about a day HSF is planning right now, and a stale answer cached on a
+     phone is worse than no answer: it would show him a yes he has since changed, or hide an ask he
+     has not seen. Both calls return the server's own view and the screen renders that. */
+  myAvailability: (date) => fetchMyAvailability(date),
+  saveMyAvailability: (payload) => sendMyAvailability(payload),
+
   enabled: sharedDataEnabled,
   queueRef: () => queue
 };

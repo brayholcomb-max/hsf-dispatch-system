@@ -136,7 +136,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.13.0';
+  var APP_BUILD = 'Driver build 4.14.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -2340,6 +2340,111 @@
     };
   };
 
+  /* ---------- When he can work (LC1) ---------- */
+
+  /* WHAT THE SERVER SAID, AND WHAT HE IS TYPING. Never persisted to this phone.
+     An availability answer is an input to a plan being worked out right now; a
+     copy cached here would show him a yes he has since changed, or hide a day
+     he has not been asked about yet. The server's view is the only view. */
+  var availState = { loading: false, loaded: false, error: null, days: [],
+                     today: null, assumed: null, open: null, draft: null, said: null };
+
+  function availDraftFor(day) {
+    return { answer: null, start: (day && day.window && day.window.start) || '',
+             end: (day && day.window && day.window.end) || '',
+             hard: !!(day && day.window && day.window.end_is_hard),
+             note: '' };
+  }
+
+  Screens.availability = function () {
+    var body = '';
+
+    if (availState.loading && !availState.loaded) {
+      body = '<div class="note note--info">Checking with HSF…</div>';
+    } else if (availState.error) {
+      /* NO SIGNAL IS NOT "SAVED". The one thing this screen must never do is
+         tell him his answer is in when it is not. */
+      body = '<div class="note note--bad"><strong>Could not reach HSF.</strong>' +
+        '<p>' + esc(availState.error) + '</p>' +
+        '<p>Your answer has not been recorded. Try again when you have signal.</p></div>' +
+        btn('TRY AGAIN', 'avail-reload', 'btn--primary');
+    } else if (!availState.days.length) {
+      body = '<div class="note note--info"><strong>Nothing to answer yet.</strong>' +
+        '<p>HSF has not put any work on the calendar. You will be asked when it does.</p></div>' +
+        btn('CHECK AGAIN', 'avail-reload', 'btn--quiet btn--sm');
+    } else {
+      body = availState.days.map(function (d) {
+        var open = availState.open === d.date;
+        var draft = open && availState.draft ? availState.draft : availDraftFor(d);
+        var picked = draft.answer;
+
+        /* WHAT HSF ALREADY THINKS, said before he is asked to change it. */
+        var standing = '<p class="sub"><strong>' + esc(d.status_words || 'Not asked yet') + '</strong>';
+        if (d.window && (d.window.start || d.window.end)) {
+          standing += ' · ' + esc([d.window.start, d.window.end].filter(Boolean).join(' to ')) +
+            (d.window.end_is_hard ? ' (has to be done)' : '');
+        }
+        standing += '</p>';
+
+        var warn = d.changing_means
+          ? '<div class="note note--' + (d.conflict ? 'bad' : 'warn') + '">' + esc(d.changing_means) + '</div>'
+          : '';
+
+        var head = '<h2 class="h">' + esc(d.phrase.charAt(0).toUpperCase() + d.phrase.slice(1)) +
+          '</h2><p class="small muted">' + esc(d.date) + '</p>';
+
+        if (!open) {
+          return '<div class="card">' + head + standing + warn +
+            btn(d.answer ? 'CHANGE MY ANSWER' : 'ANSWER', 'avail-open',
+              d.answer ? 'btn--quiet' : 'btn--primary', { date: d.date }) + '</div>';
+        }
+
+        /* THREE ANSWERS, IN HIS WORDS. "Yes" is not a booking and the screen
+           says so: work still comes from HSF, and this is him saying he could
+           do it. Nothing here puts him on a route. */
+        var choices =
+          optRow('YES — I can work', 'avail-pick', picked === 'YES', 'opt--ok', { date: d.date, v: 'YES' }) +
+          optRow('MAYBE — not sure yet', 'avail-pick', picked === 'MAYBE', '', { date: d.date, v: 'MAYBE' }) +
+          optRow('NO — I can’t this day', 'avail-pick', picked === 'NO', 'opt--danger', { date: d.date, v: 'NO' });
+
+        var hours = '';
+        if (picked === 'YES' || picked === 'MAYBE') {
+          hours =
+            '<h3 class="h3" style="margin-top:16px">What times?</h3>' +
+            '<p class="small muted">Leave these blank if any time works. ' + esc(availState.assumed || '') + '</p>' +
+            '<div class="field-2">' +
+              field('From', textInput('avail.start', draft.start, { type: 'time', id: 'availStart' })) +
+              field('Until', textInput('avail.end', draft.end, { type: 'time', id: 'availEnd' })) +
+            '</div>' +
+            checkRow('availHard', 'I have to be done by then', draft.hard, 'avail-hard', { data: { date: d.date } }) +
+            '<p class="small muted">Tick that only if it is a real deadline. Otherwise HSF treats ' +
+              'the finish as an estimate, and running a little over is normal.</p>' +
+            field('Anything HSF should know (optional)',
+              textArea('avail.note', draft.note, { rows: 2, id: 'availNote' }));
+        }
+
+        return '<div class="card">' + head + standing + warn + choices + hours +
+          '<div style="margin-top:16px">' +
+            btn('SEND MY ANSWER', 'avail-send', 'btn--primary', { date: d.date }, !picked) +
+            btn('Cancel', 'avail-close', 'btn--quiet btn--sm') +
+          '</div></div>';
+      }).join('');
+    }
+
+    return {
+      title: 'When can you work?',
+      showBack: true,
+      html:
+        /* SAID ONCE, AT THE TOP. He is telling HSF what he can do; HSF decides
+           the work and tells him separately. Confusing those two is how a
+           teenager turns up at a barn expecting a shift nobody planned. */
+        '<div class="note note--info">Telling HSF when you are free is not the same as being given ' +
+          'work. If there is work for you, HSF will tell you.</div>' +
+        (availState.said ? '<div class="note note--ok">' + esc(availState.said) + '</div>' : '') +
+        body
+    };
+  };
+
   /* ---------- Offline self-test ---------- */
 
   Screens.offlinetest = function () {
@@ -2974,6 +3079,12 @@
              with no route can no longer open — and the night before is exactly
              when he needs it. */
           btn('Ready for tomorrow<small>Route &amp; offline check</small>', 'goto-checkapp', 'btn--ghost') +
+          /* WHEN HE CAN WORK (LC1). Down here on purpose. It is not the next
+             action on a Saturday morning, and it must never compete with the
+             one thing this screen exists to say — but it is the only way HSF
+             finds out he is free, so it is a destination of its own rather
+             than something buried in Settings. */
+          btn('When I can work<small>Tell HSF your days</small>', 'goto-availability', 'btn--ghost') +
           btn('Stops<small>' + done + ' of ' + total + ' done</small>', 'goto-stops', 'btn--ghost') +
           (loadCount() > 1
             ? btn('This load<small>' + esc(loadLabel(activeLoad())) + '</small>', 'goto-load', 'btn--ghost',
@@ -7737,6 +7848,99 @@
       toast('Running today without a route on the phone');
       go('start');
     },
+    /* ---- LC1: when he can work ---- */
+
+    'goto-availability': function () { go('availability'); Actions['avail-reload'](); },
+
+    'avail-reload': function () {
+      if (!(window.HSF && HSF.shared && HSF.shared.myAvailability)) {
+        availState.error = 'This phone is not connected to HSF yet.'; render(); return;
+      }
+      availState.loading = true; availState.error = null; render();
+      HSF.shared.myAvailability().then(function (r) {
+        availState.loading = false;
+        if (r && r.ok && r.data) {
+          availState.loaded = true;
+          availState.days = r.data.days || [];
+          availState.today = r.data.today || null;
+          availState.assumed = r.data.assumed_hours || null;
+          availState.error = null;
+        } else {
+          availState.error = (r && r.offline) ? 'No signal right now.'
+            : ((r && r.message) || 'HSF did not answer.');
+        }
+        render();
+      }, function () {
+        availState.loading = false; availState.error = 'No signal right now.'; render();
+      });
+    },
+
+    'avail-open': function (d) {
+      var date = d && d.date;
+      var day = availState.days.filter(function (x) { return x.date === date; })[0] || null;
+      availState.open = date;
+      availState.draft = availDraftFor(day);
+      availState.said = null;
+      render();
+    },
+    'avail-close': function () { availState.open = null; availState.draft = null; render(); },
+
+    'avail-pick': function (d) {
+      if (!availState.draft) return;
+      availState.draft.answer = d && d.v;
+      /* A NO CARRIES NO HOURS. Clearing them here means the screen never shows
+         him a window underneath an answer that withdraws it. */
+      if (availState.draft.answer === 'NO') {
+        availState.draft.start = ''; availState.draft.end = ''; availState.draft.hard = false;
+      }
+      render();
+    },
+    'avail-hard': function () {
+      if (!availState.draft) return;
+      availState.draft.hard = !availState.draft.hard;
+      render();
+    },
+
+    'avail-send': function (data) {
+      var date = data && data.date;
+      var d = availState.draft;
+      if (!d || !d.answer) { toast('Pick an answer first'); return; }
+      if (!(window.HSF && HSF.shared && HSF.shared.saveMyAvailability)) {
+        toast('This phone is not connected to HSF yet'); return;
+      }
+      /* Read the fields at the moment he taps, not from a keystroke handler:
+         a time picker on iOS does not always fire what a text box would. */
+      var startEl = el('availStart'), endEl = el('availEnd'), noteEl = el('availNote');
+      var payload = { date: date, answer: d.answer,
+        start: d.answer === 'NO' ? null : (startEl ? startEl.value : d.start),
+        end: d.answer === 'NO' ? null : (endEl ? endEl.value : d.end),
+        endIsHard: d.answer === 'NO' ? false : !!d.hard,
+        note: noteEl ? noteEl.value : d.note };
+
+      availState.loading = true; render();
+      HSF.shared.saveMyAvailability(payload).then(function (r) {
+        availState.loading = false;
+        if (r && r.ok && r.data) {
+          availState.open = null; availState.draft = null;
+          /* HSF'S OWN SENTENCE BACK, not a cheerful "Saved". If his hours cannot
+             get a truck home by seven, this is where he finds that out. */
+          availState.said = r.data.hours ||
+            (r.data.commitment_changed
+              ? 'Recorded. HSF knows you are no longer working that day.'
+              : 'Recorded. Thanks for telling us.');
+          Actions['avail-reload']();
+        } else {
+          availState.error = (r && r.offline) ? 'No signal — your answer did not go through.'
+            : ((r && r.message) || 'HSF did not take that answer.');
+          render();
+        }
+      }, function () {
+        availState.loading = false;
+        availState.error = 'No signal — your answer did not go through.';
+        render();
+      });
+    },
+
     'shared-accept': function () { if (window.HSF && HSF.shared) HSF.shared.acceptPending(); },
     'shared-dismiss': function () { if (window.HSF && HSF.shared) HSF.shared.dismissPending(); },
     'shared-recover': function () { if (window.HSF && HSF.shared) HSF.shared.recover(); },

@@ -202,6 +202,13 @@ export async function driverDayView(db, driverId, date, { today = businessToday(
     assumed_hours: (!av || !av.requested_start) ? assumedHoursWords() : null,
     committed,
     holds_work: holdsWork,
+    /* AN OFFER THAT WAS ACTUALLY SENT TO HIM, as opposed to one the plan would like to make.
+       The difference decides what his YES means, so it is a fact read from the record of what
+       left Bray's phone, never from what the staffing engine currently wants. */
+    live_offer_id: offer ? offer.id : null,
+    offered_work: offer ? { start: offer.window_start || null, end: offer.window_end || null,
+      deliveries: offer.deliveries === null || offer.deliveries === undefined ? null : Number(offer.deliveries),
+      pay_cents: offer.pay_cents === null || offer.pay_cents === undefined ? null : Number(offer.pay_cents) } : null,
     assigned,
     /* The sentence a driver must read BEFORE he changes an answer HSF has built a day on. */
     changing_means: conflict
@@ -258,12 +265,29 @@ export async function recordDriverAnswer(db, { driverId, date, answer,
 
   const before = await driverDayView(db, driverId, date, { today });
 
-  /* THE ONE WRITER. `source` marks it as his own words, which is what tells every later screen
-     that these hours were stated rather than assumed. */
+  /* HIS YES MEANS WHAT HE WAS ACTUALLY ASKED, AND NOTHING MORE.
+   *
+   * THE DEFECT THIS EXISTS TO STOP, found by the browser suite. `recordOutreach` decides what
+   * kind of answer it is receiving, and when the caller does not say, it falls back to what the
+   * CURRENT PLAN would like to do: if the staffing engine has this driver down as somebody to
+   * send a work offer to, a YES is read as accepting that work — and an offer row is written
+   * retroactively to record terms he was never sent.
+   *
+   * That is reasonable on Bray's screen. He is looking at the offer, on the phone to the driver,
+   * and the offer he is about to make is the subject of the conversation. It is badly wrong on
+   * the driver's own screen. A teenager opening the app on a Wednesday and tapping "yes, I can
+   * work" would be recorded as having accepted a shift with a barn time, a finish and pay he has
+   * never seen; HSF would believe it owes him that work and he would believe he had said he was
+   * free. The first either of them would learn otherwise is Saturday morning.
+   *
+   * So the driver path says which it is, from the record of what was actually SENT to him. With
+   * a live offer on his phone, his yes accepts it, on its terms. Without one, his yes is
+   * availability — which is what he was asked. */
   const result = await recordOutreach(db, {
     date,
     driver_id: driverId,
     action: 'answer',
+    kind: before.live_offer_id ? 'WORK_OFFER' : 'SOFT_ASK',
     answer: ans,
     /* Only ever what he typed. Nothing is defaulted in: a blank start stays blank. */
     start: keepHours ? s.value : null,
