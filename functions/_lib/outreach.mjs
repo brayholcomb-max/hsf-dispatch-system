@@ -407,18 +407,31 @@ async function writeAvailability(db, date, driverId, fields, ts) {
 
 export class OutreachError extends Error { constructor(code, message, extra) { super(message); this.code = code; this.extra = extra || {}; } }
 
-/* One Bray action. Returns what changed; the caller refreshes staffing afterwards. */
+/* One recorded action. Returns what changed; the caller refreshes staffing afterwards.
+ *
+ * WHO DID IT IS NOT ALWAYS BRAY (LC1). Every action here used to be audited as OPERATOR, which was
+ * true while the only way into this function was Bray's screen. A driver answering on his own phone
+ * goes through this same call — one writer, one vocabulary — so the audit log has to be able to say
+ * so. `actor_type` carries that, and it defaults to OPERATOR so no existing caller changes meaning.
+ * An answer a driver gave for himself and an answer Bray typed for him are the same row, and the
+ * log is the only place that difference survives.
+ *
+ * `stated` says the answer is structured already — somebody pressed a button and typed a time,
+ * rather than repeating a sentence for this code to interpret. Nothing is inferred from prose in
+ * that case. It defaults to false, which is every existing caller. */
 export async function recordOutreach(db, { date, driver_id: driverId, action, kind = null, text = null, answer = null,
                                             said = null, start = null, end = null, end_is_hard: hardIn = null,
                                             am_pm: ampm = null, option = null, confirm_release = false,
-                                            actor = 'operator', source = 'DIRECT', today = businessToday() }) {
+                                            actor = 'operator', actor_type: actorType = 'OPERATOR',
+                                            stated = false,
+                                            source = 'DIRECT', today = businessToday() }) {
   const ts = nowIso();
   if (action === 'choose') {
     if (!['SUGGESTED', 'RESILIENCE', null].includes(option)) throw new OutreachError('BAD_OPTION', 'option must be SUGGESTED or RESILIENCE');
     await db.prepare(`INSERT INTO operator_settings (key, value_json, updated_at, updated_by) VALUES (?, ?, ?, ?)
       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at, updated_by = excluded.updated_by`)
       .bind('staffing_choice:' + date, JSON.stringify({ option, at: ts, by: actor }), ts, actor).run();
-    await audit(db, { actorType: 'OPERATOR', actorId: actor, action: 'STAFFING_PLAN_CHOSEN', entityType: 'delivery_day',
+    await audit(db, { actorType, actorId: actor, action: 'STAFFING_PLAN_CHOSEN', entityType: 'delivery_day',
       entityId: date, after: { option } });
     return { chosen: option };
   }
@@ -448,7 +461,7 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
       await db.prepare(`UPDATE driver_outreach SET state = ?, message_text = COALESCE(?, message_text), sent_at = COALESCE(sent_at, ?)
         WHERE id = ?`).bind(action === 'sent' ? 'SENT' : cur.state, text, action === 'sent' ? ts : null, cur.id).run();
     }
-    await audit(db, { actorType: 'OPERATOR', actorId: actor, action: 'OUTREACH_' + action.toUpperCase(),
+    await audit(db, { actorType, actorId: actor, action: 'OUTREACH_' + action.toUpperCase(),
       entityType: 'driver', entityId: driverId, after: { date, kind } });
     return { state: action === 'sent' ? 'SENT' : 'COPIED', message_sent_by_hsf: false };
   }
@@ -484,7 +497,30 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
         estimated_end: hard && mins(hard) < mins(terms.end) ? hard : (hard || terms.end), end_is_hard: hard ? 1 : 0,
         soft_level: null, commit_offer_id: offerId, source, note: said || (prev ? prev.note : null) };
     } else if (ans === 'NO') {
-      fields = { response: 'NO', responded_at: ts, soft_level: null, commit_offer_id: null, source, note: said || null };
+      fields = { response: 'NO', responded_at: ts, soft_level: null, commit_offer_id: null, source, note: said || null,
+        /* A NO THAT THE PERSON GAVE HIMSELF CLEARS HIS WINDOW (LC1). When Bray records a no he has
+           often just been told "not this week, but I'm normally free nine to two", and keeping the
+           hours beside it is worth something. When the driver taps NO on his own screen there is no
+           such sentence: leaving yesterday's nine-to-two under a no is his own app showing him a
+           window he has just withdrawn. */
+        ...(stated ? { requested_start: null, estimated_end: null, end_is_hard: 0 } : {}) };
+    } else if (stated) {
+      /* A STRUCTURED ANSWER, FROM A PERSON WHO CHOSE IT (LC1).
+       *
+       * Everything below this branch exists to read a sentence Bray was told over the phone —
+       * "some time after lunch", "about nine to two", morning-or-evening when the clock is
+       * ambiguous. A driver tapping YES or MAYBE on his own screen with two time fields has
+       * already answered all of that. Running the parser over an empty string then asks it to
+       * judge how sure he sounded, and it answers UNSURE, because there is nothing to read — so a
+       * driver who clearly said "yes, I can work" was being recorded as not sure.
+       *
+       * So when the answer is stated rather than reported, nothing is inferred: the level comes
+       * from which button he pressed, the hours are the ones he typed, and an end time is an
+       * estimate unless he said it was hard. */
+      fields = { response: 'MAYBE', responded_at: ts,
+        soft_level: ans === 'YES' ? 'AVAILABLE' : 'UNSURE',
+        requested_start: start || null, estimated_end: end || null,
+        end_is_hard: hardIn ? 1 : 0, commit_offer_id: null, source, note: said || null };
     } else {
       /* A SOFT ANSWER: whatever hours he gave, structured where routing needs structure. */
       const read = readAvailability(said || '');
@@ -523,7 +559,7 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
         summary: first(c.name || '') + ' changed plans for ' + dayPhrase(date, today).replace(/^on /, ''),
         detail: 'He had confirmed work. Staffing is being worked out again; check TODAY for who else is needed.' }]);
     }
-    await audit(db, { actorType: 'OPERATOR', actorId: actor, action: 'OUTREACH_ANSWER_' + ans, entityType: 'driver',
+    await audit(db, { actorType, actorId: actor, action: 'OUTREACH_ANSWER_' + ans, entityType: 'driver',
       entityId: driverId, after: { date, kind: k, answer: ans } });
     return { status: statusOf({ ...(prev || {}), ...fields }), kind: k, answer: ans, window: fields.requested_start || fields.estimated_end
       ? { start: fields.requested_start || null, end: fields.estimated_end || null, end_is_hard: !!fields.end_is_hard } : null };
@@ -541,7 +577,7 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
       await db.prepare(`UPDATE driver_outreach SET withdrawn_at = ? WHERE id = ?`).bind(ts, prev.commit_offer_id).run();
     }
     if (liveRow) await db.prepare(`UPDATE driver_outreach SET state = 'WITHDRAWN', withdrawn_at = ? WHERE id = ?`).bind(ts, liveRow.id).run();
-    await audit(db, { actorType: 'OPERATOR', actorId: actor, action: 'OUTREACH_WITHDRAWN', entityType: 'driver', entityId: driverId, after: { date } });
+    await audit(db, { actorType, actorId: actor, action: 'OUTREACH_WITHDRAWN', entityType: 'driver', entityId: driverId, after: { date } });
     return { withdrawn: true, release_text: releaseText({ name: c.name || '', date, today }) };
   }
   throw new OutreachError('BAD_ACTION', 'action must be copied, sent, answer, withdraw or choose');

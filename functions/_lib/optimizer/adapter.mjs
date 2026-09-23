@@ -26,6 +26,20 @@ import { evaluate } from './vendor/optimizer/evaluate.ts';
 import { weightsFromAssumptions } from './vendor/optimizer/model.ts';
 import { deriveBarnEvents } from './vendor/optimizer/count.ts';
 
+/* THE DAY HSF ASSUMES WHEN A CONFIRMED DRIVER GAVE NO HOURS (named in LC1, 2026-09-23).
+ *
+ * A route needs a bound at both ends, so a driver who said YES and named no times has to be
+ * planned inside something; refusing to plan somebody who agreed to work would be worse than
+ * assuming an ordinary day. These were two bare numbers inline, which made the assumption
+ * invisible — nothing could tell the one person who could correct it that HSF was holding him to
+ * hours he never gave. Named here so the Driver app can say so in his own words, and so the two
+ * places can never drift apart.
+ *
+ * THIS IS NOT THE 7 PM BARN RULE. That is `dayLatestReturnMin` below, it is a business ceiling,
+ * and it is hard for everybody. This is only the stand-in for a missing answer. */
+export const ASSUMED_DRIVER_START_MIN = 8 * 60;
+export const ASSUMED_DRIVER_END_MIN = 17 * 60;
+
 /* ---------------------------------------------------------------------------
    Assumptions. The engine's Assumptions type is large; these are the fields the
    solver, scheduler and barn simulation actually read. Values match the
@@ -64,7 +78,25 @@ export function defaultAssumptions(overrides = {}) {
     dayEarliestStartMin: 8 * 60,
     dayLatestReturnMin: 19 * 60,
     fairnessSpreadToleranceHours: 1.5,
-    fairnessPenaltyPerHour: 9,
+    /* SPREADING THE WORK IS NOT A BUSINESS GOAL — AND THIS IS WHERE IT IS DECIDED (LC1, 2026-09-23).
+     *
+     * The owner settled this in 5.0H.48B, Part 13, and the decision was written down: the long
+     * comment in vendor/domain/assumptions.ts explains why HSF does not split a Saturday across
+     * more teenagers so everybody gets a shift, and sets the penalty to 0.
+     *
+     * It was set to 0 in a file that does not run. The vendored optimizer imports Assumptions with
+     * `import type` only, so that copy is a type declaration and nothing reads its values. Every
+     * live plan is built from THIS object, and this object still charged $9 an hour against any
+     * day where one driver's hours differed from another's by more than ninety minutes. So the
+     * objective the owner retired has been shaping real routes ever since — quietly paying to even
+     * out shifts on a day that should have been solved for the cheapest way to keep every promise.
+     *
+     * Retired here, where it actually binds. The tolerance above is kept, as the other file says,
+     * so the term can be reinstated with one number if the owner ever decides a balanced day is
+     * worth paying for. `minimumShiftMinutes` below is NOT fairness and is unchanged: calling a
+     * teenager out to the barn for seventy minutes wastes their morning whichever way the work is
+     * divided. */
+    fairnessPenaltyPerHour: 0,
     preferenceValuePerHour: { STRONGLY_PREFERRED: -4, PREFERRED: -2, NORMAL: 0, USE_LESS: 5 },
     softWindowPenaltyPerMinute: 0.05,
     unassignedOrderPenalty: 400,
@@ -449,8 +481,8 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
       driverId: d.id,
       truckId: truck.id,
       capacityJuniors: capacity,
-      availableStart: hhmmToMinutes(av && av.requested_start, 8 * 60),
-      availableEnd: hhmmToMinutes(av && av.estimated_end, 17 * 60),
+      availableStart: hhmmToMinutes(av && av.requested_start, ASSUMED_DRIVER_START_MIN),
+      availableEnd: hhmmToMinutes(av && av.estimated_end, ASSUMED_DRIVER_END_MIN),
       /* Only a stated commitment is a deadline. The column is called
          `estimated_end` for a reason and is treated as one. */
       availableEndIsHard: !!(av && (av.end_is_hard === 1 || av.end_is_hard === true)),
