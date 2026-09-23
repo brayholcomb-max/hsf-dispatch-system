@@ -309,6 +309,50 @@ try {
   const mine = ((routes.data && routes.data.routes) || []).find((r) => r.driver_id === driverId);
   ok('21. answering never put him on a route', !mine || !Number(mine.stops), mine || null);
 
+  /* ---- 7. ON THE PHONE IT IS ACTUALLY USED ON ----
+   *
+   * 320 is the narrowest screen HSF has to work on; 430 is the largest a driver is holding. The
+   * one that really breaks layouts is 200% text, which is not an accessibility nicety here: a
+   * teenager reading this in a truck at dusk is exactly who turns the type up. */
+  for (const [w, h, label] of [[320, 680, '320'], [375, 812, '375'], [390, 844, '390'], [430, 932, '430']]) {
+    await chrome.setViewport(w, h);
+    await chrome.goto(API + '/');
+    await wait(2200);
+    await chrome.eval(`(function(){ document.querySelector('[data-act="goto-availability"]').click(); return 1; })()`);
+    await wait(2800);
+    await chrome.eval(`(function(){
+      var b = document.querySelector('[data-act="avail-open"]'); if (b) b.click(); return 1; })()`);
+    await wait(900);
+    await chrome.eval(`(function(){
+      var b = document.querySelector('[data-act="avail-pick"][data-v="YES"]'); if (b) b.click(); return 1; })()`);
+    await wait(900);
+    artifacts.push(await chrome.screenshot('lc1-avail-w' + label));
+    const fit = JSON.parse(await chrome.eval(`(function(){
+      var de = document.documentElement;
+      return JSON.stringify({ overflow: de.scrollWidth - de.clientWidth,
+        fields: !!document.getElementById('availStart') }); })()`));
+    ok('22/' + label + '. nothing runs off the side of a ' + label + 'px screen', fit.overflow <= 1, fit);
+    ok('   and he can still enter his hours at ' + label + 'px', fit.fields, fit);
+  }
+
+  await chrome.setViewport(320, 680);
+  await chrome.goto(API + '/');
+  await wait(2000);
+  await chrome.eval(`(function(){ document.documentElement.style.fontSize = '200%'; return 1; })()`);
+  await chrome.eval(`(function(){ document.querySelector('[data-act="goto-availability"]').click(); return 1; })()`);
+  await wait(2800);
+  await chrome.eval(`(function(){
+    var b = document.querySelector('[data-act="avail-open"]'); if (b) b.click(); return 1; })()`);
+  await wait(1000);
+  artifacts.push(await chrome.screenshot('lc1-avail-w320-200pct'));
+  const big = JSON.parse(await chrome.eval(`(function(){
+    var de = document.documentElement;
+    return JSON.stringify({ overflow: de.scrollWidth - de.clientWidth,
+      answerable: !!document.querySelector('[data-act="avail-pick"]') }); })()`));
+  ok('23. at 320px and 200% text it still fits sideways', big.overflow <= 1, big);
+  ok('   and he can still answer', big.answerable, big);
+  await chrome.clearViewport();
+
 } catch (e) {
   failures++;
   console.log('FAIL suite threw: ' + (e && e.message));
