@@ -1,0 +1,6 @@
+{
+  "why": "RI1-FINAL experiment 2: do the suites that killed CI's dev server still kill it on the latest wrangler? 4.121.0 is the baseline. Delete this file before the release candidate.",
+  "suites": "browser/harlan-saturday browser/mobile-measure browser/operator-capacity browser/operator-field-ready browser/operator-map-failure browser/operator-scheduling browser/operator-repair browser/day-review",
+  "repeat": 3,
+  "wranglers": ["4.121.0", "4.138.0"]
+}
