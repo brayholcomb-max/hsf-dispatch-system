@@ -244,8 +244,20 @@ function sweepOrphanBrowsers(why) {
 }
 
 /* Free memory in MB, or null where the platform will not say. Advisory only: it decides whether
-   to reclaim before the next suite, never whether a suite runs. */
+   to reclaim before the next suite, never whether a suite runs.
+
+   LINUX TOO (RI1-FINAL, 2026-09-24). This only knew vm_stat, so on the CI runner it returned null
+   and the guard was switched off without saying so — the first CI round recorded
+   `free_mb_at_end: null` while crashed suites left their Chromes behind. On Linux the honest number
+   is MemAvailable, not MemFree: MemFree leaves out page cache the kernel hands back on demand, and
+   would read "low" all round and recycle the server before every suite. */
 function freeMemoryMb() {
+  if (process.platform === 'linux') {
+    try {
+      const kb = Number((readFileSync('/proc/meminfo', 'utf8').match(/^MemAvailable:\s+(\d+)\s*kB/m) || [])[1]);
+      return kb ? Math.round(kb / 1024) : null;
+    } catch { return null; }
+  }
   try {
     const out = execFileSync('/usr/bin/vm_stat', [], { encoding: 'utf8' });
     const size = Number((out.match(/page size of (\d+) bytes/) || [])[1] || 4096);
