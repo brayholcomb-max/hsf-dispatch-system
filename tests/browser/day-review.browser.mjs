@@ -108,11 +108,18 @@ ok('TODAY shows the day-after review, without anybody going looking for it',
 
 /* Scoped to the element that actually holds THIS button. `.card` can wrap several cards, so a
    loose closest() reads a neighbour's text and fails for reasons that have nothing to do with
-   the review. */
+   the review.
+
+   `.exc` TOO (RI1-FINAL, 2026-09-24). On TODAY the review is an exception card — `exceptionCard()`
+   renders `<div class="exc">` — and this walk only knew `.rowcard` and `.needs-item`. It never
+   found the card, climbed six levels and read whatever big ancestor it stopped on. On a quiet
+   database that ancestor happened to say "review" and "deliver" somewhere, so it passed by luck;
+   on CI's busier TODAY (55 cards, the review behind "54 more") it did not. */
 const text = await js(`(function(){var b=${sel};if(!b)return '';
   var n=b, hops=0;
   while (n && hops++ < 6) {
-    if (n.classList && (n.classList.contains('rowcard') || n.classList.contains('needs-item'))) break;
+    if (n.classList && (n.classList.contains('exc') || n.classList.contains('rowcard') ||
+                        n.classList.contains('needs-item'))) break;
     n = n.parentElement;
   }
   return ((n || b.parentElement).innerText) || '';})()`);
