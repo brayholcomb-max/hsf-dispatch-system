@@ -3,8 +3,32 @@
 # supervised server on 8788, seed the fake local data, run the local cutover
 # (orders first — cutover.test.mjs needs them), then the gate with --fresh-db.
 set -u
-cd ~/Desktop/hsf-driver-tool || exit 1
+# THE REPOSITORY THIS SCRIPT IS IN, NOT A PATH IN SOMEBODY'S HOME (RI1, 2026-09-23).
+#
+# This said `cd ~/Desktop/hsf-driver-tool`. That was true when there was one checkout and false
+# ever since: a round launched from a different clone migrated, seeded and GATED THE OTHER TREE,
+# and the only way to notice was to read the sha in the ROUND VERDICT. It is also what stopped
+# this script being the one definition of a round — the release wrapper had to keep a private copy
+# with the right path in it, and CI could not use it at all.
+#
+# Derived from the script's own location, so it is correct in every clone and on a CI runner.
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 ROUND="${1:-1}"
+
+# A ROUND NEEDS THE LOCAL DEV VARS. They are never committed; the release wrapper copies them in.
+# CI writes them from repository secrets before calling this. Refuse rather than run a round whose
+# map suites will report NOT RUN and whose verdict therefore cannot be green.
+[ -f .dev.vars ] || { echo "SETUP REFUSED: .dev.vars is missing — a round without it cannot be green"; exit 1; }
+
+# WHAT THE BROWSER SUITES READ (LC1.1). Every run syncs deploy/ from source, so a browser suite
+# never tests the previous build.
+mkdir -p deploy/operator
+cp index.html styles.css pricing.js app.js sop-data.js precache-manifest.js service-worker.js \
+   manifest.webmanifest business-date-client.js _headers deploy/ || exit 1
+cp driver-shared.mjs driver-sync.mjs event-queue.mjs driver-location.mjs deploy/ || exit 1
+rsync -a --delete assets/ deploy/assets/ || exit 1
+cp operator/index.html operator/operator.js operator/operator.css \
+   operator/manifest.webmanifest operator/sw.js deploy/operator/ || exit 1
 # NO STALE EVIDENCE (5.0H.83). A previous round's log or record must never be
 # readable as this round's: 82's first attempt printed an old "202 PASS" summary
 # over a round that had failed at setup. Delete them before anything runs.
