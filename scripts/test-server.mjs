@@ -42,7 +42,20 @@ import { dirname, join, basename } from 'node:path';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const PORT = Number(process.env.HSF_TEST_PORT || 8788);
-const WRANGLER = 'wrangler@4.121.0';
+/* THE DEV SERVER'S WRANGLER, AND ONLY THE DEV SERVER'S (RI1-FINAL, 2026-09-24).
+ *
+ * CI's dev server kept exiting mid-suite with an empty "✘ [ERROR]"; wrangler's own debug log says
+ * "Error inside ProxyWorker … Network connection lost." — cloudflare/workers-sdk#14641, a race in
+ * the local proxy's 5-second keep-alive that is still open upstream. It lives entirely in
+ * `wrangler pages dev`; production never runs that proxy.
+ *
+ * HSF_TEST_WRANGLER lets a CI experiment start the TEST server on another published wrangler
+ * without touching anything else. The default is unchanged, and deploy-to-cloudflare.sh pins its
+ * own copy, so no release is ever shipped by a different wrangler because of this. Only an exact
+ * x.y.z is accepted: this string reaches a command line. */
+const TEST_WRANGLER = /^\d+\.\d+\.\d+$/.test(process.env.HSF_TEST_WRANGLER || '')
+  ? process.env.HSF_TEST_WRANGLER : '4.121.0';
+const WRANGLER = 'wrangler@' + TEST_WRANGLER;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
