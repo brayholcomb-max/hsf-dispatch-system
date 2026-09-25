@@ -1,9 +1,0 @@
-{
-  "why": "RI1-DECISION: operator-scheduling's openDay tapped TODAY's stage button before TODAY had drawn it (fixed 2.2 s sleep; run 36124194996). Five suites share that openDay; each now waits for the button. Prove the five x2 in clean worlds. Delete this file before the release candidate.",
-  "mode": "gate",
-  "suites": "browser/operator-scheduling browser/availability-sheet browser/day-workspace browser/driver-loads browser/operator-capacity",
-  "repeat": 2,
-  "wranglers": [
-    "4.138.0"
-  ]
-}
