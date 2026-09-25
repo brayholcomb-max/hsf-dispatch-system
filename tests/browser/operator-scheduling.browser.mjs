@@ -179,7 +179,19 @@ async function openDay(date) {
     var h=document.querySelector('.tab[data-screen="today"]');if(h)h.click();return 2;})()`);
   await wait(2200);
   await js(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s)s.click();return 1;})()`);
-  await waitFor(`document.getElementById('routeDate')`, 10000);
+  /* SAY WHERE TODAY'S BUTTON WENT (RI1-DECISION, 2026-09-25). In clean worlds on CI this suite
+     failed 2/2 here with "Cannot set properties of null" — the stage button had led somewhere with
+     no date field, and the null told nobody where. Now it fails with the stage it pressed, the
+     screen it landed on and what that screen says. */
+  if (!(await waitFor(`document.getElementById('routeDate')`, 10000))) {
+    const where = await js(`JSON.stringify({
+      stage_go: [].map.call(document.querySelectorAll('[data-act="stage-go"]'), function (b) {
+        return (b.getAttribute('data-stage') || '?') + ': ' + b.textContent.trim().slice(0, 50); }),
+      tab: ((document.querySelector('.tab.active, .tab[aria-selected="true"], .tab[aria-current]') || {}).textContent || '').trim(),
+      headings: [].map.call(document.querySelectorAll('h1, h2'), function (h) { return h.textContent.trim().slice(0, 70); }).slice(0, 6)
+    })`);
+    throw new Error('the day workspace never opened for ' + date + ' — TODAY\'s stage button led to ' + where);
+  }
   await js(`(function(){var d=document.getElementById('routeDate');d.value=${JSON.stringify(date)};d.dispatchEvent(new Event('change'));return 1;})()`);
   return waitFor(`(document.getElementById('planRegion')||{getAttribute:function(){return null}}).getAttribute('data-for-date')===${JSON.stringify(date)}
     && document.querySelector('#wsPlan .plan-driver, #wsPlan .plan-big') && document.querySelector('#wsAvail .avl-counts')`, 30000);

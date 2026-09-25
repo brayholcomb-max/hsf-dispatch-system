@@ -1,7 +1,9 @@
 {
-  "why": "RI1-DECISION: prove clean browser worlds (pristine snapshot restored + fresh wrangler per browser suite) through the real gate supervisor, on the 4 suites that failed Round 1 on e9a087b plus 5 that passed late in that round. Delete this file before the release candidate.",
+  "why": "RI1-DECISION: clean worlds proven (run 36120812257: 8/9 suites green x2, incl. 3 of the 4 Round 1 failures). operator-scheduling fails 83/1 x2 at openDay from a clean world; this run reports where TODAY's stage button led. Delete this file before the release candidate.",
   "mode": "gate",
-  "suites": "browser/day-review browser/operator-repair browser/operator-scheduling browser/operator-simplified browser/operator-capacity browser/operator-flows browser/operator-map-usable browser/review-truth browser/truck-full",
-  "repeat": 2,
-  "wranglers": ["4.138.0"]
+  "suites": "browser/operator-scheduling",
+  "repeat": 1,
+  "wranglers": [
+    "4.138.0"
+  ]
 }
