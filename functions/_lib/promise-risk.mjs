@@ -101,6 +101,7 @@ export function closeSlack(stop, arrival) {
  * customer who gave none, or whose own window was wider than the text, could be let down without a
  * card. `told` is the structured snapshot of what was sent (customer_message_snapshots, the latest
  * per stop) — the promise HSF actually made, never "what they were last told" by a driver.
+ * Named for the promise, not the telling: lateness here is measured against a commitment.
  *
  * WHAT IS MEASURED DEPENDS ON WHAT KIND OF PROMISE IT WAS, which the snapshot's commitment says:
  *   - built from the customer's own clock window (delivery-contained): the delivery must be
@@ -110,15 +111,15 @@ export function closeSlack(stop, arrival) {
  *     miss (2026-09-05: arrived 12:58 inside "12:40 to 2:10", then a 100-minute stack).
  * Early is never a risk. The levels, thresholds and hysteresis are the same PROMISE_POLICY, so a
  * six-hour window that the day wobbles inside raises nothing at all. */
-export function toldSlack(stop, arrival, told) {
-  if (!told) return null;
-  const s = num(told.range_start_min), e = num(told.range_end_min);
+export function dayBeforePromiseSlack(stop, arrival, promised) {
+  if (!promised) return null;
+  const s = num(promised.range_start_min), e = num(promised.range_end_min);
   if (s === null || e === null || !(e > s)) return null;
   if (arrival === null || arrival === undefined || !Number.isFinite(Number(arrival))) return null;
   const a = Number(arrival);
   const pa = num(stop && stop.planned_arrival_min), pd = num(stop && stop.planned_departure_min);
   const service = pa !== null && pd !== null && pd >= pa ? pd - pa : 0;
-  const containsDelivery = !!(told.commitment && commitmentInterval(told.commitment));
+  const containsDelivery = !!(promised.commitment && commitmentInterval(promised.commitment));
   const measured = containsDelivery ? a + service : a;
   return {
     promise: 'the ' + clockWords(s) + ' to ' + clockWords(e) + ' window from the day-before text',

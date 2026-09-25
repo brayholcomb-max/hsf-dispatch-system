@@ -133,10 +133,13 @@ try {
 
   /* ---- the Saturday card, when tomorrow really is Saturday ---- */
   if (dayOfWeek(TOMORROW) === 6) {
-    const card = await chrome.eval(`(function(){ var c = document.querySelector('.card--preflight');
-      return c ? c.innerText.slice(0, 400) : null; })()`);
+    /* The Saturday card needs a solved route, so it arrives after TODAY paints. */
+    const card = await chrome.eval(`new Promise(function(r){ var t0 = Date.now(); (function poll(){
+      var c = document.querySelector('.card--preflight');
+      if (c && c.innerText.trim()) return r(c.innerText.slice(0, 400));
+      if (Date.now() - t0 > 40000) return r(null); setTimeout(poll, 400); })(); })`);
     ok('Friday: the Saturday card says where the customer texts stand',
-       !!card && /customer text/i.test(card), card);
+       !!card && /customer texts?|day-before text/i.test(card), card);
     ok('the Saturday card was photographed', !!(await chrome.screenshot('cp2-b-friday-saturday-card')));
   } else {
     console.log('   NOTE: tomorrow is not a Saturday, so the Saturday card has no day-before line to show;' +
@@ -160,8 +163,9 @@ try {
       body: ta ? ta.value : '', text: s.innerText.slice(0, 600) };
   })()`);
   const openSheet = async (orderId) => {
-    await chrome.eval(`(function(){ var x = document.getElementById('msgSheet');
-      var c = x && x.querySelector('[data-sheet-cancel], .sheet-close, [data-act="sheet-close"]'); if (c) c.click(); return 1; })()`);
+    /* A sheet already open would satisfy the wait below at once and the checks would read the
+       previous customer (first CI run). Gone first, so only this customer's sheet can answer. */
+    await chrome.eval(`(function(){ var x = document.getElementById('msgSheet'); if (x) x.remove(); return 1; })()`);
     await wait(500);
     await chrome.eval(`(function(){
       var b = Array.prototype.slice.call(document.querySelectorAll('[data-act="msg-open"]')).filter(function(x){

@@ -35,7 +35,7 @@ import { newId, nowIso } from './db.mjs';
 import { ownerOf } from './task-ownership.mjs';
 import { businessToday, addDays } from './business-date.mjs';
 import { liveProgress } from './reprediction.mjs';
-import { closeSlack, toldSlack, worseSlack, nextLevel, rankOf, levelWords, customerUpdateDraft, updateAlreadySent,
+import { closeSlack, dayBeforePromiseSlack, worseSlack, nextLevel, rankOf, levelWords, customerUpdateDraft, updateAlreadySent,
   reUpdateReason, PROMISE_POLICY } from './promise-risk.mjs';
 import { clockWords } from './delivery-window.mjs';
 import { closeDeliveredRecoveries } from './service-recovery-close.mjs';
@@ -368,7 +368,7 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
      so the loop costs no extra round trip: one row per stop, the most recent update a person
      confirmed sending, carrying the level and the time it quoted in its idempotency key. */
   const [lv, { results: activeRows = [] }, { results: toldRows = [] },
-         { results: textedRows = [] }] = await Promise.all([
+         { results: dayBeforeRows = [] }] = await Promise.all([
     live ? Promise.resolve(live) : liveProgress(db, date),
     db.prepare(`SELECT * FROM operator_events WHERE source = 'PROMISE_RISK' AND resolved_at IS NULL`).all()
       .catch(() => ({ results: [] })),
@@ -389,7 +389,7 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
                             WHERE m2.route_stop_id = m.route_stop_id)`).bind(date).all()
       .catch(() => ({ results: [] }))
   ]);
-  const textedByStop = new Map(textedRows.map((t) => [t.route_stop_id, t]));
+  const dayBeforeByStop = new Map(dayBeforeRows.map((t) => [t.route_stop_id, t]));
   /* The key is CUSTOMER_UPDATE|<order or stop>|<level>|<estimate>; the last one written wins. */
   const toldByStop = new Map();
   for (const t of toldRows) {
@@ -409,7 +409,7 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
            Whichever is closer to breaking speaks for the stop. */
         const cs = worseSlack(
           closeSlack({ ...s, time_commitment: s.promise }, s.projected_arrival_min),
-          toldSlack(s, s.projected_arrival_min, textedByStop.get(s.route_stop_id)));
+          dayBeforePromiseSlack(s, s.projected_arrival_min, dayBeforeByStop.get(s.route_stop_id)));
         if (!cs) continue;
         const prev = prevByStop.get(s.route_stop_id);
         const level = nextLevel(prev ? prev.level : 'NORMAL', cs.slack, policy);

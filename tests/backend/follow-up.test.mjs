@@ -261,25 +261,25 @@ console.log('\n== 24 hours: before, at, and after ==');
   ok('  and the driver first name', !!card.driver_first_name, card);
   eq('  and it is not marked as a late confirmation', card.late_confirmation, false);
 
-  /* AND IT IS ON TODAY, where Harlan already works. */
+  /* AND IT IS ON TODAY, where Harlan already works — AS THE ONE FOLLOW-UP QUEUE CARD (CL1).
+     TODAY stopped raising a card per stop in CL1 ("12 customer follow-ups waiting" had been shown
+     beside seven per-stop cards for the same customers); the queue is canonical. This suite still
+     looked for the per-stop card, so it could only pass when TODAY was too full to check — green in
+     a crowded gate database, red on a clean one (RI1: the first CI round, and CUSTOMER PROMISE 2's
+     targeted run). It now asserts what TODAY actually shows. */
   const today = await req('/api/operator/today');
   const cards = ((today.data && today.data.needs_you) || [])
-    .filter((n) => n.type === 'CUSTOMER_FOLLOW_UP_DUE' && n.route_stop_id === past.stopId);
-  /* VISIBLE WHEN THERE IS ROOM (CR1). TODAY shows a capped slice and counts the rest. In a shared
-     gate database with a crowd of fixture items this card can legitimately be in the counted
-     remainder, so on-screen presence is required only when TODAY is not over its limit; the
-     canonical due list above (what TODAY's item is built from) holds it either way. */
+    .filter((n) => n.type === 'OBLIGATION_CUSTOMER_FOLLOW_UP');
+  /* VISIBLE WHEN THERE IS ROOM (CR1). TODAY shows a capped slice and counts the rest; the
+     canonical due list above holds the check-in either way. */
   const hidden = Number((today.data && today.data.needs_more) || 0) +
     Number((today.data && today.data.needs_more_reminders) || 0);
   if (cards.length || !hidden) {
-    eq('the same thing is on TODAY', cards.length, 1, cards.map((c) => c.title));
+    ok('the same thing is on TODAY, as the follow-up queue card', cards.length >= 1, cards.map((c) => c.title));
+    ok('  saying customer follow-ups are waiting', /follow-up/i.test((cards[0] && cards[0].title) || ''),
+       cards[0] && cards[0].title);
   } else {
     console.log('  (TODAY is over its visible limit here — ' + hidden + ' items held back; the check-in is in the due list above)');
-  }
-  if (cards.length) {
-    ok('  headed as a 24-hour check-in', /24-HOUR CHECK-IN/.test(cards[0].title), cards[0].title);
-    ok('  and carries the body so the card can offer COPY',
-       /High School Firewood/.test(cards[0].body_text || ''), cards[0]);
   }
 
   console.log('\n== recording it closes the obligation, once ==');

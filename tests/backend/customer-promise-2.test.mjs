@@ -24,7 +24,7 @@ import { globSync } from 'node:fs';
 import { promiseWindow, arrivalRange, dayBeforeDeliveryDate, materialChanges,
          dayBeforeRouteText } from '../../functions/_lib/day-before.mjs';
 import { businessDate } from '../../functions/_lib/business-date.mjs';
-import { toldSlack, worseSlack, closeSlack, nextLevel, rawLevel,
+import { dayBeforePromiseSlack, worseSlack, closeSlack, nextLevel, rawLevel,
          customerUpdateDraft } from '../../functions/_lib/promise-risk.mjs';
 import { emptyDays } from '../fixture-day.mjs';
 import { giveTruck, approveDay } from './_approve-helper.mjs';
@@ -122,12 +122,12 @@ console.log('\n== the texted window is the promise the day is measured against =
 {
   const stop = { planned_arrival_min: H(10, 40), planned_departure_min: H(11) };
   const told = { range_start_min: H(8), range_end_min: H(14) };
-  const inside = toldSlack(stop, H(12, 5), told);
+  const inside = dayBeforePromiseSlack(stop, H(12, 5), told);
   eq('14. a forecast that moves inside the texted window raises nothing', rawLevel(inside.slack), 'NORMAL');
   eq('    and a replan inside it is not a material change', materialChanges(
     { driver_id: 'd', delivery_date: 'D', range_start_min: H(8), range_end_min: H(14), commitment: null },
     { driver_id: 'd', delivery_date: 'D', planned_arrival_min: H(12, 5), commitment: null }).length, 0);
-  const past = toldSlack(stop, H(14, 25), told);
+  const past = dayBeforePromiseSlack(stop, H(14, 25), told);
   eq('15. a forecast past the texted window is a miss', rawLevel(past.slack), 'MISS');
   const draft = customerUpdateDraft({ customerName: 'Pat Doe', forecastArrivalMin: H(14, 25), minutesOver: 25 });
   ok('    with one prepared update HSF does not send', draft.needed && !!draft.text && !draft.sends_itself, draft);
@@ -136,15 +136,15 @@ console.log('\n== the texted window is the promise the day is measured against =
   eq('    the tighter of the two promises speaks for the stop', worseSlack(hard, past).promise_basis, 'DAY_BEFORE_TEXT');
   const contained = { range_start_min: H(8), range_end_min: H(14), commitment: '8:00am-6:00pm' };
   eq('    a promise built from their own window is kept only if the delivery FINISHES inside it',
-     toldSlack(stop, H(13, 50), contained).slack, H(14) - (H(13, 50) + 20));
+     dayBeforePromiseSlack(stop, H(13, 50), contained).slack, H(14) - (H(13, 50) + 20));
   const canonical = { range_start_min: H(12, 40), range_end_min: H(14, 10), commitment: null };
   const longStack = { planned_arrival_min: H(13, 11), planned_departure_min: H(14, 51) };
   eq('    the canonical range is an arrival range: the real 12:58 arrival kept it despite a long stack',
-     rawLevel(toldSlack(longStack, H(12, 58), canonical).slack), 'NORMAL');
+     rawLevel(dayBeforePromiseSlack(longStack, H(12, 58), canonical).slack), 'NORMAL');
   /* 16: the level comes from the forecast against the promise. An earlier day-of update record
      cannot hold a level up or push one down: nextLevel never reads it. */
   eq('16. a recovered forecast eases the level, whatever was texted on the day',
-     nextLevel('MISS', toldSlack(stop, H(11), told).slack), 'NORMAL');
+     nextLevel('MISS', dayBeforePromiseSlack(stop, H(11), told).slack), 'NORMAL');
   eq('    and nothing texted makes a quiet forecast into a card', nextLevel('NORMAL', inside.slack), 'NORMAL');
 }
 

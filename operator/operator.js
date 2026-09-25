@@ -1211,6 +1211,10 @@
         return '<p class="sub">' + esc(b.says) + '</p>'; }).join('') +
       (pf.warnings || []).map(function (w) {
         return '<p class="sub">' + esc(w.says) + '</p>'; }).join('') +
+      /* THE TEXTS ARE DONE, SAID OUT LOUD (CUSTOMER PROMISE 2). Waiting and ready are already in the
+         sentence above; a finished Friday says so rather than going quiet about the customers. */
+      (pf.customer_messages && pf.customer_messages.state === 'SENT'
+        ? '<p class="sub">' + esc(pf.customer_messages.says) + '</p>' : '') +
     '</section>';
   }
 
@@ -11526,15 +11530,18 @@
               esc(row.driver_first_name) + '</strong></div>' +
             (clock(row.range_start_min)
               ? '<div><span class="sub">We are telling them</span><br><strong>' +
-                esc(clock(row.range_start_min)) + ' – ' + esc(clock(row.range_end_min)) +
+                /* Each time on one line, so large text wraps at the dash and never inside "2:00 PM". */
+                '<span style="white-space:nowrap">' + esc(clock(row.range_start_min)) + '</span> – ' +
+                '<span style="white-space:nowrap">' + esc(clock(row.range_end_min)) + '</span>' +
                 '</strong></div>'
               : '') +
             /* THEIR OWN WINDOW, BESIDE THE ONE WE GIVE THEM (CUSTOMER PROMISE 2), so Lyle can see
                the promise is the widest honest part of what they told us, not a planner minute. */
             (clock(row.customer_window_start_min)
               ? '<div><span class="sub">Their window</span><br><strong>' +
-                esc(clock(row.customer_window_start_min)) + ' – ' +
-                esc(clock(row.customer_window_end_min)) + '</strong></div>'
+                '<span style="white-space:nowrap">' + esc(clock(row.customer_window_start_min)) + '</span> – ' +
+                '<span style="white-space:nowrap">' + esc(clock(row.customer_window_end_min)) + '</span>' +
+                '</strong></div>'
               : '') +
           '</div>'
         : '') +
