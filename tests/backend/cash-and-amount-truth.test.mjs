@@ -60,7 +60,7 @@ if (!up || !DB_FILE) {
   console.log(`\nPASSED ${passes}   FAILED ${failures}`);
   process.exit(failures ? 1 : 0);
 }
-const sql = (q) => execFileSync('sqlite3', [DB_FILE, q], { encoding: 'utf8' }).trim();
+const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q], { encoding: 'utf8' }).trim();
 const lit = (s) => "'" + String(s).replace(/'/g, "''") + "'";
 
 const stamp = String(Date.now()).slice(-6);

@@ -142,7 +142,7 @@ await measure('one driver change (tier)', 2, async () =>
   const { globSync } = await import('node:fs');
   const dbFile = globSync('.wrangler/state/v3/d1/miniflare-D1DatabaseObject/*.sqlite')
     .filter((f) => !/metadata/.test(f))[0];
-  const out = execFileSync('sqlite3', [dbFile,
+  const out = execFileSync('sqlite3', ['-cmd', '.timeout 10000', dbFile,
     `SELECT total_changes(); INSERT INTO trucks (id, name, capacity_juniors, capacity_source, capacity_evidence, evidence_note, active, created_at, updated_at)
      VALUES ('trk_wc_${stamp}','WC Probe',5,'ESTIMATED','ESTIMATED','write-cost probe',1,'x','x'); SELECT total_changes();`],
     { encoding: 'utf8' }).trim().split('\n');

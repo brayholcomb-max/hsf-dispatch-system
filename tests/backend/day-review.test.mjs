@@ -51,7 +51,7 @@ const DB_FILE = (() => {
       '/v3/d1/miniflare-D1DatabaseObject/*.sqlite', { exclude: (f) => /metadata/.test(f) })[0] || null;
   } catch { return null; }
 })();
-const sql = (q) => execFileSync('sqlite3', [DB_FILE, q], { encoding: 'utf8' }).trim();
+const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q], { encoding: 'utf8' }).trim();
 const lit = (s2) => "'" + String(s2).replace(/'/g, "''") + "'";
 
 const health = await call('/api/health').then((r) => r.status).catch(() => 0);

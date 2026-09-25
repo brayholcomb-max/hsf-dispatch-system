@@ -28,7 +28,7 @@ if ((await call('/api/health').catch(() => ({ status: 0 }))).status !== 200) {
 }
 const DB_FILE = (() => { try { return globSync((process.env.HSF_D1_DIR || '.wrangler/state') +
   '/v3/d1/miniflare-D1DatabaseObject/*.sqlite', { exclude: (f) => /metadata/.test(f) })[0] || null; } catch { return null; } })();
-const sql = (q) => execFileSync('sqlite3', [DB_FILE, q], { encoding: 'utf8' }).trim();
+const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q], { encoding: 'utf8' }).trim();
 const lit = (s) => (s === null || s === undefined) ? 'NULL' : "'" + String(s).replace(/'/g, "''") + "'";
 
 /* The business clock, the one the live forecast uses. */

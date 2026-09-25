@@ -50,7 +50,7 @@ const DB_FILE = (() => {
   } catch { return null; }
 })();
 const sql = (q) => DB_FILE
-  ? execFileSync('sqlite3', [DB_FILE, q], { encoding: 'utf8' }).trim() : null;
+  ? execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q], { encoding: 'utf8' }).trim() : null;
 
 let failures = 0, passes = 0;
 function ok(label, cond, extra) {

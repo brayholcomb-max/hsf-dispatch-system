@@ -36,7 +36,7 @@ const DB_FILE = (() => {
       '/v3/d1/miniflare-D1DatabaseObject/*.sqlite', { exclude: (f) => /metadata/.test(f) })[0] || null;
   } catch { return null; }
 })();
-const sql = (q) => execFileSync('sqlite3', [DB_FILE, q], { encoding: 'utf8' }).trim();
+const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q], { encoding: 'utf8' }).trim();
 const lit = (s) => "'" + String(s).replace(/'/g, "''") + "'";
 
 /* A real delivered day, moved into the past — same fixture shape as the backend suite. */

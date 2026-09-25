@@ -31,7 +31,7 @@ if ((await call('/api/health').catch(() => ({ status: 0 }))).status !== 200) {
 }
 const DB_FILE = (() => { try { return globSync((process.env.HSF_D1_DIR || '.wrangler/state') +
   '/v3/d1/miniflare-D1DatabaseObject/*.sqlite', { exclude: (f) => /metadata/.test(f) })[0] || null; } catch { return null; } })();
-const sql = (q) => execFileSync('sqlite3', [DB_FILE, q], { encoding: 'utf8' }).trim();
+const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q], { encoding: 'utf8' }).trim();
 const lit = (s) => "'" + String(s).replace(/'/g, "''") + "'";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const stamp = String(Date.now()).slice(-5);

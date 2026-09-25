@@ -32,12 +32,12 @@ function ok(label, cond, extra) {
 }
 function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), a === b, { expected: b }); }
 
-const sql = (db, q) => execFileSync('sqlite3', [db, q], { encoding: 'utf8' }).trim();
+const sql = (db, q) => execFileSync('sqlite3', ['-cmd', '.timeout 10000', db, q], { encoding: 'utf8' }).trim();
 const sqlFails = (db, q) => {
-  try { execFileSync('sqlite3', [db, q], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }); return null; }
+  try { execFileSync('sqlite3', ['-cmd', '.timeout 10000', db, q], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }); return null; }
   catch (e) { return String(e.stderr || e.message); }
 };
-const apply = (db, file) => execFileSync('sqlite3', [db],
+const apply = (db, file) => execFileSync('sqlite3', ['-cmd', '.timeout 10000', db],
   { input: '.read ' + join(ROOT, 'migrations', file).replace(/'/g, "''") + '\n', encoding: 'utf8' });
 
 /* ======================= A. CLEAN 0001 → latest ======================= */

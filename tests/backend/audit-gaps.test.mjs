@@ -33,15 +33,15 @@ const DB_FILE = (() => {
   } catch { return null; }
 })();
 const sql = (q) => DB_FILE
-  ? execFileSync('sqlite3', [DB_FILE, q], { encoding: 'utf8' }).trim() : null;
+  ? execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q], { encoding: 'utf8' }).trim() : null;
 /* A write that is expected to succeed. Fixture setup, not an assertion. */
 const sqlRawGap = (q) => {
-  try { return execFileSync('sqlite3', [DB_FILE, q],
+  try { return execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
   catch (e) { return String((e && (e.stderr || e.message)) || 'refused'); }
 };
 const sqlRaw = (q) => {
-  try { return execFileSync('sqlite3', [DB_FILE, q],
+  try { return execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
   catch (e) { return String((e && (e.stderr || e.message)) || 'refused'); }
 };

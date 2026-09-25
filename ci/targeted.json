@@ -1,0 +1,7 @@
+{
+  "why": "Round 2 on 8b569b5 (run 36139151032): 266/1, driver-outreach crashed twice on 'database is locked' writing a fixture row with the sqlite3 CLI while the server held a write lock. Every test sqlite3 call now waits up to 10 s for the lock. Prove it. Delete this file before the release candidate.",
+  "mode": "gate",
+  "suites": "backend/staffing-self-updating.test.mjs backend/authority-races.test.mjs backend/event-atomicity.test.mjs backend/audit-gaps.test.mjs migration/migration.test.mjs browser/driver-outreach",
+  "repeat": 3,
+  "wranglers": ["4.138.0"]
+}

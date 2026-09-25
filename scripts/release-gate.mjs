@@ -321,7 +321,7 @@ function d1File(dir) {
   return f ? join(sub, f) : null;
 }
 function dumpSha(dbFile) {
-  const out = execFileSync('sqlite3', [dbFile, '.dump'], { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
+  const out = execFileSync('sqlite3', ['-cmd', '.timeout 10000', dbFile, '.dump'], { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
   return createHash('sha256').update(out).digest('hex');
 }
 function setupStep(label, cmd, args, extraEnv = {}) {
@@ -353,7 +353,7 @@ async function buildPristineWorld() {
   await stopEverything();
   const db = d1File(D1_DIR);
   if (!db) throw new Error('pristine world: no database file after seeding');
-  execFileSync('sqlite3', [db, 'PRAGMA wal_checkpoint(TRUNCATE);'], { encoding: 'utf8' });
+  execFileSync('sqlite3', ['-cmd', '.timeout 10000', db, 'PRAGMA wal_checkpoint(TRUNCATE);'], { encoding: 'utf8' });
   rmSync(PRISTINE_DIR, { recursive: true, force: true });
   cpSync(D1_DIR, PRISTINE_DIR, { recursive: true });
   isolation.pristine_sha256 = dumpSha(d1File(PRISTINE_DIR));

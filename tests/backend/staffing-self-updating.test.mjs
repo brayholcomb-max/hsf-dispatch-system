@@ -61,7 +61,7 @@ const up = (await call('/api/health').catch(() => ({ status: 0 }))).status === 2
 const DB_FILE = (() => { try { return globSync('.wrangler/state/v3/d1/miniflare-D1DatabaseObject/*.sqlite',
   { exclude: (f) => /metadata/.test(f) })[0] || null; } catch { return null; } })();
 if (!up || !DB_FILE) { console.log('\n(integration half NOT RUN — no dev server)'); console.log(`\nPASSED ${passes}   FAILED ${failures}`); process.exit(failures ? 1 : 0); }
-const sql = (q) => execFileSync('sqlite3', [DB_FILE, q], { encoding: 'utf8' }).trim();
+const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q], { encoding: 'utf8' }).trim();
 const lit = (s) => "'" + String(s).replace(/'/g, "''") + "'";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 

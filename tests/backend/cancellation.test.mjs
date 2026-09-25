@@ -41,11 +41,11 @@ const DB_FILE = (() => {
   } catch { return null; }
 })();
 const sql = (q) => DB_FILE
-  ? execFileSync('sqlite3', [DB_FILE, q], { encoding: 'utf8' }).trim() : null;
+  ? execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q], { encoding: 'utf8' }).trim() : null;
 /* Same, but returns what sqlite3 SAID when it refused, instead of throwing.
    A trigger firing is the expected result in some of these checks. */
 const sqlRaw = (q) => {
-  try { return execFileSync('sqlite3', [DB_FILE, q],
+  try { return execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
   catch (e) { return String((e && (e.stderr || e.message)) || 'refused'); }
 };
