@@ -332,6 +332,23 @@ export const onRequestGet = handler(async (context) => {
      durable evidence is plan_commits). One batch, three bounded deletes. */
   await db.batch(retentionStatements(db));
 
+  /* THE LAST COMMIT IS READ FIRST (RI1-DECISION, 2026-09-25).
+
+     This response is several reads, not one snapshot, and `last_commit` used to be the LAST of
+     them — after the plan, and on a committed day after automaticChange(), which works out a whole
+     repair and takes seconds on a slow machine. A commit landing in that window produced an answer
+     that said "version 3" while carrying version 2's routes: the release gate caught it as the
+     withdrawn driver still on a day whose new version had already dropped them. The next read was
+     right, so nobody on a phone would have been hurt — but "did my approval land" is exactly the
+     question this field answers, and it must never be ahead of the plan beside it.
+
+     Read here, before anything about the plan, the commit can only be as new as the plan or older.
+     A reader waiting for a new version therefore always gets that version's plan with it. */
+  const lastCommitRow = await db.prepare(
+    `SELECT idempotency_key, status, plan_id, input_hash, created_at, created_by, result_json
+       FROM plan_commits WHERE delivery_date = ? AND status = 'COMMITTED'
+      ORDER BY created_at DESC LIMIT 1`).bind(date).first().catch(() => null);
+
   /* ?source=MANUAL — approve the day AS ARRANGED, through the same service.
 
      The manual path is real: the Operator drags stops into the order they want,
@@ -692,10 +709,7 @@ export const onRequestGet = handler(async (context) => {
            * answer to "and what should we do about it", which is a different
            * question and gets a different field. */
           ...(await automaticChange(db, context.env, date)),
-          last_commit: await db.prepare(
-            `SELECT idempotency_key, status, plan_id, input_hash, created_at, created_by, result_json
-               FROM plan_commits WHERE delivery_date = ? AND status = 'COMMITTED'
-              ORDER BY created_at DESC LIMIT 1`).bind(date).first().then((r) => {
+          last_commit: await Promise.resolve(lastCommitRow).then((r) => {
                 if (!r) return null;
                 let res = null;
                 try { res = r.result_json ? JSON.parse(r.result_json) : null; } catch { res = null; }
@@ -1000,11 +1014,7 @@ export const onRequestGet = handler(async (context) => {
        are evidence — but a client reconciling a lost response is asking "did my
        approval land", and handing it a rejection row answers a different
        question. */
-    last_commit: await db.prepare(
-      `SELECT idempotency_key, status, plan_id, input_hash, created_at, created_by, result_json
-         FROM plan_commits WHERE delivery_date = ? AND status = 'COMMITTED'
-        ORDER BY created_at DESC LIMIT 1`
-    ).bind(date).first().then(function (r) {
+    last_commit: await Promise.resolve(lastCommitRow).then(function (r) {
       if (!r) return null;
       var res = null;
       try { res = r.result_json ? JSON.parse(r.result_json) : null; } catch (e) { res = null; }
