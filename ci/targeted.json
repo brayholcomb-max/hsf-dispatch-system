@@ -1,7 +1,0 @@
-{
-  "why": "RI1-DECISION: Round 1 on 999a56b was 266/1 — operator-repair caught GET /api/operator/plan answering with a new last_commit beside the old plan (read skew; last_commit was read last). Fix reads last_commit first. Prove it: operator-repair x3 in clean worlds, plus the backend suites that lean hardest on this GET. Delete this file before the release candidate.",
-  "mode": "gate",
-  "suites": "backend/committed-plan.test.mjs backend/plan-authority.test.mjs backend/plan-coherence.test.mjs backend/stale-route-approval.test.mjs backend/repeated-replans.test.mjs browser/operator-repair",
-  "repeat": 3,
-  "wranglers": ["4.138.0"]
-}
