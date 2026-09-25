@@ -213,6 +213,11 @@ try {
     const scrollers = await js(`[].slice.call(document.querySelectorAll('#main *')).filter(function (n) { var s = getComputedStyle(n);
       return /(auto|scroll)/.test(s.overflowY) && n.scrollHeight > n.clientHeight + 4 && n.getBoundingClientRect().height > 4; }).length`);
     ok('  ' + (big ? '200% text' : '100% text') + ': the day screen has no scroller inside the page', scrollers === 0, scrollers);
+    /* A TOUCH SCREEN, SAID OUT LOUD (RI1-FINAL, 2026-09-24). macOS headless Chrome scrolls the page
+       for a synthesized touch gesture without being told the page has a touch screen; Linux
+       headless Chrome does not, and CI recorded {"down":0} three times out of three while every
+       other scroll check passed. A phone is a touch device, so the page is told it is on one. */
+    await chrome.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
     /* slow drag down */
     await chrome.send('Input.synthesizeScrollGesture', { x: 180, y: 600, yDistance: -500, speed: 400, gestureSourceType: 'touch' }, 20000);
     /* a refresh fires while the next, fast flick is under way */

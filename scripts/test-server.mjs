@@ -49,12 +49,17 @@ export const PORT = Number(process.env.HSF_TEST_PORT || 8788);
  * the local proxy's 5-second keep-alive that is still open upstream. It lives entirely in
  * `wrangler pages dev`; production never runs that proxy.
  *
- * HSF_TEST_WRANGLER lets a CI experiment start the TEST server on another published wrangler
- * without touching anything else. The default is unchanged, and deploy-to-cloudflare.sh pins its
- * own copy, so no release is ever shipped by a different wrangler because of this. Only an exact
- * x.y.z is accepted: this string reaches a command line. */
+ * MEASURED, NOT HOPED (CI run 36050043742, 8 suites x 3 on a fresh database per repetition):
+ * 4.121.0 lost the server in operator-capacity 3 times out of 3 and every suite after it went
+ * unrun; 4.138.0 had 0 ProxyWorker errors in 49 wrangler logs, operator-capacity 89/0 and
+ * operator-repair 35/0 every time. So the TEST dev server runs 4.138.0.
+ *
+ * This is the test server only. deploy-to-cloudflare.sh and the gate's `pages functions build`
+ * check pin their own wrangler, so what ships is built exactly as before. HSF_TEST_WRANGLER
+ * overrides it for an experiment; only an exact x.y.z is accepted: this string reaches a command
+ * line. */
 const TEST_WRANGLER = /^\d+\.\d+\.\d+$/.test(process.env.HSF_TEST_WRANGLER || '')
-  ? process.env.HSF_TEST_WRANGLER : '4.121.0';
+  ? process.env.HSF_TEST_WRANGLER : '4.138.0';
 const WRANGLER = 'wrangler@' + TEST_WRANGLER;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

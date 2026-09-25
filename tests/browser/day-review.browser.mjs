@@ -122,7 +122,11 @@ const text = await js(`(function(){var b=${sel};if(!b)return '';
                         n.classList.contains('needs-item'))) break;
     n = n.parentElement;
   }
-  return ((n || b.parentElement).innerText) || '';})()`);
+  /* textContent, not innerText (RI1-FINAL, 2026-09-24). With other things on TODAY the review
+     sits behind the closed "N more" <details>, and innerText of content that is not rendered is
+     "" — CI read an empty card three times out of three. The words on the card are the same
+     whether or not the section is open; this asks what the card says, not whether it is open. */
+  return (((n || b.parentElement).textContent) || '').replace(/\s+/g, ' ').trim();})()`);
 ok('  and it says which day and what it is for',
    /review/i.test(text) && /deliver/i.test(text), text);
 
