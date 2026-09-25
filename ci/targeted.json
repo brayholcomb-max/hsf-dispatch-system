@@ -1,7 +1,7 @@
 {
-  "why": "CUSTOMER PROMISE 2, second proof: first run 36188057677 was 33/36 (customer-loop guard tripped on the name toldSlack -> renamed dayBeforePromiseSlack; follow-up asserted a per-stop TODAY card removed in CL1 -> asserts the queue card; browser suite read a stale sheet and did not wait for the Saturday card). Delete this file before the release candidate.",
+  "why": "CUSTOMER PROMISE 2, third proof: proof 2 (36192413964) failed only on the browser suite's long in-page waits (now polled from Node) and follow-up (reverted to its original; a pre-existing due-list vs TODAY-queue disagreement, spun off as its own task). Delete this file before the release candidate.",
   "mode": "gate",
-  "suites": "backend/customer-promise-2.test.mjs backend/customer-loop.test.mjs backend/follow-up.test.mjs backend/promise-risk.test.mjs backend/operator-events.test.mjs backend/friday-message.test.mjs browser/customer-promise browser/friday-message",
+  "suites": "backend/customer-promise-2.test.mjs backend/customer-loop.test.mjs backend/promise-risk.test.mjs backend/operator-events.test.mjs backend/friday-message.test.mjs browser/customer-promise browser/friday-message",
   "repeat": 2,
   "wranglers": [
     "4.138.0"

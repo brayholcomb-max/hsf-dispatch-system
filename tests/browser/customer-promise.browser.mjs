@@ -26,6 +26,18 @@ function ok(label, cond, extra) {
   else { passes++; console.log('PASS ' + label); }
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/* Polled from here in short evaluations: one long in-page wait outlives the 30-second CDP budget
+   (second CI proof: "Runtime.evaluate timed out"). Returns the expression's value, or null. */
+let chromeRef = null;
+async function waitFor(expr, ms = 20000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const v = await chromeRef.eval(`(function(){ try { return (${expr}) || null; } catch (e) { return null; } })()`);
+    if (v) return v;
+    await wait(400);
+  }
+  return null;
+}
 const api = async (path, opts = {}) => {
   for (let attempt = 0; attempt < 8; attempt++) {
     try {
@@ -49,6 +61,7 @@ if (health !== 200) {
   process.exit(0);
 }
 const chrome = await Chrome.launch(ART);
+chromeRef = chrome;
 if (!chrome) {
   console.log('\nNOT RUN — no Chrome/Chromium found.');
   console.log('\nPASSED 0   FAILED 0   NOT RUN 1');
@@ -125,19 +138,15 @@ try {
   await chrome.eval(`(function(){ var o = document.querySelector('#tabs [data-screen="orders"]'); if (o) o.click(); return 1; })()`);
   await wait(1200);
   await chrome.eval(`(function(){ var t = document.querySelector('#tabs [data-screen="today"]'); if (t) t.click(); return 1; })()`);
-  const onToday = await chrome.eval(`new Promise(function(r){ var t0 = Date.now(); (function poll(){
-    if (document.querySelector('[data-act="msg-open"][data-mtype="DAY_BEFORE_SENT"]')) return r(true);
-    if (Date.now() - t0 > 20000) return r(false); setTimeout(poll, 300); })(); })`);
+  const onToday = await waitFor(`!!document.querySelector('[data-act="msg-open"][data-mtype="DAY_BEFORE_SENT"]')`, 20000);
   ok('TODAY offers the day-before texts', !!onToday);
   ok('TODAY was photographed', !!(await chrome.screenshot('cp2-a-today-texts-ready')));
 
   /* ---- the Saturday card, when tomorrow really is Saturday ---- */
   if (dayOfWeek(TOMORROW) === 6) {
     /* The Saturday card needs a solved route, so it arrives after TODAY paints. */
-    const card = await chrome.eval(`new Promise(function(r){ var t0 = Date.now(); (function poll(){
-      var c = document.querySelector('.card--preflight');
-      if (c && c.innerText.trim()) return r(c.innerText.slice(0, 400));
-      if (Date.now() - t0 > 40000) return r(null); setTimeout(poll, 400); })(); })`);
+    const card = await waitFor(`(function(){ var c = document.querySelector('.card--preflight');
+      return c && c.innerText.trim() ? c.innerText.slice(0, 400) : null; })()`, 45000);
     ok('Friday: the Saturday card says where the customer texts stand',
        !!card && /customer texts?|day-before text/i.test(card), card);
     ok('the Saturday card was photographed', !!(await chrome.screenshot('cp2-b-friday-saturday-card')));
@@ -172,9 +181,7 @@ try {
         return x.getAttribute('data-id') === ${JSON.stringify(orderId)} &&
                x.getAttribute('data-mtype') === 'DAY_BEFORE_SENT'; })[0];
       if (b) b.click(); return 1; })()`);
-    return chrome.eval(`new Promise(function(r){ var t0 = Date.now(); (function poll(){
-      if (document.getElementById('msgSheet')) return r(true);
-      if (Date.now() - t0 > 15000) return r(false); setTimeout(poll, 300); })(); })`);
+    return waitFor(`!!document.getElementById('msgSheet')`, 15000);
   };
 
   for (const [label, orderId, want] of [['broad', ids[0], /8:00 AM\s*–\s*4:00 PM/], ['tight', ids[1], /10:00 AM\s*–\s*12:00 PM/]]) {
