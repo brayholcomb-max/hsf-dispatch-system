@@ -1,0 +1,7 @@
+{
+  "why": "RI1-DECISION: prove clean browser worlds (pristine snapshot restored + fresh wrangler per browser suite) through the real gate supervisor, on the 4 suites that failed Round 1 on e9a087b plus 5 that passed late in that round. Delete this file before the release candidate.",
+  "mode": "gate",
+  "suites": "browser/day-review browser/operator-repair browser/operator-scheduling browser/operator-simplified browser/operator-capacity browser/operator-flows browser/operator-map-usable browser/review-truth browser/truck-full",
+  "repeat": 2,
+  "wranglers": ["4.138.0"]
+}
