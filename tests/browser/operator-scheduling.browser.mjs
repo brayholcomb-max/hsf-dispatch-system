@@ -178,6 +178,10 @@ async function openDay(date) {
   await js(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s){s.click();return 1}
     var h=document.querySelector('.tab[data-screen="today"]');if(h)h.click();return 2;})()`);
   await wait(2200);
+  /* WAIT FOR THE BUTTON, NOT A CLOCK (RI1-DECISION, 2026-09-25). The pause above is a guess at
+     how long TODAY takes to draw; on CI it took longer, this tap found no stage button, and the day
+     never opened (operator-scheduling 2/2 in clean worlds, run 36124194996). */
+  await waitFor(`document.querySelector('[data-act="stage-go"]')`, 20000);
   await js(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s)s.click();return 1;})()`);
   /* SAY WHERE TODAY'S BUTTON WENT (RI1-DECISION, 2026-09-25). In clean worlds on CI this suite
      failed 2/2 here with "Cannot set properties of null" — the stage button had led somewhere with
@@ -188,7 +192,8 @@ async function openDay(date) {
       stage_go: [].map.call(document.querySelectorAll('[data-act="stage-go"]'), function (b) {
         return (b.getAttribute('data-stage') || '?') + ': ' + b.textContent.trim().slice(0, 50); }),
       tab: ((document.querySelector('.tab.active, .tab[aria-selected="true"], .tab[aria-current]') || {}).textContent || '').trim(),
-      headings: [].map.call(document.querySelectorAll('h1, h2'), function (h) { return h.textContent.trim().slice(0, 70); }).slice(0, 6)
+      headings: [].filter.call(document.querySelectorAll('h1, h2'), function (h) { return h.offsetParent !== null; })
+        .map(function (h) { return h.textContent.trim().slice(0, 70); }).slice(0, 6)
     })`);
     throw new Error('the day workspace never opened for ' + date + ' — TODAY\'s stage button led to ' + where);
   }

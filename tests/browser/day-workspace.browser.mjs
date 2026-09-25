@@ -101,6 +101,10 @@ async function openDay(date) {
   await js(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s){s.click();return 1}
     var h=document.querySelector('.tab[data-screen="today"]');if(h)h.click();return 2;})()`);
   await wait(2200);
+  /* WAIT FOR THE BUTTON, NOT A CLOCK (RI1-DECISION, 2026-09-25). The pause above is a guess at
+     how long TODAY takes to draw; on CI it took longer, this tap found no stage button, and the day
+     never opened (operator-scheduling 2/2 in clean worlds, run 36124194996). */
+  await waitFor(`document.querySelector('[data-act="stage-go"]')`, 20000);
   await js(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s)s.click();return 1;})()`);
   await waitFor(`document.getElementById('routeDate')`, 10000);
   await js(`(function(){var d=document.getElementById('routeDate');d.value=${JSON.stringify(date)};d.dispatchEvent(new Event('change'));return 1;})()`);
