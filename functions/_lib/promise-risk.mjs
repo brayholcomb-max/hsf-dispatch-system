@@ -94,6 +94,53 @@ export function closeSlack(stop, arrival) {
   };
 }
 
+/* THE WINDOW THE CUSTOMER WAS TEXTED IS A PROMISE TOO (CUSTOMER PROMISE 2, 2026-09-25).
+ *
+ * Once Lyle sends the day-before text, the customer plans their Saturday around "between 8 and 2".
+ * Until now the day-of check only knew the customer's own window (`time_commitment`), so a
+ * customer who gave none, or whose own window was wider than the text, could be let down without a
+ * card. `told` is the structured snapshot of what was sent (customer_message_snapshots, the latest
+ * per stop) — the promise HSF actually made, never "what they were last told" by a driver.
+ *
+ * WHAT IS MEASURED DEPENDS ON WHAT KIND OF PROMISE IT WAS, which the snapshot's commitment says:
+ *   - built from the customer's own clock window (delivery-contained): the delivery must be
+ *     FINISHED by the texted end, exactly like the customer's window itself;
+ *   - the canonical range for a customer with no window: an ARRIVAL range around the planned
+ *     arrival, so arrival is what counts. Measuring finish there called a real, kept promise a
+ *     miss (2026-09-05: arrived 12:58 inside "12:40 to 2:10", then a 100-minute stack).
+ * Early is never a risk. The levels, thresholds and hysteresis are the same PROMISE_POLICY, so a
+ * six-hour window that the day wobbles inside raises nothing at all. */
+export function toldSlack(stop, arrival, told) {
+  if (!told) return null;
+  const s = num(told.range_start_min), e = num(told.range_end_min);
+  if (s === null || e === null || !(e > s)) return null;
+  if (arrival === null || arrival === undefined || !Number.isFinite(Number(arrival))) return null;
+  const a = Number(arrival);
+  const pa = num(stop && stop.planned_arrival_min), pd = num(stop && stop.planned_departure_min);
+  const service = pa !== null && pd !== null && pd >= pa ? pd - pa : 0;
+  const containsDelivery = !!(told.commitment && commitmentInterval(told.commitment));
+  const measured = containsDelivery ? a + service : a;
+  return {
+    promise: 'the ' + clockWords(s) + ' to ' + clockWords(e) + ' window from the day-before text',
+    measures: containsDelivery ? 'FINISH' : 'ARRIVAL',
+    promise_basis: 'DAY_BEFORE_TEXT',
+    window_start: s,
+    window_end: e,
+    forecast_arrival: a,
+    effective_arrival: a,
+    waits_minutes: 0,
+    forecast_finish: a + service,
+    slack: e - measured
+  };
+}
+
+/* The promise closer to breaking is the one that speaks for the stop. */
+export function worseSlack(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  return b.slack < a.slack ? b : a;
+}
+
 /* THE CUSTOMER UPDATE HSF PREPARES — AND NEVER SENDS.
  *
  * Only when the forecast is clearly outside the promise: inside it, nobody is texted; a few minutes

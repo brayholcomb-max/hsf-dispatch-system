@@ -32,7 +32,7 @@
    reads it, sends it from Messages, and taps I SENT THIS TEXT. */
 
 import { clockWords } from './delivery-window.mjs';
-import { parseCommitment } from './commitments.mjs';
+import { parseCommitment, commitmentInterval } from './commitments.mjs';
 import { senderPhrase } from './sender-identity.mjs';
 
 /* THE UNCERTAINTY POLICY, stated once and in one place.
@@ -135,6 +135,116 @@ export function arrivalRange({ plannedArrivalMin, commitmentText = null } = {}) 
     planned_arrival_min: planned,
     minutes_wide: end - start,
     commitment: commitmentText || null };
+}
+
+/* THE WIDEST HONEST PROMISE (CUSTOMER PROMISE 2, 2026-09-25).
+
+   WHAT CHANGED, AND WHY. `arrivalRange` above gives every customer at most ninety minutes around
+   the minute the optimizer froze. Measured on the first real Saturday checked (2026-09-26), every
+   customer had given HSF a broad window of their own (8 to 4, 9 to 12, 10 to 1, 8 to 6) and would
+   have been texted something like "between 9:45 and 11:10". That is fake precision in the one
+   message a customer keeps, and it throws away the slack HSF needs on the day: a stop that takes
+   longer, a reload, a truck that holds less, an added order, work moved between drivers. Every
+   one of those becomes a second text when the promise is ninety minutes wide.
+
+   THE OWNER'S POLICY, in priority order:
+     1. never promise beyond the customer's real availability;
+     2. never break a hard promise;
+     3. keep the approved plan feasible (the window contains the approved arrival);
+     4. leave as much room to adapt as honesty allows;
+     5. no fake precision.
+   So the day-before promise is the WIDEST window that fits inside what the customer gave us,
+   contains the approved arrival, and still lets the delivery FINISH inside their window — capped
+   at about six hours, because "some time between 8 and 6" stops being useful to somebody deciding
+   whether to be home.
+
+   WHAT IT NEVER DOES. It never invents availability the customer did not give. A customer with no
+   stated window, or only a word like "morning", keeps the canonical range above: nothing they told
+   us would support a wider claim. And it is never the planner's minute: planner ETA, day-before
+   promise and day-of ETA are three different things (the driver texts the precise one on the day).
+
+   SERVICE-CONTAINED. A customer window means arrive after it opens and be FINISHED before it
+   closes (the planner, the approval preflight and promise-risk all hold that rule), and the
+   promise means the same thing: the approved delivery, start to finish, lies inside it. A customer
+   whose own window is six hours or less is promised exactly their window — a one-hour customer
+   stays one hour. A first draft narrowed the promise to "arrival by the end minus the service
+   time"; on the real 2026-09-19 Saturday that collapsed a 10:45-to-11:45 customer with a
+   fifty-five-minute stack into no promise at all, where the plan kept their window perfectly. */
+export const PROMISE_MAX_MINUTES = 6 * 60;
+/* Where the planned arrival sits in a window that has to be cut down: two hours of room before it
+   and four after, because running late is the ordinary failure. */
+export const PROMISE_LEAD_MINUTES = 2 * 60;
+/* Edges HSF chooses are said on the half hour; edges the customer chose are kept exactly. */
+const floorTo = (m, g) => Math.floor(m / g) * g;
+
+export function promiseWindow({ plannedArrivalMin, plannedDepartureMin = null,
+                                commitmentText = null } = {}) {
+  const has = (v) => !(v === null || v === undefined || v === '');
+  const planned = has(plannedArrivalMin) ? Number(plannedArrivalMin) : NaN;
+  const departure = has(plannedDepartureMin) ? Number(plannedDepartureMin) : NaN;
+
+  /* ONLY A REAL, HARD WINDOW CAN BE WIDENED INTO. commitmentInterval is the planner's own reader:
+     it returns null for no promise, a preference word, or text it cannot read. */
+  const iv = commitmentText ? commitmentInterval(commitmentText) : null;
+  const canWiden = Number.isFinite(planned) && Number.isFinite(departure) && departure >= planned &&
+    iv && Array.isArray(iv.intervals) && iv.intervals.length;
+  if (!canWiden) {
+    const fallback = arrivalRange({ plannedArrivalMin, commitmentText });
+    return { ...fallback, policy: 'CANONICAL_RANGE',
+      policy_why: !Number.isFinite(planned) ? 'No approved arrival.'
+        : (!iv ? 'The customer gave no clock window, so nothing supports a wider promise.'
+               : 'The approved plan has no frozen finish for this stop.') };
+  }
+
+  const service = departure - planned;
+  const ranges = iv.intervals.slice().sort((a, b) => a.start - b.start);
+  /* The customer window the approved plan delivers in: arriving at the planned time, or waiting
+     for the window to open if early, and FINISHED before it closes. */
+  const window = ranges.find((r) => Math.max(planned, r.start) + service <= r.end && planned <= r.end) || null;
+  if (!window) {
+    return { start: null, end: null, basis: 'PLAN_BREAKS_COMMITMENT', needs_review: true,
+      policy: 'WIDEST_HONEST',
+      why: 'The approved plan does not finish this delivery inside what the customer was promised (' +
+           commitmentText + '). Fix the route or talk to them; do not send a message that implies ' +
+           'the promise still holds.',
+      planned_arrival_min: planned, commitment: commitmentText };
+  }
+  const effective = Math.max(planned, window.start);
+  const lo = window.start, hi = window.end;
+
+  let start, end, basis;
+  if (hi - lo <= PROMISE_MAX_MINUTES) {
+    /* The customer's own window already fits: promise all of it. A one-hour customer stays one
+       hour, a three-hour customer gets all three. */
+    start = lo; end = hi; basis = 'CUSTOMER_WINDOW';
+  } else {
+    /* Cut six hours around the approved delivery, then slide it inside theirs. */
+    let s0 = Math.min(effective - PROMISE_LEAD_MINUTES, hi - PROMISE_MAX_MINUTES);
+    s0 = Math.max(lo, floorTo(s0, 30));
+    start = s0;
+    end = Math.min(hi, s0 + PROMISE_MAX_MINUTES);
+    basis = 'WIDEST_HONEST';
+  }
+
+  /* It must contain the approved delivery, start to finish, or it is not honest. */
+  if (!(end > start) || effective < start || effective + service > end) {
+    return { start: null, end: null, basis: 'RANGE_COLLAPSED', needs_review: true,
+      policy: 'WIDEST_HONEST',
+      why: 'The customer\u2019s window and the approved plan leave no usable range to give them.' };
+  }
+  return { start, end, basis, needs_review: false, policy: 'WIDEST_HONEST',
+    planned_arrival_min: planned, service_minutes: service,
+    customer_window: { start: window.start, end: window.end },
+    minutes_wide: end - start, commitment: commitmentText };
+}
+
+/* THE DAY-BEFORE TEXT IS OWED ON THE CALENDAR DAY BEFORE, not twenty-four hours before.
+   A Saturday delivery is Friday's work from the first minute of Friday in Georgia until it is
+   sent — whatever time the delivery is planned for, and whenever somebody first opens the app. */
+export function dayBeforeDeliveryDate(businessTodayDate) {
+  const t = String(businessTodayDate || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(t)) return null;
+  return new Date(Date.parse(t + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
 }
 
 /* "tomorrow", or the actual day.

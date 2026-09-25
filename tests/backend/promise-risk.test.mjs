@@ -100,7 +100,18 @@ console.log('\n== no stale "last told" dependency ==');
   ok('promise-risk reads no last-told field', !/last_?told|lastToldEta|customer_message_snapshots/i.test(src));
   const ev = readFileSync(new URL('../../functions/_lib/operator-events.mjs', import.meta.url), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '');
-  ok('  and neither does the event engine', !/last_?told|lastToldEta|customer_message_snapshots/i.test(ev));
+  ok('  and neither does the event engine', !/last_?told|lastToldEta/i.test(ev));
+  /* THE DAY-BEFORE PROMISE IS NOT "LAST TOLD" (CUSTOMER PROMISE 2, 2026-09-25). The owner's rule:
+     once Lyle sends the day-before text, the window in it is the customer's promise and the day
+     is measured against it; "what they were last told" (a driver's ETA text, a typed time) must
+     never decide anything. So the event engine may read the day-before snapshot, and only the
+     promised window in it — never the message text and never an ETA. One query, these columns. */
+  const snapReads = ev.match(/FROM customer_message_snapshots[\s\S]{0,400}?`/g) || [];
+  const snapSelects = ev.match(/SELECT[^`]*?FROM customer_message_snapshots/g) || [];
+  ok('  the event engine reads the day-before promise in one place only', snapReads.length === 1, snapReads.length);
+  ok('  and only the promised window from it', snapSelects.length > 0 &&
+     snapSelects.some((q) => /range_start_min/.test(q) && /range_end_min/.test(q)) &&
+     snapSelects.every((q) => !/body_text|estimate|told|planned_arrival/i.test(q)), snapSelects);
   ok('  and neither sends a customer message', !/sendSms|twilio/i.test(src + ev));
   /* CL1 CHANGED WHAT THE ENGINE MAY READ, AND WHAT IT STILL MAY NOT.
    *

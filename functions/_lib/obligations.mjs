@@ -268,7 +268,10 @@ export async function deriveObligations(db, { date = null } = {}) {
             AND NOT EXISTS (SELECT 1 FROM communication_events c
                              WHERE c.order_id = o.id AND c.type = 'DAY_BEFORE_SENT'
                                AND c.status = 'SENT'
-                               AND c.occurred_at >= ? AND c.occurred_at < ?)`
+                               /* Sent for this delivery on any day counts (CUSTOMER PROMISE 2),
+                                  as in messages.mjs; today's window covers old stop-less rows. */
+                               AND (c.route_stop_id = s.id
+                                    OR (c.occurred_at >= ? AND c.occurred_at < ?)))`
       ).bind(tomorrow, ...(() => { const w = businessDayRange(today);
         return [w.startIso, w.endIso]; })()).all()),
     openDayBefore: quiet(db.prepare(

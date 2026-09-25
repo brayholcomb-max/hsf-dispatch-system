@@ -18,7 +18,7 @@
      GET  → what is due, with editable draft text
      POST { order_id, type, body_text }  → record that it was actually sent */
 
-import { handler, ok, badRequest, notFound, readJson } from '../../_lib/http.mjs';
+import { handler, ok, badRequest, notFound, readJson, testControlsEnabled } from '../../_lib/http.mjs';
 import { nowIso } from '../../_lib/db.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { recordCommunication, ACK_SENT, DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from '../../_lib/comms.mjs';
@@ -35,11 +35,16 @@ export const onRequestGet = handler(async (context) => {
   if (denied) return denied;
 
   const cfg = await commsSettings(db);
-  const today = businessToday();
+  /* ?as_of=YYYY-MM-DD stands a TEST on a chosen business day (CUSTOMER PROMISE 2). Only where
+     HSF_TEST_CONTROLS is set, which production never has: there it is ignored, not refused. */
+  const asOfParam = new URL(context.request.url).searchParams.get('as_of');
+  const asOf = testControlsEnabled(context.env) && /^\d{4}-\d{2}-\d{2}$/.test(String(asOfParam || ''))
+    ? asOfParam : null;
+  const today = asOf || businessToday();
   /* `occurred_at` is a UTC instant and `today` is a Georgia date, so they
      cannot be compared with SQLite's date(). Ask for the day's UTC window. */
   const dayWindow = businessDayRange(today);
-  const due = await customerMessagesDue(db, actor);
+  const due = await customerMessagesDue(db, actor, { today: asOf });
 
   /* ---- what has already gone out today, so it reads as finished ---- */
   const { results: sentToday = [] } = await db.prepare(

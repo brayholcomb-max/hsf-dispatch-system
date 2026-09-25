@@ -968,9 +968,14 @@ export const onRequestGet = handler(async (context) => {
         (r.waits_minutes ? ' (waits ' + r.waits_minutes + ' min for the window)' : '') +
         ' and finish ' + fmtClock(r.forecast_finish_min) +
         (r.driver_name ? ' with ' + String(r.driver_name).split(' ')[0] : '') + '.' +
+        /* WHAT CHANGED (CUSTOMER PROMISE 2): the arrival the approved plan froze, beside the
+           forecast, so Lyle can see how far the day has moved without opening anything. */
+        (Number.isFinite(Number(r.planned_arrival_min)) && r.planned_arrival_min !== null
+          ? ' The plan had them at ' + fmtClock(r.planned_arrival_min) + '.' : '') +
         (r.projection_is_stale ? ' The last report from the driver is old, so this is a guess.' : ''),
       { route_stop_id: r.route_stop_id, order_id: r.order_id, driver_id: r.driver_id,
         promise_level: r.level, slack_minutes: r.slack_minutes, minutes_over: r.minutes_over,
+        promise_basis: r.promise_basis || null,
         urgent: r.level === 'URGENT' || r.level === 'MISS',
         customer_update: draft.needed ? { reason: draft.reason, text: draft.text || null,
           why: draft.why || null, sends_itself: false } : null,

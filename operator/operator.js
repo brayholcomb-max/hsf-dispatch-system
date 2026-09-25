@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.93';
+  var OPERATOR_BUILD = 'Operator 5.0H.94';
 
   var state = {
     screen: 'today',
@@ -11528,6 +11528,13 @@
               ? '<div><span class="sub">We are telling them</span><br><strong>' +
                 esc(clock(row.range_start_min)) + ' – ' + esc(clock(row.range_end_min)) +
                 '</strong></div>'
+              : '') +
+            /* THEIR OWN WINDOW, BESIDE THE ONE WE GIVE THEM (CUSTOMER PROMISE 2), so Lyle can see
+               the promise is the widest honest part of what they told us, not a planner minute. */
+            (clock(row.customer_window_start_min)
+              ? '<div><span class="sub">Their window</span><br><strong>' +
+                esc(clock(row.customer_window_start_min)) + ' – ' +
+                esc(clock(row.customer_window_end_min)) + '</strong></div>'
               : '') +
           '</div>'
         : '') +

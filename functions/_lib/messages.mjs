@@ -9,8 +9,8 @@ import { dayBeforeText, DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from './comms.
 import { ACK_SENT, acknowledgmentVariants, acknowledgmentText } from './acknowledgment.mjs';
 import { businessToday, tomorrowOf, businessDayRange, businessHHMM } from './business-date.mjs';
 import { clockWords } from './delivery-window.mjs';
-import { arrivalRange, dayBeforeRouteText, dayBeforeUpdateText, whenWords,
-         materialChanges } from './day-before.mjs';
+import { promiseWindow, dayBeforeRouteText, dayBeforeUpdateText, whenWords,
+         materialChanges, dayBeforeDeliveryDate } from './day-before.mjs';
 
 export const COMMS_DEFAULTS = {
   /* Hours an unacknowledged order may sit before it reads OVERDUE rather than
@@ -40,9 +40,13 @@ function windowPhrase(order) {
   return '';
 }
 
-export async function customerMessagesDue(db, actor = null) {
-  const today = businessToday();
-  const tomorrow = tomorrowOf(today);
+export async function customerMessagesDue(db, actor = null, { today: asOf = null } = {}) {
+  /* `today` is for tests only (the endpoint accepts it only with HSF_TEST_CONTROLS). Everything
+     here is derived from the business date, so a test can stand on any Friday. */
+  const today = asOf || businessToday();
+  /* THE CALENDAR DAY BEFORE (CUSTOMER PROMISE 2). Friday owes Saturday's texts from its first
+     minute, whatever time the deliveries are planned for and whenever the app is first opened. */
+  const tomorrow = dayBeforeDeliveryDate(today) || tomorrowOf(today);
   const todayWindow = businessDayRange(today);
   const due = [];
   /* The settings and the three reads below do not depend on each other; they start together
@@ -72,7 +76,7 @@ export async function customerMessagesDue(db, actor = null) {
       ).bind(ACK_SENT).all()),
     tomorrowStops: quiet(db.prepare(
         `SELECT o.*, s.id AS route_stop_id, s.stop_sequence,
-                s.planned_arrival_min, s.status AS stop_status,
+                s.planned_arrival_min, s.planned_departure_min, s.status AS stop_status,
                 r.route_date, r.id AS route_id, r.version AS route_version,
                 r.driver_id, d.display_name AS driver_name
            FROM route_stops s
@@ -84,15 +88,20 @@ export async function customerMessagesDue(db, actor = null) {
             AND (r.data_mode IS NULL OR r.data_mode = 'PRODUCTION')
             AND o.archived_at IS NULL
             AND COALESCE(o.pre_cutover, 0) = 0
+            /* SENT ONCE FOR THIS DELIVERY IS SENT (CUSTOMER PROMISE 2). The stop is the delivery:
+               a text sent for this stop on any day counts, so a message sent early is never asked
+               for again. Today's window stays for old rows written before stops were recorded. */
             AND NOT EXISTS (
               SELECT 1 FROM communication_events c
                WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT'
-                 AND c.occurred_at >= ? AND c.occurred_at < ?)
+                 AND (c.route_stop_id = s.id
+                      OR (c.occurred_at >= ? AND c.occurred_at < ?)))
           ORDER BY s.stop_sequence`
       ).bind(tomorrow, DAY_BEFORE_SENT, todayWindow.startIso, todayWindow.endIso).all()),
     sentDayBefore: quiet(db.prepare(
         `SELECT m.*, o.customer_name, o.phone, o.id AS order_id,
                 s.planned_arrival_min AS now_planned_arrival_min,
+                s.planned_departure_min AS now_planned_departure_min,
                 o.time_commitment AS now_commitment,
                 s.status AS now_stop_status,
                 r.route_date AS now_delivery_date, r.driver_id AS now_driver_id,
@@ -196,8 +205,9 @@ export async function customerMessagesDue(db, actor = null) {
     /* THE PROMISE LIVES ON THE ORDER. `route_stops` has the frozen arrival; the
        hard window a customer was given is a property of what they ordered. */
     const commitment = o.time_commitment || null;
-    const range = arrivalRange({ plannedArrivalMin: o.planned_arrival_min,
-                                 commitmentText: commitment });
+    const range = promiseWindow({ plannedArrivalMin: o.planned_arrival_min,
+                                  plannedDepartureMin: o.planned_departure_min,
+                                  commitmentText: commitment });
     const when = whenWords(o.route_date, today);
     const driverFirst = firstName(o.driver_name);
     const phoneDigits = String(o.phone || '').replace(/\D/g, '');
@@ -220,6 +230,11 @@ export async function customerMessagesDue(db, actor = null) {
       commitment,
       range_start_min: range.start, range_end_min: range.end,
       range_basis: range.basis,
+      /* Which policy produced the range, and the customer's own window it came from, so the card
+         can say "their window 8 to 4, promised 8 to 2" instead of a bare range. */
+      range_policy: range.policy || null,
+      customer_window_start_min: range.customer_window ? range.customer_window.start : null,
+      customer_window_end_min: range.customer_window ? range.customer_window.end : null,
       needs_review: range.needs_review,
       review_reason: range.needs_review ? range.why : null,
       due_status: overdue ? 'OVERDUE' : 'DUE TODAY',
@@ -270,8 +285,9 @@ export async function customerMessagesDue(db, actor = null) {
     );
     if (!changes.length) continue;
 
-    const range = arrivalRange({ plannedArrivalMin: m.now_planned_arrival_min,
-                                 commitmentText: m.now_commitment });
+    const range = promiseWindow({ plannedArrivalMin: m.now_planned_arrival_min,
+                                  plannedDepartureMin: m.now_planned_departure_min,
+                                  commitmentText: m.now_commitment });
     const when = whenWords(m.now_delivery_date || m.delivery_date, today);
     const phoneDigits = String(m.phone || '').replace(/\D/g, '');
     const reachable = phoneDigits.length >= 10;

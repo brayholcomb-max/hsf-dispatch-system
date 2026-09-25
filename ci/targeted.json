@@ -1,0 +1,10 @@
+{
+  "why": "CUSTOMER PROMISE 2: Friday day-before messages (calendar D-1, waiting-on-plan line, ready on approval), widest honest windows, day-of check against the texted window. Prove the new suites and every suite that touches the changed code, through the real gate. Delete this file before the release candidate.",
+  "mode": "gate",
+  "suites": "backend/customer-promise-2.test.mjs backend/friday-message.test.mjs backend/saturday-preflight.test.mjs backend/friday-evening.test.mjs backend/saturday-acceptance.test.mjs backend/promise-risk.test.mjs backend/operator-events.test.mjs backend/customer-loop.test.mjs backend/customer-message-copy.test.mjs backend/today-cap-invariant.test.mjs backend/ui-contract.test.mjs backend/acknowledgment.test.mjs backend/lifecycle.test.mjs backend/durable-state.test.mjs backend/follow-up.test.mjs backend/sender-identity.test.mjs backend/day-review.test.mjs backend/who-owns-this.test.mjs backend/field-reliability.test.mjs backend/operator-os.test.mjs backend/saturday-readiness.test.mjs backend/saturday-readiness-hotfix.test.mjs backend/phone-readiness.test.mjs backend/defer-lifecycle.test.mjs backend/custom-order-truth.test.mjs browser/customer-promise browser/friday-message browser/operator-simplified browser/operator-flows browser/control-plane",
+  "repeat": 1,
+  "wranglers": [
+    "4.138.0"
+  ],
+  "keep_screenshots": "cp2-*.png"
+}
