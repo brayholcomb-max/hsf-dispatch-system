@@ -108,8 +108,14 @@ try {
   ok('the fixture day is approved', ap.status === 200, ap.data && ap.data.error);
   const routes = await api('/api/operator/routes?date=' + FUTURE);
   const route = ((routes.data && routes.data.routes) || []).find((r) => r.driver_id === driverId);
-  const moved = await api('/api/test/backdate', { method: 'POST', body: { route_id: route && route.id, date: TOMORROW } });
-  ok('and moved to tomorrow, so it is owed a day-before text today', moved.status === 200, moved.data);
+  /* The orders move with the route, and the driver is available on the day they moved to: the
+     Saturday card counts a day by its orders and its drivers, and a route alone reads as an empty
+     day (third CI proof: NOTHING_BOOKED, 0 deliveries, no card). */
+  const moved = await api('/api/test/backdate', { method: 'POST', body: {
+    route_id: route && route.id, date: TOMORROW, with_orders: true } });
+  ok('and moved to tomorrow, orders and all, so it is owed a day-before text today',
+     moved.status === 200 && moved.data && moved.data.orders_moved > 0, moved.data);
+  await api('/api/operator/availability', { body: { date: TOMORROW, driver_id: driverId, response: 'YES' } });
 
   const due = (((await api('/api/operator/messages-due')).data || {}).due || [])
     .filter((m) => m.kind === 'DAY_BEFORE' && ids.includes(m.order_id));
@@ -144,6 +150,14 @@ try {
 
   /* ---- the Saturday card, when tomorrow really is Saturday ---- */
   if (dayOfWeek(TOMORROW) === 6) {
+    /* What the card is drawn from, asked directly, so a missing card says why. */
+    const pfRes = await api('/api/operator/saturday-preflight?date=' + TOMORROW);
+    const pf = pfRes.data && pfRes.data.preflight;
+    const cm = pf && pf.customer_messages;
+    console.log('   preflight: ' + JSON.stringify({ status: pfRes.status, error: pfRes.data && pfRes.data.error,
+      state: pf && pf.state, deliveries: pf && pf.deliveries, cm }));
+    ok('Friday: once the plan is sent, Saturday’s check counts the texts as ready',
+       !!cm && cm.state === 'READY' && cm.ready >= 2, cm);
     /* The Saturday card needs a solved route, so it arrives after TODAY paints. */
     const card = await waitFor(`(function(){ var c = document.querySelector('.card--preflight');
       return c && c.innerText.trim() ? c.innerText.slice(0, 400) : null; })()`, 45000);
