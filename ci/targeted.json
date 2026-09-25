@@ -1,8 +1,0 @@
-{
-  "why": "RI1-DECISION: field-ready 200% drag \u2014 page is scrollable and nothing blocks touch (run 36080898184); CDP's synthesized touch scroll is inert on Linux headless. Test now falls back to raw touch events. Prove it x3. Delete this file before the release candidate.",
-  "suites": "browser/operator-field-ready",
-  "repeat": 3,
-  "wranglers": [
-    "4.138.0"
-  ]
-}
