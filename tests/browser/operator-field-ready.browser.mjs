@@ -230,7 +230,25 @@ try {
     await chrome.send('Input.synthesizeScrollGesture', { x: 180, y: 300, yDistance: 900, speed: 1600, gestureSourceType: 'touch' }, 20000);
     await wait(900);
     const r = JSON.parse(await js(`JSON.stringify({ cls: Math.round(window.__cls * 1000) / 1000, jumps: window.__jumps, y: window.scrollY })`));
-    if (tall) ok('  ' + (big ? '200%' : '100%') + ': the drag and the flick moved the page', down > 0, { down });
+    /* WHAT WAS UNDER THE FINGER, when the page did not move (RI1-DECISION, 2026-09-25). CI's Linux
+       Chrome recorded {"down":0} at 200% every time and touch emulation did not change it, so the
+       failure now carries the facts needed to tell a harness gesture from a page a finger cannot
+       scroll: the element at the touch point, whether it is fixed or blocks touch, the viewport,
+       and whether the document scrolls at all when asked directly. */
+    let under = null;
+    if (tall && !(down > 0)) {
+      under = JSON.parse(await js(`(function(){
+        var el = document.elementFromPoint(180, 600), out = [], n = el, hops = 0;
+        while (n && n.nodeType === 1 && hops++ < 6) { var cs = getComputedStyle(n);
+          out.push((n.id ? '#' + n.id : n.tagName.toLowerCase()) + (n.className && typeof n.className === 'string' ? '.' + n.className.trim().split(/\\s+/).slice(0, 2).join('.') : '') +
+            ' pos=' + cs.position + ' touch=' + cs.touchAction + ' ovY=' + cs.overflowY); n = n.parentElement; }
+        var before = window.scrollY; window.scrollTo(0, 200); var byScript = window.scrollY; window.scrollTo(0, before);
+        return JSON.stringify({ viewport: [window.innerWidth, window.innerHeight], scrollHeight: document.documentElement.scrollHeight,
+          byScript: byScript, bodyOverflow: getComputedStyle(document.body).overflowY, htmlOverflow: getComputedStyle(document.documentElement).overflowY,
+          under: out });
+      })()`));
+    }
+    if (tall) ok('  ' + (big ? '200%' : '100%') + ': the drag and the flick moved the page', down > 0, under ? { down, under } : { down });
     ok('  ' + (big ? '200%' : '100%') + ': layout shift during scroll + refresh stays under 0.05', r.cls < 0.05, r);
     ok('  ' + (big ? '200%' : '100%') + ': the page never jumped against the finger', r.jumps === 0, r);
   }

@@ -1,6 +1,8 @@
 {
-  "why": "RI1-DECISION: prove the two test fixes (day-review reads textContent; field-ready enables touch emulation) on CI before any full gate. 4.138.0 is now the test-server default. Delete this file before the release candidate.",
-  "suites": "browser/day-review browser/operator-field-ready",
-  "repeat": 3,
-  "wranglers": ["4.138.0"]
+  "why": "RI1-DECISION: day-review is fixed (17/0 x3, run 36080059972). field-ready 200% touch drag still down=0 with touch emulation; this run only collects what is under the finger. Delete this file before the release candidate.",
+  "suites": "browser/operator-field-ready",
+  "repeat": 1,
+  "wranglers": [
+    "4.138.0"
+  ]
 }
