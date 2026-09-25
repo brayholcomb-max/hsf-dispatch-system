@@ -185,6 +185,28 @@ try {
   ok('  it never refreshes under an open sheet', blocked === false, blocked);
   await js(`(function(){var b=document.querySelector('#opSheet [data-sheet-cancel]'); if(b) b.click(); return 1;})()`);
 
+  /* A FINGER, TWO WAYS (RI1-DECISION, 2026-09-25). CDP's synthesized touch scroll moves the page
+     on macOS headless Chrome and does nothing on Linux headless Chrome: CI recorded {"down":0}
+     three times out of three on a page that was 2135 px tall, scrolled by script, and had ordinary
+     static content with touch-action:auto under the touch point (run 36080898184). So the gesture
+     is tried as CDP synthesizes it and, only if the page did not move, sent again as the raw touch
+     stream a finger produces — touchstart, twelve moves, touchend — on a touch-enabled page. The
+     assertions below still demand that the page moved; this only changes how the finger is made.
+     dy < 0 is the finger travelling up the glass, which scrolls the page down. */
+  const finger = async (x, y, dy, ms) => {
+    const before = await js('window.scrollY');
+    await chrome.send('Input.synthesizeScrollGesture', { x, y, yDistance: dy,
+      speed: Math.round(Math.abs(dy) / (ms / 1000)), gestureSourceType: 'touch' }, 20000);
+    if ((await js('window.scrollY')) !== before) return 'synthesized';
+    await chrome.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    await chrome.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    for (let i = 1; i <= 12; i++) {
+      await chrome.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + (dy * i) / 12 }] });
+      await wait(Math.max(8, Math.round(ms / 12)));
+    }
+    await chrome.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    return 'touch-events';
+  };
   console.log('\n== scroll: a finger on the day screen, with a refresh underneath ==');
   /* THE FIELD RECORDING SHOWED SHAKY SCROLLING. The fix is not scroll-behavior:
      smooth. What makes a scroll shake is layout moving under the finger (a
@@ -213,21 +235,16 @@ try {
     const scrollers = await js(`[].slice.call(document.querySelectorAll('#main *')).filter(function (n) { var s = getComputedStyle(n);
       return /(auto|scroll)/.test(s.overflowY) && n.scrollHeight > n.clientHeight + 4 && n.getBoundingClientRect().height > 4; }).length`);
     ok('  ' + (big ? '200% text' : '100% text') + ': the day screen has no scroller inside the page', scrollers === 0, scrollers);
-    /* A TOUCH SCREEN, SAID OUT LOUD (RI1-FINAL, 2026-09-24). macOS headless Chrome scrolls the page
-       for a synthesized touch gesture without being told the page has a touch screen; Linux
-       headless Chrome does not, and CI recorded {"down":0} three times out of three while every
-       other scroll check passed. A phone is a touch device, so the page is told it is on one. */
-    await chrome.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
     /* slow drag down */
-    await chrome.send('Input.synthesizeScrollGesture', { x: 180, y: 600, yDistance: -500, speed: 400, gestureSourceType: 'touch' }, 20000);
+    await finger(180, 600, -500, 1250);
     /* a refresh fires while the next, fast flick is under way */
     await js(`window.__dir = 1; setTimeout(function(){ window.__hsfAutoRefresh('mid-gesture'); }, 150); 1`);
-    await chrome.send('Input.synthesizeScrollGesture', { x: 180, y: 600, yDistance: -700, speed: 2400, gestureSourceType: 'touch' }, 20000);
+    await finger(180, 600, -700, 290);
     await wait(1800);
     const down = await js('window.scrollY');
     /* reverse direction */
     await js('window.__dir = -1; 1');
-    await chrome.send('Input.synthesizeScrollGesture', { x: 180, y: 300, yDistance: 900, speed: 1600, gestureSourceType: 'touch' }, 20000);
+    await finger(180, 300, 900, 560);
     await wait(900);
     const r = JSON.parse(await js(`JSON.stringify({ cls: Math.round(window.__cls * 1000) / 1000, jumps: window.__jumps, y: window.scrollY })`));
     /* WHAT WAS UNDER THE FINGER, when the page did not move (RI1-DECISION, 2026-09-25). CI's Linux
