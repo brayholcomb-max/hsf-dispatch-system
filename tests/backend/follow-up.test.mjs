@@ -54,7 +54,7 @@ async function req(path, { method = 'GET', body = null, token = OP } = {}) {
 console.log('\n== the message Bray actually sends ==');
 {
   const t = followUpText({
-    customerFirstName: 'Dana', driverFirstName: 'Conrad',
+    customerName: 'Dana Fields', driverFirstName: 'Conrad',
     stacked: true, reviewStars: 5, actor: { identity: 'BRAY' }
   });
   /* WHO IT IS FROM DEPENDS ON WHO IS SENDING IT (5.0H.67). This used to be a
@@ -65,10 +65,12 @@ console.log('\n== the message Bray actually sends ==');
      /this is Bray with High School Firewood/.test(t), t);
   ok('  and the same message from Lyle says Lyle',
      /this is Lyle with High School Firewood/.test(followUpText({
-       customerFirstName: 'Dana', driverFirstName: 'Conrad',
+       customerName: 'Dana Fields', driverFirstName: 'Conrad',
        stacked: true, reviewStars: 5, actor: { identity: 'OPERATOR' } })), null);
   ok('  and opens on the timing', /been about a day since your delivery/.test(t), t);
-  ok('  names the customer', /^Hi Dana,/.test(t), t.slice(0, 40));
+  /* MR. + LAST NAME (owner rule 2026-09-25), never the first name. */
+  ok('  addresses the customer as Mr. + last name', /^Hi Mr\. Fields,/.test(t) && !/Dana/.test(t), t.slice(0, 40));
+  ok('  no em dash', !/\u2014/.test(t), t);
   ok('  names the driver', /your experience with Conrad/.test(t), t);
   ok('  asks about the stacking', /the firewood, the stacking, and/.test(t), t);
   ok('  invites a complaint rather than only praise',
@@ -81,7 +83,7 @@ console.log('\n== the message Bray actually sends ==');
 
 console.log('\n== a dumped load has no stacking to ask about ==');
 {
-  const t = followUpText({ customerFirstName: 'Dana', driverFirstName: 'Conrad', stacked: false });
+  const t = followUpText({ customerName: 'Dana Fields', driverFirstName: 'Conrad', stacked: false });
   ok('the stacking is not mentioned', !/stacking/.test(t), t);
   ok('  and the wording is still truthful',
      /the firewood, the delivery, and your experience with Conrad/.test(t), t);
@@ -99,23 +101,23 @@ console.log('\n== the routine check-in no longer thanks anybody for a review =='
 
      The rating is still read. It still suppresses the whole message for one to
      three stars, which is the only reason it was ever passed in. */
-  const none = followUpText({ customerFirstName: 'Dana', driverFirstName: 'Conrad' });
+  const none = followUpText({ customerName: 'Dana Fields', driverFirstName: 'Conrad' });
   ok('no review means no thank-you at all', !/Google review/.test(none), none);
 
-  const four = followUpText({ customerFirstName: 'Dana', driverFirstName: 'Conrad', reviewStars: 4 });
+  const four = followUpText({ customerName: 'Dana Fields', driverFirstName: 'Conrad', reviewStars: 4 });
   ok('four stars adds nothing to the message', !/Google review/.test(four), four);
 
-  const five = followUpText({ customerFirstName: 'Dana', driverFirstName: 'Conrad', reviewStars: 5 });
+  const five = followUpText({ customerName: 'Dana Fields', driverFirstName: 'Conrad', reviewStars: 5 });
   ok('five stars adds nothing either', !/Google review/.test(five), five);
   ok('  and the message is exactly the one the owner wrote', five === none, { five, none });
 }
 
 console.log('\n== the owner wrote three paragraphs, and it is three paragraphs ==');
 {
-  const t = followUpText({ customerFirstName: 'Sam', driverFirstName: 'Alton' });
+  const t = followUpText({ customerName: 'Sam Price', driverFirstName: 'Alton' });
   const paras = t.split('\n\n');
   eq('three paragraphs', paras.length, 3, paras);
-  ok('  the greeting and the reason are one', /^Hi Sam, this is Bray with High School Firewood\. I wanted to check in now that it's been about a day since your delivery\.$/.test(paras[0]), paras[0]);
+  ok('  the greeting and the reason are one', /^Hi Mr\. Price, this is Bray with High School Firewood\. I wanted to check in now that it's been about a day since your delivery\.$/.test(paras[0]), paras[0]);
   ok('  the question is its own', /^Did everything go smoothly with the firewood, the stacking, and your experience with Alton\?$/.test(paras[1]), paras[1]);
   ok('  and the invitation to complain is its own',
      /^If there's anything we could have done better, I'd genuinely appreciate hearing it\.$/.test(paras[2]), paras[2]);
@@ -124,7 +126,7 @@ console.log('\n== the owner wrote three paragraphs, and it is three paragraphs =
 
 console.log('\n== a late confirmation does not claim it has been a day ==');
 {
-  const late = followUpText({ customerFirstName: 'Dana', driverFirstName: 'Conrad', late: true });
+  const late = followUpText({ customerName: 'Dana Fields', driverFirstName: 'Conrad', late: true });
   ok('it does not say about a day', !/about a day/.test(late), late);
   ok('  and opens truthfully instead',
      /I wanted to check in after your delivery/.test(late), late);
@@ -133,16 +135,16 @@ console.log('\n== a late confirmation does not claim it has been a day ==');
 
 console.log('\n== missing names are handled without guessing ==');
 {
-  const noDriver = followUpText({ customerFirstName: 'Dana' });
+  const noDriver = followUpText({ customerName: 'Dana Fields' });
   ok('an unknown driver is "our driver"', /your experience with our driver/.test(noDriver), noDriver);
   ok('  never a blank', !/with \?|with  /.test(noDriver), noDriver);
 
+  /* NO LAST NAME, NO DRAFT (owner rule 2026-09-25). This used to greet an unknown customer as
+     "there"; the check-in is Bray's to send, not a driver's mid-route, so the card says CUSTOMER
+     LAST NAME NEEDED instead of guessing. */
   const noCustomer = followUpText({ driverFirstName: 'Conrad' });
-  ok('an unknown customer is "there"', /^Hi there,/.test(noCustomer), noCustomer.slice(0, 30));
-
-  const neither = followUpText({});
-  ok('and both missing still produces a sendable message',
-     /^Hi there,/.test(neither) && /our driver/.test(neither), neither);
+  eq('an unknown customer: no draft', noCustomer, null);
+  eq('  a first name alone: no draft either', followUpText({ customerName: 'Dana', driverFirstName: 'Conrad' }), null);
 }
 
 console.log('\n== a late confirmation is recognised from its own label ==');

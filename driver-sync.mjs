@@ -58,8 +58,8 @@ export function stopSeedFromSnapshot(remoteStop) {
     sharedRouteVersion: s.route_version || null,
 
     name: s.name || '',
-    /* Only ever the title the Operator actually recorded. Never guessed — the
-       texts fall back to a natural first-name greeting when it is blank. */
+    /* Only ever the title the Operator actually recorded. When it is blank the
+       texts use "Mr." + last name (owner rule 2026-09-25), never the first name. */
     title: s.title || '',
     phone: s.phone || '',
     address: s.address || '',

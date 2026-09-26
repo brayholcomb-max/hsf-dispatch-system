@@ -91,13 +91,15 @@ for (const v of card.variants) {
     /received your online order|order came through/i.test(v.text));
   ok(v.id + ' says a follow-up is coming, without saying when',
     /follow up with delivery details|be in touch with delivery details/i.test(v.text));
-  ok(v.id + ' greets them by first name', v.text.indexOf('Hi ZZ') === 0, v.text.slice(0, 20));
+  /* MR. + LAST NAME (owner rule 2026-09-25), never the first name. */
+  ok(v.id + ' greets them as Mr. + last name', v.text.indexOf('Hi Mr. ' + tag + ',') === 0, v.text.slice(0, 30));
+  ok(v.id + ' has no em dash', !/\u2014/.test(v.text), v.text);
 }
 
 const rec = card.variants.find((v) => v.id === 'RECOMMENDED');
 eq('the recommended variant is the owner-approved wording',
   rec.text,
-  'Hi ZZ, this is High School Firewood. Thanks for ordering from us. ' +
+  'Hi Mr. ' + tag + ', this is High School Firewood. Thanks for ordering from us. ' +
   'We received your online order and will follow up with delivery details the day before your order.');
 
 /* The rejected wording is gone from the codebase, not merely unused. */

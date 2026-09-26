@@ -24,6 +24,7 @@
      Household context RAISES confidence; it never collapses identities.
    * AN AMBIGUOUS MATCH NEVER CREDITS A BONUS. It becomes a task for a person. */
 
+import { salutationOrNull } from './customer-name.mjs';
 import { normalizePhone, normalizeAddress, lastNameOf } from './canonical.mjs';
 import { senderPhrase } from './sender-identity.mjs';
 
@@ -171,13 +172,20 @@ export function canThank({ match, phone }) {
   return !!normalizePhone(phone || '');
 }
 
-const firstNameOf = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
+/* MR. + LAST NAME (owner rule 2026-09-25). Null when the name has no usable last name; the
+   thank-reviewer list then shows CUSTOMER LAST NAME NEEDED instead of a draft. */
+const hiTo = (name, title = null) => {
+  const who = salutationOrNull(name, { title });
+  return who ? 'Hi ' + who + ', ' : null;
+};
 
 /* The owner's own wording, for a review that was positive or neutral.
    Signed by whoever is signed in (5.0H.67) — a customer replying to a thank-you
    is replying to a person, not to a company. */
-export function thankYouText(name, actor = null) {
-  return 'Hi ' + firstNameOf(name) + ', ' + senderPhrase(actor) + ' Thank you so much for ' +
+export function thankYouText(name, actor = null, title = null) {
+  const hi = hiTo(name, title);
+  if (!hi) return null;
+  return hi + senderPhrase(actor) + ' Thank you so much for ' +
     'taking the time to leave us a review. We really appreciate your support of our business ' +
     'and our high school crew!';
 }
@@ -185,12 +193,15 @@ export function thankYouText(name, actor = null) {
 /* A poor review gets a different message and a different task. Sending the
    cheerful template to someone who just said the delivery went badly is worse
    than saying nothing at all. */
-export function serviceFollowUpText(name, actor = null) {
+export function serviceFollowUpText(name, actor = null, title = null) {
+  const hi = hiTo(name, title);
+  if (!hi) return null;
   /* THIS ONE ALREADY SAID "I". A service-recovery text that says "I read it"
      and then introduces itself as a company is the worst of both — a personal
      apology from nobody in particular. */
-  return 'Hi ' + firstNameOf(name) + ', ' + senderPhrase(actor) + ' Thank you for taking the ' +
-    'time to leave us feedback — I read it, and I would like to make it right. ' +
+  /* NO EM DASH (owner rule): "feedback — I read it" is now two clauses joined by a comma. */
+  return hi + senderPhrase(actor) + ' Thank you for taking the ' +
+    'time to leave us feedback. I read it, and I would like to make it right. ' +
     'Could I give you a call?';
 }
 

@@ -46,7 +46,9 @@ await giveTruck(call, DRIVER, { capacity_juniors: 8, evidence_note: 'Loop fixtur
 await call('/api/operator/availability', { body: { date: DAY, driver_id: DRIVER, response: 'YES' } });
 const mk = async (tag) => {
   const o = await call('/api/operator/orders', { body: { source_type: 'MANUAL', source_key: 'cl1-' + tag + stamp,
-    customer_name: 'ZZLoop ' + tag + ' ' + stamp, phone: '(555) 098-' + String(1000 + tag.charCodeAt(0)),
+    /* A real last name after the tag: a one-letter "surname" is an initial, and HSF drafts no
+       customer text without a last name (owner rule 2026-09-25, customer-name.mjs). */
+    customer_name: 'ZZLoop ' + tag + ' ' + tag + 'loop ' + stamp, phone: '(555) 098-' + String(1000 + tag.charCodeAt(0)),
     address: tag + ' Loop Rd, Cumming', service: 'STACKED', requested_date: DAY,
     source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } });
   await call('/api/operator/assign', { body: { order_id: o.data.order_id, driver_id: DRIVER, date: DAY } });

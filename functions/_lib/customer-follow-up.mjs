@@ -26,6 +26,7 @@
  */
 import { deliveredBy, deliveredByWords, BASIS } from './delivered-by.mjs';
 import { senderPhrase, customerFacingSenderName } from './sender-identity.mjs';
+import { salutationOrNull } from './customer-name.mjs';
 
 /* Sent by a person, confirmed by a person. */
 export const FOLLOW_UP_SENT = 'FOLLOW_UP_SENT';
@@ -71,8 +72,11 @@ export function deliveredWords(daysAgo, deliveredDate) {
  * there is one thing to answer. */
 export function followUpText({ order, deliveredByName = null, senderName = null, actor = null,
                                daysAgo = 1 } = {}) {
-  const who = firstName(order && order.customer_name);
-  const hi = who ? 'Hi ' + who + ', ' : 'Hi, ';
+  /* MR. + LAST NAME (owner rule 2026-09-25). No usable last name, no draft: the caller's card
+     says CUSTOMER LAST NAME NEEDED instead of greeting somebody by a first name. */
+  const who = salutationOrNull(order && order.customer_name, { title: order && order.title });
+  if (!who) return null;
+  const hi = 'Hi ' + who + ', ';
 
   /* TRUTHFUL ABOUT WHEN (P5B). The first version said "yesterday" for every follow-up, which is
      a lie the moment there is a backlog — and P5A's first production load had twelve of them,
@@ -200,6 +204,7 @@ export async function followUpFor(db, order, { today, senderName = null, actor =
        disagree about who delivered something. */
     delivered_by_words: attribution ? deliveredByWords(attribution) : null,
     text: followUpText({ order, deliveredByName: namedDriver, senderName, actor, daysAgo }),
+    last_name_needed: !salutationOrNull(order.customer_name, { title: order.title }),
     sent_at: sent ? sent.occurred_at : null,
     skipped_at: skipped ? skipped.occurred_at : null,
     skipped_reason: skipped ? (skipped.body_text || null) : null,

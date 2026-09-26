@@ -368,7 +368,7 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
      so the loop costs no extra round trip: one row per stop, the most recent update a person
      confirmed sending, carrying the level and the time it quoted in its idempotency key. */
   const [lv, { results: activeRows = [] }, { results: toldRows = [] },
-         { results: dayBeforeRows = [] }] = await Promise.all([
+         { results: dayBeforeRows = [] }, { results: titleRows = [] }] = await Promise.all([
     live ? Promise.resolve(live) : liveProgress(db, date),
     db.prepare(`SELECT * FROM operator_events WHERE source = 'PROMISE_RISK' AND resolved_at IS NULL`).all()
       .catch(() => ({ results: [] })),
@@ -387,8 +387,19 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
         WHERE m.delivery_date = ?
           AND m.sent_at = (SELECT MAX(m2.sent_at) FROM customer_message_snapshots m2
                             WHERE m2.route_stop_id = m.route_stop_id)`).bind(date).all()
+      .catch(() => ({ results: [] })),
+    /* A TITLE SOMEBODY RECORDED (FIELD RELIABILITY SPRINT 1). The running-late text addresses the
+       customer as Mr. + last name unless the order says otherwise; only orders that do say
+       otherwise are read, in the same batch. */
+    db.prepare(
+      `SELECT DISTINCT o.id AS order_id, o.title
+         FROM orders o
+         JOIN route_stops s ON s.order_id = o.id
+         JOIN routes r ON r.id = s.route_id
+        WHERE r.route_date = ? AND o.title IS NOT NULL AND TRIM(o.title) <> ''`).bind(date).all()
       .catch(() => ({ results: [] }))
   ]);
+  const titleByOrder = new Map(titleRows.map((t) => [t.order_id, t.title]));
   const dayBeforeByStop = new Map(dayBeforeRows.map((t) => [t.route_stop_id, t]));
   /* The key is CUSTOMER_UPDATE|<order or stop>|<level>|<estimate>; the last one written wins. */
   const toldByStop = new Map();
@@ -415,7 +426,8 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
         const level = nextLevel(prev ? prev.level : 'NORMAL', cs.slack, policy);
         if (level === 'NORMAL') continue;
         const minutesOver = cs.slack < 0 ? -cs.slack : 0;
-        const draft = customerUpdateDraft({ customerName: s.name, forecastArrivalMin: cs.forecast_arrival,
+        const draft = customerUpdateDraft({ customerName: s.name, customerTitle: titleByOrder.get(s.order_id) || null,
+          forecastArrivalMin: cs.forecast_arrival,
           minutesOver, stale: !!d.projection_is_stale, actor, policy });
         /* TOLD, AND STILL TRUE (CL1). A customer who was told "around 3:20" at this level does not
            need another text because the forecast moved four minutes. They do when it gets worse,

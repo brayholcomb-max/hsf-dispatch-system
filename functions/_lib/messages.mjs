@@ -5,7 +5,8 @@
    copies of this query would drift, and the failure mode of drift here is a
    customer who never gets told their delivery is tomorrow. */
 
-import { dayBeforeText, DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from './comms.mjs';
+import { DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from './comms.mjs';
+import { customerSalutation, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 import { ACK_SENT, acknowledgmentVariants, acknowledgmentText } from './acknowledgment.mjs';
 import { businessToday, tomorrowOf, businessDayRange, businessHHMM } from './business-date.mjs';
 import { clockWords } from './delivery-window.mjs';
@@ -31,7 +32,13 @@ export async function commsSettings(db) {
   return { ...COMMS_DEFAULTS };
 }
 
+/* FOR THE OPERATOR'S EYES ONLY: card headings and "opens Messages to Pat". A customer's text is
+   never addressed with this; it goes through customer-name.mjs (Mr. + last name). */
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
+
+/* What a card says when the name on the order cannot be addressed as Mr. + last name. */
+const LAST_NAME_WORDS_WHY = LAST_NAME_NEEDED_WORDS + '. HSF texts customers as Mr. and their ' +
+  'last name, and this order does not have one. Add it to the order, then send.';
 const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
 
 function windowPhrase(order) {
@@ -99,7 +106,7 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
           ORDER BY s.stop_sequence`
       ).bind(tomorrow, DAY_BEFORE_SENT, todayWindow.startIso, todayWindow.endIso).all()),
     sentDayBefore: quiet(db.prepare(
-        `SELECT m.*, o.customer_name, o.phone, o.id AS order_id,
+        `SELECT m.*, o.customer_name, o.title AS customer_title, o.phone, o.id AS order_id,
                 s.planned_arrival_min AS now_planned_arrival_min,
                 s.planned_departure_min AS now_planned_departure_min,
                 o.time_commitment AS now_commitment,
@@ -146,6 +153,10 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     const age = hoursSince(o.created_at);
     const phoneDigits = String(o.phone || '').replace(/\D/g, '');
     const reachable = phoneDigits.length >= 10;
+    /* MR. + LAST NAME OR NO DRAFT (owner rule 2026-09-25). A name HSF cannot address properly is
+       a card that says so, not a text that guesses. */
+    const named = customerSalutation(o.customer_name, { title: o.title }).ok;
+    const drafted = reachable && named;
     due.push({
       kind: 'ACKNOWLEDGMENT', type: ACK_SENT, order_id: o.id,
       customer_first_name: firstName(o.customer_name), customer_name: o.customer_name,
@@ -169,10 +180,13 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       caution: 'CHECK THE CUSTOMER, ORDER, AND WORDING BEFORE SENDING.',
       how_it_is_sent: 'HSF does not send this. Harlan sends it from Google Voice or Messages, ' +
         'then taps I SENT THIS TEXT.',
-      action_label: reachable ? 'I SENT THIS TEXT' : null,
-      blocked_reason: reachable ? null : 'PHONE NEEDED',
-      variants: reachable ? acknowledgmentVariants(o, actor) : [],
-      suggested_text: reachable ? acknowledgmentText(o, { actor }) : null
+      action_label: drafted ? 'I SENT THIS TEXT' : null,
+      blocked_reason: !reachable ? 'PHONE NEEDED' : (named ? null : LAST_NAME_NEEDED_WORDS),
+      last_name_needed: !named,
+      needs_review: !named,
+      review_reason: named ? null : LAST_NAME_WORDS_WHY,
+      variants: drafted ? acknowledgmentVariants(o, actor) : [],
+      suggested_text: drafted ? acknowledgmentText(o, { actor }) : null
     });
   }
 
@@ -212,6 +226,10 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     const driverFirst = firstName(o.driver_name);
     const phoneDigits = String(o.phone || '').replace(/\D/g, '');
     const reachable = phoneDigits.length >= 10;
+    const named = customerSalutation(o.customer_name, { title: o.title }).ok;
+    /* A card that cannot be sent truthfully for EITHER reason is one piece of work for a person. */
+    const needsReview = range.needs_review || !named;
+    const reviewWhy = !named ? LAST_NAME_WORDS_WHY : range.why;
 
     due.push({
       kind: 'DAY_BEFORE', type: DAY_BEFORE_SENT, order_id: o.id,
@@ -235,24 +253,26 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       range_policy: range.policy || null,
       customer_window_start_min: range.customer_window ? range.customer_window.start : null,
       customer_window_end_min: range.customer_window ? range.customer_window.end : null,
-      needs_review: range.needs_review,
-      review_reason: range.needs_review ? range.why : null,
+      needs_review: needsReview,
+      last_name_needed: !named,
+      review_reason: needsReview ? reviewWhy : null,
       due_status: overdue ? 'OVERDUE' : 'DUE TODAY',
       send_by: cfg.day_before_send_by,
       too_late_to_send: tooLate,
-      action_label: reachable && !range.needs_review ? 'I SENT THIS TEXT' : null,
+      action_label: reachable && !needsReview ? 'I SENT THIS TEXT' : null,
       blocked_reason: !reachable ? 'PHONE NEEDED'
-        : (range.needs_review ? 'TIMING NEEDS REVIEW' : null),
-      recommended_action: range.needs_review
-        ? range.why
+        : (!named ? LAST_NAME_NEEDED_WORDS
+          : (range.needs_review ? 'TIMING NEEDS REVIEW' : null)),
+      recommended_action: needsReview
+        ? reviewWhy
         : (tooLate
           ? 'OVERDUE — send or update first thing tomorrow morning, unless this customer is already expecting a late message.'
           : (overdue ? 'Send this now — it is past ' + cfg.day_before_send_by + '.'
                      : 'Send before ' + cfg.day_before_send_by + '.')),
       /* NO TEXT AT ALL WHEN THE TIMING CANNOT BE STATED TRUTHFULLY. An empty
          draft is better than a confident wrong one; the card says what to fix. */
-      suggested_text: range.needs_review ? null : dayBeforeRouteText({
-        customerFirstName: firstName(o.customer_name),
+      suggested_text: needsReview ? null : dayBeforeRouteText({
+        customerName: o.customer_name, customerTitle: o.title,
         driverFirstName: driverFirst, when,
         rangeStart: range.start, rangeEnd: range.end, actor
       })
@@ -293,6 +313,7 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     const reachable = phoneDigits.length >= 10;
     /* A CANCELLED STOP IS A PHONE CALL, not a cheerful new time. */
     const canceled = changes.some((c) => c.what === 'STOP_CANCELED');
+    const named = customerSalutation(m.customer_name, { title: m.customer_title }).ok;
 
     due.push({
       kind: 'DAY_BEFORE_UPDATE', type: DAY_BEFORE_UPDATE_SENT,
@@ -307,20 +328,23 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       told_range_start_min: m.range_start_min, told_range_end_min: m.range_end_min,
       told_driver_first_name: m.driver_first_name,
       range_start_min: range.start, range_end_min: range.end,
-      needs_review: canceled || range.needs_review,
+      needs_review: canceled || range.needs_review || !named,
+      last_name_needed: !named,
+      review_reason: !canceled && !named ? LAST_NAME_WORDS_WHY : null,
       due_status: 'DUE NOW',
-      action_label: reachable && !canceled && !range.needs_review
+      action_label: reachable && !canceled && !range.needs_review && named
         ? 'I SENT THIS TEXT' : null,
       blocked_reason: !reachable ? 'PHONE NEEDED'
-        : (canceled ? 'CALL THEM' : (range.needs_review ? 'TIMING NEEDS REVIEW' : null)),
+        : (canceled ? 'CALL THEM' : (!named ? LAST_NAME_NEEDED_WORDS
+          : (range.needs_review ? 'TIMING NEEDS REVIEW' : null))),
       recommended_action: canceled
         ? 'This delivery is off the route and they are still expecting it. Call them.'
-        : (range.needs_review ? range.why
+        : (!named ? LAST_NAME_WORDS_WHY : range.needs_review ? range.why
           : 'They were told ' + (m.driver_first_name || 'a driver') +
             ', between ' + clockWords(m.range_start_min) + ' and ' +
             clockWords(m.range_end_min) + '. Send the update.'),
-      suggested_text: canceled || range.needs_review ? null : dayBeforeUpdateText({
-        customerFirstName: firstName(m.customer_name),
+      suggested_text: canceled || range.needs_review || !named ? null : dayBeforeUpdateText({
+        customerName: m.customer_name, customerTitle: m.customer_title,
         driverFirstName: nowFirst, when,
         rangeStart: range.start, rangeEnd: range.end, actor
       })

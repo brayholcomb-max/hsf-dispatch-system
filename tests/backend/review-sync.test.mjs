@@ -320,7 +320,9 @@ ok('a matched reviewer with a phone is offered', !!dueB,
 if (dueB) {
   ok('with the owner’s wording', /Thank you so much for taking the time to leave us a review/.test(dueB.suggested_text));
   ok('and the crew mention', /our high school crew/.test(dueB.suggested_text));
-  ok('addressed by first name', /^Hi ZZ/.test(dueB.suggested_text), dueB.suggested_text.slice(0, 20));
+  /* MR. + LAST NAME (owner rule 2026-09-25), never the first name. */
+  ok('addressed as Mr. + last name', /^Hi Mr\. /.test(dueB.suggested_text) && !/^Hi ZZ/.test(dueB.suggested_text),
+     dueB.suggested_text.slice(0, 20));
   eq('it is a thank-you, not a follow-up', dueB.kind, 'THANK_YOU');
 }
 
