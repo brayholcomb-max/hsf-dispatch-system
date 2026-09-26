@@ -24,6 +24,7 @@
      node tests/browser/driver-availability.browser.mjs */
 
 import { Chrome } from './_chrome.mjs';
+import { businessToday } from '../../functions/_lib/business-date.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -61,7 +62,13 @@ const stamp = Date.now();
  * A fortnight out: comfortably inside the horizon whatever weekday this runs on (15 to 21 days),
  * and far enough from the seeded demo Saturday not to disturb it. */
 function saturdayAFortnightOut() {
-  const d = new Date(stamp);
+  /* FROM THE BUSINESS DAY, NOT THE UTC CLOCK (FR1, 2026-09-25). This counted from `new Date()`'s
+     UTC date. On a Friday evening in New York the UTC date is already Saturday, so "the next
+     Saturday, plus a fortnight" landed 22 days after the business day, one past the driver
+     screen's 21-day horizon, and the day was correctly not shown: release round 2 of rc-cp2-1
+     failed exactly this way after 8 PM. The horizon is measured from businessToday(), so the
+     fixture is too. */
+  const d = new Date(businessToday() + 'T12:00:00Z');
   d.setUTCDate(d.getUTCDate() + ((6 - d.getUTCDay() + 7) % 7 || 7) + 14);
   return d.toISOString().slice(0, 10);
 }
