@@ -1071,8 +1071,11 @@ export function loadListCheck({ loads = null, attempt = null, phone = {}, online
     ? ((loads.loads || loads.legs || []).reduce((all, l) => all.concat((l && l.stops) || []), []))
     : [];
 
-  /* 1 + 2: a list for exactly this route, compared stop by stop. */
-  if (route && listKey === phoneKey && listStops.length && fromHsf.length) {
+  /* 1 + 2: a list for exactly this route, compared stop by stop. A phone whose route carries no
+     version (a shift saved before versions were kept) can only be matched by the route id. */
+  const sameRoute = !!route && (listKey === phoneKey ||
+    (phone.version == null && String(route.route_id) === String(phone.routeId)));
+  if (sameRoute && listStops.length && fromHsf.length) {
     const ids = new Set(listStops.map((x) => x.stop_id).filter(Boolean));
     const orders = new Set(listStops.map((x) => x.order_id).filter(Boolean));
     const covered = fromHsf.filter((st) => (st.sharedStopId && ids.has(st.sharedStopId)) ||

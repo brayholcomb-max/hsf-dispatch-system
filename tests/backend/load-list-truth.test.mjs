@@ -80,6 +80,10 @@ console.log('\n== 1. the list opened before approval is not the answer about the
   eq('  with the button that fixes it', newer.check.action, 'route-get');
   eq('  and no tick: that is known, not unverifiable', !!newer.check.human, false);
 
+  const unversioned = loadListCheck({ loads: list([1, 2, 3, 4, 5]), attempt: { key: 'rte_1@', at: NOW },
+    phone: phone(FIVE, null), online: true, now: NOW });
+  eq('a phone route saved without a version is matched by its route id', unversioned.check.ok, true);
+
   const none = loadListCheck({ loads: null, phone: { routeId: null, stops: [] }, online: true, now: NOW });
   eq('no route on the phone: the route is what is missing', none.check.action, 'route-get');
   eq('  and the load list is not asked for', none.fetch, false);
