@@ -1785,35 +1785,55 @@
      Offline readiness
      ============================================================= */
 
-  var offlineState = { checked: false, ready: false, missing: [] };
+  var offlineState = { checked: false, ready: false, missing: [], pageStale: false };
+
+  /* OFFLINE READY ANSWERS ONE QUESTION (FR1, 2026-09-25): can the app this
+     phone BOOTS run with no signal? That is the controlling worker's
+     generation, complete, and in control.
+
+     It used to open `self.HSF_CACHE` here, the name baked into THIS document.
+     `caches.open` creates what it does not find, so an out-of-date tab (or this
+     app, mid-session, just after an update) re-created the generation the new
+     worker had just retired, and the phone read as a half-finished update from
+     then on. The page now never creates a cache: `HSF_offlineGeneration`
+     (precache-manifest.js) asks the worker, and without one only reads a cache
+     that already exists. `either cached key satisfies both` shell keys, as
+     before, because the host redirects one to the other. */
+  function applyGeneration(st) {
+    var swSupported = ('serviceWorker' in navigator);
+    offlineState = {
+      checked: true,
+      ready: !!(st && st.complete && (st.controlling || !swSupported)),
+      missing: (st && st.missing && st.missing.length) ? st.missing
+        : ((st && st.complete && swSupported && !st.controlling)
+            ? [{ label: 'The offline part of the app is not running yet' }] : []),
+      pageStale: !!(st && st.page_stale),
+      generation: (st && st.generation) || null
+    };
+    return offlineState;
+  }
+
+  function afterOfflineCheck(st) {
+    /* The departure checklist's system items read the same truth, so a phone
+       that just became ready confirms them without anybody tapping. */
+    try {
+      if (window.HSF && HSF.shared && HSF.shared.runSystemReadiness && HSF.shared.readinessState &&
+          HSF.shared.readinessState()) {
+        HSF.shared.runSystemReadiness(readinessDate());
+      }
+    } catch (e) { /* a status refresh must never break anything */ }
+    return st;
+  }
 
   function checkOfflineReady() {
-    if (!('caches' in window)) {
-      offlineState = { checked: true, ready: false, missing: [{ label: 'Offline storage not available in this browser' }] };
+    if (!('caches' in window) || typeof self.HSF_offlineGeneration !== 'function') {
+      offlineState = { checked: true, ready: false, pageStale: false,
+        missing: [{ label: 'Offline storage not available in this browser' }] };
       return Promise.resolve(offlineState);
     }
-    return caches.open(self.HSF_CACHE).then(function (cache) {
-      var list = self.HSF_CRITICAL || [];
-      return Promise.all(list.map(function (item) {
-        return cache.match(item.url, { ignoreSearch: true }).then(function (res) {
-          /* './' and './index.html' are the same page and the host redirects
-             one to the other, so either cached key satisfies both. */
-          if (res) return null;
-          if (item.url === './' || item.url === './index.html') {
-            var other = item.url === './' ? './index.html' : './';
-            return cache.match(other, { ignoreSearch: true }).then(function (alt) {
-              return alt ? null : item;
-            });
-          }
-          return item;
-        }).catch(function () { return item; });
-      })).then(function (results) {
-        var missing = results.filter(Boolean);
-        offlineState = { checked: true, ready: missing.length === 0, missing: missing };
-        return offlineState;
-      });
-    }).catch(function () {
-      offlineState = { checked: true, ready: false, missing: [{ label: 'Could not read the offline cache' }] };
+    return self.HSF_offlineGeneration().then(applyGeneration).then(afterOfflineCheck, function () {
+      offlineState = { checked: true, ready: false, pageStale: false,
+        missing: [{ label: 'Could not read the offline cache' }] };
       return offlineState;
     });
   }
@@ -2634,12 +2654,21 @@
               : (APP_CHECK.running || !r ? 'Checking\u2026' : 'Fix the item below while you have signal.'))) +
         '</div>';
 
+    /* AN OLD TAB IS A FACT ABOUT THE TAB, NOT THE PHONE (FR1, 2026-09-25).
+       When this open document is older than the app the phone boots, the
+       phone is still ready: closing this tab is the whole fix, so that is the
+       one plain line, and it does not change the verdict. */
+    var oldTab = !!((r && r.page_stale) || offlineState.pageStale);
+    var oldTabLine = oldTab
+      ? '<p class="small" data-old-tab="1"><strong>This is an old HSF tab. Close it and open HSF again.</strong></p>'
+      : '';
+
     return {
       /* The bar title is short because 320px with large type clips anything
          longer; the screen says the whole phrase in its own verdict. */
       title: 'Tomorrow',
       showBack: true,
-      html: verdict +
+      html: verdict + oldTabLine +
         step(1, 'Who you are', paired, whoWords) +
         step(2, 'Your route', truth.hasRoute, routeWords, routeExtra) +
         step(3, 'Offline ready', phoneOk, offlineWords, offlineExtra) +
@@ -3114,17 +3143,83 @@
     return true;
   }
 
+  /* THE PHONE ANSWERS FOR ITS OWN FILES (FR1 Part 3, 2026-09-25).
+
+     "Package photos available offline", the two QR items and "ZELLE QR READY"
+     asked a driver to tick a box vouching for a cache he cannot see. HSF can
+     see it: OFFLINE READY checks every one of those images in the generation
+     the phone boots. So those four are not the driver's to confirm; the screen
+     shows what the phone found instead (a tick, or FIX BEFORE LEAVING WI-FI
+     with the one thing to tap).
+
+     They no longer count toward the checklist being done, in either
+     direction: ticking them never made anything truer, and a phone that is
+     short of a photo must not trap a driver at a barn with no signal on a
+     checklist he cannot finish. The departure checklist's OFFLINE_MEDIA item
+     is where offline readiness gates leaving, from the same truth. */
+  var SYSTEM_START_ITEMS = ['photos', 'reviewqr', 'venmoqr', 'zelle'];
+  function isSystemStartItem(item) { return SYSTEM_START_ITEMS.indexOf(item && item.id) !== -1; }
+
   function startChecklistComplete() {
     return SOP.START_CHECKLIST.every(function (item) {
       if (!startChecklistApplicable(item)) return true;
+      if (isSystemStartItem(item)) return true;
       return !!shift.startChecklist[item.id];
     });
+  }
+
+  /* One verified fact, drawn the same way everywhere: a tick with what HSF
+     checked, or FIX BEFORE LEAVING WI-FI with exactly one thing to do. */
+  function systemTruthCard(key, ok, okLabel, words, actLabel, act) {
+    if (ok) {
+      return '<div class="card" data-system-item="' + esc(key) + '" data-system-ok="1" style="margin-bottom:8px">' +
+        '<div class="card-head"><h3>\u2713 ' + esc(okLabel) + '</h3>' +
+          '<span class="pill pill--ok">CHECKED BY HSF</span></div>' +
+        (words ? '<p class="small muted mb0">' + esc(words) + '</p>' : '') + '</div>';
+    }
+    return '<div class="card card--brand" data-system-item="' + esc(key) + '" data-system-ok="0" style="margin-bottom:8px">' +
+      '<div class="card-head"><h3>FIX BEFORE LEAVING WI-FI</h3>' +
+        '<span class="pill pill--warn">' + esc(okLabel) + '</span></div>' +
+      (words ? '<p class="small mb0"><strong>' + esc(words) + '</strong></p>' : '') +
+      (act ? btn(actLabel, act, 'btn--primary btn--sm') : '') + '</div>';
+  }
+
+  function missingWords(list) {
+    var labels = (list || []).map(function (m) { return (m && (m.label || m.url)) || String(m); });
+    if (!labels.length) return 'Some app files are not saved on this phone yet.';
+    return 'Not saved on this phone yet: ' + labels.slice(0, 3).join(', ') +
+      (labels.length > 3 ? ' and ' + (labels.length - 3) + ' more' : '') + '.';
+  }
+
+  /* ROUTE DOWNLOADED and OFFLINE READY, as the phone found them. */
+  function startSystemTruthHtml() {
+    var t = routeTruthNow();
+    var routeCard = '';
+    if (t.hasRoute) {
+      routeCard = systemTruthCard('ROUTE', true, 'ROUTE DOWNLOADED',
+        t.stops + ' stop' + (t.stops === 1 ? '' : 's') + ' on this phone.');
+    } else if (!shift.manualMode) {
+      routeCard = systemTruthCard('ROUTE', false, 'ROUTE DOWNLOADED', routeMissingWords(t),
+        'GET TODAY\u2019S ROUTE', t.syncing ? '' : 'route-get');
+    }
+    var offCard;
+    if (!offlineState.checked) {
+      offCard = '<div class="card" data-system-item="OFFLINE" style="margin-bottom:8px">' +
+        '<p class="small muted mb0">Checking what this phone has saved\u2026</p></div>';
+    } else if (offlineState.ready) {
+      offCard = systemTruthCard('OFFLINE', true, 'OFFLINE READY',
+        'Package photos, the review, Venmo and Zelle QR codes, and the app are saved on this phone.');
+    } else {
+      offCard = systemTruthCard('OFFLINE', false, 'OFFLINE READY', missingWords(offlineState.missing),
+        'PREPARE FOR OFFLINE USE', 'prepare-offline');
+    }
+    return routeCard + offCard;
   }
 
   Screens.start = function () {
     var complete = startChecklistComplete();
     var remaining = SOP.START_CHECKLIST.filter(function (i) {
-      return startChecklistApplicable(i) && !shift.startChecklist[i.id];
+      return startChecklistApplicable(i) && !isSystemStartItem(i) && !shift.startChecklist[i.id];
     }).length;
 
     var rowFor = function (item) {
@@ -3140,7 +3235,8 @@
     };
     var stageDone = function (stage) {
       return SOP.START_CHECKLIST.every(function (i) {
-        return (i.stage || 'barn') !== stage || !startChecklistApplicable(i) || !!shift.startChecklist[i.id];
+        return (i.stage || 'barn') !== stage || !startChecklistApplicable(i) || isSystemStartItem(i) ||
+          !!shift.startChecklist[i.id];
       });
     };
     var preDone = stageDone('pre');
@@ -3151,7 +3247,10 @@
       SOP.START_CHECKLIST.filter(function (i) { return (i.stage || 'barn') === 'pre'; }).map(rowFor).join('') +
       '<h2 class="h" style="margin-top:22px">2. At the barn / before departure</h2>' +
       '<p class="small muted">With the Operator, at the load point.</p>' +
-      SOP.START_CHECKLIST.filter(function (i) { return (i.stage || 'barn') !== 'pre'; }).map(rowFor).join('');
+      startSystemTruthHtml() +
+      SOP.START_CHECKLIST.filter(function (i) {
+        return (i.stage || 'barn') !== 'pre' && !isSystemStartItem(i);
+      }).map(rowFor).join('');
 
     return {
       title: 'Start shift',
@@ -3186,9 +3285,11 @@
           '<p class="small muted mb0">On iPhone, the built-in <strong>Apple Weather</strong> app is the preferred way to check manually — the button above is a reliable web fallback. Once checked, weather never blocks the route offline.</p>' +
         '</div>' +
         '<div class="note note--danger"><strong>The route does not start</strong> without YOUR OWN tie-down strap and one working cleanup tool (leaf blower or broom). Confirm each item is physically in the truck.</div>' +
-        (complete
-          ? '<div class="note note--ok"><strong>Ready to roll.</strong> The Operator sees you off at the barn — no start text needed. Your first customer ETA text covers the rest.</div>'
-          : '<div class="note note--warn">' + remaining + ' item' + (remaining === 1 ? '' : 's') + ' left to confirm.</div>') +
+        (!complete
+          ? '<div class="note note--warn">' + remaining + ' item' + (remaining === 1 ? '' : 's') + ' left to confirm.</div>'
+          : (offlineState.checked && !offlineState.ready
+              ? '<div class="note note--warn"><strong>Your checks are done.</strong> This phone is not offline ready yet: fix it before you leave Wi-Fi (below).</div>'
+              : '<div class="note note--ok"><strong>Ready to roll.</strong> The Operator sees you off at the barn — no start text needed. Your first customer ETA text covers the rest.</div>')) +
         rows +
         /* GATE 5: the checklist that actually gates leaving, above the optional
            one, because a driver reads down and the required thing comes first. */
@@ -3291,6 +3392,7 @@
        NEVER BLOCK ON THE NETWORK. Confirmations go to the server, and the
        screen states its own sync state honestly instead of pretending. */
 
+  var lastSystemCheckAt = 0;
   function readinessData() {
     try {
       if (window.HSF && HSF.shared && HSF.shared.readinessState) {
@@ -3346,8 +3448,56 @@
     var byKey = {};
     items.forEach(function (i) { byKey[i.key] = i; });
 
+    /* THE TWO ITEMS HSF CHECKS ITSELF ARE NOT QUESTIONS (FR1 Part 3).
+
+       OFFLINE_MEDIA and LOAD_CHECKED arrive marked `system`. The phone has
+       confirmed them from real state since P2, but this screen still drew an
+       I HAVE IT button beside them, so a driver could vouch for a cache he
+       cannot see and a manifest he never compared. Now the row shows what the
+       check found right now: a tick, or FIX BEFORE LEAVING WI-FI and the one
+       button that fixes it. There is nothing to tap to claim it. */
+    var sysChecks = null;
+    try { sysChecks = HSF.shared.systemChecks ? HSF.shared.systemChecks() : null; } catch (e) { sysChecks = null; }
+    if (phase !== 'RETURN' && Date.now() - lastSystemCheckAt > 5000) {
+      lastSystemCheckAt = Date.now();
+      try { if (HSF.shared.runSystemReadiness) HSF.shared.runSystemReadiness(date); } catch (e) { /* fine */ }
+    }
+    var SYS_ACTION_LABEL = {
+      'route-get': 'GET TODAY\u2019S ROUTE',
+      'prepare-offline': 'PREPARE FOR OFFLINE USE'
+    };
+    var systemRowFor = function (item, live) {
+      var check = sysChecks ? sysChecks[item.key] : null;
+      var confirmed = (live.state || 'PENDING') === 'CONFIRMED';
+      /* The current check wins when there is one: a route that changed since
+         this morning's tick is not still downloaded. */
+      var ok = check ? !!check.ok : confirmed;
+      if (!check && !confirmed) {
+        return '<div class="card" data-system-item="' + esc(item.key) + '" style="margin-bottom:8px">' +
+          '<div class="card-head"><h3>' + esc(item.label) + '</h3></div>' +
+          '<p class="small muted mb0">HSF is checking this phone\u2026</p></div>';
+      }
+      if (item.key === 'OFFLINE_MEDIA') {
+        var routeOk = check ? !!check.route_ok : confirmed;
+        if (ok) {
+          return systemTruthCard('ROUTE', true, 'ROUTE DOWNLOADED', '') +
+            systemTruthCard('OFFLINE_MEDIA', true, 'OFFLINE READY',
+              'Package photos and payment and review codes are saved on this phone.');
+        }
+        return (routeOk ? systemTruthCard('ROUTE', true, 'ROUTE DOWNLOADED', '') : '') +
+          systemTruthCard('OFFLINE_MEDIA', false, routeOk ? 'OFFLINE READY' : 'ROUTE DOWNLOADED',
+            check ? check.says : '', SYS_ACTION_LABEL[check && check.action] || '',
+            check && check.action && SYS_ACTION_LABEL[check.action] ? check.action : '');
+      }
+      if (ok) return systemTruthCard(item.key, true, 'LOAD LIST MATCHES THE ROUTE', check ? check.says : '');
+      return systemTruthCard(item.key, false, 'LOAD LIST MATCHES THE ROUTE', check ? check.says : '',
+        SYS_ACTION_LABEL[check && check.action] || '',
+        check && check.action && SYS_ACTION_LABEL[check.action] ? check.action : '');
+    };
+
     var rowFor = function (item) {
       var live = byKey[item.key] || item;
+      if (item.system && phase !== 'RETURN') return systemRowFor(item, live);
       var state = live.state || 'PENDING';
       var done = state === 'CONFIRMED';
       var problem = state === 'PROBLEM';
@@ -3374,6 +3524,10 @@
 
     var missing = (data.missing || []);
     var canLeave = !!data.ready && !!routeId;
+    var systemKeys = {};
+    items.forEach(function (i) { if (i.system) systemKeys[i.key] = true; });
+    var onlySystemMissing = missing.length > 0 && !(data.problems || []).length &&
+      missing.every(function (m) { return !!systemKeys[m.key]; });
 
     var status = window.HSF && HSF.shared && HSF.shared.status ? '' : '';
     var syncNote = '';
@@ -3436,7 +3590,16 @@
         ? btn('Go to the route', 'goto-stops', 'btn--primary')
         : btn(canLeave ? 'LEAVE THE BARN'
                        : (routeId ? 'Confirm everything first' : 'No approved route yet'),
-            'rdy-leave', 'btn--primary', { date: date, route: routeId }, !canLeave)
+            'rdy-leave', 'btn--primary', { date: date, route: routeId }, !canLeave) +
+          /* NO TRAP FOR THINGS ONLY HSF CAN FIX (FR1 Part 3). If everything the
+             driver can confirm is confirmed and what is left is a system check
+             he cannot fix here (no signal at the barn), he can still leave, and
+             the server records the departure WITH what was outstanding, as its
+             own audited kind of event. Physical items never unlock this. */
+          (!canLeave && routeId && onlySystemMissing
+            ? btn('Leave anyway. HSF records what was missing', 'rdy-leave-anyway', 'btn--quiet btn--sm',
+                { date: date, route: routeId })
+            : '')
     };
   };
 
@@ -8024,6 +8187,22 @@
       if (!window.HSF || !HSF.shared) return;
       HSF.shared.leaveBarn({ routeId: d.route, date: d.date }).then(function () { render(); });
     },
+    /* Offered only when every outstanding item is one HSF checks itself (FR1). */
+    'rdy-leave-anyway': function (d) {
+      if (!window.HSF || !HSF.shared) return;
+      openModal({
+        title: 'Leave without it?',
+        bodyHtml: '<p>This phone has not finished saving what it needs for no signal. ' +
+          'If you leave now, HSF records the time you left and what was still missing.</p>',
+        confirmLabel: 'LEAVE ANYWAY',
+        cancelLabel: 'STAY AND FIX IT',
+        onConfirm: function () {
+          closeModal();
+          HSF.shared.leaveBarn({ routeId: d.route, date: d.date, leavingAnyway: true })
+            .then(function () { render(); });
+        }
+      });
+    },
     'rdy-return': function (d) {
       if (!window.HSF || !HSF.shared) return;
       HSF.shared.confirmReadiness(d.item, { date: d.date, phase: 'RETURN' })
@@ -9980,21 +10159,16 @@
       .catch(function () { return null; });
   }
 
+  /* PREPARE FOR OFFLINE USE asks the WORKER to fill its own generation (FR1).
+     The page used to open `self.HSF_CACHE` itself and `cache.add` into it,
+     which from an out-of-date tab rebuilt a retired generation file by file. */
   function prepareOffline() {
     return registerSW().then(function () {
-      if (!('caches' in window)) return checkOfflineReady();
-      return caches.open(self.HSF_CACHE).then(function (cache) {
-        /* Re-request anything the service worker did not manage to store. */
-        return Promise.all((self.HSF_PRECACHE || []).map(function (url) {
-          return cache.match(url, { ignoreSearch: true }).then(function (hit) {
-            if (hit) return null;
-            var req;
-            try { req = new Request(url, { cache: 'reload' }); }
-            catch (err) { req = url; }
-            return cache.add(req).catch(function () { return null; });
-          });
-        }));
-      }).then(checkOfflineReady, checkOfflineReady);
+      if (!('caches' in window) || typeof self.HSF_offlineGeneration !== 'function') {
+        return checkOfflineReady();
+      }
+      return self.HSF_offlineGeneration({ prepare: true })
+        .then(applyGeneration).then(afterOfflineCheck, checkOfflineReady);
     });
   }
 
@@ -10164,6 +10338,9 @@
       window.addEventListener('online', function () { reportPhoneReady('online'); });
       if (navigator.serviceWorker) {
         navigator.serviceWorker.addEventListener('controllerchange', function () {
+          /* A new worker just took over, so the answer to OFFLINE READY has
+             changed: it is about that worker's generation now (FR1). */
+          checkOfflineReady().then(function () { renderIfIdleSafe(); }).catch(function () {});
           reportPhoneReady('controllerchange');
         });
       }

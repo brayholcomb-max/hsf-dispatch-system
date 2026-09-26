@@ -133,11 +133,23 @@ try {
     var text = document.getElementById('main').innerText;
     return JSON.stringify({
       cardPresent: /Before you leave the barn/i.test(text),
-      button: !!document.querySelector('[data-act="goto-readiness"]')
+      button: !!document.querySelector('[data-act="goto-readiness"]'),
+      /* FR1 Part 3: the files HSF can check are not the driver's to tick. */
+      photoTicks: document.querySelectorAll('[data-act="toggle-start"][data-key="photos"],' +
+        '[data-act="toggle-start"][data-key="reviewqr"],[data-act="toggle-start"][data-key="venmoqr"],' +
+        '[data-act="toggle-start"][data-key="zelle"]').length,
+      offlineTruth: !!document.querySelector('[data-system-item="OFFLINE"]'),
+      routeTruth: (function(){ var e = document.querySelector('[data-system-item="ROUTE"]');
+        return e ? e.innerText : ''; })(),
+      strapStillHuman: !!document.querySelector('[data-act="toggle-start"][data-key="strap"]')
     });
   })()`));
   ok('START SHIFT offers the departure checklist', entry.cardPresent, entry);
   ok('  with a real control, not just words', entry.button, entry);
+  eq('FR1: no box asks the driver to vouch for offline photos or QR codes', entry.photoTicks, 0);
+  ok('  the phone shows its own OFFLINE READY truth instead', entry.offlineTruth, entry);
+  ok('  and ROUTE DOWNLOADED, checked by HSF', /ROUTE DOWNLOADED/.test(entry.routeTruth), entry);
+  ok('  while physical checks stay the driver\'s', entry.strapStillHuman, entry);
 
   await chrome.eval(`(function(){
     document.querySelector('[data-act="goto-readiness"]').click(); return 1; })()`);
@@ -162,9 +174,14 @@ try {
       /* Each item states WHY, and HSF property is marked as HSF's. */
       hasWhy: /costs the customer their window/i.test(text),
       hsfProperty: /HSF PROPERTY/.test(text),
-      shirt: /HSF shirt/i.test(text)
+      shirt: /HSF shirt/i.test(text),
+      systemClaimButtons: document.querySelectorAll('[data-act="rdy-confirm"][data-item="OFFLINE_MEDIA"],' +
+        '[data-act="rdy-confirm"][data-item="LOAD_CHECKED"]').length,
+      systemRows: document.querySelectorAll('[data-system-item]').length
     });
   })()`));
+  eq('FR1: HSF-checked items have no I HAVE IT button', list.systemClaimButtons, 0);
+  ok('  they are drawn as system truth', list.systemRows >= 2, list);
   ok('the departure checklist opens', /#\/readiness/.test(list.hash), list);
   eq('  titled for what it is', list.title, 'Before you leave');
   ok('  with a confirm control per item', list.confirmButtons >= 10, list);
@@ -222,6 +239,17 @@ try {
     });
   })()`));
   const serverReady = await api('/api/driver/readiness?date=' + date, { token: driverToken });
+  {
+    const sys = (serverReady.data.items || []).filter((i) => i.system);
+    ok('FR1: the phone confirmed its own system items, nobody tapped them',
+      sys.length === 2 && sys.every((i) => i.state === 'CONFIRMED' && /^Checked by the app/.test(i.note || '')),
+      sys.map((i) => ({ key: i.key, state: i.state, note: i.note })));
+    const shown = JSON.parse(await chrome.eval(`(function(){
+      return JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-system-item]'),
+        function (e) { return e.innerText; }).join(' | ')); })()`));
+    ok('  and the screen says so in system words',
+      /\u2713 ROUTE DOWNLOADED/.test(shown) && /\u2713 OFFLINE READY/.test(shown) && !/FIX BEFORE LEAVING/.test(shown), shown);
+  }
   ok('confirming every required item through the UI makes the day ready',
     serverReady.data.ready === true, serverReady.data.missing);
   ok('  the screen says so', ready.saysReady, ready);
