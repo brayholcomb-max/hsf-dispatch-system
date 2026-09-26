@@ -240,23 +240,50 @@ async function storageState() {
   return { persisted, probe: storageProbe() };
 }
 
-/* Does the cache hold every critical file, in ONE generation? */
+/* Does the cache hold every critical file of the generation this phone boots?
+
+   FR1 (2026-09-25). This used to open `self.HSF_CACHE` (the generation THIS
+   DOCUMENT was loaded from) and call the phone MIXED whenever more than one
+   Driver cache existed. Both halves were wrong on Conrad's iPhone:
+     - `caches.open` CREATES a missing cache, so an out-of-date tab asking about
+       its own retired generation brought it back, and
+     - the leftover it brought back then made the CURRENT app, complete and
+       controlling, report MIXED_GENERATION for good.
+   The answer now comes from `self.HSF_offlineGeneration` (precache-manifest.js),
+   which asks the controlling worker and never creates a cache. A leftover old
+   generation is counted, not blamed; an out-of-date tab is `page_stale`, which
+   is a fact about the tab and not a reason the phone cannot run the day. */
 async function cacheState() {
-  const out = { controlling: false, complete: false, mixed: false, generation: null, missing: [] };
+  const out = { controlling: false, complete: false, mixed: false, generation: null, missing: [],
+    page_generation: null, page_stale: false, obsolete: 0 };
   try {
-    out.generation = (typeof self !== 'undefined' && self.HSF_CACHE) || null;
+    out.page_generation = (typeof self !== 'undefined' && self.HSF_CACHE) || null;
+    out.generation = out.page_generation;
     if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
       out.controlling = !!navigator.serviceWorker.controller;
     }
     if (typeof caches === 'undefined' || !out.generation) return out;
 
-    /* MIXED GENERATION: more than one Driver cache on the phone means an
-       upgrade did not finish cleanly, and the fetch handler could serve from
-       either. Before this pass that was invisible. */
-    const keys = await caches.keys();
-    const driverCaches = keys.filter((k) => /^hsf-driver-v/.test(k));
-    out.mixed = driverCaches.length > 1;
+    if (typeof self !== 'undefined' && typeof self.HSF_offlineGeneration === 'function') {
+      const g = await self.HSF_offlineGeneration();
+      out.controlling = !!g.controlling;
+      out.generation = g.generation || out.generation;
+      out.missing = (g.missing || []).map((m) => (m && (m.label || m.url)) || String(m));
+      out.complete = !!g.complete;
+      out.page_stale = !!g.page_stale;
+      out.obsolete = (g.obsolete || []).length;
+      /* Kept for the receipt's shape: true now means only "this open document
+         is older than the app the phone boots". It is never a reason code. */
+      out.mixed = out.page_stale;
+      return out;
+    }
 
+    /* A manifest without the helper cannot happen in one generation, but if it
+       ever did: read-only, and never open a cache that does not exist. */
+    if (!(await caches.has(out.generation))) {
+      out.missing = ((self.HSF_CRITICAL) || []).map((i) => i.label || i.url);
+      return out;
+    }
     const cache = await caches.open(out.generation);
     const list = (typeof self !== 'undefined' && self.HSF_CRITICAL) || [];
     for (const item of list) {
@@ -288,7 +315,11 @@ export async function phoneReadiness(opts = {}) {
   const cache = await cacheState();
   if (!cache.controlling) push('NO_SERVICE_WORKER');
   if (!cache.complete) push('CACHE_INCOMPLETE');
-  if (cache.mixed) push('MIXED_GENERATION');
+  /* MIXED_GENERATION IS NO LONGER RAISED BY THIS BUILD (FR1). A second Driver
+     cache is a leftover the worker deletes, and an out-of-date open tab does
+     not stop the app the phone boots. Neither answers "can this phone run the
+     route with no signal", so neither may say NOT READY. The code stays in
+     READY_REASONS because older builds in the field still send it. */
 
   /* ---- storage ---- */
   const store = await storageState();
@@ -408,6 +439,12 @@ export async function phoneReadiness(opts = {}) {
     cache_complete: cache.complete,
     cache_missing: cache.missing,
     mixed_generation: cache.mixed,
+    /* FR1: which generation this open document came from, whether it is older
+       than the one the phone boots, and how many retired caches are lying
+       around. Facts for the screen and the receipt; none of them a verdict. */
+    page_generation: cache.page_generation,
+    page_stale: cache.page_stale,
+    obsolete_caches: cache.obsolete,
     storage_persisted: store.persisted,
     storage_probe: store.probe,
     queue_probe: qProbe,
@@ -474,6 +511,11 @@ export async function reportReadiness(opts = {}) {
         for_date: r.for_date, app_build: r.app_build,
         cache_generation: r.cache_generation, verdict: r.verdict,
         reason_codes: r.reason_codes,
+        /* FR1: sent for the server to use once it accepts them (it drops
+           unknown fields today). `page_stale` is how the Operator side can
+           tell an old second tab from the app the driver actually uses. */
+        page_generation: r.page_generation, page_stale: r.page_stale,
+        obsolete_caches: r.obsolete_caches,
         sw_controlling: r.sw_controlling, cache_complete: r.cache_complete,
         storage_persisted: r.storage_persisted, storage_probe: r.storage_probe,
         queue_probe: r.queue_probe, queue_corrupt: r.queue_corrupt,
@@ -960,53 +1002,128 @@ async function flushCorrections() {
  * key, same offline queue, same audit. If the check FAILS the item stays outstanding and says so
  * in system words ("not downloaded yet"), because a phone with no cached media genuinely is not
  * ready for a driveway with no signal. What it never does is ask a human to assert it. */
-function systemReadinessChecks(date) {
-  const out = {};
-  /* The route packet and its media: cached, for the day being asked about. */
+/* WHAT THE PHONE ACTUALLY HOLDS FOR THE DAY (FR1). The route lives in the
+   app's shift (`sharedRoute` + `stops`), which is the one route truth every
+   screen reads. These checks read `state.route`, which nothing in this module
+   ever sets, so since P2 neither system item could ever pass by itself and
+   every driver confirmed both by hand. Found while taking the button away. */
+function phoneRouteNow() {
   try {
-    const r = state.route || {};
-    const cachedFor = r.route_date || r.date || null;
-    const hasStops = Array.isArray(r.stops) && r.stops.length > 0;
-    out.OFFLINE_MEDIA = {
-      ok: !!(hasStops && (!date || !cachedFor || cachedFor === date)),
-      says: hasStops ? 'Route and materials are on this phone.'
-        : 'The route has not downloaded to this phone yet.'
+    const a = app();
+    const shift = a && a.getShift ? a.getShift() : null;
+    const shape = (a && a.routeShape ? a.routeShape() : null) || {};
+    const stops = shift && Array.isArray(shift.stops) ? shift.stops : [];
+    return {
+      routeId: shape.routeId || shape.route_id || null,
+      date: shape.routeDate || shape.route_date || null,
+      loadCount: Number(shape.loadCount) >= 1 ? Math.floor(Number(shape.loadCount)) : 1,
+      stops
     };
-  } catch { out.OFFLINE_MEDIA = { ok: false, says: 'The route has not downloaded to this phone yet.' }; }
+  } catch { return { routeId: null, date: null, loadCount: 1, stops: [] }; }
+}
+
+function systemReadinessChecks(date, cache) {
+  const out = {};
+  const r = phoneRouteNow();
+  const stopCount = r.stops.length;
+  /* The route packet and its media: cached, for the day being asked about.
+
+     FR1 (2026-09-25): "Package photos and payment/review codes saved offline"
+     used to be answered from the route alone. It now also needs the app
+     generation the phone boots to be complete and in control, which is where
+     the photos and QR codes live. `fix` and `action` are the ONE thing to do
+     about it, for the screen. */
+  try {
+    const routeOk = !!(r.routeId && stopCount > 0 && (!date || !r.date || String(r.date) === String(date)));
+    const swSupported = typeof navigator !== 'undefined' && !!navigator.serviceWorker;
+    const mediaOk = !!(cache && cache.complete && (cache.controlling || !swSupported));
+    out.OFFLINE_MEDIA = {
+      ok: routeOk && mediaOk,
+      route_ok: routeOk,
+      media_ok: mediaOk,
+      says: !routeOk ? 'The route has not downloaded to this phone yet.'
+        : (!mediaOk ? 'The photos and payment codes are not all saved on this phone yet.'
+          : 'Route and materials are on this phone.'),
+      fix: !routeOk ? 'Tap GET TODAY\u2019S ROUTE.'
+        : (!mediaOk ? 'Tap PREPARE FOR OFFLINE USE and wait for OFFLINE READY.' : ''),
+      action: !routeOk ? 'route-get' : (!mediaOk ? 'prepare-offline' : '')
+    };
+  } catch {
+    out.OFFLINE_MEDIA = { ok: false, route_ok: false, media_ok: false,
+      says: 'The route has not downloaded to this phone yet.',
+      fix: 'Tap GET TODAY\u2019S ROUTE.', action: 'route-get' };
+  }
 
   /* The manifest against the route: both are generated from the same approved day, so this is a
-     comparison of what the phone holds, never a judgement about physical wood. */
+     comparison of what the phone holds, never a judgement about physical wood. The server's load
+     manifest when the phone has fetched it; otherwise the load bands on the route the phone holds,
+     which is what the LOAD screen would show at a barn with no signal. */
   try {
     const loads = (state.loads && state.loads.loads) || (state.loads && state.loads.legs) || null;
-    const r = state.route || {};
-    const stopCount = Array.isArray(r.stops) ? r.stops.length : 0;
-    const manifestStops = Array.isArray(loads)
-      ? loads.reduce((n, l) => n + ((l.stops && l.stops.length) || 0), 0) : null;
-    out.LOAD_CHECKED = manifestStops === null
-      ? { ok: false, says: 'The load manifest has not downloaded yet.' }
+    let manifestStops = null;
+    if (Array.isArray(loads)) {
+      manifestStops = loads.reduce((n, l) => n + ((l.stops && l.stops.length) || 0), 0);
+    } else if (r.routeId && stopCount > 0) {
+      manifestStops = r.stops.filter((s) => {
+        const n = Number(s && s.loadIndex);
+        const band = n >= 1 ? Math.floor(n) : 1;
+        return band <= r.loadCount;
+      }).length;
+    }
+    out.LOAD_CHECKED = (manifestStops === null || !stopCount)
+      ? { ok: false, says: 'The load list has not downloaded yet.',
+          fix: 'Tap GET TODAY\u2019S ROUTE.', action: 'route-get' }
       : { ok: manifestStops === stopCount,
           says: manifestStops === stopCount
-            ? 'The manifest covers every stop on the route.'
-            : 'The manifest covers ' + manifestStops + ' of ' + stopCount + ' stops — open LOADS.' };
-  } catch { out.LOAD_CHECKED = { ok: false, says: 'The load manifest has not downloaded yet.' }; }
+            ? 'The load list covers every stop on the route.'
+            : 'The load list covers ' + manifestStops + ' of ' + stopCount + ' stops.',
+          fix: manifestStops === stopCount ? '' : 'Tap GET TODAY\u2019S ROUTE. If it stays wrong, call Lyle.',
+          action: manifestStops === stopCount ? '' : 'route-get' };
+  } catch {
+    out.LOAD_CHECKED = { ok: false, says: 'The load list has not downloaded yet.',
+      fix: 'Tap GET TODAY\u2019S ROUTE.', action: 'route-get' };
+  }
   return out;
+}
+
+/* The same checks, with the phone's own cache read first. What the departure
+   screen draws for a system item, so the words on it are the check's own. */
+let systemChecksLast = null;
+async function systemChecksNow(date) {
+  let cache = null;
+  try { cache = await cacheState(); } catch { cache = null; }
+  systemChecksLast = { date: date || null, at: Date.now(), checks: systemReadinessChecks(date, cache) };
+  return systemChecksLast.checks;
 }
 
 /* Record what the phone verified, without ever asking the driver. Only ever moves an item TO
    confirmed on success; a failing check is left outstanding so the gate still sees it. */
+let systemRunning = false;
 async function runSystemReadiness(date) {
-  if (!sharedDataEnabled()) return;
+  if (!sharedDataEnabled() || systemRunning) return;
   const items = ((state.readiness && state.readiness.items) || []).filter((i) => i.system);
   if (!items.length) return;
-  const checks = systemReadinessChecks(date);
-  for (const item of items) {
-    const check = checks[item.key];
-    if (!check || !check.ok) continue;
-    if (item.state === 'CONFIRMED') continue;
-    /* Goes through the ordinary confirmation path: local first, queued when offline, deduped by
-       the same write key. The note records that the phone answered it, not a person. */
-    await confirmReadiness(item.key, { date, note: 'Checked by the app: ' + check.says });
-  }
+  systemRunning = true;
+  try {
+    /* The server's load manifest, once, when there is signal to ask. */
+    if (!state.loads && !state.loadsLoading && date &&
+        !(typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      try { await loadLoads(date); } catch { /* the phone's own bands still answer */ }
+    }
+    const before = JSON.stringify(systemChecksLast && systemChecksLast.checks);
+    const checks = await systemChecksNow(date);
+    let changed = JSON.stringify(checks) !== before;
+    for (const item of items) {
+      const check = checks[item.key];
+      if (!check || !check.ok) continue;
+      if (item.state === 'CONFIRMED') continue;
+      /* Goes through the ordinary confirmation path: local first, queued when offline, deduped by
+         the same write key. The note records that the phone answered it, not a person. */
+      await confirmReadiness(item.key, { date, note: 'Checked by the app: ' + check.says });
+      changed = false;                 // confirmReadiness has already redrawn
+    }
+    if (changed) { const a = app(); if (a) a.renderIfIdle(); }
+  } finally { systemRunning = false; }
 }
 
 async function loadReadiness(date) {
@@ -3016,6 +3133,11 @@ const api = {
   correctionStatus: () => ({ sync: state.correctionSync, error: state.correctionError,
     queued: state.correctionQueue.length }),
   readinessState: () => state.readiness,
+  /* FR1: what the phone itself verified for the system items (route packet,
+     offline media, load list), and a way to re-run it when the offline state
+     changes. The screen draws these instead of asking the driver to vouch. */
+  systemChecks: () => (systemChecksLast ? systemChecksLast.checks : null),
+  runSystemReadiness: (date) => runSystemReadiness(date).catch(() => {}),
   /* THE ONE ROUTE TRUTH EVERY SCREEN READS (5.0H.81 Stage A): what is on this
      phone (from the shift, the execution store) and what the server said last
      time it was asked. No screen keeps its own copy. */

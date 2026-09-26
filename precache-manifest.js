@@ -90,3 +90,151 @@ self.HSF_CRITICAL = [
   { url: './assets/img/qr-venmo.png', label: 'Venmo QR' },
   { url: './assets/img/qr-zelle.png', label: 'Zelle QR' }
 ];
+
+/* WHICH APP GENERATION IS THIS PHONE ACTUALLY RUNNING, AND IS IT WHOLE?
+   (FR1, 2026-09-25.) One definition, read by the Driver page (app.js and
+   driver-shared.mjs). It lives in this file because this is the one classic
+   script both the page and the worker already load, and a Node test can run it
+   as it ships.
+
+   THE FIELD BUG THIS EXISTS FOR. Conrad's iPhone had the current app, complete,
+   controlled, holding the route, and the readiness screen said "An app update
+   only half finished". The cause was the PAGE creating caches. `caches.open(name)`
+   CREATES the cache when it does not exist, and three page-side checks called it
+   with the name baked into the document they were loaded with. An old Safari tab
+   (or the app itself, mid-session, right after an update) still carries the old
+   name, so after the new worker had retired that generation the old page brought
+   it back, and `prepareOffline` even refilled it. Two Driver caches then read as
+   MIXED_GENERATION on every check that followed, for good, because only the next
+   worker's activate ever deletes anything.
+
+   THE RULES, so it cannot come back:
+     1. THE PAGE NEVER CREATES A CACHE. It asks the worker, which owns its own
+        generation. With no worker to ask, it reads only a cache that already
+        exists (`caches.has` first), and never opens one that does not.
+     2. "OFFLINE READY" IS ABOUT THE GENERATION A COLD BOOT WILL RUN, which is
+        the controlling worker's, not whichever one the open document came from.
+     3. A LEFT-OVER OLD CACHE IS NOT A FAULT. It is reported as `obsolete` and
+        the worker deletes it once its own generation is proven complete. Only
+        OLDER generations: a newer one is an update still installing.
+     4. AN OUT-OF-DATE DOCUMENT IS NOT A BROKEN PHONE. `page_stale` says the open
+        tab is older than the app; closing it is the whole fix.
+
+   `opts.prepare` asks the worker to re-fetch anything its generation is missing
+   (the old PREPARE FOR OFFLINE USE, done by the owner of the cache).
+   Resolves, never rejects, with:
+     { page_generation, generation, source: WORKER|PAGE|NONE, controlling,
+       exists, complete, missing: [{url,label}], page_stale, obsolete: [names] } */
+self.HSF_offlineGeneration = function (opts) {
+  opts = opts || {};
+  var g = self;
+  var page = g.HSF_CACHE || null;
+  /* The generation prefix, derived rather than written out, so the deploy
+     script's grep for the cache name still finds HSF_CACHE first. */
+  var prefix = page ? String(page).replace(/\d+$/, '') : null;
+  var critical = g.HSF_CRITICAL || [];
+  var out = {
+    page_generation: page, generation: null, source: 'NONE', controlling: false,
+    exists: false, complete: false, missing: [], page_stale: false, obsolete: []
+  };
+  var sw = null;
+  try { sw = (g.navigator && g.navigator.serviceWorker) || null; } catch (e) { sw = null; }
+  var ctrl = sw && sw.controller;
+  out.controlling = !!ctrl;
+  if (typeof caches === 'undefined') {
+    out.missing = [{ label: 'Offline storage not available in this browser' }];
+    return Promise.resolve(out);
+  }
+
+  function allCritical() {
+    return critical.map(function (c) { return { url: c.url, label: c.label || c.url }; });
+  }
+
+  /* Either shell key satisfies both: the host redirects one to the other. */
+  function checkCache(cache) {
+    return Promise.all(critical.map(function (item) {
+      return cache.match(item.url, { ignoreSearch: true }).then(function (hit) {
+        if (hit) return null;
+        if (item.url === './' || item.url === './index.html') {
+          return cache.match(item.url === './' ? './index.html' : './', { ignoreSearch: true })
+            .then(function (alt) { return alt ? null : item; });
+        }
+        return item;
+      }).catch(function () { return item; });
+    })).then(function (res) {
+      return res.filter(Boolean).map(function (c) { return { url: c.url, label: c.label || c.url }; });
+    });
+  }
+
+  function askWorker() {
+    if (!ctrl || typeof MessageChannel === 'undefined') return Promise.resolve(null);
+    return new Promise(function (resolve) {
+      var done = false;
+      var finish = function (v) { if (done) return; done = true; resolve(v); };
+      var timer = setTimeout(function () { finish(null); }, opts.timeoutMs || (opts.prepare ? 60000 : 3000));
+      try {
+        var ch = new MessageChannel();
+        ch.port1.onmessage = function (e) { clearTimeout(timer); finish((e && e.data) || null); };
+        ctrl.postMessage({ type: opts.prepare ? 'HSF_PREPARE' : 'HSF_GENERATION',
+          page_generation: page }, [ch.port2]);
+      } catch (err) { clearTimeout(timer); finish(null); }
+    });
+  }
+
+  /* No worker answered. Read the page's own generation, and only if it exists. */
+  function readOwn() {
+    out.generation = page;
+    out.source = page ? 'PAGE' : 'NONE';
+    if (!page) { out.missing = allCritical(); return Promise.resolve(); }
+    return caches.has(page).then(function (has) {
+      out.exists = !!has;
+      if (!has) { out.missing = allCritical(); return null; }
+      return caches.open(page).then(function (cache) {
+        var fill = !opts.prepare ? Promise.resolve() : Promise.all((g.HSF_PRECACHE || []).map(function (url) {
+          /* Filling a generation that already exists is safe: it is this
+             document's own, and the worker installing it put it there. */
+          return cache.match(url, { ignoreSearch: true }).then(function (hit) {
+            if (hit || url === './' || url === './index.html') return null;
+            var req;
+            try { req = new Request(url, { cache: 'reload' }); } catch (e) { req = url; }
+            return cache.add(req).catch(function () { return null; });
+          });
+        }));
+        return fill.then(function () { return checkCache(cache); })
+          .then(function (missing) { out.missing = missing; });
+      });
+    });
+  }
+
+  return askWorker().then(function (w) {
+    if (w && w.generation) {
+      out.generation = String(w.generation);
+      out.source = 'WORKER';
+      out.exists = !!w.exists;
+      out.missing = Array.isArray(w.missing) ? w.missing : [];
+      /* What the worker retired while answering still counts as found. */
+      out.obsolete = Array.isArray(w.swept) ? w.swept.slice() : [];
+      return null;
+    }
+    return readOwn();
+  }).then(function () {
+    out.complete = !!out.exists && out.missing.length === 0;
+    return caches.keys();
+  }).then(function (keys) {
+    /* Obsolete means OLDER than the generation the phone boots. A newer one
+       is an update installing, which is neither a fault nor a leftover. */
+    var cur = Number(String(out.generation || '').slice(prefix ? prefix.length : 0));
+    (keys || []).forEach(function (k) {
+      if (!prefix || String(k).indexOf(prefix) !== 0 || k === out.generation) return;
+      var tail = String(k).slice(prefix.length);
+      var n = Number(tail);
+      if (tail !== '' && isFinite(cur) && isFinite(n) && n < cur && out.obsolete.indexOf(k) === -1) out.obsolete.push(k);
+    });
+    out.page_stale = !!(page && out.generation && page !== out.generation);
+    return out;
+  }).catch(function () {
+    out.complete = false;
+    if (!out.missing.length) out.missing = [{ label: 'Could not read the offline cache' }];
+    return out;
+  });
+};
