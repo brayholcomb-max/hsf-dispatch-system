@@ -35,6 +35,11 @@ const TITLES = { mr: 'Mr.', mrs: 'Mrs.', ms: 'Ms.', miss: 'Miss', dr: 'Dr.' };
    "Lyle Smith Jr." is "Mr. Smith". */
 const SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv', 'esq', 'md', 'phd', 'dds', 'dvm', 'cpa']);
 
+/* A HOUSEHOLD NAME IS A SURNAME. "The Smith Family", "Smith Household", "Smith Residence" are how
+   people fill an order form for a house. The trailing word is dropped like a suffix and a leading
+   "The" with it; what remains is the surname, so the owner rule still applies: "Mr. Smith". */
+const HOUSEHOLD = new Set(['family', 'household', 'residence']);
+
 /* Surname particles. "Nico Du Pienaar" is Mr. Du Pienaar, not Mr. Pienaar. Only ever read AFTER
    the first word, so a first name that happens to be "Van" or "Al" is still a first name. */
 const PARTICLES = new Set(['van', 'von', 'de', 'del', 'della', 'der', 'den', 'du', 'da', 'di',
@@ -90,19 +95,33 @@ export function customerSalutation(fullName, { title = null } = {}) {
     }
   } else {
     words = s.split(' ').filter(Boolean);
+    /* SURNAME-ONLY SHAPES. When somebody typed a title ("Mr. Smith", "Dr. Lee") or a household
+       word ("The Smith Family"), the one word left after it IS the surname: nobody writes
+       "Mrs. Jane" or "The Cassius Family" meaning a first name. Without a title or household word a
+       lone word is still a first name, and still LAST NAME NEEDED. */
+    let surnameOnly = false;
     /* An honorific typed into the name is a title somebody chose. */
     while (words.length && normalizeTitle(words[0])) {
       if (!recorded) recorded = normalizeTitle(words[0]);
       words.shift();
+      surnameOnly = true;
     }
-    /* Suffixes, and trailing tokens with no letters at all ("Mark Webb 2", a pasted order number),
-       are not part of the surname. */
-    while (words.length && (SUFFIXES.has(bare(words[words.length - 1])) ||
-           !/[A-Za-z\u00C0-\u024F]/.test(words[words.length - 1]))) words.pop();
-    /* One word is a first name or a nickname, never a surname HSF may use. */
-    if (words.length < 2) return needed;
+    if (words.length > 1 && bare(words[0]) === 'the') words.shift();
+    /* Suffixes, household words, and trailing tokens with no letters at all ("Mark Webb 2", a
+       pasted order number), are not part of the surname. */
+    while (words.length) {
+      const w = words[words.length - 1];
+      if (HOUSEHOLD.has(bare(w)) && words.length > 1) { words.pop(); surnameOnly = true; continue; }
+      if (SUFFIXES.has(bare(w)) || !/[A-Za-z\u00C0-\u024F]/.test(w)) { words.pop(); continue; }
+      break;
+    }
+    /* One word is a first name or a nickname, never a surname HSF may use, unless a title or a
+       household word said it is the surname. */
+    if (!words.length || (words.length < 2 && !surnameOnly)) return needed;
     let start = words.length - 1;
-    while (start - 1 >= 1 && PARTICLES.has(bare(words[start - 1]))) start--;
+    /* After a title the first word may itself be a particle: "Mr. Du Pienaar" is not Mr. Pienaar. */
+    const floor = surnameOnly ? 0 : 1;
+    while (start - 1 >= floor && PARTICLES.has(bare(words[start - 1]))) start--;
     words = words.slice(start);
   }
 

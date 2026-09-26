@@ -70,7 +70,26 @@ const NAMES = [
   ['Mrs. Ann Webb', 'Mrs. Webb'],
   ['Lyle and Mary Smith', 'Mr. Smith'],
   ['Mark Webb 2', 'Mr. Webb'],
-  ['Cassius 2', null]
+  ['Cassius 2', null],
+  /* A title typed into the name with only the surname after it: the one word IS the surname, and
+     a typed Mrs./Dr. is kept like a recorded one. */
+  ['Mr. Smith', 'Mr. Smith'],
+  ['Mrs. Johnson', 'Mrs. Johnson'],
+  ['Dr. Lee', 'Dr. Lee'],
+  ['mr smith', 'Mr. Smith'],
+  ['Mr. Du Pienaar', 'Mr. Du Pienaar'],
+  ['Mr. Smith, Jr.', 'Mr. Smith'],
+  ['Mr. S.', null],
+  ['Mr.', null],
+  /* A household name is a surname, and the owner rule still applies. */
+  ['The Smith Family', 'Mr. Smith'],
+  ['Smith Family', 'Mr. Smith'],
+  ['Smith Household', 'Mr. Smith'],
+  ['The Smith Residence', 'Mr. Smith'],
+  ['the smith family', 'Mr. Smith'],
+  ['The Lyle Smith Family', 'Mr. Smith'],
+  ['Family', null],
+  ['The Smiths', null]
 ];
 
 console.log('\n== 1. the helper: Mr. + last name, never invented ==');
@@ -86,6 +105,8 @@ eq('a recorded title outranks the default', customerSalutation('Ann Webb', { tit
 eq('  Dr. too', customerSalutation('Ann Webb', { title: 'dr.' }).salutation, 'Dr. Webb');
 eq('  a title field with junk in it is ignored, not echoed', customerSalutation('Ann Webb', { title: 'Sir Lord' }).salutation, 'Mr. Webb');
 eq('  and a title never invents a last name', customerSalutation('Cassius', { title: 'Mr.' }).salutation, null);
+eq('a recorded title outranks a typed one', customerSalutation('Mr. Johnson', { title: 'Mrs.' }).salutation, 'Mrs. Johnson');
+eq('a typed Dr. is kept when nothing is recorded', customerSalutation('Dr. Lee', { title: '' }).salutation, 'Dr. Lee');
 
 console.log('\n== 2. the Driver app\'s copy agrees with the server, name for name ==');
 const ctx = { console };
@@ -98,6 +119,7 @@ for (const [name] of NAMES) {
   eq('  browser ' + JSON.stringify(name), HSF.customerSalutation(name, '').salutation, customerSalutation(name).salutation);
 }
 eq('  browser keeps a recorded title', HSF.customerSalutation('Ann Webb', 'Mrs.').salutation, 'Mrs. Webb');
+eq('  browser: a recorded title outranks a typed one', HSF.customerSalutation('Mr. Johnson', 'Mrs.').salutation, 'Mrs. Johnson');
 eq('  the flag words are the same', HSF.LAST_NAME_NEEDED_WORDS, LAST_NAME_NEEDED_WORDS);
 
 /* What every drafted customer text must look like. */
