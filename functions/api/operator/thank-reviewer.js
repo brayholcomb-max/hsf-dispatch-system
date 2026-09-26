@@ -20,13 +20,14 @@ import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { normalizePhone } from '../../_lib/canonical.mjs';
 import { thankYouText, serviceFollowUpText, isCritical } from '../../_lib/review-match.mjs';
 import { discharge } from '../../_lib/obligations.mjs';
+import { salutationOrNull, LAST_NAME_NEEDED_WORDS } from '../../_lib/customer-name.mjs';
 
 async function pending(db) {
   const { results = [] } = await db.prepare(
     `SELECT re.id, re.reviewer_name, re.rating, re.review_date,
             re.phone AS sheet_phone, re.related_customer,
             m.status AS match_status, m.confidence, m.order_id, m.driver_id,
-            o.customer_name, o.phone AS order_phone,
+            o.customer_name, o.title AS customer_title, o.phone AS order_phone,
             d.display_name AS driver_name,
             (SELECT COUNT(*) FROM review_thankyous t WHERE t.review_event_id = re.id) AS thanked
        FROM review_events re
@@ -70,6 +71,7 @@ export const onRequestGet = handler(async (context) => {
       review_event_id: r.id,
       reviewer_name: r.reviewer_name,
       customer_name: r.customer_name,
+      /* For the Operator's card only. The text itself is addressed Mr. + last name. */
       customer_first_name: String(who || '').trim().split(/\s+/)[0] || 'there',
       phone,
       rating: r.rating,
@@ -77,7 +79,11 @@ export const onRequestGet = handler(async (context) => {
       driver_name: r.driver_name,
       critical,
       /* A poor review never gets the cheerful template. */
-      suggested_text: critical ? serviceFollowUpText(who, actor) : thankYouText(who, actor),
+      suggested_text: critical ? serviceFollowUpText(who, actor, r.customer_title)
+                               : thankYouText(who, actor, r.customer_title),
+      /* MR. + LAST NAME OR NO DRAFT (owner rule 2026-09-25). */
+      last_name_needed: !salutationOrNull(who, { title: r.customer_title }),
+      blocked_reason: salutationOrNull(who, { title: r.customer_title }) ? null : LAST_NAME_NEEDED_WORDS,
       kind: critical ? 'SERVICE_FOLLOW_UP' : 'THANK_YOU'
     });
   }

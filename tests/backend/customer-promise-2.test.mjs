@@ -111,7 +111,7 @@ console.log('\n== the widest honest window ==');
   const two = w(H(16, 10), 20, '8-9am or 4-5pm');
   ok('    two windows: only the one the plan is in', two.start >= H(16) && two.end <= H(17), two);
 
-  const text = dayBeforeRouteText({ customerFirstName: 'Pat', driverFirstName: 'Lowell',
+  const text = dayBeforeRouteText({ customerName: 'Pat Smith', driverFirstName: 'Lowell',
     when: 'tomorrow', rangeStart: a.start, rangeEnd: a.end });
   ok('    the message says the window, not a planner minute', /between 8:00 AM and 2:00 PM/.test(text), text);
   ok('    and has no em dash', !/—/.test(text), text);
@@ -272,6 +272,93 @@ console.log('\n== sent once, recorded exactly, and nothing owed for finished wor
   const end = await dueFor(FRI);
   ok('19. a finished delivery owes no day-before text', !end.some((m) => m.order_id === orders[2]), end.map((m) => m.order_id));
   ok('    nor a cancelled one', !end.some((m) => m.order_id === orders[1]), end.map((m) => m.order_id));
+}
+
+/* ============ FIELD RELIABILITY SPRINT 1: THE PROMISE ACTUALLY SENT IS THE PROMISE STORED ============
+ *
+ * The sheet lets Lyle edit the words. Whatever window is IN the words when he taps I SENT IT is
+ * the promise HSF holds; the generated range is never stored on its own say-so; a second I SENT IT
+ * cannot overwrite a wider window with a narrower one; and he may say when it really went. These
+ * run on the two stops above after the due-list checks, because the send endpoint records what
+ * happened whatever state the stop is in now. */
+console.log('\n== the window in the words sent is the window HSF holds ==');
+{
+  const twoHour = items.find((m) => m.order_id === orders[1]);
+  const noWin = items.find((m) => m.order_id === orders[2]);
+  const snapOf = (stopId) => DB_FILE ? sql(`SELECT range_start_min || '-' || range_end_min || '|' || sent_at
+      FROM customer_message_snapshots WHERE route_stop_id = '${stopId}' ORDER BY sent_at DESC LIMIT 1`) : '';
+  const commsOf = (stopId) => DB_FILE ? Number(sql(`SELECT COUNT(*) FROM communication_events
+      WHERE route_stop_id = '${stopId}' AND type = 'DAY_BEFORE_SENT'`)) : -1;
+
+  ok('20. the generated draft names a window', noWin && /between .+ and .+\./.test(noWin.suggested_text || ''),
+     noWin && noWin.suggested_text);
+  ok('    addressed Mr. + last name', noWin && /^Hi Mr\. Customer, /.test(noWin.suggested_text || ''),
+     noWin && noWin.suggested_text);
+  /* Lyle widens it by hand to 7 to 3 before sending, and the client still carries the generated
+     numbers: the words win. */
+  const widened = String(noWin.suggested_text).replace(/between .+? and .+?\./, 'between 7:00 AM and 3:00 PM.');
+  /* A moment between the route's approval and now: sent a little before it was recorded. */
+  const approvedAt = DB_FILE ? sql(`SELECT r.approved_at FROM routes r JOIN route_stops s ON s.route_id = r.id
+      WHERE s.id = '${noWin.route_stop_id}'`) : '';
+  const tenMinAgo = new Date(Math.max(Date.now() - 10 * 60000,
+    (Date.parse(approvedAt) || 0) + Math.floor((Date.now() - (Date.parse(approvedAt) || 0)) / 2))).toISOString();
+  const r1 = await req('/api/operator/messages-due', { body: {
+    order_id: noWin.order_id, type: 'DAY_BEFORE_SENT', route_stop_id: noWin.route_stop_id,
+    body_text: widened, range_start_min: noWin.range_start_min, range_end_min: noWin.range_end_min,
+    occurred_at: tenMinAgo } });
+  eq('21. an edited text is recorded', r1.data && r1.data.recorded, true);
+  eq('    and the window stored is the one in the words, not the generated one',
+     r1.data && r1.data.window && (r1.data.window.start_min + '-' + r1.data.window.end_min + ' ' + r1.data.window.source),
+     '420-900 SENT_TEXT');
+  if (DB_FILE) {
+    eq('    the snapshot holds 7 AM to 3 PM', snapOf(noWin.route_stop_id).split('|')[0], '420-900');
+    eq('22. the sent time is when it went, not when it was recorded',
+       snapOf(noWin.route_stop_id).split('|')[1], tenMinAgo);
+    eq('    on the communication too', sql(`SELECT occurred_at FROM communication_events
+       WHERE route_stop_id = '${noWin.route_stop_id}' AND type = 'DAY_BEFORE_SENT'`), tenMinAgo);
+    eq('    and the sender is who was signed in', sql(`SELECT actor_id FROM communication_events
+       WHERE route_stop_id = '${noWin.route_stop_id}' AND type = 'DAY_BEFORE_SENT'`), r1.data && r1.data.by);
+  }
+
+  /* A stale tab taps I SENT IT again with the plan's narrower generated text. */
+  const r2 = await req('/api/operator/messages-due', { body: {
+    order_id: noWin.order_id, type: 'DAY_BEFORE_SENT', route_stop_id: noWin.route_stop_id,
+    body_text: noWin.suggested_text, range_start_min: noWin.range_start_min, range_end_min: noWin.range_end_min } });
+  eq('23. a second I SENT IT for the same delivery is already recorded', r2.data && r2.data.already, true);
+  if (DB_FILE) {
+    eq('    and it cannot replace the wider window the customer really has',
+       snapOf(noWin.route_stop_id).split('|')[0], '420-900');
+    eq('    one communication, not two', commsOf(noWin.route_stop_id), 1);
+  }
+
+  /* Words with no window in them: nothing is recorded until Lyle says which window he gave. */
+  const bare = 'Hi Mr. Customer, this is Lyle with High School Firewood. Lowell will text you tomorrow.';
+  const r3 = await req('/api/operator/messages-due', { body: {
+    order_id: twoHour.order_id, type: 'DAY_BEFORE_SENT', route_stop_id: twoHour.route_stop_id,
+    body_text: bare, range_start_min: twoHour.range_start_min, range_end_min: twoHour.range_end_min } });
+  eq('24. a text with no window is not recorded on the generated range', r3.status, 400);
+  eq('    the answer asks which window was given', r3.data && r3.data.error && r3.data.error.window_needed, true);
+  if (DB_FILE) eq('    and nothing was written', commsOf(twoHour.route_stop_id), 0);
+
+  const future = await req('/api/operator/messages-due', { body: {
+    order_id: twoHour.order_id, type: 'DAY_BEFORE_SENT', route_stop_id: twoHour.route_stop_id,
+    body_text: bare, range_start_min: 600, range_end_min: 720, range_confirmed: true,
+    occurred_at: new Date(Date.now() + 3600000).toISOString() } });
+  eq('25. a sent time in the future is refused', future.status, 400);
+  const ancient = await req('/api/operator/messages-due', { body: {
+    order_id: twoHour.order_id, type: 'DAY_BEFORE_SENT', route_stop_id: twoHour.route_stop_id,
+    body_text: bare, range_start_min: 600, range_end_min: 720, range_confirmed: true,
+    occurred_at: '2001-01-01T12:00:00.000Z' } });
+  eq('    and so is one before the order (or its approval) existed', ancient.status, 400);
+  if (DB_FILE) eq('    neither wrote anything', commsOf(twoHour.route_stop_id), 0);
+
+  const r4 = await req('/api/operator/messages-due', { body: {
+    order_id: twoHour.order_id, type: 'DAY_BEFORE_SENT', route_stop_id: twoHour.route_stop_id,
+    body_text: bare, range_start_min: 600, range_end_min: 720, range_confirmed: true } });
+  eq('26. with the window Lyle confirmed, it is recorded', r4.data && r4.data.recorded, true);
+  eq('    as the window he confirmed', r4.data && r4.data.window &&
+     (r4.data.window.start_min + '-' + r4.data.window.end_min + ' ' + r4.data.window.source), '600-720 OPERATOR_CONFIRMED');
+  if (DB_FILE) eq('    in the snapshot', snapOf(twoHour.route_stop_id).split('|')[0], '600-720');
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

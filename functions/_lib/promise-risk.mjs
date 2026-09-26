@@ -21,6 +21,7 @@
 import { commitmentInterval } from './commitments.mjs';
 import { clockWords } from './delivery-window.mjs';
 import { senderPhrase } from './sender-identity.mjs';
+import { customerSalutation, LAST_NAME_NEEDED, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 
 export const PROMISE_POLICY = Object.freeze({
   ATTENTION_AT_MIN: 30,     // ≤ 30 minutes of slack: Lyle should see it
@@ -150,10 +151,12 @@ export function worseSlack(a, b) {
  * and a customer should not be handed a minute HSF does not know. A projection resting on a long
  * silence gives no time at all — the driver gets a call first.
  *
- * HSF stores no title for a customer, so a "Mr." or "Mrs." is never guessed: the draft uses the
- * first name, as every HSF customer text does. No em dash (owner rule for customer drafts). */
-export function customerUpdateDraft({ customerName, forecastArrivalMin, minutesOver, stale = false,
-                                      actor = null, policy = PROMISE_POLICY } = {}) {
+ * MR. + LAST NAME (owner rule 2026-09-25, superseding "first name only, never guess a Mr."). The
+ * salutation comes from customer-name.mjs like every other customer text; a title recorded on the
+ * order is kept. With no usable last name there is no draft: the reason says CUSTOMER LAST NAME
+ * NEEDED and the card asks for it. No em dash (owner rule for customer drafts). */
+export function customerUpdateDraft({ customerName, customerTitle = null, forecastArrivalMin, minutesOver,
+                                      stale = false, actor = null, policy = PROMISE_POLICY } = {}) {
   if (!Number.isFinite(minutesOver) || minutesOver <= policy.CUSTOMER_UPDATE_OVER_MIN) {
     return { needed: false, reason: minutesOver > 0 ? 'WATCHING' : 'INSIDE_PROMISE', text: null };
   }
@@ -162,9 +165,15 @@ export function customerUpdateDraft({ customerName, forecastArrivalMin, minutesO
       why: 'The forecast rests on a report that is too old to give a customer a time. ' +
            'Call the driver, then text the customer.' };
   }
-  const first = String(customerName || '').trim().split(/\s+/)[0] || '';
   const around = Math.ceil(forecastArrivalMin / 5) * 5;
-  const text = (first ? 'Hi ' + first + ', ' : 'Hi, ') + senderPhrase(actor) +
+  const who = customerSalutation(customerName, { title: customerTitle });
+  if (!who.ok) {
+    return { needed: true, reason: LAST_NAME_NEEDED, text: null, estimate_min: around,
+      blocked_reason: LAST_NAME_NEEDED_WORDS, sends_itself: false,
+      why: LAST_NAME_NEEDED_WORDS + '. Add their last name to the order; HSF texts customers as ' +
+           'Mr. and their last name.' };
+  }
+  const text = 'Hi ' + who.salutation + ', ' + senderPhrase(actor) +
     ' We’re running a little behind the window we gave you. Our current estimate is around ' +
     clockWords(around) + '. I wanted to keep you updated, and I appreciate your patience.';
   return { needed: true, reason: 'OUTSIDE_PROMISE', text: text.replace(/—/g, ','),

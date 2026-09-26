@@ -1855,6 +1855,10 @@
         '</div>'
       : (nx.order_id ? '<div class="rowcard-actions"><button type="button" class="btn btn--quiet btn--sm" ' +
           'data-act="order-edit" data-id="' + esc(nx.order_id) + '">Open the order</button></div>' : '');
+    /* No usable last name: no words to copy, and the card says why (FIELD RELIABILITY SPRINT 1). */
+    if (cu && cu.reason === 'LAST_NAME_NEEDED') {
+      box = '<p class="note-inline note-inline--warn">' + esc(lastNameNeededWords()) + '</p>' + box;
+    }
     /* Already told, and still true: say when, instead of offering the same words again. */
     var toldLine = (cu && cu.reason === 'ALREADY_TOLD')
       ? '<p class="sub">\u2713 You told them ' + esc(cu.why || 'already') + '</p>'
@@ -2699,7 +2703,9 @@
         ? '<br><span class="sub"><strong>HSF had to fix something for them.</strong></span>' : '') +
       '<br><span class="sub">' + esc(f.delivered_words || '') + '</span>' +
       '<br><span class="sub">' + esc(who) + '</span>' +
-      '<textarea class="fu-msg" rows="5" readonly>' + esc(f.text || '') + '</textarea>' +
+      (f.last_name_needed && !f.text
+        ? '<p class="note-inline note-inline--warn">' + esc(lastNameNeededWords()) + '</p>'
+        : '<textarea class="fu-msg" rows="5" readonly>' + esc(f.text || '') + '</textarea>') +
       '<div class="rowcard-actions">' +
         (f.phone
           ? '<button type="button" class="btn btn--primary" data-act="followup-text" ' +
@@ -2729,6 +2735,8 @@
      not a paragraph about Google every time he texts somebody. */
   function reviewStepSheet(orderId, view) {
     if (!view) return;
+    /* MR. + LAST NAME OR NO DRAFT (FIELD RELIABILITY SPRINT 1). */
+    if (view.last_name_needed && !view.text) { toast(lastNameNeededWords()); return; }
     var stage = view.stage || '';
     if (stage === 'ASK_PERMISSION' || stage === 'SEND_LINK') {
       var isLink = stage === 'SEND_LINK';
@@ -6545,7 +6553,7 @@
       return api('/operator/orders/' + encodeURIComponent(id)).then(function (d) {
         var f = d && d.follow_up;
         var phone = d && d.order && d.order.phone;
-        if (!f || !f.text) { toast('No follow-up for this one'); return; }
+        if (!f || !f.text) { toast(f && f.last_name_needed ? lastNameNeededWords() : 'No follow-up for this one'); return; }
         if (phone) {
           var sep = /iPhone|iPad|Macintosh/.test(navigator.userAgent) ? '&' : '?';
           window.location.href = 'sms:' + String(phone).replace(/[^0-9+]/g, '') +
@@ -6582,7 +6590,7 @@
          record that makes a customer get the same message twice. */
       return api('/operator/orders/' + encodeURIComponent(id)).then(function (d) {
         var f = d && d.follow_up;
-        if (!f || !f.text) { toast('No follow-up for this one'); return; }
+        if (!f || !f.text) { toast(f && f.last_name_needed ? lastNameNeededWords() : 'No follow-up for this one'); return; }
         copyText(f.text);
         followUpConfirmSend(id, f.text);
       }).catch(function (e) { toast('Could not copy that: ' + e.message); });
@@ -7502,6 +7510,11 @@
             'There is nowhere to send an acknowledgment, so HSF is not offering to record ' +
             'one.\n\nAdd a phone number to the order, or use ALREADY HANDLED on TODAY if ' +
             'you reached them another way.');
+          return;
+        }
+        /* MR. + LAST NAME OR NO DRAFT (FIELD RELIABILITY SPRINT 1). */
+        if (card.last_name_needed) {
+          openInfo('Customer last name needed', lastNameNeededWords());
           return;
         }
         /* The one canonical sheet, in ACKNOWLEDGMENT shape. */
@@ -10556,9 +10569,11 @@
             ? '<p class="note-inline"><strong>This was not a good review.</strong> ' +
               'The cheerful thank-you is deliberately not offered here.</p>'
             : '') +
+          (row.last_name_needed
+            ? '<p class="note-inline note-inline--warn">' + esc(lastNameNeededWords()) + '</p>' : '') +
           '<p class="sub">Text to ' + esc(row.phone) + '</p>' +
           '<textarea id="thankText" rows="6" style="width:100%;font:inherit;padding:10px">' +
-            esc(row.suggested_text) + '</textarea>' +
+            esc(row.suggested_text || '') + '</textarea>' +
           '<button type="button" class="btn btn--dark" id="thankCopy">COPY THE TEXT</button>' +
           '<p class="sub">Send it from Messages, then confirm below. This is separate ' +
             'from replying to the review on Google.</p>',
@@ -11467,12 +11482,60 @@
            esc(String(total)) + '.</p>';
   }
 
+  /* CUSTOMER LAST NAME NEEDED (FIELD RELIABILITY SPRINT 1). Every customer text is addressed
+     Mr. + last name; when the order has none the server drafts nothing and says so, and every
+     screen that would have shown the draft says this instead. One sentence, so they agree. */
+  function lastNameNeededWords() {
+    return 'CUSTOMER LAST NAME NEEDED. HSF texts customers as Mr. and their last name, and this ' +
+      'order does not have one. Add it to the order, then send.';
+  }
+
+  /* THE WINDOW IN THE WORDS ON THE SCREEN (FIELD RELIABILITY SPRINT 1).
+   *
+   * A preview of what the server will read out of the final text when I SENT IT is tapped
+   * (functions/_lib/sent-window.mjs is the authority and re-reads it; this only lets the sheet
+   * show Lyle the window he is about to promise, and ask when there is none). Returns
+   * { start, end } in minutes, { ambiguous: true } for two different windows, or null. A pair
+   * of bare numbers with no AM/PM is not read: it could be a count of anything. */
+  function msgSentWindow(text) {
+    var TIME = '(noon|midday|12\\s*noon|\\d{1,2}(?::\\d{2})?\\s*(?:[ap]\\.?\\s*m\\.?)?)';
+    var re = new RegExp('(?:between|from)?\\s*' + TIME +
+      '\\s*(?:and|to|until|till|-|\\u2013|\\u2014)\\s*' + TIME, 'gi');
+    var read = function (raw) {
+      var t = String(raw || '').toLowerCase().replace(/\s+/g, '');
+      if (/^(noon|midday|12noon)$/.test(t)) return { min: 720, mer: 'pm', x: true };
+      var m = t.match(/^(\d{1,2})(?::(\d{2}))?([ap])?\.?(?:m\.?)?$/);
+      if (!m) return null;
+      var h = Number(m[1]), mm = m[2] ? Number(m[2]) : 0;
+      if (h < 1 || h > 12 || mm > 59) return null;
+      if (!m[3]) return { h: h, mm: mm, x: false };
+      var pm = m[3] === 'p';
+      return { min: ((h % 12) + (pm ? 12 : 0)) * 60 + mm, mer: pm ? 'pm' : 'am', x: true };
+    };
+    var at = function (t, mer) { return ((t.h % 12) + (mer === 'pm' ? 12 : 0)) * 60 + t.mm; };
+    var found = [], m;
+    while ((m = re.exec(String(text || ''))) !== null) {
+      var a = read(m[1]), b = read(m[2]);
+      if (!a || !b || (!a.x && !b.x)) continue;
+      if (!a.x) { var sa = at(a, b.mer); a = { min: sa < b.min ? sa : at(a, 'am') }; }
+      if (!b.x) { var sb = at(b, a.mer); b = { min: sb > a.min ? sb : at(b, 'pm') }; }
+      if (!(b.min > a.min)) continue;
+      if (!found.some(function (f) { return f.start === a.min && f.end === b.min; })) {
+        found.push({ start: a.min, end: b.min });
+      }
+    }
+    if (!found.length) return null;
+    return found.length > 1 ? { ambiguous: true } : found[0];
+  }
+
   function openMessageSheet(row) {
     var existing = el('msgSheet');
     if (existing) existing.remove();
 
     var isAck = row.kind === 'ACKNOWLEDGMENT';
     var isUpdate = row.kind === 'DAY_BEFORE_UPDATE';
+    /* The two messages that promise a window. Their I SENT IT records the window in the words. */
+    var isPromise = row.kind === 'DAY_BEFORE' || isUpdate;
     var variants = row.variants || [];
     var chosen = 0;
 
@@ -11587,6 +11650,26 @@
       '<textarea id="msgText" rows="9" style="width:100%;font:inherit;padding:10px">' +
         esc(variants.length ? variants[0].text : (row.suggested_text || '')) + '</textarea>' +
 
+      /* THE WINDOW THEY ARE BEING GIVEN, READ FROM THE WORDS ABOVE (FIELD RELIABILITY SPRINT 1).
+         Edit the time in the text and this follows it: I SENT IT records the window in the
+         words, never the one the plan suggested. When the words state none, Lyle says which
+         window he gave them, and that is what is recorded. */
+      (isPromise
+        ? '<div id="msgWin">' +
+            '<p class="sub" id="msgWinRead"></p>' +
+            '<div id="msgWinAsk" hidden>' +
+              '<p class="note-inline note-inline--warn"><strong>WHICH WINDOW DID YOU GIVE THEM?</strong><br>' +
+                'The text has no time window HSF can read. HSF records the one you enter here.</p>' +
+              '<div class="ackto">' +
+                '<div><label class="sub" for="msgWinStart">From</label><br>' +
+                  '<input type="time" id="msgWinStart"></div>' +
+                '<div><label class="sub" for="msgWinEnd">To</label><br>' +
+                  '<input type="time" id="msgWinEnd"></div>' +
+              '</div>' +
+            '</div>' +
+          '</div>'
+        : '') +
+
       /* TEXT CUSTOMER (5.0H.64). The same discipline the Driver app uses:
          COPY FIRST, then open Messages addressed to the customer, with no body
          in the URL. `sms:` carries a recipient and not a body — `?body=` is an
@@ -11613,6 +11696,44 @@
       '<p class="sub" id="msgState" hidden></p>' +
       '<button type="button" class="btn btn--quiet" id="msgClose">Not now</button>';
     document.body.appendChild(box);
+
+    /* "HH:MM" from a time input, in minutes */
+    var fromHHMM = function (v) {
+      var m = String(v || '').match(/^(\d{1,2}):(\d{2})$/);
+      return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+    };
+    /* THE WINDOW I SENT IT WILL RECORD, or null when Lyle still has to say. */
+    var msgWindowNow = function () {
+      var w = msgSentWindow(el('msgText').value);
+      if (w && !w.ambiguous) return { start: w.start, end: w.end, confirmed: false };
+      var a = fromHHMM(el('msgWinStart') && el('msgWinStart').value);
+      var b = fromHHMM(el('msgWinEnd') && el('msgWinEnd').value);
+      if (a !== null && b !== null && b > a) return { start: a, end: b, confirmed: true };
+      return null;
+    };
+    var showWindow = function () {
+      if (!isPromise) return;
+      var w = msgSentWindow(el('msgText').value);
+      var read = el('msgWinRead'), ask = el('msgWinAsk');
+      if (w && !w.ambiguous) {
+        var differs = row.range_start_min !== null && row.range_start_min !== undefined &&
+          (w.start !== Number(row.range_start_min) || w.end !== Number(row.range_end_min));
+        read.innerHTML = '<strong>Window in this text:</strong> ' +
+          '<span style="white-space:nowrap">' + esc(clock(w.start)) + '</span> \u2013 ' +
+          '<span style="white-space:nowrap">' + esc(clock(w.end)) + '</span>' +
+          (differs ? '<br>Not the ' + esc(clock(row.range_start_min)) + ' \u2013 ' +
+            esc(clock(row.range_end_min)) + ' the plan suggested. HSF records the one in the text.' : '');
+        read.hidden = false;
+        ask.hidden = true;
+      } else {
+        read.hidden = true;
+        ask.hidden = false;
+      }
+    };
+    if (isPromise) {
+      el('msgText').addEventListener('input', showWindow);
+      showWindow();
+    }
 
     Array.prototype.forEach.call(box.querySelectorAll('[data-variant]'), function (btn) {
       btn.addEventListener('click', function () {
@@ -11667,6 +11788,15 @@
     var stateLine = el('msgState');
     sent.addEventListener('click', function () {
       if (sent.disabled) return;
+      /* NO WINDOW, NO RECORD. A day-before text whose words state no window is recorded only
+         once Lyle has said which window he gave them; the plan's range is never recorded on
+         its own say-so. */
+      var win = isPromise ? msgWindowNow() : null;
+      if (isPromise && !win) {
+        showWindow();
+        toast('Say which window you gave them first');
+        return;
+      }
       sent.disabled = true;
       sent.textContent = 'RECORDING…';
 
@@ -11676,12 +11806,12 @@
           order_id: row.order_id, type: row.type,
           route_stop_id: row.route_stop_id || null,
           body_text: el('msgText').value,
-          /* THE RANGE ON THIS SCREEN, not one recomputed on the server from a
-             route that may already have moved (5.0H.67). What gets recorded has
-             to be what the customer was actually told, because that is what a
-             later change is judged against. */
-          range_start_min: row.range_start_min === undefined ? null : row.range_start_min,
-          range_end_min: row.range_end_min === undefined ? null : row.range_end_min,
+          /* THE WINDOW THE CUSTOMER WAS ACTUALLY GIVEN (FIELD RELIABILITY SPRINT 1): the one in
+             the words, or the one Lyle entered when the words state none. The server re-reads
+             the words and they win; `range_confirmed` is true only for a window Lyle typed. */
+          range_start_min: win ? win.start : null,
+          range_end_min: win ? win.end : null,
+          range_confirmed: !!(win && win.confirmed),
           idempotency_key: messageIdempotencyKey(row)
         }
       }).then(function (res) {
@@ -11690,6 +11820,11 @@
            failed and the list re-rendered. */
         if (stateLine && res.sent_display) {
           stateLine.textContent = res.sent_display;
+          stateLine.hidden = false;
+        }
+        if (stateLine && res.window) {
+          stateLine.textContent = 'Recorded: they were told ' + clock(res.window.start_min) +
+            ' \u2013 ' + clock(res.window.end_min) + '.';
           stateLine.hidden = false;
         }
         sent.textContent = res.already ? 'ALREADY RECORDED' : 'RECORDED';
@@ -11709,6 +11844,15 @@
           render();
         }, 900);
       }).catch(function (err) {
+        /* THE SERVER COULD NOT READ A WINDOW IN THE WORDS. Nothing was recorded; ask. */
+        if (err && err.payload && err.payload.error && err.payload.error.window_needed) {
+          sent.disabled = false;
+          sent.textContent = 'I SENT IT';
+          if (el('msgWinAsk')) { el('msgWinAsk').hidden = false; }
+          if (el('msgWinRead')) { el('msgWinRead').hidden = true; }
+          toast(err.message);
+          return;
+        }
         /* THE RESPONSE MAY HAVE BEEN LOST AFTER THE SERVER COMMITTED.
 
            Re-offering the button here could produce a second text to the same

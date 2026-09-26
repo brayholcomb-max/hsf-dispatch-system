@@ -64,14 +64,14 @@ console.log('\n== the same unsent message, opened by either of them ==');
   const cases = [
     ['acknowledgment', (a) => acknowledgmentText(order, { actor: a })],
     ['24-hour check-in', (a) => followUpText({
-      customerFirstName: 'ZZ', driverFirstName: 'ZZ Driver', actor: a })],
+      customerName: 'ZZ Sample Customer', driverFirstName: 'ZZ Driver', actor: a })],
     ['review thank-you', (a) => thankYouText('ZZ Sample', a)],
     ['service recovery', (a) => serviceFollowUpText('ZZ Sample', a)],
     ['Friday delivery text', (a) => dayBeforeRouteText({
-      customerFirstName: 'ZZ', driverFirstName: 'ZZ Driver', when: 'tomorrow',
+      customerName: 'ZZ Sample Customer', driverFirstName: 'ZZ Driver', when: 'tomorrow',
       rangeStart: 540, rangeEnd: 615, actor: a })],
     ['Friday update', (a) => dayBeforeUpdateText({
-      customerFirstName: 'ZZ', driverFirstName: 'ZZ Driver', when: 'tomorrow',
+      customerName: 'ZZ Sample Customer', driverFirstName: 'ZZ Driver', when: 'tomorrow',
       rangeStart: 600, rangeEnd: 675, actor: a })]
   ];
 

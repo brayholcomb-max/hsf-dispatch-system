@@ -33,7 +33,8 @@
 
 import { clockWords } from './delivery-window.mjs';
 import { parseCommitment, commitmentInterval } from './commitments.mjs';
-import { senderPhrase } from './sender-identity.mjs';
+import { senderPhrase, senderIsAPerson } from './sender-identity.mjs';
+import { customerSalutation, withoutEmDash } from './customer-name.mjs';
 
 /* THE UNCERTAINTY POLICY, stated once and in one place.
 
@@ -270,46 +271,66 @@ export function whenWords(deliveryDate, businessTodayDate) {
 
 /* THE MESSAGE. Built only from things that are true: the customer's name, the
    driver actually assigned on the approved route, the day, and a range the plan
-   supports. */
-export function dayBeforeRouteText({
-  customerFirstName, driverFirstName, when, rangeStart, rangeEnd, actor = null
-}) {
-  const who = customerFirstName || 'there';
-  const driver = driverFirstName || 'your driver';
-  /* THE GENERAL TIME TODAY, THE PRECISE ONE TOMORROW (5.0H.79F).
+   supports.
 
-     The owner's instruction: plan every route the day before, give each
-     customer a general time now, and tell them a more precise one is coming on
-     the day. The range is the frozen planned arrival widened for the
-     uncertainty of a whole Saturday, and the new last sentence says plainly
-     that this is not the final word — so a customer is never left holding a
-     day-before estimate as though it were a promise to the minute. */
-  return 'Hi ' + who + ', ' + senderPhrase(actor) + ' Just wanted to let you know that ' +
-    driver + ' is scheduled to deliver your firewood ' + (when || 'soon') + '. ' +
-    'We currently expect them to arrive between ' + clockWords(rangeStart) +
+   THE OWNER'S FIELD-PROVEN COPY (FIELD RELIABILITY SPRINT 1). The owner sent this
+   by hand on 2026-09-25, signed with his own name, and it is the wording the
+   template now follows, sentence for sentence, with only the facts parameterised
+   ({sender} is whoever is signed in, from sender-identity.mjs):
+
+     "Hi Mr. Webb, this is {sender} with High School Firewood. Lowell is scheduled to
+      deliver your firewood tomorrow, and we expect to arrive between 8:00 AM and
+      2:00 PM. Lowell will text you a more exact arrival time tomorrow before
+      heading your way. If you need a narrower time, let me know and I'll do my
+      best to make it work. Thanks for choosing us!"
+
+   THE NARROWER-TIME LINE IS AN OFFER, NOT A PROMISE. The window is the widest
+   honest one (promiseWindow); a customer who needs less of their Saturday tied
+   up is invited to say so, and a person decides. Whatever narrower window is then
+   texted is recorded from the text actually sent (see sent-window.mjs).
+
+   MR. + LAST NAME, ALWAYS (owner rule 2026-09-25). With no usable last name this
+   returns null and the caller shows CUSTOMER LAST NAME NEEDED instead of a draft. */
+export function dayBeforeRouteText({
+  customerName, customerTitle = null, driverFirstName, when, rangeStart, rangeEnd, actor = null
+}) {
+  const who = customerSalutation(customerName, { title: customerTitle });
+  if (!who.ok) return null;
+  const driver = driverFirstName || 'your driver';
+  const Driver = driver.charAt(0).toUpperCase() + driver.slice(1);
+  /* "let me know" is only honest when a person is writing; the company fallback
+     speaks as "us". */
+  const person = senderIsAPerson(actor);
+  return withoutEmDash('Hi ' + who.salutation + ', ' + senderPhrase(actor) + ' ' +
+    Driver + ' is scheduled to deliver your firewood ' + (when || 'soon') +
+    ', and we expect to arrive between ' + clockWords(rangeStart) +
     ' and ' + clockWords(rangeEnd) + '. ' +
     /* WHO SENDS THE PRECISE TIME (5.0H.83). The day-of ETA is texted from the
-       driver's phone just before they head out, signed by the driver. "I'll
-       send you" was signed by Lyle and promised a text Lyle does not send.
-       And "tomorrow" is only true when the delivery is tomorrow. */
-    driver.charAt(0).toUpperCase() + driver.slice(1) + ' will text you a more precise arrival time ' +
+       driver's phone just before they head out, signed by the driver. And
+       "tomorrow" is only true when the delivery is tomorrow. */
+    Driver + ' will text you a more exact arrival time ' +
     (when === 'tomorrow' ? 'tomorrow' : (when === 'today' ? 'today' : 'that day')) +
     ' before heading your way. ' +
-    'If that timing creates any issue, just let me know. Thanks!';
+    (person
+      ? "If you need a narrower time, let me know and I'll do my best to make it work. "
+      : "If you need a narrower time, let us know and we'll do our best to make it work. ") +
+    'Thanks for choosing us!');
 }
 
 /* THE UPDATE, when something the customer was already told is no longer true.
    Deliberately short and it apologises, because HSF changed the plan, not
-   them. */
+   them. Null when the last name is needed, exactly like the first message. */
 export function dayBeforeUpdateText({
-  customerFirstName, driverFirstName, when, rangeStart, rangeEnd, actor = null
+  customerName, customerTitle = null, driverFirstName, when, rangeStart, rangeEnd, actor = null
 }) {
-  const who = customerFirstName || 'there';
+  const who = customerSalutation(customerName, { title: customerTitle });
+  if (!who.ok) return null;
   const driver = driverFirstName || 'your driver';
-  return 'Hi ' + who + ', ' + senderPhrase(actor) + ' Quick update on your delivery ' +
+  return withoutEmDash('Hi ' + who.salutation + ', ' + senderPhrase(actor) + ' Quick update on your delivery ' +
     (when || 'soon') + ': ' + driver + ' is now expected between ' +
     clockWords(rangeStart) + ' and ' + clockWords(rangeEnd) + '. ' +
-    'Sorry for the change. Please let me know if that creates any issue.';
+    'Sorry for the change. Please let ' + (senderIsAPerson(actor) ? 'me' : 'us') +
+    ' know if that creates any issue.');
 }
 
 /* WHAT WOULD MAKE AN ALREADY-SENT MESSAGE UNTRUE (Phase 3).

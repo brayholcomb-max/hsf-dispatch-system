@@ -84,10 +84,19 @@ console.log('\n== the customer update is prepared, never sent ==');
   ok('more than 5 minutes over: a draft', d.needed && typeof d.text === 'string', d);
   ok('  from the person who will send it', /this is Lyle with High School Firewood/.test(d.text), d.text);
   ok('  with an honest, rounded estimate — not an invented exact minute', /around 3:20 PM/.test(d.text), d.text);
-  ok('  first name only: HSF never guesses a Mr. or Mrs.', /^Hi Pat, /.test(d.text) && !/\b(Mr|Mrs|Ms)\b/.test(d.text), d.text);
+  /* SUPERSEDED POLICY (owner rule 2026-09-25). This asserted "first name only: HSF never guesses a
+     Mr. or Mrs." The owner has since ruled that every customer contact is addressed as Mr. + LAST
+     name, never the first name, and never with an invented last name (customer-name.mjs). */
+  ok('  Mr. + last name, never the first name', /^Hi Mr\. Smith, /.test(d.text) && !/\bPat\b/.test(d.text), d.text);
+  const noLast = customerUpdateDraft({ customerName: 'Pat', forecastArrivalMin: M(15, 17), minutesOver: 22, actor: 'OPERATOR' });
+  ok('  no last name: no draft, and the card says CUSTOMER LAST NAME NEEDED',
+     noLast.needed && noLast.text === null && noLast.reason === 'LAST_NAME_NEEDED' &&
+     noLast.blocked_reason === 'CUSTOMER LAST NAME NEEDED', noLast);
+  eq('  a title recorded on the order is kept', /^Hi Mrs\. Smith, /.test(customerUpdateDraft({ customerName: 'Pat Smith',
+     customerTitle: 'Mrs.', forecastArrivalMin: M(15, 17), minutesOver: 22, actor: 'OPERATOR' }).text), true);
   ok('  no em dash in a customer draft', !/—/.test(d.text), d.text);
   eq('  and it does not send itself', d.sends_itself, false);
-  eq('Bray signs as Bray', /this is Bray with/.test(customerUpdateDraft({ customerName: 'Pat', forecastArrivalMin: M(15), minutesOver: 9, actor: 'BRAY' }).text), true);
+  eq('Bray signs as Bray', /this is Bray with/.test(customerUpdateDraft({ customerName: 'Pat Smith', forecastArrivalMin: M(15), minutesOver: 9, actor: 'BRAY' }).text), true);
   const stale = customerUpdateDraft({ customerName: 'Pat', forecastArrivalMin: M(15), minutesOver: 30, stale: true });
   ok('a forecast resting on an old report gives the customer no time: call the driver first',
      stale.needed && stale.text === null && stale.reason === 'CALL_THE_DRIVER_FIRST', stale);

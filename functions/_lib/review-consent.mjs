@@ -29,6 +29,7 @@
  *
  * NOTHING IS SENT BY HSF. Each step prepares words a person copies and sends, and each step is
  * recorded only when that person says it went out. */
+import { salutationOrNull, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 import { customerFacingSenderName } from './sender-identity.mjs';
 import { REVIEW_LINK } from './review-request.mjs';
 
@@ -68,19 +69,12 @@ export const STAGE_WORDS = {
   ASKED_THE_OLD_WAY: 'Already asked, with the link.'
 };
 
-const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || null;
-
-/* ADDRESSING SOMEBODY WITHOUT GUESSING. A stored title is used when a person typed one; a
-   surname alone is not enough, because a title inferred from a name is a guess about somebody's
-   gender on the first line of a message. */
+/* ADDRESSING SOMEBODY: MR. + LAST NAME (owner rule 2026-09-25). This used to take a stored
+   title with the surname and otherwise fall back to the first name; the owner has since ruled
+   that every customer text uses Mr. + last name, keeping a title somebody recorded. The decision
+   is customer-name.mjs's, not this file's. Null means a last name is needed and no text is drafted. */
 export function greetingFor(order) {
-  const title = String((order && order.title) || '').trim();
-  const full = String((order && order.customer_name) || '').trim();
-  if (!full) return null;
-  const parts = full.split(/\s+/).filter(Boolean);
-  const last = parts.length > 1 ? parts[parts.length - 1] : null;
-  if (title && last) return title.replace(/\.?$/, '.') + ' ' + last;
-  return parts[0];
+  return salutationOrNull(order && order.customer_name, { title: order && order.title });
 }
 
 /* STEP 2. The question. It carries no link, asks for no rating, names no driver, and does not
@@ -88,8 +82,9 @@ export function greetingFor(order) {
    one Google's own guidance uses. */
 export function permissionText({ order, actor = null } = {}) {
   const who = greetingFor(order);
+  if (!who) return null;
   const sender = customerFacingSenderName(actor);
-  const hello = who ? 'Hi ' + who + ', ' : 'Hi, ';
+  const hello = 'Hi ' + who + ', ';
   const intro = sender ? 'this is ' + sender + ' with High School Firewood. '
     : 'this is High School Firewood. ';
   return hello + intro +
@@ -101,7 +96,8 @@ export function permissionText({ order, actor = null } = {}) {
 export function linkText({ order, actor = null } = {}) {
   const sender = customerFacingSenderName(actor);
   const who = greetingFor(order);
-  return (who ? 'Thank you, ' + who + '. ' : 'Thank you. ') +
+  if (!who) return null;
+  return 'Thank you, ' + who + '. ' +
     'Here is the link to leave a Google review:\n\n' + REVIEW_LINK +
     (sender ? '\n\nThanks,\n' + sender : '');
 }
@@ -157,14 +153,19 @@ export async function reviewConsentFor(db, order, { actor = null } = {}) {
   }
   if (has(PERMISSION_YES)) {
     return { ...base, stage: STAGES.SEND_LINK, says: STAGE_WORDS.SEND_LINK,
-      next_type: LINK_SENT, text: linkText({ order, actor }) };
+      next_type: LINK_SENT, text: linkText({ order, actor }), ...lastNameFlag(order) };
   }
   if (has(PERMISSION_ASK_SENT)) {
     return { ...base, stage: STAGES.WAITING_ON_ANSWER, says: STAGE_WORDS.WAITING_ON_ANSWER,
       asked_at: at(PERMISSION_ASK_SENT), answerable: true };
   }
   return { ...base, stage: STAGES.ASK_PERMISSION, says: STAGE_WORDS.ASK_PERMISSION,
-    next_type: PERMISSION_ASK_SENT, text: permissionText({ order, actor }) };
+    next_type: PERMISSION_ASK_SENT, text: permissionText({ order, actor }), ...lastNameFlag(order) };
+}
+
+/* A step with words to send but no name to address them to says so, instead of going quiet. */
+function lastNameFlag(order) {
+  return greetingFor(order) ? {} : { last_name_needed: true, blocked_reason: LAST_NAME_NEEDED_WORDS };
 }
 
 /* Is there a message for a person to send right now? */

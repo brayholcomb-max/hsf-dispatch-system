@@ -147,14 +147,17 @@ console.log('\n== many orders at once agree with one at a time ==');
   }
 }
 
-console.log('\n== addressing a customer without guessing ==');
+console.log('\n== addressing a customer: Mr. + last name (owner rule 2026-09-25) ==');
 {
-  eq('a stored title is used', addressCustomer({ customer_name: 'Gregory Jones', title: 'Mr' }).greeting, 'Mr. Jones');
-  eq('  no title means the first name, never a guessed honorific',
-     addressCustomer({ customer_name: 'Gregory Jones' }).greeting, 'Jeffrey');
-  ok('  and a guessed Mr./Ms. never appears from a surname alone',
-     !/Mr\.|Ms\./.test(addressCustomer({ customer_name: 'Gregory Jones' }).greeting), 'guessed');
+  /* SUPERSEDED: "no title means the first name, never a guessed honorific". The owner has ruled
+     that every customer contact is Mr. + LAST name; a title somebody recorded is kept; a missing
+     last name is never invented. See customer-name.test.mjs. */
+  eq('a stored title is used', addressCustomer({ customer_name: 'Gregory Jones', title: 'Mrs' }).greeting, 'Mrs. Jones');
+  eq('  no title means Mr. + last name, never the first name',
+     addressCustomer({ customer_name: 'Gregory Jones' }).greeting, 'Mr. Jones');
+  eq('  a first name alone is not a last name', addressCustomer({ customer_name: 'Jeffrey' }).greeting, null);
   eq('  no name at all is handled', addressCustomer({}).greeting, null);
+  eq('  and then there is no review ask text', reviewRequestText({ order: { customer_name: 'Jeffrey' } }), null);
 }
 
 console.log('\n== the review ask obeys rules that are not HSF’s to bend ==');

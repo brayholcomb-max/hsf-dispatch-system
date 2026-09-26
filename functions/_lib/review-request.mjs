@@ -25,38 +25,33 @@
  */
 import { deliveredBy, BASIS } from './delivered-by.mjs';
 import { customerFacingSenderName } from './sender-identity.mjs';
+import { customerSalutation, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 
 /* The owner's own review link. Kept as one constant so it cannot drift between screens. */
 export const REVIEW_LINK = 'https://g.page/r/CfjM3MezTkQxEBM/review';
 
-/* HOW TO ADDRESS SOMEBODY WITHOUT GUESSING.
+/* HOW TO ADDRESS SOMEBODY: MR. + LAST NAME (owner rule 2026-09-25).
  *
- * A stored "title" is used when HSF has one, because somebody typed it deliberately. A surname on
- * its own is not enough: "Mr." or "Ms." is a guess about a person's gender from their name, and
- * guessing wrong on the first line of a message is worse than being plain. With no title, the
- * first name is warm and safe; with nothing at all, the sentence simply carries no name. */
+ * This used to use a stored title with the surname and otherwise the first name. The owner has
+ * ruled that every customer text uses Mr. + last name (a title somebody recorded is kept), so the
+ * decision now belongs to customer-name.mjs. `greeting` is null when a last name is needed, and
+ * then there is no text: the screen says CUSTOMER LAST NAME NEEDED. */
 export function addressCustomer(order) {
-  const title = String((order && order.title) || '').trim();
-  const full = String((order && order.customer_name) || '').trim();
-  if (!full) return { greeting: null, formal: false };
-  const parts = full.split(/\s+/).filter(Boolean);
-  const first = parts[0];
-  const last = parts.length > 1 ? parts[parts.length - 1] : null;
-  if (title && last) return { greeting: title.replace(/\.?$/, '.') + ' ' + last, formal: true };
-  return { greeting: first, formal: false };
+  const a = customerSalutation(order && order.customer_name, { title: order && order.title });
+  return { greeting: a.salutation, formal: a.ok, last_name_needed: !a.ok };
 }
 
 /* THE MESSAGE. Neutral, honest, and short enough to read on a phone. */
 export function reviewRequestText({ order, senderName = 'Bray' } = {}) {
   const who = addressCustomer(order || {});
-  const name = who.greeting ? ' ' + who.greeting : '';
-  return 'Thank you again for trusting High School Firewood' + name + '. ' +
-    /* NO EM DASH IN A CUSTOMER DRAFT (owner rule). The sign-off dash is HSF's own convention
-       and stays; the sentence itself now reads as a sentence. */
+  if (!who.greeting) return null;
+  return 'Thank you again for trusting High School Firewood, ' + who.greeting + '. ' +
+    /* NO EM DASH IN A CUSTOMER DRAFT (owner rule), the sign-off included: it used to end
+       "— Bray", and the owner does not want the dash anywhere in a customer draft. */
     'If you have a moment, we would really appreciate an honest Google review about your ' +
     'experience. Good or bad, it helps other people find us and it helps us get better.\n\n' +
     REVIEW_LINK + '\n\n' +
-    'Thank you again for the chance to earn your business.\n— ' + senderName;
+    'Thank you again for the chance to earn your business.\n\nThanks,\n' + senderName;
 }
 
 /* IS THIS ONE FAIR TO ASK?
@@ -110,6 +105,8 @@ export async function reviewRequestFor(db, order, { senderName = null, actor = n
     blocker: blockers[0] || null,
     link: REVIEW_LINK,
     text: reviewRequestText({ order, senderName: signer }),
+    last_name_needed: addressCustomer(order).last_name_needed,
+    last_name_words: addressCustomer(order).last_name_needed ? LAST_NAME_NEEDED_WORDS : null,
     asked_at: asked ? asked.occurred_at : null,
     /* Carried for the later bonus question — who would earn it if a review turns up naming them.
        It is never put into the message. */

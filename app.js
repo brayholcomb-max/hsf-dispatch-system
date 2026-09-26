@@ -4102,7 +4102,7 @@
           field('Customer name', textInput(b + 'name', s.name, { placeholder: 'Full name' })) +
           field('Title used in texts', selectInput(b + 'title', s.title, [
             ['', 'Not chosen yet'], ['Mr.', 'Mr.'], ['Mrs.', 'Mrs.'], ['Ms.', 'Ms.'], ['Dr.', 'Dr.']
-          ]), 'The SOP texts open with “Mr./Mrs. [FIRST NAME]”.') +
+          ]), 'Texts address the customer as Mr. and their last name. Choose a title only if you know it is different.') +
           field('Phone', textInput(b + 'phone', s.phone, { type: 'tel', inputmode: 'tel', placeholder: '(555) 555-5555' })) +
           field('Address', textArea(b + 'address', s.address, { rows: 2, placeholder: 'Street, city' })) +
         '</div>' +
@@ -4726,7 +4726,8 @@
       var defaultText = SOP.MESSAGES.preArrival({
         partOfDay: partOfDay(told, true),
         title: s.title,
-        firstName: firstNameOf(s.name) || '[FIRST NAME]',
+        /* The WHOLE name: the template addresses Mr. + last name, never the first name. */
+        name: s.name,
         driver: shift.driverName || '[DRIVER NAME]',
         eta: fmtTime12(told) || '[ETA]'
       });
@@ -4744,6 +4745,7 @@
           ? '<div class="note note--danger small"><strong>The text below does not say ' + esc(fmtTime12(told)) +
             '.</strong> The arrival time changed after you edited it — fix the time in the text, or reset it.</div>'
           : '') +
+        lastNameFlagHtml(s) +
         textArea('stop.' + s.id + '.flow.prearrivalText', text, { rows: 5 }) +
         btn(staleEta ? 'RESET TO CURRENT ETA' : 'Reset to standard wording', 'prearrival-reset',
           staleEta ? 'btn--primary btn--sm' : 'btn--quiet btn--sm', { id: s.id }) +
@@ -5647,8 +5649,18 @@
     return fn({
       partOfDay: partOfDay(nowHHMM(), false),
       title: s.title,
-      firstName: firstNameOf(s.name) || '[FIRST NAME]'
+      name: s.name
     });
+  }
+
+  /* CUSTOMER LAST NAME NEEDED (FIELD RELIABILITY SPRINT 1). Customer texts address the customer as
+     Mr. + last name. When the stop has no usable last name the text uses a plain greeting instead
+     of blocking the driver mid-route, and this says so, so the driver can tell the Operator. */
+  function lastNameFlagHtml(s) {
+    if (SOP.greetName(s.title, s.name)) return '';
+    return '<div class="note note--warn small"><strong>' + esc(SOP.LAST_NAME_NEEDED_WORDS) +
+      '.</strong> This text says a plain hello instead of Mr. and a last name. ' +
+      'Send it as it is, and tell the Operator so they can fix the order.</div>';
   }
 
   /* v4.6: every generated message gets read before it gets sent. */
@@ -5671,6 +5683,7 @@
         doneHtml +=
           '<h2 class="h">Text the customer what you are about to do</h2>' +
           textArea('stop.' + s.id + '.flow.absentText', text, { rows: 5 }) +
+          lastNameFlagHtml(s) +
           rereadHtml('Check the name and that it matches what you are actually doing.') +
           '<div class="btn-row" style="margin-top:10px">' +
             btn('Copy', 'absent-copy', 'btn--dark', { id: s.id }) +
@@ -5792,6 +5805,7 @@
         '<div class="alarm"><h3>DO NOT GUESS</h3><p>Continue the route, notify the operator, and tell the customer what information is needed.</p></div>' +
         '<h2 class="h">1. Text the customer</h2>' +
         textArea('stop.' + s.id + '.flow.absentText', text, { rows: 6 }) +
+        lastNameFlagHtml(s) +
         rereadHtml('Check the name and that it matches what you are actually doing.') +
         '<div class="btn-row" style="margin-top:10px">' +
           btn('Copy', 'absent-copy', 'btn--dark', { id: s.id }) +
@@ -6075,8 +6089,9 @@
   function composeThankYou(s) {
     var r = s.result;
     var f = s.flow;
-    var name = SOP.greetName(s.title, firstNameOf(s.name));
-    var parts = ['Thank you, ' + name + '. Your High School Firewood delivery is complete.'];
+    /* Mr. + last name, or a plain "Thank you." when the stop has none (never a first name). */
+    var name = SOP.greetName(s.title, s.name);
+    var parts = ['Thank you' + (name ? ', ' + name : '') + '. Your High School Firewood delivery is complete.'];
     /* Basic normalization only — never rewrite the driver's meaning. */
     var topic = String(r.conversationTopic || '').trim().replace(/[.!?\s]+$/, '');
     if (f.present !== false && topic) {
@@ -6125,6 +6140,7 @@
             : '') +
           textArea('stop.' + s.id + '.flow.thankYouText', thankText, { rows: 5 }) +
           btn('Reset to suggested wording', 'thanks-reset', 'btn--quiet btn--sm', { id: s.id }) +
+          lastNameFlagHtml(s) +
           rereadHtml('Make sure the sentence flows naturally — name, topic, and review link.') +
           '<div class="btn-row" style="margin-top:10px">' +
             btn('Copy', 'thanks-copy', 'btn--dark', { id: s.id }) +
