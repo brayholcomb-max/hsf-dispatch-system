@@ -11534,9 +11534,13 @@
    * { start, end } in minutes, { ambiguous: true } for two different windows, or null. A pair
    * of bare numbers with no AM/PM is not read: it could be a count of anything. */
   function msgSentWindow(text) {
-    var TIME = '(noon|midday|12\\s*noon|\\d{1,2}(?::\\d{2})?\\s*(?:[ap]\\.?\\s*m\\.?)?)';
-    var re = new RegExp('(?:between|from)?\\s*' + TIME +
-      '\\s*(?:and|to|until|till|-|\\u2013|\\u2014)\\s*' + TIME, 'gi');
+    /* The same reader as the server, step for step (word boundaries, overlapping candidates, the
+       fully marked range beating a bare-start tail, "between"/"from" preferred). No lookbehind:
+       Safari before 16.4 cannot parse it, and a syntax error here blanks the whole app. */
+    var TIME = '(12\\s*noon\\b|\\bnoon\\b|\\bmidday\\b|\\d{1,2}(?::\\d{2})?(?![\\d:])(?:\\s*[ap]\\.?\\s*m\\b\\.?)?)';
+    var re = new RegExp('(\\b(?:between|from)\\s+)?' + TIME +
+      '\\s*(?:\\band\\b|\\bto\\b|\\buntil\\b|\\btill\\b|-|\\u2013|\\u2014)\\s*' + TIME, 'gi');
+    var notBefore = /[A-Za-z0-9:.\/$#]/;
     var read = function (raw) {
       var t = String(raw || '').toLowerCase().replace(/\s+/g, '');
       if (/^(noon|midday|12noon)$/.test(t)) return { min: 720, mer: 'pm', x: true };
@@ -11549,19 +11553,49 @@
       return { min: ((h % 12) + (pm ? 12 : 0)) * 60 + mm, mer: pm ? 'pm' : 'am', x: true };
     };
     var at = function (t, mer) { return ((t.h % 12) + (mer === 'pm' ? 12 : 0)) * 60 + t.mm; };
-    var found = [], m;
-    while ((m = re.exec(String(text || ''))) !== null) {
-      var a = read(m[1]), b = read(m[2]);
+    var body = String(text || '');
+    var all = [], m;
+    while ((m = re.exec(body)) !== null) {
+      var firstAt = m.index + (m[1] ? m[1].length : 0);
+      var secondAt = m.index + m[0].length - m[3].length;
+      re.lastIndex = m.index + 1;
+      if (firstAt > 0 && notBefore.test(body.charAt(firstAt - 1))) continue;
+      var a = read(m[2]), b = read(m[3]);
       if (!a || !b || (!a.x && !b.x)) continue;
+      var marked = a.x;
       if (!a.x) { var sa = at(a, b.mer); a = { min: sa < b.min ? sa : at(a, 'am') }; }
+      if (!marked && a.min < 60) continue;
       if (!b.x) { var sb = at(b, a.mer); b = { min: sb > a.min ? sb : at(b, 'pm') }; }
       if (!(b.min > a.min)) continue;
-      if (!found.some(function (f) { return f.start === a.min && f.end === b.min; })) {
-        found.push({ start: a.min, end: b.min });
-      }
+      var dup = null;
+      for (var i = 0; i < all.length; i++) { if (all[i].firstAt === firstAt) dup = all[i]; }
+      if (dup) { dup.intro = dup.intro || !!m[1]; continue; }
+      all.push({ start: a.min, end: b.min, marked: marked, intro: !!m[1], firstAt: firstAt, secondAt: secondAt });
     }
+    var kept = all.filter(function (c) {
+      return c.marked || !all.some(function (f) { return f.marked && f.firstAt === c.secondAt; });
+    });
+    var distinct = function (list) {
+      var d = [];
+      list.forEach(function (c) {
+        if (!d.some(function (f) { return f.start === c.start && f.end === c.end; })) d.push({ start: c.start, end: c.end });
+      });
+      return d;
+    };
+    var found = distinct(kept);
     if (!found.length) return null;
-    return found.length > 1 ? { ambiguous: true } : found[0];
+    if (found.length === 1) return found[0];
+    var intro = distinct(kept.filter(function (c) { return c.intro; }));
+    if (intro.length === 1) return intro[0];
+    return { ambiguous: true, windows: found };
+  }
+
+  /* WHY THE SHEET IS ASKING. "No time window" is false when the text has two, and Lyle would
+     then look for a missing time instead of choosing between the two he wrote. */
+  function msgWindowAskWords(ambiguous) {
+    return ambiguous
+      ? 'The text gives two different times. Which one did you promise? HSF records the one you enter here.'
+      : 'The text has no time window HSF can read. HSF records the one you enter here.';
   }
 
   function openMessageSheet(row) {
@@ -11695,7 +11729,7 @@
             '<p class="sub" id="msgWinRead"></p>' +
             '<div id="msgWinAsk" hidden>' +
               '<p class="note-inline note-inline--warn"><strong>WHICH WINDOW DID YOU GIVE THEM?</strong><br>' +
-                'The text has no time window HSF can read. HSF records the one you enter here.</p>' +
+                '<span id="msgWinAskWhy">' + esc(msgWindowAskWords(false)) + '</span></p>' +
               /* Not an .ackto block: those are the facts above, and a layout check reads them. */
               '<div class="msgwin-times" style="display:flex;flex-wrap:wrap;gap:0.75rem">' +
                 '<div><label class="sub" for="msgWinStart">From</label><br>' +
@@ -11763,6 +11797,7 @@
         read.hidden = false;
         ask.hidden = true;
       } else {
+        if (el('msgWinAskWhy')) el('msgWinAskWhy').textContent = msgWindowAskWords(!!(w && w.ambiguous));
         read.hidden = true;
         ask.hidden = false;
       }
@@ -11885,6 +11920,10 @@
         if (err && err.payload && err.payload.error && err.payload.error.window_needed) {
           sent.disabled = false;
           sent.textContent = 'I SENT IT';
+          if (el('msgWinAskWhy')) {
+            var two = err.payload.error.windows && err.payload.error.windows.length > 1;
+            el('msgWinAskWhy').textContent = msgWindowAskWords(!!two);
+          }
           if (el('msgWinAsk')) { el('msgWinAsk').hidden = false; }
           if (el('msgWinRead')) { el('msgWinRead').hidden = true; }
           toast(err.message);
