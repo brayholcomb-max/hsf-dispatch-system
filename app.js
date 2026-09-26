@@ -1936,6 +1936,19 @@
 
   /* A phone-call control. Real mode renders a tel: link; Practice Mode renders
      a simulated button so a trainee can never place a real call. */
+  /* A PLAIN TEXT TO THE CUSTOMER (FR1). No drafted words: this is the
+     "I am at your door" kind of text a driver types himself. Practice never
+     opens a real thread, exactly like phoneAction. */
+  function smsAction(label, phone, cls) {
+    if (practiceState.active) {
+      return '<button type="button" class="btn ' + (cls || '') + '" data-act="sim-call" data-phone="' +
+        esc(phone || '') + '">' + label + '</button>';
+    }
+    var digits = telDigits(phone);
+    if (!digits) return '';
+    return '<a class="btn ' + (cls || '') + '" href="sms:' + esc(digits) + '">' + label + '</a>';
+  }
+
   function phoneAction(label, phone, cls) {
     if (practiceState.active) {
       return '<button type="button" class="btn ' + (cls || '') + '" data-act="sim-call" data-phone="' +
@@ -4456,6 +4469,38 @@
     return seq;
   }
 
+  /* SWITCH A STOP TO "THE CUSTOMER IS HERE" WITHOUT LOSING THE DRIVER'S PLACE
+     (FR1, 2026-09-25).
+
+     The absent record stays: every flag it holds describes something that
+     happened. What changes is the path ahead, and he lands where the work is:
+       - still deciding (presentQ / absent): Placement, the conversation that
+         is now possible;
+       - mid-delivery (count, photo match, cleanup): the same step;
+       - on the absent video: the completion photo, then showing the customer;
+       - payment, review, pull away, complete: the same step, and the review
+         ask becomes the in-person one.
+     A stop he had marked MOVED ON is live again, because the reason it was
+     moved on (nobody there to ask) is no longer true. Money is untouched. */
+  var MOVED_ON_ISSUE = 'Absent customer, insufficient placement/access information';
+  function switchToPresent(s) {
+    var from = s.flow.step;
+    s.flow.present = true;
+    if (s.status === 'SKIPPED') {
+      s.status = 'PENDING';
+      s.result.completedAt = null;
+      if (String(s.result.issue || '').trim() === MOVED_ON_ISSUE) s.result.issue = '';
+    }
+    var land = from;
+    if (from === 'presentQ' || from === 'absent') land = 'placement';
+    else if (from === 'video') land = s.flow.checks.photo ? 'final' : 'photo';
+    var seq = stepSequence(s);
+    if (seq.indexOf(land) === -1) land = 'placement';
+    s.flow.step = land;
+    var far = seq.indexOf(s.flow.far);
+    if (far === -1 || far < seq.indexOf(land)) s.flow.far = land;
+  }
+
   /* v4.6 tap reduction: steps whose ONLY requirement is the confirmation the
      driver just tapped advance on their own. BACK stays visible, everything
      stays saved, and un-ticking never auto-moves anyone. Only fires when the
@@ -4535,6 +4580,57 @@
       (s.status === 'PENDING'
         ? btn('Customer wants to change the order', 'goto-change', 'btn--quiet btn--sm', { id: s.id })
         : '');
+  }
+
+  /* NOT HOME IS AN EXPECTATION, NOT A MODE THAT TAKES THINGS AWAY (FR1, 2026-09-25).
+
+     Owner rule: "Customer not home" (orders.expected_home, or the driver's own
+     NO at "Is the customer here?") says what we EXPECT at the door. Customers
+     come out anyway: back from a walk, woken by the truck, home early. The
+     absent branch used to leave the driver with no customer card, no call or
+     text, no notes, and one way back to a normal delivery: tapping the tab he
+     was already on, which nobody knew, and which then wiped the knock, call,
+     text and video record and sent him back to Placement even with the wood
+     already stacked.
+
+     So every absent-branch screen carries this panel: one tap to carry on with
+     the customer (switchToPresent, which keeps everything already recorded),
+     and the card itself one more tap away (who, where, call, text, placement,
+     notes, amount due, how they like to pay, review). Payment and the review
+     step were never removed from the absent branch; they stay exactly as they
+     are, and the review ask becomes the in-person one once he switches. */
+  function doorReadyHtml(s) {
+    if (!s || !s.flow || s.flow.present !== false) return '';
+    if (s.status === 'CANCELED' || s.status === 'COMPLETE') return '';
+    var dueC = stopDueCents(s);
+    var rows = [
+      ['Customer', s.name || '—'],
+      ['Address', s.address || '—'],
+      ['Phone', s.phone || 'No number on this stop'],
+      ['Placement / access', s.placement || 'None entered'],
+      ['Notes', s.notes || '—'],
+      ['Amount due', !paymentDue(s) ? 'NO PAYMENT DUE'
+        : (dueC ? '$' + money(fromCents(dueC)) : (s.pkg === 'CUSTOM' ? 'Priced from the count' : 'Not set'))],
+      ['Payment if known', s.payMethodKnown || '—'],
+      ['Review', s.reviewStatus === 'ASK' ? 'ASK FOR REVIEW' : (s.reviewStatus === 'ALREADY' ? 'ALREADY REVIEWED' : '—')]
+    ];
+    return '<div class="card doorready" data-door-ready="' + esc(s.id) + '">' +
+      '<p class="doorready-q"><strong>Customer came to the door?</strong> ' +
+        'Switch and carry on with them. Nothing you recorded is lost.</p>' +
+      btn('THE CUSTOMER IS HERE', 'customer-here', 'btn--ok', { id: s.id }) +
+      '<details class="help doorready-more"><summary>Customer card, contact and payment</summary>' +
+        '<div class="help-body">' +
+          '<dl class="kvlist">' + rows.map(function (r) {
+            return '<div class="kv"><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd></div>';
+          }).join('') + '</dl>' +
+          '<div class="btn-row" style="margin-top:10px">' +
+            phoneAction('Call customer', s.phone, 'btn--quiet btn--sm') +
+            smsAction('Text customer', s.phone, 'btn--quiet btn--sm') +
+            btn('QR codes', 'qt-qrcodes', 'btn--quiet btn--sm', { id: s.id }) +
+          '</div>' +
+        '</div>' +
+      '</details>' +
+    '</div>';
   }
 
   /* v4.6 CUSTOMER VIEW: a huge, bright, clutter-free thing to hand over.
@@ -4839,6 +4935,7 @@
       showBack: true,
       html: stepperHtml(s) +
         (s.flow.parked ? quickToolsHtml(s) : '') +
+        doorReadyHtml(s) +
         driftHtml + reopenedHtml + changedFromNote(s) + correctionPendingNote(s) + body.html,
       actionbar: body.actionbar || ''
     };
@@ -5877,7 +5974,8 @@
       var out =
         '<div class="note note--ok"><strong>Planned absence.</strong> Do not knock. Do not call. Do not wait.</div>' +
         (s.placement ? '<div class="card"><h2 class="h">Placement / access</h2><p>' + esc(s.placement) + '</p></div>'
-                     : '<div class="note note--warn">No placement instructions were entered on this card.</div>');
+                     : '<div class="note note--warn">No placement instructions were entered on this card.</div>') +
+        (s.notes ? '<p class="small"><strong>Notes:</strong> ' + esc(s.notes) + '</p>' : '');
 
       return {
         html: out +
@@ -9123,33 +9221,30 @@
       var newVal = (d.v === 'yes');
       var hasWork = Object.keys(s.flow.checks).some(function (k) { return s.flow.checks[k]; }) ||
         stopLoadEntryCount(s) > 0 || s.flow.expectedAbsence !== null;
-      /* v4.6: one active path per stop. Switching branches explicitly clears
-         the abandoned branch's decisions so a stale half-answered branch can
-         never resume later. Shared delivery work (counts, loads, photo,
-         cleanup, payment, review) is never touched. */
+      /* v4.6: one active path per stop. Switching to ABSENT clears the
+         present branch's conversation confirms. Switching to PRESENT (FR1)
+         clears nothing: see switchToPresent. Shared delivery work (counts,
+         loads, photo, cleanup, payment, review) is never touched. */
       var apply = function () {
         var switching = s.flow.present !== null && s.flow.present !== newVal;
+        if (switching && newVal) {
+          /* ABSENT TO HERE KEEPS THE RECORD (FR1). The knock, the call, the
+             text and the video happened; wiping them made a customer who
+             stepped out and back in cost the driver the whole absent routine
+             again. See switchToPresent. */
+          switchToPresent(s);
+          saveShift();
+          closeModal();
+          render();
+          return;
+        }
         s.flow.present = newVal;
         if (switching) {
-          if (newVal) {
-            /* Abandoning the absent branch. */
-            s.flow.expectedAbsence = null;
-            s.flow.infoSufficient = null;
-            s.flow.knocked = false;
-            s.flow.calledOnce = false;
-            s.flow.waitStartedAt = null;
-            s.flow.waitDone = false;
-            s.flow.absentTextSent = false;
-            s.flow.absentText = null;
-            s.flow.videoChecks = {};
-            s.flow.videoSent = false;
-          } else {
-            /* Abandoning the present branch: only its conversation confirms. */
-            delete s.flow.checks.placement;
-            delete s.flow.checks.agenda;
-            delete s.flow.checks.moisture;
-            delete s.flow.checks.shown;
-          }
+          /* Abandoning the present branch: only its conversation confirms. */
+          delete s.flow.checks.placement;
+          delete s.flow.checks.agenda;
+          delete s.flow.checks.moisture;
+          delete s.flow.checks.shown;
         }
         s.flow.step = newVal ? 'placement' : 'absent';
         s.flow.far = s.flow.step;
@@ -9160,16 +9255,24 @@
       if (s.flow.present !== null && s.flow.present !== newVal && hasWork) {
         openModal({
           title: 'Switch to ' + (newVal ? 'customer present' : 'customer absent') + '?',
-          bodyHtml: '<p>Switching clears only the ' +
-            (newVal ? 'absent-customer answers (knock, call, wait timer, absent text)'
-                    : 'customer-conversation confirms (placement, agenda, moisture, showed result)') +
-            ' for this stop. Counts, loads, the photo, cleanup, payment, and review all stay saved.</p>',
+          bodyHtml: newVal
+            ? '<p>Nothing is cleared. The knock, call, texts and video stay on the record, and so do ' +
+              'counts, loads, the photo, cleanup, payment, and review.</p>'
+            : '<p>Switching clears only the ' +
+              'customer-conversation confirms (placement, agenda, moisture, showed result)' +
+              ' for this stop. Counts, loads, the photo, cleanup, payment, and review all stay saved.</p>',
           confirmLabel: 'Switch workflow',
           onConfirm: apply
         });
         return;
       }
       apply();
+    },
+
+    /* THE CUSTOMER CAME TO THE DOOR (FR1). One tap, no questions: the panel
+       exists for the moment a person is standing in front of the driver. */
+    'customer-here': function (d) {
+      withStop(d.id, function (s) { switchToPresent(s); });
     },
 
     'flow-work-check': function (d) {
@@ -9478,7 +9581,7 @@
         confirmLabel: 'Mark moved on',
         onConfirm: function () {
           s.status = 'SKIPPED';
-          s.result.issue = 'Absent customer, insufficient placement/access information';
+          s.result.issue = MOVED_ON_ISSUE;
           s.result.completedAt = Date.now();
           saveShift();
           closeModal();

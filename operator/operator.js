@@ -11953,6 +11953,77 @@
     if (existing) existing.remove();
   }
 
+  /* THE SHEET FITS WHAT THE PERSON CAN ACTUALLY SEE (FR1, 2026-09-25).
+
+     Field report: the order/package sheet on a phone moved sideways, would not
+     scroll cleanly to either end, felt trapped, and SAVE sat on the fields.
+     The CSS half is in operator.css section 10; this is the half CSS cannot do.
+
+     1. THE PAGE BEHIND IS LOCKED while any sheet is in the document. A
+        MutationObserver keeps html.sheet-lock in step with the DOM, so every
+        way a sheet is removed (Cancel, backdrop tap, closeSheet, a caller's own
+        .remove()) releases the page, and the scroll position is untouched.
+     2. THE BACKDROP IS SIZED TO THE VISUAL VIEWPORT. On iOS the keyboard does
+        not resize the layout viewport, and dvh ignores it; a bottom sheet then
+        sits partly under the keys and every drag fights the page's own pan.
+        visualViewport is the part above the keyboard.
+     3. THE ACTION BAR IS PINNED ONLY WHEN IT IS SMALL. Its measured height is
+        handed to CSS as the scroll container's scroll-padding, so focus and
+        scrollIntoView stop above it; when it would take more than a quarter
+        of the sheet (large text, keyboard open) it flows after the last field.
+     4. A FOCUSED FIELD IS CHECKED AFTER THE KEYBOARD HAS SETTLED, because iOS
+        scrolls the visual viewport rather than the sheet on focus. */
+  var SHEET_BAR_MAX_SHARE = 0.25;
+  function fitSheet(back) {
+    back = back || document.getElementById('opSheet');
+    if (!back || !back.isConnected) return;
+    var vv = window.visualViewport;
+    var useVV = vv && Math.abs((vv.scale || 1) - 1) < 0.01;
+    var h = useVV ? vv.height : window.innerHeight;
+    back.style.top = (useVV ? vv.offsetTop : 0) + 'px';
+    back.style.bottom = 'auto';
+    back.style.height = h + 'px';
+    back.style.setProperty('--sheet-vvh', h + 'px');
+    var sheet = back.querySelector('.sheet');
+    var bar = sheet && sheet.querySelector('.sheet-actions');
+    if (!sheet || !bar) return;
+    if (bar.classList.contains('sheet-actions--static')) {
+      sheet.style.setProperty('--sheet-bar-h', '0px');
+      return;
+    }
+    var flow = bar.offsetHeight > sheet.clientHeight * SHEET_BAR_MAX_SHARE;
+    sheet.classList.toggle('sheet--flow', flow);
+    /* A sticky bar rests on the sheet's bottom PADDING edge, not its border, so
+       the reserve is the bar plus that padding (the home-indicator inset). */
+    var reserve = bar.offsetHeight + (parseFloat(getComputedStyle(sheet).paddingBottom) || 0);
+    sheet.style.setProperty('--sheet-bar-h', flow ? '0px' : Math.ceil(reserve) + 'px');
+  }
+  function keepFocusedClear(back) {
+    var sheet = back && back.querySelector('.sheet');
+    var c = document.activeElement;
+    if (!sheet || !c || !sheet.contains(c) || !/^(INPUT|SELECT|TEXTAREA)$/.test(c.tagName)) return;
+    var bar = sheet.querySelector('.sheet-actions');
+    var sr = sheet.getBoundingClientRect(), r = c.getBoundingClientRect();
+    var floor = sr.bottom;
+    if (bar && getComputedStyle(bar).position === 'sticky') floor = Math.min(floor, bar.getBoundingClientRect().top);
+    var gap = 12;
+    if (r.bottom > floor - gap) sheet.scrollTop += r.bottom - floor + gap;
+    else if (r.top < sr.top + gap) sheet.scrollTop -= sr.top + gap - r.top;
+  }
+  (function watchSheets() {
+    var sync = function () {
+      document.documentElement.classList.toggle('sheet-lock', !!document.querySelector('body > .sheet-backdrop'));
+    };
+    if (window.MutationObserver) new MutationObserver(sync).observe(document.body, { childList: true });
+    var refit = function () { fitSheet(); };
+    window.addEventListener('resize', refit);
+    window.addEventListener('orientationchange', refit);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', refit);
+      window.visualViewport.addEventListener('scroll', refit);
+    }
+  })();
+
   function openSheet(opts) {
     closeSheet();
 
@@ -11987,10 +12058,20 @@
     back.addEventListener('click', function (e) { if (e.target === back) close(); });
     back.querySelector('[data-sheet-cancel]').addEventListener('click', close);
 
+    /* Fitted now and again once fonts and async content have landed. */
+    var settle = function () {
+      fitSheet(back);
+      setTimeout(function () { fitSheet(back); }, 250);
+    };
+    back.addEventListener('focusin', function () {
+      setTimeout(function () { fitSheet(back); keepFocusedClear(back); }, 350);
+    });
+
     var okBtn = back.querySelector('[data-sheet-ok]');
     if (!okBtn) {
       /* A pick-one sheet has no SAVE: choosing IS the action. */
       document.body.appendChild(back);
+      settle();
       return back;
     }
     okBtn.addEventListener('click', function () {
@@ -12019,6 +12100,7 @@
     });
 
     document.body.appendChild(back);
+    settle();
 
     /* THE LIVE WINDOW SENTENCE (5.0H.58, Phase 2). Every sheet that carries a
        pair of delivery-time boxes gets the same behaviour without each one
