@@ -1693,3 +1693,20 @@ h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
 /* Work confirmed (and the old CAN DRIVE): the one filled green on the sheet. It was referenced and
    never defined, so a confirmed driver looked exactly like one nobody had asked. */
 .pill--ok { background: #dcfce7; color: #166534; }
+
+/* ---- FR1: can each driver leave the barn with no signal? ----------------------------- */
+/* One row per driver: the facts wrap as words at any width and any text size (rem only;
+   a px size here re-breaks large text). The action is a sentence, never a button. */
+.card--phones { margin-top: 0.75rem; }
+.prow { padding: 0.625rem 0; border-top: 1px solid var(--line, #e4e7ec); min-width: 0; }
+.prow:first-of-type { border-top: 0; }
+.prow-facts { margin: 0; line-height: 1.5; font-size: 0.875rem; color: var(--muted, #5b6472);
+  overflow-wrap: anywhere; }
+.prow-who { display: block; font-size: 1rem; font-weight: 800; color: var(--ink, #111); }
+/* Each fact wraps as one piece, and only breaks inside itself when it is wider than the line. */
+.prow-f { display: inline-block; max-width: 100%; margin-right: 0.75rem; }
+.prow-nw { white-space: nowrap; }
+.prow--ready .prow-f { color: var(--ok, #1c7c43); }
+.prow-do { margin: 0.25rem 0 0; font-size: 0.9375rem; font-weight: 700; line-height: 1.4;
+  color: var(--brand, #b3122b); overflow-wrap: anywhere; }
+.prow-note { margin: 0.125rem 0 0; font-size: 0.8125rem; color: var(--muted, #5b6472); }

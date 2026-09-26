@@ -1129,6 +1129,42 @@
     '</section>';
   }
 
+  /* CAN EACH DRIVER LEAVE THE BARN WITH NO SIGNAL? (FR1)
+
+     On 2026-09-25 Lowell's route had never reached his phone and nobody could
+     see it; Conrad's phone said NOT READY and was fine. One row per driver on
+     an approved route, three short facts, and for anything not ready ONE
+     sentence Lyle can act on by texting. The judgement is the server's
+     (phoneStateForDriver); this only says it. No buttons: the fix is a text
+     from Lyle's own phone, and the screen's one primary action stays where
+     it is. */
+  function phoneRowsHtml(sat) {
+    var rows = (sat && sat.phone_readiness) || [];
+    if (!rows.length) return '';
+    var waiting = rows.filter(function (p) { return !p.ready; }).length;
+    return '<section class="card card--phones"><h2>Driver phones</h2>' +
+      '<p class="sub">' + (waiting
+        ? (waiting === 1 ? 'One phone is' : waiting + ' phones are') +
+          ' not ready to leave the barn with no signal.'
+        : 'Every phone can leave the barn with no signal.') + '</p>' +
+      rows.map(function (p) {
+        return '<div class="prow' + (p.ready ? ' prow--ready' : ' prow--not') + '"' +
+            ' data-driver-id="' + esc(p.driver_id || '') + '"' +
+            ' data-phone-state="' + esc(p.state || '') + '">' +
+            '<p class="prow-facts">' +
+              '<strong class="prow-who">' + esc(p.driver_name || 'Driver') + '</strong>' +
+              '<span class="prow-f">ROUTE: ' + esc(p.route_line || '') + '</span>' +
+              '<span class="prow-f">OFFLINE: ' + esc(p.offline_line || '') + '</span>' +
+              '<span class="prow-f">PHONE: ' + esc(p.phone_line || '') + '</span>' +
+            '</p>' +
+            (p.action ? '<p class="prow-do">' +
+              esc(p.action).replace(/Wi-Fi/g, '<span class="prow-nw">Wi-Fi</span>') + '</p>' : '') +
+            (p.note ? '<p class="prow-note">' + esc(p.note) + '</p>' : '') +
+          '</div>';
+      }).join('') +
+    '</section>';
+  }
+
   /* THE DIAGNOSTICS, BEHIND A TAP (5.0H.58, Phase 4).
 
      Three metric boxes, an estimate paragraph and a stage explanation stood
@@ -1789,7 +1825,7 @@
          screen that appears immediately and fills in one card beats a screen
          that waits for the optimizer. */
       el('stageBody').innerHTML = '<div id="preflightBody"></div>' +
-        saturdayStageHtml(sat) + driverRowsHtml(sat);
+        saturdayStageHtml(sat) + driverRowsHtml(sat) + phoneRowsHtml(sat);
       if (sat && sat.preflight_available && sat.date) {
         api('/operator/saturday-preflight?date=' + encodeURIComponent(sat.date))
           .then(function (r) {
