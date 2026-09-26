@@ -591,42 +591,40 @@ img, table, pre, textarea { max-width: 100%; }
   padding: 10px; margin: 12px 0; background: #fcfcfd;
 }
 .pkglines-head {
-  font: 700 11px/1.2 inherit; letter-spacing: .08em; color: var(--muted);
+  font-size: 0.6875rem; font-weight: 700; line-height: 1.2; letter-spacing: .08em; color: var(--muted);
   margin: 2px 2px 8px;
 }
 .pkgline {
   border-top: 1px solid var(--line); padding: 10px 0 8px;
 }
 .pkgline:first-of-type { border-top: 0; padding-top: 0; }
-.pkgline-top { display: flex; gap: 8px; align-items: flex-end; }
-.pkgline-pkg { flex: 1 1 auto; min-width: 0; margin: 0; }
-.pkgline-qty { flex: 0 0 86px; margin: 0; }
+/* A LINE WRAPS INSTEAD OF SQUEEZING (FR1). The bases are in rem, so large text
+   wraps the row exactly when the words stop fitting; a px breakpoint wrapped at
+   320px only and let 200% text crush the package name to a sliver. */
+.pkgline-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.pkgline-pkg { flex: 1 1 9rem; min-width: 0; margin: 0; }
+.pkgline-qty { flex: 1 1 4.5rem; min-width: 0; max-width: 100%; margin: 0; }
 .pkgline-x {
-  flex: 0 0 auto; min-height: 44px; min-width: 44px;
-  font: 700 11px/1 inherit; letter-spacing: .06em; padding: 0 10px;
+  flex: 1 0 auto; min-height: 46px; min-width: 44px; margin: 0;
+  font-size: 0.6875rem; font-weight: 700; line-height: 1; letter-spacing: .06em; padding: 0 10px;
 }
-.pkgline-sub { font: 500 13px/1.35 inherit; color: var(--muted); margin: 6px 2px 0; }
+.pkgline-sub { font-size: 0.8125rem; font-weight: 500; line-height: 1.35; color: var(--muted); margin: 6px 2px 0; }
 .pkgline-err {
-  font: 600 13px/1.35 inherit; color: #b00020; margin: 6px 2px 0;
+  font-size: 0.8125rem; font-weight: 600; line-height: 1.35; color: #b00020; margin: 6px 2px 0;
   background: #fdecef; border-left: 3px solid #b00020; padding: 6px 8px; border-radius: 0 6px 6px 0;
 }
 .pkgline-add { width: 100%; min-height: 48px; margin-top: 10px; letter-spacing: .06em; }
 .pkgtotals { margin-top: 12px; border-top: 2px solid var(--line); padding-top: 10px; }
 .pkgtotal-row {
-  display: flex; justify-content: space-between; gap: 12px;
-  font: 500 14px/1.5 inherit; padding: 2px 2px;
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px;
+  font-size: 0.875rem; font-weight: 500; line-height: 1.5; padding: 2px 2px;
 }
+.pkgtotal-row > * { min-width: 0; overflow-wrap: anywhere; }
+.pkgtotal-row > strong { margin-left: auto; }
 .pkgtotal-row--adj { color: var(--muted); }
 .pkgtotal-row--due {
-  font: 800 18px/1.4 inherit; border-top: 1px solid var(--line);
+  font-size: 1.125rem; font-weight: 800; line-height: 1.4; border-top: 1px solid var(--line);
   margin-top: 6px; padding-top: 8px;
-}
-@media (max-width: 360px) {
-  /* On the narrowest phones the three controls stop fitting side by side
-     before the tap targets do, so the row wraps instead of shrinking them. */
-  .pkgline-top { flex-wrap: wrap; }
-  .pkgline-qty { flex: 1 1 90px; }
-  .pkgline-x { flex: 1 1 100%; }
 }
 
 /* ---------- ELIGIBILITY BOARD (5.0H.11) -----------------------------------
@@ -1348,6 +1346,67 @@ h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
   scroll-margin-bottom: calc(7rem + var(--safe-bottom, 0px));
   scroll-margin-top: 5rem;
 }
+
+/* ---- 10. A SHEET ON A PHONE IS ONE SCROLLING COLUMN (FR1, 2026-09-25) ----
+   Field report: editing an order's packages on a phone moved sideways, would
+   not scroll cleanly to the ends, felt trapped, and the fixed buttons sat on
+   the fields. Measured at 320-430px and 200% text, the causes were:
+
+   - The page behind was never locked, so a drag that ended on the dimmed area
+     (or ran past the sheet's end) scrolled ORDERS underneath instead.
+   - The action bar was always sticky and, below 460px, stacked two full-width
+     buttons: 113px of a 568px screen at normal text, 160px at 200%, and more
+     than half of what the keyboard leaves. Worse, the scroll margins that were
+     meant to keep a field above it sat on the LABELS, while focus and
+     scrollIntoView scroll the INPUT, so a focused field came to rest under SAVE.
+   - The sheet scrolled in both axes, so one over-wide row (a total at 200%)
+     let the whole sheet pan sideways.
+
+   The fix: the sheet is the only scroller and only vertically; the page is
+   locked while it is open (html.sheet-lock, set by script); the bar is sticky
+   only when it is small next to the sheet, and otherwise flows after the last
+   field; the scroll container's own scroll-padding reserves the bar's real,
+   measured height so every scroll-to-field lands above it; the backdrop is
+   sized to the VISUAL viewport, so the iOS keyboard shrinks the sheet instead
+   of sliding it under the keys. Widths are fixed at the source (min-width: 0,
+   wrapping rows), not hidden: the suite checks no box crosses the sheet edge. */
+html.sheet-lock, html.sheet-lock body { overflow: hidden; }
+.sheet-backdrop { overscroll-behavior: contain; }
+.sheet {
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y pinch-zoom;
+  max-height: calc(var(--sheet-vvh, 100vh) - var(--safe-top) - var(--safe-bottom) - 24px);
+  scroll-padding-top: 0.75rem;
+  scroll-padding-bottom: calc(var(--sheet-bar-h, 0px) + 0.75rem);
+}
+@supports (height: 100dvh) {
+  .sheet { max-height: calc(var(--sheet-vvh, 100dvh) - var(--safe-top) - var(--safe-bottom) - 24px); }
+}
+.sheet .field, .sheet .fieldmsg, .sheet .twin, .sheet label, .sheet .pkgline {
+  scroll-margin-top: 0.5rem; scroll-margin-bottom: 0.5rem;
+}
+#sheetBody, #sheetBody > *, .sheet .row > .field, .sheet .twin-row > .field { min-width: 0; max-width: 100%; }
+.sheet .row > .field { flex: 1 1 10rem; }
+/* `.sheet .field` gives every label a bottom margin; inside a package line it
+   pushed the select and quantity up off the REMOVE button's baseline. */
+.sheet .pkgline-top > .field { margin: 0; }
+.sheet input, .sheet select, .sheet textarea { max-width: 100%; min-width: 0; }
+/* iOS draws date and time inputs at an intrinsic width that ignores width:100%
+   unless the native appearance is dropped; that alone can push a sheet sideways. */
+.sheet input[type="date"], .sheet input[type="time"] {
+  -webkit-appearance: none; appearance: none; display: block; text-align: left;
+}
+.sheet input::-webkit-date-and-time-value { text-align: left; }
+.sheet h2, .sheet .sub, .sheet .note-inline, .sheet strong { overflow-wrap: anywhere; }
+/* Side by side when both words fit, wrapped when they do not. SAVE takes more. */
+.sheet .sheet-actions { flex-wrap: wrap; }
+.sheet .sheet-actions > .btn { flex: 1 1 8rem; min-width: 0; margin: 0; }
+.sheet .sheet-actions > [data-sheet-ok] { flex-grow: 2; }
+/* Too tall to pin: the bar goes after the last field, reached by scrolling. */
+.sheet.sheet--flow .sheet-actions { position: static; box-shadow: none; border-top: 0; }
 
 /* The display-info block: a fixed-width read of numbers, which is the one
    place monospace earns its keep. It wraps rather than scrolling sideways. */
