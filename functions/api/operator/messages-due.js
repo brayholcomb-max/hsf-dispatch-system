@@ -245,42 +245,6 @@ export const onRequestPost = handler(async (context) => {
     }
   }
 
-  let sentWindow = null;
-  if (isPromise && promiseStopId) {
-    sentWindow = sentWindowToStore({
-      bodyText: handled ? body.note : body.body_text,
-      confirmedStart: body.range_start_min, confirmedEnd: body.range_end_min,
-      confirmed: body.range_confirmed === true
-    });
-    if (!sentWindow.source && !handled) {
-      return badRequest(sentWindow.ambiguous
-        ? 'The text gives more than one time window. Say which window you gave them.'
-        : 'The text has no time window HSF can read. Say which window you gave them.',
-        { window_needed: true, windows: sentWindow.windows || null });
-    }
-
-    /* NOT BEFORE THE APPROVAL, NOT BEFORE WHAT THEY WERE ALREADY TOLD. A backdated update that
-       claimed to precede the message it updates would sort under it, and the older window would
-       read as the current promise. */
-    if (sentAt) {
-      const floor = await db.prepare(
-        `SELECT r.approved_at,
-                (SELECT MAX(m.sent_at) FROM customer_message_snapshots m
-                  WHERE m.route_stop_id = s.id) AS last_told_at
-           FROM route_stops s JOIN routes r ON r.id = s.route_id WHERE s.id = ?`
-      ).bind(promiseStopId).first().catch(() => null);
-      if (floor && floor.approved_at && Date.parse(sentAt) < Date.parse(floor.approved_at)) {
-        return badRequest('That time is before this route was approved. Say when the text actually went.',
-          { occurred_at_invalid: true });
-      }
-      if (type === DAY_BEFORE_UPDATE_SENT && floor && floor.last_told_at &&
-          Date.parse(sentAt) <= Date.parse(floor.last_told_at)) {
-        return badRequest('That time is before the last message this customer was sent. ' +
-          'An update goes after what it updates.', { occurred_at_invalid: true });
-      }
-    }
-  }
-
   /* Day-before updates keep the per-day rule, which is right for them: a
      delivery moved to next Saturday genuinely needs another one. */
   /* AN UPDATE IS IDEMPOTENT AGAINST WHAT THE CUSTOMER ALREADY BELIEVES
@@ -339,6 +303,44 @@ export const onRequestPost = handler(async (context) => {
     return [w.startIso, w.endIso]; })()).first();
   if (already) {
     return ok({ recorded: false, already: true, communication_id: already.id, type });
+  }
+
+  /* THE WINDOW IS DECIDED LAST, after every "already told / already recorded" answer above, so a
+     double tap is still reported as a duplicate rather than asked for a window. */
+  let sentWindow = null;
+  if (isPromise && promiseStopId) {
+    sentWindow = sentWindowToStore({
+      bodyText: handled ? body.note : body.body_text,
+      confirmedStart: body.range_start_min, confirmedEnd: body.range_end_min,
+      confirmed: body.range_confirmed === true
+    });
+    if (!sentWindow.source && !handled) {
+      return badRequest(sentWindow.ambiguous
+        ? 'The text gives more than one time window. Say which window you gave them.'
+        : 'The text has no time window HSF can read. Say which window you gave them.',
+        { window_needed: true, windows: sentWindow.windows || null });
+    }
+
+    /* NOT BEFORE THE APPROVAL, NOT BEFORE WHAT THEY WERE ALREADY TOLD. A backdated update that
+       claimed to precede the message it updates would sort under it, and the older window would
+       read as the current promise. */
+    if (sentAt) {
+      const floor = await db.prepare(
+        `SELECT r.approved_at,
+                (SELECT MAX(m.sent_at) FROM customer_message_snapshots m
+                  WHERE m.route_stop_id = s.id) AS last_told_at
+           FROM route_stops s JOIN routes r ON r.id = s.route_id WHERE s.id = ?`
+      ).bind(promiseStopId).first().catch(() => null);
+      if (floor && floor.approved_at && Date.parse(sentAt) < Date.parse(floor.approved_at)) {
+        return badRequest('That time is before this route was approved. Say when the text actually went.',
+          { occurred_at_invalid: true });
+      }
+      if (type === DAY_BEFORE_UPDATE_SENT && floor && floor.last_told_at &&
+          Date.parse(sentAt) <= Date.parse(floor.last_told_at)) {
+        return badRequest('That time is before the last message this customer was sent. ' +
+          'An update goes after what it updates.', { occurred_at_invalid: true });
+      }
+    }
   }
 
   const rec = await recordCommunication(db, {

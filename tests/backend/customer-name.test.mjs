@@ -241,5 +241,30 @@ console.log('\n== 5. the window in the text actually sent ==');
   eq('a backwards confirmed window is refused', backwards.source, null);
 }
 
+console.log('\n== 6. the Operator sheet previews the same window the server will store ==');
+{
+  /* The sheet's msgSentWindow is a preview; the server re-reads the words and wins. They must
+     still agree, or Lyle would be shown one window and HSF would record another. */
+  const src = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
+  const start = src.indexOf('function msgSentWindow(text)');
+  const end = src.indexOf('\n  }\n', start);
+  ok('the sheet has its preview reader', start !== -1 && end !== -1);
+  const box = { };
+  vm.createContext(box);
+  vm.runInContext(src.slice(start, end + 4) + '\nthis.msgSentWindow = msgSentWindow;', box);
+  const samples = [
+    dayBeforeRouteText({ customerName: NICO, ...route }),
+    'between 7:30 AM and 3:00 PM', 'between 8 and 2 PM', 'from 9am to noon', 'arriving 1-3 pm',
+    'Lowell will text you tomorrow.', 'We will bring 2 to 3 bundles.', 'Call 770-555-1234.',
+    'between 8:00 AM and 2:00 PM, or between 1:00 PM and 4:00 PM',
+    dayBeforeUpdateText({ customerName: NICO, ...route, rangeStart: 600, rangeEnd: 690 })
+  ];
+  for (const t of samples) {
+    const a = parseSentWindow(t), b = box.msgSentWindow(t);
+    const norm = (w) => w === null ? 'none' : (w.ambiguous ? 'ambiguous' : w.start + '-' + w.end);
+    eq('  ' + JSON.stringify(t.slice(0, 40)), norm(b), norm(a));
+  }
+}
+
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);
 process.exit(failures ? 1 : 0);

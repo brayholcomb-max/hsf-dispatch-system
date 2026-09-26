@@ -11660,7 +11660,8 @@
             '<div id="msgWinAsk" hidden>' +
               '<p class="note-inline note-inline--warn"><strong>WHICH WINDOW DID YOU GIVE THEM?</strong><br>' +
                 'The text has no time window HSF can read. HSF records the one you enter here.</p>' +
-              '<div class="ackto">' +
+              /* Not an .ackto block: those are the facts above, and a layout check reads them. */
+              '<div class="msgwin-times" style="display:flex;flex-wrap:wrap;gap:0.75rem">' +
                 '<div><label class="sub" for="msgWinStart">From</label><br>' +
                   '<input type="time" id="msgWinStart"></div>' +
                 '<div><label class="sub" for="msgWinEnd">To</label><br>' +
