@@ -504,7 +504,7 @@ export function judgeDevice({ route, device = null, receipt = null, now = Date.n
 function actionFor(state, why, first) {
   if (state === 'READY') return null;
   if (why === 'NO_DEVICE' || why === 'NOT_PAIRED') {
-    return 'Ask ' + first + ' to open HSF on Wi-Fi and pick his name.';
+    return 'Ask ' + first + ' to open HSF on Wi-Fi and pick their name.';
   }
   if (state === 'ROUTE_STALE') return 'Ask ' + first + ' to open HSF on Wi-Fi so the new route loads.';
   if (state === 'UPDATE_REQUIRED') {

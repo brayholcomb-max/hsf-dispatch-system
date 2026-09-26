@@ -220,7 +220,7 @@ console.log('\n== FR1: can this driver leave the barn with no signal? ==');
   const nobody = judge([], []);
   eq('a driver with no phone at all is NEEDS_PHONE', nobody.state, 'NEEDS_PHONE');
   eq('  and the phone line says so', nobody.phone_line, 'Not paired');
-  ok('  and the action is to pick his name', /pick his name/.test(nobody.action), nobody.action);
+  ok('  and the action is to pick their name', /pick their name/.test(nobody.action), nobody.action);
 
   /* No receipt, but the phone HAS talked to the server since the route was sent. */
   const quiet = judge([dev('dev_q', '2026-09-25T23:00:00.000Z')], []);
