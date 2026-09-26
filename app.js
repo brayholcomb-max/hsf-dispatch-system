@@ -3482,6 +3482,30 @@
     var systemRowFor = function (item, live) {
       var check = sysChecks ? sysChecks[item.key] : null;
       var confirmed = (live.state || 'PENDING') === 'CONFIRMED';
+      /* STILL ASKING is not an answer: draw it as "checking" (or the tick already recorded). */
+      if (check && check.pending) check = null;
+      /* SYSTEM TRUTH WHEN IT CAN BE VERIFIED, A PERSON WHEN IT CANNOT (FR1 review). With no
+         signal or no usable answer from HSF the phone cannot compare the load list, so the driver
+         checks the truck against the LOAD screen and says so, instead of meeting a dead end.
+         Only ever offered when the check itself says it cannot verify. */
+      if (check && check.human && item.key === 'LOAD_CHECKED') {
+        if (confirmed) {
+          return '<div class="card" data-system-item="' + esc(item.key) + '" data-system-ok="1" style="margin-bottom:8px">' +
+            '<div class="card-head"><h3>\u2713 LOAD CHECKED</h3>' +
+              '<span class="pill pill--ok">Confirmed</span></div>' +
+            '<p class="small muted mb0">You checked the truck against the LOAD screen.</p></div>';
+        }
+        return '<div class="card" data-system-item="' + esc(item.key) + '" data-system-human="1" style="margin-bottom:8px">' +
+          '<div class="card-head"><h3>' + esc(item.label) + '</h3></div>' +
+          '<p class="small mb0"><strong>' + esc(check.says) + '</strong></p>' +
+          '<p class="small muted mb0">' + esc(check.fix) + '</p>' +
+          '<div class="rowcard-actions">' +
+            btn('I HAVE IT', 'rdy-confirm', 'btn--primary btn--sm',
+              { item: item.key, date: date, route: routeId }) +
+            btn('PROBLEM', 'rdy-problem', 'btn--ghost btn--sm',
+              { item: item.key, date: date, route: routeId }) +
+          '</div></div>';
+      }
       /* The current check wins when there is one: a route that changed since
          this morning's tick is not still downloaded. */
       var ok = check ? !!check.ok : confirmed;
