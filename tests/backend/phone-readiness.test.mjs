@@ -40,11 +40,203 @@ async function req(path, { method = 'GET', body = null, token = OP } = {}) {
   return { status: res.status, data };
 }
 
+/* PURE, SO IT RUNS WITHOUT A SERVER (FR1 review): these cases decide what Lyle reads on
+   Friday night, and a machine with no dev server should still prove them. */
+console.log('\n== FR1: can this driver leave the barn with no signal? ==');
+{
+  /* THE EVENING THIS WAS BUILT FOR (2026-09-25). Pure functions, fixed clock:
+     every state is derived from the same receipt shapes the phones send. */
+  const pr = await import('../../functions/_lib/phone-readiness.mjs');
+  const APPROVED = '2026-09-25T22:00:00.000Z';          // 6:00 PM Friday, Georgia
+  const NOW = Date.parse('2026-09-26T00:30:00.000Z');    // 8:30 PM Friday
+  const GEN = 'hsf-driver-v46';
+  const route = { driver_id: 'drv_l', driver_name: 'Lowell Test', route_id: 'rte_l',
+    route_version: 2, approved_at: APPROVED, updated_at: APPROVED };
+  const dev = (id, seen, created = '2026-09-22T18:00:00.000Z') =>
+    ({ id, driver_id: 'drv_l', active: 1, created_at: created, last_seen_at: seen });
+  const good = (over = {}) => ({ driver_id: 'drv_l', device_id: 'dev_a',
+    checked_at: '2026-09-25T23:35:00.000Z', verdict: 'READY', reason_codes: '[]',
+    cache_generation: GEN, sw_controlling: 1, cache_complete: 1, storage_persisted: 0,
+    storage_probe: 1, queue_probe: 1, queue_corrupt: 0,
+    route_id: 'rte_l', route_version: 2, local_route_id: 'rte_l', local_route_version: 2,
+    stop_count_server: 2, stop_count_local: 2, ...over });
+  const judge = (devices, receipts, gen = GEN) =>
+    pr.phoneStateForDriver({ route, devices, receipts, now: NOW, currentGeneration: gen });
+
+  /* LOWELL: paired Tuesday, last seen Tuesday, never reported. */
+  const lowell = judge([dev('dev_l', '2026-09-22T18:41:00.000Z')], []);
+  eq('a phone never opened since pairing is NEEDS_PHONE', lowell.state, 'NEEDS_PHONE');
+  eq('  its route is not downloaded', lowell.route_line, 'Not downloaded');
+  eq('  and it is not ready offline', lowell.offline_line, 'Needs phone');
+  ok('  the phone line says when it was last seen, in Georgia time',
+     /^Last seen Tue 2:41 PM$/.test(lowell.phone_line), lowell.phone_line);
+  eq('  with one action in plain words', lowell.action, 'Ask Lowell to open HSF on Wi-Fi.');
+  ok('  and no machinery words', !/service|worker|cache|generation/i.test(
+     [lowell.action, lowell.route_line, lowell.offline_line, lowell.phone_line].join(' ')));
+  eq('  it is not called ready', lowell.ready, false);
+
+  /* No phone at all. */
+  const nobody = judge([], []);
+  eq('a driver with no phone at all is NEEDS_PHONE', nobody.state, 'NEEDS_PHONE');
+  eq('  and the phone line says so', nobody.phone_line, 'Not paired');
+  ok('  and the action is to pick their name', /pick their name/.test(nobody.action), nobody.action);
+
+  /* No receipt, but the phone HAS talked to the server since the route was sent. */
+  const quiet = judge([dev('dev_q', '2026-09-25T23:00:00.000Z')], []);
+  eq('a phone seen since approval but never checked is UNKNOWN, not READY', quiet.state, 'UNKNOWN');
+
+  /* A READY receipt from before the route was approved is about something else. */
+  const before = judge([dev('dev_a', '2026-09-25T20:00:00.000Z')],
+    [good({ checked_at: '2026-09-25T20:00:00.000Z', local_route_version: 1 })]);
+  eq('a READY from before the route changed is NEEDS_PHONE', before.state, 'NEEDS_PHONE');
+
+  /* A receipt older than two days is history. */
+  const old = pr.phoneStateForDriver({ route: { ...route, approved_at: '2026-09-20T12:00:00.000Z' },
+    devices: [dev('dev_a', '2026-09-21T12:00:00.000Z')],
+    receipts: [good({ checked_at: '2026-09-21T12:00:00.000Z' })], now: NOW, currentGeneration: GEN });
+  eq('a READY receipt four days old is not evidence', old.state, 'NEEDS_PHONE');
+
+  /* Holds an older version of the route. */
+  const stale = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')],
+    [good({ local_route_version: 1, reason_codes: '["ROUTE_VERSION_STALE"]', verdict: 'NOT_READY' })]);
+  eq('an older route version is ROUTE_STALE', stale.state, 'ROUTE_STALE');
+  eq('  said as out of date', stale.route_line, 'Out of date');
+  ok('  the action is to load the new route', /new route/.test(stale.action), stale.action);
+
+  const stops = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')],
+    [good({ stop_count_local: 1, reason_codes: '["STOP_COUNT_MISMATCH"]', verdict: 'NOT_READY' })]);
+  eq('a different number of stops is ROUTE_STALE', stops.state, 'ROUTE_STALE');
+
+  /* An older app. */
+  const oldApp = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')], [good({ cache_generation: 'hsf-driver-v45' })]);
+  eq('an older app generation is UPDATE_REQUIRED', oldApp.state, 'UPDATE_REQUIRED');
+  eq('  said as needing an update', oldApp.offline_line, 'Needs update');
+  const unknownGen = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')],
+    [good({ cache_generation: 'hsf-driver-v45' })], null);
+  eq('  but when the deployed app is unknown, nothing is called old', unknownGen.state, 'READY');
+
+  /* The current app not whole. */
+  const packet = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')],
+    [good({ cache_complete: 0, verdict: 'NOT_READY', reason_codes: '["CACHE_INCOMPLETE"]' })]);
+  eq('an incomplete current app is OFFLINE_PACKET_INCOMPLETE', packet.state, 'OFFLINE_PACKET_INCOMPLETE');
+  const nosw = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')],
+    [good({ sw_controlling: 0, verdict: 'NOT_READY', reason_codes: '["NO_SERVICE_WORKER"]' })]);
+  eq('  so is an app that would not start offline', nosw.state, 'OFFLINE_PACKET_INCOMPLETE');
+  const full = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')],
+    [good({ storage_probe: 0, verdict: 'NOT_READY', reason_codes: '["STORAGE_PROBE_FAILED"]' })]);
+  eq('  and a phone that cannot save anything', full.state, 'OFFLINE_PACKET_INCOMPLETE');
+  ok('    which is Bray’s, not a text to the driver', /Tell Bray/.test(full.action), full.action);
+
+  /* CONRAD'S HOME-SCREEN APP: whole, current, controlling; only complaint MIXED. */
+  const mixed = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')],
+    [good({ verdict: 'NOT_READY', reason_codes: '["MIXED_GENERATION"]' })]);
+  eq('MIXED_GENERATION alone, with the current app whole, is READY', mixed.state, 'READY');
+  eq('  route current', mixed.route_line, 'Current ✓');
+  eq('  offline ready', mixed.offline_line, 'Ready ✓');
+  eq('  checked at the business time', mixed.phone_line, 'Checked 7:35 PM');
+  eq('  and nothing to do', mixed.action, null);
+  eq('  MIXED is harmless only beside a whole current app',
+     pr.mixedGenerationIsHarmless({ cache_complete: 0, sw_controlling: 1 }), false);
+
+  /* CONRAD'S EVENING: the home-screen app ready and the one he used last; an
+     old Safari tab, used earlier, stale. On an iPhone those are two devices with
+     separate storage. */
+  const two = judge(
+    [dev('dev_a', '2026-09-25T23:50:00.000Z'), dev('dev_tab', '2026-09-25T23:35:00.000Z')],
+    [good({ checked_at: '2026-09-25T23:50:00.000Z', verdict: 'NOT_READY', reason_codes: '["MIXED_GENERATION"]' }),
+     good({ device_id: 'dev_tab', checked_at: '2026-09-25T23:35:00.000Z', cache_generation: 'hsf-driver-v45',
+       local_route_version: 1, verdict: 'NOT_READY', reason_codes: '["ROUTE_VERSION_STALE"]' })]);
+  eq('two phones, the one used last ready: the driver is READY', two.state, 'READY');
+  eq('  decided by the phone he used last', two.device_id, 'dev_a');
+  eq('  with one short note about the other', two.note, 'Old HSF tab open');
+  eq('  and nothing to do', two.action, null);
+
+  /* THE REVERSE (FR1 review). The copy he used last does NOT hold the route; an
+     older copy does. "Best device wins" called this READY, and at the barn the
+     icon he taps opens the empty one. */
+  const reverse = judge(
+    [dev('dev_a', '2026-09-25T23:35:00.000Z'), dev('dev_tab', '2026-09-25T23:50:00.000Z')],
+    [good({ verdict: 'NOT_READY', reason_codes: '["MIXED_GENERATION"]' }),
+     good({ device_id: 'dev_tab', checked_at: '2026-09-25T23:50:00.000Z', cache_generation: 'hsf-driver-v45',
+       local_route_version: 1, verdict: 'NOT_READY', reason_codes: '["ROUTE_VERSION_STALE"]' })]);
+  eq('the phone used last is not ready while an older copy is: NOT READY', reverse.ready, false);
+  eq('  judged by the phone he used last', reverse.device_id, 'dev_tab');
+  eq('  in that phone\'s state', reverse.state, 'ROUTE_STALE');
+  eq('  with the action that names the fix', reverse.action,
+     'Ask Lowell to open HSF from the home screen on Wi-Fi.');
+  eq('  and the other copy kept as a warning', reverse.note, 'Ready only in an older HSF copy');
+
+  /* A copy he used last that has only been SEEN (no report yet) is still the one he uses. */
+  const seenOnly = judge(
+    [dev('dev_a', '2026-09-25T23:35:00.000Z'), dev('dev_new', '2026-09-26T00:10:00.000Z')],
+    [good({ verdict: 'READY' })]);
+  eq('a newer copy that has not reported is not called READY on the older one\'s word',
+     seenOnly.ready, false);
+  eq('  its state is honest about not knowing', seenOnly.state, 'UNKNOWN');
+  ok('  and the action is the home screen', /from the home screen/.test(seenOnly.action), seenOnly.action);
+
+  /* No phone active recently: the closest-to-ready one still answers, as before. */
+  const dusty = pr.phoneStateForDriver({ route: { ...route, approved_at: '2026-09-20T12:00:00.000Z' },
+    devices: [dev('dev_a', '2026-09-21T12:00:00.000Z'), dev('dev_b', '2026-09-21T13:00:00.000Z')],
+    receipts: [], now: NOW, currentGeneration: GEN });
+  eq('with no recent phone the old rule still decides', dusty.state, 'NEEDS_PHONE');
+
+  /* A revoked phone's word does not count: only active devices are passed in,
+     and a READY receipt from a device not in the list is not evidence. */
+  const revoked = judge([dev('dev_new', '2026-09-22T18:00:00.000Z')],
+    [good({ device_id: 'dev_gone' })]);
+  eq('a receipt from a phone that is not an active device is not evidence', revoked.state, 'NEEDS_PHONE');
+
+  /* The phone could not examine itself. */
+  const unsure = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')], [good({ verdict: 'UNKNOWN' })]);
+  eq('a phone that could not examine itself is UNKNOWN', unsure.state, 'UNKNOWN');
+
+  /* Every non-ready state carries exactly one action; READY carries none. */
+  for (const j of [lowell, nobody, quiet, before, stale, oldApp, packet, full, unsure]) {
+    ok('  ' + j.state + ' has one action sentence',
+       typeof j.action === 'string' && j.action.length > 10 && !/—/.test(j.action), j.action);
+  }
+  eq('the states are the six named ones', Object.keys(pr.PHONE_STATES).sort().join(','),
+     'NEEDS_PHONE,OFFLINE_PACKET_INCOMPLETE,READY,ROUTE_STALE,UNKNOWN,UPDATE_REQUIRED');
+
+  /* THE CARDS AGREE WITH THE ROW. Conrad's best phone is ready, so TODAY
+     raises nothing for him even though the stale tab reported last. */
+  const fake = (devices, receipts) => ({ prepare(sql) { return { bind() { return this; },
+    async all() {
+      if (/FROM routes/.test(sql)) return { results: [{ ...route, stop_count: 2 }] };
+      if (/FROM driver_devices/.test(sql) && !/device_readiness/.test(sql)) return { results: devices };
+      if (/FROM device_readiness/.test(sql)) return { results: receipts };
+      throw new Error('unexpected ' + sql.slice(0, 40));
+    }, async first() { throw new Error('unexpected ' + sql.slice(0, 40)); } }; } });
+  const conradCards = await pr.phonesNotReady(fake(
+    [dev('dev_a', '2026-09-25T23:50:00.000Z'), dev('dev_tab', '2026-09-25T23:35:00.000Z')],
+    [good({ checked_at: '2026-09-25T23:50:00.000Z', verdict: 'NOT_READY', reason_codes: '["MIXED_GENERATION"]' }),
+     good({ device_id: 'dev_tab', checked_at: '2026-09-25T23:35:00.000Z', cache_generation: 'hsf-driver-v45',
+       local_route_version: 1, verdict: 'NOT_READY', reason_codes: '["ROUTE_VERSION_STALE"]' })]),
+    { date: '2026-09-26', now: NOW });
+  eq('a driver whose phone used last is ready gets no card', conradCards.length, 0, conradCards.map((c) => c.headline));
+  const reverseCards = await pr.phonesNotReady(fake(
+    [dev('dev_a', '2026-09-25T23:35:00.000Z'), dev('dev_tab', '2026-09-25T23:50:00.000Z')],
+    [good({ verdict: 'NOT_READY', reason_codes: '["MIXED_GENERATION"]' }),
+     good({ device_id: 'dev_tab', checked_at: '2026-09-25T23:50:00.000Z', cache_generation: 'hsf-driver-v45',
+       local_route_version: 1, verdict: 'NOT_READY', reason_codes: '["ROUTE_VERSION_STALE"]' })]),
+    { date: '2026-09-26', now: NOW });
+  eq('  and one whose phone used last is stale gets one, as the row says', reverseCards.length, 1,
+     reverseCards.map((c) => c.headline));
+  const mixedOnly = await pr.phonesNotReady(fake([dev('dev_a', '2026-09-25T23:35:00.000Z')],
+    [good({ verdict: 'NOT_READY', reason_codes: '["MIXED_GENERATION"]' })]), { date: '2026-09-26', now: NOW });
+  eq('  and MIXED alone beside a whole app raises no card', mixedOnly.length, 0, mixedOnly.map((c) => c.headline));
+  const mixedBroken = await pr.phonesNotReady(fake([dev('dev_a', '2026-09-25T23:35:00.000Z')],
+    [good({ verdict: 'NOT_READY', cache_complete: 0, reason_codes: '["MIXED_GENERATION","CACHE_INCOMPLETE"]' })]),
+    { date: '2026-09-26', now: NOW });
+  eq('  but MIXED beside an incomplete app still does', mixedBroken.length, 1);
+}
+
 const health = await fetch(API + '/api/health').then((r) => r.status).catch(() => 0);
 if (health !== 200) {
   console.log('\nNOT RUN — no dev server on ' + API);
-  console.log('\nPASSED 0   FAILED 0   NOT RUN 1');
-  process.exit(0);
+  console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 1');
+  process.exit(failures ? 1 : 0);
 }
 
 const [DAY] = await emptyDays((p) => req(p).then((r) => r.data), { seed: 6301, count: 1 });
@@ -181,155 +373,6 @@ console.log('\n== a phone that has never reported gets a grace period, then a wa
   const unscheduled = await phonesNotReady(fakeDb([], null),
     { date: '2026-09-12', now: hours(99) });
   eq('an unscheduled driver is never warned about', unscheduled.length, 0);
-}
-
-console.log('\n== FR1: can this driver leave the barn with no signal? ==');
-{
-  /* THE EVENING THIS WAS BUILT FOR (2026-09-25). Pure functions, fixed clock:
-     every state is derived from the same receipt shapes the phones send. */
-  const pr = await import('../../functions/_lib/phone-readiness.mjs');
-  const APPROVED = '2026-09-25T22:00:00.000Z';          // 6:00 PM Friday, Georgia
-  const NOW = Date.parse('2026-09-26T00:30:00.000Z');    // 8:30 PM Friday
-  const GEN = 'hsf-driver-v46';
-  const route = { driver_id: 'drv_l', driver_name: 'Lowell Test', route_id: 'rte_l',
-    route_version: 2, approved_at: APPROVED, updated_at: APPROVED };
-  const dev = (id, seen, created = '2026-09-22T18:00:00.000Z') =>
-    ({ id, driver_id: 'drv_l', active: 1, created_at: created, last_seen_at: seen });
-  const good = (over = {}) => ({ driver_id: 'drv_l', device_id: 'dev_a',
-    checked_at: '2026-09-25T23:35:00.000Z', verdict: 'READY', reason_codes: '[]',
-    cache_generation: GEN, sw_controlling: 1, cache_complete: 1, storage_persisted: 0,
-    storage_probe: 1, queue_probe: 1, queue_corrupt: 0,
-    route_id: 'rte_l', route_version: 2, local_route_id: 'rte_l', local_route_version: 2,
-    stop_count_server: 2, stop_count_local: 2, ...over });
-  const judge = (devices, receipts, gen = GEN) =>
-    pr.phoneStateForDriver({ route, devices, receipts, now: NOW, currentGeneration: gen });
-
-  /* LOWELL: paired Tuesday, last seen Tuesday, never reported. */
-  const lowell = judge([dev('dev_l', '2026-09-22T18:41:00.000Z')], []);
-  eq('a phone never opened since pairing is NEEDS_PHONE', lowell.state, 'NEEDS_PHONE');
-  eq('  its route is not downloaded', lowell.route_line, 'Not downloaded');
-  eq('  and it is not ready offline', lowell.offline_line, 'Needs phone');
-  ok('  the phone line says when it was last seen, in Georgia time',
-     /^Last seen Tue 2:41 PM$/.test(lowell.phone_line), lowell.phone_line);
-  eq('  with one action in plain words', lowell.action, 'Ask Lowell to open HSF on Wi-Fi.');
-  ok('  and no machinery words', !/service|worker|cache|generation/i.test(
-     [lowell.action, lowell.route_line, lowell.offline_line, lowell.phone_line].join(' ')));
-  eq('  it is not called ready', lowell.ready, false);
-
-  /* No phone at all. */
-  const nobody = judge([], []);
-  eq('a driver with no phone at all is NEEDS_PHONE', nobody.state, 'NEEDS_PHONE');
-  eq('  and the phone line says so', nobody.phone_line, 'Not paired');
-  ok('  and the action is to pick their name', /pick their name/.test(nobody.action), nobody.action);
-
-  /* No receipt, but the phone HAS talked to the server since the route was sent. */
-  const quiet = judge([dev('dev_q', '2026-09-25T23:00:00.000Z')], []);
-  eq('a phone seen since approval but never checked is UNKNOWN, not READY', quiet.state, 'UNKNOWN');
-
-  /* A READY receipt from before the route was approved is about something else. */
-  const before = judge([dev('dev_a', '2026-09-25T20:00:00.000Z')],
-    [good({ checked_at: '2026-09-25T20:00:00.000Z', local_route_version: 1 })]);
-  eq('a READY from before the route changed is NEEDS_PHONE', before.state, 'NEEDS_PHONE');
-
-  /* A receipt older than two days is history. */
-  const old = pr.phoneStateForDriver({ route: { ...route, approved_at: '2026-09-20T12:00:00.000Z' },
-    devices: [dev('dev_a', '2026-09-21T12:00:00.000Z')],
-    receipts: [good({ checked_at: '2026-09-21T12:00:00.000Z' })], now: NOW, currentGeneration: GEN });
-  eq('a READY receipt four days old is not evidence', old.state, 'NEEDS_PHONE');
-
-  /* Holds an older version of the route. */
-  const stale = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')],
-    [good({ local_route_version: 1, reason_codes: '["ROUTE_VERSION_STALE"]', verdict: 'NOT_READY' })]);
-  eq('an older route version is ROUTE_STALE', stale.state, 'ROUTE_STALE');
-  eq('  said as out of date', stale.route_line, 'Out of date');
-  ok('  the action is to load the new route', /new route/.test(stale.action), stale.action);
-
-  const stops = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')],
-    [good({ stop_count_local: 1, reason_codes: '["STOP_COUNT_MISMATCH"]', verdict: 'NOT_READY' })]);
-  eq('a different number of stops is ROUTE_STALE', stops.state, 'ROUTE_STALE');
-
-  /* An older app. */
-  const oldApp = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')], [good({ cache_generation: 'hsf-driver-v45' })]);
-  eq('an older app generation is UPDATE_REQUIRED', oldApp.state, 'UPDATE_REQUIRED');
-  eq('  said as needing an update', oldApp.offline_line, 'Needs update');
-  const unknownGen = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')],
-    [good({ cache_generation: 'hsf-driver-v45' })], null);
-  eq('  but when the deployed app is unknown, nothing is called old', unknownGen.state, 'READY');
-
-  /* The current app not whole. */
-  const packet = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')],
-    [good({ cache_complete: 0, verdict: 'NOT_READY', reason_codes: '["CACHE_INCOMPLETE"]' })]);
-  eq('an incomplete current app is OFFLINE_PACKET_INCOMPLETE', packet.state, 'OFFLINE_PACKET_INCOMPLETE');
-  const nosw = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')],
-    [good({ sw_controlling: 0, verdict: 'NOT_READY', reason_codes: '["NO_SERVICE_WORKER"]' })]);
-  eq('  so is an app that would not start offline', nosw.state, 'OFFLINE_PACKET_INCOMPLETE');
-  const full = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')],
-    [good({ storage_probe: 0, verdict: 'NOT_READY', reason_codes: '["STORAGE_PROBE_FAILED"]' })]);
-  eq('  and a phone that cannot save anything', full.state, 'OFFLINE_PACKET_INCOMPLETE');
-  ok('    which is Bray’s, not a text to the driver', /Tell Bray/.test(full.action), full.action);
-
-  /* CONRAD'S HOME-SCREEN APP: whole, current, controlling; only complaint MIXED. */
-  const mixed = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')],
-    [good({ verdict: 'NOT_READY', reason_codes: '["MIXED_GENERATION"]' })]);
-  eq('MIXED_GENERATION alone, with the current app whole, is READY', mixed.state, 'READY');
-  eq('  route current', mixed.route_line, 'Current ✓');
-  eq('  offline ready', mixed.offline_line, 'Ready ✓');
-  eq('  checked at the business time', mixed.phone_line, 'Checked 7:35 PM');
-  eq('  and nothing to do', mixed.action, null);
-  eq('  MIXED is harmless only beside a whole current app',
-     pr.mixedGenerationIsHarmless({ cache_complete: 0, sw_controlling: 1 }), false);
-
-  /* CONRAD'S TWO PHONES: the home-screen app ready, an old Safari tab stale. */
-  const two = judge(
-    [dev('dev_a', '2026-09-25T23:35:00.000Z'), dev('dev_tab', '2026-09-25T23:50:00.000Z')],
-    [good({ verdict: 'NOT_READY', reason_codes: '["MIXED_GENERATION"]' }),
-     good({ device_id: 'dev_tab', checked_at: '2026-09-25T23:50:00.000Z', cache_generation: 'hsf-driver-v45',
-       local_route_version: 1, verdict: 'NOT_READY', reason_codes: '["ROUTE_VERSION_STALE"]' })]);
-  eq('two phones, one ready and one stale: the driver is READY', two.state, 'READY');
-  eq('  decided by the ready phone, not the newest', two.device_id, 'dev_a');
-  eq('  with one short note about the other', two.note, 'Old HSF tab open');
-
-  /* A revoked phone's word does not count: only active devices are passed in,
-     and a READY receipt from a device not in the list is not evidence. */
-  const revoked = judge([dev('dev_new', '2026-09-22T18:00:00.000Z')],
-    [good({ device_id: 'dev_gone' })]);
-  eq('a receipt from a phone that is not an active device is not evidence', revoked.state, 'NEEDS_PHONE');
-
-  /* The phone could not examine itself. */
-  const unsure = judge([dev('dev_a', '2026-09-25T23:35:00.000Z')], [good({ verdict: 'UNKNOWN' })]);
-  eq('a phone that could not examine itself is UNKNOWN', unsure.state, 'UNKNOWN');
-
-  /* Every non-ready state carries exactly one action; READY carries none. */
-  for (const j of [lowell, nobody, quiet, before, stale, oldApp, packet, full, unsure]) {
-    ok('  ' + j.state + ' has one action sentence',
-       typeof j.action === 'string' && j.action.length > 10 && !/—/.test(j.action), j.action);
-  }
-  eq('the states are the six named ones', Object.keys(pr.PHONE_STATES).sort().join(','),
-     'NEEDS_PHONE,OFFLINE_PACKET_INCOMPLETE,READY,ROUTE_STALE,UNKNOWN,UPDATE_REQUIRED');
-
-  /* THE CARDS AGREE WITH THE ROW. Conrad's best phone is ready, so TODAY
-     raises nothing for him even though the stale tab reported last. */
-  const fake = (devices, receipts) => ({ prepare(sql) { return { bind() { return this; },
-    async all() {
-      if (/FROM routes/.test(sql)) return { results: [{ ...route, stop_count: 2 }] };
-      if (/FROM driver_devices/.test(sql) && !/device_readiness/.test(sql)) return { results: devices };
-      if (/FROM device_readiness/.test(sql)) return { results: receipts };
-      throw new Error('unexpected ' + sql.slice(0, 40));
-    }, async first() { throw new Error('unexpected ' + sql.slice(0, 40)); } }; } });
-  const conradCards = await pr.phonesNotReady(fake(
-    [dev('dev_a', '2026-09-25T23:35:00.000Z'), dev('dev_tab', '2026-09-25T23:50:00.000Z')],
-    [good({ verdict: 'NOT_READY', reason_codes: '["MIXED_GENERATION"]' }),
-     good({ device_id: 'dev_tab', checked_at: '2026-09-25T23:50:00.000Z', cache_generation: 'hsf-driver-v45',
-       local_route_version: 1, verdict: 'NOT_READY', reason_codes: '["ROUTE_VERSION_STALE"]' })]),
-    { date: '2026-09-26', now: NOW });
-  eq('a driver whose best phone is ready gets no card', conradCards.length, 0, conradCards.map((c) => c.headline));
-  const mixedOnly = await pr.phonesNotReady(fake([dev('dev_a', '2026-09-25T23:35:00.000Z')],
-    [good({ verdict: 'NOT_READY', reason_codes: '["MIXED_GENERATION"]' })]), { date: '2026-09-26', now: NOW });
-  eq('  and MIXED alone beside a whole app raises no card', mixedOnly.length, 0, mixedOnly.map((c) => c.headline));
-  const mixedBroken = await pr.phonesNotReady(fake([dev('dev_a', '2026-09-25T23:35:00.000Z')],
-    [good({ verdict: 'NOT_READY', cache_complete: 0, reason_codes: '["MIXED_GENERATION","CACHE_INCOMPLETE"]' })]),
-    { date: '2026-09-26', now: NOW });
-  eq('  but MIXED beside an incomplete app still does', mixedBroken.length, 1);
 }
 
 console.log('\n== a phone that reports READY stays quiet ==');
