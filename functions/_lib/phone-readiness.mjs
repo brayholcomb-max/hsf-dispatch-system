@@ -372,8 +372,9 @@ export const PHONE_STATES = Object.freeze({
 });
 
 /* WHICH OF A DRIVER'S PHONES IS HIS BEST HOPE. Lower is closer to leaving the
-   barn. A phone that has spoken beats one that has not, because it is the
-   one the driver is actually using. */
+   barn. Only decides among phones with no recent activity, or equally recent
+   ones: otherwise the most recently active phone is judged (FR1 review; see
+   phoneStateForDriver). */
 const DEVICE_RANK = { READY: 0, ROUTE_STALE: 1, UPDATE_REQUIRED: 2,
   OFFLINE_PACKET_INCOMPLETE: 3, UNKNOWN: 4, NEEDS_PHONE: 5 };
 
@@ -553,17 +554,41 @@ export function phoneStateForDriver({ route, devices = [], receipts = [], now = 
   const when = (j) => String(j.checked_at || j.last_seen_at || '');
   judged.sort((a, b) => (DEVICE_RANK[a.state] - DEVICE_RANK[b.state]) ||
     (when(b) > when(a) ? 1 : when(b) < when(a) ? -1 : 0));
-  const best = judged[0];
 
-  /* THE OTHER PHONE, IN FOUR WORDS. Only when the driver is ready anyway and
-     the other one has been used recently: an old handset in a drawer since
-     last season is not news. */
+  /* THE PHONE THE DRIVER ACTUALLY USES IS THE ONE HE USED LAST (FR1 review).
+
+     "Best device wins" let a phone the driver will not open on Saturday speak
+     for him. On an iPhone a Safari tab and the home-screen app keep separate
+     storage and pair as separate devices, so when the tab held the route and
+     the home-screen app did not, the row said READY with a soft note, and at
+     the barn the icon he taps opened the copy with nothing in it.
+
+     So among the phones active in the recent window, the MOST RECENTLY ACTIVE
+     one (its last report or last contact, whichever is later) is judged. READY
+     only when that one is ready. When it is not and an older copy is, the row
+     takes its state and says which fix: open HSF from the home screen. With no
+     recent phone at all, the closest-to-ready one is still the answer, as
+     before. */
+  const activeAt = (j) => Math.max(
+    isFinite(Date.parse(j.checked_at || '')) ? Date.parse(j.checked_at) : -Infinity,
+    isFinite(Date.parse(j.last_seen_at || '')) ? Date.parse(j.last_seen_at) : -Infinity);
   const recent = (j) => {
-    const t = Date.parse(j.checked_at || j.last_seen_at || '');
+    const t = activeAt(j);
     return isFinite(t) && (now - t) / 3600000 <= RECEIPT_GOOD_FOR_HOURS;
   };
-  const note = best.state === 'READY' &&
-    judged.slice(1).some((j) => j.state !== 'READY' && recent(j)) ? 'Old HSF tab open' : null;
+  const recentOnes = judged.filter(recent);
+  /* Stable: equal times keep the closest-to-ready order from the sort above. */
+  const best = recentOnes.length
+    ? recentOnes.reduce((a, b) => (activeAt(b) > activeAt(a) ? b : a))
+    : judged[0];
+  const others = judged.filter((j) => j !== best);
+  const readyElsewhere = best.state !== 'READY' && others.some((j) => j.state === 'READY' && recent(j));
+
+  /* THE OTHER PHONE, IN FOUR WORDS. Only when it has been used recently: an
+     old handset in a drawer since last season is not news. */
+  const note = best.state === 'READY'
+    ? (others.some((j) => j.state !== 'READY' && recent(j)) ? 'Old HSF tab open' : null)
+    : (readyElsewhere ? 'Ready only in an older HSF copy' : null);
 
   const phoneLine = best.checked_at ? 'Checked ' + phoneClock(best.checked_at, now)
     : best.last_seen_at ? 'Last seen ' + phoneClock(best.last_seen_at, now)
@@ -572,7 +597,9 @@ export function phoneStateForDriver({ route, devices = [], receipts = [], now = 
   return { ...base, state: best.state, ready: best.state === 'READY',
     route_line: best.route_line, offline_line: best.offline_line, phone_line: phoneLine,
     checked_at: best.checked_at, last_seen_at: best.last_seen_at, device_id: best.device_id,
-    note, why: best.why, action: actionFor(best.state, best.why, first) };
+    note, why: best.why,
+    action: readyElsewhere ? 'Ask ' + first + ' to open HSF from the home screen on Wi-Fi.'
+      : actionFor(best.state, best.why, first) };
 }
 
 /* Every active phone and every phone's newest receipt, for these drivers, in

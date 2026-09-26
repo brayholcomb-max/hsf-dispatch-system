@@ -94,6 +94,10 @@ const state = {
   loads: null,
   loadsLoading: false,
   loadsSync: '',
+  /* FR1 review: the last finished fetch of the load list, { key, at }, keyed by the route the
+     phone held when it asked. It is what stops a failing /api/driver/load being asked every
+     five seconds, and what lets a route that just arrived be asked about at once. */
+  loadsAttempt: null,
   loadEventQueue: (() => {
     try {
       const raw = JSON.parse(localStorage.getItem(LOADQ_KEY) || '[]');
@@ -1013,13 +1017,96 @@ function phoneRouteNow() {
     const shift = a && a.getShift ? a.getShift() : null;
     const shape = (a && a.routeShape ? a.routeShape() : null) || {};
     const stops = shift && Array.isArray(shift.stops) ? shift.stops : [];
+    const v = shape.routeVersion != null ? shape.routeVersion : shape.version;
     return {
       routeId: shape.routeId || shape.route_id || null,
+      version: v == null || v === '' ? null : Number(v),
       date: shape.routeDate || shape.route_date || null,
       loadCount: Number(shape.loadCount) >= 1 ? Math.floor(Number(shape.loadCount)) : 1,
       stops
     };
-  } catch { return { routeId: null, date: null, loadCount: 1, stops: [] }; }
+  } catch { return { routeId: null, version: null, date: null, loadCount: 1, stops: [] }; }
+}
+
+/* THE LOAD LIST IS ABOUT ONE ROUTE VERSION (FR1 review).
+
+   THE DEFECT. The list was fetched once and kept until the page reloaded. A driver who opened the
+   app before the day was approved got an empty list; the route then arrived in the still-open
+   app (GET TODAY'S ROUTE syncs the route only), and the check read "The load list covers 0 of 5
+   stops" until a reload. The system item has no I HAVE IT, so LEAVE THE BARN stayed disabled and
+   only "Leave anyway" (needs signal, records the day as incomplete) was left. It also counted
+   the stops the driver added by hand, which the server's list never has.
+
+   THE RULES.
+     1. The list is evidence only about the route id AND version it was built for. Any other
+        list, or none, is refetched as soon as the phone holds a route and has signal.
+     2. Only HSF's own stops that are not CANCELED are compared, by stop id: a hand-added stop is
+        not the load list's business.
+     3. A fetch that fails, or answers about some other route, is not repeated for a minute for
+        the same route. A server that keeps refusing is asked once a minute, never on every draw.
+     4. SYSTEM TRUTH WHEN IT CAN BE VERIFIED, A PERSON WHEN IT CANNOT. With no signal, or no
+        usable answer, the phone cannot compare anything, so the item falls back to the driver's
+        own I HAVE IT against the LOAD screen instead of a dead end. It never offers that tick
+        while the phone can check for itself.
+
+   Pure, so tests/backend/load-list-truth.test.mjs can drive it with no phone. Returns
+   { check, fetch }: the check the screen draws, and whether to ask the server now. */
+export const LOADS_RETRY_MS = 60000;
+const loadsKey = (routeId, version) =>
+  routeId ? String(routeId) + '@' + (version == null ? '' : String(Number(version))) : '';
+
+export function loadListCheck({ loads = null, attempt = null, phone = {}, online = true,
+                                loading = false, now = Date.now() } = {}) {
+  const stops = Array.isArray(phone.stops) ? phone.stops : [];
+  if (!phone.routeId || !stops.length) {
+    return { fetch: false, check: { ok: false, says: 'The load list has not downloaded yet.',
+      fix: 'Tap GET TODAY\u2019S ROUTE.', action: 'route-get' } };
+  }
+  const fromHsf = stops.filter((st) => st && (st.sharedStopId || st.sharedOrderId) &&
+    String(st.status || '').toUpperCase() !== 'CANCELED');
+  const phoneKey = loadsKey(phone.routeId, phone.version);
+  const route = loads && loads.route ? loads.route : null;
+  const listKey = route ? loadsKey(route.route_id, route.version) : '';
+  const listStops = route
+    ? ((loads.loads || loads.legs || []).reduce((all, l) => all.concat((l && l.stops) || []), []))
+    : [];
+
+  /* 1 + 2: a list for exactly this route, compared stop by stop. A phone whose route carries no
+     version (a shift saved before versions were kept) can only be matched by the route id. */
+  const sameRoute = !!route && (listKey === phoneKey ||
+    (phone.version == null && String(route.route_id) === String(phone.routeId)));
+  if (sameRoute && listStops.length && fromHsf.length) {
+    const ids = new Set(listStops.map((x) => x.stop_id).filter(Boolean));
+    const orders = new Set(listStops.map((x) => x.order_id).filter(Boolean));
+    const covered = fromHsf.filter((st) => (st.sharedStopId && ids.has(st.sharedStopId)) ||
+      (st.sharedOrderId && orders.has(st.sharedOrderId))).length;
+    const all = covered === fromHsf.length;
+    return { fetch: false, check: all
+      ? { ok: true, says: 'The load list covers every stop on the route.', fix: '', action: '' }
+      : { ok: false, says: 'The load list covers ' + covered + ' of ' + fromHsf.length + ' stops.',
+          fix: 'Tap GET TODAY\u2019S ROUTE. If it stays wrong, call Lyle.', action: 'route-get' } };
+  }
+
+  /* The server's list is NEWER than the route on the phone: that is the phone being behind, and
+     it is known, not unverifiable. */
+  if (route && phone.version != null && route.route_id === phone.routeId &&
+      Number(route.version) > Number(phone.version)) {
+    return { fetch: false, check: { ok: false, says: 'The route on this phone is older than the load list.',
+      fix: 'Tap GET TODAY\u2019S ROUTE.', action: 'route-get' } };
+  }
+
+  /* 3: stale, empty, or never fetched. Ask, unless this route was asked about a moment ago. */
+  const askedJustNow = !!(attempt && attempt.key === phoneKey && (now - Number(attempt.at || 0)) < LOADS_RETRY_MS);
+  const fetch = !!online && !loading && !askedJustNow;
+  if (loading || fetch) {
+    return { fetch, check: { ok: false, pending: true,
+      says: 'HSF is checking the load list against the route.', fix: '', action: '' } };
+  }
+  /* 4: nothing the phone can verify. The driver checks it and says so. */
+  return { fetch: false, check: { ok: false, human: true,
+    says: online ? 'HSF could not check the load list just now.'
+      : 'No signal, so HSF cannot check the load list.',
+    fix: 'Check the truck against the LOAD screen, then tap I HAVE IT.', action: '' } };
 }
 
 function systemReadinessChecks(date, cache) {
@@ -1055,30 +1142,13 @@ function systemReadinessChecks(date, cache) {
   }
 
   /* The manifest against the route: both are generated from the same approved day, so this is a
-     comparison of what the phone holds, never a judgement about physical wood. The server's load
-     manifest when the phone has fetched it; otherwise the load bands on the route the phone holds,
-     which is what the LOAD screen would show at a barn with no signal. */
+     comparison of what the phone holds, never a judgement about physical wood. Only the server's
+     list for THIS route version counts as the system's answer (loadListCheck); the phone's own
+     bands compared with the phone's own stops proved nothing and are no longer asked. */
   try {
-    const loads = (state.loads && state.loads.loads) || (state.loads && state.loads.legs) || null;
-    let manifestStops = null;
-    if (Array.isArray(loads)) {
-      manifestStops = loads.reduce((n, l) => n + ((l.stops && l.stops.length) || 0), 0);
-    } else if (r.routeId && stopCount > 0) {
-      manifestStops = r.stops.filter((s) => {
-        const n = Number(s && s.loadIndex);
-        const band = n >= 1 ? Math.floor(n) : 1;
-        return band <= r.loadCount;
-      }).length;
-    }
-    out.LOAD_CHECKED = (manifestStops === null || !stopCount)
-      ? { ok: false, says: 'The load list has not downloaded yet.',
-          fix: 'Tap GET TODAY\u2019S ROUTE.', action: 'route-get' }
-      : { ok: manifestStops === stopCount,
-          says: manifestStops === stopCount
-            ? 'The load list covers every stop on the route.'
-            : 'The load list covers ' + manifestStops + ' of ' + stopCount + ' stops.',
-          fix: manifestStops === stopCount ? '' : 'Tap GET TODAY\u2019S ROUTE. If it stays wrong, call Lyle.',
-          action: manifestStops === stopCount ? '' : 'route-get' };
+    out.LOAD_CHECKED = loadListCheck({ loads: state.loads, attempt: state.loadsAttempt, phone: r,
+      online: !(typeof navigator !== 'undefined' && navigator.onLine === false),
+      loading: state.loadsLoading }).check;
   } catch {
     out.LOAD_CHECKED = { ok: false, says: 'The load list has not downloaded yet.',
       fix: 'Tap GET TODAY\u2019S ROUTE.', action: 'route-get' };
@@ -1105,10 +1175,13 @@ async function runSystemReadiness(date) {
   if (!items.length) return;
   systemRunning = true;
   try {
-    /* The server's load manifest, once, when there is signal to ask. */
-    if (!state.loads && !state.loadsLoading && date &&
-        !(typeof navigator !== 'undefined' && navigator.onLine === false)) {
-      try { await loadLoads(date); } catch { /* the phone's own bands still answer */ }
+    /* The server's load manifest for the route the phone holds NOW, when it is missing or about
+       another route and there is signal to ask (loadListCheck decides, with its backoff). */
+    const due = loadListCheck({ loads: state.loads, attempt: state.loadsAttempt, phone: phoneRouteNow(),
+      online: !(typeof navigator !== 'undefined' && navigator.onLine === false),
+      loading: state.loadsLoading });
+    if (due.fetch && date) {
+      try { await loadLoads(date); } catch { /* the check falls back to the driver's own tick */ }
     }
     const before = JSON.stringify(systemChecksLast && systemChecksLast.checks);
     const checks = await systemChecksNow(date);
@@ -1397,8 +1470,13 @@ async function leaveBarn({ routeId, date, leavingAnyway = false }) {
 async function loadLoads(date) {
   if (!sharedDataEnabled() || state.loadsLoading) return;
   state.loadsLoading = true;
-  const res = await fetchLoads(date);
+  /* Keyed by the route the phone holds as it asks, so a route that arrives later is asked about
+     straight away while the same route is not asked again for a minute (loadListCheck). */
+  const asked = phoneRouteNow();
+  let res;
+  try { res = await fetchLoads(date); } catch { res = { ok: false, offline: true }; }
   state.loadsLoading = false;
+  state.loadsAttempt = { key: loadsKey(asked.routeId, asked.version), at: Date.now() };
   if (res.ok) { state.loads = res.data; state.loadsSync = 'SYNCED'; }
   else if (res.offline) state.loadsSync = 'PENDING SYNC';
   else state.loadsSync = 'BLOCKED';

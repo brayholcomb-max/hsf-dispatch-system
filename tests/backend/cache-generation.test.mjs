@@ -179,6 +179,10 @@ console.log('\n== every critical module is genuinely required ==');
   ok('there is a critical list to walk', critical.length >= 10, critical.length);
   ok('  and driver-location.mjs is on it',
      critical.indexOf('./driver-location.mjs') !== -1, critical);
+  /* FR1: app.js reads HSFBusinessDate with no guard (the readiness screen's date), so a phone
+     without it cannot show OFFLINE READY honestly. */
+  ok('  and business-date-client.js is on it',
+     critical.indexOf('./business-date-client.js') !== -1, critical);
 
   for (const url of critical) {
     const w = loadWorker({ cacheName: 'hsf-driver-vX', fetchImpl: netMissing([url]) });

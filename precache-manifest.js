@@ -71,6 +71,10 @@ self.HSF_CRITICAL = [
   { url: './index.html', label: 'App screens' },
   { url: './styles.css', label: 'App styles' },
   { url: './precache-manifest.js', label: 'Offline file list' },
+  /* FR1 — Georgia's business date. It was precached but not critical, so a
+     worker whose fetch of it failed still installed and OFFLINE READY read
+     green, and the readiness screen then threw on HSFBusinessDate at the barn. */
+  { url: './business-date-client.js', label: 'Business date' },
   { url: './app.js', label: 'App logic' },
   { url: './pricing.js', label: 'Pricing math' },
   { url: './sop-data.js', label: 'SOP reference text' },

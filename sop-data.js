@@ -202,7 +202,9 @@ HSF.greetPart = function (partOfDay) { return String(partOfDay || '').toLowerCas
      - "Mr. " + the surname; a title the Operator recorded (Mr./Mrs./Ms./Miss/Dr.) is kept;
      - multi-word surnames keep their particles ("Nico Du Pienaar" -> "Mr. Du Pienaar");
      - suffixes are dropped ("Lyle Smith Jr." -> "Mr. Smith");
-     - a single word, a blank, or an initial is NOT a last name: { ok: false }.
+     - a single word, a blank, or an initial is NOT a last name: { ok: false };
+     - except after a typed title or with a household word: "Dr. Lee" -> "Dr. Lee",
+       "The Smith Family" -> "Mr. Smith".
 
    WHY THE DRIVER IS NOT BLOCKED. On the Operator side a missing last name stops the draft and
    says CUSTOMER LAST NAME NEEDED. A driver is mid-route with a customer waiting for an ETA, so
@@ -213,6 +215,7 @@ HSF.LAST_NAME_NEEDED_WORDS = 'CUSTOMER LAST NAME NEEDED';
 HSF.customerSalutation = function (fullName, title) {
   var TITLES = { mr: 'Mr.', mrs: 'Mrs.', ms: 'Ms.', miss: 'Miss', dr: 'Dr.' };
   var SUFFIXES = { jr: 1, sr: 1, ii: 1, iii: 1, iv: 1, esq: 1, md: 1, phd: 1, dds: 1, dvm: 1, cpa: 1 };
+  var HOUSEHOLD = { family: 1, household: 1, residence: 1 };
   var PARTICLES = { van: 1, von: 1, de: 1, del: 1, della: 1, der: 1, den: 1, du: 1, da: 1, di: 1,
     dos: 1, das: 1, la: 1, le: 1, st: 1, ste: 1, saint: 1, bin: 1, ibn: 1, al: 1, el: 1, ter: 1,
     ten: 1, vander: 1 };
@@ -240,12 +243,24 @@ HSF.customerSalutation = function (fullName, title) {
     while (words.length > 1 && norm(words[0])) { if (!recorded) recorded = norm(words[0]); words.shift(); }
   } else {
     words = s.split(' ').filter(function (w) { return !!w; });
-    while (words.length && norm(words[0])) { if (!recorded) recorded = norm(words[0]); words.shift(); }
-    while (words.length && (SUFFIXES.hasOwnProperty(bare(words[words.length - 1])) ||
-           !/[A-Za-z\u00C0-\u024F]/.test(words[words.length - 1]))) words.pop();
-    if (words.length < 2) return needed;
+    /* SURNAME-ONLY SHAPES ("Mr. Smith", "The Smith Family"): the one word left IS the surname.
+       Same rule as customer-name.mjs. */
+    var surnameOnly = false, w;
+    while (words.length && norm(words[0])) {
+      if (!recorded) recorded = norm(words[0]);
+      words.shift();
+      surnameOnly = true;
+    }
+    if (words.length > 1 && bare(words[0]) === 'the') words.shift();
+    while (words.length) {
+      w = words[words.length - 1];
+      if (HOUSEHOLD.hasOwnProperty(bare(w)) && words.length > 1) { words.pop(); surnameOnly = true; continue; }
+      if (SUFFIXES.hasOwnProperty(bare(w)) || !/[A-Za-z\u00C0-\u024F]/.test(w)) { words.pop(); continue; }
+      break;
+    }
+    if (!words.length || (words.length < 2 && !surnameOnly)) return needed;
     i = words.length - 1;
-    while (i - 1 >= 1 && PARTICLES.hasOwnProperty(bare(words[i - 1]))) i--;
+    while (i - 1 >= (surnameOnly ? 0 : 1) && PARTICLES.hasOwnProperty(bare(words[i - 1]))) i--;
     words = words.slice(i);
   }
   if (words.join('').replace(/[^A-Za-zÀ-ɏ]/g, '').length < 2) return needed;

@@ -42,6 +42,35 @@ const { thankYouText, serviceFollowUpText } = await import('../../functions/_lib
 const { dayBeforeText } = await import('../../functions/_lib/comms.mjs');
 const { parseSentWindow, sentWindowToStore } = await import('../../functions/_lib/sent-window.mjs');
 
+/* THE SENT-WINDOW TABLE (FR1 review). What the reader must store for real-shaped texts.
+   [text, want] where want is 'start-end' in minutes, 'none', or 'ambiguous'. Run through the
+   server parser (section 5) and the Operator sheet's preview (section 6). */
+const WINDOWS = [
+  /* the review's defects: numbers and words that are not the window */
+  ['Unit 12 - 8 AM to 2 PM', '480-840'],
+  ['Apt 4 - 8 AM to 2 PM', '480-840'],
+  ['We will be there this afternoon until 4 PM.', 'none'],
+  ['Unit 12 - 8 AM', 'none'],
+  /* the good ones */
+  ['between 9:30 AM and 3:30 PM', '570-930'],
+  ['8 AM-2 PM', '480-840'],
+  ['8-2 PM', '480-840'],
+  ['noon to 4 PM', '720-960'],
+  ['11 to 1 PM', '660-780'],
+  ['12 AM to 2 AM', '0-120'],
+  ['12-2 PM', '720-840'],
+  ['8 a.m. to 2 p.m.', '480-840'],
+  ['12 noon - 3 pm', '720-900'],
+  ['Questions? Call 770-555-1234. We expect to arrive between 8:00 AM and 2:00 PM.', '480-840'],
+  ['Your delivery 9-27 between 8:00 AM and 2:00 PM', '480-840'],
+  ['arriving 8:00AM-2:00PM', '480-840'],
+  /* several candidates: "between"/"from" is the promise; two real promises are Lyle's call */
+  ['We expect to arrive between 8 AM and 2 PM. If 10-11 AM works better, let me know.', '480-840'],
+  ['We arrive 8 AM to 2 PM; or 1 PM to 4 PM if that is easier.', 'ambiguous'],
+  ['between 8:00 AM and 2:00 PM, or between 1:00 PM and 4:00 PM', 'ambiguous']
+];
+const normWindow = (w) => w === null ? 'none' : (w.ambiguous ? 'ambiguous' : w.start + '-' + w.end);
+
 /* The table. `null` means LAST NAME NEEDED. */
 const NAMES = [
   ['Nico Du Pienaar', 'Mr. Du Pienaar'],
@@ -70,7 +99,26 @@ const NAMES = [
   ['Mrs. Ann Webb', 'Mrs. Webb'],
   ['Lyle and Mary Smith', 'Mr. Smith'],
   ['Mark Webb 2', 'Mr. Webb'],
-  ['Cassius 2', null]
+  ['Cassius 2', null],
+  /* A title typed into the name with only the surname after it: the one word IS the surname, and
+     a typed Mrs./Dr. is kept like a recorded one. */
+  ['Mr. Smith', 'Mr. Smith'],
+  ['Mrs. Johnson', 'Mrs. Johnson'],
+  ['Dr. Lee', 'Dr. Lee'],
+  ['mr smith', 'Mr. Smith'],
+  ['Mr. Du Pienaar', 'Mr. Du Pienaar'],
+  ['Mr. Smith, Jr.', 'Mr. Smith'],
+  ['Mr. S.', null],
+  ['Mr.', null],
+  /* A household name is a surname, and the owner rule still applies. */
+  ['The Smith Family', 'Mr. Smith'],
+  ['Smith Family', 'Mr. Smith'],
+  ['Smith Household', 'Mr. Smith'],
+  ['The Smith Residence', 'Mr. Smith'],
+  ['the smith family', 'Mr. Smith'],
+  ['The Lyle Smith Family', 'Mr. Smith'],
+  ['Family', null],
+  ['The Smiths', null]
 ];
 
 console.log('\n== 1. the helper: Mr. + last name, never invented ==');
@@ -86,6 +134,8 @@ eq('a recorded title outranks the default', customerSalutation('Ann Webb', { tit
 eq('  Dr. too', customerSalutation('Ann Webb', { title: 'dr.' }).salutation, 'Dr. Webb');
 eq('  a title field with junk in it is ignored, not echoed', customerSalutation('Ann Webb', { title: 'Sir Lord' }).salutation, 'Mr. Webb');
 eq('  and a title never invents a last name', customerSalutation('Cassius', { title: 'Mr.' }).salutation, null);
+eq('a recorded title outranks a typed one', customerSalutation('Mr. Johnson', { title: 'Mrs.' }).salutation, 'Mrs. Johnson');
+eq('a typed Dr. is kept when nothing is recorded', customerSalutation('Dr. Lee', { title: '' }).salutation, 'Dr. Lee');
 
 console.log('\n== 2. the Driver app\'s copy agrees with the server, name for name ==');
 const ctx = { console };
@@ -98,6 +148,7 @@ for (const [name] of NAMES) {
   eq('  browser ' + JSON.stringify(name), HSF.customerSalutation(name, '').salutation, customerSalutation(name).salutation);
 }
 eq('  browser keeps a recorded title', HSF.customerSalutation('Ann Webb', 'Mrs.').salutation, 'Mrs. Webb');
+eq('  browser: a recorded title outranks a typed one', HSF.customerSalutation('Mr. Johnson', 'Mrs.').salutation, 'Mrs. Johnson');
 eq('  the flag words are the same', HSF.LAST_NAME_NEEDED_WORDS, LAST_NAME_NEEDED_WORDS);
 
 /* What every drafted customer text must look like. */
@@ -241,6 +292,14 @@ console.log('\n== 5. the window in the text actually sent ==');
   eq('a backwards confirmed window is refused', backwards.source, null);
 }
 
+console.log('\n== 5b. the sent-window table: word boundaries, tails, and which promise ==');
+for (const [t, want] of WINDOWS) eq('  ' + JSON.stringify(t.slice(0, 60)), normWindow(parseSentWindow(t)), want);
+{
+  const two = sentWindowToStore({ bodyText: 'We arrive 8 AM to 2 PM; or 1 PM to 4 PM if that is easier.' });
+  ok('two windows are stored as nothing and handed back so the sheet can say so',
+     two.source === null && two.ambiguous === true && Array.isArray(two.windows) && two.windows.length === 2, two);
+}
+
 console.log('\n== 6. the Operator sheet previews the same window the server will store ==');
 {
   /* The sheet's msgSentWindow is a preview; the server re-reads the words and wins. They must
@@ -259,11 +318,21 @@ console.log('\n== 6. the Operator sheet previews the same window the server will
     'between 8:00 AM and 2:00 PM, or between 1:00 PM and 4:00 PM',
     dayBeforeUpdateText({ customerName: NICO, ...route, rangeStart: 600, rangeEnd: 690 })
   ];
-  for (const t of samples) {
+  for (const t of samples.concat(WINDOWS.map((w) => w[0]))) {
     const a = parseSentWindow(t), b = box.msgSentWindow(t);
-    const norm = (w) => w === null ? 'none' : (w.ambiguous ? 'ambiguous' : w.start + '-' + w.end);
-    eq('  ' + JSON.stringify(t.slice(0, 40)), norm(b), norm(a));
+    eq('  ' + JSON.stringify(t.slice(0, 40)), normWindow(b), normWindow(a));
   }
+  /* THE ASK SAYS WHY. With two windows in the text, "no time window" sent Lyle looking for a
+     time that was there twice. */
+  const askStart = src.indexOf('function msgWindowAskWords(ambiguous)');
+  ok('the sheet words its ask by cause', askStart !== -1 &&
+     /two different times\. Which one did you promise\?/.test(src.slice(askStart, askStart + 600)) &&
+     /no time window HSF can read/.test(src.slice(askStart, askStart + 600)));
+  ok('  and the live preview picks the wording from the reader',
+     /msgWinAskWhy'\)\.textContent = msgWindowAskWords\(!!\(w && w\.ambiguous\)\)/.test(src));
+  ok('  and so does the server\'s refusal', /msgWindowAskWords\(!!two\)/.test(src));
+  const due = readFileSync(join(ROOT, 'functions/api/operator/messages-due.js'), 'utf8');
+  ok('the server refusal for two windows says two different times', /two different times/.test(due));
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

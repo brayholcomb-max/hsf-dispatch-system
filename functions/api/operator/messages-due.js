@@ -316,7 +316,7 @@ export const onRequestPost = handler(async (context) => {
     });
     if (!sentWindow.source && !handled) {
       return badRequest(sentWindow.ambiguous
-        ? 'The text gives more than one time window. Say which window you gave them.'
+        ? 'The text gives two different times. Say which one you promised.'
         : 'The text has no time window HSF can read. Say which window you gave them.',
         { window_needed: true, windows: sentWindow.windows || null });
     }
