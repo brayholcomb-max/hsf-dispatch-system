@@ -29,7 +29,7 @@ import { businessToday, addDays } from './business-date.mjs';
 import { nowIso } from './db.mjs';
 import { testControlsEnabled } from './http.mjs';
 
-export const REFRESH_VERSION = 'staffing-refresh-1';
+export const REFRESH_VERSION = 'staffing-refresh-2';   // ST1: swap-aware answer (2026-09-27)
 export const HORIZON_DAYS = 21;
 /* MEASURED (CR1, local dev): one staffing decision for a 3-order day took 50–75 ms and for an
    8-order day ~550 ms; TODAY with nothing changed ~55 ms; an availability change ~10 ms. A single
@@ -209,6 +209,8 @@ export function storedDecision(d) {
   return {
     date: d.date, state: d.state, confirmed: d.confirmed, required_more: d.required_more,
     optimal_more: d.optimal_more, saves_cents: d.saves_cents || null, words: d.words,
+    mode: d.mode || null, adds: d.adds || [], replaces: d.replaces || [], swap: d.swap || null, kept: d.kept || [],
+    keep_replace: d.keep_replace || [], base_search_miss: !!d.base_search_miss,
     ask: d.ask || [], bench: d.bench || [], best_added: d.best_added || [], fewest_added: d.fewest_added || [],
     best_work: d.best_work || {}, fewest_work: d.fewest_work || {}, crew_work: d.crew_work || {},
     tightness: d.tightness ? pick(d.tightness, ['tight', 'tightest', 'says']) : null,

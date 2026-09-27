@@ -43,7 +43,7 @@ import { summarize } from './contingency.mjs';
 import { capacityOf, readiness } from './trucks.mjs';
 const planningCapacityOf = (truck) => (readiness(truck).ready ? capacityOf(truck) : null);
 import { raiseMany, dischargeMany } from './obligations.mjs';
-import { absorptionScenarios, resilienceOption } from './staffing-tightness.mjs';
+import { absorptionScenarios, resilienceOption, PREMIUM_CEILING } from './staffing-tightness.mjs';
 
 /* People solved for, before any solving: bounded because every one is a full solve, and one solve of a six-delivery
    Saturday costs about two seconds of Worker CPU in production (measured 2026-09-18). Four singles and one pair keep
@@ -96,50 +96,170 @@ export function provisionalTruckFor(driverId, ownTruck, fleet) {
 
 const keepsEveryPromise = (s) => !!(s && s.feasible && s.deferred === 0 && s.violations === 0);
 const cents = (s) => (s && Number.isFinite(Number(s.labor_cents)) ? Number(s.labor_cents) : Infinity);
+/* The resilience ceiling, in whole per cent, so the KEEP-versus-REPLACE comparison stays in integer cents. */
+const CEILING_PCT = Math.round(PREMIUM_CEILING * 100);
 
-/* PURE: the answer from the solved options. `options` are { added: [driver ids], summary }. */
-export function decide({ confirmed, base, options }) {
-  const all = [{ added: [], summary: base }, ...(options || [])];
-  const feasible = all.filter((o) => keepsEveryPromise(o.summary));
-  /* The used-driver count is what the plan actually needs; an offered driver the planner left home is not "more". */
-  const more = (o) => Math.max(0, (o.summary.drivers_used || 0) - confirmed);
+/* WHO A PLAN ACTUALLY USES (ST1, 2026-09-27).
+ *
+ * "More drivers" is the ADDED drivers the plan puts to work — never `drivers_used − confirmed`. That
+ * subtraction reads a SWAP (the plan uses Conrad and leaves Lowell home) as "0 more", and on 2026-09-25
+ * it printed FIND 0 MORE DRIVERS on a day that needed a driver.
+ *
+ * The engine's own summaries carry `work_by_driver` (one key per driver who has stops), so who is used
+ * is READ, not inferred. A summary without it (a hand-built one) is read conservatively: added drivers
+ * count first (they are what differs from the crew), and when the confirmed crew alone could not keep
+ * every promise, a plan that does keep them is using at least one added driver. */
+export function optionShape(o, { confirmedIds = null, confirmedCount = 0, baseFeasible = false } = {}) {
+  const s = (o && o.summary) || {};
+  const added = (o && o.added) || [];
+  const used = Math.max(0, Number(s.drivers_used) || 0);
+  const nConfirmed = confirmedIds ? confirmedIds.length : (Number(confirmedCount) || 0);
+  let addedUsed, dropped;
+  if (s.work_by_driver && typeof s.work_by_driver === 'object') {
+    const keys = new Set(Object.keys(s.work_by_driver));
+    addedUsed = added.filter((id) => keys.has(id));
+    dropped = confirmedIds ? confirmedIds.filter((id) => !keys.has(id))
+      : Math.max(0, nConfirmed - Math.max(0, keys.size - addedUsed.length));
+  } else {
+    let n = Math.min(added.length, Math.max(0, used - nConfirmed));
+    if (n === 0 && !baseFeasible && keepsEveryPromise(s) && added.length && used > 0) n = Math.min(added.length, used);
+    addedUsed = added.slice(0, n);
+    dropped = Math.max(0, nConfirmed - Math.max(0, used - n));
+  }
+  const droppedN = Array.isArray(dropped) ? dropped.length : dropped;
+  const mode = !addedUsed.length ? 'NONE' : (o && o.keep_for ? 'KEEP_ADD' : (droppedN > 0 ? 'REPLACE' : 'ADD'));
+  return { added_used: addedUsed, confirmed_dropped: Array.isArray(dropped) ? dropped : null, dropped_n: droppedN, mode };
+}
+const optionKey = (added) => (added || []).slice().sort().join('+');
+
+/* PURE: the answer from the solved options. `options` are { added: [driver ids], summary }, and an option
+ * with `keep_for: <key of a REPLACE option's added>` is that option's KEEP_ADD twin: the same roster, with
+ * each confirmed driver the REPLACE plan left home pinned to his own base-plan stops.
+ *
+ * `confirmed` is the confirmed count; `confirmed_ids` (the engine always passes them) lets a swap name who
+ * would be left home; `accepted_ids` are confirmed drivers who accepted a work offer — a human commitment
+ * that a sub-ceiling saving never overrides. `names` (id → display name) only feeds the words. */
+export function decide({ confirmed, confirmed_ids = null, accepted_ids = [], names = null, base, options }) {
+  const nConfirmed = confirmed_ids ? confirmed_ids.length : (Number(confirmed) || 0);
+  const baseFeasible = keepsEveryPromise(base);
+  const all = [{ added: [], summary: base }, ...(options || [])].map((o) => ({ ...o,
+    shape: optionShape(o, { confirmedIds: confirmed_ids, confirmedCount: nConfirmed, baseFeasible }) }));
+  const baseOpt = all[0];
+  baseOpt.shape = { added_used: [], confirmed_dropped: [], dropped_n: 0, mode: 'NONE' };
+  const more = (o) => o.shape.added_used.length;
+
+  /* KEEP A CONFIRMED DRIVER, OR REPLACE HIM (ST1). A plan that leaves a confirmed driver home is compared
+     with its KEEP_ADD twin. Keep him when that costs no more than the resilience ceiling (7%), and always
+     when he accepted a work offer and keeping him is feasible. Otherwise the swap is shown as the answer —
+     and it never releases anybody; Bray decides. */
+  const keepBy = new Map(all.filter((o) => o.keep_for).map((o) => [o.keep_for, o]));
+  const superseded = new Set();
+  const keepReplace = [];
+  for (const r of all) {
+    if (r.shape.mode !== 'REPLACE' || !keepsEveryPromise(r.summary)) continue;
+    const k = keepBy.get(optionKey(r.added)) || null;
+    const droppedIds = r.shape.confirmed_dropped || [];
+    const accepted = droppedIds.filter((id) => (accepted_ids || []).includes(id));
+    let chosen = 'REPLACE', why;
+    if (k && keepsEveryPromise(k.summary)) {
+      const within = cents(k.summary) * 100 <= cents(r.summary) * (100 + CEILING_PCT);
+      if (accepted.length) { chosen = 'KEEP_ADD'; why = 'ACCEPTED_SHIFT'; }
+      else if (within) { chosen = 'KEEP_ADD'; why = 'WITHIN_CEILING'; }
+      else why = 'OVER_CEILING';
+    } else why = k ? 'KEEP_NOT_FEASIBLE' : 'KEEP_NOT_SOLVED';
+    if (chosen === 'KEEP_ADD') superseded.add(r); else if (k) superseded.add(k);
+    const rc = cents(r.summary), kc = k ? cents(k.summary) : null;
+    keepReplace.push({ added: r.added, dropped: droppedIds, chosen, why,
+      replace_cents: rc === Infinity ? null : rc, keep_cents: kc === null || kc === Infinity ? null : kc,
+      premium_pct: kc !== null && kc !== Infinity && rc > 0 && rc !== Infinity ? Math.round((kc - rc) / rc * 1000) / 10 : null });
+  }
+
+  const feasible = all.filter((o) => keepsEveryPromise(o.summary) && !superseded.has(o));
   const best = feasible.slice().sort((a, b) =>
-    (cents(a.summary) - cents(b.summary)) || (a.summary.drivers_used - b.summary.drivers_used) || (a.added.length - b.added.length))[0] || null;
+    (cents(a.summary) - cents(b.summary)) || (a.summary.drivers_used - b.summary.drivers_used) ||
+    (more(a) - more(b)) || (a.added.length - b.added.length))[0] || null;
+  const about = (o, extra) => ({ ...extra, mode: o ? o.shape.mode : null,
+    adds: o ? o.shape.added_used : [], replaces: o ? (o.shape.confirmed_dropped || []) : [],
+    replaces_n: o ? o.shape.dropped_n : 0,
+    swap: o && (o.shape.mode === 'REPLACE') ? {
+      in: names ? o.shape.added_used.map((id) => names[id] || null) : null,
+      out: names && o.shape.confirmed_dropped ? o.shape.confirmed_dropped.map((id) => names[id] || null) : null,
+      in_n: more(o), out_n: o.shape.dropped_n } : null,
+    kept: o && o.shape.mode === 'KEEP_ADD' && names
+      ? keepReplace.filter((x) => x.chosen === 'KEEP_ADD' && optionKey(x.added) === o.keep_for).flatMap((x) => x.dropped.map((id) => names[id] || null)).filter(Boolean)
+      : [],
+    keep_replace: keepReplace });
 
-  if (keepsEveryPromise(base)) {
-    if (!best || best === all[0] || more(best) === 0 || cents(best.summary) >= cents(base)) {
-      return { state: 'ENOUGH', confirmed, required_more: 0, optimal_more: 0, best_option: all[0] };
+  if (baseFeasible) {
+    if (!best || best === baseOpt || more(best) === 0 || cents(best.summary) >= cents(base)) {
+      return about(null, { state: 'ENOUGH', confirmed: nConfirmed, required_more: 0, optimal_more: 0, best_option: baseOpt });
     }
-    return { state: 'SUGGESTED', confirmed, required_more: 0, optimal_more: more(best), best_option: best,
-      saves_cents: cents(base) - cents(best.summary) };
+    return about(best, { state: 'SUGGESTED', confirmed: nConfirmed, required_more: 0, optimal_more: more(best), best_option: best,
+      saves_cents: cents(base) - cents(best.summary) });
   }
   if (!feasible.length) {
-    return { state: 'REQUIRED', confirmed, required_more: null, optimal_more: null, best_option: null,
-      tried_up_to: Math.max(0, ...all.map((o) => o.added.length)) };
+    return about(null, { state: 'REQUIRED', confirmed: nConfirmed, required_more: null, optimal_more: null, best_option: null,
+      tried_up_to: Math.max(0, ...all.map((o) => o.added.length)) });
+  }
+  /* The crew alone was solved infeasible, yet a plan that uses nobody added keeps every promise: the base
+     search missed. That plan IS the crew's plan — never "FIND 0 MORE". */
+  const miss = feasible.filter((o) => more(o) === 0).sort((a, b) => cents(a.summary) - cents(b.summary))[0];
+  if (miss) {
+    return about(null, { state: 'ENOUGH', confirmed: nConfirmed, required_more: 0, optimal_more: 0, best_option: miss,
+      base_search_miss: true });
   }
   const fewest = feasible.slice().sort((a, b) => more(a) - more(b) || cents(a.summary) - cents(b.summary))[0];
-  return { state: 'REQUIRED', confirmed, required_more: more(fewest), optimal_more: more(best), best_option: best,
-    fewest_option: fewest };
+  return about(fewest, { state: 'REQUIRED', confirmed: nConfirmed, required_more: more(fewest), optimal_more: more(best),
+    best_option: best, fewest_option: fewest });
 }
 
-/* WHAT LYLE READS. The conclusion and the action; the comparison stays behind Details. */
+const joinNames = (xs) => xs.length <= 1 ? (xs[0] || '') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1];
+const firstName = (n) => String(n || '').split(' ')[0];
+/* "Conrad instead of Lowell", from the decision alone. Without names it still says it is a swap. */
+function swapWords(d) {
+  const sw = d.swap || {};
+  const ins = (sw.in || []).filter(Boolean).map(firstName), outs = (sw.out || []).filter(Boolean).map(firstName);
+  const inN = sw.in_n || d.required_more || d.optimal_more || 1, outN = sw.out_n || 1;
+  const inW = ins.length === inN ? joinNames(ins) : (inN === 1 ? 'a different driver' : inN + ' different drivers');
+  const outW = outs.length === outN ? joinNames(outs) : (outN === 1 ? '1 confirmed driver' : outN + ' confirmed drivers');
+  return { inW, outW, pair: inW + ' instead of ' + outW,
+    released: (outs.length === outN ? joinNames(outs) + (outN === 1 ? '’s shift is' : '’s shifts are') : (outN === 1 ? 'That shift is' : 'Those shifts are')) +
+      ' not released unless Bray decides.' };
+}
+
+/* WHAT LYLE READS. The conclusion and the action; the comparison stays behind Details. A pure function of
+   the (stored) decision. It never says FIND 0: a REQUIRED answer always names at least one driver to find. */
 export function staffingWords(d) {
   const drivers = (n) => n + (n === 1 ? ' driver' : ' drivers');
   if (d.state === 'NO_DELIVERIES') return { headline: null, detail: null };
   if (d.state === 'ENOUGH') {
     return { headline: 'STAFFING READY', detail: drivers(d.confirmed) + ' confirmed · no one else needed.' };
   }
+  const kept = (d.kept || []).filter(Boolean).map(firstName);
+  const keptWords = kept.length ? ' ' + joinNames(kept) + (kept.length === 1 ? ' keeps a confirmed shift.' : ' keep their confirmed shifts.') : '';
   if (d.state === 'SUGGESTED') {
-    return { headline: (d.optimal_more === 1 ? '1 MORE DRIVER' : d.optimal_more + ' MORE DRIVERS') + ' SUGGESTED',
-      detail: 'Both plans work, but ' + drivers(d.confirmed + d.optimal_more) + ' are expected to cost less.' };
+    const n = Math.max(1, Number(d.optimal_more) || 0);
+    if (d.mode === 'REPLACE') {
+      const w = swapWords(d);
+      return { headline: (n === 1 ? '1 DRIVER CHANGE' : n + ' DRIVER CHANGES') + ' SUGGESTED',
+        detail: 'Both plans work, but ' + w.pair + ' is expected to cost less. ' + w.released };
+    }
+    return { headline: (n === 1 ? '1 MORE DRIVER' : n + ' MORE DRIVERS') + ' SUGGESTED',
+      detail: 'Both plans work, but ' + drivers(d.confirmed + n) + ' are expected to cost less.' + keptWords };
   }
-  if (d.required_more === null) {
+  if (d.required_more === null || d.required_more === undefined || !(Number(d.required_more) > 0)) {
     return { headline: 'FIND MORE DRIVERS',
-      detail: d.confirmed + ' confirmed · even ' + (d.confirmed + d.tried_up_to) + ' could not keep every promise. ' +
+      detail: d.confirmed + ' confirmed · even ' + (d.confirmed + (d.tried_up_to || 0)) + ' could not keep every promise. ' +
         'Move a delivery or find more drivers.' };
   }
-  return { headline: 'FIND ' + (d.required_more === 1 ? '1 MORE DRIVER' : d.required_more + ' MORE DRIVERS'),
-    detail: d.confirmed + ' confirmed · ' + (d.confirmed + d.required_more) + ' required.' };
+  const n = Number(d.required_more);
+  if (d.mode === 'REPLACE') {
+    const w = swapWords(d);
+    return { headline: 'FIND ' + (n === 1 ? '1 DRIVER' : n + ' DRIVERS'),
+      detail: d.confirmed + ' confirmed · ' + w.pair + ' keeps every promise. ' + w.released };
+  }
+  return { headline: 'FIND ' + (n === 1 ? '1 MORE DRIVER' : n + ' MORE DRIVERS'),
+    detail: d.confirmed + ' confirmed · ' + (d.confirmed + n) + ' required.' + keptWords };
 }
 
 /* Closest to a yes first (DO1): somebody who has said they COULD work, with hours, before somebody
@@ -264,14 +384,18 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
     }
   }
 
-  const decision = decide({ confirmed: confirmedDrivers.length, base, options });
+  const names = Object.fromEntries(drivers.map((d) => [d.id, d.display_name || null]));
+  const decision = decide({ confirmed: confirmedDrivers.length, confirmed_ids: confirmedDrivers.map((d) => d.id),
+    accepted_ids: yes.filter((a) => a.commit_offer_id).map((a) => a.driver_id), names, base, options });
 
+  /* The drivers each plan actually USES (ST1): an offered driver the planner left home is not asked for. */
+  const usedAdded = (o) => (o && o.shape ? o.shape.added_used : (o && o.added)) || [];
   /* WHO TO ASK, best first — only when somebody is needed. A person whose call would not help is not on the list. */
   const singleFor = new Map(options.filter((o) => o.added.length === 1).map((o) => [o.added[0], o.summary]));
   const helps = (s) => keepsEveryPromise(s) && (!keepsEveryPromise(base) || cents(s) < cents(base));
   let ask = [];
   if (decision.state === 'REQUIRED' || decision.state === 'SUGGESTED') {
-    const inBest = new Set((decision.best_option && decision.best_option.added) || []);
+    const inBest = new Set(usedAdded(decision.best_option));
     /* Cheapest plan first; among equals a truck HSF knows beats an estimate; then the order facts gave them. */
     ask = pool.filter((d) => helps(singleFor.get(d.id)) || inBest.has(d.id)).sort((a, b) =>
       (cents(singleFor.get(a.id)) - cents(singleFor.get(b.id))) ||
@@ -297,7 +421,7 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
       });
     /* When no single person fixes it but a pair does, the pair is the ask. */
     if (!ask.length && decision.best_option) {
-      ask = decision.best_option.added.map((id) => byId.get(id)).filter(Boolean).map((d) => ({
+      ask = usedAdded(decision.best_option).map((id) => byId.get(id)).filter(Boolean).map((d) => ({
         driver_id: d.id, name: d.display_name, answer: answered.get(d.id) || 'NOT_ASKED',
         truck_estimated: truckFor(d.id).estimated, truck_basis: truckFor(d.id).basis, capacity_je: truckFor(d.id).je,
         phone_ready: facts.get(d.id).phone, past_routes: facts.get(d.id).past_routes,
@@ -397,9 +521,8 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
       work: pool.includes(d) ? ((singleFor.get(d.id) || {}).work_by_driver || {})[d.id] || null : null,
       keeps_every_promise_with: pool.includes(d) ? keepsEveryPromise(singleFor.get(d.id)) : null };
   });
-  const bestAdded = (decision.best_option && decision.best_option.added) || [];
-  const fewestAdded = (decision.fewest_option && decision.fewest_option.added) || bestAdded;
-  const optionFor = (added) => options.find((o) => o.added.length === added.length && o.added.every((x) => added.includes(x)));
+  const bestAdded = usedAdded(decision.best_option);
+  const fewestAdded = decision.fewest_option ? usedAdded(decision.fewest_option) : bestAdded;
   if (resilience && resilience.recommended) {
     const alt = options.find((o) => o.added.length && o.added.map((id) => (byId.get(id) || {}).display_name).filter(Boolean).join(' + ') === resilience.recommended.key);
     if (alt) { resilience.recommended.added = alt.added; resilience.recommended.work = workOf(alt.summary, alt.added); }
@@ -409,11 +532,15 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
     bench,
     best_added: bestAdded, fewest_added: fewestAdded,
     best_work: decision.best_option ? workOf(decision.best_option.summary, bestAdded) : {},
-    fewest_work: (optionFor(fewestAdded) || decision.best_option) ? workOf((optionFor(fewestAdded) || decision.best_option).summary, fewestAdded) : {},
-    crew_work: workOf(base, confirmedDrivers.map((d) => d.id)),
+    fewest_work: (decision.fewest_option || decision.best_option) ? workOf((decision.fewest_option || decision.best_option).summary, fewestAdded) : {},
+    crew_work: workOf(decision.base_search_miss && decision.best_option ? decision.best_option.summary : base,
+      confirmedDrivers.map((d) => d.id)),
     tightness, resilience,
     required_more: decision.required_more, optimal_more: decision.optimal_more,
     saves_cents: decision.saves_cents || null,
+    /* ADD, KEEP_ADD or REPLACE — and for a swap, who would be left home. Nobody is released by this. */
+    mode: decision.mode, adds: decision.adds, replaces: decision.replaces, swap: decision.swap, kept: decision.kept,
+    keep_replace: decision.keep_replace, base_search_miss: !!decision.base_search_miss,
     words, ask, truck_info_needed: truckInfoNeeded, comparison,
     base: { keeps_every_promise: keepsEveryPromise(base), deliveries_left_over: base ? base.deferred : null,
       labor_cents: base ? base.labor_cents : null, finish_at: base ? base.finish_at : null,
