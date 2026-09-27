@@ -34,7 +34,8 @@ import { coalescingDb } from '../../_lib/d1-coalesce.mjs';
 import { evaluatePromiseRisk, dispatchPushes, eventsInBackground } from '../../_lib/operator-events.mjs';
 import { dayMoneyOpen, openMoneyWords } from '../../_lib/day-money.mjs';
 import { oneCardPerCustomer, alsoWords } from '../../_lib/customer-concern.mjs';
-import { dayCard, foldDayCards } from '../../_lib/day-cycle.mjs';
+import { dayCard, foldDayCards, planStageLabel } from '../../_lib/day-cycle.mjs';
+import { storedStaffing } from '../../_lib/staffing-refresh.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -927,7 +928,9 @@ export const onRequestGet = handler(async (context) => {
     stageAction = null;
   } else if (sAvail) {
     stage = 'PLAN';
-    stageLabel = sAvail + ' driver' + (sAvail === 1 ? '' : 's') + ' can drive';
+    /* THE STORED STAFFING ANSWER'S COUNTS, NOT A COUNT OF YES ROWS (OS1 review S6), so this line
+       can never contradict the day card beside it. */
+    stageLabel = planStageLabel(await storedStaffing(db, satDate).catch(() => null));
     stageAction = 'PLAN SATURDAY';
   } else {
     stage = 'WHOS_DRIVING';

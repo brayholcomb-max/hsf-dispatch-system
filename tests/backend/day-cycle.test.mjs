@@ -12,7 +12,8 @@
  *
  *   node tests/backend/day-cycle.test.mjs
  */
-import { dayCycle, pickFocus, alsoLine, staffingFacts, STAGES, LYLE, BRAY } from '../../functions/_lib/day-cycle.mjs';
+import { dayCycle, pickFocus, alsoLine, staffingFacts, planStageLabel, STAGES, LYLE, BRAY } from '../../functions/_lib/day-cycle.mjs';
+import { readFileSync } from 'node:fs';
 import { addDays } from '../../functions/_lib/business-date.mjs';
 
 let passes = 0, failures = 0;
@@ -203,6 +204,21 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
   ok('  never "NEED 1 DRIVER"', !/NEED 1 DRIVER|ASK CONRAD/.test(JSON.stringify(swap)), swap.concern);
   const kf = staffingFacts({ fresh: true, decision: { state: 'REQUIRED', mode: 'KEEP_OR_RELEASE', decision_needed: dn } });
   eq('  staffingFacts carries mode and decision_needed', [kf.mode, kf.decision_needed && kf.decision_needed.kind], ['KEEP_OR_RELEASE', 'KEEP_OR_RELEASE']);
+
+  /* OS1 review S6: TODAY's Saturday stage line reads the same stored answer as the day card. */
+  const L = (decision, fresh = true) => planStageLabel({ decision, fresh });
+  eq('S6: REQUIRED 1 more: "2 drivers confirmed, 1 more needed" (the card says NEED 1 DRIVER)',
+    L({ state: 'REQUIRED', confirmed: 2, required_more: 1 }), '2 drivers confirmed, 1 more needed');
+  eq('  ENOUGH: how many are confirmed, never how many said YES', L({ state: 'ENOUGH', confirmed: 1, uncovered: [] }), '1 driver confirmed');
+  eq('  keep or release is said as the decision it is',
+    L({ state: 'ENOUGH', confirmed: 2, decision_needed: dn }), '2 drivers confirmed, a keep-or-release decision is waiting');
+  eq('  a swap needs a different driver', L({ state: 'REQUIRED', mode: 'REPLACE', confirmed: 2, required_more: 1 }), '2 drivers confirmed, a different driver needed');
+  eq('  a stale answer is updating, not a count', L({ state: 'ENOUGH', confirmed: 3 }, false), 'Staffing is updating');
+  eq('  no answer yet says so', planStageLabel({ decision: null, fresh: false }), 'Staffing is being worked out');
+  eq('  a base-search miss is covered', L({ state: 'ENOUGH', confirmed: 2, base_search_miss: true, uncovered: [] }), '2 drivers confirmed');
+  const todaySrc = readFileSync(new URL('../../functions/api/operator/today.js', import.meta.url), 'utf8');
+  ok('  and TODAY builds the PLAN stage line from it, not from a count of YES rows',
+    /stageLabel = planStageLabel\(await storedStaffing\(db, satDate\)/.test(todaySrc) && !/' can drive'/.test(todaySrc));
 }
 {
   /* THE UPCOMING-DAY SENTINEL, folded in: tomorrow is booked and nobody is set to take it. */

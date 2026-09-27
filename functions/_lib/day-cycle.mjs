@@ -497,6 +497,32 @@ export function staffingFacts(stored, toAsk = []) {
     to_ask: toAsk };
 }
 
+/* THE TODAY STAGE LINE BEFORE ANYTHING IS PLANNED, FROM THE SAME STORED ANSWER AS THE DAY CARD
+ * (OS1 review S6). It was "N drivers can drive" from a count of YES rows, beside a day card that
+ * could say NEED 1 DRIVER or KEEP OR RELEASE. A YES is not a confirmed, plannable driver, and the
+ * count knows nothing of promises. Pure: `stored` is storedStaffing()'s { decision, fresh }. */
+export function planStageLabel(stored) {
+  const d = stored && stored.decision;
+  if (!d) return 'Staffing is being worked out';
+  if (!stored.fresh) return 'Staffing is updating';
+  const n = Number(d.confirmed) || 0;
+  const conf = n + (n === 1 ? ' driver confirmed' : ' drivers confirmed');
+  if (d.mode === 'KEEP_OR_RELEASE' || (d.decision_needed && d.decision_needed.kind === 'KEEP_OR_RELEASE')) {
+    return conf + ', a keep-or-release decision is waiting';
+  }
+  if (d.state === 'ENOUGH' || d.state === 'SUGGESTED') {
+    const left = d.base_search_miss ? 0 : (Array.isArray(d.uncovered) ? d.uncovered.length : 0);
+    return left ? conf + ', ' + left + (left === 1 ? ' delivery' : ' deliveries') + ' not covered' : conf;
+  }
+  if (d.state === 'REQUIRED') {
+    const m = Number(d.required_more);
+    if (d.mode === 'REPLACE' || m === 0) return conf + ', a different driver needed';
+    return conf + ', ' + (m > 0 ? m + ' more needed' : 'more drivers needed');
+  }
+  if (d.state === 'NO_DELIVERIES') return 'Nothing booked for this Saturday';
+  return 'Staffing needs a look';
+}
+
 /* ------------------------------------------------------------------ THE FACTS
  * Everything starts at once, so the coalescer sends it as few batches as the dependencies allow.
  * `have` carries reads TODAY already made (messages due, open obligations, unfinished stops, FR1
