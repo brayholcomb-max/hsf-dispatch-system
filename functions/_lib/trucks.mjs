@@ -439,9 +439,38 @@ export async function truckForDriver(db, driverId, { practiceSessionId = null, d
 /* ---------------------------------------------------------------------------
    VALIDATION — the same rules whichever app is writing.
    --------------------------------------------------------------------------- */
+/* VIN (OS1, 0080). Normalized to upper case with spaces and dashes removed. A VIN is 17 characters
+   without I, O or Q; position 9 is a check digit for every vehicle sold in North America since 1981,
+   so a misread photo is caught here instead of being stored. Nothing is ever inferred: no VIN given
+   means none stored. */
+export function normalizeVin(v) {
+  return String(v || '').toUpperCase().replace(/[\s-]/g, '');
+}
+const VIN_VALUES = { A: 1, B: 2, C: 3, D: 4, E: 5, F: 6, G: 7, H: 8, J: 1, K: 2, L: 3, M: 4, N: 5, P: 7,
+  R: 9, S: 2, T: 3, U: 4, V: 5, W: 6, X: 7, Y: 8, Z: 9 };
+const VIN_WEIGHTS = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2];
+export function vinProblem(raw) {
+  const v = normalizeVin(raw);
+  if (v.length !== 17) return 'A VIN is 17 characters; this one has ' + v.length + '. Check the photo again.';
+  if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(v)) return 'A VIN never contains I, O or Q. Check the photo again.';
+  let sum = 0;
+  for (let i = 0; i < 17; i++) {
+    const c = v[i];
+    const n = /[0-9]/.test(c) ? Number(c) : VIN_VALUES[c];
+    sum += n * VIN_WEIGHTS[i];
+  }
+  const check = sum % 11 === 10 ? 'X' : String(sum % 11);
+  if (v[8] !== check) return 'That VIN does not pass its check digit, so one character is probably misread. Check the photo again.';
+  return null;
+}
+export const vinLast6 = (v) => (v ? '…' + String(v).slice(-6) : null);
+
 export function validateProfile(p) {
   if (!p || typeof p !== 'object') return 'Body must be a JSON object';
   if (!String(p.driver_id || '').trim()) return 'driver_id is required';
+  if (p.vin !== undefined && p.vin !== null && String(p.vin).trim() !== '') {
+    const vp = vinProblem(p.vin); if (vp) return vp;
+  }
 
   const type = p.truck_type ? String(p.truck_type).toUpperCase().trim() : null;
   if (type && TRUCK_TYPES.indexOf(type) === -1) {
@@ -531,6 +560,9 @@ export function writeProfileStatements(db, p, { actorType, actorId, existing }) 
     cab_style: free(p.cab_style), bed_description: free(p.bed_description),
     max_payload_note: free(p.max_payload_note), driver_notes: free(p.driver_notes),
     last_write_key: free(p.write_key),
+    /* Omitted = keep what is on file; an empty string clears it deliberately. */
+    vin: p.vin === undefined ? ((existing && existing.vin) || null)
+      : (String(p.vin).trim() === '' ? null : normalizeVin(p.vin)),
     truck_type: str(p.truck_type), truck_size: str(p.truck_size),
     bed_length_in: num(p.bed_length_in), bed_width_in: num(p.bed_width_in),
     side_height_in: num(p.side_height_in),
@@ -657,6 +689,8 @@ export function profileView(truck) {
     year: truck.year, make: truck.make, model: truck.model, trim: truck.trim,
     cab_style: truck.cab_style, bed_description: truck.bed_description,
     driver_notes: truck.driver_notes,
+    /* Only the last six characters leave the server in a list view (OS1). */
+    has_vin: !!truck.vin, vin_last6: vinLast6(truck.vin),
     /* The description the driver typed, as one line for the Operator's board. */
     described_as: [truck.year, truck.make, truck.model, truck.trim]
       .filter(Boolean).join(' ') || null,

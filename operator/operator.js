@@ -5556,6 +5556,10 @@
           fieldHtml('t_cab', 'Cab', p.cab_style, { placeholder: 'e.g. SuperCrew' }) +
           fieldHtml('t_bed', 'Bed', p.bed_description, { placeholder: "e.g. 6.5' bed" }) +
         '</div>' +
+        /* The VIN belongs to this truck. Typed from the driver's photo; the server checks the
+           check digit so a misread character is caught. Only the last six show elsewhere. */
+        fieldHtml('t_vin', p.has_vin ? 'VIN (on file, ends ' + (p.vin_last6 || '') + '; type to replace)' : 'VIN (from his photo)',
+          '', { placeholder: '17 characters', autocapitalize: 'characters' }) +
 
         '<h3>How much actually fits</h3>' +
         '<p class="sub">This is the part that decides whether a Saturday can be ' +
@@ -5600,6 +5604,7 @@
             driver_id: driverId,
             year: val('t_year') || null, make: val('t_make') || null,
             model: val('t_model') || null, trim: val('t_trim') || null,
+            vin: val('t_vin') || undefined,
             cab_style: val('t_cab') || null, bed_description: val('t_bed') || null,
             truck_type: val('t_type') || null, truck_size: val('t_size') || null,
             stacking_method: val('t_stack') || null, cover_method: val('t_cover') || null,
