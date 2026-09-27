@@ -8,7 +8,7 @@
    The plan comes from the EXISTING hsf-dispatch Revision 3 optimizer (vendored,
    see docs/LOGISTICS_INTEGRATION_V1.md) — no second optimizer was written. */
 
-import { capacityOf, evidenceOf, trucksByDriver, readiness } from '../../_lib/trucks.mjs';
+import { capacityOf, evidenceOf, trucksByDriver, readiness, planningCapacityOf } from '../../_lib/trucks.mjs';
 import { handler, ok, badRequest, fail, readJson, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { categorizeOrders } from '../../_lib/eligibility.mjs';
@@ -120,7 +120,9 @@ function missingInputs({ orders, planDrivers, trucks, availAll, drivers, truckCh
   /* 5.0H.12: read the evidence field, and separate "estimated" from
      "no usable evidence at all" — they need different sentences and different
      repair actions. */
-  const noEvidence = trucks.filter((t) => capacityOf(t) === null);
+  /* Approval's question (Stage K0 port, OS1), so the missing-inputs list names every truck the
+     planner will not use, including an UNKNOWN one that only carries a model or a single load. */
+  const noEvidence = trucks.filter((t) => planningCapacityOf(t) === null);
   const guessedTrucks = trucks.filter((t) => evidenceOf(t) === 'ESTIMATED' && capacityOf(t) !== null);
   if (noEvidence.length) {
     items.push({

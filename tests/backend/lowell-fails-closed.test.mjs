@@ -70,10 +70,12 @@ eq('and neither does a trim level', capacityOf({ ...lowell, trim: 'SV 4x4' }), n
 console.log('\n== the planner cannot guess ==');
 const adapterSrc = readFileSync(
   new URL('../../functions/_lib/optimizer/adapter.mjs', import.meta.url), 'utf8');
+/* OS1: the one authority is now approval's answer, planningCapacityOf (Stage K0 port), which is
+   capacityOf gated by readiness. Either name is the authority; a default is never substituted. */
 ok('the adapter reads capacity through the one authority',
-   /capacityOf\(truck\)/.test(adapterSrc));
+   /(capacityOf|planningCapacityOf)\(truck\)/.test(adapterSrc));
 ok('and never substitutes a default when it gets nothing back',
-   !/capacityOf\([^)]*\)\s*\|\|\s*\d/.test(adapterSrc));
+   !/(capacityOf|planningCapacityOf)\([^)]*\)\s*\|\|\s*\d/.test(adapterSrc));
 
 const commitSrc = readFileSync(
   new URL('../../functions/_lib/day-commit.mjs', import.meta.url), 'utf8');
