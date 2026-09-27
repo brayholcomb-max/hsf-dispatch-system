@@ -183,6 +183,11 @@ function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
       detail: (st.decision.words || {}).detail || null, ask: st.ask_ids,
       fresh: st.fresh, updating: st.updating, diverged: st.diverged } : null
   };
+  /* AN ODD HOUR, KEPT AS ENTERED AND ASKED ABOUT (ST1; memory rule: never assume entered hours are
+     mistakes). The staffing answer names it; the preflight says it to Bray, never "fixes" it. */
+  for (const f of ((st.decision && st.decision.hours_flags) || [])) {
+    warnings.push({ code: 'DRIVER_HOURS_TO_CHECK', driver_id: f.driver_id, flag: f.flag, says: f.says, owner: 'BRAY' });
+  }
   if (st.diverged) {
     warnings.push({ code: 'STAFFING_TRUTH_DIVERGED', why: st.why,
       says: 'The staffing answer and this plan disagree about who can be covered. Staffing is being worked out again.' });

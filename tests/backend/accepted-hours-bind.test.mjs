@@ -192,6 +192,11 @@ console.log('\n== H2 (planner half): an odd hour is kept, flagged, and never cle
   eq('the row is exactly as entered', [row.requested_start, row.estimated_end, row.end_is_hard], ['01:28', '12:40', 1]);
   ok('the staffing answer flags it for a person to check', (d.hours_flags || []).some((f) => f.driver_id === lowell && f.flag === 'ODD_START' && /kept as entered/.test(f.says)),
     d.hours_flags);
+  const { preflightFrom } = await import('../../functions/_lib/saturday-preflight.mjs');
+  const pf = preflightFrom({ date: DATE, orders: 1, sales: 1, availableDrivers: 1, plan: await planOf(db), routes: 0,
+    approvedRoutes: 0, availabilityRows: [], staffing: { fresh: true, decision: { ...d, words: d.words } } });
+  ok('  and the Saturday card asks Bray to check it (a warning, never a fix)', (pf.warnings || []).some((w) =>
+    w.code === 'DRIVER_HOURS_TO_CHECK' && w.owner === 'BRAY' && /01:28/.test(w.says)), pf.warnings);
   const plan = await planOf(db);
   ok('  and the planner does not start him before the time he gave', plan.assignments.every((a) => a.stops.every((s) => s.planned_arrival_min >= HM('01:28'))));
 }
