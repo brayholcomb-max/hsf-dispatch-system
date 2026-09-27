@@ -94,10 +94,13 @@ export async function dayMoneyOpen(db, date, { dataMode = 'PRODUCTION' } = {}) {
         AND ${EXPECTED} > 0`
   ).bind(date, dataMode).first();
   /* CONFIRMING THE DAY IS A DECISION, AND IT STICKS. The review settles the day's money; if a
-     new problem appears afterwards it raises its own card rather than reopening the stage. */
+     new problem appears afterwards it raises its own card rather than reopening the stage.
+     OS1: the entity type is 'delivery_date', the one `obligations.mjs` raises DAY_REVIEW under and
+     `confirmSettlement` completes. This read 'delivery_day' (the staffing cards' type), so a real
+     confirmed day never read as settled and its money card came back on every TODAY load. */
   const settledP = db.prepare(
     `SELECT completed_at FROM operator_obligations
-      WHERE type = 'DAY_REVIEW' AND entity_type = 'delivery_day' AND entity_id = ?
+      WHERE type = 'DAY_REVIEW' AND entity_type = 'delivery_date' AND entity_id = ?
         AND completed_at IS NOT NULL LIMIT 1`
   ).bind(date).first();
   const [row, settled] = await Promise.all([rowP, settledP]);
