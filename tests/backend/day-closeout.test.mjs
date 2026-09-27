@@ -38,7 +38,7 @@ const { raw, db } = freshDb();
 let seq = 0;
 const newId = (p) => p + '_' + (++seq).toString().padStart(4, '0');
 
-const LYLE = 'hsfo_test_lyle_closeout', BRAY = 'hsfo_test_bray_closeout';
+const LYLE = 'hsfo_close_lyle', BRAY = 'hsfo_close_bray';
 ins(raw, 'operator_devices', { id: 'opd_j', identity: 'OPERATOR', device_token_hash: await sha256Hex(LYLE), active: 1, created_at: TS });
 ins(raw, 'operator_devices', { id: 'opd_b', identity: 'BRAY', device_token_hash: await sha256Hex(BRAY), active: 1, created_at: TS });
 

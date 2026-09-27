@@ -590,8 +590,13 @@ export const onRequestGet = handler(async (context) => {
           const committedForSignal = await committedPlan(db, date).catch(() => null);
           const signals = committedForSignal ? await repairSignals(db, date, committedForSignal) : { needed: false };
           /* ST1: every driver-side truth ROLLING cannot see — hours, a pin, the truck — goes to the whole-day repair. */
-          const DRIVER_SIDE = ['DRIVER_HARD_END_EXCEEDED', 'DRIVER_START_LATER', 'PIN_NOT_KEPT',
-            'TRUCK_NOT_PLANNABLE', 'TRUCK_CHANGED', 'TRUCK_CANNOT_CARRY'];
+          /* Once a load has left the barn, a barn-start re-solve would forget the wood aboard
+             (a truck switch with the wood TRANSFERRED is exactly that day), so only the S12 hard
+             end still re-solves then; the other driver-side reasons keep ROLLING's answer. */
+          const woodAboard = (repaired.inventory || []).some((i) => Number(i.load_index) > 0);
+          const DRIVER_SIDE = woodAboard ? ['DRIVER_HARD_END_EXCEEDED']
+            : ['DRIVER_HARD_END_EXCEEDED', 'DRIVER_START_LATER', 'PIN_NOT_KEPT',
+               'TRUCK_NOT_PLANNABLE', 'TRUCK_CHANGED', 'TRUCK_CANNOT_CARRY'];
           if (signals.needed && signals.reasons.some((r) => DRIVER_SIDE.includes(r.kind))) {
             repaired = await repairPlan(db, context.env, date).catch(() => null) || repaired;
             repairKind = repaired ? 'BARN_START' : repairKind;

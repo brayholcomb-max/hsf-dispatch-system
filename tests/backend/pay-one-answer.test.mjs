@@ -33,7 +33,7 @@ const { raw, db } = freshDb();
 ins(raw, 'standards_revisions', { rev: 1, active: 1, driver_hourly_cents: 1650, created_at: TS });
 const RATE = raw.prepare(`SELECT driver_hourly_cents AS c FROM standards_revisions WHERE active = 1`).get().c;
 
-const BRAY = 'hsfo_test_bray_payone';
+const BRAY = 'hsfo_payone_bray';
 ins(raw, 'operator_devices', { id: 'opd_b', identity: 'BRAY', device_token_hash: await sha256Hex(BRAY), active: 1, created_at: TS });
 
 /* Four drivers, four shapes of the same question. */
