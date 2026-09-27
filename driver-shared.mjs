@@ -42,6 +42,13 @@ const CORRQ_KEY = 'hsfCorrectionQueue_v1';
    a TRUCK IS FULL report included. The correction queue beside it was always
    persisted; this was the one that had been missed. */
 const LOADQ_KEY = 'hsfLoadEventQueue_v1';
+/* OS1 (plan D gap 3.1): LEAVE THE BARN survives no signal. The departure time is the one
+   timestamp a shift's pay starts from, and the barn is where there is no signal. It used to
+   post directly and, offline, only said "try again", so a driver who drove anyway had no
+   recorded departure: the 9/19 defect by another road. Now the tap is written here first,
+   with the phone's own time, and replayed on the next sync. The server keeps that time only
+   when it is plausible (functions/_lib/client-time.mjs) and still decides work state. */
+const DEPQ_KEY = 'hsfDepartureQueue_v1';
 const CKPT_SEQ_KEY = 'hsfCheckpointSeq_v1';
 const REQ_KEY = 'hsfPairRequest_v1';        // { nonce, request_id, driver_name, at }
 /* The last departure/return checklist the server sent, kept so a cold open
@@ -101,6 +108,14 @@ const state = {
   loadEventQueue: (() => {
     try {
       const raw = JSON.parse(localStorage.getItem(LOADQ_KEY) || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch { return []; }
+  })(),
+  /* Departures tapped with no signal: { routeId, date, writeKey, leavingAnyway,
+     clientDepartedAt, queuedOffline, refused }. */
+  departureQueue: (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(DEPQ_KEY) || '[]');
       return Array.isArray(raw) ? raw : [];
     } catch { return []; }
   })(),
@@ -612,9 +627,13 @@ function unpair() {
      flushed somebody else's corrections under their own token — refused by the
      server, but attempted, and reported to the wrong person as failed work.
      (Codex audit round 5, 5.0H.21.) */
-  try { localStorage.removeItem(CORRQ_KEY); localStorage.removeItem(LOADQ_KEY); } catch {}
+  try {
+    localStorage.removeItem(CORRQ_KEY); localStorage.removeItem(LOADQ_KEY);
+    localStorage.removeItem(DEPQ_KEY);
+  } catch {}
   state.correctionQueue = [];
   state.loadEventQueue = [];
+  state.departureQueue = [];
   state.routeUpdate = '';
   state.correction = null;
   state.correctionSync = '';
@@ -954,6 +973,16 @@ function saveLoadEventQueue() {
   catch { /* the in-memory queue is still there for this session */ }
 }
 
+function saveDepartureQueue() {
+  try { localStorage.setItem(DEPQ_KEY, JSON.stringify(state.departureQueue)); }
+  catch { /* the in-memory queue is still there for this session */ }
+}
+
+/* A departure this phone recorded and the server has not confirmed yet, for this date. */
+function pendingDeparture(date) {
+  return (state.departureQueue || []).find((q) => q.date === date && !q.refused) || null;
+}
+
 function saveCorrectionQueue() {
   try { localStorage.setItem(CORRQ_KEY, JSON.stringify(state.correctionQueue)); }
   catch { /* the in-memory queue is still there for this session */ }
@@ -1255,8 +1284,12 @@ function saveLocalReadiness(all) {
 /* Lay whatever this phone recorded over whatever the server last said, so a
    checklist ticked offline still reads as ticked after a re-render. */
 function mergeLocalReadiness(server, date) {
+  const withDeparture = (r) => {
+    const dep = r && !r.departed ? pendingDeparture(date) : null;
+    return dep ? { ...r, departed: true, departed_at: dep.clientDepartedAt, departure_pending_sync: true } : r;
+  };
   const mine = localReadiness()[date];
-  if (!mine || !server) return server;
+  if (!mine || !server) return withDeparture(server);
   const apply = (list, phase) => (list || []).map((i) => {
     const rec = mine[phase + ':' + i.key];
     return rec ? { ...i, state: rec.state, note: rec.note || i.note,
@@ -1264,7 +1297,7 @@ function mergeLocalReadiness(server, date) {
   });
   const items = apply(server.items, 'DEPARTURE');
   const required = items.filter((i) => !i.optional);
-  return {
+  return withDeparture({
     ...server,
     items,
     return_items: apply(server.return_items, 'RETURN'),
@@ -1272,7 +1305,7 @@ function mergeLocalReadiness(server, date) {
       .map((i) => ({ key: i.key, label: i.label, why: i.why })),
     ready: required.every((i) => i.state === 'CONFIRMED' || i.state === 'NOT_APPLICABLE') &&
       !items.some((i) => i.state === 'PROBLEM')
-  };
+  });
 }
 
 async function confirmReadiness(itemKey, opts = {}) {
@@ -1422,39 +1455,97 @@ function isPracticeMode() {
 }
 
 async function leaveBarn({ routeId, date, leavingAnyway = false }) {
-  const res = await requestDeparture({ routeId, date,
-    writeKey: 'dep_' + routeId + '_' + (date || ''), leavingAnyway });
+  /* THE TIME OF THE TAP IS THE FACT (OS1). A departure first tapped with no signal keeps its
+     original time through every retry, including a later LEAVE ANYWAY after the server refused
+     the replay, because that is when the truck actually went. An ordinary refusal at the barn
+     (signal, checklist not done) keeps nothing: the driver is still standing there. */
+  const prior = (state.departureQueue || []).find((q) => q.routeId === routeId && q.date === date);
+  const clientDepartedAt = prior && prior.queuedOffline ? prior.clientDepartedAt : new Date().toISOString();
+  const entry = {
+    routeId, date, writeKey: 'dep_' + routeId + '_' + (date || ''),
+    leavingAnyway: !!leavingAnyway, clientDepartedAt,
+    queuedOffline: !!(prior && prior.queuedOffline), refused: false
+  };
+  state.departureQueue = (state.departureQueue || []).filter((q) => q !== prior).concat([entry]);
+  /* WRITTEN DOWN BEFORE ANY ATTEMPT TO SEND IT, so a cold open at the barn cannot lose it. */
+  saveDepartureQueue();
+  const res = await sendDeparture(entry);
+  if (res.offline) {
+    entry.queuedOffline = true;
+    saveDepartureQueue();
+    if (state.readiness) state.readiness = mergeLocalReadiness(state.readiness, date);
+    toast('No signal. The time you left is saved on this phone and goes up when you have a bar');
+  } else if (!res.ok) {
+    const missing = (res.message || '').trim();
+    toast(missing || 'Not ready to leave yet');
+    loadReadiness(date);
+  }
+  const a = app();
+  if (a) a.render();
+  return res;
+}
+
+/* One attempt at one queued departure. Success removes it; no signal keeps it; a refusal keeps
+   it only when it had been queued offline (the truck already left), marked refused so the next
+   sync does not replay it, and the screen offers LEAVE ANYWAY with the original time. */
+async function sendDeparture(entry) {
+  const res = await requestDeparture({ routeId: entry.routeId, date: entry.date,
+    writeKey: entry.writeKey, leavingAnyway: entry.leavingAnyway,
+    clientDepartedAt: entry.clientDepartedAt });
   if (res.ok) {
-    state.readiness = { ...(state.readiness || {}), departed: true };
+    state.departureQueue = (state.departureQueue || []).filter((q) => q !== entry &&
+      !(q.routeId === entry.routeId && q.date === entry.date));
+    saveDepartureQueue();
+    state.readiness = { ...(state.readiness || {}), departed: true,
+      departed_at: (res.data && res.data.departed_at) || entry.clientDepartedAt,
+      departure_pending_sync: false };
     if (res.data && res.data.left_with_outstanding) {
       /* Recorded honestly, and said out loud: he left, and HSF knows what was outstanding. */
       toast('Recorded that you left, and what was still outstanding');
     }
     /* THE MOMENT WORK STARTS. Nobody has to remember to turn this on, and the
        driver is told in plain words on the home screen that it happened. */
-    startLocationSharing({ routeId, date, startedBy: 'DEPARTED' });
+    startLocationSharing({ routeId: entry.routeId, date: entry.date, startedBy: 'DEPARTED' });
     toast('Have a good one');
-  } else if (res.offline) {
-    toast('No signal — try again when you have a bar');
+    return res;
+  }
+  if (res.offline) return res;
+  /* THE OVERRIDE IS OFFERED, NEVER TAKEN (P2, 2026-09-20). The app does not decide that a
+     driver is leaving, but when he is leaving regardless, the one thing that must not happen
+     is the departure going unrecorded, because that timestamp is what his pay is worth. The
+     app asks once, in plain words, and only a deliberate second tap records it. */
+  if (entry.queuedOffline && res.data && res.data.may_leave_anyway) {
+    entry.refused = true;
   } else {
-    const missing = (res.message || '').trim();
-    toast(missing || 'Not ready to leave yet');
-    /* THE OVERRIDE IS OFFERED, NEVER TAKEN (P2, 2026-09-20). The app does not decide that a
-       driver is leaving — but when he is leaving regardless, the one thing that must not happen
-       is the departure going unrecorded, because that timestamp is what his pay is worth. The
-       app asks once, in plain words, and only a deliberate second tap records it. */
-    if (res.data && res.data.may_leave_anyway) {
-      state.departureOutstanding = {
-        routeId, date,
-        missing: (res.data.missing || []).map((m) => m.label || m.key),
-        says: missing
-      };
+    state.departureQueue = (state.departureQueue || []).filter((q) => q !== entry);
+  }
+  saveDepartureQueue();
+  if (res.data && res.data.may_leave_anyway) {
+    state.departureOutstanding = {
+      routeId: entry.routeId, date: entry.date,
+      missing: (res.data.missing || []).map((m) => m.label || m.key),
+      says: (res.message || '').trim()
+    };
+  }
+  return res;
+}
+
+/* Replayed on every sync, before the load events, like every other outbox on this phone. */
+async function flushDepartures() {
+  if (!sharedDataEnabled() || !(state.departureQueue || []).length) return { ok: false };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return { ok: false, offline: true };
+  for (const entry of state.departureQueue.slice()) {
+    if (entry.refused) continue;
+    const res = await sendDeparture(entry);
+    if (res.offline) return { ok: false, offline: true };
+    if (!res.ok) {
+      toast((res.message || '').trim() || 'The office did not take your departure. Open the checklist.');
+      loadReadiness(entry.date);
     }
-    loadReadiness(date);
   }
   const a = app();
-  if (a) a.render();
-  return res;
+  if (a) a.renderIfIdle();
+  return { ok: true };
 }
 
 /* ---------------------------------------------------------------------------
@@ -1509,8 +1600,11 @@ async function recordLoad({ routeId, loadIndex, event, note, je = null,
     (counted === null || counted === undefined ? '' : ':n' + counted);
   const already = state.loadEventQueue.some((q) => q.writeKey === writeKey);
   if (!already) {
+    /* clientAt: the phone's time of the tap (OS1, migration 0079). The server keeps it only when
+       plausible, so a LEFT_BARN flushed from the road is timed at the barn. */
     state.loadEventQueue.push({ routeId, loadIndex, event, note, je, writeKey,
-      counted, countStartedAt, countCompletedAt, leftBehind, cause });
+      counted, countStartedAt, countCompletedAt, leftBehind, cause,
+      clientAt: new Date().toISOString() });
     /* WRITTEN DOWN BEFORE ANY ATTEMPT TO SEND IT, so a refresh at a barn with no
        signal cannot lose it. */
     saveLoadEventQueue();
@@ -1774,6 +1868,7 @@ async function sync({ manual = false } = {}) {
   /* Anything typed with no signal goes up on the next successful sync. */
   flushTruckDraft();
   flushCorrections();
+  flushDepartures();
   flushLoadEvents();
   flushReadiness();
 
@@ -3193,7 +3288,8 @@ const api = {
   loadTruck, saveTruck, flushTruckDraft, openTruck, closeTruck,
   openCorrection, closeCorrection, correctionSetLine, correctionAddLine,
   correctionRemoveLine, submitCorrection, flushCorrections,
-  loadReadiness, confirmReadiness, leaveBarn,
+  loadReadiness, confirmReadiness, leaveBarn, flushDepartures,
+  departureQueueSize: () => (state.departureQueue || []).filter((q) => !q.refused).length,
   loadLoads, recordLoad, flushLoadEvents, flushReadiness,
   closeDay, flushDayClose, dayCloseState,
   startLocationSharing, stopLocationSharing,

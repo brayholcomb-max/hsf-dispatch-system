@@ -15,7 +15,7 @@
    Anything the engine needs that HSF cannot yet observe (real travel times) is
    supplied explicitly and LABELLED as an estimate, never presented as fact. */
 
-import { capacityOf } from '../trucks.mjs';
+import { planningCapacityOf } from '../trucks.mjs';
 import { PHYSICAL_PACKAGE_JE } from '../capacity-model.mjs';
 import { piecesFor, physicalWords } from '../physical-load.mjs';
 import { commitmentInterval } from '../commitments.mjs';
@@ -484,7 +484,9 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
   const optDrivers = drivers.map((d) => {
     const av = availByDriver.get(d.id);
     const truck = truckByDriver.get(d.id);
-    const capacity = capacityOf(truck);
+    /* APPROVAL'S ANSWER, NOT A PLANNER-ONLY ONE (Stage K0 port, OS1): a truck approval would
+       refuse is not planned, so a day cannot be planned and then refused at SEND. */
+    const capacity = planningCapacityOf(truck);
     if (capacity === null) return null;
     return {
       driverId: d.id,

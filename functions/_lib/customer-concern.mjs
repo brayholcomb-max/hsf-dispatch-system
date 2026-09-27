@@ -77,7 +77,8 @@ export const NEVER_A_CUSTOMER_CONCERN = new Set([
   'TIP_LOOKS_WRONG', 'DAY_REVIEW', 'OBLIGATION_DAY_REVIEW', 'HISTORICAL_CLOSEOUT_NEEDED'
 ]);
 
-const keyOf = (card) => String(card.order_id || card.entity_id || card.route_stop_id || '') || null;
+const keyOf = (card) => String(card.concern_order_id || card.order_id || card.entity_id ||
+  card.route_stop_id || '') || null;
 const typeOf = (card) => String(card.obligation_type || card.type || '');
 
 /* Which concern a card belongs to, or null when it is not about one customer's lifecycle. */
@@ -97,7 +98,29 @@ export function concernOf(card) {
  * Cards with no customer key, cards of no concern, and everything in NEVER_A_CUSTOMER_CONCERN
  * pass through untouched. So does an urgent card: when a screen is red, it is red for a reason
  * and the grouping does not get to argue. */
+/* ON THE DELIVERY DAY THE LIVE FORECAST OWNS THE CUSTOMER (OS1, plan E R4 gap 1).
+ *
+ * A replan that moved the planned arrival outside the sent window raises CUSTOMER_MESSAGE_UPDATE;
+ * the live forecast raises PROMISE_AT_RISK. Both are about one customer being told a new time,
+ * and on day D they appeared as two cards whenever the risk was URGENT or MISS, because urgent
+ * cards skip the grouping below. The promise card carries its own update draft, so the replan's
+ * update card is the duplicate: it is hidden behind the promise (still in the record), whatever
+ * the urgency. The update card still owns D-1 and earlier, when there is no forecast. */
+const SUPERSEDED_BY_PROMISE = new Set(['CUSTOMER_MESSAGE_UPDATE']);
+
 export function oneCardPerCustomer(cards) {
+  const promiseKeys = new Set((cards || []).filter((c) => typeOf(c) === 'PROMISE_AT_RISK')
+    .map(keyOf).filter(Boolean));
+  const superseded = (c) => SUPERSEDED_BY_PROMISE.has(typeOf(c)) && promiseKeys.has(keyOf(c));
+  cards = (cards || []);
+  const pre = cards.filter((c) => superseded(c))
+    .map((c) => ({ ...c, hidden_behind: CONCERNS.CUSTOMER_UPDATE }));
+  cards = cards.filter((c) => !superseded(c));
+  const out = groupCards(cards);
+  return { kept: out.kept, hidden: pre.concat(out.hidden) };
+}
+
+function groupCards(cards) {
   const best = new Map();
   for (const c of cards || []) {
     if (c.urgent) continue;

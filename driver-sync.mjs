@@ -589,12 +589,14 @@ export function fetchReadiness(date) {
 export function recordReadinessItem(payload) {
   return driverPost('/api/driver/readiness', payload);
 }
-export function requestDeparture({ routeId, date, writeKey, leavingAnyway = false }) {
+export function requestDeparture({ routeId, date, writeKey, leavingAnyway = false, clientDepartedAt = null }) {
   return driverPost('/api/driver/readiness',
     { action: 'DEPART', route_id: routeId, date, write_key: writeKey,
       /* Only ever true when a driver has deliberately tapped through the override. The server
          records the departure and keeps the outstanding list; see readiness.js. */
-      leaving_anyway: !!leavingAnyway });
+      leaving_anyway: !!leavingAnyway,
+      /* The moment of the tap, which may be long before this request finds a bar (OS1). */
+      client_departed_at: clientDepartedAt || undefined });
 }
 
 /* LC1: WHETHER HE CAN WORK, ANSWERED BY HIM.
@@ -628,9 +630,11 @@ export function fetchLoads(date) {
 }
 export function recordLoadEvent({ routeId, loadIndex, event, note, writeKey, je = null,
   counted = null, countStartedAt = null, countCompletedAt = null,
-  leftBehind = null, cause = null }) {
+  leftBehind = null, cause = null, clientAt = null }) {
   return driverPost('/api/driver/load', {
     route_id: routeId, load_index: loadIndex, event, note, write_key: writeKey,
+    /* When it happened on the phone (OS1, migration 0079); the server keeps it if plausible. */
+    client_created_at: clientAt || undefined,
     /* TRUCK IS FULL (P2R): whose wood is still at the barn, and why. The first
        version queued these on the phone and then dropped them here, so the server
        received a truck-full report it could not measure and re-planned the day at

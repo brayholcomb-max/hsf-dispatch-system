@@ -253,8 +253,10 @@ export const onRequestGet = handler(async (context) => {
      are labelled, because a measured hour and an estimated hour are not the
      same evidence and a single blended number would hide which is which. */
   const { results: loadEvents = [] } = await db.prepare(
-    `SELECT route_id, driver_id, load_index, event, created_at
-       FROM route_load_events WHERE delivery_date = ? ORDER BY created_at ASC`
+    `SELECT route_id, driver_id, load_index, event,
+            COALESCE(client_created_at, created_at) AS created_at
+       FROM route_load_events WHERE delivery_date = ?
+      ORDER BY COALESCE(client_created_at, created_at) ASC`
   ).bind(date).all();
 
   const measuredByDriver = new Map();

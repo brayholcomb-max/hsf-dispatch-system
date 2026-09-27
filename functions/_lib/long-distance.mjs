@@ -46,6 +46,9 @@
    worth the Saturday it costs even with the surcharge on it, so a minimum
    sensible order is recommended alongside the fee. */
 
+import { salutationOrNull, withoutEmDash } from './customer-name.mjs';
+import { senderPhrase } from './sender-identity.mjs';
+
 export const BARN_ADDRESS = '4081 Timber Ridge Road, Ball Ground, GA';
 
 /* Beyond this, the drive is no longer ordinary. */
@@ -219,6 +222,18 @@ export function customerMessage({ surchargeCents, totalCents }) {
   return 'Thanks for your order. Your address is outside our standard delivery area, ' +
     'so delivery has a ' + money(surchargeCents) + ' long-distance fee, making your total ' +
     money(totalCents) + '. Would you like us to continue?';
+}
+
+/* THE SAME WORDS, ADDRESSED AND SIGNED (OS1, owner rule 2026-09-25). Every customer contact says
+   "Mr. <last name>" and who is writing. The owner's sentence is unchanged; it is greeted and
+   introduced the way every other HSF text is. No last name, no draft: the sheet says CUSTOMER
+   LAST NAME NEEDED instead (never an invented surname, never a first name). */
+export function customerFeeText({ surchargeCents, totalCents, customerName, title = null, actor = null }) {
+  const body = customerMessage({ surchargeCents, totalCents });
+  if (!body) return null;
+  const who = salutationOrNull(customerName, { title });
+  if (!who) return null;
+  return withoutEmDash('Hi ' + who + ', ' + senderPhrase(actor) + ' ' + body);
 }
 
 /* ---------------------------------------------------------------------------

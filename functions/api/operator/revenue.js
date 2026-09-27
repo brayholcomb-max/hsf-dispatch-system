@@ -180,6 +180,13 @@ export const onRequestPost = handler(async (context) => {
        The invariant is the same either way, so it is stated once: after an
        excess is recognised as HSF revenue, what the delivery was worth equals
        what actually came in. */
+    /* ONCE, AND ONLY ONCE (port of 0608caf, OS1). A repeated HSF_REVENUE, a second tap after a
+       lost reply, re-added the excess on a legacy row: after the first tap amount = received, so
+       the "already inside received" test below reads false again and the same money was counted
+       a second time. A decision already recorded is an answer, not new money. */
+    if (cls === 'HSF_REVENUE' && String(row.difference_class || '').toUpperCase() === 'HSF_REVENUE') {
+      return ok({ id: body.id, difference_class: cls, counted_as_revenue: true, already: true });
+    }
     const excess = Number(row.difference_cents || 0);
     /* WHERE THE EXCESS SITS decides, not the source's name (Revenue Truth 2). ADD REVENUE, PAST
        DELIVERY and PAST SALE all store the cash actually handed over, so their excess is already
@@ -444,8 +451,28 @@ export const onRequestPost = handler(async (context) => {
      what is still owed. */
   const overpaid = received > amount ? received - amount : 0;
 
+  /* THE SAME SALE, ASKED TWICE, IS ONE LINE (port of 0608caf, OS1). The Operator's ADD REVENUE
+     sheet sends one key per opening; the key is spent in write_keys in the same batch as the row,
+     so a lost reply followed by a second SAVE finds it and answers "already" instead of adding the
+     sale twice. A caller that sends no key behaves exactly as before. */
+  const writeKey = String(body.write_key || '').trim().slice(0, 80) || null;
+  const priorFor = async () => {
+    if (!writeKey) return null;
+    const k = await db.prepare(`SELECT scope FROM write_keys WHERE write_key = ?`)
+      .bind('revenue:' + writeKey).first();
+    const priorId = k && String(k.scope).startsWith('revenue_add:')
+      ? String(k.scope).slice('revenue_add:'.length) : null;
+    return priorId
+      ? db.prepare(`SELECT id, amount_cents, received_cents FROM revenue_entries WHERE id = ?`).bind(priorId).first()
+      : null;
+  };
+  const alreadyOk = (prior) => ok({ id: prior.id, added: false, already: true,
+    amount_display: dollarStringFromCents(prior.amount_cents),
+    status: statusFor(prior.amount_cents, prior.received_cents) });
+  { const prior = await priorFor(); if (prior) return alreadyOk(prior); }
+
   const id = newId('rev');
-  await db.prepare(
+  const insertRow = db.prepare(
     `INSERT INTO revenue_entries
        (id, occurred_date, amount_cents, received_cents, status, payment_method,
         source_type, source_ref, order_id, customer_name, description,
@@ -457,7 +484,18 @@ export const onRequestPost = handler(async (context) => {
     body.order_id || null, body.customer_name || null, body.description || null,
     normalizeMode(body.data_mode), actor.identity, ts, ts, body.note || null,
     overpaid > 0 ? overpaid : null,
-    overpaid > 0 ? 'UNCLASSIFIED' : null).run();
+    overpaid > 0 ? 'UNCLASSIFIED' : null);
+  try {
+    await db.batch(writeKey
+      ? [insertRow, db.prepare(`INSERT INTO write_keys (write_key, scope, created_at) VALUES (?, ?, ?)`)
+          .bind('revenue:' + writeKey, 'revenue_add:' + id, ts)]
+      : [insertRow]);
+  } catch (e) {
+    /* Two SAVEs racing: the loser's batch fails on the spent key and nothing of it is kept. */
+    const prior = await priorFor();
+    if (prior) return alreadyOk(prior);
+    throw e;
+  }
 
   await auditRevenue(db, actor.identity, 'REVENUE_ADDED', id,
     { amount_cents: amount, received_cents: received, source_type: sourceType });

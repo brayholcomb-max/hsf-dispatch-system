@@ -269,7 +269,7 @@ async function openDay(date) {
      /Saturday changed|Something changed/i.test(card.t), card.t.slice(0, 120));
   ok('  and names the driver who withdrew',
      /can no longer drive this day/i.test(card.t), card.t.slice(0, 200));
-  /* 5.0H.81D: "one button" is now checked as the ONE primary action — exactly one visible .btn--primary on the workspace, and it is [data-act="plan-repair"] UPDATE PLAN inside #wsPlan — while the server still reports repair.needed. */
+  /* 5.0H.81D: "one button" is now checked as the ONE primary action — exactly one visible .btn--primary on the workspace, and it is [data-act="plan-repair"] REVIEW REPAIR (was UPDATE PLAN) inside #wsPlan — while the server still reports repair.needed. */
   const offer = JSON.parse(String(await chrome.eval(`(function(){
     var vis=function(n){ var r=n.getBoundingClientRect(); return n.offsetParent!==null && r.width>2 && r.height>2; };
     var prim=[].slice.call(document.querySelectorAll('#main .btn--primary')).filter(vis);
@@ -279,7 +279,7 @@ async function openDay(date) {
   const repairNow = (await req('/api/operator/plan?date=' + DAY)).data.repair;
   ok('  and offers one button, not a rebuild by default',
      !!repairNow && repairNow.needed === true && offer.inPlan === 1 && offer.primary.length === 1 &&
-       offer.primary[0].act === 'plan-repair' && offer.primary[0].text === 'UPDATE PLAN',
+       offer.primary[0].act === 'plan-repair' && offer.primary[0].text === 'REVIEW REPAIR',
      { offer, repairNeeded: repairNow && repairNow.needed });
 
   /* NOTHING HAS CHANGED YET. */

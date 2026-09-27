@@ -32,7 +32,7 @@
    expression the 0018 authority triggers, the input hash and loadInputs()
    use. Keep the four in lockstep. */
 
-import { capacityOf } from './trucks.mjs';
+import { planningCapacityOf } from './trucks.mjs';
 
 export const CATEGORIES = [
   'READY_FOR_THIS_DATE', 'ALREADY_ON_THIS_DATE', 'ON_ANOTHER_DATE',
@@ -183,7 +183,9 @@ export async function dayBlockers(db, date) {
       `SELECT * FROM trucks WHERE driver_id = ? AND active = 1 AND practice_session_id IS NULL`
     ).bind(d.id).all();
     d.trucks = rows.length;
-    d.with_capacity = rows.filter((t) => (capacityOf(t) || 0) > 0).length;
+    /* Approval's question (Stage K0 port, OS1): a truck the planner may not use is named here,
+       with the one action, instead of the driver silently falling out of the plan. */
+    d.with_capacity = rows.filter((t) => (planningCapacityOf(t) || 0) > 0).length;
     if (!d.trucks) {
       blockers.push({
         kind: 'DRIVER_HAS_NO_TRUCK', driver_id: d.id, driver_name: d.display_name,

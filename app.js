@@ -3561,10 +3561,14 @@
 
     var missing = (data.missing || []);
     var canLeave = !!data.ready && !!routeId;
-    var systemKeys = {};
-    items.forEach(function (i) { if (i.system) systemKeys[i.key] = true; });
-    var onlySystemMissing = missing.length > 0 && !(data.problems || []).length &&
-      missing.every(function (m) { return !!systemKeys[m.key]; });
+    /* DEPARTURE IS ALWAYS RECORDABLE (owner rule, OS1). The checklist can refuse to bless a
+       departure; it must not erase one. FR1 offered LEAVE ANYWAY only when everything left was
+       a system check, so a driver with the fuel box unticked who drove anyway had no way to
+       record leaving, which is 9/19 again. Now any outstanding list (physical items and
+       reported problems included) can be left with, deliberately, through a confirm that names
+       what is missing; the server records the time and the list as its own audited event. */
+    var outstandingNames = missing.map(function (m) { return m.label; })
+      .concat((data.problems || []).map(function (p) { return p.label + ' (problem)'; }));
 
     var status = window.HSF && HSF.shared && HSF.shared.status ? '' : '';
     var syncNote = '';
@@ -3607,7 +3611,10 @@
         syncNote +
         (data.departed
           ? '<div class="note note--ok"><strong>You left the barn at ' +
-              esc(fmtClock(data.departed_at) || '—') + '.</strong></div>'
+              esc(fmtClock(data.departed_at) || '—') + '.</strong>' +
+              (data.departure_pending_sync
+                ? '<br>Saved on this phone. The office sees it when you have a bar.' : '') +
+            '</div>'
           : (canLeave
               ? '<div class="note note--ok"><strong>Ready to go.</strong> Everything ' +
                   'required is confirmed.</div>'
@@ -3628,14 +3635,13 @@
         : btn(canLeave ? 'LEAVE THE BARN'
                        : (routeId ? 'Confirm everything first' : 'No approved route yet'),
             'rdy-leave', 'btn--primary', { date: date, route: routeId }, !canLeave) +
-          /* NO TRAP FOR THINGS ONLY HSF CAN FIX (FR1 Part 3). If everything the
-             driver can confirm is confirmed and what is left is a system check
-             he cannot fix here (no signal at the barn), he can still leave, and
-             the server records the departure WITH what was outstanding, as its
-             own audited kind of event. Physical items never unlock this. */
-          (!canLeave && routeId && onlySystemMissing
+          /* NO TRAP (FR1 Part 3, widened by OS1). Whatever is outstanding, a driver who is
+             leaving can say so, and the server records the departure WITH what was
+             outstanding, as its own audited kind of event. It never unlocks the checklist
+             and never fires on its own: the confirm below names every missing item. */
+          (!canLeave && routeId && outstandingNames.length
             ? btn('Leave anyway. HSF records what was missing', 'rdy-leave-anyway', 'btn--quiet btn--sm',
-                { date: date, route: routeId })
+                { date: date, route: routeId, missing: outstandingNames.join(', ') })
             : '')
     };
   };
@@ -6301,9 +6307,14 @@
 
         '<div class="card"><h2 class="h">2. Ask it plainly</h2>' +
           '<p class="lead" style="font-size:21px">\u201C' + esc(askText) + '\u201D</p>' +
-          '<p class="small muted">If they already reviewed, do not ask. If they did not have a ' +
-            'five-star experience, do not ask — tell the Operator what happened instead. ' +
-            'Otherwise, ask.</p></div>' +
+          /* THE SAME NEUTRAL RULE FOR EVERYBODY (OS1, owner correction). Asking only the
+             customers who seemed happy is review gating, which Google prohibits. The only
+             reasons not to ask are that they already reviewed, or that something is still wrong
+             and HSF has not put it right yet: that is a problem to fix, not a mood to read. */
+          '<p class="small muted">If they already reviewed, do not ask. If something went wrong ' +
+            'that is not fixed yet, do not ask: tell the Operator so it gets put right, and HSF ' +
+            'asks later. Otherwise, ask everyone the same way. Never ask for stars or for them to ' +
+            'mention you.</p></div>' +
 
         '<h2 class="h">3. What happened?</h2>' +
         ((already || onFile)
@@ -6327,7 +6338,8 @@
           field('Why did you not ask?', textArea('stop.' + s.id + '.result.issue', r.issue, { rows: 3, placeholder: 'Short, factual reason' })) +
           '</div>' : '') +
 
-        '<div class="note small" style="margin-top:14px">The $5 review bonus is credited after the qualifying five-star review appears online.</div>',
+        '<div class="note small" style="margin-top:14px">HSF credits a review bonus only when a ' +
+          'genuine review names you on its own. Never ask a customer to mention you or to give a rating.</div>',
 
       actionbar: (function () { var g = stepGate(s); return stepBar(s, g.ok ? 'CONTINUE' : (g.why || 'CONTINUE'), !g.ok); })()
     };
@@ -8325,13 +8337,15 @@
       if (!window.HSF || !HSF.shared) return;
       HSF.shared.leaveBarn({ routeId: d.route, date: d.date }).then(function () { render(); });
     },
-    /* Offered only when every outstanding item is one HSF checks itself (FR1). */
+    /* Offered for any outstanding list (OS1 owner rule: departure is always recordable). */
     'rdy-leave-anyway': function (d) {
       if (!window.HSF || !HSF.shared) return;
       openModal({
         title: 'Leave without it?',
-        bodyHtml: '<p>This phone has not finished saving what it needs for no signal. ' +
-          'If you leave now, HSF records the time you left and what was still missing.</p>',
+        bodyHtml: (d.missing
+            ? '<p><strong>Not confirmed: ' + esc(d.missing) + '.</strong></p>' : '') +
+          '<p>If you are leaving now, HSF records the time you left and what was still missing. ' +
+          'The office sees both.</p>',
         confirmLabel: 'LEAVE ANYWAY',
         cancelLabel: 'STAY AND FIX IT',
         onConfirm: function () {

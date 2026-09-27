@@ -10,7 +10,8 @@
  * settled, reach it exactly as a delighted one does. Anything else is review gating. */
 import { freshDb, ins } from './_memory-db.mjs';
 import { reviewConsentFor, permissionText, linkText, STAGES,
-  PERMISSION_ASK_SENT, PERMISSION_YES, PERMISSION_NO, LINK_SENT, LEGACY_ASK_SENT }
+  PERMISSION_ASK_SENT, PERMISSION_YES, PERMISSION_NO, LINK_SENT, LEGACY_ASK_SENT,
+  CHECK_IN_GRACE_DAYS, NO_ANSWER_DAYS }
   from '../../functions/_lib/review-consent.mjs';
 import { REVIEW_LINK } from '../../functions/_lib/review-request.mjs';
 import { recordCommunication } from '../../functions/_lib/comms.mjs';
@@ -39,7 +40,10 @@ function world({ status = 'COMPLETED' } = {}) {
   return { raw, db };
 }
 const order = async (db) => db.prepare(`SELECT * FROM orders WHERE id = 'ord_1'`).first();
-const say = (db, type) => recordCommunication(db, { orderId: 'ord_1', type, channel: 'SMS', actorId: 'BRAY' });
+const say = (db, type, occurredAt = null) =>
+  recordCommunication(db, { orderId: 'ord_1', type, channel: 'SMS', actorId: 'BRAY', occurredAt });
+/* OS1: the check-in comes first. A finished one (any answer) is what these older cases assume. */
+const checkedIn = async (db, outcome = OUTCOMES.ALL_GOOD) => { await say(db, 'FOLLOW_UP_SENT'); await say(db, outcome); };
 
 console.log('\n== 1-3. the first message is a check on the delivery, and nothing else ==');
 {
@@ -63,6 +67,7 @@ console.log('\n== 4-8. what opens the permission step is the work, never the wor
   ins(raw2, 'service_recovery', { id: 'rec_1', original_order_id: 'ord_1', original_date: DAY,
     reason: 'Stacking was not finished.', status: 'OPEN', pricing_treatment: 'UNRESOLVED',
     data_mode: 'PRODUCTION', entered_by: 'BRAY', created_at: TS, updated_at: TS });
+  await checkedIn(db2, OUTCOMES.PROBLEM);
   const blocked = await reviewConsentFor(db2, await order(db2));
   eq('5. while HSF owes them something, nobody asks about a review', blocked.stage, STAGES.ISSUE_OPEN);
   ok('   and the screen says why in five words', /fix what they are owed/i.test(blocked.says), blocked.says);
@@ -95,6 +100,7 @@ console.log('\n== 9-11. the question, and what it must not contain ==');
 console.log('\n== 12-16. yes, no, silence, and the link ==');
 {
   const { db } = world();
+  await checkedIn(db);
   let v = await reviewConsentFor(db, await order(db), { actor: 'OPERATOR' });
   eq('the funnel starts at the question', v.stage, STAGES.ASK_PERMISSION);
   /* AND THE TEXT THAT STAGE SERVES IS THE QUESTION. Asserting the stage alone would pass even
@@ -120,11 +126,59 @@ console.log('\n== 12-16. yes, no, silence, and the link ==');
     [v.stage, !!v.text], [STAGES.LINK_SENT, false]);
 
   const { db: db2 } = world();
+  await checkedIn(db2);
   await say(db2, PERMISSION_ASK_SENT);
   await say(db2, PERMISSION_NO);
   const no = await reviewConsentFor(db2, await order(db2));
   eq('13. a no is final for this delivery, and quiet about it', [no.stage, !!no.text],
     [STAGES.DECLINED, false]);
+}
+
+console.log('\n== OS1: the check-in comes first, and it is still never read for sentiment ==');
+{
+  const NOW = Date.parse('2031-05-25T15:00:00.000Z');
+  const ago = (days) => new Date(NOW - days * 86400000).toISOString();
+  const { db } = world();
+  eq('a delivered customer nobody has checked in with is not asked about a review yet',
+     (await reviewConsentFor(db, await order(db), { now: NOW })).stage, STAGES.WAITING_ON_CHECK_IN);
+  ok('  and there is no text to send', !(await reviewConsentFor(db, await order(db), { now: NOW })).text);
+  await say(db, 'FOLLOW_UP_SENT', ago(1));
+  eq('the check-in went out yesterday: still waiting for it',
+     (await reviewConsentFor(db, await order(db), { now: NOW })).stage, STAGES.WAITING_ON_CHECK_IN);
+  const { db: dbQuiet } = world();
+  await recordCommunication(dbQuiet, { orderId: 'ord_1', type: 'FOLLOW_UP_SENT', channel: 'SMS', actorId: 'BRAY',
+    occurredAt: ago(CHECK_IN_GRACE_DAYS) });
+  eq(CHECK_IN_GRACE_DAYS + ' days of silence after the check-in is an answer: the question opens',
+     (await reviewConsentFor(dbQuiet, await order(dbQuiet), { now: NOW })).stage, STAGES.ASK_PERMISSION);
+  for (const outcome of [OUTCOMES.ALL_GOOD, OUTCOMES.NO_REPLY]) {
+    const { db: d } = world();
+    await say(d, 'FOLLOW_UP_SENT', ago(0.5));
+    await say(d, outcome, ago(0.2));
+    eq('  any recorded answer opens it the same way (' + outcome.replace('FOLLOW_UP_', '') + ')',
+       (await reviewConsentFor(d, await order(d), { now: NOW })).stage, STAGES.ASK_PERMISSION);
+  }
+  const { db: dbSkip } = world();
+  await recordCommunication(dbSkip, { orderId: 'ord_1', type: 'FOLLOW_UP_SKIPPED', channel: 'NONE',
+    status: 'SKIPPED', bodyText: 'Test fixture: they called us first.', actorId: 'BRAY' });
+  eq('a check-in skipped on purpose, with a reason, opens it too',
+     (await reviewConsentFor(dbSkip, await order(dbSkip), { now: NOW })).stage, STAGES.ASK_PERMISSION);
+}
+
+console.log('\n== OS1: a question nobody answers ends ==');
+{
+  const NOW = Date.parse('2031-06-20T15:00:00.000Z');
+  const { db } = world();
+  await checkedIn(db);
+  await recordCommunication(db, { orderId: 'ord_1', type: PERMISSION_ASK_SENT, channel: 'SMS', actorId: 'BRAY',
+    occurredAt: new Date(NOW - (NO_ANSWER_DAYS - 1) * 86400000).toISOString() });
+  eq('asked ' + (NO_ANSWER_DAYS - 1) + ' days ago: still waiting', (await reviewConsentFor(db, await order(db), { now: NOW })).stage,
+     STAGES.WAITING_ON_ANSWER);
+  const later = await reviewConsentFor(db, await order(db), { now: NOW + 86400000 });
+  eq('asked ' + NO_ANSWER_DAYS + ' days ago and never answered: NO_ANSWER, finished', later.stage, STAGES.NO_ANSWER);
+  ok('  with nothing to send and nothing to answer', !later.text && !later.answerable, later);
+  await say(db, PERMISSION_YES);
+  eq('a late yes still counts (they answered after all)',
+     (await reviewConsentFor(db, await order(db), { now: NOW + 86400000 })).stage, STAGES.SEND_LINK);
 }
 
 console.log('\n== 17. the customers production already asked the old way ==');

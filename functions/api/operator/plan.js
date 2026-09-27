@@ -8,7 +8,7 @@
    The plan comes from the EXISTING hsf-dispatch Revision 3 optimizer (vendored,
    see docs/LOGISTICS_INTEGRATION_V1.md) — no second optimizer was written. */
 
-import { capacityOf, evidenceOf, trucksByDriver, readiness } from '../../_lib/trucks.mjs';
+import { capacityOf, evidenceOf, trucksByDriver, readiness, planningCapacityOf } from '../../_lib/trucks.mjs';
 import { handler, ok, badRequest, fail, readJson, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { categorizeOrders } from '../../_lib/eligibility.mjs';
@@ -36,6 +36,7 @@ import { issuePlanArtifact, verifyPlanSubmission, consumeArtifactStatement,
          casStatement, currentRevision, currentDateRevision, retentionStatements, PLAN_REFUSALS }
   from '../../_lib/plan-authority.mjs';
 import { loadRoutePins, pinsForOrders, planWithPins } from '../../_lib/route-pins.mjs';
+import { measureUnmeasured } from '../../_lib/distance-on-arrival.mjs';
 
 
 /* WHAT THE PLAN DID NOT KNOW.
@@ -119,7 +120,9 @@ function missingInputs({ orders, planDrivers, trucks, availAll, drivers, truckCh
   /* 5.0H.12: read the evidence field, and separate "estimated" from
      "no usable evidence at all" — they need different sentences and different
      repair actions. */
-  const noEvidence = trucks.filter((t) => capacityOf(t) === null);
+  /* Approval's question (Stage K0 port, OS1), so the missing-inputs list names every truck the
+     planner will not use, including an UNKNOWN one that only carries a model or a single load. */
+  const noEvidence = trucks.filter((t) => planningCapacityOf(t) === null);
   const guessedTrucks = trucks.filter((t) => evidenceOf(t) === 'ESTIMATED' && capacityOf(t) !== null);
   if (noEvidence.length) {
     items.push({
@@ -1293,6 +1296,12 @@ export const onRequestPost = handler(async (context) => {
       { routes_changed: 0, omitted_order_ids: omitted, unexpected_order_ids: extra,
         omitted_customers: names.map((n) => n.customer_name) });
   }
+
+  /* NEVER MEASURED IS NOT LOCAL (OS1). Any order of the day whose drive nobody measured is
+     measured now, so the preflight below judges a real answer: a long drive with the map on
+     blocks on its price, and the map being off gives UNCHECKED, which never blocks a Saturday.
+     Swallowed: a slow map must not turn an approval into a failure. */
+  await measureUnmeasured(context.env, db, date, { request: context.request });
 
   /* ---- 3. IS THE FINAL STATE ACCEPTABLE? Decided before any write. ---- */
   const pre = await preflight(db, { date, assignments: authoritativeAssignments, manual });

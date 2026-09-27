@@ -41,6 +41,7 @@ import { countLoadJe } from '../../_lib/optimizer/vendor/optimizer/count.ts';
 import { piecesFor } from '../../_lib/physical-load.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
 import { testControlsEnabled } from '../../_lib/http.mjs';
+import { plausibleClientTime } from '../../_lib/client-time.mjs';
 
 const today = () => businessToday();
 
@@ -187,10 +188,10 @@ export const onRequestGet = handler(async (context) => {
   }
 
   const { results: events = [] } = await db.prepare(
-    `SELECT load_index, event, created_at, note,
+    `SELECT load_index, event, COALESCE(client_created_at, created_at) AS created_at, note,
             counted_pieces, count_started_at, count_completed_at
        FROM route_load_events
-      WHERE route_id = ? ORDER BY created_at ASC`
+      WHERE route_id = ? ORDER BY COALESCE(client_created_at, created_at) ASC`
   ).bind(route.id).all();
 
   const loadCount = Math.max(
@@ -469,17 +470,23 @@ export const onRequestPost = handler(async (context) => {
     } catch (e) { barnEventJson = null; }
   }
 
+  /* THE PHONE'S OWN TIME (OS1, plan D gap 3.2, migration 0079). A LEFT_BARN tapped at a barn
+     with no signal is queued and reaches here from the road; `created_at` is this receipt and
+     stays so. `client_created_at` is when it happened, kept only when plausible (client-time.mjs),
+     and the timing readers use COALESCE(client_created_at, created_at). */
+  const clientAt = plausibleClientTime(body.client_created_at, ts);
+
   const res = await db.prepare(
     `INSERT OR IGNORE INTO route_load_events
        (id, route_id, driver_id, delivery_date, load_index, event, planned_je,
         note, write_key, created_at, composition_json, truck_id, barn_event_json,
-        counted_pieces, count_started_at, count_completed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        counted_pieces, count_started_at, count_completed_at, client_created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(newId('rle'), routeId, who.driverId, route.route_date, loadIndex, event,
     eventJe,
     String(body.note || '').trim() || null, writeKey || null, ts,
     compositionJson, truckIdForLoad, barnEventJson,
-    countedPieces, countStartedAt, countCompletedAt).run();
+    countedPieces, countStartedAt, countCompletedAt, clientAt).run();
 
   const wrote = !!(res && res.meta && res.meta.changes);
   if (!wrote && writeKey) {

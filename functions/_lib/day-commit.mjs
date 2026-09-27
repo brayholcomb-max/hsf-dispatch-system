@@ -678,12 +678,16 @@ export async function preflight(db, { date, assignments, manual = false }) {
        is exactly the order the whole feature exists to prevent. Refused by
        name, with the one screen that fixes it. */
     for (const o of mine) {
-      const ds = String(o.distance_state || 'LOCAL').toUpperCase();
+      /* NEVER MEASURED IS NOT LOCAL (OS1). A NULL state used to default to LOCAL here, so an
+         order whose quote failed on arrival rode to Review & Send as if somebody had looked.
+         plan.js measures the day's NULL orders just before this runs; one still NULL is treated
+         like UNCHECKED below: said out loud on the approval, never a block, never LOCAL. */
+      const ds = String(o.distance_state || 'NOT_MEASURED').toUpperCase();
       /* UNCHECKED means the map is off, which is HSF's problem and not this
          customer's — see roadFailureState in _lib/long-distance.mjs. It is
          reported on the day rather than stopping it. */
       if (ds === 'LOCAL' || ds === 'FEE_ACCEPTED' || ds === 'FEE_WAIVED' ||
-          ds === 'UNCHECKED') continue;
+          ds === 'UNCHECKED' || ds === 'NOT_MEASURED') continue;
       problems.push({ kind: 'LONG_DISTANCE_PRICE_REQUIRED',
         order_id: o.id, customer_name: o.customer_name,
         driver_id: a.driver_id,
@@ -712,13 +716,16 @@ export async function preflight(db, { date, assignments, manual = false }) {
        thing is to say so on the approval rather than let a green screen imply
        somebody looked. */
     const unchecked = mine.filter(
-      (o) => String(o.distance_state || '').toUpperCase() === 'UNCHECKED');
+      (o) => String(o.distance_state || '').toUpperCase() === 'UNCHECKED' || !o.distance_state);
+    const mapOff = unchecked.some((o) => o.distance_state);
     if (unchecked.length) {
       warnings.push({ kind: 'DISTANCE_NOT_CHECKED',
         driver_id: a.driver_id,
-        what: unchecked.length === 1
-          ? unchecked[0].customer_name + ' has not been checked for distance — the map is off.'
-          : unchecked.length + ' customers have not been checked for distance — the map is off.',
+        order_ids: unchecked.map((o) => o.id),
+        what: (unchecked.length === 1
+          ? unchecked[0].customer_name + ' has not been checked for distance'
+          : unchecked.length + ' customers have not been checked for distance') +
+          (mapOff ? ' — the map is off.' : ' — nobody has measured the drive yet.'),
         why: 'Nothing is blocked by this. Nobody has looked, so do not assume ' +
           'these addresses are close to the barn.' });
     }

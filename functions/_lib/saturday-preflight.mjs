@@ -42,6 +42,7 @@ const hhmm = (mins) => {
   const h12 = h % 12 === 0 ? 12 : h % 12;
   return h12 + ':' + String(m).padStart(2, '0') + ' ' + ampm;
 };
+const dollarsOf = (cents) => '$' + (Math.round(Number(cents) || 0) / 100).toFixed(2);
 const parseClock = (s) => {
   const m = /^(\d{1,2}):(\d{2})$/.exec(String(s || '').trim());
   return m ? Number(m[1]) * 60 + Number(m[2]) : null;
@@ -122,7 +123,7 @@ export function preflightFrom(args = {}) {
 function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
                          plan, routes, approvedRoutes, availabilityRows,
                          phoneExceptions, textsOwed,
-                         unpriced = [], windowConflicts = [] } = {}) {
+                         unpriced = [], windowConflicts = [], distance = null } = {}) {
   const blockers = [], warnings = [];
   const assignments = (plan && plan.assignments) || [];
   const a = assignments[0] || null;
@@ -140,6 +141,10 @@ function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
     /* Deliveries nobody has sized or priced yet. Counted apart from "paid" so a $0 that is
        really "not priced" never reads as free (Saturday hotfix). */
     not_priced: (unpriced || []).length,
+    /* THE DRIVE (OS1): orders whose long-distance fee is not settled, and orders nobody could
+       measure. Null when it could not be read, never "none". */
+    distance: distance ? { to_price: (distance.to_price || []).length,
+      not_measured: (distance.not_measured || []).length } : null,
     paid_minutes: paidMinutes || null,
     starts_at: a ? a.starts_at_barn : null,
     finishes_at: a ? a.finishes : null,
@@ -152,6 +157,38 @@ function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
   const answer = (state, headline, detail, action) =>
     ({ ...shape, state, headline, detail, primary_action: action || null,
        blockers, warnings });
+
+  /* ---- THE DRIVE, SAID DAYS EARLY (OS1, plan E R8) ------------------------------------------
+     An unsettled long-distance fee used to appear first as a refusal at Review & Send on Friday.
+     It is a blocker from the moment the order is on this day, whatever else the day still needs,
+     with the one decision named. "Not measured" is a concern and never a blocker: the map being
+     off must not stop a Saturday. */
+  const toPrice = (distance && distance.to_price) || [];
+  if (toPrice.length) {
+    const f = toPrice[0];
+    const who = f.customer_name || 'A customer';
+    const says = toPrice.length === 1
+      ? (f.state === 'NEEDS_REVIEW'
+          ? who + '\u2019s address could not be routed, so the drive cannot be treated as local.'
+          : who + ' is ' + (f.road_minutes ? f.road_minutes + ' minutes' : 'a long way') +
+            ' from the barn and the drive is not priced yet.' +
+            (f.proposed_fee_cents ? ' Suggested fee ' + dollarsOf(f.proposed_fee_cents) + '.' : ''))
+      : toPrice.length + ' deliveries are outside the normal area and the drive is not priced yet.';
+    blockers.push({ code: 'LONG_DISTANCE_PRICE_REQUIRED', count: toPrice.length,
+      order_ids: toPrice.map((x) => x.order_id), says,
+      do_this: 'Send the fee, change it, or waive it with a reason.' });
+  }
+  const notMeasured = (distance && distance.not_measured) || [];
+  if (notMeasured.length) {
+    warnings.push({ code: 'DISTANCE_NOT_MEASURED', count: notMeasured.length,
+      order_ids: notMeasured.map((x) => x.order_id),
+      says: (notMeasured.length === 1
+        ? (notMeasured[0].customer_name || 'One address') + ' is not measured for distance yet'
+        : notMeasured.length + ' addresses are not measured for distance yet') +
+        (notMeasured.every((x) => x.state === 'UNCHECKED') ? ': the map is not answering' : '') +
+        '. Nothing is blocked; do not assume ' + (notMeasured.length === 1 ? 'it is' : 'they are') +
+        ' close to the barn.' });
+  }
 
   /* ---- nothing to do ---- */
   if (!shape.deliveries) {
@@ -262,6 +299,11 @@ function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
     }
     const first = blockers[0];
     const also = blockers.length > 1 ? ' (' + (blockers.length - 1) + ' more to sort out.)' : '';
+    if (first.code === 'LONG_DISTANCE_PRICE_REQUIRED') {
+      return answer('BLOCKED', 'Saturday cannot be sent yet.',
+        first.says + ' ' + first.do_this + also,
+        { label: 'PRICE THE DRIVE', act: 'distance-open', id: first.order_ids[0], date });
+    }
     if (first.code === 'ORDER_NOT_PRICED' || first.code === 'CUSTOMER_TIME_NOT_KEPT') {
       return answer('BLOCKED', 'Saturday cannot be sent yet.',
         first.says + ' ' + first.do_this + also,
@@ -322,7 +364,9 @@ function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
       things.push({ code: b.code, says: b.says, blocker: true,
         action: b.code === 'UNASSIGNED'
           ? { label: 'SEE WHO COULD TAKE IT', act: 'go-contingency' }
-          : { label: 'OPEN SATURDAY', act: 'go-routes', date } });
+          : b.code === 'LONG_DISTANCE_PRICE_REQUIRED'
+            ? { label: 'PRICE THE DRIVE', act: 'distance-open', id: b.order_ids[0], date }
+            : { label: 'OPEN SATURDAY', act: 'go-routes', date } });
     }
   }
   if (!sent) {

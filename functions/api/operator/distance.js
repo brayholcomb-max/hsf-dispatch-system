@@ -21,8 +21,9 @@ import { computeTravelMatrix } from '../../_lib/geo-adapter.mjs';
 import { homeBasePoint } from '../../_lib/home-base.mjs';
 import { raiseMany, dischargeMany } from '../../_lib/obligations.mjs';
 import { convergeChargeExpectation } from '../../_lib/price-truth.mjs';
-import { distanceQuote, customerMessage, roadFromBarn, isSettled, roadFailureState }
+import { distanceQuote, customerMessage, customerFeeText, roadFromBarn, isSettled, roadFailureState }
   from '../../_lib/long-distance.mjs';
+import { salutationOrNull, LAST_NAME_NEEDED_WORDS } from '../../_lib/customer-name.mjs';
 
 const dollars = (cents) => '$' + (Math.round(Number(cents) || 0) / 100).toFixed(2);
 
@@ -179,12 +180,12 @@ export async function raiseDistanceObligations(db) {
    --------------------------------------------------------------------------- */
 
 export const onRequestGet = handler(async (context) => {
-  const { denied } = await requireOperator(context);
+  const { denied, actor } = await requireOperator(context);
   if (denied) return denied;
   const db = requireDb(context.env);
 
   const { results: rows = [] } = await db.prepare(
-    `SELECT o.id AS order_id, o.customer_name, o.address, o.distance_state,
+    `SELECT o.id AS order_id, o.customer_name, o.title, o.address, o.distance_state,
             o.distance_fee_cents, o.amount_due_cents, o.amount_override_cents,
             o.requested_date, o.planned_date,
             q.quote_version, q.road_minutes, q.road_miles, q.excess_minutes,
@@ -230,11 +231,19 @@ export const onRequestGet = handler(async (context) => {
       why: q.why,
       working: q.working || null,
       subtotal_note: q.subtotal_note || null,
-      customer_message: customerMessage({
+      /* Mr. + last name and the signed-in sender (OS1). Null with last_name_needed when HSF does
+         not know the surname: the sheet says so instead of offering an unaddressed text. */
+      customer_message: customerFeeText({
         surchargeCents: r.proposed_fee_cents,
         totalCents: (subtotal === null || r.proposed_fee_cents === null)
-          ? null : subtotal + Number(r.proposed_fee_cents)
+          ? null : subtotal + Number(r.proposed_fee_cents),
+        customerName: r.customer_name, title: r.title, actor: actor && actor.identity
       }),
+      last_name_needed: !salutationOrNull(r.customer_name, { title: r.title }),
+      last_name_words: salutationOrNull(r.customer_name, { title: r.title }) ? null : LAST_NAME_NEEDED_WORDS,
+      /* WHETHER THE CUSTOMER WAS TOLD (OS1): an answer recorded on this quote is the customer
+         having been told and having said something. Until then, nobody has recorded telling them. */
+      customer_told: !!r.answered_at,
       answered_as: r.answered_as, answered_at: r.answered_at,
       answered_by: r.answered_by, answered_note: r.answered_note,
       settled: isSettled(r.distance_state)

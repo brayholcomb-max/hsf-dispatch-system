@@ -576,7 +576,11 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
       recommended_action: r.blocked_reason
         ? 'Confirm what this takes up in a truck.'
         : 'Put it on a Saturday.',
-      service_recovery_id: r.id, blocks_delivery: false });
+      service_recovery_id: r.id, blocks_delivery: false,
+      /* ONE CUSTOMER, ONE CONCERN (OS1): the customer this make-good is for, so their check-in,
+         review and delivery-issue cards fold behind it instead of standing beside it. Read only
+         by customer-concern.mjs; the card's own button is unchanged. */
+      concern_order_id: r.original_order_id || null });
   }
   return out;
 }

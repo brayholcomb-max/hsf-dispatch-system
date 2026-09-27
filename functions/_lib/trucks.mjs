@@ -109,7 +109,17 @@ export function capacityDetail(truck) {
 
   const stated = (evidence === 'ESTIMATED' || evidence === 'OBSERVED')
     ? num(truck.capacity_juniors) : null;
-  const model = evidence === 'MODEL_ESTIMATE' || stated === null
+  /* UNKNOWN MEANS UNKNOWN, WHATEVER ELSE IS IN THE ROW (port of Stage K1, 7223ea9, OS1).
+   *
+   * `stated === null` let the computed model through no matter what the evidence said, so a truck
+   * recorded UNKNOWN with a surviving model answered 2.65 here and was refused by approval: one
+   * question, two answers, and a Saturday planned on the wrong one (2026-09-12). The write path
+   * below now stops that row being created, and this stops an older one being believed.
+   *
+   * This applies to the MODEL, not to a proven load: "a real load alone is enough to plan a truck
+   * that had no model" is a deliberate rule with a test on it (capacity-model). Whether that truck
+   * may be PLANNED is approval's question, answered once by planningCapacityOf below. */
+  const model = evidence !== 'UNKNOWN' && (evidence === 'MODEL_ESTIMATE' || stated === null)
     ? num(truck.model_planning_je) : null;
   const lower = num(truck.observed_lower_je);
   const upper = num(truck.observed_upper_je);
@@ -267,6 +277,19 @@ export function readiness(truck) {
   return { ready: true, evidence, capacity, truck_id: truck.id,
     what: capacity + ' junior-equivalents, ' + evidence.toLowerCase() + '.',
     why: null, who: null, action: null };
+}
+
+/* THE ONLY CAPACITY A PLAN MAY BE BUILT FROM (port of Stage K0, d2180cd, OS1).
+ *
+ * Approval asks readiness(); the planner asked capacityOf(). They disagreed about two shapes (an
+ * UNKNOWN truck with a model number, and an UNKNOWN truck with only a proven load), and every
+ * disagreement is the same failure: the day is planned, Lyle reviews it, and APPROVE & SEND
+ * refuses it. So a plan asks approval's question. Null means "cannot be planned": never 0 (a
+ * number arithmetic will carry into a plan) and never a guess (which would plan an unmeasured
+ * truck as if it held whatever the model said). The day blockers ask the same function, so the
+ * driver left out is named on the screen with readiness()'s one action (RECORD CAPACITY). */
+export function planningCapacityOf(truck) {
+  return readiness(truck).ready ? capacityOf(truck) : null;
 }
 
 /* ---------------------------------------------------------------------------
@@ -469,6 +492,13 @@ export function validateProfile(p) {
   return null;
 }
 
+/* Every column the capacity model computes, named once so a write cannot clear half of them and
+   leave a row that half-remembers an old bed (Stage K1). Observed bounds are deliberately absent. */
+const MODEL_FIELDS = ['model_capacity_je', 'model_planning_je', 'model_computed_at',
+  'rail_level_box_cuft', 'rail_level_je', 'box_depth_in', 'effective_area_sqft',
+  'cab_rise_above_rails_in', 'stack_height_in', 'hsf_envelope_cuft', 'model_box_cuft',
+  'model_box_source', 'capacity_model_rev', 'capacity_envelope', 'capacity_method'];
+
 /* One active truck per driver per data mode, written as an upsert so a driver
    correcting their own entry does not accumulate rows. The 0019 unique index
    is the backstop; this is the ordinary path. */
@@ -560,19 +590,30 @@ export function writeProfileStatements(db, p, { actorType, actorId, existing }) 
       measured.hsf_envelope_cuft + ' cu ft / ' + measured.junior_stacked_cuft +
       ' cu ft per stacked Junior. Real loading will improve this on its own. ' +
       'Volume and fit only — nothing here is a weight or safety rating.';
-  } else if ((fields.capacity_evidence === 'UNKNOWN' || fields.capacity_evidence === 'MODEL_ESTIMATE') &&
-             fields.bed_length_in === null && fields.bed_width_in === null && fields.side_height_in === null) {
-    /* NO BED, NO MODEL (5.0H.81E). This save clears the measurements, so the
-       model number worked out from them cannot survive it. It used to: the truck
-       read UNKNOWN and not ready, while capacityOf still planned it from a stale
-       model_planning_je. Readiness, blockers and the planner now give one answer. */
-    fields.capacity_evidence = 'UNKNOWN';
-    fields.capacity_source = 'UNKNOWN';
-    fields.capacity_juniors = 0;
-    fields.evidence_note = null;
-    fields.model_capacity_je = null;
-    fields.model_planning_je = null;
-    fields.model_computed_at = null;
+  } else {
+    /* A MODEL MAY ONLY EXIST WHILE WHAT IT CAME FROM IS STILL ON FILE (port of Stage K1, OS1).
+     *
+     * 5.0H.81E cleared a stale model only when a save left NO bed measurements at all, and it did
+     * that whatever the model came from. Two things were wrong with that:
+     *
+     *   a save carrying ONE or TWO of the three dimensions cleared nothing, so UNKNOWN (or a
+     *   MODEL_ESTIMATE from a typed bed) kept a model computed from a bed HSF no longer holds;
+     *   a model worked out from PUBLISHED manufacturer geometry (the load script's, recorded in
+     *   model_box_source) has no typed bed to lose, so an ordinary profile save from the phone
+     *   knocked a usable truck out of service.
+     *
+     * So: UNKNOWN keeps no model at all; a model from the typed bed needs that bed complete; a
+     * published model, an owner's stated number and an observed one keep what they had. Observed
+     * bounds come from real loads, not the tape measure, and are never touched here. */
+    const evidenceNow = String(fields.capacity_evidence || 'UNKNOWN').toUpperCase();
+    const fromTypedBed = /^Measured bed /.test(String((existing && existing.model_box_source) || ''));
+    if (evidenceNow === 'UNKNOWN' || (evidenceNow === 'MODEL_ESTIMATE' && fromTypedBed)) {
+      for (const k of MODEL_FIELDS) fields[k] = null;
+      fields.capacity_evidence = 'UNKNOWN';
+      fields.capacity_source = 'UNKNOWN';
+      fields.capacity_juniors = 0;
+      fields.evidence_note = null;
+    }
   }
 
   const statements = [];

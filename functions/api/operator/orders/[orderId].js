@@ -20,6 +20,7 @@ import { normalizeItems, writeItemStatements, amountStatement, priceItems,
 import { juniorEquivalent } from '../../../_lib/optimizer/adapter.mjs';
 import { validateDeliveryWindow } from '../../../_lib/delivery-window.mjs';
 import { quoteOrder, raiseDistanceObligations } from '../distance.js';
+import { distanceSummary } from '../../../_lib/distance-on-arrival.mjs';
 import { deliveredBy, deliveredByWords } from '../../../_lib/delivered-by.mjs';
 import { reviewRequestFor } from '../../../_lib/review-request.mjs';
 import { reviewConsentFor } from '../../../_lib/review-consent.mjs';
@@ -113,8 +114,12 @@ export const onRequestGet = handler(async (context) => {
     /* THE STAGE THIS CUSTOMER IS AT (CL1.1): ask, wait, send the link, or done. The old
        one-shot ask is still served for anything that reads it, but the conversation is what the
        screen works from. */
+    /* THE LEGACY ONE-SHOT ASK IS RETIRED AS WORDS (OS1, plan E R5 gap 2). It put the link in the
+       first message, which is the form letter CL1.1 replaced. Its eligibility is still served for
+       anything that reads it; its text is not, so no screen can offer it. */
     review_request: await reviewRequestFor(db, order,
-      { actor: actor && actor.identity }).catch(() => null),
+      { actor: actor && actor.identity }).then((r) => (r ? { ...r, text: null, retired_text: true } : r))
+      .catch(() => null),
     review_consent: await reviewConsentFor(db, order,
       { actor: actor && actor.identity }).catch(() => null),
     /* The day-after check-in, and whatever the customer said back. Separate from the review ask
@@ -587,9 +592,12 @@ export const onRequestPatch = handler(async (context) => {
       const q = await quoteOrder(context.env, db, after, { force: true });
       distance = { state: q.quote.state, quote_version: q.version,
         minutes: q.quote.minutes, fee_cents: q.quote.surcharge_cents,
-        why: q.quote.why };
+        why: q.quote.why,
+        /* OS1: the same one-decision words the new-order response carries. */
+        ...(distanceSummary(q.quote) || {}) };
       await raiseDistanceObligations(db);
-    } catch { distance = { state: 'NEEDS_REVIEW', why: 'The new address could not be measured.' }; }
+    } catch { distance = { state: 'NEEDS_REVIEW', why: 'The new address could not be measured.',
+      says: 'The new address could not be measured. Check it before Saturday.', needs_decision: true }; }
   }
 
   /* A CHANGE THAT TOUCHES A SENT ROUTE (P2R). A moved window, a cancellation,

@@ -574,8 +574,8 @@ try {
       /SATURDAY CHANGED/.test(shown.planNew) && shown.planNew.indexOf(withdrew.what) !== -1,
       { source: envG.source, reason: withdrew, dom: shown.planNew });
     /* 5.0H.81D: SUGGEST REASSIGNMENT → UPDATE PLAN, the day's one primary. */
-    ok('  and offers the repair as its one action (UPDATE PLAN)',
-      JSON.stringify(primaryG) === JSON.stringify(['UPDATE PLAN']), primaryG);
+    ok('  and offers the repair as its one action (REVIEW REPAIR)',
+      JSON.stringify(primaryG) === JSON.stringify(['REVIEW REPAIR']), primaryG);
 
     await click('#wsPlan [data-act="plan-repair"]');
     await waitFor(`document.querySelector('#opSheet [data-act="repair-approve"], #sheetBody .reread')`, 60000);

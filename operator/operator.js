@@ -3204,7 +3204,11 @@
               throw err;
             })
             .then(function (res) {
-              toast(res.corrected_record ? 'Correction saved and logged' : 'Saved');
+              /* A MOVED ADDRESS THAT IS NOW A LONG DRIVE IS SAID HERE (OS1): the minutes, the
+                 suggested fee and where the one decision lives. */
+              var far = res.distance && res.distance.needs_decision && res.distance.says;
+              toast((res.corrected_record ? 'Correction saved and logged' : 'Saved') +
+                (far ? '. ' + res.distance.says : ''));
               /* A CANCELLATION IS NOT JUST A SAVE (5.0H.21).
 
                  The record changing is the easy half. The half that costs money
@@ -3473,9 +3477,10 @@
             throw err;
           })
           .then(function (res) {
+          var farNew = res.distance && res.distance.needs_decision && res.distance.says;
           toast(res.decision === 'DUPLICATE'
             ? 'Detected as a duplicate and attached to the existing order'
-            : 'Order created');
+            : 'Order created' + (farNew ? '. ' + res.distance.says : ''));
           saveDraft(null);
           loadOrders();
         });
@@ -3777,7 +3782,7 @@
      function whether it is the one; exactly one can be. */
   function wsPrimary(m) {
     if (!m.planLoaded || !m.boardLoaded || m.nothingBooked) return null;
-    if (m.sent) return m.repair ? { act: 'plan-repair', key: 'repair', label: 'UPDATE PLAN' } : null;
+    if (m.sent) return m.repair ? { act: 'plan-repair', key: 'repair', label: 'REVIEW REPAIR' } : null;
     if (!m.yes.length) return { act: 'open-availability', key: 'avail', label: 'UPDATE AVAILABILITY' };
     for (var i = 0; i < m.attention.length; i++) {
       var a = m.attention[i];
@@ -3899,7 +3904,7 @@
           ? '<div class="plan-new"><strong>SATURDAY CHANGED' + (news.length ? ' · ' + esc(news.join(' · ')) : '') +
               '</strong><br>' + esc(reasons.join(' ')) +
               ' HSF has the change worked out. Nothing moves until you send it.</div>' +
-            wsBtn({ act: 'plan-repair', key: 'repair', label: 'UPDATE PLAN' }, m.primary)
+            wsBtn({ act: 'plan-repair', key: 'repair', label: 'REVIEW REPAIR' }, m.primary)
           : '') +
         wsBtn({ act: 'open-review', key: 'view', label: 'VIEW ROUTE' }, m.primary) +
         /* THE FALLBACK, WHERE IT IS NEEDED (5.0H.85): the moment the day is sent is
@@ -4275,7 +4280,7 @@
     if (m.sent) {
       var lc = (m.env && m.env.last_commit) || {};
       host.innerHTML = '<p class="rvbar-line okline">Sent — the drivers have version ' + esc(lc.plan_version || '') + '.</p>' +
-        (m.repair ? '<button type="button" class="btn btn--primary btn--big" data-act="plan-repair" data-primary="1">UPDATE PLAN</button>' : '');
+        (m.repair ? '<button type="button" class="btn btn--primary btn--big" data-act="plan-repair" data-primary="1">REVIEW REPAIR</button>' : '');
       return;
     }
     var blocking = m.attention.filter(function (a) { return a.block; });
@@ -7079,12 +7084,15 @@
         confirmLabel: 'YES, REVOKE IT',
         danger: true
       }, function () {
-        return fetch('/api/operator/driver-devices?id=' + encodeURIComponent(id), {
-          method: 'DELETE', headers: { Authorization: 'Bearer ' + state.token }, cache: 'no-store'
-        }).then(function () {
-          toast('Phone revoked');
-          if (state.screen === 'today') renderToday(); else loadDevices();
-        });
+        /* THROUGH api(), SO A REFUSAL IS A REFUSAL (port of 4ae1177, OS1). A bare fetch
+           resolves on a 403 or a 500 too, and this said "Phone revoked" about a phone that still
+           had access: a lost phone that looks revoked and is not. */
+        return api('/operator/driver-devices?id=' + encodeURIComponent(id), { method: 'DELETE' })
+          .then(function () {
+            toast('Phone revoked');
+            if (state.screen === 'today') renderToday(); else loadDevices();
+          })
+          .catch(function (err) { toast('Not revoked: ' + err.message + '. That phone still has access.'); });
       });
     }
     if (act === 'revoke-dev') {
@@ -7094,9 +7102,9 @@
         confirmLabel: 'YES, REVOKE IT',
         danger: true
       }, function () {
-        return fetch('/api/operator/enroll?id=' + encodeURIComponent(id), {
-          method: 'DELETE', headers: { Authorization: 'Bearer ' + state.token }, cache: 'no-store'
-        }).then(function () { toast('Device revoked'); loadDevices(); });
+        return api('/operator/enroll?id=' + encodeURIComponent(id), { method: 'DELETE' })
+          .then(function () { toast('Device revoked'); loadDevices(); })
+          .catch(function (err) { toast('Not revoked: ' + err.message + '. That device still has access.'); });
       });
     }
     /* Record that a supervised delivery went well. Deliberately does NOT change
@@ -7688,9 +7696,9 @@
           var mine = (d.devices || []).filter(function (x) { return x.active; });
           var target = mine.length === 1 ? mine[0].id : null;
           var revoke = target
-            ? fetch('/api/operator/enroll?id=' + encodeURIComponent(target), {
-                method: 'DELETE', headers: { Authorization: 'Bearer ' + state.token }, cache: 'no-store'
-              })
+            /* api() rejects a refused revoke (port of 4ae1177, OS1), which lands in the catch
+               below and keeps this phone signed in, as the comment above has always promised. */
+            ? api('/operator/enroll?id=' + encodeURIComponent(target), { method: 'DELETE' })
             : Promise.resolve();
           return revoke.then(function () {
             forgetDevice();
@@ -9083,6 +9091,9 @@
      which corrupts both the order book and the revenue figure. */
   function openRevenueSheet() {
     var today = HSFBusinessDate.today();
+    /* ONE KEY PER OPENED SHEET (port of 0608caf, OS1). A SAVE whose reply was lost, tapped
+       again, is the same sale: the server answers "already" instead of adding a second line. */
+    var writeKey = 'rev-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
     openSheet({
       title: 'Add revenue',
       subtitle: 'Money that did not come through a delivery in this app',
@@ -9111,10 +9122,10 @@
             received: val('r_received'), received_amount: val('r_part') || null,
             payment_method: val('r_method') || null,
             customer_name: val('r_who') || null, description: val('r_who') || null,
-            note: val('r_note') || null, source_type: 'MANUAL'
+            note: val('r_note') || null, source_type: 'MANUAL', write_key: writeKey
           }
         }).then(function (res) {
-          toast('Recorded $' + res.amount_display);
+          toast((res.already ? 'Already recorded: $' : 'Recorded $') + res.amount_display);
           loadRevenue();
         });
       }
@@ -10017,14 +10028,19 @@
           ? '<div class="note-inline"><strong>' + esc(row.subtotal_note) + '</strong></div>' : '') +
         (working ? '<details class="daydetail"><summary>HOW THAT FIGURE IS WORKED OUT</summary>' +
           '<ul class="list small">' + working + '</ul></details>' : '') +
+        (row.last_name_needed && row.proposed_fee_cents !== null && row.proposed_fee_cents !== undefined
+          ? '<div class="note note--warn"><strong>' + esc(row.last_name_words || lastNameNeededWords()) +
+            '</strong><p class="sub">Add their last name to the order, then the message is ready.</p></div>'
+          : '') +
         (row.customer_message
           ? '<label class="field"><span>The message to send them</span>' +
               '<textarea id="dq_msg" rows="4">' + esc(row.customer_message) + '</textarea>' +
             '</label>' +
             '<button type="button" class="btn btn--dark btn--big" data-act="distance-copy">' +
               'COPY THIS MESSAGE</button>'
-          : '<div class="note note--warn"><strong>No automatic price for this one.</strong>' +
-            '<p class="sub">Quote it yourself, or tell them HSF does not deliver that far.</p></div>') +
+          : (row.last_name_needed && row.proposed_fee_cents !== null && row.proposed_fee_cents !== undefined ? ''
+            : '<div class="note note--warn"><strong>No automatic price for this one.</strong>' +
+              '<p class="sub">Quote it yourself, or tell them HSF does not deliver that far.</p></div>')) +
         '<hr>' +
         '<p class="sub">When you have an answer, record it here. Nothing changes until you do.</p>' +
         selectHtml('dq_answer', 'What happened', 'ACCEPTED', [
