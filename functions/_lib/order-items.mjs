@@ -26,7 +26,12 @@ import { newId, nowIso, auditStatement } from './db.mjs';
 import { juniorEquivalent } from './optimizer/adapter.mjs';
 import { priceStop } from './standards.mjs';
 
-export function normalizeItems(rawItems) {
+/* `unmeasuredCustom`: intake only. A website "Just fill my space" line has no piece count until
+   the wood is on the driveway, and it can share a cart with standard packages. Intake keeps that
+   line (custom_pieces null) instead of refusing the whole cart; order-readiness.mjs then holds the
+   delivery as CUSTOM_NEEDS_PIECES until the Operator enters a count. Every editing caller keeps
+   the strict rule, so a person can never save a custom line without one. */
+export function normalizeItems(rawItems, { unmeasuredCustom = false } = {}) {
   const items = [];
   const seen = new Set();
   for (const r of rawItems || []) {
@@ -40,7 +45,8 @@ export function normalizeItems(rawItems) {
     }
     const pieces = r.custom_pieces === undefined || r.custom_pieces === null || r.custom_pieces === ''
       ? null : Number(r.custom_pieces);
-    if (pkg === 'CUSTOM' && (!Number.isInteger(pieces) || pieces < 1)) {
+    if (pkg === 'CUSTOM' && !(unmeasuredCustom && pieces === null) &&
+        (!Number.isInteger(pieces) || pieces < 1)) {
       return { error: 'A CUSTOM line needs its piece count.' };
     }
     if (pkg !== 'CUSTOM' && pieces !== null) {
@@ -112,7 +118,8 @@ export async function readItems(db, orderId) {
 
 export function itemsSummary(items) {
   return items.map((i) => i.quantity + '× ' + i.package[0] + i.package.slice(1).toLowerCase() +
-    (i.custom_pieces ? ' (' + i.custom_pieces + ' pieces)' : '')).join(' + ');
+    (i.custom_pieces ? ' (' + i.custom_pieces + ' pieces)'
+      : (i.package === 'CUSTOM' ? ' (fill my space, not measured yet)' : ''))).join(' + ');
 }
 
 /* THE STATEMENTS, so a caller can put item writes in the SAME batch as its own

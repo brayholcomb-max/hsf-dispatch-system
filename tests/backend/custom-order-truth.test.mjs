@@ -148,5 +148,66 @@ for (const [n, sticks] of [[1, 120], [2, 45], [3, 350]]) {
     Number(sql(`SELECT COALESCE(amount_due_cents,0) FROM orders WHERE id = ${lit(id)}`)) === 0);
 }
 
+
+console.log('\n== "Just fill my space" beside a package keeps BOTH lines (owner test order, 2026-09-27) ==');
+/* The live website's featured button. The owner's own test cart was a Junior plus fill-my-space;
+   intake refused the unmeasured custom line, dropped it, and the order became a plain $295 Junior
+   that every check read as priced. The customer would have got a Junior and nothing else. */
+eq('the website\'s mixed wording parses to both lines',
+  parseLineItems('1x Junior — $295 | Custom — Fill the space shown on arrival — measured and priced on delivery'),
+  [{ package: 'JUNIOR', quantity: 1 }, { package: 'CUSTOM', quantity: 1 }]);
+{
+  await req('/api/intake/bridge', { token: BRIDGE, body: { source_id: 'SOURCE_A', spreadsheet_id: 'zz-ct-' + stamp,
+    sheet_name: 'Orders', rows: [{ row_number: 7020, values: {
+      'Submitted At': '2026-09-27 11:51:00', 'Customer Name': 'ZZ CT Mixfill ' + stamp, 'Phone': '(555) 083-3998',
+      'Delivery Address': '598 Zct Web Rd, Cumming', 'Preferred Date': SAT, 'Stacking': 'Stack neatly',
+      'Line Items': '1x Junior — $295 | Custom — Fill the space shown on arrival — measured and priced on delivery',
+      'Has Custom': 'Yes — Fill the space shown on arrival — measured and priced on delivery',
+      'Subtotal': '$295.00', 'Total': '$295.00' } }] } });
+  const MIX = sql(`SELECT id FROM orders WHERE customer_name = ${lit('ZZ CT Mixfill ' + stamp)}`);
+  ok('the order arrived', !!MIX);
+  eq('it holds BOTH lines: the Junior and an unmeasured custom line',
+    sql(`SELECT group_concat(package || ':' || quantity || ':' || COALESCE(custom_pieces,'-'), ',') FROM (SELECT * FROM order_items WHERE order_id = ${lit(MIX)} ORDER BY seq)`),
+    'JUNIOR:1:-,CUSTOM:1:-');
+  eq('the order reads MIXED, not a plain Junior', sql(`SELECT package FROM orders WHERE id = ${lit(MIX)}`), 'MIXED');
+  const one = (await req('/api/operator/orders/' + MIX)).data;
+  ok('the order says the custom part is not measured yet',
+    /not measured yet/.test(String(one.items_summary || (one.pricing && one.pricing.items_summary) || '')), one.items_summary ?? one.pricing);
+  const pf2 = (await req('/api/operator/saturday-preflight?date=' + SAT)).data.preflight;
+  const np = (pf2.blockers || []).find((b) => b.code === 'ORDER_NOT_PRICED');
+  ok('the day cannot read READY: the mixed order is held as not priced', !!np && (np.order_ids || []).includes(MIX), pf2.blockers);
+
+  /* The Operator's sheet still refuses to SAVE a custom line with no count. */
+  const o2 = (await req('/api/operator/orders/' + MIX)).data.order;
+  const base = { expected_revision: o2.revision, customer_name: o2.customer_name, phone: o2.phone, email: null,
+    address: o2.address, requested_date: o2.requested_date, planned_date: null, service: o2.service || null,
+    time_window: o2.time_window || null, time_commitment: o2.time_commitment || null, expected_home: null,
+    placement_access: null, review_status: o2.review_status || null, payment_preference: o2.payment_preference || null,
+    preferred_driver_id: null, amount_override_cents: null, amount_override_reason: null, notes: null,
+    order_status: o2.order_status || null };
+  const refused = await req('/api/operator/orders/' + MIX, { method: 'PATCH', body: { ...base,
+    items: [{ package: 'JUNIOR', quantity: 1 }, { package: 'CUSTOM', quantity: 1, custom_pieces: null }] } });
+  eq('saving without a count is still refused', refused.status, 400);
+  const saved2 = await req('/api/operator/orders/' + MIX, { method: 'PATCH', body: { ...base,
+    items: [{ package: 'JUNIOR', quantity: 1 }, { package: 'CUSTOM', quantity: 1, custom_pieces: 80 }] } });
+  eq('Lyle enters 80 sticks and it saves', [saved2.status, saved2.data && saved2.data.error], [200, undefined]);
+  const both = await req('/api/operator/price', { body: { items: [{ package: 'JUNIOR', quantity: 1 }, { package: 'CUSTOM', quantity: 1, custom_pieces: 80 }], service: 'STACKED' } });
+  const want = both.data && (both.data.amount_due_cents ?? (both.data.pricing && both.data.pricing.amount_due_cents));
+  ok('the price is the Junior PLUS the 80 sticks', Number(want) > 29500, both.data);
+  eq('the order is priced by that same rule', Number(sql(`SELECT amount_due_cents FROM orders WHERE id = ${lit(MIX)}`)), Number(want));
+  const pf3 = (await req('/api/operator/saturday-preflight?date=' + SAT)).data.preflight;
+  const np3 = (pf3.blockers || []).find((b) => b.code === 'ORDER_NOT_PRICED');
+  ok('once measured it is no longer held', !np3 || !(np3.order_ids || []).includes(MIX), pf3.blockers);
+}
+{
+  const FILL = sql(`SELECT id FROM orders WHERE customer_name = ${lit('ZZ CT Fill ' + stamp)}`);
+  eq('fill-my-space alone keeps its one unmeasured line',
+    sql(`SELECT group_concat(package || ':' || COALESCE(custom_pieces,'-')) FROM order_items WHERE order_id = ${lit(FILL)}`), 'CUSTOM:-');
+  let threw = '';
+  try { sql(`INSERT INTO order_items (id, order_id, package, quantity, custom_pieces, seq, created_at, updated_at)
+               VALUES ('itm-zz-rule-${stamp}', ${lit(FILL)}, 'JUNIOR', 1, 50, 99, 'x', 'x')`); } catch (e) { threw = String(e.stderr || e.message); }
+  ok('a standard package still can never carry a piece count', /ITEM_RULE/.test(threw), threw);
+}
+
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);
 process.exit(failures ? 1 : 0);

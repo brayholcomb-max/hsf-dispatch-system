@@ -361,7 +361,14 @@ export const onRequestPost = handler(async (context) => {
         const std = await getActiveStandards(db);
         /* normalizeItems answers { items } or { error } — it validates, it does
            not throw. An unreadable line must not become a priced order. */
-        const norm = normalizeItems(mapped.items);
+        /* A "Just fill my space" line arrives unmeasured and is kept as one (0077). Dropping it
+           left the rest of the cart looking like the whole order. A count the customer wrote in
+           the notes ("CUSTOM ORDER - 120 pieces", read by mapRow) still sizes that one line. */
+        const unmeasured = mapped.items.filter((i) => i.package === 'CUSTOM' && !(Number(i.custom_pieces) > 0));
+        if (unmeasured.length === 1 && Number(mapped.custom_pieces) > 0) {
+          unmeasured[0].custom_pieces = Number(mapped.custom_pieces);
+        }
+        const norm = normalizeItems(mapped.items, { unmeasuredCustom: true });
         if (norm.error) throw new Error(norm.error);
         normalizedItems = norm.items;
         itemPricing = priceItems(std, normalizedItems, {
