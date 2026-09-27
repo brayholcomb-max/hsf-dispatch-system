@@ -237,7 +237,7 @@ function stepPhones(f, rel) {
   return { state: 'NOW', owner: broken && bad.every((p) => p.owner === BRAY) ? BRAY : LYLE,
     concern: { code: 'PHONES_NEED_ATTENTION', count: bad.length,
       head: 'DRIVER PHONES ' + bad.length + (bad.length === 1 ? ' NEEDS' : ' NEED') + ' ATTENTION',
-      says: bad[0].action || (firstOf(bad[0].driver_name) + '’s phone is not ready.') },
+      says: firstOf(bad[0].driver_name) + '’s phone is not ready.' + (bad[0].action ? ' ' + bad[0].action : '') },
     action: { label: 'OPEN', act: 'cycle-phones' } };
 }
 

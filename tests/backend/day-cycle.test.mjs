@@ -104,8 +104,8 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
   const n = cyc(ready(FRI, { phones: null }), LYLE);
   eq('PHONES: unreadable phone readiness is UNKNOWN, never ready', [n.stage, n.state], ['DRIVER_PHONES_READY', 'UNKNOWN']);
   const one = cyc(ready(FRI, { phones: [{ driver_name: 'ZZ Arlo Pemberton', ready: true }, { driver_name: 'ZZ Quill Ashby', ready: false, action: 'Ask Quill to open HSF once while he has signal.' }] }), LYLE);
-  eq('  one silent phone: DRIVER PHONES 1 NEEDS ATTENTION [OPEN]', [one.stage, one.concern.head, one.action.act, one.concern.says],
-    ['DRIVER_PHONES_READY', 'DRIVER PHONES 1 NEEDS ATTENTION', 'cycle-phones', 'Ask Quill to open HSF once while he has signal.']);
+  eq('  one silent phone: DRIVER PHONES 1 NEEDS ATTENTION [OPEN], naming him', [one.stage, one.concern.head, one.action.act, one.concern.says],
+    ['DRIVER_PHONES_READY', 'DRIVER PHONES 1 NEEDS ATTENTION', 'cycle-phones', 'Quill’s phone is not ready. Ask Quill to open HSF once while he has signal.']);
   const r = cyc(ready(FRI), LYLE);
   eq('  everything done the night before: READY FOR TOMORROW, with no button',
     [r.stage, r.concern.head, r.action, r.done.slice(-1)[0]], ['READY_FOR_TOMORROW', 'READY FOR TOMORROW', null, 'READY_FOR_TOMORROW']);
@@ -198,6 +198,233 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
   const also = alsoLine(cyc(ready(addDays(SAT, 7), { staffing: { known: true, fresh: true, state: 'REQUIRED', required_more: 1, confirmed: 1,
     to_ask: [{ name: 'ZZ Conrad Birchley', ask_state: 'TO_ASK' }] }, routes: { n: 0, approved: 0, stops: 0 } }), LYLE));
   eq('  the other live day is one quiet line', also, 'Also: Sat 5/24: NEED 1 DRIVER');
+}
+
+/* ======================================================================================== */
+console.log('\n==== PART C: one Saturday, Friday evening to nine days after it closed (in memory, fake clock) ====');
+await partC().catch((e) => { failures += 1; console.log('FAIL the in-memory owner cycle threw: ' + ((e && e.stack) || e)); });
+
+async function partC() {
+  const { freshDb, ins } = await import('./_memory-db.mjs');
+  const { sha256Hex } = await import('../../functions/_lib/auth.mjs');
+  const { onRequestGet: todayGet } = await import('../../functions/api/operator/today.js');
+  const mdue = await import('../../functions/api/operator/messages-due.js');
+  const { onRequestPost: backOffice } = await import('../../functions/api/operator/back-office.js');
+  const { onRequestPost: dayReviewPost } = await import('../../functions/api/operator/day-review.js');
+  const { onRequestGet: dayMoneyGet } = await import('../../functions/api/operator/day-money.js');
+  const { recordPaymentTruth } = await import('../../functions/_lib/money-truth.mjs');
+  const { deriveObligations } = await import('../../functions/_lib/obligations.mjs');
+  const { daySettlement } = await import('../../functions/_lib/day-review.mjs');
+  const { dayMoney } = await import('../../functions/_lib/day-money.mjs');
+  const { driverPaymentCustodyStatements } = await import('../../functions/_lib/cash-custody.mjs');
+  const { loadDayFacts } = await import('../../functions/_lib/day-cycle.mjs');
+
+  /* THE FAKE CLOCK. Everything in functions/ reads the time through Date, so moving Date moves
+     the business day, the review catch-up, the 72-hour follow-up and TODAY's own idea of today. */
+  const RealDate = Date;
+  let offset = 0;
+  class FakeDate extends RealDate {
+    constructor(...a) { if (a.length) super(...a); else super(RealDate.now() + offset); }
+    static now() { return RealDate.now() + offset; }
+  }
+  const setClock = (iso) => { offset = RealDate.parse(iso) - RealDate.now(); };
+  globalThis.Date = FakeDate;
+  try {
+    const D = '2031-05-17';                                  // a Saturday
+    const at = (days, hhmmEt) => {                           // EDT is UTC-4 in May
+      const [h, m] = hhmmEt.split(':').map(Number);
+      return new RealDate(RealDate.parse(D + 'T00:00:00Z') + days * 86400000 + ((h + 4) * 60 + m) * 60000).toISOString();
+    };
+    setClock(at(-3, '10:00'));
+    const { raw, db } = freshDb();
+    const TS = new Date().toISOString();
+    ins(raw, 'standards_revisions', { rev: 1, active: 1, driver_hourly_cents: 1650, created_at: TS });
+    const RATE = raw.prepare(`SELECT driver_hourly_cents AS c FROM standards_revisions WHERE active = 1`).get().c;
+    const LYLE_T = 'hsfo_cycle_lyle', BRAY_T = 'hsfo_cycle_bray';
+    ins(raw, 'operator_devices', { id: 'opd_j', identity: 'OPERATOR', device_token_hash: await sha256Hex(LYLE_T), active: 1, created_at: TS });
+    ins(raw, 'operator_devices', { id: 'opd_b', identity: 'BRAY', device_token_hash: await sha256Hex(BRAY_T), active: 1, created_at: TS });
+
+    const DRIVERS = [['drv_arlo', 'ZZ Arlo Pemberton'], ['drv_quill', 'ZZ Quill Ashby']];
+    for (const [id, name] of DRIVERS) {
+      ins(raw, 'drivers', { id, display_name: name, phone: '(555) 010-01' + (id === 'drv_arlo' ? '41' : '42'), active: 1,
+        role: 'DRIVER', training_status: 'READY', created_at: TS, updated_at: TS });
+      ins(raw, 'driver_devices', { id: 'dev_' + id, driver_id: id, device_token_hash: 'x' + id, active: 1, created_at: TS });
+      ins(raw, 'routes', { id: 'rte_' + id, route_date: D, driver_id: id, status: 'APPROVED', version: 1,
+        approved_at: at(-2, '17:00'), data_mode: 'PRODUCTION', created_at: TS, updated_at: at(-2, '17:00') });
+    }
+    const CUSTOMERS = [
+      ['cedarby', 'drv_arlo', 'ZZ Orrin Cedarby', 29500], ['pellham', 'drv_arlo', 'ZZ Dana Pellham', 19900],
+      ['thornwell', 'drv_quill', 'ZZ Hazel Thornwell', 10900]];
+    for (const [i, [key, drv, name, due]] of CUSTOMERS.entries()) {
+      ins(raw, 'orders', { id: 'ord_' + key, customer_name: name, phone: '(555) 010-015' + i, address: (100 + i) + ' Invented Ridge Rd',
+        canonical_key: 'ord_' + key, amount_due_cents: due, package: 'JUNIOR', service: 'STACKED', order_status: 'ASSIGNED',
+        requested_date: D, planned_date: D, archived_at: null, pre_cutover: 0, data_mode: 'PRODUCTION', created_at: TS, updated_at: TS });
+      ins(raw, 'route_stops', { id: 'stp_' + key, route_id: 'rte_' + drv, order_id: 'ord_' + key, stop_sequence: i + 1,
+        status: 'PENDING', planned_arrival_min: 540 + 60 * i, planned_departure_min: 570 + 60 * i,
+        finalized_amount_cents: due, data_mode: 'PRODUCTION', created_at: TS, updated_at: TS });
+    }
+    const due = (key) => raw.prepare(`SELECT amount_due_cents AS c FROM orders WHERE id = ?`).get('ord_' + key).c;
+
+    const call = async (fn, token, path, body) => {
+      const bg = [];
+      const res = await fn({ request: new Request('https://x' + path, body
+          ? { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+          : { headers: { Authorization: 'Bearer ' + token } }),
+        env: { HSF_DB: db }, params: {}, waitUntil: (p) => bg.push(p) });
+      const j = await res.json();
+      await Promise.allSettled(bg);
+      return { status: res.status, data: j.data || j };
+    };
+    const today = (token, q = '') => call(todayGet, token, '/api/operator/today' + q).then((r) => r.data);
+    const cardOf = (t) => (t && t.saturday && t.saturday.cycle) || null;
+
+    /* ---- FRIDAY EVENING: the texts, then the phones ---- */
+    setClock(at(-1, '18:00'));
+    let j = await today(LYLE_T), b = await today(BRAY_T);
+    let jc = cardOf(j), bc = cardOf(b);
+    eq('Fri 6 PM, Lyle: the card is tomorrow, and the texts are the stage',
+      [jc && jc.date, jc && jc.stage, jc && jc.concern.head, jc && jc.action && jc.action.act],
+      [D, 'CUSTOMER_TEXTS_SENT', 'CUSTOMER TEXTS 3 READY', 'texts-open']);
+    eq('  Bray sees the same day and stage, waiting on Lyle, with no button',
+      [bc && bc.stage, bc && bc.waiting_on, bc && bc.action], ['CUSTOMER_TEXTS_SENT', 'LYLE', null]);
+    const dayBefore = (j.needs_you || []).filter((n) => n.type === 'CUSTOMER_MESSAGE_DAY_BEFORE');
+    ok('  the three day-before cards fold under the day card, still in the list',
+      dayBefore.length === 3 && dayBefore.every((n) => n.folded_under === 'DAY_CARD' && n.cycle_day === D), dayBefore.map((n) => n.folded_under));
+    ok('  and the badge counts them once', Number(j.action_count) <= (j.needs_you || []).filter((n) => n.severity !== 'INFO' && n.folded_under !== 'DAY_CARD').length + 1,
+      { badge: j.action_count, folded: jc && jc.folded });
+
+    const dueList = (await call(mdue.onRequestGet, LYLE_T, '/api/operator/messages-due')).data.due || [];
+    for (const m of dueList.filter((x) => /^DAY_BEFORE/.test(String(x.kind || '')))) {
+      const r = await call(mdue.onRequestPost, LYLE_T, '/api/operator/messages-due',
+        { order_id: m.order_id, type: m.type, body_text: m.suggested_text, route_stop_id: m.route_stop_id || null,
+          idempotency_key: 'cyc-' + m.order_id });
+      ok('setup: Lyle records the day-before text for ' + m.order_id, r.status === 200, r.data);
+    }
+    jc = cardOf(await today(LYLE_T));
+    eq('texts sent: the phones are the stage, and no receipt is never READY',
+      [jc.stage, jc.concern.head], ['DRIVER_PHONES_READY', 'DRIVER PHONES 2 NEED ATTENTION']);
+    const receipt = (drv) => ins(raw, 'device_readiness', { id: 'rdy_' + drv, driver_id: drv, device_id: 'dev_' + drv,
+      checked_at: new Date().toISOString(), for_date: D, verdict: 'READY', reason_codes: '[]',
+      sw_controlling: 1, cache_complete: 1, storage_persisted: 1, storage_probe: 1, queue_probe: 1, queue_corrupt: 0,
+      route_id: 'rte_' + drv, route_version: 1, local_route_id: 'rte_' + drv, local_route_version: 1,
+      stop_count_server: drv === 'drv_arlo' ? 2 : 1, stop_count_local: drv === 'drv_arlo' ? 2 : 1 });
+    setClock(at(-1, '20:00'));
+    receipt('drv_arlo');
+    jc = cardOf(await today(LYLE_T));
+    eq('Arlo’s phone reports ready, Quill’s does not: one needs attention, by name',
+      [jc.concern.head, /Quill/.test(jc.concern.says)], ['DRIVER PHONES 1 NEEDS ATTENTION', true]);
+    receipt('drv_quill');
+    jc = cardOf(await today(LYLE_T));
+    eq('both ready: READY FOR TOMORROW, and nothing to press', [jc.stage, jc.concern.head, jc.action], ['READY_FOR_TOMORROW', 'READY FOR TOMORROW', null]);
+
+    /* ---- SATURDAY: the run, and the money coming back ---- */
+    setClock(at(0, '07:40'));
+    for (const [id] of DRIVERS) {
+      ins(raw, 'route_departures', { id: 'dep_' + id, route_id: 'rte_' + id, driver_id: id, delivery_date: D,
+        departed_at: new Date().toISOString(), created_at: TS, updated_at: TS });
+    }
+    jc = cardOf(await today(LYLE_T));
+    eq('Sat 7:40 AM: on the road, nothing needs Lyle', [jc.date, jc.stage, jc.concern.head, jc.action], [D, 'ROUTES_COMPLETE', 'ON THE ROAD · 0 OF 3 DONE', null]);
+
+    setClock(at(0, '13:00'));
+    const pay = { cedarby: { method: 'CASH', amount: due('cedarby'), tip: 1500 }, pellham: { method: 'VENMO', amount: due('pellham') },
+      thornwell: { method: 'UNPAID', amount: null } };
+    for (const [key] of CUSTOMERS) {
+      raw.prepare(`UPDATE route_stops SET status = 'COMPLETE', updated_at = ? WHERE id = ?`).run(new Date().toISOString(), 'stp_' + key);
+      ins(raw, 'completion_events', { event_id: 'ce_' + key, route_stop_id: 'stp_' + key, event_type: 'COMPLETE',
+        client_created_at: new Date().toISOString(), server_received_at: new Date().toISOString() });
+      ins(raw, 'payment_status', { route_stop_id: 'stp_' + key, method: pay[key].method, verified_amount_cents: pay[key].amount,
+        tip_cents: pay[key].tip || 0, reconciliation_status: 'PENDING', custody_state: null, updated_at: new Date().toISOString() });
+    }
+    await db.batch(driverPaymentCustodyStatements(db, { stopId: 'stp_cedarby', method: 'CASH', cents: due('cedarby'),
+      newId: (p) => p + '_' + Math.random().toString(16).slice(2, 10), ts: new Date().toISOString() }));
+    const closeDay = (id, hhmm) => ins(raw, 'route_day_close', { route_id: 'rte_' + id, driver_id: id, delivery_date: D,
+      return_kind: 'BARN', return_at: at(0, hhmm), closed_at: at(0, hhmm), closed_by: id, recorded_late: 0,
+      stops_total: 1, stops_settled: 1, money_handoff: 'DONE', created_at: TS });
+    closeDay('drv_arlo', '12:55');
+    jc = cardOf(await today(LYLE_T));
+    eq('every stop done, Quill has not closed his day', [jc.stage, jc.concern.head, jc.action], ['ROUTES_COMPLETE', 'QUILL HASN’T CLOSED HIS DAY', null]);
+    closeDay('drv_quill', '12:10');
+    j = await today(LYLE_T); b = await today(BRAY_T);
+    jc = cardOf(j); bc = cardOf(b);
+    eq('both closed: MONEY BACK is the stage, and it is Bray’s', [jc.stage, jc.waiting_on, jc.action, bc.action && bc.action.act],
+      ['MONEY_BACK', 'BRAY', null, 'day-review']);
+    ok('  the concern names cash with a driver and the unchecked Venmo, as kinds', /MONEY 2 THINGS TO CLOSE/.test(bc.concern.head) &&
+      /cash still with a driver/.test(bc.concern.says) && /not checked/.test(bc.concern.says), bc.concern);
+    ok('  no unrecorded delivery is ever called late', !/late|behind/i.test(JSON.stringify(jc.concern)), jc.concern);
+
+    const r1 = await recordPaymentTruth(db, { orderId: 'ord_cedarby', paidCents: due('cedarby'), method: 'CASH', source: 'OPERATOR', actor: 'BRAY', reason: 'counted in' });
+    const r2 = await recordPaymentTruth(db, { orderId: 'ord_pellham', paidCents: due('pellham'), method: 'VENMO', source: 'OPERATOR', actor: 'BRAY', reason: 'in the account' });
+    ok('setup: Bray counts the cash in and checks the Venmo (money truth, the real writer)', r1.ok && r2.ok, [r1, r2]);
+    for (const [id] of DRIVERS) {
+      const w = await call(backOffice, BRAY_T, '/api/operator/back-office', { derive_work: 'rte_' + id });
+      ok('setup: work derived from ' + id + '’s own clock', w.status === 200 && w.data.created === true, w.data);
+    }
+    const sw = await call(backOffice, BRAY_T, '/api/operator/back-office', { sweep_unpaid: true });
+    ok('setup: pay released for both', sw.status === 200 && sw.data.released.length === 2, sw.data);
+    bc = cardOf(await today(BRAY_T));
+    ok('money back (Thornwell’s named balance and the undeposited cash do not hold it): DRIVER PAY is the stage for Bray',
+      bc.stage === 'DRIVERS_PAID' && /^PAY 2 DRIVERS · \$/.test(bc.concern.head) && bc.action.act === 'pay-person', bc);
+
+    /* ---- SUNDAY: the card still shows Saturday ---- */
+    setClock(at(1, '09:00'));
+    jc = cardOf(await today(LYLE_T));
+    eq('Sun 9 AM: the card is still Saturday (no Sunday jump), waiting on Bray for pay',
+      [jc.date, jc.stage, jc.waiting_on], [D, 'DRIVERS_PAID', 'BRAY']);
+    const dm = (await call(dayMoneyGet, BRAY_T, '/api/operator/day-money?date=' + D)).data;
+    const arlo = dm.drivers.find((x) => x.driver_id === 'drv_arlo');
+    ok('Bray’s pay text: first name, hours at the rate read from the DB, total, tips named and not included, no em dash',
+      /^Hi Arlo,/.test(arlo.pay_text) && arlo.pay_text.includes('/hr') && arlo.pay_text.includes('$' + (RATE / 100).toFixed(2)) &&
+      /Tips you kept \(\$15\.00\)/.test(arlo.pay_text) && !/[\u2014\u2013]/.test(arlo.pay_text) && / Bray$/.test(arlo.pay_text), arlo.pay_text);
+    for (const d of dm.drivers) {
+      const p = await call(backOffice, BRAY_T, '/api/operator/back-office', { pay: { compensation_id: d.comp_id, method: 'VENMO' } });
+      ok('setup: Bray records ' + d.first_name + ' paid (method and amount; nothing is sent)', p.status === 200 && p.data.paid === true, p.data);
+    }
+    j = await today(LYLE_T); b = await today(BRAY_T);
+    jc = cardOf(j); bc = cardOf(b);
+    eq('drivers paid: CLOSE THE DAY is Lyle’s [CONFIRM]', [jc.stage, jc.action && jc.action.label, bc.waiting_on], ['DAY_CLOSED', 'CONFIRM', 'LYLE']);
+    ok('  and it names the balance it will close with', /Thornwell still owes \$109\.00/.test(jc.concern.says), jc.concern.says);
+    const closeR = await call(dayReviewPost, LYLE_T, '/api/operator/day-review', { date: D });
+    ok('Lyle confirms: the day is closed, naming the balance', closeR.status === 200 && closeR.data.settled === true &&
+      (closeR.data.closing_with || []).some((c) => /Thornwell/.test(c.name)), closeR.data);
+    const settledAt = (await daySettlement(db, D)).completed_at;
+
+    /* ---- NINE DAYS AFTER: nothing brings it back ---- */
+    let reopened = [], stayedPaid = true, receivableSeen = false;
+    for (let k = 1; k <= 9; k++) {
+      setClock(at(1 + k, '09:00'));
+      const jt = await today(LYLE_T), bt = await today(BRAY_T);
+      await deriveObligations(db, {});
+      const pinned = cardOf(await today(LYLE_T, '?focus=' + D));
+      const direct = dayCycle(await loadDayFacts(db, D, { today: new Date(Date.now()).toISOString().slice(0, 10) }), { viewer: LYLE, today: addDays(D, 1 + k) });
+      const openReview = raw.prepare(`SELECT COUNT(*) AS n FROM operator_obligations WHERE type = 'DAY_REVIEW' AND entity_id = ? AND completed_at IS NULL`).get(D).n;
+      const st = await daySettlement(db, D);
+      const focusIsD = [cardOf(jt), cardOf(bt)].some((c) => c && c.date === D);
+      if (!pinned || pinned.stage !== 'DAY_CLOSED' || !pinned.terminal || direct.stage !== 'DAY_CLOSED' || openReview ||
+          !st || st.completed_at !== settledAt || focusIsD) {
+        reopened.push({ k, pinned: pinned && pinned.stage, direct: direct.stage, openReview, focusIsD });
+      }
+      const m = await dayMoney(db, D);
+      if (!m.drivers.every((d) => d.pay_state === 'PAID')) stayedPaid = false;
+      /* The named balance is a real receivable, and it surfaces as its own card once the follow-up is due. */
+      const fu = raw.prepare(`SELECT COUNT(*) AS n FROM operator_obligations o JOIN revenue_entries r ON r.id = o.entity_id
+        WHERE o.type = 'FOLLOW_UP_UNPAID' AND o.completed_at IS NULL AND r.order_id = 'ord_thornwell'`).get().n;
+      if (fu) receivableSeen = true;
+      if (k === 5) {
+        /* A late, explicit event: Thornwell pays. It is recorded as money; it does not reopen the day. */
+        const late = await recordPaymentTruth(db, { orderId: 'ord_thornwell', paidCents: due('thornwell'), method: 'CASH', source: 'OPERATOR', actor: 'BRAY', reason: 'paid a week late' });
+        ok('day +5: Thornwell’s late payment is recorded', late.ok, late);
+      }
+    }
+    eq('nine days of TODAY loads, re-derived obligations and re-run cycles: the day never reopened', reopened, []);
+    ok('  every paid driver stayed PAID', stayedPaid, null);
+    ok('  the named balance stayed a real receivable and surfaced as its own card (never hidden)', receivableSeen, null);
+    const rev = raw.prepare(`SELECT status FROM revenue_entries WHERE order_id = 'ord_thornwell'`).get();
+    ok('  and after the late payment it is paid, with the day still closed', rev && /PAID|RECONCILED|RECEIVED/.test(rev.status) &&
+      (await daySettlement(db, D)).completed_at === settledAt, rev);
+  } finally {
+    globalThis.Date = RealDate;
+  }
 }
 
 /* ======================================================================================== */
