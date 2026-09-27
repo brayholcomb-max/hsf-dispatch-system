@@ -132,5 +132,22 @@ console.log('\n== a disagreement is flagged, never answered a second way ==');
   eq('  but not when the staffing answer planned an estimated truck (not comparable)', est.diverged, false);
 }
 
+console.log('\n== OS1 review S2: the preflight treats KEEP_OR_RELEASE as the decision it is ==');
+{
+  const kor = { fresh: true, decision: { state: 'REQUIRED', mode: 'KEEP_OR_RELEASE', confirmed: 1, required_more: 1,
+    words: { headline: 'DECIDE: KEEP ARLO?', detail: '1 confirmed · Bree instead of Arlo would keep every promise.' },
+    decision_needed: { kind: 'KEEP_OR_RELEASE', why: 'KEEP_NOT_FEASIBLE', keep: [arlo], keep_names: ['Arlo Quill'] },
+    swap: { in_n: 1, out_n: 1 }, ask: [{ driver_id: bree, name: 'ZZ Bree Holt' }], base: { estimated_trucks: 0 }, uncovered: [o1] } };
+  const chk = staffingCheck(kor, { unassigned: [{ order_id: o1 }] }, DATE);
+  eq('staffingCheck knows it is a keep-or-release answer, and its action is DECIDE', [chk.keep_or_release, chk.ask_action && chk.ask_action.label,
+    chk.ask_action && chk.ask_action.act], [true, 'DECIDE', 'outreach-open']);
+  const pf3 = preflightFrom({ date: DATE, orders: 3, sales: 3, availableDrivers: 1,
+    plan: { assignments: [{ driver_id: arlo, driver_name: 'ZZ Arlo Quill', stops: [], finishes: '11:00 AM', starts_at_barn: '8:00 AM', paid_minutes: 200 }],
+      unassigned: [{ order_id: o1 }], violations: [] }, routes: 0, approvedRoutes: 0, availabilityRows: [], staffing: kor });
+  ok('the preflight never calls it "one more driver"', !/one more driver/i.test(JSON.stringify(pf3.headline || pf3)), pf3.headline);
+  ok('  it says a keep-or-release decision is needed', /keep a confirmed driver, or ask a different one instead/.test(pf3.headline || ''), pf3.headline);
+  eq('  with DECIDE as the one action', pf3.primary_action && pf3.primary_action.label, 'DECIDE');
+}
+
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);
 process.exit(failures ? 1 : 0);

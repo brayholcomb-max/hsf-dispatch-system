@@ -61,6 +61,18 @@ console.log('\n== 2. REQUIRED → a real work offer from the plan ==');
   eq('Lyle: how many, how many confirmed, and whose move', v.lyle, '1 driver needed · 0 confirmed · Asking 1 driver.');
 }
 
+console.log('\n== 2b. OS1 review S2: a swap does not overstate headcount ==');
+{
+  const swap = (mode) => ({ date: DAY, state: 'REQUIRED', mode, confirmed: 2, required_more: 1, words: { headline: 'DECIDE: KEEP LOWELL?' },
+    swap: { in: ['Conrad Vale'], out: ['Lowell Hargrove'], in_n: 1, out_n: 1 }, replaces: ['d_lowell'],
+    ask: [{ driver_id: 'd_bowman', name: 'Bowman Jolliffe', work: work('9:00 AM', '2:08 PM', 310), truck_basis: 'RECORDED' }],
+    fewest_added: ['d_bowman'], fewest_work: { d_bowman: work('9:00 AM', '2:08 PM', 310) }, bench: [bench('d_bowman')] });
+  eq('KEEP_OR_RELEASE, one in for one out: the day needs 2 drivers, not 3', view(swap('KEEP_OR_RELEASE')).needed, 2);
+  eq('REPLACE, one in for one out: 2 as well', view(swap('REPLACE')).needed, 2);
+  ok('  and Lyle\'s line says 2', /^2 drivers needed/.test(view(swap('KEEP_OR_RELEASE')).lyle), view(swap('KEEP_OR_RELEASE')).lyle);
+  eq('an ordinary ADD still adds: 2 confirmed + 1 more = 3', view({ ...swap('ADD'), swap: null, replaces: [] }).needed, 3);
+}
+
 console.log('\n== 3. SUGGESTED → nobody is contacted until Bray chooses ==');
 {
   const d = { date: DAY, state: 'SUGGESTED', confirmed: 1, optimal_more: 1, saves_cents: 1400, words: {}, best_added: ['d_bowman'],

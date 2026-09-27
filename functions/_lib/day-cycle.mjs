@@ -30,6 +30,7 @@
  */
 import { outreachView } from './outreach.mjs';
 import { storedStaffing } from './staffing-refresh.mjs';
+import { keepOrReleaseWords } from './staffing-decision.mjs';
 import { unpricedOrders } from './order-readiness.mjs';
 import { phoneReadinessForDay } from './phone-readiness.mjs';
 import { unfinishedStops, needsAPerson } from './unfinished-stops.mjs';
@@ -131,6 +132,20 @@ function stepsDrivers(f) {
       head: left ? plural(left, 'DELIVERY', 'DELIVERIES') + ' NOT COVERED' : 'STAFFING DOES NOT COVER THE DAY',
       says: 'The drivers confirmed so far cannot deliver every order and keep every promise.' },
       action: { label: 'OPEN DRIVERS', act: 'outreach-open' } }, { state: 'LATER' }, { state: 'LATER' }];
+  }
+  /* KEEP OR RELEASE IS A DECISION ON THE CARD, NOT A DONE STEP (OS1 review S2, owner rule 2026-09-27).
+     Either the day is staffed but keeping a confirmed driver costs materially more than a swap
+     (ENOUGH + decision_needed), or only a swap keeps every promise (REQUIRED, mode KEEP_OR_RELEASE).
+     Both are Lyle's call. The first marked all three driver steps DONE and left the question on a
+     FOLDABLE card; the second said "NEED 1 DRIVER / ASK <the swap-in>", which is not the question. */
+  const dn = s.decision_needed && s.decision_needed.kind === 'KEEP_OR_RELEASE' ? s.decision_needed : null;
+  if (dn || s.mode === 'KEEP_OR_RELEASE') {
+    const keep = ((dn && dn.keep_names) || []).filter(Boolean).map(firstOf);
+    return [{ state: 'NOW', concern: { code: 'KEEP_OR_RELEASE', count: null,
+      head: 'KEEP OR RELEASE ' + (keep.length === 1 ? up(keep[0]) : 'A CONFIRMED DRIVER') + '?',
+      says: keepOrReleaseWords(dn) || (s.words && s.words.detail) ||
+        'Keeping a confirmed driver or asking a different one instead is your decision.' },
+      action: { label: 'DECIDE', act: 'outreach-open' } }, { state: 'LATER' }, { state: 'LATER' }];
   }
   if (s.state === 'ENOUGH' || s.state === 'SUGGESTED') return [{ state: 'DONE' }, { state: 'DONE' }, { state: 'DONE' }];
 
@@ -475,6 +490,10 @@ export function staffingFacts(stored, toAsk = []) {
        the day, and `uncovered` is what the confirmed crew really cannot take. */
     base_search_miss: d.base_search_miss === true,
     uncovered: Array.isArray(d.uncovered) ? d.uncovered.slice() : null,
+    /* A keep-or-release decision (OS1 review S2): the mode, the stored question, and its words. */
+    mode: typeof d.mode === 'string' ? d.mode : null,
+    decision_needed: d.decision_needed && typeof d.decision_needed === 'object' ? d.decision_needed : null,
+    words: d.words && typeof d.words === 'object' ? { headline: d.words.headline || null, detail: d.words.detail || null } : null,
     to_ask: toAsk };
 }
 

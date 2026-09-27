@@ -181,6 +181,28 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
   ok('  and an ordinary ENOUGH is done', clean.done.includes('DRIVERS_NEEDED'), clean.done);
   const f = staffingFacts({ fresh: true, decision: { state: 'ENOUGH', base_search_miss: true, uncovered: ['x'] } });
   eq('  staffingFacts carries base_search_miss and uncovered', [f.base_search_miss, f.uncovered], [true, ['x']]);
+
+  /* OS1 review S2: KEEP OR RELEASE is the card's concern and action, never a done step. */
+  const dn = { kind: 'KEEP_OR_RELEASE', why: 'KEEP_COSTS_MORE', keep: ['d_lowell'], keep_names: ['ZZ Lowell Pike'],
+    instead: ['d_conrad'], instead_names: ['Conrad Vale'], extra_cents: 4200, premium_pct: 31.5, accepted: [] };
+  const staffed = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'ENOUGH', confirmed: 2, required_more: 0,
+    uncovered: [], decision_needed: dn, words: { headline: 'STAFFING READY', detail: '2 confirmed · no one else needed.' } } }),
+    routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  eq('S2: ENOUGH with a keep-or-release decision stops at DRIVERS_NEEDED, NOW, with the question and DECIDE',
+    [staffed.stage, staffed.state, staffed.concern.code, staffed.concern.head, staffed.action && staffed.action.label, staffed.action && staffed.action.act],
+    ['DRIVERS_NEEDED', 'NOW', 'KEEP_OR_RELEASE', 'KEEP OR RELEASE LOWELL?', 'DECIDE', 'outreach-open']);
+  ok('  saying what keeping him costs, in the stored decision\'s words', /costs \$42\.00 more/.test(staffed.concern.says) &&
+    /Keep or release\?/.test(staffed.concern.says), staffed.concern.says);
+  ok('  and the driver steps are NOT done', !staffed.done.includes('DRIVERS_NEEDED') && !staffed.done.includes('DRIVERS_CONFIRMED'), staffed.done);
+  const swap = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'REQUIRED', mode: 'KEEP_OR_RELEASE',
+    confirmed: 2, required_more: 1, uncovered: ['o1'], decision_needed: { ...dn, why: 'KEEP_NOT_FEASIBLE' },
+    words: { headline: 'DECIDE: KEEP LOWELL?', detail: '2 confirmed · Conrad instead of Lowell would keep every promise.' } },
+  }, [{ name: 'Conrad Vale', ask_state: 'TO_ASK' }]), routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  eq('S2: REQUIRED whose only answer is a swap is the keep-or-release question, not NEED 1 DRIVER / ASK the swap-in',
+    [swap.concern.code, swap.concern.head, swap.action.label], ['KEEP_OR_RELEASE', 'KEEP OR RELEASE LOWELL?', 'DECIDE']);
+  ok('  never "NEED 1 DRIVER"', !/NEED 1 DRIVER|ASK CONRAD/.test(JSON.stringify(swap)), swap.concern);
+  const kf = staffingFacts({ fresh: true, decision: { state: 'REQUIRED', mode: 'KEEP_OR_RELEASE', decision_needed: dn } });
+  eq('  staffingFacts carries mode and decision_needed', [kf.mode, kf.decision_needed && kf.decision_needed.kind], ['KEEP_OR_RELEASE', 'KEEP_OR_RELEASE']);
 }
 {
   /* THE UPCOMING-DAY SENTINEL, folded in: tomorrow is booked and nobody is set to take it. */

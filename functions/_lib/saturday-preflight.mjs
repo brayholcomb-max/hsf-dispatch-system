@@ -144,11 +144,16 @@ export function staffingCheck(staffing, plan, date) {
   }
   const firstAsk = (sd.ask || [])[0] || null;
   const firstName = firstAsk ? String(firstAsk.name || '').split(' ')[0] : null;
-  return { decision: sd, fresh, updating: !fresh, diverged, why,
+  /* ONLY A SWAP KEEPS EVERY PROMISE (OS1 review S2): the action is Lyle's keep-or-release decision,
+     not "ask the swap-in", because asking him changes nothing until somebody decides who stays. */
+  const keepOrRelease = sd.mode === 'KEEP_OR_RELEASE';
+  return { decision: sd, fresh, updating: !fresh, diverged, why, keep_or_release: keepOrRelease,
     ask_ids: (sd.ask || []).map((a) => a.driver_id),
-    ask_action: fresh && sd.state === 'REQUIRED' && firstAsk
-      ? { label: 'ASK ' + String(firstName || 'A DRIVER').toUpperCase(), act: 'outreach-open', id: firstAsk.driver_id, date }
-      : null };
+    ask_action: fresh && sd.state === 'REQUIRED' && keepOrRelease
+      ? { label: 'DECIDE', act: 'outreach-open', date }
+      : (fresh && sd.state === 'REQUIRED' && firstAsk
+        ? { label: 'ASK ' + String(firstName || 'A DRIVER').toUpperCase(), act: 'outreach-open', id: firstAsk.driver_id, date }
+        : null) };
 }
 
 function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
@@ -346,9 +351,12 @@ function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
          the person it names — the same person Bray's outreach card names. */
       if (st.ask_action) {
         const n = Number(st.decision.required_more) || 0;
+        /* KEEP_OR_RELEASE is decide()'s mode for "only a swap keeps every promise" (OS1 review S2).
+           Matching only REPLACE said "one more driver" for it. */
         return answer('NEEDS_A_DRIVER',
-          'Saturday needs ' + (st.decision.mode === 'REPLACE' ? 'a different driver.'
-            : (n > 1 ? n + ' more drivers.' : 'one more driver.')),
+          st.keep_or_release ? 'Saturday needs a decision: keep a confirmed driver, or ask a different one instead.'
+            : 'Saturday needs ' + (st.decision.mode === 'REPLACE' ? 'a different driver.'
+              : (n > 1 ? n + ' more drivers.' : 'one more driver.')),
           blockers[0].says + ' ' + ((st.decision.words || {}).detail || ''),
           st.ask_action);
       }
