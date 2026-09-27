@@ -169,57 +169,15 @@ export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: gi
       WHERE c.data_mode = ? AND (r.route_date = ? OR (c.route_stop_id IS NULL AND substr(c.created_at,1,10) = ?))
       ORDER BY c.created_at ASC`
   ).bind(dataMode, date, date).all();
-  const payP = db.prepare(
-    `SELECT r.id AS route_id, r.driver_id, d.display_name AS driver_name,
-            dep.departed_at, dc.closed_at, dc.return_at, dc.return_kind, dc.recorded_late,
-            dc.money_handoff,
-            w.id AS work_id, w.minutes, w.source AS work_source, w.evidence AS work_evidence,
-            c.id AS comp_id, c.owed_cents, c.paid_cents, c.payment_status, c.bonus_cents,
-            c.hourly_cents, c.paid_method, c.paid_at,
-            c.minutes AS comp_minutes, c.base_cents, c.bonus_reason,
-            c.adjustment_cents, c.adjustment_reason
-       FROM routes r
-       JOIN drivers d ON d.id = r.driver_id
-       LEFT JOIN route_departures dep ON dep.route_id = r.id
-       LEFT JOIN route_day_close dc ON dc.route_id = r.id
-       LEFT JOIN employee_work w ON w.driver_id = r.driver_id AND w.work_date = r.route_date
-                                AND w.status = 'RECORDED' AND w.data_mode = ?
-       LEFT JOIN employee_compensation c ON c.work_id = w.id AND c.status = 'RECORDED'
-      WHERE r.route_date = ? AND r.status = 'APPROVED'
-        AND COALESCE(r.data_mode, 'PRODUCTION') = ?
-      ORDER BY d.display_name, r.id`
-  ).bind(dataMode, date, dataMode).all();
+  const payP = payRowsQuery(db, date, dataMode);
   const expensesP = db.prepare(
     `SELECT id, amount_cents, description, category, vendor, source
        FROM expenses
       WHERE COALESCE(business_date, substr(occurred_at, 1, 10)) = ?
         AND status != 'VOID' AND data_mode = ?`
   ).bind(date, dataMode).all();
-  const bonusP = db.prepare(
-    `SELECT b.id, b.driver_id, b.amount_cents, b.status, b.review_match_id, b.compensation_id,
-            e.confirmed_date, e.review_date, d.display_name AS driver_name
-       FROM driver_bonuses b
-       JOIN review_matches m ON m.id = b.review_match_id
-       JOIN review_events e ON e.id = m.review_event_id
-       LEFT JOIN drivers d ON d.id = b.driver_id
-      WHERE b.status = 'EARNED'`
-  ).all();
-  /* WHO STILL OWES, BY NAME (OS1 closeout). A day may close with a customer balance still owed,
-     and when it does the confirm names them; the same predicate as `customer_owes` above. */
-  const owingP = db.prepare(
-    `SELECT o.id AS order_id, o.customer_name, ${EXPECTED} AS cents
-       FROM route_stops s
-       JOIN routes r ON r.id = s.route_id
-       JOIN orders o ON o.id = s.order_id
-       LEFT JOIN payment_status p ON p.route_stop_id = s.id
-      WHERE r.route_date = ? AND r.status != 'CANCELED' AND s.status = 'COMPLETE'
-        AND COALESCE(r.data_mode, 'PRODUCTION') = ?
-        AND o.archived_at IS NULL AND o.pre_cutover = 0
-        AND o.order_status NOT IN ('CANCELED', 'VOID')
-        AND ${EXPECTED} > 0
-        AND NOT ${GOT} AND NOT ${WRITTEN_OFF} AND ${NOTHING_RECORDED}
-      ORDER BY o.customer_name`
-  ).bind(date, dataMode).all();
+  const bonusP = earnedBonusesQuery(db);
+  const owingP = owingQuery(db, date, dataMode);
   const rateP = driverHourlyCents(db);
   const byDriverP = givenByDriver ? Promise.resolve(givenByDriver) : moneyByDriver(db, date).catch(() => null);
 
@@ -262,28 +220,22 @@ export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: gi
      ledger's base and adjustment). `driverPayLine` is now the only place, the review reads these
      rows, and when the ledger has a pay record its figures are the answer, field for field. A
      driver with two routes on one day is one person with one pay line. */
-  const seen = new Set();
-  const drivers = [];
-  for (const r of payRows) {
-    if (seen.has(r.driver_id)) continue;
-    seen.add(r.driver_id);
-    const cash = cashByDriver.get(r.driver_id) || null;
+  const drivers = payLines(payRows, { rate, bonusRows }).map((line) => {
+    const cash = cashByDriver.get(line.driver_id) || null;
     const customer = byDriver && byDriver.drivers
-      ? byDriver.drivers.find((d) => d.driver_id === r.driver_id) : null;
-    const line = driverPayLine(r, { rate, bonuses: bonusRows.filter((b) => b.driver_id === r.driver_id) });
-    drivers.push({
-      driver_id: r.driver_id,
-      driver_name: r.driver_name,
-      first_name: firstName(r.driver_name),
+      ? byDriver.drivers.find((d) => d.driver_id === line.driver_id) : null;
+    return {
+      driver_id: line.driver_id,
+      driver_name: line.driver_name,
+      first_name: line.first_name,
       cash_to_return_cents: cash ? cash.counted_cents : 0,
       cash_uncounted_deliveries: cash ? cash.uncounted_deliveries : 0,
       cash_returned: !cash,
       /* the driver's own money, never part of pay and never HSF's */
       tips_kept_cents: customer ? Number(customer.tips_cents || 0) : 0,
-      money_handoff: r.money_handoff || null,
       ...line
-    });
-  }
+    };
+  });
   for (const d of drivers) d.pay_text = payText(d, { date, sender });
   const recordedExpenses = expenseRows.reduce((n, e) => n + Number(e.amount_cents || 0), 0);
   const laborKnown = drivers.every((d) => d.labor_cents !== null);
@@ -594,4 +546,88 @@ export function closeoutFrom({ date, open, drivers = [], toDepositCents = 0, owi
         : ('Money back. Drivers paid.' + (balanceWords ? ' Closing with: ' + balanceWords + '.' : ''))
     }
   };
+}
+
+/* ------------------------------------------------------------------ SHARED READS (OS1)
+   The money screen and the day card read the same rows through the same statements, so the
+   pay line and the closeout can never be computed from two different queries. */
+function payRowsQuery(db, date, dataMode) {
+  return db.prepare(
+    `SELECT r.id AS route_id, r.driver_id, d.display_name AS driver_name,
+            dep.departed_at, dc.closed_at, dc.return_at, dc.return_kind, dc.recorded_late,
+            dc.money_handoff,
+            w.id AS work_id, w.minutes, w.source AS work_source, w.evidence AS work_evidence,
+            c.id AS comp_id, c.owed_cents, c.paid_cents, c.payment_status, c.bonus_cents,
+            c.hourly_cents, c.paid_method, c.paid_at,
+            c.minutes AS comp_minutes, c.base_cents, c.bonus_reason,
+            c.adjustment_cents, c.adjustment_reason
+       FROM routes r
+       JOIN drivers d ON d.id = r.driver_id
+       LEFT JOIN route_departures dep ON dep.route_id = r.id
+       LEFT JOIN route_day_close dc ON dc.route_id = r.id
+       LEFT JOIN employee_work w ON w.driver_id = r.driver_id AND w.work_date = r.route_date
+                                AND w.status = 'RECORDED' AND w.data_mode = ?
+       LEFT JOIN employee_compensation c ON c.work_id = w.id AND c.status = 'RECORDED'
+      WHERE r.route_date = ? AND r.status = 'APPROVED'
+        AND COALESCE(r.data_mode, 'PRODUCTION') = ?
+      ORDER BY d.display_name, r.id`
+  ).bind(dataMode, date, dataMode).all();
+}
+function earnedBonusesQuery(db) {
+  return db.prepare(
+    `SELECT b.id, b.driver_id, b.amount_cents, b.status, b.review_match_id, b.compensation_id,
+            e.confirmed_date, e.review_date, d.display_name AS driver_name
+       FROM driver_bonuses b
+       JOIN review_matches m ON m.id = b.review_match_id
+       JOIN review_events e ON e.id = m.review_event_id
+       LEFT JOIN drivers d ON d.id = b.driver_id
+      WHERE b.status = 'EARNED'`
+  ).all();
+}
+function owingQuery(db, date, dataMode) {
+  /* WHO STILL OWES, BY NAME (OS1 closeout). A day may close with a customer balance still owed,
+     and when it does the confirm names them; the same predicate as `customer_owes` above. */
+  return db.prepare(
+    `SELECT o.id AS order_id, o.customer_name, ${EXPECTED} AS cents
+       FROM route_stops s
+       JOIN routes r ON r.id = s.route_id
+       JOIN orders o ON o.id = s.order_id
+       LEFT JOIN payment_status p ON p.route_stop_id = s.id
+      WHERE r.route_date = ? AND r.status != 'CANCELED' AND s.status = 'COMPLETE'
+        AND COALESCE(r.data_mode, 'PRODUCTION') = ?
+        AND o.archived_at IS NULL AND o.pre_cutover = 0
+        AND o.order_status NOT IN ('CANCELED', 'VOID')
+        AND ${EXPECTED} > 0
+        AND NOT ${GOT} AND NOT ${WRITTEN_OFF} AND ${NOTHING_RECORDED}
+      ORDER BY o.customer_name`
+  ).bind(date, dataMode).all();
+}
+
+/* One pay line per driver on the day's approved routes (a driver with two routes is one person). */
+function payLines(payRows, { rate, bonusRows }) {
+  const seen = new Set();
+  const out = [];
+  for (const r of payRows) {
+    if (seen.has(r.driver_id)) continue;
+    seen.add(r.driver_id);
+    out.push({ driver_id: r.driver_id, driver_name: r.driver_name, first_name: firstName(r.driver_name),
+      money_handoff: r.money_handoff || null,
+      ...driverPayLine(r, { rate, bonuses: bonusRows.filter((b) => b.driver_id === r.driver_id) }) });
+  }
+  return out;
+}
+
+/* THE DAY CARD'S CLOSING FACTS (OS1), in one set of reads started together: what is still open,
+   each driver's pay state, who still owes by name, and whether a person closed the day. The same
+   `closeoutFrom` the money screen uses; tips are not read here because no stage waits on them. */
+export async function dayCloseFacts(db, date, { dataMode = 'PRODUCTION' } = {}) {
+  const [open, pay, bonuses, rate, owing] = await Promise.all([
+    dayMoneyOpen(db, date, { dataMode }),
+    payRowsQuery(db, date, dataMode),
+    earnedBonusesQuery(db).catch(() => ({ results: [] })),
+    driverHourlyCents(db),
+    owingQuery(db, date, dataMode).catch(() => ({ results: [] }))
+  ]);
+  const drivers = payLines((pay && pay.results) || [], { rate, bonusRows: (bonuses && bonuses.results) || [] });
+  return closeoutFrom({ date, open, drivers, toDepositCents: 0, owing: (owing && owing.results) || [] });
 }
