@@ -216,6 +216,8 @@ export function storedDecision(d) {
     decision_needed: d.decision_needed || null,
     keep_replace: d.keep_replace || [], base_search_miss: !!d.base_search_miss, hours_flags: d.hours_flags || [],
     uncovered: d.uncovered || [],
+    /* How the answer was searched for, and what it cost (ST1): reportable per refresh. */
+    evidence: d.evidence || null, budget: d.budget || null, solves: d.solves || null,
     ask: d.ask || [], bench: d.bench || [], best_added: d.best_added || [], fewest_added: d.fewest_added || [],
     best_work: d.best_work || {}, fewest_work: d.fewest_work || {}, crew_work: d.crew_work || {},
     tightness: d.tightness ? pick(d.tightness, ['tight', 'tightest', 'says']) : null,

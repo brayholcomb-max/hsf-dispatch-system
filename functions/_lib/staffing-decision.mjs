@@ -52,6 +52,13 @@ import { absorptionScenarios, resilienceOption, PREMIUM_CEILING } from './staffi
 export const MAX_CANDIDATES = 4;
 /* Of those, how many are paired to price a two-more roster (2 → one pair). */
 export const PAIR_POOL = 2;
+/* THE BOUNDED SEARCH (ST1). In solve units: one full-day solve is 1 (≈1.9 s of Worker CPU for a
+   six-delivery Saturday, measured 2026-09-18); a residual solve (one candidate, only the left-over
+   deliveries) about 0.15 of one. Kept in hundredths so the arithmetic is exact. */
+export const STAFFING_SOLVE_BUDGET = 10;
+export const RESIDUAL_UNIT_100 = 15;
+export const RESIDUAL_MAX = 12;
+export const FULL_TOP_K = 3;
 
 const median = (xs) => {
   const a = xs.filter((x) => Number.isFinite(x)).sort((p, q) => p - q);
@@ -390,7 +397,6 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
     for (let i = 0; i < ka.length; i++) if (ka[i] !== kb[i]) return ka[i] - kb[i];
     return String(a.display_name || '').localeCompare(String(b.display_name || ''));
   }).filter((d) => truckFor(d.id).je !== null);
-  const pool = pre.slice(0, MAX_CANDIDATES);
   /* A WHAT-IF USES THE HOURS THE PERSON ACTUALLY GAVE (P3, 2026-09-20).
    *
    * This used to hand every candidate the same invented 08:00–17:00 day. For somebody who has
@@ -423,18 +429,131 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
   };
   const hoursStated = (d) => asCandidate(d).__hours_stated;
 
+  /* ---- WHO GETS SOLVED: A BOUNDED SEARCH, EVIDENCE BEFORE PRUNING (ST1 / OS1 B4) ----
+   *
+   * This used to solve the top four by preferred / answer / known truck / phone / past routes, and
+   * never asked whether a candidate could absorb the work nobody has. On 9/26 the one driver whose
+   * 2.45 truck was the real answer ranked fifth and was never solved ("considered 4, not_considered 7").
+   *
+   * Now, when the crew leaves deliveries over:
+   *   1. SCREEN (no solve). A candidate is dropped only when it is PROVABLY impossible for him to take
+   *      any of the left-over deliveries — his truck is smaller than every one of them, or no single
+   *      trip from the barn fits inside both his hours and any of their windows. Lenient on purpose
+   *      (no loading time, travel at 90%): a necessary condition, never a ranking. Every drop has a reason.
+   *   2. RESIDUAL SOLVES (cheap: him alone, only the left-over deliveries) for up to RESIDUAL_MAX, ranked
+   *      by how much of the left-over work one load of his could carry, then how many of those deliveries
+   *      he can reach — and always for everyone who has given hours.
+   *   3. FULL-DAY SOLVES (the crew plus him) for the best FULL_TOP_K by residual; a pair only when no
+   *      single person fixes the day. The KEEP twins (step 5) are full solves too.
+   * Everything is counted against STAFFING_SOLVE_BUDGET, in solve units (a full solve is 1, a residual
+   * 0.15), because a Worker's clock does not move during compute. Anything skipped is recorded. When the
+   * crew already covers the day there is nothing left over: the top MAX_CANDIDATES are solved, as before. */
+  const budget = { cap: STAFFING_SOLVE_BUDGET * 100, used: 100 /* the crew's own solve */, skipped: [] };
+  const spend = (units100, what) => {
+    if (budget.used + units100 > budget.cap) { budget.skipped.push(what); return false; }
+    budget.used += units100; return true;
+  };
+  const evidence = { screened: 0, pruned: [], residual_solved: [], full_solved: [], pairs_solved: [] };
   const options = [];
-  for (const d of pool) {
-    options.push({ added: [d.id], summary: solve(confirmedDrivers.concat([d]), yes.concat([asCandidate(d)])) });
-  }
-  /* TWO MORE: the best few singles, paired. Needed to say "2 more required", and to price a bigger crew honestly. */
-  const singles = options.slice().sort((a, b) => (keepsEveryPromise(b.summary) - keepsEveryPromise(a.summary)) ||
-    (cents(a.summary) - cents(b.summary)));
-  const top = singles.slice(0, PAIR_POOL).map((o) => byId.get(o.added[0]));
-  for (let i = 0; i < top.length; i++) {
-    for (let j = i + 1; j < top.length; j++) {
-      options.push({ added: [top[i].id, top[j].id],
-        summary: solve(confirmedDrivers.concat([top[i], top[j]]), yes.concat([asCandidate(top[i]), asCandidate(top[j])])) });
+  const uncovered = (base && base.deferred_ids) || [];
+  let pool = [];
+  const fullSingle = (d) => {
+    if (!spend(100, { driver_id: d.id, step: 'FULL', reason: 'BUDGET' })) return null;
+    evidence.full_solved.push(d.id);
+    const o = { added: [d.id], summary: solve(confirmedDrivers.concat([d]), yes.concat([asCandidate(d)])) };
+    options.push(o); pool.push(d);
+    return o;
+  };
+  const fullPair = (x, y) => {
+    if (!spend(100, { driver_ids: [x.id, y.id], step: 'FULL_PAIR', reason: 'BUDGET' })) return null;
+    evidence.pairs_solved.push([x.id, y.id]);
+    const o = { added: [x.id, y.id], summary: solve(confirmedDrivers.concat([x, y]), yes.concat([asCandidate(x), asCandidate(y)])) };
+    options.push(o);
+    return o;
+  };
+
+  if (!uncovered.length) {
+    /* Nothing left over (SUGGESTED / ENOUGH): the cheapest-crew question, as before. */
+    for (const d of pre.slice(0, MAX_CANDIDATES)) fullSingle(d);
+    const singles = options.slice().sort((a, b) => (keepsEveryPromise(b.summary) - keepsEveryPromise(a.summary)) ||
+      (cents(a.summary) - cents(b.summary)));
+    const top = singles.slice(0, PAIR_POOL).map((o) => byId.get(o.added[0]));
+    for (let i = 0; i < top.length; i++) for (let j = i + 1; j < top.length; j++) fullPair(top[i], top[j]);
+  } else {
+    /* 1. SCREEN. */
+    const screenInput = world.buildFor(undefined, {});
+    const stopBy = new Map(((screenInput && screenInput.stops) || []).map((st) => [st.orderId, st]));
+    const mtx = screenInput && screenInput.matrix;
+    const latestReturn = ((screenInput && screenInput.assumptions) || {}).dayLatestReturnMin || 19 * 60;
+    const left = uncovered.map((id) => stopBy.get(id)).filter(Boolean);
+    const screened = [];
+    for (const d of pre) {
+      evidence.screened++;
+      const cap = truckFor(d.id).je;
+      const win = effectiveWindow(asCandidate(d));
+      const start = win.start_min !== null ? win.start_min : 8 * 60;
+      const end = Math.min(win.end_is_hard && win.end_min !== null ? win.end_min : latestReturn, latestReturn);
+      let tooBig = 0;
+      const cover = [];
+      for (const st of left) {
+        if (Number(st.juniorEquivalent) > cap + 1e-9) { tooBig++; continue; }
+        const out = mtx ? 0.9 * Number(mtx.minutes(0, st.pointIndex)) : 0;
+        const back = mtx ? 0.9 * Number(mtx.minutes(st.pointIndex, 0)) : 0;
+        const ivs = st.hardIntervals && st.hardIntervals.length ? st.hardIntervals : [{ start: 0, end: 24 * 60 }];
+        const arrive = start + out;
+        const fits = ivs.some((iv) => {
+          const begin = Math.max(arrive, iv.start);
+          return begin + st.serviceMinutes <= iv.end + 1e-9 && begin + st.serviceMinutes + back <= end + 1e-9;
+        });
+        if (fits) cover.push(st);
+      }
+      if (!cover.length) {
+        evidence.pruned.push({ driver_id: d.id, name: d.display_name,
+          reason: tooBig === left.length ? 'TRUCK_TOO_SMALL' : 'CANNOT_REACH_ANY',
+          says: tooBig === left.length
+            ? 'His truck (' + cap + ') is smaller than every delivery nobody has.'
+            : 'No trip inside his hours' + (win.start ? ' (' + win.start + (win.end_is_hard && win.end ? '–' + win.end : '') + ')' : '') +
+              ' reaches any delivery nobody has within its window.' });
+        continue;
+      }
+      const je = cover.reduce((n, st) => n + Number(st.juniorEquivalent || 0), 0);
+      /* What one load of his could carry of it: the truck is the limit a trip cannot escape. */
+      screened.push({ d, cover: cover.length, je, oneTrip: Math.min(cap, je), rank: pre.indexOf(d) });
+    }
+    screened.sort((a, b) => (b.oneTrip - a.oneTrip) || (b.cover - a.cover) || (b.je - a.je) || (a.rank - b.rank) ||
+      String(a.d.id).localeCompare(String(b.d.id)));
+
+    /* 2. RESIDUAL SOLVES: him alone, only the deliveries nobody has. */
+    const leftOrders = orders.filter((o) => uncovered.includes(o.id));
+    const residual = [];
+    screened.forEach((c, i) => {
+      if (i >= RESIDUAL_MAX && !hoursStated(c.d)) return;
+      if (!spend(RESIDUAL_UNIT_100, { driver_id: c.d.id, step: 'RESIDUAL', reason: 'BUDGET' })) return;
+      solvesRun++;
+      const plan = world.planWith([c.d], [asCandidate(c.d)], undefined,
+        { extraTrucks: extraTrucksFor([c.d.id]), orders: leftOrders });
+      const sum = summarize(plan) || { feasible: false, deferred: uncovered.length, deferred_ids: uncovered, labor_cents: null };
+      const covered = uncovered.filter((id) => !(sum.deferred_ids || []).includes(id));
+      evidence.residual_solved.push(c.d.id);
+      residual.push({ d: c.d, covered, left: uncovered.length - covered.length, labor: cents(sum),
+        feasible: keepsEveryPromise(sum) && covered.length === uncovered.length });
+    });
+    residual.sort((a, b) => (b.feasible - a.feasible) || (a.left - b.left) || (a.labor - b.labor) ||
+      String(a.d.id).localeCompare(String(b.d.id)));
+
+    /* 3. FULL-DAY SOLVES for the best few who took any of it. */
+    const useful = residual.filter((r) => r.covered.length > 0);
+    for (const r of useful.slice(0, FULL_TOP_K)) fullSingle(r.d);
+    /* A PAIR only when no single person fixes the day: the best pair whose residual work covers it all. */
+    if (!options.some((o) => keepsEveryPromise(o.summary)) && useful.length >= 2) {
+      let pair = null;
+      for (let i = 0; i < useful.length && !pair; i++) {
+        for (let j = i + 1; j < useful.length && !pair; j++) {
+          const union = new Set([...useful[i].covered, ...useful[j].covered]);
+          if (uncovered.every((id) => union.has(id))) pair = [useful[i].d, useful[j].d];
+        }
+      }
+      fullPair(...(pair || [useful[0].d, useful[1].d]));
     }
   }
 
@@ -456,6 +575,7 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
     if (!keepPins.length) continue;
     const roster = confirmedDrivers.concat(o.added.map((id) => byId.get(id)).filter(Boolean));
     const avail = yes.concat(o.added.map((id) => byId.get(id)).filter(Boolean).map(asCandidate));
+    if (!spend(100, { driver_ids: o.added, step: 'KEEP_TWIN', reason: 'BUDGET' })) continue;
     const twin = solve(roster, avail, keepPins);
     /* A twin that did not keep him (the pins were refused) is not keeping him. */
     const keptAll = twin && twin.work_by_driver && shape.confirmed_dropped.every((id) => twin.work_by_driver[id]);
@@ -543,6 +663,8 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
       tightness = await absorptionScenarios({
         orders, standards: inputs.std || inputs.standards || null,
         solveWith: async (withExtra) => {
+          if (!spend(100, { step: 'TIGHTNESS', reason: 'BUDGET' })) throw new Error('STAFFING_BUDGET');
+          solvesRun++;
           const plan = world.planWith(confirmedDrivers, yes,
             undefined, { extraTrucks: extraTrucksFor(confirmedDrivers.map((d) => d.id)), orders: withExtra });
           return summarize(plan);
@@ -641,6 +763,11 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
       labor_cents: base ? base.labor_cents : null, finish_at: base ? base.finish_at : null,
       estimated_trucks: [...confirmedIds].filter((id) => truckFor(id).estimated).length },
     solves: solvesRun, considered: pool.length, not_considered: Math.max(0, pre.length - pool.length),
+    /* WHAT THE SEARCH DID, and what it cost (ST1): measurable per refresh, and never a silent cut. */
+    evidence: { ...evidence, not_solved: pre.filter((d) => !pool.includes(d)).map((d) => ({ driver_id: d.id, name: d.display_name,
+      why: (evidence.pruned.find((x) => x.driver_id === d.id) || {}).reason ||
+        (evidence.residual_solved.includes(d.id) ? 'RESIDUAL_ONLY' : 'NOT_REACHED') })) },
+    budget: { units_used: Math.round(budget.used) / 100, cap: budget.cap / 100, solves_run: solvesRun, skipped: budget.skipped },
     rules: 'Arrive no earlier than a window opens and finish before it closes; lowest paid-time cost among plans that keep every promise; ties go to fewer drivers.'
   };
 }
