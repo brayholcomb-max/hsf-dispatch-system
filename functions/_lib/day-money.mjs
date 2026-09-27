@@ -83,7 +83,9 @@ export async function dayMoneyOpen(db, date, { dataMode = 'PRODUCTION' } = {}) {
                               AND NOT ${PHYSICAL} THEN ${EXPECTED} ELSE 0 END), 0)
               AS awaiting_verification_cents,
             SUM(CASE WHEN NOT ${GOT} AND NOT ${WRITTEN_OFF} AND NOT ${NOTHING_RECORDED}
-                          AND p.verified_amount_cents IS NULL THEN 1 ELSE 0 END) AS unknown_collection
+                          AND p.verified_amount_cents IS NULL THEN 1 ELSE 0 END) AS unknown_collection,
+            SUM(CASE WHEN NOT ${GOT} AND NOT ${WRITTEN_OFF}
+                          AND (p.route_stop_id IS NULL OR p.method IS NULL) THEN 1 ELSE 0 END) AS nothing_recorded
        FROM route_stops s
        JOIN routes r ON r.id = s.route_id
        JOIN orders o ON o.id = s.order_id
@@ -121,6 +123,9 @@ export async function dayMoneyOpen(db, date, { dataMode = 'PRODUCTION' } = {}) {
     awaiting_verification_cents: n('awaiting_verification_cents'),
     awaiting_verification_deliveries: n('awaiting_verification'),
     unknown_collection_deliveries: n('unknown_collection'),
+    /* Part of customer_owes: deliveries where the driver recorded no payment at all (not even
+       UNPAID). Nobody has said the customer did not pay; nobody has said anything (OS1). */
+    nothing_recorded_deliveries: n('nothing_recorded'),
     open_deliveries,
     known_open_cents: known_cents,
     settled: !!(settled && settled.completed_at),
@@ -476,9 +481,10 @@ export function payText(line, { date, sender = 'BRAY' } = {}) {
  * The owner's end of a day, in the order he closes it:
  *
  *   MONEY BACK    no cash still with a driver, no electronic payment unchecked, and no delivery
- *                 where nobody reported what the customer paid. Two things deliberately do NOT
- *                 block it (owner decisions): cash in the house that is not banked yet (it is
- *                 shown, it is Bray's deposit), and a customer who still owes (named, and the day
+ *                 where nobody reported what the customer paid (a cash amount never given, or no
+ *                 payment recorded at all). Two things deliberately do NOT block it (owner
+ *                 decisions): cash in the house that is not banked yet (it is shown, it is Bray's
+ *                 deposit), and a customer the driver recorded as not paying (named, and the day
  *                 may close with it).
  *   DRIVERS PAID  every driver on an approved route has a pay record marked PAID.
  *   DAY CLOSED    a person confirmed the day (the DAY_REVIEW settlement). Terminal: nothing later
@@ -491,7 +497,7 @@ export function closeoutFrom({ date, open, drivers = [], toDepositCents = 0, owi
   const n = (k) => Number(o[k] || 0);
   const withDriver = n('with_driver_deliveries');
   const electronic = n('awaiting_verification_deliveries');
-  const unreported = n('unknown_collection_deliveries');
+  const unreported = n('unknown_collection_deliveries') + n('nothing_recorded_deliveries');
   const kinds = [withDriver, electronic, unreported].filter((x) => x > 0).length;
   const moneyBack = kinds === 0;
   const unpaid = drivers.filter((d) => d.pay_state !== 'PAID');
@@ -518,7 +524,7 @@ export function closeoutFrom({ date, open, drivers = [], toDepositCents = 0, owi
     cash_with_driver: { deliveries: withDriver, counted_cents: n('with_driver_counted_cents') },
     electronic_unverified: { deliveries: electronic, cents: n('awaiting_verification_cents') },
     amount_unreported: { deliveries: unreported },
-    customer_unpaid: { deliveries: n('customer_owes_deliveries'), cents: balanceCents, customers },
+    customer_unpaid: { deliveries: customers.length, cents: balanceCents, customers },
     cash_to_deposit_cents: Number(toDepositCents || 0),
     /* the driver's own money, shown and never counted as HSF's */
     tips_cents: tips,
@@ -543,7 +549,8 @@ export function closeoutFrom({ date, open, drivers = [], toDepositCents = 0, owi
       deposit: Number(toDepositCents || 0) > 0
         ? money(toDepositCents) + ' cash to deposit (it does not hold the day open).' : null,
       close: o.settled ? 'Closed.'
-        : ('Money back. Drivers paid.' + (balanceWords ? ' Closing with: ' + balanceWords + '.' : ''))
+        : ('Money back. Drivers paid.' + (balanceWords ? ' Closing with: ' + balanceWords + ' (it stays on MONEY until paid).' : '') +
+          (Number(toDepositCents || 0) > 0 ? ' ' + money(toDepositCents) + ' cash to deposit.' : ''))
     }
   };
 }
@@ -599,6 +606,7 @@ function owingQuery(db, date, dataMode) {
         AND o.order_status NOT IN ('CANCELED', 'VOID')
         AND ${EXPECTED} > 0
         AND NOT ${GOT} AND NOT ${WRITTEN_OFF} AND ${NOTHING_RECORDED}
+        AND p.route_stop_id IS NOT NULL AND p.method IS NOT NULL
       ORDER BY o.customer_name`
   ).bind(date, dataMode).all();
 }
@@ -621,13 +629,22 @@ function payLines(payRows, { rate, bonusRows }) {
    each driver's pay state, who still owes by name, and whether a person closed the day. The same
    `closeoutFrom` the money screen uses; tips are not read here because no stage waits on them. */
 export async function dayCloseFacts(db, date, { dataMode = 'PRODUCTION' } = {}) {
-  const [open, pay, bonuses, rate, owing] = await Promise.all([
+  const [open, pay, bonuses, rate, owing, house] = await Promise.all([
     dayMoneyOpen(db, date, { dataMode }),
     payRowsQuery(db, date, dataMode),
     earnedBonusesQuery(db).catch(() => ({ results: [] })),
     driverHourlyCents(db),
-    owingQuery(db, date, dataMode).catch(() => ({ results: [] }))
+    owingQuery(db, date, dataMode).catch(() => ({ results: [] })),
+    /* Cash in the house for this day, not banked yet: shown, never a reason the day is open. */
+    db.prepare(
+      `SELECT COALESCE(SUM(c.amount_cents), 0) AS cents
+         FROM cash_custody c
+         JOIN route_stops s ON s.id = c.route_stop_id
+         JOIN routes r ON r.id = s.route_id
+        WHERE c.data_mode = ? AND r.route_date = ? AND c.held_by_kind = 'OWNER' AND c.status = 'OPEN'`
+    ).bind(dataMode, date).first().catch(() => null)
   ]);
   const drivers = payLines((pay && pay.results) || [], { rate, bonusRows: (bonuses && bonuses.results) || [] });
-  return closeoutFrom({ date, open, drivers, toDepositCents: 0, owing: (owing && owing.results) || [] });
+  return closeoutFrom({ date, open, drivers, toDepositCents: Number((house && house.cents) || 0),
+    owing: (owing && owing.results) || [] });
 }

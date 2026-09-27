@@ -34,6 +34,7 @@ import { coalescingDb } from '../../_lib/d1-coalesce.mjs';
 import { evaluatePromiseRisk, dispatchPushes, eventsInBackground } from '../../_lib/operator-events.mjs';
 import { dayMoneyOpen, openMoneyWords } from '../../_lib/day-money.mjs';
 import { oneCardPerCustomer, alsoWords } from '../../_lib/customer-concern.mjs';
+import { dayCard, foldDayCards } from '../../_lib/day-cycle.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -758,9 +759,19 @@ export const onRequestGet = handler(async (context) => {
   /* CAN EACH DRIVER LEAVE THE BARN WITH NO SIGNAL (FR1). One row per driver on
      an approved route for the Saturday on the card, asked the night before
      while there is still signal to fix it. Unreadable is null, never "ready". */
-  const phoneRowsP = quiet(currentDriverGeneration(context.env, context.request.url)
-    .catch(() => null)
+  const generationP = currentDriverGeneration(context.env, context.request.url).catch(() => null);
+  const phoneRowsP = quiet(generationP
     .then((gen) => phoneReadinessForDay(db, { date: satDate, currentGeneration: gen })));
+  /* ONE DAY CARD (OS1-C): the focus day's stage, concern and one action, composed from the reads
+     this screen already made plus the day's own facts, all started now so they share batches.
+     `?focus=` pins the day. See _lib/day-cycle.mjs. */
+  const dayCardP = quiet(Promise.all([generationP, phoneRowsP.catch(() => null)]).then(([gen, rows]) => dayCard(db, {
+    today: bizToday, viewer: identity, obligations, messagesDue, unfinished: openStops, viewDate: date,
+    todayRoutes: date === bizToday ? routes : null,
+    phones: { date: satDate, rows: rows === undefined ? null : rows }, currentGeneration: gen,
+    nextDay: satDate >= bizToday ? satDate : null,
+    focus: /^\d{4}-\d{2}-\d{2}$/.test(String(url.searchParams.get('focus') || '')) ? url.searchParams.get('focus') : null
+  })));
 
   /* WHOSE PHONE WILL NOT WORK TOMORROW (5.0H.62).
 
@@ -1037,6 +1048,14 @@ export const onRequestGet = handler(async (context) => {
   needs.length = 0;
   for (const n of forMe) needs.push(n);
 
+  /* THE DAY CARD, AND WHAT FOLDS UNDER IT (OS1-C). Per viewer, after the owner split, so a card
+     folds only under the card of the person it belongs to. Folded cards stay in the list, tagged;
+     the screen shows them under the day card and the badge counts them once. */
+  let day = null;
+  try { day = await dayCardP; } catch { day = null; }
+  const folded = day && day.cycle ? foldDayCards(needs, { date: day.cycle.date, obligations, viewDate: date }) : [];
+  const isFolded = (n) => n.folded_under === 'DAY_CARD';
+
   /* A list of two hundred things is the same as no list. The worst items are
      returned in full and the rest are counted, so the screen stays a place you
      can act from rather than a wall to scroll past. */
@@ -1252,8 +1271,10 @@ export const onRequestGet = handler(async (context) => {
 
   const decisions = promises.concat(approvals, actionable).filter(isCurrentWork);
   const moneyJobs = decisions.filter(isMoneyJob);
-  const actionCount = decisions.filter((n) => !isMoneyJob(n)).length +
-    (moneyJobs.length ? 1 : 0);
+  /* Everything folded under the day card is ONE decision: the card's own action (OS1-C). */
+  const dayJobs = decisions.filter((n) => isFolded(n) && !isMoneyJob(n));
+  const actionCount = decisions.filter((n) => !isMoneyJob(n) && !isFolded(n)).length +
+    (moneyJobs.length ? 1 : 0) + (dayJobs.length ? 1 : 0);
   /* Said out loud, because a number that is smaller than the list under it
      needs to explain itself rather than look like a bug. */
   const backlogNotCounted = promises.concat(approvals, actionable).length - decisions.length;
@@ -1393,7 +1414,11 @@ export const onRequestGet = handler(async (context) => {
        _lib/phone-readiness.mjs, phoneStateForDriver. */
     phone_readiness: phoneRows,
     /* The one sentence at the top of a healthy running day. */
-    on_track: driverRows.length > 0 && driverRows.every((d) => !d.late_minutes && !d.needs_a_call)
+    on_track: driverRows.length > 0 && driverRows.every((d) => !d.late_minutes && !d.needs_a_call),
+    /* ONE DAY CARD (OS1-C): the focus day's stage, concern and one action, for this viewer, and
+       one quiet line for the other live day. `folded` counts the cards now under it. */
+    cycle: day && day.cycle ? { ...day.cycle, folded: folded.length } : null,
+    cycle_also: day ? day.also : null
   };
 
   return ok({

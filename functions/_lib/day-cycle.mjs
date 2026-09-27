@@ -29,6 +29,7 @@
  * reads TODAY already holds so the day card costs the screen as few round trips as possible.
  */
 import { outreachView } from './outreach.mjs';
+import { storedStaffing } from './staffing-refresh.mjs';
 import { unpricedOrders } from './order-readiness.mjs';
 import { phoneReadinessForDay } from './phone-readiness.mjs';
 import { unfinishedStops, needsAPerson } from './unfinished-stops.mjs';
@@ -106,6 +107,24 @@ function stepsDrivers(f) {
     return [u, { state: 'UNKNOWN' }, { state: 'UNKNOWN' }];
   }
   if (s.state === 'NO_DELIVERIES') return [{ state: 'NOT_NEEDED' }, { state: 'NOT_NEEDED' }, { state: 'NOT_NEEDED' }];
+  /* A STORED ANSWER THIS CARD DOES NOT UNDERSTAND IS NOT "ENOUGH". The staffing lane owns the
+     stored row and may add states and fields; anything unrecognised reads as unknown. */
+  if (!['ENOUGH', 'SUGGESTED', 'REQUIRED'].includes(s.state)) {
+    return [{ state: 'UNKNOWN', concern: { code: 'STAFFING_UNKNOWN', count: null, head: 'STAFFING NEEDS A LOOK',
+      says: 'The staffing answer for this day is not one this card can read. Open drivers to see it.' },
+      action: { label: 'OPEN DRIVERS', act: 'outreach-open' } }, { state: 'UNKNOWN' }, { state: 'UNKNOWN' }];
+  }
+  /* NEVER "ENOUGH" WITH A DELIVERY LEFT OVER. An answer that says enough while its own plan leaves
+     a stop uncovered, or breaks a promise, is not enough. */
+  const uncovered = s.state !== 'REQUIRED' && s.base &&
+    (s.base.keeps_every_promise === false || Number(s.base.deliveries_left_over) > 0);
+  if (uncovered) {
+    const left = Number(s.base.deliveries_left_over) || 0;
+    return [{ state: 'NOW', concern: { code: 'STAFFING_UNCOVERED', count: left || null,
+      head: left ? plural(left, 'DELIVERY', 'DELIVERIES') + ' NOT COVERED' : 'STAFFING DOES NOT COVER THE DAY',
+      says: 'The drivers confirmed so far cannot deliver every order and keep every promise.' },
+      action: { label: 'OPEN DRIVERS', act: 'outreach-open' } }, { state: 'LATER' }, { state: 'LATER' }];
+  }
   if (s.state === 'ENOUGH' || s.state === 'SUGGESTED') return [{ state: 'DONE' }, { state: 'DONE' }, { state: 'DONE' }];
 
   /* REQUIRED. Never "FIND 0": a required answer whose count is 0 means a different driver is
@@ -148,9 +167,21 @@ function stepRoutes(f) {
     return { state: 'NOW', concern: { code: 'PLAN_THE_DAY', count: null, head: 'PLAN THE DAY',
       says: 'Nothing is planned yet.' }, action: { label: 'PLAN THE DAY', act: 'go-routes' } };
   }
-  const blockers = f.preflight && Number(f.preflight.blockers) > 0 ? Number(f.preflight.blockers) : 0;
   const approved = Number(r.n) > 0 && Number(r.approved) >= Number(r.n);
-  if (approved && !r.reapprove_open && !blockers) return { state: 'DONE' };
+  const unrouted = Number((f.orders && f.orders.unrouted) || 0);
+  /* A SENT DAY WITH A BOOKED DELIVERY ON NO ROUTE IS NOT READY (the upcoming-day sentinel, folded
+     in). Somebody is booked and nobody is set to take them. */
+  if (approved && unrouted) {
+    return { state: 'NOW', concern: { code: 'DELIVERIES_NOT_ROUTED', count: unrouted,
+      head: plural(unrouted, 'DELIVERY', 'DELIVERIES') + ' ON NO ROUTE',
+      says: (unrouted === 1 ? 'It is' : 'They are') + ' booked for this day and nobody is set to take ' +
+        (unrouted === 1 ? 'it' : 'them') + '. Plan it in, move it, or cancel.' },
+      action: { label: 'PLAN THE DAY', act: 'go-routes' } };
+  }
+  /* Sent routes are the authority: the preflight's re-plan never moves a sent day backwards, so
+     the preflight answer can only ever agree with the cheap one or say more before sending. */
+  if (approved && !r.reapprove_open) return { state: 'DONE' };
+  const blockers = !approved && f.preflight && Number(f.preflight.blockers) > 0 ? Number(f.preflight.blockers) : 0;
   if (approved && r.reapprove_open) {
     return { state: 'NOW', concern: { code: 'ROUTES_CHANGED', count: null, head: 'ROUTES CHANGED',
       says: 'Something changed after the routes were sent. Send them again.' },
@@ -329,6 +360,24 @@ export function dayCycle(facts, { viewer = null, today } = {}) {
     if (rel.past && computed.ORDERS.state !== 'DONE') computed.ORDERS = { state: 'NOT_NEEDED' };
   }
 
+  /* BOOKED, AND NOBODY IS SET TO TAKE IT: said before the morning of the day (the upcoming-day
+     sentinel, folded in rather than raised as its own card). When tomorrow or today has orders on
+     no approved route and the driver steps cannot be read yet, the card says what is true and
+     offers the plan, instead of "staffing updating". */
+  const unrouted = Number((f.orders && f.orders.unrouted) || 0);
+  if ((rel.isToday || rel.isTomorrow) && !rel.departed && unrouted) {
+    const sentinel = { state: 'NOW', concern: { code: 'DELIVERIES_NOT_PLANNED', count: unrouted,
+      head: plural(unrouted, 'DELIVERY', 'DELIVERIES') + (unrouted === 1 ? ' HAS' : ' HAVE') + ' NO DRIVER OR ROUTE',
+      says: 'Booked for ' + (rel.isToday ? 'today' : 'tomorrow') + ' and nobody is set to take ' +
+        (unrouted === 1 ? 'it' : 'them') + '. Plan the day, move ' + (unrouted === 1 ? 'it' : 'them') + ', or cancel.' },
+      action: { label: 'PLAN THE DAY', act: 'go-routes' } };
+    for (const k of ['DRIVERS_NEEDED', 'DRIVERS_CONTACTED', 'DRIVERS_CONFIRMED']) {
+      if (computed[k].state === 'UNKNOWN') computed[k] = k === 'DRIVERS_NEEDED' ? sentinel : { state: 'LATER' };
+    }
+    if (computed.ROUTES_READY.state === 'NOW' && computed.ROUTES_READY.concern &&
+        computed.ROUTES_READY.concern.code === 'PLAN_THE_DAY') computed.ROUTES_READY = sentinel;
+  }
+
   const steps = STAGES.map((step) => ({ step, state: computed[step].state }));
   const done = [];
   for (const s of steps) { if (DONE_LIKE.has(s.state)) done.push(s.step); else break; }
@@ -382,16 +431,18 @@ export function dayCycle(facts, { viewer = null, today } = {}) {
  *   3. else the OLDEST past day nobody has closed (Sunday shows last Saturday until it is closed);
  *   4. else the next delivery day.
  * Pure. The other live day becomes one quiet line, never a second card. */
-export function pickFocus({ today, todayRunning = false, todayClosed = false, tomorrowHasDeliveries = false,
-                            tomorrowReady = true, openPastDays = [], nextDay = null }) {
+export function pickFocus({ today, todayRunning = false, todayClosed = false, todayNeedsWork = false,
+                            tomorrowHasDeliveries = false, tomorrowReady = true, openPastDays = [], nextDay = null }) {
   const tomorrow = addDays(today, 1);
   const oldestPast = (openPastDays || []).filter((d) => d < today).sort()[0] || null;
   let focus;
   if (todayRunning && !todayClosed) focus = today;
+  /* A day booked for TODAY that is not ready is the most time-critical thing there is. */
+  else if (todayNeedsWork) focus = today;
   else if (tomorrowHasDeliveries && !tomorrowReady) focus = tomorrow;
   else if (oldestPast) focus = oldestPast;
   else focus = nextDay || tomorrow;
-  const others = [oldestPast, tomorrowHasDeliveries ? tomorrow : null, nextDay]
+  const others = [todayNeedsWork ? today : null, oldestPast, tomorrowHasDeliveries ? tomorrow : null, nextDay]
     .filter((d) => d && d !== focus);
   return { focus, also: others[0] || null };
 }
@@ -400,6 +451,20 @@ export function pickFocus({ today, todayRunning = false, todayClosed = false, to
 export function alsoLine(cycle) {
   if (!cycle || cycle.empty || cycle.terminal) return null;
   return 'Also: ' + cycle.short.charAt(0) + cycle.short.slice(1).toLowerCase() + ': ' + cycle.concern.head;
+}
+
+/* The stored staffing row, read defensively: fields this card does not know are ignored, and a
+   missing or unreadable row is unknown, never enough. */
+export function staffingFacts(stored, toAsk = []) {
+  if (!stored) return null;
+  const d = stored.decision || null;
+  if (!d) return { known: false, fresh: false, state: null, to_ask: [] };
+  const num = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v));
+  return { known: true, fresh: stored.fresh === true, state: typeof d.state === 'string' ? d.state : null,
+    required_more: num(d.required_more), confirmed: num(d.confirmed),
+    base: d.base && typeof d.base === 'object' ? { keeps_every_promise: d.base.keeps_every_promise,
+      deliveries_left_over: d.base.deliveries_left_over } : null,
+    to_ask: toAsk };
 }
 
 /* ------------------------------------------------------------------ THE FACTS
@@ -415,13 +480,19 @@ export async function loadDayFacts(db, date, { today, have = {}, currentGenerati
                 AND COALESCE(o2.planned_date, o2.requested_date) = ?) AS fees,
             (SELECT b.entity_id FROM operator_obligations b JOIN orders o3 ON o3.id = b.entity_id
               WHERE b.type = 'LONG_DISTANCE_PRICE_REQUIRED' AND b.entity_type = 'order' AND b.completed_at IS NULL
-                AND COALESCE(o3.planned_date, o3.requested_date) = ? LIMIT 1) AS fee_order
+                AND COALESCE(o3.planned_date, o3.requested_date) = ? LIMIT 1) AS fee_order,
+            /* booked and on no approved route for this day (the upcoming-day sentinel's question) */
+            SUM(CASE WHEN o.order_status IN ('NEW', 'ACKNOWLEDGED', 'ASSIGNED') AND o.practice_session_id IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM route_stops s JOIN routes r ON r.id = s.route_id
+                                       WHERE s.order_id = o.id AND r.route_date = ? AND r.status = 'APPROVED'
+                                         AND UPPER(s.status) <> 'CANCELED')
+                     THEN 1 ELSE 0 END) AS unrouted
        FROM orders o
       WHERE COALESCE(o.planned_date, o.requested_date) = ?
         AND o.archived_at IS NULL AND COALESCE(o.pre_cutover, 0) = 0
         AND o.order_status NOT IN ('CANCELED', 'VOID')
         AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'`
-  ).bind(date, date, date).first());
+  ).bind(date, date, date, date).first());
   const routesP = quiet(db.prepare(
     `SELECT COUNT(*) AS n,
             SUM(CASE WHEN r.status = 'APPROVED' THEN 1 ELSE 0 END) AS approved,
@@ -445,6 +516,8 @@ export async function loadDayFacts(db, date, { today, have = {}, currentGenerati
   ).bind(date, date, date, date, date, date, date).first());
   const future = date >= today;
   const unpricedP = future ? quiet(unpricedOrders(db, date)) : Promise.resolve([]);
+  /* THE STORED STAFFING ANSWER, read and never recomputed; outreach only adds who was asked. */
+  const storedP = future ? quiet(storedStaffing(db, date)) : Promise.resolve(null);
   const staffingP = future ? quiet(outreachView(db, date, { today })) : Promise.resolve(null);
   const phonesP = have.phones !== undefined ? Promise.resolve(have.phones)
     : (future ? quiet(phoneReadinessForDay(db, { date, currentGeneration })) : Promise.resolve([]));
@@ -454,8 +527,8 @@ export async function loadDayFacts(db, date, { today, have = {}, currentGenerati
   const settledP = date <= today ? quiet(daySettlement(db, date)) : Promise.resolve(null);
   const messagesP = have.messagesDue ? Promise.resolve(have.messagesDue) : Promise.resolve(null);
 
-  const [o, r, unpriced, view, phones, unfinished, moneyFacts, settlement, messages] = await Promise.all([
-    ordersP, routesP, unpricedP, staffingP, phonesP, unfinishedP, moneyP, settledP, messagesP]);
+  const [o, r, unpriced, view, phones, unfinished, moneyFacts, settlement, messages, stored] = await Promise.all([
+    ordersP, routesP, unpricedP, staffingP, phonesP, unfinishedP, moneyP, settledP, messagesP, storedP]);
 
   const acks = Array.isArray(messages) ? messages.filter((m) => m.kind === 'ACKNOWLEDGMENT' && m.delivery_date === date && m.due_status !== 'SENT') : [];
   const dayBefore = Array.isArray(messages) ? messages.filter((m) => /^DAY_BEFORE/.test(String(m.kind || '')) &&
@@ -481,13 +554,11 @@ export async function loadDayFacts(db, date, { today, have = {}, currentGenerati
     : [];
   return {
     date,
-    orders: o ? { n: Number(o.n || 0),
+    orders: o ? { n: Number(o.n || 0), unrouted: Number(o.unrouted || 0),
       fee_open: Number(o.fees || 0) ? [{ order_id: o.fee_order }] : [],
       acks_owed: acks.map((m) => ({ order_id: m.order_id, type: m.type })),
       unpriced: (unpriced || []).map((u) => ({ order_id: u.order_id, reason: u.reason })) } : null,
-    staffing: view ? { known: view.state !== null && view.state !== undefined, fresh: !view.updating, state: view.state,
-      required_more: view.needed !== null && view.needed !== undefined ? Math.max(0, view.needed - view.confirmed) : null,
-      confirmed: view.confirmed, to_ask: toAsk } : null,
+    staffing: staffingFacts(stored, toAsk),
     routes: r ? { n: Number(r.n || 0), approved: Number(r.approved || 0), stops: Number(r.stops || 0),
       terminal: Number(r.terminal || 0), closed: Number(r.closed || 0), departed: Number(r.departed || 0),
       open_driver: r.open_driver || null, reapprove_open: Number(r.reapprove_open || 0) > 0 } : null,
@@ -497,4 +568,87 @@ export async function loadDayFacts(db, date, { today, have = {}, currentGenerati
     money: moneyFacts,
     settlement: settlement || null
   };
+}
+
+/* ------------------------------------------------------------------ FOLDING UNDER THE CARD
+ * The day-level cards for the focus day move under the day card: they are still in the list,
+ * tagged, and the badge counts them once. Never folded: anything urgent, a promise at risk, an
+ * unfinished stop, a driver who dropped out, and Bray's multi-day money totals. */
+export const FOLDABLE = new Set([
+  'OBLIGATION_DAY_STAFFING', 'OBLIGATION_DRIVER_OUTREACH', 'CUSTOMER_MESSAGE_DAY_BEFORE',
+  'CUSTOMER_TIMES_WAITING', 'OBLIGATION_APPROVE_ROUTE', 'OBLIGATION_REAPPROVE',
+  'DRIVER_PHONE_NOT_READY', 'DRIVER_PHONE_BROKEN', 'DRIVER_CLOSEOUT_OPEN', 'OBLIGATION_DAY_REVIEW'
+]);
+export const NEVER_FOLD = new Set([
+  'PROMISE_AT_RISK', 'STOP_LEFT_UNFINISHED', 'DRIVER_DROPPED_OUT',
+  'EMPLOYEE_OWED', 'CASH_WITH_DRIVER', 'HISTORICAL_CLOSEOUT_NEEDED'
+]);
+const ISO = /\b(\d{4}-\d{2}-\d{2})\b/;
+
+/* Which day a card is about, from what the card already carries. */
+export function cardDay(n, { obligationsById = new Map(), viewDate = null } = {}) {
+  const t = String(n.type || '');
+  if (t === 'OBLIGATION_DAY_STAFFING' || t === 'OBLIGATION_DRIVER_OUTREACH' || t === 'OBLIGATION_DAY_REVIEW') {
+    return ISO.test(String(n.entity_id || '')) ? String(n.entity_id) : null;
+  }
+  if (t === 'OBLIGATION_APPROVE_ROUTE' || t === 'OBLIGATION_REAPPROVE') {
+    const o = obligationsById.get(n.obligation_id);
+    const m = ISO.exec(String((o && o.summary) || ''));
+    return m ? m[1] : null;
+  }
+  if (t === 'CUSTOMER_MESSAGE_DAY_BEFORE' || t === 'CUSTOMER_TIMES_WAITING') return n.delivery_date || null;
+  if (t === 'DRIVER_PHONE_NOT_READY' || t === 'DRIVER_PHONE_BROKEN') return n.for_date || null;
+  if (t === 'DRIVER_CLOSEOUT_OPEN') return viewDate;
+  return null;
+}
+
+/* Marks the cards that fold under the day card and returns them. Pure apart from the tag. */
+export function foldDayCards(needs, { date, obligations = [], viewDate = null } = {}) {
+  if (!date) return [];
+  const obligationsById = new Map((obligations || []).map((o) => [o.id, o]));
+  const folded = [];
+  for (const n of needs) {
+    const t = String(n.type || '');
+    if (n.urgent || NEVER_FOLD.has(t) || !FOLDABLE.has(t)) continue;
+    if (cardDay(n, { obligationsById, viewDate }) !== date) continue;
+    n.folded_under = 'DAY_CARD';
+    n.cycle_day = date;
+    folded.push(n);
+  }
+  return folded;
+}
+
+/* ------------------------------------------------------------------ THE CARD FOR TODAY
+ * Every candidate day's facts are read at once (they batch together), the focus is picked, and
+ * the other live day becomes one line. `focus` pins the day (tests, and a screen showing one). */
+export async function dayCard(db, { today, viewer = null, obligations = [], todayRoutes = null,
+                                    messagesDue = null, unfinished = null, viewDate = null,
+                                    phones = null, currentGeneration = null, nextDay = null, focus = null } = {}) {
+  const tomorrow = addDays(today, 1);
+  const running = Array.isArray(todayRoutes) && todayRoutes.some((r) => String(r.status) === 'APPROVED');
+  const openPast = [...new Set((obligations || []).filter((o) => o.type === 'DAY_REVIEW' && ISO.test(String(o.entity_id)) &&
+    String(o.entity_id) < today).map((o) => String(o.entity_id)))].sort();
+  const want = focus ? [focus] : [...new Set([today, tomorrow, openPast[0] || null, nextDay || null].filter(Boolean))];
+  const have = (date) => ({
+    messagesDue: Array.isArray(messagesDue) ? messagesDue : undefined,
+    unfinished: viewDate === today && date <= today && Array.isArray(unfinished) ? unfinished : undefined,
+    phones: phones && phones.date === date ? phones.rows : undefined
+  });
+  const factsList = await Promise.all(want.map((date) =>
+    loadDayFacts(db, date, { today, have: have(date), currentGeneration }).catch(() => null)));
+  const cycles = new Map();
+  want.forEach((date, i) => { if (factsList[i]) cycles.set(date, dayCycle(factsList[i], { viewer, today })); });
+  let pick;
+  if (focus) pick = { focus, also: null };
+  else {
+    const tc = cycles.get(tomorrow);
+    const todayC = cycles.get(today);
+    /* Today needs work when it is booked and the cycle stops before the run itself. */
+    const beforeRun = ['ORDERS', 'DRIVERS_NEEDED', 'DRIVERS_CONTACTED', 'DRIVERS_CONFIRMED', 'ROUTES_READY', 'DRIVER_PHONES_READY'];
+    const todayNeedsWork = !!(todayC && !todayC.empty && !todayC.terminal && beforeRun.includes(todayC.stage));
+    pick = pickFocus({ today, todayRunning: running, todayClosed: !!(todayC && todayC.terminal), todayNeedsWork,
+      tomorrowHasDeliveries: !!(tc && !tc.empty), tomorrowReady: !tc || tc.stage === 'READY_FOR_TOMORROW' || tc.empty,
+      openPastDays: openPast, nextDay });
+  }
+  return { cycle: cycles.get(pick.focus) || null, also: pick.also ? alsoLine(cycles.get(pick.also)) : null, focus: pick.focus };
 }

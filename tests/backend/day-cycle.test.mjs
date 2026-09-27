@@ -12,7 +12,7 @@
  *
  *   node tests/backend/day-cycle.test.mjs
  */
-import { dayCycle, pickFocus, alsoLine, STAGES, LYLE, BRAY } from '../../functions/_lib/day-cycle.mjs';
+import { dayCycle, pickFocus, alsoLine, staffingFacts, STAGES, LYLE, BRAY } from '../../functions/_lib/day-cycle.mjs';
 import { addDays } from '../../functions/_lib/business-date.mjs';
 
 let passes = 0, failures = 0;
@@ -149,6 +149,35 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
     [term.stage, term.terminal, term.action, term.done.length], ['DAY_CLOSED', true, null, 12]);
   ok('  and its steps are all done', term.steps.every((s) => s.state === 'DONE'), term.steps);
   eq('  a closed day never makes an "also" line', alsoLine(term), null);
+}
+{
+  /* The staffing lane owns the stored row and may add states and fields. */
+  const odd = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'REPLACEMENT_CONCERN', solve_budget_used: 7 } }),
+    routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  eq('STORED STAFFING: a state this card does not know is unknown, never enough', [odd.stage, odd.state], ['DRIVERS_NEEDED', 'UNKNOWN']);
+  const gone = staffingFacts({ fresh: true, decision: null });
+  eq('  no stored answer is not known', [gone.known, gone.fresh], [false, false]);
+  const left = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'ENOUGH', confirmed: 2, required_more: 0,
+    base: { keeps_every_promise: true, deliveries_left_over: 2 }, some_new_field: { x: 1 } } }), routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  eq('  ENOUGH with deliveries its own plan leaves over is never shown as enough',
+    [left.stage, left.state, left.concern.head, left.done.includes('DRIVERS_NEEDED')], ['DRIVERS_NEEDED', 'NOW', '2 DELIVERIES NOT COVERED', false]);
+  const stale = cyc(ready(SAT, { staffing: staffingFacts({ fresh: false, decision: { state: 'ENOUGH', confirmed: 2 } }), routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  eq('  a stored ENOUGH that is being recalculated is UPDATING', [stale.concern.head, stale.done.includes('DRIVERS_NEEDED')], ['STAFFING UPDATING', false]);
+}
+{
+  /* THE UPCOMING-DAY SENTINEL, folded in: tomorrow is booked and nobody is set to take it. */
+  const s1 = cyc(ready(FRI, { orders: { n: 3, unrouted: 3, acks_owed: [], unpriced: [], fee_open: [] }, staffing: null,
+    routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  eq('SENTINEL: tomorrow has 3 orders on no route and staffing unknown: the card says so, with PLAN THE DAY',
+    [s1.stage, s1.concern.head, s1.action && s1.action.act], ['DRIVERS_NEEDED', '3 DELIVERIES HAVE NO DRIVER OR ROUTE', 'go-routes']);
+  ok('  in words, before the morning of the day', /Booked for tomorrow and nobody is set to take them/.test(s1.concern.says), s1.concern.says);
+  const s2 = cyc(ready(FRI, { orders: { n: 3, unrouted: 3, acks_owed: [], unpriced: [], fee_open: [] }, routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  eq('  staffing known and nothing planned: the same words on the routes step', [s2.stage, s2.concern.code], ['ROUTES_READY', 'DELIVERIES_NOT_PLANNED']);
+  const s3 = cyc(ready(SAT, { orders: { n: 4, unrouted: 1, acks_owed: [], unpriced: [], fee_open: [] } }), LYLE);
+  eq('  a sent day with one booked delivery on no route is not ready', [s3.stage, s3.concern.head, s3.action.act], ['ROUTES_READY', '1 DELIVERY ON NO ROUTE', 'go-routes']);
+  eq('  and it is ONE day card, not a second card', typeof s3.concern, 'object');
+  eq('FOCUS: a booked day today that is not ready comes before tomorrow', pickFocus({ today: T, todayNeedsWork: true,
+    tomorrowHasDeliveries: true, tomorrowReady: false, nextDay: SAT }), { focus: T, also: FRI });
 }
 {
   const e = cyc(ready(SAT, { orders: { n: 0, acks_owed: [], unpriced: [], fee_open: [] }, routes: { n: 0, approved: 0, stops: 0 } }), LYLE);

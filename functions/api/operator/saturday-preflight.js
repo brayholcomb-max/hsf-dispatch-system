@@ -19,9 +19,10 @@ import { phonesNotReady } from '../../_lib/phone-readiness.mjs';
 import { businessToday, tomorrowOf } from '../../_lib/business-date.mjs';
 import { customerMessagesDue } from '../../_lib/messages.mjs';
 import { unpricedOrders, statedWindowConflicts } from '../../_lib/order-readiness.mjs';
+import { loadDayFacts, dayCycle } from '../../_lib/day-cycle.mjs';
 
 export const onRequestGet = handler(async (context) => {
-  const { denied } = await requireOperator(context); if (denied) return denied;
+  const { denied, actor } = await requireOperator(context); if (denied) return denied;
   const db = requireDb(context.env);
   const url = new URL(context.request.url);
   /* ?as_of= stands a test on a chosen business day; ignored unless HSF_TEST_CONTROLS is set. */
@@ -81,9 +82,9 @@ export const onRequestGet = handler(async (context) => {
      finished Friday: four customers are owed a general time tonight. Read from
      the same list TODAY and the send queue read, so the count cannot disagree
      with the cards. Unreadable is `null` — "unknown", never "none owed". */
-  let textsOwed = null, textsNeedDecision = null;
+  let textsOwed = null, textsNeedDecision = null, due = null;
   try {
-    const due = await customerMessagesDue(db, null, { today: asOf });
+    due = await customerMessagesDue(db, null, { today: asOf });
     const forDay = due.filter((m) => /^DAY_BEFORE/.test(String(m.kind || '')) &&
       m.delivery_date === date);
     textsOwed = forDay.length;
@@ -92,24 +93,36 @@ export const onRequestGet = handler(async (context) => {
     textsNeedDecision = forDay.filter((m) => m.needs_review).length;
   } catch { textsOwed = null; textsNeedDecision = null; }
 
-  return ok({
-    preflight: preflightFrom({
-      date,
-      orders: Number((counts && counts.n) || 0),
-      sales: Number((counts && counts.sales) || 0),
-      makeGoods: Number((counts && counts.make_goods) || 0),
-      availableDrivers: rows.filter((r) => r.response === 'YES').length,
-      plan,
-      routes: Number((routes && routes.routes) || 0),
-      approvedRoutes: Number((routes && routes.approved) || 0),
-      unpriced,
-      windowConflicts,
-      availabilityRows: rows,
-      phoneExceptions: phones.map((p) => ({ headline: p.headline })),
-      textsOwed,
-      textsNeedDecision,
-      /* The calendar day before this delivery date is when its customers are owed a text. */
-      isDayBefore: date === tomorrowOf(today)
-    })
+  const preflight = preflightFrom({
+    date,
+    orders: Number((counts && counts.n) || 0),
+    sales: Number((counts && counts.sales) || 0),
+    makeGoods: Number((counts && counts.make_goods) || 0),
+    availableDrivers: rows.filter((r) => r.response === 'YES').length,
+    plan,
+    routes: Number((routes && routes.routes) || 0),
+    approvedRoutes: Number((routes && routes.approved) || 0),
+    unpriced,
+    windowConflicts,
+    availabilityRows: rows,
+    phoneExceptions: phones.map((p) => ({ headline: p.headline })),
+    textsOwed,
+    textsNeedDecision,
+    /* The calendar day before this delivery date is when its customers are owed a text. */
+    isDayBefore: date === tomorrowOf(today)
   });
+
+  /* THE SAME DAY CARD TODAY SHOWS (OS1-C), with the solved plan's blockers folded into the
+     routes step. One function, two call sites, one answer shape; the screen swaps it in only when
+     it is about the same day. A card that cannot be worked out is null, never a guess. */
+  let cycle = null;
+  try {
+    const facts = await loadDayFacts(db, date, { today, have: { messagesDue: Array.isArray(due) ? due : undefined } });
+    const blockers = (preflight && preflight.blockers) || [];
+    cycle = dayCycle({ ...facts, basis: 'PREFLIGHT',
+      preflight: { blockers: blockers.length, says: blockers[0] ? blockers[0].says : null } },
+      { viewer: (actor && actor.identity) || null, today });
+  } catch { cycle = null; }
+
+  return ok({ preflight, cycle });
 });

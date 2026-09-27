@@ -47,7 +47,8 @@ const STOPS = [
   { key: 'cedarby', driver: 'drv_arlo', name: 'ZZ Orrin Cedarby', due: 29500, pay: { method: 'CASH', amount: 29500, tip: 1500 }, custody: true },
   { key: 'pellham', driver: 'drv_arlo', name: 'ZZ Dana Pellham', due: 19900, pay: { method: 'VENMO', amount: 19900, recon: 'PENDING' } },
   { key: 'ashgrove', driver: 'drv_quill', name: 'ZZ Lee Ashgrove', due: 24500, pay: { method: 'CASH', amount: null }, custody: true },
-  { key: 'thornwell', driver: 'drv_quill', name: 'ZZ Hazel Thornwell', due: 10900, pay: null }
+  { key: 'thornwell', driver: 'drv_quill', name: 'ZZ Hazel Thornwell', due: 10900, pay: { method: 'UNPAID' } },
+  { key: 'wrenfield', driver: 'drv_quill', name: 'ZZ Ada Wrenfield', due: 19900, pay: null }
 ];
 for (const [id, name] of [['drv_arlo', 'ZZ Arlo Pemberton'], ['drv_quill', 'ZZ Quill Ashby']]) {
   ins(raw, 'drivers', { id, display_name: name, phone: '(555) 010-01' + (id === 'drv_arlo' ? '31' : '32'), active: 1,
@@ -98,9 +99,11 @@ console.log('\n== the day as the drivers left it ==');
 {
   const m = await dayMoney(db, D);
   const c = m.closeout;
-  eq('three kinds of money are not back: cash with a driver, an unchecked Venmo, an unreported amount',
+  eq('three kinds of money are not back: cash with a driver, an unchecked Venmo, unreported amounts',
     [c.cash_with_driver.deliveries, c.electronic_unverified.deliveries, c.amount_unreported.deliveries, c.money_back_kinds],
-    [2, 1, 1, 3]);
+    [2, 1, 2, 3]);
+  ok('  a delivery with no payment recorded at all is unreported, never a named debt',
+    !c.customer_unpaid.customers.some((x) => /Wrenfield/.test(x.name)), c.customer_unpaid);
   eq('  the cash a driver counted is a figure; the uncounted one is only a count',
     c.cash_with_driver.counted_cents, due('cedarby'));
   eq('  the unchecked Venmo is its figure', c.electronic_unverified.cents, due('pellham'));
@@ -117,7 +120,8 @@ console.log('\n== money back ==');
   const a = await recordPaymentTruth(db, { orderId: 'ord_cedarby', paidCents: due('cedarby'), method: 'CASH', source: 'OPERATOR', actor: 'BRAY', reason: 'counted in' });
   const b = await recordPaymentTruth(db, { orderId: 'ord_pellham', paidCents: due('pellham'), method: 'VENMO', source: 'OPERATOR', actor: 'BRAY', reason: 'in the account' });
   const c1 = await recordPaymentTruth(db, { orderId: 'ord_ashgrove', paidCents: due('ashgrove'), method: 'CASH', source: 'OPERATOR', actor: 'BRAY', reason: 'Quill says he took the full amount' });
-  ok('setup: all three recorded through money truth', a.ok && b.ok && c1.ok, [a, b, c1]);
+  const d1 = await recordPaymentTruth(db, { orderId: 'ord_wrenfield', paidCents: due('wrenfield'), method: 'ZELLE', source: 'OPERATOR', actor: 'BRAY', reason: 'in the account' });
+  ok('setup: all four recorded through money truth', a.ok && b.ok && c1.ok && d1.ok, [a, b, c1, d1]);
   const m = await dayMoney(db, D);
   const c = m.closeout;
   eq('the money is back', [c.money_back, c.money_back_kinds], [true, 0]);
