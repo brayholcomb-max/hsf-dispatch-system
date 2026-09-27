@@ -781,7 +781,7 @@ export function staffingObligations(decision) {
       summary: decision.words.headline + ' — ' + decision.date,
       /* WHO TO ASK IS BRAY'S (DO1): he sends driver outreach, from his own card. Lyle's card says
          where the day stands; the names stay on the outreach card. */
-      detail: decision.words.detail + ' Bray contacts drivers.' });
+      detail: decision.words.detail + ' Ask them from the driver list.' });
   } else if (decision && decision.state === 'ENOUGH' && decision.decision_needed) {
     /* STAFFED, BUT A PERSON HAS A CHOICE TO MAKE (owner rule 2026-09-27): releasing a confirmed driver
        would cost materially less. Never done for him — asked, NORMAL, and closed when it no longer applies. */

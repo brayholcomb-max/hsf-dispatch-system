@@ -43,7 +43,7 @@ console.log('\n== the card lifecycle, as rules ==');
   /* DO1: who to ask is Bray's (he texts drivers, from his own outreach card). Lyle's card says where
      the day stands and whose move it is — never a name he is expected to text. */
   ok('SUGGESTED: a NORMAL card, and whose move it is', sug && sug.urgency === 'NORMAL' && /SUGGESTED/.test(sug.summary) &&
-     /Bray contacts drivers/.test(sug.detail) && !/Warrick/.test(sug.detail), sug);
+     /Ask them from the driver list/.test(sug.detail) && !/Bray/.test(sug.detail) && !/Warrick/.test(sug.detail), sug);
   const req = cardOf({ ...base, state: 'REQUIRED', words: { headline: 'FIND 1 MORE DRIVER', detail: 'd.' } });
   ok('REQUIRED: a HIGH card', req && req.urgency === 'HIGH' && /FIND 1 MORE DRIVER/.test(req.summary), req);
   ok('all four are the SAME card (one entity per day), so a change updates it in place',

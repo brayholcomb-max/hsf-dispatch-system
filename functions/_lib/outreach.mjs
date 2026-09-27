@@ -357,12 +357,12 @@ export function buildView({ date, today, now = Date.now(), staffing, avail, offe
   else if (d.state === 'REQUIRED') {
     lyle = (needed !== null ? needed + (needed === 1 ? ' driver' : ' drivers') + ' needed · ' : 'More drivers needed · ') +
       confirmed + ' confirmed · ' + (offering.length
-        ? 'Bray is contacting ' + offering.length + (offering.length === 1 ? ' driver.' : ' drivers.')
+        ? 'Asking ' + offering.length + (offering.length === 1 ? ' driver.' : ' drivers.')
         : 'waiting on Bray.');
   } else if (d.state === 'SUGGESTED') {
-    lyle = 'Staffing works · ' + confirmed + ' confirmed · Bray is deciding on a cheaper plan.';
+    lyle = 'Staffing works · ' + confirmed + ' confirmed · a cheaper plan is waiting for a decision.';
   } else {
-    lyle = 'Staffing ready · ' + confirmed + ' confirmed' + (tight ? ' · getting tight, Bray is lining up a backup.' : '.');
+    lyle = 'Staffing ready · ' + confirmed + ' confirmed' + (tight ? ' · getting tight, line up a backup.' : '.');
   }
 
   return {
