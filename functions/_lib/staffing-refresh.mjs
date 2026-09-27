@@ -131,7 +131,10 @@ export async function staffingDays(db, { today = businessToday(), horizon = HORI
 
 /* What changed since the last answer. Cheap: hashes only, no solve. */
 export async function staleStaffingDays(db, opts = {}) {
-  const { days, past } = await staffingDays(db, opts);
+  const { days, past } = await staffingDays(db, { ...opts, include: [...(opts.include || []), ...(opts.force || [])] });
+  /* A day a reader found DISAGREEING with its stored answer (the preflight's plan left different
+     deliveries over) is worked out again even though its inputs did not change (ST1). */
+  const forced = new Set(opts.force || []);
   /* Every day at once (OCP1); the list keeps its date order. */
   const seen = await Promise.all(days.map((date) =>
     Promise.all([staffingFingerprint(db, date), lastAnswer(db, date)])));
@@ -140,17 +143,17 @@ export async function staleStaffingDays(db, opts = {}) {
     const [fp, last] = seen[i];
     /* An answer kept before DO1 has a fingerprint but no decision: outreach cannot read it, so it
        is worked out again once even though nothing changed. */
-    if (!last || !last.decision || last.fingerprint !== fp) stale.push({ date, fingerprint: fp });
+    if (!last || !last.decision || last.fingerprint !== fp || forced.has(date)) stale.push({ date, fingerprint: fp });
   });
   return { stale, past };
 }
 
 /* Recompute the stale days (nearest first, bounded) and close cards for days that have passed. */
 export async function refreshStaffing(db, env, { today = businessToday(), max = MAX_DAYS_PER_REFRESH,
-  only = null, throttle = true, include = [] } = {}) {
+  only = null, throttle = true, include = [], force = [] } = {}) {
   const out = { refreshed: [], closed_past: 0, remaining: 0, throttled: false };
   if (throttle && !(await claimRun(db))) { out.throttled = true; return out; }
-  const { stale, past } = await staleStaffingDays(db, { today, include });
+  const { stale, past } = await staleStaffingDays(db, { today, include, force });
   if (past.length) {
     out.closed_past = past.length;
     await dischargeMany(db, past.map((d) => ({ type: 'DAY_STAFFING', entityType: 'delivery_day',
@@ -211,6 +214,7 @@ export function storedDecision(d) {
     optimal_more: d.optimal_more, saves_cents: d.saves_cents || null, words: d.words,
     mode: d.mode || null, adds: d.adds || [], replaces: d.replaces || [], swap: d.swap || null, kept: d.kept || [],
     keep_replace: d.keep_replace || [], base_search_miss: !!d.base_search_miss, hours_flags: d.hours_flags || [],
+    uncovered: d.uncovered || [],
     ask: d.ask || [], bench: d.bench || [], best_added: d.best_added || [], fewest_added: d.fewest_added || [],
     best_work: d.best_work || {}, fewest_work: d.fewest_work || {}, crew_work: d.crew_work || {},
     tightness: d.tightness ? pick(d.tightness, ['tight', 'tightest', 'says']) : null,

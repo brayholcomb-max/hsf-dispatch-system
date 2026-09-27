@@ -120,11 +120,42 @@ export function preflightFrom(args = {}) {
   return res;
 }
 
+/* ONE STAFFING ANSWER (ST1). The preflight never works out "who can take it" for itself: that is the
+   stored answer of staffingDecision(), the same one TODAY's staffing card and Bray's outreach card read.
+   What the preflight does is check its own plan against it, and say so when they disagree. Pure. */
+export function staffingCheck(staffing, plan, date) {
+  const sd = staffing && staffing.decision ? staffing.decision : null;
+  if (!sd) return { decision: null, fresh: false, updating: !!staffing, diverged: false, ask_action: null };
+  const fresh = !!staffing.fresh;
+  const planLeft = ((plan && plan.unassigned) || []).map((u) => u.order_id).filter(Boolean).sort();
+  const truthLeft = Array.isArray(sd.uncovered) ? sd.uncovered.slice().sort() : null;
+  /* Only comparable when no truck in the staffing answer is an estimate: the preflight plans real trucks. */
+  const comparable = fresh && sd.base && Number(sd.base.estimated_trucks || 0) === 0;
+  let diverged = false, why = null;
+  if (comparable) {
+    if (sd.state === 'REQUIRED' && truthLeft && JSON.stringify(truthLeft) !== JSON.stringify(planLeft)) {
+      diverged = true; why = 'DIFFERENT_DELIVERIES_LEFT';
+    } else if (sd.state !== 'REQUIRED' && planLeft.length) {
+      diverged = true; why = 'PLAN_LEFT_DELIVERIES_STAFFING_DID_NOT';
+    } else if (sd.state === 'REQUIRED' && !planLeft.length && truthLeft && truthLeft.length) {
+      diverged = true; why = 'STAFFING_LEFT_DELIVERIES_PLAN_DID_NOT';
+    }
+  }
+  const firstAsk = (sd.ask || [])[0] || null;
+  const firstName = firstAsk ? String(firstAsk.name || '').split(' ')[0] : null;
+  return { decision: sd, fresh, updating: !fresh, diverged, why,
+    ask_ids: (sd.ask || []).map((a) => a.driver_id),
+    ask_action: fresh && sd.state === 'REQUIRED' && firstAsk
+      ? { label: 'ASK ' + String(firstName || 'A DRIVER').toUpperCase(), act: 'outreach-open', id: firstAsk.driver_id, date }
+      : null };
+}
+
 function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
                          plan, routes, approvedRoutes, availabilityRows,
-                         phoneExceptions, textsOwed,
+                         phoneExceptions, textsOwed, staffing = null,
                          unpriced = [], windowConflicts = [] } = {}) {
   const blockers = [], warnings = [];
+  const st = staffingCheck(staffing, plan, date);
   const assignments = (plan && plan.assignments) || [];
   const a = assignments[0] || null;
   const paidMinutes = assignments.reduce((n, x) => n + Number(x.paid_minutes || 0), 0);
@@ -145,8 +176,17 @@ function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
     starts_at: a ? a.starts_at_barn : null,
     finishes_at: a ? a.finishes : null,
     loads: a ? Number(a.loads || 0) : null,
-    reloads: a ? Number(a.reloads || 0) : null
+    reloads: a ? Number(a.reloads || 0) : null,
+    /* The staffing line is the stored answer's, never a count of YES rows (ST1). */
+    staffing: st.decision ? { state: st.decision.state, required_more: st.decision.required_more,
+      mode: st.decision.mode || null, headline: (st.decision.words || {}).headline || null,
+      detail: (st.decision.words || {}).detail || null, ask: st.ask_ids,
+      fresh: st.fresh, updating: st.updating, diverged: st.diverged } : null
   };
+  if (st.diverged) {
+    warnings.push({ code: 'STAFFING_TRUTH_DIVERGED', why: st.why,
+      says: 'The staffing answer and this plan disagree about who can be covered. Staffing is being worked out again.' });
+  }
 
   /* One delivery is not "1 deliveries". */
   const deliveries = (n) => n + (n === 1 ? ' delivery' : ' deliveries');
@@ -260,8 +300,19 @@ function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
        nothing to change. The thing that would actually fix it is a phone call,
        and HSF can now work out whose. */
     if (blockers[0].code === 'UNASSIGNED') {
+      /* ONE STAFFING ANSWER (ST1): when the stored answer says a driver is needed, the action is to ask
+         the person it names — the same person Bray's outreach card names. */
+      if (st.ask_action) {
+        const n = Number(st.decision.required_more) || 0;
+        return answer('NEEDS_A_DRIVER',
+          'Saturday needs ' + (st.decision.mode === 'REPLACE' ? 'a different driver.'
+            : (n > 1 ? n + ' more drivers.' : 'one more driver.')),
+          blockers[0].says + ' ' + ((st.decision.words || {}).detail || ''),
+          st.ask_action);
+      }
       return answer('BLOCKED', 'Saturday cannot be sent yet.',
-        blockers[0].says + ' Nobody who said yes has room for it.',
+        blockers[0].says + ' Nobody who said yes has room for it.' +
+          (st.updating && st.decision ? ' Staffing is updating.' : ''),
         { label: 'SEE WHO COULD TAKE IT', act: 'go-contingency' });
     }
     const first = blockers[0];
@@ -325,7 +376,7 @@ function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
     for (const b of blockers) {
       things.push({ code: b.code, says: b.says, blocker: true,
         action: b.code === 'UNASSIGNED'
-          ? { label: 'SEE WHO COULD TAKE IT', act: 'go-contingency' }
+          ? (st.ask_action || { label: 'SEE WHO COULD TAKE IT', act: 'go-contingency' })
           : { label: 'OPEN SATURDAY', act: 'go-routes', date } });
     }
   }

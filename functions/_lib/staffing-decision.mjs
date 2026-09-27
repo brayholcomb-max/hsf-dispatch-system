@@ -364,8 +364,8 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
       requested_start: start || '08:00',
       estimated_end: end || '17:00',
       /* A stated finish is honoured as a real limit; an assumed one never is. ST1: an end the person
-         entered (end_basis STATED) binds with the same 15 minutes' grace the planner gives a confirmed
-         driver (effective-window.mjs), so an offer can never run more than that past what he said. */
+         entered (end_basis STATED) is an exact bound, no grace (effective-window.mjs), so an offer can
+         never run past what he said. */
       end_is_hard: end ? (row && row.end_is_hard ? 1 : 0) : 0,
       end_basis: end && row ? (row.end_basis || null) : null,
       __hours_stated: !!(start || end)
@@ -557,6 +557,9 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
     mode: decision.mode, adds: decision.adds, replaces: decision.replaces, swap: decision.swap, kept: decision.kept,
     keep_replace: decision.keep_replace, base_search_miss: !!decision.base_search_miss,
     hours_flags: hoursFlags,
+    /* THE DELIVERIES THE CONFIRMED CREW CANNOT TAKE (ST1): the preflight checks its own plan left the
+       same ones over, and says so when it did not, instead of answering the question a second way. */
+    uncovered: decision.base_search_miss ? [] : ((base && base.deferred_ids) || []),
     words, ask, truck_info_needed: truckInfoNeeded, comparison,
     base: { keeps_every_promise: keepsEveryPromise(base), deliveries_left_over: base ? base.deferred : null,
       labor_cents: base ? base.labor_cents : null, finish_at: base ? base.finish_at : null,

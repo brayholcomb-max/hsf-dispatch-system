@@ -14,7 +14,8 @@
 import { handler, ok, badRequest, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { planDay } from '../../_lib/day-inputs.mjs';
-import { preflightFrom } from '../../_lib/saturday-preflight.mjs';
+import { preflightFrom, staffingCheck } from '../../_lib/saturday-preflight.mjs';
+import { storedStaffing, refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
 import { phonesNotReady } from '../../_lib/phone-readiness.mjs';
 import { businessToday, tomorrowOf } from '../../_lib/business-date.mjs';
 import { customerMessagesDue } from '../../_lib/messages.mjs';
@@ -95,8 +96,21 @@ export const onRequestGet = handler(async (context) => {
     textsNeedDecision = forDay.filter((m) => m.needs_review).length;
   } catch { textsOwed = null; textsNeedDecision = null; }
 
+  /* ONE STAFFING ANSWER (ST1): read, never re-derived. Out of date → it is worked out again in the
+     background and the card says UPDATING; disagreeing with this plan → flagged and worked out again
+     (at most every ten minutes, so a lasting disagreement cannot turn every load into a solve). */
+  let staffing = null;
+  try { staffing = await storedStaffing(db, date); } catch { staffing = null; }
+  try {
+    const chk = staffingCheck(staffing, plan, date);
+    const age = staffing && staffing.computed_at ? Date.now() - Date.parse(staffing.computed_at) : Infinity;
+    if (!staffing || !staffing.fresh) refreshStaffingInBackground(context, db, { include: [date] });
+    else if (chk.diverged && !(age < 10 * 60 * 1000)) refreshStaffingInBackground(context, db, { include: [date], force: [date] });
+  } catch { /* the card is still correct without it */ }
+
   return ok({
     preflight: preflightFrom({
+      staffing,
       date,
       orders: Number((counts && counts.n) || 0),
       sales: Number((counts && counts.sales) || 0),
