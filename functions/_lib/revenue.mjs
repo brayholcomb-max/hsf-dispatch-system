@@ -21,6 +21,39 @@ export const STATUSES = ['RECEIVED', 'UNPAID', 'PARTIAL', 'ADJUSTED', 'VOID', 'A
   'NO_PAYMENT_DUE', 'PAYMENT_UNKNOWN'];
 export const DIFF_CLASSES = ['UNCLASSIFIED', 'DRIVER_TIP', 'HSF_REVENUE', 'OTHER'];
 
+/* CLASSIFYING AN EXCESS, AND CHANGING ONE'S MIND ABOUT IT (OS1 review S4).
+ *
+ * The invariant, per row: HSF revenue (`collected` = the smaller of amount and received) counts the
+ * excess exactly when the class is HSF_REVENUE, and a DRIVER_TIP excess is never in it. So:
+ *
+ *   -> HSF_REVENUE      the excess starts counting: amount and received become the cash actually
+ *                       handed over. Where the excess already sits inside received (an app
+ *                       delivery, ADD REVENUE, PAST SALE) it is not added again; on a legacy row
+ *                       where it arrived on top, it is added once. Already HSF_REVENUE: no change.
+ *   HSF_REVENUE -> any  the excess stops counting: amount returns to what the delivery was worth.
+ *                       received keeps the cash actually handed over, so the excess now sits inside
+ *                       it, and a later move back finds it there and never adds it twice.
+ *   anything else       figures unchanged; only the class moves.
+ *
+ * Pure, so every transition is tested without a database. */
+export function reclassifyFigures(row, cls) {
+  const from = String((row && row.difference_class) || '').toUpperCase();
+  const to = String(cls || '').toUpperCase();
+  const excess = Math.max(0, Number((row && row.difference_cents) || 0));
+  const amount = Number((row && row.amount_cents) || 0);
+  const received = Number((row && row.received_cents) || 0);
+  const counted = from === 'HSF_REVENUE';
+  if (to === 'HSF_REVENUE') {
+    if (counted) return { amount, received, already: true };
+    if (!excess) return { amount, received };
+    const inside = String(row.source_type) === 'APP_DELIVERY' || received >= amount + excess;
+    const actual = inside ? received : received + excess;
+    return { amount: actual, received: actual };
+  }
+  if (counted && excess) return { amount: Math.max(0, amount - excess), received };
+  return { amount, received };
+}
+
 /* Only PRODUCTION is real money. Everything else exists so people can learn the
    app without moving a number the owner reports to anyone. */
 export const REAL_MONEY_SQL = `data_mode = 'PRODUCTION' AND status != 'VOID'`;

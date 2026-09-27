@@ -26,8 +26,45 @@ const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(a) =
 const post = async (body) => { const r = await fetch(API + '/api/operator/revenue', { method: 'POST',
   headers: { Authorization: 'Bearer ' + OP, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   return { status: r.status, data: await r.json().catch(() => null) }; };
+/* ---- OS1 review S4: every reclassification, pure. Revenue counted once, tips never revenue. ---- */
+{
+  const { reclassifyFigures } = await import('../../functions/_lib/revenue.mjs');
+  const CLASSES = ['UNCLASSIFIED', 'DRIVER_TIP', 'HSF_REVENUE', 'OTHER'];
+  /* The two totals revenueTotals computes, per row: collected = min(received, amount); tips = a
+     DRIVER_TIP excess. */
+  const collected = (r) => Math.min(r.received_cents, r.amount_cents);
+  const tips = (r) => (r.difference_class === 'DRIVER_TIP' ? r.difference_cents : 0);
+  const step = (r, cls) => { const f = reclassifyFigures(r, cls);
+    return { ...r, amount_cents: f.amount, received_cents: f.received, difference_class: cls }; };
+  const starts = {
+    'legacy (the extra arrived on top)': { source_type: 'LEGACY_REVENUE_TRACK', amount_cents: 10000, received_cents: 10000, difference_cents: 1000, difference_class: 'UNCLASSIFIED' },
+    'manual (the extra is inside received)': { source_type: 'MANUAL', amount_cents: 10000, received_cents: 11000, difference_cents: 1000, difference_class: 'UNCLASSIFIED' },
+    'app delivery': { source_type: 'APP_DELIVERY', amount_cents: 29500, received_cents: 30000, difference_cents: 500, difference_class: 'UNCLASSIFIED' }
+  };
+  let bad = [];
+  for (const [label, start] of Object.entries(starts)) {
+    const worth = start.amount_cents, extra = start.difference_cents;
+    /* every walk of four decisions: 4^4 = 256 per start */
+    const walk = (r, path, depth) => {
+      const wantCollected = worth + (r.difference_class === 'HSF_REVENUE' ? extra : 0);
+      const wantTips = r.difference_class === 'DRIVER_TIP' ? extra : 0;
+      if (collected(r) !== wantCollected || tips(r) !== wantTips) bad.push({ label, path, collected: collected(r), tips: tips(r), wantCollected, wantTips });
+      if (depth === 4) return;
+      for (const c of CLASSES) walk(step(r, c), path.concat(c), depth + 1);
+    };
+    walk(start, [], 0);
+  }
+  if (!bad.length) { passes++; console.log('PASS S4: every walk of four reclassifications, three kinds of row: HSF revenue counts the excess exactly when HSF_REVENUE, a tip never'); }
+  else { failures++; console.log('FAIL S4: a reclassification walk broke the invariant  ' + JSON.stringify(bad.slice(0, 3))); }
+  const leg = starts['legacy (the extra arrived on top)'];
+  const h = step(leg, 'HSF_REVENUE'), t = step(h, 'DRIVER_TIP'), h2 = step(t, 'HSF_REVENUE');
+  eq('S4: legacy HSF -> TIP -> HSF lands where one HSF did (not $120)', [h2.amount_cents, h2.received_cents], [h.amount_cents, h.received_cents]);
+  eq('S4: HSF -> TIP takes the excess out of HSF revenue', [collected(t), tips(t)], [10000, 1000]);
+  ok('S4: a repeated HSF_REVENUE is "already"', reclassifyFigures(h, 'HSF_REVENUE').already === true);
+}
+
 if ((await fetch(API + '/api/health').then((r) => r.status).catch(() => 0)) !== 200 || !DB) {
-  console.log('\nNOT RUN — no dev server'); console.log('\nPASSED 0   FAILED 0   NOT RUN 1'); process.exit(0);
+  console.log('\nNOT RUN — no dev server'); console.log(`\nPASSED ${passes}   FAILED ${failures}   NOT RUN 1`); process.exit(failures ? 1 : 0);
 }
 const stamp = String(Date.now()).slice(-7);
 const rowsNamed = (n) => Number(sql(`SELECT COUNT(*) FROM revenue_entries WHERE customer_name = ${lit(n)}`));
@@ -78,6 +115,36 @@ console.log('\n== a legacy line, where the extra arrived on top, still gets it �
   eq('the excess is added to the legacy figures', fig(id), '11000/11000/HSF_REVENUE');
   await post({ id, classify: 'HSF_REVENUE', note: 'extra on top' });
   eq('  and a second tap does not add it again', fig(id), '11000/11000/HSF_REVENUE');
+}
+
+console.log('\n== OS1 review S4: changing one\'s mind moves the money, once, both ways ==');
+{
+  const yearOf = '2033';
+  const totals = async () => { const r = await fetch(API + '/api/operator/revenue?year=' + yearOf,
+    { headers: { Authorization: 'Bearer ' + OP } }).then((x) => x.json()); return { c: r.totals.collected_cents, t: r.totals.tips_cents }; };
+  const classify = (id, cls) => post({ id, classify: cls, note: 'S4 walk' });
+  for (const kind of ['LEGACY_REVENUE_TRACK', 'MANUAL']) {
+    const id = 'rev_zzs4' + kind.slice(0, 3).toLowerCase() + stamp;
+    const received = kind === 'MANUAL' ? 11000 : 10000;
+    const t0 = await totals();
+    sql(`INSERT INTO revenue_entries (id, occurred_date, amount_cents, received_cents, status, source_type, customer_name,
+           data_mode, created_by, created_at, updated_at, difference_cents, difference_class)
+         VALUES (${lit(id)}, '${yearOf}-05-03', 10000, ${received}, 'RECEIVED', ${lit(kind)}, 'ZZ Rev S4 ${stamp}',
+           'PRODUCTION', 'test', '${yearOf}-05-03T12:00:00Z', '${yearOf}-05-03T12:00:00Z', 1000, 'UNCLASSIFIED')`);
+    const delta = async () => { const t = await totals(); return [t.c - t0.c, t.t - t0.t]; };
+    eq(kind + ': unclassified, the $10 is in neither total', await delta(), [10000, 0]);
+    await classify(id, 'HSF_REVENUE');
+    eq(kind + ': HSF_REVENUE counts it once', await delta(), [11000, 0]);
+    await classify(id, 'DRIVER_TIP');
+    eq(kind + ': moved to DRIVER_TIP, it leaves HSF revenue and is a tip', await delta(), [10000, 1000]);
+    await classify(id, 'HSF_REVENUE');
+    eq(kind + ': back to HSF_REVENUE, counted once, not twice', [await delta(), fig(id)], [[11000, 0], '11000/11000/HSF_REVENUE']);
+    await classify(id, 'OTHER');
+    eq(kind + ': OTHER is neither revenue nor a tip', await delta(), [10000, 0]);
+    await classify(id, 'DRIVER_TIP');
+    await classify(id, 'DRIVER_TIP');
+    eq(kind + ': the same TIP twice is still one tip', await delta(), [10000, 1000]);
+  }
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);
