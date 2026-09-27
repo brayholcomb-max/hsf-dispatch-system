@@ -36,6 +36,7 @@ import { issuePlanArtifact, verifyPlanSubmission, consumeArtifactStatement,
          casStatement, currentRevision, currentDateRevision, retentionStatements, PLAN_REFUSALS }
   from '../../_lib/plan-authority.mjs';
 import { loadRoutePins, pinsForOrders, planWithPins } from '../../_lib/route-pins.mjs';
+import { measureUnmeasured } from '../../_lib/distance-on-arrival.mjs';
 
 
 /* WHAT THE PLAN DID NOT KNOW.
@@ -1293,6 +1294,12 @@ export const onRequestPost = handler(async (context) => {
       { routes_changed: 0, omitted_order_ids: omitted, unexpected_order_ids: extra,
         omitted_customers: names.map((n) => n.customer_name) });
   }
+
+  /* NEVER MEASURED IS NOT LOCAL (OS1). Any order of the day whose drive nobody measured is
+     measured now, so the preflight below judges a real answer: a long drive with the map on
+     blocks on its price, and the map being off gives UNCHECKED, which never blocks a Saturday.
+     Swallowed: a slow map must not turn an approval into a failure. */
+  await measureUnmeasured(context.env, db, date, { request: context.request });
 
   /* ---- 3. IS THE FINAL STATE ACCEPTABLE? Decided before any write. ---- */
   const pre = await preflight(db, { date, assignments: authoritativeAssignments, manual });

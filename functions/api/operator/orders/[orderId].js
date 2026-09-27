@@ -20,6 +20,7 @@ import { normalizeItems, writeItemStatements, amountStatement, priceItems,
 import { juniorEquivalent } from '../../../_lib/optimizer/adapter.mjs';
 import { validateDeliveryWindow } from '../../../_lib/delivery-window.mjs';
 import { quoteOrder, raiseDistanceObligations } from '../distance.js';
+import { distanceSummary } from '../../../_lib/distance-on-arrival.mjs';
 import { deliveredBy, deliveredByWords } from '../../../_lib/delivered-by.mjs';
 import { reviewRequestFor } from '../../../_lib/review-request.mjs';
 import { reviewConsentFor } from '../../../_lib/review-consent.mjs';
@@ -587,9 +588,12 @@ export const onRequestPatch = handler(async (context) => {
       const q = await quoteOrder(context.env, db, after, { force: true });
       distance = { state: q.quote.state, quote_version: q.version,
         minutes: q.quote.minutes, fee_cents: q.quote.surcharge_cents,
-        why: q.quote.why };
+        why: q.quote.why,
+        /* OS1: the same one-decision words the new-order response carries. */
+        ...(distanceSummary(q.quote) || {}) };
       await raiseDistanceObligations(db);
-    } catch { distance = { state: 'NEEDS_REVIEW', why: 'The new address could not be measured.' }; }
+    } catch { distance = { state: 'NEEDS_REVIEW', why: 'The new address could not be measured.',
+      says: 'The new address could not be measured. Check it before Saturday.', needs_decision: true }; }
   }
 
   /* A CHANGE THAT TOUCHES A SENT ROUTE (P2R). A moved window, a cancellation,

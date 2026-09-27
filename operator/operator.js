@@ -3132,7 +3132,11 @@
               throw err;
             })
             .then(function (res) {
-              toast(res.corrected_record ? 'Correction saved and logged' : 'Saved');
+              /* A MOVED ADDRESS THAT IS NOW A LONG DRIVE IS SAID HERE (OS1): the minutes, the
+                 suggested fee and where the one decision lives. */
+              var far = res.distance && res.distance.needs_decision && res.distance.says;
+              toast((res.corrected_record ? 'Correction saved and logged' : 'Saved') +
+                (far ? '. ' + res.distance.says : ''));
               /* A CANCELLATION IS NOT JUST A SAVE (5.0H.21).
 
                  The record changing is the easy half. The half that costs money
@@ -3401,9 +3405,10 @@
             throw err;
           })
           .then(function (res) {
+          var farNew = res.distance && res.distance.needs_decision && res.distance.says;
           toast(res.decision === 'DUPLICATE'
             ? 'Detected as a duplicate and attached to the existing order'
-            : 'Order created');
+            : 'Order created' + (farNew ? '. ' + res.distance.says : ''));
           saveDraft(null);
           loadOrders();
         });

@@ -283,7 +283,11 @@ export const onRequestPost = handler(async (context) => {
   }
 
   /* A NEW order is measured for distance now, not whenever somebody next opens it (S11). */
-  if (result && result.decision === 'NEW') await quoteNewOrder(context.env, db, result.order_id, context.request);
+  if (result && result.decision === 'NEW') {
+    const distance = await quoteNewOrder(context.env, db, result.order_id, context.request);
+    /* Said to the person who added it (OS1): the drive, a fee proposal, the one decision. */
+    if (distance) result.distance = distance;
+  }
   /* OS1: an order added to a day that was already sent gets its repair worked out now, for a
      person to review (REVIEW REPAIR). Never applied by itself; see repairForNewOrders. */
   if (result && result.decision === 'NEW') await repairForNewOrders(context, [result.order_id]);

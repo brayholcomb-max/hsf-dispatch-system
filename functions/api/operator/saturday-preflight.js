@@ -19,6 +19,7 @@ import { phonesNotReady } from '../../_lib/phone-readiness.mjs';
 import { businessToday, tomorrowOf } from '../../_lib/business-date.mjs';
 import { customerMessagesDue } from '../../_lib/messages.mjs';
 import { unpricedOrders, statedWindowConflicts } from '../../_lib/order-readiness.mjs';
+import { measureUnmeasured, distanceForDay } from '../../_lib/distance-on-arrival.mjs';
 
 export const onRequestGet = handler(async (context) => {
   const { denied } = await requireOperator(context); if (denied) return denied;
@@ -72,6 +73,16 @@ export const onRequestGet = handler(async (context) => {
     }
   } catch { windowConflicts = []; }
 
+  /* THE DRIVE, DAYS EARLY (OS1, plan E R8). Anything nobody measured is measured now, and an
+     unsettled long-distance fee is a blocker here, days before Review & Send refuses it. The map
+     being off is a concern on the card, never a block (memory: long-distance fee). A read that
+     fails is `null`: the approval gate asks again. */
+  let distance = null;
+  try {
+    await measureUnmeasured(context.env, db, date, { request: context.request });
+    distance = await distanceForDay(db, date);
+  } catch { distance = null; }
+
   /* Phone trouble is Bray's, and it is a warning here rather than a task —
      Lyle is told the driver's app needs attention, never how to fix it. */
   let phones = [];
@@ -104,6 +115,7 @@ export const onRequestGet = handler(async (context) => {
       approvedRoutes: Number((routes && routes.approved) || 0),
       unpriced,
       windowConflicts,
+      distance,
       availabilityRows: rows,
       phoneExceptions: phones.map((p) => ({ headline: p.headline })),
       textsOwed,
