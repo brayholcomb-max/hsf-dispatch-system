@@ -58,7 +58,7 @@ const drawn = await waitFor(`document.querySelector('.card--preflight')`, 30000)
 ok('TODAY draws the Saturday preflight card', drawn);
 
 const card = () => js(`(function(){var c=document.querySelector('.card--preflight');if(!c)return null;
-  var b=c.querySelector('.btn--primary');
+  var b=c.querySelector('.btn--big');
   return {text:(c.innerText||'').replace(/\\s+/g,' '),danger:c.classList.contains('card--danger'),
     button:b?(b.textContent||'').trim():null,act:b?b.getAttribute('data-act'):null,id:b?b.getAttribute('data-id'):null};})()`);
 const c = await card();
@@ -74,7 +74,7 @@ ok('no count on the card contradicts itself', !/3 paid/.test(c.text), c.text);
 ok('no internal code reaches the screen', !/ORDER_NOT_PRICED|CUSTOMER_TIME_NOT_KEPT|CUSTOM_NEEDS_PIECES|review_flag/.test(c.text), c.text);
 shots.push(await chrome.screenshot('sat-hotfix-390'));
 
-await js(`(function(){var b=document.querySelector('.card--preflight .btn--primary');if(b)b.click();return 1;})()`);
+await js(`(function(){var b=document.querySelector('.card--preflight .btn--big');if(b)b.click();return 1;})()`);
 ok('the button opens that order sheet', await waitFor(`document.getElementById('opSheet')`, 10000));
 await js(`(function(){var c=document.querySelector('#opSheet [data-sheet-cancel]');if(c)c.click();return 1;})()`);
 await wait(600);
@@ -83,7 +83,7 @@ const layout = () => js(`(function(){var vw=document.documentElement.clientWidth
   var c=document.querySelector('.card--preflight');if(!c)return {vw:vw,sw:document.documentElement.scrollWidth,over:['no card']};
   [].slice.call(c.querySelectorAll('*')).concat([c]).forEach(function(e){if(e.offsetParent===null)return;var r=e.getBoundingClientRect();
     if(r.width>1&&(r.right>vw+1||r.left<-1))over.push((e.textContent||'').trim().slice(0,30)||e.tagName);});
-  var b=c.querySelector('.btn--primary'),clipped=b?b.scrollWidth>b.clientWidth+1:false;
+  var b=c.querySelector('.btn--big'),clipped=b?b.scrollWidth>b.clientWidth+1:false;
   return {vw:vw,sw:document.documentElement.scrollWidth,over:over.slice(0,4),clipped:clipped};})()`);
 for (const w of [320, 375, 390, 430]) {
   await chrome.setViewport(w, 800); await wait(900);

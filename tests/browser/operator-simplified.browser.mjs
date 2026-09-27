@@ -203,9 +203,22 @@ try {
    * nothing else. The list of what that is just has to be complete. */
   const dayReviews = (todayNow.needs_you || [])
     .filter((n) => n.obligation_type === 'DAY_REVIEW');
-  const expectedPrimaries =
+  /* ONE DAY CARD (OS1-C). When the day card carries the next action for the person looking, it is
+     THE primary and every other button on TODAY is demoted (styling only; each stays where it was).
+     Read from the screen the enrolled identity sees, because the card is per viewer. */
+  const cycleShape = await chrome.eval(`(function(){
+    return { cards: document.querySelectorAll('#main .card--cycle').length,
+      leads: !!document.querySelector('#main .card--cycle .btn--primary.btn--big'),
+      stageGo: document.querySelectorAll('#main [data-act="stage-go"]').length };
+  })()`);
+  ok('TODAY draws at most one day card', cycleShape.cards <= 1, cycleShape);
+  const expectedPrimaries = cycleShape.leads ? 1 :
     ((satNow.preflight_available ? preflightPrimary : satNow.stage_action) ? 1 : 0) +
     (dayReviews.length ? 1 : 0);
+  if (cycleShape.leads) {
+    ok('  and when it leads, the stage card\u2019s way into the day is still there, demoted',
+      cycleShape.stageGo >= 1, cycleShape);
+  }
   ok('and the whole screen offers exactly the primary actions the server has (one next thing, or none)' +
      '  got=' + JSON.stringify(todayShape.screenPrimaries),
      todayShape.screenPrimaries === expectedPrimaries,

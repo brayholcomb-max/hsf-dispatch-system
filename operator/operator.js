@@ -1254,6 +1254,53 @@
     '</section>';
   }
 
+  /* ONE DAY CARD: ONE STAGE, ONE CONCERN, ONE ACTION (OS1-C).
+   *
+   * The server decides the day, the stage and the button (functions/_lib/day-cycle.mjs); this
+   * only draws it. Its own class, `card--cycle`, so nothing that grabs the first `.card--stage`
+   * or `.card--preflight` finds it instead. When the stage belongs to the other person there is
+   * no button, and the sentence already says who it is waiting on. The day-level cards the server
+   * folded under it sit behind one tap, their buttons demoted so the card's action stays the one
+   * primary on the screen. */
+  var CYCLE_TOTAL = 12;
+  function cycleCardHtml(c, also, foldedHtml) {
+    if (!c || !c.concern) return '';
+    var a = c.action;
+    var btn = a
+      ? '<button type="button" class="btn btn--primary btn--big" data-act="' + esc(a.act) + '"' +
+          (a.id ? ' data-id="' + esc(a.id) + '"' : '') +
+          (a.mtype ? ' data-mtype="' + esc(a.mtype) + '"' : '') +
+          (a.date ? ' data-date="' + esc(a.date) + '"' : '') +
+          (a.act === 'stage-go' ? ' data-stage="' + esc(c.stage) + '"' : '') +
+        '>' + esc(a.label) + '</button>'
+      : '';
+    var extra = '';
+    /* THE PAY TEXTS BRAY COPIES (OS1-C): offered where paying happens, never sent by HSF. */
+    if (c.stage === 'DRIVERS_PAID' && a) {
+      extra = '<button type="button" class="linkbtn linkbtn--tap cycle-link" data-act="cycle-paytexts" data-date="' +
+        esc(c.date) + '">Pay texts to copy</button>';
+    }
+    return '<section class="card card--cycle' + (c.terminal ? ' card--cycle-closed' : '') +
+        (c.waiting_on ? ' card--cycle-waiting' : '') + '" data-stage="' + esc(c.stage) +
+        '" data-date="' + esc(c.date) + '">' +
+      '<p class="cycle-kicker"><span>' + esc(c.short) + ' · ' + esc(c.stage_words || '') + '</span>' +
+        (c.terminal ? '' : '<span class="cycle-prog">' + esc(String(c.progress || '')) + ' of ' + CYCLE_TOTAL + '</span>') + '</p>' +
+      '<h2 class="cycle-head">' + esc(c.concern.head || '') + '</h2>' +
+      (c.concern.says ? '<p class="cycle-says">' + esc(c.concern.says) + '</p>' : '') +
+      btn + extra +
+      (also ? '<p class="cycle-also">' + esc(also) + '</p>' : '') +
+      (foldedHtml && foldedHtml.length
+        ? '<details class="cycle-more"><summary>' + foldedHtml.length + ' more for this day</summary>' +
+            foldedHtml.join('') + '</details>'
+        : '') +
+    '</section>';
+  }
+  /* A demoted button keeps its size and its place; only the emphasis moves (one primary action
+     is styling, never removal). */
+  function demotePrimary(html) {
+    return String(html || '').replace(/\bbtn--primary\b/g, 'btn--quiet');
+  }
+
   function saturdayStageHtml(sat) {
     if (!sat) return '';
 
@@ -1725,13 +1772,25 @@
        * per kind, and only the first card leads — so the day no longer has to be protected from
        * the list, and the few things that genuinely cannot wait go above both. */
       '<div id="urgentBody"></div>' +
+      /* THE DAY CARD (OS1-C): the one stage, concern and action for the day that matters now. */
+      '<div id="cycleBody"></div>' +
       '<div id="needsBody"><section class="card"><p class="empty">Loading…</p></section></div>' +
       '<div id="stageBody"></div>' +
       '<div id="activityBody"></div>';
 
     api('/operator/today?date=' + today).then(function (d) {
       state.todayData = d;
-      var real = (d.needs_you || []).filter(function (n) { return n.severity !== 'INFO' && !n.urgent; });
+      /* FOLDED UNDER THE DAY CARD (OS1-C): the server tagged them; they are drawn inside the card,
+         not in the list, and the badge already counts them once. */
+      var dayCard = d.saturday && d.saturday.cycle;
+      var foldedNeeds = dayCard ? (d.needs_you || []).filter(function (n) { return n.folded_under === 'DAY_CARD' && !n.urgent; }) : [];
+      var real = (d.needs_you || []).filter(function (n) {
+        return n.severity !== 'INFO' && !n.urgent && foldedNeeds.indexOf(n) < 0; });
+      var cycleLeads = !!(dayCard && dayCard.action);
+      var quietIfLed = function (html) { return cycleLeads ? demotePrimary(html) : html; };
+      el('cycleBody').innerHTML = dayCard
+        ? cycleCardHtml(dayCard, d.saturday.cycle_also, foldedNeeds.map(function (n) { return demotePrimary(todayExceptionHtml(n)); }))
+        : '';
       /* THE FEW THINGS THAT CANNOT WAIT FOR THE LIST (OCP1): a promise about to be missed, a
          driver who dropped out, orders not arriving. Each shown in full, above everything. */
       var urgent = (d.needs_you || []).filter(function (n) { return n.urgent; });
@@ -1768,7 +1827,7 @@
          the screen never offers several competing primaries. */
       todayPrimaryReview = others.filter(function (n) { return n.obligation_type === 'DAY_REVIEW'; })
         .map(function (n) { return String(n.entity_id); }).sort()[0] || null;
-      var cardList = others.map(todayExceptionHtml);
+      var cardList = others.map(function (n) { return quietIfLed(todayExceptionHtml(n)); });
 
       if (moneyOnes.length) {
         /* One sentence for however many money problems there are, and it counts problems
@@ -1780,9 +1839,9 @@
           moneyOnes.length === 1 ? esc(moneyOnes[0].detail || '')
             : 'They are all on the money screen, worst first.',
           'Money that is owed does not chase itself.',
-          '<div class="rowcard-actions">' +
+          quietIfLed('<div class="rowcard-actions">' +
             '<button type="button" class="btn btn--primary" data-act="go-money">OPEN THE MONEY SCREEN</button>' +
-          '</div>'));
+          '</div>')));
       }
 
       var n = others.length + (moneyOnes.length ? 1 : 0);
@@ -1825,7 +1884,7 @@
          screen that appears immediately and fills in one card beats a screen
          that waits for the optimizer. */
       el('stageBody').innerHTML = '<div id="preflightBody"></div>' +
-        saturdayStageHtml(sat) + driverRowsHtml(sat) + phoneRowsHtml(sat);
+        quietIfLed(saturdayStageHtml(sat)) + driverRowsHtml(sat) + phoneRowsHtml(sat);
       if (sat && sat.preflight_available && sat.date) {
         api('/operator/saturday-preflight?date=' + encodeURIComponent(sat.date))
           .then(function (r) {
@@ -1833,7 +1892,20 @@
             if (!pf) return;
             state.preflight = pf;
             var box = el('preflightBody');
-            if (box) box.innerHTML = preflightHtml(pf);
+            /* Decided from the TODAY payload before this request was sent, so the emphasis never
+               moves under the reader's thumb (OS1-C keeps the 5.0H.78 rule). */
+            if (box) box.innerHTML = quietIfLed(preflightHtml(pf));
+            /* THE SAME CARD WITH THE SOLVED PLAN (OS1-C). Swapped in only when it is the same day
+               at the same stage, so the button the person is reaching for never moves. */
+            var pc = r && r.cycle;
+            var cb = el('cycleBody');
+            if (pc && dayCard && cb && pc.date === dayCard.date && pc.stage === dayCard.stage &&
+                !!pc.action === !!dayCard.action) {
+              var more = cb.querySelector('.cycle-more');
+              cb.innerHTML = cycleCardHtml(pc, d.saturday.cycle_also, []);
+              var sec = cb.querySelector('.card--cycle');
+              if (more && sec) sec.appendChild(more);
+            }
             /* NOTHING ELSE ON THE SCREEN IS TOUCHED. The day card was already
                drawn with the right emphasis, decided from `preflight_available`
                before this request was even sent — see saturdayStageHtml(). A
@@ -6910,6 +6982,38 @@
           function () { msgBox.select(); toast('Select it and copy by hand'); });
       }
       if (msgBox) { msgBox.select(); toast('Select it and copy by hand'); }
+      return;
+    }
+    /* THE DAY CARD'S OWN TAPS (OS1-C). */
+    if (act === 'cycle-phones') {
+      var pcard = document.querySelector('.card--phones');
+      if (pcard && pcard.scrollIntoView) { pcard.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+      toast('Each driver’s phone is listed under the day.');
+      return;
+    }
+    if (act === 'cycle-paytexts') {
+      var pdate = t.getAttribute('data-date');
+      return api('/operator/day-money?date=' + encodeURIComponent(pdate)).then(function (dm) {
+        state.cyclePayTexts = (dm.drivers || []).filter(function (x) { return x.pay_text; });
+        openSheet({ title: 'Pay texts', okLabel: null, body:
+          '<p class="sub">Copy each one and send it yourself. HSF sends nothing, and marking someone paid is still MARK PAID.</p>' +
+          (state.cyclePayTexts.length ? state.cyclePayTexts.map(function (x, i) {
+            return '<section class="card"><h3 class="h">' + esc(x.driver_name || 'Driver') + ' · ' +
+                esc(x.paid_word || '') + '</h3>' +
+              '<p class="cycle-paytext">' + esc(x.pay_text) + '</p>' +
+              '<button type="button" class="btn" data-act="cycle-copy" data-id="' + i + '">COPY</button></section>';
+          }).join('') : '<p class="empty">No pay can be worked out yet.</p>') });
+      }).catch(function (err) { toast('Could not load: ' + err.message); });
+    }
+    if (act === 'cycle-copy') {
+      var pt = (state.cyclePayTexts || [])[Number(id)];
+      if (!pt) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(pt.pay_text).then(
+          function () { toast('Copied. Paste it into a message to ' + (pt.first_name || 'him') + '.'); },
+          function () { toast('Could not copy. Select the text and copy it by hand.'); });
+      }
+      toast('Copying is not available here. Select the text and copy it by hand.');
       return;
     }
     if (act === 'copy-display') {

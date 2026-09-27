@@ -1769,3 +1769,24 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .prow-do { margin: 0.25rem 0 0; font-size: 0.9375rem; font-weight: 700; line-height: 1.4;
   color: var(--brand, #b3122b); overflow-wrap: anywhere; }
 .prow-note { margin: 0.125rem 0 0; font-size: 0.8125rem; color: var(--muted, #5b6472); }
+
+/* ---- OS1-C: the one day card ------------------------------------------------------------- */
+/* Phone-first, rem only (pixel font sizes re-break large text). Its own class so suites that take
+   the first .card--stage or .card--preflight never find it. */
+.card--cycle { border-left: 0.25rem solid var(--brand, #b3122b); margin-bottom: 0.75rem; min-width: 0; }
+.card--cycle-waiting { border-left-color: var(--line, #e4e7ec); }
+.card--cycle-closed { border-left-color: var(--ok, #1c7c43); }
+.cycle-kicker { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.25rem 0.75rem;
+  margin: 0 0 0.25rem; font-size: 0.8125rem; font-weight: 700; letter-spacing: 0.02em;
+  color: var(--muted, #5b6472); }
+.cycle-prog { font-weight: 600; }
+.cycle-head { margin: 0 0 0.375rem; font-size: 1.375rem; line-height: 1.2; overflow-wrap: anywhere; }
+.cycle-says { margin: 0 0 0.75rem; font-size: 1rem; line-height: 1.4; overflow-wrap: anywhere; }
+.card--cycle .btn--big { width: 100%; box-sizing: border-box; }
+.cycle-link { display: block; margin-top: 0.5rem; font-size: 0.9375rem; }
+.cycle-also { margin: 0.75rem 0 0; font-size: 0.875rem; color: var(--muted, #5b6472); overflow-wrap: anywhere; }
+.cycle-more { margin-top: 0.75rem; }
+.cycle-more > summary { font-size: 0.9375rem; font-weight: 700; cursor: pointer; min-height: 2.75rem;
+  display: flex; align-items: center; }
+.cycle-paytext { margin: 0 0 0.5rem; font-size: 1rem; line-height: 1.45; overflow-wrap: anywhere;
+  user-select: text; -webkit-user-select: text; }
