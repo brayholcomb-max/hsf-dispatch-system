@@ -9918,14 +9918,19 @@
           ? '<div class="note-inline"><strong>' + esc(row.subtotal_note) + '</strong></div>' : '') +
         (working ? '<details class="daydetail"><summary>HOW THAT FIGURE IS WORKED OUT</summary>' +
           '<ul class="list small">' + working + '</ul></details>' : '') +
+        (row.last_name_needed && row.proposed_fee_cents !== null && row.proposed_fee_cents !== undefined
+          ? '<div class="note note--warn"><strong>' + esc(row.last_name_words || lastNameNeededWords()) +
+            '</strong><p class="sub">Add their last name to the order, then the message is ready.</p></div>'
+          : '') +
         (row.customer_message
           ? '<label class="field"><span>The message to send them</span>' +
               '<textarea id="dq_msg" rows="4">' + esc(row.customer_message) + '</textarea>' +
             '</label>' +
             '<button type="button" class="btn btn--dark btn--big" data-act="distance-copy">' +
               'COPY THIS MESSAGE</button>'
-          : '<div class="note note--warn"><strong>No automatic price for this one.</strong>' +
-            '<p class="sub">Quote it yourself, or tell them HSF does not deliver that far.</p></div>') +
+          : (row.last_name_needed && row.proposed_fee_cents !== null && row.proposed_fee_cents !== undefined ? ''
+            : '<div class="note note--warn"><strong>No automatic price for this one.</strong>' +
+              '<p class="sub">Quote it yourself, or tell them HSF does not deliver that far.</p></div>')) +
         '<hr>' +
         '<p class="sub">When you have an answer, record it here. Nothing changes until you do.</p>' +
         selectHtml('dq_answer', 'What happened', 'ACCEPTED', [

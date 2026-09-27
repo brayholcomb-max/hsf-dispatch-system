@@ -6307,9 +6307,14 @@
 
         '<div class="card"><h2 class="h">2. Ask it plainly</h2>' +
           '<p class="lead" style="font-size:21px">\u201C' + esc(askText) + '\u201D</p>' +
-          '<p class="small muted">If they already reviewed, do not ask. If they did not have a ' +
-            'five-star experience, do not ask — tell the Operator what happened instead. ' +
-            'Otherwise, ask.</p></div>' +
+          /* THE SAME NEUTRAL RULE FOR EVERYBODY (OS1, owner correction). Asking only the
+             customers who seemed happy is review gating, which Google prohibits. The only
+             reasons not to ask are that they already reviewed, or that something is still wrong
+             and HSF has not put it right yet: that is a problem to fix, not a mood to read. */
+          '<p class="small muted">If they already reviewed, do not ask. If something went wrong ' +
+            'that is not fixed yet, do not ask: tell the Operator so it gets put right, and HSF ' +
+            'asks later. Otherwise, ask everyone the same way. Never ask for stars or for them to ' +
+            'mention you.</p></div>' +
 
         '<h2 class="h">3. What happened?</h2>' +
         ((already || onFile)
@@ -6333,7 +6338,8 @@
           field('Why did you not ask?', textArea('stop.' + s.id + '.result.issue', r.issue, { rows: 3, placeholder: 'Short, factual reason' })) +
           '</div>' : '') +
 
-        '<div class="note small" style="margin-top:14px">The $5 review bonus is credited after the qualifying five-star review appears online.</div>',
+        '<div class="note small" style="margin-top:14px">HSF credits a review bonus only when a ' +
+          'genuine review names you on its own. Never ask a customer to mention you or to give a rating.</div>',
 
       actionbar: (function () { var g = stepGate(s); return stepBar(s, g.ok ? 'CONTINUE' : (g.why || 'CONTINUE'), !g.ok); })()
     };

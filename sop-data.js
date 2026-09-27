@@ -387,7 +387,7 @@ HSF.REFERENCE = [
   },
   {
     id: 'fivestar',
-    title: 'What a five-star delivery looks like',
+    title: 'What a great delivery looks like',
     tags: 'five star service quality customer care standard courtesy resolution',
     body: [
       { t: 'p', v: 'Almost every customer who is unhappy is unhappy about one of five ' +
@@ -461,7 +461,7 @@ HSF.REFERENCE = [
         'Deliver and count carefully. Keep moving while talking, but protect your count.',
         'For Sophomore and Junior deliveries, step back and compare the finished delivery to the official reference photo. For a Senior, compare each Junior-sized section as you complete it. Add or remove wood until the visual result matches; if you truly cannot tell, be slightly generous rather than short.',
         'Stack or dump neatly, clean the area with the blower or broom you brought, and take the completion photo for the operator BEFORE the final customer conversation.',
-        'Show the customer the finished result, explain a real way HSF went above and beyond, make reasonable adjustments, then collect payment. Record the payment method always; record the amount only if you actually verified it. Ask for the review unless this person already reviewed or service went badly enough that asking would be inappropriate.',
+        'Show the customer the finished result, explain a real way HSF went above and beyond, make reasonable adjustments, then collect payment. Record the payment method always; record the amount only if you actually verified it. Ask for the review unless this person already reviewed, or something went wrong that is not fixed yet (then tell the Operator, and HSF asks after it is put right). Ask everyone else the same way.',
         'Pull away, park safely out of the customer’s direct view, check payment, send the thank-you message, and send the COMPLETE update immediately. COMPLETE has no Next ETA — the next customer’s ETA is created when you open their stop on NAVIGATE / SEND ETA.'
       ] },
       { t: 'note', v: 'The COMPLETE message must be sent immediately after every delivery once you have pulled away and parked. The timestamp on this message is used to improve future route, travel, and delivery-time estimates.' }
@@ -645,14 +645,16 @@ HSF.REFERENCE = [
         'Standard driver payment methods are cash, check payable to High School Firewood, Venmo, and Zelle once the operator has completed HSF Zelle setup. Cash is preferred. Use only the exact Venmo/Zelle recipient information given by the operator; never guess.',
         'Do not count cash in front of the customer. For Venmo or Zelle, note the payer name and amount and make sure the customer used the exact HSF recipient shown in the route/resources. If payment is not clearly completed, report UNPAID rather than guessing.',
         'The payment method is always recorded. The amount is recorded only if you actually verified it — if a Venmo/Zelle amount was not clearly confirmed, leave the amount blank and the app flags it for the operator honestly. UNPAID always reports the amount due.',
-        'Three cases, and only three. ALREADY REVIEWED: do not ask — they have already ' +
-        'done it, and asking again is a nuisance. NOT REVIEWED and it went well: ask. ' +
-        'NOT REVIEWED and you do not believe they had a five-star experience: do not ask, ' +
-        'and tell the Operator what happened so it can be put right. A review asked for ' +
-        'after a bad delivery is the one that costs us.',
+        /* OS1 (owner correction): one neutral rule for everybody. Choosing whom to ask by how
+           happy they seemed is review gating, which Google prohibits. */
+        'Three cases, and only three. ALREADY REVIEWED: do not ask; they have already ' +
+        'done it, and asking again is a nuisance. SOMETHING WENT WRONG AND IS NOT FIXED: do not ' +
+        'ask yet; tell the Operator so it is put right, and HSF asks after that. EVERYONE ELSE: ' +
+        'ask, the same plain way, whatever you think they will say.',
+        'Never ask for stars or a rating, and never ask a customer to mention you or anyone by name.',
         'If you skip the review request, use Review: NOT ASKED and explain the reason in Issue.',
         'Only a confirmed review by the SAME person suppresses asking that person again \u2014 thank them instead. Someone else at the same address who has not personally reviewed still gets asked. If uncertain, ask.',
-        'The $5 review bonus is credited after the qualifying five-star review appears online.'
+        'HSF credits a review bonus only when a genuine review names you on its own. It is never something to ask a customer for.'
       ] }
     ]
   },

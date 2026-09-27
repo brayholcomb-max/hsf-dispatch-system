@@ -64,15 +64,19 @@ export function distanceSummary(q) {
   const fee = q.surcharge_cents === null || q.surcharge_cents === undefined ? null : Number(q.surcharge_cents);
   const money = (c) => '$' + (Math.round(c) / 100).toFixed(2);
   const says = q.state === 'AWAITING_DISTANCE_FEE_APPROVAL'
-    ? minutes + ' minutes from the barn. Suggested drive fee ' + money(fee) + '. Price it from TODAY.'
+    ? minutes + ' minutes from the barn. Suggested drive fee ' + money(fee) +
+      '. The customer has not been told. Price it from TODAY.'
     : q.state === 'MANUAL_QUOTE_REQUIRED'
-      ? minutes + ' minutes from the barn: too far for an automatic price. Price it from TODAY.'
+      ? minutes + ' minutes from the barn: too far for an automatic price. The customer has not been told. Price it from TODAY.'
       : q.state === 'NEEDS_REVIEW'
         ? 'The map could not find this address. Check it before Saturday.'
         : q.state === 'UNCHECKED'
           ? 'Not measured for distance: the map is not answering. Nothing is blocked.'
           : null;
-  return { state: q.state, minutes, proposed_fee_cents: fee, needs_decision: decide, says };
+  /* Nothing is charged by this: the fee reaches what the customer owes only when a person records
+     their answer (distance.js POST). Until then the customer has not been told, and it says so. */
+  return { state: q.state, minutes, proposed_fee_cents: fee, needs_decision: decide,
+    customer_told: false, says };
 }
 
 /* NEVER MEASURED IS NOT LOCAL (OS1 field lane, plan E R8 gap 1-2).

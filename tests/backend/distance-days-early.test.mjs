@@ -71,7 +71,8 @@ console.log('\n== what the person adding the order is told ==');
 {
   const s = distanceSummary({ state: 'AWAITING_DISTANCE_FEE_APPROVAL', minutes: 55.4, surcharge_cents: 4000 });
   ok('a long drive: minutes, fee and where to decide', s.needs_decision &&
-     s.says === '55 minutes from the barn. Suggested drive fee $40.00. Price it from TODAY.', s);
+     s.says === '55 minutes from the barn. Suggested drive fee $40.00. The customer has not been told. Price it from TODAY.', s);
+  ok('  and says nothing is charged or told yet', s.customer_told === false, s);
   ok('too far for a formula says so', /too far for an automatic price/.test(
      distanceSummary({ state: 'MANUAL_QUOTE_REQUIRED', minutes: 95 }).says));
   const u = distanceSummary({ state: 'UNCHECKED' });
@@ -144,7 +145,7 @@ const far = await makeOrder('A', { 'X-HSF-Test-Road-Minutes': '55', 'X-HSF-Test-
 ok('a 55-minute order is created', far.status === 200 && !!far.data.order_id, far.data);
 ok('  and the response says the drive and that there is a decision',
    far.data.distance && far.data.distance.needs_decision === true &&
-   /^55 minutes from the barn\. Suggested drive fee \$\d+\.\d{2}\. Price it from TODAY\.$/.test(far.data.distance.says),
+   /^55 minutes from the barn\. Suggested drive fee \$\d+\.\d{2}\. The customer has not been told\. Price it from TODAY\.$/.test(far.data.distance.says),
    far.data.distance);
 const near = await makeOrder('B');
 ok('an order the map could not check is created too', near.status === 200, near.data);

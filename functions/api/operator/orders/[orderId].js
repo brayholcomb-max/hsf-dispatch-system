@@ -114,8 +114,12 @@ export const onRequestGet = handler(async (context) => {
     /* THE STAGE THIS CUSTOMER IS AT (CL1.1): ask, wait, send the link, or done. The old
        one-shot ask is still served for anything that reads it, but the conversation is what the
        screen works from. */
+    /* THE LEGACY ONE-SHOT ASK IS RETIRED AS WORDS (OS1, plan E R5 gap 2). It put the link in the
+       first message, which is the form letter CL1.1 replaced. Its eligibility is still served for
+       anything that reads it; its text is not, so no screen can offer it. */
     review_request: await reviewRequestFor(db, order,
-      { actor: actor && actor.identity }).catch(() => null),
+      { actor: actor && actor.identity }).then((r) => (r ? { ...r, text: null, retired_text: true } : r))
+      .catch(() => null),
     review_consent: await reviewConsentFor(db, order,
       { actor: actor && actor.identity }).catch(() => null),
     /* The day-after check-in, and whatever the customer said back. Separate from the review ask

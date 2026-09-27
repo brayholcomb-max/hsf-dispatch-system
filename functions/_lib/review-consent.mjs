@@ -32,6 +32,30 @@
 import { salutationOrNull, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 import { customerFacingSenderName } from './sender-identity.mjs';
 import { REVIEW_LINK } from './review-request.mjs';
+import { FOLLOW_UP_SENT, FOLLOW_UP_SKIPPED, OUTCOMES } from './customer-follow-up.mjs';
+
+/* THE SEQUENCE IS ENFORCED, AND IT STILL READS NO SENTIMENT (OS1, plan E R6).
+ *
+ * The owner's order is check-in first, then the review question. `reviewConsentFor` used to offer
+ * the question on any completed order with no open recovery, so it could go out before anybody
+ * had asked how the delivery went. Now the question waits for the check-in to be FINISHED, and
+ * finished means any of these, whatever the customer said:
+ *
+ *   an answer was recorded (any of the three outcomes; a problem opens a recovery, which pauses
+ *     the question separately until it is settled)
+ *   the check-in went out CHECK_IN_GRACE_DAYS ago and nobody recorded an answer (silence is an
+ *     answer)
+ *   a person deliberately skipped the check-in, with a reason
+ *
+ * WHICH answer it was is never read here: every outcome type opens it the same way. That is
+ * option (b) of decision D1; "ask only the positive ones" is review gating and is NOT built.
+ *
+ * AND THE CONVERSATION ENDS. A question nobody answered in NO_ANSWER_DAYS is finished (NO_ANSWER,
+ * terminal): nobody is asked twice and the screen stops offering "what did they say?". */
+export const CHECK_IN_GRACE_DAYS = 3;
+export const NO_ANSWER_DAYS = 14;
+const CHECK_IN_ANSWERS = Object.values(OUTCOMES);
+const DAY_MS = 86400000;
 
 /* The whole vocabulary, as communication_events types. No new table: this is the same record of
    what passed between HSF and a customer that every other message uses. */
@@ -53,7 +77,11 @@ export const STAGES = {
   SEND_LINK: 'SEND_LINK',
   LINK_SENT: 'LINK_SENT',
   DECLINED: 'DECLINED',
-  ASKED_THE_OLD_WAY: 'ASKED_THE_OLD_WAY'
+  ASKED_THE_OLD_WAY: 'ASKED_THE_OLD_WAY',
+  /* OS1: the check-in comes first. Not terminal. */
+  WAITING_ON_CHECK_IN: 'WAITING_ON_CHECK_IN',
+  /* OS1: asked, and nothing came back in two weeks. Terminal. */
+  NO_ANSWER: 'NO_ANSWER'
 };
 
 /* What a screen says for each stage. Short: Lyle needs the next action, not a policy lecture. */
@@ -66,7 +94,9 @@ export const STAGE_WORDS = {
   SEND_LINK: 'They said yes. Send the link.',
   LINK_SENT: 'Link sent.',
   DECLINED: 'They said no.',
-  ASKED_THE_OLD_WAY: 'Already asked, with the link.'
+  ASKED_THE_OLD_WAY: 'Already asked, with the link.',
+  WAITING_ON_CHECK_IN: 'Check in first. The review question comes after.',
+  NO_ANSWER: 'Asked, and no answer came back. Finished.'
 };
 
 /* ADDRESSING SOMEBODY: MR. + LAST NAME (owner rule 2026-09-25). This used to take a stored
@@ -106,12 +136,12 @@ export function linkText({ order, actor = null } = {}) {
  *
  * One read of their message history, one of the service issue, one of whether a review is already
  * known. The answer is a stage and the one message that belongs to it. */
-export async function reviewConsentFor(db, order, { actor = null } = {}) {
+export async function reviewConsentFor(db, order, { actor = null, now = Date.now() } = {}) {
   if (!order) return { stage: STAGES.NOT_DELIVERED, says: STAGE_WORDS.NOT_DELIVERED };
   const delivered = String(order.order_status || '').toUpperCase() === 'COMPLETED' && !order.archived_at;
   if (!delivered) return { stage: STAGES.NOT_DELIVERED, says: STAGE_WORDS.NOT_DELIVERED, order_id: order.id };
 
-  const [{ results: events = [] }, issue, reviewed] = await Promise.all([
+  const [{ results: events = [] }, issue, reviewed, { results: checkIn = [] }] = await Promise.all([
     db.prepare(
       `SELECT type, occurred_at FROM communication_events
         WHERE order_id = ? AND status = 'SENT'
@@ -126,7 +156,15 @@ export async function reviewConsentFor(db, order, { actor = null } = {}) {
     ).bind(order.id).first().catch(() => null),
     db.prepare(
       `SELECT m.id FROM review_matches m WHERE m.order_id = ? AND m.status IN ('MATCHED','CONFIRMED') LIMIT 1`
-    ).bind(order.id).first().catch(() => null)
+    ).bind(order.id).first().catch(() => null),
+    /* Where the check-in stands: sent, skipped, or answered (any answer, never which). A skip is
+       recorded with status SKIPPED, so status is not filtered here. */
+    db.prepare(
+      `SELECT type, occurred_at FROM communication_events
+        WHERE order_id = ? AND type IN (${[FOLLOW_UP_SENT, FOLLOW_UP_SKIPPED, ...CHECK_IN_ANSWERS].map(() => '?').join(',')})
+        ORDER BY occurred_at ASC`
+    ).bind(order.id, FOLLOW_UP_SENT, FOLLOW_UP_SKIPPED, ...CHECK_IN_ANSWERS)
+      .all().catch(() => ({ results: [] }))
   ]);
 
   const has = (t) => events.some((e) => e.type === t);
@@ -156,8 +194,23 @@ export async function reviewConsentFor(db, order, { actor = null } = {}) {
       next_type: LINK_SENT, text: linkText({ order, actor }), ...lastNameFlag(order) };
   }
   if (has(PERMISSION_ASK_SENT)) {
+    const askedAt = at(PERMISSION_ASK_SENT);
+    const askedMs = Date.parse(askedAt || '');
+    if (Number.isFinite(askedMs) && Number(now) - askedMs >= NO_ANSWER_DAYS * DAY_MS) {
+      return { ...base, stage: STAGES.NO_ANSWER, says: STAGE_WORDS.NO_ANSWER, asked_at: askedAt };
+    }
     return { ...base, stage: STAGES.WAITING_ON_ANSWER, says: STAGE_WORDS.WAITING_ON_ANSWER,
-      asked_at: at(PERMISSION_ASK_SENT), answerable: true };
+      asked_at: askedAt, answerable: true };
+  }
+  /* THE CHECK-IN COMES FIRST (see CHECK_IN_GRACE_DAYS above). */
+  const checkInDone = (() => {
+    if (checkIn.some((e) => e.type === FOLLOW_UP_SKIPPED || CHECK_IN_ANSWERS.includes(e.type))) return true;
+    const sent = checkIn.find((e) => e.type === FOLLOW_UP_SENT);
+    const sentMs = sent ? Date.parse(sent.occurred_at || '') : NaN;
+    return Number.isFinite(sentMs) && Number(now) - sentMs >= CHECK_IN_GRACE_DAYS * DAY_MS;
+  })();
+  if (!checkInDone) {
+    return { ...base, stage: STAGES.WAITING_ON_CHECK_IN, says: STAGE_WORDS.WAITING_ON_CHECK_IN };
   }
   return { ...base, stage: STAGES.ASK_PERMISSION, says: STAGE_WORDS.ASK_PERMISSION,
     next_type: PERMISSION_ASK_SENT, text: permissionText({ order, actor }), ...lastNameFlag(order) };
