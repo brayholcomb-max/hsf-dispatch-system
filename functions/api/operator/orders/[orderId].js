@@ -90,7 +90,21 @@ export const onRequestGet = handler(async (context) => {
      _lib/delivered-by.mjs; nothing is guessed and no new column was needed. */
   const attribution = await deliveredBy(db, order.id).catch(() => null);
 
-  return ok({ order, pricing: pricingView,
+  /* IS THE DELIVERY ACTUALLY RECORDED? (Revenue Truth 2). COMPLETED on the status field is only
+     a word; the sale exists when a completed stop, a hand-recorded delivery or money says so. */
+  const rec = await db.prepare(
+    `SELECT (SELECT COUNT(*) FROM past_deliveries WHERE order_id = ?1) AS past_delivery,
+            (SELECT COUNT(*) FROM route_stops WHERE order_id = ?1 AND status = 'COMPLETE') AS completed_stop,
+            (SELECT COUNT(*) FROM revenue_entries WHERE status != 'VOID' AND (order_id = ?1
+               OR (covers_order_ids_json IS NOT NULL AND instr(covers_order_ids_json, '"' || ?1 || '"') > 0))) AS revenue`
+  ).bind(order.id).first().catch(() => null);
+  const deliveryRecord = rec ? {
+    recorded: Number(rec.past_delivery) + Number(rec.completed_stop) + Number(rec.revenue) > 0,
+    past_delivery: Number(rec.past_delivery) > 0, completed_stop: Number(rec.completed_stop) > 0,
+    revenue: Number(rec.revenue) > 0
+  } : null;
+
+  return ok({ order, pricing: pricingView, delivery_record: deliveryRecord,
     items: sheetItems, items_summary: pricingView.items_summary,
     sources, changes, assignment: stop || null,
     delivered_by: attribution,

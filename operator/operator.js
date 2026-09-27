@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.93';
+  var OPERATOR_BUILD = 'Operator 5.0H.96';
 
   var state = {
     screen: 'today',
@@ -2878,8 +2878,21 @@
             ? '' : (o.amount_override_cents / 100).toFixed(2), { inputmode: 'decimal' }) +
         fieldHtml('o_override_why', 'Why override?', o.amount_override_reason) +
         fieldHtml('o_notes', 'Notes', o.notes, { textarea: true }) +
+        /* COMPLETED IS A RECORD, NOT A WORD (Revenue Truth 2). Choosing COMPLETED here wrote no
+           delivery and no money, and two real sales fell out of revenue that way. An open order
+           is completed by recording the delivery below; COMPLETED stays listed only on an order
+           that already is. */
         selectHtml('o_status', 'Status', o.order_status,
-          ['NEW', 'ACKNOWLEDGED', 'SCHEDULED', 'ASSIGNED', 'COMPLETED', 'CANCELED']) +
+          o.order_status === 'COMPLETED'
+            ? ['NEW', 'ACKNOWLEDGED', 'SCHEDULED', 'ASSIGNED', 'COMPLETED', 'CANCELED']
+            : ['NEW', 'ACKNOWLEDGED', 'SCHEDULED', 'ASSIGNED', 'CANCELED']) +
+        (o.order_status === 'COMPLETED' && d.delivery_record && !d.delivery_record.recorded
+          ? '<div class="rowcard" style="margin-top:12px"><span class="pill pill--warn">NO MONEY RECORDED</span>' +
+              '<p class="rowcard-meta">Marked completed, but nothing says what was delivered or paid, ' +
+              'so this sale is not in revenue.</p>' +
+              '<div style="margin-top:8px"><button type="button" class="btn btn--sm" ' +
+              'data-act="past-delivery" data-id="' + esc(o.id) + '">RECORD THE DELIVERY</button></div></div>'
+          : '') +
         (finished ? fieldHtml('o_reason', 'Reason for this correction (required)', '') : '') +
         '<p class="sub">Source: ' + esc(o.source_type || 'manual') +
           (d.assignment ? ' · on the ' + esc(d.assignment.route_date) + ' route' : '') + '</p>' +
@@ -7063,6 +7076,7 @@
     }
     if (act === 'order-tab') { state.orderTab = id; renderOrders(); return; }
     if (act === 'add-revenue') return openRevenueSheet();
+    if (act === 'past-sale') return openPastSaleSheet();
     if (act === 'add-expense') return openExpenseSheet();
     if (act === 'driver-hours') return openDriverHoursSheet(id);
     if (act === 'hours-allday' || act === 'hours-by' || act === 'hours-cannot') {
@@ -8689,20 +8703,46 @@
       paintMoneyHead();
 
       box.innerHTML =
+        /* THE YEAR IN FOUR PLAIN NUMBERS (Revenue Truth 2). "Captured" was what deliveries were
+           worth and was read as money collected. Collected is money that arrived; money paid over
+           the price waits under NEEDS A DECISION; tips are the drivers' and never count. */
         '<section class="card">' +
-          '<h2>' + esc(d.year) + ' HSF revenue captured</h2>' +
+          '<h2>' + esc(d.year) + ' revenue</h2>' +
           '<div class="figures">' +
-            '<div class="figure figure--lead"><dt>Captured</dt><dd>$' + esc(t.captured_display) + '</dd></div>' +
-            '<div class="figure"><dt>Received</dt><dd>$' + esc(t.received_display) + '</dd></div>' +
+            '<div class="figure figure--lead"><dt>Collected</dt><dd>$' +
+              esc(t.collected_display || t.received_display) + '</dd></div>' +
             '<div class="figure ' + (t.outstanding_cents ? 'figure--warn' : '') + '">' +
-              '<dt>Outstanding</dt><dd>$' + esc(t.outstanding_display) + '</dd></div>' +
+              '<dt>Still owed</dt><dd>$' + esc(t.outstanding_display) + '</dd></div>' +
+            (t.tips_cents
+              ? '<div class="figure"><dt>Tips (the drivers\u2019, not revenue)</dt><dd>$' +
+                esc(t.tips_display) + '</dd></div>' : '') +
             (t.needs_review_count
-              ? '<div class="figure figure--bad figure--lead"><dt>Needs review</dt>' +
-                '<dd>' + t.needs_review_count + ' item(s) · $' + esc(t.needs_review_display) + '</dd></div>'
+              ? '<div class="figure figure--bad"><dt>Needs a decision</dt>' +
+                '<dd>$' + esc(t.needs_review_display) + ' paid over the price</dd></div>'
               : '') +
+            (t.make_goods
+              ? '<div class="figure"><dt>Free make-goods</dt><dd>' + t.make_goods + '</dd></div>' : '') +
           '</div>' +
-          '<p class="sub">' + esc(t.basis) + '</p>' +
+          '<p class="sub">Collected is the money HSF actually received for deliveries and sales. ' +
+            'Money paid over the price is not counted until someone says what it was. ' +
+            'Tips are the drivers\u2019 and never count.</p>' +
+          '<button type="button" class="btn btn--sm" data-act="past-sale">RECORD PAST SALE</button>' +
         '</section>' +
+
+        ((d.completed_unrecorded || []).length
+          ? '<section class="card"><h2>Completed, but no money recorded</h2>' +
+            '<p class="sub">These are marked completed, but nothing says what was delivered or paid, ' +
+              'so they are not in the numbers above.</p>' +
+            d.completed_unrecorded.map(function (c) {
+              return '<div class="rowcard"><div class="rowcard-top"><strong>' +
+                  esc(c.customer_name || 'Order') + '</strong>' +
+                  '<span>' + esc(c.delivery_date || '') + '</span></div>' +
+                '<p class="rowcard-meta">' + esc(c.package || '') +
+                  (c.due_display ? ' \u00b7 $' + esc(c.due_display) : '') + '</p>' +
+                '<button type="button" class="btn btn--sm" data-act="past-delivery" data-id="' +
+                  esc(c.order_id) + '">RECORD THE DELIVERY</button></div>';
+            }).join('') + '</section>'
+          : '') +
 
         (d.needs_action.length
           ? '<section class="card"><h2>Needs action</h2>' +
@@ -8826,6 +8866,88 @@
     });
   }
 
+  /* RECORD PAST SALE (Revenue Truth 2).
+
+     The owner's rule for a sale that already happened and never reached the app: what was ordered
+     and how much money came in. That is all it asks. Name, date, payment, driver, tip and notes
+     are there if known and never required. No address, no phone: a past sale is not an order, so
+     it can never become route work, a staffing need or a customer text.
+
+     If the same money was recorded within three days under a similar (or missing) name, the
+     server answers POSSIBLE DUPLICATE and the sheet shows those rows. Saving again is a
+     deliberate "this is a different sale". */
+  function openPastSaleSheet() {
+    var today = HSFBusinessDate.today();
+    var idem = 'ps-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    var confirmDup = false;
+    var drivers = [{ value: '', label: 'Not recorded' }].concat(
+      (state.roster || []).filter(function (r) {
+        var role = String(r.role || '').toUpperCase();
+        return role === '' || role === 'DRIVER' || role === 'BOTH';
+      }).map(function (r) { return { value: r.id, label: r.display_name }; }));
+    openSheet({
+      title: 'Record a past sale',
+      subtitle: 'What was ordered, and the money that came in',
+      okLabel: 'SAVE',
+      focus: '#ps_pkg',
+      body:
+        selectHtml('ps_pkg', 'Order', 'SOPHOMORE', [
+          { value: 'FRESHMAN', label: 'Freshman' },
+          { value: 'SOPHOMORE', label: 'Sophomore' },
+          { value: 'JUNIOR', label: 'Junior' },
+          { value: 'SENIOR', label: 'Senior' },
+          { value: 'CUSTOM', label: 'Custom / fill my space' }
+        ]) +
+        fieldHtml('ps_qty', 'How many', '1', { inputmode: 'numeric' }) +
+        fieldHtml('ps_money', 'Money received ($)', '', { inputmode: 'decimal' }) +
+        '<details class="det" style="margin-top:10px"><summary>More details (optional)</summary>' +
+          fieldHtml('ps_name', 'Customer', '') +
+          fieldHtml('ps_date', 'Date', today, { type: 'date' }) +
+          selectHtml('ps_method', 'Paid by', '', ['', 'CASH', 'CHECK', 'VENMO', 'ZELLE', 'OTHER']) +
+          selectHtml('ps_driver', 'Driver', '', drivers) +
+          fieldHtml('ps_due', 'Price, if different from what was paid ($)', '', { inputmode: 'decimal' }) +
+          fieldHtml('ps_tip', 'Tip for the driver ($). Never counted as revenue', '', { inputmode: 'decimal' }) +
+          fieldHtml('ps_note', 'Notes', '', { textarea: true, rows: 2 }) +
+        '</details>' +
+        '<div id="ps_dups"></div>' +
+        '<p class="sub">No address or phone is needed. This does not create an order, a route stop ' +
+          'or a customer message.</p>',
+      onSave: function () {
+        if (val('ps_money') === '') return Promise.reject(new Error('How much money came in? Enter 0 if it was free.'));
+        if (state.online === false) return Promise.reject(new Error('OFFLINE — nothing was saved.'));
+        return api('/operator/past-sale', { method: 'POST', body: {
+          items: [{ package: val('ps_pkg'), quantity: Number(val('ps_qty') || 1) }],
+          received: val('ps_money'),
+          due: val('ps_due') || null, tip: val('ps_tip') || null,
+          customer_name: val('ps_name') || null, occurred_date: val('ps_date') || today,
+          payment_method: val('ps_method') || null, driver_id: val('ps_driver') || null,
+          note: val('ps_note') || null, idempotency_key: idem,
+          confirm_not_duplicate: confirmDup
+        } }).then(function (res) {
+          toast(res.already ? 'Already recorded' : 'Recorded ' + res.what + ' · $' + res.received_display);
+          loadRevenue();
+        }).catch(function (err) {
+          var dups = err && err.payload && err.payload.error && err.payload.error.possible_duplicates;
+          if (err && err.status === 409 && dups && dups.length) {
+            confirmDup = true;
+            var box = el('ps_dups');
+            if (box) box.innerHTML = '<div class="rowcard"><span class="pill pill--warn">POSSIBLE DUPLICATE</span>' +
+              '<p class="rowcard-meta">Already on file:</p>' +
+              dups.map(function (x) {
+                return '<p class="rowcard-meta">' + esc(x.date) + ' · ' + esc(x.customer_name || 'no name') +
+                  ' · ' + esc(x.what || '') + ' · $' + esc(x.received_display) + '</p>';
+              }).join('') +
+              '<p class="rowcard-meta">If this is a different sale, press SAVE again.</p></div>';
+            var e2 = new Error('This might already be recorded. Check the list below.');
+            e2.handled = true;
+            throw e2;
+          }
+          throw err;
+        });
+      }
+    });
+  }
+
   /* "WE ALREADY DELIVERED THIS."
 
      A real and recurring situation: a customer catches a driver at the barn, a
@@ -8856,7 +8978,11 @@
           { value: 'UNKNOWN', label: 'I am not sure' }
         ]) +
         selectHtml('pd_method', 'How did they pay?', '', ['', 'CASH', 'CHECK', 'VENMO', 'ZELLE', 'OTHER']) +
-        fieldHtml('pd_amount', 'Amount ($) — leave blank to use the order', '', { inputmode: 'decimal' }) +
+        fieldHtml('pd_amount', 'Price ($) — leave blank to use the order', '', { inputmode: 'decimal' }) +
+        fieldHtml('pd_received', 'Money that came in ($) — leave blank if it was the price', '',
+          { inputmode: 'decimal' }) +
+        fieldHtml('pd_tip', 'Tip for the driver ($), if any. Never counted as revenue', '',
+          { inputmode: 'decimal' }) +
         fieldHtml('pd_reason', 'Why is this being recorded by hand?', '') +
         '<p class="sub">No delivery time, loading time or driving time is recorded — ' +
           'nobody measured this one, so the app learns nothing about timing from it. ' +
@@ -8873,10 +8999,13 @@
           payment_state: val('pd_paid'),
           payment_method: val('pd_method') || null,
           amount: val('pd_amount') || null,
+          received: val('pd_received') || null,
+          tip: val('pd_tip') || null,
           reason: val('pd_reason')
         } }).then(function (res) {
           toast(res.already ? 'Already recorded' : 'Recorded as delivered ' + res.delivered_on);
           if (state.screen === 'orders') loadOrders();
+          if (state.screen === 'money') loadRevenue();
         });
       }
     });

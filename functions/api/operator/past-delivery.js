@@ -95,19 +95,35 @@ export const onRequestPost = handler(async (context) => {
   let revenueEntryId = existingRevenue ? existingRevenue.id : null;
   let matched = !!existingRevenue;
 
+  /* WHAT CAME IN IS NOT ALWAYS WHAT WAS CHARGED (Revenue Truth 2). `received` is the money
+     actually handed over; `amount` stays the price. Over the price, the excess is recorded as an
+     UNCLASSIFIED difference and waits for a person, exactly as ADD REVENUE does: a $40 payment
+     for a $39 Freshman is $39 of revenue and $1 somebody has to name. A stated tip is the
+     driver's and is never revenue. */
+  const receivedCents = centsFrom(body.received);
+  const received = receivedCents === null ? amount : receivedCents;
+  const tipCents = centsFrom(body.tip);
+  if (received !== null && received < 0) return badRequest('Money received cannot be negative.');
+  const over = amount !== null && received > amount ? received - amount : 0;
+
   if (!existingRevenue && paymentState === 'PAID' && amount > 0) {
     revenueEntryId = newId('rev');
     await db.prepare(
       `INSERT INTO revenue_entries
          (id, occurred_date, amount_cents, received_cents, status, payment_method,
           source_type, order_id, customer_name, description, created_by, created_at, updated_at, note,
-          source_key, charge_kind, payment_verification_source)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'CHARGED','MANUAL_STATEMENT')`
-    ).bind(revenueEntryId, deliveredOn, amount, amount, 'RECEIVED',
+          source_key, charge_kind, payment_verification_source,
+          difference_cents, difference_class, difference_note, tip_cents, paid_raw_cents, driver_id)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'CHARGED','MANUAL_STATEMENT',?,?,?,?,?,?)`
+    ).bind(revenueEntryId, deliveredOn, amount, received, received >= amount ? 'RECEIVED' : 'PARTIAL',
       String(body.payment_method || '').toUpperCase() || null,
       'PAST_DELIVERY', orderId, order.customer_name || null,
       'Delivered off the app on ' + deliveredOn, actorId || 'OPERATOR', ts, ts,
-      'Recorded by hand: ' + reason, economicKey(orderId)).run();
+      'Recorded by hand: ' + reason, economicKey(orderId),
+      over || null, over ? 'UNCLASSIFIED' : null,
+      over ? 'Paid ' + dollarStringFromCents(received) + ' against ' + dollarStringFromCents(amount) +
+        '. The extra is not counted until someone says what it was.' : null,
+      tipCents, received, String(body.driver_id || '').trim() || null).run();
   }
 
   const id = newId('pd');
@@ -143,6 +159,8 @@ export const onRequestPost = handler(async (context) => {
   return ok({
     recorded: true, id, order_id: orderId, delivered_on: deliveredOn,
     amount_display: amount === null ? null : dollarStringFromCents(amount),
+    received_display: received === null ? null : dollarStringFromCents(received),
+    needs_decision_display: over ? dollarStringFromCents(over) : null,
     payment_state: paymentState,
     revenue: matched
       ? 'Money for this order was already on file, so it was matched rather than added again.'

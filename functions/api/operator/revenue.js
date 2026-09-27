@@ -13,7 +13,7 @@ import { handler, ok, badRequest, notFound, readJson } from '../../_lib/http.mjs
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, dollarStringFromCents } from '../../_lib/db.mjs';
 import {
-  revenueTotals, statusFor, normalizeMode, auditRevenue,
+  revenueTotals, completedWithoutRecord, statusFor, normalizeMode, auditRevenue,
   SOURCE_TYPES, STATUSES, DIFF_CLASSES, REAL_MONEY_SQL
 } from '../../_lib/revenue.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
@@ -110,8 +110,13 @@ export const onRequestGet = handler(async (context) => {
       GROUP BY substr(occurred_date, 1, 4) ORDER BY year DESC`
   ).all();
 
+  /* Orders marked COMPLETED with nothing recorded are money the year is missing. */
+  let completedUnrecorded = [];
+  try { completedUnrecorded = await completedWithoutRecord(db, { year }); } catch { completedUnrecorded = []; }
+
   return ok({
     year, totals,
+    completed_unrecorded: completedUnrecorded,
     needs_action: needsAction.map(decorate),
     needs_action_total: needsActionTotal,
     needs_action_truncated: needsActionTotal > needsAction.length,
@@ -176,7 +181,13 @@ export const onRequestPost = handler(async (context) => {
        excess is recognised as HSF revenue, what the delivery was worth equals
        what actually came in. */
     const excess = Number(row.difference_cents || 0);
-    const alreadyInReceived = String(row.source_type) === 'APP_DELIVERY';
+    /* WHERE THE EXCESS SITS decides, not the source's name (Revenue Truth 2). ADD REVENUE, PAST
+       DELIVERY and PAST SALE all store the cash actually handed over, so their excess is already
+       inside received_cents; testing only for APP_DELIVERY counted it twice for them. A row whose
+       received already covers amount + excess has it; a legacy row whose received equals the
+       amount does not. */
+    const alreadyInReceived = String(row.source_type) === 'APP_DELIVERY' ||
+      Number(row.received_cents || 0) >= Number(row.amount_cents || 0) + (excess > 0 ? excess : 0);
     const actuallyReceived = alreadyInReceived
       ? Number(row.received_cents || 0)
       : Number(row.received_cents || 0) + (excess > 0 ? excess : 0);
