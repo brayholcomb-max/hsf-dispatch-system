@@ -433,7 +433,87 @@ const liveResult = await partB().catch((e) => { failures += 1; console.log('FAIL
 if (liveResult && liveResult.notRun) console.log('PART B NOT RUN: ' + liveResult.notRun);
 
 async function partB() {
-  return { notRun: 'not written yet' };
+  const { emptyDays } = await import('../fixture-day.mjs');
+  const { approveDay, giveTruck } = await import('./_approve-helper.mjs');
+  const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
+  const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
+  const req = async (path, opts = {}) => {
+    const res = await fetch(API + path, { method: opts.method || (opts.body ? 'POST' : 'GET'),
+      headers: { Authorization: 'Bearer ' + (opts.token || ADMIN), 'Content-Type': 'application/json' },
+      body: opts.body ? JSON.stringify(opts.body) : undefined });
+    let j = null; try { j = await res.json(); } catch { j = null; }
+    return { status: res.status, data: j && j.data !== undefined ? j.data : j };
+  };
+  const health = await fetch(API + '/api/health').then((r) => r.status).catch(() => 0);
+  if (health !== 200) return { notRun: 'no dev server on ' + API };
+
+  const stamp = String(Date.now()).slice(-6);
+  const lyle = await req('/api/operator/enroll', { body: { identity: 'OPERATOR', label: 'Cycle Lyle ' + stamp } });
+  const bray = await req('/api/operator/enroll', { body: { identity: 'BRAY', label: 'Cycle Bray ' + stamp } });
+  ok('B setup: Lyle and Bray are signed in', lyle.status === 200 && bray.status === 200 && lyle.data.device_token && bray.data.device_token,
+    [lyle.status, bray.status]);
+  const JT = lyle.data.device_token, BT = bray.data.device_token;
+  const [DAY] = await emptyDays((p) => req(p).then((r) => r.data), { seed: 9120, count: 1 });
+
+  const drv = await req('/api/operator/drivers', { body: { display_name: 'ZZ Arlo Cyclewood ' + stamp,
+    phone: '(555) 016-' + stamp.slice(-4), training_status: 'READY', driver_tier: 1, issue_device: true } });
+  ok('B setup: a driver', drv.status === 200 && drv.data.driver_id, drv.data);
+  const truck = await giveTruck(req, drv.data.driver_id);
+  ok('B setup: with a truck', truck && truck.status === 200, truck && truck.data);
+  const av = await req('/api/operator/availability', { body: { date: DAY, driver_id: drv.data.driver_id, response: 'YES' } });
+  ok('B setup: who said yes', av.status === 200, av.data);
+  const names = ['ZZ Orrin Cedarby', 'ZZ Dana Pellham', 'ZZ Hazelmoor'];
+  const orderIds = [];
+  for (const [i, name] of names.entries()) {
+    const o = await req('/api/operator/orders', { body: { source_type: 'MANUAL', source_key: 'cycle-' + stamp + '-' + i,
+      customer_name: name + ' ' + stamp, phone: '(555) 017-' + String(1000 + Number(stamp.slice(-3)) + i).slice(-4),
+      address: (210 + i) + ' Invented Hollow Ln, Cumming', service: 'STACKED', requested_date: DAY,
+      source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } });
+    ok('B setup: order for ' + name, o.status === 200 && o.data.order_id, o.data);
+    orderIds.push(o.data.order_id);
+  }
+  /* The price is read back from what the server stored, never typed. */
+  const one = await req('/api/operator/orders/' + orderIds[0]);
+  const priced = one.data && (one.data.order || one.data);
+  ok('B the server priced the order itself (no price is typed in this suite)',
+    one.status === 200 && Number(priced && priced.amount_due_cents) > 0, priced && priced.amount_due_cents);
+
+  const card = async (token, q = '?focus=' + DAY) => ((await req('/api/operator/today' + q, { token })).data || {}).saturday;
+  let jc = (await card(JT)).cycle, bc = (await card(BT)).cycle;
+  const due = ((await req('/api/operator/messages-due', { token: JT })).data.due || []).filter((m) => orderIds.includes(m.order_id));
+  const acks = due.filter((m) => m.kind === 'ACKNOWLEDGMENT');
+  if (acks.length) {
+    eq('B ORDERS: new orders to answer are Lyle’s stage, REVIEW opens one of ours',
+      [jc.date, jc.stage, jc.action && jc.action.act, orderIds.includes(jc.action && jc.action.id)], [DAY, 'ORDERS', 'msg-open', true]);
+    eq('  Bray sees the same stage, waiting on Lyle', [bc.stage, bc.waiting_on, bc.action], ['ORDERS', 'LYLE', null]);
+    for (const m of acks) {
+      const r = await req('/api/operator/messages-due', { token: JT, body: { order_id: m.order_id, type: m.type,
+        body_text: m.suggested_text, idempotency_key: 'cyc-ack-' + m.order_id } });
+      ok('B setup: acknowledgement recorded', r.status === 200, r.data);
+    }
+  } else {
+    ok('B ORDERS: nothing to answer, so ORDERS is done', (jc.done || []).includes('ORDERS'), jc);
+  }
+  jc = (await card(JT)).cycle; bc = (await card(BT)).cycle;
+  ok('B DRIVERS: a far-future day nobody has worked out staffing for is never done and never FIND 0',
+    jc.stage === 'DRIVERS_NEEDED' && jc.state !== 'DONE' && !(jc.done || []).includes('DRIVERS_NEEDED') && noFind0(jc) && noFind0(bc), jc);
+
+  const ap = await approveDay(req, DAY);
+  ok('B setup: the day is approved through the one safe service', ap.ok, { status: ap.status, data: ap.data && ap.data.error });
+  const after = await card(JT);
+  jc = after.cycle;
+  ok('B ROUTES: sent routes are the authority: drivers and routes done',
+    ['DRIVERS_NEEDED', 'DRIVERS_CONTACTED', 'DRIVERS_CONFIRMED', 'ROUTES_READY'].every((x) => (jc.done || []).includes(x)), jc.done);
+  eq('  and a far-off day waits for its day-before texts, with no button', [jc.stage, jc.state, jc.action], ['CUSTOMER_TEXTS_SENT', 'LATER', null]);
+  const pf = await req('/api/operator/saturday-preflight?date=' + DAY, { token: JT });
+  ok('B PREFLIGHT: the preflight returns the same card for the same day',
+    pf.status === 200 && pf.data.cycle && pf.data.cycle.date === DAY && pf.data.cycle.stage === jc.stage &&
+    pf.data.cycle.basis === 'PREFLIGHT' && JSON.stringify(pf.data.cycle.done) === JSON.stringify(jc.done), pf.data && pf.data.cycle);
+  const plain = (await req('/api/operator/today', { token: JT })).data || {};
+  ok('B TODAY without a pin still answers with one day card', !!(plain.saturday && plain.saturday.cycle && plain.saturday.cycle.stage),
+    plain.saturday && plain.saturday.cycle);
+  ok('B TODAY stays inside its round-trip budget (40)', Number(plain.perf && plain.perf.d1_round_trips) <= 40, plain.perf);
+  return {};
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);
