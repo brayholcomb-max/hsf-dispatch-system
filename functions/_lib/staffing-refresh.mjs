@@ -210,7 +210,7 @@ export function storedDecision(d) {
     date: d.date, state: d.state, confirmed: d.confirmed, required_more: d.required_more,
     optimal_more: d.optimal_more, saves_cents: d.saves_cents || null, words: d.words,
     mode: d.mode || null, adds: d.adds || [], replaces: d.replaces || [], swap: d.swap || null, kept: d.kept || [],
-    keep_replace: d.keep_replace || [], base_search_miss: !!d.base_search_miss,
+    keep_replace: d.keep_replace || [], base_search_miss: !!d.base_search_miss, hours_flags: d.hours_flags || [],
     ask: d.ask || [], bench: d.bench || [], best_added: d.best_added || [], fewest_added: d.fewest_added || [],
     best_work: d.best_work || {}, fewest_work: d.fewest_work || {}, crew_work: d.crew_work || {},
     tightness: d.tightness ? pick(d.tightness, ['tight', 'tightest', 'says']) : null,

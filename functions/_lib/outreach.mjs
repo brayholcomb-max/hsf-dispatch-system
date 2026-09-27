@@ -388,19 +388,24 @@ async function writeAvailability(db, date, driverId, fields, ts) {
   const cur = await db.prepare(`SELECT * FROM driver_availability WHERE delivery_date = ? AND driver_id = ?`)
     .bind(date, driverId).first();
   const v = (k) => (fields[k] !== undefined ? fields[k] : (cur ? cur[k] : null));
+  /* WHO GAVE THE FINISH (ST1, 0079) follows the finish: a write that sets an end says whose it is, a
+     write that leaves the end alone leaves the basis alone, and no end has no basis. */
+  const basis = fields.estimated_end !== undefined
+    ? (fields.estimated_end ? (fields.end_basis || null) : null)
+    : (cur && cur.estimated_end ? (cur.end_basis || null) : null);
   if (!cur) {
     await db.prepare(
       `INSERT INTO driver_availability (id, driver_id, delivery_date, requested_start, estimated_end, end_is_hard, response,
-         responded_at, source, note, soft_level, commit_offer_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(newId('avl'), driverId, date, v('requested_start'),
+         responded_at, source, note, soft_level, commit_offer_id, end_basis, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(newId('avl'), driverId, date, v('requested_start'),
       v('estimated_end'), v('end_is_hard') ? 1 : 0, v('response') || 'PENDING', v('responded_at'), v('source') || 'DIRECT',
-      v('note'), v('soft_level'), v('commit_offer_id'), ts, ts).run();
+      v('note'), v('soft_level'), v('commit_offer_id'), basis, ts, ts).run();
   } else {
     await db.prepare(
       `UPDATE driver_availability SET requested_start = ?, estimated_end = ?, end_is_hard = ?, response = ?, responded_at = ?,
-              source = ?, note = ?, soft_level = ?, commit_offer_id = ?, updated_at = ? WHERE id = ?`)
+              source = ?, note = ?, soft_level = ?, commit_offer_id = ?, end_basis = ?, updated_at = ? WHERE id = ?`)
       .bind(v('requested_start'), v('estimated_end'), v('end_is_hard') ? 1 : 0, v('response'), v('responded_at'),
-        v('source'), v('note'), v('soft_level'), v('commit_offer_id'), ts, cur.id).run();
+        v('source'), v('note'), v('soft_level'), v('commit_offer_id'), basis, ts, cur.id).run();
   }
   return cur;
 }
@@ -491,10 +496,17 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
           view.state === 'REQUIRED' ? 'REQUIRED' : 'BRAY_CHOICE', actor, ts).run();
       }
       if (!terms) throw new OutreachError('NO_OFFER', 'There is no work offer to accept. Record availability instead.');
-      /* His own hard limit, if he ever gave one, still binds. */
-      const hard = prev && prev.end_is_hard && prev.estimated_end ? prev.estimated_end : null;
-      fields = { response: 'YES', responded_at: ts, requested_start: terms.start,
-        estimated_end: hard && mins(hard) < mins(terms.end) ? hard : (hard || terms.end), end_is_hard: hard ? 1 : 0,
+      /* ACCEPTING WORK DOES NOT REWRITE WHAT HE SAID HE COULD DO (ST1). His general availability —
+         "from 06:00", "must be done by 12:40" — stays exactly as he gave it, and the offer he accepted
+         is kept as its own fact (commit_offer_id → the offer's window). The planner reads both through
+         effectiveWindow: never earlier than the offer's start, never past the earlier of his own limit
+         and the offer's end plus the grace. Only when the row holds no hours of his own (none at all,
+         or the group round's template on an unanswered row) are the offer's terms written in, so every
+         screen still has hours to show. */
+      const ownHours = !!(prev && (prev.requested_start || prev.estimated_end) &&
+        (String(prev.response || '').toUpperCase() !== 'PENDING' || (prev.end_is_hard && prev.estimated_end)));
+      fields = { response: 'YES', responded_at: ts,
+        ...(ownHours ? {} : { requested_start: terms.start, estimated_end: terms.end, end_is_hard: 0, end_basis: null }),
         soft_level: null, commit_offer_id: offerId, source, note: said || (prev ? prev.note : null) };
     } else if (ans === 'NO') {
       fields = { response: 'NO', responded_at: ts, soft_level: null, commit_offer_id: null, source, note: said || null,
@@ -519,7 +531,7 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
        * estimate unless he said it was hard. */
       fields = { response: 'MAYBE', responded_at: ts,
         soft_level: ans === 'YES' ? 'AVAILABLE' : 'UNSURE',
-        requested_start: start || null, estimated_end: end || null,
+        requested_start: start || null, estimated_end: end || null, end_basis: end ? 'STATED' : null,
         end_is_hard: hardIn ? 1 : 0, commit_offer_id: null, source, note: said || null };
     } else {
       /* A SOFT ANSWER: whatever hours he gave, structured where routing needs structure. */
@@ -534,7 +546,7 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
       }
       const level = ans === 'YES' && read.level !== 'UNSURE' ? 'AVAILABLE' : (ans === 'YES' && (s || e || read.whole_day) ? 'AVAILABLE' : 'UNSURE');
       fields = { response: 'MAYBE', responded_at: ts, soft_level: ans === 'MAYBE' ? 'UNSURE' : level,
-        requested_start: s || null, estimated_end: e || null,
+        requested_start: s || null, estimated_end: e || null, end_basis: e ? 'STATED' : null,
         end_is_hard: hardIn !== null ? (hardIn ? 1 : 0) : (e ? 1 : 0), commit_offer_id: null, source, note: said || null };
     }
     await writeAvailability(db, date, driverId, fields, ts);
@@ -561,8 +573,11 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
     }
     await audit(db, { actorType, actorId: actor, action: 'OUTREACH_ANSWER_' + ans, entityType: 'driver',
       entityId: driverId, after: { date, kind: k, answer: ans } });
-    return { status: statusOf({ ...(prev || {}), ...fields }), kind: k, answer: ans, window: fields.requested_start || fields.estimated_end
-      ? { start: fields.requested_start || null, end: fields.estimated_end || null, end_is_hard: !!fields.end_is_hard } : null };
+    const after = { ...(prev || {}), ...fields };
+    /* An accepted offer no longer writes hours (ST1), so its window is the row as it now stands. */
+    const w = k === 'WORK_OFFER' && ans === 'YES' ? after : fields;
+    return { status: statusOf(after), kind: k, answer: ans, window: w.requested_start || w.estimated_end
+      ? { start: w.requested_start || null, end: w.estimated_end || null, end_is_hard: !!w.end_is_hard } : null };
   }
 
   if (action === 'withdraw') {

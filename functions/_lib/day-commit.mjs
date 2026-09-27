@@ -114,7 +114,7 @@ export async function computeInputHash(db, date) {
       ).bind(date).all()),
     avail: quiet(db.prepare(
         /* ST1: end_is_hard and the accepted offer (its window) bind the planner, so they are input. */
-        `SELECT a.driver_id, a.response, a.requested_start, a.estimated_end, a.end_is_hard, a.commit_offer_id,
+        `SELECT a.driver_id, a.response, a.requested_start, a.estimated_end, a.end_is_hard, a.commit_offer_id, a.end_basis,
                 (SELECT o.window_start || '-' || o.window_end FROM driver_outreach o
                   WHERE o.id = a.commit_offer_id) AS accepted_window
            FROM driver_availability a WHERE a.delivery_date = ? ORDER BY a.driver_id`
@@ -197,6 +197,7 @@ export async function computeInputHash(db, date) {
        accepting an offer, makes the plan and the staffing answer stale. Appended only when present,
        so a row with neither hashes exactly as it always did and no open plan is invalidated by this. */
     const binds = (Number(a.end_is_hard) ? '|hard' : '') +
+      (String(a.end_basis || '') === 'STATED' && a.estimated_end ? '|stated' : '') +
       (a.commit_offer_id ? '|offer:' + a.commit_offer_id + '@' + (a.accepted_window || '') : '');
     parts.push('a:' + a.driver_id + '|' + (a.response || '') + '|' +
       (a.requested_start || '') + '|' + (a.estimated_end || '') + binds);

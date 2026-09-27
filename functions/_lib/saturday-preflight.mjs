@@ -24,6 +24,7 @@
  * driver who has to be home two hours before the route ends is a blocker.
  * Turning every imperfection into a blocker is how a go/no-go becomes noise.
  */
+import { effectiveWindow } from './effective-window.mjs';
 
 /* How long after the modeled finish a driver is asked to be free. A route that
    ends at 5:22 is a route somebody should expect to be out until about half
@@ -216,7 +217,10 @@ function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
   for (const asn of assignments) {
     const av = byDriver.get(asn.driver_id);
     const end = av ? parseClock(av.estimated_end) : null;
-    const hardEnd = av && (av.end_is_hard === 1 || av.end_is_hard === true) ? end : null;
+    /* ST1: the limit the planner keeps, from the one reader of a driver's hours (a hard tick, an
+       accepted offer or an end a person entered — the last two with the grace). */
+    const win = av ? effectiveWindow(av) : null;
+    const hardEnd = win && win.end_is_hard ? win.end_min : null;
     const finish = finishMinutes(asn);
     /* AN ANSWER THAT COVERS THE ROUTE IS AN ANSWER (5.0H.79G). "He can work the
        whole day" is recorded as his expected end at the route's finish plus the

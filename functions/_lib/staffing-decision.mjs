@@ -33,6 +33,7 @@
  * be worth and to whom.
  */
 import { dayWorld } from './day-inputs.mjs';
+import { effectiveWindow, windowFlagWords } from './effective-window.mjs';
 import { summarize } from './contingency.mjs';
 /* ONE LINE OF `staffing-readiness.mjs` (P3, 2026-09-20). The staged branch kept this in a
    518-line module the rest of which live does not have and does not need. The predicate itself is
@@ -362,8 +363,11 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
       driver_id: d.id, delivery_date: date, response: 'YES',
       requested_start: start || '08:00',
       estimated_end: end || '17:00',
-      /* A stated finish is honoured as a real limit; an assumed one never is. */
+      /* A stated finish is honoured as a real limit; an assumed one never is. ST1: an end the person
+         entered (end_basis STATED) binds with the same 15 minutes' grace the planner gives a confirmed
+         driver (effective-window.mjs), so an offer can never run more than that past what he said. */
       end_is_hard: end ? (row && row.end_is_hard ? 1 : 0) : 0,
+      end_basis: end && row ? (row.end_basis || null) : null,
       __hours_stated: !!(start || end)
     };
   };
@@ -505,6 +509,17 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
   }
 
   const words = staffingWords(decision);
+  /* HOURS A PERSON SHOULD CHECK (ST1). An odd time (01:28, an end before the start) is planned exactly as
+     entered — never cleared or "corrected" — and named here so Bray can ask. */
+  const hoursFlags = [];
+  for (const a of (inputs.availAll || [])) {
+    const r = String(a.response || '').toUpperCase();
+    if (r !== 'YES' && r !== 'MAYBE') continue;
+    const name = (byId.get(a.driver_id) || {}).display_name || null;
+    for (const f of effectiveWindow(a).flags) {
+      hoursFlags.push({ driver_id: a.driver_id, name, flag: f, says: windowFlagWords(f, name, a) });
+    }
+  }
   /* WHAT OUTREACH NEEDS (DO1), all of it already worked out above — nothing extra is solved:
      the ranked bench (who to ask when nobody is needed YET), each plan's own shifts for the people
      it adds, and the confirmed crew's shifts in the cheapest plan, so a driver who accepted real
@@ -541,6 +556,7 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
     /* ADD, KEEP_ADD or REPLACE — and for a swap, who would be left home. Nobody is released by this. */
     mode: decision.mode, adds: decision.adds, replaces: decision.replaces, swap: decision.swap, kept: decision.kept,
     keep_replace: decision.keep_replace, base_search_miss: !!decision.base_search_miss,
+    hours_flags: hoursFlags,
     words, ask, truck_info_needed: truckInfoNeeded, comparison,
     base: { keeps_every_promise: keepsEveryPromise(base), deliveries_left_over: base ? base.deferred : null,
       labor_cents: base ? base.labor_cents : null, finish_at: base ? base.finish_at : null,

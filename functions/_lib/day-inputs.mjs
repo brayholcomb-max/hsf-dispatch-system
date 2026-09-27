@@ -79,8 +79,13 @@ export async function loadInputs(db, date) {
 
   /* Only drivers who said YES are planned with. PENDING drivers are reported
      as coverage risk rather than silently assumed. */
+  /* With the window of the work offer each driver ACCEPTED (ST1): an accepted window binds the
+     planner (effective-window.mjs), and this is the one read that brings it in. */
   const { results: availAll = [] } = await db.prepare(
-    `SELECT * FROM driver_availability WHERE delivery_date = ?`
+    `SELECT a.*, o.window_start AS accepted_start, o.window_end AS accepted_end
+       FROM driver_availability a
+       LEFT JOIN driver_outreach o ON o.id = a.commit_offer_id AND o.kind = 'WORK_OFFER'
+      WHERE a.delivery_date = ?`
   ).bind(date).all();
   const yes = availAll.filter((a) => a.response === 'YES');
 

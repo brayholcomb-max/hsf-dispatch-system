@@ -42,9 +42,12 @@ export const onRequestGet = handler(async (context) => {
         AND archived_at IS NULL AND pre_cutover = 0
         AND order_status NOT IN ('CANCELED', 'VOID')`).bind(date).first();
 
+  /* With what the planner binds on (ST1): the start, who gave the end, and the accepted offer's window. */
   const avail = await db.prepare(
-    `SELECT driver_id, response, estimated_end, end_is_hard
-       FROM driver_availability WHERE delivery_date = ?`).bind(date).all();
+    `SELECT a.driver_id, a.response, a.requested_start, a.estimated_end, a.end_is_hard, a.end_basis, a.commit_offer_id,
+            o.window_start AS accepted_start, o.window_end AS accepted_end
+       FROM driver_availability a LEFT JOIN driver_outreach o ON o.id = a.commit_offer_id AND o.kind = 'WORK_OFFER'
+      WHERE a.delivery_date = ?`).bind(date).all();
   const rows = (avail && avail.results) || [];
 
   const routes = await db.prepare(

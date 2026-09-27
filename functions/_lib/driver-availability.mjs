@@ -41,6 +41,7 @@
 import { recordOutreach, statusOf, STATUS_WORDS, dayPhrase } from './outreach.mjs';
 import { defaultAssumptions, ASSUMED_DRIVER_START_MIN, ASSUMED_DRIVER_END_MIN } from './optimizer/adapter.mjs';
 import { businessToday, addDays, daysBetween } from './business-date.mjs';
+import { ACCEPTED_GRACE_MIN } from './effective-window.mjs';
 
 /* Where an answer came from. `GROUP_CHAT` and `OWNER` are the two that exist in production; this
    is the third, and it is the only one that means the driver said it himself. */
@@ -113,8 +114,10 @@ export function hoursNote({ start, end, end_is_hard: hard }) {
       says: 'Recorded as a hard finish. No route will be built that runs past ' + clockWords(e) + '.' };
   }
   if (e !== null) {
+    /* ST1: a finish he gave is kept, with a little grace (effective-window.mjs). */
     return { ok: true, usable: true,
-      says: 'Recorded as about when you expect to finish. Running a little over is normal and is not a problem.' };
+      says: 'Recorded as when you expect to finish. HSF will not plan you more than ' + ACCEPTED_GRACE_MIN +
+        ' minutes past it.' };
   }
   return { ok: true, usable: true, says: null };
 }

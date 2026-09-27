@@ -16,6 +16,7 @@
    supplied explicitly and LABELLED as an estimate, never presented as fact. */
 
 import { capacityOf } from '../trucks.mjs';
+import { effectiveWindow } from '../effective-window.mjs';
 import { PHYSICAL_PACKAGE_JE } from '../capacity-model.mjs';
 import { piecesFor, physicalWords } from '../physical-load.mjs';
 import { commitmentInterval } from '../commitments.mjs';
@@ -486,15 +487,18 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
     const truck = truckByDriver.get(d.id);
     const capacity = capacityOf(truck);
     if (capacity === null) return null;
+    const win = effectiveWindow(av || null);
     return {
       driverId: d.id,
       truckId: truck.id,
       capacityJuniors: capacity,
-      availableStart: hhmmToMinutes(av && av.requested_start, ASSUMED_DRIVER_START_MIN),
-      availableEnd: hhmmToMinutes(av && av.estimated_end, ASSUMED_DRIVER_END_MIN),
-      /* Only a stated commitment is a deadline. The column is called
-         `estimated_end` for a reason and is treated as one. */
-      availableEndIsHard: !!(av && (av.end_is_hard === 1 || av.end_is_hard === true)),
+      /* THE ONE READER OF A DRIVER'S HOURS (ST1). A "must be done by" tick binds with no grace; an
+         accepted work offer and an end a person entered bind with ACCEPTED_GRACE_MIN; an estimate —
+         including HSF's own round template — is costed, never refused. No hours at all: the assumed
+         ordinary day, soft. See effective-window.mjs. */
+      availableStart: win.start_min !== null ? win.start_min : ASSUMED_DRIVER_START_MIN,
+      availableEnd: win.end_min !== null ? win.end_min : ASSUMED_DRIVER_END_MIN,
+      availableEndIsHard: win.end_is_hard,
       maxPaidMinutes: null,
       /* Must be one of the engine's preference values; NORMAL is neutral. */
       preference: 'NORMAL',

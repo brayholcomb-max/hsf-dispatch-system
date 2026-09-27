@@ -42,6 +42,7 @@
 import { itemsSummary } from './order-items.mjs';
 import { reloadChoicesFor } from './reload-points.mjs';
 import { hhmmToMinutes, minutesToHHMM } from './optimizer/adapter.mjs';
+import { effectiveWindow } from './effective-window.mjs';
 
 /** Human words for a package when the order has no itemised summary. */
 function packageWords(pkg, snapshot) {
@@ -332,9 +333,14 @@ export async function repairSignals(db, date, committed) {
   if (driverIds.length) {
     const marks = driverIds.map(() => '?').join(',');
     const { results = [] } = await db.prepare(
+      `SELECT a.driver_id, a.response, a.requested_start, a.estimated_end, a.end_is_hard, a.end_basis, a.commit_offer_id,
+              o.window_start AS accepted_start, o.window_end AS accepted_end
+         FROM driver_availability a LEFT JOIN driver_outreach o ON o.id = a.commit_offer_id AND o.kind = 'WORK_OFFER'
+        WHERE a.delivery_date = ? AND a.driver_id IN (${marks})`
+    ).bind(date, ...driverIds).all().catch(() => db.prepare(
       `SELECT driver_id, response, estimated_end, end_is_hard FROM driver_availability
-        WHERE delivery_date = ? AND driver_id IN (${marks})`
-    ).bind(date, ...driverIds).all().catch(() => ({ results: [] }));
+        WHERE delivery_date = ? AND driver_id IN (${marks})`).bind(date, ...driverIds).all())
+      .catch(() => ({ results: [] }));
     const said = new Map(results.map((r) => [r.driver_id, r.response]));
     for (const id of driverIds) {
       const r = said.get(id);
@@ -363,9 +369,12 @@ export async function repairSignals(db, date, committed) {
      * with no stated HARD end is not checked: an ordinary estimate is allowed
      * to slip, same as it always has, and only a stated hard limit is a promise
      * this could break. */
+    /* ST1: every limit the planner keeps — a hard tick, an accepted offer (+ grace), an end a person
+       entered (+ grace) — read through the one function that defines them. */
     const endByDriver = new Map(results
-      .filter((r) => r.end_is_hard)
-      .map((r) => [r.driver_id, hhmmToMinutes(r.estimated_end, null)]));
+      .map((r) => [r.driver_id, effectiveWindow(r)])
+      .filter(([, w]) => w.end_is_hard && w.end_min !== null)
+      .map(([id, w]) => [id, w.end_min]));
     if (endByDriver.size) {
       for (const a of committed.assignments) {
         const hardEnd = endByDriver.get(a.driver_id);

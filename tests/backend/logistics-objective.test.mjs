@@ -122,8 +122,9 @@ console.log('\n== 14-15. the day HSF assumes for a yes with no hours ==');
   eq('14. the assumed day is 8 to 5', [ASSUMED_DRIVER_START_MIN, ASSUMED_DRIVER_END_MIN], [480, 1020]);
   const ad = src('functions/_lib/optimizer/adapter.mjs');
   ok('15. and the planner reads the constant rather than repeating the numbers',
-    /availableStart: hhmmToMinutes\(av && av\.requested_start, ASSUMED_DRIVER_START_MIN\)/.test(ad) &&
-    /availableEnd: hhmmToMinutes\(av && av\.estimated_end, ASSUMED_DRIVER_END_MIN\)/.test(ad));
+    /* ST1: the driver's hours come through effectiveWindow; the assumed day is still these constants. */
+    /availableStart: win\.start_min !== null \? win\.start_min : ASSUMED_DRIVER_START_MIN/.test(ad) &&
+    /availableEnd: win\.end_min !== null \? win\.end_min : ASSUMED_DRIVER_END_MIN/.test(ad));
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);
