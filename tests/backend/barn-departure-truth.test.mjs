@@ -287,6 +287,13 @@ console.log('\n== OS1: physical items outstanding, leaving anyway, from a barn w
     body: { action: 'DEPART', route_id: routeC, date: DAY, leaving_anyway: true,
             client_departed_at: new Date().toISOString(), write_key: 'dep_' + routeC + '_' + DAY } });
   eq('a later replay cannot move the recorded time', again.data.departed_at, tapped);
+  const audit2 = await call('/api/operator/export?entity=audit_log');
+  eq('  and the queued departure, replayed, is recorded exactly once',
+     (audit2.data.rows || []).filter((r) => r.entity_id === routeC && r.action === 'ROUTE_DEPARTED_WITH_OUTSTANDING').length, 1);
+  const afterC = await call('/api/driver/readiness?date=' + DAY, { token: C.token });
+  const stillConfirmed = (afterC.data.items || []).filter((i) => !i.optional && i.state === 'CONFIRMED').map((i) => i.key);
+  ok('  and leaving resets no completed step (everything confirmed before is still confirmed)',
+     stillConfirmed.length >= 8 && !stillConfirmed.includes('FUEL') && !stillConfirmed.includes('STRAPS'), stillConfirmed);
 
   console.log('\n== OS1: a barn load event keeps the phone time ==');
   const leftAt = new Date(Date.now() - 35 * 60 * 1000).toISOString();
