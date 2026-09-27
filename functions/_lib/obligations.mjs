@@ -790,7 +790,10 @@ export async function deriveObligations(db, { date = null } = {}) {
         urgency: 'HIGH',
         summary: 'A new plan for ' + w.delivery_date + ' is ready and needs you',
         detail: 'What happened: ' + (w.trigger_kind === 'CAPACITY_MISS'
-            ? 'a truck would not take its planned load.' : 'the day changed after it was sent.') +
+            ? 'a truck would not take its planned load.'
+            : w.trigger_kind === 'ORDER_ADDED'
+              ? 'a new order arrived after the day was sent.'
+              : 'the day changed after it was sent.') +
           ' Why it needs you: ' + (said.length ? said.map((x) => String(x).replace(/\.+$/, '')).join('; ')
             : 'it changes more than the order of one driver\u2019s stops') +
           (reasons.length > SHOWN ? ' (and ' + (reasons.length - SHOWN) + ' more).' : '.') +

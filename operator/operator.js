@@ -3705,7 +3705,7 @@
      function whether it is the one; exactly one can be. */
   function wsPrimary(m) {
     if (!m.planLoaded || !m.boardLoaded || m.nothingBooked) return null;
-    if (m.sent) return m.repair ? { act: 'plan-repair', key: 'repair', label: 'UPDATE PLAN' } : null;
+    if (m.sent) return m.repair ? { act: 'plan-repair', key: 'repair', label: 'REVIEW REPAIR' } : null;
     if (!m.yes.length) return { act: 'open-availability', key: 'avail', label: 'UPDATE AVAILABILITY' };
     for (var i = 0; i < m.attention.length; i++) {
       var a = m.attention[i];
@@ -3827,7 +3827,7 @@
           ? '<div class="plan-new"><strong>SATURDAY CHANGED' + (news.length ? ' · ' + esc(news.join(' · ')) : '') +
               '</strong><br>' + esc(reasons.join(' ')) +
               ' HSF has the change worked out. Nothing moves until you send it.</div>' +
-            wsBtn({ act: 'plan-repair', key: 'repair', label: 'UPDATE PLAN' }, m.primary)
+            wsBtn({ act: 'plan-repair', key: 'repair', label: 'REVIEW REPAIR' }, m.primary)
           : '') +
         wsBtn({ act: 'open-review', key: 'view', label: 'VIEW ROUTE' }, m.primary) +
         /* THE FALLBACK, WHERE IT IS NEEDED (5.0H.85): the moment the day is sent is
@@ -4203,7 +4203,7 @@
     if (m.sent) {
       var lc = (m.env && m.env.last_commit) || {};
       host.innerHTML = '<p class="rvbar-line okline">Sent — the drivers have version ' + esc(lc.plan_version || '') + '.</p>' +
-        (m.repair ? '<button type="button" class="btn btn--primary btn--big" data-act="plan-repair" data-primary="1">UPDATE PLAN</button>' : '');
+        (m.repair ? '<button type="button" class="btn btn--primary btn--big" data-act="plan-repair" data-primary="1">REVIEW REPAIR</button>' : '');
       return;
     }
     var blocking = m.attention.filter(function (a) { return a.block; });

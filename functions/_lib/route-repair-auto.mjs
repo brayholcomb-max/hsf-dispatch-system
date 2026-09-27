@@ -60,6 +60,12 @@ export const REPAIR_POLICY = {
    today's real capacity, which moves the reload. */
 const REBANDING_TRIGGERS = new Set(['CAPACITY_MISS']);
 
+/* Triggers whose repair ALWAYS waits for a person, even when the answer looks like a harmless
+   reorder (OS1). A new order on a sent day is a new commitment: if the repair places it, that is
+   NEW_COMMITMENT anyway; if it cannot place it and happens to reorder the rest, applying that on
+   its own would be a re-optimization nobody asked for, set off by an order that is not even on it. */
+const NEVER_AUTO_TRIGGERS = new Set(['ORDER_ADDED']);
+
 const byOrder = (assignments) => {
   const m = new Map();
   for (const a of assignments || []) {
@@ -114,6 +120,10 @@ export function classifyRepair({ before, after, refused = [], trigger = null }) 
   const reordered = [...b].some(([id, was]) => a.get(id).seq !== was.seq);
   if (!reordered && !REBANDING_TRIGGERS.has(trigger)) {
     return { verdict: 'NO_CHANGE', reasons: [] };
+  }
+  if (NEVER_AUTO_TRIGGERS.has(trigger)) {
+    return { verdict: 'NEEDS_APPROVAL', reasons: [{ kind: 'NEW_ORDER_REVIEW',
+      what: 'A new order arrived after the day was sent, so a person looks before any route moves' }] };
   }
   return {
     verdict: 'AUTO_APPLY',
@@ -274,6 +284,37 @@ export async function repairInBackground(context, date, trigger, ref = null) {
     if (context.waitUntil) context.waitUntil(run); else await run;
     return true;
   } catch { return false; }
+}
+
+/* A NEW ORDER ON A DAY THAT WAS ALREADY SENT (OS1, plan D section 5).
+ *
+ * Until now an order arriving from the website or typed in by Lyle after Review & Send surfaced
+ * only as NOT_ON_A_ROUTE when somebody happened to open that day. This works the repair out at
+ * once, so the day already has REVIEW REPAIR ready and TODAY carries one card. It never applies
+ * by itself (NEVER_AUTO_TRIGGERS): a new commitment is a person's decision. Completed and started
+ * stops, human commitments and sent promises are protected by the same repair engine and the
+ * same approval preflight every other trigger goes through.
+ *
+ * One run per date, however many new orders a bridge post carried, because a burst of website
+ * rows is one question. A day with nothing sent costs one indexed read and does nothing. */
+export async function repairForNewOrders(context, orderIds) {
+  try {
+    const ids = [...new Set((orderIds || []).filter(Boolean))];
+    if (!ids.length) return [];
+    const db = requireDb(context.env);
+    const dates = new Map();
+    for (const id of ids) {
+      const o = await db.prepare(
+        `SELECT COALESCE(planned_date, requested_date) AS d FROM orders
+          WHERE id = ? AND archived_at IS NULL`).bind(id).first().catch(() => null);
+      if (o && o.d && !dates.has(o.d)) dates.set(o.d, id);
+    }
+    const started = [];
+    for (const [date, ref] of dates) {
+      if (await repairInBackground(context, date, 'ORDER_ADDED', ref)) started.push(date);
+    }
+    return started;
+  } catch { return []; }
 }
 
 /* HOW FAR FROM THE SENT PLAN A DRIVER ACTUALLY IS, in minutes, from a real

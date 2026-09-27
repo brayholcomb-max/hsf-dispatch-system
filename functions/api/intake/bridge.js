@@ -20,6 +20,7 @@ import { handler, ok, badRequest, unauthorized, requireDb, readJson } from '../.
 import { nowIso, newId, audit } from '../../_lib/db.mjs';
 import { importRawOrder } from '../../_lib/orders.mjs';
 import { quoteNewOrder } from '../../_lib/distance-on-arrival.mjs';
+import { repairForNewOrders } from '../../_lib/route-repair-auto.mjs';
 import { normalizeItems, priceItems, writeItemStatements, amountStatement, readItems }
   from '../../_lib/order-items.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
@@ -296,6 +297,7 @@ export const onRequestPost = handler(async (context) => {
 
   let imported = 0, duplicates = 0, ambiguous = 0, unparseable = 0, highestRow = 0;
   const results = [];
+  const newOrderIds = [];
 
   for (const row of rows) {
     const rowNumber = Number(row && row.row_number);
@@ -498,6 +500,7 @@ export const onRequestPost = handler(async (context) => {
 
     /* A NEW order is measured for distance now, not whenever somebody next opens it (S11). */
     if (verdict.decision === 'NEW') await quoteNewOrder(context.env, db, verdict.order_id, context.request);
+    if (verdict.decision === 'NEW') newOrderIds.push(verdict.order_id);
 
     results.push({ row_number: rowNumber, decision: verdict.decision, order_id: verdict.order_id });
   }
@@ -518,6 +521,9 @@ export const onRequestPost = handler(async (context) => {
   /* The bridge polls on its own clock, every day of the week: the one heartbeat HSF has when
      nobody is driving. New orders and a stalled sync are noticed here (OCP1), after the response. */
   eventsInBackground(context, db);
+  /* OS1: a new order for a day that was already sent gets its repair worked out now (never
+     applied by itself). After the response, one run per date. */
+  await repairForNewOrders(context, newOrderIds);
   return ok({
     source_id: sourceId, label: SOURCE_LABELS[sourceId],
     received: rows.length, new_orders: imported, duplicates,
