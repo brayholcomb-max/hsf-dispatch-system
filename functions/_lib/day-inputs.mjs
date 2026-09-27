@@ -286,12 +286,16 @@ export async function dayWorld(db, env, date, { syntheticRoad = false } = {}) {
     /* `orders` (P3): a staffing what-if may ask "could this crew also take one more Junior?". The
        hypothetical order exists for the length of one solve and is never written, never routed and
        never shown to a customer — see _lib/staffing-tightness.mjs. */
-    planWith: (drivers, availability, obj, { extraTrucks = null, orders: withOrders = null } = {}) => planWithPins({
+    /* `keepPins` (ST1): a staffing what-if that KEEPS a confirmed driver on his own base-plan stops —
+       "who delivers it" pins for this solve only, in place of any live pin on the same delivery. */
+    planWith: (drivers, availability, obj, { extraTrucks = null, orders: withOrders = null, keepPins = null } = {}) => planWithPins({
       build: (extra) => build(drivers, availability, obj, extra, extraTrucks && extraTrucks.length
         ? trucks.filter((t) => !extraTrucks.some((x) => x.driver_id === t.driver_id)).concat(extraTrucks)
         : null, withOrders),
       recommend: (inp) => recommendPlan(inp, { judgements }),
-      pins
+      pins: keepPins && keepPins.length
+        ? (pins || []).filter((p) => !keepPins.some((k) => k.order_id === p.order_id)).concat(keepPins)
+        : pins
     }).plan
   };
 }

@@ -110,7 +110,7 @@ const CEILING_PCT = Math.round(PREMIUM_CEILING * 100);
  * is READ, not inferred. A summary without it (a hand-built one) is read conservatively: added drivers
  * count first (they are what differs from the crew), and when the confirmed crew alone could not keep
  * every promise, a plan that does keep them is using at least one added driver. */
-export function optionShape(o, { confirmedIds = null, confirmedCount = 0, baseFeasible = false } = {}) {
+export function optionShape(o, { confirmedIds = null, confirmedCount = 0, baseFeasible = false, baseUsed = null } = {}) {
   const s = (o && o.summary) || {};
   const added = (o && o.added) || [];
   const used = Math.max(0, Number(s.drivers_used) || 0);
@@ -119,7 +119,9 @@ export function optionShape(o, { confirmedIds = null, confirmedCount = 0, baseFe
   if (s.work_by_driver && typeof s.work_by_driver === 'object') {
     const keys = new Set(Object.keys(s.work_by_driver));
     addedUsed = added.filter((id) => keys.has(id));
-    dropped = confirmedIds ? confirmedIds.filter((id) => !keys.has(id))
+    /* Dropped = a confirmed driver the crew's own plan used and this one does not. One the crew's plan
+       left home too was never going to work that day, and is not "replaced". */
+    dropped = confirmedIds ? confirmedIds.filter((id) => !keys.has(id) && (!baseUsed || baseUsed.has(id)))
       : Math.max(0, nConfirmed - Math.max(0, keys.size - addedUsed.length));
   } else {
     let n = Math.min(added.length, Math.max(0, used - nConfirmed));
@@ -143,8 +145,10 @@ const optionKey = (added) => (added || []).slice().sort().join('+');
 export function decide({ confirmed, confirmed_ids = null, accepted_ids = [], names = null, base, options }) {
   const nConfirmed = confirmed_ids ? confirmed_ids.length : (Number(confirmed) || 0);
   const baseFeasible = keepsEveryPromise(base);
+  const baseUsed = base && base.work_by_driver && typeof base.work_by_driver === 'object'
+    ? new Set(Object.keys(base.work_by_driver)) : null;
   const all = [{ added: [], summary: base }, ...(options || [])].map((o) => ({ ...o,
-    shape: optionShape(o, { confirmedIds: confirmed_ids, confirmedCount: nConfirmed, baseFeasible }) }));
+    shape: optionShape(o, { confirmedIds: confirmed_ids, confirmedCount: nConfirmed, baseFeasible, baseUsed }) }));
   const baseOpt = all[0];
   baseOpt.shape = { added_used: [], confirmed_dropped: [], dropped_n: 0, mode: 'NONE' };
   const more = (o) => o.shape.added_used.length;
@@ -333,11 +337,18 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
   const extraTrucksFor = (ids) => ids.map(truckFor).filter((p) => p.estimated && p.truck).map((p) => p.truck);
   /* Each solve also keeps every driver's own day from THAT plan: barn arrival, the end of paid time (return + closeout)
      and paid minutes at the plan's own rate — so "ask Colby" can say what Colby's day would be (S7, owner). */
-  const solve = (roster, avail) => {
-    const plan = world.planWith(roster, avail, undefined, { extraTrucks: extraTrucksFor(roster.map((d) => d.id)) });
+  let solvesRun = 0;
+  const solve = (roster, avail, keepPins = null) => {
+    solvesRun++;
+    const plan = world.planWith(roster, avail, undefined, { extraTrucks: extraTrucksFor(roster.map((d) => d.id)), keepPins });
     const sum = summarize(plan);
     if (sum && plan) {
       const rate = Number((plan.objective || {}).labor_rate_cents_per_hour) || null;
+      /* Which deliveries each driver has, so a KEEP twin can pin a confirmed driver to his own. */
+      sum.stops_by_driver = {};
+      for (const a of (plan.assignments || [])) {
+        if (a && a.driver_id && (a.stops || []).length) sum.stops_by_driver[a.driver_id] = a.stops.map((st) => st.order_id);
+      }
       sum.work_by_driver = {};
       for (const a of (plan.assignments || [])) {
         if (!a || !a.driver_id || !(a.stops || []).length) continue;
@@ -425,6 +436,31 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
       options.push({ added: [top[i].id, top[j].id],
         summary: solve(confirmedDrivers.concat([top[i], top[j]]), yes.concat([asCandidate(top[i]), asCandidate(top[j])])) });
     }
+  }
+
+  /* KEEP HIM (ST1, owner rule 2026-09-27). For every plan that would leave a confirmed driver home, one
+     more solve: the same roster, with each such driver pinned to the deliveries the crew's own plan gave
+     him. decide() keeps him whenever that twin is feasible, and asks a person when it is not or when it
+     costs materially more. No twin: keeping him was not shown, which is itself a question. */
+  const confirmedIdList = confirmedDrivers.map((d) => d.id);
+  const baseUsedSet = base && base.work_by_driver ? new Set(Object.keys(base.work_by_driver)) : null;
+  for (const o of options.slice()) {
+    if (!keepsEveryPromise(o.summary)) continue;
+    const shape = optionShape(o, { confirmedIds: confirmedIdList, baseFeasible: keepsEveryPromise(base), baseUsed: baseUsedSet });
+    if (shape.mode !== 'REPLACE' || !shape.confirmed_dropped || !shape.confirmed_dropped.length) continue;
+    const key = o.added.slice().sort().join('+');
+    if (options.some((x) => x.keep_for === key)) continue;
+    const keepPins = shape.confirmed_dropped.flatMap((id) => ((base && base.stops_by_driver) || {})[id] || [])
+      .map((orderId) => ({ order_id: orderId, kind: 'DRIVER', target_driver_id:
+        shape.confirmed_dropped.find((id) => (((base && base.stops_by_driver) || {})[id] || []).includes(orderId)) }));
+    if (!keepPins.length) continue;
+    const roster = confirmedDrivers.concat(o.added.map((id) => byId.get(id)).filter(Boolean));
+    const avail = yes.concat(o.added.map((id) => byId.get(id)).filter(Boolean).map(asCandidate));
+    const twin = solve(roster, avail, keepPins);
+    /* A twin that did not keep him (the pins were refused) is not keeping him. */
+    const keptAll = twin && twin.work_by_driver && shape.confirmed_dropped.every((id) => twin.work_by_driver[id]);
+    options.push({ added: o.added, keep_for: key,
+      summary: keptAll ? twin : { ...(twin || {}), feasible: false, keep_refused: true } });
   }
 
   const names = Object.fromEntries(drivers.map((d) => [d.id, d.display_name || null]));
@@ -604,7 +640,7 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
     base: { keeps_every_promise: keepsEveryPromise(base), deliveries_left_over: base ? base.deferred : null,
       labor_cents: base ? base.labor_cents : null, finish_at: base ? base.finish_at : null,
       estimated_trucks: [...confirmedIds].filter((id) => truckFor(id).estimated).length },
-    solves: 1 + options.length, considered: pool.length, not_considered: Math.max(0, pre.length - pool.length),
+    solves: solvesRun, considered: pool.length, not_considered: Math.max(0, pre.length - pool.length),
     rules: 'Arrive no earlier than a window opens and finish before it closes; lowest paid-time cost among plans that keep every promise; ties go to fewer drivers.'
   };
 }

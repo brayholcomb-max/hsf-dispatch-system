@@ -48,10 +48,10 @@ function yes(raw, driverId, response = 'YES') {
   ins(raw, 'driver_availability', { id: 'av_' + (++seq), driver_id: driverId, delivery_date: DATE, response,
     requested_start: '08:00', estimated_end: '17:00', end_is_hard: 0, created_at: ts, updated_at: ts });
 }
-function order(raw, { pkg = 'JUNIOR', window = '8:00am-6:00pm', pieces = null, amountOverride = null, mode = 'PRODUCTION' } = {}) {
+function order(raw, { pkg = 'JUNIOR', window = '8:00am-6:00pm', pieces = null, amountOverride = null, mode = 'PRODUCTION', address = null } = {}) {
   const id = 'ord_sd' + (++seq);
   ins(raw, 'orders', { id, canonical_key: 'k' + seq, customer_name: 'Customer ' + seq, phone: '(555) 210-' + String(1000 + seq),
-    address: (100 + seq * 7) + ' Fixture Rd, Ball Ground, GA', package: pkg, service: 'STACKED', custom_pieces: pieces,
+    address: address || ((100 + seq * 7) + ' Fixture Rd, Ball Ground, GA'), package: pkg, service: 'STACKED', custom_pieces: pieces,
     order_status: 'ACKNOWLEDGED', requested_date: DATE, time_window: window, time_commitment: window,
     amount_due_cents: pkg === 'JUNIOR' ? 29500 : 10900, amount_override_cents: amountOverride,
     created_at: ts, updated_at: ts, data_mode: mode });
@@ -250,6 +250,37 @@ console.log('\n== O. practice is never staffed ==');
   eq('no real deliveries: no staffing answer', d.state, 'NO_DELIVERIES');
   await syncStaffingObligations(db, { ...d, date: DATE, words: { headline: null } });
   eq('  and no card', raw.prepare(`SELECT COUNT(*) n FROM operator_obligations WHERE type IN ('DAY_STAFFING','GET_TRUCK_INFO') AND completed_at IS NULL`).get().n, 0);
+}
+
+console.log('\n== H3 (ST1, owner rule 2026-09-27): a confirmed driver is never silently replaced ==');
+{
+  /* Lowell (1.2 truck) is confirmed; Conrad's 2.45 truck could take both Juniors alone, which is
+     cheaper. The engine keeps Lowell on his own base stops (the KEEP twin) and asks a person. */
+  const run = async (window) => {
+    const { raw, db } = world();
+    const lowell = driver(raw, 'Lowell Pike', { preferred: 1, truckJe: 1.2 }); yes(raw, lowell);
+    const conrad = driver(raw, 'Conrad Vale', { preferred: 1, truckJe: 2.45 });
+    /* Fixed addresses: the synthetic road is deterministic per address, and this case is about who is kept. */
+    order(raw, { window, address: '100 Fixture Rd, Ball Ground, GA' }); order(raw, { window, address: '107 Fixture Rd, Ball Ground, GA' });
+    return { d: await decideDay(db), raw, db, lowell, conrad };
+  };
+  const { d, raw, lowell, conrad } = await run('9:00am-11:30am');
+  eq('the crew cannot do it alone: REQUIRED 1, and Lowell is KEPT (never replaced)', [d.state, d.required_more, d.mode], ['REQUIRED', 1, 'KEEP_ADD']);
+  eq('  the one to ask is Conrad', d.ask.map((a) => a.name), ['Conrad Vale']);
+  ok('  the KEEP twin was solved and kept Lowell working', (d.keep_replace || []).length === 1 && d.keep_replace[0].keep_cents > 0 &&
+    d.crew_work[lowell] !== undefined, d.keep_replace);
+  eq('  Conrad’s offer is his work in the KEEP plan, not the swap', Object.keys(d.fewest_work || {}), [conrad]);
+  ok('  keeping him costs more than the ceiling, so a person is asked, in words',
+    d.decision_needed && d.decision_needed.why === 'KEEP_COSTS_MORE' && /Keeping Lowell costs \$[\d.]+ more \([\d.]+%\) than Conrad instead\. Keep or release\?/.test(d.words.detail),
+    { dn: d.decision_needed, words: d.words });
+  ok('  and the words never say he is replaced or released', !/instead of Lowell|released\b(?! unless)/.test(d.words.headline + ' ' + d.words.detail), d.words);
+
+  const staffed = await run('9:00am-12:00pm');
+  eq('a staffed day where releasing him would save >7%: still ENOUGH, Lowell stays', [staffed.d.state, staffed.d.mode], ['ENOUGH', null]);
+  ok('  and the question is asked', staffed.d.decision_needed && /Keep or release\?/.test(staffed.d.words.detail), staffed.d.words);
+  await syncStaffingObligations(staffed.db, staffed.d);
+  const card = staffed.raw.prepare(`SELECT summary, urgency FROM operator_obligations WHERE type = 'DAY_STAFFING' AND completed_at IS NULL`).get();
+  ok('  on one NORMAL card: STAFFING READY — KEEP OR RELEASE?', card && card.urgency === 'NORMAL' && /KEEP OR RELEASE\?/.test(card.summary), card);
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);
