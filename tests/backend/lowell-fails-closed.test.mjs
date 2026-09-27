@@ -99,7 +99,10 @@ if (health.status === 200) {
   const needs = (today.data && today.data.needs_you) || [];
   const aboutLowell = needs.filter((x) =>
     /lowell|frontier/i.test(String(x.title || '') + String(x.detail || '')));
-  eq('TODAY says nothing about Lowell while he is not working', aboutLowell.length, 0);
+  /* The card itself goes in the failure, so a state-dependent hit names what raised it. */
+  ok('TODAY says nothing about Lowell while he is not working  got=' + aboutLowell.length,
+     aboutLowell.length === 0,
+     aboutLowell.map((x) => ({ type: x.type, title: x.title, for_date: x.for_date || null })));
 
   /* ================== 4. ONE FACT ACTIVATES HIM, WITH NO CODE CHANGE */
   console.log('\n== one fact in, and he is working ==');

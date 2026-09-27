@@ -410,8 +410,9 @@ console.log('\n== but a phone that went in a pocket does reach him ==');
   const hidden3 = (t.data && t.data.needs_more) || [];
   const pool = shown3.concat(Array.isArray(hidden3) ? hidden3 : []);
   const card = pool.find((n) => n.type === 'DRIVER_CLOSEOUT_OPEN' && n.driver_id === D3);
-  const overflow = Number((t.data && t.data.needs_totals &&
-    t.data.needs_totals.actionable) || 0) > shown3.filter((n) => n.severity !== 'INFO').length;
+  /* needs_more is the COUNT of actionable cards below the forty-card line (the approvals band
+     sits in needs_you too, so comparing the actionable total with the shown list undercounts). */
+  const overflow = Number((t.data && t.data.needs_more) || 0) > 0;
   ok('the card is raised once it has been long enough', !!card || overflow,
      { shown: shown3.length, actionable: t.data && t.data.needs_totals,
        why: me3 && me3.work_why });
