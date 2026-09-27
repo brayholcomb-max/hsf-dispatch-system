@@ -225,6 +225,8 @@ export async function ensureServer(state = { child: null, adopted: false, restar
    * photographed. Expected counts are part of scenario truth, and they can only
    * be asserted against a database that starts empty. */
   const args = ['--yes', WRANGLER, 'pages', 'dev', '--port', String(port)];
+  /* A second server on another port must not fight the first for the inspector port. */
+  if (port !== 8788) args.push('--inspector-port', String(port + 1000));
   if (opts.persistTo) args.push('--persist-to', opts.persistTo);
   /* PER-PROCESS BINDINGS, so a credential can be handed to ONE server without
      landing in .dev.vars where every suite would inherit it. The visual matrix
