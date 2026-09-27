@@ -90,9 +90,10 @@ console.log('\n== OS1: the Driver offers LEAVE ANYWAY for any outstanding list, 
   ok('  and the confirm names what is missing',
      /'rdy-leave-anyway': function \(d\)[\s\S]{0,300}Not confirmed: ' \+ esc\(d\.missing\)/.test(appJs));
   ok('the departure queue is persisted before any send',
-     /state\.departureQueue = [\s\S]{0,200}saveDepartureQueue\(\);\s*const res = await sendDeparture\(entry\)/.test(shared));
-  ok('  replayed on every sync, before the load events',
-     /flushDepartures\(\);\s*flushLoadEvents\(\);/.test(shared));
+     /state\.departureQueue = [\s\S]{0,200}saveDepartureQueue\(\);(\s*\/\*[\s\S]*?\*\/)?\s*if \(hasUnsentReadiness\(date\)\) await flushReadiness\(\);\s*const res = await sendDeparture\(entry\)/.test(shared));
+  ok('  replayed on every sync, after the checklist and before the load events (OS1 review B1)',
+     /await flushReadiness\(\);[\s\S]{0,120}await flushDepartures\(\);[\s\S]{0,120}await flushLoadEvents\(\);/.test(shared) &&
+     /await flushBarnOutboxes\(\)/.test(shared));
   ok('  and cleared on unpair with the other queues', /removeItem\(DEPQ_KEY\)/.test(shared));
   ok('the tap time travels with the request', /client_departed_at: clientDepartedAt/.test(sync));
   ok('load events carry the phone time too', /client_created_at: clientAt/.test(sync) &&

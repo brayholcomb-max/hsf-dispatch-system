@@ -14,6 +14,8 @@
  *   nothing reaches the server while offline, and nothing on the checklist resets;
  *   on reconnect it syncs EXACTLY ONCE: one departure, at the device time, one audit row naming
  *     FUEL and STRAPS; a second sync changes nothing.
+ *   OS1 review B1: everything ticked with no signal, then an ordinary LEAVE THE BARN with no
+ *     signal, is recorded on reconnect at the device time as a clean departure, once.
  *
  *   npx wrangler pages dev --port 8788
  *   node tests/browser/driver-leave-anyway-offline.browser.mjs */
@@ -199,6 +201,91 @@ try {
   const finalConfirmed = (again.data.items || []).filter((i) => i.state === 'CONFIRMED').map((i) => i.key).sort();
   eq('and still no completed step reset', JSON.stringify(finalConfirmed), JSON.stringify(confirmedBefore));
   artifacts.push(await chrome.screenshot('os1-left-synced'));
+
+  /* ==== OS1 REVIEW B1: THE ORDINARY CASE, NOT THE OVERRIDE ====
+     Everything ticked with no signal, then an ordinary LEAVE THE BARN with no signal. On
+     reconnect the phone must send the checklist BEFORE the departure, so the departure is
+     recorded once, at the device time, as a clean departure (never WITH_OUTSTANDING), and the
+     driver never has to find LEAVE ANYWAY. A second driver on a second day, same phone. */
+  const date2 = new Date(Date.parse(date + 'T12:00:00Z') + 7 * 86400000).toISOString().slice(0, 10);
+  const dv2 = await api('/api/operator/drivers', { body: {
+    display_name: 'ZZ Nosignal Barn ' + stamp, phone: '(555) 088-' + String(stamp).slice(-4),
+    training_status: 'READY', driver_tier: 1, issue_device: true } });
+  const driver2 = dv2.data.driver_id, token2 = dv2.data.device_token;
+  await api('/api/operator/trucks', { body: { driver_id: driver2,
+    truck_type: 'PICKUP', truck_size: 'THREE_QUARTER', stacking_method: 'STACKED',
+    capacity_evidence: 'OBSERVED', capacity_juniors: 6,
+    evidence_note: 'No-signal fixture. Not a real measurement.' } });
+  await api('/api/operator/availability', { body: { date: date2, driver_id: driver2, response: 'YES' } });
+  const order2 = await api('/api/operator/orders', { body: {
+    source_type: 'MANUAL', source_key: 'nosignal-' + stamp,
+    customer_name: 'ZZ Nosignal Customer ' + stamp, phone: '(555) 089-' + String(stamp).slice(-4),
+    address: '16 Invented Barn Ln, Cumming', service: 'STACKED', requested_date: date2,
+    source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } });
+  await api('/api/operator/assign', { body: { order_id: order2.data.order_id, driver_id: driver2, date: date2 } });
+  const offered2 = await api('/api/operator/plan?date=' + date2);
+  const sent2 = await api('/api/operator/plan', { method: 'POST', body: {
+    date: date2, action: 'APPROVE_ALL', plan_id: offered2.data.plan_id,
+    server_plan_token: offered2.data.server_plan_token,
+    input_hash: offered2.data.input_hash, plan_fingerprint: offered2.data.plan_fingerprint,
+    idempotency_key: 'nosignal-' + stamp,
+    assignments: offered2.data.plan.assignments.map((a) => ({
+      driver_id: a.driver_id, stops: a.stops.map((s) => ({ order_id: s.order_id })) })) } });
+  ok('B1: a second day is sent', sent2.status === 200, sent2.data);
+  const cur2 = await api('/api/driver/route/current?date=' + date2, { token: token2 });
+  const route2 = cur2.data && cur2.data.route && cur2.data.route.route_id;
+  ok('B1: the second driver has the route', !!route2, cur2.data);
+
+  await network(true);
+  await chrome.eval(`(function(){
+    try { localStorage.clear(); } catch(e){}
+    localStorage.setItem('hsfDriverDeviceToken_v1', ${JSON.stringify(token2)});
+    var st = { configured: true, driverName: 'ZZ Nosignal Barn' };
+    localStorage.setItem('hsf_driver_settings_v1', JSON.stringify(st));
+    return 1; })()`);
+  await chrome.goto(API + '/');
+  await wait(2500);
+  await chrome.eval(`(function(){ if (window.HSF && HSF.shared && HSF.shared.sync) HSF.shared.sync({ manual: true }); return 1; })()`);
+  await wait(3500);
+  await chrome.eval(`(function(){ window.location.hash = '#/readiness'; window.HSFApp.render(); return 1; })()`);
+  await wait(3000);
+
+  /* ---- NO SIGNAL: tick every item, then the ordinary LEAVE THE BARN ---- */
+  await network(false);
+  for (let round = 0; round < 20; round++) {
+    const left = await chrome.eval(`(function(){
+      var b = document.querySelector('[data-act="rdy-confirm"]');
+      if (!b) return 0; b.click(); return 1; })()`);
+    await wait(900);
+    if (String(left) === '0') break;
+  }
+  const serverTicks = await api('/api/driver/readiness?date=' + date2, { token: token2 });
+  eq('B1: offline, no tick reached the server', (serverTicks.data.items || []).filter((i) => i.state === 'CONFIRMED' && !i.system).length, 0);
+  const leave2 = JSON.parse(String(await chrome.eval(`(function(){
+    var b = document.querySelector('[data-act="rdy-leave"]');
+    return JSON.stringify({ exists: !!b, disabled: b ? b.disabled : null }); })()`)));
+  eq('B1: with everything ticked on the phone, LEAVE THE BARN is enabled', leave2.disabled, false);
+  await chrome.eval(`(function(){ var b = document.querySelector('[data-act="rdy-leave"]'); if (b) b.click(); return 1; })()`);
+  await wait(2500);
+  const q2 = JSON.parse(String(await chrome.eval(`localStorage.getItem('hsfDepartureQueue_v1') || '[]'`)));
+  eq('B1: the ordinary tap is saved on the phone', q2.length, 1);
+  const deviceTime2 = q2[0] && q2[0].clientDepartedAt;
+  ok('B1:   as an ordinary departure (not a leave-anyway)', q2[0] && q2[0].leavingAnyway === false, q2[0]);
+  await wait(3000);
+
+  /* ---- SIGNAL: the ordinary sync, nothing tapped ---- */
+  await network(true);
+  await chrome.eval(`(function(){ HSF.shared.sync({ manual: false }); return 1; })()`);
+  await wait(6000);
+  const after2 = await api('/api/driver/readiness?date=' + date2, { token: token2 });
+  eq('B1: on reconnect the departure is recorded', after2.data.departed, true);
+  eq('B1:   at the device time of the tap', after2.data.departed_at, deviceTime2);
+  const rows2 = await auditFor(route2);
+  eq('B1:   as a clean departure, once', rows2.filter((r) => r.action === 'ROUTE_DEPARTED').length, 1);
+  eq('B1:   and NOT as WITH_OUTSTANDING', rows2.filter((r) => r.action === 'ROUTE_DEPARTED_WITH_OUTSTANDING').length, 0);
+  const qAfter2 = JSON.parse(String(await chrome.eval(`localStorage.getItem('hsfDepartureQueue_v1') || '[]'`)));
+  eq('B1: the phone queue is empty', qAfter2.length, 0);
+  artifacts.push(await chrome.screenshot('os1-b1-ordinary-offline-departure'));
 } catch (err) {
   failures++;
   console.log('FAIL the run threw  ' + String((err && err.stack) || err));
