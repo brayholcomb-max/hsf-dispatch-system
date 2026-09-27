@@ -1884,7 +1884,7 @@
          screen that appears immediately and fills in one card beats a screen
          that waits for the optimizer. */
       el('stageBody').innerHTML = '<div id="preflightBody"></div>' +
-        quietIfLed(saturdayStageHtml(sat)) + driverRowsHtml(sat) + phoneRowsHtml(sat);
+        quietIfLed(saturdayStageHtml(sat) + driverRowsHtml(sat)) + phoneRowsHtml(sat);
       if (sat && sat.preflight_available && sat.date) {
         api('/operator/saturday-preflight?date=' + encodeURIComponent(sat.date))
           .then(function (r) {
