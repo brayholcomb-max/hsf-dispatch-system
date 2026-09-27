@@ -1,33 +1,33 @@
-/* THE HOURS A DRIVER CAN BE PLANNED FOR (ST1, OS1 B1, owner rule of 2026-09-27).
+/* THE HOURS A DRIVER CAN BE PLANNED FOR (ST1, OS1 B1, owner rules of 2026-09-27).
  *
- * Four different things used to share two columns, and the planner could not tell them apart:
+ * Five different things, kept apart:
  *
- *   GENERAL AVAILABILITY   what the driver said he can do that day (`driver_availability`: start, end,
- *                          the "must be done by" tick, and who entered the end — `end_basis`).
- *   ROUTE-DERIVED OFFER    the shift a staffing plan would like him to work (`driver_outreach`
- *                          WORK_OFFER). A proposal, never a limit.
- *   ACCEPTED WORK WINDOW   the offer he said YES to (`driver_availability.commit_offer_id`).
- *   ASSIGNMENT             the approved route. Output, never input.
+ *   SOFT AVAILABILITY            an end nobody stated as a bound: HSF's group-round template, the
+ *                                "whole day" answer, or no end at all. An estimate: costed, never refused.
+ *   DRIVER-SUPPLIED HARD         an exact bound a person gave for this driver — the "must be done by"
+ *     AVAILABILITY               tick, or an end the driver or Bray entered (`end_basis = 'STATED'`).
+ *                                Hard, with NO grace: an exact human deadline is never turned into 15
+ *                                extra minutes.
+ *   OFFERED WORK WINDOW          a staffing plan's proposed shift (`driver_outreach` WORK_OFFER, not
+ *                                answered). A proposal: never an input to the planner.
+ *   ACCEPTED WORK WINDOW         the offer he said YES to (`commit_offer_id`). The offer's end is the
+ *                                plan's approximate finish ("about 7:30 to 1:30"), so it binds with the
+ *                                one operational tolerance, ACCEPTED_OFFER_TOLERANCE_MIN — and only it does.
+ *   ASSIGNMENT                   the approved route. Output, never input.
  *
- * On 9/26 Conrad had agreed to about 7:30–12:15, the end was stored as an estimate, an estimate costs
- * $3 an hour to overrun, and the plan kept him until 4:21 PM. THE OWNER'S RULE, which this function is
- * the one reader of:
+ * On 9/26 Conrad had agreed to about 7:30–12:15, the end was stored as an estimate, an estimate costs $3 an
+ * hour to overrun, and the plan kept him until 4:21 PM. Where several limits apply, the earliest wins; a
+ * start is always kept, and an accepted offer never starts him earlier than the offer said.
  *
- *   - A "must be done by" tick is a hard limit, with NO grace.
- *   - An ACCEPTED offer's end, and an end a person ENTERED for him (`end_basis = 'STATED'`), are hard
- *     limits with ACCEPTED_GRACE_MIN of grace — re-plans drift a few minutes, and a driver who said
- *     "about 12:15" has not refused 12:25. Where several apply, the earliest wins.
- *   - With no stated end the soft default stays: an estimate is costed, never refused. A planner's own
- *     estimated finish (the group round's template, the "whole day" answer) is never a deadline.
- *   - A start is always kept, and an accepted offer never starts him earlier than the offer said.
+ * NOTHING HERE CHANGES WHAT WAS ENTERED. An odd time (01:28, an end before the start) is returned as given,
+ * with a flag, so a person can be asked. It is never cleared, rounded or "corrected".
  *
- * NOTHING HERE CHANGES WHAT WAS ENTERED. An odd time (01:28, an end before the start) is returned as
- * given, with a flag, so a person can be asked. It is never cleared, rounded or "corrected".
- *
- * Pure. No imports, so the planner, staffing, the preflight and the driver screens can all use it. */
+ * Pure. No imports, so the planner, staffing, the preflight and the repair signals all read it. */
 
-/* THE ONE GRACE. Changing it changes every reader at once. */
-export const ACCEPTED_GRACE_MIN = 15;
+/* THE ONE OPERATIONAL TOLERANCE, and what it applies to: the end of an ACCEPTED, route-derived offer —
+   an approximate finish the driver agreed to, which a re-plan may drift past by a few minutes. It never
+   applies to a bound a person stated exactly. */
+export const ACCEPTED_OFFER_TOLERANCE_MIN = 15;
 
 /* Before this, a start is unusual enough to ask about (a teenager at the barn at 1:28 AM). */
 const ODD_START_BEFORE_MIN = 5 * 60;
@@ -40,18 +40,22 @@ const hhmm = (n) => (n === null || n === undefined) ? null
   : String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0');
 
 /**
- * @param row    a driver_availability row. `accepted_start` / `accepted_end` (the window of the offer
- *               named by commit_offer_id) are read when the caller joined them; `offer` overrides.
- * @param offer  optional { window_start, window_end } of the accepted offer.
- * @returns { start, end, start_min, end_min, end_is_hard, basis, grace_min, own, accepted, flags }
- *          `end`/`end_min` are the limit the planner keeps (grace included) when end_is_hard, and the
- *          driver's own estimate otherwise (null when he gave none: the caller's assumed day applies).
- *          basis: DRIVER_HARD | ACCEPTED | STATED | DRIVER_SOFT | ASSUMED — what decided the end.
+ * @param row    a driver_availability row. `accepted_start` / `accepted_end` (the window of the offer named
+ *               by commit_offer_id) are read when the caller joined them; `offer` overrides.
+ * @param offer  optional { window_start, window_end } of the ACCEPTED offer.
+ * @returns {
+ *   start, end, start_min, end_min   what the planner uses. `end` is the bound when end_is_hard, the
+ *                                    driver's estimate otherwise, null when none (the assumed day applies);
+ *   end_is_hard, basis               basis: DRIVER_HARD | ACCEPTED_OFFER | DRIVER_SOFT | ASSUMED;
+ *   tolerance_min                    0 unless the accepted offer decided the end;
+ *   availability { kind: HARD|SOFT|NONE, start, end, ticked, stated }   what the driver gave;
+ *   accepted_work { start, end } | null                                  the offer he accepted;
+ *   flags                            ODD_START | END_NOT_AFTER_START | NO_TIME_LEFT }
  */
 export function effectiveWindow(row, offer = null) {
   const r = row || {};
   const ownStart = mins(r.requested_start), ownEnd = mins(r.estimated_end);
-  const hardTick = !!(Number(r.end_is_hard) || r.end_is_hard === true) && ownEnd !== null;
+  const ticked = !!(Number(r.end_is_hard) || r.end_is_hard === true) && ownEnd !== null;
   const stated = String(r.end_basis || '').toUpperCase() === 'STATED' && ownEnd !== null;
   const off = offer || (r.commit_offer_id && (r.accepted_start || r.accepted_end)
     ? { window_start: r.accepted_start, window_end: r.accepted_end } : null);
@@ -60,14 +64,11 @@ export function effectiveWindow(row, offer = null) {
   /* START: his own, and never earlier than the shift he accepted. */
   const startMin = accStart !== null && (ownStart === null || accStart > ownStart) ? accStart : ownStart;
 
-  /* END: the earliest of the limits that apply. Ties go to the one without grace. */
+  /* END: the earliest bound that applies. On a tie the exact human bound wins (no tolerance). */
   const limits = [];
-  if (hardTick) limits.push({ min: ownEnd, basis: 'DRIVER_HARD', grace: 0 });
-  if (accEnd !== null) {
-    limits.push({ min: accEnd + ACCEPTED_GRACE_MIN, basis: 'ACCEPTED', grace: ACCEPTED_GRACE_MIN });
-  }
-  if (stated && !hardTick) limits.push({ min: ownEnd + ACCEPTED_GRACE_MIN, basis: 'STATED', grace: ACCEPTED_GRACE_MIN });
-  limits.sort((a, b) => a.min - b.min || a.grace - b.grace);
+  if (ticked || stated) limits.push({ min: ownEnd, basis: 'DRIVER_HARD', tol: 0 });
+  if (accEnd !== null) limits.push({ min: accEnd + ACCEPTED_OFFER_TOLERANCE_MIN, basis: 'ACCEPTED_OFFER', tol: ACCEPTED_OFFER_TOLERANCE_MIN });
+  limits.sort((a, b) => a.min - b.min || a.tol - b.tol);
   const bind = limits[0] || null;
 
   const endMin = bind ? bind.min : ownEnd;
@@ -80,9 +81,10 @@ export function effectiveWindow(row, offer = null) {
 
   return {
     start: hhmm(startMin), end: hhmm(endMin), start_min: startMin, end_min: endMin,
-    end_is_hard: !!bind, basis, grace_min: bind ? bind.grace : 0,
-    own: { start: r.requested_start || null, end: r.estimated_end || null, hard: hardTick, stated },
-    accepted: off && (accStart !== null || accEnd !== null) ? { start: hhmm(accStart), end: hhmm(accEnd) } : null,
+    end_is_hard: !!bind, basis, tolerance_min: bind ? bind.tol : 0,
+    availability: { kind: (ticked || stated) ? 'HARD' : (ownStart !== null || ownEnd !== null ? 'SOFT' : 'NONE'),
+      start: r.requested_start || null, end: r.estimated_end || null, ticked, stated },
+    accepted_work: off && (accStart !== null || accEnd !== null) ? { start: hhmm(accStart), end: hhmm(accEnd) } : null,
     flags
   };
 }

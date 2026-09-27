@@ -4,9 +4,10 @@
  * costs $3 an hour to overrun, and the plan kept him until 4:21 PM while Lowell was dropped. The owner's
  * rule (2026-09-27):
  *
- *   - an ACCEPTED offer window, and an end a person ENTERED (end_basis STATED), are hard limits with
- *     ACCEPTED_GRACE_MIN of grace;
- *   - a "must be done by" tick is hard with NO grace;
+ *   - an exact bound a person gave — the "must be done by" tick, or an end the driver or Bray ENTERED
+ *     (end_basis STATED) — is hard with NO grace;
+ *   - an ACCEPTED route-derived offer ("about 7:30 to 12:15") is hard with the one operational
+ *     tolerance, ACCEPTED_OFFER_TOLERANCE_MIN, and nothing else gets it;
  *   - with no stated end the soft default stays (a planner's estimate is never a deadline);
  *   - accepting an offer never rewrites the driver's own hours;
  *   - an odd hour is kept as entered and flagged, never cleared.
@@ -21,7 +22,7 @@
 import { freshDb, ins } from './_memory-db.mjs';
 import { dayWorld } from '../../functions/_lib/day-inputs.mjs';
 import { buildOptInput } from '../../functions/_lib/optimizer/adapter.mjs';
-import { effectiveWindow, ACCEPTED_GRACE_MIN } from '../../functions/_lib/effective-window.mjs';
+import { effectiveWindow, ACCEPTED_OFFER_TOLERANCE_MIN } from '../../functions/_lib/effective-window.mjs';
 import { staffingDecision } from '../../functions/_lib/staffing-decision.mjs';
 import { recordOutreach } from '../../functions/_lib/outreach.mjs';
 
@@ -80,23 +81,27 @@ const lastMin = (a) => Math.max(clock(a.finishes) || 0, ...(a.stops || []).map((
 
 console.log('\n== the rule, as a pure function ==');
 {
-  eq('the grace is 15 minutes, in one named constant', ACCEPTED_GRACE_MIN, 15);
+  eq('the one tolerance is 15 minutes, in one named constant', ACCEPTED_OFFER_TOLERANCE_MIN, 15);
   const acc = effectiveWindow({ requested_start: '06:00', estimated_end: null, commit_offer_id: 'x' }, { window_start: '07:30', window_end: '12:15' });
-  eq('an accepted 7:30–12:15: from 7:30, hard until 12:30', [acc.start, acc.end, acc.end_is_hard, acc.basis], ['07:30', '12:30', true, 'ACCEPTED']);
+  eq('an accepted 7:30–12:15: from 7:30, hard until 12:30 (the offer tolerance)', [acc.start, acc.end, acc.end_is_hard, acc.basis, acc.tolerance_min], ['07:30', '12:30', true, 'ACCEPTED_OFFER', 15]);
   const tick = effectiveWindow({ requested_start: '06:00', estimated_end: '12:00', end_is_hard: 1, commit_offer_id: 'x' }, { window_start: '07:00', window_end: '13:00' });
-  eq('own hard 12:00 inside an offer to 13:00: 12:00, no grace', [tick.end, tick.basis, tick.grace_min], ['12:00', 'DRIVER_HARD', 0]);
+  eq('own hard 12:00 inside an offer to 13:00: 12:00, no grace', [tick.end, tick.basis, tick.tolerance_min], ['12:00', 'DRIVER_HARD', 0]);
   const tick2 = effectiveWindow({ requested_start: '06:00', estimated_end: '12:40', end_is_hard: 1 });
-  eq('a hard tick alone: exactly 12:40', [tick2.end, tick2.end_is_hard, tick2.grace_min], ['12:40', true, 0]);
+  eq('a hard tick alone: exactly 12:40', [tick2.end, tick2.end_is_hard, tick2.tolerance_min], ['12:40', true, 0]);
   const st = effectiveWindow({ requested_start: '07:30', estimated_end: '12:15', end_basis: 'STATED' });
-  eq('an end a person entered: hard with the grace', [st.end, st.end_is_hard, st.basis], ['12:30', true, 'STATED']);
+  eq('an end a person entered is an exact bound: 12:15, no grace', [st.end, st.end_is_hard, st.basis, st.tolerance_min], ['12:15', true, 'DRIVER_HARD', 0]);
+  const both = effectiveWindow({ requested_start: '07:30', estimated_end: '12:15', end_basis: 'STATED', commit_offer_id: 'x' }, { window_start: '07:30', window_end: '12:15' });
+  eq('he stated 12:15 and accepted an offer to 12:15: his exact 12:15 wins, no tolerance', [both.end, both.basis, both.tolerance_min], ['12:15', 'DRIVER_HARD', 0]);
+  eq('the five things stay apart: his availability, and the work he accepted',
+    [acc.availability.kind, acc.accepted_work, st.availability.kind, st.accepted_work], ['SOFT', { start: '07:30', end: '12:15' }, 'HARD', null]);
   const soft = effectiveWindow({ requested_start: '08:00', estimated_end: '15:00' });
   eq('the round template (no basis): an estimate, soft', [soft.end, soft.end_is_hard, soft.basis], ['15:00', false, 'DRIVER_SOFT']);
   const none = effectiveWindow({ response: 'YES' });
   eq('a YES with no hours: nothing stated, the assumed day applies', [none.start, none.end, none.end_is_hard, none.basis], [null, null, false, 'ASSUMED']);
   const later = effectiveWindow({ requested_start: '09:00', estimated_end: '11:00', end_basis: 'STATED', commit_offer_id: 'x' }, { window_start: '07:30', window_end: '13:00' });
-  eq('he later narrowed his hours: his start and his end win', [later.start, later.end], ['09:00', '11:15']);
+  eq('he later narrowed his hours: his start and his exact end win', [later.start, later.end], ['09:00', '11:00']);
   const odd = effectiveWindow({ requested_start: '01:28', estimated_end: '12:40', end_is_hard: 1 });
-  eq('01:28 is kept as entered and flagged', [odd.start, odd.own.start, odd.flags], ['01:28', '01:28', ['ODD_START']]);
+  eq('01:28 is kept as entered and flagged', [odd.start, odd.availability.start, odd.flags], ['01:28', '01:28', ['ODD_START']]);
 }
 
 console.log('\n== the planner input: one reader, soft stays soft ==');
@@ -134,7 +139,7 @@ let H = null;
   const plan = await planOf(db);
   const c = plan.assignments.find((a) => a.driver_id === conrad);
   const l = plan.assignments.find((a) => a.driver_id === lowell);
-  ok('Conrad (accepted): every stop and the day end by 12:15 + ' + ACCEPTED_GRACE_MIN, !c || lastMin(c) <= HM('12:15') + ACCEPTED_GRACE_MIN,
+  ok('Conrad (accepted): every stop and the day end by 12:15 + ' + ACCEPTED_OFFER_TOLERANCE_MIN, !c || lastMin(c) <= HM('12:15') + ACCEPTED_OFFER_TOLERANCE_MIN,
     c && { finishes: c.finishes, deps: c.stops.map((s) => s.planned_departure_min) });
   ok('  and he never starts before 7:30', !c || (c.stops || []).every((s) => s.planned_arrival_min >= HM('07:30')), c && c.starts_at_barn);
   ok('Lowell (hard tick): done by 12:40 exactly, no grace', !l || lastMin(l) <= HM('12:40'), l && l.finishes);
@@ -166,7 +171,7 @@ console.log('\n== accepting an offer does not rewrite his own hours ==');
   const w = await dayWorld(db, ENV, DATE, { syntheticRoad: true });
   const cRow = w.inputs.availability.find((a) => a.driver_id === conrad);
   const eff = effectiveWindow(cRow);
-  eq('  the planner reads the accepted window: 7:30 to 12:30', [eff.start, eff.end, eff.basis], ['07:30', '12:30', 'ACCEPTED']);
+  eq('  the planner reads the accepted window: 7:30 to 12:30', [eff.start, eff.end, eff.basis], ['07:30', '12:30', 'ACCEPTED_OFFER']);
 
   /* Lowell never gave hours; the offer's terms are written so every screen has a shift to show. */
   raw.prepare(`DELETE FROM driver_availability WHERE driver_id = ?`).run(lowell);
@@ -191,7 +196,7 @@ console.log('\n== H2 (planner half): an odd hour is kept, flagged, and never cle
   ok('  and the planner does not start him before the time he gave', plan.assignments.every((a) => a.stops.every((s) => s.planned_arrival_min >= HM('01:28'))));
 }
 
-console.log('\n== a candidate who stated an end is asked only inside it (+ grace) ==');
+console.log('\n== a candidate who stated an end is asked only inside it (no grace) ==');
 {
   const { raw, db } = world();
   const lowell = driver(raw, 'ZZ Lowell Pike', 1.9);
@@ -201,7 +206,7 @@ console.log('\n== a candidate who stated an end is asked only inside it (+ grace
   avail(raw, cand, { response: 'MAYBE', soft_level: 'AVAILABLE', requested_start: '08:00', estimated_end: '11:00', end_basis: 'STATED' });
   const d = await staffingDecision(db, ENV, DATE, { syntheticRoad: true });
   const a = d.ask.find((x) => x.driver_id === cand) || (d.bench || []).find((x) => x.driver_id === cand);
-  ok('his what-if shift ends by 11:00 + ' + ACCEPTED_GRACE_MIN + ' (or he is not asked)', !a || !a.work || clock(a.work.ends_at) <= HM('11:00') + ACCEPTED_GRACE_MIN,
+  ok('his what-if shift ends by 11:00 exactly (or he is not asked)', !a || !a.work || clock(a.work.ends_at) <= HM('11:00'),
     a && a.work);
 }
 

@@ -14,7 +14,6 @@
  *   3. SAYING HE COULD WORK IS NOT SAYING HE WILL. Nothing here can put a soft driver on a route.
  *   4. BREAKING A COMMITMENT IS ALLOWED AND NEVER QUIET.
  */
-import { ACCEPTED_GRACE_MIN } from '../../functions/_lib/effective-window.mjs';
 import { freshDb, ins } from './_memory-db.mjs';
 import { recordDriverAnswer, driverDayView, answerableDays, readTime, hoursNote,
   assumedHoursWords, DRIVER_SOURCE, HORIZON_DAYS, DriverAvailabilityError }
@@ -303,10 +302,9 @@ console.log('\n== 31-33. the small readers ==');
   eq('31. a blank time is "he said nothing", not an error', readTime(''), { ok: true, value: null });
   eq('    and a real time is normalised', readTime('9:05').value, '09:05');
   ok('32. an unreadable time is an error, never a silent null', readTime('nineish').ok === false);
-  /* ST1 (owner rule 2026-09-27): a finish he gave is kept with the planner's grace — a small overrun
-     is still fine, a four-hour one is not. The words carry the planner's own constant. */
-  ok('33. an ordinary finish is kept with a small grace, in the planner\'s own number',
-    new RegExp('not plan you more than ' + ACCEPTED_GRACE_MIN + ' minutes past it').test(hoursNote({ start: '08:00', end: '15:00' }).says || ''),
+  /* ST1 (owner rule 2026-09-27): a finish a person gives is an exact bound, no grace — and the words say so. */
+  ok('33. a finish he gives is a bound the planner keeps, said plainly',
+    /No route will be built that runs past 3:00 PM/.test(hoursNote({ start: '08:00', end: '15:00' }).says || ''),
     hoursNote({ start: '08:00', end: '15:00' }).says);
 }
 
