@@ -14,6 +14,8 @@
 
 import { handler, ok, badRequest, unauthorized, forbidden, readJson, requireDb } from '../../_lib/http.mjs';
 import { driverGuard } from '../../_lib/auth.mjs';
+import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 import {
   validateProfile, writeProfileStatements, profileView, readiness, truckForDriver,
   TRUCK_TYPES, TRUCK_SIZES, STACKING, COVER, EVIDENCE
@@ -79,6 +81,16 @@ export const onRequestPost = handler(async (context) => {
 
   const saved = await truckForDriver(db, who.driverId);
   const r = readiness(saved);
+  /* THE SAME REPAIR CHECK AS THE OPERATOR'S SAVE (OS1 review S7). A truck's recorded size is what
+     sent loads were built on, whoever records it. The driver's own save raised nothing, so his
+     change entered his sent routes unnoticed. Every upcoming sent day he is on is checked in the
+     background as TRUCK_CHANGED, and any change it proposes waits for Lyle (REVIEW_TRIGGERS). */
+  try {
+    const { results: sentDays = [] } = await db.prepare(
+      `SELECT DISTINCT route_date AS d FROM routes WHERE driver_id = ? AND status = 'APPROVED' AND route_date >= ?
+        ORDER BY route_date LIMIT 3`).bind(who.driverId, businessToday()).all();
+    for (const row of sentDays) await repairInBackground(context, row.d, 'TRUCK_CHANGED', who.driverId);
+  } catch { /* the truck save itself stands */ }
   return ok({
     truck_id: built.truckId,
     profile: profileView(saved),

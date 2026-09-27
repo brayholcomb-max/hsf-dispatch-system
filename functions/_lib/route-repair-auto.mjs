@@ -143,6 +143,44 @@ export function classifyRepair({ before, after, refused = [], trigger = null }) 
   };
 }
 
+/* A REVIEW, ONCE ASKED FOR, STAYS ASKED FOR (OS1 review B2).
+ *
+ * classifyRepair judges one run by that run's own trigger. But every later run recomputes from
+ * the same changed inputs: a DRIVER_HOURS_CHANGED run that ended in NEEDS_APPROVAL, followed a
+ * minute later by an ordinary DRIVER_DEVIATION run, produced the same reorder and applied it by
+ * itself, which is exactly the change the owner said must wait for REVIEW REPAIR. Deviation runs
+ * happen all Saturday. So while any run for a trigger that always waits (a review trigger, or a
+ * new order) is held open since the day was last sent, no run for that day applies by itself,
+ * whatever set it off. Sending the day (a COMMITTED plan_commits row) is Lyle's answer and clears
+ * it. A holding run still in progress counts too, for ten minutes, so two runs racing cannot let
+ * the second one through. */
+export const HOLDING_TRIGGERS = new Set([...REVIEW_TRIGGERS, ...NEVER_AUTO_TRIGGERS]);
+const RUNNING_HOLD_MS = 10 * 60 * 1000;
+
+export async function reviewHeldOpen(db, date, { exceptId = null, now = Date.now() } = {}) {
+  const sent = await db.prepare(
+    `SELECT MAX(created_at) AS at FROM plan_commits WHERE delivery_date = ? AND status = 'COMMITTED'`
+  ).bind(date).first().catch(() => null);
+  const since = (sent && sent.at) || '';
+  const kinds = [...HOLDING_TRIGGERS];
+  const { results = [] } = await db.prepare(
+    `SELECT id, trigger_kind, verdict, started_at FROM repair_attempts
+      WHERE delivery_date = ? AND started_at >= ? AND verdict IN ('NEEDS_APPROVAL', 'RUNNING')
+        AND trigger_kind IN (${kinds.map(() => '?').join(', ')})
+      ORDER BY started_at DESC`
+  ).bind(date, since, ...kinds).all().catch(() => ({ results: [] }));
+  return results.find((r) => r.id !== exceptId && (r.verdict === 'NEEDS_APPROVAL' ||
+    (now - Date.parse(r.started_at)) < RUNNING_HOLD_MS)) || null;
+}
+
+/* Pure: a would-be AUTO_APPLY becomes NEEDS_APPROVAL while a review is held open. */
+export function holdForReview(decision, held) {
+  if (!held || !decision || decision.verdict !== 'AUTO_APPLY') return decision;
+  return { verdict: 'NEEDS_APPROVAL', reasons: [{ kind: 'REVIEW_HELD', trigger: held.trigger_kind,
+    what: 'A change Lyle has not reviewed yet is waiting on this day, so nothing moves by itself until he does' }]
+    .concat(decision.reasons || []) };
+}
+
 /* CALL plan.js AS THE OPERATOR'S SCREEN WOULD, in-process. The admin bearer is
    the server's own secret and never leaves this process. */
 async function planCall(env, method, date, body = null) {
@@ -222,7 +260,10 @@ export async function considerRepair(db, env, date, { trigger, ref = null, now =
         .map((s) => ({ order_id: s.order_id })) }));
     const after = envelope.plan.assignments || [];
     const refused = (envelope.repair_summary && envelope.repair_summary.refused) || [];
-    const decision = classifyRepair({ before, after, refused, trigger });
+    const classified = classifyRepair({ before, after, refused, trigger });
+    const decision = classified.verdict === 'AUTO_APPLY'
+      ? holdForReview(classified, await reviewHeldOpen(db, date, { exceptId: id, now }))
+      : classified;
     /* WHAT IT DOES TO EACH DRIVER'S DAY, stored beside the reasons so the card
        Lyle reads can say it. See loadImpact. */
     const impact = await loadImpact(db, date, after);
