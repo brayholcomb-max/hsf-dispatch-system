@@ -256,12 +256,30 @@ try {
          SAVE is on screen, then all the way back. */
       await chrome.eval(`(function(){ document.querySelector('#opSheet .sheet').scrollTop = 0; return 1; })()`);
       const cx = Math.round(w / 2);
+      /* A FINGER, TWO WAYS (as in operator-field-ready, RI1-DECISION): CDP's synthesized touch
+         scroll does nothing on CI's Linux headless Chrome, which is how this suite passed 132/0 on
+         a Mac and failed 115/17 in gate run 36235301341. The gesture is tried as CDP synthesizes
+         it and, only if the sheet did not move, sent again as the raw touch stream a finger
+         produces. The assertions still demand that the sheet moved. */
+      const sheetFinger = async (x, y, dy) => {
+        const pos = () => chrome.eval(`document.querySelector('#opSheet .sheet').scrollTop`);
+        const before = await pos();
+        await chrome.send('Input.synthesizeScrollGesture', { x, y, yDistance: dy, gestureSourceType: 'touch', speed: 2400 }, 20000);
+        if ((await pos()) !== before) return 'synthesized';
+        await chrome.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+        await chrome.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+        for (let i = 1; i <= 12; i++) {
+          await chrome.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + Math.round((dy * i) / 12) }] });
+          await wait(16);
+        }
+        await chrome.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        return 'touch-events';
+      };
       for (let i = 0; i < 40; i++) {
         const atEnd = await chrome.eval(`(function(){ var s=document.querySelector('#opSheet .sheet');
           return s.scrollTop + s.clientHeight >= s.scrollHeight - 2; })()`);
         if (atEnd) break;
-        await chrome.send('Input.synthesizeScrollGesture', { x: cx, y: Math.round(h * 0.75),
-          yDistance: -Math.round(h * 0.4), gestureSourceType: 'touch', speed: 2400 });
+        await sheetFinger(cx, Math.round(h * 0.75), -Math.round(h * 0.4));
       }
       const bottom = JSON.parse(await chrome.eval(`(function(){
         var s = document.querySelector('#opSheet .sheet');
@@ -284,8 +302,7 @@ try {
       await chrome.screenshot('fr1-pkg-bottom-' + tag);
 
       /* Past the end: the drag must not carry on into the page behind. */
-      await chrome.send('Input.synthesizeScrollGesture', { x: cx, y: Math.round(h * 0.75),
-        yDistance: -Math.round(h * 0.4), gestureSourceType: 'touch', speed: 2400 });
+      await sheetFinger(cx, Math.round(h * 0.75), -Math.round(h * 0.4));
       /* And a wheel on the dimmed page above the sheet, if any is showing. */
       const above = await chrome.eval(`Math.round(document.querySelector('#opSheet .sheet').getBoundingClientRect().top)`);
       if (above > 12) {
@@ -299,8 +316,7 @@ try {
       for (let i = 0; i < 40; i++) {
         const atTop = await chrome.eval(`document.querySelector('#opSheet .sheet').scrollTop <= 1`);
         if (atTop) break;
-        await chrome.send('Input.synthesizeScrollGesture', { x: cx, y: Math.round(h * 0.35),
-          yDistance: Math.round(h * 0.4), gestureSourceType: 'touch', speed: 2400 });
+        await sheetFinger(cx, Math.round(h * 0.35), Math.round(h * 0.4));
       }
       const top = JSON.parse(await chrome.eval(`(function(){
         var s = document.querySelector('#opSheet .sheet');

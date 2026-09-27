@@ -176,7 +176,8 @@ await wait(1500);
 {
   const copied = await js(`(window.__copied||[])[0]||''`);
   ok('COPY puts the real message on the clipboard',
-     /High School Firewood/.test(copied) && /Jeffreyzz/.test(copied), copied.slice(0, 200));
+     /* Mr. + last name is the owner rule (FR1): the first name must NOT be in the greeting. */
+     /High School Firewood/.test(copied) && /Mr\. Followcust/.test(copied) && !/Jeffreyzz/.test(copied), copied.slice(0, 200));
   ok('  the same words the server prepared, not a placeholder',
      /how everything went/i.test(copied) && /come fix it/i.test(copied), copied.slice(0, 200));
   /* CL1.1: the first message is a check on the delivery. The review conversation is separate,
