@@ -64,6 +64,8 @@ const ENTITIES = {
   orders: 'SELECT * FROM orders ORDER BY created_at',
   raw_order_sources: 'SELECT * FROM raw_order_sources ORDER BY imported_at',
   communication_events: 'SELECT * FROM communication_events ORDER BY occurred_at',
+  reorder_opportunities: 'SELECT * FROM reorder_opportunities ORDER BY created_at',
+  contact_consent_events: 'SELECT * FROM contact_consent_events ORDER BY occurred_at',
   routes: 'SELECT * FROM routes ORDER BY route_date',
   route_stops: 'SELECT * FROM route_stops ORDER BY route_id, stop_sequence',
   completion_events: 'SELECT * FROM completion_events ORDER BY server_received_at',

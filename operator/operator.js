@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.96';
+  var OPERATOR_BUILD = 'Operator 5.0H.97';
 
   var state = {
     screen: 'today',
@@ -2113,6 +2113,10 @@
         '<button type="button" class="btn btn--quiet btn--sm addbyhand" data-act="new-order">' +
           '+ Add an order by hand</button>' +
       '</section>' +
+      /* REORDER OPPORTUNITIES (Repeat Revenue 1). Past paid customers who may need more wood,
+         ranked, with the words already written. HSF sends nothing: copy, send from your phone,
+         tap I SENT IT. */
+      '<section class="card" id="reorderCard"><p class="empty">Loading reorder opportunities\u2026</p></section>' +
       '<section class="card"><h2 id="orderListTitle">Orders</h2>' +
         '<div id="orderList"><p class="empty">Loading…</p></div></section>';
 
@@ -2123,6 +2127,87 @@
     });
 
     loadOrders();
+    loadReorders();
+  }
+
+  function loadReorders() {
+    return api('/operator/repeat-revenue').then(function (d) {
+      state.reorders = d.opportunities || [];
+      var box = el('reorderCard');
+      if (!box) return;
+      var m = d.metrics || {};
+      var stats = m.messages_sent
+        ? '<p class="sub">This season: ' + m.messages_sent + ' asked \u00b7 ' + m.replies + ' replied \u00b7 ' +
+            m.reorders + ' reordered \u00b7 $' + esc(m.reorder_revenue_display) +
+            (m.conversion_rate !== null ? ' \u00b7 ' + m.conversion_rate + '% came back' : '') + '</p>'
+        : '';
+      if (!state.reorders.length) {
+        box.innerHTML = '<h2>Reorder opportunities</h2>' +
+          '<p class="empty">None today.' + (d.upcoming && d.upcoming.count
+            ? ' ' + d.upcoming.count + ' past customer' + (d.upcoming.count === 1 ? '' : 's') +
+              ' coming up' + (d.upcoming.next && d.upcoming.next[0] ? ', the first around ' + esc(d.upcoming.next[0].date) : '') + '.'
+            : '') + '</p>' + stats;
+        return;
+      }
+      box.innerHTML = '<h2>Reorder opportunities \u00b7 ' + state.reorders.length + '</h2>' +
+        '<p class="sub">Past customers who may need more wood. HSF sends nothing: copy the text, ' +
+          'send it from your phone, then tap I SENT IT.</p>' + stats +
+        state.reorders.map(function (o) {
+          return '<div class="rowcard" data-rr="' + esc(o.id) + '">' +
+            '<div class="rowcard-top"><strong>' + esc(o.customer_name || 'Customer') + '</strong>' +
+              '<span>' + esc(o.phone || '') + '</span></div>' +
+            (o.why || []).map(function (w) { return '<p class="rowcard-meta">' + esc(w) + '</p>'; }).join('') +
+            (o.draft
+              ? '<p class="rr-draft" id="rrText_' + esc(o.id) + '" style="margin:8px 0;padding:10px;border-radius:8px;background:var(--paper-2,#f4f1ec)">' +
+                  esc(o.draft) + '</p>' +
+                '<div class="rowcard-actions">' +
+                  '<button type="button" class="btn btn--sm btn--primary" data-act="rr-copy" data-id="' + esc(o.id) + '">COPY TEXT</button>' +
+                  '<button type="button" class="btn btn--sm" data-act="rr-sent" data-id="' + esc(o.id) + '">I SENT IT</button>' +
+                '</div>'
+              : '<p class="rowcard-meta"><span class="pill pill--warn">' + esc(o.blocker || 'CUSTOMER LAST NAME NEEDED') + '</span> ' +
+                  'Add their last name on the order to get a text.</p>') +
+            '<div class="rowcard-actions">' +
+              '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-skip" data-id="' + esc(o.id) + '">NOT THIS YEAR</button>' +
+              '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-reply" data-id="' + esc(o.id) + '">THEY REPLIED</button>' +
+              '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-stop" data-id="' + esc(o.id) + '">STOP TEXTING</button>' +
+            '</div></div>';
+        }).join('');
+    }).catch(function (err) {
+      var box = el('reorderCard');
+      if (box) box.innerHTML = '<h2>Reorder opportunities</h2><p class="err">' + esc(err.message) + '</p>';
+    });
+  }
+
+  function reorderAction(id, body, done) {
+    if (state.online === false) { toast('OFFLINE \u2014 nothing was saved.'); return; }
+    body.id = id;
+    return api('/operator/repeat-revenue', { method: 'POST', body: body })
+      .then(function (r) { toast(done || r.note || 'Saved'); loadReorders(); })
+      .catch(function (err) { toast(err.message); });
+  }
+
+  function openReorderReplySheet(id) {
+    openSheet({
+      title: 'What did they say?',
+      subtitle: 'Paste or type their reply. A request to stop is recorded and honored for good.',
+      okLabel: 'SAVE',
+      focus: '#rr_text',
+      body:
+        fieldHtml('rr_text', 'Their reply', '', { textarea: true, rows: 3 }) +
+        selectHtml('rr_answer', 'In short', 'OTHER', [
+          { value: 'YES_ORDER', label: 'Yes, they want wood' },
+          { value: 'NOT_NOW', label: 'Not this season' },
+          { value: 'OTHER', label: 'Something else' }
+        ]),
+      onSave: function () {
+        return api('/operator/repeat-revenue', { method: 'POST', body: {
+          id: id, action: 'REPLY', text: val('rr_text'), answer: val('rr_answer') } })
+          .then(function (r) {
+            toast(r.opted_out ? 'Recorded: they will not be texted again' : 'Reply saved');
+            loadReorders();
+          });
+      }
+    });
   }
 
   function loadOrders() {
@@ -7075,6 +7160,19 @@
         .catch(function (err) { toast(err.message); });
     }
     if (act === 'order-tab') { state.orderTab = id; renderOrders(); return; }
+    if (act === 'rr-copy') {
+      var rrBox = el('rrText_' + id);
+      if (rrBox && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(rrBox.textContent).then(
+          function () { toast('Copied. Send it from your phone, then tap I SENT IT'); },
+          function () { toast('Select the text and copy it yourself'); });
+      } else { toast('Select the text and copy it yourself'); }
+      return;
+    }
+    if (act === 'rr-sent') return reorderAction(id, { action: 'SENT' }, 'Marked sent');
+    if (act === 'rr-skip') return reorderAction(id, { action: 'NOT_THIS_YEAR' }, 'Not this season');
+    if (act === 'rr-stop') return reorderAction(id, { action: 'STOP' }, 'They will not be texted again');
+    if (act === 'rr-reply') return openReorderReplySheet(id);
     if (act === 'add-revenue') return openRevenueSheet();
     if (act === 'past-sale') return openPastSaleSheet();
     if (act === 'add-expense') return openExpenseSheet();
