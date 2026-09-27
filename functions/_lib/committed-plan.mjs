@@ -43,7 +43,7 @@ import { itemsSummary } from './order-items.mjs';
 import { reloadChoicesFor } from './reload-points.mjs';
 import { hhmmToMinutes, minutesToHHMM } from './optimizer/adapter.mjs';
 import { effectiveWindow } from './effective-window.mjs';
-import { trucksByDriver, capacityOf } from './trucks.mjs';
+import { trucksByDriver, planningCapacityOf } from './trucks.mjs';
 
 /** Human words for a package when the order has no itemised summary. */
 function packageWords(pkg, snapshot) {
@@ -482,7 +482,8 @@ export async function repairSignals(db, date, committed) {
         const p = pending(a);
         if (!p.length) continue;
         const truck = dayTruck.get(a.driver_id) || null;
-        const cap = truck ? capacityOf(truck) : null;
+        /* Plannable is approval's question (OS1 review S5): planningCapacityOf, not the raw number. */
+        const cap = truck ? planningCapacityOf(truck) : null;
         const was = approvedBy.get(a.driver_id) || {};
         if (cap === null || cap === undefined) {
           reasons.push({ kind: 'TRUCK_NOT_PLANNABLE', driver_id: a.driver_id,

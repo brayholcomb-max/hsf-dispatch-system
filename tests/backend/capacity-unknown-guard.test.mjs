@@ -133,5 +133,47 @@ const who = { actorType: 'DRIVER', actorId: 'drv_k' };
   eq('an observed capacity is never touched by a bed edit', [w.capacity_evidence, w.capacity_juniors], ['OBSERVED', 2.4]);
 }
 
+console.log('\n== OS1 review S5: one capacity function, and every planning decision asks it ==');
+{
+  const read = (f) => readFileSync(join(ROOT, f), 'utf8');
+  const staffing = read('functions/_lib/staffing-decision.mjs');
+  ok('staffing-decision.mjs has no copy of planningCapacityOf', !/const planningCapacityOf\s*=/.test(staffing) &&
+    !/function planningCapacityOf/.test(staffing));
+  ok('  it imports the one in trucks.mjs', /import \{[^}]*\bplanningCapacityOf\b[^}]*\} from '\.\/trucks\.mjs'/.test(staffing));
+  for (const f of ['functions/_lib/rolling-dispatch.mjs', 'functions/_lib/committed-plan.mjs',
+    'functions/api/operator/suggest-assignments.js', 'functions/api/operator/suggest-reassignment.js']) {
+    const src = read(f);
+    ok(f + ' decides with planningCapacityOf, never the raw capacityOf',
+      /planningCapacityOf\(/.test(src) && !/(^|[^A-Za-z])capacityOf\(/m.test(src));
+  }
+
+  /* UNKNOWN with one recorded load: capacityOf answers 1.3, the planner and approval answer null. */
+  const t = { id: 't_s5', driver_id: 'd_s5', capacity_evidence: 'UNKNOWN', capacity_juniors: 0, observed_lower_je: 1.3 };
+  eq('the raw number and the planning answer differ for this truck', [capacityOf(t), planningCapacityOf(t)], [1.3, null]);
+
+  const { committedPlan, repairSignals } = await import('../../functions/_lib/committed-plan.mjs');
+  const { raw, db } = freshDb();
+  const DATE = '2031-06-07', ts = '2031-06-01T12:00:00.000Z';
+  ins(raw, 'standards_revisions', { id: 'std_s5', rev: 1, active: 1, created_at: ts, created_by: 'test', note: 'fixture',
+    packages_json: JSON.stringify({ JUNIOR: { count: 210, price: 295 } }), dump_discount_bp: 250, driver_hourly_cents: 1600 });
+  ins(raw, 'drivers', { id: 'd_s5', display_name: 'ZZ Sable Wren', active: 1, training_status: 'READY', driver_tier: 1,
+    role: 'DRIVER', created_at: ts, updated_at: ts });
+  ins(raw, 'trucks', { id: 't_s5', driver_id: 'd_s5', name: 't_s5', active: 1, capacity_evidence: 'UNKNOWN', capacity_juniors: 0,
+    observed_lower_je: 1.3, created_at: ts, updated_at: ts });
+  ins(raw, 'orders', { id: 'o_s5', canonical_key: 'ks5', customer_name: 'ZZ Customer S5', phone: '(555) 010-0155',
+    address: '155 Fixture Rd', package: 'JUNIOR', service: 'STACKED', order_status: 'ASSIGNED', requested_date: DATE,
+    time_window: '8:00am-6:00pm', amount_due_cents: 29500, created_at: ts, updated_at: ts });
+  ins(raw, 'routes', { id: 'r_s5', route_date: DATE, driver_id: 'd_s5', status: 'APPROVED', version: 1,
+    approved_truck_id: 't_s5', approved_capacity_je: 1.3, created_at: ts, updated_at: ts });
+  ins(raw, 'route_stops', { id: 'r_s5_s0', route_id: 'r_s5', order_id: 'o_s5', stop_sequence: 1, load_index: 1, load_je: 1.0,
+    planned_arrival_min: 480, planned_departure_min: 535, status: 'PENDING',
+    operational_snapshot_json: JSON.stringify({ name: 'ZZ Customer S5' }), created_at: ts, updated_at: ts });
+  ins(raw, 'driver_availability', { id: 'av_s5', driver_id: 'd_s5', delivery_date: DATE, response: 'YES',
+    requested_start: '07:00', estimated_end: '17:00', end_is_hard: 0, created_at: ts, updated_at: ts });
+  const sig = await repairSignals(db, DATE, await committedPlan(db, DATE));
+  ok('a sent day on that truck reads TRUCK_NOT_PLANNABLE, the same answer approval gives, not a 1.3 truck',
+    sig.reasons.some((r) => r.kind === 'TRUCK_NOT_PLANNABLE' && r.driver_id === 'd_s5'), sig.reasons);
+}
+
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);
 process.exit(failures ? 1 : 0);

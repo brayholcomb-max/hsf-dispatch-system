@@ -413,6 +413,8 @@ export async function loadImpact(db, date, after) {
         return { id: s.order_id, je: je(s.order_id),
           pieces: piecesFor({ items: items.get(s.order_id) || null, package: o.package,
             custom_pieces: o.custom_pieces }, std) };
+      /* Left on capacityOf deliberately (OS1 review S5): this is the impact SHOWN on the card, packed
+         exactly as the approval's own load bands pack it (day-commit.mjs), and it decides nothing. */
       }), capacityOf(truck));
       const was = before.get(String(a.driver_id)) || 0;
       if (packed.loads !== was) drivers.push({ driver_id: a.driver_id, loads_before: was, loads_after: packed.loads });

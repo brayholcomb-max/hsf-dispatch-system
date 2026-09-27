@@ -40,9 +40,10 @@ import { summarize } from './contingency.mjs';
    three lines over two helpers live already owns, so it is stated here rather than dragging a
    module across to carry it: the only capacity a plan may be built from is approval's answer, in
    Juniors, or null. Null means "cannot be planned" — never 0, because 0 is a number and
-   arithmetic carries it into a route. */
-import { capacityOf, readiness } from './trucks.mjs';
-const planningCapacityOf = (truck) => (readiness(truck).ready ? capacityOf(truck) : null);
+   arithmetic carries it into a route.
+   ONE FUNCTION, NOT A COPY (OS1 review S5): it is trucks.mjs's own planningCapacityOf, the one the
+   planner and approval use, so the staffing answer cannot drift from them. */
+import { planningCapacityOf } from './trucks.mjs';
 import { raiseMany, dischargeMany } from './obligations.mjs';
 import { absorptionScenarios, resilienceOption, PREMIUM_CEILING } from './staffing-tightness.mjs';
 
