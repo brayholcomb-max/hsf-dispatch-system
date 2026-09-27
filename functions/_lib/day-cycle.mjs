@@ -115,11 +115,18 @@ function stepsDrivers(f) {
       action: { label: 'OPEN DRIVERS', act: 'outreach-open' } }, { state: 'UNKNOWN' }, { state: 'UNKNOWN' }];
   }
   /* NEVER "ENOUGH" WITH A DELIVERY LEFT OVER. An answer that says enough while its own plan leaves
-     a stop uncovered, or breaks a promise, is not enough. */
-  const uncovered = s.state !== 'REQUIRED' && s.base &&
-    (s.base.keeps_every_promise === false || Number(s.base.deliveries_left_over) > 0);
+     a stop uncovered, or breaks a promise, is not enough.
+     COVERAGE IS THE STORED ANSWER'S (OS1 review S1). When the crew's own base solve missed and a
+     searched plan with nobody added keeps every promise (base_search_miss), the answer is ENOUGH and
+     `base` is the infeasible solve that was superseded: reading it here called a covered day
+     "N DELIVERIES NOT COVERED" while Drivers said ready. The deliveries left over are the answer's
+     `uncovered` list; `base` is only the fallback for a row stored before that list existed. */
+  const leftOver = Array.isArray(s.uncovered) ? s.uncovered.length
+    : (s.base ? Number(s.base.deliveries_left_over) || 0 : 0);
+  const uncovered = s.state !== 'REQUIRED' && !s.base_search_miss &&
+    (leftOver > 0 || !!(s.base && s.base.keeps_every_promise === false));
   if (uncovered) {
-    const left = Number(s.base.deliveries_left_over) || 0;
+    const left = leftOver;
     return [{ state: 'NOW', concern: { code: 'STAFFING_UNCOVERED', count: left || null,
       head: left ? plural(left, 'DELIVERY', 'DELIVERIES') + ' NOT COVERED' : 'STAFFING DOES NOT COVER THE DAY',
       says: 'The drivers confirmed so far cannot deliver every order and keep every promise.' },
@@ -464,6 +471,10 @@ export function staffingFacts(stored, toAsk = []) {
     required_more: num(d.required_more), confirmed: num(d.confirmed),
     base: d.base && typeof d.base === 'object' ? { keeps_every_promise: d.base.keeps_every_promise,
       deliveries_left_over: d.base.deliveries_left_over } : null,
+    /* The answer's own coverage (OS1 review S1): a base-search miss means the searched plan covers
+       the day, and `uncovered` is what the confirmed crew really cannot take. */
+    base_search_miss: d.base_search_miss === true,
+    uncovered: Array.isArray(d.uncovered) ? d.uncovered.slice() : null,
     to_ask: toAsk };
 }
 

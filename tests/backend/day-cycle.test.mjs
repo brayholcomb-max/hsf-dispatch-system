@@ -163,6 +163,24 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
     [left.stage, left.state, left.concern.head, left.done.includes('DRIVERS_NEEDED')], ['DRIVERS_NEEDED', 'NOW', '2 DELIVERIES NOT COVERED', false]);
   const stale = cyc(ready(SAT, { staffing: staffingFacts({ fresh: false, decision: { state: 'ENOUGH', confirmed: 2 } }), routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
   eq('  a stored ENOUGH that is being recalculated is UPDATING', [stale.concern.head, stale.done.includes('DRIVERS_NEEDED')], ['STAFFING UPDATING', false]);
+
+  /* OS1 review S1: ENOUGH after a base-search miss. The crew's own base solve was infeasible, a
+     searched plan with nobody added keeps every promise, and `uncovered` is []. The stored `base`
+     is the superseded infeasible solve; the card must not read it. */
+  const miss = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'ENOUGH', confirmed: 2, required_more: 0,
+    base_search_miss: true, uncovered: [], base: { keeps_every_promise: false, deliveries_left_over: 2 } } }),
+    routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  ok('S1: ENOUGH after a base-search miss is never "N DELIVERIES NOT COVERED"',
+    !/NOT COVERED|DOES NOT COVER/.test(JSON.stringify(miss.concern || {})) && miss.done.includes('DRIVERS_NEEDED'), [miss.stage, miss.concern]);
+  const listed = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'SUGGESTED', confirmed: 2, required_more: 0,
+    uncovered: ['o7'], base: { keeps_every_promise: true, deliveries_left_over: 0 } } }), routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  eq('  coverage is the stored answer\'s own list: one uncovered delivery is named from it',
+    [listed.stage, listed.concern.head], ['DRIVERS_NEEDED', '1 DELIVERY NOT COVERED']);
+  const clean = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'ENOUGH', confirmed: 2, required_more: 0,
+    uncovered: [], base: { keeps_every_promise: true, deliveries_left_over: 0 } } }), routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  ok('  and an ordinary ENOUGH is done', clean.done.includes('DRIVERS_NEEDED'), clean.done);
+  const f = staffingFacts({ fresh: true, decision: { state: 'ENOUGH', base_search_miss: true, uncovered: ['x'] } });
+  eq('  staffingFacts carries base_search_miss and uncovered', [f.base_search_miss, f.uncovered], [true, ['x']]);
 }
 {
   /* THE UPCOMING-DAY SENTINEL, folded in: tomorrow is booked and nobody is set to take it. */
