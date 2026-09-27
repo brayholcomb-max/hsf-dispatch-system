@@ -113,8 +113,10 @@ export function hoursNote({ start, end, end_is_hard: hard }) {
       says: 'Recorded as a hard finish. No route will be built that runs past ' + clockWords(e) + '.' };
   }
   if (e !== null) {
+    /* ST1 (owner rule 2026-09-27): a finish a person gives is an exact bound the planner keeps, with no
+       grace (effective-window.mjs). Said plainly, so he knows what his number does. */
     return { ok: true, usable: true,
-      says: 'Recorded as about when you expect to finish. Running a little over is normal and is not a problem.' };
+      says: 'Recorded as your finish. No route will be built that runs past ' + clockWords(e) + '.' };
   }
   return { ok: true, usable: true, says: null };
 }

@@ -119,12 +119,23 @@ console.log('\n== UPDATE PLAN (?replan=1) actually offers a working fix, not a n
   ok('  something actually moved onto the second driver', helperNow.has(oA) || helperNow.has(oB), pressed.data.plan.assignments);
 }
 
-console.log('\n== an ordinary (non-hard) later estimate does not flag anything ==');
+console.log('\n== a finish a person typed is a bound (owner rule 2026-09-27) ==');
 {
-  /* must_be_done_by: '' explicitly clears the hard flag the prior call set — end_is_hard
-     otherwise carries forward from the existing row when the field is left out entirely. */
+  /* ST1: an end the driver or Bray entered is an exact bound, hard, no grace — ticked or not. */
   await call('/api/operator/availability', { body: { date: DAY, driver_id: driverId,
     response: 'YES', requested_start: '08:00', estimated_end: '09:00', must_be_done_by: '' } });
+  const p = await call('/api/operator/plan?date=' + DAY);
+  const reasons = (p.data.repair && p.data.repair.reasons) || [];
+  ok('a typed 09:00 the sent route runs past IS a DRIVER_HARD_END_EXCEEDED',
+     reasons.some((r) => r.kind === 'DRIVER_HARD_END_EXCEEDED' && r.driver_id === driverId), reasons);
+}
+
+console.log('\n== an estimate HSF recorded (not a bound anybody gave) does not flag anything ==');
+{
+  /* The Saturday "he can work the whole day" answer records the plan's own finish so the question is
+     answered: HSF's estimate, never his limit. must_be_done_by: '' clears the hard flag. */
+  await call('/api/operator/availability', { body: { date: DAY, driver_id: driverId,
+    response: 'YES', estimated_end: '09:00', must_be_done_by: '' } });
   const p = await call('/api/operator/plan?date=' + DAY);
   const reasons = (p.data.repair && p.data.repair.reasons) || [];
   ok('no DRIVER_HARD_END_EXCEEDED for a soft estimate, even one the route also runs past',

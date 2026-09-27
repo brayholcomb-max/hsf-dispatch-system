@@ -42,6 +42,8 @@
 import { itemsSummary } from './order-items.mjs';
 import { reloadChoicesFor } from './reload-points.mjs';
 import { hhmmToMinutes, minutesToHHMM } from './optimizer/adapter.mjs';
+import { effectiveWindow } from './effective-window.mjs';
+import { trucksByDriver, capacityOf } from './trucks.mjs';
 
 /** Human words for a package when the order has no itemised summary. */
 function packageWords(pkg, snapshot) {
@@ -332,9 +334,14 @@ export async function repairSignals(db, date, committed) {
   if (driverIds.length) {
     const marks = driverIds.map(() => '?').join(',');
     const { results = [] } = await db.prepare(
+      `SELECT a.driver_id, a.response, a.requested_start, a.estimated_end, a.end_is_hard, a.end_basis, a.commit_offer_id,
+              o.window_start AS accepted_start, o.window_end AS accepted_end
+         FROM driver_availability a LEFT JOIN driver_outreach o ON o.id = a.commit_offer_id AND o.kind = 'WORK_OFFER'
+        WHERE a.delivery_date = ? AND a.driver_id IN (${marks})`
+    ).bind(date, ...driverIds).all().catch(() => db.prepare(
       `SELECT driver_id, response, estimated_end, end_is_hard FROM driver_availability
-        WHERE delivery_date = ? AND driver_id IN (${marks})`
-    ).bind(date, ...driverIds).all().catch(() => ({ results: [] }));
+        WHERE delivery_date = ? AND driver_id IN (${marks})`).bind(date, ...driverIds).all())
+      .catch(() => ({ results: [] }));
     const said = new Map(results.map((r) => [r.driver_id, r.response]));
     for (const id of driverIds) {
       const r = said.get(id);
@@ -363,9 +370,12 @@ export async function repairSignals(db, date, committed) {
      * with no stated HARD end is not checked: an ordinary estimate is allowed
      * to slip, same as it always has, and only a stated hard limit is a promise
      * this could break. */
+    /* ST1: every limit the planner keeps — a hard tick, an accepted offer (+ grace), an end a person
+       entered (+ grace) — read through the one function that defines them. */
     const endByDriver = new Map(results
-      .filter((r) => r.end_is_hard)
-      .map((r) => [r.driver_id, hhmmToMinutes(r.estimated_end, null)]));
+      .map((r) => [r.driver_id, effectiveWindow(r)])
+      .filter(([, w]) => w.end_is_hard && w.end_min !== null)
+      .map(([id, w]) => [id, w.end_min]));
     if (endByDriver.size) {
       for (const a of committed.assignments) {
         const hardEnd = endByDriver.get(a.driver_id);
@@ -384,6 +394,117 @@ export async function repairSignals(db, date, committed) {
             ' hard end recorded for this day',
           who: [a.driver_name || a.driver_id]
         });
+      }
+    }
+  }
+
+  /* EVERY OTHER FEASIBILITY-CHANGING TRUTH (ST1, owner rule 2026-09-27). A sent route is never
+     silently mutated; what it does is stop reading as fine. Each of these marks the day as needing a
+     repair, which is worked out and put in front of Lyle to review — and a stop already started or
+     finished is never touched by that repair (repair-plan / rolling-dispatch protect them). */
+  if (driverIds.length) {
+    const pending = (a) => (a.stops || []).filter((s) => String(s.status || '').toUpperCase() === 'PENDING');
+    const clockMin = (t) => { const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(String(t || '').trim());
+      return m ? (Number(m[1]) % 12 + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + Number(m[2]) : null; };
+
+    /* A LATER START than the route was built around: his own hours, or the shift he accepted. */
+    const marks = driverIds.map(() => '?').join(',');
+    const { results: avRows = [] } = await db.prepare(
+      `SELECT a.driver_id, a.requested_start, a.estimated_end, a.end_is_hard, a.end_basis, a.commit_offer_id,
+              o.window_start AS accepted_start, o.window_end AS accepted_end
+         FROM driver_availability a LEFT JOIN driver_outreach o ON o.id = a.commit_offer_id AND o.kind = 'WORK_OFFER'
+        WHERE a.delivery_date = ? AND a.driver_id IN (${marks}) AND a.response = 'YES'`
+    ).bind(date, ...driverIds).all().catch(() => ({ results: [] }));
+    const winBy = new Map(avRows.map((r) => [r.driver_id, effectiveWindow(r)]));
+    for (const a of committed.assignments) {
+      const w = winBy.get(a.driver_id);
+      const p = pending(a);
+      if (!w || w.start_min === null || p.length !== (a.stops || []).length || !p.length) continue;  // started: not a start question
+      const barn = clockMin(a.starts_at_barn);
+      const firstArrival = Number.isFinite(p[0].planned_arrival_min) ? p[0].planned_arrival_min : null;
+      const routeStart = barn !== null ? barn : firstArrival;
+      if (routeStart !== null && routeStart < w.start_min) {
+        reasons.push({ kind: 'DRIVER_START_LATER', driver_id: a.driver_id,
+          what: (a.driver_name || 'A driver') + ' now starts at ' + w.start + ', after his sent route begins',
+          who: [a.driver_name || a.driver_id] });
+      }
+    }
+
+    /* AN OWNER'S PIN THE SENT ROUTE DOES NOT KEEP: a stop assigned to a driver the route does not give
+       it to, or a place in his day the route does not keep. */
+    const { results: pins = [] } = await db.prepare(
+      `SELECT order_id, kind, target_driver_id, seq_rank FROM route_order_pins
+        WHERE delivery_date = ? AND removed_at IS NULL`).bind(date).all().catch(() => ({ results: [] }));
+    const where = new Map();
+    for (const a of committed.assignments) {
+      (a.stops || []).forEach((st, i) => where.set(st.order_id, { driver_id: a.driver_id, name: a.driver_name, i, status: st.status,
+        customer: st.customer_name }));
+    }
+    for (const pin of pins) {
+      const w = where.get(pin.order_id);
+      if (!w || String(w.status || '').toUpperCase() !== 'PENDING') continue;
+      if (pin.target_driver_id && pin.target_driver_id !== w.driver_id) {
+        reasons.push({ kind: 'PIN_NOT_KEPT', order_id: pin.order_id,
+          what: (w.customer || 'A customer') + ' is pinned to another driver, and the sent route has them with ' + (w.name || 'someone else'),
+          who: [w.customer || pin.order_id] });
+      }
+    }
+    const ranked = new Map();
+    for (const pin of pins) {
+      const w = where.get(pin.order_id);
+      if (!w || pin.seq_rank === null || pin.seq_rank === undefined) continue;
+      if (pin.target_driver_id && pin.target_driver_id !== w.driver_id) continue;
+      if (!ranked.has(w.driver_id)) ranked.set(w.driver_id, []);
+      ranked.get(w.driver_id).push({ rank: Number(pin.seq_rank), i: w.i, order_id: pin.order_id, customer: w.customer, name: w.name });
+    }
+    for (const list of ranked.values()) {
+      const byRank = list.slice().sort((x, y) => x.rank - y.rank);
+      for (let k = 1; k < byRank.length; k++) {
+        if (byRank[k].i < byRank[k - 1].i) {
+          reasons.push({ kind: 'PIN_NOT_KEPT', order_id: byRank[k].order_id,
+            what: (byRank[k].name || 'A driver') + '’s sent route does not keep the order the owner pinned',
+            who: [byRank[k].customer || byRank[k].order_id] });
+          break;
+        }
+      }
+    }
+
+    /* THE TRUCK: a different truck chosen for the day, or a capacity on record that no longer carries
+       the loads the route was built with. (A truck refusing a load at the barn is its own field event,
+       CAPACITY_MISS; this is the record changing.) */
+    const { results: approvedTrucks = [] } = await db.prepare(
+      `SELECT driver_id, approved_truck_id, approved_capacity_je FROM routes
+        WHERE route_date = ? AND status = 'APPROVED'`).bind(date).all().catch(() => ({ results: [] }));
+    const approvedBy = new Map(approvedTrucks.map((r) => [r.driver_id, r]));
+    const dayTruck = await trucksByDriver(db, { date }).catch(() => null);
+    if (dayTruck) {
+      for (const a of committed.assignments) {
+        const p = pending(a);
+        if (!p.length) continue;
+        const truck = dayTruck.get(a.driver_id) || null;
+        const cap = truck ? capacityOf(truck) : null;
+        const was = approvedBy.get(a.driver_id) || {};
+        if (cap === null || cap === undefined) {
+          reasons.push({ kind: 'TRUCK_NOT_PLANNABLE', driver_id: a.driver_id,
+            what: (a.driver_name || 'A driver') + '’s truck for this day has no size HSF can plan with',
+            who: [a.driver_name || a.driver_id] });
+          continue;
+        }
+        if (was.approved_truck_id && truck && truck.id && was.approved_truck_id !== truck.id) {
+          reasons.push({ kind: 'TRUCK_CHANGED', driver_id: a.driver_id,
+            what: (a.driver_name || 'A driver') + ' is now down for a different truck than his sent route was built for',
+            who: [a.driver_name || a.driver_id] });
+          continue;
+        }
+        const loads = new Map();
+        for (const st of p) loads.set(st.load_index, (loads.get(st.load_index) || 0) + (Number(st.junior_equivalent) || 0));
+        const biggest = Math.max(0, ...loads.values());
+        if (biggest > cap + 1e-6) {
+          reasons.push({ kind: 'TRUCK_CANNOT_CARRY', driver_id: a.driver_id,
+            what: (a.driver_name || 'A driver') + '’s truck is now recorded at ' + (Math.round(cap * 100) / 100) +
+              ' Juniors, and a sent load is ' + (Math.round(biggest * 100) / 100),
+            who: [a.driver_name || a.driver_id] });
+        }
       }
     }
   }

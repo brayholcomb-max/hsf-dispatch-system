@@ -1,0 +1,16 @@
+-- ST1 (OS1, 2026-09-27) — WHO GAVE THIS FINISH TIME.
+--
+-- The owner's rule: a finish time a person ENTERED for a driver (the driver on his phone, or Bray
+-- on the availability sheet) is a limit the planner keeps, with 15 minutes of grace. A finish time
+-- HSF wrote itself is not: the group round writes its own proposed 08:00–15:00 onto every PENDING
+-- row, and the Saturday "can he work the whole day?" answer records the plan's own finish. On a YES
+-- those three rows are byte-for-byte identical, and who wrote the time is not recoverable later
+-- from any other column — so it is recorded when it is written.
+--
+--   STATED  a person entered this end for this driver (typed, ticked, or an alternate window he accepted)
+--   NULL    anything else: HSF's round template, the "whole day" answer, and every row written before
+--           this migration. NULL keeps today's behaviour exactly: the end is an estimate.
+--
+-- Additive and nullable. Nothing is backfilled: an old row's end stays an estimate until a person
+-- enters it again. No existing value is changed.
+ALTER TABLE driver_availability ADD COLUMN end_basis TEXT;

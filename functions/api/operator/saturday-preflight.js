@@ -14,7 +14,8 @@
 import { handler, ok, badRequest, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { planDay } from '../../_lib/day-inputs.mjs';
-import { preflightFrom } from '../../_lib/saturday-preflight.mjs';
+import { preflightFrom, staffingCheck } from '../../_lib/saturday-preflight.mjs';
+import { storedStaffing, refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
 import { phonesNotReady } from '../../_lib/phone-readiness.mjs';
 import { businessToday, tomorrowOf } from '../../_lib/business-date.mjs';
 import { customerMessagesDue } from '../../_lib/messages.mjs';
@@ -44,9 +45,12 @@ export const onRequestGet = handler(async (context) => {
         AND archived_at IS NULL AND pre_cutover = 0
         AND order_status NOT IN ('CANCELED', 'VOID')`).bind(date).first();
 
+  /* With what the planner binds on (ST1): the start, who gave the end, and the accepted offer's window. */
   const avail = await db.prepare(
-    `SELECT driver_id, response, estimated_end, end_is_hard
-       FROM driver_availability WHERE delivery_date = ?`).bind(date).all();
+    `SELECT a.driver_id, a.response, a.requested_start, a.estimated_end, a.end_is_hard, a.end_basis, a.commit_offer_id,
+            o.window_start AS accepted_start, o.window_end AS accepted_end
+       FROM driver_availability a LEFT JOIN driver_outreach o ON o.id = a.commit_offer_id AND o.kind = 'WORK_OFFER'
+      WHERE a.delivery_date = ?`).bind(date).all();
   const rows = (avail && avail.results) || [];
 
   const routes = await db.prepare(
@@ -104,7 +108,20 @@ export const onRequestGet = handler(async (context) => {
     textsNeedDecision = forDay.filter((m) => m.needs_review).length;
   } catch { textsOwed = null; textsNeedDecision = null; }
 
+  /* ONE STAFFING ANSWER (ST1): read, never re-derived. Out of date → it is worked out again in the
+     background and the card says UPDATING; disagreeing with this plan → flagged and worked out again
+     (at most every ten minutes, so a lasting disagreement cannot turn every load into a solve). */
+  let staffing = null;
+  try { staffing = await storedStaffing(db, date); } catch { staffing = null; }
+  try {
+    const chk = staffingCheck(staffing, plan, date);
+    const age = staffing && staffing.computed_at ? Date.now() - Date.parse(staffing.computed_at) : Infinity;
+    if (!staffing || !staffing.fresh) refreshStaffingInBackground(context, db, { include: [date] });
+    else if (chk.diverged && !(age < 10 * 60 * 1000)) refreshStaffingInBackground(context, db, { include: [date], force: [date] });
+  } catch { /* the card is still correct without it */ }
+
   const preflight = preflightFrom({
+    staffing,
     date,
     orders: Number((counts && counts.n) || 0),
     sales: Number((counts && counts.sales) || 0),

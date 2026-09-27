@@ -302,8 +302,9 @@ console.log('\n== 31-33. the small readers ==');
   eq('31. a blank time is "he said nothing", not an error', readTime(''), { ok: true, value: null });
   eq('    and a real time is normalised', readTime('9:05').value, '09:05');
   ok('32. an unreadable time is an error, never a silent null', readTime('nineish').ok === false);
-  ok('33. an ordinary finish is described as an estimate, so a small overrun is not a broken promise',
-    /normal and is not a problem/i.test(hoursNote({ start: '08:00', end: '15:00' }).says || ''),
+  /* ST1 (owner rule 2026-09-27): a finish a person gives is an exact bound, no grace — and the words say so. */
+  ok('33. a finish he gives is a bound the planner keeps, said plainly',
+    /No route will be built that runs past 3:00 PM/.test(hoursNote({ start: '08:00', end: '15:00' }).says || ''),
     hoursNote({ start: '08:00', end: '15:00' }).says);
 }
 

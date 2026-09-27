@@ -118,7 +118,7 @@ console.log('\n== 14. repeated refresh → one outreach card, not many ==');
   for (let i = 0; i < 10; i++) await syncOutreachObligations(db, DAY, { today: TODAY });
   const cards = raw.prepare(`SELECT * FROM operator_obligations WHERE type = 'DRIVER_OUTREACH' AND completed_at IS NULL`).all();
   eq('one DRIVER_OUTREACH card after ten refreshes', cards.length, 1);
-  ok('  and it is Bray’s, not Lyle’s (G)', ownerOf({ type: 'OBLIGATION_DRIVER_OUTREACH' }).owner === 'BRAY' &&
+  ok('  and it is Lyle’s, like the staffing card it comes from (G, owner decision 2026-09-27)', ownerOf({ type: 'OBLIGATION_DRIVER_OUTREACH' }).owner === 'OPERATOR' &&
      ownerOf({ type: 'OBLIGATION_DAY_STAFFING' }).owner === 'OPERATOR');
 
   console.log('\n== 8. the work offer accepted → WORK CONFIRMED, on THAT shift ==');

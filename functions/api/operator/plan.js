@@ -589,7 +589,10 @@ export const onRequestGet = handler(async (context) => {
         if (!startedCount) {
           const committedForSignal = await committedPlan(db, date).catch(() => null);
           const signals = committedForSignal ? await repairSignals(db, date, committedForSignal) : { needed: false };
-          if (signals.needed && signals.reasons.some((r) => r.kind === 'DRIVER_HARD_END_EXCEEDED')) {
+          /* ST1: every driver-side truth ROLLING cannot see — hours, a pin, the truck — goes to the whole-day repair. */
+          const DRIVER_SIDE = ['DRIVER_HARD_END_EXCEEDED', 'DRIVER_START_LATER', 'PIN_NOT_KEPT',
+            'TRUCK_NOT_PLANNABLE', 'TRUCK_CHANGED', 'TRUCK_CANNOT_CARRY'];
+          if (signals.needed && signals.reasons.some((r) => DRIVER_SIDE.includes(r.kind))) {
             repaired = await repairPlan(db, context.env, date).catch(() => null) || repaired;
             repairKind = repaired ? 'BARN_START' : repairKind;
           }

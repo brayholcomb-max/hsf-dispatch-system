@@ -121,6 +121,10 @@ export interface DaySchedule {
 }
 
 const MAX_ARRIVAL_ITERATIONS = 4;
+/* The loading-order rescue (see scheduleDay): only a timing violation can be fixed by loading in a
+   different order, and only a small barn is worth trying every order for on the hot path. */
+const MAX_RESCUE_BARN_TRUCKS = 3;
+const RESCUABLE_BY_ORDER = new Set(["DRIVER_END", "HARD_WINDOW", "MAX_HOURS"]);
 
 export function scheduleDay(sol: Solution, input: OptInput, detail = true): DaySchedule {
   const a = input.assumptions;
@@ -161,7 +165,34 @@ export function scheduleDay(sol: Solution, input: OptInput, detail = true): DayS
   const useStaggered =
     staggered.feasible && saving >= a.staggerSavingsThresholdMinutes && differences.length > 0;
 
-  const chosen = useStaggered ? staggered : common;
+  let chosen = useStaggered ? staggered : common;
+
+  /* A LOADING ORDER IS NOT A REASON TO REFUSE A DAY (ST1, 2026-09-27).
+
+     The hot path loads trucks in the heuristic order (earliest deadline first). On 9/26 that put
+     Conrad's 9–12 Junior first; Lowell — at the barn from 6:00 with a hard 12:40 finish — loaded
+     after him and his route ran to 12:45. So the one plan that carried Conrad's two Juniors in ONE
+     load was judged infeasible, and the search split them into two trips (a reload and 70 extra
+     minutes) just to shorten the morning barn session. The exhaustive order search below only ever
+     IMPROVED a day that was already feasible, so it never saw this.
+
+     When the heuristic morning breaks the day and the barn holds a few trucks, the other loading
+     orders are tried (pooled, the crew's usual way), each with the same arrival iteration, and the
+     cheapest feasible morning is kept. Bounded: at most 3 trucks (5 alternative orders); a day that
+     no order can save is refused exactly as before. */
+  const barnTrucks = active.filter((d) => d.firstLoadAtBarn).map((d) => d.driverIndex);
+  if (!chosen.feasible && barnTrucks.length >= 2 && barnTrucks.length <= MAX_RESCUE_BARN_TRUCKS &&
+      chosen.violations.every((v) => RESCUABLE_BY_ORDER.has(v.kind))) {
+    const heuristic = chosen.barnOrder.join(',');
+    let rescued: ArrivalSolution | null = null;
+    for (const order of permutations(barnTrucks)) {
+      if (order.join(',') === heuristic) continue;
+      const candidate = solveArrivals(active, input, "common", { order, strategy: "POOLED" });
+      if (!candidate.feasible) continue;
+      if (!rescued || totalPaid(candidate.drivers) < totalPaid(rescued.drivers) - 1e-6) rescued = candidate;
+    }
+    if (rescued) chosen = rescued;
+  }
 
   // A staggered plan that is feasible and meaningfully better, but not adopted,
   // is still worth telling the operator about.
@@ -336,6 +367,7 @@ function solveArrivals(
   active: ActiveDriver[],
   input: OptInput,
   policy: "common" | "staggered",
+  barnPlan?: { order: number[]; strategy: LoadingStrategy },
 ): ArrivalSolution {
   const a = input.assumptions;
 
@@ -350,7 +382,7 @@ function solveArrivals(
   let best: ArrivalSolution | null = null;
 
   for (let iteration = 0; iteration < MAX_ARRIVAL_ITERATIONS; iteration++) {
-    const result = runDay(active, input, arrivals);
+    const result = runDay(active, input, arrivals, barnPlan);
     if (!best || (result.feasible && totalPaid(result.drivers) < totalPaid(best.drivers))) {
       best = result;
     }
@@ -391,7 +423,7 @@ function solveArrivals(
     if (!changed) break;
   }
 
-  const final = runDay(active, input, arrivals);
+  const final = runDay(active, input, arrivals, barnPlan);
   if (best && best.feasible && !final.feasible) return best;
   if (best && best.feasible && totalPaid(best.drivers) < totalPaid(final.drivers)) return best;
   return final;

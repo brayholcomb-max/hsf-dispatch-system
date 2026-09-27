@@ -122,6 +122,17 @@ export function pinExtrasFrom(suggested, pins) {
     rows.sort((x, y) => (Number(x.seq_rank) || 0) - (Number(y.seq_rank) || 0));
     sequencePins.push({ driverId, orderIds: rows.map((r) => r.order_id) });
   }
+  /* ONE SET OF DECISIONS, ONE ORDER (ST1, OS1 B5.1). Pins arrive in the order Lyle happened to make
+     them (created_at), and the solver used to place them in that order — so the same five decisions
+     made in a different order could give a different plan, or a refusal. "Who delivers it" and "the
+     order of his day" are sets: they are handed over in one canonical order (driver, then delivery),
+     whatever order they were made in. FIRST pins keep their own order, because which of two
+     conflicting FIRST pins stands is decided by which came first. */
+  const byStr = (a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0);
+  driverPins.sort((x, y) => byStr(x.driverId, y.driverId) || byStr(x.orderId, y.orderId));
+  sequencePins.sort((x, y) => byStr(x.driverId, y.driverId));
+  firstPins.sort((x, y) => byStr(x.orderId, y.orderId));
+  seed.sort((x, y) => byStr(x.driverId, y.driverId));
   return { seed, firstPins, driverPins, sequencePins, conflicts, unplaced };
 }
 
@@ -399,7 +410,22 @@ export function planWithPins({ build, recommend, pins, suggested: given }) {
   }
   const decidedInput = build({ seed: extras.seed, firstPins: extras.firstPins,
     driverPins: extras.driverPins, sequencePins: extras.sequencePins });
-  const pinnedPlan = recommend(decidedInput);
+  let pinnedPlan = recommend(decidedInput);
+  /* ONE RETRY BEFORE A REFUSAL (ST1, OS1 B5.4). A decided day the search could not make work is
+     solved once more from a different starting point before Lyle is told his decision cannot be
+     kept. At most one extra solve, and only on the way to a refusal. */
+  {
+    const firstTry = pinIsSafe(suggested, pinnedPlan);
+    const kept = decisionsKept(pinnedPlan, extras, decidedInput && Array.isArray(decidedInput.drivers)
+      ? new Set(decidedInput.drivers.map((d) => d.driverId)) : null);
+    if ((!firstTry.safe || !kept.kept) && decidedInput && decidedInput.assumptions) {
+      const again = recommend({ ...decidedInput, assumptions: { ...decidedInput.assumptions,
+        optimizerSeed: (Number(decidedInput.assumptions.optimizerSeed) || 0) + 104729 } });
+      const againSafe = pinIsSafe(suggested, again);
+      const againKept = decisionsKept(again, extras, new Set(decidedInput.drivers.map((d) => d.driverId)));
+      if (againSafe.safe && againKept.kept) pinnedPlan = again;
+    }
+  }
   const drivingIds = decidedInput && Array.isArray(decidedInput.drivers)
     ? new Set(decidedInput.drivers.map((d) => d.driverId)) : null;
   const decided = [...new Set([

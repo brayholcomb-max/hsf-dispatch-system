@@ -102,10 +102,11 @@ const AREA_BY_TYPE = {
   DRIVER_DROPPED_OUT: AREAS.OPERATIONS,
   /* A CUSTOMER'S PROMISE AT RISK ON THE DAY (OCP1). The customer and the day are Lyle's. */
   PROMISE_AT_RISK: AREAS.OPERATIONS,
-  /* DRIVER OUTREACH IS BRAY'S (DO1, owner policy): he texts drivers, records what they said, and
-     decides when a confirmed driver's shift changes or work has to be given back. Lyle sees the
-     day's staffing answer on his own card, never a text he is expected to send. */
-  OBLIGATION_DRIVER_OUTREACH: AREAS.FINANCIAL_BACK_OFFICE,
+  /* ASKING DRIVERS IS LYLE'S (owner decision, OS1 2026-09-27; was Bray's under DO1): the driver
+     stages of the day are operations, so the outreach card — who to ask, the words, the answers —
+     sits on Lyle's TODAY beside the staffing answer it comes from. A confirmed driver's shift
+     changing is still Bray's to follow up (below). */
+  OBLIGATION_DRIVER_OUTREACH: AREAS.OPERATIONS,
   OBLIGATION_DRIVER_SHIFT_CHANGED: AREAS.FINANCIAL_BACK_OFFICE,
   OBLIGATION_DRIVER_COMMITMENT_CHANGED: AREAS.FINANCIAL_BACK_OFFICE,
   DRIVER_NOT_TRAINED: AREAS.OPERATIONS,

@@ -12,6 +12,8 @@ import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mj
 import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
+import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 import { DRIVES_SQL_BARE } from '../../_lib/roles.mjs';
 import {
   validateProfile, writeProfileStatements, profileView, readiness,
@@ -168,6 +170,14 @@ export const onRequestPost = handler(async (context) => {
   /* STAFFING FOLLOWS THE DAY (CR1): recomputed in the background only if what it
      depends on changed. See staffing-refresh.mjs. */
   eventsInBackground(context, db, { after: refreshStaffingInBackground(context, db) });
+  /* A TRUCK'S RECORDED SIZE IS WHAT SENT LOADS WERE BUILT ON (ST1). Every upcoming sent day this
+     driver is on is checked for a repair in the background; any change waits for Lyle's review. */
+  try {
+    const { results: sentDays = [] } = await db.prepare(
+      `SELECT DISTINCT route_date AS d FROM routes WHERE driver_id = ? AND status = 'APPROVED' AND route_date >= ?
+        ORDER BY route_date LIMIT 3`).bind(driverId, businessToday()).all();
+    for (const r of sentDays) await repairInBackground(context, r.d, 'TRUCK_CHANGED', driverId);
+  } catch { /* the truck edit itself stands */ }
   return ok({ truck_id: built.truckId, profile: profileView(saved),
     readiness: readiness(saved) });
 });

@@ -157,8 +157,8 @@ export const onRequestPost = handler(async (context) => {
         `INSERT INTO driver_availability
            (id, driver_id, delivery_date, requested_start, estimated_end, end_is_hard,
             response, responded_at,
-            source, note, alt_start, alt_end, alt_status, alt_proposed_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            source, note, alt_start, alt_end, alt_status, alt_proposed_at, end_basis, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(newId('avl'), driverId, date,
         fields.requested_start || null, fields.estimated_end || null,
         /* 5.0H.75: the column has existed since 0038 and the optimizer has
@@ -168,7 +168,8 @@ export const onRequestPost = handler(async (context) => {
         fields.response || 'PENDING', fields.responded_at || null,
         fields.source || 'GROUP_CHAT', fields.note || null,
         fields.alt_start || null, fields.alt_end || null,
-        fields.alt_status || null, fields.alt_proposed_at || null, ts, ts).run();
+        fields.alt_status || null, fields.alt_proposed_at || null,
+        fields.estimated_end ? (fields.end_basis || null) : null, ts, ts).run();
       return;
     }
     const merged = {
@@ -187,19 +188,24 @@ export const onRequestPost = handler(async (context) => {
       alt_start: fields.alt_start !== undefined ? fields.alt_start : existing.alt_start,
       alt_end: fields.alt_end !== undefined ? fields.alt_end : existing.alt_end,
       alt_status: fields.alt_status !== undefined ? fields.alt_status : existing.alt_status,
-      alt_proposed_at: fields.alt_proposed_at !== undefined ? fields.alt_proposed_at : existing.alt_proposed_at
+      alt_proposed_at: fields.alt_proposed_at !== undefined ? fields.alt_proposed_at : existing.alt_proposed_at,
+      /* WHO GAVE THE FINISH (ST1, 0079). Follows the end: a write that sets an end says whose it is;
+         a write that does not touch the end leaves both alone; no end, no basis. */
+      end_basis: fields.estimated_end !== undefined
+        ? (fields.estimated_end ? (fields.end_basis || null) : null)
+        : (existing.estimated_end ? (existing.end_basis || null) : null)
     };
     await db.prepare(
       `UPDATE driver_availability
           SET requested_start = ?, estimated_end = ?, end_is_hard = ?, response = ?,
               responded_at = ?,
               source = ?, note = ?, alt_start = ?, alt_end = ?, alt_status = ?,
-              alt_proposed_at = ?, updated_at = ?
+              alt_proposed_at = ?, end_basis = ?, updated_at = ?
         WHERE id = ?`
     ).bind(merged.requested_start, merged.estimated_end, merged.end_is_hard,
       merged.response, merged.responded_at,
       merged.source, merged.note, merged.alt_start, merged.alt_end, merged.alt_status,
-      merged.alt_proposed_at, ts, existing.id).run();
+      merged.alt_proposed_at, merged.end_basis, ts, existing.id).run();
   }
 
   /* RECORDING WHO HAS BEEN ASKED. This sends nothing.
@@ -276,6 +282,8 @@ export const onRequestPost = handler(async (context) => {
       await upsert(d.id, {
         requested_start: body.requested_start || '08:00',
         estimated_end: body.estimated_end || '15:00',
+        /* HSF's proposed day for the group message — never the driver's statement (ST1). */
+        end_basis: null,
         response: 'PENDING', source: body.source || 'GROUP_CHAT'
       });
       changed++;
@@ -314,6 +322,8 @@ export const onRequestPost = handler(async (context) => {
     /* Acceptance moves the real window; it is only ever recorded on a real yes. */
     await upsert(driverId, {
       requested_start: existing.alt_start, estimated_end: existing.alt_end,
+      /* A window he was offered and said yes to is his stated window (ST1). */
+      end_basis: 'STATED',
       response: 'YES', responded_at: ts, alt_status: 'ACCEPTED'
     });
 
@@ -387,9 +397,17 @@ export const onRequestPost = handler(async (context) => {
     mustBeDoneBy = t || null;
   }
 
+  /* WHO GAVE THIS FINISH (ST1). A time Bray typed or ticked for this driver is STATED, and the planner
+     keeps it (with 15 minutes' grace unless it is a hard tick). "He can work the whole day" records the
+     plan's own finish so the question is answered — that is HSF's estimate, never his limit. The whole-
+     day answer is the one caller that sends an end with no start field and no deadline. */
+  const wholeDay = !!body.whole_day ||
+    (body.requested_start === undefined && body.must_be_done_by === '' && !!body.estimated_end);
+  const endBasis = (mustBeDoneBy || (body.estimated_end && !wholeDay)) ? 'STATED' : null;
   await upsert(driverId, {
     response,
     responded_at: response === 'PENDING' ? null : ts,
+    end_basis: endBasis,
     requested_start: body.requested_start,
     /* A hard finish IS the end time for planning purposes. There is one field
        for when the day ends and one flag for whether it may slip. */
