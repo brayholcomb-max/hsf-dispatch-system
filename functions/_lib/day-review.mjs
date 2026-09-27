@@ -30,7 +30,7 @@
 import { moneyByDriver } from './money-by-driver.mjs';
 import { dayMoney } from './day-money.mjs';
 import { businessToday, addDays } from './business-date.mjs';
-import { nowIso, audit } from './db.mjs';
+import { nowIso, newId, audit } from './db.mjs';
 
 /* DELIBERATELY NOT IMPORTING FROM obligations.mjs. That module imports THIS one to derive the
    DAY_REVIEW obligation, and a cycle between the two would make the load order of a Worker
@@ -404,7 +404,7 @@ export async function dayReview(db, date) {
    resurrect a day somebody has already closed — a day whose obligation is completed is filtered
    out of `daysNeedingReview` before anything is raised.
    --------------------------------------------------------------------------- */
-export async function confirmSettlement(db, date, { by = 'operator', note = null } = {}) {
+export async function confirmSettlement(db, date, { by = 'operator', note = null, closingWith = null } = {}) {
   const existing = await daySettlement(db, date);
   if (existing) {
     return { settled: true, already: true, settled_at: existing.completed_at,
@@ -417,11 +417,24 @@ export async function confirmSettlement(db, date, { by = 'operator', note = null
       WHERE type = 'DAY_REVIEW' AND entity_type = 'delivery_date' AND entity_id = ?
         AND completed_at IS NULL`
   ).bind(ts, by, 'DAY_SETTLED:' + ts, date).run();
-  const changed = (res.meta && res.meta.changes) || 0;
+  let changed = (res.meta && res.meta.changes) || 0;
+  /* A CONFIRM IS NEVER LOST (OS1). The settlement is the completed DAY_REVIEW row, and that row
+     only exists once a TODAY load has derived it. A confirm that arrived first used to update
+     nothing and still answer "settled", so the day came straight back as owed a review. It now
+     writes the completed row itself; the partial unique index only covers OPEN rows, so this can
+     never collide with one. */
+  if (!changed) {
+    await db.prepare(
+      `INSERT INTO operator_obligations (id, type, entity_type, entity_id, urgency, summary,
+         created_at, completed_at, completed_by, evidence_ref)
+       VALUES (?, 'DAY_REVIEW', 'delivery_date', ?, 'HIGH', ?, ?, ?, ?, ?)`
+    ).bind(newId('obl'), date, 'Day settled ' + date, ts, ts, by, 'DAY_SETTLED:' + ts).run();
+    changed = 1;
+  }
   await audit(db, {
     actorType: 'OPERATOR', actorId: by, action: 'DAY_SETTLEMENT_CONFIRMED',
     entityType: 'delivery_date', entityId: date,
-    after: { settled: true, note: note || null }
+    after: { settled: true, note: note || null, closing_with: closingWith || null }
   });
   return { settled: true, already: false, obligations_closed: changed, settled_at: ts };
 }

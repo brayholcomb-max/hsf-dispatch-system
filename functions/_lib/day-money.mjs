@@ -204,11 +204,27 @@ export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: gi
        LEFT JOIN drivers d ON d.id = b.driver_id
       WHERE b.status = 'EARNED'`
   ).all();
+  /* WHO STILL OWES, BY NAME (OS1 closeout). A day may close with a customer balance still owed,
+     and when it does the confirm names them; the same predicate as `customer_owes` above. */
+  const owingP = db.prepare(
+    `SELECT o.id AS order_id, o.customer_name, ${EXPECTED} AS cents
+       FROM route_stops s
+       JOIN routes r ON r.id = s.route_id
+       JOIN orders o ON o.id = s.order_id
+       LEFT JOIN payment_status p ON p.route_stop_id = s.id
+      WHERE r.route_date = ? AND r.status != 'CANCELED' AND s.status = 'COMPLETE'
+        AND COALESCE(r.data_mode, 'PRODUCTION') = ?
+        AND o.archived_at IS NULL AND o.pre_cutover = 0
+        AND o.order_status NOT IN ('CANCELED', 'VOID')
+        AND ${EXPECTED} > 0
+        AND NOT ${GOT} AND NOT ${WRITTEN_OFF} AND ${NOTHING_RECORDED}
+      ORDER BY o.customer_name`
+  ).bind(date, dataMode).all();
   const rateP = driverHourlyCents(db);
   const byDriverP = givenByDriver ? Promise.resolve(givenByDriver) : moneyByDriver(db, date).catch(() => null);
 
-  const [open, custody, pay, expenses, bonuses, rate, byDriver] = await Promise.all([
-    openP, custodyP, payP, expensesP, bonusP, rateP, byDriverP
+  const [open, custody, pay, expenses, bonuses, rate, byDriver, owing] = await Promise.all([
+    openP, custodyP, payP, expensesP, bonusP, rateP, byDriverP, owingP.catch(() => ({ results: [] }))
   ]);
 
   const custodyRows = (custody && custody.results) || [];
@@ -326,6 +342,8 @@ export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: gi
       basis: 'Money that actually arrived, less the costs HSF can prove. Not profit: ' +
         'fuel, wood and wear are not recorded anywhere.'
     },
+    closeout: closeoutFrom({ date, open, drivers, toDepositCents,
+      owing: (owing && owing.results) || [] }),
     words: {
       open: openMoneyWords(open),
       /* The screen prints unknown deliveries on their own line, so the sentence beside "HSF
@@ -499,4 +517,81 @@ export function payText(line, { date, sender = 'BRAY' } = {}) {
   }
   parts.push('Thanks! ' + (customerFacingSenderName(sender) || 'High School Firewood'));
   return parts.join(' ');
+}
+
+/* ------------------------------------------------------------------ THE BUSINESS CLOSEOUT (OS1)
+ *
+ * The owner's end of a day, in the order he closes it:
+ *
+ *   MONEY BACK    no cash still with a driver, no electronic payment unchecked, and no delivery
+ *                 where nobody reported what the customer paid. Two things deliberately do NOT
+ *                 block it (owner decisions): cash in the house that is not banked yet (it is
+ *                 shown, it is Bray's deposit), and a customer who still owes (named, and the day
+ *                 may close with it).
+ *   DRIVERS PAID  every driver on an approved route has a pay record marked PAID.
+ *   DAY CLOSED    a person confirmed the day (the DAY_REVIEW settlement). Terminal: nothing later
+ *                 reopens it; late money raises its own card instead.
+ *
+ * Tips and driver pay are carried here and never added to business money. Pure: it only reads
+ * what `dayMoney` already derived. */
+export function closeoutFrom({ date, open, drivers = [], toDepositCents = 0, owing = [] }) {
+  const o = open || {};
+  const n = (k) => Number(o[k] || 0);
+  const withDriver = n('with_driver_deliveries');
+  const electronic = n('awaiting_verification_deliveries');
+  const unreported = n('unknown_collection_deliveries');
+  const kinds = [withDriver, electronic, unreported].filter((x) => x > 0).length;
+  const moneyBack = kinds === 0;
+  const unpaid = drivers.filter((d) => d.pay_state !== 'PAID');
+  const unknownPay = drivers.filter((d) => d.owed_cents === null || d.owed_cents === undefined);
+  const driversPaid = drivers.length > 0 ? unpaid.length === 0 : n('deliveries') === 0;
+  const customers = owing.map((r) => ({ order_id: r.order_id, name: r.customer_name || 'A customer',
+    cents: Number(r.cents || 0) }));
+  const balanceCents = customers.reduce((t, c) => t + c.cents, 0);
+  const tips = drivers.reduce((t, d) => t + Number(d.tips_kept_cents || 0), 0);
+  const payOwed = drivers.reduce((t, d) => t + Number(d.owed_cents || 0), 0);
+  const payUnpaid = drivers.reduce((t, d) => t + Number(d.still_owed_cents || 0), 0);
+  const moneyParts = [];
+  if (withDriver) {
+    const counted = n('with_driver_counted_cents');
+    moneyParts.push(counted > 0 ? money(counted) + ' cash still with a driver'
+      : plural(withDriver, 'cash delivery', 'cash deliveries') + ' still with a driver');
+  }
+  if (electronic) moneyParts.push(money(n('awaiting_verification_cents')) + ' paid electronically, not checked');
+  if (unreported) moneyParts.push(plural(unreported, 'delivery', 'deliveries') + ' with no amount reported');
+  const balanceWords = customers.length
+    ? customers.map((c) => c.name + ' still owes ' + money(c.cents)).join(' · ') : null;
+  return {
+    date,
+    cash_with_driver: { deliveries: withDriver, counted_cents: n('with_driver_counted_cents') },
+    electronic_unverified: { deliveries: electronic, cents: n('awaiting_verification_cents') },
+    amount_unreported: { deliveries: unreported },
+    customer_unpaid: { deliveries: n('customer_owes_deliveries'), cents: balanceCents, customers },
+    cash_to_deposit_cents: Number(toDepositCents || 0),
+    /* the driver's own money, shown and never counted as HSF's */
+    tips_cents: tips,
+    /* what HSF owes its drivers, kept apart from what customers paid HSF */
+    driver_pay: {
+      owed_cents: unknownPay.length ? null : payOwed,
+      unpaid_cents: payUnpaid,
+      unpaid_drivers: unpaid.map((d) => ({ driver_id: d.driver_id, first_name: d.first_name || d.driver_name,
+        still_owed_cents: d.still_owed_cents, pay_state: d.pay_state, comp_id: d.comp_id || null })),
+      hours_unknown: unknownPay.length,
+      all_paid: driversPaid
+    },
+    money_back: moneyBack,
+    money_back_kinds: kinds,
+    drivers_paid: driversPaid,
+    closed: !!o.settled,
+    closed_at: o.settled_at || null,
+    can_close: moneyBack && driversPaid && !o.settled,
+    words: {
+      money_back: moneyBack ? 'The money is back.' : moneyParts.join(' · '),
+      balance: balanceWords,
+      deposit: Number(toDepositCents || 0) > 0
+        ? money(toDepositCents) + ' cash to deposit (it does not hold the day open).' : null,
+      close: o.settled ? 'Closed.'
+        : ('Money back. Drivers paid.' + (balanceWords ? ' Closing with: ' + balanceWords + '.' : ''))
+    }
+  };
 }
