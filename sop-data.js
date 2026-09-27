@@ -191,11 +191,97 @@ HSF.SPEED_TARGETS = [
    Exact SOP wording is preserved. Anything the SOPs do not specify
    is marked draft:true and shown to the driver as editable.
    --------------------------------------------------------------- */
-/* Customer-facing greeting pieces (v4.6): natural lowercase part of day, and
-   a safe first-name greeting when no title is stored — never guess Mr./Mrs. */
+/* Customer-facing greeting pieces (v4.6): natural lowercase part of day. */
 HSF.greetPart = function (partOfDay) { return String(partOfDay || '').toLowerCase(); };
-HSF.greetName = function (title, firstName) {
-  return (title ? title + ' ' : '') + (firstName || '[FIRST NAME]');
+
+/* MR. + LAST NAME, NEVER THE FIRST NAME (owner rule 2026-09-25; FIELD RELIABILITY SPRINT 1).
+
+   This is the BROWSER COPY of functions/_lib/customer-name.mjs, because this file is a classic
+   script and cannot import a module. The rules are the same and a test runs one table of names
+   through both, so change them together:
+     - "Mr. " + the surname; a title the Operator recorded (Mr./Mrs./Ms./Miss/Dr.) is kept;
+     - multi-word surnames keep their particles ("Nico Du Pienaar" -> "Mr. Du Pienaar");
+     - suffixes are dropped ("Lyle Smith Jr." -> "Mr. Smith");
+     - a single word, a blank, or an initial is NOT a last name: { ok: false };
+     - except after a typed title or with a household word: "Dr. Lee" -> "Dr. Lee",
+       "The Smith Family" -> "Mr. Smith".
+
+   WHY THE DRIVER IS NOT BLOCKED. On the Operator side a missing last name stops the draft and
+   says CUSTOMER LAST NAME NEEDED. A driver is mid-route with a customer waiting for an ETA, so
+   blocking the text would cost the customer the one message that matters most. The Driver texts
+   therefore fall back to a neutral greeting (no name at all, never a first name) and the screen
+   flags CUSTOMER LAST NAME NEEDED so the Operator can fix the order. */
+HSF.LAST_NAME_NEEDED_WORDS = 'CUSTOMER LAST NAME NEEDED';
+HSF.customerSalutation = function (fullName, title) {
+  var TITLES = { mr: 'Mr.', mrs: 'Mrs.', ms: 'Ms.', miss: 'Miss', dr: 'Dr.' };
+  var SUFFIXES = { jr: 1, sr: 1, ii: 1, iii: 1, iv: 1, esq: 1, md: 1, phd: 1, dds: 1, dvm: 1, cpa: 1 };
+  var HOUSEHOLD = { family: 1, household: 1, residence: 1 };
+  var PARTICLES = { van: 1, von: 1, de: 1, del: 1, della: 1, der: 1, den: 1, du: 1, da: 1, di: 1,
+    dos: 1, das: 1, la: 1, le: 1, st: 1, ste: 1, saint: 1, bin: 1, ibn: 1, al: 1, el: 1, ter: 1,
+    ten: 1, vander: 1 };
+  var needed = { ok: false, salutation: null, lastName: null, title: null };
+  var bare = function (w) { return String(w || '').toLowerCase().replace(/[.,]/g, ''); };
+  var norm = function (t) { return TITLES.hasOwnProperty(bare(t)) ? TITLES[bare(t)] : null; };
+  var s = String(fullName || '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/"[^"]*"|“[^”]*”/g, ' ')
+    .replace(/[ \s]+/g, ' ').replace(/^\s+|\s+$/g, '');
+  if (!s) return needed;
+  var recorded = norm(title);
+  var surnameFromComma = null;
+  var words, i;
+  if (s.indexOf(',') !== -1) {
+    var parts = s.split(',').map(function (p) { return p.replace(/^\s+|\s+$/g, ''); })
+      .filter(function (p) { return !!p; });
+    while (parts.length > 1 && parts[parts.length - 1].split(' ').every(function (w) {
+      return SUFFIXES.hasOwnProperty(bare(w)); })) { parts.pop(); }
+    if (parts.length >= 2) surnameFromComma = parts[0];
+    else s = parts[0] || '';
+  }
+  if (surnameFromComma !== null) {
+    words = surnameFromComma.split(' ').filter(function (w) { return !!w; });
+    while (words.length > 1 && norm(words[0])) { if (!recorded) recorded = norm(words[0]); words.shift(); }
+  } else {
+    words = s.split(' ').filter(function (w) { return !!w; });
+    /* SURNAME-ONLY SHAPES ("Mr. Smith", "The Smith Family"): the one word left IS the surname.
+       Same rule as customer-name.mjs. */
+    var surnameOnly = false, w;
+    while (words.length && norm(words[0])) {
+      if (!recorded) recorded = norm(words[0]);
+      words.shift();
+      surnameOnly = true;
+    }
+    if (words.length > 1 && bare(words[0]) === 'the') words.shift();
+    while (words.length) {
+      w = words[words.length - 1];
+      if (HOUSEHOLD.hasOwnProperty(bare(w)) && words.length > 1) { words.pop(); surnameOnly = true; continue; }
+      if (SUFFIXES.hasOwnProperty(bare(w)) || !/[A-Za-z\u00C0-\u024F]/.test(w)) { words.pop(); continue; }
+      break;
+    }
+    if (!words.length || (words.length < 2 && !surnameOnly)) return needed;
+    i = words.length - 1;
+    while (i - 1 >= (surnameOnly ? 0 : 1) && PARTICLES.hasOwnProperty(bare(words[i - 1]))) i--;
+    words = words.slice(i);
+  }
+  if (words.join('').replace(/[^A-Za-zÀ-ɏ]/g, '').length < 2) return needed;
+  var raw = String(fullName || '').replace(/[^A-Za-zÀ-ɏ]/g, '');
+  var last = words.join(' ');
+  if (raw === raw.toLowerCase() || raw === raw.toUpperCase()) {
+    last = last.toLowerCase().replace(/(^|[\s\-'’])([a-z])/g, function (m, p, c) { return p + c.toUpperCase(); });
+  }
+  var t = recorded || 'Mr.';
+  return { ok: true, salutation: t + ' ' + last, lastName: last, title: t };
+};
+
+/* The name part of a greeting, or null. `fullName` is the whole customer name, never a first name. */
+HSF.greetName = function (title, fullName) {
+  var a = HSF.customerSalutation(fullName, title);
+  return a.ok ? a.salutation : null;
+};
+/* ", Mr. Webb" or nothing, so a template reads "Good morning, Mr. Webb." or "Good morning." */
+HSF.greetSuffix = function (d) {
+  var n = HSF.greetName(d.title, d.name);
+  return n ? ', ' + n : '';
 };
 
 HSF.MESSAGES = {
@@ -236,14 +322,14 @@ HSF.MESSAGES = {
   /* Customer ETA text — sent from NAVIGATE / SEND ETA before driving (v4.4).
      The eta passed in already includes the +5 minute HSF customer buffer. */
   preArrival: function (d) {
-    return 'Good ' + HSF.greetPart(d.partOfDay) + ', ' + HSF.greetName(d.title, d.firstName) + '. This is ' + d.driver +
+    return 'Good ' + HSF.greetPart(d.partOfDay) + HSF.greetSuffix(d) + '. This is ' + d.driver +
            ' with High School Firewood. I am headed your way now and expect to arrive around ' + d.eta +
            '. I am looking forward to completing your delivery!';
   },
 
   /* Driver SOP, UNEXPECTED ABSENCE, ENOUGH INFORMATION */
   absentEnough: function (d) {
-    return 'Good ' + HSF.greetPart(d.partOfDay) + ', ' + HSF.greetName(d.title, d.firstName) +
+    return 'Good ' + HSF.greetPart(d.partOfDay) + HSF.greetSuffix(d) +
            '. I stopped by for your High School Firewood delivery but was not able to reach you.' +
            ' I have enough information to place it where you requested, so I am going to go ahead and complete the delivery.' +
            ' I will send you a video when I finish.';
@@ -251,7 +337,7 @@ HSF.MESSAGES = {
 
   /* Driver SOP, UNEXPECTED ABSENCE, NOT ENOUGH INFORMATION */
   absentNotEnough: function (d) {
-    return 'Good ' + HSF.greetPart(d.partOfDay) + ', ' + HSF.greetName(d.title, d.firstName) +
+    return 'Good ' + HSF.greetPart(d.partOfDay) + HSF.greetSuffix(d) +
            '. I stopped by for your High School Firewood delivery but was not able to reach you,' +
            ' and I do not have enough information to confidently access or place the wood.' +
            ' I am going to continue to my next delivery so I do not hold up the route.' +
@@ -273,14 +359,14 @@ HSF.MESSAGES = {
   /* NOT SPECIFIED BY EITHER SOP. Driver SOP section 12 requires a
      thank-you message but gives no wording. Editable draft. */
   thankYouDraft: function (d) {
-    return 'Thank you, ' + d.title + ' ' + d.firstName +
+    return 'Thank you' + HSF.greetSuffix(d) +
            '. Your High School Firewood delivery is complete. We appreciate your business and your support of our students.';
   },
 
   /* NOT SPECIFIED BY EITHER SOP. Used when a customer agrees to review
      and the driver sends the link. Editable draft. */
   reviewLinkDraft: function (d) {
-    return 'Thank you again, ' + d.title + ' ' + d.firstName +
+    return 'Thank you again' + HSF.greetSuffix(d) +
            '. Here is the link to leave a review for High School Firewood: ' + d.link;
   }
 };

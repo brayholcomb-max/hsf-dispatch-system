@@ -45,7 +45,7 @@ await giveTruck(call, DRIVER, { capacity_juniors: 8, evidence_note: 'Consent fix
 await call('/api/operator/availability', { body: { date: DAY, driver_id: DRIVER, response: 'YES' } });
 const mk = async (tag) => {
   const o = await call('/api/operator/orders', { body: { source_type: 'MANUAL', source_key: 'cl11-' + tag + stamp,
-    customer_name: 'ZZCons ' + tag + ' ' + stamp, phone: '(555) 091-' + String(1000 + tag.charCodeAt(0)),
+    customer_name: 'ZZCons ' + tag + ' ' + tag + 'son ' + stamp, phone: '(555) 091-' + String(1000 + tag.charCodeAt(0)),
     address: tag + ' Consent Rd, Cumming', service: 'STACKED', requested_date: DAY,
     source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } });
   await call('/api/operator/assign', { body: { order_id: o.data.order_id, driver_id: DRIVER, date: DAY } });

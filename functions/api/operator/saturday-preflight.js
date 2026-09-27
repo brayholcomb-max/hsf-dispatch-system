@@ -11,12 +11,12 @@
  * it is just missing the sentence about what to do next.
  */
 
-import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
+import { handler, ok, badRequest, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { planDay } from '../../_lib/day-inputs.mjs';
 import { preflightFrom } from '../../_lib/saturday-preflight.mjs';
 import { phonesNotReady } from '../../_lib/phone-readiness.mjs';
-import { businessToday } from '../../_lib/business-date.mjs';
+import { businessToday, tomorrowOf } from '../../_lib/business-date.mjs';
 import { customerMessagesDue } from '../../_lib/messages.mjs';
 import { unpricedOrders, statedWindowConflicts } from '../../_lib/order-readiness.mjs';
 
@@ -24,7 +24,12 @@ export const onRequestGet = handler(async (context) => {
   const { denied } = await requireOperator(context); if (denied) return denied;
   const db = requireDb(context.env);
   const url = new URL(context.request.url);
-  const date = url.searchParams.get('date') || businessToday();
+  /* ?as_of= stands a test on a chosen business day; ignored unless HSF_TEST_CONTROLS is set. */
+  const asOfParam = url.searchParams.get('as_of');
+  const asOf = testControlsEnabled(context.env) && /^\d{4}-\d{2}-\d{2}$/.test(String(asOfParam || ''))
+    ? asOfParam : null;
+  const today = asOf || businessToday();
+  const date = url.searchParams.get('date') || today;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return badRequest('date should look like 2026-09-12');
 
   const counts = await db.prepare(
@@ -76,12 +81,16 @@ export const onRequestGet = handler(async (context) => {
      finished Friday: four customers are owed a general time tonight. Read from
      the same list TODAY and the send queue read, so the count cannot disagree
      with the cards. Unreadable is `null` — "unknown", never "none owed". */
-  let textsOwed = null;
+  let textsOwed = null, textsNeedDecision = null;
   try {
-    const due = await customerMessagesDue(db);
-    textsOwed = due.filter((m) => /^DAY_BEFORE/.test(String(m.kind || '')) &&
-      m.delivery_date === date).length;
-  } catch { textsOwed = null; }
+    const due = await customerMessagesDue(db, null, { today: asOf });
+    const forDay = due.filter((m) => /^DAY_BEFORE/.test(String(m.kind || '')) &&
+      m.delivery_date === date);
+    textsOwed = forDay.length;
+    /* A draft HSF could not state honestly (no frozen time, or a plan that breaks the customer's
+       window) is a decision for Lyle, not a text to send. Counted apart so "4 ready" is true. */
+    textsNeedDecision = forDay.filter((m) => m.needs_review).length;
+  } catch { textsOwed = null; textsNeedDecision = null; }
 
   return ok({
     preflight: preflightFrom({
@@ -97,7 +106,10 @@ export const onRequestGet = handler(async (context) => {
       windowConflicts,
       availabilityRows: rows,
       phoneExceptions: phones.map((p) => ({ headline: p.headline })),
-      textsOwed
+      textsOwed,
+      textsNeedDecision,
+      /* The calendar day before this delivery date is when its customers are owed a text. */
+      isDayBefore: date === tomorrowOf(today)
     })
   });
 });

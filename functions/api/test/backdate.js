@@ -52,5 +52,15 @@ export const onRequestPost = handler(async (context) => {
 
   const before = route.route_date;
   await db.prepare(`UPDATE routes SET route_date = ? WHERE id = ?`).bind(date, routeId).run();
-  return ok({ moved: true, route_id: routeId, from: before, to: date });
+  /* THE ORDERS TOO, WHEN ASKED (CUSTOMER PROMISE 2). Moving only the route leaves its orders dated
+     on the old day, so anything that counts a day by its orders (the Saturday card) sees an empty
+     day while the route and the texts say otherwise. Opt-in, so every older caller is unchanged. */
+  let ordersMoved = 0;
+  if (body.with_orders === true) {
+    const r = await db.prepare(
+      `UPDATE orders SET planned_date = ?
+        WHERE id IN (SELECT order_id FROM route_stops WHERE route_id = ?)`).bind(date, routeId).run();
+    ordersMoved = Number((r && r.meta && r.meta.changes) || 0);
+  }
+  return ok({ moved: true, route_id: routeId, from: before, to: date, orders_moved: ordersMoved });
 });

@@ -17,6 +17,7 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { readinessState, confirmStatements, outstandingCustody,
          DEPARTURE_ITEMS, RETURN_ITEMS } from '../../_lib/readiness.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
+import { phoneReadinessForDay, currentDriverGeneration } from '../../_lib/phone-readiness.mjs';
 
 export const onRequestGet = handler(async (context) => {
   const { denied } = await requireOperator(context);
@@ -44,6 +45,16 @@ export const onRequestGet = handler(async (context) => {
       ORDER BY d.display_name`
   ).bind(date, date, date, date, date).all();
 
+  /* CAN THE PHONE LEAVE THE BARN WITH NO SIGNAL (FR1). Beside the checklist,
+     not inside it: a phone is judged only against an APPROVED route, and an
+     unreadable answer is null rather than a guess. */
+  let phones = new Map();
+  try {
+    const gen = await currentDriverGeneration(context.env, context.request.url).catch(() => null);
+    const rows = await phoneReadinessForDay(db, { date, currentGeneration: gen });
+    phones = new Map(rows.map((p) => [p.driver_id, p]));
+  } catch { phones = null; }
+
   const drivers = [];
   for (const d of working) {
     const state = await readinessState(db, d.id, date);
@@ -58,7 +69,9 @@ export const onRequestGet = handler(async (context) => {
       missing: state.missing,
       problems: state.problems,
       /* Present, but deliberately not the headline. */
-      checklist: state.items
+      checklist: state.items,
+      phone: phones ? (phones.get(d.id) || null) : null,
+      phone_state: phones && phones.get(d.id) ? phones.get(d.id).state : null
     });
   }
 

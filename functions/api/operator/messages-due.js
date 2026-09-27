@@ -16,9 +16,12 @@
    message from two different people is worse than none.
 
      GET  → what is due, with editable draft text
-     POST { order_id, type, body_text }  → record that it was actually sent */
+     POST { order_id, type, body_text }  → record that it was actually sent
+          optional: occurred_at (when it was really sent; never future, never before the approval)
+          day-before kinds: the window stored is the one IN body_text, or, when the text states
+          none, range_start_min/range_end_min with range_confirmed: true (see sent-window.mjs) */
 
-import { handler, ok, badRequest, notFound, readJson } from '../../_lib/http.mjs';
+import { handler, ok, badRequest, notFound, readJson, testControlsEnabled } from '../../_lib/http.mjs';
 import { nowIso } from '../../_lib/db.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { recordCommunication, ACK_SENT, DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from '../../_lib/comms.mjs';
@@ -27,6 +30,7 @@ import { followUpsDue, FOLLOW_UP_SENT } from '../../_lib/follow-up.mjs';
 import { recordAcknowledgment, businessLocalTime } from '../../_lib/acknowledgment.mjs';
 import { customerMessagesDue, commsSettings } from '../../_lib/messages.mjs';
 import { businessToday, businessDayRange } from '../../_lib/business-date.mjs';
+import { sentWindowToStore } from '../../_lib/sent-window.mjs';
 
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
 
@@ -35,11 +39,16 @@ export const onRequestGet = handler(async (context) => {
   if (denied) return denied;
 
   const cfg = await commsSettings(db);
-  const today = businessToday();
+  /* ?as_of=YYYY-MM-DD stands a TEST on a chosen business day (CUSTOMER PROMISE 2). Only where
+     HSF_TEST_CONTROLS is set, which production never has: there it is ignored, not refused. */
+  const asOfParam = new URL(context.request.url).searchParams.get('as_of');
+  const asOf = testControlsEnabled(context.env) && /^\d{4}-\d{2}-\d{2}$/.test(String(asOfParam || ''))
+    ? asOfParam : null;
+  const today = asOf || businessToday();
   /* `occurred_at` is a UTC instant and `today` is a Georgia date, so they
      cannot be compared with SQLite's date(). Ask for the day's UTC window. */
   const dayWindow = businessDayRange(today);
-  const due = await customerMessagesDue(db, actor);
+  const due = await customerMessagesDue(db, actor, { today: asOf });
 
   /* ---- what has already gone out today, so it reads as finished ---- */
   const { results: sentToday = [] } = await db.prepare(
@@ -110,10 +119,30 @@ export const onRequestPost = handler(async (context) => {
       DAY_BEFORE_UPDATE_SENT + ' or ' + FOLLOW_UP_SENT);
   }
 
-  const order = await db.prepare(`SELECT id, customer_name FROM orders WHERE id = ?`).bind(orderId).first();
+  const order = await db.prepare(`SELECT id, customer_name, created_at FROM orders WHERE id = ?`).bind(orderId).first();
   if (!order) return notFound('No such order');
 
   const handled = body.action === 'ALREADY_HANDLED';
+
+  /* WHEN IT WAS ACTUALLY SENT (FIELD RELIABILITY SPRINT 1). Optional; defaults to now. A person
+     who sent the Friday text at 5:10 and taps I SENT IT at 6:40 can say 5:10. Bounded so it can
+     never claim the impossible: not in the future (two minutes of phone-clock skew allowed), and
+     not before the order existed. The day-before kinds are further bounded below by the route's
+     approval and by the last thing the customer was told. The acknowledgment keeps its own
+     service and is always "now". */
+  let sentAt = null;
+  if (body.occurred_at !== undefined && body.occurred_at !== null && body.occurred_at !== '') {
+    const t = Date.parse(String(body.occurred_at));
+    if (!Number.isFinite(t)) return badRequest('occurred_at is not a time', { occurred_at_invalid: true });
+    if (t > Date.now() + 2 * 60 * 1000) {
+      return badRequest('That time is in the future. Say when the text actually went.',
+        { occurred_at_invalid: true });
+    }
+    if (order.created_at && t < Date.parse(order.created_at)) {
+      return badRequest('That time is before this order existed.', { occurred_at_invalid: true });
+    }
+    sentAt = new Date(t).toISOString();
+  }
 
   /* ACKNOWLEDGMENTS GO THROUGH THE ONE DOMAIN SERVICE.
 
@@ -170,7 +199,7 @@ export const onRequestPost = handler(async (context) => {
       channel: handled ? (body.channel || 'CALL') : (body.channel || 'SMS'),
       bodyText: body.body_text || null,
       actorType: 'OPERATOR', actorId: actor.identity,
-      note: body.note || null
+      note: body.note || null, occurredAt: sentAt
     });
     return ok({
       recorded: true, type, communication_id: rec.communication_id || rec.id || null,
@@ -180,6 +209,40 @@ export const onRequestPost = handler(async (context) => {
       sent_display: 'SENT ' + businessLocalTime(rec.occurred_at || rec.sent_at || new Date().toISOString()) +
         ' BY ' + actor.identity
     });
+  }
+
+  /* ---- THE PROMISE ACTUALLY SENT IS THE PROMISE STORED (FIELD RELIABILITY SPRINT 1) ----
+
+     A day-before text states a window, and everything downstream (a later replan, day-of promise
+     risk) is judged against the window STORED here. Three rules make that the window the
+     customer actually read:
+
+       1. SENT ONCE FOR THIS DELIVERY IS SENT. A second I SENT IT for the same stop's first
+          message (a stale tab, a card opened on Thursday and again on Friday) is reported as
+          already recorded and writes no snapshot. Otherwise it would become the "latest
+          snapshot per stop" and could replace a wider window the customer really has with a
+          narrower one that was only ever generated.
+       2. THE WINDOW COMES FROM THE FINAL TEXT. The Operator can edit the words; whatever window
+          is in them when they tap I SENT IT is the one stored. The range the card generated is
+          never stored silently.
+       3. WHEN THE TEXT STATES NO WINDOW, THE OPERATOR SAYS WHICH. The request must carry
+          range_confirmed with the window they gave; otherwise nothing is recorded and the sheet
+          asks. */
+  const promiseStopId = String(body.route_stop_id || '').trim();
+  const isPromise = type === DAY_BEFORE_SENT || type === DAY_BEFORE_UPDATE_SENT;
+
+  if (type === DAY_BEFORE_SENT && promiseStopId) {
+    const first = await db.prepare(
+      `SELECT id, occurred_at, actor_id FROM communication_events
+        WHERE route_stop_id = ? AND type = ? AND status = 'SENT'
+        ORDER BY occurred_at ASC LIMIT 1`
+    ).bind(promiseStopId, DAY_BEFORE_SENT).first();
+    if (first) {
+      return ok({ recorded: false, already: true, communication_id: first.id, type,
+        occurred_at: first.occurred_at, by: first.actor_id,
+        says: 'This customer\u2019s day-before text is already recorded. What they were told then ' +
+              'still stands; if the plan changed, send the update instead.' });
+    }
   }
 
   /* Day-before updates keep the per-day rule, which is right for them: a
@@ -242,6 +305,44 @@ export const onRequestPost = handler(async (context) => {
     return ok({ recorded: false, already: true, communication_id: already.id, type });
   }
 
+  /* THE WINDOW IS DECIDED LAST, after every "already told / already recorded" answer above, so a
+     double tap is still reported as a duplicate rather than asked for a window. */
+  let sentWindow = null;
+  if (isPromise && promiseStopId) {
+    sentWindow = sentWindowToStore({
+      bodyText: handled ? body.note : body.body_text,
+      confirmedStart: body.range_start_min, confirmedEnd: body.range_end_min,
+      confirmed: body.range_confirmed === true
+    });
+    if (!sentWindow.source && !handled) {
+      return badRequest(sentWindow.ambiguous
+        ? 'The text gives two different times. Say which one you promised.'
+        : 'The text has no time window HSF can read. Say which window you gave them.',
+        { window_needed: true, windows: sentWindow.windows || null });
+    }
+
+    /* NOT BEFORE THE APPROVAL, NOT BEFORE WHAT THEY WERE ALREADY TOLD. A backdated update that
+       claimed to precede the message it updates would sort under it, and the older window would
+       read as the current promise. */
+    if (sentAt) {
+      const floor = await db.prepare(
+        `SELECT r.approved_at,
+                (SELECT MAX(m.sent_at) FROM customer_message_snapshots m
+                  WHERE m.route_stop_id = s.id) AS last_told_at
+           FROM route_stops s JOIN routes r ON r.id = s.route_id WHERE s.id = ?`
+      ).bind(promiseStopId).first().catch(() => null);
+      if (floor && floor.approved_at && Date.parse(sentAt) < Date.parse(floor.approved_at)) {
+        return badRequest('That time is before this route was approved. Say when the text actually went.',
+          { occurred_at_invalid: true });
+      }
+      if (type === DAY_BEFORE_UPDATE_SENT && floor && floor.last_told_at &&
+          Date.parse(sentAt) <= Date.parse(floor.last_told_at)) {
+        return badRequest('That time is before the last message this customer was sent. ' +
+          'An update goes after what it updates.', { occurred_at_invalid: true });
+      }
+    }
+  }
+
   const rec = await recordCommunication(db, {
     orderId,
     routeStopId: body.route_stop_id || null,
@@ -251,7 +352,8 @@ export const onRequestPost = handler(async (context) => {
       ? 'Handled directly: ' + String(body.note || 'spoke with the customer')
       : (body.body_text || null),
     actorType: 'OPERATOR',
-    actorId: actor.identity
+    actorId: actor.identity,
+    occurredAt: sentAt
   });
 
   /* WHAT THE CUSTOMER WAS ACTUALLY TOLD, SNAPSHOTTED (5.0H.67).
@@ -264,7 +366,9 @@ export const onRequestPost = handler(async (context) => {
      a snapshot that fails to write must never make the Operator think their
      text did not send. The worst case is that a later change is not detected,
      which is exactly where this feature stood before the row existed. */
-  if ((type === DAY_BEFORE_SENT || type === DAY_BEFORE_UPDATE_SENT) && body.route_stop_id) {
+  /* No snapshot without a window: a phone call HSF knows nothing about must not become the
+     "latest" promise and erase the window the customer was actually texted. */
+  if (isPromise && promiseStopId && sentWindow && sentWindow.source) {
     try {
       const snap = await db.prepare(
         `SELECT s.id, s.planned_arrival_min, o.time_commitment,
@@ -289,18 +393,14 @@ export const onRequestPost = handler(async (context) => {
         ).bind(
           rec.id, orderId, String(body.route_stop_id), snap.route_id, snap.version,
           snap.driver_id || null, first(snap.driver_name), snap.route_date,
-          /* THE RANGE THE OPERATOR ACTUALLY SAW. Sent by the client so the
-             record is of the message on the screen, not of a range recomputed
-             here from a route that may already have moved. Falls back to
-             deriving it only when the client did not say. */
-          body.range_start_min === undefined || body.range_start_min === null
-            ? null : Number(body.range_start_min),
-          body.range_end_min === undefined || body.range_end_min === null
-            ? null : Number(body.range_end_min),
+          /* THE WINDOW THE CUSTOMER ACTUALLY READ (FIELD RELIABILITY SPRINT 1): read from the
+             final text, or confirmed by the Operator when the text states none. Never the
+             generated range on its own say-so. */
+          sentWindow.start, sentWindow.end,
           snap.planned_arrival_min === null || snap.planned_arrival_min === undefined
             ? null : Number(snap.planned_arrival_min),
           snap.time_commitment || null,
-          rec.occurred_at, rec.occurred_at
+          rec.occurred_at, nowIso()
         ).run();
       }
     } catch (e) { /* the text was sent; the snapshot is a convenience */ }
@@ -309,6 +409,9 @@ export const onRequestPost = handler(async (context) => {
   return ok({
     recorded: true, communication_id: rec.id, type,
     already_handled: handled,
-    occurred_at: rec.occurred_at, by: actor.identity
+    occurred_at: rec.occurred_at, by: actor.identity,
+    /* What was stored as the promise, so the sheet can show it back. */
+    window: sentWindow && sentWindow.source
+      ? { start_min: sentWindow.start, end_min: sentWindow.end, source: sentWindow.source } : null
   });
 });

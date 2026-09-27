@@ -35,7 +35,7 @@ import { newId, nowIso } from './db.mjs';
 import { ownerOf } from './task-ownership.mjs';
 import { businessToday, addDays } from './business-date.mjs';
 import { liveProgress } from './reprediction.mjs';
-import { closeSlack, nextLevel, rankOf, levelWords, customerUpdateDraft, updateAlreadySent,
+import { closeSlack, dayBeforePromiseSlack, worseSlack, nextLevel, rankOf, levelWords, customerUpdateDraft, updateAlreadySent,
   reUpdateReason, PROMISE_POLICY } from './promise-risk.mjs';
 import { clockWords } from './delivery-window.mjs';
 import { closeDeliveredRecoveries } from './service-recovery-close.mjs';
@@ -367,7 +367,8 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
   /* WHAT EACH CUSTOMER HAS ALREADY BEEN TOLD (CL1). Read with the risk itself, in the same turn,
      so the loop costs no extra round trip: one row per stop, the most recent update a person
      confirmed sending, carrying the level and the time it quoted in its idempotency key. */
-  const [lv, { results: activeRows = [] }, { results: toldRows = [] }] = await Promise.all([
+  const [lv, { results: activeRows = [] }, { results: toldRows = [] },
+         { results: dayBeforeRows = [] }, { results: titleRows = [] }] = await Promise.all([
     live ? Promise.resolve(live) : liveProgress(db, date),
     db.prepare(`SELECT * FROM operator_events WHERE source = 'PROMISE_RISK' AND resolved_at IS NULL`).all()
       .catch(() => ({ results: [] })),
@@ -377,8 +378,29 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
          JOIN route_stops s ON s.id = c.route_stop_id
          JOIN routes r ON r.id = s.route_id
         WHERE c.type = 'CUSTOMER_UPDATE_SENT' AND c.status = 'SENT' AND r.route_date = ?
-        ORDER BY c.occurred_at ASC`).bind(date).all().catch(() => ({ results: [] }))
+        ORDER BY c.occurred_at ASC`).bind(date).all().catch(() => ({ results: [] })),
+    /* THE WINDOW EACH CUSTOMER WAS TEXTED THE DAY BEFORE (CUSTOMER PROMISE 2): the latest
+       snapshot per stop, i.e. the promise as it currently stands after any update. */
+    db.prepare(
+      `SELECT m.route_stop_id, m.range_start_min, m.range_end_min, m.commitment, m.sent_at
+         FROM customer_message_snapshots m
+        WHERE m.delivery_date = ?
+          AND m.sent_at = (SELECT MAX(m2.sent_at) FROM customer_message_snapshots m2
+                            WHERE m2.route_stop_id = m.route_stop_id)`).bind(date).all()
+      .catch(() => ({ results: [] })),
+    /* A TITLE SOMEBODY RECORDED (FIELD RELIABILITY SPRINT 1). The running-late text addresses the
+       customer as Mr. + last name unless the order says otherwise; only orders that do say
+       otherwise are read, in the same batch. */
+    db.prepare(
+      `SELECT DISTINCT o.id AS order_id, o.title
+         FROM orders o
+         JOIN route_stops s ON s.order_id = o.id
+         JOIN routes r ON r.id = s.route_id
+        WHERE r.route_date = ? AND o.title IS NOT NULL AND TRIM(o.title) <> ''`).bind(date).all()
+      .catch(() => ({ results: [] }))
   ]);
+  const titleByOrder = new Map(titleRows.map((t) => [t.order_id, t.title]));
+  const dayBeforeByStop = new Map(dayBeforeRows.map((t) => [t.route_stop_id, t]));
   /* The key is CUSTOMER_UPDATE|<order or stop>|<level>|<estimate>; the last one written wins. */
   const toldByStop = new Map();
   for (const t of toldRows) {
@@ -394,13 +416,18 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
     for (const d of lv.drivers || []) {
       for (const s of d.stops || []) {
         if (String(s.status || '').toUpperCase() !== 'PENDING') continue;
-        const cs = closeSlack({ ...s, time_commitment: s.promise }, s.projected_arrival_min);
+        /* Two promises can apply: the customer's own window, and the window they were texted.
+           Whichever is closer to breaking speaks for the stop. */
+        const cs = worseSlack(
+          closeSlack({ ...s, time_commitment: s.promise }, s.projected_arrival_min),
+          dayBeforePromiseSlack(s, s.projected_arrival_min, dayBeforeByStop.get(s.route_stop_id)));
         if (!cs) continue;
         const prev = prevByStop.get(s.route_stop_id);
         const level = nextLevel(prev ? prev.level : 'NORMAL', cs.slack, policy);
         if (level === 'NORMAL') continue;
         const minutesOver = cs.slack < 0 ? -cs.slack : 0;
-        const draft = customerUpdateDraft({ customerName: s.name, forecastArrivalMin: cs.forecast_arrival,
+        const draft = customerUpdateDraft({ customerName: s.name, customerTitle: titleByOrder.get(s.order_id) || null,
+          forecastArrivalMin: cs.forecast_arrival,
           minutesOver, stale: !!d.projection_is_stale, actor, policy });
         /* TOLD, AND STILL TRUE (CL1). A customer who was told "around 3:20" at this level does not
            need another text because the forecast moved four minutes. They do when it gets worse,
@@ -435,6 +462,8 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
         risks.push({ route_stop_id: s.route_stop_id, order_id: s.order_id, customer_name: s.name,
           driver_id: d.driver_id, driver_name: d.driver_name, level, slack_minutes: cs.slack,
           minutes_over: minutesOver, promise: cs.promise, window_end: cs.window_end,
+          promise_basis: cs.promise_basis || 'CUSTOMER_WINDOW',
+          planned_arrival_min: s.planned_arrival_min === undefined ? null : s.planned_arrival_min,
           forecast_arrival_min: cs.forecast_arrival, forecast_finish_min: cs.forecast_finish,
           waits_minutes: cs.waits_minutes, projection_is_stale: !!d.projection_is_stale,
           customer_update: draft, customer_told: toldByStop.get(s.route_stop_id) || null,

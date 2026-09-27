@@ -136,7 +136,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.14.0';
+  var APP_BUILD = 'Driver build 4.15.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -1785,35 +1785,55 @@
      Offline readiness
      ============================================================= */
 
-  var offlineState = { checked: false, ready: false, missing: [] };
+  var offlineState = { checked: false, ready: false, missing: [], pageStale: false };
+
+  /* OFFLINE READY ANSWERS ONE QUESTION (FR1, 2026-09-25): can the app this
+     phone BOOTS run with no signal? That is the controlling worker's
+     generation, complete, and in control.
+
+     It used to open `self.HSF_CACHE` here, the name baked into THIS document.
+     `caches.open` creates what it does not find, so an out-of-date tab (or this
+     app, mid-session, just after an update) re-created the generation the new
+     worker had just retired, and the phone read as a half-finished update from
+     then on. The page now never creates a cache: `HSF_offlineGeneration`
+     (precache-manifest.js) asks the worker, and without one only reads a cache
+     that already exists. `either cached key satisfies both` shell keys, as
+     before, because the host redirects one to the other. */
+  function applyGeneration(st) {
+    var swSupported = ('serviceWorker' in navigator);
+    offlineState = {
+      checked: true,
+      ready: !!(st && st.complete && (st.controlling || !swSupported)),
+      missing: (st && st.missing && st.missing.length) ? st.missing
+        : ((st && st.complete && swSupported && !st.controlling)
+            ? [{ label: 'The offline part of the app is not running yet' }] : []),
+      pageStale: !!(st && st.page_stale),
+      generation: (st && st.generation) || null
+    };
+    return offlineState;
+  }
+
+  function afterOfflineCheck(st) {
+    /* The departure checklist's system items read the same truth, so a phone
+       that just became ready confirms them without anybody tapping. */
+    try {
+      if (window.HSF && HSF.shared && HSF.shared.runSystemReadiness && HSF.shared.readinessState &&
+          HSF.shared.readinessState()) {
+        HSF.shared.runSystemReadiness(readinessDate());
+      }
+    } catch (e) { /* a status refresh must never break anything */ }
+    return st;
+  }
 
   function checkOfflineReady() {
-    if (!('caches' in window)) {
-      offlineState = { checked: true, ready: false, missing: [{ label: 'Offline storage not available in this browser' }] };
+    if (!('caches' in window) || typeof self.HSF_offlineGeneration !== 'function') {
+      offlineState = { checked: true, ready: false, pageStale: false,
+        missing: [{ label: 'Offline storage not available in this browser' }] };
       return Promise.resolve(offlineState);
     }
-    return caches.open(self.HSF_CACHE).then(function (cache) {
-      var list = self.HSF_CRITICAL || [];
-      return Promise.all(list.map(function (item) {
-        return cache.match(item.url, { ignoreSearch: true }).then(function (res) {
-          /* './' and './index.html' are the same page and the host redirects
-             one to the other, so either cached key satisfies both. */
-          if (res) return null;
-          if (item.url === './' || item.url === './index.html') {
-            var other = item.url === './' ? './index.html' : './';
-            return cache.match(other, { ignoreSearch: true }).then(function (alt) {
-              return alt ? null : item;
-            });
-          }
-          return item;
-        }).catch(function () { return item; });
-      })).then(function (results) {
-        var missing = results.filter(Boolean);
-        offlineState = { checked: true, ready: missing.length === 0, missing: missing };
-        return offlineState;
-      });
-    }).catch(function () {
-      offlineState = { checked: true, ready: false, missing: [{ label: 'Could not read the offline cache' }] };
+    return self.HSF_offlineGeneration().then(applyGeneration).then(afterOfflineCheck, function () {
+      offlineState = { checked: true, ready: false, pageStale: false,
+        missing: [{ label: 'Could not read the offline cache' }] };
       return offlineState;
     });
   }
@@ -1916,6 +1936,19 @@
 
   /* A phone-call control. Real mode renders a tel: link; Practice Mode renders
      a simulated button so a trainee can never place a real call. */
+  /* A PLAIN TEXT TO THE CUSTOMER (FR1). No drafted words: this is the
+     "I am at your door" kind of text a driver types himself. Practice never
+     opens a real thread, exactly like phoneAction. */
+  function smsAction(label, phone, cls) {
+    if (practiceState.active) {
+      return '<button type="button" class="btn ' + (cls || '') + '" data-act="sim-call" data-phone="' +
+        esc(phone || '') + '">' + label + '</button>';
+    }
+    var digits = telDigits(phone);
+    if (!digits) return '';
+    return '<a class="btn ' + (cls || '') + '" href="sms:' + esc(digits) + '">' + label + '</a>';
+  }
+
   function phoneAction(label, phone, cls) {
     if (practiceState.active) {
       return '<button type="button" class="btn ' + (cls || '') + '" data-act="sim-call" data-phone="' +
@@ -2634,12 +2667,21 @@
               : (APP_CHECK.running || !r ? 'Checking\u2026' : 'Fix the item below while you have signal.'))) +
         '</div>';
 
+    /* AN OLD TAB IS A FACT ABOUT THE TAB, NOT THE PHONE (FR1, 2026-09-25).
+       When this open document is older than the app the phone boots, the
+       phone is still ready: closing this tab is the whole fix, so that is the
+       one plain line, and it does not change the verdict. */
+    var oldTab = !!((r && r.page_stale) || offlineState.pageStale);
+    var oldTabLine = oldTab
+      ? '<p class="small" data-old-tab="1"><strong>This is an old HSF tab. Close it and open HSF again.</strong></p>'
+      : '';
+
     return {
       /* The bar title is short because 320px with large type clips anything
          longer; the screen says the whole phrase in its own verdict. */
       title: 'Tomorrow',
       showBack: true,
-      html: verdict +
+      html: verdict + oldTabLine +
         step(1, 'Who you are', paired, whoWords) +
         step(2, 'Your route', truth.hasRoute, routeWords, routeExtra) +
         step(3, 'Offline ready', phoneOk, offlineWords, offlineExtra) +
@@ -3114,17 +3156,83 @@
     return true;
   }
 
+  /* THE PHONE ANSWERS FOR ITS OWN FILES (FR1 Part 3, 2026-09-25).
+
+     "Package photos available offline", the two QR items and "ZELLE QR READY"
+     asked a driver to tick a box vouching for a cache he cannot see. HSF can
+     see it: OFFLINE READY checks every one of those images in the generation
+     the phone boots. So those four are not the driver's to confirm; the screen
+     shows what the phone found instead (a tick, or FIX BEFORE LEAVING WI-FI
+     with the one thing to tap).
+
+     They no longer count toward the checklist being done, in either
+     direction: ticking them never made anything truer, and a phone that is
+     short of a photo must not trap a driver at a barn with no signal on a
+     checklist he cannot finish. The departure checklist's OFFLINE_MEDIA item
+     is where offline readiness gates leaving, from the same truth. */
+  var SYSTEM_START_ITEMS = ['photos', 'reviewqr', 'venmoqr', 'zelle'];
+  function isSystemStartItem(item) { return SYSTEM_START_ITEMS.indexOf(item && item.id) !== -1; }
+
   function startChecklistComplete() {
     return SOP.START_CHECKLIST.every(function (item) {
       if (!startChecklistApplicable(item)) return true;
+      if (isSystemStartItem(item)) return true;
       return !!shift.startChecklist[item.id];
     });
+  }
+
+  /* One verified fact, drawn the same way everywhere: a tick with what HSF
+     checked, or FIX BEFORE LEAVING WI-FI with exactly one thing to do. */
+  function systemTruthCard(key, ok, okLabel, words, actLabel, act) {
+    if (ok) {
+      return '<div class="card" data-system-item="' + esc(key) + '" data-system-ok="1" style="margin-bottom:8px">' +
+        '<div class="card-head"><h3>\u2713 ' + esc(okLabel) + '</h3>' +
+          '<span class="pill pill--ok">CHECKED BY HSF</span></div>' +
+        (words ? '<p class="small muted mb0">' + esc(words) + '</p>' : '') + '</div>';
+    }
+    return '<div class="card card--brand" data-system-item="' + esc(key) + '" data-system-ok="0" style="margin-bottom:8px">' +
+      '<div class="card-head"><h3>FIX BEFORE LEAVING WI-FI</h3>' +
+        '<span class="pill pill--warn">' + esc(okLabel) + '</span></div>' +
+      (words ? '<p class="small mb0"><strong>' + esc(words) + '</strong></p>' : '') +
+      (act ? btn(actLabel, act, 'btn--primary btn--sm') : '') + '</div>';
+  }
+
+  function missingWords(list) {
+    var labels = (list || []).map(function (m) { return (m && (m.label || m.url)) || String(m); });
+    if (!labels.length) return 'Some app files are not saved on this phone yet.';
+    return 'Not saved on this phone yet: ' + labels.slice(0, 3).join(', ') +
+      (labels.length > 3 ? ' and ' + (labels.length - 3) + ' more' : '') + '.';
+  }
+
+  /* ROUTE DOWNLOADED and OFFLINE READY, as the phone found them. */
+  function startSystemTruthHtml() {
+    var t = routeTruthNow();
+    var routeCard = '';
+    if (t.hasRoute) {
+      routeCard = systemTruthCard('ROUTE', true, 'ROUTE DOWNLOADED',
+        t.stops + ' stop' + (t.stops === 1 ? '' : 's') + ' on this phone.');
+    } else if (!shift.manualMode) {
+      routeCard = systemTruthCard('ROUTE', false, 'ROUTE DOWNLOADED', routeMissingWords(t),
+        'GET TODAY\u2019S ROUTE', t.syncing ? '' : 'route-get');
+    }
+    var offCard;
+    if (!offlineState.checked) {
+      offCard = '<div class="card" data-system-item="OFFLINE" style="margin-bottom:8px">' +
+        '<p class="small muted mb0">Checking what this phone has saved\u2026</p></div>';
+    } else if (offlineState.ready) {
+      offCard = systemTruthCard('OFFLINE', true, 'OFFLINE READY',
+        'Package photos, the review, Venmo and Zelle QR codes, and the app are saved on this phone.');
+    } else {
+      offCard = systemTruthCard('OFFLINE', false, 'OFFLINE READY', missingWords(offlineState.missing),
+        'PREPARE FOR OFFLINE USE', 'prepare-offline');
+    }
+    return routeCard + offCard;
   }
 
   Screens.start = function () {
     var complete = startChecklistComplete();
     var remaining = SOP.START_CHECKLIST.filter(function (i) {
-      return startChecklistApplicable(i) && !shift.startChecklist[i.id];
+      return startChecklistApplicable(i) && !isSystemStartItem(i) && !shift.startChecklist[i.id];
     }).length;
 
     var rowFor = function (item) {
@@ -3140,7 +3248,8 @@
     };
     var stageDone = function (stage) {
       return SOP.START_CHECKLIST.every(function (i) {
-        return (i.stage || 'barn') !== stage || !startChecklistApplicable(i) || !!shift.startChecklist[i.id];
+        return (i.stage || 'barn') !== stage || !startChecklistApplicable(i) || isSystemStartItem(i) ||
+          !!shift.startChecklist[i.id];
       });
     };
     var preDone = stageDone('pre');
@@ -3151,7 +3260,10 @@
       SOP.START_CHECKLIST.filter(function (i) { return (i.stage || 'barn') === 'pre'; }).map(rowFor).join('') +
       '<h2 class="h" style="margin-top:22px">2. At the barn / before departure</h2>' +
       '<p class="small muted">With the Operator, at the load point.</p>' +
-      SOP.START_CHECKLIST.filter(function (i) { return (i.stage || 'barn') !== 'pre'; }).map(rowFor).join('');
+      startSystemTruthHtml() +
+      SOP.START_CHECKLIST.filter(function (i) {
+        return (i.stage || 'barn') !== 'pre' && !isSystemStartItem(i);
+      }).map(rowFor).join('');
 
     return {
       title: 'Start shift',
@@ -3186,9 +3298,11 @@
           '<p class="small muted mb0">On iPhone, the built-in <strong>Apple Weather</strong> app is the preferred way to check manually — the button above is a reliable web fallback. Once checked, weather never blocks the route offline.</p>' +
         '</div>' +
         '<div class="note note--danger"><strong>The route does not start</strong> without YOUR OWN tie-down strap and one working cleanup tool (leaf blower or broom). Confirm each item is physically in the truck.</div>' +
-        (complete
-          ? '<div class="note note--ok"><strong>Ready to roll.</strong> The Operator sees you off at the barn — no start text needed. Your first customer ETA text covers the rest.</div>'
-          : '<div class="note note--warn">' + remaining + ' item' + (remaining === 1 ? '' : 's') + ' left to confirm.</div>') +
+        (!complete
+          ? '<div class="note note--warn">' + remaining + ' item' + (remaining === 1 ? '' : 's') + ' left to confirm.</div>'
+          : (offlineState.checked && !offlineState.ready
+              ? '<div class="note note--warn"><strong>Your checks are done.</strong> This phone is not offline ready yet: fix it before you leave Wi-Fi (below).</div>'
+              : '<div class="note note--ok"><strong>Ready to roll.</strong> The Operator sees you off at the barn — no start text needed. Your first customer ETA text covers the rest.</div>')) +
         rows +
         /* GATE 5: the checklist that actually gates leaving, above the optional
            one, because a driver reads down and the required thing comes first. */
@@ -3291,6 +3405,7 @@
        NEVER BLOCK ON THE NETWORK. Confirmations go to the server, and the
        screen states its own sync state honestly instead of pretending. */
 
+  var lastSystemCheckAt = 0;
   function readinessData() {
     try {
       if (window.HSF && HSF.shared && HSF.shared.readinessState) {
@@ -3346,8 +3461,80 @@
     var byKey = {};
     items.forEach(function (i) { byKey[i.key] = i; });
 
+    /* THE TWO ITEMS HSF CHECKS ITSELF ARE NOT QUESTIONS (FR1 Part 3).
+
+       OFFLINE_MEDIA and LOAD_CHECKED arrive marked `system`. The phone has
+       confirmed them from real state since P2, but this screen still drew an
+       I HAVE IT button beside them, so a driver could vouch for a cache he
+       cannot see and a manifest he never compared. Now the row shows what the
+       check found right now: a tick, or FIX BEFORE LEAVING WI-FI and the one
+       button that fixes it. There is nothing to tap to claim it. */
+    var sysChecks = null;
+    try { sysChecks = HSF.shared.systemChecks ? HSF.shared.systemChecks() : null; } catch (e) { sysChecks = null; }
+    if (phase !== 'RETURN' && Date.now() - lastSystemCheckAt > 5000) {
+      lastSystemCheckAt = Date.now();
+      try { if (HSF.shared.runSystemReadiness) HSF.shared.runSystemReadiness(date); } catch (e) { /* fine */ }
+    }
+    var SYS_ACTION_LABEL = {
+      'route-get': 'GET TODAY\u2019S ROUTE',
+      'prepare-offline': 'PREPARE FOR OFFLINE USE'
+    };
+    var systemRowFor = function (item, live) {
+      var check = sysChecks ? sysChecks[item.key] : null;
+      var confirmed = (live.state || 'PENDING') === 'CONFIRMED';
+      /* STILL ASKING is not an answer: draw it as "checking" (or the tick already recorded). */
+      if (check && check.pending) check = null;
+      /* SYSTEM TRUTH WHEN IT CAN BE VERIFIED, A PERSON WHEN IT CANNOT (FR1 review). With no
+         signal or no usable answer from HSF the phone cannot compare the load list, so the driver
+         checks the truck against the LOAD screen and says so, instead of meeting a dead end.
+         Only ever offered when the check itself says it cannot verify. */
+      if (check && check.human && item.key === 'LOAD_CHECKED') {
+        if (confirmed) {
+          return '<div class="card" data-system-item="' + esc(item.key) + '" data-system-ok="1" style="margin-bottom:8px">' +
+            '<div class="card-head"><h3>\u2713 LOAD CHECKED</h3>' +
+              '<span class="pill pill--ok">Confirmed</span></div>' +
+            '<p class="small muted mb0">You checked the truck against the LOAD screen.</p></div>';
+        }
+        return '<div class="card" data-system-item="' + esc(item.key) + '" data-system-human="1" style="margin-bottom:8px">' +
+          '<div class="card-head"><h3>' + esc(item.label) + '</h3></div>' +
+          '<p class="small mb0"><strong>' + esc(check.says) + '</strong></p>' +
+          '<p class="small muted mb0">' + esc(check.fix) + '</p>' +
+          '<div class="rowcard-actions">' +
+            btn('I HAVE IT', 'rdy-confirm', 'btn--primary btn--sm',
+              { item: item.key, date: date, route: routeId }) +
+            btn('PROBLEM', 'rdy-problem', 'btn--ghost btn--sm',
+              { item: item.key, date: date, route: routeId }) +
+          '</div></div>';
+      }
+      /* The current check wins when there is one: a route that changed since
+         this morning's tick is not still downloaded. */
+      var ok = check ? !!check.ok : confirmed;
+      if (!check && !confirmed) {
+        return '<div class="card" data-system-item="' + esc(item.key) + '" style="margin-bottom:8px">' +
+          '<div class="card-head"><h3>' + esc(item.label) + '</h3></div>' +
+          '<p class="small muted mb0">HSF is checking this phone\u2026</p></div>';
+      }
+      if (item.key === 'OFFLINE_MEDIA') {
+        var routeOk = check ? !!check.route_ok : confirmed;
+        if (ok) {
+          return systemTruthCard('ROUTE', true, 'ROUTE DOWNLOADED', '') +
+            systemTruthCard('OFFLINE_MEDIA', true, 'OFFLINE READY',
+              'Package photos and payment and review codes are saved on this phone.');
+        }
+        return (routeOk ? systemTruthCard('ROUTE', true, 'ROUTE DOWNLOADED', '') : '') +
+          systemTruthCard('OFFLINE_MEDIA', false, routeOk ? 'OFFLINE READY' : 'ROUTE DOWNLOADED',
+            check ? check.says : '', SYS_ACTION_LABEL[check && check.action] || '',
+            check && check.action && SYS_ACTION_LABEL[check.action] ? check.action : '');
+      }
+      if (ok) return systemTruthCard(item.key, true, 'LOAD LIST MATCHES THE ROUTE', check ? check.says : '');
+      return systemTruthCard(item.key, false, 'LOAD LIST MATCHES THE ROUTE', check ? check.says : '',
+        SYS_ACTION_LABEL[check && check.action] || '',
+        check && check.action && SYS_ACTION_LABEL[check.action] ? check.action : '');
+    };
+
     var rowFor = function (item) {
       var live = byKey[item.key] || item;
+      if (item.system && phase !== 'RETURN') return systemRowFor(item, live);
       var state = live.state || 'PENDING';
       var done = state === 'CONFIRMED';
       var problem = state === 'PROBLEM';
@@ -3374,6 +3561,10 @@
 
     var missing = (data.missing || []);
     var canLeave = !!data.ready && !!routeId;
+    var systemKeys = {};
+    items.forEach(function (i) { if (i.system) systemKeys[i.key] = true; });
+    var onlySystemMissing = missing.length > 0 && !(data.problems || []).length &&
+      missing.every(function (m) { return !!systemKeys[m.key]; });
 
     var status = window.HSF && HSF.shared && HSF.shared.status ? '' : '';
     var syncNote = '';
@@ -3436,7 +3627,16 @@
         ? btn('Go to the route', 'goto-stops', 'btn--primary')
         : btn(canLeave ? 'LEAVE THE BARN'
                        : (routeId ? 'Confirm everything first' : 'No approved route yet'),
-            'rdy-leave', 'btn--primary', { date: date, route: routeId }, !canLeave)
+            'rdy-leave', 'btn--primary', { date: date, route: routeId }, !canLeave) +
+          /* NO TRAP FOR THINGS ONLY HSF CAN FIX (FR1 Part 3). If everything the
+             driver can confirm is confirmed and what is left is a system check
+             he cannot fix here (no signal at the barn), he can still leave, and
+             the server records the departure WITH what was outstanding, as its
+             own audited kind of event. Physical items never unlock this. */
+          (!canLeave && routeId && onlySystemMissing
+            ? btn('Leave anyway. HSF records what was missing', 'rdy-leave-anyway', 'btn--quiet btn--sm',
+                { date: date, route: routeId })
+            : '')
     };
   };
 
@@ -4102,7 +4302,7 @@
           field('Customer name', textInput(b + 'name', s.name, { placeholder: 'Full name' })) +
           field('Title used in texts', selectInput(b + 'title', s.title, [
             ['', 'Not chosen yet'], ['Mr.', 'Mr.'], ['Mrs.', 'Mrs.'], ['Ms.', 'Ms.'], ['Dr.', 'Dr.']
-          ]), 'The SOP texts open with “Mr./Mrs. [FIRST NAME]”.') +
+          ]), 'Texts address the customer as Mr. and their last name. Choose a title only if you know it is different.') +
           field('Phone', textInput(b + 'phone', s.phone, { type: 'tel', inputmode: 'tel', placeholder: '(555) 555-5555' })) +
           field('Address', textArea(b + 'address', s.address, { rows: 2, placeholder: 'Street, city' })) +
         '</div>' +
@@ -4293,6 +4493,38 @@
     return seq;
   }
 
+  /* SWITCH A STOP TO "THE CUSTOMER IS HERE" WITHOUT LOSING THE DRIVER'S PLACE
+     (FR1, 2026-09-25).
+
+     The absent record stays: every flag it holds describes something that
+     happened. What changes is the path ahead, and he lands where the work is:
+       - still deciding (presentQ / absent): Placement, the conversation that
+         is now possible;
+       - mid-delivery (count, photo match, cleanup): the same step;
+       - on the absent video: the completion photo, then showing the customer;
+       - payment, review, pull away, complete: the same step, and the review
+         ask becomes the in-person one.
+     A stop he had marked MOVED ON is live again, because the reason it was
+     moved on (nobody there to ask) is no longer true. Money is untouched. */
+  var MOVED_ON_ISSUE = 'Absent customer, insufficient placement/access information';
+  function switchToPresent(s) {
+    var from = s.flow.step;
+    s.flow.present = true;
+    if (s.status === 'SKIPPED') {
+      s.status = 'PENDING';
+      s.result.completedAt = null;
+      if (String(s.result.issue || '').trim() === MOVED_ON_ISSUE) s.result.issue = '';
+    }
+    var land = from;
+    if (from === 'presentQ' || from === 'absent') land = 'placement';
+    else if (from === 'video') land = s.flow.checks.photo ? 'final' : 'photo';
+    var seq = stepSequence(s);
+    if (seq.indexOf(land) === -1) land = 'placement';
+    s.flow.step = land;
+    var far = seq.indexOf(s.flow.far);
+    if (far === -1 || far < seq.indexOf(land)) s.flow.far = land;
+  }
+
   /* v4.6 tap reduction: steps whose ONLY requirement is the confirmation the
      driver just tapped advance on their own. BACK stays visible, everything
      stays saved, and un-ticking never auto-moves anyone. Only fires when the
@@ -4372,6 +4604,57 @@
       (s.status === 'PENDING'
         ? btn('Customer wants to change the order', 'goto-change', 'btn--quiet btn--sm', { id: s.id })
         : '');
+  }
+
+  /* NOT HOME IS AN EXPECTATION, NOT A MODE THAT TAKES THINGS AWAY (FR1, 2026-09-25).
+
+     Owner rule: "Customer not home" (orders.expected_home, or the driver's own
+     NO at "Is the customer here?") says what we EXPECT at the door. Customers
+     come out anyway: back from a walk, woken by the truck, home early. The
+     absent branch used to leave the driver with no customer card, no call or
+     text, no notes, and one way back to a normal delivery: tapping the tab he
+     was already on, which nobody knew, and which then wiped the knock, call,
+     text and video record and sent him back to Placement even with the wood
+     already stacked.
+
+     So every absent-branch screen carries this panel: one tap to carry on with
+     the customer (switchToPresent, which keeps everything already recorded),
+     and the card itself one more tap away (who, where, call, text, placement,
+     notes, amount due, how they like to pay, review). Payment and the review
+     step were never removed from the absent branch; they stay exactly as they
+     are, and the review ask becomes the in-person one once he switches. */
+  function doorReadyHtml(s) {
+    if (!s || !s.flow || s.flow.present !== false) return '';
+    if (s.status === 'CANCELED' || s.status === 'COMPLETE') return '';
+    var dueC = stopDueCents(s);
+    var rows = [
+      ['Customer', s.name || '—'],
+      ['Address', s.address || '—'],
+      ['Phone', s.phone || 'No number on this stop'],
+      ['Placement / access', s.placement || 'None entered'],
+      ['Notes', s.notes || '—'],
+      ['Amount due', !paymentDue(s) ? 'NO PAYMENT DUE'
+        : (dueC ? '$' + money(fromCents(dueC)) : (s.pkg === 'CUSTOM' ? 'Priced from the count' : 'Not set'))],
+      ['Payment if known', s.payMethodKnown || '—'],
+      ['Review', s.reviewStatus === 'ASK' ? 'ASK FOR REVIEW' : (s.reviewStatus === 'ALREADY' ? 'ALREADY REVIEWED' : '—')]
+    ];
+    return '<div class="card doorready" data-door-ready="' + esc(s.id) + '">' +
+      '<p class="doorready-q"><strong>Customer came to the door?</strong> ' +
+        'Switch and carry on with them. Nothing you recorded is lost.</p>' +
+      btn('THE CUSTOMER IS HERE', 'customer-here', 'btn--ok', { id: s.id }) +
+      '<details class="help doorready-more"><summary>Customer card, contact and payment</summary>' +
+        '<div class="help-body">' +
+          '<dl class="kvlist">' + rows.map(function (r) {
+            return '<div class="kv"><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd></div>';
+          }).join('') + '</dl>' +
+          '<div class="btn-row" style="margin-top:10px">' +
+            phoneAction('Call customer', s.phone, 'btn--quiet btn--sm') +
+            smsAction('Text customer', s.phone, 'btn--quiet btn--sm') +
+            btn('QR codes', 'qt-qrcodes', 'btn--quiet btn--sm', { id: s.id }) +
+          '</div>' +
+        '</div>' +
+      '</details>' +
+    '</div>';
   }
 
   /* v4.6 CUSTOMER VIEW: a huge, bright, clutter-free thing to hand over.
@@ -4676,6 +4959,7 @@
       showBack: true,
       html: stepperHtml(s) +
         (s.flow.parked ? quickToolsHtml(s) : '') +
+        doorReadyHtml(s) +
         driftHtml + reopenedHtml + changedFromNote(s) + correctionPendingNote(s) + body.html,
       actionbar: body.actionbar || ''
     };
@@ -4726,7 +5010,8 @@
       var defaultText = SOP.MESSAGES.preArrival({
         partOfDay: partOfDay(told, true),
         title: s.title,
-        firstName: firstNameOf(s.name) || '[FIRST NAME]',
+        /* The WHOLE name: the template addresses Mr. + last name, never the first name. */
+        name: s.name,
         driver: shift.driverName || '[DRIVER NAME]',
         eta: fmtTime12(told) || '[ETA]'
       });
@@ -4744,6 +5029,7 @@
           ? '<div class="note note--danger small"><strong>The text below does not say ' + esc(fmtTime12(told)) +
             '.</strong> The arrival time changed after you edited it — fix the time in the text, or reset it.</div>'
           : '') +
+        lastNameFlagHtml(s) +
         textArea('stop.' + s.id + '.flow.prearrivalText', text, { rows: 5 }) +
         btn(staleEta ? 'RESET TO CURRENT ETA' : 'Reset to standard wording', 'prearrival-reset',
           staleEta ? 'btn--primary btn--sm' : 'btn--quiet btn--sm', { id: s.id }) +
@@ -5647,8 +5933,18 @@
     return fn({
       partOfDay: partOfDay(nowHHMM(), false),
       title: s.title,
-      firstName: firstNameOf(s.name) || '[FIRST NAME]'
+      name: s.name
     });
+  }
+
+  /* CUSTOMER LAST NAME NEEDED (FIELD RELIABILITY SPRINT 1). Customer texts address the customer as
+     Mr. + last name. When the stop has no usable last name the text uses a plain greeting instead
+     of blocking the driver mid-route, and this says so, so the driver can tell the Operator. */
+  function lastNameFlagHtml(s) {
+    if (SOP.greetName(s.title, s.name)) return '';
+    return '<div class="note note--warn small"><strong>' + esc(SOP.LAST_NAME_NEEDED_WORDS) +
+      '.</strong> This text says a plain hello instead of Mr. and a last name. ' +
+      'Send it as it is, and tell the Operator so they can fix the order.</div>';
   }
 
   /* v4.6: every generated message gets read before it gets sent. */
@@ -5671,6 +5967,7 @@
         doneHtml +=
           '<h2 class="h">Text the customer what you are about to do</h2>' +
           textArea('stop.' + s.id + '.flow.absentText', text, { rows: 5 }) +
+          lastNameFlagHtml(s) +
           rereadHtml('Check the name and that it matches what you are actually doing.') +
           '<div class="btn-row" style="margin-top:10px">' +
             btn('Copy', 'absent-copy', 'btn--dark', { id: s.id }) +
@@ -5701,7 +5998,8 @@
       var out =
         '<div class="note note--ok"><strong>Planned absence.</strong> Do not knock. Do not call. Do not wait.</div>' +
         (s.placement ? '<div class="card"><h2 class="h">Placement / access</h2><p>' + esc(s.placement) + '</p></div>'
-                     : '<div class="note note--warn">No placement instructions were entered on this card.</div>');
+                     : '<div class="note note--warn">No placement instructions were entered on this card.</div>') +
+        (s.notes ? '<p class="small"><strong>Notes:</strong> ' + esc(s.notes) + '</p>' : '');
 
       return {
         html: out +
@@ -5792,6 +6090,7 @@
         '<div class="alarm"><h3>DO NOT GUESS</h3><p>Continue the route, notify the operator, and tell the customer what information is needed.</p></div>' +
         '<h2 class="h">1. Text the customer</h2>' +
         textArea('stop.' + s.id + '.flow.absentText', text, { rows: 6 }) +
+        lastNameFlagHtml(s) +
         rereadHtml('Check the name and that it matches what you are actually doing.') +
         '<div class="btn-row" style="margin-top:10px">' +
           btn('Copy', 'absent-copy', 'btn--dark', { id: s.id }) +
@@ -6075,8 +6374,9 @@
   function composeThankYou(s) {
     var r = s.result;
     var f = s.flow;
-    var name = SOP.greetName(s.title, firstNameOf(s.name));
-    var parts = ['Thank you, ' + name + '. Your High School Firewood delivery is complete.'];
+    /* Mr. + last name, or a plain "Thank you." when the stop has none (never a first name). */
+    var name = SOP.greetName(s.title, s.name);
+    var parts = ['Thank you' + (name ? ', ' + name : '') + '. Your High School Firewood delivery is complete.'];
     /* Basic normalization only — never rewrite the driver's meaning. */
     var topic = String(r.conversationTopic || '').trim().replace(/[.!?\s]+$/, '');
     if (f.present !== false && topic) {
@@ -6125,6 +6425,7 @@
             : '') +
           textArea('stop.' + s.id + '.flow.thankYouText', thankText, { rows: 5 }) +
           btn('Reset to suggested wording', 'thanks-reset', 'btn--quiet btn--sm', { id: s.id }) +
+          lastNameFlagHtml(s) +
           rereadHtml('Make sure the sentence flows naturally — name, topic, and review link.') +
           '<div class="btn-row" style="margin-top:10px">' +
             btn('Copy', 'thanks-copy', 'btn--dark', { id: s.id }) +
@@ -8024,6 +8325,22 @@
       if (!window.HSF || !HSF.shared) return;
       HSF.shared.leaveBarn({ routeId: d.route, date: d.date }).then(function () { render(); });
     },
+    /* Offered only when every outstanding item is one HSF checks itself (FR1). */
+    'rdy-leave-anyway': function (d) {
+      if (!window.HSF || !HSF.shared) return;
+      openModal({
+        title: 'Leave without it?',
+        bodyHtml: '<p>This phone has not finished saving what it needs for no signal. ' +
+          'If you leave now, HSF records the time you left and what was still missing.</p>',
+        confirmLabel: 'LEAVE ANYWAY',
+        cancelLabel: 'STAY AND FIX IT',
+        onConfirm: function () {
+          closeModal();
+          HSF.shared.leaveBarn({ routeId: d.route, date: d.date, leavingAnyway: true })
+            .then(function () { render(); });
+        }
+      });
+    },
     'rdy-return': function (d) {
       if (!window.HSF || !HSF.shared) return;
       HSF.shared.confirmReadiness(d.item, { date: d.date, phase: 'RETURN' })
@@ -8928,33 +9245,30 @@
       var newVal = (d.v === 'yes');
       var hasWork = Object.keys(s.flow.checks).some(function (k) { return s.flow.checks[k]; }) ||
         stopLoadEntryCount(s) > 0 || s.flow.expectedAbsence !== null;
-      /* v4.6: one active path per stop. Switching branches explicitly clears
-         the abandoned branch's decisions so a stale half-answered branch can
-         never resume later. Shared delivery work (counts, loads, photo,
-         cleanup, payment, review) is never touched. */
+      /* v4.6: one active path per stop. Switching to ABSENT clears the
+         present branch's conversation confirms. Switching to PRESENT (FR1)
+         clears nothing: see switchToPresent. Shared delivery work (counts,
+         loads, photo, cleanup, payment, review) is never touched. */
       var apply = function () {
         var switching = s.flow.present !== null && s.flow.present !== newVal;
+        if (switching && newVal) {
+          /* ABSENT TO HERE KEEPS THE RECORD (FR1). The knock, the call, the
+             text and the video happened; wiping them made a customer who
+             stepped out and back in cost the driver the whole absent routine
+             again. See switchToPresent. */
+          switchToPresent(s);
+          saveShift();
+          closeModal();
+          render();
+          return;
+        }
         s.flow.present = newVal;
         if (switching) {
-          if (newVal) {
-            /* Abandoning the absent branch. */
-            s.flow.expectedAbsence = null;
-            s.flow.infoSufficient = null;
-            s.flow.knocked = false;
-            s.flow.calledOnce = false;
-            s.flow.waitStartedAt = null;
-            s.flow.waitDone = false;
-            s.flow.absentTextSent = false;
-            s.flow.absentText = null;
-            s.flow.videoChecks = {};
-            s.flow.videoSent = false;
-          } else {
-            /* Abandoning the present branch: only its conversation confirms. */
-            delete s.flow.checks.placement;
-            delete s.flow.checks.agenda;
-            delete s.flow.checks.moisture;
-            delete s.flow.checks.shown;
-          }
+          /* Abandoning the present branch: only its conversation confirms. */
+          delete s.flow.checks.placement;
+          delete s.flow.checks.agenda;
+          delete s.flow.checks.moisture;
+          delete s.flow.checks.shown;
         }
         s.flow.step = newVal ? 'placement' : 'absent';
         s.flow.far = s.flow.step;
@@ -8965,16 +9279,24 @@
       if (s.flow.present !== null && s.flow.present !== newVal && hasWork) {
         openModal({
           title: 'Switch to ' + (newVal ? 'customer present' : 'customer absent') + '?',
-          bodyHtml: '<p>Switching clears only the ' +
-            (newVal ? 'absent-customer answers (knock, call, wait timer, absent text)'
-                    : 'customer-conversation confirms (placement, agenda, moisture, showed result)') +
-            ' for this stop. Counts, loads, the photo, cleanup, payment, and review all stay saved.</p>',
+          bodyHtml: newVal
+            ? '<p>Nothing is cleared. The knock, call, texts and video stay on the record, and so do ' +
+              'counts, loads, the photo, cleanup, payment, and review.</p>'
+            : '<p>Switching clears only the ' +
+              'customer-conversation confirms (placement, agenda, moisture, showed result)' +
+              ' for this stop. Counts, loads, the photo, cleanup, payment, and review all stay saved.</p>',
           confirmLabel: 'Switch workflow',
           onConfirm: apply
         });
         return;
       }
       apply();
+    },
+
+    /* THE CUSTOMER CAME TO THE DOOR (FR1). One tap, no questions: the panel
+       exists for the moment a person is standing in front of the driver. */
+    'customer-here': function (d) {
+      withStop(d.id, function (s) { switchToPresent(s); });
     },
 
     'flow-work-check': function (d) {
@@ -9283,7 +9605,7 @@
         confirmLabel: 'Mark moved on',
         onConfirm: function () {
           s.status = 'SKIPPED';
-          s.result.issue = 'Absent customer, insufficient placement/access information';
+          s.result.issue = MOVED_ON_ISSUE;
           s.result.completedAt = Date.now();
           saveShift();
           closeModal();
@@ -9980,21 +10302,16 @@
       .catch(function () { return null; });
   }
 
+  /* PREPARE FOR OFFLINE USE asks the WORKER to fill its own generation (FR1).
+     The page used to open `self.HSF_CACHE` itself and `cache.add` into it,
+     which from an out-of-date tab rebuilt a retired generation file by file. */
   function prepareOffline() {
     return registerSW().then(function () {
-      if (!('caches' in window)) return checkOfflineReady();
-      return caches.open(self.HSF_CACHE).then(function (cache) {
-        /* Re-request anything the service worker did not manage to store. */
-        return Promise.all((self.HSF_PRECACHE || []).map(function (url) {
-          return cache.match(url, { ignoreSearch: true }).then(function (hit) {
-            if (hit) return null;
-            var req;
-            try { req = new Request(url, { cache: 'reload' }); }
-            catch (err) { req = url; }
-            return cache.add(req).catch(function () { return null; });
-          });
-        }));
-      }).then(checkOfflineReady, checkOfflineReady);
+      if (!('caches' in window) || typeof self.HSF_offlineGeneration !== 'function') {
+        return checkOfflineReady();
+      }
+      return self.HSF_offlineGeneration({ prepare: true })
+        .then(applyGeneration).then(afterOfflineCheck, checkOfflineReady);
     });
   }
 
@@ -10164,6 +10481,9 @@
       window.addEventListener('online', function () { reportPhoneReady('online'); });
       if (navigator.serviceWorker) {
         navigator.serviceWorker.addEventListener('controllerchange', function () {
+          /* A new worker just took over, so the answer to OFFLINE READY has
+             changed: it is about that worker's generation now (FR1). */
+          checkOfflineReady().then(function () { renderIfIdleSafe(); }).catch(function () {});
           reportPhoneReady('controllerchange');
         });
       }

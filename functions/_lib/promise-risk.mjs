@@ -21,6 +21,7 @@
 import { commitmentInterval } from './commitments.mjs';
 import { clockWords } from './delivery-window.mjs';
 import { senderPhrase } from './sender-identity.mjs';
+import { customerSalutation, LAST_NAME_NEEDED, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 
 export const PROMISE_POLICY = Object.freeze({
   ATTENTION_AT_MIN: 30,     // ≤ 30 minutes of slack: Lyle should see it
@@ -94,6 +95,54 @@ export function closeSlack(stop, arrival) {
   };
 }
 
+/* THE WINDOW THE CUSTOMER WAS TEXTED IS A PROMISE TOO (CUSTOMER PROMISE 2, 2026-09-25).
+ *
+ * Once Lyle sends the day-before text, the customer plans their Saturday around "between 8 and 2".
+ * Until now the day-of check only knew the customer's own window (`time_commitment`), so a
+ * customer who gave none, or whose own window was wider than the text, could be let down without a
+ * card. `told` is the structured snapshot of what was sent (customer_message_snapshots, the latest
+ * per stop) — the promise HSF actually made, never "what they were last told" by a driver.
+ * Named for the promise, not the telling: lateness here is measured against a commitment.
+ *
+ * WHAT IS MEASURED DEPENDS ON WHAT KIND OF PROMISE IT WAS, which the snapshot's commitment says:
+ *   - built from the customer's own clock window (delivery-contained): the delivery must be
+ *     FINISHED by the texted end, exactly like the customer's window itself;
+ *   - the canonical range for a customer with no window: an ARRIVAL range around the planned
+ *     arrival, so arrival is what counts. Measuring finish there called a real, kept promise a
+ *     miss (2026-09-05: arrived 12:58 inside "12:40 to 2:10", then a 100-minute stack).
+ * Early is never a risk. The levels, thresholds and hysteresis are the same PROMISE_POLICY, so a
+ * six-hour window that the day wobbles inside raises nothing at all. */
+export function dayBeforePromiseSlack(stop, arrival, promised) {
+  if (!promised) return null;
+  const s = num(promised.range_start_min), e = num(promised.range_end_min);
+  if (s === null || e === null || !(e > s)) return null;
+  if (arrival === null || arrival === undefined || !Number.isFinite(Number(arrival))) return null;
+  const a = Number(arrival);
+  const pa = num(stop && stop.planned_arrival_min), pd = num(stop && stop.planned_departure_min);
+  const service = pa !== null && pd !== null && pd >= pa ? pd - pa : 0;
+  const containsDelivery = !!(promised.commitment && commitmentInterval(promised.commitment));
+  const measured = containsDelivery ? a + service : a;
+  return {
+    promise: 'the ' + clockWords(s) + ' to ' + clockWords(e) + ' window from the day-before text',
+    measures: containsDelivery ? 'FINISH' : 'ARRIVAL',
+    promise_basis: 'DAY_BEFORE_TEXT',
+    window_start: s,
+    window_end: e,
+    forecast_arrival: a,
+    effective_arrival: a,
+    waits_minutes: 0,
+    forecast_finish: a + service,
+    slack: e - measured
+  };
+}
+
+/* The promise closer to breaking is the one that speaks for the stop. */
+export function worseSlack(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  return b.slack < a.slack ? b : a;
+}
+
 /* THE CUSTOMER UPDATE HSF PREPARES — AND NEVER SENDS.
  *
  * Only when the forecast is clearly outside the promise: inside it, nobody is texted; a few minutes
@@ -102,10 +151,12 @@ export function closeSlack(stop, arrival) {
  * and a customer should not be handed a minute HSF does not know. A projection resting on a long
  * silence gives no time at all — the driver gets a call first.
  *
- * HSF stores no title for a customer, so a "Mr." or "Mrs." is never guessed: the draft uses the
- * first name, as every HSF customer text does. No em dash (owner rule for customer drafts). */
-export function customerUpdateDraft({ customerName, forecastArrivalMin, minutesOver, stale = false,
-                                      actor = null, policy = PROMISE_POLICY } = {}) {
+ * MR. + LAST NAME (owner rule 2026-09-25, superseding "first name only, never guess a Mr."). The
+ * salutation comes from customer-name.mjs like every other customer text; a title recorded on the
+ * order is kept. With no usable last name there is no draft: the reason says CUSTOMER LAST NAME
+ * NEEDED and the card asks for it. No em dash (owner rule for customer drafts). */
+export function customerUpdateDraft({ customerName, customerTitle = null, forecastArrivalMin, minutesOver,
+                                      stale = false, actor = null, policy = PROMISE_POLICY } = {}) {
   if (!Number.isFinite(minutesOver) || minutesOver <= policy.CUSTOMER_UPDATE_OVER_MIN) {
     return { needed: false, reason: minutesOver > 0 ? 'WATCHING' : 'INSIDE_PROMISE', text: null };
   }
@@ -114,9 +165,15 @@ export function customerUpdateDraft({ customerName, forecastArrivalMin, minutesO
       why: 'The forecast rests on a report that is too old to give a customer a time. ' +
            'Call the driver, then text the customer.' };
   }
-  const first = String(customerName || '').trim().split(/\s+/)[0] || '';
   const around = Math.ceil(forecastArrivalMin / 5) * 5;
-  const text = (first ? 'Hi ' + first + ', ' : 'Hi, ') + senderPhrase(actor) +
+  const who = customerSalutation(customerName, { title: customerTitle });
+  if (!who.ok) {
+    return { needed: true, reason: LAST_NAME_NEEDED, text: null, estimate_min: around,
+      blocked_reason: LAST_NAME_NEEDED_WORDS, sends_itself: false,
+      why: LAST_NAME_NEEDED_WORDS + '. Add their last name to the order; HSF texts customers as ' +
+           'Mr. and their last name.' };
+  }
+  const text = 'Hi ' + who.salutation + ', ' + senderPhrase(actor) +
     ' We’re running a little behind the window we gave you. Our current estimate is around ' +
     clockWords(around) + '. I wanted to keep you updated, and I appreciate your patience.';
   return { needed: true, reason: 'OUTSIDE_PROMISE', text: text.replace(/—/g, ','),

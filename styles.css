@@ -408,6 +408,15 @@ button:focus, a:focus {
   border-color: var(--line);
 }
 
+/* ---------- Customer came to the door (FR1) ----------
+   Shown on every absent-branch screen. Quiet enough not to argue with the
+   absent routine, obvious enough to find with a customer standing there. */
+.doorready { border-left: 4px solid var(--ok); padding: 12px; margin: 0 0 14px; }
+.doorready-q { margin: 0 0 10px; }
+.doorready .btn--ok { width: 100%; }
+.doorready-more { margin: 10px 0 0; }
+.doorready-more .kvlist dd { overflow-wrap: anywhere; }
+
 /* ---------- Outbox ---------- */
 
 .obrow {

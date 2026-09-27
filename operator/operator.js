@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.97';
+  var OPERATOR_BUILD = 'Operator 5.0H.98';
 
   var state = {
     screen: 'today',
@@ -1129,6 +1129,42 @@
     '</section>';
   }
 
+  /* CAN EACH DRIVER LEAVE THE BARN WITH NO SIGNAL? (FR1)
+
+     On 2026-09-25 Lowell's route had never reached his phone and nobody could
+     see it; Conrad's phone said NOT READY and was fine. One row per driver on
+     an approved route, three short facts, and for anything not ready ONE
+     sentence Lyle can act on by texting. The judgement is the server's
+     (phoneStateForDriver); this only says it. No buttons: the fix is a text
+     from Lyle's own phone, and the screen's one primary action stays where
+     it is. */
+  function phoneRowsHtml(sat) {
+    var rows = (sat && sat.phone_readiness) || [];
+    if (!rows.length) return '';
+    var waiting = rows.filter(function (p) { return !p.ready; }).length;
+    return '<section class="card card--phones"><h2>Driver phones</h2>' +
+      '<p class="sub">' + (waiting
+        ? (waiting === 1 ? 'One phone is' : waiting + ' phones are') +
+          ' not ready to leave the barn with no signal.'
+        : 'Every phone can leave the barn with no signal.') + '</p>' +
+      rows.map(function (p) {
+        return '<div class="prow' + (p.ready ? ' prow--ready' : ' prow--not') + '"' +
+            ' data-driver-id="' + esc(p.driver_id || '') + '"' +
+            ' data-phone-state="' + esc(p.state || '') + '">' +
+            '<p class="prow-facts">' +
+              '<strong class="prow-who">' + esc(p.driver_name || 'Driver') + '</strong>' +
+              '<span class="prow-f">ROUTE: ' + esc(p.route_line || '') + '</span>' +
+              '<span class="prow-f">OFFLINE: ' + esc(p.offline_line || '') + '</span>' +
+              '<span class="prow-f">PHONE: ' + esc(p.phone_line || '') + '</span>' +
+            '</p>' +
+            (p.action ? '<p class="prow-do">' +
+              esc(p.action).replace(/Wi-Fi/g, '<span class="prow-nw">Wi-Fi</span>') + '</p>' : '') +
+            (p.note ? '<p class="prow-note">' + esc(p.note) + '</p>' : '') +
+          '</div>';
+      }).join('') +
+    '</section>';
+  }
+
   /* THE DIAGNOSTICS, BEHIND A TAP (5.0H.58, Phase 4).
 
      Three metric boxes, an estimate paragraph and a stage explanation stood
@@ -1211,6 +1247,10 @@
         return '<p class="sub">' + esc(b.says) + '</p>'; }).join('') +
       (pf.warnings || []).map(function (w) {
         return '<p class="sub">' + esc(w.says) + '</p>'; }).join('') +
+      /* THE TEXTS ARE DONE, SAID OUT LOUD (CUSTOMER PROMISE 2). Waiting and ready are already in the
+         sentence above; a finished Friday says so rather than going quiet about the customers. */
+      (pf.customer_messages && pf.customer_messages.state === 'SENT'
+        ? '<p class="sub">' + esc(pf.customer_messages.says) + '</p>' : '') +
     '</section>';
   }
 
@@ -1785,7 +1825,7 @@
          screen that appears immediately and fills in one card beats a screen
          that waits for the optimizer. */
       el('stageBody').innerHTML = '<div id="preflightBody"></div>' +
-        saturdayStageHtml(sat) + driverRowsHtml(sat);
+        saturdayStageHtml(sat) + driverRowsHtml(sat) + phoneRowsHtml(sat);
       if (sat && sat.preflight_available && sat.date) {
         api('/operator/saturday-preflight?date=' + encodeURIComponent(sat.date))
           .then(function (r) {
@@ -1851,6 +1891,10 @@
         '</div>'
       : (nx.order_id ? '<div class="rowcard-actions"><button type="button" class="btn btn--quiet btn--sm" ' +
           'data-act="order-edit" data-id="' + esc(nx.order_id) + '">Open the order</button></div>' : '');
+    /* No usable last name: no words to copy, and the card says why (FIELD RELIABILITY SPRINT 1). */
+    if (cu && cu.reason === 'LAST_NAME_NEEDED') {
+      box = '<p class="note-inline note-inline--warn">' + esc(lastNameNeededWords()) + '</p>' + box;
+    }
     /* Already told, and still true: say when, instead of offering the same words again. */
     var toldLine = (cu && cu.reason === 'ALREADY_TOLD')
       ? '<p class="sub">\u2713 You told them ' + esc(cu.why || 'already') + '</p>'
@@ -2780,7 +2824,9 @@
         ? '<br><span class="sub"><strong>HSF had to fix something for them.</strong></span>' : '') +
       '<br><span class="sub">' + esc(f.delivered_words || '') + '</span>' +
       '<br><span class="sub">' + esc(who) + '</span>' +
-      '<textarea class="fu-msg" rows="5" readonly>' + esc(f.text || '') + '</textarea>' +
+      (f.last_name_needed && !f.text
+        ? '<p class="note-inline note-inline--warn">' + esc(lastNameNeededWords()) + '</p>'
+        : '<textarea class="fu-msg" rows="5" readonly>' + esc(f.text || '') + '</textarea>') +
       '<div class="rowcard-actions">' +
         (f.phone
           ? '<button type="button" class="btn btn--primary" data-act="followup-text" ' +
@@ -2810,6 +2856,8 @@
      not a paragraph about Google every time he texts somebody. */
   function reviewStepSheet(orderId, view) {
     if (!view) return;
+    /* MR. + LAST NAME OR NO DRAFT (FIELD RELIABILITY SPRINT 1). */
+    if (view.last_name_needed && !view.text) { toast(lastNameNeededWords()); return; }
     var stage = view.stage || '';
     if (stage === 'ASK_PERMISSION' || stage === 'SEND_LINK') {
       var isLink = stage === 'SEND_LINK';
@@ -6639,7 +6687,7 @@
       return api('/operator/orders/' + encodeURIComponent(id)).then(function (d) {
         var f = d && d.follow_up;
         var phone = d && d.order && d.order.phone;
-        if (!f || !f.text) { toast('No follow-up for this one'); return; }
+        if (!f || !f.text) { toast(f && f.last_name_needed ? lastNameNeededWords() : 'No follow-up for this one'); return; }
         if (phone) {
           var sep = /iPhone|iPad|Macintosh/.test(navigator.userAgent) ? '&' : '?';
           window.location.href = 'sms:' + String(phone).replace(/[^0-9+]/g, '') +
@@ -6676,7 +6724,7 @@
          record that makes a customer get the same message twice. */
       return api('/operator/orders/' + encodeURIComponent(id)).then(function (d) {
         var f = d && d.follow_up;
-        if (!f || !f.text) { toast('No follow-up for this one'); return; }
+        if (!f || !f.text) { toast(f && f.last_name_needed ? lastNameNeededWords() : 'No follow-up for this one'); return; }
         copyText(f.text);
         followUpConfirmSend(id, f.text);
       }).catch(function (e) { toast('Could not copy that: ' + e.message); });
@@ -7610,6 +7658,11 @@
             'There is nowhere to send an acknowledgment, so HSF is not offering to record ' +
             'one.\n\nAdd a phone number to the order, or use ALREADY HANDLED on TODAY if ' +
             'you reached them another way.');
+          return;
+        }
+        /* MR. + LAST NAME OR NO DRAFT (FIELD RELIABILITY SPRINT 1). */
+        if (card.last_name_needed) {
+          openInfo('Customer last name needed', lastNameNeededWords());
           return;
         }
         /* The one canonical sheet, in ACKNOWLEDGMENT shape. */
@@ -10779,9 +10832,11 @@
             ? '<p class="note-inline"><strong>This was not a good review.</strong> ' +
               'The cheerful thank-you is deliberately not offered here.</p>'
             : '') +
+          (row.last_name_needed
+            ? '<p class="note-inline note-inline--warn">' + esc(lastNameNeededWords()) + '</p>' : '') +
           '<p class="sub">Text to ' + esc(row.phone) + '</p>' +
           '<textarea id="thankText" rows="6" style="width:100%;font:inherit;padding:10px">' +
-            esc(row.suggested_text) + '</textarea>' +
+            esc(row.suggested_text || '') + '</textarea>' +
           '<button type="button" class="btn btn--dark" id="thankCopy">COPY THE TEXT</button>' +
           '<p class="sub">Send it from Messages, then confirm below. This is separate ' +
             'from replying to the review on Google.</p>',
@@ -11690,12 +11745,94 @@
            esc(String(total)) + '.</p>';
   }
 
+  /* CUSTOMER LAST NAME NEEDED (FIELD RELIABILITY SPRINT 1). Every customer text is addressed
+     Mr. + last name; when the order has none the server drafts nothing and says so, and every
+     screen that would have shown the draft says this instead. One sentence, so they agree. */
+  function lastNameNeededWords() {
+    return 'CUSTOMER LAST NAME NEEDED. HSF texts customers as Mr. and their last name, and this ' +
+      'order does not have one. Add it to the order, then send.';
+  }
+
+  /* THE WINDOW IN THE WORDS ON THE SCREEN (FIELD RELIABILITY SPRINT 1).
+   *
+   * A preview of what the server will read out of the final text when I SENT IT is tapped
+   * (functions/_lib/sent-window.mjs is the authority and re-reads it; this only lets the sheet
+   * show Lyle the window he is about to promise, and ask when there is none). Returns
+   * { start, end } in minutes, { ambiguous: true } for two different windows, or null. A pair
+   * of bare numbers with no AM/PM is not read: it could be a count of anything. */
+  function msgSentWindow(text) {
+    /* The same reader as the server, step for step (word boundaries, overlapping candidates, the
+       fully marked range beating a bare-start tail, "between"/"from" preferred). No lookbehind:
+       Safari before 16.4 cannot parse it, and a syntax error here blanks the whole app. */
+    var TIME = '(12\\s*noon\\b|\\bnoon\\b|\\bmidday\\b|\\d{1,2}(?::\\d{2})?(?![\\d:])(?:\\s*[ap]\\.?\\s*m\\b\\.?)?)';
+    var re = new RegExp('(\\b(?:between|from)\\s+)?' + TIME +
+      '\\s*(?:\\band\\b|\\bto\\b|\\buntil\\b|\\btill\\b|-|\\u2013|\\u2014)\\s*' + TIME, 'gi');
+    var notBefore = /[A-Za-z0-9:.\/$#]/;
+    var read = function (raw) {
+      var t = String(raw || '').toLowerCase().replace(/\s+/g, '');
+      if (/^(noon|midday|12noon)$/.test(t)) return { min: 720, mer: 'pm', x: true };
+      var m = t.match(/^(\d{1,2})(?::(\d{2}))?([ap])?\.?(?:m\.?)?$/);
+      if (!m) return null;
+      var h = Number(m[1]), mm = m[2] ? Number(m[2]) : 0;
+      if (h < 1 || h > 12 || mm > 59) return null;
+      if (!m[3]) return { h: h, mm: mm, x: false };
+      var pm = m[3] === 'p';
+      return { min: ((h % 12) + (pm ? 12 : 0)) * 60 + mm, mer: pm ? 'pm' : 'am', x: true };
+    };
+    var at = function (t, mer) { return ((t.h % 12) + (mer === 'pm' ? 12 : 0)) * 60 + t.mm; };
+    var body = String(text || '');
+    var all = [], m;
+    while ((m = re.exec(body)) !== null) {
+      var firstAt = m.index + (m[1] ? m[1].length : 0);
+      var secondAt = m.index + m[0].length - m[3].length;
+      re.lastIndex = m.index + 1;
+      if (firstAt > 0 && notBefore.test(body.charAt(firstAt - 1))) continue;
+      var a = read(m[2]), b = read(m[3]);
+      if (!a || !b || (!a.x && !b.x)) continue;
+      var marked = a.x;
+      if (!a.x) { var sa = at(a, b.mer); a = { min: sa < b.min ? sa : at(a, 'am') }; }
+      if (!marked && a.min < 60) continue;
+      if (!b.x) { var sb = at(b, a.mer); b = { min: sb > a.min ? sb : at(b, 'pm') }; }
+      if (!(b.min > a.min)) continue;
+      var dup = null;
+      for (var i = 0; i < all.length; i++) { if (all[i].firstAt === firstAt) dup = all[i]; }
+      if (dup) { dup.intro = dup.intro || !!m[1]; continue; }
+      all.push({ start: a.min, end: b.min, marked: marked, intro: !!m[1], firstAt: firstAt, secondAt: secondAt });
+    }
+    var kept = all.filter(function (c) {
+      return c.marked || !all.some(function (f) { return f.marked && f.firstAt === c.secondAt; });
+    });
+    var distinct = function (list) {
+      var d = [];
+      list.forEach(function (c) {
+        if (!d.some(function (f) { return f.start === c.start && f.end === c.end; })) d.push({ start: c.start, end: c.end });
+      });
+      return d;
+    };
+    var found = distinct(kept);
+    if (!found.length) return null;
+    if (found.length === 1) return found[0];
+    var intro = distinct(kept.filter(function (c) { return c.intro; }));
+    if (intro.length === 1) return intro[0];
+    return { ambiguous: true, windows: found };
+  }
+
+  /* WHY THE SHEET IS ASKING. "No time window" is false when the text has two, and Lyle would
+     then look for a missing time instead of choosing between the two he wrote. */
+  function msgWindowAskWords(ambiguous) {
+    return ambiguous
+      ? 'The text gives two different times. Which one did you promise? HSF records the one you enter here.'
+      : 'The text has no time window HSF can read. HSF records the one you enter here.';
+  }
+
   function openMessageSheet(row) {
     var existing = el('msgSheet');
     if (existing) existing.remove();
 
     var isAck = row.kind === 'ACKNOWLEDGMENT';
     var isUpdate = row.kind === 'DAY_BEFORE_UPDATE';
+    /* The two messages that promise a window. Their I SENT IT records the window in the words. */
+    var isPromise = row.kind === 'DAY_BEFORE' || isUpdate;
     var variants = row.variants || [];
     var chosen = 0;
 
@@ -11753,7 +11890,17 @@
               esc(row.driver_first_name) + '</strong></div>' +
             (clock(row.range_start_min)
               ? '<div><span class="sub">We are telling them</span><br><strong>' +
-                esc(clock(row.range_start_min)) + ' – ' + esc(clock(row.range_end_min)) +
+                /* Each time on one line, so large text wraps at the dash and never inside "2:00 PM". */
+                '<span style="white-space:nowrap">' + esc(clock(row.range_start_min)) + '</span> – ' +
+                '<span style="white-space:nowrap">' + esc(clock(row.range_end_min)) + '</span>' +
+                '</strong></div>'
+              : '') +
+            /* THEIR OWN WINDOW, BESIDE THE ONE WE GIVE THEM (CUSTOMER PROMISE 2), so Lyle can see
+               the promise is the widest honest part of what they told us, not a planner minute. */
+            (clock(row.customer_window_start_min)
+              ? '<div><span class="sub">Their window</span><br><strong>' +
+                '<span style="white-space:nowrap">' + esc(clock(row.customer_window_start_min)) + '</span> – ' +
+                '<span style="white-space:nowrap">' + esc(clock(row.customer_window_end_min)) + '</span>' +
                 '</strong></div>'
               : '') +
           '</div>'
@@ -11800,6 +11947,27 @@
       '<textarea id="msgText" rows="9" style="width:100%;font:inherit;padding:10px">' +
         esc(variants.length ? variants[0].text : (row.suggested_text || '')) + '</textarea>' +
 
+      /* THE WINDOW THEY ARE BEING GIVEN, READ FROM THE WORDS ABOVE (FIELD RELIABILITY SPRINT 1).
+         Edit the time in the text and this follows it: I SENT IT records the window in the
+         words, never the one the plan suggested. When the words state none, Lyle says which
+         window he gave them, and that is what is recorded. */
+      (isPromise
+        ? '<div id="msgWin">' +
+            '<p class="sub" id="msgWinRead"></p>' +
+            '<div id="msgWinAsk" hidden>' +
+              '<p class="note-inline note-inline--warn"><strong>WHICH WINDOW DID YOU GIVE THEM?</strong><br>' +
+                '<span id="msgWinAskWhy">' + esc(msgWindowAskWords(false)) + '</span></p>' +
+              /* Not an .ackto block: those are the facts above, and a layout check reads them. */
+              '<div class="msgwin-times" style="display:flex;flex-wrap:wrap;gap:0.75rem">' +
+                '<div><label class="sub" for="msgWinStart">From</label><br>' +
+                  '<input type="time" id="msgWinStart"></div>' +
+                '<div><label class="sub" for="msgWinEnd">To</label><br>' +
+                  '<input type="time" id="msgWinEnd"></div>' +
+              '</div>' +
+            '</div>' +
+          '</div>'
+        : '') +
+
       /* TEXT CUSTOMER (5.0H.64). The same discipline the Driver app uses:
          COPY FIRST, then open Messages addressed to the customer, with no body
          in the URL. `sms:` carries a recipient and not a body — `?body=` is an
@@ -11826,6 +11994,45 @@
       '<p class="sub" id="msgState" hidden></p>' +
       '<button type="button" class="btn btn--quiet" id="msgClose">Not now</button>';
     document.body.appendChild(box);
+
+    /* "HH:MM" from a time input, in minutes */
+    var fromHHMM = function (v) {
+      var m = String(v || '').match(/^(\d{1,2}):(\d{2})$/);
+      return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+    };
+    /* THE WINDOW I SENT IT WILL RECORD, or null when Lyle still has to say. */
+    var msgWindowNow = function () {
+      var w = msgSentWindow(el('msgText').value);
+      if (w && !w.ambiguous) return { start: w.start, end: w.end, confirmed: false };
+      var a = fromHHMM(el('msgWinStart') && el('msgWinStart').value);
+      var b = fromHHMM(el('msgWinEnd') && el('msgWinEnd').value);
+      if (a !== null && b !== null && b > a) return { start: a, end: b, confirmed: true };
+      return null;
+    };
+    var showWindow = function () {
+      if (!isPromise) return;
+      var w = msgSentWindow(el('msgText').value);
+      var read = el('msgWinRead'), ask = el('msgWinAsk');
+      if (w && !w.ambiguous) {
+        var differs = row.range_start_min !== null && row.range_start_min !== undefined &&
+          (w.start !== Number(row.range_start_min) || w.end !== Number(row.range_end_min));
+        read.innerHTML = '<strong>Window in this text:</strong> ' +
+          '<span style="white-space:nowrap">' + esc(clock(w.start)) + '</span> \u2013 ' +
+          '<span style="white-space:nowrap">' + esc(clock(w.end)) + '</span>' +
+          (differs ? '<br>Not the ' + esc(clock(row.range_start_min)) + ' \u2013 ' +
+            esc(clock(row.range_end_min)) + ' the plan suggested. HSF records the one in the text.' : '');
+        read.hidden = false;
+        ask.hidden = true;
+      } else {
+        if (el('msgWinAskWhy')) el('msgWinAskWhy').textContent = msgWindowAskWords(!!(w && w.ambiguous));
+        read.hidden = true;
+        ask.hidden = false;
+      }
+    };
+    if (isPromise) {
+      el('msgText').addEventListener('input', showWindow);
+      showWindow();
+    }
 
     Array.prototype.forEach.call(box.querySelectorAll('[data-variant]'), function (btn) {
       btn.addEventListener('click', function () {
@@ -11880,6 +12087,15 @@
     var stateLine = el('msgState');
     sent.addEventListener('click', function () {
       if (sent.disabled) return;
+      /* NO WINDOW, NO RECORD. A day-before text whose words state no window is recorded only
+         once Lyle has said which window he gave them; the plan's range is never recorded on
+         its own say-so. */
+      var win = isPromise ? msgWindowNow() : null;
+      if (isPromise && !win) {
+        showWindow();
+        toast('Say which window you gave them first');
+        return;
+      }
       sent.disabled = true;
       sent.textContent = 'RECORDING…';
 
@@ -11889,12 +12105,12 @@
           order_id: row.order_id, type: row.type,
           route_stop_id: row.route_stop_id || null,
           body_text: el('msgText').value,
-          /* THE RANGE ON THIS SCREEN, not one recomputed on the server from a
-             route that may already have moved (5.0H.67). What gets recorded has
-             to be what the customer was actually told, because that is what a
-             later change is judged against. */
-          range_start_min: row.range_start_min === undefined ? null : row.range_start_min,
-          range_end_min: row.range_end_min === undefined ? null : row.range_end_min,
+          /* THE WINDOW THE CUSTOMER WAS ACTUALLY GIVEN (FIELD RELIABILITY SPRINT 1): the one in
+             the words, or the one Lyle entered when the words state none. The server re-reads
+             the words and they win; `range_confirmed` is true only for a window Lyle typed. */
+          range_start_min: win ? win.start : null,
+          range_end_min: win ? win.end : null,
+          range_confirmed: !!(win && win.confirmed),
           idempotency_key: messageIdempotencyKey(row)
         }
       }).then(function (res) {
@@ -11903,6 +12119,11 @@
            failed and the list re-rendered. */
         if (stateLine && res.sent_display) {
           stateLine.textContent = res.sent_display;
+          stateLine.hidden = false;
+        }
+        if (stateLine && res.window) {
+          stateLine.textContent = 'Recorded: they were told ' + clock(res.window.start_min) +
+            ' \u2013 ' + clock(res.window.end_min) + '.';
           stateLine.hidden = false;
         }
         sent.textContent = res.already ? 'ALREADY RECORDED' : 'RECORDED';
@@ -11922,6 +12143,19 @@
           render();
         }, 900);
       }).catch(function (err) {
+        /* THE SERVER COULD NOT READ A WINDOW IN THE WORDS. Nothing was recorded; ask. */
+        if (err && err.payload && err.payload.error && err.payload.error.window_needed) {
+          sent.disabled = false;
+          sent.textContent = 'I SENT IT';
+          if (el('msgWinAskWhy')) {
+            var two = err.payload.error.windows && err.payload.error.windows.length > 1;
+            el('msgWinAskWhy').textContent = msgWindowAskWords(!!two);
+          }
+          if (el('msgWinAsk')) { el('msgWinAsk').hidden = false; }
+          if (el('msgWinRead')) { el('msgWinRead').hidden = true; }
+          toast(err.message);
+          return;
+        }
         /* THE RESPONSE MAY HAVE BEEN LOST AFTER THE SERVER COMMITTED.
 
            Re-offering the button here could produce a second text to the same
@@ -11985,6 +12219,77 @@
     if (existing) existing.remove();
   }
 
+  /* THE SHEET FITS WHAT THE PERSON CAN ACTUALLY SEE (FR1, 2026-09-25).
+
+     Field report: the order/package sheet on a phone moved sideways, would not
+     scroll cleanly to either end, felt trapped, and SAVE sat on the fields.
+     The CSS half is in operator.css section 10; this is the half CSS cannot do.
+
+     1. THE PAGE BEHIND IS LOCKED while any sheet is in the document. A
+        MutationObserver keeps html.sheet-lock in step with the DOM, so every
+        way a sheet is removed (Cancel, backdrop tap, closeSheet, a caller's own
+        .remove()) releases the page, and the scroll position is untouched.
+     2. THE BACKDROP IS SIZED TO THE VISUAL VIEWPORT. On iOS the keyboard does
+        not resize the layout viewport, and dvh ignores it; a bottom sheet then
+        sits partly under the keys and every drag fights the page's own pan.
+        visualViewport is the part above the keyboard.
+     3. THE ACTION BAR IS PINNED ONLY WHEN IT IS SMALL. Its measured height is
+        handed to CSS as the scroll container's scroll-padding, so focus and
+        scrollIntoView stop above it; when it would take more than a quarter
+        of the sheet (large text, keyboard open) it flows after the last field.
+     4. A FOCUSED FIELD IS CHECKED AFTER THE KEYBOARD HAS SETTLED, because iOS
+        scrolls the visual viewport rather than the sheet on focus. */
+  var SHEET_BAR_MAX_SHARE = 0.25;
+  function fitSheet(back) {
+    back = back || document.getElementById('opSheet');
+    if (!back || !back.isConnected) return;
+    var vv = window.visualViewport;
+    var useVV = vv && Math.abs((vv.scale || 1) - 1) < 0.01;
+    var h = useVV ? vv.height : window.innerHeight;
+    back.style.top = (useVV ? vv.offsetTop : 0) + 'px';
+    back.style.bottom = 'auto';
+    back.style.height = h + 'px';
+    back.style.setProperty('--sheet-vvh', h + 'px');
+    var sheet = back.querySelector('.sheet');
+    var bar = sheet && sheet.querySelector('.sheet-actions');
+    if (!sheet || !bar) return;
+    if (bar.classList.contains('sheet-actions--static')) {
+      sheet.style.setProperty('--sheet-bar-h', '0px');
+      return;
+    }
+    var flow = bar.offsetHeight > sheet.clientHeight * SHEET_BAR_MAX_SHARE;
+    sheet.classList.toggle('sheet--flow', flow);
+    /* A sticky bar rests on the sheet's bottom PADDING edge, not its border, so
+       the reserve is the bar plus that padding (the home-indicator inset). */
+    var reserve = bar.offsetHeight + (parseFloat(getComputedStyle(sheet).paddingBottom) || 0);
+    sheet.style.setProperty('--sheet-bar-h', flow ? '0px' : Math.ceil(reserve) + 'px');
+  }
+  function keepFocusedClear(back) {
+    var sheet = back && back.querySelector('.sheet');
+    var c = document.activeElement;
+    if (!sheet || !c || !sheet.contains(c) || !/^(INPUT|SELECT|TEXTAREA)$/.test(c.tagName)) return;
+    var bar = sheet.querySelector('.sheet-actions');
+    var sr = sheet.getBoundingClientRect(), r = c.getBoundingClientRect();
+    var floor = sr.bottom;
+    if (bar && getComputedStyle(bar).position === 'sticky') floor = Math.min(floor, bar.getBoundingClientRect().top);
+    var gap = 12;
+    if (r.bottom > floor - gap) sheet.scrollTop += r.bottom - floor + gap;
+    else if (r.top < sr.top + gap) sheet.scrollTop -= sr.top + gap - r.top;
+  }
+  (function watchSheets() {
+    var sync = function () {
+      document.documentElement.classList.toggle('sheet-lock', !!document.querySelector('body > .sheet-backdrop'));
+    };
+    if (window.MutationObserver) new MutationObserver(sync).observe(document.body, { childList: true });
+    var refit = function () { fitSheet(); };
+    window.addEventListener('resize', refit);
+    window.addEventListener('orientationchange', refit);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', refit);
+      window.visualViewport.addEventListener('scroll', refit);
+    }
+  })();
+
   function openSheet(opts) {
     closeSheet();
 
@@ -12019,10 +12324,20 @@
     back.addEventListener('click', function (e) { if (e.target === back) close(); });
     back.querySelector('[data-sheet-cancel]').addEventListener('click', close);
 
+    /* Fitted now and again once fonts and async content have landed. */
+    var settle = function () {
+      fitSheet(back);
+      setTimeout(function () { fitSheet(back); }, 250);
+    };
+    back.addEventListener('focusin', function () {
+      setTimeout(function () { fitSheet(back); keepFocusedClear(back); }, 350);
+    });
+
     var okBtn = back.querySelector('[data-sheet-ok]');
     if (!okBtn) {
       /* A pick-one sheet has no SAVE: choosing IS the action. */
       document.body.appendChild(back);
+      settle();
       return back;
     }
     okBtn.addEventListener('click', function () {
@@ -12051,6 +12366,7 @@
     });
 
     document.body.appendChild(back);
+    settle();
 
     /* THE LIVE WINDOW SENTENCE (5.0H.58, Phase 2). Every sheet that carries a
        pair of delivery-time boxes gets the same behaviour without each one

@@ -67,10 +67,62 @@ const hhmm24 = (mins) => Number.isFinite(mins)
   ? String(Math.floor(mins / 60) % 24).padStart(2, '0') + ':' + String(Math.round(mins % 60)).padStart(2, '0')
   : null;
 
-export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers,
-                                plan, routes, approvedRoutes, availabilityRows,
-                                phoneExceptions, textsOwed,
-                                unpriced = [], windowConflicts = [] } = {}) {
+/* THE CUSTOMER TEXTS, SAID ON THE DAY BEFORE WHATEVER STAGE THE PLAN IS AT (CUSTOMER PROMISE 2).
+
+   Friday owes Saturday's customers a general time. Before this, the card was silent about them
+   until the route was approved: on 2026-09-25 production showed "4 deliveries, 1 driver ready"
+   and nothing else, with four customers who would be owed a text that evening. HSF must not
+   promise a window before the plan exists, and it must not make Lyle remember the texts either.
+   So on the day before, every answer carries one line: waiting on the plan, ready, or sent. The
+   texts become ready the moment the plan is approved, because they are derived, never scheduled. */
+export function preflightFrom(args = {}) {
+  const out = preflightCore(args);
+  if (!args.isDayBefore || !out || !out.deliveries) return out;
+  const known = args.textsOwed !== null && args.textsOwed !== undefined &&
+    Number.isFinite(Number(args.textsOwed));
+  const ready = known ? Number(args.textsOwed) : 0;
+  const total = Number(out.deliveries || 0);
+  const approved = Number(args.approvedRoutes || 0), routesN = Number(args.routes || 0);
+  const sent = routesN > 0 && approved >= routesN;
+  let cm;
+  if (!sent) {
+    const waiting = Math.max(0, total - ready);
+    cm = { state: 'WAITING_ON_PLAN', waiting, ready,
+      says: waiting + ' customer ' + (waiting === 1 ? 'text is' : 'texts are') +
+        ' waiting on Saturday\u2019s plan. They are ready the moment it is sent.' };
+  } else if (ready > 0) {
+    cm = { state: 'READY', ready, waiting: 0,
+      says: ready + ' customer ' + (ready === 1 ? 'text is' : 'texts are') + ' ready to send.' };
+  } else if (known) {
+    cm = { state: 'SENT', ready: 0, waiting: 0, says: 'Every customer has their day-before text.' };
+  } else {
+    cm = { state: 'UNKNOWN', says: 'Check TODAY for the customer texts.' };
+  }
+  /* READY, BUT SOME NEED A DECISION FIRST: said on the texts step itself, so the count Lyle acts
+     on is the count he can actually send. */
+  const decide = Number(args.textsNeedDecision || 0);
+  if (decide > 0) cm = { ...cm, needs_decision: decide };
+  const res = { ...out, customer_messages: cm };
+  if (decide > 0 && Array.isArray(out.things)) {
+    res.things = out.things.map((t) => t.code !== 'CUSTOMER_TEXTS' ? t : { ...t,
+      says: t.says + ' ' + decide + (decide === 1 ? ' needs' : ' need') +
+        ' a decision first: HSF could not give ' + (decide === 1 ? 'that customer' : 'those customers') +
+        ' an honest time.' });
+    if (res.things[0] && res.things[0].code === 'CUSTOMER_TEXTS' && out.detail === out.things[0].says) {
+      res.detail = res.things[0].says;
+    }
+  }
+  /* Said in the detail too while the plan is not sent, so the one sentence Lyle reads carries it. */
+  if (cm.state === 'WAITING_ON_PLAN' && cm.waiting) {
+    res.detail = (out.detail ? out.detail + ' ' : '') + cm.says;
+  }
+  return res;
+}
+
+function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
+                         plan, routes, approvedRoutes, availabilityRows,
+                         phoneExceptions, textsOwed,
+                         unpriced = [], windowConflicts = [] } = {}) {
   const blockers = [], warnings = [];
   const assignments = (plan && plan.assignments) || [];
   const a = assignments[0] || null;

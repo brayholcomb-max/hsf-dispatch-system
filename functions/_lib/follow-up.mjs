@@ -38,6 +38,7 @@
 
 import { businessToday } from './business-date.mjs';
 import { senderPhrase } from './sender-identity.mjs';
+import { salutationOrNull, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 
 export const FOLLOW_UP_SENT = 'FOLLOW_UP_SENT';
 
@@ -110,10 +111,13 @@ export const isLateConfirmation = (e) => {
                          makes a personal message read as a mailshot
      late confirmation   no "about a day", because it has not been */
 export function followUpText({
-  customerFirstName, driverFirstName, stacked = true,
+  customerName, customerTitle = null, driverFirstName, stacked = true,
   reviewStars = null, late = false, actor = null, ownerName = null
 } = {}) {
-  const who = customerFirstName || 'there';
+  /* MR. + LAST NAME (owner rule 2026-09-25). No usable last name, no draft: the card says
+     CUSTOMER LAST NAME NEEDED instead. */
+  const who = salutationOrNull(customerName, { title: customerTitle });
+  if (!who) return null;
   const driver = driverFirstName || 'our driver';
 
   const opening = late
@@ -181,7 +185,7 @@ export async function followUpsDue(db, { now = Date.now(), actor = null } = {}) 
             s.order_id, s.status AS stop_status,
             r.route_date, r.driver_id,
             d.display_name AS driver_name,
-            o.customer_name, o.phone, o.service, o.order_status, o.archived_at,
+            o.customer_name, o.title AS customer_title, o.phone, o.service, o.order_status, o.archived_at,
             (SELECT re.rating FROM review_matches m
                JOIN review_events re ON re.id = m.review_event_id
               WHERE m.route_stop_id = s.id AND m.status = 'MATCHED'
@@ -302,11 +306,20 @@ export async function followUpsDue(db, { now = Date.now(), actor = null } = {}) 
       due_at: isFinite(dueAtMs) ? new Date(dueAtMs).toISOString() : null,
       due_status: 'DUE NOW',
       body: followUpText({
-        customerFirstName: firstName(row.customer_name),
+        customerName: row.customer_name, customerTitle: row.customer_title,
         driverFirstName: firstName(row.driver_name),
         stacked, reviewStars: stars, late, actor
       })
     });
+    /* No draft without a last name, and the card says why rather than going quiet. */
+    const last = due[due.length - 1];
+    if (!last.body) {
+      last.last_name_needed = true;
+      last.blocked_reason = LAST_NAME_NEEDED_WORDS;
+      last.needs_review = true;
+      last.review_reason = LAST_NAME_NEEDED_WORDS + '. Add their last name to the order; HSF ' +
+        'texts customers as Mr. and their last name.';
+    }
   }
 
   /* Oldest delivery first: the customer who has been waiting longest for

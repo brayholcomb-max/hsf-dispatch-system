@@ -83,7 +83,8 @@ console.log('\n== the day after a real delivery ==');
   ok('it is owed', f.eligible === true, f);
   eq('  with nothing blocking', f.blockers, []);
   ok('  and the words are ready', typeof f.text === 'string' && f.text.length > 40, f.text);
-  ok('  addressed to them by name', f.text.includes('Jeffrey'), f.text);
+  /* MR. + LAST NAME (owner rule 2026-09-25), never the first name. */
+  ok('  addressed to them as Mr. + last name', f.text.startsWith('Hi Mr. Jones, ') && !f.text.includes('Jeffrey'), f.text);
   ok('  naming the driver the app actually saw deliver it', /Bowman/.test(f.text), f.text);
   /* CL1.1: the question is open and about the delivery. It used to ask whether everything was
      "alright with it and ended up where you wanted it", which is two questions and a shape that
@@ -136,7 +137,7 @@ console.log('\n== the driver is named only when the app SAW them deliver it ==')
     version: 1, created_at: ts, updated_at: ts });
   ins(raw, 'route_stops', { id: 'stp_fx', route_id: rid, order_id: o, stop_sequence: 1,
     status: 'PENDING', created_at: ts, updated_at: ts });
-  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'X',
+  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'Xavier Quinn',
     archived_at: null, planned_date: YESTERDAY }, { today: TODAY });
   ok('it is still owed', f.eligible === true, f);
   ok('  but the customer is never told a name HSF is not sure of',
@@ -152,7 +153,7 @@ console.log('\n== nobody is checked in with twice ==');
   const o = order(raw, {});
   delivered(raw, o, b);
   comm(raw, o, FOLLOW_UP_SENT);
-  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'X',
+  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'Xavier Quinn',
     archived_at: null, planned_date: YESTERDAY }, { today: TODAY });
   ok('already sent', f.blockers.includes('ALREADY_SENT'), f.blockers);
   eq('  and not offered again', f.eligible, false);
@@ -167,7 +168,7 @@ console.log('\n== somebody already fixing something is not asked if everything i
   delivered(raw, o, b);
   ins(raw, 'service_recovery', { id: 'sr_f1', original_order_id: o, status: 'SCHEDULED',
     reason: 'Short delivery', created_at: ts, updated_at: ts });
-  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'X',
+  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'Xavier Quinn',
     archived_at: null, planned_date: YESTERDAY }, { today: TODAY });
   eq('the open issue takes it over', f.blockers, ['OPEN_SERVICE_ISSUE']);
 }
@@ -180,7 +181,7 @@ console.log('\n== what came back is recorded, and read back ==');
   delivered(raw, o, b);
   comm(raw, o, FOLLOW_UP_SENT);
   comm(raw, o, OUTCOMES.ALL_GOOD, TODAY + 'T11:00:00.000Z');
-  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'X',
+  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'Xavier Quinn',
     archived_at: null, planned_date: YESTERDAY }, { today: TODAY });
   eq('the outcome is on the order', f.outcome, OUTCOMES.ALL_GOOD);
   eq('  in words a person reads', outcomeWords(f.outcome), 'They said it was fine.');
@@ -250,8 +251,12 @@ console.log('\n== the card says something a person can do ==');
 
 console.log('\n== the words, with nothing to go on ==');
 {
-  const t = followUpText({ order: {}, senderName: 'Lyle' });
-  ok('no name still greets them', /^Hi, /.test(t), t);
+  /* NO LAST NAME, NO DRAFT (owner rule 2026-09-25). This used to greet an unnamed customer with
+     "Hi, "; HSF now drafts nothing and the card says CUSTOMER LAST NAME NEEDED. */
+  eq('no name: no draft', followUpText({ order: {}, senderName: 'Lyle' }), null);
+  eq('  a first name alone: no draft either', followUpText({ order: { customer_name: 'Jeffrey' }, senderName: 'Lyle' }), null);
+  const t = followUpText({ order: { customer_name: 'Gregory Jones' }, senderName: 'Lyle' });
+  ok('  with a last name it greets them as Mr. + last name', /^Hi Mr\. Jones, /.test(t), t);
   /* CL1.1 (owner rule): no em dash in a customer draft, sign-off included. */
   ok('  and it is signed by whoever is sending it', /\nThanks,\nLyle$/.test(t), t.slice(-30));
   ok('  with no em dash anywhere in it', !/—/.test(t), t);

@@ -25,7 +25,7 @@ import { saysAboutOpenCloseout } from '../../_lib/day-close.mjs';
 import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
 import { unfinishedStops, saysAbout, needsAPerson } from '../../_lib/unfinished-stops.mjs';
 import { convergeCompletedDeliveries, findContradictions, historicalQuestions } from '../../_lib/reconcile.mjs';
-import { phonesNotReady } from '../../_lib/phone-readiness.mjs';
+import { phonesNotReady, phoneReadinessForDay, currentDriverGeneration } from '../../_lib/phone-readiness.mjs';
 import { followUpsDue, saysAboutFollowUp } from '../../_lib/follow-up.mjs';
 import { raiseDistanceObligations } from './distance.js';
 import { describeException } from '../../_lib/exception-cards.mjs';
@@ -755,6 +755,12 @@ export const onRequestGet = handler(async (context) => {
      after confirming" report. One shared derivation answers it now, for every money surface. */
   const satMoneyP = quiet(dayMoneyOpen(db, satDate));
   const receiptsP = quiet(deliveryStatesForDate(db, satDate));
+  /* CAN EACH DRIVER LEAVE THE BARN WITH NO SIGNAL (FR1). One row per driver on
+     an approved route for the Saturday on the card, asked the night before
+     while there is still signal to fix it. Unreadable is null, never "ready". */
+  const phoneRowsP = quiet(currentDriverGeneration(context.env, context.request.url)
+    .catch(() => null)
+    .then((gen) => phoneReadinessForDay(db, { date: satDate, currentGeneration: gen })));
 
   /* WHOSE PHONE WILL NOT WORK TOMORROW (5.0H.62).
 
@@ -968,9 +974,14 @@ export const onRequestGet = handler(async (context) => {
         (r.waits_minutes ? ' (waits ' + r.waits_minutes + ' min for the window)' : '') +
         ' and finish ' + fmtClock(r.forecast_finish_min) +
         (r.driver_name ? ' with ' + String(r.driver_name).split(' ')[0] : '') + '.' +
+        /* WHAT CHANGED (CUSTOMER PROMISE 2): the arrival the approved plan froze, beside the
+           forecast, so Lyle can see how far the day has moved without opening anything. */
+        (Number.isFinite(Number(r.planned_arrival_min)) && r.planned_arrival_min !== null
+          ? ' The plan had them at ' + fmtClock(r.planned_arrival_min) + '.' : '') +
         (r.projection_is_stale ? ' The last report from the driver is old, so this is a guess.' : ''),
       { route_stop_id: r.route_stop_id, order_id: r.order_id, driver_id: r.driver_id,
         promise_level: r.level, slack_minutes: r.slack_minutes, minutes_over: r.minutes_over,
+        promise_basis: r.promise_basis || null,
         urgent: r.level === 'URGENT' || r.level === 'MISS',
         customer_update: draft.needed ? { reason: draft.reason, text: draft.text || null,
           why: draft.why || null, sends_itself: false } : null,
@@ -1297,6 +1308,8 @@ export const onRequestGet = handler(async (context) => {
      never brought together on this screen: the route and its work state, the
      live projection, and the route-delivery receipt. */
   const receipts = await receiptsP;
+  let phoneRows = null;
+  try { phoneRows = await phoneRowsP; } catch { phoneRows = null; }
   const liveByDriver = new Map();
   for (const d of ((live && live.drivers) || [])) liveByDriver.set(d.driver_id, d);
 
@@ -1374,6 +1387,11 @@ export const onRequestGet = handler(async (context) => {
        state, the next customer, lateness worth acting on, and the receipt
        when a driver has not picked up a change. */
     drivers: driverRows,
+    /* ONE ROW PER DRIVER ON AN APPROVED ROUTE WHO HAS NOT LEFT (FR1): READY,
+       NEEDS_PHONE, UPDATE_REQUIRED, ROUTE_STALE, OFFLINE_PACKET_INCOMPLETE or
+       UNKNOWN, the three short facts behind it, and one action. Decided in
+       _lib/phone-readiness.mjs, phoneStateForDriver. */
+    phone_readiness: phoneRows,
     /* The one sentence at the top of a healthy running day. */
     on_track: driverRows.length > 0 && driverRows.every((d) => !d.late_minutes && !d.needs_a_call)
   };

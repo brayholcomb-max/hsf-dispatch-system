@@ -27,10 +27,13 @@ export const ACK_SENT = 'ACK_SENT';
 
 import { senderPhrase } from './sender-identity.mjs';
 
-const firstName = (full) => {
-  const n = String(full || '').trim().split(/\s+/)[0];
-  return n || 'there';
-};
+import { customerSalutation, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
+
+/* MR. + LAST NAME (owner rule 2026-09-25). Never the first name. The variants are only built
+   when this is known; `acknowledgmentVariants` returns none otherwise, and the card says
+   CUSTOMER LAST NAME NEEDED. */
+const hi = (o) => 'Hi ' + customerSalutation(o.customer_name, { title: o.title }).salutation + ', ';
+export const ackCanBeDrafted = (o) => customerSalutation(o && o.customer_name, { title: o && o.title }).ok;
 
 /* THE THREE VARIANTS. All three mean exactly the same thing, so the owner can
    pick the one that sounds like him without changing what was promised.
@@ -43,7 +46,7 @@ export const ACK_VARIANTS = [
   {
     id: 'RECOMMENDED',
     label: 'RECOMMENDED',
-    build: (o, actor) => 'Hi ' + firstName(o.customer_name) + ', ' + senderPhrase(actor) + ' ' +
+    build: (o, actor) => hi(o) + senderPhrase(actor) + ' ' +
       'Thanks for ordering from us. We received your online order and will follow up with delivery details the day before your order.'
   },
   /* THE OWNER'S WORDING, WORD FOR WORD (5.0H.83). The recommended variant is the
@@ -53,22 +56,24 @@ export const ACK_VARIANTS = [
   {
     id: 'SHORT',
     label: 'SHORT',
-    build: (o, actor) => 'Hi ' + firstName(o.customer_name) + ', ' + senderPhrase(actor) + ' ' +
+    build: (o, actor) => hi(o) + senderPhrase(actor) + ' ' +
       'Your online order came through. We will follow up with delivery details the day before your order. Thank you!'
   },
   {
     id: 'WARM',
     label: 'WARM',
-    build: (o, actor) => 'Hi ' + firstName(o.customer_name) + ', ' + senderPhrase(actor) + ' ' +
+    build: (o, actor) => hi(o) + senderPhrase(actor) + ' ' +
       'Thanks for choosing us. We received your online order and will be in touch with delivery details the day before your order.'
   }
 ];
 
 export function acknowledgmentVariants(order, actor = null) {
+  if (!ackCanBeDrafted(order)) return [];
   return ACK_VARIANTS.map((v) => ({ id: v.id, label: v.label, text: v.build(order, actor) }));
 }
 
 export function acknowledgmentText(order, opts = {}) {
+  if (!ackCanBeDrafted(order)) return null;
   const want = String(opts.variant || 'RECOMMENDED').toUpperCase();
   const v = ACK_VARIANTS.find((x) => x.id === want) || ACK_VARIANTS[0];
   return v.build(order, opts.actor || null);
@@ -289,9 +294,10 @@ export async function acknowledgmentCard(db, order, actor = null) {
     default_variant: 'RECOMMENDED',
 
     /* No phone means no send action at all — not a disabled button that looks
-       like it might work. */
-    action: status.sent ? null : (reachable ? 'I SENT THIS TEXT' : null),
-    blocked_reason: reachable ? null : 'PHONE NEEDED',
+       like it might work. The same for a name HSF cannot address as Mr. + last name. */
+    action: status.sent ? null : (reachable && ackCanBeDrafted(order) ? 'I SENT THIS TEXT' : null),
+    blocked_reason: !reachable ? 'PHONE NEEDED' : (ackCanBeDrafted(order) ? null : LAST_NAME_NEEDED_WORDS),
+    last_name_needed: !ackCanBeDrafted(order),
 
     sent: status.sent,
     sent_at: status.sent ? status.sent_at : null,
