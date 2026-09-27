@@ -55,7 +55,7 @@ await js(`(function(){var pc=document.getElementById('pinCard');
   return 1;})()`);
 await wait(3500);
 ok('TODAY says Saturday cannot be sent', await waitFor(`/cannot be sent yet/i.test((document.querySelector('.card--preflight')||{}).innerText||'')`, 30000));
-await js(`(function(){var b=document.querySelector('.card--preflight .btn--primary');if(b)b.click();return 1;})()`);
+await js(`(function(){var b=document.querySelector('.card--preflight .btn--big');if(b)b.click();return 1;})()`);
 ok('OPEN THE ORDER opens the order sheet', await waitFor(`document.querySelector('#opSheet #o_lines select')`, 15000));
 await wait(800);
 const line = await js(`(function(){var s=document.querySelector('#o_lines select[data-line-field="package"]');

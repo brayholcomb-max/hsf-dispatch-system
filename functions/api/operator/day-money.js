@@ -20,11 +20,12 @@ import { depositStatement } from '../../_lib/cash-custody.mjs';
 const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ''));
 
 export const onRequestGet = handler(async (context) => {
-  const { denied, db } = await requireOperator(context);
+  const { denied, db, actor } = await requireOperator(context);
   if (denied) return denied;
   const date = new URL(context.request.url).searchParams.get('date');
   if (!isDate(date)) return badRequest('date=YYYY-MM-DD is required');
-  return ok(await dayMoney(db, date));
+  /* The pay texts are signed by whoever is reading them (sender-identity), never a fixed name. */
+  return ok(await dayMoney(db, date, { sender: (actor && actor.identity) || 'BRAY' }));
 });
 
 export const onRequestPost = handler(async (context) => {

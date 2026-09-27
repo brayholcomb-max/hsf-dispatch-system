@@ -18,6 +18,7 @@
 import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { dayReview, daysNeedingReview, confirmSettlement } from '../../_lib/day-review.mjs';
+import { dayMoney } from '../../_lib/day-money.mjs';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -59,9 +60,17 @@ export const onRequestPost = handler(async (context) => {
     return badRequest('There are no completed deliveries on ' + date + ' to settle.');
   }
 
+  /* THE CONFIRM NAMES WHAT THE DAY CLOSES WITH (OS1, owner decision): a day may close with a
+     customer balance still owed, and when it does the balance is named on the record. The server
+     stays permissive; the day card offers CLOSE only once the money is back and drivers are paid. */
+  const closeout = (await dayMoney(db, date).catch(() => null) || {}).closeout || null;
+  const closingWith = closeout && closeout.customer_unpaid.customers.length
+    ? closeout.customer_unpaid.customers.map((c) => ({ order_id: c.order_id, name: c.name, cents: c.cents }))
+    : null;
   const result = await confirmSettlement(db, date, {
     by: (actor && actor.identity) || 'operator',
-    note: body.note ? String(body.note).slice(0, 500) : null
+    note: body.note ? String(body.note).slice(0, 500) : null,
+    closingWith
   });
-  return ok({ ...result, review: await dayReview(db, date) });
+  return ok({ ...result, closing_with: closingWith, closeout, review: await dayReview(db, date) });
 });

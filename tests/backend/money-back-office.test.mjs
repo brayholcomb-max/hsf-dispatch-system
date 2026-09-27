@@ -188,7 +188,7 @@ console.log('\n== 17-18. paying a driver, and the day staying closed ==');
   eq('17b. once paid, it says paid, with the method', [v.drivers[0].pay_state, v.drivers[0].paid_method], ['PAID', 'VENMO']);
 
   /* 18. the day is closed out, and stays closed. */
-  ins(raw, 'operator_obligations', { id: 'obl_1', type: 'DAY_REVIEW', entity_type: 'delivery_day',
+  ins(raw, 'operator_obligations', { id: 'obl_1', type: 'DAY_REVIEW', entity_type: 'delivery_date',
     entity_id: DAY, summary: 'review', created_at: TS, completed_at: TS, completed_by: 'LYLE' });
   const open1 = await dayMoneyOpen(db, DAY);
   const open2 = await dayMoneyOpen(db, DAY);
@@ -201,11 +201,30 @@ console.log('\n== 17-18. paying a driver, and the day staying closed ==');
   const { raw, db } = world([{ due: 29500, pay: { method: 'CASH' } }, { due: 10900 }]);
   const before = await dayMoneyOpen(db, DAY);
   eq('18b. before the review it says what is still out', [before.open, before.open_deliveries], [true, 2]);
-  ins(raw, 'operator_obligations', { id: 'obl_2', type: 'DAY_REVIEW', entity_type: 'delivery_day',
+  ins(raw, 'operator_obligations', { id: 'obl_2', type: 'DAY_REVIEW', entity_type: 'delivery_date',
     entity_id: DAY, summary: 'review', created_at: TS, completed_at: TS, completed_by: 'LYLE' });
   const a1 = await dayMoneyOpen(db, DAY), a2 = await dayMoneyOpen(db, DAY);
   eq('   once it is closed out it stays closed, on every read', [a1.open, a2.open], [false, false]);
   ok('   and the figures are still there to read', a2.open_deliveries === 2 && a2.settled === true, a2.open_deliveries);
+}
+
+{
+  /* 18c. THE REAL WRITER, NOT A HAND-INSERTED ROW (OS1 finding 0.1). TODAY raises DAY_REVIEW and
+     the day-review POST completes it; the money card must read what they wrote. The two rows
+     above once said 'delivery_day', which is what the money read looked for and what nothing
+     real ever writes, so the suite passed while every confirmed day reopened in production. */
+  const { raw, db } = world([{ due: 29500, pay: { method: 'CASH' } }, { due: 10900 }]);
+  ins(raw, 'operator_obligations', { id: 'obl_3', type: 'DAY_REVIEW', entity_type: 'delivery_date',
+    entity_id: DAY, urgency: 'HIGH', summary: 'review', created_at: TS });
+  const { confirmSettlement, daySettlement } = await import('../../functions/_lib/day-review.mjs');
+  const before = await dayMoneyOpen(db, DAY);
+  ok('18c. an unconfirmed day with money out is open', before.open === true && before.settled === false, before);
+  await confirmSettlement(db, DAY, { by: 'LYLE' });
+  const s1 = await daySettlement(db, DAY);
+  const reads = [await dayMoneyOpen(db, DAY), await dayMoneyOpen(db, DAY), await dayMoneyOpen(db, DAY)];
+  eq('   confirmed through confirmSettlement, the money card reads settled on every read',
+    reads.map((r) => [r.open, r.settled]), [[false, true], [false, true], [false, true]]);
+  ok('   and settled_at is the settlement the review wrote', reads[0].settled_at === (s1 && s1.completed_at), reads[0].settled_at);
 }
 
 console.log('\n== 19-20. costs HSF can prove ==');

@@ -28,9 +28,9 @@
  * told about is not guessed at. It writes nothing except the settlement the owner confirms.
  */
 import { moneyByDriver } from './money-by-driver.mjs';
-import { driverHourlyCents, owedFrom, minutesFrom } from './back-office.mjs';
+import { dayMoney } from './day-money.mjs';
 import { businessToday, addDays } from './business-date.mjs';
-import { nowIso, audit } from './db.mjs';
+import { nowIso, newId, audit } from './db.mjs';
 
 /* DELIBERATELY NOT IMPORTING FROM obligations.mjs. That module imports THIS one to derive the
    DAY_REVIEW obligation, and a cycle between the two would make the load order of a Worker
@@ -175,83 +175,27 @@ export async function dayReview(db, date) {
     outstandingByDriver.set(key, cur);
   }
 
-  /* ---- what each driver is owed ---- */
-  const hourlyCents = await driverHourlyCents(db);
-  const { results: closes = [] } = await db.prepare(
-    `SELECT c.route_id, c.driver_id, c.closed_at, c.recorded_late, c.money_handoff,
-            dep.departed_at
-       FROM route_day_close c
-       LEFT JOIN route_departures dep ON dep.route_id = c.route_id
-      WHERE c.delivery_date = ?`
-  ).bind(date).all();
-  const closeByDriver = new Map(closes.map((c) => [c.driver_id, c]));
-
-  /* Work and pay already RECORDED by the back office. When it exists it is the answer; this view
-     never re-derives over the top of a decision somebody already made. */
-  const { results: recorded = [] } = await db.prepare(
-    `SELECT w.id AS work_id, w.driver_id, w.minutes, w.status AS work_status,
-            c.id AS comp_id, c.owed_cents, c.bonus_cents, c.hourly_cents, c.status AS comp_status
-       FROM employee_work w
-       LEFT JOIN employee_compensation c ON c.work_id = w.id AND c.status = 'RECORDED'
-      WHERE w.work_date = ? AND w.status = 'RECORDED'
-        AND COALESCE(w.data_mode, 'PRODUCTION') = 'PRODUCTION'`
-  ).bind(date).all();
-  const recordedByDriver = new Map(recorded.map((r) => [r.driver_id, r]));
-
-  /* REVIEW BONUSES THAT HSF ACTUALLY EARNED (MB1).
-   *
-   * This asked for `m.status = 'CONFIRMED'`, and a match is never CONFIRMED: the statuses a
-   * match can hold are MATCHED, NEEDS_REVIEW and REJECTED. So the query could not return a row
-   * whatever the reviews said, and every day review has always printed "Review bonuses: $0.00
-   * (none confirmed)" — which reads as a finding rather than a filter that cannot match.
-   *
-   * It also ignored `driver_bonuses`, which is where a bonus actually lives once a person
-   * decides it. The ledger is the authority now; a matched 5-star review with no bonus row
-   * has not been decided yet and is not money owed. */
-  const { results: bonuses = [] } = await db.prepare(
-    `SELECT b.driver_id, COUNT(*) AS n, COALESCE(SUM(b.amount_cents), 0) AS cents
-       FROM driver_bonuses b
-       JOIN review_matches m ON m.id = b.review_match_id
-      WHERE b.status IN ('EARNED','PAID')
-        AND m.order_id IN (SELECT s.order_id FROM route_stops s JOIN routes r ON r.id = s.route_id
-                            WHERE r.route_date = ?)
-      GROUP BY b.driver_id`
-  ).bind(date).all();
-  const bonusByDriver = new Map(bonuses.map((b) => [b.driver_id, Number(b.n) || 0]));
-  const bonusCentsByDriver = new Map(bonuses.map((b) => [b.driver_id, Number(b.cents) || 0]));
+  /* ---- what each driver is owed: THE ONE PAY ANSWER (OS1) ----
+     This used to re-derive hours from the day-close, re-read the ledger, count bonuses by review
+     date and ignore approved adjustments: a third answer beside the money screen and the back
+     office. It now reads the money screen's own per-driver line (`driverPayLine` in
+     day-money.mjs), which takes the ledger's figures whenever a pay record exists. */
+  const money_ = await dayMoney(db, date, { byDriver });
+  const payByDriver = new Map((money_.drivers || []).map((d) => [d.driver_id, d]));
 
   const drivers = (byDriver.drivers || []).map((m) => {
-    const close = closeByDriver.get(m.driver_id) || null;
-    const already = recordedByDriver.get(m.driver_id) || null;
-
-    /* HOURS, OR AN HONEST UNKNOWN. Same rule the back office derives by: the day started when the
-       truck left and ended when it was closed, and a close recorded on a later date is a
-       confirmation rather than a clock. */
-    let minutes = already && Number.isFinite(Number(already.minutes)) ? Number(already.minutes) : null;
-    let hoursBasis = already ? 'RECORDED' : null;
-    let hoursUnknownWhy = null;
-    if (minutes === null && close) {
-      const endAt = Number(close.recorded_late) === 1 ? null : (close.closed_at || null);
-      const derived = minutesFrom({ startAt: close.departed_at || null, endAt });
-      if (derived !== null && derived >= 15) { minutes = derived; hoursBasis = 'DERIVED'; }
-      else {
-        hoursUnknownWhy = Number(close.recorded_late) === 1
-          ? 'The day was closed on a later date, so the close time is not a return time.'
-          : 'HSF has no usable departure and return time for this day.';
-      }
-    } else if (minutes === null) {
-      hoursUnknownWhy = 'This driver never closed the day in the app.';
-    }
-
-    const bonusCount = bonusByDriver.get(m.driver_id) || 0;
-    /* What the ledger says those bonuses are worth, not what the standing rule would price them
-       at today — a bonus decided at $5 stays $5 however the rule changes later. */
-    const bonusCents = bonusCentsByDriver.get(m.driver_id) || (bonusCount * REVIEW_BONUS_CENTS);
-    const rate = already && Number(already.hourly_cents) ? Number(already.hourly_cents) : hourlyCents;
-    const pay = already && already.owed_cents !== null && already.owed_cents !== undefined
-      ? { base_cents: Number(already.owed_cents) - Number(already.bonus_cents || 0),
-          bonus_cents: Number(already.bonus_cents || 0), owed_cents: Number(already.owed_cents) }
-      : (minutes === null ? null : owedFrom({ minutes, hourlyCents: rate, bonusCents }));
+    const line = payByDriver.get(m.driver_id) || null;
+    const minutes = line ? line.paid_minutes : null;
+    const hoursBasis = !line ? null
+      : (line.pay_basis === 'LEDGER' ? 'RECORDED' : (line.hours && line.hours.basis !== 'UNKNOWN' ? line.hours.basis : null));
+    const hoursUnknownWhy = minutes !== null ? null
+      : (line && line.hours && line.hours.why) || 'This driver never closed the day in the app.';
+    const pay = line && line.owed_cents !== null
+      ? { base_cents: line.base_cents, bonus_cents: line.bonus_cents, owed_cents: line.owed_cents } : null;
+    const bonusCount = line ? line.bonus_count : 0;
+    const bonusCents = line ? line.bonus_cents : 0;
+    const rate = line ? line.hourly_cents : null;
+    const closeHandoff = line ? line.money_handoff : null;
 
     const out = outstandingByDriver.get(m.driver_id) || null;
 
@@ -268,7 +212,7 @@ export async function dayReview(db, date) {
       cash_counted_not_back_items: out ? out.counted_items : 0,
       cash_unreported_cents: out ? out.unreported_cents : 0,
       cash_unreported_items: out ? out.unreported_items : 0,
-      driver_says_handed_over: close ? String(close.money_handoff || '') === 'DONE' : false,
+      driver_says_handed_over: String(closeHandoff || '') === 'DONE',
 
       /* the driver's own money, never mixed in with HSF's */
       tips_cents: m.tips_cents,
@@ -281,9 +225,16 @@ export async function dayReview(db, date) {
       hourly_cents: rate,
       review_bonus_count: bonusCount,
       review_bonus_cents: bonusCents,
-      pay_recorded: !!already,
+      pay_recorded: !!(line && line.comp_id),
       hourly_pay_cents: pay ? pay.base_cents : null,
+      adjustment_cents: line ? line.adjustment_cents : 0,
+      adjustment_reason: line ? line.adjustment_reason : null,
       owed_cents: pay ? pay.owed_cents : null,
+      paid_cents: line ? line.paid_cents : 0,
+      pay_state: line ? line.pay_state : 'PAY_NOT_CALCULATED',
+      paid_word: line ? line.paid_word : 'UNPAID',
+      /* the same object the money screen shows, so a test can compare them field for field */
+      pay: line,
 
       display: {
         business_expected: money(m.expected_cents),
@@ -453,7 +404,7 @@ export async function dayReview(db, date) {
    resurrect a day somebody has already closed — a day whose obligation is completed is filtered
    out of `daysNeedingReview` before anything is raised.
    --------------------------------------------------------------------------- */
-export async function confirmSettlement(db, date, { by = 'operator', note = null } = {}) {
+export async function confirmSettlement(db, date, { by = 'operator', note = null, closingWith = null } = {}) {
   const existing = await daySettlement(db, date);
   if (existing) {
     return { settled: true, already: true, settled_at: existing.completed_at,
@@ -466,11 +417,24 @@ export async function confirmSettlement(db, date, { by = 'operator', note = null
       WHERE type = 'DAY_REVIEW' AND entity_type = 'delivery_date' AND entity_id = ?
         AND completed_at IS NULL`
   ).bind(ts, by, 'DAY_SETTLED:' + ts, date).run();
-  const changed = (res.meta && res.meta.changes) || 0;
+  let changed = (res.meta && res.meta.changes) || 0;
+  /* A CONFIRM IS NEVER LOST (OS1). The settlement is the completed DAY_REVIEW row, and that row
+     only exists once a TODAY load has derived it. A confirm that arrived first used to update
+     nothing and still answer "settled", so the day came straight back as owed a review. It now
+     writes the completed row itself; the partial unique index only covers OPEN rows, so this can
+     never collide with one. */
+  if (!changed) {
+    await db.prepare(
+      `INSERT INTO operator_obligations (id, type, entity_type, entity_id, urgency, summary,
+         created_at, completed_at, completed_by, evidence_ref)
+       VALUES (?, 'DAY_REVIEW', 'delivery_date', ?, 'HIGH', ?, ?, ?, ?, ?)`
+    ).bind(newId('obl'), date, 'Day settled ' + date, ts, ts, by, 'DAY_SETTLED:' + ts).run();
+    changed = 1;
+  }
   await audit(db, {
     actorType: 'OPERATOR', actorId: by, action: 'DAY_SETTLEMENT_CONFIRMED',
     entityType: 'delivery_date', entityId: date,
-    after: { settled: true, note: note || null }
+    after: { settled: true, note: note || null, closing_with: closingWith || null }
   });
   return { settled: true, already: false, obligations_closed: changed, settled_at: ts };
 }
