@@ -180,6 +180,31 @@ await call('/api/operator/availability', { body: { date: DAY, driver_id: made.da
      pf.blockers);
 }
 
+console.log('\n== OS1 review L4: the measure action\'s text is addressed like every other ==');
+{
+  const named = await call('/api/operator/orders', { headers: { 'X-HSF-Test-Road-Minutes': '55', 'X-HSF-Test-Road-Miles': '38' },
+    body: { source_type: 'MANUAL', source_key: 'far-' + stamp + '-L4', customer_name: 'ZZ Measure Cedarby', phone: phone(),
+      address: 'L4 Faraway Ridge ' + stamp + ', Dawsonville', service: 'STACKED', requested_date: DAY,
+      source_timestamp: new Date().toISOString(), items: [{ package: 'SOPHOMORE', quantity: 1 }] } });
+  const m = await call('/api/operator/distance', { headers: { 'X-HSF-Test-Road-Minutes': '55', 'X-HSF-Test-Road-Miles': '38' },
+    body: { order_id: named.data.order_id, force: true } });
+  eq('measuring answers', m.status, 200);
+  const text = String((m.data && m.data.customer_message) || '');
+  ok('  the text greets Mr. + last name', /^Hi Mr\. Cedarby,/.test(text), text);
+  ok('  keeps the owner\'s sentence', /long-distance fee, making your total \$\d+\.\d{2}\. Would you like us to continue\?/.test(text), text);
+  ok('  and has no em dash', !/\u2014/.test(text), text);
+  const bare = await call('/api/operator/orders', { headers: { 'X-HSF-Test-Road-Minutes': '55', 'X-HSF-Test-Road-Miles': '38' },
+    body: { source_type: 'MANUAL', source_key: 'far-' + stamp + '-L4b', customer_name: 'Cedarby', phone: phone(),
+      address: 'L4b Faraway Ridge ' + stamp + ', Dawsonville', service: 'STACKED', requested_date: DAY,
+      source_timestamp: new Date().toISOString(), items: [{ package: 'SOPHOMORE', quantity: 1 }] } });
+  const mb = await call('/api/operator/distance', { headers: { 'X-HSF-Test-Road-Minutes': '55', 'X-HSF-Test-Road-Miles': '38' },
+    body: { order_id: bare.data.order_id, force: true } });
+  ok('with no last name there is no draft, and the answer says one is needed',
+    mb.status === 200 && mb.data.customer_message === null && mb.data.last_name_needed === true, mb.data);
+  await call('/api/operator/distance', { body: { order_id: named.data.order_id, answer: 'WAIVED', note: 'Test fixture.' } });
+  await call('/api/operator/distance', { body: { order_id: bare.data.order_id, answer: 'WAIVED', note: 'Test fixture.' } });
+}
+
 console.log('\n== moving an address says the new drive ==');
 {
   const moved = await call('/api/operator/orders/' + near.data.order_id, { method: 'PATCH',
