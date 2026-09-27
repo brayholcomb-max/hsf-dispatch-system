@@ -27,6 +27,7 @@
 
 import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
+import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { allTrucksByDriver, dayTruckChoices, readiness } from '../../_lib/trucks.mjs';
 import { recordTruckSwitch, WOOD_ANSWERS } from '../../_lib/truck-switch.mjs';
@@ -190,6 +191,10 @@ export const onRequestPost = handler(async (context) => {
   await audit(db, { actorType: 'OPERATOR', actorId, action: 'DAY_TRUCK_CHOSEN',
     entityType: 'driver', entityId: driverId,
     after: { date, truck_id: truckId, described_as: truck.described_as || null } });
+
+  /* A DIFFERENT TRUCK ON A SENT DAY IS A FEASIBILITY CHANGE (ST1): the day is checked for a repair
+     in the background and any change waits for Lyle's review. The sent route is not touched here. */
+  await repairInBackground(context, date, 'TRUCK_CHANGED', driverId);
 
   const r = readiness(truck);
   return ok({

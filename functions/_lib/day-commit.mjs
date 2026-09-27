@@ -150,6 +150,11 @@ export async function computeInputHash(db, date) {
           `SELECT order_id, kind FROM route_order_pins
             WHERE delivery_date = ? AND removed_at IS NULL
             ORDER BY order_id, kind`).bind(date).all())),
+    /* ST1: which truck a driver brings THIS day decides what fits. Appended only when chosen. */
+    dayTrucks: quiet(db.prepare(
+        `SELECT driver_id, truck_id FROM driver_day_truck
+          WHERE delivery_date = ? AND practice_session_id IS NULL ORDER BY driver_id, truck_id`
+      ).bind(date).all().catch(() => ({ results: [] }))),
     legs: quiet(db.prepare(
         `SELECT origin_key, dest_key, departure_bucket, duration_seconds, distance_meters, status
            FROM travel_matrix_cache
@@ -215,6 +220,9 @@ export async function computeInputHash(db, date) {
       (t.capacity_source || '') + '|' + (t.capacity_evidence || '') + '|' +
       (t.evidence_note || '') + '|' + t.active);
   }
+
+  const { results: dayTrucks = [] } = await pre.dayTrucks;
+  for (const t of dayTrucks) parts.push('dt:' + t.driver_id + '|' + (t.truck_id || ''));
 
   const std = await stdP;
   parts.push('std:' + std.rev);

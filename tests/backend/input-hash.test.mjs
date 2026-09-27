@@ -68,7 +68,7 @@ ok('withdrawing the acceptance restores it', (await H()) === h0);
 console.log('\n== pins: who, and where in his day ==');
 const pin = (id, order, kind, target, rank) => ins(raw, 'route_order_pins', { id, delivery_date: DATE, order_id: order, kind,
   target_driver_id: target, seq_rank: rank, created_by: 'test', created_at: ts });
-pin('pin_ih_1', orders[0], 'ASSIGN', 'drv_ih_l', null);
+pin('pin_ih_1', orders[0], 'DRIVER', 'drv_ih_l', null);
 const hp = await H(), fp = await F();
 ok('a pin changes the hash', hp !== h0);
 raw.prepare(`UPDATE route_order_pins SET target_driver_id = 'drv_ih_c' WHERE id = 'pin_ih_1'`).run();

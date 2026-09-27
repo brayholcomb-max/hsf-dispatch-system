@@ -149,37 +149,55 @@ export function decide({ confirmed, confirmed_ids = null, accepted_ids = [], nam
   baseOpt.shape = { added_used: [], confirmed_dropped: [], dropped_n: 0, mode: 'NONE' };
   const more = (o) => o.shape.added_used.length;
 
-  /* KEEP A CONFIRMED DRIVER, OR REPLACE HIM (ST1). A plan that leaves a confirmed driver home is compared
-     with its KEEP_ADD twin. Keep him when that costs no more than the resilience ceiling (7%), and always
-     when he accepted a work offer and keeping him is feasible. Otherwise the swap is shown as the answer —
-     and it never releases anybody; Bray decides. */
+  /* A CONFIRMED DRIVER IS NEVER SILENTLY REPLACED (owner rule, 2026-09-27). A plan that leaves a confirmed
+     driver home (REPLACE) is never the answer by itself, however much cheaper it is. His KEEP twin — the
+     same roster, with him pinned to his own base-plan stops — is kept whenever it is feasible. When keeping
+     him is infeasible, or costs more than the 7% ceiling over releasing him (the ceiling is only the
+     economic comparison, never permission), the answer SURFACES that as a decision for a person: "keep or
+     release?". Nobody is released by this function, ever. */
   const keepBy = new Map(all.filter((o) => o.keep_for).map((o) => [o.keep_for, o]));
   const superseded = new Set();
   const keepReplace = [];
   for (const r of all) {
     if (r.shape.mode !== 'REPLACE' || !keepsEveryPromise(r.summary)) continue;
+    superseded.add(r);
     const k = keepBy.get(optionKey(r.added)) || null;
+    const kFeasible = !!(k && keepsEveryPromise(k.summary));
     const droppedIds = r.shape.confirmed_dropped || [];
     const accepted = droppedIds.filter((id) => (accepted_ids || []).includes(id));
-    let chosen = 'REPLACE', why;
-    if (k && keepsEveryPromise(k.summary)) {
-      const within = cents(k.summary) * 100 <= cents(r.summary) * (100 + CEILING_PCT);
-      if (accepted.length) { chosen = 'KEEP_ADD'; why = 'ACCEPTED_SHIFT'; }
-      else if (within) { chosen = 'KEEP_ADD'; why = 'WITHIN_CEILING'; }
-      else why = 'OVER_CEILING';
-    } else why = k ? 'KEEP_NOT_FEASIBLE' : 'KEEP_NOT_SOLVED';
-    if (chosen === 'KEEP_ADD') superseded.add(r); else if (k) superseded.add(k);
-    const rc = cents(r.summary), kc = k ? cents(k.summary) : null;
-    keepReplace.push({ added: r.added, dropped: droppedIds, chosen, why,
-      replace_cents: rc === Infinity ? null : rc, keep_cents: kc === null || kc === Infinity ? null : kc,
-      premium_pct: kc !== null && kc !== Infinity && rc > 0 && rc !== Infinity ? Math.round((kc - rc) / rc * 1000) / 10 : null });
+    const rc = cents(r.summary);
+    /* What keeping him costs: his KEEP twin; on a day the crew already covers, the crew's own plan. */
+    const keepCost = kFeasible ? cents(k.summary) : (baseFeasible ? cents(base) : null);
+    let why;
+    if (keepCost === null || keepCost === Infinity) why = k ? 'KEEP_NOT_FEASIBLE' : 'KEEP_NOT_SOLVED';
+    else if (keepCost * 100 > rc * (100 + CEILING_PCT)) why = 'KEEP_COSTS_MORE';
+    else why = accepted.length ? 'ACCEPTED_SHIFT' : 'WITHIN_CEILING';
+    keepReplace.push({ added: r.added, adds: r.shape.added_used, dropped: droppedIds, accepted,
+      chosen: why === 'KEEP_NOT_FEASIBLE' || why === 'KEEP_NOT_SOLVED' ? 'DECIDE' : 'KEEP', why,
+      decision_needed: why === 'KEEP_NOT_FEASIBLE' || why === 'KEEP_NOT_SOLVED' || why === 'KEEP_COSTS_MORE',
+      replace_cents: rc === Infinity ? null : rc,
+      keep_cents: keepCost === null || keepCost === Infinity ? null : keepCost,
+      extra_cents: keepCost !== null && keepCost !== Infinity && rc !== Infinity ? keepCost - rc : null,
+      premium_pct: keepCost !== null && keepCost !== Infinity && rc > 0 && rc !== Infinity
+        ? Math.round((keepCost - rc) / rc * 1000) / 10 : null,
+      option: r });
   }
+  /* The one decision put in front of a person: the cheapest swap that needs one. */
+  const pending = keepReplace.filter((x) => x.decision_needed)
+    .sort((x, y) => (x.replace_cents ?? Infinity) - (y.replace_cents ?? Infinity))[0] || null;
+  const decisionNeeded = pending ? {
+    kind: 'KEEP_OR_RELEASE', why: pending.why,
+    keep: pending.dropped, keep_names: names ? pending.dropped.map((id) => names[id] || null) : null,
+    instead: pending.adds, instead_names: names ? pending.adds.map((id) => names[id] || null) : null,
+    extra_cents: pending.extra_cents, premium_pct: pending.premium_pct, accepted: pending.accepted
+  } : null;
+  const publicKeepReplace = keepReplace.map(({ option, ...x }) => x);
 
   const feasible = all.filter((o) => keepsEveryPromise(o.summary) && !superseded.has(o));
   const best = feasible.slice().sort((a, b) =>
     (cents(a.summary) - cents(b.summary)) || (a.summary.drivers_used - b.summary.drivers_used) ||
     (more(a) - more(b)) || (a.added.length - b.added.length))[0] || null;
-  const about = (o, extra) => ({ ...extra, mode: o ? o.shape.mode : null,
+  const about = (o, extra, modeOverride = null) => ({ ...extra, mode: modeOverride || (o ? o.shape.mode : null),
     adds: o ? o.shape.added_used : [], replaces: o ? (o.shape.confirmed_dropped || []) : [],
     replaces_n: o ? o.shape.dropped_n : 0,
     swap: o && (o.shape.mode === 'REPLACE') ? {
@@ -187,9 +205,11 @@ export function decide({ confirmed, confirmed_ids = null, accepted_ids = [], nam
       out: names && o.shape.confirmed_dropped ? o.shape.confirmed_dropped.map((id) => names[id] || null) : null,
       in_n: more(o), out_n: o.shape.dropped_n } : null,
     kept: o && o.shape.mode === 'KEEP_ADD' && names
-      ? keepReplace.filter((x) => x.chosen === 'KEEP_ADD' && optionKey(x.added) === o.keep_for).flatMap((x) => x.dropped.map((id) => names[id] || null)).filter(Boolean)
+      ? keepReplace.filter((x) => !x.decision_needed || x.why === 'KEEP_COSTS_MORE').filter((x) => optionKey(x.added) === o.keep_for)
+        .flatMap((x) => x.dropped.map((id) => names[id] || null)).filter(Boolean)
       : [],
-    keep_replace: keepReplace });
+    decision_needed: decisionNeeded,
+    keep_replace: publicKeepReplace });
 
   if (baseFeasible) {
     if (!best || best === baseOpt || more(best) === 0 || cents(best.summary) >= cents(base)) {
@@ -199,6 +219,12 @@ export function decide({ confirmed, confirmed_ids = null, accepted_ids = [], nam
       saves_cents: cents(base) - cents(best.summary) });
   }
   if (!feasible.length) {
+    /* ONLY A SWAP KEEPS EVERY PROMISE. That is a person's decision, said as one — never applied. */
+    if (pending) {
+      const r = pending.option;
+      return about(r, { state: 'REQUIRED', confirmed: nConfirmed, required_more: more(r), optimal_more: more(r),
+        best_option: r, fewest_option: r }, 'KEEP_OR_RELEASE');
+    }
     return about(null, { state: 'REQUIRED', confirmed: nConfirmed, required_more: null, optimal_more: null, best_option: null,
       tried_up_to: Math.max(0, ...all.map((o) => o.added.length)) });
   }
@@ -223,30 +249,48 @@ function swapWords(d) {
   const inN = sw.in_n || d.required_more || d.optimal_more || 1, outN = sw.out_n || 1;
   const inW = ins.length === inN ? joinNames(ins) : (inN === 1 ? 'a different driver' : inN + ' different drivers');
   const outW = outs.length === outN ? joinNames(outs) : (outN === 1 ? '1 confirmed driver' : outN + ' confirmed drivers');
-  return { inW, outW, pair: inW + ' instead of ' + outW,
-    released: (outs.length === outN ? joinNames(outs) + (outN === 1 ? '’s shift is' : '’s shifts are') : (outN === 1 ? 'That shift is' : 'Those shifts are')) +
-      ' not released unless Bray decides.' };
+  return { inW, outW, pair: inW + ' instead of ' + outW };
+}
+/* THE KEEP-OR-RELEASE QUESTION (owner rule 2026-09-27), in words, from the stored decision alone. */
+export function keepOrReleaseWords(dn) {
+  if (!dn) return null;
+  const keep = (dn.keep_names || []).filter(Boolean).map(firstName);
+  const inst = (dn.instead_names || []).filter(Boolean).map(firstName);
+  const who = keep.length ? joinNames(keep) : (((dn.keep || []).length || 1) === 1 ? 'a confirmed driver' : 'confirmed drivers');
+  const other = inst.length ? joinNames(inst) : 'a different driver';
+  const him = keep.length === 1 || (dn.keep || []).length === 1 ? 'He stays' : 'They stay';
+  const why = dn.why === 'KEEP_COSTS_MORE'
+    ? 'costs $' + ((Number(dn.extra_cents) || 0) / 100).toFixed(2) + ' more' +
+      (dn.premium_pct !== null && dn.premium_pct !== undefined ? ' (' + dn.premium_pct + '%)' : '') + ' than ' + other + ' instead'
+    : (dn.why === 'KEEP_NOT_FEASIBLE' ? 'is not feasible: no plan with ' + (keep.length === 1 ? 'him' : 'them') + ' keeps every promise'
+      : 'has not been shown to keep every promise');
+  return 'Keeping ' + who + ' ' + why + '. Keep or release? ' + him + ' unless you decide.';
 }
 
 /* WHAT LYLE READS. The conclusion and the action; the comparison stays behind Details. A pure function of
-   the (stored) decision. It never says FIND 0: a REQUIRED answer always names at least one driver to find. */
+   the (stored) decision. It never says FIND 0: a REQUIRED answer always names at least one driver to find.
+   It never says a confirmed driver is replaced: a swap is only ever a keep-or-release question. */
 export function staffingWords(d) {
   const drivers = (n) => n + (n === 1 ? ' driver' : ' drivers');
   if (d.state === 'NO_DELIVERIES') return { headline: null, detail: null };
+  const ask = keepOrReleaseWords(d.decision_needed);
+  const then = ask ? ' ' + ask : '';
   if (d.state === 'ENOUGH') {
-    return { headline: 'STAFFING READY', detail: drivers(d.confirmed) + ' confirmed · no one else needed.' };
+    return { headline: 'STAFFING READY', detail: drivers(d.confirmed) + ' confirmed · no one else needed.' + then };
   }
   const kept = (d.kept || []).filter(Boolean).map(firstName);
   const keptWords = kept.length ? ' ' + joinNames(kept) + (kept.length === 1 ? ' keeps a confirmed shift.' : ' keep their confirmed shifts.') : '';
   if (d.state === 'SUGGESTED') {
     const n = Math.max(1, Number(d.optimal_more) || 0);
-    if (d.mode === 'REPLACE') {
-      const w = swapWords(d);
-      return { headline: (n === 1 ? '1 DRIVER CHANGE' : n + ' DRIVER CHANGES') + ' SUGGESTED',
-        detail: 'Both plans work, but ' + w.pair + ' is expected to cost less. ' + w.released };
-    }
     return { headline: (n === 1 ? '1 MORE DRIVER' : n + ' MORE DRIVERS') + ' SUGGESTED',
-      detail: 'Both plans work, but ' + drivers(d.confirmed + n) + ' are expected to cost less.' + keptWords };
+      detail: 'Both plans work, but ' + drivers(d.confirmed + n) + ' are expected to cost less.' + keptWords + then };
+  }
+  if (d.mode === 'KEEP_OR_RELEASE') {
+    const dn = d.decision_needed || {};
+    const keep = (dn.keep_names || []).filter(Boolean).map(firstName);
+    const w = swapWords(d);
+    return { headline: 'DECIDE: KEEP ' + (keep.length === 1 ? keep[0].toUpperCase() : 'A CONFIRMED DRIVER') + '?',
+      detail: d.confirmed + ' confirmed · ' + w.pair + ' would keep every promise.' + then };
   }
   if (d.required_more === null || d.required_more === undefined || !(Number(d.required_more) > 0)) {
     return { headline: 'FIND MORE DRIVERS',
@@ -254,13 +298,8 @@ export function staffingWords(d) {
         'Move a delivery or find more drivers.' };
   }
   const n = Number(d.required_more);
-  if (d.mode === 'REPLACE') {
-    const w = swapWords(d);
-    return { headline: 'FIND ' + (n === 1 ? '1 DRIVER' : n + ' DRIVERS'),
-      detail: d.confirmed + ' confirmed · ' + w.pair + ' keeps every promise. ' + w.released };
-  }
   return { headline: 'FIND ' + (n === 1 ? '1 MORE DRIVER' : n + ' MORE DRIVERS'),
-    detail: d.confirmed + ' confirmed · ' + (d.confirmed + n) + ' required.' + keptWords };
+    detail: d.confirmed + ' confirmed · ' + (d.confirmed + n) + ' required.' + keptWords + then };
 }
 
 /* Closest to a yes first (DO1): somebody who has said they COULD work, with hours, before somebody
@@ -555,6 +594,7 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
     saves_cents: decision.saves_cents || null,
     /* ADD, KEEP_ADD or REPLACE — and for a swap, who would be left home. Nobody is released by this. */
     mode: decision.mode, adds: decision.adds, replaces: decision.replaces, swap: decision.swap, kept: decision.kept,
+    decision_needed: decision.decision_needed || null,
     keep_replace: decision.keep_replace, base_search_miss: !!decision.base_search_miss,
     hours_flags: hoursFlags,
     /* THE DELIVERIES THE CONFIRMED CREW CANNOT TAKE (ST1): the preflight checks its own plan left the
@@ -579,6 +619,13 @@ export function staffingObligations(decision) {
       /* WHO TO ASK IS BRAY'S (DO1): he sends driver outreach, from his own card. Lyle's card says
          where the day stands; the names stay on the outreach card. */
       detail: decision.words.detail + ' Bray contacts drivers.' });
+  } else if (decision && decision.state === 'ENOUGH' && decision.decision_needed) {
+    /* STAFFED, BUT A PERSON HAS A CHOICE TO MAKE (owner rule 2026-09-27): releasing a confirmed driver
+       would cost materially less. Never done for him — asked, NORMAL, and closed when it no longer applies. */
+    raise.push({ type: 'DAY_STAFFING', entityType: 'delivery_day', entityId: decision.date,
+      urgency: 'NORMAL',
+      summary: 'STAFFING READY — KEEP OR RELEASE? — ' + decision.date,
+      detail: decision.words.detail || '' });
   } else if (decision && decision.state === 'ENOUGH' && decision.tightness && decision.tightness.tight) {
     /* GETTING TIGHT (CR1): staffed for today's orders, but one more order of something HSF
        routinely sells would not fit. A heads-up, not an emergency — NORMAL, never notified —

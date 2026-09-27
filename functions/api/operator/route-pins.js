@@ -44,6 +44,7 @@
 
 import { handler, ok, badRequest, fail, readJson, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
+import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { dayWorld } from '../../_lib/day-inputs.mjs';
 import { recommendPlan } from '../../_lib/optimizer/adapter.mjs';
@@ -67,7 +68,7 @@ export const onRequestGet = handler(async (context) => {
   return ok({ date, pins: await loadRoutePins(db, date) });
 });
 
-export const onRequestPost = handler(async (context) => {
+async function postPins(context) {
   const { denied, actor } = await requireOperator(context); if (denied) return denied;
   const db = requireDb(context.env);
   const body = await readJson(context.request);
@@ -290,4 +291,17 @@ export const onRequestPost = handler(async (context) => {
   }
 
   return badRequest('Unrecognised action.');
+}
+
+/* A PIN ON A SENT DAY IS A FEASIBILITY CHANGE (ST1). The sent route is not touched: the day is checked
+   for a repair in the background, and any change it proposes waits for Lyle (REVIEW REPAIR). A day
+   that was never sent costs one indexed read. */
+export const onRequestPost = handler(async (context) => {
+  let date = null;
+  try { const b = await context.request.clone().json(); date = b && b.date; } catch { date = null; }
+  const res = await postPins(context);
+  try {
+    if (res && res.status === 200 && DATE_RE.test(String(date || ''))) await repairInBackground(context, date, 'PIN_CHANGED');
+  } catch { /* the pin itself stands */ }
+  return res;
 });

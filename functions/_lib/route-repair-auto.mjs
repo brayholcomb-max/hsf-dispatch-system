@@ -60,6 +60,12 @@ export const REPAIR_POLICY = {
    today's real capacity, which moves the reload. */
 const REBANDING_TRIGGERS = new Set(['CAPACITY_MISS']);
 
+/* Triggers where the FEASIBILITY of the sent day changed on the record (ST1, owner rule 2026-09-27):
+   a driver's hours or accepted shift, an owner's pin, the truck chosen or its recorded size. A sent
+   route is never silently mutated for these — any change the repair proposes waits for Lyle's review
+   (REVIEW REPAIR), even a same-driver reorder. */
+export const REVIEW_TRIGGERS = new Set(['DRIVER_HOURS_CHANGED', 'PIN_CHANGED', 'TRUCK_CHANGED']);
+
 const byOrder = (assignments) => {
   const m = new Map();
   for (const a of assignments || []) {
@@ -114,6 +120,10 @@ export function classifyRepair({ before, after, refused = [], trigger = null }) 
   const reordered = [...b].some(([id, was]) => a.get(id).seq !== was.seq);
   if (!reordered && !REBANDING_TRIGGERS.has(trigger)) {
     return { verdict: 'NO_CHANGE', reasons: [] };
+  }
+  if (REVIEW_TRIGGERS.has(trigger)) {
+    return { verdict: 'NEEDS_APPROVAL', reasons: [{ kind: 'FEASIBILITY_CHANGED', trigger,
+      what: 'What the sent day was built on changed, so the new order waits for a person to review it' }] };
   }
   return {
     verdict: 'AUTO_APPLY',
