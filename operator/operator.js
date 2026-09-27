@@ -6980,12 +6980,15 @@
         confirmLabel: 'YES, REVOKE IT',
         danger: true
       }, function () {
-        return fetch('/api/operator/driver-devices?id=' + encodeURIComponent(id), {
-          method: 'DELETE', headers: { Authorization: 'Bearer ' + state.token }, cache: 'no-store'
-        }).then(function () {
-          toast('Phone revoked');
-          if (state.screen === 'today') renderToday(); else loadDevices();
-        });
+        /* THROUGH api(), SO A REFUSAL IS A REFUSAL (port of 4ae1177, OS1). A bare fetch
+           resolves on a 403 or a 500 too, and this said "Phone revoked" about a phone that still
+           had access: a lost phone that looks revoked and is not. */
+        return api('/operator/driver-devices?id=' + encodeURIComponent(id), { method: 'DELETE' })
+          .then(function () {
+            toast('Phone revoked');
+            if (state.screen === 'today') renderToday(); else loadDevices();
+          })
+          .catch(function (err) { toast('Not revoked: ' + err.message + '. That phone still has access.'); });
       });
     }
     if (act === 'revoke-dev') {
@@ -6995,9 +6998,9 @@
         confirmLabel: 'YES, REVOKE IT',
         danger: true
       }, function () {
-        return fetch('/api/operator/enroll?id=' + encodeURIComponent(id), {
-          method: 'DELETE', headers: { Authorization: 'Bearer ' + state.token }, cache: 'no-store'
-        }).then(function () { toast('Device revoked'); loadDevices(); });
+        return api('/operator/enroll?id=' + encodeURIComponent(id), { method: 'DELETE' })
+          .then(function () { toast('Device revoked'); loadDevices(); })
+          .catch(function (err) { toast('Not revoked: ' + err.message + '. That device still has access.'); });
       });
     }
     /* Record that a supervised delivery went well. Deliberately does NOT change
@@ -7589,9 +7592,9 @@
           var mine = (d.devices || []).filter(function (x) { return x.active; });
           var target = mine.length === 1 ? mine[0].id : null;
           var revoke = target
-            ? fetch('/api/operator/enroll?id=' + encodeURIComponent(target), {
-                method: 'DELETE', headers: { Authorization: 'Bearer ' + state.token }, cache: 'no-store'
-              })
+            /* api() rejects a refused revoke (port of 4ae1177, OS1), which lands in the catch
+               below and keeps this phone signed in, as the comment above has always promised. */
+            ? api('/operator/enroll?id=' + encodeURIComponent(target), { method: 'DELETE' })
             : Promise.resolve();
           return revoke.then(function () {
             forgetDevice();
@@ -8984,6 +8987,9 @@
      which corrupts both the order book and the revenue figure. */
   function openRevenueSheet() {
     var today = HSFBusinessDate.today();
+    /* ONE KEY PER OPENED SHEET (port of 0608caf, OS1). A SAVE whose reply was lost, tapped
+       again, is the same sale: the server answers "already" instead of adding a second line. */
+    var writeKey = 'rev-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
     openSheet({
       title: 'Add revenue',
       subtitle: 'Money that did not come through a delivery in this app',
@@ -9012,10 +9018,10 @@
             received: val('r_received'), received_amount: val('r_part') || null,
             payment_method: val('r_method') || null,
             customer_name: val('r_who') || null, description: val('r_who') || null,
-            note: val('r_note') || null, source_type: 'MANUAL'
+            note: val('r_note') || null, source_type: 'MANUAL', write_key: writeKey
           }
         }).then(function (res) {
-          toast('Recorded $' + res.amount_display);
+          toast((res.already ? 'Already recorded: $' : 'Recorded $') + res.amount_display);
           loadRevenue();
         });
       }
