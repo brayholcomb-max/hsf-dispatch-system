@@ -113,9 +113,14 @@ export async function computeInputHash(db, date) {
           ORDER BY o.id`
       ).bind(date).all()),
     avail: quiet(db.prepare(
-        `SELECT driver_id, response, requested_start, estimated_end
-           FROM driver_availability WHERE delivery_date = ? ORDER BY driver_id`
-      ).bind(date).all()),
+        /* ST1: end_is_hard and the accepted offer (its window) bind the planner, so they are input. */
+        `SELECT a.driver_id, a.response, a.requested_start, a.estimated_end, a.end_is_hard, a.commit_offer_id,
+                (SELECT o.window_start || '-' || o.window_end FROM driver_outreach o
+                  WHERE o.id = a.commit_offer_id) AS accepted_window
+           FROM driver_availability a WHERE a.delivery_date = ? ORDER BY a.driver_id`
+      ).bind(date).all().catch(() => db.prepare(
+        `SELECT driver_id, response, requested_start, estimated_end, end_is_hard
+           FROM driver_availability WHERE delivery_date = ? ORDER BY driver_id`).bind(date).all())),
     drivers: quiet(db.prepare(
         `SELECT id, active, training_status, driver_tier, role FROM drivers
           WHERE practice_session_id IS NULL ORDER BY id`
@@ -138,10 +143,13 @@ export async function computeInputHash(db, date) {
           ORDER BY r.id, s.stop_sequence`
       ).bind(date).all()),
     orderPins: quiet(db.prepare(
-          `SELECT order_id, kind FROM route_order_pins
+          `SELECT order_id, kind, target_driver_id, seq_rank FROM route_order_pins
             WHERE delivery_date = ? AND removed_at IS NULL
             ORDER BY order_id, kind`
-        ).bind(date).all()),
+        ).bind(date).all().catch(() => db.prepare(
+          `SELECT order_id, kind FROM route_order_pins
+            WHERE delivery_date = ? AND removed_at IS NULL
+            ORDER BY order_id, kind`).bind(date).all())),
     legs: quiet(db.prepare(
         `SELECT origin_key, dest_key, departure_bucket, duration_seconds, distance_meters, status
            FROM travel_matrix_cache
@@ -185,8 +193,13 @@ export async function computeInputHash(db, date) {
 
   const { results: avail = [] } = await pre.avail;
   for (const a of avail) {
+    /* A "must be done by" tick and an accepted work offer bind the planner (ST1), so ticking one, or
+       accepting an offer, makes the plan and the staffing answer stale. Appended only when present,
+       so a row with neither hashes exactly as it always did and no open plan is invalidated by this. */
+    const binds = (Number(a.end_is_hard) ? '|hard' : '') +
+      (a.commit_offer_id ? '|offer:' + a.commit_offer_id + '@' + (a.accepted_window || '') : '');
     parts.push('a:' + a.driver_id + '|' + (a.response || '') + '|' +
-      (a.requested_start || '') + '|' + (a.estimated_end || ''));
+      (a.requested_start || '') + '|' + (a.estimated_end || '') + binds);
   }
 
   const { results: drivers = [] } = await pre.drivers;
@@ -226,7 +239,13 @@ export async function computeInputHash(db, date) {
      that has not run migration 0063 simply has no pins. */
   try {
     const { results: orderPins = [] } = await pre.orderPins;
-    for (const p of orderPins) parts.push('pin:' + p.order_id + '|' + (p.kind || ''));
+    /* Which driver a pin names, and its place in his sequence, are the pin (ST1): moving a pin from
+       Lowell to Conrad is a different plan. Appended only when set, so FIRST pins hash as before. */
+    for (const p of orderPins) {
+      parts.push('pin:' + p.order_id + '|' + (p.kind || '') +
+        (p.target_driver_id ? '|to:' + p.target_driver_id : '') +
+        (p.seq_rank !== null && p.seq_rank !== undefined ? '|rank:' + p.seq_rank : ''));
+    }
   } catch { /* no pin table yet: no pins */ }
 
   /* TRAVEL AND LOCATION DATA, BY CONTENT — NOT BY ROW COUNT.
