@@ -1,0 +1,15 @@
+-- 0079 — A barn with no signal still gets the time right (OS1 field lane, plan D gap 3.2).
+--
+-- `route_load_events.created_at` is the SERVER'S receipt time. A LEFT_BARN or RETURNED_TO_BARN
+-- tapped at a barn with no signal was queued on the phone and timed when the queue flushed, which
+-- could be an hour later on the road. That skews segment learning (how long a load takes) and the
+-- shift length a driver is paid on.
+--
+-- Stop events already keep both clocks (client_created_at + server receipt). Load events get the
+-- same pair: `created_at` stays the receipt (it orders the append-only evidence and nothing that
+-- reads it changes meaning), and `client_created_at` is the phone's own time, stored only when it
+-- is plausible (not in the future, not more than 12 hours before receipt). Readers that want the
+-- moment it happened use COALESCE(client_created_at, created_at).
+--
+-- Additive only. The append-only trigger on route_load_events is untouched.
+ALTER TABLE route_load_events ADD COLUMN client_created_at TEXT;

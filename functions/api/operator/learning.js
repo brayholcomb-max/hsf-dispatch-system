@@ -221,8 +221,9 @@ export async function deriveDay(db, date, { onlyRouteId = null } = {}) {
        shift block below never has to reach for a load event again. */
     const close = await dayCloseFor(db, route.id);
     const { results: loadEvents = [] } = await db.prepare(
-      `SELECT id, load_index, event, created_at FROM route_load_events
-        WHERE route_id = ? ORDER BY created_at`).bind(route.id).all();
+      `SELECT id, load_index, event, COALESCE(client_created_at, created_at) AS created_at
+         FROM route_load_events
+        WHERE route_id = ? ORDER BY COALESCE(client_created_at, created_at)`).bind(route.id).all();
 
     const byLoad = new Map();
     for (const e of loadEvents) {

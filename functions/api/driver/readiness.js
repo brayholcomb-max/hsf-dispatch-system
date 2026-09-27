@@ -20,6 +20,7 @@ import { readinessState, returnState, confirmStatements, DEPARTURE_ITEMS, RETURN
   from '../../_lib/readiness.mjs';
 import { startRefusal, workStateFor } from '../../_lib/work-state.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
+import { plausibleClientTime } from '../../_lib/client-time.mjs';
 
 const today = () => businessToday();
 
@@ -66,7 +67,7 @@ export const onRequestPost = handler(async (context) => {
     if (!routeId) return badRequest('route_id is required to leave');
 
     const route = await db.prepare(
-      `SELECT id, driver_id, status, version, route_date, data_mode, practice_session_id
+      `SELECT id, driver_id, status, version, route_date, data_mode, practice_session_id, approved_at
          FROM routes WHERE id = ?`).bind(routeId).first();
     if (!route) return badRequest('No such route');
 
@@ -167,9 +168,45 @@ export const onRequestPost = handler(async (context) => {
       });
     }
 
+    /* THE TIME HE LEFT, NOT THE TIME THE BARN'S SIGNAL LET IT THROUGH (OS1, plan D gap 3.1).
+     *
+     * The phone queues a departure tapped with no signal and sends `client_departed_at`, the
+     * moment of the tap. It is kept only when plausible (after this route was approved, not after
+     * this receipt, within 12 hours of it; see client-time.mjs); otherwise the receipt time is
+     * used, exactly as before. When the two differ by more than a couple of minutes, both are
+     * audited as ROUTE_DEPARTED_LATE_SYNC so nobody later mistakes a synced time for a guess.
+     * The departure row stays the only door into a production session (work-state.mjs). */
+    const receipt = nowIso();
+    const clientAt = plausibleClientTime(body.client_departed_at, receipt,
+      { notBefore: route.approved_at || null });
+    const departedTs = clientAt || receipt;
+    const lateSync = clientAt && (Date.parse(receipt) - Date.parse(clientAt)) > 2 * 60 * 1000
+      ? auditStatement(db, {
+          actorType: 'DRIVER', actorId: who.driverId, action: 'ROUTE_DEPARTED_LATE_SYNC',
+          entityType: 'route', entityId: routeId,
+          after: { departed_at: clientAt, received_at: receipt }
+        })
+      : null;
+    const clientRejected = body.client_departed_at && !clientAt
+      ? auditStatement(db, {
+          actorType: 'DRIVER', actorId: who.driverId, action: 'ROUTE_DEPARTED_CLIENT_TIME_REFUSED',
+          entityType: 'route', entityId: routeId,
+          after: { claimed: String(body.client_departed_at).slice(0, 40), used: receipt }
+        })
+      : null;
+    const timeAudits = [lateSync, clientRejected].filter(Boolean);
+
     if (!state.ready && leavingAnyway) {
-      const ts = nowIso();
+      /* DEPARTURE IS ALWAYS RECORDABLE (owner rule, OS1). A physical item outstanding (fuel,
+       * straps, the shirt) does not unlock the checklist; it never did and it still does not. It
+       * only decides whether the truck that left gets a time. The FR1 phone offered this only
+       * when the outstanding items were system checks, which left a driver with an empty fuel
+       * box exactly where Bowman was on 9/19: gone, and unrecorded. The server always accepted
+       * it; what is outstanding is written down by key and by name, split physical from system,
+       * so the owner can see what left without being confirmed. */
+      const ts = departedTs;
       const outstanding = state.summary;
+      const systemKeys = new Set(state.items.filter((i) => i.system).map((i) => i.key));
       await db.batch([
         db.prepare(
           `INSERT INTO route_departures
@@ -183,12 +220,20 @@ export const onRequestPost = handler(async (context) => {
              blocked_reason = excluded.blocked_reason,
              updated_at = excluded.updated_at`
         ).bind(newId('dep'), routeId, who.driverId, route.route_date || date, ts,
-          outstanding, body.write_key || null, ts, ts),
+          outstanding, body.write_key || null, receipt, receipt),
         auditStatement(db, {
           actorType: 'DRIVER', actorId: who.driverId, action: 'ROUTE_DEPARTED_WITH_OUTSTANDING',
           entityType: 'route', entityId: routeId,
-          after: { departed_at: ts, outstanding: state.missing.map((m) => m.key) }
-        })
+          after: {
+            departed_at: ts,
+            outstanding: state.missing.map((m) => m.key),
+            outstanding_labels: state.missing.map((m) => m.label),
+            physical_outstanding: state.missing.filter((m) => !systemKeys.has(m.key)).map((m) => m.key),
+            system_outstanding: state.missing.filter((m) => systemKeys.has(m.key)).map((m) => m.key),
+            problems: state.problems.map((p) => ({ key: p.key, note: p.note || null }))
+          }
+        }),
+        ...timeAudits
       ]);
       const after = await db.prepare(
         `SELECT departed_at FROM route_departures WHERE route_id = ?`).bind(routeId).first();
@@ -201,7 +246,7 @@ export const onRequestPost = handler(async (context) => {
       });
     }
 
-    const ts = nowIso();
+    const ts = departedTs;
     await db.batch([
       db.prepare(
         `INSERT INTO route_departures
@@ -212,11 +257,12 @@ export const onRequestPost = handler(async (context) => {
            departed_at = COALESCE(route_departures.departed_at, excluded.departed_at),
            blocked_reason = NULL, updated_at = excluded.updated_at`
       ).bind(newId('dep'), routeId, who.driverId, route.route_date || date, ts,
-        body.write_key || null, ts, ts),
+        body.write_key || null, receipt, receipt),
       auditStatement(db, {
         actorType: 'DRIVER', actorId: who.driverId, action: 'ROUTE_DEPARTED',
         entityType: 'route', entityId: routeId, after: { departed_at: ts }
-      })
+      }),
+      ...timeAudits
     ]);
 
     const after = await db.prepare(

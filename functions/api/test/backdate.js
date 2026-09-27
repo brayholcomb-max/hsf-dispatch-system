@@ -62,5 +62,17 @@ export const onRequestPost = handler(async (context) => {
         WHERE id IN (SELECT order_id FROM route_stops WHERE route_id = ?)`).bind(date, routeId).run();
     ordersMoved = Number((r && r.meta && r.meta.changes) || 0);
   }
-  return ok({ moved: true, route_id: routeId, from: before, to: date, orders_moved: ordersMoved });
+  /* WHEN IT WAS APPROVED, WHEN ASKED (OS1 field lane). A departure queued at a barn with no
+     signal keeps the phone's time only if it is after the route's approval, and a fixture route
+     is approved seconds before the test taps. Opt-in and ISO-only, so every older caller is
+     unchanged. */
+  let approvedAt = null;
+  if (body.approved_at !== undefined) {
+    const t = Date.parse(String(body.approved_at || ''));
+    if (!Number.isFinite(t)) return badRequest('approved_at must be an ISO time');
+    approvedAt = new Date(t).toISOString();
+    await db.prepare(`UPDATE routes SET approved_at = ? WHERE id = ?`).bind(approvedAt, routeId).run();
+  }
+  return ok({ moved: true, route_id: routeId, from: before, to: date, orders_moved: ordersMoved,
+    approved_at: approvedAt });
 });

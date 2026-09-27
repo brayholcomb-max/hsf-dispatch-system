@@ -28,6 +28,12 @@ import { randomUUID } from 'node:crypto';
 import { emptyDays } from '../fixture-day.mjs';
 import { approveDay, giveTruck } from './_approve-helper.mjs';
 import { DEPARTURE_ITEMS } from '../../functions/_lib/readiness.mjs';
+import { plausibleClientTime, SKEW_MS } from '../../functions/_lib/client-time.mjs';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const read = (p) => readFileSync(join(ROOT, p), 'utf8');
 
 let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 350) : '')); } else { passes++; console.log('PASS ' + l); } };
@@ -54,6 +60,45 @@ console.log('\n== the two items the phone can answer for itself ==');
      physical.includes('FUEL') && physical.includes('WHEELBARROW') && physical.includes('STRAPS'), physical);
   ok('  no system item pretends to know about physical wood or equipment',
      !system.includes('FUEL') && !system.includes('HSF_SHIRT'), system);
+}
+
+console.log('\n== OS1: the phone\'s clock is kept only as far as it is plausible ==');
+{
+  const receipt = '2031-05-17T14:00:00.000Z';
+  eq('a tap 40 minutes before the receipt is kept',
+     plausibleClientTime('2031-05-17T13:20:00.000Z', receipt), '2031-05-17T13:20:00.000Z');
+  eq('a phone a minute ahead is clamped to the receipt, never after it',
+     plausibleClientTime('2031-05-17T14:01:00.000Z', receipt), receipt);
+  eq('a phone further ahead than the skew is not believed',
+     plausibleClientTime(new Date(Date.parse(receipt) + SKEW_MS + 60000).toISOString(), receipt), null);
+  eq('a time more than 12 hours before the receipt is not believed',
+     plausibleClientTime('2031-05-17T01:00:00.000Z', receipt), null);
+  eq('a time before the route was approved is not believed',
+     plausibleClientTime('2031-05-17T13:20:00.000Z', receipt, { notBefore: '2031-05-17T13:30:00.000Z' }), null);
+  eq('garbage is not a time', plausibleClientTime('yesterday-ish', receipt), null);
+  eq('no claim is no claim', plausibleClientTime(null, receipt), null);
+}
+
+console.log('\n== OS1: the Driver offers LEAVE ANYWAY for any outstanding list, and queues the tap ==');
+{
+  const appJs = read('app.js');
+  const shared = read('driver-shared.mjs');
+  const sync = read('driver-sync.mjs');
+  ok('the system-items-only condition is gone', !/onlySystemMissing/.test(appJs));
+  ok('LEAVE ANYWAY is offered whenever something is outstanding and there is a route',
+     /!canLeave && routeId && outstandingNames\.length[\s\S]{0,120}rdy-leave-anyway/.test(appJs));
+  ok('  and the confirm names what is missing',
+     /'rdy-leave-anyway': function \(d\)[\s\S]{0,300}Not confirmed: ' \+ esc\(d\.missing\)/.test(appJs));
+  ok('the departure queue is persisted before any send',
+     /state\.departureQueue = [\s\S]{0,200}saveDepartureQueue\(\);\s*const res = await sendDeparture\(entry\)/.test(shared));
+  ok('  replayed on every sync, before the load events',
+     /flushDepartures\(\);\s*flushLoadEvents\(\);/.test(shared));
+  ok('  and cleared on unpair with the other queues', /removeItem\(DEPQ_KEY\)/.test(shared));
+  ok('the tap time travels with the request', /client_departed_at: clientDepartedAt/.test(sync));
+  ok('load events carry the phone time too', /client_created_at: clientAt/.test(sync) &&
+     /clientAt: new Date\(\)\.toISOString\(\)/.test(shared));
+  ok('the override is never taken by the phone on its own (no automatic leaving_anyway on replay)',
+     !/leavingAnyway:\s*true/.test(shared));
 }
 
 const health = await call('/api/health').then((r) => r.status).catch(() => 0);
@@ -84,9 +129,15 @@ const mkDay = async (label) => {
   return { driverId, token, orderId: ord.data.order_id };
 };
 
-/* Two separate drivers so each can own a whole route: the gate is per route. */
+/* Two separate drivers so each can own a whole route: the gate is per route. C and D are the OS1
+   cases: C leaves with physical items outstanding and a queued (earlier) tap time; D's queued time
+   is from before the route existed, so it must not be believed. */
 const A = await mkDay('A');
 const B = await mkDay('B');
+const C = await mkDay('C');
+const D = await mkDay('D');
+await call('/api/operator/route-pins', { body: { date: DAY, order_id: C.orderId, action: 'ASSIGN', driver_id: C.driverId } });
+await call('/api/operator/route-pins', { body: { date: DAY, order_id: D.orderId, action: 'ASSIGN', driver_id: D.driverId } });
 /* Pinned one each, so both drivers genuinely own a route: the optimizer would otherwise put two
    short deliveries on one truck, which is correct and useless for testing a per-route gate. */
 await call('/api/operator/route-pins', { body: { date: DAY, order_id: A.orderId, action: 'ASSIGN', driver_id: A.driverId } });
@@ -180,6 +231,99 @@ console.log('\n== and the day-after review can now say what the shift was worth 
      nobody can be paid. This only checks that a departure time reaches the review's inputs. */
   const r = await call('/api/operator/day-review?date=' + DAY);
   ok('the review reads the day', r.status === 200 && r.data.review, r.status);
+}
+
+console.log('\n== OS1: physical items outstanding, leaving anyway, from a barn with no signal ==');
+{
+  const routeC = await routeOf(C.token);
+  ok('C has a route', !!routeC, routeC);
+  /* The route was approved two hours ago; he tapped 40 minutes ago with no signal. */
+  const approvedAt = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+  const bd = await call('/api/test/backdate', { body: { route_id: routeC, date: DAY, approved_at: approvedAt } });
+  eq('the fixture route is approved two hours ago', bd.status, 200);
+  /* Everything confirmed EXCEPT two physical items: fuel and straps. */
+  const st = await call('/api/driver/readiness?date=' + DAY, { token: C.token });
+  for (const item of (st.data.items || []).filter((i) => !i.optional && !['FUEL', 'STRAPS'].includes(i.key))) {
+    await call('/api/driver/readiness', { token: C.token,
+      body: { item_key: item.key, state: 'CONFIRMED', date: DAY, phase: 'DEPARTURE',
+              write_key: 'rdy_' + item.key + '_' + DAY + '_' + randomUUID() } });
+  }
+  const tapped = new Date(Date.now() - 40 * 60 * 1000).toISOString();
+  const plain = await call('/api/driver/readiness', { token: C.token,
+    body: { action: 'DEPART', route_id: routeC, date: DAY, client_departed_at: tapped } });
+  eq('an ordinary replay with fuel and straps outstanding is still refused', plain.status, 400);
+  ok('  naming them', (plain.data.error.missing || []).map((m) => m.key).sort().join() === 'FUEL,STRAPS',
+     plain.data.error.missing);
+  ok('  and offering the override', plain.data.error.may_leave_anyway === true);
+
+  const res = await call('/api/driver/readiness', { token: C.token,
+    body: { action: 'DEPART', route_id: routeC, date: DAY, leaving_anyway: true,
+            client_departed_at: tapped, write_key: 'dep_' + routeC + '_' + DAY } });
+  eq('LEAVE ANYWAY with physical items outstanding is recorded', res.status, 200);
+  eq('  at the time of the tap, not the time the signal came back', res.data.departed_at, tapped);
+  ok('  flagged as an incomplete departure', res.data.left_with_outstanding === true, res.data);
+
+  const ws = res.data.work_state || {};
+  ok('the server now decides he is working (the departure row is the door)',
+     /ACTIVE_PRODUCTION/.test(JSON.stringify(ws)), ws);
+
+  const audit = await call('/api/operator/export?entity=audit_log');
+  const mine = (audit.data.rows || []).filter((r) => r.entity_id === routeC);
+  const outRow = mine.find((r) => r.action === 'ROUTE_DEPARTED_WITH_OUTSTANDING');
+  let after = {};
+  try { after = JSON.parse(outRow.after_json || outRow.after || '{}'); } catch { after = {}; }
+  ok('the audit trail records the departure with what was outstanding', !!outRow, mine.map((r) => r.action));
+  eq('  the physical items, by key', (after.physical_outstanding || []).slice().sort(), ['FUEL', 'STRAPS']);
+  eq('  and nothing claimed as a system gap', after.system_outstanding || [], []);
+  ok('  and by name, so the owner can read it', (after.outstanding_labels || []).some((l) => /fuel/i.test(l)),
+     after.outstanding_labels);
+  const late = mine.find((r) => r.action === 'ROUTE_DEPARTED_LATE_SYNC');
+  let lateAfter = {};
+  try { lateAfter = JSON.parse(late.after_json || late.after || '{}'); } catch { lateAfter = {}; }
+  ok('a departure that reached the server late is audited with both times',
+     !!late && lateAfter.departed_at === tapped && !!lateAfter.received_at, lateAfter);
+
+  const again = await call('/api/driver/readiness', { token: C.token,
+    body: { action: 'DEPART', route_id: routeC, date: DAY, leaving_anyway: true,
+            client_departed_at: new Date().toISOString(), write_key: 'dep_' + routeC + '_' + DAY } });
+  eq('a later replay cannot move the recorded time', again.data.departed_at, tapped);
+
+  console.log('\n== OS1: a barn load event keeps the phone time ==');
+  const leftAt = new Date(Date.now() - 35 * 60 * 1000).toISOString();
+  const le = await call('/api/driver/load', { token: C.token,
+    body: { route_id: routeC, load_index: 1, event: 'LEFT_BARN', client_created_at: leftAt,
+            write_key: 'rle_' + routeC + '_1_LEFT_BARN' } });
+  eq('LEFT_BARN flushed from the road is accepted', le.status, 200);
+  const futureAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const lc = await call('/api/driver/load', { token: C.token,
+    body: { route_id: routeC, load_index: 1, event: 'LOAD_CONFIRMED', client_created_at: futureAt,
+            write_key: 'rle_' + routeC + '_1_LOAD_CONFIRMED' } });
+  eq('a confirmation with a phone clock an hour ahead is accepted', lc.status, 200);
+  const loads = await call('/api/driver/load?date=' + DAY, { token: C.token });
+  const l1 = ((loads.data && loads.data.loads) || [])[0] || {};
+  eq('  LEFT_BARN reads back at the barn time', l1.left_barn_at, leftAt);
+  ok('  and the impossible time is not believed (receipt used)',
+     !!l1.confirmed_at && l1.confirmed_at !== futureAt && Date.parse(l1.confirmed_at) <= Date.now() + 1000,
+     l1.confirmed_at);
+}
+
+console.log('\n== OS1: a queued time from before the route existed is not believed ==');
+{
+  const routeD = await routeOf(D.token);
+  const bd = await call('/api/test/backdate', { body: { route_id: routeD, date: DAY,
+    approved_at: new Date(Date.now() - 30 * 60 * 1000).toISOString() } });
+  eq('the fixture route is approved 30 minutes ago', bd.status, 200);
+  const claimed = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
+  const t0 = Date.now();
+  const res = await call('/api/driver/readiness', { token: D.token,
+    body: { action: 'DEPART', route_id: routeD, date: DAY, leaving_anyway: true,
+            client_departed_at: claimed, write_key: 'dep_' + routeD + '_' + DAY } });
+  eq('the departure is still recorded', res.status, 200);
+  ok('  at the receipt time, not the implausible claim',
+     res.data.departed_at !== claimed && Date.parse(res.data.departed_at) >= t0 - 5000, res.data.departed_at);
+  const audit = await call('/api/operator/export?entity=audit_log');
+  ok('  and the refused claim is audited',
+     (audit.data.rows || []).some((r) => r.entity_id === routeD && r.action === 'ROUTE_DEPARTED_CLIENT_TIME_REFUSED'));
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);
