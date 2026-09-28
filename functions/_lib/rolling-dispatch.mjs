@@ -74,7 +74,6 @@ function anchorUsable(a) {
   return !!(a && a.confident && Number.isFinite(a.lat) && Number.isFinite(a.lng));
 }
 
-function minutesOfDay(d) { return d.getUTCHours() * 60 + d.getUTCMinutes(); }
 
 function hhmm(mins) {
   const m = ((Math.round(mins) % 1440) + 1440) % 1440;
@@ -107,7 +106,12 @@ export async function rollingRepair(db, env, date, {
   const { std, planDrivers, trucks, orders } = inputs;
 
   const assumptions = defaultAssumptions();
-  const nowMins = localTimeMinutes === null ? minutesOfDay(new Date(now)) : localTimeMinutes;
+  /* THE BUSINESS CLOCK, NOT UTC (owner cycle, the rolling repair clock). `minutesOfDay` read UTC hours,
+     so a live 10:00 AM Georgia Saturday was judged as 2:00 PM, and every promise window (local
+     minutes) was measured against a clock four or five hours fast. */
+  const nowMins = localTimeMinutes === null ? businessMinutes(new Date(now)) : localTimeMinutes;
+  /* On the route's own day "now" is a floor for anybody; on a future day it means nothing. */
+  const liveToday = date === businessDate(new Date(now));
 
   const orderById = new Map(orders.map((o) => [o.id, o]));
   const truckByDriver = new Map();
@@ -288,7 +292,10 @@ export async function rollingRepair(db, env, date, {
        built on a guess about where a truck is. */
     const from = indexOfDriver.has(r.driver_id) ? indexOfDriver.get(r.driver_id) : 0;
     let cursor = from;
-    let t = startAt === null ? nowMins : startAt;
+    /* EACH DRIVER'S OWN START (owner cycle, the rolling repair clock): see startOf below. A driver
+       whose start nobody knows is not walked at all, rather than walked from a made-up clock. */
+    let t = startAt === null ? startOf.get(r.driver_id) : startAt;
+    if (t === null || t === undefined || !Number.isFinite(t)) return null;
     const arrivals = [];
     let drive = 0, wait = 0, loading = 0;
     let late = null;
@@ -348,6 +355,43 @@ export async function rollingRepair(db, env, date, {
     return { arrivals, finish: t, drive, wait, loading, late };
   }
 
+  /* WHEN EACH DRIVER'S REMAINING DAY STARTS, for every decision walk and for the times the proposal
+   * sends (owner cycle, the rolling repair clock). Every walk used to start at `nowMins`: on a future
+   * day that is today's wall clock, so a Friday-afternoon change for Saturday timed the whole day from
+   * about 6 PM and refused morning customers as late.
+   *   On the route's own day: a driver who has left starts now (Georgia time); a driver still at the
+   *   barn starts at the later of now and the barn departure his sent route froze.
+   *   On a future day "now" never applies: he starts at his sent barn departure, and when nothing that
+   *   was sent says when that is, he is not timed at all (the insertion says why) rather than given
+   *   a start nobody stated. */
+  const clockToMin = (v) => {
+    const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i.exec(String(v || '').trim());
+    if (!m) return null;
+    const h = Number(m[1]) % (m[3] ? 12 : 24) + (m[3] && m[3].toUpperCase() === 'PM' ? 12 : 0);
+    return h * 60 + Number(m[2]);
+  };
+  const sentBarnDeparture = (r) => {
+    const left = clockToMin(r.leaves_barn);
+    if (left !== null) return left;
+    const loadWork = () => assumptions.loadWorkBaseMinutes + assumptions.loadWorkPerJEMinutes *
+      r.remaining.reduce((n, st) => n + jeOf(orderById.get(st.order_id)), 0);
+    const arrive = clockToMin(r.starts_at_barn);
+    if (arrive !== null) return arrive + loadWork();
+    /* The first sent arrival, less the drive out to it: still what the route was sent with. */
+    const first = r.remaining[0];
+    const firstAt = first ? (r.sent_times.get(first.order_id) || {}).arrive : null;
+    const out = first ? legMinutes(0, indexOfOrder.get(first.order_id)) : null;
+    return Number.isFinite(firstAt) && Number.isFinite(out) ? firstAt - out : null;
+  };
+  const startOf = new Map();
+  for (const [driverId, r] of routes) {
+    const atBarn = !r.anchor || r.anchor.kind === 'BARN';
+    const planned = atBarn ? sentBarnDeparture(r) : null;
+    startOf.set(driverId, liveToday
+      ? (atBarn && planned !== null ? Math.max(nowMins, planned) : nowMins)
+      : planned);
+  }
+
   /* THE BASELINE: what the day costs if nothing changes. Every candidate is
      measured against this, so "what does accepting this order change" has an
      arithmetic answer rather than an adjective. */
@@ -372,6 +416,11 @@ export async function rollingRepair(db, env, date, {
       /* Somebody who has gone home takes nothing else. */
       if (r.withdrawn) continue;
       const seq = working.get(driverId);
+      if (!Number.isFinite(startOf.get(driverId))) {
+        tried.push({ driver: r.driver_name, why: 'Nothing sent says when ' + r.driver_name + ' leaves the barn on ' +
+          date + ', so HSF cannot time a new customer on his route without guessing.' });
+        continue;
+      }
       const base = walk(r, seq);
       if (!base) { tried.push({ driver: r.driver_name, why: 'No road data for this driver.' }); continue; }
 
@@ -510,36 +559,10 @@ export async function rollingRepair(db, env, date, {
    *   the rest is walked in its final order from where the day really starts: the barn departure the
    *   sent route froze (or his stated start, plus loading), and on the day itself never before now.
    * A driver whose start nobody knows gets no invented clock: his moveable times stay unknown. */
-  const liveToday = date === businessDate(new Date(now));
-  const clockNow = localTimeMinutes === null ? businessMinutes(new Date(now)) : localTimeMinutes;
-  const clockToMin = (v) => {
-    const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i.exec(String(v || '').trim());
-    if (!m) return null;
-    const h = Number(m[1]) % (m[3] ? 12 : 24) + (m[3] && m[3].toUpperCase() === 'PM' ? 12 : 0);
-    return h * 60 + Number(m[2]);
-  };
-  const leavesBarn = (r) => {
-    const left = clockToMin(r.leaves_barn);
-    if (left !== null) return left;
-    const arrive = clockToMin(r.starts_at_barn) ?? (() => {
-      const av = (inputs.availAll || []).find((x) => x.driver_id === r.driver_id);
-      return av && av.requested_start ? clockToMin(av.requested_start) : null;
-    })();
-    if (arrive === null) return null;
-    const firstLoad = (working.get(r.driver_id) || []).reduce((n, st) => n + jeOf(orderById.get(st.order_id)), 0);
-    return arrive + assumptions.loadWorkBaseMinutes + assumptions.loadWorkPerJEMinutes * firstLoad;
-  };
   const timesFor = (r, seq) => {
     const out = new Map();
-    let start;
-    if (!r.anchor || r.anchor.kind === 'BARN') {
-      const planned = leavesBarn(r);
-      start = liveToday ? (planned === null ? clockNow : Math.max(clockNow, planned)) : planned;
-    } else {
-      start = liveToday ? clockNow : null;
-    }
-    if (start === null || start === undefined || !seq.length) return out;
-    const w = walk(r, seq, null, start);
+    if (!seq.length) return out;
+    const w = walk(r, seq);
     for (const a of (w && w.arrivals) || []) {
       out.set(a.order_id, { arrive: Math.round(a.at),
         depart: Math.round(a.at + serviceOf(orderById.get(a.order_id))) });
