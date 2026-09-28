@@ -475,7 +475,7 @@ async function main() {
   eq('sending the REVIEW REPAIR keeps every stop’s approved arrival (none erased to NULL)', lost, []);
   const afterRepair = ((await call('/api/operator/messages-due')).data.due || []).filter((m) => m.delivery_date === D);
   const midnight = afterRepair.filter((m) => m.kind === 'DAY_BEFORE_UPDATE' && (m.changes || []).some((c) => c.what === 'OUTSIDE_SENT_RANGE' && c.to === '12:00 AM'));
-  eq('DEFECT PROBE 2: no customer is owed a "your delivery changed" text claiming the arrival is now 12:00 AM',
+  eq('no customer is owed a "your delivery changed" text claiming the arrival is now 12:00 AM',
     midnight.map((m) => keyOf(m.order_id) + ': ' + m.changes.map((c) => c.from + ' -> ' + c.to).join()), []);
   for (const m of afterRepair.filter((x) => x.kind === 'DAY_BEFORE')) {
     const rr = await recordText(m);

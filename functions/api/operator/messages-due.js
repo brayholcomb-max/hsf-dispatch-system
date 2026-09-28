@@ -267,7 +267,7 @@ export const onRequestPost = handler(async (context) => {
         WHERE route_stop_id = ? ORDER BY sent_at DESC LIMIT 1`
     ).bind(stopId).first();
     const nowRow = await db.prepare(
-      `SELECT s.planned_arrival_min, o.time_commitment, s.status AS stop_status,
+      `SELECT s.planned_arrival_min, o.time_commitment, s.status AS stop_status, o.order_status,
               r.route_date, r.driver_id, d.display_name AS driver_name
          FROM route_stops s
          JOIN routes r ON r.id = s.route_id
@@ -285,7 +285,8 @@ export const onRequestPost = handler(async (context) => {
         { driver_id: nowRow.driver_id, driver_first_name: first(nowRow.driver_name),
           delivery_date: nowRow.route_date,
           planned_arrival_min: nowRow.planned_arrival_min,
-          commitment: nowRow.time_commitment, stop_status: nowRow.stop_status }
+          commitment: nowRow.time_commitment, stop_status: nowRow.stop_status,
+          order_status: nowRow.order_status }
       );
       if (!changes.length) {
         return ok({ recorded: false, already: true, type,

@@ -343,8 +343,24 @@ export function dayBeforeUpdateText({
    minutes on every replan. A second text for a change the customer cannot even
    detect is not service, it is noise, and it teaches them to ignore the ones
    that matter. */
+/* A DELIVERY THAT HAS HAPPENED HAS NOTHING TO UPDATE (owner cycle defect 2). A "your delivery changed"
+   text to somebody whose firewood is already stacked is not service, whatever a later replan did to
+   the route's planned minutes. */
+const DELIVERED_STOP = new Set(['COMPLETE', 'COMPLETED', 'DELIVERED', 'RESOLVED']);
+
+/* A time nobody knows is UNKNOWN, never midnight (owner cycle defect 2). Number(null) is 0, and 0 is
+   12:00 AM: a stop whose approved arrival had been erased was told its delivery "is now expected"
+   at midnight. */
+function minuteOrNull(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
 export function materialChanges(sent, now) {
   if (!sent || !now) return [];
+  if (DELIVERED_STOP.has(String(now.stop_status || '').toUpperCase()) ||
+      String(now.order_status || '').toUpperCase() === 'COMPLETED') return [];
   const out = [];
 
   if (sent.driver_id && now.driver_id && sent.driver_id !== now.driver_id) {
@@ -362,9 +378,9 @@ export function materialChanges(sent, now) {
   /* THE RANGE THE CUSTOMER HOLDS IS THE TEST, not the planned minute. A stop
      that moves twelve minutes inside the window they were given has not
      changed anything they can act on. */
-  const planned = Number(now.planned_arrival_min);
-  const s = Number(sent.range_start_min), e = Number(sent.range_end_min);
-  if (Number.isFinite(planned) && Number.isFinite(s) && Number.isFinite(e)) {
+  const planned = minuteOrNull(now.planned_arrival_min);
+  const s = minuteOrNull(sent.range_start_min), e = minuteOrNull(sent.range_end_min);
+  if (planned !== null && s !== null && e !== null) {
     if (planned < s || planned > e) {
       out.push({ what: 'OUTSIDE_SENT_RANGE',
         says: 'The planned arrival is now outside the window the customer was given.',
