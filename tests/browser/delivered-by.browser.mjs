@@ -29,6 +29,9 @@ if ((await call('/api/health').catch(() => ({ status: 0 }))).status !== 200) {
 
 const [DAY] = await emptyDays((p) => call(p).then((r) => r.data), { seed: 6510, count: 1 });
 const stamp = String(Date.now()).slice(-6);
+/* A real surname, letters only: every customer draft is Mr. + last name and HSF never invents one,
+   so a name ending in digits correctly gets no review text at all (CUSTOMER LAST NAME NEEDED). */
+const SURNAME = 'Vel' + stamp.replace(/\d/g, (d) => 'abcdefghij'[Number(d)]);
 
 const drv = await call('/api/operator/drivers', { body: { display_name: 'ZZ Attr Driver ' + stamp,
   phone: '(555) 030-' + String(Math.floor(Math.random() * 9000) + 1000),
@@ -37,7 +40,7 @@ await giveTruck(call, drv.data.driver_id, { capacity_juniors: 8 });
 await call('/api/operator/availability', { body: { date: DAY, driver_id: drv.data.driver_id,
   response: 'YES', requested_start: '08:00', estimated_end: '18:00' } });
 const ord = await call('/api/operator/orders', { body: { source_type: 'MANUAL',
-  submission_id: 'attr-' + stamp, customer_name: 'ZZ Attr Cust ' + stamp,
+  submission_id: 'attr-' + stamp, customer_name: 'ZZ Attr Cust ' + SURNAME,
   phone: '(555) 031-' + String(Math.floor(Math.random() * 9000) + 1000),
   address: '5 Attr Rd ' + stamp + ', Cumming', service: 'STACKED', requested_date: DAY,
   time_window: '8:00am-6:00pm', items: [{ package: 'SOPHOMORE', quantity: 1 }] } });
@@ -63,11 +66,23 @@ ok('and the driver delivers it', true);
      String((d.data.delivered_by_words || {}).value || '').includes('ZZ Attr Driver'), d.data.delivered_by_words);
   ok('  and offers the review ask for a delivered customer',
      d.data.review_request && d.data.review_request.eligible === true, d.data.review_request);
-  ok('  whose words never ask for a rating or name a driver',
-     !/five star|5 star|good review/i.test(d.data.review_request.text) &&
-     !d.data.review_request.text.includes('ZZ Attr Driver'), d.data.review_request.text.slice(0, 200));
+  /* OS1 (5a69dae): the legacy one-shot ask put the link in the first message and is retired as
+     words; the review is now a conversation (review_consent) that waits for the check-in first. */
+  ok('  the old one-shot text is retired, never offered',
+     d.data.review_request.text === null && d.data.review_request.retired_text === true, d.data.review_request);
+  ok('  the review conversation waits for the check-in first',
+     (d.data.review_consent || {}).stage === 'WAITING_ON_CHECK_IN', d.data.review_consent);
+  const served = JSON.stringify([d.data.review_request, d.data.review_consent]);
+  ok('  and nothing served asks for a rating or names a driver',
+     !/five star|5 star|good review/i.test(served) &&
+     !/ZZ Attr Driver/.test(JSON.stringify([d.data.review_request && d.data.review_request.text,
+       d.data.review_consent && d.data.review_consent.text, d.data.review_consent && d.data.review_consent.says])),
+     served.slice(0, 300));
 }
 
+const REVIEW_EL = "(function(){var b=document.querySelector('[data-act=review-step]');if(b)return b;" +
+  "var subs=[].slice.call(document.querySelectorAll('#opSheet .note-inline .sub, .sheet-backdrop .note-inline .sub'));" +
+  "return subs.filter(function(x){return /^Review:/.test((x.innerText||'').trim());})[0]||null;})()";
 const chrome = await Chrome.launch('tests/browser/artifacts');
 if (!chrome) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 1'); process.exit(failures ? 1 : 0); }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -111,21 +126,23 @@ if (opened) {
   ok('it says who delivered it, in those words',
      /Delivered by/i.test(t) && /ZZ Attr Driver/.test(t), t.slice(0, 400));
   ok('  with when', /(AM|PM)/.test(t), t.slice(0, 400));
-  ok('  and the review ask is right there, not in settings',
-     await js(`!!document.querySelector('[data-act="review-step"]')`));
+  ok('  and the review stage is right there, not in settings',
+     await js('!!' + REVIEW_EL));
+  ok('  saying the check-in comes first (no review button yet)',
+     await js(`!document.querySelector('[data-act="review-step"]')`) && /Review:/.test(t), t.slice(0, 400));
 
   /* THE POINT OF THE WHOLE ITEM. The first build put this answer at the BOTTOM of the sheet,
      under fifteen editable fields — which is the owner's original complaint with extra
      scrolling. It has to come BEFORE the form he would have to scroll past. */
   ok('  and it is above the editing, not buried under it',
      await js(`(function(){
-       var b=document.querySelector('[data-act="review-step"]');
+       var b=${REVIEW_EL};
        var n=document.getElementById('o_name');
        if(!b||!n) return false;
        return !!(b.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING);
      })()`));
   ok('  and visible without scrolling the sheet', await js(`(function(){
-       var b=document.querySelector('[data-act="review-step"]');
+       var b=${REVIEW_EL};
        var s=document.querySelector('#opSheet, .sheet-backdrop');
        if(!b||!s) return false;
        return b.getBoundingClientRect().top < window.innerHeight;
@@ -136,7 +153,7 @@ if (opened) {
     const L = await js(`(function(){var s=document.querySelector('#opSheet, .sheet-backdrop');
       return {sw:document.documentElement.scrollWidth,vw:document.documentElement.clientWidth};})()`);
     ok(w + 'px: no horizontal scroll', L.sw <= L.vw + 1, L);
-    await js(`(function(){var b=document.querySelector('[data-act="review-step"]');if(b)b.scrollIntoView({block:'center'});return 1;})()`);
+    await js(`(function(){var b=${REVIEW_EL};if(b)b.scrollIntoView({block:'center'});return 1;})()`);
     await chrome.screenshot('delivered-by-' + w);
   }
   await chrome.setViewport(390, 844);
@@ -147,11 +164,11 @@ if (opened) {
     /* The sheet's action bar is sticky, so content passes UNDER it — which is right, as long as
        the review button can still be scrolled out from behind it. At 200% text the bar is at its
        tallest and this is where that would fail. */
-    await js(`(function(){var b=document.querySelector('[data-act="review-step"]');
+    await js(`(function(){var b=${REVIEW_EL};
       if(b)b.scrollIntoView({block:'center'});return 1;})()`);
     await wait(500);
     const clear = await js(`(function(){
-      var b=document.querySelector('[data-act="review-step"]');
+      var b=${REVIEW_EL};
       var bar=document.querySelector('.sheet-actions');
       if(!b||!bar) return null;
       var r=b.getBoundingClientRect(), a=bar.getBoundingClientRect();
