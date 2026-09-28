@@ -301,4 +301,45 @@ async function main() {
   ok('wood aboard: a second-load stop is not put in front of the load on the truck', JSON.stringify(rest4) === JSON.stringify(seq2), { rest4, seq2 });
   console.log('   Lyle reads: ' + (nk4 && nk4.what));
   ok('  and the FIRST pin is named with the reason (the wood on the truck)', !!nk4 && nk4.pin === 'FIRST' && /wood/.test(nk4.what || ''), rolled4.summary.pins_not_kept);
+
+  /* ============================================================ 8. MOVE is placed on the SENT route */
+  console.log('\n==== 8. a MOVE on a sent day is placed on the route that was sent, not on a fresh plan ====');
+  /* The sent route differs from what HSF would plan today: Lyle arranged it before sending (the last
+     delivery first), sent it, and later reset his decisions. The drivers' phones still carry his
+     order. He then moves one stop to go straight after another, looking at that sent route. */
+  const D3 = '2031-06-21';
+  for (const id of [DRV.x, DRV.y]) {
+    await call('/api/operator/availability', { body: { date: D3, driver_id: id, response: id === xId ? 'YES' : 'NO',
+      requested_start: id === xId ? '08:00' : undefined, estimated_end: id === xId ? '18:00' : undefined } });
+  }
+  const O3 = [];
+  for (const [i, name] of ['ZZ Gideon Marlowby', 'ZZ Hester Pennywhistle', 'ZZ Ignatius Rookwell', 'ZZ Juniper Saltmarsh'].entries()) {
+    O3.push(await newOrder(D3, 'c' + i, name, 40 + i));
+  }
+  const hsf3 = ((((await call('/api/operator/plan?date=' + D3)).data || {}).plan || {}).assignments || [])
+    .find((a) => a.driver_id === xId).stops.map((st) => st.order_id);
+  tick();
+  r = await call('/api/operator/route-pins', { body: { date: D3, order_id: hsf3[3], action: 'MOVE', after_order_id: null, driver_id: xId } });
+  ok('before sending, Lyle puts the last delivery first', r.status === 200, r.data);
+  const ap3 = await approveDay(helperCall, D3);
+  ok('the day is sent with his arrangement', ap3.ok, ap3.data && (ap3.data.error || ap3.data));
+  tick();
+  r = await call('/api/operator/route-pins', { body: { date: D3, action: 'RESET' } });
+  ok('later he resets his decisions (nothing re-sent)', r.status === 200, r.data);
+  const sent3 = sent(D3).get(xId) || [];
+  const fresh3 = hsf3;
+  ok('precondition: the sent route is not HSF\'s fresh order', JSON.stringify(sent3) !== JSON.stringify(fresh3), { sent3, fresh3 });
+  /* Move the sent route's third stop to go straight after its last. */
+  const mover = sent3[2], afterX = sent3[3];
+  const expect3 = sent3.filter((id) => id !== mover);
+  expect3.splice(expect3.indexOf(afterX) + 1, 0, mover);
+  tick();
+  r = await call('/api/operator/route-pins', { body: { date: D3, order_id: mover, action: 'MOVE', after_order_id: afterX, driver_id: xId } });
+  ok('Lyle moves a stop to go straight after another on the sent route', r.status === 200, r.data);
+  const rec3 = ((r.data && r.data.decisions) || []).filter((d) => d.kind === 'SEQUENCE').sort((a, b) => a.seq_rank - b.seq_rank).map((d) => d.order_id);
+  eq('  the order recorded is the SENT route with only that stop moved', rec3, expect3);
+  const run3 = lastRun(D3, 'PIN_CHANGED');
+  eq('  the repair waits for Lyle', run3 && run3.verdict, 'NEEDS_APPROVAL');
+  rp = await replan(D3);
+  eq('REVIEW REPAIR: the sent route with that one stop moved, straight after the stop Lyle chose', rp.by.get(xId), expect3);
 }
