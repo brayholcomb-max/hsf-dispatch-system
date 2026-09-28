@@ -20,32 +20,58 @@
  * Every decided ledger_ref must resolve to exactly one of its rows, content unchanged, or the
  * decision is counted as stale evidence (LEDGER_REF_STALE).
  *
- * --apply is refused. Production import needs a release (0082 moved out of migrations-draft/)
- * and owner approval, and then goes through the API with a D1 Time Travel bookmark first. */
+ * APPLY (never the default):
+ *   ... --apply --api <base> --token-file <path> --expect "create=186,review=16,no=1,rejected=1,conflicts=0"
+ *       [--bookmark <D1 Time Travel bookmark>]   (required for any API that is not this machine)
+ *   1. plan locally, exactly as the dry run does
+ *   2. POST /api/operator/legacy-links with dry_run true: the server checks every lock
+ *   3. print the aggregate counts; refuse unless the plan equals --expect, nothing is stale and the
+ *      server reports no problem
+ *   4. only then POST the same rows with dry_run false (one atomic batch), and print the read-back
+ * The token is read from the file and never printed; nothing prints a name, a phone or a key. */
 
 import { readFileSync, writeFileSync, existsSync, statSync, realpathSync } from 'node:fs';
 import { join, resolve, dirname, relative, isAbsolute, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseDecisions, planImport, planToSql, rollbackSql, parseCsv, appHistoryFrom } from '../functions/_lib/legacy-linkage.mjs';
+import { parseDecisions, planImport, planToSql, rollbackSql, parseCsv, appHistoryFrom, importBody } from '../functions/_lib/legacy-linkage.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const APPLY_REFUSAL = 'apply is not enabled; production import needs a release and owner approval';
+const EXPECT_KEYS = ['create', 'review', 'no', 'rejected', 'conflicts', 'stale', 'noop'];
 
 function die(msg, code = 2) { process.stderr.write(msg + '\n'); process.exit(code); }
 
 const argv = process.argv.slice(2);
-/* Refuse before reading anything. */
-if (argv.includes('--apply')) die(APPLY_REFUSAL, 3);
-
+const USAGE = 'usage: --decisions <file> --evidence <dir> [--dry-run] [--existing <json>] [--ledger-parser <module>] [--app-export <dir>]\n' +
+  '       [--apply --api <base> --token-file <path> --expect "create=N,review=N,no=N,rejected=N,conflicts=N" [--bookmark <id>]]';
 const opt = {};
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a === '--dry-run') opt.dryRun = true;
-  else if (['--decisions', '--evidence', '--existing', '--now', '--ledger-parser', '--app-export'].includes(a)) opt[a.slice(2)] = argv[++i];
-  else die('unknown argument: ' + a + '\nusage: --decisions <file> --evidence <dir> --dry-run [--existing <json>] [--ledger-parser <module>] [--app-export <dir>]');
+  else if (a === '--apply') opt.apply = true;
+  else if (['--decisions', '--evidence', '--existing', '--now', '--ledger-parser', '--app-export', '--api', '--token-file', '--expect', '--bookmark'].includes(a)) opt[a.slice(2)] = argv[++i];
+  else die('unknown argument: ' + a + '\n' + USAGE);
 }
-if (!opt.dryRun) die('only --dry-run is enabled; pass --dry-run');
-if (!opt.decisions || !opt.evidence) die('usage: --decisions <file> --evidence <dir> --dry-run');
+if (!opt.decisions || !opt.evidence) die(USAGE);
+/* Refuse a half-specified apply before reading anything. */
+let expect = null, api = null, token = null;
+if (opt.apply) {
+  if (opt.dryRun) die('--apply and --dry-run are opposites; pass one');
+  if (!opt.api || !opt['token-file'] || !opt.expect) die('apply needs --api, --token-file and --expect; nothing was sent', 3);
+  expect = {};
+  for (const part of String(opt.expect).split(',')) {
+    const m = /^\s*([a-z]+)=(\d+)\s*$/.exec(part);
+    if (!m || !EXPECT_KEYS.includes(m[1])) die('--expect takes ' + EXPECT_KEYS.join('|') + '=N, comma separated', 3);
+    expect[m[1]] = Number(m[2]);
+  }
+  for (const k of ['create', 'review', 'no', 'rejected', 'conflicts']) if (!(k in expect)) die('--expect must state ' + k, 3);
+  let u; try { u = new URL(opt.api); } catch { die('--api is not a URL', 3); }
+  api = u.origin;
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+  if (!local && !opt.bookmark) die('an apply to ' + u.hostname + ' needs --bookmark <the D1 Time Travel bookmark taken just before>', 3);
+  if (!local && u.protocol !== 'https:') die('a remote --api must be https', 3);
+  try { token = readFileSync(resolve(opt['token-file']), 'utf8').trim(); } catch { die('cannot read --token-file', 3); }
+  if (!token) die('--token-file is empty', 3);
+}
 
 const evidenceDir = realpathSync(resolve(opt.evidence));
 if (!statSync(evidenceDir).isDirectory()) die('--evidence must be a directory');
@@ -90,7 +116,8 @@ const sql = [
   '-- import_batch ' + plan.meta.import_batch + '   decision export sha256 ' + plan.meta.export_sha256,
   '-- planned ' + now + ': ' + c.create + ' confirmed, ' + c.parked + ' parked, ' + c.stored + ' NO stored, ' + c.noop + ' no-op, ' +
     c.rejected + ' rejected, ' + c.stale + ' stale, ' + c.conflicts + ' conflicts',
-  '-- Requires migrations-draft/0082_legacy_linkage.sql, which production does not have.',
+  '-- Reference only: the import itself goes through POST /api/operator/legacy-links (--apply), never this file.',
+  '-- Requires migration 0082.',
   '-- Before any apply: take a D1 Time Travel bookmark (wrangler d1 time-travel info) and record it.',
   '-- Undo this batch:',
   ...rollbackSql(plan.meta.import_batch).map((s) => '--   ' + s),
@@ -119,5 +146,47 @@ const lines = [
   'Production writes: 0'
 ];
 process.stdout.write(lines.join('\n') + '\n');
-process.stderr.write('dry run only; batch ' + plan.meta.import_batch + '; app history ' + (haveApp ? 'read' : 'not found') +
-  '; proposed SQL (private): ' + outFile + '\n');
+process.stderr.write((opt.apply ? 'apply requested' : 'dry run only') + '; batch ' + plan.meta.import_batch + '; app history ' +
+  (haveApp ? 'read' : 'not found') + '; proposed SQL (private): ' + outFile + '\n');
+if (!opt.apply) process.exit(0);
+
+/* ---------------------------------------------------------------- apply, through the API ---- */
+async function post(body) {
+  let r;
+  try {
+    r = await fetch(api + '/api/operator/legacy-links', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify(body) });
+  } catch (e) { die('the API could not be reached; nothing was applied', 5); }
+  let d = null; try { d = await r.json(); } catch {}
+  return { status: r.status, data: d || {} };
+}
+const fmt = (o) => Object.entries(o || {}).map(([k, n]) => k + ' ' + n).join(', ') || 'none';
+const serverLine = (label, sc) => label + ': new ledger rows ' + sc.new.ledger_rows + ', identities ' + sc.new.identities + ', links ' + sc.new.links +
+  ' (' + fmt(sc.new.links_by_state) + '); already present ledger rows ' + sc.present.ledger_rows + ', identities ' + sc.present.identities +
+  ', links ' + sc.present.links + '; problems ' + sc.problems + (sc.problems ? ' (' + fmt(sc.problems_by_reason) + ')' : '');
+
+let body;
+try { body = importBody(plan, { dryRun: true, bookmark: opt.bookmark || null }); }
+catch (e) { die(e.message + '; nothing was sent', 6); }
+const dry = await post(body);
+if (dry.status !== 200 || !dry.data.counts) die('server dry run refused (' + dry.status + '): ' + ((dry.data.error && dry.data.error.message) || 'no answer') + '; nothing was applied', 6);
+process.stdout.write(serverLine('Server dry run', dry.data.counts) + '\n');
+
+/* THE EXPECTATION: the plan the owner approved, exactly, and nothing wrong on the server. */
+const got = { create: c.create, review: c.parked, no: c.stored, rejected: c.rejected, conflicts: c.conflicts, stale: c.stale, noop: c.noop };
+const deltas = Object.entries(expect).filter(([k, n]) => got[k] !== n).map(([k, n]) => k + ' expected ' + n + ' got ' + got[k]);
+if (!('stale' in expect) && got.stale !== 0) deltas.push('stale expected 0 got ' + got.stale);
+if (dry.data.counts.problems !== 0) deltas.push('server problems expected 0 got ' + dry.data.counts.problems);
+const sent = body.rows.links.length;
+if (sent !== c.create + c.parked + c.stored) deltas.push('links sent ' + sent + ' is not create + review + no');
+if (deltas.length) die('REFUSING TO APPLY, the counts are not the approved ones: ' + deltas.join('; ') + '. Nothing was applied.', 7);
+process.stdout.write('Expect: matches (' + Object.entries(expect).map(([k, n]) => k + '=' + n).join(',') + ')\n');
+
+const done = await post({ ...body, dry_run: false });
+if (done.status !== 200 || !done.data.applied) die('apply refused (' + done.status + '): ' + ((done.data.error && done.data.error.message) || 'no answer') + '; nothing was applied', 8);
+const rb = done.data.read_back;
+process.stdout.write('Applied: new rows ledger ' + rb.ledger_rows.new_rows + ', identities ' + rb.identities.new_rows + ', links ' + rb.links.new_rows + '\n');
+process.stdout.write('Read back: in database ledger ' + rb.ledger_rows.in_database + '/' + rb.ledger_rows.requested + ', identities ' +
+  rb.identities.in_database + '/' + rb.identities.requested + ', links ' + rb.links.in_database + '/' + rb.links.requested +
+  '; this batch by state ' + fmt(rb.links_by_state) + '; missing ' + done.data.missing + '\n');
+process.exit(done.data.missing === 0 ? 0 : 9);
