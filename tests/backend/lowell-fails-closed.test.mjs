@@ -97,7 +97,16 @@ const health = await api('/api/health');
 if (health.status === 200) {
   const today = await api('/api/operator/today');
   const needs = (today.data && today.data.needs_you) || [];
-  const aboutLowell = needs.filter((x) =>
+  /* A soft driver ask ("Check who could drive: ..., Lowell") on some booked Saturday is Lyle's
+     outreach naming the roster, not a warning about Lowell's truck (round 32 provenance: an earlier
+     suite's fixture day). Such an ask must still never talk about his truck; every other card
+     naming him is the noise this section forbids. */
+  const isAsk = (x) => x.type === 'OBLIGATION_DRIVER_OUTREACH';
+  const asks = needs.filter((x) => isAsk(x) && /lowell/i.test(String(x.title || '')));
+  ok('an ask naming Lowell never mentions his truck or capacity',
+     asks.every((x) => !/frontier|truck|capacity|bed/i.test(String(x.title || '') + String(x.detail || ''))),
+     asks.map((x) => ({ type: x.type, title: x.title })));
+  const aboutLowell = needs.filter((x) => !isAsk(x) &&
     /lowell|frontier/i.test(String(x.title || '') + String(x.detail || '')));
   /* The card itself goes in the failure, so a state-dependent hit names what raised it. */
   ok('TODAY says nothing about Lowell while he is not working  got=' + aboutLowell.length,
