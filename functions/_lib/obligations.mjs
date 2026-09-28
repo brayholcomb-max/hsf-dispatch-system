@@ -21,6 +21,7 @@ import { newId, nowIso } from './db.mjs';
 import { businessToday, businessDayRange } from './business-date.mjs';
 import { daysNeedingReview, dayReviewTitle } from './day-review.mjs';
 import { followUpQueue, followUpsSettled, queueTitle, queueDetail } from './customer-follow-up.mjs';
+import { HOLDING_TRIGGERS } from './route-repair-auto.mjs';
 
 export const TYPES = [
   'ACKNOWLEDGE', 'DAY_BEFORE', 'APPROVE_ROUTE', 'REAPPROVE',
@@ -351,6 +352,21 @@ export async function deriveObligations(db, { date = null } = {}) {
                                WHERE z.type = 'DAY_REVIEW' AND z.entity_type = 'delivery_date'
                                  AND z.entity_id = a.delivery_date AND z.completed_at IS NOT NULL)
               AND a.delivery_date >= ?`).bind(today).all().catch(() => ({ results: [] }))),
+    /* THE HELD REVIEW, by the same rule reviewHeldOpen blocks automatic applies with (route-repair-
+       auto.mjs): the newest NEEDS_APPROVAL run for a trigger that always waits (hours, pin, truck, a new
+       order) started since the day was last sent. While one is open it IS the card: a later automatic
+       run that settled NO_CHANGE is not a decision and does not close it. */
+    held: quiet(db.prepare(
+          `SELECT a.* FROM repair_attempts a
+            WHERE a.verdict = 'NEEDS_APPROVAL'
+              AND a.trigger_kind IN (${[...HOLDING_TRIGGERS].map(() => '?').join(', ')})
+              AND a.started_at >= COALESCE((SELECT MAX(c.created_at) FROM plan_commits c
+                                             WHERE c.delivery_date = a.delivery_date AND c.status = 'COMMITTED'), '')
+              AND NOT EXISTS (SELECT 1 FROM operator_obligations z
+                               WHERE z.type = 'DAY_REVIEW' AND z.entity_type = 'delivery_date'
+                                 AND z.entity_id = a.delivery_date AND z.completed_at IS NOT NULL)
+              AND a.delivery_date >= ?
+            ORDER BY a.delivery_date, a.started_at DESC`).bind(...HOLDING_TRIGGERS, today).all().catch(() => ({ results: [] }))),
     openRepairs: quiet(db.prepare(
           `SELECT entity_id FROM operator_obligations
             WHERE type = 'ROUTE_REPAIR_NEEDS_APPROVAL' AND completed_at IS NULL`).all().catch(() => ({ results: [] }))),
@@ -753,7 +769,13 @@ export async function deriveObligations(db, { date = null } = {}) {
 
     /* A REPAIR HSF MAY NOT APPLY ON ITS OWN (P2R). The newest decision per day
        that is still NEEDS_APPROVAL and has not been overtaken by a later run. */
-    const { results: waiting = [] } = await pre.waiting;
+    const { results: latest = [] } = await pre.waiting;
+    const { results: heldRows = [] } = await pre.held;
+    /* ONE AUTHORITATIVE STATE PER DAY (owner rule): the held review when one is open, else the newest
+       run still waiting. It closes only when Lyle sends the day or the day is closed. */
+    const heldBy = new Map();
+    for (const h of heldRows) if (!heldBy.has(h.delivery_date)) heldBy.set(h.delivery_date, h);
+    const waiting = [...heldBy.values()].concat(latest.filter((w) => !heldBy.has(w.delivery_date)));
     const waitingDates = new Set(waiting.map((w) => w.delivery_date));
     /* Names, not "a customer": the card is the plan's summary, and Lyle decides
        faster knowing it is the Smiths moving from Bowman to Warrick. */
@@ -799,7 +821,13 @@ export async function deriveObligations(db, { date = null } = {}) {
             ? 'a truck would not take its planned load.'
             : w.trigger_kind === 'ORDER_ADDED'
               ? 'a new order arrived after the day was sent.'
-              : 'the day changed after it was sent.') +
+              : w.trigger_kind === 'DRIVER_HOURS_CHANGED'
+                ? 'a driver\u2019s hours changed after the day was sent.'
+                : w.trigger_kind === 'PIN_CHANGED'
+                  ? 'an owner\u2019s pin changed after the day was sent.'
+                  : w.trigger_kind === 'TRUCK_CHANGED'
+                    ? 'a truck changed after the day was sent.'
+                    : 'the day changed after it was sent.') +
           ' Why it needs you: ' + (said.length ? said.map((x) => String(x).replace(/\.+$/, '')).join('; ')
             : 'it changes more than the order of one driver\u2019s stops') +
           (reasons.length > SHOWN ? ' (and ' + (reasons.length - SHOWN) + ' more).' : '.') +
