@@ -472,7 +472,7 @@ async function main() {
      its update rule and the hard-end repair signal all read it (route_stops.planned_arrival_min). */
   const frozenAfter = new Map(stopsOf().map((x) => [x.order_id, x.planned_arrival_min]));
   const lost = frozenBefore.filter((x) => x.planned_arrival_min !== null && frozenAfter.get(x.order_id) === null).map((x) => keyOf(x.order_id));
-  eq('DEFECT PROBE 1: sending the REVIEW REPAIR keeps every stop’s approved arrival (none erased to NULL)', lost, []);
+  eq('sending the REVIEW REPAIR keeps every stop’s approved arrival (none erased to NULL)', lost, []);
   const afterRepair = ((await call('/api/operator/messages-due')).data.due || []).filter((m) => m.delivery_date === D);
   const midnight = afterRepair.filter((m) => m.kind === 'DAY_BEFORE_UPDATE' && (m.changes || []).some((c) => c.what === 'OUTSIDE_SENT_RANGE' && c.to === '12:00 AM'));
   eq('DEFECT PROBE 2: no customer is owed a "your delivery changed" text claiming the arrival is now 12:00 AM',
@@ -488,7 +488,7 @@ async function main() {
   r = await call('/api/operator/availability', { body: { date: D, driver_id: Y.id, response: 'YES', must_be_done_by: '11:00' } });
   ok('setup: Lyle records ' + Y.first + '’s "done by 11:00"', r.status === 200 && r.data.must_be_done_by === '11:00', r.data);
   const hoursRun = repairs().filter((x) => x.trigger_kind === 'DRIVER_HOURS_CHANGED').pop();
-  eq('DEFECT PROBE 1b: a hard end the sent day runs past is a REVIEW REPAIR held for Lyle, not "no change"', hoursRun && hoursRun.verdict, 'NEEDS_APPROVAL');
+  eq('a hard end the sent day runs past is a REVIEW REPAIR held for Lyle, not "no change"', hoursRun && hoursRun.verdict, 'NEEDS_APPROVAL');
 
   /* Friday 8:15 PM: Y's phone saves the smaller truck he has this weekend. The sent loads were built
      on the bigger one: TRUCK_CHANGED, a review trigger. This is the repair Lyle never answers. */

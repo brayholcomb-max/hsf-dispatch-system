@@ -610,9 +610,28 @@ export const onRequestGet = handler(async (context) => {
         repaired.assignments = respectBarnWood(repaired.assignments,
           await barnWoodConstraints(db, date).catch(() => []));
         const eligible = await eligibleOrderIds(db, date);
+        /* THE TIMES TRAVEL WITH THE REPAIR (owner cycle defect 1). Approval freezes the planned
+           arrival and departure from this artifact, never from the request, and this artifact carried
+           order ids only, so sending a REVIEW REPAIR (or an automatic one) erased every approved
+           arrival on the day. The repair engines computed times: the barn-start repair from the
+           optimizer, the rolling repair by walking its final order. Work already fixed keeps the time
+           it was sent with. A time the engine did not compute stays unknown; it is never made up. */
+        const sentTimes = new Map();
+        for (const a of ((repaired.committed && repaired.committed.assignments) || [])) {
+          for (const st of a.stops || []) {
+            sentTimes.set(String(st.order_id), { arrive: st.planned_arrival_min, depart: st.planned_departure_min });
+          }
+        }
+        const minute = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Math.round(Number(v)));
         const canonical = repaired.assignments.map((a) => ({
           driver_id: a.driver_id,
-          stops: a.stops.map((st) => ({ order_id: st.order_id }))
+          starts_at_barn: a.starts_at_barn || null,
+          stops: a.stops.map((st) => {
+            const sent = st.fixed ? (sentTimes.get(String(st.order_id)) || {}) : {};
+            return { order_id: st.order_id,
+              planned_arrival_min: minute(st.planned_arrival_min) ?? minute(sent.arrive),
+              planned_departure_min: minute(st.planned_departure_min) ?? minute(sent.depart) };
+          })
         }));
         const repairHash = await computeInputHash(db, date);
         const planId = 'repair_' + date + '_' + repairHash.slice(0, 16);
