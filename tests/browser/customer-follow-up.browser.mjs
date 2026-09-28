@@ -212,14 +212,40 @@ ok('the row leaves the queue once it is done',
  *
  * Checked BEFORE any outcome is recorded, because a reported problem correctly pauses the
  * review ask: asking afterwards would be testing the paused state and calling it a missing
- * button. */
+ * button.
+ *
+ * THE CHECK-IN COMES FIRST (OS1 5a69dae, plan E R6). The review question now waits until the
+ * check-in is finished: an answer recorded, a deliberate skip, or CHECK_IN_GRACE_DAYS (3) of
+ * silence after it went out. The check-in was sent a moment ago, so the sheet must first say
+ * so and offer no review button. Then the send is moved back three days (silence is an answer,
+ * and WHICH answer is never read), and the button must appear and open at the question. */
 {
-  await js(`(function(){
-    var b=document.createElement('button');
-    b.setAttribute('data-act','order-edit');
-    b.setAttribute('data-id',${JSON.stringify(orderId)});
-    document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
-  await waitFor(`document.querySelector('[data-act="review-copy"]')`, 20000);
+  /* The follow-up queue is still open in a sheet of its own, with its own outcome buttons, so
+     the order sheet is recognised by its own name field, after whatever sheet was up is gone. */
+  const openSheet = async () => {
+    await js(`(function(){ var s=document.getElementById('opSheet'); if (!s) return 0;
+      var c=s.querySelector('[data-sheet-cancel]'); if (c) c.click(); else s.remove(); return 1; })()`);
+    await waitFor(`!document.getElementById('opSheet')`, 5000);
+    await wait(500);
+    await js(`(function(){
+      var b=document.createElement('button');
+      b.setAttribute('data-act','order-edit');
+      b.setAttribute('data-id',${JSON.stringify(orderId)});
+      document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
+    return waitFor(`document.querySelector('#sheetBody #o_name')`, 20000);
+  };
+  await openSheet();
+  {
+    const text = await js(`(document.getElementById('sheetBody')||{}).innerText||''`);
+    const btn = await js(`!!document.querySelector('[data-act="review-step"]')`);
+    ok('the review question waits for the check-in, and the sheet says so',
+       !btn && /Check in first\. The review question comes after\./.test(text), { btn, text: text.slice(0, 300) });
+  }
+  const threeDaysAgo = new Date(Date.now() - 3 * 86400000 - 60000).toISOString();
+  sql(`UPDATE communication_events SET occurred_at = ${lit(threeDaysAgo)}
+        WHERE order_id = ${lit(orderId)} AND type = 'FOLLOW_UP_SENT';`);
+  await openSheet();
+  await waitFor(`document.querySelector('[data-act="review-step"]')`, 20000);
   await js(`window.__copied=[]`);
   /* CL1.1: the order sheet no longer copies a review request in one tap, because the link is no
      longer the first thing a customer receives. It opens the conversation at the step this
