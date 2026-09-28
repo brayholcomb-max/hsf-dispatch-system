@@ -75,6 +75,14 @@ function recordGate(gate) {
   const line = gate.status + '  ' + name +
     (gate.passed !== undefined ? '  (' + gate.passed + ' passed, ' + (gate.failed || 0) + ' failed)' : '');
   console.log(line);
+  /* THE FAILING LINES, IN THE LOG ITSELF (OS1, rc-os1-1/2). A CI failure used to be readable only
+     from the evidence artifact, a download; two single-assertion browser failures sat unexplained
+     for a day. The first few are printed here, truncated. Fixture data only: a gate never sees
+     production. */
+  if (gate.status !== 'PASS') {
+    const why = [].concat(gate.failures || [], gate.error_lines || [], gate.error ? [gate.error] : []);
+    for (const f of why.slice(0, 5)) console.log('    · ' + String(f).replace(/\s+/g, ' ').slice(0, 300));
+  }
   /* EVERY ATTEMPT IS KEPT ON DISK AS IT HAPPENS (5.0H.81D).
      The round record is written only at the end. Round 1 of 81D died on a
      server restart two thirds of the way through, and the thirteen FAIL lines

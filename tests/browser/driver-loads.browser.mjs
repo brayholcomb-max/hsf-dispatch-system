@@ -357,7 +357,7 @@ try {
         stored: (shift.sharedRoute && shift.sharedRoute.barnEvents || []).map(function(e){ return e.count; }),
         noCount: /NO COUNT/.test(text) && /FILL THE TRUCK/i.test(text),
         counter: /Counted \\d+/.test(text) || !!document.querySelector('[data-act="load-add"], [data-act="load-remove"]'),
-        wholeDay: /663|441/.test(text)
+        wholeDay: /(^|\D)(663|441)(\D|$)/.test(text)
       });
     })()`));
     eq('the phone keeps the approved barn events offline', JSON.stringify(check1.stored), JSON.stringify(['NO_COUNT', 'COUNT']));
@@ -477,7 +477,10 @@ try {
       return JSON.stringify({
         finalLoad: /COUNT FINAL LOAD/.test(text),
         target221: /TARGET 221/.test(text),
-        wholeDay: /663|441/.test(text),
+        /* A standalone 441 or 663, never digits inside a fixture's stamped name or phone (a stamp
+           like 1790584412345 failed this at random in CI: rc-os1-1 R1, rc-os1-2 R2). */
+        wholeDay: /(^|\D)(663|441)(\D|$)/.test(text),
+        wholeDayAt: (text.match(/[^\\n]{0,40}(^|\D)(663|441)(\D|$)[^\\n]{0,40}/) || [null])[0],
         noCount: /NO COUNT/.test(text),
         optional: /Optional load check/i.test(text),
         counters: document.querySelectorAll('[data-act="load-add"]').length,
