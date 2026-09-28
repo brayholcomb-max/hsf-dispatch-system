@@ -399,6 +399,13 @@ try {
         if (!focusSel) {
           skip(tag + ': the focused field sits above the buttons', 'this sheet has no text field');
         } else {
+          /* A REAL FOCUS, NOT A NO-OP. Sheets that open on a field (the order sheet focuses the
+             customer name) already have it as activeElement, and the steps above then scrolled
+             the sheet to its end. focus() on the element that already has focus does nothing:
+             no scroll, no focusin, so the check measured a field nobody had just focused, left
+             wherever the test's own scrolling put it. Moving focus away first makes this the
+             focus a tap produces, which is what "the keyboard comes up on this field" means. */
+          await chrome.eval(`(function(){ var a = document.activeElement; if (a && a !== document.body && a.blur) a.blur(); return 1; })()`);
           await chrome.focus('#opSheet ' + focusSel);
           await wait(450);
           const f = JSON.parse(String(await chrome.eval(`(function(){
