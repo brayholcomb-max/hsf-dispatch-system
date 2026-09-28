@@ -1,7 +1,7 @@
 /* LEGACY LINKAGE 1 — the dry-run import of the owner's link decisions (NON-PRODUCTION).
  *
- * Pure planner + an in-memory database (every migration, then the DRAFT 0082 from
- * migrations-draft/) + the script itself. Invented ZZ fixtures and 555-01xx phones only.
+ * Pure planner + validator + an in-memory database (every migration, 0082 included) + the script
+ * in its dry-run mode. The endpoint itself is proven in legacy-links-endpoint.test.mjs. Invented ZZ fixtures and 555-01xx phones only.
  *
  * What this suite holds (owner answers of 2026-09-28):
  *   - YES + owner_confirmed -> a CONFIRMED link on the phone's one identity, with provenance
@@ -17,8 +17,9 @@
  *   - re-running is a no-op; a later YES/NO resolves a parked row; rollback undoes one batch
  *   - SEPARATION: linking never writes contact_consent_events, reorder_opportunities, orders or
  *     revenue_entries. It is identity plus paid-history evidence only.
- *   - the script prints exactly the nine aggregate lines, writes SQL privately, --apply refuses
- *   - the draft stays out of migrations/ so the gate and the deploy never apply it */
+ *   - the script prints exactly the nine aggregate lines, writes SQL privately, and a half-specified
+ *     --apply refuses before anything is sent
+ *   - 0082 is the last migration and adds tables only */
 
 import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -31,13 +32,13 @@ import * as LL from '../../functions/_lib/legacy-linkage.mjs';
 /* A namespace import, so a function that does not exist yet fails its own assertions, not the file. */
 const {
   parseDecisions, planImport, planToSql, rollbackSql, ledgerContentHash, snapshotRowHash, indexSnapshot, resolveLedgerRef,
-  sha256Hex, centsFromText, purchaseDate, parseCsv, WRITES, PROTECTED_TABLES
+  sha256Hex, centsFromText, purchaseDate, parseCsv, WRITES, PROTECTED_TABLES, importBody, validateLegacyLinkRows
 } = LL;
 const appHistoryFrom = LL.appHistoryFrom || (() => ({}));
 const surnameOf = LL.surnameOf || (() => undefined);
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const DRAFT = join(ROOT, 'migrations-draft', '0082_legacy_linkage.sql');
+const DRAFT = join(ROOT, 'migrations', '0082_legacy_linkage.sql');
 const NOW = '2099-01-02T03:04:05.000Z';
 const EXPORTED_AT = '2099-01-01T00:00:00.000Z';
 
@@ -323,7 +324,7 @@ plan = Object.assign({ create: [], parked: [], stored: [], noop: [], rejected: [
 }
 
 /* ---------------------------------------------------------------- the database -------------- */
-console.log('\n== against the real schema + the DRAFT 0082, in memory ==');
+console.log('\n== against the real schema, 0082 included, in memory ==');
 const { raw } = freshDb();
 raw.exec(readFileSync(DRAFT, 'utf8'));
 {
@@ -420,16 +421,27 @@ raw.exec(readFileSync(DRAFT, 'utf8'));
   ok('an identity can never change phone', /IDENTITY_PHONE_FIXED/.test(throws(`UPDATE customer_identities SET phone_key = '7705550150'`) || ''));
   const noRow = links().find((l) => l.state === 'REJECTED') || {};
   ok('a REJECTED row can never come back on its own', /EVIDENCE_LINK_REJECTED/.test(throws(`UPDATE purchase_evidence_links SET state = 'CONFIRMED' WHERE id = '${noRow.id}'`) || ''));
-  const dupMsg = throws(linkSql({ ...yesRow.link, id: 'pel_zzdup', decision_key: 'zz-dup', submission_key: form(990), phone_key: '7705550150' }));
+  const dupMsg = throws(linkSql({ ...yesRow.link, id: 'pel_zzdup', decision_key: form(990) + '|' + yesRow.link.ledger_fingerprint, submission_key: form(990), phone_key: '7705550150' }));
   ok('a second CONFIRMED link on one ledger row is refused by the schema', /UNIQUE/.test(dupMsg || ''), dupMsg);
-  const parkedRival = throws(linkSql({ ...yesRow.link, id: 'pel_zzlater', decision_key: 'zz-later', submission_key: form(991), phone_key: '7705550151',
-    state: 'LATER', identity_id: null, name_source: null }));
+  const parkedRival = throws(linkSql({ ...yesRow.link, id: 'pel_zzlater', decision_key: form(991) + '|' + yesRow.link.ledger_fingerprint, submission_key: form(991), phone_key: '7705550151',
+    state: 'LATER', decision: 'REVIEW', identity_id: null, name_source: null }));
   ok('  but a parked rival on that ledger row is allowed (it claims nothing)', parkedRival === null, parkedRival);
-  const noIdentity = throws(linkSql({ ...yesRow.link, id: 'pel_zznoid', decision_key: 'zz-noid', submission_key: form(992), phone_key: '7705550152',
-    ledger_fingerprint: (links().find((l) => l.state === 'REJECTED') || {}).ledger_fingerprint, identity_id: null }));
+  const rejLedger = (links().find((l) => l.state === 'REJECTED') || {}).ledger_fingerprint;
+  const noIdentity = throws(linkSql({ ...yesRow.link, id: 'pel_zznoid', decision_key: form(992) + '|' + rejLedger, submission_key: form(992), phone_key: '7705550152',
+    ledger_fingerprint: rejLedger, identity_id: null }));
   ok('a CONFIRMED link without an identity is refused', /CHECK|constraint/i.test(noIdentity || ''), noIdentity);
-  const fkMsg = throws(linkSql({ ...yesRow.link, id: 'pel_zzfk', decision_key: 'zz-fk', submission_key: form(993), phone_key: '7705550153', ledger_fingerprint: 'ledger:2025:r99999:0badf00d' }));
+  const fkMsg = throws(linkSql({ ...yesRow.link, id: 'pel_zzfk', decision_key: form(993) + '|ledger:2025:r99999:0badf00d', submission_key: form(993), phone_key: '7705550153', ledger_fingerprint: 'ledger:2025:r99999:0badf00d' }));
   ok('a link to a ledger row that is not evidence is refused (foreign key)', /FOREIGN KEY/.test(fkMsg || ''), fkMsg);
+  const importDated = throws(linkSql({ ...yesRow.link, id: 'pel_zzimp', decision_key: form(994) + '|' + rejLedger, submission_key: form(994), phone_key: '7705550154',
+    ledger_fingerprint: rejLedger, order_date: '2026-08-29' }));
+  ok('the schema refuses a CONFIRMED link dated on the import date', /CHECK|constraint/i.test(importDated || ''), importDated);
+  const wrongState = throws(linkSql({ ...yesRow.link, id: 'pel_zzstate', decision_key: form(995) + '|' + rejLedger, submission_key: form(995), phone_key: '7705550155',
+    ledger_fingerprint: rejLedger, decision: 'REVIEW' }));
+  ok('the schema refuses a CONFIRMED link whose decision is not YES', /CHECK|constraint/i.test(wrongState || ''), wrongState);
+  const moved = throws(`INSERT INTO legacy_ledger_rows SELECT 'llr_zzpos', 'ledger:' || ledger_tab || ':r' || ledger_row_index || ':0badf00d', ledger_tab, ledger_row_index, '0badf00d',
+    name_text, ledger_date, package_text, due_cents, paid_cents, canceled, free, no_contact, source, decisions_sha256, decided_by, decided_at, import_batch, provenance, data_mode, created_at
+    FROM legacy_ledger_rows LIMIT 1`);
+  ok('a different ledger row at a taken snapshot position is refused (UNIQUE position)', /UNIQUE/.test(moved || ''), moved);
   throws("DELETE FROM purchase_evidence_links WHERE id = 'pel_zzlater'");
 
   /* Rollback the first batch. */
@@ -453,31 +465,58 @@ console.log('\n== SEPARATION in the source: the importer cannot write consent, r
     eq(name + ' has no statement touching a protected table', hits, []);
   }
   ok('the planner imports nothing and opens no database', !/^\s*import\s/m.test(lib) && !/\.prepare\(|\.batch\(|\bdb\./.test(lib));
-  ok('the script opens no database, network or subprocess', !/child_process|node:sqlite|fetch\(|https?:\/\//.test(script));
+  ok('the script opens no database or subprocess', !/child_process|node:sqlite|wrangler d1 execute/.test(script));
+  ok('  and its only network call is the one endpoint, on --apply', (script.match(/fetch\(/g) || []).length === 1
+     && /fetch\(api \+ '\/api\/operator\/legacy-links'/.test(script));
   const rr = readFileSync(join(ROOT, 'functions/_lib/repeat-revenue.mjs'), 'utf8');
   ok('eligibility, opt-out, open-order and timing stay in repeat-revenue.mjs (it does not read links yet)',
      !/purchase_evidence_links|customer_identities|legacy-linkage/.test(rr) && /optOutFrom/.test(rr));
 }
 
 /* ---------------------------------------------------------------- the draft ----------------- */
-console.log('\n== the draft stays out of migrations/ until release ==');
+console.log('\n== 0082 is the last migration, and it only adds ==');
 {
   const live = readdirSync(join(ROOT, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
-  const last = Number(live[live.length - 1].slice(0, 4));
-  ok('no 0082 in migrations/ (the gate and the deploy apply everything there)', !live.some((f) => /legacy_linkage/.test(f) || f.startsWith('0082')));
-  eq('the draft is numbered after the last real migration', 82, last + 1);
+  eq('0082_legacy_linkage.sql is the last migration', live[live.length - 1], '0082_legacy_linkage.sql');
+  eq('  numbered right after 0081', live[live.length - 2].slice(0, 4), '0081');
+  ok('no draft directory is left behind', !existsSync(join(ROOT, 'migrations-draft')));
   const sql = readFileSync(DRAFT, 'utf8');
-  ok('its header says DRAFT and NOT APPLIED', /DRAFT/.test(sql.slice(0, 400)) && /NOT APPLIED/.test(sql.slice(0, 400)));
+  ok('its header says it adds tables and drops or rewrites nothing', /ADDS THREE TABLES/.test(sql.slice(0, 400)) && /Drops nothing, rewrites nothing/.test(sql.slice(0, 400)));
   ok('it has an identity table: one per phone', /CREATE TABLE IF NOT EXISTS customer_identities[\s\S]*phone_key\s+TEXT NOT NULL UNIQUE/.test(sql));
-  /* The same shape rules migrations-deployable holds for 0049 onward. */
   ok('no block comments at all (so no semicolon inside one)', !/\/\*/.test(sql));
   const stmts = sql.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n');
   ok('it drops no table and deletes or rewrites no data', !/DROP\s+TABLE|^\s*DELETE|^\s*UPDATE\s/im.test(stmts.replace(/BEGIN[\s\S]*?END;/g, '')));
   ok('every DROP TRIGGER is immediately re-created',
      [...stmts.matchAll(/DROP TRIGGER IF EXISTS (\w+)/g)].every((m) => new RegExp('CREATE TRIGGER ' + m[1]).test(stmts)));
-  const again = freshDb(); again.raw.exec(sql); let twice = true;
+  const again = freshDb(); let twice = true;
   try { again.raw.exec(sql); } catch (e) { twice = e.message; }
   ok('it is re-runnable (IF NOT EXISTS, trigger idiom)', twice === true, twice);
+  const exp = readFileSync(join(ROOT, 'functions/api/operator/export.js'), 'utf8');
+  ok('all three tables are exported with their rows', ['customer_identities', 'purchase_evidence_links', 'legacy_ledger_rows']
+     .every((t) => new RegExp('^\\s{2}' + t + ": 'SELECT \\* FROM " + t, 'm').test(exp)));
+}
+
+console.log('\n== the endpoint\'s locks, offline (validateLegacyLinkRows) ==');
+{
+  const body = importBody(plan);
+  const v = validateLegacyLinkRows(body, {});
+  eq('the planned body is clean against an empty database', [v.problems.length, v.counts.new.links, v.counts.new.identities], [0, 9, 6]);
+  const applied = { ledger_rows: body.rows.ledger_rows, identities: body.rows.identities, links: body.rows.links };
+  const again = validateLegacyLinkRows(body, applied);
+  eq('against itself: everything PRESENT, nothing new (idempotent)', [again.problems.length, again.counts.new.links, again.counts.present.links], [0, 0, 9]);
+  const t = (f) => { const b = JSON.parse(JSON.stringify(body)); f(b); return validateLegacyLinkRows(b, {}).problems.map((p) => p.reason); };
+  ok('DECISION LOCK: a LATER row sent as CONFIRMED', t((b) => { const l = b.rows.links.find((x) => x.state === 'LATER'); l.state = 'CONFIRMED'; }).includes('DECISION_LOCK'));
+  ok('DECISION LOCK: a NO sent as LATER', t((b) => { const l = b.rows.links.find((x) => x.state === 'REJECTED'); l.state = 'LATER'; }).includes('DECISION_LOCK'));
+  ok('DECISION LOCK: owner_confirmed 0', t((b) => { b.rows.links[0].owner_confirmed = 0; }).includes('DECISION_LOCK'));
+  ok('DECISION LOCK: a resolution is not accepted by this release', t((b) => { b.rows.links[0].resolved_batch = 'x'; }).includes('INVALID_RESOLUTION'));
+  ok('EVIDENCE LOCK: a link whose ledger row is missing', t((b) => { b.rows.ledger_rows.shift(); }).includes('EVIDENCE_LOCK'));
+  ok('the import-date guard holds at the endpoint too', t((b) => { b.rows.links.find((x) => x.state === 'CONFIRMED').order_date = '2026-08-29'; }).includes('NO_ORDER_DATE'));
+  ok('an unknown column is refused', t((b) => { b.rows.links[0].customer_name = 'ZZ X'; }).includes('INVALID_COLUMNS'));
+  const L0 = body.rows.ledger_rows[0];
+  const stale = validateLegacyLinkRows(body, { ledger_rows: [{ ...L0, fingerprint: L0.fingerprint.replace(/:[0-9a-f]{8}$/, ':0badf00d') }] });
+  ok('STALE: a different fingerprint already at that snapshot position', stale.problems.some((p) => p.table === 'ledger_rows' && p.reason === 'STALE_LEDGER_ROW')
+     && stale.problems.some((p) => p.table === 'links' && p.reason === 'STALE_LEDGER_ROW'));
+  ok('problems name records by id and key, never a name', !JSON.stringify(stale.problems).match(/Quillfeather|Oakhurst|Carrowmoor/));
 }
 
 /* ---------------------------------------------------------------- the script ---------------- */
@@ -500,12 +539,15 @@ console.log('\n== scripts/legacy-linkage-import.mjs ==');
     const dec = join(tmp, 'legacy_link_decisions.json');
 
     const ap = run(['--decisions', dec, '--evidence', tmp, '--apply']);
-    ok('--apply refuses', ap.status !== 0 && ap.stderr.includes('apply is not enabled; production import needs a release and owner approval'), ap.stderr);
+    ok('--apply without --api, --token-file and --expect refuses', ap.status === 3 && ap.stderr.includes('apply needs --api, --token-file and --expect; nothing was sent'), ap.stderr);
     const ap2 = run(['--decisions', dec, '--evidence', tmp, '--dry-run', '--apply']);
-    ok('--apply refuses even beside --dry-run', ap2.status !== 0 && /apply is not enabled/.test(ap2.stderr));
-    ok('  and writes nothing', !readdirSync(tmp).some((f) => f.endsWith('.sql')));
-    const nodry = run(['--decisions', dec, '--evidence', tmp]);
-    ok('without --dry-run it refuses', nodry.status !== 0 && /only --dry-run/.test(nodry.stderr));
+    ok('--apply beside --dry-run refuses', ap2.status !== 0 && /opposites/.test(ap2.stderr));
+    const ap3 = run(['--decisions', dec, '--evidence', tmp, '--apply', '--api', 'https://example.invalid', '--token-file', dec, '--expect', 'create=1,review=1,no=1,rejected=1,conflicts=0']);
+    ok('an apply to another machine needs a Time Travel --bookmark', ap3.status === 3 && /needs --bookmark/.test(ap3.stderr), ap3.stderr);
+    ok('  and a refused apply writes nothing', !readdirSync(tmp).some((f) => f.endsWith('.sql')));
+    const nodry = run(['--decisions', dec, '--evidence', tmp, '--now', NOW]);
+    ok('without --dry-run it is still a dry run (the default)', nodry.status === 0 && /Production writes: 0/.test(nodry.stdout) && /dry run only/.test(nodry.stderr), nodry.stderr);
+    for (const f of readdirSync(tmp).filter((x) => x.endsWith('.sql'))) rmSync(join(tmp, f));
     const inRepo = run(['--decisions', dec, '--evidence', join(ROOT, 'tests'), '--dry-run']);
     ok('an evidence dir inside the repository is refused', inRepo.status !== 0 && /inside the repository/.test(inRepo.stderr));
     const noParser = run(['--decisions', dec, '--evidence', tmp, '--dry-run', '--ledger-parser', join(tmp, 'nope.mjs')]);

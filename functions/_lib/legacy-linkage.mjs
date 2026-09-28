@@ -1,8 +1,9 @@
 /* LEGACY LINKAGE 1 — the owner's review decisions, turned into proposed purchase-evidence links.
  *
  * Design: docs/LEGACY_LINKAGE_1_DESIGN.md. NON-PRODUCTION. Nothing in this file touches a
- * database: it parses, plans and prints SQL text. scripts/legacy-linkage-import.mjs runs it as a
- * DRY RUN only, and the tables it targets exist only in migrations-draft/0082_legacy_linkage.sql.
+ * database: it parses, plans and prints SQL text. scripts/legacy-linkage-import.mjs runs it, and
+ * the one endpoint that writes the tables (functions/api/operator/legacy-links.js, migration 0082)
+ * re-checks every rule in validateLegacyLinkRows() before anything is written.
  *
  * THE MODEL: one IDENTITY per phone (customer_identities), any number of PURCHASE-EVIDENCE links on
  * it (purchase_evidence_links, one per paid purchase, across seasons), each pointing at one
@@ -426,6 +427,8 @@ function newIdentity(phone, list, app, ctx) {
   return {
     id: 'cid_' + sha256Hex('identity|' + phone).slice(0, 20), phone_key: phone,
     canonical_name: pick.name, surname, surname_missing: surname ? 0 : 1, name_source: pick.source,
+    evidence_keys: JSON.stringify(sorted.map((c) => c.d.key)),
+    decisions_sha256: ctx.exportSha, decided_by: ctx.decidedBy, decided_at: ctx.decidedAt,
     import_batch: ctx.batch,
     provenance: JSON.stringify({ source: 'legacy_link_decisions.json', export_sha256: ctx.exportSha, import_batch: ctx.batch,
       name_source: pick.source, evidence_keys: sorted.map((c) => c.d.key) }),
@@ -435,7 +438,8 @@ function newIdentity(phone, list, app, ctx) {
 
 function provenanceOf({ d, ev }, ctx) {
   return JSON.stringify({ source: 'legacy_link_decisions.json', export_sha256: ctx.exportSha, key: d.key,
-    evidence_fingerprint: d.ledger_ref, submission_key: d.order_ref, decision: d.decision, confidence: d.confidence,
+    evidence_fingerprint: d.ledger_ref, submission_key: d.order_ref, decision: d.decision, owner_confirmed: d.owner_confirmed === true,
+    confidence: d.confidence,
     bucket: ev.bucket, why: ev.why, import_batch: ctx.batch });
 }
 
@@ -446,7 +450,8 @@ function ledgerRowOf({ d, ref, L }, provenance, ctx) {
     ledger_date: ISO_DATE.test(String(L.date || '')) ? L.date : null, package_text: null,
     due_cents: centsFromText(L.due), paid_cents: centsFromText(L.paid),
     canceled: L.canceled ? 1 : 0, free: L.freeish ? 1 : 0, no_contact: L.no_contact ? 1 : 0,
-    source: 'REVENUE_TRACK_SNAPSHOT', import_batch: ctx.batch, provenance, data_mode: 'PRODUCTION', created_at: ctx.now
+    source: 'REVENUE_TRACK_SNAPSHOT', decisions_sha256: ctx.exportSha, decided_by: ctx.decidedBy, decided_at: ctx.decidedAt,
+    import_batch: ctx.batch, provenance, data_mode: 'PRODUCTION', created_at: ctx.now
   };
 }
 
@@ -460,7 +465,8 @@ function newRow(item, state, identity, ctx) {
       id: 'pel_' + sha256Hex(ev.phone_key + '|' + d.key).slice(0, 20), phone_key: ev.phone_key,
       identity_id: identity ? identity.id : null, submission_key: d.order_ref, ledger_fingerprint: d.ledger_ref,
       decision_key: d.key, order_date: ev.order_date, package: ev.package, bucket: ev.bucket, why: ev.why,
-      name_source: identity ? identity.name_source : null, state, decided_by: ctx.decidedBy, decided_at: ctx.decidedAt,
+      name_source: identity ? identity.name_source : null, state, decision: d.decision, owner_confirmed: d.owner_confirmed === true ? 1 : 0,
+      decisions_sha256: ctx.exportSha, decided_by: ctx.decidedBy, decided_at: ctx.decidedAt,
       resolved_by: null, resolved_at: null, resolved_batch: null, resolved_provenance: null,
       import_batch: ctx.batch, provenance, data_mode: 'PRODUCTION', created_at: ctx.now, updated_at: ctx.now
     }
@@ -476,6 +482,174 @@ function resolveRow(item, prior, state, identity, ctx) {
            order_date: item.ev.order_date, resolved_by: ctx.decidedBy, resolved_at: ctx.decidedAt,
            resolved_batch: ctx.batch, resolved_provenance: provenanceOf(item, ctx), updated_at: ctx.now }
   };
+}
+
+/* ---------------------------------------------------------------- the endpoint's locks ------ */
+
+/* The exact columns of each table the endpoint accepts. A row with any other column, or missing
+   one, is refused: the endpoint takes planned rows, never raw exports. */
+export const LEDGER_COLUMNS = Object.freeze(['id', 'fingerprint', 'ledger_tab', 'ledger_row_index', 'content_hash', 'name_text',
+  'ledger_date', 'package_text', 'due_cents', 'paid_cents', 'canceled', 'free', 'no_contact', 'source', 'decisions_sha256',
+  'decided_by', 'decided_at', 'import_batch', 'provenance', 'data_mode', 'created_at']);
+export const IDENTITY_COLUMNS = Object.freeze(['id', 'phone_key', 'canonical_name', 'surname', 'surname_missing', 'name_source',
+  'evidence_keys', 'decisions_sha256', 'decided_by', 'decided_at', 'import_batch', 'provenance', 'data_mode', 'created_at', 'updated_at']);
+export const LINK_COLUMNS = Object.freeze(['id', 'phone_key', 'identity_id', 'submission_key', 'ledger_fingerprint', 'decision_key',
+  'order_date', 'package', 'bucket', 'why', 'name_source', 'state', 'decision', 'owner_confirmed', 'decisions_sha256',
+  'decided_by', 'decided_at', 'resolved_by', 'resolved_at', 'resolved_batch', 'resolved_provenance', 'import_batch',
+  'provenance', 'data_mode', 'created_at', 'updated_at']);
+const STATE_FOR = { YES: 'CONFIRMED', REVIEW: 'LATER', NO: 'REJECTED' };
+/* Columns that say when a row was planned, not what it is: a re-planned identical row is the same row. */
+const WHEN = new Set(['created_at', 'updated_at']);
+const sameRow = (a, b, cols) => cols.every((c) => WHEN.has(c) || String(a[c] ?? '') === String(b[c] ?? ''));
+
+/* The request body a planned import becomes. Only new rows; a parked row being resolved is not
+   something this release writes. */
+export function importBody(plan, { dryRun = true, bookmark = null } = {}) {
+  const rows = [...plan.create, ...plan.parked, ...plan.stored];
+  if (rows.some((r) => r.kind !== 'CREATE')) throw new Error('this release writes new rows only; the plan resolves a parked row');
+  const ledgers = new Map();
+  for (const r of rows) if (!ledgers.has(r.ledger.fingerprint)) ledgers.set(r.ledger.fingerprint, r.ledger);
+  return { batch_id: plan.meta.import_batch, decisions_sha256: plan.meta.export_sha256, dry_run: dryRun,
+           ...(bookmark ? { bookmark } : {}),
+           rows: { ledger_rows: [...ledgers.values()], identities: plan.identities, links: rows.map((r) => r.link) } };
+}
+
+/* validateLegacyLinkRows(body, existing) — every lock the endpoint holds, as a pure function.
+     body      { batch_id, decisions_sha256, rows: { ledger_rows, identities, links } }
+     existing  every row already in the three tables: { ledger_rows, identities, links }
+   -> { fatal } for a body that is not an import at all, else
+      { problems: [{ table, id, key?, reason }], status: { table: { id: NEW|PRESENT } }, counts }
+   DECISION LOCK: a link's state is exactly its owner-confirmed decision (YES -> CONFIRMED,
+     REVIEW -> LATER, NO -> REJECTED), all carried in the provenance of the same export.
+   EVIDENCE LOCK: a link's ledger fingerprint must be a ledger row in the same request; a ledger row
+     whose snapshot position already holds a different fingerprint is STALE, and so is every link
+     on it; an existing link for the same phone and submission on a different ledger row is STALE.
+   Identical rows already present are PRESENT (the import is idempotent). Names are never echoed. */
+export function validateLegacyLinkRows(body, existing = {}) {
+  if (!body || typeof body !== 'object') return { fatal: 'body must be an object' };
+  const sha = body.decisions_sha256, batch = body.batch_id;
+  if (!/^[0-9a-f]{64}$/.test(String(sha || ''))) return { fatal: 'decisions_sha256 must be 64 hex' };
+  if (batch !== 'll1-' + sha.slice(0, 12)) return { fatal: 'batch_id must be ll1- + the first 12 hex of decisions_sha256' };
+  const rows = body.rows || {};
+  for (const k of ['ledger_rows', 'identities', 'links']) if (!Array.isArray(rows[k])) return { fatal: 'rows.' + k + ' must be an array' };
+  if (Object.keys(rows).some((k) => !['ledger_rows', 'identities', 'links'].includes(k))) return { fatal: 'rows has an unknown list' };
+  if (rows.links.length === 0) return { fatal: 'no links to import' };
+  if (rows.ledger_rows.length + rows.identities.length + rows.links.length > 3000) return { fatal: 'too many rows for one batch' };
+  const ex = { ledger_rows: existing.ledger_rows || [], identities: existing.identities || [], links: existing.links || [] };
+
+  const problems = [];
+  const status = { ledger_rows: {}, identities: {}, links: {} };
+  const bad = (table, row, reason) => { problems.push({ table, id: row && row.id, ...(row && row.decision_key ? { key: row.decision_key } : {}), reason }); };
+  const exact = (row, cols) => row && typeof row === 'object' && !Array.isArray(row)
+    && Object.keys(row).length === cols.length && cols.every((c) => Object.prototype.hasOwnProperty.call(row, c));
+  const prov = (row) => { try { const p = JSON.parse(row.provenance); return p && typeof p === 'object' ? p : null; } catch { return null; } };
+  const common = (row) => row.decisions_sha256 === sha && row.import_batch === batch && row.data_mode === 'PRODUCTION'
+    && typeof row.decided_by === 'string' && row.decided_by && ISO_TS.test(String(row.decided_at || '')) && ISO_TS.test(String(row.created_at || ''))
+    && (prov(row) || {}).export_sha256 === sha && (prov(row) || {}).import_batch === batch;
+  const dupes = (list, f) => { const seen = new Map(); for (const r of list) { const k = f(r); seen.set(k, (seen.get(k) || 0) + 1); } return seen; };
+
+  /* LEDGER ROWS: read-only evidence, one per snapshot position. */
+  const ledgerDup = dupes(rows.ledger_rows, (r) => r && r.fingerprint), posDup = dupes(rows.ledger_rows, (r) => r && (r.ledger_tab + ':' + r.ledger_row_index));
+  const ledgerOk = new Map();
+  for (const r of rows.ledger_rows) {
+    if (!exact(r, LEDGER_COLUMNS)) { bad('ledger_rows', r, 'INVALID_COLUMNS'); continue; }
+    const p = parseLedgerRef(r.fingerprint);
+    if (!p || p.tab !== String(r.ledger_tab) || p.row !== r.ledger_row_index || p.hash !== r.content_hash
+        || r.id !== 'llr_' + sha256Hex(r.fingerprint).slice(0, 20)) { bad('ledger_rows', r, 'INVALID_FINGERPRINT'); continue; }
+    if (!common(r) || r.name_text !== null || r.source !== 'REVENUE_TRACK_SNAPSHOT'
+        || !(r.paid_cents === null || Number.isInteger(r.paid_cents))) { bad('ledger_rows', r, 'INVALID_ROW'); continue; }
+    if (ledgerDup.get(r.fingerprint) > 1 || posDup.get(r.ledger_tab + ':' + r.ledger_row_index) > 1) { bad('ledger_rows', r, 'INVALID_DUPLICATE'); continue; }
+    const same = ex.ledger_rows.find((x) => x.fingerprint === r.fingerprint);
+    const atPos = ex.ledger_rows.find((x) => String(x.ledger_tab) === String(r.ledger_tab) && Number(x.ledger_row_index) === r.ledger_row_index);
+    if (atPos && atPos.fingerprint !== r.fingerprint) { bad('ledger_rows', r, 'STALE_LEDGER_ROW'); continue; }
+    if (same && !['ledger_date', 'due_cents', 'paid_cents', 'canceled', 'free', 'no_contact'].every((c) => String(same[c] ?? '') === String(r[c] ?? ''))) {
+      bad('ledger_rows', r, 'STALE_LEDGER_ROW'); continue;
+    }
+    status.ledger_rows[r.id] = same ? 'PRESENT' : 'NEW';
+    ledgerOk.set(r.fingerprint, r);
+  }
+
+  /* IDENTITIES: one per phone, with the id the phone determines. */
+  const phoneDup = dupes(rows.identities, (r) => r && r.phone_key);
+  const identityOk = new Map();
+  for (const r of rows.identities) {
+    if (!exact(r, IDENTITY_COLUMNS)) { bad('identities', r, 'INVALID_COLUMNS'); continue; }
+    let keys = null; try { keys = JSON.parse(r.evidence_keys); } catch {}
+    if (!/^\d{10}$/.test(String(r.phone_key)) || r.id !== 'cid_' + sha256Hex('identity|' + r.phone_key).slice(0, 20)
+        || !NAME_SOURCES.includes(r.name_source) || !common(r) || !Array.isArray(keys) || !keys.length
+        || (r.surname === null) !== (r.surname_missing === 1)) { bad('identities', r, 'INVALID_ROW'); continue; }
+    if (phoneDup.get(r.phone_key) > 1) { bad('identities', r, 'INVALID_DUPLICATE'); continue; }
+    const had = ex.identities.find((x) => x.phone_key === r.phone_key);
+    if (had && had.id !== r.id) { bad('identities', r, 'CONFLICT_IDENTITY_EXISTS'); continue; }
+    if (had && had.surname && r.surname && had.surname !== r.surname) { bad('identities', r, 'CONFLICT_SURNAME'); continue; }
+    status.identities[r.id] = had ? 'PRESENT' : 'NEW';
+    identityOk.set(r.id, r);
+  }
+  const identityById = new Map([...ex.identities.map((x) => [x.id, x]), ...identityOk]);
+
+  /* LINKS: the decision lock and the evidence lock. */
+  const idDup = dupes(rows.links, (r) => r && r.id);
+  const confirmedOnLedger = dupes(rows.links.filter((r) => r && r.state === 'CONFIRMED'), (r) => r.ledger_fingerprint);
+  for (const r of rows.links) {
+    if (!exact(r, LINK_COLUMNS)) { bad('links', r, 'INVALID_COLUMNS'); continue; }
+    const p = prov(r) || {};
+    if (!ORDER_REF.test(String(r.submission_key)) || !parseLedgerRef(r.ledger_fingerprint) || !/^\d{10}$/.test(String(r.phone_key))
+        || r.decision_key !== r.submission_key + '|' + r.ledger_fingerprint
+        || r.id !== 'pel_' + sha256Hex(r.phone_key + '|' + r.decision_key).slice(0, 20) || !common(r)) { bad('links', r, 'INVALID_ROW'); continue; }
+    if (idDup.get(r.id) > 1) { bad('links', r, 'INVALID_DUPLICATE'); continue; }
+    if (r.resolved_by !== null || r.resolved_at !== null || r.resolved_batch !== null || r.resolved_provenance !== null) {
+      bad('links', r, 'INVALID_RESOLUTION'); continue;
+    }
+    /* DECISION LOCK */
+    if (!(r.decision in STATE_FOR) || STATE_FOR[r.decision] !== r.state || r.owner_confirmed !== 1 || p.owner_confirmed !== true
+        || p.decision !== r.decision || p.key !== r.decision_key || p.evidence_fingerprint !== r.ledger_fingerprint
+        || p.submission_key !== r.submission_key || r.decided_by !== 'BRAY') { bad('links', r, 'DECISION_LOCK'); continue; }
+    /* EVIDENCE LOCK */
+    const L = ledgerOk.get(r.ledger_fingerprint);
+    if (!L) {
+      const staleLedger = rows.ledger_rows.some((x) => x && x.fingerprint === r.ledger_fingerprint);
+      bad('links', r, staleLedger ? 'STALE_LEDGER_ROW' : 'EVIDENCE_LOCK'); continue;
+    }
+    if (r.state === 'CONFIRMED') {
+      const idn = identityById.get(r.identity_id);
+      if (!idn || idn.phone_key !== r.phone_key || r.name_source !== idn.name_source) { bad('links', r, 'IDENTITY_MISMATCH'); continue; }
+      if (!ISO_DATE.test(String(r.order_date || '')) || r.order_date === IMPORT_DATE) { bad('links', r, 'NO_ORDER_DATE'); continue; }
+      if (!(L.paid_cents > 0)) { bad('links', r, 'NO_PAID_AMOUNT'); continue; }
+      if (confirmedOnLedger.get(r.ledger_fingerprint) > 1) { bad('links', r, 'CONFLICT_LEDGER_ROW_TWO_PEOPLE'); continue; }
+    } else if (r.identity_id !== null || r.name_source !== null) { bad('links', r, 'DECISION_LOCK'); continue; }
+    const had = ex.links.find((x) => x.id === r.id);
+    if (had) {
+      if (sameRow(had, r, LINK_COLUMNS)) { status.links[r.id] = 'PRESENT'; continue; }
+      bad('links', r, 'CONFLICT_EXISTING_DECISION'); continue;
+    }
+    if (ex.links.some((x) => x.phone_key === r.phone_key && x.submission_key === r.submission_key && x.ledger_fingerprint !== r.ledger_fingerprint)) {
+      bad('links', r, 'STALE_SUBMISSION'); continue;
+    }
+    if (ex.links.some((x) => x.phone_key === r.phone_key && x.submission_key === r.submission_key && x.ledger_fingerprint === r.ledger_fingerprint)) {
+      bad('links', r, 'CONFLICT_EXISTING_DECISION'); continue;
+    }
+    if (r.state === 'CONFIRMED' && ex.links.some((x) => x.state === 'CONFIRMED' && x.ledger_fingerprint === r.ledger_fingerprint)) {
+      bad('links', r, 'CONFLICT_LEDGER_ROW_TWO_PEOPLE'); continue;
+    }
+    status.links[r.id] = 'NEW';
+  }
+  /* Nothing rides along: every ledger row and identity in the request is used by a link in it. */
+  const used = new Set(rows.links.map((r) => r && r.ledger_fingerprint));
+  for (const r of rows.ledger_rows) if (r && status.ledger_rows[r.id] && !used.has(r.fingerprint)) { bad('ledger_rows', r, 'INVALID_UNUSED'); delete status.ledger_rows[r.id]; }
+  const linked = new Set(rows.links.filter((r) => r && r.state === 'CONFIRMED').map((r) => r.identity_id));
+  for (const r of rows.identities) if (r && status.identities[r.id] && !linked.has(r.id)) { bad('identities', r, 'INVALID_UNUSED'); delete status.identities[r.id]; }
+
+  const n = (t, v) => Object.values(status[t]).filter((x) => x === v).length;
+  const byState = (v) => rows.links.filter((r) => r && status.links[r.id] === v)
+    .reduce((m, r) => (m[r.state] = (m[r.state] || 0) + 1, m), {});
+  const byReason = problems.reduce((m, x) => (m[x.reason] = (m[x.reason] || 0) + 1, m), {});
+  return { problems, status, counts: {
+    requested: { ledger_rows: rows.ledger_rows.length, identities: rows.identities.length, links: rows.links.length },
+    new: { ledger_rows: n('ledger_rows', 'NEW'), identities: n('identities', 'NEW'), links: n('links', 'NEW'), links_by_state: byState('NEW') },
+    present: { ledger_rows: n('ledger_rows', 'PRESENT'), identities: n('identities', 'PRESENT'), links: n('links', 'PRESENT'), links_by_state: byState('PRESENT') },
+    problems: problems.length, problems_by_reason: byReason,
+    stale: problems.filter((x) => /^STALE/.test(x.reason)).length
+  } };
 }
 
 /* ---------------------------------------------------------------- SQL text ----------------- */
