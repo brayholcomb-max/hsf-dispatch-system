@@ -4,9 +4,8 @@
  *
  *   1. A driver with a truck and three deliveries on a sent day.
  *   2. The driver's hours change (he must be done by 9:45, hard): DRIVER_HOURS_CHANGED, a review
- *      trigger. The repair is worked out at once and waits for Lyle (NEEDS_APPROVAL). (A pin was the
- *      first choice; a PIN_CHANGED repair settles NO_CHANGE because the repair engines do not read
- *      pins. See step 2.)
+ *      trigger. The repair is worked out at once and waits for Lyle (NEEDS_APPROVAL). (Pins on a
+ *      sent day are covered by sent-day-pins.test.mjs, IN-9.)
  *   3. The driver then reports an arrival far enough off the sent schedule to be a material
  *      deviation (a real ARRIVED event through /api/driver/events), so events.js starts a
  *      DRIVER_DEVIATION repair. Before OS1 review B2 that run got a same-driver reorder and
@@ -130,11 +129,9 @@ const arrive = async (stop, minuteOfDay) => call('/api/driver/events', { token, 
   client_created_at: instantAt(minuteOfDay) }] } });
 
 /* ---- 2. a review trigger, held open: the driver's hours change (DRIVER_HOURS_CHANGED) ----
-   A pin was the first choice here, and it cannot be used: a PIN_CHANGED repair on a sent day
-   settles NO_CHANGE, because neither repair engine (rolling-dispatch, repair-plan) reads the
-   owner's pins, so the repair Lyle would review never contains the pin. (Reported as its own
-   finding.) An hours change is the same class of trigger (REVIEW_TRIGGERS) and its repair does
-   change the day: the driver must now be done by 9:45, hard, and the sent route runs past it. */
+   An hours change is a review trigger (REVIEW_TRIGGERS) and its repair changes the day: the driver
+   must now be done by 9:45, hard, and the sent route runs past it. (A pin on a sent day is the same
+   class of trigger since IN-9; see sent-day-pins.test.mjs.) */
 let seen = await seenIds();
 const hours = await call('/api/operator/availability', { body: { date: DAY, driver_id: driverId, response: 'YES',
   requested_start: '08:00', must_be_done_by: '09:45', note: 'Has to leave by 9:45' } });
