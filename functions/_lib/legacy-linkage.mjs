@@ -4,55 +4,62 @@
  * database: it parses, plans and prints SQL text. scripts/legacy-linkage-import.mjs runs it as a
  * DRY RUN only, and the tables it targets exist only in migrations-draft/0082_legacy_linkage.sql.
  *
- * WHAT A LINK IS: identity plus paid-history evidence. "This 10-digit phone is the person who
- * paid this Revenue Track row, for this form submission, on this order date." Nothing more.
+ * THE MODEL: one IDENTITY per phone (customer_identities), any number of PURCHASE-EVIDENCE links on
+ * it (purchase_evidence_links, one per paid purchase, across seasons), each pointing at one
+ * read-only Revenue Track row (legacy_ledger_rows). "This 10-digit phone is the person who paid
+ * this ledger row, for this form submission, on this order date." Nothing more.
  *
- * WHAT A LINK IS NOT: consent, revenue, an order or a reorder. This module writes only
- * legacy_ledger_rows and purchase_evidence_links (see WRITES). Marketing eligibility, complaint
- * suppression, open-order suppression, opt-out and timing all stay in repeat-revenue.mjs, which
- * applies every one of them after a link exists. tests/backend/legacy-linkage-import.test.mjs
- * holds that line.
+ * WHAT A LINK IS NOT: consent, revenue, an order, a payment or a reorder. This module writes only
+ * the WRITES tables. App payment history is READ (to choose a name and to report it) and never
+ * created or duplicated. Marketing eligibility, complaint suppression, open-order suppression,
+ * opt-out and timing all stay in repeat-revenue.mjs, which applies every one of them after a link
+ * exists. tests/backend/legacy-linkage-import.test.mjs holds that line.
  *
- * THE RULES (planImport):
- *   - only decision YES with owner_confirmed === true is ever created (state CONFIRMED)
- *   - REVIEW, NO, UNDECIDED and an unconfirmed YES are rejected, with the reason
- *   - its ledger_ref must resolve to exactly one row of the saved Revenue Track snapshot, and that
- *     row's content hash must still match, or it is LEDGER_REF_STALE
- *   - the decision must find its evidence row (same order ref, same ledger tab, same ledger content
- *     hash) and that row must be HIGH_CONFIDENCE or REVIEW_NEEDED, agree on confidence, and have a
- *     real order date, and the snapshot row a positive paid amount
- *   - an existing identical CONFIRMED link is a no-op, so a re-run changes nothing
- *   - an existing different link for the same ledger row or the same phone is a conflict
- *   - a ledger row or a phone claimed twice in one export is a conflict, and every claimant is
- *     rejected. Nothing is guessed.
- * Link rows carry no names: phone_key and references only. Every created row carries provenance
- * (the decision export's sha256, the decision key, the bucket and the why) and the import batch
- * id, so one DELETE by batch undoes an import. */
+ * THE RULES (planImport), owner answers of 2026-09-28:
+ *   - UNDECIDED, or any decision without owner_confirmed, is rejected with the reason
+ *   - every decided ledger_ref must resolve to exactly one row of the saved Revenue Track snapshot
+ *     with its content hash unchanged, or it is stale (LEDGER_REF_STALE)
+ *   - it must find its review-queue evidence row, and agree with its bucket
+ *   - YES  -> a CONFIRMED link on the phone's identity (created if the phone has none). Needs a
+ *            positive paid amount and a real order date
+ *   - REVIEW -> a LATER row: parked, unresolved, never linked
+ *   - NO   -> a REJECTED row with provenance, so this exact evidence (phone, submission, ledger row)
+ *            is never suggested again automatically. Different evidence for the phone still may be
+ *   - the same answer again on the same evidence is a no-op; a later YES or NO resolves a parked
+ *     LATER row; any other change of answer is a conflict for Bray
+ *   - several seasons for one phone are several evidence rows on one identity, never a conflict.
+ *     Conflicts are: two different phones YES-claiming one ledger row, one payment claimed by two
+ *     submissions, or surnames that disagree for one phone
+ *   - the identity's name: the existing app customer name when present and trustworthy, then the
+ *     historical (archived) paid order name, then the order-form name for an order that never
+ *     entered the app. A missing surname is never guessed: NULL and flagged. The source is stored
+ *     on the identity and on every link (name_source)
+ * Every row carries provenance (export sha256, decision key, evidence fingerprint, bucket, why)
+ * and its import batch, so undoing an import is one batch-scoped rollback (rollbackSql). */
 
-export const WRITES = Object.freeze(['legacy_ledger_rows', 'purchase_evidence_links']);
+export const WRITES = Object.freeze(['legacy_ledger_rows', 'customer_identities', 'purchase_evidence_links']);
 export const PROTECTED_TABLES = Object.freeze(['contact_consent_events', 'reorder_opportunities', 'orders', 'revenue_entries']);
 
 export const DECISIONS = Object.freeze(['YES', 'REVIEW', 'NO', 'UNDECIDED']);
 export const CONFIDENCES = Object.freeze(['HIGH', 'REVIEW']);
+export const NAME_SOURCES = Object.freeze(['APP_CUSTOMER', 'HISTORICAL_ORDER', 'ORDER_FORM', 'NONE']);
 const BUCKET_OF = { HIGH: 'HIGH_CONFIDENCE', REVIEW: 'REVIEW_NEEDED' };
 
 export const REASONS = Object.freeze({
-  DECISION_REVIEW: 'owner set it aside to review later',
-  DECISION_NO: 'owner said not the same person',
   DECISION_UNDECIDED: 'owner has not decided',
-  NOT_OWNER_CONFIRMED: 'YES without owner confirmation',
+  NOT_OWNER_CONFIRMED: 'a decision without owner confirmation',
   EVIDENCE_NOT_FOUND: 'no evidence row has this order ref and ledger row',
   EVIDENCE_AMBIGUOUS: 'more than one evidence row has this order ref and ledger row',
   EVIDENCE_DO_NOT_LINK: 'the evidence says do not link',
   CONFIDENCE_MISMATCH: 'the decision confidence disagrees with the evidence bucket',
-  LEDGER_REF_STALE: 'the ledger reference no longer resolves to exactly one unchanged snapshot row',
   NO_PAID_AMOUNT: 'the ledger row has no positive paid amount',
   NO_ORDER_DATE: 'the form row has no real order date',
-  CONFLICT_DUPLICATE_PHONE: 'the same phone is claimed by another approved decision',
-  CONFLICT_DUPLICATE_LEDGER_ROW: 'the same ledger row is claimed by another approved decision',
-  CONFLICT_EXISTING_LEDGER_ROW: 'the ledger row is already linked differently',
-  CONFLICT_EXISTING_PHONE: 'the phone is already linked to a different purchase',
-  CONFLICT_EXISTING_LINK_STATE: 'the same link already exists in another state'
+  LEDGER_REF_STALE: 'the ledger reference no longer resolves to exactly one unchanged snapshot row',
+  CONFLICT_LEDGER_ROW_TWO_PEOPLE: 'two different phones claim the same paid ledger row',
+  CONFLICT_SAME_PAYMENT_TWO_SUBMISSIONS: 'one paid ledger row is claimed by two form submissions',
+  CONFLICT_SURNAME: 'surnames disagree for one phone',
+  CONFLICT_PREVIOUSLY_REJECTED: 'this exact evidence was rejected before (NOT SAME PERSON)',
+  CONFLICT_EXISTING_DECISION: 'the owner answered this exact evidence differently before'
 });
 
 /* The import date archived rows carry in source_timestamp. Never an order date. */
@@ -226,6 +233,9 @@ export function indexEvidence(rows) {
       phone_key: /^\d{10}$/.test(String(r.phone_key || '')) ? String(r.phone_key) : null,
       bucket: r.bucket, why: r.why || null, package: r.prior_package || null,
       order_date: purchaseDate(r),
+      /* PRIVATE: the name on the order, for the identity and the surname check only. */
+      name: String(r.name || '').trim() || null, surname: surnameOf(r.name),
+      name_kind: String(r.order_ref).startsWith('ord_') ? 'HISTORICAL_ORDER' : 'ORDER_FORM',
       already_in_app: String(r.already_in_app || '').toLowerCase() === 'yes'
     };
     index.set(id, index.has(id) ? { ambiguous: true } : ev);
@@ -233,106 +243,238 @@ export function indexEvidence(rows) {
   return index;
 }
 
+/* ---------------------------------------------------------------- names ------------------ */
+
+/* The surname of a person's name, or null. Never guessed: one word, an email, or nothing left
+   after titles is null. Lower case, for comparison only. */
+const TITLE = /^(mr|mrs|ms|miss|dr|jr|sr|ii|iii|iv)$/i;
+export function surnameOf(name) {
+  const s = String(name == null ? '' : name);
+  if (!s.trim() || s.includes('@')) return null;
+  const words = s.replace(/\([^)]*\)/g, ' ').replace(/[^A-Za-z\s'-]/g, ' ').split(/\s+/)
+    .map((w) => w.replace(/^['-]+|['-]+$/g, '')).filter((w) => w && !TITLE.test(w));
+  if (words.length < 2) return null;
+  const last = words[words.length - 1].toLowerCase();
+  return last.length >= 2 ? last : null;
+}
+
+export function phoneKeyOf(v) {
+  const d = String(v == null ? '' : v).replace(/\D/g, '');
+  const p = d.length === 11 && d[0] === '1' ? d.slice(1) : d;
+  return p.length === 10 ? p : null;
+}
+
+/* App payment history per phone, READ from the app's own orders and revenue entries (never
+   written). Paid = a RECEIVED production revenue entry with money received, on a production order
+   that is not an archived import. The app name is TRUSTWORTHY when every paid app order for the
+   phone gives the same, present surname; the name used is the latest such order's.
+   -> { [phone_key]: { paid: true, trustworthy, name, surname } } */
+export function appHistoryFrom(orders, revenueEntries) {
+  const byId = new Map((orders || []).map((o) => [o.id, o]));
+  const paidIds = new Set((revenueEntries || []).filter((r) => r && r.order_id && r.status === 'RECEIVED'
+    && Number(r.received_cents) > 0 && (r.data_mode || 'PRODUCTION') === 'PRODUCTION').map((r) => r.order_id));
+  const seen = {};
+  for (const id of paidIds) {
+    const o = byId.get(id);
+    if (!o || o.archived_at || (o.data_mode || 'PRODUCTION') !== 'PRODUCTION') continue;
+    const pk = phoneKeyOf(o.phone);
+    if (pk) (seen[pk] = seen[pk] || []).push(o);
+  }
+  const out = {};
+  for (const [pk, list] of Object.entries(seen)) {
+    const surnames = new Set(list.map((o) => surnameOf(o.customer_name)));
+    const trustworthy = surnames.size === 1 && !surnames.has(null);
+    const latest = [...list].sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))[0];
+    out[pk] = { paid: true, trustworthy, name: trustworthy ? String(latest.customer_name).trim() : null,
+                surname: trustworthy ? [...surnames][0] : null };
+  }
+  return out;
+}
+
 /* ---------------------------------------------------------------- the plan ----------------- */
 
-/* planImport(exported, evidenceRows, existingLinks, opts) -> { create, noop, rejected, meta }
-   Pure: same inputs, same plan. `exported` is parseDecisions() output. `evidenceRows` are the
-   review queue's rows. `existingLinks` are purchase_evidence_links rows. opts:
-     ledgerSnapshot  REQUIRED: the saved Revenue Track snapshot rows every ledger_ref resolves against
-     now             ISO time stamped on created rows (default: the export time)
-     decidedBy       who decided (default 'BRAY', the review page is his)
-     importBatch     default 'll1-' + the first 12 hex of the export sha256 */
-export function planImport(exported, evidenceRows, existingLinks = [], opts = {}) {
+/* planImport(exported, evidenceRows, existing, opts)
+     exported      parseDecisions() output
+     evidenceRows  the review queue's rows
+     existing      purchase_evidence_links rows, or { links, identities }
+     opts.ledgerSnapshot  REQUIRED: the saved Revenue Track snapshot rows
+     opts.appHistory      appHistoryFrom(...) (default: none)
+     opts.now             ISO time stamped on created rows (default: the export time)
+     opts.importBatch     default 'll1-' + the first 12 hex of the export sha256
+   -> { create, parked, stored, noop, rejected, stale, conflicts, identities, meta }
+   Every decision lands in exactly one of create / parked / stored / noop / rejected / stale /
+   conflicts. Pure: the same inputs give the same plan. Owner decisions are decided_by BRAY at the
+   export's exported_at. */
+export function planImport(exported, evidenceRows, existing = [], opts = {}) {
   if (!exported || !Array.isArray(exported.decisions) || !exported.sha256) throw new Error('planImport needs parseDecisions() output');
   if (!Array.isArray(opts.ledgerSnapshot)) throw new Error('planImport needs opts.ledgerSnapshot (the saved Revenue Track snapshot rows)');
-  const decisions = exported;
-  const snapshot = indexSnapshot(opts.ledgerSnapshot);
-  const now = opts.now || decisions.exported_at;
-  const decidedBy = opts.decidedBy || 'BRAY';
-  const exportSha = decisions.sha256;
+  const ex = Array.isArray(existing) ? { links: existing, identities: [] } : { links: (existing && existing.links) || [], identities: (existing && existing.identities) || [] };
+  const app = opts.appHistory || {};
+  const exportSha = exported.sha256;
   const batch = opts.importBatch || ('ll1-' + exportSha.slice(0, 12));
+  const ctx = { batch, exportSha, decidedBy: 'BRAY', decidedAt: exported.exported_at, now: opts.now || exported.exported_at };
   const evidence = indexEvidence(evidenceRows);
-  const existing = (existingLinks || []).map((x) => ({ ...x, _identity: (parseLedgerRef(x.ledger_fingerprint) || {}).identity || x.ledger_fingerprint }));
+  const snapshot = indexSnapshot(opts.ledgerSnapshot);
+  const links = ex.links.map((x) => ({ ...x, _ledger: (parseLedgerRef(x.ledger_fingerprint) || {}).identity || x.ledger_fingerprint }));
+  const identityOf = new Map(ex.identities.map((i) => [i.phone_key, i]));
 
-  const rejected = [], noop = [], candidates = [];
-  const reject = (key, reason) => rejected.push({ key, reason });
+  const out = { create: [], parked: [], stored: [], noop: [], rejected: [], stale: [], conflicts: [], identities: [] };
+  const yes = [];
+  const say = (list, key, reason) => out[list].push({ key, reason });
 
-  for (const d of decisions.decisions) {
-    if (d.decision !== 'YES') { reject(d.key, 'DECISION_' + d.decision); continue; }
-    if (d.owner_confirmed !== true) { reject(d.key, 'NOT_OWNER_CONFIRMED'); continue; }
+  for (const d of exported.decisions) {
+    if (d.decision === 'UNDECIDED') { say('rejected', d.key, 'DECISION_UNDECIDED'); continue; }
+    if (d.owner_confirmed !== true) { say('rejected', d.key, 'NOT_OWNER_CONFIRMED'); continue; }
     const L = resolveLedgerRef(d.ledger_ref, snapshot);
-    if (!L) { reject(d.key, 'LEDGER_REF_STALE'); continue; }
+    if (!L) { say('stale', d.key, 'LEDGER_REF_STALE'); continue; }
     const ref = parseLedgerRef(d.ledger_ref);
     const ev = evidence.get(d.order_ref + '|' + ref.tab + ':' + ref.hash);
-    if (!ev) { reject(d.key, 'EVIDENCE_NOT_FOUND'); continue; }
-    if (ev.ambiguous) { reject(d.key, 'EVIDENCE_AMBIGUOUS'); continue; }
-    if (ev.bucket !== 'HIGH_CONFIDENCE' && ev.bucket !== 'REVIEW_NEEDED') { reject(d.key, 'EVIDENCE_DO_NOT_LINK'); continue; }
-    if (BUCKET_OF[d.confidence] !== ev.bucket) { reject(d.key, 'CONFIDENCE_MISMATCH'); continue; }
-    if (!ev.phone_key) { reject(d.key, 'EVIDENCE_NOT_FOUND'); continue; }
-    const paid = centsFromText(L.paid);
-    if (!(paid > 0)) { reject(d.key, 'NO_PAID_AMOUNT'); continue; }
-    if (!ev.order_date || ev.order_date === IMPORT_DATE) { reject(d.key, 'NO_ORDER_DATE'); continue; }
-
-    const sameLedger = existing.filter((x) => x._identity === ref.identity || x.ledger_fingerprint === d.ledger_ref);
-    const samePhone = existing.filter((x) => x.phone_key === ev.phone_key);
-    if (sameLedger.length || samePhone.length) {
-      const one = sameLedger.length === 1 && samePhone.length === 1 && sameLedger[0] === samePhone[0] ? sameLedger[0] : null;
-      const identical = one && one.submission_key === d.order_ref && one.ledger_fingerprint === d.ledger_ref;
-      if (identical && one.state === 'CONFIRMED') { noop.push({ key: d.key, link_id: one.id }); continue; }
-      if (identical) { reject(d.key, 'CONFLICT_EXISTING_LINK_STATE'); continue; }
-      reject(d.key, sameLedger.some((x) => x.phone_key !== ev.phone_key || x.ledger_fingerprint !== d.ledger_ref || x.submission_key !== d.order_ref)
-        ? 'CONFLICT_EXISTING_LEDGER_ROW' : 'CONFLICT_EXISTING_PHONE');
+    if (!ev || !ev.phone_key) { say('rejected', d.key, 'EVIDENCE_NOT_FOUND'); continue; }
+    if (ev.ambiguous) { say('rejected', d.key, 'EVIDENCE_AMBIGUOUS'); continue; }
+    if (ev.bucket !== 'HIGH_CONFIDENCE' && ev.bucket !== 'REVIEW_NEEDED') { say('rejected', d.key, 'EVIDENCE_DO_NOT_LINK'); continue; }
+    if (BUCKET_OF[d.confidence] !== ev.bucket) { say('rejected', d.key, 'CONFIDENCE_MISMATCH'); continue; }
+    if (d.decision === 'YES') {
+      if (!(centsFromText(L.paid) > 0)) { say('rejected', d.key, 'NO_PAID_AMOUNT'); continue; }
+      if (!ev.order_date || ev.order_date === IMPORT_DATE) { say('rejected', d.key, 'NO_ORDER_DATE'); continue; }
+    }
+    const item = { d, ev, ref, L };
+    /* The same exact evidence (phone, submission, ledger row) already decided. */
+    const prior = links.find((x) => x.phone_key === ev.phone_key && x.submission_key === d.order_ref && x.ledger_fingerprint === d.ledger_ref);
+    if (prior) {
+      const was = prior.state, now = { YES: 'CONFIRMED', REVIEW: 'LATER', NO: 'REJECTED' }[d.decision];
+      if (was === now) { out.noop.push({ key: d.key, link_id: prior.id }); continue; }
+      if (was === 'LATER' && d.decision === 'YES') { yes.push({ ...item, prior }); continue; }
+      if (was === 'LATER' && d.decision === 'NO') { out.stored.push(resolveRow(item, prior, 'REJECTED', null, ctx)); continue; }
+      say('conflicts', d.key, was === 'REJECTED' ? 'CONFLICT_PREVIOUSLY_REJECTED' : 'CONFLICT_EXISTING_DECISION');
       continue;
     }
-    candidates.push({ d, ev, ref, L });
+    if (d.decision === 'YES') yes.push(item);
+    else if (d.decision === 'REVIEW') out.parked.push(newRow(item, 'LATER', null, ctx));
+    else out.stored.push(newRow(item, 'REJECTED', null, ctx));
   }
 
-  /* A phone or a ledger row claimed twice: every claimant goes back to the owner. */
-  const tally = (f) => candidates.reduce((m, c) => m.set(f(c), (m.get(f(c)) || 0) + 1), new Map());
-  const byPhone = tally((c) => c.ev.phone_key), byLedger = tally((c) => c.ref.identity);
-  const create = [];
-  for (const c of candidates) {
-    if (byPhone.get(c.ev.phone_key) > 1) { reject(c.d.key, 'CONFLICT_DUPLICATE_PHONE'); continue; }
-    if (byLedger.get(c.ref.identity) > 1) { reject(c.d.key, 'CONFLICT_DUPLICATE_LEDGER_ROW'); continue; }
-    create.push(buildRows(c, { now, decidedBy, exportSha, batch, exportedAt: decisions.exported_at }));
+  /* One paid ledger row is one purchase by one person. Two phones claiming it, or two submissions,
+     go back to Bray. A LATER or REJECTED row claims nothing. */
+  const confirmedOn = (ledger) => links.filter((x) => x.state === 'CONFIRMED' && x._ledger === ledger);
+  let alive = [];
+  for (const c of yes) {
+    const rivals = [...yes.filter((y) => y.ref.identity === c.ref.identity).map((y) => ({ phone: y.ev.phone_key, sub: y.d.order_ref })),
+                    ...confirmedOn(c.ref.identity).map((x) => ({ phone: x.phone_key, sub: x.submission_key }))];
+    if (new Set(rivals.map((r) => r.phone)).size > 1) say('conflicts', c.d.key, 'CONFLICT_LEDGER_ROW_TWO_PEOPLE');
+    else if (new Set(rivals.map((r) => r.sub)).size > 1) say('conflicts', c.d.key, 'CONFLICT_SAME_PAYMENT_TWO_SUBMISSIONS');
+    else alive.push(c);
+  }
+  /* One phone, one person: every surname it carries must agree (its evidence, its identity, its
+     trustworthy app name). Several seasons with one surname are fine. */
+  const byPhone = new Map();
+  for (const c of alive) byPhone.set(c.ev.phone_key, [...(byPhone.get(c.ev.phone_key) || []), c]);
+  for (const [phone, list] of byPhone) {
+    const known = identityOf.get(phone), a = app[phone];
+    const surnames = new Set([...list.map((c) => c.ev.surname), known && known.surname, a && a.trustworthy && a.surname].filter(Boolean));
+    if (surnames.size > 1) { for (const c of list) say('conflicts', c.d.key, 'CONFLICT_SURNAME'); byPhone.delete(phone); continue; }
+    const identity = known || newIdentity(phone, list, a, ctx);
+    if (!known) out.identities.push(identity);
+    for (const c of list) {
+      const row = c.prior ? resolveRow(c, c.prior, 'CONFIRMED', identity, ctx) : newRow(c, 'CONFIRMED', identity, ctx);
+      row.on_existing_identity = !!known;
+      row.app_history_present = !!((a && a.paid) || c.ev.already_in_app);
+      out.create.push(row);
+    }
   }
 
-  const byReason = {};
-  for (const r of rejected) byReason[r.reason] = (byReason[r.reason] || 0) + 1;
+  const tally = (list) => list.reduce((m, x) => (m[x.reason] = (m[x.reason] || 0) + 1, m), {});
+  const decided = out.create.length + out.parked.length + out.stored.length + out.noop.length
+    + out.rejected.length + out.stale.length + out.conflicts.length;
+  if (decided !== exported.decisions.length) throw new Error('planImport lost a decision: ' + decided + ' of ' + exported.decisions.length);
+  const count = (list, f) => list.filter(f).length;
+  out.meta = {
+    import_batch: batch, export_sha256: exportSha, decided_by: ctx.decidedBy, decided_at: ctx.decidedAt, now: ctx.now,
+    counts: {
+      decisions: exported.decisions.length,
+      approved_yes: count(exported.decisions, (d) => d.decision === 'YES' && d.owner_confirmed === true),
+      create: out.create.length,
+      create_new: count(out.create, (r) => r.kind === 'CREATE'),
+      create_resolved_parked: count(out.create, (r) => r.kind === 'RESOLVE'),
+      create_on_existing_identity: count(out.create, (r) => r.on_existing_identity),
+      create_app_history_present: count(out.create, (r) => r.app_history_present),
+      create_ledger_flagged: count(out.create, (r) => r.ledger && (r.ledger.canceled || r.ledger.free || r.ledger.no_contact)),
+      identities: out.identities.length,
+      identities_surname_missing: count(out.identities, (i) => i.surname_missing === 1),
+      identities_by_name_source: out.identities.reduce((m, i) => (m[i.name_source] = (m[i.name_source] || 0) + 1, m), {}),
+      noop: out.noop.length,
+      rejected: out.rejected.length, rejected_by_reason: tally(out.rejected),
+      parked: out.parked.length,
+      stored: out.stored.length, stored_resolved_parked: count(out.stored, (r) => r.kind === 'RESOLVE'),
+      stale: out.stale.length,
+      conflicts: out.conflicts.length, conflicts_by_reason: tally(out.conflicts),
+      production_writes: 0
+    }
+  };
+  return out;
+}
+
+/* The identity for a phone that has none yet. Name precedence: trustworthy app customer name, then
+   the archived paid order's name, then the order-form name. Surname never guessed. The name is
+   private data: it goes into the private SQL and the database, never into a log. */
+function newIdentity(phone, list, app, ctx) {
+  const sorted = [...list].sort((a, b) => (a.d.key < b.d.key ? -1 : 1));
+  const pick = (app && app.trustworthy && app.name) ? { name: app.name, source: 'APP_CUSTOMER' }
+    : [['HISTORICAL_ORDER'], ['ORDER_FORM']].map(([k]) => sorted.find((c) => c.ev.name_kind === k && c.ev.name))
+        .filter(Boolean).map((c) => ({ name: c.ev.name, source: c.ev.name_kind }))[0]
+    || { name: null, source: 'NONE' };
+  const surname = surnameOf(pick.name);
   return {
-    create, noop, rejected,
-    meta: { import_batch: batch, export_sha256: exportSha, decided_by: decidedBy, now,
-            counts: { create: create.length, noop: noop.length, rejected: rejected.length, rejected_by_reason: byReason,
-                      create_by_bucket: create.reduce((m, c) => (m[c.link.bucket] = (m[c.link.bucket] || 0) + 1, m), {}),
-                      create_already_app_paid: create.filter((c) => c.already_in_app).length,
-                      create_ledger_flagged: create.filter((c) => c.ledger.canceled || c.ledger.free || c.ledger.no_contact).length } }
+    id: 'cid_' + sha256Hex('identity|' + phone).slice(0, 20), phone_key: phone,
+    canonical_name: pick.name, surname, surname_missing: surname ? 0 : 1, name_source: pick.source,
+    import_batch: ctx.batch,
+    provenance: JSON.stringify({ source: 'legacy_link_decisions.json', export_sha256: ctx.exportSha, import_batch: ctx.batch,
+      name_source: pick.source, evidence_keys: sorted.map((c) => c.d.key) }),
+    data_mode: 'PRODUCTION', created_at: ctx.now, updated_at: ctx.now
   };
 }
 
-function buildRows({ d, ev, ref, L }, { now, decidedBy, exportSha, batch, exportedAt }) {
-  const provenance = JSON.stringify({
-    source: 'legacy_link_decisions.json', export_sha256: exportSha, key: d.key,
-    bucket: ev.bucket, why: ev.why, confidence: d.confidence, import_batch: batch
-  });
+function provenanceOf({ d, ev }, ctx) {
+  return JSON.stringify({ source: 'legacy_link_decisions.json', export_sha256: ctx.exportSha, key: d.key,
+    evidence_fingerprint: d.ledger_ref, submission_key: d.order_ref, decision: d.decision, confidence: d.confidence,
+    bucket: ev.bucket, why: ev.why, import_batch: ctx.batch });
+}
+
+function ledgerRowOf({ d, ref, L }, provenance, ctx) {
   return {
-    key: d.key,
-    already_in_app: ev.already_in_app,
-    ledger: {
-      id: 'llr_' + sha256Hex(d.ledger_ref).slice(0, 20), fingerprint: d.ledger_ref,
-      ledger_tab: ref.tab, ledger_row_index: ref.row, content_hash: ref.hash, name_text: null,
-      ledger_date: ISO_DATE.test(String(L.date || '')) ? L.date : null, package_text: null,
-      due_cents: centsFromText(L.due), paid_cents: centsFromText(L.paid),
-      canceled: L.canceled ? 1 : 0, free: L.freeish ? 1 : 0, no_contact: L.no_contact ? 1 : 0,
-      source: 'REVENUE_TRACK_SNAPSHOT',
-      import_batch: batch, provenance, data_mode: 'PRODUCTION', created_at: now
-    },
+    id: 'llr_' + sha256Hex(d.ledger_ref).slice(0, 20), fingerprint: d.ledger_ref,
+    ledger_tab: ref.tab, ledger_row_index: ref.row, content_hash: ref.hash, name_text: null,
+    ledger_date: ISO_DATE.test(String(L.date || '')) ? L.date : null, package_text: null,
+    due_cents: centsFromText(L.due), paid_cents: centsFromText(L.paid),
+    canceled: L.canceled ? 1 : 0, free: L.freeish ? 1 : 0, no_contact: L.no_contact ? 1 : 0,
+    source: 'REVENUE_TRACK_SNAPSHOT', import_batch: ctx.batch, provenance, data_mode: 'PRODUCTION', created_at: ctx.now
+  };
+}
+
+function newRow(item, state, identity, ctx) {
+  const { d, ev } = item;
+  const provenance = provenanceOf(item, ctx);
+  return {
+    key: d.key, kind: 'CREATE', state,
+    ledger: ledgerRowOf(item, provenance, ctx),
     link: {
-      id: 'pel_' + sha256Hex(d.key).slice(0, 20), phone_key: ev.phone_key, submission_key: d.order_ref,
-      ledger_fingerprint: d.ledger_ref, decision_key: d.key, order_date: ev.order_date, package: ev.package,
-      bucket: ev.bucket, why: ev.why, state: 'CONFIRMED', decided_by: decidedBy,
-      decided_at: exportedAt, import_batch: batch, provenance,
-      data_mode: 'PRODUCTION', created_at: now, updated_at: now
+      id: 'pel_' + sha256Hex(ev.phone_key + '|' + d.key).slice(0, 20), phone_key: ev.phone_key,
+      identity_id: identity ? identity.id : null, submission_key: d.order_ref, ledger_fingerprint: d.ledger_ref,
+      decision_key: d.key, order_date: ev.order_date, package: ev.package, bucket: ev.bucket, why: ev.why,
+      name_source: identity ? identity.name_source : null, state, decided_by: ctx.decidedBy, decided_at: ctx.decidedAt,
+      resolved_by: null, resolved_at: null, resolved_batch: null, resolved_provenance: null,
+      import_batch: ctx.batch, provenance, data_mode: 'PRODUCTION', created_at: ctx.now, updated_at: ctx.now
     }
+  };
+}
+
+/* A parked (LATER) row answered by this export. decided_* stays the parking decision; resolved_*
+   records this one, so rolling back this batch restores the parked row exactly. */
+function resolveRow(item, prior, state, identity, ctx) {
+  return {
+    key: item.d.key, kind: 'RESOLVE', state, link_id: prior.id,
+    set: { state, identity_id: identity ? identity.id : null, name_source: identity ? identity.name_source : null,
+           order_date: item.ev.order_date, resolved_by: ctx.decidedBy, resolved_at: ctx.decidedAt,
+           resolved_batch: ctx.batch, resolved_provenance: provenanceOf(item, ctx), updated_at: ctx.now }
   };
 }
 
@@ -347,25 +489,36 @@ export function sqlLiteral(v) {
   return "'" + s.replace(/'/g, "''") + "'";
 }
 
-const insert = (verb, table, row) => {
+const insertSql = (verb, table, row) => {
   const cols = Object.keys(row);
   return verb + ' INTO ' + table + ' (' + cols.join(', ') + ') VALUES (' + cols.map((c) => sqlLiteral(row[c])).join(', ') + ');';
 };
 
-/* The exact mutations the plan proposes. Ledger evidence first (a link references it). Only the
-   two WRITES tables ever appear. */
+/* The exact mutations the plan proposes, in dependency order: ledger evidence, identities, new
+   links, then the parked rows this export resolves. Only the WRITES tables ever appear. */
 export function planToSql(plan) {
-  const out = [];
-  for (const c of plan.create) out.push(insert('INSERT OR IGNORE', 'legacy_ledger_rows', c.ledger));
-  for (const c of plan.create) out.push(insert('INSERT', 'purchase_evidence_links', c.link));
-  return out;
+  const rows = [...(plan.create || []), ...(plan.parked || []), ...(plan.stored || [])];
+  const ledgers = new Map();
+  for (const r of rows) if (r.ledger && !ledgers.has(r.ledger.fingerprint)) ledgers.set(r.ledger.fingerprint, r.ledger);
+  return [
+    ...[...ledgers.values()].map((l) => insertSql('INSERT OR IGNORE', 'legacy_ledger_rows', l)),
+    ...(plan.identities || []).map((i) => insertSql('INSERT', 'customer_identities', i)),
+    ...rows.filter((r) => r.kind === 'CREATE').map((r) => insertSql('INSERT', 'purchase_evidence_links', r.link)),
+    ...rows.filter((r) => r.kind === 'RESOLVE').map((r) => 'UPDATE purchase_evidence_links SET '
+      + Object.keys(r.set).map((c) => c + ' = ' + sqlLiteral(r.set[c])).join(', ')
+      + ' WHERE id = ' + sqlLiteral(r.link_id) + " AND state = 'LATER';")
+  ];
 }
 
-/* Undo one import batch. Links first; a ledger row another batch still links to stays. */
+/* Undo one import batch, and only it: parked rows it resolved go back to LATER exactly as they
+   were (a parked row is only ever changed by a resolution, so updated_at returns to created_at),
+   then its links, then identities and ledger rows no remaining link uses. */
 export function rollbackSql(batch) {
   const b = sqlLiteral(batch);
   return [
+    "UPDATE purchase_evidence_links SET state = 'LATER', identity_id = NULL, name_source = NULL, resolved_by = NULL, resolved_at = NULL, resolved_batch = NULL, resolved_provenance = NULL, updated_at = created_at WHERE resolved_batch = " + b + ';',
     'DELETE FROM purchase_evidence_links WHERE import_batch = ' + b + ';',
+    'DELETE FROM customer_identities WHERE import_batch = ' + b + ' AND id NOT IN (SELECT identity_id FROM purchase_evidence_links WHERE identity_id IS NOT NULL);',
     'DELETE FROM legacy_ledger_rows WHERE import_batch = ' + b + ' AND fingerprint NOT IN (SELECT ledger_fingerprint FROM purchase_evidence_links);'
   ];
 }

@@ -3,19 +3,22 @@
  *
  *   node scripts/legacy-linkage-import.mjs --decisions <legacy_link_decisions.json> --evidence <dir> --dry-run
  *
- * Reads the decision export, <dir>/legacy_review_queue.csv and the saved Revenue Track snapshot,
- * plans the import with functions/_lib/legacy-linkage.mjs, and:
- *   - prints ONLY aggregate counts to stdout (never a key, a phone, a name or a row)
- *   - writes the exact proposed SQL to a PRIVATE file inside <dir> (mode 600), never stdout
- * It opens no database, calls no network and runs no wrangler. There is no production table to
- * read existing links from yet, so existing links are none unless --existing <json> is given
- * (an array of purchase_evidence_links rows, e.g. exported from a local test database).
+ * Reads the decision export, <dir>/legacy_review_queue.csv, the saved Revenue Track snapshot and
+ * (to choose names and report app history, never to write it) the app's orders and revenue
+ * entries exported into <dir>/exports (orders.json, revenue_entries.json; --app-export <dir>).
+ * Plans the import with functions/_lib/legacy-linkage.mjs, and:
+ *   - prints ONLY the nine aggregate lines to stdout (never a key, a phone, a name or a row)
+ *   - writes the exact proposed SQL to a PRIVATE file inside <dir> (mode 600), never stdout; the
+ *     batch id and that file's path go to stderr
+ * It opens no database, calls no network and runs no wrangler. There are no production identity
+ * or link tables yet, so existing ones are none unless --existing <json> is given (an array of
+ * purchase_evidence_links rows, or { links, identities }, e.g. from a local test database).
  *
  * THE SNAPSHOT is read by the SAME private parser that built the review queue and the review page's
  * ledger_ref (--ledger-parser, default <dir>/scripts/ledger.mjs, which must export parseLedger()).
  * Its heuristics name real customers, so it stays in the private folder and is never copied here.
- * Every YES decision's ledger_ref must resolve to exactly one of its rows, content unchanged, or the
- * decision is rejected LEDGER_REF_STALE.
+ * Every decided ledger_ref must resolve to exactly one of its rows, content unchanged, or the
+ * decision is counted as stale evidence (LEDGER_REF_STALE).
  *
  * --apply is refused. Production import needs a release (0082 moved out of migrations-draft/)
  * and owner approval, and then goes through the API with a D1 Time Travel bookmark first. */
@@ -23,7 +26,7 @@
 import { readFileSync, writeFileSync, existsSync, statSync, realpathSync } from 'node:fs';
 import { join, resolve, dirname, relative, isAbsolute, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseDecisions, planImport, planToSql, rollbackSql, parseCsv, REASONS } from '../functions/_lib/legacy-linkage.mjs';
+import { parseDecisions, planImport, planToSql, rollbackSql, parseCsv, appHistoryFrom } from '../functions/_lib/legacy-linkage.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const APPLY_REFUSAL = 'apply is not enabled; production import needs a release and owner approval';
@@ -38,8 +41,8 @@ const opt = {};
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a === '--dry-run') opt.dryRun = true;
-  else if (['--decisions', '--evidence', '--existing', '--now', '--ledger-parser'].includes(a)) opt[a.slice(2)] = argv[++i];
-  else die('unknown argument: ' + a + '\nusage: --decisions <file> --evidence <dir> --dry-run [--existing <json>] [--ledger-parser <module>]');
+  else if (['--decisions', '--evidence', '--existing', '--now', '--ledger-parser', '--app-export'].includes(a)) opt[a.slice(2)] = argv[++i];
+  else die('unknown argument: ' + a + '\nusage: --decisions <file> --evidence <dir> --dry-run [--existing <json>] [--ledger-parser <module>] [--app-export <dir>]');
 }
 if (!opt.dryRun) die('only --dry-run is enabled; pass --dry-run');
 if (!opt.decisions || !opt.evidence) die('usage: --decisions <file> --evidence <dir> --dry-run');
@@ -57,7 +60,9 @@ try { decisions = parseDecisions(readFileSync(resolve(opt.decisions), 'utf8')); 
 catch (e) { die(e.message, 4); }
 const evidence = parseCsv(readFileSync(queueFile, 'utf8'));
 const existing = opt.existing ? JSON.parse(readFileSync(resolve(opt.existing), 'utf8')) : [];
-if (!Array.isArray(existing)) die('--existing must be a JSON array of link rows');
+if (!Array.isArray(existing) && !(existing && typeof existing === 'object' && Array.isArray(existing.links))) {
+  die('--existing must be a JSON array of link rows, or { links, identities }');
+}
 
 const parserFile = resolve(opt['ledger-parser'] || join(evidenceDir, 'scripts', 'ledger.mjs'));
 if (!existsSync(parserFile)) die('no ledger snapshot parser at ' + parserFile + ' (pass --ledger-parser)');
@@ -69,15 +74,22 @@ const ledgerSnapshot = parser.parseLedger().map((L) => ({
   canceled: !!L.canceled, freeish: !!L.freeish, no_contact: /no contact/i.test(String(L.line || ''))
 }));
 
+/* App payment history: READ ONLY, from a local export. Never created, never duplicated. */
+const appDir = resolve(opt['app-export'] || join(evidenceDir, 'exports'));
+const rowsOf = (f) => { const d = JSON.parse(readFileSync(join(appDir, f), 'utf8')); return Array.isArray(d) ? d : (d.rows || []); };
+const haveApp = existsSync(join(appDir, 'orders.json')) && existsSync(join(appDir, 'revenue_entries.json'));
+const appHistory = haveApp ? appHistoryFrom(rowsOf('orders.json'), rowsOf('revenue_entries.json')) : {};
+
 const now = opt.now || new Date().toISOString();
-const plan = planImport(decisions, evidence, existing, { now, ledgerSnapshot });
+const plan = planImport(decisions, evidence, existing, { now, ledgerSnapshot, appHistory });
 const c = plan.meta.counts;
 
 const sql = [
   '-- LEGACY LINKAGE 1 — PROPOSED MUTATIONS. DRY RUN. NOT APPLIED ANYWHERE.',
-  '-- PRIVATE: contains phone keys. Never copy into the repository, a log or a message.',
+  '-- PRIVATE: contains phone keys and customer names. Never copy into the repository, a log or a message.',
   '-- import_batch ' + plan.meta.import_batch + '   decision export sha256 ' + plan.meta.export_sha256,
-  '-- planned ' + now + ': ' + c.create + ' create, ' + c.noop + ' no-op, ' + c.rejected + ' rejected',
+  '-- planned ' + now + ': ' + c.create + ' confirmed, ' + c.parked + ' parked, ' + c.stored + ' NO stored, ' + c.noop + ' no-op, ' +
+    c.rejected + ' rejected, ' + c.stale + ' stale, ' + c.conflicts + ' conflicts',
   '-- Requires migrations-draft/0082_legacy_linkage.sql, which production does not have.',
   '-- Before any apply: take a D1 Time Travel bookmark (wrangler d1 time-travel info) and record it.',
   '-- Undo this batch:',
@@ -91,17 +103,21 @@ const label = basename(resolve(opt.decisions)).replace(/\.json$/i, '').replace(/
 const outFile = join(evidenceDir, 'legacy_linkage_dry_run.' + label + '.' + plan.meta.import_batch + '.sql');
 writeFileSync(outFile, sql, { mode: 0o600 });
 
-const reasons = Object.entries(c.rejected_by_reason).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+const by = (o) => Object.entries(o).sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1)).map(([k, n]) => k + ' ' + n).join(', ');
 const lines = [
-  'LEGACY LINKAGE DRY RUN (no database opened, nothing written but the private SQL file)',
-  'decisions: ' + decisions.decisions.length + '   evidence rows: ' + evidence.length + '   snapshot ledger rows: ' + ledgerSnapshot.length +
-    '   existing links given: ' + existing.length,
-  c.create + ' approved links would be created, ' + c.noop + ' already linked / no-op, ' + c.rejected + ' rejected' +
-    (reasons.length ? ' (by reason: ' + reasons.map(([k, n]) => k + ' ' + n).join(', ') + ')' : ''),
-  'created by bucket: ' + (Object.entries(c.create_by_bucket).map(([k, n]) => k + ' ' + n).join(', ') || 'none') +
-    '   of which already app-paid: ' + c.create_already_app_paid + '   ledger row flagged canceled/free/no-contact: ' + c.create_ledger_flagged,
-  ...reasons.map(([k, n]) => '  ' + k + ' ' + n + ': ' + (REASONS[k] || k)),
-  'import batch: ' + plan.meta.import_batch + '   export sha256: ' + plan.meta.export_sha256.slice(0, 16) + '…',
-  'proposed SQL (private): ' + outFile
+  'Approved owner-confirmed YES: ' + c.approved_yes,
+  'Would create: ' + c.create + ' confirmed links (' + c.create_new + ' new, ' + c.create_resolved_parked + ' resolving a parked row; ' +
+    c.identities + ' new identities, ' + c.create_on_existing_identity + ' on an existing identity; ' +
+    c.create_app_history_present + ' linked, app history already present; ' +
+    c.identities_surname_missing + ' identities with no surname, flagged; name source: ' + (by(c.identities_by_name_source) || 'none') + ')',
+  'Already linked / no-op: ' + c.noop,
+  'Rejected: ' + c.rejected + (c.rejected ? ' (' + by(c.rejected_by_reason) + ')' : ''),
+  'REVIEW parked: ' + c.parked,
+  'NO stored: ' + c.stored + (c.stored_resolved_parked ? ' (' + c.stored_resolved_parked + ' resolving a parked row)' : ''),
+  'Stale evidence: ' + c.stale,
+  'Conflicts requiring Bray: ' + c.conflicts + (c.conflicts ? ' (' + by(c.conflicts_by_reason) + ')' : ''),
+  'Production writes: 0'
 ];
 process.stdout.write(lines.join('\n') + '\n');
+process.stderr.write('dry run only; batch ' + plan.meta.import_batch + '; app history ' + (haveApp ? 'read' : 'not found') +
+  '; proposed SQL (private): ' + outFile + '\n');
