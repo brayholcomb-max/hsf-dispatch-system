@@ -115,7 +115,9 @@ console.log('\n== LYLE: the answer, and whose move it is ==');
   ok('Lyle\u2019s app opens', await waitFor(lyle, `!document.getElementById('tabs').hidden`, 60000));
   await waitFor(lyle, `document.querySelectorAll('#needsBody .exc').length > 0`, 30000);
   await lyle.eval(`document.querySelectorAll('details').forEach(function(d){d.open=true;});1`);
-  const card = await lyle.eval(`(function(){var c=Array.prototype.find.call(document.querySelectorAll('#needsBody .exc'),function(x){return /Zzdo/.test(x.innerText)||/Asking \d+ driver|Bray is contacting|waiting on Bray/.test(x.innerText);});
+  /* The finder runs in the page, inside a template literal: a bare \d there reaches the browser as
+     "d" (/Asking d+ driver/ matches nothing), so it is written \\d to arrive as \d. */
+  const card = await lyle.eval(`(function(){var c=Array.prototype.find.call(document.querySelectorAll('#needsBody .exc'),function(x){return /Zzdo/.test(x.innerText)||/Asking \\d+ driver|Bray is contacting|waiting on Bray/.test(x.innerText);});
     if(!c)return null; c.scrollIntoView({block:'center'}); return c.innerText;})()`);
   ok('Lyle\u2019s staffing card says how many, how many confirmed, and that asking is under way', card && /needed/.test(card) && /Asking \d+ driver/.test(card), card);
   ok('  no driver names for Lyle to text', card && !/Lowell|Bowman|Sawyer|Colby/.test(card), card);
