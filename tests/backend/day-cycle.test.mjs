@@ -12,7 +12,7 @@
  *
  *   node tests/backend/day-cycle.test.mjs
  */
-import { dayCycle, pickFocus, alsoLine, staffingFacts, planStageLabel, STAGES, LYLE, BRAY } from '../../functions/_lib/day-cycle.mjs';
+import { dayCycle, pickFocus, alsoLine, staffingFacts, planStageLabel, nextDeliveryDay, STAGES, LYLE, BRAY } from '../../functions/_lib/day-cycle.mjs';
 import { readFileSync } from 'node:fs';
 import { addDays } from '../../functions/_lib/business-date.mjs';
 
@@ -251,6 +251,14 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
   eq('  a running day beats everything', pickFocus({ today: SAT, todayRunning: true, openPastDays: [addDays(SAT, -7)], nextDay: addDays(SAT, 7) }).focus, SAT);
   eq('  a running day that is closed gives way', pickFocus({ today: SAT, todayRunning: true, todayClosed: true, nextDay: addDays(SAT, 7) }).focus, addDays(SAT, 7));
   eq('  nothing open falls back to the next delivery day', pickFocus({ today: T, nextDay: SAT }), { focus: SAT, also: null });
+  /* OWNER CYCLE DEFECT 4: TODAY passed this Saturday as the next day, and on a Saturday that is today. */
+  eq('  NEXT DAY is strictly after today: Thursday -> this Saturday', nextDeliveryDay(SAT, T), SAT);
+  eq('  on the Saturday itself -> next Saturday', nextDeliveryDay(SAT, SAT), addDays(SAT, 7));
+  eq('  a Saturday behind the viewed day -> none', nextDeliveryDay(SAT, SUN), null);
+  eq('  so on Saturday evening, closed, TODAY focuses the next Saturday, never the closed day',
+    pickFocus({ today: SAT, todayRunning: true, todayClosed: true, nextDay: nextDeliveryDay(SAT, SAT) }).focus, addDays(SAT, 7));
+  const todaySrc4 = readFileSync(new URL('../../functions/api/operator/today.js', import.meta.url), 'utf8');
+  ok('  and TODAY asks nextDeliveryDay for it', /nextDay: nextDeliveryDay\(satDate, bizToday\)/.test(todaySrc4));
   const also = alsoLine(cyc(ready(addDays(SAT, 7), { staffing: { known: true, fresh: true, state: 'REQUIRED', required_more: 1, confirmed: 1,
     to_ask: [{ name: 'ZZ Conrad Birchley', ask_state: 'TO_ASK' }] }, routes: { n: 0, approved: 0, stops: 0 } }), LYLE));
   eq('  the other live day is one quiet line', also, 'Also: Sat 5/24: NEED 1 DRIVER');

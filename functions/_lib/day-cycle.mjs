@@ -469,6 +469,18 @@ export function pickFocus({ today, todayRunning = false, todayClosed = false, to
   return { focus, also: others[0] || null };
 }
 
+/* THE NEXT DELIVERY DAY AFTER TODAY, for pickFocus's `nextDay` (owner cycle defect 4). TODAY passed
+   the Saturday on its stage card, and on a Saturday that is today: once today was closed, pickFocus
+   gave way to "the next delivery day" and landed straight back on the closed day. The next day is
+   strictly after today: this Saturday while it is still ahead, next Saturday once it is today. A
+   Saturday already behind the viewed day has no next day here (null), as before. */
+export function nextDeliveryDay(satDate, today) {
+  if (!satDate || !today) return null;
+  if (satDate > today) return satDate;
+  if (satDate === today) return addDays(satDate, 7);
+  return null;
+}
+
 /* One quiet line for the other live day. */
 export function alsoLine(cycle) {
   if (!cycle || cycle.empty || cycle.terminal) return null;
