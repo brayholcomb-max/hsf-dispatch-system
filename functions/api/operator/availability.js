@@ -398,7 +398,8 @@ export const onRequestPost = handler(async (context) => {
   }
 
   /* WHO GAVE THIS FINISH (ST1). A time Bray typed or ticked for this driver is STATED, and the planner
-     keeps it (with 15 minutes' grace unless it is a hard tick). "He can work the whole day" records the
+     keeps it exactly: a stated end gets no grace (effective-window.mjs; only an ACCEPTED offer's end
+     gets ACCEPTED_OFFER_TOLERANCE_MIN). "He can work the whole day" records the
      plan's own finish so the question is answered — that is HSF's estimate, never his limit. The whole-
      day answer is the one caller that sends an end with no start field and no deadline. */
   const wholeDay = !!body.whole_day ||
