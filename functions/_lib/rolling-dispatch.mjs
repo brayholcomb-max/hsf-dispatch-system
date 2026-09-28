@@ -60,8 +60,9 @@ import { computeTravelMatrix } from './geo-adapter.mjs';
 import { homeBasePoint } from './home-base.mjs';
 import { commitmentInterval } from './commitments.mjs';
 import { planningCapacityOf } from './trucks.mjs';
-import { serviceMinutesForItems, serviceMinutesFor, defaultAssumptions }
+import { serviceMinutesForItems, serviceMinutesFor, defaultAssumptions, clockFromMinutes }
   from './optimizer/adapter.mjs';
+import { businessDate, businessMinutes } from './business-date.mjs';
 
 /* Work that a repair may rearrange. Everything else is carried through. */
 const MOVEABLE = new Set(['FUTURE']);
@@ -128,6 +129,11 @@ export async function rollingRepair(db, env, date, {
     routes.set(a.driver_id, {
       driver_id: a.driver_id, driver_name: a.driver_name,
       fixed, remaining,
+      /* When the sent route has him leave the barn, and the times it froze (owner cycle defect 1). */
+      leaves_barn: (a.load_segments && a.load_segments[0] && a.load_segments[0].leaves_barn) || null,
+      starts_at_barn: a.starts_at_barn || null,
+      sent_times: new Map(a.stops.map((st) => [st.order_id,
+        { arrive: st.planned_arrival_min, depart: st.planned_departure_min }])),
       anchor: anchors.get(a.driver_id) || null,
       inv: inventory.get(a.driver_id) || null,
       truck: truckByDriver.get(a.driver_id) || null
@@ -263,7 +269,7 @@ export async function rollingRepair(db, env, date, {
    * `reloadBefore` is the index in the sequence at which the driver must call
    * at the barn first. The walk then charges the drive there, the loading, and
    * the drive out, the same way it charges everything else. */
-  function walk(r, sequence, reloadBefore = null) {
+  function walk(r, sequence, reloadBefore = null, startAt = null) {
     /* WHERE HE IS, OR THE BARN — AND THOSE ARE NOT THE SAME UNKNOWN
        (5.0H.59, Phase 2).
 
@@ -282,7 +288,7 @@ export async function rollingRepair(db, env, date, {
        built on a guess about where a truck is. */
     const from = indexOfDriver.has(r.driver_id) ? indexOfDriver.get(r.driver_id) : 0;
     let cursor = from;
-    let t = nowMins;
+    let t = startAt === null ? nowMins : startAt;
     const arrivals = [];
     let drive = 0, wait = 0, loading = 0;
     let late = null;
@@ -494,19 +500,75 @@ export async function rollingRepair(db, env, date, {
     }
   }
 
+  /* ---- WHEN EACH CUSTOMER IS REACHED, AS THIS PROPOSAL WOULD SEND IT (owner cycle defect 1) ----
+   *
+   * A sent repair used to carry order ids only, and approval froze whatever times the artifact held:
+   * NULL. Every approved arrival on the day was erased, the day-before text had no time to give (and
+   * read the NULL as midnight), and a later hard end could no longer see the day running past it.
+   * An approval freezes the times its plan computed, so this one does too, on the local clock:
+   *   work already fixed (done, started, en route) keeps the times it was sent with;
+   *   the rest is walked in its final order from where the day really starts: the barn departure the
+   *   sent route froze (or his stated start, plus loading), and on the day itself never before now.
+   * A driver whose start nobody knows gets no invented clock: his moveable times stay unknown. */
+  const liveToday = date === businessDate(new Date(now));
+  const clockNow = localTimeMinutes === null ? businessMinutes(new Date(now)) : localTimeMinutes;
+  const clockToMin = (v) => {
+    const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i.exec(String(v || '').trim());
+    if (!m) return null;
+    const h = Number(m[1]) % (m[3] ? 12 : 24) + (m[3] && m[3].toUpperCase() === 'PM' ? 12 : 0);
+    return h * 60 + Number(m[2]);
+  };
+  const leavesBarn = (r) => {
+    const left = clockToMin(r.leaves_barn);
+    if (left !== null) return left;
+    const arrive = clockToMin(r.starts_at_barn) ?? (() => {
+      const av = (inputs.availAll || []).find((x) => x.driver_id === r.driver_id);
+      return av && av.requested_start ? clockToMin(av.requested_start) : null;
+    })();
+    if (arrive === null) return null;
+    const firstLoad = (working.get(r.driver_id) || []).reduce((n, st) => n + jeOf(orderById.get(st.order_id)), 0);
+    return arrive + assumptions.loadWorkBaseMinutes + assumptions.loadWorkPerJEMinutes * firstLoad;
+  };
+  const timesFor = (r, seq) => {
+    const out = new Map();
+    let start;
+    if (!r.anchor || r.anchor.kind === 'BARN') {
+      const planned = leavesBarn(r);
+      start = liveToday ? (planned === null ? clockNow : Math.max(clockNow, planned)) : planned;
+    } else {
+      start = liveToday ? clockNow : null;
+    }
+    if (start === null || start === undefined || !seq.length) return out;
+    const w = walk(r, seq, null, start);
+    for (const a of (w && w.arrivals) || []) {
+      out.set(a.order_id, { arrive: Math.round(a.at),
+        depart: Math.round(a.at + serviceOf(orderById.get(a.order_id))) });
+    }
+    return out;
+  };
+
   /* ---- THE PROPOSAL, in the shape the approval accepts ---- */
   const assignments = [];
   for (const [driverId, r] of routes) {
     const seq = working.get(driverId);
-    const stops = [...r.fixed, ...seq].map((st, i) => ({
-      order_id: st.order_id,
-      customer_name: st.customer_name,
-      stop_sequence: i + 1,
-      fixed: !MOVEABLE.has(st.state),
-      state: st.state
-    }));
+    const walked = timesFor(r, seq);
+    const stops = [...r.fixed, ...seq].map((st, i) => {
+      const fixed = !MOVEABLE.has(st.state);
+      const t = fixed ? (r.sent_times.get(st.order_id) || {}) : (walked.get(st.order_id) || {});
+      return {
+        order_id: st.order_id,
+        customer_name: st.customer_name,
+        stop_sequence: i + 1,
+        fixed,
+        state: st.state,
+        planned_arrival_min: Number.isFinite(t.arrive) ? t.arrive : null,
+        planned_departure_min: Number.isFinite(t.depart) ? t.depart : null
+      };
+    });
     if (stops.length) {
-      assignments.push({ driver_id: driverId, driver_name: r.driver_name, stops });
+      const start = !r.anchor || r.anchor.kind === 'BARN' ? clockToMin(r.starts_at_barn) : null;
+      assignments.push({ driver_id: driverId, driver_name: r.driver_name, stops,
+        starts_at_barn: start === null ? null : clockFromMinutes(start) });
     }
   }
 

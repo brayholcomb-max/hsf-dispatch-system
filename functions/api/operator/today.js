@@ -34,7 +34,7 @@ import { coalescingDb } from '../../_lib/d1-coalesce.mjs';
 import { evaluatePromiseRisk, dispatchPushes, eventsInBackground } from '../../_lib/operator-events.mjs';
 import { dayMoneyOpen, openMoneyWords } from '../../_lib/day-money.mjs';
 import { oneCardPerCustomer, alsoWords } from '../../_lib/customer-concern.mjs';
-import { dayCard, foldDayCards, planStageLabel } from '../../_lib/day-cycle.mjs';
+import { dayCard, foldDayCards, planStageLabel, nextDeliveryDay } from '../../_lib/day-cycle.mjs';
 import { storedStaffing } from '../../_lib/staffing-refresh.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
@@ -770,7 +770,8 @@ export const onRequestGet = handler(async (context) => {
     today: bizToday, viewer: identity, obligations, messagesDue, unfinished: openStops, viewDate: date,
     todayRoutes: date === bizToday ? routes : null,
     phones: { date: satDate, rows: rows === undefined ? null : rows }, currentGeneration: gen,
-    nextDay: satDate >= bizToday ? satDate : null,
+    /* Strictly after today (owner cycle defect 4): a closed Saturday gives way to the next one. */
+    nextDay: nextDeliveryDay(satDate, bizToday),
     focus: /^\d{4}-\d{2}-\d{2}$/.test(String(url.searchParams.get('focus') || '')) ? url.searchParams.get('focus') : null
   })));
 

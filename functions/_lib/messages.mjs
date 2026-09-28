@@ -110,7 +110,7 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
                 s.planned_arrival_min AS now_planned_arrival_min,
                 s.planned_departure_min AS now_planned_departure_min,
                 o.time_commitment AS now_commitment,
-                s.status AS now_stop_status,
+                s.status AS now_stop_status, o.order_status AS now_order_status,
                 r.route_date AS now_delivery_date, r.driver_id AS now_driver_id,
                 r.version AS now_route_version, r.status AS now_route_status,
                 d.display_name AS now_driver_name
@@ -301,7 +301,8 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       { driver_id: m.now_driver_id, driver_first_name: nowFirst,
         delivery_date: m.now_delivery_date,
         planned_arrival_min: m.now_planned_arrival_min,
-        commitment: m.now_commitment, stop_status: m.now_stop_status }
+        commitment: m.now_commitment, stop_status: m.now_stop_status,
+        order_status: m.now_order_status }
     );
     if (!changes.length) continue;
 

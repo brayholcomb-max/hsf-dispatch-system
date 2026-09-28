@@ -127,6 +127,19 @@ console.log('\n== the texted window is the promise the day is measured against =
   eq('    and a replan inside it is not a material change', materialChanges(
     { driver_id: 'd', delivery_date: 'D', range_start_min: H(8), range_end_min: H(14), commitment: null },
     { driver_id: 'd', delivery_date: 'D', planned_arrival_min: H(12, 5), commitment: null }).length, 0);
+  /* OWNER CYCLE DEFECT 2: an unknown time is unknown, never midnight; a delivery that happened
+     is owed no update. */
+  const sentRange = { driver_id: 'd', delivery_date: 'D', range_start_min: H(9, 5), range_end_min: H(10, 35), commitment: null };
+  for (const unknown of [null, undefined, '']) {
+    eq('    an erased or missing planned arrival (' + JSON.stringify(unknown) + ') is not "now 12:00 AM"', materialChanges(sentRange,
+      { driver_id: 'd', delivery_date: 'D', planned_arrival_min: unknown, commitment: null }).map((c) => c.what).join(), '');
+  }
+  eq('    a real move outside the texted window still is one', materialChanges(sentRange,
+    { driver_id: 'd', delivery_date: 'D', planned_arrival_min: H(12), commitment: null }).map((c) => c.what).join(), 'OUTSIDE_SENT_RANGE');
+  for (const done of [{ stop_status: 'COMPLETE' }, { stop_status: 'delivered' }, { order_status: 'COMPLETED' }]) {
+    eq('    a delivered order (' + JSON.stringify(done) + ') is owed no "your delivery changed" text', materialChanges(sentRange,
+      { driver_id: 'd2', delivery_date: 'D', planned_arrival_min: H(15), commitment: 'x', ...done }).length, 0);
+  }
   const past = dayBeforePromiseSlack(stop, H(14, 25), told);
   eq('15. a forecast past the texted window is a miss', rawLevel(past.slack), 'MISS');
   const draft = customerUpdateDraft({ customerName: 'Pat Doe', forecastArrivalMin: H(14, 25), minutesOver: 25 });

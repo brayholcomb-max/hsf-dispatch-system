@@ -344,6 +344,12 @@ export async function deriveObligations(db, { date = null } = {}) {
               AND NOT EXISTS (SELECT 1 FROM plan_commits c
                                WHERE c.delivery_date = a.delivery_date AND c.status = 'COMMITTED'
                                  AND c.created_at > COALESCE(a.finished_at, a.started_at))
+              /* A DAY LYLE HAS CLOSED IS OVER (owner cycle defect 3): its routes will never be
+                 re-sent, so a repair held for it is not work, and the card an open one raised is
+                 closed below with the rest. */
+              AND NOT EXISTS (SELECT 1 FROM operator_obligations z
+                               WHERE z.type = 'DAY_REVIEW' AND z.entity_type = 'delivery_date'
+                                 AND z.entity_id = a.delivery_date AND z.completed_at IS NOT NULL)
               AND a.delivery_date >= ?`).bind(today).all().catch(() => ({ results: [] }))),
     openRepairs: quiet(db.prepare(
           `SELECT entity_id FROM operator_obligations
