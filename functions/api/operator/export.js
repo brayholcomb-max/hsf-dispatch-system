@@ -66,6 +66,12 @@ const ENTITIES = {
   communication_events: 'SELECT * FROM communication_events ORDER BY occurred_at',
   reorder_opportunities: 'SELECT * FROM reorder_opportunities ORDER BY created_at',
   contact_consent_events: 'SELECT * FROM contact_consent_events ORDER BY occurred_at',
+  /* LEGACY LINKAGE 1 (0082): last season's paid history as evidence. Exported with rows like
+     orders (identities carry a name and a phone, as orders do), so an audit never reads a
+     confident zero from a table the export did not know. */
+  customer_identities: 'SELECT * FROM customer_identities ORDER BY created_at, id',
+  purchase_evidence_links: 'SELECT * FROM purchase_evidence_links ORDER BY created_at, id',
+  legacy_ledger_rows: 'SELECT * FROM legacy_ledger_rows ORDER BY created_at, id',
   routes: 'SELECT * FROM routes ORDER BY route_date',
   route_stops: 'SELECT * FROM route_stops ORDER BY route_id, stop_sequence',
   completion_events: 'SELECT * FROM completion_events ORDER BY server_received_at',

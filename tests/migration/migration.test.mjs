@@ -297,6 +297,33 @@ console.log('\n== path C: a 5.0H.10 production-shaped upgrade ==');
     beforeNames);
 }
 
+/* ================== C. 0082 ON TOP OF 0081 (LEGACY LINKAGE 1) ================== */
+console.log('\n== 0082 applies cleanly on top of 0081, and touches no existing row ==');
+{
+  const L = join(WORK, 'll1.db');
+  const upTo81 = MIGRATIONS.filter((f) => Number(f.slice(0, 4)) <= 81);
+  eq('the database is taken to 0081 first', upTo81[upTo81.length - 1], '0081_availability_end_basis.sql');
+  for (const f of upTo81) apply(L, f);
+  /* A representative production-shaped row in every table the import must never touch. */
+  sql(L, `INSERT INTO orders (id, canonical_key, customer_name, phone, address, package, service, amount_due_cents, order_status, created_at, updated_at)
+          VALUES ('ord_ll1', 'k_ll1', 'ZZ Mig Person', '(555) 010-0199', '1 Invented Way', 'JUNIOR', 'STACKED', 29500, 'COMPLETED', '2025-10-01', '2025-10-01')`);
+  sql(L, `INSERT INTO revenue_entries (id, occurred_date, amount_cents, received_cents, status, source_type, order_id, created_at, updated_at, tip_cents)
+          VALUES ('rev_ll1', '2025-10-04', 29500, 29500, 'RECEIVED', 'MANUAL', 'ord_ll1', '2025-10-04', '2025-10-04', 500)`);
+  sql(L, `INSERT INTO contact_consent_events (id, phone_key, scope, action, method, recorded_by, occurred_at, recorded_at)
+          VALUES ('cce_ll1', '5550100199', 'MARKETING_TEXT', 'OPT_OUT', 'ZZ', 'ZZ', '2025-10-05', '2025-10-05')`);
+  const snap = () => ['orders', 'revenue_entries', 'contact_consent_events', 'reorder_opportunities', 'communication_events', 'audit_log']
+    .map((t) => t + '=' + sql(L, 'SELECT COUNT(*) FROM ' + t)).join(' ') + ' ' + sql(L, 'SELECT SUM(amount_cents), SUM(received_cents), SUM(tip_cents) FROM revenue_entries');
+  const before = snap();
+  let err = null; try { apply(L, '0082_legacy_linkage.sql'); } catch (e) { err = String(e.message).slice(0, 300); }
+  ok('0082 applies to a 0081 database', err === null, err);
+  eq('it creates the three tables', sql(L, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('legacy_ledger_rows','customer_identities','purchase_evidence_links')"), '3');
+  eq('and changes no existing row', snap(), before);
+  let again = null; try { apply(L, '0082_legacy_linkage.sql'); } catch (e) { again = String(e.message).slice(0, 300); }
+  ok('re-running 0082 is harmless', again === null, again);
+  ok('one identity per phone is enforced', sqlFails(L, `INSERT INTO customer_identities (id, phone_key, name_source, surname_missing, evidence_keys, decisions_sha256, decided_by, decided_at, import_batch, provenance, created_at, updated_at)
+      VALUES ('cid_a', '5550100199', 'NONE', 1, '[]', 's', 'BRAY', 't', 'b', '{}', 't', 't'), ('cid_b', '5550100199', 'NONE', 1, '[]', 's', 'BRAY', 't', 'b', '{}', 't', 't')`) !== null);
+}
+
 rmSync(WORK, { recursive: true, force: true });
 console.log('\n---------------------------------------------');
 console.log('PASSED ' + passes + '   FAILED ' + failures);
