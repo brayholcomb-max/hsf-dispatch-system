@@ -22,6 +22,22 @@ import { startRefusal, workStateFor } from '../../_lib/work-state.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import { plausibleClientTime, routeFirstApprovedAt } from '../../_lib/client-time.mjs';
 
+/* ONE DEPARTURE, ONE RECORD OF IT (rc-os1-1 round 1). Two POSTs of the same queued departure (the
+   phone's reconnect sync and a flush racing it) both read "no departure yet" before either wrote.
+   The route_departures row was already idempotent; its audit was not, so the owner's record said
+   the truck left twice. Every departure audit is written only while this route has none, checked
+   inside the same atomic batch, so the second request adds nothing. */
+const DEPARTURE_ACTIONS = ['ROUTE_DEPARTED', 'ROUTE_DEPARTED_WITH_OUTSTANDING'];
+function departureAudit(db, { actorId, action, routeId, after }) {
+  return db.prepare(
+    `INSERT INTO audit_log
+       (id, actor_type, actor_id, action, entity_type, entity_id, before_json, after_json, created_at)
+     SELECT ?, 'DRIVER', ?, ?, 'route', ?, NULL, ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM audit_log WHERE entity_type = 'route' AND entity_id = ?
+                          AND action IN (${DEPARTURE_ACTIONS.map(() => '?').join(', ')}))`
+  ).bind(newId('aud'), actorId, action, routeId, JSON.stringify(after), nowIso(), routeId, ...DEPARTURE_ACTIONS);
+}
+
 const today = () => businessToday();
 
 export const onRequestGet = handler(async (context) => {
@@ -185,18 +201,12 @@ export const onRequestPost = handler(async (context) => {
       : null;
     const departedTs = clientAt || receipt;
     const lateSync = clientAt && (Date.parse(receipt) - Date.parse(clientAt)) > 2 * 60 * 1000
-      ? auditStatement(db, {
-          actorType: 'DRIVER', actorId: who.driverId, action: 'ROUTE_DEPARTED_LATE_SYNC',
-          entityType: 'route', entityId: routeId,
-          after: { departed_at: clientAt, received_at: receipt }
-        })
+      ? departureAudit(db, { actorId: who.driverId, action: 'ROUTE_DEPARTED_LATE_SYNC', routeId,
+          after: { departed_at: clientAt, received_at: receipt } })
       : null;
     const clientRejected = body.client_departed_at && !clientAt
-      ? auditStatement(db, {
-          actorType: 'DRIVER', actorId: who.driverId, action: 'ROUTE_DEPARTED_CLIENT_TIME_REFUSED',
-          entityType: 'route', entityId: routeId,
-          after: { claimed: String(body.client_departed_at).slice(0, 40), used: receipt }
-        })
+      ? departureAudit(db, { actorId: who.driverId, action: 'ROUTE_DEPARTED_CLIENT_TIME_REFUSED', routeId,
+          after: { claimed: String(body.client_departed_at).slice(0, 40), used: receipt } })
       : null;
     const timeAudits = [lateSync, clientRejected].filter(Boolean);
 
@@ -225,9 +235,11 @@ export const onRequestPost = handler(async (context) => {
              updated_at = excluded.updated_at`
         ).bind(newId('dep'), routeId, who.driverId, route.route_date || date, ts,
           outstanding, body.write_key || null, receipt, receipt),
-        auditStatement(db, {
-          actorType: 'DRIVER', actorId: who.driverId, action: 'ROUTE_DEPARTED_WITH_OUTSTANDING',
-          entityType: 'route', entityId: routeId,
+        /* The time notes first: they are guarded by the departure audit, so they must be
+           written before this batch writes it. */
+        ...timeAudits,
+        departureAudit(db, {
+          actorId: who.driverId, action: 'ROUTE_DEPARTED_WITH_OUTSTANDING', routeId,
           after: {
             departed_at: ts,
             outstanding: state.missing.map((m) => m.key),
@@ -236,8 +248,7 @@ export const onRequestPost = handler(async (context) => {
             system_outstanding: state.missing.filter((m) => systemKeys.has(m.key)).map((m) => m.key),
             problems: state.problems.map((p) => ({ key: p.key, note: p.note || null }))
           }
-        }),
-        ...timeAudits
+        })
       ]);
       const after = await db.prepare(
         `SELECT departed_at FROM route_departures WHERE route_id = ?`).bind(routeId).first();
@@ -262,11 +273,8 @@ export const onRequestPost = handler(async (context) => {
            blocked_reason = NULL, updated_at = excluded.updated_at`
       ).bind(newId('dep'), routeId, who.driverId, route.route_date || date, ts,
         body.write_key || null, receipt, receipt),
-      auditStatement(db, {
-        actorType: 'DRIVER', actorId: who.driverId, action: 'ROUTE_DEPARTED',
-        entityType: 'route', entityId: routeId, after: { departed_at: ts }
-      }),
-      ...timeAudits
+      ...timeAudits,
+      departureAudit(db, { actorId: who.driverId, action: 'ROUTE_DEPARTED', routeId, after: { departed_at: ts } })
     ]);
 
     const after = await db.prepare(

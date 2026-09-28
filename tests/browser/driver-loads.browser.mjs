@@ -172,8 +172,8 @@ try {
   await chrome.goto(API + '/');
   await wait(2500);
   await chrome.eval(`(function(){
-    if (window.HSF && HSF.shared && HSF.shared.sync) HSF.shared.sync({ manual: true });
-    return 1; })()`);
+    if (!(window.HSF && HSF.shared && HSF.shared.sync)) return 1;
+    return Promise.resolve(HSF.shared.sync({ manual: true })).then(function(){ return HSF.shared.flushBarnOutboxes && HSF.shared.flushBarnOutboxes(); }).then(function(){ return 1; }); })()`);
   await wait(3500);
 
   const loaded = JSON.parse(await chrome.eval(`(function(){

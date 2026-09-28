@@ -72,11 +72,11 @@ console.log('\n== the floor is the first approval that carried the route ==');
   eq('the old floor refused the 7:30 tap', plausibleClientTime(TAP, new Date().toISOString(), { notBefore: REAPPROVED }), null);
 }
 
-const depart = async (drv, routeId, body) => {
+const depart = async (drv, routeId, body, dbUsed = db) => {
   const request = new Request('https://hsf.test/api/driver/readiness', { method: 'POST',
     headers: { Authorization: 'Bearer ' + TOKENS[drv], 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'DEPART', route_id: routeId, date: DAY, ...body }) });
-  const res = await onRequestPost({ request, env: { HSF_DB: db }, params: {}, waitUntil: () => {} });
+  const res = await onRequestPost({ request, env: { HSF_DB: dbUsed }, params: {}, waitUntil: () => {} });
   return { status: res.status, data: await res.json().catch(() => null) };
 };
 const audits = (routeId) => raw.prepare(`SELECT action FROM audit_log WHERE entity_id = ?`).all(routeId).map((r) => r.action);
@@ -98,6 +98,31 @@ console.log('\n== a tap before the route ever existed is still refused ==');
   ok('  at the receipt, not a 7:30 from before her route was first sent',
     res.data && res.data.departed_at !== TAP && Date.parse(res.data.departed_at) >= Date.now() - 60000, res.data && res.data.departed_at);
   ok('  and the refused claim is audited', audits('r_nova').includes('ROUTE_DEPARTED_CLIENT_TIME_REFUSED'), audits('r_nova'));
+}
+
+console.log('\n== two POSTs of one queued departure, racing: one departure, one record (rc-os1-1 R1) ==');
+{
+  driver('d_race', 'ZZ Race Tolliver');
+  route('r_race', 'd_race', FIRST);
+  commit('c_race', FIRST, ['r_race']);
+  const body = { leaving_anyway: true, client_departed_at: TAP, write_key: 'dep_r_race_' + DAY };
+  /* A write that takes a moment, as a real database round-trip does, so the second request reads
+     "no departure yet" while the first is still writing (in memory both finish instantly). */
+  const slowWrites = Object.create(db);
+  slowWrites.batch = async (stmts) => { await new Promise((r) => setTimeout(r, 25)); return db.batch(stmts); };
+  const [a, b] = await Promise.all([depart('d_race', 'r_race', body, slowWrites),
+    depart('d_race', 'r_race', body, slowWrites)]);
+  ok('both requests are answered as departed', a.status === 200 && b.status === 200 &&
+    a.data.departed === true && b.data.departed === true, [a, b]);
+  eq('  with the same tap time', [a.data.departed_at, b.data.departed_at], [TAP, TAP]);
+  eq('one departure row', raw.prepare(`SELECT COUNT(*) AS n FROM route_departures WHERE route_id = 'r_race'`).get().n, 1);
+  const acts = audits('r_race');
+  eq('exactly one departure audit row',
+    acts.filter((x) => x === 'ROUTE_DEPARTED' || x === 'ROUTE_DEPARTED_WITH_OUTSTANDING').length, 1);
+  eq('  and one late-sync note, not two', acts.filter((x) => x === 'ROUTE_DEPARTED_LATE_SYNC').length, 1);
+  const again = await depart('d_race', 'r_race', body);
+  eq('a third, later POST adds nothing', audits('r_race').length, acts.length);
+  ok('  and still answers departed at the tap', again.data && again.data.departed_at === TAP, again.data);
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);

@@ -116,7 +116,7 @@ try {
     return 1; })()`);
   await chrome.goto(API + '/');
   await wait(2500);
-  await chrome.eval(`(function(){ if (window.HSF && HSF.shared && HSF.shared.sync) HSF.shared.sync({ manual: true }); return 1; })()`);
+  await chrome.eval(`(function(){ if (!(window.HSF && HSF.shared && HSF.shared.sync)) return 1; return Promise.resolve(HSF.shared.sync({ manual: true })).then(function(){ return HSF.shared.flushBarnOutboxes && HSF.shared.flushBarnOutboxes(); }).then(function(){ return 1; }); })()`);
   await wait(3500);
   await chrome.eval(`(function(){ window.location.hash = '#/readiness'; window.HSFApp.render(); return 1; })()`);
   await wait(3000);
@@ -177,8 +177,9 @@ try {
 
   /* ---- SIGNAL AGAIN ---- */
   await network(true);
-  await chrome.eval(`(function(){ if (HSF.shared.flushDepartures) HSF.shared.flushDepartures();
-    else HSF.shared.sync({ manual: false }); return 1; })()`);
+  await chrome.eval(`(function(){ return Promise.resolve(HSF.shared.flushDepartures ? HSF.shared.flushDepartures()
+    : HSF.shared.sync({ manual: false })).then(function(){ return HSF.shared.flushBarnOutboxes && HSF.shared.flushBarnOutboxes(); })
+    .then(function(){ return 1; }); })()`);
   await wait(4000);
   const after = await api('/api/driver/readiness?date=' + date, { token: driverToken });
   eq('on reconnect the departure is recorded', after.data.departed, true);
@@ -193,7 +194,7 @@ try {
   eq('the phone queue is empty once the server has it', queueAfter.length, 0);
 
   /* ---- AND A SECOND SYNC CHANGES NOTHING ---- */
-  await chrome.eval(`(function(){ HSF.shared.sync({ manual: true }); return 1; })()`);
+  await chrome.eval(`(function(){ return Promise.resolve(HSF.shared.sync({ manual: true })).then(function(){ return HSF.shared.flushBarnOutboxes && HSF.shared.flushBarnOutboxes(); }).then(function(){ return 1; }); })()`);
   await wait(3500);
   const again = await api('/api/driver/readiness?date=' + date, { token: driverToken });
   eq('a second sync does not move the time', again.data.departed_at, deviceTime);
@@ -245,7 +246,7 @@ try {
     return 1; })()`);
   await chrome.goto(API + '/');
   await wait(2500);
-  await chrome.eval(`(function(){ if (window.HSF && HSF.shared && HSF.shared.sync) HSF.shared.sync({ manual: true }); return 1; })()`);
+  await chrome.eval(`(function(){ if (!(window.HSF && HSF.shared && HSF.shared.sync)) return 1; return Promise.resolve(HSF.shared.sync({ manual: true })).then(function(){ return HSF.shared.flushBarnOutboxes && HSF.shared.flushBarnOutboxes(); }).then(function(){ return 1; }); })()`);
   await wait(3500);
   await chrome.eval(`(function(){ window.location.hash = '#/readiness'; window.HSFApp.render(); return 1; })()`);
   await wait(3000);
@@ -275,7 +276,7 @@ try {
 
   /* ---- SIGNAL: the ordinary sync, nothing tapped ---- */
   await network(true);
-  await chrome.eval(`(function(){ HSF.shared.sync({ manual: false }); return 1; })()`);
+  await chrome.eval(`(function(){ return Promise.resolve(HSF.shared.sync({ manual: false })).then(function(){ return HSF.shared.flushBarnOutboxes && HSF.shared.flushBarnOutboxes(); }).then(function(){ return 1; }); })()`);
   await wait(6000);
   const after2 = await api('/api/driver/readiness?date=' + date2, { token: token2 });
   eq('B1: on reconnect the departure is recorded', after2.data.departed, true);
