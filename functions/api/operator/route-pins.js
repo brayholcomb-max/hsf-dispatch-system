@@ -47,6 +47,7 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { dayWorld } from '../../_lib/day-inputs.mjs';
+import { committedPlan } from '../../_lib/committed-plan.mjs';
 import { recommendPlan } from '../../_lib/optimizer/adapter.mjs';
 import { loadRoutePins, planWithPins, changeBetween,
          PIN_FIRST, PIN_DRIVER, PIN_SEQUENCE, PIN_KINDS, PIN_REASONS } from '../../_lib/route-pins.mjs';
@@ -201,7 +202,17 @@ async function postPins(context) {
     return decide(without(all).concat(back), all);
   }
 
-  const here = holderIn(currentPlan, orderId);
+  /* THE ROUTE LYLE IS LOOKING AT (IN-9 follow-up). On a sent day that is the route that was sent — the
+     one on the drivers' phones — not a fresh plan of the day, which can differ (his earlier arrangement,
+     a repair he sent). A MOVE resolved against a fresh plan recorded the fresh plan's order for every
+     other stop, and the repair then rewrote the sent route to it. So on a sent day "where it is now"
+     and "straight after that stop" are read from the sent route; before sending, from the plan. */
+  const sentPlan = await committedPlan(db, date).catch(() => null);
+  const lookingAt = sentPlan
+    ? { assignments: (sentPlan.assignments || []).map((a) => ({ driver_id: a.driver_id, driver_name: a.driver_name,
+        stops: (a.stops || []).filter((st) => String(st.status || '').toUpperCase() !== 'CANCELED') })) }
+    : currentPlan;
+  const here = holderIn(lookingAt, orderId);
 
   /* ---- this delivery with that driver ---- */
   if (action === 'ASSIGN') {
@@ -227,8 +238,8 @@ async function postPins(context) {
 
   /* ---- put it straight after that stop ---- */
   const moveTo = (driverId, afterId) => {
-    const target = holderIn(currentPlan, afterId || '__none__');
-    const list = ((currentPlan.assignments || []).find((a) => a.driver_id === driverId) || { stops: [] })
+    const target = holderIn(lookingAt, afterId || '__none__');
+    const list = ((lookingAt.assignments || []).find((a) => a.driver_id === driverId) || { stops: [] })
       .stops.map((st) => st.order_id).filter((id) => id !== orderId);
     if (afterId && !list.includes(afterId)) return { error: true, target };
     const at = afterId ? list.indexOf(afterId) + 1 : 0;

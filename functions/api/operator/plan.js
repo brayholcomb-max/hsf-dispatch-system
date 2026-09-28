@@ -35,7 +35,7 @@ import { computeInputHash, preflight, buildCommit, assignmentsFingerprint, eligi
 import { issuePlanArtifact, verifyPlanSubmission, consumeArtifactStatement,
          casStatement, currentRevision, currentDateRevision, retentionStatements, PLAN_REFUSALS }
   from '../../_lib/plan-authority.mjs';
-import { loadRoutePins, pinsForOrders, planWithPins } from '../../_lib/route-pins.mjs';
+import { loadRoutePins, pinsForOrders, planWithPins, pinsNotKept, pinNotKeptWords } from '../../_lib/route-pins.mjs';
 import { measureUnmeasured } from '../../_lib/distance-on-arrival.mjs';
 
 
@@ -607,8 +607,27 @@ export const onRequestGet = handler(async (context) => {
         /* WOOD STILL AT THE BARN GOES AFTER WOOD ON THE TRUCK (P2R). Applied here,
            where every repair is built, so what Lyle approves and what applies on
            its own are the same plan. See respectBarnWood. */
-        repaired.assignments = respectBarnWood(repaired.assignments,
-          await barnWoodConstraints(db, date).catch(() => []));
+        const woodRules = await barnWoodConstraints(db, date).catch(() => []);
+        repaired.assignments = respectBarnWood(repaired.assignments, woodRules);
+        /* LYLE'S PINS, ON EXACTLY WHAT WILL BE REVIEWED AND SENT (IN-9). Each engine keeps and reports
+           them; wood still at the barn is ordered after wood aboard just above, which can move a pinned
+           stop, so the final assignments are checked again by the same checker. Anything not kept is
+           named in the summary, and the automatic path turns it into PIN_NOT_KEPT for Lyle. */
+        {
+          const onDay = new Set(repaired.assignments.flatMap((a) => (a.stops || []).map((st) => String(st.order_id))));
+          for (const u of (repaired.summary.unplaced || repaired.summary.refused || [])) onDay.add(String(u.order_id));
+          const livePins = pinsForOrders(await loadRoutePins(db, date), [...onDay]);
+          const reported = new Map(((repaired.summary.pins_not_kept) || []).map((p) => [String(p.order_id), p]));
+          const drivingIds = repaired.available_drivers ? new Set(repaired.available_drivers.map(String)) : null;
+          const names = new Map();
+          for (const a of repaired.assignments) for (const st of a.stops || []) names.set(String(st.order_id), st.customer_name || null);
+          repaired.summary.pins_not_kept = livePins.length
+            ? pinsNotKept({ assignments: repaired.assignments }, livePins, { drivingIds }).map((p) =>
+                reported.get(String(p.order_id)) || { ...p, customer_name: names.get(String(p.order_id)) || null,
+                  what: pinNotKeptWords(p, { customer: names.get(String(p.order_id)),
+                    because: woodRules.length ? 'wood still at the barn has to come after the wood already on the truck' : null }) })
+            : [];
+        }
         const eligible = await eligibleOrderIds(db, date);
         /* THE TIMES TRAVEL WITH THE REPAIR (owner cycle defect 1). Approval freezes the planned
            arrival and departure from this artifact, never from the request, and this artifact carried
