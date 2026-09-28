@@ -383,11 +383,17 @@ export async function rollingRepair(db, env, date, {
     const out = first ? legMinutes(0, indexOfOrder.get(first.order_id)) : null;
     return Number.isFinite(firstAt) && Number.isFinite(out) ? firstAt - out : null;
   };
+  /* A DAY IS UNDER WAY WHEN SOMEBODY IS OUT, whatever the calendar says: a driver anchored at or
+     between customers is on the road now, so "now" is real for the whole day. Only a day where
+     everybody is still at the barn (or unknown) and the date is not today is timed purely from
+     what was sent. */
+  const underway = liveToday || [...routes.values()].some((r) =>
+    r.anchor && r.anchor.kind !== 'BARN' && r.anchor.kind !== 'UNKNOWN');
   const startOf = new Map();
   for (const [driverId, r] of routes) {
     const atBarn = !r.anchor || r.anchor.kind === 'BARN';
     const planned = atBarn ? sentBarnDeparture(r) : null;
-    startOf.set(driverId, liveToday
+    startOf.set(driverId, underway
       ? (atBarn && planned !== null ? Math.max(nowMins, planned) : nowMins)
       : planned);
   }
