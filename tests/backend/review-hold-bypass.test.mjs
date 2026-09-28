@@ -14,6 +14,8 @@
  *      owner said must wait for REVIEW REPAIR changed on the driver's phone with nobody looking.
  *   4. It must now wait: NEEDS_APPROVAL with REVIEW_HELD (or NO_CHANGE), the route version and stop
  *      order untouched, and one repair card on TODAY for the day.
+ *   2b. A later automatic run that changes nothing (NO_CHANGE) does not close the held card: exactly
+ *      one card, naming the held change, while the hold is in force (one resolution state).
  *   5. Again after the 30 s coalescing window: still held.
  *   6. Lyle sends the repair the way the REVIEW REPAIR screen does (GET ?replan=1, POST APPROVE_ALL
  *      as REPAIR). The route is what he reviewed, and a later automatic run is no longer held.
@@ -144,6 +146,30 @@ console.log('   held review: DRIVER_HOURS_CHANGED ' + (heldRun && heldRun.verdic
   JSON.stringify(heldRun ? reasonsOf(heldRun).map((r) => r.kind) : null));
 const r1 = await routeNow();
 eq('  the driver\'s route is untouched', [r1.version, r1.order], [r0.version, r0.order]);
+
+/* ---- 2b. a later automatic run that changes nothing does not close the held card ----
+   The driver arrives at his FIRST stop an hour behind plan: a material deviation, so events.js starts
+   DRIVER_DEVIATION, and with nothing to insert and nothing to reorder it settles NO_CHANGE. That run
+   is now the day's newest attempt. The card used to follow the newest attempt, so it vanished while
+   reviewHeldOpen still blocked every automatic apply: two answers to one question. */
+const repairCards = async () => (((await call('/api/operator/today?date=' + DAY)).data || {}).needs_you || [])
+  .filter((n) => n.obligation_type === 'ROUTE_REPAIR_NEEDS_APPROVAL' && n.entity_id === DAY);
+eq('the held hours review is one live card', (await repairCards()).length, 1);
+seen = await seenIds();
+const firstStop = r0.stops[0];
+const evFirst = await arrive(firstStop, Number(firstStop.planned_arrival_min) + 60);
+ok('the driver reaches his first stop an hour behind plan', evFirst.status === 200 && evFirst.data && evFirst.data.accepted === 1, evFirst.data);
+const quietRun = await settledAfter('DRIVER_DEVIATION', seen);
+eq('  the automatic repair runs and changes nothing (NO_CHANGE)', quietRun && quietRun.verdict, 'NO_CHANGE');
+const newest = (await attemptsFor()).filter((x) => x.verdict !== 'COALESCED').sort((a, b) => a.started_at < b.started_at ? -1 : 1).pop();
+eq('  and it is now the day\'s newest attempt', newest && newest.id, quietRun && quietRun.id);
+const stillHeld = await repairCards();
+eq('the held REVIEW REPAIR is still exactly one live card', stillHeld.length, 1);
+ok('  naming the held change (the hours), not the run that changed nothing',
+   !!stillHeld[0] && /a driver\u2019s hours changed/.test(stillHeld[0].detail || ''), stillHeld[0] && stillHeld[0].detail);
+ok('  and the hold agrees (reviewHeldOpen names the same review)',
+   !!DB && ((await reviewHeldOpen(sqliteD1, DAY)) || {}).trigger_kind === 'DRIVER_HOURS_CHANGED');
+await pause(31000);   // past the coalescing window, so the next arrival is its own run
 
 /* ---- 3. the automatic path: a material deviation, through /api/driver/events ---- */
 const lastStop = r0.stops.find((s) => s.order_id === last);

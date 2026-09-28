@@ -5,6 +5,9 @@
  * will never be sent again: the held repair is not work, a card it raised closes, and no later
  * derivation raises it again.
  *
+ * And the one resolution state: while a review is held (reviewHeldOpen), a later automatic run that
+ * settled NO_CHANGE does not close its card; sending the day does.
+ *
  * Memory tier: the real schema and the real deriveObligations.
  *
  *   node tests/backend/closed-day-obligations.test.mjs     (pure: no server)
@@ -39,6 +42,25 @@ eq('after DAY CLOSED the held repair card for that day is closed', openCards(DAY
 eq('  and another day\'s held repair is untouched', openCards(OTHER), 1);
 for (let d = 0; d < 3; d++) await deriveObligations(db, { date: DAY });
 eq('  and re-deriving never raises it again', openCards(DAY), 0);
+
+/* ONE RESOLUTION STATE: while a review is held, a later automatic run that changed nothing does not
+   close its card; only a send (or closing the day) does. */
+{
+  const DAY3 = '2031-05-31';
+  ins(raw, 'repair_attempts', { id: 'rpa_hours', delivery_date: DAY3, trigger_kind: 'DRIVER_HOURS_CHANGED', verdict: 'NEEDS_APPROVAL',
+    reasons_json: '[]', started_at: '2031-05-17T02:00:00.000Z', finished_at: '2031-05-17T02:00:01.000Z' });
+  ins(raw, 'repair_attempts', { id: 'rpa_quiet', delivery_date: DAY3, trigger_kind: 'DRIVER_DEVIATION', verdict: 'NO_CHANGE',
+    reasons_json: '[]', started_at: '2031-05-17T03:00:00.000Z', finished_at: '2031-05-17T03:00:01.000Z' });
+  await deriveObligations(db, { date: DAY });
+  eq('a held hours review stays one live card after a later NO_CHANGE run', openCards(DAY3), 1);
+  const detail = raw.prepare(`SELECT detail FROM operator_obligations WHERE type = 'ROUTE_REPAIR_NEEDS_APPROVAL'
+    AND entity_id = ? AND completed_at IS NULL`).get(DAY3);
+  ok('  and it names the held change', /a driver\u2019s hours changed/.test((detail && detail.detail) || ''), detail);
+  ins(raw, 'plan_commits', { id: 'pc_send3', delivery_date: DAY3, plan_id: 'p', input_hash: 'h', idempotency_key: 'k3',
+    status: 'COMMITTED', created_at: '2031-05-17T04:00:00.000Z' });
+  await deriveObligations(db, { date: DAY });
+  eq('Lyle sends the day: the card closes', openCards(DAY3), 0);
+}
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);
 process.exit(failures ? 1 : 0);
