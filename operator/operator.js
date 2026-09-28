@@ -9107,6 +9107,11 @@
       body:
         fieldHtml('r_date', 'Date', today, { type: 'date' }) +
         fieldHtml('r_amount', 'Amount ($)', '', { inputmode: 'decimal' }) +
+        /* SAID UNDER THE AMOUNT IT IS ABOUT (OS1 sheet-geometry). At the end of the form it was the
+           sheet's last thing, and at 200% text with the keyboard up (the action bar then flows after
+           the fields) its four lines plus the bar pushed Notes, the last field, off the top of the
+           sheet when scrolled to the end. */
+        '<p class="sub">A driver\u2019s personal tip is never HSF revenue and does not belong here.</p>' +
         selectHtml('r_received', 'Received?', 'YES', [
           { value: 'YES', label: 'Yes — the money is in' },
           { value: 'NO', label: 'No — still owed' },
@@ -9115,8 +9120,7 @@
         fieldHtml('r_part', 'If partly, how much arrived ($)', '', { inputmode: 'decimal' }) +
         selectHtml('r_method', 'Payment method', '', ['', 'CASH', 'CHECK', 'VENMO', 'ZELLE', 'OTHER']) +
         fieldHtml('r_who', 'Customer or description', '') +
-        fieldHtml('r_note', 'Notes', '', { textarea: true, rows: 2 }) +
-        '<p class="sub">A driver\u2019s personal tip is never HSF revenue and does not belong here.</p>',
+        fieldHtml('r_note', 'Notes', '', { textarea: true, rows: 2 }),
       onSave: function () {
         if (!val('r_amount')) return Promise.reject(new Error('An amount is required.'));
         if (state.online === false) return Promise.reject(new Error('OFFLINE — nothing was saved.'));
