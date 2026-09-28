@@ -83,10 +83,17 @@ const byOrder = (assignments) => {
 
 /* THE DECISION, as a pure function over two plans. Kept pure so every rule the
    owner stated can be tested without a database, and so it exists once. */
-export function classifyRepair({ before, after, refused = [], trigger = null }) {
+export function classifyRepair({ before, after, refused = [], trigger = null, pinsNotKept = [] }) {
   const reasons = [];
   const b = byOrder(before);
   const a = byOrder(after);
+
+  /* A PIN LYLE SET THAT THIS REPAIR CANNOT KEEP (IN-9) is never applied around and never settles as
+     "no change": he is told, by name, on REVIEW REPAIR. First, because it is his own decision. */
+  for (const p of pinsNotKept || []) {
+    reasons.push({ kind: 'PIN_NOT_KEPT', order_id: p.order_id, pin: p.pin || null, driver_id: p.driver_id || null,
+      why: p.why || null, what: p.what || ((p.customer_name || 'A delivery') + ': a pin you set cannot be kept') });
+  }
 
   /* Somebody HSF could not place at all is not a detail to apply around. */
   for (const r of refused || []) {
@@ -260,7 +267,8 @@ export async function considerRepair(db, env, date, { trigger, ref = null, now =
         .map((s) => ({ order_id: s.order_id })) }));
     const after = envelope.plan.assignments || [];
     const refused = (envelope.repair_summary && envelope.repair_summary.refused) || [];
-    const classified = classifyRepair({ before, after, refused, trigger });
+    const pinsMissed = (envelope.repair_summary && envelope.repair_summary.pins_not_kept) || [];
+    const classified = classifyRepair({ before, after, refused, trigger, pinsNotKept: pinsMissed });
     const decision = classified.verdict === 'AUTO_APPLY'
       ? holdForReview(classified, await reviewHeldOpen(db, date, { exceptId: id, now }))
       : classified;

@@ -63,6 +63,9 @@ import { planningCapacityOf } from './trucks.mjs';
 import { serviceMinutesForItems, serviceMinutesFor, defaultAssumptions, clockFromMinutes }
   from './optimizer/adapter.mjs';
 import { businessDate, businessMinutes } from './business-date.mjs';
+import { loadRoutePins, pinsForOrders, pinRules, arrangeByPins, insertionKeepsPins, pinsNotKept,
+         pinNotKeptWords } from './route-pins.mjs';
+import { effectiveWindow } from './effective-window.mjs';
 
 /* Work that a repair may rearrange. Everything else is carried through. */
 const MOVEABLE = new Set(['FUTURE']);
@@ -133,6 +136,9 @@ export async function rollingRepair(db, env, date, {
     routes.set(a.driver_id, {
       driver_id: a.driver_id, driver_name: a.driver_name,
       fixed, remaining,
+      /* The remaining stops as they were SENT: what his sent start is read from, whatever a pin or a
+         withdrawal later does to `remaining` (IN-9). */
+      sent_remaining: remaining.slice(),
       /* When the sent route has him leave the barn, and the times it froze (owner cycle defect 1). */
       leaves_barn: (a.load_segments && a.load_segments[0] && a.load_segments[0].leaves_barn) || null,
       starts_at_barn: a.starts_at_barn || null,
@@ -169,6 +175,37 @@ export async function rollingRepair(db, env, date, {
     /* Their remaining customers come off, and go back into the pot below. */
     r.remaining = [];
     r.withdrawn = true;
+  }
+
+  /* ---- LYLE'S PINS (IN-9) ----
+   *
+   * A pin Lyle set is kept by this repair too; route-pins.mjs is the one reading of what a pin means.
+   * Only moveable (FUTURE) stops are arranged; a pin on a done, started or en-route stop is kept by
+   * definition. A delivery pinned to ANOTHER driver who is out today comes off this driver's remaining
+   * stops and is placed on that driver's route by the insertion below; if it cannot go there, it goes
+   * back exactly where it was and Lyle is told (PIN_NOT_KEPT). Nothing is ever dropped for a pin. */
+  const dayPins = pinsForOrders(await loadRoutePins(db, date), orders.map((o) => o.id));
+  const rules = pinRules(dayPins, { assignments: committed.assignments });
+  const pinTrouble = new Map();          /* order_id -> the physical reason a pin could not be kept */
+  const pulled = new Map();              /* order_id -> { from, index, entry } */
+  const nameOfDriver = new Map((inputs.drivers || []).map((d) => [String(d.id), d.display_name]));
+  if (rules.any) {
+    for (const [driverId, r] of routes) {
+      if (r.withdrawn) continue;
+      for (let i = r.remaining.length - 1; i >= 0; i--) {
+        const st = r.remaining[i];
+        const target = rules.driver.get(String(st.order_id));
+        if (!target || target === String(driverId)) continue;
+        const to = routes.get(target);
+        if (!stillDriving.has(target)) continue;           /* judged at the end: DRIVER_NOT_ON_DAY */
+        if (!to || to.withdrawn) {
+          pinTrouble.set(String(st.order_id), { why: 'NO_ROUTE' });
+          continue;
+        }
+        pulled.set(String(st.order_id), { from: driverId, index: i, entry: st });
+        r.remaining.splice(i, 1);
+      }
+    }
   }
 
   /* ---- WHAT NEEDS PLACING: on the day, not on the route of anybody driving ---- */
@@ -374,11 +411,11 @@ export async function rollingRepair(db, env, date, {
     const left = clockToMin(r.leaves_barn);
     if (left !== null) return left;
     const loadWork = () => assumptions.loadWorkBaseMinutes + assumptions.loadWorkPerJEMinutes *
-      r.remaining.reduce((n, st) => n + jeOf(orderById.get(st.order_id)), 0);
+      r.sent_remaining.reduce((n, st) => n + jeOf(orderById.get(st.order_id)), 0);
     const arrive = clockToMin(r.starts_at_barn);
     if (arrive !== null) return arrive + loadWork();
     /* The first sent arrival, less the drive out to it: still what the route was sent with. */
-    const first = r.remaining[0];
+    const first = r.sent_remaining[0];
     const firstAt = first ? (r.sent_times.get(first.order_id) || {}).arrive : null;
     const out = first ? legMinutes(0, indexOfOrder.get(first.order_id)) : null;
     return Number.isFinite(firstAt) && Number.isFinite(out) ? firstAt - out : null;
@@ -406,6 +443,63 @@ export async function rollingRepair(db, env, date, {
     baseline.set(driverId, walk(r, r.remaining));
   }
 
+  /* ---- LYLE'S ORDER OF A DRIVER'S DAY, AMONG THE STOPS STILL TO COME (IN-9) ----
+   *
+   * His SEQUENCE deliveries take the places his deliveries already hold, in his order, and a FIRST
+   * delivery goes to the front of what is left (route-pins.mjs arrangeByPins, the least movement that
+   * keeps the pin). It is kept unless it has become physically impossible, which is named, never
+   * silently skipped:
+   *   a customer's promise the sent order keeps and Lyle's order would break;
+   *   a hard end (a stated one exactly, an accepted offer with its one tolerance) the sent order keeps;
+   *   wood already aboard: a truck that left with the stops of its current load goes to them before
+   *   any stop whose wood is still at the barn — Lyle's order cannot put a barn trip in front of them. */
+  const hardEndOf = (driverId) => {
+    const av = (inputs.availAll || []).find((x) => x.driver_id === driverId);
+    if (!av) return null;
+    const w = effectiveWindow(av);
+    return w && w.end_is_hard && Number.isFinite(w.end_min) ? w.end_min : null;
+  };
+  const pinReorderBlocked = (r, arranged) => {
+    const cur = r.inv && !r.inv.at_barn ? Number(r.inv.load_index) : 0;
+    if (cur > 0) {
+      let later = false;
+      for (const st of arranged) {
+        const li = Number(st.load_index);
+        if (!Number.isFinite(li)) continue;
+        if (li > cur) later = true;
+        else if (later) return r.driver_name + '’s truck has left with the wood for ' + (st.customer_name || 'a stop') +
+          ', so that order would send him back to the barn first';
+      }
+    }
+    const base = walk(r, r.remaining), next = walk(r, arranged);
+    if (base && next) {
+      if (next.late && !base.late) {
+        return 'it would make ' + next.late.who + ' late (promised ' + next.late.promised + ', about ' + next.late.arrives + ')';
+      }
+      const end = hardEndOf(r.driver_id);
+      if (end !== null && next.finish > end + 1e-6 && !(base.finish > end + 1e-6)) {
+        return r.driver_name + ' has to finish by ' + hhmm(end) + ' and it would run to about ' + hhmm(next.finish);
+      }
+    }
+    return null;
+  };
+  if (rules.any) {
+    for (const [driverId, r] of routes) {
+      if (r.withdrawn || r.remaining.length < 2) continue;
+      const arranged = arrangeByPins(r.remaining, driverId, rules);
+      if (arranged.every((st, i) => st === r.remaining[i])) continue;
+      const because = pinReorderBlocked(r, arranged);
+      if (because) {
+        for (const st of r.remaining) {
+          const id = String(st.order_id);
+          if (rules.rank.has(id) || rules.first.has(id)) pinTrouble.set(id, { because });
+        }
+        continue;
+      }
+      r.remaining = arranged;
+    }
+  }
+
   /* ==========================================================================
      PLACE EACH UNPLACED CUSTOMER AT THE CHEAPEST POSITION THAT SURVIVES
      ========================================================================== */
@@ -413,14 +507,18 @@ export async function rollingRepair(db, env, date, {
   const refusals = [];
   const working = new Map([...routes].map(([k, v]) => [k, v.remaining.slice()]));
 
-  for (const order of unplaced) {
-    const need = jeOf(order);
+  /* A PINNED DELIVERY IS PLACED WHERE ITS PIN SAYS (IN-9), and nothing else is placed in front of
+     Lyle's FIRST delivery or between his SEQUENCE deliveries out of order (insertionKeepsPins). */
+  const pinnedOrder = (id) => rules.driver.has(String(id)) || rules.first.has(String(id)) || rules.rank.has(String(id));
+  const search = (order, need, keepPins) => {
     let best = null;
     const tried = [];
+    let blockedByPin = false;
 
     for (const [driverId, r] of routes) {
       /* Somebody who has gone home takes nothing else. */
       if (r.withdrawn) continue;
+      if (keepPins && rules.driver.has(String(order.id)) && rules.driver.get(String(order.id)) !== String(driverId)) continue;
       const seq = working.get(driverId);
       if (!Number.isFinite(startOf.get(driverId))) {
         tried.push({ driver: r.driver_name, why: 'Nothing sent says when ' + r.driver_name + ' leaves the barn on ' +
@@ -484,6 +582,7 @@ export async function rollingRepair(db, env, date, {
          "next", which is legal only if he is not already driving to somebody —
          and EN_ROUTE work is not in `remaining`, so that is already true. */
       for (let pos = 0; pos <= seq.length; pos++) {
+        if (keepPins && !insertionKeepsPins(seq, pos, order.id, driverId, rules)) { blockedByPin = true; continue; }
         const trial = seq.slice();
         trial.splice(pos, 0, { order_id: order.id, customer_name: order.customer_name,
                                state: 'FUTURE', inserted: true });
@@ -535,6 +634,36 @@ export async function rollingRepair(db, env, date, {
            the walk, the penalty would be charging for it twice. */
         const score = extraMinutes;
         if (!best || score < best.score) best = { ...candidate, score };
+      }
+    }
+    if (!best && blockedByPin) {
+      tried.push({ driver: null, why: 'The only places left would break the order the owner set for that route.' });
+    }
+    return { best, tried };
+  };
+
+  for (const order of unplaced) {
+    const need = jeOf(order);
+    const id = String(order.id);
+    let { best, tried } = search(order, need, true);
+    if (!best && pulled.has(id)) {
+      /* LYLE'S DRIVER CANNOT TAKE IT: it goes back exactly where it was, and he is told why. */
+      const back = pulled.get(id);
+      const why = (tried.find((t) => /promised|finish by|wood|barn/.test(t.why || '')) || tried[0] || {}).why;
+      pinTrouble.set(id, { because: why ? String(why).replace(/\.$/, '') : null });
+      const list = working.get(back.from);
+      list.splice(Math.min(back.index, list.length), 0, back.entry);
+      continue;
+    }
+    if (!best && pinnedOrder(id)) {
+      /* Its own pin cannot be kept anywhere: placed where it fits, and named (PIN_NOT_KEPT). */
+      const loose = search(order, need, false);
+      if (loose.best) {
+        const why = (tried.find((t) => /promised|finish by|wood|barn/.test(t.why || '')) || tried[0] || {}).why;
+        pinTrouble.set(id, { because: why ? String(why).replace(/\.$/, '') : null });
+        best = loose.best;
+      } else {
+        tried = loose.tried;
       }
     }
 
@@ -622,6 +751,21 @@ export async function rollingRepair(db, env, date, {
     return w && protectedStates.includes(w.state);
   });
 
+  /* ---- LYLE'S PINS, CHECKED ON THE PROPOSAL ITSELF (IN-9) ----
+     Not assumed from the steps above: judged on the final assignments, over the stops this repair
+     was allowed to arrange, by the one checker (route-pins.mjs pinsNotKept). Each one it does not keep
+     carries the physical reason when the steps above found one. */
+  const pinsMissed = rules.any
+    ? pinsNotKept({ assignments }, dayPins, { drivingIds: new Set([...stillDriving].map(String)) }).map((p) => {
+        const t = pinTrouble.get(String(p.order_id)) || {};
+        const why = t.why || p.why;
+        const o = orderById.get(p.order_id);
+        return { ...p, why, customer_name: (o && o.customer_name) || null,
+          what: pinNotKeptWords({ ...p, why }, { customer: o && o.customer_name,
+            driverName: p.driver_id ? nameOfDriver.get(String(p.driver_id)) : null, because: t.because || null }) };
+      })
+    : [];
+
   const totalExtra = placements.reduce((n, p) => n + (p.extra_paid_minutes || 0), 0);
   const reloadsAdded = placements.filter((p) => p.needs_reload).length;
 
@@ -649,6 +793,8 @@ export async function rollingRepair(db, env, date, {
       extra_paid_minutes: totalExtra,
       reloads_added: reloadsAdded,
       withdrawn,
+      /* Lyle's pins this proposal does not keep, each with the reason (IN-9). Empty when all are kept. */
+      pins_not_kept: pinsMissed,
       sendable: protectedMoved.length === 0 && placements.length > 0,
       /* Times are computed from real anchors and real road data, so they are
          not the estimates the barn-start repair had to label. When the road
