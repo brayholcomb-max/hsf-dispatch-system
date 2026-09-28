@@ -16,7 +16,8 @@
  *     final; the entry stays queued, the checklist goes up, and the retry records it at the tap
  *   a genuine refusal (nothing ticked) is still final for the phone: refused, and kept with the
  *     tap time for a LEAVE ANYWAY, never replayed on its own
- *   sync() awaits the ordered flush rather than firing the outboxes side by side
+ *   sync() awaits the ordered flush rather than firing the outboxes side by side, and two concurrent
+ *     sync() calls on reconnect still record exactly one departure
  *
  *   npx wrangler pages dev --port 8788
  *   node tests/backend/offline-departure-order.test.mjs
@@ -79,12 +80,13 @@ const mk = async (label) => {
     driver_id: d.data.driver_id } });
   return { driverId: d.data.driver_id, token: d.data.device_token };
 };
-const A = await mk('A'), B = await mk('B'), C = await mk('C');
+const A = await mk('A'), B = await mk('B'), C = await mk('C'), D = await mk('D');
 const approved = await approveDay(call, DAY);
 ok('the fixture day is approved and sent', approved.ok, approved.data);
 const routeOf = async (t) => ((await call('/api/driver/route/current?date=' + DAY, { token: t })).data || {}).route?.route_id || null;
 A.route = await routeOf(A.token); B.route = await routeOf(B.token); C.route = await routeOf(C.token);
-ok('each driver has a route', !!A.route && !!B.route && !!C.route, [A.route, B.route, C.route]);
+D.route = await routeOf(D.token);
+ok('each driver has a route', !!A.route && !!B.route && !!C.route && !!D.route, [A.route, B.route, C.route, D.route]);
 
 /* ---- the phone: localStorage, and a network that can be switched off ---- */
 const store = new Map();
@@ -170,6 +172,39 @@ console.log('\n== B: the old race, departure replayed before the ticks: not fina
   const actions = await auditsFor(B.route);
   ok('  as a clean departure, not WITH_OUTSTANDING', !actions.includes('ROUTE_DEPARTED_WITH_OUTSTANDING'), actions);
   eq('  recorded once', actions.filter((a) => a === 'ROUTE_DEPARTED').length, 1);
+}
+
+console.log('\n== B, concurrent: two sync() calls on reconnect still record exactly one departure ==');
+{
+  /* sync() needs the app it reports to. A minimal one: an empty shift the route installs into. */
+  const shift = { stops: [], sharedRoute: null };
+  globalThis.window = { HSFApp: { getShift: () => shift, routeShape: () => ({}), render() {}, renderIfIdle() {}, toast() {},
+    newStop: (seed) => ({ ...seed, flow: {}, result: {} }),
+    replaceStops: (stops, sharedRoute) => { shift.stops = stops; shift.sharedRoute = sharedRoute; } },
+    addEventListener() {}, matchMedia: () => ({ matches: false }) };
+  globalThis.document = { addEventListener() {}, visibilityState: 'hidden', getElementById: () => null,
+    querySelector: () => null, activeElement: null };
+  const phone = await phoneFor(D);
+  const items = await requiredItems(D);
+  offline = true;
+  for (const k of items) await phone.confirmReadiness(k, { date: DAY, routeId: D.route });
+  await phone.leaveBarn({ routeId: D.route, date: DAY });
+  const tapped = tapTime();
+  ok('the tap is queued with no signal', !!tapped && queue().length === 1, queue());
+  await pause(1500);
+  offline = false;
+  const both = await Promise.all([phone.sync({ manual: false }).catch((e) => ({ threw: String(e) })),
+    phone.sync({ manual: false }).catch((e) => ({ threw: String(e) }))]);
+  ok('both syncs return without throwing', both.every((r) => r && !r.threw), both);
+  const dep = await departure(D);
+  eq('the syncs themselves recorded the departure, at the tap', dep.departed_at, tapped);
+  const actions = await auditsFor(D.route);
+  eq('  exactly one ROUTE_DEPARTED', actions.filter((a) => a === 'ROUTE_DEPARTED').length, 1);
+  ok('  and no WITH_OUTSTANDING', !actions.includes('ROUTE_DEPARTED_WITH_OUTSTANDING'), actions);
+  eq('the queue is empty', queue().length, 0);
+  await Promise.all([phone.sync({ manual: false }).catch(() => null), phone.flushBarnOutboxes(), phone.flushDepartures()]);
+  eq('another burst of syncs and flushes adds nothing', (await auditsFor(D.route)).filter((a) => a === 'ROUTE_DEPARTED').length, 1);
+  delete globalThis.window; delete globalThis.document;
 }
 
 console.log('\n== C: nothing ticked, LEAVE THE BARN with no signal: a real refusal stays a refusal ==');
