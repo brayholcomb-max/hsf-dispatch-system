@@ -42,7 +42,7 @@ console.log('\n== 1. GETTING TIGHT → a soft ask, no work promised ==');
   ok('  the words promise nothing', soft.every((c) => /can.t promise work/.test(c.message) && !/we have work/i.test(c.message)), soft[0].message);
   ok('  and quote no invented shift', soft.every((c) => !/barn around|done around/.test(c.message)));
   ok('  no em dash', soft.every((c) => !/—/.test(c.message)));
-  eq('Lyle reads the answer, not the texts', v.lyle, 'Staffing ready · 1 confirmed · getting tight, Bray is lining up a backup.');
+  eq('Lyle reads the answer, not the texts', v.lyle, 'Staffing ready · 1 confirmed · getting tight, line up a backup.');
 }
 
 console.log('\n== 2. REQUIRED → a real work offer from the plan ==');
@@ -58,7 +58,19 @@ console.log('\n== 2. REQUIRED → a real work offer from the plan ==');
   ok('  "be at the barn around 9:00 AM … done around 2:10 PM"', /barn around 9:00 AM/.test(l.message) && /done around 2:10 PM/.test(l.message), l.message);
   ok('  with paid time, pay and the truck shown to Bray as estimates', l.work.paid_words === '5h 10m' && l.work.pay_cents === 8267 &&
      l.work.estimated === true && l.truck === 'OBSERVED', l.work);
-  eq('Lyle: how many, how many confirmed, and whose move', v.lyle, '1 driver needed · 0 confirmed · Bray is contacting 1 driver.');
+  eq('Lyle: how many, how many confirmed, and whose move', v.lyle, '1 driver needed · 0 confirmed · Asking 1 driver.');
+}
+
+console.log('\n== 2b. OS1 review S2: a swap does not overstate headcount ==');
+{
+  const swap = (mode) => ({ date: DAY, state: 'REQUIRED', mode, confirmed: 2, required_more: 1, words: { headline: 'DECIDE: KEEP LOWELL?' },
+    swap: { in: ['Conrad Vale'], out: ['Lowell Hargrove'], in_n: 1, out_n: 1 }, replaces: ['d_lowell'],
+    ask: [{ driver_id: 'd_bowman', name: 'Bowman Jolliffe', work: work('9:00 AM', '2:08 PM', 310), truck_basis: 'RECORDED' }],
+    fewest_added: ['d_bowman'], fewest_work: { d_bowman: work('9:00 AM', '2:08 PM', 310) }, bench: [bench('d_bowman')] });
+  eq('KEEP_OR_RELEASE, one in for one out: the day needs 2 drivers, not 3', view(swap('KEEP_OR_RELEASE')).needed, 2);
+  eq('REPLACE, one in for one out: 2 as well', view(swap('REPLACE')).needed, 2);
+  ok('  and Lyle\'s line says 2', /^2 drivers needed/.test(view(swap('KEEP_OR_RELEASE')).lyle), view(swap('KEEP_OR_RELEASE')).lyle);
+  eq('an ordinary ADD still adds: 2 confirmed + 1 more = 3', view({ ...swap('ADD'), swap: null, replaces: [] }).needed, 3);
 }
 
 console.log('\n== 3. SUGGESTED → nobody is contacted until Bray chooses ==');

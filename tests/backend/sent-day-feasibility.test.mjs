@@ -12,7 +12,8 @@
  */
 import { freshDb, ins } from './_memory-db.mjs';
 import { committedPlan, repairSignals } from '../../functions/_lib/committed-plan.mjs';
-import { classifyRepair, REVIEW_TRIGGERS } from '../../functions/_lib/route-repair-auto.mjs';
+import { classifyRepair, REVIEW_TRIGGERS, reviewHeldOpen, holdForReview } from '../../functions/_lib/route-repair-auto.mjs';
+import { readFileSync } from 'node:fs';
 import { computeInputHash } from '../../functions/_lib/day-commit.mjs';
 
 let failures = 0, passes = 0;
@@ -113,6 +114,59 @@ for (const t of ['DRIVER_HOURS_CHANGED', 'PIN_CHANGED', 'TRUCK_CHANGED']) {
 eq('an ordinary drift reorder still applies by itself (unchanged boundary)',
   classifyRepair({ before: plan(['d1', ['a', 'b']]), after: plan(['d1', ['b', 'a']]), trigger: 'DRIVER_DEVIATION' }).verdict, 'AUTO_APPLY');
 eq('and nothing changed is still nothing', classifyRepair({ before: plan(['d1', ['a', 'b']]), after: plan(['d1', ['a', 'b']]), trigger: 'PIN_CHANGED' }).verdict, 'NO_CHANGE');
+
+console.log('\n== OS1 review B2: a review, once asked for, holds every later run for that day ==');
+{
+  const T = (m) => new Date(Date.parse('2031-05-17T12:00:00.000Z') + m * 60000).toISOString();
+  const NOW = Date.parse(T(60));
+  ins(raw, 'plan_commits', { id: 'pc_b2_1', delivery_date: DATE, plan_id: 'p1', input_hash: 'h1', idempotency_key: 'b2-1',
+    status: 'COMMITTED', created_at: T(0) });
+  const attempt = (id, kind, verdict, m) => ins(raw, 'repair_attempts', { id, delivery_date: DATE, trigger_kind: kind,
+    verdict, reasons_json: '[]', started_at: T(m) });
+  const reorder = classifyRepair({ before: plan(['d1', ['a', 'b']]), after: plan(['d1', ['b', 'a']]), trigger: 'DRIVER_DEVIATION' });
+  eq('control: nothing held since the send, a deviation reorder still applies by itself',
+    holdForReview(reorder, await reviewHeldOpen(db, DATE, { now: NOW })).verdict, 'AUTO_APPLY');
+  attempt('ra_dev', 'DRIVER_DEVIATION', 'NEEDS_APPROVAL', 1);
+  attempt('ra_nc', 'DRIVER_HOURS_CHANGED', 'NO_CHANGE', 2);
+  eq('  an ordinary run that asked, or a review run that changed nothing, holds nothing',
+    await reviewHeldOpen(db, DATE, { now: NOW }), null);
+  for (const [kind, n] of [['DRIVER_HOURS_CHANGED', 3], ['PIN_CHANGED', 4], ['TRUCK_CHANGED', 5], ['ORDER_ADDED', 6]]) {
+    raw.prepare(`DELETE FROM repair_attempts WHERE id LIKE 'ra_held%'`).run();
+    attempt('ra_held_' + n, kind, 'NEEDS_APPROVAL', n);
+    const held = await reviewHeldOpen(db, DATE, { now: NOW });
+    eq(kind + ' held open: it is what holds the day', held && held.trigger_kind, kind);
+    for (const later of ['DRIVER_DEVIATION', 'WINDOW_CHANGED', 'ORDER_CHANGED', 'CAPACITY_MISS']) {
+      const d = holdForReview(classifyRepair({ before: plan(['d1', ['a', 'b']]), after: plan(['d1', ['b', 'a']]), trigger: later }), held);
+      eq('  a later ' + later + ' reorder is NEEDS_APPROVAL, never AUTO_APPLY', d.verdict, 'NEEDS_APPROVAL');
+      ok('    and says a review is waiting', d.reasons[0] && d.reasons[0].kind === 'REVIEW_HELD' && d.reasons[0].trigger === kind, d.reasons);
+    }
+    const reband = holdForReview(classifyRepair({ before: plan(['d1', ['a', 'b']]), after: plan(['d1', ['a', 'b']]), trigger: 'CAPACITY_MISS' }), held);
+    eq('  a truck-full reband (same order) waits too', reband.verdict, 'NEEDS_APPROVAL');
+    eq('  nothing to change is still nothing to change',
+      holdForReview(classifyRepair({ before: plan(['d1', ['a', 'b']]), after: plan(['d1', ['a', 'b']]), trigger: 'DRIVER_DEVIATION' }), held).verdict, 'NO_CHANGE');
+  }
+  ins(raw, 'plan_commits', { id: 'pc_b2_2', delivery_date: DATE, plan_id: 'p2', input_hash: 'h2', idempotency_key: 'b2-2',
+    status: 'COMMITTED', created_at: T(10) });
+  eq('Lyle sends the day (REVIEW REPAIR): the hold is released', await reviewHeldOpen(db, DATE, { now: NOW }), null);
+  ins(raw, 'plan_commits', { id: 'pc_b2_3', delivery_date: DATE, plan_id: 'p3', input_hash: 'h3', idempotency_key: 'b2-3',
+    status: 'REJECTED', created_at: T(20) });
+  attempt('ra_run', 'PIN_CHANGED', 'RUNNING', 55);
+  eq('a review run still in progress holds (two runs racing cannot let the second through)',
+    (await reviewHeldOpen(db, DATE, { now: NOW }) || {}).id, 'ra_run');
+  eq('  except for the run asking about itself', await reviewHeldOpen(db, DATE, { now: NOW, exceptId: 'ra_run' }), null);
+  eq('  and one left RUNNING long ago is not a hold forever',
+    await reviewHeldOpen(db, DATE, { now: NOW + 60 * 60000 }), null);
+  const src = readFileSync(new URL('../../functions/_lib/route-repair-auto.mjs', import.meta.url), 'utf8');
+  ok('considerRepair consults the hold before anything is applied',
+    /holdForReview\(classified, await reviewHeldOpen\(db, date, \{ exceptId: id, now \}\)\)[\s\S]*planCall\(env, 'POST'/.test(src));
+}
+
+console.log('\n== OS1 review S7: a driver\'s own truck save raises the same repair check as the Operator\'s ==');
+{
+  const src = readFileSync(new URL('../../functions/api/driver/truck.js', import.meta.url), 'utf8');
+  ok('api/driver/truck.js calls repairInBackground(..., \'TRUCK_CHANGED\', driver) for each upcoming sent day',
+    /status = 'APPROVED' AND route_date >= \?[\s\S]{0,200}repairInBackground\(context, row\.d, 'TRUCK_CHANGED', who\.driverId\)/.test(src));
+}
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);
 process.exit(failures ? 1 : 0);

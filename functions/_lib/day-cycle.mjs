@@ -30,6 +30,7 @@
  */
 import { outreachView } from './outreach.mjs';
 import { storedStaffing } from './staffing-refresh.mjs';
+import { keepOrReleaseWords } from './staffing-decision.mjs';
 import { unpricedOrders } from './order-readiness.mjs';
 import { phoneReadinessForDay } from './phone-readiness.mjs';
 import { unfinishedStops, needsAPerson } from './unfinished-stops.mjs';
@@ -115,15 +116,36 @@ function stepsDrivers(f) {
       action: { label: 'OPEN DRIVERS', act: 'outreach-open' } }, { state: 'UNKNOWN' }, { state: 'UNKNOWN' }];
   }
   /* NEVER "ENOUGH" WITH A DELIVERY LEFT OVER. An answer that says enough while its own plan leaves
-     a stop uncovered, or breaks a promise, is not enough. */
-  const uncovered = s.state !== 'REQUIRED' && s.base &&
-    (s.base.keeps_every_promise === false || Number(s.base.deliveries_left_over) > 0);
+     a stop uncovered, or breaks a promise, is not enough.
+     COVERAGE IS THE STORED ANSWER'S (OS1 review S1). When the crew's own base solve missed and a
+     searched plan with nobody added keeps every promise (base_search_miss), the answer is ENOUGH and
+     `base` is the infeasible solve that was superseded: reading it here called a covered day
+     "N DELIVERIES NOT COVERED" while Drivers said ready. The deliveries left over are the answer's
+     `uncovered` list; `base` is only the fallback for a row stored before that list existed. */
+  const leftOver = Array.isArray(s.uncovered) ? s.uncovered.length
+    : (s.base ? Number(s.base.deliveries_left_over) || 0 : 0);
+  const uncovered = s.state !== 'REQUIRED' && !s.base_search_miss &&
+    (leftOver > 0 || !!(s.base && s.base.keeps_every_promise === false));
   if (uncovered) {
-    const left = Number(s.base.deliveries_left_over) || 0;
+    const left = leftOver;
     return [{ state: 'NOW', concern: { code: 'STAFFING_UNCOVERED', count: left || null,
       head: left ? plural(left, 'DELIVERY', 'DELIVERIES') + ' NOT COVERED' : 'STAFFING DOES NOT COVER THE DAY',
       says: 'The drivers confirmed so far cannot deliver every order and keep every promise.' },
       action: { label: 'OPEN DRIVERS', act: 'outreach-open' } }, { state: 'LATER' }, { state: 'LATER' }];
+  }
+  /* KEEP OR RELEASE IS A DECISION ON THE CARD, NOT A DONE STEP (OS1 review S2, owner rule 2026-09-27).
+     Either the day is staffed but keeping a confirmed driver costs materially more than a swap
+     (ENOUGH + decision_needed), or only a swap keeps every promise (REQUIRED, mode KEEP_OR_RELEASE).
+     Both are Lyle's call. The first marked all three driver steps DONE and left the question on a
+     FOLDABLE card; the second said "NEED 1 DRIVER / ASK <the swap-in>", which is not the question. */
+  const dn = s.decision_needed && s.decision_needed.kind === 'KEEP_OR_RELEASE' ? s.decision_needed : null;
+  if (dn || s.mode === 'KEEP_OR_RELEASE') {
+    const keep = ((dn && dn.keep_names) || []).filter(Boolean).map(firstOf);
+    return [{ state: 'NOW', concern: { code: 'KEEP_OR_RELEASE', count: null,
+      head: 'KEEP OR RELEASE ' + (keep.length === 1 ? up(keep[0]) : 'A CONFIRMED DRIVER') + '?',
+      says: keepOrReleaseWords(dn) || (s.words && s.words.detail) ||
+        'Keeping a confirmed driver or asking a different one instead is your decision.' },
+      action: { label: 'DECIDE', act: 'outreach-open' } }, { state: 'LATER' }, { state: 'LATER' }];
   }
   if (s.state === 'ENOUGH' || s.state === 'SUGGESTED') return [{ state: 'DONE' }, { state: 'DONE' }, { state: 'DONE' }];
 
@@ -464,7 +486,41 @@ export function staffingFacts(stored, toAsk = []) {
     required_more: num(d.required_more), confirmed: num(d.confirmed),
     base: d.base && typeof d.base === 'object' ? { keeps_every_promise: d.base.keeps_every_promise,
       deliveries_left_over: d.base.deliveries_left_over } : null,
+    /* The answer's own coverage (OS1 review S1): a base-search miss means the searched plan covers
+       the day, and `uncovered` is what the confirmed crew really cannot take. */
+    base_search_miss: d.base_search_miss === true,
+    uncovered: Array.isArray(d.uncovered) ? d.uncovered.slice() : null,
+    /* A keep-or-release decision (OS1 review S2): the mode, the stored question, and its words. */
+    mode: typeof d.mode === 'string' ? d.mode : null,
+    decision_needed: d.decision_needed && typeof d.decision_needed === 'object' ? d.decision_needed : null,
+    words: d.words && typeof d.words === 'object' ? { headline: d.words.headline || null, detail: d.words.detail || null } : null,
     to_ask: toAsk };
+}
+
+/* THE TODAY STAGE LINE BEFORE ANYTHING IS PLANNED, FROM THE SAME STORED ANSWER AS THE DAY CARD
+ * (OS1 review S6). It was "N drivers can drive" from a count of YES rows, beside a day card that
+ * could say NEED 1 DRIVER or KEEP OR RELEASE. A YES is not a confirmed, plannable driver, and the
+ * count knows nothing of promises. Pure: `stored` is storedStaffing()'s { decision, fresh }. */
+export function planStageLabel(stored) {
+  const d = stored && stored.decision;
+  if (!d) return 'Staffing is being worked out';
+  if (!stored.fresh) return 'Staffing is updating';
+  const n = Number(d.confirmed) || 0;
+  const conf = n + (n === 1 ? ' driver confirmed' : ' drivers confirmed');
+  if (d.mode === 'KEEP_OR_RELEASE' || (d.decision_needed && d.decision_needed.kind === 'KEEP_OR_RELEASE')) {
+    return conf + ', a keep-or-release decision is waiting';
+  }
+  if (d.state === 'ENOUGH' || d.state === 'SUGGESTED') {
+    const left = d.base_search_miss ? 0 : (Array.isArray(d.uncovered) ? d.uncovered.length : 0);
+    return left ? conf + ', ' + left + (left === 1 ? ' delivery' : ' deliveries') + ' not covered' : conf;
+  }
+  if (d.state === 'REQUIRED') {
+    const m = Number(d.required_more);
+    if (d.mode === 'REPLACE' || m === 0) return conf + ', a different driver needed';
+    return conf + ', ' + (m > 0 ? m + ' more needed' : 'more drivers needed');
+  }
+  if (d.state === 'NO_DELIVERIES') return 'Nothing booked for this Saturday';
+  return 'Staffing needs a look';
 }
 
 /* ------------------------------------------------------------------ THE FACTS

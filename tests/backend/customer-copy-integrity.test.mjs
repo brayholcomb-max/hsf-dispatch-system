@@ -112,6 +112,10 @@ console.log('\n== the long-distance fee text is greeted and signed, and the owne
      t.endsWith(customerMessage({ surchargeCents: 3500, totalCents: 33000 })), t);
   ok('  no last name, no draft (never invented, never a first name)',
      customerFeeText({ surchargeCents: 3500, totalCents: 33000, customerName: 'Hazelmoor', actor: 'BRAY' }) === null);
+  /* OS1 review L4: the MEASURE action (distance.js POST) handed back the bare owner sentence. */
+  const dist = readFileSync(join(ROOT, 'functions/api/operator/distance.js'), 'utf8');
+  ok('  every customer_message distance.js returns is customerFeeText, never the unaddressed sentence',
+     (dist.match(/customer_message:\s*customerFeeText\(/g) || []).length === 2 && !/customer_message:\s*customerMessage\(/.test(dist));
 }
 
 console.log('\n== the Driver\'s own guidance never gates the ask on mood ==');

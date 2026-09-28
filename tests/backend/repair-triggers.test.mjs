@@ -8,6 +8,7 @@
  *   classifyRepair: ORDER_ADDED downgrades a would-be auto reorder to NEEDS_APPROVAL; the
  *     owner's existing auto boundary is unchanged for every other trigger
  *   a new order on a day nothing was sent for starts no repair at all
+ *   a driver's own truck save on a sent day is a TRUCK_CHANGED check too (OS1 review S7)
  *
  *   npx wrangler pages dev --port 8788
  *   node tests/backend/repair-triggers.test.mjs
@@ -147,6 +148,20 @@ console.log('\n== a new order on a day that was already sent ==');
   ok('the day screen still names the order as not on a route until then',
      ((plan.data && plan.data.not_on_a_route) || []).some((o) => o.order_id === late.id),
      plan.data && plan.data.not_on_a_route);
+
+  /* OS1 review S7 + B2: the driver's own truck save on a sent day is a TRUCK_CHANGED check, the
+     same as the Operator's; and with a review held open nothing on this day applies by itself. */
+  const saved = await call('/api/driver/truck', { token, body: {
+    truck_type: 'PICKUP', truck_size: 'THREE_QUARTER', stacking_method: 'STACKED',
+    capacity_evidence: 'OBSERVED', capacity_juniors: 7,
+    evidence_note: 'Test fixture: the driver corrects his own truck.' } });
+  ok('S7: the driver saves his own truck', saved.status === 200, saved.data);
+  const truckRun = await settledAttempt(SENT_DAY, 'TRUCK_CHANGED');
+  ok('S7: his save starts a TRUCK_CHANGED repair check for the sent day', !!truckRun, await attemptsFor(SENT_DAY));
+  eq('S7:   naming him as what set it off', truckRun && truckRun.trigger_ref, driverId);
+  ok('S7:   and it never applies by itself',
+     truckRun && ['NEEDS_APPROVAL', 'NO_CHANGE'].includes(truckRun.verdict), truckRun);
+  eq('  the driver\'s route is still the one that was sent', (((await call('/api/driver/route/current?date=' + SENT_DAY, { token })).data || {}).route || {}).version, before.version);
 }
 
 console.log('\n== a new order on a day nothing was sent for starts nothing ==');

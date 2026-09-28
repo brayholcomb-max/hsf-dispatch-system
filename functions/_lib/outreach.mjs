@@ -349,7 +349,12 @@ export function buildView({ date, today, now = Date.now(), staffing, avail, offe
   const offering = candidates.filter((c) => c.outreach_type === 'WORK_OFFER' || c.status === 'WORK_OFFERED');
   const toText = candidates.filter((c) => (c.outreach_type === 'WORK_OFFER' || c.outreach_type === 'SOFT_ASK') && !c.live);
   const waiting = candidates.filter((c) => c.live && (c.live.state === 'COPIED' || c.live.state === 'SENT'));
-  const needed = d && d.state === 'REQUIRED' && d.required_more !== null ? d.confirmed + d.required_more : null;
+  /* HEADCOUNT ON A SWAP (OS1 review S2): the drivers a swap leaves home are not part of the day, so
+     a swap of one for one needs as many drivers as are confirmed, not one more. */
+  const swapOut = d && (d.mode === 'REPLACE' || d.mode === 'KEEP_OR_RELEASE')
+    ? Number((d.swap && d.swap.out_n) ?? (d.replaces || []).length) || 0 : 0;
+  const needed = d && d.state === 'REQUIRED' && d.required_more !== null
+    ? Math.max(0, d.confirmed - swapOut) + d.required_more : null;
 
   /* LYLE'S LINE. No names, no texts: the answer, and whose move it is. */
   let lyle;
@@ -357,12 +362,12 @@ export function buildView({ date, today, now = Date.now(), staffing, avail, offe
   else if (d.state === 'REQUIRED') {
     lyle = (needed !== null ? needed + (needed === 1 ? ' driver' : ' drivers') + ' needed · ' : 'More drivers needed · ') +
       confirmed + ' confirmed · ' + (offering.length
-        ? 'Bray is contacting ' + offering.length + (offering.length === 1 ? ' driver.' : ' drivers.')
+        ? 'Asking ' + offering.length + (offering.length === 1 ? ' driver.' : ' drivers.')
         : 'waiting on Bray.');
   } else if (d.state === 'SUGGESTED') {
-    lyle = 'Staffing works · ' + confirmed + ' confirmed · Bray is deciding on a cheaper plan.';
+    lyle = 'Staffing works · ' + confirmed + ' confirmed · a cheaper plan is waiting for a decision.';
   } else {
-    lyle = 'Staffing ready · ' + confirmed + ' confirmed' + (tight ? ' · getting tight, Bray is lining up a backup.' : '.');
+    lyle = 'Staffing ready · ' + confirmed + ' confirmed' + (tight ? ' · getting tight, line up a backup.' : '.');
   }
 
   return {

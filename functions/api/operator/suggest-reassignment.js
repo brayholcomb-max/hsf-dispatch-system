@@ -31,7 +31,7 @@ import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mj
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
-import { trucksByDriver, capacityOf } from '../../_lib/trucks.mjs';
+import { trucksByDriver, planningCapacityOf } from '../../_lib/trucks.mjs';
 import { DRIVES_SQL_BARE } from '../../_lib/roles.mjs';
 import { defaultAssumptions, juniorEquivalent, serviceMinutesForItems }
   from '../../_lib/optimizer/adapter.mjs';
@@ -145,7 +145,8 @@ async function buildRepair(db, date) {
     /* An approved route is a commitment already sent; it is not a place to put
        repair work without a full replan. */
     if (mine.some((p) => p.route_status === 'APPROVED')) continue;
-    const capacity = capacityOf(trucks.get(d.id) || null);
+    /* Where repair work may go is planning: the planner's capacity (OS1 review S5). */
+    const capacity = planningCapacityOf(trucks.get(d.id) || null);
     fleet.push({
       driver_id: d.id, driver_name: d.display_name,
       capacity, capacity_known: capacity !== null,

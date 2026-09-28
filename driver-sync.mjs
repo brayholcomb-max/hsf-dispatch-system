@@ -540,6 +540,10 @@ async function driverPost(path, payload, timeoutMs = 10000) {
     return { ok: false,
       error: (data && data.error && data.error.code) || 'REQUEST_FAILED',
       message: (data && data.error && data.error.message) || 'That did not save',
+      /* WHY IT WAS REFUSED, as the server said it (OS1 review B1). A departure refusal carries
+         `reason`, `missing` and `may_leave_anyway`; without them the phone could not tell "the
+         checklist has not reached the server yet" from a real refusal, and dropped the tap. */
+      details: (data && data.error && typeof data.error === 'object') ? data.error : null,
       reloadRequired: !!(data && (data.reload_required ||
         (data.error && data.error.reload_required))) };
   }

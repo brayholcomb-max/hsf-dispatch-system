@@ -115,19 +115,21 @@ console.log('\n== LYLE: the answer, and whose move it is ==');
   ok('Lyle\u2019s app opens', await waitFor(lyle, `!document.getElementById('tabs').hidden`, 60000));
   await waitFor(lyle, `document.querySelectorAll('#needsBody .exc').length > 0`, 30000);
   await lyle.eval(`document.querySelectorAll('details').forEach(function(d){d.open=true;});1`);
-  const card = await lyle.eval(`(function(){var c=Array.prototype.find.call(document.querySelectorAll('#needsBody .exc'),function(x){return /Zzdo/.test(x.innerText)||/Bray is contacting|waiting on Bray/.test(x.innerText);});
+  const card = await lyle.eval(`(function(){var c=Array.prototype.find.call(document.querySelectorAll('#needsBody .exc'),function(x){return /Zzdo/.test(x.innerText)||/Asking \d+ driver|Bray is contacting|waiting on Bray/.test(x.innerText);});
     if(!c)return null; c.scrollIntoView({block:'center'}); return c.innerText;})()`);
-  ok('Lyle\u2019s staffing card says how many, how many confirmed, and that Bray is on it', card && /needed/.test(card) && /Bray/.test(card), card);
+  ok('Lyle\u2019s staffing card says how many, how many confirmed, and that asking is under way', card && /needed/.test(card) && /Asking \d+ driver/.test(card), card);
   ok('  no driver names for Lyle to text', card && !/Lowell|Bowman|Sawyer|Colby/.test(card), card);
-  ok('  and Lyle is never handed CONTACT DRIVERS (G)', await lyle.eval(`document.querySelectorAll('[data-act="outreach-open"]').length === 0`));
+  /* OS1 owner decision: Lyle asks drivers, so CONTACT DRIVERS is his (G). */
+  ok('  and Lyle is handed CONTACT DRIVERS (G)', await waitFor(lyle, `document.querySelectorAll('[data-act="outreach-open"]').length > 0`, 30000));
   await wait(300); await lyle.screenshot('do1-lyle-needs-one-driver-390');
   lyle.close();
 }
 
-console.log('\n== BRAY: who to text, and what to say ==');
-const bray = await launch('BRAY');
+console.log('\n== LYLE asks: who to text, and what to say ==');
+/* The variable keeps its old name; since OS1 the person who asks is Lyle (OPERATOR). */
+const bray = await launch('OPERATOR');
 ok('Bray\u2019s app opens', await waitFor(bray, `!document.getElementById('tabs').hidden`, 60000));
-ok('Bray\u2019s TODAY carries CONTACT DRIVERS', await waitFor(bray, `document.querySelectorAll('[data-act="outreach-open"]').length > 0`, 30000));
+ok('Lyle\u2019s TODAY carries CONTACT DRIVERS', await waitFor(bray, `document.querySelectorAll('[data-act="outreach-open"]').length > 0`, 30000));
 await bray.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','outreach-open');b.setAttribute('data-date',${JSON.stringify(REQ)});
   document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
 ok('the sheet lists the drivers', await waitFor(bray, `document.querySelectorAll('#sheetBody .dro').length > 1`, 20000));
@@ -231,7 +233,7 @@ console.log('\n== LYLE: staffing ready ==');
   await lyle.eval(`document.querySelectorAll('details').forEach(function(d){d.open=true;});1`);
   const card = await lyle.eval(`(function(){var c=Array.prototype.find.call(document.querySelectorAll('#needsBody .exc'),function(x){return /Staffing ready/.test(x.innerText);});
     if(!c)return null; c.scrollIntoView({block:'center'}); return c.innerText;})()`);
-  ok('Lyle: the tight day reads "Staffing ready", with Bray lining up a backup', card && /Staffing ready · \d+ confirmed/.test(card) && /Bray/.test(card), card);
+  ok('Lyle: the tight day reads "Staffing ready", with Bray lining up a backup', card && /Staffing ready · \d+ confirmed/.test(card) && /line up a backup/.test(card), card);
   ok('  and no names to text', card && !/Lowell|Bowman|Sawyer/.test(card), card);
   await wait(300); await lyle.screenshot('do1-lyle-staffing-ready-390');
   lyle.close();

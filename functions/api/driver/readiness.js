@@ -20,7 +20,7 @@ import { readinessState, returnState, confirmStatements, DEPARTURE_ITEMS, RETURN
   from '../../_lib/readiness.mjs';
 import { startRefusal, workStateFor } from '../../_lib/work-state.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
-import { plausibleClientTime } from '../../_lib/client-time.mjs';
+import { plausibleClientTime, routeFirstApprovedAt } from '../../_lib/client-time.mjs';
 
 const today = () => businessToday();
 
@@ -177,8 +177,12 @@ export const onRequestPost = handler(async (context) => {
      * audited as ROUTE_DEPARTED_LATE_SYNC so nobody later mistakes a synced time for a guess.
      * The departure row stays the only door into a production session (work-state.mjs). */
     const receipt = nowIso();
-    const clientAt = plausibleClientTime(body.client_departed_at, receipt,
-      { notBefore: route.approved_at || null });
+    /* Bounded by the route's FIRST approval (OS1 review S3): a later re-approval rewrites
+       routes.approved_at and must not make a real, earlier departure implausible. */
+    const clientAt = body.client_departed_at
+      ? plausibleClientTime(body.client_departed_at, receipt,
+          { notBefore: await routeFirstApprovedAt(db, route) })
+      : null;
     const departedTs = clientAt || receipt;
     const lateSync = clientAt && (Date.parse(receipt) - Date.parse(clientAt)) > 2 * 60 * 1000
       ? auditStatement(db, {

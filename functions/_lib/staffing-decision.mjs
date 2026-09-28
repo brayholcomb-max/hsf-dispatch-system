@@ -40,9 +40,10 @@ import { summarize } from './contingency.mjs';
    three lines over two helpers live already owns, so it is stated here rather than dragging a
    module across to carry it: the only capacity a plan may be built from is approval's answer, in
    Juniors, or null. Null means "cannot be planned" — never 0, because 0 is a number and
-   arithmetic carries it into a route. */
-import { capacityOf, readiness } from './trucks.mjs';
-const planningCapacityOf = (truck) => (readiness(truck).ready ? capacityOf(truck) : null);
+   arithmetic carries it into a route.
+   ONE FUNCTION, NOT A COPY (OS1 review S5): it is trucks.mjs's own planningCapacityOf, the one the
+   planner and approval use, so the staffing answer cannot drift from them. */
+import { planningCapacityOf } from './trucks.mjs';
 import { raiseMany, dischargeMany } from './obligations.mjs';
 import { absorptionScenarios, resilienceOption, PREMIUM_CEILING } from './staffing-tightness.mjs';
 
@@ -781,7 +782,7 @@ export function staffingObligations(decision) {
       summary: decision.words.headline + ' — ' + decision.date,
       /* WHO TO ASK IS BRAY'S (DO1): he sends driver outreach, from his own card. Lyle's card says
          where the day stands; the names stay on the outreach card. */
-      detail: decision.words.detail + ' Bray contacts drivers.' });
+      detail: decision.words.detail + ' Ask them from the driver list.' });
   } else if (decision && decision.state === 'ENOUGH' && decision.decision_needed) {
     /* STAFFED, BUT A PERSON HAS A CHOICE TO MAKE (owner rule 2026-09-27): releasing a confirmed driver
        would cost materially less. Never done for him — asked, NORMAL, and closed when it no longer applies. */

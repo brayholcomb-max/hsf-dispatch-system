@@ -1362,6 +1362,25 @@ async function confirmReadiness(itemKey, opts = {}) {
   return res;
 }
 
+/* A CHECKLIST TICK STILL ON THIS PHONE (OS1 review B1). While one is, a server refusal of the
+   departure for DEPARTURE_CHECKLIST_INCOMPLETE is about the server's copy, not about the truck. */
+function hasUnsentReadiness(date) {
+  const mine = localReadiness()[date] || {};
+  return Object.keys(mine).some((k) => k.startsWith('DEPARTURE:') && mine[k] && !mine[k].sent);
+}
+
+/* THE CHECKLIST CHANGED ON THE SERVER, so a departure it refused is asked again (OS1 review B1).
+   A refusal read against a checklist that was still on the phone is not the server's answer to
+   the checklist the driver actually ticked. */
+function reopenDepartures(dates) {
+  if (!dates || !dates.size) return;
+  let changed = false;
+  for (const q of state.departureQueue || []) {
+    if (q.refused && dates.has(q.date)) { q.refused = false; changed = true; }
+  }
+  if (changed) saveDepartureQueue();
+}
+
 /* Replayed on every sync, like the delivery outbox. */
 async function flushReadiness() {
   if (!sharedDataEnabled()) return { ok: false };
@@ -1371,6 +1390,7 @@ async function flushReadiness() {
   }
   const all = localReadiness();
   let sentAny = false;
+  const landed = new Set();
   for (const date of Object.keys(all)) {
     for (const composite of Object.keys(all[date])) {
       const rec = all[date][composite];
@@ -1380,12 +1400,13 @@ async function flushReadiness() {
         item_key: itemKey, state: rec.state, note: rec.note, date, phase,
         route_id: rec.routeId, write_key: rec.writeKey
       });
-      if (res.ok) { rec.sent = true; sentAny = true; state.readiness = res.data; }
-      else if (res.offline) { saveLocalReadiness(all); return { ok: false, offline: true }; }
+      if (res.ok) { rec.sent = true; sentAny = true; landed.add(date); state.readiness = res.data; }
+      else if (res.offline) { saveLocalReadiness(all); reopenDepartures(landed); return { ok: false, offline: true }; }
       else { rec.sent = true; state.readinessSync = 'BLOCKED'; }
     }
   }
   saveLocalReadiness(all);
+  reopenDepartures(landed);
   if (sentAny) {
     state.readinessSync = 'SYNCED';
     const a = app();
@@ -1469,12 +1490,17 @@ async function leaveBarn({ routeId, date, leavingAnyway = false }) {
   state.departureQueue = (state.departureQueue || []).filter((q) => q !== prior).concat([entry]);
   /* WRITTEN DOWN BEFORE ANY ATTEMPT TO SEND IT, so a cold open at the barn cannot lose it. */
   saveDepartureQueue();
+  /* THE CHECKLIST GOES UP FIRST (OS1 review B1). Ticks made with no signal are still on this
+     phone; sending the departure ahead of them asks the server about a checklist it has not seen. */
+  if (hasUnsentReadiness(date)) await flushReadiness();
   const res = await sendDeparture(entry);
   if (res.offline) {
     entry.queuedOffline = true;
     saveDepartureQueue();
     if (state.readiness) state.readiness = mergeLocalReadiness(state.readiness, date);
     toast('No signal. The time you left is saved on this phone and goes up when you have a bar');
+  } else if (res.checklist_pending) {
+    toast('Your checklist is still going up. The time you left is saved and goes up right after it');
   } else if (!res.ok) {
     const missing = (res.message || '').trim();
     toast(missing || 'Not ready to leave yet');
@@ -1510,20 +1536,32 @@ async function sendDeparture(entry) {
     return res;
   }
   if (res.offline) return res;
+  /* The refusal's own words: `details` from driverPost (OS1 review B1). */
+  const refusal = res.details || res.data || {};
+  /* NOT A REFUSAL YET (OS1 review B1). The server read its copy of the checklist, and ticks this
+     phone made with no signal have not reached it. The departure stays queued, unrefused, with the
+     time of the tap, and goes up again right after the checklist does. Only a refusal of the
+     checklist the server actually holds is final. */
+  if (refusal.reason === 'DEPARTURE_CHECKLIST_INCOMPLETE' && hasUnsentReadiness(entry.date)) {
+    entry.queuedOffline = true;
+    entry.refused = false;
+    saveDepartureQueue();
+    return { ...res, checklist_pending: true };
+  }
   /* THE OVERRIDE IS OFFERED, NEVER TAKEN (P2, 2026-09-20). The app does not decide that a
      driver is leaving, but when he is leaving regardless, the one thing that must not happen
      is the departure going unrecorded, because that timestamp is what his pay is worth. The
      app asks once, in plain words, and only a deliberate second tap records it. */
-  if (entry.queuedOffline && res.data && res.data.may_leave_anyway) {
+  if (entry.queuedOffline && refusal.may_leave_anyway) {
     entry.refused = true;
   } else {
     state.departureQueue = (state.departureQueue || []).filter((q) => q !== entry);
   }
   saveDepartureQueue();
-  if (res.data && res.data.may_leave_anyway) {
+  if (refusal.may_leave_anyway) {
     state.departureOutstanding = {
       routeId: entry.routeId, date: entry.date,
-      missing: (res.data.missing || []).map((m) => m.label || m.key),
+      missing: (refusal.missing || []).map((m) => m.label || m.key),
       says: (res.message || '').trim()
     };
   }
@@ -1538,6 +1576,7 @@ async function flushDepartures() {
     if (entry.refused) continue;
     const res = await sendDeparture(entry);
     if (res.offline) return { ok: false, offline: true };
+    if (res.checklist_pending) continue;
     if (!res.ok) {
       toast((res.message || '').trim() || 'The office did not take your departure. Open the checklist.');
       loadReadiness(entry.date);
@@ -1855,6 +1894,21 @@ async function flushDayClose() {
   return { ok: false, synced: false };
 }
 
+/* ONE ORDERED FLUSH AT A TIME (OS1 review B1). Readiness first, then departures, then load
+   events, each awaited, so a departure is only ever asked about after every checklist tick this
+   phone holds has been sent. A second caller while one is running shares it. */
+let barnFlush = null;
+function flushBarnOutboxes() {
+  if (barnFlush) return barnFlush;
+  barnFlush = (async () => {
+    try { await flushReadiness(); } catch { /* retried on the next sync */ }
+    try { await flushDepartures(); } catch { /* retried on the next sync */ }
+    try { await flushLoadEvents(); } catch { /* retried on the next sync */ }
+    return { ok: true };
+  })().finally(() => { barnFlush = null; });
+  return barnFlush;
+}
+
 async function sync({ manual = false } = {}) {
   if (!sharedDataEnabled()) return { ok: false, error: 'NOT_PAIRED' };
   const a = app();
@@ -1868,9 +1922,10 @@ async function sync({ manual = false } = {}) {
   /* Anything typed with no signal goes up on the next successful sync. */
   flushTruckDraft();
   flushCorrections();
-  flushDepartures();
-  flushLoadEvents();
-  flushReadiness();
+  /* THE BARN, IN THE ORDER IT HAPPENED (OS1 review B1): the checklist, then the departure it
+     allowed, then the load timings. Fired together, the departure reached the server before the
+     ticks made with no signal and was refused against a checklist the server had not seen. */
+  if (!(result && result.offline)) await flushBarnOutboxes();
 
   if (!result.ok) {
     state.lastResult = result;
@@ -3288,7 +3343,7 @@ const api = {
   loadTruck, saveTruck, flushTruckDraft, openTruck, closeTruck,
   openCorrection, closeCorrection, correctionSetLine, correctionAddLine,
   correctionRemoveLine, submitCorrection, flushCorrections,
-  loadReadiness, confirmReadiness, leaveBarn, flushDepartures,
+  loadReadiness, confirmReadiness, leaveBarn, flushDepartures, flushBarnOutboxes,
   departureQueueSize: () => (state.departureQueue || []).filter((q) => !q.refused).length,
   loadLoads, recordLoad, flushLoadEvents, flushReadiness,
   closeDay, flushDayClose, dayCloseState,

@@ -31,7 +31,7 @@ import { handler, ok, badRequest, readJson, requireDb, testControlsEnabled } fro
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
-import { trucksByDriver, capacityOf } from '../../_lib/trucks.mjs';
+import { trucksByDriver, planningCapacityOf } from '../../_lib/trucks.mjs';
 import { DRIVES_SQL_BARE } from '../../_lib/roles.mjs';
 import { defaultAssumptions, juniorEquivalent, serviceMinutesForItems }
   from '../../_lib/optimizer/adapter.mjs';
@@ -180,7 +180,8 @@ export const onRequestPost = handler(async (context) => {
       (p) => p.driver_id === d.id && p.route_status === 'APPROVED');
     if (hasApproved) continue;
 
-    const capacity = capacityOf(trucks.get(d.id) || null);
+    /* Placing an order is planning: the planner's capacity, not the raw number (OS1 review S5). */
+    const capacity = planningCapacityOf(trucks.get(d.id) || null);
     /* UNKNOWN CAPACITY IS A REPAIR TASK, NOT A DISAPPEARANCE (5.0H.20, Part 4).
 
        Skipping these drivers entirely was correct about the capacity contract

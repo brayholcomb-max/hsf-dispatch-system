@@ -13,7 +13,7 @@ import { handler, ok, badRequest, notFound, readJson } from '../../_lib/http.mjs
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, dollarStringFromCents } from '../../_lib/db.mjs';
 import {
-  revenueTotals, completedWithoutRecord, statusFor, normalizeMode, auditRevenue,
+  revenueTotals, completedWithoutRecord, statusFor, normalizeMode, auditRevenue, reclassifyFigures,
   SOURCE_TYPES, STATUSES, DIFF_CLASSES, REAL_MONEY_SQL
 } from '../../_lib/revenue.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
@@ -180,30 +180,21 @@ export const onRequestPost = handler(async (context) => {
        The invariant is the same either way, so it is stated once: after an
        excess is recognised as HSF revenue, what the delivery was worth equals
        what actually came in. */
-    /* ONCE, AND ONLY ONCE (port of 0608caf, OS1). A repeated HSF_REVENUE, a second tap after a
-       lost reply, re-added the excess on a legacy row: after the first tap amount = received, so
-       the "already inside received" test below reads false again and the same money was counted
-       a second time. A decision already recorded is an answer, not new money. */
-    if (cls === 'HSF_REVENUE' && String(row.difference_class || '').toUpperCase() === 'HSF_REVENUE') {
+    /* ONCE, AND ONLY ONCE, AND BACK AGAIN (port of 0608caf, OS1; OS1 review S4). A repeated
+       HSF_REVENUE, a second tap after a lost reply, re-added the excess on a legacy row. Moving an
+       HSF_REVENUE excess to DRIVER_TIP or OTHER left it inside amount_cents, so a tip stayed
+       counted as HSF money, and moving a legacy row back added it a second time. Every transition
+       now goes through reclassifyFigures (revenue.mjs): revenue counted once, a tip never revenue.
+       A decision already recorded is an answer, not new money.
+
+       WHERE THE EXCESS SITS decides, not the source's name (Revenue Truth 2). ADD REVENUE, PAST
+       DELIVERY and PAST SALE all store the cash actually handed over, so their excess is already
+       inside received_cents; a legacy row whose received equals the amount does not. */
+    const figures = reclassifyFigures(row, cls);
+    if (figures.already) {
       return ok({ id: body.id, difference_class: cls, counted_as_revenue: true, already: true });
     }
-    const excess = Number(row.difference_cents || 0);
-    /* WHERE THE EXCESS SITS decides, not the source's name (Revenue Truth 2). ADD REVENUE, PAST
-       DELIVERY and PAST SALE all store the cash actually handed over, so their excess is already
-       inside received_cents; testing only for APP_DELIVERY counted it twice for them. A row whose
-       received already covers amount + excess has it; a legacy row whose received equals the
-       amount does not. */
-    const alreadyInReceived = String(row.source_type) === 'APP_DELIVERY' ||
-      Number(row.received_cents || 0) >= Number(row.amount_cents || 0) + (excess > 0 ? excess : 0);
-    const actuallyReceived = alreadyInReceived
-      ? Number(row.received_cents || 0)
-      : Number(row.received_cents || 0) + (excess > 0 ? excess : 0);
-
-    let amount = row.amount_cents, received = row.received_cents;
-    if (cls === 'HSF_REVENUE' && excess > 0) {
-      amount = actuallyReceived;
-      received = actuallyReceived;
-    }
+    const amount = figures.amount, received = figures.received;
     await db.prepare(
       `UPDATE revenue_entries
           SET difference_class = ?, difference_note = ?, amount_cents = ?, received_cents = ?,

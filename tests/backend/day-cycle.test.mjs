@@ -12,7 +12,8 @@
  *
  *   node tests/backend/day-cycle.test.mjs
  */
-import { dayCycle, pickFocus, alsoLine, staffingFacts, STAGES, LYLE, BRAY } from '../../functions/_lib/day-cycle.mjs';
+import { dayCycle, pickFocus, alsoLine, staffingFacts, planStageLabel, STAGES, LYLE, BRAY } from '../../functions/_lib/day-cycle.mjs';
+import { readFileSync } from 'node:fs';
 import { addDays } from '../../functions/_lib/business-date.mjs';
 
 let passes = 0, failures = 0;
@@ -163,6 +164,61 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
     [left.stage, left.state, left.concern.head, left.done.includes('DRIVERS_NEEDED')], ['DRIVERS_NEEDED', 'NOW', '2 DELIVERIES NOT COVERED', false]);
   const stale = cyc(ready(SAT, { staffing: staffingFacts({ fresh: false, decision: { state: 'ENOUGH', confirmed: 2 } }), routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
   eq('  a stored ENOUGH that is being recalculated is UPDATING', [stale.concern.head, stale.done.includes('DRIVERS_NEEDED')], ['STAFFING UPDATING', false]);
+
+  /* OS1 review S1: ENOUGH after a base-search miss. The crew's own base solve was infeasible, a
+     searched plan with nobody added keeps every promise, and `uncovered` is []. The stored `base`
+     is the superseded infeasible solve; the card must not read it. */
+  const miss = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'ENOUGH', confirmed: 2, required_more: 0,
+    base_search_miss: true, uncovered: [], base: { keeps_every_promise: false, deliveries_left_over: 2 } } }),
+    routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  ok('S1: ENOUGH after a base-search miss is never "N DELIVERIES NOT COVERED"',
+    !/NOT COVERED|DOES NOT COVER/.test(JSON.stringify(miss.concern || {})) && miss.done.includes('DRIVERS_NEEDED'), [miss.stage, miss.concern]);
+  const listed = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'SUGGESTED', confirmed: 2, required_more: 0,
+    uncovered: ['o7'], base: { keeps_every_promise: true, deliveries_left_over: 0 } } }), routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  eq('  coverage is the stored answer\'s own list: one uncovered delivery is named from it',
+    [listed.stage, listed.concern.head], ['DRIVERS_NEEDED', '1 DELIVERY NOT COVERED']);
+  const clean = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'ENOUGH', confirmed: 2, required_more: 0,
+    uncovered: [], base: { keeps_every_promise: true, deliveries_left_over: 0 } } }), routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  ok('  and an ordinary ENOUGH is done', clean.done.includes('DRIVERS_NEEDED'), clean.done);
+  const f = staffingFacts({ fresh: true, decision: { state: 'ENOUGH', base_search_miss: true, uncovered: ['x'] } });
+  eq('  staffingFacts carries base_search_miss and uncovered', [f.base_search_miss, f.uncovered], [true, ['x']]);
+
+  /* OS1 review S2: KEEP OR RELEASE is the card's concern and action, never a done step. */
+  const dn = { kind: 'KEEP_OR_RELEASE', why: 'KEEP_COSTS_MORE', keep: ['d_lowell'], keep_names: ['ZZ Lowell Pike'],
+    instead: ['d_conrad'], instead_names: ['Conrad Vale'], extra_cents: 4200, premium_pct: 31.5, accepted: [] };
+  const staffed = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'ENOUGH', confirmed: 2, required_more: 0,
+    uncovered: [], decision_needed: dn, words: { headline: 'STAFFING READY', detail: '2 confirmed · no one else needed.' } } }),
+    routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  eq('S2: ENOUGH with a keep-or-release decision stops at DRIVERS_NEEDED, NOW, with the question and DECIDE',
+    [staffed.stage, staffed.state, staffed.concern.code, staffed.concern.head, staffed.action && staffed.action.label, staffed.action && staffed.action.act],
+    ['DRIVERS_NEEDED', 'NOW', 'KEEP_OR_RELEASE', 'KEEP OR RELEASE LOWELL?', 'DECIDE', 'outreach-open']);
+  ok('  saying what keeping him costs, in the stored decision\'s words', /costs \$42\.00 more/.test(staffed.concern.says) &&
+    /Keep or release\?/.test(staffed.concern.says), staffed.concern.says);
+  ok('  and the driver steps are NOT done', !staffed.done.includes('DRIVERS_NEEDED') && !staffed.done.includes('DRIVERS_CONFIRMED'), staffed.done);
+  const swap = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'REQUIRED', mode: 'KEEP_OR_RELEASE',
+    confirmed: 2, required_more: 1, uncovered: ['o1'], decision_needed: { ...dn, why: 'KEEP_NOT_FEASIBLE' },
+    words: { headline: 'DECIDE: KEEP LOWELL?', detail: '2 confirmed · Conrad instead of Lowell would keep every promise.' } },
+  }, [{ name: 'Conrad Vale', ask_state: 'TO_ASK' }]), routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  eq('S2: REQUIRED whose only answer is a swap is the keep-or-release question, not NEED 1 DRIVER / ASK the swap-in',
+    [swap.concern.code, swap.concern.head, swap.action.label], ['KEEP_OR_RELEASE', 'KEEP OR RELEASE LOWELL?', 'DECIDE']);
+  ok('  never "NEED 1 DRIVER"', !/NEED 1 DRIVER|ASK CONRAD/.test(JSON.stringify(swap)), swap.concern);
+  const kf = staffingFacts({ fresh: true, decision: { state: 'REQUIRED', mode: 'KEEP_OR_RELEASE', decision_needed: dn } });
+  eq('  staffingFacts carries mode and decision_needed', [kf.mode, kf.decision_needed && kf.decision_needed.kind], ['KEEP_OR_RELEASE', 'KEEP_OR_RELEASE']);
+
+  /* OS1 review S6: TODAY's Saturday stage line reads the same stored answer as the day card. */
+  const L = (decision, fresh = true) => planStageLabel({ decision, fresh });
+  eq('S6: REQUIRED 1 more: "2 drivers confirmed, 1 more needed" (the card says NEED 1 DRIVER)',
+    L({ state: 'REQUIRED', confirmed: 2, required_more: 1 }), '2 drivers confirmed, 1 more needed');
+  eq('  ENOUGH: how many are confirmed, never how many said YES', L({ state: 'ENOUGH', confirmed: 1, uncovered: [] }), '1 driver confirmed');
+  eq('  keep or release is said as the decision it is',
+    L({ state: 'ENOUGH', confirmed: 2, decision_needed: dn }), '2 drivers confirmed, a keep-or-release decision is waiting');
+  eq('  a swap needs a different driver', L({ state: 'REQUIRED', mode: 'REPLACE', confirmed: 2, required_more: 1 }), '2 drivers confirmed, a different driver needed');
+  eq('  a stale answer is updating, not a count', L({ state: 'ENOUGH', confirmed: 3 }, false), 'Staffing is updating');
+  eq('  no answer yet says so', planStageLabel({ decision: null, fresh: false }), 'Staffing is being worked out');
+  eq('  a base-search miss is covered', L({ state: 'ENOUGH', confirmed: 2, base_search_miss: true, uncovered: [] }), '2 drivers confirmed');
+  const todaySrc = readFileSync(new URL('../../functions/api/operator/today.js', import.meta.url), 'utf8');
+  ok('  and TODAY builds the PLAN stage line from it, not from a count of YES rows',
+    /stageLabel = planStageLabel\(await storedStaffing\(db, satDate\)/.test(todaySrc) && !/' can drive'/.test(todaySrc));
 }
 {
   /* THE UPCOMING-DAY SENTINEL, folded in: tomorrow is booked and nobody is set to take it. */

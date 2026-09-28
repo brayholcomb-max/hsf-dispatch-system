@@ -136,7 +136,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.15.0';
+  var APP_BUILD = 'Driver build 4.16.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -2453,8 +2453,10 @@
             field('Available from', textInput('avail.start', draft.start, { type: 'time', id: 'availStart' })) +
             field('Must be done by', textInput('avail.end', draft.end, { type: 'time', id: 'availEnd' })) +
             checkRow('availHard', 'I absolutely have to be done by then', draft.hard, 'avail-hard', { data: { date: d.date } }) +
-            '<p class="small muted">Tick that only if it is a real deadline. Otherwise HSF treats ' +
-              'the finish as an estimate, and running a little over is normal.</p>' +
+            /* OS1 owner rule: a finish time the driver types is a real limit; HSF never plans him
+               past it. The tick stays as the driver's own emphasis and changes nothing further. */
+            '<p class="small muted">HSF will not plan you past a finish time you enter here. ' +
+              'Leave it blank if any finish time works.</p>' +
             field('Anything HSF should know (optional)',
               textArea('avail.note', draft.note, { rows: 2, id: 'availNote' }));
         }

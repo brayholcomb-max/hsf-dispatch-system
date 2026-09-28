@@ -21,7 +21,7 @@ import { computeTravelMatrix } from '../../_lib/geo-adapter.mjs';
 import { homeBasePoint } from '../../_lib/home-base.mjs';
 import { raiseMany, dischargeMany } from '../../_lib/obligations.mjs';
 import { convergeChargeExpectation } from '../../_lib/price-truth.mjs';
-import { distanceQuote, customerMessage, customerFeeText, roadFromBarn, isSettled, roadFailureState }
+import { distanceQuote, customerFeeText, roadFromBarn, isSettled, roadFailureState }
   from '../../_lib/long-distance.mjs';
 import { salutationOrNull, LAST_NAME_NEEDED_WORDS } from '../../_lib/customer-name.mjs';
 
@@ -277,7 +277,7 @@ export const onRequestPost = handler(async (context) => {
   if (!orderId) return badRequest('order_id is required');
 
   const order = await db.prepare(
-    `SELECT id, customer_name, address, amount_due_cents, amount_override_cents,
+    `SELECT id, customer_name, title, address, amount_due_cents, amount_override_cents,
             distance_state, distance_fee_cents, order_status
        FROM orders WHERE id = ?`).bind(orderId).first();
   if (!order) return notFound('No such order');
@@ -322,12 +322,19 @@ export const onRequestPost = handler(async (context) => {
                fee_cents: quote.surcharge_cents, road_available: road.available }
     });
     const subtotal = subtotalOf(order);
+    /* ADDRESSED AND SIGNED, like the GET (OS1 review L4): Mr. + last name and who is writing, no
+       em dash, and no draft at all when HSF does not know the surname. The unaddressed owner
+       sentence is never handed back where somebody could copy it to a customer. */
+    const who = salutationOrNull(order.customer_name, { title: order.title });
     return ok({
       order_id: orderId, quote_version: version, ...quote,
-      customer_message: customerMessage({
+      customer_message: customerFeeText({
         surchargeCents: quote.surcharge_cents,
-        totalCents: quote.total_cents === undefined ? null : quote.total_cents
+        totalCents: quote.total_cents === undefined ? null : quote.total_cents,
+        customerName: order.customer_name, title: order.title, actor: actor && actor.identity
       }),
+      last_name_needed: !who,
+      last_name_words: who ? null : LAST_NAME_NEEDED_WORDS,
       road_available: road.available, road_reason: road.reason || null
     });
   }

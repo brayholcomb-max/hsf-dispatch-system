@@ -59,7 +59,7 @@ import { loadInputs } from './day-inputs.mjs';
 import { computeTravelMatrix } from './geo-adapter.mjs';
 import { homeBasePoint } from './home-base.mjs';
 import { commitmentInterval } from './commitments.mjs';
-import { capacityOf } from './trucks.mjs';
+import { planningCapacityOf } from './trucks.mjs';
 import { serviceMinutesForItems, serviceMinutesFor, defaultAssumptions }
   from './optimizer/adapter.mjs';
 
@@ -399,7 +399,10 @@ export async function rollingRepair(db, env, date, {
               'to the wood that was on the other one.' };
 
       const onboard = canServeFromOnboard(effectiveInv, need, { currentTruck: r.truck });
-      const capacity = capacityOf(r.truck);
+      /* Whether a reload can carry this customer is a PLANNING decision, so it asks what the
+         planner and approval ask (OS1 review S5): an UNKNOWN truck with one recorded load has a
+         raw capacity number and still cannot be planned. */
+      const capacity = planningCapacityOf(r.truck);
       const reloadPossible = capacity !== null && capacity + 1e-9 >= need;
 
       if (!onboard.ok && !reloadPossible) {
