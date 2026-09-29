@@ -1,8 +1,10 @@
-/* REPEAT REVENUE 1 — the REORDER OPPORTUNITIES card, in a real browser, at phone width.
+/* REPEAT REVENUE 1 and 2 — the REORDER OPPORTUNITIES card, in a real browser, at phone width.
 
-   A past customer who ordered around this time last season appears on the Orders screen with the
-   text already written ("Hi Mr. <last name>"), COPY TEXT and I SENT IT. HSF sends nothing; the
-   card only records what a person did. I SENT IT records one send and takes them off the card.
+   A past customer who ordered around this time last season appears on the Orders screen as
+   "Mr. <last name>", with the last purchase month, package, suggested package, the reason in words
+   and the text already written, and the owner's three choices: APPROVE, SKIP, HOLD. HSF sends
+   nothing. Only after APPROVE do COPY TEXT and I SENT IT appear; I SENT IT records one send and
+   takes them off the card.
 
      node tests/browser/repeat-revenue.browser.mjs */
 
@@ -41,7 +43,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const today = new Date().toISOString().slice(0, 10);
 const shift = (d, n) => new Date(Date.parse(d + 'T12:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 const ordered = shift(today, -362), delivered = shift(today, -360);
-const name = 'ZZ Rob Rrbrowser' + String(stamp).slice(-5);
+const first = 'Rob', last = 'Rrbrowser' + String(stamp).slice(-5);
+const name = 'ZZ ' + first + ' ' + last;
 const phone = '(9' + String(stamp).slice(-2) + ') 555-0177';
 const chrome = await Chrome.launch('tests/browser/artifacts');
 const artifacts = [];
@@ -78,22 +81,42 @@ try {
   await chrome.eval(`(function(){ var t = document.querySelector('#tabs [data-screen="orders"]'); if (t) t.click(); return 1; })()`);
   await wait(4500);
 
-  const card = JSON.parse(await chrome.eval(`(function(){
+  const read = () => chrome.eval(`(function(){
     var c = document.getElementById('reorderCard'); var t = c ? c.textContent : '';
-    var row = c ? Array.prototype.find.call(c.querySelectorAll('[data-rr]'), function (r) { return r.textContent.indexOf(${JSON.stringify(name)}) !== -1; }) : null;
+    var row = c ? Array.prototype.find.call(c.querySelectorAll('[data-rr]'), function (r) { return r.textContent.indexOf('Mr. ' + ${JSON.stringify(last)}) !== -1; }) : null;
+    var has = function (a) { return !!(row && row.querySelector('[data-act="' + a + '"]')); };
     return JSON.stringify({ card: !!c, title: /Reorder opportunities/.test(t), row: !!row,
+      who: row ? (row.querySelector('.rowcard-top strong') || {}).textContent || '' : '',
+      meta: row ? Array.prototype.map.call(row.querySelectorAll('.rowcard-meta'), function (m) { return m.textContent; }).join(' | ') : '',
       text: row ? (row.querySelector('.rr-draft') || {}).textContent || '' : '',
-      copy: !!(row && row.querySelector('[data-act="rr-copy"]')), sent: !!(row && row.querySelector('[data-act="rr-sent"]')),
-      skip: !!(row && row.querySelector('[data-act="rr-skip"]')), stop: !!(row && row.querySelector('[data-act="rr-stop"]')),
-      id: row ? row.getAttribute('data-rr') : null,
-      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth }); })()`));
+      approve: has('rr-approve'), skip: has('rr-skip'), hold: has('rr-hold'), copy: has('rr-copy'), sent: has('rr-sent'),
+      state: row ? row.getAttribute('data-rr-state') : null, id: row ? row.getAttribute('data-rr') : null,
+      firstName: row ? row.textContent.indexOf(${JSON.stringify(first)}) !== -1 : null,
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth }); })()`).then(JSON.parse);
+  const show = (id) => chrome.eval(`(function(){ var r = document.querySelector('[data-rr="${id}"]'); if (r) r.scrollIntoView({ block: 'start' }); return 1; })()`);
+  const card = await read();
+  if (card.id) { await show(card.id); await wait(300); }
   ok('the Orders screen has a REORDER OPPORTUNITIES card', card.card && card.title, card);
-  ok('  with last season customer on it', card.row, card);
+  ok('  with last season customer on it, as Mr. + last name', card.row && card.who === 'Mr. ' + last, card);
+  ok('  never by the first name', card.firstName === false, card);
+  ok('  last purchase month and package, suggested package, and why, in words',
+    /Last purchase: [A-Z][a-z]{2} \d{4} \u00b7 Junior/.test(card.meta) && /Suggest: Junior \(same as last time\)/.test(card.meta) &&
+    /Why: Paid for a Junior in [A-Z][a-z]{2} \d{4}, in the app\. /.test(card.meta), card.meta);
   ok('  and the words already written: "Hi Mr." and the last name', /^Hi Mr\. Rrbrowser\d*, this is/.test(card.text), card.text);
-  ok('  COPY TEXT, I SENT IT, NOT THIS YEAR and STOP TEXTING are there', card.copy && card.sent && card.skip && card.stop, card);
+  ok('  the owner chooses: APPROVE, SKIP, HOLD; nothing to send yet', card.approve && card.skip && card.hold && !card.copy && !card.sent, card);
   ok('  and nothing runs off a phone screen', !card.overflow, card);
   artifacts.push(await chrome.screenshot('repeat-revenue-card'));
   eq('opening the card sent nothing', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${card.id}'`), '0');
+
+  await chrome.eval(`(function(){ document.querySelector('[data-rr="${card.id}"] [data-act="rr-approve"]').click(); return 1; })()`);
+  await wait(2500);
+  await show(card.id); await wait(300);
+  const approved = await read();
+  eq('APPROVE is stored', sql(`SELECT state || '|' || (approved_at IS NOT NULL) FROM reorder_opportunities WHERE id = ${lit(card.id)}`), 'APPROVED|1');
+  ok('  and the row now offers COPY TEXT and I SENT IT', approved.state === 'APPROVED' && approved.copy && approved.sent && !approved.approve, approved);
+  eq('  approving sent nothing', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${card.id}'`), '0');
+  ok('  still nothing runs off a phone screen', !approved.overflow, approved);
+  artifacts.push(await chrome.screenshot('repeat-revenue-approved'));
 
   await chrome.eval(`(function(){ document.querySelector('[data-rr="${card.id}"] [data-act="rr-sent"]').click(); return 1; })()`);
   await wait(2500);

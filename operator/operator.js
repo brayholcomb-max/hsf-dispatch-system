@@ -2320,48 +2320,101 @@
     loadReorders();
   }
 
+  /* REORDER OPPORTUNITIES — THE OWNER'S APPROVAL QUEUE (Repeat Revenue 2).
+     One row per past paid customer: "Mr. <last name>" (never a first name, never invented), the
+     last purchase month and package, the suggested package (same as last), why they are eligible
+     in words, and the drafted text. The owner taps APPROVE, SKIP or HOLD. Only an approved row
+     shows COPY TEXT and I SENT IT: HSF sends nothing, Bray sends from his own phone. After the ask
+     there is at most ONE follow-up, 10 to 14 days later, only with no reply and no order. */
+  function reorderRowHtml(o, mode) {
+    var who = o.customer
+      ? '<strong>' + esc(o.customer) + '</strong>'
+      : '<strong><span class="pill pill--warn">' + esc(o.blocker || 'CUSTOMER LAST NAME NEEDED') + '</span></strong>';
+    var head = '<div class="rowcard-top">' + who + '<span>' + esc(o.phone || '') + '</span></div>';
+    if (mode === 'held') {
+      return '<div class="rowcard" data-rr-held="' + esc(o.id) + '">' + head +
+        '<p class="rowcard-meta">Last purchase: ' + esc(o.last_purchase_month || '') + ' · ' + esc(o.package || '') + '</p>' +
+        '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--sm" data-act="rr-release" data-id="' + esc(o.id) + '">RELEASE</button>' +
+          '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-skip" data-id="' + esc(o.id) + '">SKIP</button>' +
+        '</div></div>';
+    }
+    if (mode === 'follow') {
+      return '<div class="rowcard" data-rr-follow="' + esc(o.id) + '">' + head +
+        '<p class="rowcard-meta">Asked ' + esc(String(o.sent_at || '').slice(0, 10)) + ', no reply and no order yet. ' +
+          'One follow-up is allowed, until ' + esc(o.closes_on || '') + '. Then no more texts this season.</p>' +
+        (o.draft
+          ? '<p class="rr-draft" id="rrText_' + esc(o.id) + '" style="margin:8px 0;padding:10px;border-radius:8px;background:var(--paper-2,#f4f1ec)">' +
+              esc(o.draft) + '</p>' +
+            '<div class="rowcard-actions">' +
+              '<button type="button" class="btn btn--sm btn--primary" data-act="rr-copy" data-id="' + esc(o.id) + '">COPY TEXT</button>' +
+              '<button type="button" class="btn btn--sm" data-act="rr-follow-sent" data-id="' + esc(o.id) + '">I SENT THE FOLLOW-UP</button>' +
+            '</div>'
+          : '') +
+        '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-reply" data-id="' + esc(o.id) + '">THEY REPLIED</button>' +
+          '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-stop" data-id="' + esc(o.id) + '">STOP TEXTING</button>' +
+        '</div></div>';
+    }
+    var approved = o.state === 'APPROVED';
+    return '<div class="rowcard" data-rr="' + esc(o.id) + '" data-rr-state="' + esc(o.state) + '">' + head +
+      '<p class="rowcard-meta">Last purchase: ' + esc(o.last_purchase_month || '') + ' · ' + esc(o.package || '') + '</p>' +
+      '<p class="rowcard-meta">Suggest: ' + esc(o.suggested_package_words || '') + '</p>' +
+      '<p class="rowcard-meta rr-reason">Why: ' + esc(o.reason || '') + '</p>' +
+      (o.draft
+        ? '<p class="rr-draft" id="rrText_' + esc(o.id) + '" style="margin:8px 0;padding:10px;border-radius:8px;background:var(--paper-2,#f4f1ec)">' +
+            esc(o.draft) + '</p>'
+        : '<p class="rowcard-meta">Add their last name on the order to get a text. HSF never guesses a name.</p>') +
+      (approved
+        ? '<p class="rowcard-meta"><span class="pill pill--ok">APPROVED</span> Copy it, send it from your phone, then tap I SENT IT.</p>' +
+          '<div class="rowcard-actions">' +
+            '<button type="button" class="btn btn--sm btn--primary" data-act="rr-copy" data-id="' + esc(o.id) + '">COPY TEXT</button>' +
+            '<button type="button" class="btn btn--sm" data-act="rr-sent" data-id="' + esc(o.id) + '">I SENT IT</button>' +
+          '</div>' +
+          '<div class="rowcard-actions">' +
+            '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-skip" data-id="' + esc(o.id) + '">SKIP</button>' +
+            '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-stop" data-id="' + esc(o.id) + '">STOP TEXTING</button>' +
+          '</div>'
+        : '<div class="rowcard-actions">' +
+            (o.draft ? '<button type="button" class="btn btn--sm btn--primary" data-act="rr-approve" data-id="' + esc(o.id) + '">APPROVE</button>' : '') +
+            '<button type="button" class="btn btn--sm" data-act="rr-skip" data-id="' + esc(o.id) + '">SKIP</button>' +
+            '<button type="button" class="btn btn--sm" data-act="rr-hold" data-id="' + esc(o.id) + '">HOLD</button>' +
+          '</div>') +
+      '</div>';
+  }
+
   function loadReorders() {
     return api('/operator/repeat-revenue').then(function (d) {
       state.reorders = d.opportunities || [];
       var box = el('reorderCard');
       if (!box) return;
-      var m = d.metrics || {};
-      var stats = m.messages_sent
-        ? '<p class="sub">This season: ' + m.messages_sent + ' asked \u00b7 ' + m.replies + ' replied \u00b7 ' +
-            m.reorders + ' reordered \u00b7 $' + esc(m.reorder_revenue_display) +
-            (m.conversion_rate !== null ? ' \u00b7 ' + m.conversion_rate + '% came back' : '') + '</p>'
+      var m = d.metrics || {}, f = m.funnel || {};
+      var stats = f.eligible
+        ? '<p class="sub rr-funnel">This season: ' + f.eligible + ' eligible · ' + f.approved + ' approved · ' +
+            f.sent + ' asked · ' + f.followed_up + ' followed up · ' + f.replied + ' replied · ' +
+            f.ordered + ' ordered · ' + f.delivered + ' delivered · ' + f.paid + ' paid · $' +
+            esc(f.reorder_revenue_display || '0.00') + ' reorder revenue</p>'
         : '';
+      var follows = d.follow_ups || [], held = d.on_hold || [];
+      var extra =
+        (follows.length ? '<h3 style="margin:14px 0 4px">Follow-up due · ' + follows.length + '</h3>' +
+          follows.map(function (o) { return reorderRowHtml(o, 'follow'); }).join('') : '') +
+        (d.waiting_on_reply ? '<p class="sub">' + d.waiting_on_reply + ' asked, waiting on a reply.</p>' : '') +
+        (held.length ? '<details class="det rr-held"><summary>ON HOLD · ' + held.length + '</summary>' +
+          held.map(function (o) { return reorderRowHtml(o, 'held'); }).join('') + '</details>' : '');
       if (!state.reorders.length) {
         box.innerHTML = '<h2>Reorder opportunities</h2>' +
-          '<p class="empty">None today.' + (d.upcoming && d.upcoming.count
+          '<p class="empty">None to approve today.' + (d.upcoming && d.upcoming.count
             ? ' ' + d.upcoming.count + ' past customer' + (d.upcoming.count === 1 ? '' : 's') +
               ' coming up' + (d.upcoming.next && d.upcoming.next[0] ? ', the first around ' + esc(d.upcoming.next[0].date) : '') + '.'
-            : '') + '</p>' + stats;
+            : '') + '</p>' + stats + extra;
         return;
       }
-      box.innerHTML = '<h2>Reorder opportunities \u00b7 ' + state.reorders.length + '</h2>' +
-        '<p class="sub">Past customers who may need more wood. HSF sends nothing: copy the text, ' +
-          'send it from your phone, then tap I SENT IT.</p>' + stats +
-        state.reorders.map(function (o) {
-          return '<div class="rowcard" data-rr="' + esc(o.id) + '">' +
-            '<div class="rowcard-top"><strong>' + esc(o.customer_name || 'Customer') + '</strong>' +
-              '<span>' + esc(o.phone || '') + '</span></div>' +
-            (o.why || []).map(function (w) { return '<p class="rowcard-meta">' + esc(w) + '</p>'; }).join('') +
-            (o.draft
-              ? '<p class="rr-draft" id="rrText_' + esc(o.id) + '" style="margin:8px 0;padding:10px;border-radius:8px;background:var(--paper-2,#f4f1ec)">' +
-                  esc(o.draft) + '</p>' +
-                '<div class="rowcard-actions">' +
-                  '<button type="button" class="btn btn--sm btn--primary" data-act="rr-copy" data-id="' + esc(o.id) + '">COPY TEXT</button>' +
-                  '<button type="button" class="btn btn--sm" data-act="rr-sent" data-id="' + esc(o.id) + '">I SENT IT</button>' +
-                '</div>'
-              : '<p class="rowcard-meta"><span class="pill pill--warn">' + esc(o.blocker || 'CUSTOMER LAST NAME NEEDED') + '</span> ' +
-                  'Add their last name on the order to get a text.</p>') +
-            '<div class="rowcard-actions">' +
-              '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-skip" data-id="' + esc(o.id) + '">NOT THIS YEAR</button>' +
-              '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-reply" data-id="' + esc(o.id) + '">THEY REPLIED</button>' +
-              '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-stop" data-id="' + esc(o.id) + '">STOP TEXTING</button>' +
-            '</div></div>';
-        }).join('');
+      box.innerHTML = '<h2>Reorder opportunities · ' + state.reorders.length + '</h2>' +
+        '<p class="sub">Past paid customers who may need more wood. APPROVE, SKIP or HOLD each one. ' +
+          'HSF sends nothing: copy an approved text, send it from your phone, then tap I SENT IT. ' +
+          'At most one follow-up per customer per season.</p>' + stats +
+        state.reorders.map(function (o) { return reorderRowHtml(o, 'queue'); }).join('') + extra;
     }).catch(function (err) {
       var box = el('reorderCard');
       if (box) box.innerHTML = '<h2>Reorder opportunities</h2><p class="err">' + esc(err.message) + '</p>';
@@ -7776,8 +7829,12 @@
       } else { toast('Select the text and copy it yourself'); }
       return;
     }
+    if (act === 'rr-approve') return reorderAction(id, { action: 'APPROVE' }, 'Approved. Copy it and send it from your phone');
+    if (act === 'rr-hold') return reorderAction(id, { action: 'HOLD' }, 'On hold');
+    if (act === 'rr-release') return reorderAction(id, { action: 'RELEASE' }, 'Back in the queue');
     if (act === 'rr-sent') return reorderAction(id, { action: 'SENT' }, 'Marked sent');
-    if (act === 'rr-skip') return reorderAction(id, { action: 'NOT_THIS_YEAR' }, 'Not this season');
+    if (act === 'rr-follow-sent') return reorderAction(id, { action: 'FOLLOW_UP_SENT' }, 'Follow-up marked sent. No more texts this season');
+    if (act === 'rr-skip') return reorderAction(id, { action: 'SKIP' }, 'Skipped for this season');
     if (act === 'rr-stop') return reorderAction(id, { action: 'STOP' }, 'They will not be texted again');
     if (act === 'rr-reply') return openReorderReplySheet(id);
     if (act === 'add-revenue') return openRevenueSheet();
