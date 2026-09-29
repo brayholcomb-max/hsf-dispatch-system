@@ -121,7 +121,25 @@ export function parseDecisions(text) {
   }
   if ('counts' in doc) checkCounts(doc.counts, records, fail);
   if (bad.length) throw new Error('decision export rejected:\n  ' + bad.join('\n  '));
-  return { exported_at: doc.exported_at, counts: doc.counts, decisions: records, sha256: sha256Hex(text) };
+  const canonical = canonicalDecisionText(doc);
+  /* THE APPROVED-PAYLOAD FINGERPRINT is the sha256 of the CANONICAL payload, so formatting can
+     never change it and any change of substance always does. The review page writes canonical
+     text, so for its own file this is also the sha256 of the bytes (the owner-approved export:
+     11979095b8813a55c529fab096feb2e7a99a664adff05001fafda890c4c1658c). */
+  return { exported_at: doc.exported_at, counts: doc.counts, decisions: records, sha256: sha256Hex(canonical),
+           canonical_bytes: canonical === text };
+}
+
+/* The canonical decision payload: records sorted by key (code-unit order), every record's fields
+   in one fixed order, counts in one fixed shape, JSON with one-space indent and a final newline,
+   exactly as the review page's exportJson() writes it. */
+export function canonicalDecisionText(doc) {
+  const box = (b) => ({ YES: b.YES, REVIEW: b.REVIEW, NO: b.NO, UNDECIDED: b.UNDECIDED });
+  const recs = [...doc.decisions].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .map((r) => ({ key: r.key, order_ref: r.order_ref, ledger_ref: r.ledger_ref, decision: r.decision, confidence: r.confidence, owner_confirmed: r.owner_confirmed }));
+  const c = doc.counts;
+  return JSON.stringify({ exported_at: doc.exported_at,
+    counts: { total: c.total, HIGH: box(c.HIGH), REVIEW: box(c.REVIEW), owner_confirmed: c.owner_confirmed }, decisions: recs }, null, 1) + '\n';
 }
 
 /* counts must be exactly the review page's shape and agree with the decisions. */
@@ -504,14 +522,35 @@ const sameRow = (a, b, cols) => cols.every((c) => WHEN.has(c) || String(a[c] ?? 
 
 /* The request body a planned import becomes. Only new rows; a parked row being resolved is not
    something this release writes. */
-export function importBody(plan, { dryRun = true, bookmark = null } = {}) {
+export function importBody(plan, { dryRun = true, bookmark = null, decisionsText, approvedSha = null } = {}) {
   const rows = [...plan.create, ...plan.parked, ...plan.stored];
   if (rows.some((r) => r.kind !== 'CREATE')) throw new Error('this release writes new rows only; the plan resolves a parked row');
+  if (typeof decisionsText !== 'string') throw new Error('importBody needs the decision export text the plan was made from');
   const ledgers = new Map();
   for (const r of rows) if (!ledgers.has(r.ledger.fingerprint)) ledgers.set(r.ledger.fingerprint, r.ledger);
   return { batch_id: plan.meta.import_batch, decisions_sha256: plan.meta.export_sha256, dry_run: dryRun,
+           /* The owner's decision export itself: keys, refs and decisions only (parseDecisions refuses
+              any other field), so the server can hold every row to a decision the owner made. */
+           decisions_export: decisionsText,
+           ...(approvedSha ? { approved_sha256: approvedSha } : {}),
            ...(bookmark ? { bookmark } : {}),
            rows: { ledger_rows: [...ledgers.values()], identities: plan.identities, links: rows.map((r) => r.link) } };
+}
+
+/* The script's last word: what the database holds after the apply must be what was approved.
+   readBack is the endpoint's SELECT-after-batch answer. -> [] when it matches, else the differences. */
+export function readBackMismatches(readBack, expect, missing) {
+  const out = [];
+  const st = (readBack && readBack.links_by_state) || {};
+  for (const [state, key] of [['CONFIRMED', 'create'], ['LATER', 'review'], ['REJECTED', 'no']]) {
+    if (key in expect && (st[state] || 0) !== expect[key]) out.push(state + ' in the database ' + (st[state] || 0) + ', expected ' + expect[key]);
+  }
+  for (const t of ['ledger_rows', 'identities', 'links']) {
+    const r = readBack && readBack[t];
+    if (!r || r.in_database !== r.requested) out.push(t + ' in the database ' + (r ? r.in_database : '?') + ' of ' + (r ? r.requested : '?') + ' requested');
+  }
+  if (missing !== 0) out.push('missing ' + missing);
+  return out;
 }
 
 /* validateLegacyLinkRows(body, existing) — every lock the endpoint holds, as a pure function.
@@ -525,11 +564,15 @@ export function importBody(plan, { dryRun = true, bookmark = null } = {}) {
      whose snapshot position already holds a different fingerprint is STALE, and so is every link
      on it; an existing link for the same phone and submission on a different ledger row is STALE.
    Identical rows already present are PRESENT (the import is idempotent). Names are never echoed. */
-export function validateLegacyLinkRows(body, existing = {}) {
+export function validateLegacyLinkRows(body, existing = {}, exportDoc = null) {
   if (!body || typeof body !== 'object') return { fatal: 'body must be an object' };
   const sha = body.decisions_sha256, batch = body.batch_id;
   if (!/^[0-9a-f]{64}$/.test(String(sha || ''))) return { fatal: 'decisions_sha256 must be 64 hex' };
   if (batch !== 'll1-' + sha.slice(0, 12)) return { fatal: 'batch_id must be ll1- + the first 12 hex of decisions_sha256' };
+  /* THE APPROVED EXPORT. Every row must answer to a decision in it, and it must be the export the
+     hash names. */
+  if (exportDoc && exportDoc.sha256 !== sha) return { fatal: 'decisions_export does not hash to decisions_sha256' };
+  const record = exportDoc ? new Map(exportDoc.decisions.map((d) => [d.key, d])) : null;
   const rows = body.rows || {};
   for (const k of ['ledger_rows', 'identities', 'links']) if (!Array.isArray(rows[k])) return { fatal: 'rows.' + k + ' must be an array' };
   if (Object.keys(rows).some((k) => !['ledger_rows', 'identities', 'links'].includes(k))) return { fatal: 'rows has an unknown list' };
@@ -578,6 +621,7 @@ export function validateLegacyLinkRows(body, existing = {}) {
     if (!/^\d{10}$/.test(String(r.phone_key)) || r.id !== 'cid_' + sha256Hex('identity|' + r.phone_key).slice(0, 20)
         || !NAME_SOURCES.includes(r.name_source) || !common(r) || !Array.isArray(keys) || !keys.length
         || (r.surname === null) !== (r.surname_missing === 1)) { bad('identities', r, 'INVALID_ROW'); continue; }
+    if (record && !keys.every((k) => record.has(k) && record.get(k).decision === 'YES')) { bad('identities', r, 'NOT_IN_APPROVED_EXPORT'); continue; }
     if (phoneDup.get(r.phone_key) > 1) { bad('identities', r, 'INVALID_DUPLICATE'); continue; }
     const had = ex.identities.find((x) => x.phone_key === r.phone_key);
     if (had && had.id !== r.id) { bad('identities', r, 'CONFLICT_IDENTITY_EXISTS'); continue; }
@@ -588,7 +632,7 @@ export function validateLegacyLinkRows(body, existing = {}) {
   const identityById = new Map([...ex.identities.map((x) => [x.id, x]), ...identityOk]);
 
   /* LINKS: the decision lock and the evidence lock. */
-  const idDup = dupes(rows.links, (r) => r && r.id);
+  const idDup = dupes(rows.links, (r) => r && r.id), keyDup = dupes(rows.links, (r) => r && r.decision_key);
   const confirmedOnLedger = dupes(rows.links.filter((r) => r && r.state === 'CONFIRMED'), (r) => r.ledger_fingerprint);
   for (const r of rows.links) {
     if (!exact(r, LINK_COLUMNS)) { bad('links', r, 'INVALID_COLUMNS'); continue; }
@@ -604,6 +648,14 @@ export function validateLegacyLinkRows(body, existing = {}) {
     if (!(r.decision in STATE_FOR) || STATE_FOR[r.decision] !== r.state || r.owner_confirmed !== 1 || p.owner_confirmed !== true
         || p.decision !== r.decision || p.key !== r.decision_key || p.evidence_fingerprint !== r.ledger_fingerprint
         || p.submission_key !== r.submission_key || r.decided_by !== 'BRAY') { bad('links', r, 'DECISION_LOCK'); continue; }
+    /* EXPORT LOCK: the owner made exactly this decision, once, in the approved export. */
+    if (record) {
+      const d = record.get(r.decision_key);
+      if (!d || d.decision !== r.decision || d.owner_confirmed !== true || d.ledger_ref !== r.ledger_fingerprint || d.order_ref !== r.submission_key
+          || ({ HIGH: 'HIGH_CONFIDENCE', REVIEW: 'REVIEW_NEEDED' })[d.confidence] !== r.bucket || keyDup.get(r.decision_key) > 1) {
+        bad('links', r, 'NOT_IN_APPROVED_EXPORT'); continue;
+      }
+    }
     /* EVIDENCE LOCK */
     const L = ledgerOk.get(r.ledger_fingerprint);
     if (!L) {
@@ -644,6 +696,8 @@ export function validateLegacyLinkRows(body, existing = {}) {
     .reduce((m, r) => (m[r.state] = (m[r.state] || 0) + 1, m), {});
   const byReason = problems.reduce((m, x) => (m[x.reason] = (m[x.reason] || 0) + 1, m), {});
   return { problems, status, counts: {
+    ...(exportDoc ? { export: { decisions: exportDoc.decisions.length,
+      with_a_row: new Set(rows.links.map((r) => r && r.decision_key)).size } } : {}),
     requested: { ledger_rows: rows.ledger_rows.length, identities: rows.identities.length, links: rows.links.length },
     new: { ledger_rows: n('ledger_rows', 'NEW'), identities: n('identities', 'NEW'), links: n('links', 'NEW'), links_by_state: byState('NEW') },
     present: { ledger_rows: n('ledger_rows', 'PRESENT'), identities: n('identities', 'PRESENT'), links: n('links', 'PRESENT'), links_by_state: byState('PRESENT') },
@@ -690,6 +744,11 @@ export function planToSql(plan) {
 export function rollbackSql(batch) {
   const b = sqlLiteral(batch);
   return [
+    /* The rollback is audited, and it moves the batch to a new audit generation, so an apply after
+       it records its own audit row (an apply's audit id is per batch AND generation). */
+    "INSERT INTO audit_log (id, actor_type, actor_id, action, entity_type, entity_id, before_json, after_json, created_at) " +
+      "SELECT 'aud_' || " + b + " || '_rollback_' || (SELECT COUNT(*) FROM audit_log WHERE action = 'LEGACY_LINKS_ROLLBACK' AND entity_id = " + b + "), " +
+      "'OPERATOR', 'ROLLBACK', 'LEGACY_LINKS_ROLLBACK', 'legacy_link_batch', " + b + ", NULL, NULL, strftime('%Y-%m-%dT%H:%M:%fZ', 'now');",
     "UPDATE purchase_evidence_links SET state = 'LATER', identity_id = NULL, name_source = NULL, resolved_by = NULL, resolved_at = NULL, resolved_batch = NULL, resolved_provenance = NULL, updated_at = created_at WHERE resolved_batch = " + b + ';',
     'DELETE FROM purchase_evidence_links WHERE import_batch = ' + b + ';',
     'DELETE FROM customer_identities WHERE import_batch = ' + b + ' AND id NOT IN (SELECT identity_id FROM purchase_evidence_links WHERE identity_id IS NOT NULL);',

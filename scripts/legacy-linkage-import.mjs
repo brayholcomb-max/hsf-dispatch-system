@@ -21,19 +21,23 @@
  * decision is counted as stale evidence (LEDGER_REF_STALE).
  *
  * APPLY (never the default):
- *   ... --apply --api <base> --token-file <path> --expect "create=186,review=16,no=1,rejected=1,conflicts=0"
+ *   ... --apply --api <base> --token-file <path> --approved-sha <the owner-approved export sha256>
+ *       --expect "create=186,review=16,no=1,rejected=1,conflicts=0"
  *       [--bookmark <D1 Time Travel bookmark>]   (required for any API that is not this machine)
+ *   0. the decision file must hash to --approved-sha, or nothing is sent; the request carries it as
+ *      approved_sha256, taken from the flag and never from the file
  *   1. plan locally, exactly as the dry run does
  *   2. POST /api/operator/legacy-links with dry_run true: the server checks every lock
  *   3. print the aggregate counts; refuse unless the plan equals --expect, nothing is stale and the
  *      server reports no problem
  *   4. only then POST the same rows with dry_run false (one atomic batch), and print the read-back
+ *   5. the read-back (a SELECT after the batch) must equal --expect, row for row, or it fails loudly
  * The token is read from the file and never printed; nothing prints a name, a phone or a key. */
 
 import { readFileSync, writeFileSync, existsSync, statSync, realpathSync } from 'node:fs';
 import { join, resolve, dirname, relative, isAbsolute, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseDecisions, planImport, planToSql, rollbackSql, parseCsv, appHistoryFrom, importBody } from '../functions/_lib/legacy-linkage.mjs';
+import { parseDecisions, planImport, planToSql, rollbackSql, parseCsv, appHistoryFrom, importBody, readBackMismatches } from '../functions/_lib/legacy-linkage.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const EXPECT_KEYS = ['create', 'review', 'no', 'rejected', 'conflicts', 'stale', 'noop'];
@@ -42,13 +46,13 @@ function die(msg, code = 2) { process.stderr.write(msg + '\n'); process.exit(cod
 
 const argv = process.argv.slice(2);
 const USAGE = 'usage: --decisions <file> --evidence <dir> [--dry-run] [--existing <json>] [--ledger-parser <module>] [--app-export <dir>]\n' +
-  '       [--apply --api <base> --token-file <path> --expect "create=N,review=N,no=N,rejected=N,conflicts=N" [--bookmark <id>]]';
+  '       [--apply --api <base> --token-file <path> --approved-sha <hex> --expect "create=N,review=N,no=N,rejected=N,conflicts=N" [--bookmark <id>]]';
 const opt = {};
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a === '--dry-run') opt.dryRun = true;
   else if (a === '--apply') opt.apply = true;
-  else if (['--decisions', '--evidence', '--existing', '--now', '--ledger-parser', '--app-export', '--api', '--token-file', '--expect', '--bookmark'].includes(a)) opt[a.slice(2)] = argv[++i];
+  else if (['--decisions', '--evidence', '--existing', '--now', '--ledger-parser', '--app-export', '--api', '--token-file', '--expect', '--bookmark', '--approved-sha'].includes(a)) opt[a.slice(2)] = argv[++i];
   else die('unknown argument: ' + a + '\n' + USAGE);
 }
 if (!opt.decisions || !opt.evidence) die(USAGE);
@@ -57,6 +61,7 @@ let expect = null, api = null, token = null;
 if (opt.apply) {
   if (opt.dryRun) die('--apply and --dry-run are opposites; pass one');
   if (!opt.api || !opt['token-file'] || !opt.expect) die('apply needs --api, --token-file and --expect; nothing was sent', 3);
+  if (!/^[0-9a-f]{64}$/.test(String(opt['approved-sha'] || ''))) die('apply needs --approved-sha <the 64-hex sha256 of the export the owner approved>; nothing was sent', 3);
   expect = {};
   for (const part of String(opt.expect).split(',')) {
     const m = /^\s*([a-z]+)=(\d+)\s*$/.exec(part);
@@ -81,9 +86,12 @@ if (!rel.startsWith('..') && !isAbsolute(rel)) die('refusing: the evidence direc
 const queueFile = join(evidenceDir, 'legacy_review_queue.csv');
 if (!existsSync(queueFile)) die('no legacy_review_queue.csv in the evidence directory');
 
-let decisions;
-try { decisions = parseDecisions(readFileSync(resolve(opt.decisions), 'utf8')); }
+let decisions, decisionsText;
+try { decisionsText = readFileSync(resolve(opt.decisions), 'utf8'); decisions = parseDecisions(decisionsText); }
 catch (e) { die(e.message, 4); }
+if (opt.apply && decisions.sha256 !== opt['approved-sha']) {
+  die('REFUSING TO APPLY: the decision file is not the one the owner approved (its sha256 differs from --approved-sha). Nothing was sent.', 3);
+}
 const evidence = parseCsv(readFileSync(queueFile, 'utf8'));
 const existing = opt.existing ? JSON.parse(readFileSync(resolve(opt.existing), 'utf8')) : [];
 if (!Array.isArray(existing) && !(existing && typeof existing === 'object' && Array.isArray(existing.links))) {
@@ -166,9 +174,10 @@ const serverLine = (label, sc) => label + ': new ledger rows ' + sc.new.ledger_r
   ', links ' + sc.present.links + '; problems ' + sc.problems + (sc.problems ? ' (' + fmt(sc.problems_by_reason) + ')' : '');
 
 let body;
-try { body = importBody(plan, { dryRun: true, bookmark: opt.bookmark || null }); }
+try { body = importBody(plan, { dryRun: true, bookmark: opt.bookmark || null, decisionsText, approvedSha: opt['approved-sha'] }); }
 catch (e) { die(e.message + '; nothing was sent', 6); }
 const dry = await post(body);
+if (dry.status === 200 && dry.data.approved !== true) die('the server does not see this export as the approved one; nothing was applied', 6);
 if (dry.status !== 200 || !dry.data.counts) die('server dry run refused (' + dry.status + '): ' + ((dry.data.error && dry.data.error.message) || 'no answer') + '; nothing was applied', 6);
 process.stdout.write(serverLine('Server dry run', dry.data.counts) + '\n');
 
@@ -185,8 +194,13 @@ process.stdout.write('Expect: matches (' + Object.entries(expect).map(([k, n]) =
 const done = await post({ ...body, dry_run: false });
 if (done.status !== 200 || !done.data.applied) die('apply refused (' + done.status + '): ' + ((done.data.error && done.data.error.message) || 'no answer') + '; nothing was applied', 8);
 const rb = done.data.read_back;
-process.stdout.write('Applied: new rows ledger ' + rb.ledger_rows.new_rows + ', identities ' + rb.identities.new_rows + ', links ' + rb.links.new_rows + '\n');
+process.stdout.write('Applied: new rows ledger ' + rb.ledger_rows.inserted_by_this_call + ', identities ' + rb.identities.inserted_by_this_call +
+  ', links ' + rb.links.inserted_by_this_call + (done.data.no_op ? ' (no-op: everything was already present)' : '') + '\n');
 process.stdout.write('Read back: in database ledger ' + rb.ledger_rows.in_database + '/' + rb.ledger_rows.requested + ', identities ' +
   rb.identities.in_database + '/' + rb.identities.requested + ', links ' + rb.links.in_database + '/' + rb.links.requested +
   '; this batch by state ' + fmt(rb.links_by_state) + '; missing ' + done.data.missing + '\n');
-process.exit(done.data.missing === 0 ? 0 : 9);
+/* THE LAST CHECK: what the database now holds (a SELECT after the batch) is what was approved. */
+const mismatch = readBackMismatches(rb, expect, done.data.missing);
+if (mismatch.length) die('READ-BACK MISMATCH after apply: ' + mismatch.join('; ') + '. Stop, and compare against the Time Travel bookmark.', 9);
+process.stdout.write('Read back: matches --expect\n');
+process.exit(0);
