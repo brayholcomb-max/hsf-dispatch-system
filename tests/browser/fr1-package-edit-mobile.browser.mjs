@@ -313,17 +313,44 @@ try {
       ok(tag + ' the page behind did not move while the sheet was worked', pageYDuring === pageYBefore,
          { before: pageYBefore, during: pageYDuring });
 
+      /* WHAT EACH DRAG BACK DID (rc-pins-2 round 2: 320-200 stayed at scrollTop 130 after 40 drags and
+         nothing said why). Recorded only for the failure message: the method the finger used, where the
+         sheet was before and after, what was under the finger, and what else could have scrolled. */
+      const probe = (y) => chrome.eval(`(function(){ var s = document.querySelector('#opSheet .sheet');
+        var e = document.elementFromPoint(${cx}, ${y});
+        var b = document.querySelector('#opSheet');
+        return JSON.stringify({ top: s ? Math.round(s.scrollTop) : null, sh: s ? s.scrollHeight : null,
+          ch: s ? s.clientHeight : null, ov: s ? getComputedStyle(s).overflowY : null,
+          under: e ? (e.tagName + (e.id ? '#' + e.id : '') + (e.className && typeof e.className === 'string' ? '.' + e.className.trim().split(/\\s+/).slice(0, 2).join('.') : '')) : null,
+          inSheet: !!(e && s && s.contains(e)), pageY: window.scrollY, backdropTop: b ? Math.round(b.scrollTop) : null,
+          active: document.activeElement ? document.activeElement.tagName : null }); })()`);
+      const dragLog = [];
       for (let i = 0; i < 40; i++) {
         const atTop = await chrome.eval(`document.querySelector('#opSheet .sheet').scrollTop <= 1`);
         if (atTop) break;
-        await sheetFinger(cx, Math.round(h * 0.35), Math.round(h * 0.4));
+        const y0 = Math.round(h * 0.35);
+        const before = JSON.parse(await probe(y0));
+        const how = await sheetFinger(cx, y0, Math.round(h * 0.4));
+        const afterTop = await chrome.eval(`Math.round(document.querySelector('#opSheet .sheet').scrollTop)`);
+        dragLog.push({ i, how, from: before.top, to: afterTop, under: before.under, inSheet: before.inSheet });
       }
+      const stuck = await chrome.eval(`document.querySelector('#opSheet .sheet').scrollTop > 1`);
+      if (stuck) await chrome.screenshot('fr1-pkg-dragback-stuck-' + tag);
+      const stuckProbe = stuck ? JSON.parse(await probe(Math.round(h * 0.35))) : null;
       const top = JSON.parse(await chrome.eval(`(function(){
         var s = document.querySelector('#opSheet .sheet');
         var f = s.querySelector('h2').getBoundingClientRect();
         return JSON.stringify({ scrollTop: Math.round(s.scrollTop), titleTop: Math.round(f.top),
           titleVisible: f.top >= 0 && f.top < window.innerHeight }); })()`));
-      ok(tag + ' and a drag back reaches the top of the sheet', top.scrollTop <= 1 && top.titleVisible, top);
+      ok(tag + ' and a drag back reaches the top of the sheet', top.scrollTop <= 1 && top.titleVisible,
+         stuck ? {
+           /* Most telling first: the gate's job log keeps the first 300 characters of a failure. */
+           under: stuckProbe && stuckProbe.under, inSheet: stuckProbe && stuckProbe.inSheet, ov: stuckProbe && stuckProbe.ov,
+           how: dragLog.reduce((m, d) => (m[d.how] = (m[d.how] || 0) + 1, m), {}),
+           moves: dragLog.slice(0, 4).map((d) => d.from + '>' + d.to).join(','), n: dragLog.length,
+           top: top.scrollTop, titleTop: top.titleTop, pageY: stuckProbe && stuckProbe.pageY,
+           backdropTop: stuckProbe && stuckProbe.backdropTop, sh: stuckProbe && stuckProbe.sh, ch: stuckProbe && stuckProbe.ch,
+           active: stuckProbe && stuckProbe.active } : top);
 
       await closeSheet();
       const after = JSON.parse(await chrome.eval(`JSON.stringify({ y: window.scrollY,
