@@ -21,6 +21,7 @@ import { driverGuard, DRIVER_ACTOR } from '../../_lib/auth.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
 import { getStandardsByRev, priceStop, priceCountedCustom } from '../../_lib/standards.mjs';
 import { customerAmountFor } from '../../_lib/price-truth.mjs';
+import { deviationStatements } from '../../_lib/custom-count-review.mjs';
 import { deliveryRevenueStatement, existingDeliveryRevenueId }
   from '../../_lib/revenue.mjs';
 
@@ -360,6 +361,15 @@ export const onRequestPost = handler(async (context) => {
             WHERE id = ?`
         ).bind(repricedCents, 'CORRECTION:driver-custom-count',
           received, received, stopId));
+
+        /* FAR FROM THE ESTIMATE, A PERSON IS TOLD (LD-3 review flag). Policy-neutral: the
+           price above stands exactly as the count made it and nothing is blocked; Lyle gets a
+           WARN review item carrying the estimate, the count and this amount. Same batch, so the
+           flag exists if and only if the repricing does. See _lib/custom-count-review.mjs. */
+        let snapNow = {};
+        try { snapNow = stop.operational_snapshot_json ? JSON.parse(stop.operational_snapshot_json) : {}; } catch { snapNow = {}; }
+        fx.push(...deviationStatements(db, { stopId, orderId: stopRow.order_id, snap: snapNow,
+          countedPieces: Number(p.custom_pieces), proposedCents: repricedCents, newId, ts: received }));
       }
     }
 

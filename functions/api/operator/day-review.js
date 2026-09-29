@@ -67,10 +67,16 @@ export const onRequestPost = handler(async (context) => {
   const closingWith = closeout && closeout.customer_unpaid.customers.length
     ? closeout.customer_unpaid.customers.map((c) => ({ order_id: c.order_id, name: c.name, cents: c.cents }))
     : null;
+  /* AND ANY CUSTOM COUNT FAR FROM ITS ESTIMATE THAT NOBODY HAS REVIEWED (LD-3): permissive like
+     the balance above — the flag decides nothing — but the close records it by name, and its
+     TODAY card stays open until Lyle resolves it. */
+  const unreviewed = review.settled ? [] : (review.unreviewed_custom_counts || []);
   const result = await confirmSettlement(db, date, {
     by: (actor && actor.identity) || 'operator',
     note: body.note ? String(body.note).slice(0, 500) : null,
-    closingWith
+    closingWith,
+    unreviewedCounts: unreviewed.length ? unreviewed : null
   });
-  return ok({ ...result, closing_with: closingWith, closeout, review: await dayReview(db, date) });
+  return ok({ ...result, closing_with: closingWith, unreviewed_custom_counts: unreviewed, closeout,
+    review: await dayReview(db, date) });
 });

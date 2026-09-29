@@ -32,7 +32,10 @@
  * waiting for somebody to dismiss a problem that no longer exists.
  */
 
+import { parseDeviation, CUSTOM_COUNT_REVIEW_PCT } from './custom-count-review.mjs';
+
 const FINISHED = ['COMPLETE', 'COMPLETED', 'CANCELED', 'VOID'];
+const dollars = (c) => (c === null || c === undefined) ? 'an unknown amount' : '$' + (Number(c) / 100).toFixed(2);
 
 /* Did the driver record this stop's review as NOT ASKED? Then a free-text "issue" on the same
    stop is the answer to "why did you not ask?", not a report of something going wrong. */
@@ -90,6 +93,31 @@ export function describeException(ex, ctx = {}) {
       evidence: said || 'The order was edited after approval.',
       blocks: true,
       action: 'go-routes', action_label: 'RE-APPROVE THE ROUTE'
+    };
+  }
+
+  /* A CUSTOM COUNT FAR FROM ITS ESTIMATE (LD-3 review flag). A review, not an alarm, and never
+     closed by the delivery being over — the question is about a delivery that has happened. It
+     changes nothing by itself; Lyle decides, then resolves it on PROBLEMS. */
+  if (type === 'CUSTOM_COUNT_DEVIATION') {
+    const f = parseDeviation(said);
+    return {
+      resolved_now: false, severity: 'WARN',
+      title: 'CUSTOM COUNT FAR FROM THE ESTIMATE — ' + who,
+      what: f
+        ? who + ' was estimated at ' + f.estimate_pieces + ' pieces (' + dollars(f.estimate_cents) +
+          '). The driver counted ' + f.counted_pieces + ' (' + f.percent_off + '% ' +
+          (f.direction === 'UNDER' ? 'under' : 'over') + '), and the count priced it at ' +
+          dollars(f.proposed_cents) + '.'
+        : who + ': “' + (said || 'the final count is far from the estimate') + '”',
+      evidence: 'Nothing was changed by this flag: the delivery and that price stand as the count ' +
+        'made them. It is raised when a final count is more than ' + CUSTOM_COUNT_REVIEW_PCT +
+        '% from the approved estimate, so a person looks. Resolve it on PROBLEMS once you have.',
+      blocks: false,
+      action: 'order-open', action_label: 'OPEN THIS DELIVERY',
+      facts: f ? { estimate_pieces: f.estimate_pieces, estimate_cents: f.estimate_cents,
+        counted_pieces: f.counted_pieces, proposed_cents: f.proposed_cents,
+        percent_off: f.percent_off, direction: f.direction } : null
     };
   }
 

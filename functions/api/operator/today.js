@@ -556,7 +556,8 @@ export const onRequestGet = handler(async (context) => {
       { exception_id: p.id, order_id: p.order_id || null,
         why_it_matters: card.evidence, blocks_delivery: card.blocks,
         recommended_action: card.action_label,
-        card_action: card.action, card_action_label: card.action_label });
+        card_action: card.action, card_action_label: card.action_label,
+        ...(card.facts ? { facts: card.facts } : {}) });
   }
   if (resolveNow.length) {
     try {

@@ -31,6 +31,7 @@ import { moneyByDriver } from './money-by-driver.mjs';
 import { dayMoney } from './day-money.mjs';
 import { businessToday, addDays } from './business-date.mjs';
 import { nowIso, newId, audit } from './db.mjs';
+import { openDeviationsOn } from './custom-count-review.mjs';
 
 /* DELIBERATELY NOT IMPORTING FROM obligations.mjs. That module imports THIS one to derive the
    DAY_REVIEW obligation, and a cycle between the two would make the load order of a Worker
@@ -327,6 +328,27 @@ export async function dayReview(db, date) {
     });
   }
 
+  /* A CUSTOM COUNT FAR FROM ITS ESTIMATE THAT NOBODY HAS REVIEWED (LD-3 review flag). Listed
+     here so the day cannot be closed without it being in front of the person closing it; it
+     does not block the confirm (the flag decides nothing), and confirming names it on the
+     settlement record (confirmSettlement). Its TODAY card stays open until Lyle resolves it. */
+  const deviations = await openDeviationsOn(db, date).catch(() => []);
+  for (const d of deviations) {
+    const f = d.facts;
+    exceptions.push({
+      kind: 'CUSTOM_COUNT_DEVIATION', order_id: d.order_id, exception_id: d.exception_id,
+      what: (d.customer_name || 'A custom order') + (f
+        ? ' was estimated at ' + f.estimate_pieces + ' pieces (' +
+          (f.estimate_cents === null ? 'amount not recorded' : money(f.estimate_cents)) + ') and counted ' +
+          f.counted_pieces + '; the count priced it at ' +
+          (f.proposed_cents === null ? 'an unknown amount' : money(f.proposed_cents)) + '. Nobody has reviewed it.'
+        : ': the final count is far from the estimate and nobody has reviewed it.'),
+      evidence: d.message || 'Raised when the final count was recorded.',
+      facts: f || null,
+      blocks: false, action: 'REVIEW THE COUNT'
+    });
+  }
+
   /* Post-delivery follow-ups genuinely owed for this day's customers. A PRE-delivery message task
      is never listed here: the delivery has happened, so asking about it again is noise. */
   const { results: followUps = [] } = await db.prepare(
@@ -388,6 +410,8 @@ export async function dayReview(db, date) {
 
     drivers,
     exceptions,
+    unreviewed_custom_counts: deviations.map((d) => ({ exception_id: d.exception_id,
+      order_id: d.order_id, customer_name: d.customer_name, facts: d.facts || null })),
     follow_ups: followUps.map((f) => ({ type: f.type, order_id: f.entity_id, what: f.summary })),
     /* A clean day is one where nothing needs deciding — the review is then one number and a
        button, which is the whole point of it. */
@@ -404,7 +428,8 @@ export async function dayReview(db, date) {
    resurrect a day somebody has already closed — a day whose obligation is completed is filtered
    out of `daysNeedingReview` before anything is raised.
    --------------------------------------------------------------------------- */
-export async function confirmSettlement(db, date, { by = 'operator', note = null, closingWith = null } = {}) {
+export async function confirmSettlement(db, date, { by = 'operator', note = null, closingWith = null,
+                                                     unreviewedCounts = null } = {}) {
   const existing = await daySettlement(db, date);
   if (existing) {
     return { settled: true, already: true, settled_at: existing.completed_at,
@@ -434,7 +459,9 @@ export async function confirmSettlement(db, date, { by = 'operator', note = null
   await audit(db, {
     actorType: 'OPERATOR', actorId: by, action: 'DAY_SETTLEMENT_CONFIRMED',
     entityType: 'delivery_date', entityId: date,
-    after: { settled: true, note: note || null, closing_with: closingWith || null }
+    after: { settled: true, note: note || null, closing_with: closingWith || null,
+             /* LD-3: a day closed over an unreviewed custom-count deviation says so, by name. */
+             ...(unreviewedCounts && unreviewedCounts.length ? { unreviewed_custom_counts: unreviewedCounts } : {}) }
   });
   return { settled: true, already: false, obligations_closed: changed, settled_at: ts };
 }
