@@ -46,6 +46,13 @@
   var fromCents = Pricing.fromCents;
   var dumpedTotalCents = Pricing.dumpedTotalCents;
 
+  /* THE DUMP RULE IS pricing.js's (LD-6, 2026-09-29): the same serviceTotalCents
+     the server's repricing calls, fed the service this stop ended up with and
+     whether a dump was decided at the door. */
+  function serviceCents(s, baseCents) {
+    return Pricing.serviceTotalCents(baseCents, s && s.service, !!(s && s.atDoorDump));
+  }
+
   /* Per-stop standards context (v4): every stop is stamped with the package
      standards it was created under, so an Operator Settings change can never
      silently reprice or retarget a delivery already in progress. Pass the
@@ -136,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.16.0';
+  var APP_BUILD = 'Driver build 4.17.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -714,6 +721,8 @@
       pieces: stopTotalPieces(s),
       pkg: pkgLabel(s),
       service: s.service,
+      /* LD-6: the server prices the count with the service recorded here. */
+      at_door_dump: !!s.atDoorDump,
       custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
       /* Facts known at this moment only. Payment is not one of them. */
       counted_loads: (s.flow.loads || []).length,
@@ -743,7 +752,12 @@
       tip_cents: String(s.result.tipAmount || '').trim() === ''
         ? 0 : toCents(parseMoney(s.result.tipAmount)),
       due_cents: stopDueCents(s),
-      custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null
+      custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
+      /* THE SERVICE THIS STOP ENDED UP WITH (LD-6). The server judges the
+         collection against the count priced with it; without it, a stop changed
+         from DUMPED to STACKED at the door was judged against the discount. */
+      service: s.service,
+      at_door_dump: !!s.atDoorDump
     };
   }
 
@@ -845,6 +859,7 @@
         if (!queued[did]) {
           var r = sharedMirror('DELIVERED', s, {
             pieces: stopTotalPieces(s), pkg: pkgLabel(s), service: s.service,
+            at_door_dump: !!s.atDoorDump,
             custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
             counted_loads: (s.flow.loads || []).length,
             at: new Date(s.flow.deliveredRecordedAt).toISOString()
@@ -1190,6 +1205,10 @@
       /* 5.0H.79 — frozen server decisions, never re-derived on the phone. */
       paymentObligation: '',
       workKind: '',
+      /* LD-1 — the non-wood parts of the server's price for a counted custom
+         stop: an accepted long-distance fee, and whether it is a make-good. */
+      surchargeCents: 0,
+      complimentary: false,
       std: {
         rev: (typeof settings === 'object' && settings && settings.pkgRev) || 1,
         packages: JSON.parse(JSON.stringify((typeof settings === 'object' && settings && settings.packages) || SOP.PACKAGE_DEFAULTS))
@@ -5417,8 +5436,10 @@
     if (s.pkg === 'CUSTOM') {
       var total0 = stopSectionTotal(s, 0);
       var baseC = customTotalCentsNow(total0, pk);
-      var dumpedSel = s.service === 'DUMPED' && !s.atDoorDump;
-      var dueC = dumpedSel ? dumpedTotalCents(baseC) : baseC;
+      var dueC = serviceCents(s, baseC);
+      /* LD-1: the exact total here is the same figure the payment screen asks
+         for and the server books — an accepted long-distance fee included. */
+      var feeC = stopSurchargeCents(s);
       /* Website price is an estimate; the exact operational total is set ON
          SITE, and only once the customer says STOP / the space is filled.
          "Fill my space" and "keep stacking until I say stop" are the same
@@ -5436,8 +5457,9 @@
               '<div class="kv"><dt><strong>Final count</strong></dt><dd><strong>' + total0 + ' pieces</strong></dd></div>' +
               '<div class="kv"><dt>' + esc(Pricing.customSegmentLabel(total0, pk)) +
                 ' ($' + esc(money(fromCents(Pricing.customRateCents(total0, pk)))) + '/pc)</dt><dd>$' + esc(money(fromCents(baseC))) + '</dd></div>' +
-              (dumpedSel ? '<div class="kv"><dt>Less 2.5% (pre-selected dump)</dt><dd>&minus;$' + esc(money(fromCents(baseC - dueC))) + '</dd></div>' : '') +
-              '<div class="kv"><dt><strong>Exact total</strong></dt><dd><strong>$' + esc(money(fromCents(dueC))) + '</strong></dd></div>' +
+              (dueC !== baseC ? '<div class="kv"><dt>Less 2.5% (pre-selected dump)</dt><dd>&minus;$' + esc(money(fromCents(baseC - dueC))) + '</dd></div>' : '') +
+              (feeC ? '<div class="kv"><dt>Long-distance fee (accepted)</dt><dd>$' + esc(money(fromCents(feeC))) + '</dd></div>' : '') +
+              '<div class="kv"><dt><strong>Exact total</strong></dt><dd><strong>$' + esc(money(fromCents(dueC + feeC))) + '</strong></dd></div>' +
             '</dl>' +
             '<div class="note note--ok small">Customer wants more or less? Adjust the count above — the total recalculates.</div>') +
         betterValueHtml(s, total0, pk);
@@ -6132,19 +6154,52 @@
     var pk = stdPk(s);
     var base = s.pkg === 'SENIOR' ? seniorPriceCentsNow(pk) : (pk[s.pkg] ? toCents(pk[s.pkg].price) : 0);
     if (!base) return null;
-    return (s.service === 'DUMPED' && !s.atDoorDump) ? dumpedTotalCents(base) : base;
+    return serviceCents(s, base);
   }
 
-  /* The amount actually due. v4.6: packages auto-calculate from the current
+  /* THE COUNT IS FINAL (LD-1, 2026-09-29): the customer said STOP and the
+     driver set the final count. From this moment a custom stop has exactly one
+     price, and it is the one the server books. */
+  function customCountFinal(s) {
+    return !!(s && s.pkg === 'CUSTOM' && s.flow && s.flow.customFinal && stopTotalPieces(s) > 0);
+  }
+
+  /* The counted wood, priced from the stop's stamped standards with the 2.5%
+     rule — the same call the server's repricing makes with the same count. */
+  function customCountedWoodCents(s) {
+    return serviceCents(s, customTotalCentsNow(stopTotalPieces(s), stdPk(s)));
+  }
+
+  /* An accepted long-distance fee on a connected stop; the server adds it to
+     the counted wood (price-truth.mjs customerAmountFor). */
+  function stopSurchargeCents(s) {
+    if (!s || !s.sharedStopId || s.complimentary) return 0;
+    var f = Number(s.surchargeCents);
+    return f > 0 ? Math.round(f) : 0;
+  }
+
+  /* The amount due. v4.6: packages auto-calculate from the current
      standards; a typed amount is an explicit ORDER TOTAL OVERRIDE (a real
      submitted order total wins). Custom orders price themselves from the
-     recorded count via the approved smooth formula. */
+     recorded count via the approved smooth formula.
+
+     A CONNECTED CUSTOM STOP WITH A FINAL COUNT IS PRICED BY THE COUNT (LD-1).
+     Its `amountDue` is the ESTIMATE the day was approved at. The server
+     reprices the order from the driver's count the moment the count reaches it
+     (functions/api/driver/events.js, CORRECTION:driver-custom-count) and the
+     ledger books that — while this function preferred the set amount, so the
+     payment screen, the collect prompt and the closeout all told the driver to
+     collect the estimate. The customer paid one figure, HSF booked another, and
+     the Operator was handed a PAYMENT_MISMATCH the phone had caused. Worked
+     out here, on the phone, from the local count: identical with no signal. */
   function stopDueCents(s) {
+    if (s.sharedStopId && customCountFinal(s)) {
+      return s.complimentary ? 0 : customCountedWoodCents(s) + stopSurchargeCents(s);
+    }
     var typed = String(s.amountDue || '').trim();
     if (typed) return toCents(parseMoney(typed));
     if (s.pkg === 'CUSTOM') {
-      var base = customTotalCentsNow(stopSectionTotal(s, 0), stdPk(s));
-      return (s.service === 'DUMPED' && !s.atDoorDump) ? dumpedTotalCents(base) : base;
+      return serviceCents(s, customTotalCentsNow(stopSectionTotal(s, 0), stdPk(s)));
     }
     return stopStdPriceCents(s) || 0;
   }
@@ -6218,8 +6273,10 @@
     return {
       html:
         '<div class="total"><span class="total-label">Amount due</span><span class="total-value">$' + esc(money(due)) + '</span></div>' +
-        (s.pkg === 'CUSTOM' && !String(s.amountDue || '').trim()
-          ? '<div class="note note--info small">Priced by the approved formula from ' + stopSectionTotal(s, 0) + ' recorded pieces.</div>' : '') +
+        (s.pkg === 'CUSTOM' && ((s.sharedStopId && customCountFinal(s)) || !String(s.amountDue || '').trim())
+          ? '<div class="note note--info small">Priced by the approved formula from ' + stopTotalPieces(s) + ' counted pieces' +
+              (stopSurchargeCents(s) ? ', plus the accepted $' + esc(money(fromCents(stopSurchargeCents(s)))) + ' long-distance fee' : '') +
+              '. Any price seen before the count was an estimate.</div>' : '') +
         (s.service === 'DUMPED'
           ? (s.atDoorDump
               ? '<div class="note note--warn">Dumped <strong>at the door</strong> — the customer ordered stacking, so there is <strong>no</strong> 2.5% discount. Collect the full amount.</div>'
@@ -9497,8 +9554,7 @@
       s.change.newService = s.service;
       var base = pkgPriceCents(d.v, pk);
       /* Preserve a pre-selected dump discount; an at-door dump never gets one. */
-      var preselectedDump = s.service === 'DUMPED' && !s.atDoorDump;
-      s.change.newAmount = money(fromCents(preselectedDump ? dumpedTotalCents(base) : base));
+      s.change.newAmount = money(fromCents(serviceCents(s, base)));
       saveShift();
       go('change/' + d.id);
     },
@@ -9705,7 +9761,7 @@
         outcome: s.result.reviewOutcome || 'NOT ASKED', detail: s.result.reviewDetail || ''
       });
       sharedMirror('COMPLETE', s, {
-        pkg: pkgLabel(s), service: s.service,
+        pkg: pkgLabel(s), service: s.service, at_door_dump: !!s.atDoorDump,
         pieces: stopTotalPieces(s),
         custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
         issue: String(s.result.issue || '').trim() || 'NONE',
@@ -9844,8 +9900,7 @@
       c.newPkg = d.v;
       c.newService = s.service;
       var base = pkgPriceCents(d.v, pk);
-      var preselectedDump = s.service === 'DUMPED' && !s.atDoorDump;
-      c.newAmount = money(fromCents(preselectedDump ? dumpedTotalCents(base) : base));
+      c.newAmount = money(fromCents(serviceCents(s, base)));
       s.change = c;
       applyOrderChange(s);
       obAdd('ORDER CHANGE', buildOrderChangeMessage(s), { stopId: s.id + ':chg', customer: s.name });

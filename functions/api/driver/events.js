@@ -19,8 +19,9 @@ import { handler, ok, badRequest, unauthorized, forbidden, readJson, requireDb,
   from '../../_lib/http.mjs';
 import { driverGuard, DRIVER_ACTOR } from '../../_lib/auth.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
-import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
+import { getStandardsByRev, priceStop, priceCountedCustom } from '../../_lib/standards.mjs';
 import { customerAmountFor } from '../../_lib/price-truth.mjs';
+import { deviationStatements } from '../../_lib/custom-count-review.mjs';
 import { deliveryRevenueStatement, existingDeliveryRevenueId }
   from '../../_lib/revenue.mjs';
 
@@ -287,13 +288,10 @@ export const onRequestPost = handler(async (context) => {
 
              When the count is in this payload and the order is CUSTOM, the
              comparison uses what that count is worth. (Codex audit round 5.) */
+          /* ...WITH THE SERVICE RECORDED AT THE DOOR (LD-6): see priceCountedCustom. */
           const countedNow = String(stopRow.package || '').toUpperCase() === 'CUSTOM' &&
             p.custom_pieces !== undefined && p.custom_pieces !== null && p.custom_pieces !== ''
-              ? priceStop(std, {
-                  pkg: 'CUSTOM', service: stopRow.service,
-                  customPieces: Number(p.custom_pieces),
-                  amountOverrideCents: null, atDoorDump: !!p.at_door_dump
-                }).amount_due_cents
+              ? priceCountedCustom(std, stopRow.service, p).amount_due_cents
               : null;
 
           const due = countedNow !== null
@@ -323,7 +321,18 @@ export const onRequestPost = handler(async (context) => {
     }
 
     /* A driver's final custom piece count reprices everything from that stop's
-       stamped standards revision — total, dump discount, amount due. */
+       stamped standards revision — total, dump discount, amount due.
+
+       WITH THE SERVICE THE DRIVER RECORDED, NOT THE ONE THE ORDER WAS PLACED WITH
+       (LD-6, 2026-09-29). This priced the count with `o.service`, so a customer
+       who pre-selected DUMPED and had it stacked at the door was booked at the
+       discounted price while the phone collected the full one — and the payment
+       check above opened a PAYMENT_MISMATCH the phone had not caused. Who may
+       change the service at the door is unchanged (the driver, recorded, no
+       approval); the price now follows the recorded final service, through the
+       same pricing.js rule the phone uses. The order's pre-selected service is
+       left as it was placed: it is what decides whether a dump earns the
+       discount. */
     if ((type === 'DELIVERED' || type === 'COMPLETE' || type === 'CORRECTION') &&
         p.custom_pieces !== undefined && p.custom_pieces !== null && p.custom_pieces !== '') {
       const stopRow = await db.prepare(
@@ -333,11 +342,7 @@ export const onRequestPost = handler(async (context) => {
       ).bind(stopId).first();
       if (stopRow && String(stopRow.package).toUpperCase() === 'CUSTOM') {
         const std = await getStandardsByRev(db, stopRow.standards_rev);
-        const priced = priceStop(std, {
-          pkg: 'CUSTOM', service: stopRow.service,
-          customPieces: Number(p.custom_pieces),
-          amountOverrideCents: null, atDoorDump: !!p.at_door_dump
-        });
+        const priced = priceCountedCustom(std, stopRow.service, p);
         fx.push(db.prepare(`UPDATE orders SET amount_due_cents = ?, updated_at = ? WHERE id = ?`)
           .bind(priced.amount_due_cents, received, stopRow.order_id));
         /* AND THE LEDGER MUST USE THE NEW PRICE (5.0H.20).
@@ -356,6 +361,15 @@ export const onRequestPost = handler(async (context) => {
             WHERE id = ?`
         ).bind(repricedCents, 'CORRECTION:driver-custom-count',
           received, received, stopId));
+
+        /* FAR FROM THE ESTIMATE, A PERSON IS TOLD (LD-3 review flag). Policy-neutral: the
+           price above stands exactly as the count made it and nothing is blocked; Lyle gets a
+           WARN review item carrying the estimate, the count and this amount. Same batch, so the
+           flag exists if and only if the repricing does. See _lib/custom-count-review.mjs. */
+        let snapNow = {};
+        try { snapNow = stop.operational_snapshot_json ? JSON.parse(stop.operational_snapshot_json) : {}; } catch { snapNow = {}; }
+        fx.push(...deviationStatements(db, { stopId, orderId: stopRow.order_id, snap: snapNow,
+          countedPieces: Number(p.custom_pieces), proposedCents: repricedCents, newId, ts: received }));
       }
     }
 

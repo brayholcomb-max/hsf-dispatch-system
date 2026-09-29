@@ -32,6 +32,7 @@ import { PAYMENT_DUE, WORK_DELIVERY } from '../../../_lib/payment-obligation.mjs
 import { commitmentInterval } from '../../../_lib/commitments.mjs';
 import { defaultAssumptions, serviceMinutesForItems } from '../../../_lib/optimizer/adapter.mjs';
 import { getActiveStandards } from '../../../_lib/standards.mjs';
+import { customerAmountFor } from '../../../_lib/price-truth.mjs';
 
 const newDownloadId = () => newId('dl');
 
@@ -104,6 +105,8 @@ export const onRequestGet = handler(async (context) => {
             s.operational_snapshot_json, o.revision AS order_revision,
             s.load_index, s.load_je, s.finalized_amount_cents,
             s.planned_arrival_min, s.planned_departure_min,
+            o.amount_due_cents, o.amount_override_cents, o.distance_state, o.distance_fee_cents,
+            o.pricing_treatment, o.service_recovery_id,
             a.items_json      AS amend_items,
             a.items_summary   AS amend_summary,
             a.amount_due_cents AS amend_amount,
@@ -362,6 +365,20 @@ export const onRequestGet = handler(async (context) => {
              amountDue as text and never does float math. */
           amount_due_display: (snap.amount_due_cents === null || snap.amount_due_cents === undefined)
             ? '' : dollarStringFromCents(snap.amount_due_cents),
+          /* WHAT A COUNT AT THE DOOR IS WORTH, WITHOUT A SIGNAL (LD-1, 2026-09-29).
+
+             A custom stop is approved at an ESTIMATE, and the amount above is
+             that estimate. When the driver sets the final count the server
+             reprices it (events.js, CORRECTION:driver-custom-count) as
+             customerAmountFor(order, counted wood): the counted wood, plus an
+             ACCEPTED long-distance fee, or $0 for a make-good. The phone has to
+             reach the same number on its own — often with no signal — so it is
+             handed the two parts of that rule that are not the wood. Read live
+             from the order, the way the server's repricing reads them. */
+          ...(() => {
+            const parts = customerAmountFor(s, { product: 0 });
+            return { surcharge_cents: parts.surcharge_cents || 0, complimentary: !!parts.complimentary };
+          })(),
           /* WHETHER THERE IS ANYTHING TO COLLECT (5.0H.79).
 
              Frozen at approve time and carried here. The fallback matters: a

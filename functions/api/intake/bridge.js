@@ -73,6 +73,21 @@ const FIELD_MAP = [
   ['payment_preference', ['payment pref', 'payment']]
 ];
 
+/* A DELIVERY ADDRESS IS NEVER READ FROM THESE (LD-7, 2026-09-29).
+
+   The address needles end in 'location', and the website has a "Stack
+   Location" column. A customer who left Delivery Address blank and answered
+   Stack Location arrived with "Back porch, by the woodshed" as the address the
+   route drives to: an order that looked routable, slipped past every
+   no-address guard (eligibility MISSING_ADDRESS, the plan's
+   INCOMPLETE_ADDRESS, approval's NO_ADDRESS warning), and no longer matched the
+   customer's twin row. "Email Address" matched 'address' the same way. Where
+   the wood goes, how to get in and how to write to them are other answers;
+   a missing address stays missing, and the existing guards say ADDRESS NEEDED. */
+const NOT_A_FIELD = {
+  address: ['stack', 'placement', 'where should', 'access', 'instructions', 'notes', 'email', 'e-mail']
+};
+
 /* Headers that look like a field but are not. "Timestamp" contains "time" and
    was being read as the customer's time preference — the sort of thing that
    silently produces an order claiming a delivery window of
@@ -166,8 +181,30 @@ function mapRow(values) {
       if (out[field] !== undefined) break;
       for (const [key, value] of Object.entries(lower)) {
         if (isBlank(value)) continue;
+        if ((NOT_A_FIELD[field] || []).some((n) => key.indexOf(n) !== -1)) continue;
         if (key.indexOf(needle) !== -1) { out[field] = String(value).trim(); break; }
       }
+    }
+  }
+
+  /* WHERE THE WOOD GOES AND HOW TO GET THERE ARE TWO ANSWERS (LD-2, 2026-09-29).
+
+     The website asks both — "Stack Location" and "Access Notes" — and the
+     needle list above fills `placement_access` from whichever it tries first,
+     which is Access Notes. A customer who answered both lost the stack
+     location: the driver arrived with the gate code and no idea where the wood
+     was meant to go. There is one column for this on the order, the Driver
+     stop and the fallback packet, so when both are given it carries both,
+     each labelled. One answer alone is stored exactly as typed, as before. */
+  {
+    const answer = (needle) => {
+      const key = Object.keys(lower).find((k) => k.indexOf(needle) !== -1);
+      return key && !isBlank(lower[key]) ? String(lower[key]).trim() : '';
+    };
+    const stack = answer('stack location');
+    const access = answer('access notes');
+    if (stack && access && stack.toLowerCase() !== access.toLowerCase()) {
+      out.placement_access = 'Stack location: ' + stack + ' | Access notes: ' + access;
     }
   }
 
