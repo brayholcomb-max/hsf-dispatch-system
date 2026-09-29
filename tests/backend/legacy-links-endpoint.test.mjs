@@ -120,7 +120,11 @@ const fingerprint = (t) => sql(`SELECT COUNT(*) || ':' || COALESCE(SUM(LENGTH(CA
 const money = () => sql(`SELECT COUNT(*), COALESCE(SUM(amount_cents),0), COALESCE(SUM(received_cents),0), COALESCE(SUM(tip_cents),0) FROM revenue_entries`)
   + ' | tips ' + sql(`SELECT COUNT(*), COALESCE(SUM(tip_cents),0) FROM payment_status`);
 const AS_OF = '2033-10-20';
-const queue = async () => JSON.stringify((await req('/api/operator/repeat-revenue?as_of=' + AS_OF)).data);
+/* Who the queue OFFERS (Repeat Revenue 2 reads CONFIRMED links, so its counts of paid customers and
+   of reasons not to ask may grow; these fixtures are years outside 18 months, so the import itself
+   must offer nobody new). */
+const queue = async () => { const d = (await req('/api/operator/repeat-revenue?as_of=' + AS_OF)).data || {};
+  return JSON.stringify({ count: d.count, opportunities: d.opportunities, on_hold: d.on_hold, follow_ups: d.follow_ups }); };
 /* The driver probe for the unauthorized-apply proof is made BEFORE the snapshot: it is fixture,
    not something the import did. */
 const drv = await req('/api/operator/drivers', { body: { display_name: 'ZZ Link Probe ' + (stamp % 100000), phone: '(555) 045-' + String(stamp).slice(-4),
@@ -454,7 +458,7 @@ console.log('\n== 6. MONEY and 7. MARKETING ISOLATION, and nothing else written 
      [counts.legacy_ledger_rows, counts.customer_identities, counts.purchase_evidence_links], totals3());
   eq('revenue: rows, amount, received, tips; payment tips: unchanged', money(), before.money);
   for (const t of PROTECTED) eq(t + ' is exactly as it was', fingerprint(t), before.prot[t]);
-  eq('the repeat-revenue queue answers exactly the same', await queue(), before.queue);
+  eq('the repeat-revenue queue offers exactly the same customers', await queue(), before.queue);
   const after = tableCounts();
   const moved = allTables.filter((t) => after[t] !== before.counts[t]);
   eq('the only tables that changed: the three new ones and audit_log', moved.sort(), ['audit_log', 'customer_identities', 'legacy_ledger_rows', 'purchase_evidence_links']);

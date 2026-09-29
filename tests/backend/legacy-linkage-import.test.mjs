@@ -475,8 +475,11 @@ console.log('\n== SEPARATION in the source: the importer cannot write consent, r
   ok('  and its only network call is the one endpoint, on --apply', (script.match(/fetch\(/g) || []).length === 1
      && /fetch\(api \+ '\/api\/operator\/legacy-links'/.test(script));
   const rr = readFileSync(join(ROOT, 'functions/_lib/repeat-revenue.mjs'), 'utf8');
-  ok('eligibility, opt-out, open-order and timing stay in repeat-revenue.mjs (it does not read links yet)',
-     !/purchase_evidence_links|customer_identities|legacy-linkage/.test(rr) && /optOutFrom/.test(rr));
+  /* Repeat Revenue 2 reads CONFIRMED links as paid-purchase evidence (HISTORY_LINKED). It only
+     reads them: no statement of it writes the evidence tables, and it never imports the planner. */
+  ok('eligibility, opt-out, open-order and timing stay in repeat-revenue.mjs, which only READS CONFIRMED links',
+     /l\.state = 'CONFIRMED'/.test(rr) && !/legacy-linkage/.test(rr) && /optOutFrom/.test(rr)
+     && !/(INSERT\s+(OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+(purchase_evidence_links|customer_identities|legacy_ledger_rows)\b/i.test(rr));
 }
 
 /* ---------------------------------------------------------------- the draft ----------------- */

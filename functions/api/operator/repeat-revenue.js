@@ -1,23 +1,62 @@
-/* /api/operator/repeat-revenue — REORDER OPPORTUNITIES (Repeat Revenue 1).
+/* /api/operator/repeat-revenue — REORDER OPPORTUNITIES (Repeat Revenue 1 and 2).
  *
- * NOTHING HERE SENDS A TEXT. HSF drafts; a person sends from their own phone and says so.
+ * NOTHING HERE SENDS A TEXT. HSF drafts; the owner approves; a person (Bray) sends from their own
+ * phone and says so with I SENT IT. There is no provider, no schedule and no automatic send.
  *
- *   GET                         the ranked queue with drafted words, what is coming up, why others
- *                               are not asked, and the season's numbers
- *   POST { id, action }         SENT | NOT_THIS_YEAR | REPLY (text, answer) | STOP (text?)
- *   POST { phone, action: 'STOP', text? }   record an opt-out for any number */
+ *   GET                         the owner's approval queue (ELIGIBLE and APPROVED rows, ranked,
+ *                               with the customer as "Mr. <last name>", last purchase month,
+ *                               package, suggested package, the reason in words and the draft),
+ *                               rows on HOLD, follow-ups due, what is coming up, why others are not
+ *                               asked, and the season's measurement (counts and reorder revenue)
+ *   GET ?view=measurement       the same measurement per opportunity (no names, no phones)
+ *   POST { id, action }         APPROVE | SKIP (reason?) | HOLD | RELEASE
+ *                               SENT             the approved initial ask was sent by hand
+ *                               FOLLOW_UP_SENT   the one follow-up was sent by hand
+ *                               REPLY (text, answer) | STOP (text?) | NOT_THIS_YEAR
+ *   POST { phone, action: 'STOP', text? }   record an opt-out for any number
+ *
+ * CADENCE: one initial ask and at most one follow-up per phone per season, the follow-up 10 to 14
+ * days after the ask and only while there is no reply and no order. The database holds the limit
+ * (one opportunity per phone and season; one message row per idempotency key). */
 
 import { handler, ok, badRequest, notFound, readJson, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, dollarStringFromCents, audit } from '../../_lib/db.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import { normalizePhone } from '../../_lib/canonical.mjs';
-import { derive, rank, draftFor, whyWords, metrics, seasonOf, optOutFrom, POLICY } from '../../_lib/repeat-revenue.mjs';
+import {
+  derive, rank, draftFor, followUpDraftFor, nextMessage, whyWords, reasonWords, salutationFor, packageWords,
+  suggestedPackage, lastPurchaseMonth, metrics, measurement, funnelOf, seasonOf, optOutFrom, POLICY, HOLD, FOLLOW_UP_KEY
+} from '../../_lib/repeat-revenue.mjs';
 
 const todayFor = (context, url) => {
   const asOf = url.searchParams.get('as_of');
   return asOf && testControlsEnabled(context.env) && /^\d{4}-\d{2}-\d{2}$/.test(asOf) ? asOf : businessToday();
 };
+
+/* One opportunity with everything a draft needs. The name: the app's customer record when the
+   anchor is a live app order, else the identity the owner confirmed (migration 0082). */
+const ROW_SQL = `SELECT r.*, o.customer_name AS order_name, o.title AS order_title, o.phone AS order_phone,
+       o.archived_at AS order_archived_at, ci.canonical_name, ci.surname AS identity_surname, ci.surname_missing,
+       f.occurred_at AS follow_up_at
+  FROM reorder_opportunities r
+  LEFT JOIN orders o ON o.id = r.anchor_order_id
+  LEFT JOIN customer_identities ci ON ci.phone_key = r.phone_key
+  LEFT JOIN communication_events f ON f.idempotency_key = 'repeat:' || r.id || ':follow-up'`;
+
+function shape(r) {
+  const appName = r.order_name && !r.order_archived_at ? r.order_name : null;
+  const fromIdentity = !appName && (r.canonical_name || r.identity_surname || Number(r.surname_missing || 0));
+  return { ...r,
+    customer_name: appName || r.canonical_name || r.order_name || null,
+    title: appName ? r.order_title : null,
+    name_from: appName ? 'APP' : fromIdentity ? 'IDENTITY' : 'ORDER',
+    surname_missing: Number(r.surname_missing || 0),
+    surname: Number(r.surname_missing || 0) ? null : (r.identity_surname || null),
+    phone: r.order_phone || fmtPhone(r.phone_key),
+    evidence_kinds: [r.evidence] };
+}
+const fmtPhone = (k) => (k && k.length === 10 ? '(' + k.slice(0, 3) + ') ' + k.slice(3, 6) + '-' + k.slice(6) : k || null);
 
 export const onRequestGet = handler(async (context) => {
   const { denied, db, actor } = await requireOperator(context);
@@ -26,31 +65,62 @@ export const onRequestGet = handler(async (context) => {
   const today = todayFor(context, url);
   const judged = await derive(db, today);
   const season = seasonOf(today);
-  const { results: rows = [] } = await db.prepare(
-    `SELECT r.*, o.customer_name, o.title, o.phone FROM reorder_opportunities r
-       LEFT JOIN orders o ON o.id = r.anchor_order_id
-      WHERE r.season = ? AND r.data_mode = 'PRODUCTION' AND r.state = 'ELIGIBLE'`).bind(season).all();
-  const queue = rank(rows).map((r) => {
-    const d = draftFor(r, actor);
+  if (url.searchParams.get('view') === 'measurement') {
+    const rows = await measurement(db, season);
+    return ok({ today, season, funnel: funnelOf(rows), opportunities: rows });
+  }
+  const byPhone = new Map(judged.map((j) => [j.phone_key, j]));
+  const { results: raw = [] } = await db.prepare(ROW_SQL +
+    ` WHERE r.season = ? AND r.data_mode = 'PRODUCTION' AND r.state IN ('ELIGIBLE','APPROVED','SENT_MANUALLY')`).bind(season).all();
+  const rows = raw.map((r) => {
+    const s = shape(r), j = byPhone.get(r.phone_key);
+    /* Today's judgement carries both kinds of evidence and the anniversary for the words. */
+    return j ? { ...s, evidence_kinds: j.evidence_kinds, anniversary_date: s.anniversary_date || j.anniversary_date,
+      current_reason: j.state === 'SUPPRESSED' ? j.suppress_reason : null } : s;
+  });
+  const item = (r) => {
+    const d = draftFor(r, actor), sal = salutationFor(r);
     return {
-      id: r.id, customer_name: r.customer_name, phone: r.phone, trigger_model: r.trigger_model,
-      last_package: r.last_package, last_paid_date: r.last_paid_date,
-      last_amount_display: dollarStringFromCents(r.last_amount_cents || 0),
-      why: whyWords(r), window_closes_on: r.window_closes_on,
+      id: r.id, state: r.state, on_hold: r.blocker === HOLD, evidence: r.evidence, evidence_kinds: r.evidence_kinds,
+      customer: sal.ok ? sal.salutation : null, customer_name: r.customer_name, phone: r.phone,
+      trigger_model: r.trigger_model, last_purchase_month: lastPurchaseMonth(r),
+      last_package: r.last_package, package: packageWords(r.last_package),
+      suggested_package: suggestedPackage(r) ? packageWords(suggestedPackage(r)) : null,
+      suggested_package_words: suggestedPackage(r) ? packageWords(suggestedPackage(r)) + ' (same as last time)'
+        : 'Ask which size (last package not recorded)',
+      last_paid_date: r.last_paid_date, last_amount_display: dollarStringFromCents(r.last_amount_cents || 0),
+      reason: reasonWords(r), why: whyWords(r), window_closes_on: r.window_closes_on,
       draft: d.ok ? d.text : null, blocker: d.ok ? null : d.words
     };
-  });
+  };
+  const live = rows.filter((r) => r.state === 'ELIGIBLE' || r.state === 'APPROVED');
+  const queue = rank(live.filter((r) => r.blocker !== HOLD)).map(item);
+  const held = rank(live.filter((r) => r.blocker === HOLD)).map(item);
+  const followUps = [];
+  let waiting = 0;
+  for (const r of rows.filter((x) => x.state === 'SENT_MANUALLY')) {
+    const next = nextMessage(r, today);
+    if (next.kind === 'FOLLOW_UP') {
+      const d = followUpDraftFor(r, actor), sal = salutationFor(r);
+      followUps.push({ id: r.id, customer: sal.ok ? sal.salutation : null, customer_name: r.customer_name, phone: r.phone,
+        sent_at: r.sent_at, closes_on: next.closes_on, last_purchase_month: lastPurchaseMonth(r), package: packageWords(r.last_package),
+        draft: d.ok ? d.text : null, blocker: d.ok ? null : d.words });
+    } else if (!r.response && !r.converted_order_id) waiting++;
+  }
   const suppressed = {};
   for (const j of judged) if (j.state === 'SUPPRESSED') suppressed[j.suppress_reason] = (suppressed[j.suppress_reason] || 0) + 1;
   const upcoming = judged.filter((j) => j.state === 'UPCOMING' && j.next_date)
     .sort((a, b) => (a.next_date < b.next_date ? -1 : 1));
   return ok({
-    today, season, count: queue.length, opportunities: queue,
+    today, season, count: queue.length, opportunities: queue, on_hold: held,
+    follow_ups: followUps, waiting_on_reply: waiting,
     upcoming: { count: upcoming.length, next: upcoming.slice(0, 10).map((u) => ({ date: u.next_date, customer_name: u.customer_name })) },
     not_asked: suppressed,
     paid_customers: judged.length,
     metrics: await metrics(db, season),
-    policy: { timing: POLICY.timing_mode, offer: POLICY.offer, sending: 'MANUAL: nothing is sent by HSF' }
+    policy: { timing: POLICY.timing_mode, offer: POLICY.offer, approval: 'OWNER APPROVES EACH DRAFT',
+      cadence: 'one ask and at most one follow-up ' + POLICY.follow_up_after_days + ' to ' + POLICY.follow_up_until_days + ' days later, per season',
+      sending: 'MANUAL: nothing is sent by HSF' }
   });
 });
 
@@ -63,14 +133,20 @@ async function recordOptOut(db, phoneKey, found, text, actorId, sourceComm) {
     found.method, text || null, sourceComm || null, actorId, ts, ts).run();
 }
 
+const words = (state) => String(state || '').toLowerCase().replace(/_/g, ' ');
+
 export const onRequestPost = handler(async (context) => {
   const { denied, db, actor } = await requireOperator(context);
   if (denied) return denied;
   const body = await readJson(context.request);
   if (!body) return badRequest('Body is not valid JSON');
+  const url = new URL(context.request.url);
+  const today = todayFor(context, url);
   const action = String(body.action || '').toUpperCase();
   const who = (actor && actor.identity) || 'OPERATOR';
   const ts = nowIso();
+  const note = (entityId, act, before, after) => audit(db, { actorType: 'OPERATOR', actorId: who, action: act,
+    entityType: 'reorder_opportunity', entityId, before, after });
 
   if (!body.id && body.phone && action === 'STOP') {
     const pk = normalizePhone(body.phone);
@@ -81,14 +157,43 @@ export const onRequestPost = handler(async (context) => {
     return ok({ opted_out: true, note: 'This number will not be offered for reorder texts again.' });
   }
 
-  const row = await db.prepare(
-    `SELECT r.*, o.customer_name, o.title FROM reorder_opportunities r LEFT JOIN orders o ON o.id = r.anchor_order_id
-      WHERE r.id = ?`).bind(String(body.id || '')).first();
-  if (!row) return notFound('No such reorder opportunity.');
+  const found = await db.prepare(ROW_SQL + ' WHERE r.id = ?').bind(String(body.id || '')).first();
+  if (!found) return notFound('No such reorder opportunity.');
+  const row = shape(found);
+  const unsent = !row.sent_at && (row.state === 'ELIGIBLE' || row.state === 'APPROVED');
+
+  /* THE OWNER'S DECISION. Nothing here sends; APPROVE only lets I SENT IT be recorded. */
+  if (action === 'APPROVE') {
+    if (row.state === 'APPROVED' && row.blocker !== HOLD) return ok({ id: row.id, already: true, note: 'Already approved.' });
+    if (!unsent) return badRequest('This one is ' + words(row.state) + ', not waiting for approval.');
+    const d = draftFor(row, actor);
+    if (!d.ok) return badRequest(d.words + ': add their last name before approving.');
+    await db.prepare(`UPDATE reorder_opportunities SET state = 'APPROVED', blocker = NULL, approved_at = ?, approved_by = ?,
+                        updated_at = ? WHERE id = ? AND state IN ('ELIGIBLE','APPROVED') AND sent_at IS NULL`)
+      .bind(ts, who, ts, row.id).run();
+    await note(row.id, 'REORDER_APPROVED', { state: row.state }, { state: 'APPROVED' });
+    return ok({ id: row.id, approved: true, note: 'Approved. Copy the text, send it from your phone, then tap I SENT IT.' });
+  }
+  if (action === 'HOLD' || action === 'RELEASE') {
+    if (!unsent) return badRequest('This one is ' + words(row.state) + ', not waiting for approval.');
+    const hold = action === 'HOLD';
+    await db.prepare(`UPDATE reorder_opportunities SET blocker = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL`)
+      .bind(hold ? HOLD : null, ts, row.id).run();
+    await note(row.id, hold ? 'REORDER_HELD' : 'REORDER_RELEASED', { blocker: row.blocker }, { blocker: hold ? HOLD : null });
+    return ok({ id: row.id, on_hold: hold, note: hold ? 'On hold. It stays out of the queue until you release it.' : 'Back in the queue.' });
+  }
+  if (action === 'SKIP' || (action === 'NOT_THIS_YEAR' && !row.sent_at)) {
+    if (!unsent) return badRequest('This one is ' + words(row.state) + ', not waiting for approval.');
+    await db.prepare(`UPDATE reorder_opportunities SET state = 'SKIPPED', updated_at = ? WHERE id = ?`).bind(ts, row.id).run();
+    await note(row.id, 'REORDER_SKIPPED', { state: row.state }, { state: 'SKIPPED', reason: String(body.reason || '').slice(0, 200) || null });
+    return ok({ id: row.id, skipped: true, note: 'Skipped for this season. Nothing was sent.' });
+  }
 
   if (action === 'SENT') {
     if (row.sent_at) return ok({ id: row.id, already: true, note: 'Already marked sent. Nothing was recorded twice.' });
-    if (row.state !== 'ELIGIBLE') return badRequest('This one is ' + row.state.toLowerCase().replace('_', ' ') + ', not waiting to be sent.');
+    if (row.state !== 'APPROVED') {
+      return badRequest(row.state === 'ELIGIBLE' ? 'Approve this one first.' : 'This one is ' + words(row.state) + ', not waiting to be sent.');
+    }
     const d = draftFor(row, actor);
     if (!d.ok) return badRequest(d.words);
     const commId = newId('com');
@@ -97,14 +202,38 @@ export const onRequestPost = handler(async (context) => {
                     occurred_at, created_at, idempotency_key)
                   VALUES (?, ?, 'REORDER_ASK_SENT', 'SMS', ?, 'OPERATOR', ?, 'SENT', ?, ?, ?)`)
         .bind(commId, row.anchor_order_id, String(body.text || d.text), who, ts, ts, 'repeat:' + row.id),
-      db.prepare(`UPDATE reorder_opportunities SET state = 'SENT_MANUALLY', approved_at = COALESCE(approved_at, ?),
-                    approved_by = COALESCE(approved_by, ?), sent_at = ?, sent_by = ?, sent_comm_id = ?,
+      db.prepare(`UPDATE reorder_opportunities SET state = 'SENT_MANUALLY', sent_at = ?, sent_by = ?, sent_comm_id = ?,
                     offer_code = NULL, discount_used_cents = 0, updated_at = ? WHERE id = ?`)
-        .bind(ts, who, ts, who, commId, ts, row.id)
+        .bind(ts, who, commId, ts, row.id)
     ]);
-    await audit(db, { actorType: 'OPERATOR', actorId: who, action: 'REORDER_ASK_SENT', entityType: 'reorder_opportunity',
-      entityId: row.id, after: { sent_at: ts, comm_id: commId } });
+    await note(row.id, 'REORDER_ASK_SENT', null, { sent_at: ts, comm_id: commId });
     return ok({ id: row.id, sent: true, note: 'Marked sent. If they order in the next 45 days it counts as a reorder.' });
+  }
+
+  if (action === 'FOLLOW_UP_SENT') {
+    const judged = await derive(db, today);
+    const j = judged.find((x) => x.phone_key === row.phone_key);
+    const next = nextMessage({ ...row, current_reason: j && j.state === 'SUPPRESSED' ? j.suppress_reason : null }, today);
+    if (row.follow_up_at || next.why === 'LIMIT_REACHED') {
+      return ok({ id: row.id, already: true, note: 'The follow-up is already recorded. Two texts a season is the limit.' });
+    }
+    if (next.kind !== 'FOLLOW_UP') {
+      const why = { NOT_YET: 'The follow-up opens on ' + next.opens_on + '.', REPLIED: 'They already replied.',
+        ORDERED: 'They already ordered.', FOLLOW_UP_WINDOW_PASSED: 'The follow-up window has passed; no more texts this season.' };
+      return badRequest(why[next.why] || 'No follow-up for this one (' + words(next.why) + ').');
+    }
+    const d = followUpDraftFor(row, actor);
+    if (!d.ok) return badRequest(d.words);
+    const commId = newId('com');
+    const res = await db.prepare(`INSERT INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status,
+                    occurred_at, created_at, idempotency_key)
+                  VALUES (?, ?, 'REORDER_FOLLOW_UP_SENT', 'SMS', ?, 'OPERATOR', ?, 'SENT', ?, ?, ?)
+                  ON CONFLICT DO NOTHING`)
+      .bind(commId, row.anchor_order_id, String(body.text || d.text), who, ts, ts, FOLLOW_UP_KEY(row.id)).run();
+    if (!(res.meta && res.meta.changes)) return ok({ id: row.id, already: true, note: 'The follow-up is already recorded.' });
+    await db.prepare(`UPDATE reorder_opportunities SET updated_at = ? WHERE id = ?`).bind(ts, row.id).run();
+    await note(row.id, 'REORDER_FOLLOW_UP_SENT', null, { sent_at: ts, comm_id: commId });
+    return ok({ id: row.id, follow_up_sent: true, note: 'Follow-up marked sent. That is the last text for this season.' });
   }
 
   if (action === 'NOT_THIS_YEAR') {
@@ -115,12 +244,12 @@ export const onRequestPost = handler(async (context) => {
 
   if (action === 'REPLY' || action === 'STOP') {
     const text = String(body.text || '').trim();
-    const found = action === 'STOP' ? (optOutFrom(text) || { scope: 'ALL_TEXT', method: 'OPERATOR_TAP' }) : optOutFrom(text);
-    if (found) {
-      await recordOptOut(db, row.phone_key, found, text, who, row.sent_comm_id);
+    const stop = action === 'STOP' ? (optOutFrom(text) || { scope: 'ALL_TEXT', method: 'OPERATOR_TAP' }) : optOutFrom(text);
+    if (stop) {
+      await recordOptOut(db, row.phone_key, stop, text, who, row.sent_comm_id);
       await db.prepare(`UPDATE reorder_opportunities SET state = 'SUPPRESSED', suppress_reason = ?, response = ?,
                           response_text = ?, response_at = ?, updated_at = ? WHERE id = ?`)
-        .bind(found.wrong_number ? 'WRONG_NUMBER' : 'OPTED_OUT', found.wrong_number ? 'WRONG_NUMBER' : 'STOP',
+        .bind(stop.wrong_number ? 'WRONG_NUMBER' : 'OPTED_OUT', stop.wrong_number ? 'WRONG_NUMBER' : 'STOP',
           text || null, ts, ts, row.id).run();
       return ok({ id: row.id, opted_out: true,
         note: 'Recorded. This number will not be offered for reorder texts again.' });
@@ -132,5 +261,5 @@ export const onRequestPost = handler(async (context) => {
       .bind(answer, text || null, ts, ts, answer, row.id).run();
     return ok({ id: row.id, response: answer });
   }
-  return badRequest('action must be SENT, NOT_THIS_YEAR, REPLY or STOP');
+  return badRequest('action must be APPROVE, SKIP, HOLD, RELEASE, SENT, FOLLOW_UP_SENT, REPLY, STOP or NOT_THIS_YEAR');
 });
