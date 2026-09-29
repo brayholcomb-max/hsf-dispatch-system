@@ -32,7 +32,7 @@ import * as LL from '../../functions/_lib/legacy-linkage.mjs';
 /* A namespace import, so a function that does not exist yet fails its own assertions, not the file. */
 const {
   parseDecisions, planImport, planToSql, rollbackSql, ledgerContentHash, snapshotRowHash, indexSnapshot, resolveLedgerRef,
-  sha256Hex, centsFromText, purchaseDate, parseCsv, WRITES, PROTECTED_TABLES, importBody, validateLegacyLinkRows
+  sha256Hex, centsFromText, purchaseDate, parseCsv, WRITES, PROTECTED_TABLES, importBody, validateLegacyLinkRows, readBackMismatches
 } = LL;
 const appHistoryFrom = LL.appHistoryFrom || (() => ({}));
 const surnameOf = LL.surnameOf || (() => undefined);
@@ -186,7 +186,13 @@ console.log('\n== parseDecisions is strict, and takes exactly the review page\'s
 {
   const d = parseDecisions(TEXT);
   eq('a valid export parses', d.decisions.length, RECORDS.length);
-  eq('  and its sha256 is of the exact bytes', d.sha256, createHash('sha256').update(TEXT).digest('hex'));
+  eq('  and its sha256 is of the canonical payload, which for the review page\'s own text is its bytes', [d.sha256, d.canonical_bytes],
+     [createHash('sha256').update(TEXT).digest('hex'), true]);
+  const re = JSON.stringify(JSON.parse(TEXT));
+  eq('  reformatting (the same payload on one line) does not change the fingerprint', parseDecisions(re).sha256, d.sha256);
+  const flip = TEXT.replace('"decision": "NO"', '"decision": "REVIEW"').replace(/("HIGH": \{\s*"YES": \d+,\s*"REVIEW": )(\d+)(,\s*"NO": )(\d+)/,
+    (m, a, r, b2, n) => a + (Number(r) + 1) + b2 + (Number(n) - 1));
+  ok('  any change of substance does', parseDecisions(flip).sha256 !== d.sha256);
   const bad = (label, text, re) => {
     let msg = null; try { parseDecisions(text); } catch (e) { msg = e.message; }
     ok(label, msg !== null && re.test(msg), msg);
@@ -498,8 +504,8 @@ console.log('\n== 0082 is the last migration, and it only adds ==');
 
 console.log('\n== the endpoint\'s locks, offline (validateLegacyLinkRows) ==');
 {
-  const body = importBody(plan);
-  const v = validateLegacyLinkRows(body, {});
+  const body = importBody(plan, { decisionsText: TEXT });
+  const v = validateLegacyLinkRows(body, {}, decisions);
   eq('the planned body is clean against an empty database', [v.problems.length, v.counts.new.links, v.counts.new.identities], [0, 9, 6]);
   const applied = { ledger_rows: body.rows.ledger_rows, identities: body.rows.identities, links: body.rows.links };
   const again = validateLegacyLinkRows(body, applied);
@@ -517,6 +523,23 @@ console.log('\n== the endpoint\'s locks, offline (validateLegacyLinkRows) ==');
   ok('STALE: a different fingerprint already at that snapshot position', stale.problems.some((p) => p.table === 'ledger_rows' && p.reason === 'STALE_LEDGER_ROW')
      && stale.problems.some((p) => p.table === 'links' && p.reason === 'STALE_LEDGER_ROW'));
   ok('problems name records by id and key, never a name', !JSON.stringify(stale.problems).match(/Quillfeather|Oakhurst|Carrowmoor/));
+  const x = (f) => { const b = JSON.parse(JSON.stringify(body)); f(b); return validateLegacyLinkRows(b, {}, decisions).problems.map((p) => p.reason); };
+  ok('EXPORT LOCK: a decision flipped against the export (NO sent as REVIEW, provenance and all)', x((b) => {
+    const l = b.rows.links.find((r) => r.state === 'REJECTED'); l.state = 'LATER'; l.decision = 'REVIEW';
+    const p = JSON.parse(l.provenance); p.decision = 'REVIEW'; l.provenance = JSON.stringify(p); }).includes('NOT_IN_APPROVED_EXPORT'));
+  ok('EXPORT LOCK: a link whose key the export does not have', x((b) => {
+    const l = b.rows.links.find((r) => r.state === 'REJECTED'); const sub = 'form row FORM-ROW-999';
+    l.submission_key = sub; l.decision_key = sub + '|' + l.ledger_fingerprint; l.id = 'pel_' + sha256Hex(l.phone_key + '|' + l.decision_key).slice(0, 20);
+    const p = JSON.parse(l.provenance); p.key = l.decision_key; p.submission_key = sub; l.provenance = JSON.stringify(p); }).includes('NOT_IN_APPROVED_EXPORT'));
+  ok('EXPORT LOCK: one decision sent as two links', x((b) => { b.rows.links.push({ ...b.rows.links[0] }); }).some((r) => r === 'NOT_IN_APPROVED_EXPORT' || r === 'INVALID_DUPLICATE'));
+  eq('EXPORT LOCK: an export that does not hash to decisions_sha256 is fatal', validateLegacyLinkRows(body, {}, { ...decisions, sha256: '0'.repeat(64) }).fatal,
+     'decisions_export does not hash to decisions_sha256');
+  eq('importBody refuses to build a body without the export text', (() => { try { importBody(plan); return 'built'; } catch (e) { return 'refused'; } })(), 'refused');
+  const rbOk = { links_by_state: { CONFIRMED: 7, LATER: 1, REJECTED: 1 }, ledger_rows: { requested: 9, in_database: 9 }, identities: { requested: 6, in_database: 6 }, links: { requested: 9, in_database: 9 } };
+  eq('READ-BACK: a database that holds what was approved matches', readBackMismatches(rbOk, { create: 7, review: 1, no: 1 }, 0), []);
+  eq('READ-BACK: one CONFIRMED short, one row missing: both named',
+     readBackMismatches({ ...rbOk, links_by_state: { CONFIRMED: 6, LATER: 1, REJECTED: 1 }, links: { requested: 9, in_database: 8 } }, { create: 7, review: 1, no: 1 }, 1),
+     ['CONFIRMED in the database 6, expected 7', 'links in the database 8 of 9 requested', 'missing 1']);
 }
 
 /* ---------------------------------------------------------------- the script ---------------- */
@@ -542,8 +565,10 @@ console.log('\n== scripts/legacy-linkage-import.mjs ==');
     ok('--apply without --api, --token-file and --expect refuses', ap.status === 3 && ap.stderr.includes('apply needs --api, --token-file and --expect; nothing was sent'), ap.stderr);
     const ap2 = run(['--decisions', dec, '--evidence', tmp, '--dry-run', '--apply']);
     ok('--apply beside --dry-run refuses', ap2.status !== 0 && /opposites/.test(ap2.stderr));
-    const ap3 = run(['--decisions', dec, '--evidence', tmp, '--apply', '--api', 'https://example.invalid', '--token-file', dec, '--expect', 'create=1,review=1,no=1,rejected=1,conflicts=0']);
+    const ap3 = run(['--decisions', dec, '--evidence', tmp, '--apply', '--api', 'https://example.invalid', '--token-file', dec, '--approved-sha', decisions.sha256, '--expect', 'create=1,review=1,no=1,rejected=1,conflicts=0']);
     ok('an apply to another machine needs a Time Travel --bookmark', ap3.status === 3 && /needs --bookmark/.test(ap3.stderr), ap3.stderr);
+    const ap4 = run(['--decisions', dec, '--evidence', tmp, '--apply', '--api', 'http://127.0.0.1:1', '--token-file', dec, '--expect', 'create=1,review=1,no=1,rejected=1,conflicts=0']);
+    ok('an apply without --approved-sha refuses before anything is sent', ap4.status === 3 && /--approved-sha/.test(ap4.stderr), ap4.stderr);
     ok('  and a refused apply writes nothing', !readdirSync(tmp).some((f) => f.endsWith('.sql')));
     const nodry = run(['--decisions', dec, '--evidence', tmp, '--now', NOW]);
     ok('without --dry-run it is still a dry run (the default)', nodry.status === 0 && /Production writes: 0/.test(nodry.stdout) && /dry run only/.test(nodry.stderr), nodry.stderr);
