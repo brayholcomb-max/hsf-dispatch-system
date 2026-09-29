@@ -41,6 +41,36 @@
     return baseCents - roundHalfUp(baseCents * 25 / 1000);
   }
 
+  /* WHO GETS THE DUMP DISCOUNT — ONE RULE, READ BY THE PHONE AND THE SERVER (LD-6, 2026-09-29).
+
+     The discount belongs to a customer who PRE-SELECTED dumping and whose wood
+     was dumped. Two changes at the door, and both lose it:
+
+       DUMPED -> STACKED   stacked after all: the full stacked price.
+       STACKED -> DUMPED   a dump decided at the door never earns a discount.
+
+     The phone priced a counted custom stop with the service it had recorded;
+     the server priced the same count with the ORDER's pre-selected service.
+     A customer changed from DUMPED to STACKED paid the full price and HSF
+     booked the discounted one. Both sides now call these, with the same inputs:
+     the FINAL service and whether a dump was decided at the door. */
+  function upperService(v) { return String(v === null || v === undefined ? '' : v).toUpperCase(); }
+  function dumpDiscountApplies(finalService, dumpedAtDoor) {
+    return upperService(finalService) === 'DUMPED' && !dumpedAtDoor;
+  }
+  /* A dump the customer did not pre-select is, by definition, decided at the door. */
+  function isDumpedAtDoor(orderedService, finalService) {
+    return upperService(finalService) === 'DUMPED' && upperService(orderedService) !== 'DUMPED';
+  }
+  /* `rate` is a stamped standards revision's dump rate; the shipped 2.5% is exact integer maths. */
+  function discountedCents(baseCents, rate) {
+    if (rate === undefined || rate === null || Math.abs(Number(rate) - 0.025) < 1e-9) return dumpedTotalCents(baseCents);
+    return baseCents - roundHalfUp(baseCents * Number(rate));
+  }
+  function serviceTotalCents(baseCents, finalService, dumpedAtDoor, rate) {
+    return dumpDiscountApplies(finalService, dumpedAtDoor) ? discountedCents(baseCents, rate) : baseCents;
+  }
+
   /* Approved SMOOTH custom-order formula (v4; supersedes the v3 stepped
      formula, which created price cliffs at tier boundaries):
        A) 1..F      -> count x (FP / F)
@@ -124,6 +154,10 @@
     toCents: toCents,
     fromCents: fromCents,
     dumpedTotalCents: dumpedTotalCents,
+    dumpDiscountApplies: dumpDiscountApplies,
+    isDumpedAtDoor: isDumpedAtDoor,
+    discountedCents: discountedCents,
+    serviceTotalCents: serviceTotalCents,
     customTotalCents: customTotalCents,
     customSegment: customSegment,
     customSegmentLabel: customSegmentLabel,
