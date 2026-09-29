@@ -1599,6 +1599,34 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .plan-mine, .plan-sent { margin: .375rem 0 0; font-size: .875rem; color: var(--muted); }
 .plan-new { margin: 0 0 .5rem; padding: .5rem .625rem; border-radius: .5rem; background: #e0f2fe; font-size: .9375rem; }
 
+/* SAT-CREW: the owner's crew and OWNER OUT BY — one control on the plan. rem only (large text). */
+.crew { margin: .625rem 0 0; border: 1px solid var(--line); border-radius: .625rem; background: #fafafa; }
+.crew > summary { cursor: pointer; padding: .625rem .75rem; font-weight: 800; font-size: .9375rem;
+  letter-spacing: .02em; overflow-wrap: anywhere; list-style-position: inside; }
+.crew-body { padding: 0 .75rem .75rem; }
+.crew-out { margin: 0 0 .375rem; font-size: 1rem; }
+.crew-out--late { color: var(--bad); }
+.crew-late, .crew-warn { margin: 0 0 .5rem; padding-left: 1.125rem; font-size: .875rem; }
+.crew-warn { color: var(--warn); }
+.crew-says { margin: 0 0 .5rem; font-size: .9375rem; }
+.crew-modes { display: flex; flex-wrap: wrap; gap: .5rem; margin: .25rem 0 .5rem; }
+.crew-modes .btn { margin: 0; flex: 1 1 9rem; }
+.crew-modes .btn--on { background: var(--ink, #111827); color: #fff; }
+.crew-list { list-style: none; margin: 0 0 .5rem; padding: 0; }
+.crew-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .375rem;
+  padding: .375rem 0; border-top: 1px solid var(--line); }
+.crew-row:first-child { border-top: 0; }
+.crew-name { font-weight: 800; font-size: 1rem; overflow-wrap: anywhere; min-width: 0; flex: 1 1 10rem; }
+.crew-state { display: block; font-weight: 600; font-size: .8125rem; color: var(--muted); }
+.crew-state--idle { color: var(--warn); }
+.crew-pick { font-size: 1rem; min-height: 2.75rem; flex: 0 1 10rem; max-width: 100%; }
+.crew-fld { display: block; margin: 0 0 .5rem; }
+.crew-fld span { display: block; font-size: .875rem; color: var(--muted); margin-bottom: .25rem; }
+.crew-fld em { font-style: normal; }
+.crew-fld input[type="time"] { display: block; width: 100%; box-sizing: border-box; min-height: 2.75rem; font-size: 1rem; }
+.crew-save { display: block; width: 100%; margin: .25rem 0 0; }
+.crew-note { margin: .375rem 0 0; font-size: .8125rem; color: var(--muted); }
+
 .attn-item { padding: .5rem 0; border-top: 1px solid var(--line); }
 .attn-item:first-child { border-top: 0; padding-top: 0; }
 .attn-item strong { display: block; overflow-wrap: anywhere; }

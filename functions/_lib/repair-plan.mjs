@@ -171,11 +171,17 @@ export async function repairPlan(db, env, date, { syntheticRoad = false } = {}) 
   if (futureOrders.length) {
     const judgements = await judgeOrders(db, futureOrders, date, commitmentInterval);
     const matrix = await dayTravelMatrix(env, db, futureOrders, { syntheticRoad });
+    /* THE OWNER'S CREW SURVIVES A REPAIR (SAT-CREW). A selected driver stays selected — the repair may
+       not collapse the day back to the cheapest crew — except one who already has work that is done or
+       under way: he is on the day, so the future need not be bent to give him more. */
+    const busy = new Set(fixed.map(([, w]) => String(w.driver_id)));
     const build = (extra) => buildOptInput({
       orders: futureOrders, drivers: planDrivers, trucks,
-      availability: inputs.availability, standards: std,
+      availability: inputs.availability.map((a) => (a.owner_required && busy.has(String(a.driver_id))
+        ? { ...a, owner_required: 0 } : a)), standards: std,
       loadPoint: { id: 'barn', name: 'The barn' },
       assumptions: defaultAssumptions(), matrix, judgements,
+      ownerOutBy: (inputs.crew && inputs.crew.intent.owner_out_by) || null,
       ...(extra || {})
     });
     pinResult = planWithPins({ build, recommend: (inp) => recommendPlan(inp, { judgements }), pins });
@@ -291,6 +297,8 @@ export async function repairPlan(db, env, date, { syntheticRoad = false } = {}) 
       times_are_estimates: fixed.length > 0
     },
     available_drivers: [...availableIds],
+    /* SAT-CREW: owner-out and any selected driver the future work could not use, with the reason. */
+    owner: futurePlan ? (futurePlan.owner || null) : null,
     committed
   };
 }

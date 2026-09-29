@@ -163,7 +163,10 @@ export async function computeInputHash(db, date) {
     pins: quiet(db.prepare(
         `SELECT address_key, status, latitude, longitude, place_id, confidence, invalidated_at
            FROM geocode_cache ORDER BY address_key, created_at`
-      ).all().catch(() => ({ results: [] })))
+      ).all().catch(() => ({ results: [] }))),
+    /* SAT-CREW: the owner's crew and barn deadline for the day are planner input. */
+    crew: quiet(db.prepare(`SELECT value_json FROM operator_settings WHERE key = ?`)
+      .bind('crew_intent:' + date).first().catch(() => null))
   };
   const stdP = quiet(getActiveStandards(db));
 
@@ -280,6 +283,12 @@ export async function computeInputHash(db, date) {
       (g.longitude ?? '') + '/' + (g.place_id || '') + '/' + (g.confidence || '') +
       '/' + (g.invalidated_at ? 'X' : '-'));
   }
+
+  /* THE OWNER'S CREW (SAT-CREW). Selecting all committed drivers, leaving one out or setting OWNER OUT
+     BY changes the plan, so an open plan built before it is stale. Appended only when an intent is
+     stored (the default deletes the row), so every other day hashes exactly as before. */
+  const crewRow = await pre.crew;
+  if (crewRow && crewRow.value_json) parts.push('crew:' + crewRow.value_json);
 
   parts.push('date:' + date);
 

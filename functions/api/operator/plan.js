@@ -37,6 +37,7 @@ import { issuePlanArtifact, verifyPlanSubmission, consumeArtifactStatement,
   from '../../_lib/plan-authority.mjs';
 import { loadRoutePins, pinsForOrders, planWithPins, pinsNotKept, pinNotKeptWords } from '../../_lib/route-pins.mjs';
 import { measureUnmeasured } from '../../_lib/distance-on-arrival.mjs';
+import { crewReport } from '../../_lib/crew-intent.mjs';
 
 
 /* WHAT THE PLAN DID NOT KNOW.
@@ -322,6 +323,14 @@ async function dayApprovedState(db, date) {
    identity, which Routes resolves inside the routing request — so HSF never
    enables or pays for a second Google API. */
 
+/* SAT-CREW: the owner's crew beside a sent day or a repair, so the one control reads the same there. */
+async function sentDayCrew(db, date, planLike) {
+  try {
+    const inputs = await loadInputs(db, date);
+    return crewReport({ inputs, plan: planLike, allDrivers: inputs.drivers });
+  } catch (e) { return { error: String((e && e.message) || e) }; }
+}
+
 export const onRequestGet = handler(async (context) => {
   const { denied, actor } = await requireOperator(context); if (denied) return denied;
   const db = requireDb(context.env);
@@ -597,7 +606,20 @@ export const onRequestGet = handler(async (context) => {
           const DRIVER_SIDE = woodAboard ? ['DRIVER_HARD_END_EXCEEDED']
             : ['DRIVER_HARD_END_EXCEEDED', 'DRIVER_START_LATER', 'PIN_NOT_KEPT',
                'TRUCK_NOT_PLANNABLE', 'TRUCK_CHANGED', 'TRUCK_CANNOT_CARRY'];
-          if (signals.needed && signals.reasons.some((r) => DRIVER_SIDE.includes(r.kind))) {
+          /* SAT-CREW: ROLLING inserts orders; it never adds a driver. When the owner selected a driver the
+             sent routes leave home, or left out one who still has work, only the whole-day repair can
+             answer — and it plans the owner's crew (loadInputs applies it). */
+          let crewWants = false;
+          if (!woodAboard) {
+            const ci = await loadInputs(db, date).then((x) => x.crew).catch(() => null);
+            const onRoutes = new Set(((committedForSignal && committedForSignal.assignments) || [])
+              .filter((a) => (a.stops || []).length).map((a) => String(a.driver_id)));
+            const sentAt = (lastCommitRow && lastCommitRow.created_at) || '';
+            crewWants = !!(ci && ((ci.selected || []).some((id) => !onRoutes.has(String(id))) ||
+              (ci.excluded || []).some((id) => onRoutes.has(String(id))) ||
+              (ci.intent.owner_out_by && ci.updated_at && ci.updated_at > sentAt)));
+          }
+          if (crewWants || (signals.needed && signals.reasons.some((r) => DRIVER_SIDE.includes(r.kind)))) {
             repaired = await repairPlan(db, context.env, date).catch(() => null) || repaired;
             repairKind = repaired ? 'BARN_START' : repairKind;
           }
@@ -700,6 +722,7 @@ export const onRequestGet = handler(async (context) => {
           /* Automatic rather than asked for, so the screen can say so instead
              of offering a button that computes what is already computed. */
           repair_was_automatic: !wantsReplan,
+          crew: await sentDayCrew(db, date, { assignments: repaired.assignments, owner: repaired.owner || null }),
           missing_inputs: await committedMissingInputs(db, date),
           top_drivers: []
         });
@@ -745,6 +768,7 @@ export const onRequestGet = handler(async (context) => {
              becomes a surprise on Saturday morning. Read from the same helper,
              so the two screens cannot describe the day differently. */
           missing_inputs: await committedMissingInputs(db, date),
+          crew: await sentDayCrew(db, date, { assignments: sent.assignments || [] }),
           top_drivers: [],
           /* THE CHANGE, ALREADY WORKED OUT (5.0H.57, Part 30).
            *
@@ -774,8 +798,9 @@ export const onRequestGet = handler(async (context) => {
     }
   }
 
+  const inputsAll = await loadInputs(db, date);
   const { std, orders, drivers, planDrivers, availability, availAll, trucks,
-          truckChoicesNeeded } = await loadInputs(db, date);
+          truckChoicesNeeded } = inputsAll;
 
   const dayJE = orders.reduce((n, o) =>
     n + (o.items_je != null ? o.items_je : juniorEquivalent(o.package, std, o.custom_pieces)), 0);
@@ -902,11 +927,17 @@ export const onRequestGet = handler(async (context) => {
      _lib/route-pins.mjs. Only pins for orders actually on this day count. */
   const routePins = pinsForOrders(await loadRoutePins(db, date), orders.map((o) => o.id));
 
-  const buildFor = (objective, extra) => buildOptInput({
-    orders, drivers: planDrivers, trucks, availability, standards: std,
+  /* THE OWNER'S CREW AND BARN DEADLINE (SAT-CREW). loadInputs() already applied the crew (selected
+     drivers marked, excluded ones gone); OWNER OUT BY is priced here. `crewOverride` builds the same day
+     with a different crew, only to compare against it — never to send. */
+  const crewIntent = (inputsAll.crew && inputsAll.crew.intent) || null;
+  const buildFor = (objective, extra, crewOverride = null) => buildOptInput({
+    orders, drivers: planDrivers, trucks,
+    availability: crewOverride ? crewOverride.availability : availability, standards: std,
     loadPoint: { id: 'barn', name: 'The barn' }, assumptions: defaultAssumptions(),
     matrix, judgements, objective,
     reloadPoints: reloadShape.points, reloadPins: reloadShape.pins,
+    ownerOutBy: crewOverride ? crewOverride.ownerOutBy : ((crewIntent && crewIntent.owner_out_by) || null),
     ...(extra || {})
   });
 
@@ -956,6 +987,38 @@ export const onRequestGet = handler(async (context) => {
   /* Stated so a screen or a test can tell which question was being answered,
      without having to infer it from whether anybody was left out. */
   plan.objective_mode = objectiveUsed;
+
+  /* MINIMUM NEEDED AGAINST OWNER SELECTED (SAT-CREW). When the owner chose a crew or a barn deadline,
+     the cheapest plan from the same drivers (today's behaviour: nobody selected, no deadline priced) is
+     solved beside it, only so the screen can say what his choice buys and costs. When the deadline is
+     missed and some committed driver is still home, "all committed" is tried too, so he can compare. */
+  let crew = null;
+  try {
+    const plain = (rows) => rows.map((a) => { const { owner_required, ...rest } = a; return rest; });
+    const solveWith = (over) => planWithPins({
+      build: (extra) => buildFor(objectiveUsed, extra, over),
+      recommend: (inp) => recommendPlan(inp, { judgements }),
+      pins: routePins
+    }).plan;
+    const intentSet = !!(crewIntent && (crewIntent.mode !== 'DEFAULT' || crewIntent.include.length ||
+      crewIntent.exclude.length || crewIntent.owner_out_by));
+    const minimum = intentSet ? solveWith({ availability: plain(availability), ownerOutBy: null }) : null;
+    crew = crewReport({ inputs: inputsAll, plan, minimum, allDrivers: drivers });
+    if (crewIntent && crewIntent.owner_out_by && crew.owner_out.met === false) {
+      const home = (inputsAll.crew.committed || []).filter((id) => !(plan.assignments || []).some((a) => a.driver_id === id && (a.stops || []).length));
+      if (home.length && crewIntent.mode !== 'USE_ALL') {
+        const all = solveWith({ availability: availability.map((a) => ({ ...a, owner_required: 1 })), ownerOutBy: crewIntent.owner_out_by });
+        const late = ((all.owner || {}).late_loads || []).length;
+        const extra = (all.objective && plan.objective && Number.isFinite(all.objective.labor_cents) && Number.isFinite(plan.objective.labor_cents))
+          ? all.objective.labor_cents - plan.objective.labor_cents : null;
+        crew.alternative = { mode: 'USE_ALL', owner_out_at: (all.owner || {}).out_at || null, meets_owner_out: late === 0,
+          keeps_every_promise: !!(all.objective && all.objective.feasible), extra_cents: extra,
+          says: 'USE ALL COMMITTED: out of the barn about ' + ((all.owner || {}).out_at || '?') +
+            (late === 0 ? ' (meets ' + crew.owner_out.by_at + ')' : ' (still after ' + crew.owner_out.by_at + ')') +
+            (extra !== null ? ', ' + (extra >= 0 ? '+' : '−') + '$' + (Math.abs(extra) / 100).toFixed(2) + ' driver pay' : '') + '.' };
+      }
+    }
+  } catch (e) { crew = { error: String((e && e.message) || e) }; }
 
   /* WHAT HSF SUGGESTED, WHAT LYLE DECIDED, AND WHAT THE DIFFERENCE COSTS
      (5.0H.79F). Carried on the plan so the screen can show both orders side by
@@ -1081,6 +1144,8 @@ export const onRequestGet = handler(async (context) => {
     plan,
     /* Shown above the approve button, not buried. */
     missing_inputs: missingInputs({ orders, planDrivers, trucks, availAll, drivers, truckChoicesNeeded }),
+    /* SAT-CREW: MINIMUM NEEDED, OWNER SELECTED, the projected OWNER OUT time and why. */
+    crew,
     top_drivers: rankDrivers(evidence, { planDeltas, dayJuniorEquivalents: dayJE }),
     coverage: {
       accepted: availability.length,

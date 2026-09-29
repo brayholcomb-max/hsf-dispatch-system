@@ -69,7 +69,8 @@ const NEVER_AUTO_TRIGGERS = new Set(['ORDER_ADDED']);
    a driver's hours or accepted shift, an owner's pin, the truck chosen or its recorded size. A sent
    route is never silently mutated for these — any change the repair proposes waits for Lyle's review
    (REVIEW REPAIR), even a same-driver reorder. */
-export const REVIEW_TRIGGERS = new Set(['DRIVER_HOURS_CHANGED', 'PIN_CHANGED', 'TRUCK_CHANGED']);
+/* SAT-CREW: the owner changing the day's crew or barn deadline (crew-intent) is reviewed the same way. */
+export const REVIEW_TRIGGERS = new Set(['DRIVER_HOURS_CHANGED', 'PIN_CHANGED', 'TRUCK_CHANGED', 'CREW_CHANGED']);
 
 const byOrder = (assignments) => {
   const m = new Map();

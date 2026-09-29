@@ -3889,6 +3889,95 @@
       : '';
   }
 
+  /* THE OWNER'S CREW, ONE CONTROL (SAT-CREW, 2026-09-29).
+   *
+   * The cheapest plan uses the fewest drivers it needs, and a committed driver it did not need used to
+   * vanish from the day. This says both numbers — MINIMUM NEEDED and OWNER SELECTED — and lets Lyle pick:
+   * USE ALL COMMITTED, the cheapest crew, or each committed driver in or out; and OWNER OUT BY, when his
+   * barn work (the last load or reload, loading included) should be done. The projected time and every
+   * load after it are shown with the reason. Saving re-plans; on a sent day the change waits for REVIEW
+   * REPAIR. Nothing is sent from here. */
+  function crewHtml(m) {
+    var c = m.env && m.env.crew;
+    if (!c || c.error || !(c.committed || []).length) return '';
+    var intent = c.intent || {};
+    var sel = c.owner_selected;
+    var out = c.owner_out || {};
+    var head = 'CREW · MINIMUM NEEDED ' + esc(String(c.minimum_needed)) + ' · OWNER SELECTED ' +
+      (sel === null || sel === undefined ? 'HSF DECIDES' : esc(String(sel)));
+    var outLine = out.projected_at
+      ? '<p class="crew-out' + (out.met === false ? ' crew-out--late' : '') + '" data-crew-projected>' +
+          'Projected owner out: <strong>' + esc(out.projected_at) + '</strong>' +
+          (out.by ? (out.met === false ? ' · after OWNER OUT BY ' + esc(out.by_at) : ' · meets OWNER OUT BY ' + esc(out.by_at)) : '') +
+        '</p>'
+      : '';
+    var late = (out.late_loads || []).map(function (l) {
+      return '<li>' + esc(l.says) + '</li>';
+    }).join('');
+    var mark = function (d) {
+      if (d.excluded) return 'OUT';
+      if ((intent.include || []).indexOf(d.driver_id) >= 0 || intent.mode === 'USE_ALL') return 'IN';
+      return 'AUTO';
+    };
+    var idleOf = {};
+    (c.idle || []).forEach(function (x) { idleOf[x.driver_id] = x; });
+    var rows = (c.committed || []).map(function (d) {
+      var v = mark(d), idle = idleOf[d.driver_id];
+      var st = d.excluded ? 'left out' : (d.has_work ? 'has work' : (idle ? 'no work: ' + idle.reason.replace(/_/g, ' ').toLowerCase() : 'no work'));
+      return '<li class="crew-row"><span class="crew-name">' + esc(d.name || 'Driver') +
+          ' <span class="crew-state' + (!d.has_work && !d.excluded ? ' crew-state--idle' : '') + '">' + esc(st) + '</span></span>' +
+        '<select class="crew-pick" data-crew-driver="' + esc(d.driver_id) + '" aria-label="' + esc((d.name || 'Driver') + ' on this day') + '">' +
+          '<option value="AUTO"' + (v === 'AUTO' ? ' selected' : '') + '>HSF decides</option>' +
+          '<option value="IN"' + (v === 'IN' ? ' selected' : '') + '>Include</option>' +
+          '<option value="OUT"' + (v === 'OUT' ? ' selected' : '') + '>Leave out</option>' +
+        '</select></li>';
+    }).join('');
+    var cmp = c.comparison && c.comparison.says ? '<p class="crew-says">' + esc(c.comparison.says) + '</p>' : '';
+    var alt = c.alternative && c.alternative.says ? '<p class="crew-says">' + esc(c.alternative.says) + '</p>' : '';
+    var warns = (c.idle || []).map(function (x) { return '<li>' + esc(x.says) + '</li>'; }).join('') +
+      (c.all_done && c.all_done.met === false ? '<li>' + esc('ALL DELIVERIES DONE BY ' + c.all_done.by_at +
+        ' is not met: the last delivery finishes about ' + c.all_done.projected_at + '.') + '</li>' : '');
+    return '<details class="crew" id="crewCtl"' + (state.crewOpen ? ' open' : '') + '>' +
+      '<summary data-act="crew-toggle">' + head + '</summary>' +
+      '<div class="crew-body">' +
+        outLine +
+        (late ? '<ul class="crew-late">' + late + '</ul>' : '') +
+        cmp + alt +
+        '<div class="crew-modes">' +
+          '<button type="button" class="btn btn--sm' + (intent.mode === 'USE_ALL' ? ' btn--on' : ' btn--quiet') + '" data-act="crew-mode" data-mode="USE_ALL">USE ALL COMMITTED</button>' +
+          '<button type="button" class="btn btn--sm' + (intent.mode !== 'USE_ALL' ? ' btn--on' : ' btn--quiet') + '" data-act="crew-mode" data-mode="DEFAULT">CHEAPEST CREW</button>' +
+        '</div>' +
+        '<ul class="crew-list">' + rows + '</ul>' +
+        '<label class="crew-fld"><span>OWNER OUT BY <em>(last load or reload done)</em></span>' +
+          '<input type="time" data-crew-out value="' + esc(intent.owner_out_by || '') + '"></label>' +
+        '<label class="crew-fld"><span>ALL DELIVERIES DONE BY <em>(optional)</em></span>' +
+          '<input type="time" data-crew-done value="' + esc(intent.all_done_by || '') + '"></label>' +
+        (warns ? '<ul class="crew-warn">' + warns + '</ul>' : '') +
+        '<button type="button" class="btn btn--quiet crew-save" data-act="crew-save">SAVE &amp; RE-PLAN</button>' +
+        '<p class="crew-note">' + (m.sent ? 'The day is sent: a change waits for REVIEW REPAIR.' : 'Nothing is sent from here.') + '</p>' +
+      '</div></details>';
+  }
+
+  function crewPost(body) {
+    var c = (state.planEnvelope && state.planEnvelope.crew) || {};
+    var intent = c.intent || {};
+    var full = {
+      date: state.routeDate,
+      mode: body.mode !== undefined ? body.mode : (intent.mode || 'DEFAULT'),
+      include: body.include !== undefined ? body.include : (intent.include || []),
+      exclude: body.exclude !== undefined ? body.exclude : (intent.exclude || []),
+      owner_out_by: body.owner_out_by !== undefined ? body.owner_out_by : (intent.owner_out_by || null),
+      all_done_by: body.all_done_by !== undefined ? body.all_done_by : (intent.all_done_by || null)
+    };
+    var sent = !!(state.planEnvelope && state.planEnvelope.source === 'COMMITTED');
+    state.crewOpen = true;
+    toast('Re-planning with your crew…');
+    return api('/operator/crew-intent', { method: 'POST', body: full }).then(function () {
+      toast(sent ? 'Saved. The change waits for you in REVIEW REPAIR.' : 'Saved. The plan now uses your crew.');
+      return loadPlan();
+    }).catch(function (err) { toast(err.message); });
+  }
+
   function paintPlanRegion(m) {
     var host = el('wsPlan'), h = el('planH');
     if (!host) return;
@@ -3931,7 +4020,7 @@
       if ((sum.placed || []).length) news.push(wsN(sum.placed.length, 'new delivery', 'new deliveries'));
       if (sum.cancelled_count) news.push(wsN(sum.cancelled_count, 'cancellation', 'cancellations'));
       var reasons = ((m.repair && m.repair.reasons) || []).slice(0, 2).map(function (r) { return r.what; });
-      host.innerHTML = planErrorHtml() + rows + promises +
+      host.innerHTML = planErrorHtml() + rows + promises + crewHtml(m) +
         '<p class="plan-sent">The drivers have version ' + esc(lc.plan_version || '') + '.</p>' +
         (m.repair
           ? '<div class="plan-new"><strong>SATURDAY CHANGED' + (news.length ? ' · ' + esc(news.join(' · ')) : '') +
@@ -3959,7 +4048,7 @@
             ? '. Done about ' + esc(m.drivers[0].finish) + ' now, was ' + esc(seen.finish) : '') +
           '. Review before you send.</p>'
       : '';
-    host.innerHTML = planErrorHtml() + newer + rows + promises +
+    host.innerHTML = planErrorHtml() + newer + rows + promises + crewHtml(m) +
       (m.decided
         ? '<p class="plan-mine">Includes your changes' +
             /* loop 2: "(No meaningful change … compared with HSF's plan)" read badly. */
@@ -6697,7 +6786,9 @@
   var READ_ONLY_ACTS = {
     /* Reading what this phone is doing with its own screen needs no network, and
        neither does copying a message that is already on the screen. */
-    'copy-display': 1, 'distance-copy': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1 };
+    'copy-display': 1, 'distance-copy': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
+    /* SAT-CREW: opening the crew control is only looking. */
+    'crew-toggle': 1 };
 
   /* THE ACTION DISPATCHER LISTENS WHERE THE BUTTONS ACTUALLY ARE (5.0H.19).
 
@@ -7303,6 +7394,26 @@
        — which is the only thing that can produce a different assignment — and
        shows it as a proposal. Approving it writes a new route version; walking
        away changes nothing. */
+    /* ---- SAT-CREW: the owner's crew and OWNER OUT BY ---- */
+    if (act === 'crew-toggle') { var cd = el('crewCtl'); state.crewOpen = !(cd && cd.open); return; }
+    if (act === 'crew-mode') {
+      var md = t.getAttribute('data-mode') === 'USE_ALL' ? 'USE_ALL' : 'DEFAULT';
+      return crewPost(md === 'USE_ALL' ? { mode: 'USE_ALL', include: [] } : { mode: 'DEFAULT', include: [], exclude: [] });
+    }
+    if (act === 'crew-save') {
+      var picks = Array.prototype.slice.call(document.querySelectorAll('[data-crew-driver]'));
+      var ins = [], outs = [], auto = 0;
+      picks.forEach(function (p) {
+        var v = p.value, who = p.getAttribute('data-crew-driver');
+        if (v === 'IN') ins.push(who); else if (v === 'OUT') outs.push(who); else auto += 1;
+      });
+      var outEl = document.querySelector('[data-crew-out]'), doneEl = document.querySelector('[data-crew-done]');
+      /* Everyone left in, nobody left to HSF: that IS "use all committed". */
+      var useAll = !auto && ins.length > 0;
+      return crewPost({ mode: useAll ? 'USE_ALL' : 'DEFAULT', include: useAll ? [] : ins, exclude: outs,
+        owner_out_by: ((outEl && outEl.value) || '').trim() || null,
+        all_done_by: ((doneEl && doneEl.value) || '').trim() || null });
+    }
     if (act === 'plan-repair') return openRepair();
     if (act === 'repair-approve') return approveRepair();
     if (act === 'reload-where') return openReloadSheet(id);

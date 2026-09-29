@@ -25,6 +25,7 @@ import { commitmentInterval } from './commitments.mjs';
 import { homeBasePoint } from './home-base.mjs';
 import { computeTravelMatrix } from './geo-adapter.mjs';
 import { loadRoutePins, pinsForOrders, planWithPins } from './route-pins.mjs';
+import { readCrewIntent, applyCrewIntent, pinnedDriverIds } from './crew-intent.mjs';
 
 export async function loadInputs(db, date) {
   const std = await getActiveStandards(db);
@@ -199,8 +200,14 @@ export async function loadInputs(db, date) {
         : null;
     }
   }
-  return { std, orders, drivers, planDrivers, availability: yes, availAll, trucks,
+  const inputs = { std, orders, drivers, planDrivers, availability: yes, availAll, trucks,
            allTrucks, dayTruck, truckChoicesNeeded };
+  /* THE OWNER'S CREW FOR THIS DAY (SAT-CREW). Applied here, once, so every planner that reads the day
+     plans the crew the owner chose: excluded drivers leave the solve, selected ones are marked on their
+     availability row. A day with no stored intent is untouched. See crew-intent.mjs. */
+  const intent = await readCrewIntent(db, date);
+  applyCrewIntent(inputs, intent, { pinnedDriverIds: intent.stored ? await pinnedDriverIds(db, date) : [] });
+  return inputs;
 }
 
 /* THE ONE TRAVEL MATRIX REQUEST, on the one gate.
@@ -271,6 +278,8 @@ export async function dayWorld(db, env, date, { syntheticRoad = false } = {}) {
     orders: dayOrders || orders, drivers, trucks: dayTrucks || trucks, availability,
     standards: std, loadPoint: { id: 'barn', name: 'The barn' },
     assumptions: defaultAssumptions(), matrix, judgements, objective: obj,
+    /* SAT-CREW: the owner's barn deadline, on every solve of this day. */
+    ownerOutBy: (inputs.crew && inputs.crew.intent.owner_out_by) || null,
     ...(extra || {})
   });
   return {

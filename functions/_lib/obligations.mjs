@@ -827,7 +827,9 @@ export async function deriveObligations(db, { date = null } = {}) {
                   ? 'an owner\u2019s pin changed after the day was sent.'
                   : w.trigger_kind === 'TRUCK_CHANGED'
                     ? 'a truck changed after the day was sent.'
-                    : 'the day changed after it was sent.') +
+                    : w.trigger_kind === 'CREW_CHANGED'
+                      ? 'the owner changed the crew or OWNER OUT BY after the day was sent.'
+                      : 'the day changed after it was sent.') +
           ' Why it needs you: ' + (said.length ? said.map((x) => String(x).replace(/\.+$/, '')).join('; ')
             : 'it changes more than the order of one driver\u2019s stops') +
           (reasons.length > SHOWN ? ' (and ' + (reasons.length - SHOWN) + ' more).' : '.') +
