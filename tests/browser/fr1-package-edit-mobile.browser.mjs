@@ -275,12 +275,30 @@ try {
         await chrome.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
         return 'touch-events';
       };
-      for (let i = 0; i < 40; i++) {
-        const atEnd = await chrome.eval(`(function(){ var s=document.querySelector('#opSheet .sheet');
-          return s.scrollTop + s.clientHeight >= s.scrollHeight - 2; })()`);
-        if (atEnd) break;
-        await sheetFinger(cx, Math.round(h * 0.75), -Math.round(h * 0.4));
-      }
+      /* DRAG UNTIL THERE, WHILE IT KEEPS MOVING (rc-pins-3 round 2). A fixed 40 drags ran out on the
+         tallest case (320 px at 200% text, about 5,800 px of sheet) on a slower CI runner, where each
+         synthetic swipe travels less: the sheet had moved thousands of pixels and was still moving. So
+         the loop now keeps going while the sheet moves and stops when it has not moved for STALL drags
+         in a row, with a large backstop. A sheet that cannot scroll still fails, on the first stall. */
+      const STALL = 4, BACKSTOP = 250;
+      const dragUntil = async (done, y0, dy) => {
+        const log = { n: 0, how: {}, first: [], stalledAt: null, still: 0 };
+        let still = 0;
+        for (let i = 0; i < BACKSTOP; i++) {
+          if (await chrome.eval(done)) break;
+          const from = await chrome.eval(`Math.round(document.querySelector('#opSheet .sheet').scrollTop)`);
+          const how = await sheetFinger(cx, y0, dy);
+          const to = await chrome.eval(`Math.round(document.querySelector('#opSheet .sheet').scrollTop)`);
+          log.n += 1; log.how[how] = (log.how[how] || 0) + 1;
+          if (log.first.length < 4) log.first.push(from + '>' + to);
+          still = Math.abs(to - from) < 2 ? still + 1 : 0;
+          if (still >= STALL) { log.stalledAt = to; break; }
+        }
+        log.still = still;
+        return log;
+      };
+      const downLog = await dragUntil(`(function(){ var s=document.querySelector('#opSheet .sheet');
+          return s.scrollTop + s.clientHeight >= s.scrollHeight - 2; })()`, Math.round(h * 0.75), -Math.round(h * 0.4));
       const bottom = JSON.parse(await chrome.eval(`(function(){
         var s = document.querySelector('#opSheet .sheet');
         var ok = s.querySelector('[data-sheet-ok]');
@@ -296,7 +314,8 @@ try {
             return !!e && (e === last || last.contains(e)); })(),
           pageY: window.scrollY });
       })()`));
-      ok(tag + ' a finger drag reaches the end of the sheet', bottom.atEnd && bottom.scrollTop > 0, bottom);
+      ok(tag + ' a finger drag reaches the end of the sheet', bottom.atEnd && bottom.scrollTop > 0,
+         bottom.atEnd ? bottom : { stalledAt: downLog.stalledAt, n: downLog.n, how: downLog.how, moves: downLog.first.join(','), ...bottom });
       ok(tag + ' and SAVE is on screen and tappable there', bottom.saveOnScreen && bottom.saveTappable, bottom);
       ok(tag + ' and the last control in the form is not under the buttons', bottom.lastVisible && bottom.lastTappable, bottom);
       await chrome.screenshot('fr1-pkg-bottom-' + tag);
@@ -325,7 +344,8 @@ try {
           inSheet: !!(e && s && s.contains(e)), pageY: window.scrollY, backdropTop: b ? Math.round(b.scrollTop) : null,
           active: document.activeElement ? document.activeElement.tagName : null }); })()`);
       const dragLog = [];
-      for (let i = 0; i < 40; i++) {
+      let upStill = 0, upStalledAt = null;
+      for (let i = 0; i < BACKSTOP; i++) {
         const atTop = await chrome.eval(`document.querySelector('#opSheet .sheet').scrollTop <= 1`);
         if (atTop) break;
         const y0 = Math.round(h * 0.35);
@@ -333,6 +353,8 @@ try {
         const how = await sheetFinger(cx, y0, Math.round(h * 0.4));
         const afterTop = await chrome.eval(`Math.round(document.querySelector('#opSheet .sheet').scrollTop)`);
         dragLog.push({ i, how, from: before.top, to: afterTop, under: before.under, inSheet: before.inSheet });
+        upStill = Math.abs(afterTop - before.top) < 2 ? upStill + 1 : 0;
+        if (upStill >= STALL) { upStalledAt = afterTop; break; }
       }
       const stuck = await chrome.eval(`document.querySelector('#opSheet .sheet').scrollTop > 1`);
       if (stuck) await chrome.screenshot('fr1-pkg-dragback-stuck-' + tag);
@@ -345,7 +367,7 @@ try {
       ok(tag + ' and a drag back reaches the top of the sheet', top.scrollTop <= 1 && top.titleVisible,
          stuck ? {
            /* Most telling first: the gate's job log keeps the first 300 characters of a failure. */
-           under: stuckProbe && stuckProbe.under, inSheet: stuckProbe && stuckProbe.inSheet, ov: stuckProbe && stuckProbe.ov,
+           stalledAt: upStalledAt, under: stuckProbe && stuckProbe.under, inSheet: stuckProbe && stuckProbe.inSheet, ov: stuckProbe && stuckProbe.ov,
            how: dragLog.reduce((m, d) => (m[d.how] = (m[d.how] || 0) + 1, m), {}),
            moves: dragLog.slice(0, 4).map((d) => d.from + '>' + d.to).join(','), n: dragLog.length,
            top: top.scrollTop, titleTop: top.titleTop, pageY: stuckProbe && stuckProbe.pageY,
