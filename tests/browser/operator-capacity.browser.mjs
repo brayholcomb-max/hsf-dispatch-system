@@ -657,12 +657,23 @@ try {
 
     /* 5.0H.81D: SUGGEST ASSIGNMENTS removed — the plan is read, and #wsPlan shows it. */
     const envH = await planOf(dateH);
-    const planText = await js(`(document.getElementById('wsPlan')||{}).textContent||''`);
+    /* THE PLAN, NOT THE CREW CONTROL (rc-sat-2, 2026-09-29). The crew control (SAT-CREW) sits in
+       #wsPlan and names EVERY committed driver on purpose, including one with no work, so the owner can
+       pick him. The question here is whether the PLAN puts the stop on the unmeasured truck, so the
+       plan's text is read without the crew control, and the crew control must say he has no work. */
+    const planText = await js(`(function(){ var w = document.getElementById('wsPlan'); if (!w) return '';
+      var c = w.cloneNode(true); var x = c.querySelector('#crewCtl'); if (x) x.remove(); return c.textContent || ''; })()`);
+    const crewRows = await js(`Array.prototype.map.call(document.querySelectorAll('#crewCtl .crew-name'),
+      function (e) { return e.textContent; }).join('\\n')`);
     ok('the plan places it', placedIds(envH).length === 1 && unassignedOf(envH).length === 0,
       { placed: placedIds(envH).length, unassigned: unassignedOf(envH).length, reason: envH.reason });
     ok('  on the driver whose truck is measured',
       holder(envH, id) === known.id && planText.indexOf('ZZ Cap Zed Known ' + stamp) !== -1 &&
       planText.indexOf('ZZ Cap Aaron Unknown ' + stamp) === -1, { holder: holder(envH, id) });
+    ok('  and the crew control shows the unmeasured driver with no work',
+      crewRows.split('\n').some((r) => r.indexOf('ZZ Cap Aaron Unknown ' + stamp) !== -1 && /no work/.test(r)) &&
+      crewRows.split('\n').some((r) => r.indexOf('ZZ Cap Zed Known ' + stamp) !== -1 && /has work/.test(r)),
+      crewRows);
     eq('  with nothing provisional',
       assignmentsOf(envH).filter((a) => a.driver_id === unknown.id && a.stops.length > 0).length, 0);
   }
