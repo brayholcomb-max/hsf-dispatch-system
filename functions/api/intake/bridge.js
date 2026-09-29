@@ -171,6 +171,27 @@ function mapRow(values) {
     }
   }
 
+  /* WHERE THE WOOD GOES AND HOW TO GET THERE ARE TWO ANSWERS (LD-2, 2026-09-29).
+
+     The website asks both — "Stack Location" and "Access Notes" — and the
+     needle list above fills `placement_access` from whichever it tries first,
+     which is Access Notes. A customer who answered both lost the stack
+     location: the driver arrived with the gate code and no idea where the wood
+     was meant to go. There is one column for this on the order, the Driver
+     stop and the fallback packet, so when both are given it carries both,
+     each labelled. One answer alone is stored exactly as typed, as before. */
+  {
+    const answer = (needle) => {
+      const key = Object.keys(lower).find((k) => k.indexOf(needle) !== -1);
+      return key && !isBlank(lower[key]) ? String(lower[key]).trim() : '';
+    };
+    const stack = answer('stack location');
+    const access = answer('access notes');
+    if (stack && access && stack.toLowerCase() !== access.toLowerCase()) {
+      out.placement_access = 'Stack location: ' + stack + ' | Access notes: ' + access;
+    }
+  }
+
   /* A ROW THAT DOES NOT SAY WHAT WAS ORDERED CANNOT BE TRUSTED TO SAY HOW.
 
      The website writes each submission twice: a complete row, and a sparse one
