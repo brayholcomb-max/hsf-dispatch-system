@@ -78,6 +78,13 @@ export interface OptDriver {
   returnToBarnRequired: boolean;
   driverName: string;
   truckName: string;
+  /**
+   * THE OWNER PUT THIS DRIVER ON THE DAY (SAT-CREW, 2026-09-29). A committed driver the owner
+   * selected ("use all committed", or "include"). The cheapest plan is free to leave a driver home;
+   * a selected one is priced to be used (evaluate.ts OWNER_IDLE_PENALTY) and, if the search still
+   * leaves him home, the adapter gives him the cheapest feasible delivery or names why none fits.
+   */
+  ownerRequired?: boolean;
 }
 
 export interface OptLoadPoint {
@@ -178,6 +185,14 @@ export interface OptInput {
   driverPins?: DriverPin[];
   /** Operator decisions about the order of a driver's day (5.0H.81D). */
   sequencePins?: SequencePin[];
+  /**
+   * OWNER OUT BY (SAT-CREW, 2026-09-29): minutes from midnight by which the owner's barn work —
+   * every load and reload, including its loading time — should be finished. Drivers may keep
+   * delivering after it. Null/absent: no deadline, and the plan is exactly as before.
+   */
+  ownerOutByMin?: number | null;
+  /** Price a load that finishes after ownerOutByMin (first-order preference, below every customer). */
+  ownerOutPenalize?: boolean;
 }
 
 /**
