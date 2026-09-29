@@ -117,6 +117,14 @@ export function stopSeedFromSnapshot(remoteStop) {
        Blank means "price it from the current standard", which is exactly what
        the app already does. */
     amountDue: remoteStop.amount_due_display || '',
+    /* THE REST OF THE SERVER'S PRICE RULE FOR A COUNTED CUSTOM STOP (LD-1).
+       `amountDue` above is the APPROVED ESTIMATE on a custom stop. Once the
+       driver sets the final count, the server charges the counted wood plus an
+       accepted long-distance fee (or $0 for a make-good), and the phone works
+       out that same figure offline from these two. A route from an older
+       server lacks them: no fee, not complimentary — which is what it had. */
+    surchargeCents: Number(remoteStop.surcharge_cents) > 0 ? Math.round(Number(remoteStop.surcharge_cents)) : 0,
+    complimentary: remoteStop.complimentary === true,
     /* WHETHER ANYTHING IS OWED HERE, and what kind of work this is (5.0H.79).
 
        Both are decisions the server froze at approve time. The phone carries
