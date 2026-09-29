@@ -198,7 +198,9 @@ export const onRequestPost = handler(async (context) => {
      unless an explicit override was given. */
   let normalized = null;
   if (Array.isArray(body.items)) {
-    const n = normalizeItems(body.items);
+    /* A phone order for "fill my space" is booked with its count TBD, exactly as the website's
+       is; readiness asks for the planning quantity before the day can be sent (sat-casey). */
+    const n = normalizeItems(body.items, { unmeasuredCustom: true });
     if (n.error) return badRequest(n.error);
     normalized = n.items;
   }

@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.98';
+  var OPERATOR_BUILD = 'Operator 5.0H.99';
 
   var state = {
     screen: 'today',
@@ -2553,10 +2553,15 @@
         var q = Number(l.quantity);
         if (!isFinite(q) || q < 1 || Math.round(q) !== q) { errors[i] = 'How many? Use a whole number, 1 or more.'; return; }
         if (q > 20) { errors[i] = 'That is more than 20 of one package — check it before saving.'; return; }
-        if (l.package === 'CUSTOM') {
+        /* FILL MY SPACE SAVES (sat-casey, 2026-09-29). A blank count is FILL MY SPACE /
+           QUANTITY TBD, and the order still saves: this used to refuse it, so a real
+           fill-my-space order could not even have its date moved. The planning estimate is
+           asked for by TODAY (PLANNING QUANTITY NEEDED), never by SAVE. A count that is typed
+           must still be a real one. */
+        if (l.package === 'CUSTOM' && String(l.custom_pieces).trim() !== '') {
           var p = Number(l.custom_pieces);
-          if (l.custom_pieces === '' || !isFinite(p) || p <= 0) {
-            errors[i] = 'A CUSTOM line needs a piece count.';
+          if (!isFinite(p) || p < 1 || Math.round(p) !== p) {
+            errors[i] = 'Pieces must be a whole number, 1 or more — or leave it blank for fill my space.';
           }
         }
       });
@@ -2583,7 +2588,10 @@
         (isCustom
           ? '<label class="field"><span>How many pieces?</span>' +
             '<input type="number" inputmode="numeric" min="1" step="1" ' +
-              'data-line-field="custom_pieces" data-line="' + i + '" value="' + esc(l.custom_pieces) + '"></label>'
+              'data-line-field="custom_pieces" data-line="' + i + '" value="' + esc(l.custom_pieces) + '"></label>' +
+            '<p class="sub pkgline-tbd">Blank = <strong>FILL MY SPACE, quantity TBD</strong>. ' +
+              'The driver counts it at CUSTOMER SAID STOP. A number here is the estimate HSF ' +
+              'plans the load with until then.</p>'
           : '') +
         '<div class="pkgline-sub" data-line-sub="' + i + '"></div>' +
         (errors[i] ? '<p class="pkgline-err" role="alert">' + esc(errors[i]) + '</p>' : '') +
@@ -2626,12 +2634,36 @@
             }
             var sub = idx === -1 ? null : root.querySelector('[data-line-sub="' + idx + '"]');
             if (sub) {
-              sub.textContent = l.quantity + ' × ' + l.package +
-                (l.each_display ? ' at $' + l.each_display + ' each' : '') +
-                (l.line_display ? ' = $' + l.line_display : '');
+              sub.textContent = (l.package === 'CUSTOM' && !(Number(l.custom_pieces) > 0))
+                ? l.quantity + ' × CUSTOM — fill my space, quantity TBD'
+                : l.quantity + ' × ' + l.package +
+                  (l.each_display ? ' at $' + l.each_display + ' each' : '') +
+                  (l.line_display ? ' = $' + l.line_display : '');
             }
           });
           if (!box) return;
+          /* QUANTITY TBD IS NOT $0 (sat-casey). An uncounted fill-my-space line adds nothing
+             to the pricer's total, so "Customer pays $0.00" would be a fake price. Without an
+             agreed amount the sheet says TBD and leaves the header saying it is not priced. */
+          var overrideOn = opts.override && opts.override() !== null && opts.override() !== '';
+          if (r.quantity_tbd && !overrideOn) {
+            box.innerHTML =
+              (Number(r.additive_base_cents) > 0
+                ? '<div class="pkgtotal-row"><span>Counted packages</span><strong>$' +
+                    esc(dollars(r.additive_base_cents)) + '</strong></div>'
+                : '') +
+              '<div class="pkgtotal-row pkgtotal-row--due"><span>Customer pays</span><strong>TBD</strong></div>' +
+              '<p class="sub">FILL MY SPACE — the price comes from the driver\u2019s count at ' +
+                'CUSTOMER SAID STOP' + (Number(r.additive_base_cents) > 0 ? ', plus the packages above' : '') +
+                '. Planning needs an estimated piece count before Saturday can be sent.</p>';
+            var tNow = document.getElementById('priceNow');
+            var tWhy = document.getElementById('priceBasis');
+            if (tNow) tNow.textContent = 'Not priced yet';
+            if (tWhy) tWhy.textContent = 'Fill my space — quantity TBD until the driver counts it.';
+            var tBox = document.getElementById('priceBox');
+            if (tBox) tBox.classList.add('pricebox--unpriced');
+            return;
+          }
           box.innerHTML =
             '<div class="pkgtotal-row"><span>Packages</span><strong>$' +
               esc(dollars(r.additive_base_cents)) + '</strong></div>' +
@@ -3044,10 +3076,11 @@
       }
 
       var body =
-        (customLineUncounted(d.items)
+        (customLineUncounted(d.items) && (o.amount_override_cents === null || o.amount_override_cents === undefined)
           ? '<div class="pricebox pricebox--unpriced" id="priceBox">' +
               '<strong id="priceNow">Not priced yet</strong>' +
-              '<span id="priceBasis">Enter how many pieces below and the price appears.</span>' +
+              '<span id="priceBasis">Fill my space — quantity TBD until the driver counts it. ' +
+                'Enter an estimated piece count below to plan the load.</span>' +
             '</div>'
           : '<div class="pricebox" id="priceBox">' +
               '<strong id="priceNow">$' + esc(d.pricing.amount_due_display || '—') + '</strong>' +
