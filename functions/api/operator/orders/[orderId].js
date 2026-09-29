@@ -162,7 +162,14 @@ export const onRequestPatch = handler(async (context) => {
     if (finishedNow && !body.correction_reason) {
       return badRequest('This order is finished. Use CORRECT RECORD and give a reason.');
     }
-    const n = normalizeItems(body.items);
+    /* FILL MY SPACE SAVES (sat-casey). A CUSTOM line with no count is quantity TBD, so moving
+       the date or fixing a phone number on an unmeasured order goes through; readiness holds the
+       delivery for its planning quantity. A COMPLETED order whose custom load was counted keeps
+       the strict rule: a correction may change that count, never erase it. */
+    const uncountedBefore = (await readItems(db, orderId)).some((i) =>
+      String(i.package || '').toUpperCase() === 'CUSTOM' && !(Number(i.custom_pieces) > 0));
+    const countIsRequired = orderRow.order_status === 'COMPLETED' && !uncountedBefore;
+    const n = normalizeItems(body.items, { unmeasuredCustom: !countIsRequired });
     if (n.error) return badRequest(n.error);
     pendingItems = n.items;
   }

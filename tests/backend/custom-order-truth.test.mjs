@@ -177,7 +177,9 @@ eq('the website\'s mixed wording parses to both lines',
   const np = (pf2.blockers || []).find((b) => b.code === 'ORDER_NOT_PRICED');
   ok('the day cannot read READY: the mixed order is held as not priced', !!np && (np.order_ids || []).includes(MIX), pf2.blockers);
 
-  /* The Operator's sheet still refuses to SAVE a custom line with no count. */
+  /* SAVING WITHOUT A COUNT IS FILL MY SPACE, NOT AN ERROR (sat-casey, 2026-09-29). This used to be
+     refused, which is why a real fill-my-space order could not have its date moved. It saves, stays
+     unmeasured, and the day stays held until a planning quantity is entered. */
   const o2 = (await req('/api/operator/orders/' + MIX)).data.order;
   const base = { expected_revision: o2.revision, customer_name: o2.customer_name, phone: o2.phone, email: null,
     address: o2.address, requested_date: o2.requested_date, planned_date: null, service: o2.service || null,
@@ -187,7 +189,13 @@ eq('the website\'s mixed wording parses to both lines',
     order_status: o2.order_status || null };
   const refused = await req('/api/operator/orders/' + MIX, { method: 'PATCH', body: { ...base,
     items: [{ package: 'JUNIOR', quantity: 1 }, { package: 'CUSTOM', quantity: 1, custom_pieces: null }] } });
-  eq('saving without a count is still refused', refused.status, 400);
+  eq('saving without a count goes through (fill my space, quantity TBD)', refused.status, 200);
+  eq('  and keeps both lines, the custom one still unmeasured',
+    sql(`SELECT group_concat(package || ':' || quantity || ':' || COALESCE(custom_pieces,'-'), ',') FROM (SELECT * FROM order_items WHERE order_id = ${lit(MIX)} ORDER BY seq)`),
+    'JUNIOR:1:-,CUSTOM:1:-');
+  const pfTbd = (await req('/api/operator/saturday-preflight?date=' + SAT)).data.preflight;
+  ok('  and the day is still held for it', ((pfTbd.blockers || []).find((b) => b.code === 'ORDER_NOT_PRICED') || { order_ids: [] }).order_ids.includes(MIX), pfTbd.blockers);
+  base.expected_revision = (await req('/api/operator/orders/' + MIX)).data.order.revision;
   const saved2 = await req('/api/operator/orders/' + MIX, { method: 'PATCH', body: { ...base,
     items: [{ package: 'JUNIOR', quantity: 1 }, { package: 'CUSTOM', quantity: 1, custom_pieces: 80 }] } });
   eq('Lyle enters 80 sticks and it saves', [saved2.status, saved2.data && saved2.data.error], [200, undefined]);

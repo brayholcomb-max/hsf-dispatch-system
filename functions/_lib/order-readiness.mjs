@@ -27,8 +27,8 @@ const clock = (m) => {
   return (h % 12 === 0 ? 12 : h % 12) + ':' + String(mm).padStart(2, '0') + (h >= 12 ? ' PM' : ' AM');
 };
 
-/* Deliveries on this date that nobody has sized or priced. A make-good (service recovery) and a
-   deliberate override are priced by definition — $0 there is a decision, not a gap. */
+/* Deliveries on this date that nobody has sized or priced. A make-good (service recovery) is
+   neither; a deliberate override is priced but can still be unsized (see below). */
 export async function unpricedOrders(db, date, { orderIds = null } = {}) {
   const idFilter = orderIds && orderIds.length
     ? ` AND o.id IN (${orderIds.map(() => '?').join(',')})` : '';
@@ -50,22 +50,32 @@ export async function unpricedOrders(db, date, { orderIds = null } = {}) {
 
   const out = [];
   for (const o of results) {
-    if (o.service_recovery_id || o.amount_override_cents !== null) continue;
+    if (o.service_recovery_id) continue;
     const customNoPieces = Number(o.unsized_custom_lines) > 0 ||
       (Number(o.item_lines) === 0 && String(o.package || '').toUpperCase() === 'CUSTOM' &&
         !(Number(o.custom_pieces) > 0));
-    const noPrice = !(Number(o.amount_due_cents) > 0);
+    /* A deliberate override is priced by definition — $0 there is a decision, not a gap. It is
+       not SIZED by definition, though: an agreed dollar amount on a fill-my-space line still
+       leaves nobody knowing how much wood to load, and the planner would lay it out at a made-up
+       size. So an override is never NO_PRICE, but can still be PLANNING QUANTITY NEEDED (sat-casey). */
+    const overridden = o.amount_override_cents !== null;
+    const noPrice = !overridden && !(Number(o.amount_due_cents) > 0);
     if (!customNoPieces && !noPrice) continue;
     out.push({
       order_id: o.id,
       customer_name: o.customer_name,
       reason: customNoPieces ? 'CUSTOM_NEEDS_PIECES' : 'NO_PRICE',
       flagged_for_review: Number(o.review_flags) > 0,
+      /* PLANNING QUANTITY, NOT FINAL QUANTITY (sat-casey). A fill-my-space order is saved and
+         dated with its count TBD. Planning needs an estimate; the final count and price still
+         come from the driver at CUSTOMER SAID STOP. */
       says: customNoPieces
-        ? 'A custom order has no piece count, so HSF does not know how much wood to load or what to collect.'
+        ? 'PLANNING QUANTITY NEEDED: a fill-my-space order has no estimated piece count, so HSF ' +
+          'cannot plan how much wood to load. The final count and price still come from the ' +
+          'driver at CUSTOMER SAID STOP.'
         : 'This delivery has no price, so the driver would be told there is nothing to collect.',
       do_this: customNoPieces
-        ? 'Open the order and enter how many pieces, then save.'
+        ? 'Open the order, enter an estimated number of pieces for planning, and save.'
         : 'Open the order and set the price, or mark it as a make-good if it is free.'
     });
   }

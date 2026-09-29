@@ -26,11 +26,23 @@ import { newId, nowIso, auditStatement } from './db.mjs';
 import { juniorEquivalent } from './optimizer/adapter.mjs';
 import { priceStop } from './standards.mjs';
 
-/* `unmeasuredCustom`: intake only. A website "Just fill my space" line has no piece count until
-   the wood is on the driveway, and it can share a cart with standard packages. Intake keeps that
-   line (custom_pieces null) instead of refusing the whole cart; order-readiness.mjs then holds the
-   delivery as CUSTOM_NEEDS_PIECES until the Operator enters a count. Every editing caller keeps
-   the strict rule, so a person can never save a custom line without one. */
+/* `unmeasuredCustom`: a CUSTOM line with NO piece count is FILL MY SPACE / QUANTITY TBD.
+   A website "Just fill my space" line has no piece count until the wood is on the driveway, and it
+   can share a cart with standard packages. Intake keeps that line (custom_pieces null) instead of
+   refusing the whole cart.
+
+   THE OPERATOR'S ORDER SHEET ALLOWS IT TOO (sat-casey, 2026-09-29). A real fill-my-space order
+   (Casey) could not be moved to Saturday: every SAVE sent the order's one CUSTOM line back with no
+   count, and this refused it with "A CUSTOM line needs its piece count", so a date change, a phone
+   number or a note could never be saved on it. Saving is not planning: a blank count is kept as
+   quantity TBD, and order-readiness.mjs holds the DELIVERY as PLANNING QUANTITY NEEDED (reason
+   CUSTOM_NEEDS_PIECES) until somebody enters an estimated count, which is the approval estimate
+   the driver's count at CUSTOMER SAID STOP later replaces (LD-1 / LD-3).
+
+   A count that IS given must still be a whole number of 1 or more. The strict callers — the
+   driver's own item correction, correction proposals, the money-by-driver snapshot and a
+   correction of a FINISHED order — keep "needs its piece count": a delivered custom load was
+   counted, and a correction may change that count but never erase it. */
 export function normalizeItems(rawItems, { unmeasuredCustom = false } = {}) {
   const items = [];
   const seen = new Set();
@@ -45,8 +57,11 @@ export function normalizeItems(rawItems, { unmeasuredCustom = false } = {}) {
     }
     const pieces = r.custom_pieces === undefined || r.custom_pieces === null || r.custom_pieces === ''
       ? null : Number(r.custom_pieces);
-    if (pkg === 'CUSTOM' && !(unmeasuredCustom && pieces === null) &&
-        (!Number.isInteger(pieces) || pieces < 1)) {
+    if (pkg === 'CUSTOM' && pieces !== null && (!Number.isInteger(pieces) || pieces < 1)) {
+      return { error: 'A CUSTOM piece count must be a whole number, 1 or more' +
+        (unmeasuredCustom ? ' — or leave it blank for fill my space (quantity to be counted).' : '.') };
+    }
+    if (pkg === 'CUSTOM' && pieces === null && !unmeasuredCustom) {
       return { error: 'A CUSTOM line needs its piece count.' };
     }
     if (pkg !== 'CUSTOM' && pieces !== null) {

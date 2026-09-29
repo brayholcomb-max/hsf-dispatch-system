@@ -34,8 +34,11 @@ export const onRequestPost = handler(async (context) => {
   if (body === null) return badRequest('Body is not valid JSON');
   if (!Array.isArray(body.items)) return badRequest('items[] is required');
 
-  const n = normalizeItems(body.items);
+  /* An uncounted CUSTOM line prices as quantity TBD rather than refusing the whole sheet: the
+     answer says so (`quantity_tbd`), and the sheet shows TBD instead of the $0 that line adds. */
+  const n = normalizeItems(body.items, { unmeasuredCustom: true });
   if (n.error) return badRequest(n.error);
+  const quantityTbd = n.items.some((i) => i.package === 'CUSTOM' && i.custom_pieces === null);
 
   let override = null;
   const raw = body.amount_override_cents;
@@ -71,6 +74,7 @@ export const onRequestPost = handler(async (context) => {
     amount_due_display: priced.amount_due_cents === null || priced.amount_due_cents === undefined
       ? '' : dollarStringFromCents(priced.amount_due_cents),
     junior_equivalents: Math.round(itemsJuniorEquivalents(std, n.items) * 1000) / 1000,
+    quantity_tbd: quantityTbd,
     basis: override !== null ? 'EXPLICIT OVERRIDE'
       : 'ADDITIVE across ' + n.items.length + ' package line' + (n.items.length === 1 ? '' : 's') +
         ' at standards revision ' + std.rev

@@ -278,7 +278,10 @@ function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
   if (np) {
     blockers.push({ code: 'ORDER_NOT_PRICED', count: np, order_ids: unpriced.map((u) => u.order_id),
       says: np === 1 ? unpriced[0].says
-        : np + ' deliveries have no price or size yet, so the driver would not know what to load or collect.',
+        : np + ' deliveries have no price or size yet, so the driver would not know what to load or collect.' +
+          /* PLANNING QUANTITY NEEDED, said even when there are several (sat-casey). */
+          (unpriced.some((u) => u.reason === 'CUSTOM_NEEDS_PIECES')
+            ? ' PLANNING QUANTITY NEEDED: a fill-my-space order needs an estimated piece count.' : ''),
       do_this: unpriced[0].do_this });
   }
   const wc = (windowConflicts || []).length;

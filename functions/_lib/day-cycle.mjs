@@ -84,7 +84,9 @@ function stepOrders(f) {
     head: n === 1 ? '1 ORDER TO ANSWER' : n + ' ORDERS TO ANSWER',
     says: fees.length ? 'A delivery needs its long-distance price before the customer is told anything.'
       : (acks.length ? 'Each new order gets a thank-you text with the day.'
-        : 'A delivery has no price or piece count yet.') };
+        : (unpriced.every((u) => u.reason === 'CUSTOM_NEEDS_PIECES')
+          ? 'PLANNING QUANTITY NEEDED: a fill-my-space order needs an estimated piece count to plan the load.'
+          : 'A delivery has no price or piece count yet.')) };
   const action = fees.length ? { label: 'PRICE IT', act: 'distance-open', id: fees[0].order_id }
     : (acks.length ? { label: 'REVIEW', act: 'msg-open', id: acks[0].order_id, mtype: acks[0].type }
       : { label: 'OPEN THE ORDER', act: 'order-edit', id: unpriced[0].order_id });
