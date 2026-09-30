@@ -171,9 +171,9 @@ console.log('\n== what Lyle sees, in order ==');
     var t=document.querySelectorAll('#urgentBody .riskmsg'); var b=document.querySelectorAll('#urgentBody [data-act="risk-copy"]');
     return t.length===1 && b.length===1 && !/send/i.test(b[0].textContent) && /this is Lyle/.test(t[0].textContent);})()`));
   ok('  the urgent card needing no text offers no copy', await js(`document.querySelectorAll('#urgentBody .exc--urgent .riskmsg').length===0`));
-  ok('the ATTENTION promise waits in the list, not the red strip', await js(`(function(){
-    var a=Array.prototype.filter.call(document.querySelectorAll('.exc--attention'),function(x){return !x.closest('#urgentBody');});
-    return a.length===1;})()`));
+  /* DP1: a promise still kept, with nothing to send, is not a card at all (WHAT CHANGED keeps it). */
+  ok('the ATTENTION promise with nothing to send is neither in the red strip nor in the list', await js(`(function(){
+    return document.querySelectorAll('.exc--attention').length===0;})()`));
   ok('the one obvious action on the urgent card is copying the text', await js(`(function(){
     return document.querySelectorAll('#urgentBody .btn--primary').length===1;})()`));
   await waitFor(`/What changed/.test(document.getElementById('activityBody').innerText)`, 20000);
