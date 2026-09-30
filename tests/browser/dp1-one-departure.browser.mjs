@@ -11,6 +11,8 @@
  *   6. GO with no signal keeps the phone's time of the tap, and the server gets that time;
  *   7. reconnecting (twice) and tapping again records ONE departure, at the same time;
  *   8. the Operator's TODAY sees the truck on the road after GO (read from the Operator side only).
+ *      The subject is today's already-approved route when there is one (a Saturday in the gate:
+ *      dev-seed's demo route), else a route this suite books for an empty today. Never skipped.
  *
  *   npx wrangler pages dev --port 8788
  *   node tests/browser/dp1-one-departure.browser.mjs */
@@ -19,7 +21,7 @@ import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
-let failures = 0, passes = 0, notRun = 0;
+let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 400) : '')); } else { passes++; console.log('PASS ' + l); } };
 const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(a) === JSON.stringify(b), { expected: b });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -177,36 +179,111 @@ try {
   eq('  and the phone queue is empty', JSON.parse(String(await chrome.eval(`localStorage.getItem('hsfDepartureQueue_v1') || '[]'`))).length, 0);
 
   console.log('\n== 8. THE OPERATOR SEES THE TRUCK ON THE ROAD ==');
+  /* THE SUBJECT IS ALWAYS SOMEBODY'S REAL ROUTE FOR TODAY, AND THIS HALF ALWAYS RUNS.
+
+     TODAY only reads a run for business today, so the subject has to be a route dated today. On a
+     Saturday the gate's pristine world already has one: scripts/dev-seed.mjs books and APPROVES the
+     demo Saturday, which is today. That route is used exactly as it is — its driver's phone is
+     paired through the ordinary name list, the day is started, and GO is tapped once. Nothing is
+     approved. Only when today has no approved route does the suite book one of its own for today.
+     If no subject can be set up, this FAILS; it never skips. */
   const today = String((await api('/api/operator/today')).data.date || '');
-  /* TODAY is the only day TODAY reads a run for, so this half books a delivery today. It must not
-     approve anybody else's day in a shared database: if today already has work, it does not run. */
-  const pre = await api('/api/operator/plan?date=' + today);
-  const busy = !!(pre.data && pre.data.plan && (pre.data.plan.assignments || []).some((a) => (a.stops || []).length)) ||
-    ((await api('/api/operator/routes?date=' + today)).data.routes || []).length > 0;
-  const C = busy ? { sent: false, sentData: 'today already has other work in this database' } : await day('C', today, { cap: 8, n: 1 });
-  if (!C.sent || !C.routeId) {
-    notRun++;
-    console.log('NOT RUN the Operator half: today\'s fixture day could not be approved  ' + J(C.sentData).slice(0, 300));
-  } else {
-    const cycle = async () => { const d = (await api('/api/operator/today?date=' + today + '&focus=' + today)).data || {};
-      return (d.saturday && d.saturday.cycle) || d.cycle || null; };
-    const runStep = (c) => ((c && c.steps) || []).find((s) => s.step === 'ROUTES_COMPLETE') || null;
-    const c0 = await cycle();
-    if (runStep(c0) && runStep(c0).state === 'RUNNING') {
-      console.log('   (another route left today already, so "before" cannot be read for this truck alone)');
-    } else eq('before GO the Operator reads the routes as not started', runStep(c0) && runStep(c0).state, 'WAITING');
-    await phone(C, 'ZZ Dpgo C');
-    await startDay();
-    const go = await tap('[data-act="start-route-now"]');     // a one-load day: START THE ROUTE is GO
-    eq('the one departure tap on a one-load day', go, 'OK');
-    await wait(3500);
-    eq('  nothing else is asked', await modal(), '');
-    const c1 = await cycle();
-    eq('after GO the Operator reads the truck as on the road', runStep(c1) && runStep(c1).state, 'RUNNING');
-    ok('  and TODAY does not say "ROUTES GO OUT TODAY … Nothing needs you" about it',
-       !(c1 && c1.concern && c1.concern.code === 'NOT_STARTED'), c1 && c1.concern);
-    ok('  it says ON THE ROAD when that is the card', !(c1 && c1.stage === 'ROUTES_COMPLETE') || c1.concern.code === 'ON_THE_ROAD', c1 && c1.concern);
+  ok('the server says what business today is', /^\d{4}-\d{2}-\d{2}$/.test(today), today);
+  const departureRows = async (routeId) => ((((await api('/api/operator/export?entity=route_departures')).data || {}).rows) || [])
+    .filter((r) => r.route_id === routeId && r.departed_at);
+  const approvedToday = (((await api('/api/operator/routes?date=' + today)).data || {}).routes || [])
+    .filter((r) => r.status === 'APPROVED' && r.route_date === today && !r.practice_session_id);
+  let subject = null;
+  for (const r of approvedToday) {
+    if (!(await departureRows(r.id)).length) { subject = { routeId: r.id, driverId: r.driver_id, own: false }; break; }
   }
+  if (!subject && approvedToday.length) {
+    throw new Error('section 8 has no subject: every approved route for ' + today + ' has already left');
+  }
+  if (!subject) {
+    const C = await day('C', today, { cap: 8, n: 1 });
+    if (!C.sent || !C.routeId) throw new Error('section 8 could not book its own route for an empty ' + today + ': ' + J(C.sentData).slice(0, 300));
+    subject = { routeId: C.routeId, driverId: C.driverId, own: true };
+  }
+  console.log('   subject: ' + (subject.own ? 'this suite\'s own route' : 'the approved route already booked for today') +
+    ' ' + subject.routeId + ' (driver ' + subject.driverId + ')');
+
+  const cycle = async () => { const d = (await api('/api/operator/today?date=' + today + '&focus=' + today)).data || {};
+    return (d.saturday && d.saturday.cycle) || d.cycle || null; };
+  const runStep = (c) => ((c && c.steps) || []).find((s) => s.step === 'ROUTES_COMPLETE') || null;
+  const c0 = await cycle();
+  if (runStep(c0) && runStep(c0).state === 'RUNNING') {
+    console.log('   (another route left today already, so "before" cannot be read for this truck alone)');
+  } else eq('before GO the Operator reads the routes as not started', runStep(c0) && runStep(c0).state, 'WAITING');
+  eq('before GO this route has no departure', (await departureRows(subject.routeId)).length, 0);
+
+  /* Pair a fresh phone as the subject's driver through the ordinary name list. */
+  await network(true);
+  await chrome.goto(API + '/');
+  await chrome.eval(`(async function(){ try { localStorage.clear(); } catch(e){}
+    try { var r = await navigator.serviceWorker.getRegistrations(); for (var i=0;i<r.length;i++) await r[i].unregister(); } catch(e){}
+    return 1; })()`);
+  await chrome.goto(API + '/'); await wait(1500);
+  /* Up to a minute: a slow first fetch backs off (DP1), and a loaded gate machine is slow. */
+  let listed = false;
+  for (let i = 0; i < 600 && !listed; i++) {
+    listed = await chrome.eval(`(function(){ var p = document.getElementById('driverPick');
+      return !!p && Array.prototype.some.call(p.options, function (o) { return o.value === ${J(subject.driverId)}; }); })()`);
+    if (!listed) await wait(100);
+  }
+  ok('the subject\'s driver is on the phone\'s name list', listed, subject.driverId);
+  if (!listed) throw new Error('section 8 could not pair a phone as the subject\'s driver');
+  await chrome.eval(`(function(){ var p = document.getElementById('driverPick'); p.value = ${J(subject.driverId)};
+    p.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+  let paired = false;
+  for (let i = 0; i < 400 && !paired; i++) {
+    paired = await chrome.eval(`!!localStorage.getItem('hsfDriverDeviceToken_v1') && !!window.HSFApp && (HSFApp.getShift().stops || []).length > 0`);
+    if (!paired) await wait(150);
+  }
+  ok('choosing the name pairs the phone and brings the route', paired);
+  const subjectToken = await chrome.eval(`localStorage.getItem('hsfDriverDeviceToken_v1')`);
+  /* The once-per-phone truck form (design-perf checkpoint D2), not a daily tap. */
+  await chrome.eval(`(function(){ var st = {}; try { st = JSON.parse(localStorage.getItem('hsf_driver_settings_v1') || '{}'); } catch (e) {}
+    st.configured = true; st.truck = Object.assign({}, st.truck || {}, { year: '2015', make: 'Invented', model: 'Hauler' });
+    localStorage.setItem('hsf_driver_settings_v1', JSON.stringify(st)); return 1; })()`);
+  await chrome.goto(API + '/'); await wait(2200);
+  await chrome.eval(`(function(){ return Promise.resolve(HSF.shared.sync({ manual: true })).then(function(){ return 1; }); })()`);
+  await wait(2500);
+  eq('the phone holds the subject route', await chrome.eval(`(function(){ var r = HSFApp.routeShape(); return r.route_id || r.routeId || null; })()`), subject.routeId);
+
+  await startDay();
+  /* START THE ROUTE is the departure on a one-load day; on a reload day it opens load 1, whose GO is. */
+  eq('START THE ROUTE', await tap('[data-act="start-route-now"]'), 'OK');
+  await wait(1200);
+  let goControl = 'START THE ROUTE';
+  if ((await hash()).indexOf('#/load/1') === 0) {
+    eq('  on a reload day it opens load 1: LOAD READY', await tap('[data-act="load-confirm"]'), 'OK');
+    await wait(800);
+    eq('  and GO, once', await tap('[data-act="load-left-barn"]'), 'OK');
+    goControl = 'GO';
+  }
+  /* The departure goes up behind the navigation (it is queued first); give the round trip time to
+     land, and stop early the moment it has, or the moment the phone asks something. */
+  let asked = '', landed = false;
+  const g0 = Date.now();
+  while (Date.now() - g0 < 20000) {
+    asked = await modal();
+    landed = (await departureRows(subject.routeId)).length > 0;
+    if (asked || landed) break;
+    await wait(500);
+  }
+  console.log('   departure landed after ' + (Date.now() - g0) + ' ms' + (asked ? '; the phone asked: ' + asked.replace(/\s+/g, ' ').slice(0, 200) : ''));
+  eq('  nothing else is asked', asked, '');
+  await wait(1000);
+  const rows = await departureRows(subject.routeId);
+  eq('after ' + goControl + ' THIS route has exactly one departure', rows.length, 1);
+  eq('  and exactly one departure record in the audit', departures(await auditFor(subject.routeId)).length, 1);
+  eq('  and the driver\'s own read says he has left', (await api('/api/driver/readiness?date=' + today, { token: subjectToken })).data.departed, true);
+  const c1 = await cycle();
+  eq('after GO the Operator reads the truck as on the road', runStep(c1) && runStep(c1).state, 'RUNNING');
+  ok('  and TODAY does not say "ROUTES GO OUT TODAY … Nothing needs you"',
+     !(c1 && c1.concern && c1.concern.code === 'NOT_STARTED'), c1 && c1.concern);
+  ok('  it says ON THE ROAD when that is the card', !(c1 && c1.stage === 'ROUTES_COMPLETE') || c1.concern.code === 'ON_THE_ROAD', c1 && c1.concern);
 } catch (err) {
   failures++;
   console.log('FAIL the run threw  ' + String((err && err.stack) || err));
@@ -215,5 +292,5 @@ try {
   try { await chrome.close(); } catch { /* gone */ }
 }
 console.log('\n---------------------------------------------');
-console.log('PASSED ' + passes + '   FAILED ' + failures + (notRun ? '   NOT RUN ' + notRun : ''));
+console.log('PASSED ' + passes + '   FAILED ' + failures);
 process.exit(failures ? 1 : 0);
