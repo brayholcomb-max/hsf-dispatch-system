@@ -324,7 +324,8 @@ try {
     })()`);
     eq('still not available', fin.disabled, true);
     /* DP1: one closeout state, the return list, named item by item on the FINISH card itself. */
-    ok('  and it names what is missing', /Still to hand over:[^\n]*HSF shirt returned/i.test(fin.text), fin.text.slice(0, 400));
+    ok('  and it names what is missing, each with its answer', /still to hand over/i.test(fin.text) &&
+       /TAP WHEN HANDED OVER: HSF shirt returned/.test(fin.text), fin.text.slice(0, 600));
     ok('  with no second, phone-only closeout list anywhere on the screen',
        !/Closeout checklist/.test(fin.text) &&
        (await chrome.eval(`document.querySelectorAll('[data-act="toggle-end"]').length`)) === 0);

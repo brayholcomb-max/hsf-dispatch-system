@@ -8183,7 +8183,10 @@
       var left = returnOutstanding();
       out.push(!departureListOn() ? 'Finish the closeout checklist.'
         : (left === null ? 'Checking the return list with HSF.'
-          : 'Still to hand over: ' + left.map(function (i) { return i.label; }).join(', ') + '.'));
+          : (left.length <= 2
+              ? 'Still to hand over: ' + left.map(function (i) { return i.label; }).join(', ') + '.'
+              /* The rows below name each one; the sentence does not read them all out twice. */
+              : left.length + ' things still to hand over. Tap each one below as it goes back.')));
     }
     return out;
   }
