@@ -217,13 +217,19 @@ try {
   } else eq('before GO the Operator reads the routes as not started', runStep(c0) && runStep(c0).state, 'WAITING');
   eq('before GO this route has no departure', (await departureRows(subject.routeId)).length, 0);
 
-  /* Pair a fresh phone as the subject's driver through the ordinary name list. */
+  /* Pair a fresh phone as the subject's driver through the ordinary name list.
+
+     A NEW PHONE, WIPED WITH NO APP RUNNING. Clearing localStorage from inside the previous driver's
+     app left that app alive until the navigation, and its own save-on-leave could write the old
+     driver's settings back, so the "fresh" phone sometimes opened configured, on home, with no name
+     list (2 runs in about 12 under load). The origin is wiped from about:blank, through the browser. */
   await network(true);
-  await chrome.goto(API + '/');
-  await chrome.eval(`(async function(){ try { localStorage.clear(); } catch(e){}
-    try { var r = await navigator.serviceWorker.getRegistrations(); for (var i=0;i<r.length;i++) await r[i].unregister(); } catch(e){}
-    return 1; })()`);
+  await chrome.goto('about:blank');
+  await chrome.send('Storage.clearDataForOrigin', { origin: new URL(API).origin, storageTypes: 'all' });
   await chrome.goto(API + '/'); await wait(1500);
+  const fresh = await chrome.eval(`JSON.stringify({ token: !!localStorage.getItem('hsfDriverDeviceToken_v1'),
+    settings: localStorage.getItem('hsf_driver_settings_v1'), hash: location.hash })`);
+  ok('the phone starts unpaired', !JSON.parse(fresh).token, fresh);
   /* Up to a minute: a slow first fetch backs off (DP1), and a loaded gate machine is slow. */
   let listed = false;
   for (let i = 0; i < 600 && !listed; i++) {
@@ -231,7 +237,9 @@ try {
       return !!p && Array.prototype.some.call(p.options, function (o) { return o.value === ${J(subject.driverId)}; }); })()`);
     if (!listed) await wait(100);
   }
-  ok('the subject\'s driver is on the phone\'s name list', listed, subject.driverId);
+  ok('the subject\'s driver is on the phone\'s name list', listed, listed ? subject.driverId :
+    await chrome.eval(`JSON.stringify({ hash: location.hash, panel: ((document.getElementById('sharedPanel')||{}).innerText||'').slice(0, 200),
+      token: !!localStorage.getItem('hsfDriverDeviceToken_v1') })`));
   if (!listed) throw new Error('section 8 could not pair a phone as the subject\'s driver');
   await chrome.eval(`(function(){ var p = document.getElementById('driverPick'); p.value = ${J(subject.driverId)};
     p.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
