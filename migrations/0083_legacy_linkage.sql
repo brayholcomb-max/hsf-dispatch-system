@@ -1,4 +1,4 @@
--- 0082 — LEGACY LINKAGE 1: last season's paid history as read-only evidence (2026-09-28).
+-- 0083 — LEGACY LINKAGE 1: last season's paid history as read-only evidence (2026-09-28).
 --
 -- ADDS THREE TABLES, their indexes and guard triggers. Drops nothing, rewrites nothing, touches
 -- no existing row. Nothing here is revenue and nothing here is consent: no order, payment,

@@ -1,6 +1,6 @@
 /* LEGACY LINKAGE 1 — the dry-run import of the owner's link decisions (NON-PRODUCTION).
  *
- * Pure planner + validator + an in-memory database (every migration, 0082 included) + the script
+ * Pure planner + validator + an in-memory database (every migration, 0083 included) + the script
  * in its dry-run mode. The endpoint itself is proven in legacy-links-endpoint.test.mjs. Invented ZZ fixtures and 555-01xx phones only.
  *
  * What this suite holds (owner answers of 2026-09-28):
@@ -19,7 +19,7 @@
  *     revenue_entries. It is identity plus paid-history evidence only.
  *   - the script prints exactly the nine aggregate lines, writes SQL privately, and a half-specified
  *     --apply refuses before anything is sent
- *   - 0082 is the last migration and adds tables only */
+ *   - 0083 is the last migration and adds tables only */
 
 import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -38,7 +38,7 @@ const appHistoryFrom = LL.appHistoryFrom || (() => ({}));
 const surnameOf = LL.surnameOf || (() => undefined);
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const DRAFT = join(ROOT, 'migrations', '0082_legacy_linkage.sql');
+const DRAFT = join(ROOT, 'migrations', '0083_legacy_linkage.sql');
 const NOW = '2099-01-02T03:04:05.000Z';
 const EXPORTED_AT = '2099-01-01T00:00:00.000Z';
 
@@ -330,7 +330,7 @@ plan = Object.assign({ create: [], parked: [], stored: [], noop: [], rejected: [
 }
 
 /* ---------------------------------------------------------------- the database -------------- */
-console.log('\n== against the real schema, 0082 included, in memory ==');
+console.log('\n== against the real schema, 0083 included, in memory ==');
 const { raw } = freshDb();
 raw.exec(readFileSync(DRAFT, 'utf8'));
 {
@@ -466,7 +466,7 @@ console.log('\n== SEPARATION in the source: the importer cannot write consent, r
   const lib = strip(readFileSync(join(ROOT, 'functions/_lib/legacy-linkage.mjs'), 'utf8'));
   const script = strip(readFileSync(join(ROOT, 'scripts/legacy-linkage-import.mjs'), 'utf8'));
   const draft = readFileSync(DRAFT, 'utf8').split('\n').filter((l) => !l.trim().startsWith('--')).join('\n');
-  for (const [name, src] of [['legacy-linkage.mjs', lib], ['legacy-linkage-import.mjs', script], ['draft 0082', draft]]) {
+  for (const [name, src] of [['legacy-linkage.mjs', lib], ['legacy-linkage-import.mjs', script], ['draft 0083', draft]]) {
     const hits = PROTECTED_TABLES.filter((t) => new RegExp('(INSERT|UPDATE|DELETE|REPLACE|INTO|FROM|ON|TABLE)\\s+(OR\\s+\\w+\\s+)?(INTO\\s+)?' + t + '\\b', 'i').test(src));
     eq(name + ' has no statement touching a protected table', hits, []);
   }
@@ -480,11 +480,11 @@ console.log('\n== SEPARATION in the source: the importer cannot write consent, r
 }
 
 /* ---------------------------------------------------------------- the draft ----------------- */
-console.log('\n== 0082 is the last migration, and it only adds ==');
+console.log('\n== 0083 is the last migration, and it only adds ==');
 {
   const live = readdirSync(join(ROOT, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
-  eq('0082_legacy_linkage.sql is the last migration', live[live.length - 1], '0082_legacy_linkage.sql');
-  eq('  numbered right after 0081', live[live.length - 2].slice(0, 4), '0081');
+  eq('0083_legacy_linkage.sql is the last migration', live[live.length - 1], '0083_legacy_linkage.sql');
+  eq('  numbered right after 0082 (0082_fill_my_space, live)', live[live.length - 2], '0082_fill_my_space.sql');
   ok('no draft directory is left behind', !existsSync(join(ROOT, 'migrations-draft')));
   const sql = readFileSync(DRAFT, 'utf8');
   ok('its header says it adds tables and drops or rewrites nothing', /ADDS THREE TABLES/.test(sql.slice(0, 400)) && /Drops nothing, rewrites nothing/.test(sql.slice(0, 400)));

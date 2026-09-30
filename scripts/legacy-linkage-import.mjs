@@ -125,7 +125,7 @@ const sql = [
   '-- planned ' + now + ': ' + c.create + ' confirmed, ' + c.parked + ' parked, ' + c.stored + ' NO stored, ' + c.noop + ' no-op, ' +
     c.rejected + ' rejected, ' + c.stale + ' stale, ' + c.conflicts + ' conflicts',
   '-- Reference only: the import itself goes through POST /api/operator/legacy-links (--apply), never this file.',
-  '-- Requires migration 0082.',
+  '-- Requires migration 0083 (legacy linkage).',
   '-- Before any apply: take a D1 Time Travel bookmark (wrangler d1 time-travel info) and record it.',
   '-- Undo this batch:',
   ...rollbackSql(plan.meta.import_batch).map((s) => '--   ' + s),

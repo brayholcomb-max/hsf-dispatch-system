@@ -66,7 +66,7 @@ const ENTITIES = {
   communication_events: 'SELECT * FROM communication_events ORDER BY occurred_at',
   reorder_opportunities: 'SELECT * FROM reorder_opportunities ORDER BY created_at',
   contact_consent_events: 'SELECT * FROM contact_consent_events ORDER BY occurred_at',
-  /* LEGACY LINKAGE 1 (0082): last season's paid history as evidence. Exported with rows like
+  /* LEGACY LINKAGE 1 (0083): last season's paid history as evidence. Exported with rows like
      orders (identities carry a name and a phone, as orders do), so an audit never reads a
      confident zero from a table the export did not know. */
   customer_identities: 'SELECT * FROM customer_identities ORDER BY created_at, id',

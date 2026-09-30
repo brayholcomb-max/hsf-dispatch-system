@@ -2,7 +2,7 @@
  *
  * Design: docs/LEGACY_LINKAGE_1_DESIGN.md. NON-PRODUCTION. Nothing in this file touches a
  * database: it parses, plans and prints SQL text. scripts/legacy-linkage-import.mjs runs it, and
- * the one endpoint that writes the tables (functions/api/operator/legacy-links.js, migration 0082)
+ * the one endpoint that writes the tables (functions/api/operator/legacy-links.js, migration 0083)
  * re-checks every rule in validateLegacyLinkRows() before anything is written.
  *
  * THE MODEL: one IDENTITY per phone (customer_identities), any number of PURCHASE-EVIDENCE links on
