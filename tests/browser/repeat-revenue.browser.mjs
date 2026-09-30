@@ -90,7 +90,7 @@ try {
       meta: row ? Array.prototype.map.call(row.querySelectorAll('.rowcard-meta'), function (m) { return m.textContent; }).join(' | ') : '',
       text: row ? (row.querySelector('.rr-draft') || {}).textContent || '' : '',
       approve: has('rr-approve'), skip: has('rr-skip'), hold: has('rr-hold'), copy: has('rr-copy'), sent: has('rr-sent'),
-      state: row ? row.getAttribute('data-rr-state') : null, id: row ? row.getAttribute('data-rr') : null,
+      state: row ? row.getAttribute('data-rrstate') : null, id: row ? row.getAttribute('data-rr') : null,
       firstName: row ? row.textContent.indexOf(${JSON.stringify(first)}) !== -1 : null,
       overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth }); })()`).then(JSON.parse);
   const show = (id) => chrome.eval(`(function(){ var r = document.querySelector('[data-rr="${id}"]'); if (r) r.scrollIntoView({ block: 'start' }); return 1; })()`);

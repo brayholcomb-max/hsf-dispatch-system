@@ -267,8 +267,11 @@ const recOrder = await completedOrder(33, LN('recovery'));
 sql(`INSERT INTO service_recovery (id, original_order_id, reason, status, data_mode, entered_by, created_at, updated_at)
      VALUES ('rec_rr2_${stamp}', ${lit(recOrder)}, 'fixture: short load', 'OPEN', 'PRODUCTION', 'TEST', '2033-06-02', '2033-06-02')`);
 const owedOrder = await completedOrder(34, LN('owed'));
-sql(`INSERT INTO revenue_entries (id, occurred_date, amount_cents, received_cents, status, source_type, order_id, created_at, updated_at)
-     VALUES ('rev_rr2_${stamp}', '2033-06-01', 29500, 0, 'UNPAID', 'ZZ_TEST', ${lit(owedOrder)}, '2033-06-01', '2033-06-01')`);
+/* customer_name and description are filled as a real entry's are: a row with both NULL makes the
+   business export's revenue.csv lead with empty unquoted fields, which backend/business-export's
+   '","' split reads as a non-dollar amount when it runs after this suite. */
+sql(`INSERT INTO revenue_entries (id, occurred_date, customer_name, description, amount_cents, received_cents, status, source_type, order_id, created_at, updated_at)
+     VALUES ('rev_rr2_${stamp}', '2033-06-01', ${lit(LN('owed'))}, 'fixture: balance owed', 29500, 0, 'UNPAID', 'ZZ_TEST', ${lit(owedOrder)}, '2033-06-01', '2033-06-01')`);
 await req('/api/operator/orders', { body: { source_type: 'MANUAL', submission_id: 'rr2-open-' + stamp, customer_name: LN('openorder'),
   phone: phone(35), address: '35 Zrr Way, Cumming', service: 'STACKED', requested_date: '2033-11-05', items: [{ package: 'JUNIOR', quantity: 1 }] } });
 const q2 = await queue();

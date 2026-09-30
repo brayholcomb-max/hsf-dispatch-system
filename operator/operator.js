@@ -2357,7 +2357,7 @@
         '</div></div>';
     }
     var approved = o.state === 'APPROVED';
-    return '<div class="rowcard" data-rr="' + esc(o.id) + '" data-rr-state="' + esc(o.state) + '">' + head +
+    return '<div class="rowcard" data-rr="' + esc(o.id) + '" data-rrstate="' + esc(o.state) + '">' + head +
       '<p class="rowcard-meta">Last purchase: ' + esc(o.last_purchase_month || '') + ' · ' + esc(o.package || '') + '</p>' +
       '<p class="rowcard-meta">Suggest: ' + esc(o.suggested_package_words || '') + '</p>' +
       '<p class="rowcard-meta rr-reason">Why: ' + esc(o.reason || '') + '</p>' +
