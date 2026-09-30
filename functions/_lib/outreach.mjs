@@ -366,6 +366,12 @@ export function buildView({ date, today, now = Date.now(), staffing, avail, offe
         : 'waiting on Bray.');
   } else if (d.state === 'SUGGESTED') {
     lyle = 'Staffing works · ' + confirmed + ' confirmed · a cheaper plan is waiting for a decision.';
+  } else if (d.crew_truck_needed && d.crew_truck_needed.length) {
+    /* NEVER "READY" ON A TRUCK HSF CANNOT PLAN (DP1): the plan needs him and cannot route him. */
+    const who = d.crew_truck_needed.map((x) => first(String(x.name || '').replace(/^ZZ\s+/i, ''))).filter(Boolean).join(' and ') ||
+      'A confirmed driver';
+    lyle = who + (d.crew_truck_needed.length === 1 ? ' has' : ' have') + ' no truck HSF can plan with · ' + confirmed +
+      ' confirmed · add the truck, or ask a driver who has one.';
   } else {
     lyle = 'Staffing ready · ' + confirmed + ' confirmed' + (tight ? ' · getting tight, line up a backup.' : '.');
   }

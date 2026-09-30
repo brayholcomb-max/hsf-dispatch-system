@@ -150,7 +150,8 @@ const optionKey = (added) => (added || []).slice().sort().join('+');
  * `confirmed` is the confirmed count; `confirmed_ids` (the engine always passes them) lets a swap name who
  * would be left home; `accepted_ids` are confirmed drivers who accepted a work offer — a human commitment
  * that a sub-ceiling saving never overrides. `names` (id → display name) only feeds the words. */
-export function decide({ confirmed, confirmed_ids = null, accepted_ids = [], names = null, base, options }) {
+export function decide({ confirmed, confirmed_ids = null, accepted_ids = [], names = null, base, options,
+                         estimated_ids = null }) {
   const nConfirmed = confirmed_ids ? confirmed_ids.length : (Number(confirmed) || 0);
   const baseFeasible = keepsEveryPromise(base);
   const baseUsed = base && base.work_by_driver && typeof base.work_by_driver === 'object'
@@ -206,7 +207,15 @@ export function decide({ confirmed, confirmed_ids = null, accepted_ids = [], nam
   const publicKeepReplace = keepReplace.map(({ option, ...x }) => x);
 
   const feasible = all.filter((o) => keepsEveryPromise(o.summary) && !superseded.has(o));
+  /* A DRIVER WITH NO TRUCK HSF CAN PLAN IS NOT A READY ANSWER (DP1). He is solved on an estimated
+     stand-in (the owner's rule: still a driver, still worth asking when nobody else will do), but the
+     real plan refuses to route him until his truck is entered. So among plans that keep every promise,
+     one that needs nobody on an estimate wins first; cost decides among equals. `estimated_ids` is who
+     is on an estimate; without it (a hand-built call) the order is exactly as before. */
+  const est = new Set(estimated_ids || []);
+  const onEstimate = (o) => (est.size ? o.shape.added_used.filter((id) => est.has(id)).length : 0);
   const best = feasible.slice().sort((a, b) =>
+    (onEstimate(a) - onEstimate(b)) ||
     (cents(a.summary) - cents(b.summary)) || (a.summary.drivers_used - b.summary.drivers_used) ||
     (more(a) - more(b)) || (a.added.length - b.added.length))[0] || null;
   const about = (o, extra, modeOverride = null) => ({ ...extra, mode: modeOverride || (o ? o.shape.mode : null),
@@ -247,7 +256,8 @@ export function decide({ confirmed, confirmed_ids = null, accepted_ids = [], nam
     return about(null, { state: 'ENOUGH', confirmed: nConfirmed, required_more: 0, optimal_more: 0, best_option: miss,
       base_search_miss: true });
   }
-  const fewest = feasible.slice().sort((a, b) => more(a) - more(b) || cents(a.summary) - cents(b.summary))[0];
+  const fewest = feasible.slice().sort((a, b) => more(a) - more(b) || onEstimate(a) - onEstimate(b) ||
+    cents(a.summary) - cents(b.summary))[0];
   return about(fewest, { state: 'REQUIRED', confirmed: nConfirmed, required_more: more(fewest), optimal_more: more(best),
     best_option: best, fewest_option: fewest });
 }
@@ -287,6 +297,14 @@ export function staffingWords(d) {
   if (d.state === 'NO_DELIVERIES') return { headline: null, detail: null };
   const ask = keepOrReleaseWords(d.decision_needed);
   const then = ask ? ' ' + ask : '';
+  /* NEVER READY ON A TRUCK HSF CANNOT PLAN (DP1). */
+  const noTruck = (d.crew_truck_needed || []).filter(Boolean);
+  if ((d.state === 'ENOUGH' || d.state === 'SUGGESTED') && noTruck.length) {
+    const who = joinNames(noTruck.map((x) => firstName(String(x.name || '').replace(/^ZZ\s+/i, ''))));
+    return { headline: 'TRUCK NEEDED FOR ' + who.toUpperCase(),
+      detail: drivers(d.confirmed) + ' confirmed · the plan needs ' + who + ', and HSF has no truck it can plan ' +
+        (noTruck.length === 1 ? 'him' : 'them') + ' with. Add the truck, or ask a driver who has one.' };
+  }
   if (d.state === 'ENOUGH') {
     return { headline: 'STAFFING READY', detail: drivers(d.confirmed) + ' confirmed · no one else needed.' + then };
   }
@@ -586,7 +604,8 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
 
   const names = Object.fromEntries(drivers.map((d) => [d.id, d.display_name || null]));
   const decision = decide({ confirmed: confirmedDrivers.length, confirmed_ids: confirmedDrivers.map((d) => d.id),
-    accepted_ids: yes.filter((a) => a.commit_offer_id).map((a) => a.driver_id), names, base, options });
+    accepted_ids: yes.filter((a) => a.commit_offer_id).map((a) => a.driver_id), names, base, options,
+    estimated_ids: [...new Set([...pool.map((d) => d.id), ...options.flatMap((o) => o.added)])].filter((id) => truckFor(id).estimated) });
 
   /* The drivers each plan actually USES (ST1): an offered driver the planner left home is not asked for. */
   const usedAdded = (o) => (o && o.shape ? o.shape.added_used : (o && o.added)) || [];
@@ -596,10 +615,11 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
   let ask = [];
   if (decision.state === 'REQUIRED' || decision.state === 'SUGGESTED') {
     const inBest = new Set(usedAdded(decision.best_option));
-    /* Cheapest plan first; among equals a truck HSF knows beats an estimate; then the order facts gave them. */
+    /* A truck HSF can plan first (DP1: somebody on an estimate is never offered as the ready answer
+       while a driver with a truck would do); then the cheapest plan; then the order facts gave them. */
     ask = pool.filter((d) => helps(singleFor.get(d.id)) || inBest.has(d.id)).sort((a, b) =>
-      (cents(singleFor.get(a.id)) - cents(singleFor.get(b.id))) ||
-      ((truckFor(a.id).estimated ? 1 : 0) - (truckFor(b.id).estimated ? 1 : 0)) || (pool.indexOf(a) - pool.indexOf(b)))
+      ((truckFor(a.id).estimated ? 1 : 0) - (truckFor(b.id).estimated ? 1 : 0)) ||
+      (cents(singleFor.get(a.id)) - cents(singleFor.get(b.id))) || (pool.indexOf(a) - pool.indexOf(b)))
       .map((d) => {
         const t = truckFor(d.id);
         return { driver_id: d.id, name: d.display_name, answer: answered.get(d.id) || 'NOT_ASKED',
@@ -706,7 +726,15 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
     resilience = resilienceOption({ cheapest: base, alternatives: alts });
   }
 
-  const words = staffingWords(decision);
+  /* THE CREW'S OWN TRUCKS (DP1). A confirmed driver the crew's plan puts to work, on an estimated
+     stand-in because HSF has no truck it can plan him with, is not a ready day: the real plan will not
+     route him. Named here so the day card, the outreach line and Lyle's words all stop saying READY. */
+  const crewPlan = decision.base_search_miss && decision.best_option ? decision.best_option.summary : base;
+  const crewUses = new Set(Object.keys((crewPlan && crewPlan.work_by_driver) || {}));
+  const crewTruckNeeded = confirmedDrivers
+    .filter((d) => truckFor(d.id).estimated && crewUses.has(d.id))
+    .map((d) => ({ driver_id: d.id, name: d.display_name, basis: truckFor(d.id).basis, has_truck: !!dayTruck.get(d.id) }));
+  const words = staffingWords({ ...decision, crew_truck_needed: crewTruckNeeded });
   /* HOURS A PERSON SHOULD CHECK (ST1). An odd time (01:28, an end before the start) is planned exactly as
      entered — never cleared or "corrected" — and named here so Bray can ask. */
   const hoursFlags = [];
@@ -759,7 +787,7 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
     /* THE DELIVERIES THE CONFIRMED CREW CANNOT TAKE (ST1): the preflight checks its own plan left the
        same ones over, and says so when it did not, instead of answering the question a second way. */
     uncovered: decision.base_search_miss ? [] : ((base && base.deferred_ids) || []),
-    words, ask, truck_info_needed: truckInfoNeeded, comparison,
+    words, ask, truck_info_needed: truckInfoNeeded, crew_truck_needed: crewTruckNeeded, comparison,
     base: { keeps_every_promise: keepsEveryPromise(base), deliveries_left_over: base ? base.deferred : null,
       labor_cents: base ? base.labor_cents : null, finish_at: base ? base.finish_at : null,
       estimated_trucks: [...confirmedIds].filter((id) => truckFor(id).estimated).length },
@@ -783,6 +811,13 @@ export function staffingObligations(decision) {
       /* WHO TO ASK IS BRAY'S (DO1): he sends driver outreach, from his own card. Lyle's card says
          where the day stands; the names stay on the outreach card. */
       detail: decision.words.detail + ' Ask them from the driver list.' });
+  } else if (decision && decision.state === 'ENOUGH' && (decision.crew_truck_needed || []).length) {
+    /* STAFFED ON PAPER, NOT PLANNABLE (DP1): a confirmed driver the plan needs has no truck HSF can plan
+       with. Never "STAFFING READY"; it blocks the plan, so it is said at the level of the day. */
+    raise.push({ type: 'DAY_STAFFING', entityType: 'delivery_day', entityId: decision.date,
+      urgency: 'HIGH',
+      summary: (decision.words.headline || 'TRUCK NEEDED') + ' — ' + decision.date,
+      detail: decision.words.detail || '' });
   } else if (decision && decision.state === 'ENOUGH' && decision.decision_needed) {
     /* STAFFED, BUT A PERSON HAS A CHOICE TO MAKE (owner rule 2026-09-27): releasing a confirmed driver
        would cost materially less. Never done for him — asked, NORMAL, and closed when it no longer applies. */

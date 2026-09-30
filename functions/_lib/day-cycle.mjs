@@ -149,6 +149,19 @@ function stepsDrivers(f) {
         'Keeping a confirmed driver or asking a different one instead is your decision.' },
       action: { label: 'DECIDE', act: 'outreach-open' } }, { state: 'LATER' }, { state: 'LATER' }];
   }
+  /* NEVER READY ON A TRUCK HSF CANNOT PLAN (DP1). The answer said enough, but it counted a confirmed
+     driver on an estimated stand-in, and the real plan will not route him ("NO PLAN YET" after
+     "staffing ready"). Said here, before anything is planned or sent, with the one fix. */
+  const noTruck = (s.crew_truck_needed || []).filter((x) => x && x.driver_id);
+  if ((s.state === 'ENOUGH' || s.state === 'SUGGESTED') && noTruck.length) {
+    const who = firstOf(noTruck[0].name);
+    return [{ state: 'NOW', concern: { code: 'DRIVER_TRUCK_NEEDED', count: noTruck.length,
+      head: noTruck.length === 1 ? up(who) + ' HAS NO TRUCK TO PLAN WITH' : noTruck.length + ' DRIVERS HAVE NO TRUCK TO PLAN WITH',
+      says: 'The plan needs ' + who + ', and HSF has no truck size it can plan with. Add the truck and what it carries, ' +
+        'or ask a driver who has one. Nothing can be sent until then.' },
+      action: { label: 'ADD ' + up(who) + '’S TRUCK', act: 'fix-truck', id: noTruck[0].driver_id } },
+      { state: 'LATER' }, { state: 'LATER' }];
+  }
   if (s.state === 'ENOUGH' || s.state === 'SUGGESTED') return [{ state: 'DONE' }, { state: 'DONE' }, { state: 'DONE' }];
 
   /* REQUIRED. Never "FIND 0": a required answer whose count is 0 means a different driver is
@@ -163,7 +176,9 @@ function stepsDrivers(f) {
   const needed = (notAsked.length || !ask.length)
     ? { state: 'NOW', concern: { code: 'DRIVERS_NEEDED', count: nMore || notAsked.length || null, head: needHead,
         says: notAsked.length
-          ? (notAsked[0].work_words ? firstOf(notAsked[0].name) + ': ' + notAsked[0].work_words + '.' : 'The plan needs ' + firstOf(notAsked[0].name) + ' to deliver every order.')
+          ? (notAsked[0].work_words ? firstOf(notAsked[0].name) + ': ' + notAsked[0].work_words + '.' : 'The plan needs ' + firstOf(notAsked[0].name) + ' to deliver every order.') +
+            /* Said before anyone is asked (DP1): a yes from him still needs his truck entered. */
+            (notAsked[0].truck_estimated ? ' HSF has no truck it can plan ' + firstOf(notAsked[0].name) + ' with yet; a yes still needs his truck added.' : '')
           : 'Even every driver HSF could ask would not keep every promise. Find more drivers or move a delivery.' },
         action: { label: notAsked.length ? 'ASK ' + up(firstOf(notAsked[0].name)) : 'FIND DRIVERS', act: 'outreach-open' } }
     : { state: 'DONE' };
@@ -286,7 +301,7 @@ function stepRun(f, rel) {
         : open + ' DRIVERS HAVEN’T CLOSED THE DAY',
       says: 'Every delivery is done. Closing the day on the phone brings the money and hours back.' }, action: null };
   }
-  if (!Number(r.departed || 0)) {
+  if (!rel.departed) {
     return { state: 'WAITING', concern: { code: 'NOT_STARTED', count: stops, head: 'ROUTES GO OUT TODAY',
       says: plural(stops, 'delivery', 'deliveries') + ' on the drivers’ phones. Nothing needs you.' }, action: null };
   }
@@ -315,7 +330,12 @@ function stepPay(f, rel) {
     return { state: 'NOW', concern: { code: 'HOURS_NEEDED', count: unknown.length,
       head: 'HOURS NEEDED FOR ' + up(unknown[0].first_name),
       says: 'HSF cannot say how long ' + unknown[0].first_name + ' worked, so it cannot say what he is owed.' },
-      action: { label: 'OPEN THE DAY', act: 'day-review' } };
+      /* THE HOURS THEMSELVES (DP1). This opened the day review, which has no hours control, so the
+         button led to a sheet that could not do what the card asked. ENTER HOURS opens the one
+         hours sheet, for this driver and this day. */
+      action: unknown[0].driver_id
+        ? { label: 'ENTER HOURS', act: 'dm-hours', driver: unknown[0].driver_id }
+        : { label: 'OPEN THE DAY', act: 'day-review' } };
   }
   const total = unpaid.reduce((t, d) => t + Number(d.still_owed_cents || 0), 0);
   const first = unpaid[0];
@@ -341,11 +361,23 @@ function stepClose(f, rel) {
 export function dayCycle(facts, { viewer = null, today } = {}) {
   const f = facts || {};
   const date = f.date;
+  /* THE DAY HAS RUN once a driver left, a delivery was finished, or a driver closed his day (DP1).
+     Departure alone was the test, and a driver can deliver everything and record no departure (GO
+     and START THE ROUTE did not write one): a finished Wednesday then asked for its drivers'
+     phones to be made ready. A delivery that is done is evidence the day ran. */
+  const rt = f.routes || {};
   const rel = {
     past: date < today, isToday: date === today, isTomorrow: date === addDays(today, 1),
-    future: date > today, departed: Number((f.routes && f.routes.departed) || 0) > 0
+    future: date > today,
+    departed: Number(rt.departed || 0) > 0 || (date <= today && (Number(rt.delivered || 0) > 0 || Number(rt.closed || 0) > 0))
   };
-  const base = { date, day_words: dayWords(date), short: short(date), basis: f.basis || 'CHEAP' };
+  /* THE STAFFING ANSWER IS BEING WORKED OUT AGAIN (DP1), for a day it still matters to. The screen
+     reads this to ask again a moment later, instead of promising "the new answer arrives by itself"
+     and then never looking. */
+  const allSent = Number(rt.n) > 0 && Number(rt.approved) >= Number(rt.n);
+  const base = { date, day_words: dayWords(date), short: short(date), basis: f.basis || 'CHEAP',
+    staffing_pending: !rel.past && !rel.departed && !allSent && !!f.orders && Number(f.orders.n) > 0 &&
+      !(f.staffing && f.staffing.known && f.staffing.fresh) };
 
   /* TERMINAL. A confirmed day is closed whatever else is open. */
   if (f.settlement && f.settlement.completed_at) {
@@ -508,6 +540,9 @@ export function staffingFacts(stored, toAsk = []) {
     mode: typeof d.mode === 'string' ? d.mode : null,
     decision_needed: d.decision_needed && typeof d.decision_needed === 'object' ? d.decision_needed : null,
     words: d.words && typeof d.words === 'object' ? { headline: d.words.headline || null, detail: d.words.detail || null } : null,
+    /* Confirmed drivers the crew's plan puts to work on a truck HSF cannot plan with (DP1). */
+    crew_truck_needed: Array.isArray(d.crew_truck_needed)
+      ? d.crew_truck_needed.filter((x) => x && x.driver_id).map((x) => ({ driver_id: x.driver_id, name: x.name || null })) : [],
     to_ask: toAsk };
 }
 
@@ -571,6 +606,8 @@ export async function loadDayFacts(db, date, { today, have = {}, currentGenerati
             (SELECT COUNT(*) FROM route_stops s JOIN routes r3 ON r3.id = s.route_id
               WHERE r3.route_date = ? AND r3.status != 'CANCELED'
                 AND UPPER(s.status) IN ('COMPLETE', 'CANCELED', 'RESOLVED')) AS terminal,
+            (SELECT COUNT(*) FROM route_stops s JOIN routes r8 ON r8.id = s.route_id
+              WHERE r8.route_date = ? AND r8.status = 'APPROVED' AND UPPER(s.status) = 'COMPLETE') AS delivered,
             (SELECT COUNT(*) FROM route_day_close c JOIN routes r4 ON r4.id = c.route_id
               WHERE r4.route_date = ? AND r4.status = 'APPROVED') AS closed,
             (SELECT COUNT(*) FROM route_departures dep JOIN routes r5 ON r5.id = dep.route_id
@@ -583,7 +620,7 @@ export async function loadDayFacts(db, date, { today, have = {}, currentGenerati
        FROM routes r
       WHERE r.route_date = ? AND r.status != 'CANCELED'
         AND r.practice_session_id IS NULL AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'`
-  ).bind(date, date, date, date, date, date, date).first());
+  ).bind(date, date, date, date, date, date, date, date).first());
   const future = date >= today;
   const unpricedP = future ? quiet(unpricedOrders(db, date)) : Promise.resolve([]);
   /* THE STORED STAFFING ANSWER, read and never recomputed; outreach only adds who was asked. */
@@ -618,6 +655,7 @@ export async function loadDayFacts(db, date, { today, have = {}, currentGenerati
   const toAsk = view && Array.isArray(view.candidates)
     ? view.candidates.filter((c) => askState(c))
       .map((c) => ({ driver_id: c.driver_id, name: c.name, status: c.status, ask_state: askState(c),
+        truck_estimated: c.truck === 'ESTIMATED',
         asked_at: c.live ? (c.live.sent_at || c.live.copied_at || c.live.created_at || null) : null,
         work_words: c.work ? 'barn ' + c.work.starts + ', done ~' + c.work.ends +
           (c.work.paid_words ? ', ~' + c.work.paid_words : '') : null }))
@@ -631,6 +669,7 @@ export async function loadDayFacts(db, date, { today, have = {}, currentGenerati
     staffing: staffingFacts(stored, toAsk),
     routes: r ? { n: Number(r.n || 0), approved: Number(r.approved || 0), stops: Number(r.stops || 0),
       terminal: Number(r.terminal || 0), closed: Number(r.closed || 0), departed: Number(r.departed || 0),
+      delivered: Number(r.delivered || 0),
       open_driver: r.open_driver || null, reapprove_open: Number(r.reapprove_open || 0) > 0 } : null,
     texts: { known: Array.isArray(messages), owed: dayBefore.length },
     phones: phones === null ? null : (phones || []),
@@ -647,7 +686,9 @@ export async function loadDayFacts(db, date, { today, have = {}, currentGenerati
 export const FOLDABLE = new Set([
   'OBLIGATION_DAY_STAFFING', 'OBLIGATION_DRIVER_OUTREACH', 'CUSTOMER_MESSAGE_DAY_BEFORE',
   'CUSTOMER_TIMES_WAITING', 'OBLIGATION_APPROVE_ROUTE', 'OBLIGATION_REAPPROVE',
-  'DRIVER_PHONE_NOT_READY', 'DRIVER_PHONE_BROKEN', 'DRIVER_CLOSEOUT_OPEN', 'OBLIGATION_DAY_REVIEW'
+  'DRIVER_PHONE_NOT_READY', 'DRIVER_PHONE_BROKEN', 'DRIVER_CLOSEOUT_OPEN', 'OBLIGATION_DAY_REVIEW',
+  /* One driver's hours for one day: the day card's own HOURS NEEDED step says it (DP1). */
+  'PAY_HOURS_NEEDED'
 ]);
 export const NEVER_FOLD = new Set([
   'PROMISE_AT_RISK', 'STOP_LEFT_UNFINISHED', 'DRIVER_DROPPED_OUT',
@@ -669,6 +710,7 @@ export function cardDay(n, { obligationsById = new Map(), viewDate = null } = {}
   if (t === 'CUSTOMER_MESSAGE_DAY_BEFORE' || t === 'CUSTOMER_TIMES_WAITING') return n.delivery_date || null;
   if (t === 'DRIVER_PHONE_NOT_READY' || t === 'DRIVER_PHONE_BROKEN') return n.for_date || null;
   if (t === 'DRIVER_CLOSEOUT_OPEN') return viewDate;
+  if (t === 'PAY_HOURS_NEEDED') return n.work_date || null;
   return null;
 }
 
@@ -716,8 +758,12 @@ export async function dayCard(db, { today, viewer = null, obligations = [], toda
     /* Today needs work when it is booked and the cycle stops before the run itself. */
     const beforeRun = ['ORDERS', 'DRIVERS_NEEDED', 'DRIVERS_CONTACTED', 'DRIVERS_CONFIRMED', 'ROUTES_READY', 'DRIVER_PHONES_READY'];
     const todayNeedsWork = !!(todayC && !todayC.empty && !todayC.terminal && beforeRun.includes(todayC.stage));
+    /* A BOOLEAN, NEVER UNDEFINED (DP1). `tc.empty` is only set on an empty day, so this passed
+       `undefined` for every booked tomorrow that was not ready — and pickFocus's default
+       (`tomorrowReady = true`) turned that into "ready". An unready tomorrow never led. */
     pick = pickFocus({ today, todayRunning: running, todayClosed: !!(todayC && todayC.terminal), todayNeedsWork,
-      tomorrowHasDeliveries: !!(tc && !tc.empty), tomorrowReady: !tc || tc.stage === 'READY_FOR_TOMORROW' || tc.empty,
+      tomorrowHasDeliveries: !!(tc && !tc.empty),
+      tomorrowReady: !!(!tc || tc.stage === 'READY_FOR_TOMORROW' || tc.empty),
       openPastDays: openPast, nextDay });
   }
   return { cycle: cycles.get(pick.focus) || null, also: pick.also ? alsoLine(cycles.get(pick.also)) : null, focus: pick.focus };
