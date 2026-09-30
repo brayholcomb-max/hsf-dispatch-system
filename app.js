@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.18.0';
+  var APP_BUILD = 'Driver build 4.20.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -3076,7 +3076,8 @@
   Screens.home = function () {
     var done = shift.stops.filter(function (s) { return s.status !== 'PENDING'; }).length;
     var total = shift.stops.length;
-    var startDone = startChecklistComplete();
+    /* A driver already on the road is never sent back to a checklist (DP1). */
+    var startDone = startChecklistComplete() || !!shift.startRouteSent;
     var next = nextPendingStop();
 
     var primary;
@@ -3118,6 +3119,10 @@
     } else if (next && loadCount() > 1 && !loadConfirmed(activeLoad())) {
       primary = btn('LOAD THE TRUCK — ' + esc(loadLabel(activeLoad())).toUpperCase(),
         'goto-load', 'btn--primary btn--big', { id: activeLoad() });
+    } else if (next && loadCount() > 1 && !loadState(activeLoad()).leftBarnAt) {
+      /* LOADED AND STILL AT THE BARN (DP1). The next thing that happens is the truck leaving, and
+         GO is what records it; "Go to <customer>" here skipped the departure entirely. */
+      primary = btn('GO', 'load-left-barn', 'btn--primary btn--big', { id: activeLoad() });
     } else if (next) {
       primary = btn('Go to ' + esc(next.name || 'next stop'), 'goto-stop', 'btn--primary btn--big', { id: next.id });
     } else if (total > 0) {
@@ -3289,12 +3294,87 @@
   var SYSTEM_START_ITEMS = ['photos', 'reviewqr', 'venmoqr', 'zelle'];
   function isSystemStartItem(item) { return SYSTEM_START_ITEMS.indexOf(item && item.id) !== -1; }
 
-  function startChecklistComplete() {
+  /* ASKED ONCE (DP1, 2026-09-30).
+
+     The morning used to ask the same things twice: a 16-item start checklist on this phone, then
+     an 11-item departure checklist on the server, and 8 of the 11 were the start items again
+     (fuel, phone, water, gloves and boots, wheelbarrow, straps, blower or broom, weather gear, and
+     the shirt and meter the barn part asked about). Measured on 2026-09-30: 17 taps, then 21.
+
+     The server list is the record the Operator reads and the gate on leaving, so it is the one
+     that is asked. A start item with a `departure` key is the same fact as that server item, so
+     this phone does not ask it; it draws the server item in its place, once, here. What is left on
+     the phone's own list is only what the server has no item for (clean-shaven, the load stacked
+     and strapped). A phone that is not paired has no server list and keeps the whole SOP list, as
+     it always did. */
+  function departureListOn() {
+    try {
+      return !!(window.HSF && HSF.shared && HSF.shared.enabled && HSF.shared.enabled() &&
+        HSF.shared.readinessOrLocal);
+    } catch (e) { return false; }
+  }
+  function isDepartureStartItem(item) { return !!(item && item.departure) && departureListOn(); }
+  function localStartItems() {
+    return SOP.START_CHECKLIST.filter(function (i) {
+      return startChecklistApplicable(i) && !isSystemStartItem(i) && !isDepartureStartItem(i);
+    });
+  }
+  /* The SOP's own warning for a departure item, where it has one (no strap, no route). */
+  function departureHint(key) {
+    var hit = SOP.START_CHECKLIST.filter(function (i) { return i.departure === key && i.required && i.hint; })[0];
+    return hit ? hit.hint : '';
+  }
+  var DEPARTURE_AT_BARN = { HSF_SHIRT: 1, MOISTURE_METER: 1, LOCATION: 1 };
+  /* A reported problem is an answer: the Operator has it, and the gate on leaving still refuses. */
+  function departureAnswered(item) {
+    var st = item && item.state;
+    return st === 'CONFIRMED' || st === 'NOT_APPLICABLE' || st === 'PROBLEM';
+  }
+
+  /* A day started on an older build ticked every item on the whole SOP list. That is still a
+     finished checklist; nothing is asked again after the update. */
+  function legacyStartComplete() {
     return SOP.START_CHECKLIST.every(function (item) {
-      if (!startChecklistApplicable(item)) return true;
-      if (isSystemStartItem(item)) return true;
+      if (!startChecklistApplicable(item) || isSystemStartItem(item)) return true;
       return !!shift.startChecklist[item.id];
     });
+  }
+
+  function startChecklistRemaining() {
+    var n = localStartItems().filter(function (i) { return !shift.startChecklist[i.id]; }).length;
+    if (!departureListOn()) return n;
+    var rd = readinessData();
+    if (!rd) return n + 1;
+    return n + (rd.items || []).filter(function (i) {
+      return !i.system && !i.optional && !departureAnswered(i);
+    }).length;
+  }
+
+  function startChecklistComplete() {
+    if (legacyStartComplete()) return true;
+    if (departureListOn() && !readinessData()) return false;
+    return startChecklistRemaining() === 0;
+  }
+
+  /* The server's departure items for one part of the morning, drawn as the same tick rows the
+     SOP list uses. Tapping one records it on the server list (local first, queued with no signal),
+     so the departure screen shows it done and never asks again. */
+  function departureRowsHtml(stage) {
+    if (!departureListOn()) return '';
+    var rd = readinessData();
+    if (!rd) return '<div class="note small">Checking the list with HSF\u2026</div>';
+    var date = readinessDate(), routeId = readinessRouteId();
+    return (rd.items || []).filter(function (i) {
+      return !i.system && ((DEPARTURE_AT_BARN[i.key] ? 'barn' : 'pre') === stage);
+    }).map(function (i) {
+      var problem = i.state === 'PROBLEM';
+      return checkRow(i.key, i.label + (problem ? ' \u2014 PROBLEM REPORTED' : ''),
+        departureAnswered(i), 'rdy-toggle', {
+          required: !i.optional && !!departureHint(i.key),
+          hint: departureHint(i.key) || (i.optional ? 'Only if needed today.' : ''),
+          data: { date: date, route: routeId }
+        });
+    }).join('');
   }
 
   /* One verified fact, drawn the same way everywhere: a tick with what HSF
@@ -3347,9 +3427,12 @@
 
   Screens.start = function () {
     var complete = startChecklistComplete();
-    var remaining = SOP.START_CHECKLIST.filter(function (i) {
-      return startChecklistApplicable(i) && !isSystemStartItem(i) && !shift.startChecklist[i.id];
-    }).length;
+    var remaining = startChecklistRemaining();
+    /* The one list needs HSF's copy (or the phone's own when there is no signal). */
+    if (departureListOn() && HSF.shared.readinessState && !HSF.shared.readinessState() &&
+        HSF.shared.loadReadiness) {
+      HSF.shared.loadReadiness(readinessDate());
+    }
 
     var rowFor = function (item) {
       if (!startChecklistApplicable(item)) {
@@ -3363,9 +3446,15 @@
       });
     };
     var stageDone = function (stage) {
-      return SOP.START_CHECKLIST.every(function (i) {
+      var local = SOP.START_CHECKLIST.every(function (i) {
         return (i.stage || 'barn') !== stage || !startChecklistApplicable(i) || isSystemStartItem(i) ||
-          !!shift.startChecklist[i.id];
+          isDepartureStartItem(i) || !!shift.startChecklist[i.id];
+      });
+      if (!local || !departureListOn()) return local;
+      var rd = readinessData();
+      return !!rd && (rd.items || []).every(function (i) {
+        return i.system || i.optional || (DEPARTURE_AT_BARN[i.key] ? 'barn' : 'pre') !== stage ||
+          departureAnswered(i);
       });
     };
     var preDone = stageDone('pre');
@@ -3373,13 +3462,20 @@
       '<h2 class="h" style="margin-top:18px">1. Before you go to the barn' +
         (preDone ? ' <span class="pill pill--ok">Done</span>' : '') + '</h2>' +
       '<p class="small muted">Do these at home, before you drive over. Already checked earlier today? They stay checked.</p>' +
-      SOP.START_CHECKLIST.filter(function (i) { return (i.stage || 'barn') === 'pre'; }).map(rowFor).join('') +
+      SOP.START_CHECKLIST.filter(function (i) {
+        return (i.stage || 'barn') === 'pre' && !isDepartureStartItem(i);
+      }).map(rowFor).join('') +
+      departureRowsHtml('pre') +
       '<h2 class="h" style="margin-top:22px">2. At the barn / before departure</h2>' +
       '<p class="small muted">With the Operator, at the load point.</p>' +
       startSystemTruthHtml() +
       SOP.START_CHECKLIST.filter(function (i) {
-        return (i.stage || 'barn') !== 'pre' && !isSystemStartItem(i);
-      }).map(rowFor).join('');
+        return (i.stage || 'barn') !== 'pre' && !isSystemStartItem(i) && !isDepartureStartItem(i);
+      }).map(rowFor).join('') +
+      departureRowsHtml('barn') +
+      (departureListOn()
+        ? btn('Something missing or broken? Tell the Operator', 'goto-readiness', 'btn--quiet btn--sm')
+        : '');
 
     return {
       title: 'Start shift',
@@ -3438,6 +3534,15 @@
           var rd = readinessData();
           var ready = !!(rd && rd.ready);
           var gone = !!(rd && rd.departed);
+          /* ONE LIST (DP1). The departure items are the rows above; a second card sending the
+             driver to answer them again is the duplicate this pass removed. Only the fact that
+             he has left is worth a line here. */
+          if (departureListOn()) {
+            return gone
+              ? '<div class="note note--ok"><strong>You left the barn at ' +
+                  esc(fmtClock(rd.departed_at) || '\u2014') + '.</strong></div>'
+              : '';
+          }
           return '<div class="card' + (ready || gone ? '' : ' card--brand') + '">' +
             '<div class="card-head"><h3>Before you leave the barn</h3>' +
               (gone ? '<span class="pill pill--ok">Left</span>'
@@ -3494,10 +3599,13 @@
       actionbar: (function () {
         var t = routeTruthNow();
         var haveRoute = t.hasRoute || !!shift.manualMode;
+        /* GO IS THE DEPARTURE (DP1). On a day with a reload the truck is loaded next, and the
+           load's GO records leaving; on a one-load day this button is the moment the truck
+           leaves, and it records it. Either way one tap, one departure. */
         return btn(
           !haveRoute ? 'Get today’s route first' :
           !shift.truckConfirmed ? 'Confirm your truck first' :
-          (complete ? 'START THE ROUTE' : 'Confirm every item first'),
+          (complete ? (loadCount() > 1 ? 'LOAD THE TRUCK' : 'START THE ROUTE') : 'Confirm every item first'),
           'start-route-now', 'btn--primary', null, !(complete && shift.truckConfirmed && haveRoute));
       })()
     };
@@ -3531,6 +3639,9 @@
   var lastSystemCheckAt = 0;
   function readinessData() {
     try {
+      /* DP1: the list a paired phone can draw with no fetch at all (HSF's answer, else the copy
+         from the night before, else the list itself), with this phone's own answers on top. */
+      if (departureListOn()) return HSF.shared.readinessOrLocal(readinessDate());
       if (window.HSF && HSF.shared && HSF.shared.readinessState) {
         return HSF.shared.readinessState();
       }
@@ -3677,7 +3788,7 @@
               phase === 'RETURN' ? 'rdy-return' : 'rdy-confirm', 'btn--primary btn--sm',
               { item: item.key, date: date, route: routeId }) +
             btn('PROBLEM', 'rdy-problem', 'btn--ghost btn--sm',
-              { item: item.key, date: date, route: routeId }) +
+              { item: item.key, date: date, route: routeId, phase: phase }) +
           '</div>') +
       '</div>';
     };
@@ -3753,11 +3864,15 @@
               'the wood — the load manifest is separate.</div>'
           : '') +
         items.map(rowFor).join(''),
+      /* NO SECOND DEPARTURE BUTTON (DP1). LEAVE THE BARN here and GO on the load screen were two
+         controls for one fact, and the one drivers actually tapped (GO) recorded nothing, so TODAY
+         said "Nothing needs you" with a truck on the road. GO, and START THE ROUTE on a one-load
+         day, now record the departure through the same server path this button used. This
+         screen is the list: answer it, then carry on. */
       actionbar: data.departed
         ? btn('Go to the route', 'goto-stops', 'btn--primary')
-        : btn(canLeave ? 'LEAVE THE BARN'
-                       : (routeId ? 'Confirm everything first' : 'No approved route yet'),
-            'rdy-leave', 'btn--primary', { date: date, route: routeId }, !canLeave) +
+        : btn(canLeave ? 'DONE — BACK TO START' : (routeId ? 'Back to start' : 'No approved route yet'),
+            'goto-start', canLeave ? 'btn--primary' : 'btn--ghost') +
           /* NO TRAP (FR1 Part 3, widened by OS1). Whatever is outstanding, a driver who is
              leaving can say so, and the server records the departure WITH what was
              outstanding, as its own audited kind of event. It never unlocks the checklist
@@ -3794,6 +3909,97 @@
   function oneDp(v) {
     var n = Math.round(Number(v) * 10) / 10;
     return String(n);
+  }
+
+  /* ---------- THE ONE DEPARTURE (DP1, 2026-09-30) ----------
+
+     WHAT WAS WRONG. Leaving the barn was three controls: LEAVE THE BARN at the bottom of the
+     departure checklist (the only one that told the server), START THE ROUTE, and the load's GO.
+     Drivers tapped the last two, because they are where the next step is, and the server never
+     heard. On 2026-09-30 the Operator's TODAY read "ROUTES GO OUT TODAY … Nothing needs you" with
+     the truck already out, and the departure time, which is what a driver's hours are paid from,
+     was never written down.
+
+     WHAT IT IS NOW. The first GO of the day (or START THE ROUTE on a one-load day) records the
+     departure through the same server path LEAVE THE BARN used: queued on this phone first, with
+     the time of the tap, so a barn with no signal loses nothing, and idempotent on its write key
+     (dep_<route>_<date>), so a reconnect replay, a double tap or a second button is the same
+     departure. The navigation happens at once; the network happens behind it.
+
+     WHAT IT STILL REFUSES. The checklist can refuse to bless a departure and never refuses to
+     record one (owner rule, OS1). If something required is not confirmed, GO names it and offers
+     the two honest answers: stay and fix it, or LEAVE ANYWAY, which HSF records with what was
+     missing. The override is never taken on the driver's behalf. */
+  function departureDay() {
+    return { routeId: sharedRouteId(), date: readinessDate() };
+  }
+  function departureKnown() {
+    try {
+      var d = departureDay();
+      if (!d.routeId || !HSF.shared.departureFor) return false;
+      return !!HSF.shared.departureFor(d.routeId, d.date).recorded;
+    } catch (e) { return false; }
+  }
+  function departureNamesMissing(rd) {
+    return ((rd && rd.missing) || []).map(function (m) { return m.label; })
+      .concat(((rd && rd.items) || []).filter(function (i) { return i.state === 'PROBLEM'; })
+        .map(function (i) { return i.label + ' (problem)'; }));
+  }
+  function askBeforeLeaving(names, d) {
+    openModal({
+      title: 'Not confirmed yet',
+      bodyHtml: '<p><strong>' + esc(names.join(', ')) + '.</strong></p>' +
+        '<p>If you are leaving now, HSF records the time you left and what was still missing. ' +
+        'The office sees both.</p>' +
+        btn('OPEN THE CHECKLIST', 'depart-open-checklist', 'btn--ghost btn--sm'),
+      confirmLabel: 'LEAVE ANYWAY',
+      cancelLabel: 'STAY AND FIX IT',
+      onConfirm: function () {
+        closeModal();
+        HSF.shared.leaveBarn({ routeId: d.routeId, date: d.date, leavingAnyway: true })
+          .then(function () { render(); });
+      }
+    });
+  }
+  /* `after` is the navigation, and it never waits for the network. */
+  function departNow(after) {
+    after = after || function () {};
+    if (practiceState.active || previewMode() || !(window.HSF && HSF.shared && HSF.shared.leaveBarn) ||
+        !departureListOn()) { after(); return; }
+    var d = departureDay();
+    if (!d.routeId || departureKnown()) { after(); return; }
+    /* The load the driver just said is on the truck is the same fact as the departure list's
+       LOAD CHECKED when the phone cannot compare the list itself (no signal). Asked once. */
+    var loadSaid = loadConfirmed(1) || !!shift.startChecklist.load;
+    after();
+    Promise.resolve(HSF.shared.runSystemReadiness ? HSF.shared.runSystemReadiness(d.date) : null)
+      .catch(function () {})
+      .then(function () {
+        var rd = readinessData();
+        var lc = rd && (rd.items || []).filter(function (i) { return i.key === 'LOAD_CHECKED'; })[0];
+        var sys = HSF.shared.systemChecks ? HSF.shared.systemChecks() : null;
+        var chk = sys && sys.LOAD_CHECKED;
+        if (loadSaid && lc && lc.state !== 'CONFIRMED' && (!chk || chk.human || chk.pending)) {
+          return HSF.shared.confirmReadiness('LOAD_CHECKED', { date: d.date, routeId: d.routeId,
+            note: 'Driver confirmed the load on the truck' });
+        }
+      })
+      .catch(function () {})
+      .then(function () {
+        if (departureKnown()) return;
+        var rd = readinessData();
+        if (rd && !rd.ready) { askBeforeLeaving(departureNamesMissing(rd), d); return; }
+        return HSF.shared.leaveBarn({ routeId: d.routeId, date: d.date }).then(function (res) {
+          /* HSF's copy of the list disagreed with this phone's (a tick that never landed): the
+             refusal names what it is missing, and the same two answers are offered. */
+          var out = HSF.shared.departureOutstanding ? HSF.shared.departureOutstanding() : null;
+          if (res && !res.ok && !res.offline && !res.checklist_pending && out &&
+              out.routeId === d.routeId && !departureKnown()) {
+            askBeforeLeaving(out.missing && out.missing.length ? out.missing : [out.says || 'The checklist'], d);
+          }
+          render();
+        });
+      });
   }
 
   Screens.load = function (idParam) {
@@ -4685,10 +4891,20 @@
      driver just tapped advance on their own. BACK stays visible, everything
      stays saved, and un-ticking never auto-moves anyone. Only fires when the
      confirm is the step's own gate — never from a different screen. */
+  /* DP1 (2026-09-30): a stop was 30 taps and 3 typed fields, measured, and most of the taps
+     confirmed something the driver had just done on the same screen: tick, then CONTINUE. The
+     steps below now move on by themselves once their one answer is given, exactly like moisture
+     and cleanup always did. The answers are the same answers; only the extra CONTINUE is gone.
+     Payment is NOT on this list: its amount is typed after the method, and leaving the screen on
+     the method tap would skip it. */
   var AUTO_ADVANCE = {
     card: ['cardReviewed', 'enoughWood'],
+    placement: ['placement'],
     moisture: ['moisture'],
-    cleanup: ['cleanup']
+    count: ['delivered'],
+    cleanup: ['cleanup'],
+    photo: ['photo'],
+    final: ['shown']
   };
   function stepAutoAdvance(s, key) {
     var keys = AUTO_ADVANCE[s.flow.step];
@@ -4697,6 +4913,15 @@
     if (!on || !stepGate(s).ok) return;
     var seq = stepSequence(s);
     var i = seq.indexOf(s.flow.step);
+    if (i !== -1 && i < seq.length - 1) s.flow.step = seq[i + 1];
+  }
+
+  /* The same move for a step whose answer is a choice rather than a tick (DP1): the photo match
+     and the review. Only from that step, only when its gate is satisfied, never backwards. */
+  function stepAdvanceIfDone(s, step) {
+    if (s.flow.step !== step || !stepGate(s).ok) return;
+    var seq = stepSequence(s);
+    var i = seq.indexOf(step);
     if (i !== -1 && i < seq.length - 1) s.flow.step = seq[i + 1];
   }
 
@@ -5201,7 +5426,11 @@
           btn('Copy', 'prearrival-copy', 'btn--dark', { id: s.id }) +
           btn('TEXT CUSTOMER', 'prearrival-text', 'btn--primary', { id: s.id }) +
         '</div>' +
-        checkRow('etaTextSent', 'TAP TO CONFIRM: ETA TEXT SENT', f.etaTextSent, 'flow-absent-check', { data: { id: s.id }, needsNet: true });
+        /* ONE TAP FOR ONE FACT (DP1). "ETA TEXT SENT" was a tick and then START DRIVING; the
+           button below now says both, and is the only way to start driving, so the sent text is
+           still stated by the driver every time. */
+        '<p class="small muted">Sent it? The button below records that and starts the drive. ' +
+          netTag('Needs signal') + '</p>';
     }
 
     /* v4.6: navigation with no address is a dead end — surface the fix. */
@@ -5236,7 +5465,8 @@
         callBanner +
         etaText +
         '<div class="note small">The stop timer does not start until you park at the customer.</div>',
-      actionbar: stepBar(s, f.etaTextSent ? 'START DRIVING' : 'Send the ETA text first', !stepGate(s).ok, 'start-driving')
+      actionbar: stepBar(s, f.etaTextSent ? 'START DRIVING' : (told ? 'ETA TEXT SENT — START DRIVING' : 'Send the ETA text first'),
+        !(f.etaTextSent || told), 'start-driving', f.etaTextSent ? null : { sent: 1 })
     };
   }
 
@@ -5256,16 +5486,41 @@
     };
   }
 
+  /* ENOUGH WOOD IS ALREADY KNOWN (DP1) when the driver confirmed this stop's load on the truck
+     at the barn (LOAD READY, or the one-load day's "loaded" item), nothing about this order has
+     changed since, and a TRUCK IS FULL report did not leave its wood behind. Otherwise it is
+     asked, exactly as before. */
+  function enoughWoodKnown(s) {
+    if (!s || (s.change && s.change.status === 'RECORDED')) return false;
+    var n = stopLoad(s);
+    var st = loadState(n);
+    if ((st.truckFullLeft || []).indexOf(s.sharedStopId) !== -1) return false;
+    if (loadConfirmed(n)) return true;
+    return loadCount() === 1 && !!shift.startChecklist.load;
+  }
+
+  /* THE CARD AND THE FIRST QUESTION ON ONE SCREEN (DP1). Reading the card was a tick, enough wood
+     another, then a screen asking whether the customer is here. The card is on screen while the
+     driver answers, so answering is the review; enough wood is asked only when the barn did not
+     already settle it. */
   function renderStepCard(s) {
     var f = s.flow;
+    var woodKnown = enoughWoodKnown(s);
+    var woodOk = !!f.enoughWood || woodKnown;
     return {
       html:
         customerCardHtml(s) +
-        checkRow('cardReviewed', 'TAP TO CONFIRM: I reviewed this customer card', f.cardReviewed, 'flow-check', { data: { id: s.id } }) +
-        checkRow('enoughWood', 'TAP TO CONFIRM: I have enough wood for this stop', f.enoughWood, 'flow-check', {
-          data: { id: s.id }, required: true, hint: 'If unsure, reload rather than risk an incomplete delivery.'
-        }),
-      actionbar: (function () { var g = stepGate(s); return stepBar(s, g.ok ? 'CONTINUE' : (g.why || 'CONTINUE'), !g.ok); })()
+        (woodKnown
+          ? '<p class="small muted">Enough wood: yes \u2014 this load was confirmed on the truck at the barn.</p>'
+          : checkRow('enoughWood', 'TAP TO CONFIRM: I have enough wood for this stop', f.enoughWood, 'flow-check', {
+              data: { id: s.id }, required: true, hint: 'If unsure, reload rather than risk an incomplete delivery.'
+            })) +
+        '<h3 class="h3 center" style="margin:14px 0 10px;font-size:22px">Is the customer here?</h3>' +
+        btn('YES', 'flow-present', 'btn--ok btn--big', { id: s.id, v: 'yes' }, !woodOk) +
+        btn('NO', 'flow-present', 'btn--dark btn--big', { id: s.id, v: 'no' }, !woodOk) +
+        '<div class="note" style="margin-top:12px">This stop is marked <strong>Expected home: ' + esc(s.expectedHome) + '</strong> on the route.</div>',
+      actionbar: f.present === null ? '' :
+        (function () { var g = stepGate(s); return stepBar(s, g.ok ? 'CONTINUE' : (g.why || 'CONTINUE'), !g.ok); })()
     };
   }
 
@@ -5287,8 +5542,9 @@
     return {
       html:
         (s.placement ? '<div class="note note--info"><strong>Placement / access:</strong> ' + esc(s.placement) + '</div>' : '') +
-        checkRow('placement', 'TAP TO CONFIRM: exact placement confirmed with the customer', !!f.checks.placement, 'flow-work-check', { data: { id: s.id } }) +
-        checkRow('agenda', 'TAP TO CONFIRM: agenda explained in my own words', !!f.checks.agenda, 'flow-work-check', { data: { id: s.id } }) +
+        /* One conversation, one tap (DP1): placement and the agenda are said together. */
+        checkRow('placement', 'TAP TO CONFIRM: exact placement confirmed with the customer, and the agenda explained in my own words',
+          !!(f.checks.placement && f.checks.agenda), 'flow-work-check', { data: { id: s.id } }) +
         helpBlock('Agenda example — concepts, not a script',
           '“' + SOP.MESSAGES.agendaExample + '”\n\nThat is EXAMPLE wording in quotes — never a script to memorize. Cover the ideas naturally in your own words.'),
       actionbar: (function () { var g = stepGate(s); return stepBar(s, g.ok ? 'CONTINUE' : (g.why || 'CONTINUE'), !g.ok); })()
@@ -5313,8 +5569,10 @@
       html:
         countBlock(s) +
         '<div class="hr"></div>' +
-        checkRow('delivered', 'TAP TO CONFIRM: delivered and counted carefully', !!f.checks.delivered, 'flow-work-check', { data: { id: s.id } }) +
-        checkRow('neat', 'TAP TO CONFIRM: stacked / dumped neatly', !!f.checks.neat, 'flow-work-check', { data: { id: s.id } }) +
+        /* One tap (DP1): the wood is off the truck, counted, and stacked or dumped neatly. The
+           count itself is still entered above and still gates this step. */
+        checkRow('delivered', 'TAP TO CONFIRM: delivered, counted carefully, and stacked / dumped neatly',
+          !!(f.checks.delivered && f.checks.neat), 'flow-work-check', { data: { id: s.id } }) +
         changeOrderButton(s),
       actionbar: (function () { var g = stepGate(s); return stepBar(s, g.ok ? 'CONTINUE' : (g.why || 'CONTINUE'), !g.ok); })()
     };
@@ -5343,6 +5601,17 @@
      and a persistent reminder follows the stop until confirmed sent. */
   function photoBlockHtml(s) {
     var f = s.flow;
+    /* TAKEN AND SENT IS ONE TAP (DP1). It was three: photo taken, photo sent, CONTINUE. With
+       no signal the photo is still recorded as taken and the stop stays flagged PHOTO PENDING
+       until it is sent, exactly as before. */
+    if (!f.checks.photo) {
+      return checkRow('photo', 'TAP TO CONFIRM: COMPLETION PHOTO TAKEN AND TEXTED TO THE OPERATOR', false, 'flow-photo', {
+          data: { id: s.id, v: 'sent' }, required: true,
+          hint: 'One attractive photo of the finished delivery, from the normal Camera app, texted to ' +
+            (settings.operatorPhone || '(404) 555-0188') + '.'
+        }) +
+        btn('No signal? Photo taken \u2014 send it later', 'flow-photo', 'btn--quiet btn--sm', { id: s.id, v: 'later' });
+    }
     return checkRow('photo', 'TAP TO CONFIRM: TAKE COMPLETION PHOTO (normal Camera app)', !!f.checks.photo, 'flow-work-check', {
         data: { id: s.id }, required: true, hint: 'One attractive photo of the finished delivery.'
       }) +
@@ -7869,11 +8138,75 @@
     });
   }
 
+  /* ---------- ONE CLOSEOUT STATE (DP1, 2026-09-30) ----------
+
+     FINISH DAY used to be disabled by a nine-item closeout checklist kept only on this phone,
+     about three screens below the button, while the server's return list (reached from a
+     separate card) asked the same things again: shirt, meter, extra wood, cash, electronic
+     payments, photos, problems. Measured: 17 taps on one, 9 on the other, and a FINISH DAY that
+     did nothing visible when tapped.
+
+     The return list is the record: it closes custody on HSF's property and it is what the office
+     reads, so it is the one closeout state. FINISH DAY names exactly what is still out and each
+     one can be answered right there, in one tap. A PROBLEM is an answer (the office has it). A
+     phone that is not paired has no server list and keeps the SOP list, which is then the only
+     one. A closeout ticked on an older build still counts; nothing is asked twice. */
+  function returnItemsNow() {
+    if (!departureListOn()) return null;
+    var rd = readinessData();
+    return rd ? (rd.return_items || []) : null;
+  }
+  function returnAnswered(i) {
+    return i.state === 'CONFIRMED' || i.state === 'PROBLEM' || i.state === 'NOT_APPLICABLE';
+  }
+  function legacyEndDone() {
+    return SOP.END_CHECKLIST.every(function (i) { return !!shift.endChecklist[i.id]; });
+  }
+  /* null while the list is being fetched; [] when nothing required is still out. */
+  function returnOutstanding() {
+    var list = returnItemsNow();
+    if (!list) return departureListOn() ? null : [];
+    return list.filter(function (i) { return !i.optional && !returnAnswered(i); });
+  }
+  function closeoutDone() {
+    if (legacyEndDone()) return true;
+    if (!departureListOn()) return false;
+    var out = returnOutstanding();
+    return !!out && out.length === 0;
+  }
+  function finishBlockers() {
+    var out = [];
+    var open = unresolvedStops();
+    if (open.length) out.push(open.length === 1 ? 'One stop is still open.' : open.length + ' stops are still open.');
+    if (!shift.returnConfirmedAt) out.push('Confirm where you ended up.');
+    if (!closeoutDone()) {
+      var left = returnOutstanding();
+      out.push(!departureListOn() ? 'Finish the closeout checklist.'
+        : (left === null ? 'Checking the return list with HSF.'
+          : 'Still to hand over: ' + left.map(function (i) { return i.label; }).join(', ') + '.'));
+    }
+    return out;
+  }
+  /* What the driver answered, carried into the close as the handoff facts. */
+  function handoffFrom(keys, legacy) {
+    if (legacy) return { state: 'DONE', note: '' };
+    var list = (returnItemsNow() || []).filter(function (i) { return keys.indexOf(i.key) !== -1; });
+    var bad = list.filter(function (i) { return i.state === 'PROBLEM'; });
+    if (bad.length) {
+      return { state: 'EXCEPTION', note: bad.map(function (i) { return i.label + (i.note ? ': ' + i.note : ''); }).join('; ') };
+    }
+    if (list.length && list.every(function (i) { return i.state === 'CONFIRMED'; })) return { state: 'DONE', note: '' };
+    return { state: null, note: '' };
+  }
+
   Screens.endroute = function () {
     var rt = routeTotals();
     var pending = shift.stops.filter(function (s) { return s.status === 'PENDING'; }).length;
-    var endDone = SOP.END_CHECKLIST.every(function (i) { return !!shift.endChecklist[i.id]; });
     var open = unresolvedStops();
+    if (departureListOn() && HSF.shared.readinessState && !HSF.shared.readinessState() &&
+        HSF.shared.loadReadiness) {
+      HSF.shared.loadReadiness(readinessDate());
+    }
     var dc = dayClose();
     var returned = !!shift.returnConfirmedAt;
     var goingTo = (shift.returningTo || settings.loadLocation || '').trim();
@@ -7903,11 +8236,11 @@
             btn('I HANDED OFF SOMEWHERE ELSE', 'confirm-return-handoff', 'btn--dark') +
           '</div>';
 
-    /* FINISH DAY. Enabled only when every fact it would record is true. */
-    var blockers = [];
-    if (open.length) blockers.push(open.length === 1 ? 'One stop is still open.' : open.length + ' stops are still open.');
-    if (!returned) blockers.push('Confirm where you ended up.');
-    if (!endDone) blockers.push('Finish the closeout checklist.');
+    /* FINISH DAY. Enabled only when every fact it would record is true, and every one that is
+       not is named here with the one tap that answers it (DP1). */
+    var blockers = finishBlockers();
+    var stillOut = closeoutDone() ? [] : (returnOutstanding() || []);
+    var rdate = readinessDate(), rroute = readinessRouteId();
 
     /* THE STATUS GOES IN THE PILL, AND THE BODY IS A SENTENCE (5.0H.66).
        The first version put the whole shouted string into the paragraph, so a
@@ -7949,9 +8282,18 @@
       : '<div class="card">' +
           '<div class="card-head"><h3>Finish day</h3></div>' +
           (blockers.length
-            ? '<ul class="small muted" style="margin:0 0 10px;padding-left:20px">' +
+            ? '<ul class="small" id="finishBlockers" style="margin:0 0 10px;padding-left:20px">' +
                 blockers.map(function (b) { return '<li>' + esc(b) + '</li>'; }).join('') + '</ul>'
             : '<p class="small muted">Everything is answered for. This closes the day.</p>') +
+          (open.length ? btn('OPEN THE STOPS', 'goto-stops', 'btn--ghost btn--sm') : '') +
+          stillOut.map(function (i) {
+            return checkRow(i.key, 'TAP WHEN HANDED OVER: ' + i.label, false, 'rdy-return',
+              { data: { item: i.key, date: rdate, route: rroute, finish: 1 } });
+          }).join('') +
+          (departureListOn()
+            ? btn(stillOut.length ? 'Something did not come back? Report it' : 'The whole return list',
+                'goto-return', 'btn--quiet btn--sm')
+            : '') +
           btn('FINISH DAY', 'finish-day', 'btn--primary btn--big', null, blockers.length > 0) +
         '</div>';
 
@@ -7966,6 +8308,7 @@
           : '') +
         returnCard +
         finishCard +
+        (departureListOn() ? '' :
         /* GATE 5: HSF property comes back with a name on it, and the screen for
            that is reachable from where the driver actually closes out.
 
@@ -7980,7 +8323,7 @@
             'cash and checks. Tick each one as it goes back.</p>' +
           btn('OPEN THE RETURN CHECKLIST', 'goto-return',
               dc.closed ? 'btn--ghost' : 'btn--primary') +
-        '</div>' +
+        '</div>') +
         '<h2 class="h">Money collected</h2>' +
         '<dl class="kvlist card">' +
           '<div class="kv"><dt>Cash</dt><dd>$' + esc(money(rt.totals.CASH)) + '</dd></div>' +
@@ -8015,10 +8358,12 @@
             p.map(function (e) { return '<li>' + esc(e.type) + (e.customer ? ' — ' + esc(e.customer) : '') + '</li>'; }).join('') +
             '</ul><div style="margin-top:10px">' + btn('Open Outbox', 'goto-outbox', 'btn--dark btn--sm') + '</div></div>';
         })() +
-        '<h2 class="h" style="margin-top:22px">Closeout checklist</h2>' +
-        SOP.END_CHECKLIST.map(function (i) {
-          return checkRow(i.id, i.text, !!shift.endChecklist[i.id], 'toggle-end', { hint: i.hint });
-        }).join('') +
+        /* The SOP list is the closeout only on a phone with no server list (DP1). */
+        (departureListOn() ? '' :
+          '<h2 class="h" style="margin-top:22px">Closeout checklist</h2>' +
+          SOP.END_CHECKLIST.map(function (i) {
+            return checkRow(i.id, i.text, !!shift.endChecklist[i.id], 'toggle-end', { hint: i.hint });
+          }).join('')) +
 
         '<div class="hr"></div>' +
         '<h2 class="h">Shift record</h2>' +
@@ -8579,14 +8924,29 @@
         onConfirm: function () {
           var note = (el('rdyProblemNote') || {}).value || '';
           closeModal();
-          HSF.shared.confirmReadiness(d.item, { date: d.date, state: 'PROBLEM', note: note })
+          /* The phase travels with the button (DP1): a PROBLEM on the return list was sent as a
+             departure item, which the server rejects as unknown, so it never reached the office. */
+          HSF.shared.confirmReadiness(d.item, { date: d.date, state: 'PROBLEM', note: note,
+            phase: d.phase === 'RETURN' ? 'RETURN' : 'DEPARTURE', routeId: d.route })
             .then(function () { render(); });
         }
       });
     },
-    'rdy-leave': function (d) {
+    /* No screen draws this any more (DP1): kept so an old link or a stale render records the same
+       one departure GO records, never a second kind. */
+    'rdy-leave': function () { departNow(function () { render(); }); },
+    /* One tick on the one list (DP1): confirm it, or take it back. */
+    'rdy-toggle': function (d) {
       if (!window.HSF || !HSF.shared) return;
-      HSF.shared.leaveBarn({ routeId: d.route, date: d.date }).then(function () { render(); });
+      var rd = readinessData();
+      var item = rd && (rd.items || []).filter(function (i) { return i.key === d.key; })[0];
+      var on = !!item && departureAnswered(item) && item.state !== 'PROBLEM';
+      HSF.shared.confirmReadiness(d.key, { date: d.date, routeId: d.route, state: on ? 'PENDING' : 'CONFIRMED' })
+        .then(function () { render(); });
+    },
+    'depart-open-checklist': function () {
+      closeModal();
+      Actions['goto-readiness']();
     },
     /* Offered for any outstanding list (OS1 owner rule: departure is always recordable). */
     'rdy-leave-anyway': function (d) {
@@ -8608,7 +8968,7 @@
     },
     'rdy-return': function (d) {
       if (!window.HSF || !HSF.shared) return;
-      HSF.shared.confirmReadiness(d.item, { date: d.date, phase: 'RETURN' })
+      HSF.shared.confirmReadiness(d.item, { date: d.date, phase: 'RETURN', routeId: d.route })
         .then(function () { render(); });
     },
 
@@ -8776,11 +9136,19 @@
 
     /* FINISH DAY (5.0H.66). Local first, verified, then queued. */
     'finish-day': function () {
+      /* The same list the screen shows, never a second one (DP1). */
+      var blockers = finishBlockers();
+      if (blockers.length) {
+        toast(blockers[0]);
+        var list = el('finishBlockers');
+        if (list && list.scrollIntoView) list.scrollIntoView({ block: 'center' });
+        return;
+      }
       var open = unresolvedStops();
-      if (open.length) { toast(open.length + ' stop(s) still open'); return; }
-      if (!shift.returnConfirmedAt) { toast('Confirm where you ended up first'); return; }
-      var endDone = SOP.END_CHECKLIST.every(function (i) { return !!shift.endChecklist[i.id]; });
-      if (!endDone) { toast('Finish the closeout checklist first'); return; }
+      var legacy = legacyEndDone();
+      var money = handoffFrom(['CASH_CHECKS'], legacy && shift.endChecklist.cash);
+      var property = handoffFrom(['HSF_SHIRT', 'MOISTURE_METER', 'EXTRA_WOOD'],
+        legacy && shift.endChecklist.shirt && shift.endChecklist.gear && shift.endChecklist.wood);
 
       var settled = shift.stops.length - open.length;
       var api = (window.HSF && HSF.shared && HSF.shared.closeDay) ? HSF.shared.closeDay : null;
@@ -8800,12 +9168,13 @@
         returnKind: shift.returnKind || 'NOT_RECORDED',
         returnAt: shift.returnConfirmedAt,
         returnLabel: shift.returnLabel || '',
-        /* WHAT THE DRIVER ACTUALLY TICKED, not a default. The cash line and the
-           property lines are separate questions on the SOP checklist and are
-           reported separately. */
-        moneyHandoff: shift.endChecklist.cash ? 'DONE' : null,
-        propertyHandoff: (shift.endChecklist.shirt && shift.endChecklist.gear &&
-                          shift.endChecklist.wood) ? 'DONE' : null,
+        /* WHAT THE DRIVER ACTUALLY ANSWERED, not a default. The cash line and the property
+           lines are separate questions on the return list and are reported separately; a
+           PROBLEM travels as an EXCEPTION with the driver's own words (DP1). */
+        moneyHandoff: money.state,
+        moneyNote: money.note,
+        propertyHandoff: property.state,
+        propertyNote: property.note,
         stopsTotal: shift.stops.length,
         stopsSettled: settled
       }).then(function (res) {
@@ -8997,12 +9366,21 @@
     'load-left-barn': function (d) {
       var n = Math.max(1, parseInt(d && d.id, 10) || activeLoad());
       var st = loadState(n);
+      /* The first GO of the day is the departure (DP1). A later load's GO is a reload leaving,
+         which is load timing, not a second departure. */
+      var first = true;
+      for (var i = 1; i <= loadCount(); i++) { if (i !== n && loadState(i).leftBarnAt) first = false; }
       if (!st.leftBarnAt) {
         st.leftBarnAt = new Date().toISOString();
+        if (first) {
+          shift.startRouteSent = true;
+          if (!shift.startedAt) shift.startedAt = Date.now();
+        }
         saveShift();
         sharedLoadEvent(n, 'LEFT_BARN');
       }
-      go('stops');
+      if (first) departNow(function () { go('stops'); });
+      else go('stops');
     },
     /* Back at the barn between loads. Recorded against the load that just
        ENDED, because that is the segment whose time it measures. */
@@ -9354,7 +9732,10 @@
       shift.startRouteSent = true;
       if (!shift.startedAt) shift.startedAt = Date.now();
       saveShift();
-      go('stops');
+      /* DP1: with a reload later, the truck is loaded next and the load's GO is the departure. On
+         a one-load day this tap is the truck leaving, and it records it. */
+      if (loadCount() > 1 && !loadState(1).leftBarnAt) { Actions['goto-load']({ id: 1 }); return; }
+      departNow(function () { go('stops'); });
     },
 
     'startroute-copy': function () {
@@ -9395,6 +9776,12 @@
 
     'start-driving': function (d) {
       withStop(d.id, function (s) {
+        /* The button that says the ETA text was sent records it (DP1). */
+        if (d.sent && !s.flow.etaTextSent && s.flow.mapsArrival) {
+          s.flow.etaTextSent = true;
+          sharedMirror('ETA_SENT', s, {
+            told_eta: addMinutes(s.flow.mapsArrival, 5), maps_arrival: s.flow.mapsArrival });
+        }
         if (!stepGate(s).ok) { toast(stepGate(s).why || 'Send the ETA text first'); return; }
         if (s.flow.mapsArrival) s.plannedEta = addMinutes(s.flow.mapsArrival, 5);
         s.flow.startedDriving = true;
@@ -9508,6 +9895,13 @@
       var s = getStop(d.id);
       if (!s) return;
       var newVal = (d.v === 'yes');
+      /* Answered on the card screen (DP1): the card was read to answer it, and enough wood was
+         either ticked there or settled at the barn. */
+      if (s.flow.step === 'card') {
+        if (!s.flow.enoughWood && enoughWoodKnown(s)) s.flow.enoughWood = true;
+        if (!s.flow.enoughWood) { toast('Confirm you have enough wood first'); return; }
+        s.flow.cardReviewed = true;
+      }
       var hasWork = Object.keys(s.flow.checks).some(function (k) { return s.flow.checks[k]; }) ||
         stopLoadEntryCount(s) > 0 || s.flow.expectedAbsence !== null;
       /* v4.6: one active path per stop. Switching to ABSENT clears the
@@ -9566,8 +9960,26 @@
 
     'flow-work-check': function (d) {
       withStop(d.id, function (s) {
-        s.flow.checks[d.key] = !s.flow.checks[d.key];
+        /* Two facts said in one breath are one tap (DP1): placement with the agenda, delivered
+           with neat. Both fields are still written, so every reader of either is unchanged. */
+        var pair = { placement: 'agenda', delivered: 'neat' }[d.key];
+        if (pair) {
+          var on = !(s.flow.checks[d.key] && s.flow.checks[pair]);
+          s.flow.checks[d.key] = on;
+          s.flow.checks[pair] = on;
+        } else {
+          s.flow.checks[d.key] = !s.flow.checks[d.key];
+        }
         stepAutoAdvance(s, d.key);   /* withStop records the milestone */
+      });
+    },
+    /* The completion photo, taken and texted, is one answer; no signal is the other (DP1). */
+    'flow-photo': function (d) {
+      withStop(d.id, function (s) {
+        if (s.flow.checks.photo && d.v !== 'sent') { s.flow.checks.photo = false; return; }
+        s.flow.checks.photo = true;
+        if (d.v === 'sent') s.flow.photoSent = true;
+        stepAutoAdvance(s, 'photo');
       });
     },
 
@@ -9697,6 +10109,7 @@
           if (materiallyOff(total, target)) { s.flow.visual[sec] = 'RECHECK'; return; }
         }
         s.flow.visual[sec] = d.v;
+        if (d.v === 'MATCHES') stepAdvanceIfDone(s, 'photomatch');
       });
     },
 
@@ -9734,7 +10147,10 @@
     },
 
     'visual-confirm': function (d) {
-      withStop(d.id, function (s) { s.flow.visual[parseInt(d.sec, 10) || 0] = 'MATCHES'; });
+      withStop(d.id, function (s) {
+        s.flow.visual[parseInt(d.sec, 10) || 0] = 'MATCHES';
+        stepAdvanceIfDone(s, 'photomatch');
+      });
     },
 
     /* ---- order changes ---- */
@@ -9917,6 +10333,9 @@
       withStop(d.id, function (s) {
         s.result.reviewOutcome = d.v;
         if (d.v !== 'ASKED') s.result.reviewAgreed = false;
+        /* THANKED THE REVIEWER is a whole answer (DP1). ASKED waits for what happened next, and
+           NOT ASKED waits for the reason, so neither moves on here. */
+        if (d.v === 'ALREADY REVIEWED') stepAdvanceIfDone(s, 'review');
       });
     },
 
@@ -9924,6 +10343,7 @@
       withStop(d.id, function (s) {
         s.result.reviewDetail = d.v === 'scanned' ? 'SCANNED' : d.v === 'link' ? 'NEEDS_LINK' : 'NO_COMMIT';
         s.result.reviewAgreed = d.v !== 'no';
+        stepAdvanceIfDone(s, 'review');
       });
     },
 

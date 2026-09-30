@@ -7,15 +7,17 @@
  *
  * THIS SUITE DRIVES THE REAL DRIVER APP (written by the OS1 field lane; the integrator runs it):
  *
- *   an ordinary LEAVE THE BARN is still disabled while physical items are outstanding;
+ *   DP1: the checklist has no departure button of its own any more; GO / START THE ROUTE is the
+ *     one departure, and with physical items outstanding it names them instead of leaving;
  *   LEAVE ANYWAY is offered anyway, and its confirm names the missing items;
  *   tapped with NO SIGNAL, the departure is saved on the phone with the phone's own time, and
  *     the screen says it left and that the office sees it when there is a bar;
  *   nothing reaches the server while offline, and nothing on the checklist resets;
  *   on reconnect it syncs EXACTLY ONCE: one departure, at the device time, one audit row naming
  *     FUEL and STRAPS; a second sync changes nothing.
- *   OS1 review B1: everything ticked with no signal, then an ordinary LEAVE THE BARN with no
- *     signal, is recorded on reconnect at the device time as a clean departure, once.
+ *   OS1 review B1 (DP1: through the one departure, START THE ROUTE on a one-load day): everything
+ *     ticked with no signal, then the ordinary departure tap with no signal, is recorded on
+ *     reconnect at the device time as a clean departure, once, however many times it syncs.
  *
  *   npx wrangler pages dev --port 8788
  *   node tests/browser/driver-leave-anyway-offline.browser.mjs */
@@ -140,9 +142,9 @@ try {
   const screen = JSON.parse(String(await chrome.eval(`(function(){
     var leave = document.querySelector('[data-act="rdy-leave"]');
     var any = document.querySelector('[data-act="rdy-leave-anyway"]');
-    return JSON.stringify({ leaveDisabled: leave ? leave.disabled : null,
+    return JSON.stringify({ leaveExists: !!leave,
       anyway: !!any, missing: any ? any.getAttribute('data-missing') : '' }); })()`)));
-  eq('an ordinary LEAVE THE BARN still refuses (it stays disabled)', screen.leaveDisabled, true);
+  eq('DP1: the checklist has no LEAVE THE BARN of its own (GO is the departure)', screen.leaveExists, false);
   ok('LEAVE ANYWAY is offered with physical items outstanding (FR1 hid it)', screen.anyway, screen);
   ok('  and it knows what is missing', /fuel/i.test(screen.missing) && /straps/i.test(screen.missing), screen);
   artifacts.push(await chrome.screenshot('os1-leave-anyway-offered'));
@@ -251,7 +253,7 @@ try {
   await chrome.eval(`(function(){ window.location.hash = '#/readiness'; window.HSFApp.render(); return 1; })()`);
   await wait(3000);
 
-  /* ---- NO SIGNAL: tick every item, then the ordinary LEAVE THE BARN ---- */
+  /* ---- NO SIGNAL: tick every item, then the ordinary departure (DP1: START THE ROUTE) ---- */
   await network(false);
   for (let round = 0; round < 20; round++) {
     const left = await chrome.eval(`(function(){
@@ -262,16 +264,26 @@ try {
   }
   const serverTicks = await api('/api/driver/readiness?date=' + date2, { token: token2 });
   eq('B1: offline, no tick reached the server', (serverTicks.data.items || []).filter((i) => i.state === 'CONFIRMED' && !i.system).length, 0);
+  await chrome.eval(`(function(){
+    var sh = HSFApp.getShift(); sh.truckConfirmed = true;
+    (window.HSF.START_CHECKLIST || []).forEach(function (it) { if (!it.departure) sh.startChecklist[it.id] = true; });
+    HSFApp.saveShift(); location.hash = '#/start'; HSFApp.render(); return 1; })()`);
+  await wait(1200);
   const leave2 = JSON.parse(String(await chrome.eval(`(function(){
-    var b = document.querySelector('[data-act="rdy-leave"]');
-    return JSON.stringify({ exists: !!b, disabled: b ? b.disabled : null }); })()`)));
-  eq('B1: with everything ticked on the phone, LEAVE THE BARN is enabled', leave2.disabled, false);
-  await chrome.eval(`(function(){ var b = document.querySelector('[data-act="rdy-leave"]'); if (b) b.click(); return 1; })()`);
+    var b = document.querySelector('[data-act="start-route-now"]');
+    return JSON.stringify({ exists: !!b, disabled: b ? b.disabled : null, label: b ? b.textContent : '' }); })()`)));
+  eq('B1: with everything ticked on the phone, the departure (START THE ROUTE) is enabled', leave2.disabled, false);
+  const tapAt = Date.now();
+  await chrome.eval(`(function(){ var b = document.querySelector('[data-act="start-route-now"]'); if (b) b.click(); return 1; })()`);
   await wait(2500);
+  const modal2 = String(await chrome.eval(`!document.getElementById('modalBackdrop').hidden ? document.getElementById('modalBody').innerText : ''`));
+  eq('B1: nothing was missing, so nothing was asked', modal2, '');
   const q2 = JSON.parse(String(await chrome.eval(`localStorage.getItem('hsfDepartureQueue_v1') || '[]'`)));
   eq('B1: the ordinary tap is saved on the phone', q2.length, 1);
   const deviceTime2 = q2[0] && q2[0].clientDepartedAt;
   ok('B1:   as an ordinary departure (not a leave-anyway)', q2[0] && q2[0].leavingAnyway === false, q2[0]);
+  ok('B1:   stamped with the phone time of the tap', !!deviceTime2 && Math.abs(Date.parse(deviceTime2) - tapAt) < 5000,
+     { deviceTime2, tapAt: new Date(tapAt).toISOString() });
   await wait(3000);
 
   /* ---- SIGNAL: the ordinary sync, nothing tapped ---- */
@@ -286,6 +298,15 @@ try {
   eq('B1:   and NOT as WITH_OUTSTANDING', rows2.filter((r) => r.action === 'ROUTE_DEPARTED_WITH_OUTSTANDING').length, 0);
   const qAfter2 = JSON.parse(String(await chrome.eval(`localStorage.getItem('hsfDepartureQueue_v1') || '[]'`)));
   eq('B1: the phone queue is empty', qAfter2.length, 0);
+  /* Reconnect twice more, and tap the departure again: still one departure, same time (DP1). */
+  await chrome.eval(`(function(){ window.dispatchEvent(new Event('online')); return Promise.resolve(HSF.shared.sync({ manual: true }))
+    .then(function(){ return HSF.shared.flushBarnOutboxes && HSF.shared.flushBarnOutboxes(); }).then(function(){ return 1; }); })()`);
+  await chrome.eval(`(function(){ location.hash = '#/start'; HSFApp.render(); var b = document.querySelector('[data-act="start-route-now"]'); if (b && !b.disabled) b.click(); return 1; })()`);
+  await wait(3500);
+  const after3 = await api('/api/driver/readiness?date=' + date2, { token: token2 });
+  eq('B1: a replay and a second tap do not move the time', after3.data.departed_at, deviceTime2);
+  const rows3 = await auditFor(route2);
+  eq('B1:   or add a second departure', rows3.filter((r) => /^ROUTE_DEPARTED/.test(r.action) && r.action !== 'ROUTE_DEPARTED_LATE_SYNC').length, 1);
   artifacts.push(await chrome.screenshot('os1-b1-ordinary-offline-departure'));
 } catch (err) {
   failures++;
