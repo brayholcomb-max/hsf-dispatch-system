@@ -27,12 +27,14 @@ import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { emptyDays } from '../fixture-day.mjs';
 import { approveDay, giveTruck } from './_approve-helper.mjs';
+import { stopSeedFromSnapshot, planRouteSync, applyRouteSync } from '../../driver-sync.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
 const BRIDGE = process.env.BRIDGE || 'local-dev-bridge-secret-change-me';
 const DB = (() => { try { return globSync('.wrangler/state/v3/d1/miniflare-D1DatabaseObject/*.sqlite', { exclude: (f) => /metadata/.test(f) })[0] || null; } catch { return null; } })();
-const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB, q], { encoding: 'utf8' }).trim();
+/* A query against a column an older build lacks answers SQL_ERROR, so the assertion fails by name. */
+const sql = (q) => { try { return execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB, q], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return 'SQL_ERROR'; } };
 const lit = (v) => "'" + String(v).replace(/'/g, "''") + "'";
 let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 600) : '')); } else { passes++; console.log('PASS ' + l); } };
@@ -46,6 +48,26 @@ async function req(path, { method, body = null, token = OP } = {}) {
   return { status: r.status, data: d };
 }
 const call = (p, o = {}) => req(p, { method: o.method || (o.body ? 'POST' : 'GET'), body: o.body || null });
+
+/* ======================================================================== */
+console.log('\n== 9 + 11. the phone keeps FILL_SPACE from the packet, and a live mark reaches an installed route ==');
+{
+  const snap = (fill) => ({ name: 'ZZ Fake Fill', address: '1 Zzfake Way', pkg: 'CUSTOM', service: 'STACKED',
+    items: [{ package: 'CUSTOM', quantity: 1, custom_pieces: 275 }], route_version: 1, ...(fill ? { fill_mode: 'FILL_SPACE' } : {}) });
+  const remote = (fill) => ({ route: { route_id: 'rte_zz', route_date: '2199-01-01', version: 1 },
+    stops: [{ stop_id: 'stp_zz', order_id: 'ord_zz', stop_sequence: 1, load_index: 1, amount_due_display: '386.31', snapshot: snap(fill) }] });
+  eq('the packet\'s FILL_SPACE becomes the stop\'s fillMySpace', [stopSeedFromSnapshot(remote(true).stops[0]).fillMySpace,
+    stopSeedFromSnapshot(remote(false).stops[0]).fillMySpace], [true, false]);
+  const makeStop = () => ({ id: 'local_zz', flow: {}, status: 'PENDING' });
+  const inst = applyRouteSync({ stops: [] }, remote(false), planRouteSync({ stops: [] }, remote(false)), makeStop);
+  const local = { sharedRoute: inst.sharedRoute, stops: inst.stops };
+  eq('an unmarked route, same version, is up to date', planRouteSync(local, remote(false)).action, 'UP_TO_DATE');
+  const p = planRouteSync(local, remote(true));
+  eq('marked FILL_SPACE after the phone installed it: an update, same version', [p.action, p.update.length], ['UPDATE_AVAILABLE', 1]);
+  const after = applyRouteSync(local, remote(true), p, makeStop);
+  eq('  applied, the unstarted stop now says fill my space', after.stops[0].fillMySpace, true);
+  eq('  and then it is up to date', planRouteSync({ sharedRoute: after.sharedRoute || local.sharedRoute, stops: after.stops }, remote(true)).action, 'UP_TO_DATE');
+}
 
 if ((await fetch(API + '/api/health').then((r) => r.status).catch(() => 0)) !== 200 || !DB) {
   console.log('\nNOT RUN — no dev server on ' + API);

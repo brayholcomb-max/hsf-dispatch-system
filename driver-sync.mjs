@@ -278,7 +278,7 @@ export function planRouteSync(local, remote) {
     keptBecauseStarted: remove.filter((r) => r.started).map((r) => r.local),
     reason: sameRoute
       ? (Number(localRoute.version) === Number(remote.route.version)
-          ? 'The Operator changed a customer on your route'
+          ? 'The Operator changed which customers are on your route'
           : 'The operator changed your route — version ' + remote.route.version)
       : 'A different route is now assigned to you'
   };
