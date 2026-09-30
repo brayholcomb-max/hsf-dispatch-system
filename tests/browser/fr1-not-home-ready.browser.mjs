@@ -257,8 +257,10 @@ try {
   await sleep(300);
   eq('they scanned it', await tap('[data-act="review-agreed"][data-v="scanned"]'), 'OK');
   await sleep(300);
-  eq('continue', await tap('[data-act="step-next"]'), 'OK');
+  /* DP1: a whole review answer moves the step on by itself; CONTINUE only if it did not. */
+  if ((await stopFor(A)).step === 'review') await tap('[data-act="step-next"]');
   await sleep(300);
+  eq('the review answer moves him on to pulling away', (await stopFor(A)).step, 'pullaway');
   eq('pull away', await tap('[data-act="flow-pulledaway"]'), 'OK');
   await sleep(500);
   const fin = await tap('[data-act="finish-stop"]');

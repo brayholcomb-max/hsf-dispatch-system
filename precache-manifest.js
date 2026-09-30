@@ -27,8 +27,11 @@
    v45: P2R - truck-full report saved on the phone, promise-based call rule,
    proposed corrections, ROUTE UPDATE WAITING FOR CONNECTION.
    v50: 4.18.0 - FILL MY SPACE: the target is the customer's space, the count is a
-   planning estimate, SPACE FULL sets the actual count. */
-self.HSF_CACHE = 'hsf-driver-v50';
+   planning estimate, SPACE FULL sets the actual count.
+   v52: 4.20.0 - DP1: GO records the departure; one start checklist (the server's
+   departure list); the return list is the one closeout; fewer taps per stop;
+   the unpaired name list backs off with no signal. (v51/4.19.0 is reserved.) */
+self.HSF_CACHE = 'hsf-driver-v52';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

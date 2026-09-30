@@ -196,6 +196,9 @@ console.log('\n== the wizard step and branch survive a crash ==');
 world = reborn;
 /* Driven through the app's own actions, not by poking the object. */
 click(world, { 'data-act': 'flow-park', 'data-id': stopId });
+/* DP1: the card screen asks the question itself, once enough wood is settled. This hand-made stop
+   has no confirmed load behind it, so the driver says so first, as he would at the door. */
+click(world, { 'data-act': 'flow-check', 'data-id': stopId, 'data-key': 'enoughWood' });
 click(world, { 'data-act': 'flow-present', 'data-id': stopId, 'data-v': 'yes' });
 
 reborn = boot(store);

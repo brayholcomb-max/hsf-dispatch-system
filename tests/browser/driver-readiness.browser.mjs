@@ -141,11 +141,17 @@ try {
       offlineTruth: !!document.querySelector('[data-system-item="OFFLINE"]'),
       routeTruth: (function(){ var e = document.querySelector('[data-system-item="ROUTE"]');
         return e ? e.innerText : ''; })(),
-      strapStillHuman: !!document.querySelector('[data-act="toggle-start"][data-key="strap"]')
+      /* DP1: the departure items are asked ON the start screen, once, as the server's list. */
+      strapStillHuman: !!document.querySelector('[data-act="rdy-toggle"][data-key="STRAPS"]'),
+      departureRows: document.querySelectorAll('[data-act="rdy-toggle"]').length,
+      duplicateAsks: document.querySelectorAll('[data-act="toggle-start"][data-key="tank"],' +
+        '[data-act="toggle-start"][data-key="strap"],[data-act="toggle-start"][data-key="shirt"],' +
+        '[data-act="toggle-start"][data-key="meter"],[data-act="toggle-start"][data-key="barrow"]').length
     });
   })()`));
-  ok('START SHIFT offers the departure checklist', entry.cardPresent, entry);
-  ok('  with a real control, not just words', entry.button, entry);
+  ok('START SHIFT asks the departure checklist itself (DP1)', entry.departureRows >= 9, entry);
+  eq('  and does not ask the same things a second time from the SOP list', entry.duplicateAsks, 0);
+  ok('  the full list, with PROBLEM, is still one tap away', entry.button, entry);
   eq('FR1: no box asks the driver to vouch for offline photos or QR codes', entry.photoTicks, 0);
   ok('  the phone shows its own OFFLINE READY truth instead', entry.offlineTruth, entry);
   ok('  and ROUTE DOWNLOADED, checked by HSF', /ROUTE DOWNLOADED/.test(entry.routeTruth), entry);
@@ -188,8 +194,8 @@ try {
   ok('  and a PROBLEM control per item', list.problemButtons >= 10, list);
   ok('  each item saying why it matters', list.hasWhy, list);
   ok('  HSF property marked as HSF\'s', list.hsfProperty && list.shirt, list);
-  ok('  LEAVE THE BARN is present', list.leaveButton, list);
-  eq('  and DISABLED — it fails closed', list.leaveDisabled, true);
+  /* DP1: LEAVE THE BARN is gone. GO (START THE ROUTE on a one-load day) records the departure. */
+  eq('  the checklist has no departure button of its own (DP1)', list.leaveButton, false);
   ok('  the screen says it is not ready', list.saysNotReady, list);
   ok('  and names an item rather than saying "complete the checklist"',
     list.namesMissing, list);
@@ -253,16 +259,22 @@ try {
   ok('confirming every required item through the UI makes the day ready',
     serverReady.data.ready === true, serverReady.data.missing);
   ok('  the screen says so', ready.saysReady, ready);
-  ok('  and LEAVE THE BARN becomes tappable', ready.leaveEnabled, ready);
-  eq('  labelled as the thing it does', ready.label, 'LEAVE THE BARN');
   artifacts.push(await chrome.screenshot('gate5-departure-ready'));
 
+  /* THE ONE DEPARTURE (DP1): on a one-load day START THE ROUTE is the truck leaving. */
   await chrome.eval(`(function(){
-    document.querySelector('[data-act="rdy-leave"]').click(); return 1; })()`);
-  await wait(3000);
+    var sh = HSFApp.getShift(); sh.truckConfirmed = true;
+    (window.HSF.START_CHECKLIST || []).forEach(function (it) { if (!it.departure) sh.startChecklist[it.id] = true; });
+    HSFApp.saveShift(); location.hash = '#/start'; HSFApp.render(); return 1; })()`);
+  await wait(1500);
+  const go = await chrome.eval(`(function(){
+    var b = document.querySelector('[data-act="start-route-now"]');
+    if (!b) return 'missing'; if (b.disabled) return 'disabled: ' + b.textContent; b.click(); return 'clicked'; })()`);
+  eq('START THE ROUTE is the departure, and it is tappable once the list is answered', go, 'clicked');
+  await wait(3500);
 
   const departed = await api('/api/driver/readiness?date=' + date, { token: driverToken });
-  ok('tapping LEAVE THE BARN records the departure on the server',
+  ok('that one tap records the departure on the server',
     departed.data.departed === true, departed.data);
   ok('  with a time', !!departed.data.departed_at, departed.data.departed_at);
 
@@ -275,7 +287,8 @@ try {
   const closeout = JSON.parse(await chrome.eval(`(function(){
     var text = document.getElementById('main').innerText;
     return JSON.stringify({
-      card: /HSF property and money/i.test(text),
+      /* DP1: the return list is the one closeout, named on the FINISH card. */
+      card: /Still to hand over/i.test(text),
       button: !!document.querySelector('[data-act="goto-return"]')
     });
   })()`));
