@@ -47,7 +47,8 @@ import { trucksByDriver, planningCapacityOf } from './trucks.mjs';
 
 /** Human words for a package when the order has no itemised summary. */
 function packageWords(pkg, snapshot) {
-  const fromItems = snapshot && snapshot.items ? itemsSummary(snapshot.items) : null;
+  const fromItems = snapshot && snapshot.items
+    ? itemsSummary(snapshot.items, { fillMySpace: snapshot.fill_mode === 'FILL_SPACE' }) : null;
   if (fromItems) return fromItems;
   if (snapshot && snapshot.items_summary) return String(snapshot.items_summary);
   const p = String(pkg || '').toUpperCase();

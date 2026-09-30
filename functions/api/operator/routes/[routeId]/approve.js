@@ -89,7 +89,7 @@ const disabledLegacyApprove = handler(async (context) => {
             o.customer_name, o.title, o.phone, o.address, o.package, o.service,
             o.amount_due_cents, o.amount_override_cents, o.amount_override_reason,
             o.custom_pieces, o.expected_home, o.review_status,
-            o.placement_access, o.time_window, o.time_commitment, o.notes
+            o.placement_access, o.time_window, o.time_commitment, o.notes, o.fill_mode
        FROM route_stops s JOIN orders o ON o.id = s.order_id
       WHERE s.route_id = ? ORDER BY s.stop_sequence`
   ).bind(routeId).all();
@@ -131,7 +131,7 @@ const disabledLegacyApprove = handler(async (context) => {
       package: s.package, service: s.service, amount_due_cents: s.amount_due_cents,
       expected_home: s.expected_home, review_status: s.review_status,
       placement_access: s.placement_access, time_window: s.time_window,
-      time_commitment: s.time_commitment, notes: s.notes
+      time_commitment: s.time_commitment, notes: s.notes, fill_mode: s.fill_mode
     }, itemsByOrder.get(s.order_id) || null);
     snapshot.route_version = nextVersion;
     snapshot.stop_sequence = seq;

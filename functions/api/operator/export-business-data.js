@@ -174,7 +174,7 @@ const FILES = {
                  o.custom_pieces, o.amount_due_cents, o.quoted_amount_cents, o.order_status,
                  o.requested_date, o.planned_date, o.time_window, o.time_commitment,
                  o.placement_access, o.notes, o.payment_preference,
-                 o.archived_at, o.archive_reason, o.created_at
+                 o.archived_at, o.archive_reason, o.created_at, o.fill_mode
             FROM orders o ORDER BY o.created_at`,
     columns: [
       { header: 'order_id', get: (r) => r.id },
@@ -185,6 +185,8 @@ const FILES = {
       { header: 'package', get: (r) => r.package },
       { header: 'stacked_or_dumped', get: (r) => r.service },
       { header: 'custom_pieces', get: (r) => r.custom_pieces },
+      /* FILL_SPACE (0082): custom_pieces is then a planning estimate, not the quantity ordered. */
+      { header: 'fill_mode', get: (r) => r.fill_mode || '' },
       { header: 'amount_due', get: (r) => money(r.amount_due_cents) },
       { header: 'price_customer_was_quoted', get: (r) => money(r.quoted_amount_cents) },
       { header: 'status', get: (r) => r.order_status },
@@ -202,7 +204,8 @@ const FILES = {
   },
   'order_items.csv': {
     what: 'The package lines on each order. A mixed order has more than one row.',
-    sql: `SELECT i.id, i.order_id, o.customer_name, i.package, i.quantity, i.custom_pieces, i.seq
+    sql: `SELECT i.id, i.order_id, o.customer_name, i.package, i.quantity, i.custom_pieces, i.seq,
+                 CASE WHEN i.package = 'CUSTOM' THEN o.fill_mode END AS fill_mode
             FROM order_items i LEFT JOIN orders o ON o.id = i.order_id ORDER BY i.order_id, i.seq`,
     columns: [
       { header: 'order_id', get: (r) => r.order_id },
@@ -210,6 +213,7 @@ const FILES = {
       { header: 'package', get: (r) => r.package },
       { header: 'quantity', get: (r) => r.quantity },
       { header: 'custom_pieces', get: (r) => r.custom_pieces },
+      { header: 'fill_mode', get: (r) => r.fill_mode || '' },
       { header: 'line_number', get: (r) => r.seq }
     ]
   },

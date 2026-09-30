@@ -14,6 +14,8 @@
  *   can carry; "220 pieces" is.
  */
 
+import { isFillMySpace } from './order-items.mjs';
+
 /* How many pieces this delivery is, from the item lines that are the authority
    for everything else HSF says about an order. Unknown stays null: a piece
    count nobody can derive is not printed as a zero. */
@@ -58,6 +60,10 @@ function packageCounts(standards) {
 export function physicalWords(order, standards, packageLabel) {
   const pieces = piecesFor(order, standards);
   const label = String(packageLabel || '').trim();
+  /* FILL MY SPACE (0082): the CUSTOM count is a planning estimate, never the quantity. */
+  if (isFillMySpace(order, order && order.items)) {
+    return label || ('Fill my space' + (pieces !== null ? ' · planning estimate ~' + pieces + ' pieces' : ''));
+  }
   const isCustomOnly = /^\d+×?\s*Custom/i.test(label) ||
     String((order && order.package) || '').toUpperCase() === 'CUSTOM';
   if (pieces === null) return label || null;

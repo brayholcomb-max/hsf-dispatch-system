@@ -239,6 +239,13 @@ function mapRow(values) {
          a Junior loses two Freshmen and $78 with them. The canonical order
          model has carried `order_items` all along; intake simply never used it. */
       out.items = parsed;
+      /* FILL MY SPACE (0082): the website's "Just fill my space" line is written "Custom — Fill
+         the space shown on arrival". That wording is the customer's request — fill the space — and
+         it becomes the order's marker, so a planning estimate entered later never reads as the
+         quantity ordered. Only the custom segment's own words count. */
+      const customSeg = String(out.package).split('|').find((seg) => /\bcustom\b/i.test(seg)) || '';
+      out.fill_mode = parsed.some((i) => i.package === 'CUSTOM') &&
+        /\bfill\s+(?:the|my)\s+space\b/i.test(customSeg) ? 'FILL_SPACE' : null;
       out.package = parsed[0].package;
       if (parsed.length > 1 || parsed[0].quantity > 1) {
         out.line_items_summary = parsed.map((i) => i.quantity + 'x ' + i.package).join(', ');
@@ -395,6 +402,7 @@ export const onRequestPost = handler(async (context) => {
     let itemPricing = null;
     let priceMismatch = null;
     let itemsProblem = null;
+    const fillLine = mapped.fill_mode === 'FILL_SPACE';
     if (Array.isArray(mapped.items) && mapped.items.length) {
       try {
         const std = await getActiveStandards(db);
@@ -440,6 +448,7 @@ export const onRequestPost = handler(async (context) => {
     delete payload.source_discount_cents;
     delete payload.source_total_cents;
     delete payload.line_items_summary;
+    delete payload.fill_mode;
 
     let verdict;
     try {
@@ -447,13 +456,17 @@ export const onRequestPost = handler(async (context) => {
         async ({ orderId, decision }) => {
           if (!orderId || !normalizedItems || !itemPricing) return [];
 
+          /* FILL MY SPACE travels with the lines it describes, and only when they are written. */
+          const fillStmt = fillLine
+            ? [db.prepare(`UPDATE orders SET fill_mode = 'FILL_SPACE' WHERE id = ?`).bind(orderId)] : [];
+
           /* A NEW order gets its lines written outright. */
           if (decision === 'NEW') {
             const built = writeItemStatements(db, {
               orderId, items: normalizedItems, actorId: 'intake-bridge',
               standardsRev: itemPricing.standards_rev
             });
-            return [...built.statements, amountStatement(db, orderId, itemPricing.amount_due_cents)];
+            return [...built.statements, amountStatement(db, orderId, itemPricing.amount_due_cents), ...fillStmt];
           }
 
           /* A DUPLICATE fills the lines in only when there are none.
@@ -474,7 +487,7 @@ export const onRequestPost = handler(async (context) => {
             orderId, items: normalizedItems, actorId: 'intake-bridge',
             standardsRev: itemPricing.standards_rev
           });
-          return [...built.statements, amountStatement(db, orderId, itemPricing.amount_due_cents)];
+          return [...built.statements, amountStatement(db, orderId, itemPricing.amount_due_cents), ...fillStmt];
         });
     } catch (e) {
       /* Store the row even when canonicalization fails, so nothing is lost and

@@ -20,7 +20,7 @@ import { effectiveWindow } from '../effective-window.mjs';
 import { PHYSICAL_PACKAGE_JE } from '../capacity-model.mjs';
 import { piecesFor, physicalWords } from '../physical-load.mjs';
 import { commitmentInterval } from '../commitments.mjs';
-import { itemsSummary } from '../order-items.mjs';
+import { itemsSummary, isFillMySpace } from '../order-items.mjs';
 import { deferPenalty, OBJECTIVE } from '../priority.mjs';
 import { solve, repairFinalLoads } from './vendor/optimizer/solve.ts';
 import { evaluate } from './vendor/optimizer/evaluate.ts';
@@ -430,7 +430,7 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
          driver's phone cannot describe the same delivery differently. An order
          with no item rows is legacy data and falls back to its package name. */
       packageLabel: (Array.isArray(o.items) && o.items.length
-        ? itemsSummary(o.items)
+        ? itemsSummary(o.items, { fillMySpace: isFillMySpace(o, o.items) })
         : pkg[0] + pkg.slice(1).toLowerCase()) + (svc === 'DUMPED' ? ' (dumped)' : ''),
       /* THE PHYSICAL TRUTH, BESIDE THE ENGINE'S (5.0H.80). Junior-equivalents
          are what the pagett needs; pieces of wood are what the person loading
@@ -438,7 +438,7 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
       pieces: piecesFor(o, standards),
       physicalLabel: physicalWords(o, standards,
         (Array.isArray(o.items) && o.items.length
-          ? itemsSummary(o.items)
+          ? itemsSummary(o.items, { fillMySpace: isFillMySpace(o, o.items) })
           : pkg[0] + pkg.slice(1).toLowerCase()) + (svc === 'DUMPED' ? ' (dumped)' : ''))
     };
   });

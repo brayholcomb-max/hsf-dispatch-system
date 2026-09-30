@@ -11,7 +11,7 @@ import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { businessLocalTime } from '../../_lib/acknowledgment.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { normalizeItems, writeItemStatements, amountStatement, priceItems,
-         itemsSummary, canonicalPricing, readItems, itemsFingerprint } from '../../_lib/order-items.mjs';
+         itemsSummary, canonicalPricing, readItems, itemsFingerprint, isFillMySpace } from '../../_lib/order-items.mjs';
 import { operatorGuard, OPERATOR_ACTOR } from '../../_lib/auth.mjs';
 import { importRawOrder, validateOrderPayload, windowVerdictFor } from '../../_lib/orders.mjs';
 import { raise, raiseStatement } from '../../_lib/obligations.mjs';
@@ -236,6 +236,11 @@ export const onRequestPost = handler(async (context) => {
         const built = writeItemStatements(db, { orderId, items: normalized,
           actorId: (actor && actor.identity) || 'operator', standardsRev: std.rev });
         extra.push(...built.statements, amountStatement(db, orderId, priced.amount_due_cents));
+        /* FILL MY SPACE on a phone order (0082), only onto a CUSTOM line. */
+        if (String(body.fill_mode || '').toUpperCase() === 'FILL_SPACE' &&
+            normalized.some((i) => i.package === 'CUSTOM')) {
+          extra.push(db.prepare(`UPDATE orders SET fill_mode = 'FILL_SPACE' WHERE id = ?`).bind(orderId));
+        }
       }
 
       /* THE REPLAY CONFLICT, IN THE SAME TRANSACTION (finding 10).
@@ -424,7 +429,7 @@ export const onRequestGet = handler(async (context) => {
   }
   for (const o of results) {
     o.items = itemsByOrder.get(o.id) || null;
-    o.items_summary = o.items ? itemsSummary(o.items) : null;
+    o.items_summary = o.items ? itemsSummary(o.items, { fillMySpace: isFillMySpace(o, o.items) }) : null;
   }
 
   /* ACKNOWLEDGMENT EVIDENCE, IN ONE QUERY.

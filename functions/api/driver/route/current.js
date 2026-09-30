@@ -33,6 +33,7 @@ import { commitmentInterval } from '../../../_lib/commitments.mjs';
 import { defaultAssumptions, serviceMinutesForItems } from '../../../_lib/optimizer/adapter.mjs';
 import { getActiveStandards } from '../../../_lib/standards.mjs';
 import { customerAmountFor } from '../../../_lib/price-truth.mjs';
+import { isFillMySpace } from '../../../_lib/order-items.mjs';
 
 const newDownloadId = () => newId('dl');
 
@@ -106,7 +107,7 @@ export const onRequestGet = handler(async (context) => {
             s.load_index, s.load_je, s.finalized_amount_cents,
             s.planned_arrival_min, s.planned_departure_min,
             o.amount_due_cents, o.amount_override_cents, o.distance_state, o.distance_fee_cents,
-            o.pricing_treatment, o.service_recovery_id,
+            o.pricing_treatment, o.service_recovery_id, o.fill_mode,
             a.items_json      AS amend_items,
             a.items_summary   AS amend_summary,
             a.amount_due_cents AS amend_amount,
@@ -324,6 +325,13 @@ export const onRequestGet = handler(async (context) => {
         if (s.finalized_amount_cents !== null && s.finalized_amount_cents !== undefined) {
           snap.amount_due_cents = Number(s.finalized_amount_cents);
         }
+
+        /* FILL MY SPACE, READ LIVE (0082). Not planning content — it moves no load, time or
+           price — so it is not frozen into the approval: an owner who marks an order on an
+           already-approved day must reach the driver on the next sync, not after a re-approval.
+           Applies only to an order that still has a CUSTOM line. */
+        snap.fill_mode = isFillMySpace({ fill_mode: s.fill_mode, package: snap.pkg },
+          Array.isArray(snap.items) ? snap.items : null) ? 'FILL_SPACE' : null;
 
         const base = {
           stop_id: s.id,
