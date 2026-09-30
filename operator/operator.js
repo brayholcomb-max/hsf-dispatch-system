@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.100';
+  var OPERATOR_BUILD = 'Operator 5.0H.103';
 
   var state = {
     screen: 'today',
@@ -193,12 +193,17 @@
     var headers = { 'Authorization': 'Bearer ' + state.token };
     if (options.body) headers['Content-Type'] = 'application/json';
     warnIfDriverServiceWorker();
+    var isWrite = !!options.method && options.method !== 'GET' && !/^\/operator\/(enroll|device-request|push-subscription)/.test(path);
     return fetch('/api' + path, {
       method: options.method || 'GET',
       headers: headers,
       cache: 'no-store',
       body: options.body ? JSON.stringify(options.body) : undefined
     }).then(function (res) {
+      /* EVERY ANSWERED WRITE MAKES TODAY OLD (DP1). Counted here, where every write passes, so no
+         sheet has to remember to say so; TODAY re-reads itself when the sheet it came from closes.
+         A refused write may still have changed nothing — re-reading is cheap and never wrong. */
+      if (isWrite) noteWrite();
       /* NOT EVERY ANSWER IS DATA (5.0H.80H, the Saturday-morning hotfix).
 
          This called res.json() on whatever came back and turned any failure
@@ -700,6 +705,42 @@
 
   /* ---------- screens ---------- */
 
+  /* TODAY KEEPS ITSELF CURRENT AFTER A CHANGE (DP1).
+   *
+   * The defect: a staffing answer, an order edit, cash counted in, hours entered — each saved, each
+   * sheet closed, and TODAY went on saying what it said before ("NEED 1 DRIVER · ASK LUKE") until
+   * somebody thought to tap the Today tab. Nothing polled and nothing re-read.
+   *
+   * The rule is deterministic, not a timer: every write that reaches the server bumps a counter
+   * (api() above). TODAY remembers which counter its answer reflects. When a write lands while
+   * TODAY is the screen and nothing is open over it, or when the sheet or panel that was open
+   * closes, TODAY re-reads — quietly: what is on the screen stays until the new answer is there,
+   * then it is replaced. Nothing is cached, so there is nothing to invalidate; the server's answer
+   * is always the one shown. */
+  var writeGen = 0, todayLoadedGen = -1, todayAskedGen = -1, todaySeq = 0;
+  function overlayOpen() {
+    return !!document.querySelector('body > .sheet-backdrop, body > .float-panel');
+  }
+  function todayIsStale() {
+    /* A read already on its way for this change counts: one change, one re-read. */
+    return state.screen === 'today' && !!state.token && !state.locked && Math.max(todayLoadedGen, todayAskedGen) < writeGen;
+  }
+  function maybeRefreshToday() {
+    if (!todayIsStale() || overlayOpen()) return false;
+    state.todayAutoRefreshes = (state.todayAutoRefreshes || 0) + 1;
+    renderToday({ quiet: true });
+    return true;
+  }
+  function noteWrite() {
+    writeGen += 1;
+    state.todayPendingTries = 0;
+    /* After the caller's own .then has run: a handler that repaints TODAY itself is not asked twice. */
+    setTimeout(maybeRefreshToday, 60);
+  }
+  window.__hsfTodayFreshness = function () {
+    return { write_gen: writeGen, today_gen: todayLoadedGen, refreshes: state.todayAutoRefreshes || 0 };
+  };
+
   function render() {
     /* The day view is reached FROM Today, so while it is open Today stays lit.
        A tab bar with nothing lit reads as "you are lost". */
@@ -800,7 +841,10 @@
     if (state.locked) return;
     var t = e.target.closest('[data-screen]');
     if (!t) return;
-    state.screen = t.getAttribute('data-screen');
+    var next = t.getAttribute('data-screen');
+    /* MONEY FROM TODAY OPENS ON THE DAY TODAY IS CLOSING (DP1). */
+    if (next === 'money' && state.screen !== 'money') state.moneyDate = state.screen === 'today' ? closingDayFromToday() : null;
+    state.screen = next;
     render();
   });
 
@@ -1271,6 +1315,7 @@
           (a.id ? ' data-id="' + esc(a.id) + '"' : '') +
           (a.mtype ? ' data-mtype="' + esc(a.mtype) + '"' : '') +
           (a.date ? ' data-date="' + esc(a.date) + '"' : '') +
+          (a.driver ? ' data-driver="' + esc(a.driver) + '"' : '') +
           (a.act === 'stage-go' ? ' data-stage="' + esc(c.stage) + '"' : '') +
         '>' + esc(a.label) + '</button>'
       : '';
@@ -1756,9 +1801,15 @@
     });
   }
 
-  function renderToday() {
+  function renderToday(opts) {
     var today = HSFBusinessDate.today();
-    el('main').innerHTML =
+    /* QUIET (DP1): the screen already shows TODAY, so it stays until the new answer replaces it —
+       no "Loading…" flash, no jump. Only the newest read may paint. */
+    var quiet = !!(opts && opts.quiet && el('cycleBody') && el('needsBody'));
+    var seq = ++todaySeq;
+    var gen = writeGen;
+    todayAskedGen = gen;
+    if (!quiet) el('main').innerHTML =
       (state.online ? '' :
         '<section class="card"><p class="note-inline"><strong>OFFLINE — WHAT YOU ARE ' +
         'LOOKING AT MAY BE OUT OF DATE.</strong> This is the last thing that loaded. ' +
@@ -1779,6 +1830,8 @@
       '<div id="activityBody"></div>';
 
     api('/operator/today?date=' + today).then(function (d) {
+      if (seq !== todaySeq || state.screen !== 'today' || !el('cycleBody')) return;
+      todayLoadedGen = Math.max(todayLoadedGen, gen);
       state.todayData = d;
       /* FOLDED UNDER THE DAY CARD (OS1-C): the server tagged them; they are drawn inside the card,
          not in the list, and the badge already counts them once. */
@@ -1921,6 +1974,17 @@
          morning, and nothing anywhere defined what the number was allowed to
          include. What needs a person now is a judgement, and judgements belong
          in one place. `n` above still decides the LAYOUT of the cards. */
+      /* STAFFING BEING WORKED OUT AGAIN (DP1): the answer is computed after the change that caused it,
+         in the background, in about a second. Asked again shortly, a bounded number of times per
+         change, so the card that says "updating" is replaced by the answer without a tap. */
+      if (dayCard && dayCard.staffing_pending && (state.todayPendingTries || 0) < 4) {
+        state.todayPendingTries = (state.todayPendingTries || 0) + 1;
+        setTimeout(function () {
+          if (state.screen === 'today' && !overlayOpen() && seq === todaySeq) renderToday({ quiet: true, followUp: true });
+        }, 2500);
+      } else if (!(dayCard && dayCard.staffing_pending)) {
+        state.todayPendingTries = 0;
+      }
       var badge = el('todayBadge');
       /* NO FALLBACK (5.0H.58, Phase 4). This used to fall back to `n`, the
          number of cards on screen, whenever the server did not send a count —
@@ -1930,6 +1994,10 @@
       var count = (d.action_count === undefined || d.action_count === null) ? 0 : d.action_count;
       if (badge) { if (count) { badge.textContent = count; badge.hidden = false; } else { badge.hidden = true; } }
     }).catch(function (err) {
+      /* A quiet re-read that failed leaves the last answer standing, and says nothing over it; the
+         next close or change asks again. */
+      if (seq === todaySeq) todayAskedGen = todayLoadedGen;
+      if (seq !== todaySeq || quiet || !el('needsBody')) return;
       el('needsBody').innerHTML = '<section class="card"><p class="err">' + esc(err.message) + '</p></section>';
     });
   }
@@ -2122,6 +2190,12 @@
           '<button type="button" class="btn btn--primary" data-act="go-routes"' +
             (nx.delivery_date ? ' data-date="' + esc(nx.delivery_date) + '"' : '') + '>' +
             'PLAN TOMORROW</button>' +
+        '</div>';
+    } else if (nx.type === 'PAY_HOURS_NEEDED' && nx.hours_driver_id && nx.work_date) {
+      /* ONE DRIVER, ONE DAY: the hours sheet itself, not a list to go and find (DP1). */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="dm-hours" data-driver="' +
+            esc(nx.hours_driver_id) + '" data-date="' + esc(nx.work_date) + '">ENTER HOURS</button>' +
         '</div>';
     } else if (nx.type === 'CHECK_TEXTS') {
       actions = nx.checked_today ? '<p class="sub">Done for today.</p>'
@@ -7707,7 +7781,7 @@
     /* THE DAY'S MONEY (MB1). Depositing is one tap on what is actually in the house; a second
        tap moves nothing, and says so rather than pretending it worked. */
     if (act === 'dm-deposit') {
-      var dmDate = (state.dayMoney && state.dayMoney.date) || state.routeDate;
+      var dmDate = (state.dayMoney && state.dayMoney.date) || moneyDate();
       return api('/operator/day-money', { method: 'POST', body: { date: dmDate, action: 'deposit' } })
         .then(function (r) {
           var d = r || {};
@@ -7785,7 +7859,10 @@
         openMessageSheet(todo[0]);
       }).catch(function (err) { toast('Failed: ' + err.message); });
     }
-    if (act === 'go-money') { state.screen = 'money'; render(); return; }
+    if (act === 'go-money') {
+      if (state.screen !== 'money') state.moneyDate = state.screen === 'today' ? closingDayFromToday() : null;
+      state.screen = 'money'; render(); return;
+    }
     if (act === 'go-today') { state.screen = 'today'; render(); return; }
     if (act === 'msg-handled') return openAlreadyHandledSheet(id, t.getAttribute('data-mtype'));
 
@@ -8586,14 +8663,41 @@
         'that on its own.</p>' });
   }
 
+  /* I HAVE IT IS THE RECEIPT (DP1). One tap moves the cash to the house AND counts the payment in at
+     the amount the driver reported; there is no second, typed confirmation of the same money. When
+     the driver reported no figure, the one thing HSF cannot know is asked, with what the customer
+     owed filled in. A different amount than reported is still one typed confirmation on
+     MONEY → Needs attention, as before. */
+  function cashReceivedDone(r) {
+    var d = r || {};
+    toast(d.already ? 'Already recorded. Nothing changed.'
+      : ((d.amount_display ? '$' + d.amount_display + ' ' : '') +
+        (d.payment_verified ? 'counted in.' : 'recorded as received.')));
+    loadBackOffice();
+    if (el('dmBody')) loadDayMoney(moneyDate());
+    if (el('truthBody')) loadMoneyTruth();
+  }
   function confirmCashReceived(custodyId) {
-    api('/operator/back-office', { method: 'POST', body: {
-      custody: { settle: custodyId, to: 'OWNER' } } }).then(function (r) {
-      toast((r && r.amount_display)
-        ? '$' + r.amount_display + ' recorded as received.'
-        : 'Recorded as received.');
-      loadBackOffice();
-    }).catch(function () { toast('That did not save.'); });
+    return api('/operator/back-office', { method: 'POST', body: {
+      custody: { settle: custodyId, to: 'OWNER' } } }).then(cashReceivedDone).catch(function (e) {
+      var err = e && e.payload && e.payload.error;
+      if (!err || err.code !== 'AMOUNT_NEEDED') { toast('That did not save.'); return; }
+      var owed = err.expected_cents;
+      openSheet({
+        title: 'How much did you get?',
+        subtitle: 'The driver did not say how much he collected. This is what the customer owed.',
+        okLabel: 'I HAVE THIS MUCH',
+        focus: '#cashAmt',
+        body: fieldHtml('cashAmt', 'Cash in your hand ($)',
+          owed ? (Number(owed) / 100).toFixed(2) : '', { inputmode: 'decimal' }),
+        onSave: function () {
+          var raw = String(val('cashAmt') || '').replace(/[$,\s]/g, '');
+          if (!/^\d+(\.\d{1,2})?$/.test(raw) || !(Number(raw) > 0)) return Promise.reject(new Error('Type the amount, like 295 or 200.50.'));
+          return api('/operator/back-office', { method: 'POST', body: {
+            custody: { settle: custodyId, to: 'OWNER', amount: raw } } }).then(cashReceivedDone);
+        }
+      });
+    });
   }
 
   /* ---- THE BACK OFFICE, ON THE MONEY SCREEN (5.0H.72) --------------------
@@ -8742,6 +8846,17 @@
      whole: scheduled, assigned, delivered, revenue at risk and why, revenue
      after estimated wages, and what the day can carry — for the day the
      Operator was planning. */
+  /* WHICH DAY MONEY IS ABOUT (DP1). Coming from TODAY, it is the day TODAY is closing — the Money
+     screen used to open on the next Saturday (the planning date) while Bray was closing Wednesday.
+     Coming from a day's own screen, it is that day, as before. The planning date is never moved. */
+  var MONEY_STAGES = { ROUTES_COMPLETE: 1, MONEY_BACK: 1, DRIVERS_PAID: 1, DAY_CLOSED: 1 };
+  function closingDayFromToday() {
+    var c = state.todayData && state.todayData.saturday && state.todayData.saturday.cycle;
+    if (!c || c.terminal || !c.date || !MONEY_STAGES[c.stage]) return null;
+    return c.date <= HSFBusinessDate.today() ? c.date : null;
+  }
+  function moneyDate() { return state.moneyDate || state.routeDate; }
+
   function loadDayEconomics() {
     var body = el('dayMoneyBody');
     if (!body) return;
@@ -8751,17 +8866,17 @@
        day-before response could land after the Operator changed Saturday and
        repaint one day's figures beside another day's cards. The date the
        request was made for is captured and checked before anything is drawn. */
-    var forDate = state.routeDate;
+    var forDate = moneyDate();
     api('/operator/day-economics?date=' + encodeURIComponent(forDate))
       .then(function (d) {
-        if (state.routeDate !== forDate) return;
+        if (moneyDate() !== forDate) return;
         stampDate('#dayMoneyCard', forDate);
         var h = el('dayMoneyH');
         if (h) h.textContent = 'Money for ' + satDateWords(forDate);
         body.innerHTML = dayEconomicsHtml(d);
       })
       .catch(function (err) {
-        if (state.routeDate !== forDate) return;
+        if (moneyDate() !== forDate) return;
         body.innerHTML = '<p class="empty">Could not load this day\u2019s money. ' +
           esc((err && err.message) || '') + '</p>';
       });
@@ -8865,11 +8980,11 @@
       /* THE DAY'S MONEY, IN THE ORDER THE OWNER ASKS IT (MB1): is it all accounted for, what is
          still out, what is in the house, what does HSF owe each driver, what is unknown. */
       '<section class="card" id="dmCard"><h2 id="dmH">Money for ' +
-        esc(satDateWords(state.routeDate)) + '</h2>' +
+        esc(satDateWords(moneyDate())) + '</h2>' +
         '<div id="dmBody"><p class="empty">Loading\u2026</p></div></section>' +
       '<div id="revBody"></div>' +
       '<section class="card" id="dayMoneyCard"><h2 id="dayMoneyH">Money for ' +
-        esc(satDateWords(state.routeDate)) + '</h2>' +
+        esc(satDateWords(moneyDate())) + '</h2>' +
         '<div id="dayMoneyBody"><p class="empty">Loading\u2026</p></div></section>' +
       '<h2 class="h">Per driver</h2>' +
       '<div id="driverMoneyBody"><p class="empty">Loading…</p></div>' +
@@ -8893,9 +9008,9 @@
     state.moneyTotals = null; state.moneyOpen = null; state.moneyOwedDisplay = null;
     state.moneyStates = null;
     loadRevenue();
-    loadDayMoney(state.routeDate);
+    loadDayMoney(moneyDate());
     loadDayEconomics();
-    loadMoney(state.routeDate);
+    loadMoney(moneyDate());
     loadExpenses();
     loadBackOffice();
     loadMoneyTruth();
@@ -8956,20 +9071,27 @@
       (pays.length
         ? '<h3 class="h">Payments to verify</h3>' + pays.map(function (p) {
             var oid = esc(p.order_id);
+            /* STARTS FROM WHAT THE DRIVER REPORTED (DP1): the amount and the method he said, so a
+               payment that arrived as reported is one SAVE. A different amount is typed over it. */
+            var rm = String(p.reported_method || p.payment_method || '').toUpperCase();
+            var rc = p.reported_cents === null || p.reported_cents === undefined ? null : Number(p.reported_cents);
+            var src = { CHECK: 'CHECK_DEPOSITED', VENMO: 'VENMO_ACCOUNT', ZELLE: 'ZELLE_ACCOUNT' }[rm] || 'CASH_COUNTED';
+            var opt = function (v, label, pick) { return '<option value="' + v + '"' + (v === pick ? ' selected' : '') + '>' + label + '</option>'; };
             return '<div class="rowcard" data-truth-pay="' + oid + '">' +
               '<p class="rowcard-title">' + esc(p.customer_name || 'Customer') + ' · ' + esc(p.occurred_date) + '</p>' +
               '<p class="sub">Charged ' + esc(truthDollars(p.amount_cents)) + ' · received ' +
                 esc(truthDollars(p.received_cents)) + ' · ' + esc(words[p.status] || p.status) + '</p>' +
-              '<label class="field"><span>Amount actually received ($)</span>' +
-                '<input type="text" inputmode="decimal" class="tv-paid" autocomplete="off"></label>' +
+              '<label class="field"><span>Amount actually received ($)' +
+                (rc !== null && rc > 0 ? ' · the driver said ' + esc(truthDollars(rc)) : '') + '</span>' +
+                '<input type="text" inputmode="decimal" class="tv-paid" autocomplete="off" value="' +
+                  (rc !== null && rc > 0 ? esc((rc / 100).toFixed(2)) : '') + '"></label>' +
               '<label class="field"><span>How it was paid</span><select class="tv-method">' +
-                '<option value="CASH">Cash</option><option value="CHECK">Check</option>' +
-                '<option value="VENMO">Venmo</option><option value="ZELLE">Zelle</option></select></label>' +
+                opt('CASH', 'Cash', rm) + opt('CHECK', 'Check', rm) + opt('VENMO', 'Venmo', rm) + opt('ZELLE', 'Zelle', rm) +
+                '</select></label>' +
               '<label class="field"><span>How you checked</span><select class="tv-source">' +
-                '<option value="CASH_COUNTED">Counted the cash</option>' +
-                '<option value="CHECK_DEPOSITED">Check deposited</option>' +
-                '<option value="VENMO_ACCOUNT">Seen in Venmo</option>' +
-                '<option value="ZELLE_ACCOUNT">Seen in the bank</option></select></label>' +
+                opt('CASH_COUNTED', 'Counted the cash', src) + opt('CHECK_DEPOSITED', 'Check deposited', src) +
+                opt('VENMO_ACCOUNT', 'Seen in Venmo', src) + opt('ZELLE_ACCOUNT', 'Seen in the bank', src) +
+                '</select></label>' +
               '<button type="button" class="btn btn--primary" data-act="truth-verify" data-id="' + oid + '">SAVE</button>' +
               '<p class="sub tv-says" aria-live="polite"></p>' +
             '</div>';
@@ -12625,8 +12747,13 @@
     else if (r.top < sr.top + gap) sheet.scrollTop -= sr.top + gap - r.top;
   }
   (function watchSheets() {
+    var wasOpen = false;
     var sync = function () {
       document.documentElement.classList.toggle('sheet-lock', !!document.querySelector('body > .sheet-backdrop'));
+      /* A SHEET OR PANEL CLOSED: TODAY re-reads if anything was saved while it was open (DP1). */
+      var open = overlayOpen();
+      if (wasOpen && !open) setTimeout(maybeRefreshToday, 0);
+      wasOpen = open;
     };
     if (window.MutationObserver) new MutationObserver(sync).observe(document.body, { childList: true });
     var refit = function () { fitSheet(); };

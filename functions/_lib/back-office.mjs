@@ -523,8 +523,12 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
         ? 'The day was finished in the app but no departure was recorded, so HSF has no start ' +
           'time and cannot work out what is owed. It is not $0 — it is unknown.'
         : 'HSF cannot work the hours out from what the app recorded. Nobody is paid from a guess.',
-      recommended_action: 'Open PEOPLE TO PAY and enter the hours worked.',
+      recommended_action: hoursRows.length === 1 ? 'Enter the hours ' + (who[0] || 'he') + ' worked.'
+        : 'Open PEOPLE TO PAY and enter the hours worked.',
       days, people: who.length, items: hoursRows.length,
+      /* ONE DAY, ONE DRIVER: the card opens the hours sheet itself (DP1). */
+      work_date: days.length === 1 ? days[0] : null,
+      hours_driver_id: hoursRows.length === 1 ? hoursRows[0].driver_id : null,
       record_ids: hoursRows.map((r) => r.route_id) });
   }
 

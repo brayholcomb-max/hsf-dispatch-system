@@ -14,7 +14,8 @@
  * below is written only by an explicit statement that a payment happened.
  */
 
-import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../_lib/http.mjs';
+import { handler, ok, badRequest, notFound, readJson, requireDb, fail } from '../../_lib/http.mjs';
+import { recordPaymentTruth } from '../../_lib/money-truth.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { resolveRecovery, RESOLUTION_WORDS } from '../../_lib/service-recovery-close.mjs';
 import { newId, nowIso, audit, dollarStringFromCents } from '../../_lib/db.mjs';
@@ -35,6 +36,34 @@ function centsFrom(raw) {
   if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
   const [w, f = ''] = t.split('.');
   return Number(w) * 100 + Number((f + '00').slice(0, 2));
+}
+
+/* THE PAYMENT BEHIND CASH IN HAND, COUNTED IN ONCE (DP1). Through recordPaymentTruth, the one writer
+   the typed confirmation uses, so the ledger line, the payment row, its obligation and any open
+   problem all move together, and saying it again changes nothing. Only a payment that is cash or a
+   check, and not already received, is touched; only a counted figure is used. */
+async function countInThePayment(db, { stopId, orderId, paidCents, counted, who, method = null }) {
+  if (!stopId || !orderId) return { verified: false, reason: 'NOT_A_DELIVERY' };
+  const pay = await db.prepare(
+    `SELECT method, custody_state FROM payment_status WHERE route_stop_id = ?`).bind(stopId).first().catch(() => null);
+  const m = String(method || (pay && pay.method) || '').toUpperCase();
+  if (!pay || !['CASH', 'CHECK'].includes(m)) return { verified: false, reason: 'NOT_CASH' };
+  if (pay.custody_state === 'RECEIVED') return { verified: true, already: true };
+  if (!counted || !(Number(paidCents) > 0)) return { verified: false, reason: 'AMOUNT_NEEDED' };
+  const r = await recordPaymentTruth(db, { orderId, paidCents: Math.round(Number(paidCents)), method: m,
+    source: m === 'CHECK' ? 'CHECK_IN_HAND' : 'CASH_COUNTED', actor: who,
+    reason: 'I HAVE IT: the cash was handed over at the amount the driver reported.' });
+  if (!r.ok) return { verified: false, reason: r.code };
+  if (r.changed === false) {
+    /* The ledger line already said so; the payment row is brought into line with it, once. */
+    await db.prepare(
+      `UPDATE payment_status SET custody_state = 'RECEIVED', custody_updated_at = ?, reconciliation_status = 'RECONCILED',
+              updated_at = ?, verified_by = COALESCE(verified_by, ?), verified_at = COALESCE(verified_at, ?)
+        WHERE route_stop_id = ? AND COALESCE(custody_state, '') <> 'RECEIVED'`
+    ).bind(nowIso(), nowIso(), who, nowIso(), stopId).run();
+  }
+  return { verified: true, status: r.status || null, received_cents: r.received_cents ?? null,
+    outstanding_cents: r.outstanding_cents ?? null, changed: r.changed !== false };
 }
 
 export const onRequestGet = handler(async (context) => {
@@ -308,14 +337,60 @@ export const onRequestPost = handler(async (context) => {
     /* A handoff is a NEW row that settles the old one, never an edit. "Who had
        it on the 5th" has to stay answerable in March. */
     if (k.settle) {
+      const settleId = String(k.settle);
       const row = await db.prepare(
         `SELECT * FROM cash_custody WHERE id = ? AND status = 'OPEN'`)
-        .bind(String(k.settle)).first();
-      if (!row) return notFound('No open custody record with that id');
+        .bind(settleId).first();
+      if (!row) {
+        /* A REPLAY IS NOT AN ERROR (DP1). I HAVE IT tapped twice, or its reply lost on weak signal
+           and tapped again, finds the row already handed over: it says so, moves nothing, and makes
+           sure the payment it stands for is counted in (idempotent), never twice. */
+        const moved = await db.prepare(
+          `SELECT n.*, o.route_stop_id AS o_stop, o.order_id AS o_order, o.held_by_kind AS o_kind
+             FROM cash_custody n JOIN cash_custody o ON o.id = n.supersedes_id
+            WHERE n.supersedes_id = ? ORDER BY n.created_at ASC LIMIT 1`).bind(settleId).first();
+        if (!moved) return notFound('No open custody record with that id');
+        const again = moved.o_kind === 'DRIVER' && moved.held_by_kind === 'OWNER'
+          ? await countInThePayment(db, { stopId: moved.o_stop, orderId: moved.o_order, paidCents: moved.amount_cents,
+              counted: moved.amount_source === 'VERIFIED', who })
+          : null;
+        return ok({ custody_id: moved.id, moved: false, already: true, to: moved.held_by_kind,
+          amount_display: money(moved.amount_cents), payment_verified: !!(again && again.verified),
+          payment: again });
+      }
       const toKind = String(k.to || 'OWNER').toUpperCase();
       if (!['OWNER', 'DEPOSITED'].includes(toKind)) {
         return badRequest('Cash moves to OWNER or DEPOSITED.');
       }
+      /* I HAVE IT IS THE RECEIPT (DP1). Bray used to say it twice: I HAVE IT moved the ledger row,
+         and only a second, typed confirmation of the same payment counted it in, so the day stayed
+         "cash still with a driver" after every I HAVE IT. When the money in hand is a delivery's
+         cash or check that HSF has not counted in yet, this one action does both: the custody row
+         moves once (below, as before), and the payment is verified through the one writer
+         (recordPaymentTruth) at the amount the driver reported — or, when he reported none, at the
+         amount Bray says he has. What was sold, the method and the tip are never changed here. */
+      let pay = null;
+      if (toKind === 'OWNER' && row.held_by_kind === 'DRIVER' && row.route_stop_id && row.order_id) {
+        pay = await db.prepare(
+          `SELECT method, custody_state, verified_amount_cents FROM payment_status WHERE route_stop_id = ?`)
+          .bind(row.route_stop_id).first().catch(() => null);
+      }
+      const payMethod = String((pay && pay.method) || '').toUpperCase();
+      const toCount = !!(pay && ['CASH', 'CHECK'].includes(payMethod) && pay.custody_state !== 'RECEIVED');
+      const given = centsFrom(k.amount);
+      if (k.amount !== undefined && k.amount !== null && k.amount !== '' && (given === null || given <= 0)) {
+        return badRequest('How much cash? Type it like 295 or 200.50.');
+      }
+      const counted = row.amount_source === 'VERIFIED' && Number(row.amount_cents) > 0;
+      if (toCount && given === null && !counted) {
+        /* Nobody said how much: the one figure HSF cannot make up. Asked, with what was owed. */
+        return fail(409, 'AMOUNT_NEEDED', 'How much did you get? The driver did not say how much he collected.',
+          { amount_needed: true, expected_cents: row.expected_cents === null || row.expected_cents === undefined
+            ? row.amount_cents : row.expected_cents, custody_id: row.id });
+      }
+      /* The figure in the house is the one counted: Bray's, when he typed one. */
+      const inHand = given !== null ? given : row.amount_cents;
+      const inHandSource = given !== null ? 'VERIFIED' : row.amount_source;
       const id = newId('csh');
       await db.batch([
         db.prepare(
@@ -328,7 +403,7 @@ export const onRequestPost = handler(async (context) => {
              handed_over_at, received_by, source, status, supersedes_id, notes, data_mode,
              entered_by, created_at, updated_at, deposited_at)
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'MANUAL_CONFIRMED', ?, ?, ?, 'PRODUCTION', ?, ?, ?, ?)`
-        ).bind(id, row.amount_cents, row.expected_cents, row.amount_source, row.instrument,
+        ).bind(id, inHand, row.expected_cents, inHandSource, row.instrument,
           row.revenue_entry_id, row.route_stop_id, row.order_id, toKind,
           toKind === 'OWNER' ? who : null,
           String(k.at || '').trim() || ts, who,
@@ -341,9 +416,16 @@ export const onRequestPost = handler(async (context) => {
       await audit(db, { actorType: ACTOR, actorId: who, action: 'CASH_HANDED_OVER',
         entityType: 'cash_custody', entityId: id,
         before: { from: row.held_by_kind, amount_cents: row.amount_cents },
-        after: { to: toKind } });
+        after: { to: toKind, amount_cents: inHand } });
+      const counting = toCount
+        ? await countInThePayment(db, { stopId: row.route_stop_id, orderId: row.order_id, paidCents: inHand,
+            counted: true, who, method: payMethod })
+        : null;
       return ok({ custody_id: id, moved: true, to: toKind,
-        amount_display: money(row.amount_cents) });
+        amount_display: money(inHand),
+        /* The payment this cash stands for is counted in, or says why not (the typed confirmation on
+           MONEY → Needs attention is still there for that, and for any correction). */
+        payment_verified: !!(counting && counting.verified), payment: counting });
     }
 
     const amount = centsFrom(k.amount);

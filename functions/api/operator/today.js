@@ -101,6 +101,33 @@ export const onRequestGet = handler(async (context) => {
   /* Hashes only — nothing is solved here — and only when a staffing card is on screen. */
   const staleP = obligationsP.then((obls) => obls.some((o) => o.type === 'DAY_STAFFING')
     ? staffingFreshness(db) : new Set()).catch(() => new Set());
+  /* WORK THAT BELONGS BEFORE A DAY RUNS, FOR A DAY THAT ALREADY RAN (DP1). A staffing card, an
+     outreach card or a shift change for today, once a driver has left, a delivery is done or a day is
+     closed — or for any day already behind us — is not something Lyle can act on. The closed
+     Wednesday kept "STAFFING READY — GETTING TIGHT" and "Check who could drive" on TODAY. One read,
+     only when such a card exists, started with the others. */
+  const PRE_RUN = new Set(['DAY_STAFFING', 'DRIVER_OUTREACH', 'DRIVER_SHIFT_CHANGED', 'DRIVER_COMMITMENT_CHANGED']);
+  const preRunDay = (o) => {
+    if (!PRE_RUN.has(o.type)) return null;
+    const d = String(o.entity_id || '').split('|')[0];
+    return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null;
+  };
+  const spentP = obligationsP.then(async (obls) => {
+    const days = [...new Set(obls.map(preRunDay).filter((d) => d && d <= bizToday))];
+    const spent = new Set(days.filter((d) => d < bizToday));
+    if (days.includes(bizToday)) {
+      const row = await db.prepare(
+        `SELECT (EXISTS (SELECT 1 FROM routes r WHERE r.route_date = ? AND r.status = 'APPROVED'
+                   AND (EXISTS (SELECT 1 FROM route_departures dep WHERE dep.route_id = r.id AND dep.departed_at IS NOT NULL)
+                        OR EXISTS (SELECT 1 FROM route_stops s WHERE s.route_id = r.id AND UPPER(s.status) = 'COMPLETE')
+                        OR EXISTS (SELECT 1 FROM route_day_close c WHERE c.route_id = r.id)))
+                OR EXISTS (SELECT 1 FROM operator_obligations b WHERE b.type = 'DAY_REVIEW'
+                   AND b.entity_type = 'delivery_date' AND b.entity_id = ? AND b.completed_at IS NOT NULL)) AS ran`
+      ).bind(bizToday, bizToday).first().catch(() => null);
+      if (row && Number(row.ran)) spent.add(bizToday);
+    }
+    return spent;
+  }).catch(() => new Set());
   const messagesDueP = quiet(customerMessagesDue(db));
   const followUpsP = followUpsDue(db).catch(() => []);
   const waitingP = db.prepare(
@@ -242,8 +269,10 @@ export const onRequestGet = handler(async (context) => {
     THANK_REVIEWER: (n) => n === 1 ? '1 reviewer to thank' : n + ' reviewers to thank'
   };
   const queued = new Map();
+  const spentDays = await spentP;
   for (const o of obligations) {
     if (RENDERED_ELSEWHERE.has(o.type)) continue;
+    if (spentDays.size && spentDays.has(preRunDay(o))) continue;
     if (QUEUED[o.type]) {
       const q = queued.get(o.type) || { n: 0, first: o, urgency: o.urgency };
       q.n++;
@@ -822,6 +851,7 @@ export const onRequestGet = handler(async (context) => {
         record_ids: n.record_ids, owed_cents: n.owed_cents,
         amount_cents: n.amount_cents, people: n.people, items: n.items,
         service_recovery_id: n.service_recovery_id,
+        hours_driver_id: n.hours_driver_id || null,
         blocks_delivery: n.blocks_delivery === true
       });
     }
@@ -981,6 +1011,11 @@ export const onRequestGet = handler(async (context) => {
   } catch { promise = { risks: [], activated: [] }; }
   const RISK_SEVERITY = { ATTENTION: 'WARN', PUSH: 'HARD', URGENT: 'CRITICAL', MISS: 'CRITICAL' };
   for (const r of promise.risks) {
+    /* A PROMISE STILL KEPT, WITH NOTHING TO DO, IS NOT A CARD (DP1). ATTENTION means minutes to
+       spare and no customer update to send; the card said "Nothing to send the customer", before
+       the route started and mid-run alike. It stays in WHAT CHANGED (the event is recorded above);
+       TODAY lists what needs a person. */
+    if (r.level === 'ATTENTION' && !(r.customer_update && r.customer_update.needed)) continue;
     const first = String(r.customer_name || 'A customer').split(' ')[0];
     const draft = r.customer_update || {};
     add(RISK_SEVERITY[r.level] || 'WARN', 'PROMISE_AT_RISK',

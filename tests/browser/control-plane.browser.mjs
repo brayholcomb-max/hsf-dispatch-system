@@ -91,16 +91,17 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let today = (await call('/api/operator/today?date=' + TODAY)).data;
 const risks = () => (today.needs_you || []).filter((n) => n.type === 'PROMISE_AT_RISK');
 const levelOf = (c) => (risks().find((n) => n.route_stop_id === c.stop) || {}).promise_level;
-ok('25 min to spare → ATTENTION', levelOf(cases[0]) === 'ATTENTION', risks().map((r) => [r.title, r.promise_level]));
+/* DP1: a promise still kept with nothing to send is not a TODAY card; the feed below still records
+   PROMISE_GETTING_TIGHT for it. */
+ok('25 min to spare, nothing to send → no TODAY card (the feed keeps it)', levelOf(cases[0]) === undefined, risks().map((r) => [r.title, r.promise_level]));
 ok('3 min to spare → URGENT', levelOf(cases[1]) === 'URGENT');
 ok('12 min over → PROJECTED MISS', levelOf(cases[2]) === 'MISS');
 {
   const miss = risks().find((n) => n.route_stop_id === cases[2].stop) || {};
   ok('  the miss carries a customer update, written for the Operator to send',
      miss.customer_update && /this is/.test(miss.customer_update.text || '') && miss.customer_update.sends_itself === false, miss.customer_update);
-  const attn = risks().find((n) => n.route_stop_id === cases[0].stop) || {};
-  ok('  a promise still kept carries none', !attn.customer_update, attn.customer_update);
-  ok('  only URGENT and MISS are urgent', risks().filter((n) => n.urgent).length === 2 && !attn.urgent, risks().map((n) => [n.promise_level, n.urgent]));
+  ok('  only URGENT and MISS are urgent', risks().filter((n) => n.urgent).length === 2 &&
+    risks().every((n) => n.urgent === (n.promise_level === 'URGENT' || n.promise_level === 'MISS')), risks().map((n) => [n.promise_level, n.urgent]));
   ok('  and TODAY counts them once', today.urgent_count >= 2, today.urgent_count);
 }
 /* The fixture day is outside the background refresh's three-week horizon, so the day is asked
@@ -170,9 +171,9 @@ console.log('\n== what Lyle sees, in order ==');
     var t=document.querySelectorAll('#urgentBody .riskmsg'); var b=document.querySelectorAll('#urgentBody [data-act="risk-copy"]');
     return t.length===1 && b.length===1 && !/send/i.test(b[0].textContent) && /this is Lyle/.test(t[0].textContent);})()`));
   ok('  the urgent card needing no text offers no copy', await js(`document.querySelectorAll('#urgentBody .exc--urgent .riskmsg').length===0`));
-  ok('the ATTENTION promise waits in the list, not the red strip', await js(`(function(){
-    var a=Array.prototype.filter.call(document.querySelectorAll('.exc--attention'),function(x){return !x.closest('#urgentBody');});
-    return a.length===1;})()`));
+  /* DP1: a promise still kept, with nothing to send, is not a card at all (WHAT CHANGED keeps it). */
+  ok('the ATTENTION promise with nothing to send is neither in the red strip nor in the list', await js(`(function(){
+    return document.querySelectorAll('.exc--attention').length===0;})()`));
   ok('the one obvious action on the urgent card is copying the text', await js(`(function(){
     return document.querySelectorAll('#urgentBody .btn--primary').length===1;})()`));
   await waitFor(`/What changed/.test(document.getElementById('activityBody').innerText)`, 20000);

@@ -405,7 +405,12 @@ export async function moneyNeeds(db, { today, trackerFrom = '2026-01-01' } = {})
   const findingsP = today ? quiet(findContradictions(db, { today })) : Promise.resolve([]);
   const paymentsP = quiet(db.prepare(
     `SELECT id, order_id, source_key, occurred_date, amount_cents, received_cents, status, payment_method,
-            customer_name
+            customer_name,
+            /* What the driver reported at the door, so a confirmation starts from it (DP1). */
+            (SELECT p.verified_amount_cents FROM payment_status p
+              WHERE p.route_stop_id = revenue_entries.route_stop_id) AS reported_cents,
+            (SELECT p.method FROM payment_status p
+              WHERE p.route_stop_id = revenue_entries.route_stop_id) AS reported_method
        FROM revenue_entries
       WHERE data_mode = 'PRODUCTION' AND status IN ${PAY_OPEN}
         AND COALESCE(charge_kind, 'CHARGED') <> 'COMPLIMENTARY' AND order_id IS NOT NULL
