@@ -35,7 +35,7 @@ const todayFor = (context, url) => {
 };
 
 /* One opportunity with everything a draft needs. The name: the app's customer record when the
-   anchor is a live app order, else the identity the owner confirmed (migration 0082). */
+   anchor is a live app order, else the identity the owner confirmed (migration 0083). */
 const ROW_SQL = `SELECT r.*, o.customer_name AS order_name, o.title AS order_title, o.phone AS order_phone,
        o.archived_at AS order_archived_at, ci.canonical_name, ci.surname AS identity_surname, ci.surname_missing,
        f.occurred_at AS follow_up_at

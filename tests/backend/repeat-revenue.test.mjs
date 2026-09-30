@@ -6,7 +6,7 @@
  * after an ask is counted with the money that actually arrived.
  *
  * Repeat Revenue 2 adds:
- *   ELIGIBLE COHORT   an owner-CONFIRMED purchase_evidence_links row (migration 0082) is a paid
+ *   ELIGIBLE COHORT   an owner-CONFIRMED purchase_evidence_links row (migration 0083) is a paid
  *                     purchase (HISTORY_LINKED) dated by the link's real order date; LATER, REJECTED,
  *                     unpaid, canceled and free evidence never qualify; every suppression still
  *                     blocks a linked customer; an app-paid + linked customer is ONE opportunity
@@ -127,7 +127,7 @@ async function paidCustomer(n, name, pkg, ordered, delivered, amount) {
   if (!pd.data || !pd.data.recorded) console.log('fixture failed', n, JSON.stringify(pd.data).slice(0, 300));
   return id;
 }
-/* An owner-approved link, written the way migration 0082 holds it (the import endpoint is proven by
+/* An owner-approved link, written the way migration 0083 holds it (the import endpoint is proven by
    its own suite). One ledger row, the phone's identity, and the link in the given state. */
 const BATCH = 'zz-rr2-' + stamp;
 let ledgerIdx = 700000 + Number(stamp) * 20;

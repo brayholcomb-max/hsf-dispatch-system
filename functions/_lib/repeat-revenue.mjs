@@ -10,7 +10,7 @@
  * QUALIFYING PURCHASE, two kinds of evidence:
  *   APP_PAID        a COMPLETED production order with a real CHARGED revenue entry where money
  *                   actually arrived (amount > 0, received > 0).
- *   HISTORY_LINKED  a CONFIRMED purchase_evidence_links row (migration 0082, owner-approved): last
+ *   HISTORY_LINKED  a CONFIRMED purchase_evidence_links row (migration 0083, owner-approved): last
  *                   season's order form and a paid Revenue Track row, on the phone's identity. The
  *                   date is the REAL order date on the link row (never the 2026-08-29 import time).
  *                   LATER, REJECTED and SUGGESTED links never qualify; neither does a canceled, free
@@ -326,7 +326,7 @@ export function reasonWords(o) {
 
 /* "Mr. Smith" (or a title somebody recorded), never a first name and never invented.
    The app's own customer record: its name, parsed by the one salutation rule.
-   A linked identity (migration 0082): the SURNAME the owner confirmed. An identity flagged
+   A linked identity (migration 0083): the SURNAME the owner confirmed. An identity flagged
    surname_missing is LAST NAME NEEDED even when its name has two words: the importer found no
    surname it could stand behind, so none is read out of the name here either. */
 /* The importer stores surnames lower-cased (a match key). The spelling a customer reads comes from
