@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.99';
+  var OPERATOR_BUILD = 'Operator 5.0H.100';
 
   var state = {
     screen: 'today',
@@ -2534,6 +2534,13 @@
       : [{ package: '', quantity: 1, custom_pieces: '' }];
     var errors = {};
     var priceTimer = null;
+    /* FILL MY SPACE (0082): an explicit choice on the order's CUSTOM line, never inferred from a
+       blank count. Kept when the planning estimate is typed, changed or cleared. */
+    var fillSpace = String(opts.fillMode || '').toUpperCase() === 'FILL_SPACE';
+    function hasCustomLine() {
+      return lines.some(function (l) { return l.package === 'CUSTOM'; });
+    }
+    self.fillMode = function () { return fillSpace && hasCustomLine() ? 'FILL_SPACE' : null; };
 
     self.items = function () {
       return lines.filter(function (l) { return l.package; }).map(function (l) {
@@ -2570,6 +2577,8 @@
 
     function lineHtml(l, i) {
       var isCustom = l.package === 'CUSTOM';
+      var firstCustom = isCustom && lines.findIndex(function (x) { return x.package === 'CUSTOM'; }) === i;
+      var fillHere = isCustom && fillSpace;
       return '<div class="pkgline" data-line="' + i + '">' +
         '<div class="pkgline-top">' +
           '<label class="field pkgline-pkg"><span>Package</span>' +
@@ -2585,13 +2594,22 @@
           '<button type="button" class="btn btn--quiet pkgline-x" data-line-remove="' + i + '" ' +
             'aria-label="Remove this package line">REMOVE</button>' +
         '</div>' +
+        (firstCustom
+          ? '<label class="pkgline-fill"><input type="checkbox" data-fill-space' + (fillSpace ? ' checked' : '') + '> ' +
+              '<strong>FILL MY SPACE</strong> (the count is a planning estimate)</label>'
+          : '') +
         (isCustom
-          ? '<label class="field"><span>How many pieces?</span>' +
+          ? '<label class="field"><span>' + (fillHere
+                ? 'Planning estimate ~ pieces (truck capacity only)' : 'How many pieces?') + '</span>' +
             '<input type="number" inputmode="numeric" min="1" step="1" ' +
               'data-line-field="custom_pieces" data-line="' + i + '" value="' + esc(l.custom_pieces) + '"></label>' +
-            '<p class="sub pkgline-tbd">Blank = <strong>FILL MY SPACE, quantity TBD</strong>. ' +
+            (fillHere
+              ? '<p class="sub pkgline-tbd"><strong>FILL MY SPACE, quantity TBD</strong> until the driver records the ' +
+                  '<strong>actual count</strong> at SPACE FULL. That count is the quantity and sets the final price. ' +
+                  'The number here is only the planning estimate for the truck \u2014 never the quantity or a quote.</p>'
+              : '<p class="sub pkgline-tbd">Blank = <strong>FILL MY SPACE, quantity TBD</strong>. ' +
               'The driver counts it at CUSTOMER SAID STOP. A number here is the estimate HSF ' +
-              'plans the load with until then.</p>'
+              'plans the load with until then.</p>')
           : '') +
         '<div class="pkgline-sub" data-line-sub="' + i + '"></div>' +
         (errors[i] ? '<p class="pkgline-err" role="alert">' + esc(errors[i]) + '</p>' : '') +
@@ -2664,6 +2682,24 @@
             if (tBox) tBox.classList.add('pricebox--unpriced');
             return;
           }
+          /* FILL MY SPACE (0082): with a planning estimate the pricer returns a figure, and it is
+             an ESTIMATE. The customer pays what the driver's actual count makes it. */
+          if (self.fillMode() && !overrideOn) {
+            box.innerHTML =
+              '<div class="pkgtotal-row" data-fill-estimate-price><span>Planning estimate price (not a quote)</span><strong>~$' +
+                esc(r.amount_due_display || dollars(r.amount_due_cents)) + '</strong></div>' +
+              '<div class="pkgtotal-row pkgtotal-row--due" data-fill-final-price><span>Final price</span><strong>' +
+                (opts.finalDisplay ? '$' + esc(opts.finalDisplay) : 'TBD') + '</strong></div>' +
+              '<p class="sub">FILL MY SPACE \u2014 the final price comes from the driver\u2019s actual count at SPACE FULL.</p>';
+            var fNow = document.getElementById('priceNow');
+            var fWhy = document.getElementById('priceBasis');
+            if (fNow) fNow.textContent = opts.finalDisplay ? '$' + opts.finalDisplay : 'Final price TBD';
+            if (fWhy) fWhy.textContent = opts.finalDisplay ? 'Final price, from the driver\u2019s actual count.'
+              : 'Fill my space \u2014 set by the driver\u2019s actual count.';
+            var fBox = document.getElementById('priceBox');
+            if (fBox) fBox.classList.toggle('pricebox--unpriced', !opts.finalDisplay);
+            return;
+          }
           box.innerHTML =
             '<div class="pkgtotal-row"><span>Packages</span><strong>$' +
               esc(dollars(r.additive_base_cents)) + '</strong></div>' +
@@ -2702,6 +2738,12 @@
     root.addEventListener('input', onEdit);
     root.addEventListener('change', onEdit);
     function onEdit(e) {
+      if (e.target.hasAttribute && e.target.hasAttribute('data-fill-space')) {
+        if (e.type !== 'change') return;
+        fillSpace = !!e.target.checked;
+        self.render();
+        return;
+      }
       var f = e.target.getAttribute && e.target.getAttribute('data-line-field');
       if (!f) return;
       var i = Number(e.target.getAttribute('data-line'));
@@ -3075,8 +3117,36 @@
         '</div>';
       }
 
+      /* THREE TRUTHS, APART (FILL MY SPACE, 0082). The planning estimate, the actual delivered
+         count and the final price are three rows, and only the last two ever say "final". */
+      var ct = d.custom_truth || null;
+      var fillOrder = !!(ct && ct.fill_mode === 'FILL_SPACE');
+      var fillTruth = fillOrder
+        ? '<div class="note-inline fill-truth" data-fill-truth>' +
+            '<strong>FILL MY SPACE</strong> \u2014 fill the customer\u2019s rack/space completely' +
+            '<dl class="kvlist" style="margin-top:8px">' +
+              '<div class="kv" data-truth="estimate"><dt>Planning estimate</dt><dd>' +
+                (ct.planning_estimate_pieces ? '~' + esc(String(ct.planning_estimate_pieces)) + ' (truck capacity only)'
+                                             : 'None yet (truck capacity only)') + '</dd></div>' +
+              '<div class="kv" data-truth="actual"><dt>Actual delivered count</dt><dd><strong>' +
+                (ct.actual_count ? esc(String(ct.actual_count)) : 'TBD') + '</strong>' +
+                (ct.count_basis === 'SPACE_FULL' ? ' (SPACE FULL)' : (ct.count_basis === 'CUSTOMER_SAID_STOP' ? ' (customer said stop)' : '')) +
+              '</dd></div>' +
+              '<div class="kv" data-truth="final"><dt>Final price</dt><dd><strong>' +
+                (ct.final_price_display ? '$' + esc(ct.final_price_display) : 'TBD') + '</strong></dd></div>' +
+            '</dl></div>'
+        : '';
+      var fillEstimated = fillOrder && !ct.final_price_display && !customLineUncounted(d.items) &&
+        (o.amount_override_cents === null || o.amount_override_cents === undefined);
       var body =
-        (customLineUncounted(d.items) && (o.amount_override_cents === null || o.amount_override_cents === undefined)
+        (fillEstimated
+          ? '<div class="pricebox pricebox--unpriced" id="priceBox">' +
+              '<strong id="priceNow">Final price TBD</strong>' +
+              '<span id="priceBasis">Fill my space \u2014 set by the driver\u2019s actual count.</span>' +
+            '</div>'
+          : '') +
+        (fillEstimated ? ''
+        : customLineUncounted(d.items) && (o.amount_override_cents === null || o.amount_override_cents === undefined)
           ? '<div class="pricebox pricebox--unpriced" id="priceBox">' +
               '<strong id="priceNow">Not priced yet</strong>' +
               '<span id="priceBasis">Fill my space — quantity TBD until the driver counts it. ' +
@@ -3088,6 +3158,7 @@
             '</div>') +
         (finished ? '<p class="note-inline"><strong>This job is finished.</strong> ' +
           'Changing it is a correction: the original delivery record is kept and your reason is logged.</p>' : '') +
+        fillTruth +
         attribution +
         fieldHtml('o_name', 'Customer name', o.customer_name) +
         fieldHtml('o_phone', 'Phone', o.phone, { type: 'tel' }) +
@@ -3206,6 +3277,8 @@
                REQUIRED, instead of quietly overwriting their decision. */
             expected_revision: o.revision,
             items: editor.items(),
+            /* FILL MY SPACE survives every save: the sheet sends what the checkbox says. */
+            fill_mode: editor.fillMode(),
             customer_name: val('o_name'), phone: val('o_phone'), email: val('o_email'),
             address: val('o_address'), requested_date: val('o_requested') || null,
             planned_date: val('o_planned') || null,
@@ -3280,6 +3353,8 @@
          the top keeps showing what this order is SAVED at, so the Operator can
          always see what changed against what is on file. */
       var editor = LineEditor(sheet.querySelector('#o_lines'), d.items, {
+        fillMode: o.fill_mode,
+        finalDisplay: ct && ct.final_price_display ? ct.final_price_display : null,
         service: function () { return val('o_service'); },
         override: function () { return val('o_override') === '' ? null : val('o_override'); },
         requirePackage: true
@@ -3466,7 +3541,7 @@
              connection dropped, is the same submission — not a second order. */
           submission_id: submissionId,
           customer_name: val('n_name'), phone: val('n_phone'), address: val('n_address'),
-          items: newEditor.items(), service: val('n_service'),
+          items: newEditor.items(), fill_mode: newEditor.fillMode(), service: val('n_service'),
           requested_date: val('n_requested') || null,
           time_window: timeWindowValue('n_from', 'n_to', draft.n_window),
           placement_access: val('n_place') || null,

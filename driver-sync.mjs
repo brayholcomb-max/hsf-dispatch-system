@@ -113,6 +113,10 @@ export function stopSeedFromSnapshot(remoteStop) {
     loadIndex: remoteStop.load_index == null ? 1 : Number(remoteStop.load_index),
     loadJe: remoteStop.load_je == null ? null : Number(remoteStop.load_je),
     customDesc: '',
+    /* FILL MY SPACE (0082). The target is the customer's rack/space, filled completely; the
+       CUSTOM line's piece count is a planning estimate for the truck and never the quantity.
+       Read live by the server, so an owner marking an approved order reaches the phone. */
+    fillMySpace: s.fill_mode === 'FILL_SPACE',
     /* Dollar string, never a float — matches the Driver app's amountDue field.
        Blank means "price it from the current standard", which is exactly what
        the app already does. */
@@ -219,14 +223,19 @@ export function planRouteSync(local, remote) {
        band, in delivery order. Money and snapshot contents are deliberately not
        in here: the local and remote shapes differ, and a comparison across two
        shapes would report a change on every sync. */
+    /* FILL MY SPACE is carried too (0082): it is read live, so marking an order on an approved
+       day changes nothing else, and the phone must still rewrite that unstarted stop. Appended only
+       when set, so every other stop fingerprints exactly as before. */
     const localPrint = localStops
       .filter((ls) => ls.sharedOrderId)
       .map((ls) => [ls.sharedOrderId, ls.sharedStopId || '',
-        ls.loadIndex === undefined || ls.loadIndex === null ? 1 : ls.loadIndex].join('~'))
+        ls.loadIndex === undefined || ls.loadIndex === null ? 1 : ls.loadIndex].join('~') +
+        (ls.fillMySpace ? '~FMS' : ''))
       .join('|');
     const remotePrint = remoteStops
       .map((rs) => [rs.order_id, rs.stop_id || '',
-        rs.load_index === undefined || rs.load_index === null ? 1 : rs.load_index].join('~'))
+        rs.load_index === undefined || rs.load_index === null ? 1 : rs.load_index].join('~') +
+        (rs.snapshot && rs.snapshot.fill_mode === 'FILL_SPACE' ? '~FMS' : ''))
       .join('|');
     const sameStops = localPrint === remotePrint;
 
@@ -269,7 +278,7 @@ export function planRouteSync(local, remote) {
     keptBecauseStarted: remove.filter((r) => r.started).map((r) => r.local),
     reason: sameRoute
       ? (Number(localRoute.version) === Number(remote.route.version)
-          ? 'The Operator changed which customers are on your route'
+          ? 'The Operator changed a customer on your route'
           : 'The operator changed your route — version ' + remote.route.version)
       : 'A different route is now assigned to you'
   };

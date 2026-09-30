@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.17.0';
+  var APP_BUILD = 'Driver build 4.18.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -724,6 +724,9 @@
       /* LD-6: the server prices the count with the service recorded here. */
       at_door_dump: !!s.atDoorDump,
       custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
+      /* What ended the fill (0082): SPACE_FULL is the driver's judgement, never a customer's
+         approval; CUSTOMER_SAID_STOP is the customer. */
+      count_basis: s.pkg === 'CUSTOM' ? (s.flow.finalBy || null) : null,
       /* Facts known at this moment only. Payment is not one of them. */
       counted_loads: (s.flow.loads || []).length,
       at: new Date(at).toISOString()
@@ -861,6 +864,7 @@
             pieces: stopTotalPieces(s), pkg: pkgLabel(s), service: s.service,
             at_door_dump: !!s.atDoorDump,
             custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
+            count_basis: s.pkg === 'CUSTOM' ? (s.flow.finalBy || null) : null,
             counted_loads: (s.flow.loads || []).length,
             at: new Date(s.flow.deliveredRecordedAt).toISOString()
           }, { eventId: did });
@@ -1083,6 +1087,8 @@
       videoSent: false,
       photoSent: false,      // completion photo confirmed sent to the Operator
       customFinal: false,    // customer said STOP / space filled: exact total revealed
+      finalBy: '',           // CUSTOMER_SAID_STOP | SPACE_FULL — who/what ended the fill (0082)
+      spaceFullAsk: false,   // SPACE FULL tapped, actual count not confirmed yet
 
       pulledAway: false,
       thankYouSent: false,
@@ -1209,6 +1215,8 @@
          stop: an accepted long-distance fee, and whether it is a make-good. */
       surchargeCents: 0,
       complimentary: false,
+      /* FILL MY SPACE (0082): the target is the customer's space; a CUSTOM count is an estimate. */
+      fillMySpace: false,
       std: {
         rev: (typeof settings === 'object' && settings && settings.pkgRev) || 1,
         packages: JSON.parse(JSON.stringify((typeof settings === 'object' && settings && settings.packages) || SOP.PACKAGE_DEFAULTS))
@@ -1423,6 +1431,8 @@
   function loadPlannedPieces(n) {
     var stops = stopsInLoad(n);
     if (!stops.length) return null;
+    /* A fill-my-space stop has no piece quantity to load: its count is an estimate. */
+    if (stops.some(isFillStop)) return null;
     var total = 0;
     for (var i = 0; i < stops.length; i++) {
       var target = stopTargetCount(stops[i], stdPk(stops[i]));
@@ -1485,16 +1495,100 @@
      lines back into one synthetic package. */
 
   function stopLines(stop) {
-    if (stop && Array.isArray(stop.items) && stop.items.length) return stop.items;
-    if (!stop || !stop.pkg) return [];
+    var lines;
+    if (stop && Array.isArray(stop.items) && stop.items.length) lines = stop.items;
+    else if (!stop || !stop.pkg) return [];
     /* A legacy stop is one line of one package — true, and stated as such. */
-    return [{ package: stop.pkg, quantity: 1,
+    else lines = [{ package: stop.pkg, quantity: 1,
               customPieces: stop.pkg === 'CUSTOM' ? (stop.customPieces || null) : null,
               seq: 1, done: 0, legacy: true }];
+    /* FILL MY SPACE (0082): the stop's CUSTOM line is "fill the space", and its piece count is
+       the PLANNING ESTIMATE. Marked on a copy so every label below can say so; nothing mutates. */
+    if (!stop.fillMySpace) return lines;
+    return lines.map(function (l) {
+      if (l.package !== 'CUSTOM') return l;
+      var c = {}; for (var k in l) if (Object.prototype.hasOwnProperty.call(l, k)) c[k] = l[k];
+      c.fillMySpace = true;
+      return c;
+    });
+  }
+
+  /* ---- FILL MY SPACE (0082) --------------------------------------------------
+
+     Three quantities that must never be confused:
+       PLANNING ESTIMATE  the CUSTOM line's count (~275): truck capacity only, never a stop
+                          condition, never a quote;
+       LOAD RESERVE       what to bring: enough to fill the space, the truck limit is the
+                          ceiling (not stored; said on the load screen);
+       ACTUAL COUNT       what the driver stacked, set at SPACE FULL (or CUSTOMER SAID STOP);
+                          the only number that prices, pays, books and closes the stop. */
+  function isFillStop(s) {
+    if (!s || !s.fillMySpace) return false;
+    return stopLines(s).some(function (l) { return l.package === 'CUSTOM'; });
+  }
+  function fillEstimate(s) {
+    var n = 0;
+    stopLines(s).forEach(function (l) {
+      if (l.package === 'CUSTOM') n += (Number(l.customPieces) || 0) * (Number(l.quantity) || 1);
+    });
+    return n > 0 ? n : null;
+  }
+  function loadHasFill(n) {
+    return stopsInLoad(n).some(isFillStop);
+  }
+  /* What a load holding a fill-my-space stop is expected to need, said as an estimate. */
+  function loadFillNeedWords(n) {
+    var est = 0, fixed = 0;
+    stopsInLoad(n).forEach(function (s) {
+      if (isFillStop(s)) {
+        est += fillEstimate(s) || 0;
+        stopLines(s).forEach(function (l) {
+          if (l.package !== 'CUSTOM') fixed += pkgTargetCount(l.package, stdPk(s)) * (Number(l.quantity) || 1);
+        });
+      } else {
+        fixed += stopTargetCount(s, stdPk(s)) || 0;
+      }
+    });
+    return (est ? '~' + est + ' pieces to fill the space (planning estimate, not what to deliver)'
+                : 'Fill the space (no planning estimate)') +
+      (fixed ? ' + ' + fixed + ' pieces for the other packages' : '');
+  }
+  /* The amount a list shows beside a stop. A fill-my-space stop has no price until the actual
+     count sets it; the approved estimate is never shown as what the customer owes. */
+  function dueWords(s) {
+    if (isFillStop(s) && !customCountFinal(s)) return 'price from the actual count';
+    var c = stopDueCents(s);
+    return c ? '$' + money(fromCents(c)) : null;
+  }
+  var FILL_LOAD_WORDS = 'Load for fill my space: bring enough to fill the space; the truck limit is the ceiling.';
+  /* The stop card's fill block. The estimate is visibly secondary, and the photo line is the
+     honest fallback: HSF has no in-app customer photo, so it never shows an image. */
+  function fillTargetHtml(s) {
+    if (!isFillStop(s)) return '';
+    var est = fillEstimate(s);
+    var f = s.flow || {};
+    var counted = stopTotalPieces(s);
+    var actual = customCountFinal(s)
+      ? counted + ' pieces' + (f.finalBy === 'SPACE_FULL' ? ' (SPACE FULL)' : '')
+      : (counted > 0 ? 'TBD — ' + counted + ' counted so far' : 'TBD');
+    return '<div class="note note--brand fms-target" data-fill-target="' + esc(s.id) + '">' +
+      '<p class="mb0 fms-head"><strong>FILL MY SPACE</strong></p>' +
+      '<p class="mb0 fms-goal"><strong>Fill the customer’s rack/space completely</strong></p>' +
+      '<p class="small muted mb0 fms-est">' +
+        (est ? 'Planning estimate ~' + est + ' pieces (truck planning only) · DO NOT STOP AT ' + est
+             : 'No planning estimate (truck planning only)') + '</p>' +
+      '<p class="mb0 fms-actual"><strong>Actual delivered: ' + esc(actual) + '</strong></p>' +
+      '<p class="mb0 fms-home">Customer may not be home</p>' +
+      '<p class="mb0 fms-photo">Photo/reference: SENT BY TEXT — no in-app photo on this order</p>' +
+    '</div>';
   }
 
   function lineLabel(line) {
     if (line.package === 'CUSTOM') {
+      if (line.fillMySpace) {
+        return 'FILL MY SPACE (planning estimate ' +
+          (line.customPieces ? '~' + line.customPieces : 'none') + ', not a limit)';
+      }
       return line.customPieces ? line.customPieces + ' pieces' : 'Custom order';
     }
     var meta = SOP.PACKAGE_META[line.package];
@@ -1533,6 +1627,7 @@
       return itemsLabel(stop);
     }
     if (stop.pkg === 'CUSTOM') {
+      if (isFillStop(stop)) return 'FILL MY SPACE';
       return stop.customDesc ? stop.customDesc : 'Custom order';
     }
     return SOP.PACKAGE_META[stop.pkg] ? SOP.PACKAGE_META[stop.pkg].label : stop.pkg;
@@ -3372,6 +3467,13 @@
               btn('LOAD THE TRUCK', 'goto-load', 'btn--ghost btn--sm', { id: n0 }) + '</div>';
           }
           /* 5.0H.81F: the count happens on the load screen, the one counter. */
+          if (ev && ev.count === 'COUNT' && loadHasFill(n0)) {
+            /* FILL MY SPACE (0082): no piece target — never "load exactly the estimate". */
+            return '<div class="card" data-fill-load="' + n0 + '"><div class="card-head"><h3>' + esc(loadLabel(n0)) +
+              '</h3><span class="pill">FILL MY SPACE</span></div>' +
+              '<p class="small mb0"><strong>' + esc(FILL_LOAD_WORDS) + '</strong></p>' +
+              btn('OPEN THE FINAL LOAD', 'goto-load', 'btn--ghost btn--sm', { id: n0 }) + '</div>';
+          }
           if (ev && ev.count === 'COUNT') {
             var t0 = plannedPiecesNeeded();
             return '<div class="card"><div class="card-head"><h3>' + esc(loadLabel(n0)) +
@@ -3747,9 +3849,10 @@
           var lineHtml = lines.length
             ? '<ul class="small" style="margin:6px 0 0 0;padding-left:18px">' +
                 lines.map(function (l) {
-                  var per = l.package === 'CUSTOM'
+                  /* A fill-my-space line has no pieces to load: its count is an estimate. */
+                  var per = l.fillMySpace ? 0 : (l.package === 'CUSTOM'
                     ? (Number(l.customPieces) || 0)
-                    : pkgTargetCount(l.package, stdPk(s));
+                    : pkgTargetCount(l.package, stdPk(s)));
                   var qty = Number(l.quantity) || 1;
                   return '<li>' + esc(lineLabel(l)) + (qty > 1 ? ' &times; ' + qty : '') +
                     (per ? ' <span class="muted">(' + esc(String(per * qty)) + ' pieces)</span>' : '') +
@@ -3796,9 +3899,15 @@
         '<div class="kv"><dt>Customers</dt><dd>' + stops.length +
           (delivered ? ' (' + delivered + ' delivered)' : '') + '</dd></div>' +
         (fullReported ? '' :
-        '<div class="kv"><dt>Pieces to load</dt><dd>' +
+        (loadHasFill(n)
+          /* FILL MY SPACE (0082): what to bring and what to deliver are different questions, and
+             neither is the planning estimate. */
+          ? '<div class="kv" data-fill-need="' + n + '"><dt>EXPECTED NEED</dt><dd>' + esc(loadFillNeedWords(n)) + '</dd></div>' +
+            '<div class="kv" data-fill-reserve="' + n + '"><dt>LOAD RESERVE</dt><dd>Bring enough to fill the space; the truck limit is the ceiling' +
+              (cap !== null ? ' (' + esc(oneDp(cap)) + ' Juniors recorded for your truck)' : '') + '</dd></div>'
+          : '<div class="kv"><dt>Pieces to load</dt><dd>' +
           (pieces === null ? 'Cannot be worked out from this route' : esc(String(pieces))) +
-          '</dd></div>') +
+          '</dd></div>')) +
         (st.startedAt ? '<div class="kv"><dt>Loading started</dt><dd>' + esc(fmtClock(st.startedAt)) + '</dd></div>' : '') +
         (st.confirmedAt ? '<div class="kv"><dt>Load confirmed</dt><dd>' + esc(fmtClock(st.confirmedAt)) + '</dd></div>' : '') +
         (st.leftBarnAt ? '<div class="kv"><dt>Left the barn</dt><dd>' + esc(fmtClock(st.leftBarnAt)) + '</dd></div>' : '') +
@@ -3825,7 +3934,8 @@
        target, counted here with the existing counter. A route with no barn
        events shows neither. */
     var bev = barnEventFor(n);
-    var countTarget = bev && bev.count === 'COUNT' && Number(bev.count_target_pieces) > 0
+    var fillLoad = loadHasFill(n);
+    var countTarget = bev && bev.count === 'COUNT' && Number(bev.count_target_pieces) > 0 && !fillLoad
       ? Number(bev.count_target_pieces) : null;
     var counted = barnCountTotal(n);
     var bc = loadState(n).barnCount || { loads: [], adj: 0 };
@@ -3834,6 +3944,19 @@
       countHtml = '<div class="note note--info"><strong>NO COUNT. FILL THE TRUCK.</strong><br>' +
         'You come back to the barn for more wood later, so nothing is counted on this load. ' +
         'Every customer is still counted at their house.</div>';
+    } else if (bev && bev.count === 'COUNT' && fillLoad) {
+      /* FILL MY SPACE (0082): the final load carries a fill-my-space stop. There is no piece
+         target to count out; the counter stays for a driver who wants the number. */
+      countHtml = '<div class="card" id="barnCount" data-fill-load="' + n + '">' +
+        '<div class="card-head"><h2 class="h" style="margin:0">FINAL LOAD</h2>' +
+          '<span class="pill pill--brand">FILL MY SPACE</span></div>' +
+        (loadConfirmed(n)
+          ? '<p class="small mb0">Loaded' + (counted ? ' (' + counted + ' pieces counted)' : '') + '.</p>'
+          : '<p class="small"><strong>' + esc(FILL_LOAD_WORDS) + '</strong> ' +
+              'This load has no piece target. Count what goes on as one total if you can.</p>' +
+            loadCounterHtml({ scope: 'barn', id: String(n), sec: 0,
+              loads: bc.loads || [], adj: bc.adj || 0, target: 0 })) +
+        '</div>';
     } else if (bev && bev.count === 'COUNT') {
       var reached = countTarget !== null && counted >= countTarget;
       countHtml = '<div class="card" id="barnCount">' +
@@ -4050,6 +4173,9 @@
        worse than nothing: it would tell a driver they have enough wood. */
     var e = barnEventFor(activeLoad());
     if (!e || e.count !== 'COUNT') return null;
+    /* FILL MY SPACE (0082): the load's target was built from a planning estimate. Counting
+       out exactly that is the one thing a fill-my-space load must never be told to do. */
+    if (loadHasFill(activeLoad())) return null;
     var target = Number(e.count_target_pieces);
     return target > 0 ? target : null;
   }
@@ -4207,7 +4333,7 @@
         var privateFuture = !!s.sharedOrderId && !isCurrentStop;
         var sub = privateFuture
           ? 'Details unlock when this becomes your current stop'
-          : [pkgLabel(s), s.service, dueC ? '$' + money(fromCents(dueC)) : null]
+          : [pkgLabel(s), s.service, dueWords(s)]
               .filter(Boolean).join(' · ');
         var badge = s.status === 'COMPLETE' ? '<span class="pill pill--ok">Done</span>'
           : (s.status === 'SKIPPED' ? '<span class="pill pill--warn">Moved on</span>'
@@ -4235,6 +4361,9 @@
                       /* The reload says how to load before the driver arrives (5.0H.81F). */
                       var be = barnEventFor(band);
                       if (!be) return '';
+                      if (be.count === 'COUNT' && loadHasFill(band)) {
+                        return ' <strong>' + esc(FILL_LOAD_WORDS) + '</strong>';
+                      }
                       return be.count === 'COUNT'
                         ? ' <strong>COUNT FINAL LOAD' + (Number(be.count_target_pieces) > 0 ? ': ' + be.count_target_pieces + ' pieces' : '') + '.</strong>'
                         : ' <strong>NO COUNT: fill the truck.</strong>';
@@ -4661,7 +4790,8 @@
       ['Placement / access', s.placement || 'None entered'],
       ['Notes', s.notes || '—'],
       ['Amount due', !paymentDue(s) ? 'NO PAYMENT DUE'
-        : (dueC ? '$' + money(fromCents(dueC)) : (s.pkg === 'CUSTOM' ? 'Priced from the count' : 'Not set'))],
+        : (isFillStop(s) && !customCountFinal(s) ? 'Final price: TBD — set by the actual count'
+        : (dueC ? '$' + money(fromCents(dueC)) : (s.pkg === 'CUSTOM' ? 'Priced from the count' : 'Not set')))],
       ['Payment if known', s.payMethodKnown || '—'],
       ['Review', s.reviewStatus === 'ASK' ? 'ASK FOR REVIEW' : (s.reviewStatus === 'ALREADY' ? 'ALREADY REVIEWED' : '—')]
     ];
@@ -4730,6 +4860,7 @@
         ok: !!(f.checks.delivered && f.checks.neat) && countSatisfied(s) &&
             (s.pkg !== 'CUSTOM' || f.customFinal),
         why: s.pkg === 'FRESHMAN' ? 'Record the exact count'
+           : isFillStop(s) ? 'Fill the space, then SPACE FULL and confirm the actual count'
            : s.pkg === 'CUSTOM' ? 'Set the final count when the customer says stop'
            : 'Record the count and confirm delivery'
       };
@@ -4783,7 +4914,9 @@
               return (l.quantity > 1 ? l.quantity + ' × ' : '') + lineLabel(l);
             }).join('<br>')
           : pkgLabel(s)],
-      ['Total pieces', totalPieces(s) ? String(totalPieces(s)) : '—'],
+      isFillStop(s)
+        ? ['Pieces', 'Fill the space — actual count set at SPACE FULL']
+        : ['Total pieces', totalPieces(s) ? String(totalPieces(s)) : '—'],
       ['Service', s.service || '—'],
       /* AMOUNT DUE, AND THE FREE CASE SAID PLAINLY (5.0H.79).
 
@@ -4793,8 +4926,10 @@
          must do neither. The obligation decides this row now. */
       ['Amount due', !paymentDue(s)
         ? 'NO PAYMENT DUE'
-        : (dueC ? '$' + money(fromCents(dueC)) + (overridden ? ' (order total override)' : '')
-                : (s.pkg === 'CUSTOM' ? 'Priced from the count on site' : 'Not set'))],
+        : (isFillStop(s) && !customCountFinal(s)
+          ? 'Final price: TBD — set by the actual count'
+          : (dueC ? '$' + money(fromCents(dueC)) + (overridden ? ' (order total override)' : '')
+                : (s.pkg === 'CUSTOM' ? 'Priced from the count on site' : 'Not set')))],
       ['Review', s.reviewStatus === 'ASK' ? 'ASK FOR REVIEW' : (s.reviewStatus === 'ALREADY' ? 'ALREADY REVIEWED' : '—')],
       ['Expected home', s.expectedHome || '—'],
       ['Payment if known', s.payMethodKnown || '—'],
@@ -4805,6 +4940,7 @@
       '<div class="card-head"><h3>' + esc(s.name || 'Unnamed stop') + '</h3>' +
         '<span class="pill ' + (s.service === 'DUMPED' ? 'pill--warn' : 'pill--out') + '">' + esc(s.service) + '</span></div>' +
       (s.address ? '<p class="small muted">' + esc(s.address) + '</p>' : '') +
+      fillTargetHtml(s) +
       /* WHAT KIND OF JOB THIS IS, above everything else (5.0H.79).
        *
        * A make-good is physically an ordinary delivery — same wood, same
@@ -5088,7 +5224,7 @@
           '<div class="card-head"><h3>' + esc(s.name || 'Next stop') + '</h3>' +
             '<span class="pill pill--out">' + esc(s.service) + '</span></div>' +
           '<p class="lead" style="font-size:19px">' + esc(s.address) + '</p>' +
-          '<p class="small muted">' + esc(pkgLabel(s)) + (stopDueCents(s) ? ' · $' + esc(money(fromCents(stopDueCents(s)))) : '') + '</p>' +
+          '<p class="small muted">' + esc(pkgLabel(s)) + (dueWords(s) ? ' · ' + esc(dueWords(s)) : '') + '</p>' +
         '</div>' +
         '<h2 class="h">1. Open navigation</h2>' +
         mapButtonsHtml(s.address, true) +
@@ -5425,6 +5561,56 @@
     return target > 0 && total > 0 && Math.abs(total - target) / target > RECHECK_TOLERANCE;
   }
 
+  /* FILL MY SPACE COUNT (0082). Fill the rack, then SPACE FULL, then confirm the actual count
+     stacked; the price comes from that count exactly as LD-1 prices CUSTOMER SAID STOP. The
+     estimate is shown once, secondary, and is never a target, a stop condition or a price.
+     CUSTOMER SAID STOP stays available for a customer who is there and says stop. */
+  function fillCountBlock(s) {
+    var f = s.flow;
+    var pk = stdPk(s);
+    var total0 = stopSectionTotal(s, 0);
+    var baseC = customTotalCentsNow(total0, pk);
+    var dueC = serviceCents(s, baseC);
+    var feeC = stopSurchargeCents(s);
+    var out = fillTargetHtml(s) +
+      '<div class="note note--info"><strong>Fill the space completely.</strong> Count each load as you stack it. ' +
+        'The estimate is not a limit — keep going until the rack/space is full or the truck is empty.</div>' +
+      loadCounterHtml({ scope: 'stop', id: s.id, sec: 0, loads: f.loads[0], adj: f.adj[0] });
+    if (!f.customFinal && f.spaceFullAsk && total0 > 0) {
+      return out +
+        '<div class="card" id="spaceFullConfirm">' +
+          '<div class="card-head"><h3>SPACE FULL</h3><span class="pill pill--brand">Confirm</span></div>' +
+          '<p class="mb0"><strong>Actual count stacked: ' + total0 + ' pieces.</strong></p>' +
+          '<p class="small muted">Wrong? Fix the count above first. The price is worked out from this number.</p>' +
+          btn('CONFIRM ACTUAL COUNT: ' + total0 + ' PIECES', 'space-full-confirm', 'btn--primary btn--big', { id: s.id }) +
+          btn('Not full yet — keep filling', 'space-full-cancel', 'btn--ghost', { id: s.id }) +
+        '</div>';
+    }
+    if (!f.customFinal) {
+      return out + (total0 > 0
+        ? btn('SPACE FULL — SET ACTUAL COUNT (' + total0 + ')', 'space-full', 'btn--primary btn--big', { id: s.id }) +
+          '<p class="small muted center">When the rack/space is full. The price is worked out from the actual count. ' +
+            'This does not record a customer’s approval.</p>' +
+          btn('CUSTOMER SAID STOP — SET FINAL COUNT (' + total0 + ')', 'custom-final', 'btn--ghost', { id: s.id }) +
+          '<p class="small muted center">Only if the customer is there and tells you to stop.</p>'
+        : '<div class="note note--warn small">Record the loads as you fill. When the space is full, SPACE FULL sets the actual count.</div>');
+    }
+    return out +
+      '<dl class="kvlist" style="margin-top:12px" data-fill-final="' + esc(s.id) + '">' +
+        '<div class="kv"><dt><strong>Actual count</strong></dt><dd><strong>' + total0 + ' pieces</strong></dd></div>' +
+        '<div class="kv"><dt>Set by</dt><dd>' + (f.finalBy === 'CUSTOMER_SAID_STOP' ? 'Customer said stop' : 'SPACE FULL (driver)') + '</dd></div>' +
+        '<div class="kv"><dt>' + esc(Pricing.customSegmentLabel(total0, pk)) +
+          ' ($' + esc(money(fromCents(Pricing.customRateCents(total0, pk)))) + '/pc)</dt><dd>$' + esc(money(fromCents(baseC))) + '</dd></div>' +
+        (dueC !== baseC ? '<div class="kv"><dt>Less 2.5% (pre-selected dump)</dt><dd>&minus;$' + esc(money(fromCents(baseC - dueC))) + '</dd></div>' : '') +
+        (feeC ? '<div class="kv"><dt>Long-distance fee (accepted)</dt><dd>$' + esc(money(fromCents(feeC))) + '</dd></div>' : '') +
+        '<div class="kv"><dt><strong>Final price</strong></dt><dd><strong>' +
+          (s.sharedStopId && !paymentDue(s) ? 'NO PAYMENT DUE'
+            : '$' + esc(money(fromCents(s.sharedStopId ? stopDueCents(s) : dueC + feeC)))) + '</strong></dd></div>' +
+      '</dl>' +
+      '<div class="note note--ok small">Count wrong? Adjust it above — the price recalculates. ' +
+        (f.present === false ? 'Nobody home to pay? Choose <strong>UNPAID</strong> at payment; HSF follows up.' : '') + '</div>';
+  }
+
   /* COUNT step content: the running counter(s), custom pricing, Better Value. */
   function countBlock(s) {
     var f = s.flow;
@@ -5432,6 +5618,8 @@
     var sections = sectionCount(s);
     var target = stopTargetCount(s, pk);
     var out = '';
+
+    if (s.pkg === 'CUSTOM' && isFillStop(s)) return fillCountBlock(s);
 
     if (s.pkg === 'CUSTOM') {
       var total0 = stopSectionTotal(s, 0);
@@ -5482,8 +5670,11 @@
         ' pieces). Keep a separate count for each section.</div>';
     }
 
+    /* A mixed order with a fill-my-space line: its estimate is not a count target (0082). */
+    if (isFillStop(s)) out += fillTargetHtml(s);
     for (var i = 0; i < sections; i++) {
-      var label = sections > 1 ? 'Section ' + (i + 1) + ' of ' + sections : 'Count toward ~' + target;
+      var label = sections > 1 ? 'Section ' + (i + 1) + ' of ' + sections
+        : (isFillStop(s) ? 'Count every piece you deliver' : 'Count toward ~' + target);
       out += '<div class="card">' +
         '<div class="card-head"><h3>' + esc(label) + '</h3></div>' +
         loadCounterHtml({ scope: 'stop', id: s.id, sec: i, loads: f.loads[i], adj: f.adj[i], target: target }) +
@@ -5493,6 +5684,7 @@
     /* 5.0G — the owner's framing: the customer is buying an AMOUNT of wood, not
        a particular stack shape. Counting is how you get close; the photo is what
        the amount is judged against. */
+    if (isFillStop(s)) return out;
     out += '<div class="note note--info small"><strong>GENERAL GOAL: about ' +
       (sections > 1 ? 'the target for each section' : '~' + target) + ' pieces.</strong> ' +
       'Count when it is practical, but the finished amount should match the VOLUME shown in the ' +
@@ -9516,6 +9708,28 @@
       withStop(d.id, function (s) {
         if (stopSectionTotal(s, 0) <= 0) { toast('Record the count first'); return; }
         s.flow.customFinal = true;
+        s.flow.finalBy = 'CUSTOMER_SAID_STOP';
+        s.flow.spaceFullAsk = false;
+      });
+    },
+
+    /* SPACE FULL (0082): the rack/space is filled. First the driver confirms the actual count
+       stacked; only then is it final. Nothing here records or implies a customer's approval. */
+    'space-full': function (d) {
+      withStop(d.id, function (s) {
+        if (stopSectionTotal(s, 0) <= 0) { toast('Record the count first'); return; }
+        s.flow.spaceFullAsk = true;
+      });
+    },
+    'space-full-cancel': function (d) {
+      withStop(d.id, function (s) { s.flow.spaceFullAsk = false; });
+    },
+    'space-full-confirm': function (d) {
+      withStop(d.id, function (s) {
+        if (stopSectionTotal(s, 0) <= 0) { toast('Record the count first'); return; }
+        s.flow.customFinal = true;
+        s.flow.finalBy = 'SPACE_FULL';
+        s.flow.spaceFullAsk = false;
       });
     },
 
@@ -9764,6 +9978,7 @@
         pkg: pkgLabel(s), service: s.service, at_door_dump: !!s.atDoorDump,
         pieces: stopTotalPieces(s),
         custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
+        count_basis: s.pkg === 'CUSTOM' ? (s.flow.finalBy || null) : null,
         issue: String(s.result.issue || '').trim() || 'NONE',
         service_started_at: s.flow.serviceStartedAt || null,
         completed_at: s.result.completedAt || null,

@@ -25,8 +25,10 @@
    v38: 5.0H.71 - business-date-client.js, so the phone computes Georgia's
    business date rather than the browser's UTC date, offline included.
    v45: P2R - truck-full report saved on the phone, promise-based call rule,
-   proposed corrections, ROUTE UPDATE WAITING FOR CONNECTION. */
-self.HSF_CACHE = 'hsf-driver-v49';
+   proposed corrections, ROUTE UPDATE WAITING FOR CONNECTION.
+   v50: 4.18.0 - FILL MY SPACE: the target is the customer's space, the count is a
+   planning estimate, SPACE FULL sets the actual count. */
+self.HSF_CACHE = 'hsf-driver-v50';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */
