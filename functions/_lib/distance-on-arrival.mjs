@@ -23,6 +23,7 @@
  * re-measuring on every duplicate website post would spend Maps calls for no new fact. */
 import { quoteOrder, raiseDistanceObligations } from '../api/operator/distance.js';
 import { testControlsEnabled } from './http.mjs';
+import { feeAmountWords } from './long-distance.mjs';
 
 /* `request` is optional and read only for the same HSF_TEST_CONTROLS-gated road-minutes override
    `/api/operator/distance` itself honours (see there) — the planner's synthetic road matrix cannot
@@ -62,9 +63,10 @@ export function distanceSummary(q) {
   const decide = TO_PRICE_STATES.includes(q.state);
   const minutes = q.minutes === null || q.minutes === undefined ? null : Math.round(Number(q.minutes));
   const fee = q.surcharge_cents === null || q.surcharge_cents === undefined ? null : Number(q.surcharge_cents);
-  const money = (c) => '$' + (Math.round(c) / 100).toFixed(2);
   const says = q.state === 'AWAITING_DISTANCE_FEE_APPROVAL'
-    ? minutes + ' minutes from the barn. Suggested drive fee ' + money(fee) +
+    ? minutes + ' minutes from the barn. ' +
+      (fee === null ? 'LONG-DISTANCE FEE: not decided'
+        : 'LONG-DISTANCE FEE: ' + feeAmountWords(fee) + ' (suggested, not agreed yet)') +
       '. The customer has not been told. Price it from TODAY.'
     : q.state === 'MANUAL_QUOTE_REQUIRED'
       ? minutes + ' minutes from the barn: too far for an automatic price. The customer has not been told. Price it from TODAY.'

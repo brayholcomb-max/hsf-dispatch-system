@@ -35,7 +35,7 @@ console.log('\n== the preflight: a fee to settle blocks, an unmeasured address d
     proposed_fee_cents: 4000 }], not_measured: [] } });
   eq('an unsettled fee makes the day BLOCKED', far.state, 'BLOCKED');
   ok('  naming the customer and the drive', /Orrin Cedarby is 55 minutes from the barn/.test(far.detail), far.detail);
-  ok('  with the suggested fee', /Suggested fee \$40\.00/.test(far.detail), far.detail);
+  ok('  with the suggested fee, labelled as the fee (PL-3)', /LONG-DISTANCE FEE: \$40\.00 \(suggested, not agreed yet\)/.test(far.detail), far.detail);
   eq('  and the one decision as the button', far.primary_action,
      { label: 'PRICE THE DRIVE', act: 'distance-open', id: 'o_far', date: '2031-05-17' });
   ok('  with no em dash in what Lyle reads', !/—/.test(far.detail + far.headline), far.detail);
@@ -71,7 +71,7 @@ console.log('\n== what the person adding the order is told ==');
 {
   const s = distanceSummary({ state: 'AWAITING_DISTANCE_FEE_APPROVAL', minutes: 55.4, surcharge_cents: 4000 });
   ok('a long drive: minutes, fee and where to decide', s.needs_decision &&
-     s.says === '55 minutes from the barn. Suggested drive fee $40.00. The customer has not been told. Price it from TODAY.', s);
+     s.says === '55 minutes from the barn. LONG-DISTANCE FEE: $40.00 (suggested, not agreed yet). The customer has not been told. Price it from TODAY.', s);
   ok('  and says nothing is charged or told yet', s.customer_told === false, s);
   ok('too far for a formula says so', /too far for an automatic price/.test(
      distanceSummary({ state: 'MANUAL_QUOTE_REQUIRED', minutes: 95 }).says));
@@ -145,7 +145,7 @@ const far = await makeOrder('A', { 'X-HSF-Test-Road-Minutes': '55', 'X-HSF-Test-
 ok('a 55-minute order is created', far.status === 200 && !!far.data.order_id, far.data);
 ok('  and the response says the drive and that there is a decision',
    far.data.distance && far.data.distance.needs_decision === true &&
-   /^55 minutes from the barn\. Suggested drive fee \$\d+\.\d{2}\. The customer has not been told\. Price it from TODAY\.$/.test(far.data.distance.says),
+   /^55 minutes from the barn\. LONG-DISTANCE FEE: \$\d+\.\d{2} \(suggested, not agreed yet\)\. The customer has not been told\. Price it from TODAY\.$/.test(far.data.distance.says),
    far.data.distance);
 const near = await makeOrder('B');
 ok('an order the map could not check is created too', near.status === 200, near.data);

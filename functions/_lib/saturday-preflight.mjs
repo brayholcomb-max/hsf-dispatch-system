@@ -25,6 +25,7 @@
  * Turning every imperfection into a blocker is how a go/no-go becomes noise.
  */
 import { effectiveWindow } from './effective-window.mjs';
+import { feeAmountWords } from './long-distance.mjs';
 
 /* How long after the modeled finish a driver is asked to be free. A route that
    ends at 5:22 is a route somebody should expect to be out until about half
@@ -43,7 +44,6 @@ const hhmm = (mins) => {
   const h12 = h % 12 === 0 ? 12 : h % 12;
   return h12 + ':' + String(m).padStart(2, '0') + ' ' + ampm;
 };
-const dollarsOf = (cents) => '$' + (Math.round(Number(cents) || 0) / 100).toFixed(2);
 const parseClock = (s) => {
   const m = /^(\d{1,2}):(\d{2})$/.exec(String(s || '').trim());
   return m ? Number(m[1]) * 60 + Number(m[2]) : null;
@@ -223,7 +223,8 @@ function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
           ? who + '\u2019s address could not be routed, so the drive cannot be treated as local.'
           : who + ' is ' + (f.road_minutes ? f.road_minutes + ' minutes' : 'a long way') +
             ' from the barn and the drive is not priced yet.' +
-            (f.proposed_fee_cents ? ' Suggested fee ' + dollarsOf(f.proposed_fee_cents) + '.' : ''))
+            (f.proposed_fee_cents ? ' LONG-DISTANCE FEE: ' + feeAmountWords(f.proposed_fee_cents) +
+              ' (suggested, not agreed yet).' : ''))
       : toPrice.length + ' deliveries are outside the normal area and the drive is not priced yet.';
     blockers.push({ code: 'LONG_DISTANCE_PRICE_REQUIRED', count: toPrice.length,
       order_ids: toPrice.map((x) => x.order_id), says,

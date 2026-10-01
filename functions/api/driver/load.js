@@ -33,7 +33,7 @@ import { newId, nowIso } from '../../_lib/db.mjs';
 import { trucksByDriver, capacityOf } from '../../_lib/trucks.mjs';
 import { recordObservation } from '../../_lib/capacity-learning.mjs';
 import { truckForDriver } from '../../_lib/trucks.mjs';
-import { compositionSnapshot } from '../../_lib/onboard-inventory.mjs';
+import { leftBarnCompositionJson } from '../../_lib/onboard-inventory.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import { considerRepair } from '../../_lib/route-repair-auto.mjs';
 import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
@@ -387,37 +387,11 @@ export const onRequestPost = handler(async (context) => {
   let compositionJson = null;
   let truckIdForLoad = route.approved_truck_id || null;
   if (event === 'LEFT_BARN') {
-    try {
-      const { results: lines = [] } = await db.prepare(
-        `SELECT s.order_id, s.load_je, o.customer_name
-           FROM route_stops s JOIN orders o ON o.id = s.order_id
-          WHERE s.route_id = ? AND s.load_index = ?
-            AND UPPER(s.status) NOT IN ('CANCELED')
-          ORDER BY s.stop_sequence`
-      ).bind(routeId, loadIndex).all();
-
-      const items = new Map();
-      const ids = lines.map((l) => l.order_id);
-      for (let i = 0; i < ids.length; i += 80) {
-        const slice = ids.slice(i, i + 80);
-        const q = slice.map(() => '?').join(',');
-        const { results: rows = [] } = await db.prepare(
-          `SELECT order_id, package, quantity, custom_pieces FROM order_items
-            WHERE order_id IN (${q}) ORDER BY order_id, seq`
-        ).bind(...slice).all();
-        for (const r of rows) {
-          if (!items.has(r.order_id)) items.set(r.order_id, []);
-          items.get(r.order_id).push(r);
-        }
-      }
-      compositionJson = JSON.stringify(compositionSnapshot(
-        lines.map((l) => ({ ...l, items: items.get(l.order_id) || null }))));
-    } catch (e) {
-      /* A snapshot is a bonus; the departure is the record. A driver leaving
-         the barn must never be blocked by bookkeeping — the inventory reads
-         back as UNKNOWN, which is what it honestly is. */
-      compositionJson = null;
-    }
+    /* A snapshot is a bonus; the departure is the record. A driver leaving
+       the barn must never be blocked by bookkeeping — the inventory reads
+       back as UNKNOWN (null), which is what it honestly is. The same reader
+       serves a one-load day's GO (readiness.js, PL-2). */
+    compositionJson = await leftBarnCompositionJson(db, routeId, loadIndex);
   }
 
   const ts = nowIso();

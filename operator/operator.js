@@ -10370,9 +10370,18 @@
       var working = (row.working || []).map(function (w) {
         return '<li>' + esc(w) + '</li>'; }).join('');
 
+      /* THE FEE IS SAID AS THE FEE (PL-3). Before the wood has a price the fee was the only
+         dollar figure here and read as the order total. It is labelled, and a total is shown only
+         when the price is known; otherwise the sheet says there is none yet. */
+      var feeBlock = row.fee_line
+        ? '<div class="note-inline" data-fee-line><strong>' + esc(row.fee_line) + '</strong>' +
+            (row.total_line ? '<br><span data-total-line>' + esc(row.total_line) + '</span>' : '') +
+          '</div>'
+        : '';
       var body =
         '<p class="lead">' + esc(row.customer_name || 'This customer') + '</p>' +
         '<p class="sub">' + esc(row.area || '') + '</p>' +
+        feeBlock +
         '<p><strong>' + esc(row.why || '') + '</strong></p>' +
         (row.subtotal_note
           ? '<div class="note-inline"><strong>' + esc(row.subtotal_note) + '</strong></div>' : '') +
@@ -10389,17 +10398,21 @@
             '<button type="button" class="btn btn--dark btn--big" data-act="distance-copy">' +
               'COPY THIS MESSAGE</button>'
           : (row.last_name_needed && row.proposed_fee_cents !== null && row.proposed_fee_cents !== undefined ? ''
-            : '<div class="note note--warn"><strong>No automatic price for this one.</strong>' +
-              '<p class="sub">Quote it yourself, or tell them HSF does not deliver that far.</p></div>')) +
+            : (row.proposed_fee_cents !== null && row.proposed_fee_cents !== undefined && row.price_known === false
+              ? '<div class="note note--warn"><strong>The order price is not set yet.</strong>' +
+                '<p class="sub">Set the price on the order. The message, with the order total, is ready after that.</p></div>'
+              : '<div class="note note--warn"><strong>No automatic price for this one.</strong>' +
+                '<p class="sub">Quote it yourself, or tell them HSF does not deliver that far.</p></div>'))) +
         '<hr>' +
         '<p class="sub">When you have an answer, record it here. Nothing changes until you do.</p>' +
         selectHtml('dq_answer', 'What happened', 'ACCEPTED', [
-          { value: 'ACCEPTED', label: 'They said yes — charge ' +
-            (row.proposed_fee_display || 'the fee') },
-          { value: 'EDITED', label: 'Charge a different figure' },
+          { value: 'ACCEPTED', label: row.proposed_fee_words
+            ? 'Yes: long-distance fee ' + row.proposed_fee_words
+            : 'Yes: charge the long-distance fee' },
+          { value: 'EDITED', label: 'Charge a different long-distance fee' },
           { value: 'WAIVED', label: 'Do not charge for the drive' }
         ]) +
-        fieldHtml('dq_fee', 'The figure to charge, in dollars (only if different)', '',
+        fieldHtml('dq_fee', 'The long-distance fee to charge, in dollars (only if different)', '',
           { inputmode: 'decimal', placeholder: 'e.g. 30' }) +
         fieldHtml('dq_note', 'Why (needed unless they simply said yes)', '',
           { textarea: true, rows: 2 });
@@ -10421,8 +10434,8 @@
           return api('/operator/distance', { method: 'POST', body: payload })
             .then(function (res) {
               toast(res.state === 'FEE_WAIVED'
-                ? 'Recorded — the drive is not charged for'
-                : 'Recorded — ' + res.fee_display + ' for the drive');
+                ? 'Recorded: LONG-DISTANCE FEE waived'
+                : 'Recorded: LONG-DISTANCE FEE ' + res.fee_display);
               renderToday();
             });
         }

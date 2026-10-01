@@ -610,14 +610,17 @@ export function fetchReadiness(date) {
 export function recordReadinessItem(payload) {
   return driverPost('/api/driver/readiness', payload);
 }
-export function requestDeparture({ routeId, date, writeKey, leavingAnyway = false, clientDepartedAt = null }) {
+export function requestDeparture({ routeId, date, writeKey, leavingAnyway = false, clientDepartedAt = null,
+  clientLoadStartedAt = null }) {
   return driverPost('/api/driver/readiness',
     { action: 'DEPART', route_id: routeId, date, write_key: writeKey,
       /* Only ever true when a driver has deliberately tapped through the override. The server
          records the departure and keeps the outstanding list; see readiness.js. */
       leaving_anyway: !!leavingAnyway,
       /* The moment of the tap, which may be long before this request finds a bar (OS1). */
-      client_departed_at: clientDepartedAt || undefined });
+      client_departed_at: clientDepartedAt || undefined,
+      /* PL-2: when this phone still holds an unsent LOAD_STARTED for load 1, its time. */
+      client_load_started_at: clientLoadStartedAt || undefined });
 }
 
 /* LC1: WHETHER HE CAN WORK, ANSWERED BY HIM.

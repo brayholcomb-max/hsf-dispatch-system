@@ -21,8 +21,8 @@ import { computeTravelMatrix } from '../../_lib/geo-adapter.mjs';
 import { homeBasePoint } from '../../_lib/home-base.mjs';
 import { raiseMany, dischargeMany } from '../../_lib/obligations.mjs';
 import { convergeChargeExpectation } from '../../_lib/price-truth.mjs';
-import { distanceQuote, customerFeeText, roadFromBarn, isSettled, roadFailureState }
-  from '../../_lib/long-distance.mjs';
+import { distanceQuote, customerFeeText, roadFromBarn, isSettled, roadFailureState,
+  feePresentation, feeSentence, feeAmountWords, orderPriceKnown } from '../../_lib/long-distance.mjs';
 import { salutationOrNull, LAST_NAME_NEEDED_WORDS } from '../../_lib/customer-name.mjs';
 
 const dollars = (cents) => '$' + (Math.round(Number(cents) || 0) / 100).toFixed(2);
@@ -120,7 +120,7 @@ export async function quoteOrder(env, db, order, {
    TODAY load cannot produce a pile of identical cards. */
 export async function raiseDistanceObligations(db) {
   const { results: waiting = [] } = await db.prepare(
-    `SELECT o.id, o.customer_name, o.distance_state,
+    `SELECT o.id, o.customer_name, o.distance_state, o.amount_due_cents, o.amount_override_cents,
             q.proposed_fee_cents, q.subtotal_cents, q.road_minutes, q.road_miles
        FROM orders o
        LEFT JOIN order_distance_quotes q
@@ -135,6 +135,12 @@ export async function raiseDistanceObligations(db) {
   const specs = waiting.map((w) => {
     const far = w.distance_state === 'MANUAL_QUOTE_REQUIRED';
     const unknown = w.distance_state === 'NEEDS_REVIEW';
+    /* PL-3: the fee is labelled as the fee, and a total only appears when the wood has a price. */
+    const subtotal = w.subtotal_cents === null || w.subtotal_cents === undefined
+      ? subtotalOf(w) : Number(w.subtotal_cents);
+    const shown = feePresentation({ state: w.distance_state, feeCents: w.proposed_fee_cents,
+      subtotalCents: subtotal,
+      priceKnown: orderPriceKnown({ subtotalCents: subtotal, overrideCents: w.amount_override_cents }) });
     return {
       type: 'LONG_DISTANCE_PRICE_REQUIRED',
       entityType: 'order', entityId: w.id,
@@ -145,9 +151,8 @@ export async function raiseDistanceObligations(db) {
         : (Math.round(Number(w.road_minutes) || 0) + ' minutes each way' +
            (w.road_miles ? ', ' + (Math.round(Number(w.road_miles) * 10) / 10) + ' miles' : '') +
            '. ' + (far
-             ? 'Too far for an automatic price — quote it yourself or decline it.'
-             : 'Suggested fee ' + dollars(w.proposed_fee_cents) + ', making the total ' +
-               dollars(Number(w.subtotal_cents || 0) + Number(w.proposed_fee_cents || 0)) + '.'))
+             ? feeSentence(shown) + ' Too far for an automatic price: quote it yourself or decline it.'
+             : feeSentence(shown)))
     };
   });
 
@@ -209,6 +214,14 @@ export const onRequestGet = handler(async (context) => {
       ? subtotalOf(r) : Number(r.subtotal_cents);
     const q = distanceQuote({ minutes: r.road_minutes, miles: r.road_miles,
       subtotalCents: subtotal });
+    /* PL-3: a total is only ever a known price plus the fee. Before the wood is priced there is
+       no total, on the screen or in the text to the customer. */
+    const priceKnown = orderPriceKnown({ subtotalCents: subtotal, overrideCents: r.amount_override_cents });
+    const knownTotal = (priceKnown && subtotal !== null && r.proposed_fee_cents !== null)
+      ? subtotal + Number(r.proposed_fee_cents) : null;
+    const shown = feePresentation({ state: r.distance_state,
+      feeCents: r.distance_state === 'FEE_ACCEPTED' ? r.distance_fee_cents : r.proposed_fee_cents,
+      subtotalCents: subtotal, priceKnown });
     return {
       order_id: r.order_id,
       customer_name: r.customer_name,
@@ -224,19 +237,21 @@ export const onRequestGet = handler(async (context) => {
       subtotal_display: subtotal === null ? null : dollars(subtotal),
       proposed_fee_cents: r.proposed_fee_cents,
       proposed_fee_display: r.proposed_fee_cents === null ? null : dollars(r.proposed_fee_cents),
-      proposed_total_cents: (subtotal === null || r.proposed_fee_cents === null)
-        ? null : subtotal + Number(r.proposed_fee_cents),
-      proposed_total_display: (subtotal === null || r.proposed_fee_cents === null)
-        ? null : dollars(subtotal + Number(r.proposed_fee_cents)),
+      proposed_total_cents: knownTotal,
+      proposed_total_display: knownTotal === null ? null : dollars(knownTotal),
+      price_known: priceKnown,
+      proposed_fee_words: r.proposed_fee_cents === null ? null : feeAmountWords(r.proposed_fee_cents),
+      fee_line: shown.fee_line,
+      total_line: shown.total_line,
       why: q.why,
       working: q.working || null,
-      subtotal_note: q.subtotal_note || null,
+      /* "This is $0.00 of wood" is not a fact about an order with no price yet (PL-3). */
+      subtotal_note: priceKnown ? (q.subtotal_note || null) : null,
       /* Mr. + last name and the signed-in sender (OS1). Null with last_name_needed when HSF does
          not know the surname: the sheet says so instead of offering an unaddressed text. */
       customer_message: customerFeeText({
         surchargeCents: r.proposed_fee_cents,
-        totalCents: (subtotal === null || r.proposed_fee_cents === null)
-          ? null : subtotal + Number(r.proposed_fee_cents),
+        totalCents: knownTotal,
         customerName: r.customer_name, title: r.title, actor: actor && actor.identity
       }),
       last_name_needed: !salutationOrNull(r.customer_name, { title: r.title }),
@@ -322,6 +337,7 @@ export const onRequestPost = handler(async (context) => {
                fee_cents: quote.surcharge_cents, road_available: road.available }
     });
     const subtotal = subtotalOf(order);
+    const priceKnown = orderPriceKnown({ subtotalCents: subtotal, overrideCents: order.amount_override_cents });
     /* ADDRESSED AND SIGNED, like the GET (OS1 review L4): Mr. + last name and who is writing, no
        em dash, and no draft at all when HSF does not know the surname. The unaddressed owner
        sentence is never handed back where somebody could copy it to a customer. */
@@ -330,11 +346,15 @@ export const onRequestPost = handler(async (context) => {
       order_id: orderId, quote_version: version, ...quote,
       customer_message: customerFeeText({
         surchargeCents: quote.surcharge_cents,
-        totalCents: quote.total_cents === undefined ? null : quote.total_cents,
+        /* No known price, no total in the text (PL-3). */
+        totalCents: quote.total_cents === undefined || !priceKnown ? null : quote.total_cents,
         customerName: order.customer_name, title: order.title, actor: actor && actor.identity
       }),
       last_name_needed: !who,
       last_name_words: who ? null : LAST_NAME_NEEDED_WORDS,
+      price_known: priceKnown,
+      ...feePresentation({ state: quote.state, feeCents: quote.surcharge_cents,
+        subtotalCents: subtotal, priceKnown }),
       road_available: road.available, road_reason: road.reason || null
     });
   }

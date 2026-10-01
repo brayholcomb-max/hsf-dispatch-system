@@ -307,9 +307,19 @@ console.log('\n== OS1: physical items outstanding, leaving anyway, from a barn w
     body: { route_id: routeC, load_index: 1, event: 'LOAD_CONFIRMED', client_created_at: futureAt,
             write_key: 'rle_' + routeC + '_1_LOAD_CONFIRMED' } });
   eq('a confirmation with a phone clock an hour ahead is accepted', lc.status, 200);
+  /* PL-2: route C is a one-load day, so its departure (tapped 40 minutes ago, with no signal) was
+     ALREADY load 1 leaving the barn, at the phone's time of the tap. The phone's own LEFT_BARN for
+     that load is the same fact under the same key and moves nothing. The phone-time rule for a load
+     event flushed from the road is held below on RETURNED_TO_BARN, which nothing infers. */
+  const backAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+  const rb = await call('/api/driver/load', { token: C.token,
+    body: { route_id: routeC, load_index: 1, event: 'RETURNED_TO_BARN', client_created_at: backAt,
+            write_key: 'rle_' + routeC + '_1_RETURNED_TO_BARN' } });
+  eq('RETURNED_TO_BARN flushed from the road is accepted', rb.status, 200);
   const loads = await call('/api/driver/load?date=' + DAY, { token: C.token });
   const l1 = ((loads.data && loads.data.loads) || [])[0] || {};
-  eq('  LEFT_BARN reads back at the barn time', l1.left_barn_at, leftAt);
+  eq('  LEFT_BARN reads back at the barn time (the GO tap, on a one-load day)', l1.left_barn_at, tapped);
+  eq('  a load event from the road keeps the phone time', l1.returned_at, backAt);
   ok('  and the impossible time is not believed (receipt used)',
      !!l1.confirmed_at && l1.confirmed_at !== futureAt && Date.parse(l1.confirmed_at) <= Date.now() + 1000,
      l1.confirmed_at);

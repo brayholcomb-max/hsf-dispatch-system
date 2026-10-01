@@ -1582,9 +1582,15 @@ async function leaveBarn({ routeId, date, leavingAnyway = false }) {
      (signal, checklist not done) keeps nothing: the driver is still standing there. */
   const prior = (state.departureQueue || []).find((q) => q.routeId === routeId && q.date === date);
   const clientDepartedAt = prior && prior.queuedOffline ? prior.clientDepartedAt : new Date().toISOString();
+  /* PL-2: on a one-load day the server records load 1 starting and leaving from this departure.
+     A LOAD_STARTED this phone still holds (a load opened at the barn with no signal) goes up after
+     the departure, so its time travels with it and the server's row is the same fact. */
+  const heldStart = (state.loadEventQueue || []).find((q) => q.routeId === routeId &&
+    Number(q.loadIndex) === 1 && q.event === 'LOAD_STARTED');
   const entry = {
     routeId, date, writeKey: 'dep_' + routeId + '_' + (date || ''),
     leavingAnyway: !!leavingAnyway, clientDepartedAt,
+    clientLoadStartedAt: (prior && prior.clientLoadStartedAt) || (heldStart && heldStart.clientAt) || null,
     queuedOffline: !!(prior && prior.queuedOffline), refused: false
   };
   state.departureQueue = (state.departureQueue || []).filter((q) => q !== prior).concat([entry]);
@@ -1617,7 +1623,7 @@ async function leaveBarn({ routeId, date, leavingAnyway = false }) {
 async function sendDeparture(entry) {
   const res = await requestDeparture({ routeId: entry.routeId, date: entry.date,
     writeKey: entry.writeKey, leavingAnyway: entry.leavingAnyway,
-    clientDepartedAt: entry.clientDepartedAt });
+    clientDepartedAt: entry.clientDepartedAt, clientLoadStartedAt: entry.clientLoadStartedAt || null });
   if (res.ok) {
     state.departureQueue = (state.departureQueue || []).filter((q) => q !== entry &&
       !(q.routeId === entry.routeId && q.date === entry.date));
