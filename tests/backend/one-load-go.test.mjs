@@ -150,6 +150,13 @@ console.log('\n== A: one-load day, GO with signal ==');
   const started = rows.find((r) => r.event === 'LOAD_STARTED'), left = rows.find((r) => r.event === 'LEFT_BARN');
   ok('2  a LOAD_STARTED exists for load 1', !!started && Number(started.load_index) === 1, rows);
   ok('3  a LEFT_BARN exists for load 1', !!left && Number(left.load_index) === 1, rows);
+  ok('  the inferred LOAD_STARTED is marked as GO\'s, so shift learning does not read GO as the start of loading',
+     started && started.note === 'Recorded from GO: a one-load day has no separate load step', started);
+  {
+    const learning = readFileSync(join(ROOT, 'functions/api/operator/learning.js'), 'utf8');
+    ok('  and learning.js skips that mark when it finds the first LOAD_STARTED of a shift',
+       /e\.event === 'LOAD_STARTED'\s*&& e\.note !== GO_INFERRED_LOAD_NOTE/.test(learning));
+  }
   eq('  at the departure time, both', [at(started), at(left)], [dep.departed_at, dep.departed_at]);
   ok('  under the phone\'s own load-event keys', started && started.write_key === 'rle_' + A.route + '_1_LOAD_STARTED' &&
      left && left.write_key === 'rle_' + A.route + '_1_LEFT_BARN', rows.map((r) => r.write_key));
@@ -218,6 +225,8 @@ console.log('\n== C: a load opened at the barn with no signal, then GO: the load
   await phone.flushBarnOutboxes();
   const rows = await loadRows(C.route);
   eq('4  LOAD_STARTED keeps the load tap, earlier than GO', at(rows.find((r) => r.event === 'LOAD_STARTED')), held);
+  ok('  and is marked as the phone\'s load start, so shift learning keeps it',
+     (rows.find((r) => r.event === 'LOAD_STARTED') || {}).note === 'Load start from the phone, sent with GO', rows);
   eq('4  LEFT_BARN is GO', at(rows.find((r) => r.event === 'LEFT_BARN')), tapped);
   ok('  and the load tap really was before GO', held && tapped && Date.parse(held) < Date.parse(tapped), [held, tapped]);
   eq('5  one of each, though the departure synced before the held load event', kinds(rows), ['LEFT_BARN:1', 'LOAD_STARTED:1']);

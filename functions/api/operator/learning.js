@@ -18,6 +18,7 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
 import { dayCloseFor, learnableReturnAt } from '../../_lib/day-close.mjs';
+import { GO_INFERRED_LOAD_NOTE } from '../../_lib/onboard-inventory.mjs';
 import { defaultAssumptions, serviceMinutesForItems } from '../../_lib/optimizer/adapter.mjs';
 import { judge, environmentOf, summarise, buildRecommendation,
          recordObservation, MIN_SAMPLE } from '../../_lib/learning.mjs';
@@ -221,7 +222,7 @@ export async function deriveDay(db, date, { onlyRouteId = null } = {}) {
        shift block below never has to reach for a load event again. */
     const close = await dayCloseFor(db, route.id);
     const { results: loadEvents = [] } = await db.prepare(
-      `SELECT id, load_index, event, COALESCE(client_created_at, created_at) AS created_at
+      `SELECT id, load_index, event, note, COALESCE(client_created_at, created_at) AS created_at
          FROM route_load_events
         WHERE route_id = ? ORDER BY COALESCE(client_created_at, created_at)`).bind(route.id).all();
 
@@ -264,7 +265,10 @@ export async function deriveDay(db, date, { onlyRouteId = null } = {}) {
      * If he never closed the route there is no end, and this produces nothing
      * rather than a number. An open shift is not a fourteen-hour shift, and
      * paying one as if it were is the exact error the bounds exist to stop. */
-    const firstStart = loadEvents.filter((e) => e.event === 'LOAD_STARTED')[0];
+    /* A one-load day's GO writes a LOAD_STARTED at the departure (PL-2). The driver began loading before
+       that, so it is not a shift start: such a day gives no shift reading, as before, rather than a short one. */
+    const firstStart = loadEvents.filter((e) => e.event === 'LOAD_STARTED'
+      && e.note !== GO_INFERRED_LOAD_NOTE)[0];
 
     /* WHERE THE END OF A PAID SHIFT IS ALLOWED TO COME FROM (5.0H.66).
      *

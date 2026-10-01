@@ -21,7 +21,7 @@ import { readinessState, returnState, confirmStatements, DEPARTURE_ITEMS, RETURN
 import { startRefusal, workStateFor } from '../../_lib/work-state.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import { plausibleClientTime, routeFirstApprovedAt } from '../../_lib/client-time.mjs';
-import { leftBarnCompositionJson } from '../../_lib/onboard-inventory.mjs';
+import { leftBarnCompositionJson, GO_INFERRED_LOAD_NOTE } from '../../_lib/onboard-inventory.mjs';
 
 /* ONE DEPARTURE, ONE RECORD OF IT (rc-os1-1 round 1). Two POSTs of the same queued departure (the
    phone's reconnect sync and a flush racing it) both read "no departure yet" before either wrote.
@@ -83,8 +83,7 @@ async function oneLoadGoStatements(db, route, { driverId, receipt, departedAt, c
     }
   } catch (e) { barnEventJson = null; }
 
-  const note = 'Recorded from GO: a one-load day has no separate load step';
-  const write = (event, at, { compositionJson = null, barn = null } = {}) => db.prepare(
+  const write = (event, at, { compositionJson = null, barn = null, note = GO_INFERRED_LOAD_NOTE } = {}) => db.prepare(
     `INSERT OR IGNORE INTO route_load_events
        (id, route_id, driver_id, delivery_date, load_index, event, planned_je,
         note, write_key, created_at, composition_json, truck_id, barn_event_json, client_created_at)
@@ -98,10 +97,13 @@ async function oneLoadGoStatements(db, route, { driverId, receipt, departedAt, c
   /* Loading began no later than the truck left. When the phone still held its own queued
      LOAD_STARTED (a COUNT load opened at the barn with no signal), that tap's time travels with the
      departure, so this row is the same fact the phone's own event would have been. */
-  const startedAt = loadStartedAt && Date.parse(loadStartedAt) <= Date.parse(departedAt)
-    ? loadStartedAt : clientAt;
+  const phoneStart = !!(loadStartedAt && Date.parse(loadStartedAt) <= Date.parse(departedAt));
+  const startedAt = phoneStart ? loadStartedAt : clientAt;
   return [
-    write('LOAD_STARTED', startedAt, { barn: barnEventJson }),
+    /* Only a start inferred at GO carries GO_INFERRED_LOAD_NOTE: shift learning skips that one, and keeps a
+       start the phone really recorded. */
+    write('LOAD_STARTED', startedAt, { barn: barnEventJson,
+      note: phoneStart ? 'Load start from the phone, sent with GO' : GO_INFERRED_LOAD_NOTE }),
     write('LEFT_BARN', clientAt, { compositionJson: composition })
   ];
 }

@@ -99,6 +99,10 @@ export function compositionSnapshot(stops) {
  * One reader for both writers of LEFT_BARN: the load flow (/api/driver/load) and
  * the GO of a one-load day (/api/driver/readiness, PL-2).
  */
+/* The note on the LOAD_STARTED / LEFT_BARN pair that GO writes on a one-load day. That LOAD_STARTED marks the
+   departure, not the driver beginning to load, so anything measuring time at the barn must skip it. */
+export const GO_INFERRED_LOAD_NOTE = 'Recorded from GO: a one-load day has no separate load step';
+
 export async function leftBarnCompositionJson(db, routeId, loadIndex) {
   try {
     const { results: lines = [] } = await db.prepare(
