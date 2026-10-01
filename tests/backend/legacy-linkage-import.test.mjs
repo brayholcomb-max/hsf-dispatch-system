@@ -19,7 +19,7 @@
  *     revenue_entries. It is identity plus paid-history evidence only.
  *   - the script prints exactly the nine aggregate lines, writes SQL privately, and a half-specified
  *     --apply refuses before anything is sent
- *   - 0083 is the last migration and adds tables only */
+ *   - 0083 follows 0082 exactly once, every later migration is numbered after it, and it adds tables only */
 
 import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -483,11 +483,17 @@ console.log('\n== SEPARATION in the source: the importer cannot write consent, r
 }
 
 /* ---------------------------------------------------------------- the draft ----------------- */
-console.log('\n== 0083 is the last migration, and it only adds ==');
+console.log('\n== 0083 follows 0082 exactly once, and it only adds ==');
 {
+  /* Composed with later releases (profit sensors adds 0084), 0083 is no longer the LAST migration;
+     what must hold is that it exists once, right after the live 0082, and nothing later reuses or
+     precedes its number. */
   const live = readdirSync(join(ROOT, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
-  eq('0083_legacy_linkage.sql is the last migration', live[live.length - 1], '0083_legacy_linkage.sql');
-  eq('  numbered right after 0082 (0082_fill_my_space, live)', live[live.length - 2], '0082_fill_my_space.sql');
+  const at = live.indexOf('0083_legacy_linkage.sql');
+  ok('0083_legacy_linkage.sql is a migration', at >= 0);
+  eq('  it is the only 0083', live.filter((f) => f.startsWith('0083_')), ['0083_legacy_linkage.sql']);
+  eq('  numbered right after 0082 (0082_fill_my_space, live)', live[at - 1], '0082_fill_my_space.sql');
+  ok('  every later migration is numbered after it', live.slice(at + 1).every((f) => Number(f.slice(0, 4)) > 83), live.slice(at + 1));
   ok('no draft directory is left behind', !existsSync(join(ROOT, 'migrations-draft')));
   const sql = readFileSync(DRAFT, 'utf8');
   ok('its header says it adds tables and drops or rewrites nothing', /ADDS THREE TABLES/.test(sql.slice(0, 400)) && /Drops nothing, rewrites nothing/.test(sql.slice(0, 400)));
