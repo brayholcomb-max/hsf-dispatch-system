@@ -75,7 +75,15 @@ export function countLoadJe(items: BandItem[]): number {
 
 export function countFits(items: BandItem[], capacityJe: number): boolean {
   if (!items.length) return true;
-  return countLoadJe(items) <= capacityJe + EPS;
+  if (countLoadJe(items) <= capacityJe + EPS) return true;
+  /* ONE DELIVERY THAT FITS, ITS SPARE BEST EFFORT (owner, 2026-10-02). A last
+     load of a single delivery cannot be repartitioned, so a 5% spare that does
+     not fit beside it used to make that delivery impossible for the truck: a
+     Junior (221 counted, 1.0524 JE) on a 1.05 truck. The owner's rule: the
+     delivery goes, the driver fits as much of the spare as he can, and a load
+     that carried more is evidence the truck holds more. Two or more deliveries
+     still repartition or reload until their spare fits. */
+  return items.length === 1 && sumJe(items) <= capacityJe + EPS;
 }
 
 /**

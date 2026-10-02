@@ -177,13 +177,23 @@ console.log('\n== TEST 6: 100% fits the truck, 105% does not ==');
   /* Moving work into the previous NO COUNT load is preferred when it has room. */
   const shifted = repairFinalLoad([[{ id: 'a', je: 1, pieces: 210 }], [{ id: 'b', je: 1, pieces: 210 }, { id: 'c', je: 1, pieces: 210 }]], 2.05);
   eq('  a boundary moves earlier when the NO COUNT load has room', shifted.map((l) => l.map((x) => x.id)), [['a', 'b'], ['c']]);
-  /* One delivery whose own count cannot fit is named, not capped. */
-  const tooBig = packLoads([{ id: 'x', je: 205 / 210, pieces: 205 }], 1.0);
-  eq('  a single delivery whose count cannot fit is reported, not capped', tooBig.countTargetFits, false);
+  /* One delivery that fits the truck goes; its 5% spare is best effort (owner, 2026-10-02). */
+  const lonePack = packLoads([{ id: 'x', je: 205 / 210, pieces: 205 }], 1.0);
+  eq('  a single delivery that fits is accepted, its spare best effort', lonePack.countTargetFits, true);
   const lone = plan({ orders: [custom(1, 205)], drivers: ['alton'], capacities: [1.0] });
-  ok('  and the planner does not put it on the truck as if it fit',
-     served(lone) === 0 || (lone.violations || []).some((v) => v.kind === 'COUNT_TARGET'),
+  ok('  and the planner delivers it with no COUNT_TARGET violation',
+     served(lone) === 1 && !(lone.violations || []).some((v) => v.kind === 'COUNT_TARGET'),
      { served: served(lone), violations: lone.violations });
+  /* Silas's case: one Junior (221 counted = 1.0524 JE) on a 1.05 truck. */
+  const silas = plan({ orders: [order(1)], drivers: ['alton'], capacities: [1.05] });
+  eq('  a Junior on a 1.05 truck is delivered', served(silas), 1);
+  /* A delivery bigger than the truck is still refused. */
+  const tooBig = packLoads([{ id: 'x', je: 1.2, pieces: 252 }], 1.0);
+  eq('  a single delivery larger than the truck is still not a fit', tooBig.countTargetFits, false);
+  /* Two deliveries still repartition until their spare fits. */
+  const two = packLoads([{ id: 'a', je: 1, pieces: 210 }, { id: 'b', je: 1, pieces: 210 }], 2.05);
+  ok('  two deliveries still keep the 5% rule (split, final target within the truck)',
+     two.countTargetFits && two.barnEvents.length === 2, two.barnEvents);
 }
 
 console.log('\n== TEST 7: three drivers with different trucks ==');
