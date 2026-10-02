@@ -5455,6 +5455,9 @@
             wsBtn({ act: 'plan-repair', key: 'repair', label: 'REVIEW REPAIR' }, m.primary)
           : '') +
         wsBtn({ act: 'open-review', key: 'view', label: 'VIEW ROUTE' }, m.primary) +
+        /* THE DAY'S TEXTS (day-packet-1): one draft per driver and Lyle's day, from the routes as
+           sent. Drafts only; HSF sends nothing. */
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="day-packet" data-date="' + esc(m.date) + '">DRIVER &amp; LYLE TEXTS</button>' +
         /* THE FALLBACK, WHERE IT IS NEEDED (5.0H.85): the moment the day is sent is
            the moment the paper copy exists. One quiet tap, not a hunt through MORE. */
         '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" data-id="packet" ' +
@@ -9452,6 +9455,9 @@
         }).catch(function (e) { toast((e && e.message) || 'That did not save.'); });
     }
     if (act === 'pay-person') return openPaySheet(id);
+    if (act === 'day-packet') return openDayPacket(t.getAttribute('data-date') || state.routeDate);
+    if (act === 'dp-regen') return openDayPacket(state.dayPacketDate, { regenerate: true });
+    if (act === 'dp-copy') return copyDayPacket(t.getAttribute('data-which'), t);
 
     /* THE DAY'S MONEY (MB1). Depositing is one tap on what is actually in the house; a second
        tap moves nothing, and says so rather than pretending it worked. */
@@ -15358,6 +15364,99 @@
       window.visualViewport.addEventListener('scroll', refit);
     }
   })();
+
+  /* ---------- THE DAY'S TEXTS: DRIVER DRAFTS, LYLE'S DAY, THE TIMELINE (day-packet-1) ----------
+
+     Built by the server from the routes as sent (day-packet.mjs). The packet Bray generated is kept on
+     this device with the fingerprint of everything it was built from; opening the sheet again asks the
+     server whether that fingerprint still describes the day. If it does not, the old drafts are shown
+     STALE and cannot be copied; a person regenerates. While the day itself has changed since it was
+     sent, nothing can be regenerated or copied at all until the new routes are sent. */
+  var DAY_PACKET_KEY = 'hsfDayPacket_v1:';
+  function storedDayPacket(date) {
+    try { return JSON.parse(localStorage.getItem(DAY_PACKET_KEY + date) || 'null'); } catch (e) { return null; }
+  }
+  function storeDayPacket(date, p) {
+    try { localStorage.setItem(DAY_PACKET_KEY + date, JSON.stringify(p)); } catch (e) { /* the sheet still works */ }
+  }
+  function openDayPacket(date, opts) {
+    opts = opts || {};
+    state.dayPacketDate = date;
+    var kept = opts.regenerate ? null : storedDayPacket(date);
+    var q = '/operator/day-packet?date=' + encodeURIComponent(date) + (kept ? '&basis=' + encodeURIComponent(kept.fingerprint) : '');
+    return api(q).then(function (now) {
+      var view, stale = false;
+      if (kept && now.given_is_current) view = kept;
+      else if (kept) { view = kept; stale = true; }
+      else {
+        view = now;
+        if (now.status === 'CURRENT') storeDayPacket(date, now);
+      }
+      state.dayPacket = { view: view, now: now, stale: stale };
+      var b = el('dpBody');
+      if (b) { b.innerHTML = dayPacketHtml(state.dayPacket); return; }
+      openSheet({ title: 'Driver & Lyle texts', subtitle: dayPacketTitle(date), okLabel: null, cancelLabel: 'Done', staticActions: true,
+        body: '<div id="dpBody">' + dayPacketHtml(state.dayPacket) + '</div>' });
+    }).catch(function (e) { toast((e && e.message) || 'Could not build the texts.'); });
+  }
+  function dayPacketTitle(date) { return satDateWords(date) + ' · drafts only, HSF sends nothing'; }
+  function dayPacketHtml(dp) {
+    var v = dp.view, now = dp.now;
+    var changed = now.status === 'PLAN_CHANGED';
+    var copyOk = !dp.stale && v.status === 'CURRENT' && !changed;
+    var head;
+    if (now.status === 'NO_ROUTES') return '<p class="sub">' + esc(now.says || '') + '</p>';
+    if (changed) {
+      head = '<div class="dp-status dp-status--bad" data-dp-status="PLAN_CHANGED"><strong>PLAN CHANGED</strong> ' +
+        esc(now.says || '') + (now.changes && now.changes.length ? '<br>' + esc(now.changes.slice(0, 3).join(' ')) : '') + '</div>';
+    } else if (dp.stale) {
+      head = '<div class="dp-status dp-status--bad" data-dp-status="STALE"><strong>STALE</strong> These texts describe the day before it changed. Do not send them.</div>' +
+        '<button type="button" class="btn btn--primary btn--big" data-act="dp-regen">REGENERATE</button>';
+    } else {
+      head = '<div class="dp-status" data-dp-status="CURRENT"><strong>CURRENT</strong> Built from the routes as sent.' +
+        (v.times_are_estimates ? ' Times are estimates: the stop order was not checked against a map.' : '') + '</div>';
+    }
+    var copyBtn = function (which, can) {
+      return '<button type="button" class="btn btn--primary btn--sm" data-act="dp-copy" data-which="' + esc(which) + '"' +
+        (copyOk && can ? '' : ' disabled') + '>COPY</button>';
+    };
+    var drivers = (v.drivers || []).map(function (d, i) {
+      return '<section class="dp-card" data-dp-driver="' + esc(d.driver_id) + '">' +
+        '<h3>' + esc(d.first_name) + '</h3>' +
+        (d.blockers || []).map(function (b) {
+          return '<p class="dp-blocker" data-dp-blocker="' + esc(b.label) + '"><strong>' + esc(b.label) + '</strong> ' + esc(b.operator || '') + '</p>';
+        }).join('') +
+        (d.missing || []).map(function (m) { return '<p class="dp-missing">Missing: ' + esc(m) + '</p>'; }).join('') +
+        /* An old draft is not shown at all: selecting it by hand would send an old route. */
+        (!copyOk ? '<p class="sub">Draft hidden until the texts are current.</p>'
+          : d.text ? '<pre class="dp-text" data-dp-text="' + i + '">' + esc(d.text) + '</pre>' + copyBtn(String(i), d.can_copy)
+          : '<p class="sub">No draft until the blocker above is fixed.</p>') +
+      '</section>';
+    }).join('');
+    var j = v.lyle || {};
+    var lyle = '<section class="dp-card" data-dp-lyle>' +
+      '<h3>Lyle</h3>' +
+      (j.missing || []).map(function (m) { return '<p class="dp-missing">Missing: ' + esc(m) + '</p>'; }).join('') +
+      (copyOk ? '<pre class="dp-text" data-dp-text="lyle">' + esc(j.text || '') + '</pre>' + copyBtn('lyle', true)
+        : '<p class="sub">Hidden until the texts are current.</p>') +
+    '</section>';
+    var tl = !copyOk ? '' : '<section class="dp-card" data-dp-timeline><h3>The day</h3><ol class="dp-timeline">' +
+      (v.timeline || []).map(function (e) {
+        return '<li><span class="dp-at">' + esc(e.at) + '</span> ' + esc(e.who) + ' ' + esc(e.what) + '</li>';
+      }).join('') + '</ol></section>';
+    return head + drivers + lyle + tl;
+  }
+  function copyDayPacket(which, btn) {
+    var dp = state.dayPacket;
+    if (!dp || dp.stale || dp.now.status !== 'CURRENT' || dp.view.status !== 'CURRENT') { toast('These texts are not current. Regenerate first.'); return; }
+    var text = which === 'lyle' ? (dp.view.lyle && dp.view.lyle.text) : ((dp.view.drivers || [])[Number(which)] || {}).text;
+    if (!text) return;
+    var done = function () { if (btn) btn.textContent = 'COPIED'; toast('Copied. Paste it into your own text.'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(done, function () { toast('Select the text and copy it.'); });
+    }
+    toast('Select the text and copy it.');
+  }
 
   function openSheet(opts) {
     closeSheet();
