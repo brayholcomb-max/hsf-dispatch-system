@@ -16,7 +16,7 @@
  */
 
 import { getActiveStandards } from './standards.mjs';
-import { allTrucksByDriver, trucksByDriver, describeTruck } from './trucks.mjs';
+import { allTrucksByDriver, trucksByDriver, describeTruck, readiness, capacityDetail } from './trucks.mjs';
 
 import { buildOptInput, recommendPlan, defaultAssumptions, juniorEquivalent }
   from './optimizer/adapter.mjs';
@@ -200,13 +200,38 @@ export async function loadInputs(db, date) {
         : null;
     }
   }
+  /* WHY A COMMITTED DRIVER MAY STILL GET NO WORK (operator-p0-operability-1).
+
+     Commitment is decided here from the YES rows; whether a driver can be PLANNED is decided in
+     buildOptInput from his truck (planningCapacityOf), which drops him from the solve with no
+     fallback. Those two answers never met: USE ALL COMMITTED counted him as selected, the solver
+     never saw him, and the crew report could only say "no truck size" by set difference, the same
+     sentence for a truck that is on file and one that is not. The same readiness() the adapter
+     applies is asked here, per committed driver, so the crew report can name the actual state.
+     Nothing is filtered by it: UNKNOWN still means no work. */
+  const plannability = planDrivers.map((d) => {
+    const list = allTrucks.get(d.id) || [];
+    const truck = dayTruck.get(d.id) || null;
+    if (!list.length) return { driver_id: String(d.id), plannable: false, kind: 'NO_TRUCK', truck_id: null, evidence: 'NO_TRUCK' };
+    if (!truck) return { driver_id: String(d.id), plannable: false, kind: 'TRUCK_NOT_CHOSEN', truck_id: null, evidence: null };
+    const r = readiness(truck);
+    if (r.ready) return { driver_id: String(d.id), plannable: true, kind: null, truck_id: truck.id, evidence: r.evidence };
+    /* Two real loads that cannot both be true fail closed with their own question (CHECK THE TWO
+       LOADS); readiness() folds that into "no usable number", and "record it" would be the wrong ask. */
+    const det = capacityDetail(truck);
+    return { driver_id: String(d.id), plannable: false, truck_id: truck.id, evidence: r.evidence,
+      kind: det.basis === 'EVIDENCE_CONFLICT' ? 'TRUCK_EVIDENCE_CONFLICT'
+        : (r.evidence === 'UNKNOWN' ? 'TRUCK_CAPACITY_UNKNOWN' : 'TRUCK_CAPACITY_NO_NUMBER'),
+      conflict: det.basis === 'EVIDENCE_CONFLICT' ? (det.conflict || null) : null };
+  });
+
   const inputs = { std, orders, drivers, planDrivers, availability: yes, availAll, trucks,
-           allTrucks, dayTruck, truckChoicesNeeded };
+           allTrucks, dayTruck, truckChoicesNeeded, plannability };
   /* THE OWNER'S CREW FOR THIS DAY (SAT-CREW). Applied here, once, so every planner that reads the day
      plans the crew the owner chose: excluded drivers leave the solve, selected ones are marked on their
      availability row. A day with no stored intent is untouched. See crew-intent.mjs. */
   const intent = await readCrewIntent(db, date);
-  applyCrewIntent(inputs, intent, { pinnedDriverIds: intent.stored ? await pinnedDriverIds(db, date) : [] });
+  applyCrewIntent(inputs, intent, { pinnedDriverIds: intent.stored ? await pinnedDriverIds(db, date) : [], plannability });
   return inputs;
 }
 

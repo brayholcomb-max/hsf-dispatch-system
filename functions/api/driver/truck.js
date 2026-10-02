@@ -69,6 +69,16 @@ export const onRequestPost = handler(async (context) => {
   if (invalid) return badRequest(invalid);
 
   const existing = await truckForDriver(db, who.driverId);
+  /* A PHONE CANNOT UN-KNOW WHAT THE OWNER RECORDED (operator-p0-operability-1). The Driver app's truck
+     form offers UNKNOWN and OBSERVED only and posts every field, so a driver opening his form after
+     the owner recorded an ESTIMATED capacity (a VIN-derived estimate) or after a bed produced a MODEL
+     estimate would write UNKNOWN over it without meaning to. An UNKNOWN from the phone over recorded
+     evidence is read as "leave it"; a real load (OBSERVED) from the phone still wins, as it should. */
+  const existingEvidence = String((existing && existing.capacity_evidence) || 'UNKNOWN').toUpperCase();
+  if (existing && String(payload.capacity_evidence || '').toUpperCase() === 'UNKNOWN' &&
+      (existingEvidence === 'ESTIMATED' || existingEvidence === 'MODEL_ESTIMATE')) {
+    delete payload.capacity_evidence; delete payload.capacity_juniors; delete payload.evidence_note;
+  }
   const built = writeProfileStatements(db, payload, {
     actorType: 'DRIVER', actorId: who.driverId, existing
   });

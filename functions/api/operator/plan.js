@@ -123,8 +123,14 @@ function missingInputs({ orders, planDrivers, trucks, availAll, drivers, truckCh
      repair actions. */
   /* Approval's question (Stage K0 port, OS1), so the missing-inputs list names every truck the
      planner will not use, including an UNKNOWN one that only carries a model or a single load. */
-  const noEvidence = trucks.filter((t) => planningCapacityOf(t) === null);
-  const guessedTrucks = trucks.filter((t) => evidenceOf(t) === 'ESTIMATED' && capacityOf(t) !== null);
+  /* THE TRUCKS OF THE DRIVERS ON THIS DAY (operator-p0-operability-1). `trucks` is every active driver's
+     day truck; this named the UNKNOWN trucks of drivers who never said YES as what the plan did not
+     know, and said nothing about a committed driver with no truck row. The crew report now names the
+     committed driver; this list keeps to the trucks the day could actually use. */
+  const onDay = new Set(planDrivers.map((d) => String(d.id)));
+  const dayTrucks = trucks.filter((t) => onDay.has(String(t.driver_id)));
+  const noEvidence = dayTrucks.filter((t) => planningCapacityOf(t) === null);
+  const guessedTrucks = dayTrucks.filter((t) => evidenceOf(t) === 'ESTIMATED' && capacityOf(t) !== null);
   if (noEvidence.length) {
     items.push({
       kind: 'UNKNOWN_TRUCK_CAPACITY',
@@ -615,7 +621,10 @@ export const onRequestGet = handler(async (context) => {
             const onRoutes = new Set(((committedForSignal && committedForSignal.assignments) || [])
               .filter((a) => (a.stops || []).length).map((a) => String(a.driver_id)));
             const sentAt = (lastCommitRow && lastCommitRow.created_at) || '';
-            crewWants = !!(ci && ((ci.selected || []).some((id) => !onRoutes.has(String(id))) ||
+            /* A selected driver the solver cannot see (no plannable truck) is not a reason to re-solve
+               the whole day on every look (operator-p0-operability-1): only a usable selected driver
+               left off the sent routes is. */
+            crewWants = !!(ci && ((ci.usable_selected || ci.selected || []).some((id) => !onRoutes.has(String(id))) ||
               (ci.excluded || []).some((id) => onRoutes.has(String(id))) ||
               (ci.intent.owner_out_by && ci.updated_at && ci.updated_at > sentAt)));
           }

@@ -689,6 +689,7 @@ export function profileView(truck) {
     year: truck.year, make: truck.make, model: truck.model, trim: truck.trim,
     cab_style: truck.cab_style, bed_description: truck.bed_description,
     driver_notes: truck.driver_notes,
+    max_payload_note: truck.max_payload_note,
     /* Only the last six characters leave the server in a list view (OS1). */
     has_vin: !!truck.vin, vin_last6: vinLast6(truck.vin),
     /* The description the driver typed, as one line for the Operator's board. */

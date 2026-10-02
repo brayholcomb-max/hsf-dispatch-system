@@ -111,7 +111,7 @@ async function driverNames(db) {
 
 /* APPLIED INSIDE loadInputs(). Pure over the loaded rows plus the stored intent and the day's live
    driver pins; it mutates `inputs` (planDrivers, availability) and returns what it did. */
-export function applyCrewIntent(inputs, intent, { pinnedDriverIds = [] } = {}) {
+export function applyCrewIntent(inputs, intent, { pinnedDriverIds = [], plannability = null } = {}) {
   const n = normalizeIntent(intent);
   const pinned = new Set((pinnedDriverIds || []).map(String));
   const committed = (inputs.planDrivers || []).map((d) => String(d.id));
@@ -130,10 +130,63 @@ export function applyCrewIntent(inputs, intent, { pinnedDriverIds = [] } = {}) {
   }
   inputs.availability = inputs.availability.map((a) => (selected.includes(String(a.driver_id))
     ? { ...a, owner_required: 1 } : a));
+  /* WHO THE SOLVER WILL NOT SEE, AND WHY (operator-p0-operability-1): a selected driver the adapter
+     is about to drop, with the one data state behind it. Selection itself is untouched: the owner
+     chose him, and the report says why that choice cannot be honoured today. */
+  const plan = new Map((Array.isArray(plannability) ? plannability : (inputs.plannability || []))
+    .map((x) => [String(x.driver_id), x]));
+  /* Over every COMMITTED driver, not only the selected: in DEFAULT mode nobody is selected, and a
+     committed driver the solver never saw still deserves his reason rather than a bare "no work". */
+  const unusable = committed.filter((id) => !excluded.includes(id) && plan.has(id) && plan.get(id).plannable === false)
+    .map((id) => ({ driver_id: id, kind: plan.get(id).kind, truck_id: plan.get(id).truck_id || null,
+      evidence: plan.get(id).evidence || null, conflict: plan.get(id).conflict || null, selected: selected.includes(id) }));
+  const usableSelected = selected.filter((id) => !unusable.some((u) => u.driver_id === id));
+  /* THE REST OF THE ROSTER, NOT COMMITTED (operator-p0-operability-1): every active driver who drives
+     and has not said YES, with the answer on file, so "use all committed" can say who it does not
+     include and why. Training is read nowhere here: a trained driver who has not said YES is not
+     committed, and marking him trained never changes that. */
+  const answers = new Map((inputs.availAll || []).map((a) => [String(a.driver_id), a]));
+  const notCommittedRoster = (inputs.drivers || [])
+    .filter((d) => d.role === null || d.role === undefined || d.role === 'DRIVER' || d.role === 'BOTH')
+    .map((d) => String(d.id)).filter((id) => !committed.includes(id))
+    .map((id) => { const a = answers.get(id); return { driver_id: id,
+      response: a && a.response ? String(a.response).toUpperCase() : 'NOT_ASKED',
+      alt_status: (a && a.alt_status) || null }; });
   inputs.crew = { intent: n, updated_at: (intent && intent.updated_at) || null, committed, selected, excluded,
-    not_committed: notCommitted, refused_exclusions: refused };
+    not_committed: notCommitted, refused_exclusions: refused,
+    unusable, usable_selected: usableSelected, not_committed_roster: notCommittedRoster };
   return inputs.crew;
 }
+
+/* The one sentence per state a committed driver can be in and still get no work. Each names the driver
+   and the repair, in the owner's words; none of them is "no truck size". */
+export function unusableWords(kind, name) {
+  const who = String(name || 'This driver');
+  switch (kind) {
+    case 'TRUCK_CAPACITY_UNKNOWN':
+      return who + ' cannot be used: TRUCK CAPACITY UNKNOWN. His truck is on file with no capacity HSF may plan on. ' +
+        'Record it (MORE → Drivers & trucks → EDIT TRUCK).';
+    case 'NO_TRUCK':
+      return who + ' cannot be used: NO TRUCK ON FILE. Add his truck (MORE → Drivers & trucks → ADD TRUCK).';
+    case 'TRUCK_NOT_CHOSEN':
+      return who + ' cannot be used: TRUCK NOT CHOSEN. He has more than one truck and nobody has said which is coming.';
+    case 'TRUCK_CAPACITY_NO_NUMBER':
+      return who + ' cannot be used: his truck’s capacity evidence has no usable number. Record it (MORE → Drivers & trucks → EDIT TRUCK).';
+    case 'TRUCK_EVIDENCE_CONFLICT':
+      return who + ' cannot be used: TWO REAL LOADS DISAGREE about his truck (one fit, a smaller one did not). ' +
+        'Check the two loads; nothing is planned on a number invented from a contradiction.';
+    default:
+      return who + ' cannot be used: ' + String(kind || 'NOT PLANNABLE').replace(/_/g, ' ') + '.';
+  }
+}
+const answerWords = (r, alt) => {
+  const v = String(r || 'NOT_ASKED').toUpperCase();
+  if (v === 'YES') return alt === 'PROPOSED' ? 'yes, hours proposed' : 'yes';
+  if (v === 'PENDING') return 'asked, no reply';
+  if (v === 'NO') return 'said no';
+  if (v === 'UNSURE' || v === 'MAYBE') return 'not sure';
+  return 'not asked';
+};
 
 /* The live driver pins for a day: a driver Lyle has pinned deliveries to cannot be excluded. */
 export async function pinnedDriverIds(db, date) {
@@ -198,8 +251,17 @@ export function crewReport({ inputs, plan, minimum = null, allDrivers = null }) 
   const idleBy = new Map((own.idle || []).map((x) => [String(x.driver_id), x]));
   const plannable = new Set(((plan && plan.owner && plan.owner.required) || []).map(String));
   const idle = [];
+  const unusableBy = new Map((crew.unusable || []).map((u) => [String(u.driver_id), u]));
   for (const id of crew.selected) {
     if (used.has(id)) continue;
+    /* THE DRIVER THE SOLVER NEVER SAW comes first (operator-p0-operability-1): his reason is a data
+       state, named, not an inference from what the plan left out. */
+    const u = unusableBy.get(id);
+    if (u) {
+      idle.push({ driver_id: id, driver_name: nameOf(id), reason: u.kind, blocker: true, truck_id: u.truck_id || null,
+        says: unusableWords(u.kind, nameOf(id)) });
+      continue;
+    }
     const x = idleBy.get(id);
     if (x) { idle.push(x); continue; }
     if (plan && !plan.owner) {
@@ -211,6 +273,14 @@ export function crewReport({ inputs, plan, minimum = null, allDrivers = null }) 
       idle.push({ driver_id: id, driver_name: nameOf(id), reason: 'NO_TRUCK_SIZE',
         says: String(nameOf(id) || 'This driver') + ' has no work: HSF has no truck size it can plan him with. Enter his truck (MORE → Drivers & trucks).' });
     }
+  }
+  /* Committed but not selected (DEFAULT mode, or a one-by-one include that left him to HSF): a driver
+     the solver cannot see is still named, so his row never reads a bare "no work". */
+  for (const u of crew.unusable || []) {
+    const id = String(u.driver_id);
+    if (crew.selected.includes(id) || used.has(id) || idle.some((x) => String(x.driver_id) === id)) continue;
+    idle.push({ driver_id: id, driver_name: nameOf(id), reason: u.kind, blocker: true, truck_id: u.truck_id || null,
+      says: unusableWords(u.kind, nameOf(id)) });
   }
   for (const id of crew.not_committed) {
     idle.push({ driver_id: id, driver_name: nameOf(id), reason: 'NOT_COMMITTED',
@@ -270,6 +340,46 @@ export function crewReport({ inputs, plan, minimum = null, allDrivers = null }) 
       says: dn > 0 ? (dn === 1 ? 'The extra driver ' : 'The ' + dn + ' extra drivers ') + parts.join(' and ') + '.'
         : (dn < 0 ? 'Your crew ' + parts.join(' and ') + '.' : (parts.length ? 'Your choice ' + parts.join(' and ') + '.' : null)) };
   }
+  /* THE HEADLINE (operator-p0-operability-1): what the plan actually does with the owner's crew, in
+     one sentence that is true whether or not the control is open. It never says "all committed"
+     while the plan uses fewer. */
+  const committedUsed = crew.committed.filter((id) => used.has(id));
+  const notUsed = crew.selected.filter((id) => !used.has(id));
+  const reasonOf = (id) => { const x = idle.find((y) => String(y.driver_id) === String(id)); return x ? x.says : null; };
+  const mode = crew.intent.mode;
+  const nCommitted = crew.committed.length;
+  let headline, headlineShort;
+  const nExcluded = crew.excluded.length;
+  const leftOut = nExcluded ? ' ' + nExcluded + ' left out by you.' : '';
+  if (mode === 'USE_ALL') {
+    if (!notUsed.length && nCommitted && committedUsed.length === nCommitted) {
+      headline = 'Using all ' + nCommitted + ' committed driver' + (nCommitted === 1 ? '' : 's') + '.';
+      headlineShort = 'USING ALL ' + nCommitted + ' COMMITTED';
+    } else if (!notUsed.length && nCommitted) {
+      /* Every selected driver is used, but the owner left somebody out: never "all committed". */
+      headline = 'Using ' + committedUsed.length + ' of ' + nCommitted + ' committed drivers.' + leftOut;
+      headlineShort = 'USING ' + committedUsed.length + ' OF ' + nCommitted + ' COMMITTED · ' + nExcluded + ' LEFT OUT';
+    } else {
+      headline = 'Using ' + committedUsed.length + ' of ' + nCommitted + ' committed drivers. ' +
+        notUsed.map((id) => reasonOf(id) || (String(nameOf(id) || 'A driver') + ' has no work.')).join(' ') + leftOut;
+      headlineShort = 'USING ' + committedUsed.length + ' OF ' + nCommitted + ' COMMITTED · ' + notUsed.length + ' CANNOT BE USED' +
+        (nExcluded ? ' · ' + nExcluded + ' LEFT OUT' : '');
+    }
+  } else if (crew.selected.length) {
+    headline = 'Using ' + committedUsed.length + ' of ' + nCommitted + ' committed drivers (' + crew.selected.length + ' selected).' +
+      (notUsed.length ? ' ' + notUsed.map((id) => reasonOf(id) || (String(nameOf(id) || 'A driver') + ' has no work.')).join(' ') : '');
+    headlineShort = 'USING ' + committedUsed.length + ' OF ' + nCommitted + ' COMMITTED' + (notUsed.length ? ' · ' + notUsed.length + ' CANNOT BE USED' : '');
+  } else {
+    const blocked = idle.filter((x) => x.blocker && !used.has(String(x.driver_id)));
+    headline = 'HSF decides the crew: ' + committedUsed.length + ' of ' + nCommitted + ' committed driver' + (nCommitted === 1 ? '' : 's') + ' used.' +
+      (blocked.length ? ' ' + blocked.map((x) => x.says).join(' ') : '');
+    headlineShort = 'USING ' + committedUsed.length + ' OF ' + nCommitted + ' COMMITTED' + (blocked.length ? ' · ' + blocked.length + ' CANNOT BE USED' : '');
+  }
+  const notCommittedRoster = (crew.not_committed_roster || []).map((x) => ({
+    driver_id: x.driver_id, name: nameOf(x.driver_id), response: x.response,
+    says: String(nameOf(x.driver_id) || 'A driver') + ' is not committed for this day (' + answerWords(x.response, x.alt_status) +
+      '), so USE ALL COMMITTED does not plan him. Record his YES first.' }));
+
   const warnings = [];
   if (lateLoads.length) warnings.push('OWNER OUT BY ' + clock(byMin) + ' is not met: ' + lateLoads.map((l) => l.says).join(' '));
   if (doneBy !== null && lastDone !== null && lastDone > doneBy) {
@@ -285,6 +395,13 @@ export function crewReport({ inputs, plan, minimum = null, allDrivers = null }) 
     minimum_needed: min ? min.drivers_used : 0,
     owner_selected: crew.intent.mode === 'USE_ALL' || crew.selected.length ? crew.selected.length : null,
     drivers_used: sel ? sel.drivers_used : 0,
+    /* operator-p0-operability-1: the truth in one line, and the pieces it is made of. */
+    headline, headline_short: headlineShort,
+    committed_used: committedUsed.length,
+    all_committed_used: nCommitted > 0 && committedUsed.length === nCommitted,
+    unusable: (crew.unusable || []).map((u) => ({ ...u, driver_name: nameOf(u.driver_id), says: unusableWords(u.kind, nameOf(u.driver_id)) })),
+    usable_selected: (crew.usable_selected || []).slice(),
+    not_committed_roster: notCommittedRoster,
     idle,
     owner_out: { by: crew.intent.owner_out_by, by_at: clock(byMin), projected_at: own.out_at || null,
       projected_min: own.out_min ?? null, met: byMin === null ? null : !lateLoads.length,

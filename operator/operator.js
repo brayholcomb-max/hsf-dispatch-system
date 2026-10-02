@@ -4052,7 +4052,12 @@
     var intent = c.intent || {};
     var sel = c.owner_selected;
     var out = c.owner_out || {};
-    var head = 'CREW · MINIMUM NEEDED ' + esc(String(c.minimum_needed)) + ' · OWNER SELECTED ' +
+    /* THE TRUTH IN THE CLOSED LINE (operator-p0-operability-1). This read "OWNER SELECTED 4" while the
+       plan used two, and the control is closed by default, so the owner saw his choice echoed back
+       and never the outcome. The server's headline leads: USING ALL 4 COMMITTED, or USING 2 OF 4
+       COMMITTED · 2 CANNOT BE USED, with each driver's reason shown open below. */
+    var head = 'CREW · ' + (c.headline_short ? esc(c.headline_short) + ' · ' : '') +
+      'MINIMUM NEEDED ' + esc(String(c.minimum_needed)) + ' · OWNER SELECTED ' +
       (sel === null || sel === undefined ? 'HSF DECIDES' : esc(String(sel)));
     var outLine = out.projected_at
       ? '<p class="crew-out' + (out.met === false ? ' crew-out--late' : '') + '" data-crew-projected>' +
@@ -4072,7 +4077,9 @@
     (c.idle || []).forEach(function (x) { idleOf[x.driver_id] = x; });
     var rows = (c.committed || []).map(function (d) {
       var v = mark(d), idle = idleOf[d.driver_id];
-      var st = d.excluded ? 'left out' : (d.has_work ? 'has work' : (idle ? 'no work: ' + idle.reason.replace(/_/g, ' ').toLowerCase() : 'no work'));
+      var st = d.excluded ? 'left out' : (d.has_work ? 'has work'
+        : (idle && idle.blocker ? 'cannot be used: ' + String(idle.reason || '').replace(/_/g, ' ')
+          : (idle ? 'no work: ' + idle.reason.replace(/_/g, ' ').toLowerCase() : 'no work')));
       return '<li class="crew-row"><span class="crew-name">' + esc(d.name || 'Driver') +
           ' <span class="crew-state' + (!d.has_work && !d.excluded ? ' crew-state--idle' : '') + '">' + esc(st) + '</span></span>' +
         '<select class="crew-pick" data-crew-driver="' + esc(d.driver_id) + '" aria-label="' + esc((d.name || 'Driver') + ' on this day') + '">' +
@@ -4083,12 +4090,28 @@
     }).join('');
     var cmp = c.comparison && c.comparison.says ? '<p class="crew-says">' + esc(c.comparison.says) + '</p>' : '';
     var alt = c.alternative && c.alternative.says ? '<p class="crew-says">' + esc(c.alternative.says) + '</p>' : '';
-    var warns = (c.idle || []).map(function (x) { return '<li>' + esc(x.says) + '</li>'; }).join('') +
+    /* Who the plan cannot use, said before the buttons, not behind them. */
+    var blockers = (c.idle || []).filter(function (x) { return x.blocker; })
+      .map(function (x) { return '<li data-crew-blocker="' + esc(x.driver_id) + '">' + esc(x.says) + '</li>'; }).join('');
+    /* The roster's uncommitted drivers, said once and short: a forty-name roster is not a list Lyle
+       reads here, but the drivers who were ASKED and have not answered are the ones he may be waiting on. */
+    var nc = c.not_committed_roster || [];
+    var ncAsked = nc.filter(function (x) { return String(x.response || '') !== 'NOT_ASKED'; });
+    var ncShow = (ncAsked.length ? ncAsked : nc).slice(0, 6);
+    var notCommitted = nc.length
+      ? '<p class="sub crew-notcommitted">Not committed for this day, so USE ALL COMMITTED does not plan them: ' +
+          ncShow.map(function (x) {
+            return esc(x.name || 'A driver') + ' (' + esc(String(x.response || 'NOT_ASKED').replace(/_/g, ' ').toLowerCase()) + ')';
+          }).join(', ') + (nc.length > ncShow.length ? ' and ' + (nc.length - ncShow.length) + ' more not asked' : '') + '.</p>'
+      : '';
+    var warns = (c.idle || []).filter(function (x) { return !x.blocker; }).map(function (x) { return '<li>' + esc(x.says) + '</li>'; }).join('') +
       (c.all_done && c.all_done.met === false ? '<li>' + esc('ALL DELIVERIES DONE BY ' + c.all_done.by_at +
         ' is not met: the last delivery finishes about ' + c.all_done.projected_at + '.') + '</li>' : '');
     return '<details class="crew" id="crewCtl"' + (state.crewOpen ? ' open' : '') + '>' +
       '<summary data-act="crew-toggle">' + head + '</summary>' +
       '<div class="crew-body">' +
+        (c.headline ? '<p class="crew-headline" data-crew-headline>' + esc(c.headline) + '</p>' : '') +
+        (blockers ? '<ul class="crew-warn crew-blockers">' + blockers + '</ul>' : '') +
         outLine +
         (late ? '<ul class="crew-late">' + late + '</ul>' : '') +
         cmp + alt +
@@ -4097,6 +4120,7 @@
           '<button type="button" class="btn btn--sm' + (intent.mode !== 'USE_ALL' ? ' btn--on' : ' btn--quiet') + '" data-act="crew-mode" data-mode="DEFAULT">CHEAPEST CREW</button>' +
         '</div>' +
         '<ul class="crew-list">' + rows + '</ul>' +
+        notCommitted +
         '<label class="crew-fld"><span>OWNER OUT BY <em>(last load or reload done)</em></span>' +
           '<input type="time" data-crew-out value="' + esc(intent.owner_out_by || '') + '"></label>' +
         '<label class="crew-fld"><span>ALL DELIVERIES DONE BY <em>(optional)</em></span>' +
@@ -4122,8 +4146,13 @@
     state.crewOpen = true;
     toast('Re-planning with your crew…');
     return api('/operator/crew-intent', { method: 'POST', body: full }).then(function () {
-      toast(sent ? 'Saved. The change waits for you in REVIEW REPAIR.' : 'Saved. The plan now uses your crew.');
+      toast(sent ? 'Saved. The change waits for you in REVIEW REPAIR.' : 'Saved. Re-planning…');
       return loadPlan();
+    }).then(function () {
+      /* The toast says what the plan DID with the crew, never "uses your crew" on faith
+         (operator-p0-operability-1). */
+      var c2 = state.planEnvelope && state.planEnvelope.crew;
+      if (c2 && c2.headline && !sent) toast(c2.headline);
     }).catch(function (err) { toast(err.message); });
   }
 
@@ -5784,6 +5813,10 @@
       var row = (d.drivers || []).filter(function (r) { return r.driver_id === driverId; })[0];
       if (!row) return toast('That driver is not on the active list');
       var p = row.profile || {};
+      /* A VIN-derived estimate may only fill a vacuum (no truck, UNKNOWN) or replace itself. */
+      var isVinEstimate = p.capacity_evidence === 'ESTIMATED' && /^VIN-DERIVED ESTIMATED/i.test(String(p.evidence_note || ''));
+      var canEstimate = !row.profile || !p.capacity_evidence || p.capacity_evidence === 'UNKNOWN' ||
+        p.capacity_evidence === 'NO_TRUCK' || isVinEstimate;
       /* WHAT HARLAN ACTUALLY HAS TO FIND OUT (5.0H.20, Parts 6, 7, 8).
 
          The old sheet opened on truck TYPE and SIZE — dropdowns Harlan has to
@@ -5831,6 +5864,7 @@
            check digit so a misread character is caught. Only the last six show elsewhere. */
         fieldHtml('t_vin', p.has_vin ? 'VIN (on file, ends ' + (p.vin_last6 || '') + '; type to replace)' : 'VIN (from his photo)',
           '', { placeholder: '17 characters', autocapitalize: 'characters' }) +
+        '<p class="sub">A VIN identifies the truck. HSF never turns it into a capacity by itself.</p>' +
 
         '<h3>How much actually fits</h3>' +
         '<p class="sub">This is the part that decides whether a Saturday can be ' +
@@ -5855,6 +5889,31 @@
           '<br><span class="sub">Worked out from the bed measurements and improved by real ' +
           'loads. Nobody types a guess here.</span></p>' +
 
+        /* A VIN-DERIVED ESTIMATE, SAID AS ONE (operator-p0-operability-1). The owner's rule:
+           Silas's truck has no measured capacity, and the only acceptable number before a real
+           load is one worked out from what the VIN says the truck is, recorded as ESTIMATED and
+           never as measured. The server already accepts ESTIMATED with a number and a note (the
+           0020 triggers insist on both); this is the first screen that offers it, and it offers
+           nothing else: no OBSERVED, no model label. It stays empty unless a VIN is on file or
+           typed above, and an empty field leaves what is known exactly as it is. */
+        (canEstimate
+          ? '<details class="note-inline" id="vinEstimate"' + (isVinEstimate ? ' open' : '') + '>' +
+          '<summary><strong>Record a VIN-derived estimate</strong> (estimated, not measured)</summary>' +
+          '<p class="sub">Only from what the VIN says the truck is (year, model, box length). It is ' +
+            'planned on as an ESTIMATE and labelled so everywhere until a real load confirms it.' +
+            (p.has_vin ? '' : ' Type the VIN above first.') + '</p>' +
+          '<div class="row">' +
+            fieldHtml('t_cap', 'Estimated capacity (Juniors)', (p.capacity_evidence === 'ESTIMATED' ? p.capacity_juniors : ''),
+              { type: 'number', inputmode: 'decimal', placeholder: 'e.g. 2.5' }) +
+          '</div>' +
+          fieldHtml('t_basis', 'What the VIN decodes to, and how you got the number',
+            (isVinEstimate ? String(p.evidence_note || '').replace(/^VIN-DERIVED ESTIMATED[^:]*:\s*/i, '') : ''),
+            { placeholder: 'e.g. 2014 F-150, 6.5 ft box per the VIN trim; 2.5 Juniors stacked' }) +
+          '</details>'
+          /* Proven evidence is never written over by a VIN estimate: a real load or a measured bed
+             outranks what a VIN says the truck is, so the block is not offered here at all. */
+          : '<p class="sub" id="vinEstimateHeld">A real load or a measured bed outranks a VIN-derived estimate, so none is offered for this truck.</p>') +
+
         '<div class="note-inline"><strong>What is worth asking about a load:</strong>' +
           '<ul>' +
             '<li>the biggest HSF load he has actually carried in it</li>' +
@@ -5871,23 +5930,47 @@
         okLabel: 'SAVE TRUCK',
         body: body,
         onSave: function () {
-          return api('/operator/trucks', { method: 'POST', body: {
+          var body = {
             driver_id: driverId,
+            /* WHICH TRUCK (operator-p0-operability-1): a driver with two trucks and no id was
+               refused by the server ('say which one'); the sheet edits the truck it opened. */
+            truck_id: p.truck_id || undefined,
             year: val('t_year') || null, make: val('t_make') || null,
             model: val('t_model') || null, trim: val('t_trim') || null,
             vin: val('t_vin') || undefined,
             cab_style: val('t_cab') || null, bed_description: val('t_bed') || null,
+            /* Kept, not wiped: the sheet never showed these, and every save NULLed them. */
+            driver_notes: p.driver_notes || null, max_payload_note: p.max_payload_note || null,
             truck_type: val('t_type') || null, truck_size: val('t_size') || null,
             stacking_method: val('t_stack') || null, cover_method: val('t_cover') || null,
             bed_length_in: val('t_len') || null, bed_width_in: val('t_wid') || null,
             side_height_in: val('t_side') || null
-            /* No capacity fields: the server keeps what is known (5.0H.81E). */
-          } }).then(function (res) {
+            /* No capacity fields unless the estimate below is filled: the server keeps what is
+               known (5.0H.81E). */
+          };
+          var cap = el('t_cap') ? val('t_cap') : '', basis = el('t_basis') ? val('t_basis') : '';
+          if (cap !== '' || basis !== '') {
+            var vinNow = val('t_vin') || (p.has_vin ? 'on file' : '');
+            if (!vinNow) return Promise.reject(new Error('A VIN-derived estimate needs the VIN on file. Type it above first.'));
+            if (!(Number(cap) > 0)) return Promise.reject(new Error('Give the estimated capacity in Juniors (a positive number).'));
+            if (!basis) return Promise.reject(new Error('Say what the VIN decodes to and how you got the number.'));
+            var typed = val('t_vin');
+            var ends = typed ? typed.replace(/[\s-]/g, '').slice(-6).toUpperCase() : (p.vin_last6 || '').replace(/^\u2026/, '');
+            body.capacity_evidence = 'ESTIMATED';
+            body.capacity_juniors = Number(cap);
+            body.evidence_note = 'VIN-DERIVED ESTIMATED (VIN ends ' + ends + '): ' + basis;
+          }
+          return api('/operator/trucks', { method: 'POST', body: body }).then(function (res) {
             toast(res.readiness && res.readiness.ready
-              ? 'Saved — this truck can be planned with'
+              ? (body.capacity_evidence === 'ESTIMATED'
+                  ? 'Saved — planned on a VIN-derived ESTIMATE, not a measurement'
+                  : 'Saved — this truck can be planned with')
               : 'Saved — capacity is still unknown');
-            /* The whole day's blockers change the moment a truck is recorded,
-               so the workspace refreshes rather than waiting for a reload. */
+            /* The screen the sheet was opened from is the one that refreshes (operator-p0-operability-1).
+               From Drivers & trucks that is the roster; the planner endpoint is not called from here.
+               From ROUTES, the whole day's blockers change the moment a truck is recorded, so the
+               workspace refreshes rather than waiting for a reload. */
+            if (el('rosterBody')) { loadRoster(); return; }
             loadPlan();
             loadBoard();
           });
@@ -11958,74 +12041,133 @@
     }).catch(function (err) { el('devBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>'; });
   }
 
+  /* DRIVERS & TRUCKS (operator-p0-operability-1).
+
+     THREE READS AT ONCE, AND THE ROSTER DRAWS THE MOMENT IT ARRIVES. This waited for the phones,
+     then the roster, then the trucks, one after another, and drew nothing until the second had
+     answered; the server side of the roster then paid two or three database round trips per
+     driver, so a forty-name roster was a minute of blank screen. The roster is the screen. The
+     phones, the trucks and the day's staffing answers fill in around it when they land, and none
+     of them can hold it back or wipe it when it fails.
+
+     FOUR SEPARATE TRUTHS PER DRIVER, drawn as four separate things: whether he said YES for the
+     day being planned (staffing), whether he is trained (training), whether his phone is paired,
+     and what truck HSF can plan him with. Marking somebody trained never commits him; the two
+     columns say so by being two columns. Every driving driver gets EDIT TRUCK here, whether or
+     not a truck is on file, because this is the screen the plan sends the owner to. */
+  function rosterStaffingHtml(a) {
+    if (a === null) return '<span class="sub">Not read</span>';
+    if (a === undefined) return '<span class="sub">…</span>';
+    var r = String((a && a.response) || 'NOT_ASKED').toUpperCase();
+    if (r === 'YES') {
+      return String((a && a.alt_status) || '').toUpperCase() === 'PROPOSED'
+        ? '<span class="pill pill--warn">YES, HOURS PROPOSED</span>'
+        : '<span class="pill pill--assigned">COMMITTED (YES)</span>';
+    }
+    if (r === 'PENDING') return '<span class="pill pill--warn">ASKED, NO REPLY</span>';
+    if (r === 'NO') return '<span class="pill pill--bad">NOT AVAILABLE</span>';
+    return '<span class="pill">NOT ASKED</span>';
+  }
+  function rosterPhonesHtml(r, devices) {
+    var mine = (devices || []).filter(function (v) { return v.driver_id === r.id && v.active; });
+    return (Number(r.device_count) > 1
+        ? '<span class="pill pill--bad">' + Number(r.device_count) + ' PHONES</span>'
+        : (r.device_count ? '<span class="pill pill--assigned">PAIRED</span>'
+                          : '<span class="pill pill--bad">NOT PAIRED</span>')) +
+      /* Each phone by name, each with its own Revoke: the owner's one control now that phones
+         pair themselves. */
+      mine.map(function (v) {
+        return '<div class="sub" style="margin-top:4px">' + esc(v.label || 'phone') +
+          ' <button type="button" class="btn btn--quiet btn--sm" data-act="revoke-driver-dev" ' +
+          'data-id="' + esc(v.id) + '">Revoke</button></div>';
+      }).join('');
+  }
+  function rosterTableHtml(d, forDate) {
+    return '<p class="sub">' + d.counts.total + ' active · ' + d.counts.ready + ' READY · ' +
+        d.counts.needs_training + ' need training · ' + d.counts.paired + ' phone(s) paired</p>' +
+      '<p class="sub">Staffing is for <strong>' + esc(satDateWords(forDate)) + '</strong> (the day on ROUTES). ' +
+        'Training says whether somebody may drive; it never puts him on a day.</p>' +
+      '<table class="grid roster-grid"><tr><th>Driver</th><th>Staffing ' + esc(forDate.slice(5).replace('-', '/')) + '</th>' +
+        '<th>Training</th><th>Phone</th><th>Truck</th><th>Actions</th></tr>' +
+      d.drivers.map(function (r) {
+        var who = '<td><b>' + esc(r.display_name) + '</b>' +
+          (r.preferred_group ? '<br><span class="pill pill--assigned">PREFERRED</span>' : '') +
+          '<br><span class="sub">' + esc(roleLabel(r)) + '</span>' +
+          (r.notes ? '<br><span class="sub">' + esc(r.notes) + '</span>' : '') + '</td>';
+        if (!drivesRole(r)) {
+          /* A splitter has no delivery training status, no phone to pair and no truck. */
+          return '<tr>' + who + '<td><span class="pill">—</span></td><td><span class="pill">—</span></td>' +
+            '<td><span class="pill">—</span></td><td><span class="pill">—</span></td>' +
+            '<td><span class="sub">Splitter — not a delivery driver</span></td></tr>';
+        }
+        return '<tr data-roster-driver="' + esc(r.id) + '">' + who +
+          '<td data-staff-for="' + esc(r.id) + '">' + rosterStaffingHtml(undefined) + '</td>' +
+          '<td><span class="pill ' + (r.training_status === 'READY' ? 'pill--assigned' : 'pill--bad') + '">' +
+            (r.training_status === 'READY' ? 'TRAINED / READY' : 'NEEDS TRAINING') + '</span></td>' +
+          '<td data-phones-for="' + esc(r.id) + '">' + rosterPhonesHtml(r, state.driverDevices || []) + '</td>' +
+          '<td data-truck-for="' + esc(r.id) + '"><span class="sub">…</span></td>' +
+          '<td><button type="button" class="btn btn--primary btn--sm" data-act="fix-truck" data-id="' + esc(r.id) + '">EDIT TRUCK</button>' +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="pair-driver" data-id="' + esc(r.id) + '">PAIR PHONE</button>' +
+            (r.training_status === 'READY'
+              ? '<button type="button" class="btn btn--quiet btn--sm" data-act="mark-needs-training" data-id="' + esc(r.id) + '">MARK NEEDS TRAINING</button>'
+              : '<button type="button" class="btn btn--ok btn--sm" data-act="mark-trained" data-id="' + esc(r.id) + '">MARK TRAINED</button>') +
+          '</td></tr>';
+      }).join('') + '</table>' +
+      '<div id="rosterTrucks"><h3 class="h" style="margin-top:18px">Trucks</h3><p class="sub">Loading trucks…</p></div>';
+  }
+  function fillRosterCells(selector, byDriver, html) {
+    Array.prototype.forEach.call(document.querySelectorAll(selector), function (td) {
+      var attr = selector.slice(1, -1);
+      var id = td.getAttribute(attr);
+      td.innerHTML = html(byDriver[id]);
+    });
+  }
+  /* ONLY THE NEWEST READ PAINTS (operator-p0-operability-1). loadRoster is entered again after MARK
+     TRAINED, a training result and a truck save; with the reads in flight together, an older answer
+     landing after a newer one would put the old pill or the old capacity back. Each entry takes a
+     number, and a response from an earlier entry draws nothing. */
+  var rosterSeq = 0;
   function loadRoster() {
-    api('/operator/driver-devices').then(function (dd) {
+    var forDate = state.routeDate || todayIso();
+    var seq = ++rosterSeq;
+    var current = function () { return seq === rosterSeq && !!el('rosterBody'); };
+    /* How long the screen took, for the geometry/perf suites: numbers about this screen and nothing
+       else (no token, no customer). table_ms is when the roster became usable. */
+    var t0 = (window.performance && performance.now) ? performance.now() : Date.now();
+    var timing = { started: t0, table_ms: null, phones_ms: null, staffing_ms: null, trucks_ms: null };
+    var since = function () { return Math.round(((window.performance && performance.now) ? performance.now() : Date.now()) - t0); };
+    window.__hsfRosterTiming = timing;
+    var devP = api('/operator/driver-devices').then(function (dd) {
       state.driverDevices = (dd && dd.devices) || [];
-    }).catch(function () { state.driverDevices = state.driverDevices || []; })
-    .then(function () { return api('/operator/roster'); }).then(function (d) {
+      return state.driverDevices;
+    }).catch(function () { state.driverDevices = state.driverDevices || []; return state.driverDevices; });
+    var availP = api('/operator/availability?date=' + encodeURIComponent(forDate))
+      .then(function (a) { return (a && a.drivers) || []; }).catch(function () { return null; });
+    var trucksP = api('/operator/trucks').catch(function () { return null; });
+    api('/operator/roster').then(function (d) {
+      if (!current()) return;
       state.roster = d.drivers;
-      el('rosterBody').innerHTML =
-        '<p class="sub">' + d.counts.total + ' active · ' + d.counts.ready + ' READY · ' +
-          d.counts.needs_training + ' need training · ' + d.counts.paired + ' phone(s) paired</p>' +
-        '<table class="grid"><tr><th>Driver</th><th>Group</th><th>Training</th><th>Phone</th><th>Actions</th></tr>' +
-        d.drivers.map(function (r) {
-          return '<tr><td><b>' + esc(r.display_name) + '</b>' + (r.notes ? '<br><span class="sub">' + esc(r.notes) + '</span>' : '') + '</td>' +
-            '<td>' + (r.preferred_group ? '<span class="pill pill--assigned">PREFERRED</span>' : '<span class="pill">—</span>') +
-              '<br><span class="sub">' + esc(roleLabel(r)) + '</span></td>' +
-            /* A splitter has no delivery training status and no phone to pair,
-               so the row does not offer either. Showing MARK TRAINED next to
-               someone who does not drive is how wrong data gets entered. */
-            (drivesRole(r)
-              ? '<td><span class="pill ' + (r.training_status === 'READY' ? 'pill--assigned' : 'pill--bad') + '">' +
-                  (r.training_status === 'READY' ? 'TRAINED / READY' : 'NEEDS TRAINING') + '</span></td>' +
-                /* ONE PHONE IS NORMAL. TWO IS AN EXCEPTION (5.0H.63).
-
-                   `device_count` has been on this row since pairing became
-                   automatic, and this cell ignored it: a driver with one phone
-                   and a driver with three both read PAIRED.
-
-                   TODAY calls out a SECOND phone for the first 24 hours after
-                   it pairs, deliberately — a standing alert for every phone the
-                   owner issued himself is how that screen stops meaning
-                   anything. But after a day the duplicate goes quiet, and this
-                   list was the only remaining place it could show. Anyone who
-                   knows a driver's name can pair a phone; that trade is only
-                   acceptable while a second one is visible somewhere. */
-                '<td>' + (Number(r.device_count) > 1
-                    ? '<span class="pill pill--bad">' + Number(r.device_count) + ' PHONES</span>'
-                    : (r.device_count ? '<span class="pill pill--assigned">PAIRED</span>'
-                                      : '<span class="pill pill--bad">NOT PAIRED</span>')) +
-                  /* Each phone by name, each with its own Revoke — the owner's
-                     one control now that phones pair themselves. */
-                  ((state.driverDevices || []).filter(function (v) { return v.driver_id === r.id && v.active; })
-                    .map(function (v) {
-                      return '<div class="sub" style="margin-top:4px">' + esc(v.label || 'phone') +
-                        ' <button type="button" class="btn btn--quiet btn--sm" data-act="revoke-driver-dev" ' +
-                        'data-id="' + esc(v.id) + '">Revoke</button></div>';
-                    }).join('')) + '</td>' +
-                '<td><button type="button" class="btn btn--primary btn--sm" data-act="pair-driver" data-id="' + esc(r.id) + '">PAIR PHONE</button>' +
-                  (r.training_status === 'READY'
-                    ? '<button type="button" class="btn btn--quiet btn--sm" data-act="mark-needs-training" data-id="' + esc(r.id) + '">MARK NEEDS TRAINING</button>'
-                    : '<button type="button" class="btn btn--ok btn--sm" data-act="mark-trained" data-id="' + esc(r.id) + '">MARK TRAINED</button>') +
-                '</td>'
-              : '<td><span class="pill">—</span></td>' +
-                '<td><span class="pill">—</span></td>' +
-                '<td><span class="sub">Splitter — not a delivery driver</span></td>') +
-            '</tr>';
-        }).join('') + '</table>';
-      /* THE TRUCKS, ON THE SCREEN CALLED "DRIVERS & TRUCKS" (5.0H.24A).
-
-         It listed drivers and no trucks at all. Every fact a driver had given
-         about their vehicle was stored and shown nowhere except inside one
-         driver's own edit sheet, so there was no way to look at the fleet and
-         see which trucks HSF actually knows the size of.
-
-         Identity and planning capacity sit on the same card and are visibly
-         different things — which is the whole point. A truck can be completely
-         described and still be unusable for planning, and that is exactly the
-         state Bowman's and Sawyer's are in. */
-      loadTruckList();
-    }).catch(function (err) { el('rosterBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>'; });
+      var host = el('rosterBody');
+      host.innerHTML = rosterTableHtml(d, forDate);
+      timing.table_ms = since();
+      var byId = {};
+      d.drivers.forEach(function (r) { byId[r.id] = r; });
+      devP.then(function (devices) {
+        if (!current()) return;
+        var map = {};
+        d.drivers.forEach(function (r) { map[r.id] = r; });
+        fillRosterCells('[data-phones-for]', map, function (r) { return r ? rosterPhonesHtml(r, devices) : ''; });
+        timing.phones_ms = since();
+      });
+      availP.then(function (rows) {
+        if (!current()) return;
+        var map = {};
+        (rows || []).forEach(function (a) { map[a.driver_id] = a; });
+        fillRosterCells('[data-staff-for]', map, function (a) { return rosterStaffingHtml(rows === null ? null : (a || { response: 'NOT_ASKED' })); });
+        timing.staffing_ms = since();
+      });
+      trucksP.then(function (t) { if (!current()) return; renderTruckList(t, byId); timing.trucks_ms = since(); });
+    }).catch(function (err) { if (current()) el('rosterBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>'; });
   }
 
   /* WHAT REAL LOADS SAID (P2R). The rule is 1 stored, 2 flagged, 3 planned on,
@@ -12041,41 +12183,70 @@
       '<span class="sub">' + esc(loads) + '</span></div>';
   }
 
-  function loadTruckList() {
-    api('/operator/trucks').then(function (d) {
-      var host = el('rosterBody');
-      if (!host) return;
-      var rows = (d.drivers || []).filter(function (r) { return r.profile; });
-      if (!rows.length) return;
-      host.innerHTML += '<h3 class="h" style="margin-top:18px">Trucks</h3>' +
-        '<p class="sub">What a truck IS and what it can safely carry are ' +
-        'different facts. A truck can be fully described and still not be ' +
-        'usable for planning.</p>' +
-        rows.map(function (r) {
-          var p = r.profile || {};
-          var known = p.capacity_display && p.capacity_display !== 'Not set';
-          return '<div class="rowcard">' +
-            '<div class="rowcard-top"><strong>' + esc(r.driver_name) + '</strong>' +
-              '<span class="pill ' + (known ? 'pill--ok' : 'pill--warn') + '">' +
-                (known ? esc(p.capacity_display) : 'CAPACITY NOT SET') + '</span></div>' +
-            (p.identity
-              ? '<p class="rowcard-meta">' + esc(p.identity) + '</p>'
-              : '<p class="rowcard-meta sub">No truck details on file yet.</p>') +
-            (p.configuration
-              ? '<p class="rowcard-meta sub">' + esc(p.configuration) + '</p>' : '') +
-            '<p class="rowcard-meta">Planning capacity: <strong>' +
-              esc(p.capacity_display || 'Not set') + '</strong>' +
-              (p.capacity_basis ? ' <span class="sub">\u00b7 ' + esc(p.capacity_basis) +
-                '</span>' : '') + '</p>' +
-            learningHtml(r.learning) +
-            (known ? ''
-              : '<div class="rowcard-actions">' +
-                  '<button type="button" class="btn btn--primary btn--sm" ' +
-                    'data-act="fix-truck" data-id="' + esc(r.driver_id) + '">FULL TRUCK SETUP</button>' +
-                '</div>') +
-          '</div>';
-        }).join('');
-    }).catch(function () { /* the roster above is still useful without this */ });
+  /* THE TRUCKS, ON THE SCREEN CALLED "DRIVERS & TRUCKS" (5.0H.24A, reshaped operator-p0-operability-1).
+
+     It listed drivers and no trucks at all, then only the drivers who already had a truck row, so a
+     driver with no truck on file was exactly the one with no button. Every driving driver is here
+     now: what the truck IS, what HSF can plan it at and on what evidence, and one EDIT TRUCK /
+     ADD TRUCK that opens the same sheet. Identity and planning capacity sit on the same card and
+     are visibly different things. */
+  function truckEvidenceWords(p) {
+    if (!p) return 'No truck on file.';
+    var note = String(p.evidence_note || '');
+    if (p.capacity_evidence === 'ESTIMATED' && /^VIN-DERIVED ESTIMATED/i.test(note)) {
+      return 'VIN-derived estimate — not measured. Confirm it on a real load.';
+    }
+    return p.strength || '';
+  }
+  function renderTruckList(d, rosterById) {
+    var host = el('rosterTrucks');
+    if (!host) return;
+    if (!d) { host.innerHTML = '<h3 class="h" style="margin-top:18px">Trucks</h3><p class="err">Could not read the trucks.</p>'; return; }
+    var rows = (d.drivers || []);
+    var byDriver = {};
+    rows.forEach(function (r) { byDriver[r.driver_id] = r; });
+    /* The roster's Truck column, one line per driver. */
+    fillRosterCells('[data-truck-for]', byDriver, function (r) {
+      if (!r) return '<span class="pill pill--warn">NO TRUCK</span>';
+      var p = r.profile;
+      if (!p) return '<span class="pill pill--warn">NO TRUCK ON FILE</span>';
+      var known = p.capacity_display && p.capacity_display !== 'Not set';
+      return '<span class="pill ' + (known ? 'pill--ok' : 'pill--warn') + '">' +
+          (known ? esc(p.capacity_display) : 'CAPACITY UNKNOWN') + '</span>' +
+        (p.identity ? '<br><span class="sub">' + esc(p.identity) + '</span>' : '') +
+        '<br><span class="sub">' + esc(truckEvidenceWords(p)) + '</span>';
+    });
+    if (!rows.length) { host.innerHTML = ''; return; }
+    host.innerHTML = '<h3 class="h" style="margin-top:18px">Trucks</h3>' +
+      '<p class="sub">What a truck IS and what it can safely carry are ' +
+      'different facts. A truck can be fully described and still not be ' +
+      'usable for planning.</p>' +
+      rows.map(function (r) {
+        var p = r.profile || null;
+        var known = !!(p && p.capacity_display && p.capacity_display !== 'Not set');
+        return '<div class="rowcard" data-truck-card="' + esc(r.driver_id) + '">' +
+          '<div class="rowcard-top"><strong>' + esc(r.driver_name) + '</strong>' +
+            '<span class="pill ' + (known ? 'pill--ok' : 'pill--warn') + '">' +
+              (known ? esc(p.capacity_display) : (p ? 'CAPACITY NOT SET' : 'NO TRUCK ON FILE')) + '</span></div>' +
+          (p && p.identity
+            ? '<p class="rowcard-meta">' + esc(p.identity) + '</p>'
+            : '<p class="rowcard-meta sub">No truck details on file yet.</p>') +
+          (p && p.configuration
+            ? '<p class="rowcard-meta sub">' + esc(p.configuration) + '</p>' : '') +
+          /* The identifier already received is shown, never asked for twice; only its last six. */
+          (p && p.has_vin ? '<p class="rowcard-meta sub">VIN on file (ends ' + esc(p.vin_last6 || '') + ')</p>' : '') +
+          (p && p.driver_notes ? '<p class="rowcard-meta sub">' + esc(p.driver_notes) + '</p>' : '') +
+          '<p class="rowcard-meta">Planning capacity: <strong>' +
+            esc((p && p.capacity_display) || 'Not set') + '</strong>' +
+            (p && p.capacity_basis ? ' <span class="sub">· ' + esc(p.capacity_basis) + '</span>' : '') + '</p>' +
+          '<p class="rowcard-meta sub">' + esc(truckEvidenceWords(p)) + '</p>' +
+          learningHtml(r.learning) +
+          '<div class="rowcard-actions">' +
+            '<button type="button" class="btn ' + (known ? 'btn--quiet' : 'btn--primary') + ' btn--sm" ' +
+              'data-act="fix-truck" data-id="' + esc(r.driver_id) + '">' + (p ? 'EDIT TRUCK' : 'ADD TRUCK') + '</button>' +
+          '</div>' +
+        '</div>';
+      }).join('');
   }
 
   /* CONNECTING A DRIVER'S PHONE (5.0H.14 → corrected in 5.0H.63).

@@ -19,13 +19,17 @@ import { audit } from '../../_lib/db.mjs';
 import { readCrewIntent, validateIntent, writeCrewIntent, normalizeIntent } from '../../_lib/crew-intent.mjs';
 import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
 import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
+import { DRIVES_SQL } from '../../_lib/roles.mjs';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+/* THE SAME RULE THE PLANNER USES (operator-p0-operability-1): they said YES, and they drive. This
+   left the role out, so a splitter who said YES was "committed" here and absent from the plan's crew. */
 async function committedFor(db, date) {
   const { results = [] } = await db.prepare(
     `SELECT a.driver_id, d.display_name AS name FROM driver_availability a JOIN drivers d ON d.id = a.driver_id
       WHERE a.delivery_date = ? AND a.response = 'YES' AND d.active = 1 AND d.practice_session_id IS NULL
+        AND ${DRIVES_SQL}
       ORDER BY d.display_name`).bind(date).all().catch(() => ({ results: [] }));
   return results;
 }

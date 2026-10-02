@@ -122,15 +122,7 @@ export async function workStateFor(db, driverId, { date, now = Date.now() } = {}
   const device = await deviceP;
   if (!device) return blank('UNPAIRED', day, 'No phone is paired to this driver');
   const route = await routeP;
-
-  if (!route) {
-    return {
-      state: 'PAIRED_IDLE', working: false, words: WORK_STATE_WORDS.PAIRED_IDLE,
-      why: 'This phone is set up, and there is no approved route for ' + day + '.',
-      date: day, device_id: device.id, route_id: null, route_version: null,
-      started_at: null, closed_at: null
-    };
-  }
+  if (!route) return decideWorkState({ day, now, device, route: null });
 
   /* THE ONLY THING THAT CLOSES A DAY (5.0H.66) is `close`: one row, written by an explicit
      FINISH DAY on the phone. Its absence is not an inference that something is wrong — it is
@@ -146,6 +138,25 @@ export async function workStateFor(db, driverId, { date, now = Date.now() } = {}
          FROM route_stops WHERE route_id = ?`
     ).bind(route.id).first()
   ]);
+  return decideWorkState({ day, now, device, route, departure, close, stops });
+}
+
+/* THE RULE, APART FROM THE READ (operator-p0-operability-1).
+
+   The decision was welded to its five queries, so a screen that asks about forty drivers paid
+   forty times the round trips: the Drivers & Trucks roster was that screen, and on D1 from a
+   Pages Function each round trip is tens to hundreds of milliseconds. The facts are now gathered
+   either one driver at a time (workStateFor) or for every driver at once (workStatesBatch), and
+   both hand them to this one function, so the two can never disagree about what "working" means. */
+export function decideWorkState({ day, now = Date.now(), device, route, departure = null, close = null, stops = null }) {
+  if (!route) {
+    return {
+      state: 'PAIRED_IDLE', working: false, words: WORK_STATE_WORDS.PAIRED_IDLE,
+      why: 'This phone is set up, and there is no approved route for ' + day + '.',
+      date: day, device_id: device.id, route_id: null, route_version: null,
+      started_at: null, closed_at: null
+    };
+  }
 
   const total = Number((stops && stops.total) || 0);
   const settled = Number((stops && stops.settled) || 0);
@@ -234,6 +245,72 @@ export async function workStateFor(db, driverId, { date, now = Date.now() } = {}
   };
 }
 
+/* Many drivers at once, in a constant number of round trips (operator-p0-operability-1): the phones
+   and the day's routes for every driver together, then the departures, closes and stop counts for
+   every route together. Same facts, same decideWorkState, per driver. */
+export async function workStatesBatch(db, driverIds, { date, now = Date.now() } = {}) {
+  const day = String(date || businessToday(now));
+  const ids = [...new Set((driverIds || []).map((x) => String(x || '').trim()).filter(Boolean))];
+  const out = new Map();
+  if (!ids.length) return out;
+  const chunksOf = (xs) => { const c = []; for (let i = 0; i < xs.length; i += 80) c.push(xs.slice(i, i + 80)); return c; };
+  const marks = (xs) => xs.map(() => '?').join(',');
+
+  const deviceRows = [], routeRows = [];
+  await Promise.all(chunksOf(ids).map(async (c) => {
+    const [dv, rt] = await Promise.all([
+      db.prepare(
+        `SELECT driver_id, id, last_seen_at, created_at FROM driver_devices
+          WHERE active = 1 AND driver_id IN (${marks(c)})
+          ORDER BY COALESCE(last_seen_at, created_at) DESC`
+      ).bind(...c).all(),
+      db.prepare(
+        `SELECT id, driver_id, status, version, route_date, data_mode, practice_session_id
+           FROM routes
+          WHERE route_date = ? AND status = 'APPROVED'
+            AND practice_session_id IS NULL
+            AND (data_mode IS NULL OR data_mode = 'PRODUCTION')
+            AND driver_id IN (${marks(c)})
+          ORDER BY version DESC`
+      ).bind(day, ...c).all()
+    ]);
+    deviceRows.push(...((dv && dv.results) || []));
+    routeRows.push(...((rt && rt.results) || []));
+  }));
+  /* The first row per driver is the latest, exactly as the single read's LIMIT 1 picks it. */
+  const deviceBy = new Map();
+  for (const r of deviceRows) if (!deviceBy.has(String(r.driver_id))) deviceBy.set(String(r.driver_id), r);
+  const routeBy = new Map();
+  for (const r of routeRows) if (!routeBy.has(String(r.driver_id))) routeBy.set(String(r.driver_id), r);
+
+  const routeIds = ids.filter((id) => deviceBy.has(id) && routeBy.has(id)).map((id) => routeBy.get(id).id);
+  const depBy = new Map(), closeBy = new Map(), stopsBy = new Map();
+  await Promise.all(chunksOf(routeIds).map(async (c) => {
+    const [dep, cl, st] = await Promise.all([
+      db.prepare(`SELECT route_id, departed_at, released_at, blocked_reason FROM route_departures
+                   WHERE route_id IN (${marks(c)})`).bind(...c).all(),
+      db.prepare(`SELECT * FROM route_day_close WHERE route_id IN (${marks(c)})`).bind(...c).all(),
+      db.prepare(`SELECT route_id, COUNT(*) AS total,
+                         SUM(CASE WHEN status IN ('COMPLETE', 'CANCELED') THEN 1 ELSE 0 END) AS settled
+                    FROM route_stops WHERE route_id IN (${marks(c)}) GROUP BY route_id`).bind(...c).all()
+    ]);
+    for (const r of (dep && dep.results) || []) depBy.set(r.route_id, r);
+    for (const r of (cl && cl.results) || []) closeBy.set(r.route_id, r);
+    for (const r of (st && st.results) || []) stopsBy.set(r.route_id, r);
+  }));
+
+  for (const id of ids) {
+    const device = deviceBy.get(id);
+    if (!device) { out.set(id, blank('UNPAIRED', day, 'No phone is paired to this driver')); continue; }
+    const route = routeBy.get(id) || null;
+    out.set(id, decideWorkState({ day, now, device, route,
+      departure: route ? (depBy.get(route.id) || null) : null,
+      close: route ? (closeBy.get(route.id) || null) : null,
+      stops: route ? (stopsBy.get(route.id) || null) : null }));
+  }
+  return out;
+}
+
 function blank(state, day, why) {
   return {
     state, working: false, words: WORK_STATE_WORDS[state], why,
@@ -245,9 +322,7 @@ function blank(state, day, why) {
 /* Many drivers at once, for the Operator's screens. One query per driver is
    fine at HSF's size and keeps the rule in exactly one place. */
 export async function workStatesFor(db, driverIds, opts = {}) {
-  const out = new Map();
-  for (const id of driverIds || []) out.set(id, await workStateFor(db, id, opts));
-  return out;
+  return workStatesBatch(db, driverIds, opts);
 }
 
 /* ---------------------------------------------------------------------------

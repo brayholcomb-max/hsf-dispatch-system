@@ -67,6 +67,12 @@ const money = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
 const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 const firstOf = (name) => String(name || '').trim().replace(/^ZZ\s+/i, '').split(/\s+/)[0] || 'the driver';
 const up = (s) => String(s || '').toUpperCase();
+/* "SEP 5": the day a historical card is about, said the way a person says a date weeks later. */
+const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+const monthDay = (date) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date || ''));
+  return m ? MONTHS[Number(m[2]) - 1] + ' ' + Number(m[3]) : String(date || '');
+};
 const short = (date) => {
   const w = dayWords(date);            // "Saturday 9/26"
   return w.slice(0, 3).toUpperCase() + w.slice(w.indexOf(' '));
@@ -296,6 +302,24 @@ function stepRun(f, rel) {
       says: 'Ring the driver and ask what happened. The card below has the details.' }, action: null };
   }
   if (stops && terminal >= stops && open) {
+    /* A PAST DAY NOBODY CLOSED IS CLEANUP, NOT TODAY'S PROBLEM (operator-p0-operability-1).
+       The day card leads with the oldest open past day, and this read "CONRAD HASN'T CLOSED HIS
+       DAY" with the date only in the small line above it: a Saturday from four weeks ago read as a
+       driver out on the road now. The phone cannot close a day that has rolled, so the thing to do
+       is the day review that settles it (which also ends the card); the head names the driver AND
+       the date, and the sentence says it is not about today. History is read, never rewritten. */
+    if (rel.beforeYesterday) {
+      const who = r.open_driver ? up(firstOf(r.open_driver)) : up(plural(open, 'DRIVER', 'DRIVERS'));
+      return { state: 'NOW', concern: { code: 'DAY_NOT_CLOSED_HISTORICAL', count: open,
+        head: who + ' \u2022 ' + monthDay(f.date) + ' CLOSEOUT NEEDS REVIEW',
+        says: 'Every delivery on ' + dayWords(f.date) + ' was done and ' +
+          (open === 1 ? 'the day was never closed on the phone. ' : open + ' drivers never closed the day on the phone. ') +
+          'This is cleanup for that day, not a problem with today or Saturday: review it to confirm ' +
+          'the money came back. Hours for a day never finished in the app stay unknown until they are entered.' },
+        /* Weeks-old money cleanup is Bray's (MONEY_BACK / DRIVERS_PAID are his steps); Lyle sees who it waits on. */
+        owner: BRAY,
+        action: { label: 'REVIEW', act: 'day-review' } };
+    }
     return { state: 'NOW', concern: { code: 'DAY_NOT_CLOSED', count: open,
       head: open === 1 ? (r.open_driver ? up(firstOf(r.open_driver)) + ' HASN’T CLOSED HIS DAY' : '1 DRIVER HASN’T CLOSED THE DAY')
         : open + ' DRIVERS HAVEN’T CLOSED THE DAY',
@@ -368,6 +392,9 @@ export function dayCycle(facts, { viewer = null, today } = {}) {
   const rt = f.routes || {};
   const rel = {
     past: date < today, isToday: date === today, isTomorrow: date === addDays(today, 1),
+    /* Older than yesterday: the phone still serves yesterday's route (route/current.js floor), so a
+       driver can still FINISH DAY it; a day before that is history (operator-p0-operability-1). */
+    beforeYesterday: date < addDays(today, -1),
     future: date > today,
     departed: Number(rt.departed || 0) > 0 || (date <= today && (Number(rt.delivered || 0) > 0 || Number(rt.closed || 0) > 0))
   };
@@ -474,7 +501,10 @@ export function dayCycle(facts, { viewer = null, today } = {}) {
     concern.says = 'Waiting on ' + PERSON[waitingOn] + ': ' + (concern.says || concern.head);
   }
   return {
-    ...base, stage, stage_words: STAGE_WORDS[stage], terminal: false, done, steps,
+    ...base, stage,
+    /* A card about a past day never wears a present-tense stage word (operator-p0-operability-1). */
+    stage_words: concern.code === 'DAY_NOT_CLOSED_HISTORICAL' ? 'PAST DAY' : STAGE_WORDS[stage],
+    terminal: false, done, steps,
     state: waitingOn ? 'WAITING_ON_OTHER' : step.state,
     concern, action, owner, waiting_on: waitingOn ? (waitingOn === BRAY ? 'BRAY' : 'LYLE') : null,
     progress: STAGES.indexOf(stage) + 1
@@ -518,7 +548,13 @@ export function nextDeliveryDay(satDate, today) {
 /* One quiet line for the other live day. */
 export function alsoLine(cycle) {
   if (!cycle || cycle.empty || cycle.terminal) return null;
-  return 'Also: ' + cycle.short.charAt(0) + cycle.short.slice(1).toLowerCase() + ': ' + cycle.concern.head;
+  const when = cycle.short.charAt(0) + cycle.short.slice(1).toLowerCase();
+  /* The historical head already names the date; here it is said once, as what it is. */
+  if (cycle.concern && cycle.concern.code === 'DAY_NOT_CLOSED_HISTORICAL') {
+    const who = String(cycle.concern.head || '').split(' \u2022 ')[0];
+    return 'Also: ' + when + ': closeout needs review (' + who.charAt(0) + who.slice(1).toLowerCase() + ').';
+  }
+  return 'Also: ' + when + ': ' + cycle.concern.head;
 }
 
 /* The stored staffing row, read defensively: fields this card does not know are ignored, and a

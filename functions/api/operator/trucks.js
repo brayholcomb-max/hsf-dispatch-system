@@ -167,17 +167,24 @@ export const onRequestPost = handler(async (context) => {
 
   const saved = await db.prepare(
     `SELECT * FROM trucks WHERE id = ?`).bind(built.truckId).first();
+  /* A TRUCK'S RECORDED SIZE IS WHAT SENT LOADS WERE BUILT ON (ST1). Every upcoming sent day this
+     driver is on is checked for a repair in the background; any change waits for Lyle's review.
+     AFTER THE ANSWER, NOT BEFORE IT (operator-p0-operability-1): this read the sent days and started
+     each check before replying, so saving a truck waited on planning bookkeeping. The checks still
+     run, with the same triggers and the same review gate; the owner just gets his answer first. */
+  const followUp = (async () => {
+    try {
+      const { results: sentDays = [] } = await db.prepare(
+        `SELECT DISTINCT route_date AS d FROM routes WHERE driver_id = ? AND status = 'APPROVED' AND route_date >= ?
+          ORDER BY route_date LIMIT 3`).bind(driverId, businessToday()).all();
+      for (const r of sentDays) await repairInBackground(context, r.d, 'TRUCK_CHANGED', driverId);
+    } catch { /* the truck edit itself stands */ }
+  })();
   /* STAFFING FOLLOWS THE DAY (CR1): recomputed in the background only if what it
      depends on changed. See staffing-refresh.mjs. */
-  eventsInBackground(context, db, { after: refreshStaffingInBackground(context, db) });
-  /* A TRUCK'S RECORDED SIZE IS WHAT SENT LOADS WERE BUILT ON (ST1). Every upcoming sent day this
-     driver is on is checked for a repair in the background; any change waits for Lyle's review. */
-  try {
-    const { results: sentDays = [] } = await db.prepare(
-      `SELECT DISTINCT route_date AS d FROM routes WHERE driver_id = ? AND status = 'APPROVED' AND route_date >= ?
-        ORDER BY route_date LIMIT 3`).bind(driverId, businessToday()).all();
-    for (const r of sentDays) await repairInBackground(context, r.d, 'TRUCK_CHANGED', driverId);
-  } catch { /* the truck edit itself stands */ }
+  eventsInBackground(context, db, { after: Promise.all([refreshStaffingInBackground(context, db), followUp]) });
+  /* Where nothing can run after the response (no waitUntil), the work is finished before it. */
+  if (typeof context.waitUntil !== 'function') await followUp;
   return ok({ truck_id: built.truckId, profile: profileView(saved),
     readiness: readiness(saved) });
 });

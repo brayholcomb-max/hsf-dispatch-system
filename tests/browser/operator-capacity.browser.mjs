@@ -399,6 +399,9 @@ try {
         bed: !!document.getElementById('t_bed'),
         evidence: !!document.getElementById('t_ev'),
         capacity: !!document.getElementById('t_cap'),
+        vinBlock: !!document.getElementById('vinEstimate'),
+        vinOpen: !!(document.getElementById('vinEstimate') && document.getElementById('vinEstimate').open),
+        vinSaysEstimated: /estimated, not measured/i.test((document.getElementById('vinEstimate') || {}).textContent || ''),
         bedMeasures: !!document.getElementById('t_len') && !!document.getElementById('t_wid') && !!document.getElementById('t_side'),
         statesPlanning: /What HSF plans with/i.test(text) && /Nobody types a guess/i.test(text),
         askButton: !!document.querySelector('[data-act="ask-truck"]'),
@@ -410,8 +413,11 @@ try {
     ok('the truck form opens', form.open, form);
     ok('  asking year, make, model and bed', form.year && form.make && form.model && form.bed, form);
     /* 5.0H.81E: no capacity dropdown or number to guess; the bed is measured and
-       the sheet states what HSF plans with. */
-    ok('  and no capacity to guess', !form.evidence && !form.capacity, form);
+       the sheet states what HSF plans with. NARROWED BY THE OWNER (2026-10-02, operator-p0-operability-1):
+       a capacity worked out from what the VIN says the truck is may be recorded, as an ESTIMATE, inside
+       one closed block that says so; there is still no evidence dropdown and no OBSERVED to type. */
+    ok('  and no capacity to guess: no evidence dropdown; the only number is the closed VIN-derived ESTIMATE block',
+      !form.evidence && (!form.capacity || (form.vinBlock && !form.vinOpen && form.vinSaysEstimated)), form);
     ok('  asking for the bed measurements instead', form.bedMeasures, form);
     ok('  and stating what HSF plans with', form.statesPlanning, form);
     ok('  with WHAT DO I ASK HIM', form.askButton, form);
@@ -671,7 +677,8 @@ try {
       holder(envH, id) === known.id && planText.indexOf('ZZ Cap Zed Known ' + stamp) !== -1 &&
       planText.indexOf('ZZ Cap Aaron Unknown ' + stamp) === -1, { holder: holder(envH, id) });
     ok('  and the crew control shows the unmeasured driver with no work',
-      crewRows.split('\n').some((r) => r.indexOf('ZZ Cap Aaron Unknown ' + stamp) !== -1 && /no work/.test(r)) &&
+      /* operator-p0-operability-1: the row now names the reason ("cannot be used: TRUCK CAPACITY UNKNOWN") instead of a bare "no work". */
+      crewRows.split('\n').some((r) => r.indexOf('ZZ Cap Aaron Unknown ' + stamp) !== -1 && /no work|cannot be used: TRUCK CAPACITY UNKNOWN/.test(r)) &&
       crewRows.split('\n').some((r) => r.indexOf('ZZ Cap Zed Known ' + stamp) !== -1 && /has work/.test(r)),
       crewRows);
     eq('  with nothing provisional',
@@ -717,8 +724,9 @@ try {
       return 'CLICKED';
     })()`);
     eq('the blocker opens the truck', pressed, 'CLICKED');
-    ok('  and the sheet asks for the bed, not a capacity',
-      await waitFor(`document.querySelector('#sheetBody #t_len') && !document.querySelector('#sheetBody #t_cap, #sheetBody #t_ev')`, 15000));
+    /* The bed is asked for; the only capacity entry is the closed VIN-derived ESTIMATE block (owner, 2026-10-02). */
+    ok('  and the sheet asks for the bed, not a capacity (no evidence dropdown; any estimate is the closed VIN block)',
+      await waitFor(`document.querySelector('#sheetBody #t_len') && !document.querySelector('#sheetBody #t_ev') && (!document.querySelector('#sheetBody #t_cap') || (document.querySelector('#sheetBody #vinEstimate') && !document.querySelector('#sheetBody #vinEstimate').open))`, 15000));
     const saved = await chrome.eval(`(function(){
       function set(id, v){ var e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); }
       set('t_len', '78.9'); set('t_wid', '62.5'); set('t_side', '20.8');
