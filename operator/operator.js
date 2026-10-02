@@ -12066,6 +12066,9 @@
     }
     if (r === 'PENDING') return '<span class="pill pill--warn">ASKED, NO REPLY</span>';
     if (r === 'NO') return '<span class="pill pill--bad">NOT AVAILABLE</span>';
+    /* "Not sure" is an answer, and it is not a yes: never shown as unasked, never as committed. */
+    if (r === 'MAYBE' || r === 'UNSURE') return '<span class="pill pill--warn">MAYBE \u2014 NOT COMMITTED</span>';
+    if (r !== 'NOT_ASKED') return '<span class="pill pill--warn">ANSWERED: ' + esc(r.replace(/_/g, ' ')) + ' \u2014 NOT COMMITTED</span>';
     return '<span class="pill">NOT ASKED</span>';
   }
   function rosterPhonesHtml(r, devices) {

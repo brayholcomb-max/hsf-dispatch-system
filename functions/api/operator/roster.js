@@ -73,7 +73,9 @@ export const onRequestGet = handler(async (context) => {
   }
 
   const total_ms = Date.now() - t0;
-  const timing = { ...marks, total_ms, drivers: results.length };
+  /* Each part's own duration, the same numbers the header carries. */
+  const timing = { roster_ms: marks.roster_ms || 0, work_state_ms: (marks.work_state_ms || 0) - (marks.roster_ms || 0),
+    total_ms, drivers: results.length };
   return json({ ok: true,
     ...(testControlsEnabled(context.env) ? { _timing: timing } : {}),
     drivers: results,
@@ -91,8 +93,8 @@ export const onRequestGet = handler(async (context) => {
       splitters_only: results.filter((d) => splitsOnly(d)).length,
       paired: results.filter((d) => d.device_count > 0).length
     }
-  }, 200, { 'Server-Timing': 'roster;dur=' + (marks.roster_ms || 0) + ', work_state;dur=' +
-    ((marks.work_state_ms || 0) - (marks.roster_ms || 0)) + ', total;dur=' + total_ms });
+  }, 200, { 'Server-Timing': 'roster;dur=' + timing.roster_ms + ', work_state;dur=' + timing.work_state_ms +
+    ', total;dur=' + total_ms });
 });
 
 export const onRequestPost = handler(async (context) => {

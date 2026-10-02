@@ -96,8 +96,18 @@ ok('2 committed != trained: Uma (YES, NEEDS_TRAINING) is committed', (ci0.commit
 }
 
 const e0 = await plan();
+const M = await driver('Mira');
+const maybe = await call('/api/operator/availability', { body: { date: DAY, driver_id: M.id, response: 'MAYBE' } });
+ok('setup: Mira answered MAYBE', maybe.status === 200, maybe.data);
 ok('DEFAULT: the crew report is present with a headline', !!(e0.crew && e0.crew.headline), e0.crew && e0.crew.headline);
 ok('  Tess is listed as not committed, by her answer, not silently absent', (e0.crew.not_committed_roster || []).some((x) => x.driver_id === T.id && x.response === 'NOT_ASKED'), e0.crew.not_committed_roster);
+{
+  const e0b = await plan();
+  const m = (e0b.crew.not_committed_roster || []).find((x) => x.driver_id === M.id);
+  ok('  a MAYBE is an answer and not a yes: Mira is not committed, listed as "not sure", never as not asked', m && m.response === 'MAYBE' && /not sure/.test(m.says) && !/not asked/.test(m.says), m);
+  const av = (await call('/api/operator/availability?date=' + DAY)).data.drivers.find((x) => x.driver_id === M.id);
+  eq('  and the availability read the roster screen uses says MAYBE', av && av.response, 'MAYBE');
+}
 
 const set = await call('/api/operator/crew-intent', { body: { date: DAY, mode: 'USE_ALL', include: [] } });
 ok('USE ALL COMMITTED is saved', set.status === 200, set.data);
@@ -274,6 +284,11 @@ console.log('\n== D. the roster answers in a constant number of statements ==');
   const big = await count();
   ok('14 the roster read is a handful of statements, not one per driver (' + big.n + ' drivers → ' + big.statements + ' statements)', big.statements <= 12 && big.n >= before + 30, big);
   ok('14 it says how long each part took (Server-Timing header and _timing under test controls)', /roster;dur=\d+/.test(big.header || '') && big.timing && Number.isFinite(big.timing.total_ms) && big.timing.drivers === big.n, big);
+  {
+    const h = Object.fromEntries(String(big.header || '').split(',').map((x) => x.trim().split(';dur=')).map(([k, v]) => [k, Number(v)]));
+    ok('14 the header and the body say the same durations (each part its own, not cumulative)', h.roster === big.timing.roster_ms && h.work_state === big.timing.work_state_ms && h.total === big.timing.total_ms &&
+      big.timing.roster_ms + big.timing.work_state_ms <= big.timing.total_ms + 1, { header: h, body: big.timing });
+  }
   ok('14 and it answered inside two seconds locally', big.timing.total_ms < 2000, big.timing);
   await call('/api/test/writes?reset=1');
   const trucks = await call('/api/operator/trucks');

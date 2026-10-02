@@ -41,7 +41,8 @@ const order = (k) => call('/api/operator/orders', { body: { source_type: 'MANUAL
   phone: phone(), address: (20 + seq * 3) + ' Wrenfield Ct ' + k + ' ' + stamp, service: 'STACKED', requested_date: DAY, time_window: '8:00am-6:00pm',
   source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } });
 
-const KNOWN = await driver('Known'), NONE = await driver('Notruck'), UNK = await driver('Unknown');
+const KNOWN = await driver('Known'), NONE = await driver('Notruck'), UNK = await driver('Unknown'), MAY = await driver('Maybe');
+await call('/api/operator/availability', { body: { date: DAY, driver_id: MAY.id, response: 'MAYBE' } });
 await giveTruck(call, KNOWN.id, { capacity_juniors: 2 });
 await call('/api/operator/trucks', { body: { driver_id: UNK.id, year: '2016', make: 'Chevrolet', model: 'Silverado', capacity_evidence: 'UNKNOWN' } });
 for (const d of [KNOWN, NONE, UNK]) await yes(d);
@@ -104,6 +105,8 @@ ok('  staffing, phones and trucks filled in after it, none holding it back', awa
   const row = (id) => js(`(function(){var tr=document.querySelector('[data-roster-driver=${JSON.stringify(id)}]');if(!tr)return null;return {s:tr.querySelector('[data-staff-for]').textContent,tr:tr.querySelector('[data-truck-for]').textContent,btn:!!tr.querySelector('[data-act="fix-truck"]'),label:(tr.querySelector('[data-act="fix-truck"]')||{}).textContent||null};})()`);
   const k = await row(KNOWN.id), n = await row(NONE.id), u = await row(UNK.id);
   ok('  the committed drivers read COMMITTED (YES) for this day', k && /COMMITTED \(YES\)/.test(k.s) && n && /COMMITTED \(YES\)/.test(n.s), { k, n });
+  const my = await row(MAY.id);
+  ok('  a MAYBE is an answer and not a yes: never NOT ASKED, never COMMITTED', my && /MAYBE/.test(my.s) && /NOT COMMITTED/.test(my.s) && !/NOT ASKED|COMMITTED \(YES\)/.test(my.s), my);
   ok('9 EDIT TRUCK is on the row of a driver whose capacity is known', k && k.btn && /EDIT TRUCK/.test(k.label), k);
   ok('9 and on the row of a driver with NO truck on file', n && n.btn && /NO TRUCK/.test(n.tr), n);
   ok('9 and on the row of a driver whose truck is UNKNOWN', u && u.btn && /CAPACITY UNKNOWN/.test(u.tr), u);
