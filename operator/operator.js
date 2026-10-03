@@ -6207,19 +6207,30 @@
      the owner fixed what was wrong. After a definite refusal (the server answered 4xx) the next tap
      carries a new attempt number; a lost answer keeps the same key, so a double tap still cannot
      approve the day twice. The "r2" retires every key sent before this fix. */
+  /* THE ATTEMPT NUMBER SURVIVES A RELOAD (send-proof, 2026-10-03). Held only in memory, a reopened
+     app started again at attempt 0, so the first tap after the owner fixed the problem and came back
+     replayed the old refusal ("NOT approved: PREFLIGHT_FAILED", no reasons): the bug 126280c fixed,
+     back for one tap whenever the phone had closed the app in between. Kept beside the approval
+     record; memory is the fallback when storage is unavailable. */
   var approveAttempt = {};
   function approvalBaseKey(env) {
     return 'approve:' + env.delivery_date + ':' + String(env.input_hash).slice(0, 32) + ':r2';
   }
+  function approvalAttemptOf(b) {
+    var n = approveAttempt[b] || 0;
+    try { n = Math.max(n, Number(localStorage.getItem('hsf.op.approveAttempt.' + b)) || 0); } catch (e) {}
+    return n;
+  }
   function approvalKeyFor(env) {
     if (!env || !env.input_hash) return null;
     var b = approvalBaseKey(env);
-    return b + ':' + (approveAttempt[b] || 0);
+    return b + ':' + approvalAttemptOf(b);
   }
   function approvalRefused(env) {
     if (!env || !env.input_hash) return;
     var b = approvalBaseKey(env);
-    approveAttempt[b] = (approveAttempt[b] || 0) + 1;
+    approveAttempt[b] = approvalAttemptOf(b) + 1;
+    try { localStorage.setItem('hsf.op.approveAttempt.' + b, String(approveAttempt[b])); } catch (e) {}
   }
 
   function rememberApproval(key, value) {
@@ -6325,6 +6336,17 @@
               (p && p.action ? ' FIX: ' + p.action : '');
             statusLine.appendChild(row);
           });
+          /* THE REASONS ARE SEEN, NOT JUST WRITTEN (send-proof, 2026-10-03). On a phone the review bar
+             is taller than the space above the tabs, so the lines landed under the fixed tab bar where
+             the owner had just tapped: the headline showed and the reason did not. Bring the whole
+             refusal above the tabs, never pushing its headline off the top. */
+          try {
+            var tabsEl = document.querySelector('.tabs');
+            var limit = tabsEl && getComputedStyle(tabsEl).position === 'fixed'
+              ? tabsEl.getBoundingClientRect().top : window.innerHeight;
+            var sr = statusLine.getBoundingClientRect();
+            if (sr.bottom > limit) window.scrollBy(0, Math.max(0, Math.min(sr.bottom - limit + 8, sr.top - 8)));
+          } catch (e2) { /* scrolling is a courtesy; the reasons are on the page either way */ }
         }
       }).catch(function () {
         if (btn) { btn.disabled = false; btn.textContent = 'APPROVE &\u00a0SEND'; }
