@@ -6201,9 +6201,25 @@
      reopen or a second tap all reconcile against the original commit instead of
      approving the day twice. It is stored as well as derived, so that even if
      the plan were re-fetched mid-flight the in-flight intent keeps its key. */
+  /* A REFUSAL IS CHECKED AGAIN ON THE NEXT TAP (owner, 2026-10-03). The key was the date and the
+     input hash alone, and the server replays whatever a key got the first time, so after one refusal
+     every later tap on the same plan answered "PREFLIGHT_FAILED" without checking again, even after
+     the owner fixed what was wrong. After a definite refusal (the server answered 4xx) the next tap
+     carries a new attempt number; a lost answer keeps the same key, so a double tap still cannot
+     approve the day twice. The "r2" retires every key sent before this fix. */
+  var approveAttempt = {};
+  function approvalBaseKey(env) {
+    return 'approve:' + env.delivery_date + ':' + String(env.input_hash).slice(0, 32) + ':r2';
+  }
   function approvalKeyFor(env) {
     if (!env || !env.input_hash) return null;
-    return 'approve:' + env.delivery_date + ':' + String(env.input_hash).slice(0, 32);
+    var b = approvalBaseKey(env);
+    return b + ':' + (approveAttempt[b] || 0);
+  }
+  function approvalRefused(env) {
+    if (!env || !env.input_hash) return;
+    var b = approvalBaseKey(env);
+    approveAttempt[b] = (approveAttempt[b] || 0) + 1;
   }
 
   function rememberApproval(key, value) {
@@ -6266,6 +6282,8 @@
       loadPlan(); loadBoard();
     }).catch(function (err) {
       state.approving = false;
+      /* The server answered and said no: the next tap is a new attempt, checked again. */
+      if (err && err.status >= 400 && err.status < 500) approvalRefused(env);
 
       /* THE RESPONSE MAY HAVE BEEN LOST AFTER THE SERVER COMMITTED.
 
