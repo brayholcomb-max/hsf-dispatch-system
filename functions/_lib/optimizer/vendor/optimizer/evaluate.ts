@@ -90,6 +90,11 @@ export function ownerOut(schedules: DriverSchedule[], deadline: number | null | 
   const late: Evaluation["ownerLateLoads"] = [];
   for (const sch of schedules) {
     sch.loads.forEach((l, i) => {
+      /* THE OWNER LOADS THE MORNING, NOT THE RELOADS (owner, 2026-10-03). A reload follows a
+         driver's first deliveries, so it can never finish before an owner who leaves mid-morning;
+         counting it made OWNER OUT BY unreachable on any day with a reload. The rule the owner set:
+         no reload after he leaves depends on him; the driver reloads from the staged piles. */
+      if (i > 0) return;
       const end = Number.isFinite(l.depart) ? l.depart : l.loadStart + l.loadElapsedMinutes;
       if (!Number.isFinite(end)) return;
       if (last === null || end > last) last = end;

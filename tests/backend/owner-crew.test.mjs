@@ -349,13 +349,14 @@ async function main() {
     const reload = (base.p.assignments || []).flatMap((a) => (a.load_segments || []).filter((s) => s.is_reload));
     ok('setup: the cheapest plan reloads (one driver, two loads)', reload.length >= 1, base.used);
     ok('the projected owner-out time is computed on every plan', !!(base.p.owner && base.p.owner.out_at), base.p.owner);
-    const lastLoadEnd = Math.max(...(base.p.assignments || []).flatMap((a) => (a.load_segments || []).map((s) => clockMin(s.leaves_barn) || 0)));
-    eq('  and it is when the last load or reload finishes loading', base.p.owner && base.p.owner.out_min, lastLoadEnd);
-    const deadline = base.p.owner.out_min - 30;
+    /* The owner loads the morning; a reload is the driver's own (owner, 2026-10-03). */
+    const lastLoadEnd = Math.max(...(base.p.assignments || []).flatMap((a) => (a.load_segments || []).filter((s) => !s.is_reload).map((s) => clockMin(s.leaves_barn) || 0)));
+    eq('  and it is when the last first load finishes loading (reloads are the drivers\' own)', base.p.owner && base.p.owner.out_min, lastLoadEnd);
+    const deadline = base.p.owner.out_min;
     const by = String(Math.floor(deadline / 60)).padStart(2, '0') + ':' + String(deadline % 60).padStart(2, '0');
     await w.setCrew({ mode: 'DEFAULT', owner_out_by: by });
     const r = await w.plan();
-    ok('OWNER OUT BY ' + by + ': the plan finishes the barn work by then (the late reload is avoided)',
+    ok('OWNER OUT BY ' + by + ': the plan finishes the morning loading by then (a reload does not hold him)',
       !!(r.p.owner && r.p.owner.out_min <= deadline && !r.p.owner.late_loads.length), r.p.owner);
     eq('  met', r.crew && r.crew.owner_out && r.crew.owner_out.met, true);
     ok('  without dropping anyone or breaking a promise', !!(r.p.objective && r.p.objective.feasible) && !(r.p.unassigned || []).length, r.p.objective);
@@ -379,8 +380,8 @@ async function main() {
     await w2.setCrew({ mode: 'DEFAULT', owner_out_by: String(Math.floor(dl / 60)).padStart(2, '0') + ':' + String(dl % 60).padStart(2, '0') });
     const p1 = await w2.plan();
     const ll = ((p1.crew && p1.crew.owner_out.late_loads) || [])[0];
-    eq('one 2.5 truck, four Juniors: the reload after the deadline is named as truck capacity', ll && ll.kind, 'TRUCK_CAPACITY');
-    ok('  naming the driver and the load', !!(ll && ll.is_reload && ll.load_index >= 2 && /Bo Lindenfield carries/.test(ll.says)), ll);
+    ok('one 2.5 truck, four Juniors: the reload after the deadline is the driver\'s, never a late owner load', !ll && p1.crew.owner_out.met === true, p1.crew && p1.crew.owner_out);
+    ok('  and the reload is still on the plan', (((p1.p.assignments || [])[0] || {}).load_segments || []).some((s) => s.is_reload), p1.p.assignments);
 
     /* the owner compares crews: a committed driver home and the deadline missed -> USE ALL is tried */
     const D3 = '2031-07-26';
