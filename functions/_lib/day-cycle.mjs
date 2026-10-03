@@ -492,10 +492,14 @@ export function dayCycle(facts, { viewer = null, today } = {}) {
   const concern = step.concern || { code: stage, count: null, head: STAGE_WORDS[stage] || stage, says: '' };
   let action = step.action ? { ...step.action, date, owner } : null;
   let waitingOn = null;
-  /* THE OWNER SPLIT. The other person's step is shown, never offered. ADMIN sees every button. */
+  /* THE OWNER SPLIT, SAID BUT NEVER A LOCK (owner, 2026-10-03). The other person's step names who
+     it is waiting on, and the button stays: a card nobody on this phone can act on blocked a send the
+     night before a delivery ("waiting on Lyle" for a long-distance price, and no way to price it). */
   if (action && viewer && (viewer === LYLE || viewer === BRAY) && owner !== viewer) {
     waitingOn = owner;
-    action = null;
+    /* Narrowed for the night before 10/3: the long-distance price keeps its button for either
+       person; every other step still waits (HSF_SATURDAY_1003_DEFECTS.md, make it general). */
+    if (action.act !== 'distance-open') action = null;
   }
   if (waitingOn) {
     concern.says = 'Waiting on ' + PERSON[waitingOn] + ': ' + (concern.says || concern.head);
