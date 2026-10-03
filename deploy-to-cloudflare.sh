@@ -13,6 +13,38 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 WRANGLER="npx --yes wrangler@4.121.0"
+export CLOUDFLARE_ACCOUNT_ID=00000000000000000000000000000000
+
+echo "== 0/6 Release safety: exact, clean, on main =="
+# PRODUCTION WAS NOT ON MAIN (10/3). Friday night's fixes went live from a side branch, and the next deploy
+# from anywhere else would have silently removed them. A deploy now has to be a commit that is ON origin/main,
+# with no modified product file, and the deployment records that exact commit.
+git fetch -q origin main || { echo "REFUSING TO DEPLOY: cannot fetch origin/main to check the commit."; exit 1; }
+SHA=$(git rev-parse HEAD)
+if ! git merge-base --is-ancestor "$SHA" origin/main; then
+  if [ "${HSF_DEPLOY_ALLOW_UNMERGED:-}" != "I-UNDERSTAND-THIS-IS-NOT-ON-MAIN" ]; then
+    echo "REFUSING TO DEPLOY: $SHA is not on origin/main. Merge it to main, push, and deploy main."
+    exit 1
+  fi
+  echo "WARNING: deploying a commit that is not on origin/main (explicit override)."
+fi
+# Generated test artifacts and release records are rewritten by every test run; they are not deployed.
+DIRTY=$(git status --porcelain --untracked-files=no -- . ':(exclude)tests/browser/artifacts' ':(exclude)release' || true)
+if [ -n "$DIRTY" ]; then
+  echo "REFUSING TO DEPLOY: tracked files differ from $SHA:"; echo "$DIRTY" | head -20 | sed "s/^/  /"; exit 1
+fi
+echo "Deploying exactly $SHA (on origin/main, no modified product file) — ok"
+
+# DURABLE AUTH (10/3): the OAuth login expired twice on Friday night. If a Cloudflare API token (Pages Write +
+# D1 Edit on this account) is in the macOS Keychain as "hsf-cloudflare-api-token", use it; never print it.
+if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] && command -v security >/dev/null 2>&1; then
+  if TOKEN_FROM_KEYCHAIN=$(security find-generic-password -s hsf-cloudflare-api-token -w 2>/dev/null); then
+    export CLOUDFLARE_API_TOKEN="$TOKEN_FROM_KEYCHAIN"; unset TOKEN_FROM_KEYCHAIN
+    echo "Auth: Cloudflare API token from the Keychain (not printed)"
+  else
+    echo "Auth: wrangler OAuth login (no hsf-cloudflare-api-token in the Keychain)"
+  fi
+fi
 
 echo "== 1/6 Rebuilding deploy/ from current source =="
 # deploy/ is generated and gitignored, so it may legitimately not exist yet.
@@ -157,8 +189,10 @@ echo "Deploying: $BUILD / cache $CACHE  ·  $OPBUILD  ·  /api/* functions"
 echo "== 5/6 Uploading to Cloudflare Pages (project: sop) =="
 # No positional directory: wrangler.toml supplies pages_build_output_dir = "deploy",
 # and compiles functions/ into the deployment.
-CLOUDFLARE_ACCOUNT_ID=00000000000000000000000000000000 \
-  $WRANGLER pages deploy --project-name=sop --branch=main --commit-dirty=true
+# The deployment records the exact commit. --commit-dirty only silences wrangler about regenerated test
+# artifacts; step 0 already refused any modified product file.
+$WRANGLER pages deploy --project-name=sop --branch=main --commit-hash="$SHA" \
+  --commit-message="$(git log -1 --format=%s "$SHA" | cut -c1-200)" --commit-dirty=true
 
 echo "== 6/6 Verifying live site =="
 # THE VERIFICATION MUST NOT READ A CACHE (5.0H.64).
@@ -235,6 +269,9 @@ if [ -n "$BUILD" ] && [ "$LIVE_BUILD" != "$BUILD" ]; then
   echo "this build is '$BUILD'. Not reporting a deploy that cannot be seen."
   exit 1
 fi
+mkdir -p "$HOME/.hsf"
+printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$SHA" "$BUILD" "$CACHE" "$OPBUILD" >> "$HOME/.hsf/deploys.tsv"
+echo "Recorded in ~/.hsf/deploys.tsv: $SHA"
 echo ""
 echo "Done. Phones pick up the Driver app on their next launch with signal."
 echo "Verify on any phone: Settings → About should show: $BUILD / cache $CACHE"
