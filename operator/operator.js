@@ -6136,13 +6136,24 @@
          looking; the problems list says what to fix. */
       if (!line) return;
       line.hidden = false;
-      var detail = (e && e.problems) || (e && e.data && e.data.problems) || null;
-      line.textContent = String((e && e.message) || e) +
-        (detail && detail.length
-          ? ' — ' + detail.map(function (p) {
-              return String(p.what || p.message || p.kind || p);
-            }).join('; ')
-          : '');
+      /* THE REASONS ARRIVE UNDER payload.error (owner, 2026-10-03). This read e.problems and
+         e.data.problems, which api() never sets, so every refusal showed its headline and no
+         reason: the owner could not send a Saturday and could not see why. Each reason is now
+         its own line, with what to do about it. */
+      var pe = (e && e.payload && e.payload.error) || {};
+      var detail = (e && e.problems) || (e && e.data && e.data.problems) || pe.problems ||
+        (e && e.payload && e.payload.problems) || null;
+      line.textContent = '';
+      var head = document.createElement('strong');
+      head.textContent = String((e && e.message) || e);
+      line.appendChild(head);
+      (detail || []).forEach(function (p) {
+        var row = document.createElement('div');
+        row.setAttribute('data-preflight-problem', String((p && p.kind) || ''));
+        row.textContent = '\u2022 ' + String((p && (p.what || p.message || p.kind)) || p) +
+          (p && p.action ? ' FIX: ' + p.action : '');
+        line.appendChild(row);
+      });
     });
   }
 
@@ -6280,8 +6291,23 @@
           statusLine.hidden = false;
           statusLine.className = 'errline';
           statusLine.textContent = 'NOT approved: ' + err.message;
+          /* EVERY REASON, EACH WITH ITS FIX (owner, 2026-10-03). The server sends them under
+             payload.error.problems; this showed only the headline, so a refused Saturday could not
+             be fixed from the phone. */
+          var pe = (err && err.payload && err.payload.error) || {};
+          var probs = pe.problems || [];
+          if (pe.omitted_customers && pe.omitted_customers.length && !probs.length) {
+            probs = [{ kind: 'INCOMPLETE_DAY', what: 'Not on any route: ' + pe.omitted_customers.join(', ') + '.',
+              action: 'Save and Replan, or cancel those orders.' }];
+          }
+          probs.forEach(function (p) {
+            var row = document.createElement('div');
+            row.setAttribute('data-approve-problem', String((p && p.kind) || ''));
+            row.textContent = '\u2022 ' + String((p && (p.what || p.message || p.kind)) || p) +
+              (p && p.action ? ' FIX: ' + p.action : '');
+            statusLine.appendChild(row);
+          });
         }
-        loadPlan();
       }).catch(function () {
         if (btn) { btn.disabled = false; btn.textContent = 'APPROVE &\u00a0SEND'; }
         if (statusLine) {
