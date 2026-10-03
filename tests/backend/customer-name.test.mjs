@@ -76,7 +76,9 @@ const NAMES = [
   ['Nico Du Pienaar', 'Mr. Du Pienaar'],
   ['Gil Amellingham', 'Mr. Amellingham'],
   ['Casey Callingham', 'Mr. Callingham'],
-  ['Cassius', null],
+  /* No last name: the first name, never invented into a surname (owner, 2026-10-03, "Miss Nancy"). */
+  ['Cassius', 'Cassius'],
+  ['J.', null],
   ['', null],
   ['   ', null],
   [null, null],
@@ -99,7 +101,7 @@ const NAMES = [
   ['Mrs. Ann Webb', 'Mrs. Webb'],
   ['Lyle and Mary Smith', 'Mr. Smith'],
   ['Mark Webb 2', 'Mr. Webb'],
-  ['Cassius 2', null],
+  ['Cassius 2', 'Cassius'],
   /* A title typed into the name with only the surname after it: the one word IS the surname, and
      a typed Mrs./Dr. is kept like a recorded one. */
   ['Mr. Smith', 'Mr. Smith'],
@@ -133,7 +135,9 @@ for (const [name, want] of NAMES) {
 eq('a recorded title outranks the default', customerSalutation('Ann Webb', { title: 'Mrs' }).salutation, 'Mrs. Webb');
 eq('  Dr. too', customerSalutation('Ann Webb', { title: 'dr.' }).salutation, 'Dr. Webb');
 eq('  a title field with junk in it is ignored, not echoed', customerSalutation('Ann Webb', { title: 'Sir Lord' }).salutation, 'Mr. Webb');
-eq('  and a title never invents a last name', customerSalutation('Cassius', { title: 'Mr.' }).salutation, null);
+eq('  and a title never invents a last name: Mr. + the first name', customerSalutation('Cassius', { title: 'Mr.' }).salutation, 'Mr. Cassius');
+eq('  Ms./Mrs./Miss with no last name reads Miss + the first name', customerSalutation('Nancy', { title: 'Ms.' }).salutation, 'Miss Nancy');
+eq('  and says it is a first name only', customerSalutation('Nancy', { title: 'Mrs.' }).firstNameOnly, true);
 eq('a recorded title outranks a typed one', customerSalutation('Mr. Johnson', { title: 'Mrs.' }).salutation, 'Mrs. Johnson');
 eq('a typed Dr. is kept when nothing is recorded', customerSalutation('Dr. Lee', { title: '' }).salutation, 'Dr. Lee');
 
@@ -144,7 +148,10 @@ vm.createContext(ctx);
 vm.runInContext(readFileSync(join(ROOT, 'sop-data.js'), 'utf8'), ctx, { filename: 'sop-data.js' });
 const HSF = ctx.HSF;
 ok('sop-data.js exports customerSalutation', typeof HSF.customerSalutation === 'function');
+/* The Driver copy keeps the old first-name rule until the next Driver release (no Driver release on a
+   delivery day, 2026-10-03; HSF_SATURDAY_1003_DEFECTS.md). Every name WITH a last name must agree. */
 for (const [name] of NAMES) {
+  if (customerSalutation(name).firstNameOnly) continue;
   eq('  browser ' + JSON.stringify(name), HSF.customerSalutation(name, '').salutation, customerSalutation(name).salutation);
 }
 eq('  browser keeps a recorded title', HSF.customerSalutation('Ann Webb', 'Mrs.').salutation, 'Mrs. Webb');
@@ -164,23 +171,23 @@ function checkText(label, text, want = 'Mr. Du Pienaar') {
 console.log('\n== 3. every customer template, for "Nico Du Pienaar" and for "Cassius" ==');
 const NICO = 'Nico Du Pienaar';
 const order = { id: 'o1', customer_name: NICO };
-const cassius = { id: 'o2', customer_name: 'Cassius' };
+const cassius = { id: 'o2', customer_name: 'J.' };
 const route = { driverFirstName: 'Lowell', when: 'tomorrow', rangeStart: 480, rangeEnd: 840, actor: 'BRAY' };
 
 checkText('day-before', dayBeforeRouteText({ customerName: NICO, ...route }));
-eq('day-before, no last name: no draft', dayBeforeRouteText({ customerName: 'Cassius', ...route }), null);
+eq('day-before, no last name: no draft', dayBeforeRouteText({ customerName: 'J.', ...route }), null);
 checkText('day-before update', dayBeforeUpdateText({ customerName: NICO, ...route }));
-eq('day-before update, no last name: no draft', dayBeforeUpdateText({ customerName: 'Cassius', ...route }), null);
+eq('day-before update, no last name: no draft', dayBeforeUpdateText({ customerName: 'J.', ...route }), null);
 
 const late = customerUpdateDraft({ customerName: NICO, forecastArrivalMin: 800, minutesOver: 30, actor: 'OPERATOR' });
 checkText('running late', late.text);
-const lateCassius = customerUpdateDraft({ customerName: 'Cassius', forecastArrivalMin: 800, minutesOver: 30, actor: 'OPERATOR' });
+const lateCassius = customerUpdateDraft({ customerName: 'J.', forecastArrivalMin: 800, minutesOver: 30, actor: 'OPERATOR' });
 eq('running late, no last name: no draft', lateCassius.text, null);
 eq('  and the reason is LAST_NAME_NEEDED', lateCassius.reason, 'LAST_NAME_NEEDED');
 eq('  in the Operator\'s words', lateCassius.blocked_reason, 'CUSTOMER LAST NAME NEEDED');
 
 checkText('day-after check-in', dayAfterText({ customerName: NICO, driverFirstName: 'Lowell' }));
-eq('day-after check-in, no last name: no draft', dayAfterText({ customerName: 'Cassius', driverFirstName: 'Lowell' }), null);
+eq('day-after check-in, no last name: no draft', dayAfterText({ customerName: 'J.', driverFirstName: 'Lowell' }), null);
 checkText('follow-up queue text', queueFollowUpText({ order, deliveredByName: 'Lowell Reed', actor: 'BRAY' }));
 eq('follow-up queue text, no last name: no draft', queueFollowUpText({ order: cassius, actor: 'BRAY' }), null);
 
@@ -196,9 +203,9 @@ checkText('review ask (order sheet)', reviewRequestText({ order, senderName: 'Br
 eq('review ask, no last name: no draft', reviewRequestText({ order: cassius, senderName: 'Bray' }), null);
 
 checkText('reviewer thank-you', thankYouText(NICO, 'BRAY'));
-eq('reviewer thank-you, no last name: no draft', thankYouText('Cassius', 'BRAY'), null);
+eq('reviewer thank-you, no last name: no draft', thankYouText('J.', 'BRAY'), null);
 checkText('service recovery', serviceFollowUpText(NICO, 'BRAY'));
-eq('service recovery, no last name: no draft', serviceFollowUpText('Cassius', 'BRAY'), null);
+eq('service recovery, no last name: no draft', serviceFollowUpText('J.', 'BRAY'), null);
 checkText('old comms day-before', dayBeforeText(order));
 eq('old comms day-before, no last name: no draft', dayBeforeText(cassius), null);
 

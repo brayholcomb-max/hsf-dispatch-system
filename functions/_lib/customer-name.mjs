@@ -106,7 +106,8 @@ export function customerSalutation(fullName, { title = null } = {}) {
       words.shift();
       surnameOnly = true;
     }
-    if (words.length > 1 && bare(words[0]) === 'the') words.shift();
+    let hadThe = false;
+    if (words.length > 1 && bare(words[0]) === 'the') { words.shift(); hadThe = true; }
     /* Suffixes, household words, and trailing tokens with no letters at all ("Mark Webb 2", a
        pasted order number), are not part of the surname. */
     while (words.length) {
@@ -117,7 +118,23 @@ export function customerSalutation(fullName, { title = null } = {}) {
     }
     /* One word is a first name or a nickname, never a surname HSF may use, unless a title or a
        household word said it is the surname. */
-    if (!words.length || (words.length < 2 && !surnameOnly)) return needed;
+    if (!words.length) return needed;
+    /* NO LAST NAME, A FIRST NAME (owner rule 2026-10-03, "Miss Nancy"). HSF often does not know a
+       surname, and refusing to draft left those customers with no text at all. The first name is
+       used with the title a person recorded: Mrs./Ms./Miss read "Miss Nancy", Mr. "Mr. Cassius",
+       Dr. "Dr. Lee". With no title recorded it is the first name alone: HSF cannot tell Miss from
+       Mr., and "Mr. Nancy" would be the worse mistake. */
+    if (words.length < 2 && !surnameOnly) {
+      /* "Family", "The Smiths": a household, not a first name. */
+      if (hadThe || HOUSEHOLD.has(bare(words[0]))) return needed;
+      const first = /^[A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019\-]+$/.test(words[0].replace(/\./g, ''))
+        ? words[0].replace(/\./g, '') : null;
+      if (!first) return needed;
+      const nm = (first === first.toLowerCase() || first === first.toUpperCase()) ? titleCase(first) : first;
+      const ft = recorded ? (['Mrs.', 'Ms.', 'Miss'].includes(recorded) ? 'Miss' : recorded) : null;
+      return { ok: true, salutation: ft ? ft + ' ' + nm : nm, title: ft, lastName: null, firstNameOnly: true,
+        reason: null, words: null };
+    }
     let start = words.length - 1;
     /* After a title the first word may itself be a particle: "Mr. Du Pienaar" is not Mr. Pienaar. */
     const floor = surnameOnly ? 0 : 1;
