@@ -323,7 +323,12 @@ try {
                text: document.body.innerText || '' };
     })()`);
     eq('still not available', fin.disabled, true);
-    ok('  and it names what is missing', /closeout checklist/i.test(fin.text), fin.text.slice(0, 400));
+    /* DP1: one closeout state, the return list, named item by item on the FINISH card itself. */
+    ok('  and it names what is missing, each with its answer', /still to hand over/i.test(fin.text) &&
+       /TAP WHEN HANDED OVER: HSF shirt returned/.test(fin.text), fin.text.slice(0, 600));
+    ok('  with no second, phone-only closeout list anywhere on the screen',
+       !/Closeout checklist/.test(fin.text) &&
+       (await chrome.eval(`document.querySelectorAll('[data-act="toggle-end"]').length`)) === 0);
     ok('the RETURN CONFIRMED state was photographed',
        !!(await chrome.screenshot('finish-day-2-return-confirmed')));
   }
@@ -333,12 +338,13 @@ try {
      ================================================================ */
   console.log('\n== the day closes at a barn with no signal ==');
   {
-    /* Tick the checklist the way a driver does. */
-    await chrome.eval(`(function(){
-      var sh = HSFApp.getShift();
-      window.HSF.END_CHECKLIST.forEach(function(i){ sh.endChecklist[i.id] = true; });
-      HSFApp.saveShift(); HSFApp.render(); return 1;
-    })()`);
+    /* Answer the return list the way a driver does: one tap per item, on the FINISH card (DP1). */
+    for (let i = 0; i < 12; i++) {
+      const r = await chrome.eval(`(function(){
+        var b = document.querySelector('[data-act="rdy-return"]'); if (!b) return 'none'; b.click(); return 'tap'; })()`);
+      if (r === 'none') break;
+      await wait(500);
+    }
     await wait(600);
 
     /* THE BARN HAS NO SIGNAL. This is the ordinary case, not the edge case.
@@ -356,7 +362,7 @@ try {
     await chrome.eval(`(function(){
       var b = document.querySelector('[data-act="finish-day"]');
       if (!b) return 'missing';
-      b.removeAttribute('disabled'); b.disabled = false;   // it should already be enabled
+      if (b.disabled) return 'disabled';   // DP1: answering the return list must have enabled it
       b.click(); return 'clicked';
     })()`);
     await wait(1500);

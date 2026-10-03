@@ -18,6 +18,7 @@
 import { handler, ok, badRequest, readJson } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { importRawOrder } from '../../_lib/orders.mjs';
+import { quoteNewOrder } from '../../_lib/distance-on-arrival.mjs';
 import { centsFromDollarString } from '../../_lib/db.mjs';
 
 /* Header aliases seen in the two real sheets. Matching is case/punctuation
@@ -173,6 +174,14 @@ export const onRequestPost = handler(async (context) => {
       payload.amount_override_reason = 'Submitted website total';
     }
     const res = await importRawOrder(db, payload, { type: 'OPERATOR', id: actor.identity });
+    /* FILL MY SPACE (0082): the website's "Fill the space shown on arrival" wording, pasted here,
+       marks a NEW custom order exactly as the automatic bridge does. A replay never re-marks. */
+    if (res.decision === 'NEW' && res.order_id && payload.package === 'CUSTOM' &&
+        /\bfill\s+(?:the|my)\s+space\b/i.test(String(r.package || ''))) {
+      await db.prepare(`UPDATE orders SET fill_mode = 'FILL_SPACE' WHERE id = ?`).bind(res.order_id).run();
+    }
+    /* A NEW order is measured for distance now, not whenever somebody next opens it (S11). */
+    if (res.decision === 'NEW') await quoteNewOrder(context.env, db, res.order_id, context.request);
     results.push({ ok: true, customer_name: payload.customer_name, ...res });
   }
 

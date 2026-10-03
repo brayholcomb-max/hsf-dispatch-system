@@ -15,16 +15,31 @@
    Anything the engine needs that HSF cannot yet observe (real travel times) is
    supplied explicitly and LABELLED as an estimate, never presented as fact. */
 
-import { capacityOf } from '../trucks.mjs';
+import { planningCapacityOf } from '../trucks.mjs';
+import { effectiveWindow } from '../effective-window.mjs';
 import { PHYSICAL_PACKAGE_JE } from '../capacity-model.mjs';
 import { piecesFor, physicalWords } from '../physical-load.mjs';
 import { commitmentInterval } from '../commitments.mjs';
-import { itemsSummary } from '../order-items.mjs';
+import { itemsSummary, isFillMySpace } from '../order-items.mjs';
 import { deferPenalty, OBJECTIVE } from '../priority.mjs';
-import { solve } from './vendor/optimizer/solve.ts';
+import { solve, repairFinalLoads } from './vendor/optimizer/solve.ts';
 import { evaluate } from './vendor/optimizer/evaluate.ts';
-import { weightsFromAssumptions } from './vendor/optimizer/model.ts';
+import { weightsFromAssumptions, cloneSolution, pruneEmptyLoads } from './vendor/optimizer/model.ts';
 import { deriveBarnEvents } from './vendor/optimizer/count.ts';
+
+/* THE DAY HSF ASSUMES WHEN A CONFIRMED DRIVER GAVE NO HOURS (named in LC1, 2026-09-23).
+ *
+ * A route needs a bound at both ends, so a driver who said YES and named no times has to be
+ * planned inside something; refusing to plan somebody who agreed to work would be worse than
+ * assuming an ordinary day. These were two bare numbers inline, which made the assumption
+ * invisible — nothing could tell the one person who could correct it that HSF was holding him to
+ * hours he never gave. Named here so the Driver app can say so in his own words, and so the two
+ * places can never drift apart.
+ *
+ * THIS IS NOT THE 7 PM BARN RULE. That is `dayLatestReturnMin` below, it is a business ceiling,
+ * and it is hard for everybody. This is only the stand-in for a missing answer. */
+export const ASSUMED_DRIVER_START_MIN = 8 * 60;
+export const ASSUMED_DRIVER_END_MIN = 17 * 60;
 
 /* ---------------------------------------------------------------------------
    Assumptions. The engine's Assumptions type is large; these are the fields the
@@ -64,6 +79,33 @@ export function defaultAssumptions(overrides = {}) {
     dayEarliestStartMin: 8 * 60,
     dayLatestReturnMin: 19 * 60,
     fairnessSpreadToleranceHours: 1.5,
+    /* A DECISION THAT WAS RECORDED IN A FILE THAT DOES NOT RUN (found in LC1, 2026-09-23).
+     *
+     * READ THIS BEFORE CHANGING THE NUMBER BELOW.
+     *
+     * The owner settled this in 5.0H.48B, Part 13, and the decision was written down at length:
+     * the twenty-line comment in vendor/domain/assumptions.ts explains that HSF does not split a
+     * Saturday across more teenagers so everybody gets a shift, and sets the penalty to 0.
+     *
+     * That file is imported with `import type` only. Nothing reads its values, so the decision has
+     * never taken effect. Every live plan is built from THIS object, which still charges $9 an
+     * hour against any day where one driver's hours differ from another's by more than ninety
+     * minutes — so HSF has been paying to even out shifts on days it decided not to care about
+     * evening out.
+     *
+     * WHY IT IS STILL 9. Setting it to 0 is one character and it is very probably right. It is
+     * also a change to the shape of every plan the business makes, and it showed that immediately:
+     * `browser/operator-repair` went 35/0 to 26/1, because its fixture's two-driver repaired day
+     * was being produced by this penalty rather than by the work. The product was correct in both
+     * runs — a repair now consolidates onto one driver, nothing goes unserved — but the suite's
+     * precondition ("a second driver is on the repaired day", which it needs in order to withdraw
+     * one) no longer holds, and two attempts to re-establish it from the work rather than from the
+     * objective did not hold either.
+     *
+     * So it does not ride along inside a pass about driver availability. It needs its own slice,
+     * with that fixture rebuilt so the scenario stands on the work. `tests/backend/
+     * logistics-objective.test.mjs` pins this discrepancy so it cannot be forgotten, and flipping
+     * that test is the first step of the slice that fixes it. */
     fairnessPenaltyPerHour: 9,
     preferenceValuePerHour: { STRONGLY_PREFERRED: -4, PREFERRED: -2, NORMAL: 0, USE_LESS: 5 },
     softWindowPenaltyPerMinute: 0.05,
@@ -309,7 +351,7 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
                                 assumptions, matrix, judgements, objective,
                                 reloadPoints, reloadPins, seed, firstPins,
                                 driverPins, sequencePins,
-                                separations, loadCaps }) {
+                                separations, loadCaps, ownerOutBy = null }) {
   const a = assumptions || defaultAssumptions();
 
   /* WHAT IT COSTS TO LEAVE EACH CUSTOMER OUT (5.0H.45).
@@ -388,7 +430,7 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
          driver's phone cannot describe the same delivery differently. An order
          with no item rows is legacy data and falls back to its package name. */
       packageLabel: (Array.isArray(o.items) && o.items.length
-        ? itemsSummary(o.items)
+        ? itemsSummary(o.items, { fillMySpace: isFillMySpace(o, o.items) })
         : pkg[0] + pkg.slice(1).toLowerCase()) + (svc === 'DUMPED' ? ' (dumped)' : ''),
       /* THE PHYSICAL TRUTH, BESIDE THE ENGINE'S (5.0H.80). Junior-equivalents
          are what the pagett needs; pieces of wood are what the person loading
@@ -396,7 +438,7 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
       pieces: piecesFor(o, standards),
       physicalLabel: physicalWords(o, standards,
         (Array.isArray(o.items) && o.items.length
-          ? itemsSummary(o.items)
+          ? itemsSummary(o.items, { fillMySpace: isFillMySpace(o, o.items) })
           : pkg[0] + pkg.slice(1).toLowerCase()) + (svc === 'DUMPED' ? ' (dumped)' : ''))
     };
   });
@@ -443,24 +485,32 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
   const optDrivers = drivers.map((d) => {
     const av = availByDriver.get(d.id);
     const truck = truckByDriver.get(d.id);
-    const capacity = capacityOf(truck);
+    /* APPROVAL'S ANSWER, NOT A PLANNER-ONLY ONE (Stage K0 port, OS1): a truck approval would
+       refuse is not planned, so a day cannot be planned and then refused at SEND. */
+    const capacity = planningCapacityOf(truck);
     if (capacity === null) return null;
+    const win = effectiveWindow(av || null);
     return {
       driverId: d.id,
       truckId: truck.id,
       capacityJuniors: capacity,
-      availableStart: hhmmToMinutes(av && av.requested_start, 8 * 60),
-      availableEnd: hhmmToMinutes(av && av.estimated_end, 17 * 60),
-      /* Only a stated commitment is a deadline. The column is called
-         `estimated_end` for a reason and is treated as one. */
-      availableEndIsHard: !!(av && (av.end_is_hard === 1 || av.end_is_hard === true)),
+      /* THE ONE READER OF A DRIVER'S HOURS (ST1). An exact bound a person gave (the "must be done by"
+         tick, or an end he or Bray entered) binds with no grace; an ACCEPTED route-derived offer binds
+         with ACCEPTED_OFFER_TOLERANCE_MIN; an estimate — including HSF's own round template — is
+         costed, never refused. No hours at all: the assumed ordinary day, soft. See effective-window.mjs. */
+      availableStart: win.start_min !== null ? win.start_min : ASSUMED_DRIVER_START_MIN,
+      availableEnd: win.end_min !== null ? win.end_min : ASSUMED_DRIVER_END_MIN,
+      availableEndIsHard: win.end_is_hard,
       maxPaidMinutes: null,
       /* Must be one of the engine's preference values; NORMAL is neutral. */
       preference: 'NORMAL',
       returnToBarnRequired: true,
       driverName: d.display_name,
       truckName: truck.name,
-      capacityEvidence: String(truck.capacity_evidence || 'UNKNOWN').toUpperCase()
+      capacityEvidence: String(truck.capacity_evidence || 'UNKNOWN').toUpperCase(),
+      /* THE OWNER SELECTED HIM (SAT-CREW). Marked on his availability row by crew-intent.mjs, so every
+         caller that plans from loadInputs() carries the owner's crew without knowing about it. */
+      ownerRequired: !!(av && Number(av.owner_required))
     };
   }).filter(Boolean);
 
@@ -587,9 +637,116 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
       (x) => x && x.orderIdA && x.orderIdB &&
         stops.some((st) => st.orderId === x.orderIdA) &&
         stops.some((st) => st.orderId === x.orderIdB)),
-    assumptions: a,
-    weights: weightsFromAssumptions(a)
+    /* A DRIVER WHO SAID "7:00" STARTS AT 7:00 (S10, 2026-09-18). The engine floors every barn arrival at
+       dayEarliestStartMin (8:00), so a recorded earlier start was silently ignored and an 8:00–9:13 customer
+       could not be reached by anyone. The floor now follows the earliest start a driver actually gave; a driver
+       who gave none still starts no earlier than 8:00, because their availableStart is 8:00. */
+    assumptions: { ...a, dayEarliestStartMin: Math.min(a.dayEarliestStartMin,
+      ...optDrivers.map((d) => d.availableStart).filter((m) => Number.isFinite(m))) },
+    weights: weightsFromAssumptions(a),
+    /* OWNER OUT BY (SAT-CREW). Priced only while HSF is looking for a plan that serves everyone; on a
+       short day (SHORTFALL) who is served comes first and the deadline is reported, never traded for a
+       customer. */
+    ownerOutByMin: ownerOutBy ? hhmmToMinutes(ownerOutBy, null) : null,
+    ownerOutPenalize: !!(ownerOutBy && hhmmToMinutes(ownerOutBy, null) !== null && objectiveMode === OBJECTIVE.SERVE_ALL)
   };
+}
+
+/* A SELECTED DRIVER GETS WORK, OR A NAMED REASON (SAT-CREW, 2026-09-29).
+ *
+ * The search already prices a selected driver left home (evaluate.ts OWNER_IDLE_PENALTY). This is the
+ * belt to that brace, run once on the solver's answer: for each selected driver still without work, every
+ * delivery that can move (not pinned elsewhere, not on a wholesale-locked load, not the only delivery of
+ * another selected driver) is tried as his own load, and the cheapest one that keeps every promise, truck
+ * and hour is applied. If none does, he stays home and the reason is the one the attempts ran into —
+ * never a silent collapse to the smaller crew. */
+const IDLE_REASON_WORDS = {
+  NO_DELIVERIES_LEFT: 'there are fewer deliveries than selected drivers',
+  PINNED_ELSEWHERE: 'every delivery is pinned to another driver',
+  TRUCK_TOO_SMALL: 'his truck is smaller than every delivery',
+  CUSTOMER_WINDOW: 'every delivery he could take would miss a customer’s promised time',
+  DRIVER_AVAILABILITY: 'every delivery he could take runs past his hours or another driver’s',
+  TRUCK_CAPACITY: 'every delivery he could take overloads a truck',
+  BARN_LOADING: 'every delivery he could take breaks a loading point’s limits',
+  NOT_FEASIBLE: 'no delivery he could take keeps every promise'
+};
+const VIOLATION_REASON = { HARD_WINDOW: 'CUSTOMER_WINDOW', DRIVER_END: 'DRIVER_AVAILABILITY', MAX_HOURS: 'DRIVER_AVAILABILITY',
+  CAPACITY: 'TRUCK_CAPACITY', COUNT_TARGET: 'TRUCK_CAPACITY', STAGING_SUPPLY: 'BARN_LOADING', STAGING_DRIVER: 'BARN_LOADING',
+  SUPPLIER_MISUSE: 'BARN_LOADING' };
+export function ensureOwnerCrew(solution, input) {
+  const idle = [], moved = [];
+  let sol = solution;
+  const hasWork = (s, d) => (s.driverLoads[d] || []).some((l) => l.stops.length > 0);
+  const required = input.drivers.map((dr, d) => (dr.ownerRequired ? d : -1)).filter((d) => d >= 0);
+  for (const d of required) {
+    if (hasWork(sol, d)) continue;
+    const driver = input.drivers[d];
+    const home = input.homeBaseId;
+    let best = null, bestScore = Infinity, attempts = 0, pinned = 0, tooBig = 0, lastSelected = 0;
+    const kinds = new Map(); let sample = null;
+    const tryMove = (build) => {
+      const trial = build();
+      if (!trial) return;
+      repairFinalLoads(trial, input);
+      pruneEmptyLoads(trial);
+      const e = evaluate(trial, input, false);
+      attempts++;
+      if (e.feasible) {
+        if (e.score < bestScore) { bestScore = e.score; best = trial; }
+      } else {
+        for (const v of e.violations || []) {
+          const k = VIOLATION_REASON[v.kind] || 'NOT_FEASIBLE';
+          kinds.set(k, (kinds.get(k) || 0) + 1);
+          if (!sample) sample = v.detail || null;
+        }
+      }
+    };
+    input.drivers.forEach((_, d2) => {
+      if (d2 === d) return;
+      const loads = sol.driverLoads[d2] || [];
+      const stopsOf = loads.reduce((n, l) => n + l.stops.length, 0);
+      loads.forEach((load, li) => {
+        load.stops.forEach((stopIndex, pos) => {
+          if (load.locked || load.lockedStops.includes(stopIndex)) { pinned++; return; }
+          if (input.stops[stopIndex].juniorEquivalent > driver.capacityJuniors + 1e-9) { tooBig++; return; }
+          /* Taking another selected driver's only delivery just moves the empty seat. */
+          if (input.drivers[d2].ownerRequired && stopsOf <= 1) { lastSelected++; return; }
+          tryMove(() => {
+            const t = cloneSolution(sol);
+            t.driverLoads[d2][li].stops.splice(pos, 1);
+            t.driverLoads[d].push({ loadPointId: home, stops: [stopIndex], lockedStops: [], locked: false });
+            return t;
+          });
+        });
+      });
+    });
+    for (const stopIndex of sol.unassigned || []) {
+      if (input.stops[stopIndex].juniorEquivalent > driver.capacityJuniors + 1e-9) { tooBig++; continue; }
+      tryMove(() => {
+        const t = cloneSolution(sol);
+        t.unassigned = t.unassigned.filter((x) => x !== stopIndex);
+        t.driverLoads[d].push({ loadPointId: home, stops: [stopIndex], lockedStops: [], locked: false });
+        return t;
+      });
+    }
+    if (best) {
+      const got = (best.driverLoads[d] || []).flatMap((l) => l.stops).map((i) => input.stops[i].orderId);
+      moved.push({ driver_id: driver.driverId, order_ids: got });
+      sol = best;
+      continue;
+    }
+    let reason;
+    if (!attempts && lastSelected && !pinned && !tooBig) reason = 'NO_DELIVERIES_LEFT';
+    else if (!attempts && pinned && !tooBig) reason = 'PINNED_ELSEWHERE';
+    else if (!attempts && tooBig) reason = 'TRUCK_TOO_SMALL';
+    else if (!attempts) reason = 'NO_DELIVERIES_LEFT';
+    else reason = [...kinds.entries()].sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1))[0]?.[0] || 'NOT_FEASIBLE';
+    idle.push({ driver_id: driver.driverId, driver_name: driver.driverName, reason,
+      says: String(driver.driverName || 'This driver') + ' has no work: ' + IDLE_REASON_WORDS[reason] +
+        (sample && attempts ? ' (' + String(sample).replace(/[.\s]+$/, '') + ')' : '') + '.',
+      tried: attempts });
+  }
+  return { solution: sol, idle, moved, changed: sol !== solution };
 }
 
 function windowMinutes(w) {
@@ -623,8 +780,12 @@ export function recommendPlan(input, opts = {}) {
     restarts: opts.restarts,
     maxPasses: opts.maxPasses
   });
-  const solution = result.solution;
-  const evaluation = result.evaluation || evaluate(solution, input, true);
+  let solution = result.solution;
+  let evaluation = result.evaluation || evaluate(solution, input, true);
+  /* SAT-CREW: a driver the owner selected is used when any feasible plan can use him, or named. */
+  const crew = input.drivers.some((d) => d.ownerRequired)
+    ? ensureOwnerCrew(solution, input) : { solution, idle: [], moved: [], changed: false };
+  if (crew.changed) { solution = crew.solution; evaluation = evaluate(solution, input, true); }
 
   /* Solution.driverLoads[driverIndex] is an ordered list of loads; each load's
      `stops` are INDICES into input.stops. Translate both back to HSF ids. */
@@ -909,6 +1070,24 @@ export function recommendPlan(input, opts = {}) {
       drivers_used: assignments.length,
       violations: (evaluation && Array.isArray(evaluation.violations)) ? evaluation.violations.length : 0,
       feasible: !!(evaluation && evaluation.feasible !== false) && unassigned.length === 0
+    },
+    /* THE OWNER'S CREW AND THE OWNER'S BARN (SAT-CREW). Always present, so any plan can be compared:
+       when the last load or reload finishes loading (the owner's barn work ends), which loads end after
+       his deadline, who he selected, and any selected driver left home with the reason. */
+    owner: {
+      out_min: Number.isFinite(evaluation && evaluation.ownerOutMin) ? Math.round(evaluation.ownerOutMin) : null,
+      out_at: Number.isFinite(evaluation && evaluation.ownerOutMin) ? clockFromMinutes(evaluation.ownerOutMin) : null,
+      out_by_min: Number.isFinite(input.ownerOutByMin) ? input.ownerOutByMin : null,
+      out_by_priced: !!input.ownerOutPenalize,
+      late_loads: ((evaluation && evaluation.ownerLateLoads) || []).map((l) => {
+        const dr = input.drivers[l.driverIndex] || {};
+        return { driver_id: dr.driverId || null, driver_name: dr.driverName || null, load_index: l.loadIndex,
+          is_reload: l.loadIndex > 1, loading_starts: clockFromMinutes(l.loadStart), loading_ends: clockFromMinutes(l.loadEnd),
+          loading_ends_min: Math.round(l.loadEnd), minutes_late: Math.round(l.minutesLate) };
+      }),
+      required: input.drivers.filter((d) => d.ownerRequired).map((d) => d.driverId),
+      idle: crew.idle,
+      moved_for_crew: crew.moved
     },
     violations: (evaluation && Array.isArray(evaluation.violations))
       ? evaluation.violations.slice(0, 10).map((v) => ({

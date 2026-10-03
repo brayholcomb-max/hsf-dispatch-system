@@ -42,7 +42,25 @@ import { dirname, join, basename } from 'node:path';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const PORT = Number(process.env.HSF_TEST_PORT || 8788);
-const WRANGLER = 'wrangler@4.121.0';
+/* THE DEV SERVER'S WRANGLER, AND ONLY THE DEV SERVER'S (RI1-FINAL, 2026-09-24).
+ *
+ * CI's dev server kept exiting mid-suite with an empty "✘ [ERROR]"; wrangler's own debug log says
+ * "Error inside ProxyWorker … Network connection lost." — cloudflare/workers-sdk#14641, a race in
+ * the local proxy's 5-second keep-alive that is still open upstream. It lives entirely in
+ * `wrangler pages dev`; production never runs that proxy.
+ *
+ * MEASURED, NOT HOPED (CI run 36050043742, 8 suites x 3 on a fresh database per repetition):
+ * 4.121.0 lost the server in operator-capacity 3 times out of 3 and every suite after it went
+ * unrun; 4.138.0 had 0 ProxyWorker errors in 49 wrangler logs, operator-capacity 89/0 and
+ * operator-repair 35/0 every time. So the TEST dev server runs 4.138.0.
+ *
+ * This is the test server only. deploy-to-cloudflare.sh and the gate's `pages functions build`
+ * check pin their own wrangler, so what ships is built exactly as before. HSF_TEST_WRANGLER
+ * overrides it for an experiment; only an exact x.y.z is accepted: this string reaches a command
+ * line. */
+const TEST_WRANGLER = /^\d+\.\d+\.\d+$/.test(process.env.HSF_TEST_WRANGLER || '')
+  ? process.env.HSF_TEST_WRANGLER : '4.138.0';
+const WRANGLER = 'wrangler@' + TEST_WRANGLER;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -207,6 +225,8 @@ export async function ensureServer(state = { child: null, adopted: false, restar
    * photographed. Expected counts are part of scenario truth, and they can only
    * be asserted against a database that starts empty. */
   const args = ['--yes', WRANGLER, 'pages', 'dev', '--port', String(port)];
+  /* A second server on another port must not fight the first for the inspector port. */
+  if (port !== 8788) args.push('--inspector-port', String(port + 1000));
   if (opts.persistTo) args.push('--persist-to', opts.persistTo);
   /* PER-PROCESS BINDINGS, so a credential can be handed to ONE server without
      landing in .dev.vars where every suite would inherit it. The visual matrix

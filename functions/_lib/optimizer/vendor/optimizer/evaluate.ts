@@ -46,6 +46,14 @@ export interface Evaluation {
   softWindowPenalty: number;
   shortShiftPenalty: number;
   unassignedPenalty: number;
+  /** SAT-CREW: owner-selected drivers left with no work, priced (0 when none were selected). */
+  ownerIdlePenalty: number;
+  /** SAT-CREW: loads finishing after OWNER OUT BY, priced (0 unless ownerOutPenalize). */
+  ownerOutPenalty: number;
+  /** SAT-CREW: when the last load or reload of the day finishes loading (the owner's barn work ends). */
+  ownerOutMin: number | null;
+  /** SAT-CREW: every load that finishes loading after ownerOutByMin. */
+  ownerLateLoads: Array<{ driverIndex: number; loadIndex: number; loadStart: number; loadEnd: number; minutesLate: number }>;
   workloadSpreadHours: number;
   /** Arrival policy the scheduler chose, and what staggering was worth. */
   staggered: boolean;
@@ -57,6 +65,47 @@ export interface Evaluation {
 }
 
 export const INFEASIBLE_SCORE = Number.POSITIVE_INFINITY;
+
+/* THE OWNER'S CREW AND THE OWNER'S BARN (SAT-CREW, 2026-09-29).
+ *
+ * The cheapest plan treats the fewest drivers it needs as the most it will use, so a third driver who
+ * said YES got no work and silently disappeared. When the owner SELECTS a committed driver, leaving him
+ * home is priced at OWNER_IDLE_PENALTY — far above what one more short shift costs (≈$35 of labour plus
+ * at most $42 of short-shift penalty) and deliberately BELOW the $400 serve-everyone floor, so no customer
+ * is ever dropped to give a selected driver work. A driver no feasible plan can use stays home and the
+ * adapter names why.
+ *
+ * OWNER OUT BY: every load finishing after the owner's deadline is priced — a flat step plus a minute
+ * rate, capped at OWNER_OUT_LOAD_CAP per load, so it is the first thing the search trades cost for and
+ * still always below a customer (400). Hard limits (promises, trucks, driver hours) are violations and
+ * are never traded for it. */
+export const OWNER_IDLE_PENALTY = 350;
+export const OWNER_OUT_LOAD_STEP = 150;
+export const OWNER_OUT_PER_MINUTE = 1;
+export const OWNER_OUT_LOAD_CAP = 300;
+
+/** When the owner's barn work ends, and which loads end after his deadline. Pure over a schedule. */
+export function ownerOut(schedules: DriverSchedule[], deadline: number | null | undefined) {
+  let last: number | null = null;
+  const late: Evaluation["ownerLateLoads"] = [];
+  for (const sch of schedules) {
+    sch.loads.forEach((l, i) => {
+      /* THE OWNER LOADS THE MORNING, NOT THE RELOADS (owner, 2026-10-03). A reload follows a
+         driver's first deliveries, so it can never finish before an owner who leaves mid-morning;
+         counting it made OWNER OUT BY unreachable on any day with a reload. The rule the owner set:
+         no reload after he leaves depends on him; the driver reloads from the staged piles. */
+      if (i > 0) return;
+      const end = Number.isFinite(l.depart) ? l.depart : l.loadStart + l.loadElapsedMinutes;
+      if (!Number.isFinite(end)) return;
+      if (last === null || end > last) last = end;
+      if (deadline !== null && deadline !== undefined && Number.isFinite(deadline) && end > deadline + 1e-9) {
+        late.push({ driverIndex: sch.driverIndex, loadIndex: i + 1, loadStart: l.loadStart, loadEnd: end,
+          minutesLate: end - deadline });
+      }
+    });
+  }
+  return { last, late };
+}
 
 export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluation {
   const a = input.assumptions;
@@ -127,13 +176,26 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
       ? w.unassignedOrderPenalty : own);
   }, 0);
 
+  let ownerIdlePenalty = 0;
+  input.drivers.forEach((dr, d) => {
+    if (!dr.ownerRequired) return;
+    const has = (sol.driverLoads[d] || []).some((l) => l.stops.length > 0);
+    if (!has) ownerIdlePenalty += OWNER_IDLE_PENALTY;
+  });
+  const out = ownerOut(day.drivers, input.ownerOutByMin);
+  const ownerOutPenalty = input.ownerOutPenalize
+    ? out.late.reduce((n, l) => n + Math.min(OWNER_OUT_LOAD_CAP, OWNER_OUT_LOAD_STEP + OWNER_OUT_PER_MINUTE * l.minutesLate), 0)
+    : 0;
+
   const score =
     labor +
     fairnessPenalty +
     preferenceAdjustment +
     softWindowPenalty +
     shortShiftPenalty +
-    unassignedPenalty;
+    unassignedPenalty +
+    ownerIdlePenalty +
+    ownerOutPenalty;
 
   return {
     feasible: day.feasible,
@@ -156,6 +218,10 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
     softWindowPenalty,
     shortShiftPenalty,
     unassignedPenalty,
+    ownerIdlePenalty,
+    ownerOutPenalty,
+    ownerOutMin: out.last,
+    ownerLateLoads: out.late,
     workloadSpreadHours: spread,
     staggered: day.staggered,
     loadingStrategy: day.loadingStrategy,

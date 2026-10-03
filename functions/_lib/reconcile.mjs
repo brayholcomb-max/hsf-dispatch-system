@@ -48,42 +48,69 @@ const PROD_ORDER = `(o.data_mode IS NULL OR o.data_mode = 'PRODUCTION') AND o.pr
 /* What authoritative evidence says, without writing anything. */
 export async function findContradictions(db, { today }) {
   const out = [];
+  /* The five questions are independent and start together (OCP1): one round trip, not five. Findings
+     keep their order. */
+  const quiet = (p) => { p.catch(() => {}); return p; };
+  const pre = {
+    eventButOpen: quiet(db.prepare(
+        `SELECT s.id AS stop_id, s.order_id, s.status AS stop_status, r.route_date
+           FROM route_stops s JOIN routes r ON r.id = s.route_id
+          WHERE ${PROD_STOP} AND UPPER(s.status) NOT IN ('COMPLETE','CANCELED')
+            AND EXISTS (SELECT 1 FROM completion_events e
+                         WHERE e.route_stop_id = s.id AND e.event_type = 'COMPLETE')`
+      ).all()),
+    stopButOrder: quiet(db.prepare(
+        `SELECT s.id AS stop_id, s.order_id, o.order_status, r.route_date
+           FROM route_stops s JOIN routes r ON r.id = s.route_id JOIN orders o ON o.id = s.order_id
+          WHERE ${PROD_STOP} AND ${PROD_ORDER}
+            AND (UPPER(s.status) = 'COMPLETE'
+                 OR EXISTS (SELECT 1 FROM completion_events e WHERE e.route_stop_id = s.id AND e.event_type = 'COMPLETE'))
+            AND o.order_status IN ${OPEN_ORDER}`
+      ).all()),
+    deliveredOnly: quiet(db.prepare(
+        `SELECT s.id AS stop_id, s.order_id, r.route_date
+           FROM route_stops s JOIN routes r ON r.id = s.route_id
+          WHERE ${PROD_STOP} AND UPPER(s.status) NOT IN ('COMPLETE','CANCELED')
+            AND EXISTS (SELECT 1 FROM completion_events e WHERE e.route_stop_id = s.id AND e.event_type = 'DELIVERED')
+            AND NOT EXISTS (SELECT 1 FROM completion_events e WHERE e.route_stop_id = s.id AND e.event_type = 'COMPLETE')`
+      ).all()),
+    dupes: quiet(db.prepare(
+        `SELECT e.route_stop_id AS stop_id, COUNT(*) AS n FROM completion_events e
+          WHERE e.event_type = 'COMPLETE' GROUP BY e.route_stop_id HAVING COUNT(*) > 1`
+      ).all()),
+    pastOpen: quiet(db.prepare(
+        `SELECT o.id AS order_id, COALESCE(o.planned_date, o.requested_date) AS business_date,
+                o.order_status, COALESCE(o.pre_cutover, 0) AS pre_cutover
+           FROM orders o
+          WHERE (o.data_mode IS NULL OR o.data_mode = 'PRODUCTION') AND o.practice_session_id IS NULL
+            AND o.archived_at IS NULL AND o.order_status IN ${OPEN_ORDER}
+            AND COALESCE(o.planned_date, o.requested_date) IS NOT NULL
+            AND COALESCE(o.planned_date, o.requested_date) < ?
+            AND NOT EXISTS (SELECT 1 FROM past_deliveries p WHERE p.order_id = o.id)
+            /* A DELIVERY HSF PLANNED. An old order that never reached a route is a
+               stale record, not a day that happened off the app, and asking about it
+               would put a backlog on TODAY (the badge counts current work). All six
+               production rows the 2026-09-13 audit found were on routes. */
+            AND EXISTS (SELECT 1 FROM route_stops s WHERE s.order_id = o.id
+                         AND UPPER(s.status) <> 'CANCELED')
+            AND NOT EXISTS (SELECT 1 FROM route_stops s JOIN completion_events e ON e.route_stop_id = s.id
+                             WHERE s.order_id = o.id AND e.event_type IN ('COMPLETE','DELIVERED'))`
+      ).bind(today).all())
+  };
 
-  const { results: eventButOpen = [] } = await db.prepare(
-    `SELECT s.id AS stop_id, s.order_id, s.status AS stop_status, r.route_date
-       FROM route_stops s JOIN routes r ON r.id = s.route_id
-      WHERE ${PROD_STOP} AND UPPER(s.status) NOT IN ('COMPLETE','CANCELED')
-        AND EXISTS (SELECT 1 FROM completion_events e
-                     WHERE e.route_stop_id = s.id AND e.event_type = 'COMPLETE')`
-  ).all();
+  const { results: eventButOpen = [] } = await pre.eventButOpen;
   for (const r of eventButOpen) out.push({ kind: RECON.COMPLETE_EVENT_STOP_OPEN, class: CLASS.AUTO_REPAIRABLE, ...r });
 
-  const { results: stopButOrder = [] } = await db.prepare(
-    `SELECT s.id AS stop_id, s.order_id, o.order_status, r.route_date
-       FROM route_stops s JOIN routes r ON r.id = s.route_id JOIN orders o ON o.id = s.order_id
-      WHERE ${PROD_STOP} AND ${PROD_ORDER}
-        AND (UPPER(s.status) = 'COMPLETE'
-             OR EXISTS (SELECT 1 FROM completion_events e WHERE e.route_stop_id = s.id AND e.event_type = 'COMPLETE'))
-        AND o.order_status IN ${OPEN_ORDER}`
-  ).all();
+  const { results: stopButOrder = [] } = await pre.stopButOrder;
   for (const r of stopButOrder) out.push({ kind: RECON.COMPLETED_STOP_ORDER_OPEN, class: CLASS.AUTO_REPAIRABLE, ...r });
 
-  const { results: deliveredOnly = [] } = await db.prepare(
-    `SELECT s.id AS stop_id, s.order_id, r.route_date
-       FROM route_stops s JOIN routes r ON r.id = s.route_id
-      WHERE ${PROD_STOP} AND UPPER(s.status) NOT IN ('COMPLETE','CANCELED')
-        AND EXISTS (SELECT 1 FROM completion_events e WHERE e.route_stop_id = s.id AND e.event_type = 'DELIVERED')
-        AND NOT EXISTS (SELECT 1 FROM completion_events e WHERE e.route_stop_id = s.id AND e.event_type = 'COMPLETE')`
-  ).all();
+  const { results: deliveredOnly = [] } = await pre.deliveredOnly;
   for (const r of deliveredOnly) {
     out.push({ kind: RECON.DELIVERED_NEVER_COMPLETED,
       class: r.route_date < today ? CLASS.MANUAL_HISTORICAL_CONFIRMATION_NEEDED : CLASS.STILL_ACTIVE, ...r });
   }
 
-  const { results: dupes = [] } = await db.prepare(
-    `SELECT e.route_stop_id AS stop_id, COUNT(*) AS n FROM completion_events e
-      WHERE e.event_type = 'COMPLETE' GROUP BY e.route_stop_id HAVING COUNT(*) > 1`
-  ).all();
+  const { results: dupes = [] } = await pre.dupes;
   for (const r of dupes) out.push({ kind: RECON.DUPLICATE_COMPLETE_EVENTS, class: CLASS.UNKNOWN, ...r });
 
   /* A PAST DAY WITH OPEN ORDERS AND NO APP CLOSEOUT. The date is the order's
@@ -93,24 +120,7 @@ export async function findContradictions(db, { today }) {
      live open orders predate the cutover (one from 2026-08-29); leaving them out
      would hide exactly the historical deliveries this question exists for. They
      are only ever asked about, never converged. */
-  const { results: pastOpen = [] } = await db.prepare(
-    `SELECT o.id AS order_id, COALESCE(o.planned_date, o.requested_date) AS business_date,
-            o.order_status, COALESCE(o.pre_cutover, 0) AS pre_cutover
-       FROM orders o
-      WHERE (o.data_mode IS NULL OR o.data_mode = 'PRODUCTION') AND o.practice_session_id IS NULL
-        AND o.archived_at IS NULL AND o.order_status IN ${OPEN_ORDER}
-        AND COALESCE(o.planned_date, o.requested_date) IS NOT NULL
-        AND COALESCE(o.planned_date, o.requested_date) < ?
-        AND NOT EXISTS (SELECT 1 FROM past_deliveries p WHERE p.order_id = o.id)
-        /* A DELIVERY HSF PLANNED. An old order that never reached a route is a
-           stale record, not a day that happened off the app, and asking about it
-           would put a backlog on TODAY (the badge counts current work). All six
-           production rows the 2026-09-13 audit found were on routes. */
-        AND EXISTS (SELECT 1 FROM route_stops s WHERE s.order_id = o.id
-                     AND UPPER(s.status) <> 'CANCELED')
-        AND NOT EXISTS (SELECT 1 FROM route_stops s JOIN completion_events e ON e.route_stop_id = s.id
-                         WHERE s.order_id = o.id AND e.event_type IN ('COMPLETE','DELIVERED'))`
-  ).bind(today).all();
+  const { results: pastOpen = [] } = await pre.pastOpen;
   for (const r of pastOpen) out.push({ kind: RECON.PAST_DAY_NO_APP_CLOSEOUT, class: CLASS.MANUAL_HISTORICAL_CONFIRMATION_NEEDED, ...r });
 
   return out;
@@ -122,6 +132,15 @@ export async function convergeCompletedDeliveries(db, { actor = 'SYSTEM:reconcil
   const ts = nowIso();
   const changed = [];
 
+  /* Both questions are asked at once (OCP1); the orders are asked again only if a stop was
+     actually closed, because that is the only way the first loop can change the second answer. */
+  const ordersRead = () => db.prepare(
+    `SELECT DISTINCT o.id FROM orders o JOIN route_stops s ON s.order_id = o.id
+      WHERE ${PROD_STOP} AND ${PROD_ORDER} AND UPPER(s.status) = 'COMPLETE'
+        AND o.order_status IN ${OPEN_ORDER}`
+  ).all();
+  const ordersFirst = ordersRead();
+  ordersFirst.catch(() => {});
   const { results: stops = [] } = await db.prepare(
     `SELECT s.id FROM route_stops s
       WHERE ${PROD_STOP} AND UPPER(s.status) NOT IN ('COMPLETE','CANCELED')
@@ -138,11 +157,7 @@ export async function convergeCompletedDeliveries(db, { actor = 'SYSTEM:reconcil
     }
   }
 
-  const { results: orders = [] } = await db.prepare(
-    `SELECT DISTINCT o.id FROM orders o JOIN route_stops s ON s.order_id = o.id
-      WHERE ${PROD_STOP} AND ${PROD_ORDER} AND UPPER(s.status) = 'COMPLETE'
-        AND o.order_status IN ${OPEN_ORDER}`
-  ).all();
+  const { results: orders = [] } = changed.length ? await ordersRead() : await ordersFirst;
   for (const o of orders) {
     const res = await db.prepare(
       `UPDATE orders SET order_status = 'COMPLETED', updated_at = ?

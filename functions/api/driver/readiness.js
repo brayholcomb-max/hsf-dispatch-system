@@ -20,8 +20,93 @@ import { readinessState, returnState, confirmStatements, DEPARTURE_ITEMS, RETURN
   from '../../_lib/readiness.mjs';
 import { startRefusal, workStateFor } from '../../_lib/work-state.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
+import { plausibleClientTime, routeFirstApprovedAt } from '../../_lib/client-time.mjs';
+import { leftBarnCompositionJson, GO_INFERRED_LOAD_NOTE } from '../../_lib/onboard-inventory.mjs';
+
+/* ONE DEPARTURE, ONE RECORD OF IT (rc-os1-1 round 1). Two POSTs of the same queued departure (the
+   phone's reconnect sync and a flush racing it) both read "no departure yet" before either wrote.
+   The route_departures row was already idempotent; its audit was not, so the owner's record said
+   the truck left twice. Every departure audit is written only while this route has none, checked
+   inside the same atomic batch, so the second request adds nothing. */
+const DEPARTURE_ACTIONS = ['ROUTE_DEPARTED', 'ROUTE_DEPARTED_WITH_OUTSTANDING'];
+function departureAudit(db, { actorId, action, routeId, after }) {
+  return db.prepare(
+    `INSERT INTO audit_log
+       (id, actor_type, actor_id, action, entity_type, entity_id, before_json, after_json, created_at)
+     SELECT ?, 'DRIVER', ?, ?, 'route', ?, NULL, ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM audit_log WHERE entity_type = 'route' AND entity_id = ?
+                          AND action IN (${DEPARTURE_ACTIONS.map(() => '?').join(', ')}))`
+  ).bind(newId('aud'), actorId, action, routeId, JSON.stringify(after), nowIso(), routeId, ...DEPARTURE_ACTIONS);
+}
 
 const today = () => businessToday();
+
+/* ONE LOAD, ONE GO (PL-2, dp1-preflight-fixes).
+ *
+ * On a day with a reload the truck is loaded on the load screen, and that flow posts LOAD_STARTED
+ * and LEFT_BARN to /api/driver/load. On a one-load day there is no load screen on the way out: GO
+ * (START THE ROUTE) is the truck leaving, and it reaches only this endpoint. So the departure was
+ * recorded and the load was not, and everything that reads LEFT_BARN (the Operator map's "still
+ * at the barn", the mid-day repair's anchor, what is aboard the truck, the truck switch) believed
+ * a truck that had left was still loading.
+ *
+ * Nothing new is asked of the driver. On a one-load day the departure IS load 1 starting and
+ * leaving, so both are written in the same atomic batch as the departure, at the departure's own
+ * time (the phone's time of the tap when it is plausible). They carry the very write keys the
+ * phone's load flow uses, and each is written only while that load has no such event, so a replay,
+ * a second tap, or the phone's own LOAD_STARTED / LEFT_BARN for load 1 can never make a second.
+ * A day with more than one load is left exactly as it was: the load flow already records it. */
+const loadEventKey = (routeId, loadIndex, event) => 'rle_' + routeId + '_' + loadIndex + '_' + event;
+
+async function oneLoadGoStatements(db, route, { driverId, receipt, departedAt, clientAt, loadStartedAt }) {
+  const declared = route.load_count == null ? 1 : Number(route.load_count);
+  if (declared > 1) return [];
+  const span = await db.prepare(
+    `SELECT MAX(COALESCE(load_index, 1)) AS loads, COALESCE(SUM(CASE WHEN COALESCE(load_index, 1) = 1
+            THEN load_je ELSE 0 END), 0) AS je
+       FROM route_stops WHERE route_id = ? AND UPPER(status) != 'CANCELED'`
+  ).bind(route.id).first().catch(() => null);
+  if (span && Number(span.loads) > 1) return [];
+
+  const plannedJe = span ? Number(span.je) : null;
+  const composition = await leftBarnCompositionJson(db, route.id, 1);
+  /* The barn event as it stood when this load began, exactly as load.js freezes it at LOAD_STARTED. */
+  let barnEventJson = null;
+  try {
+    const all = route.barn_events_json ? JSON.parse(route.barn_events_json) : null;
+    const mine = Array.isArray(all) ? all.find((e) => Number(e.load_index) === 1) : null;
+    if (mine) {
+      barnEventJson = JSON.stringify({ ...mine, executed: true,
+        route_version: route.version == null ? null : Number(route.version),
+        capacity_model_rev: route.approved_capacity_model_rev || null,
+        frozen_at: receipt });
+    }
+  } catch (e) { barnEventJson = null; }
+
+  const write = (event, at, { compositionJson = null, barn = null, note = GO_INFERRED_LOAD_NOTE } = {}) => db.prepare(
+    `INSERT OR IGNORE INTO route_load_events
+       (id, route_id, driver_id, delivery_date, load_index, event, planned_je,
+        note, write_key, created_at, composition_json, truck_id, barn_event_json, client_created_at)
+     SELECT ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM route_load_events
+                         WHERE route_id = ? AND load_index = 1 AND event = ?)`
+  ).bind(newId('rle'), route.id, driverId, route.route_date, event, plannedJe, note,
+    loadEventKey(route.id, 1, event), receipt, compositionJson, route.approved_truck_id || null,
+    barn, at, route.id, event);
+
+  /* Loading began no later than the truck left. When the phone still held its own queued
+     LOAD_STARTED (a COUNT load opened at the barn with no signal), that tap's time travels with the
+     departure, so this row is the same fact the phone's own event would have been. */
+  const phoneStart = !!(loadStartedAt && Date.parse(loadStartedAt) <= Date.parse(departedAt));
+  const startedAt = phoneStart ? loadStartedAt : clientAt;
+  return [
+    /* Only a start inferred at GO carries GO_INFERRED_LOAD_NOTE: shift learning skips that one, and keeps a
+       start the phone really recorded. */
+    write('LOAD_STARTED', startedAt, { barn: barnEventJson,
+      note: phoneStart ? 'Load start from the phone, sent with GO' : GO_INFERRED_LOAD_NOTE }),
+    write('LEFT_BARN', clientAt, { compositionJson: composition })
+  ];
+}
 
 export const onRequestGet = handler(async (context) => {
   const db = requireDb(context.env);
@@ -66,7 +151,8 @@ export const onRequestPost = handler(async (context) => {
     if (!routeId) return badRequest('route_id is required to leave');
 
     const route = await db.prepare(
-      `SELECT id, driver_id, status, version, route_date, data_mode, practice_session_id
+      `SELECT id, driver_id, status, version, route_date, data_mode, practice_session_id, approved_at,
+              load_count, approved_truck_id, approved_capacity_model_rev, barn_events_json
          FROM routes WHERE id = ?`).bind(routeId).first();
     if (!route) return badRequest('No such route');
 
@@ -123,7 +209,28 @@ export const onRequestPost = handler(async (context) => {
     }
 
     const state = await readinessState(db, who.driverId, route.route_date || date);
-    if (!state.ready) {
+
+    /* A CHECKLIST MAY REFUSE TO BLESS A DEPARTURE. IT MAY NOT REFUSE TO RECORD ONE (P2, 2026-09-20).
+     *
+     * WHAT THIS COST, on a real Saturday. On 2026-09-19 Bowman hit this gate with eleven items
+     * outstanding. The gate did what it was built to do: it refused, wrote `blocked_reason`, and
+     * recorded no departure time. He drove anyway — all four of his deliveries completed, the
+     * first of them hours before the refusal was even logged. Warrick never tapped it at all.
+     *
+     * So the truck left and HSF did not write down when. `departed_at` stayed NULL for both
+     * drivers, which is the one timestamp that decides how long a shift was, which is what
+     * decides what a driver is owed. The day-after review had to report HOURS UNKNOWN for both
+     * of them, and the owner cannot pay two people from a number the app threw away.
+     *
+     * A gate on a phone does not hold a truck. It only ever decided whether reality got written
+     * down. So: the refusal stays exactly as it was for an ordinary tap — the driver is told what
+     * is missing, by name, and nothing is recorded as a departure. But a driver who says he is
+     * leaving anyway is reporting a fact, and a fact is recorded: the time he left, and the list
+     * of what was still outstanding when he did, audited as its own kind of event so that nobody
+     * can later mistake it for a clean departure. Truth about a Saturday that actually happened
+     * beats a tidy record of one that did not. */
+    const leavingAnyway = body.leaving_anyway === true;
+    if (!state.ready && !leavingAnyway) {
       /* Refusal is recorded, so "I said I was ready" and "the app said I was
          not" cannot both be true later. Nothing else is mutated. */
       await db.prepare(
@@ -140,11 +247,98 @@ export const onRequestPost = handler(async (context) => {
         reason: 'DEPARTURE_CHECKLIST_INCOMPLETE',
         missing: state.missing,
         problems: state.problems,
+        /* The phone needs to know an override exists; it must never take it on its own. */
+        may_leave_anyway: true,
         departed: false
       });
     }
 
-    const ts = nowIso();
+    /* THE TIME HE LEFT, NOT THE TIME THE BARN'S SIGNAL LET IT THROUGH (OS1, plan D gap 3.1).
+     *
+     * The phone queues a departure tapped with no signal and sends `client_departed_at`, the
+     * moment of the tap. It is kept only when plausible (after this route was approved, not after
+     * this receipt, within 12 hours of it; see client-time.mjs); otherwise the receipt time is
+     * used, exactly as before. When the two differ by more than a couple of minutes, both are
+     * audited as ROUTE_DEPARTED_LATE_SYNC so nobody later mistakes a synced time for a guess.
+     * The departure row stays the only door into a production session (work-state.mjs). */
+    const receipt = nowIso();
+    /* Bounded by the route's FIRST approval (OS1 review S3): a later re-approval rewrites
+       routes.approved_at and must not make a real, earlier departure implausible. */
+    const clientAt = body.client_departed_at
+      ? plausibleClientTime(body.client_departed_at, receipt,
+          { notBefore: await routeFirstApprovedAt(db, route) })
+      : null;
+    const departedTs = clientAt || receipt;
+    const lateSync = clientAt && (Date.parse(receipt) - Date.parse(clientAt)) > 2 * 60 * 1000
+      ? departureAudit(db, { actorId: who.driverId, action: 'ROUTE_DEPARTED_LATE_SYNC', routeId,
+          after: { departed_at: clientAt, received_at: receipt } })
+      : null;
+    const clientRejected = body.client_departed_at && !clientAt
+      ? departureAudit(db, { actorId: who.driverId, action: 'ROUTE_DEPARTED_CLIENT_TIME_REFUSED', routeId,
+          after: { claimed: String(body.client_departed_at).slice(0, 40), used: receipt } })
+      : null;
+    const timeAudits = [lateSync, clientRejected].filter(Boolean);
+    /* PL-2: on a one-load day this GO is also load 1 starting and leaving the barn. */
+    const loadStartedAt = body.client_load_started_at
+      ? plausibleClientTime(body.client_load_started_at, receipt,
+          { notBefore: await routeFirstApprovedAt(db, route) })
+      : null;
+    const loadEvents = await oneLoadGoStatements(db, route, {
+      driverId: who.driverId, receipt, departedAt: departedTs, clientAt, loadStartedAt });
+
+    if (!state.ready && leavingAnyway) {
+      /* DEPARTURE IS ALWAYS RECORDABLE (owner rule, OS1). A physical item outstanding (fuel,
+       * straps, the shirt) does not unlock the checklist; it never did and it still does not. It
+       * only decides whether the truck that left gets a time. The FR1 phone offered this only
+       * when the outstanding items were system checks, which left a driver with an empty fuel
+       * box exactly where Bowman was on 9/19: gone, and unrecorded. The server always accepted
+       * it; what is outstanding is written down by key and by name, split physical from system,
+       * so the owner can see what left without being confirmed. */
+      const ts = departedTs;
+      const outstanding = state.summary;
+      const systemKeys = new Set(state.items.filter((i) => i.system).map((i) => i.key));
+      await db.batch([
+        db.prepare(
+          `INSERT INTO route_departures
+             (id, route_id, driver_id, delivery_date, departed_at, blocked_reason,
+              write_key, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (route_id) DO UPDATE SET
+             departed_at = COALESCE(route_departures.departed_at, excluded.departed_at),
+             /* The outstanding list is KEPT, not cleared: this departure is a real one and an
+                incomplete one, and both halves are true at once. */
+             blocked_reason = excluded.blocked_reason,
+             updated_at = excluded.updated_at`
+        ).bind(newId('dep'), routeId, who.driverId, route.route_date || date, ts,
+          outstanding, body.write_key || null, receipt, receipt),
+        /* The time notes first: they are guarded by the departure audit, so they must be
+           written before this batch writes it. */
+        ...timeAudits,
+        ...loadEvents,
+        departureAudit(db, {
+          actorId: who.driverId, action: 'ROUTE_DEPARTED_WITH_OUTSTANDING', routeId,
+          after: {
+            departed_at: ts,
+            outstanding: state.missing.map((m) => m.key),
+            outstanding_labels: state.missing.map((m) => m.label),
+            physical_outstanding: state.missing.filter((m) => !systemKeys.has(m.key)).map((m) => m.key),
+            system_outstanding: state.missing.filter((m) => systemKeys.has(m.key)).map((m) => m.key),
+            problems: state.problems.map((p) => ({ key: p.key, note: p.note || null }))
+          }
+        })
+      ]);
+      const after = await db.prepare(
+        `SELECT departed_at FROM route_departures WHERE route_id = ?`).bind(routeId).first();
+      return ok({
+        departed: true, departed_at: after && after.departed_at,
+        left_with_outstanding: true,
+        outstanding: state.missing,
+        note: 'Recorded that you left, and what was still outstanding when you did.',
+        work_state: await workStateFor(db, who.driverId, { date: route.route_date || date })
+      });
+    }
+
+    const ts = departedTs;
     await db.batch([
       db.prepare(
         `INSERT INTO route_departures
@@ -155,11 +349,10 @@ export const onRequestPost = handler(async (context) => {
            departed_at = COALESCE(route_departures.departed_at, excluded.departed_at),
            blocked_reason = NULL, updated_at = excluded.updated_at`
       ).bind(newId('dep'), routeId, who.driverId, route.route_date || date, ts,
-        body.write_key || null, ts, ts),
-      auditStatement(db, {
-        actorType: 'DRIVER', actorId: who.driverId, action: 'ROUTE_DEPARTED',
-        entityType: 'route', entityId: routeId, after: { departed_at: ts }
-      })
+        body.write_key || null, receipt, receipt),
+      ...timeAudits,
+      ...loadEvents,
+      departureAudit(db, { actorId: who.driverId, action: 'ROUTE_DEPARTED', routeId, after: { departed_at: ts } })
     ]);
 
     const after = await db.prepare(

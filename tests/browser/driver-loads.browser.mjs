@@ -172,8 +172,8 @@ try {
   await chrome.goto(API + '/');
   await wait(2500);
   await chrome.eval(`(function(){
-    if (window.HSF && HSF.shared && HSF.shared.sync) HSF.shared.sync({ manual: true });
-    return 1; })()`);
+    if (!(window.HSF && HSF.shared && HSF.shared.sync)) return 1;
+    return Promise.resolve(HSF.shared.sync({ manual: true })).then(function(){ return HSF.shared.flushBarnOutboxes && HSF.shared.flushBarnOutboxes(); }).then(function(){ return 1; }); })()`);
   await wait(3500);
 
   const loaded = JSON.parse(await chrome.eval(`(function(){
@@ -357,7 +357,7 @@ try {
         stored: (shift.sharedRoute && shift.sharedRoute.barnEvents || []).map(function(e){ return e.count; }),
         noCount: /NO COUNT/.test(text) && /FILL THE TRUCK/i.test(text),
         counter: /Counted \\d+/.test(text) || !!document.querySelector('[data-act="load-add"], [data-act="load-remove"]'),
-        wholeDay: /663|441/.test(text)
+        wholeDay: /(^|\D)(663|441)(\D|$)/.test(text)
       });
     })()`));
     eq('the phone keeps the approved barn events offline', JSON.stringify(check1.stored), JSON.stringify(['NO_COUNT', 'COUNT']));
@@ -477,7 +477,10 @@ try {
       return JSON.stringify({
         finalLoad: /COUNT FINAL LOAD/.test(text),
         target221: /TARGET 221/.test(text),
-        wholeDay: /663|441/.test(text),
+        /* A standalone 441 or 663, never digits inside a fixture's stamped name or phone (a stamp
+           like 1790584412345 failed this at random in CI: rc-os1-1 R1, rc-os1-2 R2). */
+        wholeDay: /(^|\D)(663|441)(\D|$)/.test(text),
+        wholeDayAt: (text.match(/[^\\n]{0,40}(^|\D)(663|441)(\D|$)[^\\n]{0,40}/) || [null])[0],
         noCount: /NO COUNT/.test(text),
         optional: /Optional load check/i.test(text),
         counters: document.querySelectorAll('[data-act="load-add"]').length,
@@ -646,6 +649,10 @@ try {
     await chrome.eval(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s){s.click();return 1}
       var h=document.querySelector('.tab[data-screen="today"]');if(h)h.click();return 2;})()`);
     await wait(2200);
+    /* WAIT FOR THE BUTTON, NOT A CLOCK (RI1-DECISION, 2026-09-25). The pause above is a guess at
+       how long TODAY takes to draw; on CI it took longer, this tap found no stage button, and the day
+       never opened (operator-scheduling 2/2 in clean worlds, run 36124194996). */
+    await until(`document.querySelector('[data-act="stage-go"]')`, 20000);
     await chrome.eval(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s)s.click();return 1;})()`);
     await until(`document.getElementById('routeDate')`, 10000);
     await chrome.eval(`(function(){var d=document.getElementById('routeDate');d.value=${JSON.stringify(date)};d.dispatchEvent(new Event('change'));return 1;})()`);

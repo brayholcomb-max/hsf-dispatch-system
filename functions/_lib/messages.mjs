@@ -5,12 +5,13 @@
    copies of this query would drift, and the failure mode of drift here is a
    customer who never gets told their delivery is tomorrow. */
 
-import { dayBeforeText, DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from './comms.mjs';
+import { DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from './comms.mjs';
+import { customerSalutation, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 import { ACK_SENT, acknowledgmentVariants, acknowledgmentText } from './acknowledgment.mjs';
 import { businessToday, tomorrowOf, businessDayRange, businessHHMM } from './business-date.mjs';
 import { clockWords } from './delivery-window.mjs';
-import { arrivalRange, dayBeforeRouteText, dayBeforeUpdateText, whenWords,
-         materialChanges } from './day-before.mjs';
+import { promiseWindow, dayBeforeRouteText, dayBeforeUpdateText, whenWords,
+         materialChanges, dayBeforeDeliveryDate } from './day-before.mjs';
 
 export const COMMS_DEFAULTS = {
   /* Hours an unacknowledged order may sit before it reads OVERDUE rather than
@@ -31,7 +32,13 @@ export async function commsSettings(db) {
   return { ...COMMS_DEFAULTS };
 }
 
+/* FOR THE OPERATOR'S EYES ONLY: card headings and "opens Messages to Pat". A customer's text is
+   never addressed with this; it goes through customer-name.mjs (Mr. + last name). */
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
+
+/* What a card says when the name on the order cannot be addressed as Mr. + last name. */
+const LAST_NAME_WORDS_WHY = LAST_NAME_NEEDED_WORDS + '. HSF texts customers as Mr. and their ' +
+  'last name, and this order does not have one. Add it to the order, then send.';
 const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
 
 function windowPhrase(order) {
@@ -40,12 +47,96 @@ function windowPhrase(order) {
   return '';
 }
 
-export async function customerMessagesDue(db, actor = null) {
-  const cfg = await commsSettings(db);
-  const today = businessToday();
-  const tomorrow = tomorrowOf(today);
+export async function customerMessagesDue(db, actor = null, { today: asOf = null } = {}) {
+  /* `today` is for tests only (the endpoint accepts it only with HSF_TEST_CONTROLS). Everything
+     here is derived from the business date, so a test can stand on any Friday. */
+  const today = asOf || businessToday();
+  /* THE CALENDAR DAY BEFORE (CUSTOMER PROMISE 2). Friday owes Saturday's texts from its first
+     minute, whatever time the deliveries are planned for and whenever the app is first opened. */
+  const tomorrow = dayBeforeDeliveryDate(today) || tomorrowOf(today);
   const todayWindow = businessDayRange(today);
   const due = [];
+  /* The settings and the three reads below do not depend on each other; they start together
+     (OCP1) so TODAY pays one round trip for them, not four. */
+  const quiet = (p) => { p.catch(() => {}); return p; };
+  const pre = {
+    unacked: quiet(db.prepare(
+        `SELECT o.* FROM orders o
+          WHERE o.order_status = 'NEW'
+            AND o.archived_at IS NULL
+            AND COALESCE(o.pre_cutover, 0) = 0
+            AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+            /* AN UNSETTLED LONG-DISTANCE ORDER IS NOT PROMISED (5.0H.58, Phase 6).
+    
+               The acknowledgement text tells a customer what they owe and that
+               HSF is coming. Sending it while the delivery fee for their address
+               is still an open question would promise a price nobody has agreed
+               to, and take back a surcharge conversation before it happened. The
+               order is not refused and not cancelled — it is waiting on one
+               answer, and it comes back into this list the moment there is one. */
+            AND COALESCE(o.distance_state, 'LOCAL')
+                  IN ('LOCAL', 'FEE_ACCEPTED', 'FEE_WAIVED', 'UNCHECKED')
+            AND NOT EXISTS (
+              SELECT 1 FROM communication_events c
+               WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT')
+          ORDER BY o.created_at`
+      ).bind(ACK_SENT).all()),
+    tomorrowStops: quiet(db.prepare(
+        `SELECT o.*, s.id AS route_stop_id, s.stop_sequence,
+                s.planned_arrival_min, s.planned_departure_min, s.status AS stop_status,
+                r.route_date, r.id AS route_id, r.version AS route_version,
+                r.driver_id, d.display_name AS driver_name
+           FROM route_stops s
+           JOIN routes r ON r.id = s.route_id
+           LEFT JOIN drivers d ON d.id = r.driver_id
+           JOIN orders o ON o.id = s.order_id
+          WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status = 'PENDING'
+            AND r.practice_session_id IS NULL
+            AND (r.data_mode IS NULL OR r.data_mode = 'PRODUCTION')
+            AND o.archived_at IS NULL
+            AND COALESCE(o.pre_cutover, 0) = 0
+            /* SENT ONCE FOR THIS DELIVERY IS SENT (CUSTOMER PROMISE 2). The stop is the delivery:
+               a text sent for this stop on any day counts, so a message sent early is never asked
+               for again. Today's window stays for old rows written before stops were recorded. */
+            AND NOT EXISTS (
+              SELECT 1 FROM communication_events c
+               WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT'
+                 AND (c.route_stop_id = s.id
+                      OR (c.occurred_at >= ? AND c.occurred_at < ?)))
+          ORDER BY s.stop_sequence`
+      ).bind(tomorrow, DAY_BEFORE_SENT, todayWindow.startIso, todayWindow.endIso).all()),
+    sentDayBefore: quiet(db.prepare(
+        `SELECT m.*, o.customer_name, o.title AS customer_title, o.phone, o.id AS order_id,
+                s.planned_arrival_min AS now_planned_arrival_min,
+                s.planned_departure_min AS now_planned_departure_min,
+                o.time_commitment AS now_commitment,
+                s.status AS now_stop_status, o.order_status AS now_order_status,
+                r.route_date AS now_delivery_date, r.driver_id AS now_driver_id,
+                r.version AS now_route_version, r.status AS now_route_status,
+                d.display_name AS now_driver_name
+           FROM customer_message_snapshots m
+           JOIN orders o ON o.id = m.order_id
+           LEFT JOIN route_stops s ON s.id = m.route_stop_id
+           LEFT JOIN routes r ON r.id = s.route_id
+           LEFT JOIN drivers d ON d.id = r.driver_id
+          WHERE m.delivery_date >= ?
+            AND o.archived_at IS NULL
+            /* THE LATEST SNAPSHOT PER STOP IS WHAT THE CUSTOMER CURRENTLY BELIEVES.
+               Sending an update writes a new one, so the comparison below is always
+               against the most recent thing they were actually told — not against
+               Friday's original message for ever.
+    
+               That is what makes repeated replans converge: after an update is
+               sent, the next replan is judged against the NEW range, so a stop that
+               settles back inside it raises nothing, and a stop that moves out
+               again correctly raises one card. */
+            AND m.sent_at = (
+              SELECT MAX(m2.sent_at) FROM customer_message_snapshots m2
+               WHERE m2.route_stop_id = m.route_stop_id)
+          ORDER BY m.sent_at`
+      ).bind(today).all())
+  };
+  const cfg = await commsSettings(db);
 
   /* ARCHIVED AND PRE-CUTOVER WORK IS NOT WAITING FOR A REPLY (5.0H.37).
 
@@ -56,32 +147,16 @@ export async function customerMessagesDue(db, actor = null) {
 
      An order that has been archived, or that was handled before the app went
      live, owes nobody a message. */
-  const { results: unacked = [] } = await db.prepare(
-    `SELECT o.* FROM orders o
-      WHERE o.order_status = 'NEW'
-        AND o.archived_at IS NULL
-        AND COALESCE(o.pre_cutover, 0) = 0
-        AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
-        /* AN UNSETTLED LONG-DISTANCE ORDER IS NOT PROMISED (5.0H.58, Phase 6).
-
-           The acknowledgement text tells a customer what they owe and that
-           HSF is coming. Sending it while the delivery fee for their address
-           is still an open question would promise a price nobody has agreed
-           to, and take back a surcharge conversation before it happened. The
-           order is not refused and not cancelled — it is waiting on one
-           answer, and it comes back into this list the moment there is one. */
-        AND COALESCE(o.distance_state, 'LOCAL')
-              IN ('LOCAL', 'FEE_ACCEPTED', 'FEE_WAIVED', 'UNCHECKED')
-        AND NOT EXISTS (
-          SELECT 1 FROM communication_events c
-           WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT')
-      ORDER BY o.created_at`
-  ).bind(ACK_SENT).all();
+  const { results: unacked = [] } = await pre.unacked;
 
   for (const o of unacked) {
     const age = hoursSince(o.created_at);
     const phoneDigits = String(o.phone || '').replace(/\D/g, '');
     const reachable = phoneDigits.length >= 10;
+    /* MR. + LAST NAME OR NO DRAFT (owner rule 2026-09-25). A name HSF cannot address properly is
+       a card that says so, not a text that guesses. */
+    const named = customerSalutation(o.customer_name, { title: o.title }).ok;
+    const drafted = reachable && named;
     due.push({
       kind: 'ACKNOWLEDGMENT', type: ACK_SENT, order_id: o.id,
       customer_first_name: firstName(o.customer_name), customer_name: o.customer_name,
@@ -105,10 +180,13 @@ export async function customerMessagesDue(db, actor = null) {
       caution: 'CHECK THE CUSTOMER, ORDER, AND WORDING BEFORE SENDING.',
       how_it_is_sent: 'HSF does not send this. Harlan sends it from Google Voice or Messages, ' +
         'then taps I SENT THIS TEXT.',
-      action_label: reachable ? 'I SENT THIS TEXT' : null,
-      blocked_reason: reachable ? null : 'PHONE NEEDED',
-      variants: reachable ? acknowledgmentVariants(o, actor) : [],
-      suggested_text: reachable ? acknowledgmentText(o, { actor }) : null
+      action_label: drafted ? 'I SENT THIS TEXT' : null,
+      blocked_reason: !reachable ? 'PHONE NEEDED' : (named ? null : LAST_NAME_NEEDED_WORDS),
+      last_name_needed: !named,
+      needs_review: !named,
+      review_reason: named ? null : LAST_NAME_WORDS_WHY,
+      variants: drafted ? acknowledgmentVariants(o, actor) : [],
+      suggested_text: drafted ? acknowledgmentText(o, { actor }) : null
     });
   }
 
@@ -118,26 +196,7 @@ export async function customerMessagesDue(db, actor = null) {
 
      PRACTICE AND NON-PRODUCTION ROUTES ARE EXCLUDED. A rehearsal must never
      put a real customer on a list of people owed a text. */
-  const { results: tomorrowStops = [] } = await db.prepare(
-    `SELECT o.*, s.id AS route_stop_id, s.stop_sequence,
-            s.planned_arrival_min, s.status AS stop_status,
-            r.route_date, r.id AS route_id, r.version AS route_version,
-            r.driver_id, d.display_name AS driver_name
-       FROM route_stops s
-       JOIN routes r ON r.id = s.route_id
-       LEFT JOIN drivers d ON d.id = r.driver_id
-       JOIN orders o ON o.id = s.order_id
-      WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status = 'PENDING'
-        AND r.practice_session_id IS NULL
-        AND (r.data_mode IS NULL OR r.data_mode = 'PRODUCTION')
-        AND o.archived_at IS NULL
-        AND COALESCE(o.pre_cutover, 0) = 0
-        AND NOT EXISTS (
-          SELECT 1 FROM communication_events c
-           WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT'
-             AND c.occurred_at >= ? AND c.occurred_at < ?)
-      ORDER BY s.stop_sequence`
-  ).bind(tomorrow, DAY_BEFORE_SENT, todayWindow.startIso, todayWindow.endIso).all();
+  const { results: tomorrowStops = [] } = await pre.tomorrowStops;
 
   /* GEORGIA TIME, NOT THE WORKER'S (5.0H.79G). The Worker clock is UTC, so this
      read four hours fast and called Friday evening's texts overdue-until-morning.
@@ -160,12 +219,17 @@ export async function customerMessagesDue(db, actor = null) {
     /* THE PROMISE LIVES ON THE ORDER. `route_stops` has the frozen arrival; the
        hard window a customer was given is a property of what they ordered. */
     const commitment = o.time_commitment || null;
-    const range = arrivalRange({ plannedArrivalMin: o.planned_arrival_min,
-                                 commitmentText: commitment });
+    const range = promiseWindow({ plannedArrivalMin: o.planned_arrival_min,
+                                  plannedDepartureMin: o.planned_departure_min,
+                                  commitmentText: commitment });
     const when = whenWords(o.route_date, today);
     const driverFirst = firstName(o.driver_name);
     const phoneDigits = String(o.phone || '').replace(/\D/g, '');
     const reachable = phoneDigits.length >= 10;
+    const named = customerSalutation(o.customer_name, { title: o.title }).ok;
+    /* A card that cannot be sent truthfully for EITHER reason is one piece of work for a person. */
+    const needsReview = range.needs_review || !named;
+    const reviewWhy = !named ? LAST_NAME_WORDS_WHY : range.why;
 
     due.push({
       kind: 'DAY_BEFORE', type: DAY_BEFORE_SENT, order_id: o.id,
@@ -184,24 +248,31 @@ export async function customerMessagesDue(db, actor = null) {
       commitment,
       range_start_min: range.start, range_end_min: range.end,
       range_basis: range.basis,
-      needs_review: range.needs_review,
-      review_reason: range.needs_review ? range.why : null,
+      /* Which policy produced the range, and the customer's own window it came from, so the card
+         can say "their window 8 to 4, promised 8 to 2" instead of a bare range. */
+      range_policy: range.policy || null,
+      customer_window_start_min: range.customer_window ? range.customer_window.start : null,
+      customer_window_end_min: range.customer_window ? range.customer_window.end : null,
+      needs_review: needsReview,
+      last_name_needed: !named,
+      review_reason: needsReview ? reviewWhy : null,
       due_status: overdue ? 'OVERDUE' : 'DUE TODAY',
       send_by: cfg.day_before_send_by,
       too_late_to_send: tooLate,
-      action_label: reachable && !range.needs_review ? 'I SENT THIS TEXT' : null,
+      action_label: reachable && !needsReview ? 'I SENT THIS TEXT' : null,
       blocked_reason: !reachable ? 'PHONE NEEDED'
-        : (range.needs_review ? 'TIMING NEEDS REVIEW' : null),
-      recommended_action: range.needs_review
-        ? range.why
+        : (!named ? LAST_NAME_NEEDED_WORDS
+          : (range.needs_review ? 'TIMING NEEDS REVIEW' : null)),
+      recommended_action: needsReview
+        ? reviewWhy
         : (tooLate
           ? 'OVERDUE — send or update first thing tomorrow morning, unless this customer is already expecting a late message.'
           : (overdue ? 'Send this now — it is past ' + cfg.day_before_send_by + '.'
                      : 'Send before ' + cfg.day_before_send_by + '.')),
       /* NO TEXT AT ALL WHEN THE TIMING CANNOT BE STATED TRUTHFULLY. An empty
          draft is better than a confident wrong one; the card says what to fix. */
-      suggested_text: range.needs_review ? null : dayBeforeRouteText({
-        customerFirstName: firstName(o.customer_name),
+      suggested_text: needsReview ? null : dayBeforeRouteText({
+        customerName: o.customer_name, customerTitle: o.title,
         driverFirstName: driverFirst, when,
         rangeStart: range.start, rangeEnd: range.end, actor
       })
@@ -219,35 +290,7 @@ export async function customerMessagesDue(db, actor = null) {
      service; it is noise, and it trains them to ignore the message that
      matters. `materialChanges` is the list of things a customer could actually
      act on. */
-  const { results: sentDayBefore = [] } = await db.prepare(
-    `SELECT m.*, o.customer_name, o.phone, o.id AS order_id,
-            s.planned_arrival_min AS now_planned_arrival_min,
-            o.time_commitment AS now_commitment,
-            s.status AS now_stop_status,
-            r.route_date AS now_delivery_date, r.driver_id AS now_driver_id,
-            r.version AS now_route_version, r.status AS now_route_status,
-            d.display_name AS now_driver_name
-       FROM customer_message_snapshots m
-       JOIN orders o ON o.id = m.order_id
-       LEFT JOIN route_stops s ON s.id = m.route_stop_id
-       LEFT JOIN routes r ON r.id = s.route_id
-       LEFT JOIN drivers d ON d.id = r.driver_id
-      WHERE m.delivery_date >= ?
-        AND o.archived_at IS NULL
-        /* THE LATEST SNAPSHOT PER STOP IS WHAT THE CUSTOMER CURRENTLY BELIEVES.
-           Sending an update writes a new one, so the comparison below is always
-           against the most recent thing they were actually told — not against
-           Friday's original message for ever.
-
-           That is what makes repeated replans converge: after an update is
-           sent, the next replan is judged against the NEW range, so a stop that
-           settles back inside it raises nothing, and a stop that moves out
-           again correctly raises one card. */
-        AND m.sent_at = (
-          SELECT MAX(m2.sent_at) FROM customer_message_snapshots m2
-           WHERE m2.route_stop_id = m.route_stop_id)
-      ORDER BY m.sent_at`
-  ).bind(today).all();
+  const { results: sentDayBefore = [] } = await pre.sentDayBefore;
 
   for (const m of sentDayBefore) {
     const nowFirst = firstName(m.now_driver_name);
@@ -258,17 +301,20 @@ export async function customerMessagesDue(db, actor = null) {
       { driver_id: m.now_driver_id, driver_first_name: nowFirst,
         delivery_date: m.now_delivery_date,
         planned_arrival_min: m.now_planned_arrival_min,
-        commitment: m.now_commitment, stop_status: m.now_stop_status }
+        commitment: m.now_commitment, stop_status: m.now_stop_status,
+        order_status: m.now_order_status }
     );
     if (!changes.length) continue;
 
-    const range = arrivalRange({ plannedArrivalMin: m.now_planned_arrival_min,
-                                 commitmentText: m.now_commitment });
+    const range = promiseWindow({ plannedArrivalMin: m.now_planned_arrival_min,
+                                  plannedDepartureMin: m.now_planned_departure_min,
+                                  commitmentText: m.now_commitment });
     const when = whenWords(m.now_delivery_date || m.delivery_date, today);
     const phoneDigits = String(m.phone || '').replace(/\D/g, '');
     const reachable = phoneDigits.length >= 10;
     /* A CANCELLED STOP IS A PHONE CALL, not a cheerful new time. */
     const canceled = changes.some((c) => c.what === 'STOP_CANCELED');
+    const named = customerSalutation(m.customer_name, { title: m.customer_title }).ok;
 
     due.push({
       kind: 'DAY_BEFORE_UPDATE', type: DAY_BEFORE_UPDATE_SENT,
@@ -283,20 +329,23 @@ export async function customerMessagesDue(db, actor = null) {
       told_range_start_min: m.range_start_min, told_range_end_min: m.range_end_min,
       told_driver_first_name: m.driver_first_name,
       range_start_min: range.start, range_end_min: range.end,
-      needs_review: canceled || range.needs_review,
+      needs_review: canceled || range.needs_review || !named,
+      last_name_needed: !named,
+      review_reason: !canceled && !named ? LAST_NAME_WORDS_WHY : null,
       due_status: 'DUE NOW',
-      action_label: reachable && !canceled && !range.needs_review
+      action_label: reachable && !canceled && !range.needs_review && named
         ? 'I SENT THIS TEXT' : null,
       blocked_reason: !reachable ? 'PHONE NEEDED'
-        : (canceled ? 'CALL THEM' : (range.needs_review ? 'TIMING NEEDS REVIEW' : null)),
+        : (canceled ? 'CALL THEM' : (!named ? LAST_NAME_NEEDED_WORDS
+          : (range.needs_review ? 'TIMING NEEDS REVIEW' : null))),
       recommended_action: canceled
         ? 'This delivery is off the route and they are still expecting it. Call them.'
-        : (range.needs_review ? range.why
+        : (!named ? LAST_NAME_WORDS_WHY : range.needs_review ? range.why
           : 'They were told ' + (m.driver_first_name || 'a driver') +
             ', between ' + clockWords(m.range_start_min) + ' and ' +
             clockWords(m.range_end_min) + '. Send the update.'),
-      suggested_text: canceled || range.needs_review ? null : dayBeforeUpdateText({
-        customerFirstName: firstName(m.customer_name),
+      suggested_text: canceled || range.needs_review || !named ? null : dayBeforeUpdateText({
+        customerName: m.customer_name, customerTitle: m.customer_title,
         driverFirstName: nowFirst, when,
         rangeStart: range.start, rangeEnd: range.end, actor
       })

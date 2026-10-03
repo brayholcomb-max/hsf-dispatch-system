@@ -73,10 +73,42 @@ const AREA_BY_TYPE = {
   CUSTOMER_FOLLOW_UP_DUE: AREAS.FINANCIAL_BACK_OFFICE,
   OBLIGATION_APPROVE_ROUTE: AREAS.OPERATIONS,
   OBLIGATION_REAPPROVE: AREAS.OPERATIONS,
+  /* THE DAY-AFTER REVIEW IS THE PERSON WHO RAN THE DAY'S (P1, 2026-09-20).
+   *
+   * Every individual money card on a finished Saturday is back-office work and stays Bray's:
+   * verifying a Zelle payment, counting cash in, chasing a customer who did not pay. But the
+   * owner's report was not about any of those — it was that he finished a delivery day, opened
+   * the app for the day-after review, and the app had nothing to say about the day he had just
+   * run. That review is operational: it closes out the day, and the person who ran it is the
+   * person holding the facts. The money detail inside it is still Bray's to action, and ownership
+   * has never restricted reading anything. */
+  OBLIGATION_DAY_REVIEW: AREAS.OPERATIONS,
+  /* P5A. Not to be confused with CUSTOMER_FOLLOW_UP_DUE above, which is Bray chasing money that
+     never came back. This one is somebody asking a customer whether their delivery was alright,
+     which is the part of the business Lyle runs. */
+  OBLIGATION_CUSTOMER_FOLLOW_UP: AREAS.OPERATIONS,
+  /* P2R. A driver's correction is decided by whoever is running the day; a repair
+     that needs approval is the day itself. A truck's capacity is Bray's question. */
+  OBLIGATION_ORDER_CORRECTION_PROPOSED: AREAS.OPERATIONS,
+  OBLIGATION_ROUTE_REPAIR_NEEDS_APPROVAL: AREAS.OPERATIONS,
+  OBLIGATION_TRUCK_CAPACITY_CONCERN: AREAS.FINANCIAL_BACK_OFFICE,
+  /* P3 — how many drivers Saturday needs is Lyle's call; a truck nobody has measured is Bray's
+     errand. Same split as everything else: the day is operations, the fleet record is back office. */
+  OBLIGATION_DAY_STAFFING: AREAS.OPERATIONS,
+  OBLIGATION_GET_TRUCK_INFO: AREAS.SYSTEM_MAINTENANCE,
   OBLIGATION_THANK_REVIEWER: AREAS.OPERATIONS,
   OBLIGATION_REVIEW_SERVICE_FOLLOW_UP: AREAS.OPERATIONS,
   OBLIGATION_MATCH_REVIEWER: AREAS.OPERATIONS,
   DRIVER_DROPPED_OUT: AREAS.OPERATIONS,
+  /* A CUSTOMER'S PROMISE AT RISK ON THE DAY (OCP1). The customer and the day are Lyle's. */
+  PROMISE_AT_RISK: AREAS.OPERATIONS,
+  /* ASKING DRIVERS IS LYLE'S (owner decision, OS1 2026-09-27; was Bray's under DO1): the driver
+     stages of the day are operations, so the outreach card — who to ask, the words, the answers —
+     sits on Lyle's TODAY beside the staffing answer it comes from. A confirmed driver's shift
+     changing is still Bray's to follow up (below). */
+  OBLIGATION_DRIVER_OUTREACH: AREAS.OPERATIONS,
+  OBLIGATION_DRIVER_SHIFT_CHANGED: AREAS.FINANCIAL_BACK_OFFICE,
+  OBLIGATION_DRIVER_COMMITMENT_CHANGED: AREAS.FINANCIAL_BACK_OFFICE,
   DRIVER_NOT_TRAINED: AREAS.OPERATIONS,
   DRIVER_NOT_PAIRED: AREAS.OPERATIONS,
   AVAILABILITY_GAP: AREAS.OPERATIONS,
@@ -123,6 +155,9 @@ const AREA_BY_TYPE = {
   PROBLEM_RELOAD: AREAS.OPERATIONS,
   PROBLEM_ORDER_CHANGED_AFTER_APPROVAL: AREAS.OPERATIONS,
   PROBLEM_ORDER_CHANGE_AFFECTS_PLAN: AREAS.OPERATIONS,
+  /* LD-3: a custom count far from its estimate is a review of what a customer was charged
+     for a delivery Lyle ran — his decision, not a reconciliation. */
+  PROBLEM_CUSTOM_COUNT_DEVIATION: AREAS.OPERATIONS,
   OBLIGATION_ACKNOWLEDGE: AREAS.OPERATIONS,
   OBLIGATION_DAY_BEFORE: AREAS.OPERATIONS,
   OBLIGATION_LONG_DISTANCE_PRICE_REQUIRED: AREAS.OPERATIONS,
@@ -144,6 +179,8 @@ const AREA_BY_TYPE = {
   OBLIGATION_VERIFY_PAYMENT: AREAS.FINANCIAL_BACK_OFFICE,
   OBLIGATION_FOLLOW_UP_UNPAID: AREAS.FINANCIAL_BACK_OFFICE,
   EMPLOYEE_OWED: AREAS.FINANCIAL_BACK_OFFICE,
+  PAY_HOURS_NEEDED: AREAS.FINANCIAL_BACK_OFFICE,
+  TIP_LOOKS_WRONG: AREAS.FINANCIAL_BACK_OFFICE,
   CASH_WITH_DRIVER: AREAS.FINANCIAL_BACK_OFFICE,
   EXPENSE_NEEDS_DETAIL: AREAS.FINANCIAL_BACK_OFFICE,
   MANUAL_RECORD_INCOMPLETE: AREAS.FINANCIAL_BACK_OFFICE,

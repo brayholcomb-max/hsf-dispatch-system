@@ -21,6 +21,39 @@ export const STATUSES = ['RECEIVED', 'UNPAID', 'PARTIAL', 'ADJUSTED', 'VOID', 'A
   'NO_PAYMENT_DUE', 'PAYMENT_UNKNOWN'];
 export const DIFF_CLASSES = ['UNCLASSIFIED', 'DRIVER_TIP', 'HSF_REVENUE', 'OTHER'];
 
+/* CLASSIFYING AN EXCESS, AND CHANGING ONE'S MIND ABOUT IT (OS1 review S4).
+ *
+ * The invariant, per row: HSF revenue (`collected` = the smaller of amount and received) counts the
+ * excess exactly when the class is HSF_REVENUE, and a DRIVER_TIP excess is never in it. So:
+ *
+ *   -> HSF_REVENUE      the excess starts counting: amount and received become the cash actually
+ *                       handed over. Where the excess already sits inside received (an app
+ *                       delivery, ADD REVENUE, PAST SALE) it is not added again; on a legacy row
+ *                       where it arrived on top, it is added once. Already HSF_REVENUE: no change.
+ *   HSF_REVENUE -> any  the excess stops counting: amount returns to what the delivery was worth.
+ *                       received keeps the cash actually handed over, so the excess now sits inside
+ *                       it, and a later move back finds it there and never adds it twice.
+ *   anything else       figures unchanged; only the class moves.
+ *
+ * Pure, so every transition is tested without a database. */
+export function reclassifyFigures(row, cls) {
+  const from = String((row && row.difference_class) || '').toUpperCase();
+  const to = String(cls || '').toUpperCase();
+  const excess = Math.max(0, Number((row && row.difference_cents) || 0));
+  const amount = Number((row && row.amount_cents) || 0);
+  const received = Number((row && row.received_cents) || 0);
+  const counted = from === 'HSF_REVENUE';
+  if (to === 'HSF_REVENUE') {
+    if (counted) return { amount, received, already: true };
+    if (!excess) return { amount, received };
+    const inside = String(row.source_type) === 'APP_DELIVERY' || received >= amount + excess;
+    const actual = inside ? received : received + excess;
+    return { amount: actual, received: actual };
+  }
+  if (counted && excess) return { amount: Math.max(0, amount - excess), received };
+  return { amount, received };
+}
+
 /* Only PRODUCTION is real money. Everything else exists so people can learn the
    app without moving a number the owner reports to anyone. */
 export const REAL_MONEY_SQL = `data_mode = 'PRODUCTION' AND status != 'VOID'`;
@@ -281,6 +314,27 @@ export async function revenueTotals(db, { year = null } = {}) {
         ${year ? "AND substr(occurred_date, 1, 4) = ?" : ''}`
   ).bind(...(year ? [String(year)] : [])).first();
 
+  /* THE CATEGORIES LYLE READS (Revenue Truth 2). "Captured" was the sum of what deliveries were
+     worth, and it was being read as money collected. Those differ whenever something is owed, and
+     the owner's ledger counts money paid. So each kind of money now has its own figure:
+       collected   HSF revenue that actually arrived: the smaller of received and charged per entry.
+                   Money paid over the price is NOT in it until someone classifies it.
+       tips        the drivers' money. Stated tips plus excesses classified as DRIVER_TIP.
+       make_goods  free deliveries: a count, never revenue. */
+  const cat = await db.prepare(
+    `SELECT COALESCE(SUM(CASE WHEN received_cents > amount_cents THEN amount_cents
+                              ELSE received_cents END), 0) AS collected_cents,
+            COALESCE(SUM(COALESCE(tip_cents, 0)), 0) +
+            COALESCE(SUM(CASE WHEN difference_class = 'DRIVER_TIP' AND difference_cents > 0
+                              THEN difference_cents ELSE 0 END), 0) AS tips_cents,
+            COALESCE(SUM(CASE WHEN charge_kind = 'COMPLIMENTARY' OR status = 'NO_PAYMENT_DUE'
+                              THEN 1 ELSE 0 END), 0) AS make_goods,
+            COALESCE(SUM(CASE WHEN source_type = 'PAST_SALE' THEN 1 ELSE 0 END), 0) AS past_sales
+       FROM revenue_entries WHERE ${where.join(' AND ')}`
+  ).bind(...binds).first();
+  const collected = Number((cat && cat.collected_cents) || 0);
+  const tips = Number((cat && cat.tips_cents) || 0);
+
   const awaiting = Number((row && row.awaiting_cents) || 0);
   const captured = Number((row && row.captured_cents) || 0);
   const received = Number((row && row.received_cents) || 0);
@@ -297,6 +351,10 @@ export async function revenueTotals(db, { year = null } = {}) {
     needs_review_count: Number((review && review.n) || 0),
     needs_review_cents: reviewCents,
     needs_review_display: dollarStringFromCents(reviewCents),
+    collected_cents: collected, collected_display: dollarStringFromCents(collected),
+    tips_cents: tips, tips_display: dollarStringFromCents(tips),
+    make_goods: Number((cat && cat.make_goods) || 0),
+    past_sales: Number((cat && cat.past_sales) || 0),
     /* Said out loud on the screen, because a revenue figure with an unstated
        basis is the kind of number people quote later. */
     basis: 'App-captured deliveries plus manual and imported entries. ' +
@@ -310,4 +368,42 @@ export async function auditRevenue(db, actor, action, entityId, after) {
     actorType: 'OPERATOR', actorId: actor, action,
     entityType: 'revenue_entry', entityId, after
   });
+}
+
+/* COMPLETED, BUT NOTHING SAYS WHAT WAS DELIVERED OR PAID (Revenue Truth 2).
+   The order sheet's status field could say COMPLETED without recording a delivery or a cent,
+   and two real 2026 sales sat outside revenue that way. Any such order is listed here so the
+   money screen can ask for the one thing missing. Orders only: past sales have no order. */
+export async function completedWithoutRecord(db, { year = null } = {}) {
+  const binds = [];
+  let yearSql = '';
+  if (year) {
+    yearSql = ` AND substr(COALESCE(o.planned_date, o.requested_date, o.created_at), 1, 4) = ?`;
+    binds.push(String(year));
+  }
+  const { results = [] } = await db.prepare(
+    `SELECT o.id, o.customer_name, o.package,
+            COALESCE(o.amount_override_cents, o.amount_due_cents) AS due_cents,
+            COALESCE(o.planned_date, o.requested_date) AS delivery_date, o.updated_at
+       FROM orders o
+      WHERE o.order_status = 'COMPLETED'
+        AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+        AND o.archived_at IS NULL AND COALESCE(o.pre_cutover, 0) = 0
+        AND o.practice_session_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM past_deliveries p WHERE p.order_id = o.id)
+        AND NOT EXISTS (SELECT 1 FROM revenue_entries r
+                         WHERE r.status != 'VOID'
+                           AND (r.order_id = o.id
+                                OR (r.covers_order_ids_json IS NOT NULL
+                                    AND instr(r.covers_order_ids_json, '"' || o.id || '"') > 0)))
+        AND NOT EXISTS (SELECT 1 FROM route_stops s WHERE s.order_id = o.id AND s.status = 'COMPLETE')` +
+      yearSql + ` ORDER BY delivery_date DESC LIMIT 100`
+  ).bind(...binds).all();
+  return results.map((o) => ({
+    order_id: o.id, customer_name: o.customer_name, package: o.package,
+    delivery_date: o.delivery_date,
+    due_display: o.due_cents === null ? null : dollarStringFromCents(o.due_cents),
+    says: 'Marked completed, but no delivery or payment is recorded, so it is not in revenue.',
+    do_this: 'Open the order and record the delivery: when, and how much money came in.'
+  }));
 }

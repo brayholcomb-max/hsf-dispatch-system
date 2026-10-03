@@ -355,7 +355,19 @@ console.log('\n== and to the money ==');
   await wait(4000);
   const money = JSON.parse(String(await chrome.eval(`(function(){
     var main = document.getElementById('main');
-    var text = main ? main.innerText.replace(/\\s+/g, ' ') : '';
+    /* RT2 (2026-09-27): the year card's figures sit side by side ("COLLECTED $0.00 / STILL
+       OWED $0.00"), and flattened into one line the first AMOUNT reads as if it were "still
+       owed". The figures are read as figures below; the free text is scanned without them. */
+    var clone = main ? main.cloneNode(true) : null;
+    if (clone) Array.prototype.forEach.call(clone.querySelectorAll('.figures'), function (f) { f.remove(); });
+    if (clone) { clone.style.position = 'absolute'; clone.style.left = '-99999px'; document.body.appendChild(clone); }
+    var text = clone ? clone.innerText.replace(/\\s+/g, ' ') : '';
+    if (clone) clone.remove();
+    var owedFigure = null;
+    Array.prototype.forEach.call(document.querySelectorAll('#revBody .figure'), function (f) {
+      var dt = f.querySelector('dt'), dd = f.querySelector('dd');
+      if (dt && dd && /still owed/i.test(dt.textContent)) owedFigure = Number(dd.textContent.replace(/[^0-9.]/g, ''));
+    });
     return JSON.stringify({
       chars: text.length,
       undefinedOnScreen: /\\bundefined\\b/.test(text),
@@ -371,6 +383,7 @@ console.log('\n== and to the money ==');
          heading "GO AND COLLECT THIS — THE LAST 30 DAYS (0)" is not money owed. */
       listsOwed: /\\$[\\d,]+\\.\\d\\d\\s*(to collect|still owed)/i.test(text) ||
         /go and collect this[^()]*\\((?!0\\))\\d+\\)/i.test(text),
+      owedFigure: owedFigure,
       headText: ((document.getElementById('moneyHead')||{}).innerText||'').replace(/\\s+/g, ' ').slice(0, 160),
       owedSample: ((text.match(/[^.]{0,60}\\$[\\d,]+\\.\\d\\d\\s*(to collect|still owed)/i) || [''])[0]).slice(0, 120)
     });
@@ -380,6 +393,8 @@ console.log('\n== and to the money ==');
   ok('  and no $undefined or $NaN', money.dollarUndefined === false, money);
   ok('  and it does not say nothing is owed while listing what is owed',
      !(money.saysNothingOwed && money.listsOwed), money);
+  ok('  and it does not say nothing is owed while the year shows money still owed',
+     !(money.saysNothingOwed && money.owedFigure > 0), money);
 }
 
 try { chrome.proc.kill(); } catch { /* already gone */ }

@@ -127,13 +127,15 @@ try {
       if (sel.options[i].text === want) { sel.selectedIndex = i; break; }
     }
     sel.dispatchEvent(new Event('change', { bubbles: true }));
+    /* DP1: the token is now collected on a poll a quarter of a second after the request, so the
+       card that shows while it works is read in the same turn as the tap, not 400 ms later. */
+    window.__pairDuring = (document.getElementById('sharedPanel')||{}).innerText || '';
     return 1;
   })()`);
 
   /* The card that shows while the token is collected. */
   await wait(400);
-  const during = String(await chrome.eval(
-    `(document.getElementById('sharedPanel')||{}).innerText || ''`));
+  const during = String(await chrome.eval(`window.__pairDuring || ''`));
   ok('while it works, it says it is pairing the phone',
      /Pairing this phone/i.test(during) || /set up as/i.test(during), during.slice(0, 160));
   ok('  and never says anybody is deciding',

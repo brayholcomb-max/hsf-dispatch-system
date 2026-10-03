@@ -118,6 +118,8 @@ export async function unfinishedStops(db, { date, now = Date.now(), lookBackDays
         AND s.status NOT IN ('COMPLETE', 'CANCELED')
         AND o.order_status NOT IN ('CANCELED', 'VOID')
         AND o.archived_at IS NULL
+        -- Recorded by hand afterwards (RECORD DELIVERY): what was delivered and paid is answered.
+        AND NOT EXISTS (SELECT 1 FROM past_deliveries pd WHERE pd.order_id = s.order_id)
       ORDER BY r.route_date, r.driver_id, s.stop_sequence`
   ).bind(from, day).all();
 

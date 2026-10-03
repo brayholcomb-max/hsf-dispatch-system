@@ -160,8 +160,15 @@ console.log('\n== the instructions tell people to ask, not to type ==');
 for (const doc of ['DRIVER_INSTALL.md', 'OPERATOR_INSTALL.md']) {
   const text = readFileSync(join(ROOT, doc), 'utf8');
   ok(doc + ' says there is no code', /no code|no setup code/i.test(text));
-  ok('  and describes request-and-approve',
-    /REQUEST ACCESS|REQUEST DEVICE ACCESS/.test(text), doc);
+  /* Driver phones pair on name-tap (2df152c): the driver guide describes choosing a name and never
+     an approval step, which is banned copy for drivers. Operator phones still request and approve. */
+  if (doc === 'DRIVER_INSTALL.md') {
+    ok('  and describes choosing your name to pair', /WHO ARE YOU\?[\s\S]*Tap your name/.test(text), doc);
+    ok('  and never describes an approval step', !/REQUEST ACCESS|approves? (this|the) phone|waiting for approval/i.test(text), doc);
+  } else {
+    ok('  and describes request-and-approve',
+      /REQUEST ACCESS|REQUEST DEVICE ACCESS/.test(text), doc);
+  }
   ok('  and never asks anyone to type one',
     !/type (the|a) code|enter (the|a) code/i.test(text), doc);
 }

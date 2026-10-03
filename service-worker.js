@@ -2,7 +2,7 @@
    Cache-first for everything we ship, so a driver with no signal still gets
    the full app, the package photos and both QR codes.
    Release marker (changes every deploy so the SW bytes change):
-   Driver build 4.12.0 / hsf-driver-v44
+   Driver build 4.20.0 / hsf-driver-v52
 
    5.0C: the Driver cache never touches the shared-data API or the Operator app.
    Both are live-data surfaces where a cached copy is always wrong, so the fetch
@@ -141,6 +141,131 @@ function verifyComplete(cache) {
   }));
 }
 
+/* ---------------------------------------------------------------------------
+   THIS GENERATION IS THE ONLY ONE THAT MATTERS (FR1, 2026-09-25)
+   ---------------------------------------------------------------------------
+   Field evidence, Conrad's iPhone: the current worker was controlling, its
+   generation was complete and the route was on the phone, and the readiness
+   screen still said the update had only half finished. Activate had retired the
+   old generation correctly; an old page then CREATED it again, because the page
+   asked `caches.open(<the name it was loaded with>)` and open() creates. Nothing
+   deleted it again until the next deploy, so every check in between counted two
+   Driver caches and called it MIXED.
+
+   So the worker, which owns its generation, now does three things itself:
+     - answers the page's "which generation, and is it whole?" (the page never
+       has to open a cache by name to find out);
+     - re-fetches its own missing files when the page asks it to prepare;
+     - deletes any OLDER Driver generation it finds, but ONLY once its own is
+       proven complete. The only complete working copy is never the one to go,
+       and a newer generation that is still installing is never touched.
+   --------------------------------------------------------------------------- */
+var PREFIX = String(CACHE || '').replace(/\d+$/, '');
+var GEN = Number((String(CACHE || '').match(/(\d+)$/) || [])[1]);
+
+/* OLDER generations only. While this worker is active the NEXT one may be
+   installing, filling its own cache; deleting "everything that is not mine"
+   from here would pull that cache out from under the install. The newer worker
+   retires this one in its own activate, as it always has. */
+function isOlderDriverCache(k) {
+  if (!PREFIX || k === CACHE || String(k).indexOf(PREFIX) !== 0) return false;
+  var n = Number(String(k).slice(PREFIX.length));
+  return isFinite(GEN) && isFinite(n) && String(k).slice(PREFIX.length) !== '' && n < GEN;
+}
+
+/* What the page's OFFLINE READY check needs, measured against THIS worker's
+   own critical list. Read-only: a generation that does not exist is reported
+   as missing, never created. Either shell key satisfies both, as in app.js. */
+function generationReport() {
+  var list = self.HSF_CRITICAL || [];
+  var all = function () {
+    return list.map(function (c) { return { url: c.url, label: c.label || c.url }; });
+  };
+  return caches.has(CACHE).then(function (has) {
+    if (!has) return { type: 'HSF_GENERATION', generation: CACHE, exists: false, complete: false, missing: all() };
+    return caches.open(CACHE).then(function (cache) {
+      return Promise.all(list.map(function (item) {
+        return cache.match(item.url, { ignoreSearch: true }).then(function (hit) {
+          if (hit) return null;
+          if (item.url === './' || item.url === './index.html') {
+            return cache.match(item.url === './' ? './index.html' : './', { ignoreSearch: true })
+              .then(function (alt) { return alt ? null : item; });
+          }
+          return item;
+        });
+      })).then(function (res) {
+        var missing = res.filter(Boolean).map(function (c) { return { url: c.url, label: c.label || c.url }; });
+        return { type: 'HSF_GENERATION', generation: CACHE, exists: true,
+                 complete: missing.length === 0, missing: missing };
+      });
+    });
+  });
+}
+
+/* Retire other Driver generations, only when this one is provably whole. */
+function sweepObsolete() {
+  return caches.has(CACHE).then(function (has) {
+    if (!has) return [];
+    return caches.open(CACHE).then(verifyComplete).then(function () {
+      return caches.keys();
+    }).then(function (keys) {
+      var old = keys.filter(isOlderDriverCache);
+      return Promise.all(old.map(function (k) { return caches.delete(k); }))
+        .then(function () { return old; });
+    });
+  }).catch(function () { return []; });
+}
+
+/* A navigation is when an old tab's leftovers are most likely to be found, and
+   it costs nothing to look; at most once a minute per worker. */
+var lastSweepAt = 0;
+function sweepSoon() {
+  var now = Date.now();
+  if (now - lastSweepAt < 60000) return Promise.resolve([]);
+  lastSweepAt = now;
+  return sweepObsolete();
+}
+
+/* PREPARE FOR OFFLINE USE, done by the owner of the cache. Optional files that
+   will not fetch are left for next time, exactly as install treats them. */
+function refillOwn() {
+  return caches.open(CACHE).then(function (cache) {
+    return Promise.all(PRECACHE.map(function (url) {
+      if (url === './' || url === './index.html') return null;
+      return cache.match(url, { ignoreSearch: true }).then(function (hit) {
+        if (hit) return null;
+        var req;
+        try { req = new Request(url, { cache: 'reload' }); }
+        catch (e) { req = url; }
+        return cache.add(req).catch(function () { return null; });
+      });
+    })).then(function () {
+      return cache.match('./index.html').then(function (a) {
+        return a ? cache.match('./') : null;
+      }).then(function (both) {
+        return both ? null : cacheShell(cache).catch(function () { return null; });
+      });
+    });
+  });
+}
+
+self.addEventListener('message', function (event) {
+  var data = (event && event.data) || {};
+  if (data.type !== 'HSF_GENERATION' && data.type !== 'HSF_PREPARE') return;
+  var port = event.ports && event.ports[0];
+  var reply = function (msg) { try { if (port) port.postMessage(msg); } catch (e) { /* page gone */ } };
+  var work = (data.type === 'HSF_PREPARE' ? refillOwn().catch(function () { return null; }) : Promise.resolve())
+    .then(generationReport)
+    .then(function (report) {
+      return sweepObsolete().then(function (swept) { report.swept = swept; return report; });
+    })
+    .then(reply, function () {
+      reply({ type: 'HSF_GENERATION', generation: CACHE, exists: false, complete: false,
+              missing: [{ label: 'Could not read the offline cache' }] });
+    });
+  if (event.waitUntil) event.waitUntil(work);
+});
+
 self.addEventListener('activate', function (event) {
   /* The old generation is only retired once the new one is proven complete.
      Install already guarantees that — activation cannot happen otherwise — but
@@ -161,6 +286,18 @@ self.addEventListener('activate', function (event) {
   );
 });
 
+/* THIS GENERATION FIRST (FR1). `caches.match` searches EVERY cache, oldest
+   first, so a retired generation that an old tab re-created could answer ahead
+   of this one. Look in our own generation, then fall back to any (the "stale
+   but working beats blank" rule the activate handler already follows). Never
+   creates the cache: `has` before `open`. */
+function fromOwnGeneration(req) {
+  return caches.has(CACHE).then(function (has) {
+    if (!has) return undefined;
+    return caches.open(CACHE).then(function (c) { return c.match(req, { ignoreSearch: true }); });
+  }).catch(function () { return undefined; });
+}
+
 self.addEventListener('fetch', function (event) {
   var req = event.request;
 
@@ -176,8 +313,16 @@ self.addEventListener('fetch', function (event) {
   /* Navigations always resolve to the cached shell so the app opens offline
      even at a URL that was never visited before (e.g. a deep hash link). */
   if (req.mode === 'navigate') {
+    /* FR1: an old tab may have re-created a retired generation since the last
+       look. Opening HSF is a good moment to tidy it away (never blocking the
+       page, and never before this generation is proven whole). */
+    if (event.waitUntil) { try { event.waitUntil(sweepSoon()); } catch (e) { /* fine */ } }
     event.respondWith(
-      caches.match('./index.html', { ignoreSearch: true }).then(function (hit) {
+      fromOwnGeneration('./index.html').then(function (hit) {
+        return hit || fromOwnGeneration('./');
+      }).then(function (hit) {
+        return hit || caches.match('./index.html', { ignoreSearch: true });
+      }).then(function (hit) {
         /* Either key is a valid shell. Asking for only one is what hid the
            missing-shell bug for so long. */
         return hit || caches.match('./', { ignoreSearch: true });
@@ -225,7 +370,9 @@ self.addEventListener('fetch', function (event) {
      actually safe. The deploy script refuses to ship changed driver code
      without a cache bump, so updates still reach phones. */
   event.respondWith(
-    caches.match(req, { ignoreSearch: true }).then(function (cached) {
+    fromOwnGeneration(req).then(function (hit) {
+      return hit || caches.match(req, { ignoreSearch: true });
+    }).then(function (cached) {
       if (cached) return cached;
       return fetch(req).then(function (res) {
         /* Something we ship but did not precache (or a first-run miss): store

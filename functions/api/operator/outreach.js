@@ -1,0 +1,63 @@
+/* /api/operator/outreach — WHO TO ASK, WHAT TO SAY, WHAT THEY SAID (DO1, 2026-09-22).
+ *
+ *   GET  ?date=YYYY-MM-DD
+ *        The day's staffing answer (stored by the background refresh — nothing is solved here),
+ *        each relevant driver's status, the kind of ask (SOFT_ASK / WORK_OFFER / none), the words,
+ *        their expected shift and pay, and Lyle's one-line summary. `updating: true` while the
+ *        answer is being worked out again.
+ *
+ *   POST { date, driver_id, action: 'copied' | 'sent', kind, text }
+ *        What honestly happened to the message: copied into Messages, or Bray says he sent it.
+ *   POST { date, driver_id, action: 'answer', answer: YES|NO|MAYBE, said, start?, end?, am_pm? }
+ *        What the driver said. YES to a WORK OFFER accepts THAT offer's shift; YES to a soft ask
+ *        is soft availability (never planned) with whatever hours he gave.
+ *   POST { date, driver_id, action: 'withdraw', confirm_release? }
+ *        HSF no longer needs him. Releasing accepted work needs confirm_release: true.
+ *   POST { date, action: 'choose', option: 'SUGGESTED' | 'RESILIENCE' | null }
+ *        Bray chooses the cheaper or the better-prepared plan; only then are work offers drafted.
+ *
+ * NOTHING HERE SENDS A MESSAGE. */
+import { handler, ok, badRequest, readJson, requireDb, fail } from '../../_lib/http.mjs';
+import { requireOperator } from '../../_lib/guard.mjs';
+import { outreachView, recordOutreach, syncOutreachObligations, OutreachError } from '../../_lib/outreach.mjs';
+import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
+import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
+
+const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ''));
+
+export const onRequestGet = handler(async (context) => {
+  const { denied, db } = await requireOperator(context);
+  if (denied) return denied;
+  const date = new URL(context.request.url).searchParams.get('date');
+  if (!isDate(date)) return badRequest('date=YYYY-MM-DD is required');
+  const view = await outreachView(db, date);
+  /* An answer that is out of date is brought current after the response, never while Bray waits. */
+  if (view.updating || !view.state) refreshStaffingInBackground(context, requireDb(context.env), { include: [date] });
+  return ok(view);
+});
+
+export const onRequestPost = handler(async (context) => {
+  const { denied, db, actor } = await requireOperator(context);
+  if (denied) return denied;
+  const body = await readJson(context.request);
+  if (!body) return badRequest('Body is not valid JSON');
+  if (!isDate(body.date)) return badRequest('date=YYYY-MM-DD is required');
+  let result;
+  try {
+    result = await recordOutreach(db, { ...body, actor: (actor && actor.identity) || 'operator' });
+  } catch (e) {
+    if (e instanceof OutreachError) {
+      return fail(e.code === 'CONFIRM_RELEASE' ? 409 : 400, e.code, e.message, e.extra);
+    }
+    throw e;
+  }
+  /* A driver's answer changes the day: a sent day may need repairing, and staffing always
+     recomputes. Bray's cards follow at once from the stored answer. */
+  if (body.action === 'answer' || body.action === 'withdraw') {
+    await repairInBackground(context, body.date,
+      String(body.answer || '').toUpperCase() === 'YES' ? 'DRIVER_HOURS_CHANGED' : 'DRIVER_WITHDREW', body.driver_id);
+  }
+  refreshStaffingInBackground(context, requireDb(context.env));
+  await syncOutreachObligations(db, body.date).catch(() => null);
+  return ok({ ...result, message_sent_by_hsf: false });
+});

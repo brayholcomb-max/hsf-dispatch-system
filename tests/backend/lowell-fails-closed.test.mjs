@@ -70,10 +70,12 @@ eq('and neither does a trim level', capacityOf({ ...lowell, trim: 'SV 4x4' }), n
 console.log('\n== the planner cannot guess ==');
 const adapterSrc = readFileSync(
   new URL('../../functions/_lib/optimizer/adapter.mjs', import.meta.url), 'utf8');
+/* OS1: the one authority is now approval's answer, planningCapacityOf (Stage K0 port), which is
+   capacityOf gated by readiness. Either name is the authority; a default is never substituted. */
 ok('the adapter reads capacity through the one authority',
-   /capacityOf\(truck\)/.test(adapterSrc));
+   /(capacityOf|planningCapacityOf)\(truck\)/.test(adapterSrc));
 ok('and never substitutes a default when it gets nothing back',
-   !/capacityOf\([^)]*\)\s*\|\|\s*\d/.test(adapterSrc));
+   !/(capacityOf|planningCapacityOf)\([^)]*\)\s*\|\|\s*\d/.test(adapterSrc));
 
 const commitSrc = readFileSync(
   new URL('../../functions/_lib/day-commit.mjs', import.meta.url), 'utf8');
@@ -95,9 +97,21 @@ const health = await api('/api/health');
 if (health.status === 200) {
   const today = await api('/api/operator/today');
   const needs = (today.data && today.data.needs_you) || [];
-  const aboutLowell = needs.filter((x) =>
+  /* A soft driver ask ("Check who could drive: ..., Lowell") on some booked Saturday is Lyle's
+     outreach naming the roster, not a warning about Lowell's truck (round 32 provenance: an earlier
+     suite's fixture day). Such an ask must still never talk about his truck; every other card
+     naming him is the noise this section forbids. */
+  const isAsk = (x) => x.type === 'OBLIGATION_DRIVER_OUTREACH';
+  const asks = needs.filter((x) => isAsk(x) && /lowell/i.test(String(x.title || '')));
+  ok('an ask naming Lowell never mentions his truck or capacity',
+     asks.every((x) => !/frontier|truck|capacity|bed/i.test(String(x.title || '') + String(x.detail || ''))),
+     asks.map((x) => ({ type: x.type, title: x.title })));
+  const aboutLowell = needs.filter((x) => !isAsk(x) &&
     /lowell|frontier/i.test(String(x.title || '') + String(x.detail || '')));
-  eq('TODAY says nothing about Lowell while he is not working', aboutLowell.length, 0);
+  /* The card itself goes in the failure, so a state-dependent hit names what raised it. */
+  ok('TODAY says nothing about Lowell while he is not working  got=' + aboutLowell.length,
+     aboutLowell.length === 0,
+     aboutLowell.map((x) => ({ type: x.type, title: x.title, for_date: x.for_date || null })));
 
   /* ================== 4. ONE FACT ACTIVATES HIM, WITH NO CODE CHANGE */
   console.log('\n== one fact in, and he is working ==');

@@ -91,6 +91,50 @@ export function compositionSnapshot(stops) {
 }
 
 /**
+ * The composition JSON frozen onto a LEFT_BARN event for one load, read from the
+ * route as it stands at this moment. Null when it cannot be read: a snapshot is
+ * a bonus and the departure is the record, so a driver leaving the barn is never
+ * blocked by it and the inventory reads back as UNKNOWN.
+ *
+ * One reader for both writers of LEFT_BARN: the load flow (/api/driver/load) and
+ * the GO of a one-load day (/api/driver/readiness, PL-2).
+ */
+/* The note on the LOAD_STARTED / LEFT_BARN pair that GO writes on a one-load day. That LOAD_STARTED marks the
+   departure, not the driver beginning to load, so anything measuring time at the barn must skip it. */
+export const GO_INFERRED_LOAD_NOTE = 'Recorded from GO: a one-load day has no separate load step';
+
+export async function leftBarnCompositionJson(db, routeId, loadIndex) {
+  try {
+    const { results: lines = [] } = await db.prepare(
+      `SELECT s.order_id, s.load_je, o.customer_name
+         FROM route_stops s JOIN orders o ON o.id = s.order_id
+        WHERE s.route_id = ? AND s.load_index = ?
+          AND UPPER(s.status) NOT IN ('CANCELED')
+        ORDER BY s.stop_sequence`
+    ).bind(routeId, loadIndex).all();
+
+    const items = new Map();
+    const ids = lines.map((l) => l.order_id);
+    for (let i = 0; i < ids.length; i += 80) {
+      const slice = ids.slice(i, i + 80);
+      const q = slice.map(() => '?').join(',');
+      const { results: rows = [] } = await db.prepare(
+        `SELECT order_id, package, quantity, custom_pieces FROM order_items
+          WHERE order_id IN (${q}) ORDER BY order_id, seq`
+      ).bind(...slice).all();
+      for (const r of rows) {
+        if (!items.has(r.order_id)) items.set(r.order_id, []);
+        items.get(r.order_id).push(r);
+      }
+    }
+    return JSON.stringify(compositionSnapshot(
+      lines.map((l) => ({ ...l, items: items.get(l.order_id) || null }))));
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
  * What is on every truck on this day, and what of it is spare.
  *
  * Returns Map(driver_id → {

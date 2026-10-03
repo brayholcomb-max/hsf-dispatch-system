@@ -145,7 +145,7 @@ ok('and reports which assigned routes now need review',
   Array.isArray(demoted.data.routes_needing_review));
 
 /* Not-trained drivers must not be offered for a solo route. */
-await req('/api/operator/availability', { body: { date: day, ask_all: true, requested_start: '08:00', estimated_end: '15:00' } });
+await req('/api/operator/availability', { body: { confirm_unusual_day: true, /* LC1.1: a fixture Saturday is years out on purpose. */  date: day, ask_all: true, requested_start: '08:00', estimated_end: '15:00' } });
 await req('/api/operator/availability', { body: { date: day, driver_id: traineeId, response: 'YES' } });
 const plan = await req('/api/operator/plan?date=' + day);
 const top = (plan.data.top_drivers || []).find((t) => t.driver_id === traineeId);
@@ -397,17 +397,18 @@ eq('and it can be turned off', off.data.unsubscribed, true);
    The reason this test used to forbid the button was that promising alerts that
    never arrive is worse than having none. Now they arrive, so what matters is
    HOW it asks. */
+/* P4 renamed the button to what it does on THIS phone; the rule is unchanged. */
 ok('the Operator app offers an enable-notifications control',
-  /ENABLE NOTIFICATIONS/.test(opJs));
+  /TURN ON ALERTS FOR THIS PHONE/.test(opJs));
 ok('  and only asks for permission on an explicit tap',
-  /notifOn[\s\S]{0,400}addEventListener\('click'[\s\S]{0,400}requestPermission/.test(opJs),
+  /onBtn = el\('notifOn'\)[\s\S]{0,200}addEventListener\('click'[\s\S]{0,900}requestPermission/.test(opJs),
   'permission is requested outside a click handler');
 ok('  never on page load',
   !/^\s*Notification\.requestPermission\(\)/m.test(opJs), 'a bare requestPermission call exists');
 ok('  it explains the iPhone Home Screen requirement rather than failing silently',
   /Home Screen app/.test(opJs), null);
 ok('  and says the notification carries no customer detail',
-  /a customer follow-up is due/.test(opJs), null);
+  /No customer[\s\S]{0,80}name, no number, no amount/.test(opJs), null);
 ok('  while making clear the work stays on TODAY either way',
   /stays on TODAY/.test(opJs), null);
 

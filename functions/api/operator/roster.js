@@ -15,11 +15,11 @@
      * Preferred-group membership is Operator-controlled data. Analytics may
        recommend a change; nothing changes it silently. */
 
-import { handler, ok, badRequest, notFound, readJson } from '../../_lib/http.mjs';
+import { handler, ok, json, badRequest, notFound, readJson, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { drives, splitsOnly, normalizeRole, roleLabel } from '../../_lib/roles.mjs';
-import { workStateFor } from '../../_lib/work-state.mjs';
+import { workStatesBatch } from '../../_lib/work-state.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 
 const STATUSES = ['READY', 'IN_TRAINING', 'NEEDS_TRAINING'];
@@ -27,6 +27,11 @@ const STATUSES = ['READY', 'IN_TRAINING', 'NEEDS_TRAINING'];
 export const onRequestGet = handler(async (context) => {
   const { denied, db } = await requireOperator(context);
   if (denied) return denied;
+  /* HOW LONG EACH PART TOOK (operator-p0-operability-1). Said in a Server-Timing header, which
+     Chrome's Network panel shows, and as `_timing` in the body only where test controls are on. */
+  const t0 = Date.now();
+  const marks = {};
+  const mark = (k) => { marks[k] = Date.now() - t0; };
   const { results = [] } = await db.prepare(
     `SELECT d.*,
             (SELECT COUNT(*) FROM driver_devices dv WHERE dv.driver_id = d.id AND dv.active = 1) AS device_count,
@@ -47,8 +52,15 @@ export const onRequestGet = handler(async (context) => {
      holding it is working, and only leaving the barn makes that true. */
   const asOf = new URL(context.request.url).searchParams.get('date') ||
     businessToday();
+  mark('roster_ms');
+  /* EVERY DRIVER AT ONCE (operator-p0-operability-1). This awaited workStateFor() per driver:
+     two or three D1 round trips each, one driver after another, so a forty-name roster paid eighty
+     to a hundred and twenty sequential round trips before the screen could draw a single row. The
+     batch read asks the same questions for everybody in two rounds. */
+  const states = await workStatesBatch(db, results.map((d) => d.id), { date: asOf });
+  mark('work_state_ms');
   for (const d of results) {
-    const w = await workStateFor(db, d.id, { date: asOf });
+    const w = states.get(String(d.id));
     d.work_state = w.state;
     d.working = w.working;
     d.work_words = w.words;
@@ -60,7 +72,12 @@ export const onRequestGet = handler(async (context) => {
     d.closed_by = w.closed_by || null;
   }
 
-  return ok({
+  const total_ms = Date.now() - t0;
+  /* Each part's own duration, the same numbers the header carries. */
+  const timing = { roster_ms: marks.roster_ms || 0, work_state_ms: (marks.work_state_ms || 0) - (marks.roster_ms || 0),
+    total_ms, drivers: results.length };
+  return json({ ok: true,
+    ...(testControlsEnabled(context.env) ? { _timing: timing } : {}),
     drivers: results,
     work_state_date: asOf,
     preferred_group: results.filter((d) => d.preferred_group).map((d) => d.display_name),
@@ -76,7 +93,8 @@ export const onRequestGet = handler(async (context) => {
       splitters_only: results.filter((d) => splitsOnly(d)).length,
       paired: results.filter((d) => d.device_count > 0).length
     }
-  });
+  }, 200, { 'Server-Timing': 'roster;dur=' + timing.roster_ms + ', work_state;dur=' + timing.work_state_ms +
+    ', total;dur=' + total_ms });
 });
 
 export const onRequestPost = handler(async (context) => {

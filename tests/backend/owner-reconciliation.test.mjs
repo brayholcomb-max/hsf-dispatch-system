@@ -51,7 +51,7 @@ if (health !== 200) {
 }
 
 const dbFile = globSync(join(ROOT, '.wrangler/state/v3/d1/miniflare-D1DatabaseObject/*.sqlite')).find((f) => !/metadata/.test(f));
-const sql = (q) => execFileSync('sqlite3', [dbFile, q], { encoding: 'utf8' }).trim();
+const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 10000', dbFile, q], { encoding: 'utf8' }).trim();
 const lit = (v) => "'" + String(v).replace(/'/g, "''") + "'";
 const key = (o) => 'HSF-ORDER-' + o;
 

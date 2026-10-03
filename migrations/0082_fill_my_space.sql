@@ -1,0 +1,33 @@
+-- 0082 — FILL MY SPACE is a durable fact about an order, not a missing count.
+--
+-- A real "Just fill my space" order (production, 2026-09-29) had its planning estimate entered
+-- (custom_pieces = 275, per sat-casey) and from that moment nothing anywhere could tell it apart
+-- from a customer who ordered exactly 275 pieces. The Driver saw "275 pieces". The customer asked
+-- for their rack to be filled, and is probably not home to say stop.
+--
+-- Three truths, kept apart:
+--   A. the PLANNING ESTIMATE  — order_items.custom_pieces (truck capacity, loading, feasibility);
+--   B. the PHYSICAL TARGET    — fill the pictured rack/space completely (this column, 'FILL_SPACE');
+--   C. the ACTUAL COUNT       — recorded by the driver at the door (completion_events payload),
+--                               which reprices the stop, the order and the ledger (LD-1).
+--
+-- WHY A COLUMN, AND WHY ON orders. No existing column honestly says this: pricing_treatment is
+-- about complimentary money, expected_home is about presence, custom_pieces is the estimate itself.
+-- It lives on the ORDER rather than on order_items because every item write (writeItems,
+-- writeItemStatements, driver corrections, proposals, intake replays) deletes and re-inserts the
+-- lines; a marker on the line would be silently dropped by any writer that did not carry it.
+-- It applies to the order's CUSTOM line; on an order with no CUSTOM line it means nothing and the
+-- PATCH refuses to set it. It is EXPLICIT: never inferred from whether a piece count exists, and
+-- historical CUSTOM orders are deliberately not classified here. Only new website intake sets it
+-- automatically ("Custom — Fill the space shown on arrival"); an existing order is marked by the
+-- Operator (PATCH /api/operator/orders/:id { fill_mode: 'FILL_SPACE' }).
+--
+-- A LOAD RESERVE (what to bring) is NOT stored: the Driver's load screen says "bring enough to fill
+-- the space; the truck limit is the ceiling", so nothing here can be mistaken for what to deliver.
+-- quoted_amount_cents is untouched: the estimate is never a quote.
+--
+-- Not planning content: it changes no load, time or price, so it is not in the plan hash or the
+-- 0018 triggers. The Driver's route packet reads it live (functions/api/driver/route/current.js),
+-- so marking an order on an already-approved day reaches the phone without a re-approval.
+
+ALTER TABLE orders ADD COLUMN fill_mode TEXT CHECK (fill_mode IS NULL OR fill_mode = 'FILL_SPACE');

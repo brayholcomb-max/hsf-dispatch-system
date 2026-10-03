@@ -26,7 +26,24 @@ import { newId, nowIso, auditStatement } from './db.mjs';
 import { juniorEquivalent } from './optimizer/adapter.mjs';
 import { priceStop } from './standards.mjs';
 
-export function normalizeItems(rawItems) {
+/* `unmeasuredCustom`: a CUSTOM line with NO piece count is FILL MY SPACE / QUANTITY TBD.
+   A website "Just fill my space" line has no piece count until the wood is on the driveway, and it
+   can share a cart with standard packages. Intake keeps that line (custom_pieces null) instead of
+   refusing the whole cart.
+
+   THE OPERATOR'S ORDER SHEET ALLOWS IT TOO (sat-casey, 2026-09-29). A real fill-my-space order
+   (Casey) could not be moved to Saturday: every SAVE sent the order's one CUSTOM line back with no
+   count, and this refused it with "A CUSTOM line needs its piece count", so a date change, a phone
+   number or a note could never be saved on it. Saving is not planning: a blank count is kept as
+   quantity TBD, and order-readiness.mjs holds the DELIVERY as PLANNING QUANTITY NEEDED (reason
+   CUSTOM_NEEDS_PIECES) until somebody enters an estimated count, which is the approval estimate
+   the driver's count at CUSTOMER SAID STOP later replaces (LD-1 / LD-3).
+
+   A count that IS given must still be a whole number of 1 or more. The strict callers — the
+   driver's own item correction, correction proposals, the money-by-driver snapshot and a
+   correction of a FINISHED order — keep "needs its piece count": a delivered custom load was
+   counted, and a correction may change that count but never erase it. */
+export function normalizeItems(rawItems, { unmeasuredCustom = false } = {}) {
   const items = [];
   const seen = new Set();
   for (const r of rawItems || []) {
@@ -40,7 +57,11 @@ export function normalizeItems(rawItems) {
     }
     const pieces = r.custom_pieces === undefined || r.custom_pieces === null || r.custom_pieces === ''
       ? null : Number(r.custom_pieces);
-    if (pkg === 'CUSTOM' && (!Number.isInteger(pieces) || pieces < 1)) {
+    if (pkg === 'CUSTOM' && pieces !== null && (!Number.isInteger(pieces) || pieces < 1)) {
+      return { error: 'A CUSTOM piece count must be a whole number, 1 or more' +
+        (unmeasuredCustom ? ' — or leave it blank for fill my space (quantity to be counted).' : '.') };
+    }
+    if (pkg === 'CUSTOM' && pieces === null && !unmeasuredCustom) {
       return { error: 'A CUSTOM line needs its piece count.' };
     }
     if (pkg !== 'CUSTOM' && pieces !== null) {
@@ -110,9 +131,25 @@ export async function readItems(db, orderId) {
   return results;
 }
 
-export function itemsSummary(items) {
+/* FILL MY SPACE (0082). A CUSTOM line on an order whose fill_mode is FILL_SPACE is "fill the customer's
+   space"; its piece count is the PLANNING ESTIMATE and is never written as the quantity. */
+export function itemsSummary(items, { fillMySpace = false } = {}) {
   return items.map((i) => i.quantity + '× ' + i.package[0] + i.package.slice(1).toLowerCase() +
-    (i.custom_pieces ? ' (' + i.custom_pieces + ' pieces)' : '')).join(' + ');
+    (i.package === 'CUSTOM' && fillMySpace
+      ? (i.custom_pieces ? ' (fill my space · planning estimate ~' + i.custom_pieces + ')'
+                         : ' (fill my space, not measured yet)')
+      : (i.custom_pieces ? ' (' + i.custom_pieces + ' pieces)'
+        : (i.package === 'CUSTOM' ? ' (fill my space, not measured yet)' : '')))).join(' + ');
+}
+
+/* Is this order FILL MY SPACE? The explicit marker (orders.fill_mode = 'FILL_SPACE', 0082) AND a
+   CUSTOM line to apply it to. Never inferred from a missing count. */
+export const FILL_SPACE = 'FILL_SPACE';
+export function isFillMySpace(order, items) {
+  if (!order || String(order.fill_mode || '').toUpperCase() !== FILL_SPACE) return false;
+  const lines = Array.isArray(items) && items.length ? items
+    : (order.package ? [{ package: order.package }] : []);
+  return lines.some((i) => String(i.package || '').toUpperCase() === 'CUSTOM');
 }
 
 /* THE STATEMENTS, so a caller can put item writes in the SAME batch as its own
@@ -175,7 +212,7 @@ export async function canonicalPricing(db, order, std) {
     return {
       ...priced,
       items,
-      items_summary: itemsSummary(items),
+      items_summary: itemsSummary(items, { fillMySpace: isFillMySpace(order, items) }),
       junior_equivalent: Math.round(itemsJuniorEquivalents(std, items) * 1000) / 1000,
       amount_basis: priced.basis,
       standards_rev_used: std.rev

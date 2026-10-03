@@ -245,7 +245,10 @@ export const onRequestPost = handler(async (context) => {
          LEFT JOIN payment_status p ON p.route_stop_id = s.id
         WHERE s.route_id = ?
           AND UPPER(COALESCE(p.method, '')) IN ('CASH','CHECK')
-          AND COALESCE(p.custody_state, '') <> 'WITH_OWNER'`
+          /* CR1: 'RECEIVED' is the value that means the business has it. This
+             read 'WITH_OWNER', which payment_status never holds, so cash already
+             recorded received still opened a "driver is holding it" row. */
+          AND COALESCE(p.custody_state, '') <> 'RECEIVED'`
     ).bind(routeId).all();
     for (const c of cashStops) {
       const verified = Number(c.verified_cents);

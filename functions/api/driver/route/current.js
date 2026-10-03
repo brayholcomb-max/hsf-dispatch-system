@@ -29,6 +29,11 @@ import { driverGuard } from '../../../_lib/auth.mjs';
 import { dollarStringFromCents, newId } from '../../../_lib/db.mjs';
 import { businessToday, yesterdayOf } from '../../../_lib/business-date.mjs';
 import { PAYMENT_DUE, WORK_DELIVERY } from '../../../_lib/payment-obligation.mjs';
+import { commitmentInterval } from '../../../_lib/commitments.mjs';
+import { defaultAssumptions, serviceMinutesForItems } from '../../../_lib/optimizer/adapter.mjs';
+import { getActiveStandards } from '../../../_lib/standards.mjs';
+import { customerAmountFor } from '../../../_lib/price-truth.mjs';
+import { isFillMySpace } from '../../../_lib/order-items.mjs';
 
 const newDownloadId = () => newId('dl');
 
@@ -100,6 +105,9 @@ export const onRequestGet = handler(async (context) => {
     `SELECT s.id, s.order_id, s.stop_sequence, s.status, s.version,
             s.operational_snapshot_json, o.revision AS order_revision,
             s.load_index, s.load_je, s.finalized_amount_cents,
+            s.planned_arrival_min, s.planned_departure_min,
+            o.amount_due_cents, o.amount_override_cents, o.distance_state, o.distance_fee_cents,
+            o.pricing_treatment, o.service_recovery_id, o.fill_mode,
             a.items_json      AS amend_items,
             a.items_summary   AS amend_summary,
             a.amount_due_cents AS amend_amount,
@@ -139,6 +147,21 @@ export const onRequestGet = handler(async (context) => {
         AND TRIM(s.operational_snapshot_json) != ''
       ORDER BY s.stop_sequence`
   ).bind(route.id).all();
+
+  /* PROPOSED CORRECTIONS STILL WAITING ON A DECISION, per stop (P2R). */
+  const pendingByStop = new Map();
+  if (stops.length) {
+    const marks = stops.map(() => '?').join(',');
+    const { results: pend = [] } = await db.prepare(
+      `SELECT route_stop_id, id, to_summary, to_amount_cents, created_at
+         FROM order_correction_proposals
+        WHERE status IN ('PROPOSED', 'APPLYING') AND route_stop_id IN (${marks})`
+    ).bind(...stops.map((x) => x.id)).all().catch(() => ({ results: [] }));
+    for (const p of pend) {
+      pendingByStop.set(p.route_stop_id, { proposal_id: p.id, proposed: p.to_summary,
+        proposed_amount_cents: p.to_amount_cents, since: p.created_at });
+    }
+  }
 
   /* If anything was withheld for that reason, the route says so rather than
      quietly being short a customer. */
@@ -242,7 +265,20 @@ export const onRequestGet = handler(async (context) => {
         : null
     },
     view,
-    stops: (() => {
+    stops: await (async () => {
+      /* HOW LONG THE WORK AT THE DOOR TAKES, from the same model the approval
+         checks promises with (P2R). The planned departure minus the planned
+         arrival is NOT that number: when a driver is early the planner waits for
+         the window to open, and the wait is in there too — which told a driver
+         forty-five minutes early to call because he would be "late". */
+      const std = await getActiveStandards(db).catch(() => null);
+      const assumptions = defaultAssumptions();
+      const workMinutes = (snap) => {
+        try {
+          const m = serviceMinutesForItems(snap.items || [], snap.service, assumptions, std);
+          return Number(m) > 0 ? Math.round(Number(m)) : null;
+        } catch { return null; }
+      };
       /* The current/next stop is the first one still PENDING. */
       const currentIdx = stops.findIndex((s) => s.status === 'PENDING');
       return stops.map((s, i) => {
@@ -290,6 +326,13 @@ export const onRequestGet = handler(async (context) => {
           snap.amount_due_cents = Number(s.finalized_amount_cents);
         }
 
+        /* FILL MY SPACE, READ LIVE (0082). Not planning content — it moves no load, time or
+           price — so it is not frozen into the approval: an owner who marks an order on an
+           already-approved day must reach the driver on the next sync, not after a re-approval.
+           Applies only to an order that still has a CUSTOM line. */
+        snap.fill_mode = isFillMySpace({ fill_mode: s.fill_mode, package: snap.pkg },
+          Array.isArray(snap.items) ? snap.items : null) ? 'FILL_SPACE' : null;
+
         const base = {
           stop_id: s.id,
           order_id: s.order_id,
@@ -300,6 +343,11 @@ export const onRequestGet = handler(async (context) => {
              wherever this number changes between consecutive stops. */
           load_index: s.load_index == null ? 1 : Number(s.load_index),
           load_je: s.load_je == null ? null : Number(s.load_je),
+          /* The approved schedule for this stop (0045). Departure minus arrival is
+             the service time the plan allowed — which the phone needs, because a
+             promise's END is the latest COMPLETION, not the latest arrival (P2R). */
+          planned_arrival_min: s.planned_arrival_min == null ? null : Number(s.planned_arrival_min),
+          planned_departure_min: s.planned_departure_min == null ? null : Number(s.planned_departure_min),
           status: s.status,
           stop_version: s.version,
           /* The address is always visible: the driver needs to see the whole
@@ -325,6 +373,20 @@ export const onRequestGet = handler(async (context) => {
              amountDue as text and never does float math. */
           amount_due_display: (snap.amount_due_cents === null || snap.amount_due_cents === undefined)
             ? '' : dollarStringFromCents(snap.amount_due_cents),
+          /* WHAT A COUNT AT THE DOOR IS WORTH, WITHOUT A SIGNAL (LD-1, 2026-09-29).
+
+             A custom stop is approved at an ESTIMATE, and the amount above is
+             that estimate. When the driver sets the final count the server
+             reprices it (events.js, CORRECTION:driver-custom-count) as
+             customerAmountFor(order, counted wood): the counted wood, plus an
+             ACCEPTED long-distance fee, or $0 for a make-good. The phone has to
+             reach the same number on its own — often with no signal — so it is
+             handed the two parts of that rule that are not the wood. Read live
+             from the order, the way the server's repricing reads them. */
+          ...(() => {
+            const parts = customerAmountFor(s, { product: 0 });
+            return { surcharge_cents: parts.surcharge_cents || 0, complimentary: !!parts.complimentary };
+          })(),
           /* WHETHER THERE IS ANYTHING TO COLLECT (5.0H.79).
 
              Frozen at approve time and carried here. The fallback matters: a
@@ -339,6 +401,28 @@ export const onRequestGet = handler(async (context) => {
              every route approved from now on carries the real decision. */
           payment_obligation: snap.payment_obligation || PAYMENT_DUE,
           work_kind: snap.work_kind || WORK_DELIVERY,
+          /* THE APPROVED PROMISE, AS NUMBERS (P2R, 2026-09-21).
+           *
+           * The phone's "call the customer" rule compared a new ETA with the time
+           * the customer was LAST TOLD — a field the driver typed or the ETA text
+           * filled in. That is a stale communication timestamp making a live
+           * decision, and the owner asked for it gone. What the driver should
+           * compare against is what HSF PROMISED: the window, parsed once, here,
+           * by the same parser the planner and the approval use — so the phone
+           * never becomes a second implementation of what a promise means.
+           * WINDOW START is the earliest allowed ARRIVAL; WINDOW END is the latest
+           * allowed COMPLETION. A preference is not a promise and sends nothing. */
+          ...(() => {
+            const iv = commitmentInterval(snap.time_commitment || '');
+            return iv ? { promise_open_min: iv.start, promise_close_min: iv.end,
+                          promise_kind: iv.kind, promise_text: iv.text }
+                      : { promise_open_min: null, promise_close_min: null,
+                          promise_kind: null, promise_text: null };
+          })(),
+          /* A correction the driver proposed that nobody has decided yet. The
+             stop keeps showing what was APPROVED, marked as waiting (P2R). */
+          correction_pending: pendingByStop.get(s.id) || null,
+          service_minutes: workMinutes(snap),
           snapshot: snap
         };
       });

@@ -16,7 +16,10 @@ import { fileURLToPath } from 'node:url';
 import { ensureServer, stopServer, isUp, freePort } from './test-server.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = 8788;
+/* HSF_TEST_PORT lets parallel worktrees each run their own server and database (OS1). The
+   default stays 8788, and every suite reads API, so it is pointed at the same port. */
+const PORT = Number(process.env.HSF_TEST_PORT || 8788);
+if (PORT !== 8788 && !process.env.API) process.env.API = 'http://127.0.0.1:' + PORT;
 const suites = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 if (!suites.length) { console.log('usage: node scripts/run-targeted.mjs backend/<name> browser/<name> ...'); process.exit(2); }
 const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...opts });
@@ -52,7 +55,7 @@ try {
     'cp index.html styles.css pricing.js app.js sop-data.js precache-manifest.js service-worker.js manifest.webmanifest business-date-client.js _headers deploy/',
     'cp driver-shared.mjs driver-sync.mjs event-queue.mjs driver-location.mjs deploy/',
     'rsync -a --delete assets/ deploy/assets/',
-    'cp operator/index.html operator/operator.js operator/operator.css operator/manifest.webmanifest deploy/operator/'
+    'cp operator/index.html operator/operator.js operator/operator.css operator/manifest.webmanifest operator/sw.js deploy/operator/'
   ].join(' && ')]);
   if (sync.status !== 0) throw new Error('deploy sync failed');
 

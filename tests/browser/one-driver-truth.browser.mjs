@@ -253,8 +253,15 @@ console.log('\n== pre-checklist, then the route: the same four stops ==');
      { label: s2.startRouteLabel, truck: s2.truckConfirmed, checklist: s2.checklistDone });
   await chrome.eval(`(function(){ var b = document.querySelector('[data-act="start-route-now"]'); if (b) b.click(); return !!b; })()`);
   await wait(1200);
-  const s3 = await surfaces();
-  ok('it lands on the route', String(s3.hash).indexOf('/stops') !== -1, s3.hash);
+  let s3 = await surfaces();
+  /* DP1: on a day with a reload the truck is loaded next, so START THE ROUTE opens load 1 (whose
+     GO is the departure); a one-load day goes straight to the route. */
+  const loads = await chrome.eval(`(function(){ var sh = HSFApp.getShift(); var n = 1;
+    (sh.stops || []).forEach(function (x) { if (Number(x.loadIndex) > n) n = Number(x.loadIndex); }); return n; })()`);
+  ok('it lands on the route, or on load 1 when the day has a reload',
+     String(s3.hash).indexOf('/stops') !== -1 || (loads > 1 && String(s3.hash).indexOf('/load/1') !== -1), { hash: s3.hash, loads });
+  await nav('stops');
+  s3 = await surfaces();
   eq('  with four stop rows', s3.stopRows, 4);
   eq('  reading the same route', s3.shiftRoute, ROUTE + '@' + V1);
 }

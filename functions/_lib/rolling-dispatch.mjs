@@ -59,9 +59,13 @@ import { loadInputs } from './day-inputs.mjs';
 import { computeTravelMatrix } from './geo-adapter.mjs';
 import { homeBasePoint } from './home-base.mjs';
 import { commitmentInterval } from './commitments.mjs';
-import { capacityOf } from './trucks.mjs';
-import { serviceMinutesForItems, serviceMinutesFor, defaultAssumptions }
+import { planningCapacityOf } from './trucks.mjs';
+import { serviceMinutesForItems, serviceMinutesFor, defaultAssumptions, clockFromMinutes }
   from './optimizer/adapter.mjs';
+import { businessDate, businessMinutes } from './business-date.mjs';
+import { loadRoutePins, pinsForOrders, pinRules, arrangeByPins, insertionKeepsPins, pinsNotKept,
+         pinNotKeptWords } from './route-pins.mjs';
+import { effectiveWindow } from './effective-window.mjs';
 
 /* Work that a repair may rearrange. Everything else is carried through. */
 const MOVEABLE = new Set(['FUTURE']);
@@ -73,7 +77,6 @@ function anchorUsable(a) {
   return !!(a && a.confident && Number.isFinite(a.lat) && Number.isFinite(a.lng));
 }
 
-function minutesOfDay(d) { return d.getUTCHours() * 60 + d.getUTCMinutes(); }
 
 function hhmm(mins) {
   const m = ((Math.round(mins) % 1440) + 1440) % 1440;
@@ -106,7 +109,12 @@ export async function rollingRepair(db, env, date, {
   const { std, planDrivers, trucks, orders } = inputs;
 
   const assumptions = defaultAssumptions();
-  const nowMins = localTimeMinutes === null ? minutesOfDay(new Date(now)) : localTimeMinutes;
+  /* THE BUSINESS CLOCK, NOT UTC (owner cycle, the rolling repair clock). `minutesOfDay` read UTC hours,
+     so a live 10:00 AM Georgia Saturday was judged as 2:00 PM, and every promise window (local
+     minutes) was measured against a clock four or five hours fast. */
+  const nowMins = localTimeMinutes === null ? businessMinutes(new Date(now)) : localTimeMinutes;
+  /* On the route's own day "now" is a floor for anybody; on a future day it means nothing. */
+  const liveToday = date === businessDate(new Date(now));
 
   const orderById = new Map(orders.map((o) => [o.id, o]));
   const truckByDriver = new Map();
@@ -128,6 +136,14 @@ export async function rollingRepair(db, env, date, {
     routes.set(a.driver_id, {
       driver_id: a.driver_id, driver_name: a.driver_name,
       fixed, remaining,
+      /* The remaining stops as they were SENT: what his sent start is read from, whatever a pin or a
+         withdrawal later does to `remaining` (IN-9). */
+      sent_remaining: remaining.slice(),
+      /* When the sent route has him leave the barn, and the times it froze (owner cycle defect 1). */
+      leaves_barn: (a.load_segments && a.load_segments[0] && a.load_segments[0].leaves_barn) || null,
+      starts_at_barn: a.starts_at_barn || null,
+      sent_times: new Map(a.stops.map((st) => [st.order_id,
+        { arrive: st.planned_arrival_min, depart: st.planned_departure_min }])),
       anchor: anchors.get(a.driver_id) || null,
       inv: inventory.get(a.driver_id) || null,
       truck: truckByDriver.get(a.driver_id) || null
@@ -159,6 +175,37 @@ export async function rollingRepair(db, env, date, {
     /* Their remaining customers come off, and go back into the pot below. */
     r.remaining = [];
     r.withdrawn = true;
+  }
+
+  /* ---- LYLE'S PINS (IN-9) ----
+   *
+   * A pin Lyle set is kept by this repair too; route-pins.mjs is the one reading of what a pin means.
+   * Only moveable (FUTURE) stops are arranged; a pin on a done, started or en-route stop is kept by
+   * definition. A delivery pinned to ANOTHER driver who is out today comes off this driver's remaining
+   * stops and is placed on that driver's route by the insertion below; if it cannot go there, it goes
+   * back exactly where it was and Lyle is told (PIN_NOT_KEPT). Nothing is ever dropped for a pin. */
+  const dayPins = pinsForOrders(await loadRoutePins(db, date), orders.map((o) => o.id));
+  const rules = pinRules(dayPins, { assignments: committed.assignments });
+  const pinTrouble = new Map();          /* order_id -> the physical reason a pin could not be kept */
+  const pulled = new Map();              /* order_id -> { from, index, entry } */
+  const nameOfDriver = new Map((inputs.drivers || []).map((d) => [String(d.id), d.display_name]));
+  if (rules.any) {
+    for (const [driverId, r] of routes) {
+      if (r.withdrawn) continue;
+      for (let i = r.remaining.length - 1; i >= 0; i--) {
+        const st = r.remaining[i];
+        const target = rules.driver.get(String(st.order_id));
+        if (!target || target === String(driverId)) continue;
+        const to = routes.get(target);
+        if (!stillDriving.has(target)) continue;           /* judged at the end: DRIVER_NOT_ON_DAY */
+        if (!to || to.withdrawn) {
+          pinTrouble.set(String(st.order_id), { why: 'NO_ROUTE' });
+          continue;
+        }
+        pulled.set(String(st.order_id), { from: driverId, index: i, entry: st });
+        r.remaining.splice(i, 1);
+      }
+    }
   }
 
   /* ---- WHAT NEEDS PLACING: on the day, not on the route of anybody driving ---- */
@@ -263,7 +310,7 @@ export async function rollingRepair(db, env, date, {
    * `reloadBefore` is the index in the sequence at which the driver must call
    * at the barn first. The walk then charges the drive there, the loading, and
    * the drive out, the same way it charges everything else. */
-  function walk(r, sequence, reloadBefore = null) {
+  function walk(r, sequence, reloadBefore = null, startAt = null) {
     /* WHERE HE IS, OR THE BARN — AND THOSE ARE NOT THE SAME UNKNOWN
        (5.0H.59, Phase 2).
 
@@ -282,7 +329,10 @@ export async function rollingRepair(db, env, date, {
        built on a guess about where a truck is. */
     const from = indexOfDriver.has(r.driver_id) ? indexOfDriver.get(r.driver_id) : 0;
     let cursor = from;
-    let t = nowMins;
+    /* EACH DRIVER'S OWN START (owner cycle, the rolling repair clock): see startOf below. A driver
+       whose start nobody knows is not walked at all, rather than walked from a made-up clock. */
+    let t = startAt === null ? startOf.get(r.driver_id) : startAt;
+    if (t === null || t === undefined || !Number.isFinite(t)) return null;
     const arrivals = [];
     let drive = 0, wait = 0, loading = 0;
     let late = null;
@@ -312,8 +362,11 @@ export async function rollingRepair(db, env, date, {
       const w = windowsFor(st.order_id);
       let servedAt = t;
       if (w) {
-        /* The first window this arrival can still be served in. */
-        const usable = w.intervals.find((iv) => t <= iv.end + 1e-6);
+        /* The first window this visit can still be served AND FINISHED in (arrive no earlier than it
+           opens, be finished by the close; CR1, from d933ec4). This compared only the arrival, so a
+           mid-day repair could call a stop kept that would still be unloading after the promise ended. */
+        const svc = serviceOf(orderById.get(st.order_id));
+        const usable = w.intervals.find((iv) => Math.max(t, iv.start) + svc <= iv.end + 1e-6);
         if (!usable) {
           if (!late) {
             late = { order_id: st.order_id,
@@ -339,12 +392,112 @@ export async function rollingRepair(db, env, date, {
     return { arrivals, finish: t, drive, wait, loading, late };
   }
 
+  /* WHEN EACH DRIVER'S REMAINING DAY STARTS, for every decision walk and for the times the proposal
+   * sends (owner cycle, the rolling repair clock). Every walk used to start at `nowMins`: on a future
+   * day that is today's wall clock, so a Friday-afternoon change for Saturday timed the whole day from
+   * about 6 PM and refused morning customers as late.
+   *   On the route's own day: a driver who has left starts now (Georgia time); a driver still at the
+   *   barn starts at the later of now and the barn departure his sent route froze.
+   *   On a future day "now" never applies: he starts at his sent barn departure, and when nothing that
+   *   was sent says when that is, he is not timed at all (the insertion says why) rather than given
+   *   a start nobody stated. */
+  const clockToMin = (v) => {
+    const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i.exec(String(v || '').trim());
+    if (!m) return null;
+    const h = Number(m[1]) % (m[3] ? 12 : 24) + (m[3] && m[3].toUpperCase() === 'PM' ? 12 : 0);
+    return h * 60 + Number(m[2]);
+  };
+  const sentBarnDeparture = (r) => {
+    const left = clockToMin(r.leaves_barn);
+    if (left !== null) return left;
+    const loadWork = () => assumptions.loadWorkBaseMinutes + assumptions.loadWorkPerJEMinutes *
+      r.sent_remaining.reduce((n, st) => n + jeOf(orderById.get(st.order_id)), 0);
+    const arrive = clockToMin(r.starts_at_barn);
+    if (arrive !== null) return arrive + loadWork();
+    /* The first sent arrival, less the drive out to it: still what the route was sent with. */
+    const first = r.sent_remaining[0];
+    const firstAt = first ? (r.sent_times.get(first.order_id) || {}).arrive : null;
+    const out = first ? legMinutes(0, indexOfOrder.get(first.order_id)) : null;
+    return Number.isFinite(firstAt) && Number.isFinite(out) ? firstAt - out : null;
+  };
+  /* A DAY IS UNDER WAY WHEN SOMEBODY IS OUT, whatever the calendar says: a driver anchored at or
+     between customers is on the road now, so "now" is real for the whole day. Only a day where
+     everybody is still at the barn (or unknown) and the date is not today is timed purely from
+     what was sent. */
+  const underway = liveToday || [...routes.values()].some((r) =>
+    r.anchor && r.anchor.kind !== 'BARN' && r.anchor.kind !== 'UNKNOWN');
+  const startOf = new Map();
+  for (const [driverId, r] of routes) {
+    const atBarn = !r.anchor || r.anchor.kind === 'BARN';
+    const planned = atBarn ? sentBarnDeparture(r) : null;
+    startOf.set(driverId, underway
+      ? (atBarn && planned !== null ? Math.max(nowMins, planned) : nowMins)
+      : planned);
+  }
+
   /* THE BASELINE: what the day costs if nothing changes. Every candidate is
      measured against this, so "what does accepting this order change" has an
      arithmetic answer rather than an adjective. */
   const baseline = new Map();
   for (const [driverId, r] of routes) {
     baseline.set(driverId, walk(r, r.remaining));
+  }
+
+  /* ---- LYLE'S ORDER OF A DRIVER'S DAY, AMONG THE STOPS STILL TO COME (IN-9) ----
+   *
+   * His SEQUENCE deliveries take the places his deliveries already hold, in his order, and a FIRST
+   * delivery goes to the front of what is left (route-pins.mjs arrangeByPins, the least movement that
+   * keeps the pin). It is kept unless it has become physically impossible, which is named, never
+   * silently skipped:
+   *   a customer's promise the sent order keeps and Lyle's order would break;
+   *   a hard end (a stated one exactly, an accepted offer with its one tolerance) the sent order keeps;
+   *   wood already aboard: a truck that left with the stops of its current load goes to them before
+   *   any stop whose wood is still at the barn — Lyle's order cannot put a barn trip in front of them. */
+  const hardEndOf = (driverId) => {
+    const av = (inputs.availAll || []).find((x) => x.driver_id === driverId);
+    if (!av) return null;
+    const w = effectiveWindow(av);
+    return w && w.end_is_hard && Number.isFinite(w.end_min) ? w.end_min : null;
+  };
+  const pinReorderBlocked = (r, arranged) => {
+    const cur = r.inv && !r.inv.at_barn ? Number(r.inv.load_index) : 0;
+    if (cur > 0) {
+      let later = false;
+      for (const st of arranged) {
+        const li = Number(st.load_index);
+        if (!Number.isFinite(li)) continue;
+        if (li > cur) later = true;
+        else if (later) return r.driver_name + '’s truck has left with the wood for ' + (st.customer_name || 'a stop') +
+          ', so that order would send him back to the barn first';
+      }
+    }
+    const base = walk(r, r.remaining), next = walk(r, arranged);
+    if (base && next) {
+      if (next.late && !base.late) {
+        return 'it would make ' + next.late.who + ' late (promised ' + next.late.promised + ', about ' + next.late.arrives + ')';
+      }
+      const end = hardEndOf(r.driver_id);
+      if (end !== null && next.finish > end + 1e-6 && !(base.finish > end + 1e-6)) {
+        return r.driver_name + ' has to finish by ' + hhmm(end) + ' and it would run to about ' + hhmm(next.finish);
+      }
+    }
+    return null;
+  };
+  if (rules.any) {
+    for (const [driverId, r] of routes) {
+      if (r.withdrawn || r.remaining.length < 2) continue;
+      const arranged = arrangeByPins(r.remaining, driverId, rules);
+      if (arranged.every((st, i) => st === r.remaining[i])) continue;
+      const because = pinReorderBlocked(r, arranged);
+      if (because) {
+        for (const st of r.remaining) {
+          const id = String(st.order_id);
+          if (rules.rank.has(id) || rules.first.has(id)) pinTrouble.set(id, { because });
+        }
+        continue;
+      }
+      r.remaining = arranged;
+    }
   }
 
   /* ==========================================================================
@@ -354,15 +507,24 @@ export async function rollingRepair(db, env, date, {
   const refusals = [];
   const working = new Map([...routes].map(([k, v]) => [k, v.remaining.slice()]));
 
-  for (const order of unplaced) {
-    const need = jeOf(order);
+  /* A PINNED DELIVERY IS PLACED WHERE ITS PIN SAYS (IN-9), and nothing else is placed in front of
+     Lyle's FIRST delivery or between his SEQUENCE deliveries out of order (insertionKeepsPins). */
+  const pinnedOrder = (id) => rules.driver.has(String(id)) || rules.first.has(String(id)) || rules.rank.has(String(id));
+  const search = (order, need, keepPins) => {
     let best = null;
     const tried = [];
+    let blockedByPin = false;
 
     for (const [driverId, r] of routes) {
       /* Somebody who has gone home takes nothing else. */
       if (r.withdrawn) continue;
+      if (keepPins && rules.driver.has(String(order.id)) && rules.driver.get(String(order.id)) !== String(driverId)) continue;
       const seq = working.get(driverId);
+      if (!Number.isFinite(startOf.get(driverId))) {
+        tried.push({ driver: r.driver_name, why: 'Nothing sent says when ' + r.driver_name + ' leaves the barn on ' +
+          date + ', so HSF cannot time a new customer on his route without guessing.' });
+        continue;
+      }
       const base = walk(r, seq);
       if (!base) { tried.push({ driver: r.driver_name, why: 'No road data for this driver.' }); continue; }
 
@@ -396,7 +558,10 @@ export async function rollingRepair(db, env, date, {
               'to the wood that was on the other one.' };
 
       const onboard = canServeFromOnboard(effectiveInv, need, { currentTruck: r.truck });
-      const capacity = capacityOf(r.truck);
+      /* Whether a reload can carry this customer is a PLANNING decision, so it asks what the
+         planner and approval ask (OS1 review S5): an UNKNOWN truck with one recorded load has a
+         raw capacity number and still cannot be planned. */
+      const capacity = planningCapacityOf(r.truck);
       const reloadPossible = capacity !== null && capacity + 1e-9 >= need;
 
       if (!onboard.ok && !reloadPossible) {
@@ -417,6 +582,7 @@ export async function rollingRepair(db, env, date, {
          "next", which is legal only if he is not already driving to somebody —
          and EN_ROUTE work is not in `remaining`, so that is already true. */
       for (let pos = 0; pos <= seq.length; pos++) {
+        if (keepPins && !insertionKeepsPins(seq, pos, order.id, driverId, rules)) { blockedByPin = true; continue; }
         const trial = seq.slice();
         trial.splice(pos, 0, { order_id: order.id, customer_name: order.customer_name,
                                state: 'FUTURE', inserted: true });
@@ -470,6 +636,36 @@ export async function rollingRepair(db, env, date, {
         if (!best || score < best.score) best = { ...candidate, score };
       }
     }
+    if (!best && blockedByPin) {
+      tried.push({ driver: null, why: 'The only places left would break the order the owner set for that route.' });
+    }
+    return { best, tried };
+  };
+
+  for (const order of unplaced) {
+    const need = jeOf(order);
+    const id = String(order.id);
+    let { best, tried } = search(order, need, true);
+    if (!best && pulled.has(id)) {
+      /* LYLE'S DRIVER CANNOT TAKE IT: it goes back exactly where it was, and he is told why. */
+      const back = pulled.get(id);
+      const why = (tried.find((t) => /promised|finish by|wood|barn/.test(t.why || '')) || tried[0] || {}).why;
+      pinTrouble.set(id, { because: why ? String(why).replace(/\.$/, '') : null });
+      const list = working.get(back.from);
+      list.splice(Math.min(back.index, list.length), 0, back.entry);
+      continue;
+    }
+    if (!best && pinnedOrder(id)) {
+      /* Its own pin cannot be kept anywhere: placed where it fits, and named (PIN_NOT_KEPT). */
+      const loose = search(order, need, false);
+      if (loose.best) {
+        const why = (tried.find((t) => /promised|finish by|wood|barn/.test(t.why || '')) || tried[0] || {}).why;
+        pinTrouble.set(id, { because: why ? String(why).replace(/\.$/, '') : null });
+        best = loose.best;
+      } else {
+        tried = loose.tried;
+      }
+    }
 
     if (best) {
       working.get(best.driver_id).splice(best.position, 0, {
@@ -488,19 +684,49 @@ export async function rollingRepair(db, env, date, {
     }
   }
 
+  /* ---- WHEN EACH CUSTOMER IS REACHED, AS THIS PROPOSAL WOULD SEND IT (owner cycle defect 1) ----
+   *
+   * A sent repair used to carry order ids only, and approval froze whatever times the artifact held:
+   * NULL. Every approved arrival on the day was erased, the day-before text had no time to give (and
+   * read the NULL as midnight), and a later hard end could no longer see the day running past it.
+   * An approval freezes the times its plan computed, so this one does too, on the local clock:
+   *   work already fixed (done, started, en route) keeps the times it was sent with;
+   *   the rest is walked in its final order from where the day really starts: the barn departure the
+   *   sent route froze (or his stated start, plus loading), and on the day itself never before now.
+   * A driver whose start nobody knows gets no invented clock: his moveable times stay unknown. */
+  const timesFor = (r, seq) => {
+    const out = new Map();
+    if (!seq.length) return out;
+    const w = walk(r, seq);
+    for (const a of (w && w.arrivals) || []) {
+      out.set(a.order_id, { arrive: Math.round(a.at),
+        depart: Math.round(a.at + serviceOf(orderById.get(a.order_id))) });
+    }
+    return out;
+  };
+
   /* ---- THE PROPOSAL, in the shape the approval accepts ---- */
   const assignments = [];
   for (const [driverId, r] of routes) {
     const seq = working.get(driverId);
-    const stops = [...r.fixed, ...seq].map((st, i) => ({
-      order_id: st.order_id,
-      customer_name: st.customer_name,
-      stop_sequence: i + 1,
-      fixed: !MOVEABLE.has(st.state),
-      state: st.state
-    }));
+    const walked = timesFor(r, seq);
+    const stops = [...r.fixed, ...seq].map((st, i) => {
+      const fixed = !MOVEABLE.has(st.state);
+      const t = fixed ? (r.sent_times.get(st.order_id) || {}) : (walked.get(st.order_id) || {});
+      return {
+        order_id: st.order_id,
+        customer_name: st.customer_name,
+        stop_sequence: i + 1,
+        fixed,
+        state: st.state,
+        planned_arrival_min: Number.isFinite(t.arrive) ? t.arrive : null,
+        planned_departure_min: Number.isFinite(t.depart) ? t.depart : null
+      };
+    });
     if (stops.length) {
-      assignments.push({ driver_id: driverId, driver_name: r.driver_name, stops });
+      const start = !r.anchor || r.anchor.kind === 'BARN' ? clockToMin(r.starts_at_barn) : null;
+      assignments.push({ driver_id: driverId, driver_name: r.driver_name, stops,
+        starts_at_barn: start === null ? null : clockFromMinutes(start) });
     }
   }
 
@@ -524,6 +750,21 @@ export async function rollingRepair(db, env, date, {
     const w = work.get(m.order_id);
     return w && protectedStates.includes(w.state);
   });
+
+  /* ---- LYLE'S PINS, CHECKED ON THE PROPOSAL ITSELF (IN-9) ----
+     Not assumed from the steps above: judged on the final assignments, over the stops this repair
+     was allowed to arrange, by the one checker (route-pins.mjs pinsNotKept). Each one it does not keep
+     carries the physical reason when the steps above found one. */
+  const pinsMissed = rules.any
+    ? pinsNotKept({ assignments }, dayPins, { drivingIds: new Set([...stillDriving].map(String)) }).map((p) => {
+        const t = pinTrouble.get(String(p.order_id)) || {};
+        const why = t.why || p.why;
+        const o = orderById.get(p.order_id);
+        return { ...p, why, customer_name: (o && o.customer_name) || null,
+          what: pinNotKeptWords({ ...p, why }, { customer: o && o.customer_name,
+            driverName: p.driver_id ? nameOfDriver.get(String(p.driver_id)) : null, because: t.because || null }) };
+      })
+    : [];
 
   const totalExtra = placements.reduce((n, p) => n + (p.extra_paid_minutes || 0), 0);
   const reloadsAdded = placements.filter((p) => p.needs_reload).length;
@@ -552,6 +793,8 @@ export async function rollingRepair(db, env, date, {
       extra_paid_minutes: totalExtra,
       reloads_added: reloadsAdded,
       withdrawn,
+      /* Lyle's pins this proposal does not keep, each with the reason (IN-9). Empty when all are kept. */
+      pins_not_kept: pinsMissed,
       sendable: protectedMoved.length === 0 && placements.length > 0,
       /* Times are computed from real anchors and real road data, so they are
          not the estimates the barn-start repair had to label. When the road

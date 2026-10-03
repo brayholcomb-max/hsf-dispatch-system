@@ -106,7 +106,7 @@ console.log('\n== a hard end is never erased by a write that did not mention it 
   row = await rowFor(DRIVER, DAY);
   ok('proposing a different window keeps it', row.end_is_hard === 1, row);
 
-  await req('/api/operator/availability', { body: {
+  await req('/api/operator/availability', { body: { confirm_unusual_day: true, /* LC1.1: a fixture Saturday is years out on purpose. */ 
     date: DAY, requested_start: '08:00', estimated_end: '17:00', scope: 'PREFERRED' } });
   row = await rowFor(DRIVER, DAY);
   ok('and re-opening the round for everybody keeps it', row.end_is_hard === 1, row);

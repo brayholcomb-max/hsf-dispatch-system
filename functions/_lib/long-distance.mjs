@@ -46,6 +46,9 @@
    worth the Saturday it costs even with the surcharge on it, so a minimum
    sensible order is recommended alongside the fee. */
 
+import { salutationOrNull, withoutEmDash } from './customer-name.mjs';
+import { senderPhrase } from './sender-identity.mjs';
+
 export const BARN_ADDRESS = '4081 Timber Ridge Road, Ball Ground, GA';
 
 /* Beyond this, the drive is no longer ordinary. */
@@ -187,8 +190,8 @@ export function distanceQuote({ minutes, miles, subtotalCents = null } = {}) {
         (measuredMiles === null ? '' : ', ' + round1(measuredMiles) + ' miles') +
         '. The first ' + FREE_MINUTES + ' minutes are normal; the extra ' +
         Math.round(excessMinutes) + ' cost ' + money(costCents) + ' there and back in ' +
-        'wages and mileage. ' + money(surcharge) + ' covers that with the Saturday it ' +
-        'uses up.',
+        'wages and mileage. A long-distance fee of ' + feeAmountWords(surcharge) +
+        ' covers that with the Saturday it uses up.',
 
     /* Every number that produced the answer, so a person can check it rather
        than believe it. */
@@ -210,6 +213,57 @@ export function distanceQuote({ minutes, miles, subtotalCents = null } = {}) {
 
 const round1 = (n) => Math.round(Number(n) * 10) / 10;
 
+/* ---------------------------------------------------------------------------
+   THE FEE, SAID AS A FEE (PL-3, display only)
+   ---------------------------------------------------------------------------
+   Before the order has a price, the only number on a long-distance card was
+   the fee, printed as "$80.00" (and as "making the total $80.00" when the wood
+   had no price at all). That reads as the whole order. Every screen that shows
+   the pre-price amount now labels it LONG-DISTANCE FEE, and a total is shown
+   only when the wood's price is known. Nothing here computes a fee: the amount
+   is whatever the quote or the recorded answer already holds. */
+
+/* The fee amount, in the same dollars-and-cents every other HSF money figure uses. */
+export function feeAmountWords(cents) {
+  const c = Math.round(Number(cents));
+  if (cents === null || cents === undefined || !Number.isFinite(c)) return null;
+  return money(c);
+}
+
+/* Whether the wood has a price yet, by the same rule the Saturday preflight uses
+   (order-readiness.mjs): a deliberate override is a price, $0 due otherwise is not. */
+export function orderPriceKnown({ subtotalCents = null, overrideCents = null } = {}) {
+  if (overrideCents !== null && overrideCents !== undefined) return true;
+  return subtotalCents !== null && subtotalCents !== undefined && Number(subtotalCents) > 0;
+}
+
+/* The two lines every long-distance surface draws. `fee_line` is null for a local
+   order, which has no fee line at all. `total_line` is null when there is no
+   fee to add; otherwise it is the known total, or says plainly there is none. */
+/* The two lines as one sentence run, for a card or a toast. Null when there is no fee line. */
+export function feeSentence(shown) {
+  const parts = [shown && shown.fee_line, shown && shown.total_line].filter(Boolean);
+  return parts.length ? parts.join('. ') + '.' : null;
+}
+
+export function feePresentation({ state, feeCents = null, subtotalCents = null, priceKnown = false } = {}) {
+  const s = String(state || 'LOCAL').toUpperCase();
+  if (s === 'LOCAL' || s === 'UNCHECKED' || s === 'NOT_MEASURED') return { fee_line: null, total_line: null };
+  if (s === 'FEE_WAIVED') return { fee_line: 'LONG-DISTANCE FEE: waived', total_line: null };
+  const hasFee = feeCents !== null && feeCents !== undefined && Number.isFinite(Number(feeCents));
+  if (!hasFee || s === 'MANUAL_QUOTE_REQUIRED' || s === 'NEEDS_REVIEW') {
+    return { fee_line: 'LONG-DISTANCE FEE: not decided', total_line: null };
+  }
+  const fee = feeAmountWords(feeCents);
+  const fee_line = s === 'FEE_ACCEPTED'
+    ? 'LONG-DISTANCE FEE: ' + fee + ' (agreed)'
+    : 'LONG-DISTANCE FEE: ' + fee + ' (suggested, not agreed yet)';
+  const total_line = priceKnown && subtotalCents !== null && subtotalCents !== undefined
+    ? 'Order total with the fee: ' + money(Number(subtotalCents) + Number(feeCents))
+    : 'The order price is not set yet, so there is no order total';
+  return { fee_line, total_line };
+}
+
 /* THE MESSAGE, WORD FOR WORD AS THE OWNER WROTE IT. Nothing is added to it and
    nothing is softened: a sentence a person is going to send to a customer is
    the owner's to write, not the software's. */
@@ -219,6 +273,18 @@ export function customerMessage({ surchargeCents, totalCents }) {
   return 'Thanks for your order. Your address is outside our standard delivery area, ' +
     'so delivery has a ' + money(surchargeCents) + ' long-distance fee, making your total ' +
     money(totalCents) + '. Would you like us to continue?';
+}
+
+/* THE SAME WORDS, ADDRESSED AND SIGNED (OS1, owner rule 2026-09-25). Every customer contact says
+   "Mr. <last name>" and who is writing. The owner's sentence is unchanged; it is greeted and
+   introduced the way every other HSF text is. No last name, no draft: the sheet says CUSTOMER
+   LAST NAME NEEDED instead (never an invented surname, never a first name). */
+export function customerFeeText({ surchargeCents, totalCents, customerName, title = null, actor = null }) {
+  const body = customerMessage({ surchargeCents, totalCents });
+  if (!body) return null;
+  const who = salutationOrNull(customerName, { title });
+  if (!who) return null;
+  return withoutEmDash('Hi ' + who + ', ' + senderPhrase(actor) + ' ' + body);
 }
 
 /* ---------------------------------------------------------------------------

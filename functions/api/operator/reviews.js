@@ -17,6 +17,10 @@ import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../_l
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { normalizeName } from '../../_lib/canonical.mjs';
+import { attributionAudit, auditWords, matchTier, tierWords, bonusDecision, createBonus }
+  from '../../_lib/review-attribution.mjs';
+import { reevaluateMatches, reviewSourceTruth, sourceTruthWords }
+  from '../../_lib/review-reevaluate.mjs';
 
 const BONUS_CENTS = 500;
 
@@ -113,6 +117,14 @@ export const onRequestGet = handler(async (context) => {
   const url = new URL(context.request.url);
   const status = (url.searchParams.get('status') || 'ALL').toUpperCase();
 
+  /* LOOK AGAIN BEFORE ANSWERING (P5C).
+   *
+   * The importer only re-decides a row whose SHEET changed, and the sheet is not the side that
+   * moves — HSF's completed deliveries are. Opening this screen is a second, cheap trigger: the
+   * per-row watermark means a pass with no new deliveries reads one COUNT and writes nothing. */
+  let reevaluated = null;
+  try { reevaluated = await reevaluateMatches(db, { now: nowIso() }); } catch { reevaluated = null; }
+
   let where = '';
   if (status === 'NEEDS_REVIEW') where = `WHERE m.status = 'NEEDS_REVIEW'`;
   else if (status === 'MATCHED') where = `WHERE m.status = 'MATCHED'`;
@@ -149,9 +161,37 @@ export const onRequestGet = handler(async (context) => {
   } catch { matchTotal = null; }
   const truncated = matchTotal !== null && matchTotal > results.length;
 
+  /* WHAT CAN EVER PAY ANYBODY (P5B).
+   *
+   * The owner asked how many of these reviews can be attributed to a driver. The answer on
+   * 2026-09-20 was none, and the reason was not a matching failure: no review in the dataset
+   * carries a star rating, and the rating IS the business rule. A screen that reports "0
+   * bonuses" without that sentence is indistinguishable from a broken screen, so the audit and
+   * its words are returned together. */
+  let attribution = null;
+  try {
+    attribution = await attributionAudit(db);
+    attribution.words = auditWords(attribution);
+  } catch { attribution = null; }
+
+  /* WHETHER THE SOURCE CAN EVER PAY ANYBODY, which is a different question from whether it
+     syncs. On 2026-09-20 it synced perfectly and carried no ratings at all. */
+  let sourceTruth = null;
+  try {
+    sourceTruth = await reviewSourceTruth(db);
+    sourceTruth.words = sourceTruthWords(sourceTruth);
+  } catch { sourceTruth = null; }
+
   return ok({
     status,
-    matches: results.map((r) => ({ ...r, evidence: safeParse(r.evidence_json) })),
+    attribution,
+    source_truth: sourceTruth,
+    reevaluated,
+    matches: results.map((r) => ({
+      ...r, evidence: safeParse(r.evidence_json),
+      /* Per row, so the list can say why this one is not paying anybody. */
+      tier: matchTier(r), tier_words: tierWords(matchTier(r))
+    })),
     showing: results.length,
     total_matching: matchTotal,
     truncated,
@@ -193,13 +233,37 @@ export const onRequestPost = handler(async (context) => {
               confidence = 'OPERATOR_CONFIRMED', resolved_at = ?, resolved_by = 'operator' WHERE id = ?`
     ).bind(stop.order_id, stop.id, stop.driver_id, ts, match.id).run();
 
-    const review = await db.prepare(`SELECT rating FROM review_events WHERE id = ?`).bind(match.review_event_id).first();
-    const bonusId = (review && review.rating >= 5)
-      ? await creditBonus(db, { id: match.id, driver_id: stop.driver_id, route_stop_id: stop.id }) : null;
+    /* THE BONUS IS A SEPARATE DECISION FROM THE MATCH (P5C, 2026-09-20).
+     *
+     * This used to credit $5 the moment a confirmed match had a rating of 5 — which would have
+     * paid, with no check at all, for a review written months before HSF's bonus ledger
+     * existed. The source sheet has a "5-Star Bonus Paid?" column precisely because the owner
+     * used to track this by hand, and on 2026-09-20 every one of its 168 rows was EMPTY. So HSF
+     * does not know those were unpaid; it knows nothing either way, and paying from "no record"
+     * is how somebody gets paid twice.
+     *
+     * `createBonus` now decides: a review from after the ledger cutover is created outright,
+     * and anything older is ADVISORY and refuses until a person, shown what HSF does and does
+     * not know, says to. `confirm_bonus` is that person saying so. */
+    const full = await db.prepare(
+      `SELECT m.*, e.rating, e.review_date, e.confirmed_date, e.review_date_basis
+         FROM review_matches m JOIN review_events e ON e.id = m.review_event_id
+        WHERE m.id = ?`).bind(match.id).first();
+    const made = await createBonus(db, full, {
+      newId, now: ts, actor: (actor && actor.identity) || 'operator',
+      confirmedByPerson: body.confirm_bonus === true
+    });
 
     await audit(db, { actorType: 'OPERATOR', actorId: (actor && actor.identity) || 'operator', action: 'REVIEW_MATCH_RESOLVED',
-      entityType: 'review_match', entityId: match.id, after: { stop: stop.id, driver: stop.driver_id, bonus: bonusId } });
-    return ok({ review_match_id: match.id, status: 'MATCHED', driver_id: stop.driver_id, bonus_id: bonusId });
+      entityType: 'review_match', entityId: match.id,
+      after: { stop: stop.id, driver: stop.driver_id, bonus: made.bonus_id || null,
+               advisory: !!made.advisory } });
+    return ok({ review_match_id: match.id, status: 'MATCHED', driver_id: stop.driver_id,
+      bonus_id: made.bonus_id || null,
+      bonus_created: made.created,
+      /* When it refuses, the screen needs the reason and the evidence to show a person. */
+      bonus_advisory: !!made.advisory,
+      bonus_decision: made.decision || null });
   }
 
   /* Import reviews. */

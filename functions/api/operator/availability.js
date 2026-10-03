@@ -14,10 +14,13 @@
    stays PROPOSED until the driver actually accepts — never assumed. */
 
 import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mjs';
+import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { availabilityMessage, alternateWindowMessage } from '../../_lib/recommend.mjs';
 
+import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 function dayLabel(iso) {
   const d = new Date(iso + 'T12:00:00Z');
@@ -43,6 +46,14 @@ export const onRequestGet = handler(async (context) => {
             d.preferred_group, d.role,
             a.id AS availability_id, a.requested_start, a.estimated_end, a.response,
             a.responded_at, a.updated_at AS asked_at, a.source, a.note,
+            /* A HARD FINISH THE OPERATOR CAN SEE (LC1). Honoured by the planner since 0038 and
+               written since 5.0H.75 — and this screen, the one place a person looks to find out
+               what a driver said, never selected it. So "Warrick can only work until two" was a
+               deadline the plan obeyed and the roster could not show. The soft level is here for
+               the same reason: it is the difference between "could work" and "not sure", and it
+               was equally invisible. (No backticks in this comment: it is inside a template
+               literal, and one would end the SQL string.) */
+            a.end_is_hard, a.soft_level,
             a.alt_start, a.alt_end, a.alt_status
        FROM drivers d
        LEFT JOIN driver_availability a ON a.driver_id = d.id AND a.delivery_date = ?
@@ -146,8 +157,8 @@ export const onRequestPost = handler(async (context) => {
         `INSERT INTO driver_availability
            (id, driver_id, delivery_date, requested_start, estimated_end, end_is_hard,
             response, responded_at,
-            source, note, alt_start, alt_end, alt_status, alt_proposed_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            source, note, alt_start, alt_end, alt_status, alt_proposed_at, end_basis, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(newId('avl'), driverId, date,
         fields.requested_start || null, fields.estimated_end || null,
         /* 5.0H.75: the column has existed since 0038 and the optimizer has
@@ -157,7 +168,8 @@ export const onRequestPost = handler(async (context) => {
         fields.response || 'PENDING', fields.responded_at || null,
         fields.source || 'GROUP_CHAT', fields.note || null,
         fields.alt_start || null, fields.alt_end || null,
-        fields.alt_status || null, fields.alt_proposed_at || null, ts, ts).run();
+        fields.alt_status || null, fields.alt_proposed_at || null,
+        fields.estimated_end ? (fields.end_basis || null) : null, ts, ts).run();
       return;
     }
     const merged = {
@@ -176,19 +188,24 @@ export const onRequestPost = handler(async (context) => {
       alt_start: fields.alt_start !== undefined ? fields.alt_start : existing.alt_start,
       alt_end: fields.alt_end !== undefined ? fields.alt_end : existing.alt_end,
       alt_status: fields.alt_status !== undefined ? fields.alt_status : existing.alt_status,
-      alt_proposed_at: fields.alt_proposed_at !== undefined ? fields.alt_proposed_at : existing.alt_proposed_at
+      alt_proposed_at: fields.alt_proposed_at !== undefined ? fields.alt_proposed_at : existing.alt_proposed_at,
+      /* WHO GAVE THE FINISH (ST1, 0079). Follows the end: a write that sets an end says whose it is;
+         a write that does not touch the end leaves both alone; no end, no basis. */
+      end_basis: fields.estimated_end !== undefined
+        ? (fields.estimated_end ? (fields.end_basis || null) : null)
+        : (existing.estimated_end ? (existing.end_basis || null) : null)
     };
     await db.prepare(
       `UPDATE driver_availability
           SET requested_start = ?, estimated_end = ?, end_is_hard = ?, response = ?,
               responded_at = ?,
               source = ?, note = ?, alt_start = ?, alt_end = ?, alt_status = ?,
-              alt_proposed_at = ?, updated_at = ?
+              alt_proposed_at = ?, end_basis = ?, updated_at = ?
         WHERE id = ?`
     ).bind(merged.requested_start, merged.estimated_end, merged.end_is_hard,
       merged.response, merged.responded_at,
       merged.source, merged.note, merged.alt_start, merged.alt_end, merged.alt_status,
-      merged.alt_proposed_at, ts, existing.id).run();
+      merged.alt_proposed_at, merged.end_basis, ts, existing.id).run();
   }
 
   /* RECORDING WHO HAS BEEN ASKED. This sends nothing.
@@ -213,6 +230,36 @@ export const onRequestPost = handler(async (context) => {
       return badRequest('scope must be PREFERRED or ALL');
     }
 
+    /* A TYPO MUST NOT OPEN A ROUND NOBODY WILL EVER SEE (LC1.1).
+     *
+     * Production carries eighteen PENDING rows on 2027-09-16 — a Thursday, three hundred and
+     * fifty-eight days after they were created, one day before the same eighteen drivers were
+     * asked again about the real Saturday. Somebody typed the wrong year. Nothing refused it,
+     * nothing surfaced it, and nothing will ever clear it: every screen looks at days HSF is
+     * working, and that day is not one, so the rows are invisible for ever.
+     *
+     * The discriminator is the horizon, not the weekday. HSF plans three weeks out; a round
+     * opened for a day a year away is not an early ask, it is a mistake. Ninety days is
+     * deliberately generous — four times the planning horizon — so asking early is never
+     * inconvenienced and a wrong year is always caught.
+     *
+     * ONLY THE BULK ASK. Recording what one named driver said is a deliberate act about a
+     * person; this is the action that writes a row for the whole roster at once, and it is the
+     * one that went wrong. An override exists because a genuinely unusual day is a real thing,
+     * and it has to be typed on purpose. */
+    const ASK_HORIZON_DAYS = 90;
+    const daysOut = Math.round(
+      (Date.parse(date + 'T12:00:00Z') - Date.parse(businessToday() + 'T12:00:00Z')) / 86400000);
+    if (!body.confirm_unusual_day && (daysOut < 0 || daysOut > ASK_HORIZON_DAYS)) {
+      return badRequest(
+        daysOut < 0
+          ? 'That day has already gone. Check the date before opening a round.'
+          : 'That is ' + daysOut + ' days away, and HSF plans about three weeks ahead. ' +
+            'Check the year before opening a round for the whole roster.',
+        { field: 'date', entered: date, days_out: daysOut,
+          horizon_days: ASK_HORIZON_DAYS, override: 'confirm_unusual_day' });
+    }
+
     /* Splitters are never asked to drive. */
     const whereRole = `(role IS NULL OR role IN ('DRIVER', 'BOTH'))`;
     const sql = scope === 'PREFERRED'
@@ -235,6 +282,8 @@ export const onRequestPost = handler(async (context) => {
       await upsert(d.id, {
         requested_start: body.requested_start || '08:00',
         estimated_end: body.estimated_end || '15:00',
+        /* HSF's proposed day for the group message — never the driver's statement (ST1). */
+        end_basis: null,
         response: 'PENDING', source: body.source || 'GROUP_CHAT'
       });
       changed++;
@@ -273,6 +322,8 @@ export const onRequestPost = handler(async (context) => {
     /* Acceptance moves the real window; it is only ever recorded on a real yes. */
     await upsert(driverId, {
       requested_start: existing.alt_start, estimated_end: existing.alt_end,
+      /* A window he was offered and said yes to is his stated window (ST1). */
+      end_basis: 'STATED',
       response: 'YES', responded_at: ts, alt_status: 'ACCEPTED'
     });
 
@@ -294,7 +345,22 @@ export const onRequestPost = handler(async (context) => {
   }
 
   const response = String(body.response || '').toUpperCase();
-  if (['YES', 'NO', 'PENDING'].indexOf(response) === -1) return badRequest('response must be YES, NO or PENDING');
+  /* SOFT AVAILABILITY IS ITS OWN ANSWER (P3, 2026-09-20).
+   *
+   * "I could maybe drive, around 7, for one delivery" is not YES and it is not NO, and until now
+   * it had to be recorded as one of them. Recorded as YES it becomes a driver the planner will
+   * build a real route around — work promised to somebody who never agreed to it. Recorded as NO
+   * it vanishes from the bench entirely, so HSF forgets the one person who could have covered a
+   * late stop.
+   *
+   * MAYBE is stored with the window the driver actually gave and whatever limitation they stated,
+   * and it is deliberately NOT a plannable answer: every reader of this column matches 'YES'
+   * exactly, so a MAYBE driver can never be planned into a route or counted as confirmed. That is
+   * the invariant — availability is not assignment — and it holds here for free rather than by
+   * a rule somebody has to remember. */
+  if (['YES', 'NO', 'PENDING', 'MAYBE'].indexOf(response) === -1) {
+    return badRequest('response must be YES, NO, MAYBE or PENDING');
+  }
 
   /* ---- "YES, BUT I HAVE TO BE DONE BY FOUR" (5.0H.75) ---------------------
    *
@@ -316,15 +382,33 @@ export const onRequestPost = handler(async (context) => {
       return badRequest('A finish time looks like 16:00. Leave it out if there is no limit.',
         { field: 'must_be_done_by', entered: t });
     }
-    if (t && response !== 'YES') {
-      return badRequest('A finish time only means something with a YES.');
+    /* A MAYBE CAN HAVE A DEADLINE TOO (LC1.1).
+     *
+     * This refused anything but a YES, and that was one writer disagreeing with another: the
+     * driver's own path has always recorded a hard end on a MAYBE, and the staffing engine reads
+     * exactly that when it solves a what-if for a candidate. "I could maybe help, but I have to
+     * be done by two" is a real sentence, and refusing it here meant the same fact was storable
+     * from a phone and not from the roster.
+     *
+     * A NO still refuses, because a finish time under a no is a contradiction. */
+    if (t && response !== 'YES' && response !== 'MAYBE') {
+      return badRequest('A finish time only means something with a YES or a MAYBE.');
     }
     mustBeDoneBy = t || null;
   }
 
+  /* WHO GAVE THIS FINISH (ST1). A time Bray typed or ticked for this driver is STATED, and the planner
+     keeps it exactly: a stated end gets no grace (effective-window.mjs; only an ACCEPTED offer's end
+     gets ACCEPTED_OFFER_TOLERANCE_MIN). "He can work the whole day" records the
+     plan's own finish so the question is answered — that is HSF's estimate, never his limit. The whole-
+     day answer is the one caller that sends an end with no start field and no deadline. */
+  const wholeDay = !!body.whole_day ||
+    (body.requested_start === undefined && body.must_be_done_by === '' && !!body.estimated_end);
+  const endBasis = (mustBeDoneBy || (body.estimated_end && !wholeDay)) ? 'STATED' : null;
   await upsert(driverId, {
     response,
     responded_at: response === 'PENDING' ? null : ts,
+    end_basis: endBasis,
     requested_start: body.requested_start,
     /* A hard finish IS the end time for planning purposes. There is one field
        for when the day ends and one flag for whether it may slip. */
@@ -342,6 +426,19 @@ export const onRequestPost = handler(async (context) => {
 
   await audit(db, { actorType: 'OPERATOR', actorId: (actor && actor.identity) || 'operator', action: 'AVAILABILITY_' + response,
     entityType: 'availability', entityId: driverId, after: { date, response } });
+
+  /* A SENT DAY WHOSE DRIVER JUST CHANGED (P2R). Withdrawing, or a hard end that
+     tightened, is exactly what `repairSignals` looks for; the repair is worked
+     out now, in the background, so Lyle opens the day to an answer rather than
+     a question. It moves customers between drivers, so it waits for him. */
+  await repairInBackground(context, date, response === 'YES' ? 'DRIVER_HOURS_CHANGED' : 'DRIVER_WITHDREW',
+    driverId);
+  /* STAFFING FOLLOWS THE DAY (CR1): recomputed in the background only if what it
+     depends on changed. See staffing-refresh.mjs. */
+  /* Staffing only: this request may start a route repair, and an event sync beside that solve
+     takes the local runtime down (OCP1 gate). The feed catches up on the next TODAY load. */
+  refreshStaffingInBackground(context, db);
+
   return ok({ driver_id: driverId, delivery_date: date, response,
     must_be_done_by: mustBeDoneBy === undefined ? undefined : mustBeDoneBy,
     says: mustBeDoneBy

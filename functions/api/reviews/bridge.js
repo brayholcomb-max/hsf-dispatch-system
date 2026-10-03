@@ -16,6 +16,7 @@
 import { handler, ok, badRequest, unauthorized, requireDb, readJson } from '../../_lib/http.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { sha256Hex } from '../../_lib/auth.mjs';
+import { reevaluateMatches } from '../../_lib/review-reevaluate.mjs';
 import {
   decideMatch, shouldAutoMatch, isStronger, normalizeName, isCritical
 } from '../../_lib/review-match.mjs';
@@ -52,12 +53,57 @@ const COLUMNS = [
   ['last_name', ['last name', 'surname']],
   ['phone', ['phone', 'mobile', 'cell']],
   ['address_context', ['address', 'household']],
-  ['confirmed_date', ['confirmed date', 'review confirmed', 'date']],
+  /* TWO DIFFERENT DATES, AND CONFUSING THEM IS WHAT BROKE THIS (P5C, 2026-09-20).
+   *
+   * `review_date` is the day somebody WROTE the review. `confirmed_date` is the day somebody at
+   * HSF confirmed it exists. They are not the same fact and only the first is evidence for
+   * matching — date proximity to a delivery is the strongest corroboration after a phone number.
+   *
+   * The old map had a bare 'date' needle on `confirmed_date`, which matched any header
+   * containing the word. The sheet's one date column holds a single bulk value repeated on all
+   * 168 rows, and it landed in `review_date`, where every rule downstream read it as the day of
+   * the review. A wrong date is worse than a missing one: absence is visible, a wrong value
+   * silently participates.
+   *
+   * So the bare needle is gone. A column called simply "Date" now matches NEITHER field and the
+   * diagnostics say a review date is missing — which tells the owner exactly what to add,
+   * instead of HSF guessing which kind of date he meant. */
+  ['review_date', ['review date', 'date of review', 'reviewed on', 'create time', 'createtime']],
+  ['confirmed_date', ['confirmed date', 'review confirmed', 'date confirmed']],
   ['driver_credited', ['driver credited', 'driver']],
   ['bonus_paid', ['bonus', '5-star', 'five star']],
   ['notes', ['notes', 'comment']],
-  ['rating', ['rating', 'stars', 'score']]
+  ['rating', ['rating', 'stars', 'score', 'star rating']],
+  /* The review's own words, when the owner's sheet carries them. This is the OWNER'S OWN
+     spreadsheet, not content retrieved from a provider API, so nothing here is subject to a
+     provider's content-storage policy — and HSF stores only what he already keeps himself.
+     It was previously hard-coded to NULL on insert, so a comment column would have been
+     silently discarded. */
+  ['review_text', ['review text', 'review comment', 'comment text', 'what they said']]
 ];
+
+/* A RATING HSF CAN STAND BEHIND, or none at all.
+ *
+ * The business rule is a five-star review, so the number matters. Anything that is not a whole
+ * 1-5 is treated as NO rating rather than coerced: `Number('excellent')` is NaN, `Number('')` is
+ * 0, and both would otherwise become a rating of sorts. A missing rating is an UNKNOWN, and
+ * unknown is a thing HSF is allowed to say. */
+function ratingOf(mapped) {
+  const raw = mapped && mapped.rating;
+  if (raw === null || raw === undefined || String(raw).trim() === '') return null;
+  const n = Number(String(raw).trim().split(/[^0-9.]/)[0]);
+  if (!Number.isFinite(n)) return null;
+  const r = Math.round(n);
+  return (r >= 1 && r <= 5) ? r : null;
+}
+
+/* WHICH DATE HSF ACTUALLY HAS. Said out loud so no future reader has to infer it from which
+   column happens to be null. */
+function dateBasis(mapped) {
+  if (mapped && mapped.review_date) return 'REAL';
+  if (mapped && mapped.confirmed_date) return 'CONFIRMED_ONLY';
+  return 'NONE';
+}
 
 function mapRow(values) {
   const lower = {};
@@ -80,6 +126,10 @@ async function fingerprint(mapped) {
     mapped.source_review_id, mapped.review_url,
     mapped.reviewer_name, mapped.related_customer, mapped.last_name,
     mapped.phone, mapped.address_context, mapped.confirmed_date,
+    /* P5C: the real review date and the review's words join the fingerprint. Without them, the
+       owner adding a Rating or Review Date column to an existing row would look UNCHANGED and
+       the row would be skipped — the exact failure this pass exists to remove. */
+    mapped.review_date, mapped.review_text,
     mapped.driver_credited, mapped.bonus_paid, mapped.rating
   ].map((v) => String(v || '').trim().toLowerCase()).join('|'));
 }
@@ -345,6 +395,7 @@ export const onRequestPost = handler(async (context) => {
      says the poll is complete — see the note on poll_complete below. */
   const candidates = await completedDeliveries(db);
   let imported = 0, updated = 0, unchanged = 0, needsReview = 0, skipped = 0, conflicts = 0;
+  let reevaluated = null;
   const results = [];
 
   /* Every row already on file for this sheet, read ONCE. The lineage ladder
@@ -491,12 +542,16 @@ export const onRequestPost = handler(async (context) => {
       await db.prepare(
         `INSERT INTO review_events
            (id, source, external_id, reviewer_name, normalized_name, rating, review_text,
-            review_date, raw_json, imported_at, related_customer, phone, address_context, source_row_id)
-         VALUES (?, 'GOOGLE', ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`
+            review_date, confirmed_date, review_date_basis,
+            raw_json, imported_at, related_customer, phone, address_context, source_row_id)
+         VALUES (?, 'GOOGLE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(reviewId, spreadsheetId + ':' + sheetName + ':' + lineageId,
         mapped.reviewer_name, normalizeName(mapped.reviewer_name),
-        mapped.rating ? Math.round(Number(mapped.rating)) : null,
-        mapped.confirmed_date || null, JSON.stringify(row.values || {}), ts,
+        ratingOf(mapped), mapped.review_text || null,
+        /* EACH DATE UNDER ITS OWN NAME. `review_date` is only ever the day somebody wrote the
+           review; a confirmation date is never promoted into it. */
+        mapped.review_date || null, mapped.confirmed_date || null, dateBasis(mapped),
+        JSON.stringify(row.values || {}), ts,
         mapped.related_customer || null, mapped.phone || null,
         mapped.address_context || null, null).run();
     } else {
@@ -510,13 +565,16 @@ export const onRequestPost = handler(async (context) => {
         `UPDATE review_events
             SET reviewer_name = ?, normalized_name = ?,
                 related_customer = ?, phone = ?, address_context = ?,
-                rating = ?, review_date = ?, raw_json = ?
+                rating = ?, review_text = ?,
+                review_date = ?, confirmed_date = ?, review_date_basis = ?,
+                raw_json = ?
           WHERE id = ?`
       ).bind(mapped.reviewer_name, normalizeName(mapped.reviewer_name),
         mapped.related_customer || null, mapped.phone || null,
         mapped.address_context || null,
-        mapped.rating ? Math.round(Number(mapped.rating)) : null,
-        mapped.confirmed_date || null, JSON.stringify(row.values || {}), reviewId).run();
+        ratingOf(mapped), mapped.review_text || null,
+        mapped.review_date || null, mapped.confirmed_date || null, dateBasis(mapped),
+        JSON.stringify(row.values || {}), reviewId).run();
     }
 
     if (existing) {
@@ -740,6 +798,20 @@ export const onRequestPost = handler(async (context) => {
 
     await compactPollHistory(db, { spreadsheetId, sheetName, whole, status, ts });
 
+    /* AND LOOK AGAIN AT REVIEWS HSF MAY NOW KNOW SOMETHING ABOUT (P5C, 2026-09-20).
+     *
+     * The row loop above deliberately skips any row whose sheet fingerprint is unchanged — that
+     * is what keeps a 500-row sheet polled every minute inside D1's write limit. But a match
+     * does not depend on the sheet. It depends on HSF's COMPLETED DELIVERIES, which is the side
+     * that actually moves, so every one of the 168 matches sat frozen at the moment they were
+     * first judged: against zero deliveries, on 2026-08-29.
+     *
+     * This runs ONCE per poll, not once per row, and its own watermark means a pass with no new
+     * deliveries reads one COUNT and writes nothing. See _lib/review-reevaluate.mjs. */
+    try {
+      reevaluated = await reevaluateMatches(db, { now: ts });
+    } catch { reevaluated = null; }
+
     pollRow = { ...whole, status, overflow_rows: overflow,
       heartbeat_rows_written: (hb && hb.meta && hb.meta.rows_written) ?? null };
   }
@@ -767,7 +839,7 @@ export const onRequestPost = handler(async (context) => {
     poll_totals: pollRow,
     manifest_entries: mset.size,
     duplicate_identities: dupes.size,
-    received: rows.length, imported, updated, unchanged,
+    received: rows.length, imported, updated, unchanged, reevaluated,
     needs_match: needsReview, skipped, identity_conflicts: conflicts,
     /* Every row-level write this request made, stated so a caller can PROVE the
        budget instead of trusting it. Counted here, not estimated: row writes to

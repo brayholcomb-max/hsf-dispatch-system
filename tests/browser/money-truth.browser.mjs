@@ -32,7 +32,7 @@ const DB_FILE = (() => {
       { exclude: (f) => /metadata/.test(f) })[0] || null;
   } catch { return null; }
 })();
-const sql = (q) => execFileSync('sqlite3', [DB_FILE, q], { encoding: 'utf8' }).trim();
+const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q], { encoding: 'utf8' }).trim();
 const lit = (s) => "'" + String(s).replace(/'/g, "''") + "'";
 
 let failures = 0, passes = 0;

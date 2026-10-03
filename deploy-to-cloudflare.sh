@@ -24,7 +24,7 @@ cp driver-shared.mjs driver-sync.mjs event-queue.mjs driver-location.mjs deploy/
 rsync -a --delete assets/ deploy/assets/
 rm -f deploy/assets/img/qr-zelle-original.jpeg deploy/assets/img/qr-google-review-original.png
 mkdir -p deploy/operator
-cp operator/index.html operator/operator.js operator/operator.css operator/manifest.webmanifest deploy/operator/
+cp operator/index.html operator/operator.js operator/operator.css operator/manifest.webmanifest operator/sw.js deploy/operator/
 
 echo "== 2/6 Driver sanity checks =="
 node --check app.js && node --check pricing.js && node --check sop-data.js && node --check precache-manifest.js && node --check service-worker.js
@@ -43,9 +43,24 @@ echo "== 3.5/6 Cache-generation gate =="
 # installed phone on the old build. Refuse to do that.
 CACHE_NOW=$(grep -o "hsf-driver-v[0-9]*" precache-manifest.js | head -1)
 LIVE_CACHE_BEFORE=$(curl -s -m 15 https://sop-20i.pages.dev/precache-manifest.js | grep -o "hsf-driver-v[0-9]*" | head -1 || true)
+# AGAINST WHAT IS LIVE, NOT AGAINST deploy/ (CR1, 2026-09-21). Step 1 has just
+# rebuilt deploy/ from source, and every test run syncs it too, so comparing the
+# two could never find a change: this guard passed vacuously and P2R nearly
+# shipped new Driver code under the live cache generation. The question is
+# whether the Driver code being uploaded differs from the Driver code PHONES HAVE.
 DRIVER_CHANGED=0
 for f in index.html app.js sop-data.js pricing.js styles.css driver-shared.mjs driver-sync.mjs event-queue.mjs; do
-  if ! cmp -s "$f" "deploy/$f" 2>/dev/null; then DRIVER_CHANGED=1; fi
+  LIVE_F=$(mktemp)
+  # -L: Pages answers /index.html with a 308 to /, and an empty body was read as "cannot
+  # read the live file", which demanded a cache bump on a release that changed no Driver
+  # code (OCP1). Follow the redirect and compare what phones are actually served.
+  if curl -sL -m 15 -H 'Cache-Control: no-cache' "https://sop-20i.pages.dev/$f?cachegate=$RANDOM" -o "$LIVE_F" \
+     && [ -s "$LIVE_F" ]; then
+    cmp -s "$f" "$LIVE_F" || DRIVER_CHANGED=1
+  else
+    DRIVER_CHANGED=1   # cannot read the live file: assume it changed, which demands a bump
+  fi
+  rm -f "$LIVE_F"
 done
 if [ "$DRIVER_CHANGED" = "1" ] && [ -n "$LIVE_CACHE_BEFORE" ] && [ "$CACHE_NOW" = "$LIVE_CACHE_BEFORE" ]; then
   echo "REFUSING TO DEPLOY: driver code changed but the cache version is still $CACHE_NOW."
@@ -54,6 +69,30 @@ if [ "$DRIVER_CHANGED" = "1" ] && [ -n "$LIVE_CACHE_BEFORE" ] && [ "$CACHE_NOW" 
   exit 1
 fi
 echo "Cache generation: $CACHE_NOW (live now: ${LIVE_CACHE_BEFORE:-unknown}) — ok"
+
+echo "== 3.55/6 Every service worker the apps register is in the upload, as JavaScript =="
+# THE OPERATOR COULD NEVER TURN ON ALERTS (CR1, 2026-09-21). operator.js registers
+# /operator/sw.js; this script never copied it, so Pages answered that URL with
+# the Driver's index.html (text/html). A browser refuses a worker served as HTML,
+# so no phone could ever subscribe, and production held zero subscriptions — the
+# P4 screen was honest about the symptom and could not reach the cause. Every
+# path passed to serviceWorker.register() must exist in deploy/ and be script.
+for SRC in operator/operator.js app.js; do
+  for SW in $(grep -o "serviceWorker\.register('[^']*'" "$SRC" | sed "s/.*register('\(.*\)'/\1/"); do
+    case "$SW" in /*) REL="${SW#/}" ;; *) REL="$(dirname "$SRC")/$SW"; REL="${REL#./}" ;; esac
+    F="deploy/$REL"
+    if [ ! -s "$F" ]; then
+      echo "REFUSING TO DEPLOY: $SRC registers '$SW' but $F is not in the upload."; exit 1
+    fi
+    if head -c 200 "$F" | grep -qi "<!doctype\|<html"; then
+      echo "REFUSING TO DEPLOY: $F is HTML, not a service worker."; exit 1
+    fi
+    if ! grep -q "addEventListener" "$F"; then
+      echo "REFUSING TO DEPLOY: $F does not look like a service worker (no addEventListener)."; exit 1
+    fi
+    echo "  $SW → $F — ok"
+  done
+done
 
 echo "== 3.6/6 Does production have the schema this code needs? =="
 # THE CHECK THAT WAS MISSING (5.0H.50).
@@ -177,6 +216,17 @@ if [ "$LIVE_CACHE" != "$CACHE" ]; then
   echo "or the upload may not have carried precache-manifest.js at all. Do NOT"
   echo "report this as deployed. Re-run this script, or read the file yourself:"
   echo "  curl -s -H 'Cache-Control: no-cache' 'https://sop-20i.pages.dev/precache-manifest.js?x=1' | grep hsf-driver-v"
+  exit 1
+fi
+# THE OPERATOR SERVICE WORKER MUST BE SCRIPT ON THE LIVE SITE (CR1).
+LIVE_SW_TYPE=$(curl -s -m 15 -o /dev/null -w "%{content_type}" -H 'Cache-Control: no-cache' \
+  "https://sop-20i.pages.dev/operator/sw.js?deploycheck=$RANDOM" || true)
+LIVE_SW_BODY=$(fetch_fresh https://sop-20i.pages.dev/operator/sw.js)
+echo "Live operator sw  : ${LIVE_SW_TYPE:-unreachable}"
+if ! echo "$LIVE_SW_TYPE" | grep -qi "javascript" || ! echo "$LIVE_SW_BODY" | grep -q "addEventListener('push'"; then
+  echo ""
+  echo "DEPLOY VERIFICATION FAILED: /operator/sw.js is '${LIVE_SW_TYPE:-unreadable}', not the"
+  echo "Operator service worker. Operator phones cannot register for alerts."
   exit 1
 fi
 if [ -n "$BUILD" ] && [ "$LIVE_BUILD" != "$BUILD" ]; then

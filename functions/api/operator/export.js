@@ -64,6 +64,8 @@ const ENTITIES = {
   orders: 'SELECT * FROM orders ORDER BY created_at',
   raw_order_sources: 'SELECT * FROM raw_order_sources ORDER BY imported_at',
   communication_events: 'SELECT * FROM communication_events ORDER BY occurred_at',
+  reorder_opportunities: 'SELECT * FROM reorder_opportunities ORDER BY created_at',
+  contact_consent_events: 'SELECT * FROM contact_consent_events ORDER BY occurred_at',
   routes: 'SELECT * FROM routes ORDER BY route_date',
   route_stops: 'SELECT * FROM route_stops ORDER BY route_id, stop_sequence',
   completion_events: 'SELECT * FROM completion_events ORDER BY server_received_at',
@@ -77,6 +79,10 @@ const ENTITIES = {
   employee_work: 'SELECT * FROM employee_work ORDER BY work_date, created_at',
   employee_compensation: 'SELECT * FROM employee_compensation ORDER BY work_date, created_at',
   cash_custody: 'SELECT * FROM cash_custody ORDER BY created_at',
+  /* OCP1: the event feed, exportable from the day it exists. */
+  operator_events: 'SELECT * FROM operator_events ORDER BY occurred_at',
+  /* DO1: every ask Bray sent a driver, and what came back. */
+  driver_outreach: 'SELECT * FROM driver_outreach ORDER BY created_at',
   service_recovery: 'SELECT * FROM service_recovery ORDER BY created_at',
   /* 5.0H.79F — the owner's route-order decisions. Exported with its rows: a later
      evaluation has to know a slower route was a CHOICE, not a planner error, and
@@ -130,6 +136,12 @@ const ENTITIES = {
   expenses: 'SELECT * FROM expenses ORDER BY occurred_at',
   capacity_model: 'SELECT * FROM capacity_model ORDER BY rev',
   capacity_observations: 'SELECT * FROM capacity_observations ORDER BY observed_at',
+  /* P2R (0072) — today's truck truth, driver proposals, repair decisions, and
+     the stops a repair removed. */
+  truck_day_capacity: 'SELECT * FROM truck_day_capacity ORDER BY delivery_date, recorded_at',
+  order_correction_proposals: 'SELECT * FROM order_correction_proposals ORDER BY created_at',
+  repair_attempts: 'SELECT * FROM repair_attempts ORDER BY started_at',
+  route_stop_tombstones: 'SELECT * FROM route_stop_tombstones ORDER BY removed_at',
   go_live_cutover: 'SELECT * FROM go_live_cutover ORDER BY cutover_at',
 
   /* 5.0H.40 — the learning layer, in full. The judgement AND what it was

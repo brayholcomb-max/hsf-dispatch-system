@@ -36,6 +36,7 @@ import { selectIn } from '../../_lib/db.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { trucksByDriver, capacityOf } from '../../_lib/trucks.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
+import { customerAmountFor } from '../../_lib/price-truth.mjs';
 import { juniorEquivalent } from '../../_lib/optimizer/adapter.mjs';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -60,6 +61,7 @@ export const onRequestGet = handler(async (context) => {
   const { results: orders = [] } = await db.prepare(
     `SELECT o.id, o.customer_name, o.package, o.custom_pieces, o.service,
             o.order_status, o.amount_due_cents, o.preferred_driver_id,
+            o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
             o.time_commitment,
             COALESCE(o.planned_date, o.requested_date) AS effective_date
        FROM orders o
@@ -133,7 +135,7 @@ export const onRequestGet = handler(async (context) => {
     const amount = (p && p.finalized_amount_cents !== null &&
                     p.finalized_amount_cents !== undefined)
       ? Number(p.finalized_amount_cents)
-      : (Number(o.amount_due_cents) || 0);
+      : (customerAmountFor(o, { product: Number(o.amount_due_cents) || 0 }).customer_amount_cents || 0);
     scheduledCents += amount;
 
     if (p) {
@@ -242,7 +244,7 @@ export const onRequestGet = handler(async (context) => {
         ? Number(p.finalized_amount_cents)
         : (() => {
             const order = orders.find((o) => o.id === p.order_id);
-            return order ? Number(order.amount_due_cents) || 0 : 0;
+            return order ? (customerAmountFor(order, { product: Number(order.amount_due_cents) || 0 }).customer_amount_cents || 0) : 0;
           })();
   }
 
@@ -251,8 +253,10 @@ export const onRequestGet = handler(async (context) => {
      are labelled, because a measured hour and an estimated hour are not the
      same evidence and a single blended number would hide which is which. */
   const { results: loadEvents = [] } = await db.prepare(
-    `SELECT route_id, driver_id, load_index, event, created_at
-       FROM route_load_events WHERE delivery_date = ? ORDER BY created_at ASC`
+    `SELECT route_id, driver_id, load_index, event,
+            COALESCE(client_created_at, created_at) AS created_at
+       FROM route_load_events WHERE delivery_date = ?
+      ORDER BY COALESCE(client_created_at, created_at) ASC`
   ).bind(date).all();
 
   const measuredByDriver = new Map();
@@ -266,10 +270,17 @@ export const onRequestGet = handler(async (context) => {
     const evs = measuredByDriver.get(row.driver_id) || [];
     /* First thing recorded to last thing recorded. Deliberately crude: it is a
        measured elapsed span, not a timesheet, and it is labelled as such. */
-    const measuredMinutes = evs.length >= 2
+    /* A SPAN TOO SHORT TO BE A DAY IS NOT A DAY (MB1). Two load events a second apart gave 0
+       minutes, which became a $0 wage, which made "after wages" report the whole day's revenue
+       as if the labour were free. The pay ledger has refused sub-15-minute days since 5.0H.75
+       (back-office.mjs MIN_CREDIBLE_MINUTES); this screen now refuses them too, and says it
+       does not know rather than saying zero. */
+    const MIN_CREDIBLE_MINUTES = 15;
+    const rawMinutes = evs.length >= 2
       ? Math.max(0, Math.round(
           (Date.parse(evs[evs.length - 1].created_at) - Date.parse(evs[0].created_at)) / 60000))
       : null;
+    const measuredMinutes = rawMinutes === null || rawMinutes < MIN_CREDIBLE_MINUTES ? null : rawMinutes;
 
     const wageCents = measuredMinutes === null ? null
       : Math.round((measuredMinutes / 60) * LABOR_RATE_CENTS_PER_HOUR);

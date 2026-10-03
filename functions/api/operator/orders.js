@@ -6,15 +6,29 @@
             plus ?unassigned=1 for the SATURDAY board's left column. */
 
 import { handler, ok, badRequest, notFound, unauthorized, fail, readJson, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
+import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
+import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { businessLocalTime } from '../../_lib/acknowledgment.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { normalizeItems, writeItemStatements, amountStatement, priceItems,
-         itemsSummary, canonicalPricing, readItems, itemsFingerprint } from '../../_lib/order-items.mjs';
+         itemsSummary, canonicalPricing, readItems, itemsFingerprint, isFillMySpace } from '../../_lib/order-items.mjs';
 import { operatorGuard, OPERATOR_ACTOR } from '../../_lib/auth.mjs';
 import { importRawOrder, validateOrderPayload, windowVerdictFor } from '../../_lib/orders.mjs';
 import { raise, raiseStatement } from '../../_lib/obligations.mjs';
+import { quoteNewOrder } from '../../_lib/distance-on-arrival.mjs';
+import { repairForNewOrders } from '../../_lib/route-repair-auto.mjs';
 import { dollarStringFromCents } from '../../_lib/db.mjs';
 import { recoveryPlanning } from '../../_lib/back-office.mjs';
+
+/* Dollars as a person types them, in cents, or null when it cannot be read. Deliberately strict:
+   a price nobody can read is a price nobody agreed. */
+function centsFromText(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const t = String(raw).replace(/[$,\s]/g, '');
+  if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
+  const [w, f = ''] = t.split('.');
+  return Number(w) * 100 + Number((f + '00').slice(0, 2));
+}
 import { getActiveStandards, getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
 import { effectiveDate, timingState, promiseStartMinutes, sortForActive }
   from '../../_lib/order-chronology.mjs';
@@ -97,6 +111,37 @@ export const onRequestPost = handler(async (context) => {
     if (!body.requested_date && recovery.requested_date) {
       body.requested_date = recovery.requested_date;
     }
+    /* SCHEDULING A MAKE-GOOD IS ONE DECISION, SO IT IS ONE COMMAND (CL1.1).
+     *
+     * The sheet used to ask twice: a date behind SCHEDULE, and a price behind its own SAVE THE
+     * PRICE button. Nothing made a person do them in the right order, and the order mattered —
+     * the created order reads the price off this row, so saving the price afterwards left the
+     * delivery already priced the old way. Half-saved truth, produced by a button.
+     *
+     * The price now arrives with the date and is written to the promise BEFORE the delivery is
+     * created from it, so the two can never disagree. An unreadable amount refuses the whole
+     * thing rather than scheduling a delivery at a price nobody chose. */
+    if (body.pricing_treatment !== undefined) {
+      const t = String(body.pricing_treatment).toUpperCase();
+      const ALLOWED = ['STANDARD', 'CUSTOM_PRICE', 'COMPLIMENTARY'];
+      if (ALLOWED.indexOf(t) === -1) return badRequest('Say what the customer pays: free, the standard price, or an amount.');
+      let charge = t === 'COMPLIMENTARY' ? 0 : null;
+      if (t === 'CUSTOM_PRICE') {
+        charge = centsFromText(body.charge);
+        if (charge === null || charge < 0) {
+          return badRequest('That amount cannot be read. Give the amount the customer pays, or choose free.');
+        }
+      }
+      await db.prepare(
+        `UPDATE service_recovery
+            SET pricing_treatment = ?, charge_cents = COALESCE(?, charge_cents),
+                pricing_set_by = ?, pricing_set_at = ?, updated_at = ?
+          WHERE id = ?`
+      ).bind(t, charge, (actor && actor.identity) || 'operator',
+        new Date().toISOString(), new Date().toISOString(), recovery.id).run();
+      recovery.pricing_treatment = t;
+      if (charge !== null) recovery.charge_cents = charge;
+    }
     /* A COMPLIMENTARY MAKE-GOOD IS $0, AND THE OVERRIDE SAYS WHY. The canonical
        pricing still calculates what it would ordinarily have cost, which stays
        on the order as the reference — useful for knowing what a make-good cost
@@ -153,7 +198,9 @@ export const onRequestPost = handler(async (context) => {
      unless an explicit override was given. */
   let normalized = null;
   if (Array.isArray(body.items)) {
-    const n = normalizeItems(body.items);
+    /* A phone order for "fill my space" is booked with its count TBD, exactly as the website's
+       is; readiness asks for the planning quantity before the day can be sent (sat-casey). */
+    const n = normalizeItems(body.items, { unmeasuredCustom: true });
     if (n.error) return badRequest(n.error);
     normalized = n.items;
   }
@@ -189,6 +236,11 @@ export const onRequestPost = handler(async (context) => {
         const built = writeItemStatements(db, { orderId, items: normalized,
           actorId: (actor && actor.identity) || 'operator', standardsRev: std.rev });
         extra.push(...built.statements, amountStatement(db, orderId, priced.amount_due_cents));
+        /* FILL MY SPACE on a phone order (0082), only onto a CUSTOM line. */
+        if (String(body.fill_mode || '').toUpperCase() === 'FILL_SPACE' &&
+            normalized.some((i) => i.package === 'CUSTOM')) {
+          extra.push(db.prepare(`UPDATE orders SET fill_mode = 'FILL_SPACE' WHERE id = ?`).bind(orderId));
+        }
       }
 
       /* THE REPLAY CONFLICT, IN THE SAME TRANSACTION (finding 10).
@@ -237,6 +289,16 @@ export const onRequestPost = handler(async (context) => {
     result.pricing = priced;
   }
 
+  /* A NEW order is measured for distance now, not whenever somebody next opens it (S11). */
+  if (result && result.decision === 'NEW') {
+    const distance = await quoteNewOrder(context.env, db, result.order_id, context.request);
+    /* Said to the person who added it (OS1): the drive, a fee proposal, the one decision. */
+    if (distance) result.distance = distance;
+  }
+  /* OS1: an order added to a day that was already sent gets its repair worked out now, for a
+     person to review (REVIEW REPAIR). Never applied by itself; see repairForNewOrders. */
+  if (result && result.decision === 'NEW') await repairForNewOrders(context, [result.order_id]);
+
   /* ---- AND THE PROMISE POINTS AT THE WORK (5.0H.74) ----------------------
    *
    * The recovery stays the business obligation — what HSF owes and why. The
@@ -265,6 +327,9 @@ export const onRequestPost = handler(async (context) => {
       .toUpperCase() === 'COMPLIMENTARY' ? '0.00' : null;
   }
 
+  /* STAFFING FOLLOWS THE DAY (CR1): recomputed in the background only if what it
+     depends on changed. See staffing-refresh.mjs. */
+  eventsInBackground(context, db, { after: refreshStaffingInBackground(context, db) });
   return ok(result);
 });
 
@@ -364,7 +429,7 @@ export const onRequestGet = handler(async (context) => {
   }
   for (const o of results) {
     o.items = itemsByOrder.get(o.id) || null;
-    o.items_summary = o.items ? itemsSummary(o.items) : null;
+    o.items_summary = o.items ? itemsSummary(o.items, { fillMySpace: isFillMySpace(o, o.items) }) : null;
   }
 
   /* ACKNOWLEDGMENT EVIDENCE, IN ONE QUERY.
@@ -525,7 +590,11 @@ export const onRequestGet = handler(async (context) => {
         DEAD.indexOf(String(r.fulfilment_status).toUpperCase()) === -1),
       fulfilment_status: r.fulfilment_status || null,
       fulfilment_date: r.fulfilment_planned_date || r.fulfilment_requested_date || null,
-      what: r.custom_description || ((r.quantity || '') + ' × ' + (r.package || '')),
+      /* NOT WORKED OUT YET IS A SENTENCE, NOT A SYMBOL (CL1). A case opened from a customer
+         saying something was wrong has no package and no quantity — nobody has decided what HSF
+         owes them. This printed a bare "×" on the card and in the sheet. */
+      what: r.custom_description ||
+        ((r.quantity && r.package) ? (r.quantity + ' × ' + r.package) : 'Not worked out yet'),
       reason: r.reason,
       customer_name: r.customer_name || null,
       address: r.address || null,

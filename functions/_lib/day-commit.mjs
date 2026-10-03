@@ -37,6 +37,7 @@ import { newId, nowIso, selectIn } from './db.mjs';
 import { sha256Hex } from './auth.mjs';
 import { operationalSnapshot } from './orders.mjs';
 import { paymentObligationFor, workKindFor } from './payment-obligation.mjs';
+import { customerAmountFor } from './price-truth.mjs';
 import { capacityOf, capacityDetail, trucksByDriver, allTrucksByDriver,
          describeTruck } from './trucks.mjs';
 import { juniorEquivalent, defaultAssumptions, serviceMinutesForItems,
@@ -45,6 +46,7 @@ import { packLoads } from './loads.mjs';
 import { deriveBarnEvents } from './optimizer/vendor/optimizer/count.ts';
 import { piecesFor } from './physical-load.mjs';
 import { isWorked, isCanceled, workEventCountSql } from './worked.mjs';
+import { unpricedOrders } from './order-readiness.mjs';
 import { checkCommitments, OPERATING_DAY_START, OPERATING_DAY_END } from './commitments.mjs';
 import { validateDeliveryWindow } from './delivery-window.mjs';
 import { getActiveStandards, priceStop } from './standards.mjs';
@@ -90,6 +92,83 @@ function plannedPair(stop) {
    for them. */
 export async function computeInputHash(db, date) {
   const parts = [];
+  /* EVERY INPUT IS READ AT ONCE (OCP1). The reads are independent and the hash is assembled below in
+     exactly the old order, so the value for the same data is unchanged; asked together they are one
+     D1 round trip (one consistent snapshot, when the binding coalesces) instead of nine. A read that
+     fails still fails where it always did, inside its own section. */
+  const quiet = (p) => { p.catch(() => {}); return p; };
+  const pre = {
+    orders: quiet(db.prepare(
+        `SELECT o.id, o.address, o.package, o.service, o.amount_override_cents, o.custom_pieces,
+                o.time_window, o.time_commitment, o.expected_home,
+                (SELECT GROUP_CONCAT(i.package || 'x' || i.quantity ||
+                        COALESCE('@' || i.custom_pieces, ''), ',')
+                   FROM order_items i WHERE i.order_id = o.id
+                  ORDER BY i.seq) AS items
+           FROM orders o
+          WHERE o.order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')
+            AND o.archived_at IS NULL AND o.pre_cutover = 0
+            AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+            AND COALESCE(o.planned_date, o.requested_date) = ?
+          ORDER BY o.id`
+      ).bind(date).all()),
+    avail: quiet(db.prepare(
+        /* ST1: end_is_hard and the accepted offer (its window) bind the planner, so they are input. */
+        `SELECT a.driver_id, a.response, a.requested_start, a.estimated_end, a.end_is_hard, a.commit_offer_id, a.end_basis,
+                (SELECT o.window_start || '-' || o.window_end FROM driver_outreach o
+                  WHERE o.id = a.commit_offer_id) AS accepted_window
+           FROM driver_availability a WHERE a.delivery_date = ? ORDER BY a.driver_id`
+      ).bind(date).all().catch(() => db.prepare(
+        `SELECT driver_id, response, requested_start, estimated_end, end_is_hard
+           FROM driver_availability WHERE delivery_date = ? ORDER BY driver_id`).bind(date).all())),
+    drivers: quiet(db.prepare(
+        `SELECT id, active, training_status, driver_tier, role FROM drivers
+          WHERE practice_session_id IS NULL ORDER BY id`
+      ).all()),
+    trucks: quiet(db.prepare(
+        /* 5.0H.12: the hash must move when the EVIDENCE moves. It read
+           capacity_source only, so recording a real observation left an approved
+           plan looking current when its capacity basis had changed underneath. */
+        `SELECT id, driver_id, capacity_juniors, capacity_source, capacity_evidence,
+                evidence_note, active FROM trucks
+          WHERE practice_session_id IS NULL ORDER BY id`
+      ).all()),
+    routeState: quiet(db.prepare(
+        `SELECT r.id, r.status, r.version, r.driver_id,
+                s.id AS stop_id, s.order_id, s.stop_sequence, s.status AS stop_status
+           FROM routes r LEFT JOIN route_stops s ON s.route_id = r.id
+          WHERE r.route_date = ?
+            AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'
+            AND r.practice_session_id IS NULL
+          ORDER BY r.id, s.stop_sequence`
+      ).bind(date).all()),
+    orderPins: quiet(db.prepare(
+          `SELECT order_id, kind, target_driver_id, seq_rank FROM route_order_pins
+            WHERE delivery_date = ? AND removed_at IS NULL
+            ORDER BY order_id, kind`
+        ).bind(date).all().catch(() => db.prepare(
+          `SELECT order_id, kind FROM route_order_pins
+            WHERE delivery_date = ? AND removed_at IS NULL
+            ORDER BY order_id, kind`).bind(date).all())),
+    /* ST1: which truck a driver brings THIS day decides what fits. Appended only when chosen. */
+    dayTrucks: quiet(db.prepare(
+        `SELECT driver_id, truck_id FROM driver_day_truck
+          WHERE delivery_date = ? AND practice_session_id IS NULL ORDER BY driver_id, truck_id`
+      ).bind(date).all().catch(() => ({ results: [] }))),
+    legs: quiet(db.prepare(
+        `SELECT origin_key, dest_key, departure_bucket, duration_seconds, distance_meters, status
+           FROM travel_matrix_cache
+          ORDER BY origin_key, dest_key, departure_bucket`
+      ).all().catch(() => ({ results: [] }))),
+    pins: quiet(db.prepare(
+        `SELECT address_key, status, latitude, longitude, place_id, confidence, invalidated_at
+           FROM geocode_cache ORDER BY address_key, created_at`
+      ).all().catch(() => ({ results: [] }))),
+    /* SAT-CREW: the owner's crew and barn deadline for the day are planner input. */
+    crew: quiet(db.prepare(`SELECT value_json FROM operator_settings WHERE key = ?`)
+      .bind('crew_intent:' + date).first().catch(() => null))
+  };
+  const stdP = quiet(getActiveStandards(db));
 
   /* EXACTLY THE FIELDS THE PLANNER READS, AND NOTHING THAT MERELY TICKED.
 
@@ -111,20 +190,7 @@ export async function computeInputHash(db, date) {
      items line makes mixed packages part of the content. A mechanical test
      (authority-contract) diffs these columns against the 0018 trigger WHEN
      fields, so the two lists cannot drift silently. */
-  const { results: orders = [] } = await db.prepare(
-    `SELECT o.id, o.address, o.package, o.service, o.amount_override_cents, o.custom_pieces,
-            o.time_window, o.time_commitment, o.expected_home,
-            (SELECT GROUP_CONCAT(i.package || 'x' || i.quantity ||
-                    COALESCE('@' || i.custom_pieces, ''), ',')
-               FROM order_items i WHERE i.order_id = o.id
-              ORDER BY i.seq) AS items
-       FROM orders o
-      WHERE o.order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')
-        AND o.archived_at IS NULL AND o.pre_cutover = 0
-        AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
-        AND COALESCE(o.planned_date, o.requested_date) = ?
-      ORDER BY o.id`
-  ).bind(date).all();
+  const { results: orders = [] } = await pre.orders;
   for (const o of orders) {
     parts.push('o:' + o.id + '|' +
       (o.address || '') + '|' + (o.package || '') + '|' + (o.service || '') + '|' +
@@ -133,52 +199,40 @@ export async function computeInputHash(db, date) {
       (o.expected_home || '') + '|' + (o.items || ''));
   }
 
-  const { results: avail = [] } = await db.prepare(
-    `SELECT driver_id, response, requested_start, estimated_end
-       FROM driver_availability WHERE delivery_date = ? ORDER BY driver_id`
-  ).bind(date).all();
+  const { results: avail = [] } = await pre.avail;
   for (const a of avail) {
+    /* A "must be done by" tick and an accepted work offer bind the planner (ST1), so ticking one, or
+       accepting an offer, makes the plan and the staffing answer stale. Appended only when present,
+       so a row with neither hashes exactly as it always did and no open plan is invalidated by this. */
+    const binds = (Number(a.end_is_hard) ? '|hard' : '') +
+      (String(a.end_basis || '') === 'STATED' && a.estimated_end ? '|stated' : '') +
+      (a.commit_offer_id ? '|offer:' + a.commit_offer_id + '@' + (a.accepted_window || '') : '');
     parts.push('a:' + a.driver_id + '|' + (a.response || '') + '|' +
-      (a.requested_start || '') + '|' + (a.estimated_end || ''));
+      (a.requested_start || '') + '|' + (a.estimated_end || '') + binds);
   }
 
-  const { results: drivers = [] } = await db.prepare(
-    `SELECT id, active, training_status, driver_tier, role FROM drivers
-      WHERE practice_session_id IS NULL ORDER BY id`
-  ).all();
+  const { results: drivers = [] } = await pre.drivers;
   for (const d of drivers) {
     parts.push('d:' + d.id + '|' + d.active + '|' + (d.training_status || '') + '|' +
       (d.driver_tier ?? '') + '|' + (d.role || ''));
   }
 
-  const { results: trucks = [] } = await db.prepare(
-    /* 5.0H.12: the hash must move when the EVIDENCE moves. It read
-       capacity_source only, so recording a real observation left an approved
-       plan looking current when its capacity basis had changed underneath. */
-    `SELECT id, driver_id, capacity_juniors, capacity_source, capacity_evidence,
-            evidence_note, active FROM trucks
-      WHERE practice_session_id IS NULL ORDER BY id`
-  ).all();
+  const { results: trucks = [] } = await pre.trucks;
   for (const t of trucks) {
     parts.push('t:' + t.id + '|' + (t.driver_id || '') + '|' + t.capacity_juniors + '|' +
       (t.capacity_source || '') + '|' + (t.capacity_evidence || '') + '|' +
       (t.evidence_note || '') + '|' + t.active);
   }
 
-  const std = await getActiveStandards(db);
+  const { results: dayTrucks = [] } = await pre.dayTrucks;
+  for (const t of dayTrucks) parts.push('dt:' + t.driver_id + '|' + (t.truck_id || ''));
+
+  const std = await stdP;
   parts.push('std:' + std.rev);
 
   /* The same-day route and stop state. A stop somebody completed while the plan
      sat on screen changes what a commit is allowed to do to it. */
-  const { results: routeState = [] } = await db.prepare(
-    `SELECT r.id, r.status, r.version, r.driver_id,
-            s.id AS stop_id, s.order_id, s.stop_sequence, s.status AS stop_status
-       FROM routes r LEFT JOIN route_stops s ON s.route_id = r.id
-      WHERE r.route_date = ?
-        AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'
-        AND r.practice_session_id IS NULL
-      ORDER BY r.id, s.stop_sequence`
-  ).bind(date).all();
+  const { results: routeState = [] } = await pre.routeState;
   for (const r of routeState) {
     parts.push('r:' + r.id + '|' + r.status + '|' + r.version + '|' + (r.driver_id || '') + '|' +
       (r.stop_id || '') + '|' + (r.order_id || '') + '|' + (r.stop_sequence ?? '') + '|' +
@@ -196,12 +250,14 @@ export async function computeInputHash(db, date) {
      it did before and no open plan is invalidated by this release. A database
      that has not run migration 0063 simply has no pins. */
   try {
-    const { results: pins = [] } = await db.prepare(
-      `SELECT order_id, kind FROM route_order_pins
-        WHERE delivery_date = ? AND removed_at IS NULL
-        ORDER BY order_id, kind`
-    ).bind(date).all();
-    for (const p of pins) parts.push('pin:' + p.order_id + '|' + (p.kind || ''));
+    const { results: orderPins = [] } = await pre.orderPins;
+    /* Which driver a pin names, and its place in his sequence, are the pin (ST1): moving a pin from
+       Lowell to Conrad is a different plan. Appended only when set, so FIRST pins hash as before. */
+    for (const p of orderPins) {
+      parts.push('pin:' + p.order_id + '|' + (p.kind || '') +
+        (p.target_driver_id ? '|to:' + p.target_driver_id : '') +
+        (p.seq_rank !== null && p.seq_rank !== undefined ? '|rank:' + p.seq_rank : ''));
+    }
   } catch { /* no pin table yet: no pins */ }
 
   /* TRAVEL AND LOCATION DATA, BY CONTENT — NOT BY ROW COUNT.
@@ -215,25 +271,24 @@ export async function computeInputHash(db, date) {
      The values themselves go into the hash, so any change to what the plan was
      computed from changes the hash. Same for geocodes: a corrected pin moves the
      stop, and a plan built on the old one is stale. */
-  const { results: legs = [] } = await db.prepare(
-    `SELECT origin_key, dest_key, departure_bucket, duration_seconds, distance_meters, status
-       FROM travel_matrix_cache
-      ORDER BY origin_key, dest_key, departure_bucket`
-  ).all().catch(() => ({ results: [] }));
+  const { results: legs = [] } = await pre.legs;
   for (const l of legs) {
     parts.push('tm:' + l.origin_key + '>' + l.dest_key + '@' + l.departure_bucket +
       '=' + l.duration_seconds + '/' + (l.distance_meters ?? '') + '/' + l.status);
   }
 
-  const { results: pins = [] } = await db.prepare(
-    `SELECT address_key, status, latitude, longitude, place_id, confidence, invalidated_at
-       FROM geocode_cache ORDER BY address_key, created_at`
-  ).all().catch(() => ({ results: [] }));
+  const { results: pins = [] } = await pre.pins;
   for (const g of pins) {
     parts.push('geo:' + g.address_key + '=' + g.status + '/' + (g.latitude ?? '') + ',' +
       (g.longitude ?? '') + '/' + (g.place_id || '') + '/' + (g.confidence || '') +
       '/' + (g.invalidated_at ? 'X' : '-'));
   }
+
+  /* THE OWNER'S CREW (SAT-CREW). Selecting all committed drivers, leaving one out or setting OWNER OUT
+     BY changes the plan, so an open plan built before it is stale. Appended only when an intent is
+     stored (the default deletes the row), so every other day hashes exactly as before. */
+  const crewRow = await pre.crew;
+  if (crewRow && crewRow.value_json) parts.push('crew:' + crewRow.value_json);
 
   parts.push('date:' + date);
 
@@ -660,12 +715,16 @@ export async function preflight(db, { date, assignments, manual = false }) {
        is exactly the order the whole feature exists to prevent. Refused by
        name, with the one screen that fixes it. */
     for (const o of mine) {
-      const ds = String(o.distance_state || 'LOCAL').toUpperCase();
+      /* NEVER MEASURED IS NOT LOCAL (OS1). A NULL state used to default to LOCAL here, so an
+         order whose quote failed on arrival rode to Review & Send as if somebody had looked.
+         plan.js measures the day's NULL orders just before this runs; one still NULL is treated
+         like UNCHECKED below: said out loud on the approval, never a block, never LOCAL. */
+      const ds = String(o.distance_state || 'NOT_MEASURED').toUpperCase();
       /* UNCHECKED means the map is off, which is HSF's problem and not this
          customer's — see roadFailureState in _lib/long-distance.mjs. It is
          reported on the day rather than stopping it. */
       if (ds === 'LOCAL' || ds === 'FEE_ACCEPTED' || ds === 'FEE_WAIVED' ||
-          ds === 'UNCHECKED') continue;
+          ds === 'UNCHECKED' || ds === 'NOT_MEASURED') continue;
       problems.push({ kind: 'LONG_DISTANCE_PRICE_REQUIRED',
         order_id: o.id, customer_name: o.customer_name,
         driver_id: a.driver_id,
@@ -678,18 +737,32 @@ export async function preflight(db, { date, assignments, manual = false }) {
           'customer the fee, or waive it with a reason.' });
     }
 
+    /* A DELIVERY NOBODY HAS SIZED OR PRICED IS NOT READY TO SEND (Saturday hotfix, 2026-09-16).
+       A custom order with no piece count reached the route at a made-up size and $0 due, and the
+       Driver app shows $0 as NO PAYMENT DUE. The Saturday preflight now says so before the button;
+       this is the same definition asked again at the last gate, so the screen and the send agree. */
+    for (const u of await unpricedOrders(db, date, { orderIds: mine.map((o) => o.id) })) {
+      problems.push({ kind: 'ORDER_NOT_PRICED',
+        order_id: u.order_id, customer_name: u.customer_name, driver_id: a.driver_id,
+        what: u.customer_name + ': ' + u.says,
+        action: u.do_this });
+    }
+
     /* SAID OUT LOUD, NEVER SILENTLY ASSUMED. A day planned while the map was
        off has not had a single address checked for distance, and the honest
        thing is to say so on the approval rather than let a green screen imply
        somebody looked. */
     const unchecked = mine.filter(
-      (o) => String(o.distance_state || '').toUpperCase() === 'UNCHECKED');
+      (o) => String(o.distance_state || '').toUpperCase() === 'UNCHECKED' || !o.distance_state);
+    const mapOff = unchecked.some((o) => o.distance_state);
     if (unchecked.length) {
       warnings.push({ kind: 'DISTANCE_NOT_CHECKED',
         driver_id: a.driver_id,
-        what: unchecked.length === 1
-          ? unchecked[0].customer_name + ' has not been checked for distance — the map is off.'
-          : unchecked.length + ' customers have not been checked for distance — the map is off.',
+        order_ids: unchecked.map((o) => o.id),
+        what: (unchecked.length === 1
+          ? unchecked[0].customer_name + ' has not been checked for distance'
+          : unchecked.length + ' customers have not been checked for distance') +
+          (mapOff ? ' — the map is off.' : ' — nobody has measured the drive yet.'),
         why: 'Nothing is blocked by this. Nobody has looked, so do not assume ' +
           'these addresses are close to the barn.' });
     }
@@ -936,7 +1009,13 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       snapshot.standards_rev = std.rev;
       snapshot.custom_pieces = o ? o.custom_pieces : null;
       snapshot.amount_override_reason = (o && o.amount_override_reason) || null;
-      snapshot.amount_due_cents = priced.amount_due_cents;
+      /* WHAT THE DRIVER COLLECTS IS THE CUSTOMER AMOUNT (CR1, distance fee): the
+         wood as priced plus an ACCEPTED long-distance fee, and $0 for a make-good.
+         The wood and the fee stay visible beside it. See price-truth.mjs. */
+      const customer = customerAmountFor(o || {}, { product: priced.amount_due_cents });
+      snapshot.product_amount_cents = priced.amount_due_cents;
+      snapshot.surcharge_cents = customer.surcharge_cents;
+      snapshot.amount_due_cents = customer.customer_amount_cents;
       snapshot.amount_due_basis = priced.basis;
       snapshot.target_count = priced.target_count;
 
@@ -963,7 +1042,7 @@ export async function buildCommit(db, { date, assignments, actorId }) {
          explicitly; that column is the owner's decision, the basis is not. */
       const priceSetByPerson = !!o && o.amount_override_cents !== null &&
         o.amount_override_cents !== undefined;
-      snapshot.payment_obligation = paymentObligationFor(priced.amount_due_cents,
+      snapshot.payment_obligation = paymentObligationFor(snapshot.amount_due_cents,
         priceSetByPerson ? 'ORDER_TOTAL_OVERRIDE' : 'COMPUTED');
       snapshot.work_kind = workKindFor(o);
 
@@ -1086,7 +1165,7 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       ).bind(ts, orderId));
 
       frozen.push({ stop_id: stopId, order_id: orderId, stop_sequence: seq,
-                    amount_due_cents: priced.amount_due_cents });
+                    amount_due_cents: snapshot.amount_due_cents });
     }
 
     /* The route records how many loads the day needs and what the truck was
@@ -1173,6 +1252,14 @@ export async function buildCommit(db, { date, assignments, actorId }) {
     const stillWanted = assignments.some((a) =>
       (a.stops || []).some((x) => String(x.order_id) === s.order_id));
     if (!stillWanted) {
+      /* REMEMBERED, IN THE SAME BATCH (P2R). A phone that was offline still holds
+         this stop; the tombstone is what lets its replayed events be refused with
+         the real reason instead of a bare NOT_YOURS. */
+      statements.push(db.prepare(
+        `INSERT OR REPLACE INTO route_stop_tombstones (stop_id, order_id, route_id, driver_id, removed_at)
+         SELECT s.id, s.order_id, s.route_id, r.driver_id, ?
+           FROM route_stops s JOIN routes r ON r.id = s.route_id WHERE s.id = ?`
+      ).bind(ts, s.id));
       statements.push(db.prepare(`DELETE FROM route_stops WHERE id = ?`).bind(s.id));
       removed.push({ stop_id: s.id, order_id: s.order_id });
     }

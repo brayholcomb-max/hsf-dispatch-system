@@ -380,26 +380,59 @@ export function applyDriverPins(sol: Solution, input: OptInput): void {
   }
   if (pins.length === 0) return;
 
+  /* TWO PHASES, SO THE ORDER LYLE PINNED IN CANNOT MATTER (ST1, OS1 B5.2).
+
+     Placing pins one at a time judged each insertion against an in-between day: a stop pinned to
+     Lowell was tried while two stops a LATER pin would move off him still sat on his truck, found no
+     room, and was given a load of its own (a reload) — or the day was refused — depending purely on
+     the order the pins were made in. Now:
+
+       1. every pinned stop that is not already with its driver is taken off the day first, so no
+          pin is ever judged against a stop another pin is about to move;
+       2. they are put back most-constrained first — the narrowest promised window, then the bigger
+          load, then the delivery id — each at the cheapest place on ITS driver's day.
+
+     A stop already with the driver it is pinned to stays exactly where it is (and is locked). */
+  const resolved: { stopIndex: number; d: number }[] = [];
+  const seen = new Set<number>();
   for (const pin of pins) {
     const stopIndex = input.stops.findIndex((s) => s.orderId === pin.orderId);
     const d = input.drivers.findIndex((x) => x.driverId === pin.driverId);
     if (stopIndex < 0 || d < 0) continue; // not on the day, or that driver is not driving it
-
-    const here = holderOf(sol, stopIndex);
-    if (here && here.d === d) {
-      const load = sol.driverLoads[d][here.l];
-      if (!load.lockedStops.includes(stopIndex)) load.lockedStops.push(stopIndex);
+    if (seen.has(stopIndex)) continue;
+    seen.add(stopIndex);
+    resolved.push({ stopIndex, d });
+  }
+  const toPlace: { stopIndex: number; d: number }[] = [];
+  for (const r of resolved) {
+    const here = holderOf(sol, r.stopIndex);
+    if (here && here.d === r.d) {
+      const load = sol.driverLoads[r.d][here.l];
+      if (!load.lockedStops.includes(r.stopIndex)) load.lockedStops.push(r.stopIndex);
       continue;
     }
     if (here) {
       const from = sol.driverLoads[here.d][here.l];
       if (from.locked) continue; // a wholesale-pinned load is a prior, stronger decision
-      from.stops = from.stops.filter((s) => s !== stopIndex);
-      from.lockedStops = from.lockedStops.filter((s) => s !== stopIndex);
+      from.stops = from.stops.filter((s) => s !== r.stopIndex);
+      from.lockedStops = from.lockedStops.filter((s) => s !== r.stopIndex);
     } else {
-      sol.unassigned = sol.unassigned.filter((s) => s !== stopIndex);
+      sol.unassigned = sol.unassigned.filter((s) => s !== r.stopIndex);
     }
+    toPlace.push(r);
+  }
+  pruneEmptyLoads(sol);
+  const span = (i: number): number => {
+    const st = input.stops[i];
+    const ivs = st.hardIntervals && st.hardIntervals.length ? st.hardIntervals
+      : (st.hardStart !== null && st.hardEnd !== null ? [{ start: st.hardStart, end: st.hardEnd }] : []);
+    return ivs.length ? ivs.reduce((n, iv) => n + Math.max(0, iv.end - iv.start), 0) : 24 * 60;
+  };
+  toPlace.sort((x, y) => (span(x.stopIndex) - span(y.stopIndex)) ||
+    (input.stops[y.stopIndex].juniorEquivalent - input.stops[x.stopIndex].juniorEquivalent) ||
+    (input.stops[x.stopIndex].orderId < input.stops[y.stopIndex].orderId ? -1 : 1));
 
+  for (const { stopIndex, d } of toPlace) {
     const options = rankInsertions(sol, input, stopIndex, 100000).filter((o) => o.driver === d);
     if (options.length > 0) {
       applyPlacement(sol, options[0], stopIndex);
@@ -627,15 +660,29 @@ const COUNT_SEARCH_PER_JE = 1000;
    The last level is effectively a hard constraint. */
 const COUNT_SEARCH_LEVELS = [1, 4, 16, 64, 256];
 
-function softScore(sol: Solution, input: OptInput, weight = 1): { score: number; feasible: boolean } {
+/* GRADED INFEASIBILITY, FOR A DAY THE OPERATOR ARRANGED (ST1, OS1 B5.3). Every other violation
+   scores +Infinity, which is a flat plateau: from a pinned day with two broken promises no single move
+   can reach a feasible one, so the search stood still and the pin was refused. On a decided day only,
+   and only inside localSearch, a day with fewer violations scores better than one with more, so the
+   walk can find its way out. Nothing scored this way is returned: localSearch still hands back only a
+   fully feasible day (bestFeasible), and construction/insertion keep the flat rule. */
+const GRADED_VIOLATION = 1e7;
+
+function softScore(sol: Solution, input: OptInput, weight = 1, graded = false): { score: number; feasible: boolean } {
   const e = evaluate(sol, input, false);
   if (e.feasible) return { score: e.score, feasible: true };
   let excess = 0;
+  let hard = 0;
   for (const v of e.violations) {
-    if (v.kind !== "COUNT_TARGET") return { score: INFEASIBLE_SCORE, feasible: false };
+    if (v.kind !== "COUNT_TARGET") {
+      if (!graded) return { score: INFEASIBLE_SCORE, feasible: false };
+      hard++;
+      continue;
+    }
     excess += Number.isFinite(Number(v.excessJe)) ? Number(v.excessJe) : 0.05;
   }
-  return { score: e.score + weight * (COUNT_SEARCH_STEP + COUNT_SEARCH_PER_JE * excess), feasible: false };
+  const base = Number.isFinite(e.score) ? e.score : 0;
+  return { score: base + weight * (COUNT_SEARCH_STEP + COUNT_SEARCH_PER_JE * excess) + GRADED_VIOLATION * hard, feasible: false };
 }
 
 /** The `count` cheapest feasible ways to add `stopIndex`, cheapest first. */
@@ -737,6 +784,7 @@ export function localSearch(
   allowSetChanges = true,
 ): Solution {
   let current = start;
+  const graded = !!((input.driverPins && input.driverPins.length) || (input.sequencePins && input.sequencePins.length));
   const first = softScore(current, input);
   let currentScore = first.score;
   /* The best day with no violation at all, kept so the walk through an
@@ -745,7 +793,7 @@ export function localSearch(
   let bestFeasibleScore = first.feasible ? first.score : INFEASIBLE_SCORE;
 
   for (const weight of COUNT_SEARCH_LEVELS) {
-  currentScore = softScore(current, input, weight).score;
+  currentScore = softScore(current, input, weight, graded).score;
   for (let pass = 0; pass < maxPasses; pass++) {
     let bestNeighbour: Solution | null = null;
     let bestScore = currentScore;
@@ -755,7 +803,7 @@ export function localSearch(
          thrown away; its loads are repartitioned first (every neighbour is a
          fresh clone), so merges and cross-driver moves stay in the search. */
       repairFinalLoads(candidate, input);
-      const judged = softScore(candidate, input, weight);
+      const judged = softScore(candidate, input, weight, graded);
       if (judged.feasible && judged.score < bestFeasibleScore - 1e-9) {
         bestFeasibleScore = judged.score;
         bestFeasible = candidate;

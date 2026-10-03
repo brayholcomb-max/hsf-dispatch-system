@@ -13,6 +13,7 @@
 import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { contingenciesFor } from '../../_lib/contingency.mjs';
+import { storedStaffing } from '../../_lib/staffing-refresh.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 
 export const onRequestGet = handler(async (context) => {
@@ -26,7 +27,9 @@ export const onRequestGet = handler(async (context) => {
      better than a 500 the screen renders as an empty list. */
   let result = null;
   try {
-    result = await contingenciesFor(db, context.env, date, {});
+    /* WHO could take it comes from the one stored staffing answer (ST1). */
+    const staffing = await storedStaffing(db, date).catch(() => null);
+    result = await contingenciesFor(db, context.env, date, { staffing });
   } catch (e) {
     return ok({ date, contingency: null,
                 unavailable: 'The day could not be planned, so there is nothing to compare against.' });

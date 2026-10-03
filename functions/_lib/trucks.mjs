@@ -84,6 +84,20 @@ export function capacityOf(truck) {
 
    Returns planning_je: null for "cannot be planned", never 0, because 0 is a
    number and arithmetic will carry it happily into a plan. */
+/* WHAT A TRUCK IS PLANNED AT BEFORE ANY LEARNING (P2R).
+   The owner's stated number when he gave one, otherwise the model from the
+   bed's published size. Learning is judged against THIS — a "miss" only means
+   something below it, a "fit" only teaches anything above it — so it is stated
+   once and shared, rather than re-derived in two files that could drift. */
+export function baseCapacity(truck) {
+  if (!truck) return null;
+  const evidence = String(truck.capacity_evidence || 'UNKNOWN').toUpperCase();
+  const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
+  const stated = (evidence === 'ESTIMATED' || evidence === 'OBSERVED') ? num(truck.capacity_juniors) : null;
+  if (stated !== null) return stated;
+  return num(truck.model_planning_je);
+}
+
 export function capacityDetail(truck) {
   const none = { planning_je: null, basis: 'NO_TRUCK', model_je: null,
                  observed_lower_je: null, observed_upper_je: null, evidence: 'NO_TRUCK' };
@@ -95,7 +109,17 @@ export function capacityDetail(truck) {
 
   const stated = (evidence === 'ESTIMATED' || evidence === 'OBSERVED')
     ? num(truck.capacity_juniors) : null;
-  const model = evidence === 'MODEL_ESTIMATE' || stated === null
+  /* UNKNOWN MEANS UNKNOWN, WHATEVER ELSE IS IN THE ROW (port of Stage K1, 7223ea9, OS1).
+   *
+   * `stated === null` let the computed model through no matter what the evidence said, so a truck
+   * recorded UNKNOWN with a surviving model answered 2.65 here and was refused by approval: one
+   * question, two answers, and a Saturday planned on the wrong one (2026-09-12). The write path
+   * below now stops that row being created, and this stops an older one being believed.
+   *
+   * This applies to the MODEL, not to a proven load: "a real load alone is enough to plan a truck
+   * that had no model" is a deliberate rule with a test on it (capacity-model). Whether that truck
+   * may be PLANNED is approval's question, answered once by planningCapacityOf below. */
+  const model = evidence !== 'UNKNOWN' && (evidence === 'MODEL_ESTIMATE' || stated === null)
     ? num(truck.model_planning_je) : null;
   const lower = num(truck.observed_lower_je);
   const upper = num(truck.observed_upper_je);
@@ -145,16 +169,49 @@ export function capacityDetail(truck) {
   }
 
   let planning = base;
-  if (lower !== null && lower > planning) { planning = lower; basis = 'OBSERVED'; }
-  if (upper !== null && planning >= upper) {
-    planning = upper - quantum;
-    basis = 'OBSERVED_UPPER_BOUND';
+  /* THE OWNER'S 1 / 2 / 3 RULE (P2R, 2026-09-21).
+   *
+   * This used to plan at `upper - quantum` the moment ONE "did not fit" existed,
+   * and at the largest single fit the moment one existed — both permanently,
+   * for every future day, from a single observation of any quality. The owner's
+   * policy is that one strong observation is STORED, two raise a concern, and
+   * only three consistent ones may move the number. `learnCapacity` applies
+   * that rule and writes `working_capacity_je`; this only reads the result.
+   *
+   * The raw bounds above are still used — to detect a contradiction and fail
+   * closed, and to explain the number on a screen — but no single observation
+   * sets the plan any more. */
+  const working = num(truck.working_capacity_je);
+  if (working !== null) {
+    planning = working;
+    basis = 'WORKING_ESTIMATE';
   }
 
   /* Down to the grid, never up. Fake precision in one direction is a rounding
      error; in the other it is a driver arriving without enough wood. */
   planning = Math.floor((planning + 1e-9) / quantum) * quantum;
   planning = Math.round(planning * 1000) / 1000;
+
+  /* TODAY'S TRUTH, which does not wait for three Saturdays — and is applied AFTER
+   * the grid floor above, on purpose. That floor exists to stop an ESTIMATE
+   * claiming precision it does not have. Today's number is not an estimate: the
+   * truck physically carried exactly this, counted spare and all, this morning.
+   * Flooring it to the grid planned the truck below a load it had just carried
+   * (1.052 became 1.05), and the repair was then refused for a truck that could
+   * not hold one Junior and its spare — which it had just held.
+   *
+   * A truck that would not take its planned load this morning is planned as the
+   * truck it actually is for the rest of THIS day. `day_capacity_je` is attached
+   * only when the truck was loaded for a specific date (see trucksByDriver), so
+   * tomorrow's plan cannot see it — which is the whole point of keeping it apart
+   * from learning. It can only ever LOWER today's number: a report that the
+   * truck was full is not evidence it holds more. */
+  const today = num(truck.day_capacity_je);
+  if (today !== null && today < planning) {
+    planning = today;
+    basis = 'TODAY_OBSERVED';
+  }
+
   if (!(planning > 0)) return { ...none, evidence, planning_je: null, basis: 'UNKNOWN' };
 
   return {
@@ -164,7 +221,10 @@ export function capacityDetail(truck) {
     model_je: num(truck.model_capacity_je),
     model_planning_je: num(truck.model_planning_je),
     observed_lower_je: lower,
-    observed_upper_je: upper
+    observed_upper_je: upper,
+    working_capacity_je: working,
+    day_capacity_je: today,
+    capacity_concern: truck.capacity_concern || null
   };
 }
 
@@ -217,6 +277,19 @@ export function readiness(truck) {
   return { ready: true, evidence, capacity, truck_id: truck.id,
     what: capacity + ' junior-equivalents, ' + evidence.toLowerCase() + '.',
     why: null, who: null, action: null };
+}
+
+/* THE ONLY CAPACITY A PLAN MAY BE BUILT FROM (port of Stage K0, d2180cd, OS1).
+ *
+ * Approval asks readiness(); the planner asked capacityOf(). They disagreed about two shapes (an
+ * UNKNOWN truck with a model number, and an UNKNOWN truck with only a proven load), and every
+ * disagreement is the same failure: the day is planned, Lyle reviews it, and APPROVE & SEND
+ * refuses it. So a plan asks approval's question. Null means "cannot be planned": never 0 (a
+ * number arithmetic will carry into a plan) and never a guess (which would plan an unmeasured
+ * truck as if it held whatever the model said). The day blockers ask the same function, so the
+ * driver left out is named on the screen with readiness()'s one action (RECORD CAPACITY). */
+export function planningCapacityOf(truck) {
+  return readiness(truck).ready ? capacityOf(truck) : null;
 }
 
 /* ---------------------------------------------------------------------------
@@ -303,6 +376,17 @@ export async function dayTruckChoices(db, date, { practiceSessionId = null } = {
    absent when the driver has several and nobody has chosen. Callers that pass
    no date keep the old single-truck behaviour, which is what a driver with one
    truck has always meant. */
+/* TODAY'S CAPACITY TRUTH for every truck on a date (P2R). A copy of the truck
+   carries it; the shared truck object is never mutated, so tomorrow's plan —
+   which asks for a different date — cannot pick it up. */
+async function withDayCapacity(db, date, truck) {
+  if (!truck || !date) return truck;
+  const row = await db.prepare(
+    `SELECT capacity_je FROM truck_day_capacity WHERE delivery_date = ? AND truck_id = ?`)
+    .bind(date, truck.id).first().catch(() => null);
+  return row && Number(row.capacity_je) > 0 ? { ...truck, day_capacity_je: Number(row.capacity_je) } : truck;
+}
+
 export async function trucksByDriver(db, { practiceSessionId = null, date = null } = {}) {
   const all = await allTrucksByDriver(db, { practiceSessionId });
   const chosen = date ? await dayTruckChoices(db, date, { practiceSessionId }) : new Map();
@@ -317,6 +401,9 @@ export async function trucksByDriver(db, { practiceSessionId = null, date = null
     }
     if (list.length === 1) { map.set(driverId, list[0]); continue; }
     /* Several trucks, no choice: deliberately absent. */
+  }
+  if (date) {
+    for (const [driverId, t] of map) map.set(driverId, await withDayCapacity(db, date, t));
   }
   return map;
 }
@@ -352,9 +439,38 @@ export async function truckForDriver(db, driverId, { practiceSessionId = null, d
 /* ---------------------------------------------------------------------------
    VALIDATION — the same rules whichever app is writing.
    --------------------------------------------------------------------------- */
+/* VIN (OS1, 0080). Normalized to upper case with spaces and dashes removed. A VIN is 17 characters
+   without I, O or Q; position 9 is a check digit for every vehicle sold in North America since 1981,
+   so a misread photo is caught here instead of being stored. Nothing is ever inferred: no VIN given
+   means none stored. */
+export function normalizeVin(v) {
+  return String(v || '').toUpperCase().replace(/[\s-]/g, '');
+}
+const VIN_VALUES = { A: 1, B: 2, C: 3, D: 4, E: 5, F: 6, G: 7, H: 8, J: 1, K: 2, L: 3, M: 4, N: 5, P: 7,
+  R: 9, S: 2, T: 3, U: 4, V: 5, W: 6, X: 7, Y: 8, Z: 9 };
+const VIN_WEIGHTS = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2];
+export function vinProblem(raw) {
+  const v = normalizeVin(raw);
+  if (v.length !== 17) return 'A VIN is 17 characters; this one has ' + v.length + '. Check the photo again.';
+  if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(v)) return 'A VIN never contains I, O or Q. Check the photo again.';
+  let sum = 0;
+  for (let i = 0; i < 17; i++) {
+    const c = v[i];
+    const n = /[0-9]/.test(c) ? Number(c) : VIN_VALUES[c];
+    sum += n * VIN_WEIGHTS[i];
+  }
+  const check = sum % 11 === 10 ? 'X' : String(sum % 11);
+  if (v[8] !== check) return 'That VIN does not pass its check digit, so one character is probably misread. Check the photo again.';
+  return null;
+}
+export const vinLast6 = (v) => (v ? '…' + String(v).slice(-6) : null);
+
 export function validateProfile(p) {
   if (!p || typeof p !== 'object') return 'Body must be a JSON object';
   if (!String(p.driver_id || '').trim()) return 'driver_id is required';
+  if (p.vin !== undefined && p.vin !== null && String(p.vin).trim() !== '') {
+    const vp = vinProblem(p.vin); if (vp) return vp;
+  }
 
   const type = p.truck_type ? String(p.truck_type).toUpperCase().trim() : null;
   if (type && TRUCK_TYPES.indexOf(type) === -1) {
@@ -405,6 +521,13 @@ export function validateProfile(p) {
   return null;
 }
 
+/* Every column the capacity model computes, named once so a write cannot clear half of them and
+   leave a row that half-remembers an old bed (Stage K1). Observed bounds are deliberately absent. */
+const MODEL_FIELDS = ['model_capacity_je', 'model_planning_je', 'model_computed_at',
+  'rail_level_box_cuft', 'rail_level_je', 'box_depth_in', 'effective_area_sqft',
+  'cab_rise_above_rails_in', 'stack_height_in', 'hsf_envelope_cuft', 'model_box_cuft',
+  'model_box_source', 'capacity_model_rev', 'capacity_envelope', 'capacity_method'];
+
 /* One active truck per driver per data mode, written as an upsert so a driver
    correcting their own entry does not accumulate rows. The 0019 unique index
    is the backstop; this is the ordinary path. */
@@ -437,6 +560,9 @@ export function writeProfileStatements(db, p, { actorType, actorId, existing }) 
     cab_style: free(p.cab_style), bed_description: free(p.bed_description),
     max_payload_note: free(p.max_payload_note), driver_notes: free(p.driver_notes),
     last_write_key: free(p.write_key),
+    /* Omitted = keep what is on file; an empty string clears it deliberately. */
+    vin: p.vin === undefined ? ((existing && existing.vin) || null)
+      : (String(p.vin).trim() === '' ? null : normalizeVin(p.vin)),
     truck_type: str(p.truck_type), truck_size: str(p.truck_size),
     bed_length_in: num(p.bed_length_in), bed_width_in: num(p.bed_width_in),
     side_height_in: num(p.side_height_in),
@@ -496,19 +622,30 @@ export function writeProfileStatements(db, p, { actorType, actorId, existing }) 
       measured.hsf_envelope_cuft + ' cu ft / ' + measured.junior_stacked_cuft +
       ' cu ft per stacked Junior. Real loading will improve this on its own. ' +
       'Volume and fit only — nothing here is a weight or safety rating.';
-  } else if ((fields.capacity_evidence === 'UNKNOWN' || fields.capacity_evidence === 'MODEL_ESTIMATE') &&
-             fields.bed_length_in === null && fields.bed_width_in === null && fields.side_height_in === null) {
-    /* NO BED, NO MODEL (5.0H.81E). This save clears the measurements, so the
-       model number worked out from them cannot survive it. It used to: the truck
-       read UNKNOWN and not ready, while capacityOf still planned it from a stale
-       model_planning_je. Readiness, blockers and the planner now give one answer. */
-    fields.capacity_evidence = 'UNKNOWN';
-    fields.capacity_source = 'UNKNOWN';
-    fields.capacity_juniors = 0;
-    fields.evidence_note = null;
-    fields.model_capacity_je = null;
-    fields.model_planning_je = null;
-    fields.model_computed_at = null;
+  } else {
+    /* A MODEL MAY ONLY EXIST WHILE WHAT IT CAME FROM IS STILL ON FILE (port of Stage K1, OS1).
+     *
+     * 5.0H.81E cleared a stale model only when a save left NO bed measurements at all, and it did
+     * that whatever the model came from. Two things were wrong with that:
+     *
+     *   a save carrying ONE or TWO of the three dimensions cleared nothing, so UNKNOWN (or a
+     *   MODEL_ESTIMATE from a typed bed) kept a model computed from a bed HSF no longer holds;
+     *   a model worked out from PUBLISHED manufacturer geometry (the load script's, recorded in
+     *   model_box_source) has no typed bed to lose, so an ordinary profile save from the phone
+     *   knocked a usable truck out of service.
+     *
+     * So: UNKNOWN keeps no model at all; a model from the typed bed needs that bed complete; a
+     * published model, an owner's stated number and an observed one keep what they had. Observed
+     * bounds come from real loads, not the tape measure, and are never touched here. */
+    const evidenceNow = String(fields.capacity_evidence || 'UNKNOWN').toUpperCase();
+    const fromTypedBed = /^Measured bed /.test(String((existing && existing.model_box_source) || ''));
+    if (evidenceNow === 'UNKNOWN' || (evidenceNow === 'MODEL_ESTIMATE' && fromTypedBed)) {
+      for (const k of MODEL_FIELDS) fields[k] = null;
+      fields.capacity_evidence = 'UNKNOWN';
+      fields.capacity_source = 'UNKNOWN';
+      fields.capacity_juniors = 0;
+      fields.evidence_note = null;
+    }
   }
 
   const statements = [];
@@ -552,6 +689,9 @@ export function profileView(truck) {
     year: truck.year, make: truck.make, model: truck.model, trim: truck.trim,
     cab_style: truck.cab_style, bed_description: truck.bed_description,
     driver_notes: truck.driver_notes,
+    max_payload_note: truck.max_payload_note,
+    /* Only the last six characters leave the server in a list view (OS1). */
+    has_vin: !!truck.vin, vin_last6: vinLast6(truck.vin),
     /* The description the driver typed, as one line for the Operator's board. */
     described_as: [truck.year, truck.make, truck.model, truck.trim]
       .filter(Boolean).join(' ') || null,
@@ -602,7 +742,9 @@ export function profileView(truck) {
       if (je === null) return 'Not set';
       return je === 1 ? '1 Junior' : je + ' Juniors';
     })(),
-    capacity_basis: r.evidence === 'OBSERVED' ? 'Measured on a real run'
+    capacity_basis: Number(truck.working_capacity_je) > 0
+        ? 'Working estimate from real loads — not a measurement'
+      : r.evidence === 'OBSERVED' ? 'Measured on a real run'
       : r.evidence === 'ESTIMATED' ? 'Your estimate'
       : r.evidence === 'MODEL_ESTIMATE'
         ? 'Worked out from the bed — not measured on a real run yet'

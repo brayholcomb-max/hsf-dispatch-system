@@ -32,8 +32,9 @@
    reads it, sends it from Messages, and taps I SENT THIS TEXT. */
 
 import { clockWords } from './delivery-window.mjs';
-import { parseCommitment } from './commitments.mjs';
-import { senderPhrase } from './sender-identity.mjs';
+import { parseCommitment, commitmentInterval } from './commitments.mjs';
+import { senderPhrase, senderIsAPerson } from './sender-identity.mjs';
+import { customerSalutation, withoutEmDash } from './customer-name.mjs';
 
 /* THE UNCERTAINTY POLICY, stated once and in one place.
 
@@ -137,6 +138,116 @@ export function arrivalRange({ plannedArrivalMin, commitmentText = null } = {}) 
     commitment: commitmentText || null };
 }
 
+/* THE WIDEST HONEST PROMISE (CUSTOMER PROMISE 2, 2026-09-25).
+
+   WHAT CHANGED, AND WHY. `arrivalRange` above gives every customer at most ninety minutes around
+   the minute the optimizer froze. Measured on the first real Saturday checked (2026-09-26), every
+   customer had given HSF a broad window of their own (8 to 4, 9 to 12, 10 to 1, 8 to 6) and would
+   have been texted something like "between 9:45 and 11:10". That is fake precision in the one
+   message a customer keeps, and it throws away the slack HSF needs on the day: a stop that takes
+   longer, a reload, a truck that holds less, an added order, work moved between drivers. Every
+   one of those becomes a second text when the promise is ninety minutes wide.
+
+   THE OWNER'S POLICY, in priority order:
+     1. never promise beyond the customer's real availability;
+     2. never break a hard promise;
+     3. keep the approved plan feasible (the window contains the approved arrival);
+     4. leave as much room to adapt as honesty allows;
+     5. no fake precision.
+   So the day-before promise is the WIDEST window that fits inside what the customer gave us,
+   contains the approved arrival, and still lets the delivery FINISH inside their window — capped
+   at about six hours, because "some time between 8 and 6" stops being useful to somebody deciding
+   whether to be home.
+
+   WHAT IT NEVER DOES. It never invents availability the customer did not give. A customer with no
+   stated window, or only a word like "morning", keeps the canonical range above: nothing they told
+   us would support a wider claim. And it is never the planner's minute: planner ETA, day-before
+   promise and day-of ETA are three different things (the driver texts the precise one on the day).
+
+   SERVICE-CONTAINED. A customer window means arrive after it opens and be FINISHED before it
+   closes (the planner, the approval preflight and promise-risk all hold that rule), and the
+   promise means the same thing: the approved delivery, start to finish, lies inside it. A customer
+   whose own window is six hours or less is promised exactly their window — a one-hour customer
+   stays one hour. A first draft narrowed the promise to "arrival by the end minus the service
+   time"; on the real 2026-09-19 Saturday that collapsed a 10:45-to-11:45 customer with a
+   fifty-five-minute stack into no promise at all, where the plan kept their window perfectly. */
+export const PROMISE_MAX_MINUTES = 6 * 60;
+/* Where the planned arrival sits in a window that has to be cut down: two hours of room before it
+   and four after, because running late is the ordinary failure. */
+export const PROMISE_LEAD_MINUTES = 2 * 60;
+/* Edges HSF chooses are said on the half hour; edges the customer chose are kept exactly. */
+const floorTo = (m, g) => Math.floor(m / g) * g;
+
+export function promiseWindow({ plannedArrivalMin, plannedDepartureMin = null,
+                                commitmentText = null } = {}) {
+  const has = (v) => !(v === null || v === undefined || v === '');
+  const planned = has(plannedArrivalMin) ? Number(plannedArrivalMin) : NaN;
+  const departure = has(plannedDepartureMin) ? Number(plannedDepartureMin) : NaN;
+
+  /* ONLY A REAL, HARD WINDOW CAN BE WIDENED INTO. commitmentInterval is the planner's own reader:
+     it returns null for no promise, a preference word, or text it cannot read. */
+  const iv = commitmentText ? commitmentInterval(commitmentText) : null;
+  const canWiden = Number.isFinite(planned) && Number.isFinite(departure) && departure >= planned &&
+    iv && Array.isArray(iv.intervals) && iv.intervals.length;
+  if (!canWiden) {
+    const fallback = arrivalRange({ plannedArrivalMin, commitmentText });
+    return { ...fallback, policy: 'CANONICAL_RANGE',
+      policy_why: !Number.isFinite(planned) ? 'No approved arrival.'
+        : (!iv ? 'The customer gave no clock window, so nothing supports a wider promise.'
+               : 'The approved plan has no frozen finish for this stop.') };
+  }
+
+  const service = departure - planned;
+  const ranges = iv.intervals.slice().sort((a, b) => a.start - b.start);
+  /* The customer window the approved plan delivers in: arriving at the planned time, or waiting
+     for the window to open if early, and FINISHED before it closes. */
+  const window = ranges.find((r) => Math.max(planned, r.start) + service <= r.end && planned <= r.end) || null;
+  if (!window) {
+    return { start: null, end: null, basis: 'PLAN_BREAKS_COMMITMENT', needs_review: true,
+      policy: 'WIDEST_HONEST',
+      why: 'The approved plan does not finish this delivery inside what the customer was promised (' +
+           commitmentText + '). Fix the route or talk to them; do not send a message that implies ' +
+           'the promise still holds.',
+      planned_arrival_min: planned, commitment: commitmentText };
+  }
+  const effective = Math.max(planned, window.start);
+  const lo = window.start, hi = window.end;
+
+  let start, end, basis;
+  if (hi - lo <= PROMISE_MAX_MINUTES) {
+    /* The customer's own window already fits: promise all of it. A one-hour customer stays one
+       hour, a three-hour customer gets all three. */
+    start = lo; end = hi; basis = 'CUSTOMER_WINDOW';
+  } else {
+    /* Cut six hours around the approved delivery, then slide it inside theirs. */
+    let s0 = Math.min(effective - PROMISE_LEAD_MINUTES, hi - PROMISE_MAX_MINUTES);
+    s0 = Math.max(lo, floorTo(s0, 30));
+    start = s0;
+    end = Math.min(hi, s0 + PROMISE_MAX_MINUTES);
+    basis = 'WIDEST_HONEST';
+  }
+
+  /* It must contain the approved delivery, start to finish, or it is not honest. */
+  if (!(end > start) || effective < start || effective + service > end) {
+    return { start: null, end: null, basis: 'RANGE_COLLAPSED', needs_review: true,
+      policy: 'WIDEST_HONEST',
+      why: 'The customer\u2019s window and the approved plan leave no usable range to give them.' };
+  }
+  return { start, end, basis, needs_review: false, policy: 'WIDEST_HONEST',
+    planned_arrival_min: planned, service_minutes: service,
+    customer_window: { start: window.start, end: window.end },
+    minutes_wide: end - start, commitment: commitmentText };
+}
+
+/* THE DAY-BEFORE TEXT IS OWED ON THE CALENDAR DAY BEFORE, not twenty-four hours before.
+   A Saturday delivery is Friday's work from the first minute of Friday in Georgia until it is
+   sent — whatever time the delivery is planned for, and whenever somebody first opens the app. */
+export function dayBeforeDeliveryDate(businessTodayDate) {
+  const t = String(businessTodayDate || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(t)) return null;
+  return new Date(Date.parse(t + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
+}
+
 /* "tomorrow", or the actual day.
 
    ONLY EVER "tomorrow" WHEN IT LITERALLY IS. The day-before queue runs on the
@@ -160,46 +271,66 @@ export function whenWords(deliveryDate, businessTodayDate) {
 
 /* THE MESSAGE. Built only from things that are true: the customer's name, the
    driver actually assigned on the approved route, the day, and a range the plan
-   supports. */
-export function dayBeforeRouteText({
-  customerFirstName, driverFirstName, when, rangeStart, rangeEnd, actor = null
-}) {
-  const who = customerFirstName || 'there';
-  const driver = driverFirstName || 'your driver';
-  /* THE GENERAL TIME TODAY, THE PRECISE ONE TOMORROW (5.0H.79F).
+   supports.
 
-     The owner's instruction: plan every route the day before, give each
-     customer a general time now, and tell them a more precise one is coming on
-     the day. The range is the frozen planned arrival widened for the
-     uncertainty of a whole Saturday, and the new last sentence says plainly
-     that this is not the final word — so a customer is never left holding a
-     day-before estimate as though it were a promise to the minute. */
-  return 'Hi ' + who + ', ' + senderPhrase(actor) + ' Just wanted to let you know that ' +
-    driver + ' is scheduled to deliver your firewood ' + (when || 'soon') + '. ' +
-    'We currently expect them to arrive between ' + clockWords(rangeStart) +
+   THE OWNER'S FIELD-PROVEN COPY (FIELD RELIABILITY SPRINT 1). The owner sent this
+   by hand on 2026-09-25, signed with his own name, and it is the wording the
+   template now follows, sentence for sentence, with only the facts parameterised
+   ({sender} is whoever is signed in, from sender-identity.mjs):
+
+     "Hi Mr. Webb, this is {sender} with High School Firewood. Lowell is scheduled to
+      deliver your firewood tomorrow, and we expect to arrive between 8:00 AM and
+      2:00 PM. Lowell will text you a more exact arrival time tomorrow before
+      heading your way. If you need a narrower time, let me know and I'll do my
+      best to make it work. Thanks for choosing us!"
+
+   THE NARROWER-TIME LINE IS AN OFFER, NOT A PROMISE. The window is the widest
+   honest one (promiseWindow); a customer who needs less of their Saturday tied
+   up is invited to say so, and a person decides. Whatever narrower window is then
+   texted is recorded from the text actually sent (see sent-window.mjs).
+
+   MR. + LAST NAME, ALWAYS (owner rule 2026-09-25). With no usable last name this
+   returns null and the caller shows CUSTOMER LAST NAME NEEDED instead of a draft. */
+export function dayBeforeRouteText({
+  customerName, customerTitle = null, driverFirstName, when, rangeStart, rangeEnd, actor = null
+}) {
+  const who = customerSalutation(customerName, { title: customerTitle });
+  if (!who.ok) return null;
+  const driver = driverFirstName || 'your driver';
+  const Driver = driver.charAt(0).toUpperCase() + driver.slice(1);
+  /* "let me know" is only honest when a person is writing; the company fallback
+     speaks as "us". */
+  const person = senderIsAPerson(actor);
+  return withoutEmDash('Hi ' + who.salutation + ', ' + senderPhrase(actor) + ' ' +
+    Driver + ' is scheduled to deliver your firewood ' + (when || 'soon') +
+    ', and we expect to arrive between ' + clockWords(rangeStart) +
     ' and ' + clockWords(rangeEnd) + '. ' +
     /* WHO SENDS THE PRECISE TIME (5.0H.83). The day-of ETA is texted from the
-       driver's phone just before they head out, signed by the driver. "I'll
-       send you" was signed by Lyle and promised a text Lyle does not send.
-       And "tomorrow" is only true when the delivery is tomorrow. */
-    driver.charAt(0).toUpperCase() + driver.slice(1) + ' will text you a more precise arrival time ' +
+       driver's phone just before they head out, signed by the driver. And
+       "tomorrow" is only true when the delivery is tomorrow. */
+    Driver + ' will text you a more exact arrival time ' +
     (when === 'tomorrow' ? 'tomorrow' : (when === 'today' ? 'today' : 'that day')) +
     ' before heading your way. ' +
-    'If that timing creates any issue, just let me know. Thanks!';
+    (person
+      ? "If you need a narrower time, let me know and I'll do my best to make it work. "
+      : "If you need a narrower time, let us know and we'll do our best to make it work. ") +
+    'Thanks for choosing us!');
 }
 
 /* THE UPDATE, when something the customer was already told is no longer true.
    Deliberately short and it apologises, because HSF changed the plan, not
-   them. */
+   them. Null when the last name is needed, exactly like the first message. */
 export function dayBeforeUpdateText({
-  customerFirstName, driverFirstName, when, rangeStart, rangeEnd, actor = null
+  customerName, customerTitle = null, driverFirstName, when, rangeStart, rangeEnd, actor = null
 }) {
-  const who = customerFirstName || 'there';
+  const who = customerSalutation(customerName, { title: customerTitle });
+  if (!who.ok) return null;
   const driver = driverFirstName || 'your driver';
-  return 'Hi ' + who + ', ' + senderPhrase(actor) + ' Quick update on your delivery ' +
+  return withoutEmDash('Hi ' + who.salutation + ', ' + senderPhrase(actor) + ' Quick update on your delivery ' +
     (when || 'soon') + ': ' + driver + ' is now expected between ' +
     clockWords(rangeStart) + ' and ' + clockWords(rangeEnd) + '. ' +
-    'Sorry for the change. Please let me know if that creates any issue.';
+    'Sorry for the change. Please let ' + (senderIsAPerson(actor) ? 'me' : 'us') +
+    ' know if that creates any issue.');
 }
 
 /* WHAT WOULD MAKE AN ALREADY-SENT MESSAGE UNTRUE (Phase 3).
@@ -212,8 +343,24 @@ export function dayBeforeUpdateText({
    minutes on every replan. A second text for a change the customer cannot even
    detect is not service, it is noise, and it teaches them to ignore the ones
    that matter. */
+/* A DELIVERY THAT HAS HAPPENED HAS NOTHING TO UPDATE (owner cycle defect 2). A "your delivery changed"
+   text to somebody whose firewood is already stacked is not service, whatever a later replan did to
+   the route's planned minutes. */
+const DELIVERED_STOP = new Set(['COMPLETE', 'COMPLETED', 'DELIVERED', 'RESOLVED']);
+
+/* A time nobody knows is UNKNOWN, never midnight (owner cycle defect 2). Number(null) is 0, and 0 is
+   12:00 AM: a stop whose approved arrival had been erased was told its delivery "is now expected"
+   at midnight. */
+function minuteOrNull(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
 export function materialChanges(sent, now) {
   if (!sent || !now) return [];
+  if (DELIVERED_STOP.has(String(now.stop_status || '').toUpperCase()) ||
+      String(now.order_status || '').toUpperCase() === 'COMPLETED') return [];
   const out = [];
 
   if (sent.driver_id && now.driver_id && sent.driver_id !== now.driver_id) {
@@ -231,9 +378,9 @@ export function materialChanges(sent, now) {
   /* THE RANGE THE CUSTOMER HOLDS IS THE TEST, not the planned minute. A stop
      that moves twelve minutes inside the window they were given has not
      changed anything they can act on. */
-  const planned = Number(now.planned_arrival_min);
-  const s = Number(sent.range_start_min), e = Number(sent.range_end_min);
-  if (Number.isFinite(planned) && Number.isFinite(s) && Number.isFinite(e)) {
+  const planned = minuteOrNull(now.planned_arrival_min);
+  const s = minuteOrNull(sent.range_start_min), e = minuteOrNull(sent.range_end_min);
+  if (planned !== null && s !== null && e !== null) {
     if (planned < s || planned > e) {
       out.push({ what: 'OUTSIDE_SENT_RANGE',
         says: 'The planned arrival is now outside the window the customer was given.',

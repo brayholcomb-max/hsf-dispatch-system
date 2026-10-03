@@ -34,8 +34,20 @@ export const DEPARTURE_ITEMS = [
   { key: 'HSF_SHIRT',     label: 'HSF shirt',                    ownership: 'HSF_OWNED',    why: 'The customer should know who is in their driveway.' },
   { key: 'MOISTURE_METER',label: 'Moisture meter',               ownership: 'HSF_OWNED',    why: 'It answers the one question customers ask most.' },
   { key: 'LOCATION',      label: 'Location sharing on if required', ownership: 'DRIVER_OWNED', why: 'So somebody knows where the truck is.', optional: true },
-  { key: 'OFFLINE_MEDIA', label: 'Package photos and payment/review codes saved offline', ownership: 'DRIVER_OWNED', why: 'Half these driveways have no signal.' },
-  { key: 'LOAD_CHECKED',  label: 'Load checked against the route', ownership: 'DRIVER_OWNED', why: 'The wrong load is a wasted trip for everyone on it.' }
+  /* THE TWO THE PHONE CAN ANSWER ITSELF (P2, 2026-09-20).
+   *
+   * Asking a driver at 7am to tick "photos saved offline" is asking him to vouch for a cache he
+   * cannot see, and asking him to tick "load checked against the route" as a SEPARATE item from
+   * the load screen he has just used is asking him to confirm the same thing twice. Neither tap
+   * makes anything truer. Both are facts the software holds: whether the route packet cached, and
+   * whether the manifest it generated matches the stops it generated it from.
+   *
+   * `system: true` means the phone confirms it from real state and the human is never asked. It
+   * is still a REQUIRED item — a phone that has not cached its media is genuinely not ready to
+   * leave — it is simply not a question for a person. What the driver physically has in the
+   * truck stays the driver's to confirm; nobody else can see it. */
+  { key: 'OFFLINE_MEDIA', label: 'Package photos and payment/review codes saved offline', ownership: 'DRIVER_OWNED', system: true, why: 'Half these driveways have no signal.' },
+  { key: 'LOAD_CHECKED',  label: 'Load checked against the route', ownership: 'DRIVER_OWNED', system: true, why: 'The wrong load is a wasted trip for everyone on it.' }
 ];
 
 export const RETURN_ITEMS = [
@@ -65,6 +77,8 @@ export async function readinessState(db, driverId, date, { dataMode = 'PRODUCTIO
     return {
       key: def.key, label: def.label, why: def.why,
       ownership: def.ownership, optional: !!def.optional,
+      /* The phone answers this one from real state; it is never drawn as a question. */
+      system: !!def.system,
       state: row ? row.state : 'PENDING',
       note: row ? row.note : null,
       confirmed_by: row ? row.confirmed_by : null,

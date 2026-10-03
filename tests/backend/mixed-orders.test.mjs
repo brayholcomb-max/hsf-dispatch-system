@@ -102,7 +102,15 @@ const dupLines = await mk([{ package: 'JUNIOR', quantity: 1 }, { package: 'JUNIO
 eq('duplicate-meaning lines refused', dupLines.status, 400);
 ok('with the merge hint', /one line/.test(JSON.stringify(dupLines.data)));
 const customNoPieces = await mk([{ package: 'CUSTOM', quantity: 1 }]);
-eq('CUSTOM without pieces refused', customNoPieces.status, 400);
+/* FILL MY SPACE (sat-casey, 2026-09-29): a CUSTOM line with no count is quantity TBD, booked
+   unmeasured at $0 — readiness then holds the day for its planning quantity. A typed count must
+   still be a real one. */
+eq('CUSTOM without pieces is booked as fill my space', customNoPieces.status, 200);
+ok('  priced at $0 until counted, never an invented number',
+  customNoPieces.data && customNoPieces.data.pricing && customNoPieces.data.pricing.amount_due_cents === 0,
+  customNoPieces.data && customNoPieces.data.pricing);
+const customZero = await mk([{ package: 'CUSTOM', quantity: 1, custom_pieces: 0 }]);
+eq('CUSTOM with a zero count refused', customZero.status, 400);
 const standardWithPieces = await mk([{ package: 'JUNIOR', quantity: 1, custom_pieces: 50 }]);
 eq('a standard package with invented pieces refused', standardWithPieces.status, 400);
 

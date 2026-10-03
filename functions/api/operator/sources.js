@@ -13,6 +13,7 @@ import { handler, ok, badRequest, readJson } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { nowIso, newId, audit } from '../../_lib/db.mjs';
 import { importRawOrder } from '../../_lib/orders.mjs';
+import { quoteNewOrder } from '../../_lib/distance-on-arrival.mjs';
 
 const minutesSince = (iso) => iso ? Math.round((Date.now() - new Date(iso).getTime()) / 60000) : null;
 
@@ -166,6 +167,8 @@ export const onRequestPost = handler(async (context) => {
     if (verdict.decision === 'NEW') created++;
     else if (verdict.decision === 'AMBIGUOUS') ambiguous++;
     else duplicates++;
+    /* A NEW order is measured for distance now, not whenever somebody next opens it (S11). */
+    if (verdict.decision === 'NEW') await quoteNewOrder(context.env, db, verdict.order_id, context.request);
     results.push({ row_number: key, decision: verdict.decision, order_id: verdict.order_id });
   }
 

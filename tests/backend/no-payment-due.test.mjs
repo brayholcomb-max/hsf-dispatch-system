@@ -100,6 +100,18 @@ let PAID = null, FREE_PLAIN = null, FREE_RECOVERY = null, UNCOUNTED = null;
   ok('the fixture day has a paid stop, a free one and an uncounted custom one',
      !!PAID && !!FREE_PLAIN && !!UNCOUNTED, { paid: PAID, free: FREE_PLAIN, uncounted: UNCOUNTED });
 
+  /* SINCE THE SATURDAY HOTFIX (5.0H.85.1): an uncounted custom order cannot be
+     sent at all — it is refused by name, which is stronger than the rule this
+     suite was written for (never let it reach a phone reading $0). The
+     Operator counts it, and then it goes out as a PAYING stop. */
+  const refused = await approveDay(call, DAY);
+  const problems = JSON.stringify((refused.data && refused.data.error) || refused.data || {});
+  ok('the day is refused while the custom order is uncounted', !refused.ok &&
+     /ORDER_NOT_PRICED/.test(problems) && problems.includes(UNCOUNTED), problems.slice(0, 300));
+  /* What the refusal tells the Operator to do: count it and set the price. */
+  const counted = await req('/api/operator/orders/' + UNCOUNTED, { method: 'PATCH', body: {
+    custom_pieces: 120, amount_override_cents: 18000, amount_override_reason: 'Counted at 120 pieces' } });
+  ok('the Operator counts and prices it', counted.status === 200, counted.data);
   const a = await approveDay(call, DAY);
   ok('the day approves', a.ok, { status: a.status, reason: a.reason, data: a.data });
 }
@@ -126,12 +138,13 @@ let route = null;
   }
 
   const unc = stops.find((s) => (s.snapshot || {}).order_id === UNCOUNTED);
-  ok('the uncounted custom stop reached the phone', !!unc);
+  ok('the counted custom stop reached the phone', !!unc);
   if (unc) {
-    /* THE CASE THAT NEARLY SHIPPED. Zero because nobody has counted yet is not
-       zero because somebody decided it was free. */
-    eq('an uncounted CUSTOM order is still collected', unc.payment_obligation, 'PAYMENT_DUE');
-    eq('  even though it currently prices to zero', unc.amount_due_display, '0.00');
+    /* THE CASE THAT NEARLY SHIPPED. A custom order is a paying customer; once
+       counted it carries a real amount and is collected. */
+    eq('a CUSTOM order is collected', unc.payment_obligation, 'PAYMENT_DUE');
+    ok('  at a real, non-zero amount', /^\d+\.\d\d$/.test(unc.amount_due_display || '') &&
+       unc.amount_due_display !== '0.00', unc.amount_due_display);
   }
 
   if (free) {
@@ -175,9 +188,11 @@ console.log('\n== the paper packet says it too (5.0H.79G) ==');
      all.map((s) => s.amount));
   ok('  and it says not to collect', !!noPay[0] && noPay[0].collect === false, noPay[0]);
   ok('  with no payment method printed', !!noPay[0] && !noPay[0].pays_by, noPay[0]);
-  const zeroButOwed = all.filter((s) => s.amount === '$0.00');
-  ok('the uncounted custom order is still something to collect',
-     zeroButOwed.length === 1 && zeroButOwed[0].collect === true,
+  /* No stop on the packet reads $0.00 any more: the custom order could not be
+     sent until it was priced, and now it is collected at its price. */
+  ok('no stop on the packet reads $0.00', !all.some((s) => s.amount === '$0.00'),
+     all.map((s) => [s.amount, s.collect]));
+  ok('the custom order is something to collect', all.some((s) => s.amount === '$180.00' && s.collect === true),
      all.map((s) => [s.amount, s.collect]));
 }
 

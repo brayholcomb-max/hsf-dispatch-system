@@ -153,20 +153,45 @@ export function validateSourceIdentity(evidence) {
    turns off duplicate detection while everything looks green. */
 export const REVIEWER_HEADER_VARIANTS = {
   name: ['google reviewer', 'reviewer name', 'reviewer'],
-  date: ['confirmed date', 'review confirmed', 'date'],
+  /* THE DATE THAT FORMS IDENTITY IS THE CONFIRMATION DATE, and only that (P5C, 2026-09-20).
+   *
+   * A row's identity here is `reviewer name | confirmed date` — the two things that do not
+   * change when the sheet is tidied. The needle list used to end in a bare 'date', which
+   * matches ANY header containing the word, and `resolveReviewHeaders` takes the FIRST header
+   * that matches in sheet order.
+   *
+   * P5C asks the owner to add a "Review Date" column, because HSF currently has no real review
+   * dates at all. On a sheet where that column sits to the LEFT of "Review Confirmed Date",
+   * the bare needle would have picked it — and every existing row's identity would have
+   * silently changed. Lineage, matches, thank-yous and bonuses all hang off that identity, so
+   * the cost of getting it wrong is somebody else's $5 and somebody else's match.
+   *
+   * `dateExclude` is what keeps a review date out of identity no matter where the owner puts
+   * the column. */
+  date: ['confirmed date', 'review confirmed', 'date confirmed', 'date'],
+  dateExclude: ['review date', 'date of review', 'reviewed on', 'create time', 'createtime'],
   id:   ['review id', 'google review id', 'review_id'],
   url:  ['review link', 'review url', 'permalink']
 };
 
 export function resolveReviewHeaders(headerNames) {
   const lower = (headerNames || []).map((h) => String(h || '').toLowerCase().trim());
-  const find = (needles) => {
-    const i = lower.findIndex((h) => needles.some((n) => h.indexOf(n) !== -1));
+  const find = (needles, exclude) => {
+    const i = lower.findIndex((h) =>
+      needles.some((n) => h.indexOf(n) !== -1) &&
+      !(exclude || []).some((n) => h.indexOf(n) !== -1));
     return i === -1 ? null : headerNames[i];
+  };
+  /* PREFER AN EXPLICIT CONFIRMATION HEADER over a bare "Date", whatever order the columns sit
+     in. Sheet order must not decide what a row's identity is. */
+  const findDate = () => {
+    const explicit = find(['confirmed date', 'review confirmed', 'date confirmed'],
+                          REVIEWER_HEADER_VARIANTS.dateExclude);
+    return explicit || find(['date'], REVIEWER_HEADER_VARIANTS.dateExclude);
   };
   const out = {
     name: find(REVIEWER_HEADER_VARIANTS.name),
-    date: find(REVIEWER_HEADER_VARIANTS.date),
+    date: findDate(),
     id: find(REVIEWER_HEADER_VARIANTS.id),
     url: find(REVIEWER_HEADER_VARIANTS.url)
   };

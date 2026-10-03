@@ -19,18 +19,38 @@
 
 import { newId, nowIso } from './db.mjs';
 import { businessToday, businessDayRange } from './business-date.mjs';
+import { daysNeedingReview, dayReviewTitle } from './day-review.mjs';
+import { followUpQueue, followUpsSettled, queueTitle, queueDetail } from './customer-follow-up.mjs';
+import { HOLDING_TRIGGERS } from './route-repair-auto.mjs';
 
 export const TYPES = [
   'ACKNOWLEDGE', 'DAY_BEFORE', 'APPROVE_ROUTE', 'REAPPROVE',
   'VERIFY_PAYMENT', 'FOLLOW_UP_UNPAID', 'ISSUE', 'SOURCE_STALLED',
   /* 5.0H.1 — customer relationship, not Saturday work. */
-  'THANK_REVIEWER', 'MATCH_REVIEWER', 'REVIEW_SERVICE_FOLLOW_UP'
+  'THANK_REVIEWER', 'MATCH_REVIEWER', 'REVIEW_SERVICE_FOLLOW_UP',
+  /* P1 — the day is over and nobody has settled it. See _lib/day-review.mjs. */
+  'DAY_REVIEW',
+  /* P3 — how many drivers this day needs, and whose truck nobody has measured.
+     See _lib/staffing-decision.mjs. */
+  'DAY_STAFFING', 'GET_TRUCK_INFO',
+  /* P5A — the day after a delivery, ask the customer whether it was alright.
+     See _lib/customer-follow-up.mjs. */
+  'CUSTOMER_FOLLOW_UP',
+  /* P2R — a driver saw something different at the door; a person decides. */
+  'ORDER_CORRECTION_PROPOSED',
+  /* P2R — HSF worked out a repair it is not allowed to apply on its own. */
+  'ROUTE_REPAIR_NEEDS_APPROVAL',
+  /* P2R — two consistent loads say a truck's capacity may be wrong. */
+  'TRUCK_CAPACITY_CONCERN'
 ];
 
 export const URGENCY_RANK = { CRITICAL: 0, HIGH: 1, NORMAL: 2, LOW: 3 };
 
 /* How long each kind may sit before it is worth interrupting someone about.
    Deliberately generous: the owner asked for next actions, not event spam. */
+/* Money in words, for cards. A missing amount is a question mark, never a zero. */
+const money = (c) => ((c === null || c === undefined) ? '?' : '$' + (Number(c) / 100).toFixed(2));
+
 const GRACE_HOURS = {
   /* 5.0H.3: was 18. An acknowledgment obligation now exists from the moment the
      order lands — the grace only ever controlled how URGENT it looked, but the
@@ -50,7 +70,28 @@ const GRACE_HOURS = {
      less credible. */
   THANK_REVIEWER: 48,
   MATCH_REVIEWER: 48,
-  REVIEW_SERVICE_FOLLOW_UP: 4
+  REVIEW_SERVICE_FOLLOW_UP: 4,
+  /* The morning after. Present the moment the day is over, because the owner is looking for it
+     then — and because money nobody has counted gets harder to reconstruct every day it waits. */
+  DAY_REVIEW: 0,
+  /* A day that cannot be staffed is today's problem, not tomorrow's. */
+  DAY_STAFFING: 0,
+  /* A truck nobody has measured is Bray's errand, and a slack one. */
+  GET_TRUCK_INFO: 24,
+  /* Present the morning after, because that is when it is worth doing. It is NORMAL urgency
+     and therefore never notified: a message HSF wants somebody to send is not worth waking
+     anyone up for, and the fastest way to make notifications ignored is to send one per
+     delivery. */
+  CUSTOMER_FOLLOW_UP: 0,
+  /* A driver standing in a driveway with a different package than HSF expected
+     is waiting on this, and so is the money. */
+  ORDER_CORRECTION_PROPOSED: 0,
+  /* A day that no longer works is today's problem. */
+  ROUTE_REPAIR_NEEDS_APPROVAL: 0,
+  /* A question for Bray, not an emergency: nothing changes until a third load
+     agrees. Shown at once (NORMAL, so never a notification) — a flag that stays
+     hidden for a day is not a flag. */
+  TRUCK_CAPACITY_CONCERN: 0
 };
 
 const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
@@ -195,15 +236,150 @@ export async function deriveObligations(db, { date = null } = {}) {
   const pending = [];
   const closing = [];
 
+  /* EVERY READ THIS PASS MAKES, STARTED TOGETHER (OCP1, 2026-09-22).
+
+     None of these depends on another: each section below reads the database as it stood when
+     TODAY opened, decides in memory, and the writes go out together at the end. Awaiting them
+     one at a time cost a D1 round trip each (~45 ms in production) — on 2026-09-22, about 100
+     trips and 4.5 s of a 7.8 s TODAY. Started together, a coalescing binding sends them as one
+     batch (d1-coalesce.mjs) and a plain one runs them in parallel. `quiet` only stops a read
+     that fails before its section is reached from being reported as unhandled; the section
+     still sees the failure exactly where it used to. */
+  const quiet = (p) => { p.catch(() => {}); return p; };
+  const pre = {
+    unacked: quiet(db.prepare(
+        `SELECT o.id, o.customer_name, o.created_at FROM orders o
+          WHERE o.order_status = 'NEW'
+            AND o.archived_at IS NULL AND o.pre_cutover = 0
+            AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+            AND NOT EXISTS (SELECT 1 FROM communication_events c
+                             WHERE c.order_id = o.id AND c.type = 'ACK_SENT' AND c.status = 'SENT')`
+      ).all()),
+    acked: quiet(db.prepare(
+        `SELECT DISTINCT c.order_id, c.id AS comm_id FROM communication_events c
+          WHERE c.type = 'ACK_SENT' AND c.status = 'SENT'`
+      ).all()),
+    tomorrowStops: quiet(db.prepare(
+        `SELECT s.id AS stop_id, o.id AS order_id, o.customer_name
+           FROM route_stops s
+           JOIN routes r ON r.id = s.route_id
+           JOIN orders o ON o.id = s.order_id
+          WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status = 'PENDING'
+            AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'
+            AND NOT EXISTS (SELECT 1 FROM communication_events c
+                             WHERE c.order_id = o.id AND c.type = 'DAY_BEFORE_SENT'
+                               AND c.status = 'SENT'
+                               /* Sent for this delivery on any day counts (CUSTOMER PROMISE 2),
+                                  as in messages.mjs; today's window covers old stop-less rows. */
+                               AND (c.route_stop_id = s.id
+                                    OR (c.occurred_at >= ? AND c.occurred_at < ?)))`
+      ).bind(tomorrow, ...(() => { const w = businessDayRange(today);
+        return [w.startIso, w.endIso]; })()).all()),
+    openDayBefore: quiet(db.prepare(
+        `SELECT b.entity_id, o.order_status,
+                (SELECT COUNT(*) FROM route_stops s2 JOIN routes r2 ON r2.id = s2.route_id
+                  WHERE s2.order_id = b.entity_id AND r2.route_date >= ?
+                    AND s2.status = 'PENDING' AND r2.status = 'APPROVED') AS still_pending
+           FROM operator_obligations b
+           LEFT JOIN orders o ON o.id = b.entity_id
+          WHERE b.type = 'DAY_BEFORE' AND b.entity_type = 'order' AND b.completed_at IS NULL`
+      ).bind(today).all()),
+    draftRoutes: quiet(db.prepare(
+        `SELECT r.id, r.route_date, d.display_name,
+                (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id) AS stops
+           FROM routes r LEFT JOIN drivers d ON d.id = r.driver_id
+          WHERE r.status = 'DRAFT' AND r.route_date >= ? AND r.route_date <= ?
+            AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'`
+      ).bind(today, tomorrow).all()),
+    openApprovals: quiet(db.prepare(
+        `SELECT o.entity_id, r.route_date, r.status FROM operator_obligations o
+           LEFT JOIN routes r ON r.id = o.entity_id
+          WHERE o.type IN ('APPROVE_ROUTE', 'REAPPROVE') AND o.entity_type = 'route'
+            AND o.completed_at IS NULL`
+      ).all()),
+    changed: quiet(db.prepare(
+        `SELECT DISTINCT s.route_id, r.route_date FROM order_changes oc
+           JOIN route_stops s ON s.id = oc.route_stop_id
+           JOIN routes r ON r.id = s.route_id
+          WHERE oc.needs_reapproval = 1 AND r.status = 'APPROVED'
+            AND oc.created_at > COALESCE(r.approved_at, '')
+            AND r.route_date >= ?`
+      ).bind(today).all()),
+    awaiting: quiet(db.prepare(
+        `SELECT re.id, re.customer_name, re.payment_method, re.occurred_date, re.route_stop_id,
+                p.verified_amount_cents, re.amount_cents
+           FROM revenue_entries re
+           LEFT JOIN payment_status p ON p.route_stop_id = re.route_stop_id
+          WHERE re.data_mode = 'PRODUCTION' AND re.status = 'AWAITING_CONFIRMATION'`
+      ).all()),
+    unpaid: quiet(db.prepare(
+        `SELECT id, customer_name, occurred_date FROM revenue_entries
+          WHERE data_mode = 'PRODUCTION' AND status IN ('UNPAID', 'PARTIAL')
+            AND route_stop_id IS NOT NULL`
+      ).all()),
+    reviews: quiet(db.prepare(
+        `SELECT re.id, re.reviewer_name, re.rating, re.phone AS sheet_phone,
+                m.status AS match_status, m.confidence, m.order_id,
+                o.customer_name, o.phone AS order_phone,
+                (SELECT COUNT(*) FROM review_thankyous t WHERE t.review_event_id = re.id) AS thanked
+           FROM review_events re
+           LEFT JOIN review_matches m ON m.review_event_id = re.id
+           LEFT JOIN orders o ON o.id = m.order_id`
+      ).all()),
+    sources: quiet(db.prepare(
+        `SELECT id, label, last_poll_at FROM order_sources WHERE active = 1`
+      ).all()),
+    props: quiet(db.prepare(
+          `SELECT p.id, p.order_id, p.from_summary, p.to_summary, p.from_amount_cents,
+                  p.to_amount_cents, p.reason, p.status, o.customer_name, d.display_name AS driver_name
+             FROM order_correction_proposals p
+             JOIN orders o ON o.id = p.order_id
+             LEFT JOIN drivers d ON d.id = p.driver_id`).all().catch(() => ({ results: [] }))),
+    waiting: quiet(db.prepare(
+          `SELECT a.* FROM repair_attempts a
+            WHERE a.verdict = 'NEEDS_APPROVAL'
+              AND a.started_at = (SELECT MAX(b.started_at) FROM repair_attempts b
+                                   WHERE b.delivery_date = a.delivery_date
+                                     AND b.verdict NOT IN ('COALESCED', 'RUNNING'))
+              /* A person sent the day after HSF worked the repair out: decided. */
+              AND NOT EXISTS (SELECT 1 FROM plan_commits c
+                               WHERE c.delivery_date = a.delivery_date AND c.status = 'COMMITTED'
+                                 AND c.created_at > COALESCE(a.finished_at, a.started_at))
+              /* A DAY LYLE HAS CLOSED IS OVER (owner cycle defect 3): its routes will never be
+                 re-sent, so a repair held for it is not work, and the card an open one raised is
+                 closed below with the rest. */
+              AND NOT EXISTS (SELECT 1 FROM operator_obligations z
+                               WHERE z.type = 'DAY_REVIEW' AND z.entity_type = 'delivery_date'
+                                 AND z.entity_id = a.delivery_date AND z.completed_at IS NOT NULL)
+              AND a.delivery_date >= ?`).bind(today).all().catch(() => ({ results: [] }))),
+    /* THE HELD REVIEW, by the same rule reviewHeldOpen blocks automatic applies with (route-repair-
+       auto.mjs): the newest NEEDS_APPROVAL run for a trigger that always waits (hours, pin, truck, a new
+       order) started since the day was last sent. While one is open it IS the card: a later automatic
+       run that settled NO_CHANGE is not a decision and does not close it. */
+    held: quiet(db.prepare(
+          `SELECT a.* FROM repair_attempts a
+            WHERE a.verdict = 'NEEDS_APPROVAL'
+              AND a.trigger_kind IN (${[...HOLDING_TRIGGERS].map(() => '?').join(', ')})
+              AND a.started_at >= COALESCE((SELECT MAX(c.created_at) FROM plan_commits c
+                                             WHERE c.delivery_date = a.delivery_date AND c.status = 'COMMITTED'), '')
+              AND NOT EXISTS (SELECT 1 FROM operator_obligations z
+                               WHERE z.type = 'DAY_REVIEW' AND z.entity_type = 'delivery_date'
+                                 AND z.entity_id = a.delivery_date AND z.completed_at IS NOT NULL)
+              AND a.delivery_date >= ?
+            ORDER BY a.delivery_date, a.started_at DESC`).bind(...HOLDING_TRIGGERS, today).all().catch(() => ({ results: [] }))),
+    openRepairs: quiet(db.prepare(
+          `SELECT entity_id FROM operator_obligations
+            WHERE type = 'ROUTE_REPAIR_NEEDS_APPROVAL' AND completed_at IS NULL`).all().catch(() => ({ results: [] }))),
+    trucks: quiet(db.prepare(
+          `SELECT t.id, t.capacity_concern, d.display_name AS driver_name
+             FROM trucks t LEFT JOIN drivers d ON d.id = t.driver_id`).all().catch(() => ({ results: [] })))
+  };
+  const owedP = quiet(daysNeedingReview(db, { today: businessToday() }));
+  const queueP = quiet(followUpQueue(db, { today }));
+  const settledP = quiet(followUpsSettled(db, { today, dueOrderIds: [] }));
+
   /* ---- ACKNOWLEDGE: an order arrived and nobody has replied ---- */
-  const { results: unacked = [] } = await db.prepare(
-    `SELECT o.id, o.customer_name, o.created_at FROM orders o
-      WHERE o.order_status = 'NEW'
-        AND o.archived_at IS NULL AND o.pre_cutover = 0
-        AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
-        AND NOT EXISTS (SELECT 1 FROM communication_events c
-                         WHERE c.order_id = o.id AND c.type = 'ACK_SENT' AND c.status = 'SENT')`
-  ).all();
+  const { results: unacked = [] } = await pre.unacked;
   for (const o of unacked) {
     const late = hoursSince(o.created_at) >= GRACE_HOURS.ACKNOWLEDGE;
     pending.push({
@@ -214,28 +390,13 @@ export async function deriveObligations(db, { date = null } = {}) {
     });
   }
   /* Discharged by the acknowledgment itself. */
-  const { results: acked = [] } = await db.prepare(
-    `SELECT DISTINCT c.order_id, c.id AS comm_id FROM communication_events c
-      WHERE c.type = 'ACK_SENT' AND c.status = 'SENT'`
-  ).all();
+  const { results: acked = [] } = await pre.acked;
   for (const a of acked) {
     closing.push({ type: 'ACKNOWLEDGE', entityType: 'order', entityId: a.order_id, evidence: a.comm_id });
   }
 
   /* ---- DAY_BEFORE: delivering tomorrow, customer not told ---- */
-  const { results: tomorrowStops = [] } = await db.prepare(
-    `SELECT s.id AS stop_id, o.id AS order_id, o.customer_name
-       FROM route_stops s
-       JOIN routes r ON r.id = s.route_id
-       JOIN orders o ON o.id = s.order_id
-      WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status = 'PENDING'
-        AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'
-        AND NOT EXISTS (SELECT 1 FROM communication_events c
-                         WHERE c.order_id = o.id AND c.type = 'DAY_BEFORE_SENT'
-                           AND c.status = 'SENT'
-                           AND c.occurred_at >= ? AND c.occurred_at < ?)`
-  ).bind(tomorrow, ...(() => { const w = businessDayRange(today);
-    return [w.startIso, w.endIso]; })()).all();
+  const { results: tomorrowStops = [] } = await pre.tomorrowStops;
   for (const t of tomorrowStops) {
     pending.push({
       type: 'DAY_BEFORE', entityType: 'order', entityId: t.order_id,
@@ -245,14 +406,35 @@ export async function deriveObligations(db, { date = null } = {}) {
     });
   }
 
+  /* A DAY-BEFORE MESSAGE ABOUT A DELIVERY THAT HAS HAPPENED IS NOT WORK (P1, 2026-09-20).
+   *
+   * This section only ever RAISED — there was no discharge anywhere in the file for DAY_BEFORE.
+   * So the obligation raised on the Friday survived the Saturday, the delivery, and the closeout:
+   * on the morning of 2026-09-20 the owner's TODAY still carried "Day-before update for Mike
+   * Dollingham" for a delivery Bowman had completed the previous afternoon. Telling somebody to warn a
+   * customer about a delivery they have already received is the app inventing work, and it is
+   * exactly the kind of thing that teaches an owner to stop trusting the list.
+   *
+   * The rule is the delivery's own truth rather than a clock: the stop is finished or called off,
+   * the order is finished or called off, or the delivery is simply no longer tomorrow's. A
+   * message that is genuinely still owed after the fact is a POST-delivery obligation with its
+   * own type — it is not this one kept alive. */
+  const stillDueTomorrow = new Set(tomorrowStops.map((t) => t.order_id));
+  const { results: openDayBefore = [] } = await pre.openDayBefore;
+  for (const ob of openDayBefore) {
+    if (stillDueTomorrow.has(ob.entity_id)) continue;
+    const status = String((ob.order_status || '')).toUpperCase();
+    const finished = ['COMPLETED', 'CANCELED', 'VOID'].includes(status);
+    /* No pending future stop and not on tomorrow's list: whatever this message was for is behind
+       us. `finished` is named separately only so the evidence says which it was. */
+    if (finished || !Number(ob.still_pending)) {
+      closing.push({ type: 'DAY_BEFORE', entityType: 'order', entityId: ob.entity_id,
+        evidence: finished ? 'DELIVERY_' + status : 'NOT_DELIVERING_TOMORROW' });
+    }
+  }
+
   /* ---- APPROVE_ROUTE: work planned for today or tomorrow, not approved ---- */
-  const { results: draftRoutes = [] } = await db.prepare(
-    `SELECT r.id, r.route_date, d.display_name,
-            (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id) AS stops
-       FROM routes r LEFT JOIN drivers d ON d.id = r.driver_id
-      WHERE r.status = 'DRAFT' AND r.route_date >= ? AND r.route_date <= ?
-        AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'`
-  ).bind(today, tomorrow).all();
+  const { results: draftRoutes = [] } = await pre.draftRoutes;
   /* A ROUTE THAT NO LONGER NEEDS APPROVING STOPS ASKING (5.0H.83).
 
      This section only ever RAISED. The 2026-09-12 draft was raised on Friday,
@@ -262,12 +444,7 @@ export async function deriveObligations(db, { date = null } = {}) {
      date has gone by) is discharged here. A past day that never ran on the app
      is a closeout question for Bray, not an approval for Lyle. */
   const stillDraft = new Set(draftRoutes.filter((r0) => Number(r0.stops)).map((r0) => r0.id));
-  const { results: openApprovals = [] } = await db.prepare(
-    `SELECT o.entity_id, r.route_date, r.status FROM operator_obligations o
-       LEFT JOIN routes r ON r.id = o.entity_id
-      WHERE o.type IN ('APPROVE_ROUTE', 'REAPPROVE') AND o.entity_type = 'route'
-        AND o.completed_at IS NULL`
-  ).all();
+  const { results: openApprovals = [] } = await pre.openApprovals;
   for (const ob of openApprovals) {
     const past = !ob.route_date || ob.route_date < today;
     if (!stillDraft.has(ob.entity_id)) {
@@ -290,14 +467,22 @@ export async function deriveObligations(db, { date = null } = {}) {
     });
   }
 
-  /* ---- REAPPROVE: something material changed after approval ---- */
-  const { results: changed = [] } = await db.prepare(
-    `SELECT DISTINCT s.route_id, r.route_date FROM order_changes oc
-       JOIN route_stops s ON s.id = oc.route_stop_id
-       JOIN routes r ON r.id = s.route_id
-      WHERE oc.needs_reapproval = 1 AND r.status = 'APPROVED'
-        AND oc.created_at > COALESCE(r.approved_at, '')`
-  ).all();
+  /* ---- REAPPROVE: something material changed after approval ----
+   *
+   * DISCHARGED FOR BEING IN THE PAST, THEN IMMEDIATELY RAISED AGAIN (P1, 2026-09-20).
+   *
+   * The block above closes a REAPPROVE whose route date has gone by — correct, and added in
+   * 5.0H.83 for exactly that reason. This one then re-raised it in the same pass, because the
+   * `order_changes` row that caused it is still there and always will be: it is history. The
+   * result was an obligation that came back every single time TODAY loaded, on a Saturday that
+   * had already been delivered. The owner reported it as tasks that "keep appearing after they
+   * were confirmed", and it is the same shape as the closeout complaint: something completed
+   * being resurrected by a derivation that never asked whether it still applied.
+   *
+   * Re-approving is an act with a future in it — it changes what a driver's phone will show. A
+   * date that has passed has no future to change, so it is not raised. The day's own review
+   * (DAY_REVIEW) is what a finished day gets instead. */
+  const { results: changed = [] } = await pre.changed;
   for (const c of changed) {
     pending.push({
       type: 'REAPPROVE', entityType: 'route', entityId: c.route_id,
@@ -308,28 +493,27 @@ export async function deriveObligations(db, { date = null } = {}) {
   }
 
   /* ---- VERIFY_PAYMENT: delivered, money reported, nobody confirmed ---- */
-  const { results: awaiting = [] } = await db.prepare(
-    `SELECT re.id, re.customer_name, re.payment_method, re.occurred_date, re.route_stop_id
-       FROM revenue_entries re
-      WHERE re.data_mode = 'PRODUCTION' AND re.status = 'AWAITING_CONFIRMATION'`
-  ).all();
+  const { results: awaiting = [] } = await pre.awaiting;
   for (const a of awaiting) {
     const late = hoursSince(a.occurred_date + 'T12:00:00.000Z') >= GRACE_HOURS.VERIFY_PAYMENT;
     pending.push({
       type: 'VERIFY_PAYMENT', entityType: 'revenue_entry', entityId: a.id,
       urgency: late ? 'HIGH' : 'NORMAL',
       summary: 'Confirm payment from ' + (a.customer_name || 'a customer'),
-      detail: 'The driver reported ' + (a.payment_method || 'a payment') +
-        '. It is not counted as received until you have seen it.'
+      /* SAY WHAT IS ACTUALLY KNOWN (MB1). Every one of these cards read "The driver reported
+         CASH", including the deliveries where a method was recorded and no amount ever was —
+         so a card about an unknown amount looked exactly like a card about a counted one. */
+      detail: 'The driver reported ' + (a.payment_method || 'a payment') + '. ' +
+        (a.verified_amount_cents === null || a.verified_amount_cents === undefined
+          ? 'Nobody recorded how much, so HSF does not know what was collected' +
+            (a.amount_cents ? ' — the delivery was worth ' + money(a.amount_cents) : '') + '.'
+          : money(a.verified_amount_cents) + ' was reported. ') +
+        ' It is not counted as received until you have seen it.'
     });
   }
 
   /* ---- FOLLOW_UP_UNPAID: delivered and still not paid ---- */
-  const { results: unpaid = [] } = await db.prepare(
-    `SELECT id, customer_name, occurred_date FROM revenue_entries
-      WHERE data_mode = 'PRODUCTION' AND status IN ('UNPAID', 'PARTIAL')
-        AND route_stop_id IS NOT NULL`
-  ).all();
+  const { results: unpaid = [] } = await pre.unpaid;
   for (const u of unpaid) {
     if (hoursSince(u.occurred_date + 'T12:00:00.000Z') < GRACE_HOURS.FOLLOW_UP_UNPAID) continue;
     pending.push({
@@ -347,15 +531,7 @@ export async function deriveObligations(db, { date = null } = {}) {
 
      Two things this must never do: text a number we guessed, and send cheerful
      thanks to someone who just complained. */
-  const { results: reviews = [] } = await db.prepare(
-    `SELECT re.id, re.reviewer_name, re.rating, re.phone AS sheet_phone,
-            m.status AS match_status, m.confidence, m.order_id,
-            o.customer_name, o.phone AS order_phone,
-            (SELECT COUNT(*) FROM review_thankyous t WHERE t.review_event_id = re.id) AS thanked
-       FROM review_events re
-       LEFT JOIN review_matches m ON m.review_event_id = re.id
-       LEFT JOIN orders o ON o.id = m.order_id`
-  ).all();
+  const { results: reviews = [] } = await pre.reviews;
 
   for (const rv of reviews) {
     if (Number(rv.thanked) > 0) {
@@ -420,9 +596,7 @@ export async function deriveObligations(db, { date = null } = {}) {
    *
    * The review sheet stays separate and stays quiet — no delivery depends on
    * it, and it must never sit on top of a Saturday morning. */
-  const { results: sources = [] } = await db.prepare(
-    `SELECT id, label, last_poll_at FROM order_sources WHERE active = 1`
-  ).all();
+  const { results: sources = [] } = await pre.sources;
 
   const orderSources = sources.filter((s) => s.id !== 'REVIEW_SOURCE');
   const neverRan = orderSources.filter((s) => !s.last_poll_at);
@@ -493,6 +667,208 @@ export async function deriveObligations(db, { date = null } = {}) {
       closing.push({ type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id });
     }
   }
+
+  /* ---- DAY_REVIEW: a delivery day finished and nobody has settled it (P1, 2026-09-20) ----
+   *
+   * THIS IS THE CATCH-UP, AND IT IS THE WHOLE POINT OF DERIVING IT HERE.
+   *
+   * The owner ran a Saturday, opened the app on Sunday morning for the day-after review, and
+   * found nothing — because there was no such thing. Whatever else this becomes, the rule it has
+   * to keep is that a missed cron, a failed push, a phone that was off, or an owner who did not
+   * open the app for three days can never turn into a missed review. So it is not scheduled and
+   * not notified into existence: every TODAY load asks the database which finished delivery days
+   * have not been settled, and raises one obligation per day. Older days first, because the
+   * oldest unreconciled money is the money that is hardest to reconstruct.
+   *
+   * It cannot resurrect a settled day: `daysNeedingReview` filters out any date whose DAY_REVIEW
+   * obligation is already completed, so confirming a settlement is final unless somebody
+   * deliberately reopens it. There is no second "settled" flag to disagree with. */
+  try {
+    /* AGAINST THE REAL DAY, NEVER THE DAY BEING VIEWED (P2R-FINAL). TODAY accepts a
+       `date` to show another Saturday; using it here made "finished" mean "before
+       whatever date somebody looked at", so viewing a future day raised reviews for
+       days relative to it — and those cards stayed open for everyone. */
+    const realToday = businessToday();
+    const owed = await owedP;
+    for (const d of owed) {
+      pending.push({
+        type: 'DAY_REVIEW', entityType: 'delivery_date', entityId: d.date,
+        urgency: 'HIGH',
+        summary: dayReviewTitle(d.date, realToday),
+        detail: d.completed + ' ' + (d.completed === 1 ? 'delivery' : 'deliveries') + ' · ' +
+          d.drivers + ' ' + (d.drivers === 1 ? 'driver' : 'drivers') +
+          '. Check the money came back and confirm what the drivers are owed.'
+      });
+    }
+  } catch { /* A review that cannot be derived must never take TODAY down with it. */ }
+
+  /* ---- CUSTOMER_FOLLOW_UP: one queue, not one card per customer (P5A, reshaped P5B) ----
+   *
+   * P5A raised ONE OBLIGATION PER DELIVERY. On its first production load that was twelve cards
+   * and TODAY went from about 31 items to 43 — every card legitimate, and the screen still
+   * wrong. A list where routine courtesy outnumbers money, staffing and promises at risk stops
+   * being a list of what needs doing, and the owner said so.
+   *
+   * So the category gets ONE obligation, keyed on a constant rather than an order. The
+   * individual follow-ups are still separate records underneath — `followUpQueue` derives them
+   * on demand, nothing was merged away, and opening the card shows all of them in the order
+   * that puts a customer HSF has already had to fix ahead of nine routine check-ins.
+   *
+   * Still derived on every TODAY load, for the same reason as before: a cron that did not fire
+   * or three days nobody opened the app must not turn into customers who never heard from
+   * anybody. And still NORMAL, so it never competes with a promise at risk or missing money,
+   * and is never notified.
+   */
+  try {
+    const q = await queueP;
+    if (q.count) {
+      pending.push({
+        type: 'CUSTOMER_FOLLOW_UP', entityType: 'follow_up_queue', entityId: 'QUEUE',
+        urgency: 'NORMAL',
+        summary: queueTitle(q.count),
+        detail: queueDetail(q)
+      });
+    } else {
+      closing.push({ type: 'CUSTOMER_FOLLOW_UP', entityType: 'follow_up_queue', entityId: 'QUEUE' });
+    }
+    /* P5A raised one per ORDER. Those rows still exist on production and nothing else would
+       ever close them, so every open per-order follow-up is discharged here — the queue card
+       now carries all of them, and a card nothing can close is what P1 was about. */
+    for (const orderId of await settledP) {
+      if (orderId === 'QUEUE') continue;
+      closing.push({ type: 'CUSTOMER_FOLLOW_UP', entityType: 'order', entityId: orderId });
+    }
+  } catch { /* Same rule: a follow-up that cannot be derived must not take TODAY down. */ }
+
+  /* ---- P2R: the three things a delivery day can now ask a person ---- */
+  try {
+    /* A DRIVER'S PROPOSED CORRECTION (P2R). One card per proposal, in P1's card
+       contract — what, the evidence, why it matters, whether it blocks, what to
+       do — because "something needs correcting" is not a thing anybody can act on.
+       It closes itself the moment somebody approves or rejects it. */
+    const { results: props = [] } = await pre.props;
+    for (const p of props) {
+      if (p.status !== 'PROPOSED') {
+        closing.push({ type: 'ORDER_CORRECTION_PROPOSED', entityType: 'correction_proposal', entityId: p.id });
+        continue;
+      }
+      const moneyMoves = p.from_amount_cents !== p.to_amount_cents;
+      pending.push({
+        type: 'ORDER_CORRECTION_PROPOSED', entityType: 'correction_proposal', entityId: p.id,
+        urgency: 'HIGH',
+        summary: (p.driver_name || 'A driver') + ' says ' + (p.customer_name || 'a customer') +
+          ' should be ' + (p.to_summary || 'different') + ', not ' + (p.from_summary || 'what was ordered'),
+        detail: 'Evidence: the driver\u2019s own report at the door — "' + (p.reason || 'no reason given') + '". ' +
+          'Why it matters: ' + (moneyMoves
+            ? 'the price would go from ' + money(p.from_amount_cents) + ' to ' + money(p.to_amount_cents) + ', '
+            : '') + 'and what was delivered becomes this customer\u2019s history. ' +
+          'Blocking: ' + (moneyMoves ? 'yes — the money for this delivery waits on it.' : 'no.') +
+          ' Action: approve it or reject it. Nothing about the order has changed yet.'
+      });
+    }
+
+    /* A REPAIR HSF MAY NOT APPLY ON ITS OWN (P2R). The newest decision per day
+       that is still NEEDS_APPROVAL and has not been overtaken by a later run. */
+    const { results: latest = [] } = await pre.waiting;
+    const { results: heldRows = [] } = await pre.held;
+    /* ONE AUTHORITATIVE STATE PER DAY (owner rule): the held review when one is open, else the newest
+       run still waiting. It closes only when Lyle sends the day or the day is closed. */
+    const heldBy = new Map();
+    for (const h of heldRows) if (!heldBy.has(h.delivery_date)) heldBy.set(h.delivery_date, h);
+    const waiting = [...heldBy.values()].concat(latest.filter((w) => !heldBy.has(w.delivery_date)));
+    const waitingDates = new Set(waiting.map((w) => w.delivery_date));
+    /* Names, not "a customer": the card is the plan's summary, and Lyle decides
+       faster knowing it is the Smiths moving from Bowman to Warrick. */
+    const nameCache = new Map();
+    const nameOf = async (table, col, id) => {
+      if (!id) return null;
+      const k = table + ':' + id;
+      if (!nameCache.has(k)) {
+        const r = await db.prepare(`SELECT ${col} AS n FROM ${table} WHERE id = ?`).bind(id).first().catch(() => null);
+        nameCache.set(k, (r && r.n) || null);
+      }
+      return nameCache.get(k);
+    };
+    const say = async (r) => {
+      const [c0, from, to, d0] = await Promise.all([
+        nameOf('orders', 'customer_name', r.order_id),
+        nameOf('drivers', 'display_name', r.from_driver_id),
+        nameOf('drivers', 'display_name', r.to_driver_id),
+        nameOf('drivers', 'display_name', r.driver_id)]);
+      const cust = c0 || 'A customer';
+      const drv = d0 || 'A driver';
+      switch (r.kind) {
+        case 'CHANGES_DRIVER': return cust + ' moves' + (from ? ' from ' + from : '') + (to ? ' to ' + to : ' to another driver');
+        case 'CUSTOMER_DROPPED': return cust + ' is not on the new routes';
+        case 'NEW_COMMITMENT': return cust + ' joins ' + (to ? to + '\u2019s route' : 'a route that did not have them');
+        case 'DRIVER_ADDED': return drv + ' is added to the day';
+        case 'DRIVER_REMOVED': return drv + ' leaves the day';
+        default: return r.what || 'it changes more than the order of one driver\u2019s stops';
+      }
+    };
+    for (const w of waiting) {
+      let reasons = [];
+      try { reasons = JSON.parse(w.reasons_json || '[]') || []; } catch { reasons = []; }
+      const impact = reasons.find((r) => r && r.kind === 'IMPACT') || null;
+      reasons = reasons.filter((r) => !(r && r.kind === 'IMPACT'));
+      const SHOWN = 4;
+      const said = await Promise.all(reasons.slice(0, SHOWN).map(say));
+      pending.push({
+        type: 'ROUTE_REPAIR_NEEDS_APPROVAL', entityType: 'delivery_date', entityId: w.delivery_date,
+        urgency: 'HIGH',
+        summary: 'A new plan for ' + w.delivery_date + ' is ready and needs you',
+        detail: 'What happened: ' + (w.trigger_kind === 'CAPACITY_MISS'
+            ? 'a truck would not take its planned load.'
+            : w.trigger_kind === 'ORDER_ADDED'
+              ? 'a new order arrived after the day was sent.'
+              : w.trigger_kind === 'DRIVER_HOURS_CHANGED'
+                ? 'a driver\u2019s hours changed after the day was sent.'
+                : w.trigger_kind === 'PIN_CHANGED'
+                  ? 'an owner\u2019s pin changed after the day was sent.'
+                  : w.trigger_kind === 'TRUCK_CHANGED'
+                    ? 'a truck changed after the day was sent.'
+                    : w.trigger_kind === 'CREW_CHANGED'
+                      ? 'the owner changed the crew or OWNER OUT BY after the day was sent.'
+                      : 'the day changed after it was sent.') +
+          ' Why it needs you: ' + (said.length ? said.map((x) => String(x).replace(/\.+$/, '')).join('; ')
+            : 'it changes more than the order of one driver\u2019s stops') +
+          (reasons.length > SHOWN ? ' (and ' + (reasons.length - SHOWN) + ' more).' : '.') +
+          (impact && impact.drivers && impact.drivers.length
+            ? ' Driver impact: ' + (await Promise.all(impact.drivers.map(async (d) => {
+                const who = (await nameOf('drivers', 'display_name', d.driver_id)) || 'A driver';
+                const diff = d.loads_after - d.loads_before;
+                return who + ' ' + (diff > 0 ? diff + ' more reload' + (diff === 1 ? '' : 's')
+                  : (-diff) + ' fewer reload' + (diff === -1 ? '' : 's')) +
+                  ' (' + d.loads_before + ' load' + (d.loads_before === 1 ? '' : 's') + ' → ' + d.loads_after + ')';
+              }))).join('; ') + '.'
+            : '') +
+          ' Blocking: yes — drivers are still on the old plan. Action: open the day and approve the repair.'
+      });
+    }
+    const { results: openRepairs = [] } = await pre.openRepairs;
+    for (const r of openRepairs) {
+      if (!waitingDates.has(r.entity_id)) {
+        closing.push({ type: 'ROUTE_REPAIR_NEEDS_APPROVAL', entityType: 'delivery_date', entityId: r.entity_id });
+      }
+    }
+
+    /* A TRUCK WHOSE CAPACITY MAY BE WRONG (P2R). Raised by the second consistent
+       strong observation; closed when the third settles it or a person does. */
+    const { results: trucks = [] } = await pre.trucks;
+    for (const t of trucks) {
+      if (t.capacity_concern === 'TRUCK_CAPACITY_MAY_BE_OFF') {
+        pending.push({
+          type: 'TRUCK_CAPACITY_CONCERN', entityType: 'truck', entityId: t.id, urgency: 'NORMAL',
+          summary: 'Truck capacity may be off' + (t.driver_name ? ' — ' + t.driver_name + '\u2019s truck' : ''),
+          detail: 'Two real loads agree this truck holds a different amount than HSF plans. ' +
+            'Nothing has changed yet; one more consistent load would move the plan. ' +
+            'If you know the right number, set it on the truck.'
+        });
+      } else {
+        closing.push({ type: 'TRUCK_CAPACITY_CONCERN', entityType: 'truck', entityId: t.id });
+      }
+    }
+  } catch { /* Same rule as everything above: this must never take TODAY down. */ }
 
   await dischargeMany(db, closing);
   const raised = await raiseMany(db, pending);

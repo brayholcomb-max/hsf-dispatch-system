@@ -69,28 +69,32 @@ HSF.PACKAGE_META = {
 /* v4.6: split into what happens BEFORE the drive to the barn and what
    happens AT the barn. Same items, same auto-save — the sections stop a
    first-time driver from doing barn steps at home (or vice versa). */
+/* DP1 (2026-09-30): `departure` names the item on the server's departure list
+   (functions/_lib/readiness.mjs) that records the same fact. The Driver app asks
+   those once, as the departure list, and draws only the items without one here,
+   so a driver no longer confirms fuel, straps or the shirt twice in a morning. */
 HSF.START_CHECKLIST = [
   { id: 'shaven',    stage: 'pre', text: 'Clean-shaven and customer-ready' },
-  { id: 'tank',      stage: 'pre', text: 'Full tank of gas' },
-  { id: 'phone',     stage: 'pre', text: 'Charged phone' },
-  { id: 'charger',   stage: 'pre', text: 'Phone charger' },
-  { id: 'water',     stage: 'pre', text: 'Water' },
-  { id: 'gloves',    stage: 'pre', text: 'YOUR OWN gloves' },
-  { id: 'footwear',  stage: 'pre', text: 'Proper footwear' },
-  { id: 'barrow',    stage: 'pre', text: 'YOUR OWN wheelbarrow' },
-  { id: 'strap',     stage: 'pre', text: 'YOUR OWN tie-down strap', required: true,
+  { id: 'tank',      stage: 'pre', departure: 'FUEL', text: 'Full tank of gas' },
+  { id: 'phone',     stage: 'pre', departure: 'PHONE', text: 'Charged phone' },
+  { id: 'charger',   stage: 'pre', departure: 'PHONE', text: 'Phone charger' },
+  { id: 'water',     stage: 'pre', departure: 'WATER', text: 'Water' },
+  { id: 'gloves',    stage: 'pre', departure: 'GLOVES_BOOTS', text: 'YOUR OWN gloves' },
+  { id: 'footwear',  stage: 'pre', departure: 'GLOVES_BOOTS', text: 'Proper footwear' },
+  { id: 'barrow',    stage: 'pre', departure: 'WHEELBARROW', text: 'YOUR OWN wheelbarrow' },
+  { id: 'strap',     stage: 'pre', departure: 'STRAPS', text: 'YOUR OWN tie-down strap', required: true,
     hint: 'Physically confirm it is in the truck. Do not assume. No strap, no route.' },
-  { id: 'cleanup',   stage: 'pre', text: 'One working cleanup tool: leaf blower OR broom', required: true,
+  { id: 'cleanup',   stage: 'pre', departure: 'BLOWER_BROOM', text: 'One working cleanup tool: leaf blower OR broom', required: true,
     hint: 'Physically in the truck. You are responsible for bringing it — the route does not start without one.' },
-  { id: 'weather',   stage: 'pre', text: 'Needed weather gear / weather checked' },
-  { id: 'flashlight', stage: 'pre',
+  { id: 'weather',   stage: 'pre', departure: 'WEATHER_GEAR', text: 'Needed weather gear / weather checked' },
+  { id: 'flashlight', stage: 'pre', departure: 'WEATHER_GEAR',
     text: 'Dark-route flashlight: not needed today OR my own flashlight is in the truck',
     hint: 'A flashlight is only needed if this Operator-coordinated route starts before about 30 minutes after sunrise or may continue after sunset. On a normal daylight route, tapping this simply means “not needed today.”' },
-  { id: 'shirt',     stage: 'barn', text: 'ONE HSF shirt received from the Operator — and ON',
+  { id: 'shirt',     stage: 'barn', departure: 'HSF_SHIRT', text: 'ONE HSF shirt received from the Operator — and ON',
     hint: 'The Operator hands each working driver one HSF shirt. It goes back after the shift. No visible earbuds around customers. No gum while interacting with customers.' },
-  { id: 'meter',     stage: 'barn', text: 'ONE HSF moisture meter received from the Operator — physically in hand',
+  { id: 'meter',     stage: 'barn', departure: 'MOISTURE_METER', text: 'ONE HSF moisture meter received from the Operator — physically in hand',
     hint: 'Keep this assigned meter for the full route. It goes back with the shirt after the shift.' },
-  { id: 'findmy',    stage: 'barn', text: 'SHARE LOCATION WITH OPERATOR — (404) 555-0188',
+  { id: 'findmy',    stage: 'barn', departure: 'LOCATION', text: 'SHARE LOCATION WITH OPERATOR — (404) 555-0188',
     hint: 'Apple Find My → share with the Operator → “Until End of Day.” Required for the shift.', needsNet: true },
   { id: 'photos',    stage: 'barn', text: 'Package photos available offline' },
   { id: 'reviewqr',  stage: 'barn', text: 'Google review QR available offline' },
@@ -191,11 +195,97 @@ HSF.SPEED_TARGETS = [
    Exact SOP wording is preserved. Anything the SOPs do not specify
    is marked draft:true and shown to the driver as editable.
    --------------------------------------------------------------- */
-/* Customer-facing greeting pieces (v4.6): natural lowercase part of day, and
-   a safe first-name greeting when no title is stored — never guess Mr./Mrs. */
+/* Customer-facing greeting pieces (v4.6): natural lowercase part of day. */
 HSF.greetPart = function (partOfDay) { return String(partOfDay || '').toLowerCase(); };
-HSF.greetName = function (title, firstName) {
-  return (title ? title + ' ' : '') + (firstName || '[FIRST NAME]');
+
+/* MR. + LAST NAME, NEVER THE FIRST NAME (owner rule 2026-09-25; FIELD RELIABILITY SPRINT 1).
+
+   This is the BROWSER COPY of functions/_lib/customer-name.mjs, because this file is a classic
+   script and cannot import a module. The rules are the same and a test runs one table of names
+   through both, so change them together:
+     - "Mr. " + the surname; a title the Operator recorded (Mr./Mrs./Ms./Miss/Dr.) is kept;
+     - multi-word surnames keep their particles ("Nico Du Pienaar" -> "Mr. Du Pienaar");
+     - suffixes are dropped ("Lyle Smith Jr." -> "Mr. Smith");
+     - a single word, a blank, or an initial is NOT a last name: { ok: false };
+     - except after a typed title or with a household word: "Dr. Lee" -> "Dr. Lee",
+       "The Smith Family" -> "Mr. Smith".
+
+   WHY THE DRIVER IS NOT BLOCKED. On the Operator side a missing last name stops the draft and
+   says CUSTOMER LAST NAME NEEDED. A driver is mid-route with a customer waiting for an ETA, so
+   blocking the text would cost the customer the one message that matters most. The Driver texts
+   therefore fall back to a neutral greeting (no name at all, never a first name) and the screen
+   flags CUSTOMER LAST NAME NEEDED so the Operator can fix the order. */
+HSF.LAST_NAME_NEEDED_WORDS = 'CUSTOMER LAST NAME NEEDED';
+HSF.customerSalutation = function (fullName, title) {
+  var TITLES = { mr: 'Mr.', mrs: 'Mrs.', ms: 'Ms.', miss: 'Miss', dr: 'Dr.' };
+  var SUFFIXES = { jr: 1, sr: 1, ii: 1, iii: 1, iv: 1, esq: 1, md: 1, phd: 1, dds: 1, dvm: 1, cpa: 1 };
+  var HOUSEHOLD = { family: 1, household: 1, residence: 1 };
+  var PARTICLES = { van: 1, von: 1, de: 1, del: 1, della: 1, der: 1, den: 1, du: 1, da: 1, di: 1,
+    dos: 1, das: 1, la: 1, le: 1, st: 1, ste: 1, saint: 1, bin: 1, ibn: 1, al: 1, el: 1, ter: 1,
+    ten: 1, vander: 1 };
+  var needed = { ok: false, salutation: null, lastName: null, title: null };
+  var bare = function (w) { return String(w || '').toLowerCase().replace(/[.,]/g, ''); };
+  var norm = function (t) { return TITLES.hasOwnProperty(bare(t)) ? TITLES[bare(t)] : null; };
+  var s = String(fullName || '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/"[^"]*"|“[^”]*”/g, ' ')
+    .replace(/[ \s]+/g, ' ').replace(/^\s+|\s+$/g, '');
+  if (!s) return needed;
+  var recorded = norm(title);
+  var surnameFromComma = null;
+  var words, i;
+  if (s.indexOf(',') !== -1) {
+    var parts = s.split(',').map(function (p) { return p.replace(/^\s+|\s+$/g, ''); })
+      .filter(function (p) { return !!p; });
+    while (parts.length > 1 && parts[parts.length - 1].split(' ').every(function (w) {
+      return SUFFIXES.hasOwnProperty(bare(w)); })) { parts.pop(); }
+    if (parts.length >= 2) surnameFromComma = parts[0];
+    else s = parts[0] || '';
+  }
+  if (surnameFromComma !== null) {
+    words = surnameFromComma.split(' ').filter(function (w) { return !!w; });
+    while (words.length > 1 && norm(words[0])) { if (!recorded) recorded = norm(words[0]); words.shift(); }
+  } else {
+    words = s.split(' ').filter(function (w) { return !!w; });
+    /* SURNAME-ONLY SHAPES ("Mr. Smith", "The Smith Family"): the one word left IS the surname.
+       Same rule as customer-name.mjs. */
+    var surnameOnly = false, w;
+    while (words.length && norm(words[0])) {
+      if (!recorded) recorded = norm(words[0]);
+      words.shift();
+      surnameOnly = true;
+    }
+    if (words.length > 1 && bare(words[0]) === 'the') words.shift();
+    while (words.length) {
+      w = words[words.length - 1];
+      if (HOUSEHOLD.hasOwnProperty(bare(w)) && words.length > 1) { words.pop(); surnameOnly = true; continue; }
+      if (SUFFIXES.hasOwnProperty(bare(w)) || !/[A-Za-z\u00C0-\u024F]/.test(w)) { words.pop(); continue; }
+      break;
+    }
+    if (!words.length || (words.length < 2 && !surnameOnly)) return needed;
+    i = words.length - 1;
+    while (i - 1 >= (surnameOnly ? 0 : 1) && PARTICLES.hasOwnProperty(bare(words[i - 1]))) i--;
+    words = words.slice(i);
+  }
+  if (words.join('').replace(/[^A-Za-zÀ-ɏ]/g, '').length < 2) return needed;
+  var raw = String(fullName || '').replace(/[^A-Za-zÀ-ɏ]/g, '');
+  var last = words.join(' ');
+  if (raw === raw.toLowerCase() || raw === raw.toUpperCase()) {
+    last = last.toLowerCase().replace(/(^|[\s\-'’])([a-z])/g, function (m, p, c) { return p + c.toUpperCase(); });
+  }
+  var t = recorded || 'Mr.';
+  return { ok: true, salutation: t + ' ' + last, lastName: last, title: t };
+};
+
+/* The name part of a greeting, or null. `fullName` is the whole customer name, never a first name. */
+HSF.greetName = function (title, fullName) {
+  var a = HSF.customerSalutation(fullName, title);
+  return a.ok ? a.salutation : null;
+};
+/* ", Mr. Webb" or nothing, so a template reads "Good morning, Mr. Webb." or "Good morning." */
+HSF.greetSuffix = function (d) {
+  var n = HSF.greetName(d.title, d.name);
+  return n ? ', ' + n : '';
 };
 
 HSF.MESSAGES = {
@@ -236,14 +326,14 @@ HSF.MESSAGES = {
   /* Customer ETA text — sent from NAVIGATE / SEND ETA before driving (v4.4).
      The eta passed in already includes the +5 minute HSF customer buffer. */
   preArrival: function (d) {
-    return 'Good ' + HSF.greetPart(d.partOfDay) + ', ' + HSF.greetName(d.title, d.firstName) + '. This is ' + d.driver +
+    return 'Good ' + HSF.greetPart(d.partOfDay) + HSF.greetSuffix(d) + '. This is ' + d.driver +
            ' with High School Firewood. I am headed your way now and expect to arrive around ' + d.eta +
            '. I am looking forward to completing your delivery!';
   },
 
   /* Driver SOP, UNEXPECTED ABSENCE, ENOUGH INFORMATION */
   absentEnough: function (d) {
-    return 'Good ' + HSF.greetPart(d.partOfDay) + ', ' + HSF.greetName(d.title, d.firstName) +
+    return 'Good ' + HSF.greetPart(d.partOfDay) + HSF.greetSuffix(d) +
            '. I stopped by for your High School Firewood delivery but was not able to reach you.' +
            ' I have enough information to place it where you requested, so I am going to go ahead and complete the delivery.' +
            ' I will send you a video when I finish.';
@@ -251,7 +341,7 @@ HSF.MESSAGES = {
 
   /* Driver SOP, UNEXPECTED ABSENCE, NOT ENOUGH INFORMATION */
   absentNotEnough: function (d) {
-    return 'Good ' + HSF.greetPart(d.partOfDay) + ', ' + HSF.greetName(d.title, d.firstName) +
+    return 'Good ' + HSF.greetPart(d.partOfDay) + HSF.greetSuffix(d) +
            '. I stopped by for your High School Firewood delivery but was not able to reach you,' +
            ' and I do not have enough information to confidently access or place the wood.' +
            ' I am going to continue to my next delivery so I do not hold up the route.' +
@@ -273,14 +363,14 @@ HSF.MESSAGES = {
   /* NOT SPECIFIED BY EITHER SOP. Driver SOP section 12 requires a
      thank-you message but gives no wording. Editable draft. */
   thankYouDraft: function (d) {
-    return 'Thank you, ' + d.title + ' ' + d.firstName +
+    return 'Thank you' + HSF.greetSuffix(d) +
            '. Your High School Firewood delivery is complete. We appreciate your business and your support of our students.';
   },
 
   /* NOT SPECIFIED BY EITHER SOP. Used when a customer agrees to review
      and the driver sends the link. Editable draft. */
   reviewLinkDraft: function (d) {
-    return 'Thank you again, ' + d.title + ' ' + d.firstName +
+    return 'Thank you again' + HSF.greetSuffix(d) +
            '. Here is the link to leave a review for High School Firewood: ' + d.link;
   }
 };
@@ -301,7 +391,7 @@ HSF.REFERENCE = [
   },
   {
     id: 'fivestar',
-    title: 'What a five-star delivery looks like',
+    title: 'What a great delivery looks like',
     tags: 'five star service quality customer care standard courtesy resolution',
     body: [
       { t: 'p', v: 'Almost every customer who is unhappy is unhappy about one of five ' +
@@ -375,7 +465,7 @@ HSF.REFERENCE = [
         'Deliver and count carefully. Keep moving while talking, but protect your count.',
         'For Sophomore and Junior deliveries, step back and compare the finished delivery to the official reference photo. For a Senior, compare each Junior-sized section as you complete it. Add or remove wood until the visual result matches; if you truly cannot tell, be slightly generous rather than short.',
         'Stack or dump neatly, clean the area with the blower or broom you brought, and take the completion photo for the operator BEFORE the final customer conversation.',
-        'Show the customer the finished result, explain a real way HSF went above and beyond, make reasonable adjustments, then collect payment. Record the payment method always; record the amount only if you actually verified it. Ask for the review unless this person already reviewed or service went badly enough that asking would be inappropriate.',
+        'Show the customer the finished result, explain a real way HSF went above and beyond, make reasonable adjustments, then collect payment. Record the payment method always; record the amount only if you actually verified it. Ask for the review unless this person already reviewed, or something went wrong that is not fixed yet (then tell the Operator, and HSF asks after it is put right). Ask everyone else the same way.',
         'Pull away, park safely out of the customer’s direct view, check payment, send the thank-you message, and send the COMPLETE update immediately. COMPLETE has no Next ETA — the next customer’s ETA is created when you open their stop on NAVIGATE / SEND ETA.'
       ] },
       { t: 'note', v: 'The COMPLETE message must be sent immediately after every delivery once you have pulled away and parked. The timestamp on this message is used to improve future route, travel, and delivery-time estimates.' }
@@ -559,14 +649,16 @@ HSF.REFERENCE = [
         'Standard driver payment methods are cash, check payable to High School Firewood, Venmo, and Zelle once the operator has completed HSF Zelle setup. Cash is preferred. Use only the exact Venmo/Zelle recipient information given by the operator; never guess.',
         'Do not count cash in front of the customer. For Venmo or Zelle, note the payer name and amount and make sure the customer used the exact HSF recipient shown in the route/resources. If payment is not clearly completed, report UNPAID rather than guessing.',
         'The payment method is always recorded. The amount is recorded only if you actually verified it — if a Venmo/Zelle amount was not clearly confirmed, leave the amount blank and the app flags it for the operator honestly. UNPAID always reports the amount due.',
-        'Three cases, and only three. ALREADY REVIEWED: do not ask — they have already ' +
-        'done it, and asking again is a nuisance. NOT REVIEWED and it went well: ask. ' +
-        'NOT REVIEWED and you do not believe they had a five-star experience: do not ask, ' +
-        'and tell the Operator what happened so it can be put right. A review asked for ' +
-        'after a bad delivery is the one that costs us.',
+        /* OS1 (owner correction): one neutral rule for everybody. Choosing whom to ask by how
+           happy they seemed is review gating, which Google prohibits. */
+        'Three cases, and only three. ALREADY REVIEWED: do not ask; they have already ' +
+        'done it, and asking again is a nuisance. SOMETHING WENT WRONG AND IS NOT FIXED: do not ' +
+        'ask yet; tell the Operator so it is put right, and HSF asks after that. EVERYONE ELSE: ' +
+        'ask, the same plain way, whatever you think they will say.',
+        'Never ask for stars or a rating, and never ask a customer to mention you or anyone by name.',
         'If you skip the review request, use Review: NOT ASKED and explain the reason in Issue.',
         'Only a confirmed review by the SAME person suppresses asking that person again \u2014 thank them instead. Someone else at the same address who has not personally reviewed still gets asked. If uncertain, ask.',
-        'The $5 review bonus is credited after the qualifying five-star review appears online.'
+        'HSF credits a review bonus only when a genuine review names you on its own. It is never something to ask a customer for.'
       ] }
     ]
   },

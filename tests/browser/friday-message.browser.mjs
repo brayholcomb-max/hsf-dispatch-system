@@ -229,13 +229,18 @@ try {
       ok('  as clock times', /\d{1,2}:\d{2} (AM|PM)/.test(sheet.text), sheet.text.slice(0, 300));
 
       /* THE MESSAGE ITSELF. */
-      ok('the message names the customer', /^Hi ZZ,/.test(sheet.body), sheet.body.slice(0, 60));
+      /* MR. + LAST NAME (owner rule 2026-09-25): "ZZ Friday UI Cust <stamp>" is Mr. Cust. */
+      ok('the message names the customer as Mr. + last name', /^Hi Mr\. Cust,/.test(sheet.body), sheet.body.slice(0, 60));
       ok('  introduces the sender', /with High School Firewood\./.test(sheet.body), sheet.body.slice(0, 90));
       ok('  names the driver', /is scheduled to deliver your firewood/.test(sheet.body), sheet.body);
       ok('  says tomorrow', /tomorrow/.test(sheet.body), sheet.body);
       ok('  gives a clock range', /between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM)/.test(sheet.body),
          sheet.body);
-      ok('  invites a reply', /just let me know/i.test(sheet.body), sheet.body);
+      ok('  invites a reply, in the owner\'s words', /If you need a narrower time, let me know/i.test(sheet.body), sheet.body);
+      /* THE WINDOW IN THE WORDS IS SHOWN BACK (FIELD RELIABILITY SPRINT 1), because it is the one
+         I SENT IT records. */
+      ok('  and the sheet shows the window it will record, read from the words',
+         /Window in this text:/.test(sheet.text), sheet.text.slice(0, 700));
       /* A PERSON MUST BE ABLE TO READ THE WHOLE THING BEFORE SENDING IT — the
          line directly above the box says so. */
       const fits = await chrome.eval(`(function(){

@@ -15,7 +15,8 @@
  *   FOLLOW-UP        Bray, about a day after COMPLETE (the clock itself is held
  *                    by follow-up.test.mjs).
  *
- * Across all four: the customer's first name, the right sender, the right
+ * Across all four: Mr. + the customer's LAST name (owner rule 2026-09-25, superseding the
+ * first-name greeting; see customer-name.test.mjs), the right sender, the right
  * driver, stacking wording only when stacked, no review request that could be
  * false, no payment language that could be false, no em dash in anything Lyle
  * sends. No server: these are the templates themselves.
@@ -48,7 +49,7 @@ console.log('\n== 1. the acknowledgement is the owner\'s wording, word for word 
   const order = { customer_name: 'ZZ Test Customer' };
   const text = acknowledgmentText(order, { actor: 'OPERATOR' });
   eq('Lyle, RECOMMENDED', text,
-    'Hi ZZ, this is Lyle with High School Firewood. Thanks for ordering from us. ' +
+    'Hi Mr. Customer, this is Lyle with High School Firewood. Thanks for ordering from us. ' +
     'We received your online order and will follow up with delivery details the day before your order.');
   eq('the approved wording passes its own forbidden-words check', acknowledgmentCopyProblems(text).length, 0);
   ok('a named day is still refused', acknowledgmentCopyProblems('We will text you the day before Saturday.').length > 0);
@@ -63,13 +64,14 @@ console.log('\n== 1. the acknowledgement is the owner\'s wording, word for word 
 
 console.log('\n== 2. day-before: a general window, and who sends the precise time ==');
 {
-  const base = { customerFirstName: 'ZZ', driverFirstName: 'Sam', rangeStart: 540, rangeEnd: 630, actor: 'OPERATOR' };
+  const base = { customerName: 'ZZ Test Customer', driverFirstName: 'Sam', rangeStart: 540, rangeEnd: 630, actor: 'OPERATOR' };
   const t = dayBeforeRouteText({ ...base, when: 'tomorrow' });
-  ok('greets the customer by first name', t.startsWith('Hi ZZ, '), t.slice(0, 20));
+  ok('greets the customer as Mr. + last name', t.startsWith('Hi Mr. Customer, '), t.slice(0, 20));
   ok('signed by Lyle', /this is Lyle with High School Firewood\./.test(t), t);
-  ok('names the assigned driver', /Sam is scheduled to deliver your firewood tomorrow\./.test(t), t);
-  ok('gives a general window', /expect them to arrive between 9:00 AM and 10:30 AM\./.test(t), t);
-  ok('says the DRIVER texts the precise time, tomorrow', /Sam will text you a more precise arrival time tomorrow before heading your way\./.test(t), t);
+  ok('names the assigned driver', /Sam is scheduled to deliver your firewood tomorrow, /.test(t), t);
+  ok('gives a general window', /we expect to arrive between 9:00 AM and 10:30 AM\./.test(t), t);
+  ok('says the DRIVER texts the precise time, tomorrow', /Sam will text you a more exact arrival time tomorrow before heading your way\./.test(t), t);
+  ok('offers a narrower time, in the owner\'s words', /If you need a narrower time, let me know and I'll do my best to make it work\. Thanks for choosing us!$/.test(t), t);
   ok('no longer promises a text in Lyle\'s name', !/I[’']ll send you/.test(t), t);
   ok('no review language', !REVIEW.test(t));
   ok('no payment language', !PAYMENT.test(t));
@@ -77,9 +79,9 @@ console.log('\n== 2. day-before: a general window, and who sends the precise tim
 
   const later = dayBeforeRouteText({ ...base, when: 'on Saturday, September 19' });
   ok('when the delivery is not tomorrow, it never says tomorrow', !/tomorrow/.test(later), later);
-  ok('  it says that day', /precise arrival time that day before heading your way/.test(later), later);
+  ok('  it says that day', /exact arrival time that day before heading your way/.test(later), later);
   const noDriver = dayBeforeRouteText({ ...base, driverFirstName: null, when: 'tomorrow' });
-  ok('with no driver name, the sentence still starts with a capital', /Your driver will text you a more precise arrival time/.test(noDriver), noDriver);
+  ok('with no driver name, the sentence still starts with a capital', /Your driver will text you a more exact arrival time/.test(noDriver), noDriver);
 }
 
 console.log('\n== 3. the day-of ETA, from the driver\'s phone ==');
@@ -95,8 +97,8 @@ console.log('\n== 3. the day-of ETA, from the driver\'s phone ==');
   }
   ok('the day-of ETA template exists', typeof preArrival === 'function');
   if (preArrival) {
-    const t = preArrival({ partOfDay: 'Morning', title: '', firstName: 'ZZ', driver: 'Sam', eta: '10:15 AM' });
-    ok('greets the customer by first name', /Good morning, .*ZZ\./.test(t), t);
+    const t = preArrival({ partOfDay: 'Morning', title: '', name: 'ZZ Test Customer', driver: 'Sam', eta: '10:15 AM' });
+    ok('greets the customer as Mr. + last name', /^Good morning, Mr\. Customer\./.test(t), t);
     ok('signed by the driver, not Lyle', /This is Sam with High School Firewood\./.test(t) && !/Lyle/.test(t), t);
     ok('says they are headed there now with a precise time', /headed your way now and expect to arrive around 10:15 AM\./.test(t), t);
     ok('no review language', !REVIEW.test(t));
@@ -106,11 +108,11 @@ console.log('\n== 3. the day-of ETA, from the driver\'s phone ==');
 
 console.log('\n== 4. the follow-up, a day after COMPLETE ==');
 {
-  const t = followUpText({ customerFirstName: 'ZZ', driverFirstName: 'Sam', stacked: true });
-  ok('greets the customer by first name', t.startsWith('Hi ZZ, '));
+  const t = followUpText({ customerName: 'ZZ Test Customer', driverFirstName: 'Sam', stacked: true });
+  ok('greets the customer as Mr. + last name', t.startsWith('Hi Mr. Customer, '), t.slice(0, 30));
   ok('signed by Bray (the routine check-in is Bray\'s)', /this is Bray with High School Firewood\./.test(t), t);
   ok('asks about the stacking when it was stacked', /the firewood, the stacking, and your experience with Sam\?/.test(t), t);
-  const dumped = followUpText({ customerFirstName: 'ZZ', driverFirstName: 'Sam', stacked: false });
+  const dumped = followUpText({ customerName: 'ZZ Test Customer', driverFirstName: 'Sam', stacked: false });
   ok('never mentions stacking when it was not stacked', !/stacking/.test(dumped), dumped);
   ok('no review request', !REVIEW.test(t), t);
   ok('no payment language', !PAYMENT.test(t), t);

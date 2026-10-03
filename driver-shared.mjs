@@ -17,7 +17,8 @@ import {
   fetchTruckProfile, saveTruckProfile,
   correctOrderItems, fetchReadiness, recordReadinessItem, requestDeparture,
   applyRouteSync, planRouteSync, stopStarted,
-  fetchLoads, recordLoadEvent, postDayClose, locationRequest
+  fetchLoads, recordLoadEvent, postDayClose, locationRequest,
+  fetchMyAvailability, sendMyAvailability
 } from './driver-sync.mjs';
 import { createLocationSharing } from './driver-location.mjs';
 import { createEventQueue } from './event-queue.mjs';
@@ -36,6 +37,18 @@ const CKPT_KEY = 'hsfCheckpointPending_v1';
    sign that anything had been lost. A promise the app could not keep, on the
    one path built for bad signal. (Codex audit round 3, 5.0H.21.) */
 const CORRQ_KEY = 'hsfCorrectionQueue_v1';
+/* P2R: the barn-event queue survives a refresh too. It did not — it lived only in
+   memory, so a barn with no signal plus a cold open lost every queued load event,
+   a TRUCK IS FULL report included. The correction queue beside it was always
+   persisted; this was the one that had been missed. */
+const LOADQ_KEY = 'hsfLoadEventQueue_v1';
+/* OS1 (plan D gap 3.1): LEAVE THE BARN survives no signal. The departure time is the one
+   timestamp a shift's pay starts from, and the barn is where there is no signal. It used to
+   post directly and, offline, only said "try again", so a driver who drove anyway had no
+   recorded departure: the 9/19 defect by another road. Now the tap is written here first,
+   with the phone's own time, and replayed on the next sync. The server keeps that time only
+   when it is plausible (functions/_lib/client-time.mjs) and still decides work state. */
+const DEPQ_KEY = 'hsfDepartureQueue_v1';
 const CKPT_SEQ_KEY = 'hsfCheckpointSeq_v1';
 const REQ_KEY = 'hsfPairRequest_v1';        // { nonce, request_id, driver_name, at }
 /* The last departure/return checklist the server sent, kept so a cold open
@@ -51,6 +64,10 @@ const state = {
   /* 5.0E name-first pairing */
   roster: null,
   rosterLoading: false,
+  /* DP1 (pairing storm): when the name list failed, the earliest the phone asks again, and how
+     many failures in a row. See loadRoster(). */
+  rosterRetryAt: 0,
+  rosterFailures: 0,
   chosenDriverId: '',
   unlistedOpen: false,
   typedName: '',
@@ -88,7 +105,28 @@ const state = {
   loads: null,
   loadsLoading: false,
   loadsSync: '',
-  loadEventQueue: [],
+  /* FR1 review: the last finished fetch of the load list, { key, at }, keyed by the route the
+     phone held when it asked. It is what stops a failing /api/driver/load being asked every
+     five seconds, and what lets a route that just arrived be asked about at once. */
+  loadsAttempt: null,
+  loadEventQueue: (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LOADQ_KEY) || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch { return []; }
+  })(),
+  /* Departures tapped with no signal: { routeId, date, writeKey, leavingAnyway,
+     clientDepartedAt, queuedOffline, refused }. */
+  departureQueue: (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(DEPQ_KEY) || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch { return []; }
+  })(),
+  /* P2R: a TRUCK IS FULL report changes today's route. While it is still on this
+     phone the driver keeps the last safe route and is told an update is waiting;
+     once it has reached the server, a fresh route is pulled straight away. */
+  routeUpdate: '',                 // '' | 'WAITING_FOR_CONNECTION' | 'COMING'
   /* Route acceptances the office has not been told about yet (5.0H.59). */
   acceptQueue: [],
   requestState: null,          // PENDING | DENIED | EXPIRED | ERROR
@@ -225,23 +263,50 @@ async function storageState() {
   return { persisted, probe: storageProbe() };
 }
 
-/* Does the cache hold every critical file, in ONE generation? */
+/* Does the cache hold every critical file of the generation this phone boots?
+
+   FR1 (2026-09-25). This used to open `self.HSF_CACHE` (the generation THIS
+   DOCUMENT was loaded from) and call the phone MIXED whenever more than one
+   Driver cache existed. Both halves were wrong on Conrad's iPhone:
+     - `caches.open` CREATES a missing cache, so an out-of-date tab asking about
+       its own retired generation brought it back, and
+     - the leftover it brought back then made the CURRENT app, complete and
+       controlling, report MIXED_GENERATION for good.
+   The answer now comes from `self.HSF_offlineGeneration` (precache-manifest.js),
+   which asks the controlling worker and never creates a cache. A leftover old
+   generation is counted, not blamed; an out-of-date tab is `page_stale`, which
+   is a fact about the tab and not a reason the phone cannot run the day. */
 async function cacheState() {
-  const out = { controlling: false, complete: false, mixed: false, generation: null, missing: [] };
+  const out = { controlling: false, complete: false, mixed: false, generation: null, missing: [],
+    page_generation: null, page_stale: false, obsolete: 0 };
   try {
-    out.generation = (typeof self !== 'undefined' && self.HSF_CACHE) || null;
+    out.page_generation = (typeof self !== 'undefined' && self.HSF_CACHE) || null;
+    out.generation = out.page_generation;
     if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
       out.controlling = !!navigator.serviceWorker.controller;
     }
     if (typeof caches === 'undefined' || !out.generation) return out;
 
-    /* MIXED GENERATION: more than one Driver cache on the phone means an
-       upgrade did not finish cleanly, and the fetch handler could serve from
-       either. Before this pass that was invisible. */
-    const keys = await caches.keys();
-    const driverCaches = keys.filter((k) => /^hsf-driver-v/.test(k));
-    out.mixed = driverCaches.length > 1;
+    if (typeof self !== 'undefined' && typeof self.HSF_offlineGeneration === 'function') {
+      const g = await self.HSF_offlineGeneration();
+      out.controlling = !!g.controlling;
+      out.generation = g.generation || out.generation;
+      out.missing = (g.missing || []).map((m) => (m && (m.label || m.url)) || String(m));
+      out.complete = !!g.complete;
+      out.page_stale = !!g.page_stale;
+      out.obsolete = (g.obsolete || []).length;
+      /* Kept for the receipt's shape: true now means only "this open document
+         is older than the app the phone boots". It is never a reason code. */
+      out.mixed = out.page_stale;
+      return out;
+    }
 
+    /* A manifest without the helper cannot happen in one generation, but if it
+       ever did: read-only, and never open a cache that does not exist. */
+    if (!(await caches.has(out.generation))) {
+      out.missing = ((self.HSF_CRITICAL) || []).map((i) => i.label || i.url);
+      return out;
+    }
     const cache = await caches.open(out.generation);
     const list = (typeof self !== 'undefined' && self.HSF_CRITICAL) || [];
     for (const item of list) {
@@ -273,7 +338,11 @@ export async function phoneReadiness(opts = {}) {
   const cache = await cacheState();
   if (!cache.controlling) push('NO_SERVICE_WORKER');
   if (!cache.complete) push('CACHE_INCOMPLETE');
-  if (cache.mixed) push('MIXED_GENERATION');
+  /* MIXED_GENERATION IS NO LONGER RAISED BY THIS BUILD (FR1). A second Driver
+     cache is a leftover the worker deletes, and an out-of-date open tab does
+     not stop the app the phone boots. Neither answers "can this phone run the
+     route with no signal", so neither may say NOT READY. The code stays in
+     READY_REASONS because older builds in the field still send it. */
 
   /* ---- storage ---- */
   const store = await storageState();
@@ -393,6 +462,12 @@ export async function phoneReadiness(opts = {}) {
     cache_complete: cache.complete,
     cache_missing: cache.missing,
     mixed_generation: cache.mixed,
+    /* FR1: which generation this open document came from, whether it is older
+       than the one the phone boots, and how many retired caches are lying
+       around. Facts for the screen and the receipt; none of them a verdict. */
+    page_generation: cache.page_generation,
+    page_stale: cache.page_stale,
+    obsolete_caches: cache.obsolete,
     storage_persisted: store.persisted,
     storage_probe: store.probe,
     queue_probe: qProbe,
@@ -459,6 +534,11 @@ export async function reportReadiness(opts = {}) {
         for_date: r.for_date, app_build: r.app_build,
         cache_generation: r.cache_generation, verdict: r.verdict,
         reason_codes: r.reason_codes,
+        /* FR1: sent for the server to use once it accepts them (it drops
+           unknown fields today). `page_stale` is how the Operator side can
+           tell an old second tab from the app the driver actually uses. */
+        page_generation: r.page_generation, page_stale: r.page_stale,
+        obsolete_caches: r.obsolete_caches,
         sw_controlling: r.sw_controlling, cache_complete: r.cache_complete,
         storage_persisted: r.storage_persisted, storage_probe: r.storage_probe,
         queue_probe: r.queue_probe, queue_corrupt: r.queue_corrupt,
@@ -551,8 +631,14 @@ function unpair() {
      flushed somebody else's corrections under their own token — refused by the
      server, but attempted, and reported to the wrong person as failed work.
      (Codex audit round 5, 5.0H.21.) */
-  try { localStorage.removeItem(CORRQ_KEY); } catch {}
+  try {
+    localStorage.removeItem(CORRQ_KEY); localStorage.removeItem(LOADQ_KEY);
+    localStorage.removeItem(DEPQ_KEY);
+  } catch {}
   state.correctionQueue = [];
+  state.loadEventQueue = [];
+  state.departureQueue = [];
+  state.routeUpdate = '';
   state.correction = null;
   state.correctionSync = '';
   state.correctionError = '';
@@ -598,6 +684,8 @@ async function loadTruck() {
     state.truckSync = 'SYNCED';
   } else if (res.offline) {
     state.truckSync = 'PENDING SYNC';
+    /* Same storm as the name list (DP1): Settings re-renders on the failure and would ask again
+       at once. It waits 30 s, or for the online event. */
   } else if (res.error === 'DEVICE_NOT_AUTHORIZED') {
     state.truckSync = 'BLOCKED';
     state.truckError = 'This phone is no longer authorized.';
@@ -605,6 +693,7 @@ async function loadTruck() {
     state.truckSync = 'BLOCKED';
     state.truckError = res.message || 'Could not read your truck.';
   }
+  if (!res.ok) state.truckTriedAt = Date.now();
   const a = app();
   if (a) a.renderIfIdle();
 }
@@ -754,9 +843,15 @@ async function submitCorrection() {
     applyCorrectionToStop(c.stopId, res.data);
     state.correction = null;
     state.correctionSync = 'SYNCED';
-    toast(res.data.operator_notified
-      ? 'Recorded — the Operator has been told the route changed'
-      : 'Recorded — ' + res.data.amount_due_display);
+    /* P2R: the driver has told HSF what they saw; the Operator decides the
+       order and the price. What the customer actually PAYS is the driver's own
+       fact to record, so that is what the message asks for — it does not tell
+       the driver what to charge, because that is exactly what is being decided. */
+    toast(res.data.proposed
+      ? 'Sent to the Operator. Record what the customer actually pays.'
+      : (res.data.operator_notified
+          ? 'Recorded — the Operator has been told the route changed'
+          : 'Recorded — ' + res.data.amount_due_display));
   } else if (res.offline) {
     /* Queued with the SAME write key, so the replay is this correction and not
        another one. Deliberately NOT applied locally: the amount is the
@@ -808,11 +903,62 @@ async function submitCorrection() {
   return res;
 }
 
+function reconcileDecidedCorrections(remote) {
+  try {
+    const a = app();
+    if (!a || !a.getShift) return;
+    const remoteStops = (remote && (remote.stops || (remote.data && remote.data.stops))) || [];
+    const byStop = new Map(remoteStops.map((rs) => [rs.stop_id, rs]));
+    let decided = 0, approved = 0;
+    for (const stop of (a.getShift().stops || [])) {
+      if (!stop.correctionPending || !stop.sharedStopId) continue;
+      const rs = byStop.get(stop.sharedStopId);
+      if (!rs || rs.detail_withheld || rs.correction_pending) continue;
+      const snap = rs.snapshot || {};
+      const items = Array.isArray(snap.items) ? snap.items : null;
+      const wasSummary = JSON.stringify((stop.items || []).map((i) => [i.package, i.quantity]));
+      if (items && items.length) {
+        stop.items = items.map((l, i) => ({ package: String(l.package || '').toUpperCase(),
+          quantity: Math.max(1, Number(l.quantity) || 1),
+          customPieces: l.custom_pieces == null ? null : Number(l.custom_pieces),
+          seq: l.seq == null ? i + 1 : Number(l.seq), done: 0 }));
+        stop.pkg = stop.items.length === 1 ? stop.items[0].package : 'MIXED';
+      }
+      if (rs.amount_due_display !== undefined) {
+        stop.amountDue = String(rs.amount_due_display || '').replace('$', '');
+      }
+      if (JSON.stringify((stop.items || []).map((i) => [i.package, i.quantity])) !== wasSummary) approved++;
+      stop.correctionPending = null;
+      decided++;
+    }
+    if (decided) {
+      if (typeof a.saveShift === 'function') a.saveShift();
+      toast(approved
+        ? 'The Operator approved your correction — the stop now shows it'
+        : 'The Operator kept the original order for this stop');
+    }
+  } catch { /* a reconciliation must never break a sync */ }
+}
+
 function applyCorrectionToStop(stopId, data) {
   const a = app();
   if (!a || !a.stopById) return;
   const stop = a.stopById(stopId);
   if (!stop) return;
+  /* A PROPOSAL CHANGES NOTHING ON THE STOP (P2R, 2026-09-21).
+     The driver's correction is now a proposal the Operator decides. The stop
+     keeps what was APPROVED — items and amount due — and is marked as waiting.
+     Applying the reply as though it were a correction would have emptied the
+     amount due, because a proposal carries a PROPOSED amount, not a new one. */
+  if (data && data.proposed) {
+    stop.correctionPending = {
+      proposal_id: data.proposal_id || null,
+      proposed: data.proposed_items_summary || null,
+      proposed_amount_display: data.proposed_amount_display || null
+    };
+    if (typeof a.saveShift === 'function') a.saveShift();
+    return;
+  }
   stop.items = (data.items || []).map((l, i) => ({
     package: l.package, quantity: l.quantity,
     customPieces: l.custom_pieces == null ? null : l.custom_pieces,
@@ -829,6 +975,21 @@ function applyCorrectionToStop(stopId, data) {
 /* The queue is written to storage every time it changes. Quota or a private
    window can refuse; a correction still in memory is better than an exception,
    so a failure here is not allowed to lose the one that just succeeded. */
+function saveLoadEventQueue() {
+  try { localStorage.setItem(LOADQ_KEY, JSON.stringify(state.loadEventQueue)); }
+  catch { /* the in-memory queue is still there for this session */ }
+}
+
+function saveDepartureQueue() {
+  try { localStorage.setItem(DEPQ_KEY, JSON.stringify(state.departureQueue)); }
+  catch { /* the in-memory queue is still there for this session */ }
+}
+
+/* A departure this phone recorded and the server has not confirmed yet, for this date. */
+function pendingDeparture(date) {
+  return (state.departureQueue || []).find((q) => q.date === date && !q.refused) || null;
+}
+
 function saveCorrectionQueue() {
   try { localStorage.setItem(CORRQ_KEY, JSON.stringify(state.correctionQueue)); }
   catch { /* the in-memory queue is still there for this session */ }
@@ -843,13 +1004,14 @@ async function flushCorrections() {
       routeStopId: c.sharedStopId, items: c.lines, reason: c.reason,
       writeKey: c.writeKey, expectedRevision: c.expectedRevision
     });
-    if (res.ok || (res.data && res.data.already_applied)) {
+    if (res.ok || (res.data && (res.data.already_applied || res.data.already_recorded))) {
       /* A replay now answers with the same shape as the first attempt, so it
          is applied too — that is the case where the correction committed and
          the reply was lost. Guarded anyway: a response without item lines must
          never be written over the stop, because that empties the driver's
          screen. */
-      if (res.data && Array.isArray(res.data.items) && res.data.items.length) {
+      if (res.data && (res.data.proposed ||
+          (Array.isArray(res.data.items) && res.data.items.length))) {
         applyCorrectionToStop(c.stopId, res.data);
       }
       state.correctionQueue = state.correctionQueue.filter((x) => x.writeKey !== c.writeKey);
@@ -868,6 +1030,297 @@ async function flushCorrections() {
 /* ---------------------------------------------------------------------------
    GATE 5 — READINESS AND LEAVING THE BARN (5.0H.16)
    --------------------------------------------------------------------------- */
+/* THE ITEMS THE PHONE ANSWERS FOR ITSELF (P2, 2026-09-20).
+ *
+ * Two of the departure items were never questions for a person. "Package photos and payment/
+ * review codes saved offline" asks a driver to vouch for a cache he cannot see. "Load checked
+ * against the route" asks him to confirm, as a separate tick, the thing the load screen he just
+ * used already compared. Neither tap made anything truer, and the owner's report was exactly
+ * this: HSF asking drivers to prove technical state by hand.
+ *
+ * So the phone checks its own state and records the answer as a normal confirmation — same write
+ * key, same offline queue, same audit. If the check FAILS the item stays outstanding and says so
+ * in system words ("not downloaded yet"), because a phone with no cached media genuinely is not
+ * ready for a driveway with no signal. What it never does is ask a human to assert it. */
+/* WHAT THE PHONE ACTUALLY HOLDS FOR THE DAY (FR1). The route lives in the
+   app's shift (`sharedRoute` + `stops`), which is the one route truth every
+   screen reads. These checks read `state.route`, which nothing in this module
+   ever sets, so since P2 neither system item could ever pass by itself and
+   every driver confirmed both by hand. Found while taking the button away. */
+function phoneRouteNow() {
+  try {
+    const a = app();
+    const shift = a && a.getShift ? a.getShift() : null;
+    const shape = (a && a.routeShape ? a.routeShape() : null) || {};
+    const stops = shift && Array.isArray(shift.stops) ? shift.stops : [];
+    const v = shape.routeVersion != null ? shape.routeVersion : shape.version;
+    return {
+      routeId: shape.routeId || shape.route_id || null,
+      version: v == null || v === '' ? null : Number(v),
+      date: shape.routeDate || shape.route_date || null,
+      loadCount: Number(shape.loadCount) >= 1 ? Math.floor(Number(shape.loadCount)) : 1,
+      stops
+    };
+  } catch { return { routeId: null, version: null, date: null, loadCount: 1, stops: [] }; }
+}
+
+/* THE LOAD LIST IS ABOUT ONE ROUTE VERSION (FR1 review).
+
+   THE DEFECT. The list was fetched once and kept until the page reloaded. A driver who opened the
+   app before the day was approved got an empty list; the route then arrived in the still-open
+   app (GET TODAY'S ROUTE syncs the route only), and the check read "The load list covers 0 of 5
+   stops" until a reload. The system item has no I HAVE IT, so LEAVE THE BARN stayed disabled and
+   only "Leave anyway" (needs signal, records the day as incomplete) was left. It also counted
+   the stops the driver added by hand, which the server's list never has.
+
+   THE RULES.
+     1. The list is evidence only about the route id AND version it was built for. Any other
+        list, or none, is refetched as soon as the phone holds a route and has signal.
+     2. Only HSF's own stops that are not CANCELED are compared, by stop id: a hand-added stop is
+        not the load list's business.
+     3. A fetch that fails, or answers about some other route, is not repeated for a minute for
+        the same route. A server that keeps refusing is asked once a minute, never on every draw.
+     4. SYSTEM TRUTH WHEN IT CAN BE VERIFIED, A PERSON WHEN IT CANNOT. With no signal, or no
+        usable answer, the phone cannot compare anything, so the item falls back to the driver's
+        own I HAVE IT against the LOAD screen instead of a dead end. It never offers that tick
+        while the phone can check for itself.
+
+   Pure, so tests/backend/load-list-truth.test.mjs can drive it with no phone. Returns
+   { check, fetch }: the check the screen draws, and whether to ask the server now. */
+export const LOADS_RETRY_MS = 60000;
+const loadsKey = (routeId, version) =>
+  routeId ? String(routeId) + '@' + (version == null ? '' : String(Number(version))) : '';
+
+export function loadListCheck({ loads = null, attempt = null, phone = {}, online = true,
+                                loading = false, now = Date.now() } = {}) {
+  const stops = Array.isArray(phone.stops) ? phone.stops : [];
+  if (!phone.routeId || !stops.length) {
+    return { fetch: false, check: { ok: false, says: 'The load list has not downloaded yet.',
+      fix: 'Tap GET TODAY\u2019S ROUTE.', action: 'route-get' } };
+  }
+  const fromHsf = stops.filter((st) => st && (st.sharedStopId || st.sharedOrderId) &&
+    String(st.status || '').toUpperCase() !== 'CANCELED');
+  const phoneKey = loadsKey(phone.routeId, phone.version);
+  const route = loads && loads.route ? loads.route : null;
+  const listKey = route ? loadsKey(route.route_id, route.version) : '';
+  const listStops = route
+    ? ((loads.loads || loads.legs || []).reduce((all, l) => all.concat((l && l.stops) || []), []))
+    : [];
+
+  /* 1 + 2: a list for exactly this route, compared stop by stop. A phone whose route carries no
+     version (a shift saved before versions were kept) can only be matched by the route id. */
+  const sameRoute = !!route && (listKey === phoneKey ||
+    (phone.version == null && String(route.route_id) === String(phone.routeId)));
+  if (sameRoute && listStops.length && fromHsf.length) {
+    const ids = new Set(listStops.map((x) => x.stop_id).filter(Boolean));
+    const orders = new Set(listStops.map((x) => x.order_id).filter(Boolean));
+    const covered = fromHsf.filter((st) => (st.sharedStopId && ids.has(st.sharedStopId)) ||
+      (st.sharedOrderId && orders.has(st.sharedOrderId))).length;
+    const all = covered === fromHsf.length;
+    return { fetch: false, check: all
+      ? { ok: true, says: 'The load list covers every stop on the route.', fix: '', action: '' }
+      : { ok: false, says: 'The load list covers ' + covered + ' of ' + fromHsf.length + ' stops.',
+          fix: 'Tap GET TODAY\u2019S ROUTE. If it stays wrong, call Lyle.', action: 'route-get' } };
+  }
+
+  /* The server's list is NEWER than the route on the phone: that is the phone being behind, and
+     it is known, not unverifiable. */
+  if (route && phone.version != null && route.route_id === phone.routeId &&
+      Number(route.version) > Number(phone.version)) {
+    return { fetch: false, check: { ok: false, says: 'The route on this phone is older than the load list.',
+      fix: 'Tap GET TODAY\u2019S ROUTE.', action: 'route-get' } };
+  }
+
+  /* 3: stale, empty, or never fetched. Ask, unless this route was asked about a moment ago. */
+  const askedJustNow = !!(attempt && attempt.key === phoneKey && (now - Number(attempt.at || 0)) < LOADS_RETRY_MS);
+  const fetch = !!online && !loading && !askedJustNow;
+  if (loading || fetch) {
+    return { fetch, check: { ok: false, pending: true,
+      says: 'HSF is checking the load list against the route.', fix: '', action: '' } };
+  }
+  /* 4: nothing the phone can verify. The driver checks it and says so. */
+  return { fetch: false, check: { ok: false, human: true,
+    says: online ? 'HSF could not check the load list just now.'
+      : 'No signal, so HSF cannot check the load list.',
+    fix: 'Check the truck against the LOAD screen, then tap I HAVE IT.', action: '' } };
+}
+
+function systemReadinessChecks(date, cache) {
+  const out = {};
+  const r = phoneRouteNow();
+  const stopCount = r.stops.length;
+  /* The route packet and its media: cached, for the day being asked about.
+
+     FR1 (2026-09-25): "Package photos and payment/review codes saved offline"
+     used to be answered from the route alone. It now also needs the app
+     generation the phone boots to be complete and in control, which is where
+     the photos and QR codes live. `fix` and `action` are the ONE thing to do
+     about it, for the screen. */
+  try {
+    const routeOk = !!(r.routeId && stopCount > 0 && (!date || !r.date || String(r.date) === String(date)));
+    const swSupported = typeof navigator !== 'undefined' && !!navigator.serviceWorker;
+    const mediaOk = !!(cache && cache.complete && (cache.controlling || !swSupported));
+    out.OFFLINE_MEDIA = {
+      ok: routeOk && mediaOk,
+      route_ok: routeOk,
+      media_ok: mediaOk,
+      says: !routeOk ? 'The route has not downloaded to this phone yet.'
+        : (!mediaOk ? 'The photos and payment codes are not all saved on this phone yet.'
+          : 'Route and materials are on this phone.'),
+      fix: !routeOk ? 'Tap GET TODAY\u2019S ROUTE.'
+        : (!mediaOk ? 'Tap PREPARE FOR OFFLINE USE and wait for OFFLINE READY.' : ''),
+      action: !routeOk ? 'route-get' : (!mediaOk ? 'prepare-offline' : '')
+    };
+  } catch {
+    out.OFFLINE_MEDIA = { ok: false, route_ok: false, media_ok: false,
+      says: 'The route has not downloaded to this phone yet.',
+      fix: 'Tap GET TODAY\u2019S ROUTE.', action: 'route-get' };
+  }
+
+  /* The manifest against the route: both are generated from the same approved day, so this is a
+     comparison of what the phone holds, never a judgement about physical wood. Only the server's
+     list for THIS route version counts as the system's answer (loadListCheck); the phone's own
+     bands compared with the phone's own stops proved nothing and are no longer asked. */
+  try {
+    out.LOAD_CHECKED = loadListCheck({ loads: state.loads, attempt: state.loadsAttempt, phone: r,
+      online: !(typeof navigator !== 'undefined' && navigator.onLine === false),
+      loading: state.loadsLoading }).check;
+  } catch {
+    out.LOAD_CHECKED = { ok: false, says: 'The load list has not downloaded yet.',
+      fix: 'Tap GET TODAY\u2019S ROUTE.', action: 'route-get' };
+  }
+  return out;
+}
+
+/* The same checks, with the phone's own cache read first. What the departure
+   screen draws for a system item, so the words on it are the check's own. */
+let systemChecksLast = null;
+async function systemChecksNow(date) {
+  let cache = null;
+  try { cache = await cacheState(); } catch { cache = null; }
+  systemChecksLast = { date: date || null, at: Date.now(), checks: systemReadinessChecks(date, cache) };
+  return systemChecksLast.checks;
+}
+
+/* Record what the phone verified, without ever asking the driver. Only ever moves an item TO
+   confirmed on success; a failing check is left outstanding so the gate still sees it. */
+let systemRunning = false;
+async function runSystemReadiness(date) {
+  if (!sharedDataEnabled() || systemRunning) return;
+  const items = ((state.readiness && state.readiness.items) || []).filter((i) => i.system);
+  if (!items.length) return;
+  systemRunning = true;
+  try {
+    /* The server's load manifest for the route the phone holds NOW, when it is missing or about
+       another route and there is signal to ask (loadListCheck decides, with its backoff). */
+    const due = loadListCheck({ loads: state.loads, attempt: state.loadsAttempt, phone: phoneRouteNow(),
+      online: !(typeof navigator !== 'undefined' && navigator.onLine === false),
+      loading: state.loadsLoading });
+    if (due.fetch && date) {
+      try { await loadLoads(date); } catch { /* the check falls back to the driver's own tick */ }
+    }
+    const before = JSON.stringify(systemChecksLast && systemChecksLast.checks);
+    const checks = await systemChecksNow(date);
+    let changed = JSON.stringify(checks) !== before;
+    for (const item of items) {
+      const check = checks[item.key];
+      if (!check || !check.ok) continue;
+      if (item.state === 'CONFIRMED') continue;
+      /* Goes through the ordinary confirmation path: local first, queued when offline, deduped by
+         the same write key. The note records that the phone answered it, not a person. */
+      await confirmReadiness(item.key, { date, note: 'Checked by the app: ' + check.says });
+      changed = false;                 // confirmReadiness has already redrawn
+    }
+    if (changed) { const a = app(); if (a) a.renderIfIdle(); }
+  } finally { systemRunning = false; }
+}
+
+/* THE TWO LISTS, DRAWABLE WITH NO SIGNAL AT ALL (DP1, 2026-09-30).
+
+   The departure list is now the one checklist the driver answers at the start of the day, and the
+   return list is the one closeout state FINISH DAY reads. Both used to need one successful fetch
+   (or a cached copy from the night before) before the phone could draw them, which was fine while
+   a second, local-only checklist existed to fall back on. That list is gone, so a phone that has
+   never fetched the list draws these copies, records what the driver answers locally first, and
+   sends it when it has a bar, exactly as it did for a fetched list. The server stays the judge of
+   READY: this copy never sends anything the server did not already define.
+
+   Mirrors of DEPARTURE_ITEMS and RETURN_ITEMS in functions/_lib/readiness.mjs.
+   tests/backend/dp1-driver-truth.test.mjs fails if they drift. */
+export const DEPARTURE_ITEMS_LOCAL = [
+  { key: 'FUEL', label: 'Full tank of fuel', ownership: 'DRIVER_OWNED', why: 'A fuel stop mid-route costs the customer their window.' },
+  { key: 'PHONE', label: 'Phone charged, charger in the truck', ownership: 'DRIVER_OWNED', why: 'The route, the photos and the payment screens all live on it.' },
+  { key: 'WATER', label: 'Water', ownership: 'DRIVER_OWNED', why: 'Stacking is hot work.' },
+  { key: 'GLOVES_BOOTS', label: 'Work gloves and proper footwear', ownership: 'DRIVER_OWNED', why: 'Split wood and sneakers do not mix.' },
+  { key: 'WHEELBARROW', label: 'Wheelbarrow', ownership: 'DRIVER_OWNED', why: 'Most stacks are not next to the driveway.' },
+  { key: 'STRAPS', label: 'Straps', ownership: 'DRIVER_OWNED', why: 'A shifting load is the one that ends up on the road.' },
+  { key: 'BLOWER_BROOM', label: 'Blower or broom', ownership: 'DRIVER_OWNED', why: 'Leaving the driveway clean is most of the review.' },
+  { key: 'WEATHER_GEAR', label: 'Weather and dark gear if needed', ownership: 'DRIVER_OWNED', why: 'Short winter days and rain are normal here.', optional: true },
+  { key: 'HSF_SHIRT', label: 'HSF shirt', ownership: 'HSF_OWNED', why: 'The customer should know who is in their driveway.' },
+  { key: 'MOISTURE_METER', label: 'Moisture meter', ownership: 'HSF_OWNED', why: 'It answers the one question customers ask most.' },
+  { key: 'LOCATION', label: 'Location sharing on if required', ownership: 'DRIVER_OWNED', why: 'So somebody knows where the truck is.', optional: true },
+  { key: 'OFFLINE_MEDIA', label: 'Package photos and payment/review codes saved offline', ownership: 'DRIVER_OWNED', system: true, why: 'Half these driveways have no signal.' },
+  { key: 'LOAD_CHECKED', label: 'Load checked against the route', ownership: 'DRIVER_OWNED', system: true, why: 'The wrong load is a wasted trip for everyone on it.' }
+];
+export const RETURN_ITEMS_LOCAL = [
+  { key: 'HSF_SHIRT', label: 'HSF shirt returned', ownership: 'HSF_OWNED' },
+  { key: 'MOISTURE_METER', label: 'Moisture meter returned', ownership: 'HSF_OWNED' },
+  { key: 'OTHER_EQUIPMENT', label: 'Any other HSF equipment returned', ownership: 'HSF_OWNED', optional: true },
+  { key: 'EXTRA_WOOD', label: 'Extra firewood returned or accounted for', ownership: 'HSF_OWNED' },
+  { key: 'CASH_CHECKS', label: 'Cash and checks handed over', ownership: 'HSF_OWNED' },
+  { key: 'ELECTRONIC', label: 'Electronic payments confirmed — who paid and how much', ownership: 'DRIVER_OWNED' },
+  { key: 'PHOTOS', label: 'Completion photos uploaded', ownership: 'DRIVER_OWNED' },
+  { key: 'PROBLEMS', label: 'Anything that went wrong reported', ownership: 'DRIVER_OWNED' },
+  { key: 'LOCATION_OFF', label: 'Location sharing ended', ownership: 'DRIVER_OWNED', optional: true }
+];
+
+/* The server's GET shape, with nothing confirmed. `local_only` says HSF has not answered yet. */
+export function readinessSkeleton(date) {
+  const items = DEPARTURE_ITEMS_LOCAL.map((d) => ({
+    key: d.key, label: d.label, why: d.why, ownership: d.ownership,
+    optional: !!d.optional, system: !!d.system,
+    state: 'PENDING', note: null, confirmed_by: null, confirmed_at: null
+  }));
+  return {
+    delivery_date: date || null, local_only: true,
+    ready: false, items,
+    missing: items.filter((i) => !i.optional).map((i) => ({ key: i.key, label: i.label, why: i.why })),
+    problems: [], summary: '',
+    departed: false, departed_at: null,
+    return_items: RETURN_ITEMS_LOCAL.map((d) => ({
+      key: d.key, label: d.label, ownership: d.ownership, optional: !!d.optional,
+      state: 'PENDING', note: null, confirmed_at: null
+    }))
+  };
+}
+
+/* THE LIST THE SCREEN DRAWS, whatever the network did (DP1). What HSF said last, else the copy
+   from the night before, else the list itself, each with this phone's own answers laid on top. */
+function readinessOrLocal(date) {
+  if (state.readiness) return state.readiness;
+  if (!date) return null;
+  try {
+    const cached = JSON.parse(localStorage.getItem(READINESS_CACHE_KEY) || 'null');
+    if (cached && cached.date === date && cached.data) return mergeLocalReadiness(cached.data, date);
+  } catch { /* an unreadable cache is the same as no cache */ }
+  /* Asked and not answered yet: the screen says it is checking rather than drawing a blank list
+     over answers HSF may already hold. A failed ask leaves the list itself in state.readiness. */
+  if (state.readinessLoading) return null;
+  return mergeLocalReadiness(readinessSkeleton(date), date);
+}
+
+/* THE ONE DEPARTURE, AS THIS PHONE KNOWS IT (DP1). Recorded by HSF, or tapped here and still
+   going up, or tapped here and refused (the truck left; LEAVE ANYWAY keeps the time). */
+function departureFor(routeId, date) {
+  const r = state.readiness;
+  if (r && r.departed && (!r.delivery_date || !date || r.delivery_date === date)) {
+    return { recorded: true, pending: !!r.departure_pending_sync, refused: false, at: r.departed_at || null };
+  }
+  const q = (state.departureQueue || []).find((x) => x.date === date && (!routeId || x.routeId === routeId));
+  if (q) return { recorded: !q.refused, pending: true, refused: !!q.refused, at: q.clientDepartedAt || null };
+  return { recorded: false, pending: false, refused: false, at: null };
+}
+
 async function loadReadiness(date) {
   if (!sharedDataEnabled() || state.readinessLoading) return;
   state.readinessLoading = true;
@@ -877,6 +1330,9 @@ async function loadReadiness(date) {
     state.readiness = mergeLocalReadiness(res.data, date);
     state.readinessSync = 'SYNCED';
     try { localStorage.setItem(READINESS_CACHE_KEY, JSON.stringify({ date, data: res.data })); } catch {}
+    /* Deliberately after the state is in place, and deliberately not awaited into the caller's
+       critical path: a self-check that cannot run must never stop the list rendering. */
+    runSystemReadiness(date).catch(() => {});
   } else if (res.offline) {
     state.readinessSync = 'PENDING SYNC';
     /* NO SIGNAL AT THE BARN IS THE ORDINARY STATE OF THE BARN. The list of
@@ -891,7 +1347,14 @@ async function loadReadiness(date) {
         }
       } catch { /* an unreadable cache is the same as no cache */ }
     }
-  } else state.readinessSync = 'BLOCKED';
+    /* Never fetched and nothing cached: the list itself (DP1), so the one checklist can still be
+       answered with no signal. It carries `local_only`, and READY stays the server's word. */
+    if (!state.readiness) state.readiness = mergeLocalReadiness(readinessSkeleton(date), date);
+  } else {
+    state.readinessSync = 'BLOCKED';
+    /* Same list on a refusal, so a screen that asks when it has no list does not ask again at once. */
+    if (!state.readiness) state.readiness = mergeLocalReadiness(readinessSkeleton(date), date);
+  }
   const a = app();
   if (a) a.renderIfIdle();
 }
@@ -921,8 +1384,12 @@ function saveLocalReadiness(all) {
 /* Lay whatever this phone recorded over whatever the server last said, so a
    checklist ticked offline still reads as ticked after a re-render. */
 function mergeLocalReadiness(server, date) {
+  const withDeparture = (r) => {
+    const dep = r && !r.departed ? pendingDeparture(date) : null;
+    return dep ? { ...r, departed: true, departed_at: dep.clientDepartedAt, departure_pending_sync: true } : r;
+  };
   const mine = localReadiness()[date];
-  if (!mine || !server) return server;
+  if (!mine || !server) return withDeparture(server);
   const apply = (list, phase) => (list || []).map((i) => {
     const rec = mine[phase + ':' + i.key];
     return rec ? { ...i, state: rec.state, note: rec.note || i.note,
@@ -930,7 +1397,7 @@ function mergeLocalReadiness(server, date) {
   });
   const items = apply(server.items, 'DEPARTURE');
   const required = items.filter((i) => !i.optional);
-  return {
+  return withDeparture({
     ...server,
     items,
     return_items: apply(server.return_items, 'RETURN'),
@@ -938,7 +1405,7 @@ function mergeLocalReadiness(server, date) {
       .map((i) => ({ key: i.key, label: i.label, why: i.why })),
     ready: required.every((i) => i.state === 'CONFIRMED' || i.state === 'NOT_APPLICABLE') &&
       !items.some((i) => i.state === 'PROBLEM')
-  };
+  });
 }
 
 async function confirmReadiness(itemKey, opts = {}) {
@@ -995,6 +1462,25 @@ async function confirmReadiness(itemKey, opts = {}) {
   return res;
 }
 
+/* A CHECKLIST TICK STILL ON THIS PHONE (OS1 review B1). While one is, a server refusal of the
+   departure for DEPARTURE_CHECKLIST_INCOMPLETE is about the server's copy, not about the truck. */
+function hasUnsentReadiness(date) {
+  const mine = localReadiness()[date] || {};
+  return Object.keys(mine).some((k) => k.startsWith('DEPARTURE:') && mine[k] && !mine[k].sent);
+}
+
+/* THE CHECKLIST CHANGED ON THE SERVER, so a departure it refused is asked again (OS1 review B1).
+   A refusal read against a checklist that was still on the phone is not the server's answer to
+   the checklist the driver actually ticked. */
+function reopenDepartures(dates) {
+  if (!dates || !dates.size) return;
+  let changed = false;
+  for (const q of state.departureQueue || []) {
+    if (q.refused && dates.has(q.date)) { q.refused = false; changed = true; }
+  }
+  if (changed) saveDepartureQueue();
+}
+
 /* Replayed on every sync, like the delivery outbox. */
 async function flushReadiness() {
   if (!sharedDataEnabled()) return { ok: false };
@@ -1004,6 +1490,7 @@ async function flushReadiness() {
   }
   const all = localReadiness();
   let sentAny = false;
+  const landed = new Set();
   for (const date of Object.keys(all)) {
     for (const composite of Object.keys(all[date])) {
       const rec = all[date][composite];
@@ -1013,12 +1500,13 @@ async function flushReadiness() {
         item_key: itemKey, state: rec.state, note: rec.note, date, phase,
         route_id: rec.routeId, write_key: rec.writeKey
       });
-      if (res.ok) { rec.sent = true; sentAny = true; state.readiness = res.data; }
-      else if (res.offline) { saveLocalReadiness(all); return { ok: false, offline: true }; }
+      if (res.ok) { rec.sent = true; sentAny = true; landed.add(date); state.readiness = res.data; }
+      else if (res.offline) { saveLocalReadiness(all); reopenDepartures(landed); return { ok: false, offline: true }; }
       else { rec.sent = true; state.readinessSync = 'BLOCKED'; }
     }
   }
   saveLocalReadiness(all);
+  reopenDepartures(landed);
   if (sentAny) {
     state.readinessSync = 'SYNCED';
     const a = app();
@@ -1087,18 +1575,39 @@ function isPracticeMode() {
   } catch { return false; }
 }
 
-async function leaveBarn({ routeId, date }) {
-  const res = await requestDeparture({ routeId, date,
-    writeKey: 'dep_' + routeId + '_' + (date || '') });
-  if (res.ok) {
-    state.readiness = { ...(state.readiness || {}), departed: true };
-    /* THE MOMENT WORK STARTS. Nobody has to remember to turn this on, and the
-       driver is told in plain words on the home screen that it happened. */
-    startLocationSharing({ routeId, date, startedBy: 'DEPARTED' });
-    toast('Have a good one');
-  } else if (res.offline) {
-    toast('No signal — try again when you have a bar');
-  } else {
+async function leaveBarn({ routeId, date, leavingAnyway = false }) {
+  /* THE TIME OF THE TAP IS THE FACT (OS1). A departure first tapped with no signal keeps its
+     original time through every retry, including a later LEAVE ANYWAY after the server refused
+     the replay, because that is when the truck actually went. An ordinary refusal at the barn
+     (signal, checklist not done) keeps nothing: the driver is still standing there. */
+  const prior = (state.departureQueue || []).find((q) => q.routeId === routeId && q.date === date);
+  const clientDepartedAt = prior && prior.queuedOffline ? prior.clientDepartedAt : new Date().toISOString();
+  /* PL-2: on a one-load day the server records load 1 starting and leaving from this departure.
+     A LOAD_STARTED this phone still holds (a load opened at the barn with no signal) goes up after
+     the departure, so its time travels with it and the server's row is the same fact. */
+  const heldStart = (state.loadEventQueue || []).find((q) => q.routeId === routeId &&
+    Number(q.loadIndex) === 1 && q.event === 'LOAD_STARTED');
+  const entry = {
+    routeId, date, writeKey: 'dep_' + routeId + '_' + (date || ''),
+    leavingAnyway: !!leavingAnyway, clientDepartedAt,
+    clientLoadStartedAt: (prior && prior.clientLoadStartedAt) || (heldStart && heldStart.clientAt) || null,
+    queuedOffline: !!(prior && prior.queuedOffline), refused: false
+  };
+  state.departureQueue = (state.departureQueue || []).filter((q) => q !== prior).concat([entry]);
+  /* WRITTEN DOWN BEFORE ANY ATTEMPT TO SEND IT, so a cold open at the barn cannot lose it. */
+  saveDepartureQueue();
+  /* THE CHECKLIST GOES UP FIRST (OS1 review B1). Ticks made with no signal are still on this
+     phone; sending the departure ahead of them asks the server about a checklist it has not seen. */
+  if (hasUnsentReadiness(date)) await flushReadiness();
+  const res = await sendDeparture(entry);
+  if (res.offline) {
+    entry.queuedOffline = true;
+    saveDepartureQueue();
+    if (state.readiness) state.readiness = mergeLocalReadiness(state.readiness, date);
+    toast('No signal. The time you left is saved on this phone and goes up when you have a bar');
+  } else if (res.checklist_pending) {
+    toast('Your checklist is still going up. The time you left is saved and goes up right after it');
+  } else if (!res.ok) {
     const missing = (res.message || '').trim();
     toast(missing || 'Not ready to leave yet');
     loadReadiness(date);
@@ -1106,6 +1615,83 @@ async function leaveBarn({ routeId, date }) {
   const a = app();
   if (a) a.render();
   return res;
+}
+
+/* One attempt at one queued departure. Success removes it; no signal keeps it; a refusal keeps
+   it only when it had been queued offline (the truck already left), marked refused so the next
+   sync does not replay it, and the screen offers LEAVE ANYWAY with the original time. */
+async function sendDeparture(entry) {
+  const res = await requestDeparture({ routeId: entry.routeId, date: entry.date,
+    writeKey: entry.writeKey, leavingAnyway: entry.leavingAnyway,
+    clientDepartedAt: entry.clientDepartedAt, clientLoadStartedAt: entry.clientLoadStartedAt || null });
+  if (res.ok) {
+    state.departureQueue = (state.departureQueue || []).filter((q) => q !== entry &&
+      !(q.routeId === entry.routeId && q.date === entry.date));
+    saveDepartureQueue();
+    state.readiness = { ...(state.readiness || {}), departed: true,
+      departed_at: (res.data && res.data.departed_at) || entry.clientDepartedAt,
+      departure_pending_sync: false };
+    state.departureOutstanding = null;
+    if (res.data && res.data.left_with_outstanding) {
+      /* Recorded honestly, and said out loud: he left, and HSF knows what was outstanding. */
+      toast('Recorded that you left, and what was still outstanding');
+    }
+    /* THE MOMENT WORK STARTS. Nobody has to remember to turn this on, and the
+       driver is told in plain words on the home screen that it happened. */
+    startLocationSharing({ routeId: entry.routeId, date: entry.date, startedBy: 'DEPARTED' });
+    toast('Have a good one');
+    return res;
+  }
+  if (res.offline) return res;
+  /* The refusal's own words: `details` from driverPost (OS1 review B1). */
+  const refusal = res.details || res.data || {};
+  /* NOT A REFUSAL YET (OS1 review B1). The server read its copy of the checklist, and ticks this
+     phone made with no signal have not reached it. The departure stays queued, unrefused, with the
+     time of the tap, and goes up again right after the checklist does. Only a refusal of the
+     checklist the server actually holds is final. */
+  if (refusal.reason === 'DEPARTURE_CHECKLIST_INCOMPLETE' && hasUnsentReadiness(entry.date)) {
+    entry.queuedOffline = true;
+    entry.refused = false;
+    saveDepartureQueue();
+    return { ...res, checklist_pending: true };
+  }
+  /* THE OVERRIDE IS OFFERED, NEVER TAKEN (P2, 2026-09-20). The app does not decide that a
+     driver is leaving, but when he is leaving regardless, the one thing that must not happen
+     is the departure going unrecorded, because that timestamp is what his pay is worth. The
+     app asks once, in plain words, and only a deliberate second tap records it. */
+  if (entry.queuedOffline && refusal.may_leave_anyway) {
+    entry.refused = true;
+  } else {
+    state.departureQueue = (state.departureQueue || []).filter((q) => q !== entry);
+  }
+  saveDepartureQueue();
+  if (refusal.may_leave_anyway) {
+    state.departureOutstanding = {
+      routeId: entry.routeId, date: entry.date,
+      missing: (refusal.missing || []).map((m) => m.label || m.key),
+      says: (res.message || '').trim()
+    };
+  }
+  return res;
+}
+
+/* Replayed on every sync, before the load events, like every other outbox on this phone. */
+async function flushDepartures() {
+  if (!sharedDataEnabled() || !(state.departureQueue || []).length) return { ok: false };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return { ok: false, offline: true };
+  for (const entry of state.departureQueue.slice()) {
+    if (entry.refused) continue;
+    const res = await sendDeparture(entry);
+    if (res.offline) return { ok: false, offline: true };
+    if (res.checklist_pending) continue;
+    if (!res.ok) {
+      toast((res.message || '').trim() || 'The office did not take your departure. Open the checklist.');
+      loadReadiness(entry.date);
+    }
+  }
+  const a = app();
+  if (a) a.renderIfIdle();
+  return { ok: true };
 }
 
 /* ---------------------------------------------------------------------------
@@ -1121,8 +1707,13 @@ async function leaveBarn({ routeId, date }) {
 async function loadLoads(date) {
   if (!sharedDataEnabled() || state.loadsLoading) return;
   state.loadsLoading = true;
-  const res = await fetchLoads(date);
+  /* Keyed by the route the phone holds as it asks, so a route that arrives later is asked about
+     straight away while the same route is not asked again for a minute (loadListCheck). */
+  const asked = phoneRouteNow();
+  let res;
+  try { res = await fetchLoads(date); } catch { res = { ok: false, offline: true }; }
   state.loadsLoading = false;
+  state.loadsAttempt = { key: loadsKey(asked.routeId, asked.version), at: Date.now() };
   if (res.ok) { state.loads = res.data; state.loadsSync = 'SYNCED'; }
   else if (res.offline) state.loadsSync = 'PENDING SYNC';
   else state.loadsSync = 'BLOCKED';
@@ -1137,7 +1728,8 @@ function loadEventKey(routeId, loadIndex, event) {
 }
 
 async function recordLoad({ routeId, loadIndex, event, note, je = null,
-  counted = null, countStartedAt = null, countCompletedAt = null }) {
+  counted = null, countStartedAt = null, countCompletedAt = null,
+  leftBehind = null, cause = null }) {
   if (!routeId) return { ok: false, error: 'NO_ROUTE' };
   /* A truck on the road is a truck on the road, whichever button got it there. */
   if (event === 'LEFT_BARN') {
@@ -1153,8 +1745,17 @@ async function recordLoad({ routeId, loadIndex, event, note, je = null,
     (je === null || je === undefined ? '' : ':' + je) +
     (counted === null || counted === undefined ? '' : ':n' + counted);
   const already = state.loadEventQueue.some((q) => q.writeKey === writeKey);
-  if (!already) state.loadEventQueue.push({ routeId, loadIndex, event, note, je, writeKey,
-    counted, countStartedAt, countCompletedAt });
+  if (!already) {
+    /* clientAt: the phone's time of the tap (OS1, migration 0079). The server keeps it only when
+       plausible, so a LEFT_BARN flushed from the road is timed at the barn. */
+    state.loadEventQueue.push({ routeId, loadIndex, event, note, je, writeKey,
+      counted, countStartedAt, countCompletedAt, leftBehind, cause,
+      clientAt: new Date().toISOString() });
+    /* WRITTEN DOWN BEFORE ANY ATTEMPT TO SEND IT, so a refresh at a barn with no
+       signal cannot lose it. */
+    saveLoadEventQueue();
+  }
+  if (event === 'LOAD_DID_NOT_FIT') state.routeUpdate = 'WAITING_FOR_CONNECTION';
   const res = await flushLoadEvents();
   const a = app();
   if (a) a.render();
@@ -1168,11 +1769,14 @@ async function flushLoadEvents() {
     return { ok: false, offline: true };
   }
   const queued = state.loadEventQueue.slice();
+  let repairSent = false;
   for (const q of queued) {
     const res = await recordLoadEvent(q);
     if (res.ok || (res.data && res.data.already_recorded)) {
       state.loadEventQueue = state.loadEventQueue.filter((x) => x.writeKey !== q.writeKey);
+      saveLoadEventQueue();
       state.loadsSync = 'SYNCED';
+      if (q.event === 'LOAD_DID_NOT_FIT') repairSent = true;
     } else if (res.offline) {
       state.loadsSync = 'PENDING SYNC';
       return { ok: false, offline: true };
@@ -1181,8 +1785,20 @@ async function flushLoadEvents() {
          loaded the truck, so the local record stands and the timing is lost
          rather than the load being blocked. */
       state.loadEventQueue = state.loadEventQueue.filter((x) => x.writeKey !== q.writeKey);
+      saveLoadEventQueue();
       state.loadsSync = 'BLOCKED';
     }
+  }
+  /* THE REPORT HAS LANDED, so the new route is worked out on the server. Pull it
+     now rather than on the next scheduled sync — the driver is at the barn
+     deciding what to put on the truck. */
+  if (repairSent) {
+    state.routeUpdate = 'COMING';
+    /* `sync` is the module-level route check. (A first version called the
+       `maybeSync` closure that lives inside the boot block — out of scope here,
+       so it threw, and the try/catch would have hidden that the route was never
+       pulled.) */
+    setTimeout(() => { sync({ manual: false }).catch(() => null); }, 1500);
   }
   return { ok: true };
 }
@@ -1385,6 +2001,21 @@ async function flushDayClose() {
   return { ok: false, synced: false };
 }
 
+/* ONE ORDERED FLUSH AT A TIME (OS1 review B1). Readiness first, then departures, then load
+   events, each awaited, so a departure is only ever asked about after every checklist tick this
+   phone holds has been sent. A second caller while one is running shares it. */
+let barnFlush = null;
+function flushBarnOutboxes() {
+  if (barnFlush) return barnFlush;
+  barnFlush = (async () => {
+    try { await flushReadiness(); } catch { /* retried on the next sync */ }
+    try { await flushDepartures(); } catch { /* retried on the next sync */ }
+    try { await flushLoadEvents(); } catch { /* retried on the next sync */ }
+    return { ok: true };
+  })().finally(() => { barnFlush = null; });
+  return barnFlush;
+}
+
 async function sync({ manual = false } = {}) {
   if (!sharedDataEnabled()) return { ok: false, error: 'NOT_PAIRED' };
   const a = app();
@@ -1398,8 +2029,10 @@ async function sync({ manual = false } = {}) {
   /* Anything typed with no signal goes up on the next successful sync. */
   flushTruckDraft();
   flushCorrections();
-  flushLoadEvents();
-  flushReadiness();
+  /* THE BARN, IN THE ORDER IT HAPPENED (OS1 review B1): the checklist, then the departure it
+     allowed, then the load timings. Fired together, the departure reached the server before the
+     ticks made with no signal and was refused against a checklist the server had not seen. */
+  if (!(result && result.offline)) await flushBarnOutboxes();
 
   if (!result.ok) {
     state.lastResult = result;
@@ -1434,6 +2067,14 @@ async function sync({ manual = false } = {}) {
     version: (result.remote && (result.remote.version || (result.remote.route && result.remote.route.version))) || null };
   try { localStorage.setItem(LASTSYNC_KEY, new Date().toISOString()); } catch {}
 
+  /* A CORRECTION THE OPERATOR HAS NOW DECIDED (P2R, 2026-09-21).
+     The route diff compares customers, their order and their loads — not their
+     item lines — so an APPROVED correction arrives as "up to date" and would
+     otherwise never reach the stop. Any stop this phone marked as waiting whose
+     server copy is no longer waiting takes the server's decided version: the
+     corrected lines and amount if it was approved, the original if it was not. */
+  reconcileDecidedCorrections(result.remote);
+
   if (plan.action === 'UP_TO_DATE') {
     if (manual) toast('Route is up to date');
     return { ok: true, action: 'UP_TO_DATE' };
@@ -1453,8 +2094,13 @@ async function sync({ manual = false } = {}) {
   if ((plan.action === 'INSTALL' || plan.action === 'UPDATE_AVAILABLE') && !anyStopStarted(shift)) {
     const hadRoute = !!(shift.sharedRoute && shift.sharedRoute.routeId);
     apply(result.remote, plan);
+    state.routeUpdate = '';
+    /* SAME CUSTOMERS, NEW ORDER OR RELOAD (P2R): said plainly. A count of
+       "changed" stops is accurate and tells a driver at the barn nothing. */
+    const sameCustomers = !(plan.add || []).length && !(plan.remove || []).length;
     toast(hadRoute
-      ? 'ROUTE UPDATED — ' + (plan.add.length + (plan.update ? plan.update.length : 0)) + ' stop(s)'
+      ? (sameCustomers ? 'ROUTE UPDATED — we\u2019ve adjusted your remaining stops'
+                       : 'ROUTE UPDATED — ' + (plan.add.length + (plan.update ? plan.update.length : 0)) + ' stop(s)')
       : 'Route downloaded — ' + plan.add.length + ' stop(s), nothing to retype');
     return { ok: true, action: 'INSTALLED', updated: hadRoute };
   }
@@ -1929,18 +2575,82 @@ function setStoredRequest(r) {
   } catch {}
 }
 
+/* THE NAME LIST, ASKED FOR AT A PACE A PHONE WITH NO SIGNAL CAN AFFORD (DP1, 2026-09-30).
+
+   WHAT IT DID. A failed fetch left `roster` null, the failure re-rendered, and the render called
+   this again at once, because null means "not loaded". An unpaired phone with no signal asked
+   /api/driver/pair-request?names=1 about 1,355 times in four seconds (5,546 in three seconds
+   against production with the API blocked): battery, data and a burst on the server, all to be
+   told the same thing.
+
+   WHAT IT DOES NOW. One immediate attempt. After a failure the phone waits, doubling the wait
+   each time from 3 s up to a 2-minute ceiling, and a render in between asks nothing. A phone
+   that says it is offline does not ask at all. Coming back online, or foregrounding the app,
+   resets the wait and asks straight away, so pairing is as quick as it was the moment the
+   network is there. The screen keeps saying what is true: no signal, and the list loads by
+   itself when there is one. It never shows a list it does not have. */
+const ROSTER_RETRY_FIRST_MS = 3000;
+const ROSTER_RETRY_MAX_MS = 120000;
+let rosterTimer = null;
+
+function rosterBackoffMs(failures) {
+  return Math.min(ROSTER_RETRY_MAX_MS, ROSTER_RETRY_FIRST_MS * Math.pow(2, Math.max(0, failures - 1)));
+}
+
+function scheduleRosterRetry() {
+  if (rosterTimer) return;
+  const wait = Math.max(0, state.rosterRetryAt - Date.now());
+  rosterTimer = setTimeout(() => { rosterTimer = null; loadRoster(); }, wait);
+}
+
+/* The network came back, or the driver brought the app to the front: ask now, not at the end
+   of a two-minute wait. */
+function retryRosterNow() {
+  if (state.roster || sharedDataEnabled()) return;
+  state.rosterRetryAt = 0;
+  state.rosterFailures = 0;
+  if (rosterTimer) { clearTimeout(rosterTimer); rosterTimer = null; }
+  loadRoster();
+}
+
 async function loadRoster() {
   if (state.roster || state.rosterLoading) return state.roster;
+  if (Date.now() < state.rosterRetryAt) { scheduleRosterRetry(); return state.roster; }
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (offline) {
+    /* Asking is pointless and the answer is known. The online event asks. */
+    const said = state.requestError;
+    state.requestError = 'No signal — connect to wifi or data to set this phone up.';
+    if (said !== state.requestError) {
+      /* Painted after this render finishes, never inside it. */
+      Promise.resolve().then(() => { const a = app(); if (a) a.renderIfIdle(); });
+    }
+    state.rosterFailures += 1;
+    state.rosterRetryAt = Date.now() + rosterBackoffMs(state.rosterFailures);
+    scheduleRosterRetry();
+    return state.roster;
+  }
   state.rosterLoading = true;
+  let failed = false;
   try {
     const res = await timedFetch('/api/driver/pair-request?names=1', { cache: 'no-store' });
     const data = await res.json();
     state.roster = (data && data.drivers) || [];
   } catch {
     state.roster = null;
+    failed = true;
     state.requestError = 'No signal — connect to wifi or data to set this phone up.';
   }
   state.rosterLoading = false;
+  if (failed) {
+    state.rosterFailures += 1;
+    state.rosterRetryAt = Date.now() + rosterBackoffMs(state.rosterFailures);
+    scheduleRosterRetry();
+  } else {
+    state.rosterFailures = 0;
+    state.rosterRetryAt = 0;
+    if (/^No signal/.test(state.requestError || '')) state.requestError = '';
+  }
   const a = app();
   if (a) a.renderIfIdle();
   return state.roster;
@@ -2196,22 +2906,26 @@ async function requestAccess() {
     at: new Date().toISOString()
   });
   state.requestState = 'PENDING';
-  startPolling();
+  startPolling(250);
   const a = app(); if (a) a.render();
   return { ok: true };
 }
 
 let pollTimer = null;
-function startPolling() {
+/* The token is minted on the first poll after the name is chosen (pairing is automatic), so the
+   first poll after a fresh request goes almost at once instead of three seconds later (DP1). A
+   phone that says it is offline skips the round trip and waits for the next tick. */
+function startPolling(firstMs = 3000) {
   if (pollTimer) return;
   const tick = async () => {
     pollTimer = null;
     const req = storedRequest();
     if (!req || sharedDataEnabled()) return;          // paired, or nothing to wait for
-    const done = await checkRequest();
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const done = offline ? false : await checkRequest();
     if (!done) pollTimer = setTimeout(tick, 5000);
   };
-  pollTimer = setTimeout(tick, 3000);
+  pollTimer = setTimeout(tick, firstMs);
 }
 
 /* Returns true when there is nothing left to wait for. */
@@ -2395,7 +3109,10 @@ function panelHtml(routeName) {
 
     let picker;
     if (roster === null || roster === undefined) {
-      picker = '<p class="small muted">Loading the driver list\u2026</p>';
+      /* Never "loading" while nothing is being asked (DP1): with no signal the list waits for one. */
+      picker = st.requestError && /^No signal/.test(st.requestError)
+        ? '<p class="small muted">The driver list loads by itself when this phone has signal.</p>'
+        : '<p class="small muted">Loading the driver list\u2026</p>';
     } else if (!roster.length) {
       picker = '<p class="small muted">No drivers are set up yet. Call the Operator.</p>';
     } else {
@@ -2470,6 +3187,21 @@ function panelHtml(routeName) {
     }
   }
 
+  /* A TRUCK IS FULL REPORT THAT HAS NOT LEFT THIS PHONE (P2R, 2026-09-21).
+     The optimizer runs on the server, not here, so HSF does not pretend to
+     re-plan offline. What the driver needs to know is that the report is safe,
+     that the route he is holding is still the one to follow, and that it will
+     change by itself the moment there is signal. */
+  if (!st.pendingUpdate && state.routeUpdate === 'WAITING_FOR_CONNECTION') {
+    bits.push('<div class="note note--warn"><strong>ROUTE UPDATE WAITING FOR CONNECTION</strong><br>' +
+      'Your truck-full report is saved on this phone. Keep using this route — it updates as soon ' +
+      'as you have signal.</div>');
+  } else if (!st.pendingUpdate && state.routeUpdate === 'COMING') {
+    bits.push('<div class="note note--info"><strong>YOUR ROUTE IS BEING UPDATED</strong><br>' +
+      'HSF has your truck-full report and is working out the rest of your day.</div>');
+  }
+  if (st.pendingUpdate) state.routeUpdate = '';
+
   if (st.pendingUpdate) {
     /* WHAT A DRIVER NEEDS AT A SAFE BOUNDARY, AND NOTHING ELSE
        (5.0H.57, Part 37).
@@ -2491,8 +3223,13 @@ function panelHtml(routeName) {
       (p.remove || []).length ? p.remove.length + ' removed' : ''
     ].filter(Boolean).join(' · ');
 
+    /* SAME CUSTOMERS, NEW ORDER OR RELOAD (P2R): the diff lists every stop as
+       "changed", which is true and unhelpful. Said plainly instead. */
+    const onlyAdjusted = !(p.add || []).length && !(p.remove || []).length;
     bits.push('<div class="alarm"><h3>ROUTE UPDATED</h3>' +
-      (counts ? '<p>' + esc(counts) + '</p>' : '') +
+      (onlyAdjusted
+        ? '<p>We\u2019ve adjusted your remaining stops. Same customers.</p>'
+        : (counts ? '<p>' + esc(counts) + '</p>' : '')) +
       (firstNew
         ? '<p style="margin:6px 0 0"><strong>NEXT: ' +
             esc(firstNew.name || firstNew.address || 'a new customer') + '</strong></p>'
@@ -2718,7 +3455,8 @@ function afterRender(routeName) {
   /* A paired phone opening Settings reads its truck from the server. There is
      no local copy to fall back to any more — that was the whole defect. */
   if (sharedDataEnabled() && !state.revoked && routeName === 'setup' &&
-      state.truck === null && !state.truckLoading) {
+      state.truck === null && !state.truckLoading &&
+      Date.now() - (state.truckTriedAt || 0) > 30000) {
     loadTruck();
   }
 
@@ -2784,7 +3522,8 @@ const api = {
   loadTruck, saveTruck, flushTruckDraft, openTruck, closeTruck,
   openCorrection, closeCorrection, correctionSetLine, correctionAddLine,
   correctionRemoveLine, submitCorrection, flushCorrections,
-  loadReadiness, confirmReadiness, leaveBarn,
+  loadReadiness, confirmReadiness, leaveBarn, flushDepartures, flushBarnOutboxes,
+  departureQueueSize: () => (state.departureQueue || []).filter((q) => !q.refused).length,
   loadLoads, recordLoad, flushLoadEvents, flushReadiness,
   closeDay, flushDayClose, dayCloseState,
   startLocationSharing, stopLocationSharing,
@@ -2795,12 +3534,22 @@ const api = {
   flushLocation: () => location.flush(),
   loadsState: () => state.loads,
   loadsStatus: () => ({ sync: state.loadsSync, queued: state.loadEventQueue.length }),
+  routeUpdateState: () => state.routeUpdate,
   acceptQueueSize: () => state.acceptQueue.length,
   flushAcceptances,
   correctionState: () => state.correction,
   correctionStatus: () => ({ sync: state.correctionSync, error: state.correctionError,
     queued: state.correctionQueue.length }),
   readinessState: () => state.readiness,
+  /* DP1: the list the screens draw even with no fetch, and the one departure as the phone knows it. */
+  readinessOrLocal: (date) => readinessOrLocal(date),
+  departureFor: (routeId, date) => departureFor(routeId, date),
+  departureOutstanding: () => state.departureOutstanding || null,
+  /* FR1: what the phone itself verified for the system items (route packet,
+     offline media, load list), and a way to re-run it when the offline state
+     changes. The screen draws these instead of asking the driver to vouch. */
+  systemChecks: () => (systemChecksLast ? systemChecksLast.checks : null),
+  runSystemReadiness: (date) => runSystemReadiness(date).catch(() => {}),
   /* THE ONE ROUTE TRUTH EVERY SCREEN READS (5.0H.81 Stage A): what is on this
      phone (from the shift, the execution store) and what the server said last
      time it was asked. No screen keeps its own copy. */
@@ -2831,6 +3580,14 @@ const api = {
      draft's. Returns false until the profile has actually been read. */
   truckReady: () => !!state.truckReady,
   dismissPending() { state.pendingPlan = null; const a = app(); if (a) a.render(); },
+
+  /* LC1: WHETHER HE CAN WORK. Straight through to the server both ways, with no local copy kept.
+     Availability is a fact about a day HSF is planning right now, and a stale answer cached on a
+     phone is worse than no answer: it would show him a yes he has since changed, or hide an ask he
+     has not seen. Both calls return the server's own view and the screen renders that. */
+  myAvailability: (date) => fetchMyAvailability(date),
+  saveMyAvailability: (payload) => sendMyAvailability(payload),
+
   enabled: sharedDataEnabled,
   queueRef: () => queue
 };
@@ -2859,8 +3616,14 @@ if (typeof window !== 'undefined') {
   document.addEventListener('visibilitychange', maybeSync);
   window.addEventListener('online', () => {
     state.online = true;
+    /* An unpaired phone waiting for the name list asks at once (DP1). */
+    retryRosterNow();
+    state.truckTriedAt = 0;
     const a = app(); if (a) a.renderIfIdle();
     maybeSync();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && navigator.onLine !== false) retryRosterNow();
   });
   window.addEventListener('offline', () => {
     state.online = false;

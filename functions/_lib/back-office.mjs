@@ -15,6 +15,7 @@
  */
 
 import { businessToday } from './business-date.mjs';
+import { LEDGER_CUTOVER } from './review-attribution.mjs';
 
 export const WORK_SOURCES = ['APP_DERIVED', 'MANUAL_CONFIRMED', 'CORRECTION'];
 export const PAY_METHODS = ['CASH', 'CHECK', 'VENMO', 'ZELLE', 'OTHER'];
@@ -408,9 +409,52 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
   /* MONEY TRUTH (5.0H.82). Bray's work only where automation could not decide.
      The historical-delivery question is already its own card
      (HISTORICAL_CLOSEOUT_NEEDED), so it is not repeated here. */
+  /* THE FIVE QUESTIONS START TOGETHER (OCP1). None reads what another decides; asked one after
+     another they cost TODAY a D1 round trip each. The order the cards are added in — and so the
+     order Bray reads them in — is unchanged. */
+  const quiet = (p) => { p.catch(() => {}); return p; };
+  const truthP = dataMode === 'PRODUCTION' ? quiet(moneyNeeds(db, {})) : null;
+  const dupP = quiet(duplicateWork(db, { dataMode }));
+  const owedP = quiet(peopleToPay(db, { dataMode }));
+  const cashP = quiet(cashOutstanding(db, { dataMode }));
+  const recoveryP = quiet(openServiceRecovery(db, { dataMode, includeScheduled: false }));
+  /* NOBODY CAN BE PAID FOR THAT DAY, AND NOTHING SAID SO (MB1). A day the driver finished but
+     never departed from in the app has no start time, so no work record is derived, so no pay
+     is released — and the app went quiet about it. Production's 2026-09-19 is exactly this:
+     both routes closed at the barn, neither has a departure, nobody has been paid. */
+  /* A TIP BIGGER THAN THE DELIVERY IS A QUESTION, NOT A FACT (MB1). Production's 2026-09-19 has
+     a $305.00 tip recorded against a $295.00 delivery — almost certainly the whole payment typed
+     into the tip box. A tip is the driver's money and HSF will not quietly reclassify it, so it
+     asks. */
+  const oddTipP = quiet(db.prepare(
+    `SELECT s.id AS route_stop_id, o.customer_name, p.tip_cents,
+            COALESCE(s.finalized_amount_cents, o.amount_due_cents) AS due_cents, r.route_date
+       FROM payment_status p
+       JOIN route_stops s ON s.id = p.route_stop_id
+       JOIN routes r ON r.id = s.route_id
+       JOIN orders o ON o.id = s.order_id
+      WHERE COALESCE(p.tip_cents, 0) > 0
+        AND COALESCE(p.tip_cents, 0) >= COALESCE(s.finalized_amount_cents, o.amount_due_cents, 0)
+        AND COALESCE(r.data_mode, 'PRODUCTION') = ?
+      ORDER BY r.route_date DESC LIMIT 5`
+  ).bind(dataMode).all());
+  const hoursP = quiet(db.prepare(
+    `SELECT r.id AS route_id, r.route_date, r.driver_id, d.display_name AS driver_name,
+            dep.departed_at, c.recorded_late
+       FROM routes r
+       JOIN drivers d ON d.id = r.driver_id
+       JOIN route_day_close c ON c.route_id = r.id
+       LEFT JOIN route_departures dep ON dep.route_id = r.id
+       LEFT JOIN employee_work w ON w.route_id = r.id AND w.status = 'RECORDED'
+                                AND w.data_mode = ?
+      WHERE r.status = 'APPROVED' AND COALESCE(r.data_mode, 'PRODUCTION') = ?
+        AND w.id IS NULL
+      ORDER BY r.route_date ASC`
+  ).bind(dataMode, dataMode).all());
+
   if (dataMode === 'PRODUCTION') {
     try {
-      const truth = await moneyNeeds(db, {});
+      const truth = await truthP;
       const c = truth.counts;
       if (c.payments_to_verify) {
         const due = truth.payments.reduce((s, p) => s + Math.max(0, Number(p.amount_cents || 0) - Number(p.received_cents || 0)), 0);
@@ -436,14 +480,14 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
     } catch { /* money truth being unreadable must not take the back office down */ }
   }
 
-  for (const d of await duplicateWork(db, { dataMode })) {
+  for (const d of await dupP) {
     if (!d.likely_duplicate) continue;
     out.push({ severity: 'HARD', type: 'POSSIBLE_DUPLICATE_WORK',
       title: d.headline, detail: d.detail, recommended_action: d.action,
       driver_id: d.driver_id, work_date: d.work_date, record_ids: d.record_ids });
   }
 
-  const owed = await peopleToPay(db, { dataMode });
+  const owed = await owedP;
   if (owed.length) {
     const total = owed.reduce((s, r) => s + r.still_owed_cents, 0);
     out.push({ severity: 'WARN', type: 'EMPLOYEE_OWED',
@@ -457,7 +501,38 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
       owed_cents: total, people: owed.length });
   }
 
-  const cash = await cashOutstanding(db, { dataMode });
+  for (const t of (((await oddTipP) || {}).results || [])) {
+    out.push({ severity: 'WARN', type: 'TIP_LOOKS_WRONG',
+      title: money(t.tip_cents) + ' TIP ON A ' + money(t.due_cents) + ' DELIVERY?',
+      detail: 'A tip at least as large as the delivery usually means the whole payment was typed ' +
+        'into the tip box. A tip is the driver\u2019s money, so HSF will not change it on its own.',
+      recommended_action: 'Open MONEY and correct the payment if that is what happened.',
+      record_ids: [t.route_stop_id], amount_cents: t.tip_cents, work_date: t.route_date });
+  }
+
+  /* PAY HOURS NEED REVIEW — never a $0 day, and never silence. */
+  const hoursRows = ((await hoursP) || {}).results || [];
+  if (hoursRows.length) {
+    const days = [...new Set(hoursRows.map((r) => r.route_date))];
+    const who = [...new Set(hoursRows.map((r) => String(r.driver_name || '').split(/\s+/)[0]))].filter(Boolean);
+    out.push({ severity: 'WARN', type: 'PAY_HOURS_NEEDED',
+      title: hoursRows.length === 1
+        ? (who[0] || 'SOMEBODY').toUpperCase() + '’S HOURS FOR ' + days[0] + ' NEED REVIEW'
+        : hoursRows.length + ' DAYS OF PAY NEED HOURS',
+      detail: hoursRows.every((r) => !r.departed_at)
+        ? 'The day was finished in the app but no departure was recorded, so HSF has no start ' +
+          'time and cannot work out what is owed. It is not $0 — it is unknown.'
+        : 'HSF cannot work the hours out from what the app recorded. Nobody is paid from a guess.',
+      recommended_action: hoursRows.length === 1 ? 'Enter the hours ' + (who[0] || 'he') + ' worked.'
+        : 'Open PEOPLE TO PAY and enter the hours worked.',
+      days, people: who.length, items: hoursRows.length,
+      /* ONE DAY, ONE DRIVER: the card opens the hours sheet itself (DP1). */
+      work_date: days.length === 1 ? days[0] : null,
+      hours_driver_id: hoursRows.length === 1 ? hoursRows[0].driver_id : null,
+      record_ids: hoursRows.map((r) => r.route_id) });
+  }
+
+  const cash = await cashP;
   const withDriver = cash.filter((c) => c.held_by_kind === 'DRIVER');
   if (withDriver.length) {
     const total = withDriver.reduce((s, c) => s + Number(c.amount_cents || 0), 0);
@@ -466,25 +541,37 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
        "$295 IN CASH IS STILL WITH A DRIVER" on the strength of an invoice.
        When nobody has counted it, the number is what the customer owed and the
        card says so. */
+    /* THE HEADLINE IS ONLY EVER THE COUNTED MONEY (MB1). With some deliveries counted and
+       some not, `total` mixed counted cash with invoice amounts and the card announced the sum
+       as cash a driver is carrying. The figure is what was counted; the rest is said in words,
+       as deliveries nobody has a figure for. */
+    const countedTotal = withDriver.filter((c) => c.verified)
+      .reduce((s, c) => s + Number(c.amount_cents || 0), 0);
+    const uncountedExpected = withDriver.filter((c) => !c.verified)
+      .reduce((s, c) => s + Number(c.expected_cents || c.amount_cents || 0), 0);
     out.push({ severity: 'WARN', type: 'CASH_WITH_DRIVER',
       title: unverified === withDriver.length
         ? 'CASH FROM ' + withDriver.length +
           (withDriver.length === 1 ? ' DELIVERY' : ' DELIVERIES') + ' IS STILL WITH A DRIVER'
-        : money(total) + ' IN CASH IS STILL WITH A DRIVER',
-      detail: unverified
-        ? 'Expected ' + money(total) + ' from what the customers owed. Nobody has ' +
-          'recorded how much was actually handed over, so that is not the amount ' +
-          'he is carrying — it is the amount he was owed.'
-        : 'Counted and still not recorded as reaching the business.',
+        : money(countedTotal) + ' IN CASH IS STILL WITH A DRIVER',
+      detail: unverified === withDriver.length
+        ? 'Nobody recorded how much was collected, so HSF cannot say what is being carried. ' +
+          'What the customers owed came to ' + money(uncountedExpected) + '.'
+        : unverified
+          ? money(countedTotal) + ' was counted and is not recorded as reaching the business. ' +
+            unverified + (unverified === 1 ? ' more delivery has' : ' more deliveries have') +
+            ' no collected figure at all.'
+          : 'Counted and still not recorded as reaching the business.',
       recommended_action: 'Record the handoff, and the amount, when you have it.',
-      amount_cents: total, expected_only: unverified === withDriver.length,
+      amount_cents: countedTotal, expected_cents: uncountedExpected,
+      expected_only: unverified === withDriver.length,
       unverified_items: unverified, items: withDriver.length });
   }
 
   /* ONLY THE PROMISES THAT ARE NOT ALREADY A DELIVERY ON SOMEBODY'S SCREEN.
      A make-good that is on Saturday is on TODAY as that Saturday's work; a
      second card about the same job is the duplicate this pass removes. */
-  const recovery = await openServiceRecovery(db, { dataMode, includeScheduled: false });
+  const recovery = await recoveryP;
   for (const r of recovery) {
     out.push({ severity: 'WARN', type: 'SERVICE_RECOVERY_DUE',
       title: 'A CUSTOMER IS OWED A MAKE-UP DELIVERY',
@@ -493,7 +580,11 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
       recommended_action: r.blocked_reason
         ? 'Confirm what this takes up in a truck.'
         : 'Put it on a Saturday.',
-      service_recovery_id: r.id, blocks_delivery: false });
+      service_recovery_id: r.id, blocks_delivery: false,
+      /* ONE CUSTOMER, ONE CONCERN (OS1): the customer this make-good is for, so their check-in,
+         review and delivery-issue cards fold behind it instead of standing beside it. Read only
+         by customer-concern.mjs; the card's own button is unchanged. */
+      concern_order_id: r.original_order_id || null });
   }
   return out;
 }
@@ -599,7 +690,25 @@ export async function releasePayForRoute(db, routeId, { now, entered_by = 'SYSTE
   const work = await db.prepare(
     `SELECT * FROM employee_work WHERE id = ?`).bind(ready.work_id).first();
   const rate = await driverHourlyCents(db);
-  const { base_cents, owed_cents } = owedFrom({ minutes: work.minutes, hourlyCents: rate });
+  /* EARNED BONUSES REACH THE PAY PACKET (MB1).
+   *
+   * This released `bonus_cents = 0` always, and nothing anywhere joined `driver_bonuses` to the
+   * pay ledger — so a $5 a driver had earned could only reach him if somebody remembered it and
+   * typed it in. Only bonuses HSF's own ledger decided are taken automatically: a review from
+   * before the ledger cutover may already have been paid in cash at the time, and paying from
+   * "we have no record" is how somebody is paid twice. Those stay advisory and are surfaced for
+   * a person to check. The bonus rows are stamped with the compensation row they went into, so a
+   * second release cannot pick them up again. */
+  const { results: earned = [] } = await db.prepare(
+    `SELECT b.id, b.amount_cents
+       FROM driver_bonuses b
+       JOIN review_matches m ON m.id = b.review_match_id
+       JOIN review_events e ON e.id = m.review_event_id
+      WHERE b.driver_id = ? AND b.status = 'EARNED' AND b.compensation_id IS NULL
+        AND COALESCE(e.confirmed_date, e.review_date, '') >= ?`
+  ).bind(work.driver_id, LEDGER_CUTOVER).all().catch(() => ({ results: [] }));
+  const bonusCents = earned.reduce((n, b) => n + Number(b.amount_cents || 0), 0);
+  const { base_cents, owed_cents } = owedFrom({ minutes: work.minutes, hourlyCents: rate, bonusCents });
   const ts = now || new Date().toISOString();
   const id = 'cmp_' + [...crypto.getRandomValues(new Uint8Array(10))]
     .map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -607,12 +716,20 @@ export async function releasePayForRoute(db, routeId, { now, entered_by = 'SYSTE
   try {
     await db.prepare(
       `INSERT INTO employee_compensation (id, driver_id, work_id, work_date, minutes,
-         hourly_cents, base_cents, bonus_cents, adjustment_cents, owed_cents,
+         hourly_cents, base_cents, bonus_cents, bonus_reason, adjustment_cents, owed_cents,
          payment_status, source, status, data_mode, entered_by, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,0,0,?, 'OWED', 'SYSTEM_DERIVED', 'RECORDED', 'PRODUCTION',
+       VALUES (?,?,?,?,?,?,?,?,?,0,?, 'OWED', 'SYSTEM_DERIVED', 'RECORDED', 'PRODUCTION',
                ?, ?, ?)`
     ).bind(id, work.driver_id, work.id, work.work_date, work.minutes, rate,
-      base_cents, owed_cents, entered_by, ts, ts).run();
+      base_cents, bonusCents,
+      earned.length ? earned.length + ' five-star review bonus' + (earned.length === 1 ? '' : 'es') : null,
+      owed_cents, entered_by, ts, ts).run();
+    /* Stamped only after the row exists, so a failed release leaves the bonuses payable. */
+    if (earned.length) {
+      await db.batch(earned.map((b) => db.prepare(
+        `UPDATE driver_bonuses SET compensation_id = ? WHERE id = ? AND compensation_id IS NULL`
+      ).bind(id, b.id))).catch(() => null);
+    }
   } catch (e) {
     /* The unique index did its job: another sync got there first. That is a
        success, not an error. */

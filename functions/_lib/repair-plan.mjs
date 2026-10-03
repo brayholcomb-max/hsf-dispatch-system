@@ -43,6 +43,7 @@ import { buildOptInput, recommendPlan, defaultAssumptions } from './optimizer/ad
 import { judgeOrders } from './priority.mjs';
 import { commitmentInterval } from './commitments.mjs';
 import { committedPlan } from './committed-plan.mjs';
+import { loadRoutePins, pinsForOrders, planWithPins, pinsNotKept, pinNotKeptWords } from './route-pins.mjs';
 
 /* Events that mean a driver has begun this customer. Arriving is enough: the
    truck is there and the customer has seen it. */
@@ -159,16 +160,32 @@ export async function repairPlan(db, env, date, { syntheticRoad = false } = {}) 
      to drivers who said YES, so this is simply what it returns now. */
   const availableIds = new Set(planDrivers.map((d) => d.id));
 
+  /* LYLE'S PINS ON THE WORK THAT CAN STILL MOVE (IN-9). The same two-pass every fresh plan uses
+     (route-pins.mjs planWithPins): the solver is given his decisions, and a decided plan that would
+     break a hard limit or not do what he said is refused OUT LOUD — the repair then uses HSF's own
+     answer and names each pin it could not keep, never silently. Pins on done or started work are
+     kept by definition and are not handed to the solver. */
+  const pins = pinsForOrders(await loadRoutePins(db, date), futureOrders.map((o) => o.id));
   let futurePlan = null;
+  let pinResult = null;
   if (futureOrders.length) {
     const judgements = await judgeOrders(db, futureOrders, date, commitmentInterval);
     const matrix = await dayTravelMatrix(env, db, futureOrders, { syntheticRoad });
-    futurePlan = recommendPlan(buildOptInput({
+    /* THE OWNER'S CREW SURVIVES A REPAIR (SAT-CREW). A selected driver stays selected — the repair may
+       not collapse the day back to the cheapest crew — except one who already has work that is done or
+       under way: he is on the day, so the future need not be bent to give him more. */
+    const busy = new Set(fixed.map(([, w]) => String(w.driver_id)));
+    const build = (extra) => buildOptInput({
       orders: futureOrders, drivers: planDrivers, trucks,
-      availability: inputs.availability, standards: std,
+      availability: inputs.availability.map((a) => (a.owner_required && busy.has(String(a.driver_id))
+        ? { ...a, owner_required: 0 } : a)), standards: std,
       loadPoint: { id: 'barn', name: 'The barn' },
-      assumptions: defaultAssumptions(), matrix, judgements
-    }), { judgements });
+      assumptions: defaultAssumptions(), matrix, judgements,
+      ownerOutBy: (inputs.crew && inputs.crew.intent.owner_out_by) || null,
+      ...(extra || {})
+    });
+    pinResult = planWithPins({ build, recommend: (inp) => recommendPlan(inp, { judgements }), pins });
+    futurePlan = pinResult.plan;
   }
 
   /* ---- MERGE: fixed work first, then whatever the optimizer decided ---- */
@@ -244,6 +261,19 @@ export async function repairPlan(db, env, date, { syntheticRoad = false } = {}) 
      that cannot be sent is worse than none. */
   const protectedMoved = moves.filter((m) => fixedIds.has(m.order_id));
 
+  /* LYLE'S PINS, CHECKED ON THE MERGED DAY (IN-9): only the future stops are judged, by the one
+     checker. A refusal's own sentence (a promise, a load, a hard end) travels with each pin it cost. */
+  const driverName = new Map((inputs.drivers || []).map((d) => [String(d.id), d.display_name]));
+  const because = pinResult && pinResult.refused ? String(pinResult.refused.says || '').replace(/\.$/, '') || null : null;
+  const pinsMissed = pins.length
+    ? pinsNotKept({ assignments }, pins, { drivingIds: availableIds }).map((p) => ({
+        ...p, customer_name: orderName.get(p.order_id) || customerOf.get(p.order_id) || null,
+        what: pinNotKeptWords(p, { customer: orderName.get(p.order_id) || customerOf.get(p.order_id),
+          driverName: p.driver_id ? driverName.get(String(p.driver_id)) : null,
+          because: p.why === 'DRIVER_NOT_ON_DAY' ? null : because })
+      }))
+    : [];
+
   return {
     date,
     /* The plan, in the shape the approval accepts. */
@@ -260,11 +290,15 @@ export async function repairPlan(db, env, date, { syntheticRoad = false } = {}) 
       /* True when the repair is safe to offer. */
       sendable: protectedMoved.length === 0 && unplaced.length === 0,
       protected_moved: protectedMoved,
+      /* Lyle's pins this repair does not keep, each with the reason (IN-9). Empty when all are kept. */
+      pins_not_kept: pinsMissed,
       /* Times for a driver already on the road are projections from a plan that
          starts at the barn; the assignment is exact and the clock is not. */
       times_are_estimates: fixed.length > 0
     },
     available_drivers: [...availableIds],
+    /* SAT-CREW: owner-out and any selected driver the future work could not use, with the reason. */
+    owner: futurePlan ? (futurePlan.owner || null) : null,
     committed
   };
 }

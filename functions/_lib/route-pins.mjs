@@ -122,6 +122,17 @@ export function pinExtrasFrom(suggested, pins) {
     rows.sort((x, y) => (Number(x.seq_rank) || 0) - (Number(y.seq_rank) || 0));
     sequencePins.push({ driverId, orderIds: rows.map((r) => r.order_id) });
   }
+  /* ONE SET OF DECISIONS, ONE ORDER (ST1, OS1 B5.1). Pins arrive in the order Lyle happened to make
+     them (created_at), and the solver used to place them in that order — so the same five decisions
+     made in a different order could give a different plan, or a refusal. "Who delivers it" and "the
+     order of his day" are sets: they are handed over in one canonical order (driver, then delivery),
+     whatever order they were made in. FIRST pins keep their own order, because which of two
+     conflicting FIRST pins stands is decided by which came first. */
+  const byStr = (a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0);
+  driverPins.sort((x, y) => byStr(x.driverId, y.driverId) || byStr(x.orderId, y.orderId));
+  sequencePins.sort((x, y) => byStr(x.driverId, y.driverId));
+  firstPins.sort((x, y) => byStr(x.orderId, y.orderId));
+  seed.sort((x, y) => byStr(x.driverId, y.driverId));
   return { seed, firstPins, driverPins, sequencePins, conflicts, unplaced };
 }
 
@@ -293,6 +304,162 @@ export function decisionsKept(plan, extras, drivingIds) {
   return { kept: true };
 }
 
+/* ===========================================================================
+ * PINS ON A SENT DAY (IN-9, 2026-09-28).
+ *
+ * The two repair engines (rolling-dispatch.mjs, repair-plan.mjs) plan a day that is already sent,
+ * and neither used to read these pins: a PIN_CHANGED check settled "no change", REVIEW REPAIR never
+ * contained Lyle's pin, and a repair for another reason could silently drop it. What follows is the
+ * same pin model, read by the repair side: nothing here is a second idea of what a pin means.
+ *
+ * ONLY WORK A REPAIR MAY MOVE IS JUDGED. A stop that is done, started or being driven to is history
+ * or a promise already in motion; a pin on it is kept by definition (it is where it is). A pin is
+ * judged on the stops a repair is allowed to arrange ("moveable"), and among them:
+ *   DRIVER    the delivery is on that driver
+ *   SEQUENCE  Lyle's deliveries on that driver are in his relative order
+ *   FIRST     the delivery is the first moveable stop on its driver
+ * =========================================================================== */
+
+/* The rules a repair arranges by, from the same extras the planner is given. `current` is the plan
+   the day already has (for a FIRST pin with no driver named, the driver it is with now). */
+export function pinRules(pins, current) {
+  const extras = pinExtrasFrom(current || { assignments: [] }, pins || []);
+  const first = new Set(extras.firstPins.map((f) => String(f.orderId)));
+  for (const u of extras.unplaced || []) first.add(String(u.order_id));
+  const driver = new Map();
+  for (const p of extras.driverPins) driver.set(String(p.orderId), String(p.driverId));
+  const rank = new Map();
+  for (const g of extras.sequencePins) {
+    g.orderIds.forEach((o, i) => { rank.set(String(o), { driverId: String(g.driverId), rank: i }); driver.set(String(o), String(g.driverId)); });
+  }
+  return { extras, first, driver, rank, any: first.size + driver.size + rank.size > 0 };
+}
+
+/* A DRIVER'S REMAINING STOPS IN LYLE'S ORDER, moving as little as possible: Lyle's SEQUENCE deliveries
+   take the places his deliveries already hold, in his order; a FIRST delivery goes to the front.
+   Everything else keeps its place. `seq` is [{ order_id, ... }]. Pure. */
+export function arrangeByPins(seq, driverId, rules) {
+  if (!rules || !rules.any || !Array.isArray(seq) || seq.length < 2) return seq;
+  const d = String(driverId);
+  const out = seq.slice();
+  const slots = [];
+  out.forEach((st, i) => { const r = rules.rank.get(String(st.order_id)); if (r && r.driverId === d) slots.push(i); });
+  if (slots.length > 1) {
+    const members = slots.map((i) => out[i]).sort((a, b) =>
+      rules.rank.get(String(a.order_id)).rank - rules.rank.get(String(b.order_id)).rank);
+    slots.forEach((i, k) => { out[i] = members[k]; });
+  }
+  const f = out.findIndex((st) => rules.first.has(String(st.order_id)) &&
+    (!rules.driver.has(String(st.order_id)) || rules.driver.get(String(st.order_id)) === d));
+  if (f > 0) out.unshift(out.splice(f, 1)[0]);
+  return out;
+}
+
+/* MAY A DELIVERY GO AT THIS PLACE IN THIS DRIVER'S REMAINING STOPS? The insertion engine's question,
+   answered by the pins: not onto a driver other than the one Lyle chose, not in front of Lyle's FIRST
+   delivery, a FIRST delivery only at the front, and a SEQUENCE delivery only where it keeps his order.
+   Pure. */
+export function insertionKeepsPins(seq, pos, orderId, driverId, rules) {
+  if (!rules || !rules.any) return true;
+  const id = String(orderId), d = String(driverId);
+  const target = rules.driver.get(id);
+  if (target && target !== d) return false;
+  const headIsFirst = seq.length > 0 && rules.first.has(String(seq[0].order_id)) &&
+    (!rules.driver.has(String(seq[0].order_id)) || rules.driver.get(String(seq[0].order_id)) === d);
+  if (rules.first.has(id)) { if (pos !== 0) return false; }
+  else if (pos === 0 && headIsFirst) return false;
+  const mine = rules.rank.get(id);
+  if (mine) {
+    for (let i = 0; i < seq.length; i++) {
+      const r = rules.rank.get(String(seq[i].order_id));
+      if (!r || r.driverId !== d) continue;
+      if (i < pos && r.rank > mine.rank) return false;
+      if (i >= pos && r.rank < mine.rank) return false;
+    }
+  }
+  return true;
+}
+
+/* WHICH OF LYLE'S PINS A REPAIR DOES NOT KEEP, judged on the moveable stops only (see above).
+ * `plan` is { assignments: [{ driver_id, stops: [{ order_id, fixed? }] }] }; `moveable(stop)` says
+ * which stops the repair was allowed to arrange (default: not `fixed`); `drivingIds` is who is on the
+ * day, when the caller knows. Returns [{ order_id, pin, driver_id, why }], one per delivery. */
+export function pinsNotKept(plan, pins, { moveable = (st) => !(st && st.fixed), drivingIds = null } = {}) {
+  const live = (pins || []).filter((p) => p && PIN_KINDS.includes(p.kind || PIN_FIRST));
+  if (!live.length) return [];
+  const where = new Map();
+  const heads = new Map();
+  const onDriver = new Set();
+  for (const a of ((plan && plan.assignments) || [])) {
+    onDriver.add(String(a.driver_id));
+    let i = 0;
+    for (const st of (a.stops || [])) {
+      const m = moveable(st);
+      where.set(String(st.order_id), { driver_id: String(a.driver_id), i: m ? i : -1, moveable: m });
+      if (m) { if (i === 0) heads.set(String(a.driver_id), String(st.order_id)); i++; }
+    }
+  }
+  const notOnDay = (id) => (drivingIds ? !drivingIds.has(String(id)) : !onDriver.has(String(id)));
+  const out = [];
+  const seen = new Set();
+  const add = (orderId, pin, driverId, why) => {
+    const k = String(orderId);
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push({ order_id: k, pin, driver_id: driverId || null, why });
+  };
+  /* A pin on a delivery that is not moveable here is kept by definition. One that is on no route at
+     all is not kept: it is NOT_PLACED (and the repair's own "cannot place" names it too). */
+  const judged = (id) => { const w = where.get(String(id)); return !w || w.moveable; };
+  const extras = pinExtrasFrom(plan, live);
+  for (const c of extras.conflicts || []) if (judged(c.order_id)) add(c.order_id, PIN_FIRST, null, 'CONFLICT');
+  for (const p of extras.driverPins) {
+    if (!judged(p.orderId)) continue;
+    const w = where.get(String(p.orderId));
+    if (!w || w.driver_id !== String(p.driverId)) {
+      const kind = (live.find((x) => String(x.order_id) === String(p.orderId)) || {}).kind || PIN_DRIVER;
+      add(p.orderId, kind, p.driverId, notOnDay(p.driverId) ? 'DRIVER_NOT_ON_DAY' : (w ? 'OTHER_DRIVER' : 'NOT_PLACED'));
+    }
+  }
+  for (const g of extras.sequencePins) {
+    let last = -1;
+    for (const o of g.orderIds) {
+      if (!judged(o)) continue;
+      const w = where.get(String(o));
+      if (!w || w.driver_id !== String(g.driverId)) {
+        add(o, PIN_SEQUENCE, g.driverId, notOnDay(g.driverId) ? 'DRIVER_NOT_ON_DAY' : (w ? 'OTHER_DRIVER' : 'NOT_PLACED'));
+        continue;
+      }
+      if (w.i < last) { add(o, PIN_SEQUENCE, g.driverId, 'ORDER'); continue; }
+      last = w.i;
+    }
+  }
+  for (const f of extras.firstPins) {
+    if (!judged(f.orderId)) continue;
+    const w = where.get(String(f.orderId));
+    if (!w) { add(f.orderId, PIN_FIRST, null, 'NOT_PLACED'); continue; }
+    if (heads.get(w.driver_id) !== String(f.orderId)) add(f.orderId, PIN_FIRST, w.driver_id, 'NOT_FIRST');
+  }
+  for (const u of extras.unplaced || []) if (judged(u.order_id) && !where.has(String(u.order_id))) add(u.order_id, PIN_FIRST, null, 'NOT_PLACED');
+  return out;
+}
+
+/* THE SENTENCE LYLE READS on REVIEW REPAIR for a pin a repair could not keep. `because` is the
+   physical reason when the engine knows it (a promise, a hard end, wood aboard). */
+export function pinNotKeptWords(p, { customer = null, driverName = null, because = null } = {}) {
+  const who = customer || 'A delivery';
+  const what = p.pin === PIN_FIRST ? who + ' cannot go first'
+    : p.pin === PIN_SEQUENCE ? who + ' cannot go in the order you set'
+    : who + ' cannot go with ' + (driverName || 'the driver you chose');
+  const why = because
+    || (p.why === 'DRIVER_NOT_ON_DAY' ? (driverName || 'that driver') + ' is not driving this day'
+      : p.why === 'CONFLICT' ? 'two deliveries cannot both be first for one driver'
+      : p.why === 'NOT_PLACED' ? 'HSF could not place them on any route'
+      : p.why === 'NO_ROUTE' ? (driverName || 'that driver') + ' has no route out today to add them to'
+      : 'the repair could not keep it');
+  return what + ': ' + why + '. Your pin stays until you change or remove it.';
+}
+
 function notKeptWords(keep) {
   if (keep.why === 'DRIVER_NOT_ON_DAY') {
     return 'That driver is not driving this day, so the change cannot be kept.';
@@ -399,7 +566,22 @@ export function planWithPins({ build, recommend, pins, suggested: given }) {
   }
   const decidedInput = build({ seed: extras.seed, firstPins: extras.firstPins,
     driverPins: extras.driverPins, sequencePins: extras.sequencePins });
-  const pinnedPlan = recommend(decidedInput);
+  let pinnedPlan = recommend(decidedInput);
+  /* ONE RETRY BEFORE A REFUSAL (ST1, OS1 B5.4). A decided day the search could not make work is
+     solved once more from a different starting point before Lyle is told his decision cannot be
+     kept. At most one extra solve, and only on the way to a refusal. */
+  {
+    const firstTry = pinIsSafe(suggested, pinnedPlan);
+    const kept = decisionsKept(pinnedPlan, extras, decidedInput && Array.isArray(decidedInput.drivers)
+      ? new Set(decidedInput.drivers.map((d) => d.driverId)) : null);
+    if ((!firstTry.safe || !kept.kept) && decidedInput && decidedInput.assumptions) {
+      const again = recommend({ ...decidedInput, assumptions: { ...decidedInput.assumptions,
+        optimizerSeed: (Number(decidedInput.assumptions.optimizerSeed) || 0) + 104729 } });
+      const againSafe = pinIsSafe(suggested, again);
+      const againKept = decisionsKept(again, extras, new Set(decidedInput.drivers.map((d) => d.driverId)));
+      if (againSafe.safe && againKept.kept) pinnedPlan = again;
+    }
+  }
   const drivingIds = decidedInput && Array.isArray(decidedInput.drivers)
     ? new Set(decidedInput.drivers.map((d) => d.driverId)) : null;
   const decided = [...new Set([

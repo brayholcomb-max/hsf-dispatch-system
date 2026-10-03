@@ -8,7 +8,7 @@
    The plan comes from the EXISTING hsf-dispatch Revision 3 optimizer (vendored,
    see docs/LOGISTICS_INTEGRATION_V1.md) — no second optimizer was written. */
 
-import { capacityOf, evidenceOf, trucksByDriver, readiness } from '../../_lib/trucks.mjs';
+import { capacityOf, evidenceOf, trucksByDriver, readiness, planningCapacityOf } from '../../_lib/trucks.mjs';
 import { handler, ok, badRequest, fail, readJson, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { categorizeOrders } from '../../_lib/eligibility.mjs';
@@ -25,6 +25,7 @@ import { routeView } from '../../_lib/route-view.mjs';
 import { committedPlan, uncommittedOrders, repairSignals } from '../../_lib/committed-plan.mjs';
 import { repairPlan } from '../../_lib/repair-plan.mjs';
 import { rollingRepair } from '../../_lib/rolling-dispatch.mjs';
+import { respectBarnWood, barnWoodConstraints } from '../../_lib/route-repair-auto.mjs';
 import { reloadChoicesFor, planningShape } from '../../_lib/reload-points.mjs';
 import { loadInputs, dayTravelMatrix } from '../../_lib/day-inputs.mjs';
 import { computeTravelMatrix } from '../../_lib/geo-adapter.mjs';
@@ -34,7 +35,9 @@ import { computeInputHash, preflight, buildCommit, assignmentsFingerprint, eligi
 import { issuePlanArtifact, verifyPlanSubmission, consumeArtifactStatement,
          casStatement, currentRevision, currentDateRevision, retentionStatements, PLAN_REFUSALS }
   from '../../_lib/plan-authority.mjs';
-import { loadRoutePins, pinsForOrders, planWithPins } from '../../_lib/route-pins.mjs';
+import { loadRoutePins, pinsForOrders, planWithPins, pinsNotKept, pinNotKeptWords } from '../../_lib/route-pins.mjs';
+import { measureUnmeasured } from '../../_lib/distance-on-arrival.mjs';
+import { crewReport } from '../../_lib/crew-intent.mjs';
 
 
 /* WHAT THE PLAN DID NOT KNOW.
@@ -118,8 +121,16 @@ function missingInputs({ orders, planDrivers, trucks, availAll, drivers, truckCh
   /* 5.0H.12: read the evidence field, and separate "estimated" from
      "no usable evidence at all" — they need different sentences and different
      repair actions. */
-  const noEvidence = trucks.filter((t) => capacityOf(t) === null);
-  const guessedTrucks = trucks.filter((t) => evidenceOf(t) === 'ESTIMATED' && capacityOf(t) !== null);
+  /* Approval's question (Stage K0 port, OS1), so the missing-inputs list names every truck the
+     planner will not use, including an UNKNOWN one that only carries a model or a single load. */
+  /* THE TRUCKS OF THE DRIVERS ON THIS DAY (operator-p0-operability-1). `trucks` is every active driver's
+     day truck; this named the UNKNOWN trucks of drivers who never said YES as what the plan did not
+     know, and said nothing about a committed driver with no truck row. The crew report now names the
+     committed driver; this list keeps to the trucks the day could actually use. */
+  const onDay = new Set(planDrivers.map((d) => String(d.id)));
+  const dayTrucks = trucks.filter((t) => onDay.has(String(t.driver_id)));
+  const noEvidence = dayTrucks.filter((t) => planningCapacityOf(t) === null);
+  const guessedTrucks = dayTrucks.filter((t) => evidenceOf(t) === 'ESTIMATED' && capacityOf(t) !== null);
   if (noEvidence.length) {
     items.push({
       kind: 'UNKNOWN_TRUCK_CAPACITY',
@@ -318,6 +329,14 @@ async function dayApprovedState(db, date) {
    identity, which Routes resolves inside the routing request — so HSF never
    enables or pays for a second Google API. */
 
+/* SAT-CREW: the owner's crew beside a sent day or a repair, so the one control reads the same there. */
+async function sentDayCrew(db, date, planLike) {
+  try {
+    const inputs = await loadInputs(db, date);
+    return crewReport({ inputs, plan: planLike, allDrivers: inputs.drivers });
+  } catch (e) { return { error: String((e && e.message) || e) }; }
+}
+
 export const onRequestGet = handler(async (context) => {
   const { denied, actor } = await requireOperator(context); if (denied) return denied;
   const db = requireDb(context.env);
@@ -330,6 +349,23 @@ export const onRequestGet = handler(async (context) => {
      verification refuses at ten minutes), consumed more than a week (the
      durable evidence is plan_commits). One batch, three bounded deletes. */
   await db.batch(retentionStatements(db));
+
+  /* THE LAST COMMIT IS READ FIRST (RI1-DECISION, 2026-09-25).
+
+     This response is several reads, not one snapshot, and `last_commit` used to be the LAST of
+     them — after the plan, and on a committed day after automaticChange(), which works out a whole
+     repair and takes seconds on a slow machine. A commit landing in that window produced an answer
+     that said "version 3" while carrying version 2's routes: the release gate caught it as the
+     withdrawn driver still on a day whose new version had already dropped them. The next read was
+     right, so nobody on a phone would have been hurt — but "did my approval land" is exactly the
+     question this field answers, and it must never be ahead of the plan beside it.
+
+     Read here, before anything about the plan, the commit can only be as new as the plan or older.
+     A reader waiting for a new version therefore always gets that version's plan with it. */
+  const lastCommitRow = await db.prepare(
+    `SELECT idempotency_key, status, plan_id, input_hash, created_at, created_by, result_json
+       FROM plan_commits WHERE delivery_date = ? AND status = 'COMMITTED'
+      ORDER BY created_at DESC LIMIT 1`).bind(date).first().catch(() => null);
 
   /* ?source=MANUAL — approve the day AS ARRANGED, through the same service.
 
@@ -548,15 +584,104 @@ export const onRequestGet = handler(async (context) => {
          started. */
       let repaired = await rollingRepair(db, context.env, date).catch(() => null);
       let repairKind = 'ROLLING';
+      /* ROLLING FIXES ORDERS. IT DOES NOT FIX DRIVERS (S12, 2026-09-18).
+       *
+       * ROLLING's whole job is inserting a new or changed ORDER into a day that is already
+       * happening, anchored to where trucks actually are. It has nothing to offer when what
+       * changed is a DRIVER: a confirmed driver's own hours tightened after the day was sent, so
+       * his sent route's last stop now runs past his (possibly hard) end — no order moved, so
+       * ROLLING correctly finds nothing to insert and hands back the day exactly as sent, which
+       * `repairSignals` (below) now also checks independently and would call needing a repair.
+       * A day that ROLLING would offer as its own answer while a real signal says otherwise is
+       * not what a person should be sent to send. `repairPlan` re-solves the whole future
+       * honestly, which is always safe here because nothing has actually started. */
       if (!repaired || !repaired.assignments.length) {
         repaired = await repairPlan(db, context.env, date).catch(() => null);
         repairKind = 'BARN_START';
+      } else {
+        const startedCount = (repaired.summary.started_count || 0) + (repaired.summary.en_route_count || 0) +
+          (repaired.summary.done_count || 0);
+        if (!startedCount) {
+          const committedForSignal = await committedPlan(db, date).catch(() => null);
+          const signals = committedForSignal ? await repairSignals(db, date, committedForSignal) : { needed: false };
+          /* ST1: every driver-side truth ROLLING cannot see — hours, a pin, the truck — goes to the whole-day repair. */
+          /* Once a load has left the barn, a barn-start re-solve would forget the wood aboard
+             (a truck switch with the wood TRANSFERRED is exactly that day), so only the S12 hard
+             end still re-solves then; the other driver-side reasons keep ROLLING's answer. */
+          const woodAboard = (repaired.inventory || []).some((i) => Number(i.load_index) > 0);
+          const DRIVER_SIDE = woodAboard ? ['DRIVER_HARD_END_EXCEEDED']
+            : ['DRIVER_HARD_END_EXCEEDED', 'DRIVER_START_LATER', 'PIN_NOT_KEPT',
+               'TRUCK_NOT_PLANNABLE', 'TRUCK_CHANGED', 'TRUCK_CANNOT_CARRY'];
+          /* SAT-CREW: ROLLING inserts orders; it never adds a driver. When the owner selected a driver the
+             sent routes leave home, or left out one who still has work, only the whole-day repair can
+             answer — and it plans the owner's crew (loadInputs applies it). */
+          let crewWants = false;
+          if (!woodAboard) {
+            const ci = await loadInputs(db, date).then((x) => x.crew).catch(() => null);
+            const onRoutes = new Set(((committedForSignal && committedForSignal.assignments) || [])
+              .filter((a) => (a.stops || []).length).map((a) => String(a.driver_id)));
+            const sentAt = (lastCommitRow && lastCommitRow.created_at) || '';
+            /* A selected driver the solver cannot see (no plannable truck) is not a reason to re-solve
+               the whole day on every look (operator-p0-operability-1): only a usable selected driver
+               left off the sent routes is. */
+            crewWants = !!(ci && ((ci.usable_selected || ci.selected || []).some((id) => !onRoutes.has(String(id))) ||
+              (ci.excluded || []).some((id) => onRoutes.has(String(id))) ||
+              (ci.intent.owner_out_by && ci.updated_at && ci.updated_at > sentAt)));
+          }
+          if (crewWants || (signals.needed && signals.reasons.some((r) => DRIVER_SIDE.includes(r.kind)))) {
+            repaired = await repairPlan(db, context.env, date).catch(() => null) || repaired;
+            repairKind = repaired ? 'BARN_START' : repairKind;
+          }
+        }
       }
       if (repaired && repaired.assignments.length) {
+        /* WOOD STILL AT THE BARN GOES AFTER WOOD ON THE TRUCK (P2R). Applied here,
+           where every repair is built, so what Lyle approves and what applies on
+           its own are the same plan. See respectBarnWood. */
+        const woodRules = await barnWoodConstraints(db, date).catch(() => []);
+        repaired.assignments = respectBarnWood(repaired.assignments, woodRules);
+        /* LYLE'S PINS, ON EXACTLY WHAT WILL BE REVIEWED AND SENT (IN-9). Each engine keeps and reports
+           them; wood still at the barn is ordered after wood aboard just above, which can move a pinned
+           stop, so the final assignments are checked again by the same checker. Anything not kept is
+           named in the summary, and the automatic path turns it into PIN_NOT_KEPT for Lyle. */
+        {
+          const onDay = new Set(repaired.assignments.flatMap((a) => (a.stops || []).map((st) => String(st.order_id))));
+          for (const u of (repaired.summary.unplaced || repaired.summary.refused || [])) onDay.add(String(u.order_id));
+          const livePins = pinsForOrders(await loadRoutePins(db, date), [...onDay]);
+          const reported = new Map(((repaired.summary.pins_not_kept) || []).map((p) => [String(p.order_id), p]));
+          const drivingIds = repaired.available_drivers ? new Set(repaired.available_drivers.map(String)) : null;
+          const names = new Map();
+          for (const a of repaired.assignments) for (const st of a.stops || []) names.set(String(st.order_id), st.customer_name || null);
+          repaired.summary.pins_not_kept = livePins.length
+            ? pinsNotKept({ assignments: repaired.assignments }, livePins, { drivingIds }).map((p) =>
+                reported.get(String(p.order_id)) || { ...p, customer_name: names.get(String(p.order_id)) || null,
+                  what: pinNotKeptWords(p, { customer: names.get(String(p.order_id)),
+                    because: woodRules.length ? 'wood still at the barn has to come after the wood already on the truck' : null }) })
+            : [];
+        }
         const eligible = await eligibleOrderIds(db, date);
+        /* THE TIMES TRAVEL WITH THE REPAIR (owner cycle defect 1). Approval freezes the planned
+           arrival and departure from this artifact, never from the request, and this artifact carried
+           order ids only, so sending a REVIEW REPAIR (or an automatic one) erased every approved
+           arrival on the day. The repair engines computed times: the barn-start repair from the
+           optimizer, the rolling repair by walking its final order. Work already fixed keeps the time
+           it was sent with. A time the engine did not compute stays unknown; it is never made up. */
+        const sentTimes = new Map();
+        for (const a of ((repaired.committed && repaired.committed.assignments) || [])) {
+          for (const st of a.stops || []) {
+            sentTimes.set(String(st.order_id), { arrive: st.planned_arrival_min, depart: st.planned_departure_min });
+          }
+        }
+        const minute = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Math.round(Number(v)));
         const canonical = repaired.assignments.map((a) => ({
           driver_id: a.driver_id,
-          stops: a.stops.map((st) => ({ order_id: st.order_id }))
+          starts_at_barn: a.starts_at_barn || null,
+          stops: a.stops.map((st) => {
+            const sent = st.fixed ? (sentTimes.get(String(st.order_id)) || {}) : {};
+            return { order_id: st.order_id,
+              planned_arrival_min: minute(st.planned_arrival_min) ?? minute(sent.arrive),
+              planned_departure_min: minute(st.planned_departure_min) ?? minute(sent.depart) };
+          })
         }));
         const repairHash = await computeInputHash(db, date);
         const planId = 'repair_' + date + '_' + repairHash.slice(0, 16);
@@ -606,6 +731,7 @@ export const onRequestGet = handler(async (context) => {
           /* Automatic rather than asked for, so the screen can say so instead
              of offering a button that computes what is already computed. */
           repair_was_automatic: !wantsReplan,
+          crew: await sentDayCrew(db, date, { assignments: repaired.assignments, owner: repaired.owner || null }),
           missing_inputs: await committedMissingInputs(db, date),
           top_drivers: []
         });
@@ -651,6 +777,7 @@ export const onRequestGet = handler(async (context) => {
              becomes a surprise on Saturday morning. Read from the same helper,
              so the two screens cannot describe the day differently. */
           missing_inputs: await committedMissingInputs(db, date),
+          crew: await sentDayCrew(db, date, { assignments: sent.assignments || [] }),
           top_drivers: [],
           /* THE CHANGE, ALREADY WORKED OUT (5.0H.57, Part 30).
            *
@@ -664,10 +791,7 @@ export const onRequestGet = handler(async (context) => {
            * answer to "and what should we do about it", which is a different
            * question and gets a different field. */
           ...(await automaticChange(db, context.env, date)),
-          last_commit: await db.prepare(
-            `SELECT idempotency_key, status, plan_id, input_hash, created_at, created_by, result_json
-               FROM plan_commits WHERE delivery_date = ? AND status = 'COMMITTED'
-              ORDER BY created_at DESC LIMIT 1`).bind(date).first().then((r) => {
+          last_commit: await Promise.resolve(lastCommitRow).then((r) => {
                 if (!r) return null;
                 let res = null;
                 try { res = r.result_json ? JSON.parse(r.result_json) : null; } catch { res = null; }
@@ -683,8 +807,9 @@ export const onRequestGet = handler(async (context) => {
     }
   }
 
+  const inputsAll = await loadInputs(db, date);
   const { std, orders, drivers, planDrivers, availability, availAll, trucks,
-          truckChoicesNeeded } = await loadInputs(db, date);
+          truckChoicesNeeded } = inputsAll;
 
   const dayJE = orders.reduce((n, o) =>
     n + (o.items_je != null ? o.items_je : juniorEquivalent(o.package, std, o.custom_pieces)), 0);
@@ -811,11 +936,17 @@ export const onRequestGet = handler(async (context) => {
      _lib/route-pins.mjs. Only pins for orders actually on this day count. */
   const routePins = pinsForOrders(await loadRoutePins(db, date), orders.map((o) => o.id));
 
-  const buildFor = (objective, extra) => buildOptInput({
-    orders, drivers: planDrivers, trucks, availability, standards: std,
+  /* THE OWNER'S CREW AND BARN DEADLINE (SAT-CREW). loadInputs() already applied the crew (selected
+     drivers marked, excluded ones gone); OWNER OUT BY is priced here. `crewOverride` builds the same day
+     with a different crew, only to compare against it — never to send. */
+  const crewIntent = (inputsAll.crew && inputsAll.crew.intent) || null;
+  const buildFor = (objective, extra, crewOverride = null) => buildOptInput({
+    orders, drivers: planDrivers, trucks,
+    availability: crewOverride ? crewOverride.availability : availability, standards: std,
     loadPoint: { id: 'barn', name: 'The barn' }, assumptions: defaultAssumptions(),
     matrix, judgements, objective,
     reloadPoints: reloadShape.points, reloadPins: reloadShape.pins,
+    ownerOutBy: crewOverride ? crewOverride.ownerOutBy : ((crewIntent && crewIntent.owner_out_by) || null),
     ...(extra || {})
   });
 
@@ -865,6 +996,38 @@ export const onRequestGet = handler(async (context) => {
   /* Stated so a screen or a test can tell which question was being answered,
      without having to infer it from whether anybody was left out. */
   plan.objective_mode = objectiveUsed;
+
+  /* MINIMUM NEEDED AGAINST OWNER SELECTED (SAT-CREW). When the owner chose a crew or a barn deadline,
+     the cheapest plan from the same drivers (today's behaviour: nobody selected, no deadline priced) is
+     solved beside it, only so the screen can say what his choice buys and costs. When the deadline is
+     missed and some committed driver is still home, "all committed" is tried too, so he can compare. */
+  let crew = null;
+  try {
+    const plain = (rows) => rows.map((a) => { const { owner_required, ...rest } = a; return rest; });
+    const solveWith = (over) => planWithPins({
+      build: (extra) => buildFor(objectiveUsed, extra, over),
+      recommend: (inp) => recommendPlan(inp, { judgements }),
+      pins: routePins
+    }).plan;
+    const intentSet = !!(crewIntent && (crewIntent.mode !== 'DEFAULT' || crewIntent.include.length ||
+      crewIntent.exclude.length || crewIntent.owner_out_by));
+    const minimum = intentSet ? solveWith({ availability: plain(availability), ownerOutBy: null }) : null;
+    crew = crewReport({ inputs: inputsAll, plan, minimum, allDrivers: drivers });
+    if (crewIntent && crewIntent.owner_out_by && crew.owner_out.met === false) {
+      const home = (inputsAll.crew.committed || []).filter((id) => !(plan.assignments || []).some((a) => a.driver_id === id && (a.stops || []).length));
+      if (home.length && crewIntent.mode !== 'USE_ALL') {
+        const all = solveWith({ availability: availability.map((a) => ({ ...a, owner_required: 1 })), ownerOutBy: crewIntent.owner_out_by });
+        const late = ((all.owner || {}).late_loads || []).length;
+        const extra = (all.objective && plan.objective && Number.isFinite(all.objective.labor_cents) && Number.isFinite(plan.objective.labor_cents))
+          ? all.objective.labor_cents - plan.objective.labor_cents : null;
+        crew.alternative = { mode: 'USE_ALL', owner_out_at: (all.owner || {}).out_at || null, meets_owner_out: late === 0,
+          keeps_every_promise: !!(all.objective && all.objective.feasible), extra_cents: extra,
+          says: 'USE ALL COMMITTED: out of the barn about ' + ((all.owner || {}).out_at || '?') +
+            (late === 0 ? ' (meets ' + crew.owner_out.by_at + ')' : ' (still after ' + crew.owner_out.by_at + ')') +
+            (extra !== null ? ', ' + (extra >= 0 ? '+' : '−') + '$' + (Math.abs(extra) / 100).toFixed(2) + ' driver pay' : '') + '.' };
+      }
+    }
+  } catch (e) { crew = { error: String((e && e.message) || e) }; }
 
   /* WHAT HSF SUGGESTED, WHAT LYLE DECIDED, AND WHAT THE DIFFERENCE COSTS
      (5.0H.79F). Carried on the plan so the screen can show both orders side by
@@ -972,11 +1135,7 @@ export const onRequestGet = handler(async (context) => {
        are evidence — but a client reconciling a lost response is asking "did my
        approval land", and handing it a rejection row answers a different
        question. */
-    last_commit: await db.prepare(
-      `SELECT idempotency_key, status, plan_id, input_hash, created_at, created_by, result_json
-         FROM plan_commits WHERE delivery_date = ? AND status = 'COMMITTED'
-        ORDER BY created_at DESC LIMIT 1`
-    ).bind(date).first().then(function (r) {
+    last_commit: await Promise.resolve(lastCommitRow).then(function (r) {
       if (!r) return null;
       var res = null;
       try { res = r.result_json ? JSON.parse(r.result_json) : null; } catch (e) { res = null; }
@@ -994,6 +1153,8 @@ export const onRequestGet = handler(async (context) => {
     plan,
     /* Shown above the approve button, not buried. */
     missing_inputs: missingInputs({ orders, planDrivers, trucks, availAll, drivers, truckChoicesNeeded }),
+    /* SAT-CREW: MINIMUM NEEDED, OWNER SELECTED, the projected OWNER OUT time and why. */
+    crew,
     top_drivers: rankDrivers(evidence, { planDeltas, dayJuniorEquivalents: dayJE }),
     coverage: {
       accepted: availability.length,
@@ -1255,6 +1416,12 @@ export const onRequestPost = handler(async (context) => {
       { routes_changed: 0, omitted_order_ids: omitted, unexpected_order_ids: extra,
         omitted_customers: names.map((n) => n.customer_name) });
   }
+
+  /* NEVER MEASURED IS NOT LOCAL (OS1). Any order of the day whose drive nobody measured is
+     measured now, so the preflight below judges a real answer: a long drive with the map on
+     blocks on its price, and the map being off gives UNCHECKED, which never blocks a Saturday.
+     Swallowed: a slow map must not turn an approval into a failure. */
+  await measureUnmeasured(context.env, db, date, { request: context.request });
 
   /* ---- 3. IS THE FINAL STATE ACCEPTABLE? Decided before any write. ---- */
   const pre = await preflight(db, { date, assignments: authoritativeAssignments, manual });

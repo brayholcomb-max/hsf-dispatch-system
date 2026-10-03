@@ -37,7 +37,10 @@ function uuid() {
    That defeated the point of the terminal refusal added in Part 1: the server
    was saying "stop, and here is why", and the phone was not listening. */
 const FATAL_CODES = new Set([
-  'NOT_YOURS', 'BAD_EVENT_TYPE', 'MISSING_EVENT_ID', 'STOP_CANCELED'
+  'NOT_YOURS', 'BAD_EVENT_TYPE', 'MISSING_EVENT_ID', 'STOP_CANCELED',
+  /* P2R: a stop a re-plan moved off this driver's route. No amount of signal
+     puts it back; the updated route is where the driver goes next. */
+  'STOP_REMOVED'
 ]);
 
 export function createEventQueue(opts = {}) {

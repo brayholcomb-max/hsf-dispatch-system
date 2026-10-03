@@ -16,11 +16,19 @@ import { requireOperator } from '../../../_lib/guard.mjs';
 import { newId, nowIso, audit, dollarStringFromCents, centsFromDollarString, auditStatement } from '../../../_lib/db.mjs';
 import { getActiveStandards, getStandardsByRev, priceStop } from '../../../_lib/standards.mjs';
 import { normalizeItems, writeItemStatements, amountStatement, priceItems,
-         readItems, canonicalPricing, itemsFingerprint, itemsSummary } from '../../../_lib/order-items.mjs';
+         readItems, canonicalPricing, itemsFingerprint, itemsSummary, isFillMySpace } from '../../../_lib/order-items.mjs';
 import { juniorEquivalent } from '../../../_lib/optimizer/adapter.mjs';
 import { validateDeliveryWindow } from '../../../_lib/delivery-window.mjs';
 import { quoteOrder, raiseDistanceObligations } from '../distance.js';
+import { distanceSummary } from '../../../_lib/distance-on-arrival.mjs';
+import { deliveredBy, deliveredByWords } from '../../../_lib/delivered-by.mjs';
+import { reviewRequestFor } from '../../../_lib/review-request.mjs';
+import { reviewConsentFor } from '../../../_lib/review-consent.mjs';
+import { followUpFor } from '../../../_lib/customer-follow-up.mjs';
+import { businessToday } from '../../../_lib/business-date.mjs';
 
+import { repairInBackground } from '../../../_lib/route-repair-auto.mjs';
+import { refreshStaffingInBackground } from '../../../_lib/staffing-refresh.mjs';
 const EDITABLE = [
   'customer_name', 'title', 'phone', 'email', 'address', 'package', 'service',
   'custom_pieces', 'expected_home', 'review_status', 'review_on_file',
@@ -30,7 +38,10 @@ const EDITABLE = [
   /* 5.0G: the owner saying "Bowman should take Wayne" is worth recording. It is
      a preference, never an assignment — approving a route is still a separate
      deliberate act. */
-  'preferred_driver_id', 'preferred_driver_note'
+  'preferred_driver_id', 'preferred_driver_note',
+  /* FILL MY SPACE (0082): the CUSTOM line's count is a planning estimate and the target is the
+     customer's space. `{ fill_mode: 'FILL_SPACE' }` marks an existing order; `null` clears it. */
+  'fill_mode'
 ];
 
 /* CANONICAL (finding B): a mixed order priced from its LINES, never from the
@@ -43,7 +54,7 @@ async function priceView(db, order) {
 }
 
 export const onRequestGet = handler(async (context) => {
-  const { denied, db } = await requireOperator(context);
+  const { denied, db, actor } = await requireOperator(context);
   if (denied) return denied;
   const order = await db.prepare(`SELECT * FROM orders WHERE id = ?`).bind(context.params.orderId).first();
   if (!order) return notFound('No such order');
@@ -63,9 +74,91 @@ export const onRequestGet = handler(async (context) => {
   ).bind(order.id).first();
 
   const pricingView = await priceView(db, order);
-  return ok({ order, pricing: pricingView,
-    items: pricingView.items, items_summary: pricingView.items_summary,
-    sources, changes, assignment: stop || null });
+  /* AN ORDER WITH NO LINES STILL SAYS WHAT IT IS (custom-order hotfix, 2026-09-16).
+     A website custom order whose stick count intake could not read was stored with no item
+     lines and package CUSTOM. The order sheet builds its editor from `items`, so it opened with
+     an empty "Choose a package" line: the Operator could type the sticks and SAVE would refuse
+     before anything was sent, because the line had no package. The order's own package is shown
+     as its one line instead — CUSTOM selected, the piece count empty and asked for beside it. */
+  const LEGACY = ['FRESHMAN', 'SOPHOMORE', 'JUNIOR', 'SENIOR', 'CUSTOM'];
+  const legacyPkg = String(order.package || '').toUpperCase();
+  const sheetItems = pricingView.items && pricingView.items.length ? pricingView.items
+    : (LEGACY.includes(legacyPkg)
+      ? [{ package: legacyPkg, quantity: 1,
+           custom_pieces: legacyPkg === 'CUSTOM' && Number(order.custom_pieces) > 0 ? Number(order.custom_pieces) : null }]
+      : []);
+  /* WHO DELIVERED IT (P5A, 2026-09-20). The owner opened old orders and could not tell. He was
+     right: this response carried the stop, the route id, the route date and the route version,
+     and never joined `drivers` at all. The answer was in the database and on no screen.
+     `deliveredBy` reads the immutable chain and says which of three things it knows — see
+     _lib/delivered-by.mjs; nothing is guessed and no new column was needed. */
+  const attribution = await deliveredBy(db, order.id).catch(() => null);
+
+  /* IS THE DELIVERY ACTUALLY RECORDED? (Revenue Truth 2). COMPLETED on the status field is only
+     a word; the sale exists when a completed stop, a hand-recorded delivery or money says so. */
+  const rec = await db.prepare(
+    `SELECT (SELECT COUNT(*) FROM past_deliveries WHERE order_id = ?1) AS past_delivery,
+            (SELECT COUNT(*) FROM route_stops WHERE order_id = ?1 AND status = 'COMPLETE') AS completed_stop,
+            (SELECT COUNT(*) FROM revenue_entries WHERE status != 'VOID' AND (order_id = ?1
+               OR (covers_order_ids_json IS NOT NULL AND instr(covers_order_ids_json, '"' || ?1 || '"') > 0))) AS revenue`
+  ).bind(order.id).first().catch(() => null);
+  const deliveryRecord = rec ? {
+    recorded: Number(rec.past_delivery) + Number(rec.completed_stop) + Number(rec.revenue) > 0,
+    past_delivery: Number(rec.past_delivery) > 0, completed_stop: Number(rec.completed_stop) > 0,
+    revenue: Number(rec.revenue) > 0
+  } : null;
+
+  /* THREE TRUTHS, NEVER ONE NUMBER (FILL MY SPACE, 0082). The CUSTOM line's count is the
+     PLANNING ESTIMATE; the ACTUAL count is what a driver recorded at the door; the FINAL price is
+     what that count made the stop. Each is TBD until it exists — the estimate is never shown as
+     the quantity or the price. */
+  let fillTruth = null;
+  const customLine = sheetItems.find((i) => String(i.package || '').toUpperCase() === 'CUSTOM');
+  if (customLine) {
+    const counted = await db.prepare(
+      `SELECT e.event_payload_json AS p, s.id AS stop_id, s.status, s.finalized_amount_cents, s.finalized_basis
+         FROM completion_events e JOIN route_stops s ON s.id = e.route_stop_id
+        WHERE s.order_id = ? AND e.event_type IN ('DELIVERED', 'COMPLETE', 'CORRECTION')
+          AND json_extract(e.event_payload_json, '$.custom_pieces') IS NOT NULL
+        ORDER BY e.server_received_at DESC LIMIT 1`
+    ).bind(order.id).first().catch(() => null);
+    let payload = {};
+    try { payload = counted && counted.p ? JSON.parse(counted.p) : {}; } catch { payload = {}; }
+    const actual = Number(payload.custom_pieces) > 0 ? Math.round(Number(payload.custom_pieces)) : null;
+    const finalCents = actual !== null && counted && counted.finalized_amount_cents !== null &&
+      counted.finalized_amount_cents !== undefined ? Number(counted.finalized_amount_cents) : null;
+    fillTruth = {
+      fill_mode: isFillMySpace(order, sheetItems) ? 'FILL_SPACE' : null,
+      planning_estimate_pieces: Number(customLine.custom_pieces) > 0 ? Number(customLine.custom_pieces) : null,
+      actual_count: actual,
+      count_basis: actual !== null ? (payload.count_basis || null) : null,
+      final_price_cents: finalCents,
+      final_price_display: finalCents === null ? null : dollarStringFromCents(finalCents)
+    };
+  }
+
+  return ok({ order, pricing: pricingView, delivery_record: deliveryRecord,
+    items: sheetItems, items_summary: pricingView.items_summary,
+    custom_truth: fillTruth,
+    sources, changes, assignment: stop || null,
+    delivered_by: attribution,
+    delivered_by_words: attribution ? deliveredByWords(attribution) : null,
+    /* The review ask, ready to copy, for any delivery that is eligible. Never sent by HSF. */
+    /* THE STAGE THIS CUSTOMER IS AT (CL1.1): ask, wait, send the link, or done. The old
+       one-shot ask is still served for anything that reads it, but the conversation is what the
+       screen works from. */
+    /* THE LEGACY ONE-SHOT ASK IS RETIRED AS WORDS (OS1, plan E R5 gap 2). It put the link in the
+       first message, which is the form letter CL1.1 replaced. Its eligibility is still served for
+       anything that reads it; its text is not, so no screen can offer it. */
+    review_request: await reviewRequestFor(db, order,
+      { actor: actor && actor.identity }).then((r) => (r ? { ...r, text: null, retired_text: true } : r))
+      .catch(() => null),
+    review_consent: await reviewConsentFor(db, order,
+      { actor: actor && actor.identity }).catch(() => null),
+    /* The day-after check-in, and whatever the customer said back. Separate from the review ask
+       on purpose: somebody with a problem gets asked about the problem, not for a review. */
+    follow_up: await followUpFor(db, order, { today: businessToday(),
+      actor: actor && actor.identity }).catch(() => null) });
 });
 
 /* Which edits would bring a canceled order back to life. Anything else — a
@@ -102,7 +195,14 @@ export const onRequestPatch = handler(async (context) => {
     if (finishedNow && !body.correction_reason) {
       return badRequest('This order is finished. Use CORRECT RECORD and give a reason.');
     }
-    const n = normalizeItems(body.items);
+    /* FILL MY SPACE SAVES (sat-casey). A CUSTOM line with no count is quantity TBD, so moving
+       the date or fixing a phone number on an unmeasured order goes through; readiness holds the
+       delivery for its planning quantity. A COMPLETED order whose custom load was counted keeps
+       the strict rule: a correction may change that count, never erase it. */
+    const uncountedBefore = (await readItems(db, orderId)).some((i) =>
+      String(i.package || '').toUpperCase() === 'CUSTOM' && !(Number(i.custom_pieces) > 0));
+    const countIsRequired = orderRow.order_status === 'COMPLETED' && !uncountedBefore;
+    const n = normalizeItems(body.items, { unmeasuredCustom: !countIsRequired });
     if (n.error) return badRequest(n.error);
     pendingItems = n.items;
   }
@@ -169,6 +269,12 @@ export const onRequestPatch = handler(async (context) => {
       else if (typeof v === 'string' && /[.$]/.test(v)) v = centsFromDollarString(v);
       else v = Math.round(Number(v));
     }
+    if (key === 'fill_mode') {
+      const t = v === null || v === undefined ? '' : String(v).toUpperCase().trim();
+      if (t === 'FILL_SPACE') v = 'FILL_SPACE';
+      else if (t === '') v = null;
+      else return badRequest('fill_mode is FILL_SPACE, or null to clear it', { field: 'fill_mode' });
+    }
     if (['package', 'service', 'expected_home', 'review_status', 'payment_preference', 'time_window', 'order_status'].indexOf(key) !== -1 && typeof v === 'string') {
       v = v.toUpperCase().trim() || null;
     }
@@ -200,6 +306,23 @@ export const onRequestPatch = handler(async (context) => {
     }
     /* Stored in the one shape the planner reads exactly as written. */
     if (v.canonical) fields[key] = v.canonical;
+  }
+
+  /* FILL MY SPACE NEEDS A CUSTOM LINE TO APPLY TO (0082). Judged against the lines this edit
+     leaves on the order. Removing the CUSTOM line takes the marker with it, so it can never
+     linger on a Junior and resurface if a custom line is added later. */
+  {
+    const linesAfter = pendingItems || (await readItems(db, orderId));
+    const pkgAfter = fields.package !== undefined ? fields.package : before.package;
+    const hasCustom = (linesAfter && linesAfter.length ? linesAfter : [{ package: pkgAfter }])
+      .some((i) => String(i.package || '').toUpperCase() === 'CUSTOM');
+    if (fields.fill_mode === 'FILL_SPACE' && !hasCustom) {
+      return badRequest('FILL MY SPACE goes on a CUSTOM line. This order has no CUSTOM line.',
+        { field: 'fill_mode' });
+    }
+    if (!hasCustom && before.fill_mode && fields.fill_mode === undefined) {
+      fields.fill_mode = null;
+    }
   }
 
   /* An override needs a reason, so a mystery number never appears later. */
@@ -532,10 +655,29 @@ export const onRequestPatch = handler(async (context) => {
       const q = await quoteOrder(context.env, db, after, { force: true });
       distance = { state: q.quote.state, quote_version: q.version,
         minutes: q.quote.minutes, fee_cents: q.quote.surcharge_cents,
-        why: q.quote.why };
+        why: q.quote.why,
+        /* OS1: the same one-decision words the new-order response carries. */
+        ...(distanceSummary(q.quote) || {}) };
       await raiseDistanceObligations(db);
-    } catch { distance = { state: 'NEEDS_REVIEW', why: 'The new address could not be measured.' }; }
+    } catch { distance = { state: 'NEEDS_REVIEW', why: 'The new address could not be measured.',
+      says: 'The new address could not be measured. Check it before Saturday.', needs_decision: true }; }
   }
+
+  /* A CHANGE THAT TOUCHES A SENT ROUTE (P2R). A moved window, a cancellation,
+     a package change: the repair is worked out now in the background. If it only
+     reorders one driver's stops and keeps every promise, it applies itself;
+     otherwise it waits for Lyle, already computed. */
+  if (affectsRoute || cancellingNow) {
+    const routeDate = after.planned_date || after.requested_date || before.planned_date || before.requested_date;
+    await repairInBackground(context, routeDate,
+      cancellingNow ? 'ORDER_CANCELLED' : (changedKeys.some((k) => /time_|window/.test(k)) ? 'WINDOW_CHANGED' : 'ORDER_CHANGED'),
+      orderId);
+  }
+  /* STAFFING FOLLOWS THE DAY (CR1): recomputed in the background only if what it
+     depends on changed. See staffing-refresh.mjs. */
+  /* Staffing only: this request may start a route repair, and an event sync beside that solve
+     takes the local runtime down (OCP1 gate). The feed catches up on the next TODAY load. */
+  refreshStaffingInBackground(context, db);
 
   return ok({
     order: after, pricing, changed: changedKeys, distance,

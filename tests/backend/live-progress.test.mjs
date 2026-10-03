@@ -21,6 +21,7 @@
  *   npx wrangler pages dev --port 8788
  *   node tests/backend/live-progress.test.mjs
  */
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const TOKEN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -67,23 +68,18 @@ const stamp = SEED * 100000 + (Date.now() % 100000);
    scatter themselves by 16 * RUN_BLOCK, which reaches tens of thousands of days
    out, straight through any band picked by hand. Matching the convention is
    what actually separates them. */
-const RUN_BLOCK = (((stamp % 100000) * 7919) % 4000);
-const spread = 16 * RUN_BLOCK;
-/* A SATURDAY, deliberately. TODAY's Saturday card is about the delivery day,
-   and it derives that day from the date it is asked about — so a fixture on a
-   Tuesday would have TODAY reporting on the following Saturday, which has no
-   orders on it, and every live assertion below would be checking an empty day.
-   Far enough out that it cannot collide with anything real. */
-const rough = new Date(Date.now() + 86400000 * (2600 + spread));
-const day = new Date(rough.getTime() +
-  ((6 - rough.getUTCDay() + 7) % 7) * 86400000).toISOString().slice(0, 10);
-
+/* CR1: an empty Saturday PROVED empty (emptyDays), not a far-future guess. The
+   16*RUN_BLOCK scheme collided with another suite's fixture in a P2R gate round
+   and the approval was refused on somebody else's orders. Resolved after the
+   health check below, because proving a day empty asks the server. */
+let day = null;
 const health = await api('/api/health');
 if (health.status !== 200) {
   console.log('\nNOT RUN — no dev server on ' + API);
   console.log('\nPASSED 0   FAILED 0   NOT RUN 1');
   process.exit(0);
 }
+[day] = await emptyDays((p) => api(p).then((r) => r.data), { seed: 4471, count: 1 });
 
 /* ---------------------------------------------------------------- fixtures */
 async function makeDriver(name, je) {

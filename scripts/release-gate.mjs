@@ -16,11 +16,11 @@
      node scripts/release-gate.mjs --round 2 --fresh-db */
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, statSync, cpSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, relative } from 'node:path';
-import { ensureServer, stopServer, isUp, confirmDown, PORT } from './test-server.mjs';
+import { ensureServer, stopServer, isUp, confirmDown, freePort, PORT } from './test-server.mjs';
 import { runPlanned, roundVerdict, suitesLine, harnessFailureGate, HARNESS_FAILURE, NOT_RUN } from './gate-accounting.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -75,6 +75,14 @@ function recordGate(gate) {
   const line = gate.status + '  ' + name +
     (gate.passed !== undefined ? '  (' + gate.passed + ' passed, ' + (gate.failed || 0) + ' failed)' : '');
   console.log(line);
+  /* THE FAILING LINES, IN THE LOG ITSELF (OS1, rc-os1-1/2). A CI failure used to be readable only
+     from the evidence artifact, a download; two single-assertion browser failures sat unexplained
+     for a day. The first few are printed here, truncated. Fixture data only: a gate never sees
+     production. */
+  if (gate.status !== 'PASS') {
+    const why = [].concat(gate.failures || [], gate.error_lines || [], gate.error ? [gate.error] : []);
+    for (const f of why.slice(0, 5)) console.log('    · ' + String(f).replace(/\s+/g, ' ').slice(0, 300));
+  }
   /* EVERY ATTEMPT IS KEPT ON DISK AS IT HAPPENS (5.0H.81D).
      The round record is written only at the end. Round 1 of 81D died on a
      server restart two thirds of the way through, and the thirteen FAIL lines
@@ -92,7 +100,12 @@ function recordGate(gate) {
 const attempts = [];
 
 function nodeSuite(file, timeoutMs = 600000) {
-  const r = spawnSync('node', [file], { cwd: ROOT, encoding: 'utf8', timeout: timeoutMs });
+  /* 64 MB, matching run-targeted.mjs (LC1.1). Node's default is 1 MiB, and a suite that printed
+     more than that came back with status null and no output — which this parser scored as
+     NOT RUN. A talkative suite was indistinguishable from a suite that never ran, in a gate whose
+     whole job is telling those two apart. */
+  const r = spawnSync('node', [file], { cwd: ROOT, encoding: 'utf8', timeout: timeoutMs,
+    maxBuffer: 64 * 1024 * 1024 });
   const out = (r.stdout || '') + (r.stderr || '');
   /* Every summary format the suites actually print — and when a suite prints
      none, its PASS/FAIL lines are counted directly rather than inferred. The
@@ -190,9 +203,229 @@ const DRIVER_BUILD = (readFileSync(join(ROOT, 'app.js'), 'utf8')
    One crashed suite now costs one suite. */
 const serverState = { child: null, adopted: false, restarts: [], starts: 0 };
 
+/* ------------------------------------------------------------------ KEEPING THE ROUND ALIVE
+ *
+ * WHAT ACTUALLY WENT WRONG (LC1.1, after three rounds died the same way).
+ *
+ * Suites run strictly one at a time, so there was never more than one browser alive by design.
+ * The round still ate the machine, and the reason is that nothing reclaimed anything BETWEEN
+ * suites:
+ *
+ *   1. `_chrome.mjs` reaps its browser on `exit`, `SIGINT`, `SIGTERM` and `SIGHUP` — every way a
+ *      suite can end except the one that happens under memory pressure. macOS SIGKILLs the suite,
+ *      the reaper never runs, and a headless Chrome (~200 MB) plus its profile survive. The next
+ *      suite starts with less room, and the spiral ends in HARNESS FAILURE with thirty suites
+ *      never run. The sweep that would catch it already existed — as a PACKAGING GATE, after all
+ *      fifty-seven browser suites had already run. It was right, and it was last.
+ *   2. One wrangler/workerd served all ninety-odd suites and was replaced only when it died.
+ *   3. The one-shot retry launches a second browser at the exact moment the machine is tightest.
+ *
+ * So: sweep orphans between suites, give the dev server a bounded life, and look at free memory
+ * before starting a browser rather than after losing one. No suite is skipped and no coverage is
+ * reduced — this only stops the round destroying its own machine. */
+
+/* Only this harness's own browsers. `hsf-chrome-` is the temp-profile signature `_chrome.mjs`
+   creates and nothing else on the machine uses it, which is what makes this safe to run against
+   a desktop somebody is working on. The owner's own Chrome is never matched. */
+function orphanHarnessPids() {
+  let out = '';
+  try { out = execFileSync('/bin/ps', ['ax', '-o', 'pid=,command='], { encoding: 'utf8' }); }
+  catch { return []; }
+  return out.split('\n')
+    .filter((l) => l.indexOf('hsf-chrome-') !== -1)
+    .map((l) => l.trim().split(/\s+/)[0])
+    .filter((pid) => /^\d+$/.test(pid));
+}
+
+let sweptTotal = 0;
+function sweepOrphanBrowsers(why) {
+  const pids = orphanHarnessPids();
+  for (const pid of pids) {
+    try { process.kill(Number(pid), 'SIGKILL'); } catch { /* already gone */ }
+  }
+  if (pids.length) {
+    sweptTotal += pids.length;
+    console.log('   ⟲ reclaimed ' + pids.length + ' orphaned test browser' +
+      (pids.length === 1 ? '' : 's') + ' (' + why + ')');
+  }
+  return pids.length;
+}
+
+/* Free memory in MB, or null where the platform will not say. Advisory only: it decides whether
+   to reclaim before the next suite, never whether a suite runs.
+
+   LINUX TOO (RI1-FINAL, 2026-09-24). This only knew vm_stat, so on the CI runner it returned null
+   and the guard was switched off without saying so — the first CI round recorded
+   `free_mb_at_end: null` while crashed suites left their Chromes behind. On Linux the honest number
+   is MemAvailable, not MemFree: MemFree leaves out page cache the kernel hands back on demand, and
+   would read "low" all round and recycle the server before every suite. */
+function freeMemoryMb() {
+  if (process.platform === 'linux') {
+    try {
+      const kb = Number((readFileSync('/proc/meminfo', 'utf8').match(/^MemAvailable:\s+(\d+)\s*kB/m) || [])[1]);
+      return kb ? Math.round(kb / 1024) : null;
+    } catch { return null; }
+  }
+  try {
+    const out = execFileSync('/usr/bin/vm_stat', [], { encoding: 'utf8' });
+    const size = Number((out.match(/page size of (\d+) bytes/) || [])[1] || 4096);
+    const free = Number((out.match(/Pages free:\s+(\d+)/) || [])[1] || 0);
+    const spec = Number((out.match(/Pages speculative:\s+(\d+)/) || [])[1] || 0);
+    return Math.round(((free + spec) * size) / 1048576);
+  } catch { return null; }
+}
+
+/* A dev server that has served this many suites is replaced on purpose. Nothing is wrong with it;
+   it has simply been accumulating for an hour, and a fresh one costs a few seconds. */
+const SERVER_SUITE_LIFE = 20;
+/* Below this, reclaim before starting another browser. Chrome needs a few hundred MB to launch;
+   rounds died at 131 MB free. */
+const LOW_MEMORY_MB = 900;
+let suitesOnThisServer = 0;
+const memoryNotes = [];
+
+async function recycleServer(why) {
+  try { await stopServer(serverState); } catch { /* it may already be gone */ }
+  try { await freePort(PORT); } catch { /* best effort */ }
+  serverState.child = null;
+  serverState.adopted = false;
+  suitesOnThisServer = 0;
+  await ensureServer(serverState, PORT, why);
+}
+
+/* ---- EVERY BROWSER SUITE IN ITS OWN CLEAN WORLD (RI1-DECISION, 2026-09-25) ------------------
+ *
+ * WHY. On CI the browser phase shared one database with the 200 suites before it and one dev
+ * server that the gate kept finding dead between suites (93 restarts a round). Which browser
+ * suites failed then depended on what earlier suites had left behind and how slow the runner
+ * was: four different ones in each of the last three CI rounds, every one of them green on its
+ * own (targeted runs, 3/3). A gate whose verdict depends on history is not a gate.
+ *
+ * WHAT. When the browser phase starts, the gate builds ONE pristine world exactly the way a
+ * round starts (gate-round.sh): an empty database, every migration, a server, the dev seed, the
+ * cutover. The server is stopped, the database is checkpointed, and the D1 directory is
+ * snapshotted with a SHA-256 of its full SQL dump. Before EVERY browser suite — and before the
+ * one allowed re-run of an interrupted suite — the server is stopped, the snapshot is copied back,
+ * the dump is hashed again and must match, and a new wrangler server is started. So every browser
+ * suite starts from byte-identical data on a server nothing else has touched.
+ *
+ * WHY A SNAPSHOT IS EQUIVALENT TO RE-SEEDING. The snapshot IS the output of one migrate + seed +
+ * cutover, taken with nothing running; a restore puts the same bytes back, and the dump hash proves
+ * it each time or the suite does not run. Re-seeding per suite would only differ in the random ids
+ * the seed mints, at a minute per suite.
+ *
+ * WHAT IT DOES NOT CHANGE. Backend suites still share one database, as they always have (they are
+ * green and several are order-dependent by design). No suite, assertion or retry rule changes: an
+ * assertion failure is never retried; only an interrupted run or a dead server gets its one re-run,
+ * now from the same clean world. */
+const D1_DIR = join(ROOT, '.wrangler/state/v3/d1');
+const PRISTINE_DIR = join(ROOT, '.wrangler/pristine-browser-d1');
+const isolation = { pristine_sha256: null, built_at: null, build_seconds: null, restores: 0,
+  restore_failures: [], seed_date: null };
+
+function d1File(dir) {
+  const sub = join(dir, 'miniflare-D1DatabaseObject');
+  const f = existsSync(sub) ? readdirSync(sub).find((x) => x.endsWith('.sqlite') && !/metadata/.test(x)) : null;
+  return f ? join(sub, f) : null;
+}
+function dumpSha(dbFile) {
+  const out = execFileSync('sqlite3', ['-cmd', '.timeout 10000', dbFile, '.dump'], { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
+  return createHash('sha256').update(out).digest('hex');
+}
+function setupStep(label, cmd, args, extraEnv = {}) {
+  const r = spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, ...extraEnv }, timeout: 600000 });
+  const out = (r.stdout || '') + (r.stderr || '');
+  if (r.status !== 0) throw new Error('pristine world: ' + label + ' failed (exit ' + r.status + '): ' + out.slice(-600));
+  return out;
+}
+async function stopEverything() {
+  try { await stopServer(serverState); } catch { /* already gone */ }
+  try { await freePort(PORT); } catch { /* best effort */ }
+  serverState.child = null;
+  serverState.adopted = false;
+}
+async function buildPristineWorld() {
+  const t0 = Date.now();
+  console.log('   ◇ building the pristine browser world (migrate, seed, cutover, snapshot)');
+  await stopEverything();
+  rmSync(D1_DIR, { recursive: true, force: true });
+  setupStep('migrations', 'npx', ['--yes', 'wrangler@4.121.0', 'd1', 'migrations', 'apply', 'hsf-shared-data', '--local'], { CI: 'true' });
+  const listed = setupStep('migration check', 'npx', ['--yes', 'wrangler@4.121.0', 'd1', 'migrations', 'list', 'hsf-shared-data', '--local'], { CI: 'true' });
+  if (!/No migrations to apply/.test(listed)) throw new Error('pristine world: migrations did not all apply');
+  await ensureServer(serverState, PORT, 'pristine world');
+  const seeded = setupStep('seed', 'node', ['scripts/dev-seed.mjs']);
+  setupStep('cutover', 'node', ['scripts/cutover.mjs', '--apply']);
+  const m = seeded.match(/for (\d{4}-\d{2}-\d{2})/);
+  isolation.seed_date = m ? m[1] : null;
+  await stopEverything();
+  const db = d1File(D1_DIR);
+  if (!db) throw new Error('pristine world: no database file after seeding');
+  execFileSync('sqlite3', ['-cmd', '.timeout 10000', db, 'PRAGMA wal_checkpoint(TRUNCATE);'], { encoding: 'utf8' });
+  rmSync(PRISTINE_DIR, { recursive: true, force: true });
+  cpSync(D1_DIR, PRISTINE_DIR, { recursive: true });
+  isolation.pristine_sha256 = dumpSha(d1File(PRISTINE_DIR));
+  isolation.built_at = new Date().toISOString();
+  isolation.build_seconds = Math.round((Date.now() - t0) / 1000);
+  console.log('   ◇ pristine world ready in ' + isolation.build_seconds + ' s, dump sha256 ' +
+    isolation.pristine_sha256.slice(0, 12) + (isolation.seed_date ? ', demo Saturday ' + isolation.seed_date : ''));
+}
+async function restoreWorld(why) {
+  if (!isolation.pristine_sha256) await buildPristineWorld();
+  await stopEverything();
+  rmSync(D1_DIR, { recursive: true, force: true });
+  cpSync(PRISTINE_DIR, D1_DIR, { recursive: true });
+  const got = dumpSha(d1File(D1_DIR));
+  if (got !== isolation.pristine_sha256) {
+    isolation.restore_failures.push({ why, got });
+    throw new Error('pristine world: restored database does not match the snapshot (' + why + ')');
+  }
+  isolation.restores += 1;
+  await ensureServer(serverState, PORT, why);
+}
+
 async function runSuiteSupervised(name, file, category, timeoutMs) {
-  await ensureServer(serverState, PORT, 'before ' + name);
+  const isBrowser = category === 'browser' || category === 'mobile';
+
+  /* WHY ONLY THE BROWSER PHASE, MEASURED RATHER THAN REASONED.
+   *
+   * These guards were widened to every suite after a round died in the backend phase, on the
+   * reasoning that backend suites drive the same dev server. That made it dramatically worse:
+   * 18 suites in, 246 NOT RUN, and `authority-races` and `audit-gaps` picking up REAL assertion
+   * failures rather than the killed-and-no-failures signature.
+   *
+   * The reason is that recycling the dev server is not free. Backend suites run in seconds, so a
+   * memory floor that is near the machine's resting level fires between nearly every one of them,
+   * and a race suite whose server is replaced underneath it does not fail because the product is
+   * wrong. A browser suite runs for a minute or more and leaves a browser behind; a recycle
+   * between those is cheap and is what a round needs.
+   *
+   * Measured, on the same tree and the same machine:
+   *   guards on the browser phase   265 PASS, 2 FAIL, 0 NOT RUN
+   *   guards on every suite          18 PASS, 2 FAIL, 246 NOT RUN
+   *
+   * So it stays here. A backend phase that dies is a different problem and wants a different
+   * answer than the one that works for browsers. */
+  if (isBrowser) {
+    /* Anything still alive here belongs to a suite that has already finished. */
+    sweepOrphanBrowsers('before ' + name);
+
+    /* Low memory is still worth knowing about; the clean world below already gives the suite a
+       fresh server, so there is nothing further to reclaim. */
+    const freeMb = freeMemoryMb();
+    if (freeMb !== null && freeMb < LOW_MEMORY_MB) {
+      memoryNotes.push({ before: name, free_mb: freeMb });
+      console.log('   ⟲ ' + freeMb + ' MB free before ' + name);
+    }
+    await restoreWorld('clean world before ' + name);
+  } else {
+    await ensureServer(serverState, PORT, 'before ' + name);
+  }
+  suitesOnThisServer += 1;
   const gate = runGate(name, () => nodeSuite(file, timeoutMs), category);
+  /* And again afterwards: a suite that was killed leaves its browser behind, and the next thing
+     that happens is either a retry or another suite. */
+  if (isBrowser) sweepOrphanBrowsers('after ' + name);
 
   /* A SUITE THAT WAS KILLED DID NOT FAIL (5.0H.56 continuation).
 
@@ -225,7 +458,8 @@ async function runSuiteSupervised(name, file, category, timeoutMs) {
                                       : 'suite was interrupted with no failures') +
                 ' during ' + name + ' — restarting and re-running once');
     gates.pop();
-    await ensureServer(serverState, PORT, 'died during ' + name);
+    if (isBrowser) await restoreWorld('clean world for the re-run of ' + name);
+    else await ensureServer(serverState, PORT, 'died during ' + name);
     const retry = runGate(name, () => nodeSuite(file, timeoutMs), category);
     retry.rerun_after_server_restart = true;
     retry.rerun_reason = serverGone ? 'SERVER_DIED' : 'SUITE_INTERRUPTED';
@@ -241,6 +475,10 @@ async function runSuiteSupervised(name, file, category, timeoutMs) {
 const BACKEND = readdirSync(join(ROOT, 'tests/backend')).filter((f) => f.endsWith('.test.mjs')).sort();
 const BROWSER = readdirSync(join(ROOT, 'tests/browser'))
   .filter((f) => f.endsWith('.browser.mjs')).sort();
+/* A PROOF RUN, NEVER A RELEASE ROUND (RI1-DECISION). HSF_GATE_ONLY names suites to run through this
+   exact supervisor (clean browser worlds included) and nothing else; the record says
+   `targeted_only` and the verdict line says so, so it can never be mistaken for a release round. */
+const ONLY = (process.env.HSF_GATE_ONLY || '').split(/\s+/).filter(Boolean);
 const PLANNED_SUITES = [
   ...BACKEND.map((f) => ({ name: 'backend/' + f, file: 'tests/backend/' + f, category: 'product' })),
   { name: 'migration/migration.test.mjs', file: 'tests/migration/migration.test.mjs', category: 'migration' },
@@ -249,7 +487,8 @@ const PLANNED_SUITES = [
     return { name: 'browser/' + f.replace(/\.browser\.mjs$/, ''), file: 'tests/browser/' + f,
       category: isMobile ? 'mobile' : 'browser', timeout: isMobile ? 1500000 : 900000 };
   })
-];
+].filter((suite) => !ONLY.length || ONLY.includes(suite.name));
+if (ONLY.length) console.log('TARGETED PROOF RUN (not a release round): ' + PLANNED_SUITES.map((x) => x.name).join(' '));
 const PLANNED = ['syntax', ...PLANNED_SUITES.map((s) => s.name), 'worker-compile',
   'source-deploy-parity', 'no-test-process-leak', 'secret-scan', 'customer-privacy-scan'];
 const harnessState = { harness: null };
@@ -607,6 +846,19 @@ const summary = {
     started_by_gate: serverState.starts,
     restarts: serverState.restarts
   },
+  /* WHAT IT TOOK TO KEEP THE ROUND ALIVE (LC1.1). A green round that had to reclaim memory six
+     times is still green, and it is also telling you something — so it is in the record rather
+     than only in the scrollback. `orphans_reclaimed` above zero means suites are being killed
+     without unwinding, which is the signature of a machine that is too small for this round. */
+  machine: {
+    orphans_reclaimed: sweptTotal,
+    low_memory_pauses: memoryNotes,
+    server_suite_life: SERVER_SUITE_LIFE,
+    low_memory_floor_mb: LOW_MEMORY_MB,
+    free_mb_at_end: freeMemoryMb()
+  },
+  browser_isolation: isolation,
+  targeted_only: ONLY.length ? ONLY : null,
   totals_by_category: byCategory,
   raced_writer_classes: raceInventory ? raceInventory.raced_writer_classes : 'NOT RUN',
   non_invalidation_cases: raceInventory ? raceInventory.non_invalidation_cases : 'NOT RUN',
@@ -642,7 +894,8 @@ if (serverState.restarts.length) {
   console.log('test server: started by the gate ' + serverState.starts + ' time(s)');
   for (const r of serverState.restarts) console.log('   ' + r.at + '  ' + r.reason + '  ready=' + r.ready);
 }
-console.log('ROUND VERDICT: ' + verdict.verdict + ' ON ' + (summary.source.short || 'unknown'));
+console.log((ONLY.length ? 'TARGETED PROOF (not a release round) — ' : '') +
+  'ROUND VERDICT: ' + verdict.verdict + ' ON ' + (summary.source.short || 'unknown'));
 try { await stopServer(serverState); } catch { /* the verdict is already written */ }
 process.exit(verdict.green ? 0 : 1);
 }

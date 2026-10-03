@@ -319,14 +319,20 @@ console.log('\n== no estimate is permanent ==');
                   observed_lower_je: null, observed_upper_je: null, planning_quantum_je: 0.05 };
   eq('with no evidence, the model is only a starting point',
      capacityDetail(model).basis, 'MODEL_ESTIMATE');
-  eq('one real load takes over',
-     capacityDetail({ ...model, observed_lower_je: 1.2 }).planning_je, 1.2);
-  eq('  on the strength of the load',
-     capacityDetail({ ...model, observed_lower_je: 1.2 }).basis, 'OBSERVED');
+  /* P2R: real loads still outrank the model — by the owner's 1 / 2 / 3 rule. One
+     load is stored; three consistent ones promote a working estimate. And the
+     right-truck guarantee this suite exists for matters MORE under that rule:
+     three loads written against the wrong truck would now move it. */
+  eq('ONE real load is stored and does not move the plan yet',
+     capacityDetail({ ...model, observed_lower_je: 1.2 }).planning_je, 0.95);
+  eq('THREE consistent loads promote a working estimate, which is planned',
+     capacityDetail({ ...model, working_capacity_je: 1.2 }).planning_je, 1.2);
+  eq('  named as learned, not measured',
+     capacityDetail({ ...model, working_capacity_je: 1.2 }).basis, 'WORKING_ESTIMATE');
 
   for (const pinned of [0.95, 1.0, 1.55]) {
-    const d = capacityDetail({ ...model, observed_lower_je: 1.25 });
-    ok('  a proven 1.25 is not pulled back to ' + pinned, d.planning_je !== pinned, d.planning_je);
+    const d = capacityDetail({ ...model, working_capacity_je: 1.25 });
+    ok('  a promoted 1.25 is not pulled back to ' + pinned, d.planning_je !== pinned, d.planning_je);
   }
 
   /* AND A CONTRADICTION IS NEVER AVERAGED INTO A NUMBER. */

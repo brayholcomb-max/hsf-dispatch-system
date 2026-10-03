@@ -19,10 +19,13 @@
 import { handler, ok, badRequest, unauthorized, requireDb, readJson } from '../../_lib/http.mjs';
 import { nowIso, newId, audit } from '../../_lib/db.mjs';
 import { importRawOrder } from '../../_lib/orders.mjs';
+import { quoteNewOrder } from '../../_lib/distance-on-arrival.mjs';
+import { repairForNewOrders } from '../../_lib/route-repair-auto.mjs';
 import { normalizeItems, priceItems, writeItemStatements, amountStatement, readItems }
   from '../../_lib/order-items.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
 import { sha256Hex } from '../../_lib/auth.mjs';
+import { eventsInBackground } from '../../_lib/operator-events.mjs';
 
 const SOURCE_LABELS = { SOURCE_A: 'CURRENT WEBSITE', SOURCE_B: 'BACKUP FORM' };
 
@@ -70,6 +73,21 @@ const FIELD_MAP = [
   ['payment_preference', ['payment pref', 'payment']]
 ];
 
+/* A DELIVERY ADDRESS IS NEVER READ FROM THESE (LD-7, 2026-09-29).
+
+   The address needles end in 'location', and the website has a "Stack
+   Location" column. A customer who left Delivery Address blank and answered
+   Stack Location arrived with "Back porch, by the woodshed" as the address the
+   route drives to: an order that looked routable, slipped past every
+   no-address guard (eligibility MISSING_ADDRESS, the plan's
+   INCOMPLETE_ADDRESS, approval's NO_ADDRESS warning), and no longer matched the
+   customer's twin row. "Email Address" matched 'address' the same way. Where
+   the wood goes, how to get in and how to write to them are other answers;
+   a missing address stays missing, and the existing guards say ADDRESS NEEDED. */
+const NOT_A_FIELD = {
+  address: ['stack', 'placement', 'where should', 'access', 'instructions', 'notes', 'email', 'e-mail']
+};
+
 /* Headers that look like a field but are not. "Timestamp" contains "time" and
    was being read as the customer's time preference — the sort of thing that
    silently produces an order claiming a delivery window of
@@ -100,8 +118,25 @@ export function parseLineItems(raw) {
     if (one) out.push({ package: one[1].toUpperCase(), quantity: 1 });
   }
   /* \bcustom\b, not indexOf('CUSTOM') — the substring test matched the word
-     "customer" and turned ordinary sentences into custom orders. */
-  if (!out.length && /\bcustom\b/i.test(text)) out.push({ package: 'CUSTOM', quantity: 1 });
+     "customer" and turned ordinary sentences into custom orders.
+
+     THE STICK COUNT IS THE ORDER (custom-order hotfix, 2026-09-16). The website writes a custom
+     line as "Custom — ~120 sticks (est. $172.14, subject to change)", or, with no count,
+     "Custom — Fill the space shown on arrival — …". This used to keep only the word Custom, so a
+     customer who named 120 sticks arrived with no piece count, could not be priced, sat at $0 and
+     was routed at a made-up size. The count is read from the number written before "sticks" or
+     "pieces" — never from the price in the same text — and a custom line beside packages is kept
+     too, instead of being dropped because a package line was found first. "Fill the space" has no
+     count and still invents none. */
+  const customAt = text.search(/\bcustom\b/i);
+  if (customAt !== -1) {
+    const tail = text.slice(customAt);
+    const piecesMatch = /~?\s*(\d{1,5})\s*(?:sticks?|pieces?|pcs)\b/i.exec(tail.split('|')[0]);
+    const pieces = piecesMatch ? Number(piecesMatch[1]) : null;
+    out.push(pieces && pieces > 0
+      ? { package: 'CUSTOM', quantity: 1, custom_pieces: pieces }
+      : { package: 'CUSTOM', quantity: 1 });
+  }
   return out;
 }
 
@@ -146,8 +181,30 @@ function mapRow(values) {
       if (out[field] !== undefined) break;
       for (const [key, value] of Object.entries(lower)) {
         if (isBlank(value)) continue;
+        if ((NOT_A_FIELD[field] || []).some((n) => key.indexOf(n) !== -1)) continue;
         if (key.indexOf(needle) !== -1) { out[field] = String(value).trim(); break; }
       }
+    }
+  }
+
+  /* WHERE THE WOOD GOES AND HOW TO GET THERE ARE TWO ANSWERS (LD-2, 2026-09-29).
+
+     The website asks both — "Stack Location" and "Access Notes" — and the
+     needle list above fills `placement_access` from whichever it tries first,
+     which is Access Notes. A customer who answered both lost the stack
+     location: the driver arrived with the gate code and no idea where the wood
+     was meant to go. There is one column for this on the order, the Driver
+     stop and the fallback packet, so when both are given it carries both,
+     each labelled. One answer alone is stored exactly as typed, as before. */
+  {
+    const answer = (needle) => {
+      const key = Object.keys(lower).find((k) => k.indexOf(needle) !== -1);
+      return key && !isBlank(lower[key]) ? String(lower[key]).trim() : '';
+    };
+    const stack = answer('stack location');
+    const access = answer('access notes');
+    if (stack && access && stack.toLowerCase() !== access.toLowerCase()) {
+      out.placement_access = 'Stack location: ' + stack + ' | Access notes: ' + access;
     }
   }
 
@@ -182,6 +239,13 @@ function mapRow(values) {
          a Junior loses two Freshmen and $78 with them. The canonical order
          model has carried `order_items` all along; intake simply never used it. */
       out.items = parsed;
+      /* FILL MY SPACE (0082): the website's "Just fill my space" line is written "Custom — Fill
+         the space shown on arrival". That wording is the customer's request — fill the space — and
+         it becomes the order's marker, so a planning estimate entered later never reads as the
+         quantity ordered. Only the custom segment's own words count. */
+      const customSeg = String(out.package).split('|').find((seg) => /\bcustom\b/i.test(seg)) || '';
+      out.fill_mode = parsed.some((i) => i.package === 'CUSTOM') &&
+        /\bfill\s+(?:the|my)\s+space\b/i.test(customSeg) ? 'FILL_SPACE' : null;
       out.package = parsed[0].package;
       if (parsed.length > 1 || parsed[0].quantity > 1) {
         out.line_items_summary = parsed.map((i) => i.quantity + 'x ' + i.package).join(', ');
@@ -277,6 +341,7 @@ export const onRequestPost = handler(async (context) => {
 
   let imported = 0, duplicates = 0, ambiguous = 0, unparseable = 0, highestRow = 0;
   const results = [];
+  const newOrderIds = [];
 
   for (const row of rows) {
     const rowNumber = Number(row && row.row_number);
@@ -337,12 +402,20 @@ export const onRequestPost = handler(async (context) => {
     let itemPricing = null;
     let priceMismatch = null;
     let itemsProblem = null;
+    const fillLine = mapped.fill_mode === 'FILL_SPACE';
     if (Array.isArray(mapped.items) && mapped.items.length) {
       try {
         const std = await getActiveStandards(db);
         /* normalizeItems answers { items } or { error } — it validates, it does
            not throw. An unreadable line must not become a priced order. */
-        const norm = normalizeItems(mapped.items);
+        /* A "Just fill my space" line arrives unmeasured and is kept as one (0077). Dropping it
+           left the rest of the cart looking like the whole order. A count the customer wrote in
+           the notes ("CUSTOM ORDER - 120 pieces", read by mapRow) still sizes that one line. */
+        const unmeasured = mapped.items.filter((i) => i.package === 'CUSTOM' && !(Number(i.custom_pieces) > 0));
+        if (unmeasured.length === 1 && Number(mapped.custom_pieces) > 0) {
+          unmeasured[0].custom_pieces = Number(mapped.custom_pieces);
+        }
+        const norm = normalizeItems(mapped.items, { unmeasuredCustom: true });
         if (norm.error) throw new Error(norm.error);
         normalizedItems = norm.items;
         itemPricing = priceItems(std, normalizedItems, {
@@ -375,6 +448,7 @@ export const onRequestPost = handler(async (context) => {
     delete payload.source_discount_cents;
     delete payload.source_total_cents;
     delete payload.line_items_summary;
+    delete payload.fill_mode;
 
     let verdict;
     try {
@@ -382,13 +456,17 @@ export const onRequestPost = handler(async (context) => {
         async ({ orderId, decision }) => {
           if (!orderId || !normalizedItems || !itemPricing) return [];
 
+          /* FILL MY SPACE travels with the lines it describes, and only when they are written. */
+          const fillStmt = fillLine
+            ? [db.prepare(`UPDATE orders SET fill_mode = 'FILL_SPACE' WHERE id = ?`).bind(orderId)] : [];
+
           /* A NEW order gets its lines written outright. */
           if (decision === 'NEW') {
             const built = writeItemStatements(db, {
               orderId, items: normalizedItems, actorId: 'intake-bridge',
               standardsRev: itemPricing.standards_rev
             });
-            return [...built.statements, amountStatement(db, orderId, itemPricing.amount_due_cents)];
+            return [...built.statements, amountStatement(db, orderId, itemPricing.amount_due_cents), ...fillStmt];
           }
 
           /* A DUPLICATE fills the lines in only when there are none.
@@ -409,7 +487,7 @@ export const onRequestPost = handler(async (context) => {
             orderId, items: normalizedItems, actorId: 'intake-bridge',
             standardsRev: itemPricing.standards_rev
           });
-          return [...built.statements, amountStatement(db, orderId, itemPricing.amount_due_cents)];
+          return [...built.statements, amountStatement(db, orderId, itemPricing.amount_due_cents), ...fillStmt];
         });
     } catch (e) {
       /* Store the row even when canonicalization fails, so nothing is lost and
@@ -470,6 +548,10 @@ export const onRequestPost = handler(async (context) => {
     else if (verdict.decision === 'AMBIGUOUS') ambiguous++;
     else duplicates++;
 
+    /* A NEW order is measured for distance now, not whenever somebody next opens it (S11). */
+    if (verdict.decision === 'NEW') await quoteNewOrder(context.env, db, verdict.order_id, context.request);
+    if (verdict.decision === 'NEW') newOrderIds.push(verdict.order_id);
+
     results.push({ row_number: rowNumber, decision: verdict.decision, order_id: verdict.order_id });
   }
 
@@ -486,6 +568,12 @@ export const onRequestPost = handler(async (context) => {
     after: { rows: rows.length, imported, duplicates, ambiguous, unparseable }
   });
 
+  /* The bridge polls on its own clock, every day of the week: the one heartbeat HSF has when
+     nobody is driving. New orders and a stalled sync are noticed here (OCP1), after the response. */
+  eventsInBackground(context, db);
+  /* OS1: a new order for a day that was already sent gets its repair worked out now (never
+     applied by itself). After the response, one run per date. */
+  await repairForNewOrders(context, newOrderIds);
   return ok({
     source_id: sourceId, label: SOURCE_LABELS[sourceId],
     received: rows.length, new_orders: imported, duplicates,

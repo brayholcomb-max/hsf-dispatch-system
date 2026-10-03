@@ -29,6 +29,7 @@
  * to state it for them.
  */
 
+import { effectiveWindow } from './effective-window.mjs';
 import { dayWorld } from './day-inputs.mjs';
 
 /* One extra solve is cheap next to the matrix request; twenty is not, and no
@@ -118,6 +119,9 @@ export function summarize(plan) {
     served,
     deferred: (plan.unassigned || []).length,
     deferred_names: (plan.unassigned || []).map((u) => u.customer_name || '').filter(Boolean),
+    /* Which deliveries, by id (ST1): the staffing answer stores them as `uncovered`, so the preflight
+       can check its own plan left the same ones over. */
+    deferred_ids: (plan.unassigned || []).map((u) => u.order_id || u.id || null).filter(Boolean),
     drivers_used: obj.drivers_used === undefined ? (plan.assignments || []).length : obj.drivers_used,
     paid_minutes: obj.paid_minutes === undefined ? null : obj.paid_minutes,
     labor_cents: obj.labor_cents === undefined ? null : obj.labor_cents,
@@ -192,7 +196,7 @@ export function verdictFor(kind, base, alt, name) {
  * `roster` is every active driver, so the engine can ask about people who have
  * not answered — the whole point is the person who is NOT on the day yet.
  */
-export async function contingenciesFor(db, env, date, { syntheticRoad = false } = {}) {
+export async function contingenciesFor(db, env, date, { syntheticRoad = false, staffing = null } = {}) {
   const world = await dayWorld(db, env, date, { syntheticRoad });
   const { inputs } = world;
   const yes = inputs.availability || [];
@@ -248,7 +252,16 @@ export async function contingenciesFor(db, env, date, { syntheticRoad = false } 
     if (ca !== cb) return ca - cb;
     return String(a.display_name || '').localeCompare(String(b.display_name || ''));
   });
-  const candidates = withTruck.slice(0, MAX_ADD_CANDIDATES);
+  /* ONE STAFFING ANSWER (ST1). WHO could take the extra work is the stored answer of staffingDecision()
+     — the same people TODAY's staffing card and Bray's outreach card name — never a second ranking of
+     its own. The ranking above is only the fallback while that answer is being worked out, and the
+     result says which it was. */
+  const stored = staffing && staffing.fresh && staffing.decision && Array.isArray(staffing.decision.ask)
+    ? staffing.decision : null;
+  const storedIds = stored ? stored.ask.map((a) => a.driver_id) : null;
+  const candidates = stored
+    ? storedIds.map((id) => withTruck.find((d) => d.id === id)).filter(Boolean).slice(0, MAX_ADD_CANDIDATES)
+    : withTruck.slice(0, MAX_ADD_CANDIDATES);
   const notAskedAbout = withTruck.length - candidates.length;
 
   const scenarios = [];
@@ -261,7 +274,9 @@ export async function contingenciesFor(db, env, date, { syntheticRoad = false } 
       response: 'YES',
       requested_start: (prior && prior.requested_start) || '08:00',
       estimated_end: (prior && prior.estimated_end) || '17:00',
-      end_is_hard: 0
+      /* The hours he gave bind the what-if exactly as they bind the staffing answer (ST1). */
+      end_is_hard: prior && prior.estimated_end && prior.end_is_hard ? 1 : 0,
+      end_basis: prior && prior.estimated_end ? (prior.end_basis || null) : null
     };
     const alt = summarize(world.planWith(planning.concat([d]), yes.concat([row])));
     const v = verdictFor('ADD_DRIVER', base, alt, d.display_name);
@@ -282,10 +297,15 @@ export async function contingenciesFor(db, env, date, { syntheticRoad = false } 
      driver without it is not being held to anything and there is nothing to
      ask for. */
   for (const a of yes) {
-    if (!(a.end_is_hard === 1 || a.end_is_hard === true)) continue;
+    /* ST1: every limit the planner keeps (a hard tick, an accepted offer, an end he entered). */
+    const win = effectiveWindow(a);
+    if (!win.end_is_hard || !win.end) continue;
     const d = planning.find((x) => x.id === a.driver_id);
     if (!d) continue;
-    const extended = { ...a, estimated_end: addMinutesText(a.estimated_end, EXTEND_MINUTES, 17 * 60) };
+    /* "Could you stay until X?" — the what-if is him agreeing to X, hard, in place of the old limit. */
+    const extended = { ...a, estimated_end: addMinutesText(win.end, EXTEND_MINUTES, 17 * 60), end_is_hard: 1,
+      end_basis: 'STATED', commit_offer_id: null, accepted_start: null, accepted_end: null,
+      requested_start: win.start || a.requested_start };
     const alt = summarize(world.planWith(
       planning, yes.map((r) => (r.driver_id === a.driver_id ? extended : r))));
     const v = verdictFor('EXTEND_END', base, alt, d.display_name);
@@ -293,7 +313,7 @@ export async function contingenciesFor(db, env, date, { syntheticRoad = false } 
       kind: 'EXTEND_END',
       driver_id: d.id,
       driver_name: d.display_name,
-      current_answer: 'YES_UNTIL_' + String(a.estimated_end || ''),
+      current_answer: 'YES_UNTIL_' + String(win.end || a.estimated_end || ''),
       question: 'Could you stay until ' + hhmm(toMinutes(extended.estimated_end, 17 * 60)) + '?',
       ...v, base, alt
     });
@@ -341,6 +361,8 @@ export async function contingenciesFor(db, env, date, { syntheticRoad = false } 
        screen that showed only the display cut would imply the rest were
        considered and rejected. */
     drivers_not_considered: notAskedAbout,
+    /* Where the people above came from: the stored staffing answer, or (while it updates) a fallback. */
+    candidates_from: stored ? 'STAFFING_ANSWER' : 'FALLBACK_RANKING',
     /* SAID, NOT SOLVED, AND KEPT OUT OF THE SCENARIO LIST (5.0H.78). These
        people may well be able to help; HSF cannot say what would happen because
        it does not know what they would drive — and a scenario reading "this

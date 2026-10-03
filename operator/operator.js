@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.85';
+  var OPERATOR_BUILD = 'Operator 5.0H.103';
 
   var state = {
     screen: 'today',
@@ -193,12 +193,17 @@
     var headers = { 'Authorization': 'Bearer ' + state.token };
     if (options.body) headers['Content-Type'] = 'application/json';
     warnIfDriverServiceWorker();
+    var isWrite = !!options.method && options.method !== 'GET' && !/^\/operator\/(enroll|device-request|push-subscription)/.test(path);
     return fetch('/api' + path, {
       method: options.method || 'GET',
       headers: headers,
       cache: 'no-store',
       body: options.body ? JSON.stringify(options.body) : undefined
     }).then(function (res) {
+      /* EVERY ANSWERED WRITE MAKES TODAY OLD (DP1). Counted here, where every write passes, so no
+         sheet has to remember to say so; TODAY re-reads itself when the sheet it came from closes.
+         A refused write may still have changed nothing — re-reading is cheap and never wrong. */
+      if (isWrite) noteWrite();
       /* NOT EVERY ANSWER IS DATA (5.0H.80H, the Saturday-morning hotfix).
 
          This called res.json() on whatever came back and turned any failure
@@ -524,9 +529,26 @@
        part-written localStorage value used to become the selected date
        unchecked, and every heading on the screen then named `Invalid Date`. */
     if (ui.routeDate) adoptRouteDate(ui.routeDate);
+    /* A TAPPED ALERT OPENS WHERE IT IS ABOUT (OCP1). The service worker sends the phone to
+       /operator/#<screen> — #today, #activity, #money, #orders or #day:YYYY-MM-DD. */
+    adoptDeepLink();
     requestPersistentStorage();
     render();
   }
+
+  function adoptDeepLink() {
+    var h = String(location.hash || '').replace(/^#/, '');
+    if (!h) return false;
+    var took = false;
+    if (/^day:\d{4}-\d{2}-\d{2}$/.test(h)) { adoptRouteDate(h.slice(4)); state.screen = 'routes'; took = true; }
+    else if (['today', 'orders', 'money', 'activity'].indexOf(h) !== -1) { state.screen = h; took = true; }
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* cosmetic */ }
+    return took;
+  }
+  window.addEventListener('hashchange', function () {
+    if (state.locked || !state.token) return;
+    if (adoptDeepLink()) render();
+  });
 
   function unlockWith(device) {
     state.token = device.token;
@@ -683,10 +705,47 @@
 
   /* ---------- screens ---------- */
 
+  /* TODAY KEEPS ITSELF CURRENT AFTER A CHANGE (DP1).
+   *
+   * The defect: a staffing answer, an order edit, cash counted in, hours entered — each saved, each
+   * sheet closed, and TODAY went on saying what it said before ("NEED 1 DRIVER · ASK LUKE") until
+   * somebody thought to tap the Today tab. Nothing polled and nothing re-read.
+   *
+   * The rule is deterministic, not a timer: every write that reaches the server bumps a counter
+   * (api() above). TODAY remembers which counter its answer reflects. When a write lands while
+   * TODAY is the screen and nothing is open over it, or when the sheet or panel that was open
+   * closes, TODAY re-reads — quietly: what is on the screen stays until the new answer is there,
+   * then it is replaced. Nothing is cached, so there is nothing to invalidate; the server's answer
+   * is always the one shown. */
+  var writeGen = 0, todayLoadedGen = -1, todayAskedGen = -1, todaySeq = 0;
+  function overlayOpen() {
+    return !!document.querySelector('body > .sheet-backdrop, body > .float-panel');
+  }
+  function todayIsStale() {
+    /* A read already on its way for this change counts: one change, one re-read. */
+    return state.screen === 'today' && !!state.token && !state.locked && Math.max(todayLoadedGen, todayAskedGen) < writeGen;
+  }
+  function maybeRefreshToday() {
+    if (!todayIsStale() || overlayOpen()) return false;
+    state.todayAutoRefreshes = (state.todayAutoRefreshes || 0) + 1;
+    renderToday({ quiet: true });
+    return true;
+  }
+  function noteWrite() {
+    writeGen += 1;
+    state.todayPendingTries = 0;
+    /* After the caller's own .then has run: a handler that repaints TODAY itself is not asked twice. */
+    setTimeout(maybeRefreshToday, 60);
+  }
+  window.__hsfTodayFreshness = function () {
+    return { write_gen: writeGen, today_gen: todayLoadedGen, refreshes: state.todayAutoRefreshes || 0 };
+  };
+
   function render() {
     /* The day view is reached FROM Today, so while it is open Today stays lit.
        A tab bar with nothing lit reads as "you are lost". */
-    var lit = (state.screen === 'routes' || state.screen === 'saturday') ? 'today' : state.screen;
+    var lit = (state.screen === 'routes' || state.screen === 'saturday' || state.screen === 'activity')
+      ? 'today' : state.screen;
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
       t.classList.toggle('tab--on', t.getAttribute('data-screen') === lit);
     });
@@ -706,6 +765,7 @@
     if (state.screen === 'routes' || state.screen === 'saturday') return renderRoutes();
     if (state.screen === 'money') return renderMoney();
     if (state.screen === 'problems') return renderProblems();
+    if (state.screen === 'activity') return renderActivity();
     if (state.screen && state.screen.indexOf('more:') === 0) {
       var out = renderMoreSub(state.screen.slice(5));
       measureChrome();
@@ -781,7 +841,10 @@
     if (state.locked) return;
     var t = e.target.closest('[data-screen]');
     if (!t) return;
-    state.screen = t.getAttribute('data-screen');
+    var next = t.getAttribute('data-screen');
+    /* MONEY FROM TODAY OPENS ON THE DAY TODAY IS CLOSING (DP1). */
+    if (next === 'money' && state.screen !== 'money') state.moneyDate = state.screen === 'today' ? closingDayFromToday() : null;
+    state.screen = next;
     render();
   });
 
@@ -1110,6 +1173,42 @@
     '</section>';
   }
 
+  /* CAN EACH DRIVER LEAVE THE BARN WITH NO SIGNAL? (FR1)
+
+     On 2026-09-25 Lowell's route had never reached his phone and nobody could
+     see it; Conrad's phone said NOT READY and was fine. One row per driver on
+     an approved route, three short facts, and for anything not ready ONE
+     sentence Lyle can act on by texting. The judgement is the server's
+     (phoneStateForDriver); this only says it. No buttons: the fix is a text
+     from Lyle's own phone, and the screen's one primary action stays where
+     it is. */
+  function phoneRowsHtml(sat) {
+    var rows = (sat && sat.phone_readiness) || [];
+    if (!rows.length) return '';
+    var waiting = rows.filter(function (p) { return !p.ready; }).length;
+    return '<section class="card card--phones"><h2>Driver phones</h2>' +
+      '<p class="sub">' + (waiting
+        ? (waiting === 1 ? 'One phone is' : waiting + ' phones are') +
+          ' not ready to leave the barn with no signal.'
+        : 'Every phone can leave the barn with no signal.') + '</p>' +
+      rows.map(function (p) {
+        return '<div class="prow' + (p.ready ? ' prow--ready' : ' prow--not') + '"' +
+            ' data-driver-id="' + esc(p.driver_id || '') + '"' +
+            ' data-phone-state="' + esc(p.state || '') + '">' +
+            '<p class="prow-facts">' +
+              '<strong class="prow-who">' + esc(p.driver_name || 'Driver') + '</strong>' +
+              '<span class="prow-f">ROUTE: ' + esc(p.route_line || '') + '</span>' +
+              '<span class="prow-f">OFFLINE: ' + esc(p.offline_line || '') + '</span>' +
+              '<span class="prow-f">PHONE: ' + esc(p.phone_line || '') + '</span>' +
+            '</p>' +
+            (p.action ? '<p class="prow-do">' +
+              esc(p.action).replace(/Wi-Fi/g, '<span class="prow-nw">Wi-Fi</span>') + '</p>' : '') +
+            (p.note ? '<p class="prow-note">' + esc(p.note) + '</p>' : '') +
+          '</div>';
+      }).join('') +
+    '</section>';
+  }
+
   /* THE DIAGNOSTICS, BEHIND A TAP (5.0H.58, Phase 4).
 
      Three metric boxes, an estimate paragraph and a stage explanation stood
@@ -1192,7 +1291,59 @@
         return '<p class="sub">' + esc(b.says) + '</p>'; }).join('') +
       (pf.warnings || []).map(function (w) {
         return '<p class="sub">' + esc(w.says) + '</p>'; }).join('') +
+      /* THE TEXTS ARE DONE, SAID OUT LOUD (CUSTOMER PROMISE 2). Waiting and ready are already in the
+         sentence above; a finished Friday says so rather than going quiet about the customers. */
+      (pf.customer_messages && pf.customer_messages.state === 'SENT'
+        ? '<p class="sub">' + esc(pf.customer_messages.says) + '</p>' : '') +
     '</section>';
+  }
+
+  /* ONE DAY CARD: ONE STAGE, ONE CONCERN, ONE ACTION (OS1-C).
+   *
+   * The server decides the day, the stage and the button (functions/_lib/day-cycle.mjs); this
+   * only draws it. Its own class, `card--cycle`, so nothing that grabs the first `.card--stage`
+   * or `.card--preflight` finds it instead. When the stage belongs to the other person there is
+   * no button, and the sentence already says who it is waiting on. The day-level cards the server
+   * folded under it sit behind one tap, their buttons demoted so the card's action stays the one
+   * primary on the screen. */
+  var CYCLE_TOTAL = 12;
+  function cycleCardHtml(c, also, foldedHtml) {
+    if (!c || !c.concern) return '';
+    var a = c.action;
+    var btn = a
+      ? '<button type="button" class="btn btn--primary btn--big" data-act="' + esc(a.act) + '"' +
+          (a.id ? ' data-id="' + esc(a.id) + '"' : '') +
+          (a.mtype ? ' data-mtype="' + esc(a.mtype) + '"' : '') +
+          (a.date ? ' data-date="' + esc(a.date) + '"' : '') +
+          (a.driver ? ' data-driver="' + esc(a.driver) + '"' : '') +
+          (a.act === 'stage-go' ? ' data-stage="' + esc(c.stage) + '"' : '') +
+        '>' + esc(a.label) + '</button>'
+      : '';
+    var extra = '';
+    /* THE PAY TEXTS BRAY COPIES (OS1-C): offered where paying happens, never sent by HSF. */
+    if (c.stage === 'DRIVERS_PAID' && a) {
+      extra = '<button type="button" class="linkbtn linkbtn--tap cycle-link" data-act="cycle-paytexts" data-date="' +
+        esc(c.date) + '">Pay texts to copy</button>';
+    }
+    return '<section class="card card--cycle' + (c.terminal ? ' card--cycle-closed' : '') +
+        (c.waiting_on ? ' card--cycle-waiting' : '') + '" data-stage="' + esc(c.stage) +
+        '" data-date="' + esc(c.date) + '">' +
+      '<p class="cycle-kicker"><span>' + esc(c.short) + ' · ' + esc(c.stage_words || '') + '</span>' +
+        (c.terminal ? '' : '<span class="cycle-prog">' + esc(String(c.progress || '')) + ' of ' + CYCLE_TOTAL + '</span>') + '</p>' +
+      '<h2 class="cycle-head">' + esc(c.concern.head || '') + '</h2>' +
+      (c.concern.says ? '<p class="cycle-says">' + esc(c.concern.says) + '</p>' : '') +
+      btn + extra +
+      (also ? '<p class="cycle-also">' + esc(also) + '</p>' : '') +
+      (foldedHtml && foldedHtml.length
+        ? '<details class="cycle-more"><summary>' + foldedHtml.length + ' more for this day</summary>' +
+            foldedHtml.join('') + '</details>'
+        : '') +
+    '</section>';
+  }
+  /* A demoted button keeps its size and its place; only the emphasis moves (one primary action
+     is styling, never removal). */
+  function demotePrimary(html) {
+    return String(html || '').replace(/\bbtn--primary\b/g, 'btn--quiet');
   }
 
   function saturdayStageHtml(sat) {
@@ -1458,53 +1609,292 @@
     '</div>';
   }
 
-  function renderToday() {
-    var today = HSFBusinessDate.today();
+  /* ---------------------------------------------------------------------------
+     DRIVER OUTREACH (DO1, 2026-09-22)
+
+     Bray's sheet for one day. The staffing engine already decided who is needed; this shows who to
+     text, which KIND of ask it is — a SOFT ASK promises nothing, a WORK OFFER is real work from the
+     current plan — the words, and a one-line way to record the reply. HSF never sends: TEXT copies
+     the words and opens Messages, I SENT IT is Bray's own confirmation.
+     --------------------------------------------------------------------------- */
+  var OUTREACH_PILL = {
+    WORK_CONFIRMED: 'pill--ok', ASSIGNED: 'pill--ok', WORK_OFFERED: 'pill--warn',
+    SOFT_AVAILABLE: 'pill--soft', UNSURE: 'pill--quiet', ASKED: 'pill--quiet', NOT_ASKED: 'pill--quiet',
+    UNAVAILABLE: 'pill--quiet'
+  };
+  function money2(c) { return (c === null || c === undefined) ? '' : '$' + (Number(c) / 100).toFixed(0); }
+  function outreachCardHtml(c, lead, date) {
+    var type = c.outreach_type;
+    var badge = type === 'WORK_OFFER'
+      ? '<p class="dro-kind dro-kind--offer">WORK OFFER · real work from the plan</p>'
+      : (type === 'SOFT_ASK' ? '<p class="dro-kind">SOFT ASK · no work promised</p>' : '');
+    var facts = [];
+    if (c.available_words) facts.push(['Available', c.available_words]);
+    if (c.work) {
+      facts.push([type === 'WORK_OFFER' || c.status === 'WORK_OFFERED' ? 'The work' : (c.status === 'WORK_CONFIRMED' ? 'Confirmed for' : 'Would work'),
+        c.work.starts + ' to ' + c.work.ends + ' (estimate)']);
+      if (c.work.paid_words) facts.push(['Paid', 'about ' + c.work.paid_words + (c.work.pay_cents ? ' · about ' + money2(c.work.pay_cents) : '')]);
+    }
+    if (c.truck) facts.push(['Truck', c.truck === 'ESTIMATED' ? 'size estimated' : (c.truck === 'OBSERVED' ? 'seen on a real load' : 'size stated')]);
+    var msg = c.message
+      ? '<p class="riskmsg" id="omsg_' + esc(c.driver_id) + '">' + esc(c.message) + '</p>' : '';
+    var live = c.live && (c.live.state === 'COPIED' || c.live.state === 'SENT');
+    var actions = '';
+    if (c.message && !live) {
+      actions += '<button type="button" class="btn ' + (lead ? 'btn--primary' : 'btn--dark') + '" data-act="outreach-text" ' +
+        'data-id="' + esc(c.driver_id) + '" data-kind="' + esc(type) + '" data-date="' + esc(date) + '">TEXT ' +
+        esc(String(c.first || '').toUpperCase()) + '</button>';
+    }
+    if (live && c.live.state === 'COPIED') {
+      actions += '<button type="button" class="btn btn--dark" data-act="outreach-sent" data-id="' + esc(c.driver_id) +
+        '" data-kind="' + esc(c.live.kind) + '" data-date="' + esc(date) + '">I SENT IT</button>';
+    }
+    if (c.status !== 'ASSIGNED') {
+      actions += '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-answer-open" data-id="' +
+        esc(c.driver_id) + '">RECORD ANSWER</button>';
+    }
+    var changed = c.shift_changed
+      ? '<p class="note-inline"><strong>Shift changed.</strong> ' + esc(c.shift_changed.words) + '</p>' +
+        (c.shift_changed.kind === 'WORK_REMOVED'
+          ? '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-release" data-id="' + esc(c.driver_id) +
+              '" data-date="' + esc(date) + '">RELEASE ' + esc(String(c.first || '').toUpperCase()) + '</button>' : '')
+      : '';
+    return '<div class="dro' + (c.usable === false ? ' dro--muted' : '') + '" data-oc="' + esc(c.driver_id) + '">' +
+      '<p class="dro-head"><strong>' + esc(c.name) + '</strong> <span class="pill ' + (OUTREACH_PILL[c.status] || '') + '">' +
+        esc(String(c.status_words || '').toUpperCase()) + '</span></p>' +
+      (c.why ? '<p class="sub">' + esc(c.why) + '</p>' : '') +
+      (c.usable === false && c.unusable ? '<p class="sub">' + esc(c.unusable) + '</p>' : '') +
+      (!c.usable || !c.type_why || c.usable === false ? '' : '<p class="sub">' + esc(c.type_why) + '</p>') +
+      (facts.length ? '<dl class="dro-facts">' + facts.map(function (f) {
+        return '<dt>' + esc(f[0]) + '</dt><dd>' + esc(f[1]) + '</dd>'; }).join('') + '</dl>' : '') +
+      (c.note ? '<p class="sub">They said: “' + esc(c.note) + '”</p>' : '') +
+      (c.reconfirm && c.reconfirm.length ? '<p class="note-inline">' + esc(c.reconfirm.join(' ')) + '</p>' : '') +
+      changed + badge + msg +
+      (live ? '<p class="sub">' + (c.live.state === 'SENT' ? 'You sent this. Waiting on the answer.'
+        : 'Copied into Messages. Tap I SENT IT once it is sent.') + '</p>' : '') +
+      (actions ? '<div class="rowcard-actions">' + actions + '</div>' : '') +
+      '<div class="dro-answer" id="oans_' + esc(c.driver_id) + '" hidden>' +
+        '<p class="sub"><strong>What did ' + esc(c.first) + ' say?</strong>' +
+          (type === 'WORK_OFFER' || c.status === 'WORK_OFFERED'
+            ? ' YES accepts the shift above.' : ' Hours if he gave any: "7-12", "all day", "until 3".') + '</p>' +
+        '<label class="fld"><span>Their words</span><input type="text" data-oans-said="' + esc(c.driver_id) + '" ' +
+          'placeholder="e.g. yes, 7-12"></label>' +
+        '<div class="dro-ampm" data-oans-ampm="' + esc(c.driver_id) + '" hidden><p class="sub">Was that morning or evening?</p>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-ampm" data-id="' + esc(c.driver_id) + '" data-ampm="AM">MORNING</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-ampm" data-id="' + esc(c.driver_id) + '" data-ampm="PM">EVENING</button></div>' +
+        '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--ok btn--sm" data-act="outreach-answer" data-id="' + esc(c.driver_id) + '" data-date="' + esc(date) + '" data-answer="YES">YES</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-answer" data-id="' + esc(c.driver_id) + '" data-date="' + esc(date) + '" data-answer="MAYBE">NOT SURE</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-answer" data-id="' + esc(c.driver_id) + '" data-date="' + esc(date) + '" data-answer="NO">NO</button>' +
+        '</div></div>' +
+    '</div>';
+  }
+  function outreachBodyHtml(v) {
+    var d = v.date;
+    var choice = '';
+    var ch = v.choices || {};
+    if (ch.suggested && !ch.suggested.chosen) {
+      choice += '<div class="dro dro--choice"><p class="dro-head"><strong>A cheaper plan</strong></p>' +
+        '<p class="sub">With ' + esc(ch.suggested.drivers.join(' and ')) + ' the day is expected to cost about ' +
+          money2(ch.suggested.saves_cents) + ' less. Nobody is contacted unless you choose it.</p>' +
+        '<div class="rowcard-actions"><button type="button" class="btn btn--dark btn--sm" data-act="outreach-choose" ' +
+          'data-date="' + esc(d) + '" data-option="SUGGESTED">USE THIS PLAN</button></div></div>';
+    }
+    if (ch.resilience && !ch.resilience.chosen) {
+      choice += '<div class="dro dro--choice"><p class="dro-head"><strong>A better-prepared plan</strong></p>' +
+        '<p class="sub">' + esc(ch.resilience.drivers.join(' and ')) + ': about ' + money2(ch.resilience.extra_cents) +
+          ' more (' + esc(ch.resilience.premium_pct) + '%), and it ' + esc((ch.resilience.benefits || []).join('; ')) +
+          '. The cheapest plan stays the plan unless you choose this.</p>' +
+        '<div class="rowcard-actions"><button type="button" class="btn btn--dark btn--sm" data-act="outreach-choose" ' +
+          'data-date="' + esc(d) + '" data-option="RESILIENCE">USE THIS PLAN</button></div></div>';
+    }
+    var lead = true;
+    var cards = (v.candidates || []).filter(function (c) { return c.status !== 'NOT_ASKED' || c.outreach_type !== 'NONE' || c.why; })
+      .map(function (c) {
+        var isLead = lead && c.message && !(c.live && (c.live.state === 'COPIED' || c.live.state === 'SENT'));
+        if (isLead) lead = false;
+        return outreachCardHtml(c, isLead, d);
+      });
+    return (v.lyle ? '<p class="dro-lyle">' + esc(v.lyle) + '</p>' : '') +
+      (v.updating ? '<p class="note-inline">STAFFING UPDATING — something changed; the answer below is being worked out again.</p>' : '') +
+      choice + (cards.length ? cards.join('') : '<p class="empty">Nobody to contact for this day.</p>') +
+      '<p class="sub"><strong>HSF does not send these.</strong> TEXT copies the words and opens Messages; you send it.</p>';
+  }
+  function openOutreachSheet(date) {
+    state.outreachDate = date;
+    openSheet({ title: 'Drivers for ' + satDateWords(date), subtitle: 'Who to text, and what they said.', okLabel: null,
+      cancelLabel: 'Done', staticActions: true, body: '<p class="empty">Loading…</p>' });
+    return refreshOutreachSheet();
+  }
+  function refreshOutreachSheet() {
+    var date = state.outreachDate;
+    if (!date) return null;
+    return api('/operator/outreach?date=' + encodeURIComponent(date)).then(function (v) {
+      state.outreach = v;
+      var body = document.getElementById('sheetBody');
+      if (body) body.innerHTML = outreachBodyHtml(v);
+    }).catch(function (e) { toast('Could not load drivers: ' + e.message); });
+  }
+  function outreachPost(body) {
+    return api('/operator/outreach', { method: 'POST', body: body });
+  }
+
+  /* WHAT CHANGED (OCP1). The feed is a different question from TODAY: not "what do I do" but "what
+     happened". Active items that still need a person come first and clear themselves when done;
+     resolved ones and plain news are quieter. Nothing here sends anything to anybody. */
+  function eventAgo(iso) {
+    var ms = Date.now() - Date.parse(iso);
+    if (!isFinite(ms)) return '';
+    var m = Math.max(0, Math.round(ms / 60000));
+    if (m < 1) return 'just now';
+    if (m < 60) return m + ' min ago';
+    var h = Math.round(m / 60);
+    if (h < 24) return h + (h === 1 ? ' hour ago' : ' hours ago');
+    var dd = Math.round(h / 24);
+    return dd + (dd === 1 ? ' day ago' : ' days ago');
+  }
+  function eventRowHtml(e) {
+    var cls = 'evrow' + (e.active ? ' evrow--active' : ' evrow--done') +
+      (e.active && e.severity === 'URGENT' ? ' evrow--urgent' : '');
+    var tag = e.active ? (e.action_required ? 'NEEDS YOU' : 'OPEN') : (e.resolved_reason === 'HISTORY' ? '' : 'DONE');
+    return '<li class="' + cls + '">' +
+      '<p class="evrow-head"><strong>' + esc(e.words) + '</strong>' +
+        (tag ? ' <span class="pill' + (e.active && e.action_required ? ' pill--warn' : ' pill--quiet') + '">' + esc(tag) + '</span>' : '') +
+        ' <span class="evrow-when">' + esc(eventAgo(e.occurred_at)) + '</span></p>' +
+      '<p class="evrow-what">' + esc(e.summary) + '</p>' +
+      (e.active && e.open_screen
+        ? '<button type="button" class="btn btn--quiet btn--sm" data-act="activity-open" data-screen="' +
+            esc(e.open_screen) + '">OPEN</button>' : '') +
+    '</li>';
+  }
+  function loadActivityPeek() {
+    api('/operator/events?limit=3&days=2').then(function (r) {
+      var box = el('activityBody');
+      if (!box) return;
+      var evs = (r && r.events) || [];
+      box.innerHTML = '<section class="card"><h2>What changed</h2>' +
+        (evs.length ? '<ul class="evlist">' + evs.map(eventRowHtml).join('') + '</ul>'
+                    : '<p class="sub">Nothing new in the last two days.</p>') +
+        '<div class="rowcard-actions"><button type="button" class="btn btn--quiet btn--sm" data-act="go-activity">' +
+          'SEE EVERYTHING THAT CHANGED</button></div></section>';
+    }).catch(function () { /* the feed is a convenience; TODAY stands without it */ });
+  }
+  function renderActivity() {
     el('main').innerHTML =
+      '<section class="card"><button type="button" class="btn btn--quiet btn--sm" data-act="go-today">\u2039 Today</button>' +
+        '<h2 style="margin-top:8px">What changed</h2>' +
+        '<p class="sub">Newest first. Anything that still needs you is at the top and clears itself ' +
+          'when it is done. HSF does not text anybody from here.</p></section>' +
+      '<div id="activityList"><section class="card"><p class="empty">Loading…</p></section></div>';
+    api('/operator/events?limit=80&days=14').then(function (r) {
+      var evs = (r && r.events) || [];
+      var open = evs.filter(function (e) { return e.active; });
+      var past = evs.filter(function (e) { return !e.active; });
+      el('activityList').innerHTML =
+        (open.length ? '<section class="card"><h2>Still open</h2><ul class="evlist">' + open.map(eventRowHtml).join('') + '</ul></section>' : '') +
+        '<section class="card"><h2>History</h2>' +
+          (past.length ? '<ul class="evlist">' + past.map(eventRowHtml).join('') + '</ul>'
+                       : '<p class="sub">Nothing has changed in the last two weeks.</p>') +
+        '</section>';
+    }).catch(function (err) {
+      el('activityList').innerHTML = '<section class="card"><p class="err">Could not load: ' + esc(err.message) + '</p></section>';
+    });
+  }
+
+  function renderToday(opts) {
+    var today = HSFBusinessDate.today();
+    /* QUIET (DP1): the screen already shows TODAY, so it stays until the new answer replaces it —
+       no "Loading…" flash, no jump. Only the newest read may paint. */
+    var quiet = !!(opts && opts.quiet && el('cycleBody') && el('needsBody'));
+    var seq = ++todaySeq;
+    var gen = writeGen;
+    todayAskedGen = gen;
+    if (!quiet) el('main').innerHTML =
       (state.online ? '' :
         '<section class="card"><p class="note-inline"><strong>OFFLINE — WHAT YOU ARE ' +
         'LOOKING AT MAY BE OUT OF DATE.</strong> This is the last thing that loaded. ' +
         'Changes are blocked until you are back on.</p></section>') +
-      /* THE DAY LEADS, NOT THE BACKLOG (5.0H.58, Phase 4).
+      /* FOUR QUESTIONS, IN THIS ORDER (OCP1, owner direction):
+       *   1. what is urgent?   2. what needs me?   3. is the day ready?   4. what routine
+       *   work is waiting, and what changed?
        *
-       * These two were the other way round, so TODAY opened with "46 THINGS
-       * NEED YOU" and a wall of identical red buttons, and the state of the
-       * Saturday — the reason the screen exists — was somewhere below them.
-       * Harlan's first question is what day he is in. */
+       * 5.0H.58 put the day first because TODAY then opened with "46 THINGS NEED YOU" and a
+       * wall of identical red buttons. That wall is gone — routine work is queued into one card
+       * per kind, and only the first card leads — so the day no longer has to be protected from
+       * the list, and the few things that genuinely cannot wait go above both. */
+      '<div id="urgentBody"></div>' +
+      /* THE DAY CARD (OS1-C): the one stage, concern and action for the day that matters now. */
+      '<div id="cycleBody"></div>' +
+      '<div id="needsBody"><section class="card"><p class="empty">Loading…</p></section></div>' +
       '<div id="stageBody"></div>' +
-      '<div id="needsBody"><section class="card"><p class="empty">Loading…</p></section></div>';
+      '<div id="activityBody"></div>';
 
     api('/operator/today?date=' + today).then(function (d) {
+      if (seq !== todaySeq || state.screen !== 'today' || !el('cycleBody')) return;
+      todayLoadedGen = Math.max(todayLoadedGen, gen);
       state.todayData = d;
-      var real = (d.needs_you || []).filter(function (n) { return n.severity !== 'INFO'; });
+      /* FOLDED UNDER THE DAY CARD (OS1-C): the server tagged them; they are drawn inside the card,
+         not in the list, and the badge already counts them once. */
+      var dayCard = d.saturday && d.saturday.cycle;
+      var foldedNeeds = dayCard ? (d.needs_you || []).filter(function (n) { return n.folded_under === 'DAY_CARD' && !n.urgent; }) : [];
+      var real = (d.needs_you || []).filter(function (n) {
+        return n.severity !== 'INFO' && !n.urgent && foldedNeeds.indexOf(n) < 0; });
+      var cycleLeads = !!(dayCard && dayCard.action);
+      var quietIfLed = function (html) { return cycleLeads ? demotePrimary(html) : html; };
+      el('cycleBody').innerHTML = dayCard
+        ? cycleCardHtml(dayCard, d.saturday.cycle_also, foldedNeeds.map(function (n) { return demotePrimary(todayExceptionHtml(n)); }))
+        : '';
+      /* THE FEW THINGS THAT CANNOT WAIT FOR THE LIST (OCP1): a promise about to be missed, a
+         driver who dropped out, orders not arriving. Each shown in full, above everything. */
+      var urgent = (d.needs_you || []).filter(function (n) { return n.urgent; });
+      el('urgentBody').innerHTML = urgent.length
+        ? '<section class="card card--urgent"><h2>' + (urgent.length === 1 ? 'Urgent' : urgent.length + ' urgent') + '</h2>' +
+            urgent.map(todayExceptionHtml).join('') + '</section>'
+        : '';
+      loadActivityPeek();
 
       /* ONE MONEY EXCEPTION, NOT ONE PER PAYMENT.
 
          Money obligations arrive one per customer. Six unpaid deliveries is one
          job — open MONEY and work through it — not six cards that push the
          truck problem off the screen. */
-      var moneyKinds = { MONEY: 1, PAYMENT: 1, UNPAID: 1, RECONCILE: 1 };
+      /* WAGES ARE NOT UNPAID DELIVERIES (MB1). The old test matched any title containing
+         "owed", so "BOWMAN IS OWED $104" was swept into the money pile and the collapsed card
+         announced "2 deliveries have not been paid for" — about a driver HSF owes, not a
+         customer who owes HSF. Cash still with a driver, meanwhile, matched nothing and sat
+         outside as its own card. Both are decided by type now, not by a word in a sentence. */
+      var CUSTOMER_MONEY = { MONEY_UNPAID: 1, MONEY_MISMATCH: 1, VERIFY_PAYMENT: 1,
+        FOLLOW_UP_UNPAID: 1, PAYMENT_NEEDS_VERIFICATION: 1, PROBLEM_UNPAID: 1,
+        PROBLEM_PAYMENT_MISMATCH: 1, PROBLEM_PAYMENT_UNVERIFIED: 1, MONEY_DATA_QUESTION: 1,
+        CASH_WITH_DRIVER: 1 };
       var moneyOnes = real.filter(function (n) {
-        return moneyKinds[String(n.type || '').split('_')[0]] ||
-               /money|paid|payment|owes|owed/i.test(String(n.title || ''));
+        return !!CUSTOMER_MONEY[String(n.obligation_type || n.type || '')];
       });
       var others = real.filter(function (n) { return moneyOnes.indexOf(n) < 0; });
 
       /* A LIST, not a string, so the first one can lead and the rest can be
          put behind a tap. Money goes last on purpose: it is real work, and it
          is never the thing that stops a Saturday leaving the barn. */
-      var cardList = others.map(todayExceptionHtml);
+      /* ONE BIG "REVIEW THAT DAY", however many days wait (P2R-FINAL). The oldest
+         unsettled day is the primary; any others keep their button, demoted, so
+         the screen never offers several competing primaries. */
+      todayPrimaryReview = others.filter(function (n) { return n.obligation_type === 'DAY_REVIEW'; })
+        .map(function (n) { return String(n.entity_id); }).sort()[0] || null;
+      var cardList = others.map(function (n) { return quietIfLed(todayExceptionHtml(n)); });
 
       if (moneyOnes.length) {
+        /* One sentence for however many money problems there are, and it counts problems
+           rather than claiming they are all the same kind (MB1). */
+        var moneyHeadline = moneyOnes.length === 1 ? moneyOnes[0].title
+          : moneyOnes.length + ' things about the money need you';
         cardList.push(exceptionCard(
-          esc(moneyOnes.length === 1 ? moneyOnes[0].title
-              : moneyOnes.length + ' deliveries have not been paid for'),
+          esc(moneyHeadline),
           moneyOnes.length === 1 ? esc(moneyOnes[0].detail || '')
             : 'They are all on the money screen, worst first.',
           'Money that is owed does not chase itself.',
-          '<div class="rowcard-actions">' +
+          quietIfLed('<div class="rowcard-actions">' +
             '<button type="button" class="btn btn--primary" data-act="go-money">OPEN THE MONEY SCREEN</button>' +
-          '</div>'));
+          '</div>')));
       }
 
       var n = others.length + (moneyOnes.length ? 1 : 0);
@@ -1547,7 +1937,7 @@
          screen that appears immediately and fills in one card beats a screen
          that waits for the optimizer. */
       el('stageBody').innerHTML = '<div id="preflightBody"></div>' +
-        saturdayStageHtml(sat) + driverRowsHtml(sat);
+        quietIfLed(saturdayStageHtml(sat) + driverRowsHtml(sat)) + phoneRowsHtml(sat);
       if (sat && sat.preflight_available && sat.date) {
         api('/operator/saturday-preflight?date=' + encodeURIComponent(sat.date))
           .then(function (r) {
@@ -1555,7 +1945,20 @@
             if (!pf) return;
             state.preflight = pf;
             var box = el('preflightBody');
-            if (box) box.innerHTML = preflightHtml(pf);
+            /* Decided from the TODAY payload before this request was sent, so the emphasis never
+               moves under the reader's thumb (OS1-C keeps the 5.0H.78 rule). */
+            if (box) box.innerHTML = quietIfLed(preflightHtml(pf));
+            /* THE SAME CARD WITH THE SOLVED PLAN (OS1-C). Swapped in only when it is the same day
+               at the same stage, so the button the person is reaching for never moves. */
+            var pc = r && r.cycle;
+            var cb = el('cycleBody');
+            if (pc && dayCard && cb && pc.date === dayCard.date && pc.stage === dayCard.stage &&
+                !!pc.action === !!dayCard.action) {
+              var more = cb.querySelector('.cycle-more');
+              cb.innerHTML = cycleCardHtml(pc, d.saturday.cycle_also, []);
+              var sec = cb.querySelector('.card--cycle');
+              if (more && sec) sec.appendChild(more);
+            }
             /* NOTHING ELSE ON THE SCREEN IS TOUCHED. The day card was already
                drawn with the right emphasis, decided from `preflight_available`
                before this request was even sent — see saturdayStageHtml(). A
@@ -1571,6 +1974,17 @@
          morning, and nothing anywhere defined what the number was allowed to
          include. What needs a person now is a judgement, and judgements belong
          in one place. `n` above still decides the LAYOUT of the cards. */
+      /* STAFFING BEING WORKED OUT AGAIN (DP1): the answer is computed after the change that caused it,
+         in the background, in about a second. Asked again shortly, a bounded number of times per
+         change, so the card that says "updating" is replaced by the answer without a tap. */
+      if (dayCard && dayCard.staffing_pending && (state.todayPendingTries || 0) < 4) {
+        state.todayPendingTries = (state.todayPendingTries || 0) + 1;
+        setTimeout(function () {
+          if (state.screen === 'today' && !overlayOpen() && seq === todaySeq) renderToday({ quiet: true, followUp: true });
+        }, 2500);
+      } else if (!(dayCard && dayCard.staffing_pending)) {
+        state.todayPendingTries = 0;
+      }
       var badge = el('todayBadge');
       /* NO FALLBACK (5.0H.58, Phase 4). This used to fall back to `n`, the
          number of cards on screen, whenever the server did not send a count —
@@ -1580,6 +1994,10 @@
       var count = (d.action_count === undefined || d.action_count === null) ? 0 : d.action_count;
       if (badge) { if (count) { badge.textContent = count; badge.hidden = false; } else { badge.hidden = true; } }
     }).catch(function (err) {
+      /* A quiet re-read that failed leaves the last answer standing, and says nothing over it; the
+         next close or change asks again. */
+      if (seq === todaySeq) todayAskedGen = todayLoadedGen;
+      if (seq !== todaySeq || quiet || !el('needsBody')) return;
       el('needsBody').innerHTML = '<section class="card"><p class="err">' + esc(err.message) + '</p></section>';
     });
   }
@@ -1587,7 +2005,49 @@
   /* One exception, rendered in the one shape. The action set is chosen by what
      the obligation actually supports — a card with a button that cannot finish
      the job is worse than a card with no button. */
+  var todayPrimaryReview = null;
+  /* A CUSTOMER'S PROMISE AT RISK (OCP1). What is happening, by how much, and — only once the
+     forecast is clearly outside the promise — the text to send, written and ready. HSF never
+     sends it: the button copies it, and Lyle sends it from his own phone. */
+  function promiseRiskHtml(nx) {
+    var cu = nx.customer_update;
+    var box = cu && cu.text
+      /* Shown whole, as text that wraps at any width and any text size — a fixed-height box
+         clipped it at 200%. COPY takes it exactly as shown. */
+      ? '<p class="sub riskmsg-label">Text for the customer — you send it</p>' +
+        '<p class="riskmsg" id="riskmsg_' + esc(nx.route_stop_id) + '">' + esc(cu.text) + '</p>' +
+        '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="risk-copy" data-id="' +
+            esc(nx.route_stop_id) + '">COPY THE TEXT</button>' +
+          /* COPYING IS NOT SENDING (CL1). The draft could only ever be copied, so a person who
+             sent it had no way to say so and the same words came back on every refresh. This is
+             the separate, deliberate tap that closes the loop. */
+          '<button type="button" class="btn" data-act="risk-sent" data-id="' +
+            esc(nx.route_stop_id) + '" data-order="' + esc(nx.order_id || '') + '" data-level="' +
+            esc(nx.promise_level || '') + '" data-estimate="' + esc(cu.estimate_min || '') +
+            '">I SENT IT</button>' +
+          (nx.order_id ? '<button type="button" class="btn btn--quiet btn--sm" data-act="order-edit" data-id="' +
+            esc(nx.order_id) + '">Open the order</button>' : '') +
+        '</div>'
+      : (nx.order_id ? '<div class="rowcard-actions"><button type="button" class="btn btn--quiet btn--sm" ' +
+          'data-act="order-edit" data-id="' + esc(nx.order_id) + '">Open the order</button></div>' : '');
+    /* No usable last name: no words to copy, and the card says why (FIELD RELIABILITY SPRINT 1). */
+    if (cu && cu.reason === 'LAST_NAME_NEEDED') {
+      box = '<p class="note-inline note-inline--warn">' + esc(lastNameNeededWords()) + '</p>' + box;
+    }
+    /* Already told, and still true: say when, instead of offering the same words again. */
+    var toldLine = (cu && cu.reason === 'ALREADY_TOLD')
+      ? '<p class="sub">\u2713 You told them ' + esc(cu.why || 'already') + '</p>'
+      : ((cu && cu.again_because) ? '<p class="sub">' + esc(cu.again_because) + '</p>' : '');
+    return '<div class="exc exc--risk exc--' + esc(String(nx.promise_level || '').toLowerCase()) + '">' +
+      '<p class="exc-who">' + esc(nx.title) + '</p>' +
+      '<p class="exc-what">' + esc(nx.detail || '') + '</p>' + toldLine +
+      (nx.recommended_action ? '<p class="exc-why">' + esc(nx.recommended_action) + '</p>' : '') +
+      box + '</div>';
+  }
+
   function todayExceptionHtml(nx) {
+    if (nx.type === 'PROMISE_AT_RISK') return promiseRiskHtml(nx);
     var actions = '';
     /* A PHONE THAT PAIRED ITSELF (2026-09-05). The approval tap is gone; the
        control that replaced it is right here, on the card that announced the
@@ -1611,6 +2071,21 @@
           '<button type="button" class="btn btn--quiet btn--sm" data-act="msg-handled" ' +
             'data-id="' + esc(nx.order_id) + '" data-mtype="' + esc(nx.message_type) + '">ALREADY HANDLED</button>' +
         '</div>';
+    } else if (nx.obligation_type === 'DRIVER_OUTREACH' || nx.obligation_type === 'DRIVER_SHIFT_CHANGED' ||
+               nx.obligation_type === 'DRIVER_COMMITMENT_CHANGED') {
+      /* BRAY'S DRIVER OUTREACH (DO1): one sheet for the day — who to text, the words, and a fast way
+         to record what they said. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="outreach-open" data-date="' +
+            esc(String(nx.entity_id || '').split('|')[0]) + '">' +
+            (nx.obligation_type === 'DRIVER_OUTREACH' ? 'CONTACT DRIVERS' : 'OPEN DRIVERS FOR THAT DAY') + '</button>' +
+        '</div>';
+    } else if (nx.queued) {
+      /* ONE QUEUE FOR A PER-REVIEW KIND OF WORK (OCP1): the records are on the reviews screen. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" ' +
+            'data-id="reviews">OPEN REVIEWS</button>' +
+        '</div>';
     } else if (nx.obligation_type === 'THANK_REVIEWER' ||
                nx.obligation_type === 'REVIEW_SERVICE_FOLLOW_UP') {
       actions = '<div class="rowcard-actions">' +
@@ -1618,6 +2093,66 @@
             'data-id="' + esc(nx.entity_id) + '">REVIEW &amp; SEND</button>' +
           '<button type="button" class="btn btn--quiet btn--sm" data-act="thank-handled" ' +
             'data-id="' + esc(nx.entity_id) + '">ALREADY HANDLED</button>' +
+        '</div>';
+    } else if (nx.obligation_type === 'DAY_STAFFING') {
+      /* HOW MANY DRIVERS THAT DAY NEEDS (P3, 2026-09-20). Advisory: it opens the day so Lyle can
+         see who is confirmed and record an answer. It never messages anybody and never assigns. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="go-routes" ' +
+            'data-date="' + esc(nx.entity_id) + '">OPEN THAT DAY</button>' +
+        '</div>';
+    } else if (nx.obligation_type === 'GET_TRUCK_INFO') {
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" ' +
+            'data-id="drivers">OPEN DRIVERS &amp; TRUCKS</button>' +
+        '</div>';
+    } else if (nx.obligation_type === 'CUSTOMER_FOLLOW_UP') {
+      /* ONE CARD FOR THE WHOLE CATEGORY (P5A card, reshaped P5B, 2026-09-20).
+       *
+       * P5A put one card here per delivery. Its first production load raised twelve and took
+       * TODAY from about 31 items to 43 — every card legitimate, and the screen still wrong: a
+       * list where routine courtesy outnumbers money, staffing and promises at risk stops being
+       * a list of what needs doing. The individual follow-ups did not go away; they moved
+       * behind one door, in an order that puts a customer HSF has already had to fix ahead of
+       * nine routine check-ins. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="followup-queue">' +
+            'REVIEW FOLLOW-UPS</button>' +
+        '</div>';
+    } else if (nx.obligation_type === 'ORDER_CORRECTION_PROPOSED') {
+      /* A DRIVER SAW SOMETHING DIFFERENT AT THE DOOR (P2R, 2026-09-21).
+         The card already says the problem, the evidence, why it matters and
+         whether it blocks; the decision is one tap either way. Nothing about the
+         order or the money has moved until one of these is pressed. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="correction-decide" ' +
+            'data-id="' + esc(nx.entity_id) + '" data-decision="APPROVE">APPROVE</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="correction-decide" ' +
+            'data-id="' + esc(nx.entity_id) + '" data-decision="REJECT">REJECT</button>' +
+        '</div>';
+    } else if (nx.obligation_type === 'ROUTE_REPAIR_NEEDS_APPROVAL') {
+      /* THE REPAIR IS ALREADY WORKED OUT; it needs a person because it moves a
+         customer between drivers, adds or drops somebody, or cannot keep a
+         promise. Opening the day shows it ready to send — no waiting on a
+         calculation after the tap. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="go-routes" ' +
+            'data-date="' + esc(nx.entity_id) + '">OPEN THE NEW PLAN</button>' +
+        '</div>';
+    } else if (nx.obligation_type === 'TRUCK_CAPACITY_CONCERN') {
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" ' +
+            'data-id="drivers">OPEN DRIVERS &amp; TRUCKS</button>' +
+        '</div>';
+    } else if (nx.obligation_type === 'DAY_REVIEW') {
+      /* THE DAY-AFTER REVIEW (P1, 2026-09-20). The owner finished a Saturday, opened this screen
+         on Sunday morning looking for exactly this, and found nothing — so the one thing this
+         card must do is be impossible to miss and open the whole review in one tap. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn ' +
+            (String(nx.entity_id) === todayPrimaryReview ? 'btn--primary btn--big' : 'btn--dark') +
+            '" data-act="day-review" ' +
+            'data-date="' + esc(nx.entity_id) + '">REVIEW THAT DAY</button>' +
         '</div>';
     } else if (nx.obligation_type === 'LONG_DISTANCE_PRICE_REQUIRED') {
       /* THE ONE CARD FOR AN ADDRESS THAT COSTS MORE TO REACH THAN IT PAYS
@@ -1655,6 +2190,12 @@
           '<button type="button" class="btn btn--primary" data-act="go-routes"' +
             (nx.delivery_date ? ' data-date="' + esc(nx.delivery_date) + '"' : '') + '>' +
             'PLAN TOMORROW</button>' +
+        '</div>';
+    } else if (nx.type === 'PAY_HOURS_NEEDED' && nx.hours_driver_id && nx.work_date) {
+      /* ONE DRIVER, ONE DAY: the hours sheet itself, not a list to go and find (DP1). */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="dm-hours" data-driver="' +
+            esc(nx.hours_driver_id) + '" data-date="' + esc(nx.work_date) + '">ENTER HOURS</button>' +
         '</div>';
     } else if (nx.type === 'CHECK_TEXTS') {
       actions = nx.checked_today ? '<p class="sub">Done for today.</p>'
@@ -1762,6 +2303,10 @@
         '<button type="button" class="btn btn--quiet btn--sm addbyhand" data-act="new-order">' +
           '+ Add an order by hand</button>' +
       '</section>' +
+      /* REORDER OPPORTUNITIES (Repeat Revenue 1). Past paid customers who may need more wood,
+         ranked, with the words already written. HSF sends nothing: copy, send from your phone,
+         tap I SENT IT. */
+      '<section class="card" id="reorderCard"><p class="empty">Loading reorder opportunities\u2026</p></section>' +
       '<section class="card"><h2 id="orderListTitle">Orders</h2>' +
         '<div id="orderList"><p class="empty">Loading…</p></div></section>';
 
@@ -1772,6 +2317,87 @@
     });
 
     loadOrders();
+    loadReorders();
+  }
+
+  function loadReorders() {
+    return api('/operator/repeat-revenue').then(function (d) {
+      state.reorders = d.opportunities || [];
+      var box = el('reorderCard');
+      if (!box) return;
+      var m = d.metrics || {};
+      var stats = m.messages_sent
+        ? '<p class="sub">This season: ' + m.messages_sent + ' asked \u00b7 ' + m.replies + ' replied \u00b7 ' +
+            m.reorders + ' reordered \u00b7 $' + esc(m.reorder_revenue_display) +
+            (m.conversion_rate !== null ? ' \u00b7 ' + m.conversion_rate + '% came back' : '') + '</p>'
+        : '';
+      if (!state.reorders.length) {
+        box.innerHTML = '<h2>Reorder opportunities</h2>' +
+          '<p class="empty">None today.' + (d.upcoming && d.upcoming.count
+            ? ' ' + d.upcoming.count + ' past customer' + (d.upcoming.count === 1 ? '' : 's') +
+              ' coming up' + (d.upcoming.next && d.upcoming.next[0] ? ', the first around ' + esc(d.upcoming.next[0].date) : '') + '.'
+            : '') + '</p>' + stats;
+        return;
+      }
+      box.innerHTML = '<h2>Reorder opportunities \u00b7 ' + state.reorders.length + '</h2>' +
+        '<p class="sub">Past customers who may need more wood. HSF sends nothing: copy the text, ' +
+          'send it from your phone, then tap I SENT IT.</p>' + stats +
+        state.reorders.map(function (o) {
+          return '<div class="rowcard" data-rr="' + esc(o.id) + '">' +
+            '<div class="rowcard-top"><strong>' + esc(o.customer_name || 'Customer') + '</strong>' +
+              '<span>' + esc(o.phone || '') + '</span></div>' +
+            (o.why || []).map(function (w) { return '<p class="rowcard-meta">' + esc(w) + '</p>'; }).join('') +
+            (o.draft
+              ? '<p class="rr-draft" id="rrText_' + esc(o.id) + '" style="margin:8px 0;padding:10px;border-radius:8px;background:var(--paper-2,#f4f1ec)">' +
+                  esc(o.draft) + '</p>' +
+                '<div class="rowcard-actions">' +
+                  '<button type="button" class="btn btn--sm btn--primary" data-act="rr-copy" data-id="' + esc(o.id) + '">COPY TEXT</button>' +
+                  '<button type="button" class="btn btn--sm" data-act="rr-sent" data-id="' + esc(o.id) + '">I SENT IT</button>' +
+                '</div>'
+              : '<p class="rowcard-meta"><span class="pill pill--warn">' + esc(o.blocker || 'CUSTOMER LAST NAME NEEDED') + '</span> ' +
+                  'Add their last name on the order to get a text.</p>') +
+            '<div class="rowcard-actions">' +
+              '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-skip" data-id="' + esc(o.id) + '">NOT THIS YEAR</button>' +
+              '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-reply" data-id="' + esc(o.id) + '">THEY REPLIED</button>' +
+              '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-stop" data-id="' + esc(o.id) + '">STOP TEXTING</button>' +
+            '</div></div>';
+        }).join('');
+    }).catch(function (err) {
+      var box = el('reorderCard');
+      if (box) box.innerHTML = '<h2>Reorder opportunities</h2><p class="err">' + esc(err.message) + '</p>';
+    });
+  }
+
+  function reorderAction(id, body, done) {
+    if (state.online === false) { toast('OFFLINE \u2014 nothing was saved.'); return; }
+    body.id = id;
+    return api('/operator/repeat-revenue', { method: 'POST', body: body })
+      .then(function (r) { toast(done || r.note || 'Saved'); loadReorders(); })
+      .catch(function (err) { toast(err.message); });
+  }
+
+  function openReorderReplySheet(id) {
+    openSheet({
+      title: 'What did they say?',
+      subtitle: 'Paste or type their reply. A request to stop is recorded and honored for good.',
+      okLabel: 'SAVE',
+      focus: '#rr_text',
+      body:
+        fieldHtml('rr_text', 'Their reply', '', { textarea: true, rows: 3 }) +
+        selectHtml('rr_answer', 'In short', 'OTHER', [
+          { value: 'YES_ORDER', label: 'Yes, they want wood' },
+          { value: 'NOT_NOW', label: 'Not this season' },
+          { value: 'OTHER', label: 'Something else' }
+        ]),
+      onSave: function () {
+        return api('/operator/repeat-revenue', { method: 'POST', body: {
+          id: id, action: 'REPLY', text: val('rr_text'), answer: val('rr_answer') } })
+          .then(function (r) {
+            toast(r.opted_out ? 'Recorded: they will not be texted again' : 'Reply saved');
+            loadReorders();
+          });
+      }
+    });
   }
 
   function loadOrders() {
@@ -1948,6 +2574,26 @@
      to the additive base — a browser adding up per-package prices would quote
      a different figure from the one an approval stamps. */
 
+  /* PRICING CODES ARE HSF'S, NOT LYLE'S (custom-order hotfix, 2026-09-16). The order sheet
+     printed CUSTOM_FORMULA under a $0.00 that was never going to be the price. Said in words,
+     and anything unrecognised says nothing rather than a code. */
+  var PRICE_BASIS_WORDS = {
+    STANDARD: 'Standard package price',
+    ADDITIVE_ITEMS: 'Packages added together',
+    CUSTOM_FORMULA: 'Custom price, worked out from the piece count',
+    ORDER_TOTAL_OVERRIDE: 'Price set by hand',
+    'EXPLICIT OVERRIDE': 'Price set by hand'
+  };
+  function priceBasisWords(code) { return PRICE_BASIS_WORDS[String(code || '')] || ''; }
+
+  /* An order with a CUSTOM line and no piece count has no price yet, whatever $0 says. */
+  function customLineUncounted(items) {
+    return (items || []).some(function (i) {
+      return String(i.package || '').toUpperCase() === 'CUSTOM' &&
+        !(Number(i.custom_pieces) > 0);
+    });
+  }
+
   function LineEditor(root, initialItems, opts) {
     opts = opts || {};
     var self = {};
@@ -1962,6 +2608,13 @@
       : [{ package: '', quantity: 1, custom_pieces: '' }];
     var errors = {};
     var priceTimer = null;
+    /* FILL MY SPACE (0082): an explicit choice on the order's CUSTOM line, never inferred from a
+       blank count. Kept when the planning estimate is typed, changed or cleared. */
+    var fillSpace = String(opts.fillMode || '').toUpperCase() === 'FILL_SPACE';
+    function hasCustomLine() {
+      return lines.some(function (l) { return l.package === 'CUSTOM'; });
+    }
+    self.fillMode = function () { return fillSpace && hasCustomLine() ? 'FILL_SPACE' : null; };
 
     self.items = function () {
       return lines.filter(function (l) { return l.package; }).map(function (l) {
@@ -1981,10 +2634,15 @@
         var q = Number(l.quantity);
         if (!isFinite(q) || q < 1 || Math.round(q) !== q) { errors[i] = 'How many? Use a whole number, 1 or more.'; return; }
         if (q > 20) { errors[i] = 'That is more than 20 of one package — check it before saving.'; return; }
-        if (l.package === 'CUSTOM') {
+        /* FILL MY SPACE SAVES (sat-casey, 2026-09-29). A blank count is FILL MY SPACE /
+           QUANTITY TBD, and the order still saves: this used to refuse it, so a real
+           fill-my-space order could not even have its date moved. The planning estimate is
+           asked for by TODAY (PLANNING QUANTITY NEEDED), never by SAVE. A count that is typed
+           must still be a real one. */
+        if (l.package === 'CUSTOM' && String(l.custom_pieces).trim() !== '') {
           var p = Number(l.custom_pieces);
-          if (l.custom_pieces === '' || !isFinite(p) || p <= 0) {
-            errors[i] = 'A CUSTOM line needs a piece count.';
+          if (!isFinite(p) || p < 1 || Math.round(p) !== p) {
+            errors[i] = 'Pieces must be a whole number, 1 or more — or leave it blank for fill my space.';
           }
         }
       });
@@ -1993,6 +2651,8 @@
 
     function lineHtml(l, i) {
       var isCustom = l.package === 'CUSTOM';
+      var firstCustom = isCustom && lines.findIndex(function (x) { return x.package === 'CUSTOM'; }) === i;
+      var fillHere = isCustom && fillSpace;
       return '<div class="pkgline" data-line="' + i + '">' +
         '<div class="pkgline-top">' +
           '<label class="field pkgline-pkg"><span>Package</span>' +
@@ -2008,10 +2668,22 @@
           '<button type="button" class="btn btn--quiet pkgline-x" data-line-remove="' + i + '" ' +
             'aria-label="Remove this package line">REMOVE</button>' +
         '</div>' +
+        (firstCustom
+          ? '<label class="pkgline-fill"><input type="checkbox" data-fill-space' + (fillSpace ? ' checked' : '') + '> ' +
+              '<strong>FILL MY SPACE</strong> (the count is a planning estimate)</label>'
+          : '') +
         (isCustom
-          ? '<label class="field"><span>How many pieces?</span>' +
+          ? '<label class="field"><span>' + (fillHere
+                ? 'Planning estimate ~ pieces (truck capacity only)' : 'How many pieces?') + '</span>' +
             '<input type="number" inputmode="numeric" min="1" step="1" ' +
-              'data-line-field="custom_pieces" data-line="' + i + '" value="' + esc(l.custom_pieces) + '"></label>'
+              'data-line-field="custom_pieces" data-line="' + i + '" value="' + esc(l.custom_pieces) + '"></label>' +
+            (fillHere
+              ? '<p class="sub pkgline-tbd"><strong>FILL MY SPACE, quantity TBD</strong> until the driver records the ' +
+                  '<strong>actual count</strong> at SPACE FULL. That count is the quantity and sets the final price. ' +
+                  'The number here is only the planning estimate for the truck \u2014 never the quantity or a quote.</p>'
+              : '<p class="sub pkgline-tbd">Blank = <strong>FILL MY SPACE, quantity TBD</strong>. ' +
+              'The driver counts it at CUSTOMER SAID STOP. A number here is the estimate HSF ' +
+              'plans the load with until then.</p>')
           : '') +
         '<div class="pkgline-sub" data-line-sub="' + i + '"></div>' +
         (errors[i] ? '<p class="pkgline-err" role="alert">' + esc(errors[i]) + '</p>' : '') +
@@ -2054,12 +2726,54 @@
             }
             var sub = idx === -1 ? null : root.querySelector('[data-line-sub="' + idx + '"]');
             if (sub) {
-              sub.textContent = l.quantity + ' × ' + l.package +
-                (l.each_display ? ' at $' + l.each_display + ' each' : '') +
-                (l.line_display ? ' = $' + l.line_display : '');
+              sub.textContent = (l.package === 'CUSTOM' && !(Number(l.custom_pieces) > 0))
+                ? l.quantity + ' × CUSTOM — fill my space, quantity TBD'
+                : l.quantity + ' × ' + l.package +
+                  (l.each_display ? ' at $' + l.each_display + ' each' : '') +
+                  (l.line_display ? ' = $' + l.line_display : '');
             }
           });
           if (!box) return;
+          /* QUANTITY TBD IS NOT $0 (sat-casey). An uncounted fill-my-space line adds nothing
+             to the pricer's total, so "Customer pays $0.00" would be a fake price. Without an
+             agreed amount the sheet says TBD and leaves the header saying it is not priced. */
+          var overrideOn = opts.override && opts.override() !== null && opts.override() !== '';
+          if (r.quantity_tbd && !overrideOn) {
+            box.innerHTML =
+              (Number(r.additive_base_cents) > 0
+                ? '<div class="pkgtotal-row"><span>Counted packages</span><strong>$' +
+                    esc(dollars(r.additive_base_cents)) + '</strong></div>'
+                : '') +
+              '<div class="pkgtotal-row pkgtotal-row--due"><span>Customer pays</span><strong>TBD</strong></div>' +
+              '<p class="sub">FILL MY SPACE — the price comes from the driver\u2019s count at ' +
+                'CUSTOMER SAID STOP' + (Number(r.additive_base_cents) > 0 ? ', plus the packages above' : '') +
+                '. Planning needs an estimated piece count before Saturday can be sent.</p>';
+            var tNow = document.getElementById('priceNow');
+            var tWhy = document.getElementById('priceBasis');
+            if (tNow) tNow.textContent = 'Not priced yet';
+            if (tWhy) tWhy.textContent = 'Fill my space — quantity TBD until the driver counts it.';
+            var tBox = document.getElementById('priceBox');
+            if (tBox) tBox.classList.add('pricebox--unpriced');
+            return;
+          }
+          /* FILL MY SPACE (0082): with a planning estimate the pricer returns a figure, and it is
+             an ESTIMATE. The customer pays what the driver's actual count makes it. */
+          if (self.fillMode() && !overrideOn) {
+            box.innerHTML =
+              '<div class="pkgtotal-row" data-fill-estimate-price><span>Planning estimate price (not a quote)</span><strong>~$' +
+                esc(r.amount_due_display || dollars(r.amount_due_cents)) + '</strong></div>' +
+              '<div class="pkgtotal-row pkgtotal-row--due" data-fill-final-price><span>Final price</span><strong>' +
+                (opts.finalDisplay ? '$' + esc(opts.finalDisplay) : 'TBD') + '</strong></div>' +
+              '<p class="sub">FILL MY SPACE \u2014 the final price comes from the driver\u2019s actual count at SPACE FULL.</p>';
+            var fNow = document.getElementById('priceNow');
+            var fWhy = document.getElementById('priceBasis');
+            if (fNow) fNow.textContent = opts.finalDisplay ? '$' + opts.finalDisplay : 'Final price TBD';
+            if (fWhy) fWhy.textContent = opts.finalDisplay ? 'Final price, from the driver\u2019s actual count.'
+              : 'Fill my space \u2014 set by the driver\u2019s actual count.';
+            var fBox = document.getElementById('priceBox');
+            if (fBox) fBox.classList.toggle('pricebox--unpriced', !opts.finalDisplay);
+            return;
+          }
           box.innerHTML =
             '<div class="pkgtotal-row"><span>Packages</span><strong>$' +
               esc(dollars(r.additive_base_cents)) + '</strong></div>' +
@@ -2073,8 +2787,16 @@
             '<div class="pkgtotal-row pkgtotal-row--due"><span>Customer pays</span><strong>$' +
               esc(r.amount_due_display || '—') + '</strong></div>' +
             '<p class="sub">' + esc(r.summary || '') + ' · ' +
-              esc(String(r.junior_equivalents)) + ' junior-equivalents of load · ' +
-              esc(r.basis || '') + '</p>';
+              esc(String(r.junior_equivalents)) + ' junior-equivalents of load' +
+              (priceBasisWords(r.basis) ? ' · ' + esc(priceBasisWords(r.basis)) : '') + '</p>';
+          /* The header above the form follows the live price, so it never shows a stale $0
+             beside the real figure. */
+          var now = document.getElementById('priceNow');
+          var why = document.getElementById('priceBasis');
+          if (now) now.textContent = '$' + (r.amount_due_display || '—');
+          if (why) why.textContent = priceBasisWords(r.basis);
+          var pbox = document.getElementById('priceBox');
+          if (pbox) pbox.classList.remove('pricebox--unpriced');
         }).catch(function () {
           if (box) box.insertAdjacentHTML('beforeend',
             '<p class="sub">Could not reach the price service — the numbers above may be stale.</p>');
@@ -2090,6 +2812,12 @@
     root.addEventListener('input', onEdit);
     root.addEventListener('change', onEdit);
     function onEdit(e) {
+      if (e.target.hasAttribute && e.target.hasAttribute('data-fill-space')) {
+        if (e.type !== 'change') return;
+        fillSpace = !!e.target.checked;
+        self.render();
+        return;
+      }
       var f = e.target.getAttribute && e.target.getAttribute('data-line-field');
       if (!f) return;
       var i = Number(e.target.getAttribute('data-line'));
@@ -2137,6 +2865,256 @@
     return self;
   }
 
+  /* A delivery time a person can read. The stamp is the phone's own, so it is local wall clock
+     already; this only makes it look like a date rather than an ISO string. */
+  function niceStamp(iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(iso || ''));
+    if (!m) return String(iso || '');
+    var MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    var h = Number(m[4]), ap = h >= 12 ? 'PM' : 'AM';
+    if (h === 0) h = 12; else if (h > 12) h -= 12;
+    return MON[Number(m[2]) - 1] + ' ' + Number(m[3]) + ' \u00b7 ' + h + ':' + m[5] + ' ' + ap;
+  }
+
+  /* WHY THE REVIEW ASK IS NOT OFFERED, in words rather than an enum. A button that silently
+     disappears teaches somebody the app is broken; a sentence teaches them the rule. */
+  function reviewBlockWords(blockers) {
+    var b = blockers || [];
+    if (b.indexOf('OPEN_SERVICE_ISSUE') !== -1) return 'not yet — this customer is owed a make-good first';
+    if (b.indexOf('ALREADY_ASKED') !== -1) return 'already asked';
+    if (b.indexOf('ALREADY_REVIEWED') !== -1) return 'they have already left one';
+    if (b.indexOf('NOT_DELIVERED_YET') !== -1) return 'after it has been delivered';
+    if (b.indexOf('ARCHIVED') !== -1) return 'this order is archived';
+    return 'not available for this one';
+  }
+
+  /* COPYING IS NOT SENDING, AND NEITHER IS OPENING A DRAFT.
+   *
+   * Both COPY and TEXT end here, because both of them hand the words to a person and neither is
+   * evidence that a customer heard anything. HSF records FOLLOW_UP_SENT only when somebody says
+   * it went out — which is the thing that stops a customer being asked twice. */
+  function followUpConfirmSend(orderId, text) {
+    openConfirm({
+      title: 'Did you send it?',
+      body: 'Send it from your own phone, then say so here — that is what stops this customer ' +
+        'being asked twice.',
+      confirmLabel: 'YES, I SENT IT'
+    }, function () {
+      return api('/operator/comms', { method: 'POST', body: {
+        order_id: orderId, type: 'FOLLOW_UP_SENT', body_text: text,
+        confirm_sent: true, channel: 'SMS' } })
+        .then(function () {
+          toast('Recorded — thank you');
+          /* Straight back to the list, minus the one just done. */
+          if (document.getElementById('opSheet')) loadFollowUpQueue();
+          if (state.screen === 'today') renderToday();
+        })
+        .catch(function (err) { toast('Could not record that: ' + err.message); });
+    });
+  }
+
+  /* THE FOLLOW-UP QUEUE (P5B, 2026-09-20).
+   *
+   * One door, opened from one TODAY card, behind which Lyle works down a list. The whole design
+   * goal is that he opens HSF, sees "12 follow-ups", taps once, and sends through them — without
+   * hunting orders, remembering who delivered, copying names or rewriting messages.
+   *
+   * Each row carries the three things a decision needs — who, when, and who delivered it — and
+   * then the message itself, already written. The primary action is TEXT, which hands the phone
+   * its own Messages app with the words and the number filled in; HSF still sends nothing.
+   */
+  function followUpQueueSheet() {
+    openSheet({
+      title: 'Customer follow-ups',
+      subtitle: 'HSF does not send these — you do.',
+      okLabel: null, cancelLabel: 'Done', staticActions: true,
+      body: '<p class="empty">Loading…</p>'
+    });
+    loadFollowUpQueue();
+  }
+
+  function loadFollowUpQueue() {
+    api('/operator/comms?follow_ups=1').then(function (d) {
+      var box = document.getElementById('sheetBody');
+      if (!box) return;
+      var items = d.follow_ups || [];
+      if (!items.length) {
+        box.innerHTML = '<p class="empty">Nobody is owed a check-in right now.</p>' +
+          followUpAwaitingBlock(d);
+        return;
+      }
+      /* THE COUNTS FIRST, so he knows the shape of the job before the first row. */
+      box.innerHTML =
+        '<div class="note-inline"><strong>' + esc(followUpCountWords(d)) + '</strong>' +
+          (d.oldest_date ? '<br><span class="sub">Oldest: ' + esc(d.oldest_date) + '</span>' : '') +
+        '</div>' +
+        items.map(followUpRow).join('') +
+        followUpAwaitingBlock(d);
+      fitFollowUpMessages();
+      watchFollowUpMessages();
+    }).catch(function (e) {
+      var box = document.getElementById('sheetBody');
+      if (box) box.innerHTML = '<p class="err">Could not load these: ' + esc(e.message) + '</p>';
+    });
+  }
+
+  /* SHOW THE WHOLE MESSAGE.
+   *
+   * A fixed `rows` clipped the longer backlog wording mid-sentence, so the person about to send
+   * something to a customer could not read all of it without scrolling a box inside a sheet.
+   * Each one is grown to its own content instead. It stays a textarea rather than becoming a
+   * paragraph so the words can still be selected and copied by hand on a browser that refuses
+   * the clipboard API. */
+  function fitFollowUpMessages() {
+    var boxes = document.querySelectorAll('.fu-msg');
+    for (var i = 0; i < boxes.length; i++) {
+      var b = boxes[i];
+      b.style.height = 'auto';
+      b.style.height = (b.scrollHeight + 2) + 'px';
+    }
+  }
+
+  /* AND AGAIN WHENEVER THE SHAPE CHANGES.
+   *
+   * A height measured at one width is wrong at another: the same message wraps to more lines on
+   * a narrower phone, and the box kept its old height and clipped the last line. Rotation does
+   * it, and so does turning up the phone's text size — which is the case that matters most,
+   * because the person most likely to need bigger text is the one this screen was built for.
+   *
+   * A `resize` listener alone is not enough: a text-size change reflows the page without
+   * necessarily resizing the window. A ResizeObserver on the sheet body fires for BOTH, because
+   * it watches the layout rather than guessing at its causes. The listener stays as the fallback
+   * for anything without the observer. */
+  var fuObserver = null;
+  function watchFollowUpMessages() {
+    if (typeof ResizeObserver !== 'function') return;
+    var body = document.getElementById('sheetBody');
+    if (!body) return;
+    if (fuObserver) fuObserver.disconnect();
+    var fitting = false;
+    fuObserver = new ResizeObserver(function () {
+      /* The fit changes the body's height, which would call this again for ever. */
+      if (fitting) return;
+      fitting = true;
+      fitFollowUpMessages();
+      setTimeout(function () { fitting = false; }, 0);
+    });
+    fuObserver.observe(body);
+  }
+
+  window.addEventListener('resize', function () {
+    if (document.querySelector('.fu-msg')) fitFollowUpMessages();
+  });
+
+  function followUpCountWords(d) {
+    var n = d.count || 0;
+    return n === 1 ? '1 customer is owed a check-in'
+                   : n + ' customers are owed a check-in';
+  }
+
+  /* SENT, AND WAITING ON AN ANSWER.
+   *
+   * Without this, recording what a customer said back means finding their order — which is
+   * exactly the hunting this screen exists to remove. It is deliberately below the list of
+   * people still owed a message, because sending is the job and answering is the follow-on. */
+  function followUpAwaitingBlock(d) {
+    var rows = (d && d.awaiting_reply) || [];
+    if (!rows.length) return '';
+    return '<h3 class="sub" style="margin-top:18px">Sent — what did they say?</h3>' +
+      rows.map(function (a) {
+        return '<div class="rowcard">' +
+          '<strong>' + esc(a.customer_name || 'Customer') + '</strong>' +
+          '<br><span class="sub">Checked in ' + esc(niceStamp(a.sent_at)) + '</span>' +
+          '<div class="rowcard-actions">' +
+            outcomeBtn(a.order_id, 'ALL_GOOD', 'ALL GOOD') +
+            outcomeBtn(a.order_id, 'PROBLEM', 'A PROBLEM') +
+            outcomeBtn(a.order_id, 'NO_REPLY', 'NO REPLY') +
+          '</div>' +
+        '</div>';
+      }).join('');
+  }
+
+  /* One row. Deliberately not a form: the decisions are send, skip, or say what came back. */
+  function followUpRow(f) {
+    var w = f.delivered_by_words || null;
+    var who = w ? (w.label + ': ' + w.value) : 'Not recorded';
+    return '<div class="rowcard" data-followup="' + esc(f.order_id) + '">' +
+      '<strong>' + esc(f.customer_name || 'Customer') + '</strong>' +
+      (f.band === 'OPEN_ISSUE'
+        ? '<br><span class="sub"><strong>HSF had to fix something for them.</strong></span>' : '') +
+      '<br><span class="sub">' + esc(f.delivered_words || '') + '</span>' +
+      '<br><span class="sub">' + esc(who) + '</span>' +
+      (f.last_name_needed && !f.text
+        ? '<p class="note-inline note-inline--warn">' + esc(lastNameNeededWords()) + '</p>'
+        : '<textarea class="fu-msg" rows="5" readonly>' + esc(f.text || '') + '</textarea>') +
+      '<div class="rowcard-actions">' +
+        (f.phone
+          ? '<button type="button" class="btn btn--primary" data-act="followup-text" ' +
+              'data-id="' + esc(f.order_id) + '">TEXT</button>'
+          : '') +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="followup-copy" ' +
+          'data-id="' + esc(f.order_id) + '">COPY</button>' +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="followup-skip" ' +
+          'data-id="' + esc(f.order_id) + '">SKIP</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  /* One button per outcome, because the three answers are equally ordinary — a quiet row of
+     three, not a primary action and two afterthoughts. */
+  function outcomeBtn(orderId, outcome, label) {
+    return '<button type="button" class="btn btn--quiet btn--sm" data-act="followup-outcome" ' +
+      'data-id="' + esc(orderId) + '" data-outcome="' + esc(outcome) + '">' + esc(label) + '</button>';
+  }
+
+  /* THE REVIEW ASK, OFFERED AFTER AN ANSWER (CL1) — never because the answer was a good one.
+     One neutral message, copied by a person and sent by a person, and recorded so nobody is
+     asked twice. */
+  /* THE REVIEW CONVERSATION, ONE STEP AT A TIME (CL1.1).
+     Ask whether they are willing; send the link only to somebody who said yes. The policy that
+     governs this lives in the code and the SOP, not on Lyle's screen: he needs the next action,
+     not a paragraph about Google every time he texts somebody. */
+  function reviewStepSheet(orderId, view) {
+    if (!view) return;
+    /* MR. + LAST NAME OR NO DRAFT (FIELD RELIABILITY SPRINT 1). */
+    if (view.last_name_needed && !view.text) { toast(lastNameNeededWords()); return; }
+    var stage = view.stage || '';
+    if (stage === 'ASK_PERMISSION' || stage === 'SEND_LINK') {
+      var isLink = stage === 'SEND_LINK';
+      openSheet({ title: isLink ? 'Send the review link' : 'Ask about a review', okLabel: null, body:
+        '<p class="riskmsg" id="reviewmsg_' + esc(orderId) + '">' + esc(view.text) + '</p>' +
+        '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="review-step-copy" data-id="' +
+            esc(orderId) + '">COPY THE TEXT</button>' +
+          '<button type="button" class="btn" data-act="review-step-sent" data-id="' + esc(orderId) +
+            '" data-type="' + esc(view.next_type || '') + '">I SENT IT</button>' +
+        '</div>' +
+        '<p class="sub">' + (isLink ? 'They said yes, so this is the link.'
+          : 'Just the question. The link goes out after they say yes.') + '</p>' });
+      return;
+    }
+    if (stage === 'WAITING_ON_ANSWER') {
+      openSheet({ title: 'What did they say?', okLabel: null, body:
+        '<p class="sub">You asked whether they would be willing to leave a review.</p>' +
+        '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="review-answer" data-id="' +
+            esc(orderId) + '" data-answer="YES">THEY SAID YES</button>' +
+          '<button type="button" class="btn" data-act="review-answer" data-id="' + esc(orderId) +
+            '" data-answer="NO">THEY SAID NO</button>' +
+        '</div>' +
+        '<p class="sub">No answer is normal. Leave it and nothing else happens.</p>' });
+      return;
+    }
+    toast(view.says || 'Nothing to send.');
+  }
+
+  function outcomeWords(type) {
+    if (type === 'FOLLOW_UP_ALL_GOOD') return 'They said it was fine.';
+    if (type === 'FOLLOW_UP_PROBLEM') return 'They reported a problem.';
+    if (type === 'FOLLOW_UP_NO_REPLY') return 'No reply — which is normal.';
+    return 'Recorded.';
+  }
+
   function openOrderSheet(orderId) {
     api('/operator/orders/' + orderId).then(function (d) {
       var o = d.order;
@@ -2147,13 +3125,115 @@
           return role === '' || role === 'DRIVER' || role === 'BOTH';
         }).map(function (r) { return { value: r.id, label: r.display_name }; }));
 
+      /* WHO DELIVERED IT, AND THE REVIEW ASK (P5A, 2026-09-20).
+       *
+       * The owner opened old orders and could not tell which driver delivered them. The first
+       * version of this answered him at the BOTTOM of the sheet, under fifteen editable fields
+       * and the correction reason — which is the same complaint with extra scrolling. It belongs
+       * with the order's other FACTS, above the form, because that is what it is: something HSF
+       * knows about this delivery, not something anybody types.
+       *
+       * Three different sentences for three different claims — a delivery the app saw, a round
+       * somebody was merely assigned, and no record at all. See _lib/delivered-by.mjs. It is left
+       * out entirely for an order nobody has taken yet, where "not recorded" states the obvious.
+       *
+       * The review ask sits with it, because "who delivered this" and "may we ask them for a
+       * review" are one thought. When something blocks the ask the reason is named, rather than
+       * the button quietly vanishing. */
+      var attribution = '';
+      if (d.delivered_by_words && (finished ||
+          (d.delivered_by && d.delivered_by.basis !== 'UNKNOWN'))) {
+        attribution +=
+          '<div class="note-inline">' +
+            '<strong>' + esc(d.delivered_by_words.label) + ': ' +
+            esc(d.delivered_by_words.value) + '</strong>' +
+            (d.delivered_by && d.delivered_by.delivered_at
+              ? '<br><span class="sub">' + esc(niceStamp(d.delivered_by.delivered_at)) + '</span>' : '') +
+            (d.delivered_by_words.note
+              ? '<br><span class="sub">' + esc(d.delivered_by_words.note) + '</span>' : '') +
+            /* THE REVIEW CONVERSATION, PICKED UP WHERE IT STANDS (CL1.1). One button, and what
+               it does depends on the stage: ask whether they are willing, record what they said,
+               or send the link. When there is nothing to do it says so quietly instead of
+               offering a button that would repeat a message. */
+            (d.review_consent
+              ? (d.review_consent.text || d.review_consent.stage === 'WAITING_ON_ANSWER'
+                ? '<br><button type="button" class="btn btn--quiet" data-act="review-step" ' +
+                    'data-id="' + esc(o.id) + '" style="margin-top:10px">' +
+                    esc(d.review_consent.stage === 'SEND_LINK' ? 'SEND THE REVIEW LINK'
+                      : (d.review_consent.stage === 'WAITING_ON_ANSWER' ? 'WHAT DID THEY SAY?'
+                        : 'ASK ABOUT A REVIEW')) + '</button>'
+                : '<br><span class="sub">Review: ' + esc(d.review_consent.says || '') + '</span>')
+              : '') +
+          '</div>';
+      }
+
+      /* THE DAY-AFTER CHECK-IN (P5A, 2026-09-20), kept separate from the review ask above it
+         on purpose: a customer with a problem is asked about the problem, not for a review.
+         Once it has gone out, what the customer said back is the question — and "no reply" is
+         one of the three answers, because it is what usually happens and it is not a failure. */
+      if (d.follow_up && (d.follow_up.eligible || d.follow_up.sent_at)) {
+        var fu = d.follow_up;
+        attribution += '<div class="note-inline">' +
+          (fu.sent_at
+            ? '<strong>Checked in ' + esc(niceStamp(fu.sent_at)) + '</strong>' +
+              (fu.outcome
+                ? '<br><span class="sub">' + esc(outcomeWords(fu.outcome)) + '</span>'
+                : '<br><span class="sub">Nothing recorded about what they said back.</span>' +
+                  '<div class="rowcard-actions" style="margin-top:8px">' +
+                    outcomeBtn(o.id, 'ALL_GOOD', 'ALL GOOD') +
+                    outcomeBtn(o.id, 'PROBLEM', 'A PROBLEM') +
+                    outcomeBtn(o.id, 'NO_REPLY', 'NO REPLY') +
+                  '</div>')
+            : '<strong>Check in about this delivery</strong>' +
+              '<br><span class="sub">The words are ready. HSF does not send it — you do.</span>' +
+              '<br><button type="button" class="btn btn--quiet" data-act="followup-copy" ' +
+                'data-id="' + esc(o.id) + '" style="margin-top:10px">COPY THE MESSAGE</button>') +
+        '</div>';
+      }
+
+      /* THREE TRUTHS, APART (FILL MY SPACE, 0082). The planning estimate, the actual delivered
+         count and the final price are three rows, and only the last two ever say "final". */
+      var ct = d.custom_truth || null;
+      var fillOrder = !!(ct && ct.fill_mode === 'FILL_SPACE');
+      var fillTruth = fillOrder
+        ? '<div class="note-inline fill-truth" data-fill-truth>' +
+            '<strong>FILL MY SPACE</strong> \u2014 fill the customer\u2019s rack/space completely' +
+            '<dl class="kvlist" style="margin-top:8px">' +
+              '<div class="kv" data-truth="estimate"><dt>Planning estimate</dt><dd>' +
+                (ct.planning_estimate_pieces ? '~' + esc(String(ct.planning_estimate_pieces)) + ' (truck capacity only)'
+                                             : 'None yet (truck capacity only)') + '</dd></div>' +
+              '<div class="kv" data-truth="actual"><dt>Actual delivered count</dt><dd><strong>' +
+                (ct.actual_count ? esc(String(ct.actual_count)) : 'TBD') + '</strong>' +
+                (ct.count_basis === 'SPACE_FULL' ? ' (SPACE FULL)' : (ct.count_basis === 'CUSTOMER_SAID_STOP' ? ' (customer said stop)' : '')) +
+              '</dd></div>' +
+              '<div class="kv" data-truth="final"><dt>Final price</dt><dd><strong>' +
+                (ct.final_price_display ? '$' + esc(ct.final_price_display) : 'TBD') + '</strong></dd></div>' +
+            '</dl></div>'
+        : '';
+      var fillEstimated = fillOrder && !ct.final_price_display && !customLineUncounted(d.items) &&
+        (o.amount_override_cents === null || o.amount_override_cents === undefined);
       var body =
-        '<div class="pricebox" id="priceBox">' +
-          '<strong id="priceNow">$' + esc(d.pricing.amount_due_display || '—') + '</strong>' +
-          '<span id="priceBasis">' + esc(d.pricing.basis || '') + '</span>' +
-        '</div>' +
+        (fillEstimated
+          ? '<div class="pricebox pricebox--unpriced" id="priceBox">' +
+              '<strong id="priceNow">Final price TBD</strong>' +
+              '<span id="priceBasis">Fill my space \u2014 set by the driver\u2019s actual count.</span>' +
+            '</div>'
+          : '') +
+        (fillEstimated ? ''
+        : customLineUncounted(d.items) && (o.amount_override_cents === null || o.amount_override_cents === undefined)
+          ? '<div class="pricebox pricebox--unpriced" id="priceBox">' +
+              '<strong id="priceNow">Not priced yet</strong>' +
+              '<span id="priceBasis">Fill my space — quantity TBD until the driver counts it. ' +
+                'Enter an estimated piece count below to plan the load.</span>' +
+            '</div>'
+          : '<div class="pricebox" id="priceBox">' +
+              '<strong id="priceNow">$' + esc(d.pricing.amount_due_display || '—') + '</strong>' +
+              '<span id="priceBasis">' + esc(priceBasisWords(d.pricing.basis)) + '</span>' +
+            '</div>') +
         (finished ? '<p class="note-inline"><strong>This job is finished.</strong> ' +
           'Changing it is a correction: the original delivery record is kept and your reason is logged.</p>' : '') +
+        fillTruth +
+        attribution +
         fieldHtml('o_name', 'Customer name', o.customer_name) +
         fieldHtml('o_phone', 'Phone', o.phone, { type: 'tel' }) +
         fieldHtml('o_email', 'Email', o.email, { type: 'email' }) +
@@ -2181,11 +3261,25 @@
             ? '' : (o.amount_override_cents / 100).toFixed(2), { inputmode: 'decimal' }) +
         fieldHtml('o_override_why', 'Why override?', o.amount_override_reason) +
         fieldHtml('o_notes', 'Notes', o.notes, { textarea: true }) +
+        /* COMPLETED IS A RECORD, NOT A WORD (Revenue Truth 2). Choosing COMPLETED here wrote no
+           delivery and no money, and two real sales fell out of revenue that way. An open order
+           is completed by recording the delivery below; COMPLETED stays listed only on an order
+           that already is. */
         selectHtml('o_status', 'Status', o.order_status,
-          ['NEW', 'ACKNOWLEDGED', 'SCHEDULED', 'ASSIGNED', 'COMPLETED', 'CANCELED']) +
+          o.order_status === 'COMPLETED'
+            ? ['NEW', 'ACKNOWLEDGED', 'SCHEDULED', 'ASSIGNED', 'COMPLETED', 'CANCELED']
+            : ['NEW', 'ACKNOWLEDGED', 'SCHEDULED', 'ASSIGNED', 'CANCELED']) +
+        (o.order_status === 'COMPLETED' && d.delivery_record && !d.delivery_record.recorded
+          ? '<div class="rowcard" style="margin-top:12px"><span class="pill pill--warn">NO MONEY RECORDED</span>' +
+              '<p class="rowcard-meta">Marked completed, but nothing says what was delivered or paid, ' +
+              'so this sale is not in revenue.</p>' +
+              '<div style="margin-top:8px"><button type="button" class="btn btn--sm" ' +
+              'data-act="past-delivery" data-id="' + esc(o.id) + '">RECORD THE DELIVERY</button></div></div>'
+          : '') +
         (finished ? fieldHtml('o_reason', 'Reason for this correction (required)', '') : '') +
         '<p class="sub">Source: ' + esc(o.source_type || 'manual') +
           (d.assignment ? ' · on the ' + esc(d.assignment.route_date) + ' route' : '') + '</p>' +
+
         /* THE RARE ONE, KEPT RARE.
 
            Only offered for work that has not finished in the app, because that
@@ -2257,6 +3351,8 @@
                REQUIRED, instead of quietly overwriting their decision. */
             expected_revision: o.revision,
             items: editor.items(),
+            /* FILL MY SPACE survives every save: the sheet sends what the checkbox says. */
+            fill_mode: editor.fillMode(),
             customer_name: val('o_name'), phone: val('o_phone'), email: val('o_email'),
             address: val('o_address'), requested_date: val('o_requested') || null,
             planned_date: val('o_planned') || null,
@@ -2288,7 +3384,11 @@
               throw err;
             })
             .then(function (res) {
-              toast(res.corrected_record ? 'Correction saved and logged' : 'Saved');
+              /* A MOVED ADDRESS THAT IS NOW A LONG DRIVE IS SAID HERE (OS1): the minutes, the
+                 suggested fee and where the one decision lives. */
+              var far = res.distance && res.distance.needs_decision && res.distance.says;
+              toast((res.corrected_record ? 'Correction saved and logged' : 'Saved') +
+                (far ? '. ' + res.distance.says : ''));
               /* A CANCELLATION IS NOT JUST A SAVE (5.0H.21).
 
                  The record changing is the easy half. The half that costs money
@@ -2327,6 +3427,8 @@
          the top keeps showing what this order is SAVED at, so the Operator can
          always see what changed against what is on file. */
       var editor = LineEditor(sheet.querySelector('#o_lines'), d.items, {
+        fillMode: o.fill_mode,
+        finalDisplay: ct && ct.final_price_display ? ct.final_price_display : null,
         service: function () { return val('o_service'); },
         override: function () { return val('o_override') === '' ? null : val('o_override'); },
         requirePackage: true
@@ -2513,7 +3615,7 @@
              connection dropped, is the same submission — not a second order. */
           submission_id: submissionId,
           customer_name: val('n_name'), phone: val('n_phone'), address: val('n_address'),
-          items: newEditor.items(), service: val('n_service'),
+          items: newEditor.items(), fill_mode: newEditor.fillMode(), service: val('n_service'),
           requested_date: val('n_requested') || null,
           time_window: timeWindowValue('n_from', 'n_to', draft.n_window),
           placement_access: val('n_place') || null,
@@ -2557,9 +3659,10 @@
             throw err;
           })
           .then(function (res) {
+          var farNew = res.distance && res.distance.needs_decision && res.distance.says;
           toast(res.decision === 'DUPLICATE'
             ? 'Detected as a duplicate and attached to the existing order'
-            : 'Order created');
+            : 'Order created' + (farNew ? '. ' + res.distance.says : ''));
           saveDraft(null);
           loadOrders();
         });
@@ -2861,7 +3964,7 @@
      function whether it is the one; exactly one can be. */
   function wsPrimary(m) {
     if (!m.planLoaded || !m.boardLoaded || m.nothingBooked) return null;
-    if (m.sent) return m.repair ? { act: 'plan-repair', key: 'repair', label: 'UPDATE PLAN' } : null;
+    if (m.sent) return m.repair ? { act: 'plan-repair', key: 'repair', label: 'REVIEW REPAIR' } : null;
     if (!m.yes.length) return { act: 'open-availability', key: 'avail', label: 'UPDATE AVAILABILITY' };
     for (var i = 0; i < m.attention.length; i++) {
       var a = m.attention[i];
@@ -2935,6 +4038,124 @@
       : '';
   }
 
+  /* THE OWNER'S CREW, ONE CONTROL (SAT-CREW, 2026-09-29).
+   *
+   * The cheapest plan uses the fewest drivers it needs, and a committed driver it did not need used to
+   * vanish from the day. This says both numbers — MINIMUM NEEDED and OWNER SELECTED — and lets Lyle pick:
+   * USE ALL COMMITTED, the cheapest crew, or each committed driver in or out; and OWNER OUT BY, when his
+   * barn work (the last load or reload, loading included) should be done. The projected time and every
+   * load after it are shown with the reason. Saving re-plans; on a sent day the change waits for REVIEW
+   * REPAIR. Nothing is sent from here. */
+  function crewHtml(m) {
+    var c = m.env && m.env.crew;
+    if (!c || c.error || !(c.committed || []).length) return '';
+    var intent = c.intent || {};
+    var sel = c.owner_selected;
+    var out = c.owner_out || {};
+    /* THE TRUTH IN THE CLOSED LINE (operator-p0-operability-1). This read "OWNER SELECTED 4" while the
+       plan used two, and the control is closed by default, so the owner saw his choice echoed back
+       and never the outcome. The server's headline leads: USING ALL 4 COMMITTED, or USING 2 OF 4
+       COMMITTED · 2 CANNOT BE USED, with each driver's reason shown open below. */
+    var head = 'CREW · ' + (c.headline_short ? esc(c.headline_short) + ' · ' : '') +
+      'MINIMUM NEEDED ' + esc(String(c.minimum_needed)) + ' · OWNER SELECTED ' +
+      (sel === null || sel === undefined ? 'HSF DECIDES' : esc(String(sel)));
+    var outLine = out.projected_at
+      ? '<p class="crew-out' + (out.met === false ? ' crew-out--late' : '') + '" data-crew-projected>' +
+          'Projected owner out: <strong>' + esc(out.projected_at) + '</strong>' +
+          (out.by ? (out.met === false ? ' · after OWNER OUT BY ' + esc(out.by_at) : ' · meets OWNER OUT BY ' + esc(out.by_at)) : '') +
+        '</p>'
+      : '';
+    var late = (out.late_loads || []).map(function (l) {
+      return '<li>' + esc(l.says) + '</li>';
+    }).join('');
+    var mark = function (d) {
+      if (d.excluded) return 'OUT';
+      if ((intent.include || []).indexOf(d.driver_id) >= 0 || intent.mode === 'USE_ALL') return 'IN';
+      return 'AUTO';
+    };
+    var idleOf = {};
+    (c.idle || []).forEach(function (x) { idleOf[x.driver_id] = x; });
+    var rows = (c.committed || []).map(function (d) {
+      var v = mark(d), idle = idleOf[d.driver_id];
+      var st = d.excluded ? 'left out' : (d.has_work ? 'has work'
+        : (idle && idle.blocker ? 'cannot be used: ' + String(idle.reason || '').replace(/_/g, ' ')
+          : (idle ? 'no work: ' + idle.reason.replace(/_/g, ' ').toLowerCase() : 'no work')));
+      return '<li class="crew-row"><span class="crew-name">' + esc(d.name || 'Driver') +
+          ' <span class="crew-state' + (!d.has_work && !d.excluded ? ' crew-state--idle' : '') + '">' + esc(st) + '</span></span>' +
+        '<select class="crew-pick" data-crew-driver="' + esc(d.driver_id) + '" aria-label="' + esc((d.name || 'Driver') + ' on this day') + '">' +
+          '<option value="AUTO"' + (v === 'AUTO' ? ' selected' : '') + '>HSF decides</option>' +
+          '<option value="IN"' + (v === 'IN' ? ' selected' : '') + '>Include</option>' +
+          '<option value="OUT"' + (v === 'OUT' ? ' selected' : '') + '>Leave out</option>' +
+        '</select></li>';
+    }).join('');
+    var cmp = c.comparison && c.comparison.says ? '<p class="crew-says">' + esc(c.comparison.says) + '</p>' : '';
+    var alt = c.alternative && c.alternative.says ? '<p class="crew-says">' + esc(c.alternative.says) + '</p>' : '';
+    /* Who the plan cannot use, said before the buttons, not behind them. */
+    var blockers = (c.idle || []).filter(function (x) { return x.blocker; })
+      .map(function (x) { return '<li data-crew-blocker="' + esc(x.driver_id) + '">' + esc(x.says) + '</li>'; }).join('');
+    /* The roster's uncommitted drivers, said once and short: a forty-name roster is not a list Lyle
+       reads here, but the drivers who were ASKED and have not answered are the ones he may be waiting on. */
+    var nc = c.not_committed_roster || [];
+    var ncAsked = nc.filter(function (x) { return String(x.response || '') !== 'NOT_ASKED'; });
+    var ncShow = (ncAsked.length ? ncAsked : nc).slice(0, 6);
+    var notCommitted = nc.length
+      ? '<p class="sub crew-notcommitted">Not committed for this day, so USE ALL COMMITTED does not plan them: ' +
+          ncShow.map(function (x) {
+            return esc(x.name || 'A driver') + ' (' + esc(String(x.response || 'NOT_ASKED').replace(/_/g, ' ').toLowerCase()) + ')';
+          }).join(', ') + (nc.length > ncShow.length ? ' and ' + (nc.length - ncShow.length) + ' more not asked' : '') + '.</p>'
+      : '';
+    var warns = (c.idle || []).filter(function (x) { return !x.blocker; }).map(function (x) { return '<li>' + esc(x.says) + '</li>'; }).join('') +
+      (c.all_done && c.all_done.met === false ? '<li>' + esc('ALL DELIVERIES DONE BY ' + c.all_done.by_at +
+        ' is not met: the last delivery finishes about ' + c.all_done.projected_at + '.') + '</li>' : '');
+    return '<details class="crew" id="crewCtl"' + (state.crewOpen ? ' open' : '') + '>' +
+      '<summary data-act="crew-toggle">' + head + '</summary>' +
+      '<div class="crew-body">' +
+        (c.headline ? '<p class="crew-headline" data-crew-headline>' + esc(c.headline) + '</p>' : '') +
+        (blockers ? '<ul class="crew-warn crew-blockers">' + blockers + '</ul>' : '') +
+        outLine +
+        (late ? '<ul class="crew-late">' + late + '</ul>' : '') +
+        cmp + alt +
+        '<div class="crew-modes">' +
+          '<button type="button" class="btn btn--sm' + (intent.mode === 'USE_ALL' ? ' btn--on' : ' btn--quiet') + '" data-act="crew-mode" data-mode="USE_ALL">USE ALL COMMITTED</button>' +
+          '<button type="button" class="btn btn--sm' + (intent.mode !== 'USE_ALL' ? ' btn--on' : ' btn--quiet') + '" data-act="crew-mode" data-mode="DEFAULT">CHEAPEST CREW</button>' +
+        '</div>' +
+        '<ul class="crew-list">' + rows + '</ul>' +
+        notCommitted +
+        '<label class="crew-fld"><span>OWNER OUT BY <em>(last load or reload done)</em></span>' +
+          '<input type="time" data-crew-out value="' + esc(intent.owner_out_by || '') + '"></label>' +
+        '<label class="crew-fld"><span>ALL DELIVERIES DONE BY <em>(optional)</em></span>' +
+          '<input type="time" data-crew-done value="' + esc(intent.all_done_by || '') + '"></label>' +
+        (warns ? '<ul class="crew-warn">' + warns + '</ul>' : '') +
+        '<button type="button" class="btn btn--quiet crew-save" data-act="crew-save">SAVE &amp; RE-PLAN</button>' +
+        '<p class="crew-note">' + (m.sent ? 'The day is sent: a change waits for REVIEW REPAIR.' : 'Nothing is sent from here.') + '</p>' +
+      '</div></details>';
+  }
+
+  function crewPost(body) {
+    var c = (state.planEnvelope && state.planEnvelope.crew) || {};
+    var intent = c.intent || {};
+    var full = {
+      date: state.routeDate,
+      mode: body.mode !== undefined ? body.mode : (intent.mode || 'DEFAULT'),
+      include: body.include !== undefined ? body.include : (intent.include || []),
+      exclude: body.exclude !== undefined ? body.exclude : (intent.exclude || []),
+      owner_out_by: body.owner_out_by !== undefined ? body.owner_out_by : (intent.owner_out_by || null),
+      all_done_by: body.all_done_by !== undefined ? body.all_done_by : (intent.all_done_by || null)
+    };
+    var sent = !!(state.planEnvelope && state.planEnvelope.source === 'COMMITTED');
+    state.crewOpen = true;
+    toast('Re-planning with your crew…');
+    return api('/operator/crew-intent', { method: 'POST', body: full }).then(function () {
+      toast(sent ? 'Saved. The change waits for you in REVIEW REPAIR.' : 'Saved. Re-planning…');
+      return loadPlan();
+    }).then(function () {
+      /* The toast says what the plan DID with the crew, never "uses your crew" on faith
+         (operator-p0-operability-1). */
+      var c2 = state.planEnvelope && state.planEnvelope.crew;
+      if (c2 && c2.headline && !sent) toast(c2.headline);
+    }).catch(function (err) { toast(err.message); });
+  }
+
   function paintPlanRegion(m) {
     var host = el('wsPlan'), h = el('planH');
     if (!host) return;
@@ -2977,13 +4198,13 @@
       if ((sum.placed || []).length) news.push(wsN(sum.placed.length, 'new delivery', 'new deliveries'));
       if (sum.cancelled_count) news.push(wsN(sum.cancelled_count, 'cancellation', 'cancellations'));
       var reasons = ((m.repair && m.repair.reasons) || []).slice(0, 2).map(function (r) { return r.what; });
-      host.innerHTML = planErrorHtml() + rows + promises +
+      host.innerHTML = planErrorHtml() + rows + promises + crewHtml(m) +
         '<p class="plan-sent">The drivers have version ' + esc(lc.plan_version || '') + '.</p>' +
         (m.repair
           ? '<div class="plan-new"><strong>SATURDAY CHANGED' + (news.length ? ' · ' + esc(news.join(' · ')) : '') +
               '</strong><br>' + esc(reasons.join(' ')) +
               ' HSF has the change worked out. Nothing moves until you send it.</div>' +
-            wsBtn({ act: 'plan-repair', key: 'repair', label: 'UPDATE PLAN' }, m.primary)
+            wsBtn({ act: 'plan-repair', key: 'repair', label: 'REVIEW REPAIR' }, m.primary)
           : '') +
         wsBtn({ act: 'open-review', key: 'view', label: 'VIEW ROUTE' }, m.primary) +
         /* THE FALLBACK, WHERE IT IS NEEDED (5.0H.85): the moment the day is sent is
@@ -3005,7 +4226,7 @@
             ? '. Done about ' + esc(m.drivers[0].finish) + ' now, was ' + esc(seen.finish) : '') +
           '. Review before you send.</p>'
       : '';
-    host.innerHTML = planErrorHtml() + newer + rows + promises +
+    host.innerHTML = planErrorHtml() + newer + rows + promises + crewHtml(m) +
       (m.decided
         ? '<p class="plan-mine">Includes your changes' +
             /* loop 2: "(No meaningful change … compared with HSF's plan)" read badly. */
@@ -3359,7 +4580,7 @@
     if (m.sent) {
       var lc = (m.env && m.env.last_commit) || {};
       host.innerHTML = '<p class="rvbar-line okline">Sent — the drivers have version ' + esc(lc.plan_version || '') + '.</p>' +
-        (m.repair ? '<button type="button" class="btn btn--primary btn--big" data-act="plan-repair" data-primary="1">UPDATE PLAN</button>' : '');
+        (m.repair ? '<button type="button" class="btn btn--primary btn--big" data-act="plan-repair" data-primary="1">REVIEW REPAIR</button>' : '');
       return;
     }
     var blocking = m.attention.filter(function (a) { return a.block; });
@@ -4592,6 +5813,10 @@
       var row = (d.drivers || []).filter(function (r) { return r.driver_id === driverId; })[0];
       if (!row) return toast('That driver is not on the active list');
       var p = row.profile || {};
+      /* A VIN-derived estimate may only fill a vacuum (no truck, UNKNOWN) or replace itself. */
+      var isVinEstimate = p.capacity_evidence === 'ESTIMATED' && /^VIN-DERIVED ESTIMATED/i.test(String(p.evidence_note || ''));
+      var canEstimate = !row.profile || !p.capacity_evidence || p.capacity_evidence === 'UNKNOWN' ||
+        p.capacity_evidence === 'NO_TRUCK' || isVinEstimate;
       /* WHAT HARLAN ACTUALLY HAS TO FIND OUT (5.0H.20, Parts 6, 7, 8).
 
          The old sheet opened on truck TYPE and SIZE — dropdowns Harlan has to
@@ -4635,6 +5860,11 @@
           fieldHtml('t_cab', 'Cab', p.cab_style, { placeholder: 'e.g. SuperCrew' }) +
           fieldHtml('t_bed', 'Bed', p.bed_description, { placeholder: "e.g. 6.5' bed" }) +
         '</div>' +
+        /* The VIN belongs to this truck. Typed from the driver's photo; the server checks the
+           check digit so a misread character is caught. Only the last six show elsewhere. */
+        fieldHtml('t_vin', p.has_vin ? 'VIN (on file, ends ' + (p.vin_last6 || '') + '; type to replace)' : 'VIN (from his photo)',
+          '', { placeholder: '17 characters', autocapitalize: 'characters' }) +
+        '<p class="sub">A VIN identifies the truck. HSF never turns it into a capacity by itself.</p>' +
 
         '<h3>How much actually fits</h3>' +
         '<p class="sub">This is the part that decides whether a Saturday can be ' +
@@ -4659,6 +5889,31 @@
           '<br><span class="sub">Worked out from the bed measurements and improved by real ' +
           'loads. Nobody types a guess here.</span></p>' +
 
+        /* A VIN-DERIVED ESTIMATE, SAID AS ONE (operator-p0-operability-1). The owner's rule:
+           Silas's truck has no measured capacity, and the only acceptable number before a real
+           load is one worked out from what the VIN says the truck is, recorded as ESTIMATED and
+           never as measured. The server already accepts ESTIMATED with a number and a note (the
+           0020 triggers insist on both); this is the first screen that offers it, and it offers
+           nothing else: no OBSERVED, no model label. It stays empty unless a VIN is on file or
+           typed above, and an empty field leaves what is known exactly as it is. */
+        (canEstimate
+          ? '<details class="note-inline" id="vinEstimate"' + (isVinEstimate ? ' open' : '') + '>' +
+          '<summary><strong>Record a VIN-derived estimate</strong> (estimated, not measured)</summary>' +
+          '<p class="sub">Only from what the VIN says the truck is (year, model, box length). It is ' +
+            'planned on as an ESTIMATE and labelled so everywhere until a real load confirms it.' +
+            (p.has_vin ? '' : ' Type the VIN above first.') + '</p>' +
+          '<div class="row">' +
+            fieldHtml('t_cap', 'Estimated capacity (Juniors)', (p.capacity_evidence === 'ESTIMATED' ? p.capacity_juniors : ''),
+              { type: 'number', inputmode: 'decimal', placeholder: 'e.g. 2.5' }) +
+          '</div>' +
+          fieldHtml('t_basis', 'What the VIN decodes to, and how you got the number',
+            (isVinEstimate ? String(p.evidence_note || '').replace(/^VIN-DERIVED ESTIMATED[^:]*:\s*/i, '') : ''),
+            { placeholder: 'e.g. 2014 F-150, 6.5 ft box per the VIN trim; 2.5 Juniors stacked' }) +
+          '</details>'
+          /* Proven evidence is never written over by a VIN estimate: a real load or a measured bed
+             outranks what a VIN says the truck is, so the block is not offered here at all. */
+          : '<p class="sub" id="vinEstimateHeld">A real load or a measured bed outranks a VIN-derived estimate, so none is offered for this truck.</p>') +
+
         '<div class="note-inline"><strong>What is worth asking about a load:</strong>' +
           '<ul>' +
             '<li>the biggest HSF load he has actually carried in it</li>' +
@@ -4675,22 +5930,47 @@
         okLabel: 'SAVE TRUCK',
         body: body,
         onSave: function () {
-          return api('/operator/trucks', { method: 'POST', body: {
+          var body = {
             driver_id: driverId,
+            /* WHICH TRUCK (operator-p0-operability-1): a driver with two trucks and no id was
+               refused by the server ('say which one'); the sheet edits the truck it opened. */
+            truck_id: p.truck_id || undefined,
             year: val('t_year') || null, make: val('t_make') || null,
             model: val('t_model') || null, trim: val('t_trim') || null,
+            vin: val('t_vin') || undefined,
             cab_style: val('t_cab') || null, bed_description: val('t_bed') || null,
+            /* Kept, not wiped: the sheet never showed these, and every save NULLed them. */
+            driver_notes: p.driver_notes || null, max_payload_note: p.max_payload_note || null,
             truck_type: val('t_type') || null, truck_size: val('t_size') || null,
             stacking_method: val('t_stack') || null, cover_method: val('t_cover') || null,
             bed_length_in: val('t_len') || null, bed_width_in: val('t_wid') || null,
             side_height_in: val('t_side') || null
-            /* No capacity fields: the server keeps what is known (5.0H.81E). */
-          } }).then(function (res) {
+            /* No capacity fields unless the estimate below is filled: the server keeps what is
+               known (5.0H.81E). */
+          };
+          var cap = el('t_cap') ? val('t_cap') : '', basis = el('t_basis') ? val('t_basis') : '';
+          if (cap !== '' || basis !== '') {
+            var vinNow = val('t_vin') || (p.has_vin ? 'on file' : '');
+            if (!vinNow) return Promise.reject(new Error('A VIN-derived estimate needs the VIN on file. Type it above first.'));
+            if (!(Number(cap) > 0)) return Promise.reject(new Error('Give the estimated capacity in Juniors (a positive number).'));
+            if (!basis) return Promise.reject(new Error('Say what the VIN decodes to and how you got the number.'));
+            var typed = val('t_vin');
+            var ends = typed ? typed.replace(/[\s-]/g, '').slice(-6).toUpperCase() : (p.vin_last6 || '').replace(/^\u2026/, '');
+            body.capacity_evidence = 'ESTIMATED';
+            body.capacity_juniors = Number(cap);
+            body.evidence_note = 'VIN-DERIVED ESTIMATED (VIN ends ' + ends + '): ' + basis;
+          }
+          return api('/operator/trucks', { method: 'POST', body: body }).then(function (res) {
             toast(res.readiness && res.readiness.ready
-              ? 'Saved — this truck can be planned with'
+              ? (body.capacity_evidence === 'ESTIMATED'
+                  ? 'Saved — planned on a VIN-derived ESTIMATE, not a measurement'
+                  : 'Saved — this truck can be planned with')
               : 'Saved — capacity is still unknown');
-            /* The whole day's blockers change the moment a truck is recorded,
-               so the workspace refreshes rather than waiting for a reload. */
+            /* The screen the sheet was opened from is the one that refreshes (operator-p0-operability-1).
+               From Drivers & trucks that is the roster; the planner endpoint is not called from here.
+               From ROUTES, the whole day's blockers change the moment a truck is recorded, so the
+               workspace refreshes rather than waiting for a reload. */
+            if (el('rosterBody')) { loadRoster(); return; }
             loadPlan();
             loadBoard();
           });
@@ -4856,13 +6136,24 @@
          looking; the problems list says what to fix. */
       if (!line) return;
       line.hidden = false;
-      var detail = (e && e.problems) || (e && e.data && e.data.problems) || null;
-      line.textContent = String((e && e.message) || e) +
-        (detail && detail.length
-          ? ' — ' + detail.map(function (p) {
-              return String(p.what || p.message || p.kind || p);
-            }).join('; ')
-          : '');
+      /* THE REASONS ARRIVE UNDER payload.error (owner, 2026-10-03). This read e.problems and
+         e.data.problems, which api() never sets, so every refusal showed its headline and no
+         reason: the owner could not send a Saturday and could not see why. Each reason is now
+         its own line, with what to do about it. */
+      var pe = (e && e.payload && e.payload.error) || {};
+      var detail = (e && e.problems) || (e && e.data && e.data.problems) || pe.problems ||
+        (e && e.payload && e.payload.problems) || null;
+      line.textContent = '';
+      var head = document.createElement('strong');
+      head.textContent = String((e && e.message) || e);
+      line.appendChild(head);
+      (detail || []).forEach(function (p) {
+        var row = document.createElement('div');
+        row.setAttribute('data-preflight-problem', String((p && p.kind) || ''));
+        row.textContent = '\u2022 ' + String((p && (p.what || p.message || p.kind)) || p) +
+          (p && p.action ? ' FIX: ' + p.action : '');
+        line.appendChild(row);
+      });
     });
   }
 
@@ -4910,9 +6201,25 @@
      reopen or a second tap all reconcile against the original commit instead of
      approving the day twice. It is stored as well as derived, so that even if
      the plan were re-fetched mid-flight the in-flight intent keeps its key. */
+  /* A REFUSAL IS CHECKED AGAIN ON THE NEXT TAP (owner, 2026-10-03). The key was the date and the
+     input hash alone, and the server replays whatever a key got the first time, so after one refusal
+     every later tap on the same plan answered "PREFLIGHT_FAILED" without checking again, even after
+     the owner fixed what was wrong. After a definite refusal (the server answered 4xx) the next tap
+     carries a new attempt number; a lost answer keeps the same key, so a double tap still cannot
+     approve the day twice. The "r2" retires every key sent before this fix. */
+  var approveAttempt = {};
+  function approvalBaseKey(env) {
+    return 'approve:' + env.delivery_date + ':' + String(env.input_hash).slice(0, 32) + ':r2';
+  }
   function approvalKeyFor(env) {
     if (!env || !env.input_hash) return null;
-    return 'approve:' + env.delivery_date + ':' + String(env.input_hash).slice(0, 32);
+    var b = approvalBaseKey(env);
+    return b + ':' + (approveAttempt[b] || 0);
+  }
+  function approvalRefused(env) {
+    if (!env || !env.input_hash) return;
+    var b = approvalBaseKey(env);
+    approveAttempt[b] = (approveAttempt[b] || 0) + 1;
   }
 
   function rememberApproval(key, value) {
@@ -4975,6 +6282,8 @@
       loadPlan(); loadBoard();
     }).catch(function (err) {
       state.approving = false;
+      /* The server answered and said no: the next tap is a new attempt, checked again. */
+      if (err && err.status >= 400 && err.status < 500) approvalRefused(env);
 
       /* THE RESPONSE MAY HAVE BEEN LOST AFTER THE SERVER COMMITTED.
 
@@ -5000,8 +6309,23 @@
           statusLine.hidden = false;
           statusLine.className = 'errline';
           statusLine.textContent = 'NOT approved: ' + err.message;
+          /* EVERY REASON, EACH WITH ITS FIX (owner, 2026-10-03). The server sends them under
+             payload.error.problems; this showed only the headline, so a refused Saturday could not
+             be fixed from the phone. */
+          var pe = (err && err.payload && err.payload.error) || {};
+          var probs = pe.problems || [];
+          if (pe.omitted_customers && pe.omitted_customers.length && !probs.length) {
+            probs = [{ kind: 'INCOMPLETE_DAY', what: 'Not on any route: ' + pe.omitted_customers.join(', ') + '.',
+              action: 'Save and Replan, or cancel those orders.' }];
+          }
+          probs.forEach(function (p) {
+            var row = document.createElement('div');
+            row.setAttribute('data-approve-problem', String((p && p.kind) || ''));
+            row.textContent = '\u2022 ' + String((p && (p.what || p.message || p.kind)) || p) +
+              (p && p.action ? ' FIX: ' + p.action : '');
+            statusLine.appendChild(row);
+          });
         }
-        loadPlan();
       }).catch(function () {
         if (btn) { btn.disabled = false; btn.textContent = 'APPROVE &\u00a0SEND'; }
         if (statusLine) {
@@ -5091,15 +6415,15 @@
                       esc(rdy.status) + '</span>' +
                     (rdy.departed ? '<span class="pill pill--ok">LEFT THE BARN</span>' : '') +
                   '</div>' +
-                  '<p class="sub">' + esc(r.summary) + '</p>' +
-                  (r.ready ? ''
+                  '<p class="sub">' + esc(rdy.summary) + '</p>' +
+                  (rdy.ready ? ''
                     : '<details><summary>What is missing</summary>' +
-                      (r.missing || []).map(function (m) {
+                      (rdy.missing || []).map(function (m) {
                         return '<div class="stoprow"><span class="stoprow-main"><b>' +
                           esc(m.label) + '</b><span class="sub">' + esc(m.why || '') +
                           '</span></span></div>';
                       }).join('') +
-                      (r.problems || []).map(function (pb) {
+                      (rdy.problems || []).map(function (pb) {
                         return '<div class="blocker"><strong>' + esc(pb.label) +
                           '</strong><p class="sub">' + esc(pb.note || '') + '</p></div>';
                       }).join('') +
@@ -5305,12 +6629,17 @@
 
     var pill = function (a) {
       if (a === 'YES') return '<span class="pill pill--ok">CAN DRIVE</span>';
+      if (a === 'MAYBE') return '<span class="pill pill--warn">MAYBE</span>';
       if (a === 'NO') return '<span class="pill pill--bad">CAN\u2019T</span>';
       return '<span class="pill">NOT ASKED</span>';
     };
     var btn = function (d, response, label, cls) {
+      /* NOT ASKED is the highlighted answer only when there is genuinely no answer. Before MAYBE
+         existed this read "not YES and not NO", which lit NOT ASKED under a driver who had said
+         MAYBE — the screen contradicting the record. */
       var on = d.availability === response ||
-        (response === 'PENDING' && d.availability !== 'YES' && d.availability !== 'NO');
+        (response === 'PENDING' && d.availability !== 'YES' && d.availability !== 'NO' &&
+         d.availability !== 'MAYBE');
       return '<button type="button" class="btn btn--sm ' + (on ? cls : 'btn--quiet') + '" ' +
         'data-act="avail-set" data-driver="' + esc(d.driver_id) + '" ' +
         'data-response="' + esc(response) + '">' + esc(label) + '</button>';
@@ -5349,6 +6678,65 @@
     var inPlay = answered.concat(could.slice(0, Math.max(0, 40 - answered.length)));
     var rest = rows.filter(function (d) { return inPlay.indexOf(d) === -1; });
 
+    /* WHAT A DRIVER ACTUALLY TOLD HSF, AND WHAT HSF IS ASSUMING (LC1.1).
+     *
+     * The owner opened this sheet on a phone and found HAS TO BE DONE BY with a native time
+     * input and a SAVE TIME button fighting each other for the same row. Two things were wrong
+     * and only one of them was the layout.
+     *
+     * The layout: a flex row with a native time control and a button in it has no good answer on
+     * a 320px screen. Vertical space on a phone is cheap and tap accuracy is not, so the fields
+     * are stacked full width and the action is its own row underneath.
+     *
+     * The model: the form could only express an END. A driver who says "I can start after noon"
+     * had nowhere to put it, and HSF has always had somewhere to put it — `requested_start` has
+     * been read by the planner since the beginning. So there are two fields now, both optional,
+     * because those are four different real answers: from only, by only, both, neither.
+     *
+     * NEITHER IS NOT A BLANK. A missing bound means the planner uses its ordinary operating day,
+     * which is an ASSUMPTION and is labelled as one — never written back as though he said it. */
+    var hoursFor = function (d) {
+      if (d.availability !== 'YES' && d.availability !== 'MAYBE') return '';
+      var from = d.available_from || '';
+      /* An end the driver has to keep and an end the planner merely expects are the same column
+         and a different promise. Both are shown; the tick is what tells them apart. */
+      var by = d.available_until || '';
+      var hard = !!d.until_is_hard;
+      var said = [];
+      if (from) said.push('from ' + from);
+      if (by) said.push((hard ? 'must finish by ' : 'expects to finish about ') + by);
+      return '<div class="avl-hours" data-hours-for="' + esc(d.driver_id) + '" ' +
+        'data-answer="' + esc(d.availability) + '">' +
+        '<label class="fld"><span>Available from</span>' +
+          '<input type="time" data-from-input="' + esc(d.driver_id) + '" value="' + esc(from) + '">' +
+        '</label>' +
+        '<label class="fld"><span>Must be done by</span>' +
+          '<input type="time" data-until-input="' + esc(d.driver_id) + '" value="' + esc(by) + '">' +
+        '</label>' +
+        /* THE OPERATOR APP'S OWN CHECKBOX, not the Driver app's (LC1.1). The first cut used the
+           Driver's `.check` button pattern, which this stylesheet has never defined — so it drew
+           a bare tick that looked ticked while it was off. A control that lies about its own
+           state is worse than no control. `.check-inline` is this app's idiom, it is a real
+           checkbox, and it already carries the 44pt hit area the mobile gate requires. */
+        '<label class="check-inline avl-hard"><input type="checkbox" data-hard-input="' +
+          esc(d.driver_id) + '"' + (hard ? ' checked' : '') + '> ' +
+          'He absolutely has to be done by that time</label>' +
+        /* SAID versus ASSUMED, in one line, and only when there is something to say. */
+        /* Phrased as the RECORD, not as the form. It sits above a field somebody may be halfway
+           through typing into, and "he gave no times" beside a filled box reads as a
+           contradiction; "nothing on file" is true either way, and it is the distinction that
+           matters — what he said versus what HSF is assuming for planning. */
+        (said.length
+          ? '<p class="sub avl-said">On file: ' + esc(said.join(', ')) + '.</p>'
+          : '<p class="sub avl-said">No times on file. HSF plans him for an ordinary day ' +
+            'unless you enter some.</p>') +
+        /* ONE ACTION, AND ONLY ONCE THERE IS SOMETHING TO SAVE (LC1.1). A permanent SAVE button
+           on every card invites a tap that saves nothing and reads as though it did. */
+        '<button type="button" class="btn btn--primary btn--sm avl-save" data-act="avail-hours" ' +
+          'data-driver="' + esc(d.driver_id) + '" hidden>SAVE AVAILABILITY</button>' +
+      '</div>';
+    };
+
     var oneRow = function (d) {
       return '<div class="rowcard">' +
         '<div class="rowcard-main"><strong>' + esc(d.driver_name) + '</strong> ' +
@@ -5356,20 +6744,16 @@
           /* Only the truck fact somebody has to act on (5.0H.85). */
           (d.capacity_juniors ? '' : '<div class="sub">Truck not measured</div>') +
         '</div>' +
-        '<div class="rowcard-actions">' +
+        '<div class="rowcard-actions avl-answers">' +
           btn(d, 'YES', 'CAN DRIVE', 'btn--ok') +
+          btn(d, 'MAYBE', 'MAYBE', 'btn--warn') +
           btn(d, 'NO', 'CAN\u2019T', 'btn--danger') +
           btn(d, 'PENDING', 'NOT ASKED', 'btn--dark') +
         '</div>' +
-        /* YES UNTIL (5.0H.81D). Only for somebody who said yes: the time he has
-           to be finished by, which the planner treats as a hard end. */
-        (d.availability === 'YES'
-          ? '<div class="avl-untilrow"><label class="fld"><span>Has to be done by</span>' +
-              '<input type="time" data-until-input="' + esc(d.driver_id) + '" value="' +
-              esc(d.until_is_hard && d.available_until ? d.available_until : '') + '"></label>' +
-              '<button type="button" class="btn btn--quiet btn--sm" data-act="avail-until" ' +
-              'data-driver="' + esc(d.driver_id) + '">SAVE TIME</button></div>'
-          : '') +
+        /* Hours belong to an answer. A driver nobody has asked gets no scheduling controls at
+           all — an empty form under every unasked name was most of what made this sheet
+           unreadable on a phone. */
+        hoursFor(d) +
       '</div>';
     };
 
@@ -5678,7 +7062,9 @@
   var READ_ONLY_ACTS = {
     /* Reading what this phone is doing with its own screen needs no network, and
        neither does copying a message that is already on the screen. */
-    'copy-display': 1, 'distance-copy': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1 };
+    'copy-display': 1, 'distance-copy': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
+    /* SAT-CREW: opening the crew control is only looking. */
+    'crew-toggle': 1 };
 
   /* THE ACTION DISPATCHER LISTENS WHERE THE BUTTONS ACTUALLY ARE (5.0H.19).
 
@@ -5692,6 +7078,39 @@
 
      Bound to `document` now, which is where a delegated handler for a UI with
      overlays belongs. The behaviour for anything inside `#main` is unchanged. */
+  /* A FIELD THAT ONLY EXISTS WHEN IT MEANS SOMETHING (CL1.1). The amount box appears when the
+     answer to "what should the customer pay" is an amount, and not before. A select fires
+     `change`, never `click`, so it needs its own delegation. */
+  document.addEventListener('change', function (e) {
+    var sel = e.target;
+    if (!sel || sel.id !== 'recPrice') return;
+    var row = document.getElementById('recAmountRow');
+    if (row) row.hidden = sel.value !== 'CUSTOM_PRICE';
+  });
+
+  /* SAVE APPEARS WHEN THERE IS SOMETHING TO SAVE (LC1.1).
+   *
+   * A permanent SAVE on every driver card invites a tap that writes nothing and reads as though
+   * it wrote something. The button is hidden until a field on that card actually changes, so the
+   * card is quiet while Lyle is reading it and offers exactly one action once he has typed. */
+  function availDirty(driverId) {
+    if (!driverId) return;
+    var save = document.querySelector('[data-act="avail-hours"][data-driver="' + driverId + '"]');
+    if (save) save.hidden = false;
+  }
+
+  /* A native time control fires `input` as it is filled and `change` when it settles; a phone
+     picker does not reliably send both, so both are listened for. */
+  ['input', 'change'].forEach(function (evt) {
+    document.addEventListener(evt, function (e) {
+      var f = e.target;
+      if (!f || !f.getAttribute) return;
+      var who = f.getAttribute('data-from-input') || f.getAttribute('data-until-input') ||
+        f.getAttribute('data-hard-input');
+      if (who) availDirty(who);
+    });
+  });
+
   document.addEventListener('click', function (e) {
     var t = e.target.closest && e.target.closest('[data-act]');
     if (!t) return;
@@ -5715,7 +7134,256 @@
       setTimeout(function () { try { t.disabled = false; } catch (err) {} }, 900);
     }
 
+    if (act === 'review-step') {
+      /* Opens at whatever step this customer is actually at. HSF sends nothing either way. */
+      return api('/operator/orders/' + encodeURIComponent(id)).then(function (d) {
+        var view = d && d.review_consent;
+        if (!view) { toast('Nothing to send for this one.'); return; }
+        reviewStepSheet(id, view);
+      }).catch(function (e) { toast('Could not open that: ' + e.message); });
+    }
+    if (act === 'correction-decide') {
+      /* APPROVE applies the one correction transaction exactly once on the
+         server; REJECT changes nothing but the proposal. Either way the card
+         closes itself on the next read. */
+      var decision = t.getAttribute('data-decision') === 'REJECT' ? 'REJECT' : 'APPROVE';
+      return api('/operator/correction-proposals', { method: 'POST',
+        body: { proposal_id: id, decision: decision } })
+        .then(function (r) {
+          toast(decision === 'APPROVE'
+            ? (r && r.amount_due_display ? 'Approved — the order is now ' + r.amount_due_display : 'Approved')
+            : 'Rejected — nothing about the order changed');
+          if (state.screen === 'today') renderToday();
+        })
+        .catch(function (e) { toast('Could not record that: ' + e.message); });
+    }
+    if (act === 'followup-queue') return followUpQueueSheet();
+
+    if (act === 'followup-text') {
+      /* HANDS THE PHONE ITS OWN MESSAGES APP, with the number and the words already in it.
+       *
+       * This is as close to sending as HSF goes, and it is deliberately not sending: the
+       * message opens in a draft that a person reads and presses send on. So it CANNOT record
+       * anything as sent by itself — opening a draft is not evidence a customer heard from
+       * anybody, and the confirmation is a separate, deliberate tap. */
+      return api('/operator/orders/' + encodeURIComponent(id)).then(function (d) {
+        var f = d && d.follow_up;
+        var phone = d && d.order && d.order.phone;
+        if (!f || !f.text) { toast(f && f.last_name_needed ? lastNameNeededWords() : 'No follow-up for this one'); return; }
+        if (phone) {
+          var sep = /iPhone|iPad|Macintosh/.test(navigator.userAgent) ? '&' : '?';
+          window.location.href = 'sms:' + String(phone).replace(/[^0-9+]/g, '') +
+            sep + 'body=' + encodeURIComponent(f.text);
+        } else {
+          copyText(f.text, 'No number on file — copied instead');
+        }
+        followUpConfirmSend(id, f.text);
+      }).catch(function (e) { toast('Could not open that: ' + e.message); });
+    }
+
+    if (act === 'followup-skip') {
+      /* SKIPPING IS A DECISION SOMEBODY MAKES, AND IT IS KEPT AS ONE. The reason is required:
+         a skip with no reason is indistinguishable from a bug, and the owner's instruction was
+         that nothing in the backlog gets cleared silently. */
+      return openSheet({
+        title: 'Skip this follow-up?',
+        subtitle: 'It stays on the record with your reason. Nothing is deleted.',
+        okLabel: 'SKIP IT', focus: '#fuSkipWhy',
+        body: fieldHtml('fuSkipWhy', 'Why are you skipping it?', '', { textarea: true, rows: 3 }),
+        onSave: function () {
+          var why = val('fuSkipWhy');
+          if (!why) { toast('A reason is required'); return Promise.reject(new Error('reason required')); }
+          return api('/operator/comms', { method: 'POST',
+            body: { order_id: id, skip: true, reason: why } })
+            .then(function () { toast('Skipped — the reason is on the record'); followUpQueueSheet(); });
+        }
+      });
+    }
+
+    if (act === 'followup-copy') {
+      /* Copy, then ASK. The two are separate on purpose: copying is not sending, and a
+         follow-up recorded as sent because somebody tapped a button is exactly the kind of
+         record that makes a customer get the same message twice. */
+      return api('/operator/orders/' + encodeURIComponent(id)).then(function (d) {
+        var f = d && d.follow_up;
+        if (!f || !f.text) { toast(f && f.last_name_needed ? lastNameNeededWords() : 'No follow-up for this one'); return; }
+        copyText(f.text);
+        followUpConfirmSend(id, f.text);
+      }).catch(function (e) { toast('Could not copy that: ' + e.message); });
+    }
+    if (act === 'followup-outcome') {
+      /* WHAT THE CUSTOMER SAID BACK. A problem opens a SERVICE RECOVERY — the record that
+         means HSF owes this customer something — with its money treatment UNRESOLVED, because
+         what HSF owes them is a decision a person makes. It is also what pauses the review ask,
+         so "fix it before you ask them for anything" runs off the record somebody resolves. */
+      var outcome = t.getAttribute('data-outcome') || '';
+      return api('/operator/comms', { method: 'POST',
+        body: { order_id: id, outcome: outcome } })
+        .then(function (r) {
+          /* AN ANSWER THAT IS NOT A PROBLEM NOW LEADS SOMEWHERE (CL1). Recording it settles the
+             check-in, and when this customer is eligible on the ordinary rules the review ask is
+             offered as the next tap. The offer is a convenience of this screen: eligibility never
+             reads what they said, so a customer who never replied is offered it too. */
+          var rq = r && r.review_next;
+          toast(outcome === 'PROBLEM'
+            ? 'Recorded — it is on the list as something to fix'
+            : 'Recorded');
+          /* ONE SHEET AT A TIME (CL1). The queue reload writes into the same sheet a moment
+             later, so offering the review ask AND reloading the list meant the offer was wiped
+             off the screen. When there is an ask to make, it is the next thing a person sees;
+             the queue is refreshed when that sheet closes. */
+          if (rq && rq.text) {
+            reviewStepSheet(id, rq);
+          } else if (document.getElementById('opSheet') && document.querySelector('[data-followup], h3.sub')) {
+            loadFollowUpQueue();
+          } else { closeSheet(); }
+          if (state.screen === 'today') renderToday();
+        })
+        .catch(function (err) { toast('Could not record that: ' + err.message); });
+    }
+    if (act === 'review-step-copy') {
+      var rbox = document.getElementById('reviewmsg_' + id);
+      if (rbox && navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(rbox.textContent).then(
+          function () { toast('Copied. Send it from your phone.'); },
+          function () { toast('Select it and copy by hand'); });
+      }
+      return;
+    }
+    if (act === 'review-step-sent') {
+      /* Recorded only when a person says it went out, and the server refuses to record a link
+         for anybody who has not said yes. */
+      var sentType = t.getAttribute('data-type') || 'REVIEW_PERMISSION_ASK_SENT';
+      return api('/operator/comms', { method: 'POST', body: {
+        order_id: id, type: sentType, confirm_sent: true } })
+        .then(function () {
+          toast(sentType === 'REVIEW_LINK_SENT' ? 'Link sent.' : 'Asked. Record what they say.');
+          closeSheet();
+          if (state.screen === 'today') renderToday(); else render();
+        })
+        .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
+    }
+    if (act === 'review-answer') {
+      var answer = t.getAttribute('data-answer') || '';
+      return api('/operator/comms', { method: 'POST', body: {
+        order_id: id, review_answer: answer } })
+        .then(function (r) {
+          toast(answer === 'YES' ? 'Recorded. Send them the link.' : 'Recorded. They will not be asked again.');
+          closeSheet();
+          if (r && r.review_next && r.review_next.text) { reviewStepSheet(id, r.review_next); }
+          else if (state.screen === 'today') renderToday(); else render();
+        })
+        .catch(function () { toast('That did not save.'); });
+    }
+    if (act === 'day-review') return dayReviewSheet(t.getAttribute('data-date') || '');
     if (act === 'distance-open') return openDistanceSheet(id);
+    if (act === 'outreach-open') return openOutreachSheet(t.getAttribute('data-date'));
+    if (act === 'outreach-text') {
+      /* COPY FIRST, then Messages addressed to him with no body (the 5.0H.64 rule): an empty draft
+         he has to retype is worse than none, so if the copy fails Messages does not open. */
+      var oc = ((state.outreach || {}).candidates || []).find(function (x) { return x.driver_id === id; });
+      if (!oc || !oc.message) return;
+      var digits = String(oc.phone || '').replace(/\D/g, '');
+      if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
+      var record = function () {
+        return outreachPost({ date: t.getAttribute('data-date'), driver_id: id, action: 'copied',
+          kind: t.getAttribute('data-kind'), text: oc.message }).then(refreshOutreachSheet);
+      };
+      var go = function () {
+        toast(digits.length >= 10 ? 'Copied — paste it into Messages and send' : 'Copied — no number on file, send it however you reach him');
+        record();
+        if (digits.length >= 10) { try { window.location.href = 'sms:' + digits; } catch (e2) { /* the copy stands */ } }
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(oc.message).then(go, function () {
+          toast('Could not copy the message. Copy it by hand first, then text him.');
+        });
+      }
+      toast('Copying is not available here. Select the text and copy it by hand.');
+      return;
+    }
+    if (act === 'outreach-sent') {
+      return outreachPost({ date: t.getAttribute('data-date'), driver_id: id, action: 'sent', kind: t.getAttribute('data-kind') })
+        .then(function () { toast('Recorded as sent'); return refreshOutreachSheet(); })
+        .catch(function (e) { toast('Could not record that: ' + e.message); });
+    }
+    if (act === 'outreach-answer-open') {
+      var panel = document.getElementById('oans_' + id);
+      if (panel) { panel.hidden = !panel.hidden; var inp = panel.querySelector('input'); if (inp && !panel.hidden) inp.focus(); }
+      return;
+    }
+    if (act === 'outreach-ampm') {
+      var box = document.querySelector('[data-oans-ampm="' + id + '"]');
+      if (box) box.setAttribute('data-chosen', t.getAttribute('data-ampm'));
+      Array.prototype.forEach.call((box || document).querySelectorAll('[data-act="outreach-ampm"]'), function (b) {
+        b.classList.toggle('btn--dark', b === t); b.classList.toggle('btn--quiet', b !== t); });
+      return;
+    }
+    if (act === 'outreach-answer') {
+      var saidEl = document.querySelector('[data-oans-said="' + id + '"]');
+      var ampmBox = document.querySelector('[data-oans-ampm="' + id + '"]');
+      var body = { date: t.getAttribute('data-date'), driver_id: id, action: 'answer', answer: t.getAttribute('data-answer'),
+        said: saidEl ? saidEl.value : '' };
+      if (ampmBox && ampmBox.getAttribute('data-chosen')) body.am_pm = ampmBox.getAttribute('data-chosen');
+      return outreachPost(body).then(function (r) {
+        toast(r.status === 'WORK_CONFIRMED' ? 'Work confirmed' : (r.answer === 'NO' ? 'Recorded: can\u2019t'
+          : 'Recorded: could work, not booked'));
+        return refreshOutreachSheet();
+      }).catch(function (e) {
+        if (e.payload && e.payload.error && e.payload.error.code === 'NEEDS_AM_PM' && ampmBox) {
+          ampmBox.hidden = false; toast('Morning or evening?'); return;
+        }
+        toast('Could not record that: ' + e.message);
+      });
+    }
+    if (act === 'outreach-choose') {
+      return outreachPost({ date: t.getAttribute('data-date'), action: 'choose', option: t.getAttribute('data-option') })
+        .then(function () { toast('Plan chosen. The work offers are written below.'); return refreshOutreachSheet(); })
+        .catch(function (e) { toast('Could not choose that: ' + e.message); });
+    }
+    if (act === 'outreach-release') {
+      if (!window.confirm('He accepted this work. Release him? HSF will write the text; you send it.')) return;
+      return outreachPost({ date: t.getAttribute('data-date'), driver_id: id, action: 'withdraw', confirm_release: true })
+        .then(function (r) { if (r.release_text) copyText(r.release_text, 'Released — the text is copied, send it to him'); return refreshOutreachSheet(); })
+        .catch(function (e) { toast('Could not release: ' + e.message); });
+    }
+    if (act === 'risk-copy') {
+      var riskBox = document.getElementById('riskmsg_' + id);
+      var selectRisk = function () {
+        try { var r = document.createRange(); r.selectNodeContents(riskBox);
+              var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r); } catch (e) { /* nothing */ }
+        toast('Select it and copy by hand');
+      };
+      if (riskBox && navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(riskBox.textContent).then(
+          function () { toast('Copied — send it from your phone'); }, selectRisk);
+      }
+      if (riskBox) selectRisk();
+      return;
+    }
+    /* I SENT IT — the running-late text (CL1). Recorded against what the customer was told (the
+       level and the time quoted), so the same state never asks again and a materially later time
+       does. HSF sends nothing. */
+    if (act === 'risk-sent') {
+      var orderId = t.getAttribute('data-order');
+      if (!orderId) { toast('That one has no order to record against.'); return; }
+      var estimate = t.getAttribute('data-estimate');
+      return api('/operator/comms', { method: 'POST', body: {
+        order_id: orderId, route_stop_id: id, type: 'CUSTOMER_UPDATE_SENT', confirm_sent: true,
+        level: t.getAttribute('data-level'),
+        estimate_min: estimate ? Number(estimate) : null
+      } }).then(function (r) {
+        toast(r && r.recorded && r.recorded.already ? 'Already recorded.' : 'Recorded — they have been told.');
+        renderToday();
+      }).catch(function () { toast('That did not save.'); });
+    }
+    if (act === 'go-activity') { state.screen = 'activity'; render(); return; }
+    if (act === 'activity-open') {
+      var where = String(t.getAttribute('data-screen') || 'today');
+      if (/^day:\d{4}-\d{2}-\d{2}$/.test(where)) { adoptRouteDate(where.slice(4)); state.screen = 'routes'; }
+      else state.screen = ['orders', 'money', 'today'].indexOf(where) !== -1 ? where : 'today';
+      render(); return;
+    }
     if (act === 'distance-copy') {
       var msgBox = document.getElementById('dq_msg');
       if (msgBox && navigator.clipboard && navigator.clipboard.writeText) {
@@ -5724,6 +7392,38 @@
           function () { msgBox.select(); toast('Select it and copy by hand'); });
       }
       if (msgBox) { msgBox.select(); toast('Select it and copy by hand'); }
+      return;
+    }
+    /* THE DAY CARD'S OWN TAPS (OS1-C). */
+    if (act === 'cycle-phones') {
+      var pcard = document.querySelector('.card--phones');
+      if (pcard && pcard.scrollIntoView) { pcard.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+      toast('Each driver’s phone is listed under the day.');
+      return;
+    }
+    if (act === 'cycle-paytexts') {
+      var pdate = t.getAttribute('data-date');
+      return api('/operator/day-money?date=' + encodeURIComponent(pdate)).then(function (dm) {
+        state.cyclePayTexts = (dm.drivers || []).filter(function (x) { return x.pay_text; });
+        openSheet({ title: 'Pay texts', okLabel: null, body:
+          '<p class="sub">Copy each one and send it yourself. HSF sends nothing, and marking someone paid is still MARK PAID.</p>' +
+          (state.cyclePayTexts.length ? state.cyclePayTexts.map(function (x, i) {
+            return '<section class="card"><h3 class="h">' + esc(x.driver_name || 'Driver') + ' · ' +
+                esc(x.paid_word || '') + '</h3>' +
+              '<p class="cycle-paytext">' + esc(x.pay_text) + '</p>' +
+              '<button type="button" class="btn" data-act="cycle-copy" data-id="' + i + '">COPY</button></section>';
+          }).join('') : '<p class="empty">No pay can be worked out yet.</p>') });
+      }).catch(function (err) { toast('Could not load: ' + err.message); });
+    }
+    if (act === 'cycle-copy') {
+      var pt = (state.cyclePayTexts || [])[Number(id)];
+      if (!pt) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(pt.pay_text).then(
+          function () { toast('Copied. Paste it into a message to ' + (pt.first_name || 'him') + '.'); },
+          function () { toast('Could not copy. Select the text and copy it by hand.'); });
+      }
+      toast('Copying is not available here. Select the text and copy it by hand.');
       return;
     }
     if (act === 'copy-display') {
@@ -5789,12 +7489,15 @@
         confirmLabel: 'YES, REVOKE IT',
         danger: true
       }, function () {
-        return fetch('/api/operator/driver-devices?id=' + encodeURIComponent(id), {
-          method: 'DELETE', headers: { Authorization: 'Bearer ' + state.token }, cache: 'no-store'
-        }).then(function () {
-          toast('Phone revoked');
-          if (state.screen === 'today') renderToday(); else loadDevices();
-        });
+        /* THROUGH api(), SO A REFUSAL IS A REFUSAL (port of 4ae1177, OS1). A bare fetch
+           resolves on a 403 or a 500 too, and this said "Phone revoked" about a phone that still
+           had access: a lost phone that looks revoked and is not. */
+        return api('/operator/driver-devices?id=' + encodeURIComponent(id), { method: 'DELETE' })
+          .then(function () {
+            toast('Phone revoked');
+            if (state.screen === 'today') renderToday(); else loadDevices();
+          })
+          .catch(function (err) { toast('Not revoked: ' + err.message + '. That phone still has access.'); });
       });
     }
     if (act === 'revoke-dev') {
@@ -5804,9 +7507,9 @@
         confirmLabel: 'YES, REVOKE IT',
         danger: true
       }, function () {
-        return fetch('/api/operator/enroll?id=' + encodeURIComponent(id), {
-          method: 'DELETE', headers: { Authorization: 'Bearer ' + state.token }, cache: 'no-store'
-        }).then(function () { toast('Device revoked'); loadDevices(); });
+        return api('/operator/enroll?id=' + encodeURIComponent(id), { method: 'DELETE' })
+          .then(function () { toast('Device revoked'); loadDevices(); })
+          .catch(function (err) { toast('Not revoked: ' + err.message + '. That device still has access.'); });
       });
     }
     /* Record that a supervised delivery went well. Deliberately does NOT change
@@ -5862,6 +7565,16 @@
       return api('/operator/reviews', { method: 'POST', body: {
         review_match_id: id, route_stop_id: t.getAttribute('data-stop') } })
         .then(function (r) {
+          /* MATCHED IS NOT THE SAME AS PAID (P5C, 2026-09-20).
+           *
+           * A five-star review from before HSF's bonus ledger existed may already have been
+           * paid by hand — the owner's sheet has a column for exactly that, and it is empty on
+           * every row, so HSF knows nothing either way. The match is recorded; the money waits
+           * for somebody to say it was not already handed over. */
+          if (r.bonus_advisory) {
+            loadReviews();
+            return reviewBonusVerifySheet(id, t.getAttribute('data-stop'), r.bonus_decision);
+          }
           toast(r.bonus_id ? 'Matched — $5 credited' : 'Matched');
           loadReviews();
         })
@@ -5908,13 +7621,33 @@
       if (!undoBody) return;
       return decide(undoBody, 'Undo', null);
     }
-    if (act === 'avail-until') {
-      var untilDriver = t.getAttribute('data-driver');
-      var untilInput = document.querySelector('[data-until-input="' + untilDriver + '"]');
-      var by = ((untilInput && untilInput.value) || '').trim();
-      if (!by) { toast('Pick a time first.'); return; }
-      return api('/operator/availability', { method: 'POST', body: {
-        date: state.routeDate, driver_id: untilDriver, response: 'YES', must_be_done_by: by } })
+    /* ONE WRITE FOR THE WHOLE CARD (LC1.1).
+     *
+     * Was `avail-until`, which could only send an end and always sent it as hard. Both fields go
+     * together now, each one optional, and an end is only a deadline when somebody said so.
+     *
+     * NOTHING IS INVENTED HERE. A blank field sends an empty string, which the endpoint stores as
+     * NULL; it never substitutes an operating default, because a default is HSF's assumption and
+     * writing it back would put words in a driver's mouth. */
+    if (act === 'avail-hours') {
+      var hd = t.getAttribute('data-driver');
+      var fromEl = document.querySelector('[data-from-input="' + hd + '"]');
+      var untilEl = document.querySelector('[data-until-input="' + hd + '"]');
+      var hardEl = document.querySelector('[data-hard-input="' + hd + '"]');
+      var from = ((fromEl && fromEl.value) || '').trim();
+      var by = ((untilEl && untilEl.value) || '').trim();
+      var isHard = !!(hardEl && hardEl.checked);
+      /* His answer is whatever it already is; this is about hours, not about changing a yes into
+         a maybe. The card only shows these fields for YES and MAYBE. */
+      var box = document.querySelector('[data-hours-for="' + hd + '"]');
+      var current = (box && box.getAttribute('data-answer')) || 'YES';
+      var hoursBody = { date: state.routeDate, driver_id: hd, response: current,
+        requested_start: from };
+      /* A hard end IS the end; a soft one is an expectation. One field, one flag, and the
+         endpoint refuses a hard end on anything but a YES. */
+      if (isHard && by && current === 'YES') hoursBody.must_be_done_by = by;
+      else { hoursBody.estimated_end = by; if (current === 'YES') hoursBody.must_be_done_by = ''; }
+      return api('/operator/availability', { method: 'POST', body: hoursBody })
         .then(function (r) {
           toast((r && r.says) || 'Recorded.');
           return loadBoard().then(function (board) {
@@ -5937,6 +7670,26 @@
        — which is the only thing that can produce a different assignment — and
        shows it as a proposal. Approving it writes a new route version; walking
        away changes nothing. */
+    /* ---- SAT-CREW: the owner's crew and OWNER OUT BY ---- */
+    if (act === 'crew-toggle') { var cd = el('crewCtl'); state.crewOpen = !(cd && cd.open); return; }
+    if (act === 'crew-mode') {
+      var md = t.getAttribute('data-mode') === 'USE_ALL' ? 'USE_ALL' : 'DEFAULT';
+      return crewPost(md === 'USE_ALL' ? { mode: 'USE_ALL', include: [] } : { mode: 'DEFAULT', include: [], exclude: [] });
+    }
+    if (act === 'crew-save') {
+      var picks = Array.prototype.slice.call(document.querySelectorAll('[data-crew-driver]'));
+      var ins = [], outs = [], auto = 0;
+      picks.forEach(function (p) {
+        var v = p.value, who = p.getAttribute('data-crew-driver');
+        if (v === 'IN') ins.push(who); else if (v === 'OUT') outs.push(who); else auto += 1;
+      });
+      var outEl = document.querySelector('[data-crew-out]'), doneEl = document.querySelector('[data-crew-done]');
+      /* Everyone left in, nobody left to HSF: that IS "use all committed". */
+      var useAll = !auto && ins.length > 0;
+      return crewPost({ mode: useAll ? 'USE_ALL' : 'DEFAULT', include: useAll ? [] : ins, exclude: outs,
+        owner_out_by: ((outEl && outEl.value) || '').trim() || null,
+        all_done_by: ((doneEl && doneEl.value) || '').trim() || null });
+    }
     if (act === 'plan-repair') return openRepair();
     if (act === 'repair-approve') return approveRepair();
     if (act === 'reload-where') return openReloadSheet(id);
@@ -5992,7 +7745,21 @@
         .catch(function (err) { toast(err.message); });
     }
     if (act === 'order-tab') { state.orderTab = id; renderOrders(); return; }
+    if (act === 'rr-copy') {
+      var rrBox = el('rrText_' + id);
+      if (rrBox && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(rrBox.textContent).then(
+          function () { toast('Copied. Send it from your phone, then tap I SENT IT'); },
+          function () { toast('Select the text and copy it yourself'); });
+      } else { toast('Select the text and copy it yourself'); }
+      return;
+    }
+    if (act === 'rr-sent') return reorderAction(id, { action: 'SENT' }, 'Marked sent');
+    if (act === 'rr-skip') return reorderAction(id, { action: 'NOT_THIS_YEAR' }, 'Not this season');
+    if (act === 'rr-stop') return reorderAction(id, { action: 'STOP' }, 'They will not be texted again');
+    if (act === 'rr-reply') return openReorderReplySheet(id);
     if (act === 'add-revenue') return openRevenueSheet();
+    if (act === 'past-sale') return openPastSaleSheet();
     if (act === 'add-expense') return openExpenseSheet();
     if (act === 'driver-hours') return openDriverHoursSheet(id);
     if (act === 'hours-allday' || act === 'hours-by' || act === 'hours-cannot') {
@@ -6084,6 +7851,15 @@
         .catch(function (e) { if (tlSays) tlSays.textContent = e.message; });
     }
     if (act === 'recovery-open') return openRecoverySheet(id);
+    if (act === 'recovery-resolve') {
+      return api('/operator/back-office', { method: 'POST', body: { recovery_action: {
+        id: id, action: 'RESOLVE',
+        resolution: (el('recResolution') || {}).value || 'RESOLVED_WITH_CUSTOMER',
+        note: ((el('recResolveNote') || {}).value || '').trim() || null } } })
+        .then(function (r) { toast((r && r.says) || 'Settled.'); closeSheet();
+          if (state.screen === 'today') renderToday(); else render(); })
+        .catch(function () { toast('That did not save.'); });
+    }
     if (act === 'recovery-move') {
       var to = ((el('recMove') || {}).value || '').trim();
       if (!to) { toast('Pick a day first.'); return; }
@@ -6106,25 +7882,61 @@
         .then(function (r) { toast((r && r.says) || 'Cancelled.'); closeSheet(); loadOrders(); })
         .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
     }
+    if (act === 'recovery-price-change') {
+      /* The amount box exists only when an amount is what you chose. */
+      var sel = el('recPrice'), row = el('recAmountRow');
+      if (sel && row) row.hidden = sel.value !== 'CUSTOM_PRICE';
+      return;
+    }
     if (act === 'recovery-schedule') {
-      return api('/operator/orders', { method: 'POST', body: {
-        service_recovery_id: id,
-        requested_date: ((el('recDate') || {}).value || '').trim() || undefined } })
-        .then(function (r) {
+      /* ONE COMMAND: the day and the price together, so the delivery cannot be created at a
+         price nobody chose. The server refuses the whole thing if the amount cannot be read. */
+      var how = (el('recPrice') || {}).value || 'COMPLIMENTARY';
+      var amt = ((el('recAmount') || {}).value || '').trim();
+      if (how === 'CUSTOM_PRICE' && !amt) { toast('How much should the customer pay?'); return; }
+      var payload = { service_recovery_id: id, pricing_treatment: how,
+        requested_date: ((el('recDate') || {}).value || '').trim() || undefined };
+      if (how === 'CUSTOM_PRICE') payload.charge = amt;
+      return api('/operator/orders', { method: 'POST', body: payload })
+        .then(function () {
           toast('Scheduled. It is on the day as a delivery now.');
           closeSheet(); loadOrders();
         }).catch(function (e) { toast((e && e.message) || 'That did not save.'); });
     }
-    if (act === 'recovery-price') {
-      var how = (el('recPrice') || {}).value || 'COMPLIMENTARY';
-      var amt = ((el('recAmount') || {}).value || '').trim();
-      var body = { link_recovery: { id: id, pricing_treatment: how } };
-      if (how !== 'COMPLIMENTARY' && amt) body.link_recovery.charge = amt;
-      return api('/operator/back-office', { method: 'POST', body: body })
-        .then(function () { toast('Price recorded.'); closeSheet(); loadOrders(); })
-        .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
-    }
     if (act === 'pay-person') return openPaySheet(id);
+
+    /* THE DAY'S MONEY (MB1). Depositing is one tap on what is actually in the house; a second
+       tap moves nothing, and says so rather than pretending it worked. */
+    if (act === 'dm-deposit') {
+      var dmDate = (state.dayMoney && state.dayMoney.date) || moneyDate();
+      return api('/operator/day-money', { method: 'POST', body: { date: dmDate, action: 'deposit' } })
+        .then(function (r) {
+          var d = r || {};
+          toast(d.already ? 'That cash was already deposited.'
+            : 'Deposited ' + dmMoney(d.amount_cents) + '.');
+          if (d.day) { state.dayMoney = d.day; paintDayMoney(); }
+          loadBackOffice();
+        }).catch(function () { toast('That did not save.'); });
+    }
+    if (act === 'dm-hours') return openHoursSheet(t.getAttribute('data-driver'), t.getAttribute('data-date'));
+    if (act === 'dm-hours-save') {
+      var hrs = ((el('dmHours') || {}).value || '').trim();
+      if (!hrs || !(Number(hrs) > 0)) { toast('How many hours?'); return; }
+      return api('/operator/back-office', { method: 'POST', body: { work: {
+        driver_id: t.getAttribute('data-driver'), work_date: t.getAttribute('data-date'), hours: hrs
+      } } }).then(function (r) {
+        /* Recording the hours is only half the job: what HSF owes is worked out from them in
+           the same breath, so the answer is on the screen before Bray looks away. */
+        var wid = r && r.work_id;
+        return wid ? api('/operator/back-office', { method: 'POST', body: { calculate: wid } })
+          : null;
+      }).then(function () {
+        toast('Hours recorded.');
+        closeSheet();
+        loadDayMoney(t.getAttribute('data-date'));
+        loadBackOffice();
+      }).catch(function () { toast('That did not save.'); });
+    }
     if (act === 'pay-confirm') {
       var method = (el('payMethod') || {}).value || '';
       var amount = ((el('payAmount') || {}).value || '').trim();
@@ -6174,7 +7986,10 @@
         openMessageSheet(todo[0]);
       }).catch(function (err) { toast('Failed: ' + err.message); });
     }
-    if (act === 'go-money') { state.screen = 'money'; render(); return; }
+    if (act === 'go-money') {
+      if (state.screen !== 'money') state.moneyDate = state.screen === 'today' ? closingDayFromToday() : null;
+      state.screen = 'money'; render(); return;
+    }
     if (act === 'go-today') { state.screen = 'today'; render(); return; }
     if (act === 'msg-handled') return openAlreadyHandledSheet(id, t.getAttribute('data-mtype'));
 
@@ -6309,9 +8124,9 @@
           var mine = (d.devices || []).filter(function (x) { return x.active; });
           var target = mine.length === 1 ? mine[0].id : null;
           var revoke = target
-            ? fetch('/api/operator/enroll?id=' + encodeURIComponent(target), {
-                method: 'DELETE', headers: { Authorization: 'Bearer ' + state.token }, cache: 'no-store'
-              })
+            /* api() rejects a refused revoke (port of 4ae1177, OS1), which lands in the catch
+               below and keeps this phone signed in, as the comment above has always promised. */
+            ? api('/operator/enroll?id=' + encodeURIComponent(target), { method: 'DELETE' })
             : Promise.resolve();
           return revoke.then(function () {
             forgetDevice();
@@ -6383,6 +8198,11 @@
             'There is nowhere to send an acknowledgment, so HSF is not offering to record ' +
             'one.\n\nAdd a phone number to the order, or use ALREADY HANDLED on TODAY if ' +
             'you reached them another way.');
+          return;
+        }
+        /* MR. + LAST NAME OR NO DRAFT (FIELD RELIABILITY SPRINT 1). */
+        if (card.last_name_needed) {
+          openInfo('Customer last name needed', lastNameNeededWords());
           return;
         }
         /* The one canonical sheet, in ACKNOWLEDGMENT shape. */
@@ -6757,29 +8577,37 @@
       '<p class="sub">What we owe: <strong>' + esc(r.what) + '</strong></p>' +
       '<p class="sub">Why: ' + esc(r.reason) + '</p>' +
       (r.original_date ? '<p class="sub">Original delivery: ' + esc(r.original_date) + '</p>' : '') +
-      '<p class="sub">Price to the customer: <strong>' +
-        (free ? 'FREE' : (r.charge_display ? '$' + esc(r.charge_display) : 'not decided')) +
-        '</strong></p>' +
+      /* Only once it is a fact. While it is still being decided, the question below is the
+         place to answer it, and saying "not decided" above the form that decides it is noise. */
       (r.scheduled
-        ? '<p class="sub"><strong>On the day already.</strong> It is a delivery on the ' +
-          'route like any other.</p>'
+        ? '<p class="sub">Price to the customer: <strong>' +
+            (free ? 'FREE' : (r.charge_display ? '$' + esc(r.charge_display) : 'not decided')) +
+          '</strong></p>'
+        : '') +
+      /* ONE DECISION, ONE ACTION (CL1.1).
+         Scheduling a make-good used to ask twice: a date behind one button and a price behind a
+         standalone SAVE THE PRICE, with nothing making a person do them in the right order, and
+         the order mattered. Now the day and what the customer pays are one form and one tap, and
+         the amount box only exists when an amount is what you chose. */
+      (r.scheduled
+        ? '<p class="sub"><strong>Scheduled:</strong> ' + esc(satDateWords(r.requested_date) || r.requested_date || 'on the day') + '</p>' +
+          '<p class="sub"><strong>Customer pays:</strong> ' +
+            (free ? 'FREE' : (r.charge_display ? '$' + esc(r.charge_display) : 'not decided')) + '</p>' +
+          '<p class="sub">It is a delivery on the route like any other.</p>'
         : '<label class="fld"><span>Which day should it go on?</span>' +
             '<input id="recDate" type="date" value="' + esc(r.requested_date || '') + '"></label>' +
+          '<label class="fld"><span>What should the customer pay?</span>' +
+            '<select id="recPrice" data-act="recovery-price-change">' +
+              '<option value="COMPLIMENTARY"' + (free ? ' selected' : '') + '>Free to customer</option>' +
+              '<option value="STANDARD">Standard price</option>' +
+              '<option value="CUSTOM_PRICE">Custom amount</option>' +
+            '</select></label>' +
+          '<label class="fld" id="recAmountRow" hidden><span>Amount the customer pays</span>' +
+            '<input id="recAmount" type="text" inputmode="decimal" placeholder="for example 120"></label>' +
           '<button type="button" class="btn btn--primary" data-act="recovery-schedule" ' +
-            'data-id="' + esc(id) + '">PUT IT ON THAT DAY</button>' +
+            'data-id="' + esc(id) + '">SCHEDULE MAKE-GOOD</button>' +
           '<p class="sub">HSF works out what it takes up in the truck from the ' +
             'piece count and the current Junior size. You do not have to.</p>') +
-      '<hr>' +
-      '<label class="fld"><span>Price</span>' +
-        '<select id="recPrice">' +
-          '<option value="COMPLIMENTARY"' + (free ? ' selected' : '') + '>Free — make-good</option>' +
-          '<option value="CUSTOM_PRICE">Charge a set amount</option>' +
-          '<option value="STANDARD">Charge the standard price</option>' +
-        '</select></label>' +
-      '<label class="fld"><span>Amount, if you are charging one</span>' +
-        '<input id="recAmount" type="text" inputmode="decimal" placeholder="leave blank if free"></label>' +
-      '<button type="button" class="btn btn--quiet" data-act="recovery-price" ' +
-        'data-id="' + esc(id) + '">SAVE THE PRICE</button>' +
       /* THREE DIFFERENT THINGS, AND THEY MUST NOT LOOK ALIKE (5.0H.76).
          Moving it keeps the promise. Taking it off the day keeps the promise.
          Cancelling it ends the promise, needs a reason, and is the only one
@@ -6795,10 +8623,146 @@
           '<p class="sub">Taking it off the day does not cancel it. HSF still owes ' +
             'the delivery and it goes back on the list.</p>'
         : '') +
+      /* SETTLED ANOTHER WAY (CL1). Until this pass the only way out of a case was CANCEL, which
+         says HSF no longer owes the delivery — false for a customer who was talked to, credited,
+         or who never needed anything. Settling it is not cancelling it, so it is not styled like
+         it, and it is what lets that customer be followed up and asked for a review again. */
+      '<label class="fld"><span>Settled another way?</span>' +
+        '<select id="recResolution">' +
+          '<option value="RESOLVED_WITH_CUSTOMER">Resolved with customer</option>' +
+          '<option value="REFUND_OR_CREDIT">Refunded or credited them instead</option>' +
+          '<option value="NO_ACTION_NEEDED">Looked at it, nothing was owed</option>' +
+        '</select></label>' +
+      '<label class="fld"><span>Anything worth remembering</span>' +
+        '<input id="recResolveNote" type="text" placeholder="optional"></label>' +
+      '<button type="button" class="btn" data-act="recovery-resolve" ' +
+        'data-id="' + esc(id) + '">MARK IT SETTLED</button>' +
+      '<p class="sub">A make-up delivery that actually went out closes itself. This is for the ' +
+        'times it was settled some other way.</p>' +
+      '<hr>' +
       '<label class="fld"><span>Why is HSF no longer doing this?</span>' +
         '<input id="recCancelReason" type="text" placeholder="only needed to cancel"></label>' +
       '<button type="button" class="btn btn--danger" data-act="recovery-cancel" ' +
         'data-id="' + esc(id) + '">CANCEL THIS MAKE-UP</button>' });
+  }
+
+  /* ---------- THE DAY'S MONEY (MB1) ----------------------------------------
+
+     Six questions in the owner's own order, and one action at a time. No ratios, no profit
+     line: HSF does not know every cost it has, and a confident wrong number is worse than
+     none. A figure nobody counted is never printed as money — it is printed as a delivery
+     nobody has a figure for. */
+  function dmMoney(c) { return '$' + (Math.max(0, Number(c || 0)) / 100).toFixed(2); }
+
+  function loadDayMoney(date) {
+    var body = el('dmBody');
+    if (!body) return;
+    api('/operator/day-money?date=' + encodeURIComponent(date)).then(function (r) {
+      state.dayMoney = r || null;
+      paintDayMoney();
+    }).catch(function () {
+      var b = el('dmBody');
+      if (b) b.innerHTML = '<p class="empty">That did not load.</p>';
+    });
+  }
+
+  function paintDayMoney() {
+    var b = el('dmBody');
+    var d = state.dayMoney;
+    if (!b) return;
+    if (!d) { b.innerHTML = '<p class="empty">That did not load.</p>'; return; }
+    if (!d.open || !d.open.deliveries) {
+      b.innerHTML = '<p class="empty">No deliveries to count money for on this day.</p>';
+      return;
+    }
+    var o = d.open;
+    var lines = [];
+    /* RED IS FOR WHAT IS WRONG, NOT FOR EVERY FIGURE. Money still out is ordinary work and
+       reads as a sentence; only money nobody can account for is coloured. */
+    lines.push('<div class="kv"><dt>HSF money</dt><dd>' +
+      (o.open_deliveries ? esc(d.words.open_short || d.words.open)
+        : '\u2713 all accounted for') + '</dd></div>');
+    lines.push('<div class="kv"><dt>Cash to deposit</dt><dd>' +
+      (d.cash.to_deposit_cents > 0 ? dmMoney(d.cash.to_deposit_cents) : 'nothing waiting') + '</dd></div>');
+    var owedPeople = (d.drivers || []).filter(function (x) { return (x.owed_cents || 0) > (x.paid_cents || 0); });
+    var owedCents = owedPeople.reduce(function (n, x) { return n + ((x.owed_cents || 0) - (x.paid_cents || 0)); }, 0);
+    var needHours = (d.drivers || []).filter(function (x) { return x.pay_state === 'HOURS_NEED_REVIEW'; });
+    lines.push('<div class="kv"><dt>Driver pay</dt><dd>' +
+      (needHours.length
+        ? '<span class="err">' + needHours.length + (needHours.length === 1 ? ' person\u2019s hours need review' : ' people\u2019s hours need review') + '</span>'
+        : owedPeople.length
+          ? owedPeople.length + (owedPeople.length === 1 ? ' person' : ' people') + ' \u00b7 ' + dmMoney(owedCents)
+          : 'nobody is waiting on money') + '</dd></div>');
+    lines.push('<div class="kv"><dt>Unknown</dt><dd>' +
+      (o.unknown_collection_deliveries
+        ? o.unknown_collection_deliveries + (o.unknown_collection_deliveries === 1
+            ? ' delivery with no collected figure' : ' deliveries with no collected figure')
+        : 'nothing') + '</dd></div>');
+
+    /* One primary action, chosen by what is actually in the way. */
+    var actions = '';
+    if (d.cash.to_deposit_cents > 0) {
+      actions += '<button type="button" class="btn btn--primary" data-act="dm-deposit">DEPOSIT ' +
+        esc(dmMoney(d.cash.to_deposit_cents)) + '</button>';
+    }
+    actions += '<button type="button" class="btn' + (d.cash.to_deposit_cents > 0 ? '' : ' btn--primary') +
+      '" data-act="day-review" data-date="' + esc(d.date) + '">REVIEW &amp; CLOSE</button>';
+
+    var people = (d.drivers || []).map(function (x) {
+      var rows = [];
+      rows.push('<div class="kv"><dt>Business cash to return</dt><dd>' +
+        (x.cash_to_return_cents > 0 ? dmMoney(x.cash_to_return_cents)
+          : x.cash_uncounted_deliveries
+            ? '<span class="err">' + x.cash_uncounted_deliveries +
+              (x.cash_uncounted_deliveries === 1 ? ' delivery' : ' deliveries') + ' with no counted figure</span>'
+            : '\u2713 nothing out') + '</dd></div>');
+      if (x.tips_kept_cents > 0) {
+        rows.push('<div class="kv"><dt>Tips he keeps</dt><dd>' + dmMoney(x.tips_kept_cents) + '</dd></div>');
+      }
+      rows.push('<div class="kv"><dt>Hours</dt><dd>' +
+        (x.hours && x.hours.minutes !== null
+          ? Math.floor(x.hours.minutes / 60) + 'h ' + (x.hours.minutes % 60) + 'm'
+          : '<span class="err">need review</span>') + '</dd></div>');
+      if (x.hours && x.hours.needs_review) {
+        rows.push('<p class="sub">' + esc(x.hours.why || '') + '</p>');
+      }
+      if (x.bonus_cents > 0) {
+        rows.push('<div class="kv"><dt>Review bonuses</dt><dd>' + dmMoney(x.bonus_cents) + '</dd></div>');
+      }
+      if (x.bonus_advisory > 0) {
+        rows.push('<p class="sub">' + x.bonus_advisory + ' older review bonus' +
+          (x.bonus_advisory === 1 ? '' : 'es') + ' to check before paying \u2014 HSF has no record either way.</p>');
+      }
+      rows.push('<div class="kv"><dt>HSF owes</dt><dd>' +
+        (x.pay_state === 'PAID' ? '\u2713 paid' + (x.paid_method ? ' by ' + esc(String(x.paid_method).toLowerCase()) : '')
+          : x.owed_cents === null ? '<span class="err">cannot work it out yet</span>'
+          : dmMoney(Math.max(0, (x.owed_cents || 0) - (x.paid_cents || 0)))) + '</dd></div>');
+      var act = x.pay_state === 'HOURS_NEED_REVIEW'
+        ? '<button type="button" class="btn" data-act="dm-hours" data-driver="' + esc(x.driver_id) +
+            '" data-date="' + esc(d.date) + '">ENTER HOURS</button>'
+        : (x.pay_state === 'READY_TO_PAY' || x.pay_state === 'PART_PAID')
+          ? '<button type="button" class="btn" data-act="pay-person" data-id="' + esc(x.comp_id || '') + '">MARK PAID</button>'
+          : '';
+      return '<section class="card"><h3>' + esc(x.driver_name || 'Driver') + '</h3>' +
+        rows.join('') + (act ? '<div class="rowcard-actions">' + act + '</div>' : '') + '</section>';
+    }).join('');
+
+    b.innerHTML = lines.join('') +
+      '<div class="rowcard-actions">' + actions + '</div>' +
+      (people ? '<h3 class="h">Each driver</h3>' + people : '') +
+      '<p class="sub">Tips are the driver\u2019s money and are never part of an HSF figure. ' +
+      esc(d.position && d.position.basis ? d.position.basis : '') + '</p>';
+  }
+
+  /* Hours HSF could not work out are typed once, by a person, and recorded as stated. */
+  function openHoursSheet(driverId, date) {
+    openSheet({ title: 'Hours worked', okLabel: null, body:
+      '<p class="sub">HSF has no usable start and end for this day, so nobody can be paid from ' +
+        'what the app recorded. What you enter is kept as your statement, not as a measurement.</p>' +
+      '<label class="fld"><span>Hours worked</span>' +
+        '<input id="dmHours" type="text" inputmode="decimal" placeholder="for example 6.5"></label>' +
+      '<button type="button" class="btn btn--primary" data-act="dm-hours-save" ' +
+        'data-driver="' + esc(driverId) + '" data-date="' + esc(date) + '">RECORD THE HOURS</button>' });
   }
 
   /* MARKING SOMEBODY PAID IS A STATEMENT ABOUT THE WORLD, so it is a sheet
@@ -6826,14 +8790,41 @@
         'that on its own.</p>' });
   }
 
+  /* I HAVE IT IS THE RECEIPT (DP1). One tap moves the cash to the house AND counts the payment in at
+     the amount the driver reported; there is no second, typed confirmation of the same money. When
+     the driver reported no figure, the one thing HSF cannot know is asked, with what the customer
+     owed filled in. A different amount than reported is still one typed confirmation on
+     MONEY → Needs attention, as before. */
+  function cashReceivedDone(r) {
+    var d = r || {};
+    toast(d.already ? 'Already recorded. Nothing changed.'
+      : ((d.amount_display ? '$' + d.amount_display + ' ' : '') +
+        (d.payment_verified ? 'counted in.' : 'recorded as received.')));
+    loadBackOffice();
+    if (el('dmBody')) loadDayMoney(moneyDate());
+    if (el('truthBody')) loadMoneyTruth();
+  }
   function confirmCashReceived(custodyId) {
-    api('/operator/back-office', { method: 'POST', body: {
-      custody: { settle: custodyId, to: 'OWNER' } } }).then(function (r) {
-      toast((r && r.amount_display)
-        ? '$' + r.amount_display + ' recorded as received.'
-        : 'Recorded as received.');
-      loadBackOffice();
-    }).catch(function () { toast('That did not save.'); });
+    return api('/operator/back-office', { method: 'POST', body: {
+      custody: { settle: custodyId, to: 'OWNER' } } }).then(cashReceivedDone).catch(function (e) {
+      var err = e && e.payload && e.payload.error;
+      if (!err || err.code !== 'AMOUNT_NEEDED') { toast('That did not save.'); return; }
+      var owed = err.expected_cents;
+      openSheet({
+        title: 'How much did you get?',
+        subtitle: 'The driver did not say how much he collected. This is what the customer owed.',
+        okLabel: 'I HAVE THIS MUCH',
+        focus: '#cashAmt',
+        body: fieldHtml('cashAmt', 'Cash in your hand ($)',
+          owed ? (Number(owed) / 100).toFixed(2) : '', { inputmode: 'decimal' }),
+        onSave: function () {
+          var raw = String(val('cashAmt') || '').replace(/[$,\s]/g, '');
+          if (!/^\d+(\.\d{1,2})?$/.test(raw) || !(Number(raw) > 0)) return Promise.reject(new Error('Type the amount, like 295 or 200.50.'));
+          return api('/operator/back-office', { method: 'POST', body: {
+            custody: { settle: custodyId, to: 'OWNER', amount: raw } } }).then(cashReceivedDone);
+        }
+      });
+    });
   }
 
   /* ---- THE BACK OFFICE, ON THE MONEY SCREEN (5.0H.72) --------------------
@@ -6982,6 +8973,17 @@
      whole: scheduled, assigned, delivered, revenue at risk and why, revenue
      after estimated wages, and what the day can carry — for the day the
      Operator was planning. */
+  /* WHICH DAY MONEY IS ABOUT (DP1). Coming from TODAY, it is the day TODAY is closing — the Money
+     screen used to open on the next Saturday (the planning date) while Bray was closing Wednesday.
+     Coming from a day's own screen, it is that day, as before. The planning date is never moved. */
+  var MONEY_STAGES = { ROUTES_COMPLETE: 1, MONEY_BACK: 1, DRIVERS_PAID: 1, DAY_CLOSED: 1 };
+  function closingDayFromToday() {
+    var c = state.todayData && state.todayData.saturday && state.todayData.saturday.cycle;
+    if (!c || c.terminal || !c.date || !MONEY_STAGES[c.stage]) return null;
+    return c.date <= HSFBusinessDate.today() ? c.date : null;
+  }
+  function moneyDate() { return state.moneyDate || state.routeDate; }
+
   function loadDayEconomics() {
     var body = el('dayMoneyBody');
     if (!body) return;
@@ -6991,17 +8993,17 @@
        day-before response could land after the Operator changed Saturday and
        repaint one day's figures beside another day's cards. The date the
        request was made for is captured and checked before anything is drawn. */
-    var forDate = state.routeDate;
+    var forDate = moneyDate();
     api('/operator/day-economics?date=' + encodeURIComponent(forDate))
       .then(function (d) {
-        if (state.routeDate !== forDate) return;
+        if (moneyDate() !== forDate) return;
         stampDate('#dayMoneyCard', forDate);
         var h = el('dayMoneyH');
         if (h) h.textContent = 'Money for ' + satDateWords(forDate);
         body.innerHTML = dayEconomicsHtml(d);
       })
       .catch(function (err) {
-        if (state.routeDate !== forDate) return;
+        if (moneyDate() !== forDate) return;
         body.innerHTML = '<p class="empty">Could not load this day\u2019s money. ' +
           esc((err && err.message) || '') + '</p>';
       });
@@ -7102,9 +9104,14 @@
       /* NEEDS ATTENTION (5.0H.82). Bray's money work, as one line of counts and
          one REVIEW. Everything HSF could settle from evidence is already settled. */
       '<div id="truthBody"></div>' +
+      /* THE DAY'S MONEY, IN THE ORDER THE OWNER ASKS IT (MB1): is it all accounted for, what is
+         still out, what is in the house, what does HSF owe each driver, what is unknown. */
+      '<section class="card" id="dmCard"><h2 id="dmH">Money for ' +
+        esc(satDateWords(moneyDate())) + '</h2>' +
+        '<div id="dmBody"><p class="empty">Loading\u2026</p></div></section>' +
       '<div id="revBody"></div>' +
       '<section class="card" id="dayMoneyCard"><h2 id="dayMoneyH">Money for ' +
-        esc(satDateWords(state.routeDate)) + '</h2>' +
+        esc(satDateWords(moneyDate())) + '</h2>' +
         '<div id="dayMoneyBody"><p class="empty">Loading\u2026</p></div></section>' +
       '<h2 class="h">Per driver</h2>' +
       '<div id="driverMoneyBody"><p class="empty">Loading…</p></div>' +
@@ -7128,8 +9135,9 @@
     state.moneyTotals = null; state.moneyOpen = null; state.moneyOwedDisplay = null;
     state.moneyStates = null;
     loadRevenue();
+    loadDayMoney(moneyDate());
     loadDayEconomics();
-    loadMoney(state.routeDate);
+    loadMoney(moneyDate());
     loadExpenses();
     loadBackOffice();
     loadMoneyTruth();
@@ -7190,20 +9198,27 @@
       (pays.length
         ? '<h3 class="h">Payments to verify</h3>' + pays.map(function (p) {
             var oid = esc(p.order_id);
+            /* STARTS FROM WHAT THE DRIVER REPORTED (DP1): the amount and the method he said, so a
+               payment that arrived as reported is one SAVE. A different amount is typed over it. */
+            var rm = String(p.reported_method || p.payment_method || '').toUpperCase();
+            var rc = p.reported_cents === null || p.reported_cents === undefined ? null : Number(p.reported_cents);
+            var src = { CHECK: 'CHECK_DEPOSITED', VENMO: 'VENMO_ACCOUNT', ZELLE: 'ZELLE_ACCOUNT' }[rm] || 'CASH_COUNTED';
+            var opt = function (v, label, pick) { return '<option value="' + v + '"' + (v === pick ? ' selected' : '') + '>' + label + '</option>'; };
             return '<div class="rowcard" data-truth-pay="' + oid + '">' +
               '<p class="rowcard-title">' + esc(p.customer_name || 'Customer') + ' · ' + esc(p.occurred_date) + '</p>' +
               '<p class="sub">Charged ' + esc(truthDollars(p.amount_cents)) + ' · received ' +
                 esc(truthDollars(p.received_cents)) + ' · ' + esc(words[p.status] || p.status) + '</p>' +
-              '<label class="field"><span>Amount actually received ($)</span>' +
-                '<input type="text" inputmode="decimal" class="tv-paid" autocomplete="off"></label>' +
+              '<label class="field"><span>Amount actually received ($)' +
+                (rc !== null && rc > 0 ? ' · the driver said ' + esc(truthDollars(rc)) : '') + '</span>' +
+                '<input type="text" inputmode="decimal" class="tv-paid" autocomplete="off" value="' +
+                  (rc !== null && rc > 0 ? esc((rc / 100).toFixed(2)) : '') + '"></label>' +
               '<label class="field"><span>How it was paid</span><select class="tv-method">' +
-                '<option value="CASH">Cash</option><option value="CHECK">Check</option>' +
-                '<option value="VENMO">Venmo</option><option value="ZELLE">Zelle</option></select></label>' +
+                opt('CASH', 'Cash', rm) + opt('CHECK', 'Check', rm) + opt('VENMO', 'Venmo', rm) + opt('ZELLE', 'Zelle', rm) +
+                '</select></label>' +
               '<label class="field"><span>How you checked</span><select class="tv-source">' +
-                '<option value="CASH_COUNTED">Counted the cash</option>' +
-                '<option value="CHECK_DEPOSITED">Check deposited</option>' +
-                '<option value="VENMO_ACCOUNT">Seen in Venmo</option>' +
-                '<option value="ZELLE_ACCOUNT">Seen in the bank</option></select></label>' +
+                opt('CASH_COUNTED', 'Counted the cash', src) + opt('CHECK_DEPOSITED', 'Check deposited', src) +
+                opt('VENMO_ACCOUNT', 'Seen in Venmo', src) + opt('ZELLE_ACCOUNT', 'Seen in the bank', src) +
+                '</select></label>' +
               '<button type="button" class="btn btn--primary" data-act="truth-verify" data-id="' + oid + '">SAVE</button>' +
               '<p class="sub tv-says" aria-live="polite"></p>' +
             '</div>';
@@ -7424,20 +9439,46 @@
       paintMoneyHead();
 
       box.innerHTML =
+        /* THE YEAR IN FOUR PLAIN NUMBERS (Revenue Truth 2). "Captured" was what deliveries were
+           worth and was read as money collected. Collected is money that arrived; money paid over
+           the price waits under NEEDS A DECISION; tips are the drivers' and never count. */
         '<section class="card">' +
-          '<h2>' + esc(d.year) + ' HSF revenue captured</h2>' +
+          '<h2>' + esc(d.year) + ' revenue</h2>' +
           '<div class="figures">' +
-            '<div class="figure figure--lead"><dt>Captured</dt><dd>$' + esc(t.captured_display) + '</dd></div>' +
-            '<div class="figure"><dt>Received</dt><dd>$' + esc(t.received_display) + '</dd></div>' +
+            '<div class="figure figure--lead"><dt>Collected</dt><dd>$' +
+              esc(t.collected_display || t.received_display) + '</dd></div>' +
             '<div class="figure ' + (t.outstanding_cents ? 'figure--warn' : '') + '">' +
-              '<dt>Outstanding</dt><dd>$' + esc(t.outstanding_display) + '</dd></div>' +
+              '<dt>Still owed</dt><dd>$' + esc(t.outstanding_display) + '</dd></div>' +
+            (t.tips_cents
+              ? '<div class="figure"><dt>Tips (the drivers\u2019, not revenue)</dt><dd>$' +
+                esc(t.tips_display) + '</dd></div>' : '') +
             (t.needs_review_count
-              ? '<div class="figure figure--bad figure--lead"><dt>Needs review</dt>' +
-                '<dd>' + t.needs_review_count + ' item(s) · $' + esc(t.needs_review_display) + '</dd></div>'
+              ? '<div class="figure figure--bad"><dt>Needs a decision</dt>' +
+                '<dd>$' + esc(t.needs_review_display) + ' paid over the price</dd></div>'
               : '') +
+            (t.make_goods
+              ? '<div class="figure"><dt>Free make-goods</dt><dd>' + t.make_goods + '</dd></div>' : '') +
           '</div>' +
-          '<p class="sub">' + esc(t.basis) + '</p>' +
+          '<p class="sub">Collected is the money HSF actually received for deliveries and sales. ' +
+            'Money paid over the price is not counted until someone says what it was. ' +
+            'Tips are the drivers\u2019 and never count.</p>' +
+          '<button type="button" class="btn btn--sm" data-act="past-sale">RECORD PAST SALE</button>' +
         '</section>' +
+
+        ((d.completed_unrecorded || []).length
+          ? '<section class="card"><h2>Completed, but no money recorded</h2>' +
+            '<p class="sub">These are marked completed, but nothing says what was delivered or paid, ' +
+              'so they are not in the numbers above.</p>' +
+            d.completed_unrecorded.map(function (c) {
+              return '<div class="rowcard"><div class="rowcard-top"><strong>' +
+                  esc(c.customer_name || 'Order') + '</strong>' +
+                  '<span>' + esc(c.delivery_date || '') + '</span></div>' +
+                '<p class="rowcard-meta">' + esc(c.package || '') +
+                  (c.due_display ? ' \u00b7 $' + esc(c.due_display) : '') + '</p>' +
+                '<button type="button" class="btn btn--sm" data-act="past-delivery" data-id="' +
+                  esc(c.order_id) + '">RECORD THE DELIVERY</button></div>';
+            }).join('') + '</section>'
+          : '') +
 
         (d.needs_action.length
           ? '<section class="card"><h2>Needs action</h2>' +
@@ -7523,6 +9564,9 @@
      which corrupts both the order book and the revenue figure. */
   function openRevenueSheet() {
     var today = HSFBusinessDate.today();
+    /* ONE KEY PER OPENED SHEET (port of 0608caf, OS1). A SAVE whose reply was lost, tapped
+       again, is the same sale: the server answers "already" instead of adding a second line. */
+    var writeKey = 'rev-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
     openSheet({
       title: 'Add revenue',
       subtitle: 'Money that did not come through a delivery in this app',
@@ -7531,6 +9575,11 @@
       body:
         fieldHtml('r_date', 'Date', today, { type: 'date' }) +
         fieldHtml('r_amount', 'Amount ($)', '', { inputmode: 'decimal' }) +
+        /* SAID UNDER THE AMOUNT IT IS ABOUT (OS1 sheet-geometry). At the end of the form it was the
+           sheet's last thing, and at 200% text with the keyboard up (the action bar then flows after
+           the fields) its four lines plus the bar pushed Notes, the last field, off the top of the
+           sheet when scrolled to the end. */
+        '<p class="sub">A driver\u2019s personal tip is never HSF revenue and does not belong here.</p>' +
         selectHtml('r_received', 'Received?', 'YES', [
           { value: 'YES', label: 'Yes — the money is in' },
           { value: 'NO', label: 'No — still owed' },
@@ -7539,8 +9588,7 @@
         fieldHtml('r_part', 'If partly, how much arrived ($)', '', { inputmode: 'decimal' }) +
         selectHtml('r_method', 'Payment method', '', ['', 'CASH', 'CHECK', 'VENMO', 'ZELLE', 'OTHER']) +
         fieldHtml('r_who', 'Customer or description', '') +
-        fieldHtml('r_note', 'Notes', '', { textarea: true, rows: 2 }) +
-        '<p class="sub">A driver\u2019s personal tip is never HSF revenue and does not belong here.</p>',
+        fieldHtml('r_note', 'Notes', '', { textarea: true, rows: 2 }),
       onSave: function () {
         if (!val('r_amount')) return Promise.reject(new Error('An amount is required.'));
         if (state.online === false) return Promise.reject(new Error('OFFLINE — nothing was saved.'));
@@ -7551,11 +9599,93 @@
             received: val('r_received'), received_amount: val('r_part') || null,
             payment_method: val('r_method') || null,
             customer_name: val('r_who') || null, description: val('r_who') || null,
-            note: val('r_note') || null, source_type: 'MANUAL'
+            note: val('r_note') || null, source_type: 'MANUAL', write_key: writeKey
           }
         }).then(function (res) {
-          toast('Recorded $' + res.amount_display);
+          toast((res.already ? 'Already recorded: $' : 'Recorded $') + res.amount_display);
           loadRevenue();
+        });
+      }
+    });
+  }
+
+  /* RECORD PAST SALE (Revenue Truth 2).
+
+     The owner's rule for a sale that already happened and never reached the app: what was ordered
+     and how much money came in. That is all it asks. Name, date, payment, driver, tip and notes
+     are there if known and never required. No address, no phone: a past sale is not an order, so
+     it can never become route work, a staffing need or a customer text.
+
+     If the same money was recorded within three days under a similar (or missing) name, the
+     server answers POSSIBLE DUPLICATE and the sheet shows those rows. Saving again is a
+     deliberate "this is a different sale". */
+  function openPastSaleSheet() {
+    var today = HSFBusinessDate.today();
+    var idem = 'ps-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    var confirmDup = false;
+    var drivers = [{ value: '', label: 'Not recorded' }].concat(
+      (state.roster || []).filter(function (r) {
+        var role = String(r.role || '').toUpperCase();
+        return role === '' || role === 'DRIVER' || role === 'BOTH';
+      }).map(function (r) { return { value: r.id, label: r.display_name }; }));
+    openSheet({
+      title: 'Record a past sale',
+      subtitle: 'What was ordered, and the money that came in',
+      okLabel: 'SAVE',
+      focus: '#ps_pkg',
+      body:
+        selectHtml('ps_pkg', 'Order', 'SOPHOMORE', [
+          { value: 'FRESHMAN', label: 'Freshman' },
+          { value: 'SOPHOMORE', label: 'Sophomore' },
+          { value: 'JUNIOR', label: 'Junior' },
+          { value: 'SENIOR', label: 'Senior' },
+          { value: 'CUSTOM', label: 'Custom / fill my space' }
+        ]) +
+        fieldHtml('ps_qty', 'How many', '1', { inputmode: 'numeric' }) +
+        fieldHtml('ps_money', 'Money received ($)', '', { inputmode: 'decimal' }) +
+        '<details class="det" style="margin-top:10px"><summary>More details (optional)</summary>' +
+          fieldHtml('ps_name', 'Customer', '') +
+          fieldHtml('ps_date', 'Date', today, { type: 'date' }) +
+          selectHtml('ps_method', 'Paid by', '', ['', 'CASH', 'CHECK', 'VENMO', 'ZELLE', 'OTHER']) +
+          selectHtml('ps_driver', 'Driver', '', drivers) +
+          fieldHtml('ps_due', 'Price, if different from what was paid ($)', '', { inputmode: 'decimal' }) +
+          fieldHtml('ps_tip', 'Tip for the driver ($). Never counted as revenue', '', { inputmode: 'decimal' }) +
+          fieldHtml('ps_note', 'Notes', '', { textarea: true, rows: 2 }) +
+        '</details>' +
+        '<div id="ps_dups"></div>' +
+        '<p class="sub">No address or phone is needed. This does not create an order, a route stop ' +
+          'or a customer message.</p>',
+      onSave: function () {
+        if (val('ps_money') === '') return Promise.reject(new Error('How much money came in? Enter 0 if it was free.'));
+        if (state.online === false) return Promise.reject(new Error('OFFLINE — nothing was saved.'));
+        return api('/operator/past-sale', { method: 'POST', body: {
+          items: [{ package: val('ps_pkg'), quantity: Number(val('ps_qty') || 1) }],
+          received: val('ps_money'),
+          due: val('ps_due') || null, tip: val('ps_tip') || null,
+          customer_name: val('ps_name') || null, occurred_date: val('ps_date') || today,
+          payment_method: val('ps_method') || null, driver_id: val('ps_driver') || null,
+          note: val('ps_note') || null, idempotency_key: idem,
+          confirm_not_duplicate: confirmDup
+        } }).then(function (res) {
+          toast(res.already ? 'Already recorded' : 'Recorded ' + res.what + ' · $' + res.received_display);
+          loadRevenue();
+        }).catch(function (err) {
+          var dups = err && err.payload && err.payload.error && err.payload.error.possible_duplicates;
+          if (err && err.status === 409 && dups && dups.length) {
+            confirmDup = true;
+            var box = el('ps_dups');
+            if (box) box.innerHTML = '<div class="rowcard"><span class="pill pill--warn">POSSIBLE DUPLICATE</span>' +
+              '<p class="rowcard-meta">Already on file:</p>' +
+              dups.map(function (x) {
+                return '<p class="rowcard-meta">' + esc(x.date) + ' · ' + esc(x.customer_name || 'no name') +
+                  ' · ' + esc(x.what || '') + ' · $' + esc(x.received_display) + '</p>';
+              }).join('') +
+              '<p class="rowcard-meta">If this is a different sale, press SAVE again.</p></div>';
+            var e2 = new Error('This might already be recorded. Check the list below.');
+            e2.handled = true;
+            throw e2;
+          }
+          throw err;
         });
       }
     });
@@ -7591,7 +9721,11 @@
           { value: 'UNKNOWN', label: 'I am not sure' }
         ]) +
         selectHtml('pd_method', 'How did they pay?', '', ['', 'CASH', 'CHECK', 'VENMO', 'ZELLE', 'OTHER']) +
-        fieldHtml('pd_amount', 'Amount ($) — leave blank to use the order', '', { inputmode: 'decimal' }) +
+        fieldHtml('pd_amount', 'Price ($) — leave blank to use the order', '', { inputmode: 'decimal' }) +
+        fieldHtml('pd_received', 'Money that came in ($) — leave blank if it was the price', '',
+          { inputmode: 'decimal' }) +
+        fieldHtml('pd_tip', 'Tip for the driver ($), if any. Never counted as revenue', '',
+          { inputmode: 'decimal' }) +
         fieldHtml('pd_reason', 'Why is this being recorded by hand?', '') +
         '<p class="sub">No delivery time, loading time or driving time is recorded — ' +
           'nobody measured this one, so the app learns nothing about timing from it. ' +
@@ -7608,10 +9742,13 @@
           payment_state: val('pd_paid'),
           payment_method: val('pd_method') || null,
           amount: val('pd_amount') || null,
+          received: val('pd_received') || null,
+          tip: val('pd_tip') || null,
           reason: val('pd_reason')
         } }).then(function (res) {
           toast(res.already ? 'Already recorded' : 'Recorded as delivered ' + res.delivered_on);
           if (state.screen === 'orders') loadOrders();
+          if (state.screen === 'money') loadRevenue();
         });
       }
     });
@@ -7735,7 +9872,11 @@
            the number rather than a count. */
         var owedCents = (d.needs_action_now || []).reduce(function (n, r) {
           var due = Number(r.due_cents);
-          var got = Number(r.verified_cents || 0);
+          /* The server sends `verified_amount_cents`; this read `verified_cents`, which is
+             always undefined, so the headline was the gross amount due and never came down when
+             a customer part-paid (MB1). */
+          var got = Number(r.verified_amount_cents === null || r.verified_amount_cents === undefined
+            ? 0 : r.verified_amount_cents);
           return n + (Number.isFinite(due) ? Math.max(0, due - (Number.isFinite(got) ? got : 0)) : 0);
         }, 0);
         state.moneyOwedDisplay = owedCents > 0 ? (owedCents / 100).toFixed(2) : null;
@@ -8356,31 +10497,49 @@
       var working = (row.working || []).map(function (w) {
         return '<li>' + esc(w) + '</li>'; }).join('');
 
+      /* THE FEE IS SAID AS THE FEE (PL-3). Before the wood has a price the fee was the only
+         dollar figure here and read as the order total. It is labelled, and a total is shown only
+         when the price is known; otherwise the sheet says there is none yet. */
+      var feeBlock = row.fee_line
+        ? '<div class="note-inline" data-fee-line><strong>' + esc(row.fee_line) + '</strong>' +
+            (row.total_line ? '<br><span data-total-line>' + esc(row.total_line) + '</span>' : '') +
+          '</div>'
+        : '';
       var body =
         '<p class="lead">' + esc(row.customer_name || 'This customer') + '</p>' +
         '<p class="sub">' + esc(row.area || '') + '</p>' +
+        feeBlock +
         '<p><strong>' + esc(row.why || '') + '</strong></p>' +
         (row.subtotal_note
           ? '<div class="note-inline"><strong>' + esc(row.subtotal_note) + '</strong></div>' : '') +
         (working ? '<details class="daydetail"><summary>HOW THAT FIGURE IS WORKED OUT</summary>' +
           '<ul class="list small">' + working + '</ul></details>' : '') +
+        (row.last_name_needed && row.proposed_fee_cents !== null && row.proposed_fee_cents !== undefined
+          ? '<div class="note note--warn"><strong>' + esc(row.last_name_words || lastNameNeededWords()) +
+            '</strong><p class="sub">Add their last name to the order, then the message is ready.</p></div>'
+          : '') +
         (row.customer_message
           ? '<label class="field"><span>The message to send them</span>' +
               '<textarea id="dq_msg" rows="4">' + esc(row.customer_message) + '</textarea>' +
             '</label>' +
             '<button type="button" class="btn btn--dark btn--big" data-act="distance-copy">' +
               'COPY THIS MESSAGE</button>'
-          : '<div class="note note--warn"><strong>No automatic price for this one.</strong>' +
-            '<p class="sub">Quote it yourself, or tell them HSF does not deliver that far.</p></div>') +
+          : (row.last_name_needed && row.proposed_fee_cents !== null && row.proposed_fee_cents !== undefined ? ''
+            : (row.proposed_fee_cents !== null && row.proposed_fee_cents !== undefined && row.price_known === false
+              ? '<div class="note note--warn"><strong>The order price is not set yet.</strong>' +
+                '<p class="sub">Set the price on the order. The message, with the order total, is ready after that.</p></div>'
+              : '<div class="note note--warn"><strong>No automatic price for this one.</strong>' +
+                '<p class="sub">Quote it yourself, or tell them HSF does not deliver that far.</p></div>'))) +
         '<hr>' +
         '<p class="sub">When you have an answer, record it here. Nothing changes until you do.</p>' +
         selectHtml('dq_answer', 'What happened', 'ACCEPTED', [
-          { value: 'ACCEPTED', label: 'They said yes — charge ' +
-            (row.proposed_fee_display || 'the fee') },
-          { value: 'EDITED', label: 'Charge a different figure' },
+          { value: 'ACCEPTED', label: row.proposed_fee_words
+            ? 'Yes: long-distance fee ' + row.proposed_fee_words
+            : 'Yes: charge the long-distance fee' },
+          { value: 'EDITED', label: 'Charge a different long-distance fee' },
           { value: 'WAIVED', label: 'Do not charge for the drive' }
         ]) +
-        fieldHtml('dq_fee', 'The figure to charge, in dollars (only if different)', '',
+        fieldHtml('dq_fee', 'The long-distance fee to charge, in dollars (only if different)', '',
           { inputmode: 'decimal', placeholder: 'e.g. 30' }) +
         fieldHtml('dq_note', 'Why (needed unless they simply said yes)', '',
           { textarea: true, rows: 2 });
@@ -8402,13 +10561,134 @@
           return api('/operator/distance', { method: 'POST', body: payload })
             .then(function (res) {
               toast(res.state === 'FEE_WAIVED'
-                ? 'Recorded — the drive is not charged for'
-                : 'Recorded — ' + res.fee_display + ' for the drive');
+                ? 'Recorded: LONG-DISTANCE FEE waived'
+                : 'Recorded: LONG-DISTANCE FEE ' + res.fee_display);
               renderToday();
             });
         }
       });
     }).catch(function (err) { toast('Could not open that: ' + err.message); });
+  }
+
+  /* ------------------------------------------------------------------ THE DAY-AFTER REVIEW
+   *
+   * HOW DID WE DO YESTERDAY? (P1, 2026-09-20)
+   *
+   * The owner ran a delivery day, opened this app the next morning expecting exactly this, and
+   * found nothing — there had never been a prior-day review. The shape here is deliberately the
+   * owner's order of questions and not the old money screen's: first whether HSF's money came
+   * back, then what the drivers are owed, then only the things that genuinely need a decision.
+   *
+   * A CLEAN DAY IS A NUMBER AND A BUTTON. Seven deliveries with nothing wrong must not produce
+   * ten cards; the exceptions list is empty and CONFIRM is right there.
+   */
+  function dayReviewSheet(date) {
+    api('/operator/day-review?date=' + encodeURIComponent(date)).then(function (d) {
+      var r = d.review;
+      if (!r) { toast('Nothing to review for that day.'); return; }
+      var m = r.money;
+
+      var lines = function (rows) {
+        return '<ul class="list small">' + rows.map(function (x) {
+          return '<li>' + x + '</li>'; }).join('') + '</ul>';
+      };
+
+      /* Every driver, in the three groups that matter: HSF's money, their tips (which are not
+         HSF's money and never counted as such), and what HSF owes them. */
+      var drivers = (r.drivers || []).map(function (dr) {
+        var owed = dr.display.owed
+          ? '<strong>Pay by Venmo: ' + esc(dr.display.owed) + '</strong>'
+          : '<strong class="err">Cannot work out what he is owed</strong>' +
+            '<br><span class="sub">' + esc(dr.hours_unknown_why || '') + '</span>';
+        return '<section class="card">' +
+          '<h3 class="h">' + esc(dr.driver_name) + '</h3>' +
+          '<p class="sub">' + dr.deliveries + ' ' +
+            (dr.deliveries === 1 ? 'delivery' : 'deliveries') + ' · ' +
+            esc(dr.display.business_expected) + ' of HSF money</p>' +
+          lines([
+            'Cash he said he took, not yet counted in: <strong>' +
+              esc(dr.display.cash_counted_not_back) + '</strong>',
+            (dr.cash_unreported_cents
+              ? 'Deliveries where nobody recorded what was collected: <strong>' +
+                esc(dr.display.cash_unreported) + '</strong> owed'
+              : 'Every delivery has a collected figure'),
+            'Hours: <strong>' + esc(dr.paid_hours_display || 'not known') + '</strong>' +
+              (dr.display.hourly_pay ? ' · ' + esc(dr.display.hourly_pay) : ''),
+            'Review bonuses: <strong>' + esc(dr.display.review_bonus) + '</strong>' +
+              (dr.review_bonus_count ? '' : ' (none confirmed)'),
+            'Tips he keeps: <strong>' + esc(dr.display.tips) + '</strong>'
+          ]) +
+          '<p>' + owed + '</p>' +
+        '</section>';
+      }).join('');
+
+      var exceptions = (r.exceptions || []).map(function (x) {
+        return '<div class="note note--warn">' +
+          '<strong>' + esc(x.what) + '</strong>' +
+          '<p class="sub">' + esc(x.evidence || '') + '</p>' +
+        '</div>';
+      }).join('');
+
+      var body =
+        '<p class="lead">' + esc(m.headline) + '</p>' +
+        '<section class="card">' +
+          '<h3 class="h">HSF’s money</h3>' +
+          lines([
+            'Deliveries: <strong>' + r.deliveries.completed + '</strong>' +
+              (r.deliveries.canceled ? ' · ' + r.deliveries.canceled + ' called off' : '') +
+              (r.deliveries.unaccounted
+                ? ' · <strong class="err">' + r.deliveries.unaccounted +
+                  ' unaccounted for</strong>' : ''),
+            'Charged to customers: <strong>' + esc(m.display.business_expected) + '</strong>',
+            'Cash reported taken, not yet counted in: <strong>' +
+              esc(m.display.cash_counted_not_back) + '</strong>',
+            'Deliveries with no collected figure: <strong>' +
+              esc(m.display.cash_unreported) + '</strong> owed',
+            /* VERIFIED, NOT EXPECTED (MB1). This printed what the Venmo/Zelle deliveries were
+               WORTH under a heading that says the money arrived. */
+            'Venmo or Zelle, checked and in: <strong>' + esc(m.display.non_cash) + '</strong>' +
+              (m.non_cash_awaiting_cents > 0
+                ? ' \u00b7 ' + esc(m.display.non_cash_awaiting) + ' not checked yet' : '')
+          ]) +
+        '</section>' +
+        drivers +
+        (exceptions
+          ? '<h3 class="h">Needs a decision</h3>' + exceptions
+          : '<div class="note note--ok"><strong>Nothing needs a decision on this day.</strong></div>') +
+        '<p class="sub">' + esc(m.tips_note) + '</p>' +
+        (r.settled
+          ? '<div class="note note--ok"><strong>Already settled.</strong>' +
+            '<p class="sub">Confirmed ' + esc(String(r.settled_at || '').slice(0, 16).replace('T', ' ')) +
+            '.</p></div>'
+          : '');
+
+      openSheet({
+        title: date === todayMinusOne() ? 'Yesterday' : date,
+        subtitle: r.deliveries.completed + ' deliveries · ' + r.deliveries.drivers_used +
+          ' ' + (r.deliveries.drivers_used === 1 ? 'driver' : 'drivers'),
+        body: body,
+        okLabel: r.settled ? null : 'CONFIRM SETTLEMENT',
+        cancelLabel: r.settled ? 'CLOSE' : 'NOT YET',
+        onSave: r.settled ? null : function () {
+          return api('/operator/day-review', { method: 'POST', body: { date: date } })
+            .then(function () {
+              toast('Settled — ' + (date === todayMinusOne() ? 'yesterday' : date) + ' is closed out');
+              renderToday();
+            });
+        }
+      });
+    }).catch(function (err) { toast('Could not open the review: ' + err.message); });
+  }
+
+  /* Yesterday, in the business's own date arithmetic — used only to decide whether to say
+     "Yesterday" or name the date, so a three-day-old Saturday is never called yesterday. */
+  function todayMinusOne() {
+    /* `state.todayData`, NOT `state.today` — the latter is never set (5.0H.79G). */
+    var t = (state.todayData && state.todayData.date) || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(t)) return '';
+    var d = new Date(t + 'T12:00:00Z');
+    d.setUTCDate(d.getUTCDate() - 1);
+    return d.toISOString().slice(0, 10);
   }
 
   function renderMoreSub(which) {
@@ -8460,6 +10740,20 @@
     }
 
     if (which === 'notifs') {
+      /* WHY THIS SCREEN WAS REBUILT (P4, 2026-09-20).
+       *
+       * It used to decide everything from `Notification.permission`. Granted meant it printed
+       * NOTIFICATIONS ARE ON FOR THIS PHONE and offered one button: turn them off. It never asked
+       * whether a push subscription existed, and never asked whether the server had it.
+       *
+       * Production had ZERO registered subscriptions while the owner's phone was being told
+       * notifications were on. Nothing could ever arrive, the screen insisted everything was
+       * fine, and — because the ENABLE button only renders when permission is NOT granted — there
+       * was no way to try again. That is the whole of the "notifications do not work" report.
+       *
+       * Permission is now one of four links, each checked and each shown. The screen can say I AM
+       * NOT SET UP while permission is granted, because that is a real state and it was the state
+       * the owner was actually in. */
       var supported = ('Notification' in window) && ('serviceWorker' in navigator) &&
                       ('PushManager' in window);
       var perm = supported ? Notification.permission : 'unsupported';
@@ -8468,82 +10762,178 @@
 
       el('main').innerHTML = head +
         '<section class="card">' +
-          '<p class="sub">HSF can buzz this phone when a customer follow-up ' +
-            'becomes due — about a day after a delivery, which is the one thing ' +
-            'that comes up while nobody is looking at the app.</p>' +
-          '<p class="sub"><strong>The notification says only ' +
-            '&ldquo;HSF: a customer follow-up is due&rdquo;.</strong> No customer ' +
+          '<p class="sub">HSF buzzes this phone only for what cannot wait: a driver ' +
+            'still needed this week, a delivery about to run past its promised window, ' +
+            'a new plan waiting for your approval, a driver dropping out, or order sync ' +
+            'going off. Routine work — follow-ups, reviews, money to tidy — waits on ' +
+            'TODAY and never buzzes.</p>' +
+          '<p class="sub"><strong>The notification says only what kind of thing it is,</strong> ' +
+            'like &ldquo;HSF: a driver is still needed for Sat Sep 26.&rdquo; No customer ' +
             'name, no number, no amount — there is nothing in the message to ' +
             'show on a lock screen, because HSF does not put anything in it.</p>' +
-          (!supported
-            ? '<p class="note-inline">This browser cannot do notifications. ' +
-                'Everything still works; you will find the follow-up on TODAY.</p>'
-            : (isIOS && !standalone
-              ? '<p class="note-inline"><strong>On an iPhone this only works from ' +
-                  'the Home Screen app.</strong> Share &rarr; Add to Home Screen, ' +
-                  'open HSF from the icon, then come back here.</p>'
-              : (perm === 'denied'
-                ? '<p class="note-inline">Notifications are blocked for this site ' +
-                    'in the phone\'s settings. iPhone: Settings &rarr; Apps &rarr; ' +
-                    'Safari, or the app\'s own entry in Settings.</p>'
-                : (perm === 'granted'
-                  ? '<p class="statusstrip statusstrip--ok" id="notifState">' +
-                      'NOTIFICATIONS ARE ON FOR THIS PHONE</p>' +
-                    '<button type="button" class="btn btn--quiet" id="notifOff">' +
-                      'Turn them off on this phone</button>'
-                  : '<button type="button" class="btn btn--primary btn--big" id="notifOn">' +
-                      'ENABLE NOTIFICATIONS</button>')))) +
+          '<div id="notifChain"><p class="sub">Checking this phone…</p></div>' +
           '<p class="sub" id="notifMsg" hidden></p>' +
-          '<p class="sub">Turning this off never hides the work. A follow-up ' +
-            'stays on TODAY until you record that you sent the text.</p>' +
+          '<p class="sub">Turning this off never hides the work. Everything that ' +
+            'buzzes also stays on TODAY until it is done.</p>' +
         '</section>';
 
-      var say = function (m) { var n = el('notifMsg'); if (n) { n.hidden = false; n.textContent = m; } };
-      var onBtn = el('notifOn');
-      if (onBtn) {
-        onBtn.addEventListener('click', function () {
-          onBtn.disabled = true; say('Asking…');
-          navigator.serviceWorker.register('/operator/sw.js', { scope: '/operator/' })
-            .then(function (reg) {
-              return Notification.requestPermission().then(function (p) {
-                if (p !== 'granted') { throw new Error('Not allowed on this phone.'); }
-                return reg.pushManager.subscribe({
-                  userVisibleOnly: true,
-                  applicationServerKey: VAPID_PUBLIC_KEY_BYTES()
+      /* EVERY LINK, CHECKED RATHER THAN ASSUMED. The browser half can only be known here; the
+         server half can only be known there; an answer needs both. */
+      var chainState = { supported: supported, perm: perm, sw: null, sub: null, server: null };
+      var renderChain = function () {
+        var box = el('notifChain');
+        if (!box) return;
+        var row = function (label, okState, detail) {
+          var mark = okState === true ? '\u2713' : (okState === false ? '\u2717' : '?');
+          return '<li><strong>' + mark + ' ' + esc(label) + '</strong>' +
+            (detail ? '<br><span class="sub">' + esc(detail) + '</span>' : '') + '</li>';
+        };
+        if (!chainState.supported) {
+          box.innerHTML = '<p class="note-inline">This browser cannot do notifications. ' +
+            'Everything still works; you will find the follow-up on TODAY.</p>';
+          return;
+        }
+        if (isIOS && !standalone) {
+          box.innerHTML = '<p class="note-inline"><strong>On an iPhone this only works from ' +
+            'the Home Screen app.</strong> Share &rarr; Add to Home Screen, open HSF from the ' +
+            'icon, then come back here.</p>';
+          return;
+        }
+        var live = chainState.perm === 'granted' && !!chainState.sub &&
+                   !!chainState.server && chainState.server.active_here > 0;
+        var html = '';
+        html += live
+          ? '<p class="statusstrip statusstrip--ok">ALERTS ARE SET UP ON THIS PHONE</p>'
+          : '<p class="statusstrip">NOT SET UP ON THIS PHONE YET</p>';
+        html += '<ul class="list small">' +
+          row('Phone allows notifications',
+              chainState.perm === 'granted' ? true : (chainState.perm === 'denied' ? false : null),
+              chainState.perm === 'denied'
+                ? 'Blocked in the phone\u2019s settings. iPhone: Settings \u2192 Apps \u2192 the HSF app.'
+                : (chainState.perm === 'granted' ? null : 'Not asked yet.')) +
+          row('HSF background service running', chainState.sw === null ? null : !!chainState.sw) +
+          row('This phone has a subscription', chainState.sub === null ? null : !!chainState.sub,
+              chainState.sub ? null : 'Nothing for a push to arrive on.') +
+          /* The advice depends on whether an action is actually offered: when the phone has
+             blocked notifications there is no button below, and telling somebody to press one is
+             the kind of small lie that makes a screen untrustworthy. (Found by reading the
+             320px screenshot of the blocked state, not by a test.) */
+          row('HSF has it on record',
+              chainState.server === null ? null : chainState.server.active_here > 0,
+              chainState.server && chainState.server.active_here === 0
+                ? (chainState.perm === 'denied'
+                  ? 'Nothing is registered for this phone. Unblock notifications first.'
+                  : 'The phone and HSF disagree \u2014 press the button below to fix it.')
+                : null) +
+          '</ul>';
+        if (chainState.perm !== 'denied') {
+          html += '<button type="button" class="btn btn--primary btn--big" id="notifOn">' +
+            (live ? 'CHECK IT AGAIN' : 'TURN ON ALERTS FOR THIS PHONE') + '</button>';
+        }
+        if (live) {
+          html += '<button type="button" class="btn btn--quiet" id="notifTest">SEND A TEST TO THIS PHONE</button>' +
+                  '<button type="button" class="btn btn--quiet btn--sm" id="notifOff">Turn them off on this phone</button>';
+        }
+        box.innerHTML = html;
+        wireNotifButtons();
+      };
+
+      var refreshChain = function () {
+        if (!supported || (isIOS && !standalone)) { renderChain(); return; }
+        chainState.perm = Notification.permission;
+        navigator.serviceWorker.getRegistration('/operator/')
+          .then(function (reg) {
+            chainState.sw = !!(reg && (reg.active || reg.installing || reg.waiting));
+            return reg ? reg.pushManager.getSubscription() : null;
+          })
+          .catch(function () { chainState.sw = false; return null; })
+          .then(function (sub) { chainState.sub = sub || false; renderChain(); return api('/operator/push-test'); })
+          .then(function (d) { chainState.server = (d && d.server) || null; renderChain(); })
+          .catch(function () { renderChain(); });
+      };
+
+      var wireNotifButtons = function () {
+        var say = function (m) { var n = el('notifMsg'); if (n) { n.hidden = false; n.textContent = m; } };
+
+        var onBtn = el('notifOn');
+        if (onBtn) {
+          onBtn.addEventListener('click', function () {
+            onBtn.disabled = true; say('Setting this phone up\u2026');
+            /* EVERY LINK, EVERY TIME. Re-registering the worker and re-subscribing is safe and
+               idempotent, and it is what repairs the exact state the owner was stuck in: the
+               phone had permission and HSF had no record of it. */
+            navigator.serviceWorker.register('/operator/sw.js', { scope: '/operator/' })
+              .then(function (reg) {
+                return navigator.serviceWorker.ready.then(function () { return reg; });
+              })
+              .then(function (reg) {
+                return Notification.requestPermission().then(function (p) {
+                  if (p !== 'granted') { throw new Error('This phone is not allowing notifications.'); }
+                  return reg.pushManager.getSubscription().then(function (existing) {
+                    return existing || reg.pushManager.subscribe({
+                      userVisibleOnly: true,
+                      applicationServerKey: VAPID_PUBLIC_KEY_BYTES()
+                    });
+                  });
                 });
+              })
+              .then(function (sub) {
+                var j = sub.toJSON();
+                return api('/operator/push-subscription', { method: 'POST', body: {
+                  endpoint: j.endpoint, keys: j.keys,
+                  /* OCP1: the few alerts worth interrupting for. The day-after
+                     follow-up is not one of them any more; it waits on TODAY. */
+                  categories: ['DRIVER_REQUIRED', 'PROMISE_TIGHT', 'PROMISE_URGENT', 'PROMISE_MISS',
+                               'REPAIR_APPROVAL', 'DRIVER_DROPPED', 'SYSTEM_FAILURE', 'COMMITTED_DRIVER_CHANGED']
+                } });
+              })
+              .then(function () { say('Set up. Send yourself a test to be sure.'); refreshChain(); })
+              .catch(function (err) {
+                onBtn.disabled = false;
+                say(err && err.message ? err.message : 'Could not set this phone up.');
               });
-            })
-            .then(function (sub) {
-              var j = sub.toJSON();
-              return api('/operator/push-subscription', { method: 'POST', body: {
-                endpoint: j.endpoint, keys: j.keys,
-                categories: ['CUSTOMER_FOLLOW_UP_DUE']
-              } });
-            })
-            .then(function () { renderMoreSub('notifs'); toast('Notifications are on'); })
-            .catch(function (err) {
-              onBtn.disabled = false;
-              say(err && err.message ? err.message : 'Could not turn them on.');
-            });
-        });
-      }
-      var offBtn = el('notifOff');
-      if (offBtn) {
-        offBtn.addEventListener('click', function () {
-          offBtn.disabled = true;
-          navigator.serviceWorker.ready.then(function (reg) {
-            return reg.pushManager.getSubscription();
-          }).then(function (sub) {
-            if (!sub) return null;
-            var ep = sub.endpoint;
-            return sub.unsubscribe().then(function () {
-              return api('/operator/push-subscription?endpoint=' + encodeURIComponent(ep),
-                { method: 'DELETE' });
-            });
-          }).then(function () { renderMoreSub('notifs'); toast('Notifications are off'); })
-            .catch(function () { offBtn.disabled = false; say('Could not turn them off.'); });
-        });
-      }
+          });
+        }
+
+        var testBtn = el('notifTest');
+        if (testBtn) {
+          testBtn.addEventListener('click', function () {
+            testBtn.disabled = true; say('Sending\u2026');
+            api('/operator/push-test', { method: 'POST', body: {} })
+              .then(function (d) {
+                testBtn.disabled = false;
+                /* THE PRECISE WORD. HSF knows the push service took it. It does not know the
+                   phone showed it, and it does not say DELIVERED. */
+                say((d && d.says) || 'Sent.');
+              })
+              .catch(function (err) {
+                testBtn.disabled = false;
+                say(err && err.message ? err.message : 'Could not send a test.');
+                refreshChain();
+              });
+          });
+        }
+
+        var offBtn = el('notifOff');
+        if (offBtn) {
+          offBtn.addEventListener('click', function () {
+            offBtn.disabled = true;
+            navigator.serviceWorker.ready.then(function (reg) {
+              return reg.pushManager.getSubscription();
+            }).then(function (sub) {
+              if (!sub) return null;
+              var ep = sub.endpoint;
+              return sub.unsubscribe().then(function () {
+                return api('/operator/push-subscription?endpoint=' + encodeURIComponent(ep),
+                  { method: 'DELETE' });
+              });
+            }).then(function () { say('Off for this phone.'); refreshChain(); })
+              .catch(function () { offBtn.disabled = false; say('Could not turn them off.'); });
+          });
+        }
+      };
+
+      refreshChain();
       return;
     }
 
@@ -9052,9 +11442,11 @@
             ? '<p class="note-inline"><strong>This was not a good review.</strong> ' +
               'The cheerful thank-you is deliberately not offered here.</p>'
             : '') +
+          (row.last_name_needed
+            ? '<p class="note-inline note-inline--warn">' + esc(lastNameNeededWords()) + '</p>' : '') +
           '<p class="sub">Text to ' + esc(row.phone) + '</p>' +
           '<textarea id="thankText" rows="6" style="width:100%;font:inherit;padding:10px">' +
-            esc(row.suggested_text) + '</textarea>' +
+            esc(row.suggested_text || '') + '</textarea>' +
           '<button type="button" class="btn btn--dark" id="thankCopy">COPY THE TEXT</button>' +
           '<p class="sub">Send it from Messages, then confirm below. This is separate ' +
             'from replying to the review on Google.</p>',
@@ -9286,9 +11678,133 @@
     }).catch(function (err) { toast('Failed: ' + err.message); });
   }
 
+  /* HISTORICAL REVIEW BONUS — VERIFY BEFORE PAYING (P5C, 2026-09-20).
+   *
+   * Deliberately not a PAY button. It states what HSF does and does not know about whether this
+   * $5 already changed hands, and asks a question only the owner can answer. The wording exists
+   * because the honest answer here is "we have no record", and "no record" read as "not paid"
+   * is how somebody gets paid twice. */
+  function reviewBonusVerifySheet(matchId, stopId, decision) {
+    var prior = (decision && decision.prior_payment) || null;
+    var known = prior && prior.known;
+    openSheet({
+      title: 'Historical review bonus — verify before paying',
+      subtitle: 'This review is older than HSF’s own bonus record.',
+      okLabel: 'YES, PAY THE $5', cancelLabel: 'Leave it',
+      staticActions: true,
+      body:
+        '<div class="note-inline">' +
+          '<strong>' + esc(decision && decision.driver_name
+            ? decision.driver_name + ' would be credited $5'
+            : 'A $5 credit is being considered') + '</strong>' +
+          '<br><span class="sub">' + esc((decision && decision.policy) || '') + '</span>' +
+        '</div>' +
+        '<div class="' + (known ? 'note-inline' : 'note-inline note-inline--warn') + '">' +
+          '<strong>' + esc(known ? 'What HSF found' : 'HSF has no record either way') + '</strong>' +
+          (known
+            ? (prior.evidence || []).map(function (e) {
+                return '<br><span class="sub">· ' + esc(e.detail) + '</span>';
+              }).join('')
+            : '<br><span class="sub">Nothing in HSF’s bonus record, and nothing in the ' +
+              'sheet’s bonus column. That is not the same as knowing it was never paid — ' +
+              'only you know whether this one was already handed over.</span>') +
+        '</div>',
+      onSave: function () {
+        return api('/operator/reviews', { method: 'POST', body: {
+          review_match_id: matchId, route_stop_id: stopId, confirm_bonus: true } })
+          .then(function (r) {
+            toast(r.bonus_id ? '$5 credited' : 'Nothing was credited');
+            loadReviews();
+          });
+      }
+    });
+  }
+
+  /* A PRECISE QUESTION, NOT A DATA DUMP (P5C).
+   *
+   * A review reaches POSSIBLE when the names line up and nothing else does — plausible, and not
+   * enough to move money. So it becomes one short question with the evidence HSF actually has,
+   * and two answers. Reviews with nothing to go on are NOT shown here: an unanswerable question
+   * is noise, and noise is what stops a list being read. */
+  function possibleMatchBlock(d) {
+    var rows = (d.matches || []).filter(function (m) { return m.tier === 'POSSIBLE'; });
+    if (!rows.length) return '';
+    return '<h3 style="margin-top:16px">' +
+        esc(rows.length === 1 ? '1 review needs you' : rows.length + ' reviews need you') +
+      '</h3>' +
+      rows.slice(0, 20).map(function (m) {
+        return '<div class="rowcard" data-review="' + esc(m.id) + '">' +
+          '<strong>' + esc(m.reviewer_name || 'A reviewer') + '</strong>' +
+          (m.review_date ? '<br><span class="sub">Reviewed ' + esc(m.review_date) + '</span>' : '') +
+          '<br><span class="sub">Looks like: ' + esc(m.customer_name || 'a completed delivery') +
+            (m.driver_name ? ' · delivered by ' + esc(m.driver_name) : '') + '</span>' +
+          '<br><span class="sub">' + esc(m.tier_words || '') + '</span>' +
+          '<div class="rowcard-actions">' +
+            (m.route_stop_id
+              ? '<button type="button" class="btn btn--primary btn--sm" data-act="review-match" ' +
+                  'data-id="' + esc(m.id) + '" data-stop="' + esc(m.route_stop_id) + '">' +
+                  'YES, THAT IS THEM</button>'
+              : '') +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="review-reject" ' +
+              'data-id="' + esc(m.id) + '">NOT ENOUGH EVIDENCE</button>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+  }
+
+  function tierShort(tier) {
+    if (tier === 'CONFIDENT') return 'Confident';
+    if (tier === 'POSSIBLE') return 'Possible';
+    return 'Unmatched';
+  }
+
+  /* One line: how many of these could ever become somebody's $5. */
+  function attributionHeadline(a) {
+    if (!a || !a.reviews) return 'No reviews imported yet';
+    if (!a.bonus_eligible) return 'No review can be credited to a driver yet';
+    return a.bonus_eligible === 1 ? '1 review is ready to credit a driver'
+                                  : a.bonus_eligible + ' reviews are ready to credit a driver';
+  }
+
   function loadReviews() {
     api('/operator/reviews').then(function (d) {
       el('revBody').innerHTML =
+        /* WHAT CAN EVER PAY ANYBODY (P5B, 2026-09-20).
+         *
+         * The owner asked how many of these reviews can be attributed to a driver. On the day
+         * this was built the answer was none — and the reason was not a matching failure: not
+         * one of the 168 imported reviews carried a star rating, and the rating IS the rule.
+         * A screen reporting "0 credits" without that sentence is indistinguishable from a
+         * broken screen, so the reason is printed beside the number. */
+        /* ONE PANEL, NOT TWO. When the source cannot ever pay anybody, the warning below says
+           so AND names the column to add — so this one would be the same sentence twice, in the
+           same colour, above it. It is shown only when the counts are the interesting part. */
+        (d.attribution && !(d.source_truth && !d.source_truth.can_ever_pay && d.source_truth.reviews)
+          ? '<div class="note-inline"><strong>' + esc(attributionHeadline(d.attribution)) + '</strong>' +
+              '<br><span class="sub">' + esc(d.attribution.words || '') + '</span>' +
+            '</div>'
+          : '') +
+
+        /* WHETHER THE SOURCE CAN EVER PAY ANYBODY (P5C, 2026-09-20).
+         *
+         * The review sheet reported HEALTHY while carrying data that could never produce a
+         * bonus: no rating column at all, and one bulk confirmation date repeated on all 168
+         * rows. "Healthy" was true and useless. This says what is missing and names the exact
+         * column to add, because the fix is the owner's and it is one column wide. */
+        (d.source_truth && !d.source_truth.can_ever_pay && d.source_truth.reviews
+          ? '<div class="note-inline note-inline--warn">' +
+              '<strong>The review sheet is missing what a bonus needs</strong>' +
+              '<br><span class="sub">' + esc(d.source_truth.words || '') + '</span>' +
+              (d.source_truth.missing_fields || []).map(function (m) {
+                return '<br><span class="sub">· Add a <strong>' + esc(m.column) +
+                  '</strong> column — ' + esc(m.why) + '</span>';
+              }).join('') +
+            '</div>'
+          : '') +
+
+        /* THE ONLY REVIEWS THAT NEED A PERSON. Not a 168-row spreadsheet: the handful where
+           HSF has a real candidate and will not choose between them on its own. */
+        possibleMatchBlock(d) +
         '<p class="sub">$5 is credited only for a confirmed five-star review matched to a completed delivery — never for asking. ' +
           'Earned so far: <strong>$' + (d.bonuses.earned_cents / 100).toFixed(2) + '</strong> across ' + d.bonuses.earned_count + ' credit(s).</p>' +
         '<label class="field"><span>Paste reviewer names (one per line: Name | rating | date)</span>' +
@@ -9306,7 +11822,10 @@
               return '<tr><td>' + esc(m.reviewer_name) + '</td><td>' + esc(m.rating || '—') + '</td>' +
                 '<td><span class="pill ' + (m.status === 'MATCHED' ? 'pill--assigned' : 'pill--warn') + '">' +
                   esc(plainWords(REVIEW_MATCH_WORDS, m.status)) + '</span>' +
-                  (m.confidence ? ' <span class="pill">' + esc(m.confidence) + '</span>' : '') + '</td>' +
+                  /* SHORT IN THE CELL, the full sentence in the headline above. A table on a
+                     390px phone has no room for an explanation, and `NO_CANDIDATE` — which was
+                     here before — is not one anyway. */
+                  (m.tier ? ' <span class="pill">' + esc(tierShort(m.tier)) + '</span>' : '') + '</td>' +
                 '<td>' + esc(m.driver_name || '—') + '</td>' +
                 '<td>' + (m.bonus_id ? '$' + ((m.amount_cents || 0) / 100).toFixed(2) : '—') + '</td></tr>';
             }).join('') + '</table>'
@@ -9566,110 +12085,215 @@
     }).catch(function (err) { el('devBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>'; });
   }
 
+  /* DRIVERS & TRUCKS (operator-p0-operability-1).
+
+     THREE READS AT ONCE, AND THE ROSTER DRAWS THE MOMENT IT ARRIVES. This waited for the phones,
+     then the roster, then the trucks, one after another, and drew nothing until the second had
+     answered; the server side of the roster then paid two or three database round trips per
+     driver, so a forty-name roster was a minute of blank screen. The roster is the screen. The
+     phones, the trucks and the day's staffing answers fill in around it when they land, and none
+     of them can hold it back or wipe it when it fails.
+
+     FOUR SEPARATE TRUTHS PER DRIVER, drawn as four separate things: whether he said YES for the
+     day being planned (staffing), whether he is trained (training), whether his phone is paired,
+     and what truck HSF can plan him with. Marking somebody trained never commits him; the two
+     columns say so by being two columns. Every driving driver gets EDIT TRUCK here, whether or
+     not a truck is on file, because this is the screen the plan sends the owner to. */
+  function rosterStaffingHtml(a) {
+    if (a === null) return '<span class="sub">Not read</span>';
+    if (a === undefined) return '<span class="sub">…</span>';
+    var r = String((a && a.response) || 'NOT_ASKED').toUpperCase();
+    if (r === 'YES') {
+      return String((a && a.alt_status) || '').toUpperCase() === 'PROPOSED'
+        ? '<span class="pill pill--warn">YES, HOURS PROPOSED</span>'
+        : '<span class="pill pill--assigned">COMMITTED (YES)</span>';
+    }
+    if (r === 'PENDING') return '<span class="pill pill--warn">ASKED, NO REPLY</span>';
+    if (r === 'NO') return '<span class="pill pill--bad">NOT AVAILABLE</span>';
+    /* "Not sure" is an answer, and it is not a yes: never shown as unasked, never as committed. */
+    if (r === 'MAYBE' || r === 'UNSURE') return '<span class="pill pill--warn">MAYBE \u2014 NOT COMMITTED</span>';
+    if (r !== 'NOT_ASKED') return '<span class="pill pill--warn">ANSWERED: ' + esc(r.replace(/_/g, ' ')) + ' \u2014 NOT COMMITTED</span>';
+    return '<span class="pill">NOT ASKED</span>';
+  }
+  function rosterPhonesHtml(r, devices) {
+    var mine = (devices || []).filter(function (v) { return v.driver_id === r.id && v.active; });
+    return (Number(r.device_count) > 1
+        ? '<span class="pill pill--bad">' + Number(r.device_count) + ' PHONES</span>'
+        : (r.device_count ? '<span class="pill pill--assigned">PAIRED</span>'
+                          : '<span class="pill pill--bad">NOT PAIRED</span>')) +
+      /* Each phone by name, each with its own Revoke: the owner's one control now that phones
+         pair themselves. */
+      mine.map(function (v) {
+        return '<div class="sub" style="margin-top:4px">' + esc(v.label || 'phone') +
+          ' <button type="button" class="btn btn--quiet btn--sm" data-act="revoke-driver-dev" ' +
+          'data-id="' + esc(v.id) + '">Revoke</button></div>';
+      }).join('');
+  }
+  function rosterTableHtml(d, forDate) {
+    return '<p class="sub">' + d.counts.total + ' active · ' + d.counts.ready + ' READY · ' +
+        d.counts.needs_training + ' need training · ' + d.counts.paired + ' phone(s) paired</p>' +
+      '<p class="sub">Staffing is for <strong>' + esc(satDateWords(forDate)) + '</strong> (the day on ROUTES). ' +
+        'Training says whether somebody may drive; it never puts him on a day.</p>' +
+      '<table class="grid roster-grid"><tr><th>Driver</th><th>Staffing ' + esc(forDate.slice(5).replace('-', '/')) + '</th>' +
+        '<th>Training</th><th>Phone</th><th>Truck</th><th>Actions</th></tr>' +
+      d.drivers.map(function (r) {
+        var who = '<td><b>' + esc(r.display_name) + '</b>' +
+          (r.preferred_group ? '<br><span class="pill pill--assigned">PREFERRED</span>' : '') +
+          '<br><span class="sub">' + esc(roleLabel(r)) + '</span>' +
+          (r.notes ? '<br><span class="sub">' + esc(r.notes) + '</span>' : '') + '</td>';
+        if (!drivesRole(r)) {
+          /* A splitter has no delivery training status, no phone to pair and no truck. */
+          return '<tr>' + who + '<td><span class="pill">—</span></td><td><span class="pill">—</span></td>' +
+            '<td><span class="pill">—</span></td><td><span class="pill">—</span></td>' +
+            '<td><span class="sub">Splitter — not a delivery driver</span></td></tr>';
+        }
+        return '<tr data-roster-driver="' + esc(r.id) + '">' + who +
+          '<td data-staff-for="' + esc(r.id) + '">' + rosterStaffingHtml(undefined) + '</td>' +
+          '<td><span class="pill ' + (r.training_status === 'READY' ? 'pill--assigned' : 'pill--bad') + '">' +
+            (r.training_status === 'READY' ? 'TRAINED / READY' : 'NEEDS TRAINING') + '</span></td>' +
+          '<td data-phones-for="' + esc(r.id) + '">' + rosterPhonesHtml(r, state.driverDevices || []) + '</td>' +
+          '<td data-truck-for="' + esc(r.id) + '"><span class="sub">…</span></td>' +
+          '<td><button type="button" class="btn btn--primary btn--sm" data-act="fix-truck" data-id="' + esc(r.id) + '">EDIT TRUCK</button>' +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="pair-driver" data-id="' + esc(r.id) + '">PAIR PHONE</button>' +
+            (r.training_status === 'READY'
+              ? '<button type="button" class="btn btn--quiet btn--sm" data-act="mark-needs-training" data-id="' + esc(r.id) + '">MARK NEEDS TRAINING</button>'
+              : '<button type="button" class="btn btn--ok btn--sm" data-act="mark-trained" data-id="' + esc(r.id) + '">MARK TRAINED</button>') +
+          '</td></tr>';
+      }).join('') + '</table>' +
+      '<div id="rosterTrucks"><h3 class="h" style="margin-top:18px">Trucks</h3><p class="sub">Loading trucks…</p></div>';
+  }
+  function fillRosterCells(selector, byDriver, html) {
+    Array.prototype.forEach.call(document.querySelectorAll(selector), function (td) {
+      var attr = selector.slice(1, -1);
+      var id = td.getAttribute(attr);
+      td.innerHTML = html(byDriver[id]);
+    });
+  }
+  /* ONLY THE NEWEST READ PAINTS (operator-p0-operability-1). loadRoster is entered again after MARK
+     TRAINED, a training result and a truck save; with the reads in flight together, an older answer
+     landing after a newer one would put the old pill or the old capacity back. Each entry takes a
+     number, and a response from an earlier entry draws nothing. */
+  var rosterSeq = 0;
   function loadRoster() {
-    api('/operator/driver-devices').then(function (dd) {
+    var forDate = state.routeDate || todayIso();
+    var seq = ++rosterSeq;
+    var current = function () { return seq === rosterSeq && !!el('rosterBody'); };
+    /* How long the screen took, for the geometry/perf suites: numbers about this screen and nothing
+       else (no token, no customer). table_ms is when the roster became usable. */
+    var t0 = (window.performance && performance.now) ? performance.now() : Date.now();
+    var timing = { started: t0, table_ms: null, phones_ms: null, staffing_ms: null, trucks_ms: null };
+    var since = function () { return Math.round(((window.performance && performance.now) ? performance.now() : Date.now()) - t0); };
+    window.__hsfRosterTiming = timing;
+    var devP = api('/operator/driver-devices').then(function (dd) {
       state.driverDevices = (dd && dd.devices) || [];
-    }).catch(function () { state.driverDevices = state.driverDevices || []; })
-    .then(function () { return api('/operator/roster'); }).then(function (d) {
+      return state.driverDevices;
+    }).catch(function () { state.driverDevices = state.driverDevices || []; return state.driverDevices; });
+    var availP = api('/operator/availability?date=' + encodeURIComponent(forDate))
+      .then(function (a) { return (a && a.drivers) || []; }).catch(function () { return null; });
+    var trucksP = api('/operator/trucks').catch(function () { return null; });
+    api('/operator/roster').then(function (d) {
+      if (!current()) return;
       state.roster = d.drivers;
-      el('rosterBody').innerHTML =
-        '<p class="sub">' + d.counts.total + ' active · ' + d.counts.ready + ' READY · ' +
-          d.counts.needs_training + ' need training · ' + d.counts.paired + ' phone(s) paired</p>' +
-        '<table class="grid"><tr><th>Driver</th><th>Group</th><th>Training</th><th>Phone</th><th>Actions</th></tr>' +
-        d.drivers.map(function (r) {
-          return '<tr><td><b>' + esc(r.display_name) + '</b>' + (r.notes ? '<br><span class="sub">' + esc(r.notes) + '</span>' : '') + '</td>' +
-            '<td>' + (r.preferred_group ? '<span class="pill pill--assigned">PREFERRED</span>' : '<span class="pill">—</span>') +
-              '<br><span class="sub">' + esc(roleLabel(r)) + '</span></td>' +
-            /* A splitter has no delivery training status and no phone to pair,
-               so the row does not offer either. Showing MARK TRAINED next to
-               someone who does not drive is how wrong data gets entered. */
-            (drivesRole(r)
-              ? '<td><span class="pill ' + (r.training_status === 'READY' ? 'pill--assigned' : 'pill--bad') + '">' +
-                  (r.training_status === 'READY' ? 'TRAINED / READY' : 'NEEDS TRAINING') + '</span></td>' +
-                /* ONE PHONE IS NORMAL. TWO IS AN EXCEPTION (5.0H.63).
-
-                   `device_count` has been on this row since pairing became
-                   automatic, and this cell ignored it: a driver with one phone
-                   and a driver with three both read PAIRED.
-
-                   TODAY calls out a SECOND phone for the first 24 hours after
-                   it pairs, deliberately — a standing alert for every phone the
-                   owner issued himself is how that screen stops meaning
-                   anything. But after a day the duplicate goes quiet, and this
-                   list was the only remaining place it could show. Anyone who
-                   knows a driver's name can pair a phone; that trade is only
-                   acceptable while a second one is visible somewhere. */
-                '<td>' + (Number(r.device_count) > 1
-                    ? '<span class="pill pill--bad">' + Number(r.device_count) + ' PHONES</span>'
-                    : (r.device_count ? '<span class="pill pill--assigned">PAIRED</span>'
-                                      : '<span class="pill pill--bad">NOT PAIRED</span>')) +
-                  /* Each phone by name, each with its own Revoke — the owner's
-                     one control now that phones pair themselves. */
-                  ((state.driverDevices || []).filter(function (v) { return v.driver_id === r.id && v.active; })
-                    .map(function (v) {
-                      return '<div class="sub" style="margin-top:4px">' + esc(v.label || 'phone') +
-                        ' <button type="button" class="btn btn--quiet btn--sm" data-act="revoke-driver-dev" ' +
-                        'data-id="' + esc(v.id) + '">Revoke</button></div>';
-                    }).join('')) + '</td>' +
-                '<td><button type="button" class="btn btn--primary btn--sm" data-act="pair-driver" data-id="' + esc(r.id) + '">PAIR PHONE</button>' +
-                  (r.training_status === 'READY'
-                    ? '<button type="button" class="btn btn--quiet btn--sm" data-act="mark-needs-training" data-id="' + esc(r.id) + '">MARK NEEDS TRAINING</button>'
-                    : '<button type="button" class="btn btn--ok btn--sm" data-act="mark-trained" data-id="' + esc(r.id) + '">MARK TRAINED</button>') +
-                '</td>'
-              : '<td><span class="pill">—</span></td>' +
-                '<td><span class="pill">—</span></td>' +
-                '<td><span class="sub">Splitter — not a delivery driver</span></td>') +
-            '</tr>';
-        }).join('') + '</table>';
-      /* THE TRUCKS, ON THE SCREEN CALLED "DRIVERS & TRUCKS" (5.0H.24A).
-
-         It listed drivers and no trucks at all. Every fact a driver had given
-         about their vehicle was stored and shown nowhere except inside one
-         driver's own edit sheet, so there was no way to look at the fleet and
-         see which trucks HSF actually knows the size of.
-
-         Identity and planning capacity sit on the same card and are visibly
-         different things — which is the whole point. A truck can be completely
-         described and still be unusable for planning, and that is exactly the
-         state Bowman's and Sawyer's are in. */
-      loadTruckList();
-    }).catch(function (err) { el('rosterBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>'; });
+      var host = el('rosterBody');
+      host.innerHTML = rosterTableHtml(d, forDate);
+      timing.table_ms = since();
+      var byId = {};
+      d.drivers.forEach(function (r) { byId[r.id] = r; });
+      devP.then(function (devices) {
+        if (!current()) return;
+        var map = {};
+        d.drivers.forEach(function (r) { map[r.id] = r; });
+        fillRosterCells('[data-phones-for]', map, function (r) { return r ? rosterPhonesHtml(r, devices) : ''; });
+        timing.phones_ms = since();
+      });
+      availP.then(function (rows) {
+        if (!current()) return;
+        var map = {};
+        (rows || []).forEach(function (a) { map[a.driver_id] = a; });
+        fillRosterCells('[data-staff-for]', map, function (a) { return rosterStaffingHtml(rows === null ? null : (a || { response: 'NOT_ASKED' })); });
+        timing.staffing_ms = since();
+      });
+      trucksP.then(function (t) { if (!current()) return; renderTruckList(t, byId); timing.trucks_ms = since(); });
+    }).catch(function (err) { if (current()) el('rosterBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>'; });
   }
 
-  function loadTruckList() {
-    api('/operator/trucks').then(function (d) {
-      var host = el('rosterBody');
-      if (!host) return;
-      var rows = (d.drivers || []).filter(function (r) { return r.profile; });
-      if (!rows.length) return;
-      host.innerHTML += '<h3 class="h" style="margin-top:18px">Trucks</h3>' +
-        '<p class="sub">What a truck IS and what it can safely carry are ' +
-        'different facts. A truck can be fully described and still not be ' +
-        'usable for planning.</p>' +
-        rows.map(function (r) {
-          var p = r.profile || {};
-          var known = p.capacity_display && p.capacity_display !== 'Not set';
-          return '<div class="rowcard">' +
-            '<div class="rowcard-top"><strong>' + esc(r.driver_name) + '</strong>' +
-              '<span class="pill ' + (known ? 'pill--ok' : 'pill--warn') + '">' +
-                (known ? esc(p.capacity_display) : 'CAPACITY NOT SET') + '</span></div>' +
-            (p.identity
-              ? '<p class="rowcard-meta">' + esc(p.identity) + '</p>'
-              : '<p class="rowcard-meta sub">No truck details on file yet.</p>') +
-            (p.configuration
-              ? '<p class="rowcard-meta sub">' + esc(p.configuration) + '</p>' : '') +
-            '<p class="rowcard-meta">Planning capacity: <strong>' +
-              esc(p.capacity_display || 'Not set') + '</strong>' +
-              (p.capacity_basis ? ' <span class="sub">\u00b7 ' + esc(p.capacity_basis) +
-                '</span>' : '') + '</p>' +
-            (known ? ''
-              : '<div class="rowcard-actions">' +
-                  '<button type="button" class="btn btn--primary btn--sm" ' +
-                    'data-act="fix-truck" data-id="' + esc(r.driver_id) + '">FULL TRUCK SETUP</button>' +
-                '</div>') +
-          '</div>';
-        }).join('');
-    }).catch(function () { /* the roster above is still useful without this */ });
+  /* WHAT REAL LOADS SAID (P2R). The rule is 1 stored, 2 flagged, 3 planned on,
+     and weak evidence never counts; this shows which of those a truck is at and
+     why, in the words the rule itself produced. */
+  function learningHtml(l) {
+    if (!l) return '';
+    var loads = l.loads_recorded + ' real load' + (l.loads_recorded === 1 ? '' : 's') + ' recorded' +
+      (l.weak_loads ? ' (' + l.weak_loads + ' not counted as evidence about size)' : '');
+    return '<div class="note-inline" data-truck-learning="1">' +
+      (l.headline ? '<strong>' + esc(l.headline) + '</strong><br>' : '') +
+      (l.why ? esc(l.why) + '<br>' : '') +
+      '<span class="sub">' + esc(loads) + '</span></div>';
+  }
+
+  /* THE TRUCKS, ON THE SCREEN CALLED "DRIVERS & TRUCKS" (5.0H.24A, reshaped operator-p0-operability-1).
+
+     It listed drivers and no trucks at all, then only the drivers who already had a truck row, so a
+     driver with no truck on file was exactly the one with no button. Every driving driver is here
+     now: what the truck IS, what HSF can plan it at and on what evidence, and one EDIT TRUCK /
+     ADD TRUCK that opens the same sheet. Identity and planning capacity sit on the same card and
+     are visibly different things. */
+  function truckEvidenceWords(p) {
+    if (!p) return 'No truck on file.';
+    var note = String(p.evidence_note || '');
+    if (p.capacity_evidence === 'ESTIMATED' && /^VIN-DERIVED ESTIMATED/i.test(note)) {
+      return 'VIN-derived estimate — not measured. Confirm it on a real load.';
+    }
+    return p.strength || '';
+  }
+  function renderTruckList(d, rosterById) {
+    var host = el('rosterTrucks');
+    if (!host) return;
+    if (!d) { host.innerHTML = '<h3 class="h" style="margin-top:18px">Trucks</h3><p class="err">Could not read the trucks.</p>'; return; }
+    var rows = (d.drivers || []);
+    var byDriver = {};
+    rows.forEach(function (r) { byDriver[r.driver_id] = r; });
+    /* The roster's Truck column, one line per driver. */
+    fillRosterCells('[data-truck-for]', byDriver, function (r) {
+      if (!r) return '<span class="pill pill--warn">NO TRUCK</span>';
+      var p = r.profile;
+      if (!p) return '<span class="pill pill--warn">NO TRUCK ON FILE</span>';
+      var known = p.capacity_display && p.capacity_display !== 'Not set';
+      return '<span class="pill ' + (known ? 'pill--ok' : 'pill--warn') + '">' +
+          (known ? esc(p.capacity_display) : 'CAPACITY UNKNOWN') + '</span>' +
+        (p.identity ? '<br><span class="sub">' + esc(p.identity) + '</span>' : '') +
+        '<br><span class="sub">' + esc(truckEvidenceWords(p)) + '</span>';
+    });
+    if (!rows.length) { host.innerHTML = ''; return; }
+    host.innerHTML = '<h3 class="h" style="margin-top:18px">Trucks</h3>' +
+      '<p class="sub">What a truck IS and what it can safely carry are ' +
+      'different facts. A truck can be fully described and still not be ' +
+      'usable for planning.</p>' +
+      rows.map(function (r) {
+        var p = r.profile || null;
+        var known = !!(p && p.capacity_display && p.capacity_display !== 'Not set');
+        return '<div class="rowcard" data-truck-card="' + esc(r.driver_id) + '">' +
+          '<div class="rowcard-top"><strong>' + esc(r.driver_name) + '</strong>' +
+            '<span class="pill ' + (known ? 'pill--ok' : 'pill--warn') + '">' +
+              (known ? esc(p.capacity_display) : (p ? 'CAPACITY NOT SET' : 'NO TRUCK ON FILE')) + '</span></div>' +
+          (p && p.identity
+            ? '<p class="rowcard-meta">' + esc(p.identity) + '</p>'
+            : '<p class="rowcard-meta sub">No truck details on file yet.</p>') +
+          (p && p.configuration
+            ? '<p class="rowcard-meta sub">' + esc(p.configuration) + '</p>' : '') +
+          /* The identifier already received is shown, never asked for twice; only its last six. */
+          (p && p.has_vin ? '<p class="rowcard-meta sub">VIN on file (ends ' + esc(p.vin_last6 || '') + ')</p>' : '') +
+          (p && p.driver_notes ? '<p class="rowcard-meta sub">' + esc(p.driver_notes) + '</p>' : '') +
+          '<p class="rowcard-meta">Planning capacity: <strong>' +
+            esc((p && p.capacity_display) || 'Not set') + '</strong>' +
+            (p && p.capacity_basis ? ' <span class="sub">· ' + esc(p.capacity_basis) + '</span>' : '') + '</p>' +
+          '<p class="rowcard-meta sub">' + esc(truckEvidenceWords(p)) + '</p>' +
+          learningHtml(r.learning) +
+          '<div class="rowcard-actions">' +
+            '<button type="button" class="btn ' + (known ? 'btn--quiet' : 'btn--primary') + ' btn--sm" ' +
+              'data-act="fix-truck" data-id="' + esc(r.driver_id) + '">' + (p ? 'EDIT TRUCK' : 'ADD TRUCK') + '</button>' +
+          '</div>' +
+        '</div>';
+      }).join('');
   }
 
   /* CONNECTING A DRIVER'S PHONE (5.0H.14 → corrected in 5.0H.63).
@@ -9710,6 +12334,42 @@
   /* One clear confirmation for decisions that change who drives, what a customer
      is charged, or which phone can see a route. Deliberately not used for
      ordinary taps — a confirm on everything trains people to tap through it. */
+  /* COPY A PREPARED MESSAGE TO THE CLIPBOARD (P5A, 2026-09-20).
+   *
+   * Written because it was ASSUMED. The first version of the review ask called a `copyText`
+   * that did not exist anywhere in this file, so the button would have thrown the moment
+   * anybody tapped it — and the browser suite proved only that the button was on the screen,
+   * never that it did anything. Both are fixed: this exists, and the suite taps it.
+   *
+   * The async clipboard API is not available on every browser HSF runs on, and it rejects
+   * outright when the page is not in a secure context or the tap is not trusted. So there is a
+   * fallback, and if BOTH fail the person is told to copy it by hand rather than being left
+   * with a button that silently did nothing. */
+  function copyText(text, okWords) {
+    var said = okWords || 'Copied — send it yourself';
+    function fallback() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', 'readonly');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        var done = document.execCommand && document.execCommand('copy');
+        ta.remove();
+        toast(done ? said : 'Could not copy it. Open the order and copy it by hand.');
+      } catch (e) {
+        toast('Could not copy it. Open the order and copy it by hand.');
+      }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(
+        function () { toast(said); }, fallback);
+    }
+    fallback();
+  }
+
   function openConfirm(opts, onYes) {
     var box = document.createElement('div');
     box.className = 'card';
@@ -9786,12 +12446,94 @@
            esc(String(total)) + '.</p>';
   }
 
+  /* CUSTOMER LAST NAME NEEDED (FIELD RELIABILITY SPRINT 1). Every customer text is addressed
+     Mr. + last name; when the order has none the server drafts nothing and says so, and every
+     screen that would have shown the draft says this instead. One sentence, so they agree. */
+  function lastNameNeededWords() {
+    return 'CUSTOMER LAST NAME NEEDED. HSF texts customers as Mr. and their last name, and this ' +
+      'order does not have one. Add it to the order, then send.';
+  }
+
+  /* THE WINDOW IN THE WORDS ON THE SCREEN (FIELD RELIABILITY SPRINT 1).
+   *
+   * A preview of what the server will read out of the final text when I SENT IT is tapped
+   * (functions/_lib/sent-window.mjs is the authority and re-reads it; this only lets the sheet
+   * show Lyle the window he is about to promise, and ask when there is none). Returns
+   * { start, end } in minutes, { ambiguous: true } for two different windows, or null. A pair
+   * of bare numbers with no AM/PM is not read: it could be a count of anything. */
+  function msgSentWindow(text) {
+    /* The same reader as the server, step for step (word boundaries, overlapping candidates, the
+       fully marked range beating a bare-start tail, "between"/"from" preferred). No lookbehind:
+       Safari before 16.4 cannot parse it, and a syntax error here blanks the whole app. */
+    var TIME = '(12\\s*noon\\b|\\bnoon\\b|\\bmidday\\b|\\d{1,2}(?::\\d{2})?(?![\\d:])(?:\\s*[ap]\\.?\\s*m\\b\\.?)?)';
+    var re = new RegExp('(\\b(?:between|from)\\s+)?' + TIME +
+      '\\s*(?:\\band\\b|\\bto\\b|\\buntil\\b|\\btill\\b|-|\\u2013|\\u2014)\\s*' + TIME, 'gi');
+    var notBefore = /[A-Za-z0-9:.\/$#]/;
+    var read = function (raw) {
+      var t = String(raw || '').toLowerCase().replace(/\s+/g, '');
+      if (/^(noon|midday|12noon)$/.test(t)) return { min: 720, mer: 'pm', x: true };
+      var m = t.match(/^(\d{1,2})(?::(\d{2}))?([ap])?\.?(?:m\.?)?$/);
+      if (!m) return null;
+      var h = Number(m[1]), mm = m[2] ? Number(m[2]) : 0;
+      if (h < 1 || h > 12 || mm > 59) return null;
+      if (!m[3]) return { h: h, mm: mm, x: false };
+      var pm = m[3] === 'p';
+      return { min: ((h % 12) + (pm ? 12 : 0)) * 60 + mm, mer: pm ? 'pm' : 'am', x: true };
+    };
+    var at = function (t, mer) { return ((t.h % 12) + (mer === 'pm' ? 12 : 0)) * 60 + t.mm; };
+    var body = String(text || '');
+    var all = [], m;
+    while ((m = re.exec(body)) !== null) {
+      var firstAt = m.index + (m[1] ? m[1].length : 0);
+      var secondAt = m.index + m[0].length - m[3].length;
+      re.lastIndex = m.index + 1;
+      if (firstAt > 0 && notBefore.test(body.charAt(firstAt - 1))) continue;
+      var a = read(m[2]), b = read(m[3]);
+      if (!a || !b || (!a.x && !b.x)) continue;
+      var marked = a.x;
+      if (!a.x) { var sa = at(a, b.mer); a = { min: sa < b.min ? sa : at(a, 'am') }; }
+      if (!marked && a.min < 60) continue;
+      if (!b.x) { var sb = at(b, a.mer); b = { min: sb > a.min ? sb : at(b, 'pm') }; }
+      if (!(b.min > a.min)) continue;
+      var dup = null;
+      for (var i = 0; i < all.length; i++) { if (all[i].firstAt === firstAt) dup = all[i]; }
+      if (dup) { dup.intro = dup.intro || !!m[1]; continue; }
+      all.push({ start: a.min, end: b.min, marked: marked, intro: !!m[1], firstAt: firstAt, secondAt: secondAt });
+    }
+    var kept = all.filter(function (c) {
+      return c.marked || !all.some(function (f) { return f.marked && f.firstAt === c.secondAt; });
+    });
+    var distinct = function (list) {
+      var d = [];
+      list.forEach(function (c) {
+        if (!d.some(function (f) { return f.start === c.start && f.end === c.end; })) d.push({ start: c.start, end: c.end });
+      });
+      return d;
+    };
+    var found = distinct(kept);
+    if (!found.length) return null;
+    if (found.length === 1) return found[0];
+    var intro = distinct(kept.filter(function (c) { return c.intro; }));
+    if (intro.length === 1) return intro[0];
+    return { ambiguous: true, windows: found };
+  }
+
+  /* WHY THE SHEET IS ASKING. "No time window" is false when the text has two, and Lyle would
+     then look for a missing time instead of choosing between the two he wrote. */
+  function msgWindowAskWords(ambiguous) {
+    return ambiguous
+      ? 'The text gives two different times. Which one did you promise? HSF records the one you enter here.'
+      : 'The text has no time window HSF can read. HSF records the one you enter here.';
+  }
+
   function openMessageSheet(row) {
     var existing = el('msgSheet');
     if (existing) existing.remove();
 
     var isAck = row.kind === 'ACKNOWLEDGMENT';
     var isUpdate = row.kind === 'DAY_BEFORE_UPDATE';
+    /* The two messages that promise a window. Their I SENT IT records the window in the words. */
+    var isPromise = row.kind === 'DAY_BEFORE' || isUpdate;
     var variants = row.variants || [];
     var chosen = 0;
 
@@ -9849,7 +12591,17 @@
               esc(row.driver_first_name) + '</strong></div>' +
             (clock(row.range_start_min)
               ? '<div><span class="sub">We are telling them</span><br><strong>' +
-                esc(clock(row.range_start_min)) + ' – ' + esc(clock(row.range_end_min)) +
+                /* Each time on one line, so large text wraps at the dash and never inside "2:00 PM". */
+                '<span style="white-space:nowrap">' + esc(clock(row.range_start_min)) + '</span> – ' +
+                '<span style="white-space:nowrap">' + esc(clock(row.range_end_min)) + '</span>' +
+                '</strong></div>'
+              : '') +
+            /* THEIR OWN WINDOW, BESIDE THE ONE WE GIVE THEM (CUSTOMER PROMISE 2), so Lyle can see
+               the promise is the widest honest part of what they told us, not a planner minute. */
+            (clock(row.customer_window_start_min)
+              ? '<div><span class="sub">Their window</span><br><strong>' +
+                '<span style="white-space:nowrap">' + esc(clock(row.customer_window_start_min)) + '</span> – ' +
+                '<span style="white-space:nowrap">' + esc(clock(row.customer_window_end_min)) + '</span>' +
                 '</strong></div>'
               : '') +
           '</div>'
@@ -9896,6 +12648,27 @@
       '<textarea id="msgText" rows="9" style="width:100%;font:inherit;padding:10px">' +
         esc(variants.length ? variants[0].text : (row.suggested_text || '')) + '</textarea>' +
 
+      /* THE WINDOW THEY ARE BEING GIVEN, READ FROM THE WORDS ABOVE (FIELD RELIABILITY SPRINT 1).
+         Edit the time in the text and this follows it: I SENT IT records the window in the
+         words, never the one the plan suggested. When the words state none, Lyle says which
+         window he gave them, and that is what is recorded. */
+      (isPromise
+        ? '<div id="msgWin">' +
+            '<p class="sub" id="msgWinRead"></p>' +
+            '<div id="msgWinAsk" hidden>' +
+              '<p class="note-inline note-inline--warn"><strong>WHICH WINDOW DID YOU GIVE THEM?</strong><br>' +
+                '<span id="msgWinAskWhy">' + esc(msgWindowAskWords(false)) + '</span></p>' +
+              /* Not an .ackto block: those are the facts above, and a layout check reads them. */
+              '<div class="msgwin-times" style="display:flex;flex-wrap:wrap;gap:0.75rem">' +
+                '<div><label class="sub" for="msgWinStart">From</label><br>' +
+                  '<input type="time" id="msgWinStart"></div>' +
+                '<div><label class="sub" for="msgWinEnd">To</label><br>' +
+                  '<input type="time" id="msgWinEnd"></div>' +
+              '</div>' +
+            '</div>' +
+          '</div>'
+        : '') +
+
       /* TEXT CUSTOMER (5.0H.64). The same discipline the Driver app uses:
          COPY FIRST, then open Messages addressed to the customer, with no body
          in the URL. `sms:` carries a recipient and not a body — `?body=` is an
@@ -9922,6 +12695,45 @@
       '<p class="sub" id="msgState" hidden></p>' +
       '<button type="button" class="btn btn--quiet" id="msgClose">Not now</button>';
     document.body.appendChild(box);
+
+    /* "HH:MM" from a time input, in minutes */
+    var fromHHMM = function (v) {
+      var m = String(v || '').match(/^(\d{1,2}):(\d{2})$/);
+      return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+    };
+    /* THE WINDOW I SENT IT WILL RECORD, or null when Lyle still has to say. */
+    var msgWindowNow = function () {
+      var w = msgSentWindow(el('msgText').value);
+      if (w && !w.ambiguous) return { start: w.start, end: w.end, confirmed: false };
+      var a = fromHHMM(el('msgWinStart') && el('msgWinStart').value);
+      var b = fromHHMM(el('msgWinEnd') && el('msgWinEnd').value);
+      if (a !== null && b !== null && b > a) return { start: a, end: b, confirmed: true };
+      return null;
+    };
+    var showWindow = function () {
+      if (!isPromise) return;
+      var w = msgSentWindow(el('msgText').value);
+      var read = el('msgWinRead'), ask = el('msgWinAsk');
+      if (w && !w.ambiguous) {
+        var differs = row.range_start_min !== null && row.range_start_min !== undefined &&
+          (w.start !== Number(row.range_start_min) || w.end !== Number(row.range_end_min));
+        read.innerHTML = '<strong>Window in this text:</strong> ' +
+          '<span style="white-space:nowrap">' + esc(clock(w.start)) + '</span> \u2013 ' +
+          '<span style="white-space:nowrap">' + esc(clock(w.end)) + '</span>' +
+          (differs ? '<br>Not the ' + esc(clock(row.range_start_min)) + ' \u2013 ' +
+            esc(clock(row.range_end_min)) + ' the plan suggested. HSF records the one in the text.' : '');
+        read.hidden = false;
+        ask.hidden = true;
+      } else {
+        if (el('msgWinAskWhy')) el('msgWinAskWhy').textContent = msgWindowAskWords(!!(w && w.ambiguous));
+        read.hidden = true;
+        ask.hidden = false;
+      }
+    };
+    if (isPromise) {
+      el('msgText').addEventListener('input', showWindow);
+      showWindow();
+    }
 
     Array.prototype.forEach.call(box.querySelectorAll('[data-variant]'), function (btn) {
       btn.addEventListener('click', function () {
@@ -9976,6 +12788,15 @@
     var stateLine = el('msgState');
     sent.addEventListener('click', function () {
       if (sent.disabled) return;
+      /* NO WINDOW, NO RECORD. A day-before text whose words state no window is recorded only
+         once Lyle has said which window he gave them; the plan's range is never recorded on
+         its own say-so. */
+      var win = isPromise ? msgWindowNow() : null;
+      if (isPromise && !win) {
+        showWindow();
+        toast('Say which window you gave them first');
+        return;
+      }
       sent.disabled = true;
       sent.textContent = 'RECORDING…';
 
@@ -9985,12 +12806,12 @@
           order_id: row.order_id, type: row.type,
           route_stop_id: row.route_stop_id || null,
           body_text: el('msgText').value,
-          /* THE RANGE ON THIS SCREEN, not one recomputed on the server from a
-             route that may already have moved (5.0H.67). What gets recorded has
-             to be what the customer was actually told, because that is what a
-             later change is judged against. */
-          range_start_min: row.range_start_min === undefined ? null : row.range_start_min,
-          range_end_min: row.range_end_min === undefined ? null : row.range_end_min,
+          /* THE WINDOW THE CUSTOMER WAS ACTUALLY GIVEN (FIELD RELIABILITY SPRINT 1): the one in
+             the words, or the one Lyle entered when the words state none. The server re-reads
+             the words and they win; `range_confirmed` is true only for a window Lyle typed. */
+          range_start_min: win ? win.start : null,
+          range_end_min: win ? win.end : null,
+          range_confirmed: !!(win && win.confirmed),
           idempotency_key: messageIdempotencyKey(row)
         }
       }).then(function (res) {
@@ -9999,6 +12820,11 @@
            failed and the list re-rendered. */
         if (stateLine && res.sent_display) {
           stateLine.textContent = res.sent_display;
+          stateLine.hidden = false;
+        }
+        if (stateLine && res.window) {
+          stateLine.textContent = 'Recorded: they were told ' + clock(res.window.start_min) +
+            ' \u2013 ' + clock(res.window.end_min) + '.';
           stateLine.hidden = false;
         }
         sent.textContent = res.already ? 'ALREADY RECORDED' : 'RECORDED';
@@ -10018,6 +12844,19 @@
           render();
         }, 900);
       }).catch(function (err) {
+        /* THE SERVER COULD NOT READ A WINDOW IN THE WORDS. Nothing was recorded; ask. */
+        if (err && err.payload && err.payload.error && err.payload.error.window_needed) {
+          sent.disabled = false;
+          sent.textContent = 'I SENT IT';
+          if (el('msgWinAskWhy')) {
+            var two = err.payload.error.windows && err.payload.error.windows.length > 1;
+            el('msgWinAskWhy').textContent = msgWindowAskWords(!!two);
+          }
+          if (el('msgWinAsk')) { el('msgWinAsk').hidden = false; }
+          if (el('msgWinRead')) { el('msgWinRead').hidden = true; }
+          toast(err.message);
+          return;
+        }
         /* THE RESPONSE MAY HAVE BEEN LOST AFTER THE SERVER COMMITTED.
 
            Re-offering the button here could produce a second text to the same
@@ -10081,6 +12920,82 @@
     if (existing) existing.remove();
   }
 
+  /* THE SHEET FITS WHAT THE PERSON CAN ACTUALLY SEE (FR1, 2026-09-25).
+
+     Field report: the order/package sheet on a phone moved sideways, would not
+     scroll cleanly to either end, felt trapped, and SAVE sat on the fields.
+     The CSS half is in operator.css section 10; this is the half CSS cannot do.
+
+     1. THE PAGE BEHIND IS LOCKED while any sheet is in the document. A
+        MutationObserver keeps html.sheet-lock in step with the DOM, so every
+        way a sheet is removed (Cancel, backdrop tap, closeSheet, a caller's own
+        .remove()) releases the page, and the scroll position is untouched.
+     2. THE BACKDROP IS SIZED TO THE VISUAL VIEWPORT. On iOS the keyboard does
+        not resize the layout viewport, and dvh ignores it; a bottom sheet then
+        sits partly under the keys and every drag fights the page's own pan.
+        visualViewport is the part above the keyboard.
+     3. THE ACTION BAR IS PINNED ONLY WHEN IT IS SMALL. Its measured height is
+        handed to CSS as the scroll container's scroll-padding, so focus and
+        scrollIntoView stop above it; when it would take more than a quarter
+        of the sheet (large text, keyboard open) it flows after the last field.
+     4. A FOCUSED FIELD IS CHECKED AFTER THE KEYBOARD HAS SETTLED, because iOS
+        scrolls the visual viewport rather than the sheet on focus. */
+  var SHEET_BAR_MAX_SHARE = 0.25;
+  function fitSheet(back) {
+    back = back || document.getElementById('opSheet');
+    if (!back || !back.isConnected) return;
+    var vv = window.visualViewport;
+    var useVV = vv && Math.abs((vv.scale || 1) - 1) < 0.01;
+    var h = useVV ? vv.height : window.innerHeight;
+    back.style.top = (useVV ? vv.offsetTop : 0) + 'px';
+    back.style.bottom = 'auto';
+    back.style.height = h + 'px';
+    back.style.setProperty('--sheet-vvh', h + 'px');
+    var sheet = back.querySelector('.sheet');
+    var bar = sheet && sheet.querySelector('.sheet-actions');
+    if (!sheet || !bar) return;
+    if (bar.classList.contains('sheet-actions--static')) {
+      sheet.style.setProperty('--sheet-bar-h', '0px');
+      return;
+    }
+    var flow = bar.offsetHeight > sheet.clientHeight * SHEET_BAR_MAX_SHARE;
+    sheet.classList.toggle('sheet--flow', flow);
+    /* A sticky bar rests on the sheet's bottom PADDING edge, not its border, so
+       the reserve is the bar plus that padding (the home-indicator inset). */
+    var reserve = bar.offsetHeight + (parseFloat(getComputedStyle(sheet).paddingBottom) || 0);
+    sheet.style.setProperty('--sheet-bar-h', flow ? '0px' : Math.ceil(reserve) + 'px');
+  }
+  function keepFocusedClear(back) {
+    var sheet = back && back.querySelector('.sheet');
+    var c = document.activeElement;
+    if (!sheet || !c || !sheet.contains(c) || !/^(INPUT|SELECT|TEXTAREA)$/.test(c.tagName)) return;
+    var bar = sheet.querySelector('.sheet-actions');
+    var sr = sheet.getBoundingClientRect(), r = c.getBoundingClientRect();
+    var floor = sr.bottom;
+    if (bar && getComputedStyle(bar).position === 'sticky') floor = Math.min(floor, bar.getBoundingClientRect().top);
+    var gap = 12;
+    if (r.bottom > floor - gap) sheet.scrollTop += r.bottom - floor + gap;
+    else if (r.top < sr.top + gap) sheet.scrollTop -= sr.top + gap - r.top;
+  }
+  (function watchSheets() {
+    var wasOpen = false;
+    var sync = function () {
+      document.documentElement.classList.toggle('sheet-lock', !!document.querySelector('body > .sheet-backdrop'));
+      /* A SHEET OR PANEL CLOSED: TODAY re-reads if anything was saved while it was open (DP1). */
+      var open = overlayOpen();
+      if (wasOpen && !open) setTimeout(maybeRefreshToday, 0);
+      wasOpen = open;
+    };
+    if (window.MutationObserver) new MutationObserver(sync).observe(document.body, { childList: true });
+    var refit = function () { fitSheet(); };
+    window.addEventListener('resize', refit);
+    window.addEventListener('orientationchange', refit);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', refit);
+      window.visualViewport.addEventListener('scroll', refit);
+    }
+  })();
+
   function openSheet(opts) {
     closeSheet();
 
@@ -10115,10 +13030,20 @@
     back.addEventListener('click', function (e) { if (e.target === back) close(); });
     back.querySelector('[data-sheet-cancel]').addEventListener('click', close);
 
+    /* Fitted now and again once fonts and async content have landed. */
+    var settle = function () {
+      fitSheet(back);
+      setTimeout(function () { fitSheet(back); }, 250);
+    };
+    back.addEventListener('focusin', function () {
+      setTimeout(function () { fitSheet(back); keepFocusedClear(back); }, 350);
+    });
+
     var okBtn = back.querySelector('[data-sheet-ok]');
     if (!okBtn) {
       /* A pick-one sheet has no SAVE: choosing IS the action. */
       document.body.appendChild(back);
+      settle();
       return back;
     }
     okBtn.addEventListener('click', function () {
@@ -10147,6 +13072,7 @@
     });
 
     document.body.appendChild(back);
+    settle();
 
     /* THE LIVE WINDOW SENTENCE (5.0H.58, Phase 2). Every sheet that carries a
        pair of delivery-time boxes gets the same behaviour without each one

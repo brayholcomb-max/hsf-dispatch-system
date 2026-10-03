@@ -85,8 +85,10 @@ async function compare(db, date) {
   }
 
   const { results: loadEvents = [] } = await db.prepare(
-    `SELECT route_id, driver_id, load_index, event, created_at, planned_je
-       FROM route_load_events WHERE delivery_date = ? ORDER BY created_at ASC`
+    `SELECT route_id, driver_id, load_index, event,
+            COALESCE(client_created_at, created_at) AS created_at, planned_je
+       FROM route_load_events WHERE delivery_date = ?
+      ORDER BY COALESCE(client_created_at, created_at) ASC`
   ).bind(date).all();
 
   const truckByDriver = await trucksByDriver(db, { date });

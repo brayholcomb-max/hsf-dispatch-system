@@ -8,14 +8,15 @@
 
      GET ?date=YYYY-MM-DD  (defaults to today) */
 
-import { priceItems, normalizeItems } from '../../_lib/order-items.mjs';
 import { handler, ok, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { assignOwnership, isMine, OWNERS } from '../../_lib/task-ownership.mjs';
 import { backOfficeNeeds } from '../../_lib/back-office.mjs';
 import { convergeLedger } from '../../_lib/money-truth.mjs';
 import { dollarStringFromCents } from '../../_lib/db.mjs';
-import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
+import { getStandardsByRev } from '../../_lib/standards.mjs';
+import { expectedStopCents } from '../../_lib/money-by-driver.mjs';
+import { refreshStaffingInBackground, staffingFreshness } from '../../_lib/staffing-refresh.mjs';
 import { customerMessagesDue } from '../../_lib/messages.mjs';
 import { deriveObligations, openObligations, openObligationCount } from '../../_lib/obligations.mjs';
 import { liveProgress } from '../../_lib/reprediction.mjs';
@@ -24,19 +25,44 @@ import { saysAboutOpenCloseout } from '../../_lib/day-close.mjs';
 import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
 import { unfinishedStops, saysAbout, needsAPerson } from '../../_lib/unfinished-stops.mjs';
 import { convergeCompletedDeliveries, findContradictions, historicalQuestions } from '../../_lib/reconcile.mjs';
-import { phonesNotReady } from '../../_lib/phone-readiness.mjs';
+import { phonesNotReady, phoneReadinessForDay, currentDriverGeneration } from '../../_lib/phone-readiness.mjs';
 import { followUpsDue, saysAboutFollowUp } from '../../_lib/follow-up.mjs';
 import { raiseDistanceObligations } from './distance.js';
+import { describeException } from '../../_lib/exception-cards.mjs';
 import { businessToday, businessDate } from '../../_lib/business-date.mjs';
+import { coalescingDb } from '../../_lib/d1-coalesce.mjs';
+import { evaluatePromiseRisk, dispatchPushes, eventsInBackground } from '../../_lib/operator-events.mjs';
+import { dayMoneyOpen, openMoneyWords } from '../../_lib/day-money.mjs';
+import { oneCardPerCustomer, alsoWords } from '../../_lib/customer-concern.mjs';
+import { dayCard, foldDayCards, planStageLabel, nextDeliveryDay } from '../../_lib/day-cycle.mjs';
+import { storedStaffing } from '../../_lib/staffing-refresh.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
 const SEVERITY_RANK = { CRITICAL: 0, HARD: 1, WARN: 2, INFO: 3 };
 
 export const onRequestGet = handler(async (context) => {
-  const { denied, db, actor } = await requireOperator(context);
+  const startedMs = Date.now();
+  const { denied, db: rawDb, actor } = await requireOperator(context);
   if (denied) return denied;
   const identity = (actor && actor.identity) || null;
+
+  /* TODAY ASKS ITS QUESTIONS TOGETHER (OCP1, 2026-09-22).
+
+     Measured on production: 161 D1 round trips on an ordinary Monday, every one awaited before
+     the next was sent, at ~45 ms each — 7.6–8.0 s before Lyle saw anything. The SQL was never
+     the cost. From here on the screen is built in a few phases, and inside each phase every
+     independent read is started at once; `coalescingDb` sends reads started together as one
+     `db.batch()`. The phases are the dependencies that are real:
+
+       1. derive the obligations (and the long-distance card) — writes;
+       2. read the day: everything the cards below are made from;
+       3. converge completed deliveries and the ledger — writes, in the old order;
+       4. read what depends on that: phones, the back office, the Saturday stage.
+
+     Cards are still added in the old order, so the list reads exactly as it did. */
+  const db = coalescingDb(rawDb);
+  const quiet = (p) => { p.catch(() => {}); return p; };
 
   const url = new URL(context.request.url);
   const date = url.searchParams.get('date') || businessToday();
@@ -50,16 +76,161 @@ export const onRequestGet = handler(async (context) => {
   /* 5.0H — obligations are derived once, here, and everything downstream reads
      the same rows. Before this, TODAY computed its own reminders and a future
      notification layer would have computed slightly different ones. */
-  await deriveObligations(db, { date });
-
   /* A LONG ADDRESS IS A DECISION, RAISED WHERE EVERY OTHER DECISION IS
      (5.0H.58, Phase 6). Deduplicated by raiseMany: an open obligation for the
      same order is updated rather than added to, so a recompute on every TODAY
-     load cannot pile up identical cards. */
-  try { await raiseDistanceObligations(db); } catch { /* never blocks the screen */ }
-  const obligations = await openObligations(db);
+     load cannot pile up identical cards. It raises and closes only its own type,
+     so it runs beside the derivation rather than after it. */
+  const distanceP = raiseDistanceObligations(db).catch(() => { /* never blocks the screen */ });
+  await deriveObligations(db, { date });
+  await distanceP;
+  /* STAFFING FOLLOWS THE DAY (CR1): recomputed in the background only if what it
+     depends on changed. See staffing-refresh.mjs. It gets the plain binding: a
+     background solve has its own pace and must never hold TODAY's batches. */
+  const staffingJob = refreshStaffingInBackground(context, rawDb);
+  /* WHAT CHANGED is recorded after the response, once the staffing answer has had its chance to
+     move — never while Lyle waits (operator-events.mjs). */
+  eventsInBackground(context, rawDb, { after: staffingJob });
+
+  /* ---- PHASE 2: every read the cards are made from, started together ---- */
+  const bizToday = businessToday();
+  const tmr = new Date(Date.parse(bizToday + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
+  const obligationsP = quiet(openObligations(db));
   /* The real number, even though only the worst few hundred were read. */
-  const obligationTotal = await openObligationCount(db);
+  const obligationTotalP = quiet(openObligationCount(db));
+  /* Hashes only — nothing is solved here — and only when a staffing card is on screen. */
+  const staleP = obligationsP.then((obls) => obls.some((o) => o.type === 'DAY_STAFFING')
+    ? staffingFreshness(db) : new Set()).catch(() => new Set());
+  /* WORK THAT BELONGS BEFORE A DAY RUNS, FOR A DAY THAT ALREADY RAN (DP1). A staffing card, an
+     outreach card or a shift change for today, once a driver has left, a delivery is done or a day is
+     closed — or for any day already behind us — is not something Lyle can act on. The closed
+     Wednesday kept "STAFFING READY — GETTING TIGHT" and "Check who could drive" on TODAY. One read,
+     only when such a card exists, started with the others. */
+  const PRE_RUN = new Set(['DAY_STAFFING', 'DRIVER_OUTREACH', 'DRIVER_SHIFT_CHANGED', 'DRIVER_COMMITMENT_CHANGED']);
+  const preRunDay = (o) => {
+    if (!PRE_RUN.has(o.type)) return null;
+    const d = String(o.entity_id || '').split('|')[0];
+    return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null;
+  };
+  const spentP = obligationsP.then(async (obls) => {
+    const days = [...new Set(obls.map(preRunDay).filter((d) => d && d <= bizToday))];
+    const spent = new Set(days.filter((d) => d < bizToday));
+    if (days.includes(bizToday)) {
+      const row = await db.prepare(
+        `SELECT (EXISTS (SELECT 1 FROM routes r WHERE r.route_date = ? AND r.status = 'APPROVED'
+                   AND (EXISTS (SELECT 1 FROM route_departures dep WHERE dep.route_id = r.id AND dep.departed_at IS NOT NULL)
+                        OR EXISTS (SELECT 1 FROM route_stops s WHERE s.route_id = r.id AND UPPER(s.status) = 'COMPLETE')
+                        OR EXISTS (SELECT 1 FROM route_day_close c WHERE c.route_id = r.id)))
+                OR EXISTS (SELECT 1 FROM operator_obligations b WHERE b.type = 'DAY_REVIEW'
+                   AND b.entity_type = 'delivery_date' AND b.entity_id = ? AND b.completed_at IS NOT NULL)) AS ran`
+      ).bind(bizToday, bizToday).first().catch(() => null);
+      if (row && Number(row.ran)) spent.add(bizToday);
+    }
+    return spent;
+  }).catch(() => new Set());
+  const messagesDueP = quiet(customerMessagesDue(db));
+  const followUpsP = followUpsDue(db).catch(() => []);
+  const waitingP = db.prepare(
+    `SELECT COUNT(*) AS n FROM orders o
+      WHERE COALESCE(o.planned_date, o.requested_date) = ?
+        AND o.order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')
+        AND o.archived_at IS NULL AND COALESCE(o.pre_cutover, 0) = 0
+        AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+        AND NOT EXISTS (
+          SELECT 1 FROM route_stops s JOIN routes r ON r.id = s.route_id
+           WHERE s.order_id = o.id AND r.route_date = ? AND r.status = 'APPROVED'
+             AND s.status != 'CANCELED')`).bind(tmr, tmr).first().catch(() => null);
+  const routesP = quiet(db.prepare(
+    `SELECT r.*, d.display_name AS driver_name, d.training_status,
+            (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id) AS stop_count,
+            (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id AND s.status = 'COMPLETE') AS done_count,
+            (SELECT COUNT(*) FROM driver_devices dv WHERE dv.driver_id = r.driver_id AND dv.active = 1) AS devices,
+            (SELECT a.response FROM driver_availability a
+              WHERE a.delivery_date = r.route_date AND a.driver_id = r.driver_id) AS availability,
+            (SELECT COALESCE(SUM(COALESCE(o.amount_override_cents, o.amount_due_cents, 0)), 0)
+               FROM route_stops s2 JOIN orders o ON o.id = s2.order_id
+              WHERE s2.route_id = r.id AND s2.status != 'COMPLETE') AS open_cents,
+            (SELECT COUNT(*) FROM route_stops s3
+              WHERE s3.route_id = r.id AND s3.status != 'COMPLETE') AS open_stops
+       FROM routes r
+       LEFT JOIN drivers d ON d.id = r.driver_id
+      WHERE r.route_date = ? AND r.status != 'CANCELED'
+      ORDER BY d.display_name`
+  ).bind(date).all());
+  /* WHAT EACH DRIVER IS DOING, read once and reused — and the moment the last
+     delivery was recorded, for the ones whose closeout is still open. */
+  const workP = quiet(routesP.then(async ({ results: rs = [] }) => {
+    const works = await Promise.all(rs.map((r) => workStateFor(db, r.driver_id, { date })));
+    const lasts = await Promise.all(rs.map((r, i) => works[i].state === 'DELIVERIES_DONE_CLOSEOUT_OPEN'
+      ? db.prepare(
+          `SELECT MAX(COALESCE(e.client_created_at, e.server_received_at)) AS at
+             FROM completion_events e JOIN route_stops s ON s.id = e.route_stop_id
+            WHERE s.route_id = ? AND e.event_type IN ('COMPLETE', 'DELIVERED')`
+        ).bind(r.id).first()
+      : null));
+    return { works, lasts };
+  }));
+  const acceptedP = quiet(db.prepare(
+    `SELECT COUNT(*) AS n FROM driver_availability WHERE delivery_date = ? AND response = 'YES'`
+  ).bind(date).all());
+  const doubledP = quiet(db.prepare(
+    `SELECT v.id, v.label, v.created_at, d.id AS driver_id, d.display_name
+       FROM driver_devices v JOIN drivers d ON d.id = v.driver_id
+      WHERE v.active = 1 AND v.created_at > ?
+        AND EXISTS (SELECT 1 FROM driver_devices v2
+                     WHERE v2.driver_id = v.driver_id AND v2.active = 1
+                       AND v2.created_at < v.created_at)
+      ORDER BY v.created_at DESC`
+  ).bind(new Date(Date.now() - 24 * 3600 * 1000).toISOString()).all());
+  const pendingOperatorP = quiet(db.prepare(
+    `SELECT id, identity, device_label, created_at FROM operator_pair_requests
+      WHERE status = 'PENDING' AND expires_at > ? ORDER BY created_at`
+  ).bind(new Date().toISOString()).all());
+  const problemsP = quiet(db.prepare(
+    `SELECT e.id, e.type, e.severity, e.message, e.route_stop_id,
+            o.customer_name, o.id AS order_id, o.order_status,
+            s.status AS stop_status, r.route_date,
+            (SELECT ce.event_payload_json FROM completion_events ce
+              WHERE ce.route_stop_id = e.route_stop_id AND ce.event_type = 'REVIEW_STATUS'
+              ORDER BY ce.server_received_at DESC LIMIT 1) AS review_json
+       FROM exceptions e
+       LEFT JOIN route_stops s ON s.id = e.route_stop_id
+       LEFT JOIN routes r ON r.id = s.route_id
+       LEFT JOIN orders o ON o.id = s.order_id
+      WHERE e.resolved = 0
+      ORDER BY CASE e.severity WHEN 'CRITICAL' THEN 0 ELSE 1 END, e.created_at DESC`
+  ).all());
+  const moneyRowsP = quiet(db.prepare(
+    `SELECT s.id AS route_stop_id, s.standards_rev, s.operational_snapshot_json,
+            o.package, o.service, o.amount_due_cents, o.amount_override_cents, o.customer_name,
+            o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
+            s.finalized_amount_cents,
+            p.method, p.verified_amount_cents, p.custody_state
+       FROM route_stops s
+       JOIN routes r ON r.id = s.route_id
+       JOIN orders o ON o.id = s.order_id
+       LEFT JOIN payment_status p ON p.route_stop_id = s.id
+      WHERE r.route_date = ? AND s.status = 'COMPLETE'`
+  ).bind(date).all().then(async ({ results: rows = [] }) => {
+    const stds = await Promise.all(rows.map((row) => getStandardsByRev(db, row.standards_rev)));
+    return rows.map((row, i) => ({ row, std: stds[i] }));
+  }));
+  const bringingP = db.prepare(
+    `SELECT c.delivery_date, c.load_index, c.ready_by_minutes,
+            p.label AS place, d.display_name AS driver_name
+       FROM reload_point_choices c
+       JOIN load_points p ON p.id = c.load_point_id
+       LEFT JOIN drivers d ON d.id = c.driver_id
+      WHERE c.cleared_at IS NULL AND c.delivery_date >= ?
+      ORDER BY c.delivery_date, c.load_index`
+  ).bind(date).all().catch(() => ({ results: [] }));
+  const checkedP = db.prepare(
+    `SELECT value_json FROM operator_settings WHERE key = 'texts_checked'`
+  ).first().catch(() => null);
+  const openStopsP = quiet(unfinishedStops(db, { date }));
+
+  const obligations = await obligationsP;
+  const obligationTotal = await obligationTotalP;
 
   /* minutes past midnight → the way a person says it. */
   const fmtClock = (m) => {
@@ -76,6 +247,10 @@ export const onRequestGet = handler(async (context) => {
       : d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
   };
 
+  /* A DATE ON A CARD IS A DAY (OCP1). "Approve the 2026-09-26 route" reads as a database; the
+     obligation keeps its ISO date (it is the record) and the card says "Sat, Sep 26". */
+  const dayWords = (text) => String(text || '').replace(/\b(\d{4}-\d{2}-\d{2})\b/g, (m) => shortDate(m));
+
   const needs = [];
   const add = (severity, type, title, detail, extra) =>
     needs.push({ severity, type, title, detail, ...(extra || {}) });
@@ -84,12 +259,55 @@ export const onRequestGet = handler(async (context) => {
      already render — route approvals, stalled intake, unpaid follow-ups. */
   const RENDERED_ELSEWHERE = new Set(['ACKNOWLEDGE', 'DAY_BEFORE']);
   const URGENCY_TO_SEVERITY = { CRITICAL: 'CRITICAL', HIGH: 'HARD', NORMAL: 'WARN', LOW: 'INFO' };
+  /* ONE QUEUE, NOT ONE CARD PER REVIEW (OCP1). Production carried 168 "match this reviewer"
+     obligations — every one a real record, and together a routine backlog that filled the
+     reminder band and was counted as "158 more". A kind of work that exists once per review is
+     one card with a count; the records underneath are unchanged and still in `obligations`. */
+  const QUEUED = {
+    MATCH_REVIEWER: (n) => n === 1 ? '1 review is not matched to a customer yet'
+                                   : n + ' reviews are not matched to a customer yet',
+    THANK_REVIEWER: (n) => n === 1 ? '1 reviewer to thank' : n + ' reviewers to thank'
+  };
+  const queued = new Map();
+  const spentDays = await spentP;
   for (const o of obligations) {
     if (RENDERED_ELSEWHERE.has(o.type)) continue;
+    if (spentDays.size && spentDays.has(preRunDay(o))) continue;
+    if (QUEUED[o.type]) {
+      const q = queued.get(o.type) || { n: 0, first: o, urgency: o.urgency };
+      q.n++;
+      queued.set(o.type, q);
+      continue;
+    }
     add(URGENCY_TO_SEVERITY[o.urgency] || 'WARN', 'OBLIGATION_' + o.type,
-      o.summary || o.type.replace(/_/g, ' '), o.detail || '',
+      dayWords(o.summary || o.type.replace(/_/g, ' ')), o.detail || '',
       { obligation_id: o.id, obligation_type: o.type,
         entity_type: o.entity_type, entity_id: o.entity_id });
+  }
+  for (const [type, q] of queued) {
+    if (q.n === 1) {
+      const o = q.first;
+      add(URGENCY_TO_SEVERITY[o.urgency] || 'WARN', 'OBLIGATION_' + o.type,
+        o.summary || o.type.replace(/_/g, ' '), o.detail || '',
+        { obligation_id: o.id, obligation_type: o.type, entity_type: o.entity_type, entity_id: o.entity_id });
+      continue;
+    }
+    add(URGENCY_TO_SEVERITY[q.urgency] || 'INFO', 'OBLIGATION_' + type, QUEUED[type](q.n),
+      'One queue for all of them. Nothing is lost: each one is still its own record.',
+      { obligation_type: type, queue_count: q.n, queued: true });
+  }
+
+  /* A STAFFING ANSWER IS NEVER SHOWN AS CURRENT WHEN IT IS NOT (CR1). If the day's orders,
+     drivers or trucks changed since the card was worked out, it says so; the refresh started
+     below brings it current within seconds. Hashes only — nothing is solved here. */
+  if (needs.some((n) => n.obligation_type === 'DAY_STAFFING')) {
+    const stale = await staleP;
+    for (const n of needs) {
+      if (n.obligation_type === 'DAY_STAFFING' && stale.has(n.entity_id)) {
+        n.staffing_updating = true;
+        n.detail = 'STAFFING UPDATING — something changed since this was worked out. ' + (n.detail || '');
+      }
+    }
   }
 
   /* ---- customer messages owed ----
@@ -99,15 +317,27 @@ export const onRequestGet = handler(async (context) => {
      found by navigating to the right day. Acknowledgments are due regardless of
      when the delivery is; day-before updates are due the day before, which is
      "tomorrow" relative to now rather than to whatever date is on screen. */
-  const messagesDue = await customerMessagesDue(db);
+  const messagesDue = await messagesDueP;
 
   /* THE DAY-AFTER CHECK-IN (5.0H.64). Same screen, same shape, because it is
      the same job: a text Bray owes a customer. It is WARN rather than HARD —
      nobody is waiting on it to work, and a delivery that went well should not
      shout at the owner from the same rank as an unacknowledged order. */
-  let followUps = [];
-  try { followUps = await followUpsDue(db); } catch { followUps = []; }
-  for (const f of followUps) {
+  /* ONE FOLLOW-UP CONCERN, NOT TWO SYSTEMS (CL1).
+   *
+   * Two modules answered "who is owed a check-in": the canonical queue, keyed on the ORDER, which
+   * raises one card for the whole category, and this older per-stop list, keyed on the ROUTE STOP,
+   * which raised a card each. They disagreed by construction — a send recorded through the queue
+   * wrote no route_stop_id, so it never silenced the per-stop card — and they landed on different
+   * people's screens, so neither owner could see the duplicate. Production showed it plainly: one
+   * card saying "12 customer follow-ups waiting" beside 7 "24-HOUR CHECK-IN" cards, with all 12
+   * per-order follow-up obligations already completed.
+   *
+   * The queue is canonical. This list is still computed, because it is the only place that knows
+   * about a late closeout and about a 1-3 star review, and those facts ride along on the queue
+   * card rather than as cards of their own. It no longer raises anything. */
+  const followUps = await followUpsP;
+  for (const f of []) {
     const words = saysAboutFollowUp(f);
     add('WARN', 'CUSTOMER_FOLLOW_UP_DUE', words.headline, words.detail, {
       order_id: f.order_id,
@@ -181,19 +411,7 @@ export const onRequestGet = handler(async (context) => {
      Tomorrow is taken from NOW, exactly as customerMessagesDue() does, so this
      card and the messages it stands in for always mean the same Saturday. */
   try {
-    const bizToday = businessToday();
-    const tmr = new Date(Date.parse(bizToday + 'T12:00:00Z') + 86400000)
-      .toISOString().slice(0, 10);
-    const waitingRow = await db.prepare(
-      `SELECT COUNT(*) AS n FROM orders o
-        WHERE COALESCE(o.planned_date, o.requested_date) = ?
-          AND o.order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')
-          AND o.archived_at IS NULL AND COALESCE(o.pre_cutover, 0) = 0
-          AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
-          AND NOT EXISTS (
-            SELECT 1 FROM route_stops s JOIN routes r ON r.id = s.route_id
-             WHERE s.order_id = o.id AND r.route_date = ? AND r.status = 'APPROVED'
-               AND s.status != 'CANCELED')`).bind(tmr, tmr).first();
+    const waitingRow = await waitingP;
     const waiting = Number((waitingRow && waitingRow.n) || 0);
     if (waiting > 0) {
       add('HARD', 'CUSTOMER_TIMES_WAITING',
@@ -207,23 +425,8 @@ export const onRequestGet = handler(async (context) => {
   } catch { /* a count that cannot be read must never take TODAY down */ }
 
   /* ---- routes for the day: approval, pairing, availability ---- */
-  const { results: routes = [] } = await db.prepare(
-    `SELECT r.*, d.display_name AS driver_name, d.training_status,
-            (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id) AS stop_count,
-            (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id AND s.status = 'COMPLETE') AS done_count,
-            (SELECT COUNT(*) FROM driver_devices dv WHERE dv.driver_id = r.driver_id AND dv.active = 1) AS devices,
-            (SELECT a.response FROM driver_availability a
-              WHERE a.delivery_date = r.route_date AND a.driver_id = r.driver_id) AS availability,
-            (SELECT COALESCE(SUM(COALESCE(o.amount_override_cents, o.amount_due_cents, 0)), 0)
-               FROM route_stops s2 JOIN orders o ON o.id = s2.order_id
-              WHERE s2.route_id = r.id AND s2.status != 'COMPLETE') AS open_cents,
-            (SELECT COUNT(*) FROM route_stops s3
-              WHERE s3.route_id = r.id AND s3.status != 'COMPLETE') AS open_stops
-       FROM routes r
-       LEFT JOIN drivers d ON d.id = r.driver_id
-      WHERE r.route_date = ? AND r.status != 'CANCELED'
-      ORDER BY d.display_name`
-  ).bind(date).all();
+  const { results: routes = [] } = await routesP;
+  const { works: routeWork = [], lasts: routeLasts = [] } = await workP;
 
   /* WHAT EACH DRIVER IS DOING, read once and reused. The cards below are
      assembled into the response further down this file, so anything raised
@@ -231,7 +434,7 @@ export const onRequestGet = handler(async (context) => {
      happened to the first version of the closeout card. */
   const workByRoute = new Map();
 
-  for (const r of routes) {
+  for (const [ri, r] of routes.entries()) {
     /* A DRIVER WHO HAS NOT CLOSED THE DAY (5.0H.66) — and only once that has
        stopped being normal.
 
@@ -244,14 +447,10 @@ export const onRequestGet = handler(async (context) => {
 
        GRACE IS MEASURED FROM THE LAST DELIVERY, because the drive back is what
        the grace is for. */
-    const work = await workStateFor(db, r.driver_id, { date });
+    const work = routeWork[ri];
     workByRoute.set(r.id, work);
     if (work.state === 'DELIVERIES_DONE_CLOSEOUT_OPEN') {
-      const last = await db.prepare(
-        `SELECT MAX(COALESCE(e.client_created_at, e.server_received_at)) AS at
-           FROM completion_events e JOIN route_stops s ON s.id = e.route_stop_id
-          WHERE s.route_id = ? AND e.event_type IN ('COMPLETE', 'DELIVERED')`
-      ).bind(r.id).first();
+      const last = routeLasts[ri];
       const lastAt = last && last.at ? Date.parse(last.at) : NaN;
       const minutesOpen = Number.isFinite(lastAt)
         ? Math.floor((Date.now() - lastAt) / 60000) : null;
@@ -310,9 +509,7 @@ export const onRequestGet = handler(async (context) => {
 
   /* ---- availability gap: work on the day with nobody who accepted ---- */
   if (routes.length) {
-    const { results: accepted = [] } = await db.prepare(
-      `SELECT COUNT(*) AS n FROM driver_availability WHERE delivery_date = ? AND response = 'YES'`
-    ).bind(date).all();
+    const { results: accepted = [] } = await acceptedP;
     if (!Number(accepted[0] && accepted[0].n)) {
       add('HARD', 'AVAILABILITY_GAP', 'Nobody has accepted this day yet',
         'Send the availability message before planning');
@@ -333,15 +530,7 @@ export const onRequestGet = handler(async (context) => {
    * where SIGHT lives. TODAY speaks only for the shape that genuinely needs a
    * person: one name, two active phones - which is what somebody borrowing a
    * name looks like. Revoking is one tap, right here. */
-  const { results: doubled = [] } = await db.prepare(
-    `SELECT v.id, v.label, v.created_at, d.id AS driver_id, d.display_name
-       FROM driver_devices v JOIN drivers d ON d.id = v.driver_id
-      WHERE v.active = 1 AND v.created_at > ?
-        AND EXISTS (SELECT 1 FROM driver_devices v2
-                     WHERE v2.driver_id = v.driver_id AND v2.active = 1
-                       AND v2.created_at < v.created_at)
-      ORDER BY v.created_at DESC`
-  ).bind(new Date(Date.now() - 24 * 3600 * 1000).toISOString()).all();
+  const { results: doubled = [] } = await doubledP;
   for (const v of doubled) {
     const ago = Math.max(0, Math.round((Date.now() - new Date(v.created_at).getTime()) / 60000));
     add('HARD', 'DRIVER_HAS_TWO_PHONES',
@@ -351,10 +540,7 @@ export const onRequestGet = handler(async (context) => {
       { device_id: v.id, driver_id: v.driver_id });
   }
 
-  const { results: pendingOperator = [] } = await db.prepare(
-    `SELECT id, identity, device_label, created_at FROM operator_pair_requests
-      WHERE status = 'PENDING' AND expires_at > ? ORDER BY created_at`
-  ).bind(new Date().toISOString()).all();
+  const { results: pendingOperator = [] } = await pendingOperatorP;
   const OP_LABEL = { BRAY: 'Bray Holcomb', OPERATOR: 'Lyle Ashcroft' };
   for (const r of pendingOperator) {
     add('HARD', 'OPERATOR_PHONE_NEEDS_APPROVAL',
@@ -364,38 +550,59 @@ export const onRequestGet = handler(async (context) => {
       { request_id: r.id, kind: 'OPERATOR' });
   }
 
-  /* ---- open problems the drivers actually reported ---- */
-  const { results: problems = [] } = await db.prepare(
-    `SELECT e.id, e.type, e.severity, e.message, o.customer_name
-       FROM exceptions e
-       LEFT JOIN route_stops s ON s.id = e.route_stop_id
-       LEFT JOIN orders o ON o.id = s.order_id
-      WHERE e.resolved = 0
-      ORDER BY CASE e.severity WHEN 'CRITICAL' THEN 0 ELSE 1 END, e.created_at DESC`
-  ).all();
+  /* ---- open problems the drivers actually reported ----
+   *
+   * EVERY CARD SAYS WHAT IS WRONG AND WHAT TO DO (P1, 2026-09-20). This used to render
+   * `type.replace(/_/g, ' ')` as the headline and the driver's raw sentence as the body, which
+   * produced "DRIVER ISSUE — Mike Dollingham — Was told not to" on the owner's Sunday morning: a
+   * warning that named no problem, offered no action, and turned out to mean the customer had
+   * told the driver not to bother asking for a review. See `_lib/exception-cards.mjs`.
+   *
+   * The context each description needs is fetched with the exception rather than looked up per
+   * card: what the stop and order came to, whether the day is behind us, and what the driver
+   * recorded about the review — because that last one is what separates "something went wrong"
+   * from "he explained why he did not ask". */
+  const { results: problems = [] } = await problemsP;
+
+  /* A CARD IS A CLAIM ABOUT THE PRESENT. One that stopped being true — a route to re-approve for
+     a day already delivered, a "problem" that was only ever an explanation — is closed here by
+     evidence, so the owner never has to dismiss a problem that no longer exists. */
+  const resolveNow = [];
   for (const p of problems) {
-    add(p.severity === 'CRITICAL' ? 'CRITICAL' : 'WARN', 'PROBLEM_' + p.type,
-      p.type.replace(/_/g, ' '), (p.customer_name ? p.customer_name + ' — ' : '') + (p.message || ''),
-      { exception_id: p.id });
+    let review = null;
+    try { review = p.review_json ? JSON.parse(p.review_json) : null; } catch { review = null; }
+    const card = describeException(p, {
+      stop_status: p.stop_status, order_status: p.order_status,
+      route_date: p.route_date, today: date,
+      review_outcome: review && review.outcome
+    });
+    if (card.resolved_now) {
+      resolveNow.push({ id: p.id, why: card.resolve_because || 'NO_LONGER_TRUE' });
+      continue;
+    }
+    add(card.severity === 'CRITICAL' ? 'CRITICAL' : 'WARN', 'PROBLEM_' + p.type,
+      card.title, card.what,
+      { exception_id: p.id, order_id: p.order_id || null,
+        why_it_matters: card.evidence, blocks_delivery: card.blocks,
+        recommended_action: card.action_label,
+        card_action: card.action, card_action_label: card.action_label,
+        ...(card.facts ? { facts: card.facts } : {}) });
+  }
+  if (resolveNow.length) {
+    try {
+      await db.batch(resolveNow.map((r) => db.prepare(
+        `UPDATE exceptions SET resolved = 1, resolved_at = ?, resolved_by = 'SYSTEM',
+                resolution_note = ? WHERE id = ? AND resolved = 0`
+      ).bind(new Date().toISOString(), 'Resolved automatically: ' + r.why, r.id)));
+    } catch { /* A card that fails to close must never take the screen down with it. */ }
   }
 
   /* ---- money that needs a human ---- */
-  const { results: moneyRows = [] } = await db.prepare(
-    `SELECT s.id AS route_stop_id, s.standards_rev, s.operational_snapshot_json,
-            o.package, o.service, o.amount_due_cents AS order_amount_cents, o.customer_name,
-            s.finalized_amount_cents,
-            p.method, p.verified_amount_cents, p.custody_state
-       FROM route_stops s
-       JOIN routes r ON r.id = s.route_id
-       JOIN orders o ON o.id = s.order_id
-       LEFT JOIN payment_status p ON p.route_stop_id = s.id
-      WHERE r.route_date = ? AND s.status = 'COMPLETE'`
-  ).bind(date).all();
+  const moneyRows = await moneyRowsP;
 
-  for (const row of moneyRows) {
+  for (const { row, std } of moneyRows) {
     let snap = {};
     try { snap = row.operational_snapshot_json ? JSON.parse(row.operational_snapshot_json) : {}; } catch { snap = {}; }
-    const std = await getStandardsByRev(db, row.standards_rev);
     /* MIXED ORDERS PRICE FROM THEIR LINES (5.0H.13, Codex finding).
 
        This priced from `orders.package`, which for a mixed order is the literal
@@ -407,25 +614,10 @@ export const onRequestGet = handler(async (context) => {
        TODAY's alerts told the Operator what a customer owed by re-pricing the
        snapshot's lines. A door-side correction never reached it, so the alert
        chased the pre-correction figure. */
-    let due;
-    const snapItems = Array.isArray(snap.items) ? snap.items : null;
-    if (row.finalized_amount_cents !== null && row.finalized_amount_cents !== undefined) {
-      due = Number(row.finalized_amount_cents);
-    } else if (snapItems && snapItems.length) {
-      const norm = normalizeItems(snapItems);
-      due = priceItems(std, norm.items, { service: snap.service || row.service }).totalCents;
-      if (row.order_amount_cents != null && String(row.package || '') !== 'MIXED') {
-        /* A single-package order may still carry a human override. */
-        due = Number(row.order_amount_cents);
-      }
-    } else {
-      const priced = priceStop(std, {
-        pkg: row.package, service: row.service,
-        customPieces: snap.custom_pieces || null,
-        amountOverrideCents: row.order_amount_cents, atDoorDump: false
-      });
-      due = priced.amount_due_cents || 0;
-    }
+    /* CR1: the same rule the review and the money screen use. The copy that
+       lived here read `priceItems(...).totalCents`, a field that does not exist,
+       so a completed MIXED order showed a blank amount and a false mismatch. */
+    const due = expectedStopCents(row, snap, std).expected;
     const method = String(row.method || '').toUpperCase();
     const verified = row.verified_amount_cents;
 
@@ -451,15 +643,7 @@ export const onRequestGet = handler(async (context) => {
      So it counts, and it counts ONCE per load. Not one card per customer after
      it, not a reminder that re-appears every time the plan is recomputed. */
   {
-    const { results: bringing = [] } = await db.prepare(
-      `SELECT c.delivery_date, c.load_index, c.ready_by_minutes,
-              p.label AS place, d.display_name AS driver_name
-         FROM reload_point_choices c
-         JOIN load_points p ON p.id = c.load_point_id
-         LEFT JOIN drivers d ON d.id = c.driver_id
-        WHERE c.cleared_at IS NULL AND c.delivery_date >= ?
-        ORDER BY c.delivery_date, c.load_index`
-    ).bind(date).all().catch(() => ({ results: [] }));
+    const { results: bringing = [] } = await bringingP;
 
     for (const b of bringing) {
       /* The time comes from the plan when there is one, and is simply absent
@@ -480,9 +664,7 @@ export const onRequestGet = handler(async (context) => {
      have done it is a reminder people stop reading. This one knows when it was
      last ticked and resets with the calendar day. It does not pretend to read
      anyone's messages. */
-  const checked = await db.prepare(
-    `SELECT value_json FROM operator_settings WHERE key = 'texts_checked'`
-  ).first().catch(() => null);
+  const checked = await checkedP;
   let lastChecked = null;
   try { lastChecked = checked && checked.value_json ? JSON.parse(checked.value_json) : null; } catch { lastChecked = null; }
   /* `at` is a stored INSTANT, so slicing its ISO string gives the UTC date.
@@ -504,7 +686,7 @@ export const onRequestGet = handler(async (context) => {
      read as "Running behind — 320 minutes". That number sends the owner to ask
      why somebody is slow. The true sentence is that two deliveries were made,
      neither was recorded, and nobody has billed for them. */
-  const openStops = await unfinishedStops(db, { date });
+  const openStops = await openStopsP;
   for (const u of openStops.filter(needsAPerson)) {
     const words = saysAbout(u);
     /* HOW LOUD, DECIDED BY WHAT IS ACTUALLY UNKNOWN (5.0H.61).
@@ -540,11 +722,17 @@ export const onRequestGet = handler(async (context) => {
      HSF has no evidence for at all: one Bray-owned line per date, never one card
      per order, and never a guess about what happened. */
   try {
-    await convergeCompletedDeliveries(db, { actor: 'SYSTEM:today' });
+    /* The contradictions are read alongside the convergence (OCP1) and read again only if
+       convergence closed a stop or an order — the only writes here they can see. The ledger
+       line it may book lives in a table they never read. */
+    const findingsFirst = quiet(findContradictions(db, { today: businessToday() }));
+    const converged = await convergeCompletedDeliveries(db, { actor: 'SYSTEM:today' });
     /* A completed delivery also converges to exactly one charge (5.0H.82).
        Invisible here: Lyle is never shown ledger work. */
     await convergeLedger(db, { actor: 'SYSTEM:today' });
-    const questions = historicalQuestions(await findContradictions(db, { today: businessToday() }));
+    const findings = (converged && converged.changed && converged.changed.length)
+      ? await findContradictions(db, { today: businessToday() }) : await findingsFirst;
+    const questions = historicalQuestions(findings);
     for (const q of questions) {
       add('WARN', 'HISTORICAL_CLOSEOUT_NEEDED',
         q.date + ': ' + q.count + (q.count === 1 ? ' delivery has' : ' deliveries have') + ' no closeout in HSF',
@@ -555,15 +743,76 @@ export const onRequestGet = handler(async (context) => {
     }
   } catch (e) { /* reconciliation never blocks the screen */ }
 
+  /* ---- PHASE 4: what depends on the converged truth, started together ---- */
+  const dow = new Date(Date.parse(date + 'T12:00:00Z')).getUTCDay();
+  const satDate = dow === 6
+    ? date
+    : new Date(Date.parse(date + 'T12:00:00Z') + (6 - dow) * 86400000).toISOString().slice(0, 10);
+  const phonesP = [date, tomorrow].map((day) => phonesNotReady(db, { date: day }).catch(() => []));
+  const backOfficeP = quiet(backOfficeNeeds(db));
+  const moneyP = quiet(db.prepare(
+    `SELECT COUNT(*) AS completed FROM route_stops s
+       JOIN routes r ON r.id = s.route_id
+      WHERE r.route_date = ? AND s.status = 'COMPLETE'`
+  ).bind(date).first());
+  const satOrdersP = quiet(db.prepare(
+    `SELECT COUNT(*) AS n,
+            COALESCE(SUM(COALESCE(amount_override_cents, amount_due_cents)), 0) AS cents,
+            SUM(CASE WHEN COALESCE(amount_override_cents, amount_due_cents, 0) > 0
+                     THEN 1 ELSE 0 END) AS sales,
+            SUM(CASE WHEN service_recovery_id IS NOT NULL THEN 1 ELSE 0 END) AS make_goods
+       FROM orders
+      WHERE COALESCE(planned_date, requested_date) = ?
+        AND archived_at IS NULL AND pre_cutover = 0
+        AND order_status NOT IN ('CANCELED', 'VOID')`
+  ).bind(satDate).first());
+  const satAvailP = quiet(db.prepare(
+    `SELECT COUNT(*) AS n FROM driver_availability
+      WHERE delivery_date = ? AND response = 'YES'`
+  ).bind(satDate).first());
+  const satRoutesP = quiet(db.prepare(
+    `SELECT COUNT(*) AS routes,
+            SUM(CASE WHEN r.status = 'APPROVED' THEN 1 ELSE 0 END) AS approved,
+            (SELECT COUNT(*) FROM route_stops s2 JOIN routes r2 ON r2.id = s2.route_id
+              WHERE r2.route_date = ? AND r2.status != 'CANCELED') AS stops,
+            (SELECT COUNT(*) FROM route_stops s3 JOIN routes r3 ON r3.id = s3.route_id
+              WHERE r3.route_date = ? AND r3.status != 'CANCELED' AND s3.status = 'COMPLETE') AS done
+       FROM routes r WHERE r.route_date = ? AND r.status != 'CANCELED'`
+  ).bind(satDate, satDate, satDate).first());
+  /* IS SATURDAY'S MONEY FINISHED? (MB1)
+     This was a raw `amount_due - verified_amount` sum, which knew about none of the decisions a
+     person had already made: not the amount frozen at approval, not a write-off, not cash
+     recorded received without re-typing the figure, and not the day review being confirmed. So
+     CLOSE OUT THE MONEY stayed on the screen whatever Lyle did — the "closeout keeps showing
+     after confirming" report. One shared derivation answers it now, for every money surface. */
+  const satMoneyP = quiet(dayMoneyOpen(db, satDate));
+  const receiptsP = quiet(deliveryStatesForDate(db, satDate));
+  /* CAN EACH DRIVER LEAVE THE BARN WITH NO SIGNAL (FR1). One row per driver on
+     an approved route for the Saturday on the card, asked the night before
+     while there is still signal to fix it. Unreadable is null, never "ready". */
+  const generationP = currentDriverGeneration(context.env, context.request.url).catch(() => null);
+  const phoneRowsP = quiet(generationP
+    .then((gen) => phoneReadinessForDay(db, { date: satDate, currentGeneration: gen })));
+  /* ONE DAY CARD (OS1-C): the focus day's stage, concern and one action, composed from the reads
+     this screen already made plus the day's own facts, all started now so they share batches.
+     `?focus=` pins the day. See _lib/day-cycle.mjs. */
+  const dayCardP = quiet(Promise.all([generationP, phoneRowsP.catch(() => null)]).then(([gen, rows]) => dayCard(db, {
+    today: bizToday, viewer: identity, obligations, messagesDue, unfinished: openStops, viewDate: date,
+    todayRoutes: date === bizToday ? routes : null,
+    phones: { date: satDate, rows: rows === undefined ? null : rows }, currentGeneration: gen,
+    /* Strictly after today (owner cycle defect 4): a closed Saturday gives way to the next one. */
+    nextDay: nextDeliveryDay(satDate, bizToday),
+    focus: /^\d{4}-\d{2}-\d{2}$/.test(String(url.searchParams.get('focus') || '')) ? url.searchParams.get('focus') : null
+  })));
+
   /* WHOSE PHONE WILL NOT WORK TOMORROW (5.0H.62).
 
      Asked about the NEXT day with an approved route, because the evening
      before is when this can still be fixed. At the barn on Saturday morning it
      is already too late — there is no signal there, which is the entire
      problem. Nothing appears when every scheduled phone is ready. */
-  for (const day of [date, tomorrow]) {
-    let phones = [];
-    try { phones = await phonesNotReady(db, { date: day }); } catch { phones = []; }
+  for (const [di, day] of [date, tomorrow].entries()) {
+    const phones = await phonesP[di];
     for (const p of phones) {
       /* NO EVIDENCE IS A WARNING, NOT AN EMERGENCY (5.0H.71). "This phone
          says it cannot run the route" is a harder fact than "this phone has
@@ -595,17 +844,214 @@ export const onRequestGet = handler(async (context) => {
      that they are ranked, counted and owned exactly like every other card
      rather than living on a screen of their own that nobody opens. */
   try {
-    for (const n of await backOfficeNeeds(db)) {
+    for (const n of await backOfficeP) {
       add(n.severity, n.type, n.title, n.detail || '', {
         recommended_action: n.recommended_action,
         driver_id: n.driver_id, work_date: n.work_date,
         record_ids: n.record_ids, owed_cents: n.owed_cents,
         amount_cents: n.amount_cents, people: n.people, items: n.items,
         service_recovery_id: n.service_recovery_id,
+        hours_driver_id: n.hours_driver_id || null,
         blocks_delivery: n.blocks_delivery === true
       });
     }
   } catch { /* the back office being unreadable must not take TODAY down */ }
+
+  /* ---- THE SATURDAY, AS ONE STAGE ----
+
+     Harlan's delivery day used to be a whole tab he had to remember to visit,
+     and a tab is a job. It is one card now, and the card's only real content is
+     which of five things is true right now:
+
+       WHOS_DRIVING   nobody has said they can drive
+       PLAN           drivers have, but nothing is assigned
+       REVIEW_SEND    a draft exists and has not been approved
+       WITH_DRIVERS   approved and on the phones
+       CLOSE_MONEY    every stop is done and money is still out
+       DONE           done and paid
+
+     Derived here rather than in the browser so the rule is one rule, and so a
+     test can assert it without a DOM. */
+
+  /* THREE PAID ORDERS AND ONE FREE ONE IS FOUR DELIVERIES (5.0H.74).
+   *
+   * The owner said there were four orders this Saturday and HSF reported three,
+   * because one of them is a make-good and a make-good is not a sale. Both were
+   * true and only one was useful: somebody loads, drives and stacks four times,
+   * and the driver is paid for four.
+   *
+   * So the count is deliveries — which it already was, the moment a make-good
+   * became an ordinary order — and the money is separated out beside it. The
+   * revenue figure was already right, because a complimentary order carries an
+   * override of zero and sums to nothing. What was missing was the sentence
+   * that tells a person why four deliveries are worth three orders' money. */
+  const satOrders = await satOrdersP;
+
+  const satAvail = await satAvailP;
+
+  const satRoutes = await satRoutesP;
+
+  /* What is still out on the day, and whether anything is left to do about it. Tips are never
+     in this figure; they were never HSF revenue. */
+  const satMoney = await satMoneyP;
+
+  const sOrders = Number((satOrders && satOrders.n) || 0);
+  const sCents = Number((satOrders && satOrders.cents) || 0);
+  const sAvail = Number((satAvail && satAvail.n) || 0);
+  const sRoutes = Number((satRoutes && satRoutes.routes) || 0);
+  const sApproved = Number((satRoutes && satRoutes.approved) || 0);
+  const sStops = Number((satRoutes && satRoutes.stops) || 0);
+  const sDone = Number((satRoutes && satRoutes.done) || 0);
+  const sMoney = satMoney || null;
+  /* Known open money, for the screens that print a figure. Deliveries whose collection
+     nobody recorded are counted, never priced. */
+  const sOwed = Number((sMoney && sMoney.known_open_cents) || 0);
+  const sMoneyOpen = !!(sMoney && sMoney.open);
+
+  /* THE SIX SHAPES A DAY CAN BE IN (5.0H.58, Phase 4).
+
+     `stage` is the older, finer answer and every screen that reads it keeps
+     working. `lifecycle` is the coarse one the TODAY screen lays itself out
+     from, and it exists because one of the six was missing: WITH_DRIVERS
+     covered both "sent, and nobody has left the barn" and "three drivers are
+     out there right now". Those are different days and need different screens.
+
+     RUNNING requires somebody to actually be working, which since Phase 3 is a
+     server fact and not a guess — see functions/_lib/work-state.mjs. */
+  /* THE PLAN IS NOT COMPUTED HERE (5.0H.78).
+
+     The first version of the preflight ran `planDay` inside this endpoint, so
+     every load of TODAY solved a routing problem. On a database with a real
+     day's orders that made the screen slow enough that the stage card had not
+     rendered when the browser suites looked for it — seven of them reported
+     NO_STAGE_CARD, and the same slowness would have reached Lyle's phone as a
+     screen that takes seconds to appear.
+
+     TODAY answers what is true. The preflight, which needs a route solved to
+     know how long the day is, is its own request and arrives a moment later.
+     A screen that paints immediately and fills in one card is better than a
+     screen that waits for the optimizer. */
+  let stage, stageAction, stageLabel;
+  if (sStops && sDone >= sStops && sRoutes && sApproved >= sRoutes) {
+    stage = sMoneyOpen ? 'CLOSE_MONEY' : 'DONE';
+    stageLabel = sMoneyOpen ? 'Everyone has been delivered' : 'Saturday is done';
+    stageAction = sMoneyOpen ? 'CLOSE OUT THE MONEY' : 'SEE SATURDAY';
+  } else if (sRoutes && sApproved >= sRoutes) {
+    stage = 'WITH_DRIVERS';
+    stageLabel = "Saturday is on the drivers' phones";
+    stageAction = 'SEE SATURDAY';
+  } else if (sStops) {
+    stage = 'REVIEW_SEND';
+    stageLabel = 'A plan is ready for you to look at';
+    stageAction = 'REVIEW & SEND SATURDAY';
+  } else if (!sOrders) {
+    /* NO DELIVERIES MEANS NO DECISION (5.0H.52, Part 8).
+     *
+     * This fell through to "Nobody has said they can drive yet — WHO'S
+     * DRIVING?" on a Saturday with zero orders, which reads as a problem and
+     * asks for an answer to a question nobody has. A screenshot caught it
+     * saying 0 orders, $0 booked, 0 drivers can go, and then demanding driver
+     * availability for a day with nothing to deliver.
+     *
+     * Asking teenagers to hold a Saturday for no work is worse than useless —
+     * it is the software creating work for two people at once. */
+    stage = 'NO_DELIVERIES';
+    stageLabel = 'Nothing booked for this Saturday';
+    stageAction = null;
+  } else if (sAvail) {
+    stage = 'PLAN';
+    /* THE STORED STAFFING ANSWER'S COUNTS, NOT A COUNT OF YES ROWS (OS1 review S6), so this line
+       can never contradict the day card beside it. */
+    stageLabel = planStageLabel(await storedStaffing(db, satDate).catch(() => null));
+    stageAction = 'PLAN SATURDAY';
+  } else {
+    stage = 'WHOS_DRIVING';
+    stageLabel = 'Nobody has said they can drive yet';
+    stageAction = "WHO'S DRIVING?";
+  }
+
+  /* HOW THE DAY IS ACTUALLY GOING (5.0H.44).
+     
+     Only once the routes are on the phones — before that there is no progress
+     to report, and after everything is delivered the numbers are history that
+     the MONEY screen already owns. This is a read: it computes a projection
+     from the frozen baseline and the events drivers have reported, and writes
+     nothing. No route version is created. See _lib/reprediction.mjs. */
+  let live = null;
+  if (stage === 'WITH_DRIVERS' || stage === 'CLOSE_MONEY') {
+    try {
+      live = await liveProgress(db, satDate);
+    } catch (e) {
+      /* A projection is a convenience, not a fact the day depends on. If it
+         cannot be computed the TODAY screen still has to load — showing no
+         projection is honest, and showing a broken screen is not. */
+      live = null;
+    }
+  }
+
+  /* ---- CUSTOMER PROMISES, AGAINST THE LIVE FORECAST (OCP1) ----
+
+     Only on the delivery day, only for real promises (time_commitment), and only from the live
+     forecast — never from what a customer was last told. The level carries its own memory
+     (operator_events), so a forecast wobbling across a line is one card and one buzz, not a
+     storm. A customer update is prepared once the forecast is clearly outside the promise; HSF
+     never sends it. See promise-risk.mjs. */
+  let promise = { risks: [], activated: [] };
+  /* The promises at risk are TODAY's, whatever day is on screen, and on any weekday HSF delivers:
+     the Saturday's live projection is reused when today is that Saturday; otherwise today is asked
+     directly — but only when it has an approved route to ask about. */
+  const todayRoutesKnown = date === bizToday;
+  const todayHasApproved = todayRoutesKnown && routes.some((r) => r.status === 'APPROVED');
+  try {
+    if (live && live.is_delivery_day) {
+      promise = await evaluatePromiseRisk(db, { date: satDate, live, actor: identity });
+    } else if (satDate !== bizToday && (todayHasApproved || !todayRoutesKnown)) {
+      promise = await evaluatePromiseRisk(db, { date: bizToday, actor: identity });
+    }
+  } catch { promise = { risks: [], activated: [] }; }
+  const RISK_SEVERITY = { ATTENTION: 'WARN', PUSH: 'HARD', URGENT: 'CRITICAL', MISS: 'CRITICAL' };
+  for (const r of promise.risks) {
+    /* A PROMISE STILL KEPT, WITH NOTHING TO DO, IS NOT A CARD (DP1). ATTENTION means minutes to
+       spare and no customer update to send; the card said "Nothing to send the customer", before
+       the route started and mid-run alike. It stays in WHAT CHANGED (the event is recorded above);
+       TODAY lists what needs a person. */
+    if (r.level === 'ATTENTION' && !(r.customer_update && r.customer_update.needed)) continue;
+    const first = String(r.customer_name || 'A customer').split(' ')[0];
+    const draft = r.customer_update || {};
+    add(RISK_SEVERITY[r.level] || 'WARN', 'PROMISE_AT_RISK',
+      first + ' \u2014 ' + r.words.toLowerCase() +
+        (r.minutes_over ? ' by ' + r.minutes_over + ' min' : ' (' + r.slack_minutes + ' min to spare)'),
+      'Promised ' + r.promise + '. Forecast to arrive ' + fmtClock(r.forecast_arrival_min) +
+        (r.waits_minutes ? ' (waits ' + r.waits_minutes + ' min for the window)' : '') +
+        ' and finish ' + fmtClock(r.forecast_finish_min) +
+        (r.driver_name ? ' with ' + String(r.driver_name).split(' ')[0] : '') + '.' +
+        /* WHAT CHANGED (CUSTOMER PROMISE 2): the arrival the approved plan froze, beside the
+           forecast, so Lyle can see how far the day has moved without opening anything. */
+        (Number.isFinite(Number(r.planned_arrival_min)) && r.planned_arrival_min !== null
+          ? ' The plan had them at ' + fmtClock(r.planned_arrival_min) + '.' : '') +
+        (r.projection_is_stale ? ' The last report from the driver is old, so this is a guess.' : ''),
+      { route_stop_id: r.route_stop_id, order_id: r.order_id, driver_id: r.driver_id,
+        promise_level: r.level, slack_minutes: r.slack_minutes, minutes_over: r.minutes_over,
+        promise_basis: r.promise_basis || null,
+        urgent: r.level === 'URGENT' || r.level === 'MISS',
+        customer_update: draft.needed ? { reason: draft.reason, text: draft.text || null,
+          why: draft.why || null, sends_itself: false } : null,
+        recommended_action: draft.text ? 'Text ' + first + ' \u2014 the update is written below. HSF does not send it.'
+          : (draft.needed ? draft.why
+            : (r.level === 'MISS' ? 'A few minutes over. Watching it; no customer update yet.'
+              : 'Nothing to send the customer. Worth a call to the driver if it keeps slipping.')) });
+  }
+  if (promise.activated && promise.activated.length && typeof context.waitUntil === 'function') {
+    context.waitUntil(dispatchPushes(rawDb, context.env, promise.activated).catch(() => null));
+  }
+
+  /* WHAT IS URGENT, said once, here: the few things that cannot wait for the list. */
+  for (const n of needs) {
+    if (n.type === 'DRIVER_DROPPED_OUT' ||
+        (n.type === 'OBLIGATION_SOURCE_STALLED' && n.entity_id === 'ORDER_SYNC' && n.severity === 'CRITICAL')) {
+      n.urgent = true;
+    }
+  }
 
   needs.sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9));
 
@@ -624,6 +1070,16 @@ export const onRequestGet = handler(async (context) => {
      the response, so a screen can say "and 3 for Bray" rather than pretending
      that work does not exist. MONEY is still one tap away for either of them.
      This decides whose TODAY it lands on, not who is allowed to look. */
+  /* ONE CUSTOMER, ONE CONCERN (CL1). Before ownership, because a customer's concerns can belong
+     to two different owners and the duplicate is invisible to each of them alone. Money is
+     deliberately excluded (NEVER_A_CUSTOMER_CONCERN): a customer who owes money and also needs a
+     text has two real problems, and folding one into the other loses a fact rather than a
+     duplicate. Urgent cards are never folded. */
+  const grouped = oneCardPerCustomer(needs);
+  needs.length = 0;
+  for (const n of grouped.kept) needs.push(n);
+  const hiddenByConcern = grouped.hidden.length;
+
   const owned = assignOwnership(needs);
   const forMe = owned.filter((n) => isMine(n, identity));
   const forOther = owned.filter((n) => !isMine(n, identity));
@@ -631,6 +1087,14 @@ export const onRequestGet = handler(async (context) => {
     : (identity === OWNERS.LYLE ? OWNERS.BRAY : null);
   needs.length = 0;
   for (const n of forMe) needs.push(n);
+
+  /* THE DAY CARD, AND WHAT FOLDS UNDER IT (OS1-C). Per viewer, after the owner split, so a card
+     folds only under the card of the person it belongs to. Folded cards stay in the list, tagged;
+     the screen shows them under the day card and the badge counts them once. */
+  let day = null;
+  try { day = await dayCardP; } catch { day = null; }
+  const folded = day && day.cycle ? foldDayCards(needs, { date: day.cycle.date, obligations, viewDate: date }) : [];
+  const isFolded = (n) => n.folded_under === 'DAY_CARD';
 
   /* A list of two hundred things is the same as no list. The worst items are
      returned in full and the rest are counted, so the screen stays a place you
@@ -688,7 +1152,12 @@ export const onRequestGet = handler(async (context) => {
     (APPROVAL_PRIORITY[b.type] === undefined ? 3 : APPROVAL_PRIORITY[b.type]));
   const standing = needs.filter((n) => n.severity === 'INFO' && !isApproval(n) && isStanding(n));
   const reminders = needs.filter((n) => n.severity === 'INFO' && !isApproval(n) && !isStanding(n));
-  const actionable = needs.filter((n) => n.severity !== 'INFO' && !isApproval(n));
+  /* A CUSTOMER'S PROMISE AT RISK IS NEVER CUT (OCP1). The gate's crowded database proved it: forty
+     older HARD cards filled the band and an ATTENTION promise fell off TODAY's answer. They are
+     bounded by the day's stops, so they get their own band, ahead of the capped one. */
+  const isPromise = (n) => n.type === 'PROMISE_AT_RISK';
+  const promises = needs.filter((n) => isPromise(n) && !isApproval(n));
+  const actionable = needs.filter((n) => n.severity !== 'INFO' && !isApproval(n) && !isPromise(n));
 
   /* 5.0H.2 — EVERY BAND IS CAPPED, INCLUDING THIS ONE.
 
@@ -756,7 +1225,16 @@ export const onRequestGet = handler(async (context) => {
   const NEVER_CUT = new Set([
     'DRIVER_PHONE_NOT_READY', 'DRIVER_PHONE_BROKEN',
     'EMPLOYEE_OWED', 'CASH_WITH_DRIVER',
-    'SERVICE_RECOVERY_DUE'
+    'SERVICE_RECOVERY_DUE',
+    /* A customer's promise at risk on the day itself is bounded by the day's stops and is the
+       one thing TODAY exists to show early (OCP1). */
+    'PROMISE_AT_RISK',
+    /* THE DAY-AFTER REVIEW IS NOT AN OPTIONAL CARD (CL1). The owner finished a Saturday, opened
+       this screen on Sunday morning looking for exactly this, and found nothing — which is why
+       the card exists at all. It was still subject to the forty-card cap, so a busy week could
+       push a Saturday's review off the screen and the money for that day with it. Bounded by the
+       thirty-day catch-up window, so this cannot grow without limit. */
+    'OBLIGATION_DAY_REVIEW'
   ]);
   const RESCUE_LIMIT = 8;
   const actionableShown = actionable.slice(0, LIMIT);
@@ -764,7 +1242,9 @@ export const onRequestGet = handler(async (context) => {
     .filter((n) => NEVER_CUT.has(n.type))
     .slice(0, RESCUE_LIMIT);
 
-  const shown = approvals.slice(0, APPROVAL_LIMIT)
+  const PROMISE_LIMIT = 25;
+  const shown = promises.slice(0, PROMISE_LIMIT)
+    .concat(approvals.slice(0, APPROVAL_LIMIT))
     .concat(actionableShown)
     .concat(rescuedPhones)
     .concat(standing)
@@ -829,13 +1309,15 @@ export const onRequestGet = handler(async (context) => {
     return daysAway >= -4 && daysAway <= 21;
   };
 
-  const decisions = approvals.concat(actionable).filter(isCurrentWork);
+  const decisions = promises.concat(approvals, actionable).filter(isCurrentWork);
   const moneyJobs = decisions.filter(isMoneyJob);
-  const actionCount = decisions.filter((n) => !isMoneyJob(n)).length +
-    (moneyJobs.length ? 1 : 0);
+  /* Everything folded under the day card is ONE decision: the card's own action (OS1-C). */
+  const dayJobs = decisions.filter((n) => isFolded(n) && !isMoneyJob(n));
+  const actionCount = decisions.filter((n) => !isMoneyJob(n) && !isFolded(n)).length +
+    (moneyJobs.length ? 1 : 0) + (dayJobs.length ? 1 : 0);
   /* Said out loud, because a number that is smaller than the list under it
      needs to explain itself rather than look like a bug. */
-  const backlogNotCounted = approvals.concat(actionable).length - decisions.length;
+  const backlogNotCounted = promises.concat(approvals, actionable).length - decisions.length;
 
   const hidden = actionable.length - Math.min(actionable.length, LIMIT) -
     rescuedPhones.length;
@@ -867,175 +1349,7 @@ export const onRequestGet = handler(async (context) => {
   }
   const anyoneWorking = dayRoutes.some((r) => r.working);
 
-  const money = await db.prepare(
-    `SELECT COUNT(*) AS completed FROM route_stops s
-       JOIN routes r ON r.id = s.route_id
-      WHERE r.route_date = ? AND s.status = 'COMPLETE'`
-  ).bind(date).first();
-
-  /* ---- THE SATURDAY, AS ONE STAGE ----
-
-     Harlan's delivery day used to be a whole tab he had to remember to visit,
-     and a tab is a job. It is one card now, and the card's only real content is
-     which of five things is true right now:
-
-       WHOS_DRIVING   nobody has said they can drive
-       PLAN           drivers have, but nothing is assigned
-       REVIEW_SEND    a draft exists and has not been approved
-       WITH_DRIVERS   approved and on the phones
-       CLOSE_MONEY    every stop is done and money is still out
-       DONE           done and paid
-
-     Derived here rather than in the browser so the rule is one rule, and so a
-     test can assert it without a DOM. */
-  const dow = new Date(Date.parse(date + 'T12:00:00Z')).getUTCDay();
-  const satDate = dow === 6
-    ? date
-    : new Date(Date.parse(date + 'T12:00:00Z') + (6 - dow) * 86400000).toISOString().slice(0, 10);
-
-  /* THREE PAID ORDERS AND ONE FREE ONE IS FOUR DELIVERIES (5.0H.74).
-   *
-   * The owner said there were four orders this Saturday and HSF reported three,
-   * because one of them is a make-good and a make-good is not a sale. Both were
-   * true and only one was useful: somebody loads, drives and stacks four times,
-   * and the driver is paid for four.
-   *
-   * So the count is deliveries — which it already was, the moment a make-good
-   * became an ordinary order — and the money is separated out beside it. The
-   * revenue figure was already right, because a complimentary order carries an
-   * override of zero and sums to nothing. What was missing was the sentence
-   * that tells a person why four deliveries are worth three orders' money. */
-  const satOrders = await db.prepare(
-    `SELECT COUNT(*) AS n,
-            COALESCE(SUM(COALESCE(amount_override_cents, amount_due_cents)), 0) AS cents,
-            SUM(CASE WHEN COALESCE(amount_override_cents, amount_due_cents, 0) > 0
-                     THEN 1 ELSE 0 END) AS sales,
-            SUM(CASE WHEN service_recovery_id IS NOT NULL THEN 1 ELSE 0 END) AS make_goods
-       FROM orders
-      WHERE COALESCE(planned_date, requested_date) = ?
-        AND archived_at IS NULL AND pre_cutover = 0
-        AND order_status NOT IN ('CANCELED', 'VOID')`
-  ).bind(satDate).first();
-
-  const satAvail = await db.prepare(
-    `SELECT COUNT(*) AS n FROM driver_availability
-      WHERE delivery_date = ? AND response = 'YES'`
-  ).bind(satDate).first();
-
-  const satRoutes = await db.prepare(
-    `SELECT COUNT(*) AS routes,
-            SUM(CASE WHEN r.status = 'APPROVED' THEN 1 ELSE 0 END) AS approved,
-            (SELECT COUNT(*) FROM route_stops s2 JOIN routes r2 ON r2.id = s2.route_id
-              WHERE r2.route_date = ? AND r2.status != 'CANCELED') AS stops,
-            (SELECT COUNT(*) FROM route_stops s3 JOIN routes r3 ON r3.id = s3.route_id
-              WHERE r3.route_date = ? AND r3.status != 'CANCELED' AND s3.status = 'COMPLETE') AS done
-       FROM routes r WHERE r.route_date = ? AND r.status != 'CANCELED'`
-  ).bind(satDate, satDate, satDate).first();
-
-  /* What is still out on the day. `payment_status` is keyed by route stop, not
-     by order, and a stop with no row has simply not been paid yet — so the
-     LEFT JOIN and the COALESCE are both load-bearing. Tips are not money owed
-     and are not in this sum; they never were HSF revenue. */
-  const satOwed = await db.prepare(
-    `SELECT COALESCE(SUM(
-              MAX(0, COALESCE(o.amount_override_cents, o.amount_due_cents, 0)
-                     - COALESCE(p.verified_amount_cents, 0))), 0) AS owed
-       FROM orders o
-       JOIN route_stops s ON s.order_id = o.id
-       JOIN routes r ON r.id = s.route_id
-       LEFT JOIN payment_status p ON p.route_stop_id = s.id
-      WHERE r.route_date = ? AND r.status != 'CANCELED' AND s.status = 'COMPLETE'
-        AND o.archived_at IS NULL AND o.pre_cutover = 0
-        AND o.order_status NOT IN ('CANCELED', 'VOID')`
-  ).bind(satDate).first();
-
-  const sOrders = Number((satOrders && satOrders.n) || 0);
-  const sCents = Number((satOrders && satOrders.cents) || 0);
-  const sAvail = Number((satAvail && satAvail.n) || 0);
-  const sRoutes = Number((satRoutes && satRoutes.routes) || 0);
-  const sApproved = Number((satRoutes && satRoutes.approved) || 0);
-  const sStops = Number((satRoutes && satRoutes.stops) || 0);
-  const sDone = Number((satRoutes && satRoutes.done) || 0);
-  const sOwed = Number((satOwed && satOwed.owed) || 0);
-
-  /* THE SIX SHAPES A DAY CAN BE IN (5.0H.58, Phase 4).
-
-     `stage` is the older, finer answer and every screen that reads it keeps
-     working. `lifecycle` is the coarse one the TODAY screen lays itself out
-     from, and it exists because one of the six was missing: WITH_DRIVERS
-     covered both "sent, and nobody has left the barn" and "three drivers are
-     out there right now". Those are different days and need different screens.
-
-     RUNNING requires somebody to actually be working, which since Phase 3 is a
-     server fact and not a guess — see functions/_lib/work-state.mjs. */
-  /* THE PLAN IS NOT COMPUTED HERE (5.0H.78).
-
-     The first version of the preflight ran `planDay` inside this endpoint, so
-     every load of TODAY solved a routing problem. On a database with a real
-     day's orders that made the screen slow enough that the stage card had not
-     rendered when the browser suites looked for it — seven of them reported
-     NO_STAGE_CARD, and the same slowness would have reached Lyle's phone as a
-     screen that takes seconds to appear.
-
-     TODAY answers what is true. The preflight, which needs a route solved to
-     know how long the day is, is its own request and arrives a moment later.
-     A screen that paints immediately and fills in one card is better than a
-     screen that waits for the optimizer. */
-  let stage, stageAction, stageLabel;
-  if (sStops && sDone >= sStops && sRoutes && sApproved >= sRoutes) {
-    stage = sOwed > 0 ? 'CLOSE_MONEY' : 'DONE';
-    stageLabel = sOwed > 0 ? 'Everyone has been delivered' : 'Saturday is done';
-    stageAction = sOwed > 0 ? 'CLOSE OUT THE MONEY' : 'SEE SATURDAY';
-  } else if (sRoutes && sApproved >= sRoutes) {
-    stage = 'WITH_DRIVERS';
-    stageLabel = "Saturday is on the drivers' phones";
-    stageAction = 'SEE SATURDAY';
-  } else if (sStops) {
-    stage = 'REVIEW_SEND';
-    stageLabel = 'A plan is ready for you to look at';
-    stageAction = 'REVIEW & SEND SATURDAY';
-  } else if (!sOrders) {
-    /* NO DELIVERIES MEANS NO DECISION (5.0H.52, Part 8).
-     *
-     * This fell through to "Nobody has said they can drive yet — WHO'S
-     * DRIVING?" on a Saturday with zero orders, which reads as a problem and
-     * asks for an answer to a question nobody has. A screenshot caught it
-     * saying 0 orders, $0 booked, 0 drivers can go, and then demanding driver
-     * availability for a day with nothing to deliver.
-     *
-     * Asking teenagers to hold a Saturday for no work is worse than useless —
-     * it is the software creating work for two people at once. */
-    stage = 'NO_DELIVERIES';
-    stageLabel = 'Nothing booked for this Saturday';
-    stageAction = null;
-  } else if (sAvail) {
-    stage = 'PLAN';
-    stageLabel = sAvail + ' driver' + (sAvail === 1 ? '' : 's') + ' can drive';
-    stageAction = 'PLAN SATURDAY';
-  } else {
-    stage = 'WHOS_DRIVING';
-    stageLabel = 'Nobody has said they can drive yet';
-    stageAction = "WHO'S DRIVING?";
-  }
-
-  /* HOW THE DAY IS ACTUALLY GOING (5.0H.44).
-     
-     Only once the routes are on the phones — before that there is no progress
-     to report, and after everything is delivered the numbers are history that
-     the MONEY screen already owns. This is a read: it computes a projection
-     from the frozen baseline and the events drivers have reported, and writes
-     nothing. No route version is created. See _lib/reprediction.mjs. */
-  let live = null;
-  if (stage === 'WITH_DRIVERS' || stage === 'CLOSE_MONEY') {
-    try {
-      live = await liveProgress(db, satDate);
-    } catch (e) {
-      /* A projection is a convenience, not a fact the day depends on. If it
-         cannot be computed the TODAY screen still has to load — showing no
-         projection is honest, and showing a broken screen is not. */
-      live = null;
-    }
-  }
+  const money = await moneyP;
 
   /* THE SIX LIFECYCLES, and the one distinction the old `stage` could not
      make. WITH_DRIVERS meant both "sent, and nobody has left the barn yet" and
@@ -1054,7 +1368,9 @@ export const onRequestGet = handler(async (context) => {
   /* ONE ROW PER DRIVER, built from three things that already existed and were
      never brought together on this screen: the route and its work state, the
      live projection, and the route-delivery receipt. */
-  const receipts = await deliveryStatesForDate(db, satDate);
+  const receipts = await receiptsP;
+  let phoneRows = null;
+  try { phoneRows = await phoneRowsP; } catch { phoneRows = null; }
   const liveByDriver = new Map();
   for (const d of ((live && live.drivers) || [])) liveByDriver.set(d.driver_id, d);
 
@@ -1115,6 +1431,11 @@ export const onRequestGet = handler(async (context) => {
     stops_done: sDone,
     owed_cents: sOwed,
     owed_display: '$' + (sOwed / 100).toFixed(2),
+    /* The same answer in words, and what kind of open money it is (MB1). */
+    money_open: sMoneyOpen,
+    money_says: sMoney ? openMoneyWords(sMoney) : null,
+    money_settled: !!(sMoney && sMoney.settled),
+    money_unknown_deliveries: Number((sMoney && sMoney.unknown_collection_deliveries) || 0),
     /* Null when the day has not started or is already finished. */
     live_progress: live,
     /* WHAT EACH DRIVER IS DOING, IN ONE ROW EACH (5.0H.58, Phase 4).
@@ -1127,8 +1448,17 @@ export const onRequestGet = handler(async (context) => {
        state, the next customer, lateness worth acting on, and the receipt
        when a driver has not picked up a change. */
     drivers: driverRows,
+    /* ONE ROW PER DRIVER ON AN APPROVED ROUTE WHO HAS NOT LEFT (FR1): READY,
+       NEEDS_PHONE, UPDATE_REQUIRED, ROUTE_STALE, OFFLINE_PACKET_INCOMPLETE or
+       UNKNOWN, the three short facts behind it, and one action. Decided in
+       _lib/phone-readiness.mjs, phoneStateForDriver. */
+    phone_readiness: phoneRows,
     /* The one sentence at the top of a healthy running day. */
-    on_track: driverRows.length > 0 && driverRows.every((d) => !d.late_minutes && !d.needs_a_call)
+    on_track: driverRows.length > 0 && driverRows.every((d) => !d.late_minutes && !d.needs_a_call),
+    /* ONE DAY CARD (OS1-C): the focus day's stage, concern and one action, for this viewer, and
+       one quiet line for the other live day. `folded` counts the cards now under it. */
+    cycle: day && day.cycle ? { ...day.cycle, folded: folded.length } : null,
+    cycle_also: day ? day.also : null
   };
 
   return ok({
@@ -1142,6 +1472,8 @@ export const onRequestGet = handler(async (context) => {
     obligation_count: obligationTotal,
     obligations_returned: obligations.length,
     needs_you: shown,
+    /* The few things that cannot wait for the list, counted once (OCP1). */
+    urgent_count: shown.filter((n) => n.urgent).length,
     /* WHOSE SCREEN THIS IS, said out loud. A reader who does not know which
        identity asked cannot tell a quiet morning from a filtered one. */
     viewer_identity: identity,
@@ -1149,6 +1481,9 @@ export const onRequestGet = handler(async (context) => {
       : (identity === OWNERS.LYLE ? 'OPERATIONS' : 'ALL'),
     other_owner: otherOwner,
     other_owner_count: forOther.length,
+    /* Said out loud rather than quietly dropped: how many lower-ranked customer cards are
+       standing behind a more important one about the same customer (CL1). */
+    customer_cards_behind: hiddenByConcern,
     other_owner_areas: [...new Set(forOther.map((n) => n.area))],
     needs_more: hidden,
     /* Per-band, so the screen can say which kind of thing is hidden rather than
@@ -1158,6 +1493,7 @@ export const onRequestGet = handler(async (context) => {
     needs_totals: {
       approvals: approvals.length,
       actionable: actionable.length,
+      promises: promises.length,
       standing: standing.length,
       reminders: reminders.length
     },
@@ -1176,6 +1512,16 @@ export const onRequestGet = handler(async (context) => {
       routes: dayRoutes.length,
       stops: dayRoutes.reduce((n, r) => n + r.stops, 0),
       completed: Number((money && money.completed) || 0)
+    },
+    /* WHAT THIS ANSWER COST (OCP1). Round trips are the cost that matters on D1; the number is
+       here so production can be measured, and a regression is visible on the screen's own
+       response rather than only in a profiler. */
+    perf: {
+      d1_round_trips: db.stats.trips,
+      d1_statements: db.stats.statements,
+      d1_batches: db.stats.batches,
+      d1_batch_fallbacks: db.stats.fallbacks,
+      server_ms: Date.now() - startedMs
     }
   });
 });

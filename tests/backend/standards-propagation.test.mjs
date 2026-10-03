@@ -72,14 +72,17 @@ await req('/api/operator/orders', {
     source_timestamp: new Date().toISOString()
   }
 });
-await req('/api/operator/availability', { body: { date: day, ask_all: true, requested_start: '08:00', estimated_end: '15:00' } });
+await req('/api/operator/availability', { body: { confirm_unusual_day: true, /* LC1.1: a fixture Saturday is years out on purpose. */  date: day, ask_all: true, requested_start: '08:00', estimated_end: '15:00' } });
 await req('/api/operator/availability', { body: { date: day, driver_id: driverId, response: 'YES' } });
 
 const plan = await req('/api/operator/plan?date=' + day);
 ok('a plan exists to approve', !!plan.data.plan, plan.data.reason);
 let routeId = null, frozenStop = null;
+/* WHAT HAPPENED, KEPT FOR THE FAILURE (rc-pins-1 round 1: the approval produced no route for this driver
+   and the reason was thrown away). */
+const why = { plan_drivers: ((plan.data.plan && plan.data.plan.assignments) || []).map((a) => a.driver_id === driverId ? 'THIS_DRIVER' : 'OTHER') };
 if (plan.data.plan) {
-  await req('/api/operator/plan', {
+  const approval = await req('/api/operator/plan', {
     body: {
       date: day, action: 'APPROVE_ALL',
         /* 5.0H.3: the whole-day commit now needs the plan it was built from
@@ -95,15 +98,18 @@ if (plan.data.plan) {
       objective: plan.data.plan.objective, engine: plan.data.plan.engine
     }
   });
+  why.approval = { status: approval.status, error: approval.data && approval.data.error ? JSON.stringify(approval.data.error).slice(0, 400) : null };
   const routes = await req('/api/operator/routes?date=' + day);
-  const mine = routes.data.routes.find((r) => r.driver_id === driverId);
+  const mine = ((routes.data && routes.data.routes) || []).find((r) => r.driver_id === driverId);
+  why.routes = ((routes.data && routes.data.routes) || []).map((r) => (r.driver_id === driverId ? 'THIS_DRIVER' : 'OTHER') + ':' + r.status);
   if (mine) {
     routeId = mine.id;
     const detail = await req('/api/operator/routes/' + routeId);
+    why.stops = ((detail.data && detail.data.stops) || []).length;
     frozenStop = detail.data.stops.find((s) => /Fake Frozen/.test(s.customer_name)) || detail.data.stops[0];
   }
 }
-ok('the stop was approved and snapshotted', !!frozenStop);
+ok('the stop was approved and snapshotted', !!frozenStop, why);
 const frozenRev = frozenStop && frozenStop.standards_rev;
 const frozenAmount = frozenStop && frozenStop.amount_due_display;
 eq('and it was priced at the baseline', frozenAmount, '109.00');
@@ -148,17 +154,19 @@ const newRow = listed.data.orders.find((o) => o.id === newOrder.data.order_id);
 eq('the orders list shows the new price', newRow && newRow.amount_due_display, '129.00');
 
 console.log('\n== and the frozen stop does NOT move ==');
-const detailAfter = await req('/api/operator/routes/' + routeId);
-const stillFrozen = detailAfter.data.stops.find((s) => s.id === frozenStop.id);
-eq('the approved stop keeps its revision', stillFrozen.standards_rev, frozenRev);
-eq('and keeps the amount it was approved at', stillFrozen.amount_due_display, '109.00');
-ok('which is now older than the active revision', stillFrozen.standards_rev < after.rev,
-  { stop: stillFrozen.standards_rev, active: after.rev });
+/* No frozen stop means the approval above already failed (and said why). The checks below still
+   report, as failures, instead of the suite crashing and hiding them. */
+const detailAfter = routeId ? await req('/api/operator/routes/' + routeId) : { data: null };
+const stillFrozen = frozenStop ? (((detailAfter.data && detailAfter.data.stops) || []).find((s) => s.id === frozenStop.id) || null) : null;
+eq('the approved stop keeps its revision', stillFrozen && stillFrozen.standards_rev, frozenRev);
+eq('and keeps the amount it was approved at', stillFrozen && stillFrozen.amount_due_display, '109.00');
+ok('which is now older than the active revision', !!stillFrozen && stillFrozen.standards_rev < after.rev,
+  { stop: stillFrozen && stillFrozen.standards_rev, active: after.rev });
 
 console.log('\n== the money board uses each stop’s own revision ==');
 const money = await req('/api/operator/money?date=' + day);
 const moneyRow = (money.data.needs_action_now.concat(money.data.reconciled, money.data.returning_with_driver))
-  .find((r) => r.route_stop_id === frozenStop.id);
+  .find((r) => !!frozenStop && r.route_stop_id === frozenStop.id);
 if (moneyRow) {
   eq('the frozen stop is still worth its own price', moneyRow.due_display, '109.00');
   eq('and reports the revision it was priced under', moneyRow.standards_rev, frozenRev);

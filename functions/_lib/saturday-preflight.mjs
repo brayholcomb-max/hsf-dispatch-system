@@ -24,6 +24,8 @@
  * driver who has to be home two hours before the route ends is a blocker.
  * Turning every imperfection into a blocker is how a go/no-go becomes noise.
  */
+import { effectiveWindow } from './effective-window.mjs';
+import { feeAmountWords } from './long-distance.mjs';
 
 /* How long after the modeled finish a driver is asked to be free. A route that
    ends at 5:22 is a route somebody should expect to be out until about half
@@ -67,10 +69,99 @@ const hhmm24 = (mins) => Number.isFinite(mins)
   ? String(Math.floor(mins / 60) % 24).padStart(2, '0') + ':' + String(Math.round(mins % 60)).padStart(2, '0')
   : null;
 
-export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers,
-                                plan, routes, approvedRoutes, availabilityRows,
-                                phoneExceptions, textsOwed } = {}) {
+/* THE CUSTOMER TEXTS, SAID ON THE DAY BEFORE WHATEVER STAGE THE PLAN IS AT (CUSTOMER PROMISE 2).
+
+   Friday owes Saturday's customers a general time. Before this, the card was silent about them
+   until the route was approved: on 2026-09-25 production showed "4 deliveries, 1 driver ready"
+   and nothing else, with four customers who would be owed a text that evening. HSF must not
+   promise a window before the plan exists, and it must not make Lyle remember the texts either.
+   So on the day before, every answer carries one line: waiting on the plan, ready, or sent. The
+   texts become ready the moment the plan is approved, because they are derived, never scheduled. */
+export function preflightFrom(args = {}) {
+  const out = preflightCore(args);
+  if (!args.isDayBefore || !out || !out.deliveries) return out;
+  const known = args.textsOwed !== null && args.textsOwed !== undefined &&
+    Number.isFinite(Number(args.textsOwed));
+  const ready = known ? Number(args.textsOwed) : 0;
+  const total = Number(out.deliveries || 0);
+  const approved = Number(args.approvedRoutes || 0), routesN = Number(args.routes || 0);
+  const sent = routesN > 0 && approved >= routesN;
+  let cm;
+  if (!sent) {
+    const waiting = Math.max(0, total - ready);
+    cm = { state: 'WAITING_ON_PLAN', waiting, ready,
+      says: waiting + ' customer ' + (waiting === 1 ? 'text is' : 'texts are') +
+        ' waiting on Saturday\u2019s plan. They are ready the moment it is sent.' };
+  } else if (ready > 0) {
+    cm = { state: 'READY', ready, waiting: 0,
+      says: ready + ' customer ' + (ready === 1 ? 'text is' : 'texts are') + ' ready to send.' };
+  } else if (known) {
+    cm = { state: 'SENT', ready: 0, waiting: 0, says: 'Every customer has their day-before text.' };
+  } else {
+    cm = { state: 'UNKNOWN', says: 'Check TODAY for the customer texts.' };
+  }
+  /* READY, BUT SOME NEED A DECISION FIRST: said on the texts step itself, so the count Lyle acts
+     on is the count he can actually send. */
+  const decide = Number(args.textsNeedDecision || 0);
+  if (decide > 0) cm = { ...cm, needs_decision: decide };
+  const res = { ...out, customer_messages: cm };
+  if (decide > 0 && Array.isArray(out.things)) {
+    res.things = out.things.map((t) => t.code !== 'CUSTOMER_TEXTS' ? t : { ...t,
+      says: t.says + ' ' + decide + (decide === 1 ? ' needs' : ' need') +
+        ' a decision first: HSF could not give ' + (decide === 1 ? 'that customer' : 'those customers') +
+        ' an honest time.' });
+    if (res.things[0] && res.things[0].code === 'CUSTOMER_TEXTS' && out.detail === out.things[0].says) {
+      res.detail = res.things[0].says;
+    }
+  }
+  /* Said in the detail too while the plan is not sent, so the one sentence Lyle reads carries it. */
+  if (cm.state === 'WAITING_ON_PLAN' && cm.waiting) {
+    res.detail = (out.detail ? out.detail + ' ' : '') + cm.says;
+  }
+  return res;
+}
+
+/* ONE STAFFING ANSWER (ST1). The preflight never works out "who can take it" for itself: that is the
+   stored answer of staffingDecision(), the same one TODAY's staffing card and Bray's outreach card read.
+   What the preflight does is check its own plan against it, and say so when they disagree. Pure. */
+export function staffingCheck(staffing, plan, date) {
+  const sd = staffing && staffing.decision ? staffing.decision : null;
+  if (!sd) return { decision: null, fresh: false, updating: !!staffing, diverged: false, ask_action: null };
+  const fresh = !!staffing.fresh;
+  const planLeft = ((plan && plan.unassigned) || []).map((u) => u.order_id).filter(Boolean).sort();
+  const truthLeft = Array.isArray(sd.uncovered) ? sd.uncovered.slice().sort() : null;
+  /* Only comparable when no truck in the staffing answer is an estimate: the preflight plans real trucks. */
+  const comparable = fresh && sd.base && Number(sd.base.estimated_trucks || 0) === 0;
+  let diverged = false, why = null;
+  if (comparable) {
+    if (sd.state === 'REQUIRED' && truthLeft && JSON.stringify(truthLeft) !== JSON.stringify(planLeft)) {
+      diverged = true; why = 'DIFFERENT_DELIVERIES_LEFT';
+    } else if (sd.state !== 'REQUIRED' && planLeft.length) {
+      diverged = true; why = 'PLAN_LEFT_DELIVERIES_STAFFING_DID_NOT';
+    } else if (sd.state === 'REQUIRED' && !planLeft.length && truthLeft && truthLeft.length) {
+      diverged = true; why = 'STAFFING_LEFT_DELIVERIES_PLAN_DID_NOT';
+    }
+  }
+  const firstAsk = (sd.ask || [])[0] || null;
+  const firstName = firstAsk ? String(firstAsk.name || '').split(' ')[0] : null;
+  /* ONLY A SWAP KEEPS EVERY PROMISE (OS1 review S2): the action is Lyle's keep-or-release decision,
+     not "ask the swap-in", because asking him changes nothing until somebody decides who stays. */
+  const keepOrRelease = sd.mode === 'KEEP_OR_RELEASE';
+  return { decision: sd, fresh, updating: !fresh, diverged, why, keep_or_release: keepOrRelease,
+    ask_ids: (sd.ask || []).map((a) => a.driver_id),
+    ask_action: fresh && sd.state === 'REQUIRED' && keepOrRelease
+      ? { label: 'DECIDE', act: 'outreach-open', date }
+      : (fresh && sd.state === 'REQUIRED' && firstAsk
+        ? { label: 'ASK ' + String(firstName || 'A DRIVER').toUpperCase(), act: 'outreach-open', id: firstAsk.driver_id, date }
+        : null) };
+}
+
+function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
+                         plan, routes, approvedRoutes, availabilityRows,
+                         phoneExceptions, textsOwed, staffing = null,
+                         unpriced = [], windowConflicts = [], distance = null } = {}) {
   const blockers = [], warnings = [];
+  const st = staffingCheck(staffing, plan, date);
   const assignments = (plan && plan.assignments) || [];
   const a = assignments[0] || null;
   const paidMinutes = assignments.reduce((n, x) => n + Number(x.paid_minutes || 0), 0);
@@ -84,18 +175,72 @@ export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers
     sales: Number(sales || 0),
     make_goods: Number(makeGoods || 0),
     drivers_available: Number(availableDrivers || 0),
+    /* Deliveries nobody has sized or priced yet. Counted apart from "paid" so a $0 that is
+       really "not priced" never reads as free (Saturday hotfix). */
+    not_priced: (unpriced || []).length,
+    /* THE DRIVE (OS1): orders whose long-distance fee is not settled, and orders nobody could
+       measure. Null when it could not be read, never "none". */
+    distance: distance ? { to_price: (distance.to_price || []).length,
+      not_measured: (distance.not_measured || []).length } : null,
     paid_minutes: paidMinutes || null,
     starts_at: a ? a.starts_at_barn : null,
     finishes_at: a ? a.finishes : null,
     loads: a ? Number(a.loads || 0) : null,
-    reloads: a ? Number(a.reloads || 0) : null
+    reloads: a ? Number(a.reloads || 0) : null,
+    /* The staffing line is the stored answer's, never a count of YES rows (ST1). */
+    staffing: st.decision ? { state: st.decision.state, required_more: st.decision.required_more,
+      mode: st.decision.mode || null, headline: (st.decision.words || {}).headline || null,
+      detail: (st.decision.words || {}).detail || null, ask: st.ask_ids,
+      fresh: st.fresh, updating: st.updating, diverged: st.diverged } : null
   };
+  /* AN ODD HOUR, KEPT AS ENTERED AND ASKED ABOUT (ST1; memory rule: never assume entered hours are
+     mistakes). The staffing answer names it; the preflight says it to Bray, never "fixes" it. */
+  for (const f of ((st.decision && st.decision.hours_flags) || [])) {
+    warnings.push({ code: 'DRIVER_HOURS_TO_CHECK', driver_id: f.driver_id, flag: f.flag, says: f.says, owner: 'BRAY' });
+  }
+  if (st.diverged) {
+    warnings.push({ code: 'STAFFING_TRUTH_DIVERGED', why: st.why,
+      says: 'The staffing answer and this plan disagree about who can be covered. Staffing is being worked out again.' });
+  }
 
   /* One delivery is not "1 deliveries". */
   const deliveries = (n) => n + (n === 1 ? ' delivery' : ' deliveries');
   const answer = (state, headline, detail, action) =>
     ({ ...shape, state, headline, detail, primary_action: action || null,
        blockers, warnings });
+
+  /* ---- THE DRIVE, SAID DAYS EARLY (OS1, plan E R8) ------------------------------------------
+     An unsettled long-distance fee used to appear first as a refusal at Review & Send on Friday.
+     It is a blocker from the moment the order is on this day, whatever else the day still needs,
+     with the one decision named. "Not measured" is a concern and never a blocker: the map being
+     off must not stop a Saturday. */
+  const toPrice = (distance && distance.to_price) || [];
+  if (toPrice.length) {
+    const f = toPrice[0];
+    const who = f.customer_name || 'A customer';
+    const says = toPrice.length === 1
+      ? (f.state === 'NEEDS_REVIEW'
+          ? who + '\u2019s address could not be routed, so the drive cannot be treated as local.'
+          : who + ' is ' + (f.road_minutes ? f.road_minutes + ' minutes' : 'a long way') +
+            ' from the barn and the drive is not priced yet.' +
+            (f.proposed_fee_cents ? ' LONG-DISTANCE FEE: ' + feeAmountWords(f.proposed_fee_cents) +
+              ' (suggested, not agreed yet).' : ''))
+      : toPrice.length + ' deliveries are outside the normal area and the drive is not priced yet.';
+    blockers.push({ code: 'LONG_DISTANCE_PRICE_REQUIRED', count: toPrice.length,
+      order_ids: toPrice.map((x) => x.order_id), says,
+      do_this: 'Send the fee, change it, or waive it with a reason.' });
+  }
+  const notMeasured = (distance && distance.not_measured) || [];
+  if (notMeasured.length) {
+    warnings.push({ code: 'DISTANCE_NOT_MEASURED', count: notMeasured.length,
+      order_ids: notMeasured.map((x) => x.order_id),
+      says: (notMeasured.length === 1
+        ? (notMeasured[0].customer_name || 'One address') + ' is not measured for distance yet'
+        : notMeasured.length + ' addresses are not measured for distance yet') +
+        (notMeasured.every((x) => x.state === 'UNCHECKED') ? ': the map is not answering' : '') +
+        '. Nothing is blocked; do not assume ' + (notMeasured.length === 1 ? 'it is' : 'they are') +
+        ' close to the barn.' });
+  }
 
   /* ---- nothing to do ---- */
   if (!shape.deliveries) {
@@ -127,6 +272,26 @@ export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers
       says: unassigned + (unassigned === 1 ? ' delivery has' : ' deliveries have') +
             ' nobody to take ' + (unassigned === 1 ? 'it' : 'them') + '.' });
   }
+  /* SATURDAY HOTFIX (2026-09-16). Two facts the plan cannot see for itself. Each is a
+     blocker, because either one sends a driver out with something wrong: a stop with nothing
+     to collect from a paying customer, or a customer met outside the time they asked for. */
+  const np = (unpriced || []).length;
+  if (np) {
+    blockers.push({ code: 'ORDER_NOT_PRICED', count: np, order_ids: unpriced.map((u) => u.order_id),
+      says: np === 1 ? unpriced[0].says
+        : np + ' deliveries have no price or size yet, so the driver would not know what to load or collect.' +
+          /* PLANNING QUANTITY NEEDED, said even when there are several (sat-casey). */
+          (unpriced.some((u) => u.reason === 'CUSTOM_NEEDS_PIECES')
+            ? ' PLANNING QUANTITY NEEDED: a fill-my-space order needs an estimated piece count.' : ''),
+      do_this: unpriced[0].do_this });
+  }
+  const wc = (windowConflicts || []).length;
+  if (wc) {
+    blockers.push({ code: 'CUSTOMER_TIME_NOT_KEPT', count: wc, order_ids: windowConflicts.map((w) => w.order_id),
+      says: wc === 1 ? windowConflicts[0].says
+        : wc + ' customers would be reached outside the time they asked for.',
+      do_this: windowConflicts[0].do_this });
+  }
   if (violations) {
     blockers.push({ code: 'WINDOW_VIOLATION',
       says: violations + ' customer ' + (violations === 1 ? 'promise' : 'promises') +
@@ -143,7 +308,10 @@ export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers
   for (const asn of assignments) {
     const av = byDriver.get(asn.driver_id);
     const end = av ? parseClock(av.estimated_end) : null;
-    const hardEnd = av && (av.end_is_hard === 1 || av.end_is_hard === true) ? end : null;
+    /* ST1: the limit the planner keeps, from the one reader of a driver's hours (a hard tick, an
+       accepted offer or an end a person entered — the last two with the grace). */
+    const win = av ? effectiveWindow(av) : null;
+    const hardEnd = win && win.end_is_hard ? win.end_min : null;
     const finish = finishMinutes(asn);
     /* AN ANSWER THAT COVERS THE ROUTE IS AN ANSWER (5.0H.79G). "He can work the
        whole day" is recorded as his expected end at the route's finish plus the
@@ -183,12 +351,38 @@ export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers
        nothing to change. The thing that would actually fix it is a phone call,
        and HSF can now work out whose. */
     if (blockers[0].code === 'UNASSIGNED') {
+      /* ONE STAFFING ANSWER (ST1): when the stored answer says a driver is needed, the action is to ask
+         the person it names — the same person Bray's outreach card names. */
+      if (st.ask_action) {
+        const n = Number(st.decision.required_more) || 0;
+        /* KEEP_OR_RELEASE is decide()'s mode for "only a swap keeps every promise" (OS1 review S2).
+           Matching only REPLACE said "one more driver" for it. */
+        return answer('NEEDS_A_DRIVER',
+          st.keep_or_release ? 'Saturday needs a decision: keep a confirmed driver, or ask a different one instead.'
+            : 'Saturday needs ' + (st.decision.mode === 'REPLACE' ? 'a different driver.'
+              : (n > 1 ? n + ' more drivers.' : 'one more driver.')),
+          blockers[0].says + ' ' + ((st.decision.words || {}).detail || ''),
+          st.ask_action);
+      }
       return answer('BLOCKED', 'Saturday cannot be sent yet.',
-        blockers[0].says + ' Nobody who said yes has room for it.',
+        blockers[0].says + ' Nobody who said yes has room for it.' +
+          (st.updating && st.decision ? ' Staffing is updating.' : ''),
         { label: 'SEE WHO COULD TAKE IT', act: 'go-contingency' });
     }
+    const first = blockers[0];
+    const also = blockers.length > 1 ? ' (' + (blockers.length - 1) + ' more to sort out.)' : '';
+    if (first.code === 'LONG_DISTANCE_PRICE_REQUIRED') {
+      return answer('BLOCKED', 'Saturday cannot be sent yet.',
+        first.says + ' ' + first.do_this + also,
+        { label: 'PRICE THE DRIVE', act: 'distance-open', id: first.order_ids[0], date });
+    }
+    if (first.code === 'ORDER_NOT_PRICED' || first.code === 'CUSTOMER_TIME_NOT_KEPT') {
+      return answer('BLOCKED', 'Saturday cannot be sent yet.',
+        first.says + ' ' + first.do_this + also,
+        { label: 'OPEN THE ORDER', act: 'order-edit', id: first.order_ids[0], date });
+    }
     return answer('BLOCKED', 'Saturday cannot be sent yet.',
-      blockers[0].says, { label: 'OPEN SATURDAY', act: 'go-routes' });
+      first.says + also, { label: 'OPEN SATURDAY', act: 'go-routes' });
   }
 
   /* ---- warnings, which never stop a Saturday ---- */
@@ -213,6 +407,7 @@ export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers
   const owed = textsKnown ? Number(textsOwed) : 0;
   const dayLine = deliveries(shape.deliveries) + ' · ' + shape.sales + ' paid' +
     (shape.make_goods ? ' and ' + shape.make_goods + ' make-good' : '') +
+    (shape.not_priced ? ' · ' + shape.not_priced + ' not priced yet' : '') +
     ' · ' + shape.starts_at + ' to ' + shape.finishes_at + '.';
 
   /* SATURDAY NEEDS N THINGS, OR SATURDAY IS READY TONIGHT (5.0H.79G).
@@ -240,8 +435,10 @@ export function preflightFrom({ date, orders, sales, makeGoods, availableDrivers
     for (const b of blockers) {
       things.push({ code: b.code, says: b.says, blocker: true,
         action: b.code === 'UNASSIGNED'
-          ? { label: 'SEE WHO COULD TAKE IT', act: 'go-contingency' }
-          : { label: 'OPEN SATURDAY', act: 'go-routes', date } });
+          ? (st.ask_action || { label: 'SEE WHO COULD TAKE IT', act: 'go-contingency' })
+          : b.code === 'LONG_DISTANCE_PRICE_REQUIRED'
+            ? { label: 'PRICE THE DRIVE', act: 'distance-open', id: b.order_ids[0], date }
+            : { label: 'OPEN SATURDAY', act: 'go-routes', date } });
     }
   }
   if (!sent) {

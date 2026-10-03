@@ -19,10 +19,14 @@ import { handler, ok, badRequest, unauthorized, forbidden, readJson, requireDb,
   from '../../_lib/http.mjs';
 import { driverGuard, DRIVER_ACTOR } from '../../_lib/auth.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
-import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
+import { getStandardsByRev, priceStop, priceCountedCustom } from '../../_lib/standards.mjs';
+import { customerAmountFor } from '../../_lib/price-truth.mjs';
+import { deviationStatements } from '../../_lib/custom-count-review.mjs';
 import { deliveryRevenueStatement, existingDeliveryRevenueId }
   from '../../_lib/revenue.mjs';
 
+import { repairInBackground, deviationFromPlan, REPAIR_POLICY } from '../../_lib/route-repair-auto.mjs';
+import { driverPaymentCustodyStatements } from '../../_lib/cash-custody.mjs';
 /* Open a problem at most once per stop per type. A replayed event, or three
    payment corrections in a row, must not stack three identical alerts. */
 /* ONE OPEN EXCEPTION PER STOP AND TYPE, AS A STATEMENT (5.0H.20, Part 1B).
@@ -79,6 +83,7 @@ export const onRequestPost = handler(async (context) => {
 
   const results = [];
 
+  const materialDates = new Map();
   for (const ev of batch) {
     const eventId = String(ev.event_id || '').trim();
     const stopId = String(ev.route_stop_id || '').trim();
@@ -93,7 +98,8 @@ export const onRequestPost = handler(async (context) => {
               COALESCE(s.data_mode, 'PRODUCTION') AS data_mode,
               r.driver_id, r.route_date,
               s.finalized_amount_cents,
-              o.customer_name, o.package, o.service, o.amount_due_cents
+              o.customer_name, o.package, o.service, o.amount_due_cents,
+              o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id
          FROM route_stops s
          JOIN routes r ON r.id = s.route_id
          JOIN orders o ON o.id = s.order_id
@@ -117,6 +123,28 @@ export const onRequestPost = handler(async (context) => {
         message: (stop.customer_name || 'That customer') + ' cancelled. This stop ' +
           'is no longer on your route — do not deliver to them.' });
       continue;
+    }
+
+    /* A STOP A RE-PLAN REMOVED (P2R). The tombstone says whose it was and which
+       order; if that order was cancelled, the phone gets the precise terminal
+       answer it would have had before the re-plan. Otherwise it is told the stop
+       left its route — also terminal, also with a reason. */
+    if (!stop) {
+      const tomb = await db.prepare(
+        `SELECT t.driver_id, t.order_id, o.order_status, o.customer_name
+           FROM route_stop_tombstones t LEFT JOIN orders o ON o.id = t.order_id
+          WHERE t.stop_id = ?`).bind(stopId).first().catch(() => null);
+      if (tomb && tomb.driver_id === who.driverId) {
+        const cancelled = String(tomb.order_status || '').toUpperCase() === 'CANCELED';
+        results.push({ event_id: eventId, ok: false,
+          code: cancelled ? 'STOP_CANCELED' : 'STOP_REMOVED', retry: false,
+          message: cancelled
+            ? (tomb.customer_name || 'That customer') + ' cancelled. This stop is no longer on ' +
+              'your route — do not deliver to them.'
+            : 'This stop was moved off your route when the day was re-planned. Check your ' +
+              'updated route before going there.' });
+        continue;
+      }
     }
 
     if (!stop || stop.driver_id !== who.driverId) {
@@ -213,6 +241,11 @@ export const onRequestPost = handler(async (context) => {
         received
       ));
 
+      /* HSF CASH THE DRIVER NOW CARRIES (CR1): recorded in the custody ledger the
+         moment it is reported, in this same batch — not only at FINISH DAY. */
+      fx.push(...driverPaymentCustodyStatements(db, {
+        stopId, method, cents: (cents === null || isNaN(cents)) ? null : cents, newId, ts: received }));
+
       /* LOUD: money that may need chasing. Quiet: everything that is fine. */
       if (method === 'UNPAID') {
         fx.push(openProblemStatement(db, {
@@ -237,7 +270,8 @@ export const onRequestPost = handler(async (context) => {
            (Codex audit, 5.0H.21.) */
         const stopRow = await db.prepare(
           `SELECT s.standards_rev, s.finalized_amount_cents,
-                  o.package, o.service, o.amount_due_cents
+                  o.package, o.service, o.amount_due_cents,
+                  o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id
              FROM route_stops s JOIN orders o ON o.id = s.order_id WHERE s.id = ?`
         ).bind(stopId).first();
         if (stopRow) {
@@ -254,13 +288,10 @@ export const onRequestPost = handler(async (context) => {
 
              When the count is in this payload and the order is CUSTOM, the
              comparison uses what that count is worth. (Codex audit round 5.) */
+          /* ...WITH THE SERVICE RECORDED AT THE DOOR (LD-6): see priceCountedCustom. */
           const countedNow = String(stopRow.package || '').toUpperCase() === 'CUSTOM' &&
             p.custom_pieces !== undefined && p.custom_pieces !== null && p.custom_pieces !== ''
-              ? priceStop(std, {
-                  pkg: 'CUSTOM', service: stopRow.service,
-                  customPieces: Number(p.custom_pieces),
-                  amountOverrideCents: null, atDoorDump: !!p.at_door_dump
-                }).amount_due_cents
+              ? priceCountedCustom(std, stopRow.service, p).amount_due_cents
               : null;
 
           const due = countedNow !== null
@@ -273,10 +304,16 @@ export const onRequestPost = handler(async (context) => {
                   customPieces: p.custom_pieces || null,
                   amountOverrideCents: stopRow.amount_due_cents, atDoorDump: !!p.at_door_dump
                 }).amount_due_cents);
-          if (due && cents !== due) {
+          /* AN ACCEPTED LONG-DISTANCE FEE (CR1): a price worked out here (a count in
+             this payload, or a legacy stop) is the wood; the customer also owes an
+             accepted fee. A finalized amount already includes it. */
+          const owed = (countedNow !== null || stopRow.finalized_amount_cents === null ||
+                        stopRow.finalized_amount_cents === undefined)
+            ? customerAmountFor(stopRow, { product: due }).customer_amount_cents : due;
+          if (owed && cents !== owed) {
             fx.push(openProblemStatement(db, {
               stopId, orderId: stop.order_id, type: 'PAYMENT_MISMATCH', severity: 'WARN',
-              message: 'Collected ' + (cents / 100).toFixed(2) + ' vs due ' + (due / 100).toFixed(2)
+              message: 'Collected ' + (cents / 100).toFixed(2) + ' vs due ' + (owed / 100).toFixed(2)
             }));
           }
         }
@@ -284,20 +321,28 @@ export const onRequestPost = handler(async (context) => {
     }
 
     /* A driver's final custom piece count reprices everything from that stop's
-       stamped standards revision — total, dump discount, amount due. */
+       stamped standards revision — total, dump discount, amount due.
+
+       WITH THE SERVICE THE DRIVER RECORDED, NOT THE ONE THE ORDER WAS PLACED WITH
+       (LD-6, 2026-09-29). This priced the count with `o.service`, so a customer
+       who pre-selected DUMPED and had it stacked at the door was booked at the
+       discounted price while the phone collected the full one — and the payment
+       check above opened a PAYMENT_MISMATCH the phone had not caused. Who may
+       change the service at the door is unchanged (the driver, recorded, no
+       approval); the price now follows the recorded final service, through the
+       same pricing.js rule the phone uses. The order's pre-selected service is
+       left as it was placed: it is what decides whether a dump earns the
+       discount. */
     if ((type === 'DELIVERED' || type === 'COMPLETE' || type === 'CORRECTION') &&
         p.custom_pieces !== undefined && p.custom_pieces !== null && p.custom_pieces !== '') {
       const stopRow = await db.prepare(
-        `SELECT s.standards_rev, s.order_id, o.package, o.service, o.amount_due_cents
+        `SELECT s.standards_rev, s.order_id, o.package, o.service, o.amount_due_cents,
+                o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id
            FROM route_stops s JOIN orders o ON o.id = s.order_id WHERE s.id = ?`
       ).bind(stopId).first();
       if (stopRow && String(stopRow.package).toUpperCase() === 'CUSTOM') {
         const std = await getStandardsByRev(db, stopRow.standards_rev);
-        const priced = priceStop(std, {
-          pkg: 'CUSTOM', service: stopRow.service,
-          customPieces: Number(p.custom_pieces),
-          amountOverrideCents: null, atDoorDump: !!p.at_door_dump
-        });
+        const priced = priceCountedCustom(std, stopRow.service, p);
         fx.push(db.prepare(`UPDATE orders SET amount_due_cents = ?, updated_at = ? WHERE id = ?`)
           .bind(priced.amount_due_cents, received, stopRow.order_id));
         /* AND THE LEDGER MUST USE THE NEW PRICE (5.0H.20).
@@ -307,15 +352,24 @@ export const onRequestPost = handler(async (context) => {
            so the sale was recorded at the old value while the money collected
            was the new one — captured revenue quietly wrong on exactly the orders
            that are hardest to check. Carried across so both use one number. */
-        repricedCents = priced.amount_due_cents;
+        repricedCents = customerAmountFor(stopRow, { product: priced.amount_due_cents }).customer_amount_cents;
         /* And it becomes the one downstream figure, in the same batch. */
         fx.push(db.prepare(
           `UPDATE route_stops
               SET finalized_amount_cents = ?, finalized_basis = ?, finalized_at = ?,
                   updated_at = ?
             WHERE id = ?`
-        ).bind(priced.amount_due_cents, 'CORRECTION:driver-custom-count',
+        ).bind(repricedCents, 'CORRECTION:driver-custom-count',
           received, received, stopId));
+
+        /* FAR FROM THE ESTIMATE, A PERSON IS TOLD (LD-3 review flag). Policy-neutral: the
+           price above stands exactly as the count made it and nothing is blocked; Lyle gets a
+           WARN review item carrying the estimate, the count and this amount. Same batch, so the
+           flag exists if and only if the repricing does. See _lib/custom-count-review.mjs. */
+        let snapNow = {};
+        try { snapNow = stop.operational_snapshot_json ? JSON.parse(stop.operational_snapshot_json) : {}; } catch { snapNow = {}; }
+        fx.push(...deviationStatements(db, { stopId, orderId: stopRow.order_id, snap: snapNow,
+          countedPieces: Number(p.custom_pieces), proposedCents: repricedCents, newId, ts: received }));
       }
     }
 
@@ -394,7 +448,7 @@ export const onRequestPost = handler(async (context) => {
               customPieces: snap.custom_pieces || null,
               amountOverrideCents: stop.amount_due_cents, atDoorDump: false
             });
-            cents = priced.amount_due_cents || 0;
+            cents = customerAmountFor(stop, { product: priced.amount_due_cents || 0 }).customer_amount_cents || 0;
           }
 
           const pay = await db.prepare(
@@ -520,8 +574,30 @@ export const onRequestPost = handler(async (context) => {
     }
 
     results.push({ event_id: eventId, ok: true, status: 'RECORDED' });
+
+    /* IS THIS DRIVER MATERIALLY OFF THE SENT PLAN? (P2R) Judged from the real
+       arrival stamp against the approved schedule, with the threshold kept in
+       one place. A few minutes either way is ordinary drift, and re-planning for
+       it is churn. */
+    if (type === 'ARRIVED' && stop && stop.route_date && ev.client_created_at) {
+      const dev = await deviationFromPlan(db, stopId, ev.client_created_at).catch(() => null);
+      if (dev !== null && Math.abs(dev) >= REPAIR_POLICY.DEVIATION_MIN) {
+        materialDates.set(stop.route_date, stopId);
+      }
+    }
   }
 
+  /* ONE REPAIR PER DAY PER BATCH, not one per event. A phone coming back into
+     signal flushes a whole morning at once; re-planning for each timestamp would
+     plan the same day ten times in one second. The coalescing guard inside
+     `considerRepair` covers separate batches too. */
+  for (const [date, ref] of materialDates) {
+    await repairInBackground(context, date, 'DRIVER_DEVIATION', ref);
+  }
+
+  /* NO EVENT SYNC HERE (OCP1). This request may have just started a route repair, and a sync beside
+     that solve was proven (release gate, truck-full) to take the local runtime down. Driver
+     checkpoints — every few minutes on the road, never a repair — are the day's heartbeat. */
   return ok({
     accepted: results.filter((r) => r.ok).length,
     rejected: results.filter((r) => !r.ok).length,

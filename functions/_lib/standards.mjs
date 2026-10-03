@@ -195,8 +195,9 @@ export function priceStop(std, { pkg, service, customPieces, amountOverrideCents
     baseCents = toCents(p[key].price);
   }
 
-  /* Pre-selected dumping discounts; dumping decided at the door does not. */
-  const dumpedApplies = String(service || '').toUpperCase() === 'DUMPED' && !atDoorDump;
+  /* Pre-selected dumping discounts; dumping decided at the door does not.
+     The rule itself is pricing.js's, the one the Driver app calls (LD-6). */
+  const dumpedApplies = Pricing.dumpDiscountApplies(service, atDoorDump);
   const afterDump = (baseCents === null) ? null
     : (dumpedApplies ? dumpedCents(baseCents, std.dumpDiscount) : baseCents);
 
@@ -216,6 +217,33 @@ export function priceStop(std, { pkg, service, customPieces, amountOverrideCents
       ? Pricing.betterValue(Number(customPieces), p) || null
       : null
   };
+}
+
+/* THE SERVICE A COUNTED CUSTOM STOP IS PRICED WITH (LD-6, 2026-09-29).
+
+   The phone sends the service it recorded at the door (`service`) and whether a
+   dump was decided there (`at_door_dump`) with the final count. The price
+   follows that FINAL service; the discount follows pricing.js's rule, so it is
+   never granted to a dump the order did not pre-select, whatever a phone says.
+   A payload without a service (an older phone) is priced with the order's. */
+export function doorService(orderedService, payload) {
+  const said = String((payload && payload.service) || '').toUpperCase().trim();
+  const ordered = String(orderedService || '').toUpperCase();
+  const service = (said === 'STACKED' || said === 'DUMPED') ? said : ordered;
+  const atDoorDump = !!(payload && payload.at_door_dump) || Pricing.isDumpedAtDoor(ordered, service);
+  return { service, atDoorDump, changed_at_door: service !== ordered };
+}
+
+/* A driver's final custom count, priced — the one call both the payment check
+   and the repricing in driver/events.js make. */
+export function priceCountedCustom(std, orderedService, payload) {
+  const door = doorService(orderedService, payload);
+  const priced = priceStop(std, {
+    pkg: 'CUSTOM', service: door.service, customPieces: Number(payload && payload.custom_pieces),
+    amountOverrideCents: null, atDoorDump: door.atDoorDump
+  });
+  return { ...priced, final_service: door.service, at_door_dump: door.atDoorDump,
+    service_changed_at_door: door.changed_at_door };
 }
 
 function targetCount(key, p, std) {
@@ -267,10 +295,16 @@ export async function saveStandards(db, input, actor) {
 
   await db.prepare(`UPDATE standards_revisions SET active = 0`).run();
   await db.prepare(
+    /* THE WAGE IS CARRIED FORWARD, NOT RE-DEFAULTED (MB1). A new revision took the column's
+       DEFAULT of 1600, so changing a wood price silently reset the driver hourly rate to $16.00
+       — a pay cut nobody typed and nobody would see. A revision is about prices; it leaves
+       compensation exactly as it found it. */
     `INSERT INTO standards_revisions
        (id, rev, packages_json, dump_discount_bp, better_value_bp, senior_sections,
-        recheck_tolerance_bp, note, created_at, created_by, active)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+        recheck_tolerance_bp, note, created_at, created_by, active, driver_hourly_cents)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1,
+            COALESCE((SELECT driver_hourly_cents FROM standards_revisions
+                       ORDER BY rev DESC LIMIT 1), 1600)`
   ).bind(id, rev, JSON.stringify(packages), dumpBp, bvBp, sections, recheckBp,
     input.note || null, ts, (actor && actor.id) || 'operator').run();
 
@@ -288,13 +322,9 @@ export async function saveStandards(db, input, actor) {
 
 function toCents(dollars) { return Math.round(Number(dollars) * 100); }
 function dumpedCents(cents, discount) {
-  /* At the shipped 2.5% we delegate to pricing.js itself, so the backend and
-     the Driver app can never disagree by a cent. Only a non-default discount
-     takes the general path, using the same half-up rule. */
-  if (Math.abs(discount - 0.025) < 1e-9) return Pricing.dumpedTotalCents(cents);
-  /* Same shape as pricing.js: round the DISCOUNT and subtract it, never round
-     the discounted total. A non-default rate must not round the other way. */
-  return cents - Pricing.roundHalfUp(cents * discount);
+  /* pricing.js owns the arithmetic (LD-6): the shipped 2.5% is its exact integer
+     rule, and a non-default rate rounds the DISCOUNT half-up and subtracts it. */
+  return Pricing.discountedCents(cents, discount);
 }
 function money(cents) {
   if (cents === null || cents === undefined) return '';

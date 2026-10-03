@@ -60,7 +60,16 @@ const api = async (path, opts = {}) => {
   }
 }
 
-const chrome = await Chrome.launch(ART);
+/* NOT `const` (LC1.1). This suite drives eight viewports through four screens in one browser and
+   takes the best part of half an hour. On a machine under memory pressure that browser eventually
+   cannot answer a CDP evaluate inside its thirty-second budget, and the whole suite dies with
+   `Runtime.evaluate timed out` partway through the fourth viewport — forty-four assertions in,
+   twice running, in the LC1.1 gate. The gate reclaims memory before this suite and it was still
+   not enough, because the problem is not what is around the browser, it is how long this one
+   browser has been alive.
+   So it is replaced between viewports. Each block already navigates to /operator/ from scratch,
+   so the only added cost is a browser start, and nothing measured changes. */
+let chrome = await Chrome.launch(ART);
 if (!chrome) { console.log('SKIPPED: no Chrome found'); process.exit(0); }
 
 const stamp = Date.now();
@@ -106,22 +115,37 @@ try {
   ok('a production-shaped day exists to measure', measureDay.orders.every(Boolean) &&
     measureDay.drivers.every(Boolean), { orders: measureDay.orders.length });
 
-  /* A device this run owns, enrolled through the real form. */
-  await chrome.goto(API + '/operator/');
-  await chrome.eval(`(function(){ try { localStorage.clear(); } catch (e) {} return 1; })()`);
-  await chrome.goto(API + '/operator/');
-  await new Promise((r) => setTimeout(r, 1500));
-  const entry = await chrome.eval(`(function(){
-    var e = document.getElementById('enrollCard');
-    if (!e || e.hidden) return 'NO_ENROLL_CARD';
-    var t = document.getElementById('bootstrapToggle'); if (t) t.click();
-    document.getElementById('deviceLabel').value = 'Mobile Measure ${stamp}';
-    document.getElementById('newPin').value = '3131';
-    document.getElementById('secretInput').value = ${JSON.stringify(ADMIN)};
-    document.getElementById('enrollBtn').click();
-    return new Promise(function(r){ setTimeout(function(){
-      r(document.getElementById('tabs').hidden ? 'LOCKED' : 'UNLOCKED'); }, 3000); });
-  })()`);
+  /* A device this run owns, enrolled through the real form. Re-run after every browser swap: a
+     fresh profile has no enrolled device, so the viewport loop's PIN-only step would find an
+     enrolment card and measure a locked screen. */
+  async function enrolThisBrowser() {
+    await chrome.goto(API + '/operator/');
+    await chrome.eval(`(function(){ try { localStorage.clear(); } catch (e) {} return 1; })()`);
+    await chrome.goto(API + '/operator/');
+    await new Promise((r) => setTimeout(r, 1500));
+    return chrome.eval(`(function(){
+      var e = document.getElementById('enrollCard');
+      if (!e || e.hidden) return 'NO_ENROLL_CARD';
+      var t = document.getElementById('bootstrapToggle'); if (t) t.click();
+      document.getElementById('deviceLabel').value = 'Mobile Measure ${stamp} ' + Date.now();
+      document.getElementById('newPin').value = '3131';
+      document.getElementById('secretInput').value = ${JSON.stringify(ADMIN)};
+      document.getElementById('enrollBtn').click();
+      return new Promise(function(r){ setTimeout(function(){
+        r(document.getElementById('tabs').hidden ? 'LOCKED' : 'UNLOCKED'); }, 3000); });
+    })()`);
+  }
+
+  /* Close this browser and start a clean one, then get back to where we were. */
+  async function freshBrowser() {
+    try { chrome.close(); } catch { /* already gone */ }
+    chrome = await Chrome.launch(ART);
+    if (!chrome) throw new Error('could not start a replacement browser');
+    const again = await enrolThisBrowser();
+    if (again !== 'UNLOCKED') throw new Error('replacement browser did not unlock: ' + again);
+  }
+
+  const entry = await enrolThisBrowser();
   ok('the Operator app opens for measurement', entry === 'UNLOCKED', { entry });
 
   /* All four phone-first functions, every viewport. Screens are measured at
@@ -223,7 +247,10 @@ try {
   })()`;
 
   const measurements = [];
+  let viewportIndex = 0;
   for (const v of VIEWPORTS) {
+    /* One browser per viewport block. The first one is the browser we enrolled above. */
+    if (viewportIndex++ > 0) await freshBrowser();
     await chrome.send('Emulation.setDeviceMetricsOverride', {
       width: v.w, height: v.h, deviceScaleFactor: 3, mobile: true
     });

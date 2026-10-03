@@ -291,7 +291,7 @@ const tokenFor = {};
     g0.data.group_message);
   ok('and says the end time is an estimate', /estimate/i.test(g0.data.note_for_operator));
 
-  await req('/api/operator/availability', { method: 'POST', body: { date: day, ask_all: true, requested_start: '08:00', estimated_end: '15:00' } });
+  await req('/api/operator/availability', { method: 'POST', body: { confirm_unusual_day: true, /* LC1.1: a fixture Saturday is years out on purpose. */  date: day, ask_all: true, requested_start: '08:00', estimated_end: '15:00' } });
   const asked = await req('/api/operator/availability?date=' + day);
   ok('everyone is PENDING after the round opens', asked.data.pending >= 2, { pending: asked.data.pending });
 
@@ -751,7 +751,14 @@ console.log('\n== REVIEWS → DRIVER CREDIT ==');
     method: 'POST', body: { review_match_id: amb.data.results[0].match_id, route_stop_id: twinStop.id }
   });
   eq('resolving matches it', resolved.data.status, 'MATCHED');
-  ok('and only then is the credit created', !!resolved.data.bonus_id);
+  /* P5C: a review with no known date is ADVISORY — matching it never pays by
+     itself; a person confirms the bonus, and only then is the credit created. */
+  ok('and matching alone does not pay a review with no known date',
+     !resolved.data.bonus_id && resolved.data.bonus_advisory === true, resolved.data);
+  const paid = await req('/api/operator/reviews', {
+    method: 'POST', body: { review_match_id: amb.data.results[0].match_id, route_stop_id: twinStop.id, confirm_bonus: true }
+  });
+  ok('and only when a person confirms it is the credit created', !!paid.data.bonus_id, paid.data);
 }
 
 /* =========================================================================

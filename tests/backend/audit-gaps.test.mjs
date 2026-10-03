@@ -33,15 +33,15 @@ const DB_FILE = (() => {
   } catch { return null; }
 })();
 const sql = (q) => DB_FILE
-  ? execFileSync('sqlite3', [DB_FILE, q], { encoding: 'utf8' }).trim() : null;
+  ? execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q], { encoding: 'utf8' }).trim() : null;
 /* A write that is expected to succeed. Fixture setup, not an assertion. */
 const sqlRawGap = (q) => {
-  try { return execFileSync('sqlite3', [DB_FILE, q],
+  try { return execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
   catch (e) { return String((e && (e.stderr || e.message)) || 'refused'); }
 };
 const sqlRaw = (q) => {
-  try { return execFileSync('sqlite3', [DB_FILE, q],
+  try { return execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
   catch (e) { return String((e && (e.stderr || e.message)) || 'refused'); }
 };
@@ -52,6 +52,15 @@ function ok(label, cond, extra) {
   else { passes++; console.log('PASS ' + label); }
 }
 const eq = (label, a, b) => ok(label + '  got=' + JSON.stringify(a), a === b, { expected: b });
+
+/* P2R: A DRIVER PROPOSES, A PERSON DECIDES. A driver's correction no longer rewrites the
+   order by itself — it is a proposal, and the same transaction runs when the Operator
+   approves it. These cases are about what happens AFTER a correction takes effect, so each
+   one approves it exactly as the Operator would, and then checks the same guarantees. */
+const approveProposal = (res) => (res && res.data && res.data.proposal_id)
+  ? call('/api/operator/correction-proposals', { body: {
+      proposal_id: res.data.proposal_id, decision: 'APPROVE' } })
+  : Promise.resolve(null);
 
 const call = async (path, opts = {}) => {
   const res = await fetch(API + path, {
@@ -516,6 +525,7 @@ console.log('\n== re-approval keeps what the driver counted ==');
     write_key: 'gap_reapp_' + stamp,
     expected_revision: stop.order_revision } });
   eq('the driver corrects it at the door', corrected.status, 200);
+  eq('  and the Operator approves it', ((await approveProposal(corrected)) || {}).data?.status, 'APPROVED');
   eq('  and the authority holds the corrected amount', sql(
     `SELECT finalized_amount_cents FROM route_stops WHERE id='${stop.stop_id}'`),
     String(JUN * 2));
@@ -811,6 +821,7 @@ console.log('\n== correcting a completed delivery moves the ledger with it ==');
     write_key: 'gap_lc_' + stamp,
     expected_revision: rev } });
   eq('the late correction is accepted', corrected.status, 200);
+  eq('  and the Operator approves it', ((await approveProposal(corrected)) || {}).data?.status, 'APPROVED');
 
   eq('the authority moved', sql(
     `SELECT finalized_amount_cents FROM route_stops WHERE id='${stop.stop_id}'`),
@@ -853,8 +864,8 @@ console.log('\n== a replayed correction returns what the first one returned ==')
     reason: 'Two Juniors, not a Sophomore and a Junior',
     write_key: key, expected_revision: stop.order_revision } });
   eq('the first attempt is accepted', first.status, 200);
-  eq('  returning the corrected lines', (first.data.items || []).length, 1);
-  eq('  and the new total', first.data.amount_due_cents, JUN * 2);
+  eq('  as one proposal', first.data.proposed, true);
+  eq('  that would cost the new total', first.data.proposed_amount_cents, JUN * 2);
 
   /* The same write key again — the phone flushing a queue it never got an
      answer for. */
@@ -864,17 +875,16 @@ console.log('\n== a replayed correction returns what the first one returned ==')
     reason: 'Two Juniors, not a Sophomore and a Junior',
     write_key: key, expected_revision: stop.order_revision } });
   eq('the replay is accepted', replay.status, 200);
-  eq('  and says it changed nothing a second time', replay.data.already_applied, true);
+  eq('  and says it sent nothing a second time', replay.data.already_recorded, true);
+  eq('  naming the SAME proposal', replay.data.proposal_id, first.data.proposal_id);
+  eq('exactly one proposal exists', sql(
+    `SELECT COUNT(*) FROM order_correction_proposals WHERE route_stop_id='${stop.stop_id}'`), '1');
 
-  /* THE ASSERTIONS THIS CASE EXISTS FOR. */
-  ok('the replay returns the item lines', Array.isArray(replay.data.items) &&
-    replay.data.items.length === 1, replay.data.items);
-  eq('  the same lines the first attempt returned',
-    JSON.stringify(replay.data.items), JSON.stringify(first.data.items));
-  eq('  and the same amount', replay.data.amount_due_cents, JUN * 2);
-  ok('  with a dollar string the phone can display',
-    /^\$/.test(String(replay.data.amount_due_display || '')),
-    replay.data.amount_due_display);
+  /* Approved once — and approving again, the Operator's own retry, is one approval. */
+  const a1 = await approveProposal(first);
+  eq('the Operator approves it', a1.data.status, 'APPROVED');
+  const a2 = await approveProposal(first);
+  eq('  and a second approval changes nothing', a2.data.already_decided, true);
 
   /* And nothing was written twice. */
   eq('exactly one amendment exists', sql(

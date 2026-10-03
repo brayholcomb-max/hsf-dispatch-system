@@ -58,8 +58,8 @@ export function stopSeedFromSnapshot(remoteStop) {
     sharedRouteVersion: s.route_version || null,
 
     name: s.name || '',
-    /* Only ever the title the Operator actually recorded. Never guessed — the
-       texts fall back to a natural first-name greeting when it is blank. */
+    /* Only ever the title the Operator actually recorded. When it is blank the
+       texts use "Mr." + last name (owner rule 2026-09-25), never the first name. */
     title: s.title || '',
     phone: s.phone || '',
     address: s.address || '',
@@ -113,10 +113,22 @@ export function stopSeedFromSnapshot(remoteStop) {
     loadIndex: remoteStop.load_index == null ? 1 : Number(remoteStop.load_index),
     loadJe: remoteStop.load_je == null ? null : Number(remoteStop.load_je),
     customDesc: '',
+    /* FILL MY SPACE (0082). The target is the customer's rack/space, filled completely; the
+       CUSTOM line's piece count is a planning estimate for the truck and never the quantity.
+       Read live by the server, so an owner marking an approved order reaches the phone. */
+    fillMySpace: s.fill_mode === 'FILL_SPACE',
     /* Dollar string, never a float — matches the Driver app's amountDue field.
        Blank means "price it from the current standard", which is exactly what
        the app already does. */
     amountDue: remoteStop.amount_due_display || '',
+    /* THE REST OF THE SERVER'S PRICE RULE FOR A COUNTED CUSTOM STOP (LD-1).
+       `amountDue` above is the APPROVED ESTIMATE on a custom stop. Once the
+       driver sets the final count, the server charges the counted wood plus an
+       accepted long-distance fee (or $0 for a make-good), and the phone works
+       out that same figure offline from these two. A route from an older
+       server lacks them: no fee, not complimentary — which is what it had. */
+    surchargeCents: Number(remoteStop.surcharge_cents) > 0 ? Math.round(Number(remoteStop.surcharge_cents)) : 0,
+    complimentary: remoteStop.complimentary === true,
     /* WHETHER ANYTHING IS OWED HERE, and what kind of work this is (5.0H.79).
 
        Both are decisions the server froze at approve time. The phone carries
@@ -135,7 +147,17 @@ export function stopSeedFromSnapshot(remoteStop) {
     windowPart: unknownToBlank(s.time_window),
     timeCommit: s.time_commitment || '',
     notes: s.notes || '',
-    lastToldEta: ''                             // optional by design; the ETA text sets it
+    /* THE APPROVED PROMISE (P2R). Parsed by the server with the same parser the
+       planner uses; the phone compares its live ETA against this, never against
+       a remembered "last told" time. Null means no hard promise. */
+    promiseOpenMin: remoteStop.promise_open_min == null ? null : Number(remoteStop.promise_open_min),
+    promiseCloseMin: remoteStop.promise_close_min == null ? null : Number(remoteStop.promise_close_min),
+    promiseKind: remoteStop.promise_kind || null,
+    /* The work at the door, from the planner's own model. Never departure minus
+       arrival: that includes any wait for the window to open (P2R). */
+    serviceMinutes: Number(remoteStop.service_minutes) > 0 ? Number(remoteStop.service_minutes) : null,
+    /* A correction this driver proposed that nobody has decided yet (P2R). */
+    correctionPending: remoteStop.correction_pending || null
   };
 }
 
@@ -201,14 +223,19 @@ export function planRouteSync(local, remote) {
        band, in delivery order. Money and snapshot contents are deliberately not
        in here: the local and remote shapes differ, and a comparison across two
        shapes would report a change on every sync. */
+    /* FILL MY SPACE is carried too (0082): it is read live, so marking an order on an approved
+       day changes nothing else, and the phone must still rewrite that unstarted stop. Appended only
+       when set, so every other stop fingerprints exactly as before. */
     const localPrint = localStops
       .filter((ls) => ls.sharedOrderId)
       .map((ls) => [ls.sharedOrderId, ls.sharedStopId || '',
-        ls.loadIndex === undefined || ls.loadIndex === null ? 1 : ls.loadIndex].join('~'))
+        ls.loadIndex === undefined || ls.loadIndex === null ? 1 : ls.loadIndex].join('~') +
+        (ls.fillMySpace ? '~FMS' : ''))
       .join('|');
     const remotePrint = remoteStops
       .map((rs) => [rs.order_id, rs.stop_id || '',
-        rs.load_index === undefined || rs.load_index === null ? 1 : rs.load_index].join('~'))
+        rs.load_index === undefined || rs.load_index === null ? 1 : rs.load_index].join('~') +
+        (rs.snapshot && rs.snapshot.fill_mode === 'FILL_SPACE' ? '~FMS' : ''))
       .join('|');
     const sameStops = localPrint === remotePrint;
 
@@ -530,6 +557,10 @@ async function driverPost(path, payload, timeoutMs = 10000) {
     return { ok: false,
       error: (data && data.error && data.error.code) || 'REQUEST_FAILED',
       message: (data && data.error && data.error.message) || 'That did not save',
+      /* WHY IT WAS REFUSED, as the server said it (OS1 review B1). A departure refusal carries
+         `reason`, `missing` and `may_leave_anyway`; without them the phone could not tell "the
+         checklist has not reached the server yet" from a real refusal, and dropped the tap. */
+      details: (data && data.error && typeof data.error === 'object') ? data.error : null,
       reloadRequired: !!(data && (data.reload_required ||
         (data.error && data.error.reload_required))) };
   }
@@ -579,9 +610,37 @@ export function fetchReadiness(date) {
 export function recordReadinessItem(payload) {
   return driverPost('/api/driver/readiness', payload);
 }
-export function requestDeparture({ routeId, date, writeKey }) {
+export function requestDeparture({ routeId, date, writeKey, leavingAnyway = false, clientDepartedAt = null,
+  clientLoadStartedAt = null }) {
   return driverPost('/api/driver/readiness',
-    { action: 'DEPART', route_id: routeId, date, write_key: writeKey });
+    { action: 'DEPART', route_id: routeId, date, write_key: writeKey,
+      /* Only ever true when a driver has deliberately tapped through the override. The server
+         records the departure and keeps the outstanding list; see readiness.js. */
+      leaving_anyway: !!leavingAnyway,
+      /* The moment of the tap, which may be long before this request finds a bar (OS1). */
+      client_departed_at: clientDepartedAt || undefined,
+      /* PL-2: when this phone still holds an unsent LOAD_STARTED for load 1, its time. */
+      client_load_started_at: clientLoadStartedAt || undefined });
+}
+
+/* LC1: WHETHER HE CAN WORK, ANSWERED BY HIM.
+ *
+ * Deliberately NOT queued through the outbox the way a delivery event is. An outbox event is a
+ * record of something that already happened in a driveway, and replaying it later changes nothing
+ * about the fact. An availability answer is the opposite: it is an input to a plan that is being
+ * worked out now, and a yes that arrives on Saturday morning because the phone was in a dead spot
+ * on Thursday is worse than no answer at all — HSF would already have staffed around its absence.
+ *
+ * So this is online-only and says so. The screen tells him it did not go through and leaves his
+ * answer on the screen to send again, rather than promising to deliver it later. */
+export function fetchMyAvailability(date) {
+  return driverGet('/api/driver/availability' + (date ? '?date=' + encodeURIComponent(date) : ''));
+}
+export function sendMyAvailability({ date, answer, start, end, endIsHard, note }) {
+  return driverPost('/api/driver/availability', {
+    date, answer, start: start || null, end: end || null,
+    end_is_hard: !!endIsHard, note: note || null
+  }, 12000);
 }
 
 /* GATE 4: the truckload manifests, and the timing of each load.
@@ -594,9 +653,18 @@ export function fetchLoads(date) {
   return driverGet('/api/driver/load' + (date ? '?date=' + encodeURIComponent(date) : ''));
 }
 export function recordLoadEvent({ routeId, loadIndex, event, note, writeKey, je = null,
-  counted = null, countStartedAt = null, countCompletedAt = null }) {
+  counted = null, countStartedAt = null, countCompletedAt = null,
+  leftBehind = null, cause = null, clientAt = null }) {
   return driverPost('/api/driver/load', {
     route_id: routeId, load_index: loadIndex, event, note, write_key: writeKey,
+    /* When it happened on the phone (OS1, migration 0079); the server keeps it if plausible. */
+    client_created_at: clientAt || undefined,
+    /* TRUCK IS FULL (P2R): whose wood is still at the barn, and why. The first
+       version queued these on the phone and then dropped them here, so the server
+       received a truck-full report it could not measure and re-planned the day at
+       the truck's full size. Only an end-to-end test of the real screen found it. */
+    left_behind_stop_ids: Array.isArray(leftBehind) && leftBehind.length ? leftBehind : undefined,
+    cause: cause || undefined,
     /* LOAD_COUNTED only (5.0H.81F): the barn count and the phone's two times. */
     counted_pieces: counted === null || counted === undefined ? undefined : Number(counted),
     count_started_at: countStartedAt || undefined,

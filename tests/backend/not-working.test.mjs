@@ -63,10 +63,13 @@ console.log('\n== opening a screen no longer starts a shift ==');
   /* Practice keeps its own shift object and its own clock — practiceState.shift
      is never the real one, so it is excluded by name rather than by counting. */
   const writers = (app.match(/(?<!practiceState\.)shift\.startedAt = Date\.now\(\)/g) || []).length;
-  eq('exactly two deliberate local starts remain outside Practice', writers, 2);
+  /* DP1 (2026-09-30): the first GO of the day is the departure itself, so it is the third route
+     start. It is a statement that the truck is leaving, and it records the server departure. */
+  eq('exactly three deliberate local starts remain outside Practice', writers, 3);
   ok('  and each is behind a route-start action',
      /'mark-startroute-sent'[\s\S]{0,300}startedAt = Date\.now\(\)/.test(app) &&
-     /'start-route-now'[\s\S]{0,300}startedAt = Date\.now\(\)/.test(app), null);
+     /'start-route-now'[\s\S]{0,300}startedAt = Date\.now\(\)/.test(app) &&
+     /'load-left-barn'[\s\S]{0,900}startedAt = Date\.now\(\)[\s\S]{0,400}departNow\(/.test(app), null);
 }
 
 console.log('\n== the state machine says what the words mean ==');

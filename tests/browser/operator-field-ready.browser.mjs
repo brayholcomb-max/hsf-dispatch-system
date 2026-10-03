@@ -185,6 +185,28 @@ try {
   ok('  it never refreshes under an open sheet', blocked === false, blocked);
   await js(`(function(){var b=document.querySelector('#opSheet [data-sheet-cancel]'); if(b) b.click(); return 1;})()`);
 
+  /* A FINGER, TWO WAYS (RI1-DECISION, 2026-09-25). CDP's synthesized touch scroll moves the page
+     on macOS headless Chrome and does nothing on Linux headless Chrome: CI recorded {"down":0}
+     three times out of three on a page that was 2135 px tall, scrolled by script, and had ordinary
+     static content with touch-action:auto under the touch point (run 36080898184). So the gesture
+     is tried as CDP synthesizes it and, only if the page did not move, sent again as the raw touch
+     stream a finger produces — touchstart, twelve moves, touchend — on a touch-enabled page. The
+     assertions below still demand that the page moved; this only changes how the finger is made.
+     dy < 0 is the finger travelling up the glass, which scrolls the page down. */
+  const finger = async (x, y, dy, ms) => {
+    const before = await js('window.scrollY');
+    await chrome.send('Input.synthesizeScrollGesture', { x, y, yDistance: dy,
+      speed: Math.round(Math.abs(dy) / (ms / 1000)), gestureSourceType: 'touch' }, 20000);
+    if ((await js('window.scrollY')) !== before) return 'synthesized';
+    await chrome.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    await chrome.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    for (let i = 1; i <= 12; i++) {
+      await chrome.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + (dy * i) / 12 }] });
+      await wait(Math.max(8, Math.round(ms / 12)));
+    }
+    await chrome.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    return 'touch-events';
+  };
   console.log('\n== scroll: a finger on the day screen, with a refresh underneath ==');
   /* THE FIELD RECORDING SHOWED SHAKY SCROLLING. The fix is not scroll-behavior:
      smooth. What makes a scroll shake is layout moving under the finger (a
@@ -214,18 +236,36 @@ try {
       return /(auto|scroll)/.test(s.overflowY) && n.scrollHeight > n.clientHeight + 4 && n.getBoundingClientRect().height > 4; }).length`);
     ok('  ' + (big ? '200% text' : '100% text') + ': the day screen has no scroller inside the page', scrollers === 0, scrollers);
     /* slow drag down */
-    await chrome.send('Input.synthesizeScrollGesture', { x: 180, y: 600, yDistance: -500, speed: 400, gestureSourceType: 'touch' }, 20000);
+    await finger(180, 600, -500, 1250);
     /* a refresh fires while the next, fast flick is under way */
     await js(`window.__dir = 1; setTimeout(function(){ window.__hsfAutoRefresh('mid-gesture'); }, 150); 1`);
-    await chrome.send('Input.synthesizeScrollGesture', { x: 180, y: 600, yDistance: -700, speed: 2400, gestureSourceType: 'touch' }, 20000);
+    await finger(180, 600, -700, 290);
     await wait(1800);
     const down = await js('window.scrollY');
     /* reverse direction */
     await js('window.__dir = -1; 1');
-    await chrome.send('Input.synthesizeScrollGesture', { x: 180, y: 300, yDistance: 900, speed: 1600, gestureSourceType: 'touch' }, 20000);
+    await finger(180, 300, 900, 560);
     await wait(900);
     const r = JSON.parse(await js(`JSON.stringify({ cls: Math.round(window.__cls * 1000) / 1000, jumps: window.__jumps, y: window.scrollY })`));
-    if (tall) ok('  ' + (big ? '200%' : '100%') + ': the drag and the flick moved the page', down > 0, { down });
+    /* WHAT WAS UNDER THE FINGER, when the page did not move (RI1-DECISION, 2026-09-25). CI's Linux
+       Chrome recorded {"down":0} at 200% every time and touch emulation did not change it, so the
+       failure now carries the facts needed to tell a harness gesture from a page a finger cannot
+       scroll: the element at the touch point, whether it is fixed or blocks touch, the viewport,
+       and whether the document scrolls at all when asked directly. */
+    let under = null;
+    if (tall && !(down > 0)) {
+      under = JSON.parse(await js(`(function(){
+        var el = document.elementFromPoint(180, 600), out = [], n = el, hops = 0;
+        while (n && n.nodeType === 1 && hops++ < 6) { var cs = getComputedStyle(n);
+          out.push((n.id ? '#' + n.id : n.tagName.toLowerCase()) + (n.className && typeof n.className === 'string' ? '.' + n.className.trim().split(/\\s+/).slice(0, 2).join('.') : '') +
+            ' pos=' + cs.position + ' touch=' + cs.touchAction + ' ovY=' + cs.overflowY); n = n.parentElement; }
+        var before = window.scrollY; window.scrollTo(0, 200); var byScript = window.scrollY; window.scrollTo(0, before);
+        return JSON.stringify({ viewport: [window.innerWidth, window.innerHeight], scrollHeight: document.documentElement.scrollHeight,
+          byScript: byScript, bodyOverflow: getComputedStyle(document.body).overflowY, htmlOverflow: getComputedStyle(document.documentElement).overflowY,
+          under: out });
+      })()`));
+    }
+    if (tall) ok('  ' + (big ? '200%' : '100%') + ': the drag and the flick moved the page', down > 0, under ? { down, under } : { down });
     ok('  ' + (big ? '200%' : '100%') + ': layout shift during scroll + refresh stays under 0.05', r.cls < 0.05, r);
     ok('  ' + (big ? '200%' : '100%') + ': the page never jumped against the finger', r.jumps === 0, r);
   }

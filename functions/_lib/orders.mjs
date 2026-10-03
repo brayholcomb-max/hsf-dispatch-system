@@ -7,9 +7,10 @@
 
 import { newId, nowIso, audit, centsFromDollarString, auditStatement } from './db.mjs';
 import { classifyIncoming, canonicalKeyFor, rawFingerprint } from './canonical.mjs';
-import { itemsSummary } from './order-items.mjs';
+import { itemsSummary, isFillMySpace } from './order-items.mjs';
 import { getActiveStandards, priceStop } from './standards.mjs';
 import { validateDeliveryWindow } from './delivery-window.mjs';
+import { commitmentInterval } from './commitments.mjs';
 
 /* THE DELIVERY WINDOW ON A PAYLOAD, CHECKED ONCE (5.0H.58, Phase 2).
 
@@ -155,6 +156,18 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
       const v = validateDeliveryWindow(fields[f],
         { items: payload.items, package: fields.package, service: fields.service });
       if (v.ok && v.canonical) fields[f] = v.canonical;
+    }
+    /* A CLOCK WINDOW THE CUSTOMER CHOSE IS A PROMISE (Saturday hotfix, 2026-09-16).
+       The website's "Time Window" arrives as `time_window`, which the planner scores softly;
+       only `time_commitment` is kept. The Operator's own order form copies one into the other
+       on every save ("a time typed here is a promise"), so orders Lyle had opened were planned
+       inside the customer's hours and orders he had not were planned at any time — a 1:00–6:00
+       customer sat at 12:13 with nothing saying so. The same rule now applies at the door, and
+       only to a real clock window: MORNING, AFTERNOON and other preferences parse to nothing and
+       stay preferences. */
+    if (!String(fields.time_commitment || '').trim() && String(fields.time_window || '').trim()) {
+      const iv = commitmentInterval(fields.time_window);
+      if (iv && iv.kind === 'WINDOW') fields.time_commitment = fields.time_window;
     }
   }
 
@@ -561,7 +574,11 @@ export function operationalSnapshot(order, items) {
       package: i.package, quantity: Number(i.quantity) || 1,
       custom_pieces: i.custom_pieces === undefined ? null : i.custom_pieces
     })) : null,
-    items_summary: lines && lines.length ? itemsSummary(lines) : null,
+    items_summary: lines && lines.length
+      ? itemsSummary(lines, { fillMySpace: isFillMySpace(order, lines) }) : null,
+    /* FILL MY SPACE (0082): the target is the customer's space, and the CUSTOM line's count is
+       the planning estimate only. The Driver reads this; the route endpoint refreshes it live. */
+    fill_mode: isFillMySpace(order, lines) ? 'FILL_SPACE' : null,
     /* 5.0H.16 Gate 3: the revision this route was frozen from, so a driver's
        correction can prove it is editing the order it was shown. Without it
        the phone has no token to compare and the stale check cannot fire. */

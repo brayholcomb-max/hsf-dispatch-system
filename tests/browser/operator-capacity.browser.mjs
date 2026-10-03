@@ -196,6 +196,10 @@ async function openDay(date) {
   await js(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s){s.click();return 1}
     var h=document.querySelector('.tab[data-screen="today"]');if(h)h.click();return 2;})()`);
   await wait(2200);
+  /* WAIT FOR THE BUTTON, NOT A CLOCK (RI1-DECISION, 2026-09-25). The pause above is a guess at
+     how long TODAY takes to draw; on CI it took longer, this tap found no stage button, and the day
+     never opened (operator-scheduling 2/2 in clean worlds, run 36124194996). */
+  await waitFor(`document.querySelector('[data-act="stage-go"]')`, 20000);
   await js(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s)s.click();return 1;})()`);
   await waitFor(`document.getElementById('routeDate')`, 10000);
   await js(`(function(){var d=document.getElementById('routeDate');d.value=${JSON.stringify(date)};d.dispatchEvent(new Event('change'));return 1;})()`);
@@ -395,6 +399,9 @@ try {
         bed: !!document.getElementById('t_bed'),
         evidence: !!document.getElementById('t_ev'),
         capacity: !!document.getElementById('t_cap'),
+        vinBlock: !!document.getElementById('vinEstimate'),
+        vinOpen: !!(document.getElementById('vinEstimate') && document.getElementById('vinEstimate').open),
+        vinSaysEstimated: /estimated, not measured/i.test((document.getElementById('vinEstimate') || {}).textContent || ''),
         bedMeasures: !!document.getElementById('t_len') && !!document.getElementById('t_wid') && !!document.getElementById('t_side'),
         statesPlanning: /What HSF plans with/i.test(text) && /Nobody types a guess/i.test(text),
         askButton: !!document.querySelector('[data-act="ask-truck"]'),
@@ -406,8 +413,11 @@ try {
     ok('the truck form opens', form.open, form);
     ok('  asking year, make, model and bed', form.year && form.make && form.model && form.bed, form);
     /* 5.0H.81E: no capacity dropdown or number to guess; the bed is measured and
-       the sheet states what HSF plans with. */
-    ok('  and no capacity to guess', !form.evidence && !form.capacity, form);
+       the sheet states what HSF plans with. NARROWED BY THE OWNER (2026-10-02, operator-p0-operability-1):
+       a capacity worked out from what the VIN says the truck is may be recorded, as an ESTIMATE, inside
+       one closed block that says so; there is still no evidence dropdown and no OBSERVED to type. */
+    ok('  and no capacity to guess: no evidence dropdown; the only number is the closed VIN-derived ESTIMATE block',
+      !form.evidence && (!form.capacity || (form.vinBlock && !form.vinOpen && form.vinSaysEstimated)), form);
     ok('  asking for the bed measurements instead', form.bedMeasures, form);
     ok('  and stating what HSF plans with', form.statesPlanning, form);
     ok('  with WHAT DO I ASK HIM', form.askButton, form);
@@ -570,8 +580,8 @@ try {
       /SATURDAY CHANGED/.test(shown.planNew) && shown.planNew.indexOf(withdrew.what) !== -1,
       { source: envG.source, reason: withdrew, dom: shown.planNew });
     /* 5.0H.81D: SUGGEST REASSIGNMENT → UPDATE PLAN, the day's one primary. */
-    ok('  and offers the repair as its one action (UPDATE PLAN)',
-      JSON.stringify(primaryG) === JSON.stringify(['UPDATE PLAN']), primaryG);
+    ok('  and offers the repair as its one action (REVIEW REPAIR)',
+      JSON.stringify(primaryG) === JSON.stringify(['REVIEW REPAIR']), primaryG);
 
     await click('#wsPlan [data-act="plan-repair"]');
     await waitFor(`document.querySelector('#opSheet [data-act="repair-approve"], #sheetBody .reread')`, 60000);
@@ -653,12 +663,24 @@ try {
 
     /* 5.0H.81D: SUGGEST ASSIGNMENTS removed — the plan is read, and #wsPlan shows it. */
     const envH = await planOf(dateH);
-    const planText = await js(`(document.getElementById('wsPlan')||{}).textContent||''`);
+    /* THE PLAN, NOT THE CREW CONTROL (rc-sat-2, 2026-09-29). The crew control (SAT-CREW) sits in
+       #wsPlan and names EVERY committed driver on purpose, including one with no work, so the owner can
+       pick him. The question here is whether the PLAN puts the stop on the unmeasured truck, so the
+       plan's text is read without the crew control, and the crew control must say he has no work. */
+    const planText = await js(`(function(){ var w = document.getElementById('wsPlan'); if (!w) return '';
+      var c = w.cloneNode(true); var x = c.querySelector('#crewCtl'); if (x) x.remove(); return c.textContent || ''; })()`);
+    const crewRows = await js(`Array.prototype.map.call(document.querySelectorAll('#crewCtl .crew-name'),
+      function (e) { return e.textContent; }).join('\\n')`);
     ok('the plan places it', placedIds(envH).length === 1 && unassignedOf(envH).length === 0,
       { placed: placedIds(envH).length, unassigned: unassignedOf(envH).length, reason: envH.reason });
     ok('  on the driver whose truck is measured',
       holder(envH, id) === known.id && planText.indexOf('ZZ Cap Zed Known ' + stamp) !== -1 &&
       planText.indexOf('ZZ Cap Aaron Unknown ' + stamp) === -1, { holder: holder(envH, id) });
+    ok('  and the crew control shows the unmeasured driver with no work',
+      /* operator-p0-operability-1: the row now names the reason ("cannot be used: TRUCK CAPACITY UNKNOWN") instead of a bare "no work". */
+      crewRows.split('\n').some((r) => r.indexOf('ZZ Cap Aaron Unknown ' + stamp) !== -1 && /no work|cannot be used: TRUCK CAPACITY UNKNOWN/.test(r)) &&
+      crewRows.split('\n').some((r) => r.indexOf('ZZ Cap Zed Known ' + stamp) !== -1 && /has work/.test(r)),
+      crewRows);
     eq('  with nothing provisional',
       assignmentsOf(envH).filter((a) => a.driver_id === unknown.id && a.stops.length > 0).length, 0);
   }
@@ -702,8 +724,9 @@ try {
       return 'CLICKED';
     })()`);
     eq('the blocker opens the truck', pressed, 'CLICKED');
-    ok('  and the sheet asks for the bed, not a capacity',
-      await waitFor(`document.querySelector('#sheetBody #t_len') && !document.querySelector('#sheetBody #t_cap, #sheetBody #t_ev')`, 15000));
+    /* The bed is asked for; the only capacity entry is the closed VIN-derived ESTIMATE block (owner, 2026-10-02). */
+    ok('  and the sheet asks for the bed, not a capacity (no evidence dropdown; any estimate is the closed VIN block)',
+      await waitFor(`document.querySelector('#sheetBody #t_len') && !document.querySelector('#sheetBody #t_ev') && (!document.querySelector('#sheetBody #t_cap') || (document.querySelector('#sheetBody #vinEstimate') && !document.querySelector('#sheetBody #vinEstimate').open))`, 15000));
     const saved = await chrome.eval(`(function(){
       function set(id, v){ var e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); }
       set('t_len', '78.9'); set('t_wid', '62.5'); set('t_side', '20.8');

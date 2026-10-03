@@ -33,8 +33,10 @@
 
 import { newId, nowIso, audit } from './db.mjs';
 import { statusFor } from './revenue.mjs';
+import { customerAmountFor, customerAmountSql } from './price-truth.mjs';
 import { findContradictions, historicalQuestions } from './reconcile.mjs';
 import { discharge } from './obligations.mjs';
+import { receivedCustodyStatements } from './cash-custody.mjs';
 
 export const TRACKER_SYSTEM = 'REVENUE_TRACK_V2';
 export const economicKey = (orderId) => 'HSF-ORDER-' + orderId;
@@ -73,8 +75,25 @@ export async function convergeLedger(db, { actor = 'SYSTEM:money-truth', limit =
   const ts = nowIso();
   const created = [], keyed = [], questions = [];
 
+  /* THE SECOND QUESTION IS ASKED WITH THE FIRST (OCP1). Which ledger lines have no key yet does
+     not depend on the first loop unless that loop booked a line — so it is read up front, in the
+     same round trip, and read again only when something was actually booked. On an ordinary
+     load nothing is, and TODAY saves a round trip. */
+  const unkeyedRead = () => db.prepare(
+    `SELECT order_id, COUNT(*) AS n, MIN(id) AS one_id,
+            SUM(CASE WHEN source_key IS NULL THEN 0 ELSE 1 END) AS keyed
+       FROM revenue_entries
+      WHERE status <> 'VOID' AND order_id IS NOT NULL AND data_mode = 'PRODUCTION'
+      GROUP BY order_id
+     HAVING SUM(CASE WHEN source_key IS NULL THEN 1 ELSE 0 END) > 0
+      LIMIT ?`
+  ).bind(limit).all();
+  const unkeyedFirst = unkeyedRead();
+  unkeyedFirst.catch(() => {});
+
   const { results: rows = [] } = await db.prepare(
     `SELECT o.id, o.customer_name, o.amount_due_cents, o.amount_override_cents,
+            o.distance_state, o.distance_fee_cents, o.service_recovery_id, o.pricing_treatment AS order_pricing_treatment,
             o.planned_date, o.requested_date,
             p.delivered_on, p.payment_state, p.payment_method, p.amount_cents AS pd_amount,
             p.driver_id AS pd_driver,
@@ -114,7 +133,7 @@ export async function convergeLedger(db, { actor = 'SYSTEM:money-truth', limit =
     const zero = complimentary || noPaymentDue;
 
     const due = zero ? 0
-      : (cents(stop && stop.finalized_amount_cents) ?? cents(o.amount_override_cents) ?? cents(o.amount_due_cents));
+      : (cents(stop && stop.finalized_amount_cents) ?? customerAmountFor({ ...o, pricing_treatment: o.order_pricing_treatment }).customer_amount_cents);
     if (due === null) { questions.push({ type: 'CHARGE_UNKNOWN', order_id: o.id }); continue; }
 
     const appEvidence = !!(stop && stop.app_complete);
@@ -173,15 +192,8 @@ export async function convergeLedger(db, { actor = 'SYSTEM:money-truth', limit =
 
   /* Existing lines for one order learn that order's key. Two live lines for one
      order are never picked between: that is a data question for a person. */
-  const { results: unkeyed = [] } = await db.prepare(
-    `SELECT order_id, COUNT(*) AS n, MIN(id) AS one_id,
-            SUM(CASE WHEN source_key IS NULL THEN 0 ELSE 1 END) AS keyed
-       FROM revenue_entries
-      WHERE status <> 'VOID' AND order_id IS NOT NULL AND data_mode = 'PRODUCTION'
-      GROUP BY order_id
-     HAVING SUM(CASE WHEN source_key IS NULL THEN 1 ELSE 0 END) > 0
-      LIMIT ?`
-  ).bind(limit).all();
+  /* Asked before the first loop ran; asked again only if that loop booked anything (OCP1). */
+  const { results: unkeyed = [] } = created.length ? await unkeyedRead() : await unkeyedFirst;
   for (const u of unkeyed) {
     if (Number(u.n) > 1) { questions.push({ type: 'DUPLICATE_CHARGE', order_id: u.order_id, entries: Number(u.n) }); continue; }
     const key = economicKey(u.order_id);
@@ -301,6 +313,11 @@ export async function recordPaymentTruth(db, {
   /* One truth for the stop too, so the day's money screen stops asking. */
   if (entry.route_stop_id) {
     const m = String(next.payment_method || '').toUpperCase();
+    /* A TIP IS THE DRIVER'S, AND VERIFYING A PAYMENT MUST NOT TAKE IT (MB1). The tip column was
+       written with this verification's own figure, which for a payment of exactly the amount due
+       is zero — so counting in the cash on a stop where the driver had recorded a $20 tip erased
+       the $20. The door the driver uses has always kept the larger figure (driver/events.js),
+       and so does this one. */
     statements.push(db.prepare(
       `INSERT INTO payment_status (route_stop_id, method, verified_amount_cents, tip_cents,
                                    reconciliation_status, custody_state, custody_updated_at,
@@ -309,11 +326,21 @@ export async function recordPaymentTruth(db, {
         WHERE EXISTS (SELECT 1 FROM revenue_entries WHERE id = ? AND updated_at = ?)
        ON CONFLICT(route_stop_id) DO UPDATE SET
          method = excluded.method, verified_amount_cents = excluded.verified_amount_cents,
-         tip_cents = excluded.tip_cents, reconciliation_status = excluded.reconciliation_status,
+         tip_cents = MAX(COALESCE(payment_status.tip_cents, 0), COALESCE(excluded.tip_cents, 0)),
+         reconciliation_status = excluded.reconciliation_status,
          custody_state = excluded.custody_state, custody_updated_at = excluded.custody_updated_at,
          updated_at = excluded.updated_at, verified_by = excluded.verified_by, verified_at = excluded.verified_at`
     ).bind(entry.route_stop_id, m || null, paid, tip,
       m === 'CASH' || m === 'CHECK' ? 'RECEIVED' : 'N/A', ts, ts, who, ts, entry.id, ts));
+    /* THE LEDGER HEARS ABOUT IT TOO (MB1). This path set custody_state = 'RECEIVED' on the
+       payment and left the `cash_custody` row OPEN, so the day-after review and the CASH STILL
+       WITH A DRIVER card went on reporting money this screen had just counted in. The other
+       door (MONEY → CASH RECEIVED) has settled the ledger since CR1; this one did not. */
+    if (m === 'CASH' || m === 'CHECK') {
+      statements.push(...receivedCustodyStatements(db, {
+        stopId: entry.route_stop_id, ts, who, newId
+      }));
+    }
   }
   const results = await db.batch(statements);
   const applied = results && results[0] && results[0].meta && results[0].meta.changes;
@@ -368,23 +395,38 @@ export async function linkLedgerEntry(db, { entryId, orderIds, actor, reason }) 
 const PAY_OPEN = `('AWAITING_CONFIRMATION','PAYMENT_UNKNOWN','UNPAID','PARTIAL')`;
 
 export async function moneyNeeds(db, { today, trackerFrom = '2026-01-01' } = {}) {
-  const { results: payments = [] } = await db.prepare(
+  /* The four independent reads start together (OCP1): one round trip, not four. */
+  const quiet = (p) => { p.catch(() => {}); return p; };
+  const dupesP = quiet(db.prepare(
+    `SELECT order_id, COUNT(*) AS n FROM revenue_entries
+      WHERE status <> 'VOID' AND data_mode = 'PRODUCTION' AND order_id IS NOT NULL
+      GROUP BY order_id HAVING COUNT(*) > 1`
+  ).all());
+  const findingsP = today ? quiet(findContradictions(db, { today })) : Promise.resolve([]);
+  const paymentsP = quiet(db.prepare(
     `SELECT id, order_id, source_key, occurred_date, amount_cents, received_cents, status, payment_method,
-            customer_name
+            customer_name,
+            /* What the driver reported at the door, so a confirmation starts from it (DP1). */
+            (SELECT p.verified_amount_cents FROM payment_status p
+              WHERE p.route_stop_id = revenue_entries.route_stop_id) AS reported_cents,
+            (SELECT p.method FROM payment_status p
+              WHERE p.route_stop_id = revenue_entries.route_stop_id) AS reported_method
        FROM revenue_entries
       WHERE data_mode = 'PRODUCTION' AND status IN ${PAY_OPEN}
         AND COALESCE(charge_kind, 'CHARGED') <> 'COMPLIMENTARY' AND order_id IS NOT NULL
       ORDER BY occurred_date DESC, created_at DESC LIMIT 200`
-  ).all();
+  ).all());
   /* The count is the real count. The list is capped for the screen, and a capped
      length would under-report the work once there are more than 200. */
-  const payCount = await db.prepare(
+  const payCountP = quiet(db.prepare(
     `SELECT COUNT(*) AS n FROM revenue_entries
       WHERE data_mode = 'PRODUCTION' AND status IN ${PAY_OPEN}
         AND COALESCE(charge_kind, 'CHARGED') <> 'COMPLIMENTARY' AND order_id IS NOT NULL`
-  ).first();
+  ).first());
+  const { results: payments = [] } = await paymentsP;
+  const payCount = await payCountP;
 
-  const findings = today ? await findContradictions(db, { today }) : [];
+  const findings = await findingsP;
   const historical = historicalQuestions(findings);
 
   /* NO REVENUE TRACK COUNT (5.0H.84). Revenue Track v2 is the owner's informal,
@@ -393,11 +435,7 @@ export async function moneyNeeds(db, { today, trackerFrom = '2026-01-01' } = {})
      to add or correct when asked (TRACKER_PREVIEW). */
 
   const questions = [];
-  const { results: dupes = [] } = await db.prepare(
-    `SELECT order_id, COUNT(*) AS n FROM revenue_entries
-      WHERE status <> 'VOID' AND data_mode = 'PRODUCTION' AND order_id IS NOT NULL
-      GROUP BY order_id HAVING COUNT(*) > 1`
-  ).all();
+  const { results: dupes = [] } = await dupesP;
   for (const d of dupes) questions.push({ type: 'DUPLICATE_CHARGE', order_id: d.order_id, entries: Number(d.n) });
 
   /* A person's unlinked money line whose amount is exactly what a listed past
@@ -406,7 +444,7 @@ export async function moneyNeeds(db, { today, trackerFrom = '2026-01-01' } = {})
   for (const h of historical) {
     if (!h.order_ids.length || !iso(h.date)) continue;
     const { results: dues = [] } = await db.prepare(
-      `SELECT id, COALESCE(amount_override_cents, amount_due_cents) AS due FROM orders
+      `SELECT id, ${customerAmountSql('')} AS due FROM orders
         WHERE id IN (${h.order_ids.map(() => '?').join(',')})`).bind(...h.order_ids).all();
     const total = dues.reduce((n, r) => n + (Number(r.due) || 0), 0);
     if (!total) continue;
@@ -513,7 +551,7 @@ export async function trackerIntents(db, { from, today }) {
     try { covered = JSON.parse(r.covers_order_ids_json) || []; } catch { covered = []; }
     if (!covered.length) continue;
     const { results: os = [] } = await db.prepare(
-      `SELECT o.id, o.customer_name, o.package, COALESCE(o.amount_override_cents, o.amount_due_cents) AS due,
+      `SELECT o.id, o.customer_name, o.package, ${customerAmountSql('o')} AS due,
               (SELECT GROUP_CONCAT(COALESCE(i.quantity, 1) || 'x ' || i.package || CASE WHEN i.custom_pieces IS NOT NULL THEN '@' || i.custom_pieces ELSE '' END, ' + ') FROM order_items i WHERE i.order_id = o.id) AS items
          FROM orders o WHERE o.id IN (${covered.map(() => '?').join(',')})`).bind(...covered).all();
     const total = os.reduce((n, o) => n + (Number(o.due) || 0), 0);
@@ -535,7 +573,7 @@ export async function trackerIntents(db, { from, today }) {
   if (unconfirmed.length) {
     const { results: os = [] } = await db.prepare(
       `SELECT o.id, o.customer_name, o.package, COALESCE(o.planned_date, o.requested_date) AS d,
-              COALESCE(o.amount_override_cents, o.amount_due_cents) AS due, o.service_recovery_id,
+              ${customerAmountSql('o')} AS due, o.service_recovery_id,
               (SELECT GROUP_CONCAT(COALESCE(i.quantity, 1) || 'x ' || i.package || CASE WHEN i.custom_pieces IS NOT NULL THEN '@' || i.custom_pieces ELSE '' END, ' + ') FROM order_items i WHERE i.order_id = o.id) AS items
          FROM orders o WHERE o.id IN (${unconfirmed.map(() => '?').join(',')})`).bind(...unconfirmed).all();
     for (const o of os) {

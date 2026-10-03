@@ -12,7 +12,7 @@
 * { box-sizing: border-box; }
 body {
   margin: 0; background: var(--bg); color: var(--ink);
-  font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font: 1rem/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   padding-bottom: 40px;
 }
 .banner {
@@ -233,7 +233,10 @@ body { padding-bottom: 84px; }          /* room for the fixed nav */
   padding: 12px 14px; margin-bottom: 10px;
 }
 .rowcard-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-.rowcard-top strong { font-size: 1.0625rem; }
+.rowcard-top strong { font-size: 1.0625rem; min-width: 0; overflow-wrap: anywhere; }
+/* An amount or pill beside a long name must never be squeezed below its own width
+   (a "$287.62" clipped at 320px with 200% text, P2R-FINAL gate). The name wraps instead. */
+.rowcard-top > span { flex-shrink: 0; }
 .rowcard-meta { color: var(--muted); font-size: 0.875rem; margin: 4px 0 0; }
 .rowcard-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 
@@ -588,42 +591,43 @@ img, table, pre, textarea { max-width: 100%; }
   padding: 10px; margin: 12px 0; background: #fcfcfd;
 }
 .pkglines-head {
-  font: 700 11px/1.2 inherit; letter-spacing: .08em; color: var(--muted);
+  font-size: 0.6875rem; font-weight: 700; line-height: 1.2; letter-spacing: .08em; color: var(--muted);
   margin: 2px 2px 8px;
 }
 .pkgline {
   border-top: 1px solid var(--line); padding: 10px 0 8px;
 }
 .pkgline:first-of-type { border-top: 0; padding-top: 0; }
-.pkgline-top { display: flex; gap: 8px; align-items: flex-end; }
-.pkgline-pkg { flex: 1 1 auto; min-width: 0; margin: 0; }
-.pkgline-qty { flex: 0 0 86px; margin: 0; }
+/* A LINE WRAPS INSTEAD OF SQUEEZING (FR1). The bases are in rem, so large text
+   wraps the row exactly when the words stop fitting; a px breakpoint wrapped at
+   320px only and let 200% text crush the package name to a sliver. */
+.pkgline-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.pkgline-pkg { flex: 1 1 9rem; min-width: 0; margin: 0; }
+.pkgline-qty { flex: 1 1 4.5rem; min-width: 0; max-width: 100%; margin: 0; }
 .pkgline-x {
-  flex: 0 0 auto; min-height: 44px; min-width: 44px;
-  font: 700 11px/1 inherit; letter-spacing: .06em; padding: 0 10px;
+  flex: 1 0 auto; min-height: 46px; min-width: 44px; margin: 0;
+  font-size: 0.6875rem; font-weight: 700; line-height: 1; letter-spacing: .06em; padding: 0 10px;
 }
-.pkgline-sub { font: 500 13px/1.35 inherit; color: var(--muted); margin: 6px 2px 0; }
+.pkgline-sub { font-size: 0.8125rem; font-weight: 500; line-height: 1.35; color: var(--muted); margin: 6px 2px 0; }
+/* FILL MY SPACE (0082): an explicit, tappable choice on the CUSTOM line. */
+.pkgline-fill { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; margin: 8px 0 2px; font-size: 1rem; line-height: 1.3; }
+.pkgline-fill input { width: 1.375rem; height: 1.375rem; flex: 0 0 auto; margin: 0; }
 .pkgline-err {
-  font: 600 13px/1.35 inherit; color: #b00020; margin: 6px 2px 0;
+  font-size: 0.8125rem; font-weight: 600; line-height: 1.35; color: #b00020; margin: 6px 2px 0;
   background: #fdecef; border-left: 3px solid #b00020; padding: 6px 8px; border-radius: 0 6px 6px 0;
 }
 .pkgline-add { width: 100%; min-height: 48px; margin-top: 10px; letter-spacing: .06em; }
 .pkgtotals { margin-top: 12px; border-top: 2px solid var(--line); padding-top: 10px; }
 .pkgtotal-row {
-  display: flex; justify-content: space-between; gap: 12px;
-  font: 500 14px/1.5 inherit; padding: 2px 2px;
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px;
+  font-size: 0.875rem; font-weight: 500; line-height: 1.5; padding: 2px 2px;
 }
+.pkgtotal-row > * { min-width: 0; overflow-wrap: anywhere; }
+.pkgtotal-row > strong { margin-left: auto; }
 .pkgtotal-row--adj { color: var(--muted); }
 .pkgtotal-row--due {
-  font: 800 18px/1.4 inherit; border-top: 1px solid var(--line);
+  font-size: 1.125rem; font-weight: 800; line-height: 1.4; border-top: 1px solid var(--line);
   margin-top: 6px; padding-top: 8px;
-}
-@media (max-width: 360px) {
-  /* On the narrowest phones the three controls stop fitting side by side
-     before the tap targets do, so the row wraps instead of shrinking them. */
-  .pkgline-top { flex-wrap: wrap; }
-  .pkgline-qty { flex: 1 1 90px; }
-  .pkgline-x { flex: 1 1 100%; }
 }
 
 /* ---------- ELIGIBILITY BOARD (5.0H.11) -----------------------------------
@@ -1346,6 +1350,67 @@ h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
   scroll-margin-top: 5rem;
 }
 
+/* ---- 10. A SHEET ON A PHONE IS ONE SCROLLING COLUMN (FR1, 2026-09-25) ----
+   Field report: editing an order's packages on a phone moved sideways, would
+   not scroll cleanly to the ends, felt trapped, and the fixed buttons sat on
+   the fields. Measured at 320-430px and 200% text, the causes were:
+
+   - The page behind was never locked, so a drag that ended on the dimmed area
+     (or ran past the sheet's end) scrolled ORDERS underneath instead.
+   - The action bar was always sticky and, below 460px, stacked two full-width
+     buttons: 113px of a 568px screen at normal text, 160px at 200%, and more
+     than half of what the keyboard leaves. Worse, the scroll margins that were
+     meant to keep a field above it sat on the LABELS, while focus and
+     scrollIntoView scroll the INPUT, so a focused field came to rest under SAVE.
+   - The sheet scrolled in both axes, so one over-wide row (a total at 200%)
+     let the whole sheet pan sideways.
+
+   The fix: the sheet is the only scroller and only vertically; the page is
+   locked while it is open (html.sheet-lock, set by script); the bar is sticky
+   only when it is small next to the sheet, and otherwise flows after the last
+   field; the scroll container's own scroll-padding reserves the bar's real,
+   measured height so every scroll-to-field lands above it; the backdrop is
+   sized to the VISUAL viewport, so the iOS keyboard shrinks the sheet instead
+   of sliding it under the keys. Widths are fixed at the source (min-width: 0,
+   wrapping rows), not hidden: the suite checks no box crosses the sheet edge. */
+html.sheet-lock, html.sheet-lock body { overflow: hidden; }
+.sheet-backdrop { overscroll-behavior: contain; }
+.sheet {
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y pinch-zoom;
+  max-height: calc(var(--sheet-vvh, 100vh) - var(--safe-top) - var(--safe-bottom) - 24px);
+  scroll-padding-top: 0.75rem;
+  scroll-padding-bottom: calc(var(--sheet-bar-h, 0px) + 0.75rem);
+}
+@supports (height: 100dvh) {
+  .sheet { max-height: calc(var(--sheet-vvh, 100dvh) - var(--safe-top) - var(--safe-bottom) - 24px); }
+}
+.sheet .field, .sheet .fieldmsg, .sheet .twin, .sheet label, .sheet .pkgline {
+  scroll-margin-top: 0.5rem; scroll-margin-bottom: 0.5rem;
+}
+#sheetBody, #sheetBody > *, .sheet .row > .field, .sheet .twin-row > .field { min-width: 0; max-width: 100%; }
+.sheet .row > .field { flex: 1 1 10rem; }
+/* `.sheet .field` gives every label a bottom margin; inside a package line it
+   pushed the select and quantity up off the REMOVE button's baseline. */
+.sheet .pkgline-top > .field { margin: 0; }
+.sheet input, .sheet select, .sheet textarea { max-width: 100%; min-width: 0; }
+/* iOS draws date and time inputs at an intrinsic width that ignores width:100%
+   unless the native appearance is dropped; that alone can push a sheet sideways. */
+.sheet input[type="date"], .sheet input[type="time"] {
+  -webkit-appearance: none; appearance: none; display: block; text-align: left;
+}
+.sheet input::-webkit-date-and-time-value { text-align: left; }
+.sheet h2, .sheet .sub, .sheet .note-inline, .sheet strong { overflow-wrap: anywhere; }
+/* Side by side when both words fit, wrapped when they do not. SAVE takes more. */
+.sheet .sheet-actions { flex-wrap: wrap; }
+.sheet .sheet-actions > .btn { flex: 1 1 8rem; min-width: 0; margin: 0; }
+.sheet .sheet-actions > [data-sheet-ok] { flex-grow: 2; }
+/* Too tall to pin: the bar goes after the last field, reached by scrolling. */
+.sheet.sheet--flow .sheet-actions { position: static; box-shadow: none; border-top: 0; }
+
 /* The display-info block: a fixed-width read of numbers, which is the one
    place monospace earns its keep. It wraps rather than scrolling sideways. */
 .displayinfo {
@@ -1500,8 +1565,31 @@ h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
 .avl-until { color: var(--ok); font-weight: 800; font-size: .875rem; white-space: nowrap; }
 .avl-none { margin: 0; font-weight: 800; font-size: 1.0625rem; }
 .avl-counts { margin: .25rem 0 0; color: var(--muted); font-size: .875rem; }
-.avl-untilrow { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .5rem; margin-top: .5rem; }
-.avl-untilrow .btn { margin: 0; }
+/* THE AVAILABILITY HOURS BLOCK (LC1.1).
+ *
+ * This was `.avl-untilrow`: a flex row holding a native time input and a SAVE TIME button. On the
+ * owner's phone the button sat on top of the input. A native time control has its own intrinsic
+ * width and its own picker affordance, and there is no width at which it shares a 320px row with
+ * a button and stays tappable — so it does not share one. Everything is stacked, full width, and
+ * the action gets its own line.
+ *
+ * `rem`, not `px`: the suite measures this at 200% text and a px size re-breaks it. */
+/* FOUR ANSWERS, TWO BY TWO (LC1.1). `flex: 1 1 auto` stacked them four deep on a 320px screen,
+   which on a nineteen-driver roster is a very long scroll to find one name. A 40% basis pairs
+   them on any phone and still lets them stack when the text is at 200%. */
+.avl-answers .btn { flex: 1 1 40%; min-width: 7.5rem; }
+
+.avl-hours { display: block; margin-top: .625rem; padding-top: .625rem;
+  border-top: 1px solid var(--line); }
+.avl-hours .fld { display: block; margin: 0 0 .625rem; }
+.avl-hours .fld span { display: block; font-size: .875rem; color: var(--muted); margin-bottom: .25rem; }
+/* Full width, and tall enough to hit without aiming. */
+.avl-hours .fld input[type="time"] { display: block; width: 100%; box-sizing: border-box;
+  min-height: 2.75rem; font-size: 1rem; }
+.avl-hours .check-inline { margin: 0 0 .625rem; }
+.avl-hours .avl-said { margin: 0 0 .625rem; }
+.avl-hours .avl-save { display: block; width: 100%; margin: 0; }
+.avl-hours .avl-save[hidden] { display: none; }
 
 .plan-driver { padding: .5rem 0; border-top: 1px solid var(--line); }
 .plan-driver:first-child { border-top: 0; padding-top: 0; }
@@ -1513,6 +1601,34 @@ h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
 .plan-big { margin: .125rem 0; font-size: 1.25rem; font-weight: 800; }
 .plan-mine, .plan-sent { margin: .375rem 0 0; font-size: .875rem; color: var(--muted); }
 .plan-new { margin: 0 0 .5rem; padding: .5rem .625rem; border-radius: .5rem; background: #e0f2fe; font-size: .9375rem; }
+
+/* SAT-CREW: the owner's crew and OWNER OUT BY — one control on the plan. rem only (large text). */
+.crew { margin: .625rem 0 0; border: 1px solid var(--line); border-radius: .625rem; background: #fafafa; }
+.crew > summary { cursor: pointer; padding: .625rem .75rem; font-weight: 800; font-size: .9375rem;
+  letter-spacing: .02em; overflow-wrap: anywhere; list-style-position: inside; }
+.crew-body { padding: 0 .75rem .75rem; }
+.crew-out { margin: 0 0 .375rem; font-size: 1rem; }
+.crew-out--late { color: var(--bad); }
+.crew-late, .crew-warn { margin: 0 0 .5rem; padding-left: 1.125rem; font-size: .875rem; }
+.crew-warn { color: var(--warn); }
+.crew-says { margin: 0 0 .5rem; font-size: .9375rem; }
+.crew-modes { display: flex; flex-wrap: wrap; gap: .5rem; margin: .25rem 0 .5rem; }
+.crew-modes .btn { margin: 0; flex: 1 1 9rem; }
+.crew-modes .btn--on { background: var(--ink, #111827); color: #fff; }
+.crew-list { list-style: none; margin: 0 0 .5rem; padding: 0; }
+.crew-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .375rem;
+  padding: .375rem 0; border-top: 1px solid var(--line); }
+.crew-row:first-child { border-top: 0; }
+.crew-name { font-weight: 800; font-size: 1rem; overflow-wrap: anywhere; min-width: 0; flex: 1 1 10rem; }
+.crew-state { display: block; font-weight: 600; font-size: .8125rem; color: var(--muted); }
+.crew-state--idle { color: var(--warn); }
+.crew-pick { font-size: 1rem; min-height: 2.75rem; flex: 0 1 10rem; max-width: 100%; }
+.crew-fld { display: block; margin: 0 0 .5rem; }
+.crew-fld span { display: block; font-size: .875rem; color: var(--muted); margin-bottom: .25rem; }
+.crew-fld em { font-style: normal; }
+.crew-fld input[type="time"] { display: block; width: 100%; box-sizing: border-box; min-height: 2.75rem; font-size: 1rem; }
+.crew-save { display: block; width: 100%; margin: .25rem 0 0; }
+.crew-note { margin: .375rem 0 0; font-size: .8125rem; color: var(--muted); }
 
 .attn-item { padding: .5rem 0; border-top: 1px solid var(--line); }
 .attn-item:first-child { border-top: 0; padding-top: 0; }
@@ -1593,3 +1709,121 @@ h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
   min-height: 2.75rem; display: flex; align-items: center; cursor: pointer;
   font-size: .9375rem; font-weight: 600; color: var(--muted, #6b7280);
 }
+
+/* =============================================================
+   THE FOLLOW-UP QUEUE (P5B, 2026-09-20).
+
+   One sheet, worked top to bottom. The message is shown in full rather than
+   truncated, because a person about to send something to a customer should be
+   able to read the whole of it first — and `readonly` rather than disabled so
+   it can still be selected and copied by hand on a browser where the clipboard
+   API is refused.
+   ============================================================= */
+.fu-msg {
+  width: 100%;
+  margin-top: 8px;
+  font: inherit;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  resize: vertical;
+  /* Grown to its content by `fitFollowUpMessages`; this is the floor if that never runs. */
+  min-height: 7.5em;
+  overflow: hidden;
+}
+
+/* ---- OCP1: what cannot wait, what changed ---------------------------------------------- */
+/* Red is spent only here: a promise about to be missed, a driver gone, orders not arriving. */
+.card--urgent { border-color: var(--bad); border-width: 2px; }
+.card--urgent h2 { color: var(--bad); }
+.exc--risk .exc-who { overflow-wrap: anywhere; }
+.exc--attention .exc-who, .exc--push .exc-who { color: var(--warn); }
+.exc--urgent .exc-who, .exc--miss .exc-who { color: var(--bad); }
+.riskmsg-label { margin: 0.5rem 0 0.25rem; }
+.riskmsg {
+  margin: 0; padding: 0.625rem 0.75rem; font-size: 1rem; line-height: 1.45; color: var(--ink);
+  border: 1px solid var(--line); border-radius: 0.5rem; background: #fafafa;
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text;
+}
+.evlist { list-style: none; margin: 0; padding: 0; }
+.evrow { padding: 0.75rem 0; border-top: 1px solid var(--line); }
+.evrow:first-child { border-top: 0; padding-top: 0.125rem; }
+.evrow-head { margin: 0 0 0.25rem; line-height: 1.35; overflow-wrap: anywhere; }
+.evrow-when { color: var(--muted); font-size: 0.8125rem; white-space: nowrap; }
+.evrow-what { margin: 0 0 0.375rem; line-height: 1.45; overflow-wrap: anywhere; }
+.evrow--done .evrow-head strong, .evrow--done .evrow-what { color: var(--muted); font-weight: 600; }
+.evrow--urgent .evrow-head strong { color: var(--bad); }
+
+/* ONE OBVIOUS ACTION ON THE SCREEN (OCP1). The first card leads; a card opened from behind the
+   "more" fold keeps its button and its class, and loses only the red that says "this one first". */
+.morework .exc .btn--primary { background: var(--ink); border-color: var(--ink); }
+
+/* ---- DO1: driver outreach ------------------------------------------------------------- */
+/* Could work is not booked: an outline, never the filled green of confirmed work. */
+.pill--soft { background: transparent; color: var(--ink); border: 1px dashed var(--muted); }
+.dro { padding: 0.875rem 0; border-top: 1px solid var(--line); }
+.dro:first-of-type { border-top: 0; }
+.dro--muted .dro-head strong, .dro--muted .sub { color: var(--muted); }
+.dro--choice { background: #fafafa; border: 1px solid var(--line); border-radius: 0.625rem; padding: 0.75rem;
+  margin-bottom: 0.75rem; }
+.dro-head { margin: 0 0 0.25rem; line-height: 1.35; overflow-wrap: anywhere; }
+.dro-lyle { font-weight: 700; margin: 0 0 0.75rem; line-height: 1.4; }
+.dro-facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.125rem 0.75rem; margin: 0.375rem 0; }
+.dro-facts dt { color: var(--muted); font-size: 0.875rem; }
+.dro-facts dd { margin: 0; overflow-wrap: anywhere; }
+.dro-kind { margin: 0.5rem 0 0.25rem; font-size: 0.8125rem; font-weight: 800; letter-spacing: .04em; color: var(--muted); }
+.dro-kind--offer { color: var(--ok); }
+.dro-answer { margin-top: 0.5rem; padding: 0.625rem; border: 1px solid var(--line); border-radius: 0.5rem; }
+.dro-answer .fld input { width: 100%; box-sizing: border-box; }
+@media (max-width: 22rem) { .dro-facts { grid-template-columns: 1fr; } }
+/* Work confirmed (and the old CAN DRIVE): the one filled green on the sheet. It was referenced and
+   never defined, so a confirmed driver looked exactly like one nobody had asked. */
+.pill--ok { background: #dcfce7; color: #166534; }
+
+/* ---- FR1: can each driver leave the barn with no signal? ----------------------------- */
+/* One row per driver: the facts wrap as words at any width and any text size (rem only;
+   a px size here re-breaks large text). The action is a sentence, never a button. */
+.card--phones { margin-top: 0.75rem; }
+.prow { padding: 0.625rem 0; border-top: 1px solid var(--line, #e4e7ec); min-width: 0; }
+.prow:first-of-type { border-top: 0; }
+.prow-facts { margin: 0; line-height: 1.5; font-size: 0.875rem; color: var(--muted, #5b6472);
+  overflow-wrap: anywhere; }
+.prow-who { display: block; font-size: 1rem; font-weight: 800; color: var(--ink, #111); }
+/* Each fact wraps as one piece, and only breaks inside itself when it is wider than the line. */
+.prow-f { display: inline-block; max-width: 100%; margin-right: 0.75rem; }
+.prow-nw { white-space: nowrap; }
+.prow--ready .prow-f { color: var(--ok, #1c7c43); }
+.prow-do { margin: 0.25rem 0 0; font-size: 0.9375rem; font-weight: 700; line-height: 1.4;
+  color: var(--brand, #b3122b); overflow-wrap: anywhere; }
+.prow-note { margin: 0.125rem 0 0; font-size: 0.8125rem; color: var(--muted, #5b6472); }
+
+/* ---- OS1-C: the one day card ------------------------------------------------------------- */
+/* Phone-first, rem only (pixel font sizes re-break large text). Its own class so suites that take
+   the first .card--stage or .card--preflight never find it. */
+.card--cycle { border-left: 0.25rem solid var(--brand, #b3122b); margin-bottom: 0.75rem; min-width: 0; }
+.card--cycle-waiting { border-left-color: var(--line, #e4e7ec); }
+.card--cycle-closed { border-left-color: var(--ok, #1c7c43); }
+.cycle-kicker { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.25rem 0.75rem;
+  margin: 0 0 0.25rem; font-size: 0.8125rem; font-weight: 700; letter-spacing: 0.02em;
+  color: var(--muted, #5b6472); }
+.cycle-prog { font-weight: 600; }
+.cycle-head { margin: 0 0 0.375rem; font-size: 1.375rem; line-height: 1.2; overflow-wrap: anywhere; }
+.cycle-says { margin: 0 0 0.75rem; font-size: 1rem; line-height: 1.4; overflow-wrap: anywhere; }
+.card--cycle .btn--big { width: 100%; box-sizing: border-box; }
+.cycle-link { display: block; margin-top: 0.5rem; font-size: 0.9375rem; }
+.cycle-also { margin: 0.75rem 0 0; font-size: 0.875rem; color: var(--muted, #5b6472); overflow-wrap: anywhere; }
+.cycle-more { margin-top: 0.75rem; }
+.cycle-more > summary { font-size: 0.9375rem; font-weight: 700; cursor: pointer; min-height: 2.75rem;
+  display: flex; align-items: center; }
+.cycle-paytext { margin: 0 0 0.5rem; font-size: 1rem; line-height: 1.45; overflow-wrap: anywhere;
+  user-select: text; -webkit-user-select: text; }
+
+/* FILL MY SPACE (0082): planning estimate, actual count and final price as three labelled rows. */
+.fill-truth dl { margin: 0.5rem 0 0; }
+.fill-truth .kv { display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem; padding: 0.25rem 0; }
+.fill-truth dt { margin: 0; }
+.fill-truth dd { margin: 0; text-align: right; }

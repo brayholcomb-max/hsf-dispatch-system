@@ -16,7 +16,7 @@
  */
 
 import { getActiveStandards } from './standards.mjs';
-import { allTrucksByDriver, trucksByDriver, describeTruck } from './trucks.mjs';
+import { allTrucksByDriver, trucksByDriver, describeTruck, readiness, capacityDetail } from './trucks.mjs';
 
 import { buildOptInput, recommendPlan, defaultAssumptions, juniorEquivalent }
   from './optimizer/adapter.mjs';
@@ -25,6 +25,7 @@ import { commitmentInterval } from './commitments.mjs';
 import { homeBasePoint } from './home-base.mjs';
 import { computeTravelMatrix } from './geo-adapter.mjs';
 import { loadRoutePins, pinsForOrders, planWithPins } from './route-pins.mjs';
+import { readCrewIntent, applyCrewIntent, pinnedDriverIds } from './crew-intent.mjs';
 
 export async function loadInputs(db, date) {
   const std = await getActiveStandards(db);
@@ -79,8 +80,13 @@ export async function loadInputs(db, date) {
 
   /* Only drivers who said YES are planned with. PENDING drivers are reported
      as coverage risk rather than silently assumed. */
+  /* With the window of the work offer each driver ACCEPTED (ST1): an accepted window binds the
+     planner (effective-window.mjs), and this is the one read that brings it in. */
   const { results: availAll = [] } = await db.prepare(
-    `SELECT * FROM driver_availability WHERE delivery_date = ?`
+    `SELECT a.*, o.window_start AS accepted_start, o.window_end AS accepted_end
+       FROM driver_availability a
+       LEFT JOIN driver_outreach o ON o.id = a.commit_offer_id AND o.kind = 'WORK_OFFER'
+      WHERE a.delivery_date = ?`
   ).bind(date).all();
   const yes = availAll.filter((a) => a.response === 'YES');
 
@@ -194,8 +200,39 @@ export async function loadInputs(db, date) {
         : null;
     }
   }
-  return { std, orders, drivers, planDrivers, availability: yes, availAll, trucks,
-           allTrucks, dayTruck, truckChoicesNeeded };
+  /* WHY A COMMITTED DRIVER MAY STILL GET NO WORK (operator-p0-operability-1).
+
+     Commitment is decided here from the YES rows; whether a driver can be PLANNED is decided in
+     buildOptInput from his truck (planningCapacityOf), which drops him from the solve with no
+     fallback. Those two answers never met: USE ALL COMMITTED counted him as selected, the solver
+     never saw him, and the crew report could only say "no truck size" by set difference, the same
+     sentence for a truck that is on file and one that is not. The same readiness() the adapter
+     applies is asked here, per committed driver, so the crew report can name the actual state.
+     Nothing is filtered by it: UNKNOWN still means no work. */
+  const plannability = planDrivers.map((d) => {
+    const list = allTrucks.get(d.id) || [];
+    const truck = dayTruck.get(d.id) || null;
+    if (!list.length) return { driver_id: String(d.id), plannable: false, kind: 'NO_TRUCK', truck_id: null, evidence: 'NO_TRUCK' };
+    if (!truck) return { driver_id: String(d.id), plannable: false, kind: 'TRUCK_NOT_CHOSEN', truck_id: null, evidence: null };
+    const r = readiness(truck);
+    if (r.ready) return { driver_id: String(d.id), plannable: true, kind: null, truck_id: truck.id, evidence: r.evidence };
+    /* Two real loads that cannot both be true fail closed with their own question (CHECK THE TWO
+       LOADS); readiness() folds that into "no usable number", and "record it" would be the wrong ask. */
+    const det = capacityDetail(truck);
+    return { driver_id: String(d.id), plannable: false, truck_id: truck.id, evidence: r.evidence,
+      kind: det.basis === 'EVIDENCE_CONFLICT' ? 'TRUCK_EVIDENCE_CONFLICT'
+        : (r.evidence === 'UNKNOWN' ? 'TRUCK_CAPACITY_UNKNOWN' : 'TRUCK_CAPACITY_NO_NUMBER'),
+      conflict: det.basis === 'EVIDENCE_CONFLICT' ? (det.conflict || null) : null };
+  });
+
+  const inputs = { std, orders, drivers, planDrivers, availability: yes, availAll, trucks,
+           allTrucks, dayTruck, truckChoicesNeeded, plannability };
+  /* THE OWNER'S CREW FOR THIS DAY (SAT-CREW). Applied here, once, so every planner that reads the day
+     plans the crew the owner chose: excluded drivers leave the solve, selected ones are marked on their
+     availability row. A day with no stored intent is untouched. See crew-intent.mjs. */
+  const intent = await readCrewIntent(db, date);
+  applyCrewIntent(inputs, intent, { pinnedDriverIds: intent.stored ? await pinnedDriverIds(db, date) : [], plannability });
+  return inputs;
 }
 
 /* THE ONE TRAVEL MATRIX REQUEST, on the one gate.
@@ -262,10 +299,12 @@ export async function dayWorld(db, env, date, { syntheticRoad = false } = {}) {
      2026-09-12). The optimizer does the load math from each delivery's demand
      and the truck's current capacity; nobody is asked to confirm it, and no
      per-day manual load constraint is read here any more. */
-  const build = (drivers, availability, obj, extra) => buildOptInput({
-    orders, drivers, trucks, availability,
+  const build = (drivers, availability, obj, extra, dayTrucks, dayOrders) => buildOptInput({
+    orders: dayOrders || orders, drivers, trucks: dayTrucks || trucks, availability,
     standards: std, loadPoint: { id: 'barn', name: 'The barn' },
     assumptions: defaultAssumptions(), matrix, judgements, objective: obj,
+    /* SAT-CREW: the owner's barn deadline, on every solve of this day. */
+    ownerOutBy: (inputs.crew && inputs.crew.intent.owner_out_by) || null,
     ...(extra || {})
   });
   return {
@@ -274,10 +313,23 @@ export async function dayWorld(db, env, date, { syntheticRoad = false } = {}) {
     /* EVERY CONTINGENCY HONOURS THE PINS. "What if Cole says yes" is a question
        about the day Lyle has decided on, so a scenario must keep the make-good first
        rather than quietly comparing against a route nobody is going to drive. */
-    planWith: (drivers, availability, obj) => planWithPins({
-      build: (extra) => build(drivers, availability, obj, extra),
+    /* `extraTrucks` (S5): a what-if may give a driver HSF has no plannable truck for a PROVISIONAL
+       one, so the question "would it help if they came?" can be answered at all. It replaces that
+       driver's truck for this solve only; nothing is written, and the real day keeps refusing to
+       plan an unknown truck. */
+    /* `orders` (P3): a staffing what-if may ask "could this crew also take one more Junior?". The
+       hypothetical order exists for the length of one solve and is never written, never routed and
+       never shown to a customer — see _lib/staffing-tightness.mjs. */
+    /* `keepPins` (ST1): a staffing what-if that KEEPS a confirmed driver on his own base-plan stops —
+       "who delivers it" pins for this solve only, in place of any live pin on the same delivery. */
+    planWith: (drivers, availability, obj, { extraTrucks = null, orders: withOrders = null, keepPins = null } = {}) => planWithPins({
+      build: (extra) => build(drivers, availability, obj, extra, extraTrucks && extraTrucks.length
+        ? trucks.filter((t) => !extraTrucks.some((x) => x.driver_id === t.driver_id)).concat(extraTrucks)
+        : null, withOrders),
       recommend: (inp) => recommendPlan(inp, { judgements }),
-      pins
+      pins: keepPins && keepPins.length
+        ? (pins || []).filter((p) => !keepPins.some((k) => k.order_id === p.order_id)).concat(keepPins)
+        : pins
     }).plan
   };
 }
