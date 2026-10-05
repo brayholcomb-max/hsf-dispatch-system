@@ -20,7 +20,10 @@
  * kinds of evidence it has: an app-paid and linked customer is one opportunity, not two.
  *
  * WHEN (timing BOTH, whichever window contains today):
- *   ANNIVERSARY  the date they ordered in an earlier season, moved to this season, +/- 21 days.
+ *   ANNIVERSARY  OWNER RULE 2026-10-05: due 14 days BEFORE the anniversary of their LAST order
+ *                (last season's order date moved to this season, minus 14 days), and only if they
+ *                have not ordered again this season. The window stays open until 21 days after
+ *                the anniversary, then the row expires unasked.
  *   ELAPSED      last delivery + a per-package interval, for 30 days, inside the burn season
  *                (15 Oct to 28 Feb). The intervals are GUESSES until HSF has burn-rate data.
  *
@@ -37,12 +40,13 @@
 
 import { newId, nowIso, dollarStringFromCents } from './db.mjs';
 import { normalizePhone } from './canonical.mjs';
-import { customerSalutation, normalizeTitle, withoutEmDash, DEFAULT_TITLE, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
+import { customerSalutation, greetingFor, normalizeTitle, withoutEmDash, DEFAULT_TITLE, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 import { senderPhrase } from './sender-identity.mjs';
 
 export const POLICY = {
   timing_mode: 'BOTH',
-  anniversary_lead_days: 21,
+  /* Owner 2026-10-05: due 14 days before the anniversary of the last order (was 21). */
+  anniversary_lead_days: 14,
   anniversary_trail_days: 21,
   elapsed_days: { FRESHMAN: 30, SOPHOMORE: 45, JUNIOR: 60, SENIOR: 90, CUSTOM: 60, MIXED: 60 },
   elapsed_window_days: 30,
@@ -253,10 +257,15 @@ export function judge(rows, today, policy = POLICY) {
     else if (since < policy.min_days_since_delivery) reason = 'TOO_SOON';
     else if (acted.has(phone)) reason = acted.get(phone);
 
-    /* Both windows are computed even when one fires, so later analysis can compare them. */
-    const priorOrders = list.filter((x) => seasonOf(x.ordered) !== season);
-    const anniversaries = priorOrders.map((x) => inSeason(x.ordered.slice(5, 10), today)).sort();
-    const ann = anniversaries.find((d) => daysBetween(d, today) <= policy.anniversary_trail_days) || null;
+    /* Both windows are computed even when one fires, so later analysis can compare them.
+       THE ANNIVERSARY OF THE LAST ORDER (owner 2026-10-05), and only for a customer who has not
+       ordered again this season: someone who already bought this season is not "due" by the
+       calendar (the time-since-last-order model still covers a customer who has burned through). */
+    const orderedThisSeason = list.some((x) => seasonOf(x.ordered) === season);
+    const lastPrior = orderedThisSeason ? null
+      : list.slice().sort((a, b) => (a.ordered < b.ordered ? 1 : a.ordered > b.ordered ? -1 : 0))[0] || null;
+    const annCandidate = lastPrior ? inSeason(lastPrior.ordered.slice(5, 10), today) : null;
+    const ann = annCandidate && daysBetween(annCandidate, today) <= policy.anniversary_trail_days ? annCandidate : null;
     const annOpen = ann ? addDays(ann, -policy.anniversary_lead_days) : null;
     const annClose = ann ? addDays(ann, policy.anniversary_trail_days) : null;
     const interval = policy.elapsed_days[last.package] || policy.elapsed_days.JUNIOR;
@@ -264,7 +273,7 @@ export function judge(rows, today, policy = POLICY) {
     const dueClose = addDays(due, policy.elapsed_window_days);
     const annNow = ann && today >= annOpen && today <= annClose;
     const elapsedNow = today >= due && today <= dueClose && inBurnSeason(today, policy.burn_season);
-    const row = { ...base, anniversary_date: ann, elapsed_due_date: due };
+    const row = { ...base, anniversary_date: ann, elapsed_due_date: due, ordered_this_season: orderedThisSeason };
 
     if (reason) { out.push({ ...row, state: 'SUPPRESSED', suppress_reason: reason }); continue; }
     if (annNow || elapsedNow) {
@@ -302,7 +311,8 @@ export function whyWords(o) {
   return [
     'Last order: ' + packageWords(o.last_package) + ', ' + monthYear(o.last_paid_date),
     o.seasons_bought > 1 ? 'Bought in ' + o.seasons_bought + ' seasons' : (o.paid_orders > 1 ? o.paid_orders + ' orders' : 'One order so far'),
-    o.trigger_model === 'ANNIVERSARY' ? 'Timing: around when they ordered last season'
+    o.trigger_model === 'ANNIVERSARY'
+      ? 'Timing: due 14 days before ' + (o.anniversary_date ? monthDay(o.anniversary_date) : 'the date') + ', when they ordered last season'
       : 'Timing: ' + o.days_since_last + ' days since their last delivery'
   ];
 }
@@ -317,7 +327,9 @@ export function reasonWords(o) {
       ? 'order form and your paid ledger agree (you confirmed the match)'
       : 'in the app';
   const timing = o.trigger_model === 'ANNIVERSARY'
-    ? 'Around when they ordered last season' + (o.anniversary_date ? ' (' + monthDay(o.anniversary_date) + ')' : '') + '.'
+    ? 'Last season they ordered around ' + (o.anniversary_date ? monthDay(o.anniversary_date) : 'this time') +
+      '; due from 14 days before that' + (o.anniversary_date ? ' (' + monthDay(addDays(o.anniversary_date, -POLICY.anniversary_lead_days)) + ')' : '') +
+      ', and they have not ordered again this season.'
     : o.days_since_last + ' days since their last delivery.';
   return 'Paid for ' + (o.last_package === 'UNKNOWN' ? 'firewood' : 'a ' + packageWords(o.last_package)) + ' in ' +
     monthYear(o.last_paid_date) + ', ' + proof + '. ' + timing + ' Clear to ask: nothing owed, no open order or ' +
@@ -365,14 +377,14 @@ export function draftFor(o, actor) {
   const middle = o.trigger_model === 'ANNIVERSARY'
     ? 'You ordered firewood from us around this time before, so I wanted to check whether you need another delivery this season.'
     : 'It has been a little while since your last delivery, so I wanted to check whether you need more firewood this season.';
-  return { ok: true, text: withoutEmDash('Hi ' + sal.salutation + ', ' + senderPhrase(actor) + ' ' + middle) };
+  return { ok: true, text: withoutEmDash(greetingFor(sal) + ', ' + senderPhrase(actor) + ' ' + middle) };
 }
 
 /* The one follow-up. Same greeting and sender rule, no discount, no pressure. */
 export function followUpDraftFor(o, actor) {
   const sal = salutationFor(o);
   if (!sal.ok) return { ok: false, blocker: 'LAST_NAME_NEEDED', words: LAST_NAME_NEEDED_WORDS };
-  return { ok: true, text: withoutEmDash('Hi ' + sal.salutation + ', ' + senderPhrase(actor) +
+  return { ok: true, text: withoutEmDash(greetingFor(sal) + ', ' + senderPhrase(actor) +
     ' Just following up on my earlier text in case you would like another firewood delivery this season. No problem at all if not.') };
 }
 

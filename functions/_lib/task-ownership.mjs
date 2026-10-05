@@ -102,6 +102,8 @@ const AREA_BY_TYPE = {
   DRIVER_DROPPED_OUT: AREAS.OPERATIONS,
   /* notify-lyle-1: a driver who has not left the barn by the planned time is the day itself. */
   ROUTE_NOT_STARTED: AREAS.OPERATIONS,
+  /* ops-lane-1: shared with Bray (SHARED_TYPES below); filed under OPERATIONS for the feed. */
+  REORDERS_DUE: AREAS.OPERATIONS,
   PROBLEM_COMPLAINT: AREAS.OPERATIONS,
   PROBLEM_DAMAGE: AREAS.OPERATIONS,
   /* A CUSTOMER'S PROMISE AT RISK ON THE DAY (OCP1). The customer and the day are Lyle's. */
@@ -254,7 +256,8 @@ export function ownerOf(need) {
 export function assignOwnership(needs) {
   return (needs || []).map((n) => {
     const o = ownerOf(n);
-    return { ...n, area: o.area, owner: o.owner, owner_escalated: o.escalated };
+    return { ...n, area: o.area, owner: o.owner, owner_escalated: o.escalated,
+      ...(SHARED_TYPES.has(n && n.type) ? { shared_owners: [OWNERS.LYLE, OWNERS.BRAY] } : {}) };
   });
 }
 
@@ -265,8 +268,13 @@ export function assignOwnership(needs) {
  *
  * An unknown identity also sees everything, for the same reason — a filter that
  * fails closed on work is a filter that loses work. */
+/* SHARED CARDS (ops-lane-1, owner 2026-10-05): on BOTH owners' TODAY. Reorder texts are Lyle's
+   and Bray's alike; whoever acts first wins, and the queue behind the card is one server table. */
+export const SHARED_TYPES = new Set(['REORDERS_DUE']);
+
 export function isMine(need, identity) {
   if (!identity || identity === 'ADMIN') return true;
+  if (need && SHARED_TYPES.has(need.type) && (identity === OWNERS.LYLE || identity === OWNERS.BRAY)) return true;
   return ownerOf(need).owner === identity;
 }
 

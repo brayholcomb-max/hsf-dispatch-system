@@ -34,7 +34,7 @@
 import { clockWords } from './delivery-window.mjs';
 import { parseCommitment, commitmentInterval } from './commitments.mjs';
 import { senderPhrase, senderIsAPerson } from './sender-identity.mjs';
-import { customerSalutation, withoutEmDash } from './customer-name.mjs';
+import { customerSalutation, greetingFor, withoutEmDash } from './customer-name.mjs';
 
 /* THE UNCERTAINTY POLICY, stated once and in one place.
 
@@ -301,7 +301,7 @@ export function dayBeforeRouteText({
   /* "let me know" is only honest when a person is writing; the company fallback
      speaks as "us". */
   const person = senderIsAPerson(actor);
-  return withoutEmDash('Hi ' + who.salutation + ', ' + senderPhrase(actor) + ' ' +
+  return withoutEmDash(greetingFor(who) + ', ' + senderPhrase(actor) + ' ' +
     Driver + ' is scheduled to deliver your firewood ' + (when || 'soon') +
     ', and we expect to arrive between ' + clockWords(rangeStart) +
     ' and ' + clockWords(rangeEnd) + '. ' +
@@ -326,7 +326,7 @@ export function dayBeforeUpdateText({
   const who = customerSalutation(customerName, { title: customerTitle });
   if (!who.ok) return null;
   const driver = driverFirstName || 'your driver';
-  return withoutEmDash('Hi ' + who.salutation + ', ' + senderPhrase(actor) + ' Quick update on your delivery ' +
+  return withoutEmDash(greetingFor(who) + ', ' + senderPhrase(actor) + ' Quick update on your delivery ' +
     (when || 'soon') + ': ' + driver + ' is now expected between ' +
     clockWords(rangeStart) + ' and ' + clockWords(rangeEnd) + '. ' +
     'Sorry for the change. Please let ' + (senderIsAPerson(actor) ? 'me' : 'us') +

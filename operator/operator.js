@@ -556,6 +556,8 @@
     } else
     if (/^day:\d{4}-\d{2}-\d{2}$/.test(h)) { adoptRouteDate(h.slice(4)); state.screen = 'routes'; took = true; }
     else if (['today', 'orders', 'money', 'activity'].indexOf(h) !== -1) { state.screen = h; took = true; }
+    /* REORDER OPPORTUNITIES (ops-lane-1): the evening reminder opens ORDERS at the reorder list. */
+    else if (h === 'reorders') { state.screen = 'orders'; state.scrollToReorders = true; took = true; }
     /* NOW (ops-lane-1): #now, or #now:YYYY-MM-DD for one day; #trucks is the same screen. */
     else if (/^(now|trucks)(:\d{4}-\d{2}-\d{2})?$/.test(h)) {
       var nd = /:(\d{4}-\d{2}-\d{2})$/.exec(h);
@@ -2479,6 +2481,11 @@
         : '<div class="rowcard-actions">' +
             '<button type="button" class="btn btn--primary" data-act="texts-checked">I CHECKED</button>' +
           '</div>';
+    } else if (nx.type === 'REORDERS_DUE') {
+      /* REORDER TEXTS DUE (ops-lane-1): on Lyle's and Bray's TODAY; opens the reorder list. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="go-reorders">OPEN REORDER OPPORTUNITIES</button>' +
+        '</div>';
     } else if ((nx.type === 'ROUTE_NOT_STARTED' || nx.type === 'DRIVER_DROPPED_OUT') && nx.driver_id) {
       /* A DRIVER WHO HAS NOT LEFT THE BARN, OR WHO DROPPED OUT (ops-lane-1, notify-lyle-1): the day,
          where his deliveries are — not his truck sheet. Both are what a notification opens. */
@@ -2514,7 +2521,8 @@
    * decides or sends is shown and left for him to tap. If the card is gone (handled already, or it
    * is the other owner's), he is told so and taken where the feed would have gone. */
   var FOCUS_OPENS = { 'go-routes': 1, 'fix-truck': 1, 'order-edit': 1, 'more-open': 1, 'outreach-open': 1,
-    'go-money': 1, 'cycle-phones': 1, 'recovery-open': 1, 'day-review': 1, 'distance-open': 1, 'thank-open': 1 };
+    'go-money': 1, 'cycle-phones': 1, 'recovery-open': 1, 'day-review': 1, 'distance-open': 1, 'thank-open': 1,
+    'go-reorders': 1 };
   function focusAskedCard() {
     var f = state.focusCard;
     if (!f || state.screen !== 'today') return;
@@ -2741,6 +2749,14 @@
           'HSF sends nothing: copy an approved text, send it from your phone, then tap I SENT IT. ' +
           'At most one follow-up per customer per season.</p>' + stats +
         state.reorders.map(function (o) { return reorderRowHtml(o, 'queue'); }).join('') + extra;
+    }).then(function () {
+      /* Opened from the evening reminder or TODAY's card (ops-lane-1): land on the list. */
+      var box = el('reorderCard');
+      if (state.scrollToReorders && box) {
+        state.scrollToReorders = false;
+        box.setAttribute('data-landed', '1');
+        try { box.scrollIntoView({ block: 'start' }); } catch (e) { /* cosmetic */ }
+      }
     }).catch(function (err) {
       var box = el('reorderCard');
       if (box) box.innerHTML = '<h2>Reorder opportunities</h2><p class="err">' + esc(err.message) + '</p>';
@@ -7792,9 +7808,12 @@
     if (act === 'now-driver') { state.nowDriver = id; render(); window.scrollTo(0, 0); return; }
     if (act === 'now-back') { state.nowDriver = null; render(); window.scrollTo(0, 0); return; }
     if (act === 'now-refresh') { loadNow(); return; }
+    /* REORDER TEXTS DUE (ops-lane-1): TODAY's card opens ORDERS at the reorder list. */
+    if (act === 'go-reorders') { state.screen = 'orders'; state.scrollToReorders = true; render(); return; }
     if (act === 'activity-open') {
       var where = String(t.getAttribute('data-screen') || 'today');
       if (/^day:\d{4}-\d{2}-\d{2}$/.test(where)) { adoptRouteDate(where.slice(4)); state.screen = 'routes'; }
+      else if (where === 'reorders') { state.screen = 'orders'; state.scrollToReorders = true; }
       else state.screen = ['orders', 'money', 'today'].indexOf(where) !== -1 ? where : 'today';
       render(); return;
     }

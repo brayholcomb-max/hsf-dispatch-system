@@ -29,7 +29,7 @@
  *
  * NOTHING IS SENT BY HSF. Each step prepares words a person copies and sends, and each step is
  * recorded only when that person says it went out. */
-import { salutationOrNull, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
+import { salutationOrNull, customerGreeting, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 import { customerFacingSenderName } from './sender-identity.mjs';
 import { REVIEW_LINK } from './review-request.mjs';
 import { FOLLOW_UP_SENT, FOLLOW_UP_SKIPPED, OUTCOMES } from './customer-follow-up.mjs';
@@ -114,7 +114,7 @@ export function permissionText({ order, actor = null } = {}) {
   const who = greetingFor(order);
   if (!who) return null;
   const sender = customerFacingSenderName(actor);
-  const hello = 'Hi ' + who + ', ';
+  const hello = customerGreeting(order && order.customer_name, { title: order && order.title }) + ', ';
   const intro = sender ? 'this is ' + sender + ' with High School Firewood. '
     : 'this is High School Firewood. ';
   return hello + intro +

@@ -27,9 +27,9 @@ function ok(label, cond, extra) {
   if (!cond) { failures++; console.log('FAIL ' + label + (extra !== undefined ? '  ' + JSON.stringify(extra) : '')); }
   else { passes++; console.log('PASS ' + label); }
 }
-const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), a === b, { expected: b });
+const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), a === b || (typeof a === 'object' && a !== null && JSON.stringify(a) === JSON.stringify(b)), { expected: b });
 
-const { customerSalutation, LAST_NAME_NEEDED, LAST_NAME_NEEDED_WORDS, EM_DASH } =
+const { customerSalutation, customerGreeting, greetingFor, LAST_NAME_NEEDED, LAST_NAME_NEEDED_WORDS, EM_DASH } =
   await import('../../functions/_lib/customer-name.mjs');
 const { dayBeforeRouteText, dayBeforeUpdateText } = await import('../../functions/_lib/day-before.mjs');
 const { customerUpdateDraft } = await import('../../functions/_lib/promise-risk.mjs');
@@ -136,10 +136,28 @@ eq('a recorded title outranks the default', customerSalutation('Ann Webb', { tit
 eq('  Dr. too', customerSalutation('Ann Webb', { title: 'dr.' }).salutation, 'Dr. Webb');
 eq('  a title field with junk in it is ignored, not echoed', customerSalutation('Ann Webb', { title: 'Sir Lord' }).salutation, 'Mr. Webb');
 eq('  and a title never invents a last name: Mr. + the first name', customerSalutation('Cassius', { title: 'Mr.' }).salutation, 'Mr. Cassius');
-eq('  Ms./Mrs./Miss with no last name reads Miss + the first name', customerSalutation('Nancy', { title: 'Ms.' }).salutation, 'Miss Nancy');
+/* OWNER RULE 2026-10-05 (supersedes 10/3's "Miss Nancy"): a first name only is "Ms." + the first
+   name when a Mrs./Ms./Miss is stored. */
+eq('  Ms./Mrs./Miss with no last name reads Ms. + the first name', customerSalutation('Nancy', { title: 'Ms.' }).salutation, 'Ms. Nancy');
+eq('  Mrs. and Miss too', [customerSalutation('Nancy', { title: 'Mrs.' }).salutation, customerSalutation('Nancy', { title: 'Miss' }).salutation], ['Ms. Nancy', 'Ms. Nancy']);
+eq('  Dr. is kept', customerSalutation('Lee', { title: 'Dr.' }).salutation, 'Dr. Lee');
 eq('  and says it is a first name only', customerSalutation('Nancy', { title: 'Mrs.' }).firstNameOnly, true);
 eq('a recorded title outranks a typed one', customerSalutation('Mr. Johnson', { title: 'Mrs.' }).salutation, 'Mrs. Johnson');
 eq('a typed Dr. is kept when nothing is recorded', customerSalutation('Dr. Lee', { title: '' }).salutation, 'Dr. Lee');
+
+console.log('\n== 1b. the greeting (owner rule 2026-10-05): Hi + surname, Hey + first name ==');
+eq('surname known: "Hi Mr. Smith"', customerGreeting('Lyle Smith'), 'Hi Mr. Smith');
+eq('  a stored title: "Hi Ms. Webb"', customerGreeting('Ann Webb', { title: 'Ms.' }), 'Hi Ms. Webb');
+eq('first name only, Mr. stored: "Hey Mr. Cassius"', customerGreeting('Cassius', { title: 'Mr.' }), 'Hey Mr. Cassius');
+eq('first name only, Ms. stored: "Hey Ms. Nancy"', customerGreeting('Nancy', { title: 'Ms.' }), 'Hey Ms. Nancy');
+eq('first name only, Mrs. stored: "Hey Ms. Nancy"', customerGreeting('nancy', { title: 'Mrs' }), 'Hey Ms. Nancy');
+/* NO TITLE STORED: the existing default for a first name only (10/3) stands, the first name alone;
+   DEFAULT_TITLE "Mr." is never guessed onto a first name. */
+eq('first name only, no title: "Hey Nancy" (no guessed Mr.)', customerGreeting('Nancy'), 'Hey Nancy');
+eq('a completely empty name: no greeting (CUSTOMER LAST NAME NEEDED)', [customerGreeting(''), customerGreeting(null), customerGreeting('   ')], [null, null, null]);
+eq('  an initial is still not a name', customerGreeting('Lyle S.'), null);
+eq('greetingFor reads the same answer', greetingFor(customerSalutation('Nancy', { title: 'Ms.' })), 'Hey Ms. Nancy');
+ok('no em dash in any greeting', !/\u2014/.test([customerGreeting('Nancy', { title: 'Ms.' }), customerGreeting('Lyle Smith')].join(' ')));
 
 console.log('\n== 2. the Driver app\'s copy agrees with the server, name for name ==');
 const ctx = { console };
@@ -208,6 +226,24 @@ checkText('service recovery', serviceFollowUpText(NICO, 'BRAY'));
 eq('service recovery, no last name: no draft', serviceFollowUpText('J.', 'BRAY'), null);
 checkText('old comms day-before', dayBeforeText(order));
 eq('old comms day-before, no last name: no draft', dayBeforeText(cassius), null);
+
+console.log('\n== 3c. a first name only (owner rule 2026-10-05): every template opens "Hey Ms. Nancy," ==');
+{
+  const nancy = { id: 'o3', customer_name: 'Nancy', title: 'Ms.' };
+  const opens = (l, t, want = 'Hey Ms. Nancy, ') => ok(l + ' opens ' + JSON.stringify(want), typeof t === 'string' && t.indexOf(want) === 0 && !/\u2014/.test(t), t);
+  opens('day-before', dayBeforeRouteText({ customerName: 'Nancy', customerTitle: 'Ms.', ...route }));
+  opens('day-before update', dayBeforeUpdateText({ customerName: 'Nancy', customerTitle: 'Ms.', ...route }));
+  opens('running late', customerUpdateDraft({ customerName: 'Nancy', customerTitle: 'Ms.', forecastArrivalMin: 800, minutesOver: 30, actor: 'OPERATOR' }).text);
+  opens('day-after check-in', dayAfterText({ customerName: 'Nancy', customerTitle: 'Ms.', driverFirstName: 'Lowell' }));
+  opens('follow-up queue text', queueFollowUpText({ order: nancy, deliveredByName: 'Lowell Reed', actor: 'BRAY' }));
+  for (const v of acknowledgmentVariants(nancy, 'OPERATOR')) opens('ACK ' + v.id, v.text);
+  opens('review permission ask', permissionText({ order: nancy, actor: 'BRAY' }));
+  opens('old comms day-before', dayBeforeText(nancy));
+  opens('a stored Mr.: "Hey Mr. Cassius,"', dayBeforeRouteText({ customerName: 'Cassius', customerTitle: 'Mr.', ...route }), 'Hey Mr. Cassius, ');
+  opens('no title stored: "Hey Nancy," (no guessed title)', dayBeforeRouteText({ customerName: 'Nancy', ...route }), 'Hey Nancy, ');
+  opens('a surname still opens "Hi Mr. Du Pienaar,"', dayBeforeRouteText({ customerName: NICO, ...route }), 'Hi Mr. Du Pienaar, ');
+  eq('a completely empty name still drafts nothing', [dayBeforeRouteText({ customerName: '', ...route }), acknowledgmentVariants({ id: 'o4', customer_name: '' }, 'OPERATOR').length], [null, 0]);
+}
 
 console.log('\n== 3b. the sender is who is signed in, never hard-coded ==');
 {

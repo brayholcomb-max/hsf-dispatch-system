@@ -24,7 +24,7 @@
      Household context RAISES confidence; it never collapses identities.
    * AN AMBIGUOUS MATCH NEVER CREDITS A BONUS. It becomes a task for a person. */
 
-import { salutationOrNull } from './customer-name.mjs';
+import { salutationOrNull, customerGreeting } from './customer-name.mjs';
 import { normalizePhone, normalizeAddress, lastNameOf } from './canonical.mjs';
 import { senderPhrase } from './sender-identity.mjs';
 
@@ -176,7 +176,7 @@ export function canThank({ match, phone }) {
    thank-reviewer list then shows CUSTOMER LAST NAME NEEDED instead of a draft. */
 const hiTo = (name, title = null) => {
   const who = salutationOrNull(name, { title });
-  return who ? 'Hi ' + who + ', ' : null;
+  return who ? customerGreeting(name, { title }) + ', ' : null;
 };
 
 /* The owner's own wording, for a review that was positive or neutral.

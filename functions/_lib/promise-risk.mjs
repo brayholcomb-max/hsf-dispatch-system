@@ -21,7 +21,7 @@
 import { commitmentInterval } from './commitments.mjs';
 import { clockWords } from './delivery-window.mjs';
 import { senderPhrase } from './sender-identity.mjs';
-import { customerSalutation, LAST_NAME_NEEDED, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
+import { customerSalutation, greetingFor, LAST_NAME_NEEDED, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 
 export const PROMISE_POLICY = Object.freeze({
   ATTENTION_AT_MIN: 30,     // ≤ 30 minutes of slack: Lyle should see it
@@ -173,7 +173,7 @@ export function customerUpdateDraft({ customerName, customerTitle = null, foreca
       why: LAST_NAME_NEEDED_WORDS + '. Add their last name to the order; HSF texts customers as ' +
            'Mr. and their last name.' };
   }
-  const text = 'Hi ' + who.salutation + ', ' + senderPhrase(actor) +
+  const text = greetingFor(who) + ', ' + senderPhrase(actor) +
     ' We’re running a little behind the window we gave you. Our current estimate is around ' +
     clockWords(around) + '. I wanted to keep you updated, and I appreciate your patience.';
   return { needed: true, reason: 'OUTSIDE_PROMISE', text: text.replace(/—/g, ','),

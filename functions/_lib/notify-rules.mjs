@@ -63,7 +63,11 @@ export const NOTIFY_KINDS = [
   { category: 'COMMITTED_DRIVER_CHANGED', owner: 'BRAY', urgent: false,
     label: 'A confirmed driver changed plans this week' },
   { category: 'SYSTEM_FAILURE', owner: 'BRAY', urgent: true,
-    label: 'New orders are not arriving (order sync off)' }
+    label: 'New orders are not arriving (order sync off)' },
+  /* ops-lane-1 (owner 2026-10-05): both of them are reminded, whoever acts first wins. Once an
+     evening at most, never in quiet hours (reorder-notify.mjs). */
+  { category: 'REORDER_DUE', owner: 'OPERATOR', shared: true, urgent: false, default_to: 'BOTH',
+    label: 'Past customers are due for a reorder text (one evening reminder, to Lyle and Bray)' }
 ];
 const KIND = new Map(NOTIFY_KINDS.map((k) => [k.category, k]));
 export const isKnownKind = (c) => KIND.has(String(c || ''));
@@ -73,7 +77,7 @@ export const DEFAULT_QUIET = { on: true, start: '21:00', end: '07:00' };
 
 export function defaultRules() {
   const kinds = {};
-  for (const k of NOTIFY_KINDS) kinds[k.category] = { on: true, to: 'OWNER', through_quiet: !!k.urgent };
+  for (const k of NOTIFY_KINDS) kinds[k.category] = { on: true, to: k.default_to || 'OWNER', through_quiet: !!k.urgent };
   return { version: 1, kinds, quiet: { ...DEFAULT_QUIET }, updated_at: null, updated_by: null };
 }
 

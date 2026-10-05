@@ -46,7 +46,7 @@
    worth the Saturday it costs even with the surcharge on it, so a minimum
    sensible order is recommended alongside the fee. */
 
-import { salutationOrNull, withoutEmDash } from './customer-name.mjs';
+import { salutationOrNull, customerGreeting, withoutEmDash } from './customer-name.mjs';
 import { senderPhrase } from './sender-identity.mjs';
 
 export const BARN_ADDRESS = '4081 Timber Ridge Road, Ball Ground, GA';
@@ -284,7 +284,7 @@ export function customerFeeText({ surchargeCents, totalCents, customerName, titl
   if (!body) return null;
   const who = salutationOrNull(customerName, { title });
   if (!who) return null;
-  return withoutEmDash('Hi ' + who + ', ' + senderPhrase(actor) + ' ' + body);
+  return withoutEmDash(customerGreeting(customerName, { title }) + ', ' + senderPhrase(actor) + ' ' + body);
 }
 
 /* ---------------------------------------------------------------------------

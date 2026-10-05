@@ -42,6 +42,7 @@ import { closeDeliveredRecoveries } from './service-recovery-close.mjs';
 import { sendPush, VAPID_PUBLIC_KEY, NOTIFICATION_TEXT } from './web-push.mjs';
 import { readRules, decide, recipientsFor, deepLinkFor } from './notify-rules.mjs';
 import { routesNotStarted } from './route-not-started.mjs';
+import { reorderEvent } from './reorder-notify.mjs';
 
 export const SEVERITY = { INFO: 'INFO', ATTENTION: 'ATTENTION', ACTION_REQUIRED: 'ACTION_REQUIRED', URGENT: 'URGENT' };
 const SEV_RANK = { INFO: 0, ATTENTION: 1, ACTION_REQUIRED: 2, URGENT: 3 };
@@ -67,7 +68,10 @@ export const PUSH = {
   DRIVER_NEEDS_TRUCK: 'A driver has no truck on file and cannot take a route.',
   CUSTOMER_COMPLAINT: 'A customer reported a problem. Open TODAY.',
   LONG_DISTANCE_UNPRICED: 'A delivery on the {day} route still has no long-distance fee decided.',
-  PAYMENT_MISMATCH: 'A payment does not match what was due. Open MONEY.'
+  PAYMENT_MISMATCH: 'A payment does not match what was due. Open MONEY.',
+  /* ops-lane-1 (owner 2026-10-05): to Lyle AND Bray, once an evening at most. A count, never a
+     customer. */
+  REORDER_DUE: '{count} due for a reorder text. Open ORDERS.'
 };
 /* A shortage three weeks out is a job for this week, not an interruption. */
 export const STAFFING_PUSH_WITHIN_DAYS = 7;
@@ -90,7 +94,13 @@ const shortDay = (iso) => {
 };
 export function pushSentence(category, ev = {}) {
   const t = PUSH[category];
-  return t ? 'HSF: ' + t.replace('{day}', ev.delivery_date ? shortDay(ev.delivery_date) : 'the day') : null;
+  if (!t) return null;
+  /* {count}: how many past customers are due (REORDER_DUE), from the event or its summary. */
+  const n = Number.isFinite(Number(ev.count)) && ev.count !== null && ev.count !== undefined ? Number(ev.count)
+    : (/^(\d+) past customers? /.exec(String(ev.summary || '')) || [])[1];
+  const count = n === undefined || n === null || n === '' ? 'Past customers are'
+    : (Number(n) === 1 ? '1 past customer is' : Number(n) + ' past customers are');
+  return 'HSF: ' + t.replace('{day}', ev.delivery_date ? shortDay(ev.delivery_date) : 'the day').replace('{count}', count);
 }
 const ownerFor = (cardType) => ownerOf({ type: cardType }).owner;
 /* One line a person reads: dates as days ("Sat Sep 26", never 2026-09-26) and a card's shouted
@@ -280,6 +290,11 @@ async function deriveDesired(db, { today, now }) {
       summary: (String(r.driver_name || 'A driver').split(' ')[0]) + ' has not left the barn — was due at ' +
         r.planned_leave_words, state_key: 'LATE:' + r.route_id,
       push_category: r.level === 'NO_SHOW' ? 'ROUTE_NO_SHOW' : 'ROUTE_NOT_STARTED' });
+  }
+  /* REORDER OPPORTUNITIES DUE (ops-lane-1): one evening reminder to Lyle and Bray. */
+  {
+    const rr = await reorderEvent(db, { today, now, rules: await readRules(db) }).catch(() => null);
+    if (rr) put(rr);
   }
   for (const e of problems) {
     const money = e.type === 'PAYMENT_MISMATCH';
@@ -729,7 +744,8 @@ export async function latestPushFor(db, endpoint, { withinMinutes = 120, now = D
   if (!sub) return null;
   const rules = await readRules(db);
   const { results: recentPushed = [] } = await db.prepare(
-    `SELECT id, push_category, delivery_date, open_screen, pushed_at, owner, obligation_id, subject_type, subject_id, source
+    `SELECT id, push_category, delivery_date, open_screen, pushed_at, owner, obligation_id, subject_type, subject_id, source,
+            summary
        FROM operator_events
       WHERE pushed_at IS NOT NULL AND pushed_at >= ?
       ORDER BY pushed_at DESC LIMIT 20`)
@@ -815,6 +831,7 @@ export const EVENT_WORDS = {
   DRIVER_NEEDS_TRUCK: 'No truck on file',
   CUSTOMER_COMPLAINT: 'Customer complaint',
   PAYMENT_MISMATCH: 'Payment does not match',
+  REORDER_DUE: 'Reorder texts due',
   DRIVER_OUTREACH_NEEDED: 'Drivers to contact',
   COMMITTED_SHIFT_AT_RISK: 'Confirmed shift changed',
   COMMITTED_DRIVER_CHANGED: 'Confirmed driver changed plans',

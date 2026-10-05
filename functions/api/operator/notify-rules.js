@@ -33,7 +33,7 @@ async function view(context, db, identity) {
     kinds: NOTIFY_KINDS.map((k) => {
       const r = rules.kinds[k.category];
       const to = recipientsFor(rules, k.category, k.owner);
-      return { category: k.category, label: k.label, card_owner: k.owner, card_owner_name: WHO[k.owner],
+      return { category: k.category, label: k.label, card_owner: k.owner, card_owner_name: k.shared ? 'Lyle and Bray' : WHO[k.owner],
         urgent: k.urgent, on: r.on, to: r.to, through_quiet: r.through_quiet,
         goes_to: to, goes_to_names: to.map((x) => WHO[x]),
         says: pushSentence(k.category, { delivery_date: '2026-10-10' }) };

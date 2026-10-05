@@ -57,11 +57,18 @@ console.log('\n== the words: Mr. + last name, the sender who is signed in, no di
   for (const [l, t] of [['ask', draftFor(o, 'BRAY').text], ['follow-up', f]]) {
     ok(l + ': no em dash, no discount, no offer', !/—/.test(t) && !/discount|%|\boff\b|deal|coupon|free/i.test(t), t);
   }
-  /* Owner rule 2026-10-03 ("Miss Nancy", customer-name.mjs): with no surname known, the first name
-     (with a recorded title, else alone). A confirmed surname still wins; nothing is ever invented. */
-  ok('a first name alone, no surname known: greeted by that first name, no invented Mr.',
-    /^Hi Wren, this is Bray with High School Firewood\. /.test(draftFor({ customer_name: 'Wren' }, 'BRAY').text || ''), draftFor({ customer_name: 'Wren' }, 'BRAY'));
-  eq('  a recorded Ms. on a first name reads Miss', salutationFor({ customer_name: 'Wren', title: 'Ms.' }).salutation, 'Miss Wren');
+  /* OWNER RULE 2026-10-05 (customer-name.mjs; supersedes 10/3's "Miss Nancy"): with no surname
+     known, "Hey Mr. <First>," or "Hey Ms. <First>," with the stored title; no title stored: the
+     existing default, the first name alone. A confirmed surname still wins; nothing is invented. */
+  ok('a first name alone, no title stored: "Hey Wren," (no guessed title)',
+    /^Hey Wren, this is Bray with High School Firewood\. /.test(draftFor({ customer_name: 'Wren' }, 'BRAY').text || ''), draftFor({ customer_name: 'Wren' }, 'BRAY'));
+  ok('  a stored Ms.: "Hey Ms. Wren,"', /^Hey Ms\. Wren, this is Bray with High School Firewood\. /.test(draftFor({ customer_name: 'Wren', title: 'Ms.' }, 'BRAY').text || ''),
+    draftFor({ customer_name: 'Wren', title: 'Ms.' }, 'BRAY'));
+  ok('  a stored Mr.: "Hey Mr. Wren," and the follow-up greets the same way',
+    /^Hey Mr\. Wren, /.test(draftFor({ customer_name: 'Wren', title: 'Mr.' }, 'BRAY').text || '') &&
+    /^Hey Mr\. Wren, /.test(followUpDraftFor({ customer_name: 'Wren', title: 'Mr.' }, 'BRAY').text || ''));
+  ok('  no em dash in a first-name draft', !/\u2014/.test(draftFor({ customer_name: 'Wren', title: 'Ms.' }, 'BRAY').text));
+  eq('  a recorded Ms. on a first name reads Ms.', salutationFor({ customer_name: 'Wren', title: 'Ms.' }).salutation, 'Ms. Wren');
   eq('no name at all: LAST NAME NEEDED, no words', draftFor({ customer_name: '' }, 'BRAY').ok, false);
   eq('  a household is not a first name: LAST NAME NEEDED', draftFor({ customer_name: 'The Smiths' }, 'BRAY').ok, false);
   eq('a linked identity with a confirmed surname and a one-word name is greeted by that surname',
@@ -115,6 +122,35 @@ console.log('\n== one phone is one contact, however it bought (pure) ==');
   const tip = j.find((x) => x.phone_key === '9705550199');
   eq('a ledger tip is never revenue: min(due, paid)', tip.last_amount_cents, 29500);
   eq('  and the linked purchase is dated by the ledger (paid) date, the anniversary by the order date', [tip.last_paid_date, tip.anniversary_date], ['2032-10-22', '2033-10-20']);
+}
+
+console.log('\n== timing (owner 2026-10-05): due 14 days before the anniversary of the LAST order (pure) ==');
+{
+  const P = (over = {}) => ({ paid: [], linked: [], open: [], recovery: [], owed: [], consent: [], seasonRows: [], ...over });
+  const app = (id, phone, ordered, delivered, pkg = 'JUNIOR') => ({ id, phone, customer_name: 'ZZ Tim Puretime', package: pkg,
+    ordered_at: ordered + 'T15:00:00Z', stop_date: delivered, entry_id: 'rev_' + id, revenue_cents: 29500 });
+  eq('the policy says 14 days before', POLICY.anniversary_lead_days, 14);
+  const one = P({ paid: [app('o1', '(970) 555-0201', '2032-10-20', '2032-10-23')] });
+  const at = (d) => judge(one, d)[0];
+  eq('15 days before the anniversary: not yet (UPCOMING, due on the 14th day before)', [at('2033-10-05').state, at('2033-10-05').next_date], ['UPCOMING', '2033-10-06']);
+  eq('14 days before (Oct 6 for an Oct 20 order): DUE', [at('2033-10-06').state, at('2033-10-06').trigger_model, at('2033-10-06').eligible_on], ['ELIGIBLE', 'ANNIVERSARY', '2033-10-06']);
+  eq('  still due on the anniversary itself', at('2033-10-20').state, 'ELIGIBLE');
+  eq('  the window closes 21 days after it', [at('2033-11-10').state, at('2033-11-11').state === 'ELIGIBLE' && at('2033-11-11').trigger_model === 'ANNIVERSARY'], ['ELIGIBLE', false]);
+  const two = P({ paid: [app('o2', '(970) 555-0202', '2031-09-01', '2031-09-03'), app('o3', '(970) 555-0202', '2032-11-15', '2032-11-17')] });
+  eq('the anniversary is of the LAST order (Nov 15), not an earlier one (Sep 1)',
+     [judge(two, '2033-09-01').map((x) => x.state)[0], judge(two, '2033-11-01').map((x) => [x.state, x.anniversary_date])[0]],
+     ['UPCOMING', ['ELIGIBLE', '2033-11-15']]);
+  const again = P({ paid: [app('o4', '(970) 555-0203', '2032-10-20', '2032-10-23'), app('o5', '(970) 555-0203', '2033-07-10', '2033-07-12')] });
+  const j = judge(again, '2033-10-08')[0];
+  ok('ordered again this season: not due by the anniversary', j.trigger_model !== 'ANNIVERSARY' && j.anniversary_date === null && j.ordered_this_season === true, j);
+  const sup = P({ paid: [app('o6', '(970) 555-0204', '2032-10-20', '2032-10-23')], open: [{ phone: '(970) 555-0204' }] });
+  eq('every suppression still holds (an open order)', judge(sup, '2033-10-08')[0].suppress_reason, 'HAS_OPEN_ORDER');
+  const owed = P({ paid: [app('o7', '(970) 555-0205', '2032-10-20', '2032-10-23')], owed: [{ phone: '(970) 555-0205' }] });
+  eq('  money owed', judge(owed, '2033-10-08')[0].suppress_reason, 'BALANCE_OWED');
+  const out = P({ paid: [app('o8', '(970) 555-0206', '2032-10-20', '2032-10-23')], consent: [{ phone_key: '9705550206', action: 'OPT_OUT' }] });
+  eq('  opted out', judge(out, '2033-10-08')[0].suppress_reason, 'OPTED_OUT');
+  eq('  two messages a season is still the cap', nextMessage({ state: 'SENT_MANUALLY', sent_at: '2033-10-08T15:00:00Z', follow_up_at: '2033-10-19T15:00:00Z' }, '2033-10-20').why, 'LIMIT_REACHED');
+  eq('  the one follow-up still opens 10 days after the ask', nextMessage({ state: 'SENT_MANUALLY', sent_at: '2033-10-08T15:00:00Z' }, '2033-10-18').kind, 'FOLLOW_UP');
 }
 
 if ((await fetch(API + '/api/health').then((r) => r.status).catch(() => 0)) !== 200 || !DB) {
@@ -222,10 +258,10 @@ ok('  the text says "Mr." and the last name, never the first name',
   a && /^Hi Mr\. Rrsmith\d*, this is .*High School Firewood\. You ordered firewood from us around this time before/.test(a.draft), a && a.draft);
 ok('  the row names the customer as Mr. + last name', a && a.customer === 'Mr. Rrsmith' + stamp, a && a.customer);
 ok('  the text has no em dash and promises no discount', a && !/—/.test(a.draft) && !/discount|%|off\b/i.test(a.draft));
-ok('  and says why, in words', a && a.why.some((w) => /Last order: Junior/.test(w)) && a.why.some((w) => /around when they ordered/.test(w)), a && a.why);
+ok('  and says why, in words', a && a.why.some((w) => /Last order: Junior/.test(w)) && a.why.some((w) => /due 14 days before Oct 15, when they ordered last season/.test(w)), a && a.why);
 eq('  last purchase month, package and the suggested package (same as last)',
   a && [a.last_purchase_month, a.package, a.suggested_package_words], ['Oct 2032', 'Junior', 'Junior (same as last time)']);
-ok('  and the reason eligible, in words', a && /^Paid for a Junior in Oct 2032, in the app\. Around when they ordered last season \(Oct 15\)\. Clear to ask: nothing owed, no open order or service issue, no stop request/.test(a.reason), a && a.reason);
+ok('  and the reason eligible, in words', a && /^Paid for a Junior in Oct 2032, in the app\. Last season they ordered around Oct 15; due from 14 days before that \(Oct 1\), and they have not ordered again this season\. Clear to ask: nothing owed, no open order or service issue, no stop request/.test(a.reason), a && a.reason);
 eq('  it waits for the owner: ELIGIBLE, not approved', a && a.state, 'ELIGIBLE');
 ok('a customer with no usable name (no first name, no surname) is offered with no draft: LAST NAME NEEDED',
   !!b && b.draft === null && /LAST NAME NEEDED/.test(b.blocker || '') && b.customer === null, b);

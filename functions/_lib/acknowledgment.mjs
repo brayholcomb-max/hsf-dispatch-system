@@ -27,12 +27,13 @@ export const ACK_SENT = 'ACK_SENT';
 
 import { senderPhrase } from './sender-identity.mjs';
 
-import { customerSalutation, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
+import { customerSalutation, customerGreeting, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 
 /* MR. + LAST NAME (owner rule 2026-09-25). Never the first name. The variants are only built
    when this is known; `acknowledgmentVariants` returns none otherwise, and the card says
    CUSTOMER LAST NAME NEEDED. */
-const hi = (o) => 'Hi ' + customerSalutation(o.customer_name, { title: o.title }).salutation + ', ';
+/* "Hi Mr. Smith," or, with a first name only, "Hey Ms. Nancy," (owner rule 2026-10-05). */
+const hi = (o) => customerGreeting(o.customer_name, { title: o.title }) + ', ';
 export const ackCanBeDrafted = (o) => customerSalutation(o && o.customer_name, { title: o && o.title }).ok;
 
 /* THE THREE VARIANTS. All three mean exactly the same thing, so the owner can

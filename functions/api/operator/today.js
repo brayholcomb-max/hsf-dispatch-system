@@ -36,6 +36,7 @@ import { dayMoneyOpen, openMoneyWords } from '../../_lib/day-money.mjs';
 import { oneCardPerCustomer, alsoWords, concernKeyOf } from '../../_lib/customer-concern.mjs';
 import { routesNotStarted } from '../../_lib/route-not-started.mjs';
 import { cardKeysOfNeed } from '../../_lib/notify-rules.mjs';
+import { reordersDue, dueWords } from '../../_lib/reorder-notify.mjs';
 import { dayCard, foldDayCards, planStageLabel, nextDeliveryDay } from '../../_lib/day-cycle.mjs';
 import { storedStaffing } from '../../_lib/staffing-refresh.mjs';
 
@@ -525,6 +526,21 @@ export const onRequestGet = handler(async (context) => {
       { route_id: ns.route_id, driver_id: ns.driver_id, route_date: ns.route_date, minutes_late: ns.minutes_late,
         late_level: ns.level, open_stops: ns.open_stops,
         recommended_action: 'Call ' + first + '. If they cannot go, open the day and move the deliveries.' });
+  }
+
+  /* REORDER TEXTS DUE (ops-lane-1, owner 2026-10-05). One card, on Lyle's AND Bray's TODAY
+     (task-ownership SHARED_TYPES), while any past customer is due and nobody has approved,
+     skipped, held or sent it. Its button opens ORDERS -> Reorder opportunities. Only on the
+     business today: the queue is about now. Never contacts a customer. */
+  if (date === bizToday) {
+    const dueRows = await quiet(reordersDue(db, date)) || [];
+    if (dueRows.length) {
+      add('WARN', 'REORDERS_DUE', dueWords(dueRows.length).replace(/^./, (c) => c.toUpperCase()),
+        'Approve, skip or send them from ORDERS, Reorder opportunities. Lyle and Bray both see this; ' +
+          'whoever handles a customer first takes them off the list for both.',
+        { reorders_due: dueRows.length, open_screen: 'reorders',
+          recommended_action: 'Open the reorder list. HSF sends nothing: copy an approved text and send it from your phone.' });
+    }
   }
 
   /* ---- availability gap: work on the day with nobody who accepted ---- */
