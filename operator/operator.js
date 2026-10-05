@@ -2321,7 +2321,7 @@
   }
 
   /* REORDER OPPORTUNITIES — THE OWNER'S APPROVAL QUEUE (Repeat Revenue 2).
-     One row per past paid customer: "Mr. <last name>" (never a first name, never invented), the
+     One row per past paid customer: "Mr. <last name>" (a first name only when no surname is known; never invented), the
      last purchase month and package, the suggested package (same as last), why they are eligible
      in words, and the drafted text. The owner taps APPROVE, SKIP or HOLD. Only an approved row
      shows COPY TEXT and I SENT IT: HSF sends nothing, Bray sends from his own phone. After the ask

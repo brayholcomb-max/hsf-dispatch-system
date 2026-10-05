@@ -324,7 +324,7 @@ export function reasonWords(o) {
     'service issue, no stop request, bought within 18 months, not asked this season.';
 }
 
-/* "Mr. Smith" (or a title somebody recorded), never a first name and never invented.
+/* "Mr. Smith" (or a title somebody recorded), never invented; a first name only when no surname is known.
    The app's own customer record: its name, parsed by the one salutation rule.
    A linked identity (migration 0083): the SURNAME the owner confirmed. An identity flagged
    surname_missing is LAST NAME NEEDED even when its name has two words: the importer found no
@@ -333,18 +333,29 @@ export function reasonWords(o) {
    their own name when it carries that surname; a surname typed in one case is title-cased. */
 const oneCase = (w) => (w === w.toLowerCase() || w === w.toUpperCase()
   ? w.toLowerCase().replace(/(^|[\s\-'\u2019])([a-z])/g, (m, p, c) => p + c.toUpperCase()) : w);
+/* A FIRST NAME ONLY WHEN NO SURNAME IS KNOWN (owner rule 2026-10-03, "Miss Nancy", in
+   customer-name.mjs). Since that rule, customerSalutation answers a one-word name with the first
+   name (ok, firstNameOnly, lastName null). Here a surname the owner confirmed always wins over a
+   first name, and an identity whose surname the importer could not stand behind may be greeted by
+   a one-word first name but never by a surname read out of a longer name. */
 export function salutationFor(o) {
   const bySurname = (s) => customerSalutation((normalizeTitle(o.title) || DEFAULT_TITLE) + ' ' + oneCase(String(s).trim()));
   if (o.name_from === 'IDENTITY') {
-    if (Number(o.surname_missing || 0) || !o.surname) return customerSalutation('');
+    if (Number(o.surname_missing || 0) || !o.surname) {
+      const first = customerSalutation(o.customer_name, { title: o.title });
+      return first.ok && first.firstNameOnly ? first : customerSalutation('');
+    }
     const own = customerSalutation(o.customer_name, { title: o.title });
-    if (own.ok && own.lastName.toLowerCase() === String(o.surname).trim().toLowerCase()) return own;
+    if (own.ok && own.lastName && own.lastName.toLowerCase() === String(o.surname).trim().toLowerCase()) return own;
     return bySurname(o.surname);
   }
   const sal = customerSalutation(o.customer_name, { title: o.title });
-  if (sal.ok || !o.surname) return sal;
-  const alt = bySurname(o.surname);
-  return alt.ok ? alt : sal;
+  if (sal.ok && !sal.firstNameOnly) return sal;
+  if (o.surname) {
+    const alt = bySurname(o.surname);
+    if (alt.ok) return alt;
+  }
+  return sal;
 }
 
 /* The words, rendered when read (the sender is whoever is signed in). Never guesses a name. */

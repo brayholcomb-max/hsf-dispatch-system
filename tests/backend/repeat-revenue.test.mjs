@@ -57,10 +57,23 @@ console.log('\n== the words: Mr. + last name, the sender who is signed in, no di
   for (const [l, t] of [['ask', draftFor(o, 'BRAY').text], ['follow-up', f]]) {
     ok(l + ': no em dash, no discount, no offer', !/—/.test(t) && !/discount|%|\boff\b|deal|coupon|free/i.test(t), t);
   }
-  eq('a first name alone: LAST NAME NEEDED, no words', draftFor({ customer_name: 'Wren' }, 'BRAY').ok, false);
+  /* Owner rule 2026-10-03 ("Miss Nancy", customer-name.mjs): with no surname known, the first name
+     (with a recorded title, else alone). A confirmed surname still wins; nothing is ever invented. */
+  ok('a first name alone, no surname known: greeted by that first name, no invented Mr.',
+    /^Hi Wren, this is Bray with High School Firewood\. /.test(draftFor({ customer_name: 'Wren' }, 'BRAY').text || ''), draftFor({ customer_name: 'Wren' }, 'BRAY'));
+  eq('  a recorded Ms. on a first name reads Miss', salutationFor({ customer_name: 'Wren', title: 'Ms.' }).salutation, 'Miss Wren');
+  eq('no name at all: LAST NAME NEEDED, no words', draftFor({ customer_name: '' }, 'BRAY').ok, false);
+  eq('  a household is not a first name: LAST NAME NEEDED', draftFor({ customer_name: 'The Smiths' }, 'BRAY').ok, false);
   eq('a linked identity with a confirmed surname and a one-word name is greeted by that surname',
     salutationFor({ customer_name: 'Wren', surname: 'Pureton' }).salutation, 'Mr. Pureton');
-  eq('  and with no surname at all, never invented', salutationFor({ customer_name: 'Wren', surname: null }).ok, false);
+  eq('  and with no surname at all, the first name, never an invented surname',
+    [salutationFor({ customer_name: 'Wren', surname: null }).salutation, salutationFor({ customer_name: 'Wren', surname: null }).lastName], ['Wren', null]);
+  eq('an IDENTITY with a one-word name and a confirmed surname: that surname (no crash on a null lastName)',
+    salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren', surname: 'pureton' }).salutation, 'Mr. Pureton');
+  eq('an IDENTITY flagged surname_missing with two words: LAST NAME NEEDED, no surname read out of the name',
+    salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren Pureton', surname: null, surname_missing: 1 }).ok, false);
+  eq('  flagged surname_missing with one word: the first name only',
+    salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren', surname: null, surname_missing: 1 }).salutation, 'Wren');
   /* The importer stores surnames lower-cased; the customer never reads "Mr. pureton". */
   eq('a linked identity: the spelling comes from their own name', salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren McPureton', surname: 'mcpureton' }).salutation, 'Mr. McPureton');
   eq('  a one-case surname is title-cased', salutationFor({ name_from: 'IDENTITY', customer_name: 'wren', surname: 'du pienaar' }).salutation, 'Mr. Du Pienaar');
@@ -214,7 +227,7 @@ eq('  last purchase month, package and the suggested package (same as last)',
   a && [a.last_purchase_month, a.package, a.suggested_package_words], ['Oct 2032', 'Junior', 'Junior (same as last time)']);
 ok('  and the reason eligible, in words', a && /^Paid for a Junior in Oct 2032, in the app\. Around when they ordered last season \(Oct 15\)\. Clear to ask: nothing owed, no open order or service issue, no stop request/.test(a.reason), a && a.reason);
 eq('  it waits for the owner: ELIGIBLE, not approved', a && a.state, 'ELIGIBLE');
-ok('a customer with only a first name is offered with no draft: LAST NAME NEEDED',
+ok('a customer with no usable name (no first name, no surname) is offered with no draft: LAST NAME NEEDED',
   !!b && b.draft === null && /LAST NAME NEEDED/.test(b.blocker || '') && b.customer === null, b);
 ok('a customer who has burned through a Junior since August is offered by time since last order',
   !!f && f.trigger_model === 'ELAPSED' && /It has been a little while/.test(f.draft || ''), f);
