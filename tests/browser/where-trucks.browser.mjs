@@ -272,6 +272,15 @@ try {
   {
     await js(`document.body.removeAttribute('data-hsf-now'); 1`);
     ok('it asks again by itself within 30 seconds, nobody tapping', await waitFor(`document.body.getAttribute('data-hsf-now')`, 40000));
+    /* A LOST ANSWER MUST NOT STOP IT (a phone at the edge of signal). The next ask fails; the one
+       after it must still come by itself. */
+    await js(`(function(){ var real = window.fetch, failed = 0; window.__nowFailed = 0;
+      window.fetch = function (u, o) { if (!failed && /where-trucks/.test(String(u))) { failed = 1; window.__nowFailed = 1;
+        return Promise.reject(new TypeError('Failed to fetch')); } return real.apply(this, arguments); };
+      document.body.removeAttribute('data-hsf-now'); return 1; })()`);
+    ok('  after a failed ask, it keeps asking and the screen comes back by itself',
+       await waitFor(`window.__nowFailed === 1 && document.body.getAttribute('data-hsf-now') && document.querySelectorAll('#nowList .trk').length === 4`, 75000),
+       await js(`({ failed: window.__nowFailed, mark: document.body.getAttribute('data-hsf-now') })`));
     await js(`document.body.removeAttribute('data-hsf-now'); document.querySelector('[data-act="now-refresh"]').click(); 1`);
     ok('Refresh asks again', await waitFor(`document.body.getAttribute('data-hsf-now')`, 15000));
     await js(`(function(){ location.hash = '#day:' + HSFBusinessDate.today(); return 1; })()`);

@@ -1859,9 +1859,8 @@
      with its time. Live Driver 4.20.0 never says when its app leaves the screen, so for its phones
      the screen never claims "app closed" — it says "No update since ... App closed or no signal."
 
-     REFRESHES ITSELF every 30 seconds while it is open and in view, and only then.
+     REFRESHES ITSELF every 30 seconds while it is open and in view, and only then (one ticker).
      ========================================================================= */
-  var nowTimer = null;
   var nowMap = null;
   function nowDay() { return state.nowDate || HSFBusinessDate.today(); }
   function renderNow() {
@@ -1883,25 +1882,39 @@
     loadNow();
   }
 
+  /* ONE TICKER, NOT A CHAIN OF TIMEOUTS. A chain re-armed by each answer stops for good the first
+     time an answer is lost, overtaken by a newer one, or arrives while a sheet is open; on a phone
+     at the edge of signal that is exactly when Lyle is looking. The ticker runs once a second while
+     NOW is on the screen and asks again when the last ask is refresh_seconds old (30), and only
+     while the page is in view and nothing is open over it. Answers carry a sequence number, so an
+     older answer that arrives late never paints over a newer one. */
+  var nowTick = null, nowSeq = 0, nowLastAsk = 0;
+  function ensureNowTicker() {
+    if (nowTick) return;
+    nowTick = setInterval(function () {
+      if (state.screen !== 'now' || !el('nowList')) { clearInterval(nowTick); nowTick = null; return; }
+      if (document.visibilityState !== 'visible' || overlayOpen()) return;
+      var every = Math.max(15, Number(state.nowData && state.nowData.refresh_seconds) || 30) * 1000;
+      if (Date.now() - nowLastAsk >= every) loadNow();
+    }, 1000);
+  }
   function loadNow() {
-    if (nowTimer) { clearTimeout(nowTimer); nowTimer = null; }
+    var seq = ++nowSeq;
+    nowLastAsk = Date.now();
+    ensureNowTicker();
     var date = nowDay();
     return api('/operator/where-trucks?date=' + encodeURIComponent(date)).then(function (d) {
-      if (state.screen !== 'now' || !el('nowList')) return;
+      if (seq !== nowSeq || state.screen !== 'now' || !el('nowList')) return;
       state.nowData = d;
       paintNow(d);
-      /* WHILE THE SCREEN IS OPEN AND IN VIEW, AND ONLY THEN. */
-      nowTimer = setTimeout(function () {
-        nowTimer = null;
-        if (state.screen === 'now' && document.visibilityState === 'visible' && !overlayOpen()) loadNow();
-      }, Math.max(15, Number(d.refresh_seconds) || 30) * 1000);
     }).catch(function (err) {
+      if (seq !== nowSeq) return;
       var box = el('nowList');
       if (box) box.innerHTML = '<section class="card"><p class="err">Could not load the drivers: ' + esc(err.message) + '</p></section>';
     });
   }
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && state.screen === 'now' && el('nowList') && !nowTimer) loadNow();
+    if (document.visibilityState === 'visible' && state.screen === 'now' && el('nowList')) loadNow();
   });
 
   function nowClock(iso) {
