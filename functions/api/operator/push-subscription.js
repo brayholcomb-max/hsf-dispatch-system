@@ -1,9 +1,7 @@
 /* /api/operator/push-subscription — register a phone for Operator alerts.
 
-   FOUNDATION ONLY. This stores and removes subscriptions; nothing sends yet.
-   See docs/PUSH_NOTIFICATIONS.md for exactly what is still required, and note
-   that the Operator app intentionally offers no "enable notifications" control
-   until sending actually works.
+   Stores and removes subscriptions. What is sent, and to whom, is the owner's rule set
+   (notify-rules.mjs, /api/operator/notify-rules); see docs/PUSH_NOTIFICATIONS.md.
 
      POST   { endpoint, keys: { p256dh, auth }, categories? }
      GET    → what is registered for this identity (never the keys)
@@ -26,7 +24,10 @@ const CATEGORIES = [
   'DRIVER_REQUIRED', 'PROMISE_TIGHT', 'PROMISE_URGENT', 'PROMISE_MISS',
   'REPAIR_APPROVAL', 'DRIVER_DROPPED', 'SYSTEM_FAILURE',
   /* DO1: a driver who confirmed work this week changed plans. */
-  'COMMITTED_DRIVER_CHANGED'
+  'COMMITTED_DRIVER_CHANGED',
+  /* notify-lyle-1: the rest of what cannot wait for TODAY (notify-rules.mjs NOTIFY_KINDS). */
+  'ROUTE_NOT_STARTED', 'ROUTE_NO_SHOW', 'DRIVER_TRUCK_CHANGE', 'DRIVER_NEEDS_TRUCK',
+  'CUSTOMER_COMPLAINT', 'LONG_DISTANCE_UNPRICED', 'PAYMENT_MISMATCH'
 ];
 
 export const onRequestPost = handler(async (context) => {
@@ -45,10 +46,15 @@ export const onRequestPost = handler(async (context) => {
   }
 
   /* Unknown categories are dropped rather than stored — a typo must not become
-     a category that silently never fires. */
+     a category that silently never fires.
+
+     NO LIST MEANS "WHAT THE OWNER'S RULES SAY" (notify-lyle-1). A phone used to freeze the list of
+     kinds it would hear about at the moment it subscribed, so every kind added later was silently
+     missing from it. The owner's rules (notify-rules.mjs) now decide what buzzes and for whom; a
+     phone that sends no list stores none (null), and hears every kind the rules send its person. */
   const wanted = Array.isArray(body.categories)
     ? body.categories.filter((c) => CATEGORIES.includes(String(c).toUpperCase()))
-    : CATEGORIES;
+    : null;
 
 
 /* A NEW LISTENER DESERVES THE ALERTS NOBODY EVER HEARD (5.0H.66).
@@ -82,10 +88,10 @@ async function wakeUndelivered(db) {
           SET p256dh = ?, auth = ?, categories_json = ?, identity = ?,
               operator_device_id = ?, active = 1, last_error = NULL
         WHERE id = ?`
-    ).bind(p256dh, auth, JSON.stringify(wanted), actor.identity,
+    ).bind(p256dh, auth, wanted ? JSON.stringify(wanted) : null, actor.identity,
       actor.deviceId || null, existing.id).run();
     await wakeUndelivered(db);
-    return ok({ subscription_id: existing.id, updated: true, categories: wanted, delivery: 'CUSTOMER_FOLLOW_UP_DUE' });
+    return ok({ subscription_id: existing.id, updated: true, categories: wanted || 'OWNER_RULES', delivery: 'OWNER_RULES' });
   }
 
   const id = newId('push');
@@ -94,20 +100,20 @@ async function wakeUndelivered(db) {
        (id, operator_device_id, identity, endpoint, p256dh, auth, categories_json, active, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`
   ).bind(id, actor.deviceId || null, actor.identity, endpoint, p256dh,
-    auth, JSON.stringify(wanted), ts).run();
+    auth, wanted ? JSON.stringify(wanted) : null, ts).run();
 
   await wakeUndelivered(db);
 
   await audit(db, {
     actorType: 'OPERATOR', actorId: actor.identity, action: 'PUSH_SUBSCRIBE',
-    entityType: 'push_subscription', entityId: id, after: { categories: wanted }
+    entityType: 'push_subscription', entityId: id, after: { categories: wanted || 'OWNER_RULES' }
   });
 
   return ok({
-    subscription_id: id, created: true, categories: wanted,
-    delivery: 'CUSTOMER_FOLLOW_UP_DUE',
-    note: 'Stored. Day-after customer check-ins are delivered by the notifier ' +
-      'Worker; every other category is still storage only.'
+    subscription_id: id, created: true, categories: wanted || 'OWNER_RULES',
+    delivery: 'OWNER_RULES',
+    note: 'Stored. This phone hears every kind the owner\u2019s notification rules send to ' +
+      actor.identity + ' (MORE \u2192 Notifications).'
   });
 });
 
@@ -122,10 +128,12 @@ export const onRequestGet = handler(async (context) => {
   return ok({
     subscriptions: results.map((r) => ({
       ...r,
-      categories: (() => { try { return JSON.parse(r.categories_json || '[]'); } catch { return []; } })(),
+      categories: r.categories_json
+        ? (() => { try { return JSON.parse(r.categories_json); } catch { return []; } })()
+        : 'OWNER_RULES',
       categories_json: undefined
     })),
-    delivery: 'CUSTOMER_FOLLOW_UP_DUE',
+    delivery: 'OWNER_RULES',
     available_categories: CATEGORIES
   });
 });

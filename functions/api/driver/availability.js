@@ -18,6 +18,7 @@ import { handler, ok, badRequest, unauthorized, forbidden, readJson, requireDb }
 import { driverGuard } from '../../_lib/auth.mjs';
 import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
 import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
+import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import { answerableDays, driverDayView, recordDriverAnswer, assumedHoursWords,
   DriverAvailabilityError, ANSWERS, HORIZON_DAYS } from '../../_lib/driver-availability.mjs';
@@ -87,9 +88,13 @@ export const onRequestPost = handler(async (context) => {
    * the same reasons: a repair when a driver who may already be on an approved route changed what
    * he can do, then staffing. The driver does not wait for a solve to see his own answer recorded;
    * his tap is finished the moment the row is written. */
+  const repair = {};
   await repairInBackground(context, result.date,
-    result.answer === 'YES' ? 'DRIVER_HOURS_CHANGED' : 'DRIVER_WITHDREW', who.driverId);
-  refreshStaffingInBackground(context, db);
+    result.answer === 'YES' ? 'DRIVER_HOURS_CHANGED' : 'DRIVER_WITHDREW', who.driverId, repair);
+  const staffingJob = refreshStaffingInBackground(context, db);
+  /* A DRIVER WHO DROPS OUT IS WHAT LYLE MOST NEEDS TO HEAR (notify-lyle-1). The event sync that
+     sends that buzz runs AFTER the repair and the staffing answer, never beside a solve (OCP1). */
+  eventsInBackground(context, db, { after: Promise.all([repair.job || null, staffingJob]) });
 
   return ok({ ...result, day: await driverDayView(db, who.driverId, result.date, { today }) });
 });

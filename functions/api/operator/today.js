@@ -33,7 +33,9 @@ import { businessToday, businessDate } from '../../_lib/business-date.mjs';
 import { coalescingDb } from '../../_lib/d1-coalesce.mjs';
 import { evaluatePromiseRisk, dispatchPushes, eventsInBackground } from '../../_lib/operator-events.mjs';
 import { dayMoneyOpen, openMoneyWords } from '../../_lib/day-money.mjs';
-import { oneCardPerCustomer, alsoWords } from '../../_lib/customer-concern.mjs';
+import { oneCardPerCustomer, alsoWords, concernKeyOf } from '../../_lib/customer-concern.mjs';
+import { routesNotStarted } from '../../_lib/route-not-started.mjs';
+import { cardKeysOfNeed } from '../../_lib/notify-rules.mjs';
 import { dayCard, foldDayCards, planStageLabel, nextDeliveryDay } from '../../_lib/day-cycle.mjs';
 import { storedStaffing } from '../../_lib/staffing-refresh.mjs';
 
@@ -157,6 +159,9 @@ export const onRequestGet = handler(async (context) => {
       WHERE r.route_date = ? AND r.status != 'CANCELED'
       ORDER BY d.display_name`
   ).bind(date).all());
+  /* A DRIVER WHO HAS NOT LEFT BY THE PLANNED TIME (notify-lyle-1), only on the business today:
+     on any other day there is no clock to be late against. Started with the other reads. */
+  const notStartedP = quiet(date === bizToday ? routesNotStarted(db, { date }) : Promise.resolve([]));
   /* WHAT EACH DRIVER IS DOING, read once and reused — and the moment the last
      delivery was recorded, for the ones whose closeout is still open. */
   const workP = quiet(routesP.then(async ({ results: rs = [] }) => {
@@ -505,6 +510,21 @@ export const onRequestGet = handler(async (context) => {
       add('CRITICAL', 'DRIVER_NOT_TRAINED', 'Assigned driver is not marked trained',
         (r.driver_name || 'Unassigned') + ' — review this route', { route_id: r.id, driver_id: r.driver_id });
     }
+  }
+
+  /* NOT LEFT THE BARN (notify-lyle-1, OWNER_LIGHT_AUTOMATION_SPEC "Route not started"). Twenty
+     minutes after the planned leave time with no departure recorded, Lyle hears about it; at
+     forty-five it is a no-show and it goes above the list. "As far as HSF knows": a driver can
+     leave without a signal, so the card asks for a call, never a verdict. */
+  for (const ns of (await notStartedP) || []) {
+    const first = String(ns.driver_name || 'the driver').split(' ')[0];
+    add(ns.level === 'NO_SHOW' ? 'CRITICAL' : 'HARD', 'ROUTE_NOT_STARTED',
+      (ns.driver_name || 'A driver') + ' has not left the barn',
+      'Planned to leave at ' + ns.planned_leave_words + ', ' + ns.minutes_late + ' minutes ago, and the phone has ' +
+        'not recorded leaving. ' + ns.open_stops + (ns.open_stops === 1 ? ' delivery is' : ' deliveries are') + ' waiting.',
+      { route_id: ns.route_id, driver_id: ns.driver_id, route_date: ns.route_date, minutes_late: ns.minutes_late,
+        late_level: ns.level, open_stops: ns.open_stops,
+        recommended_action: 'Call ' + first + '. If they cannot go, open the day and move the deliveries.' });
   }
 
   /* ---- availability gap: work on the day with nobody who accepted ---- */
@@ -1047,7 +1067,7 @@ export const onRequestGet = handler(async (context) => {
 
   /* WHAT IS URGENT, said once, here: the few things that cannot wait for the list. */
   for (const n of needs) {
-    if (n.type === 'DRIVER_DROPPED_OUT' ||
+    if (n.type === 'DRIVER_DROPPED_OUT' || (n.type === 'ROUTE_NOT_STARTED' && n.late_level === 'NO_SHOW') ||
         (n.type === 'OBLIGATION_SOURCE_STALLED' && n.entity_id === 'ORDER_SYNC' && n.severity === 'CRITICAL')) {
       n.urgent = true;
     }
@@ -1075,7 +1095,17 @@ export const onRequestGet = handler(async (context) => {
      deliberately excluded (NEVER_A_CUSTOMER_CONCERN): a customer who owes money and also needs a
      text has two real problems, and folding one into the other loses a fact rather than a
      duplicate. Urgent cards are never folded. */
+  /* WHERE A NOTIFICATION LANDS (notify-lyle-1). Each card carries the keys a push names
+     (notify-rules.mjs cardKeyFor), so a tap on the lock screen opens this exact card. A card folded
+     behind a customer's one card is reached through that card. */
+  for (const n of needs) n.card_keys = cardKeysOfNeed(n);
   const grouped = oneCardPerCustomer(needs);
+  for (const h of grouped.hidden || []) {
+    if (!h.card_keys || !h.card_keys.length) continue;
+    const k = concernKeyOf(h);
+    const host = k && grouped.kept.find((c) => c.customer_concern && concernKeyOf(c) === k);
+    if (host) host.card_keys = (host.card_keys || []).concat(h.card_keys);
+  }
   needs.length = 0;
   for (const n of grouped.kept) needs.push(n);
   const hiddenByConcern = grouped.hidden.length;
@@ -1234,7 +1264,12 @@ export const onRequestGet = handler(async (context) => {
        the card exists at all. It was still subject to the forty-card cap, so a busy week could
        push a Saturday's review off the screen and the money for that day with it. Bounded by the
        thirty-day catch-up window, so this cannot grow without limit. */
-    'OBLIGATION_DAY_REVIEW'
+    'OBLIGATION_DAY_REVIEW',
+    /* A CARD A NOTIFICATION OPENS MUST BE ON THE SCREEN IT OPENS (notify-lyle-1). A driver who has
+       not left, or whose truck blocks his route: bounded by the drivers on the day, and each one is
+       something Lyle's phone may just have buzzed about. (A dropped driver is CRITICAL and urgent,
+       so it sorts to the top and is never the card the cap reaches; the set stays at ten.) */
+    'ROUTE_NOT_STARTED', 'OBLIGATION_DRIVER_TRUCK_CHANGE', 'OBLIGATION_DRIVER_NEEDS_TRUCK'
   ]);
   const RESCUE_LIMIT = 8;
   const actionableShown = actionable.slice(0, LIMIT);

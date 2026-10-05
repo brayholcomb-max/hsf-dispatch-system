@@ -115,7 +115,10 @@ console.log('\n== with nothing registered, HSF says so instead of reporting heal
   if (server.active_here === 0) {
     eq('  the blocking link is named', before.data.blocking, 'NO_SUBSCRIPTION_REGISTERED_FOR_THIS_IDENTITY');
   } else {
-    ok('  a registered phone reports no blocker', before.data.blocking === null, before.data.blocking);
+    /* notify-lyle-1: with a phone on record, the only blocker left is HSF's own signing key. */
+    ok('  a registered phone reports no blocker but the signing key, if that is missing',
+       before.data.blocking === (before.data.sending && before.data.sending.pages_signing_key ? null : 'NO_SIGNING_KEY_ON_PAGES'),
+       before.data.blocking);
   }
   ok('  and no endpoint or key is ever handed back',
      !/endpoint|p256dh|"auth"/.test(JSON.stringify(before.data)), Object.keys(server));
@@ -139,7 +142,15 @@ let endpoint = null;
 
   const after = await call('/api/operator/push-test');
   ok('HSF now has a phone on record', (after.data.server || {}).active_here >= 1, after.data.server);
-  eq('  and reports no blocking link', after.data.blocking, null);
+  /* notify-lyle-1: the phone link is fixed; what is left is said exactly, never hidden. */
+  const sending = after.data.sending || {};
+  eq('  and reports no blocking link except the signing key when this app has none', after.data.blocking,
+     sending.pages_signing_key ? null : 'NO_SIGNING_KEY_ON_PAGES');
+  if (!sending.pages_signing_key) {
+    eq('  which it names, and where it goes, without ever showing a value',
+       (sending.missing || []).map((m) => [m.secret, /pages secret put HSF_VAPID_PRIVATE_KEY --project-name=sop/.test(m.fix)]),
+       [['HSF_VAPID_PRIVATE_KEY', true]]);
+  }
   ok('  the device is named without exposing how to reach it',
      !/push\.example\.test/.test(JSON.stringify(after.data)), 'endpoint leaked');
 }
@@ -167,9 +178,16 @@ console.log('\n== acceptance is never reported as delivery ==');
   if (sent.status === 200) {
     eq('the response never claims proof of delivery', sent.data.delivered_proof, false);
     ok('  and the words do not say DELIVERED', !/delivered/i.test(String(sent.data.says)), sent.data.says);
-    ok('  they say accepted, and tell the owner to check the phone',
-       /accepted/i.test(String(sent.data.says)) && /check the phone/i.test(String(sent.data.says)),
-       sent.data.says);
+    /* With a signing key on the server (notify-lyle-1 runs a keyed round) the fixture phones'
+       endpoints are invented hosts, so nothing is accepted — and the words must say exactly that. */
+    if (Number(sent.data.accepted) > 0) {
+      ok('  they say accepted, and tell the owner to check the phone',
+         /accepted/i.test(String(sent.data.says)) && /check the phone/i.test(String(sent.data.says)),
+         sent.data.says);
+    } else {
+      ok('  nothing accepted is said as nothing accepted, with a reason per phone',
+         /Nothing was accepted/.test(String(sent.data.says)) && (sent.data.results || []).every((r) => r.error), sent.data);
+    }
   } else {
     ok('a refusal explains itself rather than claiming delivery',
        sent.status === 400 && !/delivered/i.test(JSON.stringify(sent.data)), sent.data);

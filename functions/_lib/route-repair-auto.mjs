@@ -328,7 +328,10 @@ export async function considerRepair(db, env, date, { trigger, ref = null, now =
  * or behind. A day that was never sent has nothing to repair and costs one
  * indexed read. Everything else happens after the response has gone, so the
  * person who made the change never waits on an optimization. */
-export async function repairInBackground(context, date, trigger, ref = null) {
+/* `hooks.job` receives the running repair, for a caller that must wait for it before doing
+   something that must never run beside a solve (notify-lyle-1: the event sync after a driver's
+   availability answer). Callers that pass nothing are unchanged. */
+export async function repairInBackground(context, date, trigger, ref = null, hooks = null) {
   try {
     /* The codebase's own accessor, not a guessed binding name. A first version
        read `env.DB` — the binding is HSF_DB — so every trigger returned false
@@ -340,6 +343,7 @@ export async function repairInBackground(context, date, trigger, ref = null) {
     ).bind(date).first().catch(() => null);
     if (!sent) return false;
     const run = considerRepair(db, context.env, date, { trigger, ref }).catch(() => null);
+    if (hooks && typeof hooks === 'object') hooks.job = run;
     if (context.waitUntil) context.waitUntil(run); else await run;
     return true;
   } catch { return false; }

@@ -22,6 +22,7 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { nowIso, audit } from '../../_lib/db.mjs';
 import { sendPush, VAPID_PUBLIC_KEY, NOTIFICATION_TEXT } from '../../_lib/web-push.mjs';
 import { PUSH, pushSentence } from '../../_lib/operator-events.mjs';
+import { sendingReadiness, readRules, NOTIFY_KINDS, recipientsFor, inQuiet } from '../../_lib/notify-rules.mjs';
 
 /* Everything the server can say about whether this phone could ever be buzzed. The browser half —
    permission, service worker, the subscription object itself — is only knowable on the device, so
@@ -44,10 +45,7 @@ async function serverState(db, identity) {
       created_at: s.created_at, last_used_at: s.last_used_at || null,
       last_error: s.last_error || null
     })),
-    vapid_public_key_configured: !!VAPID_PUBLIC_KEY,
-    /* The private half lives on the notifier Worker, not here. Pages cannot see it, so this
-       endpoint reports what it can prove and says the rest is unknown from where it stands. */
-    signing_key_present: null
+    vapid_public_key_configured: !!VAPID_PUBLIC_KEY
   };
 }
 
@@ -58,6 +56,14 @@ export const onRequestGet = handler(async (context) => {
   const identity = (actor && actor.identity) || null;
 
   const server = await serverState(db, identity);
+  /* CAN THIS APP SIGN A PUSH, AND IF NOT, EXACTLY WHICH SECRET (notify-lyle-1). A boolean, never a
+     value. The notifier Worker's own key is not visible from here and is reported as unknown. */
+  const sending = sendingReadiness(context.env);
+  server.signing_key_present = sending.pages_signing_key;
+  const rules = await readRules(db);
+  const mine = identity && identity !== 'ADMIN'
+    ? NOTIFY_KINDS.filter((k) => recipientsFor(rules, k.category, k.owner).includes(identity)).map((k) => k.category)
+    : NOTIFY_KINDS.filter((k) => rules.kinds[k.category] && rules.kinds[k.category].on).map((k) => k.category);
   const { results: recent = [] } = await db.prepare(
     `SELECT category, subject_id, sent_at, attempted, delivered, last_error, last_attempt_at
        FROM notification_sends ORDER BY sent_at DESC LIMIT 5`
@@ -71,9 +77,16 @@ export const onRequestGet = handler(async (context) => {
     message_text: NOTIFICATION_TEXT,
     /* OCP1: every alert HSF can send, as the lock screen would show it. Nothing else is ever sent. */
     alert_texts: Object.keys(PUSH).map((c) => ({ category: c, says: pushSentence(c, { delivery_date: '2026-09-26' }) })),
+    sending,
+    /* What this person's phone will be buzzed for, by the owner's rules, and whether quiet hours
+       are holding the ordinary ones right now. */
+    kinds_for_me: mine,
+    quiet_now: inQuiet(rules, Date.now()),
+    quiet: rules.quiet,
+    /* The first thing in the way, in the order a person fixes them. */
     blocking: server.active_here === 0
       ? 'NO_SUBSCRIPTION_REGISTERED_FOR_THIS_IDENTITY'
-      : null
+      : (!sending.pages_signing_key ? 'NO_SIGNING_KEY_ON_PAGES' : null)
   });
 });
 
@@ -87,11 +100,15 @@ export const onRequestPost = handler(async (context) => {
   if (!priv) {
     /* Pages does not hold the signing key today — the notifier Worker does. Saying so precisely
        beats a 500, and beats pretending the phone is at fault. */
+    /* FAIL HONESTLY (notify-lyle-1): name the secret and where it goes. Every alert still waits on
+       TODAY; only the buzz is missing. */
+    const sending = sendingReadiness(context.env);
     return badRequest(
-      'This app cannot sign a push: HSF_VAPID_PRIVATE_KEY is not set on the Pages project. ' +
-      'The notifier Worker holds it, so scheduled notifications still work; only this test button ' +
-      'needs the key here.',
-      { reason: 'NO_SIGNING_KEY_ON_PAGES', fix: 'npx wrangler pages secret put HSF_VAPID_PRIVATE_KEY --project-name=sop' });
+      'HSF cannot send notifications from this app yet: the signing key HSF_VAPID_PRIVATE_KEY is not ' +
+      'set on the Cloudflare Pages project. The owner sets it once; until then everything still shows ' +
+      'on TODAY, it just does not buzz this phone.',
+      { reason: 'NO_SIGNING_KEY_ON_PAGES', missing: sending.missing,
+        fix: 'npx wrangler pages secret put HSF_VAPID_PRIVATE_KEY --project-name=sop' });
   }
 
   const { results: subs = [] } = await db.prepare(
@@ -120,8 +137,10 @@ export const onRequestPost = handler(async (context) => {
     try {
       r = await sendPush({
         subscription: { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
-        privateKeyD: priv, publicKey: VAPID_PUBLIC_KEY,
-        subject: 'mailto:highschool.firewood@gmail.com'
+        /* The same public key every real alert is signed with: a rotated pair is a binding, not a
+           deploy, and a test that signed with a different key would prove nothing about them. */
+        privateKeyD: priv, publicKey: (context.env && context.env.HSF_VAPID_PUBLIC_KEY) || VAPID_PUBLIC_KEY,
+        subject: (context.env && context.env.HSF_VAPID_SUBJECT) || 'mailto:highschool.firewood@gmail.com'
       });
     } catch (e) {
       r = { ok: false, status: 0, error: String((e && e.message) || e) };

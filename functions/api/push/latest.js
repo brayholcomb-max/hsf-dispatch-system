@@ -11,7 +11,11 @@ import { latestPushFor } from '../../_lib/operator-events.mjs';
 export const onRequestPost = handler(async (context) => {
   const db = requireDb(context.env);
   const body = await readJson(context.request);
-  if (!body || typeof body.endpoint !== 'string' || !/^https:\/\//.test(body.endpoint)) {
+  /* A push service is always https. The one exception is a push service on this machine (the
+     notify-lyle-1 browser suite runs one), which can only ever match a subscription stored by a
+     local test; a lookup that matches nothing answers nothing. */
+  if (!body || typeof body.endpoint !== 'string' ||
+      !/^(https:\/\/|http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/)/.test(body.endpoint)) {
     return badRequest('endpoint required');
   }
   const note = await latestPushFor(db, body.endpoint);

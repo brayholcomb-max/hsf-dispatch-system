@@ -1827,3 +1827,28 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .fill-truth .kv { display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem; padding: 0.25rem 0; }
 .fill-truth dt { margin: 0; }
 .fill-truth dd { margin: 0; text-align: right; }
+
+/* NOTIFY LYLE (notify-lyle-1, 5.0H.109). rem throughout: the large-text suites measure the header. */
+/* The header's Alerts button sits beside More and Lock and wraps with them. */
+.bar #alertsBtn { flex: 0 0 auto; min-width: 5.5rem; white-space: nowrap; min-height: 44px; }
+@media (max-width: 460px) { .bar #alertsBtn { flex: 1 1 0; } }
+.alerts-chip[data-on="1"] { color: #166534; border-color: #86efac; }
+.alerts-chip--off { color: var(--warn); }
+/* The card a tapped notification was about. */
+.exc--focus {
+  outline: 0.1875rem solid var(--brand); outline-offset: 0.25rem; border-radius: 0.5rem;
+  scroll-margin-top: 6rem;
+}
+/* The iPhone Home Screen steps, and the owner's rules: plain lists that wrap at any width. */
+.steps { margin: 0.5rem 0 0.75rem 1.25rem; padding: 0; }
+.steps li { margin: 0.25rem 0; overflow-wrap: anywhere; }
+.notif-kinds .notif-kind { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.625rem 0;
+  border-top: 1px solid var(--line); }
+.notif-kind .chk, #notifRules .chk { display: flex; gap: 0.5rem; align-items: flex-start; min-height: 2.75rem;
+  overflow-wrap: anywhere; }
+.notif-kind .chk input, #notifRules .chk input { width: 1.25rem; height: 1.25rem; flex: 0 0 auto; margin-top: 0.125rem; }
+.notif-kind select { max-width: 100%; }
+.notif-kind .sub { overflow-wrap: anywhere; }
+#notifRules .row2 { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+#notifRules .row2 .fld { flex: 1 1 8rem; min-width: 0; }
+#notifKeyMissing code { overflow-wrap: anywhere; word-break: break-all; }

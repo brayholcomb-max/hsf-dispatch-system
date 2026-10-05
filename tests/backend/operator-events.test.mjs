@@ -79,8 +79,15 @@ ins(raw, 'push_subscriptions', { id: 'sub_bray', identity: 'BRAY', endpoint: 'ht
   p256dh: 'x', auth: 'y', active: 1, created_at: new Date(clock).toISOString(), categories_json: null });
 {
   const noKey = await dispatchPending(db, {}, { now: new Date(clock).toISOString(), fetchImpl });
-  eq('no signing key here: nothing claimed, the alert waits for a sender that has one',
-     [noKey.length, count(`SELECT COUNT(*) AS n FROM notification_sends`)], [0, 0]);
+  /* notify-lyle-1: FAIL HONESTLY. Nothing is claimed or sent, but the ledger says why — naming the
+     one secret — so "why did Lyle's phone not buzz?" has an answer in the table. */
+  eq('no signing key here: nothing sent, nothing claimed, and the answer names the missing secret',
+     [noKey.length, noKey[0] && noKey[0].error, noKey[0] && noKey[0].missing, noKey[0] && noKey[0].delivered],
+     [1, 'NOT_CONFIGURED', 'HSF_VAPID_PRIVATE_KEY', 0]);
+  eq('  the ledger records it as not sent (no round used), so a sender with the key still claims it',
+     raw.prepare(`SELECT delivered, rounds, attempted, last_attempt_at, substr(last_error, 1, 14) AS e FROM notification_sends`).all()
+       .map((x) => [x.delivered, x.rounds, x.attempted, x.last_attempt_at, x.e]),
+     [[0, 0, 0, null, 'NOT_CONFIGURED']]);
   const r = await pushNow();
   eq('once Lyle’s phone is subscribed, the fresh shortage buzzes Lyle — once', [r.length, pushes.length], [1, 1]);
   ok('  to Lyle’s phone, not Bray’s', /lyle$/.test(pushes[0]), pushes);
@@ -89,7 +96,9 @@ ins(raw, 'push_subscriptions', { id: 'sub_bray', identity: 'BRAY', endpoint: 'ht
   const lock = await latestPushFor(db, 'https://web.push.apple.com/lyle', { now: clock });
   ok('  the lock screen says a category and a day, never a person',
      /^HSF: A driver is still needed for /.test(lock.body) && !/Pat|Smith/.test(lock.body), lock);
-  eq('  and opens the day', lock.url, '/operator/#day:' + soon);
+  /* notify-lyle-1: the exact TODAY card (the staffing obligation), with the day as the fallback. */
+  ok('  and opens that card on TODAY, with the day as the fallback',
+     /^\/operator\/#card=obl%3A[^&]+&open=day%3A/.test(lock.url) && lock.url.endsWith(encodeURIComponent('day:' + soon)), lock.url);
 }
 
 console.log('\n== 4. the shortage resolves, and comes back ==');

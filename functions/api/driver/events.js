@@ -27,6 +27,7 @@ import { deliveryRevenueStatement, existingDeliveryRevenueId }
 
 import { repairInBackground, deviationFromPlan, REPAIR_POLICY } from '../../_lib/route-repair-auto.mjs';
 import { driverPaymentCustodyStatements } from '../../_lib/cash-custody.mjs';
+import { eventsInBackground } from '../../_lib/operator-events.mjs';
 /* Open a problem at most once per stop per type. A replayed event, or three
    payment corrections in a row, must not stack three identical alerts. */
 /* ONE OPEN EXCEPTION PER STOP AND TYPE, AS A STATEMENT (5.0H.20, Part 1B).
@@ -84,6 +85,9 @@ export const onRequestPost = handler(async (context) => {
   const results = [];
 
   const materialDates = new Map();
+  /* A report Lyle must hear about now (notify-lyle-1): a complaint, damage, or a payment that does
+     not match. See the sync note at the end of this handler. */
+  let raisedUrgentProblem = false;
   for (const ev of batch) {
     const eventId = String(ev.event_id || '').trim();
     const stopId = String(ev.route_stop_id || '').trim();
@@ -311,6 +315,7 @@ export const onRequestPost = handler(async (context) => {
                         stopRow.finalized_amount_cents === undefined)
             ? customerAmountFor(stopRow, { product: due }).customer_amount_cents : due;
           if (owed && cents !== owed) {
+            raisedUrgentProblem = true;
             fx.push(openProblemStatement(db, {
               stopId, orderId: stop.order_id, type: 'PAYMENT_MISMATCH', severity: 'WARN',
               message: 'Collected ' + (cents / 100).toFixed(2) + ' vs due ' + (owed / 100).toFixed(2)
@@ -382,6 +387,7 @@ export const onRequestPost = handler(async (context) => {
     };
     if (PROBLEMATIC[type]) {
       const [t, sev, msg] = PROBLEMATIC[type];
+      if (t === 'COMPLAINT' || t === 'DAMAGE') raisedUrgentProblem = true;
       fx.push(openProblemStatement(db, {
         stopId, orderId: stop.order_id, type: t, severity: sev,
         message: p.message ? String(p.message) : msg
@@ -597,7 +603,12 @@ export const onRequestPost = handler(async (context) => {
 
   /* NO EVENT SYNC HERE (OCP1). This request may have just started a route repair, and a sync beside
      that solve was proven (release gate, truck-full) to take the local runtime down. Driver
-     checkpoints — every few minutes on the road, never a repair — are the day's heartbeat. */
+     checkpoints — every few minutes on the road, never a repair — are the day's heartbeat.
+   *
+   * ONE EXCEPTION, AND ONLY WITHOUT A REPAIR (notify-lyle-1). A complaint, damage or a payment that
+   * does not match is exactly what Lyle should hear about now, not at the next checkpoint. When this
+   * batch started no repair, the sync (throttled, after the response) is safe and sends the buzz. */
+  if (raisedUrgentProblem && !materialDates.size) eventsInBackground(context, db);
   return ok({
     accepted: results.filter((r) => r.ok).length,
     rejected: results.filter((r) => !r.ok).length,

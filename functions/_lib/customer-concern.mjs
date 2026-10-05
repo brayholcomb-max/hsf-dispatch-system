@@ -88,6 +88,10 @@ export function concernOf(card) {
   return CARD_CONCERN[t] || null;
 }
 
+/* The customer a card is about, as the grouping below decides it (read by today.js so a card
+   hidden behind another can still be found by a notification). */
+export const concernKeyOf = (card) => keyOf(card);
+
 /* THE ONE CARD PER CUSTOMER.
  *
  * Takes the assembled notice list and returns { kept, hidden }: `kept` is every card that should

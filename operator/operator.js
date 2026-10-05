@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.105';
+  var OPERATOR_BUILD = 'Operator 5.0H.106';
 
   var state = {
     screen: 'today',
@@ -379,6 +379,8 @@
     var tabs = el('tabs'); if (tabs) tabs.hidden = !!locked;
     var lock = el('lockBtn'); if (lock) lock.hidden = !!locked;
     var more = el('moreBtn'); if (more) more.hidden = !!locked;
+    var alerts = el('alertsBtn'); if (alerts) alerts.hidden = !!locked;
+    if (!locked) paintAlertsChip();
     /* Nothing protected is left on screen behind the auth card. */
     if (locked) { var m = el('main'); if (m) m.innerHTML = ''; }
   }
@@ -540,6 +542,18 @@
     var h = String(location.hash || '').replace(/^#/, '');
     if (!h) return false;
     var took = false;
+    /* THE EXACT CARD (notify-lyle-1). A notification sends /operator/#card=<key>&open=<screen>: TODAY
+       opens, finds the card the push was about and opens its main target. `open` is where the feed
+       would have gone, used when the card is no longer on this person's TODAY. */
+    var cm = /^card=([^&]+)(?:&open=(.+))?$/.exec(h);
+    if (cm) {
+      var key = '', open = '';
+      try { key = decodeURIComponent(cm[1]); open = cm[2] ? decodeURIComponent(cm[2]) : ''; } catch (e) { key = ''; }
+      if (/^[a-z]+:[A-Za-z0-9_:\-.]+$/.test(key)) {
+        state.focusCard = { key: key, open: open, at: Date.now() };
+        state.screen = 'today'; took = true;
+      }
+    } else
     if (/^day:\d{4}-\d{2}-\d{2}$/.test(h)) { adoptRouteDate(h.slice(4)); state.screen = 'routes'; took = true; }
     else if (['today', 'orders', 'money', 'activity'].indexOf(h) !== -1) { state.screen = h; took = true; }
     try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* cosmetic */ }
@@ -697,6 +711,12 @@
 
   /* MORE is a place you go, not a mode you are in. It sits in the header, above
      the safe-area inset, so the four operating tabs keep the whole bottom bar. */
+  /* ALERTS ON / OFF, one tap from anywhere (notify-lyle-1): the Notifications screen. */
+  el('alertsBtn').addEventListener('click', function () {
+    state.screen = state.screen === 'more:notifs' ? 'today' : 'more:notifs';
+    render();
+  });
+
   el('moreBtn').addEventListener('click', function () {
     state.screen = (state.screen === 'more' || String(state.screen).indexOf('more:') === 0)
       ? 'today' : 'more';
@@ -1600,13 +1620,20 @@
 
      Every exception is the same shape, because a person reading at 7am in a
      driveway should not have to work out what shape this one is. */
-  function exceptionCard(who, what, why, actionsHtml) {
-    return '<div class="exc">' +
+  function exceptionCard(who, what, why, actionsHtml, cardKeys) {
+    return '<div class="exc"' + cardAttr(cardKeys) + '>' +
       '<p class="exc-who">' + who + '</p>' +
       (what ? '<p class="exc-what">' + what + '</p>' : '') +
       (why ? '<p class="exc-why">' + why + '</p>' : '') +
       (actionsHtml || '') +
     '</div>';
+  }
+
+  /* WHERE A NOTIFICATION LANDS (notify-lyle-1): the keys the server stamped on this card, the same
+     ones a push names (notify-rules.mjs). Drawn as data-card="k1 k2" so [data-card~="k1"] finds it. */
+  function cardAttr(keys) {
+    var k = (keys || []).filter(function (x) { return /^[a-z]+:[A-Za-z0-9_:\-.]+$/.test(String(x)); });
+    return k.length ? ' data-card="' + esc(k.join(' ')) + '"' : '';
   }
 
   /* ---------------------------------------------------------------------------
@@ -1894,7 +1921,9 @@
           'Money that is owed does not chase itself.',
           quietIfLed('<div class="rowcard-actions">' +
             '<button type="button" class="btn btn--primary" data-act="go-money">OPEN THE MONEY SCREEN</button>' +
-          '</div>')));
+          '</div>'),
+          /* A payment alert lands on the one money card (notify-lyle-1). */
+          moneyOnes.reduce(function (a, m) { return a.concat(m.card_keys || []); }, [])));
       }
 
       var n = others.length + (moneyOnes.length ? 1 : 0);
@@ -1931,6 +1960,8 @@
             '</p>' +
             '<p class="sub">Deliveries that go normally stay quiet on purpose.</p>' +
           '</section>';
+      /* A tapped notification lands on its card (notify-lyle-1). */
+      focusAskedCard();
 
       /* THE DAY PAINTS FIRST (5.0H.78). The one-next-action card needs a
          solved route, so it arrives a moment later and slots in above. A
@@ -2039,7 +2070,8 @@
     var toldLine = (cu && cu.reason === 'ALREADY_TOLD')
       ? '<p class="sub">\u2713 You told them ' + esc(cu.why || 'already') + '</p>'
       : ((cu && cu.again_because) ? '<p class="sub">' + esc(cu.again_because) + '</p>' : '');
-    return '<div class="exc exc--risk exc--' + esc(String(nx.promise_level || '').toLowerCase()) + '">' +
+    return '<div class="exc exc--risk exc--' + esc(String(nx.promise_level || '').toLowerCase()) + '"' +
+      cardAttr(nx.card_keys) + '>' +
       '<p class="exc-who">' + esc(nx.title) + '</p>' +
       '<p class="exc-what">' + esc(nx.detail || '') + '</p>' + toldLine +
       (nx.recommended_action ? '<p class="exc-why">' + esc(nx.recommended_action) + '</p>' : '') +
@@ -2202,6 +2234,13 @@
         : '<div class="rowcard-actions">' +
             '<button type="button" class="btn btn--primary" data-act="texts-checked">I CHECKED</button>' +
           '</div>';
+    } else if ((nx.type === 'ROUTE_NOT_STARTED' || nx.type === 'DRIVER_DROPPED_OUT') && nx.driver_id) {
+      /* A DRIVER WHO HAS NOT LEFT THE BARN, OR WHO DROPPED OUT (ops-lane-1, notify-lyle-1): the day,
+         where his deliveries are — not his truck sheet. Both are what a notification opens. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="go-routes" ' +
+            'data-date="' + esc(nx.route_date || (state.todayData && state.todayData.date) || '') + '">OPEN THE DAY</button>' +
+        '</div>';
     } else if (nx.driver_id) {
       /* A truck nobody has measured is the single most common thing that stops
          a Saturday, and it is repairable from here. */
@@ -2216,8 +2255,50 @@
         '</div>';
     }
     return exceptionCard(esc(nx.title), esc(nx.detail || ''),
-      esc(nx.recommended_action || ''), actions);
+      esc(nx.recommended_action || ''), actions, nx.card_keys);
   }
+
+  /* A TAPPED NOTIFICATION LANDS ON ITS CARD (notify-lyle-1).
+   *
+   * The push named a card (notify-rules.mjs cardKeyFor); TODAY was asked for, has painted, and now
+   * the card is found, shown (a closed "N more" is opened), marked, and its main action — the
+   * card's first button, the one the card leads with: the day, the order, the money screen — is
+   * opened for him. (ops-lane-1: this is live TODAY, which has no data-main marker; the first
+   * button of the card's action row is its main action, as it always has been here.)
+   * Only actions that OPEN something are pressed on his behalf; a card whose first button copies,
+   * decides or sends is shown and left for him to tap. If the card is gone (handled already, or it
+   * is the other owner's), he is told so and taken where the feed would have gone. */
+  var FOCUS_OPENS = { 'go-routes': 1, 'fix-truck': 1, 'order-edit': 1, 'more-open': 1, 'outreach-open': 1,
+    'go-money': 1, 'cycle-phones': 1, 'recovery-open': 1, 'day-review': 1, 'distance-open': 1, 'thank-open': 1 };
+  function focusAskedCard() {
+    var f = state.focusCard;
+    if (!f || state.screen !== 'today') return;
+    state.focusCard = null;
+    var node = null;
+    Array.prototype.some.call(document.querySelectorAll('#main [data-card]'), function (n) {
+      if ((' ' + n.getAttribute('data-card') + ' ').indexOf(' ' + f.key + ' ') !== -1) { node = n; return true; }
+      return false;
+    });
+    if (!node) {
+      window.__hsfLastFocus = { key: f.key, found: false, act: null, opened: false };
+      toast('That alert is not on your TODAY now \u2014 it may already be handled.');
+      var o = String(f.open || '');
+      if (/^day:\d{4}-\d{2}-\d{2}$/.test(o)) { adoptRouteDate(o.slice(4)); state.screen = 'routes'; render(); }
+      else if (o === 'money' || o === 'orders' || o === 'activity') { state.screen = o; render(); }
+      return;
+    }
+    for (var p = node.parentNode; p && p !== document.body; p = p.parentNode) {
+      if (p.tagName === 'DETAILS' && !p.open) p.open = true;
+    }
+    node.classList.add('exc--focus');
+    node.setAttribute('data-focused', '1');
+    try { node.scrollIntoView({ block: 'center' }); } catch (e) { /* cosmetic */ }
+    var main = node.querySelector('[data-main="1"]') || node.querySelector('.rowcard-actions button[data-act]');
+    var act = main ? main.getAttribute('data-act') : '';
+    window.__hsfLastFocus = { key: f.key, found: true, act: act || null, opened: !!(main && FOCUS_OPENS[act]) };
+    if (main && FOCUS_OPENS[act] && !main.disabled) main.click();
+  }
+  window.__hsfFocusCard = function (key, open) { state.focusCard = { key: key, open: open || '' }; focusAskedCard(); };
 
   /* THE ONE THING A CARD SAYS ABOUT TIMING (5.0H.59, Phase 1).
 
@@ -10249,7 +10330,7 @@
     { id: 'health',    title: 'System health', hint: 'One screen: is anything wrong?' },
     { id: 'packet',    title: 'Print Saturday', hint: 'The day on paper, for when the app is not there' },
     { id: 'manualday', title: 'Record a manual day', hint: 'A Saturday HSF did not watch' },
-    { id: 'notifs',    title: 'Notifications', hint: 'Get told when a follow-up is due' },
+    { id: 'notifs',    title: 'Notifications', hint: 'Buzz this phone when something cannot wait' },
     { id: 'sources',   title: 'Order sources', hint: 'Website and backup form intake' },
     { id: 'databackup', title: 'Data & backup', hint: 'Is everything safe, and get a copy' },
     { id: 'learning',  title: 'What Saturdays taught', hint: 'Timings worth acting on, and what was set aside' },
@@ -10363,6 +10444,44 @@
     var out = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
+  }
+
+  /* THE HOME SCREEN STEP, AS STEPS (notify-lyle-1). iPhone delivers web push only to an app added to
+     the Home Screen (iOS 16.4+), and only after the prompt is accepted from inside that app. */
+  function installStepsHtml() {
+    return '<ol class="steps" id="notifSteps">' +
+      '<li>In Safari, tap <strong>Share</strong> (the square with the arrow).</li>' +
+      '<li>Tap <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>' +
+      '<li>Open HSF Operator from the new icon and sign in with your PIN.</li>' +
+      '<li>Come back here (the <strong>Alerts</strong> button at the top) and tap ' +
+        '<strong>TURN ON NOTIFICATIONS</strong>, then <strong>Allow</strong>.</li>' +
+      '<li>Tap <strong>SEND A TEST TO THIS PHONE</strong>.</li>' +
+    '</ol>';
+  }
+
+  /* ON OR OFF, IN THE HEADER (notify-lyle-1). Worked out on the phone with no request: the
+     permission, the subscription, and whether HSF confirmed it the last time this screen asked. */
+  function setAlertsServerOk(on) {
+    try { if (on) localStorage.setItem('hsf_operator_alerts_ok', String(state.identity || '1')); else localStorage.removeItem('hsf_operator_alerts_ok'); }
+    catch (e) { /* private mode: the chip just says off */ }
+    paintAlertsChip();
+  }
+  function paintAlertsChip() {
+    var b = el('alertsBtn');
+    if (!b) return;
+    var set = function (on) {
+      b.textContent = on ? 'Alerts on' : 'Alerts off';
+      b.setAttribute('data-on', on ? '1' : '0');
+      b.classList.toggle('alerts-chip--off', !on);
+    };
+    var serverOk = false;
+    try { serverOk = !!localStorage.getItem('hsf_operator_alerts_ok'); } catch (e) { serverOk = false; }
+    if (!serverOk || !('Notification' in window) || !('serviceWorker' in navigator) ||
+        Notification.permission !== 'granted') { set(false); return; }
+    navigator.serviceWorker.getRegistration('/operator/')
+      .then(function (reg) { return reg ? reg.pushManager.getSubscription() : null; })
+      .then(function (sub) { set(!!sub); })
+      .catch(function () { set(false); });
   }
 
   function renderMore() {
@@ -10819,105 +10938,123 @@
     }
 
     if (which === 'notifs') {
-      /* WHY THIS SCREEN WAS REBUILT (P4, 2026-09-20).
+      /* WHY THIS SCREEN WAS REBUILT (P4, 2026-09-20), AND WHAT notify-lyle-1 ADDED.
        *
-       * It used to decide everything from `Notification.permission`. Granted meant it printed
-       * NOTIFICATIONS ARE ON FOR THIS PHONE and offered one button: turn them off. It never asked
-       * whether a push subscription existed, and never asked whether the server had it.
+       * P4: it used to decide everything from `Notification.permission`, and said ON while production
+       * held zero subscriptions. Permission is one of four links, each checked and each shown.
        *
-       * Production had ZERO registered subscriptions while the owner's phone was being told
-       * notifications were on. Nothing could ever arrive, the screen insisted everything was
-       * fine, and — because the ENABLE button only renders when permission is NOT granted — there
-       * was no way to try again. That is the whole of the "notifications do not work" report.
-       *
-       * Permission is now one of four links, each checked and each shown. The screen can say I AM
-       * NOT SET UP while permission is granted, because that is a real state and it was the state
-       * the owner was actually in. */
+       * notify-lyle-1 (owner: "The app has to have the ability to notify Lyle"): one button, TURN ON
+       * NOTIFICATIONS, that does every link in one tap; the iPhone Home Screen step said as steps;
+       * the state shown as ON or OFF (also in the header, so it is never three taps away); a test;
+       * and, when HSF itself cannot send, the exact secret the owner must set — said here, on the
+       * phone, rather than discovered when nothing arrives. Below it, the owner's rules: which kinds
+       * buzz, who gets them, quiet hours. */
       var supported = ('Notification' in window) && ('serviceWorker' in navigator) &&
                       ('PushManager' in window);
       var perm = supported ? Notification.permission : 'unsupported';
-      var standalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
+      var standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+                       window.navigator.standalone === true;
       var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
 
       el('main').innerHTML = head +
         '<section class="card">' +
-          '<p class="sub">HSF buzzes this phone only for what cannot wait: a driver ' +
-            'still needed this week, a delivery about to run past its promised window, ' +
-            'a new plan waiting for your approval, a driver dropping out, or order sync ' +
-            'going off. Routine work — follow-ups, reviews, money to tidy — waits on ' +
-            'TODAY and never buzzes.</p>' +
-          '<p class="sub"><strong>The notification says only what kind of thing it is,</strong> ' +
-            'like &ldquo;HSF: a driver is still needed for Sat Sep 26.&rdquo; No customer ' +
-            'name, no number, no amount — there is nothing in the message to ' +
-            'show on a lock screen, because HSF does not put anything in it.</p>' +
+          /* THE STATE AND THE ONE BUTTON FIRST (notify-lyle-1): on a phone they are on screen without
+             scrolling; the explanation follows. */
+          '<p class="sub"><strong>Buzz this phone when something cannot wait.</strong></p>' +
           '<div id="notifChain"><p class="sub">Checking this phone…</p></div>' +
           '<p class="sub" id="notifMsg" hidden></p>' +
+          '<p class="sub">HSF buzzes only for what cannot wait: a driver who has not ' +
+            'left or dropped out, a delivery about to miss its promise, a truck problem that blocks ' +
+            'a route, a customer complaint, a fee still undecided on a sent day. Routine work waits ' +
+            'on TODAY and never buzzes.</p>' +
+          '<p class="sub"><strong>The notification says only what kind of thing it is,</strong> ' +
+            'like &ldquo;HSF: a driver has not left the barn and was due to by now.&rdquo; No customer ' +
+            'name, no number, no amount. Tap it and HSF opens that exact card.</p>' +
           '<p class="sub">Turning this off never hides the work. Everything that ' +
             'buzzes also stays on TODAY until it is done.</p>' +
-        '</section>';
+        '</section>' +
+        '<section class="card"><details class="det" id="notifRulesBox">' +
+          '<summary>What buzzes, who gets it, quiet hours</summary>' +
+          '<div id="notifRules"><p class="sub">Loading…</p></div>' +
+        '</details></section>';
 
-      /* EVERY LINK, CHECKED RATHER THAN ASSUMED. The browser half can only be known here; the
-         server half can only be known there; an answer needs both. */
-      var chainState = { supported: supported, perm: perm, sw: null, sub: null, server: null };
+      var chainState = { supported: supported, perm: perm, sw: null, sub: null, server: null, sending: null };
       var renderChain = function () {
         var box = el('notifChain');
         if (!box) return;
         var row = function (label, okState, detail) {
-          var mark = okState === true ? '\u2713' : (okState === false ? '\u2717' : '?');
+          var mark = okState === true ? '✓' : (okState === false ? '✗' : '?');
           return '<li><strong>' + mark + ' ' + esc(label) + '</strong>' +
             (detail ? '<br><span class="sub">' + esc(detail) + '</span>' : '') + '</li>';
         };
+        /* THE ONE THING ONLY THE OWNER CAN FIX, said exactly (notify-lyle-1). */
+        var sending = chainState.sending;
+        var keyNote = (sending && !sending.pages_signing_key)
+          ? '<p class="note-inline note-inline--warn" id="notifKeyMissing"><strong>HSF cannot send ' +
+              'notifications yet.</strong> The owner must set the signing key <code>HSF_VAPID_PRIVATE_KEY</code> ' +
+              'on the Cloudflare Pages project, once. Until then everything still shows on TODAY; it just ' +
+              'does not buzz.</p>'
+          : '';
         if (!chainState.supported) {
-          box.innerHTML = '<p class="note-inline">This browser cannot do notifications. ' +
-            'Everything still works; you will find the follow-up on TODAY.</p>';
+          box.innerHTML = (isIOS
+            ? '<p class="note-inline" id="notifInstall"><strong>On an iPhone, notifications work only from the ' +
+                'Home Screen app (iOS 16.4 or later).</strong></p>' + installStepsHtml()
+            : '<p class="note-inline">This browser cannot do notifications. ' +
+                'Everything still works; you will find it all on TODAY.</p>') + keyNote;
           return;
         }
         if (isIOS && !standalone) {
-          box.innerHTML = '<p class="note-inline"><strong>On an iPhone this only works from ' +
-            'the Home Screen app.</strong> Share &rarr; Add to Home Screen, open HSF from the ' +
-            'icon, then come back here.</p>';
+          box.innerHTML = '<p class="note-inline" id="notifInstall"><strong>On an iPhone this only works from ' +
+            'the Home Screen app.</strong> Do this once:</p>' + installStepsHtml() + keyNote;
           return;
         }
         var live = chainState.perm === 'granted' && !!chainState.sub &&
                    !!chainState.server && chainState.server.active_here > 0;
+        setAlertsServerOk(live);
         var html = '';
         html += live
-          ? '<p class="statusstrip statusstrip--ok">ALERTS ARE SET UP ON THIS PHONE</p>'
-          : '<p class="statusstrip">NOT SET UP ON THIS PHONE YET</p>';
+          ? '<p class="statusstrip statusstrip--ok" id="notifState" data-on="1">ON — ALERTS ARE SET UP ON THIS PHONE</p>'
+          : '<p class="statusstrip" id="notifState" data-on="0">OFF — NOT SET UP ON THIS PHONE YET</p>';
+        html += keyNote;
+        if (chainState.perm !== 'denied') {
+          html += '<button type="button" class="btn btn--primary btn--big" id="notifOn">' +
+            (live ? 'CHECK IT AGAIN' : 'TURN ON NOTIFICATIONS') + '</button>';
+        }
+        if (live) {
+          html += '<button type="button" class="btn btn--quiet" id="notifTest">SEND A TEST TO THIS PHONE</button>' +
+                  '<button type="button" class="btn btn--quiet btn--sm" id="notifOff">Turn them off on this phone</button>';
+        }
         html += '<ul class="list small">' +
           row('Phone allows notifications',
               chainState.perm === 'granted' ? true : (chainState.perm === 'denied' ? false : null),
               chainState.perm === 'denied'
-                ? 'Blocked in the phone\u2019s settings. iPhone: Settings \u2192 Apps \u2192 the HSF app.'
+                ? 'Blocked in the phone’s settings. iPhone: Settings → Apps → the HSF app.'
                 : (chainState.perm === 'granted' ? null : 'Not asked yet.')) +
           row('HSF background service running', chainState.sw === null ? null : !!chainState.sw) +
           row('This phone has a subscription', chainState.sub === null ? null : !!chainState.sub,
               chainState.sub ? null : 'Nothing for a push to arrive on.') +
           /* The advice depends on whether an action is actually offered: when the phone has
              blocked notifications there is no button below, and telling somebody to press one is
-             the kind of small lie that makes a screen untrustworthy. (Found by reading the
-             320px screenshot of the blocked state, not by a test.) */
+             the kind of small lie that makes a screen untrustworthy. */
           row('HSF has it on record',
               chainState.server === null ? null : chainState.server.active_here > 0,
               chainState.server && chainState.server.active_here === 0
                 ? (chainState.perm === 'denied'
                   ? 'Nothing is registered for this phone. Unblock notifications first.'
-                  : 'The phone and HSF disagree \u2014 press the button below to fix it.')
+                  : 'The phone and HSF disagree — tap TURN ON NOTIFICATIONS above to fix it.')
                 : null) +
+          row('HSF can send', sending ? !!sending.pages_signing_key : null,
+              sending && !sending.pages_signing_key ? 'Waiting on the owner to set the signing key (above).' : null) +
           '</ul>';
-        if (chainState.perm !== 'denied') {
-          html += '<button type="button" class="btn btn--primary btn--big" id="notifOn">' +
-            (live ? 'CHECK IT AGAIN' : 'TURN ON ALERTS FOR THIS PHONE') + '</button>';
-        }
-        if (live) {
-          html += '<button type="button" class="btn btn--quiet" id="notifTest">SEND A TEST TO THIS PHONE</button>' +
-                  '<button type="button" class="btn btn--quiet btn--sm" id="notifOff">Turn them off on this phone</button>';
-        }
         box.innerHTML = html;
         wireNotifButtons();
+        paintAlertsChip();
       };
 
       var refreshChain = function () {
+        api('/operator/push-test').then(function (d) {
+          chainState.server = (d && d.server) || null; chainState.sending = (d && d.sending) || null; renderChain();
+        }).catch(function () { renderChain(); });
         if (!supported || (isIOS && !standalone)) { renderChain(); return; }
         chainState.perm = Notification.permission;
         navigator.serviceWorker.getRegistration('/operator/')
@@ -10926,9 +11063,7 @@
             return reg ? reg.pushManager.getSubscription() : null;
           })
           .catch(function () { chainState.sw = false; return null; })
-          .then(function (sub) { chainState.sub = sub || false; renderChain(); return api('/operator/push-test'); })
-          .then(function (d) { chainState.server = (d && d.server) || null; renderChain(); })
-          .catch(function () { renderChain(); });
+          .then(function (sub) { chainState.sub = sub || false; renderChain(); });
       };
 
       var wireNotifButtons = function () {
@@ -10937,10 +11072,9 @@
         var onBtn = el('notifOn');
         if (onBtn) {
           onBtn.addEventListener('click', function () {
-            onBtn.disabled = true; say('Setting this phone up\u2026');
-            /* EVERY LINK, EVERY TIME. Re-registering the worker and re-subscribing is safe and
-               idempotent, and it is what repairs the exact state the owner was stuck in: the
-               phone had permission and HSF had no record of it. */
+            onBtn.disabled = true; say('Setting this phone up…');
+            /* EVERY LINK, IN ONE TAP. Re-registering the worker and re-subscribing is safe and
+               idempotent, and it is what repairs a phone that has permission but no record. */
             navigator.serviceWorker.register('/operator/sw.js', { scope: '/operator/' })
               .then(function (reg) {
                 return navigator.serviceWorker.ready.then(function () { return reg; });
@@ -10958,15 +11092,15 @@
               })
               .then(function (sub) {
                 var j = sub.toJSON();
+                /* NO CATEGORY LIST (notify-lyle-1): the owner's rules decide what this phone hears. */
                 return api('/operator/push-subscription', { method: 'POST', body: {
-                  endpoint: j.endpoint, keys: j.keys,
-                  /* OCP1: the few alerts worth interrupting for. The day-after
-                     follow-up is not one of them any more; it waits on TODAY. */
-                  categories: ['DRIVER_REQUIRED', 'PROMISE_TIGHT', 'PROMISE_URGENT', 'PROMISE_MISS',
-                               'REPAIR_APPROVAL', 'DRIVER_DROPPED', 'SYSTEM_FAILURE', 'COMMITTED_DRIVER_CHANGED']
-                } });
+                  endpoint: j.endpoint, keys: j.keys } });
               })
-              .then(function () { say('Set up. Send yourself a test to be sure.'); refreshChain(); })
+              .then(function () {
+                setAlertsServerOk(true);
+                say('Notifications are on for this phone. Send yourself a test to be sure.');
+                refreshChain();
+              })
               .catch(function (err) {
                 onBtn.disabled = false;
                 say(err && err.message ? err.message : 'Could not set this phone up.');
@@ -10977,7 +11111,7 @@
         var testBtn = el('notifTest');
         if (testBtn) {
           testBtn.addEventListener('click', function () {
-            testBtn.disabled = true; say('Sending\u2026');
+            testBtn.disabled = true; say('Sending…');
             api('/operator/push-test', { method: 'POST', body: {} })
               .then(function (d) {
                 testBtn.disabled = false;
@@ -11006,11 +11140,67 @@
                 return api('/operator/push-subscription?endpoint=' + encodeURIComponent(ep),
                   { method: 'DELETE' });
               });
-            }).then(function () { say('Off for this phone.'); refreshChain(); })
+            }).then(function () { setAlertsServerOk(false); say('Off for this phone.'); refreshChain(); })
               .catch(function () { offBtn.disabled = false; say('Could not turn them off.'); });
           });
         }
       };
+
+      /* THE OWNER'S RULES (notify-rules.mjs), one row per kind. */
+      var paintRules = function (d) {
+        var box = el('notifRules');
+        if (!box || !d) return;
+        var whoWords = { OWNER: 'Whoever the card is for', OPERATOR: 'Lyle', BRAY: 'Bray', BOTH: 'Lyle and Bray' };
+        var q = (d.rules && d.rules.quiet) || {};
+        box.innerHTML =
+          '<p class="sub">Each kind goes to whoever it lands on in TODAY unless you choose otherwise. Only ' +
+            'Lyle and Bray can ever be notified — never a customer or a driver.</p>' +
+          '<ul class="list small notif-kinds">' + (d.kinds || []).map(function (k) {
+            return '<li class="notif-kind" data-cat="' + esc(k.category) + '">' +
+              '<label class="chk"><input type="checkbox" data-nk="on"' + (k.on ? ' checked' : '') + '> ' +
+                '<strong>' + esc(k.label) + '</strong></label>' +
+              '<span class="sub">Lands on ' + esc(k.card_owner_name) + '’s TODAY. Says: “' + esc(k.says) + '”</span>' +
+              '<label class="fld fld--inline"><span>Send to</span><select data-nk="to">' +
+                (d.to_choices || []).map(function (c) {
+                  return '<option value="' + esc(c) + '"' + (c === k.to ? ' selected' : '') + '>' +
+                    esc(c === 'OWNER' ? whoWords.OWNER + ' (' + k.card_owner_name + ')' : whoWords[c]) + '</option>';
+                }).join('') + '</select></label>' +
+              '<label class="chk"><input type="checkbox" data-nk="through_quiet"' + (k.through_quiet ? ' checked' : '') +
+                '> Even in quiet hours</label>' +
+            '</li>';
+          }).join('') + '</ul>' +
+          '<h3>Quiet hours</h3>' +
+          '<label class="chk"><input type="checkbox" id="nqOn"' + (q.on ? ' checked' : '') + '> Hold ordinary alerts ' +
+            'overnight and send them when quiet hours end, if the card is still open</label>' +
+          '<div class="row2"><label class="fld"><span>From</span><input type="time" id="nqStart" value="' + esc(q.start || '21:00') + '"></label>' +
+          '<label class="fld"><span>Until</span><input type="time" id="nqEnd" value="' + esc(q.end || '07:00') + '"></label></div>' +
+          (d.quiet_now ? '<p class="sub" id="nqNow">Quiet hours are on now.</p>' : '') +
+          '<button type="button" class="btn" id="notifRulesSave">SAVE THESE RULES</button>' +
+          '<p class="sub" id="notifRulesMsg" hidden></p>';
+        var save = el('notifRulesSave');
+        if (save) save.addEventListener('click', function () {
+          var kinds = {};
+          Array.prototype.forEach.call(document.querySelectorAll('#notifRules .notif-kind'), function (li) {
+            kinds[li.getAttribute('data-cat')] = {
+              on: !!li.querySelector('[data-nk="on"]').checked,
+              to: li.querySelector('[data-nk="to"]').value,
+              through_quiet: !!li.querySelector('[data-nk="through_quiet"]').checked
+            };
+          });
+          var body = { kinds: kinds, quiet: { on: !!el('nqOn').checked, start: el('nqStart').value, end: el('nqEnd').value } };
+          save.disabled = true;
+          api('/operator/notify-rules', { method: 'POST', body: body }).then(function (r) {
+            paintRules(r);
+            var m = el('notifRulesMsg'); if (m) { m.hidden = false; m.textContent = 'Saved.'; }
+          }).catch(function (err) {
+            save.disabled = false;
+            var m = el('notifRulesMsg'); if (m) { m.hidden = false; m.textContent = err && err.message ? err.message : 'Could not save.'; }
+          });
+        });
+      };
+      api('/operator/notify-rules').then(paintRules).catch(function (err) {
+        var box = el('notifRules'); if (box) box.innerHTML = '<p class="err">' + esc(err.message) + '</p>';
+      });
 
       refreshChain();
       return;
