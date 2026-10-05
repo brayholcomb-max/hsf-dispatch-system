@@ -1875,3 +1875,10 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .trk-idle { margin: 0.25rem 0 0; padding-left: 1.125rem; }
 .trk-idle li { margin: 0.125rem 0; overflow-wrap: anywhere; }
 .trk-foot { margin: 0.5rem 0 1rem; }
+
+/* FOUR TABS AT 320px AND 200% TEXT (ops-lane-1). With NOW added, equal quarter widths broke
+   words mid-letter ("Toda y", "Order s"). Each tab now takes its label's width first and shares
+   what is left, so the short "Now" lends room to the longer words, and a word only breaks when it
+   cannot fit on its own line at all. */
+.tabs .tab { flex: 1 1 auto; }
+.tab-l { overflow-wrap: break-word; word-break: normal; }

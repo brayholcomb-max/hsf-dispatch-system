@@ -30,6 +30,8 @@ const COUNT_ONLY = {
   driver_locations: 'raw location trace of a real person',
   driver_tracking_sessions: 'raw location trace of a real person',
   driver_live_eta: 'derived from a live location trace',
+  /* 0087 (ops-lane-1): moving/stopped time per driver per day, with where the long stops were. */
+  driver_location_day_summary: 'derived from a location trace (holds where a driver stopped)',
 
   /* INTERNAL MACHINERY. Caches, compare-and-set guards, idempotency keys and
      import staging. Counting them answers "is anything stuck in there"; the

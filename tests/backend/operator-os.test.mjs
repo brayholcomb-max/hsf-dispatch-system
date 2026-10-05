@@ -62,8 +62,10 @@ const screens = navMatches.map((m) => m.match(/"([a-z]+)"/)[1]);
    delivery day is now one card on TODAY that says which of five things is true
    and opens into the full day view on demand. What is left is what the owner
    actually described doing. */
-eq('exactly three operating tabs', screens.length, 3);
-eq('and they are the three things the owner said he does', screens.join(','), 'today,orders,money');
+/* PLUS NOW (ops-lane-1, owner 2026-10-05: "it should be able to be a whole tab in HSF, like 'See
+   what's going on now'"). The three jobs stay; NOW is where the drivers are, second. */
+eq('exactly four operating tabs: the three jobs plus NOW', screens.length, 4);
+eq('and they are the three things the owner said he does, plus NOW', screens.join(','), 'today,now,orders,money');
 ok('the delivery day is reachable from TODAY, not from a tab',
   /data-act="stage-go"/.test(opJs));
 ok('and the day view offers a way back', /data-act="go-today"/.test(opJs));

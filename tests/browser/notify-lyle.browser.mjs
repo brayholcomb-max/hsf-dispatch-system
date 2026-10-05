@@ -8,8 +8,11 @@
  *   SEND A TEST goes through the real server to a STUB PUSH SERVICE run by this suite — or, when
  *     the server has no signing key, is refused naming HSF_VAPID_PRIVATE_KEY (and the screen says
  *     so before anybody taps)
- *   a driver's truck notice reaches Lyle's phone through the same path (or is recorded as not sent,
- *     with the reason) and the lock-screen link opens that exact card's target: his truck sheet
+ *   a driver's complaint report reaches Lyle's phone through the same path (or is recorded as not
+ *     sent, with the reason) and the lock-screen link opens that exact card's target: the order
+ *     (ops-lane-1: the truck-notice endpoint this used is not on live, so its kinds are dormant;
+ *     the complaint path is live Driver 4.20.0's own event)
+ *   the evening reorder reminder's link (#reorders) lands on ORDERS -> Reorder opportunities
  *   the owner's rules can be changed and saved from the same screen
  *
  * The browser's push service is replaced (headless Chrome has none): the page is given a
@@ -20,6 +23,7 @@
  */
 import { createServer } from 'node:http';
 import { Chrome } from './_chrome.mjs';
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -143,19 +147,35 @@ console.log('\n== SEND A TEST ==');
   }
 }
 
-console.log('\n== a driver’s truck notice reaches Lyle, and the tap opens his truck ==');
-let obligationId = null, driverId = null;
+console.log('\n== a driver’s complaint reaches Lyle, and the tap opens that card’s order ==');
 {
-  const tmr = new Date(Date.now() + 86400000 + 3600000 * 6).toISOString().slice(0, 10);
-  const d = await call('/api/operator/drivers', { body: { display_name: 'ZZ Notifytruck ' + RUN, phone: '(555) 019-' + RUN.slice(-4),
+  const [DAY] = await emptyDays(async (p) => (await call(p)).data, { seed: 7533, count: 1 });
+  const d = await call('/api/operator/drivers', { body: { display_name: 'ZZ Notifycomplaint ' + RUN, phone: '(555) 019-' + RUN.slice(-4),
     training_status: 'READY', driver_tier: 1, issue_device: true } });
-  driverId = d.data && d.data.driver_id;
+  const driverId = d.data && d.data.driver_id, dtok = d.data && d.data.device_token;
+  await call('/api/operator/trucks', { body: { driver_id: driverId, truck_type: 'PICKUP', truck_size: 'THREE_QUARTER',
+    stacking_method: 'STACKED', capacity_evidence: 'OBSERVED', capacity_juniors: 4, evidence_note: 'notify-lyle fixture. Not a real measurement.' } });
+  await call('/api/operator/availability', { body: { date: DAY, driver_id: driverId, response: 'YES' } });
+  const o = await call('/api/operator/orders', { body: { source_type: 'MANUAL', source_key: 'nj-' + RUN, customer_name: 'ZZ Nj Complainer ' + RUN,
+    phone: '(555) 018-' + RUN.slice(-4), address: '12 Invented Notify Rd, Cumming, GA 30040', service: 'STACKED', requested_date: DAY,
+    payment_preference: 'CASH', expected_home: 'YES', source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } });
+  const orderId = o.data && o.data.order_id;
+  await call('/api/operator/assign', { body: { order_id: orderId, driver_id: driverId, date: DAY } });
+  const off = await call('/api/operator/plan?date=' + DAY + '&source=MANUAL');
+  const sent = await call('/api/operator/plan', { body: { date: DAY, action: 'APPROVE_ALL', source: 'MANUAL', plan_id: off.data.plan_id,
+    server_plan_token: off.data.server_plan_token, input_hash: off.data.input_hash, plan_fingerprint: off.data.plan_fingerprint,
+    idempotency_key: 'nj-' + RUN, assignments: off.data.plan.assignments.map((a) => ({ driver_id: a.driver_id, stops: a.stops.map((x) => ({ order_id: x.order_id })) })) } });
+  ok('a sent day with one delivery', sent.status === 200, sent.data);
+  const rt = await call('/api/driver/route/current?date=' + DAY, { token: dtok });
+  const stopId = ((rt.data && rt.data.stops) || [])[0] && (rt.data.stops[0].stop_id || rt.data.stops[0].route_stop_id);
   const before = hits.length;
-  const told = await call('/api/driver/truck-notice', { token: d.data.device_token, body: { kind: 'DIFFERENT_TRUCK', date: tmr } });
-  ok('the driver says “different truck”', told.status === 200 && told.data.created === true, told.data);
-  const obls = ((await call('/api/operator/today')).data.obligations || []).filter((o) => o.type === 'DRIVER_TRUCK_CHANGE' && String(o.entity_id).startsWith(driverId));
-  obligationId = obls[0] && obls[0].id;
-  ok('  it is one card on TODAY', obls.length === 1, obls);
+  const rep = await call('/api/driver/events', { token: dtok, body: { event_id: 'nj_c_' + RUN, route_stop_id: stopId,
+    event_type: 'COMPLAINT', client_created_at: new Date().toISOString(), payload: { message: 'fixture complaint' } } });
+  ok('the driver reports a complaint at the door (live Driver 4.20.0 event)', rep.status === 200 && rep.data && rep.data.accepted === 1, rep.data);
+  const card = ((await call('/api/operator/today')).data.needs_you || []).find((n) => n.type === 'PROBLEM_COMPLAINT' && n.order_id === orderId) ||
+    ((await call('/api/operator/today')).data.needs_you || []).find((n) => (n.card_keys || []).some((k) => /^exc:/.test(k)) && n.order_id === orderId);
+  const excKey = card && (card.card_keys || []).find((k) => /^exc:/.test(k));
+  ok('  it is a card on TODAY carrying the key a push names', !!excKey, card);
   /* The send happens after the response, throttled; nudge the sync the way any screen open does. */
   let landed = false, recorded = null;
   for (let i = 0; i < 6 && !landed; i++) {
@@ -163,7 +183,7 @@ let obligationId = null, driverId = null;
     if (hasKey) landed = hits.slice(before).some((h) => h.path === '/push/lyle-' + RUN);
     else {
       const r = (await call('/api/operator/notify-rules')).data;
-      recorded = (r.recent_sends || []).find((x) => x.category === 'DRIVER_TRUCK_CHANGE' && /NOT_CONFIGURED/.test(String(x.last_error)));
+      recorded = (r.recent_sends || []).find((x) => x.category === 'CUSTOMER_COMPLAINT' && /NOT_CONFIGURED/.test(String(x.last_error)));
       landed = !!recorded;
     }
     if (!landed) await call('/api/operator/events?limit=1');
@@ -173,21 +193,20 @@ let obligationId = null, driverId = null;
   } else {
     ok('with no key nothing is sent, and the ledger records exactly why (NOT_CONFIGURED, the key named)', landed && /HSF_VAPID_PRIVATE_KEY/.test(recorded.last_error), recorded);
   }
-  let url = '/operator/#card=' + encodeURIComponent('obl:' + obligationId) + '&open=' + encodeURIComponent('day:' + tmr);
+  let url = '/operator/#card=' + encodeURIComponent(excKey || 'exc:none') + '&open=today';
   if (hasKey) {
     const lock = await fetch(API + '/api/push/latest', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ endpoint: ENDPOINT }) }).then((r) => r.json());
-    ok('  the lock screen names the kind, never the driver', /different truck/.test(lock.body || '') && !/Notifytruck|ZZ/.test(lock.body || ''), lock);
+    ok('  the lock screen names the kind, never the customer', /customer reported a problem/.test(lock.body || '') && !/Complainer|ZZ/.test(lock.body || ''), lock);
     ok('  and links to that exact card', lock.url === url, { got: lock.url, want: url });
     url = lock.url || url;
   }
-  /* What the service worker does on a tap: navigate the open app to the link. */
   await js(`(function(){window.__hsfLastFocus=null;location.hash=${JSON.stringify(url.replace(/^\/operator\//, ''))};return 1;})()`);
   ok('TODAY opens and finds the card', await waitFor(`window.__hsfLastFocus && window.__hsfLastFocus.found === true`, 30000),
      await js(`window.__hsfLastFocus`));
   const f = await js(`window.__hsfLastFocus`);
-  ok('  and opens its main target — the driver’s truck', f && f.act === 'fix-truck' && f.opened === true, f);
-  ok('  the truck sheet is on screen', await waitFor(`document.querySelector('.sheet-backdrop, .float-panel')`, 20000));
+  ok('  and opens its main target — the order (the card’s first button on live TODAY)', f && f.act === 'order-edit' && f.opened === true, f);
+  ok('  the order is on screen', await waitFor(`document.querySelector('.sheet-backdrop, .float-panel')`, 20000));
   ok('  the card is marked as the one the alert was about', await js(`!!document.querySelector('[data-focused="1"]')`));
   await chrome.screenshot('notify-lyle-deeplink-390');
   await js(`(function(){var b=document.querySelector('.sheet-backdrop [data-act="sheet-close"], .sheet-backdrop .sheet-close, .float-panel [data-act="panel-close"]');if(b){b.click();return 1;}
@@ -195,6 +214,13 @@ let obligationId = null, driverId = null;
   await js(`(function(){window.__hsfLastFocus=null;location.hash='card=obl%3Aobl_zz_gone_${RUN}&open=today';return 1;})()`);
   ok('an alert whose card is gone says so instead of opening the wrong thing',
      await waitFor(`window.__hsfLastFocus && window.__hsfLastFocus.found === false`, 30000), await js(`window.__hsfLastFocus`));
+  await call('/api/operator/problems', { body: { exception_id: excKey && excKey.slice(4), action: 'RESOLVE', note: 'notify-lyle fixture' } }).catch(() => null);
+}
+
+console.log('\n== the evening reorder reminder lands on the reorder list ==');
+{
+  await js(`(function(){location.hash='reorders';return 1;})()`);
+  ok('#reorders opens ORDERS at Reorder opportunities', await waitFor(`document.querySelector('.tab--on') && document.querySelector('.tab--on').getAttribute('data-screen')==='orders' && document.getElementById('reorderCard') && document.getElementById('reorderCard').getAttribute('data-landed')==='1'`, 30000));
 }
 
 console.log('\n== the owner’s rules, from the same screen ==');

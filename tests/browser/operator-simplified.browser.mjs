@@ -120,8 +120,10 @@ try {
     return Array.prototype.map.call(document.querySelectorAll('.tab'),
       function(t){ return t.getAttribute('data-screen'); });
   })()`);
-  eq('the tab bar is the three jobs the owner named', JSON.stringify(tabs),
-     JSON.stringify(['today', 'orders', 'money']));
+  /* ops-lane-1: the owner asked for NOW as a whole tab (10/5, "a whole tab in HSF, like 'See
+     what's going on now'"), so the bar is the three jobs plus NOW, second. */
+  eq('the tab bar is the three jobs the owner named, plus NOW (owner 10/5)', JSON.stringify(tabs),
+     JSON.stringify(['today', 'now', 'orders', 'money']));
   ok('ROUTES is no longer a standing daily job', tabs.indexOf('routes') < 0, { tabs });
 
   /* --------------------------------------------- 2. CAUGHT UP LOOKS LIKE IT */

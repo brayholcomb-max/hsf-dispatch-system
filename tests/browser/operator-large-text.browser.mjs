@@ -250,6 +250,8 @@ try {
   /* --------------------------------- every screen, every width, at 200% */
   const SCREENS = [
     { id: 'today', label: 'TODAY' },
+    /* ops-lane-1: the NOW tab ("What's going on now"), measured like the others. */
+    { id: 'now', label: 'NOW' },
     { id: 'orders', label: 'ORDERS' },
     { id: 'money', label: 'MONEY' }
   ];
@@ -278,8 +280,8 @@ try {
       ok(at + ': no control is off the side', m.offscreenCount === 0, m.offscreen);
       ok(at + ': every control is thumb-sized', m.smallCount === 0, m.small);
       ok(at + ': the bottom bar covers nothing', m.covered.length === 0, m.covered);
-      ok(at + ': all three tabs are reachable',
-         m.tabs.length === 3 && m.tabs.every((t) => t.inside && t.h >= 44), m.tabs);
+      ok(at + ': all four tabs are reachable (NOW added, ops-lane-1)',
+         m.tabs.length === 4 && m.tabs.every((t) => t.inside && t.h >= 44), m.tabs);
     }
     await chrome.eval(`(function(){
       var t = document.querySelector('[data-screen="today"]'); if (t) t.click(); return 1; })()`);
