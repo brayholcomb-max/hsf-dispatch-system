@@ -1828,7 +1828,7 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .fill-truth dt { margin: 0; }
 .fill-truth dd { margin: 0; text-align: right; }
 
-/* NOTIFY LYLE (notify-lyle-1, 5.0H.109). rem throughout: the large-text suites measure the header. */
+/* NOTIFY LYLE (notify-lyle-1; Operator 5.0H.106, ops-lane-1). rem throughout: the large-text suites measure the header. */
 /* The header's Alerts button sits beside More and Lock and wraps with them. */
 .bar #alertsBtn { flex: 0 0 auto; min-width: 5.5rem; white-space: nowrap; min-height: 44px; }
 @media (max-width: 460px) { .bar #alertsBtn { flex: 1 1 0; } }
@@ -1852,3 +1852,26 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 #notifRules .row2 { display: flex; flex-wrap: wrap; gap: 0.75rem; }
 #notifRules .row2 .fld { flex: 1 1 8rem; min-width: 0; }
 #notifKeyMissing code { overflow-wrap: anywhere; word-break: break-all; }
+
+/* NOW — "What's going on now" (ops-lane-1; driver-location-1's WHERE ARE THE TRUCKS as a tab).
+   rem throughout so large text scales the screen; every control a thumb aims at is 44px. */
+.trk-mapcard { padding: 0; overflow: hidden; }
+.trk-map { width: 100%; height: 14rem; }
+.trk-open {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; width: 100%;
+  min-height: 2.75rem; padding: 0; margin: 0; border: 0; background: none; font: inherit; color: var(--ink);
+  text-align: left; cursor: pointer;
+}
+.trk-name { font-size: 1.125rem; margin: 0; overflow-wrap: anywhere; min-width: 0; }
+.trk-go { font-size: 1.5rem; color: var(--brand); flex: 0 0 auto; }
+.trk-seenline { margin: 0.25rem 0 0; }
+.trk-seen { white-space: normal; text-align: left; max-width: 100%; overflow-wrap: anywhere; }
+.trk-act { margin: 0.5rem 0 0.25rem; overflow-wrap: anywhere; }
+.trk-motion { margin: 0 0 0.25rem; font-weight: 600; }
+.trk-next, .trk-pos, .trk-count { overflow-wrap: anywhere; margin: 0.125rem 0; }
+.trk-pos .linkbtn--tap { padding-top: 0; padding-bottom: 0; }
+.trk--stale .trk-motion { color: var(--muted, #5a6270); font-weight: 400; }
+.trk-day summary { cursor: pointer; min-height: 2.75rem; display: flex; align-items: center; overflow-wrap: anywhere; }
+.trk-idle { margin: 0.25rem 0 0; padding-left: 1.125rem; }
+.trk-idle li { margin: 0.125rem 0; overflow-wrap: anywhere; }
+.trk-foot { margin: 0.5rem 0 1rem; }

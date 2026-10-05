@@ -1,4 +1,4 @@
-/* NOTIFY LYLE, IN A REAL BROWSER (notify-lyle-1, Operator 5.0H.109).
+/* NOTIFY LYLE, IN A REAL BROWSER (notify-lyle-1; ships as Operator 5.0H.106 in ops-lane-1).
  *
  * What Lyle does and sees, at phone widths, against the real app and server:
  *

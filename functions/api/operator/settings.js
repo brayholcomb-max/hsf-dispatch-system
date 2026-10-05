@@ -20,6 +20,13 @@ const DEFAULTS = {
     ack_due_hours: 18,
     /* When the day-before update should be out by. */
     day_before_send_by: '18:00'
+  },
+  /* DRIVER LOCATION RETENTION (driver-location-1). The owner's decision, recorded here so it can
+     be made without a deploy. null means keep raw positions; a number is the owner's chosen
+     period in days. NO JOB DELETES ANYTHING on either value yet: the day summaries and session
+     records are kept regardless (HSF_LOCATION_PRIVACY.md). */
+  location: {
+    raw_retention_days: null
   }
 };
 
@@ -65,7 +72,14 @@ export const onRequestPost = handler(async (context) => {
   const merged = { ...DEFAULTS[key] };
   for (const [k, v] of Object.entries(value)) {
     if (!(k in DEFAULTS[key])) return badRequest('Unknown setting: ' + k);
-    if (NUMERIC[k]) {
+    if (k === 'raw_retention_days') {
+      if (v === null || v === '' || v === undefined) { merged[k] = null; continue; }
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < 7 || n > 3650) {
+        return badRequest('raw_retention_days must be empty (keep) or a whole number of days from 7 to 3650');
+      }
+      merged[k] = n;
+    } else if (NUMERIC[k]) {
       const n = Number(v);
       if (!Number.isFinite(n) || n < NUMERIC[k][0] || n > NUMERIC[k][1]) {
         return badRequest(k + ' must be between ' + NUMERIC[k][0] + ' and ' + NUMERIC[k][1]);

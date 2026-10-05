@@ -134,6 +134,23 @@ export const onRequestPost = handler(async (context) => {
 
   const close = await dayCloseFor(db, routeId);
 
+  /* FINISH DAY ENDS LOCATION SHARING, ON THE SERVER TOO (driver-location-1). The phone stops
+     its own sharing when the driver taps FINISH DAY, but a phone at a barn with no signal may
+     never get that STOP through. The close is the authority: the session for this day ends here,
+     whatever the phone managed to send. Best-effort, like everything after the close. */
+  try {
+    const { results: open = [] } = await db.prepare(
+      `SELECT id FROM driver_tracking_sessions
+        WHERE driver_id = ? AND delivery_date = ? AND ended_at IS NULL`
+    ).bind(route.driver_id, route.route_date).all();
+    if (open.length) {
+      const { closeSession } = await import('../../_lib/tracking.mjs');
+      for (const s of open) await closeSession(db, s.id, 'DAY_CLOSED');
+      const { driverDayLocation } = await import('../../_lib/where-trucks.mjs');
+      await driverDayLocation(db, route.driver_id, route.route_date, { persist: 'ALWAYS' });
+    }
+  } catch (e) { /* the day is closed; the session times out by itself if this fails */ }
+
   /* THE DAY IS OVER, SO ITS EVIDENCE IS COMPLETE (5.0H.70).
    *
    * This is the natural moment to turn a finished Saturday into learning

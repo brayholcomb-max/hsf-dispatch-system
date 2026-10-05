@@ -1,0 +1,318 @@
+/* WHERE ARE THE TRUCKS — the database half (driver-location-1).
+ *
+ * `location-activity.mjs` holds the rules; this loads one day's rows and hands them over. One
+ * screen reads it (`/api/operator/where-trucks`), and the per-driver day summary is written from
+ * here so that later work (profit sensors) can read moving, stopped and idle time without
+ * recomputing a day of positions.
+ *
+ * READS ARE BOUNDED: one route's stops and events per driver, and that driver's positions for
+ * that one day. Nothing here calls Google. */
+
+import { nowIso } from './db.mjs';
+import { activityTimeline, activityAt, motionNow, seenNow, summarizeDay, thinTrail, clock,
+         mph } from './location-activity.mjs';
+import { PROVIDER_WORDS, sessionShouldEnd } from './location.mjs';
+import { closeSession } from './tracking.mjs';
+import { businessToday } from './business-date.mjs';
+import { customerSalutation } from './customer-name.mjs';
+
+/* THE CUSTOMER, AS LYLE'S NOW SCREEN NAMES THEM (ops-lane-1): the last name, or — when HSF has
+   only one word for them (owner rule 2026-10-03) — that word. Never an invented surname, never
+   the full name and never the address. */
+export function customerLabel(name) {
+  const a = customerSalutation(name);
+  if (!a || !a.ok) return null;
+  if (a.lastName) return a.lastName;
+  return a.firstNameOnly ? String(a.salutation || '').replace(/^(Mr\.|Mrs\.|Ms\.|Miss|Dr\.)\s+/, '') || null : null;
+}
+
+/* Retention is the owner's decision (HSF_LOCATION_PRIVACY.md). Until it is made, raw positions
+   are kept and nothing deletes them. */
+export const LOCATION_SETTINGS_DEFAULTS = { raw_retention_days: null };
+
+export async function locationSettings(db) {
+  try {
+    const row = await db.prepare(
+      `SELECT value_json FROM operator_settings WHERE key = 'location'`).first();
+    const v = row ? JSON.parse(row.value_json) : {};
+    return { ...LOCATION_SETTINGS_DEFAULTS, ...v };
+  } catch { return { ...LOCATION_SETTINGS_DEFAULTS }; }
+}
+
+export function retentionWords(settings) {
+  const days = settings && settings.raw_retention_days;
+  return days
+    ? { raw_days: Number(days), deletes: false,
+        says: 'Raw positions: owner chose ' + days + ' days. Nothing is deleted automatically yet.' }
+    : { raw_days: null, deletes: false,
+        says: 'Raw positions are kept until the owner chooses a retention period. Nothing is deleted.' };
+}
+
+function minutesClock(min) {
+  /* NULL IS "NO BASELINE", NOT MIDNIGHT (0045). Number(null) is 0, which printed 12:00 AM. */
+  if (min === null || min === undefined || min === '') return null;
+  const m = Number(min);
+  if (!Number.isFinite(m)) return null;
+  const h = Math.floor(m / 60) % 24, mm = Math.round(m % 60);
+  return ((h + 11) % 12 + 1) + ':' + String(mm).padStart(2, '0') + ' ' + (h < 12 ? 'AM' : 'PM');
+}
+
+/** The driver's route for the day, its stops, and every event that says what happened. */
+export async function loadActivityModel(db, driverId, date) {
+  const route = await db.prepare(
+    `SELECT id, version, status FROM routes
+      WHERE driver_id = ? AND route_date = ? AND status = 'APPROVED'
+      ORDER BY updated_at DESC LIMIT 1`).bind(driverId, date).first().catch(() => null);
+  if (!route) return { route: null, stops: [], timeline: activityTimeline({}), departedAt: null, closedAt: null };
+
+  const { results: stops = [] } = await db.prepare(
+    `SELECT s.id AS stop_id, s.order_id, s.stop_sequence, s.status, s.load_index,
+            s.planned_arrival_min, o.customer_name, o.geocode_lat AS lat, o.geocode_lng AS lng
+       FROM route_stops s JOIN orders o ON o.id = s.order_id
+      WHERE s.route_id = ? ORDER BY s.stop_sequence`).bind(route.id).all()
+    .catch(() => ({ results: [] }));
+
+  for (const s of stops) s.customer_label = customerLabel(s.customer_name);
+  const events = [];
+  if (stops.length) {
+    const ids = stops.map((s) => s.stop_id);
+    for (let i = 0; i < ids.length; i += 80) {
+      const slice = ids.slice(i, i + 80);
+      const q = slice.map(() => '?').join(',');
+      /* THE PHONE'S CLOCK FOR WHEN IT HAPPENED, the server's when the phone had none. An event
+         queued in a dead zone still happened when the driver tapped it. */
+      const { results = [] } = await db.prepare(
+        `SELECT route_stop_id, event_type, COALESCE(client_created_at, server_received_at) AS at
+           FROM completion_events WHERE route_stop_id IN (${q})`).bind(...slice).all()
+        .catch(() => ({ results: [] }));
+      for (const r of results) events.push({ kind: r.event_type, stop_id: r.route_stop_id, at: r.at });
+    }
+  }
+  {
+    const { results = [] } = await db.prepare(
+      `SELECT load_index, event, COALESCE(client_created_at, created_at) AS at
+         FROM route_load_events WHERE route_id = ?`).bind(route.id).all()
+      .catch(() => ({ results: [] }));
+    for (const r of results) events.push({ kind: r.event, load: r.load_index, at: r.at });
+  }
+  const dep = await db.prepare(
+    `SELECT departed_at FROM route_departures WHERE route_id = ?`).bind(route.id).first()
+    .catch(() => null);
+  const close = await db.prepare(
+    `SELECT closed_at FROM route_day_close WHERE route_id = ?`).bind(route.id).first()
+    .catch(() => null);
+  const departedAt = (dep && dep.departed_at) || null;
+  const closedAt = (close && close.closed_at) || null;
+  return { route, stops, departedAt, closedAt,
+    timeline: activityTimeline({ stops, events, departedAt, closedAt }) };
+}
+
+/** Every believable position this driver's phone sent for the day, oldest first. */
+export async function daySamples(db, driverId, date) {
+  const { results = [] } = await db.prepare(
+    `SELECT lat, lng, accuracy_m, heading, speed_mps, speed_basis, recorded_at, activity,
+            activity_ref, session_id
+       FROM driver_locations
+      WHERE driver_id = ? AND delivery_date = ? AND quality = 'GOOD'
+      ORDER BY recorded_at ASC`).bind(driverId, date).all().catch(() => ({ results: [] }));
+  return results;
+}
+
+export async function daySessions(db, driverId, date) {
+  const { results = [] } = await db.prepare(
+    `SELECT * FROM driver_tracking_sessions WHERE driver_id = ? AND delivery_date = ?
+      ORDER BY started_at ASC`).bind(driverId, date).all().catch(() => ({ results: [] }));
+  return results;
+}
+
+/** Write (or rewrite) the day's summary. Derived, so rewriting it is always safe. */
+export async function persistDaySummary(db, driverId, date, summary, { status, isPractice, sessions }) {
+  await db.prepare(
+    `INSERT INTO driver_location_day_summary
+       (driver_id, delivery_date, computed_at, status, is_practice, sessions, samples,
+        first_sample_at, last_sample_at, moving_seconds, stopped_seconds, dark_seconds,
+        distance_m, max_speed_mps, avg_moving_speed_mps, idle_gap_count, idle_gaps_json,
+        dark_gaps_json)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(driver_id, delivery_date) DO UPDATE SET
+       computed_at = excluded.computed_at, status = excluded.status,
+       is_practice = excluded.is_practice, sessions = excluded.sessions,
+       samples = excluded.samples, first_sample_at = excluded.first_sample_at,
+       last_sample_at = excluded.last_sample_at, moving_seconds = excluded.moving_seconds,
+       stopped_seconds = excluded.stopped_seconds, dark_seconds = excluded.dark_seconds,
+       distance_m = excluded.distance_m, max_speed_mps = excluded.max_speed_mps,
+       avg_moving_speed_mps = excluded.avg_moving_speed_mps,
+       idle_gap_count = excluded.idle_gap_count, idle_gaps_json = excluded.idle_gaps_json,
+       dark_gaps_json = excluded.dark_gaps_json`
+  ).bind(driverId, date, nowIso(), status, isPractice ? 1 : 0, sessions || 0, summary.samples,
+         summary.first_sample_at, summary.last_sample_at, summary.moving_seconds,
+         summary.stopped_seconds, summary.dark_seconds, summary.distance_m,
+         summary.max_speed_mps, summary.avg_moving_speed_mps, summary.idle_gap_count,
+         JSON.stringify(summary.idle_gaps), JSON.stringify(summary.dark_gaps)).run();
+}
+
+/**
+ * One driver's day of location, summarised — the function profit sensors read.
+ * `persist` writes the summary row (OPEN while a session runs, FINAL once all are closed).
+ */
+export async function driverDayLocation(db, driverId, date, { persist = false, samples = null,
+                                                                sessions = null } = {}) {
+  const list = samples || await daySamples(db, driverId, date);
+  const sess = sessions || await daySessions(db, driverId, date);
+  const summary = summarizeDay(list);
+  const status = sess.some((s) => !s.ended_at) ? 'OPEN' : 'FINAL';
+  const isPractice = sess.length > 0 && sess.every((s) => !!s.is_practice);
+  if (persist && sess.length) {
+    try {
+      /* A screen refreshing every half minute must not rewrite the row every half minute: only
+         when the day's status changed, the samples changed and five minutes have passed, or
+         the caller insists (a session closing). */
+      let write = persist === 'ALWAYS';
+      if (!write) {
+        const row = await db.prepare(
+          `SELECT status, samples, computed_at FROM driver_location_day_summary
+            WHERE driver_id = ? AND delivery_date = ?`).bind(driverId, date).first();
+        const age = row ? Date.now() - Date.parse(row.computed_at) : Infinity;
+        write = !row || row.status !== status ||
+          (Number(row.samples) !== summary.samples && age > 5 * 60000);
+      }
+      if (write) await persistDaySummary(db, driverId, date, summary, { status, isPractice, sessions: sess.length });
+    } catch { /* a summary is derived; it can be written next time */ }
+  }
+  /* What is on file for the day, so a reader can tell a stored summary from a fresh one. */
+  const stored = await db.prepare(
+    `SELECT status, computed_at, samples FROM driver_location_day_summary
+      WHERE driver_id = ? AND delivery_date = ?`).bind(driverId, date).first().catch(() => null);
+  return { driver_id: driverId, delivery_date: date, status, is_practice: isPractice,
+           sessions: sess.length, ...summary, stored: stored || null };
+}
+
+/** THE NEXT DAY ANYBODY DELIVERS after `date` (ops-lane-1, NOW's calm line): a sent or planned
+ *  route first, else an open order booked for a later day. Null when nothing is booked. */
+export async function nextDeliveryAfter(db, date) {
+  const r = await db.prepare(
+    `SELECT MIN(route_date) AS d FROM routes WHERE route_date > ? AND status <> 'CANCELED'
+        AND COALESCE(data_mode, 'PRODUCTION') = 'PRODUCTION'`).bind(date).first().catch(() => null);
+  if (r && r.d) return r.d;
+  const o = await db.prepare(
+    `SELECT MIN(COALESCE(planned_date, requested_date)) AS d FROM orders
+      WHERE COALESCE(planned_date, requested_date) > ?
+        AND UPPER(COALESCE(order_status, '')) NOT IN ('CANCELED', 'CANCELLED', 'COMPLETE', 'COMPLETED', 'DELIVERED', 'VOID', 'ARCHIVED')
+        AND archived_at IS NULL AND COALESCE(data_mode, 'PRODUCTION') = 'PRODUCTION'`).bind(date).first().catch(() => null);
+  return (o && o.d) || null;
+}
+
+/** The whole screen: every driver with a route (or a session) on this day. */
+export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = null } = {}) {
+  const { results: routeRows = [] } = await db.prepare(
+    `SELECT r.driver_id, d.display_name FROM routes r JOIN drivers d ON d.id = r.driver_id
+      WHERE r.route_date = ? AND r.status = 'APPROVED'
+     UNION
+     SELECT t.driver_id, d.display_name FROM driver_tracking_sessions t
+       JOIN drivers d ON d.id = t.driver_id WHERE t.delivery_date = ?`)
+    .bind(date, date).all().catch(() => ({ results: [] }));
+
+  const today = businessToday(now);
+  const drivers = [];
+  for (const row of routeRows) {
+    const driverId = row.driver_id;
+    const model = await loadActivityModel(db, driverId, date);
+    const sessions = await daySessions(db, driverId, date);
+    /* A session nobody closed is closed by reading it, exactly as the driver's own endpoint does. */
+    for (const s of sessions) {
+      if (s.ended_at) continue;
+      const end = sessionShouldEnd(s, { now, today });
+      if (end) {
+        const c = await closeSession(db, s.id, end.ended_by);
+        s.ended_at = c.ended_at; s.ended_by = c.ended_by;
+      }
+    }
+    const session = sessions.length ? sessions[sessions.length - 1] : null;
+    const samples = await daySamples(db, driverId, date);
+    const last = samples.length ? samples[samples.length - 1] : null;
+
+    const activity = activityAt(model.timeline, now);
+    /* Out of the barn by the departure record or by his own events (a load that left). */
+    const departed = !!model.departedAt ||
+      !['NOT_STARTED', 'AT_BARN_LOADING'].includes(activity.code);
+    const seen = seenNow({ session, lastSampleAt: last ? last.recorded_at : null, now,
+                           dayClosedAt: model.closedAt, departed });
+    /* WHETHER THE APP IS ON THE SCREEN, ONLY WHEN THE PHONE SAID SO (ops-lane-1). Driver 4.20.0
+       (live) never reports it, so for its phones this is UNKNOWN and nothing on the screen claims
+       "app closed": a quiet phone reads "No update since ... App closed or no signal." */
+    const appSaid = String((session && session.app_state) || '').toUpperCase();
+    seen.app_visibility = appSaid === 'VISIBLE' || appSaid === 'HIDDEN' ? appSaid : 'UNKNOWN';
+    const motion = seen.state === 'FINISHED' || !last
+      ? { state: 'UNKNOWN', says: null, mph: null }
+      : motionNow(samples.slice(-40), { now, live: seen.live });
+
+    /* THE NEXT STOP, from the driver's own progress, with the time the plan gave it. */
+    const ordered = model.timeline.stops;
+    let next = null;
+    if (activity.code === 'DRIVING_TO_STOP' || activity.code === 'AT_STOP') {
+      next = ordered.find((s) => s.order_id === activity.ref) || null;
+    } else if (activity.code !== 'DAY_FINISHED' && activity.code !== 'BACK_AT_BARN') {
+      const settled = (s) => ['COMPLETE', 'CANCELED'].includes(String(s.status).toUpperCase());
+      next = ordered.find((s) => !settled(s)) || null;
+    }
+    let eta = null;
+    if (next && liveEtaFor && seen.live && last && activity.code === 'DRIVING_TO_STOP' &&
+        Number.isFinite(Number(next.lat)) && Number.isFinite(Number(next.lng))) {
+      try {
+        eta = await liveEtaFor({ driverId, date, route: model.route,
+          from: { lat: Number(last.lat), lng: Number(last.lng), at: last.recorded_at },
+          target: { kind: 'CUSTOMER', ref: next.order_id, name: next.customer_name,
+                    lat: Number(next.lat), lng: Number(next.lng) } });
+      } catch { eta = null; }
+    }
+
+    const summary = await driverDayLocation(db, driverId, date,
+      { persist: true, samples, sessions });
+    const provider = session ? session.provider : 'NONE';
+    const showPosition = !!last && seen.state !== 'NOT_STARTED';
+
+    drivers.push({
+      driver_id: driverId,
+      driver_name: row.display_name,
+      route_id: model.route ? model.route.id : null,
+      stops: ordered.length,
+      stops_done: ordered.filter((s) => String(s.status).toUpperCase() === 'COMPLETE').length,
+      stops_left: ordered.filter((s) => !['COMPLETE', 'CANCELED'].includes(String(s.status).toUpperCase())).length,
+      seen,
+      /* CURRENT only while the phone is live; otherwise the last place it reported, said as such. */
+      position: showPosition
+        ? { lat: Number(last.lat), lng: Number(last.lng), at: last.recorded_at,
+            accuracy_m: last.accuracy_m === null ? null : Number(last.accuracy_m),
+            current: !!seen.live, at_clock: clock(last.recorded_at) }
+        : null,
+      motion,
+      activity,
+      next: next ? {
+        stop_number: next.number, order_id: next.order_id, customer_name: next.customer_label || null,
+        planned: minutesClock(next.planned_arrival_min),
+        eta: eta && eta.arrives ? eta.arrives : null,
+        eta_basis: eta ? eta.basis : null
+      } : null,
+      trail: thinTrail(samples),
+      summary: {
+        status: summary.status, samples: summary.samples, stored: summary.stored,
+        moving_seconds: summary.moving_seconds, stopped_seconds: summary.stopped_seconds,
+        dark_seconds: summary.dark_seconds, distance_m: summary.distance_m,
+        top_mph: mph(summary.max_speed_mps), avg_mph: mph(summary.avg_moving_speed_mps),
+        idle_gaps: summary.idle_gaps.map((g) => ({ ...g, from_clock: clock(g.from), to_clock: clock(g.to) })),
+        dark_gaps: summary.dark_gaps.map((g) => ({ ...g, from_clock: clock(g.from), to_clock: clock(g.to) })),
+        says: summary.says
+      },
+      provider,
+      provider_says: PROVIDER_WORDS[provider] || PROVIDER_WORDS.NONE,
+      is_practice: !!(session && session.is_practice)
+    });
+  }
+
+  /* Who needs looking at first: silent phones, then moving trucks, then the rest. */
+  const order = { SILENT: 0, APP_CLOSED: 1, NO_LOCATION: 2, AGING: 3, LIVE: 4, WAITING: 5,
+                  TURNED_OFF: 6, NOT_STARTED: 7, FINISHED: 8 };
+  drivers.sort((a, b) => ((order[a.seen.state] ?? 9) - (order[b.seen.state] ?? 9)) ||
+    String(a.driver_name).localeCompare(String(b.driver_name)));
+  return drivers;
+}

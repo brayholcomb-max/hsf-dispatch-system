@@ -556,6 +556,11 @@
     } else
     if (/^day:\d{4}-\d{2}-\d{2}$/.test(h)) { adoptRouteDate(h.slice(4)); state.screen = 'routes'; took = true; }
     else if (['today', 'orders', 'money', 'activity'].indexOf(h) !== -1) { state.screen = h; took = true; }
+    /* NOW (ops-lane-1): #now, or #now:YYYY-MM-DD for one day; #trucks is the same screen. */
+    else if (/^(now|trucks)(:\d{4}-\d{2}-\d{2})?$/.test(h)) {
+      var nd = /:(\d{4}-\d{2}-\d{2})$/.exec(h);
+      state.nowDate = nd ? nd[1] : null; state.nowDriver = null; state.screen = 'now'; took = true;
+    }
     try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* cosmetic */ }
     return took;
   }
@@ -786,6 +791,7 @@
     if (state.screen === 'money') return renderMoney();
     if (state.screen === 'problems') return renderProblems();
     if (state.screen === 'activity') return renderActivity();
+    if (state.screen === 'now') return renderNow();
     if (state.screen && state.screen.indexOf('more:') === 0) {
       var out = renderMoreSub(state.screen.slice(5));
       measureChrome();
@@ -864,6 +870,8 @@
     var next = t.getAttribute('data-screen');
     /* MONEY FROM TODAY OPENS ON THE DAY TODAY IS CLOSING (DP1). */
     if (next === 'money' && state.screen !== 'money') state.moneyDate = state.screen === 'today' ? closingDayFromToday() : null;
+    /* NOW from the tab is always today, all drivers (ops-lane-1). */
+    if (next === 'now') { state.nowDate = null; state.nowDriver = null; }
     state.screen = next;
     render();
   });
@@ -1344,6 +1352,12 @@
     if (c.stage === 'DRIVERS_PAID' && a) {
       extra = '<button type="button" class="linkbtn linkbtn--tap cycle-link" data-act="cycle-paytexts" data-date="' +
         esc(c.date) + '">Pay texts to copy</button>';
+    }
+    /* ON THE ROAD OPENS NOW (ops-lane-1). With drivers out, the question behind that line is
+       "where are they and what are they doing" — a quiet link, so the card keeps one primary. */
+    if (c.concern && c.concern.code === 'ON_THE_ROAD') {
+      extra += '<button type="button" class="linkbtn linkbtn--tap cycle-link" data-act="go-now" data-date="' +
+        esc(c.date) + '">See what\u2019s going on now</button>';
     }
     return '<section class="card card--cycle' + (c.terminal ? ' card--cycle-closed' : '') +
         (c.waiting_on ? ' card--cycle-waiting' : '') + '" data-stage="' + esc(c.stage) +
@@ -1827,6 +1841,237 @@
       el('activityList').innerHTML = '<section class="card"><p class="err">Could not load: ' + esc(err.message) + '</p></section>';
     });
   }
+
+  /* =========================================================================
+     NOW — "WHAT'S GOING ON NOW" (ops-lane-1; driver-location-1's WHERE ARE THE TRUCKS as a tab)
+
+     Owner, 10/5: "it should be able to be a whole tab in HSF, like 'See what's going on now'."
+     One screen, the drivers on today's routes, in the order a person asks: what is he doing, is he
+     moving, what is next, how far along is he, where is he. The map is drawn when a street map is
+     configured; without one the list is the screen and every position opens in Maps. Tap a driver
+     for his trail and his day so far. Nobody out today: one calm line and the next delivery day.
+
+     STATUS ONLY WHEN WRONG (owner UX rule). A phone reporting normally gets one quiet "Seen just
+     now"; a phone that went quiet gets the loud line, and the server says why in plain words.
+     NEVER A STALE DOT THAT LOOKS LIVE: a position that is not current is labelled as the last one,
+     with its time. Live Driver 4.20.0 never says when its app leaves the screen, so for its phones
+     the screen never claims "app closed" — it says "No update since ... App closed or no signal."
+
+     REFRESHES ITSELF every 30 seconds while it is open and in view, and only then.
+     ========================================================================= */
+  var nowTimer = null;
+  var nowMap = null;
+  function nowDay() { return state.nowDate || HSFBusinessDate.today(); }
+  function renderNow() {
+    var date = nowDay();
+    var drv = state.nowDriver || null;
+    el('main').innerHTML =
+      '<div class="dayhead now-head">' +
+        (drv ? '<button type="button" class="btn btn--quiet btn--sm backlink" data-act="now-back">← Now</button>' : '') +
+        '<h1 class="dayhead-title" id="nowTitle">' + (drv ? 'His day so far' : 'What’s going on now') + '</h1>' +
+        '<div class="dayhead-tools">' +
+          '<span class="sub" id="nowWhen">' + esc(date === HSFBusinessDate.today() ? 'Today' : satDateWords(date)) + '</span>' +
+          '<button type="button" class="dayhead-refresh" data-act="now-refresh">Refresh</button>' +
+        '</div>' +
+      '</div>' +
+      '<section class="card trk-mapcard" id="nowMapCard" hidden><div class="trk-map" id="nowMap"></div></section>' +
+      '<div id="nowList"><section class="card"><p class="empty">Finding the trucks…</p></section></div>' +
+      '<p class="sub trk-foot" id="nowFoot" hidden></p>';
+    nowMap = null;
+    loadNow();
+  }
+
+  function loadNow() {
+    if (nowTimer) { clearTimeout(nowTimer); nowTimer = null; }
+    var date = nowDay();
+    return api('/operator/where-trucks?date=' + encodeURIComponent(date)).then(function (d) {
+      if (state.screen !== 'now' || !el('nowList')) return;
+      state.nowData = d;
+      paintNow(d);
+      /* WHILE THE SCREEN IS OPEN AND IN VIEW, AND ONLY THEN. */
+      nowTimer = setTimeout(function () {
+        nowTimer = null;
+        if (state.screen === 'now' && document.visibilityState === 'visible' && !overlayOpen()) loadNow();
+      }, Math.max(15, Number(d.refresh_seconds) || 30) * 1000);
+    }).catch(function (err) {
+      var box = el('nowList');
+      if (box) box.innerHTML = '<section class="card"><p class="err">Could not load the drivers: ' + esc(err.message) + '</p></section>';
+    });
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && state.screen === 'now' && el('nowList') && !nowTimer) loadNow();
+  });
+
+  function nowClock(iso) {
+    var t = Date.parse(iso || '');
+    if (!isFinite(t)) return '';
+    try { return new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' }); }
+    catch (e) { return new Date(t).toISOString().slice(11, 16); }
+  }
+  function nowMapsLink(p) {
+    return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(p.lat + ',' + p.lng);
+  }
+  /* LIVE and a few minutes old are normal: one quiet line. Anything else is said out loud. */
+  function nowSeenIsNormal(seen) { return seen && (seen.state === 'LIVE' || seen.state === 'AGING'); }
+  function nowSeenHtml(seen) {
+    if (!seen || !seen.says) return '';
+    if (nowSeenIsNormal(seen)) return '';
+    var cls = seen.state === 'FINISHED' || seen.state === 'NOT_STARTED' || seen.state === 'WAITING' ? 'pill--quiet' : 'pill--bad';
+    return '<p class="trk-seenline"><span class="pill ' + cls + ' trk-seen" data-seen="' + esc(seen.state) + '">' + esc(seen.says) + '</span></p>';
+  }
+
+  function nowDriverHtml(d, opts) {
+    var detail = !!(opts && opts.detail);
+    var act = d.activity || {};
+    var since = act.since && act.code !== 'NOT_STARTED' ? nowClock(act.since) : '';
+    var pos = d.position;
+    var normal = nowSeenIsNormal(d.seen);
+    var left = typeof d.stops_left === 'number' ? d.stops_left : Math.max(0, (d.stops || 0) - (d.stops_done || 0));
+    return '<section class="card trk' + (d.seen.live ? '' : ' trk--stale') + '" data-driver="' + esc(d.driver_id) +
+        '" data-seen="' + esc(d.seen.state) + '" data-motion="' + esc((d.motion && d.motion.state) || '') +
+        '" data-activity="' + esc(act.code || '') + '" data-app="' + esc(d.seen.app_visibility || '') + '">' +
+      (detail
+        ? '<h2 class="trk-name">' + esc(d.driver_name) + '</h2>'
+        : '<button type="button" class="trk-open" data-act="now-driver" data-id="' + esc(d.driver_id) + '">' +
+            '<strong class="trk-name">' + esc(d.driver_name) + '</strong><span class="trk-go" aria-hidden="true">›</span></button>') +
+      nowSeenHtml(d.seen) +
+      (act.says ? '<p class="trk-act"><strong>' + esc(act.says) + '</strong>' +
+        (since ? ' <span class="sub">since ' + esc(since) + '</span>' : '') + '</p>' : '') +
+      (d.motion && d.motion.says ? '<p class="trk-motion">' + esc(d.motion.says) + '</p>' : '') +
+      (d.next ? '<p class="sub trk-next">Next: stop ' + d.next.stop_number +
+        (d.next.customer_name ? ' · ' + esc(d.next.customer_name) : '') +
+        (d.next.eta ? ' · <strong>about ' + esc(d.next.eta) + '</strong>' + (d.next.eta_basis === 'ESTIMATE' ? ' (estimated)' : '') : '') +
+        (d.next.planned ? ' · planned ' + esc(d.next.planned) : '') + '</p>' : '') +
+      (d.stops ? '<p class="sub trk-count">' + d.stops_done + ' delivered · ' + left + ' left</p>' : '') +
+      ((normal || pos) ? '<p class="sub trk-pos">' +
+          (normal ? '<span class="trk-seenok">' + esc(d.seen.says) + '</span>' + (pos ? ' · ' : '') : '') +
+          (pos ? '<a class="linkbtn--tap" href="' + esc(nowMapsLink(pos)) + '" target="_blank" rel="noopener">' +
+            (pos.current ? 'Open where he is in Maps' : 'Last position, ' + esc(pos.at_clock || '') + ', in Maps') + '</a>' : '') +
+        '</p>' : '') +
+      (d.is_practice ? '<p class="sub">Practice run — not counted.</p>' : '') +
+    '</section>';
+  }
+
+  /* HIS DAY: the trail and today so far (one tap from his card). History, so the long list of
+     positions sits behind one more tap. */
+  function nowDayHtml(d) {
+    var s = d.summary || {}, says = s.says || {};
+    var idle = (s.idle_gaps || []).map(function (g) {
+      return '<li>' + esc(g.from_clock || '') + '–' + esc(g.to_clock || '') + ' · ' + g.minutes + ' min' +
+        (g.evidence === 'BRACKETED' ? ' (phone quiet in the middle)' : '') +
+        ' · <a class="linkbtn--tap" href="' + esc(nowMapsLink(g)) + '" target="_blank" rel="noopener">where</a></li>';
+    }).join('');
+    var trail = d.trail || [];
+    var step = Math.max(1, Math.ceil(trail.length / 40));
+    var rows = [];
+    for (var i = trail.length - 1; i >= 0; i -= step) rows.push(trail[i]);
+    var trailHtml = rows.map(function (p) {
+      return '<li>' + esc(nowClock(p.at)) + (typeof p.mph === 'number' ? ' · ' + p.mph + ' mph' : '') +
+        ' · <a class="linkbtn--tap" href="' + esc(nowMapsLink(p)) + '" target="_blank" rel="noopener">Maps</a></li>';
+    }).join('');
+    return '<section class="card trk-daycard" id="nowDay">' +
+        '<h2>Today so far</h2>' +
+        (s.samples
+          ? '<p class="sub" id="nowDaySays">Moving ' + esc(says.moving || '0 min') + ' · stopped ' + esc(says.stopped || '0 min') +
+              ' · ' + esc(String(says.miles || 0)) + ' mi' +
+              (says.top_mph ? ' · top ' + says.top_mph + ' mph' : '') +
+              (says.avg_mph ? ' · average ' + says.avg_mph + ' mph moving' : '') + '</p>' +
+            (says.dark ? '<p class="sub">No position for ' + esc(says.dark) + ' (app closed or no signal).</p>' : '') +
+            (idle ? '<h3>Stopped 20 min or more</h3><ul class="trk-idle">' + idle + '</ul>' : '')
+          : '<p class="sub">No positions from his phone yet today.</p>') +
+        (trail.length
+          ? '<details class="trk-day" id="nowTrail"><summary>His trail (' + trail.length + ' positions)</summary>' +
+              '<ul class="trk-idle">' + trailHtml + '</ul></details>'
+          : '') +
+      '</section>';
+  }
+
+  function paintNow(d) {
+    var list = el('nowList'), foot = el('nowFoot');
+    var all = (d && d.drivers) || [];
+    var drv = state.nowDriver;
+    var drivers = drv ? all.filter(function (x) { return x.driver_id === drv; }) : all;
+    document.body.setAttribute('data-hsf-now', 'drivers=' + all.length + ';live=' +
+      ((d.counts && d.counts.live) || 0) + ';silent=' + ((d.counts && d.counts.silent) || 0) +
+      ';map=' + (d.basemap && d.basemap.mode === 'GOOGLE' ? 'GOOGLE' : 'NONE') + ';view=' + (drv ? 'DRIVER' : 'ALL'));
+    var w = el('nowWhen');
+    if (w) w.textContent = (d.is_today ? 'Today' : satDateWords(d.delivery_date)) + ' · updated ' + nowClock(d.generated_at);
+    if (drv && !drivers.length) { state.nowDriver = null; return paintNow(d); }
+    if (!all.length) {
+      var next = d.next_delivery_day;
+      list.innerHTML = '<section class="card card--clear" id="nowCalm"><h2>' +
+          (d.is_today ? 'Nobody is on the road today.' : 'Nobody is on the road on ' + esc(satDateWords(d.delivery_date)) + '.') + '</h2>' +
+          '<p class="sub" id="nowNext">' + (next ? 'Next delivery day: ' + esc(satDateWords(next)) + '.'
+            : 'No delivery day is booked yet.') + '</p></section>';
+    } else if (drv) {
+      list.innerHTML = nowDriverHtml(drivers[0], { detail: true }) + nowDayHtml(drivers[0]);
+    } else {
+      list.innerHTML = drivers.map(function (x) { return nowDriverHtml(x); }).join('');
+    }
+    /* The one honest sentence about web phones, said only when a phone has actually gone quiet. */
+    var quiet = drivers.some(function (x) { return ['SILENT', 'APP_CLOSED', 'NO_LOCATION'].indexOf(x.seen.state) !== -1; });
+    if (foot) {
+      foot.hidden = !quiet;
+      foot.textContent = quiet ? ((d.location_kind && d.location_kind.says) || '') : '';
+    }
+    var card = el('nowMapCard');
+    var placed = drivers.filter(function (x) { return x.position || (x.trail && x.trail.length); });
+    if (!card) return;
+    if (!placed.length || !d.basemap || d.basemap.mode !== 'GOOGLE' || !d.basemap.browser_key || state.nowMapRefused) {
+      card.hidden = true;
+      return;
+    }
+    /* A KEY GOOGLE REFUSES (wrong site, billing off) draws Google's own grey error box. That box
+       is not a map: hide it and let the list be the screen, every position still opens in Maps. */
+    window.gm_authFailure = function () {
+      state.nowMapRefused = true;
+      var c = el('nowMapCard'); if (c) c.hidden = true;
+    };
+    /* SHOWN ONCE IT HAS DRAWN: a map still loading, or refused, must not push the drivers down. */
+    loadGoogleMaps(d.basemap.browser_key).then(function (gm) {
+      if (!el('nowMapCard') || state.screen !== 'now' || state.nowMapRefused) return;
+      card.hidden = false;
+      drawNowMap(gm, drivers, !!drv);
+      setTimeout(function () {
+        var c = el('nowMapCard');
+        if (c && c.querySelector('.gm-err-container')) { state.nowMapRefused = true; c.hidden = true; }
+      }, 2500);
+    }).catch(function () { card.hidden = true; });
+  }
+
+  function drawNowMap(gm, drivers, oneDriver) {
+    var host = el('nowMap');
+    if (!host) return;
+    if (!nowMap || nowMap.host !== host) {
+      nowMap = { host: host, map: new gm.Map(host, { zoom: 11, center: { lat: 34.2, lng: -84.14 },
+        mapTypeControl: false, streetViewControl: false, fullscreenControl: false, gestureHandling: 'greedy' }),
+        shapes: [], fitted: false };
+    }
+    nowMap.shapes.forEach(function (sh) { sh.setMap(null); });
+    nowMap.shapes = [];
+    var bounds = new gm.LatLngBounds();
+    drivers.forEach(function (dv, i) {
+      var colour = LANES[i % LANES.length];
+      /* The trail is his day: on the one-driver screen always, on the overview faintly. */
+      if (dv.trail && dv.trail.length > 1) {
+        nowMap.shapes.push(new gm.Polyline({ map: nowMap.map, path: dv.trail.map(function (p) { return { lat: p.lat, lng: p.lng }; }),
+          strokeColor: colour, strokeOpacity: oneDriver ? 0.85 : 0.45, strokeWeight: oneDriver ? 4 : 3 }));
+        dv.trail.forEach(function (p) { bounds.extend(p); });
+      }
+      if (dv.position) {
+        var first = String(dv.driver_name || '').split(' ')[0];
+        var stale = !dv.position.current;
+        var here = new gm.LatLng(dv.position.lat, dv.position.lng);
+        nowMap.shapes.push(new gm.Marker({ map: nowMap.map, position: here, title: dv.driver_name + ' — ' + (dv.seen.says || ''),
+          label: { text: first, color: stale ? colour : '#ffffff', fontSize: '12px', fontWeight: '700' },
+          icon: driverPillIcon(gm, first, colour, stale), opacity: stale ? 0.85 : 1 }));
+        bounds.extend(here);
+      }
+    });
+    if (!nowMap.fitted && !bounds.isEmpty()) { nowMap.map.fitBounds(bounds, 40); nowMap.fitted = true; }
+  }
+  /* Read-only test hook: the day card the app draws, so a suite can check ON THE ROAD's link. */
+  window.__hsfCycleCard = function (c) { return cycleCardHtml(c, null, null); };
 
   function renderToday(opts) {
     var today = HSFBusinessDate.today();
@@ -3874,6 +4119,10 @@
           '<label class="dayhead-date"><span class="sr">Delivery day</span>' +
             '<input type="date" id="routeDate" value="' + esc(state.routeDate) + '"></label>' +
           '<button type="button" class="dayhead-refresh" id="reload">Refresh</button>' +
+          /* ops-lane-1: on the day itself, what the drivers are doing is one tap from the day. */
+          (state.routeDate === HSFBusinessDate.today()
+            ? '<button type="button" class="btn btn--quiet btn--sm" data-act="go-now" data-date="' +
+                esc(state.routeDate) + '">SEE WHAT\u2019S GOING ON NOW</button>' : '') +
         '</div>' +
       '</div>' +
       '<section class="card wsp wsp--avail" id="availRegion" aria-labelledby="availH">' +
@@ -7534,6 +7783,15 @@
       }).catch(function () { toast('That did not save.'); });
     }
     if (act === 'go-activity') { state.screen = 'activity'; render(); return; }
+    /* NOW (ops-lane-1): from TODAY's ON THE ROAD line, the day view, a driver's card. */
+    if (act === 'go-now') {
+      var gnd = t.getAttribute('data-date');
+      state.nowDate = gnd && gnd !== HSFBusinessDate.today() ? gnd : null;
+      state.nowDriver = null; state.screen = 'now'; render(); window.scrollTo(0, 0); return;
+    }
+    if (act === 'now-driver') { state.nowDriver = id; render(); window.scrollTo(0, 0); return; }
+    if (act === 'now-back') { state.nowDriver = null; render(); window.scrollTo(0, 0); return; }
+    if (act === 'now-refresh') { loadNow(); return; }
     if (act === 'activity-open') {
       var where = String(t.getAttribute('data-screen') || 'today');
       if (/^day:\d{4}-\d{2}-\d{2}$/.test(where)) { adoptRouteDate(where.slice(4)); state.screen = 'routes'; }

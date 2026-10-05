@@ -6,6 +6,8 @@
  *        { action: 'START', route_id, date, provider }   → open a session
  *        { samples: [...] }                              → record fixes
  *        { action: 'STOP' }                              → close the session
+ *        { action: 'APP_STATE', state: 'HIDDEN'|'VISIBLE', at } → the app left / came back to
+ *                                                          the screen (driver-location-1)
  *
  * THE ENDPOINT IS THE POLICY BOUNDARY. A phone can be wrong, malicious, or
  * simply left running by a driver who forgot; none of that is allowed to result
@@ -27,8 +29,10 @@
 import { handler, requireDb, ok, badRequest, unauthorized, forbidden, notFound }
   from '../../_lib/http.mjs';
 import { driverGuard } from '../../_lib/auth.mjs';
-import { openSessionFor, startSession, stopTracking, recordSamples, lastGoodSample }
-  from '../../_lib/tracking.mjs';
+import { openSessionFor, startSession, stopTracking, recordSamples, lastGoodSample,
+         recordAppState } from '../../_lib/tracking.mjs';
+import { loadActivityModel, driverDayLocation } from '../../_lib/where-trucks.mjs';
+import { activityAt } from '../../_lib/location-activity.mjs';
 import { CADENCE, cadenceFor, freshness, PROVIDER_WORDS, haversineMetres }
   from '../../_lib/location.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
@@ -94,12 +98,29 @@ export const onRequestPost = handler(async (context) => {
 
   const action = String(body.action || (body.samples ? 'SAMPLES' : '')).toUpperCase();
 
+  /* ---- APP_STATE: the app left the screen, or came back (driver-location-1) ----
+     Sent with keepalive as the page is hidden, so it usually arrives even as the phone locks.
+     Recorded only against an open session: it is a fact about a route in progress. */
+  if (action === 'APP_STATE') {
+    const session = await openSessionFor(db, who.driverId);
+    if (!session) return ok({ ...instruction(null), recorded: false });
+    const res = await recordAppState(db, session, body.state, String(body.at || '') || undefined);
+    return ok({ ...instruction(session), ...res });
+  }
+
   /* ---- STOP: the driver, or the app, closing the day ---- */
   if (action === 'STOP') {
-    const endedBy = ['DRIVER_STOPPED', 'ROUTE_COMPLETE'].includes(
+    /* DAY_CLOSED is FINISH DAY. It used to arrive here and be filed as DRIVER_STOPPED, which
+       made a normal end of day read as a driver turning location off. */
+    const endedBy = ['DRIVER_STOPPED', 'ROUTE_COMPLETE', 'DAY_CLOSED'].includes(
       String(body.reason || '').toUpperCase())
       ? String(body.reason).toUpperCase() : 'DRIVER_STOPPED';
     const res = await stopTracking(db, who.driverId, endedBy);
+    if (res.ended) {
+      const row = await db.prepare(
+        `SELECT delivery_date FROM driver_tracking_sessions WHERE id = ?`).bind(res.session_id).first();
+      if (row) await driverDayLocation(db, who.driverId, row.delivery_date, { persist: 'ALWAYS' }).catch(() => {});
+    }
     return ok({
       ...instruction(null),
       ...res,
@@ -126,6 +147,15 @@ export const onRequestPost = handler(async (context) => {
     if (String(route.route_date) < today()) {
       return badRequest('That route is in the past. Location sharing is for the ' +
                         'day you are working.');
+    }
+    /* A FINISHED DAY IS FINISHED (driver-location-1). A phone replaying a queued START after
+       FINISH DAY must not reopen tracking for the rest of the evening. */
+    const closed = await db.prepare(
+      `SELECT closed_at FROM route_day_close WHERE route_id = ?`).bind(route.id).first()
+      .catch(() => null);
+    if (closed) {
+      return ok({ ...instruction(null), created: false, refused: 'DAY_CLOSED',
+        say: 'This day is finished. Location sharing stays off.' });
     }
 
     const provider = PROVIDERS.includes(String(body.provider || '').toUpperCase())
@@ -167,7 +197,20 @@ export const onRequestPost = handler(async (context) => {
     });
   }
 
-  const result = await recordSamples(db, session, samples);
+  /* WHAT THE DRIVER WAS DOING when each fix was taken, from his own events (driver-location-1).
+     One read of the day per batch, not per fix. */
+  let activityFor = null;
+  try {
+    const model = await loadActivityModel(db, who.driverId, session.delivery_date);
+    if (model.route) activityFor = (iso) => activityAt(model.timeline, Date.parse(iso));
+  } catch { activityFor = null; }
+
+  const result = await recordSamples(db, session, samples, { activityFor });
+  /* The app said it is on screen (it is: it is sending). */
+  if (body.app_state) {
+    await recordAppState(db, session, body.app_state, String(body.app_state_at || '') || undefined)
+      .catch(() => {});
+  }
 
   /* HOW OFTEN TO SAMPLE NEXT, answered from where the driver actually is. The
      phone applies it; sending it back means the policy lives in one place and a
@@ -188,7 +231,9 @@ export const onRequestPost = handler(async (context) => {
     accepted: result.accepted,
     quarantined: result.quarantined,
     current: result.current
-      ? { lat: result.current.lat, lng: result.current.lng, at: result.current.recorded_at }
+      ? { lat: result.current.lat, lng: result.current.lng, at: result.current.recorded_at,
+          speed_mps: result.current.speed_mps ?? null,
+          speed_basis: result.current.speed_basis || null }
       : null,
     next_sample: next,
     freshness: freshness(result.current ? result.current.recorded_at : null)

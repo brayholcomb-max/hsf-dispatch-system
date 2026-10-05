@@ -503,7 +503,7 @@ export const onRequestGet = handler(async (context) => {
 /* Which renderer the browser may use. The key is a BROWSER key: public by
    design, protected by an HTTP referrer restriction, and never the server
    secret. Absent, and the map simply is not offered. */
-function basemapFor(env) {
+export function basemapFor(env) {
   const key = (env && env.HSF_MAPS_BROWSER_KEY) || null;
   return key
     ? { mode: 'GOOGLE', browser_key: key,

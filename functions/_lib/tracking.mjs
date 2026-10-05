@@ -14,6 +14,7 @@
 
 import { newId, nowIso } from './db.mjs';
 import { classifySample, sessionShouldEnd, freshness } from './location.mjs';
+import { speedFor } from './location-activity.mjs';
 import { businessToday } from './business-date.mjs';
 
 const today = () => businessToday();
@@ -94,7 +95,7 @@ export async function stopTracking(db, driverId, endedBy = 'DRIVER_STOPPED') {
 /** The newest believable sample of an open session — the driver's position. */
 export async function lastGoodSample(db, sessionId) {
   return db.prepare(
-    `SELECT lat, lng, accuracy_m, heading, speed_mps, recorded_at, received_at, source
+    `SELECT lat, lng, accuracy_m, heading, speed_mps, speed_basis, recorded_at, received_at, source
        FROM driver_locations
       WHERE session_id = ? AND quality = 'GOOD'
       ORDER BY recorded_at DESC LIMIT 1`
@@ -109,7 +110,7 @@ export async function lastGoodSample(db, sessionId) {
  * teleport check is only meaningful in time order. A batch is graded against
  * the last good fix HSF already holds, then against itself.
  */
-export async function recordSamples(db, session, samples, { now = Date.now() } = {}) {
+export async function recordSamples(db, session, samples, { now = Date.now(), activityFor = null } = {}) {
   const ordered = [...samples].sort((a, b) =>
     String(a.recorded_at || a.at || '').localeCompare(String(b.recorded_at || b.at || '')));
 
@@ -121,6 +122,12 @@ export async function recordSamples(db, session, samples, { now = Date.now() } =
   for (const s of ordered) {
     const verdict = classifySample(s, previous, now);
     const recordedAt = String(s.recorded_at || s.at || '');
+    /* SPEED, ALWAYS, WHEN IT CAN BE KNOWN (driver-location-1). The phone's own figure when it
+       gave one; otherwise distance over time from the last good fix. Never invented. */
+    const speed = speedFor({ ...s, recorded_at: recordedAt }, previous);
+    /* WHAT THE DRIVER WAS DOING, from his own events, as known when this arrived. */
+    let act = null;
+    if (activityFor) { try { act = activityFor(recordedAt); } catch { act = null; } }
     const row = {
       id: newId('loc'),
       session_id: session.id,
@@ -134,7 +141,10 @@ export async function recordSamples(db, session, samples, { now = Date.now() } =
       lat: Number(s.lat), lng: Number(s.lng),
       accuracy_m: numOrNull(s.accuracy_m),
       heading: numOrNull(s.heading),
-      speed_mps: numOrNull(s.speed_mps),
+      speed_mps: speed.speed_mps,
+      speed_basis: speed.basis,
+      activity: act ? act.code : null,
+      activity_ref: act ? act.ref : null,
       source: String(s.source || session.provider || 'WEB_FOREGROUND'),
       quality: verdict.quality,
       quality_reason: verdict.reason,
@@ -143,7 +153,8 @@ export async function recordSamples(db, session, samples, { now = Date.now() } =
     /* A quarantined sample must not become the reference point for the next
        one, or a single bad fix drags the whole batch after it. */
     if (verdict.quality === 'GOOD') {
-      previous = { lat: row.lat, lng: row.lng, recorded_at: row.recorded_at };
+      previous = { lat: row.lat, lng: row.lng, recorded_at: row.recorded_at,
+                   accuracy_m: row.accuracy_m };
       accepted.push(row);
     } else {
       quarantined.push({ recorded_at: row.recorded_at, reason: verdict.reason });
@@ -153,12 +164,14 @@ export async function recordSamples(db, session, samples, { now = Date.now() } =
         `INSERT OR IGNORE INTO driver_locations
            (id, session_id, driver_id, route_id, delivery_date, route_version,
             recorded_at, received_at, lat, lng, accuracy_m, heading, speed_mps,
-            source, quality, quality_reason, write_key, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            source, quality, quality_reason, write_key, created_at,
+            speed_basis, activity, activity_ref)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(row.id, row.session_id, row.driver_id, row.route_id, row.delivery_date,
              row.route_version, row.recorded_at, row.received_at, row.lat, row.lng,
              row.accuracy_m, row.heading, row.speed_mps, row.source, row.quality,
-             row.quality_reason, row.write_key, at)
+             row.quality_reason, row.write_key, at,
+             row.speed_basis, row.activity, row.activity_ref)
     );
   }
 
@@ -177,12 +190,15 @@ export async function recordSamples(db, session, samples, { now = Date.now() } =
   await db.prepare(
     `UPDATE driver_tracking_sessions
         SET sample_count = ?, quarantined_count = ?, last_sample_at = ?,
-            last_lat = ?, last_lng = ?, last_accuracy_m = ?, updated_at = ?
+            last_lat = ?, last_lng = ?, last_accuracy_m = ?,
+            last_speed_mps = ?, last_speed_basis = ?, last_heading = ?, updated_at = ?
       WHERE id = ?`
   ).bind(Number((counted && counted.n) || 0), Number((counted && counted.bad) || 0),
          newest ? newest.recorded_at : session.last_sample_at || null,
          newest ? newest.lat : null, newest ? newest.lng : null,
-         newest ? newest.accuracy_m : null, at, session.id).run();
+         newest ? newest.accuracy_m : null,
+         newest ? numOrNull(newest.speed_mps) : null, newest ? newest.speed_basis || null : null,
+         newest ? numOrNull(newest.heading) : null, at, session.id).run();
 
   return {
     accepted: accepted.length,
@@ -190,6 +206,21 @@ export async function recordSamples(db, session, samples, { now = Date.now() } =
     duplicates: duplicates.length,
     current: newest || null
   };
+}
+
+/** What the phone said about the app being on screen (driver-location-1). A web phone stops
+ *  reporting the moment the app leaves the screen; when it manages to say so first, the
+ *  Operator reads "app closed since 10:42" instead of guessing at silence. */
+export async function recordAppState(db, session, appState, at = nowIso()) {
+  const st = String(appState || '').toUpperCase();
+  if (!session || (st !== 'VISIBLE' && st !== 'HIDDEN')) return { recorded: false };
+  const when = Number.isFinite(Date.parse(at)) && Date.parse(at) <= Date.now() + 120000 ? at : nowIso();
+  /* Never let an older report overwrite a newer one: beacons from a closing page can land late. */
+  await db.prepare(
+    `UPDATE driver_tracking_sessions SET app_state = ?, app_state_at = ?, updated_at = ?
+      WHERE id = ? AND (app_state_at IS NULL OR app_state_at <= ?)`
+  ).bind(st, when, nowIso(), session.id, when).run();
+  return { recorded: true, app_state: st, at: when };
 }
 
 /** What the Operator needs about one driver's live position, or an honest null. */

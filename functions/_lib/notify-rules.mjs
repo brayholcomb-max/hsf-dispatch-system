@@ -1,4 +1,4 @@
-/* NOTIFY LYLE — THE OWNER'S RULES FOR WHAT BUZZES A PHONE (notify-lyle-1, Operator 5.0H.109).
+/* NOTIFY LYLE — THE OWNER'S RULES FOR WHAT BUZZES A PHONE (notify-lyle-1; ships as Operator 5.0H.106 in ops-lane-1).
  *
  * Owner, 2026-10-05: "The app has to have the ability to notify Lyle through text messages and
  * stuff." The fastest real path is Web Push to the installed Operator app; SMS is a later provider
