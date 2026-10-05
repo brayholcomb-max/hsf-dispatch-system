@@ -88,6 +88,11 @@ try {
     return 'OPEN';})()`);
   await wait(3500);
   ok('TODAY draws the driver phones card', await waitFor(`document.querySelector('.card--phones [data-driver-id=${JSON.stringify(silent.driver_id)}]')`, 30000));
+  /* TODAY-FOCUS-1: the phones card is the day's status, one tap away under "Recent changes"; what
+     needs Lyle about a phone is its own card on the list, whose button opens this. */
+  ok('  behind the one Recent changes link, one tap away', await js(`(function(){var b=document.getElementById('recentBox');
+    var c=document.querySelector('.card--phones'); if(!b||!c||!b.contains(c)||b.open) return false;
+    document.getElementById('recentLink').click(); return b.open;})()`));
 
   const row = (id) => js(`(function(){var r=document.querySelector('.card--phones [data-driver-id=${JSON.stringify(id)}]');
     if(!r)return null;return {text:(r.innerText||'').replace(/\\s+/g,' ').trim(),state:r.getAttribute('data-phone-state'),

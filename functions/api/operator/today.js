@@ -309,6 +309,29 @@ export const onRequestGet = handler(async (context) => {
           ? { route_date: ((/\b(\d{4}-\d{2}-\d{2})\b/.exec(String(o.summary || '')) || [])[1]) || null } : {}),
         ...(o.type === 'TRUCK_CAPACITY_CONCERN' ? { truck_driver_id: truckDriverOf.get(o.entity_id) || null } : {}) });
   }
+  /* WHERE THE BUTTON GOES (today-focus-1). A route-approval card's entity is a route; its day is read
+     from the route itself (the dead-ends pass above only had the date in the sentence, a fallback that
+     stays when the route is gone). A truck concern's driver is already set above. */
+  {
+    const routeIds = needs.filter((n) => n.entity_type === 'route' && n.entity_id).map((n) => String(n.entity_id));
+    try {
+      if (routeIds.length) {
+        const { results = [] } = await db.prepare(`SELECT id, route_date FROM routes WHERE id IN (${routeIds.map(() => '?').join(',')})`)
+          .bind(...routeIds).all();
+        const day = new Map(results.map((r) => [r.id, r.route_date]));
+        for (const n of needs) if (n.entity_type === 'route' && day.has(String(n.entity_id))) n.route_date = day.get(String(n.entity_id));
+      }
+    } catch { /* a missing day leaves the button opening the routes screen as before */ }
+    /* A DRIVER'S TRUCK NOTICE (owner-ux-test-1, joining driver-simplify-1 to today-focus-1). The
+       entity is the driver ("<driver>") or the driver's day ("<driver>:<date>", see
+       _lib/truck-notice.mjs), so the card opens THAT driver's truck, for that day. */
+    for (const n of needs) {
+      if (n.obligation_type !== 'DRIVER_TRUCK_CHANGE' && n.obligation_type !== 'DRIVER_NEEDS_TRUCK') continue;
+      const [drv, day] = String(n.entity_id || '').split(':');
+      if (drv) n.truck_driver_id = drv;
+      if (day) n.for_date = day;
+    }
+  }
   for (const [type, q] of queued) {
     if (q.n === 1) {
       const o = q.first;
@@ -485,7 +508,7 @@ export const onRequestGet = handler(async (context) => {
           stopsSettled: work.stops_settled, minutesOpen
         });
         add('WARN', 'DRIVER_CLOSEOUT_OPEN', words.headline, words.detail, {
-          driver_id: r.driver_id, driver_name: r.driver_name, route_id: r.id,
+          driver_id: r.driver_id, driver_name: r.driver_name, route_id: r.id, route_date: date,
           minutes_open: minutesOpen,
           /* The day the card is about, and the number to text (operator-dead-ends-1): the card's advice
              is a text to him, and the button opens his day. The roster's own phone field, or null. */
@@ -518,7 +541,7 @@ export const onRequestGet = handler(async (context) => {
         (r.driver_name || 'A driver') + ' is no longer driving today',
         Number(r.open_stops) + ' customer(s) still to deliver, ' + money +
         ' — they are on a route nobody is driving',
-        { route_id: r.id, driver_id: r.driver_id, open_stops: Number(r.open_stops),
+        { route_id: r.id, driver_id: r.driver_id, route_date: date, open_stops: Number(r.open_stops),
           open_cents: Number(r.open_cents || 0),
           recommended_action: 'Open the day and move these customers to another driver' });
     }
@@ -527,7 +550,7 @@ export const onRequestGet = handler(async (context) => {
        duplicated here. */
     if (!r.devices) {
       add('HARD', 'DRIVER_NOT_PAIRED', 'Driver has no paired phone',
-        (r.driver_name || 'Unassigned') + ' cannot receive this route', { route_id: r.id, driver_id: r.driver_id });
+        (r.driver_name || 'Unassigned') + ' cannot receive this route', { route_id: r.id, driver_id: r.driver_id, route_date: date });
     }
     if (r.training_status && r.training_status !== 'READY') {
       add('CRITICAL', 'DRIVER_NOT_TRAINED', 'Assigned driver is not marked trained',

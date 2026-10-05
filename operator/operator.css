@@ -1982,3 +1982,34 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .rowcard.rowcard--focus { outline: 0.1875rem solid var(--brand); outline-offset: 0.125rem; border-radius: 0.5rem; scroll-margin-top: 6rem; }
 .exc-phone { overflow-wrap: anywhere; }
 .dr-do { margin-top: 0.5rem; }
+
+/* TODAY: ONLY WHAT NEEDS YOU (today-focus-1). rem only. */
+.today-count { margin: 0 0 0.5rem; font-size: 1rem; letter-spacing: 0.04em; text-transform: uppercase; }
+#main .exc:has([data-main="1"]) { cursor: pointer; }
+#main .card--cycle:has(.btn--big[data-act]) .cycle-head { cursor: pointer; }
+.cycle-line { display: block; margin: 0 0 0.75rem; min-width: 0; border: 0; padding: 0; background: none; }
+.cycle-line-btn {
+  display: grid; grid-template-columns: 1fr auto; column-gap: 0.75rem; align-items: center;
+  width: 100%; box-sizing: border-box; min-height: 2.75rem; text-align: left; cursor: pointer;
+  padding: 0.75rem 0.875rem; font: inherit; color: var(--ink);
+  background: var(--card); border: 0.0625rem solid var(--line); border-left: 0.25rem solid var(--brand);
+  border-radius: 0.75rem;
+}
+.card--clear .cycle-line-btn { margin-top: 0.5rem; }
+.cycle-line.card--cycle-waiting .cycle-line-btn { border-left-color: var(--line); }
+.cycle-line-btn > span:not(.cycle-line-go) { grid-column: 1; min-width: 0; overflow-wrap: anywhere; }
+.cycle-line-label { font-size: 0.75rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.cycle-line .cycle-kicker { display: block; margin: 0.125rem 0 0; font-size: 0.8125rem; color: var(--muted); }
+.cycle-line .cycle-head { display: block; margin: 0.125rem 0 0; font-size: 1.0625rem; font-weight: 800; line-height: 1.25; }
+.cycle-line .cycle-says { display: block; margin: 0.125rem 0 0; font-size: 0.9375rem; line-height: 1.4; }
+.cycle-line-go { grid-column: 2; grid-row: 1 / span 4; font-size: 1.5rem; color: var(--brand); }
+.today-recent { margin: 0.25rem 0 1rem; }
+.today-recent > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; gap: 0.5rem;
+  min-height: 2.75rem; padding: 0 0.25rem; font-weight: 700; font-size: 0.9375rem; color: var(--brand);
+  overflow-wrap: anywhere;
+}
+.today-recent > summary::-webkit-details-marker { display: none; }
+.today-recent > summary::before { content: '\25B8'; transition: transform .15s ease; }
+.today-recent[open] > summary::before { transform: rotate(90deg); }
+.today-recent[open] > summary { margin-bottom: 0.5rem; }

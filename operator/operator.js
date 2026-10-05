@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.110';
+  var OPERATOR_BUILD = 'Operator 5.0H.111';
 
   var state = {
     screen: 'today',
@@ -1375,7 +1375,7 @@
     if (!c || !c.concern) return '';
     var a = c.action;
     var btn = a
-      ? '<button type="button" class="btn btn--primary btn--big" data-act="' + esc(a.act) + '"' +
+      ? '<button type="button" class="btn btn--primary btn--big" data-main="1" data-act="' + esc(a.act) + '"' +
           (a.id ? ' data-id="' + esc(a.id) + '"' : '') +
           (a.mtype ? ' data-mtype="' + esc(a.mtype) + '"' : '') +
           (a.date ? ' data-date="' + esc(a.date) + '"' : '') +
@@ -1879,11 +1879,50 @@
             esc(e.open_screen) + '">OPEN</button>' : '') +
     '</li>';
   }
+  /* THE ONE LINK (today-focus-1): "Recent changes (N)", N being the information cards and the
+     changes of the last two days that sit behind it. */
+  var todayRecentCount = { info: 0, events: 0 };
+  function paintRecentLink() {
+    var l = el('recentLink');
+    if (!l) return;
+    var n = (todayRecentCount.info || 0) + (todayRecentCount.events || 0);
+    l.textContent = 'Recent changes' + (n ? ' (' + n + ')' : '') + ' and the day’s status';
+  }
+  /* WHERE THE DAY IS AND WHO ACTS NEXT, IN ONE TAPPABLE LINE (today-focus-1). The day card's own
+     words when it has no action for this person; a quiet Saturday otherwise. */
+  function todayNextLineHtml(c, sat, othersNeedYou) {
+    var date = (c && c.date) || (sat && sat.date) || '';
+    var kicker, head, says;
+    if (c && c.concern) {
+      kicker = (c.short || '') + (c.stage_words ? ' · ' + c.stage_words : '');
+      head = c.concern.head || '';
+      says = c.concern.says || '';
+      /* The day's own "Nothing needs you." must not sit above a list of things that do. */
+      if (othersNeedYou && /^Nothing needs you\.?$/i.test(says.trim())) says = '';
+    } else if (sat && sat.date) {
+      kicker = satDateWords(sat.date);
+      head = String(sat.stage_label || 'Nothing booked');
+      says = '';
+    } else { return ''; }
+    var money = c && (c.stage === 'MONEY_BACK' || c.stage === 'DRIVERS_PAID' || c.stage === 'DAY_CLOSED');
+    return '<section class="card--cycle cycle-line' + (c && c.waiting_on ? ' card--cycle-waiting' : '') +
+        '" data-stage="' + esc((c && c.stage) || '') + '" data-date="' + esc(date) + '">' +
+      '<button type="button" class="cycle-line-btn" data-main="1" data-act="' + (money ? 'day-review' : 'go-routes') +
+        '" data-date="' + esc(date) + '">' +
+        '<span class="cycle-line-label">Next</span>' +
+        '<span class="cycle-kicker">' + esc(kicker) + '</span>' +
+        '<span class="cycle-head">' + esc(head) + '</span>' +
+        (says ? '<span class="cycle-says">' + esc(says) + '</span>' : '') +
+        '<span class="cycle-line-go" aria-hidden="true">›</span>' +
+      '</button></section>';
+  }
   function loadActivityPeek() {
     api('/operator/events?limit=3&days=2').then(function (r) {
       var box = el('activityBody');
       if (!box) return;
       var evs = (r && r.events) || [];
+      todayRecentCount.events = evs.length;
+      paintRecentLink();
       box.innerHTML = '<section class="card"><h2>What changed</h2>' +
         (evs.length ? '<ul class="evlist">' + evs.map(eventRowHtml).join('') + '</ul>'
                     : '<p class="sub">Nothing new in the last two days.</p>') +
@@ -2537,8 +2576,18 @@
       /* THE DAY CARD (OS1-C): the one stage, concern and action for the day that matters now. */
       '<div id="cycleBody"></div>' +
       '<div id="needsBody"><section class="card"><p class="empty">Loading…</p></section></div>' +
-      '<div id="stageBody"></div>' +
-      '<div id="activityBody"></div>';
+      /* WHAT DO I DO NOW for Saturday, when it has a next action (5.0H.78). Without one it is a
+         status, and it is drawn under Recent changes instead. */
+      '<div id="preflightBody"></div>' +
+      /* ONLY WHAT NEEDS YOU, ABOVE; EVERYTHING ELSE ONE TAP AWAY (today-focus-1, owner rule
+         2026-10-05). The day's status, the drivers and their phones, cards that are information
+         rather than work, and what changed: all still here, behind one compact link, nothing lost. */
+      '<details class="today-recent" id="recentBox"><summary class="today-recent-link" id="recentLink">Recent changes</summary>' +
+        '<div id="infoBody"></div>' +
+        '<div id="preflightInfo"></div>' +
+        '<div id="stageBody"></div>' +
+        '<div id="activityBody"></div>' +
+      '</details>';
 
     api('/operator/today?date=' + today).then(function (d) {
       if (seq !== todaySeq || state.screen !== 'today' || !el('cycleBody')) return;
@@ -2552,9 +2601,14 @@
         return n.severity !== 'INFO' && !n.urgent && foldedNeeds.indexOf(n) < 0; });
       var cycleLeads = !!(dayCard && dayCard.action);
       var quietIfLed = function (html) { return cycleLeads ? demotePrimary(html) : html; };
-      el('cycleBody').innerHTML = dayCard
-        ? cycleCardHtml(dayCard, d.saturday.cycle_also, foldedNeeds.map(function (n) { return demotePrimary(todayExceptionHtml(n)); }))
-        : '';
+      /* Cards that are information, not work, go under Recent changes (today-focus-1). */
+      var infoNeeds = real.filter(function (n) { return !todayCardIsAction(n); });
+      real = real.filter(function (n) { return infoNeeds.indexOf(n) < 0; });
+      foldedNeeds = foldedNeeds.filter(function (n) {
+        if (todayCardIsAction(n)) return true;
+        infoNeeds.push(n); return false; });
+      /* Folded cards live inside the day card only while it leads; a one-line day keeps them in the list. */
+      if (!cycleLeads) { real = real.concat(foldedNeeds); foldedNeeds = []; }
       /* THE FEW THINGS THAT CANNOT WAIT FOR THE LIST (OCP1): a promise about to be missed, a
          driver who dropped out, orders not arriving. Each shown in full, above everything. */
       var urgent = (d.needs_you || []).filter(function (n) { return n.urgent; });
@@ -2604,7 +2658,7 @@
             : 'They are all on the money screen, worst first.',
           'Money that is owed does not chase itself.',
           quietIfLed('<div class="rowcard-actions">' +
-            '<button type="button" class="btn btn--primary" data-act="go-money">OPEN THE MONEY SCREEN</button>' +
+            '<button type="button" class="btn btn--primary" data-main="1" data-act="go-money">OPEN THE MONEY SCREEN</button>' +
           '</div>'),
           /* A payment alert lands on the one money card (notify-lyle-1). */
           moneyOnes.reduce(function (a, m) { return a.concat(m.card_keys || []); }, [])));
@@ -2613,16 +2667,31 @@
       var n = others.length + (moneyOnes.length ? 1 : 0);
       var sat = d.saturday;
 
+      /* THE DAY CARD, OR ITS ONE LINE (today-focus-1). With an action for this person it is the
+         card that leads. Without one ("ON THE ROAD", "Waiting on Bray", "NOTHING BOOKED") it was a
+         big card whose headline could not be tapped; it is now one line that says where the day is
+         and who acts next, and the whole line opens that day. */
+      var nothing = !n && !urgent.length && !cycleLeads;
+      var nextLine = todayNextLineHtml(dayCard, sat, !nothing);
+      el('cycleBody').innerHTML = nothing
+        ? '<section class="card card--clear"><h2>Nothing needs you right now.</h2>' + nextLine + '</section>'
+        : (cycleLeads
+          ? (n ? '' : '<h2 class="today-count">One thing needs you</h2>') +
+            cycleCardHtml(dayCard, d.saturday.cycle_also, foldedNeeds.map(function (x) { return demotePrimary(todayExceptionHtml(x)); }))
+          : nextLine);
+
       /* ONE DOMINANT OBLIGATION (5.0H.58, Phase 4).
        *
        * Every card carried its own red primary button, so a morning with forty
        * outstanding acknowledgements was forty red buttons of equal weight and
        * no way to tell which one mattered. The first one leads; the rest are
        * behind a tap, still one tap away, and still counted honestly. */
-      var first = cardList.length ? cardList[0] : '';
-      var rest = cardList.slice(1);
+      /* WHATEVER IS TRUE, UP TO THREE ON SIGHT (today-focus-1): one thing, three things. A longer
+         list keeps the rest one tap away, still counted. */
+      var first = cardList.slice(0, 3).join('');
+      var rest = cardList.slice(3);
       el('needsBody').innerHTML = n
-        ? '<section class="card">' +
+        ? '<section class="card card--needs">' +
             '<h2>' + (n === 1 ? 'One thing needs you' : n + ' things need you') + '</h2>' +
             first +
             (rest.length
@@ -2636,14 +2705,13 @@
             (d.needs_more ? '<p class="sub">and ' + d.needs_more +
               ' more — work through these first.</p>' : '') +
           '</section>'
-        : '<section class="card card--clear"><h2>You’re caught up.</h2>' +
-            '<p class="sub">Nothing needs you right now.' +
-            (sat ? ' ' + esc(satDateWords(sat.date).replace(/^(\w)(.*)$/, function (m, a, b) {
-              return a + b.toLowerCase(); })) + ' is ' +
-              esc(String(sat.stage_label || '').toLowerCase()) + '.' : '') +
-            '</p>' +
-            '<p class="sub">Deliveries that go normally stay quiet on purpose.</p>' +
-          '</section>';
+        : '';
+      el('infoBody').innerHTML = infoNeeds.length
+        ? '<section class="card card--info"><h2>For your information</h2>' +
+            infoNeeds.map(function (x) { return todayExceptionHtml(x); }).join('') + '</section>'
+        : '';
+      todayRecentCount.info = infoNeeds.length;
+      paintRecentLink();
       /* A tapped notification lands on its card (notify-lyle-1). */
       focusAskedCard();
 
@@ -2656,13 +2724,16 @@
          machine; emptying its box first made the card Lyle is reading vanish every 2.5 s while
          staffing was being worked out (rc-ops-2 round 2, saturday-readiness-hotfix: "no card"; the
          same on live main with a slow solve). Kept only for the same day, and only when a new
-         answer is on its way; an empty answer clears it. */
+         answer is on its way; an empty answer clears it. The box now stands outside Recent changes
+         (today-focus-1), so the old answer is simply left where it is. */
       var pfWillLoad = !!(sat && sat.preflight_available && sat.date);
-      var oldPf = el('preflightBody');
-      var keepPf = quiet && pfWillLoad && oldPf && oldPf.getAttribute('data-date') === sat.date ? oldPf.innerHTML : '';
-      el('stageBody').innerHTML = '<div id="preflightBody"' + (pfWillLoad ? ' data-date="' + esc(sat.date) + '"' : '') + '>' +
-          keepPf + '</div>' +
-        quietIfLed(saturdayStageHtml(sat) + driverRowsHtml(sat)) + phoneRowsHtml(sat);
+      var pfBox = el('preflightBody');
+      var pfInfoBox = el('preflightInfo');
+      var keepPf = quiet && pfWillLoad && pfBox && pfBox.getAttribute('data-date') === sat.date;
+      if (pfBox && !keepPf) pfBox.innerHTML = '';
+      if (pfInfoBox && !keepPf) pfInfoBox.innerHTML = '';
+      if (pfBox) { if (pfWillLoad) pfBox.setAttribute('data-date', sat.date); else pfBox.removeAttribute('data-date'); }
+      el('stageBody').innerHTML = quietIfLed(saturdayStageHtml(sat) + driverRowsHtml(sat)) + phoneRowsHtml(sat);
       if (pfWillLoad) {
         api('/operator/saturday-preflight?date=' + encodeURIComponent(sat.date))
           .then(function (r) {
@@ -2670,7 +2741,11 @@
             if (!pf) { var gone = el('preflightBody'); if (gone && seq === todaySeq) gone.innerHTML = ''; return; }
             if (seq !== todaySeq) return;   /* a newer read is painting; never paint an older answer */
             state.preflight = pf;
-            var box = el('preflightBody');
+            /* With a next action it is work and stands on TODAY; without one it is the day's status,
+               under Recent changes (today-focus-1). */
+            var box = el(pf.primary_action ? 'preflightBody' : 'preflightInfo');
+            var otherBox = el(pf.primary_action ? 'preflightInfo' : 'preflightBody');
+            if (otherBox) otherBox.innerHTML = '';
             /* Decided from the TODAY payload before this request was sent, so the emphasis never
                moves under the reader's thumb (OS1-C keeps the 5.0H.78 rule). */
             if (box) box.innerHTML = quietIfLed(preflightHtml(pf));
@@ -2783,7 +2858,7 @@
       '<p class="exc-who">' + esc(nx.title) + '</p>' +
       '<p class="exc-what">' + esc(nx.detail || '') + '</p>' + toldLine +
       (nx.recommended_action ? '<p class="exc-why">' + esc(nx.recommended_action) + '</p>' : '') +
-      box + '</div>';
+      markMainAction(box) + '</div>';
   }
 
   /* A CARD OPENS WHAT IT IS ABOUT (operator-dead-ends-1, 5.0H.106.6).
@@ -2923,11 +2998,17 @@
     /* A PHONE THAT PAIRED ITSELF (2026-09-05). The approval tap is gone; the
        control that replaced it is right here, on the card that announced the
        phone, so the owner never has to go looking for a Devices screen. */
+    var ot = String(nx.obligation_type || '');
+    var tdy = (state.todayData && state.todayData.date) || HSFBusinessDate.today();
+    var one = function (cls, act, label, attrs) {
+      return '<div class="rowcard-actions"><button type="button" class="btn ' + cls + '" data-act="' + act + '"' +
+        (attrs || '') + '>' + label + '</button></div>'; };
+    var dateAttr = function (d) { return d ? ' data-date="' + esc(d) + '"' : ''; };
     if (dead !== null) {
       actions = dead;
     } else if (nx.device_id) {
       actions = '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--quiet btn--sm" data-act="revoke-driver-dev" ' +
+          '<button type="button" class="btn btn--primary" data-act="revoke-driver-dev" ' +
             'data-id="' + esc(nx.device_id) + '">REVOKE THIS PHONE</button>' +
         '</div>';
     } else if (nx.request_id) {
@@ -2956,7 +3037,7 @@
     } else if (nx.queued) {
       /* ONE QUEUE FOR A PER-REVIEW KIND OF WORK (OCP1): the records are on the reviews screen. */
       actions = '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" ' +
+          '<button type="button" class="btn btn--primary" data-act="more-open" ' +
             'data-id="reviews">OPEN REVIEWS</button>' +
         '</div>';
     } else if (nx.obligation_type === 'THANK_REVIEWER' ||
@@ -2974,6 +3055,12 @@
           '<button type="button" class="btn btn--primary" data-act="go-routes" ' +
             'data-date="' + esc(nx.entity_id) + '">OPEN THAT DAY</button>' +
         '</div>';
+    } else if (ot === 'DRIVER_TRUCK_CHANGE' || ot === 'DRIVER_NEEDS_TRUCK') {
+      /* A DRIVER'S TRUCK NOTICE (owner-ux-test-1): that driver's truck sheet, not the list of drivers. */
+      actions = nx.truck_driver_id
+        ? one('btn--primary', 'fix-truck', ot === 'DRIVER_NEEDS_TRUCK' ? 'ADD THE TRUCK' : 'SET UP THE TRUCK',
+            ' data-id="' + esc(nx.truck_driver_id) + '"')
+        : one('btn--primary', 'more-open', 'OPEN DRIVERS &amp; TRUCKS', ' data-id="drivers"');
     } else if (nx.obligation_type === 'CUSTOMER_FOLLOW_UP') {
       /* ONE CARD FOR THE WHOLE CATEGORY (P5A card, reshaped P5B, 2026-09-20).
        *
@@ -3041,9 +3128,12 @@
       /* Deliberately no send action: we do not know who this is, and a button
          here would be pointed at a guess. */
       actions = '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" ' +
+          '<button type="button" class="btn btn--primary" data-act="more-open" ' +
             'data-id="reviews">OPEN REVIEWS</button>' +
         '</div>';
+    } else if (nx.type === 'BRING_LOAD') {
+      /* A LOAD TO BRING WAS A CARD WITH NO BUTTON (today-focus-1): it opens the day it is for. */
+      actions = one('btn--primary', 'go-routes', 'OPEN THAT DAY', dateAttr(nx.delivery_date));
     } else if (nx.type === 'CUSTOMER_TIMES_WAITING') {
       /* THE ONE THING THAT RELEASES TOMORROW'S TEXTS (5.0H.79F). Without a
          button this card would be a dead end: it says texts are waiting and
@@ -3093,13 +3183,41 @@
           '<button type="button" class="btn btn--primary" data-act="order-edit" ' +
             'data-id="' + esc(nx.order_id) + '">OPEN THIS ORDER</button>' +
         '</div>';
+    } else if (TODAY_BACK_OFFICE[nx.type]) {
+      /* Pay, tips, expenses and the other back-office records that name no order are worked on the
+         money screen (today-focus-1); they were cards with no button, or the truck sheet. */
+      actions = one('btn--primary', 'go-money', 'OPEN THE MONEY SCREEN');
     }
     /* THERE IS NO "driver_id => the truck sheet" FALLBACK ANY MORE. It was the card of last resort for
        every card that named a driver (a phone, a closeout, a training status, cash, duplicate hours),
        and the sheet it opened is for what a truck can carry. A truck card names its truck above. */
     return exceptionCard(esc(nx.title), esc(nx.detail || ''),
-      esc(nx.recommended_action || ''), actions, nx.card_keys);
+      esc(nx.recommended_action || ''), markMainAction(actions), nx.card_keys);
   }
+
+  /* THE CARD'S MAIN ACTION (today-focus-1). The first button a card offers is the one that opens
+     the thing to do, and it is marked so the whole card can be tapped to reach it (the headline
+     included) and so a test can ask every card where it goes. Styling is untouched: a card's main
+     button may still be drawn quiet when the day card leads (one primary is styling). */
+  /* Read-only test hook: the card a TODAY item draws, so a suite can ask every kind of card where its
+     main button goes without building every kind of day (today-focus-1). */
+  window.__hsfTodayCard = function (nx) { return todayExceptionHtml(nx); };
+  function markMainAction(actions) {
+    return String(actions || '').replace(/<button type="button" /, '<button type="button" data-main="1" ');
+  }
+  /* A card with no main action is information, not work: it is listed under Recent changes. */
+  function todayCardIsAction(nx) {
+    if (nx.urgent || nx.type === 'PROMISE_AT_RISK') return true;
+    return /data-main="1"/.test(todayExceptionHtml(nx));
+  }
+  var TODAY_BACK_OFFICE = { EMPLOYEE_OWED: 1, PAY_HOURS_NEEDED: 1, TIP_LOOKS_WRONG: 1, EXPENSE_NEEDS_DETAIL: 1,
+    MANUAL_RECORD_INCOMPLETE: 1, POSSIBLE_DUPLICATE_WORK: 1, TRACKER_SYNC_MISSING: 1,
+    HISTORICAL_DELIVERY_NEEDS_CONFIRMATION: 1, MONEY_DATA_QUESTION: 1,
+    /* Customer money, when one is drawn on its own (folded under the day card) rather than in the
+       one money card: it carried a driver_id and opened the driver's truck. */
+    CASH_WITH_DRIVER: 1, MONEY_UNPAID: 1, MONEY_MISMATCH: 1, PAYMENT_NEEDS_VERIFICATION: 1,
+    PROBLEM_UNPAID: 1, PROBLEM_PAYMENT_MISMATCH: 1, PROBLEM_PAYMENT_UNVERIFIED: 1,
+    OBLIGATION_VERIFY_PAYMENT: 1, OBLIGATION_FOLLOW_UP_UNPAID: 1 };
 
   /* A TAPPED NOTIFICATION LANDS ON ITS CARD (notify-lyle-1).
    *
@@ -8319,6 +8437,25 @@
     });
   });
 
+  /* THE WHOLE CARD IS THE WAY IN (today-focus-1). On TODAY a tap anywhere on a card that is not
+     itself a control (the headline, the sentence under it) does what its main button does. The
+     owner's words: "Sometimes the main thing on Today, you can't click it." */
+  document.addEventListener('click', function (e) {
+    var tg = e.target;
+    if (!tg || !tg.closest || state.screen !== 'today') return;
+    if (tg.closest('[data-act], button, a, input, select, textarea, summary, label, .riskmsg')) return;
+    var card = tg.closest('#main .exc, #main .card--cycle');
+    if (!card) return;
+    var main = card.querySelector('[data-main="1"]') || (card.matches('.card--cycle') ? card.querySelector('.btn--big[data-act]') : null);
+    /* ONLY A BUTTON THAT OPENS SOMETHING IS PRESSED FOR HIM (the notification-landing rule): a card
+       whose main button approves, copies, sends, revokes or records is read and left for his own tap. */
+    var act = main ? main.getAttribute('data-act') : '';
+    var opens = FOCUS_OPENS[act] || TAP_ALSO_OPENS[act];
+    if (main && opens && main.closest('.exc, .card--cycle') === card) main.click();
+  });
+  var TAP_ALSO_OPENS = { 'msg-open': 1, 'pair-driver': 1, 'roster-open': 1, 'followup-queue': 1, 'dm-hours': 1,
+    'go-labor-end': 1, 'preflight-retry': 1 };
+
   document.addEventListener('click', function (e) {
     var t = e.target.closest && e.target.closest('[data-act]');
     if (!t) return;
@@ -8649,6 +8786,8 @@
          (operator-dead-ends-1). It lists the Saturday on the day card; a card about another day,
          or a screen without that list, opens that day instead of saying nothing. */
       var pcard = document.querySelector('.card--phones');
+      /* The phones card now lives behind Recent changes (today-focus-1): open every closed fold around it. */
+      for (var pf = pcard && pcard.closest('details'); pf; pf = pf.parentElement && pf.parentElement.closest('details')) pf.open = true;
       var pdrv = t.getAttribute('data-driver');
       var prow = null;
       if (pcard && pdrv) {
