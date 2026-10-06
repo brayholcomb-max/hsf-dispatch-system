@@ -12,7 +12,7 @@
  *     sent, with the reason) and the lock-screen link opens that exact card's target: the order
  *     (ops-lane-1: the truck-notice endpoint this used is not on live, so its kinds are dormant;
  *     the complaint path is live Driver 4.20.0's own event)
- *   the evening reorder reminder's link (#reorders) lands on ORDERS -> Reorder opportunities
+ *   the evening reorder reminder's link (#reorders) lands on the Reorder opportunities screen (from ORDERS)
  *   the owner's rules can be changed and saved from the same screen
  *
  * The browser's push service is replaced (headless Chrome has none): the page is given a
@@ -220,7 +220,8 @@ console.log('\n== a driver’s complaint reaches Lyle, and the tap opens that ca
 console.log('\n== the evening reorder reminder lands on the reorder list ==');
 {
   await js(`(function(){location.hash='reorders';return 1;})()`);
-  ok('#reorders opens ORDERS at Reorder opportunities', await waitFor(`document.querySelector('.tab--on') && document.querySelector('.tab--on').getAttribute('data-screen')==='orders' && document.getElementById('reorderCard') && document.getElementById('reorderCard').getAttribute('data-landed')==='1'`, 30000));
+  /* orders-hotfix-1: the reorder list has its own screen (ORDERS stays lit); the ORDERS list is not on it. */
+  ok('#reorders opens the Reorder opportunities screen', await waitFor(`document.querySelector('.tab--on') && document.querySelector('.tab--on').getAttribute('data-screen')==='orders' && document.getElementById('reorderCard') && document.getElementById('reorderCard').getAttribute('data-landed')==='1' && !document.getElementById('orderList')`, 30000));
 }
 
 console.log('\n== the owner’s rules, from the same screen ==');

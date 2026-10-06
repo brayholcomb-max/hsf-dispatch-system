@@ -1890,3 +1890,13 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
    attribute, so with nothing on TODAY the empty badge drew as a red dash beside "Today" (on live
    main too; it showed in the NOW-tab screenshots). */
 .badge[hidden] { display: none; }
+
+/* ORDERS LISTS ORDERS (orders-hotfix-1; Operator 5.0H.106.1). The reorder queue is one compact line
+   at the very bottom of ORDERS that opens its own screen. rem only: the large-text suites measure it. */
+.rr-entry { margin-bottom: 0.875rem; }
+.rr-entry .menu-item { min-height: 2.75rem; padding: 0.625rem 1rem; }
+.rr-entry .menu-item strong { font-size: 0.9375rem; font-weight: 600; }
+/* The real orders first: controls and list share one card, and the search box carries its name as
+   an aria-label rather than a separate visible line above it. */
+.orders-top .field { margin-top: 0; }
+.orders-top .orders-title { margin: 0.875rem 0 0.625rem; }

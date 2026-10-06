@@ -1,6 +1,7 @@
 /* REPEAT REVENUE 1 and 2 — the REORDER OPPORTUNITIES card, in a real browser, at phone width.
 
-   A past customer who ordered around this time last season appears on the Orders screen as
+   A past customer who ordered around this time last season appears on the reorder screen (opened from
+   the line at the bottom of ORDERS since orders-hotfix-1) as
    "Mr. <last name>", with the last purchase month, package, suggested package, the reason in words
    and the text already written, and the owner's three choices: APPROVE, SKIP, HOLD. HSF sends
    nothing. Only after APPROVE do COPY TEXT and I SENT IT appear; I SENT IT records one send and
@@ -80,6 +81,13 @@ try {
   ok('the Operator app enrols and opens', entry === 'UNLOCKED', { entry });
   await chrome.eval(`(function(){ var t = document.querySelector('#tabs [data-screen="orders"]'); if (t) t.click(); return 1; })()`);
   await wait(4500);
+  /* ORDERS LISTS ORDERS (orders-hotfix-1, 5.0H.106.1): the queue is not on ORDERS any more; one line
+     at the bottom of ORDERS opens it on its own screen. */
+  const onOrders = await chrome.eval(`JSON.stringify({ card: !!document.getElementById('reorderCard'),
+    line: !!document.getElementById('reorderEntry'), list: !!document.getElementById('orderList') })`).then(JSON.parse);
+  ok('ORDERS lists orders only: no reorder card on it, one line that opens the queue', !onOrders.card && onOrders.line && onOrders.list, onOrders);
+  await chrome.eval(`(function(){ var l = document.getElementById('reorderEntry'); if (l) l.click(); return 1; })()`);
+  await wait(3500);
 
   const read = () => chrome.eval(`(function(){
     var c = document.getElementById('reorderCard'); var t = c ? c.textContent : '';
@@ -96,7 +104,7 @@ try {
   const show = (id) => chrome.eval(`(function(){ var r = document.querySelector('[data-rr="${id}"]'); if (r) r.scrollIntoView({ block: 'start' }); return 1; })()`);
   const card = await read();
   if (card.id) { await show(card.id); await wait(300); }
-  ok('the Orders screen has a REORDER OPPORTUNITIES card', card.card && card.title, card);
+  ok('the reorder screen has the REORDER OPPORTUNITIES card', card.card && card.title, card);
   ok('  with last season customer on it, as Mr. + last name', card.row && card.who === 'Mr. ' + last, card);
   ok('  never by the first name', card.firstName === false, card);
   ok('  last purchase month and package, suggested package, and why, in words',

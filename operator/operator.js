@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.106';
+  var OPERATOR_BUILD = 'Operator 5.0H.106.1';
 
   var state = {
     screen: 'today',
@@ -556,8 +556,9 @@
     } else
     if (/^day:\d{4}-\d{2}-\d{2}$/.test(h)) { adoptRouteDate(h.slice(4)); state.screen = 'routes'; took = true; }
     else if (['today', 'orders', 'money', 'activity'].indexOf(h) !== -1) { state.screen = h; took = true; }
-    /* REORDER OPPORTUNITIES (ops-lane-1): the evening reminder opens ORDERS at the reorder list. */
-    else if (h === 'reorders') { state.screen = 'orders'; state.scrollToReorders = true; took = true; }
+    /* REORDER OPPORTUNITIES (ops-lane-1; orders-hotfix-1 5.0H.106.1): the evening reminder opens the
+       reorder list's own screen, reached from ORDERS, never the ORDERS list itself. */
+    else if (h === 'reorders') { state.screen = 'reorders'; state.scrollToReorders = true; took = true; }
     /* NOW (ops-lane-1): #now, or #now:YYYY-MM-DD for one day; #trucks is the same screen. */
     else if (/^(now|trucks)(:\d{4}-\d{2}-\d{2})?$/.test(h)) {
       var nd = /:(\d{4}-\d{2}-\d{2})$/.exec(h);
@@ -772,7 +773,7 @@
     /* The day view is reached FROM Today, so while it is open Today stays lit.
        A tab bar with nothing lit reads as "you are lost". */
     var lit = (state.screen === 'routes' || state.screen === 'saturday' || state.screen === 'activity')
-      ? 'today' : state.screen;
+      ? 'today' : (state.screen === 'reorders' ? 'orders' : state.screen);
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
       t.classList.toggle('tab--on', t.getAttribute('data-screen') === lit);
     });
@@ -785,6 +786,7 @@
     saveUi();
     if (state.screen === 'today') return renderToday();
     if (state.screen === 'orders') return renderOrders();
+    if (state.screen === 'reorders') return renderReorders();
     /* 'saturday' is still accepted so a phone with the old tab stored in local
        UI state lands somewhere sensible instead of nowhere. HSF delivers on
        days other than Saturday; the section is ROUTES and the date is a control
@@ -2566,6 +2568,7 @@
       var o = String(f.open || '');
       if (/^day:\d{4}-\d{2}-\d{2}$/.test(o)) { adoptRouteDate(o.slice(4)); state.screen = 'routes'; render(); }
       else if (o === 'money' || o === 'orders' || o === 'activity') { state.screen = o; render(); }
+      else if (o === 'reorders') { state.screen = 'reorders'; state.scrollToReorders = true; render(); }
       return;
     }
     for (var p = node.parentNode; p && p !== document.body; p = p.parentNode) {
@@ -2622,16 +2625,23 @@
       esc(timingSays(o)) + '</span></p>';
   }
 
+  /* ACTIVE = still to be delivered. The server already leaves archived and pre-cutover rows out of
+     this list and re-syncs a delivered order's status on read; this also refuses them here, so an
+     older cached response can never put one back under Active (orders-hotfix-1). */
   function orderIsActive(o) {
     var st = String(o.order_status || '').toUpperCase();
-    if (st === 'COMPLETED' || st === 'CANCELED' || st === 'VOID') return false;
+    if (st === 'COMPLETED' || st === 'CANCELED' || st === 'CANCELLED' || st === 'VOID') return false;
+    if (o.archived_at || Number(o.pre_cutover || 0)) return false;
     return true;
   }
 
   function renderOrders() {
     var tab = state.orderTab || 'ACTIVE';
     el('main').innerHTML =
-      '<section class="card">' +
+      /* THE REAL ORDERS FIRST (orders-hotfix-1; owner 2026-10-06: "I want the real orders to be shown
+         first"). The controls and the list are one card, so at 320 x 568 the first order is on the
+         first screen under the controls, and nothing else sits between them. */
+      '<section class="card orders-top">' +
         /* THE RAREST ACTION WAS THE LOUDEST THING ON THE SCREEN (5.0H.71).
            HSF's orders arrive by themselves — all 263 in production came
            through intake, and every order on the next real Saturday is a
@@ -2640,8 +2650,10 @@
            on a screen whose actual job is finding and reading orders.
            It is one tap away and no longer the first thing the eye lands on. */
         '<div class="row">' +
-          '<label class="field" style="flex:1 1 auto"><span>Search</span>' +
-            '<input id="orderSearch" placeholder="Name, address or phone" value="' + esc(state.orderQuery || '') + '"></label>' +
+          /* The box says what it searches in its placeholder; its name is read aloud (aria-label)
+             without a separate visible "SEARCH" line above it (orders-hotfix-1: the real orders first). */
+          '<label class="field" style="flex:1 1 auto">' +
+            '<input id="orderSearch" aria-label="Search orders by name, address or phone" placeholder="Name, address or phone" value="' + esc(state.orderQuery || '') + '"></label>' +
         '</div>' +
         /* A FILTER IS NOT AN ACTION (5.0H.70).
 
@@ -2664,13 +2676,18 @@
         '</div>' +
         '<button type="button" class="btn btn--quiet btn--sm addbyhand" data-act="new-order">' +
           '+ Add an order by hand</button>' +
+        '<h2 id="orderListTitle" class="orders-title">Orders</h2>' +
+        '<div id="orderList"><p class="empty">Loading…</p></div>' +
       '</section>' +
-      /* REORDER OPPORTUNITIES (Repeat Revenue 1). Past paid customers who may need more wood,
-         ranked, with the words already written. HSF sends nothing: copy, send from your phone,
-         tap I SENT IT. */
-      '<section class="card" id="reorderCard"><p class="empty">Loading reorder opportunities\u2026</p></section>' +
-      '<section class="card"><h2 id="orderListTitle">Orders</h2>' +
-        '<div id="orderList"><p class="empty">Loading…</p></div></section>';
+      /* ORDERS LISTS ORDERS (orders-hotfix-1, 5.0H.106.1; owner 2026-10-06). Live put 23 past
+         customers' reorder rows above the two real orders, and Lyle could not tell which one was
+         an order. The reorder queue is not an order: it is one line at the very bottom of ORDERS
+         that opens its own screen, with every action it had (APPROVE / SKIP / HOLD / COPY TEXT /
+         I SENT IT / the follow-up). */
+      '<section class="menu rr-entry" id="reorderEntryBox">' +
+        '<button type="button" class="menu-item" id="reorderEntry" data-act="go-reorders">' +
+          '<strong id="reorderEntryText">Past customers to text about reordering</strong></button>' +
+      '</section>';
 
     var search = el('orderSearch');
     search.addEventListener('input', function () {
@@ -2680,6 +2697,29 @@
 
     loadOrders();
     loadReorders();
+  }
+
+  /* THE REORDER QUEUE'S OWN SCREEN (orders-hotfix-1). Reached from the line at the bottom of ORDERS,
+     TODAY's REORDERS_DUE card and the evening reminder (#reorders). ORDERS stays lit: it is where
+     this lives. The list and every action in it are the ones ORDERS used to carry, unchanged. */
+  function renderReorders() {
+    el('main').innerHTML =
+      '<section class="card">' +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="reorders-back">\u2039 Orders</button>' +
+      '</section>' +
+      '<section class="card" id="reorderCard"><p class="empty">Loading reorder opportunities\u2026</p></section>';
+    loadReorders();
+  }
+
+  /* The line at the bottom of ORDERS says how many past customers there are to text right now:
+     the ones waiting for APPROVE / SKIP / HOLD (or approved and not yet sent) plus follow-ups due. */
+  function paintReorderEntry(d) {
+    var t = el('reorderEntryText');
+    if (!t) return;
+    var n = (d.opportunities || []).length + (d.follow_ups || []).length;
+    t.textContent = 'Past customers to text about reordering \u00b7 ' + n;
+    var b = el('reorderEntry');
+    if (b) b.setAttribute('data-count', String(n));
   }
 
   /* REORDER OPPORTUNITIES — THE OWNER'S APPROVAL QUEUE (Repeat Revenue 2).
@@ -2748,6 +2788,7 @@
   function loadReorders() {
     return api('/operator/repeat-revenue').then(function (d) {
       state.reorders = d.opportunities || [];
+      paintReorderEntry(d);
       var box = el('reorderCard');
       if (!box) return;
       var m = d.metrics || {}, f = m.funnel || {};
@@ -2881,6 +2922,13 @@
                 String(r.reason || '')).toLowerCase().indexOf(q) !== -1;
       });
     }
+
+    /* "Active orders · N" (orders-hotfix-1): N is every card listed below (orders, and any make-up
+       delivery still owed, which rides at the top), so the heading and the list cannot disagree. */
+    if (title && tab === 'ACTIVE') {
+      title.textContent = 'Active orders \u00b7 ' + (recs.length + rows.length);
+      title.setAttribute('data-count', String(recs.length + rows.length));
+    } else if (title) title.setAttribute('data-count', '');
 
     box.innerHTML = (recs.length || rows.length)
       ? recs.map(recoveryRowCard).join('') + rows.map(orderRowCard).join('')
@@ -7836,12 +7884,14 @@
     if (act === 'now-driver') { state.nowDriver = id; render(); window.scrollTo(0, 0); return; }
     if (act === 'now-back') { state.nowDriver = null; render(); window.scrollTo(0, 0); return; }
     if (act === 'now-refresh') { loadNow(); return; }
-    /* REORDER TEXTS DUE (ops-lane-1): TODAY's card opens ORDERS at the reorder list. */
-    if (act === 'go-reorders') { state.screen = 'orders'; state.scrollToReorders = true; render(); return; }
+    /* REORDER TEXTS DUE (ops-lane-1): TODAY's card, and the line at the bottom of ORDERS, open the
+       reorder list's own screen (orders-hotfix-1). */
+    if (act === 'go-reorders') { state.screen = 'reorders'; state.scrollToReorders = true; render(); window.scrollTo(0, 0); return; }
+    if (act === 'reorders-back') { state.screen = 'orders'; render(); window.scrollTo(0, 0); return; }
     if (act === 'activity-open') {
       var where = String(t.getAttribute('data-screen') || 'today');
       if (/^day:\d{4}-\d{2}-\d{2}$/.test(where)) { adoptRouteDate(where.slice(4)); state.screen = 'routes'; }
-      else if (where === 'reorders') { state.screen = 'orders'; state.scrollToReorders = true; }
+      else if (where === 'reorders') { state.screen = 'reorders'; state.scrollToReorders = true; }
       else state.screen = ['orders', 'money', 'today'].indexOf(where) !== -1 ? where : 'today';
       render(); return;
     }
