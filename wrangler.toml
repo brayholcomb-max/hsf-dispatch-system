@@ -23,3 +23,20 @@ database_id = "00000000-0000-0000-0000-000000000004"
 # HSF_OPERATOR_TOKEN is NOT stored here. It is a Pages secret, set with:
 #   npx wrangler pages secret put HSF_OPERATOR_TOKEN --project-name=sop
 # Local development reads it from .dev.vars (git-ignored, never committed).
+
+# PREVIEW DEPLOYMENTS GET THEIR OWN DATABASE (Q3 phone preview, approve-send-truth-2).
+# Without this block a Pages *preview* deployment of "sop" bound the PRODUCTION D1 above, so a phone
+# test on a preview URL would have written to real orders and routes.
+#
+# Cloudflare: production and preview are the only Pages environments; d1_databases (like vars,
+# kv_namespaces, r2_buckets) is NON-INHERITABLE, and "if any one non-inheritable key is overridden
+# for any environment ... all non-inheritable keys must also be specified in the environment
+# configuration and overridden". The top level keeps applying to local (`wrangler pages dev`) and to
+# production. https://developers.cloudflare.com/pages/functions/wrangler-configuration/
+# This config has no top-level vars, kv, r2 or services, so the D1 binding is the only
+# non-inheritable key to redeclare. Do NOT add an R2 binding here: the preview has no photo bucket.
+# database_id is filled in when the preview database exists (wrangler d1 create hsf-preview-data).
+[[env.preview.d1_databases]]
+binding = "HSF_DB"
+database_name = "hsf-preview-data"
+database_id = "PLACEHOLDER_PREVIEW_D1_ID"
