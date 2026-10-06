@@ -155,9 +155,17 @@ console.log('\n== addressing a customer: Mr. + last name (owner rule 2026-09-25)
   eq('a stored title is used', addressCustomer({ customer_name: 'Gregory Jones', title: 'Mrs' }).greeting, 'Mrs. Jones');
   eq('  no title means Mr. + last name, never the first name',
      addressCustomer({ customer_name: 'Gregory Jones' }).greeting, 'Mr. Jones');
-  eq('  a first name alone is not a last name', addressCustomer({ customer_name: 'Jeffrey' }).greeting, null);
+  /* owner rule 2026-10-05, first name only when no reliable title; matches live since 38ebb0a. */
+  eq('  a first name alone: greeted by the first name, no title, no invented surname',
+     addressCustomer({ customer_name: 'Jeffrey' }).greeting, 'Jeffrey');
+  eq('  an empty name: no greeting, last name needed', [addressCustomer({ customer_name: '' }).greeting,
+     addressCustomer({ customer_name: '' }).last_name_needed], [null, true]);
   eq('  no name at all is handled', addressCustomer({}).greeting, null);
-  eq('  and then there is no review ask text', reviewRequestText({ order: { customer_name: 'Jeffrey' } }), null);
+  /* owner rule 2026-10-05, first name only when no reliable title; matches live since 38ebb0a. */
+  const firstOnly = reviewRequestText({ order: { customer_name: 'Jeffrey' } });
+  ok('  and the review ask thanks them by the first name', /^Thank you again for trusting High School Firewood, Jeffrey\. /.test(String(firstOnly)), firstOnly);
+  ok('  with no "Mr."/"Ms." when no title is stored', !/\b(Mr|Ms|Mrs)\.|\bMiss\b/.test(String(firstOnly)), firstOnly);
+  eq('  an empty name: no review ask text', reviewRequestText({ order: { customer_name: '' } }), null);
 }
 
 console.log('\n== the review ask obeys rules that are not HSF’s to bend ==');

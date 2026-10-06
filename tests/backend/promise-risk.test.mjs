@@ -89,9 +89,14 @@ console.log('\n== the customer update is prepared, never sent ==');
      name, never the first name, and never with an invented last name (customer-name.mjs). */
   ok('  Mr. + last name, never the first name', /^Hi Mr\. Smith, /.test(d.text) && !/\bPat\b/.test(d.text), d.text);
   const noLast = customerUpdateDraft({ customerName: 'Pat', forecastArrivalMin: M(15, 17), minutesOver: 22, actor: 'OPERATOR' });
-  ok('  no last name: no draft, and the card says CUSTOMER LAST NAME NEEDED',
-     noLast.needed && noLast.text === null && noLast.reason === 'LAST_NAME_NEEDED' &&
-     noLast.blocked_reason === 'CUSTOMER LAST NAME NEEDED', noLast);
+  /* owner rule 2026-10-05, first name only when no reliable title; matches live since 38ebb0a: a first name alone is a draft greeted by that first name. */
+  ok('  first name only: a draft greeted by the first name, no title, no invented surname',
+     noLast.needed && /^Hi Pat, this is Lyle with High School Firewood\. /.test(String(noLast.text)) && noLast.reason === 'OUTSIDE_PROMISE', noLast);
+  ok('  and no "Mr."/"Ms." when no title is stored', !/\b(Mr|Ms|Mrs)\.|\bMiss\b/.test(String(noLast.text)), noLast.text);
+  const noName = customerUpdateDraft({ customerName: '', forecastArrivalMin: M(15, 17), minutesOver: 22, actor: 'OPERATOR' });
+  ok('  an empty name: no draft, and the card says CUSTOMER LAST NAME NEEDED',
+     noName.needed && noName.text === null && noName.reason === 'LAST_NAME_NEEDED' &&
+     noName.blocked_reason === 'CUSTOMER LAST NAME NEEDED', noName);
   eq('  a title recorded on the order is kept', /^Hi Mrs\. Smith, /.test(customerUpdateDraft({ customerName: 'Pat Smith',
      customerTitle: 'Mrs.', forecastArrivalMin: M(15, 17), minutesOver: 22, actor: 'OPERATOR' }).text), true);
   ok('  no em dash in a customer draft', !/—/.test(d.text), d.text);

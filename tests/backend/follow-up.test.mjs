@@ -144,7 +144,12 @@ console.log('\n== missing names are handled without guessing ==');
      LAST NAME NEEDED instead of guessing. */
   const noCustomer = followUpText({ driverFirstName: 'Conrad' });
   eq('an unknown customer: no draft', noCustomer, null);
-  eq('  a first name alone: no draft either', followUpText({ customerName: 'Dana', driverFirstName: 'Conrad' }), null);
+  /* owner rule 2026-10-05, first name only when no reliable title; matches live since 38ebb0a. */
+  const firstOnly = followUpText({ customerName: 'Dana', driverFirstName: 'Conrad' });
+  ok('  a first name alone: greeted by the first name, no title, no invented surname',
+     /^Hi Dana, this is Bray with High School Firewood\. /.test(String(firstOnly)), firstOnly);
+  ok('  and no "Mr."/"Ms." when no title is stored', !/\b(Mr|Ms|Mrs)\.|\bMiss\b/.test(String(firstOnly)), firstOnly);
+  eq('  an empty name: no draft', followUpText({ customerName: '', driverFirstName: 'Conrad' }), null);
 }
 
 console.log('\n== a late confirmation is recognised from its own label ==');

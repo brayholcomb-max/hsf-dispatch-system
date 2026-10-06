@@ -199,8 +199,25 @@ console.log('\n== OS1 review L4: the measure action\'s text is addressed like ev
       source_timestamp: new Date().toISOString(), items: [{ package: 'SOPHOMORE', quantity: 1 }] } });
   const mb = await call('/api/operator/distance', { headers: { 'X-HSF-Test-Road-Minutes': '55', 'X-HSF-Test-Road-Miles': '38' },
     body: { order_id: bare.data.order_id, force: true } });
-  ok('with no last name there is no draft, and the answer says one is needed',
-    mb.status === 200 && mb.data.customer_message === null && mb.data.last_name_needed === true, mb.data);
+  /* owner rule 2026-10-05, first name only when no reliable title; matches live since 38ebb0a: a first name alone is a draft greeted by that first name. */
+  ok('first name only: a draft greeted by the first name, no title, no invented surname',
+    mb.status === 200 && /^Hi Cedarby, this is .+ with High School Firewood\. /.test(String(mb.data.customer_message)) &&
+    mb.data.last_name_needed === false, mb.data);
+  ok('  and no "Mr."/"Ms." when no title is stored', !/\b(Mr|Ms|Mrs)\.|\bMiss\b/.test(String(mb.data.customer_message)), mb.data.customer_message);
+  const blank = await call('/api/operator/orders', { headers: { 'X-HSF-Test-Road-Minutes': '55', 'X-HSF-Test-Road-Miles': '38' },
+    body: { source_type: 'MANUAL', source_key: 'far-' + stamp + '-L4c', customer_name: '', phone: phone(),
+      address: 'L4c Faraway Ridge ' + stamp + ', Dawsonville', service: 'STACKED', requested_date: DAY,
+      source_timestamp: new Date().toISOString(), items: [{ package: 'SOPHOMORE', quantity: 1 }] } });
+  if (blank.status === 200 && blank.data && blank.data.order_id) {
+    const mc = await call('/api/operator/distance', { headers: { 'X-HSF-Test-Road-Minutes': '55', 'X-HSF-Test-Road-Miles': '38' },
+      body: { order_id: blank.data.order_id, force: true } });
+    ok('an empty name: no draft, and the answer says a last name is needed',
+      mc.status === 200 && mc.data.customer_message === null && mc.data.last_name_needed === true, mc.data);
+    await call('/api/operator/distance', { body: { order_id: blank.data.order_id, answer: 'WAIVED', note: 'Test fixture.' } });
+  } else {
+    /* The order form refuses a blank name before any draft could exist: that is the same rule, earlier. */
+    ok('an empty name: the order is refused before any draft exists', blank.status === 400, blank);
+  }
   await call('/api/operator/distance', { body: { order_id: named.data.order_id, answer: 'WAIVED', note: 'Test fixture.' } });
   await call('/api/operator/distance', { body: { order_id: bare.data.order_id, answer: 'WAIVED', note: 'Test fixture.' } });
 }

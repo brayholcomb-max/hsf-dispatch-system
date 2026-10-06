@@ -110,8 +110,14 @@ console.log('\n== the long-distance fee text is greeted and signed, and the owne
   ok('Mr. + last name', /^Hi Mr\. Cedarby, this is Lyle with High School Firewood\. /.test(t), t);
   ok('  the owner\'s sentence is unchanged inside it',
      t.endsWith(customerMessage({ surchargeCents: 3500, totalCents: 33000 })), t);
-  ok('  no last name, no draft (never invented, never a first name)',
-     customerFeeText({ surchargeCents: 3500, totalCents: 33000, customerName: 'Hazelmoor', actor: 'BRAY' }) === null);
+  /* owner rule 2026-10-05, first name only when no reliable title; matches live since 38ebb0a: a first name alone is greeted by that first name, with no title and no invented surname. */
+  const firstOnly = customerFeeText({ surchargeCents: 3500, totalCents: 33000, customerName: 'Hazelmoor', actor: 'BRAY' });
+  ok('  first name only: greeted by the first name, no title, no invented surname',
+     /^Hi Hazelmoor, this is Bray with High School Firewood\. /.test(String(firstOnly)), firstOnly);
+  ok('  and no "Mr."/"Ms." when no title is stored', !/\b(Mr|Ms|Mrs)\.|\bMiss\b/.test(String(firstOnly)), firstOnly);
+  ok('  an empty name: no draft (CUSTOMER LAST NAME NEEDED)',
+     customerFeeText({ surchargeCents: 3500, totalCents: 33000, customerName: '', actor: 'BRAY' }) === null &&
+     customerFeeText({ surchargeCents: 3500, totalCents: 33000, customerName: null, actor: 'BRAY' }) === null);
   /* OS1 review L4: the MEASURE action (distance.js POST) handed back the bare owner sentence. */
   const dist = readFileSync(join(ROOT, 'functions/api/operator/distance.js'), 'utf8');
   ok('  every customer_message distance.js returns is customerFeeText, never the unaddressed sentence',

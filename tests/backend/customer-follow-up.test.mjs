@@ -254,7 +254,12 @@ console.log('\n== the words, with nothing to go on ==');
   /* NO LAST NAME, NO DRAFT (owner rule 2026-09-25). This used to greet an unnamed customer with
      "Hi, "; HSF now drafts nothing and the card says CUSTOMER LAST NAME NEEDED. */
   eq('no name: no draft', followUpText({ order: {}, senderName: 'Lyle' }), null);
-  eq('  a first name alone: no draft either', followUpText({ order: { customer_name: 'Jeffrey' }, senderName: 'Lyle' }), null);
+  /* owner rule 2026-10-05, first name only when no reliable title; matches live since 38ebb0a. */
+  const firstOnly = followUpText({ order: { customer_name: 'Jeffrey' }, senderName: 'Lyle' });
+  ok('  a first name alone: greeted by the first name, no title, no invented surname',
+     /^Hi Jeffrey, this is High School Firewood\. /.test(String(firstOnly)), firstOnly);
+  ok('  and no "Mr."/"Ms." when no title is stored', !/\b(Mr|Ms|Mrs)\.|\bMiss\b/.test(String(firstOnly)), firstOnly);
+  eq('  an empty name: no draft (CUSTOMER LAST NAME NEEDED)', followUpText({ order: { customer_name: '' }, senderName: 'Lyle' }), null);
   const t = followUpText({ order: { customer_name: 'Gregory Jones' }, senderName: 'Lyle' });
   ok('  with a last name it greets them as Mr. + last name', /^Hi Mr\. Jones, /.test(t), t);
   /* CL1.1 (owner rule): no em dash in a customer draft, sign-off included. */
