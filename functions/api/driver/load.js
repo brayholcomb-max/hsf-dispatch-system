@@ -42,6 +42,9 @@ import { piecesFor } from '../../_lib/physical-load.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
 import { testControlsEnabled } from '../../_lib/http.mjs';
 import { plausibleClientTime } from '../../_lib/client-time.mjs';
+import { writeInstant, routeIsBehind, onlyRouteFor, isDayClosed, quarantineDriverWrite, etClock }
+  from '../../_lib/driver-day-guard.mjs';
+import { businessDate } from '../../_lib/business-date.mjs';
 
 const today = () => businessToday();
 
@@ -67,6 +70,12 @@ const EVENTS = ['LOAD_STARTED', 'LOAD_CONFIRMED', 'LEFT_BARN', 'RETURNED_TO_BARN
                 /* 5.0H.81F: what the driver counted onto a COUNT load, with when
                    counting began and ended. Refused on a NO COUNT load. */
                 'LOAD_COUNTED'];
+
+/* Every column the POST reads from a route, in one place, because the day guard can swap the
+   route the phone named for the one the write actually belongs to (driver-day-guard-1). */
+const ROUTE_COLUMNS = `id, driver_id, route_date, status, load_count, data_mode, practice_session_id,
+            approved_truck_id, approved_truck_described_as,
+            version, approved_capacity_model_rev, barn_events_json`;
 
 /* Junior-equivalents actually delivered from one departed load: the lines
    frozen onto its LEFT_BARN event whose stops are now complete. Null when the
@@ -285,10 +294,10 @@ export const onRequestPost = handler(async (context) => {
       { recorded: false });
   }
 
-  const routeId = String(body.route_id || '').trim();
+  let routeId = String(body.route_id || '').trim();
   if (!routeId) return badRequest('route_id is required');
 
-  const route = await db.prepare(
+  let route = await db.prepare(
     /* `data_mode` WAS USED HERE AND NEVER SELECTED (found 5.0H.56 continuation).
 
        Thirty lines below, the capacity observation is written with
@@ -302,13 +311,75 @@ export const onRequestPost = handler(async (context) => {
        and missing from the read, which is the kind of defect that leaves no
        trace at all until somebody asks why a truck's proven floor moved on a
        day nobody delivered anything. */
-    `SELECT id, driver_id, route_date, status, load_count, data_mode,
-            approved_truck_id, approved_truck_described_as,
-            version, approved_capacity_model_rev, barn_events_json
-       FROM routes WHERE id = ?`
+    `SELECT ${ROUTE_COLUMNS} FROM routes WHERE id = ?`
   ).bind(routeId).first();
   if (!route) return notFound('No such route');
   if (route.driver_id !== who.driverId) return forbidden('That is not your route');
+
+  /* DOES THIS WRITE BELONG TO THIS ROUTE'S DAY? (driver-day-guard-1, 2026-10-06)
+   *
+   * On 3 October Warrick's phone, still holding his 19 September route, posted load 1 starting at
+   * 7:46 AM to that closed route, and this endpoint stored it there. The day a load event belongs
+   * to is the day the phone says it happened (driver-day-guard.mjs). When that day is after the
+   * route's own day, the event is not this route's:
+   *
+   *   - it is RE-HOMED to the driver's one approved production route on that day, when there is
+   *     exactly one, it is not closed yet, and it has this load. Unambiguous, so it is applied —
+   *     the load really did start, on the day it started — and audited with where it came from;
+   *   - otherwise it is QUARANTINED: kept whole, an owner card raised, nothing applied anywhere.
+   *
+   * Both answers are 200. The 4.20.0 phone drops an event from its queue on any 200 and also on
+   * any refusal, so a refusal would lose the fact with nobody told; a 200 never strands it and
+   * never makes it retry. A truck-full report is never re-homed: its left-behind customers are the
+   * old route's, and a repair of the wrong day from it would be worse than asking. */
+  const receivedAt = nowIso();
+  const happened = writeInstant(body.client_created_at, receivedAt);
+  const writeDayIs = businessDate(Date.parse(happened.at));
+  let redirectedFrom = null;
+  if (routeIsBehind(route, writeDayIs)) {
+    const wantLoad = Math.max(1, Number(body.load_index) || 1);
+    const target = event === 'LOAD_DID_NOT_FIT' ? { route: null, count: 0 }
+      : await onlyRouteFor(db, who.driverId, writeDayIs, ROUTE_COLUMNS);
+    const t = target.route;
+    const tLoads = t ? (t.load_count == null ? 1 : Number(t.load_count)) : 0;
+    const tClosed = t ? await isDayClosed(db, t.id) : false;
+    if (t && !tClosed && wantLoad <= tLoads) {
+      redirectedFrom = { route_id: route.id, route_date: route.route_date };
+      route = t;
+      routeId = t.id;
+      /* The phone's key names the old route, and last week's row may already hold it. The re-homed
+         event gets its own deterministic key, so a replay of the same tap is still the same event. */
+      const k = String(body.write_key || '').trim();
+      body.write_key = k ? k + '@' + routeId : '';
+    } else {
+      const reason = event === 'LOAD_DID_NOT_FIT' ? 'TRUCK_FULL_ON_A_PAST_ROUTE'
+        : !t ? (target.count > 1 ? 'MORE_THAN_ONE_ROUTE_THAT_DAY' : 'NO_ROUTE_THAT_DAY')
+        : tClosed ? 'THAT_DAYS_ROUTE_ALREADY_CLOSED' : 'NO_SUCH_LOAD_THAT_DAY';
+      const name = await db.prepare(`SELECT display_name FROM drivers WHERE id = ?`)
+        .bind(who.driverId).first().catch(() => null);
+      const first = String((name && name.display_name) || 'A driver').trim().split(/\s+/)[0];
+      const why = {
+        TRUCK_FULL_ON_A_PAST_ROUTE: 'A truck-full report names that old route\u2019s customers, so HSF did not apply it to any day.',
+        MORE_THAN_ONE_ROUTE_THAT_DAY: first + ' has more than one route on ' + writeDayIs + ', so HSF could not tell which one it belongs to.',
+        NO_ROUTE_THAT_DAY: first + ' has no approved route on ' + writeDayIs + '.',
+        THAT_DAYS_ROUTE_ALREADY_CLOSED: first + '\u2019s ' + writeDayIs + ' route is already closed.',
+        NO_SUCH_LOAD_THAT_DAY: first + '\u2019s ' + writeDayIs + ' route has no load ' + wantLoad + '.'
+      }[reason];
+      const q = await quarantineDriverWrite(db, {
+        kind: 'LOAD_EVENT', driverId: who.driverId, route, day: writeDayIs,
+        at: happened.at, basis: happened.basis, reason,
+        writeKey: String(body.write_key || '').trim() || null,
+        payload: { ...body, received_at: receivedAt },
+        message: first + '\u2019s phone sent ' + event.replace(/_/g, ' ') + ' (load ' + wantLoad + ') at ' +
+          etClock(happened.at) + ' against the ' + route.route_date + ' route, a day that was already over. ' +
+          why + ' Nothing was changed. If ' + first + ' worked on ' + writeDayIs + ', check that day\u2019s ' +
+          'loads and hours.'
+      });
+      return ok({ recorded: false, quarantined: true, quarantine_id: q.id, reason,
+        event, load_index: wantLoad,
+        note: 'Kept for the office to look at. It was not added to the ' + route.route_date + ' route.' });
+    }
+  }
 
   const loadIndex = Math.max(1, Number(body.load_index) || 1);
   const declared = route.load_count == null ? 1 : Number(route.load_count);
@@ -470,6 +541,20 @@ export const onRequestPost = handler(async (context) => {
     return ok({ recorded: false, already_recorded: true,
       at: seen ? seen.created_at : null, event, load_index: loadIndex,
       note: 'Already recorded. Nothing was written a second time.' });
+  }
+
+  /* WHERE A RE-HOMED EVENT CAME FROM, kept beside it (driver-day-guard-1). The row itself is the
+     right day's; this says which route the phone named, so nobody later reads it as a tap made on
+     today's screen. Best-effort: the event is already recorded. */
+  if (redirectedFrom) {
+    await db.prepare(
+      `INSERT INTO audit_log
+         (id, actor_type, actor_id, action, entity_type, entity_id, before_json, after_json, created_at)
+       VALUES (?, 'DRIVER', ?, 'DRIVER_EVENT_REDIRECTED', 'route', ?, ?, ?, ?)`
+    ).bind(newId('aud'), who.driverId, routeId, JSON.stringify(redirectedFrom),
+      JSON.stringify({ route_id: routeId, route_date: route.route_date, event, load_index: loadIndex,
+        write_key: writeKey || null, happened_at: happened.at, time_basis: happened.basis }), ts)
+      .run().catch(() => null);
   }
 
   /* THE TRUCK LEARNS, AND NOBODY HAD TO DO ANYTHING.
@@ -680,6 +765,7 @@ export const onRequestPost = handler(async (context) => {
   }
 
   return ok({ recorded: true, event, load_index: loadIndex, at: ts,
+    ...(redirectedFrom ? { route_id: routeId, redirected_from: redirectedFrom } : {}),
     ...(repair ? { repair: { verdict: repair.verdict, reasons: repair.reasons || [] } } : {}),
     /* The miss changes today's route, so the phone is told a new route is on
        its way rather than being left to guess (P2R). */

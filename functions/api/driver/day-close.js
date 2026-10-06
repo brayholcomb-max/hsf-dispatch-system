@@ -28,6 +28,9 @@ import { newId, nowIso } from '../../_lib/db.mjs';
 import { closeRefusal, recordedLate, dayCloseFor } from '../../_lib/day-close.mjs';
 import { deriveRoute } from '../operator/learning.js';
 import { deriveWorkFromDayClose, releasePayForRoute } from '../../_lib/back-office.mjs';
+import { writeInstant, refusedReturnAt, refusedClosedAt, quarantineDriverWrite, etClock,
+  TIME_REFUSED_TYPE } from '../../_lib/driver-day-guard.mjs';
+import { businessDate } from '../../_lib/business-date.mjs';
 
 export const onRequestGet = handler(async (context) => {
   const db = requireDb(context.env);
@@ -102,10 +105,37 @@ export const onRequestPost = handler(async (context) => {
   /* THE PHONE'S CLOCK IS THE CLOSE TIME. The server's clock is when it heard.
      Conflating them would turn a Sunday-morning sync into a Sunday-morning
      shift end. Both are stored; neither is derived from the other. */
-  const closedAt = String(body.closed_at || '').trim() || nowIso();
+  let closedAt = String(body.closed_at || '').trim() || nowIso();
   const receivedAt = nowIso();
-  const kind = String(body.return_kind || '').toUpperCase();
-  const late = recordedLate({ routeDate: route.route_date, closedAt });
+  let kind = String(body.return_kind || '').toUpperCase();
+  let returnAt = String(body.return_at || '').trim() || null;
+  let returnLabel = String(body.return_label || '').trim() || null;
+  let returnBasis = 'DRIVER_CONFIRMED';
+
+  /* A TIME FROM BEFORE THE DAY IS NOT A TIME ABOUT THE DAY (driver-day-guard-1, 2026-10-06).
+   *
+   * Conrad's 3 October FINISH DAY carried return_at 2026-10-02T14:55:15.366Z — his 26 September
+   * close's return, to the millisecond, still on the phone because a new day's route is laid over
+   * the old shift. It was stored as the truth about 3 October. The close itself is real and is
+   * kept (a refusal here would leave the 4.20.0 phone re-sending it on every sync, WAITING TO SYNC
+   * for ever, with his pay never released). What is not kept is a time that cannot be about this
+   * day: the return is stored as NOT RECORDED with no time, the claimed one is kept whole on a
+   * quarantined record, and the owner gets a card. No time is invented in its place. A close time
+   * from before the day is treated the same way: the receipt stands in as when HSF heard, and the
+   * close is marked recorded-late so no hours are ever derived from it. */
+  const closeDay = businessDate(Date.parse(writeInstant(closedAt, receivedAt).at));
+  const returnRefused = refusedReturnAt({ route, returnAt, closeDay });
+  const closeRefused = refusedClosedAt({ route, closedAt, receiptDay: businessDate(Date.parse(receivedAt)) });
+  const claimed = { return_kind: kind || null, return_at: returnAt, return_label: returnLabel,
+    closed_at: closedAt };
+  if (returnRefused) {
+    kind = 'NOT_RECORDED';
+    returnAt = null;
+    returnLabel = null;
+    returnBasis = 'PHONE_TIME_REFUSED';
+  }
+  if (closeRefused) closedAt = receivedAt;
+  const late = closeRefused ? true : recordedLate({ routeDate: route.route_date, closedAt });
 
   const norm = (v) => {
     const s = String(v || '').trim().toUpperCase();
@@ -122,9 +152,9 @@ export const onRequestPost = handler(async (context) => {
      ON CONFLICT(route_id) DO NOTHING`
   ).bind(
     routeId, route.driver_id, route.route_date,
-    kind, String(body.return_at || '').trim() || null,
-    String(body.return_label || '').trim() || null,
-    'DRIVER_CONFIRMED',
+    kind, returnAt,
+    returnLabel,
+    returnBasis,
     closedAt, receivedAt, 'DRIVER', late ? 1 : 0,
     norm(body.money_handoff), String(body.money_note || '').trim() || null,
     norm(body.property_handoff), String(body.property_note || '').trim() || null,
@@ -133,6 +163,39 @@ export const onRequestPost = handler(async (context) => {
   ).run();
 
   const close = await dayCloseFor(db, routeId);
+
+  /* THE REFUSED TIME, KEPT AND SHOWN (driver-day-guard-1). After the close, so the card can never
+     stand in the way of the day closing. Says whose earlier close the time matches, when one does,
+     because that is the evidence it was carried over rather than mistyped. */
+  let timeRefused = null;
+  if (returnRefused || closeRefused) {
+    try {
+      const name = await db.prepare(`SELECT display_name FROM drivers WHERE id = ?`)
+        .bind(route.driver_id).first().catch(() => null);
+      const first = String((name && name.display_name) || 'A driver').trim().split(/\s+/)[0];
+      const twin = returnRefused ? await db.prepare(
+        `SELECT delivery_date FROM route_day_close
+          WHERE driver_id = ? AND route_id <> ? AND return_at = ? ORDER BY delivery_date DESC LIMIT 1`
+      ).bind(route.driver_id, routeId, claimed.return_at).first().catch(() => null) : null;
+      const q = await quarantineDriverWrite(db, {
+        type: TIME_REFUSED_TYPE, kind: 'DAY_CLOSE', driverId: route.driver_id, route,
+        day: route.route_date, at: claimed.closed_at, basis: 'PHONE',
+        reason: returnRefused || closeRefused,
+        writeKey: String(body.write_key || '').trim() || null,
+        payload: { ...body, received_at: receivedAt },
+        message: first + '\u2019s FINISH DAY for ' + route.route_date + ' carried ' +
+          (returnRefused
+            ? 'a return time of ' + etClock(claimed.return_at) + ', from before that day' +
+              (twin ? ' (the same time as ' + first + '\u2019s ' + twin.delivery_date + ' close)' : '') +
+              '. HSF kept the close and recorded the return as unknown.'
+            : 'a close time of ' + etClock(claimed.closed_at) + ', from before that day. HSF kept the ' +
+              'close as heard at ' + etClock(receivedAt) + ' and will not work hours out from it.') +
+          ' The day closed at ' + etClock(closedAt) + '. If ' + first + ' drove back after that, ' +
+          'his ' + route.route_date + ' hours need the drive added by hand.'
+      });
+      timeRefused = { reason: returnRefused || closeRefused, quarantine_id: q.id, claimed };
+    } catch (e) { /* the day is closed; the audit of the claim is best-effort */ }
+  }
 
   /* FINISH DAY ENDS LOCATION SHARING, ON THE SERVER TOO (driver-location-1). The phone stops
      its own sharing when the driver taps FINISH DAY, but a phone at a barn with no signal may
@@ -301,6 +364,7 @@ export const onRequestPost = handler(async (context) => {
   return ok({
     recorded: true, duplicate: false, route_id: routeId, close,
     recorded_late: late,
+    ...(timeRefused ? { time_refused: timeRefused } : {}),
     /* Reported so the Driver's own screen never has to mention it. This is a
        back-office consequence of finishing, not a thing the driver did. */
     work_recorded: workDerived,

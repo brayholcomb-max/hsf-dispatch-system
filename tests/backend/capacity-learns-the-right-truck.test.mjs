@@ -66,8 +66,11 @@ console.log('\n== the load endpoint no longer guesses which truck ==');
      /truckId \? \{ id: truckId \} : null/.test(src), null);
 
   /* THE COLUMN THAT WAS WRITTEN AND NEVER READ. */
-  const postSelect = src.slice(src.indexOf('const routeId = String(body.route_id'));
-  const sel = (postSelect.match(/`SELECT ([\s\S]+?)\s+FROM routes WHERE id/) || [])[1] || '';
+  /* driver-day-guard-1: the route is `let` (the day guard can swap it for the day's own route) and its
+     columns live in ROUTE_COLUMNS so both reads select the same ones; the column list is followed there. */
+  const postSelect = src.slice(src.search(/(const|let) routeId = String\(body\.route_id/));
+  let sel = (postSelect.match(/`SELECT ([\s\S]+?)\s+FROM routes WHERE id/) || [])[1] || '';
+  if (/\$\{ROUTE_COLUMNS\}/.test(sel)) sel = (src.match(/const ROUTE_COLUMNS = `([\s\S]+?)`/) || [])[1] || '';
   ok('data_mode is actually selected before it is used', /data_mode/.test(sel), sel.slice(0, 200));
   ok('  and so is the approved truck', /approved_truck_id/.test(sel), sel.slice(0, 200));
 }

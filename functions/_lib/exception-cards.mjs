@@ -121,6 +121,26 @@ export function describeException(ex, ctx = {}) {
     };
   }
 
+  /* A PHONE STILL ON AN EARLIER DAY (driver-day-guard-1, 2026-10-06). The server kept what the
+     phone sent and applied it nowhere; the message names the driver, the tap, its time and why it
+     could not be placed. Nothing resolves it by itself: only the owner knows whether the hours on
+     that day need it. */
+  if (type === 'DRIVER_EVENT_QUARANTINED' || type === 'DAY_CLOSE_TIME_REFUSED') {
+    return {
+      resolved_now: false,
+      severity: 'WARN',
+      title: type === 'DAY_CLOSE_TIME_REFUSED'
+        ? 'A RETURN TIME FROM THE WRONG DAY WAS NOT RECORDED'
+        : 'A PHONE SENT A TAP FOR A DAY THAT WAS ALREADY OVER',
+      what: said || 'A driver\u2019s phone sent something for an earlier day\u2019s route.',
+      evidence: 'The phone was still holding an earlier day\u2019s route. HSF kept exactly what it sent ' +
+        'and did not change any route, time or pay because of it.',
+      blocks: false,
+      action: null,
+      action_label: 'Check that driver\u2019s hours for the day, then resolve this on PROBLEMS.'
+    };
+  }
+
   if (type === 'DRIVER_ISSUE' || type === 'DRIVER_REPORTED') {
     return {
       resolved_now: false,

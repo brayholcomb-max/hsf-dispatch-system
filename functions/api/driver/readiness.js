@@ -21,6 +21,9 @@ import { readinessState, returnState, confirmStatements, DEPARTURE_ITEMS, RETURN
 import { startRefusal, workStateFor } from '../../_lib/work-state.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import { plausibleClientTime, routeFirstApprovedAt } from '../../_lib/client-time.mjs';
+import { writeInstant, routeIsBehind, onlyRouteFor, isDayClosed, quarantineDriverWrite, etClock }
+  from '../../_lib/driver-day-guard.mjs';
+import { businessDate } from '../../_lib/business-date.mjs';
 import { leftBarnCompositionJson, GO_INFERRED_LOAD_NOTE } from '../../_lib/onboard-inventory.mjs';
 
 /* ONE DEPARTURE, ONE RECORD OF IT (rc-os1-1 round 1). Two POSTs of the same queued departure (the
@@ -40,6 +43,17 @@ function departureAudit(db, { actorId, action, routeId, after }) {
 }
 
 const today = () => businessToday();
+
+/* The route the phone named, kept beside a departure the day guard re-homed (driver-day-guard-1).
+   Best-effort: the departure is already recorded. */
+async function departureRedirectAudit(db, driverId, routeId, from) {
+  await db.prepare(
+    `INSERT INTO audit_log
+       (id, actor_type, actor_id, action, entity_type, entity_id, before_json, after_json, created_at)
+     VALUES (?, 'DRIVER', ?, 'DRIVER_EVENT_REDIRECTED', 'route', ?, ?, ?, ?)`
+  ).bind(newId('aud'), driverId, routeId, JSON.stringify(from),
+    JSON.stringify({ route_id: routeId, event: 'DEPART' }), nowIso()).run().catch(() => null);
+}
 
 /* ONE LOAD, ONE GO (PL-2, dp1-preflight-fixes).
  *
@@ -147,14 +161,68 @@ export const onRequestPost = handler(async (context) => {
 
   /* ---- leaving the barn ---- */
   if (String(body.action || '').toUpperCase() === 'DEPART') {
-    const routeId = String(body.route_id || '').trim();
+    let routeId = String(body.route_id || '').trim();
     if (!routeId) return badRequest('route_id is required to leave');
 
-    const route = await db.prepare(
-      `SELECT id, driver_id, status, version, route_date, data_mode, practice_session_id, approved_at,
-              load_count, approved_truck_id, approved_capacity_model_rev, barn_events_json
-         FROM routes WHERE id = ?`).bind(routeId).first();
+    const DEPART_COLUMNS = `id, driver_id, status, version, route_date, data_mode, practice_session_id, approved_at,
+              load_count, approved_truck_id, approved_capacity_model_rev, barn_events_json`;
+    let route = await db.prepare(
+      `SELECT ${DEPART_COLUMNS} FROM routes WHERE id = ?`).bind(routeId).first();
     if (!route) return badRequest('No such route');
+
+    /* A DEPARTURE BELONGS TO THE DAY THE TRUCK LEFT (driver-day-guard-1, 2026-10-06).
+     *
+     * The 4.20.0 phone sends the route it holds and that route's own date as `date`, so a phone
+     * still carrying last Saturday's route passes the WRONG_DAY check below with last Saturday's
+     * date — and a departure tapped this Saturday would be written to last Saturday's route (onto a
+     * closed day, or as the start of a day that ended a week ago). The day of a departure is the
+     * day of the tap (`client_departed_at`, else the receipt). When that day is after the route's:
+     *
+     *   - it is RE-HOMED to the driver's one approved production route that day, if there is
+     *     exactly one and it is not closed: the same door, the right route, audited;
+     *   - otherwise it is QUARANTINED (kept whole, owner card) and refused by name, which the
+     *     phone already shows and does not retry. A departure gate never held a truck, and it does
+     *     not start now: he drives, and the office has his tap. */
+    let departRedirectedFrom = null;
+    if (route.driver_id === who.driverId) {
+      const heardAt = nowIso();
+      const tapped = writeInstant(body.client_departed_at, heardAt);
+      const tapDay = businessDate(Date.parse(tapped.at));
+      if (routeIsBehind(route, tapDay)) {
+        const target = await onlyRouteFor(db, who.driverId, tapDay, DEPART_COLUMNS);
+        const t = target.route;
+        const tClosed = t ? await isDayClosed(db, t.id) : false;
+        if (t && !tClosed) {
+          departRedirectedFrom = { route_id: route.id, route_date: route.route_date };
+          route = t;
+          routeId = t.id;
+          body.date = t.route_date;
+        } else {
+          const reason = !t ? (target.count > 1 ? 'MORE_THAN_ONE_ROUTE_THAT_DAY' : 'NO_ROUTE_THAT_DAY')
+            : 'THAT_DAYS_ROUTE_ALREADY_CLOSED';
+          const name = await db.prepare(`SELECT display_name FROM drivers WHERE id = ?`)
+            .bind(who.driverId).first().catch(() => null);
+          const first = String((name && name.display_name) || 'A driver').trim().split(/\s+/)[0];
+          await quarantineDriverWrite(db, {
+            kind: 'DEPARTURE', driverId: who.driverId, route, day: tapDay,
+            at: tapped.at, basis: tapped.basis, reason,
+            writeKey: String(body.write_key || '').trim() || null,
+            payload: { ...body, received_at: heardAt },
+            message: first + '\u2019s phone tapped LEAVE THE BARN at ' + etClock(tapped.at) +
+              ' on the ' + route.route_date + ' route, a day that was already over. ' +
+              (reason === 'NO_ROUTE_THAT_DAY' ? first + ' has no approved route on ' + tapDay + '.'
+                : reason === 'MORE_THAN_ONE_ROUTE_THAT_DAY'
+                  ? first + ' has more than one route on ' + tapDay + ', so HSF could not tell which.'
+                  : first + '\u2019s ' + tapDay + ' route is already closed.') +
+              ' No departure was recorded. If ' + first + ' worked on ' + tapDay +
+              ', that tap is when he left: use it for his hours.'
+          });
+          return badRequest('Your phone is still showing the route for ' + route.route_date +
+            '. Close HSF and open it again to get today\u2019s route. The office has the time you left.',
+            { blocked: true, reason: 'ROUTE_DAY_OVER', quarantined: true });
+        }
+      }
+    }
 
     /* THE ONE DOOR INTO A PRODUCTION SESSION (5.0H.58, Phase 3).
 
@@ -329,8 +397,10 @@ export const onRequestPost = handler(async (context) => {
       ]);
       const after = await db.prepare(
         `SELECT departed_at FROM route_departures WHERE route_id = ?`).bind(routeId).first();
+      if (departRedirectedFrom) await departureRedirectAudit(db, who.driverId, routeId, departRedirectedFrom);
       return ok({
         departed: true, departed_at: after && after.departed_at,
+        ...(departRedirectedFrom ? { route_id: routeId, redirected_from: departRedirectedFrom } : {}),
         left_with_outstanding: true,
         outstanding: state.missing,
         note: 'Recorded that you left, and what was still outstanding when you did.',
@@ -357,7 +427,9 @@ export const onRequestPost = handler(async (context) => {
 
     const after = await db.prepare(
       `SELECT departed_at FROM route_departures WHERE route_id = ?`).bind(routeId).first();
+    if (departRedirectedFrom) await departureRedirectAudit(db, who.driverId, routeId, departRedirectedFrom);
     return ok({ departed: true, departed_at: after && after.departed_at,
+      ...(departRedirectedFrom ? { route_id: routeId, redirected_from: departRedirectedFrom } : {}),
       note: 'Have a good one. The Operator can see you have left.',
       /* The state the server now holds, returned with the transition that
          caused it, so the phone never has to guess whether it worked. */
