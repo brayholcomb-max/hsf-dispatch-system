@@ -1949,3 +1949,9 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .rvbar.rvbar--static { position: static; margin-top: .5rem; box-shadow: none; padding-left: 0; padding-right: 0; }
 .sendbox-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 .75rem; }
 .sendbox-top .sendbox-all { margin: 0; }
+/* The send bar is never painted under the page header (Q3, 320px at 200%): the header's z-index (45)
+   beat the bar's, so at the top of the page the header covered the bar's NOT SENT / THINGS TO FIX
+   line. The tab bar (40) stays below the bar's bottom edge either way. In a tight bar the head is a
+   size smaller so it stays one line where it can. */
+.rvbar { z-index: 46; }
+.rvbar--tight .sendbox-head { font-size: .875rem; }

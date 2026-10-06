@@ -263,6 +263,15 @@ flow = 'blocked → fixed → sent';
   ok('16/17 at 320 with 200% text: still on screen, above the tabs, uncovered, 44px, no sideways scroll',
      g200.rootFont === '32px' && g200.inView && g200.aboveTabs && g200.uncovered && g200.height >= 44 && !g200.sideways, g200);
   ok('  and the fixed bar stays slim: under half the screen above the tabs', g200.barTop !== null && (g200.tabsTop - g200.barTop) <= g200.tabsTop / 2, g200);
+  const head200 = await geometry('#reviewBar [data-send-head]');
+  ok('  its head (how many things to fix) is not covered by the page header or the tab bar, at the top of the page',
+     head200.found && head200.inView && head200.uncovered && head200.aboveTabs, head200);
+  const tabs200 = await js(`(function(){var ls=[].slice.call(document.querySelectorAll('.tabs .tab-l')).map(function(n){return n.getBoundingClientRect();});
+    var hit=false;for(var i=0;i<ls.length;i++)for(var j=i+1;j<ls.length;j++){var a=ls[i],b=ls[j];if(a.left<b.right-1&&b.left<a.right-1&&a.top<b.bottom-1&&b.top<a.bottom-1)hit=true;}
+    var bar=document.getElementById('reviewBar').getBoundingClientRect(), t=document.querySelector('.tabs').getBoundingClientRect();
+    return {labels:ls.length, overlap:hit, barBottom:Math.round(bar.bottom), tabsTop:Math.round(t.top)};})()`);
+  ok('  the tab labels do not overlap each other, and the send bar ends where the tab bar begins', tabs200 && tabs200.labels === 4 &&
+     !tabs200.overlap && tabs200.barBottom <= tabs200.tabsTop + 1, tabs200);
   ok('  the full sentence is still on the page, in the list at the top', /outside the normal delivery area/.test(await text('#sendPanel') || ''));
   await chrome.screenshot('ast-blocked-320-200pct');
   record.blocked320x200 = g200;
