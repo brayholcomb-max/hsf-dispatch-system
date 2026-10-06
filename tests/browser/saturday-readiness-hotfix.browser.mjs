@@ -43,6 +43,17 @@ const js = (e) => chrome.eval(e);
 async function waitFor(cond, ms = 25000) { const t0 = Date.now(); while (Date.now() - t0 < ms) {
   if (await js(`(function(){try{return !!(${cond})}catch(e){return false}})()`)) return true; await wait(300); } return false; }
 
+/* A SLOW SOLVE, ON PURPOSE (ops-lane-1). rc-ops-2 round 2 on CI: the card was missing at one
+   width ("no card") because a quiet TODAY refresh emptied it until /saturday-preflight answered,
+   and the runner's solve was slow. Every answer here is held 2 s, as on a loaded runner, so the
+   card must survive every quiet refresh during the width checks, not just the lucky ones. The
+   same delay fails live main 8fb9145 every time; it is not a clock or time-of-day effect. */
+await chrome.send('Page.addScriptToEvaluateOnNewDocument', { source: `(function(){ var f = window.fetch;
+  window.__todayReads = 0;
+  window.fetch = function (u) { var p = f.apply(this, arguments);
+    if (/\\/operator\\/today\\?/.test(String(u))) window.__todayReads++;
+    return /saturday-preflight/.test(String(u)) ? p.then(function (r) { return new Promise(function (res) { setTimeout(function () { res(r); }, 2000); }); }) : p; };
+})();` });
 await chrome.goto(API + '/operator/');
 await wait(1800);
 await js(`(function(){var pc=document.getElementById('pinCard');
@@ -74,6 +85,11 @@ ok('no count on the card contradicts itself', !/3 paid/.test(c.text), c.text);
 ok('no internal code reaches the screen', !/ORDER_NOT_PRICED|CUSTOMER_TIME_NOT_KEPT|CUSTOM_NEEDS_PIECES|review_flag/.test(c.text), c.text);
 shots.push(await chrome.screenshot('sat-hotfix-390'));
 
+/* From here on the card must never leave the screen. Closing the order sheet re-reads TODAY quietly
+   (the sheet wrote a price), every time; staffing follow-ups may add more re-reads. */
+await js(`(function(){ window.__pfGone = 0; window.__readsAtLoop = window.__todayReads;
+  new MutationObserver(function(){ if (!document.querySelector('.card--preflight')) window.__pfGone++; })
+    .observe(document.getElementById('main'), { subtree: true, childList: true }); return 1; })()`);
 await js(`(function(){var b=document.querySelector('.card--preflight .btn--big');if(b)b.click();return 1;})()`);
 ok('the button opens that order sheet', await waitFor(`document.getElementById('opSheet')`, 10000));
 await js(`(function(){var c=document.querySelector('#opSheet [data-sheet-cancel]');if(c)c.click();return 1;})()`);
@@ -92,6 +108,11 @@ for (const w of [320, 375, 390, 430]) {
   eq('  nothing on the card overflows', L.over, []);
   eq('  the button text is not clipped', L.clipped, false);
   shots.push(await chrome.screenshot('sat-hotfix-' + w));
+}
+{
+  const g = await js(`({ gone: window.__pfGone, reads: window.__todayReads - window.__readsAtLoop })`);
+  ok('TODAY re-read itself after the sheet closed, so the next check means something', g.reads >= 1, g);
+  eq('  and the readiness card never left the screen while it did (2 s solve)', g.gone, 0);
 }
 await chrome.setViewport(390, 800);
 await js(`document.documentElement.style.fontSize='200%'`); await wait(900);

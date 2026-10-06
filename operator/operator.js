@@ -2231,13 +2231,24 @@
          solved route, so it arrives a moment later and slots in above. A
          screen that appears immediately and fills in one card beats a screen
          that waits for the optimizer. */
-      el('stageBody').innerHTML = '<div id="preflightBody"></div>' +
+      /* A QUIET REFRESH KEEPS THE READINESS CARD UNTIL ITS NEW ANSWER IS IN (ops-lane-1; the DP1
+         rule above, which this line broke). The preflight is a solve and takes seconds on a slow
+         machine; emptying its box first made the card Lyle is reading vanish every 2.5 s while
+         staffing was being worked out (rc-ops-2 round 2, saturday-readiness-hotfix: "no card"; the
+         same on live main with a slow solve). Kept only for the same day, and only when a new
+         answer is on its way; an empty answer clears it. */
+      var pfWillLoad = !!(sat && sat.preflight_available && sat.date);
+      var oldPf = el('preflightBody');
+      var keepPf = quiet && pfWillLoad && oldPf && oldPf.getAttribute('data-date') === sat.date ? oldPf.innerHTML : '';
+      el('stageBody').innerHTML = '<div id="preflightBody"' + (pfWillLoad ? ' data-date="' + esc(sat.date) + '"' : '') + '>' +
+          keepPf + '</div>' +
         quietIfLed(saturdayStageHtml(sat) + driverRowsHtml(sat)) + phoneRowsHtml(sat);
-      if (sat && sat.preflight_available && sat.date) {
+      if (pfWillLoad) {
         api('/operator/saturday-preflight?date=' + encodeURIComponent(sat.date))
           .then(function (r) {
             var pf = r && r.preflight;
-            if (!pf) return;
+            if (!pf) { var gone = el('preflightBody'); if (gone && seq === todaySeq) gone.innerHTML = ''; return; }
+            if (seq !== todaySeq) return;   /* a newer read is painting; never paint an older answer */
             state.preflight = pf;
             var box = el('preflightBody');
             /* Decided from the TODAY payload before this request was sent, so the emphasis never
