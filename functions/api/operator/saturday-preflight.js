@@ -22,6 +22,8 @@ import { customerMessagesDue } from '../../_lib/messages.mjs';
 import { unpricedOrders, statedWindowConflicts } from '../../_lib/order-readiness.mjs';
 import { loadDayFacts, dayCycle } from '../../_lib/day-cycle.mjs';
 import { measureUnmeasured, distanceForDay } from '../../_lib/distance-on-arrival.mjs';
+import { sendCheck as approvalCheck, testNowMs } from '../../_lib/send-check.mjs';
+import { eligibleOrderIds } from '../../_lib/day-commit.mjs';
 
 export const onRequestGet = handler(async (context) => {
   const { denied, actor } = await requireOperator(context); if (denied) return denied;
@@ -88,6 +90,19 @@ export const onRequestGet = handler(async (context) => {
     distance = await distanceForDay(db, date);
   } catch { distance = null; }
 
+  /* THE APPROVAL'S OWN CHECK ON THIS PLAN (Q3 S4), so TODAY never says "approve and send it" about
+     a plan the approval would refuse. Only for a day not yet sent; a read that fails is null and the
+     card is what it was, and the approval still asks. */
+  let check = null;
+  try {
+    const sentAlready = Number((routes && routes.routes) || 0) > 0 &&
+      Number((routes && routes.approved) || 0) >= Number((routes && routes.routes) || 0);
+    if (!sentAlready && plan && (plan.assignments || []).length) {
+      check = await approvalCheck(db, { date, assignments: plan.assignments,
+        eligible: await eligibleOrderIds(db, date), source: 'OPTIMIZER', nowMs: testNowMs(context) });
+    }
+  } catch { check = null; }
+
   /* Phone trouble is Bray's, and it is a warning here rather than a task —
      Lyle is told the driver's app needs attention, never how to fix it. */
   let phones = [];
@@ -133,6 +148,7 @@ export const onRequestGet = handler(async (context) => {
     unpriced,
     windowConflicts,
     distance,
+    sendCheck: check,
     availabilityRows: rows,
     phoneExceptions: phones.map((p) => ({ headline: p.headline })),
     textsOwed,
