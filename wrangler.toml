@@ -38,5 +38,5 @@ database_id = "00000000-0000-0000-0000-000000000004"
 # database_id is filled in when the preview database exists (wrangler d1 create hsf-preview-data).
 [[env.preview.d1_databases]]
 binding = "HSF_DB"
-database_name = "hsf-preview-data"
-database_id = "PLACEHOLDER_PREVIEW_D1_ID"
+database_name = "hsf-phone-preview"
+database_id = "00000000-0000-0000-0000-000000000002"
