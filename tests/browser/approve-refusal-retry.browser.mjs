@@ -181,6 +181,13 @@ async function priceThroughToday(orderId) {
   await click(`[data-act="distance-open"][data-id="${orderId}"]`);
   const sheet = await waitFor(`document.getElementById('dq_answer') && document.querySelector('[data-sheet-ok]')`, 15000);
   const choice = await js(`(document.getElementById('dq_answer')||{}).value||null`);
+  /* A HIDDEN TOAST KEEPS ITS TEXT (operator.js toast() only sets `hidden`). Day A records the same
+     "$35.00" answer, so on Day B the wait below matched Day A's leftover words before Day B's POST had
+     answered, and the server was read too early (rc-dayguard-1 round 1: AWAITING_DISTANCE_FEE_APPROVAL).
+     The toast is written only in the POST's .then, after the server committed, so clearing it first
+     makes the wait mean "this answer was recorded". */
+  const leftover = await js(`(function(){var t=document.getElementById('toast');var s=t?t.textContent:'';if(t)t.textContent='';return s;})()`);
+  if (leftover) note('toast text left over from an earlier action, cleared before RECORD THIS', leftover);
   await click('[data-sheet-ok]');
   const toasted = await waitFor(`/Recorded: LONG-DISTANCE FEE \\$35\\.00/.test((document.getElementById('toast')||{}).textContent||'')`, 15000);
   return { card, sheet, choice, toasted };
