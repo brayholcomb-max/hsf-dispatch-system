@@ -172,10 +172,24 @@ const MEASURE = `(function(){
   /* EVERY TAB REACHABLE. */
   var tabRects = tabs ? Array.prototype.map.call(tabs.querySelectorAll('.tab'), function (t) {
     var r = t.getBoundingClientRect();
+    /* THE LABEL, NOT JUST THE TAB (ops-lane-1): with four tabs at 320px and 200% text a label could
+       be wider than its tab and draw over the next one while every tab box looked fine. */
+    var l = t.querySelector('.tab-l'), lr = l ? l.getBoundingClientRect() : r;
     return { screen: t.getAttribute('data-screen'), left: Math.round(r.left),
-      right: Math.round(r.right), h: Math.round(r.height),
-      inside: r.left >= -2 && r.right <= doc.clientWidth + 2 };
+      right: Math.round(r.right), h: Math.round(r.height), top: Math.round(r.top),
+      inside: r.left >= -2 && r.right <= doc.clientWidth + 2,
+      label: { left: Math.round(lr.left), right: Math.round(lr.right), top: Math.round(lr.top), bottom: Math.round(lr.bottom) },
+      labelInTab: lr.left >= r.left - 1 && lr.right <= r.right + 1 && lr.top >= r.top - 1 && lr.bottom <= r.bottom + 1,
+      labelClipped: !!l && (l.scrollWidth > l.clientWidth + 1),
+      labelText: l ? l.innerText.replace(/\\n/g, '|') : '' };
   }) : [];
+  var labelOverlaps = [];
+  for (var ti = 0; ti < tabRects.length; ti++) for (var tj = ti + 1; tj < tabRects.length; tj++) {
+    var A = tabRects[ti].label, B = tabRects[tj].label;
+    if (A.left < B.right - 1 && B.left < A.right - 1 && A.top < B.bottom - 1 && B.top < A.bottom - 1) {
+      labelOverlaps.push(tabRects[ti].screen + '/' + tabRects[tj].screen);
+    }
+  }
 
   return JSON.stringify({
     rootFont: getComputedStyle(doc).fontSize,
@@ -187,6 +201,7 @@ const MEASURE = `(function(){
     offscreen: offscreen.slice(0, 6), offscreenCount: offscreen.length,
     covered: covered,
     tabs: tabRects,
+    labelOverlaps: labelOverlaps,
     navHeight: tabs ? Math.round(tabs.getBoundingClientRect().height) : 0
   });
 })()`;
@@ -282,6 +297,9 @@ try {
       ok(at + ': the bottom bar covers nothing', m.covered.length === 0, m.covered);
       ok(at + ': all four tabs are reachable (NOW added, ops-lane-1)',
          m.tabs.length === 4 && m.tabs.every((t) => t.inside && t.h >= 44), m.tabs);
+      ok(at + ': no tab label overlaps another, is clipped, or spills out of its tab',
+         m.labelOverlaps.length === 0 && m.tabs.every((t) => t.labelInTab && !t.labelClipped), { overlaps: m.labelOverlaps, tabs: m.tabs });
+      ok(at + ': no tab label is broken mid-word', m.tabs.every((t) => t.labelText.indexOf('|') === -1), m.tabs.map((t) => t.labelText));
     }
     await chrome.eval(`(function(){
       var t = document.querySelector('[data-screen="today"]'); if (t) t.click(); return 1; })()`);
@@ -289,6 +307,35 @@ try {
     await setTextScale(32);
     await chrome.screenshot('largetext-today-' + w);
   }
+
+  /* ------------------------------ the tab bar on a FRESH RELOAD (ops-lane-1)
+     A label overlap at 320px / 200% was seen in another agent's screenshots taken without a
+     reload; the loop above changes widths in place. Here every width is a cold page load, with the
+     text size applied before the first paint is measured. */
+  for (const [w, px] of [[320, null], [320, 32], [390, 32]]) {
+    await chrome.setViewport(w, 844);
+    await chrome.goto(API + '/operator/?fresh=' + Date.now());
+    await sleep(1600);
+    await chrome.eval(`(function(){
+      var p = document.getElementById('pinCard');
+      if (p && !p.hidden) { document.getElementById('pinInput').value = '3131';
+        document.getElementById('pinBtn').click(); }
+      return 1;
+    })()`);
+    await sleep(1800);
+    if (px) await setTextScale(px);
+    await sleep(400);
+    const m = await measure();
+    const at = '  fresh reload at ' + w + 'px' + (px ? ', 200% text' : '');
+    ok(at + ': four tabs, every one inside the screen and 44px tall',
+       m.tabs.length === 4 && m.tabs.every((t) => t.inside && t.h >= 44), m.tabs);
+    ok(at + ': no tab label overlaps another, is clipped, or spills out of its tab',
+       m.labelOverlaps.length === 0 && m.tabs.every((t) => t.labelInTab && !t.labelClipped), { overlaps: m.labelOverlaps, tabs: m.tabs });
+    ok(at + ': no tab label is broken mid-word', m.tabs.every((t) => t.labelText.indexOf('|') === -1), m.tabs.map((t) => t.labelText));
+    ok(at + ': the bottom bar covers nothing', m.covered.length === 0, m.covered);
+    await chrome.screenshot('largetext-tabs-fresh-' + w + (px ? '-200' : ''));
+  }
+  await setTextScale(16);
 
   /* --------------------------------------------- the keyboard-open state */
   {

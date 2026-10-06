@@ -1877,8 +1877,16 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .trk-foot { margin: 0.5rem 0 1rem; }
 
 /* FOUR TABS AT 320px AND 200% TEXT (ops-lane-1). With NOW added, equal quarter widths broke
-   words mid-letter ("Toda y", "Order s"). Each tab now takes its label's width first and shares
-   what is left, so the short "Now" lends room to the longer words, and a word only breaks when it
-   cannot fit on its own line at all. */
-.tabs .tab { flex: 1 1 auto; }
-.tab-l { overflow-wrap: break-word; word-break: normal; }
+   words mid-letter ("Toda y", "Order s"); the first fix (flex auto + break-word) let a tab shrink
+   below its one-word label, and at 320px / 200% "Now", "Orders" and "Money" drew over each other
+   (operator-large-text now measures the labels, on a fresh reload too). A tab is never narrower
+   than its label: when four will not fit in one row the bar wraps to a second row (its height is
+   measured at runtime into --nav-height, so nothing hides behind it). Labels never break. */
+.tabs { flex-wrap: wrap; }
+.tabs .tab { flex: 1 1 auto; min-width: max-content; }
+.tab-l { white-space: nowrap; overflow-wrap: normal; word-break: normal; }
+
+/* A HIDDEN BADGE IS HIDDEN (ops-lane-1). `.badge { display: inline-block }` beat the `hidden`
+   attribute, so with nothing on TODAY the empty badge drew as a red dash beside "Today" (on live
+   main too; it showed in the NOW-tab screenshots). */
+.badge[hidden] { display: none; }

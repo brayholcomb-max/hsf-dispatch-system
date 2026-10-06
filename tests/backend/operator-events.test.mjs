@@ -12,6 +12,7 @@ import { syncOperatorEvents, evaluatePromiseRisk, eventFeed, dispatchPending, la
   from '../../functions/_lib/operator-events.mjs';
 import { reproject } from '../../functions/_lib/reprediction.mjs';
 import { businessToday, addDays } from '../../functions/_lib/business-date.mjs';
+import { writeRules } from '../../functions/_lib/notify-rules.mjs';
 
 let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 400) : '')); } else { passes++; console.log('PASS ' + l); } };
@@ -26,6 +27,12 @@ const pushes = [];
 const fetchImpl = async (url) => { pushes.push(url); return { status: 201 }; };
 
 const { raw, db } = freshDb();
+/* QUIET HOURS OFF FOR THIS SUITE (ops-lane-1). This suite runs on the real clock (see below), and
+   notify-lyle-1 made quiet hours (21:00-07:00 Eastern) the default: run after 9 pm, every ordinary
+   alert here was correctly HELD and the push assertions failed (local run 2026-10-05 21:40 EDT).
+   This suite is about the pipeline; quiet hours themselves are proven on fixed clocks in
+   notify-lyle (section 6) and reorder-notify. */
+await writeRules(db, { quiet: { on: false } }, { actor: 'TEST' });
 const today = businessToday();
 const soon = addDays(today, 4);
 const count = (sql) => raw.prepare(sql).get().n;
