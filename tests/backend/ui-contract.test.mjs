@@ -77,13 +77,16 @@ ok('the idempotency key is derived from the plan, not generated fresh each tap',
   /function approvalKeyFor\([\s\S]{0,300}input_hash/.test(opJsCode));
 ok('and it survives a reload', /localStorage\.setItem\('hsf\.op\.approval\./.test(opJsCode));
 
+/* Q3 (5.0H.107): state.approving names the day and key in flight ({ date, key }), not just true. */
 ok('a duplicate tap is prevented while the request is in flight',
-  /state\.approving\s*=\s*true/.test(opJsCode) && /if \(state\.approving\) return;/.test(opJsCode));
+  /state\.approving\s*=\s*(true|\{\s*date)/.test(opJsCode) && /if \(state\.approving\) return;/.test(opJsCode));
 ok('and the button is not re-enabled after a durable success',
   !/btn\.disabled = false;[\s\S]{0,120}APPROVED/.test(opJsCode));
 
+/* Q3 (5.0H.107): a re-checked refusal commits under the next attempt of the key (key~1), so the
+   reconciliation accepts the key or any attempt of it. */
 ok('a lost response reconciles against the server instead of retrying blind',
-  /last_commit[\s\S]{0,200}idempotency_key === key/.test(opJsCode));
+  /last_commit[\s\S]{0,200}idempotency_key[\s\S]{0,200}lk === key \|\| lk\.indexOf\(key \+ '~'\) === 0/.test(opJsCode));
 ok('the outcome is a durable status line, not only a toast',
   /id="approveState"/.test(opJsCode) && /statusline/.test(opJsCode));
 
