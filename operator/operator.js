@@ -2973,9 +2973,14 @@
       esc(timingSays(o)) + '</span></p>';
   }
 
+  /* ACTIVE IS THE SERVER'S ANSWER (owner 2026-10-06): not delivered or completed, not cancelled or
+     void, not archived, not a pre-cutover import (orders.js, ACTIVE_SQL). The status-word rule below is
+     only for an order object that did not come from the list (an older cached response). */
   function orderIsActive(o) {
+    if (o && typeof o.is_active === 'boolean') return o.is_active;
     var st = String(o.order_status || '').toUpperCase();
-    if (st === 'COMPLETED' || st === 'CANCELED' || st === 'VOID') return false;
+    if (st === 'COMPLETED' || st === 'CANCELED' || st === 'CANCELLED' || st === 'VOID') return false;
+    if (o.archived_at || Number(o.pre_cutover || 0)) return false;
     return true;
   }
 
@@ -3129,6 +3134,7 @@
   function loadOrders() {
     return api('/operator/orders').then(function (data) {
       state.orders = data.orders || [];
+      state.ordersActiveCount = typeof data.active_count === 'number' ? data.active_count : null;
       /* WHAT HSF STILL OWES IN WOOD, ON THE ORDERS SCREEN (5.0H.73).
          "Manual order for [a customer] still NOT showing" — because a make-good was
          recorded as a service recovery and rendered nowhere the owner looks. */
@@ -3165,8 +3171,12 @@
     }
 
     var title = el('orderListTitle');
-    if (title) title.textContent = tab === 'ACTIVE' ? 'Active orders'
+    /* The count is the server's count of active orders, so the tab says how many there are even when
+       a search narrows the list; with a search it says how many match. */
+    var activeN = q ? rows.length : (typeof state.ordersActiveCount === 'number' ? state.ordersActiveCount : rows.length);
+    if (title) title.textContent = tab === 'ACTIVE' ? 'Active orders \u00b7 ' + activeN
       : (tab === 'COMPLETED' ? 'Completed' : 'All orders');
+    if (title) title.setAttribute('data-count', tab === 'ACTIVE' ? String(activeN) : '');
 
     /* MAKE-UP DELIVERIES ARE ACTIVE WORK (5.0H.73).
 
