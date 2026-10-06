@@ -117,8 +117,10 @@ try {
   ok('  why they are due, in one short line', /Last bought Junior in [A-Z][a-z]{2} \d{4}, around this time/.test(card.why), card.why);
   ok('  and the full reason behind MORE', /Paid for a Junior in [A-Z][a-z]{2} \d{4}, in the app\./.test(card.detail), card.detail);
   ok('  and the words already written: "Hi Mr." and the last name', /^Hi Mr\. Rrbrowser\d*, this is/.test(card.text), card.text);
-  ok('  owner approval first: APPROVE is the one action; SKIP and HOLD behind MORE; nothing to send yet',
-    card.primary === 'msgq-approve' && card.skip && card.hold && !card.sent, card);
+  /* owner 2026-10-06: TEXT is the one action (sending is the approval); APPROVE FOR LATER, SKIP, HOLD behind MORE. */
+  ok('  TEXT is the one action; APPROVE FOR LATER, SKIP and HOLD behind MORE',
+    card.primary === 'msgq-text' && card.skip && card.hold && card.sent &&
+    !!(await chrome.eval(`!!document.querySelector('[data-rr="${card.id}"] .msgq-more [data-act="msgq-approve"]')`)), card);
   ok('  and nothing runs off a phone screen', !card.overflow, card);
   artifacts.push(await chrome.screenshot('repeat-revenue-card'));
   eq('opening it sent nothing', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${card.id}'`), '0');

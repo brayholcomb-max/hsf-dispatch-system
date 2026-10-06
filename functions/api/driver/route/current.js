@@ -34,6 +34,7 @@ import { defaultAssumptions, serviceMinutesForItems } from '../../../_lib/optimi
 import { getActiveStandards } from '../../../_lib/standards.mjs';
 import { customerAmountFor } from '../../../_lib/price-truth.mjs';
 import { isFillMySpace } from '../../../_lib/order-items.mjs';
+import { driverGreetName } from '../../../_lib/customer-name.mjs';
 
 const newDownloadId = () => newId('dl');
 
@@ -108,6 +109,7 @@ export const onRequestGet = handler(async (context) => {
             s.planned_arrival_min, s.planned_departure_min,
             o.amount_due_cents, o.amount_override_cents, o.distance_state, o.distance_fee_cents,
             o.pricing_treatment, o.service_recovery_id, o.fill_mode,
+            o.customer_name AS live_customer_name, o.title AS live_title,
             a.items_json      AS amend_items,
             a.items_summary   AS amend_summary,
             a.amount_due_cents AS amend_amount,
@@ -422,6 +424,12 @@ export const onRequestGet = handler(async (context) => {
           /* A correction the driver proposed that nobody has decided yet. The
              stop keeps showing what was APPROVED, marked as waiting (P2R). */
           correction_pending: pendingByStop.get(s.id) || null,
+          /* THE CANONICAL GREETING, BUILT HERE (customer-messaging-1, owner 2026-10-06): the name part
+             a driver text puts after "Good morning, ", read LIVE from the order (a title recorded after
+             approval counts) through /customer-greeting.mjs. Null means the neutral greeting. Driver
+             4.20.0 ignores this field; the next Driver release reads it
+             (docs/DRIVER_GREETING_INTEGRATION.md). */
+          customer_greeting: driverGreetName(s.live_title, s.live_customer_name || snap.name || ''),
           service_minutes: workMinutes(snap),
           snapshot: snap
         };

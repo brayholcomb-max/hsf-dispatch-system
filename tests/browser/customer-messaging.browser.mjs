@@ -75,6 +75,11 @@ for (const [i, first, title] of [[1, 'Nancy', null], [2, 'dave', 'Mr.'], [3, 'Ol
     reason: 'customer-messaging fixture: a recent delivery' } });
   follow.push(id);
 }
+/* A customer who said STOP: suppressed, so no TEXT button anywhere (owner burden fix 2026-10-06). */
+const stopped = await made({ key: 'stop1', name: 'Stu Cmstopped' + stamp, phone: '(678) 555-0191', date: shift(today, -2) });
+await api('/api/operator/past-delivery', { body: { order_id: stopped, delivered_on: shift(today, -2), payment_state: 'PAID', payment_method: 'CASH',
+  reason: 'customer-messaging fixture: a customer who said STOP' } });
+await api('/api/operator/repeat-revenue', { body: { phone: '(678) 555-0191', action: 'STOP', text: 'STOP' } });
 const q0 = await api('/api/operator/messages');
 ok('the world: the queue has reorders, follow-ups and a day waiting on its plan',
   (q0.data.items || []).some((i) => i.type === 'REORDER') && (q0.data.items || []).some((i) => i.type === 'FOLLOW_UP') &&
@@ -83,6 +88,9 @@ ok('  and reports its own server cost', q0.data.perf && typeof q0.data.perf.d1_r
 
 try {
   await chrome.setViewport(390, 844);
+  /* An iPhone, so the TEXT link is built the way iOS Messages reads it (sms:<number>&body=...). */
+  await chrome.send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) ' +
+    'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
   await chrome.goto(API + '/operator/');
   await js(`(function(){ try { localStorage.clear(); } catch(e){} return 1; })()`);
   await chrome.goto(API + '/operator/');
@@ -160,12 +168,61 @@ try {
   ok('every row has at most ONE primary action', shape.onePrimary, shape);
   ok('  and the words are behind MORE, so rows stay compact', shape.wordsHidden, shape);
   ok('  no row is taller than a quarter of a 390 screen (' + shape.tallest + 'px)', shape.tallest <= 230, shape);
-  ok('  overdue comes before due today, before upcoming', (function () {
-    const r = { OVERDUE: 0, TODAY: 1, UPCOMING: 2 }; const g = shape.groups;
+  /* owner 2026-10-06: what blocks today's deliveries first, then overdue, due today, upcoming. */
+  ok('  blocking today first, then overdue, due today, upcoming', (function () {
+    const r = { BLOCKING: -1, OVERDUE: 0, TODAY: 1, UPCOMING: 2 }; const g = shape.groups;
     return g.every((x, i) => i === 0 || r[g[i - 1]] <= r[x]); })(), shape.groups);
   ok('  tomorrow\'s unapproved delivery says WAITING ON APPROVED PLAN', shape.waiting, shape);
+  ok('  and it sits in the blocking group, above every overdue follow-up', shape.groups[0] === 'BLOCKING' &&
+    await js(`!!document.querySelector('[data-bucket="BLOCKING"] [data-msgq-status="WAITING_ON_PLAN"]')`), shape.groups);
   ok('  every follow-up we made is a row', shape.follow >= 4, shape);
   await chrome.screenshot('messages-390');
+
+  /* ONE TEXT BUTTON (owner burden fix 2026-10-06): a real sms: link, iOS format, the drafted words
+     prefilled; opening Messages records nothing; I SENT IT is asked afterwards; suppressed rows have none. */
+  console.log('\n== 3b. TEXT opens Messages with the number and the words ==');
+  {
+    /* The words on the page (signed by the person signed in: Lyle here) are what the link must carry. */
+    const links = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('.msgq-row'), function (r) {
+      var a = r.querySelector('.msgq-act a.msgq-sms'); var t = r.querySelector('.msgq-text');
+      return { key: r.getAttribute('data-msgq'), status: r.getAttribute('data-msgq-status'),
+        href: a ? a.getAttribute('href') : null, label: a ? a.textContent : null, words: t ? t.value : null }; }))`));
+    const draftOf = (k) => (links.find((l) => l.key === k) || {}).words;
+    const texty = links.filter((l) => l.href);
+    ok('every sendable row has a TEXT link (' + texty.length + ' of ' + links.length + ')',
+      texty.length >= 6 && links.every((l) => l.href || l.status === 'WAITING_ON_PLAN' || l.status === 'STALE' || !draftOf(l.key)), links);
+    ok('  in the iOS format: sms:<10 digits>&body=<encoded words>', texty.every((l) => /^sms:\d{10}&body=[^\s?&+]*$/.test(l.href)), texty.map((l) => l.href.slice(0, 40)));
+    ok('  the body decodes to exactly the drafted words', texty.every((l) => decodeURIComponent(l.href.split('&body=')[1]) === draftOf(l.key)),
+      texty.map((l) => [l.key, decodeURIComponent(l.href.split('&body=')[1]).slice(0, 30), String(draftOf(l.key)).slice(0, 30)]));
+    ok('  spaces are %20 and new lines %0A (what iOS Messages reads), never "+"', texty.some((l) => /%20/.test(l.href)) &&
+      texty.filter((l) => /^FOLLOW_UP/.test(l.key)).every((l) => /%0A/.test(l.href)));
+    ok('  a row waiting on its plan has no TEXT (no words yet)', links.filter((l) => l.status === 'WAITING_ON_PLAN').every((l) => !l.href));
+    ok('a suppressed customer (STOP) has no row and no TEXT link', !links.some((l) => l.key === 'FOLLOW_UP:' + stopped) &&
+      !(await js(`!!document.querySelector('a[href^="sms:6785550191"]')`)));
+    ok('  and is listed under Not sending, as words only', await js(`(function(){ var d = Array.prototype.find.call(document.querySelectorAll('#msgqList details'),
+      function (x) { return /Not sending/.test(x.textContent); }); return !!d && /Cmstopped/.test(d.textContent) && !d.querySelector('a[href^="sms:"]'); })()`));
+    /* Tapping TEXT: the browser follows the link (caught here, a test has no Messages app); nothing is recorded. */
+    await js(`(function(){ window.__smsOpened = null; window.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('a[href^="sms:"]'); if (a) { window.__smsOpened = a.getAttribute('href'); e.preventDefault(); } }); return 1; })()`);
+    const fkey = 'FOLLOW_UP:' + follow[0];
+    await js(`(function(){ var r = document.querySelector('[data-msgq="${fkey}"]'); r.scrollIntoView({ block: 'center' }); r.querySelector('a.msgq-sms').click(); return 1; })()`);
+    await wait(800);
+    ok('tapping TEXT opens Messages with that customer\'s number', /^sms:6785550181&body=/.test(await js(`window.__smsOpened || ''`)), await js(`window.__smsOpened`));
+    ok('  then asks "Did you send it?"', await waitFor(`/Did you send it/i.test((document.querySelector('.float-panel')||{}).innerText||'')`, 5000));
+    const ev = (await api('/api/operator/comms?order_id=' + follow[0])).data.events || [];
+    ok('  and opening Messages recorded nothing', !ev.some((e) => e.type === 'FOLLOW_UP_SENT'), ev.map((e) => e.type));
+    await js(`(function(){ var c = document.querySelector('.float-panel [data-no]'); if (c) c.click(); return 1; })()`);
+    await wait(400);
+    /* A message that promises (or acknowledges) goes on to the send sheet, which records it with its window. */
+    const ackKey = await js(`(function(){ var r = document.querySelector('[data-type="ACK"] a.msgq-sms, [data-type="DAY_BEFORE"] a.msgq-sms');
+      return r ? r.getAttribute('data-key') : ''; })()`);
+    if (ackKey) {
+      await js(`(function(){ var a = document.querySelector('a.msgq-sms[data-key="${ackKey}"]'); a.scrollIntoView({ block: 'center' }); a.click(); return 1; })()`);
+      ok('TEXT on an acknowledgment / day-before row opens the send sheet that records I SENT IT', await waitFor(`!!document.getElementById('msgSheet')`, 5000), ackKey);
+      await js(`(function(){ var c = document.getElementById('msgClose'); if (c) c.click(); return 1; })()`);
+      await wait(400);
+    } else ok('an acknowledgment or day-before row exists to check', false);
+  }
 
   /* MORE shows the greeting and the words. */
   const daveKey = 'FOLLOW_UP:' + follow[1];

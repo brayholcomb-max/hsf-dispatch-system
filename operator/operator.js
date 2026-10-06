@@ -1907,10 +1907,12 @@
       '<div class="rowcard-actions">' +
         (draft && !it.blocked_reason && it.status !== 'WAITING_ON_PLAN'
           ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-copy" data-key="' + esc(it.key) + '">COPY</button>' +
-            (it.type === 'FOLLOW_UP' || it.type === 'REORDER_FOLLOW_UP' || (it.type === 'REORDER' && it.reorder_state === 'APPROVED')
+            (it.type === 'FOLLOW_UP' || it.type === 'REORDER_FOLLOW_UP' || it.type === 'REORDER'
               ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-sent" data-key="' + esc(it.key) + '">I SENT IT</button>' : '')
           : '') +
         (it.type === 'FOLLOW_UP' ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-skip" data-key="' + esc(it.key) + '">SKIP</button>' : '') +
+        (it.type === 'REORDER' && it.reorder_state === 'ELIGIBLE'
+          ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-approve" data-key="' + esc(it.key) + '">APPROVE FOR LATER</button>' : '') +
         (it.type === 'REORDER'
           ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-rr" data-rr="SKIP" data-key="' + esc(it.key) + '">SKIP</button>' +
             '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-rr" data-rr="HOLD" data-key="' + esc(it.key) + '">HOLD</button>'
@@ -1926,7 +1928,10 @@
       '<div class="rowcard-top"><strong>' + esc(name) + '</strong><span class="pill pill--quiet">' + esc(MSGQ_TYPE[it.type] || it.type) + '</span></div>' +
       '<p class="rowcard-meta msgq-why">' + msgqStatusHtml(it) + ' ' + esc(msgqWhen(it)) + ' · ' + esc(it.why_due || '') + '</p>' +
       '<div class="rowcard-actions msgq-act">' +
-        (p ? '<button type="button" class="btn btn--primary btn--sm" data-act="' + esc(p.act) + '" data-key="' + esc(it.key) + '">' + esc(p.label) + '</button>' : '') +
+        (p && p.act === 'msgq-text' && smsHref(it.phone, it.draft)
+          ? '<a class="btn btn--primary btn--sm msgq-sms" data-act="msgq-text" data-key="' + esc(it.key) + '" href="' +
+              esc(smsHref(it.phone, it.draft)) + '">' + esc(p.label) + '</a>'
+          : (p && p.act !== 'msgq-text' ? '<button type="button" class="btn btn--primary btn--sm" data-act="' + esc(p.act) + '" data-key="' + esc(it.key) + '">' + esc(p.label) + '</button>' : '')) +
         '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-expand" data-key="' + esc(it.key) + '" aria-expanded="false">MORE</button>' +
       '</div>' +
       '<div class="msgq-more" hidden>' + more + '</div>' +
@@ -1965,10 +1970,13 @@
         ? (items.length + ' to handle' + (c.overdue ? ' · ' + c.overdue + ' overdue' : '') +
            '. HSF sends nothing: TEXT, send it from your phone, then I SENT IT.')
         : 'Nobody is owed a message right now.';
-      var by = function (b) { return items.filter(function (i) { return i.bucket === b; }); };
+      /* Blocking today's deliveries first, then the rest by when it was due (owner 2026-10-06). */
+      var blocking = items.filter(function (i) { return i.blocks_today; });
+      var by = function (b) { return items.filter(function (i) { return !i.blocks_today && i.bucket === b; }); };
       var up = by('UPCOMING');
       var awaiting = d.awaiting_reply || [], sup = d.suppressed || [], held = d.reorders_on_hold || [];
       el('msgqList').innerHTML =
+        msgqGroupHtml('Blocking today\u2019s deliveries', blocking, 'BLOCKING') +
         msgqGroupHtml('Overdue', by('OVERDUE'), 'OVERDUE') +
         msgqGroupHtml('Due today', by('TODAY'), 'TODAY') +
         (up.length ? '<section class="card msgq-group" data-bucket="UPCOMING"><details class="det"><summary>Upcoming · ' + up.length +
@@ -1984,7 +1992,7 @@
           (sup.length ? '<details class="det"><summary>Not sending · ' + sup.length + '</summary>' +
             sup.map(function (s) { return '<p class="rowcard-meta">' + esc(s.customer_name || s.customer || 'Customer') + ' · ' +
               esc(MSGQ_TYPE[s.type] || s.type) + ' · ' + esc(s.why || '') + '</p>'; }).join('') + '</details>' : '') +
-          '<details class="det" id="msgqHistory"><summary>Sent today and skipped</summary><div id="msgqHistoryBody">' +
+          '<details class="det" id="msgqHistory"><summary>Sent and skipped, last 7 days</summary><div id="msgqHistoryBody">' +
             '<p class="empty">Loading…</p></div></details>' +
         '</section>';
       var hd = el('msgqHistory');
@@ -2011,7 +2019,7 @@
         return '<p class="rowcard-meta">' + esc(r.customer || 'Customer') + ' · ' + esc(String(r.type || '').replace(/_/g, ' ').toLowerCase()) +
           ' · ' + verb + ' by ' + esc(msgqWho(r.by)) + ' ' + esc(niceStamp(r.at)) + (r.why ? ' · ' + esc(r.why) : '') + '</p>';
       };
-      box.innerHTML = ((h.sent_today || []).map(function (r) { return line(r, 'sent'); }).join('') +
+      box.innerHTML = ((h.sent || h.sent_today || []).map(function (r) { return line(r, 'sent'); }).join('') +
         (h.skipped || []).map(function (r) { return line(r, 'skipped'); }).join('')) || '<p class="empty">Nothing sent or skipped yet.</p>';
     }).catch(function (err) { var box = el('msgqHistoryBody'); if (box) box.innerHTML = '<p class="err">' + esc(err.message) + '</p>'; });
   }
@@ -2038,6 +2046,17 @@
     msgqObserver.observe(host);
   }
   window.addEventListener('resize', function () { if (document.querySelector('.msgq-text')) fitMsgqTexts(); });
+  /* THE TEXT LINK (owner burden fix 2026-10-06). iOS Messages takes sms:<number>&body=<words>; Android
+     takes ?body=. The words are encodeURIComponent: spaces %20 (never "+"), new lines %0A, "&" %26, so
+     nothing in a customer's text can end the body early. Exported for the browser suite. */
+  function smsHref(phone, text, ios) {
+    var digits = String(phone || '').replace(/[^0-9]/g, '');
+    if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
+    if (digits.length !== 10) return null;
+    var isIos = ios === undefined ? /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent) : !!ios;
+    return 'sms:' + digits + (isIos ? '&' : '?') + 'body=' + encodeURIComponent(String(text || ''));
+  }
+  window.__hsfSmsHref = smsHref;
   function msgqItem(key) {
     return ((state.msgq && state.msgq.items) || []).filter(function (i) { return i.key === key; })[0] || null;
   }
@@ -2059,11 +2078,15 @@
   /* I SENT IT, recorded by the endpoint that owns that kind of message. Already sent by the other
      owner reads as such, with who and when, and the row leaves both lists. */
   function msgqRecordSent(it, text) {
+    /* Sending a reorder ask the owner had not approved yet IS the approval: approve, then record. */
+    var approveFirst = it.type === 'REORDER' && it.reorder_state === 'ELIGIBLE'
+      ? api('/operator/repeat-revenue', { method: 'POST', body: { id: it.reorder_id, action: 'APPROVE' } })
+      : Promise.resolve();
     var call = it.type === 'FOLLOW_UP'
       ? api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, type: 'FOLLOW_UP_SENT',
           body_text: text, confirm_sent: true, channel: 'SMS' } })
-      : api('/operator/repeat-revenue', { method: 'POST', body: { id: it.reorder_id,
-          action: it.type === 'REORDER_FOLLOW_UP' ? 'FOLLOW_UP_SENT' : 'SENT', text: text } });
+      : approveFirst.then(function () { return api('/operator/repeat-revenue', { method: 'POST', body: { id: it.reorder_id,
+          action: it.type === 'REORDER_FOLLOW_UP' ? 'FOLLOW_UP_SENT' : 'SENT', text: text } }); });
     return call.then(function (r) {
       toast(r && r.already ? 'Already recorded as sent' + (r.by ? ' by ' + msgqWho(r.by) : '') : 'Recorded as sent');
       return loadMessages();
@@ -2112,20 +2135,29 @@
       return true;
     }
     if (act === 'msgq-text') {
+      /* The link itself opens Messages (the browser's own navigation, so iOS treats it as the tap it is).
+         Here only the words are brought up to date with any edit in the box, and the question that
+         records the send is put up for when he comes back. Nothing is recorded by opening Messages. */
       var text = msgqTextOf(it);
-      if (!text) { toast(lastNameNeededWords()); return true; }
-      if (it.phone) {
-        var sep = /iPhone|iPad|Macintosh/.test(navigator.userAgent) ? '&' : '?';
-        window.location.href = 'sms:' + String(it.phone).replace(/[^0-9+]/g, '') + sep + 'body=' + encodeURIComponent(text);
-      } else copyText(text, 'No number on file, copied instead');
-      msgqConfirmSent(it, text);
+      var href = smsHref(it.phone, text);
+      if (t.tagName === 'A' && href) t.setAttribute('href', href);
+      else if (href) window.location.href = href;
+      else { copyText(text, 'No number on file, copied instead'); }
+      setTimeout(function () {
+        if (it.type === 'ACK' || it.type === 'DAY_BEFORE' || it.type === 'DAY_BEFORE_UPDATE') {
+          /* A promise is recorded with its window: the send sheet asks I SENT IT and reads it. */
+          var src = Object.assign({}, it.source || {});
+          src.suggested_text = text;
+          state.msgQueue = []; state.msgQueueTotal = 0;
+          openMessageSheet(src);
+        } else msgqConfirmSent(it, text);
+      }, 300);
       return true;
     }
     if (act === 'msgq-copy') {
       var ct = msgqTextOf(it);
       copyText(ct);
       if (it.type === 'ACK' || it.type === 'DAY_BEFORE' || it.type === 'DAY_BEFORE_UPDATE') return true;
-      if (it.type === 'REORDER' && it.reorder_state !== 'APPROVED') return true;
       msgqConfirmSent(it, ct);
       return true;
     }

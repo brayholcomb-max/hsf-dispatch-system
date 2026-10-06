@@ -59,26 +59,27 @@ console.log('\n== the words: Mr. + last name, the sender who is signed in, no di
     ok(l + ': no em dash, no discount, no offer', !/—/.test(t) && !/discount|%|\boff\b|deal|coupon|free/i.test(t), t);
   }
   /* OWNER RULE 2026-10-05 (customer-name.mjs; supersedes 10/3's "Miss Nancy"): with no surname
-     known, "Hey Mr. <First>," or "Hey Ms. <First>," with the stored title; no title stored: the
+     known, "Mr. <First>" or "Ms. <First>" with the stored title; no title stored: the
+     (owner rule 2026-10-06: every owner draft opens "Hi " + the greeting; "Hey" is gone)
      existing default, the first name alone. A confirmed surname still wins; nothing is invented. */
-  ok('a first name alone, no title stored: "Hey Wren," (no guessed title)',
-    /^Hey Wren, this is Bray with High School Firewood\. /.test(draftFor({ customer_name: 'Wren' }, 'BRAY').text || ''), draftFor({ customer_name: 'Wren' }, 'BRAY'));
-  ok('  a stored Ms.: "Hey Ms. Wren,"', /^Hey Ms\. Wren, this is Bray with High School Firewood\. /.test(draftFor({ customer_name: 'Wren', title: 'Ms.' }, 'BRAY').text || ''),
+  ok('a first name alone, no title stored: "Hi Wren," (no guessed title)',
+    /^Hi Wren, this is Bray with High School Firewood\. /.test(draftFor({ customer_name: 'Wren' }, 'BRAY').text || ''), draftFor({ customer_name: 'Wren' }, 'BRAY'));
+  ok('  a stored Ms.: "Hi Ms. Wren,"', /^Hi Ms\. Wren, this is Bray with High School Firewood\. /.test(draftFor({ customer_name: 'Wren', title: 'Ms.' }, 'BRAY').text || ''),
     draftFor({ customer_name: 'Wren', title: 'Ms.' }, 'BRAY'));
-  ok('  a stored Mr.: "Hey Mr. Wren," and the follow-up greets the same way',
-    /^Hey Mr\. Wren, /.test(draftFor({ customer_name: 'Wren', title: 'Mr.' }, 'BRAY').text || '') &&
-    /^Hey Mr\. Wren, /.test(followUpDraftFor({ customer_name: 'Wren', title: 'Mr.' }, 'BRAY').text || ''));
+  ok('  a stored Mr.: "Hi Mr. Wren," and the follow-up greets the same way',
+    /^Hi Mr\. Wren, /.test(draftFor({ customer_name: 'Wren', title: 'Mr.' }, 'BRAY').text || '') &&
+    /^Hi Mr\. Wren, /.test(followUpDraftFor({ customer_name: 'Wren', title: 'Mr.' }, 'BRAY').text || ''));
   ok('  no em dash in a first-name draft', !/\u2014/.test(draftFor({ customer_name: 'Wren', title: 'Ms.' }, 'BRAY').text));
   /* REORDER TEXTS ONLY (owner, 2026-10-05 night): the shared salutation keeps live main's 10/3
-     behavior for every other template; only the reorder draft says "Hey Ms. Wren,". */
+     behavior for every other template. Superseded 2026-10-06: one helper and one "Hi" opener everywhere. */
   /* owner rule 2026-10-06: ONE helper for every draft; a known title with a first name is "Ms. Wren"
      everywhere now (the 10/3 "Miss Wren" is gone). */
   eq('  the shared salutation is the same: "Ms. Wren"', salutationFor({ customer_name: 'Wren', title: 'Ms.' }).salutation, 'Ms. Wren');
-  eq('  a stored Mrs. or Miss on a first name: "Hey Ms."', [reorderGreeting({ customer_name: 'Wren', title: 'Mrs.' }).greeting,
-    reorderGreeting({ customer_name: 'Wren', title: 'Miss' }).greeting], ['Hey Ms. Wren', 'Hey Ms. Wren']);
+  eq('  a stored Mrs. or Miss on a first name: "Hi Ms."', [reorderGreeting({ customer_name: 'Wren', title: 'Mrs.' }).greeting,
+    reorderGreeting({ customer_name: 'Wren', title: 'Miss' }).greeting], ['Hi Ms. Wren', 'Hi Ms. Wren']);
   /* owner rule 2026-10-06: titles are Mr./Ms.; a typed legacy Mrs. reads Ms. */
   eq('  a title typed into a one-word name is a stored title ("Mrs. Wren" is a surname: Hi)', reorderGreeting({ customer_name: 'Mrs. Wren' }).greeting, 'Hi Ms. Wren');
-  eq('  a Dr. on a first name is not a Mr./Ms.: the first name alone', reorderGreeting({ customer_name: 'Wren', title: 'Dr.' }).greeting, 'Hey Wren');
+  eq('  a Dr. on a first name is not a Mr./Ms.: the first name alone', reorderGreeting({ customer_name: 'Wren', title: 'Dr.' }).greeting, 'Hi Wren');
   eq('  a surname with a stored Ms.: "Hi Ms. Pureton"', reorderGreeting({ customer_name: 'Wren Pureton', title: 'Ms.' }).greeting, 'Hi Ms. Pureton');
   eq('  an empty name: no greeting, no draft', [reorderGreeting({ customer_name: '' }), draftFor({ customer_name: '' }, 'BRAY').blocker], [null, 'NAME_REQUIRED']);
   eq('no name at all: LAST NAME NEEDED, no words', draftFor({ customer_name: '' }, 'BRAY').ok, false);
@@ -307,7 +308,7 @@ ok('a CONFIRMED linked customer is eligible, around this time last season', !!l 
 eq('  one row, HISTORY_LINKED, dated by the link (ledger date of the paid order)',
   [rowOf(20), sql(`SELECT last_paid_date || '|' || anniversary_date || '|' || last_amount_cents FROM reorder_opportunities WHERE phone_key = '${pk(20)}'`)],
   ['ELIGIBLE||HISTORY_LINKED', '2032-10-22|2033-10-18|29500']);
-ok('  greeted by the first name (no title is known for a linked identity), signed by whoever is signed in', l && l.customer === 'Lee' && /^Hey Lee, this is .*High School Firewood\. You ordered firewood/.test(l.draft), l && l.draft);
+ok('  greeted by the first name (no title is known for a linked identity), signed by whoever is signed in', l && l.customer === 'Lee' && /^Hi Lee, this is .*High School Firewood\. You ordered firewood/.test(l.draft), l && l.draft);
 ok('  and the reason says the order form and the paid ledger agree', l && /order form and your paid ledger agree \(you confirmed the match\)/.test(l.reason), l && l.reason);
 const solo = (q1.opportunities || []).find((o) => o.customer_name === 'ZZ' + stamp + ' Solo');
 ok('a linked customer flagged with no surname and no usable first name: CUSTOMER NAME REQUIRED, no words, even with two words in the name', !!solo && solo.draft === null && solo.customer === null, solo);
@@ -410,7 +411,7 @@ ok('5 days later: no follow-up offered', !((await queue('2033-10-25')).follow_up
 eq('  and none can be recorded', [(await act(lf.id, 'FOLLOW_UP_SENT', {}, '2033-10-25')).status, sentCount()], [400, s1]);
 const q10 = await queue('2033-10-31');
 const fu = (q10.follow_ups || []).find((o) => o.id === lf.id);
-ok('11 days later, no reply, no order: the follow-up is drafted', !!fu && /^Hey Lee, this is .*High School Firewood\. Just following up/.test(fu.draft), fu);
+ok('11 days later, no reply, no order: the follow-up is drafted', !!fu && /^Hi Lee, this is .*High School Firewood\. Just following up/.test(fu.draft), fu);
 ok('  it is not a new opportunity and not back in the approval queue', !find(q10, LN('follow')) && rowsFor(36) === 1);
 const fs1 = await act(lf.id, 'FOLLOW_UP_SENT', {}, '2033-10-31');
 eq('I SENT THE FOLLOW-UP records it', [fs1.data.follow_up_sent, msgs()], [true, 2]);

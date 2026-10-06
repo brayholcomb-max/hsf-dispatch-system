@@ -46,9 +46,9 @@ export const STATUS = Object.freeze({
 export const BUCKETS = Object.freeze({ OVERDUE: 'OVERDUE', TODAY: 'TODAY', UPCOMING: 'UPCOMING' });
 const BUCKET_RANK = { OVERDUE: 0, TODAY: 1, UPCOMING: 2 };
 
-/* Promotional messages: a "not interested" (MARKETING_TEXT opt-out) suppresses these and nothing
-   else. A literal STOP or a wrong number (ALL_TEXT) suppresses every message. */
-export const PROMOTIONAL = new Set(['REORDER', 'REORDER_FOLLOW_UP']);
+/* Consent as recorded lives in contact-consent.mjs (the follow-up queue reads it too). */
+export { PROMOTIONAL, consentByPhone, suppressionFor } from './contact-consent.mjs';
+import { consentByPhone, suppressionFor, PROMOTIONAL } from './contact-consent.mjs';
 
 export const TYPE_WORDS = {
   ACK: 'Order received', DAY_BEFORE: 'Day-before text', DAY_BEFORE_UPDATE: 'Plan changed',
@@ -67,33 +67,6 @@ export function draftVersion(parts) {
 
 const dayNum = (d) => Math.floor(Date.parse(String(d).slice(0, 10) + 'T12:00:00Z') / 86400000);
 const daysBetween = (a, b) => dayNum(b) - dayNum(a);
-
-/* CONSENT AS RECORDED, never inferred: the latest event per phone and scope wins. */
-export function consentByPhone(rows) {
-  const out = new Map();
-  for (const r of (rows || []).slice().sort((a, b) => String(a.occurred_at).localeCompare(String(b.occurred_at)))) {
-    const k = r.phone_key;
-    const cur = out.get(k) || { all: null, marketing: null };
-    const action = String(r.action || '').toUpperCase();
-    const scope = String(r.scope || '').toUpperCase();
-    if (action === 'WRONG_NUMBER') { cur.all = 'WRONG_NUMBER'; cur.marketing = 'WRONG_NUMBER'; }
-    else if (action === 'OPT_OUT') {
-      if (scope === 'ALL_TEXT') { cur.all = 'STOP'; cur.marketing = 'STOP'; } else cur.marketing = 'NOT_INTERESTED';
-    } else if (action === 'OPT_IN_WRITTEN') {
-      if (scope === 'ALL_TEXT') { cur.all = null; cur.marketing = null; } else cur.marketing = null;
-    }
-    out.set(k, cur);
-  }
-  return out;
-}
-export function suppressionFor(consent, phone, type) {
-  const k = normalizePhone(phone || '');
-  const c = k && k.length === 10 ? consent.get(k) : null;
-  if (!c) return null;
-  if (c.all) return c.all === 'WRONG_NUMBER' ? 'WRONG NUMBER' : 'THEY SAID STOP';
-  if (PROMOTIONAL.has(type) && c.marketing) return c.marketing === 'NOT_INTERESTED' ? 'NOT INTERESTED' : 'THEY SAID STOP';
-  return null;
-}
 
 /* The latest edit row per message key. */
 export async function latestEdits(db, keys) {
@@ -205,7 +178,7 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
   }
 
   /* ---- follow-ups (the P5B queue, now coalesced) ---- */
-  for (const f of follow.items || []) {
+  for (const f of (follow.items || []).concat(follow.suppressed || [])) {
     const g = salutationForOrder({ customer_name: f.customer_name, title: f.title });
     const dueDate = f.delivered_date ? addDays(f.delivered_date, 1) : today;
     const late = daysBetween(dueDate, today);
@@ -303,12 +276,25 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
   }
 
   const live = items.filter((i) => i.status !== STATUS.SUPPRESSED);
-  const actionable = (i) => (i.primary && i.primary.act !== 'msgq-wait') ? 0 : 1;
-  /* A customer told something no longer true, or one HSF had to fix something for, comes first of
-     all; then overdue, due today, upcoming; inside a bucket the actionable before the waiting, the
-     latest-running first. */
-  live.sort((a, b) => (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0) ||
+  /* ORDER (owner 2026-10-06). FIRST, what blocks today's operation: a message about a delivery today
+     or tomorrow that still has to happen (a changed promise, tomorrow's day-before text, a day still
+     waiting on its plan, an unacknowledged order delivering by tomorrow). THEN overdue, due today,
+     upcoming. Inside a bucket: a customer HSF had to fix something for, then what can be acted on,
+     then the longest-waiting. So a ten-day-old routine follow-up never outranks a message that is
+     blocking today. */
+  const tomorrowDate = dayBeforeDeliveryDate(today);
+  for (const it of live) {
+    const soon = !!it.delivery_date && it.delivery_date >= today && it.delivery_date <= tomorrowDate;
+    it.blocks_today = it.stale_kind === 'PLAN_CHANGED' ||
+      (soon && (it.type === 'DAY_BEFORE' || it.type === 'ACK'));
+    it.priority = it.blocks_today ? 'BLOCKING_TODAY' : it.bucket;
+  }
+  const blockRank = (i) => (i.stale_kind === 'PLAN_CHANGED' ? 0 : (i.status === STATUS.WAITING_ON_PLAN ? 2 : 1));
+  const actionable = (i) => (i.primary && i.primary.act !== 'msgq-day' ? 0 : 1);
+  live.sort((a, b) => (b.blocks_today ? 1 : 0) - (a.blocks_today ? 1 : 0) ||
+    (a.blocks_today && b.blocks_today ? blockRank(a) - blockRank(b) : 0) ||
     (BUCKET_RANK[a.bucket] - BUCKET_RANK[b.bucket]) ||
+    (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0) ||
     actionable(a) - actionable(b) ||
     (b.age_days || 0) - (a.age_days || 0) ||
     String(a.due_date || '').localeCompare(String(b.due_date || '')));
@@ -318,6 +304,7 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
     today,
     items: live,
     counts: {
+      blocking_today: live.filter((i) => i.blocks_today).length,
       overdue: count(BUCKETS.OVERDUE), today: count(BUCKETS.TODAY), upcoming: count(BUCKETS.UPCOMING),
       ready: live.filter((i) => i.status === STATUS.READY && !i.blocked_reason).length,
       waiting_on_plan: live.filter((i) => i.status === STATUS.WAITING_ON_PLAN).length,
@@ -357,9 +344,11 @@ export function primaryFor(it) {
     return it.blocked_reason === 'CALL THEM' ? { act: 'msgq-call', label: 'CALL THEM' } : { act: 'msgq-day', label: 'OPEN THE DAY' };
   }
   if (it.blocked_reason) return null;
-  if (it.type === 'REORDER' && it.reorder_state === 'ELIGIBLE') return { act: 'msgq-approve', label: 'APPROVE' };
-  if (it.stale_kind === 'PLAN_CHANGED') return { act: 'msgq-open', label: 'REVIEW UPDATE' };
-  if (it.type === 'ACK' || it.type === 'DAY_BEFORE') return { act: 'msgq-open', label: 'SEND' };
+  /* ONE TEXT BUTTON (owner burden fix 2026-10-06): every row with words and a number opens Messages
+     with both filled in. Opening Messages is never "sent": the row asks I SENT IT afterwards (for a
+     day-before text, the sheet that records the window). Sending a reorder ask is the owner's approval. */
+  if (!it.draft || !it.phone) return it.draft ? { act: 'msgq-fix-name', label: 'ADD THE PHONE' } : null;
+  if (it.stale_kind === 'PLAN_CHANGED') return { act: 'msgq-text', label: 'TEXT THE UPDATE' };
   return { act: 'msgq-text', label: 'TEXT' };
 }
 
@@ -375,7 +364,7 @@ export async function messageHistory(db, { today: asOf = null } = {}) {
         WHERE c.status = 'SENT' AND c.occurred_at >= ? AND c.occurred_at < ?
           AND c.type IN ('ACK_SENT','DAY_BEFORE_SENT','DAY_BEFORE_UPDATE_SENT','FOLLOW_UP_SENT',
                          'REORDER_ASK_SENT','REORDER_FOLLOW_UP_SENT','CUSTOMER_UPDATE_SENT')
-        ORDER BY c.occurred_at DESC LIMIT 100`).bind(w.startIso, w.endIso).all().then((r) => r.results || []),
+        ORDER BY c.occurred_at DESC LIMIT 100`).bind(addDays(today, -6) + 'T00:00:00.000Z', w.endIso).all().then((r) => r.results || []),
     db.prepare(
       `SELECT c.id, c.type, c.occurred_at, c.actor_id, c.order_id, c.body_text, o.customer_name, o.title
          FROM communication_events c LEFT JOIN orders o ON o.id = c.order_id
@@ -383,10 +372,13 @@ export async function messageHistory(db, { today: asOf = null } = {}) {
         ORDER BY c.occurred_at DESC LIMIT 50`).bind(since).all().then((r) => r.results || [], () => [])
   ]);
   const who = (r) => { const g = salutationForOrder(r); return g.ok ? g.salutation : (r.customer_name || null); };
+  const sentRows = sent.map((r) => ({ type: r.type, at: r.occurred_at, by: r.actor_id || null, order_id: r.order_id,
+    customer: who(r), status: STATUS.SENT }));
+  /* The last seven days of sends (a Friday text still shows on Saturday), today's among them. */
   return {
     today,
-    sent_today: sent.map((r) => ({ type: r.type, at: r.occurred_at, by: r.actor_id || null, order_id: r.order_id,
-      customer: who(r), status: STATUS.SENT })),
+    sent: sentRows,
+    sent_today: sentRows.filter((r) => r.at >= w.startIso),
     skipped: skipped.map((r) => ({ type: r.type, at: r.occurred_at, by: r.actor_id || null, order_id: r.order_id,
       customer: who(r), why: r.body_text || null, status: STATUS.SKIPPED }))
   };

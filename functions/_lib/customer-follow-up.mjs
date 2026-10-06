@@ -27,6 +27,7 @@
 import { deliveredBy, deliveredByWords, BASIS } from './delivered-by.mjs';
 import { senderPhrase, customerFacingSenderName } from './sender-identity.mjs';
 import { salutationOrNull } from './customer-name.mjs';
+import { readConsent, suppressionFor } from './contact-consent.mjs';
 
 /* Sent by a person, confirmed by a person. */
 export const FOLLOW_UP_SENT = 'FOLLOW_UP_SENT';
@@ -275,10 +276,17 @@ export async function followUpsDue(db, { today, limit = 50, senderName = null, a
 export const BANDS = { ISSUE: 'OPEN_ISSUE', NEW: 'NEW', BACKLOG: 'BACKLOG' };
 
 export async function followUpQueue(db, { today, limit = 100, senderName = null, actor = null } = {}) {
-  const [due, awaiting] = await Promise.all([
+  const [allDue, awaiting, consent] = await Promise.all([
     followUpsDue(db, { today, limit, senderName, actor }),
-    followUpsAwaitingReply(db, { today })
+    followUpsAwaitingReply(db, { today }),
+    readConsent(db)
   ]);
+  /* A CUSTOMER WHO SAID STOP IS NOT OWED A CHECK-IN (customer-messaging-1). A recorded STOP or wrong
+     number takes them out of the count and the list (TODAY's card and the queue it opens agree); they
+     are handed back as `suppressed` so the customer-message queue can show them under "Not sending". */
+  const suppressedOf = (f) => suppressionFor(consent, f.phone, 'FOLLOW_UP');
+  const due = allDue.filter((f) => !suppressedOf(f));
+  const suppressed = allDue.filter((f) => suppressedOf(f)).map((f) => ({ ...f, suppressed_reason: suppressedOf(f) }));
 
   /* Which of these customers is HSF still in the middle of fixing something for? A follow-up is
      suppressed entirely while a service recovery is OPEN (that is `followUpFor`'s job), so what
@@ -310,6 +318,7 @@ export async function followUpQueue(db, { today, limit = 100, senderName = null,
   return {
     count: items.length,
     items,
+    suppressed,
     /* Sent, and waiting on an answer. Not part of `count`: these are not owed a message, they
        are owed a moment of Lyle's attention if the customer replied. */
     awaiting_reply: awaiting,

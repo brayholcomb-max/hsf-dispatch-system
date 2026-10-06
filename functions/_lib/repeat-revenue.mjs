@@ -358,15 +358,13 @@ export function salutationFor(o) {
   return greetingFromParts(parts);
 }
 
-/* THE REORDER OPENER. "Hi Mr. Smith" with a recorded title and a surname; "Hey Nancy" with no known
-   title (the 2026-10-05 reorder wording, minus any title on a first name); nothing usable is
-   CUSTOMER NAME REQUIRED (null, no draft). */
+/* THE REORDER OPENER: "Hi " + the canonical greeting (owner 2026-10-06), the same opener as every
+   other owner-generated draft: "Hi Mr. Smith", "Hi Nancy". Nothing usable is CUSTOMER NAME REQUIRED
+   (null, no draft). */
 export function reorderGreeting(o) {
   const sal = salutationFor(o);
   if (!sal.ok || !sal.salutation) return null;
-  return sal.kind === 'TITLE_SURNAME'
-    ? { greeting: 'Hi ' + sal.salutation, who: sal.salutation }
-    : { greeting: 'Hey ' + sal.salutation, who: sal.salutation };
+  return { greeting: 'Hi ' + sal.salutation, who: sal.salutation };
 }
 
 /* The words, rendered when read (the sender is whoever is signed in). Never guesses a name. */

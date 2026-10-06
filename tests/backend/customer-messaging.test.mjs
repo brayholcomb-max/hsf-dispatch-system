@@ -215,7 +215,8 @@ for (const [name, title, open] of CASES) {
     ok('  and has no em dash', typeof text === 'string' && !N.EM_DASH.test(text));
   }
   const rr = draftFor({ customer_name: name, title, name_from: 'APP', trigger_model: 'ANNIVERSARY' }, 'BRAY');
-  const rrOpen = /^Hi Mr\. Smith/.test(open) || /O'Brannigan/.test(open) ? open : open.replace(/^Hi /, 'Hey ');
+  /* owner 2026-10-06: the reorder ask opens "Hi " + the greeting like every other owner draft. */
+  const rrOpen = open;
   ok('reorder ask for ' + JSON.stringify([name, title]) + ' opens "' + rrOpen + '"', rr.ok && rr.text.indexOf(rrOpen) === 0, rr.text);
 }
 {
@@ -309,14 +310,17 @@ console.log('\n== 5. day-before: waiting on an approved plan, then a draft, then
   ok('an approved route: READY with a draft from the approved arrival', ra && ra.status === 'READY' && /Hi Ms\. Approved,/.test(ra.draft) &&
      /Lowell is scheduled/.test(ra.draft) && /between 9:30 AM and 10:55 AM/.test(ra.draft), ra && ra.draft);
   eq('  drafted from route version 3', ra.plan_version, 3);
-  eq('  primary action SEND (the window-recording sheet)', ra.primary.label, 'SEND');
+  /* owner 2026-10-06: one TEXT button; the window is recorded by the send sheet that follows it. */
+  eq('  primary action TEXT (then the window-recording sheet)', ra.primary, { act: 'msgq-text', label: 'TEXT' });
   ok('a route still in DRAFT: WAITING ON APPROVED PLAN, no window invented', rw && rw.status === 'WAITING_ON_PLAN' && rw.draft === null &&
      /tomorrow/.test(rw.why_due) && /route is draft/.test(rw.why_due), rw);
   eq('  its action opens the day', rw.primary, { act: 'msgq-day', label: 'OPEN THE DAY' });
   ok('a delivery later this week is UPCOMING and waiting on its plan', rl && rl.bucket === 'UPCOMING' && rl.status === 'WAITING_ON_PLAN', rl);
-  const order_ = q.items.map((i) => i.bucket);
-  ok('ordering: overdue, then today, then upcoming', order_.join(',') === order_.slice().sort((x, y) =>
-    ({ OVERDUE: 0, TODAY: 1, UPCOMING: 2 }[x] - { OVERDUE: 0, TODAY: 1, UPCOMING: 2 }[y])).join(','), order_);
+  /* owner 2026-10-06: what blocks today's operation first, then overdue, today, upcoming. */
+  const order_ = q.items.map((i) => (i.blocks_today ? 'BLOCKING' : i.bucket));
+  const R = { BLOCKING: -1, OVERDUE: 0, TODAY: 1, UPCOMING: 2 };
+  ok('ordering: blocking today, then overdue, then today, then upcoming', order_.join(',') === order_.slice().sort((x, y) => R[x] - R[y]).join(','), order_);
+  ok('  tomorrow\'s day-before text blocks today; next week\'s does not', ra.blocks_today === true && rl.blocks_today === false, [ra.blocks_today, rl.blocks_today]);
   /* The send is recorded (10/03 had 0 of 9 recorded). */
   const s = await call(messagesDueApi, 'Post', db, { path: '/messages-due', who: 'OPERATOR',
     body: { order_id: a, type: 'DAY_BEFORE_SENT', route_stop_id: 'stp_a', body_text: ra.draft } });
@@ -327,7 +331,7 @@ console.log('\n== 5. day-before: waiting on an approved plan, then a draft, then
   raw.prepare(`UPDATE routes SET driver_id = 'drv_c', version = 4 WHERE id = 'rte_ok'`).run();
   const st = (await queue(db, 'BRAY')).data.items.find((i) => i.key === 'DAY_BEFORE_UPDATE:stp_a');
   ok('a material change after they were told: STALE, REVIEW UPDATE, never sent silently', st && st.status === 'STALE' &&
-     st.stale_kind === 'PLAN_CHANGED' && st.primary.label === 'REVIEW UPDATE' && /Mason/.test(st.draft || ''), st);
+     st.stale_kind === 'PLAN_CHANGED' && st.primary.label === 'TEXT THE UPDATE' && /Mason/.test(st.draft || ''), st);
   eq('  it says what changed', /Lowell|Mason|driver/i.test(st.stale_reason), true);
   eq('  and nothing was recorded on its own', raw.prepare(`SELECT COUNT(*) n FROM communication_events WHERE type = 'DAY_BEFORE_UPDATE_SENT'`).get().n, 0);
   /* A ten-minute slide inside the window they hold is not a change. */
@@ -345,8 +349,9 @@ console.log('\n== 6. reorders live in the shared queue ==');
   const a = q.items.find((i) => i.key === 'REORDER:' + r1), b = q.items.find((i) => i.key === 'REORDER:' + r2);
   ok('a reorder is a row in the queue', a && a.type === 'REORDER' && a.status === 'READY', a);
   eq('  greeted by the helper', [a.customer, b.customer], ['Mr. Reorder', 'Nancy']);
-  ok('  the words use it: "Hi Mr. Reorder" and "Hey Nancy" (capitalized at render)', /^Hi Mr\. Reorder,/.test(a.draft) && /^Hey Nancy,/.test(b.draft), [a.draft, b.draft]);
-  eq('  owner approval first: APPROVE is the one action', a.primary.label, 'APPROVE');
+  ok('  the words use it: "Hi Mr. Reorder" and "Hi Nancy" (capitalized at render)', /^Hi Mr\. Reorder,/.test(a.draft) && /^Hi Nancy,/.test(b.draft), [a.draft, b.draft]);
+  /* owner 2026-10-06: TEXT is the one action; sending it is the approval (APPROVE FOR LATER sits behind MORE). */
+  eq('  TEXT is the one action', a.primary.label, 'TEXT');
   eq('  past its due date it is OVERDUE', a.bucket, 'OVERDUE');
   const only = (await queue(db, 'OPERATOR', '?type=REORDER')).data;
   const { deepLinkFor } = await import('../../functions/_lib/notify-rules.mjs');
@@ -407,6 +412,121 @@ console.log('\n== 8. suppression: only what was recorded ==');
      q.suppressed.some((s) => s.key === 'REORDER:' + r && s.why === 'NOT INTERESTED'), q.suppressed);
   ok('  but not their follow-up about a real delivery', q.items.some((i) => i.key === 'FOLLOW_UP:' + fine && i.status === 'READY'));
   eq('the count says how many are held back', q.counts.suppressed, 2);
+  const { followUpQueue } = await import('../../functions/_lib/customer-follow-up.mjs');
+  const fq = await followUpQueue(db, { today: TODAY });
+  ok('TODAY\'s follow-up card counts the same people the queue shows (STOP excluded)',
+    !fq.items.some((f) => f.order_id === stopped) && fq.suppressed.some((f) => f.order_id === stopped && f.suppressed_reason === 'THEY SAID STOP'),
+    { count: fq.count, suppressed: fq.suppressed.map((f) => f.order_id) });
+}
+
+console.log('\n== 8b. a ten-day-old routine follow-up never outranks what blocks today (owner 2026-10-06) ==');
+{
+  const { raw, db } = world();
+  const old = delivered(raw, { name: 'Olga Oldfollow', daysAgo: 10 });
+  const issue = delivered(raw, { name: 'Ivan Issue', daysAgo: 3 });
+  ins(raw, 'service_recovery', { id: 'sr_x', original_order_id: issue, reason: 'short', status: 'FULFILLED',
+    pricing_treatment: 'UNRESOLVED', data_mode: 'PRODUCTION', entered_by: 'test', created_at: NOW, updated_at: NOW });
+  const tmr = order(raw, { name: 'Tina Tomorrow', title: 'Ms.', date: TOMORROW });
+  route(raw, { id: 'rte_t', date: TOMORROW, driver: 'drv_b' });
+  stop(raw, { id: 'stp_t', route: 'rte_t', order: tmr, arrival: 600 });
+  const wait = order(raw, { name: 'Walt Waitplan', date: TOMORROW });
+  const q = (await queue(db)).data;
+  const pos = (f) => q.items.findIndex(f);
+  const iDay = pos((i) => i.key === 'DAY_BEFORE:stp_t'), iWait = pos((i) => i.order_id === wait && i.type === 'DAY_BEFORE');
+  const iOld = pos((i) => i.key === 'FOLLOW_UP:' + old), iIssue = pos((i) => i.key === 'FOLLOW_UP:' + issue);
+  ok('tomorrow\'s day-before text comes before a 10-day-old follow-up', iDay >= 0 && iOld >= 0 && iDay < iOld, [iDay, iOld]);
+  ok('  and before a follow-up for a customer HSF fixed something for (not an operational blocker)', iDay < iIssue, [iDay, iIssue]);
+  ok('  a day still waiting on its plan for tomorrow also blocks today, after the sendable one', iWait > iDay && iWait < iOld, [iDay, iWait, iOld]);
+  eq('  both say why they are first', [q.items[iDay].priority, q.items[iWait].priority], ['BLOCKING_TODAY', 'BLOCKING_TODAY']);
+  ok('  among the routine ones the fixed-for customer still leads its bucket', iIssue < iOld, [iIssue, iOld]);
+  eq('  and the count is reported', q.counts.blocking_today, 2);
+}
+
+console.log('\n== 8c. titles: only Mr. and Ms. are active; "Dr." stored reads unknown (owner 2026-10-06) ==');
+{
+  eq('the active titles', [...N.TITLE_CHOICES], ['Mr.', 'Ms.']);
+  ok('  Dr. is in the model but not active', N.TITLE_REGISTRY['Dr.'] && N.TITLE_REGISTRY['Dr.'].active === false);
+  eq('a stored "Dr." is no known title: the first name', N.customerSalutation('Lee Park', { title: 'Dr.' }).salutation, 'Lee');
+  eq('  and a "Dr." typed into a surname-only name is CUSTOMER NAME REQUIRED', N.customerSalutation('Dr. Park').words, 'CUSTOMER NAME REQUIRED');
+  eq('  the picker cannot store it', N.storableTitle('Dr.').ok, false);
+  eq('the opener for an owner draft: "Hi " + the greeting', [N.openerFor('nancy smith'), N.openerFor('nancy smith', { title: 'Ms.' })], ['Hi Nancy', 'Hi Ms. Smith']);
+  eq('the Driver\'s next-release helper gives the same answer', [N.driverGreetName('Ms.', "pat o'brannigan"), N.driverGreetName('', 'Nancy Unknown'), N.driverGreetName('', 'The Smith Family')],
+    ["Ms. O'Brannigan", 'Nancy', null]);
+}
+
+console.log('\n== 8d. a title carries into a new order ONLY through a confirmed identity (owner 2026-10-06) ==');
+{
+  const ordersApi = await import('../../functions/api/operator/orders.js');
+  const { raw, db } = world();
+  let n = 0;
+  /* One identity per phone, one ledger row and one link per prior app order, in the given state. */
+  function identity(phoneKey, canonicalName, priorTitles, { state = 'CONFIRMED' } = {}) {
+    const idn = 'cid_' + phoneKey;
+    ins(raw, 'customer_identities', { id: idn, phone_key: phoneKey, canonical_name: canonicalName, surname: 'x', surname_missing: 0,
+      name_source: 'APP_CUSTOMER', evidence_keys: '[]', decisions_sha256: 'x', decided_by: 'BRAY', decided_at: NOW, import_batch: 'b',
+      provenance: '{}', data_mode: 'PRODUCTION', created_at: NOW, updated_at: NOW });
+    for (const t of priorTitles) {
+      n++;
+      const prior = order(raw, { name: canonicalName, title: t, date: '2025-10-01', status: 'COMPLETED', phone: phoneKey });
+      const hash = String(10000000 + n), fp = 'ledger:t:r' + n + ':' + hash;
+      ins(raw, 'legacy_ledger_rows', { id: 'llr_' + n, fingerprint: fp, ledger_tab: 't', ledger_row_index: n, content_hash: hash,
+        source: 'T', decisions_sha256: 'x', decided_by: 'BRAY', decided_at: NOW, import_batch: 'b', provenance: '{}', created_at: NOW });
+      const decision = state === 'CONFIRMED' ? 'YES' : state === 'LATER' ? 'REVIEW' : state === 'REJECTED' ? 'NO' : null;
+      ins(raw, 'purchase_evidence_links', { id: 'pel_' + n, phone_key: phoneKey, identity_id: idn, submission_key: prior,
+        ledger_fingerprint: fp, decision_key: prior + '|' + fp, order_date: '2025-10-01', package: 'JUNIOR', bucket: 'HIGH_CONFIDENCE',
+        name_source: 'APP_CUSTOMER', state, decision, owner_confirmed: state === 'SUGGESTED' ? 0 : 1,
+        decided_by: state === 'SUGGESTED' ? null : 'BRAY', decided_at: state === 'SUGGESTED' ? null : NOW,
+        decisions_sha256: 'x', import_batch: 'b', provenance: '{}', data_mode: 'PRODUCTION', created_at: NOW, updated_at: NOW });
+    }
+  }
+  const newOrder = async (name, phone, extra = {}) => {
+    const r = await call(ordersApi, 'Post', db, { path: '/orders', body: { source_type: 'MANUAL', submission_id: 'carry-' + (++n),
+      customer_name: name, phone, address: n + ' Carry Rd', service: 'STACKED', requested_date: addDays(TODAY, 20),
+      items: [{ package: 'JUNIOR', quantity: 1 }], ...extra } });
+    return raw.prepare('SELECT title FROM orders WHERE id = ?').get(r.data.order_id).title;
+  };
+  identity('4045550201', 'Dana Carryover', ['Ms.']);
+  eq('confirmed identity, same first name: the known title carries (Ms.)', await newOrder('dana carryover', '404-555-0201'), 'Ms.');
+  eq('  an explicit title on the new order wins', await newOrder('Dana Carryover', '404-555-0201', { title: 'Mr.' }), 'Mr.');
+  eq('shared household phone (a different first name): unknown', await newOrder('Eli Carryover', '404-555-0201'), null);
+  identity('4045550202', 'Sam Suggested', ['Mr.'], { state: 'SUGGESTED' });
+  eq('an unconfirmed (SUGGESTED) link: unknown', await newOrder('Sam Suggested', '404-555-0202'), null);
+  identity('4045550203', 'Ray Rejected', ['Mr.'], { state: 'REJECTED' });
+  eq('a REJECTED link: unknown', await newOrder('Ray Rejected', '404-555-0203'), null);
+  identity('4045550204', 'Cam Conflict', ['Mr.', 'Ms.']);
+  eq('conflicting titles on the linked orders: unknown', await newOrder('Cam Conflict', '404-555-0204'), null);
+  identity('4045550205', 'Dot Doctor', ['Dr.']);
+  eq('only an inactive "Dr." on the linked orders: unknown', await newOrder('Dot Doctor', '404-555-0205'), null);
+  order(raw, { name: 'Nina Namesake', title: 'Ms.', date: '2025-10-01', status: 'COMPLETED', phone: '404-555-0206' });
+  eq('same name, no identity (name similarity is not a link): unknown', await newOrder('Nina Namesake', '404-555-0207'), null);
+  eq('  same phone, no identity (a phone alone is not a link): unknown', await newOrder('Nina Namesake', '404-555-0206'), null);
+  const { carriedTitle } = await import('../../functions/_lib/title-carryover.mjs');
+  eq('the reason is said, not guessed', (await carriedTitle(db, { phone: '404-555-0201', customer_name: 'Eli Carryover' })).why, 'DIFFERENT_PERSON_ON_PHONE');
+  ok('  and the carried title is in the import audit', /title_carried/.test(JSON.stringify(raw.prepare(`SELECT after_json FROM audit_log WHERE action LIKE 'ORDER_IMPORT_%' ORDER BY rowid`).all())));
+}
+
+console.log('\n== 8e. the Driver route payload carries the canonical greeting, read live (owner 2026-10-06) ==');
+{
+  const cur = await import('../../functions/api/driver/route/current.js');
+  const { raw, db } = world();
+  const tok = 'hsfd_test_driver_token';
+  ins(raw, 'driver_devices', { id: 'ddev_a', driver_id: 'drv_a', device_token_hash: sha(tok), active: 1, created_at: NOW });
+  const o = order(raw, { name: 'nancy ellison', title: null, date: TODAY });
+  route(raw, { id: 'rte_now', date: TODAY, driver: 'drv_a' });
+  ins(raw, 'route_stops', { id: 'stp_now', route_id: 'rte_now', order_id: o, stop_sequence: 1, status: 'PENDING',
+    operational_snapshot_json: JSON.stringify({ order_id: o, name: 'nancy ellison', title: '', address: '1 Zz', pkg: 'JUNIOR' }),
+    created_at: NOW, updated_at: NOW });
+  const get = async () => {
+    const res = await cur.onRequestGet({ request: new Request('https://x/api/driver/route/current?date=' + TODAY,
+      { headers: { Authorization: 'Bearer ' + tok } }), env: { HSF_DB: db }, params: {}, waitUntil: () => {} });
+    const j = await res.json(); const d = j.data || j;
+    return ((d.stops || [])[0] || {}).customer_greeting;
+  };
+  eq('no title recorded: the first name', await get(), 'Nancy');
+  raw.prepare(`UPDATE orders SET title = 'Ms.' WHERE id = ?`).run(o);
+  eq('  a title recorded after approval counts (read live, not from the frozen snapshot)', await get(), 'Ms. Ellison');
+  raw.prepare(`UPDATE orders SET customer_name = 'The Ellison Family', title = NULL WHERE id = ?`).run(o);
+  eq('  nothing usable: null (the Driver uses its neutral greeting)', await get(), null);
 }
 
 console.log('\n== 9. 14 follow-ups are 14 compact rows, in a handful of round trips ==');

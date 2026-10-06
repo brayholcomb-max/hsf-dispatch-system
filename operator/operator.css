@@ -1907,3 +1907,6 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .msgq-act { flex-wrap: wrap; }
 .rowcard-actions.msgq-act > .btn--primary { flex: 1 1 9rem; width: auto; }
 .rowcard-actions.msgq-act > [data-act="msgq-expand"] { flex: 0 1 6rem; }
+/* The TEXT link is a real link (so iOS opens Messages on the tap itself), drawn as the primary button. */
+.msgq-act a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none;
+  box-sizing: border-box; min-height: 2.75rem; }
