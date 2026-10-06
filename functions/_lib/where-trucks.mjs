@@ -22,8 +22,9 @@ import { customerSalutation } from './customer-name.mjs';
 export function customerLabel(name) {
   const a = customerSalutation(name);
   if (!a || !a.ok) return null;
+  /* An operator label, not a greeting: the surname when one is known, else the first name. */
   if (a.lastName) return a.lastName;
-  return a.firstNameOnly ? String(a.salutation || '').replace(/^(Mr\.|Mrs\.|Ms\.|Miss|Dr\.)\s+/, '') || null : null;
+  return a.firstName || null;
 }
 
 /* Retention is the owner's decision (HSF_LOCATION_PRIVACY.md). Until it is made, raw positions

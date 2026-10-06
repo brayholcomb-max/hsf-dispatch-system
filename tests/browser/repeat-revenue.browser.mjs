@@ -1,4 +1,8 @@
-/* REPEAT REVENUE 1 and 2 — the REORDER OPPORTUNITIES card, in a real browser, at phone width.
+/* REPEAT REVENUE 1 and 2 — reorder asks, in a real browser, at phone width.
+
+   customer-messaging-1 (owner bug 2026-10-06): reorder asks moved off ORDERS into the shared
+   customer-message queue. The steps are the same (APPROVE, then send it yourself, then I SENT IT).
+
 
    A past customer who ordered around this time last season appears on the Orders screen as
    "Mr. <last name>", with the last purchase month, package, suggested package, the reason in words
@@ -51,7 +55,8 @@ const artifacts = [];
 
 try {
   const made = await api('/api/operator/orders', { body: { source_type: 'MANUAL', submission_id: 'rrb-' + stamp,
-    customer_name: name, phone, address: '77 Zrrb Way, Cumming', service: 'STACKED', requested_date: delivered,
+    /* owner rule 2026-10-06: Mr. is recorded, so the greeting is "Mr." + surname (no default). */
+    customer_name: name, title: 'Mr.', phone, address: '77 Zrrb Way, Cumming', service: 'STACKED', requested_date: delivered,
     items: [{ package: 'JUNIOR', quantity: 1 }] } });
   const OID = made.data.order_id;
   sql(`UPDATE orders SET created_at = ${lit(ordered + 'T15:00:00.000Z')} WHERE id = ${lit(OID)}`);
@@ -78,52 +83,66 @@ try {
       r(document.getElementById('tabs').hidden ? 'LOCKED' : 'UNLOCKED'); }, 3200); });
   })()`);
   ok('the Operator app enrols and opens', entry === 'UNLOCKED', { entry });
+  /* ACTIVE ORDERS ONLY (owner bug 2026-10-06): nothing reorder-related on ORDERS any more. */
   await chrome.eval(`(function(){ var t = document.querySelector('#tabs [data-screen="orders"]'); if (t) t.click(); return 1; })()`);
-  await wait(4500);
+  await wait(3500);
+  ok('ORDERS carries no reorder element at all', await chrome.eval(`!document.getElementById('reorderCard') &&
+    !document.querySelector('#main [data-rr], #main [data-msgq^="REORDER"]') && !/Reorder/i.test(document.getElementById('main').innerText)`));
 
+  /* The reorder rows live in the shared customer-message queue (the evening reminder's link). */
+  await chrome.eval(`(function(){ location.hash = 'reorders'; return 1; })()`);
+  await wait(4500);
   const read = () => chrome.eval(`(function(){
-    var c = document.getElementById('reorderCard'); var t = c ? c.textContent : '';
-    var row = c ? Array.prototype.find.call(c.querySelectorAll('[data-rr]'), function (r) { return r.textContent.indexOf('Mr. ' + ${JSON.stringify(last)}) !== -1; }) : null;
+    var rows = document.querySelectorAll('[data-msgq^="REORDER:"]');
+    var row = Array.prototype.find.call(rows, function (r) { return r.textContent.indexOf(${JSON.stringify(last)}) !== -1; });
     var has = function (a) { return !!(row && row.querySelector('[data-act="' + a + '"]')); };
-    return JSON.stringify({ card: !!c, title: /Reorder opportunities/.test(t), row: !!row,
-      who: row ? (row.querySelector('.rowcard-top strong') || {}).textContent || '' : '',
-      meta: row ? Array.prototype.map.call(row.querySelectorAll('.rowcard-meta'), function (m) { return m.textContent; }).join(' | ') : '',
-      text: row ? (row.querySelector('.rr-draft') || {}).textContent || '' : '',
-      approve: has('rr-approve'), skip: has('rr-skip'), hold: has('rr-hold'), copy: has('rr-copy'), sent: has('rr-sent'),
+    var prim = row ? row.querySelector('.msgq-act .btn--primary') : null;
+    var more = row ? row.querySelector('.msgq-more') : null;
+    return JSON.stringify({ screen: !!document.querySelector('.msgq-head'), row: !!row,
+      greet: more ? ((more.querySelector('.rowcard-meta strong') || {}).textContent || '') : '',
+      why: row ? (row.querySelector('.msgq-why') || {}).textContent || '' : '',
+      detail: more ? more.textContent : '',
+      text: row ? ((row.querySelector('.msgq-text') || {}).value || '') : '',
+      primary: prim ? prim.getAttribute('data-act') : null,
+      skip: !!(row && row.querySelector('[data-act="msgq-rr"][data-rr="SKIP"]')), hold: !!(row && row.querySelector('[data-act="msgq-rr"][data-rr="HOLD"]')),
+      copy: has('msgq-copy'), sent: has('msgq-sent'),
       state: row ? row.getAttribute('data-rrstate') : null, id: row ? row.getAttribute('data-rr') : null,
-      firstName: row ? row.textContent.indexOf(${JSON.stringify(first)}) !== -1 : null,
+      landed: !!document.querySelector('[data-msgq^="REORDER"][data-landed="1"]'),
       overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth }); })()`).then(JSON.parse);
-  const show = (id) => chrome.eval(`(function(){ var r = document.querySelector('[data-rr="${id}"]'); if (r) r.scrollIntoView({ block: 'start' }); return 1; })()`);
-  const card = await read();
-  if (card.id) { await show(card.id); await wait(300); }
-  ok('the Orders screen has a REORDER OPPORTUNITIES card', card.card && card.title, card);
-  ok('  with last season customer on it, as Mr. + last name', card.row && card.who === 'Mr. ' + last, card);
-  ok('  never by the first name', card.firstName === false, card);
-  ok('  last purchase month and package, suggested package, and why, in words',
-    /Last purchase: [A-Z][a-z]{2} \d{4} \u00b7 Junior/.test(card.meta) && /Suggest: Junior \(same as last time\)/.test(card.meta) &&
-    /Why: Paid for a Junior in [A-Z][a-z]{2} \d{4}, in the app\. /.test(card.meta), card.meta);
+  const show = (id) => chrome.eval(`(function(){ var r = document.querySelector('[data-rr="${id}"]'); if (r) { r.scrollIntoView({ block: 'start' }); var m = r.querySelector('[data-act="msgq-expand"]'); if (m && r.querySelector('.msgq-more').hidden) m.click(); } return 1; })()`);
+  let card = await read();
+  if (card.id) { await show(card.id); await wait(300); card = await read(); }
+  ok('the reminder link opens the customer messages at the reorder rows', card.screen && card.row && card.landed, card);
+  ok('  greeted by the one name helper: "Mr." + last name because Mr. is recorded', card.greet === 'Mr. ' + last, card);
+  ok('  why they are due, in one short line', /Last bought Junior in [A-Z][a-z]{2} \d{4}, around this time/.test(card.why), card.why);
+  ok('  and the full reason behind MORE', /Paid for a Junior in [A-Z][a-z]{2} \d{4}, in the app\./.test(card.detail), card.detail);
   ok('  and the words already written: "Hi Mr." and the last name', /^Hi Mr\. Rrbrowser\d*, this is/.test(card.text), card.text);
-  ok('  the owner chooses: APPROVE, SKIP, HOLD; nothing to send yet', card.approve && card.skip && card.hold && !card.copy && !card.sent, card);
+  ok('  owner approval first: APPROVE is the one action; SKIP and HOLD behind MORE; nothing to send yet',
+    card.primary === 'msgq-approve' && card.skip && card.hold && !card.sent, card);
   ok('  and nothing runs off a phone screen', !card.overflow, card);
   artifacts.push(await chrome.screenshot('repeat-revenue-card'));
-  eq('opening the card sent nothing', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${card.id}'`), '0');
+  eq('opening it sent nothing', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${card.id}'`), '0');
 
-  await chrome.eval(`(function(){ document.querySelector('[data-rr="${card.id}"] [data-act="rr-approve"]').click(); return 1; })()`);
+  await chrome.eval(`(function(){ document.querySelector('[data-rr="${card.id}"] [data-act="msgq-approve"]').click(); return 1; })()`);
   await wait(2500);
   await show(card.id); await wait(300);
   const approved = await read();
   eq('APPROVE is stored', sql(`SELECT state || '|' || (approved_at IS NOT NULL) FROM reorder_opportunities WHERE id = ${lit(card.id)}`), 'APPROVED|1');
-  ok('  and the row now offers COPY TEXT and I SENT IT', approved.state === 'APPROVED' && approved.copy && approved.sent && !approved.approve, approved);
+  ok('  and the row now offers TEXT, with COPY and I SENT IT behind MORE', approved.state === 'APPROVED' && approved.primary === 'msgq-text' &&
+    approved.copy && approved.sent, approved);
   eq('  approving sent nothing', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${card.id}'`), '0');
   ok('  still nothing runs off a phone screen', !approved.overflow, approved);
   artifacts.push(await chrome.screenshot('repeat-revenue-approved'));
 
-  await chrome.eval(`(function(){ document.querySelector('[data-rr="${card.id}"] [data-act="rr-sent"]').click(); return 1; })()`);
+  await chrome.eval(`(function(){ document.querySelector('[data-rr="${card.id}"] [data-act="msgq-sent"]').click(); return 1; })()`);
+  await wait(1200);
+  ok('I SENT IT asks first', await chrome.eval(`/Did you send it/i.test((document.querySelector('.float-panel')||{}).innerText||'')`));
+  await chrome.eval(`(function(){ document.querySelector('.float-panel [data-yes]').click(); return 1; })()`);
   await wait(2500);
   eq('I SENT IT records the send once', sql(`SELECT state || '|' || (sent_at IS NOT NULL) FROM reorder_opportunities WHERE id = ${lit(card.id)}`), 'SENT_MANUALLY|1');
   eq('  with one send in the message log', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${card.id}'`), '1');
   const gone = await chrome.eval(`!document.querySelector('[data-rr="${card.id}"]')`);
-  ok('  and they leave the card', gone === true);
+  ok('  and they leave the list', gone === true);
   artifacts.push(await chrome.screenshot('repeat-revenue-after-sent'));
 } finally {
   await chrome.close();

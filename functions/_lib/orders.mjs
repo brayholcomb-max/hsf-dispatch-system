@@ -11,6 +11,7 @@ import { itemsSummary, isFillMySpace } from './order-items.mjs';
 import { getActiveStandards, priceStop } from './standards.mjs';
 import { validateDeliveryWindow } from './delivery-window.mjs';
 import { commitmentInterval } from './commitments.mjs';
+import { storableTitle } from './customer-name.mjs';
 
 /* THE DELIVERY WINDOW ON A PAYLOAD, CHECKED ONCE (5.0H.58, Phase 2).
 
@@ -58,7 +59,8 @@ function fieldsFromPayload(p) {
     /* 5.0C first-class fields. */
     custom_pieces: (p.custom_pieces === undefined || p.custom_pieces === null || p.custom_pieces === '')
       ? null : Math.round(Number(p.custom_pieces)),
-    title: p.title || null,
+    /* Mr., Ms. or nothing (owner rule 2026-10-06); anything else is not a title HSF stores. */
+    title: storableTitle(p.title).value,
     requested_date: p.requested_date || null,
     planned_date: p.planned_date || null,
     payment_preference: p.payment_preference ? String(p.payment_preference).toUpperCase().trim() : null,

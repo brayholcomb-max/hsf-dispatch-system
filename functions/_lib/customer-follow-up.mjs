@@ -221,7 +221,7 @@ export async function followUpFor(db, order, { today, senderName = null, actor =
 export async function followUpsDue(db, { today, limit = 50, senderName = null, actor = null } = {}) {
   if (!today) return [];
   const { results = [] } = await db.prepare(
-    `SELECT o.id, o.customer_name, o.phone, o.order_status, o.archived_at,
+    `SELECT o.id, o.customer_name, o.title, o.phone, o.order_status, o.archived_at,
             o.planned_date, o.requested_date
        FROM orders o
       WHERE o.order_status = 'COMPLETED'
@@ -243,7 +243,9 @@ export async function followUpsDue(db, { today, limit = 50, senderName = null, a
   const out = [];
   results.forEach((row, i) => {
     const f = facts[i];
-    if (f && f.eligible) out.push({ ...f, customer_name: row.customer_name, phone: row.phone });
+    /* The recorded title travels too (customer-messaging-1): without it this queue greeted a
+       customer whose title was on file as if it were not. */
+    if (f && f.eligible) out.push({ ...f, customer_name: row.customer_name, title: row.title || null, phone: row.phone });
   });
   return out;
 }

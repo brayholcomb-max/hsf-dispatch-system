@@ -18,6 +18,7 @@ import { deliveredBy } from '../../_lib/delivered-by.mjs';
 import { reviewConsentFor, PERMISSION_ASK_SENT, PERMISSION_YES, PERMISSION_NO, LINK_SENT }
   from '../../_lib/review-consent.mjs';
 import { businessToday, tomorrowOf } from '../../_lib/business-date.mjs';
+import { coalescingDb } from '../../_lib/d1-coalesce.mjs';
 
 function tomorrowIso() {
   return tomorrowOf(businessToday());
@@ -55,7 +56,9 @@ export const onRequestGet = handler(async (context) => {
     /* THE WHOLE QUEUE IN ONE CALL (P5B). One card on TODAY opens one sheet, and the sheet needs
        every follow-up with its message already prepared — so Lyle taps once and works down the
        list rather than opening an order at a time. */
-    const q = await followUpQueue(db, { today, senderName: senderFor(actor) });
+    /* COALESCED (customer-messaging-1): the per-delivery reads travel together, as on TODAY and the
+       shared customer-messages queue (was ~110 serial round trips on production). */
+    const q = await followUpQueue(coalescingDb(db), { today, senderName: senderFor(actor) });
     return ok({ today, ...q, follow_ups: q.items });
   }
 
@@ -250,12 +253,29 @@ export const onRequestPost = handler(async (context) => {
     routeStopId = (s && s.id) || null;
   }
 
+  /* ONE SHARED QUEUE FOR BRAY AND LYLE (customer-messaging-1). A follow-up somebody already marked
+     sent is not recorded twice, and the second person is told who sent it and when, so it is gone
+     for both of them on server truth rather than on whichever phone refreshed last. */
+  if (type === FOLLOW_UP_SENT) {
+    const done = await db.prepare(
+      `SELECT id, occurred_at, actor_id FROM communication_events
+        WHERE order_id = ? AND type = ? AND status = 'SENT' ORDER BY occurred_at LIMIT 1`)
+      .bind(body.order_id, FOLLOW_UP_SENT).first().catch(() => null);
+    if (done) {
+      return ok({ recorded: { id: done.id, occurred_at: done.occurred_at, already: true }, type,
+        already: true, by: done.actor_id || null, occurred_at: done.occurred_at, message_sent_by_hsf: false });
+    }
+  }
+
   const rec = await recordCommunication(db, {
     orderId: body.order_id,
     routeStopId,
     type,
     channel: body.channel || 'SMS',
     bodyText: body.body_text || null,
+    /* WHO SENT IT is the signed-in identity (BRAY / OPERATOR), the same value every other send
+       records, so the shared queue can say "sent by Bray". */
+    actorId: (actor && actor.identity) || 'operator',
     /* WHAT THE CUSTOMER WAS ACTUALLY TOLD, so a repeat can be judged against it rather than
        against a clock (promise-risk.mjs `updateAlreadySent`). */
     idempotencyKey: type === CUSTOMER_UPDATE_SENT

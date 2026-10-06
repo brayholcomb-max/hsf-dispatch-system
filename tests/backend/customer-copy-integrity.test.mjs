@@ -107,7 +107,8 @@ ok('the check-in never asks for a review at all', !/review|google/i.test(others[
 console.log('\n== the long-distance fee text is greeted and signed, and the owner\'s words are kept ==');
 {
   const t = others['long-distance fee'];
-  ok('Mr. + last name', /^Hi Mr\. Cedarby, this is Lyle with High School Firewood\. /.test(t), t);
+  /* owner rule 2026-10-06: no title recorded greets by the first name (no "Mr." default). */
+  ok('greeted by the one helper (no title recorded: the first name)', /^Hi Orrin, this is Lyle with High School Firewood\. /.test(t), t);
   ok('  the owner\'s sentence is unchanged inside it',
      t.endsWith(customerMessage({ surchargeCents: 3500, totalCents: 33000 })), t);
   /* owner rule 2026-10-05, first name only when no reliable title; matches live since 38ebb0a: a first name alone is greeted by that first name, with no title and no invented surname. */

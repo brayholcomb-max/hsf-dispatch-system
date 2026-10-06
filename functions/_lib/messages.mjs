@@ -37,8 +37,8 @@ export async function commsSettings(db) {
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
 
 /* What a card says when the name on the order cannot be addressed as Mr. + last name. */
-const LAST_NAME_WORDS_WHY = LAST_NAME_NEEDED_WORDS + '. HSF texts customers as Mr. and their ' +
-  'last name, and this order does not have one. Add it to the order, then send.';
+const LAST_NAME_WORDS_WHY = LAST_NAME_NEEDED_WORDS + '. HSF greets a customer as Mr. or Ms. and their ' +
+  'surname when that is recorded, otherwise by first name, and this order has neither. Add the name to the order, then send.';
 const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
 
 function windowPhrase(order) {
@@ -160,6 +160,8 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     due.push({
       kind: 'ACKNOWLEDGMENT', type: ACK_SENT, order_id: o.id,
       customer_first_name: firstName(o.customer_name), customer_name: o.customer_name,
+      /* The recorded title travels with the row (customer-messaging-1): the shared queue greets from it. */
+      customer_title: o.title || null, created_at: o.created_at || null,
       phone: o.phone || null,
       phone_ok: reachable,
       package: o.package || null,
@@ -235,6 +237,7 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       kind: 'DAY_BEFORE', type: DAY_BEFORE_SENT, order_id: o.id,
       route_stop_id: o.route_stop_id,
       customer_first_name: firstName(o.customer_name), customer_name: o.customer_name,
+      customer_title: o.title || null,
       phone: o.phone || null, phone_ok: reachable,
       delivery_date: o.route_date, window: windowPhrase(o) || null,
       /* The approved authority this draft was built from, carried so the send
@@ -320,6 +323,7 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       kind: 'DAY_BEFORE_UPDATE', type: DAY_BEFORE_UPDATE_SENT,
       order_id: m.order_id, route_stop_id: m.route_stop_id,
       customer_first_name: firstName(m.customer_name), customer_name: m.customer_name,
+      customer_title: m.customer_title || null,
       phone: m.phone || null, phone_ok: reachable,
       delivery_date: m.now_delivery_date || m.delivery_date,
       driver_first_name: nowFirst,

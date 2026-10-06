@@ -1890,3 +1890,20 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
    attribute, so with nothing on TODAY the empty badge drew as a red dash beside "Today" (on live
    main too; it showed in the NOW-tab screenshots). */
 .badge[hidden] { display: none; }
+
+/* CUSTOMER MESSAGES (customer-messaging-1): one compact row per message owed. Every size is rem so
+   the phone's text setting works (tests/backend/operator-os.test.mjs counts px font sizes). */
+.msgq-row { padding: 0.625rem 0.75rem; margin-bottom: 0.5rem; }
+.msgq-row .rowcard-top strong { font-size: 1rem; }
+.msgq-why { overflow-wrap: anywhere; }
+.msgq-why .pill { margin-right: 0.25rem; white-space: normal; }
+.msgq-act { margin-top: 0.5rem; }
+.msgq-more { margin-top: 0.5rem; border-top: 1px solid var(--line); padding-top: 0.5rem; }
+.msgq-text { width: 100%; box-sizing: border-box; min-height: 6rem; font-size: 1rem; line-height: 1.4; }
+.msgq-row[data-landed="1"] { box-shadow: 0 0 0 2px var(--ink); }
+.name-greet { margin: -0.25rem 0 0.75rem; overflow-wrap: anywhere; }
+/* One line per row: the one primary action, and MORE beside it (it only wraps when the text is too
+   big for both). Beats the narrow-screen rule that makes every row action full width. */
+.msgq-act { flex-wrap: wrap; }
+.rowcard-actions.msgq-act > .btn--primary { flex: 1 1 9rem; width: auto; }
+.rowcard-actions.msgq-act > [data-act="msgq-expand"] { flex: 0 1 6rem; }

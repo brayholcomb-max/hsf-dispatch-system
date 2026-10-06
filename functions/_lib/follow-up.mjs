@@ -317,8 +317,8 @@ export async function followUpsDue(db, { now = Date.now(), actor = null } = {}) 
       last.last_name_needed = true;
       last.blocked_reason = LAST_NAME_NEEDED_WORDS;
       last.needs_review = true;
-      last.review_reason = LAST_NAME_NEEDED_WORDS + '. Add their last name to the order; HSF ' +
-        'texts customers as Mr. and their last name.';
+      last.review_reason = LAST_NAME_NEEDED_WORDS + '. Add their name to the order (and Mr. or Ms. ' +
+        'if you know it); HSF never guesses a name or a title.';
     }
   }
 
