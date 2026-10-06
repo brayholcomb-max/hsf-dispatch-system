@@ -64,7 +64,10 @@ console.log('\n== the planner input and the blockers ask the same function ==');
   ok('the optimizer input takes approval\'s answer', /const capacity = planningCapacityOf\(truck\);/.test(adapter));
   ok('  and the adapter no longer reads capacityOf at all', !/capacityOf\(/.test(adapter.replace(/planningCapacityOf/g, '')));
   ok('the day blockers ask the same', /planningCapacityOf\(t\)/.test(elig));
-  ok('the missing-inputs list asks the same', /noEvidence = trucks\.filter\(\(t\) => planningCapacityOf\(t\) === null\)/.test(plan));
+  /* The list is built from the day's trucks since operator-p0-operability-1 (86297584, live main):
+     the variable was renamed trucks -> dayTrucks and this pattern went stale on main. Same check,
+     same function: either name, nothing looser. */
+  ok('the missing-inputs list asks the same', /noEvidence = (trucks|dayTrucks)\.filter\(\(t\) => planningCapacityOf\(t\) === null\)/.test(plan));
 
   const { raw, db } = freshDb();
   const DAY = '2031-05-17', TS = '2031-05-10T12:00:00.000Z';

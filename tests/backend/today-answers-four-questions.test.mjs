@@ -82,12 +82,14 @@ console.log('\n== urgent, then what needs me, then the day, then what changed (O
      /\? 0 : d\.action_count;/.test(js), null);
 }
 
-console.log('\n== the three primary tabs are untouched ==');
+console.log('\n== the three primary tabs are untouched, plus NOW second ==');
 {
   const html = readFileSync(join(ROOT, 'operator/index.html'), 'utf8');
   const tabs = (html.match(/data-screen="(\w+)"/g) || []).map((m) => m.split('"')[1]);
-  eq('TODAY, ORDERS, MONEY, in that order', JSON.stringify(tabs),
-     JSON.stringify(['today', 'orders', 'money']));
+  /* ops-lane-1: the owner asked for NOW as a whole tab on 2026-10-05 ("it should be able to be a
+     whole tab in HSF, like 'See what's going on now'"). The three jobs keep their order around it. */
+  eq('TODAY, NOW, ORDERS, MONEY, in that order', JSON.stringify(tabs),
+     JSON.stringify(['today', 'now', 'orders', 'money']));
   eq('and exactly one badge, on TODAY', (html.match(/class="badge"/g) || []).length, 1);
 }
 

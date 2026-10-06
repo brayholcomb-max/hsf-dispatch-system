@@ -20,7 +20,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
-import { optOutFrom, nextMessage, judge, draftFor, followUpDraftFor, salutationFor, POLICY } from '../../functions/_lib/repeat-revenue.mjs';
+import { optOutFrom, nextMessage, judge, draftFor, followUpDraftFor, salutationFor, reorderGreeting, POLICY } from '../../functions/_lib/repeat-revenue.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -68,7 +68,15 @@ console.log('\n== the words: Mr. + last name, the sender who is signed in, no di
     /^Hey Mr\. Wren, /.test(draftFor({ customer_name: 'Wren', title: 'Mr.' }, 'BRAY').text || '') &&
     /^Hey Mr\. Wren, /.test(followUpDraftFor({ customer_name: 'Wren', title: 'Mr.' }, 'BRAY').text || ''));
   ok('  no em dash in a first-name draft', !/\u2014/.test(draftFor({ customer_name: 'Wren', title: 'Ms.' }, 'BRAY').text));
-  eq('  a recorded Ms. on a first name reads Ms.', salutationFor({ customer_name: 'Wren', title: 'Ms.' }).salutation, 'Ms. Wren');
+  /* REORDER TEXTS ONLY (owner, 2026-10-05 night): the shared salutation keeps live main's 10/3
+     behavior for every other template; only the reorder draft says "Hey Ms. Wren,". */
+  eq('  the shared salutation is unchanged from live main (Miss Wren)', salutationFor({ customer_name: 'Wren', title: 'Ms.' }).salutation, 'Miss Wren');
+  eq('  a stored Mrs. or Miss on a first name: "Hey Ms."', [reorderGreeting({ customer_name: 'Wren', title: 'Mrs.' }).greeting,
+    reorderGreeting({ customer_name: 'Wren', title: 'Miss' }).greeting], ['Hey Ms. Wren', 'Hey Ms. Wren']);
+  eq('  a title typed into a one-word name is a stored title ("Mrs. Wren" is a surname: Hi)', reorderGreeting({ customer_name: 'Mrs. Wren' }).greeting, 'Hi Mrs. Wren');
+  eq('  a Dr. on a first name is not a Mr./Ms.: the first name alone', reorderGreeting({ customer_name: 'Wren', title: 'Dr.' }).greeting, 'Hey Wren');
+  eq('  a surname with a stored Ms.: "Hi Ms. Pureton"', reorderGreeting({ customer_name: 'Wren Pureton', title: 'Ms.' }).greeting, 'Hi Ms. Pureton');
+  eq('  an empty name: no greeting, no draft', [reorderGreeting({ customer_name: '' }), draftFor({ customer_name: '' }, 'BRAY').blocker], [null, 'LAST_NAME_NEEDED']);
   eq('no name at all: LAST NAME NEEDED, no words', draftFor({ customer_name: '' }, 'BRAY').ok, false);
   eq('  a household is not a first name: LAST NAME NEEDED', draftFor({ customer_name: 'The Smiths' }, 'BRAY').ok, false);
   eq('a linked identity with a confirmed surname and a one-word name is greeted by that surname',

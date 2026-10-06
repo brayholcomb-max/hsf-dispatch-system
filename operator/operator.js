@@ -1917,11 +1917,15 @@
     if (document.visibilityState === 'visible' && state.screen === 'now' && el('nowList')) loadNow();
   });
 
+  /* "10:42 AM" on the business clock (HSFBusinessDate.clock gives Georgia's HH:MM): the one policy,
+     never a second spelling of the timezone here. */
   function nowClock(iso) {
     var t = Date.parse(iso || '');
     if (!isFinite(t)) return '';
-    try { return new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' }); }
-    catch (e) { return new Date(t).toISOString().slice(11, 16); }
+    var hm = String(HSFBusinessDate.clock(t) || '').split(':');
+    var h = Number(hm[0]) % 24, m = hm[1];   // hour12:false can say "24" at midnight
+    if (!isFinite(h) || !m) return '';
+    return ((h + 11) % 12 + 1) + ':' + m + ' ' + (h < 12 ? 'AM' : 'PM');
   }
   function nowMapsLink(p) {
     return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(p.lat + ',' + p.lng);

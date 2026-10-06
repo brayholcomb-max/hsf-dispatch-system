@@ -26,7 +26,7 @@
  */
 import { deliveredBy, deliveredByWords, BASIS } from './delivered-by.mjs';
 import { senderPhrase, customerFacingSenderName } from './sender-identity.mjs';
-import { salutationOrNull, customerGreeting } from './customer-name.mjs';
+import { salutationOrNull } from './customer-name.mjs';
 
 /* Sent by a person, confirmed by a person. */
 export const FOLLOW_UP_SENT = 'FOLLOW_UP_SENT';
@@ -76,7 +76,7 @@ export function followUpText({ order, deliveredByName = null, senderName = null,
      says CUSTOMER LAST NAME NEEDED instead of greeting somebody by a first name. */
   const who = salutationOrNull(order && order.customer_name, { title: order && order.title });
   if (!who) return null;
-  const hi = customerGreeting(order && order.customer_name, { title: order && order.title }) + ', ';
+  const hi = 'Hi ' + who + ', ';
 
   /* TRUTHFUL ABOUT WHEN (P5B). The first version said "yesterday" for every follow-up, which is
      a lie the moment there is a backlog — and P5A's first production load had twelve of them,

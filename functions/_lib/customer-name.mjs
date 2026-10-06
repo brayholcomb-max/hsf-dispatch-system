@@ -131,15 +131,9 @@ export function customerSalutation(fullName, { title = null } = {}) {
         ? words[0].replace(/\./g, '') : null;
       if (!first) return needed;
       const nm = (first === first.toLowerCase() || first === first.toUpperCase()) ? titleCase(first) : first;
-      /* OWNER RULE 2026-10-05 (supersedes "Miss Nancy" of 10/3): a first name only is greeted
-         "Hey Mr. <First>," or "Hey Ms. <First>," with the STORED title — Mrs., Ms. and Miss all
-         read Ms. on a first name; Mr. and Dr. are kept. WITH NO TITLE STORED the existing default
-         stands: the first name alone ("Hey Nancy,"), because DEFAULT_TITLE "Mr." would guess a
-         man's title for a woman's first name (the 10/3 reason, unchanged). */
-      const ft = recorded ? (['Mrs.', 'Ms.', 'Miss'].includes(recorded) ? 'Ms.' : recorded) : null;
-      const sal = ft ? ft + ' ' + nm : nm;
-      return { ok: true, salutation: sal, title: ft, lastName: null, firstNameOnly: true,
-        greeting: 'Hey ' + sal, reason: null, words: null };
+      const ft = recorded ? (['Mrs.', 'Ms.', 'Miss'].includes(recorded) ? 'Miss' : recorded) : null;
+      return { ok: true, salutation: ft ? ft + ' ' + nm : nm, title: ft, lastName: null, firstNameOnly: true,
+        reason: null, words: null };
     }
     let start = words.length - 1;
     /* After a title the first word may itself be a particle: "Mr. Du Pienaar" is not Mr. Pienaar. */
@@ -161,21 +155,7 @@ export function customerSalutation(fullName, { title = null } = {}) {
   /* After "Mr." the surname starts a word, so a leading particle is capitalised: "Mr. Du Pienaar"
      either way, and "Mr. de la Cruz" stays as the person spelled it when they used mixed case. */
   const t = recorded || DEFAULT_TITLE;
-  return { ok: true, salutation: t + ' ' + last, title: t, lastName: last, greeting: 'Hi ' + t + ' ' + last,
-    reason: null, words: null };
-}
-
-/* THE OPENING WORDS OF A CUSTOMER TEXT (owner rule 2026-10-05), one place for every template:
-     surname known      "Hi Mr. Smith"      (the 9/25 rule)
-     first name only    "Hey Ms. Nancy"     with the stored title; no title: "Hey Nancy"
-     nothing usable     null                the caller says CUSTOMER LAST NAME NEEDED
-   Templates add the comma. Never invents a name. */
-export function greetingFor(answer) {
-  if (!answer || !answer.ok || !answer.salutation) return null;
-  return (answer.firstNameOnly ? 'Hey ' : 'Hi ') + answer.salutation;
-}
-export function customerGreeting(fullName, opts) {
-  return greetingFor(customerSalutation(fullName, opts));
+  return { ok: true, salutation: t + ' ' + last, title: t, lastName: last, reason: null, words: null };
 }
 
 /* Convenience for the common case: the salutation string, or null when a last name is needed. */

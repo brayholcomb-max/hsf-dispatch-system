@@ -14,7 +14,7 @@
 
 import { newId, nowIso, audit } from './db.mjs';
 import { businessToday, businessDayRange } from './business-date.mjs';
-import { customerSalutation, greetingFor, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
+import { customerSalutation, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 
 export const ACK_SENT = 'ACK_SENT';
 export const DAY_BEFORE_SENT = 'DAY_BEFORE_SENT';
@@ -57,7 +57,7 @@ export function dayBeforeText(order, opts = {}) {
   const windowPhrase = opts.windowPhrase ||
     (order.time_window ? String(order.time_window).toLowerCase()
       : (order.time_commitment ? order.time_commitment : 'to be on our route'));
-  return greetingFor(who) + ', this is High School Firewood. ' +
+  return 'Hi ' + who.salutation + ', this is High School Firewood. ' +
     'You’re still on our route for tomorrow. We currently expect ' + windowPhrase + '. ' +
     'Your driver will text you again with an ETA before heading your way. ' +
     'Please let us know tonight if anything has changed on your end.';

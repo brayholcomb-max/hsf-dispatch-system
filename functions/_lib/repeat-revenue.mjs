@@ -40,7 +40,7 @@
 
 import { newId, nowIso, dollarStringFromCents } from './db.mjs';
 import { normalizePhone } from './canonical.mjs';
-import { customerSalutation, greetingFor, normalizeTitle, withoutEmDash, DEFAULT_TITLE, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
+import { customerSalutation, normalizeTitle, withoutEmDash, DEFAULT_TITLE, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 import { senderPhrase } from './sender-identity.mjs';
 
 export const POLICY = {
@@ -370,21 +370,42 @@ export function salutationFor(o) {
   return sal;
 }
 
+/* THE REORDER GREETING (owner 2026-10-05; REORDER TEXTS ONLY, by the owner's decision the same
+   night: every other customer template keeps live main's customer-name.mjs behavior unchanged).
+     surname known                                "Hi Mr. Smith"   (a stored title is kept)
+     first name only, stored Mr.                  "Hey Mr. Cassius"
+     first name only, stored Ms. / Mrs. / Miss    "Hey Ms. Nancy"
+     first name only, no reliable title           "Hey Nancy"      (never a guessed title, never a
+                                                                    gender read from a first name)
+     nothing usable                               null             (LAST NAME NEEDED, no draft)
+   Only a title somebody STORED counts (the order's title, or one typed into the name); a Dr. or
+   anything else on a first name reads as the first name alone. */
+export function reorderGreeting(o) {
+  const sal = salutationFor(o);
+  if (!sal.ok || !sal.salutation) return null;
+  if (!sal.firstNameOnly) return { greeting: 'Hi ' + sal.salutation, who: sal.salutation };
+  const first = String(sal.salutation).replace(/^(Mr\.|Mrs\.|Ms\.|Miss|Dr\.)\s+/, '');
+  const stored = normalizeTitle(o && o.title) || normalizeTitle(String((o && o.customer_name) || '').trim().split(/\s+/)[0]);
+  const t = stored === 'Mr.' ? 'Mr.' : (['Mrs.', 'Ms.', 'Miss'].includes(stored) ? 'Ms.' : null);
+  const who = t ? t + ' ' + first : first;
+  return { greeting: 'Hey ' + who, who };
+}
+
 /* The words, rendered when read (the sender is whoever is signed in). Never guesses a name. */
 export function draftFor(o, actor) {
-  const sal = salutationFor(o);
-  if (!sal.ok) return { ok: false, blocker: 'LAST_NAME_NEEDED', words: LAST_NAME_NEEDED_WORDS };
+  const g = reorderGreeting(o);
+  if (!g) return { ok: false, blocker: 'LAST_NAME_NEEDED', words: LAST_NAME_NEEDED_WORDS };
   const middle = o.trigger_model === 'ANNIVERSARY'
     ? 'You ordered firewood from us around this time before, so I wanted to check whether you need another delivery this season.'
     : 'It has been a little while since your last delivery, so I wanted to check whether you need more firewood this season.';
-  return { ok: true, text: withoutEmDash(greetingFor(sal) + ', ' + senderPhrase(actor) + ' ' + middle) };
+  return { ok: true, text: withoutEmDash(g.greeting + ', ' + senderPhrase(actor) + ' ' + middle) };
 }
 
 /* The one follow-up. Same greeting and sender rule, no discount, no pressure. */
 export function followUpDraftFor(o, actor) {
-  const sal = salutationFor(o);
-  if (!sal.ok) return { ok: false, blocker: 'LAST_NAME_NEEDED', words: LAST_NAME_NEEDED_WORDS };
-  return { ok: true, text: withoutEmDash(greetingFor(sal) + ', ' + senderPhrase(actor) +
+  const g = reorderGreeting(o);
+  if (!g) return { ok: false, blocker: 'LAST_NAME_NEEDED', words: LAST_NAME_NEEDED_WORDS };
+  return { ok: true, text: withoutEmDash(g.greeting + ', ' + senderPhrase(actor) +
     ' Just following up on my earlier text in case you would like another firewood delivery this season. No problem at all if not.') };
 }
 

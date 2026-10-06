@@ -728,7 +728,12 @@ try {
         noDriver: [].slice.call(document.querySelectorAll('#wsAttn .attn-item')).filter(function(it){
           return /has no driver/.test((it.querySelector('strong')||{}).textContent||''); }).map(function(it){
           return (it.querySelector('[data-act="order-edit"]')||{getAttribute:function(){return null}}).getAttribute('data-id'); }),
-        planText: (document.getElementById('wsPlan')||{}).textContent || '',
+        /* The plan itself, without the crew control (#crewCtl, SAT-CREW 9/29 on main), which names a
+           driver who said NO on purpose: "Not committed for this day ... <name> (no)". That sentence
+           is the truth about why he is off the plan, not him being on it. */
+        planText: (function(){ var w = document.getElementById('wsPlan'); if (!w) return '';
+          var c = w.cloneNode(true); var crew = c.querySelector('#crewCtl'); if (crew) crew.remove(); return c.textContent || ''; })(),
+        crewSays: ((document.querySelector('#wsPlan .crew-notcommitted')||{}).textContent || ''),
         counts: ((document.querySelector('#wsAvail .avl-counts')||{}).textContent||'').trim()
       };
     })()`);
@@ -745,6 +750,8 @@ try {
     ok('  and the driver who dropped out is off the plan',
       !!victimName && !assignmentsOf(envF).some((a) => a.driver_id === victim.driver_id && a.stops.length > 0) &&
       surfaced.planText.indexOf(victimName) === -1, { victimName });
+    ok('  and the crew control says why, by name: not committed, answered no',
+      !!victimName && surfaced.crewSays.indexOf(victimName + ' (no)') !== -1, { crewSays: surfaced.crewSays.slice(0, 300) });
     const noOnBoard = (boardF.data.drivers || []).filter((d) => d.availability === 'NO').length;
     ok('  saying why: availability counts them among the no answers',
       ((boardF.data.drivers || []).find((d) => d.driver_id === victim.driver_id) || {}).availability === 'NO' &&

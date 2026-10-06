@@ -370,7 +370,11 @@ eq('a subscription can be stored', sub.status, 200);
    nothing was delivered: an enable button that produces no alerts teaches the
    owner to distrust the app. `CUSTOMER_FOLLOW_UP_DUE` now arrives, so the
    endpoint says what it delivers rather than what it does not. */
-eq('the API names the category it actually delivers', sub.data.delivery, 'CUSTOMER_FOLLOW_UP_DUE');
+/* notify-lyle-1 / ops-lane-1 (owner 2026-10-05): what a phone hears is no longer one fixed category
+   but the OWNER'S RULES (notify-rules.mjs: each kind on/off, to whom, quiet hours). The follow-up
+   push itself was retired in OCP1. The endpoint still names what it delivers, and now that is the
+   rule set; a fixed category name here would be the untrue answer. */
+eq('the API names what it actually delivers: the owner\'s rules', sub.data.delivery, 'OWNER_RULES');
 ok('an unknown category is dropped rather than stored',
   !sub.data.categories.includes('NOT_A_REAL_CATEGORY'), sub.data.categories);
 ok('a real category is kept', sub.data.categories.includes('UNPAID_OR_MISMATCH'));
@@ -398,8 +402,10 @@ eq('and it can be turned off', off.data.unsubscribed, true);
    never arrive is worse than having none. Now they arrive, so what matters is
    HOW it asks. */
 /* P4 renamed the button to what it does on THIS phone; the rule is unchanged. */
+/* notify-lyle-1 renamed it again, to the words the owner's setup steps use (TURN ON NOTIFICATIONS),
+   and put it one tap from anywhere (the header Alerts button). Same control, id notifOn. */
 ok('the Operator app offers an enable-notifications control',
-  /TURN ON ALERTS FOR THIS PHONE/.test(opJs));
+  /id="notifOn">'[\s\S]{0,80}'TURN ON NOTIFICATIONS'/.test(opJs) && /id="alertsBtn"/.test(read('operator/index.html')));
 ok('  and only asks for permission on an explicit tap',
   /onBtn = el\('notifOn'\)[\s\S]{0,200}addEventListener\('click'[\s\S]{0,900}requestPermission/.test(opJs),
   'permission is requested outside a click handler');

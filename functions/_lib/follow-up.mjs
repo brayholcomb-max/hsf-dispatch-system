@@ -38,7 +38,7 @@
 
 import { businessToday } from './business-date.mjs';
 import { senderPhrase } from './sender-identity.mjs';
-import { salutationOrNull, customerGreeting, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
+import { salutationOrNull, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 
 export const FOLLOW_UP_SENT = 'FOLLOW_UP_SENT';
 
@@ -144,7 +144,7 @@ export function followUpText({
        explicitly overrides it. Lyle opening it and sending it would still be
        Lyle doing Bray a favour, and it would still be honest, because Bray is
        the person whose name is on the follow-up. */
-    customerGreeting(customerName, { title: customerTitle }) + ', ' + (ownerName
+    'Hi ' + who + ', ' + (ownerName
       ? 'this is ' + ownerName + ' with High School Firewood.'
       : senderPhrase(actor || 'BRAY')) + ' ' + opening + '\n\n' +
     'Did everything go smoothly with ' + what + '?\n\n' +

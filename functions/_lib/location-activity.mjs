@@ -22,6 +22,7 @@
  * reads as silence: "App closed since 10:42", never a dot that looks current. */
 
 import { haversineMetres, humanAge, FRESH_SECONDS, AGING_SECONDS } from './location.mjs';
+import { businessClock } from './business-date.mjs';
 
 export const MPS_TO_MPH = 2.236936;
 /* At or above this the truck is moving. 2 m/s is a brisk walk, and the same threshold the
@@ -44,13 +45,12 @@ export function mph(mps) {
   return n === null ? null : Math.round(n * MPS_TO_MPH);
 }
 
+/* A clock time in words, on the ONE business clock (business-date.mjs businessClock): this file
+   reads the time, it does not hold a timezone policy of its own (business-date suite, ops-lane-1). */
 export function clock(iso) {
   const t = Date.parse(iso || '');
   if (!Number.isFinite(t)) return null;
-  try {
-    return new Date(t).toLocaleTimeString('en-US',
-      { hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' });
-  } catch { return new Date(t).toISOString().slice(11, 16); }
+  return businessClock(t);
 }
 
 function minutesWords(seconds) {

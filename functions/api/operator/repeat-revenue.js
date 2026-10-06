@@ -25,7 +25,7 @@ import { newId, nowIso, dollarStringFromCents, audit } from '../../_lib/db.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import { normalizePhone } from '../../_lib/canonical.mjs';
 import {
-  derive, rank, draftFor, followUpDraftFor, nextMessage, whyWords, reasonWords, salutationFor, packageWords,
+  derive, rank, draftFor, followUpDraftFor, nextMessage, whyWords, reasonWords, reorderGreeting, packageWords,
   suggestedPackage, lastPurchaseMonth, metrics, measurement, funnelOf, seasonOf, optOutFrom, POLICY, HOLD, FOLLOW_UP_KEY
 } from '../../_lib/repeat-revenue.mjs';
 
@@ -79,10 +79,10 @@ export const onRequestGet = handler(async (context) => {
       current_reason: j.state === 'SUPPRESSED' ? j.suppress_reason : null } : s;
   });
   const item = (r) => {
-    const d = draftFor(r, actor), sal = salutationFor(r);
+    const d = draftFor(r, actor), g = reorderGreeting(r);
     return {
       id: r.id, state: r.state, on_hold: r.blocker === HOLD, evidence: r.evidence, evidence_kinds: r.evidence_kinds,
-      customer: sal.ok ? sal.salutation : null, customer_name: r.customer_name, phone: r.phone,
+      customer: g ? g.who : null, customer_name: r.customer_name, phone: r.phone,
       trigger_model: r.trigger_model, last_purchase_month: lastPurchaseMonth(r),
       last_package: r.last_package, package: packageWords(r.last_package),
       suggested_package: suggestedPackage(r) ? packageWords(suggestedPackage(r)) : null,
@@ -101,8 +101,8 @@ export const onRequestGet = handler(async (context) => {
   for (const r of rows.filter((x) => x.state === 'SENT_MANUALLY')) {
     const next = nextMessage(r, today);
     if (next.kind === 'FOLLOW_UP') {
-      const d = followUpDraftFor(r, actor), sal = salutationFor(r);
-      followUps.push({ id: r.id, customer: sal.ok ? sal.salutation : null, customer_name: r.customer_name, phone: r.phone,
+      const d = followUpDraftFor(r, actor), g = reorderGreeting(r);
+      followUps.push({ id: r.id, customer: g ? g.who : null, customer_name: r.customer_name, phone: r.phone,
         sent_at: r.sent_at, closes_on: next.closes_on, last_purchase_month: lastPurchaseMonth(r), package: packageWords(r.last_package),
         draft: d.ok ? d.text : null, blocker: d.ok ? null : d.words });
     } else if (!r.response && !r.converted_order_id) waiting++;
