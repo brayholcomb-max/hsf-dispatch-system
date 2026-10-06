@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.106.1';
+  var OPERATOR_BUILD = 'Operator 5.0H.107';
 
   var state = {
     screen: 'today',
@@ -4333,6 +4333,10 @@
     });
     m.plan = pl || null;
     m.sent = !!(m.planLoaded && env.source === 'COMMITTED');
+    /* A COMMIT THE SERVER CONFIRMED IS SENT, even if the read after it failed (Q3 S1): never
+       success, then a READY TO SEND that suggests it did not happen. Cleared by the next good read. */
+    m.sentResult = !m.sent && state.sentResult && state.sentResult.date === m.date ? state.sentResult.result : null;
+    if (m.sentResult) m.sent = true;
     m.hasPlan = !!(rv && rv.drivers && rv.drivers.length);
     m.drivers = m.hasPlan ? rv.drivers.map(function (d) { return wsDriver(d, raw); }) : [];
     m.deliveries = m.drivers.reduce(function (n, d) { return n + d.deliveries; }, 0);
@@ -4349,8 +4353,15 @@
     m.nothingBooked = m.planLoaded && !m.hasPlan && !m.unassigned.length && !m.readyOrders.length;
     m.repair = m.planLoaded && env.repair && env.repair.needed ? env.repair : null;
     m.repairSummary = m.planLoaded ? (env.repair_summary || null) : null;
+    /* THE SEND, AS THE SERVER KNOWS IT (Q3). `send_check` is the approval's own validator run on
+       this plan; `send_outcome` is SENT / NOT_SENT / BLOCKED / READY; `plan_ledger` is the plan's
+       number and when it was worked out. The screen draws these and decides none of them. */
+    m.check = m.planLoaded && !m.sent ? (env.send_check || null) : null;
+    m.outcome = m.planLoaded ? (env.send_outcome || null) : null;
+    m.ledger = m.planLoaded ? (env.plan_ledger || null) : null;
     m.attention = wsAttention(m);
     m.primary = wsPrimary(m);
+    m.blockers = sendBlockersOf(m);
     return m;
   }
 
@@ -4457,6 +4468,82 @@
       (item.id ? ' data-id="' + esc(item.id) + '"' : '') +
       (item.ids ? ' data-ids="' + esc(item.ids) + '"' : '') +
       (isPrimary ? ' data-primary="1"' : '') + '>' + esc(item.label) + '</button>';
+  }
+
+  /* =========================================================================
+     THE SEND (Q3, approve-send-truth-1, 5.0H.107)
+
+     One answer to "can this day go out", drawn from the server: the same validator the approval runs
+     (send_check), with the one FIX beside each blocker that opens the screen that fixes it. While an
+     approval's refusal is newer than the plan on screen, its blockers are shown until the plan is
+     read again; after that the server's answer is the only one, so a fixed refusal never comes back.
+     ========================================================================= */
+  function sendBlockersOf(m) {
+    if (!m.planLoaded || m.sent) return [];
+    var r = state.sendRefusal;
+    if (r && r.date === m.date && r.blockers && r.blockers.length) return r.blockers;
+    if (m.check) return m.check.blockers || [];
+    /* A server that did not answer with a check: the workspace's own blocking items, as before. */
+    return (m.attention || []).filter(function (a) { return a.block; }).map(function (a) {
+      return { code: 'ATTENTION', what: a.title + (a.says ? '. ' + a.says : ''), who: 'You',
+        fix: a.act ? { label: a.label, act: a.act, id: a.id || null, ids: a.ids || null } : null };
+    });
+  }
+  function thingsWord(n) { return n === 1 ? '1 THING TO FIX' : n + ' THINGS TO FIX'; }
+  /* "2026-10-03T01:43:00Z" -> "9:43 PM", with the day when it was not today. */
+  function sentClock(iso) {
+    if (!iso) return '';
+    var t = wsClock(HSFBusinessDate.clock(iso));
+    var day = HSFBusinessDate.today(iso);
+    return day === HSFBusinessDate.today() ? t : t + ' on ' + satDateWords(day);
+  }
+  function namesWords(list) {
+    var xs = (list || []).filter(Boolean);
+    if (xs.length <= 1) return xs.join('');
+    return xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1];
+  }
+  /* SENT, with the version, the time and the drivers (S1). One sentence, the same everywhere. */
+  function sentWords(m) {
+    var o = (m.outcome && m.outcome.state === 'SENT') ? m.outcome : null;
+    var lc = m.sentResult ? { plan_version: m.sentResult.plan_version, sent_at: m.sentResult.sent_at,
+      drivers: (m.sentResult.drivers || []).map(function (d) { return d.driver_name; }) } : ((m.env && m.env.last_commit) || {});
+    if (m.sentResult) o = null;
+    var v = (o && o.plan_version) || lc.plan_version || '';
+    var at = (o && o.sent_at) || lc.sent_at || lc.created_at || null;
+    var who = (o && o.drivers) || lc.drivers || [];
+    return { head: 'Sent — the drivers have version ' + v + '.',
+      line: (at ? 'Sent at ' + sentClock(at) : 'Sent') + (who.length ? ' to ' + namesWords(who.map(wsFirst)) : '') + '.' };
+  }
+  function fixBtn(b, primary) {
+    var f = b && b.fix;
+    if (!f || !f.act) return '';
+    return '<button type="button" class="btn ' + (primary ? 'btn--primary btn--big' : 'btn--quiet btn--sm') +
+      ' sendfix-btn" data-act="' + esc(f.act) + '" data-send-fix="' + esc(b.code || '') + '"' +
+      (f.id ? ' data-id="' + esc(f.id) + '"' : '') + (f.ids ? ' data-ids="' + esc(f.ids) + '"' : '') +
+      (primary ? ' data-primary="1"' : '') + '>' + esc(f.label) + '</button>';
+  }
+  function blockerHtml(b, i, primary) {
+    return '<li class="sendfix" data-send-blocker="' + esc(b.code || '') + '">' +
+      '<p class="sendfix-what">' + esc(b.what || '') + '</p>' +
+      (b.who ? '<p class="sendfix-who">Who: ' + esc(b.who) + '</p>' : '') +
+      fixBtn(b, primary) + '</li>';
+  }
+  /* THE PLAN'S NUMBER AND THE LAST SAVE AND REPLAN (S5), in one quiet line. */
+  function ledgerHtml(m) {
+    if (state.replanning && state.replanning.date === m.date) {
+      return '<p class="replan-line replan-line--busy" role="status" data-replan="BUSY">Replanning…</p>';
+    }
+    var l = m.ledger;
+    if (!l || !l.number) return '';
+    var r = l.last_replan;
+    var said = r
+      ? (r.changed
+          ? 'Replanned at ' + sentClock(r.at) + ' · plan ' + r.plan_number
+          : 'No change to the plan · checked ' + sentClock(r.at) + ' · plan ' + r.plan_number)
+      : 'Plan ' + l.number + ' · worked out ' + sentClock(l.worked_out_at);
+    var from = m.env && m.env.crew && m.env.crew.intent && m.env.crew.intent.starts_from;
+    return '<p class="replan-line" role="status" data-replan="' + (r ? (r.changed ? 'CHANGED' : 'NO_CHANGE') : 'PLAN') + '">' +
+      esc(said) + (from ? ' · <span data-plan-from>planned from ' + esc(wsClock(from)) + '</span>' : '') + '</p>';
   }
 
   function wsSeen(date, write) {
@@ -4609,26 +4696,34 @@
   function crewPost(body) {
     var c = (state.planEnvelope && state.planEnvelope.crew) || {};
     var intent = c.intent || {};
+    var date = state.routeDate;
     var full = {
-      date: state.routeDate,
+      date: date,
       mode: body.mode !== undefined ? body.mode : (intent.mode || 'DEFAULT'),
       include: body.include !== undefined ? body.include : (intent.include || []),
       exclude: body.exclude !== undefined ? body.exclude : (intent.exclude || []),
       owner_out_by: body.owner_out_by !== undefined ? body.owner_out_by : (intent.owner_out_by || null),
-      all_done_by: body.all_done_by !== undefined ? body.all_done_by : (intent.all_done_by || null)
+      all_done_by: body.all_done_by !== undefined ? body.all_done_by : (intent.all_done_by || null),
+      /* PLAN FROM NOW (Q3 S6) is kept by every later crew save; 'NOW' is resolved by the server clock. */
+      starts_from: body.starts_from !== undefined ? body.starts_from : (intent.starts_from || null)
     };
     var sent = !!(state.planEnvelope && state.planEnvelope.source === 'COMMITTED');
     state.crewOpen = true;
-    toast('Re-planning with your crew…');
+    /* SAVE AND REPLAN VISIBLY REPLANS (Q3 S5): "Replanning…" in place, then the server's own answer —
+       "Replanned at 9:41 AM · plan 12" or "No change to the plan" — which stays after a reload. One
+       message, not a run of toasts. */
+    if (!sent) { state.replanning = { date: date, at: Date.now() }; paintDay(); }
     return api('/operator/crew-intent', { method: 'POST', body: full }).then(function () {
-      toast(sent ? 'Saved. The change waits for you in REVIEW REPAIR.' : 'Saved. Re-planning…');
+      if (sent) toast('Saved. The change waits for you in REVIEW REPAIR.');
       return loadPlan();
     }).then(function () {
-      /* The toast says what the plan DID with the crew, never "uses your crew" on faith
-         (operator-p0-operability-1). */
-      var c2 = state.planEnvelope && state.planEnvelope.crew;
-      if (c2 && c2.headline && !sent) toast(c2.headline);
-    }).catch(function (err) { toast(err.message); });
+      state.replanning = null;
+      paintDay();
+    }).catch(function (err) {
+      state.replanning = null;
+      paintDay();
+      toast(err.message);
+    });
   }
 
   function paintPlanRegion(m) {
@@ -4660,11 +4755,25 @@
         (d.finish ? '<div class="plan-driver-done">Done about ' + esc(d.finish) + '</div>' : '') +
       '</div>';
     }).join('');
-    var promises = !m.promised ? ''
-      : (m.atRisk
+    /* NEVER "ALL GOOD" WHEN THE SEND WOULD BE REFUSED (Q3 S4, owner 10/3 item 8). A promise the
+       send's validator says this plan breaks is at risk here too, whatever the route view thought. */
+    var promiseBlocks = (m.blockers || []).filter(function (b) { return /^TIME_COMMITMENT/.test(String(b.code || '')); }).length;
+    var atRiskAll = Math.max(m.atRisk, promiseBlocks);
+    var promises = !m.promised && !promiseBlocks ? ''
+      : (atRiskAll
           ? '<p class="plan-promise plan-promise--bad">' +
-              esc(wsN(m.atRisk, 'customer promise', 'customer promises')) + ' at risk</p>'
-          : '<p class="plan-promise">Customer promises: all good</p>');
+              esc(wsN(atRiskAll, 'customer promise', 'customer promises')) + ' at risk</p>'
+          : (m.sent || !(m.blockers || []).length ? '<p class="plan-promise">Customer promises: all good</p>' : ''));
+    /* WHERE THE SEND STANDS (Q3 S1/S4), one line, the same answer the review's bar gives. */
+    var sendState = '';
+    if (!m.sent && m.hasPlan) {
+      var nb = (m.blockers || []).length;
+      var ns = (m.outcome && m.outcome.state === 'NOT_SENT');
+      sendState = nb
+        ? '<p class="send-state send-state--blocked" data-send-state="' + (ns ? 'NOT_SENT' : 'BLOCKED') + '"><strong>' +
+            (ns ? 'NOT SENT · ' : '') + esc(thingsWord(nb)) + '</strong> · ' + esc(m.blockers[0].what || '') + '</p>'
+        : '<p class="send-state send-state--ready" data-send-state="READY">READY TO SEND</p>';
+    }
 
     if (m.sent) {
       var lc = (m.env && m.env.last_commit) || {};
@@ -4673,8 +4782,10 @@
       if ((sum.placed || []).length) news.push(wsN(sum.placed.length, 'new delivery', 'new deliveries'));
       if (sum.cancelled_count) news.push(wsN(sum.cancelled_count, 'cancellation', 'cancellations'));
       var reasons = ((m.repair && m.repair.reasons) || []).slice(0, 2).map(function (r) { return r.what; });
+      var swp = sentWords(m);
       host.innerHTML = planErrorHtml() + rows + promises + crewHtml(m) +
-        '<p class="plan-sent">The drivers have version ' + esc(lc.plan_version || '') + '.</p>' +
+        '<p class="plan-sent" data-send-state="SENT">The drivers have version ' + esc(lc.plan_version || (m.sentResult && m.sentResult.plan_version) || '') + '. ' +
+          '<span class="plan-sent-when">' + esc(swp.line) + '</span></p>' +
         (m.repair
           ? '<div class="plan-new"><strong>SATURDAY CHANGED' + (news.length ? ' · ' + esc(news.join(' · ')) : '') +
               '</strong><br>' + esc(reasons.join(' ')) +
@@ -4701,7 +4812,7 @@
             ? '. Done about ' + esc(m.drivers[0].finish) + ' now, was ' + esc(seen.finish) : '') +
           '. Review before you send.</p>'
       : '';
-    host.innerHTML = planErrorHtml() + newer + rows + promises + crewHtml(m) +
+    host.innerHTML = planErrorHtml() + newer + rows + promises + sendState + ledgerHtml(m) + crewHtml(m) +
       (m.decided
         ? '<p class="plan-mine">Includes your changes' +
             /* loop 2: "(No meaningful change … compared with HSF's plan)" read badly. */
@@ -4817,6 +4928,7 @@
       '</div>' +
       '<div id="reviewEdit" aria-live="polite"></div>' +
       '<div id="reviewTools"></div>' +
+      '<div id="sendPanel" hidden></div>' +
       '<section class="card" id="mapCard" hidden><h2 class="wsp-h" id="mapDayH">Map</h2>' +
         '<div id="mapBody"></div></section>' +
       '<div id="reviewRoutes"><p class="empty">Working out the day…</p></div>' +
@@ -4837,6 +4949,7 @@
     if (!m.planLoaded) {
       host.innerHTML = '<p class="empty">Working out the day…</p>';
       if (el('reviewBar')) el('reviewBar').innerHTML = '';
+      if (el('sendPanel')) { el('sendPanel').innerHTML = ''; el('sendPanel').hidden = true; }
       return;
     }
     /* THE REVIEW SAYS WHICH DAY IT IS ABOUT, EVERY TIME IT PAINTS. Opening it
@@ -4848,15 +4961,21 @@
       : '<div class="card"><p class="plan-big">No route to review.</p><p class="sub">' +
           esc((m.env && m.env.reason) || '') + '</p></div>';
     paintReviewDetails(m);
+    paintSendPanel(m);
     paintReviewBar(m);
     wireStopDrag(m);
   }
 
   function routeHtml(d, m) {
     var editing = !!state.editRoute && !m.sent;
-    var promise = !d.promised ? ''
-      : '<p class="rt-promise' + (d.atRisk ? ' rt-promise--bad' : '') + '">' +
-          (d.atRisk ? esc(wsN(d.atRisk, 'promise', 'promises')) + ' at risk' : 'Customer promises: all good') + '</p>';
+    /* The send's validator has the last word on a promise (Q3 S4): never "all good" beside a refusal. */
+    var mineBad = (m.blockers || []).filter(function (b) {
+      return /^TIME_COMMITMENT/.test(String(b.code || '')) && String(b.driver_id || '') === String(d.id); }).length;
+    var risk = Math.max(d.atRisk, mineBad);
+    var promise = !d.promised && !mineBad ? ''
+      : (risk
+          ? '<p class="rt-promise rt-promise--bad">' + esc(wsN(risk, 'promise', 'promises')) + ' at risk</p>'
+          : ((m.blockers || []).length && !m.sent ? '' : '<p class="rt-promise">Customer promises: all good</p>'));
     var head = '<div class="rt-head">' +
       '<h2 class="rt-name">' + esc(d.name) + '</h2>' +
       '<p class="rt-facts">' + esc(wsN(d.deliveries, 'delivery', 'deliveries')) + ' · ' +
@@ -4948,7 +5067,7 @@
     var host = el('reviewTools');
     if (!host) return;
     if (!m.planLoaded || !m.hasPlan) { host.innerHTML = ''; return; }
-    host.innerHTML = '<div class="rvtools">' +
+    host.innerHTML = (!m.sent ? ledgerHtml(m) : '') + '<div class="rvtools">' +
       (!m.sent
         ? '<button type="button" class="btn btn--quiet btn--sm" data-act="edit-route" aria-pressed="' +
             (state.editRoute ? 'true' : 'false') + '">' + (state.editRoute ? 'DONE EDITING' : 'EDIT ROUTE') + '</button>'
@@ -5051,28 +5170,106 @@
        send button has to be seen. Measured, so large text moves it too. */
     var tabs = document.querySelector('.tabs');
     host.style.bottom = (tabs && getComputedStyle(tabs).position === 'fixed' ? tabs.offsetHeight : 0) + 'px';
-    if (!m.hasPlan) { host.innerHTML = ''; return; }
+    /* WHILE EDITING THE ROUTE the bar sits after the route instead of over it (Q3): every stop's drag
+       handle must be reachable, and the edit, not the send, is the task on screen. */
+    host.classList.toggle('rvbar--static', !!state.editRoute && !m.sent);
+    if (!m.hasPlan) { host.innerHTML = ''; host.removeAttribute('data-send-state'); measureSendBar(); return; }
+    /* ONE PERSISTENT SEND OUTCOME (Q3 S1). Whatever the tap said, this is what stays: read from the
+       server's last commit, so a reload or a reopened app says the same thing. */
     if (m.sent) {
-      var lc = (m.env && m.env.last_commit) || {};
-      host.innerHTML = '<p class="rvbar-line okline">Sent — the drivers have version ' + esc(lc.plan_version || '') + '.</p>' +
+      host.setAttribute('data-send-state', 'SENT');
+      var sw = sentWords(m);
+      host.innerHTML = '<div class="sendbox sendbox--sent" role="status">' +
+          '<p class="sendbox-head rvbar-line okline" data-send-head>' + esc(sw.head) + '</p>' +
+          '<p class="sendbox-line" data-sent-line>' + esc(sw.line) + '</p>' +
+        '</div>' +
         (m.repair ? '<button type="button" class="btn btn--primary btn--big" data-act="plan-repair" data-primary="1">REVIEW REPAIR</button>' : '');
+      measureSendBar();
       return;
     }
-    var blocking = m.attention.filter(function (a) { return a.block; });
-    if (blocking.length) {
-      var b = blocking[0];
-      host.innerHTML = '<p class="rvbar-line">' + esc(b.title) + '. Fix that before sending.</p>' +
-        (b.act ? wsBtn(b, { key: b.key }) : '');
+    if (state.approving && state.approving.date === m.date) {
+      host.setAttribute('data-send-state', 'SENDING');
+      host.innerHTML = '<div class="sendbox" role="status"><p class="sendbox-head" data-send-head>SENDING…</p>' +
+        '<p class="sendbox-line">Sending the whole day. Do not close the app.</p></div>' +
+        '<button type="button" class="btn btn--primary btn--big planbtn" data-act="approve-all" data-primary="1" disabled>SENDING…</button>' +
+        '<p class="statusline" id="approveState" hidden></p>';
+      measureSendBar();
       return;
     }
     var draft = m.plan && m.plan.plan_kind === 'CAPACITY_DRAFT';
-    host.innerHTML =
-      (draft ? '<label class="check-inline rvbar-check"><input type="checkbox" id="orderChecked"> ' +
-        'I have read the stop order and it makes sense</label>' : '') +
+    var check = draft ? '<label class="check-inline rvbar-check"><input type="checkbox" id="orderChecked"> ' +
+      'I have read the stop order and it makes sense</label>' : '';
+    var note = state.sendNote && state.sendNote.date === m.date
+      ? '<p class="sendbox-note" data-send-note>' + esc(state.sendNote.text) + '</p>' : '';
+    var blockers = m.blockers || [];
+    if (blockers.length) {
+      /* N THINGS TO FIX, the next one first, with the one button that fixes it (S2, S4). The bar is
+         slim so it fits above the tabs at any text size: the head, the blocker in a few words, the
+         FIX. Every blocker in full, and the demoted send, are in the list at the top of the review. */
+      var notSent = sendWasRefused(m);
+      host.setAttribute('data-send-state', notSent ? 'NOT_SENT' : 'BLOCKED');
+      var b = blockers[0];
+      host.innerHTML = '<div class="sendbox sendbox--blocked" role="status">' +
+          '<div class="sendbox-top"><p class="sendbox-head" data-send-head>' + (notSent ? 'NOT SENT · ' : '') + esc(thingsWord(blockers.length)) + '</p>' +
+            (blockers.length > 1 ? '<button type="button" class="linkbtn sendbox-all" data-act="send-see-all">See all ' + blockers.length + '</button>' : '') +
+          '</div>' +
+          note +
+          '<p class="sendbox-line" data-send-first="' + esc(b.code || '') + '">' + esc(b.short || b.what || '') + '</p>' +
+          fixBtn(b, true) +
+        '</div>';
+      measureSendBar();
+      return;
+    }
+    host.setAttribute('data-send-state', 'READY');
+    host.innerHTML = '<div class="sendbox sendbox--ready"><p class="sendbox-head" data-send-head>READY TO SEND</p>' + note + '</div>' +
+      check +
       '<button type="button" class="btn btn--primary btn--big planbtn" data-act="approve-all" data-primary="1"' +
         (state.deciding ? ' disabled' : '') + '>APPROVE &amp; SEND</button>' +
       '<p class="statusline" id="approveState" hidden></p>';
+    measureSendBar();
   }
+
+  function sendWasRefused(m) {
+    return !!((m.outcome && m.outcome.state === 'NOT_SENT') || (state.sendRefusal && state.sendRefusal.date === m.date));
+  }
+  /* The fixed send bar's height, so the end of the route is never hidden behind it (S17). */
+  function measureSendBar() {
+    var rb = el('reviewBar');
+    if (rb && rb.innerHTML) {
+      /* LARGE TEXT KEEPS THE BAR SLIM (S16): when the bar would take more than about two fifths of
+         the screen above the tabs, the blocker's few words drop out of the bar (they are in the list
+         at the top, in full) and the head and the one button stay. Hidden, never clipped. */
+      rb.classList.remove('rvbar--tight');
+      if (rb.classList.contains('rvbar--static')) { document.documentElement.style.setProperty('--rvbar-h', '0px'); return; }
+      var nav = el('tabs');
+      var room = window.innerHeight - (nav && !nav.hidden ? nav.getBoundingClientRect().height : 0);
+      if (rb.getBoundingClientRect().height > room * 0.4) rb.classList.add('rvbar--tight');
+    }
+    var fixed = rb && rb.innerHTML && !rb.classList.contains('rvbar--static');
+    var h = fixed ? Math.ceil(rb.getBoundingClientRect().height) : 0;
+    document.documentElement.style.setProperty('--rvbar-h', h + 'px');
+  }
+
+  /* EVERY BLOCKER IN FULL, EACH WITH WHO ACTS AND ITS FIX (S2), at the top of the review where the
+     day is read; the fixed bar below carries the next one and the one primary FIX. */
+  function paintSendPanel(m) {
+    var host = el('sendPanel');
+    if (!host) return;
+    var bs = (!m.sent && !(state.approving && state.approving.date === m.date) && m.blockers) || [];
+    if (!bs.length) { host.innerHTML = ''; host.hidden = true; return; }
+    host.hidden = false;
+    host.innerHTML = '<section class="card sendlist" aria-labelledby="sendListH" data-send-list>' +
+      '<h2 class="sendlist-h" id="sendListH">' + (sendWasRefused(m) ? 'NOT SENT · ' : '') + esc(thingsWord(bs.length)) +
+        ' before this day can be sent</h2>' +
+      '<ol class="sendlist-items">' + bs.map(function (b, i) { return blockerHtml(b, i, false); }).join('') + '</ol>' +
+      /* ONE PRIMARY ACTION IS STYLING (memory rule): the send is demoted, never removed. HSF checks
+         again when it is tapped, and says the same thing if nothing changed. */
+      '<button type="button" class="btn btn--quiet btn--sm planbtn planbtn--blocked" data-act="approve-all"' +
+        (state.deciding ? ' disabled' : '') + '>APPROVE &amp; SEND</button>' +
+      '<p class="statusline" id="approveState" hidden></p>' +
+      '</section>';
+  }
+
 
   /* ---------- EDITING: every change is a decision the server plans with ---------- */
   function decisionLanded(pins, body) {
@@ -6570,9 +6767,16 @@
             'Cancel them or put them back before sending.</p>';
         }
       }
+      /* THE SAME CHECK THE SEND RUNS (Q3 S4), before the button, each with its fix. */
+      var rb = (fresh.send_check && fresh.send_check.blockers) || [];
+      if (rb.length) {
+        body += '<div class="sendlist sendlist--sheet"><p class="sendlist-h">' + esc(thingsWord(rb.length)) +
+          ' before this change can be sent</p><ol class="sendlist-items">' +
+          rb.map(function (b, i) { return blockerHtml(b, i, i === 0); }).join('') + '</ol></div>';
+      }
       body += '<p class="sub">Deliveries already made stay made. Sending this gives ' +
         'the drivers a new version to accept.</p>' +
-        '<button type="button" class="btn btn--primary" data-act="repair-approve">' +
+        '<button type="button" class="btn ' + (rb.length ? 'btn--quiet' : 'btn--primary') + '" data-act="repair-approve">' +
           'SEND THE CHANGE</button>' +
         '<p class="statusline" id="repairState" hidden></p>';
       openSheet({ title: 'Change this day', okLabel: null,
@@ -6600,9 +6804,10 @@
       source: env.source || 'REPAIR',
       idempotency_key: 'repair_' + state.routeDate + '_' + Date.now(),
       assignments: env.plan.assignments || []
-    } }).then(function () {
+    } }).then(function (r) {
       closeSheet();
-      toast('Sent. The drivers get the new version on their next signal.');
+      /* One outcome (Q3 S1): the day's own SENT line, version and time, from the server. */
+      state.sentResult = null;
       loadPlan();
       loadMap();
     }).catch(function (e) {
@@ -6622,6 +6827,14 @@
       var head = document.createElement('strong');
       head.textContent = String((e && e.message) || e);
       line.appendChild(head);
+      /* Q3 S2: the refusal's blockers, each with the button that fixes it. */
+      if (pe.blockers && pe.blockers.length) {
+        var ol = document.createElement('ol');
+        ol.className = 'sendlist-items';
+        ol.innerHTML = pe.blockers.map(function (b, i) { return blockerHtml(b, i, i === 0); }).join('');
+        line.appendChild(ol);
+        return;
+      }
       (detail || []).forEach(function (p) {
         var row = document.createElement('div');
         row.setAttribute('data-preflight-problem', String((p && p.kind) || ''));
@@ -6711,8 +6924,28 @@
   function rememberApproval(key, value) {
     try { localStorage.setItem('hsf.op.approval.' + key, JSON.stringify(value)); } catch (e) {}
   }
+  function watchFixSheet() {
+    var date = state.routeDate, t0 = Date.now(), seen = false;
+    var tick = function () {
+      var open = !!document.getElementById('opSheet');
+      if (open) seen = true;
+      if (seen && !open) {
+        if ((state.screen === 'routes' || state.screen === 'saturday') && state.routeDate === date) {
+          state.sendRefusal = null;
+          refreshDay('a fix was saved');
+        }
+        return;
+      }
+      if (!seen && Date.now() - t0 > 10000) return;
+      if (Date.now() - t0 > 30 * 60 * 1000) return;
+      setTimeout(tick, 400);
+    };
+    setTimeout(tick, 300);
+  }
+
   function approveAll() {
     var env = state.planEnvelope;
+    var date = state.routeDate;
     if (!env || !env.plan || !env.plan.assignments || !env.plan.assignments.length) {
       toast('No plan to approve — open ROUTES again.');
       return;
@@ -6723,18 +6956,16 @@
     }
 
     var key = approvalKeyFor(env);
-    var btn = document.querySelector('[data-act="approve-all"]');
-    var statusLine = el('approveState');
 
     /* Duplicate taps are prevented while the request is in flight AND after it
-       has durably completed — the button is not re-enabled on success. */
+       has durably completed — the bar shows SENT from the server, not a button. */
     if (state.approving) return;
-    state.approving = true;
-    if (btn) { btn.disabled = true; btn.textContent = 'APPROVING…'; }
-    if (statusLine) { statusLine.hidden = false; statusLine.textContent = 'Sending the whole day…'; }
+    state.approving = { date: date, key: key };
+    state.sendNote = null;
+    paintDay();
 
     var body = {
-      date: state.routeDate, action: 'APPROVE_ALL',
+      date: date, action: 'APPROVE_ALL',
       plan_id: env.plan_id,
       input_hash: env.input_hash,
       plan_fingerprint: env.plan_fingerprint,
@@ -6750,86 +6981,65 @@
       }),
       objective: env.plan.objective, engine: env.plan.engine, notes: env.plan.notes
     };
-    rememberApproval(key, { at: new Date().toISOString(), date: state.routeDate, status: 'SENDING' });
+    rememberApproval(key, { at: new Date().toISOString(), date: date, status: 'SENDING' });
+
+    /* ONE OUTCOME (Q3 S1, defect A34). No toast and no interim "Approved —" line: the bar goes from
+       SENDING… to the server's own answer, read back from the plan, and stays there. */
+    var settle = function () {
+      return loadPlan().then(function (d) {
+        if (d && d.plan !== undefined) state.sentResult = null;
+        state.approving = null;
+        if (state.sendRefusal && state.sendRefusal.date === date) state.sendRefusal = null;
+        paintDay(); loadBoard();
+      });
+    };
 
     api('/operator/plan', { method: 'POST', body: body }).then(function (r) {
-      rememberApproval(key, { at: new Date().toISOString(), date: state.routeDate,
+      rememberApproval(key, { at: new Date().toISOString(), date: date,
         status: 'COMMITTED', plan_version: r.plan_version, commit: r.plan_commit_id });
-      state.approving = false;
-      if (btn) btn.textContent = r.replayed ? 'ALREADY APPROVED' : 'APPROVED';
-      if (statusLine) {
-        statusLine.hidden = false;
-        statusLine.className = 'okline';
-        statusLine.textContent = (r.replayed ? 'Already approved — ' : 'Approved — ') +
-          'version ' + r.plan_version + ', ' + r.routes.length + ' route(s) frozen. ' +
-          (r.removed_stops ? r.removed_stops + ' stop(s) removed. ' : '') +
-          'Drivers get it next time their phone has signal.';
-      }
-      loadPlan(); loadBoard();
+      state.sendRefusal = null;
+      state.sentResult = { date: date, result: r };
+      return settle();
     }).catch(function (err) {
-      state.approving = false;
       /* The server answered and said no: the next tap is a new attempt, checked again. */
       if (err && err.status >= 400 && err.status < 500) approvalRefused(env);
+      var pe = (err && err.payload && err.payload.error) || {};
+      var blockers = pe.blockers || [];
+
+      if (err && err.status >= 400 && err.status < 500) {
+        /* NOT SENT, WITH WHAT TO FIX (S1, S2). The refusal's own blockers show at once, and the plan
+           is read again so the list on screen is the server's current one, not the refusal's. */
+        if (blockers.length) {
+          state.sendRefusal = { date: date, at: Date.now(), blockers: blockers };
+        } else {
+          state.sendRefusal = null;
+          state.sendNote = { date: date, text: pe.replan_required
+            ? 'Not sent: the day changed since this plan was worked out. HSF has worked it out again. Look it over, then send.'
+            : 'Not sent: ' + (err.message || 'HSF refused this plan') };
+        }
+        return settle().then(function () {
+          /* The refusal is seen where the owner tapped: the bar is above the tabs; the list is at the top. */
+          try { var bar = el('reviewBar'); if (bar) bar.scrollIntoView({ block: 'nearest' }); } catch (e2) { /* courtesy */ }
+        });
+      }
 
       /* THE RESPONSE MAY HAVE BEEN LOST AFTER THE SERVER COMMITTED.
 
          Re-enabling the button here could approve the day a second time. So the
          durable server state is asked first, using the same key — which is
-         exactly what the idempotency key is for. */
-      api('/operator/plan?date=' + encodeURIComponent(state.routeDate)).then(function (fresh) {
-        var committed = fresh && fresh.last_commit &&
-          fresh.last_commit.idempotency_key === key && fresh.last_commit.status === 'COMMITTED';
-        if (committed) {
-          if (btn) btn.textContent = 'APPROVED';
-          if (statusLine) {
-            statusLine.hidden = false;
-            statusLine.className = 'okline';
-            statusLine.textContent = 'Approved — the connection dropped before the answer ' +
-              'arrived, but the day did go through (version ' + fresh.last_commit.plan_version + ').';
-          }
-          loadBoard();
-          return;
+         exactly what the idempotency key is for. A re-checked refusal is
+         recorded under the next attempt of the key (`key~1`), so either counts. */
+      return api('/operator/plan?date=' + encodeURIComponent(date)).then(function (fresh) {
+        var lk = fresh && fresh.last_commit && String(fresh.last_commit.idempotency_key || '');
+        var committed = !!lk && (lk === key || lk.indexOf(key + '~') === 0) && fresh.last_commit.status === 'COMMITTED';
+        if (!committed) {
+          state.sendNote = { date: date, text: 'Not sent: HSF did not answer. Nothing was sent. Try again when you have signal.' };
         }
-        if (btn) { btn.disabled = false; btn.textContent = 'APPROVE &\u00a0SEND'; }
-        if (statusLine) {
-          statusLine.hidden = false;
-          statusLine.className = 'errline';
-          statusLine.textContent = 'NOT approved: ' + err.message;
-          /* EVERY REASON, EACH WITH ITS FIX (owner, 2026-10-03). The server sends them under
-             payload.error.problems; this showed only the headline, so a refused Saturday could not
-             be fixed from the phone. */
-          var pe = (err && err.payload && err.payload.error) || {};
-          var probs = pe.problems || [];
-          if (pe.omitted_customers && pe.omitted_customers.length && !probs.length) {
-            probs = [{ kind: 'INCOMPLETE_DAY', what: 'Not on any route: ' + pe.omitted_customers.join(', ') + '.',
-              action: 'Save and Replan, or cancel those orders.' }];
-          }
-          probs.forEach(function (p) {
-            var row = document.createElement('div');
-            row.setAttribute('data-approve-problem', String((p && p.kind) || ''));
-            row.textContent = '\u2022 ' + String((p && (p.what || p.message || p.kind)) || p) +
-              (p && p.action ? ' FIX: ' + p.action : '');
-            statusLine.appendChild(row);
-          });
-          /* THE REASONS ARE SEEN, NOT JUST WRITTEN (send-proof, 2026-10-03). On a phone the review bar
-             is taller than the space above the tabs, so the lines landed under the fixed tab bar where
-             the owner had just tapped: the headline showed and the reason did not. Bring the whole
-             refusal above the tabs, never pushing its headline off the top. */
-          try {
-            var tabsEl = document.querySelector('.tabs');
-            var limit = tabsEl && getComputedStyle(tabsEl).position === 'fixed'
-              ? tabsEl.getBoundingClientRect().top : window.innerHeight;
-            var sr = statusLine.getBoundingClientRect();
-            if (sr.bottom > limit) window.scrollBy(0, Math.max(0, Math.min(sr.bottom - limit + 8, sr.top - 8)));
-          } catch (e2) { /* scrolling is a courtesy; the reasons are on the page either way */ }
-        }
+        return settle();
       }).catch(function () {
-        if (btn) { btn.disabled = false; btn.textContent = 'APPROVE &\u00a0SEND'; }
-        if (statusLine) {
-          statusLine.hidden = false;
-          statusLine.className = 'errline';
-          statusLine.textContent = 'Could not reach HSF. Nothing was approved.';
-        }
+        state.approving = null;
+        state.sendNote = { date: date, text: 'Could not reach HSF. Nothing was sent.' };
+        paintDay();
       });
     });
   }
@@ -7625,6 +7835,26 @@
       toast('OFFLINE — nothing was sent. Try again when you are back.');
       return;
     }
+    /* A FIX OPENED FROM THE SEND (Q3 S2) brings the owner back to the same day, read again, the
+       moment its sheet closes: the blocker he fixed is gone because the server says so. */
+    if (t.hasAttribute('data-send-fix')) watchFixSheet();
+    if (act === 'send-see-all') {
+      var sp = el('sendPanel'); if (sp) sp.scrollIntoView({ block: 'start' }); return;
+    }
+    if (act === 'send-replan') { state.sendRefusal = null; state.sendNote = null; refreshDay('REPLAN'); return; }
+    if (act === 'send-from-now') { state.sendRefusal = null; return crewPost({ starts_from: 'NOW' }); }
+    if (act === 'review-stop') {
+      state.dayView = 'review'; state.editRoute = false; state.openStop = id || null; state.lastEdit = null;
+      render();
+      setTimeout(function () {
+        var n = id && document.querySelector('[data-stop="' + String(id).replace(/"/g, '') + '"]');
+        if (n) n.scrollIntoView({ block: 'center' });
+      }, 60);
+      return;
+    }
+    /* CERTIFICATION IS A STUB ON THIS BASE (Q3): training lives on Drivers & trucks today; the
+       driver-certification-2 training screen replaces this when it is integrated. */
+    if (act === 'open-training') { state.screen = 'more:drivers'; render(); return; }
 
     if (t.tagName === 'BUTTON' && !t.disabled && !READ_ONLY_ACTS[act]) {
       t.disabled = true;
@@ -8477,6 +8707,13 @@
     if (act === 'legacy-import') return openLegacyImportSheet();
     if (act === 'texts-checked') return markTextsChecked();
     if (act === 'go-avail') { state.screen = 'more:avail'; render(); return; }
+    /* OPEN SATURDAY TO FIX (Q3 S4): straight to the day's review, where the send bar has the fix. */
+    if (act === 'go-review') {
+      var gvd = t.getAttribute('data-date');
+      if (gvd) adoptRouteDate(gvd);
+      state.screen = 'routes'; state.dayView = 'review'; state.editRoute = false; state.openStop = null;
+      render(); return;
+    }
     if (act === 'go-routes') {
       /* THE DAY THE BUTTON IS ABOUT (5.0H.79G). PLAN TOMORROW and the Saturday
          card opened ROUTES on whichever day it last showed. A button that knows
@@ -11024,6 +11261,11 @@
     if (h > 0) {
       document.documentElement.style.setProperty('--nav-height', h + 'px');
     }
+    /* THE SEND BAR FOLLOWS THE TAB BAR (Q3 S17): when large text or a rotation changes the tab bar's
+       height, the sticky bar moves with it, so APPROVE & SEND and its FIX are never under the tabs. */
+    var rb = el('reviewBar');
+    if (rb && getComputedStyle(nav).position === 'fixed') rb.style.bottom = nav.offsetHeight + 'px';
+    if (rb) measureSendBar();
   }
 
   /* PRICING A LONG DELIVERY (5.0H.58, Phase 6).
@@ -11042,10 +11284,16 @@
      The working is shown in full, not summarised. A person deciding whether to
      ask a customer for forty dollars should be able to see the four lines of
      arithmetic that produced the forty. */
+  /* The screen the price was fixed from is the one that refreshes (Q3 S2): from the day's send, the
+     day is read again; from TODAY, TODAY. It used to repaint TODAY over the day. */
+  function afterDistance() {
+    if (state.screen === 'routes' || state.screen === 'saturday') { refreshDay('the price was recorded'); return; }
+    renderToday();
+  }
   function openDistanceSheet(orderId) {
     api('/operator/distance').then(function (d) {
       var row = (d.orders || []).filter(function (o) { return o.order_id === orderId; })[0];
-      if (!row) { toast('That order is no longer waiting on a price.'); renderToday(); return; }
+      if (!row) { toast('That order is no longer waiting on a price.'); afterDistance(); return; }
 
       var working = (row.working || []).map(function (w) {
         return '<li>' + esc(w) + '</li>'; }).join('');
@@ -11116,7 +11364,7 @@
               toast(res.state === 'FEE_WAIVED'
                 ? 'Recorded: LONG-DISTANCE FEE waived'
                 : 'Recorded: LONG-DISTANCE FEE ' + res.fee_display);
-              renderToday();
+              afterDistance();
             });
         }
       });
