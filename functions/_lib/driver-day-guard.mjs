@@ -31,7 +31,7 @@
  *   - strand a phone. Every answer is one the live 4.20.0 phone treats as final (see the ship
  *     doc): a 200 it stops retrying, or, for a departure, the refusal it already shows. */
 
-import { businessDate } from './business-date.mjs';
+import { businessDate, businessClock } from './business-date.mjs';
 import { newId, nowIso } from './db.mjs';
 import { sha256Hex } from './auth.mjs';
 
@@ -131,14 +131,16 @@ export async function quarantineDriverWrite(db, {
   return { id, already: false, created_at: ts };
 }
 
-/* Words for times on cards: Georgia clock, the same zone every date here is in. */
+/* Words for times on cards: "10/3, 7:46 AM", read through the one business clock (business-date.mjs)
+   so this file never holds a timezone policy of its own. */
 export function etClock(iso) {
-  const d = new Date(String(iso || ''));
-  if (isNaN(d.getTime())) return String(iso || '');
-  try {
-    return new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'numeric',
-      day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(d);
-  } catch { return d.toISOString(); }
+  const ms = Date.parse(String(iso || ''));
+  if (!Number.isFinite(ms)) return String(iso || '');
+  const day = businessDate(ms);
+  const clock = businessClock(ms);
+  if (!day || !clock) return new Date(ms).toISOString();
+  const [, m, d] = day.split('-');
+  return Number(m) + '/' + Number(d) + ', ' + clock;
 }
 
 /* --------------------------------------------------------------------------
