@@ -23,7 +23,7 @@ import { businessToday } from '../../_lib/business-date.mjs';
 import {
   driverHourlyCents, owedFrom, minutesFrom, duplicateWork, peopleToPay,
   workWithoutCompensation, cashOutstanding, customerMoneyOpen,
-  openServiceRecovery, backOfficeTotals, deriveWorkFromDayClose, PAY_METHODS,
+  openServiceRecovery, backOfficeTotals, deriveWorkFromDayClose, recordDerivedWork, PAY_METHODS,
   routePayReadiness, releasePayForRoute, sweepUnpaidClosedDays, recoveryPlanning,
   ADDITIONAL_WORK_PREFIX
 } from '../../_lib/back-office.mjs';
@@ -166,6 +166,24 @@ export const onRequestPost = handler(async (context) => {
     const source = w.source === 'APP_DERIVED' ? 'APP_DERIVED' : 'MANUAL_CONFIRMED';
     const evidence = source === 'APP_DERIVED' ? 'OBSERVED' : 'STATED';
 
+    /* THE SAME HOURS, SENT TWICE, ARE ONE RECORD (ops-integrity-1, BUG-1). ENTER HOURS sent no key,
+       so a lost reply and a second tap, or two taps in flight together, both inserted a typed row,
+       and each became its own pay row. The sheet now sends one key per opening; it is spent in
+       write_keys in the same batch as the row (the ADD REVENUE pattern), and a replay of that key
+       gets the original record back. */
+    const writeKey = String(w.write_key || body.write_key || '').trim().slice(0, 80) || null;
+    const priorWork = async () => {
+      if (!writeKey) return null;
+      const k = await db.prepare(`SELECT scope FROM write_keys WHERE write_key = ?`).bind('work:' + writeKey).first();
+      const priorId = k && String(k.scope).startsWith('work_add:') ? String(k.scope).slice('work_add:'.length) : null;
+      return priorId ? db.prepare(`SELECT id, minutes, source, evidence, notes FROM employee_work WHERE id = ?`).bind(priorId).first() : null;
+    };
+    const alreadyWork = (p) => ok({ work_id: p.id, saved: false, already: true, minutes: Number(p.minutes),
+      hours_display: (Number(p.minutes) / 60).toFixed(2).replace(/\.00$/, ''), source: p.source, evidence: p.evidence,
+      additional: String(p.notes || '').startsWith(ADDITIONAL_WORK_PREFIX), possible_duplicate: false,
+      note: 'Those hours were already recorded. Nothing was saved twice.' });
+    { const p = await priorWork(); if (p) return alreadyWork(p); }
+
     /* ONE DAY, ONE RECORD, UNLESS SOMEBODY SAYS OTHERWISE (money-books-fixes-1, B2). A second
        record for the same person and day used to be saved, and only an app record beside a typed
        one was ever flagged — so typing a day in twice paid it twice without a word. Now the second
@@ -198,13 +216,46 @@ export const onRequestPost = handler(async (context) => {
       : (userNotes || null);
 
     const id = newId('wrk');
-    await db.prepare(
+    /* THE ONE-RECORD RULE HOLDS UNDER OVERLAP TOO. The check above is a read; two requests in flight
+       (different keys, or none) both passed it. The insert itself now refuses when the day already
+       has a record, unless this one is ADDITIONAL with its reason — one statement, so the second of
+       two overlapping saves inserts nothing and is answered like the first refusal. */
+    const isAdditional = already.length > 0;
+    const insertWork = db.prepare(
       `INSERT INTO employee_work (id, driver_id, work_date, work_type, start_at, end_at,
          minutes, source, evidence, status, notes, data_mode, entered_by, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?, 'RECORDED', ?, 'PRODUCTION', ?, ?, ?)`
+       SELECT ?,?,?,?,?,?,?,?,?, 'RECORDED', ?, 'PRODUCTION', ?, ?, ?
+        WHERE ? = 1 OR NOT EXISTS (SELECT 1 FROM employee_work x
+                                    WHERE x.driver_id = ? AND x.work_date = ? AND x.status = 'RECORDED'
+                                      AND x.data_mode = 'PRODUCTION')`
     ).bind(id, driverId, date, String(w.work_type || 'DELIVERY_DRIVER'),
       w.start_at || null, w.end_at || null, minutes, source, evidence,
-      notes, who, ts, ts).run();
+      notes, who, ts, ts, isAdditional ? 1 : 0, driverId, date);
+    let inserted = false;
+    try {
+      const res = await db.batch(writeKey
+        ? [insertWork, db.prepare(
+            `INSERT INTO write_keys (write_key, scope, created_at)
+             SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM employee_work WHERE id = ?)`)
+            .bind('work:' + writeKey, 'work_add:' + id, ts, id)]
+        : [insertWork]);
+      inserted = !!(res && res[0] && res[0].meta && res[0].meta.changes);
+    } catch (e) {
+      /* Two saves with the same key racing: the loser's batch fails on the spent key, nothing of it
+         is kept, and it is answered with the record the winner wrote. */
+      const p = await priorWork();
+      if (p) return alreadyWork(p);
+      throw e;
+    }
+    if (!inserted) {
+      const p = await priorWork();
+      if (p) return alreadyWork(p);
+      const first = (String(driver.display_name || '').split(/\s+/)[0] || 'This person');
+      return fail(409, 'WORK_ALREADY_RECORDED',
+        first + ' already has hours recorded for ' + date + '. Nothing was saved. ' +
+        'If this is extra work on top of that, mark it as additional and say why.',
+        { recorded: false, additional_needs_reason: true });
+    }
 
     await audit(db, { actorType: ACTOR, actorId: who, action: 'WORK_RECORDED',
       entityType: 'employee_work', entityId: id,
@@ -238,15 +289,13 @@ export const onRequestPost = handler(async (context) => {
           : null });
     }
     const r = d.record;
-    const id = newId('wrk');
-    await db.prepare(
-      `INSERT INTO employee_work (id, driver_id, work_date, work_type, start_at, end_at,
-         minutes, source, evidence, route_id, day_close_id, status, data_mode,
-         entered_by, created_at, updated_at)
-       VALUES (?,?,?, 'DELIVERY_DRIVER', ?,?,?, 'APP_DERIVED', 'OBSERVED', ?,?, 'RECORDED',
-               'PRODUCTION', ?, ?, ?)`
-    ).bind(id, r.driver_id, r.work_date, r.start_at, r.end_at, r.minutes,
-      r.route_id, r.day_close_id, who, ts, ts).run();
+    /* Only if the day still has no work record, in one statement (ops-integrity-1, RISK-2). */
+    const wr = await recordDerivedWork(db, r, { id: newId('wrk'), enteredBy: who, ts });
+    if (!wr.inserted) {
+      return ok({ created: false, reason: 'WORK_ALREADY_RECORDED', work_id: wr.work_id,
+        why: wr.held ? wr.held.why : 'This day already has a work record.', note: null });
+    }
+    const id = wr.work_id;
     await audit(db, { actorType: ACTOR, actorId: who, action: 'WORK_DERIVED',
       entityType: 'employee_work', entityId: id, after: r });
     return ok({ created: true, work_id: id, minutes: r.minutes,
@@ -373,10 +422,11 @@ export const onRequestPost = handler(async (context) => {
       const row = await db.prepare(
         `SELECT * FROM cash_custody WHERE id = ? AND status = 'OPEN'`)
         .bind(settleId).first();
-      if (!row) {
-        /* A REPLAY IS NOT AN ERROR (DP1). I HAVE IT tapped twice, or its reply lost on weak signal
-           and tapped again, finds the row already handed over: it says so, moves nothing, and makes
-           sure the payment it stands for is counted in (idempotent), never twice. */
+      /* A REPLAY IS NOT AN ERROR (DP1). I HAVE IT tapped twice, or its reply lost on weak signal
+         and tapped again, finds the row already handed over: it says so, moves nothing, and makes
+         sure the payment it stands for is counted in (idempotent), never twice. Also where the loser
+         of two overlapping taps lands (ops-integrity-1, below). */
+      const replay = async () => {
         const moved = await db.prepare(
           `SELECT n.*, o.route_stop_id AS o_stop, o.order_id AS o_order, o.held_by_kind AS o_kind
              FROM cash_custody n JOIN cash_custody o ON o.id = n.supersedes_id
@@ -389,7 +439,8 @@ export const onRequestPost = handler(async (context) => {
         return ok({ custody_id: moved.id, moved: false, already: true, to: moved.held_by_kind,
           amount_display: money(moved.amount_cents), payment_verified: !!(again && again.verified),
           payment: again });
-      }
+      };
+      if (!row) return replay();
       const toKind = String(k.to || 'OWNER').toUpperCase();
       if (!['OWNER', 'DEPOSITED'].includes(toKind)) {
         return badRequest('Cash moves to OWNER or DEPOSITED.');
@@ -424,7 +475,13 @@ export const onRequestPost = handler(async (context) => {
       const inHand = given !== null ? given : row.amount_cents;
       const inHandSource = given !== null ? 'VERIFIED' : row.amount_source;
       const id = newId('csh');
-      await db.batch([
+      /* ONE HANDOVER, EVEN WHEN TWO TAPS OVERLAP (ops-integrity-1, RISK-1). The OPEN check above is
+         a read; two I HAVE IT requests in flight both passed it and both inserted an owner row, so
+         the cash in the house counted twice. Now the new row is written only while the old one is
+         still OPEN and nothing supersedes it yet, and the old one is settled only once the new row
+         exists, in one batch (one transaction). The loser inserts nothing and is answered as a
+         replay. */
+      const res = await db.batch([
         db.prepare(
           /* THE MONEY KEEPS ITS PROVENANCE WHEN IT MOVES (MB1). `expected_cents` and
              `amount_source` were left off, so a row a driver had COUNTED became a row with no
@@ -434,17 +491,22 @@ export const onRequestPost = handler(async (context) => {
              revenue_entry_id, route_stop_id, order_id, held_by_kind, held_by_identity,
              handed_over_at, received_by, source, status, supersedes_id, notes, data_mode,
              entered_by, created_at, updated_at, deposited_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'MANUAL_CONFIRMED', ?, ?, ?, 'PRODUCTION', ?, ?, ?, ?)`
+           SELECT ?,?,?,?,?,?,?,?,?,?,?,?, 'MANUAL_CONFIRMED', ?, ?, ?, 'PRODUCTION', ?, ?, ?, ?
+            WHERE EXISTS (SELECT 1 FROM cash_custody o WHERE o.id = ? AND o.status = 'OPEN')
+              AND NOT EXISTS (SELECT 1 FROM cash_custody n WHERE n.supersedes_id = ? AND n.status <> 'VOID')`
         ).bind(id, inHand, row.expected_cents, inHandSource, row.instrument,
           row.revenue_entry_id, row.route_stop_id, row.order_id, toKind,
           toKind === 'OWNER' ? who : null,
           String(k.at || '').trim() || ts, who,
           toKind === 'DEPOSITED' ? 'SETTLED' : 'OPEN',
           row.id, String(k.notes || '').trim() || null, who, ts, ts,
-          toKind === 'DEPOSITED' ? (String(k.at || '').trim() || ts) : null),
-        db.prepare(`UPDATE cash_custody SET status = 'SETTLED', updated_at = ? WHERE id = ?`)
-          .bind(ts, row.id)
+          toKind === 'DEPOSITED' ? (String(k.at || '').trim() || ts) : null,
+          row.id, row.id),
+        db.prepare(`UPDATE cash_custody SET status = 'SETTLED', updated_at = ?
+                     WHERE id = ? AND status = 'OPEN' AND EXISTS (SELECT 1 FROM cash_custody WHERE id = ?)`)
+          .bind(ts, row.id, id)
       ]);
+      if (!(res && res[0] && res[0].meta && res[0].meta.changes)) return replay();
       await audit(db, { actorType: ACTOR, actorId: who, action: 'CASH_HANDED_OVER',
         entityType: 'cash_custody', entityId: id,
         before: { from: row.held_by_kind, amount_cents: row.amount_cents },

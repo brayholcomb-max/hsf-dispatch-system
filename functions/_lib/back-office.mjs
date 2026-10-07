@@ -16,6 +16,7 @@
 
 import { businessToday, storedDaySql } from './business-date.mjs';
 import { LEDGER_CUTOVER } from './review-attribution.mjs';
+import { newId } from './db.mjs';
 
 export const WORK_SOURCES = ['APP_DERIVED', 'MANUAL_CONFIRMED', 'CORRECTION'];
 export const PAY_METHODS = ['CASH', 'CHECK', 'VENMO', 'ZELLE', 'OTHER'];
@@ -400,6 +401,16 @@ export async function deriveWorkFromDayClose(db, { routeId, now = new Date().toI
     .bind(close.driver_id, close.delivery_date).first();
   if (existing) return { created: false, reason: 'ALREADY_DERIVED', work_id: existing.id };
 
+  /* HOURS SOMEBODY ALREADY TYPED FOR THIS PERSON AND DAY (ops-integrity-1, RISK-2). Only an earlier
+     APP record stopped a derivation, so a day Bray had entered by hand and then the driver finished
+     became two work rows and two amounts owed. The typed record stands; what the app worked out is
+     kept beside it for comparison (heldDerivationEvidence) and raised on Needs attention when the two
+     differ — never paid a second time. */
+  const app = { driver_id: close.driver_id, work_date: close.delivery_date, start_at: startAt, end_at: endAt,
+    minutes, route_id: routeId };
+  const held = await holdDerivationIfWorkExists(db, app, { now });
+  if (held) return held;
+
   return {
     created: true,
     record: {
@@ -414,6 +425,80 @@ export async function deriveWorkFromDayClose(db, { routeId, now = new Date().toI
       created_at: now, updated_at: now
     }
   };
+}
+
+/* ANY RECORDED WORK FOR THAT PERSON AND DAY STOPS A SECOND, APP-DERIVED ONE (ops-integrity-1).
+   Returns the held answer (and keeps the app's figure in audit_log, once per route) or null. */
+async function holdDerivationIfWorkExists(db, app, { now = null } = {}) {
+  const typed = await db.prepare(
+    `SELECT id, minutes, source FROM employee_work
+      WHERE driver_id = ? AND work_date = ? AND status = 'RECORDED' AND data_mode = 'PRODUCTION'
+      ORDER BY created_at ASC LIMIT 1`).bind(app.driver_id, app.work_date).first();
+  if (!typed) return null;
+  const ts = now || new Date().toISOString();
+  await db.prepare(
+    `INSERT INTO audit_log (id, actor_type, actor_id, action, entity_type, entity_id, before_json, after_json, created_at)
+     SELECT ?, 'SYSTEM', 'FINISH_DAY', 'WORK_DERIVATION_HELD', 'route', ?, ?, ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM audit_log WHERE action = 'WORK_DERIVATION_HELD'
+                          AND entity_type = 'route' AND entity_id = ?)`
+  ).bind(newId('aud'), app.route_id, JSON.stringify({ work_id: typed.id, minutes: Number(typed.minutes), source: typed.source }),
+    JSON.stringify({ ...app, held_because: 'WORK_ALREADY_RECORDED' }), ts, app.route_id).run().catch(() => null);
+  return { created: false, reason: 'WORK_ALREADY_RECORDED', work_id: typed.id, driver_id: app.driver_id,
+           work_date: app.work_date, app_record: app,
+           why: 'Hours for this person and day were already recorded (' + typed.source + '). The app\u2019s figure (' +
+             app.minutes + ' min) is kept for comparison and was not added.' };
+}
+
+/* WRITE AN APP-DERIVED WORK RECORD, ONLY IF THE DAY HAS NONE (ops-integrity-1, RISK-2). One statement:
+   the check and the insert cannot be split by hours typed at the same moment. Used by FINISH DAY
+   (day-close.js) and the back office's derive_work. When it inserts nothing because work exists,
+   the app's figure is held as evidence exactly as deriveWorkFromDayClose does. */
+export async function recordDerivedWork(db, r, { id = newId('wrk'), enteredBy = 'FINISH_DAY', ts } = {}) {
+  const at = ts || new Date().toISOString();
+  const res = await db.prepare(
+    `INSERT INTO employee_work (id, driver_id, work_date, work_type, start_at, end_at,
+       minutes, source, evidence, route_id, day_close_id, status, data_mode,
+       entered_by, created_at, updated_at)
+     SELECT ?,?,?, 'DELIVERY_DRIVER', ?,?,?, 'APP_DERIVED', 'OBSERVED', ?,?, 'RECORDED',
+            'PRODUCTION', ?, ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM employee_work x WHERE x.driver_id = ? AND x.work_date = ?
+                          AND x.status = 'RECORDED' AND x.data_mode = 'PRODUCTION')`
+  ).bind(id, r.driver_id, r.work_date, r.start_at, r.end_at, r.minutes,
+    r.route_id, r.day_close_id, enteredBy, at, at, r.driver_id, r.work_date).run();
+  if (res && res.meta && res.meta.changes) return { inserted: true, work_id: id };
+  const held = await holdDerivationIfWorkExists(db, r, { now: at });
+  return { inserted: false, held, work_id: held ? held.work_id : null };
+}
+
+/* THE APP'S FIGURE BESIDE TYPED HOURS, while it still matters (before the typed day is paid) and
+   only when the two differ by more than a quarter of an hour. Raised as the existing
+   likely-duplicate review, not as a second amount. */
+export async function heldDerivations(db) {
+  const { results = [] } = await db.prepare(
+    `SELECT a.entity_id AS route_id, a.after_json, w.id AS work_id, w.minutes AS typed_minutes, w.source,
+            w.driver_id, w.work_date, d.display_name AS driver_name, c.payment_status
+       FROM audit_log a
+       JOIN employee_work w ON w.id = json_extract(a.before_json, '$.work_id') AND w.status = 'RECORDED'
+       JOIN drivers d ON d.id = w.driver_id
+       LEFT JOIN employee_compensation c ON c.work_id = w.id AND c.status = 'RECORDED'
+      WHERE a.action = 'WORK_DERIVATION_HELD' AND a.entity_type = 'route'`).all().catch(() => ({ results: [] }));
+  const out = [];
+  for (const r of results) {
+    if (r.payment_status === 'PAID' || r.payment_status === 'PARTIAL') continue;
+    let app = {};
+    try { app = JSON.parse(r.after_json || '{}'); } catch { app = {}; }
+    const appMin = Number(app.minutes), typedMin = Number(r.typed_minutes);
+    if (!Number.isFinite(appMin) || Math.abs(appMin - typedMin) <= 15) continue;
+    const h = (m) => (m / 60).toFixed(2).replace(/\.00$/, '');
+    out.push({ driver_id: r.driver_id, driver_name: r.driver_name, work_date: r.work_date, work_id: r.work_id,
+      route_id: r.route_id, typed_minutes: typedMin, app_minutes: appMin,
+      headline: (String(r.driver_name || 'A driver').split(/\s+/)[0] || 'A driver').toUpperCase() +
+        '\u2019S HOURS FOR ' + r.work_date + ' DIFFER FROM THE APP',
+      detail: 'Recorded: ' + h(typedMin) + ' h (' + (r.source === 'APP_DERIVED' ? 'app' : 'typed') + '); that is what will be paid. ' +
+        'FINISH DAY worked out ' + h(appMin) + ' h; it was kept for comparison and not added.',
+      action: 'Check the hours before paying.' });
+  }
+  return out;
 }
 
 /* --------------------------------------------------------- THE BRAY QUEUE
@@ -520,6 +605,14 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
     out.push({ severity: 'HARD', type: 'POSSIBLE_DUPLICATE_WORK',
       title: d.headline, detail: d.detail, recommended_action: d.action,
       driver_id: d.driver_id, work_date: d.work_date, record_ids: d.record_ids });
+  }
+  /* Typed hours beside what the app worked out and did not add (ops-integrity-1, RISK-2). */
+  if (dataMode === 'PRODUCTION') {
+    for (const h of await heldDerivations(db).catch(() => [])) {
+      out.push({ severity: 'WARN', type: 'POSSIBLE_DUPLICATE_WORK', held_app_record: true,
+        title: h.headline, detail: h.detail, recommended_action: h.action,
+        driver_id: h.driver_id, work_date: h.work_date, record_ids: [h.work_id] });
+    }
   }
 
   const owed = await owedP;

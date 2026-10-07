@@ -8502,7 +8502,10 @@
       /* ONE DAY, ONE RECORD (money-books-fixes-1, B2). When the day already has hours, the server
          refuses a second entry; it is saved only as ADDITIONAL work, with the reason typed here. */
       var extraWhy = ((el('dmHoursWhy') || {}).value || '').trim();
-      var workBody = { driver_id: t.getAttribute('data-driver'), work_date: t.getAttribute('data-date'), hours: hrs };
+      /* ONE KEY PER OPENING OF THE SHEET (ops-integrity-1, BUG-1): a second tap, or a retry after a
+         lost reply, is the same hours, and the server answers it with the record it already has. */
+      var workBody = { driver_id: t.getAttribute('data-driver'), work_date: t.getAttribute('data-date'), hours: hrs,
+        write_key: t.getAttribute('data-key') || null };
       if (el('dmHoursWhy')) {
         if (!extraWhy) { toast('Say why these hours are extra.'); return; }
         workBody.additional = true; workBody.additional_reason = extraWhy;
@@ -8511,10 +8514,11 @@
         /* Recording the hours is only half the job: what HSF owes is worked out from them in
            the same breath, so the answer is on the screen before Bray looks away. */
         var wid = r && r.work_id;
+        if (r && r.already) t.setAttribute('data-already', '1');
         return wid ? api('/operator/back-office', { method: 'POST', body: { calculate: wid } })
           : null;
       }).then(function () {
-        toast('Hours recorded.');
+        toast(t.getAttribute('data-already') ? 'Already recorded.' : 'Hours recorded.');
         closeSheet();
         loadDayMoney(t.getAttribute('data-date'));
         loadBackOffice();
@@ -9370,7 +9374,8 @@
         '<input id="dmHours" type="text" inputmode="decimal" placeholder="for example 6.5"></label>' +
       '<div id="dmHoursExtra"></div>' +
       '<button type="button" class="btn btn--primary" data-act="dm-hours-save" ' +
-        'data-driver="' + esc(driverId) + '" data-date="' + esc(date) + '">RECORD THE HOURS</button>' });
+        'data-driver="' + esc(driverId) + '" data-date="' + esc(date) + '" ' +
+        'data-key="hrs-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7) + '">RECORD THE HOURS</button>' });
   }
 
   /* MARKING SOMEBODY PAID IS A STATEMENT ABOUT THE WORLD, so it is a sheet

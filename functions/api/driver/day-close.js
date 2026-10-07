@@ -27,7 +27,7 @@ import { driverGuard } from '../../_lib/auth.mjs';
 import { newId, nowIso } from '../../_lib/db.mjs';
 import { closeRefusal, recordedLate, dayCloseFor } from '../../_lib/day-close.mjs';
 import { deriveRoute } from '../operator/learning.js';
-import { deriveWorkFromDayClose, releasePayForRoute } from '../../_lib/back-office.mjs';
+import { deriveWorkFromDayClose, releasePayForRoute, recordDerivedWork } from '../../_lib/back-office.mjs';
 import { writeInstant, refusedReturnAt, refusedClosedAt, quarantineDriverWrite, etClock,
   TIME_REFUSED_TYPE } from '../../_lib/driver-day-guard.mjs';
 import { businessDate } from '../../_lib/business-date.mjs';
@@ -272,16 +272,9 @@ export const onRequestPost = handler(async (context) => {
     const d = await deriveWorkFromDayClose(db, { routeId, now: receivedAt, entered_by: 'FINISH_DAY' });
     if (d.created) {
       const r = d.record;
-      const workId = newId('wrk');
-      await db.prepare(
-        `INSERT INTO employee_work (id, driver_id, work_date, work_type, start_at, end_at,
-           minutes, source, evidence, route_id, day_close_id, status, data_mode,
-           entered_by, created_at, updated_at)
-         VALUES (?,?,?, 'DELIVERY_DRIVER', ?,?,?, 'APP_DERIVED', 'OBSERVED', ?,?, 'RECORDED',
-                 'PRODUCTION', 'FINISH_DAY', ?, ?)`
-      ).bind(workId, r.driver_id, r.work_date, r.start_at, r.end_at, r.minutes,
-        r.route_id, r.day_close_id, receivedAt, receivedAt).run();
-      workDerived = { work_id: workId, minutes: r.minutes };
+      /* Written only if the day has no work record yet, in one statement (ops-integrity-1, RISK-2). */
+      const wr = await recordDerivedWork(db, r, { id: newId('wrk'), enteredBy: 'FINISH_DAY', ts: receivedAt });
+      if (wr.inserted) workDerived = { work_id: wr.work_id, minutes: r.minutes };
     }
   } catch (e) { /* never block the close */ }
 
