@@ -28,6 +28,7 @@
      node tests/backend/scheduling.test.mjs */
 
 import { giveTruck } from './_approve-helper.mjs';
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -54,22 +55,29 @@ const tail = String(stamp).slice(-4);
 /* Seconds of entropy over a five-hour cycle: milliseconds collide across the
    many runs a release round makes, and a colliding date puts an older run's
    leftovers on this run's driver. */
-/* A DATE THIS RUN OWNS.
+/* DAYS THIS RUN OWNS, PROVED EMPTY RATHER THAN ASSUMED EMPTY (rc-opsint-2).
 
-   Two earlier schemes failed on a shared database. `stamp % 300` collided every
-   few minutes. `n * STRIDE + (seconds % 18000)` put the scenario offset and the
-   run offset on the same scale, so two runs STRIDE seconds apart aliased
-   exactly. Truncating to seconds then failed for two runs inside one second —
-   which happens, because these suites are run back to back.
+   This picked its twelve scenario days with `300 + n + 16 * RUN_BLOCK` from the
+   millisecond it started, and never looked at them. That keeps two runs of THIS
+   suite apart and nothing else: the release gate runs every backend suite on one
+   database, and roughly one round in thirty-five (measured: 116 of the 4000
+   blocks on a real gate-order database) put a scenario day on a day an earlier
+   suite had already filled. rc-opsint-2 round 2 landed scenario 6 and scenario 10
+   on amount-authority's days (its `5200 + n` grid is four days off this one):
+   its 12-Junior "ZZ Amt Tip" driver said YES there, so the two-Junior day became
+   two drivers and three loads, and the planner — correctly — put the Senior on
+   that big truck instead of the one-Junior truck, so approval correctly
+   succeeded. The product was right both times; the day was shared.
 
-   The run offset is now a MIXED value of the full millisecond stamp, in blocks
-   of 16 days, with scenarios one day apart inside a block. Runs 717ms apart get
-   offsets thousands of days apart; the scenario can never alias with the run;
-   and a repeat needs two stamps congruent modulo the mixer. */
-const RUN_BLOCK = (((stamp % 100000) * 7919) % 4000);
-const dateFor = (n) =>
-  new Date(stamp + 86400000 * (300 + n + 16 * RUN_BLOCK))
-    .toISOString().slice(0, 10);
+   tests/fixture-day.mjs exists for exactly this and was written after the same
+   scenario-10 failure in 81D. It fixed the OTHER suite, which only protects that
+   suite; a suite that never looks stays exposed to every suite before it. So the
+   twelve days are now asked of the server: twelve consecutive Saturdays with no
+   order and no answered driver on any of them. */
+const fetchJson = async (path) => (await call(path)).data;
+const OWN_DAYS = await emptyDays(fetchJson, { seed: 300, count: 12 });
+const dateFor = (n) => OWN_DAYS[n - 1];
+console.log('scenario days (proved empty): ' + OWN_DAYS.join(' '));
 
 let phoneSeq = 0;
 const phone = () => '(555) 2' + String(10 + (++phoneSeq)).slice(-3).slice(-2) + '-' + tail;
