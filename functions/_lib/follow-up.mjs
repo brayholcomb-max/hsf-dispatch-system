@@ -36,7 +36,7 @@
    its own; sending "did everything go smoothly?" to somebody who has just told
    you it did not is worse than sending nothing. */
 
-import { businessToday } from './business-date.mjs';
+import { businessToday, businessDate } from './business-date.mjs';
 import { senderPhrase } from './sender-identity.mjs';
 import { salutationOrNull, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 
@@ -253,7 +253,10 @@ export async function followUpsDue(db, { now = Date.now(), actor = null } = {}) 
      * produced it. The route date is the historical truth; the event time is
      * only when somebody got round to typing it. */
     const routeDay = String(row.route_date || '');
-    const eventDay = String(row.client_created_at || row.server_received_at || '').slice(0, 10);
+    /* The event's GEORGIA date, not its UTC date: a delivery recorded at 8:30 PM Eastern is already the
+       next day in UTC and read as late (2026-10-06). */
+    const eventAt = row.client_created_at || row.server_received_at || '';
+    const eventDay = (eventAt && businessDate(Date.parse(eventAt))) || String(eventAt).slice(0, 10);
     const recordedLate = !!(routeDay && eventDay && eventDay > routeDay);
     const late = isLateConfirmation(row) || recordedLate;
     /* `client_created_at` is the phone's own clock and is what the driver

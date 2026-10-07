@@ -134,6 +134,13 @@ console.log('\n== closing yesterday tonight is real, and is marked ==');
      recordedLate({ routeDate: '2026-09-05', closedAt: '2026-09-06T21:19:24Z' }) === true);
   ok('missing data is not asserted to be late',
      recordedLate({ routeDate: '', closedAt: '2026-09-06T21:19:24Z' }) === false);
+  /* THE GEORGIA DAY, NOT THE UTC DAY (2026-10-06). 9:30 PM Eastern on the route's own Saturday is
+     01:30Z the next UTC day; comparing the UTC date marked every evening close late, which threw the
+     return out of learning. Just after midnight Eastern is the next day and is late. */
+  ok('an evening close on the same Georgia day is not late',
+     recordedLate({ routeDate: '2026-09-05', closedAt: '2026-09-06T01:30:00Z' }) === false);
+  ok('a close after midnight Georgia time is late',
+     recordedLate({ routeDate: '2026-09-05', closedAt: '2026-09-06T04:30:00Z' }) === true);
 }
 
 console.log('\n== what the learning layer is allowed to call a shift end ==');

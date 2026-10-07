@@ -24,6 +24,7 @@
    DELIVERIES BEING DONE IS NOT THE DAY BEING DONE. Between those two the
    driver is not working and not finished, and pretending otherwise is what
    made a route look closed while HSF's cash was still in somebody's truck. */
+import { businessDate } from './business-date.mjs';
 
 /* The only two truthful answers to "where did the truck end up". A handoff is
    not a barn return: it is a real end to a driver's day and a real place, and
@@ -111,7 +112,9 @@ export function closeRefusal({ route, driverId, stops, body }) {
    follow-up's RECORDED_AFTER_THE_DAY, for the same reason. */
 export function recordedLate({ routeDate, closedAt }) {
   const day = String(routeDate || '');
-  const on = String(closedAt || '').slice(0, 10);
+  /* The close's GEORGIA date (2026-10-06): a close at 8:30 PM Eastern on the route's own day is already
+     the next day in UTC, and comparing the UTC date marked every evening close late. */
+  const on = (closedAt && businessDate(Date.parse(closedAt))) || String(closedAt || '').slice(0, 10);
   return !!(day && on && on > day);
 }
 
@@ -139,7 +142,7 @@ export function learnableReturnAt(close) {
   /* The return itself must also be same-day. A driver who got back on Saturday
      and closed on Saturday is the ordinary case and is eligible; anything else
      is a reconstruction. */
-  if (String(close.return_at).slice(0, 10) !== String(close.delivery_date)) return null;
+  if ((businessDate(Date.parse(close.return_at)) || String(close.return_at).slice(0, 10)) !== String(close.delivery_date)) return null;
   return close.return_at;
 }
 
