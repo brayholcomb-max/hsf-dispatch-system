@@ -133,7 +133,26 @@ export const onRequestGet = handler(async (context) => {
   });
 });
 
-function decorate(r) {
+/* B5, ON LINES CORRECTED BEFORE THE FIX. A line the owner ADJUSTED to what was received carries a
+   shortfall that is no longer true, and its note may say "No payment was received" when money was.
+   Nothing stored is rewritten (that is the owner's history); what is SHOWN is the truth: no
+   difference, and the note's last sentence says what was received. */
+const STALE_NOTE = /(Balance corrected \([^)]*\): was \$?[\d,.]+, now \$?([\d,.]+))\. No payment was received\./g;
+export function correctedView(r) {
+  if (!r || String(r.status) !== 'ADJUSTED') return r;
+  const received = Number(r.received_cents || 0);
+  const balanced = Number(r.amount_cents || 0) === received;
+  const out = { ...r };
+  if (balanced && Number(r.difference_cents) < 0) out.difference_cents = 0;
+  if (received > 0 && typeof r.note === 'string') {
+    out.note = r.note.replace(STALE_NOTE, (m, head, now) =>
+      head + '. $' + now.replace(/^\$/, '') + ' had already been received; no new payment was recorded.');
+  }
+  return out;
+}
+
+function decorate(row) {
+  const r = correctedView(row);
   return {
     ...r,
     amount_display: dollarStringFromCents(r.amount_cents || 0),
@@ -328,9 +347,25 @@ export const onRequestPost = handler(async (context) => {
       return ok({ id: body.id, corrected: true, already: true,
         outstanding_display: dollarStringFromCents(0) });
     }
+    /* THE OLD DIFFERENCE GOES WITH THE OLD BALANCE (money-books-fixes-1, B5). After a correction
+       what was owed equals what was received, so a shortfall recorded against the old figure
+       (production kept -$40 and -$50 on the two 2026-10-03 corrections) is no longer true of
+       anything. It is recomputed from the money actually handed over when that is known, and a
+       stale shortfall is cleared when it is not; money over the price is left exactly as it was.
+       And the note says what happened to the money, not just what the button did: "No payment was
+       received" was written on lines where $355 and $295 had been received. */
+    const noteLine = 'Balance corrected (' + reason + '): was ' + dollarStringFromCents(before) +
+      ', now ' + dollarStringFromCents(received) + '. ' +
+      (received > 0
+        ? '$' + dollarStringFromCents(received) + ' had already been received; no new payment was recorded.'
+        : 'No payment was received.');
     await db.prepare(
       `UPDATE revenue_entries
-          SET amount_cents = ?, status = ?, note = ?, updated_at = ?
+          SET amount_cents = ?, status = ?, note = ?, updated_at = ?,
+              difference_cents = CASE
+                WHEN paid_raw_cents IS NOT NULL THEN paid_raw_cents - COALESCE(tip_cents, 0) - ?
+                WHEN difference_cents < 0 THEN 0
+                ELSE difference_cents END
         WHERE id = ?`
       /* ADJUSTED, not RECEIVED and not UNPAID.
 
@@ -340,9 +375,7 @@ export const onRequestPost = handler(async (context) => {
          actually happened: the amount was adjusted, and no money changed
          hands. It stays real money (not VOID) so it remains inspectable. */
     ).bind(received, 'ADJUSTED',
-      (row.note ? row.note + '\n' : '') + 'Balance corrected (' + reason + '): was ' +
-      dollarStringFromCents(before) + ', now ' + dollarStringFromCents(received) +
-      '. No payment was received.', ts, body.id).run();
+      (row.note ? row.note + '\n' : '') + noteLine, ts, received, body.id).run();
 
     await auditRevenue(db, actor.identity, 'REVENUE_BALANCE_CORRECTED', body.id,
       { reason, before_amount: before, after_amount: received,
@@ -351,7 +384,11 @@ export const onRequestPost = handler(async (context) => {
     return ok({ id: body.id, corrected: true, money_received: false,
       was_display: dollarStringFromCents(before),
       outstanding_display: dollarStringFromCents(0),
-      note: 'The balance is cleared. No payment was recorded and collected did not change.' });
+      received_display: dollarStringFromCents(received),
+      note: received > 0
+        ? 'The balance is cleared. $' + dollarStringFromCents(received) + ' had already been received; ' +
+          'no new payment was recorded and collected did not change.'
+        : 'The balance is cleared. No payment was recorded and collected did not change.' });
   }
 
   /* ---- correct an existing entry ---- */

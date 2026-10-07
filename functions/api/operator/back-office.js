@@ -24,7 +24,8 @@ import {
   driverHourlyCents, owedFrom, minutesFrom, duplicateWork, peopleToPay,
   workWithoutCompensation, cashOutstanding, customerMoneyOpen,
   openServiceRecovery, backOfficeTotals, deriveWorkFromDayClose, PAY_METHODS,
-  routePayReadiness, releasePayForRoute, sweepUnpaidClosedDays, recoveryPlanning
+  routePayReadiness, releasePayForRoute, sweepUnpaidClosedDays, recoveryPlanning,
+  ADDITIONAL_WORK_PREFIX
 } from '../../_lib/back-office.mjs';
 
 const ACTOR = 'OPERATOR';
@@ -165,6 +166,37 @@ export const onRequestPost = handler(async (context) => {
     const source = w.source === 'APP_DERIVED' ? 'APP_DERIVED' : 'MANUAL_CONFIRMED';
     const evidence = source === 'APP_DERIVED' ? 'OBSERVED' : 'STATED';
 
+    /* ONE DAY, ONE RECORD, UNLESS SOMEBODY SAYS OTHERWISE (money-books-fixes-1, B2). A second
+       record for the same person and day used to be saved, and only an app record beside a typed
+       one was ever flagged — so typing a day in twice paid it twice without a word. Now the second
+       one is refused, with what is already there, unless the person entering it says it is
+       ADDITIONAL work and why. That is kept on the record, so the reason travels with the money. */
+    const { results: already = [] } = await db.prepare(
+      `SELECT w.id, w.minutes, w.source, w.notes, c.payment_status, c.paid_cents
+         FROM employee_work w
+         LEFT JOIN employee_compensation c ON c.work_id = w.id AND c.status = 'RECORDED'
+        WHERE w.driver_id = ? AND w.work_date = ? AND w.status = 'RECORDED' AND w.data_mode = 'PRODUCTION'`
+    ).bind(driverId, date).all();
+    const additional = w.additional === true || String(w.additional || '').toLowerCase() === 'true';
+    const additionalReason = String(w.additional_reason || w.reason || '').trim();
+    if (already.length && !(additional && additionalReason)) {
+      const first = (String(driver.display_name || '').split(/\s+/)[0] || 'This person');
+      return fail(409, 'WORK_ALREADY_RECORDED',
+        first + ' already has ' + (already.length === 1 ? 'a work record' : already.length + ' work records') +
+        ' for ' + date + ' (' + already.map((a) => (Number(a.minutes) / 60).toFixed(2).replace(/\.00$/, '') + ' h' +
+          (a.payment_status === 'PAID' ? ', paid' : '')).join('; ') + '). Nothing was saved. ' +
+        (additional
+          ? 'Say why this is extra work before it is recorded.'
+          : 'If this is extra work on top of that, mark it as additional and say why.'),
+        { recorded: false, additional_needs_reason: true,
+          existing: already.map((a) => ({ work_id: a.id, minutes: Number(a.minutes), source: a.source,
+            paid: a.payment_status === 'PAID' })) });
+    }
+    const userNotes = String(w.notes || '').trim();
+    const notes = already.length
+      ? ADDITIONAL_WORK_PREFIX + additionalReason + (userNotes ? ' — ' + userNotes : '')
+      : (userNotes || null);
+
     const id = newId('wrk');
     await db.prepare(
       `INSERT INTO employee_work (id, driver_id, work_date, work_type, start_at, end_at,
@@ -172,7 +204,7 @@ export const onRequestPost = handler(async (context) => {
        VALUES (?,?,?,?,?,?,?,?,?, 'RECORDED', ?, 'PRODUCTION', ?, ?, ?)`
     ).bind(id, driverId, date, String(w.work_type || 'DELIVERY_DRIVER'),
       w.start_at || null, w.end_at || null, minutes, source, evidence,
-      String(w.notes || '').trim() || null, who, ts, ts).run();
+      notes, who, ts, ts).run();
 
     await audit(db, { actorType: ACTOR, actorId: who, action: 'WORK_RECORDED',
       entityType: 'employee_work', entityId: id,
@@ -185,7 +217,7 @@ export const onRequestPost = handler(async (context) => {
 
     return ok({ work_id: id, saved: true, minutes,
       hours_display: (minutes / 60).toFixed(2).replace(/\.00$/, ''),
-      source, evidence,
+      source, evidence, additional: already.length > 0,
       possible_duplicate: dupes.length > 0,
       duplicate_note: dupes.length
         ? 'The app already recorded a day for this person on this date. Nothing ' +

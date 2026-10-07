@@ -9,7 +9,7 @@
    history can always be reconstructed. Driver tips are never HSF revenue and
    never appear here. */
 
-import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../_lib/http.mjs';
+import { handler, ok, badRequest, notFound, readJson, requireDb, fail } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit, dollarStringFromCents } from '../../_lib/db.mjs';
 import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
@@ -17,6 +17,7 @@ import { statusFor } from '../../_lib/revenue.mjs';
 import { discharge } from '../../_lib/obligations.mjs';
 import { customerAmountFor } from '../../_lib/price-truth.mjs';
 import { receivedCustodyStatements } from '../../_lib/cash-custody.mjs';
+import { ADJUSTED_SQL } from '../../_lib/money-by-driver.mjs';
 
 const ELECTRONIC = new Set(['VENMO', 'ZELLE']);
 const PHYSICAL = new Set(['CASH', 'CHECK']);
@@ -36,7 +37,8 @@ export const onRequestGet = handler(async (context) => {
             s.finalized_amount_cents,
             r.route_date, r.driver_id, d.display_name AS driver_name,
             p.method, p.verified_amount_cents, p.reconciliation_status,
-            p.custody_state, p.updated_at AS payment_updated_at
+            p.custody_state, p.updated_at AS payment_updated_at,
+            ${ADJUSTED_SQL} AS adjusted_cents
        FROM route_stops s
        JOIN routes r ON r.id = s.route_id
        JOIN orders o ON o.id = s.order_id
@@ -76,7 +78,10 @@ export const onRequestGet = handler(async (context) => {
          what a door-side correction or a driver's final CUSTOM count
          superseded it with. When it is present it IS the answer; everything
          below is the legacy path for stops written before it existed. */
-      const dueCents = (row.finalized_amount_cents !== null &&
+      /* B3: an owner correction (an ADJUSTED ledger line) outranks the frozen figure. */
+      const dueCents = row.adjusted_cents !== null && row.adjusted_cents !== undefined
+        ? Number(row.adjusted_cents)
+        : (row.finalized_amount_cents !== null &&
                         row.finalized_amount_cents !== undefined)
         ? Number(row.finalized_amount_cents)
         : (customerAmountFor(row, { product: priced.amount_due_cents || 0 }).customer_amount_cents || 0);
@@ -381,6 +386,31 @@ export const onRequestPost = handler(async (context) => {
     toCustody = writeOff ? 'N/A' : 'RECEIVED';
   }
 
+  /* AN OWNER CORRECTION IS NOT UNDONE FROM HERE (money-books-fixes-1, B3).
+     MONEY → day → Per driver offered CONFIRM on two 2026-10-03 deliveries the owner had already
+     corrected (CORRECT BALANCE: $395 → $355 and $345 → $295), prefilled with the old frozen
+     amount. Confirming it posted that amount, the ledger update below ignored ADJUSTED, and the
+     line went back to RECEIVED with an UNCLASSIFIED +$40 / +$50: the correction reversed. When the
+     ledger line is ADJUSTED, any figure that differs from what it already says was received is
+     refused before anything is written, and the answer carries the authoritative amounts. A figure
+     that agrees is recorded and the line stays ADJUSTED (below). */
+  const ledgerNow = await db.prepare(
+    `SELECT id, status, amount_cents, received_cents FROM revenue_entries
+      WHERE source_type = 'APP_DELIVERY' AND source_ref = ? AND status <> 'VOID'`
+  ).bind('stop:' + stopId).first().catch(() => null);
+  if (ledgerNow && ledgerNow.status === 'ADJUSTED') {
+    const would = writeOff ? 0
+      : (amount !== null && amount !== undefined ? Math.round(Number(amount)) : Number(ledgerNow.amount_cents || 0));
+    if (would !== Number(ledgerNow.received_cents || 0)) {
+      return fail(409, 'OWNER_ADJUSTED',
+        'The owner already corrected this delivery to ' + dollarStringFromCents(ledgerNow.amount_cents || 0) +
+        ' (' + dollarStringFromCents(ledgerNow.received_cents || 0) + ' received). Nothing was changed. ' +
+        'If the money really is different, correct the revenue line first.',
+        { recorded: false, authoritative_amount_cents: Number(ledgerNow.amount_cents || 0),
+          authoritative_received_cents: Number(ledgerNow.received_cents || 0) });
+    }
+  }
+
   await db.prepare(
     /* 5.0H.13: a tip is recorded here so it can be SHOWN and deliberately kept
        out of every HSF figure. It is the driver's money; the app's job is to
@@ -429,8 +459,12 @@ export const onRequestPost = handler(async (context) => {
   if (toCustody === 'RECEIVED') {
     /* MB1: and the money is carried forward as cash in the house, so the deposit queue can
        answer "how much is sitting here". Settling used to be the end of the trail. */
+    /* B1: a figure the person recording the receipt gave (or the one already verified on the
+       payment) is the money in the house, so it carries forward even when the driver typed none. */
+    const counted = amount === null || amount === undefined ? null : Math.round(Number(amount));
     await db.batch(receivedCustodyStatements(db,
-      { stopId, ts, who: (actor && actor.identity) || 'operator', newId }));
+      { stopId, ts, who: (actor && actor.identity) || 'operator', newId,
+        countedCents: counted, instrument: resolvedMethod }));
   }
 
   /* Append-only: the previous state is preserved as history, not overwritten. */
@@ -470,7 +504,7 @@ export const onRequestPost = handler(async (context) => {
          bad debt, so the amount stays and the receipt is zero — but the
          DECISION has been made, and ADJUSTED with a classified difference is
          how this ledger says that. */
-      const nextStatus = writeOff
+      const nextStatus = writeOff || entry.status === 'ADJUSTED'
         ? 'ADJUSTED'
         : (toStatus === 'RECONCILED'
             ? statusFor(entry.amount_cents, receivedCents, { reportedMethod: entry.payment_method })

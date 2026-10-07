@@ -94,25 +94,50 @@ export function receivedCustodyStatement(db, { stopId, ts, who }) {
    "cash" and nobody said how much) settles and stops there — carrying an invoice figure into
    "cash in the house" would be inventing money that may never have existed.
 
-   Idempotent: the carry-forward inserts nothing if an OWNER row already supersedes that row. */
-export function receivedCustodyStatements(db, { stopId, ts, who, newId }) {
+   THE OWNER'S COUNT IS A COUNTED FIGURE (money-books-fixes-1, B1). The VERIFY door on MONEY →
+   Needs attention counts the cash in at a figure Bray typed, and this carried forward only a figure
+   the DRIVER had typed. So two shapes fell out of the trail with the money "received" and never in
+   the house or the deposit queue: the driver said "cash" with no amount (EXPECTED_ONLY), and the
+   driver reported Venmo / Zelle / unpaid and the owner recorded CASH (no driver row at all).
+   Production had nine deliveries, $2,313.77, in that state on 2026-10-07. `countedCents` is the
+   figure the person recording the receipt counted; when it is given it is the money in the house,
+   exactly as I HAVE IT with an amount does (back-office custody.settle). Without it, the old rule
+   stands: only a driver's VERIFIED figure is carried.
+
+   ONE TRAIL, IDEMPOTENT. Nothing is inserted when this stop already has cash in the house or in
+   the bank (an OWNER or DEPOSITED row, from this path, from I HAVE IT, or typed by hand), so a
+   repeat, or the two doors used one after the other, never doubles the custody. */
+export function receivedCustodyStatements(db, { stopId, ts, who, newId, countedCents = null, instrument = null }) {
+  const counted = Number.isInteger(countedCents) && countedCents > 0 ? countedCents : null;
+  const instr = String(instrument || '').toUpperCase() === 'CHECK' ? 'CHECK' : 'CASH';
+  const name = who || 'the operator';
   return [
     receivedCustodyStatement(db, { stopId, ts, who }),
     db.prepare(
       `INSERT INTO cash_custody (id, amount_cents, expected_cents, amount_source, instrument,
          route_stop_id, order_id, held_by_kind, held_by_identity, source, status, supersedes_id,
          notes, data_mode, entered_by, created_at, updated_at)
-       SELECT ?, c.amount_cents, c.expected_cents, c.amount_source, c.instrument,
-              c.route_stop_id, c.order_id, 'OWNER', ?, c.source, 'OPEN', c.id,
+       SELECT ?, v.amt, v.exp, 'VERIFIED', COALESCE(v.instr, ?), s.id, s.order_id, 'OWNER', ?,
+              COALESCE(v.src, 'MANUAL_CONFIRMED'), 'OPEN', v.cid,
               'Counted in by ' || ? || '. Waiting to be deposited.',
-              c.data_mode, ?, ?, ?
-         FROM cash_custody c
-        WHERE c.route_stop_id = ? AND c.status = 'SETTLED' AND c.held_by_kind = 'DRIVER'
-          AND c.amount_source = 'VERIFIED' AND COALESCE(c.amount_cents, 0) > 0
-          AND NOT EXISTS (SELECT 1 FROM cash_custody o WHERE o.supersedes_id = c.id)
-        LIMIT 1`
-    ).bind(newId ? newId('csh') : 'csh_' + stopId + '_owner', who || 'the operator', who || 'the operator',
-      who || 'the operator', ts, ts, stopId)
+              COALESCE(v.dm, r.data_mode, 'PRODUCTION'), ?, ?, ?
+         FROM route_stops s
+         JOIN routes r ON r.id = s.route_id
+         JOIN (SELECT COALESCE(?, (SELECT CASE WHEN c.amount_source = 'VERIFIED' THEN c.amount_cents END
+                                     FROM cash_custody c
+                                    WHERE c.route_stop_id = ? AND c.held_by_kind = 'DRIVER' AND c.status = 'SETTLED'
+                                    ORDER BY c.updated_at DESC, c.created_at DESC LIMIT 1)) AS amt,
+                      d.id AS cid, d.expected_cents AS exp, d.instrument AS instr, d.source AS src, d.data_mode AS dm
+                 FROM (SELECT 1) one
+                 LEFT JOIN (SELECT * FROM cash_custody c
+                             WHERE c.route_stop_id = ? AND c.held_by_kind = 'DRIVER' AND c.status = 'SETTLED'
+                             ORDER BY c.updated_at DESC, c.created_at DESC LIMIT 1) d ON 1 = 1) v
+        WHERE s.id = ? AND COALESCE(v.amt, 0) > 0
+          AND NOT EXISTS (SELECT 1 FROM cash_custody o WHERE o.route_stop_id = s.id
+                            AND o.held_by_kind IN ('OWNER', 'DEPOSITED') AND o.status <> 'VOID')
+          AND NOT EXISTS (SELECT 1 FROM cash_custody o WHERE v.cid IS NOT NULL AND o.supersedes_id = v.cid)`
+    ).bind(newId ? newId('csh') : 'csh_' + stopId + '_owner', instr, name, name, name, ts, ts,
+      counted, stopId, stopId, stopId)
   ];
 }
 

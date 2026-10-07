@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.106.1';
+  var OPERATOR_BUILD = 'Operator 5.0H.106.2';
 
   var state = {
     screen: 'today',
@@ -8354,6 +8354,46 @@
         })
         .catch(function (e) { if (tvSays) tvSays.textContent = e.message; });
     }
+    if (act === 'truth-cash') {
+      var tcRow = document.querySelector('[data-truth-cash="' + id + '"]');
+      if (!tcRow) return;
+      var tcSays = tcRow.querySelector('.tv-says');
+      var tcWhere = (tcRow.querySelector('.tc-where') || {}).value || 'HOUSE';
+      var tcDate = String((tcRow.querySelector('.tc-date') || {}).value || '').trim();
+      if (tcWhere === 'BANKED' && !/^\d{4}-\d{2}-\d{2}$/.test(tcDate)) {
+        if (tcSays) tcSays.textContent = 'Pick the day it was banked.';
+        return;
+      }
+      if (tcSays) tcSays.textContent = 'Saving…';
+      return api('/operator/money-truth', { method: 'POST', body: {
+        action: 'CASH_NOT_BANKED', route_stop_id: id, where: tcWhere,
+        deposited_on: tcWhere === 'BANKED' ? tcDate : null } })
+        .then(function (r) {
+          if (tcSays) tcSays.textContent = r.already ? 'Already recorded. Nothing changed.' : (r.says || 'Saved.');
+          loadMoneyTruth();
+        })
+        .catch(function (e) { if (tcSays) tcSays.textContent = e.message; });
+    }
+    if (act === 'truth-labor') {
+      var tlRow = document.querySelector('[data-truth-labor="' + id + '"]');
+      if (!tlRow) return;
+      var tlSaysL = tlRow.querySelector('.tv-says');
+      var tlAnswer = (tlRow.querySelector('.tl-answer') || {}).value || '';
+      var tlTime = String((tlRow.querySelector('.tl-time') || {}).value || '').trim();
+      if (!tlAnswer) { if (tlSaysL) tlSaysL.textContent = 'Say how the day ended.'; return; }
+      if (tlAnswer === 'RETURNED' && !/^\d{1,2}:\d{2}$/.test(tlTime)) {
+        if (tlSaysL) tlSaysL.textContent = 'Say what time he got back to the barn.';
+        return;
+      }
+      if (tlSaysL) tlSaysL.textContent = 'Saving…';
+      return api('/operator/money-truth', { method: 'POST', body: {
+        action: 'LABOR_END', route_id: id, answer: tlAnswer, return_time: tlAnswer === 'RETURNED' ? tlTime : null } })
+        .then(function (r) {
+          if (tlSaysL) tlSaysL.textContent = r.already ? 'Already recorded. Nothing changed.' : (r.says || 'Saved.');
+          loadMoneyTruth();
+        })
+        .catch(function (e) { if (tlSaysL) tlSaysL.textContent = e.message; });
+    }
     if (act === 'truth-link') {
       var tlBtn = document.querySelector('[data-act="truth-link"][data-id="' + id + '"]');
       var tlSays = tlBtn && tlBtn.parentNode.querySelector('.tv-says');
@@ -8437,9 +8477,15 @@
     if (act === 'dm-hours-save') {
       var hrs = ((el('dmHours') || {}).value || '').trim();
       if (!hrs || !(Number(hrs) > 0)) { toast('How many hours?'); return; }
-      return api('/operator/back-office', { method: 'POST', body: { work: {
-        driver_id: t.getAttribute('data-driver'), work_date: t.getAttribute('data-date'), hours: hrs
-      } } }).then(function (r) {
+      /* ONE DAY, ONE RECORD (money-books-fixes-1, B2). When the day already has hours, the server
+         refuses a second entry; it is saved only as ADDITIONAL work, with the reason typed here. */
+      var extraWhy = ((el('dmHoursWhy') || {}).value || '').trim();
+      var workBody = { driver_id: t.getAttribute('data-driver'), work_date: t.getAttribute('data-date'), hours: hrs };
+      if (el('dmHoursWhy')) {
+        if (!extraWhy) { toast('Say why these hours are extra.'); return; }
+        workBody.additional = true; workBody.additional_reason = extraWhy;
+      }
+      return api('/operator/back-office', { method: 'POST', body: { work: workBody } }).then(function (r) {
         /* Recording the hours is only half the job: what HSF owes is worked out from them in
            the same breath, so the answer is on the screen before Bray looks away. */
         var wid = r && r.work_id;
@@ -8450,7 +8496,20 @@
         closeSheet();
         loadDayMoney(t.getAttribute('data-date'));
         loadBackOffice();
-      }).catch(function () { toast('That did not save.'); });
+      }).catch(function (e) {
+        var code = e && e.payload && e.payload.error && e.payload.error.code;
+        if (code === 'WORK_ALREADY_RECORDED') {
+          var box = el('dmHoursExtra');
+          if (box && !el('dmHoursWhy')) {
+            box.innerHTML = '<p class="note-inline">' + esc(e.message) + '</p>' +
+              '<label class="fld"><span>Why are these hours extra?</span>' +
+                '<input id="dmHoursWhy" type="text" autocomplete="off" placeholder="for example: drive back to the barn"></label>';
+            t.textContent = 'RECORD AS ADDITIONAL HOURS';
+          } else { toast(e.message); }
+          return;
+        }
+        toast((e && e.message) || 'That did not save.');
+      });
     }
     if (act === 'pay-confirm') {
       var method = (el('payMethod') || {}).value || '';
@@ -9276,6 +9335,7 @@
         'what the app recorded. What you enter is kept as your statement, not as a measurement.</p>' +
       '<label class="fld"><span>Hours worked</span>' +
         '<input id="dmHours" type="text" inputmode="decimal" placeholder="for example 6.5"></label>' +
+      '<div id="dmHoursExtra"></div>' +
       '<button type="button" class="btn btn--primary" data-act="dm-hours-save" ' +
         'data-driver="' + esc(driverId) + '" data-date="' + esc(date) + '">RECORD THE HOURS</button>' });
   }
@@ -9683,6 +9743,10 @@
     add(Number(c.payments_to_verify || 0), 'payment to verify', 'payments to verify');
     add(Number(c.historical_deliveries_to_confirm || 0), 'past delivery to confirm', 'past deliveries to confirm');
     add(Number(c.data_questions || 0), 'question about money', 'questions about money');
+    /* money-books-fixes-1: cash counted in that never reached the deposit list, and a day that ended
+       at the customer with no return. Both are the owner's to answer; HSF never fills them in. */
+    add(Number(c.cash_not_banked || 0), 'delivery of cash counted, not banked', 'deliveries of cash counted, not banked');
+    add(Number(c.labor_time_needs_evidence || 0), 'day of labor time needs evidence', 'days of labor time need evidence');
     return parts;
   }
 
@@ -9706,6 +9770,8 @@
     var pays = d.payments || [];
     var hist = d.historical || [];
     var qs = d.data_questions || [];
+    var cashRows = d.cash_not_banked || [];
+    var laborRows = d.labor_evidence || [];
     var c = d.counts || {};
     var words = { AWAITING_CONFIRMATION: 'driver reported it, not checked', PAYMENT_UNKNOWN: 'nobody said',
       UNPAID: 'not paid', PARTIAL: 'part paid' };
@@ -9761,6 +9827,45 @@
             return '<div class="rowcard"><p class="rowcard-title">One order has ' + esc(String(q.entries)) +
               ' money lines</p><p class="sub">HSF charges each real order once. Say which line is right on the ' +
               'revenue list below.</p></div>';
+          }).join('')
+        : '') +
+      /* CASH COUNTED, NOT BANKED (money-books-fixes-1, B1). Counted in here, never on the deposit list.
+         HSF does not know where the notes are now, so it asks: one choice, an optional bank day, SAVE. */
+      (cashRows.length
+        ? '<h3 class="h">Cash counted, not banked</h3>' + cashRows.map(function (x) {
+            var sid = esc(x.route_stop_id);
+            return '<div class="rowcard" data-truth-cash="' + sid + '">' +
+              '<p class="rowcard-title">' + esc(x.customer_name || 'Customer') + ' · ' + esc(x.delivery_date) + '</p>' +
+              '<p class="sub">' + esc(x.known) + ' ' + esc(x.why) + '</p>' +
+              '<label class="field"><span>Where is it now?</span><select class="tc-where">' +
+                '<option value="HOUSE">Still in the house</option>' +
+                '<option value="BANKED">Banked</option></select></label>' +
+              '<label class="field"><span>Day it was banked (only if banked)</span>' +
+                '<input type="date" class="tc-date" autocomplete="off"></label>' +
+              '<button type="button" class="btn btn--primary" data-act="truth-cash" data-id="' + sid + '">SAVE</button>' +
+              '<p class="sub tv-says" aria-live="polite"></p>' +
+            '</div>';
+          }).join('')
+        : '') +
+      /* LABOR TIME NEEDS EVIDENCE (money-books-fixes-1). Known, missing, what it costs; the owner says
+         how the day ended. No time is ever filled in for him. */
+      (laborRows.length
+        ? '<h3 class="h">Labor time needs evidence</h3>' + laborRows.map(function (x) {
+            var rid = esc(x.route_id);
+            return '<div class="rowcard" data-truth-labor="' + rid + '">' +
+              '<p class="rowcard-title">' + esc(x.title) + '</p>' +
+              '<p class="sub"><strong>Known:</strong> ' + esc(x.known) + '</p>' +
+              '<p class="sub"><strong>Missing:</strong> ' + esc(x.missing) + '</p>' +
+              '<p class="sub"><strong>What it costs:</strong> ' + esc(x.consequence) + '</p>' +
+              '<label class="field"><span>How did the day end?</span><select class="tl-answer">' +
+                '<option value="">Choose…</option>' +
+                '<option value="RETURNED">He drove back to the barn</option>' +
+                '<option value="NO_RETURN">He went home from the last customer</option></select></label>' +
+              '<label class="field"><span>Time he got back (only if he drove back)</span>' +
+                '<input type="time" class="tl-time" autocomplete="off"></label>' +
+              '<button type="button" class="btn btn--primary" data-act="truth-labor" data-id="' + rid + '">SAVE</button>' +
+              '<p class="sub tv-says" aria-live="polite"></p>' +
+            '</div>';
           }).join('')
         : '');
     openSheet({ title: 'Needs attention', subtitle: 'Delivered is not paid. Charged is not received.',

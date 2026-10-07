@@ -99,24 +99,30 @@ console.log('\n== owed is not paid ==');
 
 console.log('\n== the same Saturday cannot be paid through two doors ==');
 {
+  /* A day of its own (the section above already recorded and paid DAY by hand). */
+  const DUP_DAY = new Date(Date.parse(DAY + 'T12:00:00Z') + 7 * 86400000).toISOString().slice(0, 10);
   /* The dangerous shape: the app closed the day AND somebody typed the hours in
      later. Both statements are true. Paying both pays twice. */
   const w1 = await req('/api/operator/back-office', { body: { work: {
-    driver_id: DRIVER, work_date: DAY, hours: 6.5,
+    driver_id: DRIVER, work_date: DUP_DAY, hours: 6.5,
     source: 'APP_DERIVED' } } });
   eq('an app-derived record for the day is accepted', w1.status, 200, w1.data);
+  /* money-books-fixes-1 (B2): a second record for the same person and day is no longer saved and
+     flagged afterwards. It is refused, with what is already there, unless the person entering it
+     says it is ADDITIONAL work and why. */
   const w2 = await req('/api/operator/back-office', { body: { work: {
-    driver_id: DRIVER, work_date: DAY, hours: 6.5 } } });
-  eq('  and so is a hand-typed one, because both may be true', w2.status, 200, w2.data);
-  ok('    but HSF says immediately that they are the same day',
-     w2.data.possible_duplicate === true, w2.data);
-  ok('      and refuses to say which is right',
-     /choose which one is true/i.test(String(w2.data.duplicate_note)), w2.data.duplicate_note);
+    driver_id: DRIVER, work_date: DUP_DAY, hours: 6.5 } } });
+  eq('  a hand-typed one for the same day is refused, because paying both pays twice', w2.status, 409, w2.data);
+  ok('    and HSF says immediately that the day already has a record',
+     /already has a work record/i.test(String((w2.data && w2.data.error && w2.data.error.message) || '')), w2.data);
+  const w3 = await req('/api/operator/back-office', { body: { work: {
+    driver_id: DRIVER, work_date: DUP_DAY, hours: 1, additional: true, additional_reason: 'Drive back to the barn' } } });
+  eq('  extra work on the same day is accepted only when marked additional with a reason', w3.status, 200, w3.data);
 
   const bo = await req('/api/operator/back-office');
   const flagged = (bo.data.possible_duplicates || [])
-    .filter((d) => d.driver_id === DRIVER && d.work_date === DAY);
-  eq('  and it is on the back-office queue', flagged.length, 1, flagged);
+    .filter((d) => d.driver_id === DRIVER && d.work_date === DUP_DAY);
+  eq('  and a stated addition is not called a duplicate', flagged.length, 0, flagged);
 }
 
 console.log('\n== calculating the same work twice does not owe it twice ==');

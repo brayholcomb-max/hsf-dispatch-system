@@ -83,10 +83,17 @@ export function minutesFrom({ startAt, endAt, hours, minutes }) {
    The database already refuses a second APP_DERIVED row for a day. This is the
    half the database cannot do: noticing that a MANUAL row describes a day an
    APP row already covers, and refusing to answer which is right. */
+/* MORE WORK THE SAME DAY IS SAID SO (money-books-fixes-1, B2). A second record for one person and
+   one day is accepted only when the person entering it says it is ADDITIONAL work and why — a real
+   evening after a real morning, a drive back to the barn the app never saw. The reason is kept at the
+   front of the record's notes, where this detector reads it. */
+export const ADDITIONAL_WORK_PREFIX = 'ADDITIONAL: ';
+
 export async function duplicateWork(db, { dataMode = 'PRODUCTION' } = {}) {
   const { results = [] } = await db.prepare(
     `SELECT w.driver_id, w.work_date, d.display_name AS driver_name,
             COUNT(*) AS n,
+            SUM(CASE WHEN w.notes LIKE '${ADDITIONAL_WORK_PREFIX}%' THEN 1 ELSE 0 END) AS additional,
             SUM(w.minutes) AS total_minutes,
             GROUP_CONCAT(w.id) AS ids,
             GROUP_CONCAT(w.source) AS sources,
@@ -102,6 +109,12 @@ export async function duplicateWork(db, { dataMode = 'PRODUCTION' } = {}) {
     const sources = String(r.sources || '').split(',');
     const mixed = sources.includes('APP_DERIVED') &&
       sources.some((s) => s === 'MANUAL_CONFIRMED');
+    /* TWO HAND-TYPED RECORDS ARE THE SAME DANGER (B2). Only an app record beside a typed one was
+       ever called a likely duplicate, so typing a day in twice paid it twice in silence. What is
+       NOT a likely duplicate is a day with one record plus records each marked ADDITIONAL, with a
+       reason, by the person who entered them. */
+    const unexplained = Number(r.n) - Number(r.additional || 0);
+    const likely = unexplained > 1;
     return {
       driver_id: r.driver_id,
       driver_name: r.driver_name,
@@ -113,14 +126,18 @@ export async function duplicateWork(db, { dataMode = 'PRODUCTION' } = {}) {
       /* An app record and a hand-typed record for the same day is the
          dangerous shape. Two manual records may be a real morning and a real
          evening, so it is reported without an accusation. */
-      likely_duplicate: mixed,
+      likely_duplicate: likely,
+      additional_records: Number(r.additional || 0),
       headline: (String(r.driver_name || 'A driver').split(/\s+/)[0] || 'A driver').toUpperCase() +
         ' HAS TWO WORK RECORDS FOR ' + r.work_date,
-      detail: mixed
+      detail: mixed && likely
         ? 'One came from the app closing that day and one was typed in later. ' +
           'Paying both would pay the same hours twice.'
-        : 'Two records for the same day. They may both be real; nothing has ' +
-          'been paid on either.',
+        : likely
+          ? 'The same day was typed in more than once and neither says it is extra work. ' +
+            'Paying both would pay the same hours twice.'
+          : 'More than one record for the same day, each extra one marked as additional work ' +
+            'with a reason.',
       action: 'Open the day and say which record is true.'
     };
   });
@@ -438,19 +455,35 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
         AND COALESCE(r.data_mode, 'PRODUCTION') = ?
       ORDER BY r.route_date DESC LIMIT 5`
   ).bind(dataMode).all());
+  /* WHOSE DAY HAS NO HOURS, BY PERSON AND DAY (money-books-fixes-1, B2). This matched work to a
+     route, and hours typed on ENTER HOURS carry no route — so a day that had been entered and PAID
+     (production's 2026-09-19, both drivers) stayed on the card for ever, and the card counted routes
+     rather than days. Work is a person's day, whichever door it came through: a record for that
+     driver on that date, from any source, answers it. And a delivered day nobody finished in the app
+     never closed, so it was never asked about at all (Lowell's 2026-09-26) — against this card's own
+     rule. A day counts once it is over (before today, by the Georgia calendar) and something on it
+     was delivered, or once it was closed. */
   const hoursP = quiet(db.prepare(
-    `SELECT r.id AS route_id, r.route_date, r.driver_id, d.display_name AS driver_name,
-            dep.departed_at, c.recorded_late
+    `SELECT r.driver_id, r.route_date, d.display_name AS driver_name,
+            MIN(r.id) AS route_id, GROUP_CONCAT(r.id) AS route_ids,
+            MAX(dep.departed_at) AS departed_at,
+            MAX(CASE WHEN c.route_id IS NULL THEN 0 ELSE 1 END) AS closed,
+            MAX(COALESCE(c.recorded_late, 0)) AS recorded_late
        FROM routes r
        JOIN drivers d ON d.id = r.driver_id
-       JOIN route_day_close c ON c.route_id = r.id
+       LEFT JOIN route_day_close c ON c.route_id = r.id
        LEFT JOIN route_departures dep ON dep.route_id = r.id
-       LEFT JOIN employee_work w ON w.route_id = r.id AND w.status = 'RECORDED'
-                                AND w.data_mode = ?
-      WHERE r.status = 'APPROVED' AND COALESCE(r.data_mode, 'PRODUCTION') = ?
-        AND w.id IS NULL
-      ORDER BY r.route_date ASC`
-  ).bind(dataMode, dataMode).all());
+      WHERE r.status <> 'CANCELED' AND COALESCE(r.data_mode, 'PRODUCTION') = ?
+        AND r.practice_session_id IS NULL
+        AND (c.route_id IS NOT NULL
+             OR (r.route_date < ? AND EXISTS (SELECT 1 FROM route_stops s
+                                               WHERE s.route_id = r.id AND s.status = 'COMPLETE')))
+        AND NOT EXISTS (SELECT 1 FROM employee_work w
+                         WHERE w.driver_id = r.driver_id AND w.work_date = r.route_date
+                           AND w.status = 'RECORDED' AND w.data_mode = ?)
+      GROUP BY r.driver_id, r.route_date
+      ORDER BY r.route_date ASC, d.display_name ASC`
+  ).bind(dataMode, businessToday(now), dataMode).all());
 
   if (dataMode === 'PRODUCTION') {
     try {
@@ -515,17 +548,23 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
   if (hoursRows.length) {
     const days = [...new Set(hoursRows.map((r) => r.route_date))];
     const who = [...new Set(hoursRows.map((r) => String(r.driver_name || '').split(/\s+/)[0]))].filter(Boolean);
+    const neverClosed = hoursRows.filter((r) => !Number(r.closed)).length;
     out.push({ severity: 'WARN', type: 'PAY_HOURS_NEEDED',
       title: hoursRows.length === 1
         ? (who[0] || 'SOMEBODY').toUpperCase() + '’S HOURS FOR ' + days[0] + ' NEED REVIEW'
         : hoursRows.length + ' DAYS OF PAY NEED HOURS',
-      detail: hoursRows.every((r) => !r.departed_at)
+      detail: hoursRows.every((r) => !r.departed_at && Number(r.closed))
         ? 'The day was finished in the app but no departure was recorded, so HSF has no start ' +
           'time and cannot work out what is owed. It is not $0 — it is unknown.'
-        : 'HSF cannot work the hours out from what the app recorded. Nobody is paid from a guess.',
+        : neverClosed === hoursRows.length
+          ? 'Deliveries were made but the day was never finished in the app, so HSF has no end ' +
+            'time and cannot work out what is owed. It is not $0 — it is unknown.'
+          : 'HSF cannot work the hours out from what the app recorded. Nobody is paid from a guess.',
       recommended_action: hoursRows.length === 1 ? 'Enter the hours ' + (who[0] || 'he') + ' worked.'
         : 'Open PEOPLE TO PAY and enter the hours worked.',
-      days, people: who.length, items: hoursRows.length,
+      days, people: who.length, items: hoursRows.length, never_closed: neverClosed,
+      driver_days: hoursRows.map((r) => ({ driver_id: r.driver_id, work_date: r.route_date,
+        closed: !!Number(r.closed), departed: !!r.departed_at })),
       /* ONE DAY, ONE DRIVER: the card opens the hours sheet itself (DP1). */
       work_date: days.length === 1 ? days[0] : null,
       hours_driver_id: hoursRows.length === 1 ? hoursRows[0].driver_id : null,

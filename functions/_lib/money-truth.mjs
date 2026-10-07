@@ -268,6 +268,21 @@ export async function recordPaymentTruth(db, {
   const over = paid - received;
   const tip = Math.min(Math.max(0, Math.round(Number(tipCents) || 0)), over);
   const unexplained = over - tip;
+  /* AN OWNER CORRECTION IS THE AUTHORITY (money-books-fixes-1, B3). A line the owner ADJUSTED
+     (CORRECT BALANCE, or a write-off) says what this delivery was worth, and price-truth will never
+     move it again. A payment statement that agrees with it changes nothing about that; one that
+     disagrees would quietly turn the line back into RECEIVED with an UNCLASSIFIED difference and
+     undo the correction. It is refused, by name, and nothing is written. */
+  const adjusted = String(entry.status) === 'ADJUSTED';
+  /* Both figures are the owner's: what was received, and what was handed over. A stale $395 typed
+     against a line corrected to $355 receives the same $355 and would book the other $40 as an
+     UNCLASSIFIED overpayment (and count $395 into the house) — the correction undone by another road. */
+  const priorPaid = entry.paid_raw_cents === null || entry.paid_raw_cents === undefined
+    ? Number(entry.received_cents || 0) : Number(entry.paid_raw_cents);
+  if (adjusted && (received !== Number(entry.received_cents || 0) || paid !== priorPaid)) {
+    return { ok: false, code: 'OWNER_ADJUSTED', entry_id: entry.id,
+      amount_cents: due, received_cents: Number(entry.received_cents || 0) };
+  }
   const priorClass = entry.difference_class;
   const next = {
     received_cents: received,
@@ -280,7 +295,7 @@ export async function recordPaymentTruth(db, {
     payment_method: method ? String(method).toUpperCase() : entry.payment_method,
     payment_verification_source: String(source).toUpperCase(),
     payment_date: paymentDate || entry.payment_date || null,
-    status: complimentary ? 'NO_PAYMENT_DUE' : statusFor(due, received)
+    status: complimentary ? 'NO_PAYMENT_DUE' : (adjusted ? 'ADJUSTED' : statusFor(due, received))
   };
   const same = (a, b) => (a === null || a === undefined ? null : String(a)) === (b === null || b === undefined ? null : String(b));
   const changed = Object.keys(next).filter((k) => !same(entry[k], next[k]));
@@ -337,8 +352,10 @@ export async function recordPaymentTruth(db, {
        WITH A DRIVER card went on reporting money this screen had just counted in. The other
        door (MONEY → CASH RECEIVED) has settled the ledger since CR1; this one did not. */
     if (m === 'CASH' || m === 'CHECK') {
+      /* B1: the figure counted here is the money in the house. The driver's tip is his and is not
+         HSF cash, so it is left out; what remains is what this person says he has. */
       statements.push(...receivedCustodyStatements(db, {
-        stopId: entry.route_stop_id, ts, who, newId
+        stopId: entry.route_stop_id, ts, who, newId, countedCents: paid - tip, instrument: m
       }));
     }
   }

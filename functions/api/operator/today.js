@@ -15,7 +15,7 @@ import { backOfficeNeeds } from '../../_lib/back-office.mjs';
 import { convergeLedger } from '../../_lib/money-truth.mjs';
 import { dollarStringFromCents } from '../../_lib/db.mjs';
 import { getStandardsByRev } from '../../_lib/standards.mjs';
-import { expectedStopCents } from '../../_lib/money-by-driver.mjs';
+import { expectedStopCents, ADJUSTED_SQL } from '../../_lib/money-by-driver.mjs';
 import { refreshStaffingInBackground, staffingFreshness } from '../../_lib/staffing-refresh.mjs';
 import { customerMessagesDue } from '../../_lib/messages.mjs';
 import { deriveObligations, openObligations, openObligationCount } from '../../_lib/obligations.mjs';
@@ -211,7 +211,8 @@ export const onRequestGet = handler(async (context) => {
             o.package, o.service, o.amount_due_cents, o.amount_override_cents, o.customer_name,
             o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
             s.finalized_amount_cents,
-            p.method, p.verified_amount_cents, p.custody_state
+            p.method, p.verified_amount_cents, p.custody_state,
+            ${ADJUSTED_SQL} AS adjusted_cents
        FROM route_stops s
        JOIN routes r ON r.id = s.route_id
        JOIN orders o ON o.id = s.order_id
@@ -653,7 +654,9 @@ export const onRequestGet = handler(async (context) => {
     /* CR1: the same rule the review and the money screen use. The copy that
        lived here read `priceItems(...).totalCents`, a field that does not exist,
        so a completed MIXED order showed a blank amount and a false mismatch. */
-    const due = expectedStopCents(row, snap, std).expected;
+    /* B3: an owner correction outranks the frozen figure, as on MONEY. */
+    const due = row.adjusted_cents !== null && row.adjusted_cents !== undefined
+      ? Number(row.adjusted_cents) : expectedStopCents(row, snap, std).expected;
     const method = String(row.method || '').toUpperCase();
     const verified = row.verified_amount_cents;
 

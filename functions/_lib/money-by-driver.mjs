@@ -21,6 +21,18 @@ const money = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
 
 export { PHYSICAL, METHODS };
 
+/* WHAT THE OWNER SAID IT WAS WORTH (money-books-fixes-1, B3). A ledger line the owner ADJUSTED
+   (CORRECT BALANCE) is the money authority for that delivery: price-truth never moves it again, and
+   neither may this screen. The frozen stop amount is what approval knew; the correction is what the
+   owner knows. Read per stop, in the row query, with the order's key first and the stop's own line
+   as the fallback for a line written before keys existed. A write-off is ADJUSTED too, and keeps the
+   delivery's full amount, so reading it here changes nothing about a write-off. */
+export const ADJUSTED_SQL = `COALESCE(
+    (SELECT e.amount_cents FROM revenue_entries e
+      WHERE e.status = 'ADJUSTED' AND e.source_key = 'HSF-ORDER-' || o.id LIMIT 1),
+    (SELECT e2.amount_cents FROM revenue_entries e2
+      WHERE e2.status = 'ADJUSTED' AND e2.source_type = 'APP_DELIVERY' AND e2.source_ref = 'stop:' || s.id LIMIT 1))`;
+
 /* WHAT THIS DELIVERY SHOULD HAVE COLLECTED — THE ONE RULE (CR1, extracted unchanged).
 
    Money-by-driver has always owned this precedence, and TODAY carried its own
@@ -82,7 +94,8 @@ export async function moneyByDriver(db, date) {
             o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
             r.driver_id, d.display_name AS driver_name,
             p.method, p.verified_amount_cents, p.reconciliation_status,
-            p.custody_state, p.tip_cents
+            p.custody_state, p.tip_cents,
+            ${ADJUSTED_SQL} AS adjusted_cents
        FROM route_stops s
        JOIN routes r ON r.id = s.route_id
        JOIN orders o ON o.id = s.order_id
@@ -117,7 +130,15 @@ export async function moneyByDriver(db, date) {
        could answer. Every stop on a day shares a handful of revisions. */
     if (!stdCache.has(row.standards_rev)) stdCache.set(row.standards_rev, await getStandardsByRev(db, row.standards_rev));
     const std = stdCache.get(row.standards_rev);
-    const { expected, lines } = expectedStopCents(row, snap, std);
+    const priced = expectedStopCents(row, snap, std);
+    const lines = priced.lines;
+    /* B3: the owner's correction, when there is one, is what this delivery should have collected.
+       Comparing the verified figure with the frozen amount instead listed a corrected delivery as a
+       mismatch and offered a CONFIRM that, prefilled with the stale amount, undid the correction. */
+    const ownerCorrected = row.adjusted_cents !== null && row.adjusted_cents !== undefined &&
+      Number(row.adjusted_cents) !== priced.expected;
+    const expected = row.adjusted_cents !== null && row.adjusted_cents !== undefined
+      ? Number(row.adjusted_cents) : priced.expected;
 
     const key = row.driver_id || 'UNASSIGNED';
     if (!byDriver.has(key)) {
@@ -133,10 +154,19 @@ export async function moneyByDriver(db, date) {
         non_cash_received_cents: 0, non_cash_awaiting_cents: 0,
         needs_verification: [], unpaid: [], mismatches: [], short_paid: [],
         written_off: [], written_off_cents: 0,
+        /* Deliveries whose amount is the owner's correction rather than the frozen figure. Shown
+           as information, never as something to confirm. */
+        owner_corrected: [],
         tips_cents: 0
       });
     }
     const card = byDriver.get(key);
+    if (ownerCorrected) {
+      card.owner_corrected.push({ route_stop_id: row.route_stop_id, order_id: row.order_id,
+        customer_name: row.customer_name, frozen_cents: priced.expected, corrected_cents: expected,
+        what: row.customer_name + ' — corrected by the owner to ' + money(expected) +
+          ' (the route said ' + money(priced.expected) + ').' });
+    }
     card.deliveries += 1;
     card.expected_cents += expected;
 

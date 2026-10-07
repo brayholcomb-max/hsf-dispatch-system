@@ -8,6 +8,8 @@
      POST { action: 'VERIFY_PAYMENT', order_id, paid_cents, method, tip_cents,
             payment_date, source, reason }
      POST { action: 'LINK_ENTRY', entry_id, order_ids, reason }
+     POST { action: 'CASH_NOT_BANKED', route_stop_id, where: 'HOUSE' | 'BANKED', deposited_on }
+     POST { action: 'LABOR_END', route_id, answer: 'RETURNED' | 'NO_RETURN', return_time: 'HH:MM', note }
      POST { action: 'TRACKER_PREVIEW', from, rows: [...] | unavailable: true }
                                 A HELPER. Compares HSF truth with the Revenue Track
                                 rows it is given and answers with plain ADD /
@@ -20,6 +22,7 @@ import {
   convergeLedger, moneyNeeds, recordPaymentTruth, linkLedgerEntry,
   trackerIntents, planTracker, trackerLines, TRACKER_SYSTEM
 } from '../../_lib/money-truth.mjs';
+import { cashNotBanked, settleCashNotBanked, laborEndUnknown, recordLaborEnd } from '../../_lib/money-evidence.mjs';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const WORDS = {
@@ -34,8 +37,31 @@ const WORDS = {
   NO_SUCH_ENTRY: 'No such money line.',
   ENTRY_ALREADY_BELONGS_TO_AN_ORDER: 'That money line already belongs to one order.',
   ENTRY_ALREADY_LINKED: 'That money line already covers other orders. Nothing was changed.',
-  NO_SUCH_ORDER: 'One of those orders does not exist.'
+  NO_SUCH_ORDER: 'One of those orders does not exist.',
+  OWNER_ADJUSTED: 'The owner already corrected this delivery\u2019s balance. Nothing was changed. If the money ' +
+    'really is different, correct the revenue line first.',
+  STOP_REQUIRED: 'Which delivery is this cash from?',
+  WHERE_REQUIRED: 'Say where the cash is: in the house, or banked.',
+  DEPOSIT_DATE_REQUIRED: 'Say the day it was banked.',
+  DEPOSIT_DATE_OUT_OF_RANGE: 'The bank day has to be on or after the delivery and not in the future.',
+  NOT_OPEN: 'That is no longer waiting on you. Nothing was changed.',
+  ROUTE_REQUIRED: 'Which day and driver is this?',
+  ANSWER_REQUIRED: 'Say whether he drove back to the barn or went home.',
+  RETURN_TIME_REQUIRED: 'Say what time he got back to the barn, like 15:20.',
+  RETURN_TIME_OUT_OF_RANGE: 'That time is not after he finished the day (or is more than four hours after it).'
 };
+
+/* THE TWO OPEN-ITEM KINDS (money-books-fixes-1): cash counted and not banked, and a day that ended at
+   the customer with no return. Read only here, for Bray's list; TODAY's load is unchanged. */
+async function openItems(db) {
+  const quiet = (p) => p.catch(() => null);
+  const [cash, labor] = await Promise.all([quiet(cashNotBanked(db)), quiet(laborEndUnknown(db))]);
+  return {
+    cash_not_banked: cash || [],
+    labor_evidence: labor || [],
+    open_items_unreadable: cash === null || labor === null
+  };
+}
 
 export const onRequestGet = handler(async (context) => {
   const { denied, db } = await requireOperator(context);
@@ -43,8 +69,11 @@ export const onRequestGet = handler(async (context) => {
   const url = new URL(context.request.url);
   const from = DATE.test(url.searchParams.get('from') || '') ? url.searchParams.get('from') : '2026-01-01';
   const converged = await convergeLedger(db, { actor: 'SYSTEM:money-truth' });
-  const needs = await moneyNeeds(db, { today: businessToday(), trackerFrom: from });
-  return ok({ owner: 'BRAY', converged, ...needs,
+  const [needs, items] = await Promise.all([
+    moneyNeeds(db, { today: businessToday(), trackerFrom: from }), openItems(db)]);
+  return ok({ owner: 'BRAY', converged, ...needs, ...items,
+    counts: { ...needs.counts, cash_not_banked: items.cash_not_banked.length,
+      labor_time_needs_evidence: items.labor_evidence.length },
     note: 'Delivery completion and payment are separate. Expected is not received.' });
 });
 
@@ -67,6 +96,19 @@ export const onRequestPost = handler(async (context) => {
       paymentDate: body.payment_date || null, tipCents: body.tip_cents || 0,
       actor: who, reason: body.reason ? String(body.reason) : null
     });
+    return r.ok ? ok(r) : badRequest(WORDS[r.code] || r.code, { recorded: false, reason: r.code });
+  }
+
+  if (action === 'CASH_NOT_BANKED') {
+    const r = await settleCashNotBanked(db, { stopId: String(body.route_stop_id || '').trim(),
+      where: body.where, depositedOn: body.deposited_on ? String(body.deposited_on).trim() : null, who });
+    return r.ok ? ok(r) : badRequest(WORDS[r.code] || r.code, { recorded: false, reason: r.code });
+  }
+
+  if (action === 'LABOR_END') {
+    const r = await recordLaborEnd(db, { routeId: String(body.route_id || '').trim(), answer: body.answer,
+      returnTime: body.return_time ? String(body.return_time).trim() : null,
+      note: body.note ? String(body.note) : null, who });
     return r.ok ? ok(r) : badRequest(WORDS[r.code] || r.code, { recorded: false, reason: r.code });
   }
 
@@ -100,5 +142,6 @@ export const onRequestPost = handler(async (context) => {
         : 'The tracker rows were not provided, so nothing was compared. HSF Money is unaffected.' });
   }
 
-  return badRequest('Unknown action', { actions: ['CONVERGE', 'VERIFY_PAYMENT', 'LINK_ENTRY', 'TRACKER_PREVIEW'] });
+  return badRequest('Unknown action', { actions: ['CONVERGE', 'VERIFY_PAYMENT', 'LINK_ENTRY', 'TRACKER_PREVIEW',
+    'CASH_NOT_BANKED', 'LABOR_END'] });
 });
