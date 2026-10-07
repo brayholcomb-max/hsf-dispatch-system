@@ -286,6 +286,11 @@ try {
   /* ---------------------------------------------------------------- a 5.0H.106.1 phone's stored screen */
   await js(`(function(){ localStorage.setItem('hsfOperatorUi_v1', JSON.stringify({ screen: 'reorders' })); location.hash = ''; return 1; })()`);
   await chrome.goto(API + '/operator/');
+  /* A reload locks the app: unlock with this suite's PIN, as the phone would be. */
+  await wait(1500);
+  await js(`(function(){ var pc = document.getElementById('pinCard');
+    if (pc && !pc.hidden) { document.getElementById('pinInput').value = '3131'; document.getElementById('pinBtn').click(); }
+    return 1; })()`);
   ok('a phone that stored 5.0H.106.1\'s reorder screen opens Customer messages at the reorder rows', await waitFor(ON_REORDERS, 30000));
 
   /* ---------------------------------------------------------------- 320px, 200% text */
