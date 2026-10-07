@@ -34,7 +34,7 @@
 import { customerMessagesDue } from './messages.mjs';
 import { followUpQueue } from './customer-follow-up.mjs';
 import { salutationForOrder, customerNameParts, NAME_REQUIRED_WORDS } from './customer-name.mjs';
-import { businessToday, businessDayRange, addDays } from './business-date.mjs';
+import { businessToday, businessDayRange, addDays, businessDate } from './business-date.mjs';
 import { dayBeforeDeliveryDate } from './day-before.mjs';
 import { normalizePhone } from './canonical.mjs';
 import { newId, nowIso } from './db.mjs';
@@ -65,6 +65,15 @@ export function draftVersion(parts) {
   return 'v' + h.toString(16).padStart(8, '0');
 }
 
+/* A timestamp's Georgia business day (customer-messaging-2 on live main's Georgia-day fix): an ISO
+   instant's .slice(0, 10) is its UTC date, which from 8 PM Eastern is already tomorrow. A plain
+   YYYY-MM-DD passes through unchanged. */
+const geoDay = (ts, fallback) => {
+  const s = String(ts || '');
+  if (!s) return fallback;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  return businessDate(Date.parse(s)) || s.slice(0, 10);
+};
 const dayNum = (d) => Math.floor(Date.parse(String(d).slice(0, 10) + 'T12:00:00Z') / 86400000);
 const daysBetween = (a, b) => dayNum(b) - dayNum(a);
 
@@ -145,7 +154,8 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
       stale_reason: isUpdate ? (m.change_summary || 'The approved plan changed after they were told.') : null,
       bucket: m.due_status === 'OVERDUE' ? BUCKETS.OVERDUE : BUCKETS.TODAY,
       urgent: isUpdate,
-      due_date: kind === 'ACK' ? String(m.created_at || today).slice(0, 10) : today,
+      /* The order's GEORGIA day, never its UTC date (an 8:30 PM order is tomorrow in UTC). */
+      due_date: kind === 'ACK' ? geoDay(m.created_at, today) : today,
       why_due: kind === 'ACK' ? 'New order, not acknowledged yet'
         : (isUpdate ? 'Plan changed after the day-before text: ' + (m.change_summary || '')
           : 'Delivery ' + (m.delivery_date === dayBeforeDeliveryDate(today) ? 'tomorrow' : m.delivery_date) +
@@ -233,7 +243,7 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
         delivery_date: null, status: STATUS.READY, stale_kind: null, stale_reason: null,
         bucket: dueDate < today ? BUCKETS.OVERDUE : BUCKETS.TODAY, urgent: false,
         due_date: dueDate, age_days: Math.max(0, daysBetween(dueDate, today)),
-        why_due: 'Asked ' + String(o.sent_at || '').slice(0, 10) + ', no reply',
+        why_due: 'Asked ' + geoDay(o.sent_at, '') + ', no reply',
         detail: 'One follow-up is allowed, until ' + (o.closes_on || '') + '. Then no more texts this season.',
         auto_draft: o.draft || null,
         draft_version: draftVersion(['REORDER_FOLLOW_UP', o.customer, o.trigger_model || null]),
