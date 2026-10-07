@@ -401,7 +401,15 @@ export async function linkLedgerEntry(db, { entryId, orderIds, actor, reason }) 
                   (id, revenue_entry_id, source_key, field, old_value, new_value, actor, source, reason, created_at)
                 SELECT ?, ?, NULL, 'covers_order_ids_json', NULL, ?, ?, 'OWNER_LINK', ?, ?
                  WHERE EXISTS (SELECT 1 FROM revenue_entries WHERE id = ? AND covers_order_ids_json = ?)`)
-      .bind(newId('ecor'), entryId, json, actor || 'OPERATOR', reason, ts, entryId, json)
+      .bind(newId('ecor'), entryId, json, actor || 'OPERATOR', reason, ts, entryId, json),
+    /* THE LINK IS ON THE AUDIT TRAIL TOO (ops-integrity-1, books B8): who linked which money line to
+       which orders, and what it said before and after. Same batch, written only if the link was. */
+    db.prepare(`INSERT INTO audit_log (id, actor_type, actor_id, action, entity_type, entity_id, before_json, after_json, created_at)
+                SELECT ?, 'OPERATOR', ?, 'REVENUE_ENTRY_LINKED', 'revenue_entry', ?, ?, ?, ?
+                 WHERE EXISTS (SELECT 1 FROM revenue_entries WHERE id = ? AND covers_order_ids_json = ? AND updated_at = ?)`)
+      .bind(newId('aud'), actor || 'OPERATOR', entryId,
+        JSON.stringify({ covers_order_ids: null, amount_cents: entry.amount_cents, occurred_date: entry.occurred_date }),
+        JSON.stringify({ covers_order_ids: ids, reason }), ts, entryId, json, ts)
   ]);
   const applied = results && results[0] && results[0].meta && results[0].meta.changes;
   return applied ? { ok: true, changed: true, entry_id: entryId, covers: ids } : { ok: false, code: 'CHANGED_UNDERNEATH' };

@@ -72,7 +72,12 @@ export async function findContradictions(db, { today }) {
            FROM route_stops s JOIN routes r ON r.id = s.route_id
           WHERE ${PROD_STOP} AND UPPER(s.status) NOT IN ('COMPLETE','CANCELED')
             AND EXISTS (SELECT 1 FROM completion_events e WHERE e.route_stop_id = s.id AND e.event_type = 'DELIVERED')
-            AND NOT EXISTS (SELECT 1 FROM completion_events e WHERE e.route_stop_id = s.id AND e.event_type = 'COMPLETE')`
+            AND NOT EXISTS (SELECT 1 FROM completion_events e WHERE e.route_stop_id = s.id AND e.event_type = 'COMPLETE')
+            /* ALREADY CONFIRMED BY HAND (ops-integrity-1, books B6). The same exclusion as pastOpen below:
+               a delivery recorded in past_deliveries has its answer. Without it production's 9/26 order
+               (late closeout, then recorded by hand with its own ledger line) was asked about for ever on
+               TODAY and MONEY, and that stale item fed the $109 link question that produced a wrong link. */
+            AND NOT EXISTS (SELECT 1 FROM past_deliveries p WHERE p.order_id = s.order_id)`
       ).all()),
     dupes: quiet(db.prepare(
         `SELECT e.route_stop_id AS stop_id, COUNT(*) AS n FROM completion_events e
