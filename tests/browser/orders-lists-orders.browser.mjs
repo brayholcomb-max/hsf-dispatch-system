@@ -102,7 +102,10 @@ for (const [i, p] of PAST.entries()) {
 }
 const queue0 = (await api('/api/operator/repeat-revenue')).data || {};
 for (const p of PAST) {
-  const row = (queue0.opportunities || []).find((o) => String(o.customer || '').indexOf(p.last) !== -1);
+  /* By the order it came from: customer-messaging greets a past customer with no recorded title by
+     first name, so the greeting no longer carries the surname this used to match on. */
+  const row = (queue0.opportunities || []).find((o) => (p.oid && o.anchor_order_id === p.oid) ||
+    String(o.customer_name || o.customer || '').indexOf(p.last) !== -1);
   p.rr = row ? row.id : null;
 }
 ok('fixture: the four past customers are in the reorder queue', PAST.every((p) => p.rr), PAST.map((p) => p.rr));
