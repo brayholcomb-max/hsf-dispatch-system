@@ -355,23 +355,28 @@ export async function backOfficeTotals(db, { from, to, dataMode = 'PRODUCTION' }
    was downloaded and abandoned is not a shift, and 5.0H.71 is the pass that
    learned what happens when a missing value is read as a number. */
 export async function deriveWorkFromDayClose(db, { routeId, now = new Date().toISOString(), entered_by = 'SYSTEM' } = {}) {
-  const close = await db.prepare(
-    `SELECT c.route_id, c.driver_id, c.delivery_date, c.closed_at,
-            c.recorded_late, c.money_handoff, c.money_note,
-            dep.departed_at
-       FROM route_day_close c
-       LEFT JOIN route_departures dep ON dep.route_id = c.route_id
-      WHERE c.route_id = ?`).bind(routeId).first();
+  /* THE SAME FACTS THE SHIFT READ MODEL USES (timekeeping-1), so the work record, the MONEY day line and the RETURN
+     TIME REQUIRED card can never be computed from different rows. */
+  const [close, policy] = await Promise.all([
+    factsStatement(db, 'r.id = ? AND c.route_id IS NOT NULL', [routeId]).first(),
+    payStartBasis(db)
+  ]);
   if (!close) return { created: false, reason: 'DAY_NOT_CLOSED' };
+  close.delivery_date = close.route_date;
 
-  /* THE DAY STARTED WHEN THE TRUCK LEFT, and that is a separate, explicit
-     record. It is not the moment the phone opened the app, read the route, or
-     looked at the map. */
-  const startAt = close.departed_at || null;
+  /* WHERE THE PAID DAY STARTS IS THE OWNER'S RULE (timekeeping-1, pay.start_basis). Until he chooses, it is what it
+     has been since 5.0H.72: THE DAY STARTED WHEN THE TRUCK LEFT, a separate, explicit record, not the moment the phone
+     opened the app. Under BARN_ARRIVAL it is the first barn tap of the day; with none on record it falls back to the
+     departure and the record says so, because a floor is a real time and a guess is not. */
+  const start = payStartFrom(close, policy.basis);
+  const startAt = start.at;
+  const startNote = PAY_START_NOTE + (start.used || policy.basis) +
+    (policy.chosen ? '' : ' (owner has not chosen)') +
+    (start.fallback ? '; no barn arrival recorded, so it starts when the truck left' : '');
   /* A CLOSE RECORDED THE NEXT DAY IS NOT A RETURN TIME. Conrad closed the 5th
      on the 6th: a real confirmation, and useless as a clock. Deriving hours
      from it would say he worked twenty-six hours. */
-  const endAt = (Number(close.recorded_late) === 1) ? null : (close.closed_at || null);
+  const endAt = payEndFrom(close);
   let minutes = minutesFrom({ startAt, endAt });
   /* A ZERO-MINUTE DAY IS NOT A DAY (5.0H.73).
 
@@ -390,8 +395,11 @@ export async function deriveWorkFromDayClose(db, { routeId, now = new Date().toI
              work_date: close.delivery_date,
              why: (Number(close.recorded_late) === 1)
                ? 'The day was closed on a later date, so the close time is not a return time.'
-               : 'HSF has no usable departure time for that day, so it recorded ' +
-                 'nothing rather than a zero-hour shift.' };
+               : policy.basis === 'BARN_ARRIVAL'
+                 ? 'HSF has no barn arrival or departure time for that day, so it recorded nothing rather than a ' +
+                   'zero-hour shift.'
+                 : 'HSF has no usable departure time for that day, so it recorded ' +
+                   'nothing rather than a zero-hour shift.' };
   }
 
   const existing = await db.prepare(
@@ -406,8 +414,10 @@ export async function deriveWorkFromDayClose(db, { routeId, now = new Date().toI
      became two work rows and two amounts owed. The typed record stands; what the app worked out is
      kept beside it for comparison (heldDerivationEvidence) and raised on Needs attention when the two
      differ — never paid a second time. */
+  /* Computed under the owner's pay basis (timekeeping-1), and it says which, so the comparison is like for like. */
   const app = { driver_id: close.driver_id, work_date: close.delivery_date, start_at: startAt, end_at: endAt,
-    minutes, route_id: routeId };
+    minutes, route_id: routeId, start_basis: start.used || policy.basis, basis_chosen: !!policy.chosen,
+    start_is_departure_floor: !!start.fallback, notes: startNote };
   const held = await holdDerivationIfWorkExists(db, app, { now });
   if (held) return held;
 
@@ -422,6 +432,7 @@ export async function deriveWorkFromDayClose(db, { routeId, now = new Date().toI
          close's own try/catch then swallowed. The close's identity IS its
          route. */
       route_id: routeId, day_close_id: close.route_id, entered_by,
+      notes: startNote, start_basis: start.used, start_is_departure_floor: start.fallback,
       created_at: now, updated_at: now
     }
   };
@@ -457,14 +468,15 @@ export async function recordDerivedWork(db, r, { id = newId('wrk'), enteredBy = 
   const at = ts || new Date().toISOString();
   const res = await db.prepare(
     `INSERT INTO employee_work (id, driver_id, work_date, work_type, start_at, end_at,
-       minutes, source, evidence, route_id, day_close_id, status, data_mode,
+       minutes, source, evidence, route_id, day_close_id, status, notes, data_mode,
        entered_by, created_at, updated_at)
-     SELECT ?,?,?, 'DELIVERY_DRIVER', ?,?,?, 'APP_DERIVED', 'OBSERVED', ?,?, 'RECORDED',
+     SELECT ?,?,?, 'DELIVERY_DRIVER', ?,?,?, 'APP_DERIVED', 'OBSERVED', ?,?, 'RECORDED', ?,
             'PRODUCTION', ?, ?, ?
       WHERE NOT EXISTS (SELECT 1 FROM employee_work x WHERE x.driver_id = ? AND x.work_date = ?
                           AND x.status = 'RECORDED' AND x.data_mode = 'PRODUCTION')`
   ).bind(id, r.driver_id, r.work_date, r.start_at, r.end_at, r.minutes,
-    r.route_id, r.day_close_id, enteredBy, at, at, r.driver_id, r.work_date).run();
+    /* The pay-basis note (timekeeping-1): without it a barn-arrival-paid day reads as departure-based. */
+    r.route_id, r.day_close_id, r.notes || null, enteredBy, at, at, r.driver_id, r.work_date).run();
   if (res && res.meta && res.meta.changes) return { inserted: true, work_id: id };
   const held = await holdDerivationIfWorkExists(db, r, { now: at });
   return { inserted: false, held, work_id: held ? held.work_id : null };
@@ -495,7 +507,10 @@ export async function heldDerivations(db) {
       headline: (String(r.driver_name || 'A driver').split(/\s+/)[0] || 'A driver').toUpperCase() +
         '\u2019S HOURS FOR ' + r.work_date + ' DIFFER FROM THE APP',
       detail: 'Recorded: ' + h(typedMin) + ' h (' + (r.source === 'APP_DERIVED' ? 'app' : 'typed') + '); that is what will be paid. ' +
-        'FINISH DAY worked out ' + h(appMin) + ' h; it was kept for comparison and not added.',
+        'FINISH DAY worked out ' + h(appMin) + ' h' +
+        (app.start_basis ? ' (' + (app.start_basis === 'BARN_ARRIVAL' ? 'from barn arrival' : 'from when the truck left') +
+          (app.basis_chosen ? '' : ', owner has not chosen the pay start') + ')' : '') +
+        '; it was kept for comparison and not added.',
       action: 'Check the hours before paying.' });
   }
   return out;
@@ -505,6 +520,8 @@ export async function heldDerivations(db) {
    Everything the back office is currently on the hook for, in one read, so
    that MONEY can show one next action rather than a dashboard. */
 import { moneyNeeds } from './money-truth.mjs';
+import { factsStatement, payStartBasis, payStartFrom, payEndFrom, PAY_START_NOTE, returnTimeRequired,
+  returnTimeCard, payStartReview, payStartCard } from './shift-evidence.mjs';
 
 export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.now() } = {}) {
   const out = [];
@@ -522,6 +539,11 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
   const owedP = quiet(peopleToPay(db, { dataMode }));
   const cashP = quiet(cashOutstanding(db, { dataMode }));
   const recoveryP = quiet(openServiceRecovery(db, { dataMode, includeScheduled: false }));
+  /* THE SHIFT'S TWO OPEN QUESTIONS (timekeeping-1): a day finished with no return to the barn, asked while it is fresh,
+     and unpaid days whose amount depends on a pay rule the owner has not chosen. Started with the rest, so TODAY pays
+     no extra round trip for them. */
+  const returnP = quiet(returnTimeRequired(db, { now, dataMode }));
+  const payStartP = quiet(payStartReview(db, { dataMode }));
   /* NOBODY CAN BE PAID FOR THAT DAY, AND NOTHING SAID SO (MB1). A day the driver finished but
      never departed from in the app has no start time, so no work record is derived, so no pay
      is released — and the app went quiet about it. Production's 2026-09-19 is exactly this:
@@ -665,6 +687,24 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
       hours_driver_id: hoursRows.length === 1 ? hoursRows[0].driver_id : null,
       record_ids: hoursRows.map((r) => r.route_id) });
   }
+
+  /* RETURN TIME REQUIRED — one card per day that ended away from the barn with nobody saying where. Bounded by the
+     drivers who closed in the look-back; capped anyway, the rest counted on the last card. */
+  try {
+    const need = (await returnP) || [];
+    const shown = need.slice(0, 6);
+    for (const r of shown) out.push(returnTimeCard(r));
+    if (need.length > shown.length) {
+      out[out.length - 1].detail += ' ' + (need.length - shown.length) + ' more days need the same answer.';
+    }
+  } catch { /* the shift read being unreadable must not take the back office down */ }
+
+  /* WHEN PAY STARTS, while the owner has not said (or changed his answer after days were worked out). */
+  try {
+    const review = await payStartP;
+    const card = review ? payStartCard(review) : null;
+    if (card) out.push(card);
+  } catch { /* advisory */ }
 
   const cash = await cashP;
   const withDriver = cash.filter((c) => c.held_by_kind === 'DRIVER');

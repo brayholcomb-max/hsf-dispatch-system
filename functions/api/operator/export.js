@@ -166,6 +166,8 @@ const ENTITIES = {
      day-close row and got "0" from an endpoint that had never heard of the
      table. The answer happened to be right and the question was never asked. */
   route_day_close: 'SELECT * FROM route_day_close ORDER BY closed_at DESC',
+  /* timekeeping-1 (0090): barn arrivals and barn returns, as their own facts. Times and ids only. */
+  shift_events: 'SELECT * FROM shift_events ORDER BY COALESCE(occurred_at, recorded_at) DESC',
 
   /* 5.0H.70 — TABLES THAT AN AUDIT KEPT ASKING FOR AND SILENTLY GETTING
      NOTHING BACK. An unknown entity is refused with BAD_REQUEST, and a caller

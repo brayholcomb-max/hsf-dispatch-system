@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.106.4';
+  var OPERATOR_BUILD = 'Operator 5.0H.106.5';
 
   var state = {
     screen: 'today',
@@ -2527,6 +2527,12 @@
       actions = '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--primary" data-act="dm-hours" data-driver="' +
             esc(nx.hours_driver_id) + '" data-date="' + esc(nx.work_date) + '">ENTER HOURS</button>' +
+        '</div>';
+    } else if (nx.type === 'RETURN_TIME_REQUIRED') {
+      /* RETURN TIME REQUIRED (timekeeping-1 merge): the answer is recorded on MONEY → Needs attention (the
+         LABOR TIME NEEDS EVIDENCE row), so the card opens exactly that. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="go-labor-end">RECORD HOW THE DAY ENDED</button>' +
         '</div>';
     } else if (nx.type === 'CHECK_TEXTS') {
       actions = nx.checked_today ? '<p class="sub">Done for today.</p>'
@@ -8353,6 +8359,16 @@
     }
     if (act === 'packet-print') { try { window.print(); } catch (e) {} return; }
     if (act === 'truth-review') { return openMoneyTruthSheet(); }
+    if (act === 'go-labor-end') {
+      /* From TODAY's RETURN TIME REQUIRED card: MONEY, then Needs attention open on the fresh answer. */
+      if (state.screen !== 'money') state.moneyDate = state.screen === 'today' ? closingDayFromToday() : null;
+      state.screen = 'money'; render();
+      return api('/operator/money-truth').then(function (d) {
+        state.moneyTruth = d || null;
+        if (el('truthBody')) paintMoneyTruth();
+        openMoneyTruthSheet();
+      }).catch(function () { toast('Needs attention did not load. Open it from MONEY.'); });
+    }
     if (act === 'truth-verify') {
       var tvRow = document.querySelector('[data-truth-pay="' + id + '"]');
       if (!tvRow) return;

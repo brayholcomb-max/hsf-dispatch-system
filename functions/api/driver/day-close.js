@@ -31,6 +31,8 @@ import { deriveWorkFromDayClose, releasePayForRoute, recordDerivedWork } from '.
 import { writeInstant, refusedReturnAt, refusedClosedAt, quarantineDriverWrite, etClock,
   TIME_REFUSED_TYPE } from '../../_lib/driver-day-guard.mjs';
 import { businessDate } from '../../_lib/business-date.mjs';
+import { recordDayCloseFact, factsStatement, returnTimeRequiredFrom, payStartBasis, returnTimeCard }
+  from '../../_lib/shift-evidence.mjs';
 
 export const onRequestGet = handler(async (context) => {
   const db = requireDb(context.env);
@@ -163,6 +165,15 @@ export const onRequestPost = handler(async (context) => {
   ).run();
 
   const close = await dayCloseFor(db, routeId);
+
+  /* THE BARN RETURN AS ITS OWN FACT (timekeeping-1). FINISH DAY's BACK AT THE BARN, kept in shift_events beside the tap's
+     own RETURNED_TO_BARN, so the return is known when either one reached the server. Only a return on the route's own
+     day and not in the future: a refused or carried time never becomes one. Best-effort, like everything after the
+     close. */
+  try {
+    await recordDayCloseFact(db, { route, close, writeKey: String(body.write_key || '').trim() || null,
+      receivedAt, deviceId: who.deviceId || null });
+  } catch (e) { /* the day is closed; the return can be read from the close itself */ }
 
   /* THE REFUSED TIME, KEPT AND SHOWN (driver-day-guard-1). After the close, so the card can never
      stand in the way of the day closing. Says whose earlier close the time matches, when one does,
@@ -354,9 +365,26 @@ export const onRequestPost = handler(async (context) => {
     }
   } catch (e) { /* never block the close */ }
 
+  /* FINISH DAY IS NOT A BARN RETURN (timekeeping-1). A close with no return to the barn after the truck last left, and
+     no handoff, is RETURN TIME REQUIRED now, while the driver still remembers: the owner's TODAY card reads the same
+     facts on its next load. It is said here too, so a Driver release can ask "when did you get back?" on the spot.
+     4.20.0 ignores the field; nothing about the close changes because of it. */
+  let returnRequired = null;
+  try {
+    const facts = await factsStatement(db, 'r.id = ?', [routeId]).first();
+    const need = returnTimeRequiredFrom(facts, await payStartBasis(db));
+    if (need) {
+      returnRequired = { route_id: routeId, finished_at: need.finished_at, why: need.why,
+        ask: 'Did you drive back to the barn after your last delivery? What time did you get there?',
+        owner_card: returnTimeCard(need).title };
+    }
+  } catch (e) { /* the day is closed; TODAY reads the same facts */ }
+
   return ok({
     recorded: true, duplicate: false, route_id: routeId, close,
     recorded_late: late,
+    return_time_required: !!returnRequired,
+    ...(returnRequired ? { return_required: returnRequired } : {}),
     ...(timeRefused ? { time_refused: timeRefused } : {}),
     /* Reported so the Driver's own screen never has to mention it. This is a
        back-office consequence of finishing, not a thing the driver did. */

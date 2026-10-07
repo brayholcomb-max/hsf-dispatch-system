@@ -45,6 +45,7 @@ import { plausibleClientTime } from '../../_lib/client-time.mjs';
 import { writeInstant, routeIsBehind, onlyRouteFor, isDayClosed, quarantineDriverWrite, etClock }
   from '../../_lib/driver-day-guard.mjs';
 import { businessDate } from '../../_lib/business-date.mjs';
+import { recordLoadEventFact } from '../../_lib/shift-evidence.mjs';
 
 const today = () => businessToday();
 
@@ -521,13 +522,14 @@ export const onRequestPost = handler(async (context) => {
      and the timing readers use COALESCE(client_created_at, created_at). */
   const clientAt = plausibleClientTime(body.client_created_at, ts);
 
+  const rowId = newId('rle');
   const res = await db.prepare(
     `INSERT OR IGNORE INTO route_load_events
        (id, route_id, driver_id, delivery_date, load_index, event, planned_je,
         note, write_key, created_at, composition_json, truck_id, barn_event_json,
         counted_pieces, count_started_at, count_completed_at, client_created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).bind(newId('rle'), routeId, who.driverId, route.route_date, loadIndex, event,
+  ).bind(rowId, routeId, who.driverId, route.route_date, loadIndex, event,
     eventJe,
     String(body.note || '').trim() || null, writeKey || null, ts,
     compositionJson, truckIdForLoad, barnEventJson,
@@ -542,6 +544,15 @@ export const onRequestPost = handler(async (context) => {
       at: seen ? seen.created_at : null, event, load_index: loadIndex,
       note: 'Already recorded. Nothing was written a second time.' });
   }
+
+  /* THE SHIFT'S OWN FACTS, AT THE TAP (timekeeping-1). Load 1 being loaded puts the driver at the barn; the last
+     load's RETURNED_TO_BARN is the truck back at the barn. Written to shift_events after the day guard has placed the
+     event, with the phone time this handler already judged plausible. Best-effort: the load event is the record. */
+  try {
+    await recordLoadEventFact(db, { route, driverId: who.driverId, deviceId: who.deviceId || null, event,
+      loadIndex, writeKey: writeKey || null, rowId, clientAt: body.client_created_at || null,
+      occurredAt: clientAt, receivedAt: ts, note: String(body.note || '').trim() || null });
+  } catch (e) { /* the load event stands; the shift fact can be derived again from it */ }
 
   /* WHERE A RE-HOMED EVENT CAME FROM, kept beside it (driver-day-guard-1). The row itself is the
      right day's; this says which route the phone named, so nobody later reads it as a tap made on

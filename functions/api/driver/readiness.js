@@ -25,6 +25,18 @@ import { writeInstant, routeIsBehind, onlyRouteFor, isDayClosed, quarantineDrive
   from '../../_lib/driver-day-guard.mjs';
 import { businessDate } from '../../_lib/business-date.mjs';
 import { leftBarnCompositionJson, GO_INFERRED_LOAD_NOTE } from '../../_lib/onboard-inventory.mjs';
+import { recordLoadEventFact, recordChecklistFact } from '../../_lib/shift-evidence.mjs';
+
+/* THE BARN ARRIVAL A ONE-LOAD GO CARRIES (timekeeping-1). When the phone still held its own load-1 start, GO writes it
+   (PL-2), and that tap is the driver at the barn. A start inferred at GO is not an arrival and writes nothing. */
+async function goArrivalFact(db, route, { driverId, deviceId, loadEvents, loadStartedAt, departedAt, receipt }) {
+  if (!loadEvents.length || !loadStartedAt || Date.parse(loadStartedAt) > Date.parse(departedAt)) return;
+  try {
+    await recordLoadEventFact(db, { route, driverId, deviceId, event: 'LOAD_STARTED', loadIndex: 1,
+      writeKey: loadEventKey(route.id, 1, 'LOAD_STARTED'), clientAt: loadStartedAt, occurredAt: loadStartedAt,
+      receivedAt: receipt });
+  } catch (e) { /* the departure is recorded; the arrival is evidence on top of it */ }
+}
 
 /* ONE DEPARTURE, ONE RECORD OF IT (rc-os1-1 round 1). Two POSTs of the same queued departure (the
    phone's reconnect sync and a flush racing it) both read "no departure yet" before either wrote.
@@ -395,6 +407,8 @@ export const onRequestPost = handler(async (context) => {
           }
         })
       ]);
+      await goArrivalFact(db, route, { driverId: who.driverId, deviceId: who.deviceId || null, loadEvents,
+        loadStartedAt, departedAt: departedTs, receipt });
       const after = await db.prepare(
         `SELECT departed_at FROM route_departures WHERE route_id = ?`).bind(routeId).first();
       if (departRedirectedFrom) await departureRedirectAudit(db, who.driverId, routeId, departRedirectedFrom);
@@ -425,6 +439,8 @@ export const onRequestPost = handler(async (context) => {
       departureAudit(db, { actorId: who.driverId, action: 'ROUTE_DEPARTED', routeId, after: { departed_at: ts } })
     ]);
 
+    await goArrivalFact(db, route, { driverId: who.driverId, deviceId: who.deviceId || null, loadEvents,
+      loadStartedAt, departedAt: departedTs, receipt });
     const after = await db.prepare(
       `SELECT departed_at FROM route_departures WHERE route_id = ?`).bind(routeId).first();
     if (departRedirectedFrom) await departureRedirectAudit(db, who.driverId, routeId, departRedirectedFrom);
@@ -456,6 +472,13 @@ export const onRequestPost = handler(async (context) => {
     itemKey, state, note: body.note, phase,
     actorType: 'DRIVER', actorId: who.driverId, writeKey: body.write_key
   }));
+
+  /* HSF PROPERTY PICKED UP AT THE BARN PUTS THE DRIVER THERE (timekeeping-1). The tick carries no tap time, so the
+     receipt is kept and labelled as such. Best-effort: the tick is recorded. */
+  try {
+    await recordChecklistFact(db, { driverId: who.driverId, deviceId: who.deviceId || null, date, itemKey, state,
+      phase, writeKey: body.write_key || null, receivedAt: nowIso() });
+  } catch (e) { /* the checklist stands */ }
 
   /* The SAME shape the GET returns, including the return-phase state. The
      Driver app replaces its whole readiness object with this response, so a

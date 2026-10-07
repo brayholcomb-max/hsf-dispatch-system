@@ -24,6 +24,7 @@ import { newId, nowIso, dollarStringFromCents } from './db.mjs';
 import { businessToday, businessClock, businessDayOf, businessInstant } from './business-date.mjs';
 
 import { driverHourlyCents } from './back-office.mjs';
+import { factsStatement, endOfDay, ownerDayEndStatements } from './shift-evidence.mjs';
 
 /* The first delivery day the cash ledger covered in production. Cash from earlier days was settled
    before the ledger existed (it was counted in by reconciliation statements, not by a door that
@@ -255,9 +256,27 @@ async function laborRow(db, r, rate) {
   };
 }
 
+/* ONE "IS THE RETURN KNOWN" RULE (timekeeping-1 merge): the shift read model's endOfDay over the same facts the
+   RETURN TIME REQUIRED card and the work record use: a phone barn return, a handoff, an owner statement (shift_events
+   or LABOR_END_STATED) all answer it. The local rule above stays only as the fallback if that read fails. */
+async function withEndKnown(db, rows) {
+  if (!rows.length) return [];
+  let facts = null;
+  try {
+    const ids = rows.map((r) => r.route_id);
+    const { results = [] } = await factsStatement(db, 'r.id IN (' + ids.map(() => '?').join(',') + ')', ids).all();
+    facts = new Map(results.map((f) => [f.route_id, f]));
+  } catch { facts = null; }
+  return rows.map((r) => {
+    const f = facts && facts.get(r.route_id);
+    const known = f ? endOfDay(f).kind !== 'UNKNOWN' : returnKnown(r);
+    return { ...r, end_known: known };
+  });
+}
+
 export async function laborEndUnknown(db) {
   const rate = await driverHourlyCents(db);
-  const rows = (await laborCandidates(db)).filter((r) => !returnKnown(r));
+  const rows = (await withEndKnown(db, await laborCandidates(db))).filter((r) => !r.end_known);
   const out = [];
   for (const r of rows) out.push(await laborRow(db, r, rate));
   return out;
@@ -277,7 +296,7 @@ export async function recordLaborEnd(db, { routeId, answer, returnTime = null, n
     `SELECT after_json FROM audit_log WHERE entity_type = 'route' AND entity_id = ? AND action = 'LABOR_END_STATED'
       ORDER BY created_at ASC LIMIT 1`).bind(routeId).first();
   if (stated) return { ok: true, changed: false, already: true };
-  const [r] = (await laborCandidates(db, { routeId })).filter((x) => !returnKnown(x));
+  const [r] = (await withEndKnown(db, await laborCandidates(db, { routeId }))).filter((x) => !x.end_known);
   if (!r) return { ok: false, code: 'NOT_OPEN' };
 
   const ts = now || nowIso();
@@ -320,6 +339,11 @@ export async function recordLaborEnd(db, { routeId, answer, returnTime = null, n
                         AND action = 'LABOR_END_STATED' AND created_at = ?)`
     ).bind(extraCents, extraCents, reason, ts, r.comp_id, routeId, ts));
   }
+  /* ONE ANSWER DOOR (timekeeping-1 merge): the same owner answer is also the shift fact (BARN_RETURN at the stated
+     time, or NO_BARN_RETURN), so the RETURN TIME REQUIRED card and the work record read it too. */
+  const route = await db.prepare(
+    `SELECT id, driver_id, route_date, data_mode, practice_session_id, load_count FROM routes WHERE id = ?`).bind(routeId).first();
+  if (route) statements.push(...ownerDayEndStatements(db, { route, answer: a, returnAt, who: name, note, now: ts }));
   const res = await db.batch(statements);
   if (!(res && res[0] && res[0].meta && res[0].meta.changes)) return { ok: true, changed: false, already: true };
   const nm = firstName(r.driver_name);

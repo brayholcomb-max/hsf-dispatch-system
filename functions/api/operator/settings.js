@@ -11,6 +11,7 @@
 import { handler, ok, badRequest, readJson } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { nowIso, audit } from '../../_lib/db.mjs';
+import { PAY_START_BASES } from '../../_lib/shift-evidence.mjs';
 
 const DEFAULTS = {
   communications: {
@@ -27,6 +28,12 @@ const DEFAULTS = {
      records are kept regardless (HSF_LOCATION_PRIVACY.md). */
   location: {
     raw_retention_days: null
+  },
+  /* WHEN PAY STARTS (timekeeping-1). The owner's decision and nobody else's: BARN_ARRIVAL (the first barn tap of the
+     day) or ROUTE_DEPARTURE (the truck leaving). null means he has NOT chosen, and is reported that way everywhere pay
+     is reviewed; meanwhile HSF keeps paying from the departure, the rule since 5.0H.72 (shift-evidence.mjs). */
+  pay: {
+    start_basis: null
   }
 };
 
@@ -85,6 +92,13 @@ export const onRequestPost = handler(async (context) => {
         return badRequest(k + ' must be between ' + NUMERIC[k][0] + ' and ' + NUMERIC[k][1]);
       }
       merged[k] = n;
+    } else if (k === 'start_basis') {
+      if (v === null || v === '' || v === undefined) { merged[k] = null; continue; }
+      const b = String(v).trim().toUpperCase();
+      if (!PAY_START_BASES.includes(b)) {
+        return badRequest('start_basis must be BARN_ARRIVAL or ROUTE_DEPARTURE (or empty: not chosen)');
+      }
+      merged[k] = b;
     } else if (k === 'day_before_send_by') {
       if (!TIME_RE.test(String(v))) return badRequest('day_before_send_by must look like 18:00');
       merged[k] = String(v);

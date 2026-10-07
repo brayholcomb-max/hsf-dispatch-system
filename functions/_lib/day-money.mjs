@@ -34,6 +34,9 @@
 import { customerAmountSql } from './price-truth.mjs';
 import { moneyByDriver } from './money-by-driver.mjs';
 import { driverHourlyCents, owedFrom, minutesFrom } from './back-office.mjs';
+import { payStartBasis, payStartFrom, payBasisConsequence, barnArrivalOf, PAY_START_ACTIVE_WHEN_UNCHOSEN }
+  from './shift-evidence.mjs';
+import { GO_INFERRED_LOAD_NOTE } from './onboard-inventory.mjs';
 import { customerFacingSenderName } from './sender-identity.mjs';
 import { BONUS_CENTS, LEDGER_CUTOVER, BONUS_CLASS } from './review-attribution.mjs';
 import { storedDaySql } from './business-date.mjs';
@@ -192,8 +195,9 @@ export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: gi
   const rateP = driverHourlyCents(db);
   const byDriverP = givenByDriver ? Promise.resolve(givenByDriver) : moneyByDriver(db, date).catch(() => null);
 
-  const [open, custody, pay, expenses, bonuses, rate, byDriver, owing] = await Promise.all([
-    openP, custodyP, payP, expensesP, bonusP, rateP, byDriverP, owingP.catch(() => ({ results: [] }))
+  const policyP = payStartBasis(db);
+  const [open, custody, pay, expenses, bonuses, rate, byDriver, owing, policy] = await Promise.all([
+    openP, custodyP, payP, expensesP, bonusP, rateP, byDriverP, owingP.catch(() => ({ results: [] })), policyP
   ]);
 
   const custodyRows = (custody && custody.results) || [];
@@ -231,7 +235,7 @@ export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: gi
      ledger's base and adjustment). `driverPayLine` is now the only place, the review reads these
      rows, and when the ledger has a pay record its figures are the answer, field for field. A
      driver with two routes on one day is one person with one pay line. */
-  const drivers = payLines(payRows, { rate, bonusRows }).map((line) => {
+  const drivers = payLines(payRows, { rate, bonusRows, policy }).map((line) => {
     const cash = cashByDriver.get(line.driver_id) || null;
     const customer = byDriver && byDriver.drivers
       ? byDriver.drivers.find((d) => d.driver_id === line.driver_id) : null;
@@ -328,7 +332,7 @@ function bonusClass(b) {
    or the write failed and the sweep has not run) is read from the same two clocks the back office
    derives from, with the same 15-minute floor, so the review and this screen give one answer. */
 export const MIN_CREDIBLE_MINUTES = 15;
-export function hoursState(r, rate) {
+export function hoursState(r, rate, policy = null) {
   const hourly = Number(rate || 0) || null;
   if (r.minutes !== null && r.minutes !== undefined) {
     const minutes = Number(r.minutes);
@@ -336,8 +340,11 @@ export function hoursState(r, rate) {
       needs_review: false, why: null,
       labor_cents: hourly ? Math.round((minutes / 60) * hourly) : null, hourly_cents: hourly };
   }
-  if (r.closed_at && Number(r.recorded_late) !== 1 && r.departed_at) {
-    const derived = minutesFrom({ startAt: r.departed_at, endAt: r.closed_at });
+  /* The same start the work record will use (timekeeping-1, pay.start_basis): the departure until the owner chooses,
+     the first barn tap under BARN_ARRIVAL. */
+  const start = payStartFrom(r, (policy && policy.basis) || PAY_START_ACTIVE_WHEN_UNCHOSEN);
+  if (r.closed_at && Number(r.recorded_late) !== 1 && start.at) {
+    const derived = minutesFrom({ startAt: start.at, endAt: r.closed_at });
     if (derived !== null && derived >= MIN_CREDIBLE_MINUTES) {
       return { minutes: derived, basis: 'DERIVED', needs_review: false, why: null,
         labor_cents: hourly ? Math.round((derived / 60) * hourly) : null, hourly_cents: hourly };
@@ -345,7 +352,7 @@ export function hoursState(r, rate) {
   }
   const why = !r.closed_at ? 'The day was never finished in the app.'
     : r.recorded_late ? 'The day was closed on a later date, so the clock cannot be trusted.'
-    : !r.departed_at ? 'No departure was recorded, so there is no start time.'
+    : !start.at ? 'No departure was recorded, so there is no start time.'
     : 'There is no usable start and end.';
   return { minutes: null, basis: 'UNKNOWN', needs_review: true, why, labor_cents: null, hourly_cents: hourly };
 }
@@ -370,9 +377,9 @@ function payState(r, hours) {
  * will use (`owedFrom`) is applied to the same inputs: the driver's clock, the settled rate, and
  * only the automatic bonuses the release would take (HSF's own ledger, not yet in a pay packet).
  * A bonus already stamped into an earlier pay packet is never shown again. */
-export function driverPayLine(r, { rate, bonuses = [] } = {}) {
+export function driverPayLine(r, { rate, bonuses = [], policy = null } = {}) {
   const comp = r.comp_id !== null && r.comp_id !== undefined;
-  const hours = hoursState(r, rate);
+  const hours = hoursState(r, rate, policy);
   const unstamped = bonuses.filter((b) => !b.compensation_id);
   const automatic = unstamped.filter((b) => bonusClass(b) === BONUS_CLASS.AUTOMATIC);
   const advisory = unstamped.filter((b) => bonusClass(b) !== BONUS_CLASS.AUTOMATIC);
@@ -427,7 +434,13 @@ export function driverPayLine(r, { rate, bonuses = [] } = {}) {
     paid_method: r.paid_method || null,
     paid_at: r.paid_at || null,
     comp_id: r.comp_id || null,
-    work_id: r.work_id || null
+    work_id: r.work_id || null,
+    /* WHAT EACH PAY-START RULE WOULD PAY (timekeeping-1), where pay is reviewed: "Arrival-based: 7.05 h / $112.80 ·
+       Departure-based: 5.53 h / $88.53", and whether the owner has chosen. Null when the day has no end yet. */
+    start_basis: r.closed_at && Number(r.recorded_late) !== 1
+      ? payBasisConsequence({ arrivalAt: barnArrivalOf(r), departedAt: r.departed_at || null, endAt: r.closed_at,
+          hourlyCents: hourly || rate, policy })
+      : null
   };
 }
 
@@ -566,8 +579,15 @@ export function closeoutFrom({ date, open, drivers = [], toDepositCents = 0, owi
    pay line and the closeout can never be computed from two different queries. */
 function payRowsQuery(db, date, dataMode) {
   return db.prepare(
-    `SELECT r.id AS route_id, r.driver_id, d.display_name AS driver_name,
+    `SELECT r.id AS route_id, r.driver_id, d.display_name AS driver_name, r.route_date,
             dep.departed_at, dc.closed_at, dc.return_at, dc.return_kind, dc.recorded_late,
+            /* timekeeping-1: the barn arrival, for the pay-start rule and for what the other rule would pay. */
+            (SELECT MIN(se.occurred_at) FROM shift_events se WHERE se.route_id = r.id AND se.event = 'BARN_ARRIVAL'
+                AND se.business_date = r.route_date) AS shift_arrival_at,
+            (SELECT MIN(COALESCE(le.client_created_at, le.created_at)) FROM route_load_events le
+              WHERE le.route_id = r.id AND le.load_index = 1
+                AND le.event IN ('LOAD_STARTED', 'LOAD_COUNTED', 'LOAD_CONFIRMED')
+                AND COALESCE(le.note, '') <> ?) AS load_arrival_at,
             dc.money_handoff,
             w.id AS work_id, w.minutes, w.source AS work_source, w.evidence AS work_evidence,
             c.id AS comp_id, c.owed_cents, c.paid_cents, c.payment_status, c.bonus_cents,
@@ -584,7 +604,7 @@ function payRowsQuery(db, date, dataMode) {
       WHERE r.route_date = ? AND r.status = 'APPROVED'
         AND COALESCE(r.data_mode, 'PRODUCTION') = ?
       ORDER BY d.display_name, r.id`
-  ).bind(dataMode, date, dataMode).all();
+  ).bind(GO_INFERRED_LOAD_NOTE, dataMode, date, dataMode).all();
 }
 function earnedBonusesQuery(db) {
   return db.prepare(
@@ -618,7 +638,7 @@ function owingQuery(db, date, dataMode) {
 }
 
 /* One pay line per driver on the day's approved routes (a driver with two routes is one person). */
-function payLines(payRows, { rate, bonusRows }) {
+function payLines(payRows, { rate, bonusRows, policy = null }) {
   const seen = new Set();
   const out = [];
   for (const r of payRows) {
@@ -626,7 +646,7 @@ function payLines(payRows, { rate, bonusRows }) {
     seen.add(r.driver_id);
     out.push({ driver_id: r.driver_id, driver_name: r.driver_name, first_name: firstName(r.driver_name),
       money_handoff: r.money_handoff || null,
-      ...driverPayLine(r, { rate, bonuses: bonusRows.filter((b) => b.driver_id === r.driver_id) }) });
+      ...driverPayLine(r, { rate, bonuses: bonusRows.filter((b) => b.driver_id === r.driver_id), policy }) });
   }
   return out;
 }
@@ -635,7 +655,7 @@ function payLines(payRows, { rate, bonusRows }) {
    each driver's pay state, who still owes by name, and whether a person closed the day. The same
    `closeoutFrom` the money screen uses; tips are not read here because no stage waits on them. */
 export async function dayCloseFacts(db, date, { dataMode = 'PRODUCTION' } = {}) {
-  const [open, pay, bonuses, rate, owing, house] = await Promise.all([
+  const [open, pay, bonuses, rate, owing, house, policy] = await Promise.all([
     dayMoneyOpen(db, date, { dataMode }),
     payRowsQuery(db, date, dataMode),
     earnedBonusesQuery(db).catch(() => ({ results: [] })),
@@ -648,9 +668,10 @@ export async function dayCloseFacts(db, date, { dataMode = 'PRODUCTION' } = {}) 
          JOIN route_stops s ON s.id = c.route_stop_id
          JOIN routes r ON r.id = s.route_id
         WHERE c.data_mode = ? AND r.route_date = ? AND c.held_by_kind = 'OWNER' AND c.status = 'OPEN'`
-    ).bind(dataMode, date).first().catch(() => null)
+    ).bind(dataMode, date).first().catch(() => null),
+    payStartBasis(db)
   ]);
-  const drivers = payLines((pay && pay.results) || [], { rate, bonusRows: (bonuses && bonuses.results) || [] });
+  const drivers = payLines((pay && pay.results) || [], { rate, bonusRows: (bonuses && bonuses.results) || [], policy });
   return closeoutFrom({ date, open, drivers, toDepositCents: Number((house && house.cents) || 0),
     owing: (owing && owing.results) || [] });
 }

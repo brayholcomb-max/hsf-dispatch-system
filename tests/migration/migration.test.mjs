@@ -326,6 +326,39 @@ console.log('\n== 0083 applies cleanly on top of 0082, and touches no existing r
       VALUES ('cid_a', '5550100199', 'NONE', 1, '[]', 's', 'BRAY', 't', 'b', '{}', 't', 't'), ('cid_b', '5550100199', 'NONE', 1, '[]', 's', 'BRAY', 't', 'b', '{}', 't', 't')`) !== null);
 }
 
+/* ================== D. 0090 ON TOP OF 0087 (TIMEKEEPING 1) ================== */
+/* Production is at 0083 + 0087; 0084-0086, 0088 and 0089 are reserved by parked branches, so 0090 must apply to a
+   database that has 0087 and none of them, add one table, and touch no existing row. */
+console.log('\n== 0090 applies cleanly on top of 0087, and touches no existing row ==');
+{
+  const T = join(WORK, 'timekeep.db');
+  const upTo87 = MIGRATIONS.filter((m) => m <= '0087_driver_location_activity.sql');
+  for (const f of upTo87) apply(T, f);
+  eq('the database is taken to 0087 (production) first', upTo87[upTo87.length - 1], '0087_driver_location_activity.sql');
+  const before = sql(T, "SELECT COUNT(*) FROM sqlite_master WHERE type='table'");
+  let err = null; try { apply(T, '0090_shift_events.sql'); } catch (e) { err = String(e.message).slice(0, 300); }
+  ok('0090 applies to a 0087 database', err === null, err);
+  eq('  it adds exactly one table', Number(sql(T, "SELECT COUNT(*) FROM sqlite_master WHERE type='table'")), Number(before) + 1);
+  let again = null; try { apply(T, '0090_shift_events.sql'); } catch (e) { again = String(e.message).slice(0, 300); }
+  ok('re-running 0090 is harmless', again === null, again);
+  sql(T, `INSERT INTO shift_events (id, route_id, driver_id, route_date, business_date, event, occurred_at, source,
+    time_basis, evidence, client_key, recorded_at, created_at) VALUES ('sev_1','rte_1','drv_1','2026-10-03','2026-10-03',
+    'BARN_RETURN','2026-10-03T18:49:27.780Z','PHONE','PHONE','LOAD_EVENT:RETURNED_TO_BARN:2','k1','2026-10-03T18:49:27.960Z',
+    '2026-10-03T18:49:27.960Z')`);
+  ok('one fact per route, event and key', sqlFails(T, `INSERT INTO shift_events (id, route_id, driver_id, route_date,
+    business_date, event, occurred_at, source, time_basis, evidence, client_key, recorded_at, created_at) VALUES ('sev_2',
+    'rte_1','drv_1','2026-10-03','2026-10-03','BARN_RETURN','2026-10-03T18:49:27.780Z','PHONE','PHONE','x','k1',
+    '2026-10-03T19:00:00Z','2026-10-03T19:00:00Z')`) !== null);
+  ok('a barn return must carry a time', sqlFails(T, `INSERT INTO shift_events (id, route_id, driver_id, route_date,
+    business_date, event, occurred_at, source, time_basis, evidence, client_key, recorded_at, created_at) VALUES ('sev_3',
+    'rte_1','drv_1','2026-10-03','2026-10-03','BARN_RETURN',NULL,'PHONE','PHONE','x','k3','2026-10-03T19:00:00Z',
+    '2026-10-03T19:00:00Z')`) !== null);
+  ok('an unknown event is refused', sqlFails(T, `INSERT INTO shift_events (id, route_id, driver_id, route_date,
+    business_date, event, occurred_at, source, time_basis, evidence, client_key, recorded_at, created_at) VALUES ('sev_4',
+    'rte_1','drv_1','2026-10-03','2026-10-03','LUNCH','2026-10-03T12:00:00Z','PHONE','PHONE','x','k4',
+    '2026-10-03T19:00:00Z','2026-10-03T19:00:00Z')`) !== null);
+}
+
 rmSync(WORK, { recursive: true, force: true });
 console.log('\n---------------------------------------------');
 console.log('PASSED ' + passes + '   FAILED ' + failures);

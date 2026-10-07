@@ -186,6 +186,10 @@ const AREA_BY_TYPE = {
   OBLIGATION_FOLLOW_UP_UNPAID: AREAS.FINANCIAL_BACK_OFFICE,
   EMPLOYEE_OWED: AREAS.FINANCIAL_BACK_OFFICE,
   PAY_HOURS_NEEDED: AREAS.FINANCIAL_BACK_OFFICE,
+  /* timekeeping-1: a day finished with no return to the barn (pay is a floor until somebody says), and unpaid days
+     whose amount depends on when pay starts. Both are pay questions. */
+  RETURN_TIME_REQUIRED: AREAS.FINANCIAL_BACK_OFFICE,
+  PAY_START_NOT_CHOSEN: AREAS.FINANCIAL_BACK_OFFICE,
   /* driver-day-guard-1: a phone that sent a tap or a time for a day that was over. The fact is kept;
      what it means for that day's hours is the back office's question. */
   PROBLEM_DRIVER_EVENT_QUARANTINED: AREAS.FINANCIAL_BACK_OFFICE,
