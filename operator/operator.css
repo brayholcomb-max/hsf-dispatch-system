@@ -1900,3 +1900,58 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
    an aria-label rather than a separate visible line above it. */
 .orders-top .field { margin-top: 0; }
 .orders-top .orders-title { margin: 0.875rem 0 0.625rem; }
+
+/* APPROVE & SEND TRUTH (Q3, 5.0H.107). One answer to "can this day go out", compact: a quiet READY
+   TO SEND above the button; N THINGS TO FIX with the next one first and its FIX as the one primary
+   action; SENT with the version, the time and the drivers. All rem, so large text works. */
+.sendbox { margin: 0 0 .5rem; padding: .5rem .75rem; border-radius: .625rem; background: #f3f4f6; }
+.sendbox--ready { padding: .25rem .75rem; background: transparent; }
+.sendbox--blocked { background: #fef2f2; border-left: .25rem solid #dc2626; }
+.sendbox--sent { background: #ecfdf5; border-left: .25rem solid #059669; }
+.sendbox-head { margin: 0; font-size: 1rem; font-weight: 800; letter-spacing: .02em; overflow-wrap: anywhere; }
+.sendbox--ready .sendbox-head { color: #047857; font-size: .875rem; }
+.sendbox-line { margin: .25rem 0 0; font-size: .9375rem; overflow-wrap: anywhere; }
+.sendbox-note { margin: .25rem 0 0; font-size: .875rem; font-weight: 700; color: #92400e; overflow-wrap: anywhere; }
+.sendbox .btn--big { margin: .5rem 0 0; }
+.sendbox-all { display: inline-flex; align-items: center; min-height: 2.75rem; margin: .25rem 0 0; }
+.rvbar .planbtn--blocked { display: block; width: 100%; margin: .25rem 0 0; }
+.sendlist { margin: 0 0 .75rem; }
+.sendlist-h { margin: 0 0 .5rem; font-size: 1rem; line-height: 1.25; overflow-wrap: anywhere; }
+.sendlist-items { margin: 0; padding-left: 1.25rem; }
+.sendfix { margin: 0 0 .75rem; overflow-wrap: anywhere; }
+.sendfix-what { margin: 0; font-weight: 700; }
+.sendfix-who { margin: .125rem 0 .25rem; font-size: .8125rem; color: var(--muted, #5a6270); }
+.sendfix .btn { margin: .25rem 0 0; }
+.send-state { margin: .5rem 0; font-size: .9375rem; overflow-wrap: anywhere; }
+.send-state--ready { font-weight: 800; color: #047857; }
+.send-state--blocked { padding: .375rem .625rem; border-radius: .5rem; background: #fef2f2; border-left: .25rem solid #dc2626; }
+.replan-line { margin: .25rem 0 .5rem; font-size: .875rem; color: var(--muted, #5a6270); overflow-wrap: anywhere; }
+.replan-line--busy { color: #92400e; font-weight: 700; }
+.plan-sent-when { font-weight: 400; }
+
+/* THE SEND BAR IS FIXED ABOVE THE TAB BAR (Q3 S17). It was `position: sticky`, which never stuck:
+   `main` and `body` clip sideways overflow, which makes them the sticky element's scroll box, so the
+   bar sat at the end of the route — under the tabs or a long scroll away. Fixed, slim, and the page
+   keeps room for it (--rvbar-h is measured by the app), so the end of the route is never behind it. */
+.rvbar { position: fixed; left: 0; right: 0; bottom: var(--nav-height); z-index: 30; margin: 0;
+  padding: .5rem calc(1rem + var(--safe-right)) .5rem calc(1rem + var(--safe-left));
+  border-top: 1px solid var(--line); background: var(--bg); box-shadow: 0 -.25rem .75rem rgba(0, 0, 0, .06); }
+.rvbar:empty { display: none; }
+.rvbar > * { max-width: 72rem; margin-left: auto; margin-right: auto; }
+.rvbar .sendbox { margin-bottom: .375rem; }
+.rvbar .sendbox--blocked .btn--big { margin-top: .375rem; }
+#main:has(> #reviewBar:not(:empty)) { padding-bottom: calc(var(--rvbar-h, 9rem) + 1rem); }
+.sendlist .planbtn--blocked { display: block; width: 100%; margin: .5rem 0 0; }
+/* A toast never covers the send (Q3 S17): with the send bar on screen it sits above that too. */
+#main:has(> #reviewBar:not(:empty)) ~ .toast { bottom: calc(0.75rem + var(--nav-height) + var(--rvbar-h, 9rem)); }
+.rvbar--tight .sendbox-line, .rvbar--tight .sendbox-note { display: none; }
+.rvbar--tight .sendbox { padding-top: .25rem; padding-bottom: .25rem; }
+.rvbar.rvbar--static { position: static; margin-top: .5rem; box-shadow: none; padding-left: 0; padding-right: 0; }
+.sendbox-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 .75rem; }
+.sendbox-top .sendbox-all { margin: 0; }
+/* The send bar is never painted under the page header (Q3, 320px at 200%): the header's z-index (45)
+   beat the bar's, so at the top of the page the header covered the bar's NOT SENT / THINGS TO FIX
+   line. The tab bar (40) stays below the bar's bottom edge either way. In a tight bar the head is a
+   size smaller so it stays one line where it can. */
+.rvbar { z-index: 46; }
+.rvbar--tight .sendbox-head { font-size: .875rem; }

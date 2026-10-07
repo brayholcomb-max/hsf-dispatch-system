@@ -13,6 +13,9 @@
  *   owner_out_by  HH:MM — the owner's barn work (every load and reload, loading time included) should be
  *                 finished by then. Drivers may keep delivering after it.
  *   all_done_by   HH:MM — optional: every delivery finished by then. Reported, never enforced.
+ *   starts_from   HH:MM — PLAN FROM NOW (Q3 S6): on the day itself, nobody's route starts before this.
+ *                 Set by the past-time guard's fix when a same-day plan still has times already behind
+ *                 it; a driver's own later start still wins. Never changes what a driver said.
  *
  * HOW IT REACHES THE PLANNER. applyCrewIntent() runs inside loadInputs(), so every planner caller — the
  * plan screen, APPROVE & SEND's preflight, the barn-start REVIEW REPAIR, the pins preview, the staffing
@@ -33,7 +36,7 @@ export const CREW_MODES = ['DEFAULT', 'USE_ALL'];
 const TIME_RE = /^([01]?\d|2[0-3]):([0-5]\d)$/;
 const key = (date) => 'crew_intent:' + date;
 
-export const DEFAULT_INTENT = Object.freeze({ mode: 'DEFAULT', include: [], exclude: [], owner_out_by: null, all_done_by: null });
+export const DEFAULT_INTENT = Object.freeze({ mode: 'DEFAULT', include: [], exclude: [], owner_out_by: null, all_done_by: null, starts_from: null });
 
 const mins = (t) => { const m = TIME_RE.exec(String(t || '').trim()); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
 const hhmm = (t) => { const m = TIME_RE.exec(String(t || '').trim()); return m ? String(Number(m[1])).padStart(2, '0') + ':' + m[2] : null; };
@@ -50,10 +53,10 @@ export function normalizeIntent(v) {
   const mode = CREW_MODES.includes(String(x.mode || '').toUpperCase()) ? String(x.mode).toUpperCase() : 'DEFAULT';
   const exclude = uniq(x.exclude);
   return { mode, include: uniq(x.include).filter((id) => !exclude.includes(id)), exclude,
-    owner_out_by: hhmm(x.owner_out_by), all_done_by: hhmm(x.all_done_by) };
+    owner_out_by: hhmm(x.owner_out_by), all_done_by: hhmm(x.all_done_by), starts_from: hhmm(x.starts_from) };
 }
 export const isDefaultIntent = (i) => { const n = normalizeIntent(i);
-  return n.mode === 'DEFAULT' && !n.include.length && !n.exclude.length && !n.owner_out_by && !n.all_done_by; };
+  return n.mode === 'DEFAULT' && !n.include.length && !n.exclude.length && !n.owner_out_by && !n.all_done_by && !n.starts_from; };
 
 export async function readCrewIntent(db, date) {
   const row = await db.prepare(`SELECT value_json, updated_at, updated_by FROM operator_settings WHERE key = ?`)
@@ -67,10 +70,11 @@ export async function readCrewIntent(db, date) {
 export async function validateIntent(db, date, intent) {
   const problems = [];
   const n = normalizeIntent(intent);
-  for (const f of ['owner_out_by', 'all_done_by']) {
+  for (const f of ['owner_out_by', 'all_done_by', 'starts_from']) {
     const raw = intent && intent[f];
     if (raw !== undefined && raw !== null && raw !== '' && !hhmm(raw)) {
-      problems.push({ kind: 'BAD_TIME', field: f, what: f === 'owner_out_by' ? 'OWNER OUT BY must be a time like 10:15.' : 'ALL DELIVERIES DONE BY must be a time like 15:30.' });
+      problems.push({ kind: 'BAD_TIME', field: f, what: f === 'owner_out_by' ? 'OWNER OUT BY must be a time like 10:15.'
+        : (f === 'starts_from' ? 'PLAN FROM must be a time like 10:45.' : 'ALL DELIVERIES DONE BY must be a time like 15:30.') });
     }
   }
   if (n.exclude.length) {
@@ -130,6 +134,15 @@ export function applyCrewIntent(inputs, intent, { pinnedDriverIds = [], plannabi
   }
   inputs.availability = inputs.availability.map((a) => (selected.includes(String(a.driver_id))
     ? { ...a, owner_required: 1 } : a));
+  /* PLAN FROM NOW (Q3 S6): nobody starts before `starts_from`. In memory only, on the rows the
+     planner reads; the driver's own answer on file is untouched, and a later start of his still wins. */
+  if (n.starts_from) {
+    const floor = mins(n.starts_from);
+    inputs.availability = inputs.availability.map((a) => {
+      const own = mins(a.requested_start);
+      return own !== null && own >= floor ? a : { ...a, requested_start: n.starts_from };
+    });
+  }
   /* WHO THE SOLVER WILL NOT SEE, AND WHY (operator-p0-operability-1): a selected driver the adapter
      is about to drop, with the one data state behind it. Selection itself is untouched: the owner
      chose him, and the report says why that choice cannot be honoured today. */
