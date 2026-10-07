@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.106.5';
+  var OPERATOR_BUILD = 'Operator 5.0H.109';
 
   var state = {
     screen: 'today',
@@ -556,9 +556,12 @@
     } else
     if (/^day:\d{4}-\d{2}-\d{2}$/.test(h)) { adoptRouteDate(h.slice(4)); state.screen = 'routes'; took = true; }
     else if (['today', 'orders', 'money', 'activity'].indexOf(h) !== -1) { state.screen = h; took = true; }
-    /* REORDER OPPORTUNITIES (ops-lane-1; orders-hotfix-1 5.0H.106.1): the evening reminder opens the
-       reorder list's own screen, reached from ORDERS, never the ORDERS list itself. */
-    else if (h === 'reorders') { state.screen = 'reorders'; state.scrollToReorders = true; took = true; }
+    /* REORDER OPPORTUNITIES: the evening reminder opens the reorder rows of the customer-message
+       queue (owner bug 2026-10-06), and #messages opens the whole queue. #reorders stays an ALIAS
+       (customer-messaging-2): 5.0H.106.1 gave it its own screen, and every notification and link
+       already sent with it still lands, now on the reorder rows of Customer messages. */
+    else if (h === 'reorders') { state.screen = 'messages'; state.msgFilter = 'REORDER'; state.msgLand = 'REORDER'; took = true; }
+    else if (h === 'messages') { state.screen = 'messages'; state.msgFilter = ''; took = true; }
     /* NOW (ops-lane-1): #now, or #now:YYYY-MM-DD for one day; #trucks is the same screen. */
     else if (/^(now|trucks)(:\d{4}-\d{2}-\d{2})?$/.test(h)) {
       var nd = /:(\d{4}-\d{2}-\d{2})$/.exec(h);
@@ -774,12 +777,18 @@
      Money landed 3,602 px down with no title in sight (SCROLL_CAPTURE_2026-10-07 section 4). When
      the screen changes, the window goes to 0 BEFORE the new screen paints, so anything that
      deliberately places the page afterwards still wins: a TODAY card target (focusAskedCard), the
-     reorder list's landing (scrollToReorders), the day view's quiet-refresh restore, scrollIntoView
+     Customer messages' reorder landing and its own list-position restore (msgLand / msgqKeepY, run
+     after its load), the day view's quiet-refresh restore, scrollIntoView
      inside a screen. A re-render of the SAME screen is untouched, and the first paint after load is
      untouched. Sheets are their own scroll container and never change state.screen. Nothing here
      remembers where a screen was left (owner decision, Q4). */
   var paintedScreen = null;
   function render() {
+    /* #reorders IS AN ALIAS (customer-messaging-2). 5.0H.106.1 had a 'reorders' screen of its own, and
+       a phone may still have it stored as its last screen: it opens the reorder rows of Customer
+       messages, where reorders live now. Mapped BEFORE the screen-changed check below, so the alias
+       is judged as the screen it really paints ('messages'). */
+    if (state.screen === 'reorders') { state.screen = 'messages'; state.msgFilter = 'REORDER'; state.msgLand = 'REORDER'; }
     var from = paintedScreen;
     if (from !== null && from !== state.screen) {
       window.scrollTo(0, 0);
@@ -794,8 +803,9 @@
   function renderScreen() {
     /* The day view is reached FROM Today, so while it is open Today stays lit.
        A tab bar with nothing lit reads as "you are lost". */
-    var lit = (state.screen === 'routes' || state.screen === 'saturday' || state.screen === 'activity')
-      ? 'today' : (state.screen === 'reorders' ? 'orders' : state.screen);
+    var lit = (state.screen === 'routes' || state.screen === 'saturday' || state.screen === 'activity' ||
+               state.screen === 'messages')
+      ? 'today' : state.screen;
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
       t.classList.toggle('tab--on', t.getAttribute('data-screen') === lit);
     });
@@ -808,7 +818,6 @@
     saveUi();
     if (state.screen === 'today') return renderToday();
     if (state.screen === 'orders') return renderOrders();
-    if (state.screen === 'reorders') return renderReorders();
     /* 'saturday' is still accepted so a phone with the old tab stored in local
        UI state lands somewhere sensible instead of nowhere. HSF delivers on
        days other than Saturday; the section is ROUTES and the date is a control
@@ -818,6 +827,7 @@
     if (state.screen === 'problems') return renderProblems();
     if (state.screen === 'activity') return renderActivity();
     if (state.screen === 'now') return renderNow();
+    if (state.screen === 'messages') return renderMessages();
     if (state.screen && state.screen.indexOf('more:') === 0) {
       var out = renderMoreSub(state.screen.slice(5));
       measureChrome();
@@ -1869,6 +1879,357 @@
   }
 
   /* =========================================================================
+     CUSTOMER MESSAGES — ONE SHARED QUEUE FOR BRAY AND LYLE (customer-messaging-1, 2026-10-06)
+
+     Every customer message owed, one compact row each: who, what kind, why it is due, how late,
+     its status, and ONE primary action. The words and every other control sit behind MORE, so 14
+     follow-ups are 14 rows, not 14 screens. Overdue first, then due today, then upcoming; history
+     (sent today, skipped) loads only when opened.
+
+     HSF sends nothing. TEXT opens the phone's own Messages with the words; only I SENT IT records a
+     send, through the endpoint that has always recorded that kind of message, and then the row is
+     gone for both owners because the server says so. Reorder asks live here (owner bug 2026-10-06:
+     they used to sit on ORDERS above the active orders).
+     ========================================================================= */
+  var MSGQ_TYPE = { ACK: 'ORDER RECEIVED', DAY_BEFORE: 'DAY BEFORE', DAY_BEFORE_UPDATE: 'PLAN CHANGED',
+    FOLLOW_UP: 'FOLLOW-UP', REORDER: 'REORDER', REORDER_FOLLOW_UP: 'REORDER FOLLOW-UP' };
+  function msgqWho(identity) {
+    var u = String(identity || '').toUpperCase();
+    return u === 'BRAY' ? 'Bray' : (u === 'OPERATOR' ? 'Lyle' : (identity || 'someone'));
+  }
+  function msgqStatusHtml(it) {
+    if (it.status === 'WAITING_ON_PLAN') return '<span class="pill pill--soft" data-status="WAITING_ON_PLAN">WAITING ON APPROVED PLAN</span>';
+    if (it.stale_kind === 'PLAN_CHANGED') return '<span class="pill pill--bad" data-status="STALE">STALE · REVIEW UPDATE</span>';
+    if (it.stale_kind === 'DRAFT_MAY_BE_STALE') return '<span class="pill pill--warn" data-status="STALE">DRAFT MAY BE STALE</span>';
+    if (it.blocked_reason) return '<span class="pill pill--warn" data-status="BLOCKED">' + esc(it.blocked_reason) + '</span>';
+    if (it.type === 'REORDER' && it.reorder_state === 'ELIGIBLE') return '<span class="pill pill--soft" data-status="READY">NEEDS APPROVAL</span>';
+    return '<span class="pill pill--ok" data-status="READY">READY</span>';
+  }
+  /* A test and styling hook, never shown: only these known words can reach the attribute. */
+  var MSGQ_STATUS_KEYS = { READY: 'READY', WAITING_ON_PLAN: 'WAITING_ON_PLAN', STALE: 'STALE', SUPPRESSED: 'SUPPRESSED' };
+  function msgqStatusKey(it) { return MSGQ_STATUS_KEYS[it && it.status] || 'OTHER'; }
+  function msgqWhen(it) {
+    if (it.bucket === 'OVERDUE' && it.age_days) return it.age_days === 1 ? '1 day late' : it.age_days + ' days late';
+    if (it.bucket === 'UPCOMING' && it.due_date) return 'Due ' + it.due_date;
+    return it.bucket === 'OVERDUE' ? 'Overdue' : 'Due today';
+  }
+  function msgqRowHtml(it) {
+    var name = it.display_name || it.customer_name || 'Customer';
+    var p = it.primary;
+    var draft = it.draft || '';
+    var edited = it.owner_edit
+      ? '<p class="rowcard-meta">Edited by ' + esc(msgqWho(it.owner_edit.by)) + ' ' + esc(niceStamp(it.owner_edit.at)) + '</p>' : '';
+    var more =
+      (it.customer ? '<p class="rowcard-meta">Greets them as: <strong>' + esc(it.customer) + '</strong></p>' : '') +
+      (it.stale_reason ? '<p class="note-inline note-inline--warn">' + esc(it.stale_reason) + '</p>' : '') +
+      (it.detail ? '<p class="rowcard-meta">' + esc(it.detail) + '</p>' : '') +
+      (draft || it.auto_draft
+        ? '<label class="field"><span>The words (edit them if you like)</span>' +
+            '<textarea class="msgq-text" id="msgqText_' + esc(it.key) + '" rows="5">' + esc(draft) + '</textarea></label>' + edited +
+          '<div class="rowcard-actions">' +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-save" data-key="' + esc(it.key) + '">SAVE MY EDIT</button>' +
+            (it.stale_kind === 'DRAFT_MAY_BE_STALE'
+              ? '<button type="button" class="btn btn--sm" data-act="msgq-rebuild" data-key="' + esc(it.key) + '">REBUILD DRAFT</button>' +
+                '<button type="button" class="btn btn--sm" data-act="msgq-keep" data-key="' + esc(it.key) + '">KEEP MY EDIT</button>'
+              : '') +
+          '</div>'
+        : '') +
+      '<div class="rowcard-actions">' +
+        (draft && !it.blocked_reason && it.status !== 'WAITING_ON_PLAN'
+          ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-copy" data-key="' + esc(it.key) + '">COPY</button>' +
+            (it.type === 'FOLLOW_UP' || it.type === 'REORDER_FOLLOW_UP' || it.type === 'REORDER'
+              ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-sent" data-key="' + esc(it.key) + '">I SENT IT</button>' : '')
+          : '') +
+        (it.type === 'FOLLOW_UP' ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-skip" data-key="' + esc(it.key) + '">SKIP</button>' : '') +
+        (it.type === 'REORDER' && it.reorder_state === 'ELIGIBLE'
+          ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-approve" data-key="' + esc(it.key) + '">APPROVE FOR LATER</button>' : '') +
+        (it.type === 'REORDER'
+          ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-rr" data-rr="SKIP" data-key="' + esc(it.key) + '">SKIP</button>' +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-rr" data-rr="HOLD" data-key="' + esc(it.key) + '">HOLD</button>'
+          : '') +
+        /* THEY REPLIED stays reachable (customer-messaging-2): live 5.0H.106.1's reorder screen offered it
+           on every follow-up row, and it is how a reply or an opt-out is recorded. */
+        (it.type === 'REORDER_FOLLOW_UP' && it.reorder_id
+          ? '<button type="button" class="btn btn--quiet btn--sm" data-act="rr-reply" data-id="' + esc(it.reorder_id) + '">THEY REPLIED</button>' : '') +
+        (it.type === 'REORDER' || it.type === 'REORDER_FOLLOW_UP'
+          ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-rr" data-rr="STOP" data-key="' + esc(it.key) + '">STOP TEXTING</button>' : '') +
+        (it.order_id ? '<button type="button" class="btn btn--quiet btn--sm" data-act="order-edit" data-id="' + esc(it.order_id) + '">OPEN THE ORDER</button>' : '') +
+      '</div>';
+    return '<div class="rowcard msgq-row" data-msgq="' + esc(it.key) + '" data-type="' + esc(it.type) +
+        '" data-msgq-status="' + msgqStatusKey(it) + '"' +
+        (it.type === 'FOLLOW_UP' ? ' data-followup="' + esc(it.order_id) + '"' : '') +
+        (it.reorder_id ? ' data-rr="' + esc(it.reorder_id) + '" data-rrstate="' + esc(it.reorder_state || '') + '"' : '') + '>' +
+      '<div class="rowcard-top"><strong>' + esc(name) + '</strong><span class="pill pill--quiet">' + esc(MSGQ_TYPE[it.type] || it.type) + '</span></div>' +
+      '<p class="rowcard-meta msgq-why">' + msgqStatusHtml(it) + ' ' + esc(msgqWhen(it)) + ' · ' + esc(it.why_due || '') + '</p>' +
+      '<div class="rowcard-actions msgq-act">' +
+        (p && p.act === 'msgq-text' && smsHref(it.phone, it.draft)
+          ? '<a class="btn btn--primary btn--sm msgq-sms" data-act="msgq-text" data-key="' + esc(it.key) + '" href="' +
+              esc(smsHref(it.phone, it.draft)) + '">' + esc(p.label) + '</a>'
+          : (p && p.act !== 'msgq-text' ? '<button type="button" class="btn btn--primary btn--sm" data-act="' + esc(p.act) + '" data-key="' + esc(it.key) + '">' + esc(p.label) + '</button>' : '')) +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-expand" data-key="' + esc(it.key) + '" aria-expanded="false">MORE</button>' +
+      '</div>' +
+      '<div class="msgq-more" hidden>' + more + '</div>' +
+    '</div>';
+  }
+  function msgqGroupHtml(title, rows, bucket) {
+    if (!rows.length) return '';
+    return '<section class="card msgq-group" data-bucket="' + esc(bucket) + '"><h2>' + esc(title) + ' · ' + rows.length + '</h2>' +
+      rows.map(msgqRowHtml).join('') + '</section>';
+  }
+  function renderMessages() {
+    var filter = state.msgFilter || '';
+    el('main').innerHTML =
+      '<section class="card msgq-head"><button type="button" class="btn btn--quiet btn--sm" data-act="go-today">‹ Today</button>' +
+        '<h2 style="margin-top:8px">Customer messages</h2>' +
+        '<p class="sub" id="msgqSummary">Loading…</p>' +
+        (filter === 'REORDER'
+          ? '<p class="sub">Showing reorder texts. <button type="button" class="btn btn--quiet btn--sm" data-act="msgq-all">SHOW EVERY MESSAGE</button></p>'
+          : '') +
+      '</section>' +
+      '<div id="msgqList"></div>';
+    return loadMessages();
+  }
+  function loadMessages() {
+    var filter = state.msgFilter || '';
+    /* Back from the day it opened: the list comes back where it was (spec 10). */
+    var keepY = state.msgqKeepY !== null && state.msgqKeepY !== undefined ? state.msgqKeepY : (window.scrollY || 0);
+    state.msgqKeepY = null;
+    return api('/operator/messages' + (filter ? '?type=' + encodeURIComponent(filter) : '')).then(function (d) {
+      if (state.screen !== 'messages' || !el('msgqList')) return;
+      state.msgq = d;
+      var items = d.items || [];
+      var c = d.counts || {};
+      var sum = el('msgqSummary');
+      if (sum) sum.textContent = items.length
+        ? (items.length + ' to handle' + (c.overdue ? ' · ' + c.overdue + ' overdue' : '') +
+           '. HSF sends nothing: TEXT, send it from your phone, then I SENT IT.')
+        : 'Nobody is owed a message right now.';
+      /* Blocking today's deliveries first, then the rest by when it was due (owner 2026-10-06). */
+      var blocking = items.filter(function (i) { return i.blocks_today; });
+      var by = function (b) { return items.filter(function (i) { return !i.blocks_today && i.bucket === b; }); };
+      var up = by('UPCOMING');
+      var awaiting = d.awaiting_reply || [], sup = d.suppressed || [], held = d.reorders_on_hold || [];
+      el('msgqList').innerHTML =
+        msgqGroupHtml('Blocking today\u2019s deliveries', blocking, 'BLOCKING') +
+        msgqGroupHtml('Overdue', by('OVERDUE'), 'OVERDUE') +
+        msgqGroupHtml('Due today', by('TODAY'), 'TODAY') +
+        (up.length ? '<section class="card msgq-group" data-bucket="UPCOMING"><details class="det"><summary>Upcoming · ' + up.length +
+          '</summary>' + up.map(msgqRowHtml).join('') + '</details></section>' : '') +
+        '<section class="card msgq-history">' +
+          (awaiting.length ? '<details class="det"><summary>Sent, what did they say? · ' + awaiting.length + '</summary>' +
+            followUpAwaitingBlock(d) + '</details>' : '') +
+          (held.length ? '<details class="det"><summary>Reorders on hold · ' + held.length + '</summary>' +
+            held.map(function (o) { return reorderRowHtml(o, 'held'); }).join('') + '</details>' : '') +
+          (d.reorders_not_asked && d.reorders_not_asked.OPTED_OUT
+            ? '<p class="sub">' + d.reorders_not_asked.OPTED_OUT + ' past customer' + (d.reorders_not_asked.OPTED_OUT === 1 ? '' : 's') +
+              ' asked not to be texted about reorders.</p>' : '') +
+          (sup.length ? '<details class="det"><summary>Not sending · ' + sup.length + '</summary>' +
+            sup.map(function (s) { return '<p class="rowcard-meta">' + esc(s.customer_name || s.customer || 'Customer') + ' · ' +
+              esc(MSGQ_TYPE[s.type] || s.type) + ' · ' + esc(s.why || '') + '</p>'; }).join('') + '</details>' : '') +
+          '<details class="det" id="msgqHistory"><summary>Sent and skipped, last 7 days</summary><div id="msgqHistoryBody">' +
+            '<p class="empty">Loading…</p></div></details>' +
+        '</section>';
+      var hd = el('msgqHistory');
+      if (hd) hd.addEventListener('toggle', function () { if (hd.open) loadMessageHistory(); });
+      watchMsgqTexts();
+      /* LAND WHERE THE TAP WAS ABOUT: the reorder rows for the reorder reminder; otherwise put the
+         scroll back where it was, so working down the list never jumps to the top. */
+      if (state.msgLand === 'REORDER') {
+        state.msgLand = null;
+        var first = document.querySelector('#msgqList [data-type="REORDER"], #msgqList [data-type="REORDER_FOLLOW_UP"]');
+        if (first) { first.setAttribute('data-landed', '1'); try { first.scrollIntoView({ block: 'start' }); } catch (e) { /* cosmetic */ } }
+      } else if (keepY) {
+        try { window.scrollTo(0, keepY); } catch (e) { /* cosmetic */ }
+      }
+    }).catch(function (err) {
+      if (el('msgqList')) el('msgqList').innerHTML = '<section class="card"><p class="err">Could not load: ' + esc(err.message) + '</p></section>';
+    });
+  }
+  function loadMessageHistory() {
+    return api('/operator/messages?view=history').then(function (h) {
+      var box = el('msgqHistoryBody');
+      if (!box) return;
+      var line = function (r, verb) {
+        return '<p class="rowcard-meta">' + esc(r.customer || 'Customer') + ' · ' + esc(String(r.type || '').replace(/_/g, ' ').toLowerCase()) +
+          ' · ' + verb + ' by ' + esc(msgqWho(r.by)) + ' ' + esc(niceStamp(r.at)) + (r.why ? ' · ' + esc(r.why) : '') + '</p>';
+      };
+      box.innerHTML = ((h.sent || h.sent_today || []).map(function (r) { return line(r, 'sent'); }).join('') +
+        (h.skipped || []).map(function (r) { return line(r, 'skipped'); }).join('')) || '<p class="empty">Nothing sent or skipped yet.</p>';
+    }).catch(function (err) { var box = el('msgqHistoryBody'); if (box) box.innerHTML = '<p class="err">' + esc(err.message) + '</p>'; });
+  }
+  /* AN OPENED MESSAGE IS NEVER CLIPPED: refit on width, rotation and text-size changes (the same
+     reasoning as the old follow-up sheet's fitFollowUpMessages, which watched its sheet). */
+  var msgqObserver = null;
+  function fitMsgqTexts() {
+    var boxes = document.querySelectorAll('.msgq-more:not([hidden]) .msgq-text');
+    for (var i = 0; i < boxes.length; i++) {
+      boxes[i].style.height = 'auto';
+      boxes[i].style.height = (boxes[i].scrollHeight + 2) + 'px';
+    }
+  }
+  function watchMsgqTexts() {
+    if (typeof ResizeObserver !== 'function') return;
+    var host = el('msgqList');
+    if (!host) return;
+    if (msgqObserver) msgqObserver.disconnect();
+    var fitting = false;
+    msgqObserver = new ResizeObserver(function () {
+      if (fitting) return;
+      fitting = true; fitMsgqTexts(); setTimeout(function () { fitting = false; }, 0);
+    });
+    msgqObserver.observe(host);
+  }
+  window.addEventListener('resize', function () { if (document.querySelector('.msgq-text')) fitMsgqTexts(); });
+  /* THE TEXT LINK (owner burden fix 2026-10-06). iOS Messages takes sms:<number>&body=<words>; Android
+     takes ?body=. The words are encodeURIComponent: spaces %20 (never "+"), new lines %0A, "&" %26, so
+     nothing in a customer's text can end the body early. Exported for the browser suite. */
+  function smsHref(phone, text, ios) {
+    var digits = String(phone || '').replace(/[^0-9]/g, '');
+    if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
+    if (digits.length !== 10) return null;
+    var isIos = ios === undefined ? /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent) : !!ios;
+    return 'sms:' + digits + (isIos ? '&' : '?') + 'body=' + encodeURIComponent(String(text || ''));
+  }
+  window.__hsfSmsHref = smsHref;
+  function msgqItem(key) {
+    return ((state.msgq && state.msgq.items) || []).filter(function (i) { return i.key === key; })[0] || null;
+  }
+  function msgqTextOf(it) {
+    var box = el('msgqText_' + it.key);
+    return box ? box.value : (it.draft || '');
+  }
+  /* Coming back to the same list after OPEN THE DAY puts it back where it was; a different list (or
+     the reorder reminder, which lands on its rows) starts at the top. */
+  function openMessages(filter) {
+    if ((filter || '') !== (state.msgFilter || '') || filter) state.msgqKeepY = null;
+    var back = state.msgqKeepY;
+    state.msgFilter = filter || '';
+    state.msgLand = filter || null;
+    state.screen = 'messages';
+    if (back === null || back === undefined) window.scrollTo(0, 0);
+    render();
+  }
+  /* I SENT IT, recorded by the endpoint that owns that kind of message. Already sent by the other
+     owner reads as such, with who and when, and the row leaves both lists. */
+  function msgqRecordSent(it, text) {
+    /* Sending a reorder ask the owner had not approved yet IS the approval: approve, then record. */
+    var approveFirst = it.type === 'REORDER' && it.reorder_state === 'ELIGIBLE'
+      ? api('/operator/repeat-revenue', { method: 'POST', body: { id: it.reorder_id, action: 'APPROVE' } })
+      : Promise.resolve();
+    var call = it.type === 'FOLLOW_UP'
+      ? api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, type: 'FOLLOW_UP_SENT',
+          body_text: text, confirm_sent: true, channel: 'SMS' } })
+      : approveFirst.then(function () { return api('/operator/repeat-revenue', { method: 'POST', body: { id: it.reorder_id,
+          action: it.type === 'REORDER_FOLLOW_UP' ? 'FOLLOW_UP_SENT' : 'SENT', text: text } }); });
+    return call.then(function (r) {
+      toast(r && r.already ? 'Already recorded as sent' + (r.by ? ' by ' + msgqWho(r.by) : '') : 'Recorded as sent');
+      return loadMessages();
+    }).catch(function (e) { toast('Not recorded: ' + e.message); loadMessages(); });
+  }
+  function msgqConfirmSent(it, text) {
+    openConfirm({
+      title: 'Did you send it?',
+      body: 'Send it from your own phone, then say so here. That is what takes it off the list for Lyle and Bray both.',
+      confirmLabel: 'YES, I SENT IT'
+    }, function () { return msgqRecordSent(it, text); });
+  }
+  function msgqAction(act, t) {
+    var key = t.getAttribute('data-key');
+    var it = msgqItem(key);
+    if (act === 'msgq-all') { openMessages(''); return true; }
+    if (!it) { if (act.indexOf('msgq-') === 0) { toast('That message is no longer on the list'); loadMessages(); return true; } return false; }
+    if (act === 'msgq-expand') {
+      var row = t.closest('.msgq-row');
+      var more = row && row.querySelector('.msgq-more');
+      if (more) {
+        more.hidden = !more.hidden; t.setAttribute('aria-expanded', more.hidden ? 'false' : 'true'); t.textContent = more.hidden ? 'MORE' : 'LESS';
+        /* The whole message, never clipped mid-sentence: the box grows to its words. */
+        var box = more.querySelector('.msgq-text');
+        if (box && !more.hidden) { box.style.height = 'auto'; box.style.height = (box.scrollHeight + 2) + 'px'; }
+      }
+      return true;
+    }
+    if (act === 'msgq-day') {
+      state.msgqKeepY = window.scrollY || 0;
+      if (it.delivery_date) adoptRouteDate(it.delivery_date);
+      state.screen = 'routes'; render(); return true;
+    }
+    if (act === 'msgq-fix-name') { openOrderSheet(it.order_id); return true; }
+    if (act === 'msgq-call') { if (it.phone) window.location.href = 'tel:' + String(it.phone).replace(/[^0-9+]/g, ''); return true; }
+    if (act === 'msgq-open') {
+      var src = Object.assign({}, it.source || {});
+      if (it.owner_edit) src.suggested_text = it.draft;
+      state.msgQueue = []; state.msgQueueTotal = 0;
+      openMessageSheet(src); return true;
+    }
+    if (act === 'msgq-approve') {
+      api('/operator/repeat-revenue', { method: 'POST', body: { id: it.reorder_id, action: 'APPROVE' } })
+        .then(function (r) { toast((r && r.already) ? 'Already approved' : 'Approved. Now TEXT it from your phone'); loadMessages(); })
+        .catch(function (e) { toast(e.message); });
+      return true;
+    }
+    if (act === 'msgq-text') {
+      /* The link itself opens Messages (the browser's own navigation, so iOS treats it as the tap it is).
+         Here only the words are brought up to date with any edit in the box, and the question that
+         records the send is put up for when he comes back. Nothing is recorded by opening Messages. */
+      var text = msgqTextOf(it);
+      var href = smsHref(it.phone, text);
+      if (t.tagName === 'A' && href) t.setAttribute('href', href);
+      else if (href) window.location.href = href;
+      else { copyText(text, 'No number on file, copied instead'); }
+      setTimeout(function () {
+        if (it.type === 'ACK' || it.type === 'DAY_BEFORE' || it.type === 'DAY_BEFORE_UPDATE') {
+          /* A promise is recorded with its window: the send sheet asks I SENT IT and reads it. */
+          var src = Object.assign({}, it.source || {});
+          src.suggested_text = text;
+          state.msgQueue = []; state.msgQueueTotal = 0;
+          openMessageSheet(src);
+        } else msgqConfirmSent(it, text);
+      }, 300);
+      return true;
+    }
+    if (act === 'msgq-copy') {
+      var ct = msgqTextOf(it);
+      copyText(ct);
+      if (it.type === 'ACK' || it.type === 'DAY_BEFORE' || it.type === 'DAY_BEFORE_UPDATE') return true;
+      msgqConfirmSent(it, ct);
+      return true;
+    }
+    if (act === 'msgq-sent') { msgqConfirmSent(it, msgqTextOf(it)); return true; }
+    if (act === 'msgq-save' || act === 'msgq-keep' || act === 'msgq-rebuild') {
+      var action = act === 'msgq-save' ? 'EDIT' : (act === 'msgq-keep' ? 'KEEP' : 'REBUILD');
+      api('/operator/messages', { method: 'POST', body: { key: it.key, action: action, text: msgqTextOf(it) } })
+        .then(function () { toast(action === 'EDIT' ? 'Your words are saved for Lyle and Bray both' : (action === 'KEEP' ? 'Kept your edit' : 'Rebuilt from today’s facts')); loadMessages(); })
+        .catch(function (e) { toast(e.message); loadMessages(); });
+      return true;
+    }
+    if (act === 'msgq-skip') {
+      openSheet({
+        title: 'Skip this follow-up?',
+        subtitle: 'It stays on the record with your reason. Nothing is deleted.',
+        okLabel: 'SKIP IT', focus: '#fuSkipWhy',
+        body: fieldHtml('fuSkipWhy', 'Why are you skipping it?', '', { textarea: true, rows: 3 }),
+        onSave: function () {
+          var why = val('fuSkipWhy');
+          if (!why) { toast('A reason is required'); return Promise.reject(new Error('reason required')); }
+          return api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, skip: true, reason: why } })
+            .then(function () { toast('Skipped, the reason is on the record'); loadMessages(); });
+        }
+      });
+      return true;
+    }
+    if (act === 'msgq-rr') {
+      var rr = t.getAttribute('data-rr');
+      var words = { SKIP: 'Skipped for this season', HOLD: 'On hold', STOP: 'They will not be texted again' };
+      api('/operator/repeat-revenue', { method: 'POST', body: { id: it.reorder_id, action: rr } })
+        .then(function (r) { toast(words[rr] || (r && r.note) || 'Saved'); loadMessages(); })
+        .catch(function (e) { toast(e.message); });
+      return true;
+    }
+    return false;
+  }
+
+  /* =========================================================================
      NOW — "WHAT'S GOING ON NOW" (ops-lane-1; driver-location-1's WHERE ARE THE TRUCKS as a tab)
 
      Owner, 10/5: "it should be able to be a whole tab in HSF, like 'See what's going on now'."
@@ -2362,7 +2723,7 @@
       : (nx.order_id ? '<div class="rowcard-actions"><button type="button" class="btn btn--quiet btn--sm" ' +
           'data-act="order-edit" data-id="' + esc(nx.order_id) + '">Open the order</button></div>' : '');
     /* No usable last name: no words to copy, and the card says why (FIELD RELIABILITY SPRINT 1). */
-    if (cu && cu.reason === 'LAST_NAME_NEEDED') {
+    if (cu && (cu.reason === 'NAME_REQUIRED' || cu.reason === 'LAST_NAME_NEEDED')) {
       box = '<p class="note-inline note-inline--warn">' + esc(lastNameNeededWords()) + '</p>' + box;
     }
     /* Already told, and still true: say when, instead of offering the same words again. */
@@ -2448,7 +2809,7 @@
        * nine routine check-ins. */
       actions = '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--primary" data-act="followup-queue">' +
-            'REVIEW FOLLOW-UPS</button>' +
+            'OPEN CUSTOMER MESSAGES</button>' +
         '</div>';
     } else if (nx.obligation_type === 'ORDER_CORRECTION_PROPOSED') {
       /* A DRIVER SAW SOMETHING DIFFERENT AT THE DOOR (P2R, 2026-09-21).
@@ -2542,7 +2903,7 @@
     } else if (nx.type === 'REORDERS_DUE') {
       /* REORDER TEXTS DUE (ops-lane-1): on Lyle's and Bray's TODAY; opens the reorder list. */
       actions = '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--primary" data-act="go-reorders">OPEN REORDER OPPORTUNITIES</button>' +
+          '<button type="button" class="btn btn--primary" data-act="go-reorders">OPEN REORDER TEXTS</button>' +
         '</div>';
     } else if ((nx.type === 'ROUTE_NOT_STARTED' || nx.type === 'DRIVER_DROPPED_OUT') && nx.driver_id) {
       /* A DRIVER WHO HAS NOT LEFT THE BARN, OR WHO DROPPED OUT (ops-lane-1, notify-lyle-1): the day,
@@ -2596,7 +2957,7 @@
       var o = String(f.open || '');
       if (/^day:\d{4}-\d{2}-\d{2}$/.test(o)) { adoptRouteDate(o.slice(4)); state.screen = 'routes'; render(); }
       else if (o === 'money' || o === 'orders' || o === 'activity') { state.screen = o; render(); }
-      else if (o === 'reorders') { state.screen = 'reorders'; state.scrollToReorders = true; render(); }
+      else if (o === 'reorders') { openMessages('REORDER'); }
       return;
     }
     for (var p = node.parentNode; p && p !== document.body; p = p.parentNode) {
@@ -2653,10 +3014,11 @@
       esc(timingSays(o)) + '</span></p>';
   }
 
-  /* ACTIVE = still to be delivered. The server already leaves archived and pre-cutover rows out of
-     this list and re-syncs a delivered order's status on read; this also refuses them here, so an
-     older cached response can never put one back under Active (orders-hotfix-1). */
+  /* ACTIVE IS THE SERVER'S ANSWER (owner 2026-10-06): not delivered or completed, not cancelled or
+     void, not archived, not a pre-cutover import (orders.js, ACTIVE_SQL). The status-word rule below is
+     only for an order object that did not come from the list (an older cached response). */
   function orderIsActive(o) {
+    if (o && typeof o.is_active === 'boolean') return o.is_active;
     var st = String(o.order_status || '').toUpperCase();
     if (st === 'COMPLETED' || st === 'CANCELED' || st === 'CANCELLED' || st === 'VOID') return false;
     if (o.archived_at || Number(o.pre_cutover || 0)) return false;
@@ -2706,16 +3068,12 @@
           '+ Add an order by hand</button>' +
         '<h2 id="orderListTitle" class="orders-title">Orders</h2>' +
         '<div id="orderList"><p class="empty">Loading…</p></div>' +
-      '</section>' +
-      /* ORDERS LISTS ORDERS (orders-hotfix-1, 5.0H.106.1; owner 2026-10-06). Live put 23 past
-         customers' reorder rows above the two real orders, and Lyle could not tell which one was
-         an order. The reorder queue is not an order: it is one line at the very bottom of ORDERS
-         that opens its own screen, with every action it had (APPROVE / SKIP / HOLD / COPY TEXT /
-         I SENT IT / the follow-up). */
-      '<section class="menu rr-entry" id="reorderEntryBox">' +
-        '<button type="button" class="menu-item" id="reorderEntry" data-act="go-reorders">' +
-          '<strong id="reorderEntryText">Past customers to text about reordering</strong></button>' +
       '</section>';
+      /* ACTIVE ORDERS ONLY (owner bug 2026-10-06; customer-messaging-2 on 5.0H.106.1). The reorder
+         opportunities that sat here, above the order list, live in the shared customer-message queue
+         (TODAY's REORDER card, the evening reminder, #reorders and More all open it). Nothing
+         reorder-related is on this screen: 5.0H.106.1's interim line at the bottom of ORDERS and its
+         own #reorders screen are superseded by Customer messages; the real orders stay first. */
 
     var search = el('orderSearch');
     search.addEventListener('input', function () {
@@ -2724,30 +3082,6 @@
     });
 
     loadOrders();
-    loadReorders();
-  }
-
-  /* THE REORDER QUEUE'S OWN SCREEN (orders-hotfix-1). Reached from the line at the bottom of ORDERS,
-     TODAY's REORDERS_DUE card and the evening reminder (#reorders). ORDERS stays lit: it is where
-     this lives. The list and every action in it are the ones ORDERS used to carry, unchanged. */
-  function renderReorders() {
-    el('main').innerHTML =
-      '<section class="card">' +
-        '<button type="button" class="btn btn--quiet btn--sm" data-act="reorders-back">\u2039 Orders</button>' +
-      '</section>' +
-      '<section class="card" id="reorderCard"><p class="empty">Loading reorder opportunities\u2026</p></section>';
-    loadReorders();
-  }
-
-  /* The line at the bottom of ORDERS says how many past customers there are to text right now:
-     the ones waiting for APPROVE / SKIP / HOLD (or approved and not yet sent) plus follow-ups due. */
-  function paintReorderEntry(d) {
-    var t = el('reorderEntryText');
-    if (!t) return;
-    var n = (d.opportunities || []).length + (d.follow_ups || []).length;
-    t.textContent = 'Past customers to text about reordering \u00b7 ' + n;
-    var b = el('reorderEntry');
-    if (b) b.setAttribute('data-count', String(n));
   }
 
   /* REORDER OPPORTUNITIES — THE OWNER'S APPROVAL QUEUE (Repeat Revenue 2).
@@ -2813,58 +3147,11 @@
       '</div>';
   }
 
-  function loadReorders() {
-    return api('/operator/repeat-revenue').then(function (d) {
-      state.reorders = d.opportunities || [];
-      paintReorderEntry(d);
-      var box = el('reorderCard');
-      if (!box) return;
-      var m = d.metrics || {}, f = m.funnel || {};
-      var stats = f.eligible
-        ? '<p class="sub rr-funnel">This season: ' + f.eligible + ' eligible · ' + f.approved + ' approved · ' +
-            f.sent + ' asked · ' + f.followed_up + ' followed up · ' + f.replied + ' replied · ' +
-            f.ordered + ' ordered · ' + f.delivered + ' delivered · ' + f.paid + ' paid · $' +
-            esc(f.reorder_revenue_display || '0.00') + ' reorder revenue</p>'
-        : '';
-      var follows = d.follow_ups || [], held = d.on_hold || [];
-      var extra =
-        (follows.length ? '<h3 style="margin:14px 0 4px">Follow-up due · ' + follows.length + '</h3>' +
-          follows.map(function (o) { return reorderRowHtml(o, 'follow'); }).join('') : '') +
-        (d.waiting_on_reply ? '<p class="sub">' + d.waiting_on_reply + ' asked, waiting on a reply.</p>' : '') +
-        (held.length ? '<details class="det rr-held"><summary>ON HOLD · ' + held.length + '</summary>' +
-          held.map(function (o) { return reorderRowHtml(o, 'held'); }).join('') + '</details>' : '');
-      if (!state.reorders.length) {
-        box.innerHTML = '<h2>Reorder opportunities</h2>' +
-          '<p class="empty">None to approve today.' + (d.upcoming && d.upcoming.count
-            ? ' ' + d.upcoming.count + ' past customer' + (d.upcoming.count === 1 ? '' : 's') +
-              ' coming up' + (d.upcoming.next && d.upcoming.next[0] ? ', the first around ' + esc(d.upcoming.next[0].date) : '') + '.'
-            : '') + '</p>' + stats + extra;
-        return;
-      }
-      box.innerHTML = '<h2>Reorder opportunities · ' + state.reorders.length + '</h2>' +
-        '<p class="sub">Past paid customers who may need more wood. APPROVE, SKIP or HOLD each one. ' +
-          'HSF sends nothing: copy an approved text, send it from your phone, then tap I SENT IT. ' +
-          'At most one follow-up per customer per season.</p>' + stats +
-        state.reorders.map(function (o) { return reorderRowHtml(o, 'queue'); }).join('') + extra;
-    }).then(function () {
-      /* Opened from the evening reminder or TODAY's card (ops-lane-1): land on the list. */
-      var box = el('reorderCard');
-      if (state.scrollToReorders && box) {
-        state.scrollToReorders = false;
-        box.setAttribute('data-landed', '1');
-        try { box.scrollIntoView({ block: 'start' }); } catch (e) { /* cosmetic */ }
-      }
-    }).catch(function (err) {
-      var box = el('reorderCard');
-      if (box) box.innerHTML = '<h2>Reorder opportunities</h2><p class="err">' + esc(err.message) + '</p>';
-    });
-  }
-
   function reorderAction(id, body, done) {
     if (state.online === false) { toast('OFFLINE \u2014 nothing was saved.'); return; }
     body.id = id;
     return api('/operator/repeat-revenue', { method: 'POST', body: body })
-      .then(function (r) { toast(done || r.note || 'Saved'); loadReorders(); })
+      .then(function (r) { toast(done || r.note || 'Saved'); if (state.screen === 'messages') loadMessages(); })
       .catch(function (err) { toast(err.message); });
   }
 
@@ -2886,7 +3173,7 @@
           id: id, action: 'REPLY', text: val('rr_text'), answer: val('rr_answer') } })
           .then(function (r) {
             toast(r.opted_out ? 'Recorded: they will not be texted again' : 'Reply saved');
-            loadReorders();
+            if (state.screen === 'messages') loadMessages();
           });
       }
     });
@@ -2895,6 +3182,7 @@
   function loadOrders() {
     return api('/operator/orders').then(function (data) {
       state.orders = data.orders || [];
+      state.ordersActiveCount = typeof data.active_count === 'number' ? data.active_count : null;
       /* WHAT HSF STILL OWES IN WOOD, ON THE ORDERS SCREEN (5.0H.73).
          "Manual order for [a customer] still NOT showing" — because a make-good was
          recorded as a service recovery and rendered nowhere the owner looks. */
@@ -2931,8 +3219,14 @@
     }
 
     var title = el('orderListTitle');
-    if (title) title.textContent = tab === 'ACTIVE' ? 'Active orders'
+    /* The count is the server's count of active orders, so the tab says how many there are even when
+       a search narrows the list; with a search it says how many match. "Active orders · N" counts
+       ORDERS (customer-messaging-2 supersedes 5.0H.106.1's orders + make-up cards): a make-up delivery
+       still owed rides at the top of the list and is visibly not an order. */
+    var activeN = q ? rows.length : (typeof state.ordersActiveCount === 'number' ? state.ordersActiveCount : rows.length);
+    if (title) title.textContent = tab === 'ACTIVE' ? 'Active orders \u00b7 ' + activeN
       : (tab === 'COMPLETED' ? 'Completed' : 'All orders');
+    if (title) title.setAttribute('data-count', tab === 'ACTIVE' ? String(activeN) : '');
 
     /* MAKE-UP DELIVERIES ARE ACTIVE WORK (5.0H.73).
 
@@ -2950,13 +3244,6 @@
                 String(r.reason || '')).toLowerCase().indexOf(q) !== -1;
       });
     }
-
-    /* "Active orders · N" (orders-hotfix-1): N is every card listed below (orders, and any make-up
-       delivery still owed, which rides at the top), so the heading and the list cannot disagree. */
-    if (title && tab === 'ACTIVE') {
-      title.textContent = 'Active orders \u00b7 ' + (recs.length + rows.length);
-      title.setAttribute('data-count', String(recs.length + rows.length));
-    } else if (title) title.setAttribute('data-count', '');
 
     box.innerHTML = (recs.length || rows.length)
       ? recs.map(recoveryRowCard).join('') + rows.map(orderRowCard).join('')
@@ -3734,6 +4021,7 @@
         fillTruth +
         attribution +
         fieldHtml('o_name', 'Customer name', o.customer_name) +
+        titlePickerHtml('o_title', o.title, d.name_truth) +
         fieldHtml('o_phone', 'Phone', o.phone, { type: 'tel' }) +
         fieldHtml('o_email', 'Email', o.email, { type: 'email' }) +
         fieldHtml('o_address', 'Address', o.address) +
@@ -3870,6 +4158,9 @@
             amount_override_reason: val('o_override_why') || null,
             notes: val('o_notes') || null, order_status: val('o_status') || null
           };
+          /* THE TITLE ONLY TRAVELS WHEN SOMEBODY CHANGED IT (owner rule 2026-10-06), so saving an
+             unrelated field never rewrites a legacy honorific nobody touched. */
+          if (val('o_title') !== pickerTitle(o.title)) payload.title = val('o_title') || null;
           if (finished) {
             if (!val('o_reason')) return Promise.reject(new Error('A reason is required to correct a finished job.'));
             payload.correction_reason = val('o_reason');
@@ -4060,6 +4351,7 @@
           : '') +
         ORDER_KEY_HTML +
         fieldHtml('n_name', 'Customer name', draft.n_name, { req: true }) +
+        titlePickerHtml('n_title', draft.n_title || '', null) +
         fieldHtml('n_phone', 'Phone', draft.n_phone, { type: 'tel', req: true }) +
         fieldHtml('n_address', 'Delivery address', draft.n_address, { req: true }) +
         '<label class="field field--req"><span>Package and quantity' +
@@ -4113,7 +4405,8 @@
           /* One id per open form. A double-tapped CREATE, or a retry after the
              connection dropped, is the same submission — not a second order. */
           submission_id: submissionId,
-          customer_name: val('n_name'), phone: val('n_phone'), address: val('n_address'),
+          customer_name: val('n_name'), title: val('n_title') || null,
+          phone: val('n_phone'), address: val('n_address'),
           items: newEditor.items(), fill_mode: newEditor.fillMode(), service: val('n_service'),
           requested_date: val('n_requested') || null,
           time_window: timeWindowValue('n_from', 'n_to', draft.n_window),
@@ -7589,7 +7882,9 @@
        neither does copying a message that is already on the screen. */
     'copy-display': 1, 'distance-copy': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
     /* SAT-CREW: opening the crew control is only looking. */
-    'crew-toggle': 1 };
+    'crew-toggle': 1,
+    /* customer-messaging-1: opening a row, copying its words, or going to its day is only looking. */
+    'msgq-expand': 1, 'msgq-copy': 1, 'msgq-all': 1, 'msgq-day': 1 };
 
   /* THE ACTION DISPATCHER LISTENS WHERE THE BUTTONS ACTUALLY ARE (5.0H.19).
 
@@ -7659,6 +7954,10 @@
       setTimeout(function () { try { t.disabled = false; } catch (err) {} }, 900);
     }
 
+    /* THE SHARED CUSTOMER-MESSAGE QUEUE (customer-messaging-1). */
+    if (act.indexOf('msgq-') === 0 && msgqAction(act, t)) return;
+    if (act === 'more-open' && id === 'messages') { openMessages(''); return; }
+
     if (act === 'review-step') {
       /* Opens at whatever step this customer is actually at. HSF sends nothing either way. */
       return api('/operator/orders/' + encodeURIComponent(id)).then(function (d) {
@@ -7682,7 +7981,10 @@
         })
         .catch(function (e) { toast('Could not record that: ' + e.message); });
     }
-    if (act === 'followup-queue') return followUpQueueSheet();
+    /* ONE SHARED QUEUE (customer-messaging-1): the follow-up card opens the customer messages, where
+       the follow-ups are compact rows among every other message owed, not a sheet of 14 screens. */
+    if (act === 'followup-queue') { openMessages(''); return; }
+    if (act === 'messages-open') { openMessages(t.getAttribute('data-filter') || ''); return; }
 
     if (act === 'followup-text') {
       /* HANDS THE PHONE ITS OWN MESSAGES APP, with the number and the words already in it.
@@ -7759,10 +8061,11 @@
              the queue is refreshed when that sheet closes. */
           if (rq && rq.text) {
             reviewStepSheet(id, rq);
-          } else if (document.getElementById('opSheet') && document.querySelector('[data-followup], h3.sub')) {
+          } else if (document.getElementById('opSheet') && document.querySelector('#sheetBody [data-followup], #sheetBody h3.sub')) {
             loadFollowUpQueue();
           } else { closeSheet(); }
           if (state.screen === 'today') renderToday();
+          if (state.screen === 'messages') loadMessages();
         })
         .catch(function (err) { toast('Could not record that: ' + err.message); });
     }
@@ -7912,14 +8215,14 @@
     if (act === 'now-driver') { state.nowDriver = id; render(); window.scrollTo(0, 0); return; }
     if (act === 'now-back') { state.nowDriver = null; render(); window.scrollTo(0, 0); return; }
     if (act === 'now-refresh') { loadNow(); return; }
-    /* REORDER TEXTS DUE (ops-lane-1): TODAY's card, and the line at the bottom of ORDERS, open the
-       reorder list's own screen (orders-hotfix-1). */
-    if (act === 'go-reorders') { state.screen = 'reorders'; state.scrollToReorders = true; render(); window.scrollTo(0, 0); return; }
-    if (act === 'reorders-back') { state.screen = 'orders'; render(); window.scrollTo(0, 0); return; }
+    /* REORDER TEXTS DUE: TODAY's card opens the reorder rows of the shared customer-message queue
+       (owner bug 2026-10-06: never ORDERS, which shows active orders only). */
+    if (act === 'go-reorders') { openMessages('REORDER'); return; }
     if (act === 'activity-open') {
       var where = String(t.getAttribute('data-screen') || 'today');
       if (/^day:\d{4}-\d{2}-\d{2}$/.test(where)) { adoptRouteDate(where.slice(4)); state.screen = 'routes'; }
-      else if (where === 'reorders') { state.screen = 'reorders'; state.scrollToReorders = true; }
+      else if (where === 'reorders') { state.screen = 'messages'; state.msgFilter = 'REORDER'; state.msgLand = 'REORDER'; }
+      else if (where === 'messages') { state.screen = 'messages'; state.msgFilter = ''; }
       else state.screen = ['orders', 'money', 'today'].indexOf(where) !== -1 ? where : 'today';
       render(); return;
     }
@@ -10835,6 +11138,7 @@
      availability round three taps deep under a settings menu was the single
      most-reported annoyance in the 5.0G layout. */
   var MORE_ITEMS = [
+    { id: 'messages',  title: 'Customer messages', hint: 'Every text owed: day-before, follow-ups, reorders' },
     { id: 'learn',     title: 'Guided tutorial', hint: 'What each control really does' },
     { id: 'standards', title: 'Package & pricing', hint: 'One save updates everything' },
     { id: 'preferred', title: 'Preferred drivers', hint: 'Who gets asked first' },
@@ -10936,6 +11240,7 @@
        not belong under Data & backup with the exports. It belongs next to the
        other thing you go to MORE for when you are worried. */
     { title: 'If the app is not there', ids: ['packet'] },
+    { title: 'Customers', ids: ['messages'] },
     { title: 'This phone', ids: ['notifs'] },
     { title: 'Drivers & trucks', ids: ['drivers', 'avail', 'preferred', 'photos', 'preview'] },
     { title: 'Prices', ids: ['standards'] },
@@ -13233,8 +13538,9 @@
      Mr. + last name; when the order has none the server drafts nothing and says so, and every
      screen that would have shown the draft says this instead. One sentence, so they agree. */
   function lastNameNeededWords() {
-    return 'CUSTOMER LAST NAME NEEDED. HSF texts customers as Mr. and their last name, and this ' +
-      'order does not have one. Add it to the order, then send.';
+    /* Owner rule 2026-10-06: Mr./Ms. + surname when the title is recorded, else the first name. */
+    return 'CUSTOMER NAME REQUIRED. HSF greets a customer as Mr. or Ms. and their surname when that is ' +
+      'recorded, otherwise by first name, and this order has neither. Add the name to the order, then send.';
   }
 
   /* THE WINDOW IN THE WORDS ON THE SCREEN (FIELD RELIABILITY SPRINT 1).
@@ -13611,7 +13917,8 @@
           stateLine.hidden = false;
         }
         sent.textContent = res.already ? 'ALREADY RECORDED' : 'RECORDED';
-        toast(res.already ? 'Already recorded as sent' : 'Recorded as sent');
+        /* SHARED TRUTH (customer-messaging-1): the other owner's send reads as theirs. */
+        toast(res.already ? 'Already recorded as sent' + (res.by ? ' by ' + msgqWho(res.by) : '') : 'Recorded as sent');
         /* Re-render the screen the person is actually on. This used to call
            renderToday() unconditionally, which threw an Operator who acknowledged
            from ORDERS back to the home screen and hid the evidence they had just
@@ -14130,6 +14437,26 @@
       : '<input ' + attrs + ' value="' + esc(value === null || value === undefined ? '' : value) + '">';
     return '<label class="field' + (opts.req ? ' field--req' : '') + '">' +
       '<span>' + esc(label) + fieldMark(opts) + '</span>' + input + '</label>';
+  }
+  /* NAME TRUTH: THE MINIMAL TITLE PICKER (owner rule 2026-10-06, customer-messaging-1).
+     Mr. / Ms. / Not known, beside the name and nothing more. HSF never infers a title: "Not known"
+     greets the customer by first name, and a surname with no title and no first name is CUSTOMER
+     NAME REQUIRED. The line under it is the greeting every customer draft uses, as last saved. */
+  function pickerTitle(t) {
+    var b = String(t || '').toLowerCase().replace(/[.\s]/g, '');
+    return b === 'mr' ? 'Mr.' : ((b === 'ms' || b === 'mrs' || b === 'miss') ? 'Ms.' : '');
+  }
+  function titlePickerHtml(id, value, truth) {
+    var greet = truth
+      ? (truth.greeting
+        ? '<p class="sub name-greet" data-greet="' + esc(truth.greeting_kind || '') + '">Texts greet them as: <strong>' +
+            esc(truth.greeting) + '</strong></p>'
+        : '<p class="sub name-greet note-inline--warn" data-greet="REQUIRED"><strong>CUSTOMER NAME REQUIRED</strong>' +
+            (truth.why ? ' ' + esc(truth.why) : '') + '</p>')
+      : '';
+    return selectHtml(id, 'Mr. or Ms.', pickerTitle(value), [
+      { value: '', label: 'Not known' }, { value: 'Mr.', label: 'Mr.' }, { value: 'Ms.', label: 'Ms.' }
+    ]) + greet;
   }
   function selectHtml(id, label, value, options, opts) {
     opts = opts || {};

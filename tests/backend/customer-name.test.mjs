@@ -1,4 +1,9 @@
-/* MR. + LAST NAME, AND THE WINDOW ACTUALLY SENT (FIELD RELIABILITY SPRINT 1).
+/* NAME TRUTH, AND THE WINDOW ACTUALLY SENT (FIELD RELIABILITY SPRINT 1; owner rule 2026-10-06).
+ *
+ * OWNER RULE 2026-10-06 (customer-messaging-1) replaces the rule below for every Operator draft:
+ * Mr./Ms. + surname when the title is recorded (or typed), "Mr. Dave" for a known title with only a
+ * first name, the first name when no title is known, and CUSTOMER NAME REQUIRED for a surname alone
+ * or nothing. No "Mr." default. The Driver app's copy (sop-data.js) is unchanged in this slice.
  *
  * THE OWNER RULE (2026-09-25). Every customer-facing HSF contact addresses the customer as
  * "Mr. " + last name. Never the first name, and never an invented last name: a single-word or
@@ -71,92 +76,106 @@ const WINDOWS = [
 ];
 const normWindow = (w) => w === null ? 'none' : (w.ambiguous ? 'ambiguous' : w.start + '-' + w.end);
 
-/* The table. `null` means LAST NAME NEEDED. */
+/* The table (owner rule 2026-10-06, customer-messaging-1). [name, no title recorded, recorded Mr.,
+   recorded Ms.]; `null` means CUSTOMER NAME REQUIRED. The old table asserted "Mr." + surname for every
+   name with no title (the historical default the owner removed) and "Miss Nancy" for a first name;
+   both are gone. Surname parsing (particles, suffixes, households, commas) is unchanged and is still
+   exercised by the recorded-title columns. */
 const NAMES = [
-  ['Nico Du Pienaar', 'Mr. Du Pienaar'],
-  ['Gil Amellingham', 'Mr. Amellingham'],
-  ['Casey Callingham', 'Mr. Callingham'],
-  /* No last name: the first name, never invented into a surname (owner, 2026-10-03, "Miss Nancy"). */
-  ['Cassius', 'Cassius'],
-  ['J.', null],
-  ['', null],
-  ['   ', null],
-  [null, null],
-  ["Mary-Jo O'Neil", "Mr. O'Neil"],
-  ['Lyle Smith Jr.', 'Mr. Smith'],
-  ['Lyle Smith, Jr.', 'Mr. Smith'],
-  ['Robert Jones III', 'Mr. Jones'],
-  ['Pieter van der Benning', 'Mr. van der Benning'],
-  ['Luis de la Cruz', 'Mr. de la Cruz'],
-  ['Lyle St. James', 'Mr. St. James'],
-  ['Ana Garcia-Lopez', 'Mr. Garcia-Lopez'],
-  ['  Mark    Webb  ', 'Mr. Webb'],
-  ['mark webb', 'Mr. Webb'],
-  ['NICO DU PIENAAR', 'Mr. Du Pienaar'],
-  ['Robert (Bob) Smith', 'Mr. Smith'],
-  ['Smith, Lyle', 'Mr. Smith'],
-  ['Lyle S.', null],
-  ['Van Morrison', 'Mr. Morrison'],
-  ['Mr. Lyle Webb', 'Mr. Webb'],
-  ['Mrs. Ann Webb', 'Mrs. Webb'],
-  ['Lyle and Mary Smith', 'Mr. Smith'],
-  ['Mark Webb 2', 'Mr. Webb'],
-  ['Cassius 2', 'Cassius'],
-  /* A title typed into the name with only the surname after it: the one word IS the surname, and
-     a typed Mrs./Dr. is kept like a recorded one. */
-  ['Mr. Smith', 'Mr. Smith'],
-  ['Mrs. Johnson', 'Mrs. Johnson'],
-  ['Dr. Lee', 'Dr. Lee'],
-  ['mr smith', 'Mr. Smith'],
-  ['Mr. Du Pienaar', 'Mr. Du Pienaar'],
-  ['Mr. Smith, Jr.', 'Mr. Smith'],
-  ['Mr. S.', null],
-  ['Mr.', null],
-  /* A household name is a surname, and the owner rule still applies. */
-  ['The Smith Family', 'Mr. Smith'],
-  ['Smith Family', 'Mr. Smith'],
-  ['Smith Household', 'Mr. Smith'],
-  ['The Smith Residence', 'Mr. Smith'],
-  ['the smith family', 'Mr. Smith'],
-  ['The Lyle Smith Family', 'Mr. Smith'],
-  ['Family', null],
-  ['The Smiths', null]
+  ['Nico Du Pienaar', 'Nico', 'Mr. Du Pienaar', 'Ms. Du Pienaar'],
+  ['Gil Amellingham', 'Gil', 'Mr. Amellingham', 'Ms. Amellingham'],
+  ['Casey Callingham', 'Casey', 'Mr. Callingham', 'Ms. Callingham'],
+  /* A first name only: the first name, and with a KNOWN title "Mr. Cassius" (owner 10/5, 10/6). */
+  ['Cassius', 'Cassius', 'Mr. Cassius', 'Ms. Cassius'],
+  ['J.', null, null, null],
+  ['', null, null, null],
+  ['   ', null, null, null],
+  [null, null, null, null],
+  ["Mary-Jo O'Neil", 'Mary-Jo', "Mr. O'Neil", "Ms. O'Neil"],
+  ['Lyle Smith Jr.', 'Lyle', 'Mr. Smith', 'Ms. Smith'],
+  ['Lyle Smith, Jr.', 'Lyle', 'Mr. Smith', 'Ms. Smith'],
+  ['Robert Jones III', 'Robert', 'Mr. Jones', 'Ms. Jones'],
+  ['Pieter van der Benning', 'Pieter', 'Mr. van der Benning', 'Ms. van der Benning'],
+  ['Luis de la Cruz', 'Luis', 'Mr. de la Cruz', 'Ms. de la Cruz'],
+  ['Lyle St. James', 'Lyle', 'Mr. St. James', 'Ms. St. James'],
+  ['Ana Garcia-Lopez', 'Ana', 'Mr. Garcia-Lopez', 'Ms. Garcia-Lopez'],
+  ['  Mark    Webb  ', 'Mark', 'Mr. Webb', 'Ms. Webb'],
+  ['mark webb', 'Mark', 'Mr. Webb', 'Ms. Webb'],
+  ['NICO DU PIENAAR', 'Nico', 'Mr. Du Pienaar', 'Ms. Du Pienaar'],
+  ['Robert (Bob) Smith', 'Robert', 'Mr. Smith', 'Ms. Smith'],
+  ['Smith, Lyle', 'Lyle', 'Mr. Smith', 'Ms. Smith'],
+  /* An initial is not a surname: the first name, with a known title "Mr. Lyle". */
+  ['Lyle S.', 'Lyle', 'Mr. Lyle', 'Ms. Lyle'],
+  ['Van Morrison', 'Van', 'Mr. Morrison', 'Ms. Morrison'],
+  /* A title typed into the name is a title somebody chose; a RECORDED one outranks it. */
+  ['Mr. Lyle Webb', 'Mr. Webb', 'Mr. Webb', 'Ms. Webb'],
+  ['Mrs. Ann Webb', 'Ms. Webb', 'Mr. Webb', 'Ms. Webb'],
+  ['Lyle and Mary Smith', 'Lyle', 'Mr. Smith', 'Ms. Smith'],
+  ['Mark Webb 2', 'Mark', 'Mr. Webb', 'Ms. Webb'],
+  ['Cassius 2', 'Cassius', 'Mr. Cassius', 'Ms. Cassius'],
+  ['Mr. Smith', 'Mr. Smith', 'Mr. Smith', 'Ms. Smith'],
+  /* Legacy Mrs./Miss read Ms.; Dr. is not a Mr./Ms. title, so "Dr. Lee" alone is a surname with
+     no known title: CUSTOMER NAME REQUIRED. */
+  ['Mrs. Johnson', 'Ms. Johnson', 'Mr. Johnson', 'Ms. Johnson'],
+  ['Dr. Lee', null, 'Mr. Lee', 'Ms. Lee'],
+  ['mr smith', 'Mr. Smith', 'Mr. Smith', 'Ms. Smith'],
+  ['Mr. Du Pienaar', 'Mr. Du Pienaar', 'Mr. Du Pienaar', 'Ms. Du Pienaar'],
+  ['Mr. Smith, Jr.', 'Mr. Smith', 'Mr. Smith', 'Ms. Smith'],
+  ['Mr. S.', null, null, null],
+  ['Mr.', null, null, null],
+  /* A household name is a surname with no first name: only a recorded title makes it usable. */
+  ['The Smith Family', null, 'Mr. Smith', 'Ms. Smith'],
+  ['Smith Family', null, 'Mr. Smith', 'Ms. Smith'],
+  ['Smith Household', null, 'Mr. Smith', 'Ms. Smith'],
+  ['The Smith Residence', null, 'Mr. Smith', 'Ms. Smith'],
+  ['the smith family', null, 'Mr. Smith', 'Ms. Smith'],
+  ['The Lyle Smith Family', 'Lyle', 'Mr. Smith', 'Ms. Smith'],
+  ['Family', null, null, null],
+  ['The Smiths', null, null, null],
+  /* Placeholder surnames are no surname (owner rule 2026-10-06). */
+  ['Nancy Unknown', 'Nancy', 'Mr. Nancy', 'Ms. Nancy'],
+  ['Nancy N/A', 'Nancy', 'Mr. Nancy', 'Ms. Nancy'],
+  ['Nancy TBD', 'Nancy', 'Mr. Nancy', 'Ms. Nancy'],
+  ['Unknown', null, null, null]
 ];
 
-console.log('\n== 1. the helper: Mr. + last name, never invented ==');
-for (const [name, want] of NAMES) {
-  const a = customerSalutation(name);
-  eq(JSON.stringify(name) + ' -> ' + JSON.stringify(want), a.salutation, want);
-  if (want === null) {
-    eq('  ' + JSON.stringify(name) + ' says why', a.reason, LAST_NAME_NEEDED);
-    eq('  and in the Operator\'s words', a.words, 'CUSTOMER LAST NAME NEEDED');
+console.log('\n== 1. the helper: Mr./Ms. + surname when the title is known, else the first name (owner rule 2026-10-06) ==');
+for (const [name, none, mr, ms] of NAMES) {
+  for (const [title, want] of [[null, none], ['Mr.', mr], ['Ms.', ms]]) {
+    const a = customerSalutation(name, { title });
+    eq(JSON.stringify(name) + ' + ' + JSON.stringify(title) + ' -> ' + JSON.stringify(want), a.salutation, want);
+    if (want === null && title === null) {
+      eq('  ' + JSON.stringify(name) + ' says why', a.reason, LAST_NAME_NEEDED);
+      eq('  and in the Operator\'s words', a.words, 'CUSTOMER NAME REQUIRED');
+    }
   }
 }
-eq('a recorded title outranks the default', customerSalutation('Ann Webb', { title: 'Mrs' }).salutation, 'Mrs. Webb');
-eq('  Dr. too', customerSalutation('Ann Webb', { title: 'dr.' }).salutation, 'Dr. Webb');
-eq('  a title field with junk in it is ignored, not echoed', customerSalutation('Ann Webb', { title: 'Sir Lord' }).salutation, 'Mr. Webb');
-eq('  and a title never invents a last name: Mr. + the first name', customerSalutation('Cassius', { title: 'Mr.' }).salutation, 'Mr. Cassius');
-eq('  Ms./Mrs./Miss with no last name reads Miss + the first name', customerSalutation('Nancy', { title: 'Ms.' }).salutation, 'Miss Nancy');
+eq('a recorded legacy Mrs. reads Ms.', customerSalutation('Ann Webb', { title: 'Mrs' }).salutation, 'Ms. Webb');
+eq('  a recorded Dr. is not a Mr./Ms. title: first name', customerSalutation('Ann Webb', { title: 'dr.' }).salutation, 'Ann');
+eq('  a title field with junk in it is ignored, not echoed', customerSalutation('Ann Webb', { title: 'Sir Lord' }).salutation, 'Ann');
+eq('  a known title with only a first name: "Mr. Cassius"', customerSalutation('Cassius', { title: 'Mr.' }).salutation, 'Mr. Cassius');
+eq('  Ms./Mrs./Miss with no last name: "Ms. Nancy"', customerSalutation('Nancy', { title: 'Ms.' }).salutation, 'Ms. Nancy');
 eq('  and says it is a first name only', customerSalutation('Nancy', { title: 'Mrs.' }).firstNameOnly, true);
-eq('a recorded title outranks a typed one', customerSalutation('Mr. Johnson', { title: 'Mrs.' }).salutation, 'Mrs. Johnson');
-eq('a typed Dr. is kept when nothing is recorded', customerSalutation('Dr. Lee', { title: '' }).salutation, 'Dr. Lee');
+eq('a recorded title outranks a typed one', customerSalutation('Mr. Johnson', { title: 'Mrs.' }).salutation, 'Ms. Johnson');
+eq('no "Mr." default: a surname with no title greets by first name', customerSalutation('Mark Webb').salutation, 'Mark');
 
-console.log('\n== 2. the Driver app\'s copy agrees with the server, name for name ==');
+console.log('\n== 2. the Driver app\'s copy (sop-data.js) is NOT changed by customer-messaging-1 ==');
 const ctx = { console };
 ctx.window = ctx;
 vm.createContext(ctx);
 vm.runInContext(readFileSync(join(ROOT, 'sop-data.js'), 'utf8'), ctx, { filename: 'sop-data.js' });
 const HSF = ctx.HSF;
 ok('sop-data.js exports customerSalutation', typeof HSF.customerSalutation === 'function');
-/* The Driver copy keeps the old first-name rule until the next Driver release (no Driver release on a
-   delivery day, 2026-10-03; HSF_SATURDAY_1003_DEFECTS.md). Every name WITH a last name must agree. */
-for (const [name] of NAMES) {
-  if (customerSalutation(name).firstNameOnly) continue;
-  eq('  browser ' + JSON.stringify(name), HSF.customerSalutation(name, '').salutation, customerSalutation(name).salutation);
+/* Driver 4.20.0 / v52 is untouched (owner rule 2026-10-06 is Operator-side in this slice; a Driver
+   release is a separate decision). Where a Mr. title is RECORDED and a surname is known, the two
+   copies still agree name for name; the Driver copy's own "Mr." default and flag words are its
+   unchanged 4.20.0 behaviour and are listed as an owner question in the slice report. */
+for (const [name, , mr] of NAMES) {
+  const server = customerSalutation(name, { title: 'Mr.' });
+  if (!server.ok || server.kind !== 'TITLE_SURNAME' || /^\s*(mr|mrs|ms|miss|dr)\b/i.test(String(name || ''))) continue;
+  eq('  browser ' + JSON.stringify(name) + ' with Mr. recorded', HSF.customerSalutation(name, 'Mr.').salutation, mr);
 }
-eq('  browser keeps a recorded title', HSF.customerSalutation('Ann Webb', 'Mrs.').salutation, 'Mrs. Webb');
-eq('  browser: a recorded title outranks a typed one', HSF.customerSalutation('Mr. Johnson', 'Mrs.').salutation, 'Mrs. Johnson');
-eq('  the flag words are the same', HSF.LAST_NAME_NEEDED_WORDS, LAST_NAME_NEEDED_WORDS);
+eq('  the Driver copy keeps its own 4.20.0 flag words', HSF.LAST_NAME_NEEDED_WORDS, 'CUSTOMER LAST NAME NEEDED');
 
 /* What every drafted customer text must look like. */
 const FIRST_NAME_GREETING = /\b(Hi|Hey|Hello|Thank you|Thanks|morning|afternoon|evening),? (Nico|Mark|Pat)\b/;
@@ -164,65 +183,68 @@ function checkText(label, text, want = 'Mr. Du Pienaar') {
   ok(label + ': drafted', typeof text === 'string' && text.length > 0, text);
   if (typeof text !== 'string') return;
   ok(label + ': addresses ' + want, text.indexOf(want) !== -1, text.slice(0, 80));
-  ok(label + ': no first-name greeting', !FIRST_NAME_GREETING.test(text), text.slice(0, 80));
+  if (/^Mr\.|^Ms\./.test(want)) ok(label + ': no first-name greeting', !FIRST_NAME_GREETING.test(text), text.slice(0, 80));
   ok(label + ': no em dash', !EM_DASH.test(text), text);
 }
 
-console.log('\n== 3. every customer template, for "Nico Du Pienaar" and for "Cassius" ==');
+console.log('\n== 3. every customer template, for "Nico Du Pienaar" (Mr. recorded), with no title, and for "J." ==');
 const NICO = 'Nico Du Pienaar';
-const order = { id: 'o1', customer_name: NICO };
+const order = { id: 'o1', customer_name: NICO, title: 'Mr.' };
+const nicoNoTitle = { id: 'o3', customer_name: NICO, title: null };
 const cassius = { id: 'o2', customer_name: 'J.' };
 const route = { driverFirstName: 'Lowell', when: 'tomorrow', rangeStart: 480, rangeEnd: 840, actor: 'BRAY' };
 
-checkText('day-before', dayBeforeRouteText({ customerName: NICO, ...route }));
-eq('day-before, no last name: no draft', dayBeforeRouteText({ customerName: 'J.', ...route }), null);
-checkText('day-before update', dayBeforeUpdateText({ customerName: NICO, ...route }));
-eq('day-before update, no last name: no draft', dayBeforeUpdateText({ customerName: 'J.', ...route }), null);
+checkText('day-before', dayBeforeRouteText({ customerName: NICO, customerTitle: 'Mr.', ...route }));
+checkText('day-before, no title recorded: the first name', dayBeforeRouteText({ customerName: NICO, ...route }), 'Hi Nico,');
+eq('day-before, no usable name: no draft', dayBeforeRouteText({ customerName: 'J.', ...route }), null);
+checkText('day-before update', dayBeforeUpdateText({ customerName: NICO, customerTitle: 'Mr.', ...route }));
+eq('day-before update, no usable name: no draft', dayBeforeUpdateText({ customerName: 'J.', ...route }), null);
 
-const late = customerUpdateDraft({ customerName: NICO, forecastArrivalMin: 800, minutesOver: 30, actor: 'OPERATOR' });
+const late = customerUpdateDraft({ customerName: NICO, customerTitle: 'Mr.', forecastArrivalMin: 800, minutesOver: 30, actor: 'OPERATOR' });
 checkText('running late', late.text);
 const lateCassius = customerUpdateDraft({ customerName: 'J.', forecastArrivalMin: 800, minutesOver: 30, actor: 'OPERATOR' });
-eq('running late, no last name: no draft', lateCassius.text, null);
-eq('  and the reason is LAST_NAME_NEEDED', lateCassius.reason, 'LAST_NAME_NEEDED');
-eq('  in the Operator\'s words', lateCassius.blocked_reason, 'CUSTOMER LAST NAME NEEDED');
+eq('running late, no usable name: no draft', lateCassius.text, null);
+eq('  and the reason is NAME_REQUIRED', lateCassius.reason, 'NAME_REQUIRED');
+eq('  in the Operator\'s words', lateCassius.blocked_reason, 'CUSTOMER NAME REQUIRED');
 
-checkText('day-after check-in', dayAfterText({ customerName: NICO, driverFirstName: 'Lowell' }));
-eq('day-after check-in, no last name: no draft', dayAfterText({ customerName: 'J.', driverFirstName: 'Lowell' }), null);
+checkText('day-after check-in', dayAfterText({ customerName: NICO, customerTitle: 'Mr.', driverFirstName: 'Lowell' }));
+eq('day-after check-in, no usable name: no draft', dayAfterText({ customerName: 'J.', driverFirstName: 'Lowell' }), null);
 checkText('follow-up queue text', queueFollowUpText({ order, deliveredByName: 'Lowell Reed', actor: 'BRAY' }));
-eq('follow-up queue text, no last name: no draft', queueFollowUpText({ order: cassius, actor: 'BRAY' }), null);
+checkText('follow-up queue text, no title recorded', queueFollowUpText({ order: nicoNoTitle, actor: 'BRAY' }), 'Hi Nico,');
+eq('follow-up queue text, no usable name: no draft', queueFollowUpText({ order: cassius, actor: 'BRAY' }), null);
 
 for (const v of acknowledgmentVariants(order, 'OPERATOR')) checkText('ACK ' + v.id, v.text);
-eq('ACK, no last name: no variants', acknowledgmentVariants(cassius, 'OPERATOR').length, 0);
-eq('ACK, no last name: no text', acknowledgmentText(cassius, { actor: 'OPERATOR' }), null);
+eq('ACK, no usable name: no variants', acknowledgmentVariants(cassius, 'OPERATOR').length, 0);
+eq('ACK, no usable name: no text', acknowledgmentText(cassius, { actor: 'OPERATOR' }), null);
 
 checkText('review permission ask', permissionText({ order, actor: 'BRAY' }));
-eq('review permission ask, no last name: no draft', permissionText({ order: cassius, actor: 'BRAY' }), null);
+eq('review permission ask, no usable name: no draft', permissionText({ order: cassius, actor: 'BRAY' }), null);
 checkText('review link', linkText({ order, actor: 'BRAY' }));
-eq('review link, no last name: no draft', linkText({ order: cassius, actor: 'BRAY' }), null);
+eq('review link, no usable name: no draft', linkText({ order: cassius, actor: 'BRAY' }), null);
 checkText('review ask (order sheet)', reviewRequestText({ order, senderName: 'Bray' }));
-eq('review ask, no last name: no draft', reviewRequestText({ order: cassius, senderName: 'Bray' }), null);
+eq('review ask, no usable name: no draft', reviewRequestText({ order: cassius, senderName: 'Bray' }), null);
 
-checkText('reviewer thank-you', thankYouText(NICO, 'BRAY'));
-eq('reviewer thank-you, no last name: no draft', thankYouText('J.', 'BRAY'), null);
-checkText('service recovery', serviceFollowUpText(NICO, 'BRAY'));
-eq('service recovery, no last name: no draft', serviceFollowUpText('J.', 'BRAY'), null);
+checkText('reviewer thank-you', thankYouText(NICO, 'BRAY', 'Mr.'));
+eq('reviewer thank-you, no usable name: no draft', thankYouText('J.', 'BRAY'), null);
+checkText('service recovery', serviceFollowUpText(NICO, 'BRAY', 'Mr.'));
+eq('service recovery, no usable name: no draft', serviceFollowUpText('J.', 'BRAY'), null);
 checkText('old comms day-before', dayBeforeText(order));
-eq('old comms day-before, no last name: no draft', dayBeforeText(cassius), null);
+eq('old comms day-before, no usable name: no draft', dayBeforeText(cassius), null);
 
 console.log('\n== 3b. the sender is who is signed in, never hard-coded ==');
 {
-  const lyle = dayBeforeRouteText({ customerName: NICO, ...route, actor: 'OPERATOR' });
-  const bray = dayBeforeRouteText({ customerName: NICO, ...route, actor: 'BRAY' });
+  const lyle = dayBeforeRouteText({ customerName: NICO, customerTitle: 'Mr.', ...route, actor: 'OPERATOR' });
+  const bray = dayBeforeRouteText({ customerName: NICO, customerTitle: 'Mr.', ...route, actor: 'BRAY' });
   ok('Lyle signs as Lyle', /this is Lyle with High School Firewood\./.test(lyle) && !/Bray/.test(lyle), lyle);
   ok('Bray signs as Bray', /this is Bray with High School Firewood\./.test(bray) && !/Lyle/.test(bray), bray);
-  const nobody = dayBeforeRouteText({ customerName: NICO, ...route, actor: 'ADMIN' });
+  const nobody = dayBeforeRouteText({ customerName: NICO, customerTitle: 'Mr.', ...route, actor: 'ADMIN' });
   ok('with no person signed in it is the company, and says "us"', /this is High School Firewood\./.test(nobody) &&
      /let us know and we'll do our best/.test(nobody), nobody);
 }
 
 console.log('\n== 3c. the day-before text is the owner\'s field-proven copy ==');
 eq('word for word, with Lowell, tomorrow, 8 to 2, from Bray',
-  dayBeforeRouteText({ customerName: 'Mark Webb', ...route }),
+  dayBeforeRouteText({ customerName: 'Mark Webb', customerTitle: 'Mr.', ...route }),
   "Hi Mr. Webb, this is Bray with High School Firewood. Lowell is scheduled to deliver your firewood " +
   "tomorrow, and we expect to arrive between 8:00 AM and 2:00 PM. Lowell will text you a more exact " +
   "arrival time tomorrow before heading your way. If you need a narrower time, let me know and I'll " +

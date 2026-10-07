@@ -170,8 +170,8 @@ export function customerUpdateDraft({ customerName, customerTitle = null, foreca
   if (!who.ok) {
     return { needed: true, reason: LAST_NAME_NEEDED, text: null, estimate_min: around,
       blocked_reason: LAST_NAME_NEEDED_WORDS, sends_itself: false,
-      why: LAST_NAME_NEEDED_WORDS + '. Add their last name to the order; HSF texts customers as ' +
-           'Mr. and their last name.' };
+      why: LAST_NAME_NEEDED_WORDS + '. Add their name to the order (and Mr. or Ms. if you know it); ' +
+           'HSF never guesses a name or a title.' };
   }
   const text = 'Hi ' + who.salutation + ', ' + senderPhrase(actor) +
     ' We’re running a little behind the window we gave you. Our current estimate is around ' +

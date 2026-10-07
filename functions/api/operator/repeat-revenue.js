@@ -63,12 +63,22 @@ export const onRequestGet = handler(async (context) => {
   if (denied) return denied;
   const url = new URL(context.request.url);
   const today = todayFor(context, url);
-  const judged = await derive(db, today);
-  const season = seasonOf(today);
   if (url.searchParams.get('view') === 'measurement') {
+    await derive(db, today);
+    const season = seasonOf(today);
     const rows = await measurement(db, season);
     return ok({ today, season, funnel: funnelOf(rows), opportunities: rows });
   }
+  return ok(await reorderView(db, actor, today));
+});
+
+/* THE REORDER QUEUE AS DATA (customer-messaging-1). The same view this endpoint has always served,
+   exported so the shared customer-messaging queue (/api/operator/messages) reads reorder messages
+   from exactly here and the two can never disagree. `withMetrics: false` skips the season funnel,
+   which the messaging queue does not show. */
+export async function reorderView(db, actor, today, { withMetrics = true } = {}) {
+  const judged = await derive(db, today);
+  const season = seasonOf(today);
   const byPhone = new Map(judged.map((j) => [j.phone_key, j]));
   const { results: raw = [] } = await db.prepare(ROW_SQL +
     ` WHERE r.season = ? AND r.data_mode = 'PRODUCTION' AND r.state IN ('ELIGIBLE','APPROVED','SENT_MANUALLY')`).bind(season).all();
@@ -82,7 +92,7 @@ export const onRequestGet = handler(async (context) => {
     const d = draftFor(r, actor), g = reorderGreeting(r);
     return {
       id: r.id, state: r.state, on_hold: r.blocker === HOLD, evidence: r.evidence, evidence_kinds: r.evidence_kinds,
-      customer: g ? g.who : null, customer_name: r.customer_name, phone: r.phone,
+      customer: g ? g.who : null, customer_name: r.customer_name, phone: r.phone, phone_key: r.phone_key,
       trigger_model: r.trigger_model, last_purchase_month: lastPurchaseMonth(r),
       last_package: r.last_package, package: packageWords(r.last_package),
       suggested_package: suggestedPackage(r) ? packageWords(suggestedPackage(r)) : null,
@@ -90,6 +100,8 @@ export const onRequestGet = handler(async (context) => {
         : 'Ask which size (last package not recorded)',
       last_paid_date: r.last_paid_date, last_amount_display: dollarStringFromCents(r.last_amount_cents || 0),
       reason: reasonWords(r), why: whyWords(r), window_closes_on: r.window_closes_on,
+      eligible_on: r.eligible_on || null, approved_by: r.approved_by || null, approved_at: r.approved_at || null,
+      anchor_order_id: r.anchor_order_id || null,
       draft: d.ok ? d.text : null, blocker: d.ok ? null : d.words
     };
   };
@@ -103,7 +115,9 @@ export const onRequestGet = handler(async (context) => {
     if (next.kind === 'FOLLOW_UP') {
       const d = followUpDraftFor(r, actor), g = reorderGreeting(r);
       followUps.push({ id: r.id, customer: g ? g.who : null, customer_name: r.customer_name, phone: r.phone,
-        sent_at: r.sent_at, closes_on: next.closes_on, last_purchase_month: lastPurchaseMonth(r), package: packageWords(r.last_package),
+        phone_key: r.phone_key, anchor_order_id: r.anchor_order_id || null, trigger_model: r.trigger_model,
+        sent_at: r.sent_at, sent_by: r.sent_by || null, opens_on: next.opens_on || null, closes_on: next.closes_on,
+        last_purchase_month: lastPurchaseMonth(r), package: packageWords(r.last_package),
         draft: d.ok ? d.text : null, blocker: d.ok ? null : d.words });
     } else if (!r.response && !r.converted_order_id) waiting++;
   }
@@ -111,18 +125,18 @@ export const onRequestGet = handler(async (context) => {
   for (const j of judged) if (j.state === 'SUPPRESSED') suppressed[j.suppress_reason] = (suppressed[j.suppress_reason] || 0) + 1;
   const upcoming = judged.filter((j) => j.state === 'UPCOMING' && j.next_date)
     .sort((a, b) => (a.next_date < b.next_date ? -1 : 1));
-  return ok({
+  return {
     today, season, count: queue.length, opportunities: queue, on_hold: held,
     follow_ups: followUps, waiting_on_reply: waiting,
     upcoming: { count: upcoming.length, next: upcoming.slice(0, 10).map((u) => ({ date: u.next_date, customer_name: u.customer_name })) },
     not_asked: suppressed,
     paid_customers: judged.length,
-    metrics: await metrics(db, season),
+    metrics: withMetrics ? await metrics(db, season) : null,
     policy: { timing: POLICY.timing_mode, offer: POLICY.offer, approval: 'OWNER APPROVES EACH DRAFT',
       cadence: 'one ask and at most one follow-up ' + POLICY.follow_up_after_days + ' to ' + POLICY.follow_up_until_days + ' days later, per season',
       sending: 'MANUAL: nothing is sent by HSF' }
-  });
-});
+  };
+}
 
 async function recordOptOut(db, phoneKey, found, text, actorId, sourceComm) {
   const ts = nowIso();

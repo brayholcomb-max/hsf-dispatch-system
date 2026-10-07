@@ -84,7 +84,8 @@ try {
 
   const o = await api('/api/operator/orders', { body: {
     source_type: 'WEBSITE', source_key: 'friui-' + stamp,
-    customer_name: 'ZZ Friday UI Cust ' + stamp,
+    /* owner rule 2026-10-06: Mr. is recorded, so the text says "Mr. Cust" (no "Mr." default). */
+    customer_name: 'ZZ Friday UI Cust ' + stamp, title: 'Mr.',
     phone: '(555) 071-' + stamp.slice(-4),
     address: '3 Friday Way, Cumming', service: 'STACKED', requested_date: FUTURE,
     source_timestamp: new Date().toISOString(),
