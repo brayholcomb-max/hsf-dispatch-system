@@ -144,7 +144,7 @@ export const onRequestGet = handler(async (context) => {
            WHERE s.order_id = o.id AND r.route_date = ? AND r.status = 'APPROVED'
              AND s.status != 'CANCELED')`).bind(tmr, tmr).first().catch(() => null);
   const routesP = quiet(db.prepare(
-    `SELECT r.*, d.display_name AS driver_name, d.training_status,
+    `SELECT r.*, d.display_name AS driver_name, d.training_status, d.phone AS driver_phone,
             (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id) AS stop_count,
             (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id AND s.status = 'COMPLETE') AS done_count,
             (SELECT COUNT(*) FROM driver_devices dv WHERE dv.driver_id = r.driver_id AND dv.active = 1) AS devices,
@@ -277,6 +277,18 @@ export const onRequestGet = handler(async (context) => {
   };
   const queued = new Map();
   const spentDays = await spentP;
+  /* Whose truck a capacity concern is about (operator-dead-ends-1): one read, only when such a card exists. */
+  const truckDriverOf = new Map();
+  const concernTrucks = [...new Set(obligations.filter((o) => o.type === 'TRUCK_CAPACITY_CONCERN')
+    .map((o) => o.entity_id).filter(Boolean))];
+  if (concernTrucks.length) {
+    try {
+      const { results: trows = [] } = await db.prepare(
+        `SELECT id, driver_id FROM trucks WHERE id IN (${concernTrucks.map(() => '?').join(',')})`
+      ).bind(...concernTrucks).all();
+      for (const tr of trows) if (tr.driver_id) truckDriverOf.set(tr.id, tr.driver_id);
+    } catch { /* a card with no driver keeps the list of drivers and trucks */ }
+  }
   for (const o of obligations) {
     if (RENDERED_ELSEWHERE.has(o.type)) continue;
     if (spentDays.size && spentDays.has(preRunDay(o))) continue;
@@ -289,7 +301,13 @@ export const onRequestGet = handler(async (context) => {
     add(URGENCY_TO_SEVERITY[o.urgency] || 'WARN', 'OBLIGATION_' + o.type,
       dayWords(o.summary || o.type.replace(/_/g, ' ')), o.detail || '',
       { obligation_id: o.id, obligation_type: o.type,
-        entity_type: o.entity_type, entity_id: o.entity_id });
+        entity_type: o.entity_type, entity_id: o.entity_id,
+        /* WHERE THE CARD'S BUTTON GOES (operator-dead-ends-1). A route obligation's entity is the route's
+           id and its day is only in the sentence, which dayWords has just turned into "Sat, Sep 26"; a
+           truck obligation's entity is the truck, and the sheet the button opens is the driver's. */
+        ...((o.type === 'APPROVE_ROUTE' || o.type === 'REAPPROVE')
+          ? { route_date: ((/\b(\d{4}-\d{2}-\d{2})\b/.exec(String(o.summary || '')) || [])[1]) || null } : {}),
+        ...(o.type === 'TRUCK_CAPACITY_CONCERN' ? { truck_driver_id: truckDriverOf.get(o.entity_id) || null } : {}) });
   }
   for (const [type, q] of queued) {
     if (q.n === 1) {
@@ -469,6 +487,9 @@ export const onRequestGet = handler(async (context) => {
         add('WARN', 'DRIVER_CLOSEOUT_OPEN', words.headline, words.detail, {
           driver_id: r.driver_id, driver_name: r.driver_name, route_id: r.id,
           minutes_open: minutesOpen,
+          /* The day the card is about, and the number to text (operator-dead-ends-1): the card's advice
+             is a text to him, and the button opens his day. The roster's own phone field, or null. */
+          route_date: r.route_date, driver_phone: r.driver_phone || null,
           /* THE EXACT TEXT, BUILT FROM FACTS. Harlan should never have to read a
              log to work out what to say to somebody. */
           recommended_action: words.action
@@ -549,7 +570,7 @@ export const onRequestGet = handler(async (context) => {
     const { results: accepted = [] } = await acceptedP;
     if (!Number(accepted[0] && accepted[0].n)) {
       add('HARD', 'AVAILABILITY_GAP', 'Nobody has accepted this day yet',
-        'Send the availability message before planning');
+        'Send the availability message before planning', { route_date: date });
     }
   }
 
@@ -620,6 +641,8 @@ export const onRequestGet = handler(async (context) => {
     add(card.severity === 'CRITICAL' ? 'CRITICAL' : 'WARN', 'PROBLEM_' + p.type,
       card.title, card.what,
       { exception_id: p.id, order_id: p.order_id || null,
+        /* The day of the route the problem is on, for the card's own button (operator-dead-ends-1). */
+        route_date: p.route_date || null,
         why_it_matters: card.evidence, blocks_delivery: card.blocks,
         recommended_action: card.action_label,
         card_action: card.action, card_action_label: card.action_label,
