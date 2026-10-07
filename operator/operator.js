@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.106.2';
+  var OPERATOR_BUILD = 'Operator 5.0H.106.3';
 
   var state = {
     screen: 'today',
@@ -769,7 +769,29 @@
     return { write_gen: writeGen, today_gen: todayLoadedGen, refreshes: state.todayAutoRefreshes || 0 };
   };
 
+  /* A NEW SCREEN OPENS AT ITS TOP (tab-scroll-top-1, 5.0H.106.3). Every screen paints into the
+     same document, so the window's scroll offset used to carry over: at 320px, Drivers & trucks ->
+     Money landed 3,602 px down with no title in sight (SCROLL_CAPTURE_2026-10-07 section 4). When
+     the screen changes, the window goes to 0 BEFORE the new screen paints, so anything that
+     deliberately places the page afterwards still wins: a TODAY card target (focusAskedCard), the
+     reorder list's landing (scrollToReorders), the day view's quiet-refresh restore, scrollIntoView
+     inside a screen. A re-render of the SAME screen is untouched, and the first paint after load is
+     untouched. Sheets are their own scroll container and never change state.screen. Nothing here
+     remembers where a screen was left (owner decision, Q4). */
+  var paintedScreen = null;
   function render() {
+    var from = paintedScreen;
+    if (from !== null && from !== state.screen) {
+      window.scrollTo(0, 0);
+      state.screenTopResets = (state.screenTopResets || 0) + 1;
+    }
+    var out = renderScreen();
+    paintedScreen = state.screen;
+    return out;
+  }
+  window.__hsfScreenTopResets = function () { return state.screenTopResets || 0; };
+
+  function renderScreen() {
     /* The day view is reached FROM Today, so while it is open Today stays lit.
        A tab bar with nothing lit reads as "you are lost". */
     var lit = (state.screen === 'routes' || state.screen === 'saturday' || state.screen === 'activity')
