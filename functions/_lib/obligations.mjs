@@ -18,7 +18,7 @@
       cannot drift from the truth. */
 
 import { newId, nowIso } from './db.mjs';
-import { businessToday, businessDayRange } from './business-date.mjs';
+import { businessToday, businessDayRange, businessStamp } from './business-date.mjs';
 import { daysNeedingReview, dayReviewTitle } from './day-review.mjs';
 import { followUpQueue, followUpsSettled, queueTitle, queueDetail } from './customer-follow-up.mjs';
 import { HOLDING_TRIGGERS } from './route-repair-auto.mjs';
@@ -386,7 +386,8 @@ export async function deriveObligations(db, { date = null } = {}) {
       type: 'ACKNOWLEDGE', entityType: 'order', entityId: o.id,
       urgency: late ? 'HIGH' : 'NORMAL',
       summary: 'Acknowledge ' + (o.customer_name || 'a new order'),
-      detail: late ? 'Waiting since ' + o.created_at.slice(0, 16).replace('T', ' ') : 'Reply the same day where you can.'
+      /* Georgia's date and clock, not the UTC ones (ops-integrity-1). */
+      detail: late ? 'Waiting since ' + businessStamp(o.created_at) : 'Reply the same day where you can.'
     });
   }
   /* Discharged by the acknowledgment itself. */
@@ -643,7 +644,7 @@ export async function deriveObligations(db, { date = null } = {}) {
           ? 'The bridge has never been switched on — use SYNC SOURCES NOW meanwhile.'
           : 'Use SYNC SOURCES NOW to bring them across.' +
             (everRan ? ' Last arrived ' +
-              wentQuiet.map((s) => s.last_poll_at.slice(0, 16).replace('T', ' ')).sort().pop() + '.'
+              businessStamp(wentQuiet.map((s) => s.last_poll_at).sort().pop()) + '.'
              : ''))
     });
   }
@@ -661,7 +662,7 @@ export async function deriveObligations(db, { date = null } = {}) {
       pending.push({
         type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id, urgency: 'LOW',
         summary: s.label + ' has gone quiet',
-        detail: 'Last heard from ' + s.last_poll_at.slice(0, 16).replace('T', ' ') + '.'
+        detail: 'Last heard from ' + businessStamp(s.last_poll_at) + '.'
       });
     } else {
       closing.push({ type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id });

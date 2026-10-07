@@ -2765,7 +2765,7 @@
     }
     if (mode === 'follow') {
       return '<div class="rowcard" data-rr-follow="' + esc(o.id) + '">' + head +
-        '<p class="rowcard-meta">Asked ' + esc(String(o.sent_at || '').slice(0, 10)) + ', no reply and no order yet. ' +
+        '<p class="rowcard-meta">Asked ' + esc(bizDayOf(o.sent_at)) + ', no reply and no order yet. ' +
           'One follow-up is allowed, until ' + esc(o.closes_on || '') + '. Then no more texts this season.</p>' +
         (o.draft
           ? '<p class="rr-draft" id="rrText_' + esc(o.id) + '" style="margin:8px 0;padding:10px;border-radius:8px;background:var(--paper-2,#f4f1ec)">' +
@@ -6330,7 +6330,7 @@
       var body =
         (p.entered_by
           ? '<p class="sub">Last recorded by ' + esc(p.entered_by) +
-            (p.entered_at ? ' on ' + esc(String(p.entered_at).slice(0, 10)) : '') + '.</p>'
+            (p.entered_at ? ' on ' + esc(bizDayOf(p.entered_at)) : '') + '.</p>'
           : '<p class="sub">Nothing has been recorded for this truck yet.</p>') +
         '<p class="note-inline"><strong>' + esc(p.strength || 'Unknown — nothing has been recorded.') +
           '</strong></p>' +
@@ -8844,6 +8844,17 @@
   /* Georgia's date, not the browser's UTC date. Between 8pm and midnight
      Eastern those are different days, and this one feeds MONEY. */
   function todayIso() { return HSFBusinessDate.today(); }
+  /* The Georgia day of a stored value (ops-integrity-1): a bare YYYY-MM-DD as it is; an instant with
+     its zone written on it by Georgia's calendar, never its UTC date (after 8 PM EDT, tomorrow). */
+  function bizDayOf(v) {
+    var s = String(v == null ? '' : v).trim();
+    if (!s) return '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.test(s) && isFinite(Date.parse(s))) {
+      return HSFBusinessDate.today(s);
+    }
+    return s.slice(0, 10);
+  }
 
   /* ---------------------------------------------------------------------------
      MONEY — the top of this screen answers the whole question.

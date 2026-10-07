@@ -65,10 +65,14 @@ export const HOLD = 'OWNER_HOLD';
 export const FOLLOW_UP_KEY = (id) => 'repeat:' + id + ':follow-up';
 
 /* Calendar arithmetic on business dates: the shared helpers, never a UTC "today". */
-import { addDays as addBusinessDays, daysBetween as businessDaysBetween, businessDate } from './business-date.mjs';
-const t = (d) => Date.parse(String(d).slice(0, 10) + 'T12:00:00Z');
-export const daysBetween = (a, b) => businessDaysBetween(String(a).slice(0, 10), String(b).slice(0, 10));
-const addDays = (d, n) => addBusinessDays(String(d).slice(0, 10), n);
+import { addDays as addBusinessDays, daysBetween as businessDaysBetween, businessDate, businessDayOf } from './business-date.mjs';
+/* THE GEORGIA DAY OF A STORED VALUE (ops-integrity-1). An order's created_at / source_timestamp and a
+   text's sent_at are UTC instants: sliced, an order placed after 8 PM EDT had its anniversary (and so
+   its reorder due day) a day late, and "days to order" counted a day too many. A bare date is kept. */
+const day = (d) => businessDayOf(d) || String(d).slice(0, 10);
+const t = (d) => Date.parse(day(d) + 'T12:00:00Z');
+export const daysBetween = (a, b) => businessDaysBetween(day(a), day(b));
+const addDays = (d, n) => addBusinessDays(day(d), n);
 
 /* 2026-09-27 -> '2026-27'; 2027-02-01 -> '2026-27'. */
 export function seasonOf(date) {
@@ -172,11 +176,11 @@ export const packageOf = (p) => { const u = String(p || '').trim().toUpperCase()
    ledger's date when it is a real date 0 to 60 days after the order (the paid record), else the
    order date itself. The anniversary always uses the order date. */
 export function linkedPurchase(r, policy = POLICY) {
-  const ordered = String(r.order_date || '').slice(0, 10);
+  const ordered = day(r.order_date || '');
   if (!isDate(ordered) || ordered === '2026-08-29') return null;
   const paid = Number(r.paid_cents || 0), due = Number(r.due_cents || 0);
   if (!(paid > 0) || Number(r.canceled || 0) || Number(r.free || 0)) return null;
-  const ld = String(r.ledger_date || '').slice(0, 10);
+  const ld = day(r.ledger_date || '');
   const lag = isDate(ld) ? daysBetween(ordered, ld) : null;
   const delivered = lag !== null && lag >= 0 && lag <= 60 ? ld : ordered;
   return { order_id: r.anchor_order_id || null, entry_id: r.link_id, evidence: 'HISTORY_LINKED',
@@ -193,8 +197,8 @@ export function judge(rows, today, policy = POLICY) {
   for (const r of rows.paid) {
     const k = key(r.phone);
     if (!k) continue;
-    const delivered = String(r.stop_date || r.pd_date || r.planned_date || r.requested_date || r.occurred_date).slice(0, 10);
-    const ordered = String(r.ordered_at || r.created_at || delivered).slice(0, 10);
+    const delivered = day(r.stop_date || r.pd_date || r.planned_date || r.requested_date || r.occurred_date);
+    const ordered = day(r.ordered_at || r.created_at || delivered);
     const list = byPhone.get(k) || [];
     list.push({ order_id: r.id, entry_id: r.entry_id, evidence: 'APP_PAID', name: r.customer_name, title: r.title,
       package: packageOf(r.package || 'JUNIOR'), delivered, ordered, revenue: Number(r.revenue_cents || 0) });

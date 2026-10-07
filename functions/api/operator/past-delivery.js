@@ -30,6 +30,7 @@ import { handler, ok, badRequest, notFound, readJson } from '../../_lib/http.mjs
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit, dollarStringFromCents } from '../../_lib/db.mjs';
 import { convergeLedger, economicKey } from '../../_lib/money-truth.mjs';
+import { businessDayOf } from '../../_lib/business-date.mjs';
 
 function centsFrom(v) {
   if (v === null || v === undefined || v === '') return null;
@@ -67,7 +68,7 @@ export const onRequestPost = handler(async (context) => {
     return ok({ recorded: false, already: true, id: already.id,
       delivered_on: already.delivered_on,
       note: 'This delivery was already recorded by hand on ' +
-        String(already.recorded_at).slice(0, 10) + '. Nothing was written twice.' });
+        businessDayOf(already.recorded_at) + '. Nothing was written twice.' });
   }
 
   const ts = nowIso();

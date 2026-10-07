@@ -31,6 +31,7 @@ import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../_l
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit, dollarStringFromCents } from '../../_lib/db.mjs';
 import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_REFUSED, PAY_METHODS } from '../../_lib/back-office.mjs';
+import { storedDaySql } from '../../_lib/business-date.mjs';
 
 const OPERATOR_ACTOR = 'OPERATOR';
 
@@ -93,9 +94,13 @@ export const onRequestGet = handler(async (context) => {
   const url = new URL(context.request.url);
   const year = (url.searchParams.get('year') || '').trim();
 
-  const where = year ? `WHERE data_mode = 'PRODUCTION' AND substr(occurred_at,1,4) = ?`
+  /* Georgia's year: the stated business date when there is one, else the Georgia day of the instant
+     (an expense typed after 7 PM on New Year's Eve is last year's, not next year's; ops-integrity-1). */
+  const yearDays = /^\d{4}$/.test(year)
+    ? storedDaySql({ dateCol: 'business_date', stampCol: 'occurred_at' }, year + '-01-01', year + '-12-31') : null;
+  const where = year ? `WHERE data_mode = 'PRODUCTION' AND ${yearDays ? yearDays.sql : '0'}`
                      : `WHERE data_mode = 'PRODUCTION'`;
-  const binds = year ? [year] : [];
+  const binds = yearDays ? yearDays.binds : [];
 
   const { results: rows = [] } = await db.prepare(
     `SELECT * FROM expenses ${where} ORDER BY occurred_at DESC LIMIT 200`

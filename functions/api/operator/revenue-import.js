@@ -18,6 +18,7 @@ import { handler, ok, badRequest, readJson } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, dollarStringFromCents } from '../../_lib/db.mjs';
 import { interpretLegacyRow, auditRevenue, REAL_MONEY_SQL } from '../../_lib/revenue.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 
 const centsFrom = (v) => {
   if (v === null || v === undefined) return null;
@@ -109,7 +110,7 @@ export const onRequestPost = handler(async (context) => {
 
   const workbookId = String(body.workbook_id || 'manual-paste').trim();
   const sheetName = String(body.sheet_name || '2026').trim();
-  const fallbackYear = /^\d{4}$/.test(sheetName) ? sheetName : String(new Date().getFullYear());
+  const fallbackYear = /^\d{4}$/.test(sheetName) ? sheetName : businessToday().slice(0, 4);
 
   const rows = Array.isArray(body.rows) && body.rows.length ? body.rows : parseText(body.text);
   if (!rows.length) return badRequest('Nothing to import — paste the rows from the sheet');

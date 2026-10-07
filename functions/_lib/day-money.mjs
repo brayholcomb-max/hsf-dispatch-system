@@ -36,6 +36,7 @@ import { moneyByDriver } from './money-by-driver.mjs';
 import { driverHourlyCents, owedFrom, minutesFrom } from './back-office.mjs';
 import { customerFacingSenderName } from './sender-identity.mjs';
 import { BONUS_CENTS, LEDGER_CUTOVER, BONUS_CLASS } from './review-attribution.mjs';
+import { storedDaySql } from './business-date.mjs';
 
 const money = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
 const int = (v) => (v === null || v === undefined ? null : Number(v));
@@ -163,6 +164,11 @@ const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 /* Everything the money screens need for one day, derived once. Nothing here writes. */
 export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: givenByDriver = null, sender = 'BRAY' } = {}) {
   const openP = dayMoneyOpen(db, date, { dataMode });
+  /* A ROW WITH NO DELIVERY BELONGS TO THE GEORGIA DAY IT WAS RECORDED ON, and an expense to the day
+     somebody said or, failing that, the Georgia day it was recorded on (ops-integrity-1): the UTC
+     date of the instant put everything after 8 PM EDT on tomorrow's money. */
+  const looseCustody = storedDaySql({ stampCol: 'c.created_at' }, date);
+  const expenseDay = storedDaySql({ dateCol: 'business_date', stampCol: 'occurred_at' }, date);
   const custodyP = db.prepare(
     `SELECT c.id, c.amount_cents, c.expected_cents, c.amount_source, c.instrument, c.status,
             c.held_by_kind, c.held_by_driver_id, c.route_stop_id, c.order_id, c.created_at,
@@ -171,16 +177,16 @@ export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: gi
        LEFT JOIN drivers d ON d.id = c.held_by_driver_id
        LEFT JOIN route_stops s ON s.id = c.route_stop_id
        LEFT JOIN routes r ON r.id = s.route_id
-      WHERE c.data_mode = ? AND (r.route_date = ? OR (c.route_stop_id IS NULL AND substr(c.created_at,1,10) = ?))
+      WHERE c.data_mode = ? AND (r.route_date = ? OR (c.route_stop_id IS NULL AND ${looseCustody.sql}))
       ORDER BY c.created_at ASC`
-  ).bind(dataMode, date, date).all();
+  ).bind(dataMode, date, ...looseCustody.binds).all();
   const payP = payRowsQuery(db, date, dataMode);
   const expensesP = db.prepare(
     `SELECT id, amount_cents, description, category, vendor, source
        FROM expenses
-      WHERE COALESCE(business_date, substr(occurred_at, 1, 10)) = ?
+      WHERE ${expenseDay.sql}
         AND status != 'VOID' AND data_mode = ?`
-  ).bind(date, dataMode).all();
+  ).bind(...expenseDay.binds, dataMode).all();
   const bonusP = earnedBonusesQuery(db);
   const owingP = owingQuery(db, date, dataMode);
   const rateP = driverHourlyCents(db);

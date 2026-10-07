@@ -16,6 +16,7 @@ import { operatorAuth } from '../../_lib/auth.mjs';
 import { sha256Hex } from '../../_lib/auth.mjs';
 import { dollarStringFromCents } from '../../_lib/db.mjs';
 import { REAL_MONEY_SQL } from '../../_lib/revenue.mjs';
+import { businessDayOf } from '../../_lib/business-date.mjs';
 
 async function allowed(context, db) {
   const who = await operatorAuth(context, db);
@@ -154,7 +155,7 @@ export const onRequestGet = handler(async (context) => {
         rows: reviews.map((r) => [
           r.reviewer_name || '', r.customer_name || r.related_customer || '',
           r.review_date || '', r.rating === null || r.rating === undefined ? '' : String(r.rating),
-          r.thanked_at ? 'sent ' + String(r.thanked_at).slice(0, 10) : 'not yet',
+          r.thanked_at ? 'sent ' + businessDayOf(r.thanked_at) : 'not yet',
           r.driver_name || '', r.confidence || ''
         ])
       },

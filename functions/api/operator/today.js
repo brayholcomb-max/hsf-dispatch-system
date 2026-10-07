@@ -29,7 +29,7 @@ import { phonesNotReady, phoneReadinessForDay, currentDriverGeneration } from '.
 import { followUpsDue, saysAboutFollowUp } from '../../_lib/follow-up.mjs';
 import { raiseDistanceObligations } from './distance.js';
 import { describeException } from '../../_lib/exception-cards.mjs';
-import { businessToday, businessDate } from '../../_lib/business-date.mjs';
+import { businessToday, businessDate, businessClock } from '../../_lib/business-date.mjs';
 import { coalescingDb } from '../../_lib/d1-coalesce.mjs';
 import { evaluatePromiseRisk, dispatchPushes, eventsInBackground } from '../../_lib/operator-events.mjs';
 import { dayMoneyOpen, openMoneyWords } from '../../_lib/day-money.mjs';
@@ -714,7 +714,8 @@ export const onRequestGet = handler(async (context) => {
 
   add(checkedToday ? 'INFO' : 'INFO', 'CHECK_TEXTS', 'CHECK CUSTOMER TEXTS',
     checkedToday
-      ? 'Checked today at ' + new Date(lastChecked.at).toLocaleTimeString() + ' by ' + (lastChecked.by || 'someone') + '.'
+      /* Georgia's clock: toLocaleTimeString() on a Worker is UTC ("1:30:00 AM" for 9:30 PM; ops-integrity-1). */
+      ? 'Checked today at ' + businessClock(lastChecked.at) + ' by ' + (lastChecked.by || 'someone') + '.'
       : 'Orders and replies still arrive by text and are not pulled in automatically.',
     { checked_today: checkedToday, last_checked_at: lastChecked ? lastChecked.at : null });
 

@@ -220,3 +220,82 @@ function offsetMsAt(instant) {
     return instant - asUtc;
   } catch { return 0; }
 }
+
+/* ---------------------------------------------------------------------------
+   STORED VALUES THAT MAY BE A DATE OR AN INSTANT (ops-integrity-1, 2026-10-07)
+   --------------------------------------------------------------------------- */
+
+/* The Georgia day of a stored value. A bare YYYY-MM-DD is already a business date and is returned as
+   it is. An instant with its zone written on it (`...Z`, `...-04:00`) is asked of Georgia: from 8 PM
+   EDT (7 PM EST) its UTC date is already tomorrow. A stamp with no zone at all is taken at its word
+   (its own written date), because guessing a zone for it would be a second policy. */
+const ZONED_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
+export function businessDayOf(value) {
+  const s = String(value === null || value === undefined ? '' : value).trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (ZONED_INSTANT.test(s)) return businessDate(Date.parse(s));
+  return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : null;
+}
+
+/* "2026-10-03 9:41 PM": an instant as a person in Georgia reads it, for words on a card. Never a
+   UTC clock dressed as a local one. */
+export function businessStamp(value) {
+  const s = String(value === null || value === undefined ? '' : value).trim();
+  if (!ZONED_INSTANT.test(s)) return s ? s.slice(0, 16).replace('T', ' ') : '';
+  const ms = Date.parse(s);
+  return businessDate(ms) + ' ' + (businessClock(ms) || '');
+}
+
+/* The half-open UTC window from the start of business day `from` to the end of business day `to`
+   (inclusive days). For SQL over instant columns: `col >= startIso AND col < endIso`. */
+export function businessWindow(from, to = from) {
+  const a = businessDayRange(from), b = businessDayRange(to);
+  if (!a || !b) return null;
+  return { startIso: a.startIso, endIso: b.endIso };
+}
+
+/* The UTC window of a business YEAR ('2026'): Georgia's New Year to Georgia's New Year. */
+export function businessYearWindow(year) {
+  const y = String(year || '');
+  if (!/^\d{4}$/.test(y)) return null;
+  return businessWindow(y + '-01-01', y + '-12-31');
+}
+
+/* SQL: does a row's business day fall in [from, to]? For tables that hold a stated business date
+   (may be NULL) beside an instant, e.g. expenses (business_date, occurred_at), or only an instant,
+   e.g. cash_custody.created_at. The stated date wins; a UTC instant (`...Z`) is placed by Georgia's
+   window; anything else is taken at its written date. `substr(stamp, 1, 10)` alone put everything
+   recorded after 8 PM EDT on the next day (ops-integrity-1). Returns { sql, binds }. */
+export function storedDaySql({ dateCol = null, stampCol }, from, to = from) {
+  const w = businessWindow(from, to);
+  const DAY = /^\d{4}-\d{2}-\d{2}$/;
+  if (!stampCol || !DAY.test(String(from)) || !DAY.test(String(to))) return { sql: '0', binds: [] };
+  /* An open-ended range ('0000-01-01' .. '9999-12-31') has no real window edge: keep it open rather
+     than compare against '+010000-…', which sorts below every real instant. */
+  const iso4 = (x) => typeof x === 'string' && /^\d{4}-/.test(x);
+  const startIso = w && iso4(w.startIso) ? w.startIso : '0000';
+  const endIso = w && iso4(w.endIso) ? w.endIso : '9999-12-31T99';
+  const sql = '(CASE' +
+    (dateCol ? ` WHEN ${dateCol} IS NOT NULL THEN ${dateCol} BETWEEN ? AND ?` : '') +
+    ` WHEN ${stampCol} LIKE '%Z' THEN (${stampCol} >= ? AND ${stampCol} < ?)` +
+    ` ELSE substr(${stampCol}, 1, 10) BETWEEN ? AND ? END)`;
+  return { sql, binds: [...(dateCol ? [from, to] : []), startIso, endIso, from, to] };
+}
+
+/* The UTC instant of a Georgia WALL-CLOCK time on a business date ("back at 19:40" on 2026-11-01).
+   Not the day's start plus minutes: on the two DST days the wall clock and elapsed time part by an
+   hour (on 2026-11-01, midnight + 20 h is 7 PM EST, not 8 PM). The offset is asked at the moment
+   itself, the way startOfBusinessDay does it. */
+export function businessInstant(date, hhmm) {
+  const d = String(date || '');
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(hhmm || '').trim());
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !m) return null;
+  const wall = Date.parse(d + 'T' + String(m[1]).padStart(2, '0') + ':' + m[2] + ':00Z');
+  if (!isFinite(wall)) return null;
+  const offset = offsetMsAt(Date.parse(d + 'T12:00:00Z'));
+  let t = wall + offset;
+  const refined = offsetMsAt(t);
+  if (refined !== offset) t = wall + refined;
+  return new Date(t).toISOString();
+}

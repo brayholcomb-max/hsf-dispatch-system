@@ -41,7 +41,9 @@ export const onRequestGet = handler(async (context) => {
   if (denied) return denied;
 
   const url = new URL(context.request.url);
-  const year = url.searchParams.get('year') || String(new Date().getFullYear());
+  /* Georgia's year, not the server's: after 7 PM on New Year's Eve the UTC year has already turned
+     (ops-integrity-1). */
+  const year = url.searchParams.get('year') || businessToday().slice(0, 4);
   const totals = await revenueTotals(db, { year });
 
   if (url.searchParams.get('list') === '1') {
@@ -429,7 +431,9 @@ export const onRequestPost = handler(async (context) => {
   /* ---- add revenue ---- */
   const amount = centsFrom(body.amount);
   if (amount === null) return badRequest('An amount is required');
-  const occurred = String(body.occurred_date || '').trim() || nowIso().slice(0, 10);
+  /* Today in Georgia when no date is given: `nowIso().slice(0, 10)` is the UTC date, and money added
+     after 8 PM EDT was booked on tomorrow (ops-integrity-1). */
+  const occurred = String(body.occurred_date || '').trim() || businessToday();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(occurred)) return badRequest('occurred_date must look like 2026-08-13');
 
   /* "Received?" is the only money question worth asking up front.

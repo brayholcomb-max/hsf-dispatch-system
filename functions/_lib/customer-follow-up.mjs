@@ -24,6 +24,7 @@
  * raises an ISSUE, which is already how HSF says "somebody needs to fix this" — rather than a
  * second, parallel idea of trouble that no other screen would know about.
  */
+import { businessDayRange } from './business-date.mjs';
 import { deliveredBy, deliveredByWords, BASIS } from './delivered-by.mjs';
 import { senderPhrase, customerFacingSenderName } from './sender-identity.mjs';
 import { salutationOrNull } from './customer-name.mjs';
@@ -333,7 +334,8 @@ export async function followUpQueue(db, { today, limit = 100, senderName = null,
  */
 export async function followUpsAwaitingReply(db, { today, days = 7 } = {}) {
   if (!today) return [];
-  const since = isoDaysBefore(today, days) + 'T00:00:00.000Z';
+  /* From the start of that GEORGIA day, not UTC midnight (8 PM EDT the evening before; ops-integrity-1). */
+  const since = (businessDayRange(isoDaysBefore(today, days)) || {}).startIso || (isoDaysBefore(today, days) + 'T00:00:00.000Z');
   const { results = [] } = await db.prepare(
     `SELECT c.order_id, c.occurred_at, o.customer_name, o.phone
        FROM communication_events c

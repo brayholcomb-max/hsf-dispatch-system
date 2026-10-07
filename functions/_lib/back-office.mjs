@@ -14,7 +14,7 @@
  *      how it was learned, and nothing invents a timeline to fill a column.
  */
 
-import { businessToday } from './business-date.mjs';
+import { businessToday, storedDaySql } from './business-date.mjs';
 import { LEDGER_CUTOVER } from './review-attribution.mjs';
 
 export const WORK_SOURCES = ['APP_DERIVED', 'MANUAL_CONFIRMED', 'CORRECTION'];
@@ -300,12 +300,14 @@ export async function backOfficeTotals(db, { from, to, dataMode = 'PRODUCTION' }
        FROM revenue_entries
       WHERE data_mode = ? AND status IN ('UNPAID','PARTIAL')
         AND occurred_date BETWEEN ? AND ?`).bind(dataMode, lo, hi).first();
+  /* The Georgia day, not the UTC date of the instant (ops-integrity-1). */
+  const expDays = storedDaySql({ dateCol: 'business_date', stampCol: 'occurred_at' }, lo, hi);
   const exp = await db.prepare(
     `SELECT COALESCE(SUM(amount_cents),0) AS c, COUNT(*) AS n
        FROM expenses
       WHERE data_mode = ? AND status <> 'VOID'
-        AND COALESCE(business_date, substr(occurred_at,1,10)) BETWEEN ? AND ?`)
-    .bind(dataMode, lo, hi).first();
+        AND ${expDays.sql}`)
+    .bind(dataMode, ...expDays.binds).first();
   const pay = await db.prepare(
     `SELECT COALESCE(SUM(owed_cents),0) AS owed,
             COALESCE(SUM(COALESCE(paid_cents,0)),0) AS paid, COUNT(*) AS n

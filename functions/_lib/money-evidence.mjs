@@ -21,7 +21,7 @@
  * Rows show only when something is wrong. Totals are not repeated here. */
 
 import { newId, nowIso, dollarStringFromCents } from './db.mjs';
-import { businessToday, businessDayRange, businessClock } from './business-date.mjs';
+import { businessToday, businessClock, businessDayOf, businessInstant } from './business-date.mjs';
 
 import { driverHourlyCents } from './back-office.mjs';
 
@@ -65,7 +65,8 @@ function countedOf(r) {
 
 function cashRow(r) {
   const counted = countedOf(r);
-  const when = r.verified_at ? String(r.verified_at).slice(0, 10) : null;
+  /* The Georgia day it was counted: a count after 8 PM EDT is not tomorrow's (ops-integrity-1). */
+  const when = r.verified_at ? businessDayOf(r.verified_at) : null;
   return {
     type: 'CASH_NOT_BANKED',
     route_stop_id: r.route_stop_id, order_id: r.order_id, customer_name: r.customer_name,
@@ -286,8 +287,10 @@ export async function recordLaborEnd(db, { routeId, answer, returnTime = null, n
   if (a === 'RETURNED') {
     const m = HHMM.exec(String(returnTime || '').trim());
     if (!m) return { ok: false, code: 'RETURN_TIME_REQUIRED' };
-    const range = businessDayRange(r.route_date);
-    returnAt = new Date(Date.parse(range.startIso) + (Number(m[1]) * 60 + Number(m[2])) * 60000).toISOString();
+    /* Georgia's wall clock on that date, DST-correct (ops-integrity-1): the day's start plus minutes
+       is an hour off on the two DST days. */
+    returnAt = businessInstant(r.route_date, m[1] + ':' + m[2]);
+    if (!returnAt) return { ok: false, code: 'RETURN_TIME_REQUIRED' };
     const end = Date.parse(r.end_at || r.closed_at);
     extraMinutes = Math.round((Date.parse(returnAt) - end) / 60000);
     /* A return before the finish is not a return after it, and a drive back is not half a day. */
