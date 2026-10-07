@@ -24,6 +24,7 @@
      node tests/backend/plan-actuals.test.mjs */
 
 import { giveTruck } from './_approve-helper.mjs';
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -47,8 +48,9 @@ const call = async (path, opts = {}) => {
 
 const stamp = Date.now();
 const tail = String(stamp).slice(-4);
-const date = new Date(stamp + 86400000 * (4200 + (Math.floor(stamp / 1000) % 18000)))
-  .toISOString().slice(0, 10);
+/* A day this run owns, proved empty (rc-opsint-2): `4200 + seconds % 18000` could land on a
+   day another suite had already filled on the gate's shared database. */
+const [date] = await emptyDays((path) => call(path).then((r) => r.data), { seed: 10523 });
 
 let phoneSeq = 0;
 const phone = () => '(555) 7' + String(20 + (++phoneSeq)).slice(-2) + '-' + tail;

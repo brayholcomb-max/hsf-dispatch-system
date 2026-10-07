@@ -29,6 +29,7 @@
 
 import { duration, shortClock, money, keepsPromise, routeView }
   from '../../functions/_lib/route-view.mjs';
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const TOKEN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -112,10 +113,10 @@ if (health.status !== 200) {
 }
 
 const stamp = 4820 * 100000 + (Date.now() % 100000);
-const RUN_BLOCK = (((stamp % 100000) * 7919) % 4000);
-const rough = new Date(Date.now() + 86400000 * (3400 + 16 * RUN_BLOCK));
-const day = new Date(rough.getTime() + ((6 - rough.getUTCDay() + 7) % 7) * 86400000)
-  .toISOString().slice(0, 10);
+/* A DAY THIS RUN OWNS, PROVED EMPTY (rc-opsint-2). The `3400 + 16 * block` Saturday kept two runs
+   of this suite apart and nothing else: on the gate's shared database it could be a Saturday
+   another suite had already filled. It is now asked of the server first (tests/fixture-day.mjs). */
+const [day] = await emptyDays((path) => api(path).then((r) => r.data), { seed: 10514 });
 
 let seq = 0;
 async function makeDriver(name, je) {

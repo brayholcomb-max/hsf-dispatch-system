@@ -9,6 +9,8 @@
      npx wrangler pages dev --port 8788
      node tests/backend/truck-capacity.test.mjs */
 
+import { emptyDays } from '../fixture-day.mjs';
+
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
 
@@ -175,7 +177,8 @@ console.log('\n== going back to UNKNOWN clears the number ==');
 
 console.log('\n== the planner and the blockers give ONE answer ==');
 {
-  const date = new Date(Date.now() + 86400000 * 7).toISOString().slice(0, 10);
+  /* Proved empty, not assumed (rc-opsint-2): a fixed +7 days is whatever else is on that day. */
+  const [date] = await emptyDays((path) => call(path).then((r) => r.data), { seed: 10524 });
 
   /* Say YES for the day so availability is not the thing being tested. */
   await call('/api/operator/availability', { body: {
@@ -218,7 +221,8 @@ console.log('\n== approval fails closed AT THE CAPACITY GATE, and mutates nothin
      This version earns the claim: a real order, a real OBSERVED truck, a real
      server-offered plan with every authority field the endpoint demands, and
      only THEN the truck is changed to UNKNOWN. */
-  const date = new Date(Date.now() + 86400000 * 11).toISOString().slice(0, 10);
+  /* Proved empty, not assumed (rc-opsint-2): a fixed +11 days is whatever else is on that day. */
+  const [date] = await emptyDays((path) => call(path).then((r) => r.data), { seed: 10525 });
   const stamp = Date.now();
 
   await call('/api/operator/availability', { body: {
@@ -333,8 +337,9 @@ console.log('\n== SUGGEST PLAN: 20 orders, 8 drivers ==');
      accounting assertion below then failed by exactly 22 — correctly, since the
      plan cannot assign 44 orders to 8 two-Junior trucks — and the failure was
      the fixture's, not the planner's. */
-  const day = new Date(stamp + 86400000 * (1500 + (stamp % 600)))
-    .toISOString().slice(0, 10);
+  /* And now proved empty (rc-opsint-2): `1500 + stamp % 600` kept this suite's own runs apart
+     but could still land on another suite's day on the gate's shared database. */
+  const [day] = await emptyDays((path) => call(path).then((r) => r.data), { seed: 10526 });
 
   /* Eight drivers, each with an OBSERVED capacity so nothing is blocked for a
      reason this case is not about. Small capacities on purpose: the point is

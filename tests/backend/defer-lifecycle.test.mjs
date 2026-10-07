@@ -23,6 +23,8 @@
  *   node tests/backend/defer-lifecycle.test.mjs
  */
 
+import { emptyDays } from '../fixture-day.mjs';
+
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const TOKEN = process.env.TOKEN || 'local-dev-operator-token-abc123';
 
@@ -53,23 +55,20 @@ const stamp = 8815 * 100000 + (Date.now() % 100000);
 /* THE SAME FIXTURE-DAY SCHEME EVERY OTHER SUITE USES — see live-progress for
    why a hand-picked band is not enough. The three days are 28 apart so this
    suite's own halves cannot contaminate each other either. */
-const RUN_BLOCK = (((stamp % 100000) * 7919) % 4000);
-const spread = 16 * RUN_BLOCK;
-const satFor = (offsetDays) => {
-  const d = new Date(Date.now() + 86400000 * offsetDays);
-  return new Date(d.getTime() + ((6 - d.getUTCDay() + 7) % 7) * 86400000)
-    .toISOString().slice(0, 10);
-};
-/* Two well-separated Saturdays so the two halves cannot contaminate each other. */
-const easyDay = satFor(4000 + spread);
-const hardDay = satFor(4028 + spread);
-
 const health = await api('/api/health');
 if (health.status !== 200) {
   console.log('\nNOT RUN — no dev server on ' + API);
   console.log('\nPASSED 0   FAILED 0   NOT RUN 1');
   process.exit(0);
 }
+
+/* PROVED EMPTY, NOT ASSUMED (rc-opsint-2). `4000 + 16 * RUN_BLOCK` kept two runs of this suite
+   apart and nothing else; on the gate's shared database it could land on a Saturday another
+   suite had filled. Nine consecutive Saturdays are asked of the server, all empty, and the
+   three days used are still 28 days apart. */
+const OWN_SATURDAYS = await emptyDays((path) => api(path).then((r) => r.data), { seed: 10522, count: 9 });
+const easyDay = OWN_SATURDAYS[0];
+const hardDay = OWN_SATURDAYS[4];
 
 let seq = 0;
 async function makeDriver(name, je, day) {
@@ -308,7 +307,7 @@ console.log('\n== the owner picks somebody else ==');
 {
   /* A customer who has been told a time is protected. Moving them anyway must
      be possible, and must not be possible QUIETLY. */
-  const day3 = satFor(4056 + spread);
+  const day3 = OWN_SATURDAYS[8];
   /* 5.0H.81E: 1.1 so one counted Junior fits and two do not (see 'Tight'). */
   await makeDriver('Override', 1.1, day3);
   const a = await makeOrder(day3, 21, 'JUNIOR', { time_commitment: '8-9' });

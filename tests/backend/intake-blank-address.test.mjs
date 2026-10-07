@@ -54,7 +54,12 @@ if ((await fetch(API + '/api/health').then((r) => r.status).catch(() => 0)) !== 
 const stamp = String(Date.now()).slice(-6);
 const [DAY] = await emptyDays((p) => req(p).then((r) => r.data), { seed: 9565, count: 1 });
 const SHEET = 'zz-ld7-' + stamp;
-let row = 8500 + Number(stamp.slice(-3));
+/* A SHEET ROW NO OTHER SUITE USES (rc-opsint-2 gate). The bridge keys an order on source + row
+   (`SOURCE_A:<row>`), not on the spreadsheet, so `8500 + stamp % 1000` alone could be another
+   suite's row — fill-my-space-save sends SOURCE_A rows 8101.. — and the bridge then (correctly)
+   answered with THAT order. The low four digits are unchanged, so the phones are too; the run's
+   own band of ten-thousands sits above every other suite's fixed or stamp-derived rows. */
+let row = (1500 + (Number(stamp) % 1000)) * 10000 + 8500 + Number(stamp.slice(-3));
 const STACK = 'Back porch, by the zz woodshed';
 const blankish = (v) => !String(v == null ? '' : v).trim();
 

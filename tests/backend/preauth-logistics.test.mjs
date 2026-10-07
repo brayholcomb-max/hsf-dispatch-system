@@ -17,6 +17,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -95,7 +96,9 @@ const tag = String(stamp).split('').map((d) => letters[Number(d)]).join('');
 let rowSeq = Number(String(stamp).slice(-8));
 const nextRow = () => ++rowSeq;
 /* A wide per-run date offset so two runs never share a delivery date. */
-const day = new Date(stamp + (41000 + (stamp % 2500)) * 86400000).toISOString().slice(0, 10);
+/* Proved empty, not assumed (rc-opsint-2): a stamp-derived far-future day can still be one another
+   suite already filled on the gate's shared database. Asked of the server first (tests/fixture-day.mjs). */
+const [day] = await emptyDays((path) => call(path).then((r) => r.data), { seed: 10538 });
 
 
 /* 5.0H.3: the bridge now requires a poll envelope — a poll id and a manifest of
@@ -561,7 +564,9 @@ eq('an unknown review is a 404, not a silent success', bogus.status, 404);
    ========================================================================== */
 console.log('\n== availability records who was asked; it never sends ==');
 
-const availDate = new Date(stamp + (43000 + (stamp % 2500)) * 86400000).toISOString().slice(0, 10);
+/* Proved empty, not assumed (rc-opsint-2): a stamp-derived far-future day can still be one another
+   suite already filled on the gate's shared database. Asked of the server first (tests/fixture-day.mjs). */
+const [availDate] = await emptyDays((path) => call(path).then((r) => r.data), { seed: 10539 });
 
 const before = await call('/api/operator/availability?date=' + availDate);
 eq('a fresh day has not started', before.data.stage, 'NOT_STARTED');

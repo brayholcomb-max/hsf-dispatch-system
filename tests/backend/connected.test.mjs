@@ -7,6 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -90,7 +91,9 @@ const tag = String(stamp).split('').map((d) => letters[Number(d)]).join('');
 const uniq = (s) => s + '-' + stamp;
 /* Each run gets its OWN route date, so routes from earlier runs (which are
    reused by driver+date) cannot contaminate the assertions. */
-const today = new Date(Date.now() + (400 + (stamp % 4000)) * 86400000).toISOString().slice(0, 10);
+/* Proved empty, not assumed (rc-opsint-2): a stamp-derived far-future day can still be one another
+   suite already filled on the gate's shared database. Asked of the server first (tests/fixture-day.mjs). */
+const [today] = await emptyDays((path) => req(path).then((r) => r.data), { seed: 10532 });
 
 /* ========================= STATIC RELEASE GATES ========================= */
 console.log('\n== gate: the Driver release is genuinely connected ==');

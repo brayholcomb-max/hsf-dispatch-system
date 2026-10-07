@@ -25,6 +25,7 @@ import { cordsFromJe, cuftFromJe, jeForOrder, pricingVerdict, whichLever,
          CUFT_PER_CORD, MIN_DAYS_FOR_A_PATTERN, PRESSURE_SHARE }
   from '../../functions/_lib/demand.mjs';
 import { juniorStackedCuft, PHYSICAL_PACKAGE_JE } from '../../functions/_lib/capacity-model.mjs';
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const TOKEN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -274,9 +275,9 @@ console.log('\n== the endpoint, against real data ==');
 console.log('\n== a quoted customer keeps their price ==');
 {
   const stamp = 4711 * 100000 + (Date.now() % 100000);
-  const RUN_BLOCK = (((stamp % 100000) * 7919) % 4000);
-  const day = new Date(Date.now() + 86400000 * (5200 + 16 * RUN_BLOCK))
-    .toISOString().slice(0, 10);
+  /* A day this run owns, proved empty (rc-opsint-2): `5200 + 16 * RUN_BLOCK` could land on a
+     day another suite had already filled on the gate's shared database. */
+  const [day] = await emptyDays((path) => api(path).then((r) => r.data), { seed: 10521 });
 
   /* A website order: the customer saw and agreed to a total. */
   const QUOTED = 27500;                       /* what the site said */

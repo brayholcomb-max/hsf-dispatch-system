@@ -9,6 +9,8 @@
      npx wrangler pages dev --port 8788
      node tests/backend/money-zero-due.test.mjs */
 
+import { emptyDays } from '../fixture-day.mjs';
+
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
 
@@ -71,7 +73,9 @@ async function approveArrangedDay(req, date, token) {
 }
 
 /* Own delivery date, so no other suite's rows can be mistaken for this one's. */
-const day = new Date(stamp + (4500 + (stamp % 4000)) * 86400000).toISOString().slice(0, 10);
+/* Proved empty, not assumed (rc-opsint-2): a stamp-derived far-future day can still be one another
+   suite already filled on the gate's shared database. Asked of the server first (tests/fixture-day.mjs). */
+const [day] = await emptyDays((path) => req(path).then((r) => r.data), { seed: 10537 });
 
 const dv = await req('/api/operator/drivers', {
   body: { display_name: 'Zero Due Probe ' + stamp, training_status: 'READY', driver_tier: 1, issue_device: true }

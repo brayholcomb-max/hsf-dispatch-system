@@ -34,6 +34,7 @@ const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
    the 0016 trigger must catch all the same. */
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
+import { emptyDays } from '../fixture-day.mjs';
 /* WHICHEVER DATABASE THE DEV SERVER IS ACTUALLY USING.
 
    This was hard-coded to `.wrangler/state`. A release round runs the dev server
@@ -76,9 +77,18 @@ const call = async (path, opts = {}) => {
 const stamp = Date.now();
 const letters = 'abcdefghijklmnopqrstuvwxyz';
 const tag = String(stamp).split('').map((d) => letters[Number(d)]).join('');
-/* Same far-future isolation trick as the browser suite, different band. */
-let dayOffset = 60000 + (stamp % 900);
-const nextDay = () => new Date(stamp + (dayOffset++) * 86400000).toISOString().slice(0, 10);
+/* Proved empty, not assumed (rc-opsint-2). This was `60000 + stamp % 900` plus one per race: a
+   stamp-derived far-future day can still be one another suite already filled on the gate's shared
+   database. One fresh day per call, each asked of the server when it is needed (every race arranges its
+   own day), and never one this run has already handed out. */
+const taken = new Set();
+let daySeq = 0;
+const nextDay = async () => {
+  for (;;) {
+    const [d] = await emptyDays((path) => call(path).then((r) => r.data), { seed: 10543 + 101 * (daySeq++) });
+    if (!taken.has(d)) { taken.add(d); return d; }
+  }
+};
 
 /* The generated inventory: every executed case registers here, and the file
    written at the end is the only source the release report may quote. */
@@ -86,7 +96,7 @@ const inventory = { raced: [], non_invalidation: [] };
 
 let seq = 0;
 async function arrangeDay() {
-  const day = nextDay();
+  const day = await nextDay();
   const n = ++seq;
   const driver = await call('/api/operator/drivers', {
     body: { display_name: 'Race Driver ' + n + ' ' + tag, training_status: 'CLEARED',
@@ -234,9 +244,11 @@ await race('manual order', async (ctx) => {
 });
 
 console.log('\n== 3. an order edit (requested-date change) ==');
+/* The target day is taken before the race, so nothing extra runs inside the paused gap. */
+const editTarget = await nextDay();
 await race('order edit', async (ctx) => {
   const r = await call('/api/operator/orders/' + ctx.orderId, {
-    method: 'PATCH', body: { requested_date: nextDay() }
+    method: 'PATCH', body: { requested_date: editTarget }
   });
   return { committed: r.status === 200, status: r.status };
 });
@@ -570,15 +582,16 @@ await call('/api/operator/trucks', { method: 'POST', token: ADMIN, body: {
   driver_id: niDriver.data.driver_id, truck_type: 'PICKUP', truck_size: 'THREE_QUARTER',
   capacity_evidence: 'OBSERVED', capacity_juniors: 8,
   evidence_note: 'Test fixture capacity. Not a real measurement.' } });
+const unrelatedAvailDay = await nextDay();
 await nonInvalidation('availability for an UNRELATED date', async () => {
   const r = await call('/api/operator/availability', {
-    body: { date: nextDay(), driver_id: niDriver.data.driver_id,
+    body: { date: unrelatedAvailDay, driver_id: niDriver.data.driver_id,
             response: 'YES', source: 'GROUP_CHAT' } });
   return { committed: r.status === 200 };
 });
 
 {
-  const other = nextDay();
+  const other = await nextDay();
   const d = await call('/api/operator/drivers', {
     body: { display_name: 'NI Route2 ' + seq + ' ' + tag, training_status: 'CLEARED', driver_tier: 2 } });
   /* 5.0H.12: a driver with no evidenced truck capacity can no longer be
@@ -642,11 +655,12 @@ await nonInvalidation('a review poll', async () => {
   return { committed: r.status === 200 };
 });
 
+const unrelatedOrderDay = await nextDay();
 await nonInvalidation('an order created for an UNRELATED date', async () => {
   const r = await call('/api/operator/orders', {
     body: { source_key: 'race8-other-' + stamp, customer_name: 'ZZ OtherDate ' + tag,
             phone: '(555) 948-0021', address: (stamp % 90000) + ' Other Rd',
-            package: 'JUNIOR', service: 'DUMPED', requested_date: nextDay(),
+            package: 'JUNIOR', service: 'DUMPED', requested_date: unrelatedOrderDay,
             source_timestamp: new Date().toISOString() } });
   return { committed: r.status === 200 };
 });

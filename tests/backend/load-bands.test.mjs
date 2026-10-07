@@ -29,6 +29,7 @@
      node tests/backend/load-bands.test.mjs */
 
 import { giveTruck } from './_approve-helper.mjs';
+import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -65,10 +66,15 @@ const tail = String(stamp).slice(-4);
    of 16 days, with scenarios one day apart inside a block. Runs 717ms apart get
    offsets thousands of days apart; the scenario can never alias with the run;
    and a repeat needs two stamps congruent modulo the mixer. */
-const RUN_BLOCK = (((stamp % 100000) * 7919) % 4000);
-const dateFor = (n) =>
-  new Date(stamp + 86400000 * (1100 + n + 16 * RUN_BLOCK))
-    .toISOString().slice(0, 10);
+/* DAYS THIS RUN OWNS, PROVED EMPTY (rc-opsint-2). `1100 + n + 16 * RUN_BLOCK` kept two runs
+   of this suite apart and nothing else: on the gate's shared database it could land on a day
+   another suite had already filled, and that suite's drivers and customers were then planned
+   into this one. Each day is now asked of the server first (tests/fixture-day.mjs). */
+const OWN_DAYS = await emptyDays((path) => call(path).then((r) => r.data), { seed: 10506, count: 6 });
+const dateFor = (n) => {
+  if (!OWN_DAYS[n - 1]) throw new Error('dateFor(' + n + '): this suite only proved 6 days empty');
+  return OWN_DAYS[n - 1];
+};
 
 /* Every stop on this driver's route must be one THIS run created. A foreign
    order means the date was not clean, and that is a fixture problem stated as

@@ -12,6 +12,8 @@
      npx wrangler pages dev --port 8788     (with .dev.vars)
      node tests/backend/test-controls.test.mjs */
 
+import { emptyDays } from '../fixture-day.mjs';
+
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
 
@@ -43,7 +45,9 @@ eq('the write meter answers locally', meter.status, 200);
 /* The pause hook genuinely pauses: a full approval flow with the header takes
    at least the requested hold longer than the same flow without it. */
 const stamp = Date.now();
-const day = new Date(stamp + (55000 + (stamp % 500)) * 86400000).toISOString().slice(0, 10);
+/* Proved empty, not assumed (rc-opsint-2): a stamp-derived far-future day can still be one another
+   suite already filled on the gate's shared database. Asked of the server first (tests/fixture-day.mjs). */
+const [day] = await emptyDays((path) => call(path).then((r) => r.data), { seed: 10542 });
 const drv = await call('/api/operator/drivers', {
   body: { display_name: 'TC Driver ' + stamp, training_status: 'CLEARED', driver_tier: 2 } });
 /* 5.0H.12: a driver with no evidenced truck capacity can no longer be

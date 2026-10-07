@@ -13,6 +13,8 @@
  *   the driver's constraint, which may not.
  */
 
+import { emptyDays } from '../fixture-day.mjs';
+
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
 
@@ -41,10 +43,10 @@ if (health !== 200) {
 }
 
 const runStamp = 7501 * 100000 + (Date.now() % 100000) + Math.floor(Math.random() * 90000);
-const blk = (((runStamp % 100000) * 7919) % 4000);
-const rough = new Date(Date.now() + 86400000 * (3800 + 16 * blk));
-const DAY = new Date(rough.getTime() + ((6 - rough.getUTCDay() + 7) % 7) * 86400000)
-  .toISOString().slice(0, 10);
+/* A DAY THIS RUN OWNS, PROVED EMPTY (rc-opsint-2). The `3800 + 16 * block` Saturday kept two runs
+   of this suite apart and nothing else: on the gate's shared database it could be a Saturday
+   another suite had already filled. It is now asked of the server first (tests/fixture-day.mjs). */
+const [DAY] = await emptyDays((path) => req(path).then((r) => r.data), { seed: 10516 });
 const stamp = String(runStamp).slice(-6);
 
 const drv = await req('/api/operator/drivers', { body: {
