@@ -147,7 +147,11 @@ const closeAnySheet = () => chrome.eval(`(function(){ var s = document.getElemen
 const SHEETS = [
   { key: 'A-package-edit', open: () => click('order-edit', { 'data-id': PKG_ORDER }),
     ready: `document.querySelectorAll('#opSheet .pkgline').length >= 3` },
-  { key: 'B-availability', open: async () => {
+  /* go-routes is a SCREEN change (Orders -> the day view), and since tab-scroll-top-1 (5.0H.106.3) a
+     new screen opens at its top. So the day view is opened BEFORE the page is put at 120, and the
+     no-bleed / release measurements are taken on the screen the sheet actually opens over. */
+  { key: 'B-availability', before: async () => { await click('go-routes', { 'data-date': DAY }); await wait(1200); },
+    open: async () => {
       await click('go-routes', { 'data-date': DAY });
       for (let i = 0; i < 30; i++) {
         await wait(400);
@@ -322,6 +326,7 @@ try {
       await chrome.setViewport(cfg.w, cfg.h);
       await chrome.eval(`(function(){ document.documentElement.style.fontSize = ${cfg.big ? "'32px'" : "''"}; return 1; })()`);
       await wait(250);
+      if (sheetDef.before) await sheetDef.before();
       await chrome.eval(`(function(){ window.scrollTo(0, 120); return window.scrollY; })()`);
       const pageYBefore = await chrome.eval('window.scrollY');
 
