@@ -25,6 +25,7 @@ import { deliveredBy, deliveredByWords } from '../../../_lib/delivered-by.mjs';
 import { reviewRequestFor } from '../../../_lib/review-request.mjs';
 import { reviewConsentFor } from '../../../_lib/review-consent.mjs';
 import { followUpFor } from '../../../_lib/customer-follow-up.mjs';
+import { storableTitle, nameTruth } from '../../../_lib/customer-name.mjs';
 import { businessToday } from '../../../_lib/business-date.mjs';
 
 import { repairInBackground } from '../../../_lib/route-repair-auto.mjs';
@@ -140,6 +141,9 @@ export const onRequestGet = handler(async (context) => {
   return ok({ order, pricing: pricingView, delivery_record: deliveryRecord,
     items: sheetItems, items_summary: pricingView.items_summary,
     custom_truth: fillTruth,
+    /* NAME TRUTH (customer-messaging-1): first / last / title as HSF reads them and the greeting
+       every customer draft will use, so the title picker can show it before SAVE. */
+    name_truth: nameTruth(order),
     sources, changes, assignment: stop || null,
     delivered_by: attribution,
     delivered_by_words: attribution ? deliveredByWords(attribution) : null,
@@ -268,6 +272,13 @@ export const onRequestPatch = handler(async (context) => {
       if (v === null || v === '') v = null;
       else if (typeof v === 'string' && /[.$]/.test(v)) v = centsFromDollarString(v);
       else v = Math.round(Number(v));
+    }
+    /* NAME TRUTH (owner rule 2026-10-06): a stored title is Mr., Ms. or nothing (NOT KNOWN). Nothing
+       else is stored, so no screen can echo a guessed or junk honorific into a customer's text. */
+    if (key === 'title') {
+      const t = storableTitle(v);
+      if (!t.ok) return badRequest('title is Mr., Ms. or empty (not known)', { field: 'title' });
+      v = t.value;
     }
     if (key === 'fill_mode') {
       const t = v === null || v === undefined ? '' : String(v).toUpperCase().trim();

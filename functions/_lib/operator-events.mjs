@@ -71,7 +71,7 @@ export const PUSH = {
   PAYMENT_MISMATCH: 'A payment does not match what was due. Open MONEY.',
   /* ops-lane-1 (owner 2026-10-05): to Lyle AND Bray, once an evening at most. A count, never a
      customer. */
-  REORDER_DUE: '{count} due for a reorder text. Open ORDERS.'
+  REORDER_DUE: '{count} due for a reorder text. Open customer messages.'
 };
 /* A shortage three weeks out is a job for this week, not an interruption. */
 export const STAFFING_PUSH_WITHIN_DAYS = 7;

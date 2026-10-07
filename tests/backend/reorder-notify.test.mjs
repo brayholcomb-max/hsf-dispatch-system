@@ -59,7 +59,9 @@ async function world() {
 /* A past customer due today: an anchor order (the name) and the queue row derive() would write. */
 function due(raw, n, { createdAt, name } = {}) {
   const ts = createdAt || iso(Date.now() - 3600000);
-  ins(raw, 'orders', { id: 'ord_rr' + n, canonical_key: 'k_rr' + n, customer_name: name || ('ZZ Ann Rrdue' + n),
+  /* owner rule 2026-10-06: the greeting uses Mr. + surname only when Mr. is recorded, so the
+     fixture records it (the old rule defaulted every surname to "Mr."). */
+  ins(raw, 'orders', { id: 'ord_rr' + n, canonical_key: 'k_rr' + n, customer_name: name || ('ZZ Ann Rrdue' + n), title: 'Mr.',
     phone: '(555) 019-01' + String(n).padStart(2, '0'), address: n + ' Fixture Rd', package: 'JUNIOR', service: 'STACKED',
     order_status: 'COMPLETED', requested_date: addDays(today, -350), planned_date: addDays(today, -350), amount_due_cents: 29500,
     data_mode: 'PRODUCTION', created_at: ts, updated_at: ts });
@@ -88,8 +90,8 @@ console.log('\n== 1. the kind: to Lyle AND Bray by default, a count, never a cus
   eq('REORDER_DUE goes to both by default', recipientsFor(defaultRules(), 'REORDER_DUE', 'OPERATOR'), ['OPERATOR', 'BRAY']);
   eq('  and is held in quiet hours (not urgent)', defaultRules().kinds.REORDER_DUE.through_quiet, false);
   eq('the lock-screen words carry a count', pushSentence('REORDER_DUE', { summary: '8 past customers are due for a reorder text' }),
-     'HSF: 8 past customers are due for a reorder text. Open ORDERS.');
-  eq('  one customer reads naturally', pushSentence('REORDER_DUE', { count: 1 }), 'HSF: 1 past customer is due for a reorder text. Open ORDERS.');
+     'HSF: 8 past customers are due for a reorder text. Open customer messages.');
+  eq('  one customer reads naturally', pushSentence('REORDER_DUE', { count: 1 }), 'HSF: 1 past customer is due for a reorder text. Open customer messages.');
   const W = eveningWindow(defaultRules());
   eq('the evening window is 5 pm until half an hour before quiet hours (8:30 pm)', [W.from, W.to], [17 * 60, 20 * 60 + 30]);
   eq('  quiet hours from 8 pm end it at 7:30 pm', eveningWindow(await (async () => { const r = defaultRules(); r.quiet.start = '20:00'; return r; })()).to, 19 * 60 + 30);
@@ -113,8 +115,8 @@ let W2;
   const lockB = await latestPushFor(db, 'https://push.test/bray', { now: eastern(today, 17, 6) });
   eq('both lock screens: the count, and a tap opens ORDERS at the reorder list',
      [lockJ && lockJ.body, lockJ && lockJ.url, lockB && lockB.body, lockB && lockB.url],
-     ['HSF: 3 past customers are due for a reorder text. Open ORDERS.', '/operator/#reorders',
-      'HSF: 3 past customers are due for a reorder text. Open ORDERS.', '/operator/#reorders']);
+     ['HSF: 3 past customers are due for a reorder text. Open customer messages.', '/operator/#reorders',
+      'HSF: 3 past customers are due for a reorder text. Open customer messages.', '/operator/#reorders']);
   ok('  no customer name or phone on a lock screen', !/ZZ|Rrdue|555/.test(lockJ.body + lockB.body), [lockJ.body]);
   eq('  the driver-identity row asks and is told nothing', await latestPushFor(db, 'https://push.test/driver'), null);
   const again = await syncAt(db, eastern(today, 18, 30));
@@ -154,7 +156,7 @@ console.log('\n== 3. both see one TODAY card; whoever acts first wins ==');
   eq('the next evening: the handled customers bring no second reminder (only the one new since last night)',
      [next.r.map((x) => x.category), next.hits.length], [['REORDER_DUE'], 2]);
   const lock = await latestPushFor(db, 'https://push.test/operator', { now: eastern(tomorrow, 17, 11) });
-  eq('  and it counts the 2 still due, not the 4 of last night', lock && lock.body, 'HSF: 2 past customers are due for a reorder text. Open ORDERS.');
+  eq('  and it counts the 2 still due, not the 4 of last night', lock && lock.body, 'HSF: 2 past customers are due for a reorder text. Open customer messages.');
   const after = await syncOperatorEvents(db, ENV, { now: iso(eastern(addDays(today, 2), 17, 10)), today: addDays(today, 2), throttle: false, push: false })
     .then(async () => { const s = stub(); await dispatchPending(db, ENV, { now: iso(eastern(addDays(today, 2), 17, 10)), fetchImpl: s.fetchImpl }); return s.hits; });
   eq('  and the evening after, with nobody new due: nothing', after.length, 0);

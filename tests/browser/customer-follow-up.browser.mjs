@@ -161,7 +161,8 @@ await chrome.screenshot('follow-up-today-390');
 await js(`document.querySelector('[data-act="followup-queue"]').click()`);
 ok('one tap opens the queue', await waitFor(`document.querySelectorAll('[data-followup]').length > 0`, 20000));
 ok('  with this customer in it by name',
-   await js(`/Jeffreyzz/.test((document.getElementById('sheetBody')||{}).innerText||'')`));
+   /* customer-messaging-1: the queue is the shared customer-messages screen, not a sheet. */
+   await js(`/Jeffreyzz/.test((document.getElementById('main')||{}).innerText||'')`));
 
 /* THE TAP. This is the assertion the review-ask suite was missing: the clipboard write is
    captured, so the handler has to actually run and hand it the right words. */
@@ -171,13 +172,14 @@ await js(`(function(){
     value:{writeText:function(t){window.__copied.push(t);return Promise.resolve();}}});}catch(e){
     window.__copyPatchFailed=String(e);}
   return 1;})()`);
-await js(`document.querySelector('[data-followup="' + ${JSON.stringify(orderId)} + '"] [data-act="followup-copy"]').click()`);
+await js(`document.querySelector('[data-followup="' + ${JSON.stringify(orderId)} + '"] [data-act="msgq-copy"]').click()`);
 await wait(1500);
 {
   const copied = await js(`(window.__copied||[])[0]||''`);
   ok('COPY puts the real message on the clipboard',
-     /* Mr. + last name is the owner rule (FR1): the first name must NOT be in the greeting. */
-     /High School Firewood/.test(copied) && /Mr\. Followcust/.test(copied) && !/Jeffreyzz/.test(copied), copied.slice(0, 200));
+     /* owner rule 2026-10-06: no title is recorded for this customer, so the greeting is the first
+        name and never a guessed "Mr." (the FR1 "Mr. + last name" default is gone). */
+     /High School Firewood/.test(copied) && /^Hi Jeffreyzz,/.test(copied) && !/\bMr\./.test(copied), copied.slice(0, 200));
   ok('  the same words the server prepared, not a placeholder',
      /how everything went/i.test(copied) && /come fix it/i.test(copied), copied.slice(0, 200));
   /* CL1.1: the first message is a check on the delivery. The review conversation is separate,
@@ -285,14 +287,16 @@ await js(`(function(){
   b.setAttribute('data-act','order-edit');
   b.setAttribute('data-id',${JSON.stringify(orderId)});
   document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
+/* customer-messaging-1: the messages screen behind the sheet keeps its own awaiting-reply buttons,
+   so the order sheet's three are counted inside the sheet. */
 ok('the order sheet offers the three answers',
-   await waitFor(`document.querySelectorAll('[data-act="followup-outcome"]').length === 3`, 20000));
+   await waitFor(`document.querySelectorAll('#sheetBody [data-act="followup-outcome"]').length === 3`, 20000));
 {
   const labels = await js(`Array.prototype.map.call(
-    document.querySelectorAll('[data-act="followup-outcome"]'), function(b){return b.textContent;}).join('|')`);
+    document.querySelectorAll('#sheetBody [data-act="followup-outcome"]'), function(b){return b.textContent;}).join('|')`);
   ok('  including no reply, which is not a failure', /NO REPLY/.test(labels), labels);
   await chrome.screenshot('follow-up-outcome-390');
-  await js(`document.querySelector('[data-act="followup-outcome"][data-outcome="PROBLEM"]').click()`);
+  await js(`document.querySelector('#sheetBody [data-act="followup-outcome"][data-outcome="PROBLEM"]').click()`);
   await wait(2500);
   const d = await call('/api/operator/orders/' + orderId);
   ok('a problem is recorded on the order', d.data.follow_up.outcome === 'FOLLOW_UP_PROBLEM',

@@ -68,8 +68,10 @@ console.log('\n== the message Bray actually sends ==');
        customerName: 'Dana Fields', driverFirstName: 'Conrad',
        stacked: true, reviewStars: 5, actor: { identity: 'OPERATOR' } })), null);
   ok('  and opens on the timing', /been about a day since your delivery/.test(t), t);
-  /* MR. + LAST NAME (owner rule 2026-09-25), never the first name. */
-  ok('  addresses the customer as Mr. + last name', /^Hi Mr\. Fields,/.test(t) && !/Dana/.test(t), t.slice(0, 40));
+  /* owner rule 2026-10-06: no title recorded, so the first name; with Mr. recorded, Mr. + surname. */
+  ok('  addresses the customer by first name when no title is recorded', /^Hi Dana,/.test(t) && !/\bMr\./.test(t), t.slice(0, 40));
+  ok('  and as Mr. + last name when Mr. is recorded', /^Hi Mr\. Fields,/.test(followUpText({ customerName: 'Dana Fields',
+    customerTitle: 'Mr.', driverFirstName: 'Conrad', stacked: true, actor: { identity: 'BRAY' } })));
   ok('  no em dash', !/\u2014/.test(t), t);
   ok('  names the driver', /your experience with Conrad/.test(t), t);
   ok('  asks about the stacking', /the firewood, the stacking, and/.test(t), t);
@@ -114,7 +116,8 @@ console.log('\n== the routine check-in no longer thanks anybody for a review =='
 
 console.log('\n== the owner wrote three paragraphs, and it is three paragraphs ==');
 {
-  const t = followUpText({ customerName: 'Sam Price', driverFirstName: 'Alton' });
+  /* owner rule 2026-10-06: Mr. is recorded here, so "Mr. Price". */
+  const t = followUpText({ customerName: 'Sam Price', customerTitle: 'Mr.', driverFirstName: 'Alton' });
   const paras = t.split('\n\n');
   eq('three paragraphs', paras.length, 3, paras);
   ok('  the greeting and the reason are one', /^Hi Mr\. Price, this is Bray with High School Firewood\. I wanted to check in now that it's been about a day since your delivery\.$/.test(paras[0]), paras[0]);
