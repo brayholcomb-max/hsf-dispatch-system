@@ -16,6 +16,7 @@
 
 import { handler, ok, badRequest, notFound, readJson, requireDb, fail } from '../../_lib/http.mjs';
 import { recordPaymentTruth } from '../../_lib/money-truth.mjs';
+import { recordPayment, payTruth } from '../../_lib/comp-payments.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { resolveRecovery, RESOLUTION_WORDS } from '../../_lib/service-recovery-close.mjs';
 import { newId, nowIso, audit, dollarStringFromCents } from '../../_lib/db.mjs';
@@ -82,6 +83,12 @@ export const onRequestGet = handler(async (context) => {
     return ok({ readiness: await routePayReadiness(db, routeId) });
   }
 
+  /* THE TRUTH FOR ONE PAY RECORD (data-repair-1, D): owed, each payment, paid so far, still owed. */
+  if (view === 'pay-truth') {
+    const t = await payTruth(db, String(url.searchParams.get('compensation_id') || '').trim());
+    return t ? ok({ truth: t }) : notFound('No such pay record');
+  }
+
   const owed = await peopleToPay(db);
   if (view === 'people-to-pay') {
     return ok({
@@ -95,6 +102,11 @@ export const onRequestGet = handler(async (context) => {
         bonus_reason: r.bonus_reason,
         owed_display: money(r.still_owed_cents),
         owed_cents: r.still_owed_cents,
+        /* PART PAID IS NOT PAID (data-repair-1, D): what the pay is, what has been paid, and what is left. */
+        pay_total_display: money(r.owed_cents),
+        paid_so_far_display: money(r.paid_cents || 0),
+        paid_so_far_cents: Number(r.paid_cents || 0),
+        part_paid: r.payment_status === 'PARTIAL',
         /* Said plainly, because a number derived from a hand-typed shift and
            one derived from a watched day deserve different confidence. */
         evidence: r.work_evidence || 'STATED',
@@ -364,62 +376,16 @@ export const onRequestPost = handler(async (context) => {
 
   /* ================================================ a payment happened ==== */
   if (body.pay) {
-    const p = body.pay;
-    const compId = String(p.compensation_id || '').trim();
-    const c = await db.prepare(
-      `SELECT * FROM employee_compensation WHERE id = ? AND status = 'RECORDED'`)
-      .bind(compId).first();
-    if (!c) return notFound('No such pay record');
-    if (c.paid_cents !== null && c.paid_cents !== undefined) {
-      /* A PART-PAYMENT IS NOT "PAID" (operator-silent-failures-1, A1). The row answers `already` for
-         any recorded payment so a replay can never pay twice; for a PARTIAL row it now also says so
-         and says what is still owed, so the screen cannot call it settled. Adding a second payment
-         is NOT done: nothing in the sheet or the API says whether a repeated amount is a second
-         payment or a retry of the first, and guessing would risk paying twice. */
-      const partial = c.payment_status === 'PARTIAL' && Number(c.paid_cents) < Number(c.owed_cents);
-      return ok({ compensation_id: compId, already: true,
-        paid_display: money(c.paid_cents), paid_at: c.paid_at,
-        ...(partial ? { status: 'PARTIAL', owed_display: money(c.owed_cents),
-          still_owed_cents: Number(c.owed_cents) - Number(c.paid_cents),
-          still_owed_display: money(Number(c.owed_cents) - Number(c.paid_cents)) } : {}),
-        note: partial
-          ? 'Only part of this has been paid. Nothing was recorded now.'
-          : 'That was already recorded as paid. It has not been paid twice.' });
-    }
-
-    /* The amount actually handed over, which may differ from what was owed and
-       is never assumed to equal it. */
-    const paid = p.amount === undefined || p.amount === null || p.amount === ''
-      ? c.owed_cents : centsFrom(p.amount);
-    if (paid === null || paid < 0) return badRequest('How much was actually paid?');
-    const method = String(p.method || '').trim().toUpperCase();
-    if (method && !PAY_METHODS.includes(method)) {
-      return badRequest('Unknown method. Use one of: ' + PAY_METHODS.join(', ') + '.');
-    }
-    const differs = paid !== c.owed_cents;
-    const reason = String(p.reason || '').trim();
-    if (differs && !reason) {
-      return badRequest('That is not the amount owed. Say why, so the difference ' +
-        'is a decision rather than a discrepancy.');
-    }
-    const paidAt = String(p.paid_at || '').trim() || businessToday();
-
-    await db.prepare(
-      `UPDATE employee_compensation
-          SET paid_cents = ?, paid_at = ?, paid_method = ?, paid_note = ?,
-              payment_status = ?, verified_by = ?, updated_at = ?
-        WHERE id = ?`
-    ).bind(paid, paidAt, method || null, reason || null,
-      paid >= c.owed_cents ? 'PAID' : 'PARTIAL', who, ts, compId).run();
-
-    await audit(db, { actorType: ACTOR, actorId: who, action: 'COMPENSATION_PAID',
-      entityType: 'employee_compensation', entityId: compId,
-      before: { owed_cents: c.owed_cents, payment_status: c.payment_status },
-      after: { paid_cents: paid, paid_at: paidAt, method, reason } });
-
-    return ok({ compensation_id: compId, paid: true, paid_display: money(paid),
-      owed_display: money(c.owed_cents), paid_at: paidAt, method: method || null,
-      status: paid >= c.owed_cents ? 'PAID' : 'PARTIAL' });
+    /* ONE WRITER FOR A PAYMENT TO A DRIVER (data-repair-1, D): comp-payments.mjs. Each payment is its own
+       row with its own write_key; a part-payment reads PART PAID and a later one may close only what is
+       still owed. The answers are the shapes this action has always given (plus the new fields), and a
+       repeat with no write_key is still the old "already" answer (operator-silent-failures-1, A1). */
+    const r = await recordPayment(db, { ...body.pay, write_key: body.pay.write_key || body.write_key }, actor);
+    if (r.status === 200) return ok(r.body);
+    const e = (r.body && r.body.error) || {};
+    if (r.status === 404) return notFound(e.message);
+    if (r.status === 400) return badRequest(e.message);
+    return fail(r.status, e.code || 'CONFLICT', e.message, { still_owed_cents: e.still_owed_cents, still_owed_display: e.still_owed_display });
   }
 
   /* ==================================================== cash moved ======== */
