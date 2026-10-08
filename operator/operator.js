@@ -18,7 +18,7 @@
   'use strict';
 
 
-  var OPERATOR_BUILD = 'Operator 5.0H.106.10';
+  var OPERATOR_BUILD = 'Operator 5.0H.106.11';
 
   var state = {
     screen: 'today',
@@ -780,7 +780,31 @@
      untouched. Sheets are their own scroll container and never change state.screen. Nothing here
      remembers where a screen was left (owner decision, Q4). */
   var paintedScreen = null;
+  /* REFERRED BY <KID> (owner, 10/8: "there needs to be some sticker. We can't forget that.")
+
+     One small map of every open order a driver referred, read from /api/operator/referrals and shown as a
+     sticker wherever the order appears. The sticker is the whole point: a referral that is easy to miss is
+     one that gets forgotten. */
+  var referrals = {}, referralsAt = 0, referralsBusy = false;
+  function refBadge(orderId) {
+    var r = orderId ? referrals[orderId] : null;
+    return r ? '<span class="ref-sticker">REFERRED BY ' + esc(String(r.first_name || r.driver_name || '').toUpperCase()) + '</span>' : '';
+  }
+  function refreshReferrals(force) {
+    if (referralsBusy || !state.token) return null;
+    if (!force && Date.now() - referralsAt < 20000) return null;
+    referralsBusy = true;
+    return api('/operator/referrals').then(function (d) {
+      var next = {};
+      ((d && d.referrals) || []).forEach(function (r) { next[r.order_id] = r; });
+      var changed = JSON.stringify(next) !== JSON.stringify(referrals);
+      referrals = next; referralsAt = Date.now(); referralsBusy = false;
+      if (changed) render();
+    }).catch(function () { referralsBusy = false; referralsAt = Date.now(); });
+  }
+
   function render() {
+    refreshReferrals(false);
     var from = paintedScreen;
     if (from !== null && from !== state.screen) {
       window.scrollTo(0, 0);
@@ -940,7 +964,7 @@
         (opts.selectable ? ' style="cursor:pointer"' : '') + '>' +
         '<div class="ordercard-head">' +
           '<strong>' + esc(o.customer_name) + '</strong>' +
-          statusPill(o.order_status) +
+          statusPill(o.order_status) + refBadge(o.id) +
           (o.needs_review ? '<span class="pill pill--warn">DUPLICATE REVIEW</span>' : '') +
           (o.source_count > 1 ? '<span class="pill">' + o.source_count + ' SOURCES</span>' : '') +
           (!o.address ? '<span class="pill pill--bad">NO ADDRESS</span>' : '') +
@@ -2426,7 +2450,14 @@
       box + '</div>';
   }
 
+  /* Every TODAY card about an order carries the REFERRED BY sticker under its first line. */
   function todayExceptionHtml(nx) {
+    var html = todayExceptionHtmlInner(nx);
+    var oid = nx.order_id || (nx.entity_type === 'order' ? String(nx.entity_id || '').split('|')[0] : null);
+    return oid && referrals[oid] ? html.replace('</p>', '</p><p class="ref-line">' + refBadge(oid) + '</p>') : html;
+  }
+
+  function todayExceptionHtmlInner(nx) {
     if (nx.type === 'PROMISE_AT_RISK') return promiseRiskHtml(nx);
     var actions = '';
     /* A PHONE THAT PAIRED ITSELF (2026-09-05). The approval tap is gone; the
@@ -2480,6 +2511,13 @@
       actions = '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--primary" data-act="go-routes" ' +
             'data-date="' + esc(nx.entity_id) + '">OPEN THAT DAY</button>' +
+        '</div>';
+    } else if (nx.obligation_type === 'REFERRER_NOT_DRIVING') {
+      /* A REFERRED CUSTOMER WHOSE REFERRER IS NOT DRIVING (owner, 10/8). One action: open that day's
+         drivers, to ask him. The override ("deliver without him") lives on the day itself. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="outreach-open" data-date="' +
+            esc(String(nx.entity_id || '').split('|')[1] || '') + '">OPEN DRIVERS FOR THAT DAY</button>' +
         '</div>';
     } else if (nx.obligation_type === 'GET_TRUCK_INFO') {
       actions = '<div class="rowcard-actions">' +
@@ -2888,7 +2926,6 @@
             '<button type="button" class="btn btn--sm" data-act="rr-skip" data-id="' + esc(o.id) + '">SKIP</button>' +
             '<button type="button" class="btn btn--sm" data-act="rr-hold" data-id="' + esc(o.id) + '">HOLD</button>' +
           '</div>') +
-      (o.draft ? '<div class="rowcard-actions"><button type="button" class="btn btn--sm btn--quiet" data-act="rr-copy-site">COPY WEBSITE</button></div>' : '') +
       '</div>';
   }
 
@@ -3087,6 +3124,7 @@
         '<span>' + (o.is_service_recovery_fulfilment
           ? (o.recovery_pricing_treatment === 'COMPLIMENTARY' ? 'No charge' : esc(money))
           : esc(money)) + '</span></div>' +
+      (referrals[o.id] ? '<p class="rowcard-meta">' + refBadge(o.id) + '</p>' : '') +
       (o.is_service_recovery_fulfilment
         ? '<p class="rowcard-meta"><strong>MAKE-GOOD</strong> · ' +
             esc(o.recovery_what || '') + '</p>'
@@ -3799,6 +3837,7 @@
       var fillEstimated = fillOrder && !ct.final_price_display && !customLineUncounted(d.items) &&
         (o.amount_override_cents === null || o.amount_override_cents === undefined);
       var body =
+        (referrals[o.id] ? '<p class="ref-banner">' + refBadge(o.id) + '</p>' : '') +
         (fillEstimated
           ? '<div class="pricebox pricebox--unpriced" id="priceBox">' +
               '<strong id="priceNow">Final price TBD</strong>' +
@@ -3840,8 +3879,9 @@
         selectHtml('o_review', 'Review context', o.review_status, ['', 'ASK', 'ALREADY', 'DO_NOT_ASK']) +
         selectHtml('o_pay', 'Payment preference', o.payment_preference,
           ['', 'CASH', 'CHECK', 'VENMO', 'ZELLE']) +
-        selectHtml('o_pref_driver', 'Preferred driver (a preference, not an assignment)',
+        selectHtml('o_pref_driver', 'Referred by / goes with (driver)',
           o.preferred_driver_id, driverOptions) +
+        '<p class="sub">When the days are mapped, this delivery goes with that driver on any day he is driving. If he is not driving, you are told and nothing moves.</p>' +
         fieldHtml('o_override', 'Amount override (leave blank to use the standard price)',
           o.amount_override_cents === null || o.amount_override_cents === undefined
             ? '' : (o.amount_override_cents / 100).toFixed(2), { inputmode: 'decimal' }) +
@@ -3970,6 +4010,7 @@
               throw err;
             })
             .then(function (res) {
+              refreshReferrals(true);   /* a referrer named or cleared shows its sticker at once */
               /* A MOVED ADDRESS THAT IS NOW A LONG DRIVE IS SAID HERE (OS1): the minutes, the
                  suggested fee and where the one decision lives. */
               var far = res.distance && res.distance.needs_decision && res.distance.says;
@@ -4542,6 +4583,23 @@
           act: 'order-edit', id: o.order_id, label: 'OPEN ORDER', block: false });
       });
     });
+    /* REFERRALS (owner, 10/8): "Referrals will ALWAYS go to the kids that get them." A referred customer
+       whose referrer is not driving this day (or whose pin would break it) BLOCKS APPROVE & SEND until he is
+       driving or the owner records "deliver without him this time", with a reason. Never silently planned
+       with somebody else. */
+    ((m.plan && m.plan.route_pins && m.plan.route_pins.referral_notes) || []).forEach(function (n) {
+      var first = wsFirst(n.driver_name || 'him');
+      if (n.blocks === false) {
+        out.push({ key: 'ref-' + n.order_id, title: n.says || 'Delivering without the referrer this time', says: '',
+          act: 'ref-clear', id: n.order_id, label: 'PUT ' + String(first).toUpperCase() + ' BACK ON IT',
+          block: false, ord: n.order_id });
+        return;
+      }
+      out.push({ key: 'ref-' + n.order_id, title: String(n.says || 'A referred customer needs a decision').replace(/\.$/, ''),
+        says: 'Ask ' + first + ', or choose to deliver without ' + first + ' this time.',
+        act: 'ref-override', id: n.order_id, label: 'DELIVER WITHOUT ' + String(first).toUpperCase(),
+        block: true, ord: n.order_id });
+    });
     if (m.refused && !m.sent) {
       out.push({ key: 'refused', title: 'Your change could not be kept',
         says: (m.refused.says || '') + ' HSF is showing its own plan.',
@@ -4904,8 +4962,10 @@
         return '<div class="attn-item">' + overCapacityHtml(m.plan.over_capacity, m.env, m.plan,
           !!m.primary && m.primary.key === 'overcap') + '</div>';
       }
+      var ordId = a.ord || (a.act === 'order-edit' || a.act === 'order-move' ? a.id : null);
       return '<div class="attn-item">' +
         '<strong>' + esc(a.title) + '</strong>' +
+        (ordId && referrals[ordId] ? '<p class="ref-line">' + refBadge(ordId) + '</p>' : '') +
         (a.says ? '<p class="sub">' + esc(a.says) + '</p>' : '') +
         (a.act ? wsBtn(a, m.primary) : '') +
       '</div>';
@@ -5015,6 +5075,7 @@
         '<button type="button" class="ev-main ev-tap" data-act="stop-open" data-id="' + esc(e.order_id) + '" ' +
           'aria-expanded="' + (open ? 'true' : 'false') + '">' +
           '<span class="ev-title">' + esc(e.name) + '</span>' +
+          (referrals[e.order_id] ? '<span class="ev-sub">' + refBadge(e.order_id) + '</span>' : '') +
           '<span class="ev-sub">' + esc(e.wood) + (e.amount === 0 ? ' · NO PAYMENT DUE' : '') + '</span>' +
           (e.window ? '<span class="ev-sub">Arrives ' + esc(e.window) + '</span>' : '') + promiseBit +
         '</button>' +
@@ -8348,6 +8409,12 @@
         return loadPlan();
       });
     }
+    if (act === 'ref-override') return openReferralOverrideSheet(t.getAttribute('data-id'));
+    if (act === 'ref-clear') {
+      return api('/operator/referral-override', { method: 'POST',
+        body: { date: state.routeDate, order_id: t.getAttribute('data-id'), action: 'CLEAR' } })
+        .then(function () { toast('Back to going with the referrer'); return loadPlan(); });
+    }
     if (act === 'open-availability') return openAvailabilitySheet();
     if (act === 'avail-set') {
       return setDriverAvailability(t.getAttribute('data-driver'),
@@ -8407,14 +8474,6 @@
           ? 'Copied. Send it from your phone, then tap I SENT IT'
           : 'Approved. Select the text and copy it yourself');
       });
-    }
-    if (act === 'rr-copy-site') {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText('highschoolfirewood.com').then(
-          function () { toast('Copied highschoolfirewood.com'); },
-          function () { toast('The website is highschoolfirewood.com'); });
-      } else { toast('The website is highschoolfirewood.com'); }
-      return;
     }
     if (act === 'rr-approve') return reorderAction(id, { action: 'APPROVE' }, 'Approved. Copy it and send it from your phone');
     if (act === 'rr-hold') return reorderAction(id, { action: 'HOLD' }, 'On hold');
@@ -9141,6 +9200,7 @@
             esc(st.customer_name || 'Customer') + '</strong>' +
             (st.load ? '  <span class="sub">load ' + esc(String(st.load)) + '</span>' : '') +
             (st.make_good ? '  <span class="sub">MAKE-GOOD</span>' : '') +
+            (st.referred_by ? '  <span class="sub">REFERRED BY ' + esc(String(st.referred_by).toUpperCase()) + '</span>' : '') +
             (st.already_done ? '  <span class="sub">ALREADY DELIVERED</span>' : '') +
           '</p>' +
           (st.address ? '<p>' + esc(st.address) + '</p>' : '') +
@@ -14190,6 +14250,30 @@
       window.visualViewport.addEventListener('scroll', refit);
     }
   })();
+
+  /* DELIVER WITHOUT <DRIVER> THIS TIME (owner, 10/8): the one explicit way past a referral, for one order on
+     one day, with a reason that is recorded. */
+  function openReferralOverrideSheet(orderId) {
+    var env = state.planEnvelope || {};
+    var notes = (env.plan && env.plan.route_pins && env.plan.route_pins.referral_notes) || [];
+    var n = notes.filter(function (x) { return x.order_id === orderId; })[0] || {};
+    var first = wsFirst(n.driver_name || (referrals[orderId] && referrals[orderId].driver_name) || 'the referrer');
+    var date = state.routeDate;
+    openSheet({
+      title: 'Deliver without ' + first + ' this time?',
+      subtitle: (n.customer_name || 'This customer') + ' was referred by ' + first + '. They go with ' + first +
+        ' unless you say otherwise. Say why; it is recorded.',
+      okLabel: 'DELIVER WITHOUT ' + String(first).toUpperCase(),
+      body: fieldHtml('ref_why', 'Why', 'Deliver without ' + first + ' this time'),
+      onSave: function () {
+        var why = val('ref_why');
+        if (why.length < 3) return Promise.reject(new Error('Say why.'));
+        return api('/operator/referral-override', { method: 'POST',
+          body: { date: date, order_id: orderId, action: 'SET', reason: why } })
+          .then(function () { toast('Delivering without ' + first + ' this time'); return loadPlan(); });
+      }
+    });
+  }
 
   function openSheet(opts) {
     closeSheet();

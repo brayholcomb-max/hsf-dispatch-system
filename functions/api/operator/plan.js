@@ -36,6 +36,7 @@ import { issuePlanArtifact, verifyPlanSubmission, consumeArtifactStatement,
          casStatement, currentRevision, currentDateRevision, retentionStatements, PLAN_REFUSALS }
   from '../../_lib/plan-authority.mjs';
 import { loadRoutePins, pinsForOrders, planWithPins, pinsNotKept, pinNotKeptWords } from '../../_lib/route-pins.mjs';
+import { applyReferralPins } from '../../_lib/referral-pins.mjs';
 import { measureUnmeasured } from '../../_lib/distance-on-arrival.mjs';
 import { crewReport } from '../../_lib/crew-intent.mjs';
 
@@ -934,7 +935,7 @@ export const onRequestGet = handler(async (context) => {
      order; Lyle decides it. A pin is read here, honoured as a solver invariant,
      and refused out loud if it would break a hard limit — see
      _lib/route-pins.mjs. Only pins for orders actually on this day count. */
-  const routePins = pinsForOrders(await loadRoutePins(db, date), orders.map((o) => o.id));
+  let routePins = pinsForOrders(await loadRoutePins(db, date), orders.map((o) => o.id));
 
   /* THE OWNER'S CREW AND BARN DEADLINE (SAT-CREW). loadInputs() already applied the crew (selected
      drivers marked, excluded ones gone); OWNER OUT BY is priced here. `crewOverride` builds the same day
@@ -949,6 +950,13 @@ export const onRequestGet = handler(async (context) => {
     ownerOutBy: crewOverride ? crewOverride.ownerOutBy : ((crewIntent && crewIntent.owner_out_by) || null),
     ...(extra || {})
   });
+
+  /* REFERRALS GO TO THE REFERRER (owner, 10/8). An order that names a driver is pinned to him when he is
+     driving the day — once, never over the owner's own pin; otherwise one note for the owner. */
+  const referral = await applyReferralPins(db, date, { inputs: inputsAll, pins: routePins,
+    build: (extra) => buildFor(OBJECTIVE.SERVE_ALL, extra),
+    recommend: (inp) => recommendPlan(inp, { judgements }) });
+  routePins = referral.pins;
 
   let pinResult = planWithPins({
     build: (extra) => buildFor(OBJECTIVE.SERVE_ALL, extra),
@@ -1041,6 +1049,8 @@ export const onRequestGet = handler(async (context) => {
     refused: pinResult.refused || null,
     conflicts: pinResult.conflicts || [],
     cost: pinResult.cost || null,
+    /* "<Customer> was referred by <Driver>, who is not driving 10/10" — for the owner to decide. */
+    referral_notes: referral.notes,
     suggested: (pinResult.suggested && pinResult.suggested.assignments || []).map((a) => ({
       driver_id: a.driver_id,
       finishes: a.finishes || null,

@@ -38,6 +38,7 @@ import { sha256Hex } from './auth.mjs';
 import { operationalSnapshot } from './orders.mjs';
 import { paymentObligationFor, workKindFor } from './payment-obligation.mjs';
 import { customerAmountFor } from './price-truth.mjs';
+import { referralBlockers } from './referral-pins.mjs';
 import { capacityOf, capacityDetail, trucksByDriver, allTrucksByDriver,
          describeTruck } from './trucks.mjs';
 import { juniorEquivalent, defaultAssumptions, serviceMinutesForItems,
@@ -411,7 +412,8 @@ export async function preflight(db, { date, assignments, manual = false }) {
 
   const orders = await selectIn(db, (q) =>
     `SELECT id, customer_name, address, order_status, data_mode,
-            package, custom_pieces, service, time_commitment, distance_state
+            package, custom_pieces, service, time_commitment, distance_state,
+            preferred_driver_id
        FROM orders WHERE id IN (${q})`, ids);
   const byId = new Map(orders.map((o) => [o.id, o]));
 
@@ -834,6 +836,9 @@ export async function preflight(db, { date, assignments, manual = false }) {
       }
     }
   }
+
+  /* A REFERRED ORDER GOES WITH THE KID WHO REFERRED IT (owner, 10/8): never silently with someone else. */
+  problems.push(...await referralBlockers(db, date, { assignments, orders }));
 
   return { ok: problems.length === 0, problems, warnings, order_ids: ids };
 }

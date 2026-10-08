@@ -190,7 +190,8 @@ async function postPins(context) {
     const back = (Array.isArray(body.rows) ? body.rows : [])
       .filter((r) => r && r.order_id && PIN_KINDS.includes(String(r.kind || '').toUpperCase()))
       .map((r) => ({ order_id: String(r.order_id), kind: String(r.kind).toUpperCase(),
-                     reason: PIN_REASONS.includes(String(r.reason || '').toUpperCase()) ? String(r.reason).toUpperCase() : 'OWNER_DECISION',
+                     reason: PIN_REASONS.includes(String(r.reason || '').toUpperCase()) ? String(r.reason).toUpperCase()
+                       : (/^Referred by /.test(String(r.reason || '')) ? String(r.reason).slice(0, 120) : 'OWNER_DECISION'),
                      target_driver_id: r.target_driver_id || null,
                      seq_rank: r.seq_rank === undefined || r.seq_rank === null ? null : Number(r.seq_rank) }));
     const all = [...new Set(ids.concat(back.map((r) => r.order_id)))];

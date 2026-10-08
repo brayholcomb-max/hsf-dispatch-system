@@ -63,7 +63,9 @@ const COUNT_ONLY = {
 
 /* Allow-list, so an export can never be turned into arbitrary SQL. */
 const ENTITIES = {
-  orders: 'SELECT * FROM orders ORDER BY created_at',
+  /* REFERRED BY, in words, beside the id (owner, 10/8). */
+  orders: 'SELECT o.*, (SELECT d.display_name FROM drivers d WHERE d.id = o.preferred_driver_id) AS referred_by_driver ' +
+    'FROM orders o ORDER BY o.created_at',
   raw_order_sources: 'SELECT * FROM raw_order_sources ORDER BY imported_at',
   communication_events: 'SELECT * FROM communication_events ORDER BY occurred_at',
   reorder_opportunities: 'SELECT * FROM reorder_opportunities ORDER BY created_at',

@@ -41,7 +41,10 @@ export const TYPES = [
   /* P2R — HSF worked out a repair it is not allowed to apply on its own. */
   'ROUTE_REPAIR_NEEDS_APPROVAL',
   /* P2R — two consistent loads say a truck's capacity may be wrong. */
-  'TRUCK_CAPACITY_CONCERN'
+  'TRUCK_CAPACITY_CONCERN',
+  /* A customer one of the kids referred, whose referrer is not driving that day. Blocks APPROVE & SEND for
+     the day until he is driving or the owner chooses to deliver without him. See referral-pins.mjs. */
+  'REFERRER_NOT_DRIVING'
 ];
 
 export const URGENCY_RANK = { CRITICAL: 0, HIGH: 1, NORMAL: 2, LOW: 3 };
@@ -91,7 +94,8 @@ const GRACE_HOURS = {
   /* A question for Bray, not an emergency: nothing changes until a third load
      agrees. Shown at once (NORMAL, so never a notification) — a flag that stays
      hidden for a day is not a flag. */
-  TRUCK_CAPACITY_CONCERN: 0
+  TRUCK_CAPACITY_CONCERN: 0,
+  REFERRER_NOT_DRIVING: 0
 };
 
 const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
@@ -867,6 +871,59 @@ export async function deriveObligations(db, { date = null } = {}) {
         });
       } else {
         closing.push({ type: 'TRUCK_CAPACITY_CONCERN', entityType: 'truck', entityId: t.id });
+      }
+    }
+
+    /* A REFERRED CUSTOMER WHOSE REFERRER IS NOT DRIVING (owner, 10/8).
+
+       "Referrals will ALWAYS go to the kids that get them." When the referrer has not said yes for the
+       day the order is delivered, the order cannot go to somebody else silently: this card says so, and
+       APPROVE & SEND for that day waits (day-commit preflight) until he is driving — the pin then
+       applies by itself — or the owner records "deliver without him this time". Only the coming week is
+       raised: a month out nobody has been asked yet. */
+    {
+      const horizon = new Date(Date.parse(today + 'T12:00:00Z') + 7 * 86400000).toISOString().slice(0, 10);
+      const { results: refOrders = [] } = await db.prepare(
+        `SELECT o.id, o.customer_name, COALESCE(o.planned_date, o.requested_date) AS day,
+                o.preferred_driver_id AS driver_id, d.display_name AS driver_name
+           FROM orders o JOIN drivers d ON d.id = o.preferred_driver_id
+          WHERE o.archived_at IS NULL AND o.pre_cutover = 0
+            AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+            AND o.order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')
+            AND COALESCE(o.planned_date, o.requested_date) BETWEEN ? AND ?`).bind(today, horizon).all();
+      const { results: yesRows = [] } = refOrders.length ? await db.prepare(
+        `SELECT driver_id, delivery_date FROM driver_availability
+          WHERE response = 'YES' AND delivery_date BETWEEN ? AND ?`).bind(today, horizon).all() : { results: [] };
+      const yes = new Set(yesRows.map((r) => r.driver_id + '|' + r.delivery_date));
+      const { results: ovRows = [] } = refOrders.length ? await db.prepare(
+        `SELECT key, value_json FROM operator_settings WHERE key LIKE 'referral_override:%'`).all() : { results: [] };
+      const overridden = new Set();
+      for (const r of ovRows) {
+        try {
+          const day = String(r.key).slice('referral_override:'.length);
+          for (const id of Object.keys((JSON.parse(r.value_json) || {}).orders || {})) overridden.add(id + '|' + day);
+        } catch { /* a malformed row overrides nothing */ }
+      }
+      const want = new Set();
+      for (const o of refOrders) {
+        const id = o.id + '|' + o.day;
+        if (yes.has(o.driver_id + '|' + o.day) || overridden.has(id)) continue;
+        want.add(id);
+        const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(String(o.day));
+        const dw = m ? Number(m[1]) + '/' + Number(m[2]) : o.day;
+        const who = o.driver_name || 'the referrer';
+        pending.push({
+          type: 'REFERRER_NOT_DRIVING', entityType: 'order', entityId: id, urgency: 'HIGH',
+          summary: (o.customer_name || 'A customer') + ' was referred by ' + who + ', who isn\u2019t driving ' + dw,
+          detail: 'Ask ' + who + ' or move this order. Blocking: yes \u2014 APPROVE & SEND for ' + dw +
+            ' waits until ' + who + ' is driving (the order then goes with him by itself) or you choose to ' +
+            'deliver without ' + who + ' this time.'
+        });
+      }
+      const { results: openRef = [] } = await db.prepare(
+        `SELECT entity_id FROM operator_obligations WHERE type = 'REFERRER_NOT_DRIVING' AND completed_at IS NULL`).all();
+      for (const r of openRef) {
+        if (!want.has(r.entity_id)) closing.push({ type: 'REFERRER_NOT_DRIVING', entityType: 'order', entityId: r.entity_id });
       }
     }
   } catch { /* Same rule as everything above: this must never take TODAY down. */ }

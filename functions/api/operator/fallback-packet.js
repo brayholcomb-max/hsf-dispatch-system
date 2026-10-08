@@ -98,7 +98,8 @@ export const onRequestGet = handler(async (context) => {
               o.customer_name, o.phone, o.address, o.package, o.service,
               o.amount_due_cents, o.time_commitment, o.time_window,
               o.placement_access, o.expected_home, o.notes,
-              o.payment_preference
+              o.payment_preference,
+              (SELECT d.display_name FROM drivers d WHERE d.id = o.preferred_driver_id) AS referred_by
          FROM route_stops s
          JOIN orders o ON o.id = s.order_id
         WHERE s.route_id = ? AND s.status != 'CANCELED'
@@ -167,6 +168,8 @@ export const onRequestGet = handler(async (context) => {
         /* A payment method beside NO PAYMENT DUE invites collecting it. */
         pays_by: noPay ? null : (s.payment_preference || null),
         notes: s.notes || null,
+        /* REFERRED BY (owner, 10/8): a customer one of the kids referred. */
+        referred_by: s.referred_by ? String(s.referred_by).trim().split(/\s+/)[0] : null,
         /* A stop already finished before the outage is not work to do. It is
            printed struck through rather than dropped, so a person counting
            customers against the order Sheet finds them all. */
