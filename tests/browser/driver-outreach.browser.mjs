@@ -70,7 +70,7 @@ const coop = v.candidates.find((c) => c.driver_id === colby);
 ok('Colby: not usable, and why (7 PM barn rule)', coop && coop.usable === false && /7:00 PM/.test(coop.unusable), coop);
 const vt = await view(TIGHT);
 const soft = vt.candidates.find((c) => c.outreach_type === 'SOFT_ASK');
-ok('GETTING TIGHT: a soft ask that promises nothing', !!soft && /can.t promise work/.test(soft.message) && !/barn around/.test(soft.message), vt.candidates.map((c) => [c.name, c.outreach_type]));
+ok('GETTING TIGHT: an ask that promises nothing', !!soft && /can you drive/.test(soft.message) && /Reply YES \(all day\), YES with your hours, or NO\./.test(soft.message) && !/barn around/.test(soft.message), vt.candidates.map((c) => [c.name, c.outreach_type]));
 
 /* ------------------------------------------------------------ the screens */
 const launch = async (identity) => {

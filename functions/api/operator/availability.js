@@ -452,7 +452,7 @@ export const onRequestPost = handler(async (context) => {
       .bind(date, driverId).first();
     const st = stateOfRow(nowRow);
     const same = prevRow && stateOfRow(prevRow) === st && (prevRow.requested_start || null) === (nowRow.requested_start || null) &&
-      (prevRow.estimated_end || null) === (nowRow.estimated_end || null);
+      (prevRow.estimated_end || null) === (nowRow.estimated_end || null) && !!Number(prevRow.end_is_hard) === !!Number(nowRow.end_is_hard);
     const src = SOURCES.includes(String(body.response_source || '')) ? body.response_source : (body.note ? 'IMPORTED_MESSAGE' : 'OWNER');
     if (!same) {
       const aud = await auditFor(db, { prev: prevRow, date, driverId, state: st, text: body.note || null, source: src,

@@ -656,6 +656,16 @@ export async function syncOutreachObligations(db, date, { today = businessToday(
       detail: offers.length
         ? 'Real work from the current plan. The text is written; you send it, then record what they say.'
         : 'Nothing is booked for them yet. Ask whether they could drive if needed; HSF does not promise work.' });
+  } else if (view.state === 'REQUIRED' && view.groups.NEEDS_ASKING.length && !view.groups.WAITING.length) {
+    /* The day needs another driver and nobody has been asked: the card is there even when the engine has
+       no shift to quote, so CONTACT DRIVERS is always one tap away from the shortage. It clears itself
+       the moment someone is asked (I SENT IT) or enough drivers say yes. */
+    const names = view.groups.NEEDS_ASKING.map((id) => view.candidates.find((c) => c.driver_id === id))
+      .filter((c) => c && c.usable !== false).slice(0, 3).map((c) => c.first);
+    if (names.length) raise.push({ type: 'DRIVER_OUTREACH', entityType: 'delivery_day', entityId: date, urgency: 'HIGH',
+      summary: 'Ask who can drive: ' + names.join(', ') + ' — ' + date,
+      detail: 'The day needs another driver and nobody has been asked. The words are written; you send them, then tap I SENT IT.' });
+    else close.push({ type: 'DRIVER_OUTREACH', entityType: 'delivery_day', entityId: date, evidence: 'NOTHING_TO_SEND' });
   } else close.push({ type: 'DRIVER_OUTREACH', entityType: 'delivery_day', entityId: date, evidence: 'NOTHING_TO_SEND' });
 
   const changedIds = new Set();

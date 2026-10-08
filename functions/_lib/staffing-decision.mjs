@@ -813,7 +813,9 @@ export function staffingObligations(decision) {
       summary: decision.words.headline + ' — ' + decision.date,
       /* WHO TO ASK IS BRAY'S (DO1): he sends driver outreach, from his own card. Lyle's card says
          where the day stands; the names stay on the outreach card. */
-      detail: decision.words.detail + ' Ask them from the driver list.' });
+      detail: decision.words.detail + ' Ask them from the driver list.' +
+        (decision.feasibility && decision.feasibility.state === 'NOT_ENOUGH_CAPACITY' && decision.feasibility.short[0]
+          ? ' ' + decision.feasibility.short[0].says : '') });
   } else if (decision && decision.state === 'ENOUGH' && (decision.crew_truck_needed || []).length) {
     /* STAFFED ON PAPER, NOT PLANNABLE (DP1): a confirmed driver the plan needs has no truck HSF can plan
        with. Never "STAFFING READY"; it blocks the plan, so it is said at the level of the day. */

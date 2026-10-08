@@ -135,9 +135,11 @@ export function readFreeText(text) {
 
 /* ------------------------------------------------------------------ contract → stored row */
 
+/* The same hours, and the same kind of end: a soft estimate and a hard limit are different answers. */
 const sameWindow = (a, b) => {
   const x = a || {}, y = b || {};
-  return (x.start || null) === (y.start || null) && (x.end || null) === (y.end || null);
+  return (x.start || null) === (y.start || null) && (x.end || null) === (y.end || null) &&
+    (!(x.end || y.end) || !!Number(x.hard || 0) === !!Number(y.hard || 0));
 };
 
 /* The stored columns for one answer. A NO carries no hours. A CAN_DRIVE with no window is the whole
@@ -196,7 +198,8 @@ export function isSameAnswer(prev, state, window) {
   if (!prev) return false;
   const before = canonicalOf(prev);
   const f = state === 'CANNOT_DRIVE' || ANSWER_STATES.includes(state) ? storedFor(state, window) : null;
-  return !!f && before.state === state && sameWindow({ start: prev.requested_start, end: prev.estimated_end }, { start: f.requested_start, end: f.estimated_end });
+  return !!f && before.state === state && sameWindow({ start: prev.requested_start, end: prev.estimated_end, hard: prev.end_is_hard },
+    { start: f.requested_start, end: f.estimated_end, hard: f.end_is_hard });
 }
 
 /* THE ONE WRITER OF AN ANSWER.
@@ -237,10 +240,11 @@ export async function recordAnswer(db, { date, driverId, state, window = null, t
       requested_start: own ? prev.requested_start : (t.start || null), estimated_end: own ? prev.estimated_end : (t.end || null),
       end_is_hard: own ? (prev.end_is_hard ? 1 : 0) : 0, end_basis: own ? (prev.end_basis || null) : null };
   } else f = storedFor(state, window);
-  const next = { start: f.requested_start, end: f.estimated_end };
+  const next = { start: f.requested_start, end: f.estimated_end, hard: f.end_is_hard };
+  const was = prev ? { start: prev.requested_start, end: prev.estimated_end, hard: prev.end_is_hard } : null;
 
   /* An identical answer from the same kind of source changes nothing. */
-  if (!acceptOffer && prev && before.state === state && sameWindow({ start: prev.requested_start, end: prev.estimated_end }, next) &&
+  if (!acceptOffer && prev && before.state === state && sameWindow(was, next) &&
       (before.response_source === source || source === 'OWNER') && (cleanText === null || cleanText === (prev.note || null))) {
     return { changed: false, state, before, window: before.window, prev, stored: prev,
       saved_as: savedAsWords({ state, window: before.window }) };
@@ -251,7 +255,7 @@ export async function recordAnswer(db, { date, driverId, state, window = null, t
 
   /* An accepted work offer survives only an answer that still says yes, to the same hours. */
   const keepCommit = !!(prev && prev.commit_offer_id && String(prev.response) === 'YES' && state === 'CAN_DRIVE' &&
-    sameWindow({ start: prev.requested_start, end: prev.estimated_end }, next));
+    sameWindow(was, next));
   const row = {
     ...f, responded_at: ts, source: legacySource || (source === 'DRIVER_APP' ? 'DRIVER_APP' : 'DIRECT'),
     note: cleanText !== null || !acceptOffer || !prev ? cleanText : prev.note,
