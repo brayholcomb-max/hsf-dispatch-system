@@ -108,6 +108,7 @@ try {
       primary: prim ? prim.getAttribute('data-act') : null,
       skip: !!(row && row.querySelector('[data-act="msgq-rr"][data-rr="SKIP"]')), hold: !!(row && row.querySelector('[data-act="msgq-rr"][data-rr="HOLD"]')),
       copy: has('msgq-copy'), sent: has('msgq-sent'),
+      copySite: has('rr-copy-site') || /COPY WEBSITE/i.test(row ? row.textContent : ''),
       state: row ? row.getAttribute('data-rrstate') : null, id: row ? row.getAttribute('data-rr') : null,
       landed: !!document.querySelector('[data-msgq^="REORDER"][data-landed="1"]'),
       overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth }); })()`).then(JSON.parse);
@@ -124,6 +125,7 @@ try {
     card.primary === 'msgq-text' && card.skip && card.hold && card.sent &&
     !!(await chrome.eval(`!!document.querySelector('[data-rr="${card.id}"] .msgq-more [data-act="msgq-approve"]')`)), card);
   ok('  the text ends with the website on its own last line, and the card keeps that line break', /\n\nOrder anytime at highschoolfirewood\.com$/.test(card.text) && /pre/.test(card.wrap || ''), { text: card.text, wrap: card.wrap });
+  ok('  and no separate COPY WEBSITE button (the website is in the text)', card.copySite === false, card);
   ok('  and nothing runs off a phone screen', !card.overflow, card);
   artifacts.push(await chrome.screenshot('repeat-revenue-card'));
   eq('opening it sent nothing', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${card.id}'`), '0');

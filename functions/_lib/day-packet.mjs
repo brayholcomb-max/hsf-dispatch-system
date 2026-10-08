@@ -37,7 +37,8 @@
  * text stays as the record of what was sent; HSF never sends the new one and never pretends the old
  * one is current. See day-packet-store.mjs for the lifecycle.
  *
- * Pure builders: no write, no send, no customer detail in any text. */
+ * Pure builders: no write, no send. No customer detail in any text except a referral line (a stop's customer is
+ * named when a driver referred them, owner 10/8). */
 import { committedPlan, repairSignals } from './committed-plan.mjs';
 import { phoneReadinessForDay, currentDriverGeneration } from './phone-readiness.mjs';
 import { trucksByDriver, planningCapacityOf } from './trucks.mjs';
@@ -208,6 +209,34 @@ export function loadingOrder(drivers) {
   return { known, unknown };
 }
 
+/* ------------------------------------------------------------------ REFERRALS (owner, 10/8)
+   "Referrals will ALWAYS go to the kids that get them." A stop whose order was referred by a driver is said in
+   both texts, where the day is listed: "<Customer> is <Driver>'s referral" and, when somebody else drives it
+   (the owner's explicit override), who does. Read from the orders in the sent plan; a customer name is the
+   order's own (a fixture "ZZ" prefix is not a name). The line is part of the draft, so a referral set or
+   cleared after a text was sent makes that text STALE, NEW PLAN like any other change to what drivers read. */
+export function referralLines(f) {
+  const out = [];
+  if (!f.plan) return out;
+  const byOrder = new Map((f.referrals || []).map((r) => [String(r.order_id), r]));
+  if (!byOrder.size) return out;
+  for (const a of f.plan.assignments) {
+    for (const st of (a.stops || [])) {
+      const r = byOrder.get(String(st.order_id));
+      if (!r) continue;
+      const customer = String(st.customer_name || r.customer_name || 'A customer').replace(/^zz\s+/i, '').trim() || 'A customer';
+      const referrer = firstName(r.driver_name);
+      const driver = firstName(a.driver_name);
+      out.push({ order_id: st.order_id, customer, referrer, driver, with_referrer: String(a.driver_id) === String(r.driver_id) });
+    }
+  }
+  return out.sort((x, y) => x.referrer.localeCompare(y.referrer) || x.customer.localeCompare(y.customer));
+}
+function referralWords(lines) {
+  return lines.map((l) => 'REFERRED BY ' + l.referrer.toUpperCase() + ': ' + l.customer + ' is ' + l.referrer + '\u2019s referral' +
+    (l.with_referrer ? '' : ', delivered by ' + l.driver + ' this time')).join('; ');
+}
+
 /* ------------------------------------------------------------------ THE DRIVER GROUP TEXT */
 export function driverGroupText(f, drivers, { weather = null } = {}) {
   const dw = dayWords(f.date);
@@ -234,6 +263,8 @@ export function driverGroupText(f, drivers, { weather = null } = {}) {
   const backs = drivers.filter((d) => clockMin(d.back_at) !== null).slice().sort((x, y) => clockMin(x.back_at) - clockMin(y.back_at));
   const noBack = drivers.filter((d) => clockMin(d.back_at) === null);
   lines.push('Back at the barn: ' + [...backs.map((d) => d.first_name + ' ' + about + d.back_at), ...noBack.map((d) => d.first_name + ' ' + GAP)].join(', ') + '.');
+  const refs = referralLines(f);
+  if (refs.length) lines.push('Referrals go to the driver who referred them. ' + referralWords(refs) + '.');
   lines.push('One truck in the barn at a time. Park clear until it is yours.');
   lines.push('Help each other load, count and strap.');
   const ex = drivers.filter((d) => d.equipment);
@@ -279,6 +310,8 @@ export function lyleText(f, drivers, timeline, { weather = null } = {}) {
   const ex = drivers.filter((d) => d.equipment);
   lines.push('Drivers load, count, strap and run the app themselves, and bring their own wheelbarrow and strap' +
     (ex.length ? ' (' + ex.map((d) => d.first_name + ' has ' + equipmentWords(d.equipment) + ' today').join('; ') + ')' : '') + '.');
+  const refs = referralLines(f);
+  if (refs.length) lines.push('Referrals: ' + referralWords(refs) + '.');
   const out = ownerOutOf(f);
   lines.push('You are out of the barn ' + (out ? about + out.at + ', after the last load at the barn' : GAP) + '.');
   /* Reloads at the barn happen inside his barn work (owner-out is the end of the last of them), so each one is
@@ -397,9 +430,17 @@ export async function dayPacketFacts(db, date, { env = null, requestUrl = null, 
   const equipment = driverIds.length ? ((await db.prepare(
     `SELECT driver_id, hsf_wheelbarrow, hsf_strap, note FROM day_packet_equipment WHERE delivery_date = ? AND driver_id IN (${marks})`
   ).bind(date, ...driverIds).all().catch(() => ({ results: [] }))).results || []) : [];
+  /* The sent plan's orders that a driver referred (orders.preferred_driver_id is the order sheet's "Referred by"). */
+  const stopIds = plan ? [...new Set(plan.assignments.flatMap((a) => (a.stops || []).map((s) => s.order_id)).filter(Boolean))] : [];
+  const refMarks = stopIds.map(() => '?').join(',');
+  const referrals = stopIds.length ? ((await db.prepare(
+    `SELECT o.id AS order_id, o.customer_name, o.preferred_driver_id AS driver_id, d.display_name AS driver_name
+       FROM orders o JOIN drivers d ON d.id = o.preferred_driver_id
+      WHERE o.id IN (${refMarks}) AND o.preferred_driver_id IS NOT NULL`
+  ).bind(...stopIds).all().catch(() => ({ results: [] }))).results || []) : [];
   const weatherRow = await db.prepare(`SELECT value_json FROM operator_settings WHERE key = ?`).bind(WEATHER_KEY(date)).first().catch(() => null);
   let weather = null;
   try { const v = weatherRow ? JSON.parse(weatherRow.value_json) : null; weather = v && typeof v.line === 'string' && v.line.trim() ? v.line.trim() : null; } catch { weather = null; }
-  return { date, plan, repair, phones, availability, gear, departed, trucks, equipment, weather,
+  return { date, plan, repair, phones, availability, gear, departed, trucks, equipment, referrals, weather,
     isToday: date === businessToday(now) };
 }

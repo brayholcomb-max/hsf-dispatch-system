@@ -24,7 +24,7 @@
  *   node tests/backend/service-windows.test.mjs
  */
 
-import { parseCommitment, checkCommitments, normalizeIntervals, invertIntervals,
+import { parseCommitment, commitmentInterval, checkCommitments, normalizeIntervals, invertIntervals,
          OPERATING_DAY_START, OPERATING_DAY_END } from '../../functions/_lib/commitments.mjs';
 
 let failures = 0, passes = 0;
@@ -122,6 +122,31 @@ eq('a delivery is not scheduled into the excluded hours',
    visit('anytime except 12-2', 55, hm(12, 30)).verdict, 'MET');
 eq('  it waits until the exclusion ends',
    visit('anytime except 12-2', 55, hm(12, 30)).arrival, hm(14));
+
+/* A WINDOW WITH A HOLE IN IT (10/8). "8:00am-6:00pm except 10:00am-11:00am" was read as
+   excluding BOTH ranges, which lost the whole requested window. The exclusion is cut out of
+   the window the customer asked for; with no window named it is cut out of the day. */
+console.log('\n== a stated window with an exclusion cut out of it ==');
+const span = (c) => (c.intervals || []).map((x) => x.start + '-' + x.end).join(',');
+const EXCLUSION_TABLE = [
+  ['8:00am-6:00pm except 10:00am-11:00am', hm(8) + '-' + hm(10) + ',' + hm(11) + '-' + hm(18)],
+  ['8am-6pm except 12-1', hm(8) + '-' + hm(12) + ',' + hm(13) + '-' + hm(18)],
+  ['8-6 except noon-1', hm(8) + '-' + hm(12) + ',' + hm(13) + '-' + hm(18)],
+  ['except 10-11', OPERATING_DAY_START + '-' + hm(10) + ',' + hm(11) + '-' + OPERATING_DAY_END],
+  ['anytime except 10-11', OPERATING_DAY_START + '-' + hm(10) + ',' + hm(11) + '-' + OPERATING_DAY_END],
+  ['anytime except 12-2', OPERATING_DAY_START + '-' + hm(12) + ',' + hm(14) + '-' + OPERATING_DAY_END],
+  ['8:00am-10:00am or 11:00am-6:00pm', hm(8) + '-' + hm(10) + ',' + hm(11) + '-' + hm(18)],
+  ['8am-6pm except 7am-9am', hm(9) + '-' + hm(18)],
+  ['8am-6pm except 5pm-7pm', hm(8) + '-' + hm(17)]
+];
+for (const [text, want] of EXCLUSION_TABLE) {
+  const c = parseCommitment(text);
+  eq('"' + text + '" is ' + want, span(c), want);
+  eq('  and the planner is handed the same intervals', (commitmentInterval(text).intervals || []).map((x) => x.start + '-' + x.end).join(','), want);
+}
+eq('an exclusion that swallows the whole window is handed to a person', parseCommitment('8am-10am except 7am-11am').kind, 'UNKNOWN');
+ok('the customer\'s own window stays inside the day they asked for',
+   !parseCommitment('8:00am-6:00pm except 10:00am-11:00am').intervals.some((x) => x.start < hm(8) || x.end > hm(18)));
 
 console.log('\n== interval arithmetic ==');
 eq('overlapping windows with the same meaning are unioned',

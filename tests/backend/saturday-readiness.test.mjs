@@ -98,6 +98,20 @@ console.log('\n==== PART A: SATURDAY READY only when every gate is done ====');
   eq('  and the staffing-state reader is called from the adapter alone (its definition and that one call)', (src.match(/\bstepsDrivers\(f\)/g) || []).length, 2);
 }
 
+console.log('\n==== PART R: a referral whose referrer is not driving is a BLOCKER (ops-release-3) ====');
+{
+  const ref = [{ order_id: 'ord_ref1', customer_name: 'ZZ Pat Smith', driver_name: 'ZZ Casey Ames', driver_first: 'Casey' }];
+  const f = ready({ orders: { n: 5, acks_owed: [], unpriced: [], fee_open: [], fee_rows: [], referrals_open: ref } });
+  const r = rd(f);
+  eq('an open REFERRER_NOT_DRIVING stops SATURDAY READY at the first word (BLOCKERS)', [r.ready, r.flow_at, r.open_gates], [false, 0, ['ORDERS_VALID']]);
+  eq('  the gate says how many', gate(r, 'ORDERS_VALID').referrals_not_driving, 1);
+  const c = cyc(f);
+  eq('  the day card is about him: ask Casey, then open that day\'s drivers', [c.concern.code, c.concern.order_id, c.action && c.action.act, c.flow.words],
+    ['REFERRER_NOT_DRIVING', 'ord_ref1', 'outreach-open', 'BLOCKERS']);
+  ok('  and says the customer and the driver', /CASEY/.test(c.concern.head) && /PAT SMITH/.test(c.concern.head), c.concern.head);
+  eq('  resolved (he drives, or the owner overrode): READY again', rd(ready({ orders: { n: 5, acks_owed: [], unpriced: [], fee_open: [], fee_rows: [], referrals_open: [] } })).ready, true);
+}
+
 console.log('\n==== PART F: the fee flow, with Colin (a $20 fee, Suwanee, 51 minutes) ====');
 const colin = (phase, extra = {}) => ({ order_id: 'o_colin', first_name: 'Colin', phase, fee_cents: 2000, road_minutes: 51, outcome: null, ...extra });
 const withFee = (row) => ready({ orders: { n: 5, acks_owed: [], unpriced: [], fee_open: [], fee_rows: [row] } });

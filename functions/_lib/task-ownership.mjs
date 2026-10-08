@@ -95,6 +95,8 @@ const AREA_BY_TYPE = {
   /* P3 — how many drivers Saturday needs is Lyle's call; a truck nobody has measured is Bray's
      errand. Same split as everything else: the day is operations, the fleet record is back office. */
   OBLIGATION_DAY_STAFFING: AREAS.OPERATIONS,
+  /* A referred customer whose referrer is not driving: the day is Lyle's. */
+  OBLIGATION_REFERRER_NOT_DRIVING: AREAS.OPERATIONS,
   OBLIGATION_GET_TRUCK_INFO: AREAS.SYSTEM_MAINTENANCE,
   OBLIGATION_THANK_REVIEWER: AREAS.OPERATIONS,
   OBLIGATION_REVIEW_SERVICE_FOLLOW_UP: AREAS.OPERATIONS,
@@ -280,7 +282,8 @@ export function assignOwnership(needs) {
  * fails closed on work is a filter that loses work. */
 /* SHARED CARDS (ops-lane-1, owner 2026-10-05): on BOTH owners' TODAY. Reorder texts are Lyle's
    and Bray's alike; whoever acts first wins, and the queue behind the card is one server table. */
-export const SHARED_TYPES = new Set(['REORDERS_DUE']);
+/* Referrals (owner, 10/8): a referred customer whose referrer is not driving is on both Lyle's and Bray's TODAY. */
+export const SHARED_TYPES = new Set(['REORDERS_DUE', 'OBLIGATION_REFERRER_NOT_DRIVING']);
 
 export function isMine(need, identity) {
   if (!identity || identity === 'ADMIN') return true;

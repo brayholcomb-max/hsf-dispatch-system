@@ -136,6 +136,22 @@ console.log('\n== THE EQUIPMENT EXCEPTION ==');
     e.texts.DRIVER_GROUP.fingerprint !== buildDayPacket(facts()).texts.DRIVER_GROUP.fingerprint && e.texts.LYLE.fingerprint !== buildDayPacket(facts()).texts.LYLE.fingerprint);
 }
 
+console.log('\n== REFERRALS: said in both texts, where the stop is listed (ops-release-3 merged into the review train) ==');
+{
+  const refs = [{ order_id: 'o4', customer_name: 'ZZ Pat Smith', driver_id: 'drv_b', driver_name: 'Wren Hale' }];
+  const r = buildDayPacket(facts({ referrals: refs }));
+  const g = r.texts.DRIVER_GROUP.text, j = r.texts.LYLE.text;
+  ok('GROUP: REFERRED BY WREN, and "<Customer> is <Driver>\'s referral"', /REFERRED BY WREN: Pat Smith is Wren\u2019s referral\./.test(g), g);
+  ok('LYLE: the same line where the day is listed', /Referrals: REFERRED BY WREN: Pat Smith is Wren\u2019s referral\./.test(j), j);
+  ok('  the referrer drives it, so nothing is said about anyone else', !/delivered by/.test(g + j), g);
+  const other = buildDayPacket(facts({ referrals: [{ order_id: 'o4', customer_name: 'Pat Smith', driver_id: 'drv_a', driver_name: 'ZZ Lowell Ashby' }] }));
+  ok('  an override (somebody else drives it) says who: "delivered by Wren this time"', /Pat Smith is Lowell\u2019s referral, delivered by Wren this time/.test(other.texts.LYLE.text), other.texts.LYLE.text);
+  ok('  no referral, no line', !/REFERRED BY/.test(buildDayPacket(facts()).texts.DRIVER_GROUP.text + buildDayPacket(facts()).texts.LYLE.text));
+  ok('  a referral changes both fingerprints (a sent text goes STALE, NEW PLAN)',
+    r.texts.DRIVER_GROUP.fingerprint !== buildDayPacket(facts()).texts.DRIVER_GROUP.fingerprint && r.texts.LYLE.fingerprint !== buildDayPacket(facts()).texts.LYLE.fingerprint);
+  ok('  no dash in either text', !DASH.test(g + j), g);
+}
+
 console.log('\n== WEATHER: optional, editable, never a gate and never part of the plan ==');
 {
   const base = buildDayPacket(facts());

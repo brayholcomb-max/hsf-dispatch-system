@@ -63,6 +63,10 @@ export const FIXES = {
   ORDER_NOT_PRICED:           { label: 'FIX PRICE', act: 'order-edit', by: 'order', who: 'You' },
   INCOMPLETE_DAY:             { label: 'OPEN ORDER', act: 'order-edit', by: 'order', who: 'You' },
   PAST_TIMES:                 { label: 'PLAN FROM NOW', act: 'send-from-now', who: 'You' },
+  /* A REFERRED ORDER NOT WITH THE DRIVER WHO REFERRED IT (ops-release-3, owner 10/8): the one explicit way past
+     it is "deliver without <Driver> this time", with a reason (the referral override sheet). Getting him driving
+     the day is the other way, and needs no button here. */
+  REFERRER_NOT_WITH_ORDER:    { label: 'DELIVER WITHOUT HIM', act: 'ref-override', by: 'order', who: 'You' },
   /* Stub until driver-certification-2 is integrated (see the header). */
   DRIVER_NOT_CERTIFIED:       { label: 'OPEN TRAINING', act: 'open-training', by: 'driver', who: 'The driver finishes training.' },
   CANCELED_ORDER: REPLAN, COMPLETED_ORDER: REPLAN, UNKNOWN_ORDER: REPLAN, DUPLICATE_ORDER: REPLAN,
@@ -72,9 +76,14 @@ export const FIXES = {
 
 /* The fix for one blocker, never null: a code nobody mapped still gets REPLAN, so there is no
    blocker without a button (S2). */
-export function fixFor(code, { order_id = null, driver_id = null } = {}) {
+export function fixFor(code, { order_id = null, driver_id = null, driver_name = null } = {}) {
   const f = FIXES[code] || REPLAN;
   const id = f.by === 'order' ? order_id : (f.by === 'driver' ? driver_id : null);
+  /* The button names him (a fixture "ZZ" prefix is not a name). */
+  if (code === 'REFERRER_NOT_WITH_ORDER' && id) {
+    const first = String(driver_name || '').replace(/^zz\s+/i, '').trim().split(/\s+/)[0];
+    return { label: first ? 'DELIVER WITHOUT ' + first.toUpperCase() : f.label, act: f.act, id };
+  }
   /* REVIEW ROUTE with no stop to open is the route itself. */
   if (f.act === 'review-stop' && !id) return { label: f.label, act: 'open-review', id: null };
   if (f.act === 'fix-truck' && !id) return { label: 'RECORD AVAILABILITY', act: 'open-availability', id: null };
@@ -91,7 +100,7 @@ const SHORT = {
   ORDER_LARGER_THAN_TRUCK: 'bigger than the truck', COUNT_TARGET_OVER_CAPACITY: 'last load is too big',
   TIME_COMMITMENT_IMPOSSIBLE: 'delivery time cannot be kept', LONG_DISTANCE_PRICE_REQUIRED: 'long-distance price not settled',
   ORDER_NOT_PRICED: 'no price yet', INCOMPLETE_DAY: 'not on any route', PAST_TIMES: 'times already passed',
-  DRIVER_NOT_CERTIFIED: 'training not finished'
+  DRIVER_NOT_CERTIFIED: 'training not finished', REFERRER_NOT_WITH_ORDER: 'referred, not with the referrer'
 };
 export function shortFor(b) {
   const who = b.customer_name || b.driver_name || null;

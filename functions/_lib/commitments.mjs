@@ -143,13 +143,31 @@ export function invertIntervals(excluded, dayStart = OPERATING_DAY_START,
   return normalizeIntervals(allowed);
 }
 
+/* What is left of the windows the customer asked for once the exclusions are cut out. */
+export function subtractIntervals(asked, excluded) {
+  const blocked = normalizeIntervals(excluded);
+  const out = [];
+  for (const a of normalizeIntervals(asked)) {
+    let cursor = a.start;
+    for (const b of blocked) {
+      if (b.end <= cursor || b.start >= a.end) continue;
+      if (b.start > cursor) out.push({ start: cursor, end: b.start });
+      cursor = Math.max(cursor, b.end);
+    }
+    if (cursor < a.end) out.push({ start: cursor, end: a.end });
+  }
+  return normalizeIntervals(out);
+}
+
 /* Every clock range in a piece of text, not merely the first.
 
    The meridiem rule matters here: in "8-9 or 5-6" the 5-6 has no am/pm, and
    reading it as five in the MORNING would put a driver on a doorstep before
    dawn. Each range resolves its own bare hours through the same 8-11 morning /
    12-7 afternoon rule the rest of this file uses. */
-function allRanges(s) {
+function allRanges(text) {
+  /* "noon" is 12pm, so "8-6 except noon-1" is a range like any other. */
+  const s = String(text).replace(/\bnoon\b/g, '12pm');
   const re = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:to|-|–|—|until|thru|through|and)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/g;
   const out = [];
   let m;
@@ -180,16 +198,29 @@ export function parseCommitment(text) {
      than discarded. */
   const excludes = EXCLUSION_RE.test(s) && !/\bnot\s+before\b/.test(s);
   if (excludes) {
-    const blocked = allRanges(s);
+    /* WHAT FOLLOWS THE EXCLUSION WORD IS BLOCKED; WHAT PRECEDES IT IS ASKED FOR.
+
+       "8:00am-6:00pm except 10:00am-11:00am" used to collect EVERY range in the
+       sentence as blocked, so the customer's own 8-6 window was excluded along
+       with the 10-11 hole and the day came back as 6:00-8:00 and 6:00pm-8:00pm:
+       the whole requested window lost. When the wording names a window first,
+       the exclusion is cut out of that window; when it does not ("anytime
+       except 10-11"), the exclusion is cut out of the operating day, as before. */
+    const m = EXCLUSION_RE.exec(s);
+    const head = s.slice(0, m.index);
+    const tail = s.slice(m.index + m[0].length);
+    const tailRanges = allRanges(tail);
+    const blocked = tailRanges.length ? tailRanges : allRanges(s);
+    const asked = tailRanges.length ? allRanges(head) : [];
     if (blocked.length) {
-      const allowed = invertIntervals(blocked);
+      const allowed = asked.length ? subtractIntervals(asked, blocked) : invertIntervals(blocked);
       if (allowed.length) {
         return { kind: 'WINDOW', text: raw, intervals: allowed,
                  excluded: blocked,
                  earliestMinutes: allowed[0].start,
                  deadlineMinutes: allowed[allowed.length - 1].end };
       }
-      /* Excluding the entire day is not a window. A person should read it. */
+      /* Excluding the entire window is not a window. A person should read it. */
       return { kind: 'UNKNOWN', text: raw, intervals: [],
                earliestMinutes: null, deadlineMinutes: null };
     }

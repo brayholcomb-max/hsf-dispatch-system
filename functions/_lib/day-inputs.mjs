@@ -25,6 +25,7 @@ import { commitmentInterval } from './commitments.mjs';
 import { homeBasePoint } from './home-base.mjs';
 import { computeTravelMatrix } from './geo-adapter.mjs';
 import { loadRoutePins, pinsForOrders, planWithPins } from './route-pins.mjs';
+import { applyReferralPins } from './referral-pins.mjs';
 import { readCrewIntent, applyCrewIntent, pinnedDriverIds } from './crew-intent.mjs';
 
 export async function loadInputs(db, date) {
@@ -294,7 +295,7 @@ export async function dayWorld(db, env, date, { syntheticRoad = false } = {}) {
   const { std, orders, planDrivers, trucks } = inputs;
   const judgements = await judgeOrders(db, orders, date, commitmentInterval);
   const matrix = await dayTravelMatrix(env, db, orders, { syntheticRoad });
-  const pins = pinsForOrders(await loadRoutePins(db, date), orders.map((o) => o.id));
+  let pins = pinsForOrders(await loadRoutePins(db, date), orders.map((o) => o.id));
   /* THE CANONICAL TRUCK CAPACITY IS THE PLANNING AUTHORITY (owner decision,
      2026-09-12). The optimizer does the load math from each delivery's demand
      and the truck's current capacity; nobody is asked to confirm it, and no
@@ -307,8 +308,14 @@ export async function dayWorld(db, env, date, { syntheticRoad = false } = {}) {
     ownerOutBy: (inputs.crew && inputs.crew.intent.owner_out_by) || null,
     ...(extra || {})
   });
+  /* REFERRALS GO TO THE REFERRER (owner, 10/8): an order that names a driver is pinned to him when he is
+     driving the day, once, and never over the owner's own pin. See referral-pins.mjs. */
+  const referral = await applyReferralPins(db, date, { inputs, pins,
+    build: (extra) => build(planDrivers, inputs.availability, undefined, extra),
+    recommend: (inp) => recommendPlan(inp, { judgements }) });
+  pins = referral.pins;
   return {
-    inputs, judgements, matrix, pins,
+    inputs, judgements, matrix, pins, referralNotes: referral.notes,
     buildFor: (obj, extra) => build(planDrivers, inputs.availability, obj, extra),
     /* EVERY CONTINGENCY HONOURS THE PINS. "What if Cole says yes" is a question
        about the day Lyle has decided on, so a scenario must keep the make-good first

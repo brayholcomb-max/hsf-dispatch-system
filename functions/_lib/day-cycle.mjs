@@ -119,16 +119,20 @@ export function orderGates(f) {
   const feeOpen = rows ? rows.filter((r) => FEE_BLOCKING.has(r.phase)) : (o.fee_open || []).map((x) => ({ ...x, phase: 'TEXT' }));
   const decide = rows ? rows.filter((r) => FEE_DECIDE.has(r.phase)) : [];
   const accepted = rows ? rows.filter((r) => r.phase === 'ACCEPTED') : [];
-  return { rows, feeOpen, decide, accepted, acks, unpriced,
+  /* A REFERRED CUSTOMER WHOSE REFERRER IS NOT DRIVING THE DAY (owner, 10/8; the REFERRER_NOT_DRIVING obligation)
+     is a BLOCKER: APPROVE & SEND for the day waits until he is driving or the owner records "deliver without
+     him this time". Read from the open obligation; not readable = none (the approval preflight still refuses). */
+  const referrals = Array.isArray(o.referrals_open) ? o.referrals_open : [];
+  return { rows, feeOpen, decide, accepted, acks, unpriced, referrals,
     fees_resolved: feeOpen.length === 0,
-    orders_valid: unpriced.length === 0 && decide.length === 0 && acks.length === 0 };
+    orders_valid: unpriced.length === 0 && decide.length === 0 && acks.length === 0 && referrals.length === 0 };
 }
 
 function stepOrders(f) {
   const g = orderGates(f);
   if (!g) return { state: 'UNKNOWN', concern: { code: 'ORDERS_UNKNOWN', count: null, says: 'HSF could not read this day’s orders.' } };
-  const { feeOpen, decide, acks, unpriced } = g;
-  const n = feeOpen.length + decide.length + acks.length + unpriced.length;
+  const { feeOpen, decide, acks, unpriced, referrals } = g;
+  const n = feeOpen.length + decide.length + acks.length + unpriced.length + referrals.length;
   if (!n) return { state: 'DONE' };
   /* THE FEE FLOW FIRST: a far customer is told the fee before anything else about their order. */
   if (g.rows && feeOpen.length) {
@@ -161,6 +165,16 @@ function stepOrders(f) {
       head: decide.length === 1 ? FEE_DECIDE_WORDS[r.phase](r) : decide.length + ' LONG-DISTANCE ORDERS TO DECIDE',
       says: 'The delivery cannot be sent while the fee is open. Cancel the order or take it off this day.' },
       action: { label: 'OPEN THE ORDER', act: 'order-edit', id: r.order_id } };
+  }
+  /* A REFERRAL THE REFERRER IS NOT DRIVING (owner, 10/8): one decision, ask him or deliver without him. */
+  if (referrals.length && !acks.length && !unpriced.length) {
+    const r = referrals[0];
+    const who = r.driver_first || 'the referrer';
+    return { state: 'NOW', concern: { code: 'REFERRER_NOT_DRIVING', count: referrals.length, order_id: r.order_id,
+      head: referrals.length === 1 ? (r.customer_name || 'A CUSTOMER').toUpperCase() + ' IS ' + who.toUpperCase() + '\u2019S REFERRAL, ' + who.toUpperCase() + ' IS NOT DRIVING'
+        : referrals.length + ' REFERRALS WHOSE DRIVER IS NOT DRIVING',
+      says: 'Referrals go to the driver who referred them. Ask ' + who + ' to drive, or choose to deliver without ' + who + ' this time. The day cannot be sent until then.' },
+      action: { label: 'OPEN DRIVERS FOR THAT DAY', act: 'outreach-open' } };
   }
   const fees = feeOpen;
   const concern = { code: 'ORDERS_TO_ANSWER', count: n,
@@ -559,7 +573,8 @@ function readinessFrom(f, rel, st) {
   const planState = planConcern === 'TRUCK_UNKNOWN' ? 'DONE' : st.routes.state;
   const gate = (key, label, flow, state, extra = {}) => ({ key, label, flow, state, done: done(state), ...extra });
   const gates = [
-    gate('ORDERS_VALID', 'Orders valid', 0, !g ? 'UNKNOWN' : (g.orders_valid ? 'DONE' : 'NOW')),
+    gate('ORDERS_VALID', 'Orders valid', 0, !g ? 'UNKNOWN' : (g.orders_valid ? 'DONE' : 'NOW'),
+      g ? { referrals_not_driving: g.referrals.length } : {}),
     gate('FEES_RESOLVED', 'Long-distance fees settled', 0, !g ? 'UNKNOWN' : (g.fees_resolved ? 'DONE' : 'NOW'),
       g ? { to_text: g.feeOpen.filter((r) => r.phase === 'TEXT').length, waiting: g.feeOpen.filter((r) => r.phase === 'WAITING').length } : {}),
     gate('DRIVERS_ENOUGH', 'Enough drivers can drive', 0, driversStep.state),
@@ -969,9 +984,17 @@ export async function loadDayFacts(db, date, { today, have = {}, currentGenerati
   /* THE FEE FLOW AS THE DAY'S STATE, and the sent day's trucks, packet and plan (owner-review-train-3). */
   const feeP = future ? quiet(feeRowsFor(db, date)) : Promise.resolve([]);
   const sentP = future ? quiet(sentDayFacts(db, date, { today, currentGeneration })) : Promise.resolve({ trucks: { unknown: [] }, packet: undefined, day_plan: null });
+  /* REFERRED CUSTOMERS WHOSE REFERRER IS NOT DRIVING THIS DAY: the open obligation's entity_id is '<order>|<day>'. */
+  const refP = future ? quiet(db.prepare(
+    `SELECT b.entity_id, o.customer_name, d.display_name AS driver_name
+       FROM operator_obligations b
+       JOIN orders o ON o.id = substr(b.entity_id, 1, instr(b.entity_id, '|') - 1)
+       LEFT JOIN drivers d ON d.id = o.preferred_driver_id
+      WHERE b.type = 'REFERRER_NOT_DRIVING' AND b.completed_at IS NULL AND b.entity_id LIKE ?`
+  ).bind('%|' + date).all().then((x) => x.results || [])) : Promise.resolve([]);
 
-  const [o, r, unpriced, view, phones, unfinished, moneyFacts, settlement, messages, stored, feeRows, sentDay] = await Promise.all([
-    ordersP, routesP, unpricedP, staffingP, phonesP, unfinishedP, moneyP, settledP, messagesP, storedP, feeP, sentP]);
+  const [o, r, unpriced, view, phones, unfinished, moneyFacts, settlement, messages, stored, feeRows, sentDay, refRows] = await Promise.all([
+    ordersP, routesP, unpricedP, staffingP, phonesP, unfinishedP, moneyP, settledP, messagesP, storedP, feeP, sentP, refP]);
 
   const acks = Array.isArray(messages) ? messages.filter((m) => m.kind === 'ACKNOWLEDGMENT' && m.delivery_date === date && m.due_status !== 'SENT') : [];
   const dayBefore = Array.isArray(messages) ? messages.filter((m) => /^DAY_BEFORE/.test(String(m.kind || '')) &&
@@ -1003,7 +1026,9 @@ export async function loadDayFacts(db, date, { today, have = {}, currentGenerati
       /* The fee flow per far order (null = could not be read: the legacy obligation count above stands). */
       fee_rows: Array.isArray(feeRows) ? feeRows : undefined,
       acks_owed: acks.map((m) => ({ order_id: m.order_id, type: m.type })),
-      unpriced: (unpriced || []).map((u) => ({ order_id: u.order_id, reason: u.reason })) } : null,
+      unpriced: (unpriced || []).map((u) => ({ order_id: u.order_id, reason: u.reason })),
+      referrals_open: (refRows || []).map((x) => ({ order_id: String(x.entity_id).split('|')[0], customer_name: x.customer_name || null,
+        driver_name: x.driver_name || null, driver_first: x.driver_name ? String(x.driver_name).replace(/^zz\s+/i, '').split(/\s+/)[0] : null })) } : null,
     staffing: staffingFacts(stored, toAsk),
     routes: r ? { n: Number(r.n || 0), approved: Number(r.approved || 0), stops: Number(r.stops || 0),
       terminal: Number(r.terminal || 0), closed: Number(r.closed || 0), departed: Number(r.departed || 0),
@@ -1029,6 +1054,7 @@ export const FOLDABLE = new Set([
   'OBLIGATION_DAY_STAFFING', 'OBLIGATION_DRIVER_OUTREACH', 'CUSTOMER_MESSAGE_DAY_BEFORE',
   'CUSTOMER_TIMES_WAITING', 'OBLIGATION_APPROVE_ROUTE', 'OBLIGATION_REAPPROVE',
   'DRIVER_PHONE_NOT_READY', 'DRIVER_PHONE_BROKEN', 'DRIVER_CLOSEOUT_OPEN', 'OBLIGATION_DAY_REVIEW',
+  'OBLIGATION_REFERRER_NOT_DRIVING',
   /* One driver's hours for one day: the day card's own HOURS NEEDED step says it (DP1). */
   'PAY_HOURS_NEEDED'
 ]);
@@ -1043,6 +1069,10 @@ export function cardDay(n, { obligationsById = new Map(), viewDate = null } = {}
   const t = String(n.type || '');
   if (t === 'OBLIGATION_DAY_STAFFING' || t === 'OBLIGATION_DRIVER_OUTREACH' || t === 'OBLIGATION_DAY_REVIEW') {
     return ISO.test(String(n.entity_id || '')) ? String(n.entity_id) : null;
+  }
+  if (t === 'OBLIGATION_REFERRER_NOT_DRIVING') {
+    const d = String(n.entity_id || '').split('|')[1];
+    return ISO.test(String(d || '')) ? d : null;
   }
   if (t === 'OBLIGATION_APPROVE_ROUTE' || t === 'OBLIGATION_REAPPROVE') {
     const o = obligationsById.get(n.obligation_id);
