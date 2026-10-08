@@ -222,7 +222,7 @@ export async function followUpFor(db, order, { today, senderName = null, actor =
 export async function followUpsDue(db, { today, limit = 50, senderName = null, actor = null } = {}) {
   if (!today) return [];
   const { results = [] } = await db.prepare(
-    `SELECT o.id, o.customer_name, o.phone, o.order_status, o.archived_at,
+    `SELECT o.id, o.customer_name, o.title, o.phone, o.order_status, o.archived_at,
             o.planned_date, o.requested_date
        FROM orders o
       WHERE o.order_status = 'COMPLETED'

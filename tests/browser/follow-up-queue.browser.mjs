@@ -74,7 +74,7 @@ await call('/api/operator/availability', { body: { date: DAY, driver_id: drv.dat
  * actually queries: an order, a dated route for that driver, a COMPLETE stop, and a completion
  * event. That is exactly what a delivered day leaves behind. */
 const firstOrder = await call('/api/operator/orders', { body: { source_type: 'MANUAL',
-  submission_id: 'fq-' + stamp + '-0', customer_name: 'Queuecust0 Zz' + stamp,
+  submission_id: 'fq-' + stamp + '-0', customer_name: 'Queuecust0 Zz' + stamp, title: 'Mr.',   /* a RECORDED title: the surname is used (no title is ever guessed) */
   phone: '(555) 035-1000', address: '20 Queue Rd ' + stamp + ', Cumming', service: 'STACKED',
   requested_date: DAY, time_window: '8:00am-6:00pm',
   items: [{ package: 'SOPHOMORE', quantity: 1 }] } });
@@ -103,9 +103,9 @@ const DRIVER_ID = drv.data.driver_id;
 for (let i = 1; i < N; i++) {
   const oid = 'ord_fq_' + stamp + '_' + i;
   const d = daysBefore(i + 2);
-  sql(`INSERT INTO orders (id, canonical_key, customer_name, phone, address, package, service,
+  sql(`INSERT INTO orders (id, canonical_key, customer_name, title, phone, address, package, service,
         order_status, requested_date, planned_date, amount_due_cents, created_at, updated_at, data_mode)
-       VALUES (${lit(oid)}, ${lit('fqk' + stamp + i)}, ${lit('Queuecust' + i + ' Zz' + stamp)},
+       VALUES (${lit(oid)}, ${lit('fqk' + stamp + i)}, ${lit('Queuecust' + i + ' Zz' + stamp)}, 'Mr.',
                ${lit('(555) 035-' + (1000 + i))}, ${lit((20 + i) + ' Queue Rd ' + stamp + ', Cumming')},
                'SOPHOMORE', 'STACKED', 'COMPLETED', ${lit(d)}, ${lit(d)}, 10900,
                datetime('now'), datetime('now'), 'PRODUCTION');`);
