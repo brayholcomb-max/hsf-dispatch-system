@@ -319,11 +319,14 @@ async function deriveDesired(db, { today, now }) {
         r.planned_leave_words, state_key: 'LATE:' + r.route_id,
       push_category: r.level === 'NO_SHOW' ? 'ROUTE_NO_SHOW' : 'ROUTE_NOT_STARTED' });
   }
+  const noAnswerMs = (await noAnswerHours(db)) * 3600000;
   for (const r of ldNoAnswer) {
     put({ source: 'FEE_QUOTE', event_type: 'LONG_DISTANCE_NO_ANSWER', severity: 'ATTENTION', action_required: 1,
       subject_type: 'order', subject_id: r.order_id, obligation_id: r.obligation_id || null,
       owner: ownerFor('OBLIGATION_LONG_DISTANCE_PRICE_REQUIRED'), open_screen: 'today',
-      summary: 'A long-distance customer has not answered the fee text', occurred_at: r.quoted_at,
+      summary: 'A long-distance customer has not answered the fee text',
+      /* News from the moment the wait ran out, not from when the text was sent. */
+      occurred_at: new Date(Date.parse(r.quoted_at) + noAnswerMs).toISOString(),
       level: 'WAITING', state_key: 'LDNA:' + r.quote_id, push_category: 'LONG_DISTANCE_NO_ANSWER' });
   }
   /* REORDER OPPORTUNITIES DUE (ops-lane-1): one evening reminder to Lyle and Bray. */
