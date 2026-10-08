@@ -181,6 +181,47 @@ console.log('\n== B2: a correction decision says the real outcome ==');
 
 
 
+/*@@SECTION B4*/
+console.log('\n== B4: APPROVE & SEND never says "Nothing was approved" when it cannot know ==');
+{
+  const [DAY] = await emptyDays((p) => call(p).then((r) => r.data), { seed: 6177, count: 1 });
+  const d = await call('/api/operator/drivers', { body: { display_name: 'ZZ SF4 Driver ' + stamp, phone: phone(), training_status: 'READY', driver_tier: 1, issue_device: true } });
+  await giveTruck(call, d.data.driver_id, { capacity_juniors: 8 });
+  await call('/api/operator/availability', { body: { date: DAY, driver_id: d.data.driver_id, response: 'YES', requested_start: '08:00', estimated_end: '17:00' } });
+  const o = await call('/api/operator/orders', { body: { source_type: 'MANUAL', submission_id: 'sf4-' + stamp, customer_name: 'ZZ SF4 Near ' + stamp,
+    phone: phone(), address: '12 Barn Lane ' + stamp.slice(-2) + ', Ball Ground, GA 30107', service: 'STACKED', requested_date: DAY, items: [{ package: 'JUNIOR', quantity: 1 }] } });
+  ok('a day with a ready driver and a normal order exists', !!d.data.driver_id && !!(o.data && o.data.order_id), { d: d.data, o: o.data });
+  const commitCount = async () => (((await call('/api/operator/export?entity=COUNTS')).data || {}).counts || {}).plan_commits;
+
+  await rules([]);
+  await click('.tab[data-screen="today"]');
+  await waitFor(`document.querySelector('[data-act="stage-go"]')`, 20000);
+  await click('[data-act="stage-go"]');
+  await waitFor(`document.getElementById('routeDate')`, 10000);
+  await js(`(function(){var d=document.getElementById('routeDate');d.value=${JSON.stringify(DAY)};d.dispatchEvent(new Event('change'));return 1;})()`);
+  ok('the day opens', await waitFor(`document.getElementById('planRegion') && document.getElementById('planRegion').getAttribute('data-for-date') === ${JSON.stringify(DAY)} && document.querySelector('#wsPlan .plan-driver, #wsPlan .plan-big')`, 60000));
+  await click('[data-act="open-review"]');
+  ok('review opens with APPROVE & SEND on offer', await waitFor(`document.querySelector('#reviewRoutes .route') && document.querySelector('#reviewBar [data-act="approve-all"]')`, 30000));
+  const before = await commitCount();
+  await js(`(function(){var c=document.getElementById('orderChecked');if(c&&!c.checked)c.click();var b=document.querySelector('#reviewBar [data-act="approve-all"]');if(b)b.scrollIntoView({block:'center'});return 1;})()`);
+  await wait(300);
+
+  /* The send is lost AND the status check cannot be answered: the page cannot know. */
+  await rules([
+    { m: 'POST', re: '/api/operator/plan', id: 'send', mode: 'reject' },
+    { m: 'GET', re: '/api/operator/plan', id: 'check', mode: 'reject' }]);
+  await click('#reviewBar [data-act="approve-all"]');
+  if (await waitFor(`document.querySelector('[data-yes]')`, 10000)) await click('[data-yes]');
+  ok('1. the lost send and the failed check: the status line is shown', await waitFor(`(function(){var s=document.getElementById('approveState');return s&&!s.hidden&&/errline/.test(s.className)&&/./.test(s.textContent);})()`, 20000), await text('#approveState'));
+  const st = (await text('#approveState')) || '';
+  ok('   it says HSF could not confirm whether the day was approved', /could not confirm whether the day was approved/i.test(st), st);
+  ok('   it does NOT say nothing was approved', !/Nothing was approved/i.test(st), st);
+  ok('   it says the safe next step: tap APPROVE again, it cannot approve twice', /Tap APPROVE again; it cannot approve twice/.test(st), st);
+  const btn = await js(`(function(){var b=document.querySelector('#reviewBar [data-act="approve-all"]');return b?{disabled:b.disabled,text:b.textContent}:null;})()`);
+  ok('   and the button is back so the owner can tap it', btn && btn.disabled === false && /APPROVE/.test(btn.text), btn);
+  eq('   (the stubbed send never reached the server: no plan was committed)', await commitCount(), before);
+}
+/*@@END*/
 
 await chrome.close();
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

@@ -6891,7 +6891,12 @@
         if (statusLine) {
           statusLine.hidden = false;
           statusLine.className = 'errline';
-          statusLine.textContent = 'Could not reach HSF. Nothing was approved.';
+          /* THE REPLY WAS LOST AND THE CHECK FAILED TOO: UNKNOWN, NEVER "NOTHING" (operator-silent-failures-1, B4).
+             The send may have gone through. Say that, and say the safe next step: the same key
+             cannot approve the day twice. A plain refusal the server did answer stays a refusal. */
+          statusLine.textContent = (err && err.status >= 400 && err.status < 500 && err.payload)
+            ? 'NOT approved: ' + err.message
+            : 'HSF could not confirm whether the day was approved. Tap APPROVE again; it cannot approve twice.';
         }
       });
     });
@@ -13700,7 +13705,8 @@
         }).catch(function () {
           sent.disabled = false;
           sent.textContent = isAck ? 'I SENT THIS TEXT' : 'I SENT IT';
-          toast('Could not reach HSF. Nothing was recorded.');
+          /* The reply was lost and the check failed too: the text may well be recorded (B4). */
+          toast('HSF could not confirm whether that was recorded. Open the order and look before tapping again.');
         });
       });
     });
