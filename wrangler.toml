@@ -45,7 +45,7 @@ database_id = "00000000-0000-0000-0000-000000000004"
 [[env.preview.d1_databases]]
 binding = "HSF_DB"
 database_name = "hsf-review-train"
-database_id = "00000000-0000-0000-0000-000000000003"
+database_id = "00000000-0000-0000-0000-000000000005"
 
 [[env.preview.r2_buckets]]
 binding = "HSF_PHOTOS"
