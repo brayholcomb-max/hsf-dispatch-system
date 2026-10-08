@@ -81,9 +81,12 @@ export async function offerFor(db, order, dq, { livePolicy = null } = {}) {
   const policy = livePolicy || await readPolicy(db);
   let snap = null; try { snap = dq && dq.policy_json ? JSON.parse(dq.policy_json) : null; } catch { snap = null; }
   const used = snap ? normalizePolicy(snap) : policy;
-  let trips = dq && dq.expected_trips ? Number(dq.expected_trips) : null;
-  let je = dq && dq.order_je !== null && dq.order_je !== undefined ? Number(dq.order_je) : null;
-  if (!trips) { const t = await tripsForOrder(db, order, used); trips = t.trips; je = t.je; }
+  /* TRIPS FOLLOW THE ORDER AS IT IS NOW. The policy is the snapshot's, but an order edited after it was
+     measured (a second Junior added) is a different number of loads, and the fee text must say so.
+     The stored count is only the fallback when the lines cannot be read. */
+  const t = await tripsForOrder(db, order, used);
+  let trips = t.je !== null ? t.trips : (dq && dq.expected_trips ? Number(dq.expected_trips) : 1);
+  let je = t.je !== null ? t.je : (dq && dq.order_je !== null && dq.order_je !== undefined ? Number(dq.order_je) : null);
   const rec = recommendDeliveryFee({ minutes: dq && dq.road_minutes, miles: dq && dq.road_miles, trips, policy: used });
   return { rec, policy: used, trips, je, legacy: !snap };
 }
@@ -354,7 +357,7 @@ export const onRequestGet = handler(async (context) => {
     const subtotal = r.subtotal_cents === null || r.subtotal_cents === undefined
       ? subtotalOf(r) : Number(r.subtotal_cents);
     const unmeasured = r.road_minutes === null || r.road_minutes === undefined;
-    const offer = unmeasured ? null : await offerFor(db, r, r, { livePolicy });
+    const offer = unmeasured ? null : await offerFor(db, { ...r, id: r.order_id }, r, { livePolicy });
     const rec = offer ? offer.rec : null;
     const last = unmeasured ? null : await latestFeeQuote(db, r.order_id, r.dq_id);
     const sent = last && !last.outcome ? last : null;

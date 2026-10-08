@@ -105,6 +105,18 @@ console.log('\n== 1. I SENT IT records one QUOTED row at the policy fee ==');
   eq('a dumped delivery records DUMP (no dump pricing exists)', w.raw.prepare('SELECT service_mode AS m, quoted_fee_cents AS f FROM delivery_fee_quotes WHERE order_id = ?').get(dump.id), { m: 'DUMP', f: 3000 });
 }
 
+console.log('\n== an order edited after it was measured follows its new number of loads ==');
+{
+  const w = world();
+  const o = w.order('ed'); await o.measure();
+  w.raw.prepare(`UPDATE order_items SET quantity = 2 WHERE order_id = ?`).run(o.id);
+  const d = await w.call(distanceGet, 'GET', '/api/operator/distance');
+  const row = d.data.orders.find((x) => x.order_id === o.id);
+  eq('a second Junior added after measuring: 2 trips and the two-trip fee ($30 base x 1.75 -> $55)', [row.expected_trips, row.recommended_fee_cents], [2, 5500]);
+  const r = await sent(w, o.id);
+  eq('  the text sent carries it, and the record keeps the trips', [r.data.quoted_fee_cents, r.data.expected_trips, r.data.overridden], [5500, 2, false]);
+}
+
 console.log('\n== the text itself ==');
 {
   const t = feeQuoteText({ feeCents: 3000, totalCents: 32500, customerName: 'Colin', actor: 'OPERATOR' });
