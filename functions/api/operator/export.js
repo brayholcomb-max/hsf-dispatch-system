@@ -200,7 +200,12 @@ const ENTITIES = {
      of every change to a verified money fact, and whether each real business
      event reached the human-readable tracker. */
   economic_corrections: 'SELECT * FROM economic_corrections ORDER BY created_at DESC',
-  external_sync_state: 'SELECT * FROM external_sync_state ORDER BY updated_at DESC'
+  external_sync_state: 'SELECT * FROM external_sync_state ORDER BY updated_at DESC',
+  /* data-repair-1 (0092): the owner's repairs, each a row with who, when, why. A repair that cannot be read
+     back from an export is one nobody can audit. */
+  tip_corrections: 'SELECT * FROM tip_corrections ORDER BY created_at DESC',
+  day_association_overrides: 'SELECT * FROM day_association_overrides ORDER BY created_at DESC',
+  employee_compensation_payments: 'SELECT * FROM employee_compensation_payments ORDER BY created_at DESC'
 };
 
 function toCsv(rows) {

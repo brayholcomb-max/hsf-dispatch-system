@@ -29,6 +29,7 @@
      GET  ?driver_id=…&metric=…         → recorded history for that driver
      POST { date, write: true }         → record the day's comparison as evidence */
 
+import { loadEventRouteSql, loadEventDaySql } from '../../_lib/day-association.mjs';
 import { handler, ok, badRequest, requireDb, readJson } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso } from '../../_lib/db.mjs';
@@ -85,10 +86,10 @@ async function compare(db, date) {
   }
 
   const { results: loadEvents = [] } = await db.prepare(
-    `SELECT route_id, driver_id, load_index, event,
-            COALESCE(client_created_at, created_at) AS created_at, planned_je
-       FROM route_load_events WHERE delivery_date = ?
-      ORDER BY COALESCE(client_created_at, created_at) ASC`
+    `SELECT ${loadEventRouteSql('le')} AS route_id, le.driver_id, le.load_index, le.event,
+            COALESCE(le.client_created_at, le.created_at) AS created_at, le.planned_je
+       FROM route_load_events le WHERE ${loadEventDaySql('le')} = ?
+      ORDER BY COALESCE(le.client_created_at, le.created_at) ASC`
   ).bind(date).all();
 
   const truckByDriver = await trucksByDriver(db, { date });

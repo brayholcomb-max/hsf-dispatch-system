@@ -25,6 +25,7 @@ import { businessToday, businessClock, businessDayOf, businessInstant } from './
 
 import { driverHourlyCents } from './back-office.mjs';
 import { factsStatement, endOfDay, ownerDayEndStatements } from './shift-evidence.mjs';
+import { loadEventRouteSql } from './day-association.mjs';
 
 /* The first delivery day the cash ledger covered in production. Cash from earlier days was settled
    before the ledger existed (it was counted in by reconciliation statements, not by a door that
@@ -191,9 +192,9 @@ async function laborCandidates(db, { routeId = null } = {}) {
             w.id AS work_id, w.minutes, w.end_at,
             cmp.id AS comp_id, cmp.owed_cents, cmp.paid_cents, cmp.payment_status, cmp.hourly_cents,
             (SELECT MAX(COALESCE(le.client_created_at, le.created_at)) FROM route_load_events le
-              WHERE le.route_id = r.id AND le.event = 'LEFT_BARN') AS last_left_at,
+              WHERE ${loadEventRouteSql('le')} = r.id AND le.event = 'LEFT_BARN') AS last_left_at,
             (SELECT MAX(COALESCE(le.client_created_at, le.created_at)) FROM route_load_events le
-              WHERE le.route_id = r.id AND le.event IN ${RETURN_EVENTS}) AS last_return_event_at,
+              WHERE ${loadEventRouteSql('le')} = r.id AND le.event IN ${RETURN_EVENTS}) AS last_return_event_at,
             (SELECT MAX(COALESCE(ce.client_created_at, ce.server_received_at))
                FROM completion_events ce JOIN route_stops s2 ON s2.id = ce.route_stop_id
               WHERE s2.route_id = r.id AND ce.event_type = 'COMPLETE') AS last_complete_at

@@ -520,6 +520,7 @@ export async function heldDerivations(db) {
    Everything the back office is currently on the hook for, in one read, so
    that MONEY can show one next action rather than a dashboard. */
 import { moneyNeeds } from './money-truth.mjs';
+import { effectiveTipSql, openTipBalances } from './tip-truth.mjs';
 import { factsStatement, payStartBasis, payStartFrom, payEndFrom, PAY_START_NOTE, returnTimeRequired,
   returnTimeCard, payStartReview, payStartCard } from './shift-evidence.mjs';
 
@@ -553,14 +554,14 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
      into the tip box. A tip is the driver's money and HSF will not quietly reclassify it, so it
      asks. */
   const oddTipP = quiet(db.prepare(
-    `SELECT s.id AS route_stop_id, o.customer_name, p.tip_cents,
+    `SELECT s.id AS route_stop_id, o.customer_name, ${effectiveTipSql('s.id', 'p.tip_cents')} AS tip_cents,
             COALESCE(s.finalized_amount_cents, o.amount_due_cents) AS due_cents, r.route_date
        FROM payment_status p
        JOIN route_stops s ON s.id = p.route_stop_id
        JOIN routes r ON r.id = s.route_id
        JOIN orders o ON o.id = s.order_id
-      WHERE COALESCE(p.tip_cents, 0) > 0
-        AND COALESCE(p.tip_cents, 0) >= COALESCE(s.finalized_amount_cents, o.amount_due_cents, 0)
+      WHERE COALESCE(${effectiveTipSql('s.id', 'p.tip_cents')}, 0) > 0
+        AND COALESCE(${effectiveTipSql('s.id', 'p.tip_cents')}, 0) >= COALESCE(s.finalized_amount_cents, o.amount_due_cents, 0)
         AND COALESCE(r.data_mode, 'PRODUCTION') = ?
       ORDER BY r.route_date DESC LIMIT 5`
   ).bind(dataMode).all());
@@ -658,6 +659,27 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
         'into the tip box. A tip is the driver\u2019s money, so HSF will not change it on its own.',
       recommended_action: 'Open MONEY and correct the payment if that is what happened.',
       record_ids: [t.route_stop_id], amount_cents: t.tip_cents, work_date: t.route_date });
+  }
+
+  /* A TIP THE OWNER CORRECTED LEFT A BALANCE (data-repair-1, B). The driver already had more (or less) than
+     the corrected tip. Paid history is never rewritten, so the difference is its own item and stays here
+     until the owner says it has been settled. */
+  if (dataMode === 'PRODUCTION') {
+    try {
+      for (const b of await openTipBalances(db)) {
+        const first = (String(b.driver_name || '').split(/\s+/)[0] || 'The driver');
+        const owesBack = Number(b.balance_cents) > 0;
+        out.push({ severity: 'WARN', type: 'TIP_BALANCE_OPEN',
+          title: owesBack ? first.toUpperCase() + ' OWES HSF ' + money(b.balance_cents) + ' BACK ON A TIP'
+            : 'HSF OWES ' + first.toUpperCase() + ' ' + money(b.balance_cents) + ' ON A TIP',
+          detail: 'The tip on ' + (b.customer_name || 'a delivery') + ' (' + b.delivery_date + ') was corrected from ' +
+            money(b.old_tip_cents) + ' to ' + money(b.new_tip_cents) + '. ' + first + ' already has ' + money(b.driver_received_cents) +
+            ' of it. What was paid is left as it was; this is the difference.',
+          recommended_action: owesBack ? 'Settle it when ' + first + ' has paid it back.' : 'Settle it when ' + first + ' has been paid it.',
+          correction_id: b.id, driver_id: b.driver_id, record_ids: [b.route_stop_id],
+          amount_cents: Math.abs(Number(b.balance_cents)), balance_cents: Number(b.balance_cents), work_date: b.delivery_date });
+      }
+    } catch { /* the tip ledger being unreadable must not take the back office down */ }
   }
 
   /* PAY HOURS NEED REVIEW — never a $0 day, and never silence. */
