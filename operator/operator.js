@@ -1534,6 +1534,29 @@
       esc(bits.join(', ')) + '.</p>';
   }
 
+  /* WHAT HAPPENED TO A CORRECTION PROPOSAL, IN THE SERVER'S WORDS (operator-silent-failures-1, B2).
+     "Approved" was the toast for every APPROVE tap, including one on a card Lyle had already
+     rejected on his phone, or one stuck mid-apply. The reply carries the real state; say that. */
+  function correctionDecisionWords(decision, r) {
+    var st = String((r && r.status) || '').toUpperCase();
+    if (r && r.already_decided) {
+      if (decision === 'APPROVE') {
+        if (st === 'REJECTED') return 'Not approved — this was already rejected. Nothing about the order changed.';
+        if (st === 'APPLYING') return 'Not finished — this approval is still going through. Look at the order before tapping again.';
+        if (st === 'APPROVED') return 'Already approved — nothing more was done.';
+        return 'Not approved — HSF could not confirm the state of this proposal. Look at the order.';
+      }
+      if (st === 'APPROVED') return 'Not rejected — this was already approved.';
+      if (st === 'APPLYING') return 'Not rejected — an approval is still going through. Look at the order.';
+      return 'Already rejected — nothing about the order changed';
+    }
+    if (decision === 'APPROVE') {
+      if (r && r.status && st !== 'APPROVED') return 'Not approved — HSF says this proposal is ' + st.toLowerCase() + '.';
+      return r && r.amount_due_display ? 'Approved — the order is now ' + r.amount_due_display : 'Approved';
+    }
+    return 'Rejected — nothing about the order changed';
+  }
+
   /* MOVING A CUSTOMER TO ANOTHER DAY.
    *
    * One tap, and then at most one more if it would break a promise HSF has
@@ -7687,9 +7710,7 @@
       return api('/operator/correction-proposals', { method: 'POST',
         body: { proposal_id: id, decision: decision } })
         .then(function (r) {
-          toast(decision === 'APPROVE'
-            ? (r && r.amount_due_display ? 'Approved — the order is now ' + r.amount_due_display : 'Approved')
-            : 'Rejected — nothing about the order changed');
+          toast(correctionDecisionWords(decision, r));
           if (state.screen === 'today') renderToday();
         })
         .catch(function (e) { toast('Could not record that: ' + e.message); });

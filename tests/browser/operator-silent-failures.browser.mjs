@@ -155,6 +155,29 @@ console.log('\n== B1: MOVE TO NEXT DELIVERY DAY says what the server did ==');
 }
 /*@@END*/
 
+/*@@SECTION B2*/
+console.log('\n== B2: a correction decision says the real outcome ==');
+{
+  const DECIDE = (decision) => ({ 'data-act': 'correction-decide', 'data-id': 'ocp_zz', 'data-decision': decision });
+  const cases = [
+    ['APPROVE', { ok: true, proposal_id: 'ocp_zz', status: 'REJECTED', already_decided: true }, /Not approved/, /already rejected/i, /^Approved/],
+    ['APPROVE', { ok: true, proposal_id: 'ocp_zz', status: 'APPLYING', already_decided: true }, /Not finished/, /still going through/i, /^Approved/],
+    ['APPROVE', { ok: true, proposal_id: 'ocp_zz', status: 'APPROVED', changed: true, amount_due_cents: 29500, amount_due_display: '$295.00' }, /^Approved — the order is now \$295\.00/, /./, /Not /],
+    ['REJECT', { ok: true, proposal_id: 'ocp_zz', status: 'APPROVED', already_decided: true }, /Not rejected/, /already approved/i, /^Rejected/],
+    ['REJECT', { ok: true, proposal_id: 'ocp_zz', status: 'REJECTED', changed: false, already_decided: false }, /^Rejected — nothing about the order changed/, /./, /Not /]
+  ];
+  let n = 0;
+  for (const [decision, body, must, also, mustNot] of cases) {
+    n++;
+    await rules([{ m: 'POST', re: '/api/operator/correction-proposals', mode: 'json', body }]);
+    await clearToast(); await tap(DECIDE(decision));
+    await waitFor(`(document.getElementById('toast')||{}).textContent`, 8000);
+    const t = (await toastNow()) || '';
+    ok(n + '. ' + decision + ' on a proposal the server calls ' + body.status + (body.already_decided ? ' (already decided)' : '') + ': "' + t.slice(0, 90) + '"',
+      must.test(t) && also.test(t) && !mustNot.test(t), t);
+  }
+}
+/*@@END*/
 
 
 

@@ -52,6 +52,45 @@ async function world() {
   return { raw, db, call };
 }
 
+//@@SECTION B2
+/* ======================================================= B2: the proposal claim is never stranded */
+console.log('\n== B2: a correction proposal is never left APPLYING ==');
+{
+  const { raw, call } = await world();
+  const proposal = (id, status) => ins(raw, 'order_correction_proposals', {
+    id, route_stop_id: 'stp_1', order_id: 'ord_1', driver_id: 'drv_a',
+    from_items_json: JSON.stringify([{ package: 'JUNIOR', quantity: 1 }]),
+    to_items_json: JSON.stringify([{ package: 'SOPHOMORE', quantity: 1 }]),
+    from_summary: '1 Junior', to_summary: '1 Sophomore', reason: 'wrong package at the door',
+    expected_revision: 1, status, created_at: TS });
+  const statusOf = (id) => raw.prepare(`SELECT status FROM order_correction_proposals WHERE id = ?`).get(id).status;
+
+  proposal('ocp_rejected', 'REJECTED');
+  let r = await call(proposalsApi.onRequestPost, '/api/operator/correction-proposals', { proposal_id: 'ocp_rejected', decision: 'APPROVE' });
+  ok('1. APPROVE on a proposal that was already REJECTED answers its real status, not a success', r.status === 200 &&
+    r.data.already_decided === true && r.data.status === 'REJECTED' && r.data.changed === undefined, r.data);
+  eq('   and it stays REJECTED', statusOf('ocp_rejected'), 'REJECTED');
+
+  proposal('ocp_applying', 'APPLYING');
+  r = await call(proposalsApi.onRequestPost, '/api/operator/correction-proposals', { proposal_id: 'ocp_applying', decision: 'APPROVE' });
+  ok('2. APPROVE on one that is mid-apply answers APPLYING (not approved)', r.status === 200 &&
+    r.data.already_decided === true && r.data.status === 'APPLYING', r.data);
+
+  /* THE FAILURE: the reads inside applyStopCorrection throw (the items table cannot be read). */
+  proposal('ocp_throws', 'PROPOSED');
+  raw.exec('ALTER TABLE order_items RENAME TO order_items_unreadable');
+  r = await call(proposalsApi.onRequestPost, '/api/operator/correction-proposals', { proposal_id: 'ocp_throws', decision: 'APPROVE' });
+  ok('3. a thrown read during apply is answered as "could not be applied", not an unhandled 500', r.status === 400 &&
+    /could not be applied/i.test(r.error && r.error.message), { status: r.status, error: r.error });
+  eq('4. THE CLAIM IS RELEASED: the proposal is back to PROPOSED, not stuck APPLYING', statusOf('ocp_throws'), 'PROPOSED');
+  const listed = await call(proposalsApi.onRequestGet, '/api/operator/correction-proposals');
+  ok('5. and it is still on the list Lyle decides from', (listed.data.proposals || []).some((p) => p.id === 'ocp_throws'), listed.data.count);
+  raw.exec('ALTER TABLE order_items_unreadable RENAME TO order_items');
+  r = await call(proposalsApi.onRequestPost, '/api/operator/correction-proposals', { proposal_id: 'ocp_throws', decision: 'APPROVE' });
+  ok('6. once the read works the same proposal applies normally', r.status === 200 && r.data.status === 'APPROVED' && r.data.changed === true, r.data);
+}
+
+//@@END
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);
 process.exit(failures ? 1 : 0);
