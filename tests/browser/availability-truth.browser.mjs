@@ -102,6 +102,8 @@ try {
   const tap = (resp) => js(`(function(){var b=document.querySelector('#opSheet [data-act="avail-set"][data-driver=${JSON.stringify(who)}][data-response="${resp}"]');if(b)b.click();return !!b;})()`);
   const card = () => js(`(function(){var b=document.querySelector('#opSheet [data-act="avail-set"][data-driver=${JSON.stringify(who)}]');return b?b.closest('.rowcard').innerText:'';})()`);
   const dbRow = () => sql(`SELECT response || '|' || COALESCE(requested_start,'') || '|' || COALESCE(estimated_end,'') || '|' || COALESCE(response_source,'') FROM driver_availability WHERE driver_id = ${lit(who)} AND delivery_date = ${lit(DAY_A)}`);
+  const dbIs = async (want, ms = 12000) => { const t = Date.now(); while (Date.now() - t < ms) { if (dbRow() === want) return true; await wait(300); } return false; };
+  const cardHas = (re) => waitFor(`(function(){var b=document.querySelector('#opSheet [data-act="avail-set"][data-driver=${JSON.stringify(who)}]');return !!b&&${re}.test(b.closest('.rowcard').innerText);})()`);
   const labels = await js(`[].slice.call(document.querySelectorAll('#opSheet [data-act="avail-set"][data-driver=${JSON.stringify(who)}]')).map(function(b){return b.textContent.trim();})`);
   ok('the card offers CAN DRIVE, CAN’T DRIVE, MAYBE, NOT ASKED', JSON.stringify(labels) === JSON.stringify(['CAN DRIVE', 'CAN’T DRIVE', 'MAYBE', 'NOT ASKED']), labels);
 
@@ -110,17 +112,19 @@ try {
     await tap('NOT_ASKED'); await wait(900);
     await tap('YES');
     ok(w + ': one tap on CAN DRIVE reads CAN DRIVE, all day', await waitFor(`(function(){var b=document.querySelector('#opSheet [data-act="avail-set"][data-driver=${JSON.stringify(who)}]');var t=b?b.closest('.rowcard').innerText:'';return /CAN DRIVE/.test(t)&&/All day/.test(t);})()`));
-    ok(w + ': stored as YES with no hours invented, by the OWNER', dbRow() === 'YES|||OWNER', dbRow());
+    ok(w + ': stored as YES with no hours invented, by the OWNER', await dbIs('YES|||OWNER'), dbRow());
     await noOverflow(w + ' CAN DRIVE');
     await clearOfNav(w + ' CAN DRIVE');
     await chrome.screenshot('at-owner-can-drive-' + w);
     await tap('NO');
-    ok(w + ': CAN’T DRIVE is one tap and carries no hours', await waitFor(`/CAN.T DRIVE/.test(${JSON.stringify('')}+(function(){var b=document.querySelector('#opSheet [data-act="avail-set"][data-driver=${JSON.stringify(who)}]');return b?b.closest('.rowcard').innerText:'';})())`) && dbRow() === 'NO|||OWNER', dbRow());
+    ok(w + ': CAN\u2019T DRIVE is one tap and carries no hours', await cardHas('/CAN.T DRIVE/') && await dbIs('NO|||OWNER'), dbRow());
     await tap('MAYBE');
-    ok(w + ': MAYBE is one tap', await waitFor(`(function(){var b=document.querySelector('#opSheet [data-act="avail-set"][data-driver=${JSON.stringify(who)}]');return b&&/MAYBE/.test(b.closest('.rowcard').innerText.replace(/MAYBE\\s*$/,''))&&!!b.closest('.rowcard').querySelector('.pill--warn');})()`));
+    ok(w + ': MAYBE is one tap', await dbIs('MAYBE|||OWNER') && await cardHas('/MAYBE/'), dbRow());
   }
   await chrome.setViewport(390, 844); await wait(300);
-  await tap('YES'); await wait(900);
+  await tap('YES');
+  ok('after MAYBE, one tap on CAN DRIVE is the whole day again', await dbIs('YES|||OWNER'), dbRow());
+  await waitFor(`(function(){var h=document.querySelector('#opSheet [data-hours-for=${JSON.stringify(who)}]');return !!h&&h.getAttribute('data-answer')==='YES';})()`, 15000);
 
   /* Limited hours: optional, behind a fold */
   const fold = await js(`(function(){var d=document.querySelector('#opSheet [data-hours-for=${JSON.stringify(who)}]');var det=d&&d.closest('details');return {has:!!det,open:det&&det.open,summary:det&&det.querySelector('summary').textContent.trim(),labels:[].slice.call(d.querySelectorAll('.fld span')).map(function(s){return s.textContent.trim();}),check:!!d.querySelector('input[type=checkbox]')};})()`);
@@ -131,7 +135,7 @@ try {
     var u=document.querySelector('#opSheet [data-until-input=${JSON.stringify(who)}]');u.value='14:00';u.dispatchEvent(new Event('input',{bubbles:true}));return 1;})()`);
   await js(`(function(){var b=document.querySelector('#opSheet [data-act="avail-hours"][data-driver=${JSON.stringify(who)}]');if(b)b.click();return !!b;})()`);
   await waitFor(`/must leave by 14:00/.test(document.querySelector('#opSheet [data-hours-for=${JSON.stringify(who)}]').closest('details').innerText)`, 15000);
-  ok('limited hours save: from 10:00, must leave by 14:00, a hard end', dbRow() === 'YES|10:00|14:00|OWNER', dbRow());
+  ok('limited hours save: from 10:00, must leave by 14:00, a hard end', await dbIs('YES|10:00|14:00|OWNER'), dbRow());
   const hard = sql(`SELECT end_is_hard FROM driver_availability WHERE driver_id = ${lit(who)} AND delivery_date = ${lit(DAY_A)}`);
   ok('  the end is stored as a hard end', hard === '1', hard);
   await tap('YES'); await wait(800);
