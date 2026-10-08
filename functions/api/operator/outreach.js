@@ -20,6 +20,7 @@
 import { handler, ok, badRequest, readJson, requireDb, fail } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { outreachView, recordOutreach, syncOutreachObligations, OutreachError } from '../../_lib/outreach.mjs';
+import { AvailabilityError } from '../../_lib/availability-state.mjs';
 import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
 import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
 
@@ -41,6 +42,8 @@ export const onRequestPost = handler(async (context) => {
   if (denied) return denied;
   const body = await readJson(context.request);
   if (!body) return badRequest('Body is not valid JSON');
+  /* READ writes nothing and needs no day: it only says how some words would be saved. */
+  if (body.action === 'read') return ok(await recordOutreach(db, { ...body, date: body.date || '0000-00-00' }));
   if (!isDate(body.date)) return badRequest('date=YYYY-MM-DD is required');
   let result;
   try {
@@ -49,15 +52,19 @@ export const onRequestPost = handler(async (context) => {
     if (e instanceof OutreachError) {
       return fail(e.code === 'CONFIRM_RELEASE' ? 409 : 400, e.code, e.message, e.extra);
     }
+    if (e instanceof AvailabilityError) return fail(400, e.code, e.message, e.extra);
     throw e;
   }
   /* A driver's answer changes the day: a sent day may need repairing, and staffing always
      recomputes. Bray's cards follow at once from the stored answer. */
   if (body.action === 'answer' || body.action === 'withdraw') {
     await repairInBackground(context, body.date,
-      String(body.answer || '').toUpperCase() === 'YES' ? 'DRIVER_HOURS_CHANGED' : 'DRIVER_WITHDREW', body.driver_id);
+      (String(body.answer || '').toUpperCase() === 'YES' || (result && result.state === 'CAN_DRIVE')) ? 'DRIVER_HOURS_CHANGED' : 'DRIVER_WITHDREW',
+      body.driver_id);
   }
-  refreshStaffingInBackground(context, requireDb(context.env));
+  /* EVERY ANSWER RECOMPUTES THE DAY, soon: a short coalesce window, so a yes that makes the day work
+     clears the staffing card within seconds instead of the next 20-second slot. */
+  refreshStaffingInBackground(context, requireDb(context.env), body.action === 'answer' || body.action === 'withdraw' ? { coalesce: 3, include: [body.date], only: body.date } : {});
   await syncOutreachObligations(db, body.date).catch(() => null);
   return ok({ ...result, message_sent_by_hsf: false });
 });

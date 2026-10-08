@@ -11,7 +11,7 @@ import { freshDb, ins } from './_memory-db.mjs';
 import { staffingDecision } from '../../functions/_lib/staffing-decision.mjs';
 import { storedDecision, staffingFingerprint, staleStaffingDays } from '../../functions/_lib/staffing-refresh.mjs';
 import { buildView, outreachView, recordOutreach, syncOutreachObligations, commitmentFindings,
-         softAskText, workOfferText, OUTREACH_POLICY } from '../../functions/_lib/outreach.mjs';
+         softAskText, workOfferText, statusOf, OUTREACH_POLICY } from '../../functions/_lib/outreach.mjs';
 import { readAvailability } from '../../functions/_lib/availability-words.mjs';
 import { ownerOf } from '../../functions/_lib/task-ownership.mjs';
 
@@ -39,7 +39,7 @@ console.log('\n== 1. GETTING TIGHT → a soft ask, no work promised ==');
   const v = view(d, { avail: [{ driver_id: 'd_warrick', response: 'YES' }] });
   const soft = v.candidates.filter((c) => c.outreach_type === 'SOFT_ASK');
   eq('two soft asks, a bench not a blast', soft.map((c) => c.first), ['Lowell', 'Bowman']);
-  ok('  the words promise nothing', soft.every((c) => /can.t promise work/.test(c.message) && !/we have work/i.test(c.message)), soft[0].message);
+  ok('  the ask: three ways to answer it, and no work promised', soft.every((c) => c.message === 'Hi ' + c.first + ', can you drive Saturday 5/17? Reply YES (all day), YES with your hours, or NO.' && !/we have work/i.test(c.message)), soft[0].message);
   ok('  and quote no invented shift', soft.every((c) => !/barn around|done around/.test(c.message)));
   ok('  no em dash', soft.every((c) => !/—/.test(c.message)));
   eq('Lyle reads the answer, not the texts', v.lyle, 'Staffing ready · 1 confirmed · getting tight, line up a backup.');
@@ -186,9 +186,9 @@ console.log('\n== 5–7. soft answers are captured, never assigned ==');
   }
   await recordOutreach(db, { date: DAY, driver_id: 'd_a', action: 'answer', kind: 'SOFT_ASK', answer: 'YES', said: 'yes, 7-12', today: TODAY });
   const a = raw.prepare(`SELECT * FROM driver_availability WHERE driver_id = 'd_a'`).get();
-  eq('5. soft YES "7-12": the hours, as a hard end, and still soft', [a.response, a.soft_level, a.requested_start, a.estimated_end, a.end_is_hard],
-     ['MAYBE', 'AVAILABLE', '07:00', '12:00', 1]);
-  ok('  never YES, so never planned (20, A)', a.response !== 'YES');
+  eq('5. YES "7-12": CAN DRIVE with the hours, as a hard end', [a.response, a.soft_level, a.requested_start, a.estimated_end, a.end_is_hard],
+     ['YES', null, '07:00', '12:00', 1]);
+  ok('  and it is not accepted work (no offer behind it)', !a.commit_offer_id && statusOf(a) === 'CAN_DRIVE');
   await recordOutreach(db, { date: DAY, driver_id: 'd_b', action: 'answer', kind: 'SOFT_ASK', answer: 'NO', said: 'can’t', today: TODAY });
   eq('6. soft NO → UNAVAILABLE for the day', raw.prepare(`SELECT response FROM driver_availability WHERE driver_id = 'd_b'`).get().response, 'NO');
   await recordOutreach(db, { date: DAY, driver_id: 'd_c', action: 'answer', kind: 'SOFT_ASK', answer: 'MAYBE', said: 'maybe after football', today: TODAY });
@@ -239,13 +239,13 @@ console.log('\n== the real engine: answers flow into planning ==');
   ok('  quoting that driver’s own planned shift', offered.every((c) => c.work && c.work.starts && /barn around/.test(c.message)), offered.map((c) => c.message));
 
   console.log('\n== 10–11. "available 8–12" and a hard end are what the planner uses ==');
-  await recordOutreach(db, { date: DATE, driver_id: lowell, action: 'answer', kind: 'SOFT_ASK', answer: 'YES', said: '8-12', today: '2031-05-12' });
+  await recordOutreach(db, { date: DATE, driver_id: lowell, action: 'answer', kind: 'SOFT_ASK', answer: 'MAYBE', said: 'maybe 8-12', today: '2031-05-12' });
   d = await settle();
   const lw = (d.bench || []).find((b) => b.driver_id === lowell);
   ok('Lowell’s what-if never runs past 12:00', !lw || !lw.work || (((w) => { const m = /^(\d+):(\d+) (AM|PM)$/.exec(w); let h = Number(m[1]) % 12; if (m[3] === 'PM') h += 12; return h * 60 + Number(m[2]); })(lw.work.ends_at) <= 12 * 60), lw && lw.work);
-  ok('  and he is soft: never in the confirmed crew (20)', d.confirmed === 0 && !Object.keys(d.crew_work || {}).includes(lowell), d.crew_work);
+  ok('  and a MAYBE is never in the confirmed crew (20)', d.confirmed === 0 && !Object.keys(d.crew_work || {}).includes(lowell), d.crew_work);
   const fp1 = await staffingFingerprint(db, DATE);
-  await recordOutreach(db, { date: DATE, driver_id: lowell, action: 'answer', kind: 'SOFT_ASK', answer: 'YES', said: '8-11', today: '2031-05-12' });
+  await recordOutreach(db, { date: DATE, driver_id: lowell, action: 'answer', kind: 'SOFT_ASK', answer: 'MAYBE', said: 'maybe 8-11', today: '2031-05-12' });
   ok('11. a changed hard end changes the staffing fingerprint → recompute', (await staffingFingerprint(db, DATE)) !== fp1);
 
   console.log('\n== 9. a declined offer → staffing recomputes without him ==');
@@ -291,8 +291,8 @@ console.log('\n== what HSF never does ==');
 {
   const src = readFileSync(new URL('../../functions/_lib/outreach.mjs', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   ok('H. outreach never sends a message', !/sendSms|twilio|fetch\(|communication_events/i.test(src));
-  ok('I. a soft ask never says there is work', !/we have work/i.test(softAskText({ name: 'A B', date: DAY, today: TODAY })) &&
-     /can.t promise work/.test(softAskText({ name: 'A B', date: DAY, today: TODAY })));
+  ok('I. the ask never says there is work, and gives three ways to answer', !/we have work/i.test(softAskText({ name: 'A B', date: DAY, today: TODAY })) &&
+     /Reply YES \(all day\), YES with your hours, or NO\./.test(softAskText({ name: 'A B', date: DAY, today: TODAY })));
   ok('   and neither kind of text has an em dash', !/—/.test(softAskText({ name: 'A', date: DAY, today: TODAY }) +
      workOfferText({ name: 'A', date: DAY, today: TODAY, start: 480, end: 600 })));
   eq('the reader never invents hours for "all day"', ((r) => [r.start, r.end, r.whole_day])(readAvailability('all day')), [null, null, true]);

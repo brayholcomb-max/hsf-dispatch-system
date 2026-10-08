@@ -33,6 +33,7 @@
  * be worth and to whom.
  */
 import { dayWorld } from './day-inputs.mjs';
+import { dayFeasibility } from './day-feasibility.mjs';
 import { effectiveWindow, windowFlagWords } from './effective-window.mjs';
 import { summarize } from './contingency.mjs';
 /* ONE LINE OF `staffing-readiness.mjs` (P3, 2026-09-20). The staged branch kept this in a
@@ -768,8 +769,10 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
     const alt = options.find((o) => o.added.length && o.added.map((id) => (byId.get(id) || {}).display_name).filter(Boolean).join(' + ') === resilience.recommended.key);
     if (alt) { resilience.recommended.added = alt.added; resilience.recommended.work = workOf(alt.summary, alt.added); }
   }
+  /* THE CHEAP FLOOR UNDER ALL OF THE ABOVE (availability-truth-1): from the same inputs, no solve. */
+  const feasibility = await dayFeasibility(db, date, { inputs }).catch(() => null);
   return {
-    date, state: decision.state, confirmed: decision.confirmed,
+    date, state: decision.state, confirmed: decision.confirmed, feasibility,
     bench,
     best_added: bestAdded, fewest_added: fewestAdded,
     best_work: decision.best_option ? workOf(decision.best_option.summary, bestAdded) : {},

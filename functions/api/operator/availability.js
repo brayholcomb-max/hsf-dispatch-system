@@ -18,6 +18,7 @@ import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { availabilityMessage, alternateWindowMessage } from '../../_lib/recommend.mjs';
+import { canonicalOf, stateOfRow, windowOfRow, auditFor, savedAsWords, SOURCES, STORED } from '../../_lib/availability-state.mjs';
 
 import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
@@ -53,7 +54,8 @@ export const onRequestGet = handler(async (context) => {
                the same reason: it is the difference between "could work" and "not sure", and it
                was equally invisible. (No backticks in this comment: it is inside a template
                literal, and one would end the SQL string.) */
-            a.end_is_hard, a.soft_level,
+            a.end_is_hard, a.soft_level, a.end_basis, a.commit_offer_id,
+            a.asked_at AS audit_asked_at, a.response_text, a.response_source, a.override, a.override_reason,
             a.alt_start, a.alt_end, a.alt_status
        FROM drivers d
        LEFT JOIN driver_availability a ON a.driver_id = d.id AND a.delivery_date = ?
@@ -128,6 +130,8 @@ export const onRequestGet = handler(async (context) => {
     },
     drivers: results.map((r) => ({
       ...r,
+      /* THE CONTRACT for this driver and this day (availability-state.mjs). */
+      availability: canonicalOf(r.availability_id ? { ...r, asked_at: r.audit_asked_at } : null),
       response: r.response || 'NOT_ASKED',
       alternate_message: (r.alt_start && r.alt_end)
         ? alternateWindowMessage({ startTime: pretty(r.alt_start), estimatedEnd: pretty(r.alt_end) })
@@ -273,7 +277,7 @@ export const onRequestPost = handler(async (context) => {
       `SELECT driver_id, response FROM driver_availability WHERE delivery_date = ?`
     ).bind(date).all();
     const answered = new Set(existingRows
-      .filter((r) => r.response === 'YES' || r.response === 'NO')
+      .filter((r) => r.response === 'YES' || r.response === 'NO' || r.response === 'MAYBE')
       .map((r) => r.driver_id));
 
     let changed = 0, leftAlone = 0;
@@ -286,6 +290,9 @@ export const onRequestPost = handler(async (context) => {
         end_basis: null,
         response: 'PENDING', source: body.source || 'GROUP_CHAT'
       });
+      /* The owner recorded that the round went out: that is when these drivers were asked. */
+      await db.prepare(`UPDATE driver_availability SET asked_at = ? WHERE delivery_date = ? AND driver_id = ?`)
+        .bind(ts, date, d.id).run();
       changed++;
     }
 
@@ -344,7 +351,11 @@ export const onRequestPost = handler(async (context) => {
     });
   }
 
-  const response = String(body.response || '').toUpperCase();
+  /* THE CONTRACT'S NAMES ARE ACCEPTED TOO (availability-state.mjs): CAN_DRIVE is YES, CANNOT_DRIVE is NO.
+     NOT_ASKED puts the driver back to nothing on file for this day. */
+  const ALIAS = { CAN_DRIVE: 'YES', CANNOT_DRIVE: 'NO' };
+  const asGiven = String(body.response || body.state || '').toUpperCase();
+  const response = ALIAS[asGiven] || asGiven;
   /* SOFT AVAILABILITY IS ITS OWN ANSWER (P3, 2026-09-20).
    *
    * "I could maybe drive, around 7, for one delivery" is not YES and it is not NO, and until now
@@ -358,8 +369,19 @@ export const onRequestPost = handler(async (context) => {
    * exactly, so a MAYBE driver can never be planned into a route or counted as confirmed. That is
    * the invariant — availability is not assignment — and it holds here for free rather than by
    * a rule somebody has to remember. */
-  if (['YES', 'NO', 'PENDING', 'MAYBE'].indexOf(response) === -1) {
-    return badRequest('response must be YES, NO, MAYBE or PENDING');
+  if (['YES', 'NO', 'PENDING', 'MAYBE', 'NOT_ASKED'].indexOf(response) === -1) {
+    return badRequest('response must be YES, NO, MAYBE, PENDING or NOT_ASKED');
+  }
+
+  /* ONE TAP IS THE WHOLE DAY (availability-truth-1). whole_day clears whatever hours an older answer left;
+     a NO carries no hours at all, so a driver who goes NO and then CAN DRIVE does not get last week's
+     hours back. A YES or MAYBE that mentions no hours leaves the hours on file alone. */
+  if (body.whole_day === true && response === 'YES') {
+    body.requested_start = null; body.estimated_end = null; body.must_be_done_by = '';
+  }
+  if (response === 'NO' || response === 'NOT_ASKED') {
+    body.requested_start = null; body.estimated_end = null;
+    if (!body.must_be_done_by) body.must_be_done_by = '';
   }
 
   /* ---- "YES, BUT I HAVE TO BE DONE BY FOUR" (5.0H.75) ---------------------
@@ -405,9 +427,11 @@ export const onRequestPost = handler(async (context) => {
   const wholeDay = !!body.whole_day ||
     (body.requested_start === undefined && body.must_be_done_by === '' && !!body.estimated_end);
   const endBasis = (mustBeDoneBy || (body.estimated_end && !wholeDay)) ? 'STATED' : null;
+  const prevRow = await db.prepare(`SELECT * FROM driver_availability WHERE delivery_date = ? AND driver_id = ?`)
+    .bind(date, driverId).first();
   await upsert(driverId, {
     response,
-    responded_at: response === 'PENDING' ? null : ts,
+    responded_at: (response === 'PENDING' || response === 'NOT_ASKED') ? null : ts,
     end_basis: endBasis,
     requested_start: body.requested_start,
     /* A hard finish IS the end time for planning purposes. There is one field
@@ -418,6 +442,32 @@ export const onRequestPost = handler(async (context) => {
     source: body.source || 'GROUP_CHAT',
     note: body.note
   });
+  /* WHO SAID IT, IN THE SAME BREATH AS THE ANSWER (availability-truth-1). The owner's tap is OWNER, the words
+     of a message he relays are IMPORTED_MESSAGE, and changing what the DRIVER told HSF himself is recorded as
+     an override, with the driver's answer kept and the owner's reason if he gave one. An identical re-tap
+     changes nothing. */
+  let saved = null;
+  if (response === 'YES' || response === 'NO' || response === 'MAYBE') {
+    const nowRow = await db.prepare(`SELECT * FROM driver_availability WHERE delivery_date = ? AND driver_id = ?`)
+      .bind(date, driverId).first();
+    const st = stateOfRow(nowRow);
+    const same = prevRow && stateOfRow(prevRow) === st && (prevRow.requested_start || null) === (nowRow.requested_start || null) &&
+      (prevRow.estimated_end || null) === (nowRow.estimated_end || null);
+    const src = SOURCES.includes(String(body.response_source || '')) ? body.response_source : (body.note ? 'IMPORTED_MESSAGE' : 'OWNER');
+    if (!same) {
+      const aud = await auditFor(db, { prev: prevRow, date, driverId, state: st, text: body.note || null, source: src,
+        reason: body.reason || null });
+      await db.prepare(`UPDATE driver_availability SET asked_at = ?, response_text = ?, response_source = ?, override = ?,
+                          override_reason = ?, override_prior = ? WHERE id = ?`)
+        .bind(aud.asked_at, aud.response_text, aud.response_source, aud.override, aud.override_reason, aud.override_prior, nowRow.id).run();
+      if (aud.override) {
+        await audit(db, { actorType: 'OPERATOR', actorId: (actor && actor.identity) || 'operator', action: 'AVAILABILITY_OVERRIDE',
+          entityType: 'driver', entityId: driverId, after: { date, from: stateOfRow(prevRow), to: st, reason: aud.override_reason } });
+      }
+    }
+    const w = windowOfRow(nowRow);
+    saved = { state: st, window: w, saved_as: savedAsWords({ state: st, window: w }) };
+  }
   /* No revision bump here since 0016: the availability write above fires a
      database trigger that advances the global planning authority inside its own
      transaction — which is what turns "they withdrew" into REPLAN REQUIRED for
@@ -437,9 +487,9 @@ export const onRequestPost = handler(async (context) => {
      depends on changed. See staffing-refresh.mjs. */
   /* Staffing only: this request may start a route repair, and an event sync beside that solve
      takes the local runtime down (OCP1 gate). The feed catches up on the next TODAY load. */
-  refreshStaffingInBackground(context, db);
+  refreshStaffingInBackground(context, db, { coalesce: 3, include: [date], only: date });
 
-  return ok({ driver_id: driverId, delivery_date: date, response,
+  return ok({ driver_id: driverId, delivery_date: date, response, ...(saved || {}),
     must_be_done_by: mustBeDoneBy === undefined ? undefined : mustBeDoneBy,
     says: mustBeDoneBy
       ? 'Recorded. The planner will not build a day that finishes after ' +
