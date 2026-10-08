@@ -42,9 +42,12 @@ function ins(table, values) {
    passes add tables, so the claim is kept as what it meant: nothing after 0072 touches the fee. */
 {
   const after = migs.filter((m) => m > '0072_execution_truth.sql');
-  const touches = after.filter((m) => /distance_fee|distance_state|order_distance_quotes/.test(
+  /* 0093 (delivery-fee-economics-1) is the one deliberate exception: it records the quotes that are
+     sent and what customers answered, and adds the policy snapshot to the quote store. It adds no
+     column to orders and never touches amount_due_cents or the fee columns' meaning. */
+  const touches = after.filter((m) => m !== '0093_delivery_fee_quotes.sql' && /distance_fee|distance_state|order_distance_quotes/.test(
     readFileSync(new URL(m, dir), 'utf8')));
-  eq('NO NEW MIGRATION for the fee: nothing after 0072 touches it', touches, []);
+  eq('NO NEW MIGRATION for the fee: nothing after 0072 touches it (except 0093, the quote record)', touches, []);
 }
 
 const DAY = '2031-03-08';

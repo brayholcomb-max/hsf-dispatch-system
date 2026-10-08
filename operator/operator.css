@@ -269,6 +269,25 @@ body { padding-bottom: 84px; }          /* room for the fixed nav */
 
 .segmented__opt--on { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.10); }
 .rowcard-actions .btn { margin: 0; flex: 1 1 auto; }
+/* LONG-DISTANCE FEE TEXTS (delivery-fee-economics-1): two chips at the top of ORDERS, always there so
+   Lyle knows where to look. Quiet at zero, attention when something is waiting. rem sizes only. */
+.feechips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.feechip {
+  appearance: none; cursor: pointer; flex: 1 1 9rem; min-width: 0; min-height: 44px; padding: 6px 10px;
+  font: inherit; font-weight: 800; font-size: 0.75rem; letter-spacing: 0.02em; line-height: 1.15;
+  text-align: center; overflow-wrap: anywhere; border-radius: 10px;
+  color: var(--muted); background: transparent; border: 1px solid var(--line);
+}
+.feechip--hot { color: #fff; background: var(--brand); border-color: var(--brand); }
+.feechip--wait { color: var(--ink); background: var(--card); border-color: var(--warn); }
+.feechip--open { box-shadow: inset 0 0 0 2px var(--ink); }
+.feerow { display: block; width: 100%; text-align: left; margin: 6px 0 0; padding: 10px 12px; font: inherit;
+  background: var(--card); border: 1px solid var(--line); border-radius: 10px; cursor: pointer; min-height: 44px; }
+.feerow strong { display: block; font-size: 1rem; }
+.feerow span { display: block; font-size: 0.875rem; color: var(--muted); overflow-wrap: anywhere; }
+.feetools { display: flex; flex-wrap: wrap; gap: 6px; }
+.feetools .btn { flex: 1 1 8rem; margin: 0; }
+
 
 /* The money headline. One number should dominate. */
 .figures { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 10px 0 4px; }

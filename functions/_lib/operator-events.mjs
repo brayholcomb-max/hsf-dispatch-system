@@ -43,6 +43,7 @@ import { sendPush, VAPID_PUBLIC_KEY, NOTIFICATION_TEXT } from './web-push.mjs';
 import { readRules, decide, recipientsFor, deepLinkFor } from './notify-rules.mjs';
 import { routesNotStarted } from './route-not-started.mjs';
 import { reorderEvent } from './reorder-notify.mjs';
+import { readPolicy } from './delivery-fee-policy.mjs';
 
 export const SEVERITY = { INFO: 'INFO', ATTENTION: 'ATTENTION', ACTION_REQUIRED: 'ACTION_REQUIRED', URGENT: 'URGENT' };
 const SEV_RANK = { INFO: 0, ATTENTION: 1, ACTION_REQUIRED: 2, URGENT: 3 };
@@ -68,6 +69,9 @@ export const PUSH = {
   DRIVER_NEEDS_TRUCK: 'A driver has no truck on file and cannot take a route.',
   CUSTOMER_COMPLAINT: 'A customer reported a problem. Open TODAY.',
   LONG_DISTANCE_UNPRICED: 'A delivery on the {day} route still has no long-distance fee decided.',
+  /* delivery-fee-economics-1: constant sentences, no name and no amount. */
+  LONG_DISTANCE_QUOTE_NEEDED: 'A long-distance customer needs a fee text.',
+  LONG_DISTANCE_NO_ANSWER: 'A long-distance customer has not answered the fee text in a day.',
   PAYMENT_MISMATCH: 'A payment does not match what was due. Open MONEY.',
   /* ops-lane-1 (owner 2026-10-05): to Lyle AND Bray, once an evening at most. A count, never a
      customer. */
@@ -156,7 +160,8 @@ function obligationEvent(o, today, ctx = {}) {
       const sentDay = ctx.ldSent ? ctx.ldSent.get(o.id) : null;
       return { ...base, event_type: 'LONG_DISTANCE_FEE_DECISION', severity: 'ACTION_REQUIRED', action_required: 1,
         open_screen: 'today', delivery_date: sentDay || null, level: sentDay ? 'SENT' : u,
-        push_category: sentDay ? 'LONG_DISTANCE_UNPRICED' : null };
+        push_category: sentDay ? 'LONG_DISTANCE_UNPRICED'
+          : (ctx.ldNeedsText && ctx.ldNeedsText.has(o.id) ? 'LONG_DISTANCE_QUOTE_NEEDED' : null) };
     }
     /* A DRIVER'S TRUCK NOTICE (driver-simplify-1): the route cannot start on the phone until Lyle
        sets the truck up, so it is his, now. */
@@ -209,11 +214,15 @@ function obligationEvent(o, today, ctx = {}) {
 
 /* ------------------------------------------------------------------ the rest of the truth */
 
+async function noAnswerHours(db) {
+  try { return (await readPolicy(db)).no_answer_hours; } catch { return 24; }
+}
+
 async function deriveDesired(db, { today, now }) {
   const since = new Date(Date.parse(now) - 7 * 86400000).toISOString();
   const tomorrow = addDays(today, 1);
   const q = (sql, ...b) => db.prepare(sql).bind(...b).all().then((r) => r.results || []).catch(() => []);
-  const [obls, avail, repairs, dropped, recovery, cash, staffingFails, outreach, problems, ldSentRows, notStarted] = await Promise.all([
+  const [obls, avail, repairs, dropped, recovery, cash, staffingFails, outreach, problems, ldSentRows, notStarted, ldTextRows, ldNoAnswer] = await Promise.all([
     q(`SELECT id, type, entity_type, entity_id, urgency, summary, created_at FROM operator_obligations
         WHERE completed_at IS NULL`),
     q(`SELECT a.driver_id, a.delivery_date, a.response, a.source, a.updated_at, a.created_at, d.display_name
@@ -255,8 +264,27 @@ async function deriveDesired(db, { today, now }) {
           AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'
         GROUP BY b.id`, today),
     /* A driver who has not left the barn by the planned time (route-not-started.mjs). */
-    routesNotStarted(db, { date: today, nowMs: Date.parse(now) }).catch(() => [])
+    routesNotStarted(db, { date: today, nowMs: Date.parse(now) }).catch(() => []),
+    /* delivery-fee-economics-1: an order measured past the free limit whose fee text has not been
+       sent yet. The policy sets the fee; Lyle is told to text it. */
+    q(`SELECT b.id AS obligation_id FROM operator_obligations b JOIN orders o ON o.id = b.entity_id
+        WHERE b.type = 'LONG_DISTANCE_PRICE_REQUIRED' AND b.entity_type = 'order' AND b.completed_at IS NULL
+          AND o.distance_state IN ('AWAITING_DISTANCE_FEE_APPROVAL', 'MANUAL_QUOTE_REQUIRED')
+          AND NOT EXISTS (SELECT 1 FROM delivery_fee_quotes f WHERE f.order_id = o.id
+                           AND f.distance_quote_id = (SELECT id FROM order_distance_quotes d
+                                WHERE d.order_id = o.id ORDER BY d.quote_version DESC LIMIT 1))`),
+    /* A fee text with no outcome after the configured wait (24 h by default), for an order still open. */
+    q(`SELECT f.id AS quote_id, f.order_id, f.quoted_at, b.id AS obligation_id
+         FROM delivery_fee_quotes f JOIN orders o ON o.id = f.order_id
+         LEFT JOIN operator_obligations b ON b.type = 'LONG_DISTANCE_PRICE_REQUIRED' AND b.entity_type = 'order'
+              AND b.entity_id = o.id AND b.completed_at IS NULL
+        WHERE f.outcome IS NULL AND f.quoted_at <= ?
+          AND o.distance_state IN ('AWAITING_DISTANCE_FEE_APPROVAL', 'MANUAL_QUOTE_REQUIRED')
+          AND o.order_status NOT IN ('CANCELED', 'VOID', 'COMPLETED') AND o.archived_at IS NULL
+          AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'`,
+      new Date(Date.parse(now) - (await noAnswerHours(db)) * 3600000).toISOString())
   ]);
+  const ldNeedsText = new Set(ldTextRows.map((r) => r.obligation_id));
   const ldSent = new Map(ldSentRows.map((r) => [r.obligation_id, r.route_date]));
 
   const active = new Map();
@@ -265,7 +293,7 @@ async function deriveDesired(db, { today, now }) {
     active.set(ev.state_key, { ...ev, dedupe_key: ev.state_key + '#' + lvl });
   };
   for (const o of obls) {
-    const ev = obligationEvent(o, today, { ldSent });
+    const ev = obligationEvent(o, today, { ldSent, ldNeedsText });
     if (!ev) continue;
     /* A staffing card is one state per day, whatever its level; everything else is its own
        obligation. The obligation id is the identity: a new one after a close is a new state. */
@@ -290,6 +318,13 @@ async function deriveDesired(db, { today, now }) {
       summary: (String(r.driver_name || 'A driver').split(' ')[0]) + ' has not left the barn — was due at ' +
         r.planned_leave_words, state_key: 'LATE:' + r.route_id,
       push_category: r.level === 'NO_SHOW' ? 'ROUTE_NO_SHOW' : 'ROUTE_NOT_STARTED' });
+  }
+  for (const r of ldNoAnswer) {
+    put({ source: 'FEE_QUOTE', event_type: 'LONG_DISTANCE_NO_ANSWER', severity: 'ATTENTION', action_required: 1,
+      subject_type: 'order', subject_id: r.order_id, obligation_id: r.obligation_id || null,
+      owner: ownerFor('OBLIGATION_LONG_DISTANCE_PRICE_REQUIRED'), open_screen: 'today',
+      summary: 'A long-distance customer has not answered the fee text', occurred_at: r.quoted_at,
+      level: 'WAITING', state_key: 'LDNA:' + r.quote_id, push_category: 'LONG_DISTANCE_NO_ANSWER' });
   }
   /* REORDER OPPORTUNITIES DUE (ops-lane-1): one evening reminder to Lyle and Bray. */
   {
@@ -832,6 +867,7 @@ export const EVENT_WORDS = {
   CUSTOMER_COMPLAINT: 'Customer complaint',
   PAYMENT_MISMATCH: 'Payment does not match',
   REORDER_DUE: 'Reorder texts due',
+  LONG_DISTANCE_NO_ANSWER: 'No answer to the fee text',
   DRIVER_OUTREACH_NEEDED: 'Drivers to contact',
   COMMITTED_SHIFT_AT_RISK: 'Confirmed shift changed',
   COMMITTED_DRIVER_CHANGED: 'Confirmed driver changed plans',

@@ -20,9 +20,9 @@
 
 import {
   distanceQuote, customerMessage, isSettled, blocksPromise, roadFailureState,
-  FREE_MINUTES, MANUAL_QUOTE_MINUTES, DRIVER_HOURLY_CENTS, MILEAGE_CENTS_PER_MILE,
-  OVERHEAD_MULTIPLIER, MINIMUM_SURCHARGE_CENTS, RECOMMENDED_SUBTOTAL_CENTS, BARN_ADDRESS
+  FREE_MINUTES, MANUAL_QUOTE_MINUTES, BARN_ADDRESS
 } from '../../functions/_lib/long-distance.mjs';
+import { DEFAULT_POLICY } from '../../functions/_lib/delivery-fee-policy.mjs';
 import { emptyDays } from '../fixture-day.mjs';
 
 let failures = 0, passes = 0;
@@ -43,19 +43,18 @@ async function req(path, { method = 'GET', body = null, headers = {} } = {}) {
 }
 
 /* ==========================================================================
-   1. THE ARITHMETIC
+   1. THE POLICY (delivery-fee-economics-1, owner 2026-10-08). The wages-plus-mileage-times-1.35
+   arithmetic this suite used to pin is retired: a cost is not a price. The full table is in
+   delivery-fee-policy.test.mjs; this suite keeps the quote's states and the server flow.
    ========================================================================== */
 
 console.log('\n== the barn is where the barn is ==');
 eq('measured from Timber Ridge Road', BARN_ADDRESS,
    '4081 Timber Ridge Road, Ball Ground, GA');
-eq('the normal area is 45 minutes', FREE_MINUTES, 45);
-eq('past 90 minutes nothing is automatic', MANUAL_QUOTE_MINUTES, 90);
-eq('a driver costs $16 an hour', DRIVER_HOURLY_CENTS, 1600);
-eq('a mile costs 76 cents', MILEAGE_CENTS_PER_MILE, 76);
-eq('the multiplier is 1.35', OVERHEAD_MULTIPLIER, 1.35);
-eq('the minimum is $25', MINIMUM_SURCHARGE_CENTS, 2500);
-eq('and $109 of wood is the recommendation', RECOMMENDED_SUBTOTAL_CENTS, 10900);
+eq('delivery is included through 45 minutes', FREE_MINUTES, 45);
+eq('past 90 minutes the figure is still shown, with a custom quote allowed', MANUAL_QUOTE_MINUTES, 90);
+eq('  both come from the one policy object', [FREE_MINUTES, MANUAL_QUOTE_MINUTES].join(),
+   [DEFAULT_POLICY.free_minutes, DEFAULT_POLICY.custom_quote_minutes].join());
 
 console.log('\n== inside the normal area, there is nothing to decide ==');
 {
@@ -66,74 +65,52 @@ console.log('\n== inside the normal area, there is nothing to decide ==');
   }
 }
 
-console.log('\n== one minute past it, the minimum applies ==');
+console.log('\n== one minute past it, the $20 minimum applies ==');
 {
   const q = distanceQuote({ minutes: 46, miles: 32, subtotalCents: 29500 });
   eq('46 minutes needs a decision', q.state, 'AWAITING_DISTANCE_FEE_APPROVAL');
-  /* The arithmetic gives about $2.15 — the minimum is what stops a surcharge
-     being smaller than the conversation it costs to have. */
-  eq('  and the fee is the $25 minimum', q.surcharge_cents, 2500);
-  eq('  the total is the wood plus the fee', q.total_cents, 29500 + 2500);
-  ok('  and the working shows the minimum doing the work',
-     q.working.some((w) => /minimum \$25\.00/.test(w)), q.working);
+  eq('  and the fee is the $20 minimum', q.surcharge_cents, 2000);
+  eq('  the total is the wood plus the fee', q.total_cents, 29500 + 2000);
 }
 
-console.log('\n== the worked example, to the cent ==');
+console.log('\n== the worked example ==');
 {
-  /* 60 minutes, 45 miles:
-       excess minutes 15;  excess miles 45 × 15/60 = 11.25
-       wages   2 × 0.25 h × $16.00 = $8.00
-       mileage 2 × 11.25 mi × $0.76 = $17.10
-       cost    $25.10;  × 1.35 = $33.885
-       up to the next $5 → $35.00 */
+  /* 60 minutes: $2 x 15 = $30, nearest $5 = $30. */
   const q = distanceQuote({ minutes: 60, miles: 45, subtotalCents: 29500 });
   eq('the excess is 15 minutes', q.excess_minutes, 15);
-  eq('  and 11.3 miles', q.excess_miles, 11.3);
-  eq('wages are $8.00 there and back', q.labour_cents, 800);
-  eq('mileage is $17.10 there and back', q.mileage_cents, 1710);
-  eq('the cost is $25.10', q.cost_cents, 2510);
-  eq('and the fee is $35.00', q.surcharge_cents, 3500);
-  eq('  making the total $330.00', q.total_display, '$330.00');
-  eq('every step is shown', q.working.length, 6);
+  eq('and the fee is $30.00', q.surcharge_cents, 3000);
+  eq('  making the total $325.00', q.total_display, '$325.00');
+  eq('every step is shown', q.working.length, 3);
+  ok('  and the estimate of what the drive costs is kept apart from the fee',
+     q.estimated_cost_cents === 800 && q.mileage_cents === 0, q);
 }
 
 console.log('\n== the fee always lands on a five-dollar mark ==');
 {
   for (const m of [46, 50, 55, 60, 65, 70, 75, 80, 85, 90]) {
     const q = distanceQuote({ minutes: m, miles: m * 0.78, subtotalCents: 29500 });
-    ok('  ' + m + ' min → ' + q.surcharge_display + ' is a multiple of $5',
+    ok('  ' + m + ' min -> ' + q.surcharge_display + ' is a multiple of $5',
        q.surcharge_cents % 500 === 0, q.surcharge_cents);
-    ok('    and never below the minimum', q.surcharge_cents >= 2500, q.surcharge_cents);
+    ok('    and never below the minimum', q.surcharge_cents >= 2000, q.surcharge_cents);
   }
 }
 
-console.log('\n== past ninety minutes, no number is offered ==');
+console.log('\n== past ninety minutes the figure is shown with a custom quote allowed ==');
 {
   const q = distanceQuote({ minutes: 91, miles: 75, subtotalCents: 29500 });
-  eq('91 minutes is a manual quote', q.state, 'MANUAL_QUOTE_REQUIRED');
-  eq('  with no fee', q.surcharge_cents, null);
-  eq('  and no total', q.total_cents, null);
-  ok('  and it says what to do instead',
-     /quote it yourself or tell them/i.test(q.why), q.why);
-  eq('  there is no message to send', customerMessage(
-     { surchargeCents: q.surcharge_cents, totalCents: q.total_cents }), null);
-  eq('90 exactly is still automatic',
-     distanceQuote({ minutes: 90, miles: 70, subtotalCents: 29500 }).state,
-     'AWAITING_DISTANCE_FEE_APPROVAL');
+  eq('91 minutes still gets the ordinary state (never auto-rejected)', q.state, 'AWAITING_DISTANCE_FEE_APPROVAL');
+  eq('  with the policy figure', q.surcharge_cents, 9000);
+  eq('  and says a custom quote is allowed', q.custom_quote_allowed, true);
+  ok('  naming it in words', /custom quote is allowed/i.test(q.why), q.why);
+  eq('90 exactly is not flagged', distanceQuote({ minutes: 90, miles: 70, subtotalCents: 29500 }).custom_quote_allowed, false);
 }
 
-console.log('\n== a standalone Freshman that far is flagged separately ==');
+console.log('\n== there is no minimum order advice: delivery is included in every product ==');
 {
   const small = distanceQuote({ minutes: 70, miles: 55, subtotalCents: 9500 });
-  eq('$95 of wood 70 minutes away is below the recommendation',
-     small.subtotal_below_recommended, true);
-  ok('  and says why, without refusing it',
-     /should not send a truck that far for less than \$109\.00/.test(small.subtotal_note),
-     small.subtotal_note);
-  ok('  it still gets a fee — this is advice, not a block', small.surcharge_cents > 0, small);
-  const big = distanceQuote({ minutes: 70, miles: 55, subtotalCents: 29500 });
-  eq('$295 of wood is above it', big.subtotal_below_recommended, false);
-  eq('  and says nothing about it', big.subtotal_note, null);
+  eq('a $95 Freshman 70 minutes away gets no minimum-order warning', small.subtotal_below_recommended, false);
+  eq('  and no note', small.subtotal_note, null);
+  eq('  just the policy fee', small.surcharge_cents, 5000);
 }
 
 console.log('\n== a road that cannot be measured is never treated as local ==');
@@ -214,7 +191,7 @@ let farId = null;
     headers: road(60, 45), body: { order_id: farId } });
   eq('the drive is measured', q.status, 200);
   eq('  and it needs a decision', q.data.state, 'AWAITING_DISTANCE_FEE_APPROVAL');
-  eq('  the fee is $35.00', q.data.surcharge_display, '$35.00');
+  eq('  the fee is $30.00', q.data.surcharge_display, '$30.00');
   /* S11: creation itself now measures every new order (see distance-on-arrival.test.mjs), so this
      order was already quoted once — UNCHECKED, since `makeOrder` states no road at creation — and
      this explicit MEASURE with the real road is the SECOND version, not the first. */
@@ -232,11 +209,12 @@ let farId = null;
   ok('it is on the list of things waiting', !!row, null);
   eq('  with the road minutes', row.road_minutes, 60);
   eq('  the package subtotal', row.subtotal_display, '$295.00');
-  eq('  the suggested fee', row.proposed_fee_display, '$35.00');
-  eq('  the proposed total', row.proposed_total_display, '$330.00');
-  ok('  the working, so a person can check it', (row.working || []).length === 6, row.working);
+  eq('  the suggested fee', row.proposed_fee_display, '$30.00');
+  eq('  the proposed total', row.proposed_total_display, '$325.00');
+  ok('  the working, so a person can check it', (row.working || []).length === 3, row.working);
   ok('  and one message to copy',
-     /long-distance fee, making your total \$330\.00/.test(String(row.customer_message)),
+     /long-distance fee, making your total \$325\.00/.test(String(row.customer_message)) &&
+     /\$30\.00 long-distance delivery fee, so your total would be \$325\.00/.test(String(row.fee_text)),
      row.customer_message);
   ok('  the list gives the doorstep to nobody', !/\d+ Far Ridge/.test(JSON.stringify(row)),
      row.area);
@@ -259,9 +237,9 @@ console.log('\n== the obligation is raised once, however many times it recompute
   const obl = (t.data.obligations || []).filter(
     (o) => o.type === 'LONG_DISTANCE_PRICE_REQUIRED' && o.entity_id === farId);
   eq('  and exactly one open obligation', obl.length, 1);
-  ok('  naming the customer and the fee',
-     /LONG-DISTANCE PRICE REQUIRED/.test(obl[0].summary) &&
-     /\$35\.00/.test(String(obl[0].detail)), obl[0]);
+  ok('  an alert to text the customer the policy fee and total, with the minutes under it',
+     /^Text .* the long-distance fee: \$30 \(total \$325\)$/.test(obl[0].summary) &&
+     /60 min one way/.test(String(obl[0].detail)), obl[0]);
 }
 
 console.log('\n== nothing is promised while it is waiting ==');
@@ -312,11 +290,11 @@ console.log('\n== recording the answer settles it, and the fee stays apart from 
   const yes = await req('/api/operator/distance', { method: 'POST',
     body: { order_id: farId, answer: 'ACCEPTED' } });
   eq('the customer said yes', yes.status, 200);
-  eq('  and is charged the proposed fee', yes.data.fee_display, '$35.00');
+  eq('  and is charged the proposed fee', yes.data.fee_display, '$30.00');
 
   const o = await readOrder(farId);
   eq('the order is settled', o.distance_state, 'FEE_ACCEPTED');
-  eq('  and carries the fee', o.distance_fee_cents, 3500);
+  eq('  and carries the fee', o.distance_fee_cents, 3000);
   eq('  THE WOOD IS STILL WORTH WHAT THE WOOD IS WORTH', o.amount_due_cents, 29500);
 
   const twice = await req('/api/operator/distance', { method: 'POST',
@@ -366,18 +344,20 @@ console.log('\n== a different figure needs a reason too ==');
   eq('  and the order is settled', o.distance_state, 'FEE_ACCEPTED');
 }
 
-console.log('\n== over ninety minutes, no automatic price is offered ==');
+console.log('\n== over ninety minutes the figure is offered and a custom quote is allowed ==');
 {
   const id = await makeOrder('ZZ LD Too Far', '700 Too Far Rd, Hiawassee, GA 30546');
   const q = await req('/api/operator/distance', { method: 'POST', headers: road(105, 88),
     body: { order_id: id } });
-  eq('it is a manual quote', q.data.state, 'MANUAL_QUOTE_REQUIRED');
-  eq('  with no fee', q.data.surcharge_cents, null);
+  eq('it is NOT auto-rejected: the ordinary awaiting state', q.data.state, 'AWAITING_DISTANCE_FEE_APPROVAL');
+  eq('  with the policy fee ($2 x 60 min = $120)', q.data.surcharge_cents, 12000);
+  eq('  and a custom quote allowed', q.data.custom_quote_allowed, true);
+  const list = await req('/api/operator/distance');
+  const row = ((list.data && list.data.orders) || []).find((x) => x.order_id === id);
+  eq('  the list says so too', row.custom_quote_allowed, true);
   const accept = await req('/api/operator/distance', { method: 'POST', body: {
     order_id: id, answer: 'ACCEPTED' } });
-  eq('and there is nothing to accept', accept.status, 400);
-  ok('  it says so', /no proposed fee to accept/i.test(String(accept.data.error.message)),
-     accept.data.error.message);
+  eq('the Operator may still record the policy figure', accept.status, 200);
 }
 
 console.log('\n== two ways of not knowing, and they are not the same ==');

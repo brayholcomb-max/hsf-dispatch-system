@@ -66,11 +66,11 @@ console.log('\n== the presentation, case by case ==');
 console.log('\n== display only: the fee itself is exactly what it was ==');
 {
   const q = distanceQuote({ minutes: 60, miles: 45, subtotalCents: 29500 });
-  eq('60 min / 45 mi is still $35.00', q.surcharge_display, '$35.00');
-  eq('  with the same total arithmetic', q.total_display, '$330.00');
+  eq('60 min / 45 mi is $30.00 under the delivery fee policy', q.surcharge_display, '$30.00');
+  eq('  with the same total arithmetic', q.total_display, '$325.00');
   eq('45 minutes is still local', distanceQuote({ minutes: 45, miles: 30 }).state, 'LOCAL');
   eq('46 minutes still asks', distanceQuote({ minutes: 46, miles: 30 }).state, 'AWAITING_DISTANCE_FEE_APPROVAL');
-  ok('the working names the fee as the long-distance fee', /A long-distance fee of \$35\.00 covers that/.test(q.why), q.why);
+  ok('the working names the recommended fee', /Recommended fee \$30\.00/.test(q.why), q.why);
   ok('  with no em dash', noDash(q.why));
 }
 
@@ -123,15 +123,15 @@ const cardFor = async (id) => (((await req('/api/operator/today')).data || {}).o
 console.log('\n== price known + fee known (a Junior, 60 minutes) ==');
 const known = await mk('Known', [{ package: 'JUNIOR', quantity: 1 }], 60, 45);
 {
-  ok('new order: the toast says the fee as the fee', /LONG-DISTANCE FEE: \$35\.00 \(suggested/.test(known.distance && known.distance.says), known.distance);
+  ok('new order: the toast says the fee as the fee', /LONG-DISTANCE FEE: \$30\.00 \(suggested/.test(known.distance && known.distance.says), known.distance);
   const r = await rowFor(known.order_id);
-  eq('the sheet: fee line', r && r.fee_line, 'LONG-DISTANCE FEE: $35.00 (suggested, not agreed yet)');
-  eq('the sheet: total line', r && r.total_line, 'Order total with the fee: $330.00');
+  eq('the sheet: fee line', r && r.fee_line, 'LONG-DISTANCE FEE: $30.00 (suggested, not agreed yet)');
+  eq('the sheet: total line', r && r.total_line, 'Order total with the fee: $325.00');
   eq('  price_known', r && r.price_known, true);
-  eq('  the select names the fee', r && r.proposed_fee_words, '$35.00');
-  ok('  the customer text keeps its known total', /making your total \$330\.00/.test(String(r && r.customer_message)), r && r.customer_message);
+  eq('  the select names the fee', r && r.proposed_fee_words, '$30.00');
+  ok('  the customer text keeps its known total', /making your total \$325\.00/.test(String(r && r.customer_message)), r && r.customer_message);
   const c = await cardFor(known.order_id);
-  ok('the TODAY card: fee labelled, known total', c && /LONG-DISTANCE FEE: \$35\.00 \(suggested, not agreed yet\)\. Order total with the fee: \$330\.00\./.test(c.detail), c);
+  ok('the TODAY card: the fee labelled as the fee, with the known total', c && /^Text .* the long-distance fee: \$30 \(total \$325\)$/.test(c.summary) && /60 min one way/.test(c.detail), c);
 }
 
 console.log('\n== price unknown + fee known (a custom order with no count, 90 minutes) ==');
@@ -146,24 +146,25 @@ const unknown = await mk('Unpriced', [{ package: 'CUSTOM', quantity: 1 }], 90, 7
   eq('  and no customer text with an invented total', r && r.customer_message, null);
   eq('  nor a "$0.00 of wood" note about a price nobody has set', r && r.subtotal_note, null);
   const c = await cardFor(unknown.order_id);
-  ok('the TODAY card labels the fee', c && /LONG-DISTANCE FEE: \$\d+\.\d{2} \(suggested, not agreed yet\)/.test(c.detail), c);
-  ok('  and never says "making the total"', c && !/making the total/i.test(c.detail) && /no order total/.test(c.detail), c && c.detail);
-  ok('  its only dollar figure is the fee', c && (c.detail.match(/\$\d/g) || []).length === 1, c && c.detail);
+  ok('the TODAY card labels the fee', c && /^Text .* the long-distance fee: \$\d+$/.test(c.summary), c);
+  ok('  and never says "making the total"', c && !/making the total|\(total/i.test(c.summary + c.detail) && /no order total/.test(c.detail), c && c.detail);
+  ok('  its only dollar figure is the fee', c && ((c.summary + c.detail).match(/\$\d/g) || []).length === 1, c && c.detail);
   const m = await req('/api/operator/distance', { headers: road(90, 70), body: { order_id: unknown.order_id } });
   eq('re-measuring answers with the same lines', [m.data && m.data.fee_line && /^LONG-DISTANCE FEE: /.test(m.data.fee_line),
     m.data && m.data.total_line, m.data && m.data.customer_message], [true, 'The order price is not set yet, so there is no order total', null]);
   ok('  and the fee is unchanged by any of this', m.data && m.data.surcharge_cents === r.proposed_fee_cents, [m.data && m.data.surcharge_cents, r && r.proposed_fee_cents]);
 }
 
-console.log('\n== fee undecided (95 minutes: too far for a formula) ==');
+console.log('\n== over 90 minutes: the figure is shown, a custom quote is allowed ==');
 const far = await mk('Toofar', [{ package: 'JUNIOR', quantity: 1 }], 95, 75);
 {
   const r = await rowFor(far.order_id);
-  eq('the sheet says the fee is not decided', [r && r.state, r && r.fee_line, r && r.total_line],
-     ['MANUAL_QUOTE_REQUIRED', 'LONG-DISTANCE FEE: not decided', null]);
+  eq('the sheet shows the policy fee ($2 x 50 min = $100) and is not auto-rejected',
+     [r && r.state, r && r.fee_line, r && r.custom_quote_allowed],
+     ['AWAITING_DISTANCE_FEE_APPROVAL', 'LONG-DISTANCE FEE: $100.00 (suggested, not agreed yet)', true]);
   const c = await cardFor(far.order_id);
-  ok('the TODAY card says so, with no amount', c && /LONG-DISTANCE FEE: not decided\./.test(c.detail) && !/\$\d/.test(c.detail), c && c.detail);
-  ok('  and no em dash in what Lyle reads', c && noDash(c.detail), c && c.detail);
+  ok('the TODAY card says the fee and that a custom quote is allowed', c && /\$100 \(total \$395\)$/.test(c.summary) && /custom quote allowed/.test(c.detail), c);
+  ok('  and no em dash in what Lyle reads', c && noDash(c.summary + c.detail), c && c.detail);
 }
 
 console.log('\n== fee waived ==');
