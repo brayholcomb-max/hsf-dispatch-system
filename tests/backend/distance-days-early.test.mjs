@@ -183,7 +183,8 @@ await call('/api/operator/availability', { body: { date: DAY, driver_id: made.da
 console.log('\n== OS1 review L4: the measure action\'s text is addressed like every other ==');
 {
   const named = await call('/api/operator/orders', { headers: { 'X-HSF-Test-Road-Minutes': '55', 'X-HSF-Test-Road-Miles': '38' },
-    body: { source_type: 'MANUAL', source_key: 'far-' + stamp + '-L4', customer_name: 'ZZ Measure Cedarby', phone: phone(),
+    /* owner rule 2026-10-06: Mr. is recorded, so the fee text says "Mr. Cedarby" (no "Mr." default). */
+    body: { source_type: 'MANUAL', source_key: 'far-' + stamp + '-L4', customer_name: 'ZZ Measure Cedarby', title: 'Mr.', phone: phone(),
       address: 'L4 Faraway Ridge ' + stamp + ', Dawsonville', service: 'STACKED', requested_date: DAY,
       source_timestamp: new Date().toISOString(), items: [{ package: 'SOPHOMORE', quantity: 1 }] } });
   const m = await call('/api/operator/distance', { headers: { 'X-HSF-Test-Road-Minutes': '55', 'X-HSF-Test-Road-Miles': '38' },

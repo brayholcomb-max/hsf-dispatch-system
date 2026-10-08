@@ -83,8 +83,8 @@ console.log('\n== the day after a real delivery ==');
   ok('it is owed', f.eligible === true, f);
   eq('  with nothing blocking', f.blockers, []);
   ok('  and the words are ready', typeof f.text === 'string' && f.text.length > 40, f.text);
-  /* MR. + LAST NAME (owner rule 2026-09-25), never the first name. */
-  ok('  addressed to them as Mr. + last name', f.text.startsWith('Hi Mr. Jones, ') && !f.text.includes('Jeffrey'), f.text);
+  /* owner rule 2026-10-06: no title recorded, so the first name; never a guessed "Mr.". */
+  ok('  addressed by the one helper (no title recorded: the first name)', f.text.startsWith('Hi Jeffrey, ') && !/\bMr\./.test(f.text), f.text);
   ok('  naming the driver the app actually saw deliver it', /Bowman/.test(f.text), f.text);
   /* CL1.1: the question is open and about the delivery. It used to ask whether everything was
      "alright with it and ended up where you wanted it", which is two questions and a shape that
@@ -261,7 +261,10 @@ console.log('\n== the words, with nothing to go on ==');
   ok('  and no "Mr."/"Ms." when no title is stored', !/\b(Mr|Ms|Mrs)\.|\bMiss\b/.test(String(firstOnly)), firstOnly);
   eq('  an empty name: no draft (CUSTOMER LAST NAME NEEDED)', followUpText({ order: { customer_name: '' }, senderName: 'Lyle' }), null);
   const t = followUpText({ order: { customer_name: 'Gregory Jones' }, senderName: 'Lyle' });
-  ok('  with a last name it greets them as Mr. + last name', /^Hi Mr\. Jones, /.test(t), t);
+  /* owner rule 2026-10-06: a surname greets as Mr./Ms. only when that title is recorded. */
+  ok('  with a last name and no title it is still the first name', /^Hi Jeffrey, /.test(t), t);
+  ok('  with a recorded Mr. it is Mr. + last name',
+     /^Hi Mr\. Jones, /.test(followUpText({ order: { customer_name: 'Gregory Jones', title: 'Mr.' }, senderName: 'Lyle' })));
   /* CL1.1 (owner rule): no em dash in a customer draft, sign-off included. */
   ok('  and it is signed by whoever is sending it', /\nThanks,\nLyle$/.test(t), t.slice(-30));
   ok('  with no em dash anywhere in it', !/—/.test(t), t);

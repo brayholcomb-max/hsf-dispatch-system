@@ -359,6 +359,42 @@ console.log('\n== 0090 applies cleanly on top of 0087, and touches no existing r
     '2026-10-03T19:00:00Z','2026-10-03T19:00:00Z')`) !== null);
 }
 
+/* ================== E. 0089 AFTER 0090 (CUSTOMER MESSAGING 3 ON OPS-INTEGRITY) ================== */
+/* ops-integrity-1 can reach production with 0090 while 0089 (customer-messaging) is still parked. wrangler applies
+   every migration whose NAME is not yet in d1_migrations, not only names after the newest applied one, so 0089 then
+   runs after 0090. It must apply to a 0087 + 0090 database with real shift facts in it, add its one table, change
+   no existing row, be harmless twice, and leave the same schema as the clean in-order build. */
+console.log('\n== 0089 applies after 0090 (out of name order), and the schema converges ==');
+{
+  const T = join(WORK, 'msg-after-shift.db');
+  for (const f of MIGRATIONS.filter((m) => m <= '0087_driver_location_activity.sql')) apply(T, f);
+  apply(T, '0090_shift_events.sql');
+  sql(T, `INSERT INTO shift_events (id, route_id, driver_id, route_date, business_date, event, occurred_at, source,
+    time_basis, evidence, client_key, recorded_at, created_at) VALUES ('sev_e1','rte_e1','drv_e1','2026-10-03','2026-10-03',
+    'BARN_RETURN','2026-10-03T18:49:27.780Z','PHONE','PHONE','LOAD_EVENT:RETURNED_TO_BARN:2','ke1','2026-10-03T18:49:27.960Z',
+    '2026-10-03T18:49:27.960Z')`);
+  sql(T, `INSERT INTO orders (id, canonical_key, customer_name, address, phone, package, service, requested_date, order_status, data_mode, created_at, updated_at)
+    VALUES ('ord_e1','ke1','Mig Customer E','1 Mig St','(555) 300-0091','JUNIOR','STACKED','2026-10-10','NEW','PRODUCTION','2026-10-01T10:00:00Z','2026-10-01T10:00:00Z')`);
+  const snap = () => sql(T, "SELECT (SELECT COUNT(*) FROM shift_events)||'/'||(SELECT COUNT(*) FROM orders)||'/'||(SELECT group_concat(id) FROM shift_events)");
+  const before = snap();
+  const tables = Number(sql(T, "SELECT COUNT(*) FROM sqlite_master WHERE type='table'"));
+  eq('the database has 0090 and not 0089 first', sql(T, "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('shift_events','customer_message_edits')"), '1');
+  let err = null; try { apply(T, '0089_customer_message_edits.sql'); } catch (e) { err = String(e.message).slice(0, 300); }
+  ok('0089 applies to a 0087 + 0090 database', err === null, err);
+  eq('  it adds exactly one table', Number(sql(T, "SELECT COUNT(*) FROM sqlite_master WHERE type='table'")), tables + 1);
+  eq('  and changes no existing row (shift facts, orders)', snap(), before);
+  let again = null; try { apply(T, '0089_customer_message_edits.sql'); } catch (e) { again = String(e.message).slice(0, 300); }
+  ok('  re-running 0089 is harmless', again === null, again);
+  const shape = (db) => sql(db, "SELECT group_concat(type || ':' || name, ',') FROM (SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name)");
+  const outOfOrder = shape(T), inOrder = shape(CLEAN);
+  ok('  the schema is the clean in-order build\'s (' + inOrder.split(',').length + ' tables, indexes and triggers, by name)',
+    outOfOrder === inOrder, { only_out_of_order: outOfOrder.split(',').filter((x) => !inOrder.split(',').includes(x)),
+      only_in_order: inOrder.split(',').filter((x) => !outOfOrder.split(',').includes(x)) });
+  ok('  the edit log is still append-only', sqlFails(T, `INSERT INTO customer_message_edits (id, message_key, type, action, edited_text,
+    basis_version, edited_by, edited_at) VALUES ('cme_e1','FOLLOW_UP:ord_e1','FOLLOW_UP','EDIT','Hi','v1','BRAY','2026-10-07T12:00:00Z');
+    UPDATE customer_message_edits SET edited_text = 'x' WHERE id = 'cme_e1'`) !== null);
+}
+
 rmSync(WORK, { recursive: true, force: true });
 console.log('\n---------------------------------------------');
 console.log('PASSED ' + passes + '   FAILED ' + failures);

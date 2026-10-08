@@ -74,7 +74,7 @@ await call('/api/operator/availability', { body: { date: DAY, driver_id: drv.dat
  * actually queries: an order, a dated route for that driver, a COMPLETE stop, and a completion
  * event. That is exactly what a delivered day leaves behind. */
 const firstOrder = await call('/api/operator/orders', { body: { source_type: 'MANUAL',
-  submission_id: 'fq-' + stamp + '-0', customer_name: 'Queuecust0 Zz' + stamp,
+  submission_id: 'fq-' + stamp + '-0', customer_name: 'Queuecust0 Zz' + stamp, title: 'Mr.',
   phone: '(555) 035-1000', address: '20 Queue Rd ' + stamp + ', Cumming', service: 'STACKED',
   requested_date: DAY, time_window: '8:00am-6:00pm',
   items: [{ package: 'SOPHOMORE', quantity: 1 }] } });
@@ -103,9 +103,11 @@ const DRIVER_ID = drv.data.driver_id;
 for (let i = 1; i < N; i++) {
   const oid = 'ord_fq_' + stamp + '_' + i;
   const d = daysBefore(i + 2);
-  sql(`INSERT INTO orders (id, canonical_key, customer_name, phone, address, package, service,
+  /* owner rule 2026-10-06: Mr. is recorded on these fixtures, so their texts greet "Mr." + surname
+     (the first word "Queuecust<n>" is not a first name, and there is no "Mr." default any more). */
+  sql(`INSERT INTO orders (id, canonical_key, customer_name, title, phone, address, package, service,
         order_status, requested_date, planned_date, amount_due_cents, created_at, updated_at, data_mode)
-       VALUES (${lit(oid)}, ${lit('fqk' + stamp + i)}, ${lit('Queuecust' + i + ' Zz' + stamp)},
+       VALUES (${lit(oid)}, ${lit('fqk' + stamp + i)}, ${lit('Queuecust' + i + ' Zz' + stamp)}, 'Mr.',
                ${lit('(555) 035-' + (1000 + i))}, ${lit((20 + i) + ' Queue Rd ' + stamp + ', Cumming')},
                'SOPHOMORE', 'STACKED', 'COMPLETED', ${lit(d)}, ${lit(d)}, 10900,
                datetime('now'), datetime('now'), 'PRODUCTION');`);
@@ -223,18 +225,20 @@ ok('one tap opens the queue', await waitFor(`document.querySelectorAll('[data-fo
   const first = await js(`(function(){var r=(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})();return r?(r.innerText||''):'';})()`);
   ok('  the first row is the customer HSF had to fix something for',
      /had to fix something for them/i.test(first), first.slice(0, 260));
-  ok('  each row carries the message already written',
-     await js(`document.querySelectorAll('.fu-msg').length === ${TOTAL}`));
+  /* customer-messaging-1 (owner rule 2026-10-06): the queue is the shared customer-messages screen;
+     each follow-up is one compact row and its words sit behind MORE. */
+  ok('  each row carries the message already written (behind MORE)',
+     await js(`document.querySelectorAll('[data-followup] .msgq-text').length === ${TOTAL}`));
   ok('  and says who delivered it', /Delivered by: Bowmanzz/.test(first), first.slice(0, 260));
   ok('  and how long ago', /Delivered .*days ago|Delivered yesterday/.test(first), first.slice(0, 260));
-  ok('  with TEXT as the primary action',
-     await js(`!!document.querySelector('[data-act="followup-text"]')`));
+  ok('  with TEXT as the one primary action',
+     await js(`!!document.querySelector('[data-followup] .msgq-act [data-act="msgq-text"].btn--primary')`));
   /* READ IT BEFORE YOU SEND IT. A fixed row count clipped the longer backlog wording
      mid-sentence, which is the one thing this box exists to prevent. */
-  ok('  and every message is shown in full, not clipped', await js(`(function(){
-    var b=document.querySelectorAll('.fu-msg');
-    for (var i=0;i<b.length;i++){ if (b[i].scrollHeight > b[i].clientHeight + 2) return false; }
-    return b.length > 0;})()`));
+  ok('  and an opened message is shown in full, not clipped', await js(`(function(){
+    var row=document.querySelector('[data-followup]'); row.querySelector('[data-act="msgq-expand"]').click();
+    var b=row.querySelector('.msgq-text');
+    return !!b && b.offsetHeight > 0 && b.scrollHeight <= b.clientHeight + 2;})()`));
 }
 await chrome.screenshot('fq-queue-390');
 
@@ -245,7 +249,7 @@ await js(`(function(){
     value:{writeText:function(t){window.__copied.push(t);return Promise.resolve();}}});}catch(e){}
   return 1;})()`);
 const FIRST_ID = await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().getAttribute('data-followup')`);
-await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().querySelector('[data-act="followup-copy"]').click()`);
+await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().querySelector('[data-act="msgq-copy"]').click()`);
 await wait(1500);
 {
   const copied = await js(`(window.__copied||[])[0]||''`);
@@ -270,7 +274,7 @@ await wait(2500);
 
 /* ------------------------------------------------- skipping keeps the reason */
 const SKIP_ID = await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().getAttribute('data-followup')`);
-await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().querySelector('[data-act="followup-skip"]').click()`);
+await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().querySelector('[data-act="msgq-skip"]').click()`);
 ok('SKIP asks for a reason', await waitFor(`document.getElementById('fuSkipWhy')`, 15000));
 {
   await js(`document.querySelector('[data-sheet-ok]').click()`);
@@ -396,8 +400,11 @@ await wait(900);
 await js(`(function(){
   var b=document.createElement('button'); b.setAttribute('data-act','followup-queue');
   b.id='zzQsz'; document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
-await waitFor(`document.querySelectorAll('.fu-msg').length > 0`, 20000);
-ok('the queue is open for the size sweep', await js(`document.querySelectorAll('.fu-msg').length > 0`));
+await waitFor(`document.querySelectorAll('[data-followup] .msgq-text').length > 0`, 20000);
+/* customer-messaging-1: open every follow-up row so its words are on screen for the sweep. */
+await js(`(function(){var r=document.querySelectorAll('[data-followup] [data-act="msgq-expand"]');for(var i=0;i<r.length;i++)r[i].click();return r.length;})()`);
+await wait(500);
+ok('the queue is open for the size sweep', await js(`document.querySelectorAll('.msgq-more:not([hidden]) .msgq-text').length > 0`));
 for (const w of [320, 375, 430]) {
   await chrome.setViewport(w, 844); await wait(500);
   const L = await js(`(function(){return {sw:document.documentElement.scrollWidth,vw:document.documentElement.clientWidth};})()`);
@@ -405,7 +412,7 @@ for (const w of [320, 375, 430]) {
   /* The same message wraps to more lines on a narrower phone. A height measured at 390 and
      never recomputed clipped the last line of every one of them. */
   ok(w + 'px: every message is still shown in full', await js(`(function(){
-    var b=document.querySelectorAll('.fu-msg');
+    var b=document.querySelectorAll('.msgq-more:not([hidden]) .msgq-text');
     for (var i=0;i<b.length;i++){ if (b[i].scrollHeight > b[i].clientHeight + 2) return false; }
     return b.length > 0;})()`));
   await chrome.screenshot('fq-queue-' + w);
@@ -416,7 +423,7 @@ await js(`document.documentElement.style.fontSize='32px'`); await wait(700);
   const L = await js(`(function(){return {sw:document.documentElement.scrollWidth,vw:document.documentElement.clientWidth};})()`);
   ok('200% text: still fits', L.sw <= L.vw + 1, L);
     ok('200% text: every message is still shown in full', await js(`(function(){
-    var b=document.querySelectorAll('.fu-msg');
+    var b=document.querySelectorAll('.msgq-more:not([hidden]) .msgq-text');
     for (var i=0;i<b.length;i++){ if (b[i].scrollHeight > b[i].clientHeight + 2) return false; }
     return b.length > 0;})()`));
 
@@ -459,8 +466,11 @@ for (const n of [1, 3, 4, 5, 6]) {
   await js(`(function(){
     var b=document.createElement('button'); b.setAttribute('data-act','followup-queue');
     b.id='zzQ'; document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
-  ok('  and says so rather than showing a blank sheet',
-     await waitFor(`/Nobody is owed a check-in/i.test((document.getElementById('sheetBody')||{}).innerText||'')`, 20000));
+  /* customer-messaging-1: the follow-ups live in the shared customer messages; with every one dealt
+     with, the screen has no follow-up row and its summary still answers (never a blank screen). */
+  ok('  and says so rather than showing a blank screen',
+     await waitFor(`!!document.querySelector('.msgq-head') && !document.querySelector('[data-followup]') &&
+       /to handle|Nobody is owed a message/.test((document.getElementById('msgqSummary')||{}).textContent||'')`, 20000));
   await chrome.screenshot('fq-empty-390');
 }
 

@@ -531,13 +531,14 @@ export const onRequestGet = handler(async (context) => {
 
   /* REORDER TEXTS DUE (ops-lane-1, owner 2026-10-05). One card, on Lyle's AND Bray's TODAY
      (task-ownership SHARED_TYPES), while any past customer is due and nobody has approved,
-     skipped, held or sent it. Its button opens ORDERS -> Reorder opportunities. Only on the
-     business today: the queue is about now. Never contacts a customer. */
+     skipped, held or sent it. Its button opens the reorder rows of the shared customer messages
+     (customer-messaging-1, owner bug 2026-10-06: never ORDERS). Only on the business today: the
+     queue is about now. Never contacts a customer. */
   if (date === bizToday) {
     const dueRows = await quiet(reordersDue(db, date)) || [];
     if (dueRows.length) {
       add('WARN', 'REORDERS_DUE', dueWords(dueRows.length).replace(/^./, (c) => c.toUpperCase()),
-        'Approve, skip or send them from ORDERS, Reorder opportunities. Lyle and Bray both see this; ' +
+        'Approve, skip or send them from Customer messages. Lyle and Bray both see this; ' +
           'whoever handles a customer first takes them off the list for both.',
         { reorders_due: dueRows.length, open_screen: 'reorders',
           recommended_action: 'Open the reorder list. HSF sends nothing: copy an approved text and send it from your phone.' });
