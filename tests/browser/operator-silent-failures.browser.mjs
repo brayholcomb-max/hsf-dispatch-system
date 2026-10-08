@@ -228,6 +228,44 @@ console.log('\n== B5: ENTER HOURS never drops a corrected figure ==');
 }
 /*@@END*/
 
+/*@@SECTION B6*/
+console.log('\n== B6: a failed readiness check on TODAY is not "no blockers" ==');
+{
+  const SAT = (await call('/api/operator/today')).data.saturday.date;
+  const d = await call('/api/operator/drivers', { body: { display_name: 'ZZ SF Driver ' + stamp, phone: phone(), training_status: 'READY', driver_tier: 1, issue_device: true } });
+  await giveTruck(call, d.data.driver_id, { capacity_juniors: 4 });
+  await call('/api/operator/availability', { body: { date: SAT, driver_id: d.data.driver_id, response: 'YES' } });
+  const o = await call('/api/operator/orders', { body: { source_type: 'MANUAL', submission_id: 'sf-' + stamp, customer_name: 'ZZ SF Customer ' + stamp,
+    phone: phone(), address: '3 Silent Way, Cumming, GA 30040', service: 'STACKED', requested_date: SAT, items: [{ package: 'JUNIOR', quantity: 1 }] } });
+  const jun = o.data && o.data.order_id;
+  ok('a Saturday with a ready driver and an order exists to be checked', !!d.data.driver_id && !!jun, { d: d.data, o: o.data });
+  const gotoTab = async (s) => { await click('.tab[data-screen="' + s + '"]'); await wait(700); };
+
+  await rules([]);
+  await gotoTab('more'); await gotoTab('today');
+  ok('1. with the check working, the readiness card is drawn (control)', await waitFor(`document.querySelector('#preflightBody .card--preflight')`, 40000), await text('#preflightBody'));
+  ok('   and shows no "could not check" line', !(await js(`document.querySelector('[data-preflight-error]')`)), null);
+
+  await rules([{ m: 'GET', re: '/api/operator/saturday-preflight', id: 'pf', mode: 'html', status: 500 }]);
+  await gotoTab('more'); await gotoTab('today');
+  ok('2. the check fails (Worker error page): TODAY says it could not check, never silence',
+    await waitFor(`document.querySelector('#preflightBody [data-preflight-error]')`, 40000), await text('#preflightBody'));
+  const pb = (await text('#preflightBody')) || '';
+  ok('   "Could not check Saturday’s readiness. HSF is not saying it is ready."', /Could not check Saturday.s readiness/.test(pb) && /not saying it is ready/.test(pb), pb);
+  ok('   it offers CHECK AGAIN, and the box is not empty', /CHECK AGAIN/.test(pb) && pb.length > 20, pb);
+  ok('   and the card does not claim the day is fine', !/cannot be sent yet|READY/i.test(pb.replace(/not saying it is ready/i, '')), pb);
+
+  await rules([{ m: 'GET', re: '/api/operator/saturday-preflight', id: 'pf', mode: 'html', status: 500 }]);
+  await click('#preflightBody [data-act="preflight-retry"]');
+  await waitFor(`window.__hits.length >= 1`, 20000); await wait(800);
+  ok('3. CHECK AGAIN asks again, and a second failure shows the same single message', (await hits()).length >= 1 &&
+    (await js(`document.querySelectorAll('#preflightBody [data-preflight-error]').length`)) === 1, await text('#preflightBody'));
+
+  await rules([]);
+  await click('#preflightBody [data-act="preflight-retry"]');
+  ok('4. when the check works again the card replaces the message', await waitFor(`document.querySelector('#preflightBody .card--preflight') && !document.querySelector('#preflightBody [data-preflight-error]')`, 40000), await text('#preflightBody'));
+}
+/*@@END*/
 
 /*@@SECTION B4*/
 console.log('\n== B4: APPROVE & SEND never says "Nothing was approved" when it cannot know ==');

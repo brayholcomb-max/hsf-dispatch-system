@@ -2329,7 +2329,20 @@
                before this request was even sent — see saturdayStageHtml(). A
                callback that restyles a card the person is already looking at is
                a race with their eye as well as with the test harness. */
-          }).catch(function () { /* the screen is still correct without it */ });
+          }).catch(function () {
+            /* A FAILED READINESS CHECK IS NOT "NO BLOCKERS" (operator-silent-failures-1, B6).
+               The box used to stay empty, which looks exactly like a Saturday with nothing wrong. Say
+               it could not be checked, and offer the retry. A card from the last good answer stays
+               under the line rather than vanishing. */
+            var failBox = el('preflightBody');
+            if (!failBox || seq !== todaySeq) return;
+            var prior = failBox.querySelector('[data-preflight-error]') ? '' : failBox.innerHTML;
+            failBox.innerHTML = '<section class="card card--warn" data-preflight-error="1">' +
+              '<h2>Could not check Saturday\u2019s readiness.</h2>' +
+              '<p class="sub">HSF is not saying it is ready. ' + (prior ? 'What is below is from the last check that worked.' : 'Try again in a moment.') + '</p>' +
+              '<button type="button" class="btn btn--primary" data-act="preflight-retry">CHECK AGAIN</button>' +
+              '</section>' + prior;
+          });
       }
 
       /* THE BADGE IS THE SERVER'S NUMBER (5.0H.48B, Part 11).
@@ -7720,6 +7733,7 @@
         })
         .catch(function (e) { toast('Could not record that: ' + e.message); });
     }
+    if (act === 'preflight-retry') { renderToday({ quiet: true }); return; }
     if (act === 'followup-queue') return followUpQueueSheet();
 
     if (act === 'followup-text') {
