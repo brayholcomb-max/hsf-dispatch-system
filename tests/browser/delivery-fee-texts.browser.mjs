@@ -119,10 +119,13 @@ const sheetState = async () => JSON.parse(await js(`(function(){
 })()`));
 const waitFor = async (fn, n = 40) => { for (let i = 0; i < n; i++) { const v = await fn(); if (v) return v; await wait(200); } return null; };
 const todayText = () => js(`document.getElementById('main') ? document.getElementById('main').innerText : ''`);
+/* The long-distance card for a customer: a new order also has its own "acknowledge" card with the name on it,
+   so the card is picked by what it says about the fee. */
 const cardOf = (name) => js(`(function(){
   document.querySelectorAll('#main details').forEach(function (x) { x.open = true; });
   var all = Array.prototype.slice.call(document.querySelectorAll('.exc'));
-  var hit = all.filter(function (e) { return e.innerText.indexOf(${JSON.stringify(name)}) !== -1; })[0];
+  var hit = all.filter(function (e) { var t = e.innerText;
+    return t.indexOf(${JSON.stringify(name)}) !== -1 && /long-distance fee|Waiting on|fee$/m.test(t); })[0];
   return hit ? hit.innerText : null; })()`);
 
 try {
@@ -181,7 +184,7 @@ try {
     ok(tag + '   COPY and OPEN MESSAGES are there', !!sh && sh.hasCopy && sh.hasMessages, sh);
     ok(tag + '   I SENT IT is the one primary action', !!sh && sh.okLabel === 'I SENT IT' && sh.okIsPrimary && sh.primaries === 1, sh);
     ok(tag + '   "Different fee (Bray)" is a quiet link, and there is no price dropdown', !!sh && sh.hasDifferent && !sh.dropdown, sh);
-    ok(tag + '   the sheet's buttons are on screen (a sheet covers the navigation by design)', !!sh && (sh.actionsBottom === null || sh.actionsBottom <= sh.H + 1), sh);
+    ok(tag + '   the sheet buttons are on screen (a sheet covers the navigation by design)', !!sh && (sh.actionsBottom === null || sh.actionsBottom <= sh.H + 1), sh);
     ok(tag + '   nothing sideways', !!sh && sh.sw <= sh.cw + 1 && (await geo()).docW <= cfg.w + 1, sh);
     await chrome.screenshot('dfee-sheet-' + tag);
     await closeAnySheet();
@@ -274,8 +277,8 @@ try {
       !!econ && ['46 to 55 min', '56 to 65 min', '66 to 75 min', '76 to 90 min', 'Over 90 min'].every((s) => econ.indexOf(s) !== -1) &&
       (econ.match(/LOW EVIDENCE/g) || []).length === 5 && !/RECOMMENDATION:/.test(econ), econ && econ.slice(0, 900));
     ok(tag + '   it says capacity cost is not measured yet', !!econ && /not measured yet/.test(econ));
-    g = await geo();
-    ok(tag + '   no sideways scroll', g.docW <= g.W + 1 && g.bad.length === 0, g);
+    const gm = await geo();
+    ok(tag + '   no sideways scroll', gm.docW <= gm.W + 1 && gm.bad.length === 0, gm);
     await chrome.screenshot('dfee-money-' + tag);
   }
 } finally {

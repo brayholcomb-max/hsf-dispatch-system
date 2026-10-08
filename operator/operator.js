@@ -2723,9 +2723,13 @@
           }).join('') +
         '</div>' +
         '<div class="feechips" id="feeChips" role="group" aria-label="Long-distance fee texts">' + feeChipsHtml() + '</div>' +
-        '<button type="button" class="btn btn--quiet btn--sm addbyhand" data-act="new-order">' +
-          '+ Add an order by hand</button>' +
-        '<h2 id="orderListTitle" class="orders-title">Orders</h2>' +
+        /* The rare action shares the list's title row (delivery-fee-economics-1): the two fee chips above
+           took a row of ORDERS, and the first real order must still be on the first screen at 320 x 568. */
+        '<div class="orders-titlebar">' +
+          '<h2 id="orderListTitle" class="orders-title">Orders</h2>' +
+          '<button type="button" class="btn btn--quiet btn--sm addbyhand" data-act="new-order" aria-label="Add an order by hand">' +
+            '+ Add by hand</button>' +
+        '</div>' +
         '<div id="orderList"><p class="empty">Loading…</p></div>' +
       '</section>' +
       /* ORDERS LISTS ORDERS (orders-hotfix-1, 5.0H.106.1; owner 2026-10-06). Live put 23 past
@@ -9829,7 +9833,7 @@
       var t = d.totals || {};
       var dol = function (c) { return c === null || c === undefined ? '\u2014' : feeWordsClient(c); };
       var pct = function (p) { return p === null || p === undefined ? 'no decisions yet' : p + '%'; };
-      b.innerHTML = '<section class="card" id="feeEconCard"><details class="daydetail" id="feeEconDetails">' +
+      b.innerHTML = '<section class="card" id="feeEconCard"><details class="daydetail" id="feeEconDetails"' + (state.feeEconWindow ? ' open' : '') + '>' +
         '<summary><strong>LONG-DISTANCE ECONOMICS</strong> \u00b7 ' + esc(d.window) + '</summary>' +
         '<div class="feetools" style="margin:8px 0">' +
           '<button type="button" class="btn btn--quiet btn--sm" data-act="fee-econ-window" data-id="DAYS">Last 90 days</button>' +
@@ -9846,8 +9850,8 @@
           '<li>Estimated contribution: ' + dol(t.estimated_contribution_cents) + ' (an estimate)</li>' +
         '</ul>' +
         (d.cohorts || []).map(function (c) {
-          return '<div class="rowcard" data-fee-cohort="' + esc(c.key) + '"><div class="rowcard-top"><strong>' + esc(c.label) + '</strong>' +
-            '<span>' + c.quotes + ' quotes \u00b7 ' + c.decided + ' decided</span></div>' +
+          return '<div class="rowcard" data-fee-cohort="' + esc(c.key) + '"><p class="rowcard-meta"><strong>' + esc(c.label) + '</strong> \u00b7 ' +
+            c.quotes + ' quotes \u00b7 ' + c.decided + ' decided</p>' +
             (c.low_evidence
               ? '<p class="rowcard-meta"><span class="pill pill--warn">LOW EVIDENCE</span> ' + c.decided + ' of ' + c.evidence_needed + ' decided. No advice yet.</p>'
               : '<p class="rowcard-meta">Acceptance ' + esc(pct(c.acceptance_pct)) + '</p>' +

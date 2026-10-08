@@ -265,7 +265,9 @@ body { padding-bottom: 84px; }          /* room for the fixed nav */
 }
 /* The manual-entry escape hatch: present, reachable, and not competing with
    the list it sits above. */
-.addbyhand { margin-top: 10px; width: 100%; }
+.addbyhand { margin-top: 0; width: auto; flex: 0 0 auto; }
+.orders-titlebar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.orders-top .orders-titlebar .orders-title { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 
 .segmented__opt--on { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.10); }
 .rowcard-actions .btn { margin: 0; flex: 1 1 auto; }
