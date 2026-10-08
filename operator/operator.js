@@ -8568,10 +8568,42 @@
         /* Recording the hours is only half the job: what HSF owes is worked out from them in
            the same breath, so the answer is on the screen before Bray looks away. */
         var wid = r && r.work_id;
-        if (r && r.already) t.setAttribute('data-already', '1');
+        if (r && r.already) {
+          t.setAttribute('data-already', '1');
+          /* A DIFFERENT FIGURE IS NEVER SILENTLY DROPPED (operator-silent-failures-1, B5).
+             The sheet's key is spent by the first attempt, so a second attempt with a corrected figure
+             is answered with the FIRST record and this used to close with "Already recorded." while pay
+             was worked out from the old hours. Compare, and say both numbers. */
+          var typedMin = Math.round(Number(hrs) * 60);
+          if (isFinite(typedMin) && r.minutes !== undefined && r.minutes !== null && typedMin !== Number(r.minutes)) {
+            t.setAttribute('data-mismatch', JSON.stringify({ recorded: r.hours_display, typed: hrs }));
+          }
+        }
         return wid ? api('/operator/back-office', { method: 'POST', body: { calculate: wid } })
           : null;
       }).then(function () {
+        var mm = t.getAttribute('data-mismatch');
+        if (mm) {
+          var diff = JSON.parse(mm);
+          var xbox = el('dmHoursExtra');
+          if (xbox) {
+            xbox.innerHTML = '<p class="note-inline" data-hours-mismatch="1">Already recorded as ' + esc(diff.recorded) +
+              ' h. You typed ' + esc(diff.typed) + ' h. Nothing was changed, and pay is still worked out from ' +
+              esc(diff.recorded) + ' h. If the ' + esc(diff.typed) + ' h is extra work on top of that, tap the button ' +
+              'below and say why. Otherwise close this and leave the record as it is.</p>' +
+              '<label class="fld"><span>Why are these hours extra?</span>' +
+                '<input id="dmHoursWhy" type="text" autocomplete="off" placeholder="for example: drive back to the barn"></label>';
+          }
+          /* The first key is spent. A fresh one means the next tap meets the one-day-one-record rule
+             (and its "additional hours, with a reason" way through), not a replay of the old record. */
+          t.setAttribute('data-key', 'hrs-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7));
+          t.removeAttribute('data-mismatch'); t.removeAttribute('data-already');
+          t.textContent = 'RECORD AS ADDITIONAL HOURS';
+          toast('Already recorded as ' + diff.recorded + ' h. Nothing was changed.');
+          loadDayMoney(t.getAttribute('data-date'));
+          loadBackOffice();
+          return;
+        }
         toast(t.getAttribute('data-already') ? 'Already recorded.' : 'Hours recorded.');
         closeSheet();
         loadDayMoney(t.getAttribute('data-date'));

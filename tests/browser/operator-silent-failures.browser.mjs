@@ -179,6 +179,54 @@ console.log('\n== B2: a correction decision says the real outcome ==');
 }
 /*@@END*/
 
+/*@@SECTION B5*/
+console.log('\n== B5: ENTER HOURS never drops a corrected figure ==');
+{
+  const OPEN = { 'data-act': 'dm-hours', 'data-driver': 'drv_zz', 'data-date': '2031-05-17' };
+  const first = { ok: true, work_id: 'wrk_zz', saved: false, already: true, minutes: 360, hours_display: '6' };
+  const sheetRules = (extra) => rules([
+    { m: 'POST', re: '/api/operator/back-office', when: '"calculate"', mode: 'json', body: { ok: true } },
+    { m: 'POST', re: '/api/operator/back-office', when: '"work"', id: 'work', mode: 'json', body: first }].concat(extra || []));
+  const type = (v) => js(`(function(){var i=document.getElementById('dmHours');i.value=${JSON.stringify(v)};return 1;})()`);
+  const save = async () => { await wait(1100); return js(`(function(){var b=document.querySelector('[data-act="dm-hours-save"]');b.disabled=false;b.click();return 1;})()`); };
+
+  /* The same figure again: it IS the same record. */
+  await sheetRules(); await tap(OPEN);
+  ok('1. the hours sheet opens', await waitFor(`document.getElementById('dmHours')`, 8000));
+  await type('6'); await clearToast(); await save();
+  ok('   the same figure typed again closes with "Already recorded."', await waitFor(`/Already recorded\\./.test((document.getElementById('toast')||{}).textContent||'') && !document.getElementById('dmHours')`, 8000), await toastNow());
+
+  /* A different figure: the original was recorded at 6 h. */
+  await sheetRules(); await clearToast(); await tap(OPEN);
+  await waitFor(`document.getElementById('dmHours')`, 8000);
+  const key1 = await js(`document.querySelector('[data-act="dm-hours-save"]').getAttribute('data-key')`);
+  await type('6.5'); await save();
+  ok('2. a corrected figure after an unconfirmed first attempt: the sheet stays open and says both numbers',
+    await waitFor(`document.querySelector('[data-hours-mismatch]')`, 8000), await text('#dmHoursExtra'));
+  const said = (await text('#dmHoursExtra')) || '';
+  ok('   "Already recorded as 6 h. You typed 6.5 h. Nothing was changed."', /Already recorded as 6 h\. You typed 6\.5 h\. Nothing was changed/.test(said), said);
+  ok('   it says pay is still worked out from 6 h', /still worked out from 6 h/.test(said), said);
+  ok('   the toast does not call it recorded', !/^Hours recorded/.test((await toastNow()) || '') && /Already recorded as 6 h/.test((await toastNow()) || ''), await toastNow());
+  ok('   the sheet is still there for the owner to decide', !!(await js(`document.getElementById('dmHours')`)), null);
+  const btn = await js(`document.querySelector('[data-act="dm-hours-save"]').textContent`);
+  eq('   the one button now reads RECORD AS ADDITIONAL HOURS', btn, 'RECORD AS ADDITIONAL HOURS');
+  const key2 = await js(`document.querySelector('[data-act="dm-hours-save"]').getAttribute('data-key')`);
+  ok('   and carries a fresh key, so the next tap meets the one-day-one-record rule, not a replay', key1 && key2 && key1 !== key2, { key1, key2 });
+
+  /* Extra work needs its reason; with it, it is sent as additional under the new key. */
+  await js(`document.getElementById('dmHoursWhy').value=''`);
+  await clearToast(); await save();
+  ok('3. without a reason nothing is sent', (await toastNow()) === 'Say why these hours are extra.' && (await hits()).filter((h) => h.rule === 'work').length === 1, { toast: await toastNow(), hits: (await hits()).length });
+  await js(`document.getElementById('dmHoursWhy').value='drive back to the barn'`);
+  await js(`window.__rules = window.__rules.map(function (r) { return r.id === 'work' ? Object.assign({}, r, { body: { ok: true, work_id: 'wrk_zz2', saved: true, minutes: 390, hours_display: '6.5' } }) : r; })`);
+  await save();
+  ok('4. with a reason it is sent as additional hours under the new key', await waitFor(`window.__hits.filter(function(h){return h.rule==='work';}).length === 2`, 8000), (await hits()).length);
+  const w = (await hits()).filter((h) => h.rule === 'work');
+  const b2 = JSON.parse(w[1].body).work;
+  ok('   additional:true with the reason, and a key different from the spent one', b2.additional === true && b2.additional_reason === 'drive back to the barn' && b2.write_key === key2 && b2.write_key !== JSON.parse(w[0].body).work.write_key, b2);
+  ok('   and then the sheet closes with "Hours recorded."', await waitFor(`/Hours recorded\\./.test((document.getElementById('toast')||{}).textContent||'') && !document.getElementById('dmHours')`, 8000), await toastNow());
+}
+/*@@END*/
 
 
 /*@@SECTION B4*/
