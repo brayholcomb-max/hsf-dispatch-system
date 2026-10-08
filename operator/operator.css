@@ -2099,3 +2099,9 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
   white-space: normal; overflow-wrap: anywhere;
 }
 .ref-banner, .ref-line { margin: 0.25rem 0 0.5rem; }
+
+/* WHO'S USING THIS PHONE? (Operator 5.0H.117, owner decision 2026-10-08): two big names, one tap each.
+   rem only, so large text grows them; they stack and never sit sideways at 320 px or 200% text. */
+.namepick { display: grid; grid-template-columns: 1fr; gap: 0.75rem; margin-top: 0.75rem; }
+.namepick .namepick-btn { min-height: 4.5rem; font-size: 1.5rem; letter-spacing: 0.06em; width: 100%; margin: 0;
+  background: #fff; border: 0.125rem solid var(--ink); }

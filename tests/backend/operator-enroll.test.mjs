@@ -132,5 +132,20 @@ console.log('\n== a new phone is approved by a connected phone ==');
   ok('  and asking grants nothing', !(req.data && req.data.device_token), Object.keys(req.data || {}));
 }
 
+/* OWNER DECISION 2026-10-08 (Operator 5.0H.117): there is now a third way in, a tap on a name
+   (POST /api/operator/name-enroll; see operator-name-enroll.test.mjs). The two ways above are
+   unchanged and still serve scripts and tests; what is asserted here is that adding the third did not
+   loosen them: a stranger with no secret and no connected phone still gets nothing from enroll. */
+console.log('\n== the old enrol is not loosened by the name tap ==');
+{
+  const stranger = await post('/api/operator/enroll', { identity: 'BRAY', label: 'stranger' });
+  eq('enroll with no secret is still refused', stranger.status, 401);
+  ok('  and mints nothing', !(stranger.data && stranger.data.device_token), stranger.data);
+  const guess = await post('/api/operator/enroll', { admin_secret: '3131', identity: 'BRAY', label: 'pin as secret' });
+  eq('a PIN as the secret is still refused', guess.status, 401);
+  const js = readFileSync(new URL('../../operator/operator.js', import.meta.url), 'utf8');
+  ok('the name path never sends the owner secret and the secret path never sends a name', !/name-enroll[\s\S]{0,400}admin_secret/.test(js), null);
+}
+
 console.log('\n' + passes + ' passed / ' + failures + ' failed');
 process.exit(failures ? 1 : 0);

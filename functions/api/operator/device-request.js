@@ -18,6 +18,7 @@
 import { handler, ok, badRequest, fail, readJson, requireDb } from '../../_lib/http.mjs';
 import { generateOperatorToken, sha256Hex } from '../../_lib/auth.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
+import { nameEnrollEnabled } from '../../_lib/name-enroll.mjs';
 import {
   expiryIso, cleanLabel, clientHint, nonceHash, looksLikeNonce,
   tooManyPending, expireStale, claimApproved, REQUEST_TTL_MINUTES
@@ -44,6 +45,9 @@ export const onRequestGet = handler(async (context) => {
     return ok({
       enrolled_devices: n,
       can_request_approval: n > 0,
+      /* OWNER DECISION 2026-10-08: tap your name and you are in (POST /api/operator/name-enroll).
+         The phone shows that first screen only while this is true; false shows the old card. */
+      name_enroll: nameEnrollEnabled(context.env, context.request),
       identities: IDENTITIES.map((id) => ({ identity: id, display_name: LABEL[id] })),
       note: n > 0
         ? 'Ask an already-approved phone to approve this one.'

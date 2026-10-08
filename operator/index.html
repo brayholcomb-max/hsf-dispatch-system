@@ -77,6 +77,18 @@
     <p class="muted" style="margin-top:14px">Wrong device? <a href="#" id="forgetLink">Forget this device</a></p>
   </section>
 
+  <!-- OWNER DECISION 2026-10-08 (Operator 5.0H.117): the first screen of a new phone. One tap on a name
+       enrols it and it stays signed in: no owner secret, no PIN, no approval. Shown only while the server
+       says name enrolment is on (device-request?state=1 name_enroll); otherwise the old card below. -->
+  <section class="card" id="nameCard" hidden>
+    <h2>Who&rsquo;s using this phone?</h2>
+    <div class="namepick">
+      <button type="button" class="btn btn--dark btn--big namepick-btn" data-name-enroll="BRAY">BRAY</button>
+      <button type="button" class="btn btn--dark btn--big namepick-btn" data-name-enroll="OPERATOR">LYLE</button>
+    </div>
+    <p class="err" id="nameErr" role="alert" hidden></p>
+  </section>
+
   <section class="card" id="enrollCard" hidden>
     <!-- 5.0H.85: one screen, one job. Who, a name, a PIN, one button. The owner
          secret appears only for the very first phone, and every explanation of it

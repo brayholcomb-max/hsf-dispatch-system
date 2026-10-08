@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.116';
+  var OPERATOR_BUILD = 'Operator 5.0H.117';
 
   var state = {
     screen: 'today',
@@ -346,7 +346,7 @@
        * Any device can be revoked from MORE → Operator devices.
      -------------------------------------------------------------------- */
 
-  var DEVICE_KEY = 'hsfOperatorDevice_v1';   // { token, identity, pinHash, label }
+  var DEVICE_KEY = 'hsfOperatorDevice_v1';   // { token, identity, pinHash, label, open?, deviceId? }
 
   function loadDevice() {
     try { return JSON.parse(localStorage.getItem(DEVICE_KEY) || 'null'); } catch (e) { return null; }
@@ -393,6 +393,11 @@
     var h = String(location.hostname || '');
     return !!(d && d.token && d.review === 'REVIEW_WORLD' &&
       (/^[a-z0-9-]+\.sop-20i\.pages\.dev$/.test(h) || h === 'localhost' || h === '127.0.0.1'));
+  }
+
+  function isOpenDevice() {
+    var d = loadDevice();
+    return !!(d && d.token && d.open === true);
   }
 
   function showPin() {
@@ -443,14 +448,27 @@
   function showEnroll() {
     setLocked(true);
     el('pinCard').hidden = true;
-    el('enrollCard').hidden = false;
+    el('enrollCard').hidden = true;
+    var nc = el('nameCard'); if (nc) nc.hidden = true;
 
     var waiting = opRequest();
-    if (waiting) { showEnrollWaiting(waiting); return; }
+    if (waiting) { el('enrollCard').hidden = false; showEnrollWaiting(waiting); return; }
 
-    fetch('/api/operator/device-request?state=1', { cache: 'no-store' })
-      .then(function (r) { return r.json(); })
+    /* OWNER DECISION 2026-10-08 (Operator 5.0H.117): the first screen is "Who's using this phone?" and a
+       tap on a name enrols the phone. The server says whether that is switched on; until it answers
+       nothing is drawn (so the owner-secret form never flashes), and a server that says no, or cannot
+       be reached, shows the old card exactly as before. */
+    var asked = fetch('/api/operator/device-request?state=1', { cache: 'no-store' })
+      .then(function (r) { return r.json(); });
+    var timeout = new Promise(function (_, rej) { setTimeout(function () { rej(new Error('slow')); }, 8000); });
+    Promise.race([asked, timeout])
       .then(function (d) {
+        if (d && d.name_enroll === true && nc) {
+          el('enrollCard').hidden = true;
+          nc.hidden = false;
+          return;
+        }
+        el('enrollCard').hidden = false;
         var canApprove = !!(d && d.can_request_approval);
         el('approveOnceBox').hidden = !canApprove;
         el('bootstrapBox').hidden = canApprove;
@@ -469,6 +487,7 @@
       .catch(function () {
         /* Offline or the endpoint is unreachable: fall back to the path that
            does not depend on another phone being reachable. */
+        el('enrollCard').hidden = false;
         el('approveOnceBox').hidden = true;
         el('bootstrapBox').hidden = false;
         el('bootstrapToggle').hidden = true;
@@ -546,6 +565,9 @@
     setLocked(false);
     var who = el('barIdentity');
     if (who) who.textContent = IDENTITY_NAME[state.identity] || state.identity || 'Signed in';
+    /* A phone that stays signed in has nothing to lock: the header LOCK button would only reload into
+       the same screen. SIGN OUT OF THIS PHONE is in MORE (5.0H.117). */
+    if (isOpenDevice()) { var lb = el('lockBtn'); if (lb) lb.hidden = true; }
     var ui = loadUi();
     if (ui.screen) state.screen = ui.screen;
     /* A REMEMBERED DAY IS STILL A DAY THAT MUST BE REAL. A corrupted or
@@ -604,6 +626,69 @@
     });
   }
 
+  /* A PHONE THAT IS ALREADY SIGNED IN HAS NO PIN SCREEN (owner decision 2026-10-08, Operator 5.0H.117).
+     A phone enrolled by tapping a name is marked open and just opens. A phone enrolled the old way
+     (it still holds a PIN) becomes open the first time the server says name enrolment is on; if the
+     server says it is off, or cannot be reached, it asks for its PIN exactly as before. The token is
+     still checked by the server on every call, and a revoked phone is sent back to the name screen. */
+  function openDirect(device) {
+    state.token = device.token;
+    state.identity = device.identity;
+    return api('/operator/enroll').then(function () { showApp(); }).catch(function (err) {
+      if (err && err.status === 401) {
+        forgetDevice();
+        state.token = '';
+        showEnroll();
+        return;
+      }
+      /* No signal is not a sign-out: open the app and let each screen say what it cannot reach. */
+      showApp();
+    });
+  }
+
+  function bootDevice(device) {
+    if (device.open === true && !isReviewDevice(device)) { openDirect(device); return; }
+    if (isReviewDevice(device)) { showPin(); return; }
+    setLocked(true);
+    var asked = fetch('/api/operator/device-request?state=1', { cache: 'no-store' }).then(function (r) { return r.json(); });
+    var timeout = new Promise(function (_, rej) { setTimeout(function () { rej(new Error('slow')); }, 6000); });
+    Promise.race([asked, timeout]).then(function (d) {
+      if (d && d.name_enroll === true) {
+        var upgraded = {}; for (var k in device) if (Object.prototype.hasOwnProperty.call(device, k)) upgraded[k] = device[k];
+        upgraded.open = true;
+        try { saveDevice(upgraded); } catch (e) { /* storage refused: still open for this session */ }
+        openDirect(upgraded);
+      } else showPin();
+    }).catch(function () { showPin(); });
+  }
+
+  /* ONE TAP ON A NAME ENROLS THIS PHONE (5.0H.117). POST /api/operator/name-enroll mints the same
+     operator device token the owner-secret enrol mints; the owner secret is never involved. */
+  function enrollByName(identity, btn) {
+    var err = el('nameErr'); if (err) err.hidden = true;
+    var all = document.querySelectorAll('#nameCard .namepick-btn');
+    Array.prototype.forEach.call(all, function (b) { b.disabled = true; });
+    fetch('/api/operator/name-enroll', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+      body: JSON.stringify({ identity: identity, label: deviceLabel() })
+    }).then(function (r) { return r.json().then(function (d) { return { r: r, d: d }; }); })
+      .then(function (res) {
+        if (!res.r.ok || res.d.ok === false || !res.d.device_token) {
+          throw new Error((res.d && res.d.error && res.d.error.message) || ('HTTP ' + res.r.status));
+        }
+        saveDevice({ token: res.d.device_token, identity: res.d.identity, open: true,
+          deviceId: res.d.device_id, label: deviceLabel() });
+        state.token = res.d.device_token;
+        state.identity = res.d.identity;
+        toast('This phone is set up as ' + (res.d.display_name || res.d.identity));
+        showApp();
+      })
+      .catch(function (e2) {
+        Array.prototype.forEach.call(all, function (b) { b.disabled = false; });
+        if (err) { err.textContent = 'Could not set this phone up: ' + e2.message; err.hidden = false; }
+      });
+  }
+
   document.addEventListener('click', function (e) {
     var t = e.target;
     if (t && t.id === 'pinBtn') {
@@ -624,6 +709,10 @@
           el('pinErr').hidden = false;
         });
       });
+    }
+    if (t && t.getAttribute && t.getAttribute('data-name-enroll')) {
+      enrollByName(t.getAttribute('data-name-enroll'), t);
+      return;
     }
     if (t && t.id === 'enrollBtn') {
       var identity = el('identitySel').value;
@@ -9875,6 +9964,29 @@
       return;
     }
 
+    if (act === 'sign-out-phone') {
+      return openConfirm({
+        title: 'Sign out of this phone?',
+        body: 'This phone goes back to \u201cWho\u2019s using this phone?\u201d. Tap your name there and you are straight back in.',
+        confirmLabel: 'YES, SIGN OUT'
+      }, function () {
+        var mine = loadDevice();
+        /* Revoke this phone's own record first. If that fails the local token is still the only copy,
+           so say so and stay signed in. A phone signed in before it knew its id just forgets itself. */
+        var revoke = mine && mine.deviceId
+          ? api('/operator/enroll?id=' + encodeURIComponent(mine.deviceId), { method: 'DELETE' })
+          : Promise.resolve();
+        return revoke.then(function () {
+          forgetDevice();
+          try { localStorage.removeItem(DRAFT_KEY); } catch (e) {}
+          state.token = '';
+          location.reload();
+        }).catch(function (err) {
+          toast('Could not sign out: ' + err.message + ' \u2014 this phone is still signed in');
+        });
+      });
+    }
+
     if (act === 'remove-device') {
       return openConfirm({
         title: 'Remove this device?',
@@ -13539,12 +13651,18 @@
         '<section class="card">' +
           '<p class="sub">Signed in as <strong>' + esc(IDENTITY_NAME[state.identity] || state.identity) + '</strong>. ' +
             'Phone storage: <strong>' + (state.storagePersistent ? 'PERSISTENT' : 'NORMAL') + '</strong>.</p>' +
-          '<div class="rowcard-actions">' +
-            '<button type="button" class="btn btn--quiet" data-act="lock-now">LOCK NOW</button>' +
-            '<button type="button" class="btn btn--danger" data-act="remove-device">REMOVE THIS DEVICE</button>' +
-          '</div>' +
-          '<p class="sub">LOCK NOW asks for the PIN again and keeps this phone registered. ' +
-            'REMOVE THIS DEVICE signs it out for good.</p>' +
+          (isOpenDevice()
+            ? '<div class="rowcard-actions">' +
+                '<button type="button" class="btn btn--quiet" data-act="sign-out-phone">SIGN OUT OF THIS PHONE</button>' +
+              '</div>' +
+              '<p class="sub">This phone stays signed in. SIGN OUT puts the \u201cWho\u2019s using this phone?\u201d screen back; ' +
+                'nothing is lost.</p>'
+            : '<div class="rowcard-actions">' +
+                '<button type="button" class="btn btn--quiet" data-act="lock-now">LOCK NOW</button>' +
+                '<button type="button" class="btn btn--danger" data-act="remove-device">REMOVE THIS DEVICE</button>' +
+              '</div>' +
+              '<p class="sub">LOCK NOW asks for the PIN again and keeps this phone registered. ' +
+                'REMOVE THIS DEVICE signs it out for good.</p>') +
           '<div id="devBody"><p class="empty">Loading…</p></div>' +
         '</section>';
       return loadDevices();
@@ -16142,5 +16260,5 @@
   /* ---------- boot ---------- */
 
   var device = loadDevice();
-  if (device && device.token) showPin(); else showEnroll();
+  if (device && device.token) bootDevice(device); else showEnroll();
 })();
