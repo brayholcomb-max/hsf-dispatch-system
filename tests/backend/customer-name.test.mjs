@@ -32,7 +32,7 @@ function ok(label, cond, extra) {
 }
 const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), a === b, { expected: b });
 
-const { customerSalutation, LAST_NAME_NEEDED, LAST_NAME_NEEDED_WORDS, EM_DASH, DEFAULT_TITLE } =
+const { customerSalutation, properFirstName, LAST_NAME_NEEDED, LAST_NAME_NEEDED_WORDS, EM_DASH, DEFAULT_TITLE } =
   await import('../../functions/_lib/customer-name.mjs');
 const { dayBeforeRouteText, dayBeforeUpdateText } = await import('../../functions/_lib/day-before.mjs');
 const { customerUpdateDraft } = await import('../../functions/_lib/promise-risk.mjs');
@@ -43,6 +43,8 @@ const { permissionText, linkText } = await import('../../functions/_lib/review-c
 const { reviewRequestText } = await import('../../functions/_lib/review-request.mjs');
 const { thankYouText, serviceFollowUpText } = await import('../../functions/_lib/review-match.mjs');
 const { dayBeforeText } = await import('../../functions/_lib/comms.mjs');
+const { customerFeeText } = await import('../../functions/_lib/long-distance.mjs');
+const { draftFor: reorderDraft, followUpDraftFor: reorderFollowUp } = await import('../../functions/_lib/repeat-revenue.mjs');
 const { parseSentWindow, sentWindowToStore } = await import('../../functions/_lib/sent-window.mjs');
 
 /* THE SENT-WINDOW TABLE (FR1 review). What the reader must store for real-shaped texts.
@@ -142,6 +144,10 @@ const NO_TITLE = [
   ['Dave Smith', 'Dave'],
   ['JP Morgan', 'JP'],
   ['JP MORGAN', 'JP'],
+  ['TJ smith', 'TJ'],
+  ['BOB SMITH', 'Bob'],
+  ['BOB', 'Bob'],
+  ['JOE SMITH', 'Joe'],
   ['DeShawn Brown', 'DeShawn'],
   ['Nico Du Pienaar', 'Nico'],
   ['Mary-Jo O\'Neil', 'Mary-Jo'],
@@ -218,7 +224,10 @@ ok('sop-data.js exports customerSalutation', typeof HSF.customerSalutation === '
    "Mr. + last name" default for a name with no recorded title; the server was fixed in
    operator-silent-failures-1 (2026-10-08) and the Driver copy is fixed separately in the
    driver-release-train. Until that ships, the NO-TITLE rows are deliberately NOT compared. When it
-   ships, delete this skip and run NO_TITLE through both. */
+   ships, delete this skip and run NO_TITLE through both. The CAPS table (section 3e, reorder-website-1,
+   2026-10-08: one-case first names AND surnames capitalised word by word, only two-letter all-caps
+   first names kept as initials) is likewise server-only: the Driver copy still capitalises by the
+   old rule, and Driver files are deliberately untouched in this change. */
 for (const [name] of NAMES) {
   const t = titleFor(name);
   const srv = customerSalutation(name, { title: t });
@@ -329,6 +338,73 @@ console.log('\n== 3d. every customer template with NO recorded title: the first 
     ok('ACK ' + v.id + ' with a recorded Ms.: Ms. Rimm', v.text.indexOf('Ms. Rimm') !== -1 && !/Martha/.test(v.text), v.text.slice(0, 80));
   }
   eq('day-before, no title: word for word', dayBeforeRouteText({ customerName: 'Mark Webb', ...route }).slice(0, 8), 'Hi Mark,');
+}
+
+console.log('\n== 3e. names typed in one case are capitalised in EVERY template (owner 2026-10-08: "Mr. dave", "Hey dave") ==');
+{
+  /* [typed, first name read, surname read] */
+  const CAPS = [
+    ['dave smith', 'Dave', 'Smith'], ['DAVE SMITH', 'Dave', 'Smith'], ['Dave smith', 'Dave', 'Smith'],
+    ['dave Smith', 'Dave', 'Smith'], ['mary-kate o\'neil', 'Mary-Kate', "O'Neil"], ['MARY-KATE O\'NEIL', 'Mary-Kate', "O'Neil"],
+    ['Mary-kate O\'neil', 'Mary-Kate', "O'Neil"], ['bob jones', 'Bob', 'Jones'], ['BOB JONES', 'Bob', 'Jones'],
+    ['DeShawn McDonald', 'DeShawn', 'McDonald'], ['deshawn mcdonald', 'Deshawn', 'Mcdonald'],
+    ['JP Morgan', 'JP', 'Morgan'], ['tj morgan', 'Tj', 'Morgan'], ['TJ MORGAN', 'TJ', 'Morgan'],
+    ['Luis de la Cruz', 'Luis', 'de la Cruz'], ['nico du pienaar', 'Nico', 'Du Pienaar']
+  ];
+  const checkNoLower = (label, text) => ok(label + ': no lower-case name part', typeof text === 'string' && !/\b(dave|bob|mary-kate|smith|jones|o'neil)\b/.test(text), text && text.slice(0, 90));
+  for (const [typed, first, last] of CAPS) {
+    const t = JSON.stringify(typed);
+    eq(t + ' no title -> ' + first, customerSalutation(typed).salutation, first);
+    eq(t + ' recorded Mr. -> Mr. ' + last, customerSalutation(typed, { title: 'Mr.' }).salutation, 'Mr. ' + last);
+    eq(t + ' properFirstName', properFirstName(typed), first);
+  }
+  /* ...a one-word name with a recorded title (the "Mr. dave" the owner saw) */
+  eq('"dave" with Mr. -> Mr. Dave', customerSalutation('dave', { title: 'Mr.' }).salutation, 'Mr. Dave');
+  eq('"DAVE" with Ms. -> Miss Dave', customerSalutation('DAVE', { title: 'Ms.' }).salutation, 'Miss Dave');
+  eq('"mr. dave" typed -> Mr. Dave', customerSalutation('mr. dave').salutation, 'Mr. Dave');
+  eq('properFirstName skips a typed honorific', properFirstName('mr. dave smith'), 'Dave');
+  eq('properFirstName of a blank name', properFirstName('  '), null);
+  eq('"BOB" is a word, not initials', customerSalutation('BOB').salutation, 'Bob');
+  eq('"JP" is initials, kept', customerSalutation('JP').salutation, 'JP');
+
+  /* every template, for a lower-case name WITHOUT a recorded title (first name) and WITH one (surname) */
+  for (const [typed, first, last] of [['dave smith', 'Dave', 'Smith'], ['DAVE SMITH', 'Dave', 'Smith'], ["mary-kate o'neil", 'Mary-Kate', "O'Neil"]]) {
+    for (const [mode, title, want] of [['no title', null, first], ['title Mr.', 'Mr.', 'Mr. ' + last]]) {
+      const o = { id: 'c1', customer_name: typed, title };
+      const L = typed + ' / ' + mode;
+      const has = (label, text) => { ok(label + ' [' + L + '] reads "' + want + '"', typeof text === 'string' && text.indexOf(want) !== -1, text && text.slice(0, 90)); checkNoLower(label + ' [' + L + ']', text); };
+      has('day-before', dayBeforeRouteText({ customerName: typed, customerTitle: title, ...route }));
+      has('day-before update', dayBeforeUpdateText({ customerName: typed, customerTitle: title, ...route }));
+      has('running late', customerUpdateDraft({ customerName: typed, customerTitle: title, forecastArrivalMin: 800, minutesOver: 30, actor: 'OPERATOR' }).text);
+      has('day-after check-in', dayAfterText({ customerName: typed, customerTitle: title, driverFirstName: 'Lowell' }));
+      has('follow-up queue text', queueFollowUpText({ order: o, deliveredByName: 'Lowell Reed', actor: 'BRAY' }));
+      for (const v of acknowledgmentVariants(o, 'OPERATOR')) has('ACK ' + v.id, v.text);
+      has('review permission ask', permissionText({ order: o, actor: 'BRAY' }));
+      has('review link', linkText({ order: o, actor: 'BRAY' }));
+      has('review ask', reviewRequestText({ order: o, senderName: 'Bray' }));
+      has('reviewer thank-you', thankYouText(typed, 'BRAY', title));
+      has('service recovery', serviceFollowUpText(typed, 'BRAY', title));
+      has('old comms day-before', dayBeforeText(o));
+      has('long-distance fee text', customerFeeText({ surchargeCents: 2500, totalCents: 32500, customerName: typed, title, actor: 'BRAY' }));
+      /* the reorder ask and its follow-up: "Hey Dave," with no title, "Hi Mr. Smith," with one */
+      const rg = reorderDraft({ customer_name: typed, title, trigger_model: 'ELAPSED' }, 'BRAY');
+      has('reorder ask', rg.text);
+      has('reorder follow-up', reorderFollowUp({ customer_name: typed, title }, 'BRAY').text);
+    }
+  }
+  /* a first name only with a stored title: "Hey Mr. Dave", and the reorder greeting too */
+  eq('reorder, one-word lower-case name, stored Mr.: "Hey Mr. Dave"', reorderDraft({ customer_name: 'dave', title: 'Mr.' }, 'BRAY').text.split(',')[0], 'Hey Mr. Dave');
+  eq('reorder, one-word upper-case name, nothing stored: "Hey Dave"', reorderDraft({ customer_name: 'DAVE' }, 'BRAY').text.split(',')[0], 'Hey Dave');
+  eq('reorder, linked identity surname stored lower-case, recorded Mr.', reorderDraft({ customer_name: 'dave', title: 'Mr.', name_from: 'IDENTITY', surname: 'o\'neil', trigger_model: 'ANNIVERSARY' }, 'BRAY').text.split(',')[0], "Hi Mr. O'Neil");
+  /* the Operator's card labels */
+  const { customerMessagesDue } = await import('../../functions/_lib/messages.mjs');
+  ok('messages.mjs labels customers through properFirstName', /properFirstName\(full\)/.test(readFileSync(join(ROOT, 'functions/_lib/messages.mjs'), 'utf8')));
+  for (const f of ['functions/_lib/follow-up.mjs', 'functions/_lib/customer-follow-up.mjs', 'functions/api/operator/thank-reviewer.js',
+                   'functions/api/operator/messages-due.js', 'functions/api/operator/today.js']) {
+    ok(f + ' labels a customer through properFirstName, not a raw split', /properFirstName\(/.test(readFileSync(join(ROOT, f), 'utf8')));
+  }
+  const { followUpTitle } = await import('../../functions/_lib/customer-follow-up.mjs');
+  eq('follow-up card title for "dave smith"', followUpTitle('dave smith'), 'Check in with Dave about yesterday');
 }
 
 console.log('\n== 4. the Driver texts never block a driver: a plain greeting and a flag ==');

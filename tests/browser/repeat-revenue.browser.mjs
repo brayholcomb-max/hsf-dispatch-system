@@ -97,6 +97,7 @@ try {
       who: row ? (row.querySelector('.rowcard-top strong') || {}).textContent || '' : '',
       meta: row ? Array.prototype.map.call(row.querySelectorAll('.rowcard-meta'), function (m) { return m.textContent; }).join(' | ') : '',
       text: row ? (row.querySelector('.rr-draft') || {}).textContent || '' : '',
+      wrap: row && row.querySelector('.rr-draft') ? getComputedStyle(row.querySelector('.rr-draft')).whiteSpace : null,
       approve: has('rr-approve'), skip: has('rr-skip'), hold: has('rr-hold'), copy: has('rr-copy'), sent: has('rr-sent'),
       state: row ? row.getAttribute('data-rrstate') : null, id: row ? row.getAttribute('data-rr') : null,
       firstName: row ? row.textContent.indexOf(${JSON.stringify(first)}) !== -1 : null,
@@ -111,6 +112,7 @@ try {
     /Last purchase: [A-Z][a-z]{2} \d{4} \u00b7 Junior/.test(card.meta) && /Suggest: Junior \(same as last time\)/.test(card.meta) &&
     /Why: Paid for a Junior in [A-Z][a-z]{2} \d{4}, in the app\. /.test(card.meta), card.meta);
   ok('  and the words already written: "Hi Mr." and the last name', /^Hi Mr\. Rrbrowser\d*, this is/.test(card.text), card.text);
+  ok('  the text ends with the website on its own last line, and the card keeps that line break', /\n\nOrder anytime at highschoolfirewood\.com$/.test(card.text) && card.wrap === 'pre-wrap', { text: card.text, wrap: card.wrap });
   ok('  the owner chooses: APPROVE, SKIP, HOLD; nothing to send yet', card.approve && card.skip && card.hold && !card.copy && !card.sent, card);
   ok('  and nothing runs off a phone screen', !card.overflow, card);
   artifacts.push(await chrome.screenshot('repeat-revenue-card'));

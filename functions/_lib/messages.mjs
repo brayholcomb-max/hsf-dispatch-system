@@ -6,7 +6,7 @@
    customer who never gets told their delivery is tomorrow. */
 
 import { DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from './comms.mjs';
-import { customerSalutation, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
+import { customerSalutation, properFirstName, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 import { ACK_SENT, acknowledgmentVariants, acknowledgmentText } from './acknowledgment.mjs';
 import { businessToday, tomorrowOf, businessDayRange, businessHHMM } from './business-date.mjs';
 import { clockWords } from './delivery-window.mjs';
@@ -35,6 +35,8 @@ export async function commsSettings(db) {
 /* FOR THE OPERATOR'S EYES ONLY: card headings and "opens Messages to Pat". A customer's text is
    never addressed with this; it goes through customer-name.mjs (Mr. + last name). */
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
+/* A CUSTOMER'S first name on a label: properly capitalised ("dave" is "Dave"). Drivers keep firstName. */
+const customerFirst = (full) => properFirstName(full) || 'there';
 
 /* What a card says when the name on the order cannot be addressed as Mr. + last name. */
 const LAST_NAME_WORDS_WHY = LAST_NAME_NEEDED_WORDS + '. HSF texts customers as Mr. and their ' +
@@ -159,7 +161,7 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     const drafted = reachable && named;
     due.push({
       kind: 'ACKNOWLEDGMENT', type: ACK_SENT, order_id: o.id,
-      customer_first_name: firstName(o.customer_name), customer_name: o.customer_name,
+      customer_first_name: customerFirst(o.customer_name), customer_name: o.customer_name,
       phone: o.phone || null,
       phone_ok: reachable,
       package: o.package || null,
@@ -234,7 +236,7 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     due.push({
       kind: 'DAY_BEFORE', type: DAY_BEFORE_SENT, order_id: o.id,
       route_stop_id: o.route_stop_id,
-      customer_first_name: firstName(o.customer_name), customer_name: o.customer_name,
+      customer_first_name: customerFirst(o.customer_name), customer_name: o.customer_name,
       phone: o.phone || null, phone_ok: reachable,
       delivery_date: o.route_date, window: windowPhrase(o) || null,
       /* The approved authority this draft was built from, carried so the send
@@ -319,7 +321,7 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     due.push({
       kind: 'DAY_BEFORE_UPDATE', type: DAY_BEFORE_UPDATE_SENT,
       order_id: m.order_id, route_stop_id: m.route_stop_id,
-      customer_first_name: firstName(m.customer_name), customer_name: m.customer_name,
+      customer_first_name: customerFirst(m.customer_name), customer_name: m.customer_name,
       phone: m.phone || null, phone_ok: reachable,
       delivery_date: m.now_delivery_date || m.delivery_date,
       driver_first_name: nowFirst,
