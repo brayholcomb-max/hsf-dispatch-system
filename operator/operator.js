@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.114';
+  var OPERATOR_BUILD = 'Operator 5.0H.115';
 
   var state = {
     screen: 'today',
