@@ -18,7 +18,7 @@
   'use strict';
 
 
-  var OPERATOR_BUILD = 'Operator 5.0H.106.8';
+  var OPERATOR_BUILD = 'Operator 5.0H.106.10';
 
   var state = {
     screen: 'today',
@@ -2881,10 +2881,14 @@
             '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-stop" data-id="' + esc(o.id) + '">STOP TEXTING</button>' +
           '</div>'
         : '<div class="rowcard-actions">' +
-            (o.draft ? '<button type="button" class="btn btn--sm btn--primary" data-act="rr-approve" data-id="' + esc(o.id) + '">APPROVE</button>' : '') +
+            /* ONE TAP (owner 10/8): COPY TEXT copies the whole message, website line included, and approves
+               it in the same tap. APPROVE stays as a quiet control for the review-first path. */
+            (o.draft ? '<button type="button" class="btn btn--sm btn--primary" data-act="rr-copy-approve" data-id="' + esc(o.id) + '">COPY TEXT</button>' : '') +
+            (o.draft ? '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-approve" data-id="' + esc(o.id) + '">APPROVE</button>' : '') +
             '<button type="button" class="btn btn--sm" data-act="rr-skip" data-id="' + esc(o.id) + '">SKIP</button>' +
             '<button type="button" class="btn btn--sm" data-act="rr-hold" data-id="' + esc(o.id) + '">HOLD</button>' +
           '</div>') +
+      (o.draft ? '<div class="rowcard-actions"><button type="button" class="btn btn--sm btn--quiet" data-act="rr-copy-site">COPY WEBSITE</button></div>' : '') +
       '</div>';
   }
 
@@ -8390,6 +8394,26 @@
           function () { toast('Copied. Send it from your phone, then tap I SENT IT'); },
           function () { toast('Select the text and copy it yourself'); });
       } else { toast('Select the text and copy it yourself'); }
+      return;
+    }
+    if (act === 'rr-copy-approve') {
+      /* Copy first, inside the tap (a phone only allows the clipboard during the tap), then approve. */
+      var rrBox2 = el('rrText_' + id);
+      var copied = rrBox2 && navigator.clipboard && navigator.clipboard.writeText
+        ? navigator.clipboard.writeText(rrBox2.textContent).then(function () { return true; }, function () { return false; })
+        : Promise.resolve(false);
+      return copied.then(function (ok) {
+        return reorderAction(id, { action: 'APPROVE' }, ok
+          ? 'Copied. Send it from your phone, then tap I SENT IT'
+          : 'Approved. Select the text and copy it yourself');
+      });
+    }
+    if (act === 'rr-copy-site') {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText('highschoolfirewood.com').then(
+          function () { toast('Copied highschoolfirewood.com'); },
+          function () { toast('The website is highschoolfirewood.com'); });
+      } else { toast('The website is highschoolfirewood.com'); }
       return;
     }
     if (act === 'rr-approve') return reorderAction(id, { action: 'APPROVE' }, 'Approved. Copy it and send it from your phone');

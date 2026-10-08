@@ -67,6 +67,8 @@ const ENTITIES = {
   raw_order_sources: 'SELECT * FROM raw_order_sources ORDER BY imported_at',
   communication_events: 'SELECT * FROM communication_events ORDER BY occurred_at',
   reorder_opportunities: 'SELECT * FROM reorder_opportunities ORDER BY created_at',
+  /* delivery-fee-economics-1: every long-distance fee quote and what the customer said (the learning data). */
+  delivery_fee_quotes: 'SELECT * FROM delivery_fee_quotes ORDER BY quoted_at',
   contact_consent_events: 'SELECT * FROM contact_consent_events ORDER BY occurred_at',
   /* LEGACY LINKAGE 1 (0083): last season's paid history as evidence. Exported with rows like
      orders (identities carry a name and a phone, as orders do), so an audit never reads a

@@ -98,7 +98,7 @@ try {
       meta: row ? Array.prototype.map.call(row.querySelectorAll('.rowcard-meta'), function (m) { return m.textContent; }).join(' | ') : '',
       text: row ? (row.querySelector('.rr-draft') || {}).textContent || '' : '',
       wrap: row && row.querySelector('.rr-draft') ? getComputedStyle(row.querySelector('.rr-draft')).whiteSpace : null,
-      approve: has('rr-approve'), skip: has('rr-skip'), hold: has('rr-hold'), copy: has('rr-copy'), sent: has('rr-sent'),
+      approve: has('rr-approve'), copyApprove: has('rr-copy-approve'), copySite: has('rr-copy-site'), skip: has('rr-skip'), hold: has('rr-hold'), copy: has('rr-copy'), sent: has('rr-sent'),
       state: row ? row.getAttribute('data-rrstate') : null, id: row ? row.getAttribute('data-rr') : null,
       firstName: row ? row.textContent.indexOf(${JSON.stringify(first)}) !== -1 : null,
       overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth }); })()`).then(JSON.parse);
@@ -113,16 +113,25 @@ try {
     /Why: Paid for a Junior in [A-Z][a-z]{2} \d{4}, in the app\. /.test(card.meta), card.meta);
   ok('  and the words already written: "Hi Mr." and the last name', /^Hi Mr\. Rrbrowser\d*, this is/.test(card.text), card.text);
   ok('  the text ends with the website on its own last line, and the card keeps that line break', /\n\nOrder anytime at highschoolfirewood\.com$/.test(card.text) && card.wrap === 'pre-wrap', { text: card.text, wrap: card.wrap });
-  ok('  the owner chooses: APPROVE, SKIP, HOLD; nothing to send yet', card.approve && card.skip && card.hold && !card.copy && !card.sent, card);
+  ok('  the owner chooses: COPY TEXT (one tap), SKIP, HOLD; nothing marked sent yet', card.copyApprove && card.approve && card.skip && card.hold && !card.copy && !card.sent, card);
+  ok('  and a COPY WEBSITE button', card.copySite, card);
   ok('  and nothing runs off a phone screen', !card.overflow, card);
   artifacts.push(await chrome.screenshot('repeat-revenue-card'));
   eq('opening the card sent nothing', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${card.id}'`), '0');
 
-  await chrome.eval(`(function(){ document.querySelector('[data-rr="${card.id}"] [data-act="rr-approve"]').click(); return 1; })()`);
+  /* Capture what the buttons put on the clipboard (headless Chrome has no clipboard permission). */
+  await chrome.eval(`(function(){ window.__clip = []; try { Object.defineProperty(navigator, 'clipboard', { configurable: true,
+    value: { writeText: function (t) { window.__clip.push(t); return Promise.resolve(); } } }); } catch (e) {} return 1; })()`);
+  await chrome.eval(`(function(){ document.querySelector('[data-rr="${card.id}"] [data-act="rr-copy-site"]').click(); return 1; })()`);
+  await wait(300);
+  eq('COPY WEBSITE copies just the website', await chrome.eval(`window.__clip[window.__clip.length - 1] || ''`), 'highschoolfirewood.com');
+  await chrome.eval(`(function(){ document.querySelector('[data-rr="${card.id}"] [data-act="rr-copy-approve"]').click(); return 1; })()`);
+  await wait(300);
+  ok('COPY TEXT copies the whole message, ending with the website', /^Hi Mr\. Rrbrowser\d*, this is[\s\S]*\n\nOrder anytime at highschoolfirewood\.com$/.test(String(await chrome.eval(`window.__clip[window.__clip.length - 1] || ''`))), await chrome.eval(`window.__clip[window.__clip.length - 1] || ''`));
   await wait(2500);
   await show(card.id); await wait(300);
   const approved = await read();
-  eq('APPROVE is stored', sql(`SELECT state || '|' || (approved_at IS NOT NULL) FROM reorder_opportunities WHERE id = ${lit(card.id)}`), 'APPROVED|1');
+  eq('  and approves it in the same tap', sql(`SELECT state || '|' || (approved_at IS NOT NULL) FROM reorder_opportunities WHERE id = ${lit(card.id)}`), 'APPROVED|1');
   ok('  and the row now offers COPY TEXT and I SENT IT', approved.state === 'APPROVED' && approved.copy && approved.sent && !approved.approve, approved);
   eq('  approving sent nothing', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${card.id}'`), '0');
   ok('  still nothing runs off a phone screen', !approved.overflow, approved);
