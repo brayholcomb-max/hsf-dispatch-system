@@ -66,7 +66,7 @@ await giveTruck(call, drv.data.driver_id, { capacity_juniors: 8 });
 await call('/api/operator/availability', { body: { date: DAY, driver_id: drv.data.driver_id,
   response: 'YES', requested_start: '08:00', estimated_end: '18:00' } });
 const ord = await call('/api/operator/orders', { body: { source_type: 'MANUAL',
-  submission_id: 'fup-' + stamp, customer_name: 'Jeffreyzz Followcust ' + stamp,
+  submission_id: 'fup-' + stamp, customer_name: 'Jeffreyzz Followcust ' + stamp, title: 'Mr.',   /* a RECORDED title: the surname is used */
   phone: '(555) 033-' + String(Math.floor(Math.random() * 9000) + 1000),
   address: '9 Follow Rd ' + stamp + ', Cumming', service: 'STACKED', requested_date: DAY,
   time_window: '8:00am-6:00pm', items: [{ package: 'SOPHOMORE', quantity: 1 }] } });
@@ -176,7 +176,7 @@ await wait(1500);
 {
   const copied = await js(`(window.__copied||[])[0]||''`);
   ok('COPY puts the real message on the clipboard',
-     /* Mr. + last name is the owner rule (FR1): the first name must NOT be in the greeting. */
+     /* A recorded Mr. + last name (owner rule 2026-10-08: no title is guessed): the first name must NOT be in the greeting. */
      /High School Firewood/.test(copied) && /Mr\. Followcust/.test(copied) && !/Jeffreyzz/.test(copied), copied.slice(0, 200));
   ok('  the same words the server prepared, not a placeholder',
      /how everything went/i.test(copied) && /come fix it/i.test(copied), copied.slice(0, 200));

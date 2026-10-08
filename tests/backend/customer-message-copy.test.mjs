@@ -46,8 +46,9 @@ const EM_DASH = /—/;
 
 console.log('\n== 1. the acknowledgement is the owner\'s wording, word for word ==');
 {
-  const order = { customer_name: 'ZZ Test Customer' };
+  const order = { customer_name: 'ZZ Test Customer', title: 'Mr.' };   /* a RECORDED title: the surname is used */
   const text = acknowledgmentText(order, { actor: 'OPERATOR' });
+  eq('with NO recorded title it is the first name, never a guessed Mr.', acknowledgmentText({ customer_name: 'ZZ Test Customer' }, { actor: 'OPERATOR' }).slice(0, 20), 'Hi ZZ, this is Lyle ');
   eq('Lyle, RECOMMENDED', text,
     'Hi Mr. Customer, this is Lyle with High School Firewood. Thanks for ordering from us. ' +
     'We received your online order and will follow up with delivery details the day before your order.');
@@ -64,7 +65,7 @@ console.log('\n== 1. the acknowledgement is the owner\'s wording, word for word 
 
 console.log('\n== 2. day-before: a general window, and who sends the precise time ==');
 {
-  const base = { customerName: 'ZZ Test Customer', driverFirstName: 'Sam', rangeStart: 540, rangeEnd: 630, actor: 'OPERATOR' };
+  const base = { customerName: 'ZZ Test Customer', customerTitle: 'Mr.', driverFirstName: 'Sam', rangeStart: 540, rangeEnd: 630, actor: 'OPERATOR' };
   const t = dayBeforeRouteText({ ...base, when: 'tomorrow' });
   ok('greets the customer as Mr. + last name', t.startsWith('Hi Mr. Customer, '), t.slice(0, 20));
   ok('signed by Lyle', /this is Lyle with High School Firewood\./.test(t), t);
@@ -108,7 +109,7 @@ console.log('\n== 3. the day-of ETA, from the driver\'s phone ==');
 
 console.log('\n== 4. the follow-up, a day after COMPLETE ==');
 {
-  const t = followUpText({ customerName: 'ZZ Test Customer', driverFirstName: 'Sam', stacked: true });
+  const t = followUpText({ customerName: 'ZZ Test Customer', customerTitle: 'Mr.', driverFirstName: 'Sam', stacked: true });
   ok('greets the customer as Mr. + last name', t.startsWith('Hi Mr. Customer, '), t.slice(0, 30));
   ok('signed by Bray (the routine check-in is Bray\'s)', /this is Bray with High School Firewood\./.test(t), t);
   ok('asks about the stacking when it was stacked', /the firewood, the stacking, and your experience with Sam\?/.test(t), t);

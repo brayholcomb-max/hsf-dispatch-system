@@ -48,7 +48,7 @@ async function makeOrder(suffix, phone) {
   const name = 'ZZ Ack ' + suffix + ' ' + tag;
   const address = (stamp + (++addrSeq) * 7) + ' Ack Way ' + suffix;
   await call('/api/operator/orders', {
-    body: { source_key: 'ack-' + stamp + '-' + suffix, customer_name: name,
+    body: { source_key: 'ack-' + stamp + '-' + suffix, customer_name: name, title: 'Mr.',
             phone, address, package: 'SOPHOMORE', service: 'STACKED',
             requested_date: '2027-01-09', source_timestamp: new Date().toISOString() }
   });
@@ -91,8 +91,8 @@ for (const v of card.variants) {
     /received your online order|order came through/i.test(v.text));
   ok(v.id + ' says a follow-up is coming, without saying when',
     /follow up with delivery details|be in touch with delivery details/i.test(v.text));
-  /* MR. + LAST NAME (owner rule 2026-09-25), never the first name. */
-  ok(v.id + ' greets them as Mr. + last name', v.text.indexOf('Hi Mr. ' + tag + ',') === 0, v.text.slice(0, 30));
+  /* A RECORDED Mr. + last name (owner rule 2026-10-08: no title is ever guessed), never the first name. */
+  ok(v.id + ' greets them as a recorded Mr. + last name', v.text.indexOf('Hi Mr. ' + tag + ',') === 0, v.text.slice(0, 30));
   ok(v.id + ' has no em dash', !/\u2014/.test(v.text), v.text);
 }
 

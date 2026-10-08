@@ -52,7 +52,7 @@ const artifacts = [];
 
 try {
   const made = await api('/api/operator/orders', { body: { source_type: 'MANUAL', submission_id: 'rrb-' + stamp,
-    customer_name: name, phone, address: '77 Zrrb Way, Cumming', service: 'STACKED', requested_date: delivered,
+    customer_name: name, title: 'Mr.', phone, address: '77 Zrrb Way, Cumming', service: 'STACKED', requested_date: delivered,
     items: [{ package: 'JUNIOR', quantity: 1 }] } });
   const OID = made.data.order_id;
   sql(`UPDATE orders SET created_at = ${lit(ordered + 'T15:00:00.000Z')} WHERE id = ${lit(OID)}`);

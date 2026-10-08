@@ -84,7 +84,7 @@ try {
 
   const o = await api('/api/operator/orders', { body: {
     source_type: 'WEBSITE', source_key: 'friui-' + stamp,
-    customer_name: 'ZZ Friday UI Cust ' + stamp,
+    customer_name: 'ZZ Friday UI Cust ' + stamp, title: 'Mr.',   /* a RECORDED title: the surname is used */
     phone: '(555) 071-' + stamp.slice(-4),
     address: '3 Friday Way, Cumming', service: 'STACKED', requested_date: FUTURE,
     source_timestamp: new Date().toISOString(),
@@ -229,7 +229,7 @@ try {
       ok('  as clock times', /\d{1,2}:\d{2} (AM|PM)/.test(sheet.text), sheet.text.slice(0, 300));
 
       /* THE MESSAGE ITSELF. */
-      /* MR. + LAST NAME (owner rule 2026-09-25): "ZZ Friday UI Cust <stamp>" is Mr. Cust. */
+      /* A RECORDED Mr. + last name (owner rule 2026-10-08, no title is ever guessed): "ZZ Friday UI Cust <stamp>" is Mr. Cust. */
       ok('the message names the customer as Mr. + last name', /^Hi Mr\. Cust,/.test(sheet.body), sheet.body.slice(0, 60));
       ok('  introduces the sender', /with High School Firewood\./.test(sheet.body), sheet.body.slice(0, 90));
       ok('  names the driver', /is scheduled to deliver your firewood/.test(sheet.body), sheet.body);

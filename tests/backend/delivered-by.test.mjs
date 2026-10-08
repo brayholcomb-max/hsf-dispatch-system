@@ -147,14 +147,15 @@ console.log('\n== many orders at once agree with one at a time ==');
   }
 }
 
-console.log('\n== addressing a customer: Mr. + last name (owner rule 2026-09-25) ==');
+console.log('\n== addressing a customer: a recorded title + last name, else the first name (owner rule 2026-10-08) ==');
 {
   /* SUPERSEDED: "no title means the first name, never a guessed honorific". The owner has ruled
      that every customer contact is Mr. + LAST name; a title somebody recorded is kept; a missing
      last name is never invented. See customer-name.test.mjs. */
   eq('a stored title is used', addressCustomer({ customer_name: 'Gregory Jones', title: 'Mrs' }).greeting, 'Mrs. Jones');
-  eq('  no title means Mr. + last name, never the first name',
-     addressCustomer({ customer_name: 'Gregory Jones' }).greeting, 'Mr. Jones');
+  /* OWNER RULE 2026-10-08: no recorded title means the first name, never a guessed Mr. */
+  eq('  no title means the first name, never a guessed Mr.',
+     addressCustomer({ customer_name: 'Gregory Jones' }).greeting, 'Jeffrey');
   /* owner rule 2026-10-05, first name only when no reliable title; matches live since 38ebb0a. */
   eq('  a first name alone: greeted by the first name, no title, no invented surname',
      addressCustomer({ customer_name: 'Jeffrey' }).greeting, 'Jeffrey');

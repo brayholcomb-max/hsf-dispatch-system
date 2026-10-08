@@ -91,7 +91,7 @@ const others = {
   'service recovery': serviceFollowUpText(NAME, 'BRAY'),
   'old day-before': dayBeforeText(order),
   'reorder ask': draftFor({ customer_name: NAME, trigger_model: 'ANNIVERSARY' }, 'OPERATOR').text,
-  'long-distance fee': customerFeeText({ surchargeCents: 3500, totalCents: 33000, customerName: NAME, actor: 'OPERATOR' }),
+  'long-distance fee': customerFeeText({ surchargeCents: 3500, totalCents: 33000, customerName: NAME, title: 'Mr.', actor: 'OPERATOR' }),
   'driver ETA': M.preArrival({ partOfDay: 'MORNING', title: '', name: NAME, driver: 'Lowell', eta: '9:05 AM' }),
   'driver not home (enough info)': M.absentEnough({ partOfDay: 'AFTERNOON', title: '', name: NAME }),
   'driver not home (not enough)': M.absentNotEnough({ partOfDay: 'AFTERNOON', title: '', name: NAME }),
@@ -107,7 +107,9 @@ ok('the check-in never asks for a review at all', !/review|google/i.test(others[
 console.log('\n== the long-distance fee text is greeted and signed, and the owner\'s words are kept ==');
 {
   const t = others['long-distance fee'];
-  ok('Mr. + last name', /^Hi Mr\. Cedarby, this is Lyle with High School Firewood\. /.test(t), t);
+  ok('a RECORDED Mr. + last name', /^Hi Mr\. Cedarby, this is Lyle with High School Firewood\. /.test(t), t);
+  const tNo = customerFeeText({ surchargeCents: 3500, totalCents: 33000, customerName: NAME, actor: 'OPERATOR' });
+  ok('  with NO recorded title: the first name, never a guessed Mr.', /^Hi Orrin, this is Lyle with High School Firewood\. /.test(tNo) && !/Mr\.|Cedarby/.test(tNo), tNo);
   ok('  the owner\'s sentence is unchanged inside it',
      t.endsWith(customerMessage({ surchargeCents: 3500, totalCents: 33000 })), t);
   /* owner rule 2026-10-05, first name only when no reliable title; matches live since 38ebb0a: a first name alone is greeted by that first name, with no title and no invented surname. */

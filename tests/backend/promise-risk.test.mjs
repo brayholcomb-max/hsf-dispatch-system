@@ -80,14 +80,16 @@ console.log('\n== the customer update is prepared, never sent ==');
 {
   eq('inside the promise: no update', customerUpdateDraft({ customerName: 'Pat Smith', forecastArrivalMin: M(14, 5), minutesOver: 0 }).needed, false);
   eq('a few minutes over: watched, not texted', customerUpdateDraft({ customerName: 'Pat Smith', forecastArrivalMin: M(14, 20), minutesOver: 4 }).reason, 'WATCHING');
-  const d = customerUpdateDraft({ customerName: 'Pat Smith', forecastArrivalMin: M(15, 17), minutesOver: 22, actor: 'OPERATOR' });
+  const d = customerUpdateDraft({ customerName: 'Pat Smith', customerTitle: 'Mr.', forecastArrivalMin: M(15, 17), minutesOver: 22, actor: 'OPERATOR' });
   ok('more than 5 minutes over: a draft', d.needed && typeof d.text === 'string', d);
   ok('  from the person who will send it', /this is Lyle with High School Firewood/.test(d.text), d.text);
   ok('  with an honest, rounded estimate — not an invented exact minute', /around 3:20 PM/.test(d.text), d.text);
   /* SUPERSEDED POLICY (owner rule 2026-09-25). This asserted "first name only: HSF never guesses a
      Mr. or Mrs." The owner has since ruled that every customer contact is addressed as Mr. + LAST
      name, never the first name, and never with an invented last name (customer-name.mjs). */
-  ok('  Mr. + last name, never the first name', /^Hi Mr\. Smith, /.test(d.text) && !/\bPat\b/.test(d.text), d.text);
+  ok('  a RECORDED Mr. + last name, never the first name', /^Hi Mr\. Smith, /.test(d.text) && !/\bPat\b/.test(d.text), d.text);
+  const dNo = customerUpdateDraft({ customerName: 'Pat Smith', forecastArrivalMin: M(15, 17), minutesOver: 22, actor: 'OPERATOR' });
+  ok('  with NO recorded title: the first name, never a guessed Mr.', /^Hi Pat, /.test(dNo.text) && !/Mr\.|Smith/.test(dNo.text), dNo.text);
   const noLast = customerUpdateDraft({ customerName: 'Pat', forecastArrivalMin: M(15, 17), minutesOver: 22, actor: 'OPERATOR' });
   /* owner rule 2026-10-05, first name only when no reliable title; matches live since 38ebb0a: a first name alone is a draft greeted by that first name. */
   ok('  first name only: a draft greeted by the first name, no title, no invented surname',

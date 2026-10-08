@@ -40,7 +40,7 @@
 
 import { newId, nowIso, dollarStringFromCents } from './db.mjs';
 import { normalizePhone } from './canonical.mjs';
-import { customerSalutation, normalizeTitle, withoutEmDash, DEFAULT_TITLE, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
+import { customerSalutation, normalizeTitle, withoutEmDash, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 import { senderPhrase } from './sender-identity.mjs';
 
 export const POLICY = {
@@ -355,7 +355,12 @@ const oneCase = (w) => (w === w.toLowerCase() || w === w.toUpperCase()
    first name, and an identity whose surname the importer could not stand behind may be greeted by
    a one-word first name but never by a surname read out of a longer name. */
 export function salutationFor(o) {
-  const bySurname = (s) => customerSalutation((normalizeTitle(o.title) || DEFAULT_TITLE) + ' ' + oneCase(String(s).trim()));
+  /* A confirmed surname is used only with a title somebody RECORDED. With none, HSF never guesses Mr.
+     or Ms. (owner rule 2026-10-08, customer-name.mjs): the customer is greeted by the first name the
+     order has, or LAST NAME NEEDED when it has none. */
+  const bySurname = (s) => (normalizeTitle(o.title)
+    ? customerSalutation(normalizeTitle(o.title) + ' ' + oneCase(String(s).trim()))
+    : customerSalutation(o.customer_name));
   if (o.name_from === 'IDENTITY') {
     if (Number(o.surname_missing || 0) || !o.surname) {
       const first = customerSalutation(o.customer_name, { title: o.title });

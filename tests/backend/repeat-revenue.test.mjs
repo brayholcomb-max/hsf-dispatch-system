@@ -47,10 +47,13 @@ for (const s of ['stop by at 2', 'can you come at 3', 'yes, a junior please', 'c
 
 console.log('\n== the words: Mr. + last name, the sender who is signed in, no discount, no em dash (pure) ==');
 {
-  const o = { customer_name: 'ZZ Wren Pureton', trigger_model: 'ANNIVERSARY' };
+  /* A RECORDED Mr.: the surname is used (owner rule 2026-10-08: HSF never guesses a title). */
+  const o = { customer_name: 'ZZ Wren Pureton', title: 'Mr.', trigger_model: 'ANNIVERSARY' };
   ok('Bray signs as Bray', /^Hi Mr\. Pureton, this is Bray with High School Firewood\. /.test(draftFor(o, 'BRAY').text), draftFor(o, 'BRAY'));
   ok('Lyle signs as Lyle', /^Hi Mr\. Pureton, this is Lyle with High School Firewood\. /.test(draftFor(o, 'OPERATOR').text));
   ok('nobody signed in: the company, never an invented person', /this is High School Firewood\./.test(draftFor(o, 'ADMIN').text));
+  ok('NO recorded title: the first name, never a guessed Mr. ("Hey Wren,")', /^Hey Wren, this is Bray with High School Firewood\. /.test(draftFor({ customer_name: 'Wren Pureton', trigger_model: 'ANNIVERSARY' }, 'BRAY').text) &&
+    !/Mr\.|Pureton/.test(draftFor({ customer_name: 'Wren Pureton', trigger_model: 'ANNIVERSARY' }, 'BRAY').text));
   ok('a recorded Ms. is kept', /^Hi Ms\. Pureton,/.test(draftFor({ ...o, title: 'Ms.' }, 'BRAY').text));
   const f = followUpDraftFor(o, 'BRAY').text;
   ok('the follow-up greets and signs the same way', /^Hi Mr\. Pureton, this is Bray with High School Firewood\. Just following up/.test(f), f);
@@ -79,21 +82,25 @@ console.log('\n== the words: Mr. + last name, the sender who is signed in, no di
   eq('  an empty name: no greeting, no draft', [reorderGreeting({ customer_name: '' }), draftFor({ customer_name: '' }, 'BRAY').blocker], [null, 'LAST_NAME_NEEDED']);
   eq('no name at all: LAST NAME NEEDED, no words', draftFor({ customer_name: '' }, 'BRAY').ok, false);
   eq('  a household is not a first name: LAST NAME NEEDED', draftFor({ customer_name: 'The Smiths' }, 'BRAY').ok, false);
-  eq('a linked identity with a confirmed surname and a one-word name is greeted by that surname',
-    salutationFor({ customer_name: 'Wren', surname: 'Pureton' }).salutation, 'Mr. Pureton');
+  eq('a linked identity with a confirmed surname, a one-word name and a recorded Mr. is greeted by that surname',
+    salutationFor({ customer_name: 'Wren', surname: 'Pureton', title: 'Mr.' }).salutation, 'Mr. Pureton');
+  eq('  with NO recorded title the confirmed surname is not given a guessed Mr.: the first name',
+    salutationFor({ customer_name: 'Wren', surname: 'Pureton' }).salutation, 'Wren');
   eq('  and with no surname at all, the first name, never an invented surname',
     [salutationFor({ customer_name: 'Wren', surname: null }).salutation, salutationFor({ customer_name: 'Wren', surname: null }).lastName], ['Wren', null]);
   eq('an IDENTITY with a one-word name and a confirmed surname: that surname (no crash on a null lastName)',
-    salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren', surname: 'pureton' }).salutation, 'Mr. Pureton');
-  eq('an IDENTITY flagged surname_missing with two words: LAST NAME NEEDED, no surname read out of the name',
-    salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren Pureton', surname: null, surname_missing: 1 }).ok, false);
+    salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren', surname: 'pureton', title: 'Mr.' }).salutation, 'Mr. Pureton');
+  eq('an IDENTITY flagged surname_missing with two words and a recorded title: LAST NAME NEEDED, no surname read out of the name',
+    salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren Pureton', surname: null, surname_missing: 1, title: 'Ms.' }).ok, false);
+  eq('  and with no recorded title it is the first name, never a surname',
+    salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren Pureton', surname: null, surname_missing: 1 }).salutation, 'Wren');
   eq('  flagged surname_missing with one word: the first name only',
     salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren', surname: null, surname_missing: 1 }).salutation, 'Wren');
   /* The importer stores surnames lower-cased; the customer never reads "Mr. pureton". */
-  eq('a linked identity: the spelling comes from their own name', salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren McPureton', surname: 'mcpureton' }).salutation, 'Mr. McPureton');
-  eq('  a one-case surname is title-cased', salutationFor({ name_from: 'IDENTITY', customer_name: 'wren', surname: 'du pienaar' }).salutation, 'Mr. Du Pienaar');
-  eq('  a name that disagrees with the confirmed surname: the surname wins', salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren Other', surname: 'pureton' }).salutation, 'Mr. Pureton');
-  eq('  surname_missing: LAST NAME NEEDED even with two words', salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren Other', surname_missing: 1 }).ok, false);
+  eq('a linked identity: the spelling comes from their own name', salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren McPureton', surname: 'mcpureton', title: 'Mr.' }).salutation, 'Mr. McPureton');
+  eq('  a one-case surname is title-cased', salutationFor({ name_from: 'IDENTITY', customer_name: 'wren', surname: 'du pienaar', title: 'Mr.' }).salutation, 'Mr. Du Pienaar');
+  eq('  a name that disagrees with the confirmed surname: the surname wins', salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren Other', surname: 'pureton', title: 'Mr.' }).salutation, 'Mr. Pureton');
+  eq('  surname_missing + recorded title: LAST NAME NEEDED even with two words', salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren Other', surname_missing: 1, title: 'Mr.' }).ok, false);
 }
 
 console.log('\n== cadence: one ask, at most one follow-up, never a third (pure) ==');
@@ -221,7 +228,10 @@ const sentCount = () => Number(sql(`SELECT COUNT(*) FROM communication_events WH
 /* App customers (Repeat Revenue 1). */
 const A = 'ZZ Ann Rrsmith' + stamp, B = 'ZZ' + stamp, C = 'ZZ Dan Rropen' + stamp, D = 'ZZ Eve Rrfix' + stamp,
   F = 'ZZ Gus Rrlapse' + stamp, G = 'ZZ Hal Rrsoon' + stamp;
-await paidCustomer(1, A, 'JUNIOR', '2032-10-15', '2032-10-18', 295);
+const aOrderId = await paidCustomer(1, A, 'JUNIOR', '2032-10-15', '2032-10-18', 295);
+/* A has a RECORDED title, so the surname is used. Everyone else below has none: HSF never guesses
+   Mr./Ms. (owner rule 2026-10-08), so they are greeted by the first name. The fixture first name is "ZZ". */
+sql(`UPDATE orders SET title = 'Mr.' WHERE id = ${lit(aOrderId)}`);
 await paidCustomer(2, B, 'SOPHOMORE', '2032-10-12', '2032-10-14', 109);
 await paidCustomer(3, C, 'JUNIOR', '2032-10-10', '2032-10-12', 295);
 await req('/api/operator/orders', { body: { source_type: 'MANUAL', submission_id: 'rr-open-' + stamp, customer_name: C,
@@ -262,7 +272,7 @@ const q1 = await queue();
 eq('the season is named July to June', q1.season, '2033-34');
 const a = find(q1, A), b = find(q1, B), f = find(q1, F);
 ok('a customer who ordered around this time last season is offered', !!a && a.trigger_model === 'ANNIVERSARY', a);
-ok('  the text says "Mr." and the last name, never the first name',
+ok('  a RECORDED Mr.: the text says "Mr." and the last name, never the first name',
   a && /^Hi Mr\. Rrsmith\d*, this is .*High School Firewood\. You ordered firewood from us around this time before/.test(a.draft), a && a.draft);
 ok('  the row names the customer as Mr. + last name', a && a.customer === 'Mr. Rrsmith' + stamp, a && a.customer);
 ok('  the text has no em dash and promises no discount', a && !/—/.test(a.draft) && !/discount|%|off\b/i.test(a.draft));
@@ -273,6 +283,8 @@ ok('  and the reason eligible, in words', a && /^Paid for a Junior in Oct 2032, 
 eq('  it waits for the owner: ELIGIBLE, not approved', a && a.state, 'ELIGIBLE');
 ok('a customer with no usable name (no first name, no surname) is offered with no draft: LAST NAME NEEDED',
   !!b && b.draft === null && /LAST NAME NEEDED/.test(b.blocker || '') && b.customer === null, b);
+ok('a customer with NO recorded title is greeted by the first name, never a guessed Mr.',
+  !!f && /^Hey ZZ, this is /.test(f.draft || '') && !/Mr\.|Rrlapse/.test(f.draft || '') && f.customer === 'ZZ', f);
 ok('a customer who has burned through a Junior since August is offered by time since last order',
   !!f && f.trigger_model === 'ELAPSED' && /It has been a little while/.test(f.draft || ''), f);
 ok('a customer with an order already coming is not asked', !find(q1, C));
@@ -292,11 +304,10 @@ ok('a CONFIRMED linked customer is eligible, around this time last season', !!l 
 eq('  one row, HISTORY_LINKED, dated by the link (ledger date of the paid order)',
   [rowOf(20), sql(`SELECT last_paid_date || '|' || anniversary_date || '|' || last_amount_cents FROM reorder_opportunities WHERE phone_key = '${pk(20)}'`)],
   ['ELIGIBLE||HISTORY_LINKED', '2032-10-22|2033-10-18|29500']);
-ok('  greeted by the confirmed surname, signed by whoever is signed in', l && l.customer === 'Mr. Rrlinked' + stamp && /^Hi Mr\. Rrlinked\d+, this is .*High School Firewood\. You ordered firewood/.test(l.draft), l && l.draft);
+ok('  no title is recorded on a linked identity, so no Mr. is guessed from the confirmed surname: the first name, signed by whoever is signed in', l && l.customer === 'ZZ' && /^Hey ZZ, this is .*High School Firewood\. You ordered firewood/.test(l.draft) && !/Mr\.|Rrlinked/.test(l.draft), l && l.draft);
 ok('  and the reason says the order form and the paid ledger agree', l && /order form and your paid ledger agree \(you confirmed the match\)/.test(l.reason), l && l.reason);
 const solo = (q1.opportunities || []).find((o) => o.customer_name === 'ZZ Solo' + stamp);
-ok('a linked customer flagged with no surname: CUSTOMER LAST NAME NEEDED, no words, even with two words in the name', !!solo && solo.draft === null && solo.customer === null, solo);
-eq('  and it cannot be approved', (await act(solo.id, 'APPROVE')).status, 400);
+ok('a linked customer flagged with no surname and no title: greeted by the first name, no surname read out of the name', !!solo && /^Hey ZZ, this is /.test(solo.draft || '') && !/Solo/.test(solo.draft || ''), solo);
 for (const [n, what] of [[24, 'a LATER (parked) link'], [25, 'a REJECTED link'], [26, 'an unpaid ledger row'], [27, 'a canceled ledger row'], [28, 'a free ledger row']]) {
   eq(what + ' never qualifies: no opportunity', rowsFor(n), 0);
 }
@@ -395,7 +406,7 @@ ok('5 days later: no follow-up offered', !((await queue('2033-10-25')).follow_up
 eq('  and none can be recorded', [(await act(lf.id, 'FOLLOW_UP_SENT', {}, '2033-10-25')).status, sentCount()], [400, s1]);
 const q10 = await queue('2033-10-31');
 const fu = (q10.follow_ups || []).find((o) => o.id === lf.id);
-ok('11 days later, no reply, no order: the follow-up is drafted', !!fu && /^Hi Mr\. Rrfollow\d+, this is .*High School Firewood\. Just following up/.test(fu.draft), fu);
+ok('11 days later, no reply, no order: the follow-up is drafted (no recorded title: the first name, no guessed Mr.)', !!fu && /^Hey ZZ, this is .*High School Firewood\. Just following up/.test(fu.draft) && !/Mr\.|Rrfollow/.test(fu.draft), fu);
 ok('  it is not a new opportunity and not back in the approval queue', !find(q10, LN('follow')) && rowsFor(36) === 1);
 const fs1 = await act(lf.id, 'FOLLOW_UP_SENT', {}, '2033-10-31');
 eq('I SENT THE FOLLOW-UP records it', [fs1.data.follow_up_sent, msgs()], [true, 2]);

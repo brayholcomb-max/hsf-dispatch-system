@@ -108,15 +108,15 @@ for (let i = 1; i < 6; i++) {
 eq('six customers are booked for the day', ORDERS.length, 6);
 
 /* ======================================================================== */
-console.log('\n== step 2: an acknowledgement draft exists, to the customer as Mr. + last name ==');
+console.log('\n== step 2: an acknowledgement draft exists, to the customer by first name (no title recorded, so none guessed) ==');
 {
   const pv = ONLINE ? await req('/api/operator/orders/' + ONLINE + '/acknowledge', { body: { preview: true } }) : { status: 0, data: null };
   eq('the draft is offered', pv.status, 200, pv.data);
   const card = (pv.data && pv.data.card) || {};
   const rec = (card.variants || []).find((v) => v.id === 'RECOMMENDED');
-  /* MR. + LAST NAME (owner rule 2026-09-25). The fixture ends in a numeric stamp, which is not a
-     name, so the last name is "Online". */
-  ok('  it greets the customer as Mr. + last name', !!rec && rec.text.indexOf('Hi Mr. Online,') === 0, rec && rec.text);
+  /* OWNER RULE 2026-10-08: a website row records no title, so HSF never guesses Mr./Ms.: the first
+     name. The fixture's first word is the marker "ZZ" (and its last is a numeric stamp, not a name). */
+  ok('  it greets the customer by first name, with no guessed title', !!rec && rec.text.indexOf('Hi ZZ,') === 0 && !/Mr\.|Online/.test(rec.text), rec && rec.text);
   eq('  addressed to the customer\'s number', card.phone, online && online.phone);
   eq('  and nothing has been sent yet', !!card.sent, false);
   const due = ((await req('/api/operator/messages-due')).data || {}).due || [];

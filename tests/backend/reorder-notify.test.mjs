@@ -59,7 +59,7 @@ async function world() {
 /* A past customer due today: an anchor order (the name) and the queue row derive() would write. */
 function due(raw, n, { createdAt, name } = {}) {
   const ts = createdAt || iso(Date.now() - 3600000);
-  ins(raw, 'orders', { id: 'ord_rr' + n, canonical_key: 'k_rr' + n, customer_name: name || ('ZZ Ann Rrdue' + n),
+  ins(raw, 'orders', { id: 'ord_rr' + n, canonical_key: 'k_rr' + n, customer_name: name || ('ZZ Ann Rrdue' + n), title: 'Mr.',
     phone: '(555) 019-01' + String(n).padStart(2, '0'), address: n + ' Fixture Rd', package: 'JUNIOR', service: 'STACKED',
     order_status: 'COMPLETED', requested_date: addDays(today, -350), planned_date: addDays(today, -350), amount_due_cents: 29500,
     data_mode: 'PRODUCTION', created_at: ts, updated_at: ts });
@@ -135,7 +135,7 @@ console.log('\n== 3. both see one TODAY card; whoever acts first wins ==');
   const qJ = await queueAs(db, LYLE), qB = await queueAs(db, BRAY);
   eq('Lyle and Bray read the same queue', [qJ.count, qB.count], [4, 4]);
   const target = qJ.opportunities.find((o) => o.id === 'rro_1');
-  ok('  with a drafted text that greets by surname', !!target && /^Hi Mr\. Rrdue1, this is Lyle with High School Firewood\. /.test(target.draft || ''), target && target.draft);
+  ok('  with a drafted text that greets by surname (a recorded Mr.)', !!target && /^Hi Mr\. Rrdue1, this is Lyle with High School Firewood\. /.test(target.draft || ''), target && target.draft);
   const ap = await act(db, LYLE, { id: 'rro_1', action: 'APPROVE' });
   const sent = await act(db, LYLE, { id: 'rro_1', action: 'SENT' });
   ok('Lyle approves and marks I SENT IT', ap.approved === true && sent.sent === true, { ap, sent });

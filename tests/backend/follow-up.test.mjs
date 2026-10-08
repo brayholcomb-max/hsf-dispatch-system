@@ -54,7 +54,7 @@ async function req(path, { method = 'GET', body = null, token = OP } = {}) {
 console.log('\n== the message Bray actually sends ==');
 {
   const t = followUpText({
-    customerName: 'Dana Fields', driverFirstName: 'Conrad',
+    customerName: 'Dana Fields', customerTitle: 'Mr.', driverFirstName: 'Conrad',
     stacked: true, reviewStars: 5, actor: { identity: 'BRAY' }
   });
   /* WHO IT IS FROM DEPENDS ON WHO IS SENDING IT (5.0H.67). This used to be a
@@ -68,8 +68,10 @@ console.log('\n== the message Bray actually sends ==');
        customerName: 'Dana Fields', driverFirstName: 'Conrad',
        stacked: true, reviewStars: 5, actor: { identity: 'OPERATOR' } })), null);
   ok('  and opens on the timing', /been about a day since your delivery/.test(t), t);
-  /* MR. + LAST NAME (owner rule 2026-09-25), never the first name. */
-  ok('  addresses the customer as Mr. + last name', /^Hi Mr\. Fields,/.test(t) && !/Dana/.test(t), t.slice(0, 40));
+  /* A RECORDED title + last name (owner rule 2026-10-08: HSF never guesses a title), never the first name. */
+  ok('  addresses the customer as Mr. + last name when a Mr. is recorded', /^Hi Mr\. Fields,/.test(t) && !/Dana/.test(t), t.slice(0, 40));
+  const noTitle = followUpText({ customerName: 'Dana Fields', driverFirstName: 'Conrad', actor: { identity: 'BRAY' } });
+  ok('  with NO recorded title it is the first name, never a guessed Mr.', /^Hi Dana, /.test(noTitle) && !/Mr\.|Fields/.test(noTitle), noTitle.slice(0, 40));
   ok('  no em dash', !/\u2014/.test(t), t);
   ok('  names the driver', /your experience with Conrad/.test(t), t);
   ok('  asks about the stacking', /the firewood, the stacking, and/.test(t), t);
@@ -114,7 +116,7 @@ console.log('\n== the routine check-in no longer thanks anybody for a review =='
 
 console.log('\n== the owner wrote three paragraphs, and it is three paragraphs ==');
 {
-  const t = followUpText({ customerName: 'Sam Price', driverFirstName: 'Alton' });
+  const t = followUpText({ customerName: 'Sam Price', customerTitle: 'Mr.', driverFirstName: 'Alton' });
   const paras = t.split('\n\n');
   eq('three paragraphs', paras.length, 3, paras);
   ok('  the greeting and the reason are one', /^Hi Mr\. Price, this is Bray with High School Firewood\. I wanted to check in now that it's been about a day since your delivery\.$/.test(paras[0]), paras[0]);
