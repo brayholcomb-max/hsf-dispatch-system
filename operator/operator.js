@@ -5027,7 +5027,7 @@
   }
 
   function wsFirst(name) {
-    return String(name || '').trim().split(/\s+/)[0] || 'The driver';
+    return String(name || '').trim().replace(/^zz\s+/i, '').split(/\s+/)[0] || 'The driver';
   }
 
   /* "17:45" -> "5:45 PM". Availability is stored as a 24-hour time. */

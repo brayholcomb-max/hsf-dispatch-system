@@ -125,7 +125,7 @@ ok('a two-driver day was set up', !!A.id && !!B.id && ids.every(Boolean), { A, B
   const refs = (await req('/api/operator/referrals')).data || {};
   const mine = (refs.referrals || []).find((x) => x.order_id === R);
   ok('the referrals read names him, first name for the sticker', mine && mine.driver_id === referrer.id &&
-     mine.first_name === referrer.name.split(' ')[0], mine);
+     mine.first_name === referrer.name.replace(/^ZZ\s+/i, '').split(' ')[0] /* a fixture "ZZ" prefix is not a name */, mine);
   const exp = await req('/api/operator/export?entity=orders&format=json');
   const rows = (exp.data && (exp.data.rows || exp.data.data || exp.data)) || [];
   const row = (Array.isArray(rows) ? rows : []).find((x) => x.id === R);
