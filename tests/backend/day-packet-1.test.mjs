@@ -1,16 +1,19 @@
-/* DAY-PACKET-1 — THE DRIVER TEXTS AND LYLE'S DAY, FROM THE DAY AS SENT (2026-10-02).
+/* THE DAY PACKET: DRIVER GROUP TEXT AND LYLE TEXT, FROM THE PLAN AS SENT
+ * (day-packet-1 2026-10-02, reshaped by owner-review-train-3 2026-10-08).
  *
- *   PART A (pure)    buildDayPacket over hand-built facts: missing times fail closed, the return comes
- *                    from the route's own last segment, reloads, the gear line, phone blockers only
- *                    when a phone is not ready, first names, no em dash, Lyle's first arrival and last
- *                    barn task, Lyle never assumed to be loading, the fingerprint moves with every
- *                    material input and not with anything else.
- *   PART S (static)  drafts only (no send, no write), phone readiness reused, not re-judged.
- *   PART L (live)    a real day planned and sent on the local server: the packet matches the routes in
- *                    the database; an added order, a cancellation, a driver withdrawing, a truck change
- *                    and a hard hours change each make the packet stale; nothing can be copied while
- *                    the day has changed since it was sent; after the repair is sent the packet is
- *                    rebuilt from the new routes; reading the packet writes nothing.
+ *   PART A (pure)    buildDayPacket over hand-built facts: the exact sent times in both texts, nothing
+ *                    invented ("(not in the plan yet)" where the plan holds no time), the equipment
+ *                    exception, the optional weather line, the loading order, Lyle's arrival / owner-out /
+ *                    reload piles, the fingerprint moving with the plan and not with status.
+ *   PART P (pure)    packetStates over stored rows: NOT_SENT, SENT, STALE_NEW_PLAN (old text kept, new draft
+ *                    NOT SENT), PLAN_CHANGING; COPY is not a state transition.
+ *   PART S (static)  drafts only (no SMS, no provider), phone readiness and the committed plan are reused,
+ *                    the migration is not destructive and no planning trigger watches the new tables.
+ *   PART L (live)    a real day planned and sent on the local server: the drafts appear after APPROVE & SEND
+ *                    from exactly the sent plan's times; reading writes nothing; COPY does not mark sent and
+ *                    I SENT IT does (once); an equipment exception changes the draft; a plan change after
+ *                    sent shows STALE, NEW PLAN with a regenerated NOT SENT draft and keeps the old record;
+ *                    a refused I SENT IT (stale fingerprint, gaps remain) records nothing.
  *                    NOT RUN when no server answers.
  *
  *   node tests/backend/day-packet-1.test.mjs
@@ -18,15 +21,17 @@
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
-import { buildDayPacket, packetBasis, fingerprintOf, firstName, plainText, clockMin } from '../../functions/_lib/day-packet.mjs';
+import { buildDayPacket, fingerprintOf, firstName, plainText, clockMin, GAP } from '../../functions/_lib/day-packet.mjs';
+import { packetStates } from '../../functions/_lib/day-packet-store.mjs';
 import { emptyDays } from '../fixture-day.mjs';
 import { giveTruck, approveDay } from './_approve-helper.mjs';
 
 const read = (f) => readFileSync(new URL('../../' + f, import.meta.url), 'utf8');
+const code = (f) => read(f).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*--.*$/gm, '');
 let passes = 0, failures = 0;
 const ok = (what, cond, got) => {
   if (cond) { passes += 1; console.log('PASS ' + what); }
-  else { failures += 1; console.log('FAIL ' + what + '  got=' + JSON.stringify(got === undefined ? null : got).slice(0, 700)); }
+  else { failures += 1; console.log('FAIL ' + what + '  got=' + JSON.stringify(got === undefined ? null : got).slice(0, 900)); }
 };
 const eq = (what, a, b) => ok(what, JSON.stringify(a) === JSON.stringify(b), { got: a, expected: b });
 const DASH = /[—–]/;
@@ -36,7 +41,7 @@ console.log('\n==== PART A: pure ====');
 const seg = (n, o = {}) => ({ segment: n, is_reload: n > 1, at_home_base: true, load_point_name: null,
   loading_starts: null, leaves_barn: null, back_at_barn: null, count: n === 1 ? 'NO_COUNT' : 'COUNT', count_target_pieces: n === 1 ? null : 210, ...o });
 const st = (id, load, seq, o = {}) => ({ order_id: id, load_index: load, stop_sequence: seq, time_commitment: null, status: 'PENDING', ...o });
-const A = () => ({ driver_id: 'drv_a', driver_name: 'ZZ Quill Ashby', route_id: 'rte_a', route_version: 1,
+const A = () => ({ driver_id: 'drv_a', driver_name: 'ZZ Lowell Ashby', route_id: 'rte_a', route_version: 1,
   starts_at_barn: '7:30 AM', finishes: '1:40 PM',
   load_segments: [seg(1, { loading_starts: '7:30 AM', leaves_barn: '7:50 AM', back_at_barn: '10:40 AM' }),
                   seg(2, { loading_starts: '10:40 AM', leaves_barn: '11:05 AM', back_at_barn: '1:20 PM' })],
@@ -48,132 +53,188 @@ const B = () => ({ driver_id: 'drv_b', driver_name: 'Wren Hale', route_id: 'rte_
 const READY = (id) => ({ driver_id: id, state: 'READY', ready: true, why: null, action: null });
 const facts = (over = {}) => ({
   date: '2031-05-17',
-  plan: { plan_kind: 'CAPACITY_DRAFT', plan_kind_label: 'CAPACITY DRAFT', assignments: [A(), B()] },
+  plan: { plan_kind: 'ROUTE', plan_kind_label: 'ROUTE', plan_version: 3, assignments: [A(), B()] },
   repair: { needed: false, reasons: [] },
   phones: [READY('drv_a'), READY('drv_b')],
   availability: [{ driver_id: 'drv_a', response: 'YES' }, { driver_id: 'drv_b', response: 'YES' }],
-  gear: [], departed: new Set(),
+  gear: [], departed: new Set(), equipment: [], weather: null,
   trucks: { drv_a: { id: 't_a', capacity: 2 }, drv_b: { id: 't_b', capacity: 4 } },
-  ordersOnDate: ['o1', 'o2', 'o3', 'o4', 'o5'].map((id) => ({ id, order_status: 'ASSIGNED', time_commitment: null })),
   isToday: false, ...over });
 {
   const p = buildDayPacket(facts());
-  const [a, b] = p.drivers;
-  eq('1. one draft per driver on the sent routes, in route order', p.drivers.map((d) => [d.driver_id, d.route_id, d.deliveries]), [['drv_a', 'rte_a', 3], ['drv_b', 'rte_b', 2]]);
-  eq('17. addressed by first name (a fixture "ZZ" is not a name)', [a.first_name, b.first_name, /^Hi Quill,/.test(a.text), /^Hi Wren,/.test(b.text)], ['Quill', 'Wren', true, true]);
-  ok('   the barn time is the plan\'s', /Be at the barn at 7:30 AM\./.test(a.text), a.text);
-  ok('   the first load says fill or count, from the frozen barn events', /First load: fill the truck, nothing to count\./.test(a.text), a.text);
-  eq('3. the return is the route\'s own last segment back at the barn, not the day\'s finish', a.back_at, '1:20 PM');
-  ok('   and the text says it, as an estimate', /Expected back at the barn about 1:20 PM\./.test(a.text), a.text);
-  ok('4. a reload is said with its times', /Then come back to the barn to reload about 10:40 AM and head out again about 11:05 AM\./.test(a.text) && a.reloads === 1, a.text);
-  ok('   and a one-load driver is told no reload', b.reloads === 0 && !/reload/i.test(b.text), b.text);
-  ok('5. the gear reminder is in every draft', p.drivers.every((d) => /Bring your own strap and wheelbarrow\./.test(d.text) &&
-    /spare gear is only for emergencies/.test(d.text) && /Strap and check the load every time you leave the barn\./.test(d.text)));
-  ok('   and the app line: GO, every stop, count and payment, FINISH DAY', p.drivers.every((d) => /tap GO when you leave the barn/.test(d.text) &&
-    /record the count and how they paid/.test(d.text) && /tap FINISH DAY/.test(d.text)));
-  eq('7. ready drivers carry no warnings and no phone line', [a.blockers.length, b.blockers.length, /Open HSF/.test(a.text + b.text)], [0, 0, false]);
-  ok('18. no em or en dash in any draft', !p.drivers.some((d) => DASH.test(d.text)) && !DASH.test(p.lyle.text), p.lyle.text);
-  ok('   and no customer detail in a driver draft (stays in the app)', !/o1|o2|o3/.test(a.text));
-  ok('   concise: under 9 lines each', p.drivers.every((d) => d.text.split('\n').length <= 8), p.drivers.map((d) => d.text.split('\n').length));
-  eq('8. Lyle: the first arrival and the last barn task', [p.lyle.first_arrival, p.lyle.last_barn_task && p.lyle.last_barn_task.who, p.lyle.barn_clear_at],
-    [{ who: 'Quill', at: '7:30 AM' }, 'Quill', '1:20 PM']);
-  ok('   arrivals in order, returns, and when the barn is clear', /First driver at the barn: Quill at 7:30 AM\./.test(p.lyle.text) &&
-    /Arrivals: Quill 7:30 AM, Wren 8:15 AM\./.test(p.lyle.text) && /Last barn task: Quill back about 1:20 PM/.test(p.lyle.text), p.lyle.text);
-  ok('9. Lyle is never assumed to be loading', /The plan does not need you to load or bring wood\./.test(p.lyle.text) && p.lyle.needed_for.length === 0 &&
-    /Drivers load and count themselves/.test(p.lyle.text), p.lyle.text);
-  ok('   and what is not on him is said', /Not on you: loading, counting, customer arrival texts and stop order\./.test(p.lyle.text));
-  ok('   and who opens the barn is named as not recorded, never guessed', p.lyle.missing.some((m) => /who opens the barn/.test(m)));
-  eq('timeline: chronological, the useful milestones only', p.timeline.map((e) => e.at + ' ' + e.who + ' ' + e.what.split(',')[0].split(' (')[0]),
-    ['7:30 AM Quill at the barn', '7:30 AM Quill loads', '7:50 AM Quill taps GO', '8:15 AM Wren at the barn', '8:15 AM Wren loads', '8:35 AM Wren taps GO',
-     '10:40 AM Quill back at the barn', '10:40 AM Quill reloads', '11:05 AM Quill taps GO', '12:05 PM Wren back at the barn', '1:20 PM Quill back at the barn']);
-  ok('   the last return of each driver is the return list and FINISH DAY', p.timeline.filter((e) => /FINISH DAY/.test(e.what)).map((e) => e.who).join() === 'Wren,Quill');
-  ok('16. drafts only: the packet says HSF sends nothing', /^NOTHING/.test(p.sends));
+  const g = p.texts.DRIVER_GROUP.text, j = p.texts.LYLE.text;
+  eq('two drafts, one for the drivers\' group and one for Lyle', Object.keys(p.texts).sort(), ['DRIVER_GROUP', 'LYLE']);
+  eq('the plan version it was drafted from', p.plan_version, 3);
+  ok('GROUP: opens with the date', /^Drivers, Saturday May 17\./.test(g), g);
+  ok('GROUP: each driver\'s barn arrival, planned departure and place in the loading order, exact',
+    /Lowell: at the barn 7:30 AM, out 7:50 AM\. Loads 1st\./.test(g) && /Wren: at the barn 8:15 AM, out 8:35 AM\. Loads 2nd\./.test(g), g);
+  ok('GROUP: a reload with its exact times', /Reloads: Lowell back at the barn 10:40 AM, out again 11:05 AM\./.test(g), g);
+  ok('GROUP: expected returns, earliest first', /Back at the barn: Wren 12:05 PM, Lowell 1:20 PM\./.test(g), g);
+  ok('GROUP: only one truck in the barn, the others park clear', /One truck in the barn at a time\. Park clear until it is yours\./.test(g), g);
+  ok('GROUP: help load, count and strap', /Help each other load, count and strap\./.test(g), g);
+  ok('GROUP: bring your own wheelbarrow and strap, no exception today', /Bring your own wheelbarrow and strap\.$/m.test(g) && !/Exception today/.test(g), g);
+  ok('GROUP: app ready (paired, saved for no signal) and phone charged', /the HSF app open with your name picked and the route downloaded, saved so it works with no signal, and your phone charged/.test(g), g);
+  ok('GROUP: GO only when actually leaving; FINISH DAY; a wrong price goes to Bray', /Tap GO only when you are actually leaving the barn\./.test(g) &&
+    /Tap FINISH DAY when you are back\./.test(g) && /If a price in the app looks wrong, text Bray\./.test(g), g);
+  ok('GROUP: short (13 lines or fewer) and no customer detail', g.split('\n').length <= 13 && !/o1|o2|o3|o4|o5/.test(g), g.split('\n').length);
+  ok('GROUP: a road-checked plan says times without "about"', !/\babout\b/.test(g), g);
+  ok('LYLE: when he must arrive, the first driver, later arrivals', /Be at the barn by 7:30 AM, when Lowell arrives\./.test(j) &&
+    /First driver: Lowell 7:30 AM\. Later: Wren 8:15 AM\./.test(j), j);
+  ok('LYLE: loading order and one truck in the barn', /Loading order: Lowell, then Wren\. One truck in the barn at a time; the others park clear\./.test(j), j);
+  ok('LYLE: what drivers handle themselves', /Drivers load, count, strap and run the app themselves, and bring their own wheelbarrow and strap\./.test(j), j);
+  ok('LYLE: owner-out is the end of the last load at the barn', /You are out of the barn 11:05 AM, after the last load at the barn\./.test(j) && p.texts.LYLE.owner_out.at === '11:05 AM', j);
+  ok('LYLE: the reload before he is out, and the pile to stage', /Reloads before you are out: Lowell 10:40 AM: stage 210 pieces at the barn\./.test(j), j);
+  ok('LYLE: expected returns', /Back at the barn: Wren 12:05 PM, Lowell 1:20 PM\./.test(j), j);
+  ok('LYLE: no exceptions means no "To watch" line', !/To watch/.test(j), j);
+  ok('LYLE: short (10 lines or fewer)', j.split('\n').length <= 10, j.split('\n').length);
+  ok('no em or en dash in either', !DASH.test(g) && !DASH.test(j));
+  ok('nothing is missing, so no marker anywhere', !g.includes(GAP) && !j.includes(GAP) && p.texts.DRIVER_GROUP.gaps === 0 && p.texts.LYLE.gaps === 0);
+  ok('drafts only', /^NOTHING/.test(p.sends));
+  const est = buildDayPacket(facts({ plan: { ...facts().plan, plan_kind: 'CAPACITY_DRAFT' } }));
+  ok('an estimated plan says "about" for departures, reloads and returns but never for a barn arrival',
+    /at the barn 7:30 AM, out about 7:50 AM/.test(est.texts.DRIVER_GROUP.text) && /back at the barn about 10:40 AM/.test(est.texts.DRIVER_GROUP.text) && /Wren about 12:05 PM/.test(est.texts.DRIVER_GROUP.text));
 }
+
+console.log('\n== NOTHING INVENTED: what the plan does not hold is omitted and marked ==');
 {
   const ex = facts();
-  ex.plan.assignments[0].starts_at_barn = null;
-  ex.plan.assignments[0].load_segments.forEach((s) => { s.back_at_barn = null; });
-  ex.plan.assignments[0].finishes = null;
+  ex.plan.assignments[1].starts_at_barn = null;
+  ex.plan.assignments[1].load_segments.forEach((s) => { s.back_at_barn = null; s.loading_starts = null; s.leaves_barn = null; });
+  ex.plan.assignments[1].finishes = null;
   const p = buildDayPacket(ex);
-  const a = p.drivers[0];
-  eq('2. a barn time the plan does not hold is never invented: no draft, a named blocker', [a.can_copy, a.text, a.blockers.map((b) => b.label)], [false, null, ['BARN TIME UNKNOWN']]);
-  ok('   the missing facts are said as missing', a.missing.some((m) => /Barn arrival time/.test(m)) && a.missing.some((m) => /Return time/.test(m)), a.missing);
-  ok('   and Lyle is told whose time is missing', p.lyle.missing.some((m) => /Barn time missing for Quill/.test(m)), p.lyle.missing);
+  const g = p.texts.DRIVER_GROUP.text, j = p.texts.LYLE.text, wren = p.drivers[1];
+  ok('GROUP: a missing barn arrival and departure carry the visible marker, not a guess', new RegExp('Wren: at the barn ' + GAP.replace(/[()]/g, '\\$&') + ', out ' + GAP.replace(/[()]/g, '\\$&') + '\\.').test(g), g);
+  ok('GROUP: a missing return carries the marker', g.includes('Wren ' + GAP) && /Back at the barn: Lowell 1:20 PM, Wren/.test(g), g);
+  ok('GROUP: a driver with no loading time is not given a place in the loading order', !/Wren:.*Loads (1st|2nd)/.test(g), g);
+  ok('LYLE: Wren\'s arrival and return carry the marker, and Lyle is not told Wren arrives at a guessed time', j.includes('Wren ' + GAP) && !/Wren 8:15/.test(j), j);
+  ok('the owner is told which facts are missing, in words', wren.missing.some((m) => /Barn arrival time for Wren/.test(m)) &&
+    wren.missing.some((m) => /Departure time for Wren/.test(m)) && wren.missing.some((m) => /Return time for Wren/.test(m)), wren.missing);
+  ok('the gap count is on each draft', p.texts.DRIVER_GROUP.gaps >= 3 && p.texts.LYLE.gaps >= 2, [p.texts.DRIVER_GROUP.gaps, p.texts.LYLE.gaps]);
+  ok('no time is made up: every clock in a text is a clock in the plan', (() => {
+    const clocks = (g + '\n' + j).match(/\d{1,2}:\d{2} [AP]M/g) || [];
+    const plan = JSON.stringify(ex.plan.assignments);
+    return clocks.every((c) => plan.includes(c));
+  })());
+  const lastOnly = facts(); lastOnly.plan.assignments[0].load_segments.forEach((s) => { s.back_at_barn = null; }); lastOnly.plan.assignments[0].finishes = null;
+  lastOnly.plan.assignments[0].stops[2].planned_departure_min = 12 * 60 + 30;
+  const lo = buildDayPacket(lastOnly);
+  ok('a repaired day (no barn return) names the return as missing, with the last delivery from the plan, and adds no drive home',
+    lo.drivers[0].missing.some((m) => /Return time for Lowell: not in the sent plan; the last delivery should be done about 12:30 PM\./.test(m)) && lo.texts.DRIVER_GROUP.text.includes('Lowell ' + GAP), lo.drivers[0].missing);
 }
+
+console.log('\n== THE EQUIPMENT EXCEPTION ==');
 {
-  const ex = facts({ phones: [{ driver_id: 'drv_a', state: 'ROUTE_STALE', ready: false, why: 'ROUTE', action: 'Ask Quill to open HSF on Wi-Fi so the new route loads.' }, READY('drv_b')] });
-  const p = buildDayPacket(ex);
-  const a = p.drivers[0];
-  eq('6. a phone that is not ready is a blocker before the draft', a.blockers.map((b) => b.label), ['ROUTE NOT DOWNLOADED']);
-  ok('   the Operator reads the phone verdict\'s own action', a.blockers[0].operator === 'Ask Quill to open HSF on Wi-Fi so the new route loads.');
-  ok('   the driver reads one plain instruction', /Open HSF tonight while you have Wi-Fi or signal so your route downloads\./.test(a.text), a.text);
-  ok('   and Lyle gets it as his to chase', p.lyle.exceptions.some((x) => /^Quill: route not downloaded \(their text says what to do; check it clears\)\./.test(x)), p.lyle.exceptions);
-  eq('   the other driver stays clean', p.drivers[1].blockers.length, 0);
-  const u = buildDayPacket(facts({ phones: [{ driver_id: 'drv_a', state: 'UPDATE_REQUIRED', ready: false, why: 'OLD_APP', action: 'x' }, READY('drv_b')] }));
-  eq('   an old app is PHONE NEEDS CURRENT APP', u.drivers[0].blockers.map((b) => b.label), ['PHONE NEEDS CURRENT APP']);
+  const e = buildDayPacket(facts({ equipment: [{ driver_id: 'drv_b', hsf_wheelbarrow: 1, hsf_strap: 0, note: 'his own is broken' }] }));
+  const g = e.texts.DRIVER_GROUP.text, j = e.texts.LYLE.text;
+  ok('GROUP: bring your own, except the driver with a recorded exception', /Bring your own wheelbarrow and strap\. Exception today: Wren has HSF's wheelbarrow \(his own is broken\)\./.test(g), g);
+  ok('LYLE: told which driver has HSF gear', /\(Wren has HSF's wheelbarrow today\)/.test(j), j);
+  ok('the driver\'s row carries the exception for the Operator\'s toggle', e.drivers[1].equipment.hsf_wheelbarrow === true && e.drivers[1].equipment.hsf_strap === false && e.drivers[0].equipment === null, e.drivers.map((d) => d.equipment));
+  const both = buildDayPacket(facts({ equipment: [{ driver_id: 'drv_a', hsf_wheelbarrow: 1, hsf_strap: 1, note: null }, { driver_id: 'drv_b', hsf_wheelbarrow: 0, hsf_strap: 1, note: null }] }));
+  ok('wheelbarrow and strap, per driver', /Lowell has HSF's wheelbarrow and strap; Wren has HSF's strap\./.test(both.texts.DRIVER_GROUP.text), both.texts.DRIVER_GROUP.text);
+  ok('an exception row with both off is no exception', !/Exception today/.test(buildDayPacket(facts({ equipment: [{ driver_id: 'drv_a', hsf_wheelbarrow: 0, hsf_strap: 0, note: 'x' }] })).texts.DRIVER_GROUP.text));
+  ok('the exception changes the fingerprint of both texts (the draft\'s words changed)',
+    e.texts.DRIVER_GROUP.fingerprint !== buildDayPacket(facts()).texts.DRIVER_GROUP.fingerprint && e.texts.LYLE.fingerprint !== buildDayPacket(facts()).texts.LYLE.fingerprint);
 }
+
+console.log('\n== WEATHER: optional, editable, never a gate and never part of the plan ==');
 {
-  const p = buildDayPacket(facts({ trucks: { drv_a: { id: 't_a', capacity: null }, drv_b: { id: 't_b', capacity: 4 } },
-    availability: [{ driver_id: 'drv_a', response: 'YES' }, { driver_id: 'drv_b', response: 'YES', alt_status: 'PROPOSED' }] }));
-  eq('TRUCK CAPACITY UNKNOWN and WORK WINDOW NOT ACCEPTED are named', [p.drivers[0].blockers.map((b) => b.label), p.drivers[1].blockers.map((b) => b.label)],
-    [['TRUCK CAPACITY UNKNOWN'], ['WORK WINDOW NOT ACCEPTED']]);
-  eq('   hours not agreed: that draft cannot be copied', p.drivers[1].can_copy, false);
-  const today = buildDayPacket(facts({ isToday: true, gear: [{ driver_id: 'drv_a', item_key: 'STRAPS', state: 'CONFIRMED' }, { driver_id: 'drv_a', item_key: 'WHEELBARROW', state: 'CONFIRMED' }] }));
-  eq('   on the day, unconfirmed gear is REQUIRED GEAR UNCONFIRMED; confirmed gear is silent', [today.drivers[0].blockers.length, today.drivers[1].blockers.map((b) => b.label)], [0, ['REQUIRED GEAR UNCONFIRMED']]);
-  eq('   the night before, gear is a reminder in the text, not a blocker', buildDayPacket(facts()).drivers[1].blockers.length, 0);
+  const base = buildDayPacket(facts());
+  const w = buildDayPacket(facts({ weather: 'Rain after 2 PM, bring dark gear.' }));
+  ok('the weather line ends both drafts', w.texts.DRIVER_GROUP.text.endsWith('\nRain after 2 PM, bring dark gear.') && w.texts.LYLE.text.endsWith('\nRain after 2 PM, bring dark gear.'));
+  eq('and does not change either fingerprint (a weather edit never makes a sent text stale)', [w.texts.DRIVER_GROUP.fingerprint, w.texts.LYLE.fingerprint], [base.texts.DRIVER_GROUP.fingerprint, base.texts.LYLE.fingerprint]);
+  ok('there is no weather fetch anywhere in the packet code', !/fetch\(|api\.weather|openweather|forecast/i.test(read('functions/_lib/day-packet.mjs') + read('functions/_lib/day-packet-store.mjs')));
+  ok('an em dash typed in the weather line is stripped', !DASH.test(buildDayPacket(facts({ weather: 'Cold — frost at dawn' })).texts.LYLE.text));
 }
+
+console.log('\n== LYLE: reload piles away from the barn, and only the true exceptions ==');
 {
   const off = facts();
   off.plan.assignments[0].load_segments[1].at_home_base = false;
   off.plan.assignments[0].load_segments[1].load_point_name = 'Veterans Park';
   const p = buildDayPacket(off);
-  ok('9. Lyle is needed only where the plan puts him: wood to a reload point', p.lyle.needed_for.length === 1 &&
-    /Bring wood for Quill’s load 2 to Veterans Park by about 10:40 AM\./.test(p.lyle.needed_for[0]), p.lyle.needed_for);
-  ok('   and the driver is told where he reloads', /Then reload at Veterans Park/.test(p.drivers[0].text), p.drivers[0].text);
+  ok('an off-barn reload: the wood Lyle brings there, with the pile size and the time', /Wood you bring to a reload point: Lowell 10:40 AM: 210 pieces to Veterans Park\./.test(p.texts.LYLE.text) && !/Reloads before you are out/.test(p.texts.LYLE.text), p.texts.LYLE.text);
+  ok('and the drivers are told where he reloads', /Lowell reloads at Veterans Park 10:40 AM/.test(p.texts.DRIVER_GROUP.text), p.texts.DRIVER_GROUP.text);
+  const exc = buildDayPacket(facts({ phones: [{ driver_id: 'drv_a', state: 'ROUTE_STALE', ready: false, why: 'ROUTE', action: 'Ask Lowell to open HSF on Wi-Fi.' }, READY('drv_b')],
+    availability: [{ driver_id: 'drv_a', response: 'YES' }, { driver_id: 'drv_b', response: 'YES', alt_status: 'PROPOSED' }],
+    trucks: { drv_a: { id: 't_a', capacity: null }, drv_b: { id: 't_b', capacity: 4 } } }));
+  ok('Lyle\'s "To watch": his own gaps only (a phone, hours not accepted); the truck size is Bray\'s',
+    /To watch: Lowell: route not downloaded; Wren: work window not accepted\./.test(exc.texts.LYLE.text) && !/capacity/i.test(exc.texts.LYLE.text), exc.texts.LYLE.text);
+  eq('the Operator panel still names every gap with its owner', exc.drivers.map((d) => d.blockers.map((b) => b.label + ':' + b.owner)),
+    [['ROUTE NOT DOWNLOADED:LYLE', 'TRUCK CAPACITY UNKNOWN:BRAY'], ['WORK WINDOW NOT ACCEPTED:LYLE']]);
+  eq('"To watch" is today\'s status, not the plan: it never changes the fingerprint', exc.texts.LYLE.fingerprint, buildDayPacket(facts()).texts.LYLE.fingerprint);
+  const today = buildDayPacket(facts({ isToday: true, gear: [{ driver_id: 'drv_a', item_key: 'STRAPS', state: 'CONFIRMED' }, { driver_id: 'drv_a', item_key: 'WHEELBARROW', state: 'CONFIRMED' }] }));
+  ok('on the day, unconfirmed gear is a Lyle exception; confirmed gear is silent', /To watch: Wren: required gear unconfirmed\./.test(today.texts.LYLE.text), today.texts.LYLE.text);
+  const one = buildDayPacket(facts({ plan: { ...facts().plan, assignments: [A()] } }));
+  ok('one driver: no loading order line is invented', !/Loads 1st/.test(one.texts.DRIVER_GROUP.text) && /^One truck in the barn at a time\.$/m.test(one.texts.LYLE.text), one.texts.LYLE.text);
 }
+
+console.log('\n== FINGERPRINT: the plan\'s words, nothing else ==');
 {
-  const road = facts(); road.plan.plan_kind = 'ROUTE';
-  const p = buildDayPacket(road);
-  ok('road-checked times are said without "about"; estimates are said with it', /Expected back at the barn 1:20 PM\./.test(p.drivers[0].text) &&
-    !/Times are estimates/.test(p.lyle.text) && /Times are estimates/.test(buildDayPacket(facts()).lyle.text));
-}
-{
-  const fp = (f) => fingerprintOf(packetBasis(f));
+  const fp = (f) => buildDayPacket(f).texts.DRIVER_GROUP.fingerprint + '/' + buildDayPacket(f).texts.LYLE.fingerprint;
   const base = fp(facts());
   eq('the same day hashes the same', fp(facts()), base);
-  const moved = facts(); moved.ordersOnDate.push({ id: 'o6', order_status: 'NEW', time_commitment: null });
-  const cancelled = facts(); cancelled.ordersOnDate = cancelled.ordersOnDate.filter((o) => o.id !== 'o2');
-  const reassigned = facts(); reassigned.plan.assignments[1].stops.push(reassigned.plan.assignments[0].stops.pop());
-  const reversion = facts(); reversion.plan.assignments[0].route_version = 2;
-  const truck = facts(); truck.trucks.drv_a = { id: 't_a2', capacity: 2 };
-  const cap = facts(); cap.trucks.drv_a = { id: 't_a', capacity: 1.5 };
-  const hard = facts(); hard.availability[0] = { driver_id: 'drv_a', response: 'YES', estimated_end: '12:00', end_is_hard: 1 };
-  const win = facts(); win.ordersOnDate[0].time_commitment = 'before 10:00 AM';
-  const reload = facts(); reload.plan.assignments[0].load_segments[1].leaves_barn = '11:30 AM';
-  const phone = facts(); phone.phones[0] = { driver_id: 'drv_a', state: 'ROUTE_STALE', ready: false, why: 'ROUTE' };
-  const cases = { 'an added order (10)': moved, 'a cancellation (11)': cancelled, 'a reassignment (12)': reassigned, 'a re-approval': reversion,
-    'a different truck (13)': truck, 'a truck capacity change (13)': cap, 'a hard hours change (14)': hard, 'a customer window change (14)': win,
-    'a reload change': reload, 'a phone verdict change': phone };
-  for (const [what, f] of Object.entries(cases)) ok('stale on ' + what, fp(f) !== base);
-  const noise = facts(); noise.phones[0] = { ...noise.phones[0], checked_at: '2031-05-16T22:00:00Z', phone_line: 'Checked 10 PM' };
-  eq('   but not on a phone merely checking in again', fp(noise), base);
+  const t1 = facts(); t1.plan.assignments[0].starts_at_barn = '7:45 AM';
+  const t2 = facts(); t2.plan.assignments[0].load_segments[1].leaves_barn = '11:30 AM';
+  const t3 = facts(); t3.plan.assignments[1].load_segments[0].back_at_barn = '12:30 PM';
+  const t5 = facts(); t5.plan.assignments[0].load_segments[0].loading_starts = '8:30 AM';
+  const t6 = facts(); t6.plan.assignments.pop();
+  for (const [what, f] of Object.entries({ 'a barn time': t1, 'a reload departure': t2, 'a return': t3, 'a load order change': t5, 'a driver dropped': t6 })) ok('changes on ' + what, fp(f) !== base);
+  const noise = facts({ phones: [{ driver_id: 'drv_a', state: 'ROUTE_STALE', ready: false, why: 'ROUTE' }, READY('drv_b')] });
+  eq('a phone becoming un-ready does not change what was sent', fp(noise), base);
+  const ver = facts(); ver.plan.plan_version = 4;
+  eq('a new plan VERSION with the same words is not a material change', fp(ver), base);
   const changed = buildDayPacket(facts({ repair: { needed: true, reasons: [{ kind: 'NOT_ON_A_ROUTE', order_id: 'o6', what: 'ZZ New is not on anybody\'s route' }] } }));
-  eq('10. while the day has changed since it was sent, NOTHING can be copied', [changed.status, changed.can_copy, changed.drivers.every((d) => !d.can_copy), changed.lyle.can_copy],
-    ['PLAN_CHANGED', false, true, false]);
-  ok('    and it says why, and what to do', /Review and send the updated routes, then regenerate/.test(changed.says) && changed.changes[0] === 'ZZ New is not on anybody\'s route');
+  eq('the day moved after it was sent: PLAN_CHANGED, nothing copyable', [changed.status, changed.can_copy], ['PLAN_CHANGED', false]);
+  ok('   and it says why and what to do', /Review and send the updated routes/.test(changed.says) && changed.changes[0] === 'ZZ New is not on anybody\'s route');
   eq('no routes sent: no packet, said plainly', [buildDayPacket(facts({ plan: null })).status, buildDayPacket(facts({ plan: null })).can_copy], ['NO_ROUTES', false]);
   eq('first names and plain text helpers', [firstName('ZZ Sable Wren'), firstName('Conrad Ruiz'), firstName(''), plainText('a — b'), clockMin('1:05 PM')], ['Sable', 'Conrad', 'there', 'a, b', 785]);
+  eq('fingerprintOf is deterministic', [fingerprintOf('abc'), fingerprintOf('abc') === fingerprintOf('abd')], [fingerprintOf('abc'), false]);
+}
+
+/* ======================================================================================== */
+console.log('\n==== PART P: message truth (packetStates) ====');
+{
+  const built = buildDayPacket(facts());
+  const gf = built.texts.DRIVER_GROUP.fingerprint, jf = built.texts.LYLE.fingerprint;
+  const row = (kind, fp, status, o = {}) => ({ id: 'r_' + kind + fp.slice(0, 3) + status, kind, fingerprint: fp, plan_version: 3, text: 'T', generated_at: '2031-05-16T21:00:00.000Z',
+    status, sent_at: null, sent_by: null, sent_text: null, superseded_at: null, ...o });
+  let s = packetStates(built, []);
+  eq('nothing stored: both NOT SENT, drafts not persisted, plan version and a draft are there', [s.state, s.kinds.DRIVER_GROUP.state_words, s.kinds.DRIVER_GROUP.draft.persisted, s.kinds.LYLE.draft.plan_version, s.all_sent], ['NOT_SENT', 'NOT SENT', false, 3, false]);
+  s = packetStates(built, [row('DRIVER_GROUP', gf, 'NOT_SENT'), row('LYLE', jf, 'NOT_SENT')]);
+  eq('drafts stored: generated_at is shown; still NOT SENT (copying is not in the store at all)', [s.kinds.DRIVER_GROUP.draft.generated_at, s.kinds.DRIVER_GROUP.draft.persisted, s.state], ['2031-05-16T21:00:00.000Z', true, 'NOT_SENT']);
+  s = packetStates(built, [row('DRIVER_GROUP', gf, 'SENT', { sent_at: '2031-05-16T22:00:00.000Z', sent_by: 'BRAY', sent_text: 'the words' })]);
+  eq('the group text sent: SENT with who and when, and the exact words; Lyle\'s is still NOT SENT; not all sent', [s.kinds.DRIVER_GROUP.state, s.kinds.DRIVER_GROUP.sent.sent_by, s.kinds.DRIVER_GROUP.sent.sent_at, s.kinds.DRIVER_GROUP.sent.text, s.kinds.LYLE.state, s.all_sent],
+    ['SENT', 'BRAY', '2031-05-16T22:00:00.000Z', 'the words', 'NOT_SENT', false]);
+  s = packetStates(built, [row('DRIVER_GROUP', gf, 'SENT', { sent_at: 'x', sent_by: 'BRAY' }), row('LYLE', jf, 'SENT', { sent_at: 'y', sent_by: 'OPERATOR' })]);
+  eq('both sent: all_sent', [s.all_sent, s.state], [true, 'SENT']);
+  /* The plan changes: a new time. */
+  const moved = facts(); moved.plan.assignments[0].starts_at_barn = '7:45 AM'; moved.plan.plan_version = 4;
+  const nb = buildDayPacket(moved);
+  s = packetStates(nb, [row('DRIVER_GROUP', gf, 'SENT', { sent_at: '2031-05-16T22:00:00.000Z', sent_by: 'BRAY', sent_text: 'OLD WORDS' }), row('LYLE', jf, 'SENT', { sent_at: 'y', sent_by: 'OPERATOR', sent_text: 'OLD J' })]);
+  eq('the plan changed after both were sent: STALE, NEW PLAN, never "sent"', [s.state, s.kinds.DRIVER_GROUP.state, s.kinds.DRIVER_GROUP.state_words, s.all_sent], ['STALE_NEW_PLAN', 'STALE_NEW_PLAN', 'STALE, NEW PLAN', false]);
+  ok('   the old record is kept as what was sent', s.kinds.DRIVER_GROUP.previous_sent.text === 'OLD WORDS' && s.kinds.DRIVER_GROUP.previous_sent.sent_by === 'BRAY' && s.kinds.DRIVER_GROUP.sent === null);
+  ok('   and the regenerated draft is new, carries the new time, and is NOT sent', /at the barn 7:45 AM/.test(s.kinds.DRIVER_GROUP.draft.text) && s.kinds.DRIVER_GROUP.draft.plan_version === 4 && s.kinds.DRIVER_GROUP.draft.fingerprint !== gf);
+  const undone = packetStates(buildDayPacket(facts()), [row('DRIVER_GROUP', gf, 'SENT', { sent_at: 'a', sent_by: 'BRAY' }), row('DRIVER_GROUP', 'ffffffffffffffff', 'SENT', { sent_at: 'b', sent_by: 'BRAY' })]);
+  eq('words that were sent and are the day\'s words again (a change undone) are SENT again', undone.kinds.DRIVER_GROUP.state, 'SENT');
+  const changing = packetStates(buildDayPacket(facts({ repair: { needed: true, reasons: [{ kind: 'K', what: 'w' }] } })), [row('DRIVER_GROUP', gf, 'SENT', { sent_at: 'a', sent_by: 'BRAY' })]);
+  eq('the day moved and the new routes are not sent: PLAN CHANGED, no draft, and the sent record is not called current', [changing.state, changing.kinds.DRIVER_GROUP.state, changing.kinds.DRIVER_GROUP.draft, changing.all_sent], ['PLAN_CHANGING', 'PLAN_CHANGING', null, false]);
+  eq('no routes: no states', packetStates(buildDayPacket(facts({ plan: null })), []).state, 'NO_ROUTES');
 }
 
 /* ======================================================================================== */
 console.log('\n==== PART S: static ====');
 {
-  const lib = read('functions/_lib/day-packet.mjs'), api = read('functions/api/operator/day-packet.js');
-  ok('16. no send path: no POST handler, no SMS, no provider', !/onRequestPost|onRequestPut|onRequestPatch/.test(api) && !/twilio|sms:|sendMessage|recordCommunication/i.test(lib + api));
-  ok('20. nothing written: no INSERT / UPDATE / DELETE in the packet', !/\b(INSERT|UPDATE|DELETE)\b/.test(lib + api));
-  ok('19. phone readiness is reused (phoneReadinessForDay), not re-judged', /import \{ phoneReadinessForDay, currentDriverGeneration \} from '\.\/phone-readiness\.mjs'/.test(lib) &&
-    !/device_readiness|judgeDevice|function phoneStateForDriver/.test(lib));
-  ok('    the plan and the change detection are the existing ones', /import \{ committedPlan, repairSignals \} from '\.\/committed-plan\.mjs'/.test(lib));
+  const lib = read('functions/_lib/day-packet.mjs'), store = read('functions/_lib/day-packet-store.mjs'), api = read('functions/api/operator/day-packet.js');
+  const mig = read('migrations/0094_day_packets.sql');
+  ok('no send path: no SMS, no provider, no customer communication rows from a packet', !/twilio|sms:|sendMessage|recordCommunication|communication_events/i.test(code('functions/_lib/day-packet.mjs') + code('functions/_lib/day-packet-store.mjs') + code('functions/api/operator/day-packet.js')));
+  ok('the pure builder writes nothing', !/\b(INSERT|UPDATE|DELETE)\b/.test(lib.replace(/\/\*[\s\S]*?\*\//g, '')));
+  ok('the GET handler writes nothing (writes are in the POST actions only)', (() => { const get = api.slice(api.indexOf('onRequestGet'), api.indexOf('onRequestPost')); return !/INSERT|UPDATE|DELETE|ensureDayPackets|markSent/.test(get); })());
+  ok('phone readiness is reused, not re-judged; the plan and change detection are the existing ones',
+    /import \{ phoneReadinessForDay, currentDriverGeneration \} from '\.\/phone-readiness\.mjs'/.test(lib) && /import \{ committedPlan, repairSignals \} from '\.\/committed-plan\.mjs'/.test(lib) && !/device_readiness|judgeDevice/.test(lib));
+  ok('the migration only creates (not destructive) and the new tables are not planning inputs', !/\b(DROP|ALTER TABLE|DELETE FROM|UPDATE )/i.test(mig.replace(/--.*$/gm, '')) &&
+    !/day_packet/.test(read('migrations/0016_transactional_planning_authority.sql')));
+  ok('I SENT IT is idempotent in the database: one SENT row per (date, kind, fingerprint)', /CREATE UNIQUE INDEX IF NOT EXISTS uq_day_packets_sent ON day_packets \(delivery_date, kind, fingerprint\) WHERE status = 'SENT'/.test(mig));
+  ok('plan.js drafts the packets after the commit and never lets that fail the approval', /ensureDayPackets\(db, date/.test(read('functions/api/operator/plan.js')) && /\.catch\(\(\) => null\)/.test(read('functions/api/operator/plan.js')));
 }
 
 /* ======================================================================================== */
@@ -197,130 +258,141 @@ async function req(path, { method, body = null, token = OP } = {}) {
 const call = (p, o = {}) => req(p, { method: o.method || (o.body ? 'POST' : 'GET'), body: o.body || null });
 const stamp = String(Date.now()).slice(-6);
 const [D] = await emptyDays((p) => req(p).then((r) => r.data), { seed: 6611, count: 1 });
-const packet = async (basis) => (await req('/api/operator/day-packet?date=' + D + (basis ? '&basis=' + basis : ''))).data;
+const pk = async (date = D) => (await req('/api/operator/day-packet?date=' + date)).data;
+const post = (b) => req('/api/operator/day-packet', { body: b });
 
 const mkDriver = async (name, i, cap) => {
   const d = await req('/api/operator/drivers', { body: { display_name: name + ' ' + stamp, phone: '(555) 010-01' + String(80 + i),
     training_status: 'READY', driver_tier: 1, issue_device: true } });
-  await giveTruck(call, d.data.driver_id, { capacity_juniors: cap, evidence_note: 'day-packet-1 fixture. Not a real measurement.' });
+  await giveTruck(call, d.data.driver_id, { capacity_juniors: cap, evidence_note: 'day-packet fixture. Not a real measurement.' });
   await req('/api/operator/availability', { body: { date: D, driver_id: d.data.driver_id, response: 'YES', requested_start: '08:00', estimated_end: '17:00' } });
   return { id: d.data.driver_id, token: d.data.device_token, first: name.split(' ')[1] };
 };
 const ALPHA = await mkDriver('ZZ Ardent Packet', 1, 1);
-/* 1 + 2 Juniors of truck for 4 Juniors of orders: somebody must reload. */
 const BETA = await mkDriver('ZZ Brisk Packet', 2, 2);
-const order = async (k, i) => (await req('/api/operator/orders', { body: { source_type: 'MANUAL', source_key: 'dpk-' + k + '-' + stamp,
+const order = async (k, i, date = D) => (await req('/api/operator/orders', { body: { source_type: 'MANUAL', source_key: 'dpk-' + k + '-' + stamp,
   customer_name: 'ZZ Packet ' + k + ' ' + stamp, phone: '(555) 010-01' + String(90 + i), address: (200 + i) + ' Invented Packet Ln, Cumming',
-  service: 'STACKED', requested_date: D, source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } })).data.order_id;
+  service: 'STACKED', requested_date: date, source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } })).data.order_id;
 const ORD = [];
 for (const [i, k] of ['a', 'b', 'c', 'd'].entries()) ORD.push(await order(k, i));
+
+const before = await pk();
+eq('before anything is sent: no routes, no drafts', [before.status, Object.keys(before.packets)], ['NO_ROUTES', []]);
 const ap = await approveDay(call, D);
 ok('setup: a four-order day planned and sent to two drivers', ap.ok, ap);
-
-const auditBefore = sql(`SELECT (SELECT COUNT(*) FROM audit_log) || '|' || (SELECT COUNT(*) FROM communication_events)`);
-let p0 = await packet();
-const dbRoutes = sql(`SELECT group_concat(driver_id || ':' || n, ',') FROM (SELECT r.driver_id, COUNT(s.id) AS n FROM routes r JOIN route_stops s ON s.route_id = r.id
-  WHERE r.route_date = ${lit(D)} AND r.status = 'APPROVED' AND s.status != 'CANCELED' GROUP BY r.driver_id ORDER BY r.driver_id)`);
-eq('1. the packet is exactly the sent routes (driver and delivery count)', p0.drivers.map((d) => d.driver_id + ':' + d.deliveries).sort().join(','), dbRoutes);
-eq('   and CURRENT', [p0.status, p0.can_copy], ['CURRENT', true]);
 const planned = JSON.parse(sql(`SELECT plan_json FROM plan_versions WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' ORDER BY version DESC LIMIT 1`) || '[]');
-for (const d of p0.drivers) {
-  const a = planned.find((x) => (x.driver_id || x.driverId) === d.driver_id) || {};
+const planVersion = Number(sql(`SELECT version FROM plan_versions WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' ORDER BY version DESC LIMIT 1`));
+
+/* The drafts are stored after APPROVE & SEND (waitUntil): wait for them, a bounded time. */
+let p0 = await pk();
+for (let i = 0; i < 40 && !(p0.packets.DRIVER_GROUP && p0.packets.DRIVER_GROUP.draft && p0.packets.DRIVER_GROUP.draft.persisted); i++) { await new Promise((r) => setTimeout(r, 250)); p0 = await pk(); }
+const G0 = p0.packets.DRIVER_GROUP, J0 = p0.packets.LYLE;
+ok('APPROVE & SEND drafted both texts from the plan it just sent (stored, with plan version and generated_at)', G0.draft.persisted && J0.draft.persisted &&
+  G0.draft.plan_version === planVersion && J0.draft.plan_version === planVersion && !!G0.draft.generated_at, [G0.draft, J0.draft]);
+eq('both are NOT SENT', [G0.state, J0.state, p0.all_sent], ['NOT_SENT', 'NOT_SENT', false]);
+for (const a of planned) {
+  const first = String((p0.drivers.find((d) => d.driver_id === (a.driver_id || a.driverId)) || {}).first_name);
   const segs = a.load_segments || [];
+  ok('exact times: ' + first + '\'s barn arrival and departure are the sent plan\'s own',
+    G0.draft.text.includes(first + ': at the barn ' + a.starts_at_barn + ', out ') && (!segs[0] || !segs[0].leaves_barn || G0.draft.text.includes(segs[0].leaves_barn)), G0.draft.text);
   const lastBack = segs.length ? segs[segs.length - 1].back_at_barn : null;
-  eq('   ' + d.first_name + ': barn time is the sent plan\'s', d.barn_at, a.starts_at_barn || null);
-  eq('3. ' + d.first_name + ': return is the sent plan\'s last back-at-barn', d.back_at, lastBack || a.finishes || null);
-  eq('4. ' + d.first_name + ': reloads as the sent plan has them', d.reloads, segs.filter((s) => s.is_reload && (p0.drivers.find((x) => x.driver_id === d.driver_id).loads >= s.segment)).length);
+  if (lastBack) ok('exact times: ' + first + '\'s expected return is the sent plan\'s last back-at-barn', G0.draft.text.includes(first + ' ') && G0.draft.text.includes(lastBack), [first, lastBack]);
 }
-ok('3. on a normally sent day every driver has a return time from the plan', p0.drivers.every((d) => clockMin(d.back_at) !== null && /Expected back at the barn about \d/.test(d.text || '')), p0.drivers.map((d) => d.back_at));
-const reloaders = p0.drivers.filter((d) => d.reloads >= 1);
-ok('   somebody reloads, and every reloading driver\'s text says when', reloaders.length >= 1 && reloaders.every((d) => /to reload/.test(d.text || '')), p0.drivers.map((d) => [d.first_name, d.reloads]));
-ok('17/18. first names, no em dash', p0.drivers.every((d) => d.text && /^Hi (Ardent|Brisk),/.test(d.text) && !DASH.test(d.text)) && !DASH.test(p0.lyle.text), p0.drivers.map((d) => d.text));
-ok('6. phones never checked: each is named before its draft', p0.drivers.every((d) => d.blockers.some((b) => b.code === 'PHONE')), p0.drivers.map((d) => d.blockers));
+ok('Lyle\'s text names the first arrival from the plan', J0.draft.text.includes('Be at the barn by ' + [...planned].map((a) => a.starts_at_barn).sort((x, y) => clockMin(x) - clockMin(y))[0]), J0.draft.text);
+ok('no marker on a normally sent day, and no em dash', !G0.draft.text.includes(GAP) && !J0.draft.text.includes(GAP) && !DASH.test(G0.draft.text + J0.draft.text) && G0.gaps === 0);
+const rowsAfterApprove = Number(sql(`SELECT COUNT(*) FROM day_packets WHERE delivery_date = ${lit(D)}`));
+eq('two stored drafts, one per kind', rowsAfterApprove, 2);
+for (let i = 0; i < 3; i++) await pk();
+eq('reading writes nothing', Number(sql(`SELECT COUNT(*) FROM day_packets WHERE delivery_date = ${lit(D)}`)), 2);
+const commsBefore = Number(sql(`SELECT COUNT(*) FROM communication_events`));
 
-/* Beta's phone reports ready: his warnings go, and his text loses the phone line (7). */
-const routeB = sql(`SELECT id || '|' || version FROM routes WHERE route_date = ${lit(D)} AND driver_id = ${lit(BETA.id)} AND status = 'APPROVED'`).split('|');
-const nB = p0.drivers.find((d) => d.driver_id === BETA.id).deliveries;
-await req('/api/driver/phone-ready', { token: BETA.token, body: { for_date: D, verdict: 'READY', reason_codes: [], sw_controlling: 1,
-  cache_complete: 1, storage_persisted: 1, storage_probe: 1, queue_probe: 1, queue_corrupt: 0, identity_ok: 1, route_id: routeB[0],
-  route_version: Number(routeB[1]), local_route_id: routeB[0], local_route_version: Number(routeB[1]), stop_count_server: nB,
-  stop_count_local: nB, truck_matches: 1, unsent_events: 0, dead_events: 0, route_ready: 1, route_on_server: 'ROUTE' } });
-let p1 = await packet(p0.fingerprint);
-const beta1 = p1.drivers.find((d) => d.driver_id === BETA.id);
-eq('7. a ready phone: no warning, no phone line in the text', [beta1.blockers.length, /Open HSF/.test(beta1.text)], [0, false]);
-eq('   (and the packet built before it is no longer current: a phone verdict changed)', p1.given_is_current, false);
-const fp1 = p1.fingerprint;
-eq('   a fresh read of an unchanged day is current', (await packet(fp1)).given_is_current, true);
+console.log('\n== COPY is not SENT; I SENT IT is ==');
+/* COPY and OPEN MESSAGES are client-only: the server has no endpoint for them. Reading again changes nothing. */
+const afterCopy = await pk();
+eq('after a COPY (no server call exists for it) the draft is still NOT SENT', afterCopy.packets.DRIVER_GROUP.state, 'NOT_SENT');
+const gp = afterCopy.packets.DRIVER_GROUP.draft;
+const refusedStale = await post({ action: 'SENT', date: D, kind: 'DRIVER_GROUP', fingerprint: 'deadbeefdeadbeef' });
+ok('I SENT IT with words that are not the day\'s words is refused and records nothing', refusedStale.status === 409 && refusedStale.data.error.code === 'STALE_DRAFT' &&
+  Number(sql(`SELECT COUNT(*) FROM day_packets WHERE delivery_date = ${lit(D)} AND status = 'SENT'`)) === 0, refusedStale.data);
+const refusedKind = await post({ action: 'SENT', date: D, kind: 'NOPE', fingerprint: gp.fingerprint });
+eq('an unknown kind is refused', refusedKind.status, 400);
+const refusedGap = await post({ action: 'SENT', date: D, kind: 'DRIVER_GROUP', fingerprint: gp.fingerprint, text: gp.text + '\nWren ' + GAP });
+ok('a text that still says "(not in the plan yet)" cannot be recorded as sent', refusedGap.status === 409 && refusedGap.data.error.code === 'GAPS_REMAIN', refusedGap.data);
+const sentG = await post({ action: 'SENT', date: D, kind: 'DRIVER_GROUP', fingerprint: gp.fingerprint, text: gp.text + '\nSee you there.' });
+ok('I SENT IT records it: SENT, by whom, when, the exact words, the plan version', sentG.status === 200 && sentG.data.recorded === true && sentG.data.sent.sent_by && sentG.data.sent.sent_at &&
+  sentG.data.sent.text.endsWith('See you there.') && sentG.data.sent.plan_version === planVersion, sentG.data);
+const again = await post({ action: 'SENT', date: D, kind: 'DRIVER_GROUP', fingerprint: gp.fingerprint });
+ok('saying it twice is not sending it twice', again.status === 200 && again.data.already === true &&
+  Number(sql(`SELECT COUNT(*) FROM day_packets WHERE delivery_date = ${lit(D)} AND kind = 'DRIVER_GROUP' AND status = 'SENT'`)) === 1, again.data);
+let p1 = await pk();
+eq('the group text reads SENT; Lyle\'s is still NOT SENT; the day is not "all sent"', [p1.packets.DRIVER_GROUP.state, p1.packets.LYLE.state, p1.all_sent], ['SENT', 'NOT_SENT', false]);
+eq('the stored row is the record: sent_text exactly as sent', sql(`SELECT sent_text FROM day_packets WHERE delivery_date = ${lit(D)} AND kind = 'DRIVER_GROUP' AND status = 'SENT'`).endsWith('See you there.'), true);
+eq('no customer communication row came from any of this', Number(sql(`SELECT COUNT(*) FROM communication_events`)), commsBefore);
+const sentJ = await post({ action: 'SENT', date: D, kind: 'LYLE', fingerprint: p1.packets.LYLE.draft.fingerprint });
+p1 = await pk();
+eq('both recorded: all sent', [sentJ.status, p1.all_sent, p1.state], [200, true, 'SENT']);
 
-console.log('\n== 10. an order added to the sent day ==');
-const LATE = await order('late', 7);
-let p2 = await packet(fp1);
-eq('   the packet built before it is STALE', p2.given_is_current, false);
-eq('   and nothing can be copied until the new routes are sent', [p2.status, p2.can_copy, p2.drivers.every((d) => !d.can_copy)], ['PLAN_CHANGED', false, true]);
-ok('   saying what changed', p2.changes.some((w) => /not on anybody's route/.test(w)), p2.changes);
+console.log('\n== THE EQUIPMENT EXCEPTION changes the draft; the packet then needs sending again ==');
+const alphaD = p1.drivers[0];
+const eqr = await post({ action: 'EQUIPMENT', date: D, driver_id: alphaD.driver_id, hsf_wheelbarrow: true, hsf_strap: false, note: 'his own is in the shop' });
+ok('recorded: this driver has HSF\'s wheelbarrow on this date', eqr.status === 200 && eqr.data.equipment.hsf_wheelbarrow === true, eqr.data);
+const pe = await pk();
+ok('the group draft says it for him, Lyle\'s too', pe.packets.DRIVER_GROUP.draft && new RegExp('Exception today: ' + alphaD.first_name + ' has HSF\'s wheelbarrow \\(his own is in the shop\\)').test(pe.packets.DRIVER_GROUP.draft.text) &&
+  pe.packets.LYLE.draft.text.includes(alphaD.first_name + ' has HSF\'s wheelbarrow today'), pe.packets.DRIVER_GROUP.draft);
+eq('the sent text, which did not have the exception, is STALE, NEW PLAN: the old record is kept, the new draft is NOT SENT', [pe.packets.DRIVER_GROUP.state, pe.packets.DRIVER_GROUP.previous_sent !== null, pe.packets.DRIVER_GROUP.sent, pe.all_sent], ['STALE_NEW_PLAN', true, null, false]);
+ok('the exception is stored for that date and driver only', sql(`SELECT hsf_wheelbarrow || hsf_strap || '|' || note FROM day_packet_equipment WHERE delivery_date = ${lit(D)} AND driver_id = ${lit(alphaD.driver_id)}`) === '10|his own is in the shop' &&
+  Number(sql(`SELECT COUNT(*) FROM day_packet_equipment WHERE driver_id = ${lit(alphaD.driver_id)} AND delivery_date <> ${lit(D)}`)) === 0);
+const clearedEq = await post({ action: 'EQUIPMENT', date: D, driver_id: alphaD.driver_id, hsf_wheelbarrow: false, hsf_strap: false });
+const pc = await pk();
+eq('toggling it off removes the record, and the words that were sent are SENT again (a change undone)', [clearedEq.status, pc.packets.DRIVER_GROUP.state, pc.all_sent], [200, 'SENT', true]);
+eq('an unknown driver is refused', (await post({ action: 'EQUIPMENT', date: D, driver_id: 'drv_nope', hsf_strap: true })).status, 404);
 
-console.log('\n== 15. the repair is sent: the packet is rebuilt from the new routes ==');
-const env1 = (await call('/api/operator/plan?date=' + D + '&replan=1')).data || {};
-const sent = await call('/api/operator/plan', { body: { date: D, action: 'APPROVE_ALL', plan_id: env1.plan_id, server_plan_token: env1.server_plan_token,
-  input_hash: env1.input_hash, plan_fingerprint: env1.plan_fingerprint, source: 'REPAIR', idempotency_key: 'dpk-repair-' + stamp,
-  assignments: (env1.plan && env1.plan.assignments) || [] } });
-ok('   the repair with the late order is sent', sent.status === 200, sent.data && (sent.data.error || sent.data));
-let p3 = await packet(fp1);
-eq('   the old packet is still STALE', p3.given_is_current, false);
-eq('   the regenerated one is CURRENT and copyable', [p3.status, p3.can_copy], ['CURRENT', true]);
-eq('   and carries the fifth delivery', p3.drivers.reduce((n, d) => n + d.deliveries, 0), 5);
-/* A day re-sent from a repair keeps per-stop times but not the barn return: the packet says the last
-   delivery time (the plan's own) and names the return as missing, never adding a drive home. */
-const lastDep = Number(sql(`SELECT MAX(s.planned_departure_min) FROM route_stops s JOIN routes r ON r.id = s.route_id
-  WHERE r.route_date = ${lit(D)} AND r.status = 'APPROVED' AND r.driver_id = ${lit(p3.drivers[0].driver_id)} AND s.status != 'CANCELED'`));
-const d3 = p3.drivers[0];
-ok('   a repaired day: return time named missing, last delivery from the plan', d3.back_at !== null ||
-  (d3.missing.some((m) => /Return time: not in the sent plan/.test(m)) && clockMin(d3.last_delivery_at) === lastDep), { d3, lastDep });
-ok('   its fingerprint is new', p3.fingerprint !== fp1);
-const fp3 = p3.fingerprint;
+console.log('\n== WEATHER: optional, never blocks, never makes a sent text stale ==');
+const wr = await post({ action: 'WEATHER', date: D, line: 'Light rain after 2 PM, bring dark gear' });
+const pw = await pk();
+ok('the line ends both drafts', wr.status === 200 && wr.data.weather_line && pw.weather_line === 'Light rain after 2 PM, bring dark gear', wr.data);
+eq('and the sent packets stay SENT', [pw.packets.DRIVER_GROUP.state, pw.packets.LYLE.state, pw.all_sent], ['SENT', 'SENT', true]);
+await post({ action: 'WEATHER', date: D, line: '' });
+eq('an empty line removes it', (await pk()).weather_line, null);
 
-console.log('\n== 11. a cancellation ==');
-const cancelled = await call('/api/operator/orders/' + ORD[0], { method: 'PATCH', body: { order_status: 'CANCELED', correction_reason: 'ZZ fixture: customer cancelled' } });
-ok('   cancelled', cancelled.status === 200, cancelled.data);
-let p4 = await packet(fp3);
-/* A cancellation takes the stop off the sent route itself, so the day stays coherent: the old packet
-   is STALE, and the one rebuilt from the routes as they now stand has one delivery fewer. */
-eq('   the packet built before it is STALE', p4.given_is_current, false);
-eq('   the rebuilt one has one delivery fewer', p4.drivers.reduce((n, d) => n + d.deliveries, 0), 4);
+console.log('\n== THE PLAN CHANGES AFTER IT WAS SENT: STALE, NEW PLAN, regenerated, never auto-sent ==');
+const fpSentG = p1.packets.DRIVER_GROUP.fingerprint;
+/* Re-time Beta's departure in the stored approved plan version, the way a re-sent repair would. */
+const oldPlan = sql(`SELECT plan_json FROM plan_versions WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' ORDER BY version DESC LIMIT 1`);
+const edited = JSON.parse(oldPlan);
+const aBeta = edited.find((x) => (x.driver_id || x.driverId) === BETA.id) || edited[0];
+const oldBarn = aBeta.starts_at_barn;
+aBeta.starts_at_barn = oldBarn === '9:10 AM' ? '9:25 AM' : '9:10 AM';
+const upd = sql(`UPDATE plan_versions SET plan_json = ${lit(JSON.stringify(edited))} WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' AND version = ${planVersion}`);
+if (upd === 'SQL_ERROR') {
+  console.log('NOTE could not edit the stored plan in this database; the plan-change part is covered by the pure states above');
+} else {
+  const ps = await pk();
+  eq('the sent plan\'s time changed: the group text is STALE, NEW PLAN', ps.packets.DRIVER_GROUP.state, 'STALE_NEW_PLAN');
+  ok('the old record is exactly what was sent, and is not rewritten', ps.packets.DRIVER_GROUP.previous_sent.fingerprint === fpSentG &&
+    sql(`SELECT sent_text FROM day_packets WHERE delivery_date = ${lit(D)} AND kind = 'DRIVER_GROUP' AND status = 'SENT'`).endsWith('See you there.'));
+  ok('the regenerated draft carries the new time, is NOT SENT, and was not sent for anyone', ps.packets.DRIVER_GROUP.draft.text.includes(aBeta.starts_at_barn) && !ps.packets.DRIVER_GROUP.draft.text.includes(oldBarn + ', out') &&
+    Number(sql(`SELECT COUNT(*) FROM day_packets WHERE delivery_date = ${lit(D)} AND kind = 'DRIVER_GROUP' AND status = 'SENT'`)) === 1);
+  eq('and the day is not "all sent" while a stale text is on file', ps.all_sent, false);
+  const gen = await post({ action: 'GENERATE', date: D });
+  ok('GENERATE stores the new draft (idempotent) and sends nothing', gen.status === 200 && gen.data.packets.DRIVER_GROUP.draft.persisted === true &&
+    Number(sql(`SELECT COUNT(*) FROM day_packets WHERE delivery_date = ${lit(D)} AND kind = 'DRIVER_GROUP' AND status = 'NOT_SENT' AND superseded_at IS NULL`)) === 1, gen.data.stored);
+  const gen2 = await post({ action: 'GENERATE', date: D });
+  eq('asking again stores nothing more', gen2.data.stored, 0);
+  const redo = await post({ action: 'SENT', date: D, kind: 'DRIVER_GROUP', fingerprint: gen.data.packets.DRIVER_GROUP.draft.fingerprint });
+  eq('the person sends the new text and says so: a second SENT record, the first untouched', [redo.status, Number(sql(`SELECT COUNT(*) FROM day_packets WHERE delivery_date = ${lit(D)} AND kind = 'DRIVER_GROUP' AND status = 'SENT'`))], [200, 2]);
+  eq('now the group text is SENT again (for the new plan)', (await pk()).packets.DRIVER_GROUP.state, 'SENT');
+  sql(`UPDATE plan_versions SET plan_json = ${lit(oldPlan)} WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' AND version = ${planVersion}`);
+}
 
-console.log('\n== 12/13/14 on a fresh sent day ==');
-const [D2] = await emptyDays((p) => req(p).then((r) => r.data), { seed: 6612, count: 1 });
-for (const d of [ALPHA, BETA]) await req('/api/operator/availability', { body: { date: D2, driver_id: d.id, response: 'YES', requested_start: '08:00', estimated_end: '17:00' } });
-for (const k of ['e', 'f']) await req('/api/operator/orders', { body: { source_type: 'MANUAL', source_key: 'dpk2-' + k + '-' + stamp,
-  customer_name: 'ZZ Packet2 ' + k + ' ' + stamp, phone: '(555) 010-0170', address: '9' + k.charCodeAt(0) + ' Invented Packet Ct, Cumming',
-  service: 'STACKED', requested_date: D2, source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } });
-ok('setup: a second sent day', (await approveDay(call, D2)).ok);
-const pk2 = async (b) => (await req('/api/operator/day-packet?date=' + D2 + (b ? '&basis=' + b : ''))).data;
-const f0 = (await pk2()).fingerprint;
-const onRoute = sql(`SELECT driver_id FROM routes WHERE route_date = ${lit(D2)} AND status = 'APPROVED' LIMIT 1`);
-const who = onRoute === ALPHA.id ? ALPHA : BETA;
-await req('/api/operator/availability', { body: { date: D2, driver_id: who.id, response: 'YES', requested_start: '08:00', estimated_end: '12:00', end_is_hard: true } });
-let q = await pk2(f0);
-eq('14. a hard hours change makes it STALE', q.given_is_current, false);
-const f1 = q.fingerprint;
-await giveTruck(call, who.id, { capacity_juniors: 3, evidence_note: 'day-packet-1 fixture: a different truck. Not a real measurement.' });
-q = await pk2(f1);
-eq('13. a truck change makes it STALE', q.given_is_current, false);
-const f2 = q.fingerprint;
-await req('/api/operator/availability', { body: { date: D2, driver_id: who.id, response: 'NO' } });
-q = await pk2(f2);
-eq('12. the driver dropping out (his stops must be reassigned) makes it STALE and uncopyable', [q.given_is_current, q.can_copy], [false, false]);
-
-console.log('\n== 16/20. drafts only, and reading writes nothing ==');
-for (let i = 0; i < 3; i++) await packet();
-const auditAfterReads = sql(`SELECT (SELECT COUNT(*) FROM audit_log) || '|' || (SELECT COUNT(*) FROM communication_events)`);
-const commsByPacket = Number(sql(`SELECT COUNT(*) FROM communication_events WHERE created_at > datetime('now', '-1 hour') AND (body_text LIKE '%strap and wheelbarrow%' OR body_text LIKE '%the day as sent%')`));
-eq('16. no text was sent or recorded from a packet', commsByPacket, 0);
-ok('20. three packet reads wrote no audit or communication row of their own', (() => {
-  const [a0, c0] = auditBefore.split('|').map(Number), [a1, c1] = auditAfterReads.split('|').map(Number);
-  return c1 === c0 && a1 >= a0; })(), { auditBefore, auditAfterReads });
-const r1 = sql(`SELECT COUNT(*) FROM audit_log`); await packet(); await packet();
-eq('    two more reads: the audit log does not move', sql(`SELECT COUNT(*) FROM audit_log`), r1);
+console.log('\n== AN ORDER ADDED AFTER SEND: the day moved and the new routes are not sent ==');
+await order('late', 7);
+const pl = await pk();
+eq('PLAN CHANGED, no draft offered, nothing copyable', [pl.status, pl.packets.DRIVER_GROUP.state, pl.packets.DRIVER_GROUP.draft, pl.all_sent], ['PLAN_CHANGED', 'PLAN_CHANGING', null, false]);
+const blocked = await post({ action: 'SENT', date: D, kind: 'LYLE', fingerprint: 'x' });
+eq('and I SENT IT is refused while the day is changing', [blocked.status, blocked.data.error.code], [409, 'PLAN_CHANGING']);
+const none = await pk('2030-01-02');
+eq('a date with no sent routes has no packet', none.status, 'NO_ROUTES');
 
 console.log('\n---------------------------------------------');
 console.log('PASSED ' + passes + '   FAILED ' + failures);

@@ -40,6 +40,7 @@ import { measureUnmeasured } from '../../_lib/distance-on-arrival.mjs';
 import { sendCheck, sendCheckSummary, testNowMs } from '../../_lib/send-check.mjs';
 import { notePlan, lastCommitView, withDriverNames, sendOutcome } from '../../_lib/send-outcome.mjs';
 import { crewReport } from '../../_lib/crew-intent.mjs';
+import { ensureDayPackets } from '../../_lib/day-packet-store.mjs';
 
 
 /* WHAT THE PLAN DID NOT KNOW.
@@ -1607,6 +1608,12 @@ export const onRequestPost = handler(async (context) => {
   }
 
   /* No audit call here: it is inside the batch above, where it belongs. */
+
+  /* THE DAY PACKET (owner-review-train-3): the day is sent, so the driver group text and Lyle's text are
+     drafted from EXACTLY this plan. Drafts only; HSF sends nothing. After the response, and never allowed to
+     fail or slow the approval: the Operator builds the same drafts on demand if this does not land. */
+  const draftPackets = ensureDayPackets(db, date, { actor, opts: { env: context.env, requestUrl: context.request.url } }).catch(() => null);
+  if (typeof context.waitUntil === 'function') context.waitUntil(draftPackets); else await draftPackets;
   return ok(result);
 });
 
