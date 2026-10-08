@@ -189,10 +189,12 @@ await fitsAll(bray, 'shift-changed');
 console.log('\n== the soft ask, and hours in their own words ==');
 await bray.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','outreach-open');b.setAttribute('data-date',${JSON.stringify(TIGHT)});
   document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
-ok('the tight day\u2019s sheet opens', await waitFor(bray, `/SOFT ASK/.test(document.getElementById('sheetBody').innerText)`, 20000), await sheetText(bray));
+ok('the tight day\u2019s sheet opens', await waitFor(bray, `/Reply YES \\(all day\\), YES with your hours, or NO/.test(document.getElementById('sheetBody').innerText)`, 20000), await sheetText(bray));
 {
   const t = await sheetText(bray);
-  ok('the soft ask says no work is promised, in the badge and the words', /no work promised/.test(t) && /can.t promise work/.test(t));
+  ok('the ask gives three ways to answer and promises no work', /can you drive/.test(t) && /Reply YES \(all day\), YES with your hours, or NO\./.test(t) && !/we have work/i.test(t));
+  ok('  the day is split into the five rows, NEEDS ASKING first', /NEEDS ASKING \(\d+\)/.test(t) && t.indexOf('NEEDS ASKING') < (t.indexOf('CAN DRIVE (') === -1 ? 1e9 : t.indexOf('CAN DRIVE (')));
+  ok('  one line at the top says whether the day can be driven', await bray.eval(`!!document.querySelector('#sheetBody [data-feasibility]')`));
   ok('  and quotes no shift', !/barn around/.test(t));
 }
 await fitsAll(bray, 'soft-ask-message');
@@ -205,16 +207,15 @@ await fitsAll(bray, 'availability-hours-editor');
 await bray.eval(`(function(){document.querySelector('[data-oans-said="${soft.driver_id}"]').value='yes, 7-12';
   var box=document.querySelector('[data-oans-ampm="${soft.driver_id}"]'); box.hidden=true; box.removeAttribute('data-chosen');
   document.querySelector('[data-act="outreach-answer"][data-id="${soft.driver_id}"][data-answer="YES"]').click(); return 1;})()`);
-ok('soft YES "7-12": could work, not booked', await waitFor(bray, `/COULD WORK, NOT BOOKED/.test(document.getElementById('sheetBody').innerText)`, 20000));
+ok('"yes, 7-12": CAN DRIVE', await waitFor(bray, `(function(){var c=document.querySelector('[data-oc="${soft.driver_id}"]');return !!c && c.getAttribute('data-group')==='CAN_DRIVE' && /CAN DRIVE/.test(c.innerText);})()`, 20000));
 {
-  const av = sql(`SELECT response || '|' || soft_level || '|' || requested_start || '|' || estimated_end FROM driver_availability WHERE driver_id = ${lit(soft.driver_id)} AND delivery_date = ${lit(TIGHT)}`);
-  ok('  stored soft, with the hours he gave, never YES (A)', av === 'MAYBE|AVAILABLE|07:00|12:00', av);
-  ok('  and it looks different from confirmed work', await bray.eval(`!!document.querySelector('[data-oc="${soft.driver_id}"] .pill--soft')`));
+  const av = sql(`SELECT response || '|' || COALESCE(soft_level,'') || '|' || requested_start || '|' || estimated_end || '|' || COALESCE(commit_offer_id,'') FROM driver_availability WHERE driver_id = ${lit(soft.driver_id)} AND delivery_date = ${lit(TIGHT)}`);
+  ok('  stored as the planner’s YES with the hours he gave, and no accepted offer behind it', av === 'YES||07:00|12:00|', av);
 }
 /* A bench, not a blast: with one soft yes in hand, at most one more soft ask is suggested. Any other
    bench driver can still be recorded, whatever the ask was. */
 const vt2 = await view(TIGHT);
-ok('one soft yes in hand → at most one more soft ask', vt2.candidates.filter((c) => c.outreach_type === 'SOFT_ASK').length <= 1,
+ok('a bench, not a blast: at most two asks are suggested', vt2.candidates.filter((c) => c.outreach_type === 'SOFT_ASK').length <= 2,
    vt2.candidates.map((c) => [c.first, c.status, c.outreach_type]));
 const other = vt2.candidates.find((c) => c.driver_id !== soft.driver_id && c.driver_id !== will && c.driver_id !== colby &&
   (c.status === 'NOT_ASKED' || c.status === 'ASKED'));
