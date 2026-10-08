@@ -1961,6 +1961,8 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 /* A toast never covers the send (Q3 S17): with the send bar on screen it sits above that too. */
 #main:has(> #reviewBar:not(:empty)) ~ .toast { bottom: calc(0.75rem + var(--nav-height) + var(--rvbar-h, 9rem)); }
 .rvbar--tight .sendbox-line, .rvbar--tight .sendbox-note { display: none; }
+/* An UNKNOWN send (the reply was lost and the check failed too) is never one of the words large text drops. */
+.rvbar--tight .sendbox-note--keep { display: block; }
 .rvbar--tight .sendbox { padding-top: .25rem; padding-bottom: .25rem; }
 .rvbar.rvbar--static { position: static; margin-top: .5rem; box-shadow: none; padding-left: 0; padding-right: 0; }
 .sendbox-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 .75rem; }

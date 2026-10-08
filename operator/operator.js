@@ -5693,7 +5693,7 @@
     var check = draft ? '<label class="check-inline rvbar-check"><input type="checkbox" id="orderChecked"> ' +
       'I have read the stop order and it makes sense</label>' : '';
     var note = state.sendNote && state.sendNote.date === m.date
-      ? '<p class="sendbox-note" data-send-note>' + esc(state.sendNote.text) + '</p>' : '';
+      ? '<p class="sendbox-note' + (state.sendNote.keep ? ' sendbox-note--keep' : '') + '" data-send-note>' + esc(state.sendNote.text) + '</p>' : '';
     var blockers = m.blockers || [];
     if (blockers.length) {
       /* N THINGS TO FIX, the next one first, with the one button that fixes it (S2, S4). The bar is
@@ -7536,7 +7536,7 @@
            stays the server's one durable SENT / NOT SENT (approve-send-truth-4) and is read again on the
            next load, so a send that did land shows SENT there. */
         state.approving = null;
-        state.sendNote = { date: date,
+        state.sendNote = { date: date, keep: true,
           text: 'HSF could not confirm whether the day was approved. Tap APPROVE again; it cannot approve twice.' };
         paintDay();
       });
