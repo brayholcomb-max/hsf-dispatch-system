@@ -371,6 +371,12 @@ export function reorderGreeting(o) {
   return { greeting: 'Hi ' + sal.salutation, who: sal.salutation };
 }
 
+/* EVERY REORDER TEXT ENDS WITH THE WEBSITE, ON ITS OWN LAST LINE (owner 2026-10-08), so a past
+   customer can order there. Exact domain, no em dash. */
+export const REORDER_WEBSITE = 'highschoolfirewood.com';
+export const REORDER_WEBSITE_LINE = 'Order anytime at ' + REORDER_WEBSITE;
+const withWebsite = (body) => withoutEmDash(body) + '\n\n' + REORDER_WEBSITE_LINE;
+
 /* The words, rendered when read (the sender is whoever is signed in). Never guesses a name. */
 export function draftFor(o, actor) {
   const g = reorderGreeting(o);
@@ -378,14 +384,14 @@ export function draftFor(o, actor) {
   const middle = o.trigger_model === 'ANNIVERSARY'
     ? 'You ordered firewood from us around this time before, so I wanted to check whether you need another delivery this season.'
     : 'It has been a little while since your last delivery, so I wanted to check whether you need more firewood this season.';
-  return { ok: true, text: withoutEmDash(g.greeting + ', ' + senderPhrase(actor) + ' ' + middle) };
+  return { ok: true, text: withWebsite(g.greeting + ', ' + senderPhrase(actor) + ' ' + middle) };
 }
 
 /* The one follow-up. Same greeting and sender rule, no discount, no pressure. */
 export function followUpDraftFor(o, actor) {
   const g = reorderGreeting(o);
   if (!g) return { ok: false, blocker: NAME_REQUIRED, words: LAST_NAME_NEEDED_WORDS };
-  return { ok: true, text: withoutEmDash(g.greeting + ', ' + senderPhrase(actor) +
+  return { ok: true, text: withWebsite(g.greeting + ', ' + senderPhrase(actor) +
     ' Just following up on my earlier text in case you would like another firewood delivery this season. No problem at all if not.') };
 }
 

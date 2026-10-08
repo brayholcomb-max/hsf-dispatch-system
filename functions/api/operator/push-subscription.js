@@ -29,7 +29,9 @@ const CATEGORIES = [
   'ROUTE_NOT_STARTED', 'ROUTE_NO_SHOW', 'DRIVER_TRUCK_CHANGE', 'DRIVER_NEEDS_TRUCK',
   'CUSTOMER_COMPLAINT', 'LONG_DISTANCE_UNPRICED', 'PAYMENT_MISMATCH',
   /* ops-lane-1: the evening reorder reminder, to Lyle and Bray. */
-  'REORDER_DUE'
+  'REORDER_DUE',
+  /* delivery-fee-economics-1 */
+  'LONG_DISTANCE_QUOTE_NEEDED', 'LONG_DISTANCE_NO_ANSWER'
 ];
 
 export const onRequestPost = handler(async (context) => {

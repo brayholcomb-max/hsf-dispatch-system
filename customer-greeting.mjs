@@ -86,11 +86,34 @@ export function normalizeTitle(title) {
 function titleCase(word) {
   return String(word).toLowerCase().replace(/(^|[\s\-'’])([a-zà-ɏ])/g, (m, p, c) => p + c.toUpperCase());
 }
+/* ONE WORD, PROPERLY CAPITALIZED (ported from ops-release-2, owner 2026-10-08). A word typed in one
+   case ("dave", "DAVE", "o'neil") is title-cased; a word in mixed case is the person's own spelling and
+   is kept ("McDonald", "DeShawn"), except that a lower-case letter straight after a hyphen or apostrophe
+   in a word that starts with a capital is lifted ("Mary-kate" is "Mary-Kate", "O'neil" is "O'Neil"). */
+function properWord(word) {
+  const w = String(word);
+  if (!/[A-Za-zÀ-ɏ]/.test(w)) return w;
+  if (w === w.toLowerCase() || w === w.toUpperCase()) return titleCase(w);
+  /* An ALL-CAPS segment of two or more letters before the separator ("SMITH-jones") is deliberate: kept. */
+  if (/^[A-ZÀ-Þ]/.test(w)) return w.replace(/([A-Za-zÀ-ɏ]+)([\-'’])([a-zà-ÿ])/g,
+    (m, pre, sep, c) => (pre.length > 1 && pre === pre.toUpperCase()) ? m : pre + sep + c.toUpperCase());
+  return w;
+}
+/* A name PART, word by word. A lower-case surname particle ("de", "van") keeps its case when a later
+   word carries the name in its own mixed case ("de la Cruz", "van der Benning"). */
 export function properCase(part) {
   if (part === null || part === undefined || part === '') return part;
-  const s = String(part);
-  const letters = s.replace(/[^A-Za-zÀ-ɏ]/g, '');
-  return letters === letters.toLowerCase() || letters === letters.toUpperCase() ? titleCase(s) : s;
+  const list = String(part).split(' ');
+  return list.map((w, i) => (i < list.length - 1 && PARTICLES.has(bare(w)) && w === w.toLowerCase()
+    && list.slice(i + 1).some((x) => x !== x.toLowerCase())) ? w : properWord(w)).join(' ');
+}
+/* A FIRST NAME: as properCase, except an ALL-CAPS name of exactly two letters ("JP", "TJ") looks like
+   initials and is kept as typed. "BOB" is "Bob". */
+function firstNameCase(word) {
+  const w = String(word);
+  const letters = w.replace(/[^A-Za-zÀ-ɏ]/g, '');
+  if (letters.length === 2 && letters === letters.toUpperCase() && letters !== letters.toLowerCase()) return w;
+  return properWord(w);
 }
 const hasLetters = (w) => /[A-Za-zÀ-ɏ]/.test(String(w || ''));
 /* An initial ("S.", "J") is not a name. */
@@ -106,7 +129,7 @@ const validFirst = (w) => {
 export function customerNameParts(fullName, { title = null } = {}) {
   const recordedField = normalizeTitle(title);
   let typed = null;
-  const out = (first, last) => ({ first_name: properCase(first) || null, last_name: properCase(last) || null,
+  const out = (first, last) => ({ first_name: (first ? firstNameCase(first) : null), last_name: properCase(last) || null,
     title: recordedField || typed || null });
 
   let s = String(fullName || '')
@@ -175,6 +198,14 @@ export function customerNameParts(fullName, { title = null } = {}) {
   const last = !hasLetters(lastCore) || isInitial(lastCore) ? null : lastWords.join(' ');
   const first = start > 0 ? validFirst(words[0]) : null;
   return out(first, last);
+}
+
+/* The first name of a full name, properly capitalized, for a LABEL or a draft that holds only the first
+   word ("Check in with Dave"). Leading honorifics are skipped. Null for a blank name or a placeholder. */
+export function properFirstName(fullName) {
+  const words = String(fullName || '').replace(/[ \s]+/g, ' ').trim().split(' ').filter(Boolean);
+  while (words.length > 1 && isHonorific(words[0])) words.shift();
+  return words.length && !isHonorific(words[0]) && !isPlaceholderName(words[0]) ? firstNameCase(words[0]) : null;
 }
 
 /* THE GREETING, decided once.

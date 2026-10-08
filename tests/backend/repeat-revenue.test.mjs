@@ -55,6 +55,32 @@ console.log('\n== the words: Mr. + last name, the sender who is signed in, no di
   ok('a recorded Ms. is kept', /^Hi Ms\. Pureton,/.test(draftFor({ ...o, title: 'Ms.' }, 'BRAY').text));
   const f = followUpDraftFor(o, 'BRAY').text;
   ok('the follow-up greets and signs the same way', /^Hi Mr\. Pureton, this is Bray with High School Firewood\. Just following up/.test(f), f);
+  /* OWNER 2026-10-08: every reorder text ends with the website on its own last line, so a past
+     customer can order there. Exactly this domain, no em dash. */
+  for (const [l, x] of [['ask', draftFor(o, 'BRAY')], ['ask (elapsed)', draftFor({ ...o, trigger_model: 'ELAPSED' }, 'BRAY')],
+    ['follow-up', followUpDraftFor(o, 'BRAY')], ['first-name ask', draftFor({ customer_name: 'Wren' }, 'BRAY')],
+    ['stored-Ms. ask', draftFor({ customer_name: 'Wren', title: 'Ms.' }, 'BRAY')], ['no-title follow-up', followUpDraftFor({ customer_name: 'Wren Pureton' }, 'BRAY')]]) {
+    const lines = x.text.split('\n');
+    eq(l + ': the last line is "Order anytime at highschoolfirewood.com"', lines[lines.length - 1], 'Order anytime at highschoolfirewood.com');
+    ok(l + ': the website is on its own line, after the message', lines.length === 3 && lines[1] === '' && lines[0].length > 40, x.text);
+    ok(l + ': no em dash', !/\u2014/.test(x.text), x.text);
+  }
+  eq('the exact new reorder text', draftFor(o, 'BRAY').text,
+    'Hi Mr. Pureton, this is Bray with High School Firewood. You ordered firewood from us around this time before, so I wanted to check whether you need another delivery this season.\n\nOrder anytime at highschoolfirewood.com');
+  /* NAMES: one-case names are capitalised in the reorder greeting (owner: "Mr. dave", "Hi Dave") */
+  eq('"dave smith", recorded Mr.', reorderGreeting({ customer_name: 'dave smith', title: 'Mr.' }).greeting, 'Hi Mr. Smith');
+  eq('"DAVE SMITH", nothing recorded', reorderGreeting({ customer_name: 'DAVE SMITH' }).greeting, 'Hi Dave');
+  eq('"dave", recorded Mr.', reorderGreeting({ customer_name: 'dave', title: 'Mr.' }).greeting, 'Hi Mr. Dave');
+  eq('"dave", recorded Ms.', reorderGreeting({ customer_name: 'dave', title: 'Ms.' }).greeting, 'Hi Ms. Dave');
+  eq('"DAVE", nothing recorded', reorderGreeting({ customer_name: 'DAVE' }).greeting, 'Hi Dave');
+  eq('"BOB", nothing recorded', reorderGreeting({ customer_name: 'BOB' }).greeting, 'Hi Bob');
+  eq('"JP", initials kept', reorderGreeting({ customer_name: 'JP' }).greeting, 'Hi JP');
+  eq('"mary-kate", hyphen part capitalised', reorderGreeting({ customer_name: 'mary-kate' }).greeting, 'Hi Mary-Kate');
+  eq('"wren o\'neil", recorded Mr.', reorderGreeting({ customer_name: 'wren o\'neil', title: 'Mr.' }).greeting, "Hi Mr. O'Neil");
+  eq('"Wren mcdonald" mixed with a lower-case surname', reorderGreeting({ customer_name: 'Wren mcdonald', title: 'Mr.' }).greeting, 'Hi Mr. Mcdonald');
+  eq('"DeShawn McDonald" kept as typed', reorderGreeting({ customer_name: 'DeShawn McDonald', title: 'Mr.' }).greeting, 'Hi Mr. McDonald');
+  eq('a linked identity, surname stored lower-case with an apostrophe', reorderGreeting({ name_from: 'IDENTITY', customer_name: 'dave', surname: "o'neil", title: 'Mr.' }).greeting, "Hi Mr. O'Neil");
+  eq('the follow-up capitalises the same way', followUpDraftFor({ customer_name: 'DAVE SMITH' }, 'BRAY').text.split(',')[0], 'Hi Dave');
   for (const [l, t] of [['ask', draftFor(o, 'BRAY').text], ['follow-up', f]]) {
     ok(l + ': no em dash, no discount, no offer', !/—/.test(t) && !/discount|%|\boff\b|deal|coupon|free/i.test(t), t);
   }
@@ -282,6 +308,7 @@ ok('  the text says "Mr." and the last name, never the first name',
   a && /^Hi Mr\. Rrsmith\d*, this is .*High School Firewood\. You ordered firewood from us around this time before/.test(a.draft), a && a.draft);
 ok('  the row names the customer as Mr. + last name', a && a.customer === 'Mr. Rrsmith' + stamp, a && a.customer);
 ok('  the text has no em dash and promises no discount', a && !/—/.test(a.draft) && !/discount|%|off\b/i.test(a.draft));
+ok('  and ends with the website on its own last line', a && a.draft.split('\n').pop() === 'Order anytime at highschoolfirewood.com', a && a.draft);
 ok('  and says why, in words', a && a.why.some((w) => /Last order: Junior/.test(w)) && a.why.some((w) => /due 14 days before Oct 15, when they ordered last season/.test(w)), a && a.why);
 eq('  last purchase month, package and the suggested package (same as last)',
   a && [a.last_purchase_month, a.package, a.suggested_package_words], ['Oct 2032', 'Junior', 'Junior (same as last time)']);
@@ -394,6 +421,7 @@ const sent = await act(a.id, 'SENT');
 eq('marking the approved text sent works', sent.data && sent.data.sent, true);
 eq('  exactly one send is recorded', sentCount(), s0 + 1);
 ok('  with the exact words', sql(`SELECT body_text FROM communication_events WHERE idempotency_key = 'repeat:${a.id}'`).startsWith('Hi Mr. Rrsmith'));
+ok('  the recorded words end with the website on its own last line', sql(`SELECT body_text FROM communication_events WHERE idempotency_key = 'repeat:${a.id}'`).endsWith('\n\nOrder anytime at highschoolfirewood.com'));
 eq('  no discount was used', sql(`SELECT discount_used_cents || '|' || COALESCE(offer_code,'none') FROM reorder_opportunities WHERE id = ${lit(a.id)}`), '0|none');
 const again = await act(a.id, 'SENT');
 eq('a second tap is not a second send', [again.data.already, sentCount()], [true, s0 + 1]);

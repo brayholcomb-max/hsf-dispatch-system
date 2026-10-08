@@ -13,8 +13,8 @@
  *            after the owner fixed the problem.
  *
  * THE REAL REFUSAL, THE REAL FIX. A far delivery whose long-distance price has not been settled is
- * exactly what stopped Saturday 10/3 (Rusty Mollingham's $50 fee). Its fix, PRICE THIS DELIVERY on
- * TODAY, does not change the day's input hash, so the plan, and therefore the approval key's base,
+ * exactly what stopped Saturday 10/3 (Rusty Mollingham's $50 fee). Its fix, the fee text and SAID YES on
+ * TODAY (formerly PRICE THIS DELIVERY), does not change the day's input hash, so the plan, and therefore the approval key's base,
  * is the same before and after: the one case where replaying a key's first answer lies.
  *
  * Day A: refuse, fix through TODAY, tap again on the same open app.
@@ -184,20 +184,27 @@ async function priceThroughToday(orderId) {
   await js(`(function(){var s=document.querySelector('[data-act="close-review"]');if(s)s.click();return 1;})()`);
   await wait(300);
   await js(`(function(){var h=document.querySelector('.tab[data-screen="today"]');if(h)h.click();return 1;})()`);
-  const card = await waitFor(`document.querySelector('[data-act="distance-open"][data-id=${JSON.stringify(orderId)}]')`, 30000);
-  await click(`[data-act="distance-open"][data-id="${orderId}"]`);
-  const sheet = await waitFor(`document.getElementById('dq_answer') && document.querySelector('[data-sheet-ok]')`, 15000);
-  const choice = await js(`(document.getElementById('dq_answer')||{}).value||null`);
-  /* A HIDDEN TOAST KEEPS ITS TEXT (operator.js toast() only sets `hidden`). Day A records the same
-     "$35.00" answer, so on Day B the wait below matched Day A's leftover words before Day B's POST had
-     answered, and the server was read too early (rc-dayguard-1 round 1: AWAITING_DISTANCE_FEE_APPROVAL).
-     The toast is written only in the POST's .then, after the server committed, so clearing it first
-     makes the wait mean "this answer was recorded". */
-  const leftover = await js(`(function(){var t=document.getElementById('toast');var s=t?t.textContent:'';if(t)t.textContent='';return s;})()`);
-  if (leftover) note('toast text left over from an earlier action, cleared before RECORD THIS', leftover);
+  /* delivery-fee-economics-1: the fee is the policy's, so the owner is not asked to price anything. The
+     card says TEXT <FIRST>; he sends the text, presses I SENT IT, and when the customer says yes, SAID YES. */
+  const card = await waitFor(`document.querySelector('[data-act="fee-text-open"][data-id=${JSON.stringify(orderId)}]')`, 30000);
+  await click(`[data-act="fee-text-open"][data-id="${orderId}"]`);
+  const sheet = await waitFor(`document.getElementById('fee_msg') && document.querySelector('[data-sheet-ok]')`, 15000);
+  const choice = await js(`(document.querySelector('[data-sheet-ok]')||{}).innerText||null`);
   await click('[data-sheet-ok]');
-  const toasted = await waitFor(`/Recorded: LONG-DISTANCE FEE \\$35\\.00/.test((document.getElementById('toast')||{}).textContent||'')`, 15000);
-  return { card, sheet, choice, toasted };
+  /* owner-review-train-3: the waiting card has ONE main action that opens the sheet (WHAT DID <NAME> SAY);
+     the five answers are in that sheet, never on the card. */
+  await waitFor(`/WHAT DID/.test((document.querySelector('#main [data-act="fee-text-open"][data-id=${JSON.stringify(orderId)}]')||{}).innerText||'')`, 20000);
+  await click(`#main [data-act="fee-text-open"][data-id="${orderId}"]`);
+  const waiting = await waitFor(`document.querySelector('#opSheet [data-act="fee-outcome"][data-id=${JSON.stringify(orderId)}][data-outcome="ACCEPTED"]')`, 20000);
+  /* A HIDDEN TOAST KEEPS ITS TEXT (operator.js toast() only sets `hidden`). Day A records the same
+     answer, so on Day B the wait below matched Day A's leftover words before Day B's POST had
+     answered, and the server was read too early. The toast is written only in the POST's .then, after
+     the server committed, so clearing it first makes the wait mean "this answer was recorded". */
+  const leftover = await js(`(function(){var t=document.getElementById('toast');var s=t?t.textContent:'';if(t)t.textContent='';return s;})()`);
+  if (leftover) note('toast text left over from an earlier action, cleared before SAID YES', leftover);
+  await click(`#opSheet [data-act="fee-outcome"][data-id="${orderId}"][data-outcome="ACCEPTED"]`);
+  const toasted = await waitFor(`/Recorded: they said yes/.test((document.getElementById('toast')||{}).textContent||'')`, 15000);
+  return { card, sheet, choice, waiting, toasted };
 }
 const posts = () => js(`JSON.stringify(window.__arr ? window.__arr.posts : [])`).then((s) => JSON.parse(s || '[]'));
 const timeline = () => js(`JSON.stringify(window.__arr ? window.__arr.timeline : [])`).then((s) => JSON.parse(s || '[]'));
@@ -286,15 +293,16 @@ let hashA0 = null, keyA0 = null, envRetryA = null;
 }
 
 /* ======================================================================== the fix */
-console.log('\n== the owner fixes it where the refusal says: PRICE THIS DELIVERY on TODAY ==');
+console.log('\n== the owner fixes it where the refusal says: text the fee on TODAY ==');
 {
   const f = await priceThroughToday(A.farId);
-  ok('TODAY carries the far delivery\'s card with PRICE THIS DELIVERY', f.card, f);
-  ok('  the sheet opens with "yes, charge the fee" chosen', f.sheet && f.choice === 'ACCEPTED', f);
-  ok('  RECORD THIS answers: Recorded: LONG-DISTANCE FEE $35.00', f.toasted, await text('#toast'));
+  ok('TODAY carries the far delivery\'s card with TEXT <FIRST>', f.card, f);
+  ok('  the sheet opens with the drafted text and I SENT IT', f.sheet && f.choice === 'I SENT IT', f);
+  ok('  I SENT IT turns the card into "waiting", with SAID YES', f.waiting, f);
+  ok('  SAID YES answers: Recorded: they said yes', f.toasted, await text('#toast'));
   const o = await order(A.farId);
   eq('the server has the price settled', o.distance_state, 'FEE_ACCEPTED');
-  eq('  with the fee apart from the wood', o.distance_fee_cents, 3500);
+  eq('  with the policy fee ($30 at 60 minutes) apart from the wood', o.distance_fee_cents, 3000);
   const env = await plan(DAY_A);
   eq('THE INPUT HASH DID NOT MOVE: the retry builds the same base key, so only the attempt number can tell it apart',
      env.input_hash === hashA0, true);

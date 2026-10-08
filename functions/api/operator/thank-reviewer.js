@@ -20,7 +20,7 @@ import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { normalizePhone } from '../../_lib/canonical.mjs';
 import { thankYouText, serviceFollowUpText, isCritical } from '../../_lib/review-match.mjs';
 import { discharge } from '../../_lib/obligations.mjs';
-import { salutationOrNull, LAST_NAME_NEEDED_WORDS } from '../../_lib/customer-name.mjs';
+import { salutationOrNull, properFirstName, LAST_NAME_NEEDED_WORDS } from '../../_lib/customer-name.mjs';
 
 async function pending(db) {
   const { results = [] } = await db.prepare(
@@ -72,7 +72,7 @@ export const onRequestGet = handler(async (context) => {
       reviewer_name: r.reviewer_name,
       customer_name: r.customer_name,
       /* For the Operator's card only. The text itself is addressed Mr. + last name. */
-      customer_first_name: String(who || '').trim().split(/\s+/)[0] || 'there',
+      customer_first_name: properFirstName(who) || 'there',
       phone,
       rating: r.rating,
       review_date: r.review_date,

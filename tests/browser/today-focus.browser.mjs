@@ -216,12 +216,12 @@ async function checkIdentity(identity) {
 await checkIdentity('OPERATOR');
 /* The fixture cards land where the owner split puts them. */
 {
-  const card = await js(`(function(){ var b=document.querySelector('#main [data-main="1"][data-act="distance-open"][data-id=${JSON.stringify(FAR)}]');
+  const card = await js(`(function(){ var b=document.querySelector('#main [data-main="1"][data-act="fee-text-open"][data-id=${JSON.stringify(FAR)}]');
     if(!b) return null; var d=b.closest('details'); if(d) d.open=true; return { act: b.getAttribute('data-act') }; })()`);
-  ok('Lyle: the long-distance order is on his TODAY and its main button prices it', !!card, card);
+  ok('Lyle: the long-distance order is on his TODAY and its main button opens the fee text', !!card, card);
   if (card) {
-    await js(`document.querySelector('#main [data-main="1"][data-act="distance-open"][data-id=${JSON.stringify(FAR)}]').click()`);
-    ok('   PRICE opens the long-distance sheet for that order', await waitFor(`/LONG-DISTANCE/i.test((document.querySelector('#opSheet h2')||{}).textContent||'')`, 15000));
+    await js(`document.querySelector('#main [data-main="1"][data-act="fee-text-open"][data-id=${JSON.stringify(FAR)}]').click()`);
+    ok('   TEXT opens the fee-text sheet for that order', await waitFor(`/^(Text|Waiting on) /i.test((document.querySelector('#opSheet h2')||{}).textContent||'')`, 15000));
   }
 }
 
@@ -270,7 +270,9 @@ console.log('\n== 2. each kind of card opens its exact target ==');
     [{ type: 'SERVICE_RECOVERY_DUE', service_recovery_id: 'svr_1' }, 'recovery-open', 'svr_1', null],
     [{ type: 'OBLIGATION_SOURCE_STALLED', obligation_type: 'SOURCE_STALLED', entity_id: 'ORDER_SYNC' }, 'more-open', 'sources', null],
     [{ type: 'OBLIGATION_MATCH_REVIEWER', obligation_type: 'MATCH_REVIEWER', queued: true, queue_count: 3 }, 'more-open', 'reviews', null],
-    [{ type: 'OBLIGATION_LONG_DISTANCE_PRICE_REQUIRED', obligation_type: 'LONG_DISTANCE_PRICE_REQUIRED', entity_id: O }, 'distance-open', O, null],
+    [{ type: 'OBLIGATION_LONG_DISTANCE_PRICE_REQUIRED', obligation_type: 'LONG_DISTANCE_PRICE_REQUIRED', entity_id: O }, 'fee-text-open', O, null],
+    [{ type: 'OBLIGATION_LONG_DISTANCE_PRICE_REQUIRED', obligation_type: 'LONG_DISTANCE_PRICE_REQUIRED', entity_id: O, fee_phase: 'WAITING', fee_first_name: 'Colin' }, 'fee-text-open', O, null],
+    [{ type: 'OBLIGATION_LONG_DISTANCE_PRICE_REQUIRED', obligation_type: 'LONG_DISTANCE_PRICE_REQUIRED', entity_id: O, fee_phase: 'ADDRESS' }, 'fee-orders', null, null],
     [{ type: 'OBLIGATION_DAY_REVIEW', obligation_type: 'DAY_REVIEW', entity_id: '2031-01-04' }, 'day-review', null, '2031-01-04'],
     [{ type: 'CUSTOMER_MESSAGE_ACK', order_id: O, message_type: 'ACK_SENT' }, 'msg-open', O, null],
     [{ type: 'PROBLEM_ACCESS', order_id: O, card_action: 'order-open' }, 'order-edit', O, null],

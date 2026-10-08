@@ -92,7 +92,7 @@ ok('fixture: three active orders exist', ACTIVE.every((a) => a.id), ACTIVE);
 const ordered = shift(today, -362), delivered = shift(today, -360);
 for (const [i, p] of PAST.entries()) {
   const made = await api('/api/operator/orders', { body: { source_type: 'MANUAL', submission_id: 'olo-p' + i + '-' + stamp,
-    customer_name: p.name, phone: p.phone, address: (20 + i) + ' Zpast Way, Cumming', service: 'STACKED',
+    customer_name: p.name, title: 'Mr.', phone: p.phone, address: (20 + i) + ' Zpast Way, Cumming', service: 'STACKED',
     requested_date: delivered, items: [{ package: 'JUNIOR', quantity: 1 }] } });
   p.oid = made.data && made.data.order_id;
   sql(`UPDATE orders SET created_at = ${lit(ordered + 'T15:00:00.000Z')} WHERE id = ${lit(p.oid)}`);

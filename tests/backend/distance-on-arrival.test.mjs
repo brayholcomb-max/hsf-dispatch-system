@@ -64,7 +64,7 @@ console.log('\n== a new order, created far from the barn, is measured with nobod
   const list = await call('/api/operator/distance');
   const row = (list.data.orders || []).find((x) => x.order_id === orderId);
   ok('  it is on the list of things waiting', !!row, null);
-  eq('  the fee is $35.00', row && row.proposed_fee_display, '$35.00');
+  eq('  the fee is $30.00 (the delivery fee policy)', row && row.proposed_fee_display, '$30.00');
 
   const today = await call('/api/operator/today');
   const obl = (today.data.obligations || []).filter(

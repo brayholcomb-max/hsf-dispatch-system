@@ -36,6 +36,9 @@ const call = async (path, opts = {}) => {
 const stamp = Date.now();
 const letters = 'abcdefghijklmnopqrstuvwxyz';
 const tag = String(stamp).split('').map((d) => letters[Number(d)]).join('');
+/* The surname is stored lower-case in a mixed-case name ("ZZ Ack X bhj..."); a customer reads it
+   capitalised (owner 2026-10-08: names typed in one case are properly capitalised). */
+const Tag = tag.charAt(0).toUpperCase() + tag.slice(1);
 
 /* EACH ORDER GETS ITS OWN ADDRESS.
 
@@ -93,14 +96,15 @@ for (const v of card.variants) {
     /follow up with delivery details|be in touch with delivery details/i.test(v.text));
   /* OWNER RULE 2026-10-06 (customer-messaging): the fixture customer has no recorded title, so the greeting is
      the first name, never a guessed Mr./Ms. (the 2026-09-25 "Mr. + last name" default is gone). */
-  ok(v.id + ' greets them by first name, never a guessed Mr.', v.text.indexOf('Hi Zz,') === 0 && !/\bM[rs]\./.test(v.text.slice(0, 20)), v.text.slice(0, 30));
+  /* The fixture's first name is the two-letter all-caps "ZZ", which keeps its case as typed (owner 2026-10-08). */
+  ok(v.id + ' greets them by first name, never a guessed Mr.', v.text.indexOf('Hi ZZ,') === 0 && !/\bM[rs]\./.test(v.text.slice(0, 20)), v.text.slice(0, 30));
   ok(v.id + ' has no em dash', !/\u2014/.test(v.text), v.text);
 }
 
 const rec = card.variants.find((v) => v.id === 'RECOMMENDED');
 eq('the recommended variant is the owner-approved wording',
   rec.text,
-  'Hi Zz, this is High School Firewood. Thanks for ordering from us. ' +
+  'Hi ZZ, this is High School Firewood. Thanks for ordering from us. ' +
   'We received your online order and will follow up with delivery details the day before your order.');
 
 /* The rejected wording is gone from the codebase, not merely unused. */

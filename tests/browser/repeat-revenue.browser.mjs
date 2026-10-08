@@ -104,6 +104,7 @@ try {
       why: row ? (row.querySelector('.msgq-why') || {}).textContent || '' : '',
       detail: more ? more.textContent : '',
       text: row ? ((row.querySelector('.msgq-text') || {}).value || '') : '',
+      wrap: row && row.querySelector('.msgq-text') ? getComputedStyle(row.querySelector('.msgq-text')).whiteSpace : null,
       primary: prim ? prim.getAttribute('data-act') : null,
       skip: !!(row && row.querySelector('[data-act="msgq-rr"][data-rr="SKIP"]')), hold: !!(row && row.querySelector('[data-act="msgq-rr"][data-rr="HOLD"]')),
       copy: has('msgq-copy'), sent: has('msgq-sent'),
@@ -122,6 +123,7 @@ try {
   ok('  TEXT is the one action; APPROVE FOR LATER, SKIP and HOLD behind MORE',
     card.primary === 'msgq-text' && card.skip && card.hold && card.sent &&
     !!(await chrome.eval(`!!document.querySelector('[data-rr="${card.id}"] .msgq-more [data-act="msgq-approve"]')`)), card);
+  ok('  the text ends with the website on its own last line, and the card keeps that line break', /\n\nOrder anytime at highschoolfirewood\.com$/.test(card.text) && /pre/.test(card.wrap || ''), { text: card.text, wrap: card.wrap });
   ok('  and nothing runs off a phone screen', !card.overflow, card);
   artifacts.push(await chrome.screenshot('repeat-revenue-card'));
   eq('opening it sent nothing', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${card.id}'`), '0');

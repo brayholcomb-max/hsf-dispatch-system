@@ -38,7 +38,7 @@
 
 import { businessToday, businessDate } from './business-date.mjs';
 import { senderPhrase } from './sender-identity.mjs';
-import { salutationOrNull, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
+import { salutationOrNull, properFirstName, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 
 export const FOLLOW_UP_SENT = 'FOLLOW_UP_SENT';
 
@@ -292,7 +292,7 @@ export async function followUpsDue(db, { now = Date.now(), actor = null } = {}) 
       kind: 'FOLLOW_UP', type: FOLLOW_UP_SENT,
       order_id: row.order_id, route_stop_id: row.route_stop_id,
       customer_name: row.customer_name,
-      customer_first_name: firstName(row.customer_name),
+      customer_first_name: properFirstName(row.customer_name) || firstName(row.customer_name),
       phone: row.phone || null,
       phone_ok: phoneDigits.length >= 10,
       driver_name: row.driver_name || null,

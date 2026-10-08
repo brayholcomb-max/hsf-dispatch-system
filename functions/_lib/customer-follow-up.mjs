@@ -27,7 +27,7 @@
 import { businessDayRange } from './business-date.mjs';
 import { deliveredBy, deliveredByWords, BASIS } from './delivered-by.mjs';
 import { senderPhrase, customerFacingSenderName } from './sender-identity.mjs';
-import { salutationOrNull } from './customer-name.mjs';
+import { salutationOrNull, properFirstName } from './customer-name.mjs';
 import { readConsent, suppressionFor } from './contact-consent.mjs';
 
 /* Sent by a person, confirmed by a person. */
@@ -418,7 +418,7 @@ export function isoDaysBefore(isoDate, days) {
 /* The words on the card. The customer's name is the point — "follow up with Jeffrey" is a
    thing a person can do; "CUSTOMER_FOLLOW_UP" is not. */
 export function followUpTitle(customerName) {
-  const who = firstName(customerName);
+  const who = properFirstName(customerName);
   return who ? 'Check in with ' + who + ' about yesterday' : 'Check in about yesterday’s delivery';
 }
 

@@ -138,6 +138,8 @@ console.log('\n== 3. both see one TODAY card; whoever acts first wins ==');
   eq('Lyle and Bray read the same queue', [qJ.count, qB.count], [4, 4]);
   const target = qJ.opportunities.find((o) => o.id === 'rro_1');
   ok('  with a drafted text that greets by surname', !!target && /^Hi Mr\. Rrdue1, this is Lyle with High School Firewood\. /.test(target.draft || ''), target && target.draft);
+  ok('  and the text ENDS with the website on its own last line (owner 2026-10-08)', !!target && (target.draft || '').split('\n').pop() === 'Order anytime at highschoolfirewood.com' && /\n\nOrder anytime at highschoolfirewood\.com$/.test(target.draft), target && target.draft);
+  ok('  no em dash in the reorder text', !!target && !/\u2014/.test(target.draft));
   const ap = await act(db, LYLE, { id: 'rro_1', action: 'APPROVE' });
   const sent = await act(db, LYLE, { id: 'rro_1', action: 'SENT' });
   ok('Lyle approves and marks I SENT IT', ap.approved === true && sent.sent === true, { ap, sent });
@@ -195,6 +197,25 @@ console.log('\n== 5. switched off by the owner: nothing ==');
   ok('  the TODAY card still shows (the work is not hidden)', ((await todayAs(db, BRAY)).needs_you || []).some((n) => n.type === 'REORDERS_DUE'));
   const ev = await reorderEvent(db, { today, now: iso(eastern(today, 17, 30)), rules: await readRules(db) });
   eq('  the event names no person', ev && /ZZ|Rrdue/.test(JSON.stringify(ev)), false);
+}
+
+console.log('\n== 5. names typed in one case are capitalised in the reorder queue, and every draft ends with the website ==');
+{
+  const { raw, db } = await world();
+  due(raw, 11, { name: 'dave smith' });       /* a recorded Mr. (due() stores one): "Hi Mr. Smith" */
+  due(raw, 12, { name: 'MARY-KATE O\'NEIL' });
+  raw.prepare(`UPDATE orders SET title = NULL WHERE id = 'ord_rr12'`).run();   /* nothing recorded: first name */
+  due(raw, 13, { name: 'BOB' });
+  raw.prepare(`UPDATE orders SET title = NULL WHERE id = 'ord_rr13'`).run();
+  const q = await queueAs(db, LYLE);
+  const by = (id) => (q.opportunities.find((o) => o.id === id) || {}).draft || '';
+  ok('"dave smith" with a recorded Mr.: "Hi Mr. Smith,"', /^Hi Mr\. Smith, /.test(by('rro_11')), by('rro_11'));
+  ok('"MARY-KATE O\'NEIL" with no title: "Hi Mary-Kate," (first name, properly capitalised)', /^Hi Mary-Kate, /.test(by('rro_12')), by('rro_12'));
+  ok('"BOB" with no title: "Hi Bob,"', /^Hi Bob, /.test(by('rro_13')), by('rro_13'));
+  for (const id of ['rro_11', 'rro_12', 'rro_13']) {
+    ok(id + ': last line is the website, alone', by(id).split('\n').pop() === 'Order anytime at highschoolfirewood.com' && by(id).split('\n').length === 3, by(id));
+    ok(id + ': no lower-case name, no em dash', !/\b(dave|smith|bob|o'neil)\b/.test(by(id)) && !/\u2014/.test(by(id)), by(id));
+  }
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);
