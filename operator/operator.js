@@ -2753,7 +2753,9 @@
                at the same stage, so the button the person is reaching for never moves. */
             var pc = r && r.cycle;
             var cb = el('cycleBody');
-            if (pc && dayCard && cb && pc.date === dayCard.date && pc.stage === dayCard.stage &&
+            /* Only the card that leads is swapped for the solved plan; a day with no action for this person
+               stays the one tappable line (today-focus-1; it was turned back into a full card here). */
+            if (cycleLeads && pc && dayCard && cb && pc.date === dayCard.date && pc.stage === dayCard.stage &&
                 !!pc.action === !!dayCard.action) {
               var more = cb.querySelector('.cycle-more');
               cb.innerHTML = cycleCardHtml(pc, d.saturday.cycle_also, []);
