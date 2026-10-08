@@ -8646,6 +8646,13 @@
       return api('/operator/back-office', { method: 'POST', body: { pay: payload } })
         .then(function (r) {
           var d = r || {};
+          /* A PART-PAYMENT IS NOT "PAID" (operator-silent-failures-1, A1). The server answers every
+             second pay as `already`; for a row that is only partly paid that must not read as done. */
+          if (d.already && d.status === 'PARTIAL') {
+            toast('Only part of this was paid: $' + d.paid_display + ' of $' + d.owed_display + '. $' + d.still_owed_display +
+              ' is still owed. HSF cannot add a second payment here yet, so nothing was recorded.');
+            return;
+          }
           if (d.already) { toast('That was already recorded as paid.'); }
           else { toast('Recorded: ' + (d.paid_display ? '$' + d.paid_display : 'paid') + '.'); }
           closeSheet(); loadBackOffice(); renderPeopleToPay({});

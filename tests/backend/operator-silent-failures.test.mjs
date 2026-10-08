@@ -116,6 +116,39 @@ console.log('\n== B3: a PROBLEM answer never claims a case that was not opened =
 }
 
 //@@END
+//@@SECTION A1
+/* ======================================================= A1: a part-payment is not "paid" */
+console.log('\n== A1: a part-payment answer says only part was paid ==');
+{
+  const { raw, call } = await world();
+  ins(raw, 'employee_work', { id: 'wrk_1', driver_id: 'drv_a', work_date: DAY, minutes: 450, source: 'MANUAL_CONFIRMED',
+    evidence: 'STATED', status: 'RECORDED', data_mode: 'PRODUCTION', entered_by: 'BRAY', created_at: TS, updated_at: TS });
+  ins(raw, 'employee_compensation', { id: 'cmp_1', driver_id: 'drv_a', work_id: 'wrk_1', work_date: DAY, minutes: 450,
+    hourly_cents: 1600, base_cents: 12000, owed_cents: 12000, source: 'SYSTEM_DERIVED', status: 'RECORDED',
+    data_mode: 'PRODUCTION', entered_by: 'BRAY', created_at: TS, updated_at: TS });
+  const row = () => raw.prepare(`SELECT paid_cents, payment_status FROM employee_compensation WHERE id = 'cmp_1'`).get();
+
+  let r = await call(officeApi.onRequestPost, '/api/operator/back-office',
+    { pay: { compensation_id: 'cmp_1', method: 'CASH', amount: '60', reason: 'rest next week' } });
+  ok('1. paying $60 of $120 with a reason is recorded as PARTIAL', r.status === 200 && r.data.status === 'PARTIAL' && row().paid_cents === 6000, { data: r.data, row: row() });
+
+  r = await call(officeApi.onRequestPost, '/api/operator/back-office',
+    { pay: { compensation_id: 'cmp_1', method: 'CASH', amount: '60', reason: 'the rest' } });
+  ok('2. a second pay is answered `already`, and the answer says PARTIAL and $60.00 still owed', r.status === 200 && r.data.already === true &&
+    r.data.status === 'PARTIAL' && r.data.still_owed_display === '60.00' && r.data.owed_display === '120.00' && r.data.paid_display === '60.00', r.data);
+  ok('3. its note does not say it was paid, and nothing was written', !/already recorded as paid/i.test(r.data.note) && row().paid_cents === 6000, { note: r.data.note, row: row() });
+
+  ins(raw, 'employee_work', { id: 'wrk_2', driver_id: 'drv_a', work_date: '2031-05-10', minutes: 60, source: 'MANUAL_CONFIRMED',
+    evidence: 'STATED', status: 'RECORDED', data_mode: 'PRODUCTION', entered_by: 'BRAY', created_at: TS, updated_at: TS });
+  ins(raw, 'employee_compensation', { id: 'cmp_2', driver_id: 'drv_a', work_id: 'wrk_2', work_date: '2031-05-10', minutes: 60,
+    hourly_cents: 1600, base_cents: 1600, owed_cents: 1600, source: 'SYSTEM_DERIVED', status: 'RECORDED',
+    data_mode: 'PRODUCTION', entered_by: 'BRAY', created_at: TS, updated_at: TS });
+  await call(officeApi.onRequestPost, '/api/operator/back-office', { pay: { compensation_id: 'cmp_2', method: 'CASH' } });
+  r = await call(officeApi.onRequestPost, '/api/operator/back-office', { pay: { compensation_id: 'cmp_2', method: 'CASH' } });
+  ok('4. a fully paid row still answers the plain "already recorded as paid" with no PARTIAL claim', r.data.already === true &&
+    r.data.status === undefined && /already recorded as paid/i.test(r.data.note), r.data);
+}
+//@@END
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);
 process.exit(failures ? 1 : 0);
