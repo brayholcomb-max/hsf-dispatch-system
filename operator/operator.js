@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.106.6';
+  var OPERATOR_BUILD = 'Operator 5.0H.106.7';
 
   var state = {
     screen: 'today',
@@ -2569,6 +2569,21 @@
           '<button type="button" class="btn btn--primary" data-act="go-routes"' +
             (nx.delivery_date ? ' data-date="' + esc(nx.delivery_date) + '"' : '') + '>' +
             'PLAN TOMORROW</button>' +
+        '</div>';
+    } else if (nx.type === 'TIP_BALANCE_OPEN' && nx.correction_id) {
+      /* A CORRECTED TIP LEFT A BALANCE (data-repair-1, B): settle it once the money has moved. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="repair-settle" data-id="' + esc(nx.correction_id) +
+            '">SETTLE THIS BALANCE</button>' +
+          ((nx.record_ids || [])[0]
+            ? '<button type="button" class="btn btn--quiet btn--sm" data-act="repair-tip" data-id="' + esc(nx.record_ids[0]) +
+              '">CORRECT RECORD</button>' : '') +
+        '</div>';
+    } else if (nx.type === 'TIP_LOOKS_WRONG' && (nx.record_ids || [])[0]) {
+      /* A TIP THAT CAN FINALLY BE LOWERED (data-repair-1, B). Quiet: it may be right. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="repair-tip" data-id="' + esc(nx.record_ids[0]) +
+            '">CORRECT RECORD</button>' +
         '</div>';
     } else if (nx.type === 'PAY_HOURS_NEEDED' && nx.hours_driver_id && nx.work_date) {
       /* ONE DRIVER, ONE DAY: the hours sheet itself, not a list to go and find (DP1). */
@@ -8355,6 +8370,12 @@
     if (act === 'rr-reply') return openReorderReplySheet(id);
     if (act === 'add-revenue') return openRevenueSheet();
     if (act === 'past-sale') return openPastSaleSheet();
+    /* CORRECT RECORD (data-repair-1): a quiet control on the screens where the record is shown. */
+    if (act === 'repair-sale') return openMoveSaleSheet(id);
+    if (act === 'repair-driver') return openRepairPicker(t.getAttribute('data-driver'), t.getAttribute('data-date'), t.getAttribute('data-name'));
+    if (act === 'repair-tip') return openTipSheet(id);
+    if (act === 'repair-day') return openWrongDaySheet(id, t.getAttribute('data-date'));
+    if (act === 'repair-settle') return openSettleSheet(id);
     if (act === 'add-expense') return openExpenseSheet();
     if (act === 'driver-hours') return openDriverHoursSheet(id);
     if (act === 'hours-allday' || act === 'hours-by' || act === 'hours-cannot') {
@@ -8636,29 +8657,6 @@
         }
         toast((e && e.message) || 'That did not save.');
       });
-    }
-    if (act === 'pay-confirm') {
-      var method = (el('payMethod') || {}).value || '';
-      var amount = ((el('payAmount') || {}).value || '').trim();
-      var reason = ((el('payReason') || {}).value || '').trim();
-      var payload = { compensation_id: id, method: method };
-      if (amount) { payload.amount = amount; payload.reason = reason; }
-      return api('/operator/back-office', { method: 'POST', body: { pay: payload } })
-        .then(function (r) {
-          var d = r || {};
-          /* A PART-PAYMENT IS NOT "PAID" (operator-silent-failures-1, A1). The server answers every
-             second pay as `already`; for a row that is only partly paid that must not read as done. */
-          if (d.already && d.status === 'PARTIAL') {
-            toast('Only part of this was paid: $' + d.paid_display + ' of $' + d.owed_display + '. $' + d.still_owed_display +
-              ' is still owed. HSF cannot add a second payment here yet, so nothing was recorded.');
-            return;
-          }
-          if (d.already) { toast('That was already recorded as paid.'); }
-          else { toast('Recorded: ' + (d.paid_display ? '$' + d.paid_display : 'paid') + '.'); }
-          closeSheet(); loadBackOffice(); renderPeopleToPay({});
-        }).catch(function (e) {
-          toast((e && e.message) || 'That did not save.');
-        });
     }
     if (act === 'cash-received') return confirmCashReceived(id);
     if (act === 'rec-accept') return decideRecommendation(t, true);
@@ -9451,6 +9449,11 @@
         rows.push('<p class="sub">' + x.bonus_advisory + ' older review bonus' +
           (x.bonus_advisory === 1 ? '' : 'es') + ' to check before paying \u2014 HSF has no record either way.</p>');
       }
+      /* A PART-PAYMENT IS NOT A PAYMENT IN FULL (data-repair-1, D): what has been paid so far is its own line. */
+      if (x.pay_state === 'PART_PAID') {
+        rows.push('<div class="kv"><dt>Paid so far</dt><dd><span class="err">PART PAID</span> ' + dmMoney(x.paid_cents) +
+          ' of ' + dmMoney(x.owed_cents) + '</dd></div>');
+      }
       rows.push('<div class="kv"><dt>HSF owes</dt><dd>' +
         (x.pay_state === 'PAID' ? '\u2713 paid' + (x.paid_method ? ' by ' + esc(String(x.paid_method).toLowerCase()) : '')
           : x.owed_cents === null ? '<span class="err">cannot work it out yet</span>'
@@ -9459,8 +9462,12 @@
         ? '<button type="button" class="btn" data-act="dm-hours" data-driver="' + esc(x.driver_id) +
             '" data-date="' + esc(d.date) + '">ENTER HOURS</button>'
         : (x.pay_state === 'READY_TO_PAY' || x.pay_state === 'PART_PAID')
-          ? '<button type="button" class="btn" data-act="pay-person" data-id="' + esc(x.comp_id || '') + '">MARK PAID</button>'
+          ? '<button type="button" class="btn" data-act="pay-person" data-id="' + esc(x.comp_id || '') + '">' +
+              (x.pay_state === 'PART_PAID' ? 'PAY THE REST' : 'MARK PAID') + '</button>'
           : '';
+      /* CORRECT RECORD (data-repair-1): quiet, on the driver's own line. It never replaces the action above. */
+      act += '<button type="button" class="btn btn--quiet btn--sm" data-act="repair-driver" data-driver="' + esc(x.driver_id) +
+        '" data-date="' + esc(d.date) + '" data-name="' + esc(x.driver_name || '') + '">CORRECT RECORD</button>';
       return '<section class="card"><h3>' + esc(x.driver_name || 'Driver') + '</h3>' +
         rows.join('') + (act ? '<div class="rowcard-actions">' + act + '</div>' : '') + '</section>';
     }).join('');
@@ -9485,29 +9492,284 @@
         'data-key="hrs-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7) + '">RECORD THE HOURS</button>' });
   }
 
-  /* MARKING SOMEBODY PAID IS A STATEMENT ABOUT THE WORLD, so it is a sheet
-     with a method on it rather than a one-tap toggle. The default amount is
-     what is owed, because that is what usually happened; a different amount is
-     allowed and then it has to say why, so the difference is a decision on the
-     record rather than a discrepancy somebody finds in March. */
+  /* MARKING SOMEBODY PAID IS A STATEMENT ABOUT THE WORLD, so it is a sheet with a method on it rather than
+     a one-tap toggle. The default amount is what is owed, because that is what usually happened; a different
+     amount is allowed and then it has to say why, so the difference is a decision on the record rather than a
+     discrepancy somebody finds in March.
+
+     PAID IN PARTS (data-repair-1, D). The sheet opens with the truth for that driver and day (owed, paid so
+     far, still owed). A part-payment reads PART PAID, never paid in full; the next payment is for what is still
+     owed, and no more. Each payment is its own record with its own key, minted when the sheet opens, so a lost
+     reply and a second tap are one payment. */
   function openPaySheet(compensationId) {
-    openSheet({ title: 'Mark paid', okLabel: null, body:
-      '<label class="fld"><span>How was it paid?</span>' +
-        '<select id="payMethod">' +
-          '<option value="VENMO">Venmo</option>' +
-          '<option value="CASH">Cash</option>' +
-          '<option value="CHECK">Check</option>' +
-          '<option value="ZELLE">Zelle</option>' +
-          '<option value="OTHER">Other</option>' +
-        '</select></label>' +
-      '<label class="fld"><span>Amount, if it was not the amount owed</span>' +
-        '<input id="payAmount" type="text" inputmode="decimal" placeholder="leave blank for the full amount"></label>' +
-      '<label class="fld"><span>Why the difference?</span>' +
-        '<input id="payReason" type="text" placeholder="only if the amount is different"></label>' +
-      '<button type="button" class="btn btn--primary" data-act="pay-confirm" ' +
-        'data-id="' + esc(compensationId) + '">RECORD THE PAYMENT</button>' +
-      '<p class="sub">This records that a payment happened. HSF never decides ' +
-        'that on its own.</p>' });
+    return api('/operator/back-office?view=pay-truth&compensation_id=' + encodeURIComponent(compensationId)).then(function (r) {
+      var t = (r && r.truth) || {};
+      var partial = t.state === 'PART_PAID';
+      openRepairSheet({
+        kind: 'PARTIAL_PAY', title: partial ? 'Pay the rest' : 'Mark paid',
+        confirmLabel: 'RECORD THE PAYMENT', reasonOptional: true,
+        reasonLabel: 'Why is it a different amount? (only if it is)',
+        fieldsHtml:
+          selectHtml('payMethod', 'How was it paid?', 'VENMO', [
+            { value: 'VENMO', label: 'Venmo' }, { value: 'CASH', label: 'Cash' }, { value: 'CHECK', label: 'Check' },
+            { value: 'ZELLE', label: 'Zelle' }, { value: 'OTHER', label: 'Other' }]) +
+          fieldHtml('payAmount', partial ? 'Amount ($), up to what is still owed' : 'Amount ($), if it was not the amount owed',
+            partial ? (Number(t.remaining_cents || 0) / 100).toFixed(2) : '',
+            { inputmode: 'decimal', placeholder: partial ? '' : 'leave blank for the full amount' }),
+        inputs: function () {
+          var o = { compensation_id: compensationId, method: val('payMethod') };
+          var a = val('payAmount');
+          if (a) o.amount = a;
+          return o;
+        },
+        done: function (d) {
+          return d.replayed ? 'That payment was already recorded. Nothing was paid twice.'
+            : (d.status === 'PAID' ? 'Recorded. Paid in full.' : 'Recorded. $' + d.still_owed_display + ' is still owed.');
+        },
+        after: function () { closeSheet(); refreshMoneyScreens(); }
+      });
+    }).catch(function (e) { toast((e && e.message) || 'That did not load.'); });
+  }
+
+  /* ---------- CORRECT RECORD (data-repair-1) ----------
+
+     Four owner repairs that leave the evidence alone: move a past sale to the right customer, correct a tip
+     (up or down), re-file a record that was stored on the wrong day, and pay a driver in parts. Each is a
+     QUIET control on the screen where the record is shown (there is no admin centre), and each opens the same
+     sheet: what it is now, what it will be, what that means for the money, why, and one CONFIRM.
+
+     The sheet decides nothing. Every figure, refusal and warning is the server's: it asks
+     /api/operator/data-repair for a PREVIEW (nothing is written) each time a field changes, and CONFIRM sends
+     the same inputs again with a write_key minted when the sheet opened, so a lost reply and a second tap are
+     one repair. CONFIRM stays off until the server says it can be done, and until every warning it raised has
+     been ticked. */
+  function repairKey(kind) {
+    return 'rp-' + String(kind).toLowerCase().replace(/_/g, '') + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
+  }
+  function rpRows(rows) {
+    return (rows || []).length
+      ? '<dl class="rp-kv">' + rows.map(function (r) {
+          return '<dt>' + esc(r.label) + '</dt><dd>' + esc(r.value) + '</dd>';
+        }).join('') + '</dl>'
+      : '';
+  }
+  function refreshMoneyScreens() {
+    if (el('revBody')) loadRevenue();
+    if (el('dmBody')) loadDayMoney(moneyDate());
+    if (el('payBody') || el('backOfficeBody')) loadBackOffice();
+    if (el('truthBody')) loadMoneyTruth();
+    if (state.screen === 'today') renderToday({ quiet: true });
+  }
+
+  function openRepairSheet(cfg) {
+    var key = repairKey(cfg.kind);
+    var last = null, seq = 0, timer = null, back = null;
+    function acks() {
+      return Array.prototype.slice.call(back.querySelectorAll('[data-rp-ack]'));
+    }
+    function sync() {
+      var ok = back.querySelector('[data-sheet-ok]');
+      if (!ok) return;
+      var ready = !!(last && last.can_commit) && acks().every(function (c) { return c.checked; });
+      ok.disabled = !ready;
+    }
+    function paint(d) {
+      var box = back.querySelector('#rpPreview');
+      if (!box) return;
+      var h = '';
+      if (d.refusal) h += '<p class="err rp-refusal">' + esc(d.refusal.message) + '</p>';
+      if ((d.now || []).length) h += '<h3 class="rp-h">Now</h3>' + rpRows(d.now);
+      if ((d.will_be || []).length) h += '<h3 class="rp-h">It will be</h3>' + rpRows(d.will_be);
+      var notes = (d.consequence || []);
+      if (notes.length) {
+        h += '<h3 class="rp-h">What it means</h3><ul class="tight">' + notes.map(function (n) {
+          return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>';
+      }
+      (d.warnings || []).forEach(function (w) { h += '<p class="note-inline">' + esc(w) + '</p>'; });
+      box.innerHTML = h || '<p class="sub">Fill in the details above to see what will change.</p>';
+      var keep = {};
+      acks().forEach(function (c) { keep[c.getAttribute('data-rp-ack')] = c.checked; });
+      var ab = back.querySelector('#rpAck');
+      ab.innerHTML = (d.needs_ack || []).map(function (a) {
+        return '<label class="rp-ack"><input type="checkbox" data-rp-ack="' + esc(a.code) + '"' +
+          (keep[a.code] ? ' checked' : '') + '> <span>' + esc(a.text) + '</span></label>';
+      }).join('');
+      sync();
+    }
+    function refresh() {
+      var mine = ++seq;
+      var b = cfg.inputs();
+      b.kind = cfg.kind; b.reason = val('rpReason');
+      api('/operator/data-repair', { method: 'POST', body: b }).then(function (d) {
+        if (mine !== seq) return;
+        last = d; paint(d);
+      }).catch(function (e) {
+        if (mine !== seq) return;
+        last = null;
+        var box = back.querySelector('#rpPreview');
+        if (box) box.innerHTML = '<p class="err">' + esc((e && e.message) || 'That did not load.') + '</p>';
+        sync();
+      });
+    }
+    function later() { clearTimeout(timer); timer = setTimeout(refresh, 250); }
+
+    back = openSheet({
+      title: cfg.title, subtitle: cfg.subtitle || null, okLabel: cfg.confirmLabel || 'CONFIRM',
+      /* CONFIRM sits at the end of the content, not on a bar that floats over it: the owner reads what it
+         means before the button that does it, and a long preview never folds a field under the bar. */
+      staticActions: true,
+      body: '<div id="rpFields">' + (cfg.fieldsHtml || '') + '</div>' +
+        '<div id="rpPreview" class="rp" aria-live="polite"><p class="sub">Checking…</p></div>' +
+        fieldHtml('rpReason', cfg.reasonLabel || 'Why? (kept with the record)', '', { req: !cfg.reasonOptional }) +
+        '<div id="rpAck"></div>',
+      onSave: function () {
+        if (!last || !last.can_commit) return Promise.reject(new Error('Look at what will change first.'));
+        var b = cfg.inputs();
+        b.kind = cfg.kind; b.reason = val('rpReason'); b.confirm = true; b.write_key = key;
+        b.preview_fingerprint = last.fingerprint;
+        b.ack = acks().filter(function (c) { return c.checked; }).map(function (c) { return c.getAttribute('data-rp-ack'); });
+        return api('/operator/data-repair', { method: 'POST', body: b }).then(function (r) {
+          toast(cfg.done ? cfg.done(r) : 'Done.');
+          if (cfg.after) cfg.after(r);
+        });
+      }
+    });
+    ['input', 'change'].forEach(function (evt) {
+      back.addEventListener(evt, function (e) {
+        var n = e.target;
+        if (n && n.hasAttribute && n.hasAttribute('data-rp-ack')) { sync(); return; }
+        later();
+      });
+    });
+    sync();
+    refresh();
+    return back;
+  }
+
+  /* A. THE PAST SALE ON THE WRONG CUSTOMER */
+  function openMoveSaleSheet(entryId) {
+    return api('/operator/data-repair', { method: 'POST', body: { kind: 'MOVE_PAST_SALE', entry_id: entryId } }).then(function (d) {
+      if (d.refusal) { toast(d.refusal.message); return; }
+      var cands = (d.context && d.context.candidates) || [];
+      var entry = (d.context && d.context.entry) || {};
+      openRepairSheet({
+        kind: 'MOVE_PAST_SALE', title: 'Correct this sale',
+        subtitle: 'The sale is not deleted or recreated. Only who it belongs to changes, and the old answer is kept.',
+        confirmLabel: 'CONFIRM',
+        fieldsHtml:
+          selectHtml('rpTarget', 'Who was it really for?', '', [{ value: '', label: 'Choose…' },
+            { value: 'NONE', label: 'No order (a stand-alone sale)' }].concat(cands.map(function (c) {
+              return { value: c.order_id, label: c.label }; }))) +
+          '<div id="rpNameRow" hidden>' + fieldHtml('rpName', 'Name on the sale (optional)', entry.customer_name || '') + '</div>',
+        inputs: function () {
+          var t = val('rpTarget');
+          var row = el('rpNameRow');
+          if (row) row.hidden = t !== 'NONE';
+          if (t === 'NONE') return { entry_id: entryId, target_none: true, target_customer_name: val('rpName') };
+          return t ? { entry_id: entryId, target_order_id: t } : { entry_id: entryId };
+        },
+        done: function (r) { return r.replayed ? 'Already done. Nothing changed twice.' : 'Moved. The money totals did not change.'; },
+        after: function () { refreshMoneyScreens(); }
+      });
+    }).catch(function (e) { toast((e && e.message) || 'That did not load.'); });
+  }
+
+  /* B. A TIP TYPED WRONG */
+  function openTipSheet(stopId) {
+    return api('/operator/data-repair', { method: 'POST', body: { kind: 'TIP', route_stop_id: stopId } }).then(function (d) {
+      if (d.refusal) { toast(d.refusal.message); return; }
+      var c = (d.context) || {};
+      var who = String(c.driver_name || 'the driver').split(/\s+/)[0];
+      openRepairSheet({
+        kind: 'TIP', title: 'Correct the tip',
+        subtitle: 'A tip is the driver’s money. His own report is kept; this adds a correction beside it.',
+        confirmLabel: 'CONFIRM',
+        fieldsHtml:
+          fieldHtml('rpTip', 'What the tip really was ($)', '', { inputmode: 'decimal', placeholder: 'for example 10 or 0' }) +
+          selectHtml('rpGot', 'How much of the tip does ' + who + ' already have?', '', [
+            { value: '', label: 'Choose…' },
+            { value: 'NONE', label: 'None of it' },
+            { value: 'ALL', label: 'All of ' + rpMoneyJs(c.tip_cents) + ' (kept at the door)' },
+            { value: 'AMOUNT', label: 'Some of it (type how much)' }]) +
+          '<div id="rpGotRow" hidden>' + fieldHtml('rpGotAmt', 'Amount he has ($)', '', { inputmode: 'decimal' }) + '</div>',
+        inputs: function () {
+          var g = val('rpGot');
+          var row = el('rpGotRow');
+          if (row) row.hidden = g !== 'AMOUNT';
+          var o = { route_stop_id: stopId };
+          if (val('rpTip') !== '') o.new_tip = val('rpTip');
+          if (g === 'AMOUNT') { if (val('rpGotAmt') !== '') o.driver_received = val('rpGotAmt'); }
+          else if (g) o.driver_received = g;
+          return o;
+        },
+        done: function (r) {
+          return r.replayed ? 'Already done. Nothing changed twice.'
+            : (r.balance_open ? 'Tip corrected. The balance is on your list until you settle it.' : 'Tip corrected.');
+        },
+        after: function () { refreshMoneyScreens(); }
+      });
+    }).catch(function (e) { toast((e && e.message) || 'That did not load.'); });
+  }
+  function rpMoneyJs(c) { return '$' + (Math.abs(Number(c) || 0) / 100).toFixed(2); }
+
+  /* B (cont.). THE BALANCE A CORRECTED TIP LEFT */
+  function openSettleSheet(correctionId) {
+    openRepairSheet({
+      kind: 'TIP_SETTLE', title: 'Settle this tip balance',
+      subtitle: 'This records that the money moved. It does not pay or collect anything.',
+      confirmLabel: 'CONFIRM',
+      reasonLabel: 'How was it settled? (kept with the record)',
+      fieldsHtml: '',
+      inputs: function () { return { correction_id: correctionId }; },
+      done: function (r) { return r.replayed ? 'Already settled.' : 'Settled. It is off your list.'; },
+      after: function () { refreshMoneyScreens(); }
+    });
+  }
+
+  /* C. A RECORD FILED ON THE WRONG DAY */
+  function openWrongDaySheet(eventId, day) {
+    return api('/operator/data-repair', { method: 'POST', body: { kind: 'WRONG_DAY', entity_id: eventId, corrected_day: day || undefined } }).then(function (d) {
+      if (d.refusal && !d.now) { toast(d.refusal.message); return; }
+      var ctx = d.context || {};
+      openRepairSheet({
+        kind: 'WRONG_DAY', title: 'Put this record on the right day',
+        subtitle: 'The record and its time are never edited. This adds a row saying which day it belongs to.',
+        confirmLabel: 'CONFIRM',
+        fieldsHtml: fieldHtml('rpDay', 'The day it really happened', day || ctx.happened_on || '', { type: 'date' }),
+        inputs: function () { return { entity_id: eventId, corrected_day: val('rpDay') || undefined }; },
+        done: function (r) { return r.replayed ? 'Already done. Nothing changed twice.' : 'Filed under the right day. The original is kept.'; },
+        after: function () { refreshMoneyScreens(); }
+      });
+    }).catch(function (e) { toast((e && e.message) || 'That did not load.'); });
+  }
+
+  /* THE CORRECT RECORD CONTROL ON A DRIVER'S PAY LINE: a pick-one sheet of what can be corrected there. */
+  function openRepairPicker(driverId, date, name) {
+    var q = { driver_id: driverId, date: date };
+    return Promise.all([
+      api('/operator/data-repair', { method: 'POST', body: { kind: 'TIP', driver_id: driverId, date: date } }),
+      api('/operator/data-repair', { method: 'POST', body: { kind: 'WRONG_DAY', driver_id: driverId, date: date } })
+    ]).then(function (res) {
+      var tips = ((res[0].context || {}).candidates) || [];
+      var days = ((res[1].context || {}).candidates) || [];
+      var who = String(name || 'this driver').split(/\s+/)[0];
+      var body = '';
+      if (tips.length) {
+        body += '<h3 class="rp-h">A tip</h3>' + tips.map(function (c) {
+          return '<button type="button" class="btn btn--quiet rp-pick" data-act="repair-tip" data-id="' + esc(c.route_stop_id) + '">' +
+            esc(c.customer_name || 'Customer') + ' · tip ' + esc(rpMoneyJs(c.tip_cents)) + '</button>';
+        }).join('');
+      }
+      if (days.length) {
+        body += '<h3 class="rp-h">A record on the wrong day</h3>' + days.map(function (c) {
+          return '<button type="button" class="btn btn--quiet rp-pick" data-act="repair-day" data-id="' + esc(c.id) +
+            '" data-date="' + esc(c.happened_on || date) + '">' + esc(c.words) + '</button>';
+        }).join('');
+      }
+      openSheet({ title: 'Correct a record for ' + who, subtitle: 'Nothing is edited. Each correction is added beside the original.',
+        okLabel: null, staticActions: true,
+        body: body || '<p class="sub">There is nothing here to correct for ' + esc(who) + ' on this day.</p>' });
+    }).catch(function (e) { toast((e && e.message) || 'That did not load.'); });
   }
 
   /* I HAVE IT IS THE RECEIPT (DP1). One tap moves the cash to the house AND counts the payment in at
@@ -10320,6 +10582,11 @@
           '<div class="rowcard-actions">' +
             '<button type="button" class="btn btn--primary btn--sm" data-act="revenue-classify" ' +
               'data-id="' + esc(r.id) + '">WHAT WAS THE EXTRA?</button></div>'
+        : '') +
+      /* CORRECT RECORD (data-repair-1, A): a past sale on the wrong customer. Quiet, and only on a past sale. */
+      (r.source_type === 'PAST_SALE'
+        ? '<div class="rowcard-actions"><button type="button" class="btn btn--quiet btn--sm" data-act="repair-sale" ' +
+            'data-id="' + esc(r.id) + '">CORRECT RECORD</button></div>'
         : '') +
     '</div>';
   }
