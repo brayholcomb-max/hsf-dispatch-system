@@ -1,12 +1,17 @@
-/* DAY-PACKET-1 — THE DAY'S TEXTS ON THE OPERATOR, AT 320 PX (2026-10-02).
+/* THE DRIVER GROUP TEXT AND LYLE'S TEXT ON THE OPERATOR, AT 320 PX
+ * (day-packet-1 2026-10-02; owner-review-train-3 2026-10-08).
  *
- *   1. A sent day: DRIVER & LYLE TEXTS opens one sheet: CURRENT, each driver's blockers before the
- *      draft, the drafts, Lyle's day, the timeline; COPY works on a current packet.
- *   2. An order is added to the sent day: the kept packet opens STALE / PLAN CHANGED and nothing can
- *      be copied; REGENERATE is not offered while the day differs from what was sent.
- *   3. The repair is sent: the kept packet is STALE, REGENERATE builds it from the new routes, and the
- *      new drafts are CURRENT and copyable with the extra delivery.
- *   Every state: no sideways scroll at 320. Nothing is sent: no communication row is written.
+ *   1. A sent day: DRIVER & LYLE TEXTS opens one sheet with two drafts built from the plan as sent, each NOT SENT,
+ *      with the plan's exact times and no marker. COPY changes nothing on the server. One primary action.
+ *   2. I SENT IT records it (who, when, the words on screen, which may be edited); the card reads SENT.
+ *   3. An equipment exception (a toggle on the driver's line) changes both drafts, so what was sent reads
+ *      STALE, NEW PLAN with the old record kept and a new draft NOT SENT; turning it off makes it SENT again.
+ *   4. The weather line is optional and never makes anything stale.
+ *   5. A plan with a time missing: the draft carries (not in the plan yet), says so, and cannot be recorded as
+ *      sent until the person takes it out of the text.
+ *   6. The plan's time changes after it was sent: STALE, NEW PLAN, regenerated, NOT SENT, never auto-sent.
+ *   7. An order is added to the sent day: PLAN CHANGED, no draft, nothing to copy.
+ *   Every state: no sideways scroll at 320. No communication row is written by any of it.
  *
  *     node tests/browser/day-packet-1.browser.mjs
  * Invented ZZ drivers and customers, 555-01xx numbers and invented streets, on the LOCAL server. */
@@ -20,8 +25,9 @@ const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
 const DB = (() => { try { return globSync('.wrangler/state/v3/d1/miniflare-D1DatabaseObject/*.sqlite', { exclude: (f) => /metadata/.test(f) })[0] || null; } catch { return null; } })();
 const sql = (q) => { try { return execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB, q], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return 'SQL_ERROR'; } };
+const lit = (v) => "'" + String(v).replace(/'/g, "''") + "'";
 let failures = 0, passes = 0;
-const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 700) : '')); } else { passes++; console.log('PASS ' + l); } };
+const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 800) : '')); } else { passes++; console.log('PASS ' + l); } };
 const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(a) === JSON.stringify(b), { expected: b });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function api(path, opts = {}) {
@@ -32,15 +38,17 @@ async function api(path, opts = {}) {
   return { status: res.status, data: d && d.data !== undefined ? d.data : d };
 }
 if ((await fetch(API + '/api/health').then((r) => r.status).catch(() => 0)) !== 200 || !DB) {
-  console.log('\nNOT RUN — no dev server on ' + API); console.log('\nPASSED 0   FAILED 0   NOT RUN 1'); process.exit(0);
+  console.log('\nNOT RUN: no dev server on ' + API); console.log('\nPASSED 0   FAILED 0   NOT RUN 1'); process.exit(0);
 }
 const call = (p, o = {}) => api(p, { method: o.method, body: o.body });
 const stamp = String(Date.now()).slice(-6);
 const [D] = await emptyDays((p) => api(p).then((r) => r.data), { seed: 6620, count: 1 });
+const DRIVERS = [];
 for (const [i, name] of ['ZZ Cedar Packet', 'ZZ Dune Packet'].entries()) {
   const d = await api('/api/operator/drivers', { body: { display_name: name + ' ' + stamp, phone: '(555) 010-012' + i,
     training_status: 'READY', driver_tier: 1, issue_device: true } });
-  await giveTruck(call, d.data.driver_id, { capacity_juniors: 2, evidence_note: 'day-packet-1 fixture. Not a real measurement.' });
+  DRIVERS.push({ id: d.data.driver_id, first: name.split(' ')[1] });
+  await giveTruck(call, d.data.driver_id, { capacity_juniors: 2, evidence_note: 'day-packet fixture. Not a real measurement.' });
   await api('/api/operator/availability', { body: { date: D, driver_id: d.data.driver_id, response: 'YES', requested_start: '08:00', estimated_end: '17:00' } });
 }
 const order = (k, i) => api('/api/operator/orders', { body: { source_type: 'MANUAL', source_key: 'dpkb-' + k + '-' + stamp,
@@ -49,30 +57,38 @@ const order = (k, i) => api('/api/operator/orders', { body: { source_type: 'MANU
 for (const [i, k] of ['a', 'b', 'c'].entries()) await order(k, i);
 ok('setup: a three-delivery day sent to the drivers', (await approveDay(call, D)).ok);
 const comms0 = sql(`SELECT COUNT(*) FROM communication_events`);
+const version = Number(sql(`SELECT version FROM plan_versions WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' ORDER BY version DESC LIMIT 1`));
+const planned = JSON.parse(sql(`SELECT plan_json FROM plan_versions WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' ORDER BY version DESC LIMIT 1`));
+const storedDrafts = async () => { for (let i = 0; i < 40; i++) { if (Number(sql(`SELECT COUNT(*) FROM day_packets WHERE delivery_date = ${lit(D)}`)) >= 2) return true; await sleep(250); } return false; };
+ok('setup: APPROVE & SEND drafted both texts', await storedDrafts());
 
 const chrome = await Chrome.launch('tests/browser/artifacts');
+if (!chrome) { console.log('\nNOT RUN: no Chrome'); console.log('\nPASSED 0   FAILED 0   NOT RUN 1'); process.exit(0); }
 const js = (e) => chrome.eval(e);
 const wide = () => js(`({ sw: document.documentElement.scrollWidth, vw: document.documentElement.clientWidth })`);
 const noSideways = async (label) => { const m = await wide(); ok(label + ': no sideways scroll at 320', m.sw <= m.vw + 1, m); };
 const sheet = () => js(`(function(){ var sh = document.querySelector('#opSheet'); if (!sh) return 'null';
   var all = function (s) { return [].slice.call(sh.querySelectorAll(s)); };
-  return JSON.stringify({ status: (sh.querySelector('[data-dp-status]') || {}).getAttribute ? sh.querySelector('[data-dp-status]').getAttribute('data-dp-status') : null,
-    drivers: all('[data-dp-driver]').map(function (c) { return { name: (c.querySelector('h3') || {}).innerText,
-      blockersFirst: (function () { var b = c.querySelector('.dp-blocker'), t = c.querySelector('.dp-text'); return !b || !t || (b.compareDocumentPosition(t) & 4) === 4; })(),
-      text: (c.querySelector('.dp-text') || {}).innerText || null,
-      copy: (function () { var b = c.querySelector('[data-act="dp-copy"]'); return b ? !b.disabled : null; })() }; }),
-    lyle: (sh.querySelector('[data-dp-lyle] .dp-text') || {}).innerText || '',
-    lyleCopy: (function () { var b = sh.querySelector('[data-dp-lyle] [data-act="dp-copy"]'); return b ? !b.disabled : null; })(),
-    timeline: all('.dp-timeline li').length,
-    regen: !!sh.querySelector('[data-act="dp-regen"]'),
-    text: sh.innerText }); })()`).then((t) => JSON.parse(String(t)));
+  var card = function (k) { var c = sh.querySelector('[data-dp-card="' + k + '"]'); if (!c) return null;
+    var ta = c.querySelector('textarea.dp-text'), sent = c.querySelector('[data-dp-sent-text]');
+    return { state: c.getAttribute('data-dp-state'), pill: (c.querySelector('[data-dp-pill]') || {}).innerText || null,
+      text: ta ? ta.value : (sent ? sent.innerText : null), gaps: (c.querySelector('[data-dp-gaps]') || {}).innerText || null,
+      stale: !!c.querySelector('[data-dp-stale]'), oldText: (c.querySelector('.dp-text--old') || {}).textContent || null,
+      meta: (c.querySelector('[data-dp-meta], [data-dp-sent]') || {}).innerText || null,
+      copy: !!c.querySelector('[data-act="dp-copy"]'), sentBtn: !!c.querySelector('[data-act="dp-sent"]') }; };
+  return JSON.stringify({ status: (sh.querySelector('[data-dp-status]') || { getAttribute: function () { return null; } }).getAttribute('data-dp-status'),
+    group: card('DRIVER_GROUP'), lyle: card('LYLE'), primaries: all('.btn--primary').length,
+    textareas: all('textarea.dp-text').length, text: sh.innerText }); })()`).then((t) => JSON.parse(String(t)));
 const openPacket = async () => {
   await js(`(function(){ var o = document.getElementById('opSheet'); if (o) o.remove();
     var b = document.createElement('button'); b.type = 'button'; b.setAttribute('data-act', 'day-packet'); b.setAttribute('data-date', ${JSON.stringify(D)});
     (document.getElementById('main') || document.body).appendChild(b); b.click(); return 1; })()`);
-  for (let i = 0; i < 40; i++) { if (await js(`!!document.querySelector('#opSheet [data-dp-status], #opSheet #dpBody')`)) break; await sleep(250); }
-  await sleep(500);
+  for (let i = 0; i < 40; i++) { if (await js(`!!document.querySelector('#opSheet [data-dp-status]')`)) break; await sleep(250); }
+  await sleep(600);
 };
+const tapIn = (sel) => js(`(function(){ var b = document.querySelector('#opSheet ${sel}'); if (!b || b.disabled) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`);
+const settle = async (check, n = 40) => { for (let i = 0; i < n; i++) { const s = await sheet(); if (check(s)) return s; await sleep(250); } return sheet(); };
+const DASH = /[—–]/;
 
 try {
   await chrome.goto(API + '/operator/'); await sleep(1500);
@@ -86,59 +102,114 @@ try {
     return 1;})()`);
   await sleep(3500);
   await chrome.setViewport(320, 700);
-
-  console.log('\n== 1. the sent day ==');
-  /* The entry point is on the sent day's plan card. */
   await js(`(function(){ var t = document.querySelector('.tab[data-screen="today"]'); if (t) t.click(); return 1; })()`);
+
+  console.log('\n== 1. the sent day: two drafts, NOT SENT ==');
   await openPacket();
   let s = await sheet();
   eq('the sheet opens CURRENT', s.status, 'CURRENT');
-  eq('one card per driver on the sent routes', s.drivers.length, Number(sql(`SELECT COUNT(*) FROM routes WHERE route_date = '${D}' AND status = 'APPROVED'`)));
-  ok('  by first name', s.drivers.every((d) => /^(Cedar|Dune)$/.test(d.name)), s.drivers.map((d) => d.name));
-  ok('  each blocker sits before its draft', s.drivers.every((d) => d.blockersFirst), s.drivers);
-  ok('  phones never opened are named (PHONE NOT SET UP), addressed by first name', /PHONE NOT SET UP Ask (Cedar|Dune) to open HSF/.test(s.text), s.text.slice(0, 600));
-  ok('  drafts carry the gear line and no em dash', s.drivers.every((d) => d.text && /strap and wheelbarrow/.test(d.text) && !/[—–]/.test(d.text)), s.drivers.map((d) => d.text));
-  ok('  COPY is offered on a current packet', s.drivers.every((d) => d.copy === true) && s.lyleCopy === true, s);
-  ok('  Lyle\'s day says when he is done', /Last barn task: /.test(s.lyle) && /Not on you:/.test(s.lyle), s.lyle);
-  ok('  the timeline is there', s.timeline >= 4, s.timeline);
+  ok('two cards: the driver group text and Lyle\'s text, both NOT SENT, each in its own words', s.group && s.lyle && s.group.pill === 'NOT SENT' && s.lyle.pill === 'NOT SENT', [s.group && s.group.pill, s.lyle && s.lyle.pill]);
+  ok('  Drafted from the plan\'s version, "Not sent."', new RegExp('from plan ' + version + '\\. Not sent').test(s.group.meta || '') && /Drafted from plan/.test(s.text), [s.group.meta, version]);
+  ok('  the drivers\' text has each driver\'s barn arrival and departure from the sent plan, exactly', planned.every((a) => {
+    const first = DRIVERS.find((d) => d.id === (a.driver_id || a.driverId)).first;
+    const seg = (a.load_segments || [])[0] || {};
+    return s.group.text.includes(first + ': at the barn ' + a.starts_at_barn + ', out ') && (!seg.leaves_barn || s.group.text.includes(seg.leaves_barn));
+  }), s.group.text);
+  ok('  Lyle\'s text names when he must arrive, from the plan', /Be at the barn by \d{1,2}:\d{2} [AP]M, when /.test(s.lyle.text), s.lyle.text);
+  ok('  the rules are there: one truck, bring your own, GO, FINISH DAY, text Bray', /One truck in the barn at a time/.test(s.group.text) && /Bring your own wheelbarrow and strap/.test(s.group.text) &&
+    /Tap GO only when you are actually leaving/.test(s.group.text) && /FINISH DAY/.test(s.group.text) && /text Bray/.test(s.group.text), s.group.text);
+  ok('  nothing is missing, so no marker; no em dash', !s.text.includes('(not in the plan yet)') && !DASH.test(s.group.text + s.lyle.text));
+  eq('  exactly one primary action on the sheet, and it is I SENT IT on the first text', [s.primaries, await js(`(document.querySelector('#opSheet .btn--primary')||{}).innerText`)], [1, 'I SENT IT']);
   await noSideways('day texts, current');
   await chrome.screenshot('dpk-current-320');
+  await tapIn('[data-dp-card="DRIVER_GROUP"] [data-act="dp-copy"]');
+  await sleep(500);
+  eq('COPY changed nothing on the server: still NOT SENT, no sent row', [Number(sql(`SELECT COUNT(*) FROM day_packets WHERE delivery_date = ${lit(D)} AND status = 'SENT'`)),
+    (await api('/api/operator/day-packet?date=' + D)).data.packets.DRIVER_GROUP.state], [0, 'NOT_SENT']);
 
-  console.log('\n== 2. an order is added to the sent day ==');
+  console.log('\n== 2. I SENT IT ==');
+  await js(`(function(){ var t = document.querySelector('#opSheet #dp_text_DRIVER_GROUP'); t.value = t.value + '\\nSee you there.'; return 1; })()`);
+  await tapIn('[data-dp-card="DRIVER_GROUP"] [data-act="dp-sent"]');
+  s = await settle((x) => x.group && x.group.state === 'SENT');
+  eq('the driver group card reads SENT, by Bray', [s.group.state, s.group.pill, /^Sent by Bray at /.test(s.group.meta || '')], ['SENT', 'SENT', true]);
+  ok('  and shows the words that were sent (the edit included)', /See you there\.$/.test(s.group.text), s.group.text);
+  eq('  the record: one SENT row, sent_by BRAY, the exact words, the plan version', sql(`SELECT sent_by || '|' || plan_version || '|' || (sent_text LIKE '%See you there.') FROM day_packets WHERE delivery_date = ${lit(D)} AND kind = 'DRIVER_GROUP' AND status = 'SENT'`), 'BRAY|' + version + '|1');
+  eq('  Lyle\'s is still NOT SENT, and the one primary moved to it', [s.lyle.state, s.primaries], ['NOT_SENT', 1]);
+  await tapIn('[data-dp-card="LYLE"] [data-act="dp-sent"]');
+  s = await settle((x) => x.lyle && x.lyle.state === 'SENT');
+  eq('both sent', [s.group.state, s.lyle.state, s.primaries], ['SENT', 'SENT', 0]);
+  await noSideways('day texts, sent');
+  await chrome.screenshot('dpk-sent-320');
+
+  console.log('\n== 3. an equipment exception ==');
+  const cedar = DRIVERS[0];
+  await js(`(function(){ var d = document.querySelector('#opSheet [data-dp-gear]'); if (d) d.open = true; return 1; })()`);
+  await tapIn('[data-dp-driver="' + cedar.id + '"] [data-act="dp-equip"][data-item="wheelbarrow"]');
+  s = await settle((x) => x.group && x.group.state === 'STALE_NEW_PLAN');
+  eq('what was sent reads STALE, NEW PLAN (both texts name the exception)', [s.group.state, s.group.pill, s.lyle.state], ['STALE_NEW_PLAN', 'STALE, NEW PLAN', 'STALE_NEW_PLAN']);
+  ok('  the new draft carries the exception for him, and is NOT SENT (I SENT IT is offered again)', new RegExp('Exception today: ' + cedar.first + ' has HSF\'s wheelbarrow').test(s.group.text) && s.group.sentBtn && s.group.stale, s.group);
+  ok('  the old words that were sent are kept, apart', /See you there\.$/.test(s.group.oldText || ''), s.group.oldText);
+  await noSideways('day texts, stale');
+  await chrome.screenshot('dpk-stale-320');
+  await js(`(function(){ var n = document.querySelector('#opSheet #dp_note_${cedar.id}'); if (n) { n.value = 'his own is in the shop'; n.dispatchEvent(new Event('change', { bubbles: true })); } return 1; })()`);
+  s = await settle((x) => /his own is in the shop/.test((x.group || {}).text || ''));
+  ok('  a note on the exception goes into the text', /has HSF's wheelbarrow \(his own is in the shop\)/.test(s.group.text), s.group.text);
+  await tapIn('[data-dp-driver="' + cedar.id + '"] [data-act="dp-equip"][data-item="wheelbarrow"]');
+  s = await settle((x) => x.group && x.group.state === 'SENT');
+  eq('turned off again: the words that were sent are SENT again', [s.group.state, s.lyle.state], ['SENT', 'SENT']);
+
+  console.log('\n== 4. weather: optional, never stale ==');
+  await js(`(function(){ var d = document.querySelector('#opSheet [data-dp-gear]'); if (d) d.open = true; var w = document.querySelector('#opSheet #dp_weather'); w.value = 'Rain after 2 PM, bring dark gear'; return 1; })()`);
+  await tapIn('[data-act="dp-weather"]');
+  await sleep(1200);
+  s = await sheet();
+  eq('both texts stay SENT', [s.group.state, s.lyle.state], ['SENT', 'SENT']);
+  eq('the saved line is on the day', (await api('/api/operator/day-packet?date=' + D)).data.weather_line, 'Rain after 2 PM, bring dark gear');
+  await js(`(function(){ var w = document.querySelector('#opSheet #dp_weather'); w.value = ''; return 1; })()`);
+  await tapIn('[data-act="dp-weather"]');
+  await sleep(800);
+
+  console.log('\n== 5. a time the plan does not hold: marked, and not recordable as sent ==');
+  const original = sql(`SELECT plan_json FROM plan_versions WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' AND version = ${version}`);
+  const holed = JSON.parse(original); holed[holed.length - 1].starts_at_barn = null;
+  sql(`UPDATE plan_versions SET plan_json = ${lit(JSON.stringify(holed))} WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' AND version = ${version}`);
+  await openPacket();
+  s = await sheet();
+  ok('the draft carries the marker where the barn arrival should be, and says how many things are missing', s.group.state === 'STALE_NEW_PLAN' && /at the barn \(not in the plan yet\)/.test(s.group.text) && /not in the plan yet/.test(s.group.gaps || ''), s.group);
+  const sentBefore = Number(sql(`SELECT COUNT(*) FROM day_packets WHERE delivery_date = ${lit(D)} AND status = 'SENT'`));
+  await tapIn('[data-dp-card="DRIVER_GROUP"] [data-act="dp-sent"]');
+  await sleep(1100);
+  eq('I SENT IT with the marker still in the text records nothing', Number(sql(`SELECT COUNT(*) FROM day_packets WHERE delivery_date = ${lit(D)} AND status = 'SENT'`)), sentBefore);
+  await js(`(function(){ var t = document.querySelector('#opSheet #dp_text_DRIVER_GROUP'); t.value = t.value.split('\\n').filter(function (l) { return l.indexOf('(not in the plan yet)') === -1; }).join('\\n'); return 1; })()`);
+  await sleep(1100); // the app disables a tapped button for 0.9 s (double-tap guard)
+  await tapIn('[data-dp-card="DRIVER_GROUP"] [data-act="dp-sent"]');
+  s = await settle((x) => x.group && x.group.state === 'SENT');
+  ok('once the person has taken that line out of the text it can be recorded, and the record is what they sent', s.group.state === 'SENT' && !/not in the plan yet/.test(s.group.text), s.group);
+  await noSideways('day texts, gap marked');
+  await chrome.screenshot('dpk-gap-320');
+  sql(`UPDATE plan_versions SET plan_json = ${lit(original)} WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' AND version = ${version}`);
+
+  console.log('\n== 6. the plan\'s time changes after it was sent ==');
+  const moved = JSON.parse(original); const mv = moved[0]; const oldBarn = mv.starts_at_barn; mv.starts_at_barn = oldBarn === '9:10 AM' ? '9:25 AM' : '9:10 AM';
+  sql(`UPDATE plan_versions SET plan_json = ${lit(JSON.stringify(moved))} WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' AND version = ${version}`);
+  await openPacket();
+  s = await sheet();
+  ok('STALE, NEW PLAN with a regenerated draft, not sent for anyone', s.group.state === 'STALE_NEW_PLAN' && s.group.text.includes(mv.starts_at_barn) && s.group.sentBtn, s.group);
+  eq('  the stored sent records are untouched (no new SENT row appeared)', Number(sql(`SELECT COUNT(*) FROM day_packets WHERE delivery_date = ${lit(D)} AND status = 'SENT'`)), sentBefore + 1);
+  sql(`UPDATE plan_versions SET plan_json = ${lit(original)} WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' AND version = ${version}`);
+
+  console.log('\n== 7. an order is added to the sent day ==');
   await order('late', 9);
   await openPacket();
   s = await sheet();
-  eq('the kept packet opens PLAN CHANGED', s.status, 'PLAN_CHANGED');
-  ok('  nothing can be copied, and the old drafts are not even shown', s.drivers.every((d) => d.copy === null && d.text === null) && s.lyleCopy === null && !s.lyle, s);
-  eq('  and REGENERATE is not offered until the new routes are sent', s.regen, false);
+  eq('PLAN CHANGED, NOT SENT YET', s.status, 'PLAN_CHANGED');
+  ok('  no draft, nothing to copy', s.textareas === 0 && !s.group.copy && !s.lyle.copy, s);
   ok('  it says what changed', /not on anybody/.test(s.text), s.text.slice(0, 500));
   await noSideways('day texts, plan changed');
   await chrome.screenshot('dpk-plan-changed-320');
 
-  console.log('\n== 3. the repair is sent ==');
-  const env1 = (await call('/api/operator/plan?date=' + D + '&replan=1')).data || {};
-  const sent = await call('/api/operator/plan', { body: { date: D, action: 'APPROVE_ALL', plan_id: env1.plan_id, server_plan_token: env1.server_plan_token,
-    input_hash: env1.input_hash, plan_fingerprint: env1.plan_fingerprint, source: 'REPAIR', idempotency_key: 'dpkb-repair-' + stamp,
-    assignments: (env1.plan && env1.plan.assignments) || [] } });
-  ok('setup: the repair is sent', sent.status === 200, sent.data);
-  await openPacket();
-  s = await sheet();
-  eq('the kept packet opens STALE, with REGENERATE', [s.status, s.regen], ['STALE', true]);
-  ok('  and its old drafts are hidden, so they cannot be copied by hand', s.drivers.every((d) => d.copy === null && d.text === null), s.drivers);
-  await noSideways('day texts, stale');
-  await chrome.screenshot('dpk-stale-320');
-  await js(`document.querySelector('#opSheet [data-act="dp-regen"]').click()`);
-  for (let i = 0; i < 40; i++) { if (await js(`(document.querySelector('#opSheet [data-dp-status]')||{}).getAttribute && document.querySelector('#opSheet [data-dp-status]').getAttribute('data-dp-status') === 'CURRENT'`)) break; await sleep(250); }
-  s = await sheet();
-  eq('REGENERATE: CURRENT again', s.status, 'CURRENT');
-  const total = s.drivers.reduce((n, d) => n + Number(((d.text || '').match(/(\d+) deliver/) || [0, 0])[1]), 0);
-  eq('  built from the new routes: four deliveries', total, 4);
-  ok('  and copyable', s.drivers.filter((d) => d.text).every((d) => d.copy === true), s.drivers);
-  await noSideways('day texts, regenerated');
-  await chrome.screenshot('dpk-regenerated-320');
-
   console.log('\n== nothing is sent ==');
-  eq('no communication row was written by any of this', sql(`SELECT COUNT(*) FROM communication_events`), comms0);
+  eq('no customer communication row was written by any of this', sql(`SELECT COUNT(*) FROM communication_events`), comms0);
 } catch (err) {
   failures++;
   console.log('FAIL the run threw  ' + String((err && err.stack) || err));

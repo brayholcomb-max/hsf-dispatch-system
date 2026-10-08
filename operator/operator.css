@@ -2055,5 +2055,37 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .dp-missing { margin: 0 0 0.5rem; color: var(--muted, #5b6472); font-size: 0.875rem; overflow-wrap: anywhere; }
 .dp-text { margin: 0 0 0.5rem; padding: 0.625rem; background: var(--surface-2, #f4f5f7); border-radius: 8px; white-space: pre-wrap; word-break: break-word;
   font-family: inherit; font-size: 0.9375rem; line-height: 1.45; }
+/* THE DRIVER GROUP TEXT AND LYLE'S TEXT (owner-review-train-3). rem throughout: large text scales the sheet. */
+.dp-pill { display: inline-block; margin-left: 0.375rem; padding: 0.125rem 0.5rem; border-radius: 999px; font-size: 0.75rem; font-weight: 800; letter-spacing: 0.02em; vertical-align: middle; }
+.dp-pill--ok { background: #dcfce7; color: #14532d; }
+.dp-pill--quiet { background: var(--surface-2, #f4f5f7); color: var(--muted, #5b6472); }
+.dp-pill--bad { background: #fee2e2; color: #991b1b; }
+.dp-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.25rem 0 0; }
+.dp-actions .btn { flex: 1 1 8rem; min-height: 2.75rem; }
+textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: inherit; font-size: 0.9375rem; line-height: 1.45; resize: vertical; min-height: 9rem; }
+.dp-text--old, .dp-text--sent { white-space: pre-wrap; }
+.dp-stale { margin: 0 0 0.5rem; color: #991b1b; font-size: 0.9375rem; overflow-wrap: anywhere; }
+.dp-gap { margin: 0 0 0.5rem; padding: 0.5rem 0.625rem; border-radius: 8px; background: #fef3c7; color: #78350f; font-size: 0.9375rem; overflow-wrap: anywhere; }
+.dp-old { margin: 0 0 0.5rem; }
+.dp-old summary { min-height: 2.75rem; display: flex; align-items: center; cursor: pointer; font-size: 0.875rem; color: var(--muted, #5b6472); }
+.dp-more { margin: 0 0 1rem; }
+.dp-more summary { min-height: 2.75rem; display: flex; align-items: center; cursor: pointer; font-weight: 700; font-size: 0.875rem; }
+.dp-gear { margin: 0 0 0.75rem; padding: 0.5rem 0; border-top: 1px solid var(--line, #d7dbe2); }
+.dp-gear-line { margin: 0 0 0.375rem; font-size: 0.9375rem; overflow-wrap: anywhere; }
+.dp-gear-tools { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.dp-toggle { flex: 1 1 7rem; min-height: 2.75rem; }
+.dp-note { display: block; width: 100%; box-sizing: border-box; margin: 0.5rem 0 0; min-height: 2.75rem; font: inherit; font-size: 1rem; }
 .dp-timeline { margin: 0; padding-left: 1.25rem; font-size: 0.9375rem; line-height: 1.5; }
 .dp-at { font-weight: 700; }
+
+/* THE FRIDAY FLOW ON THE DAY CARD (owner-review-train-3): five dots, the current one dark; READY is one calm line. */
+.cycle-flow { display: inline-flex; gap: 0.25rem; margin-left: auto; margin-right: 0.5rem; align-items: center; }
+.cycle-flow i { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--line, #d7dbe2); display: inline-block; }
+.cycle-flow i.is-done { background: #86efac; }
+.cycle-flow i.is-now { background: var(--ink, #111); }
+.card--cycle-quiet { padding-top: 0.5rem; padding-bottom: 0.5rem; }
+.card--cycle-quiet .cycle-head { font-size: 1rem; margin: 0.125rem 0; color: #166534; }
+.card--cycle-quiet .cycle-says { font-size: 0.875rem; margin: 0; }
+.cycle-plan { margin: 0.5rem 0; padding: 0; list-style: none; font-size: 0.9375rem; line-height: 1.5; }
+.cycle-plan li { margin: 0.125rem 0; overflow-wrap: anywhere; }
+.cycle-plan-first { color: var(--muted, #5b6472); font-size: 0.875rem; }

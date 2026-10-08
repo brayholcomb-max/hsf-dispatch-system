@@ -1370,7 +1370,7 @@
    * no button, and the sentence already says who it is waiting on. The day-level cards the server
    * folded under it sit behind one tap, their buttons demoted so the card's action stays the one
    * primary on the screen. */
-  var CYCLE_TOTAL = 12;
+  var CYCLE_TOTAL = 13;
   function cycleCardHtml(c, also, foldedHtml) {
     if (!c || !c.concern) return '';
     var a = c.action;
@@ -1395,14 +1395,35 @@
       extra += '<button type="button" class="linkbtn linkbtn--tap cycle-link" data-act="go-now" data-date="' +
         esc(c.date) + '">See what\u2019s going on now</button>';
     }
-    return '<section class="card card--cycle' + (c.terminal ? ' card--cycle-closed' : '') +
+    /* THE FRIDAY FLOW (owner-review-train-3): while a day is being made ready the card walks five words, and
+       each finished word is just a quieter dot. A day that is READY shrinks to one calm line. */
+    var flow = c.flow || null;
+    var quiet = !!(flow && flow.at === 4) && !a;
+    var track = flow
+      ? '<span class="cycle-flow" data-flow-at="' + flow.at + '" aria-hidden="true">' + flow.stages.map(function (w, i) {
+          return '<i class="' + (i < flow.at ? 'is-done' : (i === flow.at ? 'is-now' : '')) + '"></i>'; }).join('') + '</span>'
+      : '';
+    var planToday = '';
+    if (c.plan_today && c.plan_today.length) {
+      planToday = '<ul class="cycle-plan" data-cycle-plan><li class="cycle-plan-first">First at the barn: <strong>' + esc(c.plan_today[0].first_name) +
+        '</strong>' + (c.plan_today[0].barn_at ? ' ' + esc(c.plan_today[0].barn_at) : '') + '</li>' +
+        c.plan_today.map(function (l) {
+          return '<li data-driver="' + esc(l.driver_id) + '"><strong>' + esc(l.first_name) + '</strong> ' +
+            (l.barn_at ? 'barn ' + esc(l.barn_at) : '') + (l.out_at ? ' · out ' + esc(l.out_at) : '') +
+            (l.reloads || []).map(function (r) { return ' · reloads ' + esc(r.at || '?') + (r.place ? ' at ' + esc(r.place) : '') + (r.out_at ? ', out ' + esc(r.out_at) : ''); }).join('') +
+            (l.back_at ? ' · back ' + esc(l.back_at) : '') + '</li>';
+        }).join('') + '</ul>';
+    }
+    return '<section class="card card--cycle' + (c.terminal ? ' card--cycle-closed' : '') + (quiet ? ' card--cycle-quiet' : '') +
         (c.waiting_on ? ' card--cycle-waiting' : '') + '" data-stage="' + esc(c.stage) +
+        (flow ? '" data-flow="' + esc(flow.words) : '') +
         '" data-date="' + esc(c.date) + '">' +
       '<p class="cycle-kicker"><span>' + esc(c.short) + ' · ' + esc(c.stage_words || '') + '</span>' +
-        (c.terminal ? '' : '<span class="cycle-prog">' + esc(String(c.progress || '')) + ' of ' + CYCLE_TOTAL + '</span>') + '</p>' +
+        (c.terminal ? '' : (flow ? track + '<span class="cycle-prog">' + (flow.at + 1) + ' of 5</span>'
+          : '<span class="cycle-prog">' + esc(String(c.progress || '')) + ' of ' + CYCLE_TOTAL + '</span>')) + '</p>' +
       '<h2 class="cycle-head">' + esc(c.concern.head || '') + '</h2>' +
       (c.concern.says ? '<p class="cycle-says">' + esc(c.concern.says) + '</p>' : '') +
-      btn + extra +
+      planToday + btn + extra +
       (also ? '<p class="cycle-also">' + esc(also) + '</p>' : '') +
       (foldedHtml && foldedHtml.length
         ? '<details class="cycle-more"><summary>' + foldedHtml.length + ' more for this day</summary>' +
@@ -2464,6 +2485,20 @@
       '</section>';
   }
 
+  /* THE DELIVERY MORNING FROM THE PLAN (owner-review-train-3): who comes first, who reloads, who leaves when,
+     who returns when, in the sent plan's own words. One quiet card above the trucks; no new screen. */
+  function nowPlanHtml(d) {
+    var plan = d && d.is_today && d.day_plan;
+    if (!plan || !plan.length) return '';
+    return '<section class="card trk-plan" id="nowPlan" data-now-plan><h2>Today\u2019s plan</h2>' +
+      '<p class="sub">First at the barn: <strong>' + esc(plan[0].first_name) + '</strong>' + (plan[0].barn_at ? ' ' + esc(plan[0].barn_at) : '') + '.</p>' +
+      '<ul class="cycle-plan">' + plan.map(function (l) {
+        return '<li data-driver="' + esc(l.driver_id) + '"><strong>' + esc(l.first_name) + '</strong> ' +
+          (l.barn_at ? 'barn ' + esc(l.barn_at) : '') + (l.out_at ? ' \u00b7 leaves ' + esc(l.out_at) : '') +
+          (l.reloads || []).map(function (r) { return ' \u00b7 reloads ' + esc(r.at || '?') + (r.place ? ' at ' + esc(r.place) : '') + (r.out_at ? ', leaves ' + esc(r.out_at) : ''); }).join('') +
+          (l.back_at ? ' \u00b7 back ' + esc(l.back_at) : '') + '</li>'; }).join('') + '</ul></section>';
+  }
+
   function paintNow(d) {
     var list = el('nowList'), foot = el('nowFoot');
     var all = (d && d.drivers) || [];
@@ -2484,7 +2519,7 @@
     } else if (drv) {
       list.innerHTML = nowDriverHtml(drivers[0], { detail: true }) + nowDayHtml(drivers[0]);
     } else {
-      list.innerHTML = drivers.map(function (x) { return nowDriverHtml(x); }).join('');
+      list.innerHTML = nowPlanHtml(d) + drivers.map(function (x) { return nowDriverHtml(x); }).join('');
     }
     /* The one honest sentence about web phones, said only when a phone has actually gone quiet. */
     var quiet = drivers.some(function (x) { return ['SILENT', 'APP_CLOSED', 'NO_LOCATION'].indexOf(x.seen.state) !== -1; });
@@ -3268,7 +3303,7 @@
    * is the other owner's), he is told so and taken where the feed would have gone. */
   var FOCUS_OPENS = { 'go-routes': 1, 'fix-truck': 1, 'order-edit': 1, 'more-open': 1, 'outreach-open': 1,
     'go-money': 1, 'cycle-phones': 1, 'recovery-open': 1, 'day-review': 1, 'distance-open': 1, 'thank-open': 1,
-    'go-reorders': 1, 'fee-text-open': 1, 'fee-orders': 1 };
+    'go-reorders': 1, 'fee-text-open': 1, 'fee-orders': 1, 'day-packet': 1 };
   function focusAskedCard() {
     var f = state.focusCard;
     if (!f || state.screen !== 'today') return;
@@ -8440,7 +8475,7 @@
   var READ_ONLY_ACTS = {
     /* Reading what this phone is doing with its own screen needs no network, and
        neither does copying a message that is already on the screen. */
-    'copy-display': 1, 'distance-copy': 1, 'fee-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
+    'copy-display': 1, 'distance-copy': 1, 'fee-copy': 1, 'day-packet': 1, 'dp-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
     /* SAT-CREW: opening the crew control is only looking. */
     'crew-toggle': 1,
     /* customer-messaging-1: opening a row, copying its words, or going to its day is only looking. */
@@ -9456,8 +9491,10 @@
     }
     if (act === 'pay-person') return openPaySheet(id);
     if (act === 'day-packet') return openDayPacket(t.getAttribute('data-date') || state.routeDate);
-    if (act === 'dp-regen') return openDayPacket(state.dayPacketDate, { regenerate: true });
-    if (act === 'dp-copy') return copyDayPacket(t.getAttribute('data-which'), t);
+    if (act === 'dp-copy') return copyDayPacket(t.getAttribute('data-kind'), t);
+    if (act === 'dp-sent') return sendDayPacket(t.getAttribute('data-kind'), t);
+    if (act === 'dp-equip') return toggleDpEquipment(t.getAttribute('data-driver'), t.getAttribute('data-item'), t);
+    if (act === 'dp-weather') return saveDpWeather();
 
     /* THE DAY'S MONEY (MB1). Depositing is one tap on what is actually in the house; a second
        tap moves nothing, and says so rather than pretending it worked. */
@@ -15365,98 +15402,185 @@
     }
   })();
 
-  /* ---------- THE DAY'S TEXTS: DRIVER DRAFTS, LYLE'S DAY, THE TIMELINE (day-packet-1) ----------
+  /* ---------- THE DRIVER GROUP TEXT AND LYLE'S TEXT (day-packet-1; owner-review-train-3) ----------
 
-     Built by the server from the routes as sent (day-packet.mjs). The packet Bray generated is kept on
-     this device with the fingerprint of everything it was built from; opening the sheet again asks the
-     server whether that fingerprint still describes the day. If it does not, the old drafts are shown
-     STALE and cannot be copied; a person regenerates. While the day itself has changed since it was
-     sent, nothing can be regenerated or copied at all until the new routes are sent. */
-  var DAY_PACKET_KEY = 'hsfDayPacket_v1:';
-  function storedDayPacket(date) {
-    try { return JSON.parse(localStorage.getItem(DAY_PACKET_KEY + date) || 'null'); } catch (e) { return null; }
-  }
-  function storeDayPacket(date, p) {
-    try { localStorage.setItem(DAY_PACKET_KEY + date, JSON.stringify(p)); } catch (e) { /* the sheet still works */ }
-  }
-  function openDayPacket(date, opts) {
-    opts = opts || {};
+     Two drafts, built by the server from the plan AS SENT (day-packet.mjs) and stored when APPROVE & SEND
+     succeeded. HSF sends nothing. COPY puts the words on the clipboard and says nothing to the server; only
+     I SENT IT records that a person sent them (who, when, exactly what). When the plan changes after a text
+     was sent, the sent record stays, the card says STALE, NEW PLAN, and a new draft is NOT SENT. What the
+     plan does not hold is left out of the draft and marked "(not in the plan yet)": that text cannot be
+     recorded as sent until the marker is gone. The text on screen is the person's to edit; what they edit is
+     what I SENT IT records. */
+  var DP_GAP = '(not in the plan yet)';
+  var DP_KINDS = ['DRIVER_GROUP', 'LYLE'];
+  function dpClock(iso) { var t = nowClock(iso); return t || ''; }
+  function openDayPacket(date) {
     state.dayPacketDate = date;
-    var kept = opts.regenerate ? null : storedDayPacket(date);
-    var q = '/operator/day-packet?date=' + encodeURIComponent(date) + (kept ? '&basis=' + encodeURIComponent(kept.fingerprint) : '');
-    return api(q).then(function (now) {
-      var view, stale = false;
-      if (kept && now.given_is_current) view = kept;
-      else if (kept) { view = kept; stale = true; }
-      else {
-        view = now;
-        if (now.status === 'CURRENT') storeDayPacket(date, now);
-      }
-      state.dayPacket = { view: view, now: now, stale: stale };
+    return api('/operator/day-packet?date=' + encodeURIComponent(date)).then(function (d) {
+      var keep = state.dayPacket && state.dayPacket.date === date ? state.dayPacket.edits : {};
+      state.dayPacket = { date: date, data: d, edits: keep };
       var b = el('dpBody');
-      if (b) { b.innerHTML = dayPacketHtml(state.dayPacket); return; }
-      openSheet({ title: 'Driver & Lyle texts', subtitle: dayPacketTitle(date), okLabel: null, cancelLabel: 'Done', staticActions: true,
-        body: '<div id="dpBody">' + dayPacketHtml(state.dayPacket) + '</div>' });
+      if (b) b.innerHTML = dayPacketHtml(state.dayPacket); else
+        openSheet({ title: 'Driver & Lyle texts', subtitle: satDateWords(date) + ' · drafts only, HSF sends nothing', okLabel: null, cancelLabel: 'Done',
+          staticActions: true, body: '<div id="dpBody">' + dayPacketHtml(state.dayPacket) + '</div>' });
+      /* A draft that exists only on this screen is stored now (the server also stored it at APPROVE & SEND). */
+      var unstored = d.status === 'CURRENT' && DP_KINDS.some(function (k) { var p = d.packets[k]; return p && p.draft && !p.draft.persisted; });
+      if (unstored) {
+        api('/operator/day-packet', { method: 'POST', body: { action: 'GENERATE', date: date } }).then(adoptDayPacket).catch(function () { /* the draft still shows */ });
+      }
     }).catch(function (e) { toast((e && e.message) || 'Could not build the texts.'); });
   }
-  function dayPacketTitle(date) { return satDateWords(date) + ' · drafts only, HSF sends nothing'; }
-  function dayPacketHtml(dp) {
-    var v = dp.view, now = dp.now;
-    var changed = now.status === 'PLAN_CHANGED';
-    var copyOk = !dp.stale && v.status === 'CURRENT' && !changed;
-    var head;
-    if (now.status === 'NO_ROUTES') return '<p class="sub">' + esc(now.says || '') + '</p>';
-    if (changed) {
-      head = '<div class="dp-status dp-status--bad" data-dp-status="PLAN_CHANGED"><strong>PLAN CHANGED</strong> ' +
-        esc(now.says || '') + (now.changes && now.changes.length ? '<br>' + esc(now.changes.slice(0, 3).join(' ')) : '') + '</div>';
-    } else if (dp.stale) {
-      head = '<div class="dp-status dp-status--bad" data-dp-status="STALE"><strong>STALE</strong> These texts describe the day before it changed. Do not send them.</div>' +
-        '<button type="button" class="btn btn--primary btn--big" data-act="dp-regen">REGENERATE</button>';
-    } else {
-      head = '<div class="dp-status" data-dp-status="CURRENT"><strong>CURRENT</strong> Built from the routes as sent.' +
-        (v.times_are_estimates ? ' Times are estimates: the stop order was not checked against a map.' : '') + '</div>';
-    }
-    var copyBtn = function (which, can) {
-      return '<button type="button" class="btn btn--primary btn--sm" data-act="dp-copy" data-which="' + esc(which) + '"' +
-        (copyOk && can ? '' : ' disabled') + '>COPY</button>';
-    };
-    var drivers = (v.drivers || []).map(function (d, i) {
-      return '<section class="dp-card" data-dp-driver="' + esc(d.driver_id) + '">' +
-        '<h3>' + esc(d.first_name) + '</h3>' +
-        (d.blockers || []).map(function (b) {
-          return '<p class="dp-blocker" data-dp-blocker="' + esc(b.label) + '"><strong>' + esc(b.label) + '</strong> ' + esc(b.operator || '') + '</p>';
-        }).join('') +
-        (d.missing || []).map(function (m) { return '<p class="dp-missing">Missing: ' + esc(m) + '</p>'; }).join('') +
-        /* An old draft is not shown at all: selecting it by hand would send an old route. */
-        (!copyOk ? '<p class="sub">Draft hidden until the texts are current.</p>'
-          : d.text ? '<pre class="dp-text" data-dp-text="' + i + '">' + esc(d.text) + '</pre>' + copyBtn(String(i), d.can_copy)
-          : '<p class="sub">No draft until the blocker above is fixed.</p>') +
-      '</section>';
-    }).join('');
-    var j = v.lyle || {};
-    var lyle = '<section class="dp-card" data-dp-lyle>' +
-      '<h3>Lyle</h3>' +
-      (j.missing || []).map(function (m) { return '<p class="dp-missing">Missing: ' + esc(m) + '</p>'; }).join('') +
-      (copyOk ? '<pre class="dp-text" data-dp-text="lyle">' + esc(j.text || '') + '</pre>' + copyBtn('lyle', true)
-        : '<p class="sub">Hidden until the texts are current.</p>') +
-    '</section>';
-    var tl = !copyOk ? '' : '<section class="dp-card" data-dp-timeline><h3>The day</h3><ol class="dp-timeline">' +
-      (v.timeline || []).map(function (e) {
-        return '<li><span class="dp-at">' + esc(e.at) + '</span> ' + esc(e.who) + ' ' + esc(e.what) + '</li>';
-      }).join('') + '</ol></section>';
-    return head + drivers + lyle + tl;
-  }
-  function copyDayPacket(which, btn) {
+  function adoptDayPacket(d) {
     var dp = state.dayPacket;
-    if (!dp || dp.stale || dp.now.status !== 'CURRENT' || dp.view.status !== 'CURRENT') { toast('These texts are not current. Regenerate first.'); return; }
-    var text = which === 'lyle' ? (dp.view.lyle && dp.view.lyle.text) : ((dp.view.drivers || [])[Number(which)] || {}).text;
-    if (!text) return;
-    var done = function () { if (btn) btn.textContent = 'COPIED'; toast('Copied. Paste it into your own text.'); };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      return navigator.clipboard.writeText(text).then(done, function () { toast('Select the text and copy it.'); });
-    }
-    toast('Select the text and copy it.');
+    if (!dp || dp.date !== d.date) return;
+    dp.data = d;
+    var b = el('dpBody');
+    if (b) b.innerHTML = dayPacketHtml(dp);
+    if (state.screen === 'today' || state.screen === 'routes') { try { refreshAfterPacket(); } catch (e) { /* cosmetic */ } }
   }
+  function refreshAfterPacket() { if (state.screen === 'today') renderToday(); }
+  /* What the person typed into a draft survives a repaint, as long as the draft's words are still the day's. */
+  function saveDpEdits() {
+    var dp = state.dayPacket; if (!dp) return;
+    DP_KINDS.forEach(function (k) {
+      var ta = el('dp_text_' + k); var p = dp.data.packets[k];
+      if (ta && p && p.draft && ta.value !== p.draft.text) dp.edits[k] = { fp: p.draft.fingerprint, text: ta.value };
+    });
+  }
+  function dpTextFor(dp, kind) {
+    var p = dp.data.packets[kind]; var e = dp.edits[kind];
+    return p && p.draft && e && e.fp === p.draft.fingerprint ? e.text : (p && p.draft ? p.draft.text : '');
+  }
+  function dpStateHtml(p) {
+    var cls = p.state === 'SENT' ? 'dp-pill--ok' : (p.state === 'NOT_SENT' ? 'dp-pill--quiet' : 'dp-pill--bad');
+    return '<span class="dp-pill ' + cls + '" data-dp-pill="' + esc(p.state) + '">' + esc(p.state_words) + '</span>';
+  }
+  function dpWhoWhen(sent) {
+    return 'by ' + esc(String(sent.sent_by || 'someone').replace(/^OPERATOR$/, 'Lyle').replace(/^BRAY$/, 'Bray')) +
+      (sent.sent_at ? ' at ' + esc(dpClock(sent.sent_at)) : '');
+  }
+  function dayPacketHtml(dp) {
+    var d = dp.data;
+    if (d.status === 'NO_ROUTES') return '<p class="sub" data-dp-status="NO_ROUTES">' + esc(d.says || '') + '</p>';
+    var head;
+    if (d.status === 'PLAN_CHANGED') {
+      head = '<div class="dp-status dp-status--bad" data-dp-status="PLAN_CHANGED"><strong>PLAN CHANGED, NOT SENT YET</strong> ' + esc(d.says || '') +
+        (d.changes && d.changes.length ? '<br>' + esc(d.changes.slice(0, 3).join(' ')) : '') + '</div>';
+    } else {
+      head = '<div class="dp-status" data-dp-status="CURRENT">Drafted from plan ' + esc(String(d.plan_version == null ? '?' : d.plan_version)) + ' as sent.' +
+        (d.times_are_estimates ? ' Times are estimates: the stop order was not checked against a map.' : '') + '</div>';
+    }
+    var firstOpen = DP_KINDS.filter(function (k) { var p = d.packets[k]; return p && p.state !== 'SENT' && p.draft; })[0];
+    var cards = DP_KINDS.map(function (k) {
+      var p = d.packets[k]; if (!p) return '';
+      var body;
+      if (p.state === 'PLAN_CHANGING') {
+        body = '<p class="sub">No draft until the updated routes are sent.</p>' +
+          (p.previous_sent ? '<details class="dp-old"><summary>What was sent ' + dpWhoWhen(p.previous_sent) + ' (old plan)</summary><pre class="dp-text dp-text--old">' + esc(p.previous_sent.text) + '</pre></details>' : '');
+      } else if (p.state === 'SENT') {
+        body = '<p class="sub" data-dp-sent>Sent ' + dpWhoWhen(p.sent) + ' for plan ' + esc(String(p.sent.plan_version == null ? '?' : p.sent.plan_version)) + '.</p>' +
+          '<pre class="dp-text dp-text--sent" data-dp-sent-text>' + esc(p.sent.text) + '</pre>' +
+          '<div class="dp-actions"><button type="button" class="btn btn--quiet btn--sm" data-act="dp-copy" data-kind="' + k + '" data-sent="1">COPY</button></div>';
+      } else {
+        var gaps = (dpTextFor(dp, k).split(DP_GAP).length - 1);
+        body = (p.state === 'STALE_NEW_PLAN'
+            ? '<p class="dp-stale" data-dp-stale><strong>STALE, NEW PLAN.</strong> ' + (p.previous_sent
+                ? 'The text sent ' + dpWhoWhen(p.previous_sent) + ' is for an older plan. Do not rely on it. This is the new draft, and it is NOT SENT.' : '') + '</p>' +
+              (p.previous_sent ? '<details class="dp-old"><summary>What was sent</summary><pre class="dp-text dp-text--old">' + esc(p.previous_sent.text) + '</pre></details>' : '')
+            : '<p class="sub" data-dp-meta>' + (p.draft.generated_at ? 'Drafted ' + esc(dpClock(p.draft.generated_at)) + ' from plan ' : 'Drafted now from plan ') +
+              esc(String(p.draft.plan_version == null ? '?' : p.draft.plan_version)) + '. Not sent.</p>') +
+          (gaps ? '<p class="dp-gap" data-dp-gaps="' + gaps + '"><strong>' + gaps + (gaps === 1 ? ' thing is' : ' things are') + ' ' + esc(DP_GAP) +
+            '.</strong> Fix the plan, or take that part out of the text, before you send it.</p>' : '') +
+          '<textarea class="dp-text dp-edit" id="dp_text_' + k + '" rows="10" aria-label="' + esc(p.words) + '">' + esc(dpTextFor(dp, k)) + '</textarea>' +
+          '<div class="dp-actions">' +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="dp-copy" data-id="' + k + '" data-kind="' + k + '">COPY</button>' +
+            '<button type="button" class="btn ' + (k === firstOpen ? 'btn--primary' : 'btn--quiet') + '" data-act="dp-sent" data-id="' + k + '" data-kind="' + k +
+              '" data-fp="' + esc(p.draft.fingerprint) + '">I SENT IT</button>' +
+          '</div>';
+      }
+      return '<section class="dp-card" data-dp-card="' + k + '" data-dp-state="' + esc(p.state) + '">' +
+        '<h3>' + esc(p.words) + ' ' + dpStateHtml(p) + '</h3>' + body + '</section>';
+    }).join('');
+    var gearRows = (d.drivers || []).map(function (x) {
+      var e = x.equipment || {};
+      var line = esc(x.first_name) + ': at the barn ' + esc(x.barn_at || DP_GAP) + ', out ' + esc(x.out_at || DP_GAP);
+      var tg = function (item, on, label) {
+        return '<button type="button" class="btn btn--sm ' + (on ? 'btn--dark' : 'btn--quiet') + ' dp-toggle" data-act="dp-equip" data-driver="' + esc(x.driver_id) +
+          '" data-id="' + esc(x.driver_id) + ':' + item + '" data-item="' + item + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + label + '</button>';
+      };
+      return '<div class="dp-gear" data-dp-driver="' + esc(x.driver_id) + '">' +
+        '<p class="dp-gear-line">' + line + '</p>' +
+        (x.blockers || []).map(function (b) { return '<p class="dp-blocker" data-dp-blocker="' + esc(b.label) + '"><strong>' + esc(b.label) + '</strong> ' + esc(b.operator || '') + '</p>'; }).join('') +
+        '<div class="dp-gear-tools">' + tg('wheelbarrow', !!e.hsf_wheelbarrow, 'HSF WHEELBARROW') + tg('strap', !!e.hsf_strap, 'HSF STRAP') + '</div>' +
+        ((e.hsf_wheelbarrow || e.hsf_strap)
+          ? '<input type="text" class="dp-note" id="dp_note_' + esc(x.driver_id) + '" maxlength="120" placeholder="Why (optional)" value="' + esc(e.note || '') + '" data-act-change="dp-equip-note" data-driver="' + esc(x.driver_id) + '" aria-label="Note for ' + esc(x.first_name) + '">' : '') +
+        '</div>';
+    }).join('');
+    var gear = '<details class="dp-more" data-dp-gear' + ((d.drivers || []).some(function (x) { return x.equipment; }) ? ' open' : '') + '><summary>HSF GEAR TODAY, AND WEATHER</summary>' +
+      '<p class="sub">Drivers bring their own wheelbarrow and strap. Turn one on only for a driver using HSF’s on this date.</p>' + gearRows +
+      '<label class="field"><span>Weather line (optional, goes at the end of both texts)</span>' +
+        '<input type="text" id="dp_weather" maxlength="160" value="' + esc(d.weather_line || '') + '" placeholder="e.g. Rain after 2 PM, bring dark gear"></label>' +
+      '<button type="button" class="btn btn--quiet btn--sm" data-act="dp-weather">SAVE WEATHER LINE</button></details>';
+    return head + cards + gear;
+  }
+  function copyDayPacket(kind, btn) {
+    var dp = state.dayPacket; if (!dp) return;
+    var ta = el('dp_text_' + kind);
+    var p = dp.data.packets[kind];
+    var text = ta ? ta.value : (p && p.sent ? p.sent.text : '');
+    if (!text) return;
+    /* COPY is not SENT: nothing is recorded. */
+    copyText(text, 'Copied. Paste it into your own text, send it, then tap I SENT IT.');
+    if (btn) btn.textContent = 'COPIED';
+  }
+  function sendDayPacket(kind, btn) {
+    var dp = state.dayPacket; if (!dp) return;
+    var ta = el('dp_text_' + kind);
+    var text = ta ? ta.value : '';
+    if (text.indexOf(DP_GAP) !== -1) { toast('This still says ' + DP_GAP + '. Fix that part of the text first.'); return; }
+    if (btn) btn.disabled = true;
+    api('/operator/day-packet', { method: 'POST', body: { action: 'SENT', date: dp.date, kind: kind, fingerprint: btn.getAttribute('data-fp'), text: text } })
+      .then(function () {
+        delete dp.edits[kind];
+        toast('Recorded: you sent the ' + (kind === 'LYLE' ? 'Lyle' : 'driver group') + ' text.');
+        return api('/operator/day-packet?date=' + encodeURIComponent(dp.date)).then(adoptDayPacket);
+      }).catch(function (err) {
+        if (btn) btn.disabled = false;
+        toast((err && err.message) || 'That was not recorded.');
+        api('/operator/day-packet?date=' + encodeURIComponent(dp.date)).then(adoptDayPacket).catch(function () { /* as it was */ });
+      });
+  }
+  function toggleDpEquipment(driverId, item, btn) {
+    var dp = state.dayPacket; if (!dp) return;
+    var x = (dp.data.drivers || []).filter(function (r) { return r.driver_id === driverId; })[0] || {};
+    var e = x.equipment || {};
+    var wb = item === 'wheelbarrow' ? !e.hsf_wheelbarrow : !!e.hsf_wheelbarrow;
+    var st = item === 'strap' ? !e.hsf_strap : !!e.hsf_strap;
+    saveDpEdits();
+    api('/operator/day-packet', { method: 'POST', body: { action: 'EQUIPMENT', date: dp.date, driver_id: driverId, hsf_wheelbarrow: wb, hsf_strap: st, note: e.note || null } })
+      .then(adoptDayPacket).catch(function (err) { toast((err && err.message) || 'Could not save that.'); });
+  }
+  function saveDpEquipmentNote(driverId, input) {
+    var dp = state.dayPacket; if (!dp) return;
+    var x = (dp.data.drivers || []).filter(function (r) { return r.driver_id === driverId; })[0] || {};
+    var e = x.equipment || {};
+    if (String(e.note || '') === String(input.value || '').trim()) return;
+    saveDpEdits();
+    api('/operator/day-packet', { method: 'POST', body: { action: 'EQUIPMENT', date: dp.date, driver_id: driverId, hsf_wheelbarrow: !!e.hsf_wheelbarrow, hsf_strap: !!e.hsf_strap, note: input.value } })
+      .then(adoptDayPacket).catch(function (err) { toast((err && err.message) || 'Could not save that.'); });
+  }
+  function saveDpWeather() {
+    var dp = state.dayPacket; if (!dp) return;
+    var v = el('dp_weather') ? el('dp_weather').value : '';
+    saveDpEdits();
+    api('/operator/day-packet', { method: 'POST', body: { action: 'WEATHER', date: dp.date, line: v } })
+      .then(function (d) { toast(d.weather_line ? 'Weather line saved.' : 'Weather line removed.'); adoptDayPacket(d); })
+      .catch(function (err) { toast((err && err.message) || 'Could not save that.'); });
+  }
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (t && t.getAttribute && t.getAttribute('data-act-change') === 'dp-equip-note') saveDpEquipmentNote(t.getAttribute('data-driver'), t);
+  });
 
   function openSheet(opts) {
     closeSheet();

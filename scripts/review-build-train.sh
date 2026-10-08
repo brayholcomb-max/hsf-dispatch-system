@@ -1,11 +1,11 @@
 #!/bin/bash
-# OWNER REVIEW TRAIN BUILD (branch owner-review-train-1 or owner-review-train-2 ONLY). Builds deploy/ for a Pages PREVIEW of "sop"
+# OWNER REVIEW TRAIN BUILD (branch owner-review-train-1, -2 or -3 ONLY). Builds deploy/ for a Pages PREVIEW of "sop"
 # (branch alias owner-review) and stamps it with a build marker. It DEPLOYS NOTHING and talks to no
 # Cloudflare account. Same shape as review-world-1's scripts/review-build-deploy.sh.
 #
 #   bash scripts/review-build-train.sh     # then run the deploy command it prints
 #
-# 1. refuses unless HEAD is a clean commit on owner-review-train-N (1 or 2) that is on origin/owner-review-train-N
+# 1. refuses unless HEAD is a clean commit on owner-review-train-N (1, 2 or 3) that is on origin/owner-review-train-N
 # 2. refuses unless wrangler.toml's [env.preview] binds the review D1 and the review R2 (never production)
 # 3. rebuilds deploy/ exactly as deploy-to-cloudflare.sh step 1 does, plus the Driver sanity checks
 # 4. writes deploy/operator/build-info.json (commit, branch, labels, preview D1/R2 names; no secret)
@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."
 
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
 SHA=$(git rev-parse HEAD)
-case "$BRANCH" in owner-review-train-1|owner-review-train-2) ;; *) echo "REFUSING: this builds the owner review train only (branch is $BRANCH)."; exit 1;; esac
+case "$BRANCH" in owner-review-train-1|owner-review-train-2|owner-review-train-3) ;; *) echo "REFUSING: this builds the owner review train only (branch is $BRANCH)."; exit 1;; esac
 DIRTY=$(git status --porcelain --untracked-files=no -- . ':(exclude)tests/browser/artifacts' ':(exclude)release' || true)
 [ -z "$DIRTY" ] || { echo "REFUSING: tracked files differ from $SHA:"; echo "$DIRTY" | head -20 | sed 's/^/  /'; exit 1; }
 git fetch -q origin "$BRANCH" || { echo "REFUSING: cannot fetch origin/$BRANCH"; exit 1; }
