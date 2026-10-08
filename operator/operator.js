@@ -3057,9 +3057,10 @@
         '</div>';
     } else if (ot === 'DRIVER_TRUCK_CHANGE' || ot === 'DRIVER_NEEDS_TRUCK') {
       /* A DRIVER'S TRUCK NOTICE (owner-ux-test-1): that driver's truck sheet, not the list of drivers. */
-      actions = nx.truck_driver_id
+      var noticeDriver = nx.truck_driver_id || String(nx.entity_id || '').split(':')[0];
+      actions = noticeDriver
         ? one('btn--primary', 'fix-truck', ot === 'DRIVER_NEEDS_TRUCK' ? 'ADD THE TRUCK' : 'SET UP THE TRUCK',
-            ' data-id="' + esc(nx.truck_driver_id) + '"')
+            ' data-id="' + esc(noticeDriver) + '"')
         : one('btn--primary', 'more-open', 'OPEN DRIVERS &amp; TRUCKS', ' data-id="drivers"');
     } else if (nx.obligation_type === 'CUSTOMER_FOLLOW_UP') {
       /* ONE CARD FOR THE WHOLE CATEGORY (P5A card, reshaped P5B, 2026-09-20).

@@ -71,6 +71,24 @@ const ord = await call('/api/operator/orders', { headers: { 'X-HSF-Test-Road-Min
 const FAR = ord.data && ord.data.order_id;
 await call('/api/operator/staffing-decision?date=' + DAY, { headers: { 'X-HSF-Test-Road': '1' } });
 ok('setup: a far-future day, a driver with no truck, a long-distance order', !!DAY && !!NOCAR && !!FAR, { DAY, NOCAR, FAR });
+/* owner-ux-test-1: a driver WITH a truck says on his phone "I'm bringing a different truck" for DAY
+   (driver-simplify-1's /api/driver/truck-notice raises Lyle's DRIVER_TRUCK_CHANGE obligation, entity
+   driver_day "<driver>:<date>"). The phone endpoint is not in the owner review train, so the obligation
+   is written the way that endpoint writes it; what is under test is the Operator side. */
+const drv2 = await call('/api/operator/drivers', { body: { display_name: 'ZZ Tfocus Swap ' + stamp,
+  phone: '(555) 017-' + String(1000 + Math.floor(Math.random() * 8999)), training_status: 'READY', driver_tier: 1, issue_device: false } });
+const SWAP = drv2.data && drv2.data.driver_id;
+await call('/api/operator/trucks', { body: { driver_id: SWAP, truck_type: 'PICKUP', truck_size: 'THREE_QUARTER', stacking_method: 'STACKED',
+  capacity_evidence: 'OBSERVED', capacity_juniors: 6, year: '2018', make: 'Toyota', model: 'Tacoma',
+  evidence_note: 'today-focus fixture. Not a real measurement.' } });
+let swapOk = false;
+try {
+  sql(`INSERT INTO operator_obligations (id, type, entity_type, entity_id, urgency, summary, detail, created_at, data_mode)
+       VALUES ('obl_tf_swap_${stamp}', 'DRIVER_TRUCK_CHANGE', 'driver_day', ${lit(SWAP + ':' + DAY)}, 'HIGH',
+       'ZZ Tfocus Swap is bringing a different truck', 'Their route waits until you set it up.', ${lit(TS)}, 'PRODUCTION')`);
+  swapOk = true;
+} catch { swapOk = false; }
+ok('setup: a driver with a truck said "different truck" for that day (one DRIVER_TRUCK_CHANGE card)', swapOk && !!SWAP, { SWAP, swapOk });
 
 /* ------------------------------------------------------------ the phone */
 let chrome = null;
@@ -158,7 +176,10 @@ async function checkIdentity(identity) {
     ok(identity + ': 1. tapping "' + c.head.slice(0, 50) + '" (' + c.act + ') opens ' + w.kind + ' ' + String(w.title).slice(0, 40), opened, { c, w });
   }
 
-  /* 3. nothing informational on the main list */
+  /* 3. nothing informational on the main list. Back on TODAY first: the last card tapped above may
+     have opened another screen (a go-routes card last in the list), and this reads TODAY's own DOM
+     (owner-ux-test-1: with a fourth card on the list the loop ended on ROUTES). */
+  await goToday();
   const info = await js(`(function(){ var m=document.getElementById('main'); var rb=document.getElementById('recentBox');
     var outside=function(sel){ return [].slice.call(m.querySelectorAll(sel)).filter(function(n){ return !rb || !rb.contains(n); }).length; };
     return { stage: outside('.card--stage'), drivers: outside('.card--drivers'), phones: outside('.card--phones'),
@@ -204,6 +225,21 @@ await checkIdentity('OPERATOR');
   }
 }
 
+/* owner-ux-test-1: the "different truck" card is on Lyle's main list and opens that driver's truck. */
+{
+  const sel = '#main [data-main="1"][data-act="fix-truck"][data-id=' + JSON.stringify(SWAP) + ']';
+  const card = await js(`(function(){ var b=document.querySelector(${JSON.stringify(sel)});
+    if(!b) return null; var d=b.closest('details'); if(d) d.open=true; var c=b.closest('.exc');
+    return { label: b.textContent, inRecent: !!b.closest('#recentBox'), title: c ? (c.querySelector('.exc-who, h3, strong')||c).textContent.slice(0, 120) : null }; })()`);
+  ok('Lyle: the "different truck" card is on his TODAY (not under Recent changes) and its main button is SET UP THE TRUCK',
+    !!card && !card.inRecent && /SET UP THE TRUCK/.test(card.label), card);
+  if (card) {
+    await js(`document.querySelector(${JSON.stringify(sel)}).click()`);
+    ok('   it opens that driver\u2019s truck sheet', await waitFor(`/TFOCUS SWAP/i.test((document.querySelector('#opSheet h2')||{}).textContent||'')`, 15000));
+    await goToday();
+  }
+}
+
 /* 2. every kind of card, through the app's own renderer: the main button and its exact target. */
 console.log('\n== 2. each kind of card opens its exact target ==');
 {
@@ -214,9 +250,14 @@ console.log('\n== 2. each kind of card opens its exact target ==');
     [{ type: 'DRIVER_CLOSEOUT_OPEN', driver_id: D, route_date: '2031-01-04' }, 'go-routes', null, '2031-01-04'],
     [{ type: 'STOP_LEFT_UNFINISHED', driver_id: D, order_id: O }, 'order-edit', O, null],
     [{ type: 'DRIVER_PHONE_NOT_READY', driver_id: D, for_date: '2031-01-04' }, 'cycle-phones', null, '2031-01-04'],
-    [{ type: 'DRIVER_NOT_TRAINED', driver_id: D }, 'more-open', 'drivers', null],
+    /* operator-dead-ends-1 (in this train) opens the driver's own record, outlined, rather than the list. */
+    [{ type: 'DRIVER_NOT_TRAINED', driver_id: D }, 'roster-open', D, null],
     [{ type: 'OBLIGATION_GET_TRUCK_INFO', obligation_type: 'GET_TRUCK_INFO', entity_id: D }, 'fix-truck', D, null],
     [{ type: 'OBLIGATION_TRUCK_CAPACITY_CONCERN', obligation_type: 'TRUCK_CAPACITY_CONCERN', entity_id: 'trk_1', truck_driver_id: D }, 'fix-truck', D, null],
+    /* owner-ux-test-1: driver-simplify-1's two phone notices open THAT driver's truck sheet. */
+    [{ type: 'OBLIGATION_DRIVER_TRUCK_CHANGE', obligation_type: 'DRIVER_TRUCK_CHANGE', entity_type: 'driver_day', entity_id: D + ':2031-01-04', truck_driver_id: D, for_date: '2031-01-04' }, 'fix-truck', D, null],
+    [{ type: 'OBLIGATION_DRIVER_TRUCK_CHANGE', obligation_type: 'DRIVER_TRUCK_CHANGE', entity_type: 'driver_day', entity_id: D + ':2031-01-04' }, 'fix-truck', D, null],
+    [{ type: 'OBLIGATION_DRIVER_NEEDS_TRUCK', obligation_type: 'DRIVER_NEEDS_TRUCK', entity_type: 'driver', entity_id: D }, 'fix-truck', D, null],
     [{ type: 'OBLIGATION_APPROVE_ROUTE', obligation_type: 'APPROVE_ROUTE', entity_id: 'rte_1', route_date: '2031-01-04' }, 'go-routes', null, '2031-01-04'],
     [{ type: 'OBLIGATION_REAPPROVE', obligation_type: 'REAPPROVE', entity_id: 'rte_1', route_date: '2031-01-04' }, 'go-routes', null, '2031-01-04'],
     [{ type: 'AVAILABILITY_GAP' }, 'outreach-open', null, null],
@@ -288,7 +329,8 @@ try { chrome.close(); } catch { /* gone */ }
 {
   const tidy = [
     `UPDATE operator_obligations SET completed_at = ${lit(TS)}, completed_by = 'TEST_CLEANUP' WHERE completed_at IS NULL
-       AND (entity_id IN (${lit(NOCAR)}, ${lit(FAR)}, ${lit(DAY)}) OR entity_id LIKE ${lit(DAY + '%')})`,
+       AND (entity_id IN (${lit(NOCAR)}, ${lit(FAR)}, ${lit(DAY)}) OR entity_id LIKE ${lit(DAY + '%')} OR entity_id LIKE ${lit(SWAP + ':%')})`,
+    `UPDATE drivers SET active = 0 WHERE id = ${lit(SWAP)}`,
     `UPDATE orders SET order_status = 'CANCELED' WHERE id = ${lit(FAR)}`,
     `UPDATE drivers SET active = 0 WHERE id = ${lit(NOCAR)}`
   ];

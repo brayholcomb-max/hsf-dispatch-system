@@ -61,8 +61,9 @@ console.log('\n== urgent, then what needs me, then the day, then what changed (O
      urgent > 0 && urgent < needs && needs < order && order < changed,
      { urgentAt: urgent, needsAt: needs, stageAt: order, changedAt: changed });
 
-  ok('one obligation leads and the rest are behind a tap',
-     /var first = cardList\.length \? cardList\[0\] : '';/.test(js) &&
+  /* Up to three cards on sight, the rest behind a tap (today-focus-1; was: only the first). */
+  ok('the first few obligations are on sight and the rest are behind a tap',
+     /var first = cardList\.slice\(0, 3\)\.join\(''\);/.test(js) && /var rest = cardList\.slice\(3\);/.test(js) &&
      /details class="morework"/.test(js), null);
 
   ok('a healthy running day says so in the owner\'s words',
