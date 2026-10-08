@@ -36,6 +36,9 @@ const call = async (path, opts = {}) => {
 const stamp = Date.now();
 const letters = 'abcdefghijklmnopqrstuvwxyz';
 const tag = String(stamp).split('').map((d) => letters[Number(d)]).join('');
+/* The surname is stored lower-case in a mixed-case name ("ZZ Ack X bhj..."); a customer reads it
+   capitalised (owner 2026-10-08: names typed in one case are properly capitalised). */
+const Tag = tag.charAt(0).toUpperCase() + tag.slice(1);
 
 /* EACH ORDER GETS ITS OWN ADDRESS.
 
@@ -92,14 +95,14 @@ for (const v of card.variants) {
   ok(v.id + ' says a follow-up is coming, without saying when',
     /follow up with delivery details|be in touch with delivery details/i.test(v.text));
   /* A RECORDED Mr. + last name (owner rule 2026-10-08: no title is ever guessed), never the first name. */
-  ok(v.id + ' greets them as a recorded Mr. + last name', v.text.indexOf('Hi Mr. ' + tag + ',') === 0, v.text.slice(0, 30));
+  ok(v.id + ' greets them as a recorded Mr. + last name', v.text.indexOf('Hi Mr. ' + Tag + ',') === 0, v.text.slice(0, 30));
   ok(v.id + ' has no em dash', !/\u2014/.test(v.text), v.text);
 }
 
 const rec = card.variants.find((v) => v.id === 'RECOMMENDED');
 eq('the recommended variant is the owner-approved wording',
   rec.text,
-  'Hi Mr. ' + tag + ', this is High School Firewood. Thanks for ordering from us. ' +
+  'Hi Mr. ' + Tag + ', this is High School Firewood. Thanks for ordering from us. ' +
   'We received your online order and will follow up with delivery details the day before your order.');
 
 /* The rejected wording is gone from the codebase, not merely unused. */

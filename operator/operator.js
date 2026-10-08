@@ -2822,7 +2822,7 @@
         '<p class="rowcard-meta">Asked ' + esc(bizDayOf(o.sent_at)) + ', no reply and no order yet. ' +
           'One follow-up is allowed, until ' + esc(o.closes_on || '') + '. Then no more texts this season.</p>' +
         (o.draft
-          ? '<p class="rr-draft" id="rrText_' + esc(o.id) + '" style="margin:8px 0;padding:10px;border-radius:8px;background:var(--paper-2,#f4f1ec)">' +
+          ? '<p class="rr-draft" id="rrText_' + esc(o.id) + '" style="margin:8px 0;padding:10px;border-radius:8px;background:var(--paper-2,#f4f1ec);white-space:pre-wrap">' +
               esc(o.draft) + '</p>' +
             '<div class="rowcard-actions">' +
               '<button type="button" class="btn btn--sm btn--primary" data-act="rr-copy" data-id="' + esc(o.id) + '">COPY TEXT</button>' +
@@ -2840,7 +2840,7 @@
       '<p class="rowcard-meta">Suggest: ' + esc(o.suggested_package_words || '') + '</p>' +
       '<p class="rowcard-meta rr-reason">Why: ' + esc(o.reason || '') + '</p>' +
       (o.draft
-        ? '<p class="rr-draft" id="rrText_' + esc(o.id) + '" style="margin:8px 0;padding:10px;border-radius:8px;background:var(--paper-2,#f4f1ec)">' +
+        ? '<p class="rr-draft" id="rrText_' + esc(o.id) + '" style="margin:8px 0;padding:10px;border-radius:8px;background:var(--paper-2,#f4f1ec);white-space:pre-wrap">' +
             esc(o.draft) + '</p>'
         : '<p class="rowcard-meta">Add their last name on the order to get a text. HSF never guesses a name.</p>') +
       (approved

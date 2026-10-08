@@ -39,6 +39,7 @@ import { cardKeysOfNeed } from '../../_lib/notify-rules.mjs';
 import { reordersDue, dueWords } from '../../_lib/reorder-notify.mjs';
 import { dayCard, foldDayCards, planStageLabel, nextDeliveryDay } from '../../_lib/day-cycle.mjs';
 import { storedStaffing } from '../../_lib/staffing-refresh.mjs';
+import { properFirstName } from '../../_lib/customer-name.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -1056,7 +1057,7 @@ export const onRequestGet = handler(async (context) => {
        the route started and mid-run alike. It stays in WHAT CHANGED (the event is recorded above);
        TODAY lists what needs a person. */
     if (r.level === 'ATTENTION' && !(r.customer_update && r.customer_update.needed)) continue;
-    const first = String(r.customer_name || 'A customer').split(' ')[0];
+    const first = properFirstName(r.customer_name) || 'A customer';
     const draft = r.customer_update || {};
     add(RISK_SEVERITY[r.level] || 'WARN', 'PROMISE_AT_RISK',
       first + ' \u2014 ' + r.words.toLowerCase() +

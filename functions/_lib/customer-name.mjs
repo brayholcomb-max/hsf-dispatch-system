@@ -6,8 +6,11 @@
        used with the LAST name: "Mrs. Smith". A recorded title outranks a typed one.
      - NO recorded title: the FIRST name, capitalised properly. "martha rimm" and "Martha Rimm" are
        "Martha"; "DAVE SMITH" is "Dave". A name typed in one case is title-cased; mixed case is the
-       person's own spelling and is kept ("DeShawn"). An all-caps first name of three letters or
-       fewer ("JP", "TJ") is initials as typed, not a word to lower-case.
+       person's own spelling and is kept ("DeShawn"). Only an all-caps first name that looks like
+       initials (exactly two letters: "JP", "TJ") is kept as typed; "BOB" is "Bob".
+       The same holds word by word for a surname ("dave smith" and "Dave smith" are both
+       "Smith"; "McDonald" is kept) and after a hyphen or apostrophe ("mary-kate" is
+       "Mary-Kate", "o'neil" is "O'Neil").
      - a first name only (or an initial-led name like "Lyle S.") WITH a recorded title keeps the
        earlier owner rule: "Mr. Cassius", "Miss Nancy".
      - the production defect this replaces: a customer named Martha went out as "Mr. Rimm" because
@@ -67,12 +70,38 @@ function titleCase(word) {
   return String(word).toLowerCase().replace(/(^|[\s\-'\u2019])([a-z])/g, (m, p, c) => p + c.toUpperCase());
 }
 
-/* "Martha" from "martha", "MARTHA", "Martha". A first name in deliberate mixed case is kept as typed.
-   An ALL-CAPS name of three letters or fewer ("JP", "TJ") is initials, kept as typed. */
+/* ONE WORD, PROPERLY CAPITALISED. A word typed in one case ("dave", "DAVE", "o'neil") is title-cased;
+   a word in mixed case is the person's own spelling and is kept ("McDonald", "DeShawn"), except that
+   a lower-case letter straight after a hyphen or apostrophe in a word that starts with a capital is
+   lifted ("Mary-kate" is "Mary-Kate", "O'neil" is "O'Neil"). A lower-case surname particle
+   ("de", "van") keeps its case when the rest of the surname is mixed ("de la Cruz"). */
+function properWord(word) {
+  const w = String(word);
+  if (!/[A-Za-zÀ-ɏ]/.test(w)) return w;
+  if (w === w.toLowerCase() || w === w.toUpperCase()) return titleCase(w);
+  if (/^[A-ZÀ-Þ]/.test(w)) return w.replace(/([\-'\u2019])([a-zà-ÿ])/g, (m, p, c) => p + c.toUpperCase());
+  return w;
+}
+/* A first name: "Martha" from "martha", "MARTHA", "Martha"; mixed case kept. An ALL-CAPS name of exactly
+   two letters ("JP", "TJ") looks like initials and is kept as typed; "BOB" is "Bob". */
 function firstNameCase(word) {
-  const letters = String(word).replace(/[^A-Za-zÀ-ɏ]/g, '');
-  if (letters && letters === letters.toUpperCase() && letters.length <= 3 && letters !== letters.toLowerCase()) return word;
-  return (word === word.toLowerCase() || word === word.toUpperCase()) ? titleCase(word) : word;
+  const w = String(word);
+  const letters = w.replace(/[^A-Za-zÀ-ɏ]/g, '');
+  if (letters.length === 2 && letters === letters.toUpperCase() && letters !== letters.toLowerCase()) return w;
+  return properWord(w);
+}
+/* A surname, word by word. A lower-case particle stays lower-case when a later word carries the name. */
+function lastNameCase(words) {
+  const list = Array.isArray(words) ? words : String(words).split(' ');
+  return list.map((w, i) => (i < list.length - 1 && PARTICLES.has(bare(w)) && w === w.toLowerCase()
+    && list.slice(i + 1).some((x) => x !== x.toLowerCase())) ? w : properWord(w)).join(' ');
+}
+/* The first name of a full name, properly capitalised, for a LABEL or a draft that holds only the first
+   word ("Check in with Dave"). Leading honorifics are skipped. Null for a blank name. */
+export function properFirstName(fullName) {
+  const words = String(fullName || '').replace(/[ \s]+/g, ' ').trim().split(' ').filter(Boolean);
+  while (words.length > 1 && normalizeTitle(words[0])) words.shift();
+  return words.length && !normalizeTitle(words[0]) ? firstNameCase(words[0]) : null;
 }
 const validFirst = (w) => {
   const x = String(w || '').replace(/\./g, '');
@@ -167,11 +196,9 @@ export function customerSalutation(fullName, { title = null } = {}) {
     if (/[A-Za-zÀ-ɏ]/.test(core) && !/^[A-Za-zÀ-ɏ]$/.test(core)) last = lastWords.join(' ');
   }
 
-  const typedInOneCase = (() => {
-    const raw = String(fullName || '').replace(/[^A-Za-zÀ-ɏ]/g, '');
-    return raw === raw.toLowerCase() || raw === raw.toUpperCase();
-  })();
-  if (last && typedInOneCase) last = titleCase(last);
+  /* A surname is capitalised word by word: a one-case word is title-cased, a mixed-case word is the
+     person's own spelling ("Dave smith" is "Smith", "Nico du Pienaar" keeps "du Pienaar"). */
+  if (last) last = lastNameCase(last.split(' '));
 
   /* 1. A title HSF has, and a surname: "Mrs. Smith". */
   if (recorded && last) {

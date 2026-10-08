@@ -31,6 +31,7 @@ import { recordAcknowledgment, businessLocalTime } from '../../_lib/acknowledgme
 import { customerMessagesDue, commsSettings } from '../../_lib/messages.mjs';
 import { businessToday, businessDayRange } from '../../_lib/business-date.mjs';
 import { sentWindowToStore } from '../../_lib/sent-window.mjs';
+import { properFirstName } from '../../_lib/customer-name.mjs';
 
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
 
@@ -80,7 +81,7 @@ export const onRequestGet = handler(async (context) => {
     due_count: due.length,
     overdue_count: due.filter((d) => d.due_status === 'OVERDUE').length,
     sent_today: sentToday.map((c) => ({
-      order_id: c.order_id, customer_first_name: firstName(c.customer_name),
+      order_id: c.order_id, customer_first_name: properFirstName(c.customer_name) || 'there',
       type: c.type, at: c.occurred_at, by: c.actor_id, due_status: 'SENT'
     })),
     note: 'The driver sends the live ETA from the Driver app. Nothing here duplicates that.'
