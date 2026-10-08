@@ -939,6 +939,7 @@ export const onRequestGet = handler(async (context) => {
         amount_cents: n.amount_cents, people: n.people, items: n.items,
         service_recovery_id: n.service_recovery_id,
         hours_driver_id: n.hours_driver_id || null,
+        correction_id: n.correction_id || null, balance_cents: n.balance_cents === undefined ? null : n.balance_cents,
         blocks_delivery: n.blocks_delivery === true
       });
     }

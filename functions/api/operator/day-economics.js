@@ -31,6 +31,7 @@
 
      GET ?date=YYYY-MM-DD */
 
+import { loadEventRouteSql, loadEventDaySql } from '../../_lib/day-association.mjs';
 import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
 import { selectIn } from '../../_lib/db.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
@@ -253,10 +254,10 @@ export const onRequestGet = handler(async (context) => {
      are labelled, because a measured hour and an estimated hour are not the
      same evidence and a single blended number would hide which is which. */
   const { results: loadEvents = [] } = await db.prepare(
-    `SELECT route_id, driver_id, load_index, event,
-            COALESCE(client_created_at, created_at) AS created_at
-       FROM route_load_events WHERE delivery_date = ?
-      ORDER BY COALESCE(client_created_at, created_at) ASC`
+    `SELECT ${loadEventRouteSql('le')} AS route_id, le.driver_id, le.load_index, le.event,
+            COALESCE(le.client_created_at, le.created_at) AS created_at
+       FROM route_load_events le WHERE ${loadEventDaySql('le')} = ?
+      ORDER BY COALESCE(le.client_created_at, le.created_at) ASC`
   ).bind(date).all();
 
   const measuredByDriver = new Map();

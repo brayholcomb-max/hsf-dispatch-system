@@ -40,6 +40,7 @@ import { GO_INFERRED_LOAD_NOTE } from './onboard-inventory.mjs';
 import { customerFacingSenderName } from './sender-identity.mjs';
 import { BONUS_CENTS, LEDGER_CUTOVER, BONUS_CLASS } from './review-attribution.mjs';
 import { storedDaySql } from './business-date.mjs';
+import { loadEventRouteSql } from './day-association.mjs';
 
 const money = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
 const int = (v) => (v === null || v === undefined ? null : Number(v));
@@ -429,7 +430,8 @@ export function driverPayLine(r, { rate, bonuses = [], policy = null } = {}) {
     still_owed_cents: owed === null ? null : Math.max(0, owed - paid),
     pay_state: state,
     paid: state === 'PAID',
-    paid_word: state === 'PAID' ? 'PAID' : 'UNPAID',
+    /* A PART-PAYMENT IS NEITHER (data-repair-1, D): it reads PART PAID, never PAID and never plain UNPAID. */
+    paid_word: state === 'PAID' ? 'PAID' : (state === 'PART_PAID' ? 'PART PAID' : 'UNPAID'),
     pay_basis: basis,
     paid_method: r.paid_method || null,
     paid_at: r.paid_at || null,
@@ -585,7 +587,7 @@ function payRowsQuery(db, date, dataMode) {
             (SELECT MIN(se.occurred_at) FROM shift_events se WHERE se.route_id = r.id AND se.event = 'BARN_ARRIVAL'
                 AND se.business_date = r.route_date) AS shift_arrival_at,
             (SELECT MIN(COALESCE(le.client_created_at, le.created_at)) FROM route_load_events le
-              WHERE le.route_id = r.id AND le.load_index = 1
+              WHERE ${loadEventRouteSql('le')} = r.id AND le.load_index = 1
                 AND le.event IN ('LOAD_STARTED', 'LOAD_COUNTED', 'LOAD_CONFIRMED')
                 AND COALESCE(le.note, '') <> ?) AS load_arrival_at,
             dc.money_handoff,

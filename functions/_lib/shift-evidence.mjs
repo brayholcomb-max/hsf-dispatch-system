@@ -28,6 +28,7 @@
 import { newId, nowIso, dollarStringFromCents } from './db.mjs';
 import { businessDate, businessClock, businessToday, addDays } from './business-date.mjs';
 import { GO_INFERRED_LOAD_NOTE } from './onboard-inventory.mjs';
+import { loadEventRouteSql } from './day-association.mjs';
 
 export const SHIFT_EVENTS = ['BARN_ARRIVAL', 'ROUTE_DEPARTURE', 'RELOAD_ARRIVAL', 'RELOAD_DEPARTURE',
   'FINAL_DELIVERY_COMPLETE', 'BARN_RETURN', 'FINISH_DAY_COMPLETE'];
@@ -210,14 +211,18 @@ export async function payStartBasis(db) {
    THE FACTS OF A DAY, IN ONE STATEMENT
    -------------------------------------------------------------------------- */
 
+/* data-repair-1 (C): a load event is read on the route its latest day-association override names, or on its
+   own route when it has none (day-association.mjs), so a tap filed on the wrong day can be moved without
+   being edited. */
+const LE_ON_ROUTE = `${loadEventRouteSql('le')} = r.id`;
 const RETURN_FACTS = `
     (SELECT MAX(COALESCE(le.client_created_at, le.created_at)) FROM route_load_events le
-      WHERE le.route_id = r.id AND le.event = 'LEFT_BARN') AS last_left_at,
+      WHERE ${LE_ON_ROUTE} AND le.event = 'LEFT_BARN') AS last_left_at,
     (SELECT MAX(COALESCE(le.client_created_at, le.created_at)) FROM route_load_events le
-      WHERE le.route_id = r.id AND le.event = 'RETURNED_TO_BARN'
+      WHERE ${LE_ON_ROUTE} AND le.event = 'RETURNED_TO_BARN'
         AND le.load_index >= COALESCE(r.load_count, 1)) AS final_load_return_at,
     (SELECT MAX(COALESCE(le.client_created_at, le.created_at)) FROM route_load_events le
-      WHERE le.route_id = r.id AND le.event = 'RETURNED_TO_HANDOFF') AS handoff_event_at,
+      WHERE ${LE_ON_ROUTE} AND le.event = 'RETURNED_TO_HANDOFF') AS handoff_event_at,
     (SELECT MAX(se.occurred_at) FROM shift_events se
       WHERE se.route_id = r.id AND se.event = 'BARN_RETURN' AND se.source <> 'OWNER') AS phone_return_at,
     (SELECT se.event || '|' || COALESCE(se.occurred_at, '') FROM shift_events se
@@ -234,7 +239,7 @@ const ARRIVAL_FACTS = `
     (SELECT MIN(se.occurred_at) FROM shift_events se
       WHERE se.route_id = r.id AND se.event = 'BARN_ARRIVAL' AND se.business_date = r.route_date) AS shift_arrival_at,
     (SELECT MIN(COALESCE(le.client_created_at, le.created_at)) FROM route_load_events le
-      WHERE le.route_id = r.id AND le.load_index = 1 AND le.event IN ('LOAD_STARTED', 'LOAD_COUNTED', 'LOAD_CONFIRMED')
+      WHERE ${LE_ON_ROUTE} AND le.load_index = 1 AND le.event IN ('LOAD_STARTED', 'LOAD_COUNTED', 'LOAD_CONFIRMED')
         AND COALESCE(le.note, '') <> ?) AS load_arrival_at`;
 
 /* Every fact the decisions below need, for the routes `where` selects. One statement, so TODAY pays one trip for it
@@ -498,9 +503,9 @@ export async function shiftEvidence(db, routeId, { policy = null } = {}) {
     factsStatement(db, 'r.id = ?', [routeId]).first(),
     db.prepare(`SELECT id, route_id, driver_id, delivery_date, departed_at, created_at FROM route_departures WHERE route_id = ?`)
       .bind(routeId).first(),
-    db.prepare(`SELECT id, load_index, event, note, write_key, client_created_at, created_at,
-                       COALESCE(client_created_at, created_at) AS at
-                  FROM route_load_events WHERE route_id = ? ORDER BY at, rowid`).bind(routeId).all(),
+    db.prepare(`SELECT le.id, le.load_index, le.event, le.note, le.write_key, le.client_created_at, le.created_at,
+                       COALESCE(le.client_created_at, le.created_at) AS at
+                  FROM route_load_events le WHERE ${loadEventRouteSql('le')} = ? ORDER BY at, le.rowid`).bind(routeId).all(),
     db.prepare(`SELECT * FROM shift_events WHERE route_id = ? ORDER BY COALESCE(occurred_at, recorded_at), rowid`)
       .bind(routeId).all(),
     policy ? Promise.resolve(policy) : payStartBasis(db),
