@@ -109,10 +109,18 @@ export const onRequestPost = handler(async (context) => {
     return ok({ proposal_id: id, status: now ? now.status : null, already_decided: true });
   }
 
-  const applied = await applyStopCorrection(db, {
-    stop, items: normalized.items, reason: p.reason + ' (proposed by the driver, approved by ' + who + ')',
-    writeKey: 'approve_' + id, actorType: 'OPERATOR', actorId: who, auditAction: 'CORRECTION_APPROVED'
-  });
+  /* A THROWN READ MUST RELEASE THE CLAIM TOO (operator-silent-failures-1, B2). applyStopCorrection reads
+     standards and items before its own try; a D1 error there used to escape as a 500 and leave the
+     proposal APPLYING for ever (invisible to GET, "waiting" on the driver's phone). */
+  let applied;
+  try {
+    applied = await applyStopCorrection(db, {
+      stop, items: normalized.items, reason: p.reason + ' (proposed by the driver, approved by ' + who + ')',
+      writeKey: 'approve_' + id, actorType: 'OPERATOR', actorId: who, auditAction: 'CORRECTION_APPROVED'
+    });
+  } catch (err) {
+    applied = { ok: false, detail: String((err && err.message) || err) };
+  }
   if (!applied.ok) {
     await db.prepare(
       `UPDATE order_correction_proposals SET status = 'PROPOSED', decided_by = NULL, decided_at = NULL

@@ -8,7 +8,7 @@
    Day-before updates are required for every scheduled delivery, so the queue
    only lists stops that still need one and drops them the moment one is sent. */
 
-import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mjs';
+import { handler, ok, badRequest, fail, readJson, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { dayBeforeQueue, recordCommunication, DAY_BEFORE_SENT, CUSTOMER_UPDATE_SENT } from '../../_lib/comms.mjs';
 import { updateKey } from '../../_lib/promise-risk.mjs';
@@ -131,17 +131,48 @@ export const onRequestPost = handler(async (context) => {
           : 'HSF has no record of who delivered this one.';
         const recId = newId('sr');
         const ts2 = rec.occurred_at;
-        await db.prepare(
-          `INSERT INTO service_recovery
-             (id, original_order_id, original_date, reason, status, pricing_treatment,
-              notes, data_mode, entered_by, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'OPEN', 'UNRESOLVED', ?, 'PRODUCTION', ?, ?, ?)`
-        ).bind(recId, body.order_id,
-          (o && (o.planned_date || o.requested_date)) || null,
-          (body.note ? String(body.note)
-                     : 'Reported a problem when they were checked in with after their delivery.'),
-          who + ' Nobody has decided yet what HSF is doing about it.',
-          (actor && actor.identity) || 'operator', ts2, ts2).run().catch(() => null);
+        /* THE CASE IS PROVED, NOT ASSUMED (operator-silent-failures-1, B3).
+           This insert used to be `.catch(() => null)` and the answer said `created: true` with an id
+           that pointed at nothing, so a customer who reported a problem could still be sent the
+           review ask. Now the write must change a row, and it is conditional on there being no open
+           case at that moment, so two quick PROBLEM taps make one case, not two. */
+        let ins = null, insErr = null;
+        try {
+          ins = await db.prepare(
+            `INSERT INTO service_recovery
+               (id, original_order_id, original_date, reason, status, pricing_treatment,
+                notes, data_mode, entered_by, created_at, updated_at)
+             SELECT ?, ?, ?, ?, 'OPEN', 'UNRESOLVED', ?, 'PRODUCTION', ?, ?, ?
+              WHERE NOT EXISTS (
+                SELECT 1 FROM service_recovery
+                 WHERE original_order_id = ?
+                   AND status NOT IN ('FULFILLED', 'CANCELLED', 'CANCELED', 'RESOLVED'))`
+          ).bind(recId, body.order_id,
+            (o && (o.planned_date || o.requested_date)) || null,
+            (body.note ? String(body.note)
+                       : 'Reported a problem when they were checked in with after their delivery.'),
+            who + ' Nobody has decided yet what HSF is doing about it.',
+            (actor && actor.identity) || 'operator', ts2, ts2, body.order_id).run();
+        } catch (e) { insErr = e; }
+        if (insErr) {
+          return fail(500, 'CASE_NOT_OPENED',
+            'The answer was recorded, but HSF could not open a case for this problem. Tap PROBLEM again, ' +
+            'and do not ask this customer for a review until a case is open.', { recorded: rec, created: false });
+        }
+        if (!(ins && ins.meta && ins.meta.changes)) {
+          /* Another tap opened one between the read and the write: that is the case. */
+          const now = await db.prepare(
+            `SELECT id FROM service_recovery
+              WHERE original_order_id = ?
+                AND status NOT IN ('FULFILLED', 'CANCELLED', 'CANCELED', 'RESOLVED')
+              LIMIT 1`).bind(body.order_id).first().catch(() => null);
+          if (!now) {
+            return fail(500, 'CASE_NOT_OPENED',
+              'The answer was recorded, but HSF could not confirm a case was opened. Tap PROBLEM again.',
+              { recorded: rec, created: false });
+          }
+          return ok({ recorded: rec, outcome: type, service_recovery_id: now.id, created: false });
+        }
         return ok({ recorded: rec, outcome: type, service_recovery_id: recId, created: true });
       }
       return ok({ recorded: rec, outcome: type, service_recovery_id: open.id, created: false });

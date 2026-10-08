@@ -371,9 +371,20 @@ export const onRequestPost = handler(async (context) => {
       .bind(compId).first();
     if (!c) return notFound('No such pay record');
     if (c.paid_cents !== null && c.paid_cents !== undefined) {
+      /* A PART-PAYMENT IS NOT "PAID" (operator-silent-failures-1, A1). The row answers `already` for
+         any recorded payment so a replay can never pay twice; for a PARTIAL row it now also says so
+         and says what is still owed, so the screen cannot call it settled. Adding a second payment
+         is NOT done: nothing in the sheet or the API says whether a repeated amount is a second
+         payment or a retry of the first, and guessing would risk paying twice. */
+      const partial = c.payment_status === 'PARTIAL' && Number(c.paid_cents) < Number(c.owed_cents);
       return ok({ compensation_id: compId, already: true,
         paid_display: money(c.paid_cents), paid_at: c.paid_at,
-        note: 'That was already recorded as paid. It has not been paid twice.' });
+        ...(partial ? { status: 'PARTIAL', owed_display: money(c.owed_cents),
+          still_owed_cents: Number(c.owed_cents) - Number(c.paid_cents),
+          still_owed_display: money(Number(c.owed_cents) - Number(c.paid_cents)) } : {}),
+        note: partial
+          ? 'Only part of this has been paid. Nothing was recorded now.'
+          : 'That was already recorded as paid. It has not been paid twice.' });
     }
 
     /* The amount actually handed over, which may differ from what was owed and

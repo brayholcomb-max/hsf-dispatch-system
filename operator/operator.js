@@ -1544,6 +1544,29 @@
       esc(bits.join(', ')) + '.</p>';
   }
 
+  /* WHAT HAPPENED TO A CORRECTION PROPOSAL, IN THE SERVER'S WORDS (operator-silent-failures-1, B2).
+     "Approved" was the toast for every APPROVE tap, including one on a card Lyle had already
+     rejected on his phone, or one stuck mid-apply. The reply carries the real state; say that. */
+  function correctionDecisionWords(decision, r) {
+    var st = String((r && r.status) || '').toUpperCase();
+    if (r && r.already_decided) {
+      if (decision === 'APPROVE') {
+        if (st === 'REJECTED') return 'Not approved — this was already rejected. Nothing about the order changed.';
+        if (st === 'APPLYING') return 'Not finished — this approval is still going through. Look at the order before tapping again.';
+        if (st === 'APPROVED') return 'Already approved — nothing more was done.';
+        return 'Not approved — HSF could not confirm the state of this proposal. Look at the order.';
+      }
+      if (st === 'APPROVED') return 'Not rejected — this was already approved.';
+      if (st === 'APPLYING') return 'Not rejected — an approval is still going through. Look at the order.';
+      return 'Already rejected — nothing about the order changed';
+    }
+    if (decision === 'APPROVE') {
+      if (r && r.status && st !== 'APPROVED') return 'Not approved — HSF says this proposal is ' + st.toLowerCase() + '.';
+      return r && r.amount_due_display ? 'Approved — the order is now ' + r.amount_due_display : 'Approved';
+    }
+    return 'Rejected — nothing about the order changed';
+  }
+
   /* MOVING A CUSTOMER TO ANOTHER DAY.
    *
    * One tap, and then at most one more if it would break a promise HSF has
@@ -1575,28 +1598,40 @@
       } });
     };
 
-    send(false).then(function (r) {
-      var d = r && r.data;
-      if (d && d.needs_confirmation) {
-        /* The consequence, in the customer's terms, before it happens. */
-        var who = (d.breaks_promise || []).map(function (b) { return b.name; }).join(' and ');
-        if (!confirm(d.message + '\n\n' + who)) return;
-        return send(true).then(function (r2) { afterDefer(r2); });
-      }
-      afterDefer(r);
-    }).catch(function (err) {
-      toast('Nothing was moved — ' + (err && err.message ? err.message : 'try again'));
+    /* THE ANSWER IS THE BODY ITSELF (operator-silent-failures-1, B1).
+       api() resolves the parsed body, not {data: body}, and it THROWS when the body says ok:false.
+       This read `r.data`, so a move the server had made read "Nothing was moved." and the
+       promise-break question (HTTP 200, ok:false, needs_confirmation) could never be asked: it
+       arrives on err.payload. */
+    var askBreak = function (d) {
+      /* The consequence, in the customer's terms, before it happens. */
+      var who = (d.breaks_promise || []).map(function (b) { return b.name; }).join(' and ');
+      if (!confirm(d.message + '\n\n' + who)) return;
+      return send(true).then(afterDefer).catch(deferFailed);
+    };
+    send(false).then(afterDefer).catch(function (err) {
+      var d = err && err.payload;
+      if (d && d.needs_confirmation) return askBreak(d);
+      deferFailed(err);
     });
   }
 
+  function deferFailed(err) {
+    /* A reply that could not be read may still have moved them: say so, never "nothing". */
+    if (err && err.notData) {
+      toast('HSF could not confirm the move. Open ROUTES and check before trying again.');
+      return;
+    }
+    toast('Nothing was moved — ' + (err && err.message ? err.message : 'try again'));
+  }
+
   function afterDefer(r) {
-    var d = r && r.data;
-    if (!d || d.ok !== true) {
+    if (!r || r.ok !== true) {
       toast('Nothing was moved.');
       return;
     }
-    var who = (d.moved || []).map(function (m) { return m.customer_name; }).join(', ');
-    toast(who + ' moved off this Saturday. ' + (d.next_step || ''));
+    var who = (r.moved || []).map(function (m) { return m.customer_name; }).join(', ');
+    toast(who + ' moved off this Saturday. ' + (r.next_step || ''));
     /* Re-plan the day WITHOUT them and show the result, because the question
        "does it fit now?" is the only one Harlan has left. */
     renderRoutes();
@@ -2655,7 +2690,20 @@
                before this request was even sent — see saturdayStageHtml(). A
                callback that restyles a card the person is already looking at is
                a race with their eye as well as with the test harness. */
-          }).catch(function () { /* the screen is still correct without it */ });
+          }).catch(function () {
+            /* A FAILED READINESS CHECK IS NOT "NO BLOCKERS" (operator-silent-failures-1, B6).
+               The box used to stay empty, which looks exactly like a Saturday with nothing wrong. Say
+               it could not be checked, and offer the retry. A card from the last good answer stays
+               under the line rather than vanishing. */
+            var failBox = el('preflightBody');
+            if (!failBox || seq !== todaySeq) return;
+            var prior = failBox.querySelector('[data-preflight-error]') ? '' : failBox.innerHTML;
+            failBox.innerHTML = '<section class="card card--warn" data-preflight-error="1">' +
+              '<h2>Could not check Saturday\u2019s readiness.</h2>' +
+              '<p class="sub">HSF is not saying it is ready. ' + (prior ? 'What is below is from the last check that worked.' : 'Try again in a moment.') + '</p>' +
+              '<button type="button" class="btn btn--primary" data-act="preflight-retry">CHECK AGAIN</button>' +
+              '</section>' + prior;
+          });
       }
 
       /* THE BADGE IS THE SERVER'S NUMBER (5.0H.48B, Part 11).
@@ -7482,8 +7530,14 @@
         }
         return settle();
       }).catch(function () {
+        /* THE REPLY WAS LOST AND THE CHECK FAILED TOO: UNKNOWN, NEVER "NOTHING" (operator-silent-failures-1, B4).
+           The send may have gone through. Say that, and say the safe next step: the same key cannot approve
+           the day twice. It is a note under the bar, like every other word about this send; the bar itself
+           stays the server's one durable SENT / NOT SENT (approve-send-truth-4) and is read again on the
+           next load, so a send that did land shows SENT there. */
         state.approving = null;
-        state.sendNote = { date: date, text: 'Could not reach HSF. Nothing was sent.' };
+        state.sendNote = { date: date,
+          text: 'HSF could not confirm whether the day was approved. Tap APPROVE again; it cannot approve twice.' };
         paintDay();
       });
     });
@@ -8328,13 +8382,12 @@
       return api('/operator/correction-proposals', { method: 'POST',
         body: { proposal_id: id, decision: decision } })
         .then(function (r) {
-          toast(decision === 'APPROVE'
-            ? (r && r.amount_due_display ? 'Approved — the order is now ' + r.amount_due_display : 'Approved')
-            : 'Rejected — nothing about the order changed');
+          toast(correctionDecisionWords(decision, r));
           if (state.screen === 'today') renderToday();
         })
         .catch(function (e) { toast('Could not record that: ' + e.message); });
     }
+    if (act === 'preflight-retry') { renderToday({ quiet: true }); return; }
     /* ONE SHARED QUEUE (customer-messaging-1): the follow-up card opens the customer messages, where
        the follow-ups are compact rows among every other message owed, not a sheet of 14 screens. */
     if (act === 'followup-queue') { openMessages(''); return; }
@@ -9224,10 +9277,42 @@
         /* Recording the hours is only half the job: what HSF owes is worked out from them in
            the same breath, so the answer is on the screen before Bray looks away. */
         var wid = r && r.work_id;
-        if (r && r.already) t.setAttribute('data-already', '1');
+        if (r && r.already) {
+          t.setAttribute('data-already', '1');
+          /* A DIFFERENT FIGURE IS NEVER SILENTLY DROPPED (operator-silent-failures-1, B5).
+             The sheet's key is spent by the first attempt, so a second attempt with a corrected figure
+             is answered with the FIRST record and this used to close with "Already recorded." while pay
+             was worked out from the old hours. Compare, and say both numbers. */
+          var typedMin = Math.round(Number(hrs) * 60);
+          if (isFinite(typedMin) && r.minutes !== undefined && r.minutes !== null && typedMin !== Number(r.minutes)) {
+            t.setAttribute('data-mismatch', JSON.stringify({ recorded: r.hours_display, typed: hrs }));
+          }
+        }
         return wid ? api('/operator/back-office', { method: 'POST', body: { calculate: wid } })
           : null;
       }).then(function () {
+        var mm = t.getAttribute('data-mismatch');
+        if (mm) {
+          var diff = JSON.parse(mm);
+          var xbox = el('dmHoursExtra');
+          if (xbox) {
+            xbox.innerHTML = '<p class="note-inline" data-hours-mismatch="1">Already recorded as ' + esc(diff.recorded) +
+              ' h. You typed ' + esc(diff.typed) + ' h. Nothing was changed, and pay is still worked out from ' +
+              esc(diff.recorded) + ' h. If the ' + esc(diff.typed) + ' h is extra work on top of that, tap the button ' +
+              'below and say why. Otherwise close this and leave the record as it is.</p>' +
+              '<label class="fld"><span>Why are these hours extra?</span>' +
+                '<input id="dmHoursWhy" type="text" autocomplete="off" placeholder="for example: drive back to the barn"></label>';
+          }
+          /* The first key is spent. A fresh one means the next tap meets the one-day-one-record rule
+             (and its "additional hours, with a reason" way through), not a replay of the old record. */
+          t.setAttribute('data-key', 'hrs-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7));
+          t.removeAttribute('data-mismatch'); t.removeAttribute('data-already');
+          t.textContent = 'RECORD AS ADDITIONAL HOURS';
+          toast('Already recorded as ' + diff.recorded + ' h. Nothing was changed.');
+          loadDayMoney(t.getAttribute('data-date'));
+          loadBackOffice();
+          return;
+        }
         toast(t.getAttribute('data-already') ? 'Already recorded.' : 'Hours recorded.');
         closeSheet();
         loadDayMoney(t.getAttribute('data-date'));
@@ -9256,6 +9341,13 @@
       return api('/operator/back-office', { method: 'POST', body: { pay: payload } })
         .then(function (r) {
           var d = r || {};
+          /* A PART-PAYMENT IS NOT "PAID" (operator-silent-failures-1, A1). The server answers every
+             second pay as `already`; for a row that is only partly paid that must not read as done. */
+          if (d.already && d.status === 'PARTIAL') {
+            toast('Only part of this was paid: $' + d.paid_display + ' of $' + d.owed_display + '. $' + d.still_owed_display +
+              ' is still owed. HSF cannot add a second payment here yet, so nothing was recorded.');
+            return;
+          }
           if (d.already) { toast('That was already recorded as paid.'); }
           else { toast('Recorded: ' + (d.paid_display ? '$' + d.paid_display : 'paid') + '.'); }
           closeSheet(); loadBackOffice(); renderPeopleToPay({});
@@ -11775,7 +11867,8 @@
    * difference between "we checked and it is fine" and "we cannot see that". */
   function loadDemand() {
     api('/operator/demand').then(function (r) {
-      var d = r && r.data;
+      /* The body is the answer (B1): api() resolves the parsed body itself. */
+      var d = r && r.scheduled_demand ? r : null;
       if (!d) { el('demandBody').innerHTML = '<p class="err">Could not load.</p>'; return; }
 
       var money = function (c) { return '$' + (Number(c || 0) / 100).toFixed(2); };
@@ -14450,7 +14543,8 @@
         }).catch(function () {
           sent.disabled = false;
           sent.textContent = isAck ? 'I SENT THIS TEXT' : 'I SENT IT';
-          toast('Could not reach HSF. Nothing was recorded.');
+          /* The reply was lost and the check failed too: the text may well be recorded (B4). */
+          toast('HSF could not confirm whether that was recorded. Open the order and look before tapping again.');
         });
       });
     });
