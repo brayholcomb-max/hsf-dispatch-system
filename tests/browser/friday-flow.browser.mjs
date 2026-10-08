@@ -69,10 +69,10 @@ const MORNING = dayCycle(base({ day_plan: PLAN, packet: undefined, routes: { n: 
 const chrome = await Chrome.launch('tests/browser/artifacts');
 if (!chrome) { console.log('\nNOT RUN: no Chrome'); console.log('\nPASSED 0   FAILED 0   NOT RUN 1'); process.exit(0); }
 const js = (e) => chrome.eval(e);
-const card = () => js(`(function(){ var c = document.querySelector('#main .card--cycle'); if (!c) return 'null';
+const card = () => js(`(function(){ var c = document.querySelector('#main .card--cycle'); if (!c) return 'null'; var line = c.classList.contains('cycle-line');
   var mains = [].slice.call(c.querySelectorAll('[data-main="1"]'));
   var prim = [].slice.call(document.querySelectorAll('#main .btn--primary')).filter(function (n) { return n.offsetParent !== null; });
-  return JSON.stringify({ flow: c.getAttribute('data-flow'), stage: c.getAttribute('data-stage'), kicker: (c.querySelector('.cycle-kicker') || {}).innerText || '',
+  return JSON.stringify({ line: line, flow: c.getAttribute('data-flow'), stage: c.getAttribute('data-stage'), kicker: (c.querySelector('.cycle-kicker') || {}).innerText || '',
     dots: (c.querySelector('.cycle-flow') || { getAttribute: function () { return null; } }).getAttribute('data-flow-at'),
     head: (c.querySelector('.cycle-head') || {}).innerText || '', says: (c.querySelector('.cycle-says') || {}).innerText || '',
     mains: mains.length, button: mains[0] ? mains[0].innerText.trim() : null, act: mains[0] ? mains[0].getAttribute('data-act') : null,
@@ -115,14 +115,16 @@ try {
     for (const s of CYCLES) {
       await inject(s.cycle); await reload();
       const c = await card();
-      ok(w + ' ' + s.name + ': the card exists and reads ' + s.word, c && c.flow === s.word && /./.test(c.kicker) && c.kicker.indexOf(s.word) !== -1, c);
-      eq(w + ' ' + s.name + ': the head', c.head, s.head);
-      eq(w + ' ' + s.name + ': step ' + (s.at + 1) + ' of 5 (the dot is the current word)', [String(c.dots), /(\d) of 5/.exec(c.kicker) && /(\d) of 5/.exec(c.kicker)[1]], [String(s.at), String(s.at + 1)]);
       if (s.button) {
+        ok(w + ' ' + s.name + ': the card exists and reads ' + s.word, c && c.line === false && c.flow === s.word && c.kicker.indexOf(s.word) !== -1, c);
+        eq(w + ' ' + s.name + ': the head', c.head, s.head);
+        eq(w + ' ' + s.name + ': step ' + (s.at + 1) + ' of 5 (the dot is the current word)', [String(c.dots), /(\d) of 5/.exec(c.kicker) && /(\d) of 5/.exec(c.kicker)[1]], [String(s.at), String(s.at + 1)]);
         eq(w + ' ' + s.name + ': ONE main action', [c.mains, c.button], [1, s.button]);
         ok(w + ' ' + s.name + ': one primary action on the screen', c.primaries <= 1, c.primaries);
       } else {
-        ok(w + ' ' + s.name + ': nothing to press, and the card is quiet', c.mains === 0 && c.quiet === true, c);
+        /* QUIETER AS IT COMPLETES (today-focus rule): a day with nothing for anyone to do is one tappable line. */
+        ok(w + ' ' + s.name + ': nothing left to do, so it is ONE calm line (no big card, no primary), reading ' + s.word,
+          c.line === true && c.primaries === 0 && c.kicker.indexOf(s.word) !== -1 && c.head === s.head, c);
       }
       ok(w + ' ' + s.name + ': no sideways scroll', c.sw <= c.vw + 1, [c.sw, c.vw]);
       if (w === 320) await chrome.screenshot('friday-flow-' + s.name.toLowerCase().replace(/[^a-z]+/g, '-'));
@@ -131,13 +133,13 @@ try {
   console.log('\n== the words only ever move forward as tasks complete ==');
   eq('the dots over the five main states', CYCLES.filter((s) => ['FEE TO TEXT', 'READY TO SEND', 'CUSTOMER TEXTS', 'DRIVER & LYLE TEXTS', 'SATURDAY READY'].includes(s.name)).map((s) => s.cycle.flow.at), [0, 1, 2, 3, 4]);
   const ready = CYCLES.find((s) => s.name === 'SATURDAY READY').cycle;
-  ok('READY is quieter than any earlier state: no button, no says line weight', ready.action === null && ready.readiness.ready === true);
+  ok('READY has no action in the cycle itself', ready.action === null && ready.readiness.ready === true);
 
   console.log('\n== the delivery morning, from the plan ==');
   await chrome.setViewport(390, 844);
   await inject(MORNING); await reload();
   const m = await card();
-  ok('TODAY: who comes first, and each driver\'s barn time, departure, reload and return', m.plan.length === 3 && /First at the barn: Lowell 7:30 AM/.test(m.plan[0]) &&
+  ok('TODAY (the morning is one calm line): who comes first, and each driver\'s barn time, departure, reload and return', m.line === true && m.plan.length === 3 && /First at the barn: Lowell 7:30 AM/.test(m.plan[0]) &&
     /Lowell barn 7:30 AM · out 7:50 AM · reloads 10:40 AM, out 11:05 AM · back 1:20 PM/.test(m.plan[1]) && /Wren barn 8:15 AM · out 8:35 AM · back 12:05 PM/.test(m.plan[2]), m.plan);
   ok('  no sideways scroll', m.sw <= m.vw + 1);
   await chrome.screenshot('friday-flow-morning-390');

@@ -520,7 +520,9 @@ function stepClose(f, rel) {
 export function weekdayUp(date) { return String(dayWords(date) || '').split(' ')[0].toUpperCase() || 'DAY'; }
 export const FLOW_WORDS = ['BLOCKERS', 'READY TO SEND', 'CUSTOMER TEXTS', 'DRIVER & LYLE TEXTS'];
 export function flowStageWords(date) { return [...FLOW_WORDS, weekdayUp(date) + ' READY']; }
-const ROUTES_AS_BLOCKERS = new Set(['PLAN_THE_DAY', 'ROUTES_BLOCKED', 'DELIVERIES_NOT_ROUTED', 'DELIVERIES_NOT_PLANNED', 'TRUCK_UNKNOWN']);
+/* Only what STOPS a send is a blocker. A day that simply has not been planned yet (or has a delivery on no
+   route) is the next thing to do on the way to READY TO SEND, not a blocker. */
+const ROUTES_AS_BLOCKERS = new Set(['ROUTES_BLOCKED', 'TRUCK_UNKNOWN']);
 export function flowIndexOf(stage, concern) {
   switch (stage) {
     case 'ORDERS': case 'DRIVERS_NEEDED': case 'DRIVERS_CONTACTED': case 'DRIVERS_CONFIRMED': return 0;

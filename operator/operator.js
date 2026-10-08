@@ -1371,6 +1371,19 @@
    * folded under it sit behind one tap, their buttons demoted so the card's action stays the one
    * primary on the screen. */
   var CYCLE_TOTAL = 13;
+  /* THE DELIVERY MORNING FROM THE PLAN (owner-review-train-3): who comes first, who reloads, who leaves when,
+     who returns when, in the sent plan's own words. On TODAY under the day card (full or one line). */
+  function cyclePlanHtml(c) {
+    if (!c || !c.plan_today || !c.plan_today.length) return '';
+    return '<ul class="cycle-plan" data-cycle-plan><li class="cycle-plan-first">First at the barn: <strong>' + esc(c.plan_today[0].first_name) +
+      '</strong>' + (c.plan_today[0].barn_at ? ' ' + esc(c.plan_today[0].barn_at) : '') + '</li>' +
+      c.plan_today.map(function (l) {
+        return '<li data-driver="' + esc(l.driver_id) + '"><strong>' + esc(l.first_name) + '</strong> ' +
+          (l.barn_at ? 'barn ' + esc(l.barn_at) : '') + (l.out_at ? ' \u00b7 out ' + esc(l.out_at) : '') +
+          (l.reloads || []).map(function (r) { return ' \u00b7 reloads ' + esc(r.at || '?') + (r.place ? ' at ' + esc(r.place) : '') + (r.out_at ? ', out ' + esc(r.out_at) : ''); }).join('') +
+          (l.back_at ? ' \u00b7 back ' + esc(l.back_at) : '') + '</li>';
+      }).join('') + '</ul>';
+  }
   function cycleCardHtml(c, also, foldedHtml) {
     if (!c || !c.concern) return '';
     var a = c.action;
@@ -1403,17 +1416,7 @@
       ? '<span class="cycle-flow" data-flow-at="' + flow.at + '" aria-hidden="true">' + flow.stages.map(function (w, i) {
           return '<i class="' + (i < flow.at ? 'is-done' : (i === flow.at ? 'is-now' : '')) + '"></i>'; }).join('') + '</span>'
       : '';
-    var planToday = '';
-    if (c.plan_today && c.plan_today.length) {
-      planToday = '<ul class="cycle-plan" data-cycle-plan><li class="cycle-plan-first">First at the barn: <strong>' + esc(c.plan_today[0].first_name) +
-        '</strong>' + (c.plan_today[0].barn_at ? ' ' + esc(c.plan_today[0].barn_at) : '') + '</li>' +
-        c.plan_today.map(function (l) {
-          return '<li data-driver="' + esc(l.driver_id) + '"><strong>' + esc(l.first_name) + '</strong> ' +
-            (l.barn_at ? 'barn ' + esc(l.barn_at) : '') + (l.out_at ? ' · out ' + esc(l.out_at) : '') +
-            (l.reloads || []).map(function (r) { return ' · reloads ' + esc(r.at || '?') + (r.place ? ' at ' + esc(r.place) : '') + (r.out_at ? ', out ' + esc(r.out_at) : ''); }).join('') +
-            (l.back_at ? ' · back ' + esc(l.back_at) : '') + '</li>';
-        }).join('') + '</ul>';
-    }
+    var planToday = cyclePlanHtml(c);
     return '<section class="card card--cycle' + (c.terminal ? ' card--cycle-closed' : '') + (quiet ? ' card--cycle-quiet' : '') +
         (c.waiting_on ? ' card--cycle-waiting' : '') + '" data-stage="' + esc(c.stage) +
         (flow ? '" data-flow="' + esc(flow.words) : '') +
@@ -1935,7 +1938,7 @@
         '<span class="cycle-head">' + esc(head) + '</span>' +
         (says ? '<span class="cycle-says">' + esc(says) + '</span>' : '') +
         '<span class="cycle-line-go" aria-hidden="true">›</span>' +
-      '</button></section>';
+      '</button>' + cyclePlanHtml(c) + '</section>';
   }
   function loadActivityPeek() {
     api('/operator/events?limit=3&days=2').then(function (r) {
