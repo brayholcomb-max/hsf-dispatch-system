@@ -54,6 +54,12 @@ export const NOTIFY_KINDS = [
     label: 'A customer complaint, damage report or low review' },
   { category: 'LONG_DISTANCE_UNPRICED', owner: 'OPERATOR', urgent: false,
     label: 'A long-distance fee still undecided on a day already sent' },
+  /* delivery-fee-economics-1: the fee is the policy's, so Lyle is not asked to price anything; he is
+     told a customer is waiting for the fee text. Not urgent: quiet hours hold it until 7 AM. */
+  { category: 'LONG_DISTANCE_QUOTE_NEEDED', owner: 'OPERATOR', urgent: false,
+    label: 'A long-distance customer needs a fee text' },
+  { category: 'LONG_DISTANCE_NO_ANSWER', owner: 'OPERATOR', urgent: false,
+    label: 'A long-distance customer has not answered the fee text in a day' },
   { category: 'DRIVER_REQUIRED', owner: 'OPERATOR', urgent: false,
     label: 'A driver is still needed this week' },
   { category: 'REPAIR_APPROVAL', owner: 'OPERATOR', urgent: false,

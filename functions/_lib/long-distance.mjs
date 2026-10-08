@@ -1,4 +1,11 @@
-/* AN ADDRESS THAT COSTS MORE TO REACH THAN IT PAYS (5.0H.58, Phase 6).
+/* SUPERSEDED IN PART (delivery-fee-economics-1, owner rule 2026-10-08). Delivery is INCLUDED in every
+   product through 45 road minutes one way; past that the recommendation is
+   max($20, $2 x (minutes - 45)) to the nearest $5, scaled for extra trips, from ONE policy object
+   (delivery-fee-policy.mjs). The wages-plus-mileage-times-1.35 arithmetic described below is no
+   longer what a customer is recommended; it survives only as the Operator's ESTIMATED incremental
+   cost. The states, the quote store and the accept path below are unchanged.
+
+   AN ADDRESS THAT COSTS MORE TO REACH THAN IT PAYS (5.0H.58, Phase 6).
 
    THE PROBLEM THIS IS FOR. HSF prices firewood, not driving. A Freshman
    delivered eight minutes from the barn and the same Freshman fifty-five
@@ -48,24 +55,13 @@
 
 import { salutationOrNull, withoutEmDash } from './customer-name.mjs';
 import { senderPhrase } from './sender-identity.mjs';
+import { DEFAULT_POLICY, normalizePolicy, recommendDeliveryFee } from './delivery-fee-policy.mjs';
 
 export const BARN_ADDRESS = '4081 Timber Ridge Road, Ball Ground, GA';
 
-/* Beyond this, the drive is no longer ordinary. */
-export const FREE_MINUTES = 45;
-
-/* Beyond this, no automatic number is offered at all. */
-export const MANUAL_QUOTE_MINUTES = 90;
-
-export const DRIVER_HOURLY_CENTS = 1600;      // $16.00
-export const MILEAGE_CENTS_PER_MILE = 76;     // $0.76
-export const OVERHEAD_MULTIPLIER = 1.35;
-export const MINIMUM_SURCHARGE_CENTS = 2500;  // $25.00
-export const ROUNDING_CENTS = 500;            // up to the next $5
-
-/* The product subtotal below which a long trip is not worth the Saturday, even
-   with the surcharge on it. */
-export const RECOMMENDED_SUBTOTAL_CENTS = 10900;  // $109.00
+/* Defaults of the policy object; the live values come from operator_settings (delivery-fee-policy.mjs). */
+export const FREE_MINUTES = DEFAULT_POLICY.free_minutes;
+export const MANUAL_QUOTE_MINUTES = DEFAULT_POLICY.custom_quote_minutes;
 
 export const DISTANCE_STATES = [
   'LOCAL',                        // inside the normal area; nothing to decide
@@ -103,18 +99,20 @@ export const roadFailureState = (reason) =>
   MAP_IS_OFF.indexOf(String(reason || '').toUpperCase()) === -1 ? 'NEEDS_REVIEW' : 'UNCHECKED';
 
 const money = (cents) => '$' + (Math.round(cents) / 100).toFixed(2);
-const roundUp = (cents, to) => Math.ceil(cents / to) * to;
 
 /* ---------------------------------------------------------------------------
    THE PROPOSAL
    --------------------------------------------------------------------------- */
 
-/* `minutes` and `miles` are ONE WAY, from real road data. `subtotalCents` is
-   the wood, before any fee. Everything returned is either a measured number or
-   arithmetic on measured numbers — there is no estimate hiding in here. */
-export function distanceQuote({ minutes, miles, subtotalCents = null } = {}) {
+/* `minutes` and `miles` are ONE WAY, from real road data. `trips` is the expected number of truck
+   loads (1 when unknown) and `policy` the delivery fee policy in force when the address was measured.
+   `subtotalCents` is the wood, before any fee: it is used for the total and for nothing else. Past
+   90 minutes the figure is still produced, with custom_quote_allowed: the Operator may quote by hand
+   or decline; nothing is rejected automatically, so the state is the ordinary one. */
+export function distanceQuote({ minutes, miles, subtotalCents = null, trips = 1, policy = null } = {}) {
   const oneWayMinutes = Number(minutes);
   const oneWayMiles = Number(miles);
+  const pol = normalizePolicy(policy || DEFAULT_POLICY);
 
   if (!isFinite(oneWayMinutes) || oneWayMinutes <= 0) {
     return {
@@ -125,89 +123,47 @@ export function distanceQuote({ minutes, miles, subtotalCents = null } = {}) {
     };
   }
 
-  const measuredMiles = isFinite(oneWayMiles) && oneWayMiles > 0 ? oneWayMiles : null;
+  const rec = recommendDeliveryFee({ minutes: oneWayMinutes, miles: oneWayMiles, trips, policy: pol });
+  const subtotal = subtotalCents === null || subtotalCents === undefined ? null : Number(subtotalCents);
 
-  if (oneWayMinutes <= FREE_MINUTES) {
+  if (rec.free) {
     return {
       state: 'LOCAL', required: false,
-      why: money(0) + ' — ' + Math.round(oneWayMinutes) + ' minutes from the barn is ' +
-        'inside the normal delivery area.',
-      minutes: Math.round(oneWayMinutes), miles: measuredMiles === null ? null : round1(measuredMiles),
-      surcharge_cents: 0
+      why: rec.why, included_label: rec.included_label,
+      minutes: rec.minutes, miles: rec.miles, surcharge_cents: 0,
+      expected_trips: rec.trips, policy_version: pol.policy_version, custom_quote_allowed: false
     };
   }
 
-  const excessMinutes = oneWayMinutes - FREE_MINUTES;
-  const excessMiles = measuredMiles === null
-    ? null : measuredMiles * (excessMinutes / oneWayMinutes);
-
-  const labourCents = 2 * (excessMinutes / 60) * DRIVER_HOURLY_CENTS;
-  const mileageCents = excessMiles === null ? 0 : 2 * excessMiles * MILEAGE_CENTS_PER_MILE;
-  const costCents = labourCents + mileageCents;
-  const withOverhead = costCents * OVERHEAD_MULTIPLIER;
-  const surcharge = Math.max(MINIMUM_SURCHARGE_CENTS, roundUp(withOverhead, ROUNDING_CENTS));
-
-  const tooFar = oneWayMinutes > MANUAL_QUOTE_MINUTES;
-
-  const subtotal = subtotalCents === null || subtotalCents === undefined
-    ? null : Number(subtotalCents);
-  const subtotalTooSmall = subtotal !== null && subtotal < RECOMMENDED_SUBTOTAL_CENTS;
-
+  const fee = rec.fee_cents;
   return {
-    state: tooFar ? 'MANUAL_QUOTE_REQUIRED' : 'AWAITING_DISTANCE_FEE_APPROVAL',
+    state: 'AWAITING_DISTANCE_FEE_APPROVAL',
     required: true,
-    minutes: Math.round(oneWayMinutes),
-    miles: measuredMiles === null ? null : round1(measuredMiles),
-    excess_minutes: Math.round(excessMinutes),
-    excess_miles: excessMiles === null ? null : round1(excessMiles),
-    labour_cents: Math.round(labourCents),
-    mileage_cents: Math.round(mileageCents),
-    cost_cents: Math.round(costCents),
-    overhead_multiplier: OVERHEAD_MULTIPLIER,
-    surcharge_cents: tooFar ? null : surcharge,
-    surcharge_display: tooFar ? null : money(surcharge),
+    minutes: rec.minutes,
+    miles: rec.miles,
+    excess_minutes: rec.minutes - pol.free_minutes,
+    excess_miles: null,
+    /* The old columns keep the ESTIMATED driver cost; mileage is not a cost (drivers are not reimbursed). */
+    labour_cents: rec.estimated_cost_cents,
+    mileage_cents: 0,
+    cost_cents: rec.estimated_cost_cents,
+    overhead_multiplier: null,
+    estimated_cost_cents: rec.estimated_cost_cents,
+    expected_trips: rec.trips,
+    base_cents: rec.base_cents,
+    policy_version: pol.policy_version,
+    custom_quote_allowed: rec.custom_quote_allowed,
+    surcharge_cents: fee,
+    surcharge_display: money(fee),
     subtotal_cents: subtotal,
-    total_cents: (tooFar || subtotal === null) ? null : subtotal + surcharge,
-    total_display: (tooFar || subtotal === null) ? null : money(subtotal + surcharge),
-
-    /* The recommendation, kept separate from the fee: one is what to charge for
-       the drive, the other is whether the order is worth making at all. */
-    recommended_subtotal_cents: RECOMMENDED_SUBTOTAL_CENTS,
-    subtotal_below_recommended: subtotalTooSmall,
-    subtotal_note: subtotalTooSmall
-      ? 'This is ' + money(subtotal) + ' of wood ' + Math.round(oneWayMinutes) +
-        ' minutes away. HSF should not send a truck that far for less than ' +
-        money(RECOMMENDED_SUBTOTAL_CENTS) + ' unless it goes out with somebody ' +
-        'else on the same run, or you decide otherwise.'
-      : null,
-
-    why: tooFar
-      ? Math.round(oneWayMinutes) + ' minutes each way is ' +
-        (Math.round(oneWayMinutes * 2 / 60 * 10) / 10) + ' hours of driving before any ' +
-        'wood is moved. That is a decision, not a surcharge — quote it yourself or ' +
-        'tell them HSF does not deliver that far.'
-      : Math.round(oneWayMinutes) + ' minutes each way' +
-        (measuredMiles === null ? '' : ', ' + round1(measuredMiles) + ' miles') +
-        '. The first ' + FREE_MINUTES + ' minutes are normal; the extra ' +
-        Math.round(excessMinutes) + ' cost ' + money(costCents) + ' there and back in ' +
-        'wages and mileage. A long-distance fee of ' + feeAmountWords(surcharge) +
-        ' covers that with the Saturday it uses up.',
-
-    /* Every number that produced the answer, so a person can check it rather
-       than believe it. */
-    working: tooFar ? null : [
-      Math.round(oneWayMinutes) + ' min one way, ' + FREE_MINUTES + ' free → ' +
-        Math.round(excessMinutes) + ' min extra',
-      (excessMiles === null ? 'miles unknown'
-        : round1(excessMiles) + ' extra miles of ' + round1(measuredMiles) + ' total'),
-      'wages: 2 × ' + Math.round(excessMinutes) + ' min × ' +
-        money(DRIVER_HOURLY_CENTS) + '/hr = ' + money(labourCents),
-      'mileage: 2 × ' + (excessMiles === null ? '0' : round1(excessMiles)) + ' mi × ' +
-        money(MILEAGE_CENTS_PER_MILE) + ' = ' + money(mileageCents),
-      money(costCents) + ' × ' + OVERHEAD_MULTIPLIER + ' = ' + money(withOverhead),
-      'rounded up to the next $5, minimum ' + money(MINIMUM_SURCHARGE_CENTS) +
-        ' → ' + money(surcharge)
-    ]
+    total_cents: subtotal === null ? null : subtotal + fee,
+    total_display: subtotal === null ? null : money(subtotal + fee),
+    /* Advice about a minimum sensible order is retired: delivery is included in every product. */
+    recommended_subtotal_cents: null,
+    subtotal_below_recommended: false,
+    subtotal_note: null,
+    why: rec.why,
+    working: rec.working
   };
 }
 
@@ -285,6 +241,26 @@ export function customerFeeText({ surchargeCents, totalCents, customerName, titl
   const who = salutationOrNull(customerName, { title });
   if (!who) return null;
   return withoutEmDash('Hi ' + who + ', ' + senderPhrase(actor) + ' ' + body);
+}
+
+/* THE FEE TEXT LYLE SENDS (delivery-fee-economics-1). The fee in it is the POLICY's figure (or the
+   quoted one Bray changed with a reason); Lyle does not price anything. Greeting by the existing
+   customerSalutation rule, signed by whoever is signed in, no em dash. A first-name-only customer
+   reads "Hi Colin"; no usable name at all is LAST NAME NEEDED (null), never an invented one.
+   `total` is null when the wood has no price yet, and then the text says no total rather than
+   inventing one. */
+export function feeQuoteText({ feeCents, totalCents = null, customerName, title = null, actor = null }) {
+  if (feeCents === null || feeCents === undefined || !Number.isFinite(Number(feeCents))) return null;
+  const who = salutationOrNull(customerName, { title });
+  if (!who) return null;
+  /* Whole dollars read like a person wrote them ("$20", not "$20.00"); cents only when there are some. */
+  const said = (c) => (Math.round(Number(c)) % 100 === 0 ? '$' + Math.round(Number(c)) / 100 : money(c));
+  const totalPart = totalCents === null || totalCents === undefined
+    ? '' : ', so your total would be ' + said(totalCents);
+  return withoutEmDash('Hi ' + who + ', ' + senderPhrase(actor) +
+    ' Because your address is a longer drive from our barn, delivery to you has a ' + said(feeCents) +
+    ' long-distance delivery fee' + totalPart + '. Does that work for you? ' +
+    'Just reply YES and we will get you on the schedule.');
 }
 
 /* ---------------------------------------------------------------------------

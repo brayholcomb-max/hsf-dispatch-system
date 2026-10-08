@@ -147,10 +147,10 @@ try {
     };
 
     const k = await open(KNOWN);
-    ok(tag + ' known price: the fee line', k.fee === 'LONG-DISTANCE FEE: $35.00 (suggested, not agreed yet)', k.fee);
-    ok(tag + '   and the known total', k.total === 'Order total with the fee: $330.00', k.total);
+    ok(tag + ' known price: the fee line', k.fee === 'LONG-DISTANCE FEE: $30.00 (suggested, not agreed yet)', k.fee);
+    ok(tag + '   and the known total', k.total === 'Order total with the fee: $325.00', k.total);
     ok(tag + '   inside the sheet, no sideways scroll', k.feeInside && k.docW <= k.W + 1 && k.sheetSW <= k.sheetCW + 1, k);
-    ok(tag + '   the yes answer names the fee', k.accepted === 'Yes: long-distance fee $35.00', k.accepted);
+    ok(tag + '   the yes answer names the fee', k.accepted === 'Yes: long-distance fee $30.00', k.accepted);
     ok(tag + '   and the message is there to copy', k.msg === true, k.msg);
     fonts[tag] = k.feeFont;
     if (cfg.w === 320) { await chrome.eval(`(function(){ var s = document.querySelector('#opSheet .sheet'); if (s) s.scrollTop = 0; return 1; })()`); await wait(150); await chrome.screenshot('ld-fee-known-' + tag); }
@@ -165,7 +165,7 @@ try {
     if (cfg.w === 320) { await chrome.eval(`(function(){ var s = document.querySelector('#opSheet .sheet'); if (s) s.scrollTop = 0; return 1; })()`); await wait(150); await chrome.screenshot('ld-fee-unpriced-' + tag); }
 
     const d = await open(UNDECIDED);
-    ok(tag + ' fee undecided: says so, with no amount', d.fee === 'LONG-DISTANCE FEE: not decided' && d.total === null, [d.fee, d.total]);
+    ok(tag + ' over 90 minutes: the policy figure, not a refusal', d.fee === 'LONG-DISTANCE FEE: $100.00 (suggested, not agreed yet)' && d.total === 'Order total with the fee: $395.00', [d.fee, d.total]);
     ok(tag + '   inside the sheet', d.feeInside && d.docW <= d.W + 1, d);
 
     const w = await open(WAIVED);
@@ -194,10 +194,10 @@ try {
   if (!kc && !uc && !dc) {
     skip('TODAY cards for the fixtures', 'the cards are past what TODAY lists on this seeded database');
   } else {
-    if (kc) ok('TODAY known: fee labelled, known total', /LONG-DISTANCE FEE: \$35\.00 \(suggested, not agreed yet\)\. Order total with the fee: \$330\.00\./.test(kc), kc);
-    if (uc) ok('TODAY unknown: fee labelled, no total', /LONG-DISTANCE FEE: \$\d+\.\d{2} \(suggested, not agreed yet\)\. The order price is not set yet, so there is no order total\./.test(uc) &&
-       !/making the total/i.test(uc), uc);
-    if (dc) ok('TODAY undecided: no amount', /LONG-DISTANCE FEE: not decided/.test(dc) && !/\$\d/.test(dc), dc);
+    if (kc) ok('TODAY known: the text-the-customer alert, the fee and the known total', /the long-distance fee: \$30 \(total \$325\)/.test(kc) && /60 min one way/.test(kc), kc);
+    if (uc) ok('TODAY unknown: fee labelled, no total', /the long-distance fee: \$\d+/.test(uc) && /so there is no order total/.test(uc) &&
+       !/making the total|\(total/i.test(uc), uc);
+    if (dc) ok('TODAY over 90 minutes: the figure and a custom quote allowed', /\$100 \(total \$395\)/.test(dc) && /custom quote allowed/.test(dc), dc);
   }
   ok('TODAY: no card for the waived or the local order', today.indexOf(WAIVED.name) === -1 && today.indexOf(LOCAL.name) === -1, null);
   const wide = await chrome.eval(`document.documentElement.scrollWidth <= window.innerWidth + 1`);

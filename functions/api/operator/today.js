@@ -308,6 +308,26 @@ export const onRequestGet = handler(async (context) => {
   /* A STAFFING ANSWER IS NEVER SHOWN AS CURRENT WHEN IT IS NOT (CR1). If the day's orders,
      drivers or trucks changed since the card was worked out, it says so; the refresh started
      below brings it current within seconds. Hashes only — nothing is solved here. */
+  /* LONG-DISTANCE CARD PHASE (delivery-fee-economics-1): TEXT (the fee text is not sent), WAITING (it
+     was sent and the customer has not answered), CLOSED (said no or never answered), ADDRESS (could
+     not be measured). The card draws its one button from this; the fee itself is the policy's. */
+  for (const n of needs.filter((x) => x.obligation_type === 'LONG_DISTANCE_PRICE_REQUIRED' && x.entity_id)) {
+    try {
+      const r = await db.prepare(
+        `SELECT o.distance_state AS st, o.customer_name,
+                (SELECT f.outcome FROM delivery_fee_quotes f WHERE f.order_id = o.id AND f.distance_quote_id =
+                   (SELECT d.id FROM order_distance_quotes d WHERE d.order_id = o.id ORDER BY d.quote_version DESC LIMIT 1)
+                  ORDER BY f.quoted_at DESC, f.rowid DESC LIMIT 1) AS last_outcome,
+                (SELECT COUNT(*) FROM delivery_fee_quotes f WHERE f.order_id = o.id AND f.distance_quote_id =
+                   (SELECT d.id FROM order_distance_quotes d WHERE d.order_id = o.id ORDER BY d.quote_version DESC LIMIT 1)) AS n
+           FROM orders o WHERE o.id = ?`).bind(n.entity_id).first();
+      if (!r) continue;
+      n.fee_phase = r.st === 'NEEDS_REVIEW' ? 'ADDRESS'
+        : !r.n ? 'TEXT' : (r.last_outcome ? 'CLOSED' : 'WAITING');
+      n.fee_first_name = properFirstName(r.customer_name);
+    } catch { /* the card still draws, with the text action */ }
+  }
+
   if (needs.some((n) => n.obligation_type === 'DAY_STAFFING')) {
     const stale = await staleP;
     for (const n of needs) {

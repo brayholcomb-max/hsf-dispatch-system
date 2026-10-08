@@ -17,7 +17,8 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.106.7';
+
+  var OPERATOR_BUILD = 'Operator 5.0H.106.8';
 
   var state = {
     screen: 'today',
@@ -2534,14 +2535,34 @@
             'data-date="' + esc(nx.entity_id) + '">REVIEW THAT DAY</button>' +
         '</div>';
     } else if (nx.obligation_type === 'LONG_DISTANCE_PRICE_REQUIRED') {
-      /* THE ONE CARD FOR AN ADDRESS THAT COSTS MORE TO REACH THAN IT PAYS
-         (5.0H.58, Phase 6). It opens the screen that holds the working, the
-         message and the three answers, because the decision needs all three
-         and none of them fits on a card. */
-      actions = '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--primary" data-act="distance-open" ' +
-            'data-id="' + esc(nx.entity_id) + '">PRICE THIS DELIVERY</button>' +
-        '</div>';
+      /* A LONG-DISTANCE CUSTOMER NEEDS A FEE TEXT (delivery-fee-economics-1; owner 2026-10-08).
+         The fee is the policy's: Lyle prices nothing. The card is an alert to text the customer, and
+         once the text is sent it is a note that HSF is waiting for an answer, with the five things
+         the customer can do. The old ACCEPTED / EDITED / WAIVED sheet is not on this card. */
+      var feePhase = nx.fee_phase || 'TEXT';
+      var feeWho = esc(String(nx.fee_first_name || 'them').toUpperCase());
+      if (feePhase === 'WAITING') {
+        var fo = function (o, label, cls) {
+          return '<button type="button" class="btn ' + cls + '" data-act="fee-outcome" data-id="' +
+            esc(nx.entity_id) + '" data-outcome="' + o + '">' + label + '</button>';
+        };
+        actions = '<div class="rowcard-actions">' +
+            fo('ACCEPTED', 'SAID YES', 'btn--primary') +
+            fo('DECLINED_FEE', 'SAID NO: THE FEE', 'btn--quiet btn--sm') +
+            fo('DECLINED_TOTAL', 'SAID NO: THE TOTAL', 'btn--quiet btn--sm') +
+            fo('DECLINED_OTHER', 'SAID NO: OTHER', 'btn--quiet btn--sm') +
+            fo('NO_RESPONSE', 'NO ANSWER', 'btn--quiet btn--sm') +
+          '</div>';
+      } else if (feePhase === 'ADDRESS') {
+        actions = '<div class="rowcard-actions">' +
+            '<button type="button" class="btn btn--primary" data-act="fee-orders">OPEN ORDERS</button>' +
+          '</div>';
+      } else {
+        actions = '<div class="rowcard-actions">' +
+            '<button type="button" class="btn btn--primary" data-act="fee-text-open" data-id="' +
+              esc(nx.entity_id) + '">TEXT ' + feeWho + '</button>' +
+          '</div>';
+      }
     } else if (nx.obligation_type === 'SOURCE_STALLED') {
       /* A CRITICAL CARD THAT NAMED AN ACTION AND OFFERED NONE (5.0H.71).
          It told Lyle to use SYNC SOURCES NOW and then left him to find it,
@@ -2628,7 +2649,7 @@
    * is the other owner's), he is told so and taken where the feed would have gone. */
   var FOCUS_OPENS = { 'go-routes': 1, 'fix-truck': 1, 'order-edit': 1, 'more-open': 1, 'outreach-open': 1,
     'go-money': 1, 'cycle-phones': 1, 'recovery-open': 1, 'day-review': 1, 'distance-open': 1, 'thank-open': 1,
-    'go-reorders': 1 };
+    'go-reorders': 1, 'fee-text-open': 1 };
   function focusAskedCard() {
     var f = state.focusCard;
     if (!f || state.screen !== 'today') return;
@@ -2750,9 +2771,14 @@
               '" data-id="' + t + '">' + t + '</button>';
           }).join('') +
         '</div>' +
-        '<button type="button" class="btn btn--quiet btn--sm addbyhand" data-act="new-order">' +
-          '+ Add an order by hand</button>' +
-        '<h2 id="orderListTitle" class="orders-title">Orders</h2>' +
+        '<div class="feechips" id="feeChips" role="group" aria-label="Long-distance fee texts">' + feeChipsHtml() + '</div>' +
+        /* The rare action shares the list's title row (delivery-fee-economics-1): the two fee chips above
+           took a row of ORDERS, and the first real order must still be on the first screen at 320 x 568. */
+        '<div class="orders-titlebar">' +
+          '<h2 id="orderListTitle" class="orders-title">Orders</h2>' +
+          '<button type="button" class="btn btn--quiet btn--sm addbyhand" data-act="new-order" aria-label="Add an order by hand">' +
+            '+ Add by hand</button>' +
+        '</div>' +
         '<div id="orderList"><p class="empty">Loading…</p></div>' +
       '</section>' +
       /* ORDERS LISTS ORDERS (orders-hotfix-1, 5.0H.106.1; owner 2026-10-06). Live put 23 past
@@ -2773,6 +2799,7 @@
 
     loadOrders();
     loadReorders();
+    loadFeeChips();
   }
 
   /* THE REORDER QUEUE'S OWN SCREEN (orders-hotfix-1). Reached from the line at the bottom of ORDERS,
@@ -2959,6 +2986,14 @@
     if (!box) return;
     var tab = state.orderTab || 'ACTIVE';
     var q = String(state.orderQuery || '').toLowerCase().trim();
+
+    /* A FEE CHIP IS OPEN: its rows replace the list. Tapping a row opens the TODAY card's sheet. */
+    if (state.orderFeeView) {
+      var ftitle = el('orderListTitle');
+      if (ftitle) ftitle.textContent = state.orderFeeView === 'TEXT' ? 'Fee texts to send' : 'Waiting for an answer';
+      box.innerHTML = feeRowsHtml(state.orderFeeView);
+      return;
+    }
 
     var rows = (state.orders || []).filter(function (o) {
       if (tab === 'ACTIVE' && !orderIsActive(o)) return false;
@@ -7640,7 +7675,7 @@
   var READ_ONLY_ACTS = {
     /* Reading what this phone is doing with its own screen needs no network, and
        neither does copying a message that is already on the screen. */
-    'copy-display': 1, 'distance-copy': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
+    'copy-display': 1, 'distance-copy': 1, 'fee-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
     /* SAT-CREW: opening the crew control is only looking. */
     'crew-toggle': 1 };
 
@@ -7854,6 +7889,18 @@
     }
     if (act === 'day-review') return dayReviewSheet(t.getAttribute('data-date') || '');
     if (act === 'distance-open') return openDistanceSheet(id);
+    if (act === 'fee-text-open') return openFeeTextSheet(id);
+    if (act === 'fee-outcome') return recordFeeOutcome(id, t.getAttribute('data-outcome'));
+    if (act === 'fee-copy') return feeCopy();
+    if (act === 'fee-sms') return feeSms();
+    if (act === 'fee-different') return openFeeDifferentSheet(id);
+    if (act === 'fee-old-sheet') { closeSheet(); return openDistanceSheet(id); }
+    if (act === 'fee-econ-window') { state.feeEconWindow = id; return loadFeeEconomics(); }
+    if (act === 'fee-orders') { state.screen = 'orders'; render(); window.scrollTo(0, 0); return; }
+    if (act === 'fee-chip') {
+      state.orderFeeView = state.orderFeeView === id ? null : id;
+      paintFeeChips(); paintOrders(); return;
+    }
     if (act === 'outreach-open') return openOutreachSheet(t.getAttribute('data-date'));
     if (act === 'outreach-text') {
       /* COPY FIRST, then Messages addressed to him with no body (the 5.0H.64 rule): an empty draft
@@ -9850,7 +9897,8 @@
         '<p class="sub">What HSF has spent that somebody wrote down. This is not a ' +
           'complete cost of doing business, and it is not profit.</p>' +
       '</section>' +
-      '<div id="backOfficeBody"></div>';
+      '<div id="backOfficeBody"></div>' +
+      '<div id="feeEconBody"></div>';
     /* Neither answer has arrived yet, so neither may be claimed. */
     state.moneyTotals = null; state.moneyOpen = null; state.moneyOwedDisplay = null;
     state.moneyStates = null;
@@ -9861,6 +9909,56 @@
     loadExpenses();
     loadBackOffice();
     loadMoneyTruth();
+    loadFeeEconomics();
+  }
+
+  /* ---------- LONG-DISTANCE ECONOMICS (delivery-fee-economics-1) ----------
+     What the quotes taught. Small, behind one heading, and advice only: a cohort under the evidence
+     limit says LOW EVIDENCE, and above it the best observed fee is a RECOMMENDATION. Nothing here
+     changes the policy. Contribution is an estimate and says so. */
+  function loadFeeEconomics() {
+    var box = el('feeEconBody');
+    if (!box) return;
+    var q = state.feeEconWindow === 'SEASON' ? '?season=' + new Date().getFullYear() : '?days=90';
+    return api('/operator/delivery-fee' + q).then(function (d) {
+      var b = el('feeEconBody'); if (!b) return;
+      var t = d.totals || {};
+      var dol = function (c) { return c === null || c === undefined ? '\u2014' : feeWordsClient(c); };
+      var pct = function (p) { return p === null || p === undefined ? 'no decisions yet' : p + '%'; };
+      b.innerHTML = '<section class="card" id="feeEconCard"><details class="daydetail" id="feeEconDetails"' + (state.feeEconWindow ? ' open' : '') + '>' +
+        '<summary><strong>LONG-DISTANCE ECONOMICS</strong> \u00b7 ' + esc(d.window) + '</summary>' +
+        '<div class="feetools" style="margin:8px 0">' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="fee-econ-window" data-id="DAYS">Last 90 days</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="fee-econ-window" data-id="SEASON">This season</button>' +
+        '</div>' +
+        '<ul class="list small" data-fee-econ-totals>' +
+          '<li>Quotes sent: ' + t.quotes + ' (' + t.open + ' still waiting)</li>' +
+          '<li>Accepted: ' + t.accepted + ' \u00b7 acceptance ' + esc(pct(t.acceptance_pct)) + ' of ' + t.decided + ' decided</li>' +
+          '<li>Fees agreed: ' + dol(t.fees_agreed_cents) + ' (collected when paid, in MONEY)</li>' +
+          '<li>Said no to the fee: ' + t.declined_fee + ' (fee lost)</li>' +
+          '<li>Said no to the total: ' + t.declined_total + '</li>' +
+          '<li>No response: ' + t.no_response + ' (never counted as fee lost)</li>' +
+          '<li>Average fee: ' + dol(t.avg_fee_cents) + ' \u00b7 average ' + (t.avg_minutes === null ? '\u2014' : t.avg_minutes) + ' min one way</li>' +
+          '<li>Estimated contribution: ' + dol(t.estimated_contribution_cents) + ' (an estimate)</li>' +
+        '</ul>' +
+        (d.cohorts || []).map(function (c) {
+          return '<div class="rowcard" data-fee-cohort="' + esc(c.key) + '"><p class="rowcard-meta"><strong>' + esc(c.label) + '</strong> \u00b7 ' +
+            c.quotes + ' quotes \u00b7 ' + c.decided + ' decided</p>' +
+            (c.low_evidence
+              ? '<p class="rowcard-meta"><span class="pill pill--warn">LOW EVIDENCE</span> ' + c.decided + ' of ' + c.evidence_needed + ' decided. No advice yet.</p>'
+              : '<p class="rowcard-meta">Acceptance ' + esc(pct(c.acceptance_pct)) + '</p>' +
+                (c.levels || []).map(function (l) {
+                  return '<p class="rowcard-meta">' + dol(l.fee_cents) + ': ' + l.accepted + ' of ' + l.decided + ' said yes' +
+                    (l.expected_contribution_cents === null ? '' : ' \u00b7 expected ' + dol(l.expected_contribution_cents) + ' per quote') + '</p>';
+                }).join('') +
+                (c.recommendation
+                  ? '<p class="rowcard-meta"><strong>RECOMMENDATION: ' + dol(c.recommendation.fee_cents) + '</strong> (advice only; the policy is unchanged)</p>'
+                  : '<p class="rowcard-meta">' + esc(c.recommendation_note || '') + '</p>')) +
+            '</div>';
+        }).join('') +
+        '<p class="sub">' + esc(d.capacity_note) + ' ' + esc(d.estimate_note) + '</p>' +
+        '</details></section>';
+    }).catch(function () { var b = el('feeEconBody'); if (b) b.innerHTML = ''; });
   }
 
   /* ---------- MONEY TRUTH: WHAT STILL NEEDS BRAY (5.0H.82) ----------
@@ -11372,6 +11470,203 @@
         }
       });
     }).catch(function (err) { toast('Could not open that: ' + err.message); });
+  }
+
+  /* ------------------------------------------------------------------ LONG-DISTANCE FEE TEXTS
+   *
+   * delivery-fee-economics-1 (owner 2026-10-08). Delivery is included through 45 minutes. Past that the
+   * fee is the policy's figure, and Lyle is not asked to price anything: he is told to TEXT the
+   * customer, and then to say what the customer answered. Nothing here sends a message. COPY puts the
+   * words on the clipboard; OPEN MESSAGES opens a draft addressed to the customer that a person reads
+   * and sends; I SENT IT records that it happened. "Different fee" is a quiet link that needs a reason. */
+  var feeSheet = { row: null, text: '', over: null };
+
+  function feeRowsOf(kind) {
+    return (state.feeRows || []).filter(function (r) { return r.phase === kind; });
+  }
+  function loadFeeChips() {
+    return api('/operator/distance').then(function (d) {
+      state.feeRows = d.orders || [];
+      paintFeeChips();
+      if (state.orderFeeView) paintOrders();
+    }).catch(function () { /* the chips stay as they were */ });
+  }
+  function feeChipsHtml() {
+    var nText = feeRowsOf('TEXT').length, nWait = feeRowsOf('WAITING').length;
+    function chip(kind, label, n, cls) {
+      return '<button type="button" class="feechip ' + (n ? cls : '') +
+        (state.orderFeeView === kind ? ' feechip--open' : '') + '" data-act="fee-chip" data-id="' + kind +
+        '" data-count="' + n + '" aria-pressed="' + (state.orderFeeView === kind ? 'true' : 'false') + '">' +
+        label + ' (' + n + ')</button>';
+    }
+    return chip('TEXT', 'FEE TEXTS TO SEND', nText, 'feechip--hot') +
+      chip('WAITING', 'WAITING FOR AN ANSWER', nWait, 'feechip--wait');
+  }
+  function paintFeeChips() {
+    var box = el('feeChips');
+    if (box) box.innerHTML = feeChipsHtml();
+  }
+  /* The rows under a chip: one tap opens the same sheet the TODAY card opens. */
+  function feeRowsHtml(kind) {
+    var rows = feeRowsOf(kind);
+    if (!rows.length) {
+      return '<p class="empty">' + (kind === 'TEXT' ? 'No fee texts to send.' : 'Nobody is being waited on.') + '</p>';
+    }
+    return rows.map(function (r) {
+      var fee = r.fee_quote ? r.fee_quote.quoted_fee_cents : r.recommended_fee_cents;
+      var dollars = fee === null || fee === undefined ? '' : '$' + (fee % 100 === 0 ? (fee / 100) : (fee / 100).toFixed(2));
+      return '<button type="button" class="feerow" data-act="fee-text-open" data-id="' + esc(r.order_id) + '">' +
+        '<strong>' + (kind === 'TEXT' ? 'Text ' + esc(r.name_short) + ' the long-distance fee' + (dollars ? ': ' + dollars : '')
+                                      : 'Waiting on ' + esc(r.first_name) + ' about the ' + dollars + ' fee') + '</strong>' +
+        '<span>' + esc(r.road_minutes) + ' min one way' + (r.expected_trips > 1 ? ' \u00b7 ' + r.expected_trips + ' trips' : '') + '</span>' +
+        '</button>';
+    }).join('');
+  }
+
+  function feeSmsHref(row, text) {
+    var digits = String(row.phone || '').replace(/\D/g, '');
+    if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
+    if (digits.length < 10) return null;
+    var sep = /iPhone|iPad|Macintosh/.test(navigator.userAgent) ? '&' : '?';
+    return 'sms:' + digits + sep + 'body=' + encodeURIComponent(text);
+  }
+  function feeCurrentText() {
+    var box = el('fee_msg');
+    return box ? box.value : feeSheet.text;
+  }
+  function feeCopy() {
+    var text = feeCurrentText();
+    if (!text) return;
+    copyText(text, 'Copied. Send it to them yourself.');
+  }
+  function feeSms() {
+    var row = feeSheet.row, text = feeCurrentText();
+    if (!row || !text) return;
+    var href = feeSmsHref(row, text);
+    if (!href) { copyText(text, 'No usable number on this order. Copied instead.'); return; }
+    /* Copy first, so if Messages drops the body the words are still one paste away. */
+    try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text); } catch (e) { /* the draft carries it */ }
+    try { window.location.href = href; } catch (e2) { toast('Could not open Messages. The text is copied.'); }
+  }
+
+  function recordFeeOutcome(orderId, outcome) {
+    return api('/operator/delivery-fee', { method: 'POST', body: { action: 'OUTCOME', order_id: orderId, outcome: outcome } })
+      .then(function (res) {
+        toast(res && res.unchanged ? 'Already recorded.'
+          : outcome === 'ACCEPTED' ? 'Recorded: they said yes. The fee is on the order.'
+          : outcome === 'NO_RESPONSE' ? 'Recorded: no answer.' : 'Recorded.');
+        closeSheet();
+        loadFeeChips();
+        if (state.screen === 'today') renderToday(); else if (state.screen === 'orders') paintOrders();
+      }).catch(function (err) { toast('Could not record that: ' + err.message); });
+  }
+
+  function openFeeTextSheet(orderId) {
+    return api('/operator/distance').then(function (d) {
+      state.feeRows = d.orders || [];
+      var row = (d.orders || []).filter(function (o) { return o.order_id === orderId; })[0];
+      if (!row || row.settled) { toast('That order is no longer waiting on a fee.'); renderToday(); return; }
+      feeSheet = { row: row, text: row.fee_text || '', over: null };
+      var fee = row.fee_quote ? row.fee_quote.quoted_fee_cents : row.recommended_fee_cents;
+      var feeLine = fee === null || fee === undefined ? '' :
+        '<div class="note-inline" data-fee-line><strong>Long-distance fee: ' + esc(feeWordsClient(fee)) +
+        (row.subtotal_cents !== null && row.price_known ? ' (total ' + esc(feeWordsClient(row.subtotal_cents + fee)) + ')' : '') +
+        '</strong><br><span>' + esc(row.road_minutes) + ' min one way' +
+        (row.expected_trips > 1 ? ' \u00b7 ' + row.expected_trips + ' trips' : '') +
+        (row.custom_quote_allowed ? ' \u00b7 custom quote allowed' : '') + '</span></div>';
+      var waiting = row.phase === 'WAITING';
+      var textBlock = row.fee_text
+        ? '<label class="field"><span>The text to send ' + esc(row.first_name) + '</span>' +
+            '<textarea id="fee_msg" rows="6">' + esc(row.fee_text) + '</textarea></label>' +
+          '<div class="feetools">' +
+            '<button type="button" class="btn btn--dark" data-act="fee-copy">COPY</button>' +
+            (row.phone ? '<button type="button" class="btn btn--dark" data-act="fee-sms">OPEN MESSAGES</button>' : '') +
+          '</div>'
+        : '<div class="note note--warn"><strong>' + esc(row.last_name_words || lastNameNeededWords()) + '</strong>' +
+          '<p class="sub">Add their name to the order, then the text is ready.</p></div>';
+      var outcomes = waiting
+        ? '<hr><p class="sub">What did ' + esc(row.first_name) + ' say?</p><div class="rowcard-actions">' +
+            ['ACCEPTED|SAID YES|btn--primary', 'DECLINED_FEE|SAID NO: THE FEE|btn--quiet btn--sm',
+             'DECLINED_TOTAL|SAID NO: THE TOTAL|btn--quiet btn--sm', 'DECLINED_OTHER|SAID NO: OTHER|btn--quiet btn--sm',
+             'NO_RESPONSE|NO ANSWER|btn--quiet btn--sm'].map(function (x) {
+              var p = x.split('|');
+              return '<button type="button" class="btn ' + p[2] + '" data-act="fee-outcome" data-id="' +
+                esc(orderId) + '" data-outcome="' + p[0] + '">' + p[1] + '</button>';
+            }).join('') + '</div>'
+        : '';
+      var quiet = waiting ? '' :
+        '<div class="feetools" style="margin-top:12px">' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="fee-different" data-id="' + esc(orderId) + '">Different fee (Bray)</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="fee-old-sheet" data-id="' + esc(orderId) + '">Waive or other options (Bray)</button>' +
+        '</div>';
+      var working = (row.working || []).map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('');
+      var body = '<p class="lead">' + esc(row.customer_name || 'This customer') + '</p>' +
+        '<p class="sub">' + esc(row.area || '') + '</p>' + feeLine + textBlock + outcomes +
+        (row.estimated_cost_cents ? '<p class="sub">Estimated driver time for the extra minutes: ' +
+          esc(feeWordsClient(row.estimated_cost_cents)) + ' (an estimate).</p>' : '') +
+        (working ? '<details class="daydetail"><summary>HOW THAT FIGURE IS WORKED OUT</summary><ul class="list small">' + working + '</ul></details>' : '') +
+        quiet;
+      openSheet({
+        title: waiting ? 'Waiting on ' + row.first_name : 'Text ' + row.first_name,
+        subtitle: row.road_minutes ? row.road_minutes + ' minutes each way' : 'Outside the normal area',
+        body: body, okLabel: waiting ? null : 'I SENT IT', focus: '#fee_msg', staticActions: waiting,
+        cancelLabel: waiting ? 'Close' : 'Cancel',
+        onSave: function () {
+          if (!feeSheet.row.fee_text && !feeSheet.over) return Promise.reject(new Error('Add their name to the order first.'));
+          var payload = { action: 'SENT', order_id: orderId };
+          if (feeSheet.over) {
+            payload.fee_cents = feeSheet.over.fee_cents; payload.trips = feeSheet.over.trips; payload.reason = feeSheet.over.reason;
+          }
+          return api('/operator/delivery-fee', { method: 'POST', body: payload }).then(function (res) {
+            toast('Recorded: ' + feeWordsClient(res.quoted_fee_cents) + ' fee text sent');
+            loadFeeChips();
+            if (state.screen === 'today') renderToday();
+          });
+        }
+      });
+    }).catch(function (err) { toast('Could not open that: ' + err.message); });
+  }
+  function feeWordsClient(cents) {
+    var c = Math.round(Number(cents) || 0);
+    return '$' + (c % 100 === 0 ? String(c / 100) : (c / 100).toFixed(2));
+  }
+
+  /* A DIFFERENT FEE IS BRAY'S DECISION AND NEEDS A REASON. It drafts the text for the new figure,
+     records nothing until I SENT IT, and then records the override with the reason. */
+  function openFeeDifferentSheet(orderId) {
+    var row = feeSheet.row;
+    if (!row || row.order_id !== orderId) return;
+    closeSheet();
+    openSheet({
+      title: 'Different fee', subtitle: 'The policy says ' + feeWordsClient(row.recommended_fee_cents),
+      body: '<p class="sub">Only when the policy figure is wrong for this order. A reason is required and is kept with the quote.</p>' +
+        fieldHtml('fee_other', 'The long-distance fee, in dollars', '', { inputmode: 'decimal', placeholder: 'e.g. 30' }) +
+        fieldHtml('fee_trips', 'Trips (leave as it is unless the load really is different)', String(row.expected_trips || 1), { inputmode: 'numeric' }) +
+        fieldHtml('fee_reason', 'Why', '', { textarea: true, rows: 2 }),
+      okLabel: 'USE THIS FEE', focus: '#fee_other',
+      onSave: function () {
+        var typed = val('fee_other'), reason = val('fee_reason');
+        var trips = Math.round(Number(val('fee_trips')) || row.expected_trips || 1);
+        var payload = { action: 'DRAFT', order_id: orderId, reason: reason, trips: trips };
+        if (typed) payload.fee_cents = Math.round(Number(String(typed).replace(/[^0-9.]/g, '')) * 100);
+        return api('/operator/delivery-fee', { method: 'POST', body: payload }).then(function (res) {
+          row.fee_text = res.fee_text; row.recommended_fee_cents_shown = res.fee_cents;
+          row.fee_quote = null; row.phase = 'TEXT';
+          row.expected_trips = res.expected_trips;
+          setTimeout(function () { openFeeTextSheetWith(row, { fee_cents: res.fee_cents, trips: res.expected_trips, reason: reason }); }, 0);
+        });
+      }
+    });
+  }
+  function openFeeTextSheetWith(row, over) {
+    /* The same sheet, with the new figure's words and the override waiting to be recorded on I SENT IT. */
+    var d = state.feeRows || [];
+    var keep = d.filter(function (o) { return o.order_id === row.order_id; })[0];
+    if (keep) { keep.fee_text = row.fee_text; keep.recommended_fee_cents = over.fee_cents; keep.expected_trips = over.trips; }
+    openFeeTextSheet(row.order_id).then(function () {
+      feeSheet.over = over;
+      var box = el('fee_msg'); if (box) box.value = row.fee_text || '';
+    });
   }
 
   /* ------------------------------------------------------------------ THE DAY-AFTER REVIEW
