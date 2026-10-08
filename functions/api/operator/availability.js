@@ -465,6 +465,10 @@ export const onRequestPost = handler(async (context) => {
           entityType: 'driver', entityId: driverId, after: { date, from: stateOfRow(prevRow), to: st, reason: aud.override_reason } });
       }
     }
+    /* The ask he answered is answered, wherever the answer was entered. */
+    await db.prepare(`UPDATE driver_outreach SET state = 'ANSWERED', answer = ?, answered_at = ?
+                       WHERE delivery_date = ? AND driver_id = ? AND state IN ('COPIED','SENT')`)
+      .bind(response, ts, date, driverId).run().catch(() => null);
     const w = windowOfRow(nowRow);
     saved = { state: st, window: w, saved_as: savedAsWords({ state: st, window: w }) };
   }

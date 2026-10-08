@@ -57,7 +57,7 @@ const GROUP_OF = { NOT_ASKED: 'NEEDS_ASKING', ASKED: 'WAITING', WORK_OFFERED: 'W
 
 export const STATUS_WORDS = {
   NOT_ASKED: 'Not asked', ASKED: 'Asked, no answer yet', CAN_DRIVE: 'Can drive', SOFT_AVAILABLE: 'Could work, not booked',
-  UNSURE: 'Not sure yet', UNAVAILABLE: 'Can’t this day', WORK_OFFERED: 'Work offered, waiting',
+  UNSURE: 'Maybe', UNAVAILABLE: 'Can’t this day', WORK_OFFERED: 'Work offered, waiting',
   WORK_CONFIRMED: 'Work confirmed', ASSIGNED: 'On the route'
 };
 
@@ -325,6 +325,7 @@ export function buildView({ date, today, now = Date.now(), staffing, avail, offe
 
     candidates.push({
       driver_id: id, name: drv.display_name, first: first(drv.display_name),
+      preferred: !!drv.preferred_group,
       phone: drv.phone || null, phone_ok: String(drv.phone || '').replace(/\D/g, '').length >= 10,
       status, status_words: STATUS_WORDS[status],
       soft: status === 'SOFT_AVAILABLE' || status === 'UNSURE',
@@ -369,7 +370,7 @@ export function buildView({ date, today, now = Date.now(), staffing, avail, offe
   const benchRank = (id) => { const i = benchOrder.indexOf(id); return i === -1 ? 99 : i; };
   candidates.sort((a, b) => ((RANK[a.outreach_type] ?? 5) - (RANK[b.outreach_type] ?? 5)) ||
     ((statusRank[a.status] ?? 7) - (statusRank[b.status] ?? 7)) || (benchRank(a.driver_id) - benchRank(b.driver_id)) ||
-    String(a.name).localeCompare(String(b.name)));
+    ((b.preferred ? 1 : 0) - (a.preferred ? 1 : 0)) || String(a.name).localeCompare(String(b.name)));
 
   const confirmed = candidates.filter((c) => c.status === 'CAN_DRIVE' || c.status === 'WORK_CONFIRMED' || c.status === 'ASSIGNED').length;
   const offering = candidates.filter((c) => c.outreach_type === 'WORK_OFFER' || c.status === 'WORK_OFFERED');

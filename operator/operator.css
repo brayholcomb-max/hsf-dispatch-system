@@ -1921,3 +1921,16 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
    an aria-label rather than a separate visible line above it. */
 .orders-top .field { margin-top: 0; }
 .orders-top .orders-title { margin: 0.875rem 0 0.625rem; }
+
+/* CONTACT DRIVERS and the availability sheet (availability-truth-1). rem only. */
+.dro-feas { margin: .5rem 0 .75rem; padding: .625rem .75rem; border-left: .25rem solid var(--ok); background: var(--card, transparent);
+  font-size: .9375rem; overflow-wrap: anywhere; }
+.dro-feas--bad { border-left-color: var(--brand); }
+.dro-feas p { margin: 0 0 .25rem; }
+.dro-group { margin: 0 0 .5rem; }
+.dro-group-h { margin: 1rem 0 .375rem; font-size: .9375rem; letter-spacing: .03em; }
+.dro-more { margin-top: .5rem; }
+.dro-more > summary { min-height: 2.75rem; display: flex; align-items: center; font-weight: 700; }
+.dro-read { margin: .25rem 0; font-weight: 700; overflow-wrap: anywhere; }
+.avl-limited { margin-top: .5rem; }
+.avl-limited > summary { min-height: 2.75rem; display: flex; align-items: center; font-weight: 700; font-size: .9375rem; overflow-wrap: anywhere; }
