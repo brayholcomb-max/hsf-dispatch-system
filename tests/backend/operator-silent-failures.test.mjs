@@ -91,6 +91,31 @@ console.log('\n== B2: a correction proposal is never left APPLYING ==');
 }
 
 //@@END
+//@@SECTION B3
+/* ======================================================= B3: a PROBLEM answer opens a case or says it did not */
+console.log('\n== B3: a PROBLEM answer never claims a case that was not opened ==');
+{
+  const { raw, call } = await world();
+  const cases = () => raw.prepare(`SELECT COUNT(*) AS n FROM service_recovery WHERE original_order_id = 'ord_1'`).get().n;
+
+  raw.exec(`CREATE TRIGGER sab_service_recovery BEFORE INSERT ON service_recovery BEGIN SELECT RAISE(ABORT, 'disk said no'); END;`);
+  let r = await call(commsApi.onRequestPost, '/api/operator/comms', { order_id: 'ord_1', outcome: 'PROBLEM' });
+  ok('1. the case insert fails: the answer is an error, never created:true', r.status === 500 && r.error &&
+    r.error.code === 'CASE_NOT_OPENED' && r.data.created !== true, { status: r.status, body: r.body });
+  ok('   it says to try again and not to ask for a review', /Tap PROBLEM again/.test(r.error.message) && /review/.test(r.error.message), r.error);
+  eq('   and no case exists', cases(), 0);
+
+  raw.exec('DROP TRIGGER sab_service_recovery');
+  r = await call(commsApi.onRequestPost, '/api/operator/comms', { order_id: 'ord_1', outcome: 'PROBLEM' });
+  ok('2. with the write working, a case is opened and the id points at it', r.status === 200 && r.data.created === true &&
+    !!raw.prepare(`SELECT id FROM service_recovery WHERE id = ?`).get(r.data.service_recovery_id), r.data);
+  const firstId = r.data.service_recovery_id;
+  r = await call(commsApi.onRequestPost, '/api/operator/comms', { order_id: 'ord_1', outcome: 'PROBLEM' });
+  ok('3. saying PROBLEM again is the same case, not a second one', r.status === 200 && r.data.created === false &&
+    r.data.service_recovery_id === firstId && cases() === 1, { data: r.data, cases: cases() });
+}
+
+//@@END
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);
 process.exit(failures ? 1 : 0);
