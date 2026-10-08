@@ -20,6 +20,9 @@ import { readCrewIntent, validateIntent, writeCrewIntent, normalizeIntent } from
 import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
 import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
 import { DRIVES_SQL } from '../../_lib/roles.mjs';
+import { requestReplan } from '../../_lib/send-outcome.mjs';
+import { testNowMs } from '../../_lib/send-check.mjs';
+import { businessMinutes } from '../../_lib/business-date.mjs';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -51,6 +54,13 @@ export const onRequestPost = handler(async (context) => {
   const mode = String((body && body.mode) || 'DEFAULT').toUpperCase();
   if (!['DEFAULT', 'USE_ALL'].includes(mode)) return badRequest('mode must be DEFAULT or USE_ALL');
 
+  /* PLAN FROM NOW (Q3 S6): 'NOW' is the server's clock in Georgia, ten minutes on, to the next five
+     minutes — time to load. Decided here so a phone's clock never sets a route's start. */
+  if (body && String(body.starts_from || '').toUpperCase() === 'NOW') {
+    const m = businessMinutes(testNowMs(context));
+    const at = Math.min(23 * 60 + 55, Math.ceil(((m === null ? 0 : m) + 10) / 5) * 5);
+    body.starts_from = String(Math.floor(at / 60)).padStart(2, '0') + ':' + String(at % 60).padStart(2, '0');
+  }
   const before = await readCrewIntent(db, date);
   const check = await validateIntent(db, date, { ...body, mode });
   if (!check.ok) {
@@ -59,8 +69,12 @@ export const onRequestPost = handler(async (context) => {
   const after = await writeCrewIntent(db, date, check.intent, (actor && actor.identity) || 'operator');
   await audit(db, { actorType: 'OPERATOR', actorId: (actor && actor.identity) || 'operator', action: 'CREW_INTENT_SET',
     entityType: 'delivery_date', entityId: date, before: normalizeIntent(before), after: normalizeIntent(after) }).catch(() => null);
+  /* SAVE & RE-PLAN VISIBLY REPLANS (Q3 S5): the next plan read answers this request with
+     "Replanned at 9:41 AM · plan N" or "No change to the plan", and keeps that answer. */
+  const replan = await requestReplan(db, date, { by: (actor && actor.identity) || 'operator',
+    what: body && body.starts_from ? 'PLAN_FROM_NOW' : 'SAVE_AND_REPLAN' });
   /* A sent day: the change waits for REVIEW REPAIR. An unsent day: the next plan read already has it. */
   await repairInBackground(context, date, 'CREW_CHANGED');
   refreshStaffingInBackground(context, db);
-  return ok({ date, intent: after });
+  return ok({ date, intent: after, replan_requested_at: replan ? replan.requested_at : null });
 });

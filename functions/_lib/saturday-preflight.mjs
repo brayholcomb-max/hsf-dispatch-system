@@ -156,10 +156,16 @@ export function staffingCheck(staffing, plan, date) {
         : null) };
 }
 
+/* The send's own blockers that TODAY does not already say in its own words (Q3 S4). */
+const SAID_ALREADY = { LONG_DISTANCE_PRICE_REQUIRED: ['LONG_DISTANCE_PRICE_REQUIRED'], ORDER_NOT_PRICED: ['ORDER_NOT_PRICED'],
+  INCOMPLETE_DAY: ['UNASSIGNED'], TIME_COMMITMENT_CONFLICT: ['CUSTOMER_TIME_NOT_KEPT', 'WINDOW_VIOLATION'] };
+/* FIXES that work from TODAY itself; any other opens the day's review, where the send bar has it. */
+const TODAY_SAFE_FIX = ['distance-open', 'order-edit', 'fix-truck', 'open-training'];
+
 function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
                          plan, routes, approvedRoutes, availabilityRows,
                          phoneExceptions, textsOwed, staffing = null,
-                         unpriced = [], windowConflicts = [], distance = null } = {}) {
+                         unpriced = [], windowConflicts = [], distance = null, sendCheck = null } = {}) {
   const blockers = [], warnings = [];
   const st = staffingCheck(staffing, plan, date);
   const assignments = (plan && plan.assignments) || [];
@@ -297,6 +303,24 @@ function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
       says: violations + ' customer ' + (violations === 1 ? 'promise' : 'promises') +
             ' cannot be kept by this plan.' });
   }
+  /* ONE VALIDATOR (Q3 S4). TODAY used to say "look over the stop order, then approve and send it"
+     while the approval would refuse the plan for a reason this card never checked (a truck size, a
+     promise packed past its time, a time already passed). The approval's own check, run on this
+     plan, is folded in: whatever TODAY does not already say, it now says, with the same FIX. */
+  const approvalSays = [];
+  if (sendCheck && Array.isArray(sendCheck.blockers)) {
+    for (const b of sendCheck.blockers) {
+      const same = SAID_ALREADY[b.code] || [];
+      if (same.some((c) => blockers.some((x) => x.code === c))) continue;
+      approvalSays.push(b);
+      blockers.push({ code: 'SEND_CHECK', kind: b.code, says: b.what,
+        order_ids: b.order_id ? [b.order_id] : [], driver_id: b.driver_id || null,
+        fix: b.fix && TODAY_SAFE_FIX.includes(b.fix.act)
+          ? { label: b.fix.label, act: b.fix.act, id: b.fix.id || null, date }
+          : { label: 'OPEN SATURDAY TO FIX', act: 'go-review', date } });
+    }
+  }
+  shape.send_check = sendCheck ? { ready: !!sendCheck.ok && !blockers.length, count: (sendCheck.blockers || []).length } : null;
 
   /* ---- THE ONE THAT MATTERS THIS WEEK ----------------------------------
      A driver said yes to "can you work Saturday". Nobody asked "until when",
@@ -381,6 +405,9 @@ function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
         first.says + ' ' + first.do_this + also,
         { label: 'OPEN THE ORDER', act: 'order-edit', id: first.order_ids[0], date });
     }
+    if (first.code === 'SEND_CHECK') {
+      return answer('BLOCKED', 'Saturday cannot be sent yet.', first.says + also, first.fix);
+    }
     return answer('BLOCKED', 'Saturday cannot be sent yet.',
       first.says + also, { label: 'OPEN SATURDAY', act: 'go-routes' });
   }
@@ -438,7 +465,7 @@ function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
           ? (st.ask_action || { label: 'SEE WHO COULD TAKE IT', act: 'go-contingency' })
           : b.code === 'LONG_DISTANCE_PRICE_REQUIRED'
             ? { label: 'PRICE THE DRIVE', act: 'distance-open', id: b.order_ids[0], date }
-            : { label: 'OPEN SATURDAY', act: 'go-routes', date } });
+            : (b.code === 'SEND_CHECK' ? b.fix : { label: 'OPEN SATURDAY', act: 'go-routes', date }) });
     }
   }
   if (!sent) {
