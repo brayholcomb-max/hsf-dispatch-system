@@ -165,7 +165,7 @@ table.grid td { padding: 7px 8px; border-bottom: 1px solid var(--line); }
 }
 
 
-/* ======================================================
+/* =============================================================
    5.0G — the phone layout.
 
    Harlan runs this one-handed, standing in a barn, usually in a hurry. So the
@@ -1917,7 +1917,6 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 /* The TEXT link is a real link (so iOS opens Messages on the tap itself), drawn as the primary button. */
 .msgq-act a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none;
   box-sizing: border-box; min-height: 2.75rem; }
-=======
 /* APPROVE & SEND TRUTH (Q3, 5.0H.107). One answer to "can this day go out", compact: a quiet READY
    TO SEND above the button; N THINGS TO FIX with the next one first and its FIX as the one primary
    action; SENT with the version, the time and the drivers. All rem, so large text works. */
