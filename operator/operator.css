@@ -1971,3 +1971,12 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
    size smaller so it stays one line where it can. */
 .rvbar { z-index: 46; }
 .rvbar--tight .sendbox-head { font-size: .875rem; }
+/* DEAD-END CARDS OPEN WHAT THEY ARE ABOUT (operator-dead-ends-1; Operator 5.0H.106.6). rem only: the
+   large-text suites measure it. A section or row a card landed on keeps clear of the sticky header,
+   and a row that was asked for is outlined the way a tapped notification's card is. */
+[data-lands] { scroll-margin-top: 6rem; }
+.roster-grid tr.row--focus { outline: 0.1875rem solid var(--brand); outline-offset: -0.1875rem; scroll-margin-top: 6rem; }
+.prow.prow--focus { outline: 0.1875rem solid var(--brand); outline-offset: 0.125rem; border-radius: 0.5rem; scroll-margin-top: 6rem; }
+.rowcard.rowcard--focus { outline: 0.1875rem solid var(--brand); outline-offset: 0.125rem; border-radius: 0.5rem; scroll-margin-top: 6rem; }
+.exc-phone { overflow-wrap: anywhere; }
+.dr-do { margin-top: 0.5rem; }

@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.109';
+  var OPERATOR_BUILD = 'Operator 5.0H.110';
 
   var state = {
     screen: 'today',
@@ -2738,13 +2738,146 @@
       box + '</div>';
   }
 
+  /* A CARD OPENS WHAT IT IS ABOUT (operator-dead-ends-1, 5.0H.106.6).
+
+     TODAY's cards that block a day or ask for a decision used to be routed by whichever id they
+     happened to carry: any card with a driver_id and no specific branch ended on the truck-capacity
+     sheet ("SAY WHAT IT CAN CARRY") — a driver whose closeout was open, whose phone was not
+     paired, whose training was missing, a stop he left unfinished. A card with an order_id and
+     none of those branches opened the order; a card with only a date (a route to approve for
+     another day, a make-up delivery, wages owed) had no button at all. Each type below says where
+     it goes. Every target already existed; nothing here writes anything by itself.
+
+     Returns the actions HTML, or null when this is not a type decided here (the chain in
+     todayExceptionHtml then decides, exactly as before). A type decided here whose id is missing
+     returns '' — no button is better than a button for the wrong screen. */
+  var DAY_ISO = /^\d{4}-\d{2}-\d{2}$/;
+  function isoOf(v) { var d = String(v || '').slice(0, 10); return DAY_ISO.test(d) ? d : ''; }
+  function cardDayOf(nx, field) {
+    return isoOf(nx[field]) || isoOf(nx.route_date) || isoOf(state.todayData && state.todayData.date);
+  }
+  /* LAND ON A PLACE THE CARD NAMED. Sections above the target fill in as their reads arrive, so the
+     first scroll can be undone by the page growing; once more after they have, and only if the
+     person has not scrolled since. */
+  function landOn(node) {
+    if (!node || !node.scrollIntoView) return false;
+    node.setAttribute('data-landed', '1');
+    try { node.scrollIntoView({ block: 'start' }); } catch (e) { /* cosmetic */ }
+    var y = window.scrollY;
+    setTimeout(function () {
+      if (document.body.contains(node) && Math.abs(window.scrollY - y) < 2) {
+        try { node.scrollIntoView({ block: 'start' }); } catch (e) { /* cosmetic */ }
+      }
+    }, 900);
+    return true;
+  }
+  function deadBtn(label, act, attrs, quiet) {
+    var a = '';
+    Object.keys(attrs || {}).forEach(function (k) {
+      var v = attrs[k];
+      if (v !== null && v !== undefined && v !== '') a += ' data-' + k + '="' + esc(v) + '"';
+    });
+    return '<button type="button" class="btn ' + (quiet ? 'btn--quiet btn--sm' : 'btn--primary') +
+      '" data-act="' + act + '"' + a + '>' + label + '</button>';
+  }
+  function deadRow(btnHtml) { return btnHtml ? '<div class="rowcard-actions">' + btnHtml + '</div>' : ''; }
+  function deadEndActions(nx) {
+    var t = String(nx.type || ''), ot = String(nx.obligation_type || '');
+    if (t === 'STOP_LEFT_UNFINISHED') {
+      /* The order's own sheet: it carries RECORD THE DELIVERY, the payment and the move/cancel
+         controls, which is where "what happened at this door" is written down. */
+      return deadRow(nx.order_id ? deadBtn('RECORD WHAT HAPPENED', 'order-edit', { id: nx.order_id }) : '');
+    }
+    if (t === 'DRIVER_NOT_TRAINED') {
+      return deadRow(nx.driver_id ? deadBtn('OPEN THIS DRIVER', 'roster-open', { id: nx.driver_id }) : '');
+    }
+    if (t === 'DRIVER_NOT_PAIRED') {
+      return deadRow(nx.driver_id ? deadBtn('SEE THEIR PHONE', 'pair-driver', { id: nx.driver_id }) : '');
+    }
+    if (t === 'DRIVER_CLOSEOUT_OPEN') {
+      /* The day, where his deliveries are; and the number to text, because the card's own advice is
+         a text to him (day-close.mjs). The number comes from the driver's roster record. */
+      var d1 = cardDayOf(nx, 'route_date');
+      return (nx.driver_phone
+        ? '<p class="sub exc-phone">Their number: <strong>' + esc(nx.driver_phone) + '</strong></p>' : '') +
+        deadRow(d1 ? deadBtn('OPEN THE DAY', 'go-routes', { date: d1 }) : '');
+    }
+    if (t === 'DRIVER_PHONE_NOT_READY' || t === 'DRIVER_PHONE_BROKEN') {
+      var d2 = isoOf(nx.for_date) || cardDayOf(nx, 'for_date');
+      return deadRow(deadBtn('SEE THE PHONES', 'cycle-phones', { date: d2, driver: nx.driver_id }));
+    }
+    if (t === 'AVAILABILITY_GAP') {
+      var d3 = cardDayOf(nx, 'route_date');
+      return deadRow(d3 ? deadBtn('ASK WHO CAN DRIVE', 'outreach-open', { date: d3 }) : '');
+    }
+    if (t === 'EMPLOYEE_OWED') {
+      return deadRow(deadBtn('OPEN PEOPLE TO PAY', 'go-money', { focus: 'pay' }));
+    }
+    if (t === 'SERVICE_RECOVERY_DUE') {
+      return deadRow(nx.service_recovery_id
+        ? deadBtn('OPEN THIS MAKE-UP DELIVERY', 'recovery-open', { id: nx.service_recovery_id }) : '');
+    }
+    if (t === 'HISTORICAL_CLOSEOUT_NEEDED') {
+      var d4 = isoOf(nx.business_date);
+      return deadRow(d4 ? deadBtn('RECORD THAT DAY', 'more-open', { id: 'manualday', date: d4,
+        orders: (nx.order_ids || []).join(',') }) : '');
+    }
+    if (t === 'OBLIGATION_APPROVE_ROUTE' || t === 'OBLIGATION_REAPPROVE') {
+      /* The server names the day (route_date); without it the day view still opens, on the day
+         last shown, which is what these cards did on the focus day through the day card. */
+      return deadRow(deadBtn('OPEN THAT DAY', 'go-routes', { date: isoOf(nx.route_date) }));
+    }
+    if (ot === 'GET_TRUCK_INFO') {
+      /* entity_type 'driver': entity_id is the driver. */
+      return deadRow(nx.entity_id
+        ? deadBtn('SAY WHAT IT CAN CARRY', 'fix-truck', { id: nx.entity_id })
+        : deadBtn('OPEN DRIVERS &amp; TRUCKS', 'more-open', { id: 'drivers' }, true));
+    }
+    if (ot === 'TRUCK_CAPACITY_CONCERN') {
+      /* entity_id is the TRUCK; the server resolves its driver (truck_driver_id). A truck nobody
+         drives has no sheet to open, so it keeps the list. */
+      return deadRow(nx.truck_driver_id
+        ? deadBtn('SAY WHAT IT CAN CARRY', 'fix-truck', { id: nx.truck_driver_id })
+        : deadBtn('OPEN DRIVERS &amp; TRUCKS', 'more-open', { id: 'drivers' }, true));
+    }
+    return null;
+  }
+  /* WHAT THE SERVER SAID THE CARD IS FOR (card_action), honoured when it names an action this app has.
+     'order-open' is the server's word for the order sheet. Unknown or null: null, and the chain
+     goes on. A label is only taken when it is a button's worth of words. */
+  function cardActionHtml(nx) {
+    var a = String(nx.card_action || '');
+    if (!a) return null;
+    var label = String(nx.card_action_label || '');
+    if (label.length > 30 || /[.:]/.test(label)) label = '';
+    var word = function (fallback) { return esc(label || fallback); };
+    if (a === 'go-routes') {
+      return deadRow(deadBtn(word('OPEN THAT DAY'), 'go-routes',
+        { date: isoOf(nx.route_date) || isoOf(nx.delivery_date) }));
+    }
+    if ((a === 'order-open' || a === 'order-edit') && nx.order_id) {
+      return deadRow(deadBtn(word('OPEN THIS ORDER'), 'order-edit', { id: nx.order_id }));
+    }
+    if (a === 'go-money') return deadRow(deadBtn(word('OPEN THE MONEY SCREEN'), 'go-money', {}));
+    if (a === 'recovery-open' && nx.service_recovery_id) {
+      return deadRow(deadBtn(word('OPEN THIS MAKE-UP DELIVERY'), 'recovery-open', { id: nx.service_recovery_id }));
+    }
+    return null;
+  }
+
   function todayExceptionHtml(nx) {
     if (nx.type === 'PROMISE_AT_RISK') return promiseRiskHtml(nx);
     var actions = '';
+    /* A CARD THAT BLOCKS OR DEMANDS ACTION OPENS WHAT IT IS ABOUT (operator-dead-ends-1, 5.0H.106.6).
+       See deadEndActions: the types it knows are decided there, before the chain below, so a card
+       about a driver's phone can no longer end up on the truck-capacity sheet. */
+    var dead = deadEndActions(nx);
     /* A PHONE THAT PAIRED ITSELF (2026-09-05). The approval tap is gone; the
        control that replaced it is right here, on the card that announced the
        phone, so the owner never has to go looking for a Devices screen. */
-    if (nx.device_id) {
+    if (dead !== null) {
+      actions = dead;
+    } else if (nx.device_id) {
       actions = '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--quiet btn--sm" data-act="revoke-driver-dev" ' +
             'data-id="' + esc(nx.device_id) + '">REVOKE THIS PHONE</button>' +
@@ -2793,11 +2926,6 @@
           '<button type="button" class="btn btn--primary" data-act="go-routes" ' +
             'data-date="' + esc(nx.entity_id) + '">OPEN THAT DAY</button>' +
         '</div>';
-    } else if (nx.obligation_type === 'GET_TRUCK_INFO') {
-      actions = '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" ' +
-            'data-id="drivers">OPEN DRIVERS &amp; TRUCKS</button>' +
-        '</div>';
     } else if (nx.obligation_type === 'CUSTOMER_FOLLOW_UP') {
       /* ONE CARD FOR THE WHOLE CATEGORY (P5A card, reshaped P5B, 2026-09-20).
        *
@@ -2830,11 +2958,6 @@
       actions = '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--primary" data-act="go-routes" ' +
             'data-date="' + esc(nx.entity_id) + '">OPEN THE NEW PLAN</button>' +
-        '</div>';
-    } else if (nx.obligation_type === 'TRUCK_CAPACITY_CONCERN') {
-      actions = '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" ' +
-            'data-id="drivers">OPEN DRIVERS &amp; TRUCKS</button>' +
         '</div>';
     } else if (nx.obligation_type === 'DAY_REVIEW') {
       /* THE DAY-AFTER REVIEW (P1, 2026-09-20). The owner finished a Saturday, opened this screen
@@ -2912,19 +3035,20 @@
           '<button type="button" class="btn btn--primary" data-act="go-routes" ' +
             'data-date="' + esc(nx.route_date || (state.todayData && state.todayData.date) || '') + '">OPEN THE DAY</button>' +
         '</div>';
-    } else if (nx.driver_id) {
-      /* A truck nobody has measured is the single most common thing that stops
-         a Saturday, and it is repairable from here. */
-      actions = '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--primary" data-act="fix-truck" ' +
-            'data-id="' + esc(nx.driver_id) + '">SAY WHAT IT CAN CARRY</button>' +
-        '</div>';
+    } else if (cardActionHtml(nx) !== null) {
+      /* THE SERVER SAID WHAT THE CARD IS FOR (operator-dead-ends-1). card_action was sent on every
+         PROBLEM card and read by nothing: "RE-APPROVE THE ROUTE" opened the order. A known action is
+         honoured before anything else is guessed from an id. */
+      actions = cardActionHtml(nx);
     } else if (nx.order_id) {
       actions = '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--primary" data-act="order-edit" ' +
             'data-id="' + esc(nx.order_id) + '">OPEN THIS ORDER</button>' +
         '</div>';
     }
+    /* THERE IS NO "driver_id => the truck sheet" FALLBACK ANY MORE. It was the card of last resort for
+       every card that named a driver (a phone, a closeout, a training status, cash, duplicate hours),
+       and the sheet it opened is for what a truck can carry. A truck card names its truck above. */
     return exceptionCard(esc(nx.title), esc(nx.detail || ''),
       esc(nx.recommended_action || ''), actions, nx.card_keys);
   }
@@ -8468,10 +8592,35 @@
     }
     /* THE DAY CARD'S OWN TAPS (OS1-C). */
     if (act === 'cycle-phones') {
+      /* The Driver phones card, on the driver's own row when the card names him
+         (operator-dead-ends-1). It lists the Saturday on the day card; a card about another day,
+         or a screen without that list, opens that day instead of saying nothing. */
       var pcard = document.querySelector('.card--phones');
-      if (pcard && pcard.scrollIntoView) { pcard.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+      var pdrv = t.getAttribute('data-driver');
+      var prow = null;
+      if (pcard && pdrv) {
+        Array.prototype.some.call(pcard.querySelectorAll('.prow[data-driver-id]'), function (r) {
+          if (r.getAttribute('data-driver-id') === pdrv) { prow = r; return true; }
+          return false;
+        });
+      }
+      var pwhen = isoOf(t.getAttribute('data-date'));
+      var phonesDay = state.todayData && state.todayData.saturday && state.todayData.saturday.date;
+      if (pcard && pcard.scrollIntoView && (!pwhen || !phonesDay || pwhen === phonesDay)) {
+        if (prow) { prow.classList.add('prow--focus'); prow.setAttribute('data-landed', '1'); }
+        (prow || pcard).scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+      if (pwhen) { adoptRouteDate(pwhen); if (overlayOpen()) closeSheet(); state.screen = 'routes'; render(); return; }
       toast('Each driver’s phone is listed under the day.');
       return;
+    }
+    /* A DRIVER'S RECORD ON DRIVERS & TRUCKS (operator-dead-ends-1): the roster opens with his row
+       outlined, where TRAINED / NEEDS TRAINING, PAIR PHONE and the truck are. */
+    if (act === 'roster-open') {
+      state.rosterFocus = id || null;
+      if (overlayOpen()) closeSheet();
+      state.screen = 'more:drivers'; render(); return;
     }
     if (act === 'cycle-paytexts') {
       var pdate = t.getAttribute('data-date');
@@ -8976,7 +9125,19 @@
         .then(function () { if (tlSays) tlSays.textContent = 'Linked. That money is counted once.'; loadMoneyTruth(); })
         .catch(function (e) { if (tlSays) tlSays.textContent = e.message; });
     }
-    if (act === 'recovery-open') return openRecoverySheet(id);
+    if (act === 'recovery-open') {
+      /* FROM TODAY NOTHING HAS LOADED THE LIST THIS SHEET READS (operator-dead-ends-1). The sheet looks
+         the make-good up in what ORDERS loaded; opened from a TODAY card on a phone that had not visited
+         ORDERS, it found nothing and returned without a word — a card whose button did nothing. */
+      var recKnown = (state.recoveries || []).some(function (x) { return x.service_recovery_id === id; }) ||
+        (state.orders || []).some(function (x) { return x.service_recovery_id === id; });
+      if (recKnown) return openRecoverySheet(id);
+      return api('/operator/orders').then(function (data) {
+        state.orders = data.orders || [];
+        state.recoveries = data.service_recovery || [];
+        openRecoverySheet(id);
+      }).catch(function (err) { toast('Could not open that: ' + err.message); });
+    }
     if (act === 'recovery-resolve') {
       return api('/operator/back-office', { method: 'POST', body: { recovery_action: {
         id: id, action: 'RESOLVE',
@@ -9124,6 +9285,7 @@
          its day says so; one that does not keeps the old behaviour. */
       var grd = t.getAttribute('data-date');
       if (grd) adoptRouteDate(grd);
+      if (overlayOpen()) closeSheet();
       state.screen = 'routes'; render(); return;
     }
     /* SEND THE TEXTS (5.0H.79G) — the Saturday card's way into the same send
@@ -9144,6 +9306,13 @@
     }
     if (act === 'go-money') {
       if (state.screen !== 'money') state.moneyDate = state.screen === 'today' ? closingDayFromToday() : null;
+      /* A card or a review line can name the day and the place on MONEY it is about
+         (operator-dead-ends-1): data-date is the day, data-focus is 'pay' (People to pay) or 'cash'
+         (Cash not yet with HSF). */
+      var gmDate = isoOf(t.getAttribute('data-date'));
+      if (gmDate) state.moneyDate = gmDate;
+      state.moneyFocus = t.getAttribute('data-focus') || null;
+      if (overlayOpen()) closeSheet();
       state.screen = 'money'; render(); return;
     }
     if (act === 'go-today') { state.screen = 'today'; render(); return; }
@@ -9177,6 +9346,12 @@
     if (act === 'more-open') {
       var moreDate = t.getAttribute('data-date');
       if (moreDate && /^\d{4}-\d{2}-\d{2}$/.test(moreDate)) state.packetDate = moreDate;
+      /* HISTORICAL_CLOSEOUT_NEEDED names the day and the orders (operator-dead-ends-1): RECORD A MANUAL DAY
+         opens on that day, already showing it, with those customers marked. */
+      if (id === 'manualday') {
+        state.manualDayAsk = isoOf(moreDate)
+          ? { date: isoOf(moreDate), orders: String(t.getAttribute('data-orders') || '').split(',').filter(Boolean) } : null;
+      }
       state.screen = 'more:' + id; render(); return;
     }
     if (act === 'more-back') { state.screen = 'more'; render(); return; }
@@ -9731,7 +9906,7 @@
          that order. */
       var o = (state.orders || []).filter(function (x) {
         return x.service_recovery_id === id; })[0];
-      if (!o) return;
+      if (!o) { toast('That make-up delivery is not on the list now \u2014 it may already be done.'); return; }
       r = { service_recovery_id: id, customer_name: o.customer_name,
             what: o.recovery_what, reason: o.recovery_reason,
             pricing_treatment: o.recovery_pricing_treatment,
@@ -10022,6 +10197,14 @@
     });
   }
 
+  /* A card or a review line named a place on MONEY (go-money data-focus, operator-dead-ends-1). Applied
+     when that section has been drawn, once, and only on the MONEY screen. */
+  function applyMoneyFocus(which) {
+    if (state.moneyFocus !== which || state.screen !== 'money') return;
+    state.moneyFocus = null;
+    landOn(which === 'cash' ? el('cashCard') : el('payBody'));
+  }
+
   function renderPeopleToPay(d) {
     var box = el('payBody'); if (!box) return;
     api('/operator/back-office?view=people-to-pay').then(function (r) {
@@ -10029,6 +10212,7 @@
       if (!people.length) {
         box.innerHTML = '<section class="card"><h2>People to pay</h2>' +
           '<p class="empty">Nobody is owed anything that HSF knows about.</p></section>';
+        applyMoneyFocus('pay');
         return;
       }
       box.innerHTML = '<section class="card">' +
@@ -10059,6 +10243,7 @@
         '<p class="sub">This is what is owed. Nobody is marked paid until you ' +
           'record a payment.</p>' +
       '</section>';
+      applyMoneyFocus('pay');
     }).catch(function () {
       box.innerHTML = '<section class="card"><h2>People to pay</h2>' +
         '<p class="empty">This did not load. It is not saying nobody is owed.</p></section>';
@@ -10070,7 +10255,7 @@
     var html = '';
 
     var cash = d.cash_with_driver || [];
-    html += '<section class="card"><h2>Cash not yet with HSF</h2>';
+    html += '<section class="card" id="cashCard" data-lands="1"><h2>Cash not yet with HSF</h2>';
     if (!cash.length) {
       html += '<p class="empty">No cash is recorded as still being with a driver.</p>';
     } else {
@@ -10130,6 +10315,7 @@
       '</section>';
     }
     box.innerHTML = html;
+    applyMoneyFocus('cash');
   }
 
   function dollars(cents) {
@@ -10288,7 +10474,7 @@
       /* PEOPLE TO PAY (5.0H.72). Not a payroll report — a list of people and
          one button each. Bray should never have to open a report before he can
          pay somebody. */
-      '<div id="payBody"></div>' +
+      '<div id="payBody" data-lands="1"></div>' +
       /* SPENDING LIVES WITH THE MONEY, and is deliberately small. Two fields,
          no categories, no accounting. It is a note that money left, not a
          ledger. */
@@ -11847,6 +12033,28 @@
    * A CLEAN DAY IS A NUMBER AND A BUTTON. Seven deliveries with nothing wrong must not produce
    * ten cards; the exceptions list is empty and CONFIRM is right there.
    */
+  /* THE LINE'S OWN ACTION, AS A BUTTON (operator-dead-ends-1). Each "Needs a decision" line named what to do
+     in capital letters and drew it as text. A line gets a button only where the screen that does it
+     exists: the cash and the money to chase are on MONEY, the hours have their sheet, a delivery nobody
+     recorded and a count to review open the order. Quiet buttons: the sheet's own primary is CONFIRM
+     SETTLEMENT. A kind that is not here keeps its words and nothing else. */
+  function reviewExceptionButton(x, date) {
+    var label = esc(String(x.action || '').slice(0, 40));
+    if (!label) return '';
+    var d = isoOf(date);
+    if (x.kind === 'CASH_NOT_BACK' || x.kind === 'CASH_AMOUNT_UNREPORTED') {
+      return deadBtn(label, 'go-money', { focus: 'cash', date: d }, true);
+    }
+    if (x.kind === 'CUSTOMER_STILL_OWES') return deadBtn(label, 'go-money', { date: d }, true);
+    if (x.kind === 'HOURS_UNKNOWN' && x.driver_id && d) {
+      return deadBtn(label, 'dm-hours', { driver: x.driver_id, date: d }, true);
+    }
+    if ((x.kind === 'DELIVERY_UNACCOUNTED' || x.kind === 'CUSTOM_COUNT_DEVIATION') && x.order_id) {
+      return deadBtn(label, 'order-edit', { id: x.order_id }, true);
+    }
+    return '';
+  }
+
   function dayReviewSheet(date) {
     api('/operator/day-review?date=' + encodeURIComponent(date)).then(function (d) {
       var r = d.review;
@@ -11888,9 +12096,11 @@
       }).join('');
 
       var exceptions = (r.exceptions || []).map(function (x) {
+        var go = reviewExceptionButton(x, date);
         return '<div class="note note--warn">' +
           '<strong>' + esc(x.what) + '</strong>' +
           '<p class="sub">' + esc(x.evidence || '') + '</p>' +
+          (go ? '<div class="rowcard-actions dr-do">' + go + '</div>' : '') +
         '</div>';
       }).join('');
 
@@ -12340,6 +12550,9 @@
     }
     if (which === 'problems') return renderProblems(head);
     if (which === 'manualday') {
+      var mdAsk = state.manualDayAsk || null;
+      state.manualDayAsk = null;
+      state.manualDayMark = mdAsk ? mdAsk.orders : null;
       el('main').innerHTML = head +
         '<section class="card">' +
           '<p class="sub">For a Saturday that ran on the Google Sheet and text ' +
@@ -12347,10 +12560,12 @@
             'happened — it does not invent times, routes or positions nobody ' +
             'measured.</p>' +
           '<label class="field"><span>Which day</span>' +
-            '<input id="md_date" type="date" value="' + esc(state.routeDate || todayIso()) + '"></label>' +
+            '<input id="md_date" type="date" value="' + esc((mdAsk && mdAsk.date) || state.routeDate || todayIso()) + '"></label>' +
           '<button type="button" class="btn btn--primary" data-act="md-load">SHOW THAT DAY</button>' +
         '</section>' +
         '<div id="mdBody"></div>';
+      /* Sent here by a card for one day: that day is already showing (HISTORICAL_CLOSEOUT_NEEDED). */
+      if (mdAsk) loadManualDay();
       return;
     }
     if (which === 'health') {
@@ -12469,6 +12684,7 @@
         return;
       }
       var drivers = d.drivers || [];
+      var marked = state.manualDayMark || [];
       host.innerHTML =
         (d.app_ran_this_day
           ? '<div class="note-inline"><strong>HSF sent routes for this day.</strong> ' +
@@ -12488,7 +12704,8 @@
                 '<span class="pill pill--assigned">Already recorded</span></div>' +
                 '<p class="rowcard-meta">' + esc(o.already_on || '') + '</p></div>';
             }
-            return '<div class="rowcard" data-md-order="' + esc(o.order_id) + '">' +
+            return '<div class="rowcard' + (marked.indexOf(o.order_id) !== -1 ? ' rowcard--focus' : '') +
+              '" data-md-order="' + esc(o.order_id) + '">' +
               '<div class="rowcard-top"><strong>' + esc(o.customer_name) + '</strong>' +
                 (o.amount_due_display
                   ? '<span class="pill">$' + esc(o.amount_due_display) + '</span>' : '') + '</div>' +
@@ -12518,6 +12735,7 @@
             'positions are recorded — nobody measured them, and a made-up number ' +
             'would be worse than none.</p>' +
         '</section>';
+      if (marked.length) landOn(host.querySelector('.rowcard--focus'));
     }).catch(function (e) {
       host.innerHTML = '<p class="err">' + esc(e.message) + '</p>';
     });
@@ -13533,6 +13751,17 @@
       var host = el('rosterBody');
       host.innerHTML = rosterTableHtml(d, forDate);
       timing.table_ms = since();
+      /* A card sent him here for one driver (roster-open): that row, outlined and in view. */
+      if (state.rosterFocus) {
+        var rfId = state.rosterFocus;
+        state.rosterFocus = null;
+        Array.prototype.some.call(host.querySelectorAll('tr[data-roster-driver]'), function (tr) {
+          if (tr.getAttribute('data-roster-driver') !== rfId) return false;
+          tr.classList.add('row--focus');
+          landOn(tr);
+          return true;
+        });
+      }
       var byId = {};
       d.drivers.forEach(function (r) { byId[r.id] = r; });
       devP.then(function (devices) {
