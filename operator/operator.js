@@ -1565,28 +1565,40 @@
       } });
     };
 
-    send(false).then(function (r) {
-      var d = r && r.data;
-      if (d && d.needs_confirmation) {
-        /* The consequence, in the customer's terms, before it happens. */
-        var who = (d.breaks_promise || []).map(function (b) { return b.name; }).join(' and ');
-        if (!confirm(d.message + '\n\n' + who)) return;
-        return send(true).then(function (r2) { afterDefer(r2); });
-      }
-      afterDefer(r);
-    }).catch(function (err) {
-      toast('Nothing was moved — ' + (err && err.message ? err.message : 'try again'));
+    /* THE ANSWER IS THE BODY ITSELF (operator-silent-failures-1, B1).
+       api() resolves the parsed body, not {data: body}, and it THROWS when the body says ok:false.
+       This read `r.data`, so a move the server had made read "Nothing was moved." and the
+       promise-break question (HTTP 200, ok:false, needs_confirmation) could never be asked: it
+       arrives on err.payload. */
+    var askBreak = function (d) {
+      /* The consequence, in the customer's terms, before it happens. */
+      var who = (d.breaks_promise || []).map(function (b) { return b.name; }).join(' and ');
+      if (!confirm(d.message + '\n\n' + who)) return;
+      return send(true).then(afterDefer).catch(deferFailed);
+    };
+    send(false).then(afterDefer).catch(function (err) {
+      var d = err && err.payload;
+      if (d && d.needs_confirmation) return askBreak(d);
+      deferFailed(err);
     });
   }
 
+  function deferFailed(err) {
+    /* A reply that could not be read may still have moved them: say so, never "nothing". */
+    if (err && err.notData) {
+      toast('HSF could not confirm the move. Open ROUTES and check before trying again.');
+      return;
+    }
+    toast('Nothing was moved — ' + (err && err.message ? err.message : 'try again'));
+  }
+
   function afterDefer(r) {
-    var d = r && r.data;
-    if (!d || d.ok !== true) {
+    if (!r || r.ok !== true) {
       toast('Nothing was moved.');
       return;
     }
-    var who = (d.moved || []).map(function (m) { return m.customer_name; }).join(', ');
-    toast(who + ' moved off this Saturday. ' + (d.next_step || ''));
+    var who = (r.moved || []).map(function (m) { return m.customer_name; }).join(', ');
+    toast(who + ' moved off this Saturday. ' + (r.next_step || ''));
     /* Re-plan the day WITHOUT them and show the result, because the question
        "does it fit now?" is the only one Harlan has left. */
     renderRoutes();
@@ -11047,7 +11059,8 @@
    * difference between "we checked and it is fine" and "we cannot see that". */
   function loadDemand() {
     api('/operator/demand').then(function (r) {
-      var d = r && r.data;
+      /* The body is the answer (B1): api() resolves the parsed body itself. */
+      var d = r && r.scheduled_demand ? r : null;
       if (!d) { el('demandBody').innerHTML = '<p class="err">Could not load.</p>'; return; }
 
       var money = function (c) { return '$' + (Number(c || 0) / 100).toFixed(2); };
