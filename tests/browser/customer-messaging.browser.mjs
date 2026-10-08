@@ -43,7 +43,9 @@ const api = async (path, opts = {}) => {
 };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const stamp = String(Date.now()).slice(-6);
-const today = new Date().toISOString().slice(0, 10);
+/* the BUSINESS day (America/New_York), not the UTC date: after 8 PM Eastern the UTC date is already tomorrow's, and
+   "tomorrow" below would be the server's day after tomorrow (the server judges due and waiting by the Georgia day) */
+const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const shift = (d, n) => new Date(Date.parse(d + 'T12:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 const chrome = await Chrome.launch('tests/browser/artifacts');
 const js = (e) => chrome.eval(e);
