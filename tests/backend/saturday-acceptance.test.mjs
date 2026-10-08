@@ -114,9 +114,8 @@ console.log('\n== step 2: an acknowledgement draft exists, to the customer as Mr
   eq('the draft is offered', pv.status, 200, pv.data);
   const card = (pv.data && pv.data.card) || {};
   const rec = (card.variants || []).find((v) => v.id === 'RECOMMENDED');
-  /* MR. + LAST NAME (owner rule 2026-09-25). The fixture ends in a numeric stamp, which is not a
-     name, so the last name is "Online". */
-  ok('  it greets the customer as Mr. + last name', !!rec && rec.text.indexOf('Hi Mr. Online,') === 0, rec && rec.text);
+  /* owner rule 2026-10-06: the fixture records no title, so the greeting is the first name, never a guessed Mr./Ms. */
+  ok('  it greets the customer by first name (no title recorded), never a guessed Mr.', !!rec && rec.text.indexOf('Hi Zz,') === 0, rec && rec.text);
   eq('  addressed to the customer\'s number', card.phone, online && online.phone);
   eq('  and nothing has been sent yet', !!card.sent, false);
   const due = ((await req('/api/operator/messages-due')).data || {}).due || [];

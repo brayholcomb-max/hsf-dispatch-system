@@ -305,7 +305,8 @@ console.log('\n== the window in the words sent is the window HSF holds ==');
 
   ok('20. the generated draft names a window', noWin && /between .+ and .+\./.test(noWin.suggested_text || ''),
      noWin && noWin.suggested_text);
-  ok('    addressed Mr. + last name', noWin && /^Hi Mr\. Customer, /.test(noWin.suggested_text || ''),
+  /* owner rule 2026-10-06: no title recorded -> first name, never a guessed Mr. */
+  ok('    addressed by first name (no title recorded), never a guessed Mr.', noWin && /^Hi Promise, /.test(noWin.suggested_text || ''),
      noWin && noWin.suggested_text);
   /* Lyle widens it by hand to 7 to 3 before sending, and the client still carries the generated
      numbers: the words win. */
