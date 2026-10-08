@@ -508,7 +508,7 @@ export const onRequestGet = handler(async (context) => {
           stopsSettled: work.stops_settled, minutesOpen
         });
         add('WARN', 'DRIVER_CLOSEOUT_OPEN', words.headline, words.detail, {
-          driver_id: r.driver_id, driver_name: r.driver_name, route_id: r.id, route_date: date,
+          driver_id: r.driver_id, driver_name: r.driver_name, route_id: r.id,
           minutes_open: minutesOpen,
           /* The day the card is about, and the number to text (operator-dead-ends-1): the card's advice
              is a text to him, and the button opens his day. The roster's own phone field, or null. */
