@@ -385,7 +385,28 @@
     if (locked) { var m = el('main'); if (m) m.innerHTML = ''; }
   }
 
+  /* REVIEW WORLD ONE-TAP ENTRY. /api/review/enter (which exists only on a fake-data preview) stores a
+     device marked review:'REVIEW_WORLD' with no PIN. Only such a device, and only on a preview host
+     or a local dev server, skips the PIN: the token is still checked by the server on every call, and
+     the production host never matches. */
+  function isReviewDevice(d) {
+    var h = String(location.hostname || '');
+    return !!(d && d.token && d.review === 'REVIEW_WORLD' &&
+      (/^[a-z0-9-]+\.sop-20i\.pages\.dev$/.test(h) || h === 'localhost' || h === '127.0.0.1'));
+  }
+
   function showPin() {
+    var rd = loadDevice();
+    if (isReviewDevice(rd)) {
+      state.token = rd.token;
+      state.identity = rd.identity;
+      return api('/operator/enroll').then(function () { showApp(); }).catch(function () {
+        forgetDevice();
+        showEnroll();
+        var e = el('enrollErr');
+        if (e) { e.textContent = 'This review phone was reset. Open your review link again.'; e.hidden = false; }
+      });
+    }
     setLocked(true);
     el('pinCard').hidden = false;
     el('enrollCard').hidden = true;
