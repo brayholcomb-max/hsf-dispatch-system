@@ -7,6 +7,7 @@
  * Everything runs against the real schema in memory — every migration, every trigger. */
 import { freshDb, ins } from './_memory-db.mjs';
 import { dayMoney, dayMoneyOpen, openMoneyWords, hoursState } from '../../functions/_lib/day-money.mjs';
+import { settleCashNotBanked } from '../../functions/_lib/money-evidence.mjs';
 import { driverPaymentCustodyStatements, receivedCustodyStatements, depositStatement } from '../../functions/_lib/cash-custody.mjs';
 
 let passes = 0, failures = 0;
@@ -353,6 +354,49 @@ console.log('\n== what HSF never does with money ==');
     v.cash.with_drivers_counted_cents === 0 && v.position.known_costs_cents === 0, v.position);
   ok('a day’s position is withheld while anything is missing', v.position.contribution_cents === null, v.position.contribution_cents);
   ok('and it says plainly that it is not profit', /not profit/i.test(v.position.basis), v.position.basis);
+}
+
+console.log('\n== CASH COUNTED, NOT BANKED: the summary and Needs attention read one figure (5.0H.119.1) ==');
+{
+  /* The exact state production has: the cash was counted in (payment RECEIVED, $295 verified) and no custody
+     row says where it is. Needs attention asks about it; the day's summary used to say $0 to bank and
+     "all the money is accounted for". */
+  const { raw, db } = world([{ due: 29500, pay: { method: 'CASH', amount: 29500, custody: 'RECEIVED', recon: 'RECONCILED' } }]);
+  eq('0. the fixture is the state: counted in, and no custody row at all', custody(raw).length, 0);
+  const asked = await (await import('../../functions/_lib/money-evidence.mjs')).cashNotBanked(db);
+  eq('   Needs attention asks about exactly this delivery', asked.map((x) => [x.route_stop_id, x.counted_cents]), [[stopId(0), 29500]]);
+  let v = await dayMoney(db, DAY);
+  eq('a. the summary’s Cash to bank is the counted amount', v.summary.cash_to_bank_cents, 29500);
+  eq('   and it is the same figure Needs attention shows', v.summary.cash_to_bank_cents, asked.reduce((n, x) => n + x.counted_cents, 0));
+  eq('b. the day is NOT accounted for', v.summary.accounted_for, false);
+  ok('   and the sentence never says it is', !/accounted for/.test(v.summary.line), v.summary.line);
+  ok('   it names the amount instead', /\$295\.00 of cash is counted and not banked/.test(v.summary.line), v.summary.line);
+  eq('   the day itself is still closable (cash in the house never held a close open)', v.open.open_deliveries, 0);
+
+  /* Saying "in the house" moves it onto the deposit list: the same dollars, now from the custody row. */
+  await settleCashNotBanked(db, { stopId: stopId(0), where: 'HOUSE', who: 'BRAY', now: '2031-05-18T15:00:00.000Z' });
+  v = await dayMoney(db, DAY);
+  eq('c. in the house: still to bank, once (not counted twice)', [v.summary.cash_to_bank_cents, v.cash.to_deposit_cents, v.summary.cash_to_bank_unplaced_cents], [29500, 29500, 0]);
+  eq('   and still not accounted for', v.summary.accounted_for, false);
+
+  /* Depositing it ends the trail. */
+  await depositStatement(db, { ids: v.cash.to_deposit.map((d) => d.id), ts: '2031-05-18T15:00:00.000Z', who: 'BRAY', reference: 'slip 7' }).run();
+  v = await dayMoney(db, DAY);
+  eq('d. banked: nothing to bank, and now the day is accounted for', [v.summary.cash_to_bank_cents, v.summary.accounted_for], [0, true]);
+  ok('   with the plain sentence', /^All the money for this day is accounted for\.$/.test(v.summary.line), v.summary.line);
+}
+{
+  /* Banked on a stated date straight from Needs attention. */
+  const { db } = world([{ due: 29500, pay: { method: 'CASH', amount: 29500, custody: 'RECEIVED', recon: 'RECONCILED' } }]);
+  const r = await settleCashNotBanked(db, { stopId: stopId(0), where: 'BANKED', depositedOn: DAY, who: 'BRAY', now: '2031-05-18T15:00:00.000Z' });
+  const v = await dayMoney(db, DAY);
+  eq('e. "banked" from Needs attention: the summary agrees', [r.ok, v.summary.cash_to_bank_cents, v.summary.accounted_for], [true, 0, true]);
+}
+{
+  /* A different day’s unplaced cash is not this day’s. */
+  const { db } = world([{ due: 29500, pay: { method: 'CASH', amount: 29500, custody: 'RECEIVED', recon: 'RECONCILED' } }]);
+  const other = await dayMoney(db, '2031-05-24');
+  eq('f. another day’s summary does not borrow it', other.summary.cash_to_bank_cents, 0);
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);

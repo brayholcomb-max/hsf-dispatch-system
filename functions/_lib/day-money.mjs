@@ -41,6 +41,7 @@ import { customerFacingSenderName } from './sender-identity.mjs';
 import { BONUS_CENTS, LEDGER_CUTOVER, BONUS_CLASS } from './review-attribution.mjs';
 import { storedDaySql } from './business-date.mjs';
 import { loadEventRouteSql } from './day-association.mjs';
+import { cashNotBanked } from './money-evidence.mjs';
 
 const money = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
 const int = (v) => (v === null || v === undefined ? null : Number(v));
@@ -197,8 +198,11 @@ export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: gi
   const byDriverP = givenByDriver ? Promise.resolve(givenByDriver) : moneyByDriver(db, date).catch(() => null);
 
   const policyP = payStartBasis(db);
-  const [open, custody, pay, expenses, bonuses, rate, byDriver, owing, policy] = await Promise.all([
-    openP, custodyP, payP, expensesP, bonusP, rateP, byDriverP, owingP.catch(() => ({ results: [] })), policyP
+  /* Cash counted in whose whereabouts nobody has said (no custody row at all): the SAME rows MONEY → Needs
+     attention lists, for this delivery day. A failed read is not "none": it is carried as unreadable. */
+  const notBankedP = cashNotBanked(db, { date }).catch(() => null);
+  const [open, custody, pay, expenses, bonuses, rate, byDriver, owing, policy, notBankedRows] = await Promise.all([
+    openP, custodyP, payP, expensesP, bonusP, rateP, byDriverP, owingP.catch(() => ({ results: [] })), policyP, notBankedP
   ]);
 
   const custodyRows = (custody && custody.results) || [];
@@ -271,9 +275,30 @@ export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: gi
   if (!recordedExpenses) unknown.push('fuel, wood and running costs (nothing recorded)');
   if (open.unknown_collection_deliveries) unknown.push('what was collected at ' + plural(open.unknown_collection_deliveries, 'delivery', 'deliveries'));
 
+  /* THE ONE CASH-TO-BANK FIGURE. Cash in the house waiting for a deposit (a custody row held by the owner)
+     plus cash counted in with no custody row (asked on MONEY → Needs attention). The summary's "Cash to
+     bank" and its "accounted for" sentence both read `summary`; nothing on the screen re-derives them. */
+  const notBanked = notBankedRows || [];
+  const notBankedCents = notBanked.reduce((n, x) => n + Number(x.counted_cents || 0), 0);
+  const toBankCents = toDepositCents + notBankedCents;
+  const accountedFor = open.open_deliveries === 0 && toBankCents === 0 && notBankedRows !== null;
+  const summaryLine = accountedFor ? 'All the money for this day is accounted for.'
+    : open.open_deliveries ? openMoneyWords(open, { includeUnknown: false })
+    : notBankedRows === null ? 'The cash that was counted in could not be read just now.'
+    : money(toBankCents) + ' of cash is counted and not banked yet.';
+
   return {
     date,
     open,
+    summary: {
+      cash_to_bank_cents: toBankCents,
+      cash_to_bank_in_house_cents: toDepositCents,
+      cash_to_bank_unplaced_cents: notBankedCents,
+      cash_to_bank_unplaced_deliveries: notBanked.length,
+      cash_unreadable: notBankedRows === null,
+      accounted_for: accountedFor,
+      line: summaryLine
+    },
     customer: byDriver ? {
       charged_cents: byDriver.totals.expected_cents,
       received_cents: byDriver.totals.reconciled_cents,
@@ -285,7 +310,11 @@ export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: gi
       with_drivers_counted_cents: [...cashByDriver.values()].reduce((n, c) => n + c.counted_cents, 0),
       uncounted_deliveries: [...cashByDriver.values()].reduce((n, c) => n + c.uncounted_deliveries, 0),
       to_deposit_cents: toDepositCents,
-      to_deposit: deposits
+      to_deposit: deposits,
+      /* counted in, never put on the deposit list: the rows Needs attention asks about */
+      not_banked_cents: notBankedCents,
+      not_banked: notBanked.map((x) => ({ route_stop_id: x.route_stop_id, customer_name: x.customer_name,
+        counted_cents: x.counted_cents }))
     },
     drivers,
     costs: {

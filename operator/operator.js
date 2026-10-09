@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.119';
+  var OPERATOR_BUILD = 'Operator 5.0H.119.1';
 
   var state = {
     screen: 'today',
@@ -10819,15 +10819,22 @@
       return '<div class="ms-fig' + (cls ? ' ' + cls : '') + '"><span class="ms-label">' + label + '</span><strong class="ms-num">' +
         (cents === null || cents === undefined ? 'not known' : dmMoney(cents)) + '</strong></div>';
     };
-    var bank = d.cash ? d.cash.to_deposit_cents : 0;
-    var allIn = !d.open.open_deliveries;
-    var action = bank > 0
-      ? '<button type="button" class="btn btn--primary btn--big" data-primary-when-alone="1" data-act="dm-deposit">DEPOSIT ' + esc(dmMoney(bank)) + '</button>'
+    /* ONE SERVER FIGURE (5.0H.119.1): "Cash to bank" and "accounted for" are the server's own summary, which counts cash in
+       the house AND cash counted in that nobody has placed. Nothing here adds or compares them again. */
+    var sm = d.summary || {};
+    var bank = Number(sm.cash_to_bank_cents || 0);
+    var inHouse = Number(sm.cash_to_bank_in_house_cents || 0);
+    var unplaced = Number(sm.cash_to_bank_unplaced_cents || 0);
+    var allIn = !!sm.accounted_for;
+    var action = inHouse > 0
+      ? '<button type="button" class="btn btn--primary btn--big" data-primary-when-alone="1" data-act="dm-deposit">DEPOSIT ' + esc(dmMoney(inHouse)) + '</button>'
+      : unplaced > 0
+      ? '<button type="button" class="btn btn--primary btn--big" data-primary-when-alone="1" data-act="truth-review">SAY WHERE THE CASH IS</button>'
       : '<button type="button" class="btn ' + (allIn ? 'btn--quiet' : 'btn--primary btn--big') + '"' + (allIn ? '' : ' data-primary-when-alone="1"') + ' data-act="day-review" data-date="' + esc(d.date) + '">REVIEW &amp; CLOSE</button>';
     box.innerHTML = title +
       '<div class="ms-figs">' + fig('Collected', c ? c.received_cents : null) + fig('Still owed', c ? c.outstanding_cents : null) +
         fig('Cash to bank', bank) + '</div>' +
-      '<p class="ms-line">' + (allIn ? '\u2713 All the money for this day is accounted for.' : esc((d.words && (d.words.open_short || d.words.open)) || '')) + '</p>' +
+      '<p class="ms-line">' + (allIn ? '\u2713 ' : '') + esc(sm.line || '') + '</p>' +
       action +
       '<button type="button" class="btn btn--quiet btn--sm ms-paid" data-act="go-paid">HOW CUSTOMERS PAID</button>';
     syncMoneyPrimary();
@@ -10857,10 +10864,14 @@
     /* RED IS FOR WHAT IS WRONG, NOT FOR EVERY FIGURE. Money still out is ordinary work and
        reads as a sentence; only money nobody can account for is coloured. */
     lines.push('<div class="kv"><dt>HSF money</dt><dd>' +
-      (o.open_deliveries ? esc(d.words.open_short || d.words.open)
-        : '\u2713 all accounted for') + '</dd></div>');
+      (d.summary && d.summary.accounted_for ? '\u2713 all accounted for'
+        : esc((d.summary && d.summary.line) || d.words.open_short || d.words.open)) + '</dd></div>');
     lines.push('<div class="kv"><dt>Cash to deposit</dt><dd>' +
       (d.cash.to_deposit_cents > 0 ? dmMoney(d.cash.to_deposit_cents) : 'nothing waiting') + '</dd></div>');
+    if (d.cash.not_banked_cents > 0) {
+      lines.push('<div class="kv"><dt>Cash counted, not banked</dt><dd><span class="err">' + dmMoney(d.cash.not_banked_cents) +
+        '</span> \u00b7 say where it is under Needs attention</dd></div>');
+    }
     var owedPeople = (d.drivers || []).filter(function (x) { return (x.owed_cents || 0) > (x.paid_cents || 0); });
     var owedCents = owedPeople.reduce(function (n, x) { return n + ((x.owed_cents || 0) - (x.paid_cents || 0)); }, 0);
     var needHours = (d.drivers || []).filter(function (x) { return x.pay_state === 'HOURS_NEED_REVIEW'; });

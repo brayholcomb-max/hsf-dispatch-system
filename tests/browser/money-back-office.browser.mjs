@@ -224,6 +224,36 @@ console.log('\n== owner-review-train-3: ONE summary, the details behind a tap; h
   ok('  and tapping it closes the sheet and records nothing (the item stays unknown)', await waitFor(bray, `!document.getElementById('opSheet')`, 8000));
 }
 
+console.log('\n== 5.0H.119.1: cash counted, not banked -> the summary shows the amount and never says "accounted for" ==');
+{
+  /* The state production has: the cash was counted in and no custody row says where it is. The deposit above
+     ended the trail for A; take that row out of the trail (VOID, as a bad count would be) so A is exactly
+     "counted, not banked", then read the SAME day on the summary and on Needs attention. */
+  const amount = due(COUNTED);
+  sql(`UPDATE cash_custody SET status = 'VOID' WHERE route_stop_id = ${lit(stopOf(COUNTED))} AND held_by_kind IN ('OWNER', 'DEPOSITED')`);
+  const truth = (await call('/api/operator/money-truth')).data || {};
+  const mine = (truth.cash_not_banked || []).filter((x) => x.route_stop_id === stopOf(COUNTED));
+  ok('the server lists A as cash counted, not banked, at the counted amount', mine.length === 1 && mine[0].counted_cents === amount, mine);
+  const dmv = await dayMoney();
+  ok('the day-money answer carries ONE figure for it: the same amount, not accounted for',
+    dmv.summary && dmv.summary.cash_to_bank_cents === amount && dmv.summary.accounted_for === false &&
+    !/accounted for/.test(dmv.summary.line), dmv.summary);
+  /* Re-open this day the way the suite first did (the Money tab on its own opens the operator's current day). */
+  await bray.goto(API + '/operator/#day:' + DAY); await wait(2500);
+  await bray.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','go-money');
+    document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
+  await waitFor(bray, `document.getElementById('moneySummary') && /Cash to bank/.test(document.getElementById('moneySummary').innerText)`, 20000);
+  const want = '$' + (amount / 100).toFixed(2);
+  const shown = await waitFor(bray, `(function(){ var t=document.getElementById('moneySummary').innerText.replace(/\\s+/g,' ');
+    return t.indexOf('Cash to bank ${want}') >= 0; })()`, 20000);
+  const text = await bray.eval(`document.getElementById('moneySummary').innerText.replace(/\\s+/g,' ')`);
+  ok('the summary’s Cash to bank is the counted amount, not $0.00', shown, text);
+  ok('  and it never says all the money is accounted for', !/accounted for/i.test(text), text);
+  ok('  Needs attention counts the same delivery', await waitFor(bray, `/cash counted, not banked/.test((document.getElementById('truthBody')||{}).innerText||'')`, 20000));
+  ok('  the summary’s one action is to say where the cash is', await bray.eval(`!!document.querySelector('#moneySummary [data-act="truth-review"]')`));
+  await bray.screenshot('r2b-money-cash-not-banked-390');
+}
+
 bray.close();
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);
 process.exit(failures ? 1 : 0);

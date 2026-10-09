@@ -84,9 +84,13 @@ function cashRow(r) {
   };
 }
 
-export async function cashNotBanked(db, { from = CASH_TRAIL_FROM } = {}) {
-  const { results = [] } = await db.prepare(CASH_ROWS_SQL + ` ORDER BY r.route_date ASC, o.customer_name ASC`)
-    .bind(from).all();
+/* ONE LIST, TWO READERS (owner-review-train-3, 5.0H.119.1): MONEY → Needs attention lists every row, and
+   the MONEY summary for one day (`dayMoney`) asks for the same rows of that delivery day with `date`.
+   Cash counted and not banked is therefore one query; the summary can never disagree with the row. */
+export async function cashNotBanked(db, { from = CASH_TRAIL_FROM, date = null } = {}) {
+  const { results = [] } = await db.prepare(CASH_ROWS_SQL + (date ? ` AND r.route_date = ?` : '') +
+    ` ORDER BY r.route_date ASC, o.customer_name ASC`)
+    .bind(...(date ? [from, date] : [from])).all();
   return results.map(cashRow).filter((r) => r.counted_cents > 0);
 }
 
