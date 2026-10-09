@@ -8,9 +8,9 @@
  * "Mr. Rimm". This suite holds:
  *
  *   1. the one helper, against a table with a recorded title and a table with none;
- *   2. the Driver app's browser copy of it (sop-data.js), against the same table. The Driver copy
- *      still has the OLD default until the driver-release-train ships, so parity is asserted for
- *      the recorded-title rows only and SKIPPED for the no-title rows;
+ *   2. the Driver app's browser copy of it (sop-data.js), against the same tables: every row of
+ *      the recorded-title table, every row of the no-title table, and the CAPS table, with and
+ *      without a recorded title (hotfix-driver-title-1: the Driver copy no longer defaults to Mr.);
  *   3. EVERY customer template: "Mr. <Last>" with a recorded title, the first name without one, no
  *      em dash, and null (no draft) when there is no usable name;
  *   4. the Driver texts' neutral fallback when the last name is missing (never blocked mid-route);
@@ -220,21 +220,35 @@ vm.createContext(ctx);
 vm.runInContext(readFileSync(join(ROOT, 'sop-data.js'), 'utf8'), ctx, { filename: 'sop-data.js' });
 const HSF = ctx.HSF;
 ok('sop-data.js exports customerSalutation', typeof HSF.customerSalutation === 'function');
-/* PARITY IS ASSERTED FOR RECORDED-TITLE ROWS ONLY. The Driver copy (sop-data.js) still has the OLD
-   "Mr. + last name" default for a name with no recorded title; the server was fixed in
-   operator-silent-failures-1 (2026-10-08) and the Driver copy is fixed separately in the
-   driver-release-train. Until that ships, the NO-TITLE rows are deliberately NOT compared. When it
-   ships, delete this skip and run NO_TITLE through both. The CAPS table (section 3e, reorder-website-1,
-   2026-10-08: one-case first names AND surnames capitalised word by word, only two-letter all-caps
-   first names kept as initials) is likewise server-only: the Driver copy still capitalises by the
-   old rule, and Driver files are deliberately untouched in this change. */
-for (const [name] of NAMES) {
-  const t = titleFor(name);
+/* PARITY, FIELD FOR FIELD. The Driver copy (sop-data.js) is a port of the server helper, so every row of
+   every table is run through BOTH, with and without a recorded title, and the whole answer is compared
+   (ok, salutation, lastName, title, firstNameOnly), not just the greeting string. (hotfix-driver-title-1,
+   2026-10-09: the Driver copy used to end in `recorded || 'Mr.'`, which greeted a customer with no recorded
+   title as "Mr. Rimm".) The CAPS table (section 3e) is added below once it is defined. */
+const parityRows = [];
+for (const [name] of NAMES) { parityRows.push([name, titleFor(name)]); parityRows.push([name, null]); }
+for (const [name] of NO_TITLE) { parityRows.push([name, null]); parityRows.push([name, 'Ms.']); parityRows.push([name, 'Mr.']); }
+const parity = (name, t) => {
   const srv = customerSalutation(name, { title: t });
-  if (srv.firstNameOnly) continue;
-  eq('  browser ' + JSON.stringify(name) + ' (title ' + t + ')', HSF.customerSalutation(name, t || '').salutation, srv.salutation);
-}
-console.log('SKIP  browser parity for the ' + NO_TITLE.length + ' no-title rows: the Driver copy lags until the driver-release-train ships');
+  const brw = HSF.customerSalutation(name, t || '');
+  const pick = (a) => ({ ok: a.ok, salutation: a.salutation, lastName: a.lastName, title: a.title, firstNameOnly: !!a.firstNameOnly });
+  eq('  browser == server ' + JSON.stringify(name) + ' (title ' + t + ')', JSON.stringify(pick(brw)), JSON.stringify(pick(srv)));
+};
+for (const [name, t] of parityRows) parity(name, t);
+eq('  browser: "Martha Rimm" with no title is "Martha", never "Mr. Rimm"', HSF.customerSalutation('Martha Rimm', '').salutation, 'Martha');
+eq('  browser: "Martha Rimm" with title undefined', HSF.customerSalutation('Martha Rimm').salutation, 'Martha');
+eq('  browser: "Kathryn Hillingham"', HSF.customerSalutation('Kathryn Hillingham', '').salutation, 'Kathryn');
+eq('  browser: "JP Morgan" keeps the initials', HSF.customerSalutation('JP Morgan', '').salutation, 'JP');
+eq('  browser: "Scott Mansworth"', HSF.customerSalutation('Scott Mansworth', '').salutation, 'Scott');
+eq('  browser: "Colin Lyllingham"', HSF.customerSalutation('Colin Lyllingham', '').salutation, 'Colin');
+eq('  browser: "Ann Webb" with Mrs. is "Mrs. Webb"', HSF.customerSalutation('Ann Webb', 'Mrs.').salutation, 'Mrs. Webb');
+eq('  browser: no title is flagged firstNameOnly with no title', JSON.stringify([HSF.customerSalutation('Martha Rimm', '').firstNameOnly, HSF.customerSalutation('Martha Rimm', '').title]), '[true,null]');
+eq('  browser: still reports the surname for labels', HSF.customerSalutation('Martha Rimm', '').lastName, 'Rick');
+eq('  browser: greetName with no title', HSF.greetName('', 'Martha Rimm'), 'Martha');
+eq('  browser: greetName with a recorded Mrs.', HSF.greetName('Mrs.', 'Martha Rimm'), 'Mrs. Rimm');
+eq('  browser: greetName of a blank name', HSF.greetName('', ''), null);
+eq('  browser: greetSuffix with no title', HSF.greetSuffix({ title: '', name: 'Martha Rimm' }), ', Martha');
+eq('  browser: greetSuffix of a blank name', HSF.greetSuffix({ title: 'Mr.', name: '' }), '');
 eq('  browser keeps a recorded title', HSF.customerSalutation('Ann Webb', 'Mrs.').salutation, 'Mrs. Webb');
 eq('  browser: a recorded title outranks a typed one', HSF.customerSalutation('Mr. Johnson', 'Mrs.').salutation, 'Mrs. Johnson');
 eq('  the flag words are the same', HSF.LAST_NAME_NEEDED_WORDS, LAST_NAME_NEEDED_WORDS);
@@ -357,6 +371,9 @@ console.log('\n== 3e. names typed in one case are capitalised in EVERY template 
     eq(t + ' no title -> ' + first, customerSalutation(typed).salutation, first);
     eq(t + ' recorded Mr. -> Mr. ' + last, customerSalutation(typed, { title: 'Mr.' }).salutation, 'Mr. ' + last);
     eq(t + ' properFirstName', properFirstName(typed), first);
+    /* the Driver's browser copy reads the CAPS table the same way, with and without a recorded title */
+    parity(typed, null);
+    parity(typed, 'Mr.');
   }
   /* ...a one-word name with a recorded title (the "Mr. dave" the owner saw) */
   eq('"dave" with Mr. -> Mr. Dave', customerSalutation('dave', { title: 'Mr.' }).salutation, 'Mr. Dave');
@@ -407,23 +424,33 @@ console.log('\n== 3e. names typed in one case are capitalised in EVERY template 
   eq('follow-up card title for "dave smith"', followUpTitle('dave smith'), 'Check in with Dave about yesterday');
 }
 
-console.log('\n== 4. the Driver texts never block a driver: a plain greeting and a flag ==');
+console.log('\n== 4. the Driver texts never block a driver: the recorded title, the first name, or a plain greeting and a flag ==');
 {
   const M = HSF.MESSAGES;
-  const eta = M.preArrival({ partOfDay: 'MORNING', title: '', name: NICO, driver: 'Lowell', eta: '9:05 AM' });
+  /* A RECORDED title: the title + the surname. */
+  const eta = M.preArrival({ partOfDay: 'MORNING', title: 'Mr.', name: NICO, driver: 'Lowell', eta: '9:05 AM' });
   checkText('driver ETA', eta);
   ok('  starts "Good morning, Mr. Du Pienaar."', eta.indexOf('Good morning, Mr. Du Pienaar.') === 0, eta);
-  const etaCassius = M.preArrival({ partOfDay: 'MORNING', title: '', name: 'Cassius', driver: 'Lowell', eta: '9:05 AM' });
-  ok('driver ETA with no last name: a neutral greeting, still sendable', etaCassius.indexOf('Good morning. This is Lowell') === 0, etaCassius);
-  ok('  never the first name', !/Cassius/.test(etaCassius), etaCassius);
+  /* NO recorded title: the FIRST name, never "Mr." (the 10/9 production defect: "Good morning, Mr. Rimm"). */
+  const etaRick = M.preArrival({ partOfDay: 'MORNING', title: '', name: 'Martha Rimm', driver: 'Lowell', eta: '9:05 AM' });
+  ok('driver ETA with no recorded title: the first name', etaRick.indexOf('Good morning, Martha. This is Lowell') === 0, etaRick);
+  ok('  never "Mr." and never the surname', !/Mr\.|Rick/.test(etaRick), etaRick);
+  eq('driver thank-you draft with no recorded title', M.thankYouDraft({ title: '', name: 'Martha Rimm' }).slice(0, 22), 'Thank you, Martha. You');
+  eq('driver review-link draft with no recorded title', M.reviewLinkDraft({ title: '', name: 'Martha Rimm', link: 'https://x' }).slice(0, 28), 'Thank you again, Martha. Her');
+  ok('driver absentEnough with no recorded title', M.absentEnough({ partOfDay: 'AFTERNOON', title: '', name: 'Kathryn Hillingham' }).indexOf('Good afternoon, Kathryn. I stopped by') === 0);
+  /* A recorded title with a surname still wins over the first name. */
+  eq('driver thank-you draft with a recorded Mrs.', M.thankYouDraft({ title: 'Mrs.', name: 'Martha Rimm' }).slice(0, 25), 'Thank you, Mrs. Rimm. You');
+  /* NOTHING usable (blank, lone initial, household): a plain greeting, still sendable. */
+  const etaBlank = M.preArrival({ partOfDay: 'MORNING', title: '', name: 'J.', driver: 'Lowell', eta: '9:05 AM' });
+  ok('driver ETA with no usable name: a neutral greeting, still sendable', etaBlank.indexOf('Good morning. This is Lowell') === 0, etaBlank);
   for (const k of ['absentEnough', 'absentNotEnough']) {
-    const t = M[k]({ partOfDay: 'AFTERNOON', title: '', name: NICO });
+    const t = M[k]({ partOfDay: 'AFTERNOON', title: 'Mr.', name: NICO });
     checkText('driver ' + k, t);
-    const c = M[k]({ partOfDay: 'AFTERNOON', title: '', name: 'Cassius' });
-    ok('driver ' + k + ' with no last name: neutral', c.indexOf('Good afternoon. I stopped by') === 0 && !/Cassius/.test(c), c);
+    const c = M[k]({ partOfDay: 'AFTERNOON', title: '', name: 'The Smith Family' });
+    ok('driver ' + k + ' with no usable name: neutral', c.indexOf('Good afternoon. I stopped by') === 0 && !/Smith/.test(c), c);
   }
-  checkText('driver thank-you draft', M.thankYouDraft({ title: '', name: NICO }));
-  checkText('driver review link draft', M.reviewLinkDraft({ title: '', name: NICO, link: 'https://x' }));
+  checkText('driver thank-you draft', M.thankYouDraft({ title: 'Mr.', name: NICO }));
+  checkText('driver review link draft', M.reviewLinkDraft({ title: 'Mr.', name: NICO, link: 'https://x' }));
   const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
   ok('app.js passes the WHOLE name to the templates, never a first name',
      !/firstName:\s*firstNameOf\(s\.name\)/.test(app) && /name: s\.name/.test(app));

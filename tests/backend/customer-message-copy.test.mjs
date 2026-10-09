@@ -98,8 +98,11 @@ console.log('\n== 3. the day-of ETA, from the driver\'s phone ==');
   }
   ok('the day-of ETA template exists', typeof preArrival === 'function');
   if (preArrival) {
-    const t = preArrival({ partOfDay: 'Morning', title: '', name: 'ZZ Test Customer', driver: 'Sam', eta: '10:15 AM' });
+    /* A RECORDED title: the title + the surname. With none recorded the Driver greets by first name (hotfix-driver-title-1). */
+    const t = preArrival({ partOfDay: 'Morning', title: 'Mr.', name: 'ZZ Test Customer', driver: 'Sam', eta: '10:15 AM' });
     ok('greets the customer as Mr. + last name', /^Good morning, Mr\. Customer\./.test(t), t);
+    const tNo = preArrival({ partOfDay: 'Morning', title: '', name: 'ZZ Test Customer', driver: 'Sam', eta: '10:15 AM' });
+    ok('with NO recorded title it greets by first name, never a guessed Mr.', /^Good morning, ZZ\. This is Sam/.test(tNo) && !/Mr\./.test(tNo), tNo);
     ok('signed by the driver, not Lyle', /This is Sam with High School Firewood\./.test(t) && !/Lyle/.test(t), t);
     ok('says they are headed there now with a precise time', /headed your way now and expect to arrive around 10:15 AM\./.test(t), t);
     ok('no review language', !REVIEW.test(t));
