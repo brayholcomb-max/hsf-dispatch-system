@@ -145,12 +145,12 @@ try {
   console.log('\n== the ORDERS row ==');
   await click('#tabs [data-screen="orders"]');
   ok('the referred order is on ORDERS', await waitFor(`document.querySelector('[data-act="order-edit"][data-id=${JSON.stringify(RID)}]')`, 30000));
-  const WANT = 'REFERRED BY QUINN';
+  const WANT = 'Referred by Quinn';
   ok('it carries the sticker with the first name', await waitFor(`(function(){ var b = document.querySelector('[data-act="order-edit"][data-id=${JSON.stringify(RID)}]'); var row = b && b.closest('.rowcard'); return row && row.querySelector('.ref-sticker') && row.querySelector('.ref-sticker').textContent === ${JSON.stringify(WANT)}; })()`, 15000));
   ok('an order nobody referred has none', await js(`(function(){ var b = document.querySelector('[data-act="order-edit"][data-id=${JSON.stringify(ids[0])}]'); var row = b && b.closest('.rowcard'); return !!row && !row.querySelector('.ref-sticker'); })()`));
   const rowSticker = await js(`(function(){ var b = document.querySelector('[data-act="order-edit"][data-id=${JSON.stringify(RID)}]'); var s = b.closest('.rowcard').querySelector('.ref-sticker'); var cs = getComputedStyle(s);
-    return { fontPx: parseFloat(cs.fontSize), rem: parseFloat(getComputedStyle(document.documentElement).fontSize), bg: cs.backgroundColor }; })()`);
-  ok('  readable (at least 12px) and its own colour, not a status colour', rowSticker.fontPx >= 12 && rowSticker.bg === 'rgb(109, 40, 217)', rowSticker);
+    return { fontPx: parseFloat(cs.fontSize), rem: parseFloat(getComputedStyle(document.documentElement).fontSize), bg: cs.backgroundColor, color: cs.color, border: cs.borderTopColor, transform: cs.textTransform, weight: cs.fontWeight }; })()`);
+  ok('  readable (at least 12px), quiet: no purple, no fill, no capitals', rowSticker.fontPx >= 12 && rowSticker.bg === 'rgba(0, 0, 0, 0)' && rowSticker.transform === 'none' && Number(rowSticker.weight) < 700 && !/109, 40, 217|76, 29, 149/.test(rowSticker.bg + rowSticker.border + rowSticker.color), rowSticker);
 
   console.log('\n== the order sheet ==');
   await click('[data-act="order-edit"][data-id="' + RID + '"]');
@@ -207,8 +207,8 @@ try {
   /* In the review train the focus day's cards fold under the day card ("N more for this day"); a day further out
      keeps its card on the list. Either way it is one card, with the sticker and one action. */
   ok('the card for a referrer who is not driving appears, with the sticker and one action',
-    await waitFor(`(function(){ var cs = [].slice.call(document.querySelectorAll('#main .exc')).filter(function (c) { return c.textContent.indexOf('Refaway') !== -1 || c.textContent.indexOf('REFERRED BY SAM') !== -1 && /not driving|isn.t driving/.test(c.textContent); });
-      return cs.length === 1 && cs[0].querySelector('.ref-sticker') && cs[0].querySelectorAll('button').length === 1 && cs[0].textContent.indexOf('REFERRED BY SAM') !== -1; })()`, 40000));
+    await waitFor(`(function(){ var cs = [].slice.call(document.querySelectorAll('#main .exc')).filter(function (c) { return c.textContent.indexOf('Refaway') !== -1 || c.textContent.indexOf('Referred by Sam') !== -1 && /not driving|isn.t driving/.test(c.textContent); });
+      return cs.length === 1 && cs[0].querySelector('.ref-sticker') && cs[0].querySelectorAll('button').length === 1 && cs[0].textContent.indexOf('Referred by Sam') !== -1; })()`, 40000));
   ok('and the day card itself, when the referral is what blocks the day, carries the sticker on its head',
     await js(`(function(){ var c = document.querySelector('.card--cycle'); if (!c) return true; var h = c.querySelector('.cycle-head');
       return !/NOT DRIVING/i.test(h ? h.textContent : '') || !!c.querySelector('.ref-line .ref-sticker'); })()`));

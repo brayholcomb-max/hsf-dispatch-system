@@ -915,9 +915,8 @@ export async function deriveObligations(db, { date = null } = {}) {
         pending.push({
           type: 'REFERRER_NOT_DRIVING', entityType: 'order', entityId: id, urgency: 'HIGH',
           summary: (o.customer_name || 'A customer') + ' was referred by ' + who + ', who isn\u2019t driving ' + dw,
-          detail: 'Ask ' + who + ' or move this order. Blocking: yes \u2014 APPROVE & SEND for ' + dw +
-            ' waits until ' + who + ' is driving (the order then goes with him by itself) or you choose to ' +
-            'deliver without ' + who + ' this time.'
+          detail: 'Ask ' + who + ' to drive ' + dw + ', or move this order. ' + dw + ' cannot be sent until ' + who +
+            ' is driving (the order then goes with him by itself) or you choose to deliver without ' + who + ' this time.'
         });
       }
       const { results: openRef = [] } = await db.prepare(

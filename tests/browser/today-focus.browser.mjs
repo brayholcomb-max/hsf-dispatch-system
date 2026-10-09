@@ -15,6 +15,10 @@
  *      WHAT CHANGED are one tap away, behind "Recent changes";
  *   4. an empty TODAY says "Nothing needs you right now" with the next thing in one tappable line;
  *   5. at 390 and 320: no sideways scroll, and nothing ends up under the tab bar.
+ *   6. (owner-review-train-3) only the single most important item takes TODAY; everything else is ONE line,
+ *      "N more things", that opens a page of its own with a back button in the header (not an in-place
+ *      expander); alerts, the name, MORE and LOCK live in one Menu button. Checks 1, 3 and 4 above are read on
+ *      the page where the thing now is: the lead on TODAY, the rest (and "Recent changes") on that page.
  *
  * Fixtures: a far-future day (emptyDays) with a driver who said yes and has no truck (Bray's
  * GET_TRUCK_INFO) and a long-distance order with no price (Lyle's). Taken out of production at the
@@ -131,10 +135,19 @@ const goToday = async () => {
   return up;
 };
 
-/* The visible main list: every card above "Recent changes" that is not folded behind a tap. */
+/* owner-review-train-3: TODAY shows ONE item; the others are on the page behind "N more things". */
+const openMore = async () => {
+  await js(`(function(){ var b=document.querySelector('#main [data-act="today-more"]'); if(b) b.click(); return !!b; })()`);
+  return waitFor(`document.querySelector('#todayMoreHead') && !document.querySelector('#todayMoreHead').classList.contains('today-off')`, 10000);
+};
+const backToLead = async () => {
+  await js(`(function(){ var b=document.getElementById('backBtn'); if(b && !b.hidden) b.click(); return 1; })()`);
+  return waitFor(`document.querySelector('#todayMore') && !document.querySelector('#todayMore').classList.contains('today-off')`, 10000);
+};
+/* The visible main list: every card on the page being shown that is not folded behind a tap. */
 const MAIN_LIST = `(function(){
   var main=document.getElementById('main');
-  var shut=function(n){ var d=n.closest('details'); return !!(d && !d.open); };
+  var shut=function(n){ var d=n.closest('details'); return !!((d && !d.open) || n.closest('.today-off')); };
   var cards=[].slice.call(main.querySelectorAll('.exc, .card--cycle')).filter(function(n){ return !n.closest('#recentBox') && !shut(n); });
   return cards.map(function(n, i){
     var m=n.querySelector('[data-main="1"]') || (n.matches('.card--cycle') ? n.querySelector('.btn--big[data-act]') : null);
@@ -161,11 +174,27 @@ async function checkIdentity(identity) {
     list.length > 0 || await js(`/Nothing needs you right now/i.test(document.getElementById('main').innerText)`), list.length);
   const dead = list.filter((c) => !c.act || !c.shown || c.disabled);
   ok(identity + ': 1. every card on the main list has a main button that is on the card and enabled', dead.length === 0, dead);
+  /* 6. ONE item takes the screen; the rest is one line. */
+  ok(identity + ': 6. TODAY shows ONE item, not a list (at most one card or day card on the screen)', list.filter((c) => !/cycle-line/.test(c.cls)).length <= 1, list);
+  const line = await js(`(function(){ var b=document.querySelector('#main [data-act="today-more"]'); var l=document.getElementById('todayMore');
+    return b && l && !l.classList.contains('today-off') ? { text: b.textContent.replace(/\\s+/g,' ').trim(), count: Number(b.getAttribute('data-count')) } : null; })()`);
+  ok(identity + ': 6. everything else is ONE line, "N more things" (or "Recent changes" when there is no more)', !!line && (/^\d+ more things?/.test(line.text) || /^Recent changes/.test(line.text)), line);
+  const moreOpened = await openMore();
+  ok(identity + ': 6. the line opens a page of its own: a back button in the header, the lead is not on it', moreOpened &&
+    await js(`(function(){ var b=document.getElementById('backBtn'); return !!b && !b.hidden && !document.querySelector('#main .today-lead:not(.today-off)'); })()`));
+  const more = await js(MAIN_LIST);
+  const deadMore = more.filter((c) => !c.act || !c.shown || c.disabled);
+  ok(identity + ': 6. every card on that page has a main button that is on the card and enabled', deadMore.length === 0, deadMore);
+  ok(identity + ': 6. the number on the line is the number of things on that page' + (line ? ' (' + line.count + ')' : ''), !!line && (line.count === 0 || line.count === more.length), { line, more: more.length });
+  await chrome.screenshot('today-focus-' + identity.toLowerCase() + '-more-390');
+  ok(identity + ': 6. the back button returns to the one item', await backToLead() && (await js(MAIN_LIST)).length === list.length);
 
-  /* 1. where each one goes (the first eight; every one opens something, never nothing). */
-  for (const c of list.slice(0, 8)) {
+  /* 1. where each one goes (the first eight on the page being shown; every one opens something, never nothing). */
+  const tapList = list.map((c) => ({ ...c, page: 'lead' })).concat(more.map((c) => ({ ...c, page: 'more' })));
+  for (const c of tapList.slice(0, 10)) {
     await goToday();
-    const clicked = await js(`(function(){ var shut=function(n){ var d=n.closest('details'); return !!(d && !d.open); };
+    if (c.page === 'more') await openMore();
+    const clicked = await js(`(function(){ var shut=function(n){ var d=n.closest('details'); return !!((d && !d.open) || n.closest('.today-off')); };
       var cards=[].slice.call(document.querySelectorAll('#main .exc, #main .card--cycle')).filter(function(n){ return !n.closest('#recentBox') && !shut(n); });
       var n=cards[${c.i}]; if(!n) return 'NO_CARD';
       /* the headline, not the button: the whole card is the way in */
@@ -180,6 +209,8 @@ async function checkIdentity(identity) {
      have opened another screen (a go-routes card last in the list), and this reads TODAY's own DOM
      (owner-ux-test-1: with a fourth card on the list the loop ended on ROUTES). */
   await goToday();
+  ok(identity + ': 3. on TODAY itself Recent changes, the day status and the drivers are not on the screen at all', await js(`(function(){ var rb=document.getElementById('recentBox'); return !!rb && rb.classList.contains('today-off') && rb.getBoundingClientRect().height === 0; })()`));
+  await openMore();
   const info = await js(`(function(){ var m=document.getElementById('main'); var rb=document.getElementById('recentBox');
     var outside=function(sel){ return [].slice.call(m.querySelectorAll(sel)).filter(function(n){ return !rb || !rb.contains(n); }).length; };
     return { stage: outside('.card--stage'), drivers: outside('.card--drivers'), phones: outside('.card--phones'),
@@ -199,13 +230,13 @@ async function checkIdentity(identity) {
   for (const [w, h] of [[390, 844], [320, 700]]) {
     await chrome.setViewport(w, h); await wait(500);
     const m = await js(`(function(){ window.scrollTo(0, document.documentElement.scrollHeight); var tb=document.getElementById('tabs').getBoundingClientRect().top;
-      var link=document.getElementById('recentLink').getBoundingClientRect();
-      var cov=[].slice.call(document.querySelectorAll('#main [data-main="1"]')).filter(function(b){ var d=b.closest('details'); return !(d && !d.open); }).map(function(b){
+      var link=document.querySelector('#main [data-act="today-more"]').getBoundingClientRect();
+      var cov=[].slice.call(document.querySelectorAll('#main [data-main="1"]')).filter(function(b){ var d=b.closest('details'); return !((d && !d.open) || b.closest('.today-off')); }).map(function(b){
         b.scrollIntoView({block:'center'}); var r=b.getBoundingClientRect(); var at=document.elementFromPoint(r.left+r.width/2, r.top+r.height/2);
         return !!at && (at===b || b.contains(at)); });
       return { sw: document.documentElement.scrollWidth, vw: document.documentElement.clientWidth, linkBottom: Math.round(link.bottom), tabTop: Math.round(tb), covered: cov.filter(function(x){return !x;}).length, n: cov.length }; })()`);
     ok(identity + ' @' + w + ': 5. no sideways scroll', m.sw <= m.vw + 1, m);
-    ok(identity + ' @' + w + ': 5. the last thing on TODAY ends above the tab bar', m.linkBottom <= m.tabTop + 1, m);
+    ok(identity + ' @' + w + ': 5. the last thing on TODAY (the "N more things" line) ends above the tab bar', m.linkBottom <= m.tabTop + 1, m);
     ok(identity + ' @' + w + ': 5. no main button is covered', m.covered === 0, m);
     await js(`window.scrollTo(0,0)`); await wait(200);
     await chrome.screenshot('today-focus-' + identity.toLowerCase() + '-' + w);
@@ -216,8 +247,16 @@ async function checkIdentity(identity) {
 await checkIdentity('OPERATOR');
 /* The fixture cards land where the owner split puts them. */
 {
-  const card = await js(`(function(){ var b=document.querySelector('#main [data-main="1"][data-act="fee-text-open"][data-id=${JSON.stringify(FAR)}]');
-    if(!b) return null; var d=b.closest('details'); if(d) d.open=true; return { act: b.getAttribute('data-act') }; })()`);
+  /* owner-review-train-3: a card that is not the one item is on the "N more things" page; it must be there and SHOWN. */
+  const findShown = (sel) => js(`(function(){ var b=document.querySelector(${JSON.stringify(sel)}); if(!b) return null; var d=b.closest('details'); if(d) d.open=true;
+    return b.closest('.today-off') ? null : { act: b.getAttribute('data-act') }; })()`);
+  const onSomePage = async (sel) => {
+    await goToday();
+    let c = await findShown(sel);
+    if (!c) { await openMore(); c = await findShown(sel); }
+    return c;
+  };
+  const card = await onSomePage('#main [data-main="1"][data-act="fee-text-open"][data-id=' + JSON.stringify(FAR) + ']');
   ok('Lyle: the long-distance order is on his TODAY and its main button opens the fee text', !!card, card);
   if (card) {
     await js(`document.querySelector('#main [data-main="1"][data-act="fee-text-open"][data-id=${JSON.stringify(FAR)}]').click()`);
@@ -225,12 +264,14 @@ await checkIdentity('OPERATOR');
   }
 }
 
-/* owner-ux-test-1: the "different truck" card is on Lyle's main list and opens that driver's truck. */
+/* owner-ux-test-1: the "different truck" card is on Lyle's TODAY and opens that driver's truck. */
 {
   const sel = '#main [data-main="1"][data-act="fix-truck"][data-id=' + JSON.stringify(SWAP) + ']';
-  const card = await js(`(function(){ var b=document.querySelector(${JSON.stringify(sel)});
-    if(!b) return null; var d=b.closest('details'); if(d) d.open=true; var c=b.closest('.exc');
-    return { label: b.textContent, inRecent: !!b.closest('#recentBox'), title: c ? (c.querySelector('.exc-who, h3, strong')||c).textContent.slice(0, 120) : null }; })()`);
+  const info = () => js(`(function(){ var b=document.querySelector(${JSON.stringify(sel)}); if(!b || b.closest('.today-off')) return null; var d=b.closest('details'); if(d) d.open=true;
+    var c=b.closest('.exc'); return { label: b.textContent, inRecent: !!b.closest('#recentBox'), title: c ? (c.querySelector('.exc-who, h3, strong')||c).textContent.slice(0, 120) : null }; })()`);
+  await goToday();
+  let card = await info();
+  if (!card) { await openMore(); card = await info(); }
   ok('Lyle: the "different truck" card is on his TODAY (not under Recent changes) and its main button is SET UP THE TRUCK',
     !!card && !card.inRecent && /SET UP THE TRUCK/.test(card.label), card);
   if (card) {
@@ -295,8 +336,10 @@ console.log('\n== 2. each kind of card opens its exact target ==');
 
 await checkIdentity('BRAY');
 {
-  const card = await js(`(function(){ var b=document.querySelector('#main [data-main="1"][data-act="fix-truck"][data-id=${JSON.stringify(NOCAR)}]');
-    if(!b) return null; var d=b.closest('details'); if(d) d.open=true; return 1; })()`);
+  await goToday();
+  let card = await js(`(function(){ var b=document.querySelector('#main [data-main="1"][data-act="fix-truck"][data-id=${JSON.stringify(NOCAR)}]');
+    if(!b) return null; if(b.closest('.today-off')) return 'HIDDEN'; return 1; })()`);
+  if (card === 'HIDDEN') { await openMore(); card = await js(`(function(){ var b=document.querySelector('#main [data-main="1"][data-act="fix-truck"][data-id=${JSON.stringify(NOCAR)}]'); return b && !b.closest('.today-off') ? 1 : null; })()`); }
   ok('Bray: the truckless driver is on his TODAY and the button opens that driver’s truck, not the list', !!card);
   if (card) {
     await js(`document.querySelector('#main [data-main="1"][data-act="fix-truck"][data-id=${JSON.stringify(NOCAR)}]').click()`);

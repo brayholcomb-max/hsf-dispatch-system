@@ -19,6 +19,6 @@ export const onRequestGet = handler(async (context) => {
         AND o.order_status NOT IN ('CANCELED')
       ORDER BY o.created_at DESC LIMIT 2000`).all().catch(() => ({ results: [] }));
   return ok({ referrals: results.map((r) => ({ ...r,
-    /* A fixture "ZZ" prefix (review worlds, tests) is not a name: REFERRED BY ALPHA, never REFERRED BY ZZ. */
+    /* A fixture "ZZ" prefix (review worlds, tests) is not a name: Referred by Alpha, never Referred by ZZ. */
     first_name: String(r.driver_name || '').trim().replace(/^zz\s+/i, '').split(/\s+/)[0] || r.driver_name })) });
 });

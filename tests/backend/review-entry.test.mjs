@@ -35,7 +35,7 @@ function world({ marker = true } = {}) {
               VALUES ('review_world', '1', '${ts}', 'test')`);
   }
   raw.exec(`INSERT INTO drivers (id, display_name, active, training_status, driver_tier, created_at, updated_at)
-            VALUES ('drv_zz', 'ZZ Test Driver', 1, 'READY', 1, '${ts}', '${ts}')`);
+            VALUES ('drv_zz', 'Jake Turner', 1, 'READY', 1, '${ts}', '${ts}')`);
   return { raw, db };
 }
 const ENV_OPEN = (db) => ({ HSF_DB: db, HSF_REVIEW_ENTRY: '1', HSF_REVIEW_ENTRY_HOSTS: HOSTS, HSF_OPERATOR_TOKEN: 'unit-test-owner-secret' });
@@ -153,11 +153,18 @@ console.log('\n== all three present: the page and the credential ==');
   const dr = runPage(await dres.text());
   const dtoken = dr.store.get('hsfDriverDeviceToken_v1');
   const dident = JSON.parse(dr.store.get('hsfDriverIdentity_v1'));
-  ok('  stores the Driver token and identity where driver-shared.mjs reads them', !!dtoken && dtoken.startsWith('hsfd_') && dident.id === 'drv_zz' && dident.name === 'ZZ Test Driver');
+  ok('  stores the Driver token and identity where driver-shared.mjs reads them', !!dtoken && dtoken.startsWith('hsfd_') && dident.id === 'drv_zz' && dident.name === 'Jake Turner');
   ok('  clears a revoked flag and an old pair request', !dr.store.has('hsfDeviceRevoked_v1') && !dr.store.has('hsfPairRequest_v1'));
+  {
+    /* A review world seeded before 2026-10-08 named its driver "ZZ Test Driver"; it still signs in until it is reseeded. */
+    const lw = world();
+    lw.raw.exec(`UPDATE drivers SET display_name = 'ZZ Test Driver' WHERE id = 'drv_zz'`);
+    const lres = await call(ENV_OPEN(lw.db), DRIVER_HOST, 'DRIVER');
+    ok('  a world seeded before 10/8 (driver still named ZZ Test Driver) still signs in', lres.status === 200 && JSON.parse(runPage(await lres.text()).store.get('hsfDriverIdentity_v1')).id === 'drv_zz');
+  }
   ok('  sends the phone to the Driver app', dr.to === '/');
   const g = await driverGuard({ request: new Request('https://x/', { headers: { Authorization: 'Bearer ' + dtoken } }), env }, db);
-  ok('  the credential is a driver device for ZZ Test Driver', g.driverId === 'drv_zz', g);
+  ok('  the credential is a driver device for the review driver (Jake Turner)', g.driverId === 'drv_zz', g);
   const routeRes = await driverRouteGet({ request: new Request('https://x/api/driver/route/current', { headers: { Authorization: 'Bearer ' + dtoken } }), env, params: {}, waitUntil() {} });
   ok('  GET /api/driver/route/current accepts it (not 401/403)', routeRes.status !== 401 && routeRes.status !== 403, routeRes.status);
   const bogus = await driverRouteGet({ request: new Request('https://x/api/driver/route/current', { headers: { Authorization: 'Bearer hsfd_madeup' } }), env, params: {}, waitUntil() {} });
@@ -212,7 +219,7 @@ console.log('\n== the cap: 20 review devices per identity, oldest revoked ==');
   await call(env, OWNER_HOST, 'LYLE');
   ok('  the cap is per identity: OPERATOR got its own device', n(`SELECT COUNT(*) AS n FROM operator_devices WHERE identity='OPERATOR' AND active=1`) === 1);
   for (let i = 0; i < REVIEW_DEVICE_CAP + 3; i++) await call(env, DRIVER_HOST, 'DRIVER');
-  ok('  ZZ Test Driver has at most ' + REVIEW_DEVICE_CAP + ' active review phones', n(`SELECT COUNT(*) AS n FROM driver_devices WHERE label='${REVIEW_LABEL}' AND active=1`) === REVIEW_DEVICE_CAP);
+  ok('  the review driver has at most ' + REVIEW_DEVICE_CAP + ' active review phones', n(`SELECT COUNT(*) AS n FROM driver_devices WHERE label='${REVIEW_LABEL}' AND active=1`) === REVIEW_DEVICE_CAP);
   ok('  a real driver phone is untouched', n(`SELECT COUNT(*) AS n FROM driver_devices WHERE id='real_drv' AND active=1`) === 1);
 }
 

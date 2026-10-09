@@ -243,7 +243,7 @@ eq('one function draws the acknowledgment block', ackBlockCount, 1);
 ok('the ROUTES card calls it',
   /function orderCard\([\s\S]{0,2200}ackBlock\(o\)/.test(opJsCode));
 ok('and the ORDERS list card calls the same one',
-  /function orderRowCard\([\s\S]{0,1600}ackBlock\(o\)/.test(opJsCode));
+  /function orderRowCard\([\s\S]{0,2400}ackBlock\(o\)/.test(opJsCode));
 ok('evidence is shown for a recorded send, not merely a non-NEW status',
   /function ackBlock\([\s\S]{0,300}if \(ack\.sent\)/.test(opJsCode));
 ok('recording returns to the screen you were on, not always TODAY',
@@ -404,7 +404,7 @@ console.log('\n== no internal vocabulary reaches the screen ==');
     /* `data-*` attributes are how a control carries its own identity back to
        the handler that reads it. They are never seen, so they are not a
        translation problem — the rule is about what a person reads. */
-    .filter((x) => !new RegExp('data-[a-z]+="\'\\s*\\+\\s*' +
+    .filter((x) => !new RegExp('data-[a-z-]+="\'\\s*\\+\\s*' +
       x.replace(/[.()]/g, '\\$&')).test(op));
   /* TWO EXCEPTIONS, EACH STATED BY NAME AND EACH FOR THE SAME REASON.
    *
@@ -506,7 +506,7 @@ console.log('\n== counts name their customers, controls name their effect ==');
     (() => { /* 5.0H.81D audit: a renamed function made slice(-1) read the wrong text and pass; a missing anchor fails. */
              if ([op.indexOf('function renderRoutes()'), op.indexOf('function dayModel()'), op.indexOf('function renderMoney()')].some((i) => i === -1)) return false;
              const r = op.slice(op.indexOf('function renderRoutes()'), op.indexOf('function dayModel()'));
-             const m = op.slice(op.indexOf('function renderMoney()'), op.indexOf('function renderMoney()') + 1800);
+             const m = op.slice(op.indexOf('function renderMoney()'), op.indexOf('function renderMoney()') + 3200);
              return !/dayMoneyCard|moneyCard/.test(r) && /id="dayMoneyCard"/.test(m) && /loadDayEconomics\(\)/.test(m); })());
   ok('  and offering the fix on the spot when the blocker is a truck',
     /truck && b\.driver_id \? 'fix-truck'/.test(op));

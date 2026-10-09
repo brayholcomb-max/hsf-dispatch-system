@@ -5,7 +5,7 @@
  *
  *   TODAY      "Text <First L.> the long-distance fee: $X (total $Y)" with the minutes under it,
  *              one main button TEXT <FIRST>; no PRICE THIS DELIVERY, no ACCEPTED / EDITED / WAIVED dropdown
- *   the sheet  the drafted text (policy fee and total), COPY, OPEN MESSAGES, I SENT IT as the one primary
+ *   the sheet  the drafted text (policy fee and total), COPY, OPEN GOOGLE VOICE, I SENT IT as the one primary
  *              action, "Different fee (Bray)" as a quiet link
  *   after      the card says "Waiting on <First> about the $X fee" with SAID YES / SAID NO: THE FEE /
  *              THE TOTAL / OTHER / NO ANSWER; SAID YES puts the fee on the order, once
@@ -113,7 +113,7 @@ const sheetState = async () => JSON.parse(await js(`(function(){
   return JSON.stringify({ open: true, title: s.querySelector('h2').innerText, text: body ? body.innerText : '',
     msg: msg ? msg.value : null, okLabel: ok ? ok.innerText.trim() : null, okIsPrimary: ok ? ok.classList.contains('btn--primary') : null,
     primaries: s.querySelectorAll('.btn--primary').length,
-    hasCopy: btn('COPY'), hasMessages: btn('OPEN MESSAGES'), hasDifferent: btn('Different fee'),
+    hasCopy: btn('COPY'), hasMessages: btn('OPEN GOOGLE VOICE'), hasDifferent: btn('Different fee'),
     dropdown: !!s.querySelector('#dq_answer'), outcomes: Array.prototype.map.call(s.querySelectorAll('[data-act="fee-outcome"]'), function (b) { return b.innerText.trim(); }),
     sheetBottom: sr.bottom, actionsBottom: ar ? ar.bottom : null, navTop: navTop, H: window.innerHeight, sw: s.scrollWidth, cw: s.clientWidth });
 })()`));
@@ -181,7 +181,7 @@ try {
     const sh = await waitFor(async () => { const s = await sheetState(); return s.open && s.msg ? s : null; });
     ok(tag + ' the sheet holds the drafted text with the policy fee and total',
       !!sh && /^Hi (Mr\. Zzfee\w+|[A-Z][a-z]+), this is /.test(sh.msg) && !/^Hi M[rs]\. /.test(sh.msg.replace(/^Hi Mr\. Zzfee\w+/, 'X')) && /\$20 long-distance delivery fee, so your total would be \$315\b/.test(sh.msg) && /reply YES/.test(sh.msg) && !/—/.test(sh.msg), sh && sh.msg);
-    ok(tag + '   COPY and OPEN MESSAGES are there', !!sh && sh.hasCopy && sh.hasMessages, sh);
+    ok(tag + '   COPY and OPEN GOOGLE VOICE are there', !!sh && sh.hasCopy && sh.hasMessages, sh);
     ok(tag + '   I SENT IT is the one primary action', !!sh && sh.okLabel === 'I SENT IT' && sh.okIsPrimary && sh.primaries === 1, sh);
     ok(tag + '   "Different fee (Bray)" is a quiet link, and there is no price dropdown', !!sh && sh.hasDifferent && !sh.dropdown, sh);
     ok(tag + '   the sheet buttons are on screen (a sheet covers the navigation by design)', !!sh && (sh.actionsBottom === null || sh.actionsBottom <= sh.H + 1), sh);
@@ -283,7 +283,7 @@ try {
     const tag = cfg.w + 'x' + cfg.h;
     await chrome.setViewport(cfg.w, cfg.h);
     await openTab('money');
-    const econ = await waitFor(async () => { const t = await js(`(function(){ var d = document.getElementById('feeEconDetails'); if (!d) return null; d.open = true; return d.innerText; })()`); return t || null; }, 50);
+    const econ = await waitFor(async () => { const t = await js(`(function(){ var md = document.getElementById('moneyDetails'); if (md) md.open = true; var d = document.getElementById('feeEconDetails'); if (!d) return null; d.open = true; return d.innerText; })()`); return t || null; }, 50);
     ok(tag + ' MONEY: LONG-DISTANCE ECONOMICS is there', !!econ && /LONG-DISTANCE ECONOMICS/.test(econ), econ && econ.slice(0, 200));
     ok(tag + '   quotes, acceptance, fee lost, total declines, no response, average fee and minutes, an estimate', !!econ &&
       ['Quotes sent', 'Accepted', 'Fees agreed', 'Said no to the fee', 'Said no to the total', 'No response', 'Average fee', 'Estimated contribution'].every((s) => econ.indexOf(s) !== -1), econ && econ.slice(0, 600));

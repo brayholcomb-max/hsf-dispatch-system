@@ -16,7 +16,8 @@
         databases. A preview that was ever pointed at a real database has no such row.
 
    OWNER  -> an operator device for identity BRAY.     LYLE -> an operator device, identity OPERATOR.
-   DRIVER -> a driver device for the seeded "ZZ Test Driver".
+   DRIVER -> a driver device for the seeded review driver ("Jake Turner"; review worlds use realistic made-up names, and
+   isolation is proven by the review_world marker plus an explicit allow-list, not by a name prefix).
    Each tap mints a new device (the plain token is never stored, only its hash) and writes a
    REVIEW_ENTRY audit row. At most 20 review devices per identity stay active: the oldest are revoked.
    The Driver's pairing-code flow is untouched, so it stays testable beside this convenience. */
@@ -27,7 +28,9 @@ import { onRequest as unknownRoute } from '../[[catchall]].js';
 
 export const REVIEW_LABEL = 'REVIEW ENTRY';
 export const REVIEW_DEVICE_CAP = 20;
-export const REVIEW_DRIVER_NAME = 'ZZ Test Driver';
+export const REVIEW_DRIVER_NAME = 'Jake Turner';
+/* A review world seeded before 2026-10-08 named the same driver this; it still signs in until it is reseeded. */
+export const LEGACY_REVIEW_DRIVER_NAME = 'ZZ Test Driver';
 export const MARKER_KEY = 'review_world';
 
 /* The three storage keys the apps read (operator/operator.js DEVICE_KEY, driver-shared.mjs). */
@@ -173,9 +176,9 @@ export async function onRequest(context) {
 
   /* DRIVER */
   const driver = await db.prepare(
-    `SELECT id, display_name, training_status FROM drivers WHERE display_name = ? AND active = 1
-      ORDER BY created_at LIMIT 1`
-  ).bind(REVIEW_DRIVER_NAME).first();
+    `SELECT id, display_name, training_status FROM drivers WHERE display_name IN (?, ?) AND active = 1
+      ORDER BY (display_name = ?) DESC, created_at LIMIT 1`
+  ).bind(REVIEW_DRIVER_NAME, LEGACY_REVIEW_DRIVER_NAME, REVIEW_DRIVER_NAME).first();
   if (!driver) return plain(409, 'This review has no "' + REVIEW_DRIVER_NAME + '" yet. Ask Bray to reseed it.');
 
   const token = generateDeviceToken();

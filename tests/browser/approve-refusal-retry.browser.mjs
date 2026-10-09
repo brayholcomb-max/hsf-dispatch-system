@@ -327,7 +327,7 @@ console.log('\n== 126280c: the next tap is a new attempt, checked again, and the
      !!keyA0 && second.key === keyA0.replace(/:0$/, ':1'), { first: keyA0, second: second.key });
   ok('  and the server evaluated it afresh: 200, not a replay of the refusal', second.status === 200 && !second.replayed && second.version === 1, second);
   const bar = await text('#reviewBar');
-  ok('the final screen says Sent with the version, the time and the driver', /^Sent — the drivers have version 1\.\s*Sent at \d{1,2}:\d{2} (AM|PM)( on [^.]+)? to ZZ\.$/.test(bar || ''), bar);
+  ok('the final screen says Sent with the version, the time and the driver', /^Sent — the drivers have version 1\.\s*Sent at \d{1,2}:\d{2} (AM|PM)( on [^.]+)? to [A-Z]{2,4}\.$/.test(bar || ''), bar);
   ok('  and no refusal is left on screen', !/NOT approved|NOT SENT|PREFLIGHT_FAILED/.test(await js(`document.getElementById('main').textContent`)));
   const env = await plan(DAY_A);
   eq('the server: the day is approved', env.day_approved, true);

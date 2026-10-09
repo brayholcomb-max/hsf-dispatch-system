@@ -113,7 +113,9 @@ try {
 
   console.log('\n== READY TO SEND ==');
   phase = 'READY TO SEND';
-  ok('the day card is READY TO SEND with its one main action', (await flowNow()).indexOf('READY TO SEND') !== -1 && await js(`document.querySelectorAll('#main .card--cycle > [data-main="1"]').length === 1`), await flowNow());
+  /* the card is drawn from TODAY's first answer and then swapped for the solved plan's; wait for the swap before reading it */
+  await waitFor(`(document.querySelector('#main .card--cycle')||{getAttribute:function(){return ''}}).getAttribute('data-flow') === 'READY TO SEND'`, 25000);
+    ok('the day card is READY TO SEND with its one main action', (await flowNow()).indexOf('READY TO SEND') !== -1 && await js(`document.querySelectorAll('#main .card--cycle > [data-main="1"]').length === 1`), await flowNow());
   await tap('#main .card--cycle [data-main="1"]', 'the card: REVIEW & SEND');
   await waitFor(`document.querySelector('[data-act="open-review"]')`, 20000);
   await tap('[data-act="open-review"]', 'open the review');
@@ -149,14 +151,14 @@ try {
     if (!open) break;
     if (!(await js(`!!document.getElementById('msgSheet')`))) {
       /* The card opened the queue rather than the first send sheet: TEXT on the first row opens it. */
-      if (!(await tap('.msgq-row a.msgq-sms', 'TEXT on the first row'))) break;
+      if (!(await tap('.msgq-row .msgq-sms', 'TEXT on the first row'))) break;
       await waitFor(`document.getElementById('msgSheet')`, 10000);
     }
-    await tap('#msgText2', 'TEXT (opens Messages)');
+    await tap('#msgText2', 'TEXT (opens Google Voice)');
     await tap('#msgSent', 'I SENT IT');
     customers += 1;
     await sleep(1400);
-    if (!(await js(`!!document.getElementById('msgSheet')`)) && !(await js(`!!document.querySelector('.msgq-row a.msgq-sms')`))) break;
+    if (!(await js(`!!document.getElementById('msgSheet')`)) && !(await js(`!!document.querySelector('.msgq-row .msgq-sms')`))) break;
   }
   ok('every customer text was recorded as sent (' + customers + ' sheets)', customers >= 1);
   await tap('.tab[data-screen="today"]', 'back to TODAY');

@@ -38,7 +38,7 @@ import { issuePlanArtifact, verifyPlanSubmission, consumeArtifactStatement,
 import { loadRoutePins, pinsForOrders, planWithPins, pinsNotKept, pinNotKeptWords } from '../../_lib/route-pins.mjs';
 import { applyReferralPins } from '../../_lib/referral-pins.mjs';
 import { measureUnmeasured } from '../../_lib/distance-on-arrival.mjs';
-import { sendCheck, sendCheckSummary, testNowMs } from '../../_lib/send-check.mjs';
+import { sendCheck, sendCheckSummary, testNowMs, PAST_TIMES_REFUSAL } from '../../_lib/send-check.mjs';
 import { notePlan, lastCommitView, withDriverNames, sendOutcome } from '../../_lib/send-outcome.mjs';
 import { crewReport } from '../../_lib/crew-intent.mjs';
 import { ensureDayPackets } from '../../_lib/day-packet-store.mjs';
@@ -1416,7 +1416,7 @@ export const onRequestPost = handler(async (context) => {
     /* Certification (stub) or times already passed: the same blocker list the screen showed. */
     await rejectRow(check.refusal || 'NOT_SENDABLE', { input_hash: currentHash, blockers: check.blockers });
     return badRequest(check.refusal === 'PAST_TIMES'
-      ? 'NOT SENT — this plan has times that have already passed. Plan from now, then send. Nothing was changed.'
+      ? PAST_TIMES_REFUSAL
       : 'NOT SENT — ' + check.blockers[0].what + ' Nothing was changed.', {
       routes_changed: 0, refusal: check.refusal, blockers: check.blockers, attempt_key: attemptKey
     });

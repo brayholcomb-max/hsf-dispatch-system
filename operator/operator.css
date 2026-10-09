@@ -2089,13 +2089,14 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
 .cycle-plan { margin: 0.5rem 0; padding: 0; list-style: none; font-size: 0.9375rem; line-height: 1.5; }
 .cycle-plan li { margin: 0.125rem 0; overflow-wrap: anywhere; }
 .cycle-plan-first { color: var(--muted, #5b6472); font-size: 0.875rem; }
-/* REFERRED BY <KID> (owner, 10/8: "there needs to be some sticker"). A distinct violet, never used for a status,
-   so a referral cannot be mistaken for anything else. rem only; wraps at 320px and at large text. */
+/* Referred by <Kid> (owner, 10/8: "there needs to be some sticker"; 10/8 evening: "plain, not purple"). A quiet label in
+   the neutral ink of the rest of the app: sentence case, one thin border, no fill, no colour of its own. rem only;
+   wraps at 320px and at large text. */
 .ref-sticker {
   display: inline-block; max-width: 100%; margin: 0.125rem 0.25rem 0.125rem 0;
-  padding: 0.1875rem 0.625rem; border-radius: 0.375rem;
-  background: #6d28d9; color: #fff; border: 0.125rem solid #4c1d95;
-  font-size: 0.8125rem; font-weight: 800; letter-spacing: 0.04em; line-height: 1.3;
+  padding: 0.125rem 0.5rem; border-radius: 0.25rem;
+  background: transparent; color: var(--ink, #111); border: 0.0625rem solid var(--muted, #5b6472);
+  font-size: 0.8125rem; font-weight: 500; letter-spacing: 0; line-height: 1.3;
   white-space: normal; overflow-wrap: anywhere;
 }
 .ref-banner, .ref-line { margin: 0.25rem 0 0.5rem; }
@@ -2105,3 +2106,134 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
 .namepick { display: grid; grid-template-columns: 1fr; gap: 0.75rem; margin-top: 0.75rem; }
 .namepick .namepick-btn { min-height: 4.5rem; font-size: 1.5rem; letter-spacing: 0.06em; width: 100%; margin: 0;
   background: #fff; border: 0.125rem solid var(--ink); }
+
+/* ============================================================================================
+   owner-review-train-3 (2026-10-08). rem only, so large text grows everything and nothing sits sideways at 320 pixels wide.
+   ============================================================================================ */
+
+/* THE HEADER: a back button, the name of the app, ONE small Menu button. The menu holds who is signed in,
+   Alerts, More and Lock; none of them is a status to read on every screen. */
+.bar-back { flex: 0 0 auto; min-width: 0; white-space: nowrap; }
+.bar-menu-btn { flex: 0 0 auto; min-width: 0; white-space: nowrap; position: relative; }
+.bar .bar-menu-btn { min-width: 0; flex: 0 0 auto; }
+.bar-id { flex: 1 1 8rem; min-width: 6rem; }
+/* The only thing the closed menu shows: a small mark while this phone will not buzz (that is a problem). */
+.bar-menu-btn[data-alerts-off="1"]::after {
+  content: ''; display: inline-block; width: 0.5rem; height: 0.5rem; margin-left: 0.5rem; border-radius: 50%;
+  background: var(--warn); vertical-align: middle;
+}
+.bar-menu {
+  position: absolute; right: 0.75rem; top: 100%; z-index: 60;
+  width: 16rem; max-width: calc(100vw - 1.5rem); padding: 0.75rem; display: flex; flex-direction: column; gap: 0.5rem;
+  background: #fff; border: 0.0625rem solid var(--line); border-radius: 0.75rem; box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.14);
+}
+.bar-menu[hidden] { display: none; }
+.bar .bar-menu .btn, .bar .bar-menu #moreBtn, .bar .bar-menu #lockBtn, .bar .bar-menu #alertsBtn { width: 100%; min-width: 0; flex: 0 0 auto; text-align: left; margin: 0; }
+.bar-menu .btn[hidden] { display: none; }
+.bar-menu-who { margin: 0; font-size: 0.875rem; color: var(--muted); overflow-wrap: anywhere; }
+.bar-menu-who span { color: var(--ink); font-weight: 700; }
+
+/* TODAY: ONE THING ON THE SCREEN, THE REST ON ITS OWN PAGE. */
+.today-off { display: none !important; }
+.today-count, .card--needs > h2 { display: none; }
+.today-more-head { margin: 0 0 0.75rem; }
+.today-more-head h2 { margin: 0; font-size: 1.25rem; }
+.today-more-head .sub { margin: 0.25rem 0 0; }
+.today-more-line {
+  appearance: none; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; width: 100%;
+  min-height: 2.75rem; margin: 0.25rem 0 1rem; padding: 0.625rem 0.875rem; font: inherit; font-weight: 700; font-size: 1rem;
+  text-align: left; cursor: pointer; color: var(--ink); background: #fff; border: 0.0625rem solid var(--line); border-radius: 0.625rem;
+}
+.today-more-label { min-width: 0; overflow-wrap: anywhere; }
+
+.exc.exc--first { border-top: 0; padding-top: 0.125rem; }
+
+/* THE DAY'S HEAD, THREE ROWS (owner-review-train-3): corners, the day in words, the date on its own line. */
+.dayhead { display: block; margin: 0 0 0.75rem; }
+.dayhead-top { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin: 0 0 0.5rem; }
+.dayhead-top .dayhead-refresh { margin: 0; flex: 0 0 auto; text-decoration: none; padding: 0 0.25rem; }
+.dayhead .dayhead-title { margin: 0; flex: 1 1 auto; min-width: 0; }
+/* The header's Back button is the one back button; the in-body ones stay in the page (their data-act still works)
+   and are not drawn, so a screen never shows two. */
+.dayhead > .backlink, .rvhead > .backlink, #main .btn[data-act="go-today"] { display: none; }
+.dayhead .dayhead-tools { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: center; }
+.dayhead .dayhead-tools .dayhead-date { flex: 0 1 auto; }
+
+/* WHO'S AVAILABLE, A CLEAN LIST: name, the answer, the hours. */
+.avl-list { display: block; }
+.avl-yes {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 0.75rem; row-gap: 0.0625rem; align-items: baseline;
+  padding: 0.625rem 0; border-top: 0.0625rem solid var(--line); font-size: 1rem;
+}
+.avl-yes:first-child { border-top: 0; padding-top: 0.125rem; }
+.avl-yes .avl-name { grid-column: 1; font-size: 1.0625rem; font-weight: 700; overflow-wrap: anywhere; }
+.avl-yes .avl-status { grid-column: 2; }
+.avl-yes .avl-until { grid-column: 1 / -1; font-size: 0.875rem; font-weight: 400; color: var(--muted); white-space: normal; }
+.avl-yes .avl-truck { grid-column: 1 / -1; justify-self: start; margin-top: 0.25rem; }
+.avl-counts { margin: 0.5rem 0 0.75rem; }
+
+/* THE DAY ON A DRAWN MAP, no street-map key needed (owner-review-train-3). Full width of the card at 320 pixels wide. */
+.smap { margin: 0; }
+.smap svg { display: block; width: 100%; height: auto; max-height: 18rem; }
+.smap-bg { fill: #f1f3f5; stroke: var(--line); }
+.smap-stop--done { opacity: 0.45; }
+.smap-legend { display: flex; flex-wrap: wrap; gap: 0.25rem 0.875rem; margin: 0.5rem 0 0; font-size: 0.875rem; color: var(--muted); }
+.smap-key { display: inline-flex; align-items: center; gap: 0.375rem; }
+.smap-key i { display: inline-block; width: 0.75rem; height: 0.75rem; border-radius: 50%; }
+.smap-key i.smap-key-barn { width: 1rem; height: 1rem; border-radius: 0.25rem; background: var(--ink); color: #fff;
+  font-size: 0.625rem; font-style: normal; font-weight: 800; line-height: 1rem; text-align: center; }
+
+/* A DRIVER'S ANSWER: three quick buttons, and a coloured label for what was said (owner-review-train-3). */
+.dro-answers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; margin: 0.75rem 0 0.25rem; }
+.dro-answers .ans-btn { margin: 0; min-width: 0; padding-left: 0.25rem; padding-right: 0.25rem; }
+.ans-btn.ans-yes { color: #166534; border-color: #86efac; background: #fff; }
+.ans-btn.ans-maybe { color: #374151; border-color: #cbd5e1; background: #fff; }
+.ans-btn.ans-no { color: #991b1b; border-color: #fca5a5; background: #fff; }
+.ans-btn.ans-yes.is-on { background: #166534; color: #fff; border-color: #166534; }
+.ans-btn.ans-maybe.is-on { background: #6b7280; color: #fff; border-color: #6b7280; }
+.ans-btn.ans-no.is-on { background: #b91c1c; color: #fff; border-color: #b91c1c; }
+.ans-label { display: inline-block; padding: 0.125rem 0.625rem; border-radius: 0.375rem; font-size: 0.8125rem; font-weight: 800; letter-spacing: 0.04em; }
+.ans-label.ans-yes { background: #dcfce7; color: #166534; }
+.ans-label.ans-maybe { background: #e5e7eb; color: #374151; }
+.ans-label.ans-no { background: #fee2e2; color: #991b1b; }
+.dro-status { margin-left: 0.5rem; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+
+/* THE TEXT SHEET AND THE ORDERS TITLE ROW, SPACED (owner-review-train-3, owner 2026-10-08: "I sent the text touches No / Not
+   now"; "+ Add by hand is mushed with the other buttons"). Every action on its own full-width row with room around it;
+   the one that records the send stands apart from the one that leaves. */
+#msgSheet > .btn { display: block; width: 100%; margin: 0.75rem 0 0; }
+#msgSheet > #msgSent { margin-top: 1.5rem; }
+#msgSheet > #msgClose { margin-top: 1.25rem; }
+#msgSheet > p.sub { margin: 0.5rem 0 0; }
+.orders-titlebar { margin-top: 1.25rem; margin-bottom: 0.75rem; gap: 0.75rem; }
+.orders-titlebar .addbyhand { min-height: 2.75rem; margin: 0; padding-left: 0.875rem; padding-right: 0.875rem; }
+.deleteorder { margin-top: 1rem; } .deleteorder .sub { margin: 0.375rem 0 0; }
+
+/* THE MONEY SUMMARY, THEN DETAILS (owner-review-train-3). rem only. Three figures that wrap at 320 and at large text, one action. */
+.ms-day { margin: 0 0 0.75rem; font-size: 1.25rem; }
+.ms-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; margin: 0 0 0.75rem; }
+.ms-fig { display: flex; flex-direction: column; gap: 0.125rem; padding: 0.625rem 0.5rem; background: var(--bg); border-radius: 0.625rem; min-width: 0; }
+.ms-label { font-size: 0.75rem; font-weight: 700; letter-spacing: 0.02em; color: var(--muted); overflow-wrap: anywhere; }
+.ms-num { font-size: 1.125rem; line-height: 1.2; overflow-wrap: anywhere; }
+.ms-line, .ms-quiet { margin: 0 0 0.75rem; color: var(--muted); font-size: 0.9375rem; }
+.money-details { margin: 0.25rem 0 1rem; }
+.money-details > summary {
+  cursor: pointer; list-style: none; min-height: 2.75rem; display: flex; align-items: center; gap: 0.4rem;
+  font-size: 0.9375rem; font-weight: 700; color: var(--muted);
+}
+.money-details > summary::-webkit-details-marker { display: none; }
+.money-details > summary::before { content: '\25B8'; transition: transform .15s ease; }
+.money-details[open] > summary::before { transform: rotate(90deg); }
+.money-details[open] > summary { margin-bottom: 0.5rem; }
+.dontknow { margin: 0.75rem 0 0; }
+.dontknow-note { margin: 0.25rem 0 0; }
+
+/* HOW CUSTOMERS PAID (owner-review-train-3): a list, one customer per row, the state as a coloured label. */
+.ms-paid { margin-top: 0.75rem; }
+.paidlist { list-style: none; margin: 0; padding: 0; }
+.paidrow { padding: 0.75rem 0; border-top: 0.0625rem solid var(--line); }
+.paidrow:first-child { border-top: 0; padding-top: 0.125rem; }
+.paidrow-top { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; }
+.paidrow-name { min-width: 0; overflow-wrap: anywhere; font-size: 1.0625rem; }
+.paidrow-meta { margin: 0.125rem 0 0; color: var(--muted); font-size: 0.9375rem; }
+.paidrow .rowcard-actions { margin-top: 0.5rem; }

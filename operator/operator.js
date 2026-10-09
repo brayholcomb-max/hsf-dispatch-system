@@ -17,10 +17,12 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.117';
+  var OPERATOR_BUILD = 'Operator 5.0H.119';
 
   var state = {
     screen: 'today',
+    /* The day's plan is shown on a map, above its stops, unless HIDE MAP is tapped (owner-review-train-3). */
+    showMap: true,
     token: '',
     orders: [],
     drivers: [],
@@ -380,6 +382,9 @@
     var lock = el('lockBtn'); if (lock) lock.hidden = !!locked;
     var more = el('moreBtn'); if (more) more.hidden = !!locked;
     var alerts = el('alertsBtn'); if (alerts) alerts.hidden = !!locked;
+    var menuB = el('menuBtn'); if (menuB) menuB.hidden = !!locked;
+    if (locked) closeBarMenu();
+    paintHeaderChrome();
     if (!locked) paintAlertsChip();
     /* Nothing protected is left on screen behind the auth card. */
     if (locked) { var m = el('main'); if (m) m.innerHTML = ''; }
@@ -834,14 +839,66 @@
      the safe-area inset, so the four operating tabs keep the whole bottom bar. */
   /* ALERTS ON / OFF, one tap from anywhere (notify-lyle-1): the Notifications screen. */
   el('alertsBtn').addEventListener('click', function () {
+    closeBarMenu();
     state.screen = state.screen === 'more:notifs' ? 'today' : 'more:notifs';
     render();
   });
 
   el('moreBtn').addEventListener('click', function () {
+    closeBarMenu();
     state.screen = (state.screen === 'more' || String(state.screen).indexOf('more:') === 0)
       ? 'today' : 'more';
     render();
+  });
+
+  /* THE HEADER IS A BACK BUTTON AND ONE MENU (owner-review-train-3, owner 2026-10-08: "alerts off, lock and
+     the name in the header: one button in the corner, maybe just a back button"). Who is signed in, whether
+     this phone buzzes, MORE and LOCK are in the menu; the back button is there on every screen that is not
+     TODAY, and on the TODAY page that lists the rest. */
+  function backTarget() {
+    var s = state.screen;
+    if (state.locked || !state.token) return null;
+    if (s === 'today') return state.todayPage === 'more' ? 'lead' : null;
+    if ((s === 'routes' || s === 'saturday') && state.dayView === 'review') return 'day';
+    if (s && String(s).indexOf('more:') === 0) return 'more';
+    if (s === 'paid') return 'money';
+    return 'today';
+  }
+  function paintHeaderChrome() {
+    var b = el('backBtn');
+    if (b) b.hidden = !backTarget();
+  }
+  function closeBarMenu() {
+    var m = el('barMenu'), mb = el('menuBtn');
+    if (m) m.hidden = true;
+    if (mb) mb.setAttribute('aria-expanded', 'false');
+  }
+  el('menuBtn').addEventListener('click', function (e) {
+    e.stopPropagation();
+    var m = el('barMenu'); if (!m) return;
+    var open = m.hidden;
+    m.hidden = !open;
+    el('menuBtn').setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  document.addEventListener('click', function (e) {
+    var m = el('barMenu');
+    if (!m || m.hidden) return;
+    if (e.target && e.target.closest && (e.target.closest('#barMenu') || e.target.closest('#menuBtn'))) {
+      /* a choice made in the menu closes it */
+      if (e.target.closest('#barMenu button')) closeBarMenu();
+      return;
+    }
+    closeBarMenu();
+  });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeBarMenu(); });
+  el('backBtn').addEventListener('click', function () {
+    var t = backTarget();
+    if (t === 'lead') { setTodayPage('lead'); return; }
+    if (t === 'day') { state.dayView = 'workspace'; state.editRoute = false; render(); window.scrollTo(0, 0); return; }
+    if (!t) return;
+    state.screen = t;
+    render();
+    window.scrollTo(0, 0);
   });
 
   /* ---------- screens ---------- */
@@ -893,7 +950,7 @@
      untouched. Sheets are their own scroll container and never change state.screen. Nothing here
      remembers where a screen was left (owner decision, Q4). */
   var paintedScreen = null;
-  /* REFERRED BY <KID> (owner, 10/8: "there needs to be some sticker. We can't forget that.")
+  /* Referred by <Kid> (owner, 10/8: "there needs to be some sticker. We can't forget that."; 10/8 evening: plain, not purple)
 
      One small map of every open order a driver referred, read from /api/operator/referrals and shown as a
      sticker wherever the order appears. The sticker is the whole point: a referral that is easy to miss is
@@ -901,7 +958,7 @@
   var referrals = {}, referralsAt = 0, referralsBusy = false;
   function refBadge(orderId) {
     var r = orderId ? referrals[orderId] : null;
-    return r ? '<span class="ref-sticker">REFERRED BY ' + esc(String(r.first_name || r.driver_name || '').toUpperCase()) + '</span>' : '';
+    return r ? '<span class="ref-sticker">Referred by ' + esc(String(r.first_name || r.driver_name || '')) + '</span>' : '';
   }
   function refreshReferrals(force) {
     if (referralsBusy || !state.token) return null;
@@ -924,7 +981,9 @@
        is judged as the screen it really paints ('messages'). */
     if (state.screen === 'reorders') { state.screen = 'messages'; state.msgFilter = 'REORDER'; state.msgLand = 'REORDER'; }
     var from = paintedScreen;
+    closeBarMenu();
     if (from !== null && from !== state.screen) {
+      if (state.screen === 'today') state.todayPage = 'lead';
       window.scrollTo(0, 0);
       state.screenTopResets = (state.screenTopResets || 0) + 1;
     }
@@ -935,11 +994,12 @@
   window.__hsfScreenTopResets = function () { return state.screenTopResets || 0; };
 
   function renderScreen() {
+    paintHeaderChrome();
     /* The day view is reached FROM Today, so while it is open Today stays lit.
        A tab bar with nothing lit reads as "you are lost". */
     var lit = (state.screen === 'routes' || state.screen === 'saturday' || state.screen === 'activity' ||
                state.screen === 'messages')
-      ? 'today' : state.screen;
+      ? 'today' : (state.screen === 'paid' ? 'money' : state.screen);
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
       t.classList.toggle('tab--on', t.getAttribute('data-screen') === lit);
     });
@@ -961,6 +1021,7 @@
     if (state.screen === 'problems') return renderProblems();
     if (state.screen === 'activity') return renderActivity();
     if (state.screen === 'now') return renderNow();
+    if (state.screen === 'paid') return renderPaid();
     if (state.screen === 'messages') return renderMessages();
     if (state.screen && state.screen.indexOf('more:') === 0) {
       var out = renderMoreSub(state.screen.slice(5));
@@ -1042,6 +1103,7 @@
     if (next === 'money' && state.screen !== 'money') state.moneyDate = state.screen === 'today' ? closingDayFromToday() : null;
     /* NOW from the tab is always today, all drivers (ops-lane-1). */
     if (next === 'now') { state.nowDate = null; state.nowDriver = null; }
+    if (next === 'today') state.todayPage = 'lead';
     state.screen = next;
     render();
   });
@@ -1134,8 +1196,8 @@
         ? '<span class="pill pill--bad">PHONE NEEDED</span> ' +
           '<span class="sub">No number, so there is nothing to send. Add one, or use ' +
           'ALREADY HANDLED on TODAY.</span>'
-        : btnHtml('ACKNOWLEDGE \u2014 SUGGESTED DRAFT', 'ack', o.id, 'btn--primary btn--sm')) +
-      '<span class="sub" style="margin-left:8px">Confirms you received the order. It does not schedule anything.</span>' +
+        : btnHtml('ACKNOWLEDGE ORDER', 'ack', o.id, 'btn--primary btn--sm')) +
+      /* No explanation under it (owner 2026-10-08, "lumpy, maybe not needed"): the button says what it does and the draft opens for a read. */
       '</div>';
   }
 
@@ -1305,8 +1367,12 @@
      defect this section exists to remove. */
   function refreshDay(why) {
     state.dayRefreshReason = why || '';
-    loadPlan(); loadBoard();
-    if (state.showMap && el('mapCard')) loadMap();
+    /* The plan and the roster are asked for at once. The map is asked for when the plan has landed: its answer is built
+       from that same plan on the server, so asking at the same moment made the server work the day out twice. */
+    var planDone = loadPlan(); loadBoard();
+    if (state.showMap && el('mapCard')) {
+      Promise.resolve(planDone).then(function () { if (state.showMap && el('mapCard')) loadMap(); });
+    }
   }
 
   /* THE OTHER LEGITIMATE WAY THE DAY CHANGES: a caller that is about to
@@ -1569,11 +1635,13 @@
       (c.concern.says ? '<p class="cycle-says">' + esc(c.concern.says) + '</p>' : '') +
       planToday + btn + extra +
       (also ? '<p class="cycle-also">' + esc(also) + '</p>' : '') +
-      (foldedHtml && foldedHtml.length
-        ? '<details class="cycle-more"><summary>' + foldedHtml.length + ' more for this day</summary>' +
-            foldedHtml.join('') + '</details>'
-        : '') +
-    '</section>';
+    '</section>' + cycleFoldedHtml(foldedHtml);
+  }
+  /* THE CARDS THE SERVER FOLDED UNDER THE DAY CARD (owner-review-train-3): they used to sit inside it behind
+     "N more for this day", an expander on the one screen that was meant to show one thing. They are now their
+     own cards after it, and the TODAY page lists them with the rest ("N more things"). */
+  function cycleFoldedHtml(foldedHtml) {
+    return foldedHtml && foldedHtml.length ? '<div class="card cycle-folded">' + foldedHtml.join('') + '</div>' : '';
   }
   /* A demoted button keeps its size and its place; only the emphasis moves (one primary action
      is styling, never removal). */
@@ -1899,6 +1967,19 @@
     SOFT_AVAILABLE: 'pill--soft', UNSURE: 'pill--quiet', ASKED: 'pill--quiet', NOT_ASKED: 'pill--quiet',
     UNAVAILABLE: 'pill--quiet'
   };
+  /* WHAT THE DRIVER SAID, AS A COLOURED LABEL (owner-review-train-3): green YES, grey NOT SURE, red NO.
+     Anything that is not an answer yet (asked, offered, not asked) keeps its quiet words. */
+  var ANSWER_OF = { WORK_CONFIRMED: 'YES', ASSIGNED: 'YES', SOFT_AVAILABLE: 'YES', UNSURE: 'MAYBE', UNAVAILABLE: 'NO' };
+  function answerOf(c) { return ANSWER_OF[c.status] || null; }
+  /* the one thing the colour alone does not say: booked work versus could-work (kept from the old pill) */
+  function sayWords(c) { return c.status_words ? ' <span class="dro-status">' + esc(String(c.status_words)) + '</span>' : ''; }
+  function answerLabelHtml(c) {
+    var a = answerOf(c);
+    if (a === 'YES') return '<span class="ans-label ans-yes">YES</span>' + sayWords(c);
+    if (a === 'MAYBE') return '<span class="ans-label ans-maybe">NOT SURE</span>' + sayWords(c);
+    if (a === 'NO') return '<span class="ans-label ans-no">NO</span>' + sayWords(c);
+    return '<span class="pill ' + (OUTREACH_PILL[c.status] || '') + '">' + esc(String(c.status_words || '').toUpperCase()) + '</span>';
+  }
   function money2(c) { return (c === null || c === undefined) ? '' : '$' + (Number(c) / 100).toFixed(0); }
   function outreachCardHtml(c, lead, date) {
     var type = c.outreach_type;
@@ -1926,10 +2007,6 @@
       actions += '<button type="button" class="btn btn--dark" data-act="outreach-sent" data-id="' + esc(c.driver_id) +
         '" data-kind="' + esc(c.live.kind) + '" data-date="' + esc(date) + '">I SENT IT</button>';
     }
-    if (c.status !== 'ASSIGNED') {
-      actions += '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-answer-open" data-id="' +
-        esc(c.driver_id) + '">RECORD ANSWER</button>';
-    }
     var changed = c.shift_changed
       ? '<p class="note-inline"><strong>Shift changed.</strong> ' + esc(c.shift_changed.words) + '</p>' +
         (c.shift_changed.kind === 'WORK_REMOVED'
@@ -1937,8 +2014,7 @@
               '" data-date="' + esc(date) + '">RELEASE ' + esc(String(c.first || '').toUpperCase()) + '</button>' : '')
       : '';
     return '<div class="dro' + (c.usable === false ? ' dro--muted' : '') + '" data-oc="' + esc(c.driver_id) + '">' +
-      '<p class="dro-head"><strong>' + esc(c.name) + '</strong> <span class="pill ' + (OUTREACH_PILL[c.status] || '') + '">' +
-        esc(String(c.status_words || '').toUpperCase()) + '</span></p>' +
+      '<p class="dro-head"><strong>' + esc(c.name) + '</strong> ' + answerLabelHtml(c) + '</p>' +
       (c.why ? '<p class="sub">' + esc(c.why) + '</p>' : '') +
       (c.usable === false && c.unusable ? '<p class="sub">' + esc(c.unusable) + '</p>' : '') +
       (!c.usable || !c.type_why || c.usable === false ? '' : '<p class="sub">' + esc(c.type_why) + '</p>') +
@@ -1948,22 +2024,16 @@
       (c.reconfirm && c.reconfirm.length ? '<p class="note-inline">' + esc(c.reconfirm.join(' ')) + '</p>' : '') +
       changed + badge + msg +
       (live ? '<p class="sub">' + (c.live.state === 'SENT' ? 'You sent this. Waiting on the answer.'
-        : 'Copied into Messages. Tap I SENT IT once it is sent.') + '</p>' : '') +
+        : 'Copied. Paste it in Google Voice, send it, then tap I SENT IT.') + '</p>' : '') +
       (actions ? '<div class="rowcard-actions">' + actions + '</div>' : '') +
-      '<div class="dro-answer" id="oans_' + esc(c.driver_id) + '" hidden>' +
-        '<p class="sub"><strong>What did ' + esc(c.first) + ' say?</strong>' +
-          (type === 'WORK_OFFER' || c.status === 'WORK_OFFERED'
-            ? ' YES accepts the shift above.' : ' Hours if he gave any: "7-12", "all day", "until 3".') + '</p>' +
-        '<label class="fld"><span>Their words</span><input type="text" data-oans-said="' + esc(c.driver_id) + '" ' +
-          'placeholder="e.g. yes, 7-12"></label>' +
-        '<div class="dro-ampm" data-oans-ampm="' + esc(c.driver_id) + '" hidden><p class="sub">Was that morning or evening?</p>' +
-          '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-ampm" data-id="' + esc(c.driver_id) + '" data-ampm="AM">MORNING</button>' +
-          '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-ampm" data-id="' + esc(c.driver_id) + '" data-ampm="PM">EVENING</button></div>' +
-        '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--ok btn--sm" data-act="outreach-answer" data-id="' + esc(c.driver_id) + '" data-date="' + esc(date) + '" data-answer="YES">YES</button>' +
-          '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-answer" data-id="' + esc(c.driver_id) + '" data-date="' + esc(date) + '" data-answer="MAYBE">NOT SURE</button>' +
-          '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-answer" data-id="' + esc(c.driver_id) + '" data-date="' + esc(date) + '" data-answer="NO">NO</button>' +
-        '</div></div>' +
+      /* THEIR ANSWER IS THREE BUTTONS (owner-review-train-3, owner 2026-10-08: "no free-text box, just YES / NOT
+         SURE / NO"). YES needs no hours: it means the whole day, and a limited day is the Who-is-driving sheet's
+         optional hours. The server's free-text reader is for messages that are imported, not for this screen. */
+      (c.status !== 'ASSIGNED' ? '<div class="dro-answers" role="group" aria-label="Their answer">' +
+        [['YES', 'YES', 'ans-yes'], ['MAYBE', 'NOT SURE', 'ans-maybe'], ['NO', 'NO', 'ans-no']].map(function (a) {
+          return '<button type="button" class="btn btn--sm ans-btn ' + a[2] + (answerOf(c) === a[0] ? ' is-on' : '') + '" data-act="outreach-answer" data-id="' +
+            esc(c.driver_id) + '" data-date="' + esc(date) + '" data-answer="' + a[0] + '" aria-pressed="' + (answerOf(c) === a[0] ? 'true' : 'false') + '">' + a[1] + '</button>';
+        }).join('') + '</div>' : '') +
     '</div>';
   }
   function outreachBodyHtml(v) {
@@ -1995,7 +2065,7 @@
     return (v.lyle ? '<p class="dro-lyle">' + esc(v.lyle) + '</p>' : '') +
       (v.updating ? '<p class="note-inline">STAFFING UPDATING — something changed; the answer below is being worked out again.</p>' : '') +
       choice + (cards.length ? cards.join('') : '<p class="empty">Nobody to contact for this day.</p>') +
-      '<p class="sub"><strong>HSF does not send these.</strong> TEXT copies the words and opens Messages; you send it.</p>';
+      '<p class="sub"><strong>HSF does not send these.</strong> TEXT copies the words and opens Google Voice; you send it.</p>';
   }
   function openOutreachSheet(date) {
     state.outreachDate = date;
@@ -2125,7 +2195,7 @@
      follow-ups are 14 rows, not 14 screens. Overdue first, then due today, then upcoming; history
      (sent today, skipped) loads only when opened.
 
-     HSF sends nothing. TEXT opens the phone's own Messages with the words; only I SENT IT records a
+     HSF sends nothing. TEXT copies the words and opens Google Voice; only I SENT IT records a
      send, through the endpoint that has always recorded that kind of message, and then the row is
      gone for both owners because the server says so. Reorder asks live here (owner bug 2026-10-06:
      they used to sit on ORDERS above the active orders).
@@ -2201,9 +2271,8 @@
       '<div class="rowcard-top"><strong>' + esc(name) + '</strong><span class="pill pill--quiet">' + esc(MSGQ_TYPE[it.type] || it.type) + '</span></div>' +
       '<p class="rowcard-meta msgq-why">' + msgqStatusHtml(it) + ' ' + esc(msgqWhen(it)) + ' · ' + esc(it.why_due || '') + '</p>' +
       '<div class="rowcard-actions msgq-act">' +
-        (p && p.act === 'msgq-text' && smsHref(it.phone, it.draft)
-          ? '<a class="btn btn--primary btn--sm msgq-sms" data-act="msgq-text" data-key="' + esc(it.key) + '" href="' +
-              esc(smsHref(it.phone, it.draft)) + '">' + esc(p.label) + '</a>'
+        (p && p.act === 'msgq-text' && phoneWords(it.phone)
+          ? '<button type="button" class="btn btn--primary btn--sm msgq-sms" data-act="msgq-text" data-key="' + esc(it.key) + '">' + esc(p.label) + '</button>'
           : (p && p.act !== 'msgq-text' ? '<button type="button" class="btn btn--primary btn--sm" data-act="' + esc(p.act) + '" data-key="' + esc(it.key) + '">' + esc(p.label) + '</button>' : '')) +
         '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-expand" data-key="' + esc(it.key) + '" aria-expanded="false">MORE</button>' +
       '</div>' +
@@ -2319,17 +2388,6 @@
     msgqObserver.observe(host);
   }
   window.addEventListener('resize', function () { if (document.querySelector('.msgq-text')) fitMsgqTexts(); });
-  /* THE TEXT LINK (owner burden fix 2026-10-06). iOS Messages takes sms:<number>&body=<words>; Android
-     takes ?body=. The words are encodeURIComponent: spaces %20 (never "+"), new lines %0A, "&" %26, so
-     nothing in a customer's text can end the body early. Exported for the browser suite. */
-  function smsHref(phone, text, ios) {
-    var digits = String(phone || '').replace(/[^0-9]/g, '');
-    if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
-    if (digits.length !== 10) return null;
-    var isIos = ios === undefined ? /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent) : !!ios;
-    return 'sms:' + digits + (isIos ? '&' : '?') + 'body=' + encodeURIComponent(String(text || ''));
-  }
-  window.__hsfSmsHref = smsHref;
   function msgqItem(key) {
     return ((state.msgq && state.msgq.items) || []).filter(function (i) { return i.key === key; })[0] || null;
   }
@@ -2408,13 +2466,10 @@
       return true;
     }
     if (act === 'msgq-text') {
-      /* The link itself opens Messages (the browser's own navigation, so iOS treats it as the tap it is).
-         Here only the words are brought up to date with any edit in the box, and the question that
-         records the send is put up for when he comes back. Nothing is recorded by opening Messages. */
+      /* Copies the words (brought up to date with any edit in the box) and opens Google Voice; the question that
+         records the send is put up for when he comes back. Nothing is recorded by opening Google Voice. */
       var text = msgqTextOf(it);
-      var href = smsHref(it.phone, text);
-      if (t.tagName === 'A' && href) t.setAttribute('href', href);
-      else if (href) window.location.href = href;
+      if (phoneWords(it.phone)) textInGoogleVoice(text, it.phone, it.customer_first_name || it.first_name || null);
       else { copyText(text, 'No number on file, copied instead'); }
       setTimeout(function () {
         if (it.type === 'ACK' || it.type === 'DAY_BEFORE' || it.type === 'DAY_BEFORE_UPDATE') {
@@ -2730,6 +2785,69 @@
   /* Read-only test hook: the day card the app draws, so a suite can check ON THE ROAD's link. */
   window.__hsfCycleCard = function (c) { return cycleCardHtml(c, null, null); };
 
+  /* ONE THING ON THE SCREEN, THE REST ON ITS OWN PAGE (owner-review-train-3, owner 2026-10-08: "only the most
+     important item takes the screen; the rest is one line, N more, that opens a separate page").
+
+     renderToday() still draws every card, in the same boxes, so nothing is lost and every data-act is where it
+     always was. This decides which one is the lead and which page shows what:
+       lead page   the first item that needs a person (urgent, the day card, the money / problem cards, the
+                   readiness card, in that order), then ONE line: "N more things".
+       more page   every other item, the day's status and Recent changes, behind a back button in the header.
+     Nothing is removed from the DOM; the page not being shown is display:none (.today-off). */
+  function applyTodayPage() {
+    var main = el('main');
+    if (!main || !el('needsBody') || state.screen !== 'today') return;
+    var q = function (sel) { return [].slice.call(main.querySelectorAll(sel)); };
+    var actions = q('#urgentBody .exc')
+      .concat(q('#cycleBody > .card--cycle:not(.cycle-line)'))
+      .concat(q('#cycleBody > .cycle-folded > .exc'))
+      .concat(q('#needsBody .exc'))
+      .concat(q('#preflightBody > *'));
+    var clear = q('#cycleBody > .card--clear');
+    var status = q('#cycleBody > .cycle-line').concat(actions.length ? clear : []);
+    var lead = actions[0] || clear[0] || null;
+    var page = state.todayPage === 'more' ? 'more' : 'lead';
+    /* what the "more" page holds: every other item, and the day's own status line when it is not the lead */
+    var restCount = (actions.length ? actions.length - 1 : 0) + q('#cycleBody > .cycle-line').length;
+    var mark = function (node, isLead, off) {
+      node.classList.toggle('today-lead', isLead);
+      node.classList.toggle('today-rest', !isLead);
+      node.classList.toggle('today-off', off);
+    };
+    actions.concat(clear).forEach(function (n) {
+      var isLead = n === lead;
+      mark(n, isLead, page === 'lead' ? !isLead : isLead);
+    });
+    status.forEach(function (n) { mark(n, false, page === 'lead'); });
+    /* A box that holds nothing that is showing is not showing either (its heading would float). */
+    q('.card--urgent, .card--needs, .cycle-folded').forEach(function (w) {
+      var shown = [].filter.call(w.querySelectorAll('.exc'), function (x) { return !x.classList.contains('today-off'); });
+      [].forEach.call(w.querySelectorAll('.exc'), function (x) { x.classList.toggle('exc--first', x === shown[0]); });
+      w.classList.toggle('today-off', !shown.length);
+    });
+    var rb = el('recentBox');
+    if (rb) rb.classList.toggle('today-off', page === 'lead');
+    var head = el('todayMoreHead');
+    if (head) {
+      head.classList.toggle('today-off', page !== 'more');
+      head.innerHTML = '<h2>' + (restCount ? (restCount === 1 ? '1 more thing' : restCount + ' more things') : 'Nothing else needs you') + '</h2>' +
+        '<p class="sub">The one that comes first is back on TODAY.</p>';
+    }
+    var line = el('todayMore');
+    if (line) {
+      line.classList.toggle('today-off', page !== 'lead');
+      line.innerHTML = '<button type="button" class="today-more-line" data-act="today-more" data-count="' + restCount + '">' +
+        '<span class="today-more-label">' + (restCount ? (restCount === 1 ? '1 more thing' : restCount + ' more things') :
+          'Recent changes and the day’s status') + '</span><span class="cycle-line-go" aria-hidden="true">›</span></button>';
+    }
+    paintHeaderChrome();
+  }
+  function setTodayPage(p) {
+    state.todayPage = p === 'more' ? 'more' : 'lead';
+    applyTodayPage();
+    window.scrollTo(0, 0);
+  }
+
   function renderToday(opts) {
     var today = HSFBusinessDate.today();
     /* QUIET (DP1): the screen already shows TODAY, so it stays until the new answer replaces it —
@@ -2751,6 +2869,7 @@
        * wall of identical red buttons. That wall is gone — routine work is queued into one card
        * per kind, and only the first card leads — so the day no longer has to be protected from
        * the list, and the few things that genuinely cannot wait go above both. */
+      '<div id="todayMoreHead" class="today-more-head"></div>' +
       '<div id="urgentBody"></div>' +
       /* THE DAY CARD (OS1-C): the one stage, concern and action for the day that matters now. */
       '<div id="cycleBody"></div>' +
@@ -2758,6 +2877,8 @@
       /* WHAT DO I DO NOW for Saturday, when it has a next action (5.0H.78). Without one it is a
          status, and it is drawn under Recent changes instead. */
       '<div id="preflightBody"></div>' +
+      /* THE ONE LINE THAT OPENS THE REST (owner-review-train-3): everything but the one item on the screen. */
+      '<div id="todayMore"></div>' +
       /* ONLY WHAT NEEDS YOU, ABOVE; EVERYTHING ELSE ONE TAP AWAY (today-focus-1, owner rule
          2026-10-05). The day's status, the drivers and their phones, cards that are information
          rather than work, and what changed: all still here, behind one compact link, nothing lost. */
@@ -2865,19 +2986,13 @@
        * outstanding acknowledgements was forty red buttons of equal weight and
        * no way to tell which one mattered. The first one leads; the rest are
        * behind a tap, still one tap away, and still counted honestly. */
-      /* WHATEVER IS TRUE, UP TO THREE ON SIGHT (today-focus-1): one thing, three things. A longer
-         list keeps the rest one tap away, still counted. */
-      var first = cardList.slice(0, 3).join('');
-      var rest = cardList.slice(3);
+      /* ONE ITEM ON THE SCREEN (owner-review-train-3, replacing today-focus-1's "up to three on sight"): every
+         card is drawn, and applyTodayPage() shows the first and puts the rest on the "N more things" page. */
+      var first = cardList.join('');
       el('needsBody').innerHTML = n
         ? '<section class="card card--needs">' +
             '<h2>' + (n === 1 ? 'One thing needs you' : n + ' things need you') + '</h2>' +
             first +
-            (rest.length
-              ? '<details class="morework"><summary>' + rest.length +
-                  ' more' + (n > rest.length + 1 ? '' : '') + '</summary>' +
-                  rest.join('') + '</details>'
-              : '') +
             (d.needs_more_approvals
               ? '<p class="note-inline"><strong>' + d.needs_more_approvals +
                 ' more waiting on you.</strong> Clear these, and the next ones appear.</p>' : '') +
@@ -2891,6 +3006,7 @@
         : '';
       todayRecentCount.info = infoNeeds.length;
       paintRecentLink();
+      applyTodayPage();
       /* A tapped notification lands on its card (notify-lyle-1). */
       focusAskedCard();
 
@@ -2917,7 +3033,7 @@
         api('/operator/saturday-preflight?date=' + encodeURIComponent(sat.date))
           .then(function (r) {
             var pf = r && r.preflight;
-            if (!pf) { var gone = el('preflightBody'); if (gone && seq === todaySeq) gone.innerHTML = ''; return; }
+            if (!pf) { var gone = el('preflightBody'); if (gone && seq === todaySeq) { gone.innerHTML = ''; applyTodayPage(); } return; }
             if (seq !== todaySeq) return;   /* a newer read is painting; never paint an older answer */
             state.preflight = pf;
             /* With a next action it is work and stands on TODAY; without one it is the day's status,
@@ -2936,11 +3052,13 @@
                stays the one tappable line (today-focus-1; it was turned back into a full card here). */
             if (cycleLeads && pc && dayCard && cb && pc.date === dayCard.date && pc.stage === dayCard.stage &&
                 !!pc.action === !!dayCard.action) {
-              var more = cb.querySelector('.cycle-more');
-              cb.innerHTML = cycleCardHtml(pc, d.saturday.cycle_also, []);
-              var sec = cb.querySelector('.card--cycle');
-              if (more && sec) sec.appendChild(more);
+              var oldSec = cb.querySelector('.card--cycle:not(.cycle-line)');
+              var fresh = document.createElement('div');
+              fresh.innerHTML = cycleCardHtml(pc, d.saturday.cycle_also, []);
+              var newSec = fresh.querySelector('.card--cycle');
+              if (oldSec && newSec) oldSec.parentNode.replaceChild(newSec, oldSec);
             }
+            applyTodayPage();
             /* NOTHING ELSE ON THE SCREEN IS TOUCHED. The day card was already
                drawn with the right emphasis, decided from `preflight_available`
                before this request was even sent — see saturdayStageHtml(). A
@@ -2959,6 +3077,7 @@
               '<p class="sub">HSF is not saying it is ready. ' + (prior ? 'What is below is from the last check that worked.' : 'Try again in a moment.') + '</p>' +
               '<button type="button" class="btn btn--primary" data-act="preflight-retry">CHECK AGAIN</button>' +
               '</section>' + prior;
+            applyTodayPage();
           });
       }
 
@@ -3483,6 +3602,8 @@
     for (var p = node.parentNode; p && p !== document.body; p = p.parentNode) {
       if (p.tagName === 'DETAILS' && !p.open) p.open = true;
     }
+    /* A card that is not the lead is on the "N more things" page: open that page, then land on the card. */
+    if (node.closest('.today-off')) setTodayPage(state.todayPage === 'more' ? 'lead' : 'more');
     node.classList.add('exc--focus');
     node.setAttribute('data-focused', '1');
     try { node.scrollIntoView({ block: 'center' }); } catch (e) { /* cosmetic */ }
@@ -4622,6 +4743,13 @@
               '<button type="button" class="btn btn--ghost btn--sm" data-act="past-delivery" ' +
                 'data-id="' + esc(o.id) + '">RECORD PAST DELIVERY</button>' +
             '</details>' +
+            /* DELETE, FOR AN ORDER STILL BEING REVIEWED (owner-review-train-3, owner 2026-10-08: "a delete button would help when
+               reviewing"). Only while nothing has happened to it: not scheduled, not on a route. It is the server's ARCHIVE:
+               gone from every list, kept in the history, restorable, and refused (in words) for anything routed or paid. */
+            ((o.order_status === 'NEW' || o.order_status === 'ACKNOWLEDGED') && !d.assignment && !finished
+              ? '<div class="deleteorder"><button type="button" class="btn btn--quiet btn--sm" data-act="delete-order" data-id="' + esc(o.id) +
+                  '">DELETE THIS ORDER</button><p class="sub">Not scheduled yet. It leaves your lists and stays in the history.</p></div>'
+              : '') +
             /* CANCELLING A DELIVERY IS A THING PEOPLE DO (5.0H.78).
              *
              * It has been possible since 5.0H.21 and findable by nobody: you set
@@ -4887,8 +5015,9 @@
         /* Something typed before and never sent comes back labelled, so a
            half-finished order is never mistaken for a saved one. */
         (hasDraft
-          ? '<p class="note-inline"><strong>UNSAVED DRAFT</strong> — this was typed but never ' +
-            'created. Finish it and tap CREATE ORDER, or clear the fields.</p>'
+          ? '<p class="note-inline"><strong>UNSAVED DRAFT</strong> This was typed but never ' +
+            'created. Finish it and tap CREATE ORDER, or throw it away.</p>' +
+            '<button type="button" class="btn btn--danger btn--sm" data-act="discard-draft">DISCARD THIS DRAFT</button>'
           : '') +
         ORDER_KEY_HTML +
         fieldHtml('n_name', 'Customer name', draft.n_name, { req: true }) +
@@ -5062,17 +5191,22 @@
     if (intent === 'WHOS_DRIVING') state.pendingIntent = 'WHOS_DRIVING';
 
     el('main').innerHTML =
+      /* THE DAY'S HEAD IS THREE ROWS (owner-review-train-3, owner 2026-10-08: "the refresh button sits against
+         the date bubble"): back and the quiet Refresh at the two corners, then the day in words, then the date
+         on a line of its own. Nothing sits against the date. */
       '<div class="dayhead">' +
+        /* The back link is still here (and still goes to TODAY); the header's Back button is the one that is shown. */
         '<button type="button" class="btn btn--quiet btn--sm backlink" data-act="go-today">' +
           '← Today</button>' +
-        '<h1 class="dayhead-title" id="dayTitle">' + esc(satDateWords(state.routeDate)) + '</h1>' +
+        '<div class="dayhead-top">' +
+          '<h1 class="dayhead-title" id="dayTitle">' + esc(satDateWords(state.routeDate)) + '</h1>' +
+          /* 5.0H.85: the day changes itself (after every save, when the app comes back into view, when the
+             phone reconnects). Refresh is the fallback, so it is a quiet link in the corner. */
+          '<button type="button" class="dayhead-refresh" id="reload"><span aria-hidden="true">\u21bb</span> Refresh</button>' +
+        '</div>' +
         '<div class="dayhead-tools">' +
-          /* 5.0H.85: the day changes itself (after every save, when the app comes
-             back into view, when the phone reconnects). Refresh is the fallback,
-             so it is a quiet link beside the day, not a button the size of a plan. */
           '<label class="dayhead-date"><span class="sr">Delivery day</span>' +
             '<input type="date" id="routeDate" value="' + esc(state.routeDate) + '"></label>' +
-          '<button type="button" class="dayhead-refresh" id="reload">Refresh</button>' +
           /* ops-lane-1: on the day itself, what the drivers are doing is one tap from the day. */
           (state.routeDate === HSFBusinessDate.today()
             ? '<button type="button" class="btn btn--quiet btn--sm" data-act="go-now" data-date="' +
@@ -5447,12 +5581,17 @@
     var host = el('wsAvail');
     if (!host) return;
     if (!m.boardLoaded) { host.innerHTML = '<p class="empty">Loading the drivers…</p>'; return; }
+    /* A CLEAN LIST (owner-review-train-3): the name, the answer, the hours. */
     var yes = m.yes.map(function (d) {
-      var when = d.available_until
-        ? (d.until_is_hard ? ' · done by ' : ' · until ') + wsClock(d.available_until) : '';
-      return '<li class="avl-yes"><strong>' + esc(d.driver_name || 'Driver') + '</strong> ' +
-        '<span class="avl-until">YES' + esc(when) + '</span>' +
-        (d.needs_truck_choice ? ' <span class="pill pill--warn">pick a truck</span>' : '') + '</li>';
+      var from = d.available_from ? wsClock(d.available_from) : '';
+      var until = d.available_until ? wsClock(d.available_until) : '';
+      var hours = from && until ? from + (d.until_is_hard ? ', done by ' : ' until ') + until
+        : (until ? (d.until_is_hard ? 'done by ' : 'until ') + until
+        : (from ? 'from ' + from : 'hours not given'));
+      return '<li class="avl-yes"><strong class="avl-name">' + esc(d.driver_name || 'Driver') + '</strong>' +
+        '<span class="avl-status ans-label ans-yes">YES</span>' +
+        '<span class="avl-until">' + esc(hours) + '</span>' +
+        (d.needs_truck_choice ? '<span class="pill pill--warn avl-truck">pick a truck</span>' : '') + '</li>';
     }).join('');
     /* THE FIRST WAVE, FIRST (5.0H.85). Who Lyle asks first; outreach order, never
        an assignment. Only shown when the roster has one. */
@@ -6095,7 +6234,8 @@
       host.setAttribute('data-send-state', notSent ? 'NOT_SENT' : 'BLOCKED');
       var b = blockers[0];
       host.innerHTML = '<div class="sendbox sendbox--blocked" role="status">' +
-          '<div class="sendbox-top"><p class="sendbox-head" data-send-head>' + (notSent ? 'NOT SENT · ' : '') + esc(thingsWord(blockers.length)) + '</p>' +
+          '<div class="sendbox-top"><p class="sendbox-head" data-send-head>' + (notSent ? 'NOT SENT · ' : '') +
+              esc(blockers.length === 1 && b.title ? b.title : thingsWord(blockers.length)) + '</p>' +
             (blockers.length > 1 ? '<button type="button" class="linkbtn sendbox-all" data-act="send-see-all">See all ' + blockers.length + '</button>' : '') +
           '</div>' +
           note +
@@ -6430,6 +6570,78 @@
     return gmapsLoading;
   }
 
+  /* THE DAY, DRAWN WITHOUT A STREET MAP (owner-review-train-3).
+
+     One colour per driver, a numbered pin for every stop in the order the driver delivers them (the same numbers as
+     the list below), a black B for the barn. Positions are the stops' own coordinates scaled to fit, so near is near
+     and far is far; there are NO lines between the pins, because a straight line between two houses is not a road
+     (5.0H.49B) and this drawing does not pretend to know the roads. It is the day at a glance, never a route. */
+  function staticMapPoints(map) {
+    var out = { stops: [], barn: null, drivers: [] };
+    (map.drivers || []).forEach(function (d, i) {
+      var colour = LANES[i % LANES.length], n = 0;
+      (d.legs || []).forEach(function (leg) {
+        if (!out.barn && leg.at_home_base && leg.place && typeof leg.place.lat === 'number' && typeof leg.place.lng === 'number') {
+          out.barn = { lat: leg.place.lat, lng: leg.place.lng };
+        }
+        (leg.stops || []).forEach(function (st) {
+          n++;
+          if (typeof st.lat === 'number' && typeof st.lng === 'number') {
+            out.stops.push({ lat: st.lat, lng: st.lng, n: st.seq || n, colour: colour, driver: d.driver_id,
+              name: st.customer_name || 'Customer', done: st.status === 'COMPLETED' });
+          }
+        });
+      });
+      out.drivers.push({ id: d.driver_id, first: wsFirst(d.driver_name), colour: colour });
+    });
+    return out;
+  }
+  function paintStaticMap(host, map) {
+    var pts = staticMapPoints(map);
+    var all = pts.stops.concat(pts.barn ? [pts.barn] : []);
+    var W = 360, H = 250, PAD = 26;
+    var minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+    all.forEach(function (p) {
+      minLat = Math.min(minLat, p.lat); maxLat = Math.max(maxLat, p.lat);
+      minLng = Math.min(minLng, p.lng); maxLng = Math.max(maxLng, p.lng);
+    });
+    /* East-west degrees are shorter than north-south ones at this latitude; scale them so shapes are true. */
+    var kx = Math.cos(((minLat + maxLat) / 2) * Math.PI / 180);
+    var spanX = Math.max((maxLng - minLng) * kx, 0.004), spanY = Math.max(maxLat - minLat, 0.004);
+    var scale = Math.min((W - 2 * PAD) / spanX, (H - 2 * PAD) / spanY);
+    var offX = (W - spanX * scale) / 2, offY = (H - spanY * scale) / 2;
+    var xy = function (p) {
+      return { x: offX + (p.lng - minLng) * kx * scale, y: offY + (maxLat - p.lat) * scale };
+    };
+    var dots = pts.stops.map(function (p) {
+      var c = xy(p);
+      return '<g class="smap-stop' + (p.done ? ' smap-stop--done' : '') + '" data-driver="' + esc(p.driver) + '">' +
+        '<title>' + esc(p.n + '. ' + p.name) + '</title>' +
+        '<circle cx="' + c.x.toFixed(1) + '" cy="' + c.y.toFixed(1) + '" r="10" fill="' + p.colour + '" stroke="#fff" stroke-width="2"/>' +
+        '<text x="' + c.x.toFixed(1) + '" y="' + (c.y + 4).toFixed(1) + '" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">' +
+          esc(String(p.n)) + '</text></g>';
+    }).join('');
+    var barn = '';
+    if (pts.barn) {
+      var b = xy(pts.barn);
+      barn = '<g class="smap-barn"><title>The barn</title>' +
+        '<rect x="' + (b.x - 10).toFixed(1) + '" y="' + (b.y - 10).toFixed(1) + '" width="20" height="20" rx="4" fill="#16181d" stroke="#fff" stroke-width="2"/>' +
+        '<text x="' + b.x.toFixed(1) + '" y="' + (b.y + 4).toFixed(1) + '" text-anchor="middle" font-size="12" font-weight="800" fill="#fff">B</text></g>';
+    }
+    var legend = pts.drivers.filter(function (d) { return pts.stops.some(function (p) { return p.driver === d.id; }); })
+      .map(function (d) {
+        return '<span class="smap-key"><i style="background:' + d.colour + '"></i>' + esc(d.first) + '</span>';
+      }).join('') + (pts.barn ? '<span class="smap-key"><i class="smap-key-barn">B</i>Barn</span>' : '');
+    document.body.setAttribute('data-hsf-map', 'static;stops=' + pts.stops.length);
+    host.innerHTML =
+      '<div class="smap" id="mapStatic">' +
+        '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="The day’s stops by driver, numbered in delivery order" preserveAspectRatio="xMidYMid meet">' +
+          '<rect x="0.5" y="0.5" width="' + (W - 1) + '" height="' + (H - 1) + '" rx="10" class="smap-bg"/>' +
+          barn + dots + '</svg>' +
+        '<div class="smap-legend">' + legend + '</div>' +
+      '</div>';
+  }
+
   function mapUnavailable(host, card, why) {
     document.body.setAttribute('data-hsf-map', 'unavailable');
     /* ONE LINE. Not an apology, not an explanation of cartography. The route
@@ -6445,8 +6657,11 @@
     if (!map || !map.drivers || !map.drivers.length) { card.hidden = true; return; }
 
     if (!map.basemap || map.basemap.mode !== 'GOOGLE' || !map.basemap.browser_key) {
-      mapUnavailable(host, card,
-        'No street map is configured. The route list below is still current.');
+      /* NO STREET-MAP KEY (owner-review-train-3, owner 2026-10-08: "anything visual is a pro"): where the stops
+         have a place on file, a plain drawing of the day instead of a blank card; where they do not, nothing.
+         The plan never waits on it. */
+      if (staticMapPoints(map).stops.length) { card.hidden = false; paintStaticMap(host, map); return; }
+      card.hidden = true;
       return;
     }
     card.hidden = false;
@@ -7871,11 +8086,13 @@
     /* ONE OUTCOME (Q3 S1, defect A34). No toast and no interim "Approved —" line: the bar goes from
        SENDING… to the server's own answer, read back from the plan, and stays there. */
     var settle = function () {
+      /* The roster is read at the same moment as the plan, not after it (owner-review-train-3, speed). */
+      loadBoard();
       return loadPlan().then(function (d) {
         if (d && d.plan !== undefined) state.sentResult = null;
         state.approving = null;
         if (state.sendRefusal && state.sendRefusal.date === date) state.sendRefusal = null;
-        paintDay(); loadBoard();
+        paintDay();
       });
     };
 
@@ -7884,6 +8101,10 @@
         status: 'COMMITTED', plan_version: r.plan_version, commit: r.plan_commit_id });
       state.sendRefusal = null;
       state.sentResult = { date: date, result: r };
+      /* The server's own answer is the SENT the bar shows (dayModel reads sentResult), so it is drawn the moment it arrives; the
+         plan and the roster are read again behind it rather than before it. */
+      state.approving = null;
+      paintDay();
       return settle();
     }).catch(function (err) {
       /* The server answered and said no: the next tap is a new attempt, checked again. */
@@ -8815,10 +9036,8 @@
         var f = d && d.follow_up;
         var phone = d && d.order && d.order.phone;
         if (!f || !f.text) { toast(f && f.last_name_needed ? lastNameNeededWords() : 'No follow-up for this one'); return; }
-        if (phone) {
-          var sep = /iPhone|iPad|Macintosh/.test(navigator.userAgent) ? '&' : '?';
-          window.location.href = 'sms:' + String(phone).replace(/[^0-9+]/g, '') +
-            sep + 'body=' + encodeURIComponent(f.text);
+        if (phoneWords(phone)) {
+          textInGoogleVoice(f.text, phone, null);
         } else {
           copyText(f.text, 'No number on file — copied instead');
         }
@@ -8947,50 +9166,27 @@
         return outreachPost({ date: t.getAttribute('data-date'), driver_id: id, action: 'copied',
           kind: t.getAttribute('data-kind'), text: oc.message }).then(refreshOutreachSheet);
       };
-      var go = function () {
-        toast(digits.length >= 10 ? 'Copied — paste it into Messages and send' : 'Copied — no number on file, send it however you reach him');
-        record();
-        if (digits.length >= 10) { try { window.location.href = 'sms:' + digits; } catch (e2) { /* the copy stands */ } }
-      };
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        return navigator.clipboard.writeText(oc.message).then(go, function () {
-          toast('Could not copy the message. Copy it by hand first, then text him.');
-        });
-      }
-      toast('Copying is not available here. Select the text and copy it by hand.');
-      return;
+      record();
+      if (digits.length >= 10) return textInGoogleVoice(oc.message, digits, oc.first || null);
+      return copyText(oc.message, 'Copied. No number on file: send it however you reach him');
     }
     if (act === 'outreach-sent') {
       return outreachPost({ date: t.getAttribute('data-date'), driver_id: id, action: 'sent', kind: t.getAttribute('data-kind') })
         .then(function () { toast('Recorded as sent'); return refreshOutreachSheet(); })
         .catch(function (e) { toast('Could not record that: ' + e.message); });
     }
-    if (act === 'outreach-answer-open') {
-      var panel = document.getElementById('oans_' + id);
-      if (panel) { panel.hidden = !panel.hidden; var inp = panel.querySelector('input'); if (inp && !panel.hidden) inp.focus(); }
-      return;
-    }
-    if (act === 'outreach-ampm') {
-      var box = document.querySelector('[data-oans-ampm="' + id + '"]');
-      if (box) box.setAttribute('data-chosen', t.getAttribute('data-ampm'));
-      Array.prototype.forEach.call((box || document).querySelectorAll('[data-act="outreach-ampm"]'), function (b) {
-        b.classList.toggle('btn--dark', b === t); b.classList.toggle('btn--quiet', b !== t); });
-      return;
-    }
     if (act === 'outreach-answer') {
-      var saidEl = document.querySelector('[data-oans-said="' + id + '"]');
-      var ampmBox = document.querySelector('[data-oans-ampm="' + id + '"]');
-      var body = { date: t.getAttribute('data-date'), driver_id: id, action: 'answer', answer: t.getAttribute('data-answer'),
-        said: saidEl ? saidEl.value : '' };
-      if (ampmBox && ampmBox.getAttribute('data-chosen')) body.am_pm = ampmBox.getAttribute('data-chosen');
+      var body = { date: t.getAttribute('data-date'), driver_id: id, action: 'answer', answer: t.getAttribute('data-answer'), stated: true };
+      /* Lit at once, on the tap; put back if the server says no. The server's answer repaints the card either way. */
+      var ansGroup = t.closest('.dro-answers');
+      var ansBefore = ansGroup ? [].slice.call(ansGroup.querySelectorAll('.ans-btn')).map(function (b) { return b.classList.contains('is-on'); }) : [];
+      if (ansGroup) [].forEach.call(ansGroup.querySelectorAll('.ans-btn'), function (b) { b.classList.toggle('is-on', b === t); });
       return outreachPost(body).then(function (r) {
         toast(r.status === 'WORK_CONFIRMED' ? 'Work confirmed' : (r.answer === 'NO' ? 'Recorded: can\u2019t'
-          : 'Recorded: could work, not booked'));
+          : (r.answer === 'MAYBE' ? 'Recorded: not sure' : 'Recorded: can work')));
         return refreshOutreachSheet();
       }).catch(function (e) {
-        if (e.payload && e.payload.error && e.payload.error.code === 'NEEDS_AM_PM' && ampmBox) {
-          ampmBox.hidden = false; toast('Morning or evening?'); return;
-        }
+        if (ansGroup) [].forEach.call(ansGroup.querySelectorAll('.ans-btn'), function (b, i) { b.classList.toggle('is-on', !!ansBefore[i]); });
         toast('Could not record that: ' + e.message);
       });
     }
@@ -9791,6 +9987,34 @@
     if (act === 'rec-keep') return decideRecommendation(t, false);
     if (act === 'past-delivery') return openPastDeliverySheet(id);
     if (act === 'cancel-order') return cancelOrder(id);
+    if (act === 'go-paid') { state.screen = 'paid'; render(); window.scrollTo(0, 0); return; }
+    if (act === 'paid-confirm') {
+      return api('/operator/money', { method: 'POST', body: { route_stop_id: t.getAttribute('data-stop'), action: 'ELECTRONIC_VERIFIED',
+        amount_cents: Number(t.getAttribute('data-cents')) } })
+        .then(function (r) { moneyRecorded(r); renderPaid(); })
+        .catch(function (err) { toast('That did not save: ' + err.message); });
+    }
+    if (act === 'paid-other') {
+      var pStop = t.getAttribute('data-stop'), pDue = t.getAttribute('data-due') || '';
+      return openSheet({
+        title: 'How much actually arrived?', subtitle: 'What you can see in the account, not what was expected', okLabel: 'RECORD IT', focus: '#verifyAmt',
+        body: fieldHtml('verifyAmt', 'Amount received ($)', pDue ? (Number(pDue) / 100).toFixed(2) : '', { inputmode: 'decimal' }) + dontKnowHtml(),
+        onSave: function () {
+          var cents = Math.round(Number(String(val('verifyAmt')).replace(/[^0-9.]/g, '')) * 100);
+          if (!isFinite(cents)) return Promise.reject(new Error('Enter an amount.'));
+          return api('/operator/money', { method: 'POST', body: { route_stop_id: pStop, action: 'ELECTRONIC_VERIFIED', amount_cents: cents } })
+            .then(function (r) { moneyRecorded(r); renderPaid(); });
+        }
+      });
+    }
+    if (act === 'delete-order') return deleteOrder(id);
+    if (act === 'dont-know') { closeSheet(); toast('Left blank. It stays unknown.'); return; }
+    if (act === 'discard-draft') {
+      return openConfirm({ title: 'Throw this draft away?', body: 'What you typed is cleared.',
+        detail: 'Nothing was created, so nothing else changes.', danger: true, confirmLabel: 'DISCARD THE DRAFT' }, function () {
+        saveDraft(null); closeSheet(); toast('Draft thrown away');
+      });
+    }
     if (act === 'revenue-classify') return openClassifySheet(id);
     if (act === 'legacy-import') return openLegacyImportSheet();
     if (act === 'texts-checked') return markTextsChecked();
@@ -9838,7 +10062,8 @@
       if (overlayOpen()) closeSheet();
       state.screen = 'money'; render(); return;
     }
-    if (act === 'go-today') { state.screen = 'today'; render(); return; }
+    if (act === 'today-more') { setTodayPage('more'); return; }
+    if (act === 'go-today') { state.screen = 'today'; state.todayPage = 'lead'; render(); return; }
     if (act === 'msg-handled') return openAlreadyHandledSheet(id, t.getAttribute('data-mtype'));
 
     /* ONE BUTTON, WHATEVER STAGE THE DAY IS IN.
@@ -10240,7 +10465,7 @@
             esc(st.customer_name || 'Customer') + '</strong>' +
             (st.load ? '  <span class="sub">load ' + esc(String(st.load)) + '</span>' : '') +
             (st.make_good ? '  <span class="sub">MAKE-GOOD</span>' : '') +
-            (st.referred_by ? '  <span class="sub">REFERRED BY ' + esc(String(st.referred_by).toUpperCase()) + '</span>' : '') +
+            (st.referred_by ? '  <span class="ref-sticker">Referred by ' + esc(String(st.referred_by)) + '</span>' : '') +
             (st.already_done ? '  <span class="sub">ALREADY DELIVERED</span>' : '') +
           '</p>' +
           (st.address ? '<p>' + esc(st.address) + '</p>' : '') +
@@ -10397,6 +10622,28 @@
    * database. "Cancel this delivery?" is a question about Saturday; "set status
    * to CANCELED" is a question about a column.
    */
+  /* DELETE THIS ORDER (owner 2026-10-08): the server's archive, with a confirm. Money and sent records are never destroyed:
+     an order on a route or with money against it is refused by the database in plain words, and the answer is to cancel
+     the delivery instead. */
+  function deleteOrder(orderId) {
+    var o = (state.orders || []).filter(function (x) { return x.id === orderId; })[0];
+    var who = (o && o.customer_name) || 'this order';
+    openConfirm({
+      title: 'Delete this order?',
+      body: who + ' comes off every list.',
+      detail: 'It is kept in the history, not destroyed, and can be restored. An order that is already on a route or has money ' +
+              'against it cannot be deleted: cancel the delivery instead.',
+      danger: true,
+      confirmLabel: 'DELETE THE ORDER'
+    }, function () {
+      if (state.online === false) { toast('OFFLINE. Nothing was deleted.'); return; }
+      return api('/operator/orders/' + encodeURIComponent(orderId) + '/archive', { method: 'POST',
+        body: { reason: 'Deleted by the owner while reviewing, before it was scheduled' } })
+        .then(function () { closeSheet(); toast('Deleted. It is kept in the history.'); loadOrders(); if (state.screen === 'today') renderToday(); })
+        .catch(function (err) { toast(err && err.message ? err.message : 'That could not be deleted.'); });
+    });
+  }
+
   function cancelOrder(orderId) {
     var why = (val('o_cancel_why') || '').trim();
     var o = (state.orders || []).filter(function (x) { return x.id === orderId; })[0];
@@ -10555,7 +10802,48 @@
     });
   }
 
+  /* THE SUMMARY: collected, still owed, cash to bank. Three figures from the one day-money answer, one sentence, one action. A figure HSF
+     does not have says "not known", never $0. */
+  function paintMoneySummary() {
+    var box = el('moneySummary');
+    if (!box) return;
+    var d = state.dayMoney;
+    var title = '<h2 class="ms-day">' + esc(satDateWords(moneyDate())) + '</h2>';
+    if (!d) { box.innerHTML = title + '<p class="empty">That did not load.</p>'; return; }
+    if (!d.open || !d.open.deliveries) {
+      box.innerHTML = title + '<p class="ms-quiet">No deliveries to count money for on this day.</p>';
+      return;
+    }
+    var c = d.customer || null;
+    var fig = function (label, cents, cls) {
+      return '<div class="ms-fig' + (cls ? ' ' + cls : '') + '"><span class="ms-label">' + label + '</span><strong class="ms-num">' +
+        (cents === null || cents === undefined ? 'not known' : dmMoney(cents)) + '</strong></div>';
+    };
+    var bank = d.cash ? d.cash.to_deposit_cents : 0;
+    var allIn = !d.open.open_deliveries;
+    var action = bank > 0
+      ? '<button type="button" class="btn btn--primary btn--big" data-primary-when-alone="1" data-act="dm-deposit">DEPOSIT ' + esc(dmMoney(bank)) + '</button>'
+      : '<button type="button" class="btn ' + (allIn ? 'btn--quiet' : 'btn--primary btn--big') + '"' + (allIn ? '' : ' data-primary-when-alone="1"') + ' data-act="day-review" data-date="' + esc(d.date) + '">REVIEW &amp; CLOSE</button>';
+    box.innerHTML = title +
+      '<div class="ms-figs">' + fig('Collected', c ? c.received_cents : null) + fig('Still owed', c ? c.outstanding_cents : null) +
+        fig('Cash to bank', bank) + '</div>' +
+      '<p class="ms-line">' + (allIn ? '\u2713 All the money for this day is accounted for.' : esc((d.words && (d.words.open_short || d.words.open)) || '')) + '</p>' +
+      action +
+      '<button type="button" class="btn btn--quiet btn--sm ms-paid" data-act="go-paid">HOW CUSTOMERS PAID</button>';
+    syncMoneyPrimary();
+  }
+  /* ONE PRIMARY ACTION ON THE SCREEN (a styling rule: demote, never remove): when the "Needs attention" card has its REVIEW, that is the
+     one thing to do and the summary's action is drawn dark; on its own, the summary's action leads. */
+  function syncMoneyPrimary() {
+    var s = el('moneySummary'); if (!s) return;
+    var truth = el('truthBody') && el('truthBody').querySelector('.btn--primary');
+    [].forEach.call(s.querySelectorAll('[data-primary-when-alone]'), function (b) {
+      b.classList.toggle('btn--primary', !truth); b.classList.toggle('btn--dark', !!truth);
+    });
+  }
+
   function paintDayMoney() {
+    paintMoneySummary();
     var b = el('dmBody');
     var d = state.dayMoney;
     if (!b) return;
@@ -10662,7 +10950,8 @@
       '<div id="dmHoursExtra"></div>' +
       '<button type="button" class="btn btn--primary" data-act="dm-hours-save" ' +
         'data-driver="' + esc(driverId) + '" data-date="' + esc(date) + '" ' +
-        'data-key="hrs-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7) + '">RECORD THE HOURS</button>' });
+        'data-key="hrs-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7) + '">RECORD THE HOURS</button>' +
+      dontKnowHtml() });
   }
 
   /* MARKING SOMEBODY PAID IS A STATEMENT ABOUT THE WORLD, so it is a sheet with a method on it rather than
@@ -10971,7 +11260,7 @@
         okLabel: 'I HAVE THIS MUCH',
         focus: '#cashAmt',
         body: fieldHtml('cashAmt', 'Cash in your hand ($)',
-          owed ? (Number(owed) / 100).toFixed(2) : '', { inputmode: 'decimal' }),
+          owed ? (Number(owed) / 100).toFixed(2) : '', { inputmode: 'decimal' }) + dontKnowHtml(),
         onSave: function () {
           var raw = String(val('cashAmt') || '').replace(/[$,\s]/g, '');
           if (!/^\d+(\.\d{1,2})?$/.test(raw) || !(Number(raw) > 0)) return Promise.reject(new Error('Type the amount, like 295 or 200.50.'));
@@ -11264,12 +11553,71 @@
     return head + riskHtml + econ + perDriver + capHtml;
   }
 
+
+  /* HOW CUSTOMERS PAID, FOR ONE DAY (owner-review-train-3, owner 2026-10-08: "the most important information"). One list: the customer,
+     how they paid, how much, and whether HSF has SEEN the money. A Venmo, Zelle or check that the driver only REPORTED is "to confirm"
+     with a one-tap CONFIRM for the reported amount (the driver records just the method; the owner looks in the account and confirms).
+     Cash a driver is still carrying says so. Read from the money answer for the day; nothing here is a second ledger. */
+  var PAID_METHOD = { CASH: 'Cash', CHECK: 'Check', VENMO: 'Venmo', ZELLE: 'Zelle', WRITTEN_OFF: 'Written off', UNPAID: 'Not paid' };
+  function paidRowsOf(m) {
+    var rows = [];
+    (m.needs_action_now || []).forEach(function (e) {
+      var claimed = /NOT VERIFIED|NOT YET SEEN/.test(String(e.reason || ''));
+      var unpaid = e.reason === 'UNPAID';
+      rows.push({ e: e, state: claimed ? 'CONFIRM' : (unpaid ? 'UNPAID' : 'CHECK'), order: claimed ? 0 : (unpaid ? 2 : 1) });
+    });
+    (m.returning_with_driver || []).forEach(function (e) { rows.push({ e: e, state: 'WITH_DRIVER', order: 3 }); });
+    (m.reconciled || []).forEach(function (e) { rows.push({ e: e, state: /WRITTEN OFF/.test(String(e.reason || '')) ? 'WRITTEN_OFF' : 'PAID', order: 4 }); });
+    return rows.sort(function (a, b) { return a.order - b.order; });
+  }
+  function paidRowHtml(r) {
+    var e = r.e, method = String(e.method || '').toUpperCase();
+    var cents = (e.verified_amount_cents !== null && e.verified_amount_cents !== undefined && r.state !== 'UNPAID') ? e.verified_amount_cents : e.due_cents;
+    var label = { CONFIRM: ['to confirm', 'ans-maybe'], UNPAID: ['not paid', 'ans-no'], CHECK: ['check the amount', 'ans-maybe'],
+      WITH_DRIVER: ['driver has it', 'ans-maybe'], WRITTEN_OFF: ['written off', 'ans-maybe'], PAID: ['paid', 'ans-yes'] }[r.state];
+    return '<li class="paidrow paidrow--' + r.state.toLowerCase() + '" data-stop="' + esc(e.route_stop_id) + '">' +
+      '<div class="paidrow-top"><strong class="paidrow-name">' + esc(e.customer_name || 'Customer') + '</strong>' +
+        '<span class="ans-label ' + label[1] + '">' + esc(label[0]) + '</span></div>' +
+      '<p class="paidrow-meta">' + esc(PAID_METHOD[method] || (method ? method.charAt(0) + method.slice(1).toLowerCase() : 'Method not recorded')) +
+        ' · ' + esc(dmMoney(cents)) + (e.driver_name ? ' · ' + esc(String(e.driver_name).split(/\s+/)[0]) : '') + '</p>' +
+      (r.state === 'CONFIRM'
+        ? '<div class="rowcard-actions"><button type="button" class="btn btn--ok btn--sm" data-act="paid-confirm" data-stop="' + esc(e.route_stop_id) +
+            '" data-cents="' + esc(String(cents)) + '">CONFIRM ' + esc(dmMoney(cents)) + '</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="paid-other" data-stop="' + esc(e.route_stop_id) + '" data-due="' + esc(String(e.due_cents)) + '">DIFFERENT AMOUNT</button></div>'
+        : '') +
+    '</li>';
+  }
+  function renderPaid() {
+    var date = moneyDate();
+    el('main').innerHTML =
+      '<section class="card paid-head"><h2>How customers paid</h2><p class="sub">' + esc(satDateWords(date)) + '</p>' +
+        '<div id="paidCounts"></div></section>' +
+      '<section class="card"><ul class="paidlist" id="paidList"><li class="empty">Loading…</li></ul></section>';
+    return api('/operator/money?date=' + encodeURIComponent(date)).then(function (m) {
+      if (state.screen !== 'paid' || !el('paidList')) return;
+      var rows = paidRowsOf(m || {});
+      var n = function (st) { return rows.filter(function (r) { return r.state === st; }).length; };
+      el('paidCounts').innerHTML = rows.length
+        ? '<p class="ms-line">' + n('PAID') + ' paid' + (n('CONFIRM') ? ' · <strong>' + n('CONFIRM') + ' to confirm</strong>' : '') +
+            (n('WITH_DRIVER') ? ' · ' + n('WITH_DRIVER') + ' with a driver' : '') + (n('UNPAID') ? ' · ' + n('UNPAID') + ' not paid' : '') + '</p>'
+        : '';
+      el('paidList').innerHTML = rows.length ? rows.map(paidRowHtml).join('') : '<li class="empty">No finished deliveries on this day yet.</li>';
+    }).catch(function () {
+      if (el('paidList')) el('paidList').innerHTML = '<li class="empty">That did not load.</li>';
+    });
+  }
+
   function renderMoney() {
     el('main').innerHTML =
-      '<div id="moneyHead"><section class="card"><p class="empty">Loading…</p></section></div>' +
+      /* ONE CLEAR SUMMARY, THEN THE DETAILS BEHIND A TAP (owner-review-train-3, owner 2026-10-08: "the money screen for Thursday
+         is completely off, too much going on"): the day, what was collected, what is still owed, the cash to bank, and the one
+         thing to do. Everything that was on this screen is still here, in Details. */
+      '<section class="card" id="moneySummary"><p class="empty">Loading…</p></section>' +
       /* NEEDS ATTENTION (5.0H.82). Bray's money work, as one line of counts and
          one REVIEW. Everything HSF could settle from evidence is already settled. */
       '<div id="truthBody"></div>' +
+      '<details class="money-details" id="moneyDetails"><summary>Details: drivers, pay, expenses and the season</summary>' +
+      '<div id="moneyHead"><section class="card"><p class="empty">Loading…</p></section></div>' +
       /* THE DAY'S MONEY, IN THE ORDER THE OWNER ASKS IT (MB1): is it all accounted for, what is
          still out, what is in the house, what does HSF owe each driver, what is unknown. */
       '<section class="card" id="dmCard"><h2 id="dmH">Money for ' +
@@ -11297,7 +11645,8 @@
           'complete cost of doing business, and it is not profit.</p>' +
       '</section>' +
       '<div id="backOfficeBody"></div>' +
-      '<div id="feeEconBody"></div>';
+      '<div id="feeEconBody"></div>' +
+      '</details>';
     /* Neither answer has arrived yet, so neither may be claimed. */
     state.moneyTotals = null; state.moneyOpen = null; state.moneyOwedDisplay = null;
     state.moneyStates = null;
@@ -11403,6 +11752,7 @@
           '<button type="button" class="btn btn--primary" data-act="truth-review">REVIEW</button>'
         : '<p class="sub">Nothing. Every completed delivery is charged once, and nothing is waiting on you.</p>') +
       '</section>';
+    syncMoneyPrimary();
   }
 
   function truthDollars(c) { return '$' + (Number(c || 0) / 100).toFixed(2); }
@@ -12229,6 +12579,14 @@
       .catch(function (err) { el('moneyBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>'; });
   }
 
+  /* "I DON'T KNOW" (owner-review-train-3, owner 2026-10-08: "an option, I don't know, I'm not going to put it in"). Wherever the owner
+     is asked for an amount he can say he does not know it: nothing is recorded, the sheet closes, and the item stays on the
+     list as unknown, which is what it is. Never a guessed number, never a zero. */
+  function dontKnowHtml() {
+    return '<button type="button" class="btn btn--quiet btn--sm dontknow" data-act="dont-know">I DON\u2019T KNOW, LEAVE IT BLANK</button>' +
+      '<p class="sub dontknow-note">Nothing is recorded. It stays on the list as unknown until you do know.</p>';
+  }
+
   function moneyAction(btn) {
     var stop = btn.getAttribute('data-stop');
     var action = btn.getAttribute('data-money');
@@ -12241,7 +12599,7 @@
         okLabel: 'RECORD IT',
         focus: '#verifyAmt',
         body: fieldHtml('verifyAmt', 'Amount received ($)',
-          suggested ? (Number(suggested) / 100).toFixed(2) : '', { inputmode: 'decimal' }),
+          suggested ? (Number(suggested) / 100).toFixed(2) : '', { inputmode: 'decimal' }) + dontKnowHtml(),
         onSave: function () {
           var cents = Math.round(Number(String(val('verifyAmt')).replace(/[^0-9.]/g, '')) * 100);
           if (!isFinite(cents)) return Promise.reject(new Error('Enter an amount.'));
@@ -12273,6 +12631,7 @@
           '<div id="unpaidAmtWrap" hidden>' +
             fieldHtml('unpaidAmt', 'How much did they pay ($)',
               owed ? (Number(owed) / 100).toFixed(2) : '', { inputmode: 'decimal' }) +
+            dontKnowHtml() +
           '</div>' +
           '<p class="sub" id="unpaidPick">Pick one.</p>',
         onSave: function () {
@@ -12334,7 +12693,7 @@
         okLabel: 'RECORD IT',
         focus: '#cashAmt',
         body: fieldHtml('cashAmt', 'Total received ($)',
-          rest ? (Number(rest) / 100).toFixed(2) : '', { inputmode: 'decimal' }),
+          rest ? (Number(rest) / 100).toFixed(2) : '', { inputmode: 'decimal' }) + dontKnowHtml(),
         onSave: function () {
           var cents = Math.round(Number(String(val('cashAmt')).replace(/[^0-9.]/g, '')) * 100);
           if (!isFinite(cents) || cents < 0) return Promise.reject(new Error('Enter an amount.'));
@@ -12582,6 +12941,8 @@
       b.textContent = on ? 'Alerts on' : 'Alerts off';
       b.setAttribute('data-on', on ? '1' : '0');
       b.classList.toggle('alerts-chip--off', !on);
+      /* Only a problem shows outside the menu: a small mark on the Menu button while alerts are off. */
+      var mb = el('menuBtn'); if (mb) mb.setAttribute('data-alerts-off', on ? '0' : '1');
     };
     var serverOk = false;
     try { serverOk = !!localStorage.getItem('hsf_operator_alerts_ok'); } catch (e) { serverOk = false; }
@@ -12940,13 +13301,6 @@
     }).join('');
   }
 
-  function feeSmsHref(row, text) {
-    var digits = String(row.phone || '').replace(/\D/g, '');
-    if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
-    if (digits.length < 10) return null;
-    var sep = /iPhone|iPad|Macintosh/.test(navigator.userAgent) ? '&' : '?';
-    return 'sms:' + digits + sep + 'body=' + encodeURIComponent(text);
-  }
   function feeCurrentText() {
     var box = el('fee_msg');
     return box ? box.value : feeSheet.text;
@@ -12959,11 +13313,8 @@
   function feeSms() {
     var row = feeSheet.row, text = feeCurrentText();
     if (!row || !text) return;
-    var href = feeSmsHref(row, text);
-    if (!href) { copyText(text, 'No usable number on this order. Copied instead.'); return; }
-    /* Copy first, so if Messages drops the body the words are still one paste away. */
-    try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text); } catch (e) { /* the draft carries it */ }
-    try { window.location.href = href; } catch (e2) { toast('Could not open Messages. The text is copied.'); }
+    if (!phoneWords(row.phone)) { copyText(text, 'No usable number on this order. Copied instead.'); return; }
+    textInGoogleVoice(text, row.phone, row.first_name || null);
   }
 
   function recordFeeOutcome(orderId, outcome) {
@@ -12997,7 +13348,7 @@
             '<textarea id="fee_msg" rows="6">' + esc(row.fee_text) + '</textarea></label>' +
           '<div class="feetools">' +
             '<button type="button" class="btn btn--dark" data-act="fee-copy">COPY</button>' +
-            (row.phone ? '<button type="button" class="btn btn--dark" data-act="fee-sms">OPEN MESSAGES</button>' : '') +
+            (row.phone ? '<button type="button" class="btn btn--dark" data-act="fee-sms">OPEN GOOGLE VOICE</button>' : '') +
           '</div>'
         : '<div class="note note--warn"><strong>' + esc(row.last_name_words || lastNameNeededWords()) + '</strong>' +
           '<p class="sub">Add their name to the order, then the text is ready.</p></div>';
@@ -14981,6 +15332,60 @@
    * outright when the page is not in a secure context or the tap is not trusted. So there is a
    * fallback, and if BOTH fail the person is told to copy it by hand rather than being left
    * with a button that silently did nothing. */
+  /* EVERY TEXT GOES OUT FROM GOOGLE VOICE (owner-review-train-3, owner 2026-10-08: "Lyle texts from the Google Voice
+     iPhone app"). A text action copies the words and opens the Google Voice app, where they are pasted and sent: HSF
+     sends nothing. The app is tried by its URL scheme; when the phone cannot open it (the page is still in front a
+     moment later) the Google Voice web messages page opens instead. Never the phone's own Messages app (sms:). */
+  var GOOGLE_VOICE_APP = 'googlevoice://';
+  var GOOGLE_VOICE_WEB = 'https://voice.google.com/u/0/messages';
+  /* On a laptop's own dev server (localhost) there is no Google Voice to open and nowhere to go: the page records where it
+     would go and stays, so a suite (or a person at a desk) is never navigated away from the app. */
+  function gvStays() { return !!window.__hsfGvNoNav || /^(localhost|127\.0\.0\.1|\[::1\]|[^.]+\.localhost)$/.test(location.hostname); }
+  function gvNavigate(url) {
+    (window.__hsfGvLog = window.__hsfGvLog || []).push(url);
+    if (gvStays()) return;
+    try { window.location.href = url; } catch (e) { /* the copy stands */ }
+  }
+  function openGoogleVoice() {
+    var left = false;
+    var onHide = function () { if (document.visibilityState === 'hidden') left = true; };
+    document.addEventListener('visibilitychange', onHide);
+    gvNavigate(GOOGLE_VOICE_APP);
+    setTimeout(function () {
+      document.removeEventListener('visibilitychange', onHide);
+      if (left) return;
+      if (gvStays()) { (window.__hsfGvLog = window.__hsfGvLog || []).push(GOOGLE_VOICE_WEB); return; }
+      var w = null;
+      try { w = window.open(GOOGLE_VOICE_WEB, '_blank'); } catch (e) { w = null; }
+      if (!w) gvNavigate(GOOGLE_VOICE_WEB);
+    }, 1400);
+  }
+  function phoneWords(phone) {
+    var d = String(phone || '').replace(/[^0-9]/g, '');
+    if (d.length === 11 && d.charAt(0) === '1') d = d.slice(1);
+    return d.length === 10 ? d.slice(0, 3) + '-' + d.slice(3, 6) + '-' + d.slice(6) : null;
+  }
+  /* Copies first (inside the tap, so the browser allows it); opens Google Voice only if the copy worked. Resolves true when
+     the words are on the clipboard. */
+  function textInGoogleVoice(text, phone, who) {
+    var num = phoneWords(phone);
+    var said = 'Copied. Paste it in Google Voice' + (num ? ' to ' + (who ? who + ', ' : '') + num : '') + ' and send it';
+    function opened() { toast(said); openGoogleVoice(); return true; }
+    function failed() { toast('Could not copy the message. Copy it by hand first, then open Google Voice.'); return false; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(opened, function () {
+        try {
+          var ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', 'readonly');
+          ta.style.position = 'fixed'; ta.style.left = '-9999px'; document.body.appendChild(ta); ta.select();
+          var done = document.execCommand && document.execCommand('copy'); ta.remove();
+          return done ? opened() : failed();
+        } catch (e) { return failed(); }
+      });
+    }
+    return Promise.resolve(failed());
+  }
+  window.__hsfTextInGoogleVoice = textInGoogleVoice;
+
   function copyText(text, okWords) {
     var said = okWords || 'Copied — send it yourself';
     function fallback() {
@@ -15195,7 +15600,8 @@
        an ETA — the owner rejected all of that, because each sentence is a
        commitment made before anyone has looked at the day. The requested date
        is shown to the OPERATOR as context for checking they have the right
-       person; it is deliberately not in the message. */
+       person. (Owner 2026-10-08: when no time is promised the draft ASKS the earliest and latest
+       the day can be done, naming the day as a question; it still promises nothing.) */
     box.innerHTML =
       /* "DAY-BEFORE UPDATE" WAS WRONG FOR A FIRST MESSAGE (5.0H.67). Nothing is
          being updated — this is the first thing the customer hears about
@@ -15260,8 +15666,7 @@
               esc([row.package, row.service].filter(Boolean).join(' · ') || '—') + '</strong></div>' +
             (row.delivery_date
               ? '<div><span class="sub">They asked for</span><br><strong>' +
-                esc(row.delivery_date) + '</strong><br>' +
-                '<span class="sub">not mentioned in this text</span></div>'
+                esc(row.delivery_date) + '</strong></div>'
               : '') +
           '</div>' +
           (variants.length > 1
@@ -15317,16 +15722,16 @@
       (row.phone_ok
         ? '<button type="button" class="btn btn--primary btn--big" id="msgText2">' +
             'TEXT CUSTOMER</button>' +
-          '<p class="sub">Copies the words, then opens Messages to ' +
-            esc(row.customer_first_name || 'them') + '. Hold and paste.</p>'
+          '<p class="sub">Copies the words, then opens Google Voice. Paste it to ' +
+            esc(row.customer_first_name || 'them') + ' and send.</p>'
         : (row.phone === null || row.phone === undefined ? ''
             : '<p class="note-inline">There is no usable phone number on this ' +
               'order, so HSF cannot open Messages. Copy the text and send it ' +
               'however you reach them.</p>')) +
       '<button type="button" class="btn ' + (row.phone_ok ? 'btn--quiet' : 'btn--primary btn--big') +
         '" id="msgCopy">COPY TEXT</button>' +
-      '<p class="sub"><strong>HSF does not send this.</strong> Send it yourself from Google Voice ' +
-        'or Messages, then tap below — that records what actually happened.</p>' +
+      '<p class="sub"><strong>HSF does not send this.</strong> Send it yourself from Google Voice, ' +
+        'then tap below to record that you did.</p>' +
       '<button type="button" class="btn btn--ok btn--big" id="msgSent">' +
         (isAck ? 'I SENT THIS TEXT' : 'I SENT IT') + '</button>' +
       '<p class="sub" id="msgState" hidden></p>' +
@@ -15389,17 +15794,10 @@
         var digits = String(row.phone || '').replace(/\D/g, '');
         if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
         if (digits.length < 10) { toast('No usable number on this order'); return; }
-        var go = function () {
-          try { window.location.href = 'sms:' + digits; }
-          catch (e) { toast('Could not open Messages. The text is copied — send it by hand.'); }
-        };
+        /* THE COPY HAPPENS FIRST, and Google Voice opens only if it worked: an addressed blank message the sender has
+           to retype from memory is exactly the trap copy-first exists to avoid. */
         if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(text).then(go, function () {
-            /* THE ONE CASE WHERE MESSAGES MUST NOT OPEN. An addressed blank
-               message the sender has to retype from memory is exactly the trap
-               copy-first exists to avoid. */
-            toast('Could not copy the message. Copy it by hand first, then text them.');
-          });
+          textInGoogleVoice(text, digits, row.customer_first_name || null);
           return;
         }
         el('msgText').select();

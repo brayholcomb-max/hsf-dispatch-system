@@ -5,13 +5,17 @@
    in its next release (docs/DRIVER_GREETING_INTEGRATION.md). It is NOT in the Driver's served or
    precached files today: customer-messaging-1 changes no Driver file (Driver 4.20.0 / v52).
 
-   THE RULE.
-     - A KNOWN title (recorded on the order, typed into the name, or carried from a CONFIRMED customer
-       identity, see functions/_lib/title-carryover.mjs) + a usable surname: "Mr. Smith", "Ms. O'Brannigan".
-     - A known title with only a first name: "Mr. Dave", "Ms. Nancy" (owner 2026-10-05, 10-06).
-     - No known title: the first name alone ("Nancy"). Never a guessed title: not from the first name,
-       a guess at gender, the surname, AI, or a historical default (DEFAULT_TITLE is null).
-     - No first name, a surname, and no known title: CUSTOMER NAME REQUIRED ("Mr. Smith" would be a guess).
+   THE RULE (owner 2026-10-08 evening: "make the obvious guesses; if you don't know, go by first name").
+     - A RECORDED title (on the order, typed into the name, or carried from a CONFIRMED customer identity, see
+       functions/_lib/title-carryover.mjs) + a usable surname: "Mr. Smith", "Ms. O'Brannigan". The recorded title wins.
+     - A recorded title with only a first name: "Mr. Dave", "Ms. Nancy" (owner 2026-10-05, 10-06). A title is
+       never put before a first name unless somebody recorded it.
+     - No recorded title, a first name AND a surname, and the first name is OBVIOUSLY one sex (a small curated list,
+       OBVIOUS_MALE / OBVIOUS_FEMALE below): the guessed title + the surname ("Mr. Smith", "Ms. Brooks"). The guess
+       is a greeting, never a recorded fact: it is not stored, and a recorded title replaces it.
+     - Anything else (an ambiguous name like Jordan or Taylor, initials like JP, a name nobody listed, a first
+       name with no surname): the first name alone ("Hi Jordan"). Never Mr./Ms. + first name unless recorded.
+     - No first name, a surname, and no recorded title: CUSTOMER NAME REQUIRED (a guess needs a first name).
      - Nothing usable at all: CUSTOMER NAME REQUIRED, and the draft is blocked.
      - Owner-generated drafts open "Hi " + the greeting ("Hi Nancy", "Hi Mr. Smith"): see openerFor().
      - Names are capitalized properly at render (properCase); stored data is never rewritten.
@@ -60,6 +64,44 @@ const HOUSEHOLD = new Set(['family', 'household', 'residence']);
 /* Surname particles. "Nico Du Pienaar" has the surname Du Pienaar. Only read AFTER the first word. */
 const PARTICLES = new Set(['van', 'von', 'de', 'del', 'della', 'der', 'den', 'du', 'da', 'di',
   'dos', 'das', 'la', 'le', 'st', 'ste', 'saint', 'bin', 'ibn', 'al', 'el', 'ter', 'ten', 'vander']);
+
+/* THE OBVIOUS GUESSES (owner 2026-10-08). Common first names that are CLEARLY one sex in the United States, and
+   nothing else: a name that is used for both (Jordan, Taylor, Casey, Riley, Morgan, Jamie, Alex, Cameron, Avery,
+   Quinn, Dana, Robin, Sam, Pat, Chris, Lee, Kelly, Leslie, Terry, Tracy, Shannon, Jesse, Drew, Sidney, Kim, Jean,
+   Ashley, Devon, Skyler, Reese...) is NOT here, and neither is a name nobody has listed. Add a name only when you
+   would bet your own greeting on it. Lower case; matched on the first name only. */
+export const OBVIOUS_MALE = Object.freeze(new Set((
+  'james lyle robert michael william david richard joseph thomas charles christopher daniel garrick anthony mark donald ' +
+  'steven paul ansel joshua kenneth kevin brian george edward ronald timothy jason jeffrey ryan jacob gary nicholas ' +
+  'eric jonathan stephen larry justin scott brandon benjamin samuel gregory frank alexander raymond patrick jack dennis ' +
+  'jerry tyler aaron jose adam nathan henry douglas zachary peter kyle walter ethan jeremy harold keith christian roger ' +
+  'noah gerald carl silas alton arthur lawrence dylan bryan joe billy bruce albert willie gabriel ' +
+  'lowell alan juan wayne roy ralph randy eugene vincent russell elijah louis bobby philip johnny bradley cassius ' +
+  'mason caleb luke owen evan cole conrad colby wyatt hunter landon carter grayson jaxon lucas liam oliver ' +
+  'rusty dave mike tom jim bob bill steve tim tony greg jeff chuck rick doug hank stan simon victor wade zeke gus ian ' +
+  'ben dan don ron ted ray earl neil glenn todd shane clint grant trevor travis troy chad brent derek dustin ' +
+  'marcus walter wendell lloyd leonard floyd howard calvin clifford herbert melvin norman warren leroy lester homer'
+).split(/\s+/).filter(Boolean)));
+export const OBVIOUS_FEMALE = Object.freeze(new Set((
+  'mary patricia jennifer linda elizabeth barbara susan jessica sarah karen lisa nancy betty margaret sandra ' +
+  'kimberly emily donna michelle carol amanda dorothy melissa deborah stephanie rebecca sharon laura cynthia kathleen ' +
+  'amy angela shirley anna brenda pamela emma nicole helen samantha katherine christine debra rachel carolyn janet ' +
+  'catherine maria heather diane ruth julie olivia joyce virginia victoria lauren christina joan evelyn judith ' +
+  'megan andrea cheryl hannah jacqueline martha gloria teresa ann sara madison frances kathryn janice abigail ' +
+  'alice judy sophia grace denise amber doris marilyn danielle beverly isabella theresa diana natalie brittany ' +
+  'charlotte marie kayla alexis lori ella faith faye grace hope iris rita tess una yvonne holly lena rosa priya marta ' +
+  'clara paula wendy gail gwen tina tammy vicki wanda beth ellen erin kristen kristin leah nora norma peggy ' +
+  'penny phyllis ramona renee roberta rhonda sally stacy sue sylvia terri vanessa velma vera wilma jane jill joanne ' +
+  'molly nina pam patty sherry shelly connie carla dawn eileen elaine florence harriet irene lillian loretta mabel ' +
+  'mildred pauline rosemary stella ada audrey bonnie cora edith ethel esther lucille lucy ruby ava mia chloe zoe lily hailey leah ariana peyton brooke paige sadie piper maya naomi'
+).split(/\s+/).filter(Boolean)));
+/* The title a first name earns, or null when it is ambiguous, an initial, or simply not on the list. */
+export function obviousTitleFor(firstName) {
+  const n = String(firstName || '').trim().toLowerCase().replace(/[^a-zà-ɏ'’\-]/g, '');
+  if (!n || n.length < 3) return null;
+  const male = OBVIOUS_MALE.has(n), female = OBVIOUS_FEMALE.has(n);
+  return male && !female ? 'Mr.' : (female && !male ? 'Ms.' : null);
+}
 
 /* What a form says when nobody knew the surname. */
 const PLACEHOLDERS = new Set(['unknown', 'unk', 'n/a', 'na', 'tbd', 'none', 'null', '-', '--', '?', '??', 'x']);
@@ -225,6 +267,15 @@ export function greetingFromParts(parts) {
   if (t && p.first_name) {
     return { ok: true, salutation: t + ' ' + p.first_name, kind: 'TITLE_FIRST_NAME', title: t,
       lastName: null, firstName: p.first_name, firstNameOnly: true, reason: null, words: null, ...base };
+  }
+  /* AN OBVIOUS GUESS (owner 2026-10-08): no recorded title, a first name AND a surname, and a first name that is
+     clearly one sex. The greeting is "Mr. Smith"; nothing is recorded, and a recorded title replaces it. */
+  if (p.first_name && p.last_name) {
+    const g = obviousTitleFor(p.first_name);
+    if (g) {
+      return { ok: true, salutation: g + ' ' + p.last_name, kind: 'GUESSED_TITLE_SURNAME', title: null, title_guess: g,
+        lastName: p.last_name, firstName: p.first_name, firstNameOnly: false, reason: null, words: null, ...base };
+    }
   }
   if (p.first_name) {
     return { ok: true, salutation: p.first_name, kind: 'FIRST_NAME', title: null,

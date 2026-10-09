@@ -313,7 +313,10 @@ function preflightCore({ date, orders, sales, makeGoods, availableDrivers,
       const same = SAID_ALREADY[b.code] || [];
       if (same.some((c) => blockers.some((x) => x.code === c))) continue;
       approvalSays.push(b);
-      blockers.push({ code: 'SEND_CHECK', kind: b.code, says: b.what,
+      /* The card's own button opens the plan, where PLAN FROM NOW is; say that, not "tap PLAN FROM NOW" here. */
+      blockers.push({ code: 'SEND_CHECK', kind: b.code,
+        says: b.code === 'PAST_TIMES' && b.what_base
+          ? b.what_base + ' Open the plan, then tap PLAN FROM NOW to make a new plan that starts now.' : b.what,
         order_ids: b.order_id ? [b.order_id] : [], driver_id: b.driver_id || null,
         fix: b.fix && TODAY_SAFE_FIX.includes(b.fix.act)
           ? { label: b.fix.label, act: b.fix.act, id: b.fix.id || null, date }

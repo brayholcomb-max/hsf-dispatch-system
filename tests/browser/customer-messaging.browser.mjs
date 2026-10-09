@@ -180,46 +180,45 @@ try {
   ok('  every follow-up we made is a row', shape.follow >= 4, shape);
   await chrome.screenshot('messages-390');
 
-  /* ONE TEXT BUTTON (owner burden fix 2026-10-06): a real sms: link, iOS format, the drafted words
-     prefilled; opening Messages records nothing; I SENT IT is asked afterwards; suppressed rows have none. */
-  console.log('\n== 3b. TEXT opens Messages with the number and the words ==');
+  /* ONE TEXT BUTTON, AND IT GOES OUT FROM GOOGLE VOICE (owner-review-train-3, owner 2026-10-08: "Lyle texts from the Google
+     Voice iPhone app"). TEXT copies the drafted words and opens Google Voice (googlevoice://, else the web messages page);
+     opening it records nothing; I SENT IT is asked afterwards; suppressed rows have none. Never sms:. */
+  console.log('\n== 3b. TEXT copies the words and opens Google Voice ==');
   {
-    /* The words on the page (signed by the person signed in: Lyle here) are what the link must carry. */
     const links = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('.msgq-row'), function (r) {
-      var a = r.querySelector('.msgq-act a.msgq-sms'); var t = r.querySelector('.msgq-text');
-      return { key: r.getAttribute('data-msgq'), status: r.getAttribute('data-msgq-status'),
+      var a = r.querySelector('.msgq-act .msgq-sms'); var t = r.querySelector('.msgq-text');
+      return { key: r.getAttribute('data-msgq'), status: r.getAttribute('data-msgq-status'), tag: a ? a.tagName : null,
         href: a ? a.getAttribute('href') : null, label: a ? a.textContent : null, words: t ? t.value : null }; }))`));
     const draftOf = (k) => (links.find((l) => l.key === k) || {}).words;
-    const texty = links.filter((l) => l.href);
-    ok('every sendable row has a TEXT link (' + texty.length + ' of ' + links.length + ')',
-      texty.length >= 6 && links.every((l) => l.href || l.status === 'WAITING_ON_PLAN' || l.status === 'STALE' || !draftOf(l.key)), links);
-    ok('  in the iOS format: sms:<10 digits>&body=<encoded words>', texty.every((l) => /^sms:\d{10}&body=[^\s?&+]*$/.test(l.href)), texty.map((l) => l.href.slice(0, 40)));
-    ok('  the body decodes to exactly the drafted words', texty.every((l) => decodeURIComponent(l.href.split('&body=')[1]) === draftOf(l.key)),
-      texty.map((l) => [l.key, decodeURIComponent(l.href.split('&body=')[1]).slice(0, 30), String(draftOf(l.key)).slice(0, 30)]));
-    ok('  spaces are %20 and new lines %0A (what iOS Messages reads), never "+"', texty.some((l) => /%20/.test(l.href)) &&
-      texty.filter((l) => /^FOLLOW_UP/.test(l.key)).every((l) => /%0A/.test(l.href)));
-    ok('  a row waiting on its plan has no TEXT (no words yet)', links.filter((l) => l.status === 'WAITING_ON_PLAN').every((l) => !l.href));
-    ok('a suppressed customer (STOP) has no row and no TEXT link', !links.some((l) => l.key === 'FOLLOW_UP:' + stopped) &&
-      !(await js(`!!document.querySelector('a[href^="sms:6785550191"]')`)));
+    const texty = links.filter((l) => l.tag);
+    ok('every sendable row has a TEXT button (' + texty.length + ' of ' + links.length + ')',
+      texty.length >= 6 && links.every((l) => l.tag || l.status === 'WAITING_ON_PLAN' || l.status === 'STALE' || !draftOf(l.key)), links);
+    ok('  a button, not an sms: link (Messages is never opened)', texty.every((l) => l.tag === 'BUTTON' && !l.href), texty.map((l) => [l.tag, l.href]));
+    ok('  a row waiting on its plan has no TEXT (no words yet)', links.filter((l) => l.status === 'WAITING_ON_PLAN').every((l) => !l.tag));
+    ok('a suppressed customer (STOP) has no row and no TEXT button', !links.some((l) => l.key === 'FOLLOW_UP:' + stopped) &&
+      !(await js(`!!document.querySelector('a[href^="sms:"]')`)));
     ok('  and is listed under Not sending, as words only', await js(`(function(){ var d = Array.prototype.find.call(document.querySelectorAll('#msgqList details'),
-      function (x) { return /Not sending/.test(x.textContent); }); return !!d && /Cmstopped/.test(d.textContent) && !d.querySelector('a[href^="sms:"]'); })()`));
-    /* Tapping TEXT: the browser follows the link (caught here, a test has no Messages app); nothing is recorded. */
-    await js(`(function(){ window.__smsOpened = null; window.addEventListener('click', function (e) {
-      var a = e.target.closest && e.target.closest('a[href^="sms:"]'); if (a) { window.__smsOpened = a.getAttribute('href'); e.preventDefault(); } }); return 1; })()`);
+      function (x) { return /Not sending/.test(x.textContent); }); return !!d && /Cmstopped/.test(d.textContent) && !d.querySelector('.msgq-sms'); })()`));
+    /* Tapping TEXT: the clipboard gets the words and the app is asked for Google Voice (a test has neither app; the page records where it would go). */
+    await js(`(function(){ window.__hsfGvNoNav = true; window.__hsfGvLog = []; window.__copied = null;
+      try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: function (t) { window.__copied = t; return Promise.resolve(); } } }); } catch (e) {}
+      return 1; })()`);
     const fkey = 'FOLLOW_UP:' + follow[0];
-    await js(`(function(){ var r = document.querySelector('[data-msgq="${fkey}"]'); r.scrollIntoView({ block: 'center' }); r.querySelector('a.msgq-sms').click(); return 1; })()`);
-    await wait(800);
-    ok('tapping TEXT opens Messages with that customer\'s number', /^sms:6785550181&body=/.test(await js(`window.__smsOpened || ''`)), await js(`window.__smsOpened`));
+    await js(`(function(){ var r = document.querySelector('[data-msgq="${fkey}"]'); r.scrollIntoView({ block: 'center' }); r.querySelector('.msgq-sms').click(); return 1; })()`);
+    ok('tapping TEXT copies exactly the drafted words', await waitFor(`window.__copied && window.__copied === document.querySelector('[data-msgq="${fkey}"] .msgq-text').value`, 5000), await js(`window.__copied`));
+    ok('  and opens the Google Voice app (googlevoice://), never sms:', await waitFor(`window.__hsfGvLog[0] === 'googlevoice://'`, 5000) && !(await js(`window.__hsfGvLog.some(function (u) { return /^sms:/.test(u); })`)), await js(`window.__hsfGvLog`));
+    ok('  and when the app does not take over, the Google Voice web page is the fallback', await waitFor(`window.__hsfGvLog.indexOf('https://voice.google.com/u/0/messages') !== -1`, 5000), await js(`window.__hsfGvLog`));
+    await wait(400);
     ok('  then asks "Did you send it?"', await waitFor(`/Did you send it/i.test((document.querySelector('.float-panel')||{}).innerText||'')`, 5000));
     const ev = (await api('/api/operator/comms?order_id=' + follow[0])).data.events || [];
-    ok('  and opening Messages recorded nothing', !ev.some((e) => e.type === 'FOLLOW_UP_SENT'), ev.map((e) => e.type));
+    ok('  and opening Google Voice recorded nothing', !ev.some((e) => e.type === 'FOLLOW_UP_SENT'), ev.map((e) => e.type));
     await js(`(function(){ var c = document.querySelector('.float-panel [data-no]'); if (c) c.click(); return 1; })()`);
     await wait(400);
     /* A message that promises (or acknowledges) goes on to the send sheet, which records it with its window. */
-    const ackKey = await js(`(function(){ var r = document.querySelector('[data-type="ACK"] a.msgq-sms, [data-type="DAY_BEFORE"] a.msgq-sms');
+    const ackKey = await js(`(function(){ var r = document.querySelector('[data-type="ACK"] .msgq-sms, [data-type="DAY_BEFORE"] .msgq-sms');
       return r ? r.getAttribute('data-key') : ''; })()`);
     if (ackKey) {
-      await js(`(function(){ var a = document.querySelector('a.msgq-sms[data-key="${ackKey}"]'); a.scrollIntoView({ block: 'center' }); a.click(); return 1; })()`);
+      await js(`(function(){ var a = document.querySelector('.msgq-sms[data-key="${ackKey}"]'); a.scrollIntoView({ block: 'center' }); a.click(); return 1; })()`);
       ok('TEXT on an acknowledgment / day-before row opens the send sheet that records I SENT IT', await waitFor(`!!document.getElementById('msgSheet')`, 5000), ackKey);
       await js(`(function(){ var c = document.getElementById('msgClose'); if (c) c.click(); return 1; })()`);
       await wait(400);

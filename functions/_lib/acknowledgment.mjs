@@ -35,35 +35,37 @@ import { customerSalutation, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs'
 const hi = (o) => 'Hi ' + customerSalutation(o.customer_name, { title: o.title }).salutation + ', ';
 export const ackCanBeDrafted = (o) => customerSalutation(o && o.customer_name, { title: o && o.title }).ok;
 
-/* THE THREE VARIANTS. All three mean exactly the same thing, so the owner can
-   pick the one that sounds like him without changing what was promised.
+/* ONE ACKNOWLEDGMENT, NO VARIATIONS (owner-review-train-3, owner 2026-10-08: "ONE version only, no variations").
+   It confirms receipt and says what comes next.
 
-   EACH ONE INTRODUCES THE PERSON SENDING IT (5.0H.67). They used to open "this
-   is High School Firewood", which is a company — and the customer is about to
-   text a person back. `senderPhrase` resolves that from whoever is actually
-   signed in when the draft is read. */
+   WHEN NO TIME IS PROMISED, the first text asks for one (owner 2026-10-08): "What's the earliest and latest we can
+   deliver on <the day>?" The question is a question: it promises nothing, and the customer's answer is what the
+   owner records as a time window. When a time is already promised the question is not asked.
+
+   EACH ONE INTRODUCES THE PERSON SENDING IT (5.0H.67): `senderPhrase` resolves that from whoever is signed in. */
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+/* "Saturday, October 10" from a YYYY-MM-DD date; null when there is none. */
+export function ackDayWords(date) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(date || ''));
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12));
+  return WEEKDAYS[d.getUTCDay()] + ', ' + MONTHS[d.getUTCMonth()] + ' ' + Number(m[3]);
+}
+export const hasTimePromised = (o) => !!(String((o && o.time_commitment) || '').trim() || String((o && o.time_window) || '').trim());
 export const ACK_VARIANTS = [
   {
     id: 'RECOMMENDED',
     label: 'RECOMMENDED',
-    build: (o, actor) => hi(o) + senderPhrase(actor) + ' ' +
-      'Thanks for ordering from us. We received your online order and will follow up with delivery details the day before your order.'
-  },
-  /* THE OWNER'S WORDING, WORD FOR WORD (5.0H.83). The recommended variant is the
-     canonical acknowledgement. "The day before your order" is a promise HSF
-     keeps: the day-before message is planned and drafted for every delivery.
-     It names no day and no time, so it still schedules nothing. */
-  {
-    id: 'SHORT',
-    label: 'SHORT',
-    build: (o, actor) => hi(o) + senderPhrase(actor) + ' ' +
-      'Your online order came through. We will follow up with delivery details the day before your order. Thank you!'
-  },
-  {
-    id: 'WARM',
-    label: 'WARM',
-    build: (o, actor) => hi(o) + senderPhrase(actor) + ' ' +
-      'Thanks for choosing us. We received your online order and will be in touch with delivery details the day before your order.'
+    build: (o, actor) => {
+      const day = ackDayWords(o && (o.requested_date || o.planned_date));
+      const head = hi(o) + senderPhrase(actor) + ' Thanks for ordering from us. We received your online order';
+      if (hasTimePromised(o)) {
+        return head + ' and will follow up with delivery details the day before your order.';
+      }
+      return head + '. What\u2019s the earliest and latest we can deliver ' + (day ? 'on ' + day : 'on your delivery day') +
+        '? We will follow up with delivery details the day before your order.';
+    }
   }
 ];
 
@@ -95,8 +97,10 @@ export const FORBIDDEN_ACK_PATTERNS = [
   /\btime window\b/, /\bwe['’]ve got you down\b/, /\bconfirm(ed)? (your|the) (date|day|time)\b/
 ];
 
+/* The one sanctioned question (a question that names the day, never a promise of it). */
+const SANCTIONED_QUESTION = /what[’']s the earliest and latest we can deliver on [^?]*\?/i;
 export function acknowledgmentCopyProblems(text) {
-  const t = String(text || '').toLowerCase();
+  const t = String(text || '').replace(SANCTIONED_QUESTION, ' ').toLowerCase();
   return FORBIDDEN_ACK_PATTERNS.filter((re) => re.test(t)).map((re) => re.source);
 }
 
@@ -288,7 +292,7 @@ export async function acknowledgmentCard(db, order, actor = null) {
 
     heading: 'SUGGESTED DRAFT',
     caution: 'CHECK THE CUSTOMER, ORDER, AND WORDING BEFORE SENDING.',
-    how_it_is_sent: 'HSF does not send this. Harlan sends it from Google Voice or Messages, ' +
+    how_it_is_sent: 'HSF does not send this. Harlan sends it from Google Voice, ' +
       'then taps I SENT THIS TEXT.',
     variants: reachable ? acknowledgmentVariants(order, actor) : [],
     default_variant: 'RECOMMENDED',

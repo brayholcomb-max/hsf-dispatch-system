@@ -233,7 +233,7 @@ export function referralLines(f) {
   return out.sort((x, y) => x.referrer.localeCompare(y.referrer) || x.customer.localeCompare(y.customer));
 }
 function referralWords(lines) {
-  return lines.map((l) => 'REFERRED BY ' + l.referrer.toUpperCase() + ': ' + l.customer + ' is ' + l.referrer + '\u2019s referral' +
+  return lines.map((l) => 'Referred by ' + l.referrer + ': ' + l.customer + ' is ' + l.referrer + '\u2019s referral' +
     (l.with_referrer ? '' : ', delivered by ' + l.driver + ' this time')).join('; ');
 }
 

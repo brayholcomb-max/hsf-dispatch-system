@@ -19,17 +19,25 @@
 <!-- 5.0G: no build banner. Which release this is belongs in About, not across
      the top of the screen someone runs their business from. -->
 <header class="bar">
+  <!-- owner-review-train-3 (2026-10-08): the header is a back button where the screen is not TODAY, the name of the
+       app, and ONE small Menu button. Who is signed in, whether this phone buzzes, MORE and LOCK all live in the
+       menu; none of them is a status to read on every screen. The ids are unchanged. -->
+  <button type="button" id="backBtn" class="btn btn--quiet btn--sm bar-back" hidden aria-label="Back">&lsaquo; Back</button>
   <img class="bar-mark" src="/assets/icons/icon-192.png" alt="" width="34" height="34">
   <div class="bar-id">
     <strong>Operator</strong>
-    <span id="barIdentity">—</span>
   </div>
-  <!-- notify-lyle-1: is this phone set up to buzz? One tap to the Notifications screen. -->
-  <button type="button" id="alertsBtn" class="btn btn--quiet btn--sm alerts-chip alerts-chip--off" hidden
-          data-on="0" aria-label="Notifications on this phone">Alerts off</button>
-  <button type="button" id="moreBtn" class="btn btn--quiet btn--sm" hidden
-          aria-label="Settings, data and learning">More</button>
-  <button type="button" id="lockBtn" class="btn btn--quiet btn--sm" hidden>Lock</button>
+  <button type="button" id="menuBtn" class="btn btn--quiet btn--sm bar-menu-btn" hidden
+          aria-haspopup="true" aria-expanded="false" aria-controls="barMenu" data-alerts-off="0">Menu</button>
+  <div id="barMenu" class="bar-menu" hidden>
+    <p class="bar-menu-who">Signed in as <span id="barIdentity">&mdash;</span></p>
+    <!-- notify-lyle-1: is this phone set up to buzz? One tap to the Notifications screen. -->
+    <button type="button" id="alertsBtn" class="btn btn--quiet btn--sm alerts-chip alerts-chip--off" hidden
+            data-on="0" aria-label="Notifications on this phone">Alerts off</button>
+    <button type="button" id="moreBtn" class="btn btn--quiet btn--sm" hidden
+            aria-label="Settings, data and learning">More</button>
+    <button type="button" id="lockBtn" class="btn btn--quiet btn--sm" hidden>Lock</button>
+  </div>
 </header>
 
 <!-- THREE THINGS, NOT FOUR.

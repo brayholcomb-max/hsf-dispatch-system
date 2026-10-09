@@ -350,7 +350,7 @@ console.log('\n== 6/9/10: the retry sends; one success; SENT with version, time 
   eq('9: exactly one success indication, and it stays (no toast, no interim line, no revert)', distinct, ['bar: Sent — the drivers have version 1.']);
   ok('  it never went back to READY or SENDING after SENT', (() => { const i = tl.findIndex((s) => s.state === 'SENT'); return i >= 0 && tl.slice(i).every((s) => !s.state || s.state === 'SENT'); })(), tl.map((s) => s.state));
   const line = await text('#reviewBar [data-sent-line]');
-  ok('10: SENT says when and to whom', /^Sent at \d{1,2}:\d{2} (AM|PM) to ZZ\.$/.test(line || '') || /^Sent at \d{1,2}:\d{2} (AM|PM)( on [^.]+)? to ZZ\.$/.test(line || ''), line);
+  ok('10: SENT says when and to whom', /^Sent at \d{1,2}:\d{2} (AM|PM) to [A-Z]{2,4}\.$/.test(line || '') || /^Sent at \d{1,2}:\d{2} (AM|PM)( on [^.]+)? to [A-Z]{2,4}\.$/.test(line || ''), line);
   const env = await plan(DAY_M);
   ok('  and the server says the same: SENT, version 1, that driver', env.send_outcome && env.send_outcome.state === 'SENT' &&
      env.send_outcome.plan_version === 1 && (env.send_outcome.drivers || []).some((n) => /ZZ ASB M Driver/.test(n)), env.send_outcome);
@@ -369,7 +369,7 @@ console.log('\n== 8: reopening preserves SENT (server truth) ==');
   await js(`(function(){try{Object.keys(localStorage).filter(function(k){return /^hsf\\.op\\.(approval|approveAttempt)\\./.test(k)}).forEach(function(k){localStorage.removeItem(k)})}catch(e){}return 1;})()`);
   ok('day M opens (with the phone\'s own approval records wiped: the answer must come from HSF)', await openDay(DAY_M));
   const ws = await text('#wsPlan .plan-sent');
-  ok('the workspace says the drivers have version 1, with when and to whom', /The drivers have version 1\. Sent at .* to ZZ\./.test(ws || ''), ws);
+  ok('the workspace says the drivers have version 1, with when and to whom', /The drivers have version 1\. Sent at .* to [A-Z]{2,4}\./.test(ws || ''), ws);
   ok('review opens', await openReview());
   eq('the bar says exactly what it said before', await text('#reviewBar'), before);
 }
@@ -384,9 +384,10 @@ flow = 'past time → plan from now → sent';
   ok('review opens', await openReview());
   eq('14: BLOCKED before the tap', await barState(), 'BLOCKED');
   const first = await text('#reviewBar [data-send-first]');
-  ok('  the bar: the driver and "times already passed"', /^ZZ ASB P Driver \d+: times already passed$/.test(first || ''), first);
+  ok('  the bar line: what the plan was made for and the clock, in a few words', /^Made for this morning\. It\u2019s 11:00 AM now\.$/.test(first || ''), first);
+  eq('  the bar head names the problem, not "1 THING TO FIX"', await text('#reviewBar [data-send-head]'), 'The times on this plan have passed');
   const full = await text('#sendPanel [data-send-blocker="PAST_TIMES"] .sendfix-what');
-  ok('  the list: the driver, the passed time and the clock', /ZZ ASB P Driver \d+ starts at the barn at 8:00 AM .* 11:00 AM now/.test(full || ''), full);
+  ok('  the list: the plan, its first time, the clock, and the exact fix in words', /^This plan was made for this morning \(the first time on it is 8:00 AM\)\. It\u2019s 11:00 AM now, so those times have passed\. Tap PLAN FROM NOW to make a new plan that starts now\.$/.test(full || ''), full);
   eq('  with PLAN FROM NOW as the one fix', await text('#reviewBar [data-send-fix]'), 'PLAN FROM NOW');
   await chrome.screenshot('ast-past-time-390');
   await shot320('ast-past-time-320');

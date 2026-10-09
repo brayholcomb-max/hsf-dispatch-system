@@ -71,17 +71,20 @@ if (!chrome) { console.log('\nNOT RUN: no Chrome'); console.log('\nPASSED 0   FA
 const js = (e) => chrome.eval(e);
 const card = () => js(`(function(){ var c = document.querySelector('#main .card--cycle'); if (!c) return 'null'; var line = c.classList.contains('cycle-line');
   var mains = [].slice.call(c.querySelectorAll('[data-main="1"]'));
-  var prim = [].slice.call(document.querySelectorAll('#main .btn--primary')).filter(function (n) { return n.offsetParent !== null; });
+  var prim = [].slice.call(document.querySelectorAll('#main .btn--primary')).filter(function (n) { return n.offsetParent !== null && !n.closest('#urgentBody'); });   /* the day's own screen: an urgent card (e.g. ORDER SYNC IS OFF) is a different thing */
   return JSON.stringify({ line: line, flow: c.getAttribute('data-flow'), stage: c.getAttribute('data-stage'), kicker: (c.querySelector('.cycle-kicker') || {}).innerText || '',
     dots: (c.querySelector('.cycle-flow') || { getAttribute: function () { return null; } }).getAttribute('data-flow-at'),
     head: (c.querySelector('.cycle-head') || {}).innerText || '', says: (c.querySelector('.cycle-says') || {}).innerText || '',
     mains: mains.length, button: mains[0] ? mains[0].innerText.trim() : null, act: mains[0] ? mains[0].getAttribute('data-act') : null,
     quiet: c.classList.contains('card--cycle-quiet'), plan: [].slice.call(c.querySelectorAll('.cycle-plan li')).map(function (l) { return l.innerText; }),
-    primaries: prim.length, sw: document.documentElement.scrollWidth, vw: document.documentElement.clientWidth }); })()`).then((t) => JSON.parse(String(t)));
+    primaries: prim.length, cardPrimaries: [].slice.call(c.querySelectorAll('.btn--primary')).length, primWho: prim.map(function (n) { return n.textContent.trim().slice(0, 30) + ' @ ' + (n.closest('[id]') || {}).id; }), sw: document.documentElement.scrollWidth, vw: document.documentElement.clientWidth }); })()`).then((t) => JSON.parse(String(t)));
 const inject = (cycle) => js(`(function(){ window.__cycle = ${JSON.stringify(cycle)}; return 1; })()`);
 const reload = async () => { await js(`(function(){ var t = document.querySelector('.tab[data-screen="routes"]'); if (t) t.click(); return 1; })()`); await sleep(300);
   await js(`(function(){ var t = document.querySelector('.tab[data-screen="today"]'); if (t) t.click(); return 1; })()`);
-  for (let i = 0; i < 40; i++) { if (await js(`!!document.querySelector('#main .card--cycle')`)) break; await sleep(250); } await sleep(300); };
+  for (let i = 0; i < 40; i++) { if (await js(`!!document.querySelector('#main .card--cycle')`)) break; await sleep(250); } await sleep(300);
+  /* owner-review-train-3: TODAY shows ONE item. When something else leads (a message to review, say), the day's own card or line is
+     on the page behind "N more things": go there, so this reads the day's card as a person would. */
+  await js(`(function(){ var c = document.querySelector('#main .card--cycle'); if (c && c.classList.contains('today-off')) { var b = document.querySelector('#main [data-act="today-more"]'); if (b) b.click(); } return 1; })()`); await sleep(300); };
 
 try {
   await chrome.goto(API + '/operator/'); await sleep(1500);
@@ -124,7 +127,7 @@ try {
       } else {
         /* QUIETER AS IT COMPLETES (today-focus rule): a day with nothing for anyone to do is one tappable line. */
         ok(w + ' ' + s.name + ': nothing left to do, so it is ONE calm line (no big card, no primary), reading ' + s.word,
-          c.line === true && c.primaries === 0 && c.kicker.indexOf(s.word) !== -1 && c.head === s.head, c);
+          c.line === true && c.cardPrimaries === 0 && c.kicker.indexOf(s.word) !== -1 && c.head === s.head, c);
       }
       ok(w + ' ' + s.name + ': no sideways scroll', c.sw <= c.vw + 1, [c.sw, c.vw]);
       if (w === 320) await chrome.screenshot('friday-flow-' + s.name.toLowerCase().replace(/[^a-z]+/g, '-'));

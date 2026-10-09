@@ -94,27 +94,39 @@ const NAMES = [
   ['   ', null, null, null],
   [null, null, null, null],
   ["Mary-Jo O'Neil", 'Mary-Jo', "Mr. O'Neil", "Ms. O'Neil"],
-  ['Lyle Smith Jr.', 'Lyle', 'Mr. Smith', 'Ms. Smith'],
-  ['Lyle Smith, Jr.', 'Lyle', 'Mr. Smith', 'Ms. Smith'],
-  ['Robert Jones III', 'Robert', 'Mr. Jones', 'Ms. Jones'],
+  ['Lyle Smith Jr.', 'Mr. Smith', 'Mr. Smith', 'Ms. Smith'],
+  ['Lyle Smith, Jr.', 'Mr. Smith', 'Mr. Smith', 'Ms. Smith'],
+  ['Robert Jones III', 'Mr. Jones', 'Mr. Jones', 'Ms. Jones'],
   ['Pieter van der Benning', 'Pieter', 'Mr. van der Benning', 'Ms. van der Benning'],
   ['Luis de la Cruz', 'Luis', 'Mr. de la Cruz', 'Ms. de la Cruz'],
-  ['Lyle St. James', 'Lyle', 'Mr. St. James', 'Ms. St. James'],
+  ['Lyle St. James', 'Mr. St. James', 'Mr. St. James', 'Ms. St. James'],
   ['Ana Garcia-Lopez', 'Ana', 'Mr. Garcia-Lopez', 'Ms. Garcia-Lopez'],
-  ['  Mark    Webb  ', 'Mark', 'Mr. Webb', 'Ms. Webb'],
-  ['mark webb', 'Mark', 'Mr. Webb', 'Ms. Webb'],
+  ['  Mark    Webb  ', 'Mr. Webb', 'Mr. Webb', 'Ms. Webb'],
+  ['mark webb', 'Mr. Webb', 'Mr. Webb', 'Ms. Webb'],
   ['NICO DU PIENAAR', 'Nico', 'Mr. Du Pienaar', 'Ms. Du Pienaar'],
-  ['Robert (Bob) Smith', 'Robert', 'Mr. Smith', 'Ms. Smith'],
-  ['Smith, Lyle', 'Lyle', 'Mr. Smith', 'Ms. Smith'],
+  ['Robert (Bob) Smith', 'Mr. Smith', 'Mr. Smith', 'Ms. Smith'],
+  ['Smith, Lyle', 'Mr. Smith', 'Mr. Smith', 'Ms. Smith'],
   /* An initial is not a surname: the first name, with a known title "Mr. Lyle". */
   ['Lyle S.', 'Lyle', 'Mr. Lyle', 'Ms. Lyle'],
   ['Van Morrison', 'Van', 'Mr. Morrison', 'Ms. Morrison'],
   /* A title typed into the name is a title somebody chose; a RECORDED one outranks it. */
   ['Mr. Lyle Webb', 'Mr. Webb', 'Mr. Webb', 'Ms. Webb'],
   ['Mrs. Ann Webb', 'Ms. Webb', 'Mr. Webb', 'Ms. Webb'],
-  ['Lyle and Mary Smith', 'Lyle', 'Mr. Smith', 'Ms. Smith'],
-  ['Mark Webb 2', 'Mark', 'Mr. Webb', 'Ms. Webb'],
+  ['Lyle and Mary Smith', 'Mr. Smith', 'Mr. Smith', 'Ms. Smith'],
+  ['Mark Webb 2', 'Mr. Webb', 'Mr. Webb', 'Ms. Webb'],
   ['Cassius 2', 'Cassius', 'Mr. Cassius', 'Ms. Cassius'],
+  /* THE OBVIOUS GUESSES (owner 2026-10-08): a first name that is clearly one sex earns Mr./Ms. + the surname when no title
+     is recorded; an ambiguous name, initials, or a name nobody listed stays the first name; a RECORDED title always wins. */
+  ['Nancy Ellison', 'Ms. Ellison', 'Mr. Ellison', 'Ms. Ellison'],
+  ['Ava Brooks', 'Ms. Brooks', 'Mr. Brooks', 'Ms. Brooks'],
+  ['Mason Hill', 'Mr. Hill', 'Mr. Hill', 'Ms. Hill'],
+  ['Jordan Lee', 'Jordan', 'Mr. Lee', 'Ms. Lee'],
+  ['Taylor Brooks', 'Taylor', 'Mr. Brooks', 'Ms. Brooks'],
+  ['Casey Jones', 'Casey', 'Mr. Jones', 'Ms. Jones'],
+  ['Riley Foster', 'Riley', 'Mr. Foster', 'Ms. Foster'],
+  ['Quinn Foster', 'Quinn', 'Mr. Foster', 'Ms. Foster'],
+  ['JP Smith', 'JP', 'Mr. Smith', 'Ms. Smith'],
+  ['Pat Unknown', 'Pat', 'Mr. Pat', 'Ms. Pat'],
   ['Mr. Smith', 'Mr. Smith', 'Mr. Smith', 'Ms. Smith'],
   /* Legacy Mrs./Miss read Ms.; Dr. is not a Mr./Ms. title, so "Dr. Lee" alone is a surname with
      no known title: CUSTOMER NAME REQUIRED. */
@@ -131,7 +143,7 @@ const NAMES = [
   ['Smith Household', null, 'Mr. Smith', 'Ms. Smith'],
   ['The Smith Residence', null, 'Mr. Smith', 'Ms. Smith'],
   ['the smith family', null, 'Mr. Smith', 'Ms. Smith'],
-  ['The Lyle Smith Family', 'Lyle', 'Mr. Smith', 'Ms. Smith'],
+  ['The Lyle Smith Family', 'Mr. Smith', 'Mr. Smith', 'Ms. Smith'],
   ['Family', null, null, null],
   ['The Smiths', null, null, null],
   /* Placeholder surnames are no surname (owner rule 2026-10-06). */
@@ -153,13 +165,14 @@ for (const [name, none, mr, ms] of NAMES) {
   }
 }
 eq('a recorded legacy Mrs. reads Ms.', customerSalutation('Ann Webb', { title: 'Mrs' }).salutation, 'Ms. Webb');
-eq('  a recorded Dr. is not a Mr./Ms. title: first name', customerSalutation('Ann Webb', { title: 'dr.' }).salutation, 'Ann');
-eq('  a title field with junk in it is ignored, not echoed', customerSalutation('Ann Webb', { title: 'Sir Lord' }).salutation, 'Ann');
+eq('  a recorded Dr. is not a Mr./Ms. title: first name', customerSalutation('Jordan Webb', { title: 'dr.' }).salutation, 'Jordan');
+eq('  a title field with junk in it is ignored, not echoed', customerSalutation('Jordan Webb', { title: 'Sir Lord' }).salutation, 'Jordan');
 eq('  a known title with only a first name: "Mr. Cassius"', customerSalutation('Cassius', { title: 'Mr.' }).salutation, 'Mr. Cassius');
 eq('  Ms./Mrs./Miss with no last name: "Ms. Nancy"', customerSalutation('Nancy', { title: 'Ms.' }).salutation, 'Ms. Nancy');
 eq('  and says it is a first name only', customerSalutation('Nancy', { title: 'Mrs.' }).firstNameOnly, true);
 eq('a recorded title outranks a typed one', customerSalutation('Mr. Johnson', { title: 'Mrs.' }).salutation, 'Ms. Johnson');
-eq('no "Mr." default: a surname with no title greets by first name', customerSalutation('Mark Webb').salutation, 'Mark');
+eq('no "Mr." default: an AMBIGUOUS first name with no title greets by first name', customerSalutation('Jordan Webb').salutation, 'Jordan');
+eq('  but an OBVIOUS first name earns its title (owner 2026-10-08)', customerSalutation('Mark Webb').salutation, 'Mr. Webb');
 
 console.log('\n== 2. the Driver app\'s copy (sop-data.js) is NOT changed by customer-messaging-1 ==');
 const ctx = { console };
@@ -266,7 +279,10 @@ console.log('\n== 3e. names typed in one case are capitalised in EVERY template 
   const checkNoLower = (label, text) => ok(label + ': no lower-case name part', typeof text === 'string' && !/\b(dave|bob|mary-kate|smith|jones|o'neil)\b/.test(text), text && text.slice(0, 90));
   for (const [typed, first, last] of CAPS) {
     const t = JSON.stringify(typed);
-    eq(t + ' no title -> ' + first, customerSalutation(typed).salutation, first);
+    /* owner 2026-10-08: an obviously male/female first name earns Mr./Ms. + the surname; others stay the first name */
+    const guess = { Dave: 'Mr.', Bob: 'Mr.' }[first];
+    const noTitleWant = guess ? guess + ' ' + last : first;
+    eq(t + ' no title -> ' + noTitleWant, customerSalutation(typed).salutation, noTitleWant);
     eq(t + ' recorded Mr. -> Mr. ' + last, customerSalutation(typed, { title: 'Mr.' }).salutation, 'Mr. ' + last);
     eq(t + ' properFirstName', properFirstName(typed), first);
   }
@@ -281,7 +297,7 @@ console.log('\n== 3e. names typed in one case are capitalised in EVERY template 
 
   /* every template, for a lower-case name WITHOUT a recorded title (first name) and WITH one (surname) */
   for (const [typed, first, last] of [['dave smith', 'Dave', 'Smith'], ['DAVE SMITH', 'Dave', 'Smith'], ["mary-kate o'neil", 'Mary-Kate', "O'Neil"]]) {
-    for (const [mode, title, want] of [['no title', null, first], ['title Mr.', 'Mr.', 'Mr. ' + last]]) {
+    for (const [mode, title, want] of [['no title', null, first === 'Dave' ? 'Mr. ' + last : first], ['title Mr.', 'Mr.', 'Mr. ' + last]]) {
       const o = { id: 'c1', customer_name: typed, title };
       const L = typed + ' / ' + mode;
       const has = (label, text) => { ok(label + ' [' + L + '] reads "' + want + '"', typeof text === 'string' && text.indexOf(want) !== -1, text && text.slice(0, 90)); checkNoLower(label + ' [' + L + ']', text); };

@@ -99,10 +99,11 @@ const SHORT = {
   TRUCK_NOT_CHOSEN: 'which truck is coming?', TIME_COMMITMENT_CONFLICT: 'promised time would be missed',
   ORDER_LARGER_THAN_TRUCK: 'bigger than the truck', COUNT_TARGET_OVER_CAPACITY: 'last load is too big',
   TIME_COMMITMENT_IMPOSSIBLE: 'delivery time cannot be kept', LONG_DISTANCE_PRICE_REQUIRED: 'long-distance price not settled',
-  ORDER_NOT_PRICED: 'no price yet', INCOMPLETE_DAY: 'not on any route', PAST_TIMES: 'times already passed',
+  ORDER_NOT_PRICED: 'no price yet', INCOMPLETE_DAY: 'not on any route', PAST_TIMES: 'the times on this plan have passed',
   DRIVER_NOT_CERTIFIED: 'training not finished', REFERRER_NOT_WITH_ORDER: 'referred, not with the referrer'
 };
 export function shortFor(b) {
+  if (b.bar_line) return b.bar_line;
   const who = b.customer_name || b.driver_name || null;
   const said = SHORT[b.code] || 'the plan is out of date';
   return who ? who + ': ' + said : said.charAt(0).toUpperCase() + said.slice(1);
@@ -134,8 +135,30 @@ export function clockMinutes(s) {
   return h * 60 + Number(m[2]);
 }
 
+/* "this morning", "this afternoon", "this evening": the part of the day a clock time is in. */
+export function dayPart(min) {
+  const m = Number(min);
+  if (!Number.isFinite(m)) return 'earlier today';
+  if (m < 12 * 60) return 'this morning';
+  if (m < 17 * 60) return 'this afternoon';
+  return 'this evening';
+}
+/* THE PAST-TIMES SENTENCE, ONE VOICE EVERYWHERE (owner-review-train-3, owner 2026-10-08: "extremely vague").
+   It says what the plan was made for, the first time on it, what time it is, that those times have passed,
+   and the exact fix: the PLAN FROM NOW button. The plan screen, the refusal on APPROVE and the readiness card
+   all use these, so the owner reads the same thing wherever he meets it. */
+export function pastTimesWords({ who = null, firstMin, nowMin, count = 1, single = false, tail = '' }) {
+  const first = clockWords(firstMin), now = clockWords(nowMin);
+  const subject = single || !who ? 'This plan was made for ' : who + '\u2019s route was made for ';
+  return subject + dayPart(firstMin) + ' (the first time on it is ' + first + '). It\u2019s ' + now + ' now, so ' +
+    (count > 1 ? 'those times have' : 'that time has') + ' passed.' +
+    (tail === null ? '' : ' ' + (tail || 'Tap PLAN FROM NOW to make a new plan that starts now.'));
+}
+export const PAST_TIMES_REFUSAL = 'NOT SENT. This plan was made for an earlier time and those times have passed. ' +
+  'Tap PLAN FROM NOW to make a new plan that starts now, then send it. Nothing was changed.';
+
 /* ---------------------------------------------------------------------------
-   PAST TIMES (S6) — pure
+   PAST TIMES (S6) - pure
    --------------------------------------------------------------------------- */
 /* Every time on each driver's route that is already behind `nowMin` by more than `graceMin`.
    `skipOrders` are stops already worked (their times passed because they happened). */
@@ -301,15 +324,18 @@ export async function sendCheck(db, {
             WHERE delivery_date = ? AND departed_at IS NOT NULL`).bind(date).all();
         departed = new Set(dep.map((x) => String(x.driver_id)));
       } catch { departed = new Set(); }
-      const nowWords = clockWords(businessMinutes(nowMs));
       for (const p of past) {
         const ackable = departed.has(p.driver_id);
         if (acknowledgePastTimes && ackable) continue;
+        const only = past.length === 1;
+        const nowMin = businessMinutes(nowMs);
         add({ code: 'PAST_TIMES', stage: 'PAST_TIMES', driver_id: p.driver_id, driver_name: p.driver_name,
           acknowledgeable: ackable, earliest_min: p.earliest.at, count: p.count,
-          what: p.driver_name + ' ' + p.earliest.what + ' at ' + clockWords(p.earliest.at) +
-            (p.count > 1 ? ' (and ' + (p.count - 1) + ' more ' + (p.count === 2 ? 'time' : 'times') + ' on the route)' : '') +
-            ', and it is ' + nowWords + ' now. That time has already passed.',
+          what: pastTimesWords({ who: p.driver_name, firstMin: p.earliest.at, nowMin, count: p.count, single: only }),
+          what_base: pastTimesWords({ who: p.driver_name, firstMin: p.earliest.at, nowMin, count: p.count, single: only, tail: null }),
+          /* The slim bar above the tabs: the same fact in a few words, with the day part and the clock. */
+          bar_line: 'Made for ' + dayPart(p.earliest.at) + '. It\u2019s ' + clockWords(nowMin) + ' now.',
+          title: 'The times on this plan have passed',
           why: 'A route sent with times already behind it tells the driver and the customers a day that cannot happen.' });
       }
     }
@@ -343,7 +369,7 @@ export function sendCheckSummary(check) {
     blockers: check.blockers.map((b) => ({
       code: b.code, stage: b.stage, what: b.what, short: b.short, why: b.why || null, who: b.who,
       order_id: b.order_id || null, driver_id: b.driver_id || null,
-      customer_name: b.customer_name || null, driver_name: b.driver_name || null,
+      customer_name: b.customer_name || null, driver_name: b.driver_name || null, title: b.title || null,
       acknowledgeable: b.acknowledgeable || false, fix: b.fix
     })),
     warnings: (check.warnings || []).map((w) => ({ kind: w.kind, what: w.what })),

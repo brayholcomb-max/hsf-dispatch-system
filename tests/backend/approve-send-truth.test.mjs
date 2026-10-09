@@ -146,8 +146,11 @@ console.log('\n== S6: on the plan\'s own day, past times block; acknowledging is
   ok('at 7:00 AM that day the plan is sendable', before.ok, before.blockers);
   const late = await sendCheck(w.db, { date: DAY, assignments: plan, eligible: ['ord_11'], nowMs: NOON_ISH, graceMin: 10 });
   const pb = late.blockers.find((b) => b.code === 'PAST_TIMES');
-  ok('at 11:00 AM it is blocked: PAST_TIMES, naming the driver and the first passed time', !!pb &&
-     /ZZ Gale Thistlewood starts at the barn at 8:00 AM/.test(pb.what) && /11:00 AM now/.test(pb.what), late.blockers);
+  ok('at 11:00 AM it is blocked: PAST_TIMES, in plain words: what the plan was made for, its first time, the clock, the exact fix', !!pb &&
+     /^This plan was made for this morning \(the first time on it is 8:00 AM\)\. It\u2019s 11:00 AM now, so those times have passed\. Tap PLAN FROM NOW to make a new plan that starts now\.$/.test(pb.what), pb && pb.what);
+  ok('  the slim bar line says the same in a few words, and the head names the problem', pb && pb.short === 'Made for this morning. It\u2019s 11:00 AM now.' &&
+     pb.title === 'The times on this plan have passed', pb && { short: pb.short, title: pb.title });
+  ok('  and no vague wording is left on it ("times already passed", "That time has already passed")', pb && !/already passed|times already/i.test(pb.what + ' ' + pb.short + ' ' + pb.title), pb);
   ok('  with PLAN FROM NOW as its fix', pb && pb.fix.act === 'send-from-now' && pb.fix.label === 'PLAN FROM NOW', pb);
   eq('  the refusal names it', late.refusal, 'PAST_TIMES');
   const futureDay = await sendCheck(w.db, { date: DAY, assignments: plan, eligible: ['ord_11'], nowMs: Date.parse('2031-05-16T15:00:00Z') });
@@ -372,7 +375,7 @@ console.log('\n== 14/15: a same-day plan with times behind the clock is flagged;
   const NOW = { 'X-HSF-Test-Now': D_PAST + 'T' + String(utcHour).padStart(2, '0') + ':00:00Z' };
   const env = await plan(D_PAST, NOW);
   const b = (env.send_check && env.send_check.blockers || []).find((x) => x.code === 'PAST_TIMES');
-  ok('14: at 11:00 AM on the day, an 8:00 plan is flagged before the tap: PAST_TIMES', !!b && /11:00 AM now/.test(b.what), env.send_check);
+  ok('14: at 11:00 AM on the day, an 8:00 plan is flagged before the tap: PAST_TIMES', !!b && /It\u2019s 11:00 AM now/.test(b.what) && /Tap PLAN FROM NOW/.test(b.what), env.send_check);
   ok('  with PLAN FROM NOW', b && b.fix.act === 'send-from-now', b);
   const today = await call('/api/operator/saturday-preflight?date=' + D_PAST, { headers: NOW });
   const tpf = today.data && today.data.preflight;
@@ -382,6 +385,10 @@ console.log('\n== 14/15: a same-day plan with times behind the clock is flagged;
      tpf.primary_action.date === D_PAST, tpf && tpf.primary_action);
   const r = await approve(D_PAST, env, 'ast-past-' + stamp, {}, NOW);
   ok('  and the send refuses it (never silently sends a stale schedule)', r.status === 400 && r.data.error.refusal === 'PAST_TIMES', r.data);
+  ok('  in plain words naming the fix: PLAN FROM NOW, not "times already past"', /Tap PLAN FROM NOW to make a new plan that starts now/.test(String(r.data.error.message || '')) &&
+     !/already passed|times already/i.test(String(r.data.error.message || '')) && !/\u2014/.test(String(r.data.error.message || '')), r.data.error.message);
+  ok('  and the readiness card on TODAY says the same thing with the button it really has (open the plan)', tpf && (tpf.blockers || []).some((x) => x.kind === 'PAST_TIMES' &&
+     /Open the plan, then tap PLAN FROM NOW/.test(x.says || '') && /It\u2019s 11:00 AM now/.test(x.says || '')), tpf && tpf.blockers);
   const ackd = await approve(D_PAST, env, 'ast-past-' + stamp, { acknowledge_past_times: true }, NOW);
   ok('  acknowledging is refused: nobody has left the barn', ackd.status === 400 && ackd.data.error.refusal === 'PAST_TIMES', ackd.data);
   const pf = await call('/api/operator/crew-intent', { headers: NOW, body: { date: D_PAST, mode: 'DEFAULT', starts_from: 'NOW' } });

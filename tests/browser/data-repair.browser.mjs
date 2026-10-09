@@ -131,7 +131,11 @@ const unlock = async () => {
 const openMoney = async (day) => {
   await chrome.goto(API + '/operator/#day:' + day); await wait(2500);
   await js(`(function(){var b=document.createElement('button');b.setAttribute('data-act','go-money');document.getElementById('main').appendChild(b);b.click();return 1;})()`);
-  return waitFor(`document.getElementById('dmBody') && !/Loading/.test(document.getElementById('dmBody').innerText)`, 30000);
+  const loaded = await waitFor(`document.getElementById('dmBody') && !/Loading/.test(document.getElementById('dmBody').innerText)`, 30000);
+  /* owner-review-train-3: MONEY is one summary with its details behind a tap; this suite reads the details. */
+  await js(`(function(){ var d=document.getElementById('moneyDetails'); if(d) d.open=true; return 1; })()`);
+  await wait(300);
+  return loaded;
 };
 
 try {

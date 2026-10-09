@@ -133,6 +133,8 @@ await bray.goto(API + '/operator/#day:' + DAY); await wait(2500);
 await bray.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','go-money');
   document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
 ok('the money screen opens', await waitFor(bray, `document.getElementById('dmBody') !== null`, 20000));
+/* owner-review-train-3: the day's details are behind one tap on MONEY; this suite reads them, so it opens them. */
+await bray.eval(`(function(){ var d=document.getElementById('moneyDetails'); if(d) d.open=true; return !!d; })()`);
 await waitFor(bray, `!/Loading/.test((document.getElementById('dmBody')||{}).innerText||'')`, 20000);
 const dm = async () => bray.eval(`(document.getElementById('dmBody')||{}).innerText||''`);
 {
@@ -188,6 +190,38 @@ console.log('\n== the driver’s settlement ==');
     await bray.eval(`(function(){var b=document.querySelector('[data-act="sheet-close"],#sheetClose');
       if(b)b.click(); return 1;})()`);
   }
+}
+
+console.log('\n== owner-review-train-3: ONE summary, the details behind a tap; how customers paid (owner 2026-10-08) ==');
+{
+  await bray.eval(`document.querySelector('.tab[data-screen="money"]').click(); 1`);
+  await waitFor(bray, `document.getElementById('moneySummary') && /Collected/.test(document.getElementById('moneySummary').innerText)`, 20000);
+  const sm = await bray.eval(`(function(){ var b=document.getElementById('moneySummary'); var det=document.getElementById('moneyDetails');
+    return JSON.stringify({ text: b.innerText.replace(/\\s+/g,' '), figs: b.querySelectorAll('.ms-fig').length, detailsOpen: det.open, dmInside: det.contains(document.getElementById('dmCard')),
+      primaries: [].slice.call(document.querySelectorAll('#main .btn--primary')).filter(function(n){ var r=n.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !n.closest('details:not([open])'); }).length }); })()`).then(JSON.parse);
+  ok('the screen opens on ONE summary: the day, Collected, Still owed, Cash to bank', /Collected/.test(sm.text) && /Still owed/.test(sm.text) && /Cash to bank/.test(sm.text) && sm.figs === 3, sm);
+  ok('  everything that was on the screen is still there, in Details, closed', sm.detailsOpen === false && sm.dmInside === true, sm);
+  ok('  and the screen shows at most one primary action', sm.primaries <= 1, sm);
+  await bray.screenshot('r2-money-summary-390');
+  await bray.eval(`(function(){ var b=document.querySelector('#moneySummary [data-act="go-paid"]'); if(b) b.click(); return !!b; })()`);
+  ok('HOW CUSTOMERS PAID opens a page of its own, with a back button in the header', await waitFor(bray, `document.getElementById('paidList') && document.querySelectorAll('#paidList .paidrow').length >= 3 && !document.getElementById('backBtn').hidden`, 20000));
+  const rows = await bray.eval(`JSON.stringify([].map.call(document.querySelectorAll('#paidList .paidrow'), function(r){ return { name: (r.querySelector('.paidrow-name')||{}).textContent, label: (r.querySelector('.ans-label')||{}).textContent, meta: (r.querySelector('.paidrow-meta')||{}).textContent, confirm: !!r.querySelector('[data-act="paid-confirm"]') }; }))`).then(JSON.parse);
+  const venmo = rows.find((r) => /Venmo/.test(r.meta || ''));
+  ok('  the Venmo the driver only reported is "to confirm", with a one-tap CONFIRM for that amount', !!venmo && venmo.label === 'to confirm' && venmo.confirm, rows);
+  ok('  a customer who has not paid says so', rows.some((r) => r.label === 'not paid'), rows);
+  ok('  cash the driver is carrying says so', rows.some((r) => /driver has it|paid/.test(r.label || '') && /Cash/.test(r.meta || '')), rows);
+  await bray.screenshot('r2-how-customers-paid-390');
+  await bray.eval(`(function(){ var b=document.querySelector('#paidList [data-act="paid-confirm"]'); if(b) b.click(); return !!b; })()`);
+  ok('one tap CONFIRM records it, and the row reads paid', await waitFor(bray, `(function(){ var r=[].slice.call(document.querySelectorAll('#paidList .paidrow')).filter(function(x){ return /Venmo/.test(x.textContent); })[0]; return !!r && /paid/.test((r.querySelector('.ans-label')||{}).textContent||'') && !/to confirm/.test(r.textContent); })()`, 20000));
+  ok('  and the server now has it as verified', Number(sql(`SELECT COUNT(*) FROM payment_status WHERE method = 'VENMO' AND reconciliation_status IN ('VERIFIED','RECONCILED') AND route_stop_id = ${lit(stopOf(VENMO))}`)) === 1);
+  await fitsAll(bray, 'how-paid', { label: 'every customer is on the page', expr: `document.querySelectorAll('#paidList .paidrow').length >= 3` });
+  await bray.eval(`document.getElementById('backBtn').click(); 1`);
+  ok('Back returns to MONEY', await waitFor(bray, `document.getElementById('moneySummary')`, 10000));
+  /* "I don't know": wherever an amount is asked for. */
+  await bray.eval(`(function(){ var b=document.createElement('button'); b.setAttribute('data-act','dm-hours'); b.setAttribute('data-driver',${JSON.stringify(DRIVER)}); b.setAttribute('data-date',${JSON.stringify(DAY)}); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
+  ok('the hours sheet offers "I don\u2019t know, leave it blank"', await waitFor(bray, `document.querySelector('#opSheet [data-act="dont-know"]')`, 10000));
+  await bray.eval(`document.querySelector('#opSheet [data-act="dont-know"]').click(); 1`);
+  ok('  and tapping it closes the sheet and records nothing (the item stays unknown)', await waitFor(bray, `!document.getElementById('opSheet')`, 8000));
 }
 
 bray.close();

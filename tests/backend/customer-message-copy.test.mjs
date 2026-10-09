@@ -47,13 +47,22 @@ const EM_DASH = /—/;
 console.log('\n== 1. the acknowledgement is the owner\'s wording, word for word ==');
 {
   /* owner rule 2026-10-06: "Mr. Customer" only because Mr. is recorded; no "Mr." default. */
-  const order = { customer_name: 'ZZ Test Customer', title: 'Mr.' };
+  const order = { customer_name: 'ZZ Test Customer', title: 'Mr.', time_commitment: 'between 9 and 11' };   /* a time is promised */
   const text = acknowledgmentText(order, { actor: 'OPERATOR' });
   eq('Lyle, RECOMMENDED', text,
     'Hi Mr. Customer, this is Lyle with High School Firewood. Thanks for ordering from us. ' +
     'We received your online order and will follow up with delivery details the day before your order.');
   eq('the approved wording passes its own forbidden-words check', acknowledgmentCopyProblems(text).length, 0);
   ok('a named day is still refused', acknowledgmentCopyProblems('We will text you the day before Saturday.').length > 0);
+  /* owner 2026-10-08: ONE draft; with NO time promised it asks the earliest and latest, naming the day as a question */
+  const noTime = acknowledgmentText({ customer_name: 'ZZ Test Customer', title: 'Mr.', requested_date: '2026-10-10' }, { actor: 'OPERATOR' });
+  eq('no time promised: the first text asks for one', noTime,
+    'Hi Mr. Customer, this is Lyle with High School Firewood. Thanks for ordering from us. We received your online order. ' +
+    'What’s the earliest and latest we can deliver on Saturday, October 10? We will follow up with delivery details the day before your order.');
+  eq('  the question passes the forbidden-words check (it asks, it promises nothing)', acknowledgmentCopyProblems(noTime).length, 0);
+  eq('  and a day named OUTSIDE the question is still refused', acknowledgmentCopyProblems(noTime + ' See you Saturday.').length > 0, true);
+  eq('  with no date on the order it says "on your delivery day"', /deliver on your delivery day\?/.test(acknowledgmentText({ customer_name: 'ZZ Test Customer', title: 'Mr.' }, { actor: 'OPERATOR' })), true);
+  eq('there is exactly one acknowledgment draft', acknowledgmentVariants(order, 'OPERATOR').length, 1);
   for (const v of acknowledgmentVariants(order, 'OPERATOR')) {
     ok(v.id + ': no review language', !REVIEW.test(v.text), v.text);
     ok(v.id + ': no payment language', !PAYMENT.test(v.text), v.text);

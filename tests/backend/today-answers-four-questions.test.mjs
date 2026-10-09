@@ -61,10 +61,16 @@ console.log('\n== urgent, then what needs me, then the day, then what changed (O
      urgent > 0 && urgent < needs && needs < order && order < changed,
      { urgentAt: urgent, needsAt: needs, stageAt: order, changedAt: changed });
 
-  /* Up to three cards on sight, the rest behind a tap (today-focus-1; was: only the first). */
-  ok('the first few obligations are on sight and the rest are behind a tap',
-     /var first = cardList\.slice\(0, 3\)\.join\(''\);/.test(js) && /var rest = cardList\.slice\(3\);/.test(js) &&
-     /details class="morework"/.test(js), null);
+  /* ONE ITEM ON THE SCREEN, THE REST ON ITS OWN PAGE (owner-review-train-3; was: up to three on sight and the
+     rest behind an in-place "N more"). Every card is still drawn, in the same boxes; applyTodayPage() puts the
+     first on TODAY and the others on a page of their own behind one line, "N more things". */
+  ok('every obligation is drawn, with no in-place fold in the list',
+     /var first = cardList\.join\(''\);/.test(js) && !/details class="morework"/.test(js) && !/details class="cycle-more"/.test(js), null);
+  ok('only the first item takes TODAY and the rest are one line that opens a separate page (data-act="today-more")',
+     /function applyTodayPage\(\)/.test(js) && /data-act="today-more"/.test(js) && /act === 'today-more'/.test(js) &&
+     /function setTodayPage\(/.test(js), null);
+  ok('  with a back button in the header where the screen is not TODAY',
+     /function backTarget\(\)/.test(js) && /id="backBtn"/.test(readFileSync(join(ROOT, 'operator/index.html'), 'utf8')), null);
 
   ok('a healthy running day says so in the owner\'s words',
      /On track\. Nothing needs you\./.test(js), null);

@@ -115,7 +115,8 @@ await wait(3200);
 const dayOpened = await openDay(day);
 /* 5.0H.81D: the map is no longer on the planning screen; it is REVIEW → MAP ([data-act="review-map"]). */
 const reviewOpened = dayOpened && await openReview();
-await chrome.eval(`(function(){var b=document.querySelector('[data-act="review-map"]');if(b)b.click();return !!b;})()`);
+/* owner-review-train-3: the map is shown from the start, so MAP is already pressed (HIDE MAP); never toggle it off. */
+await chrome.eval(`(function(){var b=document.querySelector('[data-act="review-map"]');if(b&&b.getAttribute('aria-pressed')!=='true')b.click();return !!b;})()`);
 
 let state = '';
 for (let i = 0; i < 40; i++) {

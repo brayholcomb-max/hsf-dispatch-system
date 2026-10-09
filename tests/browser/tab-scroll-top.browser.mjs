@@ -179,9 +179,17 @@ try {
     const at = ' at ' + w + 'x' + h;
     for (const [from, to] of PAIRS) {
       ok('  ' + from + ' is drawn' + at, await arrive(from));
+      /* owner-review-train-3: TODAY is one item and one line, so it is short by design. The page behind
+         "N more things" is where TODAY has length; scroll that one (a screen shorter than the phone cannot
+         carry an offset, and TODAY is allowed to be that short). */
+      if (from === 'today') await js(`(function(){ var b=document.querySelector('#main [data-act="today-more"]'); if(b) b.click(); return !!b; })()`);
+      if (from === 'today') await wait(400);
+      /* the money screen is one summary with its details behind a tap (owner-review-train-3): open them, as a person would to read them */
+      if (from === 'money') { await js(`(function(){ var d=document.getElementById('moneyDetails'); if(d) d.open=true; return !!d; })()`); await wait(300); }
       const fromY = await scrollToBottom();
+      const shortByDesign = from === 'today' && await js(`document.documentElement.scrollHeight - window.innerHeight < 300`);
       /* A screen shorter than the phone cannot carry an offset; the fixtures make every one long. */
-      ok(from + ' scrolled far down before the switch' + at + ' (scrollY ' + fromY + ')', fromY >= 300, { fromY });
+      ok(from + ' scrolled far down before the switch' + at + ' (scrollY ' + fromY + ')', fromY >= 300 || shortByDesign, { fromY, shortByDesign });
       const before = await resets();
       await GO[to]();
       /* The very next frame: the new screen is in the document and the window is at its top. */
@@ -201,6 +209,7 @@ try {
   /* ------------------------------------------------- deep links that target a card still land on it */
   await chrome.setViewport(320, 568);
   ok('money is drawn for the #reorders link', await arrive('money'));
+  await js(`(function(){ var d=document.getElementById('moneyDetails'); if(d) d.open=true; return !!d; })()`); await wait(300);   /* owner-review-train-3: the details are behind one tap */
   ok('  money scrolled far down', (await scrollToBottom()) >= 300);
   await js(`(function(){ location.hash = 'reorders'; return 1; })()`);
   /* customer-messaging-2: #reorders opens Customer messages at its reorder rows, and the first reorder

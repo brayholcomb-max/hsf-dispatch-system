@@ -75,7 +75,7 @@ const preview = await call('/api/operator/orders/' + order.id + '/acknowledge', 
 });
 eq('the preview is returned', preview.status, 200);
 const card = preview.data.card;
-ok('there are three variants', (card.variants || []).length === 3, card.variants);
+ok('there is ONE acknowledgment draft, no variations (owner 2026-10-08)', (card.variants || []).length === 1 && card.variants[0].id === 'RECOMMENDED', card.variants);
 
 /* Word boundaries, not substrings. "delivery details" contains the letters of
    "eta", and a checker that flags the approved wording is a checker nobody
@@ -86,7 +86,8 @@ const REJECTED = [
   /\bschedul(e|ed|ing)\b/, /\btime window\b/
 ];
 for (const v of card.variants) {
-  const lower = v.text.toLowerCase();
+  /* the one sanctioned question may name the day: it asks, it does not promise */
+  const lower = v.text.replace(/what[’']s the earliest and latest we can deliver on [^?]*\?/i, ' ').toLowerCase();
   const bad = REJECTED.filter((re) => re.test(lower)).map((re) => re.source);
   ok(v.id + ' promises nothing it should not', bad.length === 0, bad);
   ok(v.id + ' names High School Firewood', /high school firewood/i.test(v.text));
@@ -102,10 +103,9 @@ for (const v of card.variants) {
 }
 
 const rec = card.variants.find((v) => v.id === 'RECOMMENDED');
-eq('the recommended variant is the owner-approved wording',
-  rec.text,
-  'Hi ZZ, this is High School Firewood. Thanks for ordering from us. ' +
-  'We received your online order and will follow up with delivery details the day before your order.');
+/* NO TIME PROMISED (this fixture order has none): the first text asks for one (owner 2026-10-08). */
+ok('the draft is the owner-approved wording, and with no time promised it asks the earliest and latest',
+  /^Hi ZZ, this is High School Firewood\. Thanks for ordering from us\. We received your online order\. What’s the earliest and latest we can deliver on [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}\? We will follow up with delivery details the day before your order\.$/.test(rec.text), rec.text);
 
 /* The rejected wording is gone from the codebase, not merely unused. */
 const { readFileSync } = await import('node:fs');
@@ -129,7 +129,7 @@ eq('with the check-before-sending caution', card.caution,
   'CHECK THE CUSTOMER, ORDER, AND WORDING BEFORE SENDING.');
 ok('and says HSF does not send it', /HSF does not send this/.test(card.how_it_is_sent));
 ok('naming where Harlan actually sends it from',
-  /Google Voice or Messages/.test(card.how_it_is_sent));
+  /Google Voice/.test(card.how_it_is_sent) && !/Messages/.test(card.how_it_is_sent));
 eq('the action is the human-observed one', card.action, 'I SENT THIS TEXT');
 eq('the destination phone is shown', card.phone, order.phone);
 ok('with the order summary for checking against', !!card.package && !!card.service);

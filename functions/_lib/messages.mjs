@@ -182,7 +182,7 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       age_hours: Math.round(age * 10) / 10,
       heading: 'SUGGESTED DRAFT',
       caution: 'CHECK THE CUSTOMER, ORDER, AND WORDING BEFORE SENDING.',
-      how_it_is_sent: 'HSF does not send this. Harlan sends it from Google Voice or Messages, ' +
+      how_it_is_sent: 'HSF does not send this. Harlan sends it from Google Voice, ' +
         'then taps I SENT THIS TEXT.',
       action_label: drafted ? 'I SENT THIS TEXT' : null,
       blocked_reason: !reachable ? 'PHONE NEEDED' : (named ? null : LAST_NAME_NEEDED_WORDS),

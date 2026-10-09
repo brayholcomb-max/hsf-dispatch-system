@@ -481,7 +481,7 @@ try {
 
   ok('the order is on the ORDERS screen', ackFlow.found, ackFlow);
   if (ackFlow.found && ackFlow.button) {
-    eq('three drafts are offered', ackFlow.variants, 3);
+    eq('ONE draft is offered, no variation picker (owner 2026-10-08)', ackFlow.variants, 0);
     ok('labelled SUGGESTED DRAFT', ackFlow.heading);
     ok('with the check-before-sending caution', ackFlow.caution);
     ok('and COPY TEXT', ackFlow.copy);

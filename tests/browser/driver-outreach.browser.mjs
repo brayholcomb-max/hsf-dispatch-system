@@ -155,20 +155,20 @@ await waitFor(bray, `/I SENT IT/.test(document.getElementById('sheetBody').inner
 ok('copied is COPIED, and asks Bray to say when it is sent (H)', sql(`SELECT state FROM driver_outreach WHERE driver_id = ${lit(offer.driver_id)} AND delivery_date = ${lit(REQ)}`) === 'COPIED');
 await bray.screenshot('do1-work-offer-message-390');
 
-/* Recording the answer: the panel, then YES to the offer. */
-await bray.eval(`(function(){var b=document.querySelector('[data-act="outreach-answer-open"][data-id="${offer.driver_id}"]'); b.click();
-  var p=document.getElementById('oans_${offer.driver_id}'); p.scrollIntoView({block:'center'}); return 1;})()`);
+/* Recording the answer (owner-review-train-3): THREE QUICK BUTTONS, no free-text box, no hours to type. */
+await bray.eval(`(function(){var c=document.querySelector('[data-oc="${offer.driver_id}"]'); c.scrollIntoView({block:'center'}); return 1;})()`);
 await wait(400);
-ok('RECORD ANSWER opens YES / NOT SURE / NO with a line for their words', await bray.eval(`(function(){var p=document.getElementById('oans_${offer.driver_id}');
-  return !p.hidden && p.querySelectorAll('[data-act="outreach-answer"]').length===3 && !!p.querySelector('input');})()`));
+ok('the answer is three buttons (YES / NOT SURE / NO) on the card, with no text box and no RECORD ANSWER step', await bray.eval(`(function(){var c=document.querySelector('[data-oc="${offer.driver_id}"]');
+  var bs=[].slice.call(c.querySelectorAll('[data-act="outreach-answer"]')).map(function(b){return b.textContent.trim();});
+  return JSON.stringify(bs)===JSON.stringify(['YES','NOT SURE','NO']) && !c.querySelector('input[type="text"]') && !c.querySelector('[data-act="outreach-answer-open"]');})()`));
 await fitsAll(bray, 'record-response');
-await bray.eval(`(function(){document.querySelector('[data-oans-said="${offer.driver_id}"]').value='yes that works';
+await bray.eval(`(function(){
   document.querySelector('[data-act="outreach-answer"][data-id="${offer.driver_id}"][data-answer="YES"]').click(); return 1;})()`);
 ok('YES to the offer: WORK CONFIRMED on that shift', await waitFor(bray, `/WORK CONFIRMED/.test(document.getElementById('sheetBody').innerText)`, 20000));
 {
   const av = sql(`SELECT response || '|' || requested_start || '|' || (commit_offer_id IS NOT NULL) FROM driver_availability WHERE driver_id = ${lit(offer.driver_id)} AND delivery_date = ${lit(REQ)}`);
   ok('  recorded as the offer\u2019s own barn time, tied to the offer (C)', /^YES\|\d\d:\d\d\|1$/.test(av), av);
-  ok('  the confirmed pill is the one filled green', await bray.eval(`!!document.querySelector('#sheetBody .pill--ok')`));
+  ok('  and the driver shows a green YES label', await bray.eval(`!!document.querySelector('[data-oc="${offer.driver_id}"] .ans-label.ans-yes')`));
 }
 await bray.eval(`(function(){var c=document.querySelector('[data-oc="${offer.driver_id}"]'); c.scrollIntoView({block:'start'}); window.scrollBy(0,-8); return 1;})()`);
 await bray.screenshot('do1-driver-confirmed-390');
@@ -196,20 +196,22 @@ ok('the tight day\u2019s sheet opens', await waitFor(bray, `/SOFT ASK/.test(docu
   ok('  and quotes no shift', !/barn around/.test(t));
 }
 await fitsAll(bray, 'soft-ask-message');
-await bray.eval(`(function(){var b=document.querySelector('[data-act="outreach-answer-open"][data-id="${soft.driver_id}"]'); b.click();
-  document.querySelector('[data-oans-said="${soft.driver_id}"]').value='one around 7';
+/* THE BUTTON: YES with no hours at all is "could work", the whole day, and needs nothing typed. */
+await bray.eval(`(function(){
   document.querySelector('[data-act="outreach-answer"][data-id="${soft.driver_id}"][data-answer="YES"]').click(); return 1;})()`);
-ok('"one around 7" asks morning or evening instead of guessing', await waitFor(bray, `!document.querySelector('[data-oans-ampm="${soft.driver_id}"]').hidden`, 15000));
-await bray.eval(`(function(){var p=document.getElementById('oans_${soft.driver_id}'); p.scrollIntoView({block:'center'}); return 1;})()`);
-await fitsAll(bray, 'availability-hours-editor');
-await bray.eval(`(function(){document.querySelector('[data-oans-said="${soft.driver_id}"]').value='yes, 7-12';
-  var box=document.querySelector('[data-oans-ampm="${soft.driver_id}"]'); box.hidden=true; box.removeAttribute('data-chosen');
-  document.querySelector('[data-act="outreach-answer"][data-id="${soft.driver_id}"][data-answer="YES"]').click(); return 1;})()`);
-ok('soft YES "7-12": could work, not booked', await waitFor(bray, `/COULD WORK, NOT BOOKED/.test(document.getElementById('sheetBody').innerText)`, 20000));
+ok('soft YES (one tap, no hours): could work, not booked', await waitFor(bray, `/COULD WORK, NOT BOOKED/.test(document.getElementById('sheetBody').innerText)`, 20000));
 {
-  const av = sql(`SELECT response || '|' || soft_level || '|' || requested_start || '|' || estimated_end FROM driver_availability WHERE driver_id = ${lit(soft.driver_id)} AND delivery_date = ${lit(TIGHT)}`);
-  ok('  stored soft, with the hours he gave, never YES (A)', av === 'MAYBE|AVAILABLE|07:00|12:00', av);
-  ok('  and it looks different from confirmed work', await bray.eval(`!!document.querySelector('[data-oc="${soft.driver_id}"] .pill--soft')`));
+  const av = sql(`SELECT response || '|' || soft_level || '|' || IFNULL(requested_start,'') || '|' || IFNULL(estimated_end,'') FROM driver_availability WHERE driver_id = ${lit(soft.driver_id)} AND delivery_date = ${lit(TIGHT)}`);
+  ok('  stored soft AVAILABLE with no hours (the whole day), never YES, never "not sure" (A)', av === 'MAYBE|AVAILABLE||', av);
+  ok('  shown as a green YES label, and it looks different from confirmed work', await bray.eval(`!!document.querySelector('[data-oc="${soft.driver_id}"] .ans-label.ans-yes') && !!document.querySelector('[data-oc="${soft.driver_id}"] .dro-status')`));
+}
+/* The server's free-text reader is still there for messages that are IMPORTED (never typed on this screen). */
+{
+  const imp = await call('/api/operator/outreach', { body: { date: TIGHT, driver_id: soft.driver_id, action: 'answer', answer: 'YES', said: 'one around 7' } });
+  ok('an imported "one around 7" still asks morning or evening instead of guessing', imp.status === 400 && /NEEDS_AM_PM/.test(JSON.stringify(imp.data)), imp);
+  const imp2 = await call('/api/operator/outreach', { body: { date: TIGHT, driver_id: soft.driver_id, action: 'answer', answer: 'YES', said: 'yes, 7-12' } });
+  const av2 = sql(`SELECT response || '|' || soft_level || '|' || requested_start || '|' || estimated_end FROM driver_availability WHERE driver_id = ${lit(soft.driver_id)} AND delivery_date = ${lit(TIGHT)}`);
+  ok('  and an imported "yes, 7-12" is read as 7 to 12 (soft, never YES)', imp2.status === 200 && av2 === 'MAYBE|AVAILABLE|07:00|12:00', { s: imp2.status, av2 });
 }
 /* A bench, not a blast: with one soft yes in hand, at most one more soft ask is suggested. Any other
    bench driver can still be recorded, whatever the ask was. */
@@ -219,9 +221,9 @@ ok('one soft yes in hand → at most one more soft ask', vt2.candidates.filter((
 const other = vt2.candidates.find((c) => c.driver_id !== soft.driver_id && c.driver_id !== will && c.driver_id !== colby &&
   (c.status === 'NOT_ASKED' || c.status === 'ASKED'));
 if (other) {
-  await bray.eval(`(function(){var b=document.querySelector('[data-act="outreach-answer-open"][data-id="${other.driver_id}"]'); if(!b) return 0; b.click();
+  await bray.eval(`(function(){
     document.querySelector('[data-act="outreach-answer"][data-id="${other.driver_id}"][data-answer="NO"]').click(); return 1;})()`);
-  ok('a NO shows as can\u2019t this day', await waitFor(bray, `/CAN\u2019T THIS DAY/.test(document.getElementById('sheetBody').innerText)`, 20000));
+  ok('a NO shows as can\u2019t this day, with a red NO label', await waitFor(bray, `/CAN\u2019T THIS DAY/.test(document.getElementById('sheetBody').innerText) && !!document.querySelector('[data-oc="${other.driver_id}"] .ans-label.ans-no')`, 20000));
   await bray.eval(`(function(){var c=document.querySelector('[data-oc="${other.driver_id}"]'); if(c){c.scrollIntoView({block:'start'}); window.scrollBy(0,-8);} return 1;})()`);
   await bray.screenshot('do1-driver-declined-390');
 } else ok('a second soft candidate exists to decline', false);
