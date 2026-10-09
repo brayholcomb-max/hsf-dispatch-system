@@ -242,8 +242,11 @@ const ackBlockCount = (opJsCode.match(/function ackBlock\(/g) || []).length;
 eq('one function draws the acknowledgment block', ackBlockCount, 1);
 ok('the ROUTES card calls it',
   /function orderCard\([\s\S]{0,2200}ackBlock\(o\)/.test(opJsCode));
-ok('and the ORDERS list card calls the same one',
-  /function orderRowCard\([\s\S]{0,2400}ackBlock\(o\)/.test(opJsCode));
+/* The whole body of orderRowCard, up to the next top-level function: a character window broke as the
+   card grew (ops-release-3's referral sticker), which says nothing about whether the block is drawn. */
+const rowCardBody = (() => { const i = opJsCode.indexOf('function orderRowCard(');
+  if (i < 0) return ''; const j = opJsCode.indexOf('\n  function ', i + 1); return opJsCode.slice(i, j < 0 ? undefined : j); })();
+ok('and the ORDERS list card calls the same one', /ackBlock\(o\)/.test(rowCardBody));
 ok('evidence is shown for a recorded send, not merely a non-NEW status',
   /function ackBlock\([\s\S]{0,300}if \(ack\.sent\)/.test(opJsCode));
 ok('recording returns to the screen you were on, not always TODAY',
