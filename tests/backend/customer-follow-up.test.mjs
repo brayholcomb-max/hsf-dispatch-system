@@ -84,7 +84,7 @@ console.log('\n== the day after a real delivery ==');
   eq('  with nothing blocking', f.blockers, []);
   ok('  and the words are ready', typeof f.text === 'string' && f.text.length > 40, f.text);
   /* owner rule 2026-10-06: no title recorded, so the first name; never a guessed "Mr.". */
-  ok('  addressed by the one helper (no title recorded, an obvious first name: the guess, owner 2026-10-08)', f.text.startsWith('Hi Mr. Jones, '), f.text);
+  ok('  addressed by the one helper (no title recorded: the first name, never a guess, owner 2026-10-09)', f.text.startsWith('Hi Jeffrey, '), f.text);
   ok('  naming the driver the app actually saw deliver it', /Bowman/.test(f.text), f.text);
   /* CL1.1: the question is open and about the delivery. It used to ask whether everything was
      "alright with it and ended up where you wanted it", which is two questions and a shape that
@@ -262,7 +262,7 @@ console.log('\n== the words, with nothing to go on ==');
   eq('  an empty name: no draft (CUSTOMER LAST NAME NEEDED)', followUpText({ order: { customer_name: '' }, senderName: 'Lyle' }), null);
   const t = followUpText({ order: { customer_name: 'Gregory Jones' }, senderName: 'Lyle' });
   /* owner rule 2026-10-06: a surname greets as Mr./Ms. only when that title is recorded. */
-  ok('  with a last name and no title an obvious first name earns Mr. (owner 2026-10-08)', /^Hi Mr\. Jones, /.test(t), t);
+  ok('  with a last name and no title it is still the first name (owner 2026-10-09: a title is never inferred)', /^Hi Jeffrey, /.test(t), t);
   ok('  with a recorded Mr. it is Mr. + last name',
      /^Hi Mr\. Jones, /.test(followUpText({ order: { customer_name: 'Gregory Jones', title: 'Mr.' }, senderName: 'Lyle' })));
   /* CL1.1 (owner rule): no em dash in a customer draft, sign-off included. */

@@ -11,7 +11,7 @@ import { ACK_SENT, acknowledgmentVariants, acknowledgmentText } from './acknowle
 import { businessToday, tomorrowOf, businessDayRange, businessHHMM } from './business-date.mjs';
 import { clockWords } from './delivery-window.mjs';
 import { promiseWindow, dayBeforeRouteText, dayBeforeUpdateText, whenWords,
-         materialChanges, dayBeforeDeliveryDate } from './day-before.mjs';
+         materialChanges, dayBeforeDeliveryDate, appointmentGap, updateKind } from './day-before.mjs';
 
 export const COMMS_DEFAULTS = {
   /* Hours an unacknowledged order may sit before it reads OVERDUE rather than
@@ -104,37 +104,66 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
               SELECT 1 FROM communication_events c
                WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT'
                  AND (c.route_stop_id = s.id
-                      OR (c.occurred_at >= ? AND c.occurred_at < ?)))
+                      OR (c.occurred_at >= ? AND c.occurred_at < ?)
+                      /* TOLD FOR A STOP THAT NO LONGER EXISTS (owner C1, 2026-10-09). Moving a delivery to
+                         another driver deletes its stop and creates a new one with a new id. The customer
+                         was still told; what changed is the update's business (below), not a second first
+                         text. (Deleting the stop nulls the event's stop id; the snapshot keeps the
+                         told delivery.) */
+                      OR (c.route_stop_id IS NULL
+                          AND EXISTS (SELECT 1 FROM customer_message_snapshots sn
+                                       WHERE sn.order_id = o.id AND sn.delivery_date >= ?))))
           ORDER BY s.stop_sequence`
-      ).bind(tomorrow, DAY_BEFORE_SENT, todayWindow.startIso, todayWindow.endIso).all()),
+      ).bind(tomorrow, DAY_BEFORE_SENT, todayWindow.startIso, todayWindow.endIso, today).all()),
     sentDayBefore: quiet(db.prepare(
         `SELECT m.*, o.customer_name, o.title AS customer_title, o.phone, o.id AS order_id,
+                s.id AS now_route_stop_id,
                 s.planned_arrival_min AS now_planned_arrival_min,
                 s.planned_departure_min AS now_planned_departure_min,
                 o.time_commitment AS now_commitment,
-                s.status AS now_stop_status, o.order_status AS now_order_status,
+                /* THE STOP THE CUSTOMER'S DELIVERY IS ON NOW, and what became of it (owner C1).
+                   A stop moved to another driver is deleted and recreated with a new id, so a join on the
+                   snapshot's stop id found nothing: the driver change was never noticed. The current stop is
+                   found by ORDER when the told one is gone. No stop anywhere (not even a draft route) is
+                   REMOVED: the delivery fell off the day and the customer is still expecting it. */
+                CASE WHEN s.id IS NOT NULL THEN s.status
+                     WHEN EXISTS (SELECT 1 FROM route_stops z JOIN routes rz ON rz.id = z.route_id
+                                   WHERE z.order_id = m.order_id AND rz.practice_session_id IS NULL
+                                     AND z.status != 'CANCELED') THEN 'RESCHEDULING'
+                     ELSE 'REMOVED' END AS now_stop_status,
+                o.order_status AS now_order_status,
                 r.route_date AS now_delivery_date, r.driver_id AS now_driver_id,
                 r.version AS now_route_version, r.status AS now_route_status,
-                d.display_name AS now_driver_name
+                d.display_name AS now_driver_name,
+                (SELECT MAX(c.occurred_at) FROM communication_events c
+                  WHERE c.order_id = m.order_id AND c.type = 'DAY_BEFORE_UPDATE_SENT'
+                    AND c.status = 'SENT') AS last_update_event_at
            FROM customer_message_snapshots m
            JOIN orders o ON o.id = m.order_id
-           LEFT JOIN route_stops s ON s.id = m.route_stop_id
+           LEFT JOIN route_stops s ON s.id = COALESCE(
+                (SELECT x.id FROM route_stops x WHERE x.id = m.route_stop_id),
+                (SELECT x2.id FROM route_stops x2 JOIN routes r2 ON r2.id = x2.route_id
+                  WHERE x2.order_id = m.order_id AND r2.status = 'APPROVED'
+                    AND r2.practice_session_id IS NULL AND x2.status != 'CANCELED'
+                  ORDER BY r2.route_date DESC, r2.version DESC LIMIT 1))
            LEFT JOIN routes r ON r.id = s.route_id
            LEFT JOIN drivers d ON d.id = r.driver_id
           WHERE m.delivery_date >= ?
             AND o.archived_at IS NULL
-            /* THE LATEST SNAPSHOT PER STOP IS WHAT THE CUSTOMER CURRENTLY BELIEVES.
+            /* THE LATEST SNAPSHOT PER ORDER IS WHAT THE CUSTOMER CURRENTLY BELIEVES.
                Sending an update writes a new one, so the comparison below is always
-               against the most recent thing they were actually told — not against
+               against the most recent thing they were actually told, not against
                Friday's original message for ever.
-    
+
                That is what makes repeated replans converge: after an update is
                sent, the next replan is judged against the NEW range, so a stop that
                settles back inside it raises nothing, and a stop that moves out
-               again correctly raises one card. */
+               again correctly raises one card. PER ORDER, not per stop id (owner C1): the
+               stop id changes when the delivery changes driver, and the customer's belief
+               does not. */
             AND m.sent_at = (
               SELECT MAX(m2.sent_at) FROM customer_message_snapshots m2
-               WHERE m2.route_stop_id = m.route_stop_id)
+               WHERE m2.order_id = m.order_id)
           ORDER BY m.sent_at`
       ).bind(today).all())
   };
@@ -279,7 +308,9 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       suggested_text: needsReview ? null : dayBeforeRouteText({
         customerName: o.customer_name, customerTitle: o.title,
         driverFirstName: driverFirst, when,
-        rangeStart: range.start, rangeEnd: range.end, actor
+        rangeStart: range.start, rangeEnd: range.end, actor,
+        gap: appointmentGap({ commitmentText: commitment, rangeStart: range.start,
+                              rangeEnd: range.end, notes: o.notes })
       })
     });
   }
@@ -299,7 +330,7 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
 
   for (const m of sentDayBefore) {
     const nowFirst = firstName(m.now_driver_name);
-    const changes = materialChanges(
+    let changes = materialChanges(
       { driver_id: m.driver_id, driver_first_name: m.driver_first_name,
         delivery_date: m.delivery_date, range_start_min: m.range_start_min,
         range_end_min: m.range_end_min, commitment: m.commitment },
@@ -309,6 +340,11 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
         commitment: m.now_commitment, stop_status: m.now_stop_status,
         order_status: m.now_order_status }
     );
+    /* A CANCEL NOTICE THAT HAS GONE OUT IS DONE (owner C1). It states no window, so it writes no snapshot
+       to move the baseline; the update event recorded after the last snapshot is what closes the card. */
+    if (m.last_update_event_at && Date.parse(m.last_update_event_at) > Date.parse(m.sent_at)) {
+      changes = changes.filter((c) => c.what !== 'STOP_CANCELED');
+    }
     if (!changes.length) continue;
 
     const range = promiseWindow({ plannedArrivalMin: m.now_planned_arrival_min,
@@ -317,13 +353,18 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     const when = whenWords(m.now_delivery_date || m.delivery_date, today);
     const phoneDigits = String(m.phone || '').replace(/\D/g, '');
     const reachable = phoneDigits.length >= 10;
-    /* A CANCELLED STOP IS A PHONE CALL, not a cheerful new time. */
-    const canceled = changes.some((c) => c.what === 'STOP_CANCELED');
+    /* A CANCELLED STOP GETS ITS OWN WORDING AND NO TIME; a moved day gets the new day first. */
+    const kind = updateKind(changes);
+    const canceled = kind === 'CANCEL';
     const named = customerSalutation(m.customer_name, { title: m.customer_title }).ok;
+    /* A cancel notice states no time, so a missing range is not a reason to hold it back. */
+    const timingOk = canceled || !range.needs_review;
 
     due.push({
       kind: 'DAY_BEFORE_UPDATE', type: DAY_BEFORE_UPDATE_SENT,
-      order_id: m.order_id, route_stop_id: m.route_stop_id,
+      /* Where the delivery is NOW; the told stop may be gone. */
+      order_id: m.order_id, route_stop_id: m.now_route_stop_id || m.route_stop_id,
+      update_kind: kind,
       customer_first_name: customerFirst(m.customer_name), customer_name: m.customer_name,
       customer_title: m.customer_title || null,
       phone: m.phone || null, phone_ok: reachable,
@@ -334,26 +375,25 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       change_summary: changes.map((c) => c.says).join(' '),
       told_range_start_min: m.range_start_min, told_range_end_min: m.range_end_min,
       told_driver_first_name: m.driver_first_name,
-      range_start_min: range.start, range_end_min: range.end,
-      needs_review: canceled || range.needs_review || !named,
+      range_start_min: canceled ? null : range.start, range_end_min: canceled ? null : range.end,
+      needs_review: !timingOk || !named,
       last_name_needed: !named,
-      review_reason: !canceled && !named ? LAST_NAME_WORDS_WHY : null,
+      review_reason: !named ? LAST_NAME_WORDS_WHY : (!timingOk ? range.why : null),
       due_status: 'DUE NOW',
-      action_label: reachable && !canceled && !range.needs_review && named
-        ? 'I SENT THIS TEXT' : null,
+      action_label: reachable && timingOk && named ? 'I SENT THIS TEXT' : null,
       blocked_reason: !reachable ? 'PHONE NEEDED'
-        : (canceled ? 'CALL THEM' : (!named ? LAST_NAME_NEEDED_WORDS
-          : (range.needs_review ? 'TIMING NEEDS REVIEW' : null))),
+        : (!named ? LAST_NAME_NEEDED_WORDS
+          : (!timingOk ? 'TIMING NEEDS REVIEW' : null)),
       recommended_action: canceled
-        ? 'This delivery is off the route and they are still expecting it. Call them.'
+        ? 'This delivery is off the route and they are still expecting it. Send the text, or call them.'
         : (!named ? LAST_NAME_WORDS_WHY : range.needs_review ? range.why
           : 'They were told ' + (m.driver_first_name || 'a driver') +
             ', between ' + clockWords(m.range_start_min) + ' and ' +
             clockWords(m.range_end_min) + '. Send the update.'),
-      suggested_text: canceled || range.needs_review || !named ? null : dayBeforeUpdateText({
+      suggested_text: !timingOk || !named ? null : dayBeforeUpdateText({
         customerName: m.customer_name, customerTitle: m.customer_title,
-        driverFirstName: nowFirst, when,
-        rangeStart: range.start, rangeEnd: range.end, actor
+        driverFirstName: nowFirst || m.driver_first_name, when,
+        rangeStart: range.start, rangeEnd: range.end, actor, kind
       })
     });
   }

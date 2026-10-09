@@ -205,13 +205,23 @@ try {
       return 1; })()`);
     const fkey = 'FOLLOW_UP:' + follow[0];
     await js(`(function(){ var r = document.querySelector('[data-msgq="${fkey}"]'); r.scrollIntoView({ block: 'center' }); r.querySelector('.msgq-sms').click(); return 1; })()`);
-    ok('tapping TEXT copies exactly the drafted words', await waitFor(`window.__copied && window.__copied === document.querySelector('[data-msgq="${fkey}"] .msgq-text').value`, 5000), await js(`window.__copied`));
+    /* TEXT is TWO STEPS (owner-review-train-3 C3): the number first, then the message. */
+    ok('tapping TEXT opens step 1: the customer and the number, large, with COPY NUMBER', await waitFor(`!!document.querySelector('#gvSheet[data-gv-step="1"] #gvCopyNumber') && /\\d{3}-\\d{3}-\\d{4}/.test(document.getElementById('gvNumber').textContent)`, 5000), await js(`(document.getElementById('gvSheet')||{}).innerText`));
+    ok('  and nothing has been copied or opened yet', (await js(`window.__copied`)) === null && (await js(`window.__hsfGvLog.length`)) === 0);
+    await js(`document.getElementById('gvNext').click()`);
+    ok('  step 2 shows exactly the drafted words', await waitFor(`!!document.getElementById('gvMsg') && document.getElementById('gvMsg').value === document.querySelector('[data-msgq="${fkey}"] .msgq-text').value`, 5000));
+    await js(`document.getElementById('gvCopyOpen').click()`);
+    ok('COPY MESSAGE & OPEN GOOGLE VOICE copies exactly the drafted words', await waitFor(`window.__copied && window.__copied === document.querySelector('[data-msgq="${fkey}"] .msgq-text').value`, 5000), await js(`window.__copied`));
     ok('  and opens the Google Voice app (googlevoice://), never sms:', await waitFor(`window.__hsfGvLog[0] === 'googlevoice://'`, 5000) && !(await js(`window.__hsfGvLog.some(function (u) { return /^sms:/.test(u); })`)), await js(`window.__hsfGvLog`));
     ok('  and when the app does not take over, the Google Voice web page is the fallback', await waitFor(`window.__hsfGvLog.indexOf('https://voice.google.com/u/0/messages') !== -1`, 5000), await js(`window.__hsfGvLog`));
+    ok('  the sheet stays up with the number on it, and no "Did you send it?" yet', await js(`!!document.querySelector('#gvSheet[data-gv-step="done"] #gvNumber') && !/Did you send it/i.test(document.body.innerText)`));
+    const ev0 = (await api('/api/operator/comms?order_id=' + follow[0])).data.events || [];
+    ok('  and opening Google Voice recorded nothing', !ev0.some((e) => e.type === 'FOLLOW_UP_SENT'), ev0.map((e) => e.type));
+    await js(`document.getElementById('gvDone').click()`);
     await wait(400);
-    ok('  then asks "Did you send it?"', await waitFor(`/Did you send it/i.test((document.querySelector('.float-panel')||{}).innerText||'')`, 5000));
+    ok('  DONE, and only then, asks "Did you send it?"', await waitFor(`/Did you send it/i.test((document.querySelector('.float-panel')||{}).innerText||'')`, 5000));
     const ev = (await api('/api/operator/comms?order_id=' + follow[0])).data.events || [];
-    ok('  and opening Google Voice recorded nothing', !ev.some((e) => e.type === 'FOLLOW_UP_SENT'), ev.map((e) => e.type));
+    ok('  and still nothing is recorded until he answers', !ev.some((e) => e.type === 'FOLLOW_UP_SENT'), ev.map((e) => e.type));
     await js(`(function(){ var c = document.querySelector('.float-panel [data-no]'); if (c) c.click(); return 1; })()`);
     await wait(400);
     /* A message that promises (or acknowledges) goes on to the send sheet, which records it with its window. */
@@ -219,6 +229,12 @@ try {
       return r ? r.getAttribute('data-key') : ''; })()`);
     if (ackKey) {
       await js(`(function(){ var a = document.querySelector('.msgq-sms[data-key="${ackKey}"]'); a.scrollIntoView({ block: 'center' }); a.click(); return 1; })()`);
+      await waitFor(`!!document.getElementById('gvCopyNumber')`, 5000);
+      await js(`document.getElementById('gvNext').click(); 1`);
+      await waitFor(`!!document.getElementById('gvCopyOpen')`, 5000);
+      await js(`document.getElementById('gvCopyOpen').click(); 1`);
+      await waitFor(`!!document.getElementById('gvDone')`, 5000);
+      await js(`document.getElementById('gvDone').click(); 1`);
       ok('TEXT on an acknowledgment / day-before row opens the send sheet that records I SENT IT', await waitFor(`!!document.getElementById('msgSheet')`, 5000), ackKey);
       await js(`(function(){ var c = document.getElementById('msgClose'); if (c) c.click(); return 1; })()`);
       await wait(400);

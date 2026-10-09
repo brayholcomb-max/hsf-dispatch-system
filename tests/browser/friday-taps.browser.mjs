@@ -154,7 +154,15 @@ try {
       if (!(await tap('.msgq-row .msgq-sms', 'TEXT on the first row'))) break;
       await waitFor(`document.getElementById('msgSheet')`, 10000);
     }
-    await tap('#msgText2', 'TEXT (opens Google Voice)');
+    /* TEXT is two small steps now (owner-review-train-3 C3): the number, then the message and Google Voice; DONE closes the
+       sheet and nothing is recorded until the explicit I SENT IT. A laptop has no Google Voice, so the page only records where
+       it would go. */
+    await js(`(function(){ window.__hsfGvNoNav = true; try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: function () { return Promise.resolve(); } } }); } catch (e) {} return 1; })()`);
+    await tap('#msgText2', 'TEXT (opens the number step)');
+    await tap('#gvCopyNumber', 'COPY NUMBER');
+    await tap('#gvNext', 'NEXT: THE MESSAGE');
+    await tap('#gvCopyOpen', 'COPY MESSAGE & OPEN GOOGLE VOICE');
+    await tap('#gvDone', 'DONE');
     await tap('#msgSent', 'I SENT IT');
     customers += 1;
     await sleep(1400);

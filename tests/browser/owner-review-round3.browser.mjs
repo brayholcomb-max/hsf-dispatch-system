@@ -137,7 +137,7 @@ console.log('\n== the text sheet: ONE draft, the question, Google Voice, room be
   const noTime = await api('/api/operator/orders/' + ROUTED + '/acknowledge', { body: { preview: true } });
   const t2 = noTime.data && noTime.data.card && noTime.data.card.variants && noTime.data.card.variants[0] && noTime.data.card.variants[0].text;
   ok('  with no time promised the first text asks the earliest and latest, naming the day', /What’s the earliest and latest we can deliver on [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}\?/.test(t2 || ''), t2);
-  ok('  Mr./Ms. + surname only for an obvious first name: "Hi Mr. Hill"', /^Hi Mr\. Hill R3\d+, /.test(t2 || '') || /^Hi Mr\. /.test(t2 || ''), t2);
+  ok('  a title is never inferred (owner 2026-10-09): no recorded title, so "Hi Mason"', /^Hi Mason, /.test(t2 || ''), t2);
 
   await js(`(function(){ var b=document.createElement('button'); b.setAttribute('data-act','ack'); b.setAttribute('data-id','${TIMED}'); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
   ok('the text sheet opens', await waitFor(`document.getElementById('msgSheet') && document.getElementById('msgText')`, 15000));
@@ -152,9 +152,14 @@ console.log('\n== the text sheet: ONE draft, the question, Google Voice, room be
   const has2 = await js(`!!document.getElementById('msgText2')`);
   if (has2) {
     await js(`document.getElementById('msgText2').click()`);
-    ok('TEXT CUSTOMER copies the words', await waitFor(`window.__copied && window.__copied === document.getElementById('msgText').value`, 5000));
+    ok('TEXT CUSTOMER opens the two-step sheet: the number first', await waitFor(`!!document.querySelector('#gvSheet[data-gv-step="1"] #gvCopyNumber')`, 5000));
+    await js(`document.getElementById('gvNext').click()`);
+    await js(`document.getElementById('gvCopyOpen').click()`);
+    ok('COPY MESSAGE & OPEN GOOGLE VOICE copies the words', await waitFor(`window.__copied && window.__copied === document.getElementById('msgText').value`, 5000));
     ok('  and opens Google Voice, never Messages', await waitFor(`window.__hsfGvLog[0] === 'googlevoice://'`, 5000) && !(await js(`window.__hsfGvLog.some(function(u){ return /^sms:/.test(u); })`)));
     ok('  and falls back to the Google Voice web page when the app does not take over', await waitFor(`window.__hsfGvLog.indexOf('https://voice.google.com/u/0/messages') !== -1`, 5000));
+    ok('  the text is not marked sent by opening Google Voice (I SENT IT is still the only way)', await js(`!!document.getElementById('msgSent') && !document.getElementById('msgSent').disabled && !/RECORDED/.test(document.getElementById('msgSent').textContent)`));
+    await js(`(function(){ var d = document.getElementById('gvDone'); if (d) d.click(); return 1; })()`);
   } else ok('TEXT CUSTOMER is offered (the order has a usable number)', false);
   await js(`(function(){ var c=document.getElementById('msgClose'); if(c) c.click(); return 1; })()`);
 }

@@ -144,7 +144,10 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
     const isUpdate = kind === 'DAY_BEFORE_UPDATE';
     const version = draftVersion(kind === 'ACK'
       ? [kind, g.salutation, m.package, m.service, m.delivery_date]
-      : [kind, g.salutation, m.driver_first_name || null, m.range_start_min, m.range_end_min, m.delivery_date]);
+      : [kind, g.salutation, m.driver_first_name || null, m.range_start_min, m.range_end_min, m.delivery_date]
+          /* The kind of update changes the words (time, day, off): a saved edit of one is stale for another. Appended only
+             to updates, so every other draft keeps the version it already has. */
+          .concat(isUpdate && m.update_kind && m.update_kind !== 'TIME' ? [m.update_kind] : []));
     items.push({
       key, type: kind, order_id: m.order_id, route_stop_id: m.route_stop_id || null, reorder_id: null,
       customer: g.ok ? g.salutation : null, customer_name: m.customer_name || null, phone: m.phone || null,

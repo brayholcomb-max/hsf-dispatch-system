@@ -2237,3 +2237,21 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
 .paidrow-name { min-width: 0; overflow-wrap: anywhere; font-size: 1.0625rem; }
 .paidrow-meta { margin: 0.125rem 0 0; color: var(--muted); font-size: 0.9375rem; }
 .paidrow .rowcard-actions { margin-top: 0.5rem; }
+
+/* ---- TEXTING FROM THE OPERATOR: TWO SMALL STEPS (owner-review-train-3 C3) ----
+   Step 1 shows the customer's name and number large; step 2 shows the message. rem only, so the phone's own
+   text size scales it; the number wraps at its hyphens before it would ever leave the screen. */
+.gvsheet .gv-step { margin: 0 0 .25rem; }
+.gvsheet .gv-who { margin: 0 0 .5rem; font-size: 1.375rem; line-height: 1.2; overflow-wrap: anywhere; }
+.gvsheet .gv-number {
+  margin: 0 0 1rem;
+  font-size: 1.875rem;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: .02em;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.gvsheet .gv-msg { width: 100%; box-sizing: border-box; font: inherit; padding: .625rem; margin: 0 0 .75rem; }
+.gvsheet .btn { margin-top: .5rem; }
+.gvsheet .gv-number--sm { font-size: 1.25rem; margin: 0 0 .75rem; }

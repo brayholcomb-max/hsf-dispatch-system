@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.119.1';
+  var OPERATOR_BUILD = 'Operator 5.0H.119.2';
 
   var state = {
     screen: 'today',
@@ -2469,9 +2469,7 @@
       /* Copies the words (brought up to date with any edit in the box) and opens Google Voice; the question that
          records the send is put up for when he comes back. Nothing is recorded by opening Google Voice. */
       var text = msgqTextOf(it);
-      if (phoneWords(it.phone)) textInGoogleVoice(text, it.phone, it.customer_first_name || it.first_name || null);
-      else { copyText(text, 'No number on file, copied instead'); }
-      setTimeout(function () {
+      var afterText = function () {
         if (it.type === 'ACK' || it.type === 'DAY_BEFORE' || it.type === 'DAY_BEFORE_UPDATE') {
           /* A promise is recorded with its window: the send sheet asks I SENT IT and reads it. */
           var src = Object.assign({}, it.source || {});
@@ -2479,7 +2477,13 @@
           state.msgQueue = []; state.msgQueueTotal = 0;
           openMessageSheet(src);
         } else msgqConfirmSent(it, text);
-      }, 300);
+      };
+      /* The two-step sheet (number, then message) comes first; the question that records the send follows it, and only
+         if the message was actually copied and Google Voice opened. */
+      if (phoneWords(it.phone)) {
+        textInGoogleVoice(text, it.phone, it.display_name || it.customer_name || it.customer_first_name || it.first_name || null)
+          .then(function (went) { if (went) afterText(); });
+      } else { copyText(text, 'No number on file, copied instead'); setTimeout(afterText, 300); }
       return true;
     }
     if (act === 'msgq-copy') {
@@ -3732,7 +3736,7 @@
   }
 
   /* REORDER OPPORTUNITIES — THE OWNER'S APPROVAL QUEUE (Repeat Revenue 2).
-     One row per past paid customer: "Mr. <last name>" (a first name only when no surname is known; never invented), the
+     One row per past paid customer: the greeting every text uses ("Mr. <last name>" only when that title was recorded, otherwise the first name; never guessed or invented), the
      last purchase month and package, the suggested package (same as last), why they are eligible
      in words, and the drafted text. The owner taps APPROVE, SKIP or HOLD. Only an approved row
      shows COPY TEXT and I SENT IT: HSF sends nothing, Bray sends from his own phone. After the ask
@@ -3775,7 +3779,7 @@
       (o.draft
         ? '<p class="rr-draft" id="rrText_' + esc(o.id) + '" style="margin:8px 0;padding:10px;border-radius:8px;background:var(--paper-2,#f4f1ec);white-space:pre-wrap">' +
             esc(o.draft) + '</p>'
-        : '<p class="rowcard-meta">Add their last name on the order to get a text. HSF never guesses a name.</p>') +
+        : '<p class="rowcard-meta">Add their name on the order to get a text. HSF never guesses a name or a title.</p>') +
       (approved
         ? '<p class="rowcard-meta"><span class="pill pill--ok">APPROVED</span> Copy it, send it from your phone, then tap I SENT IT.</p>' +
           '<div class="rowcard-actions">' +
@@ -9037,10 +9041,10 @@
         var phone = d && d.order && d.order.phone;
         if (!f || !f.text) { toast(f && f.last_name_needed ? lastNameNeededWords() : 'No follow-up for this one'); return; }
         if (phoneWords(phone)) {
-          textInGoogleVoice(f.text, phone, null);
-        } else {
-          copyText(f.text, 'No number on file — copied instead');
+          return textInGoogleVoice(f.text, phone, (d.order && d.order.customer_name) || null)
+            .then(function (went) { if (went) followUpConfirmSend(id, f.text); });
         }
+        copyText(f.text, 'No number on file — copied instead');
         followUpConfirmSend(id, f.text);
       }).catch(function (e) { toast('Could not open that: ' + e.message); });
     }
@@ -9166,8 +9170,12 @@
         return outreachPost({ date: t.getAttribute('data-date'), driver_id: id, action: 'copied',
           kind: t.getAttribute('data-kind'), text: oc.message }).then(refreshOutreachSheet);
       };
+      /* 'copied' is recorded only once the message really was copied and Google Voice was opened; it is never 'sent'. */
+      if (digits.length >= 10) {
+        return textInGoogleVoice(oc.message, digits, oc.name || oc.display_name || oc.first || null)
+          .then(function (went) { if (went) record(); });
+      }
       record();
-      if (digits.length >= 10) return textInGoogleVoice(oc.message, digits, oc.first || null);
       return copyText(oc.message, 'Copied. No number on file: send it however you reach him');
     }
     if (act === 'outreach-sent') {
@@ -13325,7 +13333,7 @@
     var row = feeSheet.row, text = feeCurrentText();
     if (!row || !text) return;
     if (!phoneWords(row.phone)) { copyText(text, 'No usable number on this order. Copied instead.'); return; }
-    textInGoogleVoice(text, row.phone, row.first_name || null);
+    textInGoogleVoice(text, row.phone, row.customer_name || row.name_short || row.first_name || null);
   }
 
   function recordFeeOutcome(orderId, outcome) {
@@ -15376,24 +15384,130 @@
     if (d.length === 11 && d.charAt(0) === '1') d = d.slice(1);
     return d.length === 10 ? d.slice(0, 3) + '-' + d.slice(3, 6) + '-' + d.slice(6) : null;
   }
-  /* Copies first (inside the tap, so the browser allows it); opens Google Voice only if the copy worked. Resolves true when
-     the words are on the clipboard. */
+  /* COPY WORDS TO THE CLIPBOARD, resolving true when they are there. Called inside a tap, so the browser allows it. */
+  function copyRaw(text) {
+    function viaTextarea() {
+      try {
+        var ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', 'readonly');
+        ta.style.position = 'fixed'; ta.style.left = '-9999px'; document.body.appendChild(ta); ta.select();
+        var done = document.execCommand && document.execCommand('copy'); ta.remove();
+        return !!done;
+      } catch (e) { return false; }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return viaTextarea(); });
+    }
+    return Promise.resolve(viaTextarea());
+  }
+
+  /* TEXTING FROM THE OPERATOR IS TWO SMALL STEPS (owner-review-train-3 C3, 2026-10-09).
+
+     Before: one tap copied the message and threw Lyle into Google Voice with only a short toast to say whose number to
+     type, so he had to remember it. Now every TEXT opens this sheet, one thing per step, big buttons:
+       STEP 1  the customer's name and number shown large, with COPY NUMBER (paste it into Google Voice's "To" box).
+       STEP 2  the message, with COPY MESSAGE & OPEN GOOGLE VOICE.
+     Nothing is sent and nothing is recorded here; the caller's own "I SENT IT" question follows the promise this returns
+     (true once the message is copied and Google Voice has been opened, false if he cancelled).
+
+     NO DEEP LINK, ON PURPOSE. Google documents no URL that opens a Google Voice conversation or compose box for a given
+     number (the iOS app publishes no URL scheme; the web app's ?itemId=t.%2B1XXXXXXXXXX thread link has one forum report
+     that it opens only conversations that already exist). Neither is guessed at, so the number is always shown and copied. */
   function textInGoogleVoice(text, phone, who) {
     var num = phoneWords(phone);
-    var said = 'Copied. Paste it in Google Voice' + (num ? ' to ' + (who ? who + ', ' : '') + num : '') + ' and send it';
-    function opened() { toast(said); openGoogleVoice(); return true; }
-    function failed() { toast('Could not copy the message. Copy it by hand first, then open Google Voice.'); return false; }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      return navigator.clipboard.writeText(text).then(opened, function () {
-        try {
-          var ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', 'readonly');
-          ta.style.position = 'fixed'; ta.style.left = '-9999px'; document.body.appendChild(ta); ta.select();
-          var done = document.execCommand && document.execCommand('copy'); ta.remove();
-          return done ? opened() : failed();
-        } catch (e) { return failed(); }
-      });
-    }
-    return Promise.resolve(failed());
+    var digits = String(phone || '').replace(/[^0-9]/g, '');
+    if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
+    var name = who || 'this customer';
+    return new Promise(function (resolve) {
+      var old = el('gvSheet');
+      if (old) { if (old._gvDone) old._gvDone(false); old.remove(); }
+      var box = document.createElement('div');
+      box.className = 'card float-panel gvsheet';
+      box.id = 'gvSheet';
+      box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-label', 'Text ' + name);
+      var settled = false;
+      function finish(v) { if (settled) return; settled = true; box.remove(); resolve(v); }
+      box._gvDone = finish;
+
+      function stepOne() {
+        box.setAttribute('data-gv-step', '1');
+        box.innerHTML =
+          '<p class="sub gv-step">Step 1 of 2</p>' +
+          '<h2 class="gv-who">' + esc(name) + '</h2>' +
+          '<p class="gv-number" id="gvNumber">' + esc(num) + '</p>' +
+          '<button type="button" class="btn btn--primary btn--big" id="gvCopyNumber">COPY NUMBER</button>' +
+          '<p class="sub" id="gvNumState" hidden>Number copied. Paste it in the To box in Google Voice.</p>' +
+          '<button type="button" class="btn btn--quiet btn--big" id="gvNext">NEXT: THE MESSAGE</button>' +
+          '<button type="button" class="btn btn--quiet" id="gvCancel">Cancel</button>';
+        el('gvCopyNumber').addEventListener('click', function () {
+          copyRaw(digits).then(function (ok) {
+            var st = el('gvNumState'); if (!st) return;
+            st.textContent = ok ? 'Number copied. Paste it in the To box in Google Voice.'
+              : 'Could not copy the number. Type ' + num + ' by hand.';
+            st.hidden = false;
+            if (ok) {
+              el('gvCopyNumber').textContent = 'NUMBER COPIED';
+              el('gvCopyNumber').className = 'btn btn--quiet btn--big';
+              el('gvNext').className = 'btn btn--primary btn--big';
+            }
+          });
+        });
+        el('gvNext').addEventListener('click', stepTwo);
+        el('gvCancel').addEventListener('click', function () { finish(false); });
+      }
+
+      function stepTwo() {
+        box.setAttribute('data-gv-step', '2');
+        box.innerHTML =
+          '<p class="sub gv-step">' + (num ? 'Step 2 of 2' : 'The message') + '</p>' +
+          '<h2 class="gv-who">' + esc(name) + '</h2>' +
+          (num ? '<p class="gv-number gv-number--sm" id="gvNumber">' + esc(num) + '</p>' : '') +
+          '<textarea id="gvMsg" class="gv-msg" rows="4" readonly="readonly">' + esc(text) + '</textarea>' +
+          '<button type="button" class="btn btn--primary btn--big" id="gvCopyOpen">COPY MESSAGE &amp; OPEN GOOGLE VOICE</button>' +
+          '<p class="sub" id="gvMsgState" hidden></p>' +
+          (num ? '<button type="button" class="btn btn--quiet" id="gvBack">\u2039 Back to the number</button>' : '') +
+          '<button type="button" class="btn btn--quiet" id="gvCancel">Cancel</button>';
+        /* The box grows to its words, so the whole message can be read before it is copied. */
+        var ta = el('gvMsg'); ta.style.height = 'auto'; ta.style.height = (ta.scrollHeight + 4) + 'px';
+        el('gvCopyOpen').addEventListener('click', function () {
+          copyRaw(text).then(function (ok) {
+            if (!ok) {
+              var st = el('gvMsgState');
+              if (st) { st.textContent = 'Could not copy the message. Press and hold the words above to copy them, then open Google Voice.'; st.hidden = false; }
+              if (el('gvMsg')) el('gvMsg').select();
+              return;
+            }
+            toast('Copied. Paste it in Google Voice' + (num ? ' to ' + name + ', ' + num : '') + ' and send it');
+            openGoogleVoice();
+            stepDone();
+          });
+        });
+        if (el('gvBack')) el('gvBack').addEventListener('click', stepOne);
+        el('gvCancel').addEventListener('click', function () { finish(false); });
+      }
+
+      /* THE SHEET STAYS UP AFTER GOOGLE VOICE OPENS, with the number still on it, until he dismisses it: coming back from
+         Google Voice he can read whose number to type without hunting for a toast that has gone. Opening Google Voice
+         records NOTHING and never marks the text sent; DONE only closes this sheet, and the caller then asks its own
+         explicit "I SENT IT". */
+      function stepDone() {
+        box.setAttribute('data-gv-step', 'done');
+        box.innerHTML =
+          '<p class="sub gv-step">Copied</p>' +
+          '<h2 class="gv-who">' + esc(name) + '</h2>' +
+          (num ? '<p class="gv-number" id="gvNumber">' + esc(num) + '</p>' : '') +
+          '<p class="sub" id="gvDoneNote">The message is copied. Paste it in Google Voice and send it. Nothing is marked sent until you say so.</p>' +
+          '<button type="button" class="btn btn--primary btn--big" id="gvDone">DONE</button>' +
+          '<button type="button" class="btn btn--quiet" id="gvAgain">Copy the message again</button>';
+        el('gvDone').addEventListener('click', function () { finish(true); });
+        el('gvAgain').addEventListener('click', function () {
+          copyRaw(text).then(function (ok) { toast(ok ? 'Copied again' : 'Could not copy it. Go back and copy it by hand.'); });
+        });
+      }
+
+      document.body.appendChild(box);
+      if (num) stepOne(); else stepTwo();
+    });
   }
   window.__hsfTextInGoogleVoice = textInGoogleVoice;
 
@@ -15498,13 +15612,14 @@
            esc(String(total)) + '.</p>';
   }
 
-  /* CUSTOMER LAST NAME NEEDED (FIELD RELIABILITY SPRINT 1). Every customer text is addressed
-     Mr. + last name; when the order has none the server drafts nothing and says so, and every
-     screen that would have shown the draft says this instead. One sentence, so they agree. */
+  /* CUSTOMER NAME REQUIRED (FIELD RELIABILITY SPRINT 1). Every customer text is addressed
+     the recorded title + surname, or the first name when no title is recorded (never guessed); when the order has
+     neither the server drafts nothing and says so, and every screen that would have shown the draft says this
+     instead. One sentence, so they agree. */
   function lastNameNeededWords() {
-    /* Owner rule 2026-10-06: Mr./Ms. + surname when the title is recorded, else the first name. */
-    return 'CUSTOMER NAME REQUIRED. HSF greets a customer as Mr. or Ms. and their surname when that is ' +
-      'recorded, otherwise by first name, and this order has neither. Add the name to the order, then send.';
+    /* Owner rule 2026-10-09: a recorded Mr./Ms. + surname, else the first name; HSF never infers a title. */
+    return 'CUSTOMER NAME REQUIRED. HSF greets a customer as Mr. or Ms. and their surname only when that title is ' +
+      'recorded, otherwise by first name (it never guesses a title), and this order has neither. Add the name to the order, then send.';
   }
 
   /* THE WINDOW IN THE WORDS ON THE SCREEN (FIELD RELIABILITY SPRINT 1).
@@ -15541,6 +15656,8 @@
       var secondAt = m.index + m[0].length - m[3].length;
       re.lastIndex = m.index + 1;
       if (firstAt > 0 && notBefore.test(body.charAt(firstAt - 1))) continue;
+      /* The customer's own busy time ("you have an appointment from 10:00 AM to 11:00 AM") is not a promise. */
+      if (/\byou have (?:an appointment|something)\s*$/i.test(body.slice(0, m.index))) continue;
       var a = read(m[2]), b = read(m[3]);
       if (!a || !b || (!a.x && !b.x)) continue;
       var marked = a.x;
@@ -15586,7 +15703,9 @@
     var isAck = row.kind === 'ACKNOWLEDGMENT';
     var isUpdate = row.kind === 'DAY_BEFORE_UPDATE';
     /* The two messages that promise a window. Their I SENT IT records the window in the words. */
-    var isPromise = row.kind === 'DAY_BEFORE' || isUpdate;
+    /* A CANCEL NOTICE (the delivery is off) states no window, so there is none to record (owner C1). */
+    var isCancel = isUpdate && row.update_kind === 'CANCEL';
+    var isPromise = (row.kind === 'DAY_BEFORE' || isUpdate) && !isCancel;
     var variants = row.variants || [];
     var chosen = 0;
 
@@ -15618,7 +15737,7 @@
          being updated — this is the first thing the customer hears about
          tomorrow, and calling it an update reads as though they already know. */
       '<h2>' + (isAck ? 'Acknowledge the order'
-                      : (isUpdate ? 'Tell them it changed'
+                      : (isUpdate ? (isCancel ? 'Tell them it is off' : 'Tell them it changed')
                                   : 'Tomorrow\u2019s delivery')) + '</h2>' +
       msgQueuePositionHtml() +
 
@@ -15733,8 +15852,7 @@
       (row.phone_ok
         ? '<button type="button" class="btn btn--primary btn--big" id="msgText2">' +
             'TEXT CUSTOMER</button>' +
-          '<p class="sub">Copies the words, then opens Google Voice. Paste it to ' +
-            esc(row.customer_first_name || 'them') + ' and send.</p>'
+          '<p class="sub">Shows the number, then the message, then opens Google Voice. Paste both and send.</p>'
         : (row.phone === null || row.phone === undefined ? ''
             : '<p class="note-inline">There is no usable phone number on this ' +
               'order, so HSF cannot open Messages. Copy the text and send it ' +
@@ -15808,7 +15926,7 @@
         /* THE COPY HAPPENS FIRST, and Google Voice opens only if it worked: an addressed blank message the sender has
            to retype from memory is exactly the trap copy-first exists to avoid. */
         if (navigator.clipboard && navigator.clipboard.writeText) {
-          textInGoogleVoice(text, digits, row.customer_first_name || null);
+          textInGoogleVoice(text, digits, row.customer_name || row.customer_first_name || null);
           return;
         }
         el('msgText').select();
