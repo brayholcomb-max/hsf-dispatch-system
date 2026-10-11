@@ -198,23 +198,25 @@ HSF.SPEED_TARGETS = [
 /* Customer-facing greeting pieces (v4.6): natural lowercase part of day. */
 HSF.greetPart = function (partOfDay) { return String(partOfDay || '').toLowerCase(); };
 
-/* MR. + LAST NAME, NEVER THE FIRST NAME (owner rule 2026-09-25; FIELD RELIABILITY SPRINT 1).
+/* HOW THE DRIVER ADDRESSES A CUSTOMER (owner rule, current as of 2026-10-08; supersedes the
+   2026-09-25 "Mr. + last name" default). HSF NEVER GUESSES Mr. OR Ms.
 
    This is the BROWSER COPY of functions/_lib/customer-name.mjs, because this file is a classic
-   script and cannot import a module. The rules are the same and a test runs one table of names
-   through both, so change them together:
-     - "Mr. " + the surname; a title the Operator recorded (Mr./Mrs./Ms./Miss/Dr.) is kept;
-     - multi-word surnames keep their particles ("Nico Du Pienaar" -> "Mr. Du Pienaar");
-     - suffixes are dropped ("Lyle Smith Jr." -> "Mr. Smith");
-     - a single word, a blank, or an initial is NOT a last name: { ok: false };
-     - except after a typed title or with a household word: "Dr. Lee" -> "Dr. Lee",
-       "The Smith Family" -> "Mr. Smith".
+   script and cannot import a module. The rules are the same and tests/backend/customer-name.test.mjs
+   runs one table of names through both, so change them together:
+     - a recorded title (Mr./Mrs./Ms./Miss/Dr., or one typed into the name) + the surname:
+       "Mrs. Smith", "Dr. Lee"; a recorded title outranks a typed one;
+     - NO recorded title: the FIRST name alone, capitalised properly ("Martha", "Dave", "JP");
+     - a recorded title and only a first name: "Miss Nancy", "Mr. Cassius";
+     - multi-word surnames keep their particles ("Mrs. Du Pienaar"); suffixes are dropped;
+     - a blank, a lone initial or a household with no first name ("The Smith Family") has nothing
+       honest to say: { ok: false }.
 
-   WHY THE DRIVER IS NOT BLOCKED. On the Operator side a missing last name stops the draft and
-   says CUSTOMER LAST NAME NEEDED. A driver is mid-route with a customer waiting for an ETA, so
-   blocking the text would cost the customer the one message that matters most. The Driver texts
-   therefore fall back to a neutral greeting (no name at all, never a first name) and the screen
-   flags CUSTOMER LAST NAME NEEDED so the Operator can fix the order. */
+   WHY THE DRIVER IS NOT BLOCKED. On the Operator side an unusable name stops the draft and says
+   CUSTOMER LAST NAME NEEDED. A driver is mid-route with a customer waiting for an ETA, so blocking
+   the text would cost the customer the one message that matters most. The Driver texts therefore
+   fall back to a neutral greeting (no name at all) and the screen flags CUSTOMER LAST NAME NEEDED
+   so the Operator can fix the order. */
 HSF.LAST_NAME_NEEDED_WORDS = 'CUSTOMER LAST NAME NEEDED';
 HSF.customerSalutation = function (fullName, title) {
   var TITLES = { mr: 'Mr.', mrs: 'Mrs.', ms: 'Ms.', miss: 'Miss', dr: 'Dr.' };
@@ -226,63 +228,131 @@ HSF.customerSalutation = function (fullName, title) {
   var needed = { ok: false, salutation: null, lastName: null, title: null };
   var bare = function (w) { return String(w || '').toLowerCase().replace(/[.,]/g, ''); };
   var norm = function (t) { return TITLES.hasOwnProperty(bare(t)) ? TITLES[bare(t)] : null; };
+  /* "o'NEIL" -> "O'Neil", "garcia-lopez" -> "Garcia-Lopez". */
+  var titleCase = function (word) {
+    return String(word).toLowerCase().replace(/(^|[\s\-'’])([a-z])/g, function (m, p, c) { return p + c.toUpperCase(); });
+  };
+  /* ONE WORD, PROPERLY CAPITALISED: a one-case word is title-cased; a mixed-case word is the
+     person's own spelling and is kept ("McDonald"), except a lower-case letter straight after a
+     hyphen or apostrophe in a word that starts with a capital is lifted ("Mary-kate"). */
+  var properWord = function (word) {
+    var w = String(word);
+    if (!/[A-Za-zÀ-ɏ]/.test(w)) return w;
+    if (w === w.toLowerCase() || w === w.toUpperCase()) return titleCase(w);
+    if (/^[A-ZÀ-Þ]/.test(w)) {
+      return w.replace(/([\-'’])([a-zà-ÿ])/g, function (m, p, c) { return p + c.toUpperCase(); });
+    }
+    return w;
+  };
+  /* A first name: an ALL-CAPS name of exactly two letters ("JP", "TJ") looks like initials and is
+     kept as typed; "BOB" is "Bob". */
+  var firstNameCase = function (word) {
+    var w = String(word);
+    var letters = w.replace(/[^A-Za-zÀ-ɏ]/g, '');
+    if (letters.length === 2 && letters === letters.toUpperCase() && letters !== letters.toLowerCase()) return w;
+    return properWord(w);
+  };
+  /* A surname, word by word. A lower-case particle stays lower-case when a later word carries the name. */
+  var lastNameCase = function (list) {
+    return list.map(function (w, i) {
+      var keep = i < list.length - 1 && PARTICLES.hasOwnProperty(bare(w)) && w === w.toLowerCase() &&
+        list.slice(i + 1).some(function (x) { return x !== x.toLowerCase(); });
+      return keep ? w : properWord(w);
+    }).join(' ');
+  };
+  var validFirst = function (w) {
+    var x = String(w || '').replace(/\./g, '');
+    return /^[A-Za-zÀ-ɏ][A-Za-zÀ-ɏ'’\-]+$/.test(x) ? x : null;
+  };
   var s = String(fullName || '')
     .replace(/\([^)]*\)/g, ' ')
     .replace(/"[^"]*"|“[^”]*”/g, ' ')
-    .replace(/[ \s]+/g, ' ').replace(/^\s+|\s+$/g, '');
+    .replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
   if (!s) return needed;
   var recorded = norm(title);
   var surnameFromComma = null;
-  var words, i;
+  var firstWord = null;      /* the first name, or null when HSF has no first name */
+  var lastWords = null;      /* the surname words, or null when HSF has no surname */
+  var words, w, i;
   if (s.indexOf(',') !== -1) {
     var parts = s.split(',').map(function (p) { return p.replace(/^\s+|\s+$/g, ''); })
       .filter(function (p) { return !!p; });
-    while (parts.length > 1 && parts[parts.length - 1].split(' ').every(function (w) {
-      return SUFFIXES.hasOwnProperty(bare(w)); })) { parts.pop(); }
-    if (parts.length >= 2) surnameFromComma = parts[0];
-    else s = parts[0] || '';
+    while (parts.length > 1 && parts[parts.length - 1].split(' ').every(function (x) {
+      return SUFFIXES.hasOwnProperty(bare(x)); })) { parts.pop(); }
+    if (parts.length >= 2) {
+      surnameFromComma = parts[0];
+      lastWords = surnameFromComma.split(' ').filter(function (x) { return !!x; });
+      while (lastWords.length > 1 && norm(lastWords[0])) {
+        if (!recorded) recorded = norm(lastWords[0]);
+        lastWords.shift();
+      }
+      var given = parts[1].split(' ').filter(function (x) { return x && !norm(x); });
+      firstWord = validFirst(given[0]);
+    } else s = parts[0] || '';
   }
-  if (surnameFromComma !== null) {
-    words = surnameFromComma.split(' ').filter(function (w) { return !!w; });
-    while (words.length > 1 && norm(words[0])) { if (!recorded) recorded = norm(words[0]); words.shift(); }
-  } else {
-    words = s.split(' ').filter(function (w) { return !!w; });
+  if (surnameFromComma === null) {
+    words = s.split(' ').filter(function (x) { return !!x; });
     /* SURNAME-ONLY SHAPES ("Mr. Smith", "The Smith Family"): the one word left IS the surname.
-       Same rule as customer-name.mjs. */
-    var surnameOnly = false, w;
+       Without a title or household word a lone word is a first name. */
+    var surnameOnly = false, hadThe = false;
     while (words.length && norm(words[0])) {
       if (!recorded) recorded = norm(words[0]);
       words.shift();
       surnameOnly = true;
     }
-    if (words.length > 1 && bare(words[0]) === 'the') words.shift();
+    if (words.length > 1 && bare(words[0]) === 'the') { words.shift(); hadThe = true; }
     while (words.length) {
       w = words[words.length - 1];
       if (HOUSEHOLD.hasOwnProperty(bare(w)) && words.length > 1) { words.pop(); surnameOnly = true; continue; }
-      if (SUFFIXES.hasOwnProperty(bare(w)) || !/[A-Za-z\u00C0-\u024F]/.test(w)) { words.pop(); continue; }
+      if (SUFFIXES.hasOwnProperty(bare(w)) || !/[A-Za-zÀ-ɏ]/.test(w)) { words.pop(); continue; }
       break;
     }
-    if (!words.length || (words.length < 2 && !surnameOnly)) return needed;
-    i = words.length - 1;
-    while (i - 1 >= (surnameOnly ? 0 : 1) && PARTICLES.hasOwnProperty(bare(words[i - 1]))) i--;
-    words = words.slice(i);
+    if (!words.length) return needed;
+    if (words.length < 2 && !surnameOnly) {
+      /* "Family", "The Smiths": a household, not a first name. */
+      if (hadThe || HOUSEHOLD.hasOwnProperty(bare(words[0]))) return needed;
+      firstWord = validFirst(words[0]);
+      if (!firstWord) return needed;
+    } else if (words.length < 2) {
+      lastWords = words;               /* "Mr. Smith", "The Smith Family": the one word is the surname */
+    } else {
+      i = words.length - 1;
+      /* After a title the first word may itself be a particle: "Mr. Du Pienaar". */
+      var floor = surnameOnly ? 0 : 1;
+      while (i - 1 >= floor && PARTICLES.hasOwnProperty(bare(words[i - 1]))) i--;
+      lastWords = words.slice(i);
+      firstWord = i > 0 ? validFirst(words[0]) : null;
+    }
   }
-  if (words.join('').replace(/[^A-Za-zÀ-ɏ]/g, '').length < 2) return needed;
-  var raw = String(fullName || '').replace(/[^A-Za-zÀ-ɏ]/g, '');
-  var last = words.join(' ');
-  if (raw === raw.toLowerCase() || raw === raw.toUpperCase()) {
-    last = last.toLowerCase().replace(/(^|[\s\-'’])([a-z])/g, function (m, p, c) { return p + c.toUpperCase(); });
+  /* An initial is not a name: "Lyle S." has no surname to say. */
+  var last = null;
+  if (lastWords && lastWords.length) {
+    var core = lastWords.join('').replace(/\./g, '');
+    if (/[A-Za-zÀ-ɏ]/.test(core) && !/^[A-Za-zÀ-ɏ]$/.test(core)) last = lastWords.join(' ');
   }
-  var t = recorded || 'Mr.';
-  return { ok: true, salutation: t + ' ' + last, lastName: last, title: t };
+  if (last) last = lastNameCase(last.split(' '));
+  /* 1. A title HSF has, and a surname: "Mrs. Smith". */
+  if (recorded && last) {
+    return { ok: true, salutation: recorded + ' ' + last, lastName: last, title: recorded, firstNameOnly: false };
+  }
+  if (!firstWord) return needed;
+  var nm = firstNameCase(firstWord);
+  /* 2. A title HSF has and only a first name (owner rule 2026-10-03): Mrs./Ms./Miss read
+        "Miss Nancy", Mr. reads "Mr. Cassius". */
+  if (recorded) {
+    var ft = (recorded === 'Mrs.' || recorded === 'Ms.' || recorded === 'Miss') ? 'Miss' : recorded;
+    return { ok: true, salutation: ft + ' ' + nm, lastName: last, title: ft, firstNameOnly: true };
+  }
+  /* 3. No title anywhere: the first name alone. Never "Mr." or "Ms." from a guess. */
+  return { ok: true, salutation: nm, lastName: last, title: null, firstNameOnly: true };
 };
 
-/* The name part of a greeting, or null. `fullName` is the whole customer name, never a first name. */
+/* The name part of a greeting, or null. `fullName` is the whole customer name as the order has it. */
 HSF.greetName = function (title, fullName) {
   var a = HSF.customerSalutation(fullName, title);
   return a.ok ? a.salutation : null;
 };
-/* ", Mr. Webb" or nothing, so a template reads "Good morning, Mr. Webb." or "Good morning." */
+/* ", Mrs. Webb", ", Martha" or nothing, so a template reads "Good morning, Mrs. Webb.", "Good morning, Martha." or "Good morning." */
 HSF.greetSuffix = function (d) {
   var n = HSF.greetName(d.title, d.name);
   return n ? ', ' + n : '';

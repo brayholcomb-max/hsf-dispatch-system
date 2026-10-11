@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.20.0';
+  var APP_BUILD = 'Driver build 4.20.2';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -4664,7 +4664,7 @@
           field('Customer name', textInput(b + 'name', s.name, { placeholder: 'Full name' })) +
           field('Title used in texts', selectInput(b + 'title', s.title, [
             ['', 'Not chosen yet'], ['Mr.', 'Mr.'], ['Mrs.', 'Mrs.'], ['Ms.', 'Ms.'], ['Dr.', 'Dr.']
-          ]), 'Texts address the customer as Mr. and their last name. Choose a title only if you know it is different.') +
+          ]), 'Texts use the title and last name you choose here. With no title chosen, texts use the customer\'s first name. Choose a title only if you know it.') +
           field('Phone', textInput(b + 'phone', s.phone, { type: 'tel', inputmode: 'tel', placeholder: '(555) 555-5555' })) +
           field('Address', textArea(b + 'address', s.address, { rows: 2, placeholder: 'Street, city' })) +
         '</div>' +
@@ -5398,7 +5398,7 @@
       var defaultText = SOP.MESSAGES.preArrival({
         partOfDay: partOfDay(told, true),
         title: s.title,
-        /* The WHOLE name: the template addresses Mr. + last name, never the first name. */
+        /* The WHOLE name: the template picks the greeting (recorded title + last name, else the first name). */
         name: s.name,
         driver: shift.driverName || '[DRIVER NAME]',
         eta: fmtTime12(told) || '[ETA]'
@@ -6428,13 +6428,14 @@
     });
   }
 
-  /* CUSTOMER LAST NAME NEEDED (FIELD RELIABILITY SPRINT 1). Customer texts address the customer as
-     Mr. + last name. When the stop has no usable last name the text uses a plain greeting instead
-     of blocking the driver mid-route, and this says so, so the driver can tell the Operator. */
+  /* CUSTOMER LAST NAME NEEDED (FIELD RELIABILITY SPRINT 1). Customer texts address the customer by a
+     recorded title + last name ("Mrs. Webb") or, with no recorded title, by first name ("Martha").
+     When the stop has no usable name at all the text uses a plain greeting instead of blocking the
+     driver mid-route, and this says so, so the driver can tell the Operator. */
   function lastNameFlagHtml(s) {
     if (SOP.greetName(s.title, s.name)) return '';
     return '<div class="note note--warn small"><strong>' + esc(SOP.LAST_NAME_NEEDED_WORDS) +
-      '.</strong> This text says a plain hello instead of Mr. and a last name. ' +
+      '.</strong> This text says a plain hello because the order has no usable customer name. ' +
       'Send it as it is, and tell the Operator so they can fix the order.</div>';
   }
 
@@ -6906,7 +6907,7 @@
   function composeThankYou(s) {
     var r = s.result;
     var f = s.flow;
-    /* Mr. + last name, or a plain "Thank you." when the stop has none (never a first name). */
+    /* Recorded title + last name, the first name when no title is recorded, or a plain "Thank you." when the stop has no usable name. */
     var name = SOP.greetName(s.title, s.name);
     var parts = ['Thank you' + (name ? ', ' + name : '') + '. Your High School Firewood delivery is complete.'];
     /* Basic normalization only — never rewrite the driver's meaning. */
