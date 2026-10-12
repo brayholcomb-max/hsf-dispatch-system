@@ -195,6 +195,9 @@ export async function dayReview(db, date) {
       ? { base_cents: line.base_cents, bonus_cents: line.bonus_cents, owed_cents: line.owed_cents } : null;
     const bonusCount = line ? line.bonus_count : 0;
     const bonusCents = line ? line.bonus_cents : 0;
+    /* The referral bonus is its own line beside the review bonus (driver pay rules, owner 2026-10-11). */
+    const referralCount = line ? line.referral_bonus_count || 0 : 0;
+    const referralCents = line ? line.referral_bonus_cents || 0 : 0;
     const rate = line ? line.hourly_cents : null;
     const closeHandoff = line ? line.money_handoff : null;
 
@@ -226,6 +229,8 @@ export async function dayReview(db, date) {
       hourly_cents: rate,
       review_bonus_count: bonusCount,
       review_bonus_cents: bonusCents,
+      referral_bonus_count: referralCount,
+      referral_bonus_cents: referralCents,
       pay_recorded: !!(line && line.comp_id),
       hourly_pay_cents: pay ? pay.base_cents : null,
       adjustment_cents: line ? line.adjustment_cents : 0,
@@ -245,6 +250,7 @@ export async function dayReview(db, date) {
         tips: money(m.tips_cents),
         hourly_pay: pay ? money(pay.base_cents) : null,
         review_bonus: money(bonusCents),
+        referral_bonus: money(referralCents),
         owed: pay ? money(pay.owed_cents) : null
       }
     };

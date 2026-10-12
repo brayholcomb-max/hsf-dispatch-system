@@ -28,7 +28,7 @@
 import { newId, nowIso, audit } from './db.mjs';
 import { storedStaffing } from './staffing-refresh.mjs';
 import { readAvailability, windowWords } from './availability-words.mjs';
-import { canonicalOf, recordAnswer, readFreeText, askText, groupAskText, AvailabilityError } from './availability-state.mjs';
+import { canonicalOf, recordAnswer, readFreeText, groupAskText, AvailabilityError } from './availability-state.mjs';
 import { dayFeasibility } from './day-feasibility.mjs';
 import { raiseMany, dischargeMany } from './obligations.mjs';
 import { defaultAssumptions } from './optimizer/adapter.mjs';
@@ -91,21 +91,11 @@ export function dayPhrase(date, today = businessToday()) {
 
 /* ------------------------------------------------------------------ the words Bray sends */
 
-/* THE ASK (availability-truth-1). One sentence, three ways to answer it ("Hi Lowell, can you drive
-   Saturday 10/10? Reply YES (all day), YES with your hours, or NO."). It promises no work: a yes says the
-   driver CAN drive, and what he drives comes from the plan. The old SOFT ASK wording ("I can't promise
-   work yet") is retired with the soft/hard split of a YES. */
-export function softAskText({ name, date }) {
-  return askText({ name, date });
-}
-
-/* A WORK OFFER quotes the plan's own shift: the barn time, and an expected finish rounded up to five
-   minutes and said as "around", because it is an estimate. */
-export function workOfferText({ name, date, today, start, end }) {
-  return 'Hey ' + first(name) + ', we have work for you ' + dayPhrase(date, today) + '. ' +
-    'We’d need you at the barn around ' + clockWords(start) + ' and expect you to be done around ' +
-    clockWords(roundUp5(end)) + '. Can you confirm that works?';
-}
+/* NO PER-DRIVER ASK TEXT (owner rule 2026-10-11, operator-release-b-1). Drivers are asked by ONE group text
+   (groupAskText in availability-state.mjs, shown by groupRound below). The per-driver SOFT ASK sentence and the
+   per-driver WORK OFFER draft ("we have work for you ... Can you confirm that works?") are deleted: no screen and no
+   other behaviour needed them once the group text existed (the suites that pinned the wording were changed, not the product). A driver who says yes is still tied to the plan's own shift when
+   the owner records the answer against a WORK_OFFER candidate (see the answer branch of recordOutreach). */
 
 /* When HSF has to take back work somebody accepted — only after Bray decides to. */
 export function releaseText({ name, date, today }) {
@@ -383,10 +373,6 @@ export function buildView({ date, today, now = Date.now(), staffing, avail, offe
       /* THE CONTRACT, for every screen that draws this driver (availability-state.mjs). */
       availability: canon, group: GROUP_OF[status] || 'NEEDS_ASKING',
       derived: { committed: canon.committed, assigned: assigned.has(id) },
-      ask_text: askText({ name: drv.display_name, date }),
-      message: type === 'WORK_OFFER'
-        ? workOfferText({ name: drv.display_name, date, today, start: workTerms.start, end: workTerms.end })
-        : (type === 'SOFT_ASK_CANDIDATE' ? softAskText({ name: drv.display_name, date, today }) : null),
       reconfirm,
       shift_changed: findingBy.has(id) ? { kind: findingBy.get(id).kind, words: findingWords(findingBy.get(id), drv.display_name),
         release_text: findingBy.get(id).kind === 'WORK_REMOVED' ? releaseText({ name: drv.display_name, date, today }) : null } : null
@@ -399,7 +385,7 @@ export function buildView({ date, today, now = Date.now(), staffing, avail, offe
   candidates.sort((a, b) => (benchOrder.indexOf(a.driver_id) + 1 || 99) - (benchOrder.indexOf(b.driver_id) + 1 || 99));
   for (const c of candidates) {
     if (c.outreach_type !== 'SOFT_ASK') continue;
-    if (softLeft > 0) softLeft--; else { c.outreach_type = 'NONE'; c.message = null; }
+    if (softLeft > 0) softLeft--; else { c.outreach_type = 'NONE'; }
   }
 
   const RANK = { WORK_OFFER: 0, SOFT_ASK: 1 };
@@ -561,32 +547,7 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
   const c = view.candidates.find((x) => x.driver_id === driverId) ||
     { driver_id: driverId, status: 'NOT_ASKED', outreach_type: 'NONE', work: null };
 
-  if (action === 'copied' || action === 'sent') {
-    if (!['SOFT_ASK', 'WORK_OFFER'].includes(kind)) throw new OutreachError('BAD_KIND', 'kind must be SOFT_ASK or WORK_OFFER');
-    if (kind === 'WORK_OFFER' && (!c.work || c.outreach_type !== 'WORK_OFFER') && !(c.live && c.live.kind === 'WORK_OFFER')) {
-      throw new OutreachError('NO_WORK_TO_OFFER', 'There is no work in the current plan to offer this driver.');
-    }
-    const cur = await db.prepare(`SELECT * FROM driver_outreach WHERE delivery_date = ? AND driver_id = ? AND kind = ?
-      AND state IN ('COPIED','SENT')`).bind(date, driverId, kind).first();
-    const terms = kind === 'WORK_OFFER' && c.work ? c.work : null;
-    if (!cur) {
-      await db.prepare(`INSERT INTO driver_outreach (id, driver_id, delivery_date, kind, state, message_text, window_start, window_end,
-          paid_minutes, pay_cents, deliveries, reloads, truck_basis, reason, created_by, created_at, copied_at, sent_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(newId('dox'), driverId, date, kind,
-        action === 'sent' ? 'SENT' : 'COPIED', text || c.message || c.ask_text || null,
-        terms ? hhmm(clockMins(terms.starts)) : null, terms ? hhmm(clockMins(terms.ends)) : null,
-        terms ? terms.paid_minutes : null, terms ? terms.pay_cents : null, terms ? terms.deliveries : null,
-        terms ? terms.reloads : null, c.truck_basis || null, view.state === 'REQUIRED' ? 'REQUIRED' : (view.tight ? 'GETTING_TIGHT' : 'BRAY_CHOICE'),
-        actor, ts, ts, action === 'sent' ? ts : null).run();
-    } else {
-      await db.prepare(`UPDATE driver_outreach SET state = ?, message_text = COALESCE(?, message_text), sent_at = COALESCE(sent_at, ?)
-        WHERE id = ?`).bind(action === 'sent' ? 'SENT' : cur.state, text, action === 'sent' ? ts : null, cur.id).run();
-    }
-    await audit(db, { actorType, actorId: actor, action: 'OUTREACH_' + action.toUpperCase(),
-      entityType: 'driver', entityId: driverId, after: { date, kind } });
-    return { state: action === 'sent' ? 'SENT' : 'COPIED', message_sent_by_hsf: false };
-  }
-
+  /* NO PER-DRIVER 'copied' / 'sent' (owner rule 2026-10-11): asking is the group text (action group_sent above). */
   if (action === 'answer') {
     let ans = String(answer || '').toUpperCase();
     /* NO BUTTON, JUST WORDS (availability-truth-1): the free-text rule decides. */
@@ -614,7 +575,7 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
         offerId = newId('dox');
         await db.prepare(`INSERT INTO driver_outreach (id, driver_id, delivery_date, kind, state, message_text, window_start, window_end,
             paid_minutes, pay_cents, deliveries, reloads, truck_basis, reason, created_by, created_at)
-          VALUES (?, ?, ?, 'WORK_OFFER', 'SENT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(offerId, driverId, date, c.message || null,
+          VALUES (?, ?, ?, 'WORK_OFFER', 'SENT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(offerId, driverId, date, null,
           terms.start, terms.end, c.work.paid_minutes, c.work.pay_cents, c.work.deliveries, c.work.reloads, c.truck_basis || null,
           view.state === 'REQUIRED' ? 'REQUIRED' : 'BRAY_CHOICE', actor, ts).run();
       }
@@ -701,7 +662,7 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
     await audit(db, { actorType, actorId: actor, action: 'OUTREACH_WITHDRAWN', entityType: 'driver', entityId: driverId, after: { date } });
     return { withdrawn: true, release_text: releaseText({ name: c.name || '', date, today }) };
   }
-  throw new OutreachError('BAD_ACTION', 'action must be copied, sent, answer, withdraw or choose');
+  throw new OutreachError('BAD_ACTION', 'action must be group_sent, answer, read, withdraw or choose');
 }
 
 /* ------------------------------------------------------------------ Bray's cards */
@@ -716,11 +677,10 @@ export async function syncOutreachObligations(db, date, { today = businessToday(
     const offers = toText.filter((c) => c.outreach_type === 'WORK_OFFER');
     raise.push({ type: 'DRIVER_OUTREACH', entityType: 'delivery_day', entityId: date,
       urgency: offers.length ? 'HIGH' : 'NORMAL',
-      summary: (offers.length ? 'Offer work to ' : 'Check who could drive: ') + toText.map((c) => c.first).join(', ') +
-        ' — ' + date,
+      summary: 'Send the driver group text: ' + toText.map((c) => c.first).join(', ') + ' — ' + date,
       detail: offers.length
-        ? 'Real work from the current plan. The text is written; you send it, then record what they say.'
-        : 'Nothing is booked for them yet. Ask whether they could drive if needed; HSF does not promise work.' });
+        ? 'The day needs these drivers. Ask them in the one group text (the team first), tap I SENT IT, then record what they say.'
+        : 'Nothing is booked for them yet. Ask in the one group text whether they could drive if needed; HSF does not promise work.' });
   } else if (view.state === 'REQUIRED' && view.groups.NEEDS_ASKING.length && !view.groups.WAITING.length) {
     /* The day needs another driver and nobody has been asked: the card is there even when the engine has
        no shift to quote, so CONTACT DRIVERS is always one tap away from the shortage. It clears itself
@@ -728,8 +688,8 @@ export async function syncOutreachObligations(db, date, { today = businessToday(
     const names = view.groups.NEEDS_ASKING.map((id) => view.candidates.find((c) => c.driver_id === id))
       .filter((c) => c && c.usable !== false).slice(0, 3).map((c) => c.first);
     if (names.length) raise.push({ type: 'DRIVER_OUTREACH', entityType: 'delivery_day', entityId: date, urgency: 'HIGH',
-      summary: 'Ask who can drive: ' + names.join(', ') + ' — ' + date,
-      detail: 'The day needs another driver and nobody has been asked. The words are written; you send them, then tap I SENT IT.' });
+      summary: 'Send the driver group text: ' + names.join(', ') + ' — ' + date,
+      detail: 'The day needs another driver and nobody has been asked. Send the one group text (the team first), then tap I SENT IT.' });
     else close.push({ type: 'DRIVER_OUTREACH', entityType: 'delivery_day', entityId: date, evidence: 'NOTHING_TO_SEND' });
   } else close.push({ type: 'DRIVER_OUTREACH', entityType: 'delivery_day', entityId: date, evidence: 'NOTHING_TO_SEND' });
 

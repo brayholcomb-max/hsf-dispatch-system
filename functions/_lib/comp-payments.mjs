@@ -138,7 +138,7 @@ async function decide(db, input) {
 function previewOf(truth, plan) {
   const owed = truth.owed_cents;
   const c = truth.components;
-  const parts = [money(c.labor_cents) + ' hours' + (c.bonus_cents ? ' + ' + money(c.bonus_cents) + ' review bonus' : '') +
+  const parts = [money(c.labor_cents) + ' hours' + (c.bonus_cents ? ' + ' + money(c.bonus_cents) + (/referral/i.test(String(c.bonus_reason || '')) ? ' bonus (' + String(c.bonus_reason) + ')' : ' review bonus') : '') +
     (c.adjustment_cents ? ' ' + (c.adjustment_cents < 0 ? '- ' : '+ ') + money(c.adjustment_cents) + ' adjustment' : '')];
   const who = firstName(truth.driver_name);
   const now = [

@@ -93,7 +93,8 @@ const ready = (date, over = {}) => ({
   const facts = staffingFacts({ fresh: true, decision: { state: 'ENOUGH', confirmed: 1, required_more: 0,
     crew_truck_needed: [{ driver_id: 'drv_owen', name: 'ZZ Owen Brandt' }] } });
   eq('   staffingFacts carries who has no truck', facts.crew_truck_needed, [{ driver_id: 'drv_owen', name: 'ZZ Owen Brandt' }]);
-  const c = dayCycle(ready(SAT, { staffing: facts }), { viewer: LYLE, today: T });
+  /* Staffing and a driver's truck are Bray's (task-ownership.mjs), so the card is read as Bray. */
+  const c = dayCycle(ready(SAT, { staffing: facts }), { viewer: BRAY, today: T });
   eq('   the day card is NOT ready: the drivers step is the concern, before any plan',
     [c.stage, c.state, c.concern.head], ['DRIVERS_NEEDED', 'NOW', 'OWEN HAS NO TRUCK TO PLAN WITH']);
   eq('   and its one action adds his truck', [c.action && c.action.act, c.action && c.action.id], ['fix-truck', 'drv_owen']);

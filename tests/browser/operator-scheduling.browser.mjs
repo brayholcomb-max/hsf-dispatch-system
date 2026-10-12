@@ -822,7 +822,7 @@ try {
         yes: sheet ? sheet.querySelectorAll('[data-act="avail-set"][data-response="YES"]').length : 0,
         no: sheet ? sheet.querySelectorAll('[data-act="avail-set"][data-response="NO"]').length : 0,
         unknown: sheet ? sheet.querySelectorAll('[data-act="avail-set"][data-response="PENDING"]').length : 0,
-        askBtn: !!document.querySelector('[data-act="ask-drivers"]'),
+        askBtn: !!document.querySelector('#sheetBody [data-act="outreach-open"]'),
         saysThisDay: /THIS day only/i.test(text),
         /* Rows outside the "everybody else" disclosure: what a person sees. */
         inPlayRows: (function(){
@@ -844,25 +844,24 @@ try {
     ok('  saying it changes this day only', av.saysThisDay, av);
     artifacts.push(await chrome.screenshot('sch-availability'));
 
-    /* ASK DRIVERS must not pretend to send anything. */
+    /* ASK DRIVERS goes to the ONE group text (owner rule 2026-10-11): the drivers sheet with TEXT THE TEAM / I SENT IT.
+       The older ASK DRIVERS sheet with its own drafted message and COPY THE MESSAGE is deleted. */
     await chrome.eval(`(function(){
-      document.querySelector('[data-act="ask-drivers"]').click(); return 1; })()`);
-    await wait(1800);
+      document.querySelector('#sheetBody [data-act="outreach-open"]').click(); return 1;})()`);
+    await wait(2500);
     const ask = JSON.parse(await chrome.eval(`(function(){
       var body = document.getElementById('sheetBody');
       var text = body ? body.innerText : '';
       return JSON.stringify({
-        hasText: !!document.getElementById('askText'),
-        saysNothingSent: /Nothing is sent from here/i.test(text),
-        saysCopy: /COPY THE MESSAGE/i.test(text),
-        /* DOUBLED BACKSLASHES ON PURPOSE: inside a JS template literal a single
-           \\b is a BACKSPACE character, not a word boundary. */
-        claimsToSend: /\\bsending\\b|\\bwill send\\b|\\bsent to\\b/i.test(text)
+        oldSheet: !!document.getElementById('askText') || /COPY THE MESSAGE/i.test(text),
+        groupText: /TEXT THE (TEAM|REST)|EVERYONE/.test(text) && !!body.querySelector('[data-round]'),
+        saysNotSent: /HSF does not send these/i.test(text),
+        claimsToSend: /\\bwill send\\b|\\bsent to\\b/i.test(text)
       });
     })()`));
-    ok('ASK DRIVERS writes the words', ask.hasText, ask);
-    ok('  and says plainly that nothing is sent from here', ask.saysNothingSent, ask);
-    ok('  offering to copy them instead', ask.saysCopy, ask);
+    ok('ASK DRIVERS opens the one group text', ask.groupText, ask);
+    ok('  not the deleted ASK DRIVERS sheet with its own message', ask.oldSheet === false, ask);
+    ok('  and says plainly that HSF does not send it', ask.saysNotSent, ask);
     eq('  never claiming it sent anything', ask.claimsToSend, false);
     await chrome.eval(`(function(){
       var s = document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);

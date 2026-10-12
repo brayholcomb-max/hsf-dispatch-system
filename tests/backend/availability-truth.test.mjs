@@ -10,7 +10,7 @@
  */
 import { freshDb, ins } from './_memory-db.mjs';
 import { readAvailability } from '../../functions/_lib/availability-words.mjs';
-import { readFreeText, stateOfRow, canonicalOf, windowOfRow, isCanDrive, storedFor, recordAnswer, askText,
+import { readFreeText, stateOfRow, canonicalOf, windowOfRow, isCanDrive, storedFor, recordAnswer, groupAskText,
          STATES, STORED, SOURCES, DERIVED_FLAGS, AvailabilityError } from '../../functions/_lib/availability-state.mjs';
 import { recordOutreach } from '../../functions/_lib/outreach.mjs';
 import { recordDriverAnswer } from '../../functions/_lib/driver-availability.mjs';
@@ -77,7 +77,7 @@ for (const [said, state, s, e, whole] of T) {
   ok('the old reader agrees on the root cause: a bare yes is understood, and "yes, no problem" is not a no',
     readAvailability('yes').understood === true && readAvailability('yes').level === 'AVAILABLE' &&
     readAvailability('yes, no problem').level === 'AVAILABLE');
-  ok('no em dash anywhere in what the owner is shown', !/—/.test(JSON.stringify(T.map(([t]) => readFreeText(t).saved_as)) + askText({ name: 'A', date: '2031-05-17' })));
+  ok('no em dash anywhere in what the owner is shown', !/—/.test(JSON.stringify(T.map(([t]) => readFreeText(t).saved_as)) + groupAskText({ date: '2031-05-17' })));
 }
 
 /* ------------------------------------------------------------------ 2. the contract mapping */
@@ -217,11 +217,11 @@ console.log('\n== 7. AUDIT: who said it, in what words, when asked, and who chan
 {
   const { raw, db, driver } = world();
   const lowell = driver('Lowell Hargrove');
-  /* The owner taps I SENT IT on the ask. */
-  await recordOutreach(db, { date: D1, driver_id: lowell, action: 'copied', kind: 'SOFT_ASK', today: TODAY });
-  const copied = raw.prepare(`SELECT * FROM driver_outreach WHERE driver_id = ?`).get(lowell);
-  ok('copying the ask records COPIED, not asked', copied.state === 'COPIED' && copied.sent_at === null, copied);
-  await recordOutreach(db, { date: D1, driver_id: lowell, action: 'sent', kind: 'SOFT_ASK', today: TODAY });
+  /* The owner taps I SENT IT on the ONE group text (the per-driver copied / sent actions are deleted). Opening Google Voice records
+     nothing: there is no row until he says he sent it. */
+  raw.prepare(`UPDATE drivers SET preferred_group = 1 WHERE id = ?`).run(lowell);
+  eq('before I SENT IT, nothing is recorded as asked', raw.prepare(`SELECT COUNT(*) AS n FROM driver_outreach WHERE driver_id = ?`).get(lowell).n, 0);
+  await recordOutreach(db, { date: D1, action: 'group_sent', scope: 'TEAM', today: TODAY });
   const sent = raw.prepare(`SELECT * FROM driver_outreach WHERE driver_id = ?`).get(lowell);
   ok('I SENT IT records SENT with the time the owner said it', sent.state === 'SENT' && !!sent.sent_at, sent);
   /* The driver answers on his own phone. */
@@ -252,7 +252,6 @@ console.log('\n== 7. AUDIT: who said it, in what words, when asked, and who chan
   /* Never invent delivery confirmation. */
   const x = world();
   const lg = x.driver('Lowell Hargrove');
-  await recordOutreach(x.db, { date: D1, driver_id: lg, action: 'copied', kind: 'SOFT_ASK', today: TODAY });
   await recordOutreach(x.db, { date: D1, driver_id: lg, action: 'answer', answer: 'YES', today: TODAY });
   ok('an answer with no I SENT IT has no asked_at: HSF never invents one', row(x.raw, lg, D1).asked_at === null, row(x.raw, lg, D1).asked_at);
   /* An identical re-tap changes nothing. */

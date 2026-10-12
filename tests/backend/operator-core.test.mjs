@@ -686,8 +686,13 @@ console.log('\n== REVIEWS → DRIVER CREDIT ==');
   const res = imp.data.results[0];
   eq('exact unique reviewer matched the delivery', res.status, 'MATCHED');
   eq('with its confidence recorded', res.confidence, 'EXACT_UNIQUE');
-  ok('the $5 credit went to the driver who completed it', !!res.bonus_id);
-  eq('and to the RIGHT driver', res.driver_id, driverX);
+  /* Owner rule 2026-10-11: a name match alone is only POSSIBLE and needs a person (it used to pay $5 outright). */
+  ok('a name-only match pays nobody by itself', res.bonus_id === null && res.bonus_needs_a_person === true, res);
+  eq('and the match names the RIGHT driver', res.driver_id, driverX);
+  const confirmedBonus = await req('/api/operator/reviews', { method: 'POST',
+    body: { review_match_id: res.match_id, route_stop_id: myStop.id, confirm_bonus: true } });
+  ok('when a person confirms the match the $5 credit is created, for the driver who completed it',
+    !!confirmedBonus.data.bonus_id && confirmedBonus.data.driver_id === driverX, confirmedBonus.data);
 
   /* Replay must not double-credit. */
   const again = await req('/api/operator/reviews', {

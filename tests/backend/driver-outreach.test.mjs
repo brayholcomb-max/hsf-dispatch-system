@@ -11,7 +11,8 @@ import { freshDb, ins } from './_memory-db.mjs';
 import { staffingDecision } from '../../functions/_lib/staffing-decision.mjs';
 import { storedDecision, staffingFingerprint, staleStaffingDays } from '../../functions/_lib/staffing-refresh.mjs';
 import { buildView, outreachView, recordOutreach, syncOutreachObligations, commitmentFindings,
-         softAskText, workOfferText, statusOf, OUTREACH_POLICY } from '../../functions/_lib/outreach.mjs';
+         statusOf, OUTREACH_POLICY } from '../../functions/_lib/outreach.mjs';
+import { groupAskText } from '../../functions/_lib/availability-state.mjs';
 import { readAvailability } from '../../functions/_lib/availability-words.mjs';
 import { ownerOf } from '../../functions/_lib/task-ownership.mjs';
 
@@ -39,9 +40,8 @@ console.log('\n== 1. GETTING TIGHT → a soft ask, no work promised ==');
   const v = view(d, { avail: [{ driver_id: 'd_warrick', response: 'YES' }] });
   const soft = v.candidates.filter((c) => c.outreach_type === 'SOFT_ASK');
   eq('two soft asks, a bench not a blast', soft.map((c) => c.first), ['Lowell', 'Bowman']);
-  ok('  the ask: three ways to answer it, and no work promised', soft.every((c) => c.message === 'Hi ' + c.first + ', can you drive Saturday 5/17? Reply YES (all day), YES with your hours, or NO.' && !/we have work/i.test(c.message)), soft[0].message);
-  ok('  and quote no invented shift', soft.every((c) => !/barn around|done around/.test(c.message)));
-  ok('  no em dash', soft.every((c) => !/—/.test(c.message)));
+  /* operator-release-b-1: the per-driver ask draft is deleted. Asking is the ONE group text (group_round), not a text per person. */
+  ok('  no per-driver ask text exists (the one group text asks everybody)', soft.every((c) => !('message' in c) && !('ask_text' in c)), soft[0]);
   eq('Lyle reads the answer, not the texts', v.lyle, 'Staffing ready · 1 confirmed · getting tight, line up a backup.');
 }
 
@@ -53,9 +53,7 @@ console.log('\n== 2. REQUIRED → a real work offer from the plan ==');
   const v = view(d);
   const l = cand(v, 'd_lowell');
   eq('Lowell gets a WORK OFFER', l.outreach_type, 'WORK_OFFER');
-  eq('  quoting the plan’s own shift, finish rounded up to five minutes', l.message,
-     workOfferText({ name: 'Lowell Hargrove', date: DAY, today: TODAY, start: 9 * 60, end: 14 * 60 + 8 }));
-  ok('  "be at the barn around 9:00 AM … done around 2:10 PM"', /barn around 9:00 AM/.test(l.message) && /done around 2:10 PM/.test(l.message), l.message);
+  ok('  with no per-driver offer draft (the group text asks; the plan’s own shift is the work shown below)', !('message' in l) && l.work.starts === '9:00 AM' && l.work.ends === '2:08 PM', l);
   ok('  with paid time, pay and the truck shown to Bray as estimates', l.work.paid_words === '5h 10m' && l.work.pay_cents === 8267 &&
      l.work.estimated === true && l.truck === 'OBSERVED', l.work);
   eq('Lyle: how many, how many confirmed, and whose move', v.lyle, '1 driver needed · 0 confirmed · Asking 1 driver.');
@@ -102,7 +100,7 @@ console.log('\n== 13. LOWELL "all day" → no invented shift until a route exist
   eq('Lowell is SOFT AVAILABLE — could work, not booked', l.status, 'SOFT_AVAILABLE');
   eq('  his hours read back honestly', l.available_words, 'said yes, no hours given');
   eq('15. and he is not asked again', l.outreach_type, 'NONE');
-  ok('  no message carries a shift for him', !l.message);
+  ok('  and nothing carries a shift for him', !l.message && !l.work);
 }
 
 console.log('\n== 12. COLBY around 7 PM → not currently usable, and why ==');
@@ -134,13 +132,6 @@ console.log('\n== 14. repeated refresh → one outreach card, not many ==');
      ownerOf({ type: 'OBLIGATION_DAY_STAFFING' }).owner === 'BRAY');
 
   console.log('\n== 8. the work offer accepted → WORK CONFIRMED, on THAT shift ==');
-  await recordOutreach(db, { date: DAY, driver_id: 'd_lowell', action: 'copied', kind: 'WORK_OFFER', text: 'x', today: TODAY });
-  let row = raw.prepare(`SELECT state FROM driver_outreach WHERE driver_id = 'd_lowell'`).get();
-  eq('copying records COPIED — not SENT (H: HSF sends nothing)', row.state, 'COPIED');
-  await recordOutreach(db, { date: DAY, driver_id: 'd_lowell', action: 'sent', kind: 'WORK_OFFER', today: TODAY });
-  eq('  SENT only when Bray says so', raw.prepare(`SELECT state FROM driver_outreach WHERE driver_id = 'd_lowell'`).get().state, 'SENT');
-  await syncOutreachObligations(db, DAY, { today: TODAY });
-  eq('  the card clears once the text is out', raw.prepare(`SELECT COUNT(*) AS n FROM operator_obligations WHERE type = 'DRIVER_OUTREACH' AND completed_at IS NULL`).get().n, 0);
   const r = await recordOutreach(db, { date: DAY, driver_id: 'd_lowell', action: 'answer', answer: 'YES', said: 'yes', today: TODAY });
   const av = raw.prepare(`SELECT * FROM driver_availability WHERE driver_id = 'd_lowell'`).get();
   eq('YES to the offer is WORK CONFIRMED', r.status, 'WORK_CONFIRMED');
@@ -177,6 +168,27 @@ console.log('\n== 14. repeated refresh → one outreach card, not many ==');
   eq('  and the fingerprint moved, so staffing recomputes (E)', (await staffingFingerprint(db, DAY)) !== 'stale', true);
 }
 
+console.log('\n== 8a. the group text, once sent, clears the card (the old per-driver copied/sent flow is deleted) ==');
+{
+  const { raw, db } = freshDb();
+  const ts = '2031-05-12T12:00:00.000Z';
+  ins(raw, 'drivers', { id: 'd_lowell', display_name: 'Lowell Hargrove', phone: '(555) 010-0001', active: 1, training_status: 'READY',
+    driver_tier: 1, preferred_group: 1, role: 'DRIVER', created_at: ts, updated_at: ts });
+  const dec = { date: DAY, state: 'REQUIRED', confirmed: 0, required_more: 1, words: { headline: 'FIND 1 MORE DRIVER' },
+    fewest_added: ['d_lowell'], fewest_work: { d_lowell: work('9:00 AM', '2:08 PM', 310) }, bench: [bench('d_lowell')] };
+  raw.prepare(`INSERT INTO operator_settings (key, value_json, updated_at, updated_by) VALUES (?, ?, ?, 'test')`)
+    .run('staffing_fp:' + DAY, JSON.stringify({ fingerprint: await staffingFingerprint(db, DAY), decision: dec }), ts);
+  await syncOutreachObligations(db, DAY, { today: TODAY });
+  const open = () => raw.prepare(`SELECT summary, detail FROM operator_obligations WHERE type = 'DRIVER_OUTREACH' AND completed_at IS NULL`).all();
+  eq('one DRIVER_OUTREACH card before the group text', open().length, 1);
+  ok('  that points at the group text, not at a text per driver', /group text/.test(open()[0].summary + open()[0].detail) &&
+     !/Offer work to|the text is written|you send it/i.test(open()[0].summary + open()[0].detail), open());
+  const sent = await recordOutreach(db, { date: DAY, action: 'group_sent', scope: 'TEAM', today: TODAY });
+  eq('I SENT IT for the group text records the team as asked (HSF sent nothing)', [sent.state, sent.message_sent_by_hsf], ['SENT', false]);
+  await syncOutreachObligations(db, DAY, { today: TODAY });
+  eq('  and the card clears', open().length, 0);
+}
+
 console.log('\n== 5–7. soft answers are captured, never assigned ==');
 {
   const { raw, db } = freshDb();
@@ -198,9 +210,11 @@ console.log('\n== 5–7. soft answers are captured, never assigned ==');
   eq('"one around 7" asks morning or evening instead of guessing', amb, 'NEEDS_AM_PM');
   await recordOutreach(db, { date: DAY, driver_id: 'd_c', action: 'answer', kind: 'SOFT_ASK', answer: 'YES', said: 'one around 7', am_pm: 'PM', today: TODAY });
   eq('  evening: a narrow 6:30–7:30 PM window, not a day (B)', (({ requested_start: s, estimated_end: e }) => [s, e])(raw.prepare(`SELECT * FROM driver_availability WHERE driver_id = 'd_c'`).get()), ['18:30', '19:30']);
-  let noWork = null;
-  try { await recordOutreach(db, { date: DAY, driver_id: 'd_a', action: 'copied', kind: 'WORK_OFFER', text: 'we have work', today: TODAY }); } catch (e) { noWork = e.code; }
-  eq('no work offer can be recorded without work in the plan (J)', noWork, 'NO_WORK_TO_OFFER');
+  /* operator-release-b-1: the per-driver 'copied' / 'sent' actions are deleted with the drafts, so there is no way to record a work
+     offer text any more; an unknown action is refused. */
+  let gone = null;
+  try { await recordOutreach(db, { date: DAY, driver_id: 'd_a', action: 'copied', kind: 'WORK_OFFER', text: 'we have work', today: TODAY }); } catch (e) { gone = e.code; }
+  eq('a per-driver copied/sent action no longer exists', gone, 'BAD_ACTION');
 }
 
 console.log('\n== the real engine: answers flow into planning ==');
@@ -236,7 +250,7 @@ console.log('\n== the real engine: answers flow into planning ==');
   let v = await outreachView(db, DATE, { today: '2031-05-12' });
   const offered = v.candidates.filter((c) => c.outreach_type === 'WORK_OFFER');
   eq('exactly the drivers the engine says are needed get a work offer', offered.length, d.required_more);
-  ok('  quoting that driver’s own planned shift', offered.every((c) => c.work && c.work.starts && /barn around/.test(c.message)), offered.map((c) => c.message));
+  ok('  each carrying that driver’s own planned shift', offered.every((c) => c.work && c.work.starts && !('message' in c)), offered.map((c) => c.work));
 
   console.log('\n== 10–11. "available 8–12" and a hard end are what the planner uses ==');
   await recordOutreach(db, { date: DATE, driver_id: lowell, action: 'answer', kind: 'SOFT_ASK', answer: 'MAYBE', said: 'maybe 8-12', today: '2031-05-12' });
@@ -291,10 +305,10 @@ console.log('\n== what HSF never does ==');
 {
   const src = readFileSync(new URL('../../functions/_lib/outreach.mjs', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   ok('H. outreach never sends a message', !/sendSms|twilio|fetch\(|communication_events/i.test(src));
-  ok('I. the ask never says there is work, and gives three ways to answer', !/we have work/i.test(softAskText({ name: 'A B', date: DAY, today: TODAY })) &&
-     /Reply YES \(all day\), YES with your hours, or NO\./.test(softAskText({ name: 'A B', date: DAY, today: TODAY })));
-  ok('   and neither kind of text has an em dash', !/—/.test(softAskText({ name: 'A', date: DAY, today: TODAY }) +
-     workOfferText({ name: 'A', date: DAY, today: TODAY, start: 480, end: 600 })));
+  ok('I. the group ask never says there is work, and gives three ways to answer', !/we have work/i.test(groupAskText({ date: DAY, scope: 'TEAM' })) &&
+     /Reply YES \(all day\), YES with your hours, or NO\./.test(groupAskText({ date: DAY, scope: 'TEAM' })));
+  ok('   and neither group text has an em dash', !/—/.test(groupAskText({ date: DAY, scope: 'TEAM' }) + groupAskText({ date: DAY, scope: 'EVERYONE' })));
+  ok('   and the per-driver drafts are gone from the module', !/softAskText|workOfferText|ask_text/.test(src));
   eq('the reader never invents hours for "all day"', ((r) => [r.start, r.end, r.whole_day])(readAvailability('all day')), [null, null, true]);
 }
 

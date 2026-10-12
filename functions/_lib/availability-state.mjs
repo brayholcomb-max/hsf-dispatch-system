@@ -321,8 +321,3 @@ export function groupAskText({ date, scope = 'TEAM' }) {
   return 'Hi ' + (scope === 'EVERYONE' ? 'everyone' : 'team') + ', can you drive ' + askDayWords(date) +
     '? Reply YES (all day), YES with your hours, or NO. Tell me if you have to be done by a certain time.';
 }
-
-/* THE ASK. One sentence, three ways to answer it, no promise of work, no em dash. HSF sends nothing. */
-export function askText({ name, date }) {
-  return 'Hi ' + first(name) + ', can you drive ' + askDayWords(date) + '? Reply YES (all day), YES with your hours, or NO.';
-}

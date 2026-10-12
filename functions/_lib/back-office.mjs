@@ -16,6 +16,7 @@
 
 import { businessToday, storedDaySql } from './business-date.mjs';
 import { LEDGER_CUTOVER } from './review-attribution.mjs';
+import { recordReferralBonuses, unpaidReferralBonuses, referralWords } from './referral-bonus.mjs';
 import { newId } from './db.mjs';
 import { properFirstName } from './customer-name.mjs';
 
@@ -365,16 +366,16 @@ export async function deriveWorkFromDayClose(db, { routeId, now = new Date().toI
   ]);
   if (!close) return { created: false, reason: 'DAY_NOT_CLOSED' };
   close.delivery_date = close.route_date;
+  await withToldBarnTimes(db, [close]);
 
-  /* WHERE THE PAID DAY STARTS IS THE OWNER'S RULE (timekeeping-1, pay.start_basis). Until he chooses, it is what it
-     has been since 5.0H.72: THE DAY STARTED WHEN THE TRUCK LEFT, a separate, explicit record, not the moment the phone
-     opened the app. Under BARN_ARRIVAL it is the first barn tap of the day; with none on record it falls back to the
-     departure and the record says so, because a floor is a real time and a guess is not. */
+  /* WHERE THE PAID DAY STARTS IS THE OWNER'S RULE (driver pay rules, 2026-10-11): THE BARN TIME BRAY TOLD THE DRIVER,
+     from the sent driver group text or the approved plan (told-barn-time.mjs) to the day's close (the owner may still edit
+     the end: "official end"). With no told time for that driver and day it starts at the barn arrival tap, with neither at
+     the departure, and the record says which, because a floor is a real time and a guess is not. An explicit stored
+     override (BARN_ARRIVAL / ROUTE_DEPARTURE) is honoured as before. */
   const start = payStartFrom(close, policy.basis);
   const startAt = start.at;
-  const startNote = PAY_START_NOTE + (start.used || policy.basis) +
-    (policy.chosen ? '' : ' (owner has not chosen)') +
-    (start.fallback ? '; no barn arrival recorded, so it starts when the truck left' : '');
+  const startNote = payStartNote(start, policy.basis);
   /* A CLOSE RECORDED THE NEXT DAY IS NOT A RETURN TIME. Conrad closed the 5th
      on the 6th: a real confirmation, and useless as a clock. Deriving hours
      from it would say he worked twenty-six hours. */
@@ -397,8 +398,8 @@ export async function deriveWorkFromDayClose(db, { routeId, now = new Date().toI
              work_date: close.delivery_date,
              why: (Number(close.recorded_late) === 1)
                ? 'The day was closed on a later date, so the close time is not a return time.'
-               : policy.basis === 'BARN_ARRIVAL'
-                 ? 'HSF has no barn arrival or departure time for that day, so it recorded nothing rather than a ' +
+               : policy.basis === 'BARN_ARRIVAL' || policy.basis === 'TOLD_BARN_TIME'
+                 ? 'HSF has no told barn time, barn arrival or departure time for that day, so it recorded nothing rather than a ' +
                    'zero-hour shift.'
                  : 'HSF has no usable departure time for that day, so it recorded ' +
                    'nothing rather than a zero-hour shift.' };
@@ -510,7 +511,8 @@ export async function heldDerivations(db) {
         '\u2019S HOURS FOR ' + r.work_date + ' DIFFER FROM THE APP',
       detail: 'Recorded: ' + h(typedMin) + ' h (' + (r.source === 'APP_DERIVED' ? 'app' : 'typed') + '); that is what will be paid. ' +
         'FINISH DAY worked out ' + h(appMin) + ' h' +
-        (app.start_basis ? ' (' + (app.start_basis === 'BARN_ARRIVAL' ? 'from barn arrival' : 'from when the truck left') +
+        (app.start_basis ? ' (' + (app.start_basis === 'TOLD_BARN_TIME' ? 'from the barn time you told the driver'
+          : (app.start_basis === 'BARN_ARRIVAL' ? 'from barn arrival' : 'from when the truck left')) +
           (app.basis_chosen ? '' : ', owner has not chosen the pay start') + ')' : '') +
         '; it was kept for comparison and not added.',
       action: 'Check the hours before paying.' });
@@ -523,8 +525,9 @@ export async function heldDerivations(db) {
    that MONEY can show one next action rather than a dashboard. */
 import { moneyNeeds } from './money-truth.mjs';
 import { effectiveTipSql, openTipBalances } from './tip-truth.mjs';
-import { factsStatement, payStartBasis, payStartFrom, payEndFrom, PAY_START_NOTE, returnTimeRequired,
+import { factsStatement, payStartBasis, payStartFrom, payEndFrom, payStartNote, returnTimeRequired,
   returnTimeCard, payStartReview, payStartCard } from './shift-evidence.mjs';
+import { withToldBarnTimes } from './told-barn-time.mjs';
 
 export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.now() } = {}) {
   const out = [];
@@ -543,8 +546,9 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
   const cashP = quiet(cashOutstanding(db, { dataMode }));
   const recoveryP = quiet(openServiceRecovery(db, { dataMode, includeScheduled: false }));
   /* THE SHIFT'S TWO OPEN QUESTIONS (timekeeping-1): a day finished with no return to the barn, asked while it is fresh,
-     and unpaid days whose amount depends on a pay rule the owner has not chosen. Started with the rest, so TODAY pays
-     no extra round trip for them. */
+     and (only under an explicit pay-start override) unpaid days worked out under the other rule. The owner chose the
+     told barn time on 2026-10-11, so there is no "not chosen" question. Started with the rest, so TODAY pays no extra
+     round trip for them. */
   const returnP = quiet(returnTimeRequired(db, { now, dataMode }));
   const payStartP = quiet(payStartReview(db, { dataMode }));
   /* NOBODY CAN BE PAID FOR THAT DAY, AND NOTHING SAID SO (MB1). A day the driver finished but
@@ -915,9 +919,21 @@ export async function releasePayForRoute(db, routeId, { now, entered_by = 'SYSTE
       WHERE b.driver_id = ? AND b.status = 'EARNED' AND b.compensation_id IS NULL
         AND COALESCE(e.confirmed_date, e.review_date, '') >= ?`
   ).bind(work.driver_id, LEDGER_CUTOVER).all().catch(() => ({ results: [] }));
-  const bonusCents = earned.reduce((n, b) => n + Number(b.amount_cents || 0), 0);
-  const { base_cents, owed_cents } = owedFrom({ minutes: work.minutes, hourlyCents: rate, bonusCents });
+  const reviewCents = earned.reduce((n, b) => n + Number(b.amount_cents || 0), 0);
   const ts = now || new Date().toISOString();
+  /* REFERRAL BONUS (driver pay rules, owner 2026-10-11): an order this driver referred, once it is delivered, earns him
+     $30 / $10 / $4 / $100 by package, once per order (referral-bonus.mjs; the UNIQUE index in 0097 is what keeps it
+     once). It rides in the same bonus_cents with its own words in bonus_reason, and the ledger row is stamped with this
+     pay record, exactly as the review bonuses above are. A driver with no pay record yet collects it at his next one. */
+  await recordReferralBonuses(db, { driverId: work.driver_id, now: ts });
+  const referred = await unpaidReferralBonuses(db, work.driver_id);
+  const referralCents = referred.reduce((n, b) => n + Number(b.amount_cents || 0), 0);
+  const bonusCents = reviewCents + referralCents;
+  const bonusReason = [
+    earned.length ? earned.length + ' five-star review bonus' + (earned.length === 1 ? '' : 'es') : null,
+    referred.length ? referralWords(referralCents, referred.length) : null
+  ].filter(Boolean).join('; ') || null;
+  const { base_cents, owed_cents } = owedFrom({ minutes: work.minutes, hourlyCents: rate, bonusCents });
   const id = 'cmp_' + [...crypto.getRandomValues(new Uint8Array(10))]
     .map((b) => b.toString(16).padStart(2, '0')).join('');
 
@@ -929,13 +945,17 @@ export async function releasePayForRoute(db, routeId, { now, entered_by = 'SYSTE
        VALUES (?,?,?,?,?,?,?,?,?,0,?, 'OWED', 'SYSTEM_DERIVED', 'RECORDED', 'PRODUCTION',
                ?, ?, ?)`
     ).bind(id, work.driver_id, work.id, work.work_date, work.minutes, rate,
-      base_cents, bonusCents,
-      earned.length ? earned.length + ' five-star review bonus' + (earned.length === 1 ? '' : 'es') : null,
+      base_cents, bonusCents, bonusReason,
       owed_cents, entered_by, ts, ts).run();
     /* Stamped only after the row exists, so a failed release leaves the bonuses payable. */
     if (earned.length) {
       await db.batch(earned.map((b) => db.prepare(
         `UPDATE driver_bonuses SET compensation_id = ? WHERE id = ? AND compensation_id IS NULL`
+      ).bind(id, b.id))).catch(() => null);
+    }
+    if (referred.length) {
+      await db.batch(referred.map((b) => db.prepare(
+        `UPDATE driver_referral_bonuses SET compensation_id = ? WHERE id = ? AND compensation_id IS NULL`
       ).bind(id, b.id))).catch(() => null);
     }
   } catch (e) {

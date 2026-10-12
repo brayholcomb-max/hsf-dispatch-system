@@ -59,7 +59,8 @@ const AREA_OWNER = {
    --------------------------------------------------------------------------- */
 const AREA_BY_TYPE = {
   /* ---- the customer and the day: Lyle ---- */
-  CUSTOMER_MESSAGE_ACK: AREAS.OPERATIONS,
+  /* THE THANK-YOU TEXT FOR A NEW ORDER IS BRAY'S (owner rule 2026-10-11, operator-release-b-1): all customer texting is. */
+  CUSTOMER_MESSAGE_ACK: AREAS.ASKS_AND_TEXTS,
   /* THE DAY-BEFORE CUSTOMER TEXT IS BRAY'S (owner rule 2026-10-11; was Lyle's). Customer texting is his; the route
      it waits on (OBLIGATION_APPROVE_ROUTE below) is still Lyle's to approve. */
   CUSTOMER_MESSAGE_DAY_BEFORE: AREAS.ASKS_AND_TEXTS,
@@ -173,11 +174,14 @@ const AREA_BY_TYPE = {
   /* LD-3: a custom count far from its estimate is a review of what a customer was charged
      for a delivery Lyle ran — his decision, not a reconciliation. */
   PROBLEM_CUSTOM_COUNT_DEVIATION: AREAS.OPERATIONS,
-  OBLIGATION_ACKNOWLEDGE: AREAS.OPERATIONS,
+  /* The obligation behind the thank-you text (rendered as CUSTOMER_MESSAGE_ACK on TODAY): Bray's, like the card (owner rule 2026-10-11). */
+  OBLIGATION_ACKNOWLEDGE: AREAS.ASKS_AND_TEXTS,
   OBLIGATION_DAY_BEFORE: AREAS.ASKS_AND_TEXTS,
   OBLIGATION_LONG_DISTANCE_PRICE_REQUIRED: AREAS.OPERATIONS,
   OBLIGATION_SOURCE_ITEM_CONFLICT: AREAS.OPERATIONS,
-  CUSTOMER_MESSAGE_UPDATE: AREAS.OPERATIONS,
+  /* A CHANGED-TIME / DAY-BEFORE UPDATE TEXT IS BRAY'S TOO (owner rule 2026-10-11): the customer is told by him. The
+     replan that caused it, and its approval, stay Lyle's. */
+  CUSTOMER_MESSAGE_UPDATE: AREAS.ASKS_AND_TEXTS,
   DRIVER_PHONE_NEEDS_APPROVAL: AREAS.OPERATIONS,
 
   /* ---- the money: Bray ---- */
@@ -223,6 +227,33 @@ const AREA_BY_TYPE = {
      wait. */
   OPERATOR_PHONE_NEEDS_APPROVAL: AREAS.OPERATIONS
 };
+
+/* THE DAY CARD'S STAGES READ THEIR OWNER FROM THIS MAP (operator-release-b-1). day-cycle.mjs used to keep its own copy
+   (STAGE_OWNER), which still said Lyle for four stages whose cards had become Bray's. A stage now names the card type
+   that does its work, and its owner is that type's owner here: one map, so the two cannot disagree again. The stage
+   after the customer texts (the driver group text and Lyle's text) has no card of its own; it is the drivers-and-texts
+   job, so it takes the owner of the outreach card. */
+export const STAGE_CARD_TYPE = Object.freeze({
+  ORDERS: 'OBLIGATION_LONG_DISTANCE_PRICE_REQUIRED',        // the price / the fee / an order to decide: Lyle
+  DRIVERS_NEEDED: 'OBLIGATION_DAY_STAFFING',
+  DRIVERS_CONTACTED: 'OBLIGATION_DRIVER_OUTREACH',
+  DRIVERS_CONFIRMED: 'OBLIGATION_DRIVER_COMMITMENT_CHANGED',
+  ROUTES_READY: 'OBLIGATION_APPROVE_ROUTE',
+  CUSTOMER_TEXTS_SENT: 'CUSTOMER_MESSAGE_DAY_BEFORE',
+  DRIVER_LYLE_PACKET: 'OBLIGATION_DRIVER_OUTREACH',
+  DRIVER_PHONES_READY: 'DRIVER_PHONE_NOT_READY',
+  READY_FOR_TOMORROW: 'OBLIGATION_APPROVE_ROUTE',
+  ROUTES_COMPLETE: 'DRIVER_CLOSEOUT_OPEN',
+  MONEY_BACK: 'MONEY_MISMATCH',
+  DRIVERS_PAID: 'EMPLOYEE_OWED',
+  DAY_CLOSED: 'OBLIGATION_DAY_REVIEW'
+});
+
+/* The owner identity (OPERATOR | BRAY) of a day-card stage, from the map above and AREA_BY_TYPE. */
+export function stageOwner(stage) {
+  const type = STAGE_CARD_TYPE[String(stage || '')];
+  return type ? ownerOf({ type }).owner : OWNERS.LYLE;
+}
 
 export function areaOf(type) {
   return AREA_BY_TYPE[String(type || '')] || AREAS.OPERATIONS;

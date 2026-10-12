@@ -144,8 +144,10 @@ console.log('\n== MILO: every moment of an ordinary day is its own fact ==');
   eq('  and the day ended at the barn', [ev.end.kind, ev.end.at], ['BARN', tBack]);
   eq('  all seven questions are answered (reloads are lists)', Object.keys(ev.events), SHIFT_EVENTS);
   const w = work('rte_milo');
-  eq('pay is derived as before: from the departure to FINISH DAY', w.map((x) => [x.start_at, x.end_at]), [[tLeave, tClose]]);
-  eq('  and the record says which rule, and that the owner has not chosen', w[0] && w[0].notes, 'PAY START: ROUTE_DEPARTURE (owner has not chosen)');
+  /* Driver pay rules (owner 2026-10-11): pay starts at the barn time Bray TOLD the driver. This day has no told time on record, so it
+     starts at the barn arrival tap and the record says so (the departure is no longer the default). */
+  eq('pay starts at the barn arrival when there is no told time: from the tap to FINISH DAY', w.map((x) => [x.start_at, x.end_at]), [[tArrive, tClose]]);
+  eq('  and the record says which source it used', w[0] && w[0].notes, 'PAY START: BARN ARRIVAL (no told time)');
 }
 
 console.log('\n== CONRAD: FINISH DAY at the customer, carrying yesterday’s return ==');
@@ -322,29 +324,27 @@ const pastDay = async (drv, name, rid, { arrival = true, departure = true, close
 };
 {
   const policy = await payStartBasis(db);
-  eq('the pay rule is not chosen, and says so', [policy.basis, policy.chosen], ['ROUTE_DEPARTURE', false]);
+  eq('the pay rule is the owner’s told barn time, chosen (nothing is "not chosen" any more)', [policy.basis, policy.chosen, policy.explicit], ['TOLD_BARN_TIME', true, false]);
   const g = await settingsGet({ request: new Request('https://hsf.test/api/operator/settings', { headers: OP }), env: OP_ENV, params: {} });
   const gs = await g.json();
-  eq('  settings show it unset (null), not a silent default', ((gs.data || gs).settings.pay || {}).start_basis, null);
+  eq('  settings carry no stored override (null)', ((gs.data || gs).settings.pay || {}).start_basis, null);
   const fin = await pastDay('drv_payA', 'ZZ Warrick Payne', 'rte_payA');
   eq('the 10/3 close is accepted hours later and is not late', [fin.data && fin.data.recorded, fin.data && fin.data.recorded_late], [true, false]);
   const w = work('rte_payA')[0];
-  eq('pay is worked out from the departure: 332 min', w && w.minutes, 332);
-  eq('  owed $88.53', raw.prepare(`SELECT owed_cents FROM employee_compensation WHERE work_id = ?`).get(w.id).owed_cents, 8853);
-  const c = (await cards('PAY_START_NOT_CHOSEN'))[0];
-  ok('the owner sees what each rule pays, where pay is reviewed', c && c.detail.includes('Warrick 10/3: Arrival-based: 7.05 h / $112.80 · Departure-based: 5.53 h / $88.53'), c);
-  ok('  and that departure is what is paid until he chooses', c && /until you choose/.test(c.detail) && /WHEN DOES PAY START/.test(c.title), c);
-  ok('  Bray’s card', isMapped('PAY_START_NOT_CHOSEN') && ownerOf({ type: 'PAY_START_NOT_CHOSEN' }).owner === 'BRAY');
+  eq('with no told time, pay is worked out from the barn arrival: 423 min (the 7.05 h)', w && w.minutes, 423);
+  eq('  owed $112.80', raw.prepare(`SELECT owed_cents FROM employee_compensation WHERE work_id = ?`).get(w.id).owed_cents, 11280);
+  eq('  there is no "WHEN DOES PAY START?" card: the owner chose', (await cards('PAY_START_NOT_CHOSEN')).length, 0);
+  ok('  (the card type stays mapped to Bray for an explicit override that still differs)', isMapped('PAY_START_NOT_CHOSEN') && ownerOf({ type: 'PAY_START_NOT_CHOSEN' }).owner === 'BRAY');
   const money = await dayMoney(db, PAST, {});
   const line = money.drivers.find((d) => d.driver_id === 'drv_payA');
   eq('MONEY’s day line carries both answers', line && line.start_basis && line.start_basis.says,
     'Arrival-based: 7.05 h / $112.80 · Departure-based: 5.53 h / $88.53');
-  eq('  and that the rule is not chosen', line && [line.start_basis.active, line.start_basis.chosen], ['ROUTE_DEPARTURE', false]);
+  eq('  and that the rule is the owner’s told barn time, chosen', line && [line.start_basis.active, line.start_basis.chosen], ['TOLD_BARN_TIME', true]);
   const pure = payBasisConsequence({ arrivalAt: minus(CLOSE_A, 423), departedAt: null, endAt: CLOSE_A, hourlyCents: 1600 });
   eq('a side with no start is unknown, never zero', pure.says, 'Arrival-based: 7.05 h / $112.80 · Departure-based: unknown');
 }
 
-console.log('\n== the owner chooses BARN_ARRIVAL ==');
+console.log('\n== an explicit override (BARN_ARRIVAL, then ROUTE_DEPARTURE) is still honoured ==');
 {
   eq('a made-up rule is refused', (await setPolicy('LUNCHTIME')).status, 400);
   const set = await setPolicy('BARN_ARRIVAL');
@@ -354,19 +354,21 @@ console.log('\n== the owner chooses BARN_ARRIVAL ==');
   const w = work('rte_payB')[0];
   eq('a new day is worked out from the barn arrival: 423 min', w && w.minutes, 423);
   eq('  owed $112.80', raw.prepare(`SELECT owed_cents FROM employee_compensation WHERE work_id = ?`).get(w.id).owed_cents, 11280);
-  eq('  and says so', w && w.notes, 'PAY START: BARN_ARRIVAL');
+  eq('  and says so, in the override’s own words', w && w.notes, 'PAY START: BARN_ARRIVAL');
   await pastDay('drv_payC', 'ZZ Cal Ruiz', 'rte_payC', { arrival: false });
   const wc = work('rte_payC')[0];
   eq('with no barn arrival on record, it starts at the departure (a floor), and says so',
     wc && [wc.minutes, /no barn arrival recorded/.test(wc.notes)], [332, true]);
+  eq('  an override that agrees with how every unpaid day was worked out asks nothing', (await cards('PAY_START_NOT_CHOSEN')).length, 0);
+  eq('the owner switches the override to ROUTE_DEPARTURE', (await setPolicy('ROUTE_DEPARTURE')).status, 200);
   const c = (await cards('PAY_START_NOT_CHOSEN'))[0];
-  ok('the earlier unpaid day, worked out under the other rule, is named — not rewritten',
-    c && /OTHER PAY RULE/.test(c.title) && c.detail.includes('Warrick 10/3') && !c.detail.includes('Bo 10/3'), c);
-  eq('  its amount is untouched', raw.prepare(`SELECT owed_cents FROM employee_compensation WHERE work_id = ?`).get(work('rte_payA')[0].id).owed_cents, 8853);
+  ok('the unpaid days worked out from the arrival are named — not rewritten (Cal’s departure floor is already that rule)',
+    c && /OTHER PAY RULE/.test(c.title) && c.detail.includes('Warrick 10/3') && c.detail.includes('Bo 10/3') && !c.detail.includes('Cal 10/3'), c);
+  eq('  its amount is untouched', raw.prepare(`SELECT owed_cents FROM employee_compensation WHERE work_id = ?`).get(work('rte_payA')[0].id).owed_cents, 11280);
   const money = await dayMoney(db, PAST, {});
   eq('MONEY’s day line now says the rule is chosen', money.drivers.find((d) => d.driver_id === 'drv_payB').start_basis.chosen, true);
-  eq('back to unset (the owner may take it back)', (await setPolicy(null)).status, 200);
-  eq('  and it is reported not chosen again', (await payStartBasis(db)).chosen, false);
+  eq('clearing the override puts the owner’s rule back (the told barn time)', (await setPolicy(null)).status, 200);
+  eq('  and it is the chosen rule again', [(await payStartBasis(db)).basis, (await payStartBasis(db)).chosen], ['TOLD_BARN_TIME', true]);
 }
 
 console.log('\n== no time is ever invented ==');

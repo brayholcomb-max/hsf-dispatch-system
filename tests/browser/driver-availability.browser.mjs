@@ -260,10 +260,8 @@ try {
   artifacts.push(await chrome.screenshot('lc1-avail-4-evening'));
 
   /* ---- 5. ACCEPTING REAL WORK, AND THEN WITHDRAWING IT ---- */
-  /* Bray offers him the day's work the way his own screen does. */
+  /* Bray records that he can drive (the per-driver 'sent' work-offer call is gone with the per-driver drafts: asking is the group text). */
   await api('/api/operator/availability', { body: { date, driver_id: driverId, response: 'YES' } });
-  await api('/api/operator/outreach', { body: { date, driver_id: driverId, action: 'sent',
-    kind: 'WORK_OFFER', text: 'Fixture offer.' } }).catch(() => null);
 
   /* Back to the home screen and in through the real door, so the screen loads the server's view
      afresh rather than re-rendering whatever this page already had in memory. */

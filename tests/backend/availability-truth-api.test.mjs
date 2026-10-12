@@ -64,26 +64,24 @@ await mkOrder(DAYA, 1, '9:00am-1:00pm'); await mkOrder(DAYA, 2, '9:00am-1:00pm')
   const need = v.groups.NEEDS_ASKING;
   ok('  all four drivers are in NEEDS ASKING', [lowell, bowman, colby, will].every((id) => need.includes(id)), v.groups);
   eq('  and the other groups are empty', [v.groups.WAITING.length, v.groups.CAN_DRIVE.length, v.groups.CANNOT.length, v.groups.MAYBE.length], [0, 0, 0, 0]);
+  /* operator-release-b-1: no per-driver draft; the ONE group text (group_round) is the ask. */
   const L = cand(v, lowell);
-  eq('  the drafted ask', L.ask_text.replace(/Saturday \d+\/\d+/, 'Saturday D/M'), 'Hi Lowell, can you drive Saturday D/M? Reply YES (all day), YES with your hours, or NO.');
-  ok('  and it names the day in the weekday and M/D form', /Saturday \d{1,2}\/\d{1,2}\?/.test(L.ask_text) && !/—/.test(L.ask_text), L.ask_text);
+  ok('  no per-driver ask text (the one group text asks the team)', !('ask_text' in L) && !('message' in L), L);
+  const gt = v.group_round.team.message;
+  ok('  the group text names the day in the weekday and M/D form, no em dash', /^Hi team, can you drive Saturday \d{1,2}\/\d{1,2}\?/.test(gt) && !/—/.test(gt), gt);
+  ok('  and lists the four preferred drivers (the shared database may hold more)', [lowell, bowman, colby, will].every((id) => v.group_round.team.recipients.some((r) => r.driver_id === id)), v.group_round.team.recipients.length);
 }
 
-console.log('\n== 2. ASKED means the owner tapped I SENT IT: copying is not asking ==');
+console.log('\n== 2. ASKED means the owner tapped I SENT IT: opening Google Voice is not asking ==');
 {
   let v = await view(DAYA);
-  const text = cand(v, lowell).ask_text;
-  const c = await call('/api/operator/outreach', { body: { date: DAYA, driver_id: lowell, action: 'copied', kind: 'SOFT_ASK', text } });
-  eq('copy → recorded as COPIED', c.data.state, 'COPIED');
-  v = await view(DAYA);
-  eq('  still NEEDS ASKING (not ASKED)', [cand(v, lowell).group, cand(v, lowell).status], ['NEEDS_ASKING', 'NOT_ASKED']);
-  ok('  and no message was sent by HSF', c.data.message_sent_by_hsf === false);
+  eq('before I SENT IT: still NEEDS ASKING (not ASKED)', [cand(v, lowell).group, cand(v, lowell).status], ['NEEDS_ASKING', 'NOT_ASKED']);
   ok('  no asked_at is invented', cand(v, lowell).availability.asked_at === null);
-  const s = await call('/api/operator/outreach', { body: { date: DAYA, driver_id: lowell, action: 'sent', kind: 'SOFT_ASK' } });
-  eq('I SENT IT → SENT', s.data.state, 'SENT');
+  const s = await call('/api/operator/outreach', { body: { date: DAYA, action: 'group_sent', scope: 'TEAM' } });
+  eq('I SENT IT for the group text → SENT, and HSF sent nothing', [s.data.state, s.data.message_sent_by_hsf], ['SENT', false]);
   v = await view(DAYA);
   eq('  now WAITING FOR ANSWER', [cand(v, lowell).group, cand(v, lowell).status], ['WAITING', 'ASKED']);
-  eq('  the others are untouched', cand(v, bowman).group, 'NEEDS_ASKING');
+  eq('  and so is everyone else on the team list', [bowman, colby, will].map((id) => cand(v, id).group), ['WAITING', 'WAITING', 'WAITING']);
 }
 
 console.log('\n== 3. The owner’s one tap: CAN DRIVE is the whole day, and the day resolves itself ==');

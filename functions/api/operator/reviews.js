@@ -22,33 +22,11 @@ import { attributionAudit, auditWords, matchTier, tierWords, bonusDecision, crea
 import { reevaluateMatches, reviewSourceTruth, sourceTruthWords }
   from '../../_lib/review-reevaluate.mjs';
 
-const BONUS_CENTS = 500;
 
-async function creditBonus(db, match) {
-  if (!match.driver_id) return null;
-
-  /* ONE BONUS PER DELIVERY.
-     The unique index on review_match_id already stops a replayed review from
-     crediting twice. This guards the other case, which the review audit says is
-     real: the same display name appearing on two DISTINCT review entries. Two
-     separate reviews pointing at one delivery must not pay $5 twice — the
-     second is recorded and matched, but left for the operator to look at. */
-  if (match.route_stop_id) {
-    const already = await db.prepare(
-      `SELECT b.id FROM driver_bonuses b
-         JOIN review_matches m ON m.id = b.review_match_id
-        WHERE m.route_stop_id = ? AND b.status != 'VOID' LIMIT 1`
-    ).bind(match.route_stop_id).first();
-    if (already) return null;
-  }
-
-  const id = newId('bon');
-  const res = await db.prepare(
-    `INSERT OR IGNORE INTO driver_bonuses (id, driver_id, review_match_id, amount_cents, status, created_at)
-     VALUES (?, ?, ?, ?, 'EARNED', ?)`
-  ).bind(id, match.driver_id, match.id, BONUS_CENTS, nowIso()).run();
-  return (res && res.meta && res.meta.changes) ? id : null;
-}
+/* NO BONUS FROM A NAME ALONE (owner, 2026-10-11). The import used to credit $5 the moment a five-star reviewer's name
+   matched exactly one completed delivery. A name match is only POSSIBLE (review-attribution.mjs): two people can share a name,
+   and Google's reviewer name can differ from the order. The bonus is created when a person confirms the match below
+   (createBonus: five stars, a confident match, the driver who confirmed the delivery in the app, once per review). */
 
 async function tryMatch(db, review) {
   /* Candidate deliveries: completed stops whose customer name normalizes to the
@@ -97,9 +75,8 @@ async function tryMatch(db, review) {
          (id, review_event_id, order_id, route_stop_id, driver_id, status, confidence, evidence_json, created_at, resolved_at)
        VALUES (?, ?, ?, ?, ?, 'MATCHED', 'EXACT_UNIQUE', ?, ?, ?)`
     ).bind(id, review.id, c.order_id, c.route_stop_id, c.driver_id, JSON.stringify(evidence), ts, ts).run();
-    const match = { id, driver_id: c.driver_id, route_stop_id: c.route_stop_id };
-    const bonusId = (review.rating >= 5) ? await creditBonus(db, match) : null;
-    return { match_id: id, status: 'MATCHED', confidence: 'EXACT_UNIQUE', driver_id: c.driver_id, bonus_id: bonusId };
+    return { match_id: id, status: 'MATCHED', confidence: 'EXACT_UNIQUE', driver_id: c.driver_id, bonus_id: null,
+      bonus_needs_a_person: true };
   }
 
   const confidence = exact.length > 1 ? 'AMBIGUOUS' : 'NO_CANDIDATE';

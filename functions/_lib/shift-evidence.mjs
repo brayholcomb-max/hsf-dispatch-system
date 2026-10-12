@@ -29,6 +29,7 @@ import { newId, nowIso, dollarStringFromCents } from './db.mjs';
 import { businessDate, businessClock, businessToday, addDays } from './business-date.mjs';
 import { GO_INFERRED_LOAD_NOTE } from './onboard-inventory.mjs';
 import { loadEventRouteSql } from './day-association.mjs';
+import { TOLD_SOURCE_WORDS, withToldBarnTimes } from './told-barn-time.mjs';
 
 export const SHIFT_EVENTS = ['BARN_ARRIVAL', 'ROUTE_DEPARTURE', 'RELOAD_ARRIVAL', 'RELOAD_DEPARTURE',
   'FINAL_DELIVERY_COMPLETE', 'BARN_RETURN', 'FINISH_DAY_COMPLETE'];
@@ -40,9 +41,15 @@ export const SOURCES = ['PHONE', 'SERVER', 'OWNER'];
 export const ARRIVAL_LOAD_EVENTS = ['LOAD_STARTED', 'LOAD_COUNTED', 'LOAD_CONFIRMED'];
 export const ARRIVAL_CHECKLIST_ITEMS = ['HSF_SHIRT', 'MOISTURE_METER'];
 
-/* THE PAY POLICY. Two answers and no silent default: an unset policy is reported as "not chosen". */
-export const PAY_START_BASES = ['BARN_ARRIVAL', 'ROUTE_DEPARTURE'];
-export const PAY_START_ACTIVE_WHEN_UNCHOSEN = 'ROUTE_DEPARTURE';
+/* THE PAY POLICY. The owner chose on 2026-10-11: pay is $16 an hour FROM THE BARN TIME BRAY TOLD THE DRIVER (the sent
+   driver group text, else the approved plan; told-barn-time.mjs), not the app's barn tap and not the route departure.
+   TOLD_BARN_TIME is therefore the rule whenever nothing else is stored, and nothing is "not chosen" any more. With no
+   told time for that driver and day, pay starts at the barn arrival tap and says so; with neither, at the departure
+   (a floor, said as such). BARN_ARRIVAL and ROUTE_DEPARTURE remain only as an explicit stored override
+   (operator_settings pay.start_basis), which the owner may still set. */
+export const PAY_START_BASES = ['TOLD_BARN_TIME', 'BARN_ARRIVAL', 'ROUTE_DEPARTURE'];
+export const PAY_START_DEFAULT = 'TOLD_BARN_TIME';
+export const PAY_START_ACTIVE_WHEN_UNCHOSEN = PAY_START_DEFAULT;     // the old name; the answer is the owner's rule now
 export const PAY_START_NOTE = 'PAY START: ';
 const MIN_CREDIBLE_MINUTES = 15;
 
@@ -198,13 +205,13 @@ export async function payStartBasis(db) {
   } catch { row = null; }
   let chosen = null;
   try { chosen = row && row.value_json ? JSON.parse(row.value_json).start_basis : null; } catch { chosen = null; }
-  if (PAY_START_BASES.includes(chosen)) {
-    return { basis: chosen, chosen: true, chosen_at: row.updated_at || null, chosen_by: row.updated_by || null,
+  if (PAY_START_BASES.includes(chosen) && chosen !== PAY_START_DEFAULT) {
+    return { basis: chosen, chosen: true, explicit: true, chosen_at: row.updated_at || null, chosen_by: row.updated_by || null,
       says: chosen === 'BARN_ARRIVAL' ? 'Pay starts when the driver gets to the barn.'
         : 'Pay starts when the truck leaves the barn.' };
   }
-  return { basis: PAY_START_ACTIVE_WHEN_UNCHOSEN, chosen: false, chosen_at: null, chosen_by: null,
-    says: 'The owner has not chosen when pay starts. Until he does, HSF pays from when the truck leaves the barn.' };
+  return { basis: PAY_START_DEFAULT, chosen: true, explicit: false, chosen_at: '2026-10-11', chosen_by: 'OWNER',
+    says: 'Pay starts at the barn time you told the driver. With no told time on record it starts when he got to the barn.' };
 }
 
 /* --------------------------------------------------------------------------
@@ -312,17 +319,48 @@ export function endOfDay(f) {
   return { kind: 'UNKNOWN', at: null, source: null, evidence: null };
 }
 
-/* Where pay starts for this day under a basis. Under BARN_ARRIVAL with no arrival on record, the departure is used and
-   said to be a floor; it is a real time, not an invented one. */
+/* Where pay starts for this day under a basis. The owner's rule (TOLD_BARN_TIME) starts at the barn time he told the
+   driver (`f.told_barn_at`, attached by withToldBarnTimes), never after the truck left; with no told time it starts at
+   the barn arrival tap (`no_told`), and with neither at the departure, a floor that is a real time and not a guess.
+   Under an explicit BARN_ARRIVAL with no arrival on record, the departure is used and said to be a floor. */
 export function payStartFrom(f, basis) {
   const arrival = barnArrivalOf(f);
   const dep = f.departed_at || null;
+  if (basis === 'TOLD_BARN_TIME') {
+    const told = f.told_barn_at ? { at: f.told_barn_at, clock: f.told_barn_clock || clock(f.told_barn_at), source: f.told_barn_source || null } : null;
+    if (told && !(dep && ms(told.at) > ms(dep))) return { at: told.at, used: 'TOLD_BARN_TIME', fallback: false, no_told: false, told };
+    if (told && dep) return { at: dep, used: 'ROUTE_DEPARTURE', fallback: true, no_told: false, told_after_departure: true, told };
+    if (arrival) return { at: arrival, used: 'BARN_ARRIVAL', fallback: false, no_told: true, told: null };
+    if (dep) return { at: dep, used: 'ROUTE_DEPARTURE', fallback: true, no_told: true, told: null };
+    return { at: null, used: null, fallback: false, no_told: true, told: null };
+  }
   if (basis === 'BARN_ARRIVAL') {
     if (arrival) return { at: arrival, used: 'BARN_ARRIVAL', fallback: false };
     if (dep) return { at: dep, used: 'ROUTE_DEPARTURE', fallback: true };
     return { at: null, used: null, fallback: false };
   }
   return dep ? { at: dep, used: 'ROUTE_DEPARTURE', fallback: false } : { at: null, used: null, fallback: false };
+}
+
+/* WHICH SOURCE STARTED THE PAY, IN THE WORDS ON THE PAY RECORD (notes). The provenance the owner reads beside the hours:
+     PAY START: TOLD BARN TIME 7:00 AM (the driver group text you sent)
+     PAY START: BARN ARRIVAL (no told time)
+     PAY START: ROUTE DEPARTURE (no told time, no barn arrival)
+   An explicit override keeps the older words (PAY START: BARN_ARRIVAL). basisOfRecord reads either back. */
+export function payStartNote(start, basis) {
+  if (basis === 'TOLD_BARN_TIME') {
+    if (start.used === 'TOLD_BARN_TIME') {
+      return PAY_START_NOTE + 'TOLD BARN TIME ' + (start.told.clock || '') +
+        (start.told.source ? ' (' + TOLD_SOURCE_WORDS[start.told.source] + ')' : '');
+    }
+    if (start.told_after_departure) {
+      return PAY_START_NOTE + 'ROUTE DEPARTURE (the told time, ' + (start.told.clock || '') + ', was after the truck left)';
+    }
+    if (start.used === 'BARN_ARRIVAL') return PAY_START_NOTE + 'BARN ARRIVAL (no told time)';
+    return PAY_START_NOTE + 'ROUTE DEPARTURE (no told time, no barn arrival)';
+  }
+  return PAY_START_NOTE + (start.used || basis) +
+    (start.fallback ? '; no barn arrival recorded, so it starts when the truck left' : '');
 }
 
 /* Where paid time ends: FINISH DAY, unless it was closed on a later day (then unknown, as before). */
@@ -342,7 +380,7 @@ const hoursWords = (m) => (m / 60).toFixed(2) + ' h';
 
 /* WHAT EACH RULE WOULD PAY. Both answers, side by side, in the owner's words:
    "Arrival-based: 7.05 h / $112.80 · Departure-based: 5.53 h / $88.53". A side with no start is said to be unknown. */
-export function payBasisConsequence({ arrivalAt, departedAt, endAt, hourlyCents, policy = null }) {
+export function payBasisConsequence({ arrivalAt, departedAt, endAt, hourlyCents, policy = null, toldAt = null }) {
   const side = (start) => {
     const minutes = minutesBetween(start, endAt);
     return minutes === null ? { start_at: start || null, minutes: null, cents: null, words: 'unknown' }
@@ -350,10 +388,12 @@ export function payBasisConsequence({ arrivalAt, departedAt, endAt, hourlyCents,
   };
   const arrival = side(arrivalAt), departure = side(departedAt);
   const diff = arrival.cents !== null && departure.cents !== null ? arrival.cents - departure.cents : null;
+  const told = toldAt ? side(toldAt) : null;
   return {
-    arrival_based: arrival, departure_based: departure, difference_cents: diff,
-    active: policy ? policy.basis : PAY_START_ACTIVE_WHEN_UNCHOSEN, chosen: policy ? !!policy.chosen : false,
-    says: 'Arrival-based: ' + arrival.words + ' · Departure-based: ' + departure.words
+    arrival_based: arrival, departure_based: departure, difference_cents: diff, told_based: told,
+    active: policy ? policy.basis : PAY_START_DEFAULT, chosen: policy ? !!policy.chosen : false,
+    says: (told && told.minutes !== null ? 'Told-time: ' + told.words + ' · ' : '') +
+      'Arrival-based: ' + arrival.words + ' · Departure-based: ' + departure.words
   };
 }
 
@@ -368,7 +408,7 @@ export function returnTimeRequiredFrom(f, policy) {
   if (String(f.status || '').toUpperCase() === 'CANCELED') return null;
   const end = endOfDay(f);
   if (end.kind !== 'UNKNOWN') return null;
-  const start = payStartFrom(f, (policy && policy.basis) || PAY_START_ACTIVE_WHEN_UNCHOSEN);
+  const start = payStartFrom(f, (policy && policy.basis) || PAY_START_DEFAULT);
   /* No start means no pay window at all: PAY_HOURS_NEEDED asks for both ends, and asking for one of them twice is
      two cards for one question. */
   if (!start.at) return null;
@@ -396,6 +436,7 @@ export async function returnTimeRequired(db, { now = Date.now(), dataMode = 'PRO
         AND COALESCE(r.data_mode, 'PRODUCTION') = ? AND r.route_date >= ?`, [dataMode, from]).all(),
     policy ? Promise.resolve(policy) : payStartBasis(db)
   ]);
+  await withToldBarnTimes(db, (rows && rows.results) || []);
   return ((rows && rows.results) || []).map((f) => returnTimeRequiredFrom(f, pol)).filter(Boolean)
     .sort((a, b) => String(a.work_date).localeCompare(String(b.work_date)) ||
       String(a.driver_name).localeCompare(String(b.driver_name)));
@@ -430,13 +471,18 @@ export function returnTimeCard(r) {
 /* The basis a pay record was worked out under. Records written before timekeeping-1 carry no note and were all worked
    out from the departure. */
 export function basisOfRecord(notes) {
-  const m = new RegExp('^' + PAY_START_NOTE + '(BARN_ARRIVAL|ROUTE_DEPARTURE)').exec(String(notes || ''));
-  return m ? m[1] : 'ROUTE_DEPARTURE';
+  const m = new RegExp('^' + PAY_START_NOTE + '(TOLD BARN TIME|BARN[_ ]ARRIVAL|ROUTE[_ ]DEPARTURE)').exec(String(notes || ''));
+  return m ? m[1].replace(/ /g, '_') : 'ROUTE_DEPARTURE';
 }
 
 /* Unpaid app-derived pay whose amount depends on the policy: while it is not chosen, every unpaid day where the two
    rules differ; once it is chosen, every unpaid day worked out under the other rule. */
 export async function payStartReview(db, { policy = null, dataMode = 'PRODUCTION' } = {}) {
+  const pol0 = policy || await payStartBasis(db);
+  /* THE OWNER HAS CHOSEN (2026-10-11): pay starts at the barn time he told the driver. There is no "not chosen" question
+     to ask, and unpaid days recorded under an older rule are left exactly as they are. Only an explicit stored
+     override (BARN_ARRIVAL or ROUTE_DEPARTURE) still compares unpaid days against the other rule. */
+  if (!pol0.explicit) return { policy: pol0, rows: [] };
   const [rows, pol] = await Promise.all([
     factsStatement(db, `cmp.id IS NOT NULL AND COALESCE(r.data_mode, 'PRODUCTION') = ?`, [dataMode], {
       select: `w.id AS work_id, w.start_at AS work_start_at, w.end_at AS work_end_at, w.notes AS work_notes,
@@ -446,7 +492,7 @@ export async function payStartReview(db, { policy = null, dataMode = 'PRODUCTION
              JOIN employee_compensation cmp ON cmp.work_id = w.id AND cmp.status = 'RECORDED'
                                  AND cmp.payment_status = 'OWED' AND cmp.paid_cents IS NULL`
     }).all(),
-    policy ? Promise.resolve(policy) : payStartBasis(db)
+    Promise.resolve(pol0)
   ]);
   const out = [];
   for (const f of ((rows && rows.results) || [])) {
@@ -454,13 +500,9 @@ export async function payStartReview(db, { policy = null, dataMode = 'PRODUCTION
     const c = payBasisConsequence({ arrivalAt: barnArrivalOf(f), departedAt: f.departed_at || null, endAt: end,
       hourlyCents: Number(f.hourly_cents) || 1600, policy: pol });
     const used = basisOfRecord(f.work_notes);
-    if (!pol.chosen) {
-      if (c.difference_cents === null || c.difference_cents === 0) continue;
-    } else {
-      if (used === pol.basis) continue;
-      const want = pol.basis === 'BARN_ARRIVAL' ? c.arrival_based : c.departure_based;
-      if (want.cents === null || want.cents === (used === 'BARN_ARRIVAL' ? c.arrival_based : c.departure_based).cents) continue;
-    }
+    if (used === pol.basis || used === 'TOLD_BARN_TIME') continue;
+    const want = pol.basis === 'BARN_ARRIVAL' ? c.arrival_based : c.departure_based;
+    if (want.cents === null || want.cents === (used === 'BARN_ARRIVAL' ? c.arrival_based : c.departure_based).cents) continue;
     out.push({ route_id: f.route_id, driver_id: f.driver_id, driver_name: f.driver_name, work_date: f.route_date,
       work_id: f.work_id, compensation_id: f.comp_id, owed_cents: Number(f.owed_cents), record_basis: used,
       consequence: c });
@@ -472,16 +514,6 @@ export function payStartCard({ policy, rows }) {
   if (!rows.length) return null;
   const lines = rows.slice(0, 5).map((r) => first(r.driver_name) + ' ' + shortDate(r.work_date) + ': ' + r.consequence.says);
   const more = rows.length > 5 ? ' And ' + (rows.length - 5) + ' more.' : '';
-  if (!policy.chosen) {
-    return {
-      severity: 'WARN', type: 'PAY_START_NOT_CHOSEN',
-      title: 'WHEN DOES PAY START? ' + rows.length + (rows.length === 1 ? ' UNPAID DAY DEPENDS' : ' UNPAID DAYS DEPEND') + ' ON IT',
-      detail: lines.join('. ') + '.' + more + ' HSF is paying from leaving the barn until you choose.',
-      recommended_action: 'Decide whether pay starts when a driver gets to the barn or when the truck leaves it, ' +
-        'and apply it to everyone the same way.',
-      items: rows.length, record_ids: rows.map((r) => r.compensation_id)
-    };
-  }
   return {
     severity: 'WARN', type: 'PAY_START_NOT_CHOSEN',
     title: rows.length + (rows.length === 1 ? ' UNPAID DAY WAS' : ' UNPAID DAYS WERE') + ' WORKED OUT UNDER THE OTHER PAY RULE',
@@ -513,6 +545,7 @@ export async function shiftEvidence(db, routeId, { policy = null } = {}) {
       .first().catch(() => null)
   ]);
   if (!fRow) return null;
+  await withToldBarnTimes(db, [fRow]);
   const f = fRow;
   const dep = events;
   const L = (loads && loads.results) || [];
@@ -566,7 +599,9 @@ export async function shiftEvidence(db, routeId, { policy = null } = {}) {
       start_at: start.at, start_basis_used: start.used, start_is_departure_floor: start.fallback,
       end_at: endAt, minutes: minutesBetween(start.at, endAt),
       consequence: payBasisConsequence({ arrivalAt: arrival, departedAt: f.departed_at || null, endAt,
-        hourlyCents: hourly, policy: pol })
+        hourlyCents: hourly, policy: pol, toldAt: f.told_barn_at || null }),
+      told: f.told_barn_at ? { at: f.told_barn_at, clock: f.told_barn_clock, source: f.told_barn_source } : null,
+      start_note: payStartNote(start, pol.basis)
     }
   };
 }

@@ -255,7 +255,7 @@ async function main() {
   }
   const keyOf = (orderId) => Object.keys(ORD).find((k) => ORD[k] === orderId);
   await settle();
-  await stage('ORDERS', { stage: 'ORDERS', head: '3 ORDERS TO ANSWER', owner: LYLE, action: { label: 'REVIEW', act: 'msg-open' } });
+  await stage('ORDERS', { stage: 'ORDERS', head: '3 ORDERS TO ANSWER', owner: BRAY, action: { label: 'REVIEW', act: 'msg-open' } });
   const sendAcks = async () => {
     const list = ((await call('/api/operator/messages-due')).data.due || []).filter((m) => m.kind === 'ACKNOWLEDGMENT');
     for (const m of list) {
@@ -269,37 +269,38 @@ async function main() {
 
   /* ================================================================== 2-4. DRIVERS */
   console.log('\n==== 2. DRIVERS NEEDED ====');
-  let s = await stage('DRIVERS NEEDED', { stage: 'DRIVERS_NEEDED', head: 'NEED 1 DRIVER', owner: LYLE, action: { label: /^ASK [A-Z]+$/, act: 'outreach-open' } });
+  let s = await stage('DRIVERS NEEDED', { stage: 'DRIVERS_NEEDED', head: 'NEED 1 DRIVER', owner: BRAY, action: { label: /^ASK [A-Z]+$/, act: 'outreach-open' } });
   const d1 = await oneAnswer('DRIVERS NEEDED', s.j, s.jt);
   /* The engine names who to ask; the card must name the same person. */
   const X = d1 && d1.ask && d1.ask[0] ? byId(d1.ask[0].driver_id) : null;
   if (!X) { ok('the stored answer asks one of our drivers', false, d1 && d1.ask); return; }
   const Y = Object.values(DRV).find((v) => v.id !== X.id);
-  eq('  the one it asks is the one the stored answer names', s.j.action && s.j.action.label, 'ASK ' + X.first.toUpperCase());
+  eq('  the one it asks is the one the stored answer names (Bray’s button; Lyle waits)', s.b.action && s.b.action.label, 'ASK ' + X.first.toUpperCase());
   ok('  and it says what the work is', /barn \d{1,2}:\d{2} (AM|PM), done ~/.test(s.j.concern.says), s.j.concern.says);
 
+  /* Asking is ONE group text (owner rule 2026-10-11): the per-driver copied / sent actions are deleted. The driver being asked is
+     the only one on the TEAM list, so I SENT IT for the team marks exactly him as asked. */
   const offer = async (drv) => {
-    const v = (await call('/api/operator/outreach?date=' + D)).data;
-    const c = v.candidates.find((x) => x.driver_id === drv.id);
-    return call('/api/operator/outreach', { body: { date: D, driver_id: drv.id, action: 'sent', kind: 'WORK_OFFER', text: c && c.message } });
+    raw.prepare(`UPDATE drivers SET preferred_group = CASE WHEN id = ? THEN 1 ELSE 0 END WHERE id IN (?, ?)`).run(drv.id, DRV.arlo.id, DRV.bree.id);
+    return call('/api/operator/outreach', { body: { date: D, action: 'group_sent', scope: 'TEAM' } });
   };
   const answer = (drv, ans, said) => call('/api/operator/outreach', { body: { date: D, driver_id: drv.id, action: 'answer', answer: ans, said } });
 
   console.log('\n==== 3. DRIVERS CONTACTED ====');
   let r = await offer(X);
-  ok('setup: Lyle records the work offer to ' + X.first + ' as sent (HSF sends nothing)', r.status === 200 && r.data.message_sent_by_hsf === false, r.data);
+  ok('setup: Lyle records the work offer to ' + X.first + ' as asked, in the group text (HSF sends nothing)', r.status === 200 && r.data.message_sent_by_hsf === false && r.data.recipients === 1, r.data);
   tick(1);
-  s = await stage('DRIVERS CONTACTED', { stage: 'DRIVERS_CONTACTED', head: 'WAITING ON ' + X.first.toUpperCase(), owner: LYLE,
+  s = await stage('DRIVERS CONTACTED', { stage: 'DRIVERS_CONTACTED', head: 'WAITING ON ' + X.first.toUpperCase(), owner: BRAY,
     action: { label: 'RECORD ANSWER', act: 'outreach-open' } });
   await oneAnswer('DRIVERS CONTACTED', s.j, s.jt);
 
   console.log('\n==== ' + X.first + ' says NO ====');
   r = await answer(X, 'NO', 'can’t that Saturday');
   ok('setup: ' + X.first + '’s NO is recorded', r.status === 200 && r.data.status === 'UNAVAILABLE', r.data);
-  s = await stage('the NO, before the refresh', { stage: 'DRIVERS_NEEDED', head: 'STAFFING UPDATING', owner: LYLE, state: 'UNKNOWN' });
+  s = await stage('the NO, before the refresh', { stage: 'DRIVERS_NEEDED', head: 'STAFFING UPDATING', owner: BRAY, state: 'UNKNOWN' });
   ok('  unknown is never done: no driver step is counted', !s.j.done.includes('DRIVERS_NEEDED'), s.j.done);
   await settle();
-  s = await stage('DRIVERS NEEDED, again', { stage: 'DRIVERS_NEEDED', head: 'NEED 1 DRIVER', owner: LYLE,
+  s = await stage('DRIVERS NEEDED, again', { stage: 'DRIVERS_NEEDED', head: 'NEED 1 DRIVER', owner: BRAY,
     action: { label: 'ASK ' + Y.first.toUpperCase(), act: 'outreach-open' } });
   const d2 = await oneAnswer('DRIVERS NEEDED, again', s.j, s.jt);
   ok('  the new answer never asks ' + X.first + ' again', !!d2 && !(d2.ask || []).some((a) => a.driver_id === X.id) &&
@@ -314,14 +315,14 @@ async function main() {
   r = await offer(Y);
   ok('setup: Lyle records the work offer to ' + Y.first + ' as sent', r.status === 200, r.data);
   tick(1);
-  await stage('DRIVERS CONTACTED (' + Y.first + ')', { stage: 'DRIVERS_CONTACTED', head: 'WAITING ON ' + Y.first.toUpperCase(), owner: LYLE,
+  await stage('DRIVERS CONTACTED (' + Y.first + ')', { stage: 'DRIVERS_CONTACTED', head: 'WAITING ON ' + Y.first.toUpperCase(), owner: BRAY,
     action: { label: 'RECORD ANSWER', act: 'outreach-open' } });
 
   console.log('\n==== 4. DRIVERS CONFIRMED ====');
   r = await answer(Y, 'MAYBE', 'maybe, not sure yet');
   ok('setup: ' + Y.first + ' says maybe', r.status === 200 && r.data.status === 'UNSURE', r.data);
   await settle();
-  s = await stage('DRIVERS CONFIRMED', { stage: 'DRIVERS_CONFIRMED', head: Y.first.toUpperCase() + ' SAID MAYBE', owner: LYLE,
+  s = await stage('DRIVERS CONFIRMED', { stage: 'DRIVERS_CONFIRMED', head: Y.first.toUpperCase() + ' SAID MAYBE', owner: BRAY,
     action: { label: 'ASK SOMEONE ELSE', act: 'outreach-open' } });
   ok('  a maybe is not a yes: DRIVERS CONFIRMED is not done', !s.j.done.includes('DRIVERS_CONFIRMED'), s.j.done);
   await oneAnswer('DRIVERS CONFIRMED', s.j, s.jt);
@@ -329,7 +330,8 @@ async function main() {
   ok('setup: Lyle asks ' + Y.first + ' again, with the same work', r.status === 200, r.data);
   tick(1);
   r = await answer(Y, 'YES', 'yes, I can do it');
-  ok('setup: ' + Y.first + ' accepts THAT offer', r.status === 200 && r.data.status === 'WORK_CONFIRMED', r.data);
+  /* The group text carries no shift (owner rule 2026-10-11), so a YES to it is CAN DRIVE, all day: availability, not an accepted offer. */
+  ok('setup: ' + Y.first + ' says YES to the group text: CAN DRIVE, all day', r.status === 200 && r.data.status === 'CAN_DRIVE' && r.data.saved_as === 'CAN DRIVE, all day', r.data);
   await settle();
 
   /* ================================================================== 5. ROUTES READY */
@@ -369,17 +371,12 @@ async function main() {
   ok('pins: reset, so the day is sent on HSF’s own plan', r.status === 200, r.data);
   await settle();
 
-  /* ADVERSARIAL: the accepted offer binds with the tolerance, and only because it was accepted. */
-  const acceptedRow = () => raw.prepare(`SELECT a.*, o.window_start AS accepted_start, o.window_end AS accepted_end
-      FROM driver_availability a LEFT JOIN driver_outreach o ON o.id = a.commit_offer_id AND o.kind = 'WORK_OFFER'
-     WHERE a.driver_id = ? AND a.delivery_date = ?`).get(Y.id, D);
-  const accRow = acceptedRow();
-  const accWin = effectiveWindow(accRow);
-  eq('GRACE: ' + Y.first + '’s accepted offer binds at its end + ' + ACCEPTED_OFFER_TOLERANCE_MIN + ' min',
-    [accWin.basis, accWin.tolerance_min, accWin.end_min], ['ACCEPTED_OFFER', ACCEPTED_OFFER_TOLERANCE_MIN, hhmmMin(accRow.accepted_end) + ACCEPTED_OFFER_TOLERANCE_MIN]);
-  const planned = (await call('/api/operator/plan?date=' + D)).data;
-  const yPlan = ((planned && planned.plan && planned.plan.assignments) || []).find((a) => a.driver_id === Y.id);
-  ok('  the plan he is sent finishes inside it', !!yPlan && clockMin(yPlan.finishes) !== null && clockMin(yPlan.finishes) <= accWin.end_min, yPlan && yPlan.finishes);
+  /* ADVERSARIAL (was: the accepted offer binds with the tolerance, and only because it was accepted). The group text carries no
+     shift, so nobody accepts an offer in this scenario any more: Y's YES is CAN DRIVE, all day, and binds nothing but the end he
+     gave (none). The accepted-offer tolerance itself is still pinned by effectiveWindow below. */
+  const yRow = raw.prepare(`SELECT * FROM driver_availability WHERE driver_id = ? AND delivery_date = ?`).get(Y.id, D);
+  const yWin = effectiveWindow(yRow);
+  eq('GRACE: ' + Y.first + '’s plain YES binds no end and no tolerance (no accepted offer behind it)', [yWin.basis, yWin.tolerance_min, !!yRow.commit_offer_id], ['ASSUMED', 0, false]);
 
   const ap = await approveDay(helperCall, D);
   ok('Lyle sends the day (APPROVE_ALL, the one safe service)', ap.ok, { status: ap.status, data: ap.data && (ap.data.error || ap.data) });
@@ -387,7 +384,7 @@ async function main() {
 
   /* ================================================================== 6. CUSTOMER TEXTS SENT */
   console.log('\n==== 6. CUSTOMER TEXTS SENT ====');
-  s = await stage('CUSTOMER TEXTS, two days out', { stage: 'CUSTOMER_TEXTS_SENT', head: 'CUSTOMER TEXTS LATER', owner: LYLE, state: 'LATER' });
+  s = await stage('CUSTOMER TEXTS, two days out', { stage: 'CUSTOMER_TEXTS_SENT', head: 'CUSTOMER TEXTS LATER', owner: BRAY, state: 'LATER' });
   ok('  sent routes are the authority: drivers and routes done', ['DRIVERS_NEEDED', 'DRIVERS_CONTACTED', 'DRIVERS_CONFIRMED', 'ROUTES_READY'].every((x) => s.j.done.includes(x)), s.j.done);
   await oneAnswer('CUSTOMER TEXTS LATER', s.j, s.jt);
 
@@ -401,7 +398,7 @@ async function main() {
     stop_count_local: n, truck_matches: 1, unsent_events: 0, dead_events: 0, route_ready: 1, route_on_server: 'ROUTE' } });
 
   setClock(at(-1, '18:00'));
-  s = await stage('CUSTOMER TEXTS SENT', { stage: 'CUSTOMER_TEXTS_SENT', head: 'CUSTOMER TEXTS 3 READY', owner: LYLE, action: { label: 'REVIEW', act: 'texts-open' } });
+  s = await stage('CUSTOMER TEXTS SENT', { stage: 'CUSTOMER_TEXTS_SENT', head: 'CUSTOMER TEXTS 3 READY', owner: BRAY, action: { label: 'REVIEW', act: 'texts-open' } });
   await oneAnswer('CUSTOMER TEXTS', s.j, s.jt);
   const dayBefore = ((await call('/api/operator/messages-due')).data.due || []).filter((m) => /^DAY_BEFORE/.test(String(m.kind || '')) && m.delivery_date === D);
   eq('three day-before texts, none needing a decision', [dayBefore.length, dayBefore.filter((m) => m.needs_review).length], [3, 0]);
@@ -467,7 +464,7 @@ async function main() {
   const friRepair = repairs().filter((x) => x.trigger_kind === 'ORDER_ADDED' && x.verdict === 'NEEDS_APPROVAL').pop();
   ok('the late order’s repair waits for Lyle (NEEDS_APPROVAL)', !!friRepair, repairs());
   eq('  and TODAY carries one REVIEW REPAIR card for the day', openRepairCard(), 1);
-  await stage('ORDERS (the late order)', { stage: 'ORDERS', head: '1 ORDER TO ANSWER', owner: LYLE, action: { label: 'REVIEW', act: 'msg-open' } });
+  await stage('ORDERS (the late order)', { stage: 'ORDERS', head: '1 ORDER TO ANSWER', owner: BRAY, action: { label: 'REVIEW', act: 'msg-open' } });
   eq('the late order’s thank-you text', await sendAcks(), 1);
   await settle();
   await stage('ROUTES READY (the late order)', { stage: 'ROUTES_READY', head: '1 DELIVERY ON NO ROUTE', owner: LYLE, action: { label: 'PLAN THE DAY', act: 'go-routes' } });
@@ -523,8 +520,8 @@ async function main() {
   eq('  one live REVIEW REPAIR card for the day', openRepairCard(), 1);
 
   /* ADVERSARIAL: an exact end a person stated gets NO grace, even beside an accepted offer. */
-  const hardWin = effectiveWindow(acceptedRow());
-  eq('GRACE: "done by 11:00" binds at exactly 11:00 with zero tolerance, though his accepted offer ran later',
+  const hardWin = effectiveWindow(raw.prepare(`SELECT * FROM driver_availability WHERE driver_id = ? AND delivery_date = ?`).get(Y.id, D));
+  eq('GRACE: "done by 11:00" binds at exactly 11:00 with zero tolerance',
     [hardWin.basis, hardWin.end, hardWin.tolerance_min, hardWin.end_is_hard], ['DRIVER_HARD', '11:00', 0, true]);
   const held = (await call('/api/operator/plan?date=' + D + '&replan=1')).data || {};
   const yHeld = ((held.plan && held.plan.assignments) || []).find((a) => a.driver_id === Y.id);
@@ -691,8 +688,11 @@ async function main() {
       await refreshStaffing(db, ENV, { throttle: false, include: [D], force: [D] });
       await syncOutreachObligations(db, D, {});
       let refused = null;
-      try { await recordOutreach(db, { date: D, driver_id: X.id, action: 'sent', kind: 'WORK_OFFER', text: 'ZZ offer' }); } catch (e) { refused = e.code; }
-      attempts.push({ day: k, what: 'work offer to the NO driver for D', says: refused });
+      /* The group text for D leaves out a driver who said NO: asking again cannot reach him. */
+      raw.prepare(`UPDATE drivers SET preferred_group = 1 WHERE id IN (?, ?)`).run(DRV.arlo.id, DRV.bree.id);
+      try { await recordOutreach(db, { date: D, action: 'group_sent', scope: 'TEAM' }); } catch (e) { refused = e.code; }
+      const askedNo = raw.prepare(`SELECT COUNT(*) AS n FROM driver_outreach WHERE driver_id = ? AND delivery_date = ? AND state = 'SENT' AND reason = 'GROUP_TEAM'`).get(X.id, D).n;
+      attempts.push({ day: k, what: 'work offer to the NO driver for D', says: refused, asked_no: askedNo });
       /* R2: the driver's close replayed from the phone's queue. */
       attempt(k, 'day-close replayed', await call('/api/driver/day-close', { token: Y.token, body: { route_id: R.id, closed_at: at(0, '12:55'),
         return_kind: 'BARN', return_at: at(0, '12:55'), money_handoff: 'DONE', property_handoff: 'DONE', stops_total: 4, stops_settled: 4, write_key: 'oca-close-' + R.id } }));
@@ -792,7 +792,7 @@ async function main() {
   eq('R4 the NO: never asked again, never pending, never counted, no outreach or staffing card', bad.R4, []);
   eq('  a group round for the gone day is refused, and the override still leaves the NO alone',
     ['group round for D', 'group round for D, override'].map(statusOf), [400, 200]);
-  eq('  and no work offer can be recorded to him for that day', (attempts.find((a) => a.what === 'work offer to the NO driver for D') || {}).says, 'NO_WORK_TO_OFFER');
+  eq('  and the group text for that day never reaches him (he said NO)', (attempts.find((a) => a.what === 'work offer to the NO driver for D') || {}).asked_no, 0);
   eq('R5 old promise windows: no day-before text, update, promise-risk or ETA card for the delivered orders, even after a window correction and a replan', bad.R5, []);
   eq('R6 repairs: the held one never comes back after DAY CLOSED, the answered one stays answered, and a late hours change raises nothing', bad.R6, []);
 
@@ -824,19 +824,19 @@ async function main() {
     ok('a cheaper swap on a staffed day: he is kept (never REPLACE), and a keep-or-release question is raised',
       cheaper.mode !== 'REPLACE' && cheaper.state === 'ENOUGH' && !!cheaper.decision_needed && cheaper.decision_needed.kind === 'KEEP_OR_RELEASE',
       { mode: cheaper.mode, state: cheaper.state, dn: cheaper.decision_needed });
-    const c1 = cardFor(cheaper, LYLE);
-    eq('  the stored answer’s card: KEEP OR RELEASE BREE?, DECIDE, Lyle’s, the driver steps not done',
+    const c1 = cardFor(cheaper, BRAY);
+    eq('  the stored answer’s card: KEEP OR RELEASE BREE?, DECIDE, Bray’s (staffing is his), the driver steps not done',
       [c1.stage, c1.concern.head, c1.action && c1.action.label, c1.owner, c1.done.includes('DRIVERS_NEEDED')],
-      ['DRIVERS_NEEDED', 'KEEP OR RELEASE BREE?', 'DECIDE', LYLE, false]);
+      ['DRIVERS_NEEDED', 'KEEP OR RELEASE BREE?', 'DECIDE', BRAY, false]);
     const infeasible = decide({ confirmed: 1, confirmed_ids: ['yd'], accepted_ids: ['yd'], names, base: W(['yd'], 20000, false),
       options: [{ added: ['zd'], summary: W(['zd'], 25000) }, { added: ['zd'], keep_for: 'zd', summary: W(['yd', 'zd'], 26000, false) }] });
     eq('keeping him is infeasible: still a decision, never a replacement', [infeasible.mode, infeasible.decision_needed && infeasible.decision_needed.why],
       ['KEEP_OR_RELEASE', 'KEEP_NOT_FEASIBLE']);
-    const c2 = cardFor(infeasible, LYLE);
+    const c2 = cardFor(infeasible, BRAY);
     eq('  the card asks; it never says NEED 1 DRIVER / ASK CYRUS', [c2.concern.head, c2.action && c2.action.label, /ASK CYRUS|NEED 1 DRIVER/.test(JSON.stringify(c2))],
       ['KEEP OR RELEASE BREE?', 'DECIDE', false]);
-    const b2 = cardFor(infeasible, BRAY);
-    eq('  Bray sees it waiting on Lyle, with no button', [b2.action, b2.waiting_on], [null, 'LYLE']);
+    const b2 = cardFor(infeasible, LYLE);
+    eq('  Lyle sees it waiting on Bray, with no button', [b2.action, b2.waiting_on], [null, 'BRAY']);
   }
   {
     /* The real day: once Y accepted, every plan sent kept him, and the first-asked NO never drove. */

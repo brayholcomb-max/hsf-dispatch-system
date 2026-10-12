@@ -41,6 +41,8 @@ import { committedPlan } from './committed-plan.mjs';
 import { trucksByDriver, planningCapacityOf } from './trucks.mjs';
 import { loadDayPacket } from './day-packet-store.mjs';
 import { properFirstName } from './customer-name.mjs';
+import { stageOwner, ownerOf, OWNERS } from './task-ownership.mjs';
+const stageOwnerOfType = (type) => ownerOf({ type }).owner;
 
 export const STAGES = [
   'ORDERS', 'DRIVERS_NEEDED', 'DRIVERS_CONTACTED', 'DRIVERS_CONFIRMED', 'ROUTES_READY',
@@ -56,15 +58,12 @@ export const STAGE_WORDS = {
   DRIVERS_PAID: 'DRIVER PAY', DAY_CLOSED: 'CLOSE THE DAY'
 };
 
-/* WHOSE STEP IS IT. Owner decisions (OS1): Lyle asks drivers (D1); money back and driver pay are
-   Bray's (D1b); closing the day is Lyle's, and it waits for drivers to be paid (D2). The identities
-   are the ones TODAY splits by (task-ownership.mjs): OPERATOR is Lyle, BRAY is Bray. */
-export const LYLE = 'OPERATOR', BRAY = 'BRAY';
-export const STAGE_OWNER = {
-  ORDERS: LYLE, DRIVERS_NEEDED: LYLE, DRIVERS_CONTACTED: LYLE, DRIVERS_CONFIRMED: LYLE,
-  ROUTES_READY: LYLE, CUSTOMER_TEXTS_SENT: LYLE, DRIVER_LYLE_PACKET: BRAY, DRIVER_PHONES_READY: LYLE, READY_FOR_TOMORROW: LYLE,
-  ROUTES_COMPLETE: LYLE, MONEY_BACK: BRAY, DRIVERS_PAID: BRAY, DAY_CLOSED: LYLE
-};
+/* WHOSE STEP IS IT. ONE MAP (operator-release-b-1): task-ownership.mjs decides, by the card type that does the
+   stage's work (STAGE_CARD_TYPE there), and this file reads it. It used to keep its own copy, which went on saying
+   Lyle for the driver stages and the customer texts after those cards became Bray's. The identities are the ones
+   TODAY splits by: OPERATOR is Lyle, BRAY is Bray. */
+export const LYLE = OWNERS.LYLE, BRAY = OWNERS.BRAY;
+export const STAGE_OWNER = Object.freeze(Object.fromEntries(STAGES.map((s) => [s, stageOwner(s)])));
 const PERSON = { [LYLE]: 'Lyle', [BRAY]: 'Bray' };
 /* Acts that keep their button for either person (said, never a lock): the long-distance fee texts and the
    driver / Lyle texts, which either owner may need to send when the other is unreachable. */
@@ -187,7 +186,8 @@ function stepOrders(f) {
   const action = fees.length ? { label: 'PRICE IT', act: 'distance-open', id: fees[0].order_id }
     : (acks.length ? { label: 'REVIEW', act: 'msg-open', id: acks[0].order_id, mtype: acks[0].type }
       : { label: 'OPEN THE ORDER', act: 'order-edit', id: unpriced[0].order_id });
-  return { state: 'NOW', concern, action };
+  /* THE THANK-YOU TEXT FOR A NEW ORDER IS BRAY'S (customer texting, task-ownership.mjs); a price or an order to open is Lyle's. */
+  return { state: 'NOW', concern, action, ...(action.act === 'msg-open' ? { owner: stageOwnerOfType('CUSTOMER_MESSAGE_ACK') } : {}) };
 }
 
 /* THE ONE ADAPTER FOR "ARE THERE ENOUGH DRIVERS" (owner-review-train-3). SATURDAY READY needs enough drivers
@@ -676,7 +676,8 @@ export function dayCycle(facts, { viewer = null, today } = {}) {
      offers the plan, instead of "staffing updating". */
   const unrouted = Number((f.orders && f.orders.unrouted) || 0);
   if ((rel.isToday || rel.isTomorrow) && !rel.departed && unrouted) {
-    const sentinel = { state: 'NOW', concern: { code: 'DELIVERIES_NOT_PLANNED', count: unrouted,
+    /* PLANNING THE DAY IS LYLE'S, whichever driver stage it stands in front of. */
+    const sentinel = { state: 'NOW', owner: LYLE, concern: { code: 'DELIVERIES_NOT_PLANNED', count: unrouted,
       head: plural(unrouted, 'DELIVERY', 'DELIVERIES') + (unrouted === 1 ? ' HAS' : ' HAVE') + ' NO DRIVER OR ROUTE',
       says: 'Booked for ' + (rel.isToday ? 'today' : 'tomorrow') + ' and nobody is set to take ' +
         (unrouted === 1 ? 'it' : 'them') + '. Plan the day, move ' + (unrouted === 1 ? 'it' : 'them') + ', or cancel.' },
@@ -1005,7 +1006,10 @@ export async function loadDayFacts(db, date, { today, have = {}, currentGenerati
   const askState = (c) => {
     const liveOffer = c.live && c.live.kind === 'WORK_OFFER';
     if (c.status === 'WORK_CONFIRMED' || c.status === 'ASSIGNED') return null;
-    if (c.status === 'WORK_OFFERED' || (c.status === 'ASKED' && liveOffer)) return 'WAITING';
+    /* ASKED IN THE GROUP TEXT COUNTS (owner rule 2026-10-11): I SENT IT on the one group text writes every recipient's ask as a
+       group-text row, not a per-driver work offer, and a driver the plan needs who was asked that way is waiting on his answer.
+       Read only as a work offer, the card said nobody was left to ask the moment the text was sent. */
+    if (c.status === 'WORK_OFFERED' || (c.status === 'ASKED' && (liveOffer || c.outreach_type === 'WORK_OFFER'))) return 'WAITING';
     /* "Not sure" to work the plan needs is an answer, and it is not a yes. */
     if (c.outreach_type === 'WORK_OFFER' && !c.live && c.status === 'UNSURE') return 'ANSWERED';
     if (c.outreach_type === 'WORK_OFFER' && !c.live) return 'TO_ASK';

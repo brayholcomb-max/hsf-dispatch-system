@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.120';
+  var OPERATOR_BUILD = 'Operator 5.0H.120.1';
 
   var state = {
     screen: 'today',
@@ -2241,10 +2241,10 @@
   /* ---------------------------------------------------------------------------
      DRIVER OUTREACH (DO1, 2026-09-22)
 
-     Bray's sheet for one day. The staffing engine already decided who is needed; this shows who to
-     text, which KIND of ask it is — a SOFT ASK promises nothing, a WORK OFFER is real work from the
-     current plan — the words, and a one-line way to record the reply. HSF never sends: TEXT copies
-     the words and opens Messages, I SENT IT is Bray's own confirmation.
+     Bray's sheet for one day. The staffing engine already decided who is needed; this shows the ONE group text
+     (the team, then everyone else), who is on it, and a one-tap way to record each reply. HSF never sends: TEXT opens
+     Google Voice with the group text, I SENT IT is Bray's own confirmation. (A card still carries which KIND of need it
+     is, a SOFT ASK or a WORK OFFER, but there is no per-driver draft any more.)
      --------------------------------------------------------------------------- */
   var OUTREACH_PILL = {
     WORK_CONFIRMED: 'pill--ok', ASSIGNED: 'pill--ok', CAN_DRIVE: 'pill--ok', WORK_OFFERED: 'pill--warn',
@@ -2287,10 +2287,9 @@
     }
     if (c.truck) facts.push(['Truck', c.truck === 'ESTIMATED' ? 'size estimated' : (c.truck === 'OBSERVED' ? 'seen on a real load' : 'size stated')]);
     var needs = c.group === 'NEEDS_ASKING';
-    /* NO TEXT BUTTON ON A PERSON (owner rule 2026-10-11): drivers are asked by ONE group text, in the two steps above
-       the list (TEAM, then EVERYONE ELSE if still short). A card records the ANSWER and nothing else. A drafted WORK
-       OFFER, which is not an availability ask, is shown as words only. */
-    var msg = isOffer && c.message ? '<p class="riskmsg" id="omsg_' + esc(c.driver_id) + '">' + esc(c.message) + '</p>' : '';
+    /* NO TEXT ON A PERSON (owner rule 2026-10-11): drivers are asked by ONE group text, in the two steps above the list
+       (TEAM, then EVERYONE ELSE if still short). A card records the ANSWER and nothing else; the per-driver WORK OFFER
+       draft is deleted (operator-release-b-1). */
     var changed = c.shift_changed
       ? '<p class="note-inline"><strong>Shift changed.</strong> ' + esc(c.shift_changed.words) + '</p>' +
         (c.shift_changed.kind === 'WORK_REMOVED'
@@ -2311,7 +2310,7 @@
       (c.note ? '<p class="sub">They said: “' + esc(c.note) + '”</p>' : '') +
       override +
       (c.reconfirm && c.reconfirm.length ? '<p class="note-inline">' + esc(c.reconfirm.join(' ')) + '</p>' : '') +
-      changed + badge + msg + (sub ? '<p class="sub">' + esc(sub) + '</p>' : '') +
+      changed + badge + (sub ? '<p class="sub">' + esc(sub) + '</p>' : '') +
       /* THEIR ANSWER IS THREE BUTTONS (owner-review-train-3, owner 2026-10-08: "no free-text box, just YES / NOT
          SURE / NO"). YES needs no hours: it means the whole day (availability-truth-1: stored as the planner's
          YES, never as a MAYBE), and a limited day is the Who-is-driving sheet's optional hours. The server's
@@ -2387,16 +2386,13 @@
     }
     var byId = {};
     (v.candidates || []).forEach(function (c) { byId[c.driver_id] = c; });
-    var lead = true;
     var groups = '';
     OUTREACH_GROUPS.forEach(function (g) {
       var ids = ((v.groups || {})[g[0]] || []).filter(function (id) { return byId[id]; });
       if (!ids.length) return;
       var cards = ids.map(function (id, i) {
         var c = byId[id];
-        var isLead = lead && g[0] === 'NEEDS_ASKING' && (c.message || c.ask_text);
-        if (isLead) lead = false;
-        return { html: outreachCardHtml(c, !!isLead, d), i: i };
+        return { html: outreachCardHtml(c, false, d), i: i };
       });
       var SHOW = 8;
       var head = cards.slice(0, g[0] === 'NEEDS_ASKING' ? SHOW : cards.length).map(function (x) { return x.html; }).join('');
@@ -8949,7 +8945,7 @@
       return '<h3 class="avl-wave-h">First wave · ask these first</h3>' +
         wave.map(oneRow).join('') +
         '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--quiet btn--sm" data-act="ask-drivers">ASK DRIVERS</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-open" data-date="' + esc(board.delivery_date) + '">ASK DRIVERS</button>' +
         '</div>' +
         (inPlayOthers.length
           ? '<h3 class="avl-wave-h">Other drivers</h3>' + inPlayOthers.map(oneRow).join('')
@@ -8964,7 +8960,7 @@
     }
 
     return '<div class="rowcard-actions">' +
-        '<button type="button" class="btn btn--dark btn--sm" data-act="ask-drivers">' +
+        '<button type="button" class="btn btn--dark btn--sm" data-act="outreach-open" data-date="' + esc(board.delivery_date) + '">' +
           'ASK DRIVERS</button>' +
       '</div>' +
       (inPlay.length
@@ -9094,40 +9090,9 @@
     }).catch(function (err) { toast(err.message); });
   }
 
-  /* ASK DRIVERS — a message Harlan sends himself.
-
-     Deliberately NOT an SMS integration. This app has no messaging
-     infrastructure and pretending otherwise would mean a driver never got asked
-     while a screen said they had been. It writes the words and copies them; the
-     sending is a human tapping send in their own Messages app, which is exactly
-     how it works today. */
-  function openAskDriversSheet() {
-    var board = state.board;
-    if (!board) return;
-    var day = board.day || {};
-    var unknown = (board.drivers || []).filter(function (d) {
-      return d.availability !== 'YES' && d.availability !== 'NO'; });
-    var text = 'HSF ' + board.delivery_date + ' — can you drive this Saturday? ' +
-      (day.orders ? day.orders + ' deliveries on the books. ' : '') +
-      'Reply YES or NO and I will put you down.';
-
-    openSheet({
-      title: 'Ask about ' + board.delivery_date,
-      subtitle: unknown.length + ' driver(s) have not answered',
-      okLabel: null,
-      body:
-        '<textarea class="msgbox" id="askText" rows="4">' + esc(text) + '</textarea>' +
-        '<div class="reread"><strong>Nothing is sent from here.</strong> This app ' +
-          'does not send messages. Copy the words, send them from your own phone, ' +
-          'then tap each answer in on the availability list.</div>' +
-        '<button type="button" class="btn btn--primary" data-act="copy-ask">COPY THE MESSAGE</button>' +
-        (unknown.length
-          ? '<h3>Still to answer</h3><p class="sub">' +
-            esc(unknown.slice(0, 20).map(function (d) { return d.driver_name; }).join(', ')) +
-            (unknown.length > 20 ? ' and ' + (unknown.length - 20) + ' more' : '') + '</p>'
-          : '<p class="sub">Everybody has answered.</p>')
-    });
-  }
+  /* ASKING DRIVERS IS ONE GROUP TEXT (owner rule 2026-10-11, operator-release-b-1). The older ASK DRIVERS sheet, with its
+     own drafted message and COPY THE MESSAGE, is deleted: ASK DRIVERS opens the drivers sheet (openOutreachSheet), which
+     holds the two-step group text (the team, then everyone else). */
 
   /* ---------------------------------------------------------------------------
      WHAT DO I ASK HIM (5.0H.20, Part 7)
@@ -9308,7 +9273,10 @@
     if (main && opens && main.closest('.exc, .card--cycle') === card) main.click();
   });
   var TAP_ALSO_OPENS = { 'repair-settle': 1, 'msg-open': 1, 'pair-driver': 1, 'roster-open': 1, 'dayafter-open': 1, 'dm-hours': 1,
-    'go-labor-end': 1, 'preflight-retry': 1 };
+    'go-labor-end': 1, 'preflight-retry': 1,
+    /* The day card's customer-texts button (Bray's since owner rule 2026-10-11) opens the review sheet of the day's texts and sends nothing,
+       like msg-open: tapping the card is the way in. */
+    'texts-open': 1 };
 
   document.addEventListener('click', function (e) {
     var t = e.target.closest && e.target.closest('[data-act]');
@@ -9438,7 +9406,7 @@
     }
     if (act === 'outreach-choose') {
       return outreachPost({ date: t.getAttribute('data-date'), action: 'choose', option: t.getAttribute('data-option') })
-        .then(function () { toast('Plan chosen. The work offers are written below.'); return refreshOutreachSheet(); })
+        .then(function () { toast('Plan chosen. Ask the drivers in the group text above.'); return refreshOutreachSheet(); })
         .catch(function (e) { toast('Could not choose that: ' + e.message); });
     }
     if (act === 'outreach-release') {
@@ -9618,28 +9586,6 @@
         body: 'Every driver on this plan gets their route. Approving again later creates a new version they must accept.',
         confirmLabel: 'YES, SEND THEM'
       }, approveAll);
-    }
-    if (act === 'avail-start') return askAvailability('PREFERRED');
-    if (act === 'avail-copy') {
-      var box = el('availMsg');
-      if (box && navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(box.value).then(
-          function () { toast('Copied — send it in the group chat'); },
-          function () { box.select(); });
-      } else if (box) { box.select(); }
-      return;
-    }
-    if (act === 'avail-widen') {
-      return api('/operator/availability?date=' + encodeURIComponent(state.routeDate))
-        .then(function (d) {
-          return openConfirm({
-            title: 'Widen to more drivers?',
-            body: d.widen_would_ask + ' more driver(s) will be recorded as WAITING FOR REPLY. ' +
-              'Anyone who has already answered is left exactly as they are.',
-            detail: 'This does not send a text either — copy the message and send it yourself.',
-            confirmLabel: 'YES, WIDEN'
-          }, function () { return askAvailability('ALL'); });
-        });
     }
     if (act === 'avail') return setDriverAvailability(t.getAttribute('data-id'),
                                                      t.getAttribute('data-resp'));
@@ -9882,10 +9828,9 @@
     if (act === 'truck-pick') {
       return setDayTruck(t.getAttribute('data-driver'), t.getAttribute('data-truck'));
     }
-    if (act === 'ask-drivers') return openAskDriversSheet();
     if (act === 'ask-truck') return openAskTruckSheet(t.getAttribute('data-driver'));
-    if (act === 'copy-ask' || act === 'copy-ask-truck') {
-      var box = el(act === 'copy-ask' ? 'askText' : 'askTruckText');
+    if (act === 'copy-ask-truck') {
+      var box = el('askTruckText');
       if (!box) return;
       box.focus(); box.select();
       var done = false;
@@ -11171,7 +11116,13 @@
             ? '<span class="err">' + x.cash_uncounted_deliveries +
               (x.cash_uncounted_deliveries === 1 ? ' delivery' : ' deliveries') + ' with no counted figure</span>'
             : '\u2713 nothing out') + '</dd></div>');
-      if (x.tips_kept_cents > 0) {
+      if (x.tips_hsf_holds_cents > 0) {
+        rows.push('<div class="kv"><dt>Tip money HSF holds for him</dt><dd>' + dmMoney(x.tips_hsf_holds_cents) +
+          '</dd></div><p class="sub">His money, not revenue and not an expense. HSF owes him only this part.</p>');
+        if (x.tips_cash_kept_cents > 0) {
+          rows.push('<div class="kv"><dt>Tips kept by driver (cash)</dt><dd>' + dmMoney(x.tips_cash_kept_cents) + '</dd></div>');
+        }
+      } else if (x.tips_kept_cents > 0) {
         rows.push('<div class="kv"><dt>Tips he keeps</dt><dd>' + dmMoney(x.tips_kept_cents) + '</dd></div>');
       }
       rows.push('<div class="kv"><dt>Hours</dt><dd>' +
@@ -11183,6 +11134,10 @@
       }
       if (x.bonus_cents > 0) {
         rows.push('<div class="kv"><dt>Review bonuses</dt><dd>' + dmMoney(x.bonus_cents) + '</dd></div>');
+      }
+      if (x.referral_bonus_cents > 0) {
+        rows.push('<div class="kv"><dt>Referral bonus' + (x.referral_bonus_count > 1 ? ' (' + x.referral_bonus_count + ' orders)' : '') + '</dt><dd>' +
+          dmMoney(x.referral_bonus_cents) + '</dd></div>');
       }
       if (x.bonus_advisory > 0) {
         rows.push('<p class="sub">' + x.bonus_advisory + ' older review bonus' +
@@ -13756,7 +13711,7 @@
       var m = r.money;
 
       var lines = function (rows) {
-        return '<ul class="list small">' + rows.map(function (x) {
+        return '<ul class="list small">' + rows.filter(Boolean).map(function (x) {
           return '<li>' + x + '</li>'; }).join('') + '</ul>';
       };
 
@@ -13783,6 +13738,8 @@
               (dr.display.hourly_pay ? ' · ' + esc(dr.display.hourly_pay) : ''),
             'Review bonuses: <strong>' + esc(dr.display.review_bonus) + '</strong>' +
               (dr.review_bonus_count ? '' : ' (none confirmed)'),
+            (dr.referral_bonus_cents ? 'Referral bonus: <strong>' + esc(dr.display.referral_bonus) + '</strong>' +
+              (dr.referral_bonus_count > 1 ? ' (' + dr.referral_bonus_count + ' orders)' : '') : null),
             'Tips he keeps: <strong>' + esc(dr.display.tips) + '</strong>'
           ]) +
           '<p>' + owed + '</p>' +
@@ -14842,32 +14799,10 @@
   function loadAvailability() {
     api('/operator/availability?date=' + encodeURIComponent(state.routeDate)).then(function (d) {
       var c = d.counts || {};
-      var stage = d.stage || 'NOT_STARTED';
 
-      /* The primary action, and directly under it what it will actually do.
-         The old button said "OPEN THE ROUND (mark everyone PENDING)", which
-         told the owner neither who would be asked nor that nothing gets sent. */
-      var primary;
-      if (stage === 'NOT_STARTED') {
-        primary =
-          '<button type="button" class="btn btn--primary btn--big" data-act="avail-start">' +
-            'START AVAILABILITY CHECK</button>' +
-          '<p class="sub">Records the preferred drivers as waiting for a reply. ' +
-            'It does not send the group text. Copy and send the text, then record each answer.</p>';
-      } else {
-        primary =
-          '<div class="note-inline"><strong>Preferred drivers asked' +
-            (d.asked_at ? ' at ' + esc(prettyClock(d.asked_at)) : '') + '.</strong> ' +
-            (d.widen_after
-              ? 'Wait until ' + esc(prettyClock(d.widen_after)) + ', or widen now if you need more coverage.'
-              : 'Widen if you need more coverage.') +
-          '</div>' +
-          (d.widen_would_ask
-            ? '<button type="button" class="btn btn--dark" data-act="avail-widen">' +
-                'WIDEN TO MORE DRIVERS (' + d.widen_would_ask + ')</button>'
-            : '<p class="sub">Everyone on the roster has been asked.</p>');
-      }
-
+      /* ONE WAY TO ASK (owner rule 2026-10-11, operator-release-b-1). This screen used to carry its own group-chat text
+         (COPY THE MESSAGE), START AVAILABILITY CHECK and WIDEN TO MORE DRIVERS. Drivers are asked by one group text, in two
+         steps (the team, then everyone else), in the drivers sheet; this screen opens it and records the answers. */
       el('availBody').innerHTML =
         '<div class="card">' +
           '<h3>' + esc(d.delivery_date) + '</h3>' +
@@ -14877,18 +14812,13 @@
         '</div>' +
 
         '<div class="card">' +
-          '<h3>1. Send this in the group chat</h3>' +
-          '<textarea class="msgbox" id="availMsg" rows="4">' + esc(d.group_message) + '</textarea>' +
-          '<button type="button" class="btn btn--dark btn--sm" data-act="avail-copy">COPY THE MESSAGE</button>' +
+          '<h3>1. Ask the drivers</h3>' +
+          '<p class="sub">Drivers are asked by one group text, the team first and everyone else only if the day is still short.</p>' +
+          '<button type="button" class="btn btn--primary" data-act="outreach-open" data-date="' + esc(d.delivery_date) + '">ASK DRIVERS</button>' +
         '</div>' +
 
         '<div class="card">' +
-          '<h3>2. Record who you asked</h3>' +
-          primary +
-        '</div>' +
-
-        '<div class="card">' +
-          '<h3>3. Record the answers</h3>' +
+          '<h3>2. Record the answers</h3>' +
           '<p class="sub">' +
             c.available + ' available · ' + c.waiting_for_reply + ' waiting for a reply · ' +
             c.not_available + ' not available · ' + c.not_asked + ' not asked</p>' +
@@ -14918,21 +14848,6 @@
           '</div>' +
         '</div>';
     }).catch(function (err) { el('availBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>'; });
-  }
-
-  function askAvailability(scope) {
-    return api('/operator/availability', {
-      method: 'POST',
-      body: {
-        date: state.routeDate, scope: scope || 'PREFERRED',
-        requested_start: '08:00', estimated_end: '15:00'
-      }
-    }).then(function (r) {
-      /* Never says "sent". It changed a database column, and the wording says
-         exactly that. */
-      toast(r.marked_waiting + ' driver(s) recorded as waiting for a reply — no text was sent.');
-      loadAvailability();
-    }).catch(function (err) { toast('Failed: ' + err.message); });
   }
 
   /* HISTORICAL REVIEW BONUS — VERIFY BEFORE PAYING (P5C, 2026-09-20).

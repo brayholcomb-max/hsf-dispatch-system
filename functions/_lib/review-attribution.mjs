@@ -1,9 +1,24 @@
 /* FROM A REVIEW TO A DRIVER'S $5 (P5B, 2026-09-20)
  *
- * WHAT THIS IS FOR. HSF pays a driver $5 when a real review independently names them. Until now
- * that was a thing somebody worked out by hand. This decides it from evidence, in a chain where
- * every link can refuse: review -> completed delivery -> actual driver -> qualifying rating ->
- * one bonus. A break anywhere stops the chain and says which link broke.
+ * THE BUSINESS RULE (owner, 2026-10-11; it replaces "a review that independently names the driver").
+ *
+ *   A review LINKED TO A DELIVERED ORDER earns the driver who actually delivered it $5, once, when it is
+ *   FIVE STARS. The review does not have to name the driver, and it does not need any text: the customer's
+ *   review of a delivery the driver was on is the credit. (Reviewer names on Google can differ from the
+ *   order: Kathryn Morland = Kathryn Hillingham. That is the match's job, below, not the driver's.)
+ *
+ *     LINKED     the match is CONFIDENT: a person confirmed it, the sheet named the customer, or the phone matched
+ *                exactly. A POSSIBLE match (the names line up and nothing else does) still needs a person to
+ *                confirm it first. Paying on a name match alone is the one thing that never happens.
+ *     DRIVER     delivered-by truth (delivered-by.mjs) says who did it: CONFIRMED_IN_APP only. ASSIGNED_ONLY is who
+ *                was MEANT to take it, UNKNOWN is nobody, and neither pays.
+ *     FIVE STARS the rating is the rule. A missing rating is an unknown, not a failure; a 4 does not pay.
+ *     ONCE       one bonus per review, kept by the database (UNIQUE index on driver_bonuses.review_match_id).
+ *
+ * WHAT THIS IS FOR. HSF pays a driver $5 for a five-star review of his delivery. Until now that was a
+ * thing somebody worked out by hand. This decides it from evidence, in a chain where every link can
+ * refuse: review -> completed delivery -> actual driver -> qualifying rating -> one bonus. A break
+ * anywhere stops the chain and says which link broke.
  *
  * WHAT THE AUDIT FOUND, and it shapes everything below. On 2026-09-20 production held 168
  * reviews. NONE of them carried a rating. None carried review text. Every one carried the same
@@ -179,8 +194,9 @@ export async function bonusDecision(db, match, { existingBonus = null } = {}) {
     amount_cents: BONUS_CENTS,
     /* Written on the object so the next reader does not have to reconstruct the policy. */
     policy: 'A ' + QUALIFYING_RATING + '-star review, confidently matched to a delivery a ' +
-      'driver confirmed in the app, earns one $' + (BONUS_CENTS / 100) + ' bonus. HSF never ' +
-      'asks a customer to name a driver and never pays on a name match alone.'
+      'driver confirmed in the app, earns that driver one $' + (BONUS_CENTS / 100) + ' bonus. The review ' +
+      'does not have to name the driver. HSF never asks a customer to name a driver and never pays ' +
+      'on a name match alone.'
   };
 }
 

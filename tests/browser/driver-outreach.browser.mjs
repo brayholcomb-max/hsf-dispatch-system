@@ -65,12 +65,13 @@ ok('the tight day is staffed but tight', tight.state === 'ENOUGH' && tight.tight
 const view = async (day) => (await call('/api/operator/outreach?date=' + day)).data;
 let v = await view(REQ);
 const offer = v.candidates.find((c) => c.outreach_type === 'WORK_OFFER');
-ok('REQUIRED: a work offer from the plan', !!offer && /barn around/.test(offer.message) && /Can you confirm/.test(offer.message), v.candidates.map((c) => [c.name, c.outreach_type]));
+ok('REQUIRED: a work offer from the plan (no per-driver draft any more)', !!offer && !!offer.work && !('message' in offer), v.candidates.map((c) => [c.name, c.outreach_type]));
 const coop = v.candidates.find((c) => c.driver_id === colby);
 ok('Colby: not usable, and why (7 PM barn rule)', coop && coop.usable === false && /7:00 PM/.test(coop.unusable), coop);
 const vt = await view(TIGHT);
 const soft = vt.candidates.find((c) => c.outreach_type === 'SOFT_ASK');
-ok('GETTING TIGHT: an ask that promises nothing', !!soft && /can you drive/.test(soft.message) && /Reply YES \(all day\), YES with your hours, or NO\./.test(soft.message) && !/barn around/.test(soft.message), vt.candidates.map((c) => [c.name, c.outreach_type]));
+ok('GETTING TIGHT: a soft ask that promises nothing (the group text carries the words)', !!soft && !soft.work && !('message' in soft) &&
+  /Reply YES \(all day\), YES with your hours, or NO\./.test(vt.group_round.team.message) && !/barn around|we have work/.test(vt.group_round.team.message), vt.candidates.map((c) => [c.name, c.outreach_type]));
 
 /* ------------------------------------------------------------ the screens */
 const launch = async (identity) => {
@@ -148,12 +149,11 @@ ok('the sheet lists the drivers', await waitFor(bray, `document.querySelectorAll
 }
 await fitsAll(bray, 'bray-candidates');
 
-/* Copy is not send. */
-await call('/api/operator/outreach', { body: { date: REQ, driver_id: offer.driver_id, action: 'copied', kind: 'WORK_OFFER', text: offer.message } });
+/* Opening the sheet is not asking (the per-driver copied/sent handlers are deleted). */
 await bray.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','outreach-open');b.setAttribute('data-date',${JSON.stringify(REQ)});
   document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
 await waitFor(bray, `document.querySelectorAll('#sheetBody .dro').length > 1`, 20000);
-ok('a copied work offer is COPIED, not sent: nothing counts as asked until Bray says so (H)', sql(`SELECT state FROM driver_outreach WHERE driver_id = ${lit(offer.driver_id)} AND delivery_date = ${lit(REQ)}`) === 'COPIED');
+ok('opening the sheet records nothing: nobody counts as asked until Bray taps I SENT IT (H)', sql(`SELECT COUNT(*) FROM driver_outreach WHERE driver_id = ${lit(offer.driver_id)} AND delivery_date = ${lit(REQ)}`) === '0');
 await bray.screenshot('do1-work-offer-message-390');
 
 /* Recording the answer (owner-review-train-3): THREE QUICK BUTTONS, no free-text box, no hours to type. */

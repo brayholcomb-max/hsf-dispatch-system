@@ -164,7 +164,11 @@ try {
   await call('/api/operator/staffing-decision?date=' + DAY_B, { headers: { 'X-HSF-Test-Road': '1' } });
   await call('/api/operator/availability', { body: { date: DAY_B, driver_id: colby, response: 'NO' } });
   await call('/api/operator/availability', { body: { date: DAY_B, driver_id: will, response: 'MAYBE', note: 'depends on a ride' } });
-  await call('/api/operator/outreach', { body: { date: DAY_B, driver_id: bowman, action: 'sent', kind: 'SOFT_ASK' } });
+  /* Bowman was asked earlier, on his own (not through the team group text, so the team step is still to send): the per-driver 'sent'
+     action no longer exists, so the fixture row is written directly. */
+  const askedAt = new Date().toISOString();
+  sql(`INSERT INTO driver_outreach (id, driver_id, delivery_date, kind, state, message_text, reason, created_by, created_at, copied_at, sent_at)
+       VALUES (${lit('dox_at_' + stamp)}, ${lit(bowman)}, ${lit(DAY_B)}, 'SOFT_ASK', 'SENT', 'earlier ask', 'BRAY_CHOICE', 'test', ${lit(askedAt)}, ${lit(askedAt)}, ${lit(askedAt)})`);
   const openContact = async () => {
     await js(`(function(){var b=document.createElement('button');b.setAttribute('data-act','outreach-open');b.setAttribute('data-date',${JSON.stringify(DAY_B)});
       document.getElementById('main').appendChild(b); b.click(); return 1;})()`);

@@ -46,3 +46,36 @@ export async function openTipBalances(db, { limit = 20 } = {}) {
       ORDER BY t.delivery_date DESC, t.created_at DESC LIMIT ?`).bind(limit).all();
   return results;
 }
+
+/* WHAT HSF OWES OF A TIP, AND WHAT THE DRIVER ALREADY HAS (driver pay rules, owner 2026-10-11).
+ *
+ * A tip belongs to the driver and is NEVER revenue or expense. Drivers usually keep cash tips on the spot, so the tip a
+ * driver recorded can be bigger than the tip money that ever reached HSF: Martha recorded $25 and the customer's Zelle
+ * brought $5 above the price. The other $20 is cash she already has. HSF owes only the part that reached HSF.
+ *
+ *   recorded       the tip the driver reported, after any owner correction (effectiveTipSql)
+ *   hsf_holds      tip money HSF's own ledger received: revenue_entries.tip_cents (an overpayment the owner stated as a tip)
+ *                  plus any excess he classified DRIVER_TIP. This is the ONLY tip HSF owes, and it is a pass-through:
+ *                  it is not in collected revenue and it is not an expense, because it is not HSF's money.
+ *   kept_by_driver recorded less hsf_holds, never below zero: cash the driver already has. "Kept by driver (cash)."
+ *
+ * Pure arithmetic is exported for the screens and tests; `tipsHeldByHsf` reads the ledger. */
+export function tipSplit({ recordedCents = 0, hsfHoldsCents = 0 } = {}) {
+  const recorded = Math.max(0, Math.round(Number(recordedCents) || 0));
+  const holds = Math.max(0, Math.round(Number(hsfHoldsCents) || 0));
+  const kept = Math.max(0, recorded - holds);
+  return { recorded_cents: recorded, hsf_holds_cents: holds, kept_by_driver_cents: kept };
+}
+
+/* Tip money HSF's ledger holds for each driver on a delivery day: Map(driver_id -> cents). Reads only. */
+export async function tipsHeldByHsf(db, date) {
+  const { results = [] } = await db.prepare(
+    `SELECT driver_id,
+            COALESCE(SUM(COALESCE(tip_cents, 0)), 0) +
+            COALESCE(SUM(CASE WHEN difference_class = 'DRIVER_TIP' AND difference_cents > 0 THEN difference_cents ELSE 0 END), 0) AS held
+       FROM revenue_entries
+      WHERE occurred_date = ? AND data_mode = 'PRODUCTION' AND status != 'VOID' AND driver_id IS NOT NULL
+      GROUP BY driver_id`
+  ).bind(date).all().catch(() => ({ results: [] }));
+  return new Map(results.map((r) => [r.driver_id, Number(r.held) || 0]));
+}

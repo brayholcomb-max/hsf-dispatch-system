@@ -95,7 +95,7 @@ const jTypes = new Set((jt.data.needs_you || []).map((n) => n.type));
 const jAreas = new Set((jt.data.needs_you || []).map((n) => n.area));
 ok('  every item on it is operations', [...jAreas].every((a) => a === 'OPERATIONS'),
    [...jAreas]);
-ok('  he is asked to acknowledge the customer', jTypes.has('CUSTOMER_MESSAGE_ACK'),
+ok('  he is NOT asked to thank the customer (customer texting is Bray’s, operator-release-b-1)', !jTypes.has('CUSTOMER_MESSAGE_ACK'),
    [...jTypes].slice(0, 12));
 ok('  he is NOT asked who is owed wages', !jTypes.has('EMPLOYEE_OWED'), [...jTypes]);
 ok('  he is NOT asked to chase cash out of a pocket', !jTypes.has('CASH_WITH_DRIVER'),
@@ -121,9 +121,11 @@ ok('  everything on it is back office or maintenance (or a card shared with Lyle
 ok('  he is told somebody is owed wages', bTypes.has('EMPLOYEE_OWED'),
    [...bTypes].slice(0, 12));
 ok('  he is told cash is still with a driver', bTypes.has('CASH_WITH_DRIVER'), [...bTypes]);
-ok('  and he is NOT asked to text a customer',
-   !bTypes.has('CUSTOMER_MESSAGE_ACK') && !bTypes.has('CUSTOMER_MESSAGE_DAY_BEFORE'),
+ok('  and he IS asked to thank the new customer (customer texting is his; was Lyle’s)',
+   bTypes.has('CUSTOMER_MESSAGE_ACK'),
    [...bTypes]);
+ok('  nor does a customer text land on Lyle’s list in any form',
+   !jTypes.has('CUSTOMER_MESSAGE_DAY_BEFORE') && !jTypes.has('CUSTOMER_MESSAGE_UPDATE'), [...jTypes]);
 
 console.log('\n== nothing disappears; it is reassigned ==');
 {
@@ -189,6 +191,26 @@ console.log('\n== an unknown card is Lyle’s, not nobody’s ==');
   eq('an unmapped type falls to operations', m.areaOf('SOMETHING_NOBODY_MAPPED'),
      'OPERATIONS');
   eq('  owned by Lyle', m.ownerOf({ type: 'SOMETHING_NOBODY_MAPPED' }).owner, 'OPERATOR');
+}
+
+console.log('\n== customer texting and asking drivers are Bray’s; the day card reads the SAME map (operator-release-b-1) ==');
+{
+  const m = await import('../../functions/_lib/task-ownership.mjs');
+  const fs = await import('node:fs');
+  for (const t of ['CUSTOMER_MESSAGE_ACK', 'CUSTOMER_MESSAGE_UPDATE', 'CUSTOMER_MESSAGE_DAY_BEFORE', 'CUSTOMER_TIMES_WAITING', 'OBLIGATION_DAY_BEFORE']) {
+    eq('  ' + t + ' (a customer text) is Bray’s', m.ownerOf({ type: t }).owner, 'BRAY');
+  }
+  for (const t of ['OBLIGATION_DAY_STAFFING', 'OBLIGATION_DRIVER_OUTREACH', 'AVAILABILITY_GAP', 'DRIVER_DROPPED_OUT']) {
+    eq('  ' + t + ' (asking drivers) is Bray’s', m.ownerOf({ type: t }).owner, 'BRAY');
+  }
+  eq('  the barn, routes and exceptions stay Lyle’s', JSON.stringify(['OBLIGATION_APPROVE_ROUTE', 'ROUTE_NOT_STARTED', 'PROMISE_AT_RISK', 'OBLIGATION_ROUTE_REPAIR_NEEDS_APPROVAL'].map((t) => m.ownerOf({ type: t }).owner)),
+     JSON.stringify(['OPERATOR', 'OPERATOR', 'OPERATOR', 'OPERATOR']));
+  const dc = await import('../../functions/_lib/day-cycle.mjs');
+  /* ONE MAP: every stage's owner is the owner of the card type that does its work. */
+  for (const st of dc.STAGES) eq('  stage ' + st + ' is owned like its card (' + m.STAGE_CARD_TYPE[st] + ')', dc.STAGE_OWNER[st], m.stageOwner(st));
+  eq('  the four stages that still said Lyle are Bray’s', JSON.stringify(['DRIVERS_NEEDED', 'DRIVERS_CONTACTED', 'DRIVERS_CONFIRMED', 'CUSTOMER_TEXTS_SENT'].map((x) => dc.STAGE_OWNER[x])), JSON.stringify(['BRAY', 'BRAY', 'BRAY', 'BRAY']));
+  const src = fs.readFileSync(new URL('../../functions/_lib/day-cycle.mjs', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  ok('  day-cycle keeps no owner table of its own', !/STAGE_OWNER\s*=\s*\{/.test(src) && /stageOwner\(/.test(src));
 }
 
 console.log('\n== every card the screen can emit has an owner on purpose ==');
