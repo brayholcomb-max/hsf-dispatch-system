@@ -98,8 +98,11 @@ export function deriveStandards(std) {
     pkg('FRESHMAN', p.FRESHMAN.count, toCents(p.FRESHMAN.price)),
     pkg('SOPHOMORE', p.SOPHOMORE.count, toCents(p.SOPHOMORE.price)),
     pkg('JUNIOR', p.JUNIOR.count, toCents(p.JUNIOR.price)),
+    /* A fixed package price, never derived from the Junior (pricing-authority-1). The count is
+       the three Junior-size deliveries together; each delivery is one Junior. */
     { ...pkg('SENIOR', seniorCount, seniorPriceCents),
-      derived_from: std.seniorSections + ' × Junior sections' }
+      derived_from: 'Fixed package price · ' + Pricing.SENIOR_LOADS + ' Junior-size deliveries',
+      loads: Pricing.SENIOR_LOADS, load_count: Pricing.seniorLoadCount(p) }
   ];
 
   /* Custom-order pricing: the segment boundaries and per-piece rates move
@@ -160,6 +163,9 @@ export function deriveStandards(std) {
       packages,
       senior: {
         sections: std.seniorSections,
+        loads: Pricing.SENIOR_LOADS,
+        load_count: Pricing.seniorLoadCount(p),
+        price_fixed: true,
         total_count: seniorCount,
         price_cents: seniorPriceCents,
         price_display: money(seniorPriceCents)

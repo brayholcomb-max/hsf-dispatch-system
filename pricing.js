@@ -141,12 +141,26 @@
     return null;                                    // at/above Junior
   }
 
-  /* Senior is DERIVED, never typed: three current Junior-sized sections. */
+  /* SENIOR IS A FIXED PACKAGE PRICE (pricing-authority-1, owner 2026-10-02).
+
+     It was derived as 3 × the Junior price, so a $295 Junior made every Senior $885 while the
+     website and the owner sell it at $1,199 ("three loads held in your name through March").
+     The price is now one constant and nothing about the Junior can move it. What a Senior IS
+     is three Junior-size deliveries: the customer owes the whole $1,199 once, at the first
+     load, and loads two and three are deliveries owed, never another charge (senior-loads.mjs
+     on money-authority-3; until that ships, a later load is entered as a Junior with a $0 override).
+     `packages` is still accepted so no caller has to change shape; it is ignored on purpose. */
+  var SENIOR_PRICE_CENTS = 119900;
+  var SENIOR_LOADS = 3;
   function seniorPriceCents(packages) {
-    return 3 * toCents(packages.JUNIOR.price);
+    return SENIOR_PRICE_CENTS;
   }
+  /* Pieces across all three loads; one delivery is one Junior (seniorLoadCount). */
   function seniorTotalCount(packages) {
-    return 3 * packages.JUNIOR.count;
+    return SENIOR_LOADS * packages.JUNIOR.count;
+  }
+  function seniorLoadCount(packages) {
+    return packages.JUNIOR.count;
   }
 
   var api = {
@@ -163,8 +177,11 @@
     customSegmentLabel: customSegmentLabel,
     customRateCents: customRateCents,
     betterValue: betterValue,
+    SENIOR_PRICE_CENTS: SENIOR_PRICE_CENTS,
+    SENIOR_LOADS: SENIOR_LOADS,
     seniorPriceCents: seniorPriceCents,
-    seniorTotalCount: seniorTotalCount
+    seniorTotalCount: seniorTotalCount,
+    seniorLoadCount: seniorLoadCount
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

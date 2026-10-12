@@ -110,9 +110,12 @@ console.log('--- Better Value prompt ---');
   ok('exactly 70 skips Sophomore, no Junior trigger', P.betterValue(70, CURRENT) === null);
 })();
 
-console.log('--- Senior derives from Junior ---');
-eq('senior price = 3 x JP', P.seniorPriceCents(CURRENT), 88500);
-eq('senior count = 3 x J', P.seniorTotalCount(CURRENT), 630);
+/* livefix-2 (owner 2026-10-02): Senior is a fixed $1,199, never 3 x the Junior price; it is three Junior-size
+   deliveries, so its pieces across all three loads are still 3 x J. */
+console.log('--- Senior is a fixed price; its loads follow the Junior ---');
+eq('senior price is $1,199, not 3 x JP', P.seniorPriceCents(CURRENT), 119900);
+eq('senior count across its three loads = 3 x J', P.seniorTotalCount(CURRENT), 630);
+eq('one senior load = one Junior', P.seniorLoadCount(CURRENT), 210);
 
 console.log('--- changed package settings propagate ---');
 var CHANGED = {
@@ -128,7 +131,7 @@ eq('changed: 81', P.customTotalCents(81, CHANGED), P.roundHalfUp(12000 + 1 * (28
 eq('changed: 81 literal', P.customTotalCents(81, CHANGED), 12133);
 eq('changed: J=200 → $280.00', P.customTotalCents(200, CHANGED), 28000);
 eq('changed: 201', P.customTotalCents(201, CHANGED), 28140);
-eq('changed: senior 3 x JP', P.seniorPriceCents(CHANGED), 84000);
+eq('changed: Junior price moves, Senior stays $1,199', P.seniorPriceCents(CHANGED), 119900);
 (function () {
   var mono = true, prev = 0;
   for (var c = 1; c <= 3 * CHANGED.JUNIOR.count; c++) {
