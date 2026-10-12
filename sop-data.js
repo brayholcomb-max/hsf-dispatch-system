@@ -198,15 +198,19 @@ HSF.SPEED_TARGETS = [
 /* Customer-facing greeting pieces (v4.6): natural lowercase part of day. */
 HSF.greetPart = function (partOfDay) { return String(partOfDay || '').toLowerCase(); };
 
-/* HOW THE DRIVER ADDRESSES A CUSTOMER (owner rule, current as of 2026-10-08; supersedes the
-   2026-09-25 "Mr. + last name" default). HSF NEVER GUESSES Mr. OR Ms.
+/* HOW THE DRIVER ADDRESSES A CUSTOMER (owner rule, FINAL 2026-10-12; restores the 2026-10-08 rule
+   and supersedes the 2026-10-09 "never infer" rule).
 
    This is the BROWSER COPY of functions/_lib/customer-name.mjs, because this file is a classic
    script and cannot import a module. The rules are the same and tests/backend/customer-name.test.mjs
-   runs one table of names through both, so change them together:
+   runs one table of names through both (the whole answer, `inferred` included, and the two name
+   lists), so change them together:
      - a recorded title (Mr./Mrs./Ms./Miss/Dr., or one typed into the name) + the surname:
        "Mrs. Smith", "Dr. Lee"; a recorded title outranks a typed one;
-     - NO recorded title: the FIRST name alone, capitalised properly ("Martha", "Dave", "JP");
+     - NO title, a surname, and a first name that is OBVIOUSLY a man's or a woman's (the lists
+       below): "Mr. Mercer" (Silas), "Ms. Rimm" (Martha); the answer says `inferred: true`;
+     - anything else with no title (an unisex or unlisted name, initials, a couple or household,
+       no surname): the FIRST name alone, capitalised properly ("Pat", "Kris", "JP", "Nancy");
      - a recorded title and only a first name: "Miss Nancy", "Mr. Cassius";
      - multi-word surnames keep their particles ("Mrs. Du Pienaar"); suffixes are dropped;
      - a blank, a lone initial or a household with no first name ("The Smith Family") has nothing
@@ -217,6 +221,49 @@ HSF.greetPart = function (partOfDay) { return String(partOfDay || '').toLowerCas
    the text would cost the customer the one message that matters most. The Driver texts therefore
    fall back to a neutral greeting (no name at all) and the screen flags CUSTOMER LAST NAME NEEDED
    so the Operator can fix the order. */
+/* THE OBVIOUS GUESSES: common first names that are CLEARLY one sex in the United States, and nothing
+   else (no Pat, Jordan, Taylor, Casey, Chris, Kris, Jamie, Kelly, Robin...). The same two lists as
+   functions/_lib/customer-name.mjs; the parity test compares them. */
+HSF.OBVIOUS_MALE_NAMES =
+    'james lyle robert michael william david richard joseph thomas charles christopher daniel garrick ' +
+    'anthony mark donald steven paul ansel joshua kenneth kevin brian george edward ronald timothy ' +
+    'jason jeffrey ryan jacob gary nicholas eric jonathan stephen larry justin scott brandon benjamin ' +
+    'samuel gregory frank alexander raymond patrick jack dennis jerry tyler aaron jose adam nathan ' +
+    'henry douglas zachary peter kyle walter ethan jeremy harold keith christian roger noah gerald ' +
+    'carl silas alton arthur lawrence dylan bryan joe billy bruce albert willie gabriel lowell alan ' +
+    'juan wayne roy ralph randy eugene vincent russell elijah louis bobby philip johnny bradley ' +
+    'cassius mason caleb luke owen evan cole conrad colby wyatt hunter landon carter grayson jaxon ' +
+    'lucas liam oliver rusty dave mike tom jim bob bill steve tim tony greg jeff chuck rick doug hank ' +
+    'stan simon victor wade zeke gus ian ben dan don ron ted ray earl neil glenn todd shane clint ' +
+    'grant trevor travis troy chad brent derek dustin marcus wendell lloyd leonard floyd howard ' +
+    'calvin clifford herbert melvin norman warren leroy lester homer shawn colin will brad kirk dean ' +
+    'jay darren gavin nolan joel marvin dwight luis carlos miguel jorge pedro';
+HSF.OBVIOUS_FEMALE_NAMES =
+    'mary patricia jennifer linda elizabeth barbara susan jessica sarah karen lisa nancy betty ' +
+    'margaret sandra kimberly emily donna michelle carol amanda dorothy melissa deborah stephanie ' +
+    'rebecca sharon laura cynthia kathleen amy angela shirley anna brenda pamela emma nicole helen ' +
+    'samantha katherine christine debra rachel carolyn janet catherine maria heather diane ruth julie ' +
+    'olivia joyce virginia victoria lauren christina joan evelyn judith megan andrea cheryl hannah ' +
+    'jacqueline martha gloria teresa ann sara madison frances kathryn janice abigail alice judy ' +
+    'sophia grace denise amber doris marilyn danielle beverly isabella theresa diana natalie brittany ' +
+    'charlotte marie kayla lori ella faith faye hope iris rita tess una yvonne holly lena rosa priya ' +
+    'marta clara paula wendy gail gwen tina tammy vicki wanda beth ellen erin kristen kristin leah ' +
+    'nora norma peggy penny phyllis ramona renee roberta rhonda sally sue sylvia terri vanessa velma ' +
+    'vera wilma jane jill joanne molly nina pam patty sherry shelly connie carla dawn eileen elaine ' +
+    'florence harriet irene lillian loretta mabel mildred pauline rosemary stella ada audrey bonnie ' +
+    'cora edith ethel esther lucille lucy ruby ava mia chloe zoe lily hailey ariana brooke paige ' +
+    'sadie piper maya naomi doreen kathy katie kate cindy debbie';
+HSF.obviousTitleFor = function (firstName) {
+  if (!HSF._obviousMale) {
+    HSF._obviousMale = {}; HSF._obviousFemale = {};
+    HSF.OBVIOUS_MALE_NAMES.split(' ').forEach(function (n) { if (n) HSF._obviousMale[n] = 1; });
+    HSF.OBVIOUS_FEMALE_NAMES.split(' ').forEach(function (n) { if (n) HSF._obviousFemale[n] = 1; });
+  }
+  var n = String(firstName || '').replace(/^\s+|\s+$/g, '').toLowerCase().replace(/[^a-z\u00e0-\u024f'\u2019\-]/g, '');
+  if (!n || n.length < 3) return null;
+  var male = HSF._obviousMale.hasOwnProperty(n), female = HSF._obviousFemale.hasOwnProperty(n);
+  return male && !female ? 'Mr.' : (female && !male ? 'Ms.' : null);
+};
 HSF.LAST_NAME_NEEDED_WORDS = 'CUSTOMER LAST NAME NEEDED';
 HSF.customerSalutation = function (fullName, title) {
   var TITLES = { mr: 'Mr.', mrs: 'Mrs.', ms: 'Ms.', miss: 'Miss', dr: 'Dr.' };
@@ -225,7 +272,7 @@ HSF.customerSalutation = function (fullName, title) {
   var PARTICLES = { van: 1, von: 1, de: 1, del: 1, della: 1, der: 1, den: 1, du: 1, da: 1, di: 1,
     dos: 1, das: 1, la: 1, le: 1, st: 1, ste: 1, saint: 1, bin: 1, ibn: 1, al: 1, el: 1, ter: 1,
     ten: 1, vander: 1 };
-  var needed = { ok: false, salutation: null, lastName: null, title: null };
+  var needed = { ok: false, salutation: null, lastName: null, title: null, inferred: false };
   var bare = function (w) { return String(w || '').toLowerCase().replace(/[.,]/g, ''); };
   var norm = function (t) { return TITLES.hasOwnProperty(bare(t)) ? TITLES[bare(t)] : null; };
   /* "o'NEIL" -> "O'Neil", "garcia-lopez" -> "Garcia-Lopez". */
@@ -270,6 +317,9 @@ HSF.customerSalutation = function (fullName, title) {
     .replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
   if (!s) return needed;
   var recorded = norm(title);
+  /* A couple ("Lyle and Mary Smith") or a household ("The Smith Family") is not one man or one woman:
+     no title is read from the first name. */
+  var noInference = /(\s(and|&)\s|[&+\/])/i.test(s);
   var surnameFromComma = null;
   var firstWord = null;      /* the first name, or null when HSF has no first name */
   var lastWords = null;      /* the surname words, or null when HSF has no surname */
@@ -300,10 +350,10 @@ HSF.customerSalutation = function (fullName, title) {
       words.shift();
       surnameOnly = true;
     }
-    if (words.length > 1 && bare(words[0]) === 'the') { words.shift(); hadThe = true; }
+    if (words.length > 1 && bare(words[0]) === 'the') { words.shift(); hadThe = true; noInference = true; }
     while (words.length) {
       w = words[words.length - 1];
-      if (HOUSEHOLD.hasOwnProperty(bare(w)) && words.length > 1) { words.pop(); surnameOnly = true; continue; }
+      if (HOUSEHOLD.hasOwnProperty(bare(w)) && words.length > 1) { words.pop(); surnameOnly = true; noInference = true; continue; }
       if (SUFFIXES.hasOwnProperty(bare(w)) || !/[A-Za-zÀ-ɏ]/.test(w)) { words.pop(); continue; }
       break;
     }
@@ -333,7 +383,13 @@ HSF.customerSalutation = function (fullName, title) {
   if (last) last = lastNameCase(last.split(' '));
   /* 1. A title HSF has, and a surname: "Mrs. Smith". */
   if (recorded && last) {
-    return { ok: true, salutation: recorded + ' ' + last, lastName: last, title: recorded, firstNameOnly: false };
+    return { ok: true, salutation: recorded + ' ' + last, lastName: last, title: recorded, firstNameOnly: false, inferred: false };
+  }
+  /* 1b. NO title, a surname, and a first name that is OBVIOUSLY a man's or a woman's (owner rule
+         2026-10-12): "Mr. Mercer", "Ms. Rimm". Marked `inferred`. */
+  if (!recorded && last && firstWord && !noInference) {
+    var g = HSF.obviousTitleFor(firstWord);
+    if (g) return { ok: true, salutation: g + ' ' + last, lastName: last, title: g, firstNameOnly: false, inferred: true };
   }
   if (!firstWord) return needed;
   var nm = firstNameCase(firstWord);
@@ -341,10 +397,11 @@ HSF.customerSalutation = function (fullName, title) {
         "Miss Nancy", Mr. reads "Mr. Cassius". */
   if (recorded) {
     var ft = (recorded === 'Mrs.' || recorded === 'Ms.' || recorded === 'Miss') ? 'Miss' : recorded;
-    return { ok: true, salutation: ft + ' ' + nm, lastName: last, title: ft, firstNameOnly: true };
+    return { ok: true, salutation: ft + ' ' + nm, lastName: last, title: ft, firstNameOnly: true, inferred: false };
   }
-  /* 3. No title anywhere: the first name alone. Never "Mr." or "Ms." from a guess. */
-  return { ok: true, salutation: nm, lastName: last, title: null, firstNameOnly: true };
+  /* 3. No title anywhere and no obvious first name: the first name alone. Never "Mr." or "Ms." for an
+        ambiguous, unlisted or initial-only name, or for a first name with no surname. */
+  return { ok: true, salutation: nm, lastName: last, title: null, firstNameOnly: true, inferred: false };
 };
 
 /* The name part of a greeting, or null. `fullName` is the whole customer name as the order has it. */

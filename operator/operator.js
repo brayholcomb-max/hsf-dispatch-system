@@ -18,7 +18,7 @@
   'use strict';
 
 
-  var OPERATOR_BUILD = 'Operator 5.0H.106.11';
+  var OPERATOR_BUILD = 'Operator 5.0H.106.12';
 
   var state = {
     screen: 'today',
@@ -13701,11 +13701,12 @@
   }
 
   /* CUSTOMER LAST NAME NEEDED (FIELD RELIABILITY SPRINT 1). Every customer text is addressed
-     Mr. + last name; when the order has none the server drafts nothing and says so, and every
+     by title + last name (Mr./Ms. read from an obvious first name, else the first name); when
+     the order has no usable name the server drafts nothing and says so, and every
      screen that would have shown the draft says this instead. One sentence, so they agree. */
   function lastNameNeededWords() {
-    return 'CUSTOMER LAST NAME NEEDED. HSF texts customers as Mr. and their last name, and this ' +
-      'order does not have one. Add it to the order, then send.';
+    return 'CUSTOMER LAST NAME NEEDED. HSF texts customers by title and last name (or by first name ' +
+      'when the name is unclear), and this order has no usable name. Add it to the order, then send.';
   }
 
   /* THE WINDOW IN THE WORDS ON THE SCREEN (FIELD RELIABILITY SPRINT 1).

@@ -321,7 +321,7 @@ export async function followUpsDue(db, { now = Date.now(), actor = null } = {}) 
       last.blocked_reason = LAST_NAME_NEEDED_WORDS;
       last.needs_review = true;
       last.review_reason = LAST_NAME_NEEDED_WORDS + '. Add their last name to the order; HSF ' +
-        'texts customers as Mr. and their last name.';
+        'texts customers by title and last name, or by first name when the name is unclear.';
     }
   }
 
