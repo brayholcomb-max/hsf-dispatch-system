@@ -13,7 +13,7 @@
    Driver app behaves exactly as 4.6.1 did. */
 
 import {
-  configureSharedData, sharedDataEnabled, checkForAssignedRoute,
+  configureSharedData, sharedDataEnabled, checkForAssignedRoute, replaceFinishedDayPlan,
   fetchTruckProfile, saveTruckProfile,
   correctOrderItems, fetchReadiness, recordReadinessItem, requestDeparture,
   applyRouteSync, planRouteSync, stopStarted,
@@ -2105,6 +2105,28 @@ async function sync({ manual = false } = {}) {
     return { ok: true, action: 'INSTALLED', updated: hadRoute };
   }
 
+  /* A DAY THAT IS OVER IS NOT WORK IN PROGRESS (4.20.3, livefix-2, 2026-10-11).
+
+     An update waits for a tap because a route that rearranges itself under somebody mid-delivery is worse
+     than a stale one. That protection was holding Warrick's phone on Saturday's route all of Sunday: the stops
+     of a day he had already finished and closed counted as "started", so Sunday's route sat behind a
+     banner nobody was told to tap. When the route on the server is a LATER day than the one on the phone,
+     the phone's own day is before today, and that old day was closed on this phone, there is nothing in
+     progress to protect: today's route replaces it, and the old day's stops go with it. What is not in the
+     shift stays: the closeout record, the unsent events and the unsent messages have their own storage. */
+  const replacement = replaceFinishedDayPlan(shift, result.remote, plan, {
+    today: (typeof HSFBusinessDate !== 'undefined' && HSFBusinessDate.today) ? HSFBusinessDate.today() : '',
+    dayClosed: (id) => { try { return !!dayCloseState(id).closed; } catch { return false; } }
+  });
+  if (replacement) {
+    const everything = replacement;
+    apply(result.remote, everything);
+    state.pendingPlan = null;
+    state.routeUpdate = '';
+    toast('New day \u2014 today\u2019s route is on your phone');
+    return { ok: true, action: 'INSTALLED', updated: true, newDay: true };
+  }
+
   /* Anything else waits for an explicit tap. */
   state.pendingPlan = { remote: result.remote, plan };
 
@@ -2325,6 +2347,13 @@ async function flush() {
   const res = await queue.flush();
   if (res && res.unauthorized) markRevoked();
   if (res && res.dead) toast(res.dead + ' event(s) could not be accepted — see Settings');
+  /* THE SERVER SAID THIS PHONE IS A DAY BEHIND (4.20.3, livefix-2). A tap for a stop that was finished on an
+     earlier day is refused with fetch_route: the phone asks for today's route right away rather than leaving
+     the driver working yesterday's. A manual sync would say the same thing; this one is quiet. */
+  if (res && res.dayOver) {
+    toast('That stop was finished on an earlier day — getting today\u2019s route');
+    sync({ manual: false }).catch(() => { /* retried by the next route check */ });
+  }
   const a = app();
   if (a && res && res.sent) a.renderIfIdle();
   return res;

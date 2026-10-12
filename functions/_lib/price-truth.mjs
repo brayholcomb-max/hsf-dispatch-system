@@ -19,6 +19,7 @@
  * earlier finalized amount or ledger line can already contain one: nothing is counted twice.
  */
 import { newId, nowIso, auditStatement } from './db.mjs';
+import { paymentObligationFor } from './payment-obligation.mjs';
 
 export const PRICE_ORDER_COLUMNS =
   'o.amount_due_cents, o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id';
@@ -79,6 +80,57 @@ export async function orderPriceRow(db, orderId) {
     `SELECT o.id, ${PRICE_ORDER_COLUMNS}, o.amount_override_reason, o.order_status, o.data_mode,
             o.practice_session_id, o.archived_at
        FROM orders o WHERE o.id = ?`).bind(orderId).first();
+}
+
+/* AN ORDER'S PRICE CHANGED; THE STOPS NOT YET DELIVERED FOLLOW IT (livefix-2, 2026-10-11).
+ *
+ * Statements, not a write: the order edit puts them in the SAME batch as the edit, so the order and the stop it
+ * is on can never disagree. `order` is the order AS IT WILL BE after the edit (override, wood price, fee, treatment).
+ *
+ *   follows   a stop that is not COMPLETE/CANCELED, on a route that is not CANCELED, production data
+ *   leaves    a COMPLETE stop (history), and a stop whose figure came from the driver's own count at the door
+ *             (finalized_basis CORRECTION:...): somebody stood in the driveway and counted.
+ *   writes    finalized_amount_cents (the one figure the Driver, the payment check and the revenue line read),
+ *             the snapshot's amount / wood / fee / payment_obligation so a phone that has not downloaded yet gets
+ *             a consistent stop, and one DRIVER_AMOUNT_FOLLOWS_PRICE audit row per stop with both numbers. */
+export async function pendingStopRefreezeStatements(db, { orderId, order, actor, reason, ts }) {
+  const out = { statements: [], stops: [] };
+  const amount = customerAmountFor(order);
+  const total = amount.customer_amount_cents;
+  if (total === null) return out;
+  const at = ts || nowIso();
+  const { results: stops = [] } = await db.prepare(
+    `SELECT s.id, s.finalized_amount_cents, s.finalized_basis, s.operational_snapshot_json
+       FROM route_stops s JOIN routes r ON r.id = s.route_id
+      WHERE s.order_id = ? AND UPPER(s.status) NOT IN ('COMPLETE', 'CANCELED') AND r.status <> 'CANCELED'
+        AND (s.data_mode IS NULL OR s.data_mode = 'PRODUCTION')`).bind(orderId).all();
+  const personSet = order.amount_override_cents !== null && order.amount_override_cents !== undefined &&
+    order.amount_override_cents !== '';
+  const obligation = paymentObligationFor(total, personSet ? 'ORDER_TOTAL_OVERRIDE' : 'COMPUTED');
+  for (const s of stops) {
+    if (String(s.finalized_basis || '').startsWith('CORRECTION:')) continue;
+    let snapNow = {};
+    try { snapNow = s.operational_snapshot_json ? JSON.parse(s.operational_snapshot_json) : {}; } catch { snapNow = {}; }
+    if (num(s.finalized_amount_cents) === total && num(snapNow.amount_due_cents) === total &&
+        String(snapNow.payment_obligation || '') === obligation) continue;   // already agrees: write nothing
+    out.statements.push(db.prepare(
+      `UPDATE route_stops
+          SET finalized_amount_cents = ?, finalized_basis = ?, finalized_at = ?,
+              operational_snapshot_json = CASE WHEN json_valid(operational_snapshot_json)
+                THEN json_set(operational_snapshot_json, '$.amount_due_cents', ?, '$.product_amount_cents', ?,
+                              '$.surcharge_cents', ?, '$.payment_obligation', ?)
+                ELSE operational_snapshot_json END,
+              updated_at = ?
+        WHERE id = ? AND UPPER(status) NOT IN ('COMPLETE', 'CANCELED')`
+    ).bind(total, 'ORDER_EDIT:' + String(reason || 'PRICE').slice(0, 40), at,
+      total, total - amount.surcharge_cents, amount.surcharge_cents, obligation, at, s.id));
+    out.statements.push(auditStatement(db, { actorType: 'OPERATOR', actorId: actor || 'operator',
+      action: 'DRIVER_AMOUNT_FOLLOWS_PRICE', entityType: 'route_stop', entityId: s.id,
+      before: { amount_cents: num(s.finalized_amount_cents) },
+      after: { amount_cents: total, surcharge_cents: amount.surcharge_cents, reason: reason || null } }));
+    out.stops.push({ stop_id: s.id, amount_cents: total, was_cents: num(s.finalized_amount_cents) });
+  }
+  return out;
 }
 
 /* A FEE WAS ANSWERED; MAKE EVERY DOWNSTREAM EXPECTATION AGREE WITHOUT REWRITING A PAYMENT.

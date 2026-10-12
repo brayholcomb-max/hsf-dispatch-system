@@ -33,8 +33,10 @@
    the unpaired name list backs off with no signal. (v51/4.19.0 is reserved.)
    v65: 4.20.2 - hotfix: a customer with no recorded title is greeted by FIRST NAME
    ("Good morning, Martha."), never "Mr." (the Driver copy now matches the server).
+   v66: 4.20.3 - livefix-2: a stop the server says is COMPLETE stays done when its route is downloaded
+   again; a refused tap for a finished earlier day (STOP_DAY_OVER) makes the phone fetch today's route.
    (v53-v64 are left free for parked branches.) */
-self.HSF_CACHE = 'hsf-driver-v65';
+self.HSF_CACHE = 'hsf-driver-v66';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

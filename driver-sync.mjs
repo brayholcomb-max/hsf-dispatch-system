@@ -57,6 +57,13 @@ export function stopSeedFromSnapshot(remoteStop) {
     sharedOrderId: remoteStop.order_id || '',
     sharedRouteVersion: s.route_version || null,
 
+    /* A STOP THE SERVER ALREADY KNOWS IS DELIVERED STAYS DELIVERED (4.20.3, livefix-2).
+       This seed never carried the stop's status, so a phone that downloaded a finished route again (it had
+       been cleared after the day closed) laid four fresh, undone stops on screen, the first of them ready
+       for ETA and START DRIVING. The key is only present when the server says COMPLETE, so a seed can never
+       blank the status of a stop the driver is working. */
+    ...(remoteStop.status === 'COMPLETE' ? { status: 'COMPLETE' } : {}),
+
     name: s.name || '',
     /* Only ever the title the Operator actually recorded. When it is blank the
        texts use "Mr." + last name (owner rule 2026-09-25), never the first name. */
@@ -284,6 +291,38 @@ export function planRouteSync(local, remote) {
   };
 }
 
+/* A DAY THAT IS OVER IS NOT WORK IN PROGRESS (4.20.3, livefix-2, 2026-10-11).
+
+   planRouteSync waits for a tap whenever a stop has been started, because a route that rearranges itself under
+   somebody mid-delivery is worse than a stale one. That protection kept Warrick's phone on Saturday all of Sunday:
+   the stops of a day he had already finished and closed counted as started, so Sunday's route sat behind a banner.
+
+   When the server offers a LATER day than the phone holds, the phone's own day is before today, and that old day
+   was closed on this phone, there is nothing in progress to protect. Returns the plan to apply, with every stop
+   of the old day set to go (started or not), or null when the usual rules apply. The closeout record, unsent
+   events and unsent messages are not in the shift; they have their own storage and survive. */
+export function replaceFinishedDayPlan(local, remote, plan, { today, dayClosed } = {}) {
+  try {
+    if (!plan || plan.action !== 'UPDATE_AVAILABLE' || !plan.differentRoute) return null;
+    const lr = (local && local.sharedRoute) || null;
+    const rr = (remote && remote.route) || null;
+    if (!lr || !rr) return null;
+    const localDate = String(lr.route_date || lr.routeDate || '');
+    const remoteDate = String(rr.route_date || '');
+    const DATE = /^\d{4}-\d{2}-\d{2}$/;
+    if (!DATE.test(localDate) || !DATE.test(remoteDate) || !DATE.test(String(today || ''))) return null;
+    if (!(localDate < remoteDate) || !(localDate < String(today))) return null;
+    if (typeof dayClosed !== 'function' || !dayClosed(lr.route_id || lr.routeId || '')) return null;
+    const remoteOrders = new Set((remote.stops || []).map((rs) => rs.order_id));
+    return Object.assign({}, plan, {
+      remove: ((local && local.stops) || [])
+        .filter((ls) => ls.sharedOrderId && !remoteOrders.has(ls.sharedOrderId))
+        .map((ls) => ({ local: ls, started: false })),
+      keptBecauseStarted: []
+    });
+  } catch { return null; }
+}
+
 /* The approved day's load structure, kept on the shift so every screen can
    read it without another request. */
 export function routeShapeFromRemote(remote) {
@@ -428,7 +467,7 @@ if (typeof globalThis !== 'undefined') {
   ns.sharedData = {
     HSF_SHARED_DATA_ENABLED, configureSharedData, sharedDataEnabled,
     stopSeedFromSnapshot, stopStarted, planRouteSync, applyRouteSync,
-    routeShapeFromRemote, fetchLoads, recordLoadEvent, postDayClose,
+    routeShapeFromRemote, replaceFinishedDayPlan, fetchLoads, recordLoadEvent, postDayClose,
     fetchAssignedRoute, checkForAssignedRoute
   };
 }

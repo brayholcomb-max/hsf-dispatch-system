@@ -40,7 +40,10 @@ const FATAL_CODES = new Set([
   'NOT_YOURS', 'BAD_EVENT_TYPE', 'MISSING_EVENT_ID', 'STOP_CANCELED',
   /* P2R: a stop a re-plan moved off this driver's route. No amount of signal
      puts it back; the updated route is where the driver goes next. */
-  'STOP_REMOVED'
+  'STOP_REMOVED',
+  /* livefix-2: a tap for a stop that was finished on an earlier day. The server kept it for the office and
+     refused it; retrying cannot change the day. The answer carries fetch_route: the phone asks for today's. */
+  'STOP_DAY_OVER'
 ]);
 
 export function createEventQueue(opts = {}) {
@@ -209,7 +212,7 @@ export function createEventQueue(opts = {}) {
 
       const byId = new Map((data.results || []).map((r) => [r.event_id, r]));
       const stillPending = [], newlyDead = [];
-      let sent = 0;
+      let sent = 0, dayOver = 0;
 
       const newlyAcked = [];
       for (const e of state.pending) {
@@ -233,6 +236,7 @@ export function createEventQueue(opts = {}) {
         if (r.retry === false || FATAL_CODES.has(r.code)) {
           newlyDead.push({ ...e, code: r.code || 'REFUSED',
                            why: r.message || r.detail || null });
+          if (r.code === 'STOP_DAY_OVER' || r.fetch_route === true) dayOver += 1;
           continue;
         }
         e.attempts += 1;
@@ -246,7 +250,8 @@ export function createEventQueue(opts = {}) {
       const next = { pending: stillPending, acked,
                      dead: (state.dead || []).concat(newlyDead) };
       save(next);
-      return { ok: true, sent, dead: newlyDead.length, remaining: stillPending.length };
+      return { ok: true, sent, dead: newlyDead.length, remaining: stillPending.length,
+               ...(dayOver ? { dayOver } : {}) };
     },
 
     clearDead() {

@@ -13,6 +13,8 @@
  *
  * Nothing on the server asked the one question that would have caught both: DOES THIS WRITE
  * BELONG TO THIS ROUTE'S DAY? This module asks it, for load events, departures and day closes.
+ * (livefix-2, 2026-10-11: and for the per-stop taps of /api/driver/events, where the question is whether a
+ * stop that is already COMPLETE on an earlier day is being tapped again. See that endpoint.)
  *
  * THE DAY OF A WRITE is the business date (Georgia) of the moment the phone says it happened —
  * the phone's own clock, because a barn has no signal and a queued tap arrives hours later. A

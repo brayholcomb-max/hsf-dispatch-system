@@ -28,6 +28,8 @@ import { deliveryRevenueStatement, existingDeliveryRevenueId }
 import { repairInBackground, deviationFromPlan, REPAIR_POLICY } from '../../_lib/route-repair-auto.mjs';
 import { driverPaymentCustodyStatements } from '../../_lib/cash-custody.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
+import { routeIsBehind, writeInstant, quarantineDriverWrite, etClock } from '../../_lib/driver-day-guard.mjs';
+import { businessDate } from '../../_lib/business-date.mjs';
 /* Open a problem at most once per stop per type. A replayed event, or three
    payment corrections in a row, must not stack three identical alerts. */
 /* ONE OPEN EXCEPTION PER STOP AND TYPE, AS A STATEMENT (5.0H.20, Part 1B).
@@ -100,7 +102,7 @@ export const onRequestPost = handler(async (context) => {
     const stop = await db.prepare(
       `SELECT s.id, s.order_id, s.status, s.standards_rev, s.operational_snapshot_json,
               COALESCE(s.data_mode, 'PRODUCTION') AS data_mode,
-              r.driver_id, r.route_date,
+              r.driver_id, r.route_date, r.practice_session_id AS route_practice_session_id,
               s.finalized_amount_cents,
               o.customer_name, o.package, o.service, o.amount_due_cents,
               o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id
@@ -183,6 +185,51 @@ export const onRequestPost = handler(async (context) => {
     if (already) {
       results.push({ event_id: eventId, ok: true, status: 'DUPLICATE_IGNORED' });
       continue;   // the row only exists if its side effects committed
+    }
+
+    /* A TAP FOR A DELIVERY THAT IS ALREADY DONE, ON A DAY THAT IS OVER (livefix-2, 2026-10-11).
+
+       On 10/11 at 2:04 PM Warrick's phone wrote ETA_SENT and STARTED_DRIVING against his SATURDAY first stop
+       (route 10/10, all four stops COMPLETE and day-closed). driver-day-guard-1 covers load events, departures
+       and day closes; this endpoint, which takes every other tap, was never asked the question. The stop
+       belongs to the driver, so the write was accepted, a finished delivery grew a second ETA text and a
+       second "driving" tap, and TODAY read it as a driver already on the road to somebody he had delivered.
+
+       A COMPLETE stop whose route's day is before the day the phone says this happened on takes no more
+       taps. The answer is a REFUSAL the phone can act on (retry:false, fetch_route:true: its route is a
+       day behind, so it asks for today's), and the write is NOT thrown away: it is kept whole as a
+       quarantined driver event, an owner card on PROBLEMS plus an audit row with everything the phone sent,
+       exactly as the load-event guard keeps its own. The day a tap belongs to is the phone's own clock in
+       Georgia (a clock claiming the future is not believed), so a Saturday tap that reaches the server on
+       Monday still belongs to Saturday and goes through. */
+    if (String(stop.status).toUpperCase() === 'COMPLETE' && Number.isFinite(Date.parse(String(ev.client_created_at || '')))) {
+      /* Only a tap that CARRIES its own time is judged: the phone queue stamps every event, and a write with no
+         time says nothing about which day it belongs to (a receipt a day later is not evidence of a day later). */
+      const happened = writeInstant(ev.client_created_at, received);
+      const writeDayIs = businessDate(Date.parse(happened.at));
+      if (routeIsBehind({ route_date: stop.route_date, data_mode: stop.data_mode,
+                          practice_session_id: stop.route_practice_session_id }, writeDayIs)) {
+        const nameRow = await db.prepare(`SELECT display_name FROM drivers WHERE id = ?`)
+          .bind(who.driverId).first().catch(() => null);
+        const first = String((nameRow && nameRow.display_name) || 'A driver').trim().split(/\s+/)[0];
+        const q = await quarantineDriverWrite(db, {
+          kind: 'STOP_EVENT', driverId: who.driverId,
+          route: { id: null, route_date: stop.route_date }, day: writeDayIs,
+          at: happened.at, basis: happened.basis, reason: 'STOP_ALREADY_COMPLETE_ON_A_PAST_ROUTE',
+          writeKey: eventId,
+          payload: { event_id: eventId, route_stop_id: stopId, event_type: type, payload: ev.payload === undefined ? null : ev.payload,
+            client_created_at: ev.client_created_at || null, received_at: received },
+          message: first + '\u2019s phone sent ' + type.replace(/_/g, ' ') + ' at ' + etClock(happened.at) +
+            ' for a stop on the ' + stop.route_date + ' route that was already finished. ' +
+            'Nothing was changed. The phone was probably still holding that day\u2019s route; it has been told to ' +
+            'fetch today\u2019s. If ' + first + ' worked on ' + writeDayIs + ', check that day\u2019s deliveries and hours.'
+        });
+        results.push({ event_id: eventId, ok: false, code: 'STOP_DAY_OVER', retry: false, fetch_route: true,
+          route_date: stop.route_date, quarantine_id: q.id,
+          message: 'That stop was finished on ' + stop.route_date + ', and this is ' + writeDayIs +
+            '. Nothing was recorded. Open your route again to get today\u2019s stops.' });
+        continue;
+      }
     }
 
     /* Every write this event causes, collected and committed as one. A plain

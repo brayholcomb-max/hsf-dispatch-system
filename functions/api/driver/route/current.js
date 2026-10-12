@@ -37,6 +37,44 @@ import { isFillMySpace } from '../../../_lib/order-items.mjs';
 
 const newDownloadId = () => newId('dl');
 
+/* THE ROUTE A DRIVER SHOULD BE WORKING (livefix-2, 2026-10-11).
+
+   This returned the EARLIEST approved route from yesterday on, finished or not. Two things went wrong on the
+   weekend of 10/10:
+
+     - Saturday 6:12 PM Warrick closed his day and cleared his phone. The next sync was handed the same
+       Saturday route again (still "approved", still today), and the phone laid out four undone stops
+       for a day that was over.
+     - Sunday 1:45 PM his Sunday route was approved. His phone asked at 1:57, 3:05 and 5:05 PM and was
+       handed Saturday's route every time, because Saturday sorts first. Sunday's was never offered.
+
+   A route is FINISHED when its day was closed, or when its date is before today and nothing on it is left to
+   do. A finished route is history, not the day's work: it is never offered as the current route, whether or
+   not a later one exists (the Operator can still pin it with ?date=). A past route with work still open (a
+   driver finishing after midnight, a day not yet closed) keeps its place. With nothing to do the answer is
+   the ordinary "no approved route" one, and the phone keeps whatever it already holds. */
+async function currentRoute(db, driverId, floor) {
+  const { results: routes = [] } = await db.prepare(
+    `SELECT * FROM routes
+      WHERE driver_id = ? AND status = 'APPROVED' AND route_date >= ?
+      ORDER BY route_date ASC LIMIT 8`
+  ).bind(driverId, floor).all();
+  const today = businessToday();
+  for (const r of routes) {
+    const closed = await db.prepare(`SELECT 1 AS n FROM route_day_close WHERE route_id = ?`).bind(r.id).first();
+    if (closed) continue;
+    if (String(r.route_date) >= today) return r;
+    const open = await db.prepare(
+      `SELECT 1 AS n FROM route_stops s
+        WHERE s.route_id = ? AND UPPER(s.status) = 'PENDING'
+          AND s.operational_snapshot_json IS NOT NULL AND TRIM(s.operational_snapshot_json) != ''
+        LIMIT 1`
+    ).bind(r.id).first();
+    if (open) return r;
+  }
+  return null;
+}
+
 export const onRequestGet = handler(async (context) => {
   const db = requireDb(context.env);
   const who = await driverGuard(context, db);
@@ -58,11 +96,7 @@ export const onRequestGet = handler(async (context) => {
         `SELECT * FROM routes
           WHERE driver_id = ? AND status = 'APPROVED' AND route_date = ?`
       ).bind(who.driverId, pinned).first()
-    : await db.prepare(
-        `SELECT * FROM routes
-          WHERE driver_id = ? AND status = 'APPROVED' AND route_date >= ?
-          ORDER BY route_date ASC LIMIT 1`
-      ).bind(who.driverId, floor).first();
+    : await currentRoute(db, who.driverId, floor);
 
   if (!route) {
     /* "NOT SENT YET" IS A DIFFERENT FACT FROM "NO ROUTE" (5.0H.81 Stage A).

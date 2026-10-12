@@ -13,7 +13,9 @@
 
 import { handler, ok, badRequest, notFound, fail, readJson, testControlsEnabled } from '../../../_lib/http.mjs';
 import { requireOperator } from '../../../_lib/guard.mjs';
-import { newId, nowIso, audit, dollarStringFromCents, centsFromDollarString, auditStatement } from '../../../_lib/db.mjs';
+import { newId, nowIso, audit, dollarStringFromCents, centsFromDollarString, auditStatement,
+         overrideCentsFromInput } from '../../../_lib/db.mjs';
+import { pendingStopRefreezeStatements } from '../../../_lib/price-truth.mjs';
 import { getActiveStandards, getStandardsByRev, priceStop } from '../../../_lib/standards.mjs';
 import { normalizeItems, writeItemStatements, amountStatement, priceItems,
          readItems, canonicalPricing, itemsFingerprint, itemsSummary, isFillMySpace } from '../../../_lib/order-items.mjs';
@@ -265,9 +267,13 @@ export const onRequestPatch = handler(async (context) => {
       if (v !== null && (!isFinite(v) || v < 0)) return badRequest('custom_pieces must be a whole number');
     }
     if (key === 'amount_override_cents') {
-      if (v === null || v === '') v = null;
-      else if (typeof v === 'string' && /[.$]/.test(v)) v = centsFromDollarString(v);
-      else v = Math.round(Number(v));
+      /* A STRING IS DOLLARS, A NUMBER IS CENTS (livefix-2). The form sends what was typed; "327" used
+         to be stored as 327 CENTS and frozen on the driver's stop as $3.27. See overrideCentsFromInput. */
+      const parsed = overrideCentsFromInput(v);
+      if (parsed.error) {
+        return badRequest(parsed.message, { field: 'amount_override_cents', reason: parsed.error, entered: String(v) });
+      }
+      v = parsed.cents;
     }
     if (key === 'fill_mode') {
       const t = v === null || v === undefined ? '' : String(v).toUpperCase().trim();
@@ -444,6 +450,43 @@ export const onRequestPatch = handler(async (context) => {
       beforeVal === null || beforeVal === undefined ? null : String(beforeVal),
       afterVal === null || afterVal === undefined ? null : String(afterVal),
       LOGISTICS_FIELDS.indexOf(k) !== -1 ? 1 : 0, preNeedsReapproval ? 1 : 0, actor.identity, ts));
+  }
+
+  /* A CHANGED PRICE REACHES THE STOP THE DRIVER IS ALREADY HOLDING (livefix-2, 2026-10-11).
+
+     The amount is not a LOGISTICS field, so an override edit on an approved day changed the order and
+     nothing else: the stop kept the figure frozen at approval. Order dca677 was approved at $3.27 (the
+     slip above), the owner corrected the override to $327.00 fifteen minutes later, and the stop, the
+     Driver's payment page, the PAYMENT check and the revenue line all stayed on $3.27.
+
+     The stop follows the order in this same batch. A driver's own count at the door
+     (CORRECTION:) is evidence and is left alone, and a stop already COMPLETE is history: correcting
+     one is the audited CORRECT RECORD path, not this. */
+  const overrideChanged = fields.amount_override_cents !== undefined &&
+    String(before.amount_override_cents ?? '') !== String(fields.amount_override_cents ?? '');
+  /* An override that is SENT AGAIN unchanged also checks the stop (it only writes when they disagree), so
+     saving dca677 once more repairs the stop that was frozen at $3.27 without anyone touching the database.
+     It is not done for a blank override: that would reprice an approved stop at today's standards. */
+  const overrideSent = fields.amount_override_cents !== undefined && fields.amount_override_cents !== null;
+  let stopsRefrozen = [];
+  if (overrideChanged || overrideSent) {
+    const priceOrder = { ...before, ...fields };
+    let wood;
+    if (itemPricing) {
+      wood = itemPricing.amount_due_cents;
+    } else {
+      const stdFor = before.standards_rev ? await getStandardsByRev(db, before.standards_rev) : await getActiveStandards(db);
+      wood = (await canonicalPricing(db, priceOrder, stdFor)).amount_due_cents;
+      /* Clearing an override restores the standard price on the order too, so the order and its stop agree. */
+      if (fields.amount_override_cents === null && wood !== null && wood !== undefined) {
+        editStatements.push(amountStatement(db, orderId, wood));
+      }
+    }
+    priceOrder.amount_due_cents = wood;
+    const refreeze = await pendingStopRefreezeStatements(db, {
+      orderId, order: priceOrder, actor: actor.identity, reason: 'ORDER_OVERRIDE_EDIT', ts });
+    editStatements.push(...refreeze.statements);
+    stopsRefrozen = refreeze.stops;
   }
 
   if (preNeedsReapproval) {
@@ -686,6 +729,8 @@ export const onRequestPatch = handler(async (context) => {
     correction_reason: isFinished ? String(body.correction_reason) : null,
     canceled: cancellingNow || false,
     cancellation,
+    /* The approved stops whose frozen amount followed an override edit (livefix-2). */
+    stops_amount_updated: stopsRefrozen.map((x) => ({ stop_id: x.stop_id, amount_cents: x.amount_cents })),
     amount_due_display: dollarStringFromCents(pricing.amount_due_cents)
   });
 });

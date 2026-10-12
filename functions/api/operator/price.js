@@ -11,7 +11,7 @@
 
 import { handler, ok, badRequest, readJson } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
-import { dollarStringFromCents, centsFromDollarString } from '../../_lib/db.mjs';
+import { dollarStringFromCents, centsFromDollarString, overrideCentsFromInput } from '../../_lib/db.mjs';
 import { getActiveStandards, priceStop } from '../../_lib/standards.mjs';
 import { juniorEquivalent } from '../../_lib/optimizer/adapter.mjs';
 import { normalizeItems, priceItems, itemsJuniorEquivalents, itemsSummary } from '../../_lib/order-items.mjs';
@@ -40,12 +40,13 @@ export const onRequestPost = handler(async (context) => {
   if (n.error) return badRequest(n.error);
   const quantityTbd = n.items.some((i) => i.package === 'CUSTOM' && i.custom_pieces === null);
 
-  let override = null;
-  const raw = body.amount_override_cents;
-  if (raw !== null && raw !== undefined && raw !== '') {
-    override = /[.$]/.test(String(raw)) ? centsFromDollarString(String(raw)) : Math.round(Number(raw));
-    if (!Number.isFinite(override)) return badRequest('override must be an amount');
+  /* The preview reads the field exactly as the save will: a string is dollars, a number is cents
+     (overrideCentsFromInput, livefix-2). A preview that disagreed with the save is how $3.27 got approved. */
+  const parsedOverride = overrideCentsFromInput(body.amount_override_cents);
+  if (parsedOverride.error) {
+    return badRequest(parsedOverride.message, { field: 'amount_override_cents', reason: parsedOverride.error });
   }
+  const override = parsedOverride.cents;
 
   const std = await getActiveStandards(db);
   const priced = priceItems(std, n.items, {
