@@ -18,6 +18,7 @@
       cannot drift from the truth. */
 
 import { newId, nowIso } from './db.mjs';
+import { suppressedKeys, suppressKey } from './task-actions.mjs';
 import { businessToday, businessDayRange, businessStamp } from './business-date.mjs';
 import { daysNeedingReview, dayReviewTitle } from './day-review.mjs';
 import { followUpQueue, followUpsSettled, queueTitle, queueDetail } from './customer-follow-up.mjs';
@@ -121,6 +122,18 @@ async function raise(db, spec) {
    and the writes go out in a single `db.batch()`. */
 async function raiseMany(db, specs) {
   if (!specs || !specs.length) return [];
+  /* DON'T ASK AGAIN (task-actions.mjs): an occurrence a person closed for good is not raised again. It
+     is ONE type on ONE entity; nothing else is touched. */
+  const quiet = await suppressedKeys(db, specs);
+  if (quiet.size) {
+    const kept = specs.filter((x) => !quiet.has(suppressKey(x.type, x.entityType, x.entityId)));
+    const dropped = specs.length - kept.length;
+    if (dropped) {
+      const rest = await raiseMany(db, kept);
+      return specs.map((x) => (quiet.has(suppressKey(x.type, x.entityType, x.entityId))
+        ? { id: null, created: false, suppressed: true } : rest.shift()));
+    }
+  }
 
   const types = [...new Set(specs.map((x) => x.type))];
   const { results: open = [] } = await db.prepare(
@@ -217,9 +230,10 @@ function raiseStatement(db, spec) {
      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
       WHERE NOT EXISTS (
         SELECT 1 FROM operator_obligations
-         WHERE type = ? AND entity_type = ? AND entity_id = ? AND completed_at IS NULL)`
+         WHERE type = ? AND entity_type = ? AND entity_id = ? AND completed_at IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM operator_settings WHERE key = ?)`
   ).bind(newId('obl'), type, entityType, entityId, urgency, summary || null, detail || null,
-    nowIso(), dueAt, type, entityType, entityId);
+    nowIso(), dueAt, type, entityType, entityId, suppressKey(type, entityType, entityId));
 }
 
 export { raise, raiseMany, raiseStatement, discharge, dischargeMany };

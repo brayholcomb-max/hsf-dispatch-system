@@ -181,7 +181,7 @@ export const onRequestPost = handler(async (context) => {
       await db.prepare(`UPDATE orders SET fill_mode = 'FILL_SPACE' WHERE id = ?`).bind(res.order_id).run();
     }
     /* A NEW order is measured for distance now, not whenever somebody next opens it (S11). */
-    if (res.decision === 'NEW') await quoteNewOrder(context.env, db, res.order_id, context.request);
+    if (res.decision === 'NEW') await quoteNewOrder(context.env, db, res.order_id, context.request, context);
     results.push({ ok: true, customer_name: payload.customer_name, ...res });
   }
 

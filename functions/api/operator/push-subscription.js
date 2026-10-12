@@ -19,18 +19,18 @@ const CATEGORIES = [
      its saved list, so it still has to parse. Nothing sends it. */
   'CUSTOMER_FOLLOW_UP_DUE',
   /* OCP1 — the alerts HSF now sends: rare, and only for what cannot wait for TODAY. The phrasing
-     of each is in operator-events.mjs (PUSH). */
+     of each is in notify-target.mjs (WORDS). */
   'DRIVER_REQUIRED', 'PROMISE_TIGHT', 'PROMISE_URGENT', 'PROMISE_MISS',
   'REPAIR_APPROVAL', 'DRIVER_DROPPED', 'SYSTEM_FAILURE',
   /* DO1: a driver who confirmed work this week changed plans. */
   'COMMITTED_DRIVER_CHANGED',
   /* notify-lyle-1: the rest of what cannot wait for TODAY (notify-rules.mjs NOTIFY_KINDS). */
-  'ROUTE_NOT_STARTED', 'ROUTE_NO_SHOW', 'DRIVER_TRUCK_CHANGE', 'DRIVER_NEEDS_TRUCK',
-  'CUSTOMER_COMPLAINT', 'LONG_DISTANCE_UNPRICED', 'PAYMENT_MISMATCH',
+  'ROUTE_NOT_STARTED', 'ROUTE_NO_SHOW',
+  'CUSTOMER_COMPLAINT', 'REVIEW_LOW', 'CUSTOMER_ISSUE_OPEN', 'DAY_AFTER_READY', 'LONG_DISTANCE_UNPRICED', 'PAYMENT_MISMATCH',
   /* ops-lane-1: the evening reorder reminder, to Lyle and Bray. */
   'REORDER_DUE',
   /* delivery-fee-economics-1 */
-  'LONG_DISTANCE_QUOTE_NEEDED', 'LONG_DISTANCE_NO_ANSWER'
+  'LONG_DISTANCE_QUOTE_NEEDED', 'LONG_DISTANCE_NO_ANSWER', 'LONG_DISTANCE_UNMEASURED'
 ];
 
 export const onRequestPost = handler(async (context) => {

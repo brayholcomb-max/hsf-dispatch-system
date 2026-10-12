@@ -11,13 +11,14 @@
  *   QUIET HOURS                    a window in which only the kinds marked "even in quiet hours"
  *                                  buzz; everything else is HELD and sent once when the window
  *                                  ends, if the card is still open
- *   WHERE A TAP GOES               the exact TODAY card (cardKeyFor / deepLinkFor)
+ *   WHERE A TAP GOES               one target per alert (notify-target.mjs)
  *
  * WHAT IT NEVER DOES. It never notifies a customer or a driver: the only recipients that exist
  * are the two Operator identities, OPERATOR (Lyle) and BRAY. It never closes or hides a card:
  * push is a tap on the shoulder and the work stays on TODAY whatever happens to the buzz. It never
- * puts a person, an address or an amount in a notification: the lock-screen sentence is a constant
- * per kind (operator-events.mjs PUSH), and the push itself carries no payload.
+ * puts an address or an amount in a notification. A first name (the driver's, or the customer's by
+ * the canonical salutation) is in the title (notify-target.mjs); the push itself carries no payload,
+ * the phone asks for its own alert (operator-events.mjs latestPushFor).
  *
  * STORED in operator_settings under `notify_rules` — one row, no migration. A kind that is not in
  * the catalogue below is dropped on save rather than stored, so a typo cannot become a rule that
@@ -46,18 +47,34 @@ export const NOTIFY_KINDS = [
     label: 'A delivery is about to run past its promised window' },
   { category: 'PROMISE_TIGHT', owner: 'OPERATOR', urgent: false,
     label: 'A delivery is close to the end of its promised window' },
-  { category: 'DRIVER_TRUCK_CHANGE', owner: 'OPERATOR', urgent: false,
-    label: 'A driver is bringing a different truck (their route waits on you)' },
-  { category: 'DRIVER_NEEDS_TRUCK', owner: 'OPERATOR', urgent: false,
-    label: 'A driver has no truck on file' },
   { category: 'CUSTOMER_COMPLAINT', owner: 'OPERATOR', urgent: false,
-    label: 'A customer complaint, damage report or low review' },
-  { category: 'LONG_DISTANCE_UNPRICED', owner: 'OPERATOR', urgent: false,
+    label: 'A customer complaint or damage report from a delivery' },
+  /* notify-deeplink-1: a low review used to buzz as a "complaint". Same trigger, same person (the
+     back office owns review follow-ups), its own words. A rule saved for CUSTOMER_COMPLAINT before
+     the split still applies to it (normalizeRules). */
+  { category: 'REVIEW_LOW', owner: 'BRAY', urgent: false,
+    label: 'A customer left a low review' },
+  /* notify-deeplink-1 (owner-approved 2026-10-11): a customer raised an issue from the day-after text. Its
+     own push, naming the customer, opening their case. The routine day-after texts never buzz one by
+     one: they are the single morning aggregate below. */
+  { category: 'CUSTOMER_ISSUE_OPEN', owner: 'OPERATOR', urgent: false,
+    label: 'A customer has an issue (raised from a day-after text)' },
+  { category: 'DAY_AFTER_READY', owner: 'BRAY', urgent: false,
+    label: 'The day-after texts are ready (one push each morning, never one per customer)' },
+  /* TIME-DEPENDENT, SO URGENT (owner 2026-10-11): a customer must hear about a long-distance fee BEFORE the
+     plan is sent, so these buzz through quiet hours (always_urgent: the quiet-hours switch does not apply to
+     them; the owner can still turn the kind off or choose who gets it). */
+  { category: 'LONG_DISTANCE_UNPRICED', owner: 'OPERATOR', urgent: true, always_urgent: true,
     label: 'A long-distance fee still undecided on a day already sent' },
   /* delivery-fee-economics-1: the fee is the policy's, so Lyle is not asked to price anything; he is
-     told a customer is waiting for the fee text. Not urgent: quiet hours hold it until 7 AM. */
-  { category: 'LONG_DISTANCE_QUOTE_NEEDED', owner: 'OPERATOR', urgent: false,
-    label: 'A long-distance customer needs a fee text' },
+     told a customer is waiting for the fee text. notify-deeplink-1: the moment the order is known to need
+     it, urgent. */
+  { category: 'LONG_DISTANCE_QUOTE_NEEDED', owner: 'OPERATOR', urgent: true, always_urgent: true,
+    label: 'A new order needs a long-distance fee text (the moment it comes in)' },
+  /* notify-deeplink-1: the map could not measure the drive (it is off, or it cannot find the address). Said,
+     not silent: the order might be far away. */
+  { category: 'LONG_DISTANCE_UNMEASURED', owner: 'OPERATOR', urgent: true, always_urgent: true,
+    label: 'The drive to a new order could not be measured (check the address)' },
   { category: 'LONG_DISTANCE_NO_ANSWER', owner: 'OPERATOR', urgent: false,
     label: 'A long-distance customer has not answered the fee text in a day' },
   { category: 'DRIVER_REQUIRED', owner: 'OPERATOR', urgent: false,
@@ -96,7 +113,10 @@ export function normalizeRules(input) {
   const out = defaultRules();
   const src = input && typeof input === 'object' ? input : {};
   const kinds = src.kinds && typeof src.kinds === 'object' ? src.kinds : {};
-  for (const [cat, v] of Object.entries(kinds)) {
+  /* A rule saved for CUSTOMER_COMPLAINT before low reviews were split into REVIEW_LOW still governs them. */
+  const entries = Object.entries(kinds);
+  if (kinds.CUSTOMER_COMPLAINT && !kinds.REVIEW_LOW) entries.push(['REVIEW_LOW', kinds.CUSTOMER_COMPLAINT]);
+  for (const [cat, v] of entries) {
     if (!KIND.has(cat) || !v || typeof v !== 'object') continue;
     const k = out.kinds[cat];
     if (typeof v.on === 'boolean') k.on = v.on;
@@ -197,7 +217,8 @@ export function decide(rules, ev, nowMs = Date.now()) {
   if (!k || !k.on || !recipients.length) return { send: false, reason: 'OFF' };
   const occurred = Date.parse(ev.occurred_at || '') || nowMs;
   const fresh = FRESH_MINUTES * 60000;
-  if (!k.through_quiet && rules.quiet && rules.quiet.on) {
+  const through = k.through_quiet || !!(KIND.get(String(cat)) || {}).always_urgent;
+  if (!through && rules.quiet && rules.quiet.on) {
     if (inQuiet(rules, nowMs)) {
       return { send: false, reason: 'QUIET_HOURS', until: new Date(quietEndAfter(rules, nowMs)).toISOString(), recipients };
     }
@@ -251,15 +272,8 @@ export function cardKeysOfNeed(n) {
   return keys;
 }
 
-/* `/operator/#card=<key>&open=<screen>`: TODAY finds the card and opens its main target; if the
-   card is gone (handled already, or it is the other owner's), the screen the feed would have
-   opened is the fallback. */
-export function deepLinkFor(ev) {
-  const key = cardKeyFor(ev);
-  const open = (ev && ev.open_screen) || 'today';
-  if (!key) return '/operator/#' + open;
-  return '/operator/#card=' + encodeURIComponent(key) + '&open=' + encodeURIComponent(open);
-}
+/* WHERE A TAP GOES is notify-target.mjs (targetFor / notifyUrl): one target per alert, one address
+   builder, shared by the push and the feed. cardKeyFor above is only the name of the TODAY card. */
 
 /* ------------------------------------------------------------------ what the owner must set */
 

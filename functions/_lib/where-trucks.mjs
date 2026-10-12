@@ -206,10 +206,10 @@ export async function nextDeliveryAfter(db, date) {
 /** The whole screen: every driver with a route (or a session) on this day. */
 export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = null } = {}) {
   const { results: routeRows = [] } = await db.prepare(
-    `SELECT r.driver_id, d.display_name FROM routes r JOIN drivers d ON d.id = r.driver_id
+    `SELECT r.driver_id, d.display_name, d.phone FROM routes r JOIN drivers d ON d.id = r.driver_id
       WHERE r.route_date = ? AND r.status = 'APPROVED'
      UNION
-     SELECT t.driver_id, d.display_name FROM driver_tracking_sessions t
+     SELECT t.driver_id, d.display_name, d.phone FROM driver_tracking_sessions t
        JOIN drivers d ON d.id = t.driver_id WHERE t.delivery_date = ?`)
     .bind(date, date).all().catch(() => ({ results: [] }));
 
@@ -275,6 +275,8 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
     drivers.push({
       driver_id: driverId,
       driver_name: row.display_name,
+      /* For the CALL button a late-driver alert lands on (notify-deeplink-1). Operator-only endpoint. */
+      driver_phone: row.phone || null,
       route_id: model.route ? model.route.id : null,
       stops: ordered.length,
       stops_done: ordered.filter((s) => String(s.status).toUpperCase() === 'COMPLETE').length,

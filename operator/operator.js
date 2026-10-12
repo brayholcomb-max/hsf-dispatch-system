@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.119.3';
+  var OPERATOR_BUILD = 'Operator 5.0H.119.4';
 
   var state = {
     screen: 'today',
@@ -586,10 +586,240 @@
     render();
   }
 
+  /* THE ADDRESS OF AN ALERT (notify-deeplink-1). A notification and a "What changed" row both carry
+     /operator/#to=<screen>&date=&open=&order=&driver=&stop=&item=&card=&task=&ev=, built on the server
+     by notify-target.mjs notifyUrl() and read here by parseDeepLink(), the ES5 twin of that grammar
+     (tests/backend/notify-deeplink.test.mjs runs this very function against every address the server
+     builds). It names the screen and the exact place on it; `ev` is the alert's own row id and `task`
+     the canonical work it points to. Nothing is read from "the newest alert". */
+  /* DEEPLINK-PARSER-BEGIN */
+  var DL_SCREENS = ['today', 'now', 'routes', 'orders', 'money', 'messages', 'more', 'activity'];
+  var DL_PLACES = ['avail', 'plan', 'outreach', 'risk', 'fee', 'order', 'thank', 'recovery', 'dayreview',
+    'sources', 'cash', 'reorder', 'dayafter'];
+  var DL_PARAMS = { to: 'screen', date: 'date', open: 'open', order: 'order_id', driver: 'driver_id', stop: 'stop_id',
+    item: 'item_id', card: 'card_key', task: 'task_id', ev: 'notification_id' };
+  function parseDeepLink(hash) {
+    var h = String(hash || '').replace(/^#/, '');
+    if (h.indexOf('to=') !== 0) return null;
+    var t = {};
+    h.split('&').forEach(function (kv) {
+      var i = kv.indexOf('=');
+      if (i < 1) return;
+      var k = kv.slice(0, i), v = '';
+      try { v = decodeURIComponent(kv.slice(i + 1)); } catch (e) { v = ''; }
+      if (Object.prototype.hasOwnProperty.call(DL_PARAMS, k) && v) t[DL_PARAMS[k]] = v;
+    });
+    if (DL_SCREENS.indexOf(t.screen) === -1) return null;
+    if (t.date && !/^\d{4}-\d{2}-\d{2}$/.test(t.date)) delete t.date;
+    if (t.open && DL_PLACES.indexOf(t.open) === -1) delete t.open;
+    ['order_id', 'driver_id', 'stop_id', 'item_id', 'card_key', 'task_id', 'notification_id'].forEach(function (k) {
+      if (t[k] && !/^[A-Za-z0-9_:\-.|#]{1,160}$/.test(t[k])) delete t[k];
+    });
+    return t;
+  }
+  /* DEEPLINK-PARSER-END */
+
+  /* OPEN THE PLACE AN ALERT NAMED. This only SETS WHERE WE ARE; the place itself (a sheet, a scroll to
+     a section) is opened by runAlertAfterRender() once the screen has painted. */
+  function openAlertTarget(t) {
+    if (overlayOpen()) closeSheet();
+    state.alertNote = null;
+    state.alertPending = t;
+    state.focusCard = null;
+    state.dayFocus = null;
+    var sc = t.screen;
+    if (sc === 'now') {
+      state.nowDate = t.date && t.date !== HSFBusinessDate.today() ? t.date : null;
+      state.nowDriver = t.driver_id || null;
+      state.screen = 'now';
+    } else if (sc === 'routes') {
+      if (t.date) adoptRouteDate(t.date);
+      state.dayView = null; state.editRoute = false; state.openStop = null;
+      state.dayFocus = t.open === 'avail' || t.open === 'plan' ? t.open : null;
+      state.screen = 'routes';
+    } else if (sc === 'money') {
+      state.moneyDate = t.date || null;
+      state.moneyFocus = t.open === 'cash' ? 'cash' : null;
+      state.screen = 'money';
+    } else if (sc === 'messages') {
+      state.msgFilter = t.open === 'reorder' ? 'REORDER' : '';
+      state.msgLand = t.open === 'reorder' ? 'REORDER' : null;
+      state.screen = 'messages';
+    } else if (sc === 'more') {
+      state.screen = t.open === 'sources' ? 'more:sources' : 'more';
+    } else if (sc === 'today') {
+      state.screen = 'today'; state.todayPage = 'lead';
+      /* No sheet to open: the card the alert is about is shown and marked (never auto-pressed). */
+      if (!t.open && t.card_key && /^[a-z]+:[A-Za-z0-9_:\-.|]+$/.test(t.card_key)) {
+        state.focusCard = { key: t.card_key, open: '', at: Date.now(), highlightOnly: true };
+      }
+    } else {
+      state.screen = sc;
+    }
+  }
+
+  /* Wait for the sheet that was just asked for (its data is fetched first), then hand it to cb. */
+  function whenSheet(cb, tries) {
+    var body = document.getElementById('sheetBody');
+    if (body) { cb(body); return; }
+    if ((tries || 0) > 60) return;
+    setTimeout(function () { whenSheet(cb, (tries || 0) + 1); }, 100);
+  }
+  function noteHtml(text) { return '<p>' + esc(text) + '</p>'; }
+  /* ONE PLAIN LINE, outside #main (so a repaint cannot erase it), cleared when the person goes elsewhere. */
+  function showAlertNote(text) {
+    state.alertNote = { text: text, screen: state.screen };
+    paintAlertNote();
+  }
+  function paintAlertNote() {
+    var host = document.getElementById('alertNote');
+    if (!host) return;
+    var n = state.alertNote;
+    if (n && n.screen !== state.screen) { state.alertNote = n = null; }
+    if (!n) { host.hidden = true; host.innerHTML = ''; return; }
+    host.hidden = false;
+    host.innerHTML = noteHtml(n.text) + '<button type="button" class="btn btn--quiet btn--sm" data-act="alert-note-ok">OK</button>';
+  }
+  function noteInSheet(text) {
+    whenSheet(function (body) {
+      if (body.querySelector('.alertnote')) return;
+      var d = document.createElement('div');
+      d.className = 'alertnote'; d.setAttribute('role', 'status'); d.innerHTML = noteHtml(text);
+      body.insertBefore(d, body.firstChild);
+    });
+  }
+  /* The order sheet, with the line that says why the alert is closed. */
+  function orderSheetWithNote(orderId, text) {
+    if (!orderId) { showAlertNote(text); return; }
+    openOrderSheet(orderId);
+    noteInSheet(text);
+  }
+  function alertGone(t, st) {
+    var text = (st && st.line) || 'Already handled: nothing is waiting on this one any more.';
+    if (t.order_id && (t.open === 'fee' || t.open === 'order')) orderSheetWithNote(t.order_id, text);
+    else showAlertNote(text);
+  }
+
+  /* After the screen has painted: ask whether the alert is still open (one small read), then open its
+     place; if somebody already handled it, land on the place and say who and when. */
+  function runAlertAfterRender() {
+    var t = state.alertPending;
+    if (!t) return;
+    state.alertPending = null;
+    var ask = t.notification_id
+      ? api('/operator/alert?ev=' + encodeURIComponent(t.notification_id)).catch(function () { return null; })
+      : Promise.resolve(null);
+    ask.then(function (st) {
+      if (st && st.open === false && st.line) { alertGone(t, st); return; }
+      placeOpen(t);
+    });
+  }
+  function placeOpen(t) {
+    if (t.task_id && ['risk', 'fee', 'order', 'thank', 'recovery'].indexOf(t.open) !== -1) taskMenuInSheet(t.task_id);
+    switch (t.open) {
+      case 'dayafter': return dayAfterOpen(null);
+      case 'risk': return openRiskSheet(t);
+      case 'fee': return t.order_id ? openFeeForOrder(t) : null;
+      case 'order': return t.order_id ? openOrderSheet(t.order_id) : null;
+      case 'thank': return t.item_id ? openThankSheet(t.item_id) : null;
+      case 'recovery': return t.item_id ? openRecoveryById(t.item_id) : null;
+      case 'dayreview': return t.date ? dayReviewSheet(t.date) : null;
+      case 'outreach': return t.date ? openOutreachSheet(t.date) : null;
+      case 'avail': case 'plan': return landOnDayRegion(t.open === 'avail' ? 'availRegion' : 'planRegion');
+      default: return null;
+    }
+  }
+  function landOnDayRegion(id, tries) {
+    var node = el(id);
+    if (node && state.screen === 'routes') {
+      node.classList.add('exc--focus'); node.setAttribute('data-focused', '1');
+      landOn(node);
+      return;
+    }
+    if ((tries || 0) < 30) setTimeout(function () { landOnDayRegion(id, (tries || 0) + 1); }, 100);
+  }
+
+  /* The text for a customer whose delivery is running tight: the same text and the same two buttons
+     (COPY THE TEXT, I SENT IT) TODAY's card shows, opened as a sheet over NOW. */
+  function openRiskSheet(t) {
+    return api('/operator/today?date=' + encodeURIComponent(HSFBusinessDate.today())).then(function (d) {
+      var nx = null;
+      (d.needs_you || []).some(function (n) {
+        if (n.type === 'PROMISE_AT_RISK' && n.route_stop_id === t.stop_id) { nx = n; return true; }
+        return false;
+      });
+      if (!nx) { alertGone(t, null); return; }
+      openSheet({ title: String(nx.title || 'Update the customer').split(' \u2014 ')[0], subtitle: null,
+        body: promiseRiskHtml(nx), okLabel: null, cancelLabel: 'Close', staticActions: true });
+    }).catch(function (err) { toast('Could not open that: ' + err.message); });
+  }
+
+  /* The long-distance fee sheet for an order, whatever phase it is in. A fee already settled opens the
+     order, with what happened. */
+  function openFeeForOrder(t) {
+    return api('/operator/distance').then(function (d) {
+      var row = (d.orders || []).filter(function (o) { return o.order_id === t.order_id; })[0];
+      if (!row || row.settled || row.phase === 'DONE') {
+        var said = row && row.answered_as ? 'Already handled: ' + (row.first_name || 'the customer') + ' answered the fee' +
+          (row.answered_by ? ' (recorded by ' + row.answered_by + ')' : '') + '.' : 'Already handled: the long-distance fee is settled.';
+        orderSheetWithNote(t.order_id, said);
+        return;
+      }
+      if (row.phase === 'ADDRESS') {
+        orderSheetWithNote(t.order_id, 'This order needs its address checked before the fee can be worked out.');
+        return;
+      }
+      return openFeeTextSheet(t.order_id);
+    }).catch(function (err) { toast('Could not open that: ' + err.message); });
+  }
+
+  function openRecoveryById(id) {
+    var known = (state.recoveries || []).some(function (x) { return x.service_recovery_id === id; }) ||
+      (state.orders || []).some(function (x) { return x.service_recovery_id === id; });
+    if (known) return openRecoverySheet(id);
+    return api('/operator/orders').then(function (data) {
+      state.orders = data.orders || [];
+      state.recoveries = data.service_recovery || [];
+      openRecoverySheet(id);
+    }).catch(function (err) { toast('Could not open that: ' + err.message); });
+  }
+
+  /* The service worker's two messages: go here (when it could not navigate us itself), and an alert
+     has landed (re-read the canonical lists in place; no second card, no banner of our own). */
+  if ('serviceWorker' in navigator && navigator.serviceWorker.addEventListener) {
+    navigator.serviceWorker.addEventListener('message', function (e) {
+      var m = e && e.data;
+      if (!m) return;
+      if (m.type === 'hsf-open' && m.url) {
+        var i = String(m.url).indexOf('#');
+        if (i >= 0) { try { location.hash = String(m.url).slice(i); } catch (x) { /* nothing */ } }
+      } else if (m.type === 'hsf-alert') {
+        refreshForAlert();
+      }
+    });
+  }
+  /* A FOREGROUND ALERT UPDATES THE CANONICAL LIST IN PLACE. TODAY and the feed are re-read from the
+     server; they are drawn from the obligations and problems themselves, one card per task, so the
+     same task can never appear twice. */
+  function refreshForAlert() {
+    if (!state.token || state.locked || overlayOpen()) return false;
+    state.alertRefreshes = (state.alertRefreshes || 0) + 1;
+    if (state.screen === 'today') { renderToday({ quiet: true }); return true; }
+    if (state.screen === 'activity') { renderActivity(); return true; }
+    return false;
+  }
+  window.__hsfAlertLanded = function () { return refreshForAlert(); };
+
   function adoptDeepLink() {
     var h = String(location.hash || '').replace(/^#/, '');
     if (!h) return false;
     var took = false;
+    var dl = parseDeepLink(h);
+    if (dl) {
+      openAlertTarget(dl);
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* cosmetic */ }
+      return true;
+    }
     /* THE EXACT CARD (notify-lyle-1). A notification sends /operator/#card=<key>&open=<screen>: TODAY
        opens, finds the card the push was about and opens its main target. `open` is where the feed
        would have gone, used when the card is no longer on this person's TODAY. */
@@ -989,6 +1219,8 @@
     }
     var out = renderScreen();
     paintedScreen = state.screen;
+    paintAlertNote();
+    runAlertAfterRender();
     return out;
   }
   window.__hsfScreenTopResets = function () { return state.screenTopResets || 0; };
@@ -1954,6 +2186,58 @@
     return k.length ? ' data-card="' + esc(k.join(' ')) + '"' : '';
   }
 
+  /* THE THREE THINGS YOU CAN DO WITH ANY TASK, IN ONE PLACE (notify-deeplink-1, owner addendum).
+     A small "..." on every card and at the bottom of every alert's sheet: SNOOZE (it comes back at a time
+     you choose), RESOLVE (closes this one, records who and when) and DON'T ASK AGAIN (closes this one and
+     never raises this one again; not the category, not another customer). RESOLVE and DON'T ASK AGAIN need
+     a record to close, so they appear for obligations and problems; every other card can be snoozed. */
+  function taskIdOf(keys) {
+    var ks = (keys || []).filter(function (x) { return /^(obl|exc|stop|drop|late):[A-Za-z0-9_:\-.|]+$/.test(String(x)); });
+    var rec = ks.filter(function (x) { return /^(obl|exc):/.test(x); })[0];
+    return rec || ks[0] || null;
+  }
+  function taskMenuHtml(keys) {
+    var id = taskIdOf(keys);
+    if (!id) return '';
+    var closable = /^(obl|exc):/.test(id);
+    var snooze = function (preset, label) {
+      return '<button type="button" class="btn btn--quiet btn--sm" data-act="task-snooze" data-task="' + esc(id) +
+        '" data-preset="' + preset + '">' + label + '</button>'; };
+    return '<details class="taskmenu" data-task-menu="' + esc(id) + '"><summary class="taskmenu-sum" aria-label="More: snooze, resolve, don\u2019t ask again">\u2026</summary>' +
+      '<div class="taskmenu-body">' +
+        '<p class="sub">Snooze, and bring it back:</p>' +
+        '<div class="rowcard-actions">' + snooze('2H', 'IN 2 HOURS') + snooze('TOMORROW', 'TOMORROW 8 AM') + snooze('WEEK', 'NEXT WEEK') + '</div>' +
+        (closable
+          ? '<div class="rowcard-actions">' +
+              '<button type="button" class="btn btn--quiet btn--sm" data-act="task-arm" data-task="' + esc(id) + '" data-do="task-resolve">RESOLVE</button>' +
+              '<button type="button" class="btn btn--quiet btn--sm" data-act="task-arm" data-task="' + esc(id) + '" data-do="task-dont">DON\u2019T ASK AGAIN</button>' +
+            '</div>'
+          : '') +
+      '</div></details>';
+  }
+  /* Added at the bottom of the sheet an alert opened (placeOpen), for the alert's own task. */
+  function taskMenuInSheet(taskId) {
+    if (!taskId) return;
+    whenSheet(function (body) {
+      if (body.querySelector('.taskmenu')) return;
+      var d = document.createElement('div');
+      d.innerHTML = taskMenuHtml([taskId]);
+      if (d.firstChild) body.appendChild(d.firstChild);
+    });
+  }
+  function taskActionRun(act, t) {
+    var task = t.getAttribute('data-task');
+    var body = { task_id: task };
+    if (act === 'task-snooze') { body.action = 'SNOOZE'; body.preset = t.getAttribute('data-preset'); }
+    else if (act === 'task-resolve') body.action = 'RESOLVE';
+    else body.action = 'DONT_ASK_AGAIN';
+    return api('/operator/task-action', { method: 'POST', body: body }).then(function (r) {
+      toast(r && r.says ? r.says : 'Done.');
+      if (document.getElementById('opSheet')) closeSheet();
+      if (state.screen === 'today') renderToday(); else render();
+    }).catch(function (e) { toast('That did not save: ' + e.message); });
+  }
+
   /* ---------------------------------------------------------------------------
      DRIVER OUTREACH (DO1, 2026-09-22)
 
@@ -2109,9 +2393,11 @@
         (tag ? ' <span class="pill' + (e.active && e.action_required ? ' pill--warn' : ' pill--quiet') + '">' + esc(tag) + '</span>' : '') +
         ' <span class="evrow-when">' + esc(eventAgo(e.occurred_at)) + '</span></p>' +
       '<p class="evrow-what">' + esc(e.summary) + '</p>' +
-      (e.active && e.open_screen
+      (e.active && (e.url || e.open_screen)
         ? '<button type="button" class="btn btn--quiet btn--sm" data-act="activity-open" data-screen="' +
-            esc(e.open_screen) + '">OPEN</button>' : '') +
+            esc(e.open_screen || 'today') + '"' + (e.url ? ' data-url="' + esc(e.url) + '"' : '') +
+            (e.notification_id ? ' data-ev="' + esc(e.notification_id) + '"' : '') +
+            (e.task_id ? ' data-task="' + esc(e.task_id) + '"' : '') + '>OPEN</button>' : '') +
     '</li>';
   }
   /* THE ONE LINK (today-focus-1): "Recent changes (N)", N being the information cards and the
@@ -2674,6 +2960,10 @@
             (pos.current ? 'Open where he is in Maps' : 'Last position, ' + esc(pos.at_clock || '') + ', in Maps') + '</a>' : '') +
         '</p>' : '') +
       (d.is_practice ? '<p class="sub">Practice run — not counted.</p>' : '') +
+      /* A DRIVER WHO HAS NOT LEFT, OR IS LATE, IS ONE TAP FROM A CALL (notify-deeplink-1). */
+      (detail && d.driver_phone
+        ? '<a class="btn btn--primary btn--big trk-call" data-call="driver" href="tel:' + esc(String(d.driver_phone).replace(/[^0-9+]/g, '')) +
+          '">CALL ' + esc(String(d.driver_name || 'THEM').split(' ')[0].toUpperCase()) + '</a>' : '') +
     '</section>';
   }
 
@@ -2906,6 +3196,8 @@
       '<div id="preflightBody"></div>' +
       /* THE ONE LINE THAT OPENS THE REST (owner-review-train-3): everything but the one item on the screen. */
       '<div id="todayMore"></div>' +
+      /* VIEW ALL (notify-deeplink-1): the other owner's cards, one tap, and back. */
+      '<div id="viewAllBody"></div>' +
       /* ONLY WHAT NEEDS YOU, ABOVE; EVERYTHING ELSE ONE TAP AWAY (today-focus-1, owner rule
          2026-10-05). The day's status, the drivers and their phones, cards that are information
          rather than work, and what changed: all still here, behind one compact link, nothing lost. */
@@ -2916,7 +3208,7 @@
         '<div id="activityBody"></div>' +
       '</details>';
 
-    api('/operator/today?date=' + today).then(function (d) {
+    api('/operator/today?date=' + today + (state.todayViewAll ? '&view=all' : '')).then(function (d) {
       if (seq !== todaySeq || state.screen !== 'today' || !el('cycleBody')) return;
       todayLoadedGen = Math.max(todayLoadedGen, gen);
       state.todayData = d;
@@ -3033,6 +3325,17 @@
         : '';
       todayRecentCount.info = infoNeeds.length;
       paintRecentLink();
+      var vaBox = el('viewAllBody');
+      if (vaBox) {
+        var otherName = d.other_owner === 'BRAY' ? 'Bray' : (d.other_owner === 'OPERATOR' ? 'Lyle' : '');
+        vaBox.innerHTML = otherName && (d.view_all || d.other_owner_count)
+          ? '<p class="sub viewall" id="viewAllLine">' + (d.view_all
+              ? 'Showing everything, including ' + esc(otherName) + '\u2019s. '
+              : esc(otherName) + ' has ' + d.other_owner_count + ' more. ') +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="view-all-toggle">' +
+            (d.view_all ? 'BACK TO MINE' : 'VIEW ALL') + '</button></p>'
+          : '';
+      }
       applyTodayPage();
       /* A tapped notification lands on its card (notify-lyle-1). */
       focusAskedCard();
@@ -3319,7 +3622,10 @@
   function todayExceptionHtml(nx) {
     var html = todayExceptionHtmlInner(nx);
     var oid = nx.order_id || (nx.entity_type === 'order' ? String(nx.entity_id || '').split('|')[0] : null);
-    return oid && referrals[oid] ? html.replace('</p>', '</p><p class="ref-line">' + refBadge(oid) + '</p>') : html;
+    html = oid && referrals[oid] ? html.replace('</p>', '</p><p class="ref-line">' + refBadge(oid) + '</p>') : html;
+    var menu = taskMenuHtml(nx.card_keys);
+    if (!menu) return html;
+    return /<\/div>\s*$/.test(html) ? html.replace(/<\/div>\s*$/, menu + '</div>') : html + menu;
   }
 
   function todayExceptionHtmlInner(nx) {
@@ -3615,6 +3921,12 @@
       if ((' ' + n.getAttribute('data-card') + ' ').indexOf(' ' + f.key + ' ') !== -1) { node = n; return true; }
       return false;
     });
+    if (!node && f.highlightOnly) {
+      /* An alert whose card is gone (handled, or not this person's): the alert's own plain line says so
+         (runAlertAfterRender); never a toast that sounds like an error. */
+      window.__hsfLastFocus = { key: f.key, found: false, act: null, opened: false };
+      return;
+    }
     if (!node) {
       window.__hsfLastFocus = { key: f.key, found: false, act: null, opened: false };
       toast('That alert is not on your TODAY now \u2014 it may already be handled.');
@@ -3635,7 +3947,7 @@
     var main = node.querySelector('[data-main="1"]') || node.querySelector('.rowcard-actions button[data-act]');
     var act = main ? main.getAttribute('data-act') : '';
     window.__hsfLastFocus = { key: f.key, found: true, act: act || null, opened: !!(main && FOCUS_OPENS[act]) };
-    if (main && FOCUS_OPENS[act] && !main.disabled) main.click();
+    if (main && FOCUS_OPENS[act] && !main.disabled && !f.highlightOnly) main.click();
   }
   window.__hsfFocusCard = function (key, open) { state.focusCard = { key: key, open: open || '' }; focusAskedCard(); };
 
@@ -8873,6 +9185,8 @@
      harmless tap is how people learn to tap through confirmations. */
   var lastOpTap = { key: '', at: 0 };
   var READ_ONLY_ACTS = {
+    /* The task menu's own arming and cancelling only change what the menu shows (notify-deeplink-1). */
+    'task-arm': 1, 'task-cancel': 1, 'alert-note-ok': 1, 'view-all-toggle': 1,
     /* Reading what this phone is doing with its own screen needs no network, and
        neither does copying a message that is already on the screen. */
     'copy-display': 1, 'distance-copy': 1, 'fee-copy': 1, 'day-packet': 1, 'dp-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
@@ -8952,7 +9266,7 @@
     var t = e.target.closest && e.target.closest('[data-act]');
     if (!t) return;
     /* Only this app's own surfaces: main, and any sheet or panel it opened. */
-    if (!t.closest('#main, #opSheet, .float-panel, .sheet-backdrop')) return;
+    if (!t.closest('#main, #alertNote, #opSheet, .float-panel, .sheet-backdrop')) return;
     var act = t.getAttribute('data-act');
     var id = t.getAttribute('data-id');
 
@@ -9124,6 +9438,22 @@
       }).catch(function () { toast('That did not save.'); });
     }
     if (act === 'go-activity') { state.screen = 'activity'; render(); return; }
+    if (act === 'alert-note-ok') { state.alertNote = null; paintAlertNote(); return; }
+    if (act === 'task-arm') {
+      /* RESOLVE and DON'T ASK AGAIN take a second, deliberate tap. */
+      var menu = t.closest('.taskmenu-body');
+      var what = t.getAttribute('data-do');
+      if (menu) menu.innerHTML = '<p class="sub">' + (what === 'task-dont'
+        ? 'Close this and never raise this one again? Other customers, other days and other kinds are not affected.'
+        : 'Close this? It is marked done by you, now. HSF does not claim anything else changed.') + '</p>' +
+        '<div class="rowcard-actions"><button type="button" class="btn btn--primary" data-act="' + what + '" data-task="' +
+        esc(t.getAttribute('data-task')) + '">YES, ' + (what === 'task-dont' ? 'DON\u2019T ASK AGAIN' : 'CLOSE IT') + '</button>' +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="task-cancel">CANCEL</button></div>';
+      return;
+    }
+    if (act === 'view-all-toggle') { state.todayViewAll = !state.todayViewAll; renderToday(); return; }
+    if (act === 'task-cancel') { var tm = t.closest('.taskmenu'); if (tm) tm.open = false; return; }
+    if (act === 'task-snooze' || act === 'task-resolve' || act === 'task-dont') return taskActionRun(act, t);
     /* NOW (ops-lane-1): from TODAY's ON THE ROAD line, the day view, a driver's card. */
     if (act === 'go-now') {
       var gnd = t.getAttribute('data-date');
@@ -9137,6 +9467,11 @@
        (owner bug 2026-10-06: never ORDERS, which shows active orders only). */
     if (act === 'go-reorders') { openMessages('REORDER'); return; }
     if (act === 'activity-open') {
+      /* A ROW OPENS ITS OWN ALERT'S PLACE (notify-deeplink-1): the same address its push carries. */
+      var rowUrl = String(t.getAttribute('data-url') || '');
+      var rowAt = rowUrl.indexOf('#');
+      var rowTarget = rowAt >= 0 ? parseDeepLink(rowUrl.slice(rowAt)) : null;
+      if (rowTarget) { openAlertTarget(rowTarget); render(); return; }
       var where = String(t.getAttribute('data-screen') || 'today');
       if (/^day:\d{4}-\d{2}-\d{2}$/.test(where)) { adoptRouteDate(where.slice(4)); state.screen = 'routes'; }
       else if (where === 'reorders') { state.screen = 'messages'; state.msgFilter = 'REORDER'; state.msgLand = 'REORDER'; }
@@ -13560,12 +13895,15 @@
           '<div id="notifChain"><p class="sub">Checking this phone…</p></div>' +
           '<p class="sub" id="notifMsg" hidden></p>' +
           '<p class="sub">HSF buzzes only for what cannot wait: a driver who has not ' +
-            'left or dropped out, a delivery about to miss its promise, a truck problem that blocks ' +
-            'a route, a customer complaint, a fee still undecided on a sent day. Routine work waits ' +
+            'left or dropped out, a delivery about to miss its promise, a new plan that needs you, ' +
+            'a customer complaint or low review, a long-distance fee that needs a text. Routine work waits ' +
             'on TODAY and never buzzes.</p>' +
-          '<p class="sub"><strong>The notification says only what kind of thing it is,</strong> ' +
-            'like &ldquo;HSF: a driver has not left the barn and was due to by now.&rdquo; No customer ' +
-            'name, no number, no amount. Tap it and HSF opens that exact card.</p>' +
+          '<p class="sub"><strong>The notification says what happened and who it is about,</strong> ' +
+            'like &ldquo;Silas hasn&rsquo;t left the barn&rdquo; with the one thing to do underneath. ' +
+            'It names the driver or the customer by first name (or Mr. or Ms. and last name when HSF has ' +
+            'that on file), and never a phone number, an address or an amount. Tap it and HSF opens ' +
+            'right to the place to do it: that driver, that customer&rsquo;s text, that fee, that day. ' +
+            'If somebody already handled it, you land there and a line says who and when.</p>' +
           '<p class="sub">Turning this off never hides the work. Everything that ' +
             'buzzes also stays on TODAY until it is done.</p>' +
         '</section>' +

@@ -291,7 +291,7 @@ export const onRequestPost = handler(async (context) => {
 
   /* A NEW order is measured for distance now, not whenever somebody next opens it (S11). */
   if (result && result.decision === 'NEW') {
-    const distance = await quoteNewOrder(context.env, db, result.order_id, context.request);
+    const distance = await quoteNewOrder(context.env, db, result.order_id, context.request, context);
     /* Said to the person who added it (OS1): the drive, a fee proposal, the one decision. */
     if (distance) result.distance = distance;
   }

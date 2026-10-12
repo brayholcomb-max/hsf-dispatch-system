@@ -184,7 +184,7 @@ console.log('\n== the notification text is a constant, and holds no customer =='
   ok('the service worker asks what the push was about, with its own endpoint',
      /\/api\/push\/latest/.test(sw) && /sub\.endpoint/.test(sw), null);
   ok('  and holds a fixed fallback sentence for when it cannot',
-     /HSF: something needs you/.test(sw), null);
+     /Something needs you/.test(sw), null);
   ok('  and never reads a payload, because there is not one',
      !/event\.data/.test(sw), 'the operator service worker reads a push payload');
   ok('  it always shows something, as userVisibleOnly requires',

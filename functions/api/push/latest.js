@@ -3,8 +3,9 @@
  * HSF's pushes carry no body (web-push.mjs), so the phone's service worker asks, on receipt, what
  * the newest alert for THIS phone was. The phone proves which subscription it is with its own push
  * endpoint — a capability URL only the push service and HSF hold — rather than an Operator token a
- * service worker cannot reach. The answer is a fixed sentence per category and a screen to open:
- * no customer, no driver name, no amount, nothing a lock screen should not show. */
+ * service worker cannot reach. The answer is THAT push's own alert (each one is handed out once,
+ * oldest first): a title that says what happened and who (a first name), the one thing to do, and
+ * the place a tap opens (notify-target.mjs). No phone number, address or amount. */
 import { handler, ok, readJson, badRequest, requireDb } from '../../_lib/http.mjs';
 import { latestPushFor } from '../../_lib/operator-events.mjs';
 
@@ -19,6 +20,6 @@ export const onRequestPost = handler(async (context) => {
     return badRequest('endpoint required');
   }
   const note = await latestPushFor(db, body.endpoint);
-  return ok(note || { title: 'High School Firewood', body: 'HSF: something needs you. Open TODAY.',
+  return ok(note || { title: 'High School Firewood', body: 'Something needs you. Tap to see what.',
     tag: 'hsf-alert', url: '/operator/#today' });
 });

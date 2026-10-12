@@ -350,11 +350,11 @@ console.log('\n== 6. reorders live in the shared queue ==');
   eq('  TEXT is the one action', a.primary.label, 'TEXT');
   eq('  past its due date it is OVERDUE', a.bucket, 'OVERDUE');
   const only = (await queue(db, 'OPERATOR', '?type=REORDER')).data;
-  const { deepLinkFor } = await import('../../functions/_lib/notify-rules.mjs');
+  const { deepLinkFor } = await import('../../functions/_lib/notify-target.mjs');
   const { reorderEvent } = await import('../../functions/_lib/reorder-notify.mjs');
-  eq('the evening REORDER_DUE notification links to #reorders (the queue\'s reorder rows, never ORDERS)',
-    deepLinkFor({ source: 'REORDER', event_type: 'REORDER_DUE', subject_type: 'reorder_day', subject_id: TODAY, open_screen: 'reorders' }),
-    '/operator/#reorders');
+  eq('the evening REORDER_DUE notification opens Customer messages at the reorder rows (never ORDERS)',
+    deepLinkFor({ id: 'oev_r', source: 'REORDER', event_type: 'REORDER_DUE', subject_type: 'reorder_day', subject_id: TODAY, open_screen: 'reorders' }),
+    '/operator/#to=messages&open=reorder&task=queue%3Areorders&ev=oev_r');
   ok('  (reorderEvent still opens "reorders")', String(reorderEvent).includes("open_screen: 'reorders'"));
   ok('the reminder link can ask for only the reorder rows', only.items.length === 2 && only.items.every((i) => /^REORDER/.test(i.type)) && only.filtered_to === 'REORDER');
 }

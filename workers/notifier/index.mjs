@@ -24,6 +24,7 @@
  */
 
 import { syncOperatorEvents } from '../../functions/_lib/operator-events.mjs';
+import { dayAfterAggregate } from '../../functions/_lib/day-after-notify.mjs';
 
 export default {
   async scheduled(event, env, ctx) {
@@ -70,5 +71,11 @@ export async function run(env, { now = Date.now() } = {}) {
     .then((r) => ({ activated: r.activated.length, pushed: r.pushed.length,
                     delivered: r.pushed.reduce((n, p) => n + (p.delivered || 0), 0) }))
     .catch((e) => ({ error: String((e && e.message) || e).slice(0, 200) }));
-  return { ok: true, configured: !!env.HSF_VAPID_PRIVATE_KEY, alerts, sent: 0 };
+  /* THE DAY-AFTER MORNING AGGREGATE (notify-deeplink-1): one push each Eastern morning to the owner of the
+     work, raised here and nowhere else. It decides for itself whether it is the morning and whether there
+     is anything to say; a pass outside 8 AM to noon Eastern does nothing. */
+  const dayAfter = await dayAfterAggregate(db, env, { now: new Date(now).toISOString() })
+    .then((r) => ({ skipped: r.skipped || null, raised: !!r.raised, count: r.count || 0 }))
+    .catch((e) => ({ error: String((e && e.message) || e).slice(0, 200) }));
+  return { ok: true, configured: !!env.HSF_VAPID_PRIVATE_KEY, alerts, day_after: dayAfter, sent: 0 };
 }

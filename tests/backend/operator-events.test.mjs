@@ -101,11 +101,12 @@ ins(raw, 'push_subscriptions', { id: 'sub_bray', identity: 'BRAY', endpoint: 'ht
   const again = await pushNow();
   eq('  the same state again: no second buzz', [again.length, pushes.length], [0, 1]);
   const lock = await latestPushFor(db, 'https://web.push.apple.com/lyle', { now: clock });
-  ok('  the lock screen says a category and a day, never a person',
-     /^HSF: A driver is still needed for /.test(lock.body) && !/Pat|Smith/.test(lock.body), lock);
-  /* notify-lyle-1: the exact TODAY card (the staffing obligation), with the day as the fallback. */
-  ok('  and opens that card on TODAY, with the day as the fallback',
-     /^\/operator\/#card=obl%3A[^&]+&open=day%3A/.test(lock.url) && lock.url.endsWith(encodeURIComponent('day:' + soon)), lock.url);
+  ok('  the lock screen says what happened and the one thing to do, never a phone, address or amount',
+     /^A driver is needed /.test(lock.title) && /Tap to see who is free/.test(lock.body) && !/Pat|Smith|\$|\d{3}-/.test(lock.title + lock.body), lock);
+  /* notify-deeplink-1: the day, at who is available, carrying its own alert id and the task it points to. */
+  ok('  and opens that day at who is available, with the alert id and the staffing task in the address',
+     /^\/operator\/#to=routes&date=[\d-]+&open=avail&card=obl%3A[^&]+&task=obl%3A[^&]+&ev=oev_/.test(lock.url) &&
+     lock.url.indexOf('date=' + soon) !== -1, lock.url);
 }
 
 console.log('\n== 4. the shortage resolves, and comes back ==');

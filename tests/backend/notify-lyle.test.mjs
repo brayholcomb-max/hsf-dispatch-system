@@ -1,11 +1,9 @@
 /* NOTIFY LYLE (notify-lyle-1, ported to ops-lane-1 / Operator 5.0H.106 on live main).
  *
- * ops-lane-1: the truck-notice endpoint (driver-simplify-1) is NOT on this lane. Its two kinds,
- * DRIVER_TRUCK_CHANGE and DRIVER_NEEDS_TRUCK, stay in the catalogue but are DORMANT: nothing on
- * this lane raises those obligations (section 0 proves it). Where this suite used the notice to
- * exercise the pipeline, it now raises the same obligation row directly (raiseTruckObligation), so
- * the rules, dedupe, quiet hours and the no-key path are proven on a kind that cannot be raised
- * live — and therefore cannot break anything when it is.
+ * notify-deeplink-1: DRIVER_TRUCK_CHANGE and DRIVER_NEEDS_TRUCK are DELETED (nothing in the code raised
+ * either one; section 0 proves it). Where this suite used them as a fixture it now raises a real,
+ * live obligation (a driver needed on a day; a new plan awaiting approval), so the rules, dedupe,
+ * quiet hours and the no-key path are proven on kinds that can fire.
  *
  * Owner: "The app has to have the ability to notify Lyle through text messages and stuff." The
  * fastest real path is Web Push to the installed Operator app. This suite holds the rules that
@@ -28,8 +26,9 @@ import { raiseMany } from '../../functions/_lib/obligations.mjs';
 import { syncOperatorEvents, dispatchPending, dispatchPushes, latestPushFor, PUSH, pushSentence }
   from '../../functions/_lib/operator-events.mjs';
 import { readRules, writeRules, decide, recipientsFor, defaultRules, normalizeRules, inQuiet, quietEndAfter,
-  cardKeyFor, cardKeysOfNeed, deepLinkFor, sendingReadiness, NOTIFY_KINDS, TO_CHOICES }
+  cardKeyFor, cardKeysOfNeed, sendingReadiness, NOTIFY_KINDS, TO_CHOICES }
   from '../../functions/_lib/notify-rules.mjs';
+import { deepLinkFor, isPushKind } from '../../functions/_lib/notify-target.mjs';
 import { routesNotStarted, plannedLeaveMin, lateLevel } from '../../functions/_lib/route-not-started.mjs';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -70,12 +69,12 @@ function stub() {
   const hits = [];
   return { hits, fetchImpl: async (url, init) => { hits.push({ url, auth: init && init.headers && init.headers.Authorization }); return { status: 201 }; } };
 }
-/* What driver-simplify-1's raiseTruckNotice wrote, without the endpoint (dormant on this lane). */
-async function raiseTruckObligation(db, { driverId, kind, date = null }) {
-  const type = kind === 'NO_TRUCK' ? 'DRIVER_NEEDS_TRUCK' : 'DRIVER_TRUCK_CHANGE';
-  return raiseMany(db, [type === 'DRIVER_TRUCK_CHANGE'
-    ? { type, entityType: 'driver_day', entityId: driverId + ':' + date, urgency: 'HIGH', summary: 'Different truck' }
-    : { type, entityType: 'driver', entityId: driverId, urgency: 'HIGH', summary: 'No truck on file' }]);
+/* A real obligation that pushes: kind 'NEED' = a driver still needed on `date` (DRIVER_REQUIRED, Lyle);
+   kind 'PLAN' = a new plan awaiting approval for `date` (REPAIR_APPROVAL, Lyle). */
+async function raiseNeed(db, { kind = 'NEED', date }) {
+  return raiseMany(db, [kind === 'PLAN'
+    ? { type: 'ROUTE_REPAIR_NEEDS_APPROVAL', entityType: 'delivery_date', entityId: date, urgency: 'HIGH', summary: 'A new plan needs approval' }
+    : { type: 'DAY_STAFFING', entityType: 'delivery_date', entityId: date, urgency: 'HIGH', summary: 'STAFFING SHORT' }]);
 }
 const quietOff = (db) => writeRules(db, { quiet: { on: false } }, { actor: 'TEST' });
 
@@ -95,7 +94,7 @@ function routeDay(raw, { date, leaves = '09:35', id = 'r1', said = 'YES' }) {
     created_at: ts, updated_at: ts });
 }
 
-console.log('\n== 0. the truck kinds are dormant on this lane: defined, never raised ==');
+console.log('\n== 0. the two truck kinds are deleted: nothing could ever raise them ==');
 {
   ok('there is no truck-notice endpoint on this lane', !existsSync('functions/api/driver/truck-notice.js') &&
      !existsSync('functions/_lib/truck-notice.mjs'));
@@ -106,19 +105,23 @@ console.log('\n== 0. the truck kinds are dormant on this lane: defined, never ra
       /['"]DRIVER_(TRUCK_CHANGE|NEEDS_TRUCK)['"]\s*,\s*entityType/.test(src);
   });
   eq('  and nothing in functions/ raises DRIVER_TRUCK_CHANGE or DRIVER_NEEDS_TRUCK', writers, []);
-  ok('  both kinds stay in the catalogue (dormant, not removed)', ['DRIVER_TRUCK_CHANGE', 'DRIVER_NEEDS_TRUCK']
-     .every((c) => NOTIFY_KINDS.some((k) => k.category === c) && PUSH[c]));
+  ok('  both are gone from the catalogue and from the push set', ['DRIVER_TRUCK_CHANGE', 'DRIVER_NEEDS_TRUCK']
+     .every((c) => !NOTIFY_KINDS.some((k) => k.category === c) && !PUSH[c] && !isPushKind(c)));
 }
 
 console.log('\n== 1. the catalogue: what can buzz, and who it can ever reach ==');
 {
   const cats = NOTIFY_KINDS.map((k) => k.category);
-  ok('every kind has a lock-screen sentence', cats.every((c) => PUSH[c]), cats.filter((c) => !PUSH[c]));
-  ok('  and every sentence is a kind, never a person, an address or an amount',
-     cats.every((c) => !/\$|\d{3}|Mr\.|customer_name|driver_name/.test(pushSentence(c, { delivery_date: today }))));
-  for (const want of ['DRIVER_DROPPED', 'ROUTE_NOT_STARTED', 'PROMISE_MISS', 'DRIVER_TRUCK_CHANGE', 'DRIVER_NEEDS_TRUCK',
-    'CUSTOMER_COMPLAINT', 'LONG_DISTANCE_UNPRICED']) {
+  ok('every kind has words (a title and a body)', cats.every((c) => isPushKind(c) && PUSH[c]), cats.filter((c) => !PUSH[c]));
+  ok('  and the words carry a first name at most: never a phone number or an address (the fee kinds name the fee the owner asked for)',
+     cats.every((c) => !/\d{3}[-. ]\d{4}|\b\d+ \w+ (Rd|St|Ave|Road|Street)\b|customer_name|driver_name/.test(pushSentence(c, { delivery_date: today }))));
+  for (const want of ['DRIVER_DROPPED', 'ROUTE_NOT_STARTED', 'PROMISE_MISS', 'CUSTOMER_COMPLAINT', 'LONG_DISTANCE_UNPRICED',
+    'CUSTOMER_ISSUE_OPEN']) {
     ok('  Lyle is told about ' + want + ' by default', recipientsFor(defaultRules(), want, NOTIFY_KINDS.find((k) => k.category === want).owner).join() === 'OPERATOR');
+  }
+  for (const want of ['REVIEW_LOW', 'DAY_AFTER_READY']) {
+    ok('  Bray is told about ' + want + ' by default (the back office owns the day-after and review follow-ups)',
+       recipientsFor(defaultRules(), want, NOTIFY_KINDS.find((k) => k.category === want).owner).join() === 'BRAY');
   }
   eq('  a payment that does not match is Bray’s (the money split), not Lyle’s',
      recipientsFor(defaultRules(), 'PAYMENT_MISMATCH', 'BRAY'), ['BRAY']);
@@ -135,40 +138,40 @@ console.log('\n== 1. the catalogue: what can buzz, and who it can ever reach =='
      bad.quiet.start === '21:00' && bad.quiet.end === '07:00', bad.kinds.DRIVER_DROPPED);
 }
 
-console.log('\n== 2. a (dormant) truck obligation, if raised, buzzes Lyle once and opens its card ==');
+console.log('\n== 2. a driver still needed buzzes Lyle once and opens the day at who is available ==');
 {
   const { raw, db } = freshDb();
   phones(raw);
   await quietOff(db);
   const date = addDays(today, 1);
-  ins(raw, 'drivers', { id: 'drv_t', display_name: 'ZZ Truckless Tester', active: 1, training_status: 'READY',
-    driver_tier: 1, role: 'DRIVER', created_at: iso(Date.now()), updated_at: iso(Date.now()) });
-  await raiseTruckObligation(db, { driverId: 'drv_t', driverName: 'ZZ Truckless Tester', kind: 'DIFFERENT_TRUCK', date });
+  await raiseNeed(db, { kind: 'NEED', date });
   const s = stub();
   const now = () => new Date().toISOString();
   await syncOperatorEvents(db, ENV, { now: now(), today, throttle: false, push: false });
   const r = await dispatchPending(db, ENV, { now: now(), fetchImpl: s.fetchImpl });
-  eq('one push, for DRIVER_TRUCK_CHANGE, to Lyle only', [r.length, r[0] && r[0].category, s.hits.map((h) => h.url)],
-     [1, 'DRIVER_TRUCK_CHANGE', ['https://push.test/lyle']]);
+  eq('one push, for DRIVER_REQUIRED, to Lyle only', [r.length, r[0] && r[0].category, s.hits.map((h) => h.url)],
+     [1, 'DRIVER_REQUIRED', ['https://push.test/lyle']]);
   ok('  signed with VAPID', /^vapid t=/.test(String(s.hits[0] && s.hits[0].auth)), s.hits[0]);
   const again = await dispatchPending(db, ENV, { now: now(), fetchImpl: s.fetchImpl });
   for (let i = 0; i < 5; i++) await syncOperatorEvents(db, ENV, { now: now(), today, throttle: false, push: false });
   const again2 = await dispatchPending(db, ENV, { now: now(), fetchImpl: s.fetchImpl });
-  eq('  the same notice again, synced five more times: no second buzz', [again.length, again2.length, s.hits.length], [0, 0, 1]);
+  eq('  the same need again, synced five more times: no second buzz', [again.length, again2.length, s.hits.length], [0, 0, 1]);
   eq('  the ledger holds one delivered row for it',
      raw.prepare(`SELECT category, delivered, attempted FROM notification_sends`).all().map((x) => [x.category, x.delivered, x.attempted]),
-     [['DRIVER_TRUCK_CHANGE', 1, 1]]);
+     [['DRIVER_REQUIRED', 1, 1]]);
   const lock = await latestPushFor(db, 'https://push.test/lyle');
-  const obl = raw.prepare(`SELECT id FROM operator_obligations WHERE type = 'DRIVER_TRUCK_CHANGE'`).get().id;
-  eq('  the lock screen names the kind and the day, never the driver',
-     [/^HSF: A driver is bringing a different truck for /.test(lock.body), /ZZ|Truckless|Tester/.test(lock.body)], [true, false]);
-  eq('  and a tap opens that exact card', lock.url,
-     '/operator/#card=' + encodeURIComponent('obl:' + obl) + '&open=' + encodeURIComponent('day:' + date));
+  const obl = raw.prepare(`SELECT id FROM operator_obligations WHERE type = 'DAY_STAFFING'`).get().id;
+  const evId = raw.prepare(`SELECT id FROM operator_events WHERE push_category = 'DRIVER_REQUIRED'`).get().id;
+  eq('  the lock screen names the day and the one thing to do', [lock.title, lock.body],
+     ['A driver is needed tomorrow', 'Nobody is lined up to drive yet. Tap to see who is free.']);
+  eq('  and a tap opens that day at who is available, carrying its own alert id and task', lock.url,
+     '/operator/#to=routes&date=' + date + '&open=avail&card=' + encodeURIComponent('obl:' + obl) +
+     '&task=' + encodeURIComponent('obl:' + obl) + '&ev=' + evId);
   /* TODAY draws the same key on the card, so the phone can find it. */
   const body = await (await todayGet({ request: new Request('https://x/api/operator/today', { headers: { Authorization: 'Bearer t' } }),
     env: { HSF_DB: db, HSF_OPERATOR_TOKEN: 't' }, params: {}, waitUntil: () => {} })).json();
-  const card = (body.needs_you || []).find((n) => n.obligation_type === 'DRIVER_TRUCK_CHANGE');
-  ok('  TODAY carries that key on the card the push names', !!card && (card.card_keys || []).includes('obl:' + obl), card && card.card_keys);
+  const card = (body.needs_you || []).find((n) => (n.card_keys || []).includes('obl:' + obl));
+  ok('  TODAY carries that key on the card the push names', !!card, (body.needs_you || []).map((n) => n.card_keys));
   eq('  and that card is Lyle’s', card && card.owner, 'OPERATOR');
 }
 
@@ -194,8 +197,17 @@ console.log('\n== 3. a driver who has not left: LATE buzzes, NO_SHOW buzzes agai
   await syncOperatorEvents(db, ENV, { now: at(10, 40), today, throttle: false, push: false });
   eq('  and the no-show re-derived does not buzz again', (await dispatchPending(db, ENV, { now: at(10, 40), fetchImpl: s.fetchImpl })).length, 0);
   const lock = await latestPushFor(db, 'https://push.test/lyle', { now: eastern(today, 10, 41) });
-  eq('  a tap opens that driver’s late card on TODAY', lock.url, '/operator/#card=' + encodeURIComponent('late:r1') + '&open=' + encodeURIComponent('day:' + today));
-  ok('  the words name no driver', !/ZZ|Driver R1/.test(lock.body), lock.body);
+  /* Each push is handed out ONCE, oldest first: the first fetch is the LATE alert, the second the NO_SHOW. */
+  const lateRow = raw.prepare(`SELECT id FROM operator_events WHERE push_category = 'ROUTE_NOT_STARTED'`).get().id;
+  const noShowRow = raw.prepare(`SELECT id FROM operator_events WHERE push_category = 'ROUTE_NO_SHOW'`).get().id;
+  const urlFor = (id) => '/operator/#to=now&date=' + today + '&driver=drv_r1&card=' + encodeURIComponent('late:r1') + '&task=' + encodeURIComponent('late:r1') + '&ev=' + id;
+  eq('  the first push opens that driver on NOW (status and a call button) with its OWN alert id', [lock.url, lock.title, lock.body],
+     [urlFor(lateRow), 'Driver hasn\u2019t left the barn', 'He was due to leave at 9:35 AM. Tap to see where he is.']);
+  const lock2 = await latestPushFor(db, 'https://push.test/lyle', { now: eastern(today, 10, 41) });
+  eq('  the second push is the no-show, with ITS OWN id, and says who plainly', [lock2.url, lock2.title, lock2.body],
+     [urlFor(noShowRow), 'Driver hasn\u2019t started his route', 'It is 45 minutes past the planned start. Tap to call Driver.']);
+  eq('  and a third fetch, with no push behind it, is handed nothing (never the newest again)',
+     await latestPushFor(db, 'https://push.test/lyle', { now: eastern(today, 10, 42) }), null);
   ins(raw, 'route_departures', { id: 'dep1', route_id: 'r1', driver_id: 'drv_r1', delivery_date: today,
     departed_at: at(10, 41), created_at: at(10, 41), updated_at: at(10, 41) });
   eq('  once the phone records leaving, the route is not late any more',
@@ -224,10 +236,11 @@ console.log('\n== 4. the owner split, a complaint, a payment, and a fee undecide
   eq('a complaint buzzes Lyle; a payment mismatch buzzes Bray', [by.CUSTOMER_COMPLAINT, by.PAYMENT_MISMATCH], [['OPERATOR'], ['BRAY']]);
   ok('  the driver-identity row is never buzzed', !s.hits.some((h) => /driver$/.test(h.url)), s.hits.map((h) => h.url));
   const lj = await latestPushFor(db, 'https://push.test/lyle'), lb = await latestPushFor(db, 'https://push.test/bray');
-  eq('  each phone’s lock screen shows its own alert, and opens its card',
-     [lj.body, lj.url, lb.body, lb.url],
-     ['HSF: A customer reported a problem. Open TODAY.', '/operator/#card=exc%3Aexc_c&open=today',
-      'HSF: A payment does not match what was due. Open MONEY.', '/operator/#card=exc%3Aexc_p&open=money']);
+  const evOf = (cat) => raw.prepare(`SELECT id FROM operator_events WHERE push_category = ?`).get(cat).id;
+  eq('  each phone’s lock screen shows its own alert, and opens its place',
+     [lj.title, lj.url, lb.title, lb.url],
+     ['ZZ reported a problem', '/operator/#to=today&open=order&order=ord_r3&card=exc%3Aexc_c&task=exc%3Aexc_c&ev=' + evOf('CUSTOMER_COMPLAINT'),
+      'ZZ\u2019s payment doesn\u2019t match', '/operator/#to=money&date=' + date + '&order=ord_r3&card=exc%3Aexc_p&task=exc%3Aexc_p&ev=' + evOf('PAYMENT_MISMATCH')]);
   eq('  the driver-identity row asks and is told nothing', await latestPushFor(db, 'https://push.test/driver'), null);
 
   /* A fee nobody decided: quiet while the day is a draft, a buzz the moment the day is sent. */
@@ -255,20 +268,20 @@ console.log('\n== 5. the owner’s rules: off, both, and a phone that named its 
 {
   const { raw, db } = freshDb();
   phones(raw);
-  await writeRules(db, { quiet: { on: false }, kinds: { DRIVER_NEEDS_TRUCK: { on: false }, DRIVER_TRUCK_CHANGE: { to: 'BOTH' } } }, { actor: 'TEST' });
+  await writeRules(db, { quiet: { on: false }, kinds: { REPAIR_APPROVAL: { on: false }, DRIVER_REQUIRED: { to: 'BOTH' } } }, { actor: 'TEST' });
   ins(raw, 'drivers', { id: 'drv_n', display_name: 'ZZ Nobody', active: 1, training_status: 'READY', driver_tier: 1, role: 'DRIVER',
     created_at: iso(Date.now()), updated_at: iso(Date.now()) });
-  await raiseTruckObligation(db, { driverId: 'drv_n', driverName: 'ZZ Nobody', kind: 'NO_TRUCK' });
-  await raiseTruckObligation(db, { driverId: 'drv_n', driverName: 'ZZ Nobody', kind: 'DIFFERENT_TRUCK', date: addDays(today, 2) });
+  await raiseNeed(db, { kind: 'PLAN', date: addDays(today, 1) });
+  await raiseNeed(db, { kind: 'NEED', date: addDays(today, 2) });
   const s = stub();
   await syncOperatorEvents(db, ENV, { now: new Date().toISOString(), today, throttle: false, push: false });
   const r = await dispatchPending(db, ENV, { now: new Date().toISOString(), fetchImpl: s.fetchImpl });
   eq('a kind the owner switched off sends nothing and writes nothing', [r.map((x) => x.category),
-    raw.prepare(`SELECT COUNT(*) AS n FROM notification_sends WHERE category = 'DRIVER_NEEDS_TRUCK'`).get().n], [['DRIVER_TRUCK_CHANGE'], 0]);
+    raw.prepare(`SELECT COUNT(*) AS n FROM notification_sends WHERE category = 'REPAIR_APPROVAL'`).get().n], [['DRIVER_REQUIRED'], 0]);
   eq('  a kind sent to BOTH reaches Lyle’s and Bray’s phones', s.hits.map((h) => h.url).sort(), ['https://push.test/bray', 'https://push.test/lyle']);
   const stored = await readRules(db);
   eq('  the rules were saved as a patch: everything else kept its default',
-     [stored.kinds.DRIVER_DROPPED.on, stored.kinds.DRIVER_DROPPED.to, stored.kinds.DRIVER_TRUCK_CHANGE.to, stored.updated_by],
+     [stored.kinds.DRIVER_DROPPED.on, stored.kinds.DRIVER_DROPPED.to, stored.kinds.DRIVER_REQUIRED.to, stored.updated_by],
      [true, 'OWNER', 'BOTH', 'TEST']);
   /* A phone that subscribed with an explicit list (before notify-lyle-1) keeps it. */
   const { raw: raw2, db: db2 } = freshDb();
@@ -276,9 +289,9 @@ console.log('\n== 5. the owner’s rules: off, both, and a phone that named its 
   await quietOff(db2);
   ins(raw2, 'drivers', { id: 'drv_m', display_name: 'ZZ M', active: 1, training_status: 'READY', driver_tier: 1, role: 'DRIVER',
     created_at: iso(Date.now()), updated_at: iso(Date.now()) });
-  await raiseTruckObligation(db2, { driverId: 'drv_m', driverName: 'ZZ M', kind: 'NO_TRUCK' });
+  await raiseNeed(db2, { kind: 'NEED', date: addDays(today, 1) });
   await syncOperatorEvents(db2, ENV, { now: new Date().toISOString(), today, throttle: false, push: false });
-  eq('  a phone that named only DRIVER_DROPPED is not buzzed for a truck', (await dispatchPending(db2, ENV,
+  eq('  a phone that named only DRIVER_DROPPED is not buzzed for a driver-needed alert', (await dispatchPending(db2, ENV,
     { now: new Date().toISOString(), fetchImpl: stub().fetchImpl })).length, 0);
 }
 
@@ -291,24 +304,24 @@ console.log('\n== 6. quiet hours: ordinary alerts are held to the morning; urgen
   eq('  the end of tonight’s quiet hours is 7:00 the next morning',
      businessMinutes(quietEndAfter(R, eastern(day, 23, 0))), 7 * 60);
   const ev = (cat, owner, hh, mm, d = day) => ({ push_category: cat, owner, occurred_at: iso(eastern(d, hh, mm)) });
-  const held = decide(R, ev('DRIVER_TRUCK_CHANGE', 'OPERATOR', 21, 40), eastern(day, 21, 45));
-  eq('a truck notice at 9:40 pm is HELD, until 7:00', [held.send, held.reason, businessMinutes(Date.parse(held.until))], [false, 'QUIET_HOURS', 420]);
+  const held = decide(R, ev('DRIVER_REQUIRED', 'OPERATOR', 21, 40), eastern(day, 21, 45));
+  eq('a driver-needed alert at 9:40 pm is HELD, until 7:00', [held.send, held.reason, businessMinutes(Date.parse(held.until))], [false, 'QUIET_HOURS', 420]);
   const next = addDays(day, 1);
-  eq('  and is news again at 7:00 the next morning', decide(R, ev('DRIVER_TRUCK_CHANGE', 'OPERATOR', 21, 40), eastern(next, 7, 5)).send, true);
-  eq('  but not at 9:00 (held past its moment, still on TODAY)', decide(R, ev('DRIVER_TRUCK_CHANGE', 'OPERATOR', 21, 40), eastern(next, 9, 0)).reason, 'STALE');
+  eq('  and is news again at 7:00 the next morning', decide(R, ev('DRIVER_REQUIRED', 'OPERATOR', 21, 40), eastern(next, 7, 5)).send, true);
+  eq('  but not at 9:00 (held past its moment, still on TODAY)', decide(R, ev('DRIVER_REQUIRED', 'OPERATOR', 21, 40), eastern(next, 9, 0)).reason, 'STALE');
   eq('  an alert from 8:50 pm still unsent at 9:00 pm is held too, not lost',
-     [decide(R, ev('DRIVER_TRUCK_CHANGE', 'OPERATOR', 20, 50), eastern(day, 21, 5)).reason,
-      decide(R, ev('DRIVER_TRUCK_CHANGE', 'OPERATOR', 20, 50), eastern(next, 7, 10)).send], ['QUIET_HOURS', true]);
+     [decide(R, ev('DRIVER_REQUIRED', 'OPERATOR', 20, 50), eastern(day, 21, 5)).reason,
+      decide(R, ev('DRIVER_REQUIRED', 'OPERATOR', 20, 50), eastern(next, 7, 10)).send], ['QUIET_HOURS', true]);
   eq('a driver dropping out at 6:30 am goes straight through', decide(R, ev('DRIVER_DROPPED', 'OPERATOR', 6, 30), eastern(day, 6, 31)).send, true);
   const R2 = normalizeRules({ kinds: { DRIVER_DROPPED: { through_quiet: false } } });
   eq('  unless the owner says even that waits', decide(R2, ev('DRIVER_DROPPED', 'OPERATOR', 6, 30), eastern(day, 6, 31)).reason, 'QUIET_HOURS');
-  eq('quiet hours off: nothing is held', decide(normalizeRules({ quiet: { on: false } }), ev('DRIVER_TRUCK_CHANGE', 'OPERATOR', 23, 0), eastern(day, 23, 1)).send, true);
+  eq('quiet hours off: nothing is held', decide(normalizeRules({ quiet: { on: false } }), ev('DRIVER_REQUIRED', 'OPERATOR', 23, 0), eastern(day, 23, 1)).send, true);
 
   /* End to end through the ledger: held at night (recorded as held, no round used), sent at 7. */
   const { raw, db } = freshDb();
   phones(raw);
   const s = stub();
-  const e = { ...ev('DRIVER_TRUCK_CHANGE', 'OPERATOR', 22, 0), subject_type: 'driver_day', subject_id: 'drv_x:' + next, dedupe_key: 'dk1' };
+  const e = { ...ev('DRIVER_REQUIRED', 'OPERATOR', 22, 0), subject_type: 'delivery_date', subject_id: next, dedupe_key: 'dk1' };
   const night = await dispatchPushes(db, ENV, [e], { now: iso(eastern(day, 22, 1)), fetchImpl: s.fetchImpl });
   eq('  at night: held, nothing sent', [night.map((x) => x.held), s.hits.length], [[true], 0]);
   eq('  the ledger says HELD_QUIET_HOURS and has used no round',
@@ -326,7 +339,7 @@ console.log('\n== 7. no signing key: fail honestly, keep the card, name the secr
   await quietOff(db);
   ins(raw, 'drivers', { id: 'drv_k', display_name: 'ZZ K', active: 1, training_status: 'READY', driver_tier: 1, role: 'DRIVER',
     created_at: iso(Date.now()), updated_at: iso(Date.now()) });
-  await raiseTruckObligation(db, { driverId: 'drv_k', driverName: 'ZZ K', kind: 'NO_TRUCK' });
+  await raiseNeed(db, { kind: 'NEED', date: addDays(today, 1) });
   await syncOperatorEvents(db, {}, { now: new Date().toISOString(), today, throttle: false, push: false });
   let called = 0;
   const r = await dispatchPending(db, {}, { now: new Date().toISOString(), fetchImpl: async () => { called++; return { status: 201 }; } });
@@ -335,7 +348,7 @@ console.log('\n== 7. no signing key: fail honestly, keep the card, name the secr
   const row = raw.prepare(`SELECT delivered, rounds, attempted, last_error FROM notification_sends`).get();
   ok('  the ledger records why, without using a round', row.delivered === 0 && row.rounds === 0 && /HSF_VAPID_PRIVATE_KEY/.test(row.last_error), row);
   eq('  the obligation (the TODAY card) is still open',
-     raw.prepare(`SELECT COUNT(*) AS n FROM operator_obligations WHERE type = 'DRIVER_NEEDS_TRUCK' AND completed_at IS NULL`).get().n, 1);
+     raw.prepare(`SELECT COUNT(*) AS n FROM operator_obligations WHERE type = 'DAY_STAFFING' AND completed_at IS NULL`).get().n, 1);
   const s = stub();
   const later = await dispatchPending(db, ENV, { now: new Date().toISOString(), fetchImpl: s.fetchImpl });
   eq('  the moment a sender has the key, it still goes — once', [later.map((x) => x.delivered), s.hits.length], [[1], 1]);
@@ -360,9 +373,11 @@ console.log('\n== 8. where a tap goes: one key, built the same on both sides =='
     cardKeysOfNeed({ type: 'DRIVER_DROPPED_OUT', route_id: 'rte_1' }), cardKeysOfNeed({ type: 'ROUTE_NOT_STARTED', route_id: 'rte_1' }),
     cardKeysOfNeed({ type: 'PROMISE_AT_RISK', route_stop_id: 'stp_1' })],
     [['obl:obl_1'], ['exc:exc_1'], ['drop:rte_1'], ['late:rte_1'], ['stop:stp_1']]);
-  eq('  a deep link carries the card and the fallback screen', deepLinkFor({ obligation_id: 'obl_1', open_screen: 'day:2026-10-10' }),
-     '/operator/#card=obl%3Aobl_1&open=day%3A2026-10-10');
-  eq('  an event with no card falls back to its screen', deepLinkFor({ source: 'SYSTEM', open_screen: 'money' }), '/operator/#money');
+  eq('  an address carries the screen, the place, the card, the task and its own alert id',
+     deepLinkFor({ id: 'oev_1', obligation_id: 'obl_1', source: 'OBLIGATION', event_type: 'DRIVER_REQUIRED', delivery_date: '2026-10-10' }),
+     '/operator/#to=routes&date=2026-10-10&open=avail&card=obl%3Aobl_1&task=obl%3Aobl_1&ev=oev_1');
+  eq('  an event with no card still has a place', deepLinkFor({ id: 'oev_2', source: 'SYSTEM', event_type: 'PLANNER_FAILURE', delivery_date: '2026-10-10' }),
+     '/operator/#to=routes&date=2026-10-10&open=plan&ev=oev_2');
 
   /* The route-not-started card on TODAY itself, on the real clock. */
   const { raw, db } = freshDb();

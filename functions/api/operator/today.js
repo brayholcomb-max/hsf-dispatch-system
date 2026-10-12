@@ -36,6 +36,7 @@ import { dayMoneyOpen, openMoneyWords } from '../../_lib/day-money.mjs';
 import { oneCardPerCustomer, alsoWords, concernKeyOf } from '../../_lib/customer-concern.mjs';
 import { routesNotStarted } from '../../_lib/route-not-started.mjs';
 import { cardKeysOfNeed } from '../../_lib/notify-rules.mjs';
+import { snoozedTasks, isSnoozed } from '../../_lib/task-actions.mjs';
 import { reordersDue, dueWords } from '../../_lib/reorder-notify.mjs';
 import { dayCard, foldDayCards, planStageLabel, nextDeliveryDay } from '../../_lib/day-cycle.mjs';
 import { storedStaffing } from '../../_lib/staffing-refresh.mjs';
@@ -70,6 +71,11 @@ export const onRequestGet = handler(async (context) => {
 
   const url = new URL(context.request.url);
   const date = url.searchParams.get('date') || businessToday();
+  /* VIEW ALL (notify-deeplink-1): the other owner's cards too. The default TODAY is the viewer's own
+     (task-ownership.mjs) plus what is shared; this is the same list without the split. */
+  const viewAll = url.searchParams.get('view') === 'all';
+  /* SNOOZED TASKS (task-actions.mjs): hidden here and from the day's NEXT until their time comes. */
+  const snoozedP = snoozedTasks(db).catch(() => new Map());
 
   /* HOW LONG A DRIVE BACK IS ALLOWED TO TAKE before an unclosed day becomes
      Harlan's problem. Ninety minutes covers the longest run HSF does plus
@@ -99,7 +105,13 @@ export const onRequestGet = handler(async (context) => {
   /* ---- PHASE 2: every read the cards are made from, started together ---- */
   const bizToday = businessToday();
   const tmr = new Date(Date.parse(bizToday + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
-  const obligationsP = quiet(openObligations(db));
+  let snoozedObligations = 0;
+  const obligationsP = quiet(Promise.all([openObligations(db), snoozedP]).then(([obls, sn]) => {
+    if (!sn.size) return obls;
+    const kept = obls.filter((o) => !sn.has('obl:' + o.id));
+    snoozedObligations = obls.length - kept.length;
+    return kept;
+  }));
   /* The real number, even though only the worst few hundred were read. */
   const obligationTotalP = quiet(openObligationCount(db));
   /* Hashes only — nothing is solved here — and only when a staffing card is on screen. */
@@ -1166,6 +1178,13 @@ export const onRequestGet = handler(async (context) => {
      (notify-rules.mjs cardKeyFor), so a tap on the lock screen opens this exact card. A card folded
      behind a customer's one card is reached through that card. */
   for (const n of needs) n.card_keys = cardKeysOfNeed(n);
+  const snoozed = await snoozedP;
+  let snoozedHidden = 0;
+  if (snoozed.size) {
+    for (let i = needs.length - 1; i >= 0; i--) {
+      if (isSnoozed(snoozed, needs[i].card_keys)) { needs.splice(i, 1); snoozedHidden++; }
+    }
+  }
   const grouped = oneCardPerCustomer(needs);
   for (const h of grouped.hidden || []) {
     if (!h.card_keys || !h.card_keys.length) continue;
@@ -1178,8 +1197,8 @@ export const onRequestGet = handler(async (context) => {
   const hiddenByConcern = grouped.hidden.length;
 
   const owned = assignOwnership(needs);
-  const forMe = owned.filter((n) => isMine(n, identity));
-  const forOther = owned.filter((n) => !isMine(n, identity));
+  const forMe = owned.filter((n) => viewAll || isMine(n, identity));
+  const forOther = owned.filter((n) => !viewAll && !isMine(n, identity));
   const otherOwner = identity === OWNERS.BRAY ? OWNERS.LYLE
     : (identity === OWNERS.LYLE ? OWNERS.BRAY : null);
   needs.length = 0;
@@ -1586,7 +1605,9 @@ export const onRequestGet = handler(async (context) => {
     viewer_area_owner: identity === OWNERS.BRAY ? 'FINANCIAL_BACK_OFFICE + SYSTEM_MAINTENANCE'
       : (identity === OWNERS.LYLE ? 'OPERATIONS' : 'ALL'),
     other_owner: otherOwner,
-    other_owner_count: forOther.length,
+    other_owner_count: viewAll ? owned.filter((n) => !isMine(n, identity)).length : forOther.length,
+    view_all: viewAll,
+    snoozed_count: snoozedHidden + snoozedObligations,
     /* Said out loud rather than quietly dropped: how many lower-ranked customer cards are
        standing behind a more important one about the same customer (CL1). */
     customer_cards_behind: hiddenByConcern,

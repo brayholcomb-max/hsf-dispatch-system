@@ -90,8 +90,8 @@ console.log('\n== 1. the kind: to Lyle AND Bray by default, a count, never a cus
   eq('REORDER_DUE goes to both by default', recipientsFor(defaultRules(), 'REORDER_DUE', 'OPERATOR'), ['OPERATOR', 'BRAY']);
   eq('  and is held in quiet hours (not urgent)', defaultRules().kinds.REORDER_DUE.through_quiet, false);
   eq('the lock-screen words carry a count', pushSentence('REORDER_DUE', { summary: '8 past customers are due for a reorder text' }),
-     'HSF: 8 past customers are due for a reorder text. Open customer messages.');
-  eq('  one customer reads naturally', pushSentence('REORDER_DUE', { count: 1 }), 'HSF: 1 past customer is due for a reorder text. Open customer messages.');
+     '8 past customers can reorder. Tap to look over the reorder texts and send them.');
+  eq('  one customer reads naturally', pushSentence('REORDER_DUE', { count: 1 }), '1 past customer can reorder. Tap to look over the reorder texts and send them.');
   const W = eveningWindow(defaultRules());
   eq('the evening window is 5 pm until half an hour before quiet hours (8:30 pm)', [W.from, W.to], [17 * 60, 20 * 60 + 30]);
   eq('  quiet hours from 8 pm end it at 7:30 pm', eveningWindow(await (async () => { const r = defaultRules(); r.quiet.start = '20:00'; return r; })()).to, 19 * 60 + 30);
@@ -114,9 +114,10 @@ let W2;
   const lockJ = await latestPushFor(db, 'https://push.test/operator', { now: eastern(today, 17, 6) });
   const lockB = await latestPushFor(db, 'https://push.test/bray', { now: eastern(today, 17, 6) });
   eq('both lock screens: the count, and a tap opens ORDERS at the reorder list',
-     [lockJ && lockJ.body, lockJ && lockJ.url, lockB && lockB.body, lockB && lockB.url],
-     ['HSF: 3 past customers are due for a reorder text. Open customer messages.', '/operator/#reorders',
-      'HSF: 3 past customers are due for a reorder text. Open customer messages.', '/operator/#reorders']);
+     [lockJ && lockJ.title, lockJ && lockJ.url.replace(/&ev=.*/, ''), lockB && lockB.title, lockB && lockB.url.replace(/&ev=.*/, '')],
+     ['3 past customers can reorder', '/operator/#to=messages&open=reorder&task=queue%3Areorders',
+      '3 past customers can reorder', '/operator/#to=messages&open=reorder&task=queue%3Areorders']);
+  eq('  and it is ONE alert for both of them: the same row id on Lyle\u2019s phone and on Bray\u2019s', lockJ.notification_id === lockB.notification_id && /^oev_/.test(lockJ.notification_id), true);
   ok('  no customer name or phone on a lock screen', !/ZZ|Rrdue|555/.test(lockJ.body + lockB.body), [lockJ.body]);
   eq('  the driver-identity row asks and is told nothing', await latestPushFor(db, 'https://push.test/driver'), null);
   const again = await syncAt(db, eastern(today, 18, 30));
@@ -158,7 +159,7 @@ console.log('\n== 3. both see one TODAY card; whoever acts first wins ==');
   eq('the next evening: the handled customers bring no second reminder (only the one new since last night)',
      [next.r.map((x) => x.category), next.hits.length], [['REORDER_DUE'], 2]);
   const lock = await latestPushFor(db, 'https://push.test/operator', { now: eastern(tomorrow, 17, 11) });
-  eq('  and it counts the 2 still due, not the 4 of last night', lock && lock.body, 'HSF: 2 past customers are due for a reorder text. Open customer messages.');
+  eq('  and it counts the 2 still due, not the 4 of last night', lock && lock.title, '2 past customers can reorder');
   const after = await syncOperatorEvents(db, ENV, { now: iso(eastern(addDays(today, 2), 17, 10)), today: addDays(today, 2), throttle: false, push: false })
     .then(async () => { const s = stub(); await dispatchPending(db, ENV, { now: iso(eastern(addDays(today, 2), 17, 10)), fetchImpl: s.fetchImpl }); return s.hits; });
   eq('  and the evening after, with nobody new due: nothing', after.length, 0);
