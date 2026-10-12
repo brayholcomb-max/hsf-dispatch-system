@@ -30,6 +30,8 @@ import { readItems } from '../../_lib/order-items.mjs';
 import { readPolicy, normalizePolicy, orderJe, tripsFor, recommendDeliveryFee }
   from '../../_lib/delivery-fee-policy.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
+import { tripsForOrder, offerFor, latestFeeQuote, feeTextFigures, quoteSubtotal } from '../../_lib/delivery-fee-offer.mjs';
+import { foldedFeeOrders } from '../../_lib/ack-context.mjs';
 
 const dollars = (cents) => '$' + (Math.round(Number(cents) || 0) / 100).toFixed(2);
 
@@ -47,19 +49,6 @@ async function latestQuote(db, orderId) {
       ORDER BY quote_version DESC LIMIT 1`).bind(orderId).first();
 }
 
-/* HOW MANY TRUCK LOADS THIS ORDER IS, from its lines and the policy's trip capacity. Fails soft to
-   one trip: a fee must never be withheld because a lookup failed. */
-export async function tripsForOrder(db, order, policy) {
-  try {
-    const std = await getActiveStandards(db);
-    const items = await readItems(db, order.id);
-    const lines = items.length ? items
-      : [{ package: order.package, quantity: 1, custom_pieces: order.custom_pieces }];
-    const je = orderJe(lines, std);
-    return { je, trips: tripsFor(je, policy.trip_capacity_je) };
-  } catch { return { je: null, trips: 1 }; }
-}
-
 const shortFirstLast = (name) => {
   const w = String(name || '').replace(/\([^)]*\)/g, ' ').split(/\s+/).filter(Boolean);
   if (!w.length) return 'this customer';
@@ -74,35 +63,8 @@ const feeWords = (cents) => {
   return '$' + (c % 100 === 0 ? String(c / 100) : (c / 100).toFixed(2));
 };
 export { shortFirstLast, firstOnly, feeWords };
+export { tripsForOrder, offerFor, latestFeeQuote, openFeeQuote } from '../../_lib/delivery-fee-offer.mjs';
 
-/* THE OFFER ON A MEASURED ORDER: what the policy recommends for the quote's own measured drive.
-   A quote made under a policy keeps that policy (policy_json); a quote older than the policy
-   object has no snapshot, was never told to a customer, and is read under the policy in force. */
-export async function offerFor(db, order, dq, { livePolicy = null } = {}) {
-  const policy = livePolicy || await readPolicy(db);
-  let snap = null; try { snap = dq && dq.policy_json ? JSON.parse(dq.policy_json) : null; } catch { snap = null; }
-  const used = snap ? normalizePolicy(snap) : policy;
-  /* TRIPS FOLLOW THE ORDER AS IT IS NOW. The policy is the snapshot's, but an order edited after it was
-     measured (a second Junior added) is a different number of loads, and the fee text must say so.
-     The stored count is only the fallback when the lines cannot be read. */
-  const t = await tripsForOrder(db, order, used);
-  let trips = t.je !== null ? t.trips : (dq && dq.expected_trips ? Number(dq.expected_trips) : 1);
-  let je = t.je !== null ? t.je : (dq && dq.order_je !== null && dq.order_je !== undefined ? Number(dq.order_je) : null);
-  const rec = recommendDeliveryFee({ minutes: dq && dq.road_minutes, miles: dq && dq.road_miles, trips, policy: used });
-  return { rec, policy: used, trips, je, legacy: !snap };
-}
-
-/* The newest fee quote put to the customer for THIS measurement of the address. A re-measure is a
-   new measurement, so a text sent for the old one does not count as sent for the new one. */
-export async function latestFeeQuote(db, orderId, distanceQuoteId) {
-  return db.prepare(
-    `SELECT * FROM delivery_fee_quotes WHERE order_id = ? AND distance_quote_id = ?
-      ORDER BY quoted_at DESC, rowid DESC LIMIT 1`).bind(orderId, distanceQuoteId || '').first();
-}
-export async function openFeeQuote(db, orderId, distanceQuoteId) {
-  const q = await latestFeeQuote(db, orderId, distanceQuoteId);
-  return q && !q.outcome ? q : null;
-}
 const OUTCOME_WORDS = {
   DECLINED_FEE: 'said no to the', DECLINED_TOTAL: 'said no to the total with the',
   DECLINED_OTHER: 'said no, not about the', NO_RESPONSE: 'has not answered about the',
@@ -353,10 +315,11 @@ export const onRequestGet = handler(async (context) => {
       ORDER BY q.road_minutes DESC`
   ).all();
 
+  /* Which of the far orders still to be told have their fee inside an UNSENT confirmation (operator-release-b-3). */
+  const foldedIds = await foldedFeeOrders(db, rows.filter((r) => r.distance_state === 'AWAITING_DISTANCE_FEE_APPROVAL').map((r) => r.order_id));
   const orders = [];
   for (const r of rows) {
-    const subtotal = r.subtotal_cents === null || r.subtotal_cents === undefined
-      ? subtotalOf(r) : Number(r.subtotal_cents);
+    const subtotal = quoteSubtotal(r, r);
     const unmeasured = r.road_minutes === null || r.road_minutes === undefined;
     const offer = unmeasured ? null : await offerFor(db, { ...r, id: r.order_id }, r, { livePolicy });
     const rec = offer ? offer.rec : null;
@@ -371,8 +334,8 @@ export const onRequestGet = handler(async (context) => {
     const shown = feePresentation({ state: r.distance_state,
       feeCents: r.distance_state === 'FEE_ACCEPTED' ? r.distance_fee_cents : r.proposed_fee_cents,
       subtotalCents: subtotal, priceKnown });
-    const textFee = sent ? sent.quoted_fee_cents : recFee;
-    const textTotal = priceKnown && subtotal !== null && textFee !== null ? subtotal + textFee : null;
+    /* The confirmation text (acknowledgment.mjs) takes these two numbers from the same function. */
+    const { fee_cents: textFee, total_cents: textTotal } = feeTextFigures({ rec, sent, subtotal, priceKnown });
     const settled = isSettled(r.distance_state);
     const phase = settled ? 'DONE' : unmeasured ? 'ADDRESS' : (sent ? 'WAITING' : (last ? 'CLOSED' : 'TEXT'));
     orders.push({
@@ -435,6 +398,9 @@ export const onRequestGet = handler(async (context) => {
       last_name_words: salutationOrNull(r.customer_name, { title: r.title }) ? null : LAST_NAME_NEEDED_WORDS,
       /* WHETHER THE CUSTOMER WAS TOLD (OS1): an answer recorded on this quote is the customer
          having been told and having said something. Until then, nobody has recorded telling them. */
+      /* TRUE while the order's confirmation is unsent and carries the fee: the confirmation is the one thing to send, so
+         the screens do not list this order as a fee text to send, and opening its fee opens the confirmation. */
+      confirmation_unsent: foldedIds.has(r.order_id),
       customer_told: !!r.answered_at || !!sent,
       answered_as: r.answered_as, answered_at: r.answered_at,
       answered_by: r.answered_by, answered_note: r.answered_note,
@@ -445,7 +411,7 @@ export const onRequestGet = handler(async (context) => {
   return ok({
     orders,
     waiting: orders.filter((o) => !o.settled).length,
-    to_text: orders.filter((o) => o.phase === 'TEXT').length,
+    to_text: orders.filter((o) => o.phase === 'TEXT' && !o.confirmation_unsent).length,
     waiting_on_answer: orders.filter((o) => o.phase === 'WAITING').length,
     barn: '4081 Timber Ridge Road, Ball Ground, GA',
     basis: 'One-way road time and road miles from the barn, from real road data. ' +

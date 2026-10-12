@@ -8,6 +8,8 @@
 import { DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from './comms.mjs';
 import { customerSalutation, properFirstName, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 import { ACK_SENT, acknowledgmentVariants, acknowledgmentText } from './acknowledgment.mjs';
+import { ackContext, ackFeeSummary, prefetchItems } from './ack-context.mjs';
+import { readPolicy } from './delivery-fee-policy.mjs';
 import { businessToday, tomorrowOf, businessDayRange, businessHHMM } from './business-date.mjs';
 import { clockWords } from './delivery-window.mjs';
 import { promiseWindow, dayBeforeRouteText, dayBeforeUpdateText, whenWords,
@@ -68,16 +70,16 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
             AND o.archived_at IS NULL
             AND COALESCE(o.pre_cutover, 0) = 0
             AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
-            /* AN UNSETTLED LONG-DISTANCE ORDER IS NOT PROMISED (5.0H.58, Phase 6).
-    
-               The acknowledgement text tells a customer what they owe and that
-               HSF is coming. Sending it while the delivery fee for their address
-               is still an open question would promise a price nobody has agreed
-               to, and take back a surcharge conversation before it happened. The
-               order is not refused and not cancelled — it is waiting on one
-               answer, and it comes back into this list the moment there is one. */
+            /* A LONG-DISTANCE ORDER IS CONFIRMED WITH ITS FEE (operator-release-b-3, owner 2026-10-12).
+               It used to be held back here until the fee was settled (5.0H.58): the confirmation text
+               told a customer what they owe, so it could not go before the fee was agreed. The owner's rule
+               is the opposite: the confirmation IS how the customer is told the fee, straight away. So an order
+               waiting on a fee, or whose address could not be measured, is in this list, and ackContext
+               (ack-context.mjs) decides what its confirmation says. The orders still held are the ones whose
+               fee text already went out (the fee flow owns them until the customer answers) and a hand quote. */
             AND COALESCE(o.distance_state, 'LOCAL')
-                  IN ('LOCAL', 'FEE_ACCEPTED', 'FEE_WAIVED', 'UNCHECKED')
+                  IN ('LOCAL', 'FEE_ACCEPTED', 'FEE_WAIVED', 'UNCHECKED',
+                      'AWAITING_DISTANCE_FEE_APPROVAL', 'NEEDS_REVIEW')
             AND NOT EXISTS (
               SELECT 1 FROM communication_events c
                WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT')
@@ -179,8 +181,23 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
      An order that has been archived, or that was handled before the app went
      live, owes nobody a message. */
   const { results: unacked = [] } = await pre.unacked;
+  let ackPolicy = null;
+  /* The lines of the orders whose confirmation names what they ordered, read once. */
+  const needsWords = unacked.filter((o) => o.distance_state && o.distance_state !== 'LOCAL' &&
+    ['UNCHECKED', 'NEEDS_REVIEW', 'AWAITING_DISTANCE_FEE_APPROVAL'].includes(String(o.distance_state).toUpperCase()));
+  const itemsByOrder = needsWords.length ? await prefetchItems(db, needsWords.map((o) => o.id)) : null;
 
-  for (const o of unacked) {
+  for (const o0 of unacked) {
+    /* WHAT THIS ORDER'S CONFIRMATION SAYS ABOUT THE DRIVE (ack-context.mjs): null = the plain one. */
+    let ackCtx = null;
+    if (o0.distance_state && o0.distance_state !== 'LOCAL') {
+      if (String(o0.distance_state).toUpperCase() === 'AWAITING_DISTANCE_FEE_APPROVAL' && !ackPolicy) {
+        ackPolicy = await readPolicy(db).catch(() => null);
+      }
+      ackCtx = await ackContext(db, o0, { livePolicy: ackPolicy, itemsByOrder }).catch(() => null);
+      if (ackCtx && ackCtx.kind === 'HOLD') continue;
+    }
+    const o = ackCtx ? { ...o0, ack_ctx: ackCtx } : o0;
     const age = hoursSince(o.created_at);
     const phoneDigits = String(o.phone || '').replace(/\D/g, '');
     const reachable = phoneDigits.length >= 10;
@@ -219,7 +236,12 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       needs_review: !named,
       review_reason: named ? null : LAST_NAME_WORDS_WHY,
       variants: drafted ? acknowledgmentVariants(o, actor) : [],
-      suggested_text: drafted ? acknowledgmentText(o, { actor }) : null
+      suggested_text: drafted ? acknowledgmentText(o, { actor }) : null,
+      /* A confirmation that also carries the long-distance fee, or asks for the address (null for a plain one).
+         I SENT THIS TEXT on a fee confirmation records the fee as texted; the separate fee card is folded in. */
+      /* Only when the confirmation can actually be drafted (a number to text and a name to address): otherwise the fee card is
+         not folded away, so the fee is never left with nobody able to send it. */
+      ack_fee: drafted ? ackFeeSummary(ackCtx) : null
     });
   }
 

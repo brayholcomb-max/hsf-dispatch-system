@@ -206,21 +206,33 @@ async function req(path, { method, body = null, headers = {} } = {}) {
   return { status: r.status, data: d };
 }
 const stamp = String(Date.now()).slice(-6);
-const days = await emptyDays((p) => req(p).then((r) => r.data), { seed: 6641, count: 6 });
-const colinOn = async (date, tag) => {
+const days = await emptyDays((p) => req(p).then((r) => r.data), { seed: 6641, count: 7 });
+/* operator-release-b-3 (owner 2026-10-12): while a far order's confirmation is unsent it carries the fee, and the day card names the
+   CONFIRMATION (FEE_IN_CONFIRMATION). The separate fee text (FEE_TEXT_TO_SEND) is the path for an order confirmed before its drive was known,
+   so these fixtures are confirmed by phone first unless a case is about the unsent confirmation. */
+const confirmByPhone = (id) => req('/api/operator/messages-due', { body: { order_id: id, type: 'ACK_SENT', action: 'ALREADY_HANDLED', channel: 'CALL', note: 'phoned the customer', idempotency_key: 'srd-ack-' + id } });
+const colinOn = async (date, tag, { confirm = true } = {}) => {
   const r = await req('/api/operator/orders', { headers: { 'X-HSF-Test-Road-Minutes': '51', 'X-HSF-Test-Road-Miles': '36' },
     body: { source_type: 'MANUAL', source_key: 'srd-' + tag + stamp, customer_name: 'Colin Zzsuwanee' + tag + stamp, phone: '(555) 019-' + String(stamp).slice(-4),
       address: '5 Invented Suwanee Ridge ' + tag + stamp + ', Suwanee, GA', service: 'STACKED', requested_date: date, source_timestamp: new Date().toISOString(),
       items: [{ package: 'JUNIOR', quantity: 1 }] } });
-  return r.data && r.data.order_id;
+  const id = r.data && r.data.order_id;
+  if (id && confirm) await confirmByPhone(id);
+  return id;
 };
 const dayCardOf = async (date) => { const t = (await req('/api/operator/today?focus=' + date)).data; return (t && t.saturday && t.saturday.cycle) || null; };
 const fee = (body) => req('/api/operator/delivery-fee', { body });
 {
-  const [D1, D2, D3, D4, D5, D6] = days;
-  const o1 = await colinOn(D1, 'a');
+  const [D1, D2, D3, D4, D5, D6, D7] = days;
+  const o1 = await colinOn(D1, 'a', { confirm: false });
   let c = await dayCardOf(D1);
-  eq('a far order with no fee text sent: FEE TO TEXT, $20, 51 minutes', [c.concern.code, c.concern.head, c.action.act, c.action.id, c.flow.words], ['FEE_TEXT_TO_SEND', 'TEXT COLIN THE FEE · $20', 'fee-text-open', o1, 'BLOCKERS']);
+  eq('a far order whose confirmation is unsent: ONE thing, the confirmation with the fee ($20, 51 minutes), counted once',
+    [c.concern.code, c.concern.head, c.concern.count, c.action.act, c.action.id, c.action.mtype, c.owner, c.flow.words],
+    ['FEE_IN_CONFIRMATION', 'TEXT COLIN THE CONFIRMATION, WITH THE FEE \u00b7 $20', 1, 'msg-open', o1, 'ACK_SENT', 'OPERATOR', 'BLOCKERS']);
+  ok('  and the day is not ready: the fee gate holds until the customer answers it', c.readiness.ready === false && gate(c.readiness, 'FEES_RESOLVED').to_text === 1, c.readiness.gates);
+  await confirmByPhone(o1);
+  c = await dayCardOf(D1);
+  eq('confirmed by phone before the fee was texted: a far order with no fee text sent: FEE TO TEXT, $20, 51 minutes', [c.concern.code, c.concern.head, c.action.act, c.action.id, c.flow.words], ['FEE_TEXT_TO_SEND', 'TEXT COLIN THE FEE · $20', 'fee-text-open', o1, 'BLOCKERS']);
   ok('  and the day is not ready', c.readiness.ready === false && gate(c.readiness, 'FEES_RESOLVED').to_text === 1, c.readiness.gates);
   const sent = await fee({ action: 'SENT', order_id: o1 });
   ok('  the fee text is recorded as sent at the policy fee', sent.status === 200 && sent.data.quoted_fee_cents === 2000, sent.data);
@@ -241,6 +253,11 @@ const fee = (body) => req('/api/operator/delivery-fee', { body });
   await colinOn(D5, 'f');
   const two = await dayCardOf(D5);
   eq('two far orders on one day, neither texted', [two.concern.code, two.concern.head], ['FEE_TEXT_TO_SEND', '2 FEE TEXTS TO SEND']);
+  const [fa, fb] = [await colinOn(D7, 'g', { confirm: false }), await colinOn(D7, 'h', { confirm: false })];
+  const folded2 = await dayCardOf(D7);
+  eq('two far orders on one day, both confirmations unsent: one stage, two confirmations carrying a fee',
+    [folded2.concern.code, folded2.concern.head, folded2.concern.count], ['FEE_IN_CONFIRMATION', '2 CONFIRMATIONS TO SEND, WITH A FEE', 2]);
+  ok('(the order ids exist)', !!fa && !!fb);
   const none = await dayCardOf(D6);
   ok('a day with nothing on it has no fee state', none && none.empty === true, none && none.concern);
   ok('(the order ids exist)', !!oIn);

@@ -26,7 +26,8 @@ import { nowIso } from '../../_lib/db.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { recordCommunication, ACK_SENT, DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from '../../_lib/comms.mjs';
 import { materialChanges } from '../../_lib/day-before.mjs';
-import { recordAcknowledgment, businessLocalTime } from '../../_lib/acknowledgment.mjs';
+import { businessLocalTime } from '../../_lib/acknowledgment.mjs';
+import { recordAckAndFee } from '../../_lib/fee-quote-record.mjs';
 import { customerMessagesDue, commsSettings } from '../../_lib/messages.mjs';
 import { businessToday, businessDayRange } from '../../_lib/business-date.mjs';
 import { sentWindowToStore } from '../../_lib/sent-window.mjs';
@@ -145,7 +146,7 @@ export const onRequestPost = handler(async (context) => {
      boundary; and because it was UTC, tomorrow began at 8pm local. Both screens
      now share one implementation and one idempotency key. */
   if (type === ACK_SENT) {
-    const rec = await recordAcknowledgment(db, {
+    const { rec, fee } = await recordAckAndFee(context, db, actor, {
       orderId,
       actorId: actor.identity,
       bodyText: body.body_text || null,
@@ -159,6 +160,8 @@ export const onRequestPost = handler(async (context) => {
     return ok({
       recorded: !!rec.recorded, already: !!rec.already, raced: !!rec.raced,
       communication_id: rec.communication_id, type,
+      /* The long-distance fee recorded as texted by this confirmation (null for a plain one). */
+      fee_quote: fee,
       already_handled: handled,
       occurred_at: rec.sent_at, by: rec.sent_by,
       sent_display: rec.sent_at

@@ -95,7 +95,7 @@ const jTypes = new Set((jt.data.needs_you || []).map((n) => n.type));
 const jAreas = new Set((jt.data.needs_you || []).map((n) => n.area));
 ok('  every item on it is operations', [...jAreas].every((a) => a === 'OPERATIONS'),
    [...jAreas]);
-ok('  he is NOT asked to thank the customer (customer texting is Bray’s, operator-release-b-1)', !jTypes.has('CUSTOMER_MESSAGE_ACK'),
+ok('  he IS asked to confirm the new order (the confirmation is Lyle’s, owner 2026-10-12; Release B had moved it to Bray)', jTypes.has('CUSTOMER_MESSAGE_ACK'),
    [...jTypes].slice(0, 12));
 ok('  he is NOT asked who is owed wages', !jTypes.has('EMPLOYEE_OWED'), [...jTypes]);
 ok('  he is NOT asked to chase cash out of a pocket', !jTypes.has('CASH_WITH_DRIVER'),
@@ -121,10 +121,10 @@ ok('  everything on it is back office or maintenance (or a card shared with Lyle
 ok('  he is told somebody is owed wages', bTypes.has('EMPLOYEE_OWED'),
    [...bTypes].slice(0, 12));
 ok('  he is told cash is still with a driver', bTypes.has('CASH_WITH_DRIVER'), [...bTypes]);
-ok('  and he IS asked to thank the new customer (customer texting is his; was Lyle’s)',
-   bTypes.has('CUSTOMER_MESSAGE_ACK'),
+ok('  and he is NOT asked to confirm the new order (that is Lyle’s)',
+   !bTypes.has('CUSTOMER_MESSAGE_ACK'),
    [...bTypes]);
-ok('  nor does a customer text land on Lyle’s list in any form',
+ok('  every OTHER customer text stays off Lyle’s list (the day-before and the changed-time texts are Bray’s)',
    !jTypes.has('CUSTOMER_MESSAGE_DAY_BEFORE') && !jTypes.has('CUSTOMER_MESSAGE_UPDATE'), [...jTypes]);
 
 console.log('\n== nothing disappears; it is reassigned ==');
@@ -197,8 +197,12 @@ console.log('\n== customer texting and asking drivers are Bray’s; the day card
 {
   const m = await import('../../functions/_lib/task-ownership.mjs');
   const fs = await import('node:fs');
-  for (const t of ['CUSTOMER_MESSAGE_ACK', 'CUSTOMER_MESSAGE_UPDATE', 'CUSTOMER_MESSAGE_DAY_BEFORE', 'CUSTOMER_TIMES_WAITING', 'OBLIGATION_DAY_BEFORE']) {
+  for (const t of ['CUSTOMER_MESSAGE_UPDATE', 'CUSTOMER_MESSAGE_DAY_BEFORE', 'CUSTOMER_TIMES_WAITING', 'OBLIGATION_DAY_BEFORE']) {
     eq('  ' + t + ' (a customer text) is Bray’s', m.ownerOf({ type: t }).owner, 'BRAY');
+  }
+  /* operator-release-b-3 (owner 2026-10-12): Lyle sends the order confirmation, which for a far order carries the long-distance fee. */
+  for (const t of ['CUSTOMER_MESSAGE_ACK', 'OBLIGATION_ACKNOWLEDGE']) {
+    eq('  ' + t + ' (the order confirmation) is Lyle’s', m.ownerOf({ type: t }).owner, 'OPERATOR');
   }
   for (const t of ['OBLIGATION_DAY_STAFFING', 'OBLIGATION_DRIVER_OUTREACH', 'AVAILABILITY_GAP', 'DRIVER_DROPPED_OUT']) {
     eq('  ' + t + ' (asking drivers) is Bray’s', m.ownerOf({ type: t }).owner, 'BRAY');

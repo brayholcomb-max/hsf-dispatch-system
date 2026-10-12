@@ -398,6 +398,20 @@ export const onRequestGet = handler(async (context) => {
      "tomorrow" relative to now rather than to whatever date is on screen. */
   const messagesDue = await messagesDueP;
 
+  /* ONE TASK, NOT TWO (operator-release-b-3, owner 2026-10-12). A far order whose confirmation is still unsent gets its
+     fee in that confirmation, so the separate "Text X the long-distance fee" card is folded into the confirmation card
+     below: no second card. It comes back by itself if the confirmation is sent without the fee. */
+  {
+    const folded = new Set(messagesDue.filter((m) => m.kind === 'ACKNOWLEDGMENT' && m.ack_fee && m.ack_fee.kind === 'FEE')
+      .map((m) => m.order_id));
+    if (folded.size) {
+      for (let i = needs.length - 1; i >= 0; i--) {
+        const n = needs[i];
+        if (n.obligation_type === 'LONG_DISTANCE_PRICE_REQUIRED' && n.fee_phase === 'TEXT' && folded.has(n.entity_id)) needs.splice(i, 1);
+      }
+    }
+  }
+
   /* THE DAY-AFTER CHECK-IN (5.0H.64). Same screen, same shape, because it is
      the same job: a text Bray owes a customer. It is WARN rather than HARD —
      nobody is waiting on it to work, and a delivery that went well should not
@@ -423,7 +437,12 @@ export const onRequestGet = handler(async (context) => {
          normal morning read like an incident (design critique, 5.0H.49C). */
       [m.due_status === 'OVERDUE' ? 'OVERDUE' : null,
        m.delivery_date ? shortDate(m.delivery_date) : null,
-       m.window || null].filter(Boolean).join(' · '),
+       m.window || null,
+       /* What this confirmation also does (owner 2026-10-12): tells them the long-distance fee, or asks for the address. */
+       m.kind === 'ACKNOWLEDGMENT' && m.ack_fee && m.ack_fee.kind === 'FEE'
+         ? 'WITH THE $' + (m.ack_fee.fee_cents % 100 === 0 ? m.ack_fee.fee_cents / 100 : (m.ack_fee.fee_cents / 100).toFixed(2)) + ' LONG-DISTANCE FEE'
+         : (m.kind === 'ACKNOWLEDGMENT' && m.ack_fee && m.ack_fee.kind === 'ADDRESS' ? 'ASKS THEM TO CONFIRM THE ADDRESS' : null)
+      ].filter(Boolean).join(' · '),
       {
         order_id: m.order_id,
         route_stop_id: m.route_stop_id || null,
@@ -442,6 +461,7 @@ export const onRequestGet = handler(async (context) => {
         range_end_min: m.range_end_min === undefined ? null : m.range_end_min,
         needs_review: !!m.needs_review,
         change_summary: m.change_summary || null,
+        ack_fee: m.ack_fee || null,
         suggested_text: m.suggested_text
       });
   }

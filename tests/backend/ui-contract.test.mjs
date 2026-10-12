@@ -256,8 +256,11 @@ ok('recording returns to the screen you were on, not always TODAY',
 const ackLib = code(read('functions/_lib/acknowledgment.mjs'));
 const ackEndpoint = code(read('functions/api/operator/orders/[orderId]/acknowledge.js'));
 const messagesDue = code(read('functions/api/operator/messages-due.js'));
-ok('the orders endpoint delegates', /recordAcknowledgment\(/.test(ackEndpoint));
-ok('messages-due delegates too', /recordAcknowledgment\(/.test(messagesDue));
+/* Both doors go through recordAckAndFee (operator-release-b-3), which calls recordAcknowledgment and then records the fee when the
+   confirmation carried it: one wrapper, so the two screens cannot differ. */
+const feeRecord = code(read('functions/_lib/fee-quote-record.mjs'));
+ok('the orders endpoint delegates', /recordAckAndFee\(/.test(ackEndpoint) && /recordAcknowledgment\(/.test(feeRecord));
+ok('messages-due delegates too', /recordAckAndFee\(/.test(messagesDue));
 ok('neither implements its own idempotency rule',
   !/date\(occurred_at\) = date\(\?\)[\s\S]{0,80}ACK/.test(messagesDue));
 ok('a reused key is checked against the same order and type',

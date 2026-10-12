@@ -150,6 +150,9 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
     const isUpdate = kind === 'DAY_BEFORE_UPDATE';
     const version = draftVersion(kind === 'ACK'
       ? [kind, g.salutation, m.package, m.service, m.delivery_date]
+          /* A confirmation that carries the fee (or asks for the address) is a different text: a saved edit of the plain
+             one, or of an older figure, is stale for it. Appended only when present, so every other draft keeps its version. */
+          .concat(m.ack_fee ? [m.ack_fee.kind, m.ack_fee.fee_cents, m.ack_fee.total_cents] : [])
       : [kind, g.salutation, m.driver_first_name || null, m.range_start_min, m.range_end_min, m.delivery_date]
           /* The kind of update changes the words (time, day, off): a saved edit of one is stale for another. Appended only
              to updates, so every other draft keeps the version it already has. */

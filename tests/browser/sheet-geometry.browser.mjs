@@ -114,6 +114,11 @@ const far = await api('/api/operator/orders', {
 const FAR_ORDER = far.data && far.data.order_id;
 ok('fixture: an order waiting on a long-distance price exists',
    !!FAR_ORDER && far.data.distance && far.data.distance.needs_decision, far.data && far.data.distance);
+/* operator-release-b-3 (owner 2026-10-12): while a far order's confirmation is unsent it carries the fee and the separate fee text is
+   folded into it. The F-fee-text sheet below is the SEPARATE fee text (the path for an order confirmed before its drive was known), so
+   this order is confirmed by phone first, as that happens in the field. */
+await api('/api/operator/messages-due', { body: { order_id: FAR_ORDER, type: 'ACK_SENT', action: 'ALREADY_HANDLED', channel: 'CALL',
+  note: 'phoned the customer', idempotency_key: 'sheetgeo-ack-' + stamp } });
 
 /* Drivers, so the availability and outreach sheets have rows. */
 for (const n of ['Quillfeather', 'Arlowhitcombe', 'Birchleyworth']) {

@@ -255,7 +255,7 @@ async function main() {
   }
   const keyOf = (orderId) => Object.keys(ORD).find((k) => ORD[k] === orderId);
   await settle();
-  await stage('ORDERS', { stage: 'ORDERS', head: '3 ORDERS TO ANSWER', owner: BRAY, action: { label: 'REVIEW', act: 'msg-open' } });
+  await stage('ORDERS', { stage: 'ORDERS', head: '3 ORDERS TO ANSWER', owner: LYLE, action: { label: 'REVIEW', act: 'msg-open' } });
   const sendAcks = async () => {
     const list = ((await call('/api/operator/messages-due')).data.due || []).filter((m) => m.kind === 'ACKNOWLEDGMENT');
     for (const m of list) {
@@ -464,7 +464,7 @@ async function main() {
   const friRepair = repairs().filter((x) => x.trigger_kind === 'ORDER_ADDED' && x.verdict === 'NEEDS_APPROVAL').pop();
   ok('the late order’s repair waits for Lyle (NEEDS_APPROVAL)', !!friRepair, repairs());
   eq('  and TODAY carries one REVIEW REPAIR card for the day', openRepairCard(), 1);
-  await stage('ORDERS (the late order)', { stage: 'ORDERS', head: '1 ORDER TO ANSWER', owner: BRAY, action: { label: 'REVIEW', act: 'msg-open' } });
+  await stage('ORDERS (the late order)', { stage: 'ORDERS', head: '1 ORDER TO ANSWER', owner: LYLE, action: { label: 'REVIEW', act: 'msg-open' } });
   eq('the late order’s thank-you text', await sendAcks(), 1);
   await settle();
   await stage('ROUTES READY (the late order)', { stage: 'ROUTES_READY', head: '1 DELIVERY ON NO ROUTE', owner: LYLE, action: { label: 'PLAN THE DAY', act: 'go-routes' } });

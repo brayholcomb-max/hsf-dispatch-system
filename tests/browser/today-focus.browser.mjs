@@ -73,6 +73,11 @@ const ord = await call('/api/operator/orders', { headers: { 'X-HSF-Test-Road-Min
     phone: '(555) 018-' + stamp.slice(-4), address: '9 Invented Tfocus Ridge, Dawsonville', service: 'STACKED',
     requested_date: DAY, source_timestamp: TS, items: [{ package: 'JUNIOR', quantity: 1 }] } });
 const FAR = ord.data && ord.data.order_id;
+/* operator-release-b-3 (owner 2026-10-12): an unsent confirmation carries the fee and the separate fee card is folded into it, so this
+   order is confirmed by phone first; this suite is about the fee card's place on TODAY (the path for an order confirmed before its
+   drive was known). The folded case is tests/browser/confirmation-with-fee.browser.mjs. */
+await call('/api/operator/messages-due', { body: { order_id: FAR, type: 'ACK_SENT', action: 'ALREADY_HANDLED', channel: 'CALL',
+  note: 'phoned the customer', idempotency_key: 'tfocus-ack-' + stamp } });
 await call('/api/operator/staffing-decision?date=' + DAY, { headers: { 'X-HSF-Test-Road': '1' } });
 ok('setup: a far-future day, a driver with no truck, a long-distance order', !!DAY && !!NOCAR && !!FAR, { DAY, NOCAR, FAR });
 /* owner-ux-test-1: a driver WITH a truck says on his phone "I'm bringing a different truck" for DAY

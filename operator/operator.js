@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.120.2';
+  var OPERATOR_BUILD = 'Operator 5.0H.120.3';
 
   var state = {
     screen: 'today',
@@ -595,7 +595,7 @@
   /* DEEPLINK-PARSER-BEGIN */
   var DL_SCREENS = ['today', 'now', 'routes', 'orders', 'money', 'messages', 'more', 'activity'];
   var DL_PLACES = ['avail', 'plan', 'outreach', 'risk', 'fee', 'order', 'thank', 'recovery', 'dayreview',
-    'sources', 'cash', 'reorder', 'dayafter'];
+    'sources', 'cash', 'reorder', 'dayafter', 'ack'];
   var DL_PARAMS = { to: 'screen', date: 'date', open: 'open', order: 'order_id', driver: 'driver_id', stop: 'stop_id',
     item: 'item_id', card: 'card_key', task: 'task_id', ev: 'notification_id' };
   function parseDeepLink(hash) {
@@ -696,7 +696,7 @@
   }
   function alertGone(t, st) {
     var text = (st && st.line) || 'Already handled: nothing is waiting on this one any more.';
-    if (t.order_id && (t.open === 'fee' || t.open === 'order')) orderSheetWithNote(t.order_id, text);
+    if (t.order_id && (t.open === 'fee' || t.open === 'order' || t.open === 'ack')) orderSheetWithNote(t.order_id, text);
     else showAlertNote(text);
   }
 
@@ -720,6 +720,8 @@
       case 'dayafter': return dayAfterOpen(null);
       case 'risk': return openRiskSheet(t);
       case 'fee': return t.order_id ? openFeeForOrder(t) : null;
+      /* The order confirmation, which for a far order carries the fee (owner 2026-10-12). */
+      case 'ack': return t.order_id ? openAck(t.order_id) : null;
       case 'order': return t.order_id ? openOrderSheet(t.order_id) : null;
       case 'thank': return t.item_id ? openThankSheet(t.item_id) : null;
       case 'recovery': return t.item_id ? openRecoveryById(t.item_id) : null;
@@ -10457,6 +10459,27 @@
       });
     }
 
+    /* EDIT NAME (operator-release-b-3). One field; the server refuses a blank or a name another active driver has, keeps
+       the id (so his phone, routes and pay stay his) and writes the name before and after to the audit log. */
+    if (act === 'rename-driver') {
+      var rn = (state.roster || []).filter(function (r) { return r.id === id; })[0];
+      if (!rn) { toast('That driver is not on the roster any more'); return loadRoster(); }
+      return openSheet({
+        title: 'Edit name', subtitle: 'Same person, same phone, same history. Only the name changes.',
+        body: fieldHtml('rename_name', 'Name', rn.display_name, { req: true }) +
+          '<p class="sub">This is how he shows on the roster, the routes and the texts. His paired phone is not affected.</p>',
+        okLabel: 'SAVE NAME', focus: '#rename_name',
+        onSave: function () {
+          var typed = val('rename_name');
+          if (!typed) return Promise.reject(new Error('Type a name first.'));
+          return api('/operator/roster', { method: 'POST', body: { driver_id: id, display_name: typed } }).then(function (res) {
+            toast(res && res.unchanged ? 'That is already his name.' : 'Saved: ' + res.display_name);
+            loadRoster();
+          });
+        }
+      });
+    }
+
     if (act === 'mark-trained' || act === 'mark-needs-training') {
       var toStatus = act === 'mark-trained' ? 'READY' : 'NEEDS_TRAINING';
       var who = (state.roster || []).filter(function (r) { return r.id === id; })[0];
@@ -10536,6 +10559,7 @@
           delivery_date: card.requested_date,
           due_status: 'DUE NOW',
           variants: card.variants || [],
+          ack_fee: card.ack_fee || null,
           suggested_text: (card.variants && card.variants[0] && card.variants[0].text) || ''
         });
       })
@@ -13497,7 +13521,8 @@
   var feeSheet = { row: null, text: '', over: null };
 
   function feeRowsOf(kind) {
-    return (state.feeRows || []).filter(function (r) { return r.phase === kind; });
+    /* A fee text folded into an unsent confirmation is the confirmation to send, not a second thing (owner 2026-10-12). */
+    return (state.feeRows || []).filter(function (r) { return r.phase === kind && !(kind === 'TEXT' && r.confirmation_unsent); });
   }
   function loadFeeChips() {
     return api('/operator/distance').then(function (d) {
@@ -13571,6 +13596,8 @@
       state.feeRows = d.orders || [];
       var row = (d.orders || []).filter(function (o) { return o.order_id === orderId; })[0];
       if (!row || row.settled) { toast('That order is no longer waiting on a fee.'); renderToday(); return; }
+      /* THE CONFIRMATION IS THE FEE TEXT while it is unsent (owner 2026-10-12): one thing to send, and it opens here. */
+      if (row.confirmation_unsent) { openAck(orderId); return; }
       feeSheet = { row: row, text: row.fee_text || '', over: null };
       var fee = row.fee_quote ? row.fee_quote.quoted_fee_cents : row.recommended_fee_cents;
       var feeLine = fee === null || fee === undefined ? '' :
@@ -15319,10 +15346,13 @@
       '<table class="grid roster-grid"><tr><th>Driver</th><th>Staffing ' + esc(forDate.slice(5).replace('-', '/')) + '</th>' +
         '<th>Training</th><th>Phone</th><th>Truck</th><th>Actions</th></tr>' +
       d.drivers.map(function (r) {
-        var who = '<td><b>' + esc(r.display_name) + '</b>' +
+        var who = '<td><b data-driver-name="' + esc(r.id) + '">' + esc(r.display_name) + '</b>' +
           (r.preferred_group ? '<br><span class="pill pill--assigned">PREFERRED</span>' : '') +
           '<br><span class="sub">' + esc(roleLabel(r)) + '</span>' +
-          (r.notes ? '<br><span class="sub">' + esc(r.notes) + '</span>' : '') + '</td>';
+          (r.notes ? '<br><span class="sub">' + esc(r.notes) + '</span>' : '') +
+          /* RENAME (operator-release-b-3): the same person under a new name. Importing the new spelling would have made a
+             second driver; this changes the one name and nothing else. */
+          '<br><button type="button" class="btn btn--quiet btn--sm" data-act="rename-driver" data-id="' + esc(r.id) + '">EDIT NAME</button></td>';
         if (!drivesRole(r)) {
           /* A splitter has no delivery training status, no phone to pair and no truck. */
           return '<tr>' + who + '<td><span class="pill">—</span></td><td><span class="pill">—</span></td>' +
@@ -15977,6 +16007,22 @@
             esc(row.review_reason || row.recommended_action || '') + '</div>'
         : '') +
 
+      /* A CONFIRMATION THAT ALSO DOES SOMETHING ABOUT THE DRIVE (owner 2026-10-12). For a far order the text tells them the
+         long-distance fee, so there is no separate fee text; for an address nobody could measure it asks them to confirm
+         it, and the fee follows once it can be measured. Said above the draft so Lyle knows what sending it records. */
+      (isAck && row.ack_fee && row.ack_fee.kind === 'FEE'
+        ? '<div class="note-inline" data-ack-fee="FEE"><strong>THIS TEXT ALSO TELLS THEM THE LONG-DISTANCE FEE: ' +
+            esc(feeWordsClient(row.ack_fee.fee_cents)) +
+            (row.ack_fee.total_cents !== null && row.ack_fee.total_cents !== undefined
+              ? ' (total ' + esc(feeWordsClient(row.ack_fee.total_cents)) + ')' : '') + '</strong><br>' +
+            esc(row.ack_fee.minutes ? row.ack_fee.minutes + ' min one way' : 'Outside the normal area') +
+            (row.ack_fee.trips > 1 ? ' \u00b7 ' + row.ack_fee.trips + ' trips' : '') +
+            '. I SENT THIS TEXT also records the fee as texted. There is no separate fee text for this order.</div>'
+        : '') +
+      (isAck && row.ack_fee && row.ack_fee.kind === 'ADDRESS'
+        ? '<div class="note-inline note-inline--warn" data-ack-fee="ADDRESS"><strong>THIS TEXT ASKS THEM TO CONFIRM THEIR ADDRESS</strong><br>' +
+            'HSF could not measure the drive to it, so the fee cannot be worked out yet. It follows once the address is confirmed and measured.</div>'
+        : '') +
       (isAck
         ? '<div class="note-inline"><strong>SUGGESTED DRAFT</strong><br>' +
             'CHECK THE CUSTOMER, ORDER, AND WORDING BEFORE SENDING.</div>' +
@@ -16175,6 +16221,15 @@
            failed and the list re-rendered. */
         if (stateLine && res.sent_display) {
           stateLine.textContent = res.sent_display;
+          stateLine.hidden = false;
+        }
+        if (stateLine && res.fee_quote && res.fee_quote.recorded) {
+          stateLine.textContent = (stateLine.textContent ? stateLine.textContent + ' ' : '') +
+            'The ' + feeWordsClient(res.fee_quote.quoted_fee_cents) + ' fee is recorded as texted. Waiting on their answer.';
+          stateLine.hidden = false;
+        }
+        if (stateLine && res.fee_quote && res.fee_quote.recorded === false && res.fee_quote.reason) {
+          stateLine.textContent = (stateLine.textContent ? stateLine.textContent + ' ' : '') + res.fee_quote.reason;
           stateLine.hidden = false;
         }
         if (stateLine && res.window) {

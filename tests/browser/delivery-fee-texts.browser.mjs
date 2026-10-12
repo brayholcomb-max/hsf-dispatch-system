@@ -71,6 +71,14 @@ const WAITME = await mk('Wait', 'Dariela', 60, 40);
 const LOCAL = await mk('Local', 'Elbert', 44, 30);
 const SAIDYES = await mk('Yes', 'Franklyn', 70, 50);
 ok('fixtures: four orders', [TEXTME, WAITME, LOCAL, SAIDYES].every((o) => !!o.id));
+/* operator-release-b-3 (owner 2026-10-12): while a far order's CONFIRMATION is unsent, the confirmation carries the fee and the
+   separate fee text is folded into it (tests/browser/confirmation-with-fee.browser.mjs). This suite is about the SEPARATE fee
+   text, which is the path for an order whose confirmation went before the drive was known, so these orders are confirmed by
+   phone first (ALREADY HANDLED), exactly as that happens in the field. */
+for (const o of [TEXTME, WAITME, LOCAL, SAIDYES]) {
+  const c = await api('/api/operator/messages-due', { body: { order_id: o.id, type: 'ACK_SENT', action: 'ALREADY_HANDLED', channel: 'CALL', note: 'phoned the customer', idempotency_key: 'dfeeb-ack-' + o.id } });
+  if (c.status !== 200) console.log('   (could not mark ' + o.label + ' confirmed: ' + JSON.stringify(c.data).slice(0, 200) + ')');
+}
 const sentWait = await api('/api/operator/delivery-fee', { body: { action: 'SENT', order_id: WAITME.id } });
 ok('fixture: one fee text already sent (waiting)', sentWait.status === 200 && sentWait.data.quoted_fee_cents === 3000, sentWait);
 await api('/api/operator/delivery-fee', { body: { action: 'SENT', order_id: SAIDYES.id } });

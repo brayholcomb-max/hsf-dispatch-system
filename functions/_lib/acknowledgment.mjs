@@ -27,7 +27,11 @@ export const ACK_SENT = 'ACK_SENT';
 
 import { senderPhrase } from './sender-identity.mjs';
 
-import { customerSalutation, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
+import { customerSalutation, LAST_NAME_NEEDED_WORDS, withoutEmDash } from './customer-name.mjs';
+
+import { feeQuoteSentence, FEE_SENTENCE_RE } from './long-distance.mjs';
+
+import { ackContext, ackFeeSummary } from './ack-context.mjs';
 
 /* MR. + LAST NAME (owner rule 2026-09-25). Never the first name. The variants are only built
    when this is known; `acknowledgmentVariants` returns none otherwise, and the card says
@@ -53,11 +57,42 @@ export function ackDayWords(date) {
   return WEEKDAYS[d.getUTCDay()] + ', ' + MONTHS[d.getUTCMonth()] + ' ' + Number(m[3]);
 }
 export const hasTimePromised = (o) => !!(String((o && o.time_commitment) || '').trim() || String((o && o.time_window) || '').trim());
+/* THE ASK FOR A TIME, when none is promised (owner 2026-10-08), as one question. */
+const askTime = (o) => {
+  if (hasTimePromised(o)) return '';
+  const day = ackDayWords(o && (o.requested_date || o.planned_date));
+  return ' What\u2019s the earliest and latest we can deliver ' + (day ? 'on ' + day : 'on your delivery day') + '?';
+};
+const thanksFor = (ctx) => 'Thank you for your order' + (ctx && ctx.package_words ? ' of ' + ctx.package_words : '') + '.';
+
+/* THE CONFIRMATION FOR AN ORDER THAT NEEDS A LONG-DISTANCE FEE (owner 2026-10-12): "for any person that has an
+   extra fee to be discussed, we send that in our confirmation text to them straight away... the fee has to be
+   addressed first." The fee sentence is the fee sheet's own (long-distance.mjs feeQuoteSentence) and the figures
+   are the ones the fee sheet shows (ack-context.mjs reads them through delivery-fee-offer.mjs): this file adds
+   no arithmetic. The ask for a time, when none is promised, comes AFTER the fee question.
+
+   WHEN THE DRIVE COULD NOT BE MEASURED (owner: "confirm the address first and then get to the fee") the
+   confirmation asks for the address and nothing about money. It does not show the address back: no customer text
+   in HSF quotes a street, and a mistyped phone number would put a stranger's door in someone else's messages. */
+function feeConfirmation(o, actor, ctx) {
+  const sentence = feeQuoteSentence({ feeCents: ctx.fee_cents, totalCents: ctx.total_cents });
+  return withoutEmDash(hi(o) + senderPhrase(actor) + ' ' + thanksFor(ctx) + ' ' + sentence + askTime(o));
+}
+function addressConfirmation(o, actor, ctx) {
+  return withoutEmDash(hi(o) + senderPhrase(actor) + ' ' + thanksFor(ctx) +
+    ' Can you confirm the full delivery address, including the city?' + askTime(o));
+}
+
 export const ACK_VARIANTS = [
   {
     id: 'RECOMMENDED',
     label: 'RECOMMENDED',
     build: (o, actor) => {
+      /* `ack_ctx` is attached by whoever read the order from the database (withAckContext); a bare order object, as
+         in a unit test, has none and gets the plain confirmation. */
+      const ctx = o && o.ack_ctx;
+      if (ctx && ctx.kind === 'FEE') return feeConfirmation(o, actor, ctx);
+      if (ctx && ctx.kind === 'ADDRESS') return addressConfirmation(o, actor, ctx);
       const day = ackDayWords(o && (o.requested_date || o.planned_date));
       const head = hi(o) + senderPhrase(actor) + ' Thanks for ordering from us. We received your online order';
       if (hasTimePromised(o)) {
@@ -100,7 +135,8 @@ export const FORBIDDEN_ACK_PATTERNS = [
 /* The one sanctioned question (a question that names the day, never a promise of it). */
 const SANCTIONED_QUESTION = /what[’']s the earliest and latest we can deliver on [^?]*\?/i;
 export function acknowledgmentCopyProblems(text) {
-  const t = String(text || '').replace(SANCTIONED_QUESTION, ' ').toLowerCase();
+  /* The fee sentence is the owner's own fee text, word for word (it says "work for you" and "the schedule" on purpose). */
+  const t = String(text || '').replace(FEE_SENTENCE_RE, ' ').replace(SANCTIONED_QUESTION, ' ').toLowerCase();
   return FORBIDDEN_ACK_PATTERNS.filter((re) => re.test(t)).map((re) => re.source);
 }
 
@@ -275,7 +311,9 @@ export async function recordAcknowledgment(db, {
 
 /* Everything the acknowledgment card needs, in one shape, so TODAY and ORDERS
    cannot render two different versions of the same fact. */
-export async function acknowledgmentCard(db, order, actor = null) {
+export async function acknowledgmentCard(db, order0, actor = null) {
+  const ctx = await ackContext(db, order0).catch(() => null);
+  const order = ctx && ctx.kind !== 'HOLD' ? { ...order0, ack_ctx: ctx } : order0;
   const status = await acknowledgmentStatus(db, order.id);
   const phone = String(order.phone || '').replace(/\D/g, '');
   const reachable = phone.length >= 10;
@@ -296,6 +334,9 @@ export async function acknowledgmentCard(db, order, actor = null) {
       'then taps I SENT THIS TEXT.',
     variants: reachable ? acknowledgmentVariants(order, actor) : [],
     default_variant: 'RECOMMENDED',
+    /* WHAT THIS CONFIRMATION ALSO DOES (owner 2026-10-12): carries the long-distance fee, or asks for the address.
+       Null for a plain confirmation. The sheet says it above the draft; sending it records the fee as texted. */
+    ack_fee: ackFeeSummary(order.ack_ctx || null),
 
     /* No phone means no send action at all — not a disabled button that looks
        like it might work. The same for a name HSF cannot address as Mr. + last name. */

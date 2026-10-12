@@ -50,10 +50,12 @@ const cyc = (facts, viewer = null, today = T) => dayCycle(facts, { viewer, today
 const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
 
 {
-  /* The thank-you text for a new order is Bray's (customer texting, task-ownership.mjs; was Lyle's before operator-release-b-1). */
-  const c = cyc(ready(FRI, { orders: { n: 5, acks_owed: [{ order_id: 'o1', type: 'ACK_SENT' }, { order_id: 'o2', type: 'ACK_SENT' }], unpriced: [], fee_open: [] } }), BRAY);
-  eq('ORDERS: two new orders to answer is the stage, with REVIEW opening the first (Bray’s thank-you texts)',
+  /* The order confirmation is Lyle's (owner 2026-10-12; Release B had moved it to Bray, so the stage was Bray's). */
+  const c = cyc(ready(FRI, { orders: { n: 5, acks_owed: [{ order_id: 'o1', type: 'ACK_SENT' }, { order_id: 'o2', type: 'ACK_SENT' }], unpriced: [], fee_open: [] } }), LYLE);
+  eq('ORDERS: two new orders to answer is the stage, with REVIEW opening the first (Lyle’s confirmations)',
     [c.stage, c.concern.head, c.action && c.action.label, c.action && c.action.act, c.action && c.action.id], ['ORDERS', '2 ORDERS TO ANSWER', 'REVIEW', 'msg-open', 'o1']);
+  const cb = cyc(ready(FRI, { orders: { n: 5, acks_owed: [{ order_id: 'o1', type: 'ACK_SENT' }, { order_id: 'o2', type: 'ACK_SENT' }], unpriced: [], fee_open: [] } }), BRAY);
+  eq('  Bray sees the same stage, waiting on Lyle, with no button', [cb.stage, cb.waiting_on, cb.action], ['ORDERS', 'LYLE', null]);
   const f = cyc(ready(FRI, { orders: { n: 5, acks_owed: [{ order_id: 'o1', type: 'ACK_SENT' }], unpriced: [], fee_open: [{ order_id: 'o9' }] } }), LYLE);
   eq('  a long-distance price comes first, because the text waits on it', [f.action.act, f.action.id], ['distance-open', 'o9']);
   eq('  and nothing after ORDERS is counted done', c.done, []);
@@ -571,10 +573,10 @@ async function partB() {
   const due = ((await req('/api/operator/messages-due', { token: JT })).data.due || []).filter((m) => orderIds.includes(m.order_id));
   const acks = due.filter((m) => m.kind === 'ACKNOWLEDGMENT');
   if (acks.length) {
-    /* The thank-you text for a new order is Bray's (customer texting, task-ownership.mjs; was Lyle's before operator-release-b-1). */
-    eq('B ORDERS: new orders to answer are Bray’s stage (the thank-you texts), REVIEW opens one of ours',
-      [bc.date, bc.stage, bc.action && bc.action.act, orderIds.includes(bc.action && bc.action.id)], [DAY, 'ORDERS', 'msg-open', true]);
-    eq('  Lyle sees the same stage, waiting on Bray', [jc.stage, jc.waiting_on, jc.action], ['ORDERS', 'BRAY', null]);
+    /* The order confirmation is Lyle's (owner 2026-10-12; Release B had moved it to Bray). */
+    eq('B ORDERS: new orders to answer are Lyle’s stage (the confirmations), REVIEW opens one of ours',
+      [jc.date, jc.stage, jc.action && jc.action.act, orderIds.includes(jc.action && jc.action.id)], [DAY, 'ORDERS', 'msg-open', true]);
+    eq('  Bray sees the same stage, waiting on Lyle', [bc.stage, bc.waiting_on, bc.action], ['ORDERS', 'LYLE', null]);
     for (const m of acks) {
       const r = await req('/api/operator/messages-due', { token: JT, body: { order_id: m.order_id, type: m.type,
         body_text: m.suggested_text, idempotency_key: 'cyc-ack-' + m.order_id } });

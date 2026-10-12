@@ -25,10 +25,10 @@ async function driverEvent(stopId, driverId, event) {
   return res.json().catch(() => null);
 }
 
-async function req(path, { method = 'GET', body, token = OP } = {}) {
+async function req(path, { method = 'GET', body, token = OP, headers = {} } = {}) {
   const res = await fetch(API + path, {
     method,
-    headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
     body: body ? JSON.stringify(body) : undefined
   });
   const data = await res.json().catch(() => null);
@@ -190,7 +190,9 @@ let orderA, orderB, orderC;
     requested_date: isoDay(400 + (stamp % 4000)),
     source_timestamp: new Date().toISOString(), ...over
   });
-  const first = await req('/api/operator/orders', { method: 'POST', body: mk({ source_key: uniq('w1') }) });
+  /* A LOCAL order (20 minutes stated): the confirmation this section is about is the plain one. A dev server has no map, so an order with
+     no road stated reads UNCHECKED and its confirmation asks for the address instead (operator-release-b-3; confirmation-with-fee.test.mjs). */
+  const first = await req('/api/operator/orders', { method: 'POST', headers: { 'X-HSF-Test-Road-Minutes': '20', 'X-HSF-Test-Road-Miles': '12' }, body: mk({ source_key: uniq('w1') }) });
   eq('website order imported', first.data.decision, 'NEW');
   orderA = first.data.order_id;
 

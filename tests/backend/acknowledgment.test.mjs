@@ -27,7 +27,7 @@ function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), a === b, { e
 const call = async (path, opts = {}) => {
   const res = await fetch(API + path, {
     method: opts.method || (opts.body ? 'POST' : 'GET'),
-    headers: { Authorization: 'Bearer ' + (opts.token || ADMIN), 'Content-Type': 'application/json' },
+    headers: { Authorization: 'Bearer ' + (opts.token || ADMIN), 'Content-Type': 'application/json', ...(opts.headers || {}) },
     body: opts.body ? JSON.stringify(opts.body) : undefined
   });
   return { status: res.status, data: await res.json().catch(() => null) };
@@ -50,7 +50,11 @@ let addrSeq = 0;
 async function makeOrder(suffix, phone) {
   const name = 'ZZ Ack ' + suffix + ' ' + tag;
   const address = (stamp + (++addrSeq) * 7) + ' Ack Way ' + suffix;
+  /* A LOCAL order: the drive is stated at 20 minutes, so no fee and no address question applies and the confirmation is the
+     plain one this suite is about (operator-release-b-3). With no road stated a dev server has no map, the order reads
+     UNCHECKED, and its confirmation asks for the address instead (tests/backend/confirmation-with-fee.test.mjs). */
   await call('/api/operator/orders', {
+    headers: { 'X-HSF-Test-Road-Minutes': '20', 'X-HSF-Test-Road-Miles': '12' },
     body: { source_key: 'ack-' + stamp + '-' + suffix, customer_name: name,
             phone, address, package: 'SOPHOMORE', service: 'STACKED',
             requested_date: '2027-01-09', source_timestamp: new Date().toISOString() }

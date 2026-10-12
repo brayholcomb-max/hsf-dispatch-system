@@ -233,7 +233,13 @@ console.log('\n== the obligation is raised once, however many times it recompute
      together would be testing the response shape, not the deduplication. */
   const cards = (t.data.needs_you || []).filter(
     (n) => n.obligation_type === 'LONG_DISTANCE_PRICE_REQUIRED' && n.entity_id === farId);
-  eq('exactly one card for this order', cards.length, 1);
+  /* operator-release-b-3 (owner 2026-10-12): while the order's confirmation is unsent, the fee is told IN the confirmation,
+     so the separate "Text X the fee" card is folded into it. The record underneath (below) is still exactly one. */
+  eq('no separate fee card while the confirmation is unsent (folded into the confirmation)', cards.length, 0);
+  /* Asked of the messages list, not of TODAY's capped card list: on a database carrying a hundred suites' fixtures the confirmation
+     card can legitimately sit past TODAY's forty-card cap. */
+  const confirmDue = (((await req('/api/operator/messages-due')).data || {}).due || []).filter((d) => d.kind === 'ACKNOWLEDGMENT' && d.order_id === farId);
+  ok('  exactly one confirmation is owed for this order, and it carries the fee', confirmDue.length === 1 && !!confirmDue[0].ack_fee && confirmDue[0].ack_fee.kind === 'FEE', confirmDue.map((d) => d.ack_fee));
   const obl = (t.data.obligations || []).filter(
     (o) => o.type === 'LONG_DISTANCE_PRICE_REQUIRED' && o.entity_id === farId);
   eq('  and exactly one open obligation', obl.length, 1);
@@ -247,7 +253,13 @@ console.log('\n== nothing is promised while it is waiting ==');
   const t = await req('/api/operator/today');
   const acks = (t.data.needs_you || []).filter(
     (n) => n.type === 'CUSTOMER_MESSAGE_ACK' && n.order_id === farId);
-  eq('the customer is NOT sent an acknowledgement with a price on it', acks.length, 0);
+  /* Was: held back until settled (5.0H.58). Now (owner 2026-10-12): the confirmation IS how the customer is told the fee. */
+  /* If TODAY draws the card (it may sit past the forty-card cap on a loaded database) it is Lyle's. */
+  ok('the order is confirmed with its fee in the confirmation (and when TODAY draws the card it is Lyle\u2019s)', acks.every((a) => a.owner === 'OPERATOR'), acks.map((a) => a.owner));
+  const md = await req('/api/operator/messages-due');
+  const mine = ((md.data && md.data.due) || []).find((d) => d.order_id === farId);
+  ok('  the text states the $30 fee and the $325 total, and nothing is charged by sending it',
+     !!mine && /\$30 long-distance delivery fee, so your total would be \$325\b/.test(mine.suggested_text), mine && mine.suggested_text);
 }
 
 console.log('\n== and the day cannot be approved with it on ==');
@@ -277,6 +289,24 @@ console.log('\n== and the day cannot be approved with it on ==');
   ok('  by name', /LONG_DISTANCE_PRICE_REQUIRED/.test(said), said.slice(0, 300));
   ok('  saying the price of getting there is not settled',
      /price of getting there has not been settled/.test(said), said.slice(0, 400));
+
+  /* operator-release-b-3 (owner 2026-10-12): the confirmation that TELLS the customer the fee is sent. A fee the customer has
+     been told is not a fee the customer has accepted, so the day is refused just the same. */
+  const dueNow = await req('/api/operator/messages-due');
+  const conf = ((dueNow.data && dueNow.data.due) || []).find((d) => d.order_id === farId);
+  const sentConf = await req('/api/operator/messages-due', { method: 'POST', body: {
+    order_id: farId, type: 'ACK_SENT', body_text: conf && conf.suggested_text, idempotency_key: 'ld-conf-' + stamp } });
+  ok('the confirmation carrying the fee is recorded, and the fee is recorded as texted',
+     sentConf.status === 200 && sentConf.data.fee_quote && sentConf.data.fee_quote.recorded === true, sentConf.data);
+  const plan2 = await req('/api/operator/plan?date=' + DAY);
+  const ap2 = await req('/api/operator/plan', { method: 'POST', body: {
+    date: DAY, action: 'APPROVE_ALL', plan_id: plan2.data.plan_id,
+    server_plan_token: plan2.data.server_plan_token, input_hash: plan2.data.input_hash,
+    plan_fingerprint: plan2.data.plan_fingerprint, idempotency_key: 'ld2-' + stamp,
+    assignments: (plan2.data.plan.assignments || []).map((a) => ({
+      driver_id: a.driver_id, stops: a.stops.map((s) => ({ order_id: s.order_id })) })) } });
+  ok('  and the day is STILL refused, by name, until the customer accepts the fee',
+     ap2.status >= 400 && /LONG_DISTANCE_PRICE_REQUIRED/.test(JSON.stringify(ap2.data || {})), { status: ap2.status });
 }
 
 console.log('\n== recording the answer settles it, and the fee stays apart from the wood ==');

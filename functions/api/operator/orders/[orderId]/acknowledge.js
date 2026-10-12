@@ -19,8 +19,10 @@
 import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../../../_lib/http.mjs';
 import { requireOperator } from '../../../../_lib/guard.mjs';
 import {
-  acknowledgmentCard, acknowledgmentText, recordAcknowledgment, businessLocalTime
+  acknowledgmentCard, acknowledgmentText, businessLocalTime
 } from '../../../../_lib/acknowledgment.mjs';
+import { withAckContext } from '../../../../_lib/ack-context.mjs';
+import { recordAckAndFee } from '../../../../_lib/fee-quote-record.mjs';
 
 export const onRequestPost = handler(async (context) => {
   const { denied, actor } = await requireOperator(context); if (denied) return denied;
@@ -32,6 +34,9 @@ export const onRequestPost = handler(async (context) => {
 
   const body = (await readJson(context.request)) || {};
 
+  /* The order with what its confirmation has to say about the drive (the long-distance fee, or the address). */
+  const drafted = await withAckContext(db, order).then((o) => (o.ack_ctx && o.ack_ctx.kind === 'HOLD' ? order : o)).catch(() => order);
+
   if (!body.confirm_sent) {
     const card = await acknowledgmentCard(db, order, actor);
     return ok({
@@ -41,16 +46,16 @@ export const onRequestPost = handler(async (context) => {
       card,
       /* The old field name, kept so existing callers keep working. */
       suggested_text: card.variants.length
-        ? acknowledgmentText(order, { variant: body.variant, actor })
+        ? acknowledgmentText(drafted, { variant: body.variant, actor })
         : null,
       phone: order.phone
     });
   }
 
-  const rec = await recordAcknowledgment(db, {
+  const { rec, fee } = await recordAckAndFee(context, db, actor, {
     orderId,
     actorId: (actor && actor.identity) || 'operator',
-    bodyText: body.body_text || acknowledgmentText(order, { variant: body.variant, actor }),
+    bodyText: body.body_text || acknowledgmentText(drafted, { variant: body.variant, actor }),
     alreadyHandled: !!body.already_handled,
     channel: body.channel,
     note: body.note,
@@ -72,6 +77,8 @@ export const onRequestPost = handler(async (context) => {
 
   return ok({
     recorded: rec,
+    /* The long-distance fee recorded as texted by this confirmation (null for a plain one). */
+    fee_quote: fee,
     order_status: updated.order_status,
     sent_display: rec.sent_at
       ? 'SENT ' + businessLocalTime(rec.sent_at) + ' BY ' + (rec.sent_by || 'operator')

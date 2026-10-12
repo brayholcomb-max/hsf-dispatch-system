@@ -12,7 +12,8 @@
  *   screen     today | now | routes (the day) | orders | money | messages | more | activity
  *   date       the delivery day, when the place is a day
  *   open       the place on that screen: avail | plan | outreach | risk | fee | order | thank |
- *              recovery | dayreview | sources | cash | reorder | dayafter
+ *              recovery | dayreview | sources | cash | reorder | dayafter | ack (the order confirmation, which
+ *              for a far order carries the long-distance fee: operator-release-b-3)
  *   card_key   the TODAY card this is about (obl:/exc:/drop:/late:/stop:), kept for the highlight
  *   order_id / driver_id / stop_id / item_id   what the place is about
  *
@@ -37,12 +38,13 @@
 import { customerSalutation } from './customer-name.mjs';
 import { businessToday, addDays, businessClock } from './business-date.mjs';
 import { cardKeyFor } from './notify-rules.mjs';
+import { foldedFeeOrders } from './ack-context.mjs';
 
 /* ------------------------------------------------------------------ the grammar */
 
 export const SCREENS = ['today', 'now', 'routes', 'orders', 'money', 'messages', 'more', 'activity'];
 export const PLACES = ['avail', 'plan', 'outreach', 'risk', 'fee', 'order', 'thank', 'recovery', 'dayreview',
-  'sources', 'cash', 'reorder', 'dayafter'];
+  'sources', 'cash', 'reorder', 'dayafter', 'ack'];
 /* Query-string names in the address, in the order they are written. */
 export const PARAMS = [['screen', 'to'], ['date', 'date'], ['open', 'open'], ['order_id', 'order'],
   ['driver_id', 'driver'], ['stop_id', 'stop'], ['item_id', 'item'], ['card_key', 'card'], ['task_id', 'task'],
@@ -305,6 +307,12 @@ export async function loadFacts(db, events, { now = Date.now() } = {}) {
     }
     out.set(keyOf(ev), f);
   }
+  /* WHICH FEE ALERTS ARE ABOUT AN ORDER WHOSE CONFIRMATION IS STILL UNSENT AND CARRIES THE FEE (operator-release-b-3). */
+  const feeFacts = evs.filter((e) => e.event_type === 'LONG_DISTANCE_FEE_DECISION').map((e) => out.get(keyOf(e))).filter((f) => f && f.order_id);
+  if (feeFacts.length) {
+    const folded = await foldedFeeOrders(db, feeFacts.map((f) => f.order_id)).catch(() => new Set());
+    for (const f of feeFacts) if (folded.has(f.order_id)) f.ack_unsent = true;
+  }
   return out;
 }
 
@@ -323,7 +331,7 @@ export function targetFor(ev, f = {}) {
 function withType(t) {
   let target_type = 'screen', target_entity_id = t.screen;
   if (t.open === 'risk') { target_type = 'route_stop'; target_entity_id = t.stop_id; }
-  else if (t.open === 'fee' || t.open === 'order') { target_type = 'order'; target_entity_id = t.order_id; }
+  else if (t.open === 'fee' || t.open === 'order' || t.open === 'ack') { target_type = 'order'; target_entity_id = t.order_id; }
   else if (t.open === 'thank') { target_type = 'review_event'; target_entity_id = t.item_id; }
   else if (t.open === 'recovery') { target_type = 'service_recovery'; target_entity_id = t.item_id; }
   else if (t.open === 'avail' || t.open === 'plan' || t.open === 'outreach' || t.open === 'dayreview') { target_type = 'delivery_date'; target_entity_id = t.date; }
@@ -379,7 +387,10 @@ function rawTarget(ev, f) {
     case 'LONG_DISTANCE_FEE_DECISION': case 'LONG_DISTANCE_NO_ANSWER': {
       const order_id = f.order_id || (ev.obligation_id && f.obl && f.obl.entity_type === 'order' ? f.obl.entity_id : undefined);
       /* A drive that could not be measured has no fee to text: the order opens, at its address. */
-      const place = ev.level === 'UNMEASURED' || ev.push_category === 'LONG_DISTANCE_UNMEASURED' ? 'order' : 'fee';
+      /* AN UNSENT CONFIRMATION CARRIES THE FEE (owner 2026-10-12): while it is unsent, the fee alert opens the
+         confirmation, which is the one text that tells them. Once it is sent the fee sheet is the place again. */
+      const place = ev.level === 'UNMEASURED' || ev.push_category === 'LONG_DISTANCE_UNMEASURED' ? 'order'
+        : (f.ack_unsent ? 'ack' : 'fee');
       return order_id ? { screen: 'today', open: place, order_id, ...base } : { screen: 'today', ...base };
     }
     case 'DISTANCE_NOT_MEASURED':

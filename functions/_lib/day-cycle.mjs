@@ -115,14 +115,20 @@ export function orderGates(f) {
   if (!o) return null;
   const rows = Array.isArray(o.fee_rows) ? o.fee_rows : null;
   const acks = o.acks_owed || [], unpriced = o.unpriced || [];
-  const feeOpen = rows ? rows.filter((r) => FEE_BLOCKING.has(r.phase)) : (o.fee_open || []).map((x) => ({ ...x, phase: 'TEXT' }));
+  /* A FEE TEXT FOLDED INTO THE CONFIRMATION (operator-release-b-3, owner 2026-10-12): while a far order's confirmation is
+     unsent, the confirmation IS the fee text, so the order is one thing to do, not two. Such a row stays an open fee
+     (the customer has not been told yet, and the fee gate still holds) but its action is the confirmation, and the
+     confirmation is not counted a second time. */
+  const foldedIds = new Set(acks.filter((a) => a.ack_fee_kind === 'FEE').map((a) => a.order_id));
+  const feeOpen = (rows ? rows.filter((r) => FEE_BLOCKING.has(r.phase)) : (o.fee_open || []).map((x) => ({ ...x, phase: 'TEXT' })))
+    .map((r) => (r.phase === 'TEXT' && foldedIds.has(r.order_id) ? { ...r, folded: true } : r));
   const decide = rows ? rows.filter((r) => FEE_DECIDE.has(r.phase)) : [];
   const accepted = rows ? rows.filter((r) => r.phase === 'ACCEPTED') : [];
   /* A REFERRED CUSTOMER WHOSE REFERRER IS NOT DRIVING THE DAY (owner, 10/8; the REFERRER_NOT_DRIVING obligation)
      is a BLOCKER: APPROVE & SEND for the day waits until he is driving or the owner records "deliver without
      him this time". Read from the open obligation; not readable = none (the approval preflight still refuses). */
   const referrals = Array.isArray(o.referrals_open) ? o.referrals_open : [];
-  return { rows, feeOpen, decide, accepted, acks, unpriced, referrals,
+  return { rows, feeOpen, decide, accepted, acks, acks_alone: acks.filter((a) => !foldedIds.has(a.order_id)), unpriced, referrals,
     fees_resolved: feeOpen.length === 0,
     orders_valid: unpriced.length === 0 && decide.length === 0 && acks.length === 0 && referrals.length === 0 };
 }
@@ -131,12 +137,23 @@ function stepOrders(f) {
   const g = orderGates(f);
   if (!g) return { state: 'UNKNOWN', concern: { code: 'ORDERS_UNKNOWN', count: null, says: 'HSF could not read this day’s orders.' } };
   const { feeOpen, decide, acks, unpriced, referrals } = g;
-  const n = feeOpen.length + decide.length + acks.length + unpriced.length + referrals.length;
+  const n = feeOpen.length + decide.length + g.acks_alone.length + unpriced.length + referrals.length;
   if (!n) return { state: 'DONE' };
   /* THE FEE FLOW FIRST: a far customer is told the fee before anything else about their order. */
   if (g.rows && feeOpen.length) {
     const texts = feeOpen.filter((r) => r.phase === 'TEXT'), waiting = feeOpen.filter((r) => r.phase === 'WAITING');
     const address = feeOpen.filter((r) => r.phase === 'ADDRESS');
+    if (texts.length && texts[0].folded) {
+      const r = texts[0];
+      return { state: 'NOW', concern: { code: 'FEE_IN_CONFIRMATION', count: texts.length,
+        head: texts.length === 1 ? 'TEXT ' + feeWho(r) + ' THE CONFIRMATION, WITH THE FEE' + feeDollars(r.fee_cents)
+          : texts.length + ' CONFIRMATIONS TO SEND, WITH A FEE',
+        says: (texts.length === 1 ? r.first_name + ' is ' + Math.round(r.road_minutes || 0) + ' minutes away' : 'These customers are past the free delivery distance') +
+          '. The confirmation text tells them the fee. Delivery is not confirmed until they answer it.' +
+          (waiting.length ? ' ' + waiting.length + ' more waiting for an answer.' : '') },
+        action: { label: 'TEXT ' + feeWho(r), act: 'msg-open', id: r.order_id, mtype: 'ACK_SENT' },
+        owner: stageOwnerOfType('CUSTOMER_MESSAGE_ACK') };
+    }
     if (texts.length) {
       const r = texts[0];
       return { state: 'NOW', concern: { code: 'FEE_TEXT_TO_SEND', count: texts.length,
@@ -1029,7 +1046,7 @@ export async function loadDayFacts(db, date, { today, have = {}, currentGenerati
       fee_open: Number(o.fees || 0) ? [{ order_id: o.fee_order }] : [],
       /* The fee flow per far order (null = could not be read: the legacy obligation count above stands). */
       fee_rows: Array.isArray(feeRows) ? feeRows : undefined,
-      acks_owed: acks.map((m) => ({ order_id: m.order_id, type: m.type })),
+      acks_owed: acks.map((m) => ({ order_id: m.order_id, type: m.type, ack_fee_kind: m.ack_fee ? m.ack_fee.kind : null })),
       unpriced: (unpriced || []).map((u) => ({ order_id: u.order_id, reason: u.reason })),
       referrals_open: (refRows || []).map((x) => ({ order_id: String(x.entity_id).split('|')[0], customer_name: x.customer_name || null,
         driver_name: x.driver_name || null, driver_first: x.driver_name ? String(x.driver_name).replace(/^zz\s+/i, '').split(/\s+/)[0] : null })) } : null,

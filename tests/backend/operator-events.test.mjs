@@ -142,10 +142,11 @@ console.log('\n== 7. history stays visible ==');
   const repair = feed.find((e) => e.event_type === 'ROUTE_REPAIR_NEEDS_APPROVAL');
   ok('the resolved repair is still in the feed, as history', repair && repair.active === false, repair);
   ok('  in words, not a database name', repair && repair.words === 'New plan needs you', repair && repair.words);
-  /* The new-order alert is the thank-you text, which is Bray's (owner rule 2026-10-11), so it leads HIS feed, not Lyle's. */
+  /* The new-order alert is the order confirmation, which is Lyle's again (owner 2026-10-12; Release B had given it to Bray), so it leads
+     HIS feed and is not on Bray's. */
   const brayFeed = await eventFeed(db, { identity: 'BRAY' });
-  ok('  and active items that need a person come first (Bray’s feed, where the new-order thank-you lives)', brayFeed.findIndex((e) => e.active && e.action_required) === 0 &&
-    !feed.some((e) => e.event_type === 'NEW_ORDER'), [brayFeed.map((e) => e.event_type), feed.map((e) => e.event_type)]);
+  ok('  and active items that need a person come first (Lyle’s feed, where the new-order confirmation lives)', feed.findIndex((e) => e.active && e.action_required) === 0 &&
+    feed.some((e) => e.event_type === 'NEW_ORDER') && !brayFeed.some((e) => e.event_type === 'NEW_ORDER'), [feed.map((e) => e.event_type), brayFeed.map((e) => e.event_type)]);
   ok('  Bray’s work is not on Lyle’s feed', !feed.some((e) => e.owner === 'BRAY'), feed.map((e) => e.owner));
 }
 

@@ -59,8 +59,11 @@ const AREA_OWNER = {
    --------------------------------------------------------------------------- */
 const AREA_BY_TYPE = {
   /* ---- the customer and the day: Lyle ---- */
-  /* THE THANK-YOU TEXT FOR A NEW ORDER IS BRAY'S (owner rule 2026-10-11, operator-release-b-1): all customer texting is. */
-  CUSTOMER_MESSAGE_ACK: AREAS.ASKS_AND_TEXTS,
+  /* THE CONFIRMATION TEXT FOR A NEW ORDER IS LYLE'S (owner 2026-10-12, operator-release-b-3). Release B moved it to Bray with
+     the rest of customer texting; the owner reversed that one: Lyle sends the confirmation, and for an order that needs a
+     long-distance fee the confirmation itself carries the fee ("the fee has to be addressed first"). Every other customer
+     text below stays Bray's. */
+  CUSTOMER_MESSAGE_ACK: AREAS.OPERATIONS,
   /* THE DAY-BEFORE CUSTOMER TEXT IS BRAY'S (owner rule 2026-10-11; was Lyle's). Customer texting is his; the route
      it waits on (OBLIGATION_APPROVE_ROUTE below) is still Lyle's to approve. */
   CUSTOMER_MESSAGE_DAY_BEFORE: AREAS.ASKS_AND_TEXTS,
@@ -174,8 +177,9 @@ const AREA_BY_TYPE = {
   /* LD-3: a custom count far from its estimate is a review of what a customer was charged
      for a delivery Lyle ran — his decision, not a reconciliation. */
   PROBLEM_CUSTOM_COUNT_DEVIATION: AREAS.OPERATIONS,
-  /* The obligation behind the thank-you text (rendered as CUSTOMER_MESSAGE_ACK on TODAY): Bray's, like the card (owner rule 2026-10-11). */
-  OBLIGATION_ACKNOWLEDGE: AREAS.ASKS_AND_TEXTS,
+  /* The obligation behind the confirmation text (rendered as CUSTOMER_MESSAGE_ACK on TODAY, and the NEW_ORDER feed event that
+     follows it): Lyle's, like the card (owner 2026-10-12). */
+  OBLIGATION_ACKNOWLEDGE: AREAS.OPERATIONS,
   OBLIGATION_DAY_BEFORE: AREAS.ASKS_AND_TEXTS,
   OBLIGATION_LONG_DISTANCE_PRICE_REQUIRED: AREAS.OPERATIONS,
   OBLIGATION_SOURCE_ITEM_CONFLICT: AREAS.OPERATIONS,
