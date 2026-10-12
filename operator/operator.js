@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.120.6';
+  var OPERATOR_BUILD = 'Operator 5.0H.120.7';
 
   var state = {
     screen: 'today',
@@ -2637,6 +2637,11 @@
     el('main').innerHTML =
       '<section class="card msgq-head"><button type="button" class="btn btn--quiet btn--sm" data-act="go-today">‹ Today</button>' +
         '<h2 style="margin-top:8px">Customer messages</h2>' +
+        '<div class="msgq-chips" role="group" aria-label="Which messages">' +
+          '<button type="button" class="btn btn--sm ' + (filter === 'WAITING' ? 'btn--quiet' : 'btn--primary') + '" data-act="msgq-all">TO SEND</button> ' +
+          '<button type="button" class="btn btn--sm ' + (filter === 'WAITING' ? 'btn--primary' : 'btn--quiet') + '" data-act="wait-filter" id="msgqWaitChip">WAITING ON CUSTOMERS' +
+            (waitBox ? ' \u00b7 ' + waitBox.rows.length : '') + '</button>' +
+        '</div>' +
         '<p class="sub" id="msgqSummary">Loading…</p>' +
         '<p id="msgqDayAfter" hidden></p>' +
         (filter === 'REORDER'
@@ -2648,6 +2653,11 @@
   }
   function loadMessages() {
     var filter = state.msgFilter || '';
+    if (filter === 'WAITING') {
+      var sumW = el('msgqSummary'); if (sumW) sumW.textContent = 'Customers HSF has asked something and not heard back from. Bray and Lyle see the same list.';
+      return reloadWaiting().then(function () { paintWaiting(); });
+    }
+    loadWaiting(false);
     /* Back from the day it opened: the list comes back where it was (spec 10). */
     var keepY = state.msgqKeepY !== null && state.msgqKeepY !== undefined ? state.msgqKeepY : (window.scrollY || 0);
     state.msgqKeepY = null;
@@ -3199,6 +3209,8 @@
     });
     var rb = el('recentBox');
     if (rb) rb.classList.toggle('today-off', page === 'lead');
+    var wbx = el('waitingBody');
+    if (wbx) wbx.classList.toggle('today-off', page === 'lead');
     var head = el('todayMoreHead');
     if (head) {
       head.classList.toggle('today-off', page !== 'more');
@@ -3251,6 +3263,8 @@
       '<div id="preflightBody"></div>' +
       /* THE ONE LINE THAT OPENS THE REST (owner-review-train-3): everything but the one item on the screen. */
       '<div id="todayMore"></div>' +
+      /* THE WAITING BOX (5.0H.120.7): customers HSF is waiting on. On the "N more things" page; empty when nobody is. */
+      '<div id="waitingBody" class="today-waiting"></div>' +
       /* VIEW ALL (notify-deeplink-1): the other owner's cards, one tap, and back. */
       '<div id="viewAllBody"></div>' +
       /* ONLY WHAT NEEDS YOU, ABOVE; EVERYTHING ELSE ONE TAP AWAY (today-focus-1, owner rule
@@ -3392,6 +3406,7 @@
           : '';
       }
       applyTodayPage();
+      loadWaiting(false);
       /* A tapped notification lands on its card (notify-lyle-1). */
       focusAskedCard();
 
@@ -4978,6 +4993,12 @@
             (d.delivered_by_words.note
               ? '<br><span class="sub">' + esc(d.delivered_by_words.note) + '</span>' : '') +
           '</div>';
+      }
+
+      /* MOVE TO A DAY (5.0H.120.7): propose another day by text; the order waits in the waiting box for the answer. */
+      if (!finished) {
+        attribution += '<div class="rowcard-actions" style="margin:0 0 10px"><button type="button" class="btn btn--quiet btn--sm" data-act="newday-open" data-id="' +
+          esc(o.id) + '">MOVE TO A DAY</button></div>';
       }
 
       /* THE DAY AFTER FOR THIS DELIVERY (day-after-1): the check-in, the review request and the thank-you as one
@@ -9224,7 +9245,10 @@
     'msgq-expand': 1, 'msgq-copy': 1, 'msgq-all': 1, 'msgq-day': 1,
     /* day-after-1: opening the texting sheet, the skip box, VIEW ALL, or the sheet itself only looks; the actions that
        record something (I SENT IT, SNOOZE, the issue, the review answers, SKIP IT) keep the double-tap guard. */
-    'da-text': 1, 'da-skip': 1, 'da-skip-back': 1, 'da-viewall': 1, 'dayafter-open': 1 };
+    'da-text': 1, 'da-skip': 1, 'da-skip-back': 1, 'da-viewall': 1, 'dayafter-open': 1,
+    /* 5.0H.120.7: opening the waiting box rows, a follow-up, the move-to-a-day sheet or its Google Voice step only looks; the actions that
+       record something (I SENT IT, the answers, ANOTHER WAY) keep the double-tap guard. */
+    'wait-more': 1, 'wait-filter': 1, 'wait-follow': 1, 'wait-answer': 1, 'wait-copy': 1, 'wait-gv': 1, 'newday-open': 1, 'newday-copy': 1, 'newday-gv': 1 };
 
   /* THE ACTION DISPATCHER LISTENS WHERE THE BUTTONS ACTUALLY ARE (5.0H.19).
 
@@ -9340,6 +9364,7 @@
 
     /* THE SHARED CUSTOMER-MESSAGE QUEUE (customer-messaging-1). */
     if (act.indexOf('msgq-') === 0 && msgqAction(act, t)) return;
+    if ((act.indexOf('wait-') === 0 || act.indexOf('newday-') === 0) && waitAction(act, t)) return;
     if (act === 'more-open' && id === 'messages') { openMessages(''); return; }
 
     if (act === 'correction-decide') {
@@ -11935,7 +11960,7 @@
         '</div>' +
         '<ul class="list small" data-fee-econ-totals>' +
           '<li>Quotes sent: ' + t.quotes + ' (' + t.open + ' still waiting)</li>' +
-          (t.waived_at_delivery ? '<li>Delivered before an answer: ' + t.waived_at_delivery + ' (no fee charged, never counted as a decline)</li>' : '') +
+          (t.delivered_before_answer ? '<li>Delivered before an answer: ' + t.delivered_before_answer + ' (no fee charged, never counted as a decline)</li>' : '') +
           '<li>Accepted: ' + t.accepted + ' \u00b7 acceptance ' + esc(pct(t.acceptance_pct)) + ' of ' + t.decided + ' decided</li>' +
           '<li>Fees agreed: ' + dol(t.fees_agreed_cents) + ' (collected when paid, in MONEY)</li>' +
           '<li>Said no to the fee: ' + t.declined_fee + ' (fee lost)</li>' +
@@ -13693,6 +13718,249 @@
       feeSheet.over = over;
       var box = el('fee_msg'); if (box) box.value = row.fee_text || '';
     });
+  }
+
+  /* ------------------------------------------------------------------ THE WAITING BOX, AND MOVE TO A DAY
+   *
+   * Operator 5.0H.120.7 (owner 2026-10-12). ONE list, for Bray and Lyle alike, of the customers HSF is waiting on: a fee answer, a new
+   * day, a time window, an address check. It lives on TODAY's "N more things" page and as a filter on Customer messages (no new tab).
+   * Each row says who, what, and when the text went out, and offers FOLLOW UP only when it is time (about two days after the text,
+   * sooner when the day is close, never more than one nudge per 48 hours, and CALL THEM after two). The server decides all of it
+   * (functions/_lib/customer-waits.mjs); this only draws it. HSF sends nothing: a person sends from Google Voice and says I SENT IT.
+   *
+   * MOVE TO A DAY is an action on an order: pick a day, the text is drafted ("Would Sunday, October 18 work for your delivery? If so,
+   * what's the earliest and latest time that works for you?"), the two-step Google Voice sheet opens, I SENT IT records it and the order
+   * goes in the box as "waiting on a new day". The answer (YES / another day / NO) is recorded from the row. */
+  var waitBox = null, waitLoadedAt = 0, ndSheet = null;
+  var WAIT_ANSWER_LABEL = { FEE: 'THEY ANSWERED', NEW_DAY: 'THEY ANSWERED', TIME_WINDOW: 'ENTER THEIR WINDOW', ADDRESS: 'CHECK THE ADDRESS' };
+  function waitRow(orderId) {
+    return ((waitBox && waitBox.rows) || []).filter(function (r) { return r.order_id === orderId; })[0] || null;
+  }
+  function waitRowHtml(r) {
+    var fu = r.follow_up || {};
+    var primary;
+    if (fu.state === 'DUE') {
+      primary = fu.blocked_reason
+        ? '<button type="button" class="btn btn--primary btn--sm" data-act="order-edit" data-id="' + esc(r.order_id) + '">' +
+          (fu.blocked_reason === 'PHONE NEEDED' ? 'ADD THE PHONE' : 'ADD THE NAME') + '</button>'
+        : '<button type="button" class="btn btn--primary btn--sm" data-act="wait-follow" data-id="' + esc(r.order_id) + '">FOLLOW UP</button>';
+    } else if (fu.state === 'CALL_THEM') {
+      var digits = String(r.phone || '').replace(/[^0-9+]/g, '');
+      primary = digits
+        ? '<a class="btn btn--primary btn--sm" data-wait-call href="tel:' + esc(digits) + '">CALL THEM</a>'
+        : '<span class="pill pill--bad">CALL THEM</span>';
+    } else {
+      primary = '<button type="button" class="btn btn--primary btn--sm" data-act="wait-answer" data-id="' + esc(r.order_id) + '">' +
+        esc(WAIT_ANSWER_LABEL[r.kind] || 'THEY ANSWERED') + '</button>';
+    }
+    var secondAnswer = (fu.state === 'DUE' || fu.state === 'CALL_THEM')
+      ? '<button type="button" class="btn btn--quiet btn--sm" data-act="wait-answer" data-id="' + esc(r.order_id) + '">' + esc(WAIT_ANSWER_LABEL[r.kind] || 'THEY ANSWERED') + '</button>' : '';
+    var resolves = (r.kinds || []).map(function (k) {
+      return '<button type="button" class="btn btn--quiet btn--sm" data-act="wait-resolve" data-id="' + esc(r.order_id) + '" data-kind="' + esc(k) + '">' +
+        'THEY ANSWERED ANOTHER WAY' + ((r.kinds || []).length > 1 ? ': ' + esc(String(k).replace(/_/g, ' ').toLowerCase()) : '') + '</button>';
+    }).join('');
+    return '<div class="rowcard wait-row" data-wait="' + esc(r.order_id) + '" data-wait-kind="' + esc(r.kind) + '" data-follow-up="' + esc(fu.state || '') + '">' +
+      '<p class="rowcard-title"><strong>' + esc(r.display_name) + '</strong> ' +
+        (fu.state === 'DUE' ? '<span class="pill pill--warn">FOLLOW-UP DUE</span>' : '') +
+        (fu.state === 'CALL_THEM' ? '<span class="pill pill--bad">CALL THEM</span>' : '') + '</p>' +
+      '<p class="rowcard-meta wait-what">Waiting on: ' + esc(r.what) + ' · sent ' + esc(r.asked_ago) +
+        (r.asked_by ? ' by ' + esc(msgqWho(r.asked_by)) : '') + '</p>' +
+      (fu.words ? '<p class="rowcard-meta wait-fu">' + esc(fu.words) + '</p>' : '') +
+      '<div class="rowcard-actions">' + primary +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="wait-more" data-id="' + esc(r.order_id) + '" aria-expanded="false">MORE</button>' +
+      '</div>' +
+      '<div class="wait-more" hidden><div class="rowcard-actions">' + secondAnswer +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="newday-open" data-id="' + esc(r.order_id) + '">MOVE TO A DAY</button>' +
+        resolves +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="order-edit" data-id="' + esc(r.order_id) + '">OPEN THE ORDER</button>' +
+      '</div></div>' +
+    '</div>';
+  }
+  function waitSectionHtml(box, always) {
+    var rows = (box && box.rows) || [];
+    if (!rows.length && !always) return '';
+    return '<section class="card card--waiting" id="waitCard" data-wait-count="' + rows.length + '">' +
+      '<h2>Waiting on customers · ' + rows.length + '</h2>' +
+      '<p class="sub">Bray and Lyle both see this. A follow-up shows only when it is time: about two days after the text, sooner when the day is close. HSF sends nothing.</p>' +
+      (rows.length ? rows.map(waitRowHtml).join('') : '<p class="empty">Nobody. Every question has an answer.</p>') +
+      '</section>';
+  }
+  function paintWaiting() {
+    var h = el('waitingBody');
+    if (h) h.innerHTML = waitSectionHtml(waitBox, false);
+    var list = el('msgqList');
+    if (list && state.screen === 'messages' && state.msgFilter === 'WAITING') list.innerHTML = waitSectionHtml(waitBox, true);
+    var chip = el('msgqWaitChip');
+    if (chip) chip.textContent = 'WAITING ON CUSTOMERS' + (waitBox ? ' · ' + waitBox.rows.length : '');
+    var line = el('todayMore');
+    if (line && waitBox && waitBox.rows.length) {
+      var lbl = line.querySelector('.today-more-label');
+      if (lbl && lbl.getAttribute('data-count') !== 'x' && /^Recent changes/.test(lbl.textContent)) {
+        lbl.textContent = 'Recent changes, the day’s status and ' + waitBox.rows.length + ' waiting on customers';
+      }
+    }
+  }
+  function loadWaiting(force) {
+    if (!force && waitBox && Date.now() - waitLoadedAt < 20000) { paintWaiting(); return Promise.resolve(waitBox); }
+    return api('/operator/waiting').then(function (box) {
+      waitBox = box; waitLoadedAt = Date.now(); paintWaiting(); return box;
+    }).catch(function () { return waitBox; });
+  }
+  function reloadWaiting() { waitLoadedAt = 0; return loadWaiting(true); }
+
+  /* FOLLOW UP: short, thanks at the start, the one question again. The two-step Google Voice sheet, then I SENT IT. */
+  function openFollowUpSheet(orderId) {
+    var r = waitRow(orderId);
+    if (!r || !r.follow_up || !r.follow_up.draft) { toast('There is no follow-up due for that one.'); return; }
+    openSheet({
+      title: 'Follow up with ' + r.display_name, subtitle: 'Waiting on: ' + r.what + ' · sent ' + r.asked_ago,
+      body: '<p class="note-inline">' + (r.follow_up.nudges_sent ? 'This is follow-up number ' + (r.follow_up.nudges_sent + 1) + ' of 2. After it, call them.' : 'The first follow-up. One more is allowed, two days after it.') + '</p>' +
+        '<label class="field"><span>The text to send</span><textarea id="wait_msg" rows="6">' + esc(r.follow_up.draft) + '</textarea></label>' +
+        '<div class="feetools">' +
+          '<button type="button" class="btn btn--dark" data-act="wait-copy">COPY</button>' +
+          (r.phone ? '<button type="button" class="btn btn--dark" data-act="wait-gv" data-id="' + esc(orderId) + '">OPEN GOOGLE VOICE</button>' : '') +
+        '</div><p class="sub">HSF does not send this. Send it yourself, then tap I SENT IT.</p>',
+      okLabel: 'I SENT IT', focus: '#wait_msg',
+      onSave: function () {
+        return api('/operator/waiting', { method: 'POST', body: { action: 'NUDGED', order_id: orderId, kind: r.kind, body_text: val('wait_msg'),
+          idempotency_key: 'wait-' + orderId + '-' + r.kind + '-' + ((r.follow_up.nudges_sent || 0) + 1) } }).then(function () {
+          toast('Recorded: follow-up sent'); return reloadWaiting();
+        });
+      }
+    });
+  }
+
+  /* MOVE TO A DAY: pick the day; the draft follows; Google Voice; I SENT IT. */
+  function openMoveDaySheet(orderId, presetDate) {
+    return api('/operator/orders/' + orderId).then(function (d) {
+      var o = d.order;
+      ndSheet = { orderId: orderId, phone: o.phone, name: o.customer_name, text: '', date: presetDate || '' };
+      var today = HSFBusinessDate.today();
+      openSheet({
+        title: 'Move to a day', subtitle: (o.customer_name || 'This order') + ' · now ' + (o.planned_date || o.requested_date || 'no day'),
+        body: '<p class="sub">Pick the day. The text asks whether it works and for the earliest and latest time. Nothing moves until they answer.</p>' +
+          fieldHtml('nd_date', 'The day', presetDate || '', { type: 'date' }) +
+          '<p class="note-inline" id="nd_why" hidden></p>' +
+          '<div id="nd_draft" hidden>' +
+            '<label class="field"><span>The text to send</span><textarea id="nd_msg" rows="7"></textarea></label>' +
+            '<div class="feetools">' +
+              '<button type="button" class="btn btn--dark" data-act="newday-copy">COPY</button>' +
+              (o.phone ? '<button type="button" class="btn btn--dark" data-act="newday-gv">OPEN GOOGLE VOICE</button>' : '') +
+            '</div><p class="sub">HSF does not send this. Send it yourself, then tap I SENT IT.</p>' +
+          '</div>',
+        okLabel: 'I SENT IT', focus: '#nd_date',
+        onSave: function () {
+          var date = val('nd_date'), text = val('nd_msg');
+          if (!date || !text) return Promise.reject(new Error('Pick a day first, so there is a text to send.'));
+          return api('/operator/new-day', { method: 'POST', body: { action: 'SENT', order_id: orderId, date: date, body_text: text,
+            idempotency_key: 'nd-' + orderId + '-' + date } }).then(function (res) {
+            toast(res.already ? 'Already recorded' : 'Recorded. They are in the waiting box.');
+            return reloadWaiting().then(function () { if (state.screen === 'today') renderToday({ quiet: true }); });
+          });
+        }
+      });
+      var dateEl = el('nd_date');
+      if (dateEl) {
+        dateEl.min = today;
+        var draft = function () {
+          var date = dateEl.value;
+          if (!date) return;
+          api('/operator/new-day?order_id=' + encodeURIComponent(orderId) + '&date=' + encodeURIComponent(date)).then(function (g) {
+            var why = el('nd_why'), box = el('nd_draft');
+            if (!why || !box) return;
+            if (g.text) { why.hidden = true; box.hidden = false; el('nd_msg').value = g.text; ndSheet.text = g.text; ndSheet.date = date; }
+            else { box.hidden = true; why.hidden = false; why.textContent = g.blocked_reason === 'CUSTOMER NAME REQUIRED' ? lastNameNeededWords() : (g.blocked_reason || 'No text for that day.'); }
+          }).catch(function (e) { toast('Could not draft that: ' + e.message); });
+        };
+        dateEl.addEventListener('change', draft); dateEl.addEventListener('input', draft);
+        if (presetDate) draft();
+      }
+    }).catch(function (err) { toast('Could not open that order: ' + err.message); });
+  }
+
+  /* THE ANSWER to a move-to-a-day text. */
+  function openNewDayAnswerSheet(orderId) {
+    var r = waitRow(orderId);
+    var day = r && r.proposed_date;
+    var dayWords = day ? shortDay(day) : 'that day';
+    openSheet({
+      title: 'What did ' + (r ? r.display_name : 'they') + ' say?', subtitle: 'Asked whether ' + dayWords + ' works',
+      body: '<div class="rowcard-actions"><button type="button" class="btn btn--primary" data-act="newday-yes" data-id="' + esc(orderId) + '">YES, ' + esc(dayWords.toUpperCase()) + ' WORKS</button></div>' +
+        '<p class="sub">If they gave a time, enter it. Leave it blank if they did not; the order then waits on a time window.</p>' +
+        timeWindowHtml('nd_from', 'nd_to', '') +
+        '<hr><p class="sub">They gave another day:</p>' + fieldHtml('nd_other', 'The day they gave', '', { type: 'date' }) +
+        '<div class="rowcard-actions"><button type="button" class="btn btn--quiet" data-act="newday-other" data-id="' + esc(orderId) + '">MOVE TO THAT DAY</button>' +
+        '<button type="button" class="btn btn--quiet" data-act="newday-no" data-id="' + esc(orderId) + '">NO, IT DOES NOT WORK</button></div>',
+      okLabel: null, staticActions: true, cancelLabel: 'Close'
+    });
+  }
+  function newDayAnswer(orderId, answer) {
+    var body = { action: 'ANSWER', order_id: orderId, answer: answer };
+    if (answer === 'YES') { var w = timeWindowValue('nd_from', 'nd_to', null); if (w) body.window = w; }
+    if (answer === 'OTHER_DAY') { body.date = val('nd_other'); if (!body.date) { toast('Type the day they gave.'); return; } }
+    return api('/operator/new-day', { method: 'POST', body: body }).then(function (res) {
+      closeSheet(); toast(res.says || 'Recorded');
+      return reloadWaiting().then(function () { if (state.screen === 'today') renderToday({ quiet: true }); });
+    }).catch(function (e) { toast('Not recorded: ' + e.message); });
+  }
+
+  /* A TIME WINDOW answer: enter it on the order (the existing field), or say any time works. */
+  function openWindowSheet(orderId) {
+    var r = waitRow(orderId);
+    openSheet({
+      title: 'Their time window', subtitle: r ? r.display_name : '',
+      body: '<p class="sub">What earliest and latest time did they say? It goes on the order, and a time here is a promise the route has to keep.</p>' +
+        timeWindowHtml('tw_from', 'tw_to', '') +
+        '<div class="rowcard-actions"><button type="button" class="btn btn--quiet btn--sm" data-act="wait-flexible" data-id="' + esc(orderId) + '">ANY TIME WORKS (NO WINDOW)</button></div>',
+      okLabel: 'SAVE THE WINDOW', focus: '#tw_from',
+      onSave: function () {
+        var text = timeWindowValue('tw_from', 'tw_to', null);
+        if (!text) return Promise.reject(new Error('Enter the earliest and latest time, or tap ANY TIME WORKS.'));
+        return api('/operator/orders/' + orderId, { method: 'PATCH', body: { time_window: text, time_commitment: text } }).then(function () {
+          toast('Window saved'); return reloadWaiting().then(function () { if (state.screen === 'today') renderToday({ quiet: true }); });
+        });
+      }
+    });
+  }
+  function waitResolve(orderId, kind, note) {
+    return api('/operator/waiting', { method: 'POST', body: { action: 'RESOLVE', order_id: orderId, kind: kind, note: note || '' } }).then(function () {
+      closeSheet(); toast('Recorded: no longer waiting'); return reloadWaiting().then(function () { if (state.screen === 'today') renderToday({ quiet: true }); });
+    }).catch(function (e) { toast('Not recorded: ' + e.message); });
+  }
+
+  function waitAction(act, t) {
+    var id = t.getAttribute('data-id');
+    if (act === 'wait-more') {
+      var row = t.closest('.wait-row'), more = row && row.querySelector('.wait-more');
+      if (more) { more.hidden = !more.hidden; t.setAttribute('aria-expanded', more.hidden ? 'false' : 'true'); t.textContent = more.hidden ? 'MORE' : 'LESS'; }
+      return true;
+    }
+    if (act === 'wait-filter') { openMessages('WAITING'); return true; }
+    if (act === 'wait-follow') { openFollowUpSheet(id); return true; }
+    if (act === 'wait-copy') { var m = el('wait_msg'); if (m) copyRaw(m.value).then(function (ok) { toast(ok ? 'Copied' : 'Could not copy'); }); return true; }
+    if (act === 'wait-gv') {
+      var r = waitRow(id), box = el('wait_msg');
+      if (r && box) textInGoogleVoice(box.value, r.phone, r.customer_name || r.display_name);
+      return true;
+    }
+    if (act === 'wait-answer') {
+      var wr = waitRow(id);
+      if (!wr) { toast('That one is no longer waiting.'); reloadWaiting(); return true; }
+      if (wr.kind === 'FEE') openFeeTextSheet(id);
+      else if (wr.kind === 'NEW_DAY') openNewDayAnswerSheet(id);
+      else if (wr.kind === 'TIME_WINDOW') openWindowSheet(id);
+      else openOrderSheet(id);
+      return true;
+    }
+    if (act === 'wait-resolve') { waitResolve(id, t.getAttribute('data-kind'), 'Answered another way (phone or in person)'); return true; }
+    if (act === 'wait-flexible') { waitResolve(id, 'TIME_WINDOW', 'They said any time works'); return true; }
+    if (act === 'newday-open') { openMoveDaySheet(id); return true; }
+    if (act === 'newday-copy') { var nm = el('nd_msg'); if (nm) copyRaw(nm.value).then(function (ok) { toast(ok ? 'Copied' : 'Could not copy'); }); return true; }
+    if (act === 'newday-gv') { var nb = el('nd_msg'); if (nb && ndSheet) textInGoogleVoice(nb.value, ndSheet.phone, ndSheet.name); return true; }
+    if (act === 'newday-yes') { newDayAnswer(id, 'YES'); return true; }
+    if (act === 'newday-other') { newDayAnswer(id, 'OTHER_DAY'); return true; }
+    if (act === 'newday-no') { newDayAnswer(id, 'NO'); return true; }
+    return false;
   }
 
   /* ------------------------------------------------------------------ THE DAY CLOSE-OUT
@@ -16088,7 +16356,6 @@
     var isCancel = isUpdate && row.update_kind === 'CANCEL';
     var isPromise = (row.kind === 'DAY_BEFORE' || isUpdate) && !isCancel;
     var variants = row.variants || [];
-    var chosen = 0;
 
     /* THE TIME IN WORDS, from minutes past midnight. The card carries the range
        as numbers so the send can be recorded truthfully; a person reads
@@ -16196,13 +16463,7 @@
                 esc(row.delivery_date) + '</strong></div>'
               : '') +
           '</div>' +
-          (variants.length > 1
-            ? '<div class="variantrow">' + variants.map(function (v, i) {
-                return '<button type="button" class="btn btn--quiet btn--sm variantbtn' +
-                  (i === 0 ? ' variantbtn--on' : '') + '" data-variant="' + i + '">' +
-                  esc(v.label) + '</button>';
-              }).join('') + '</div>'
-            : '')
+          ''
         : '<p class="sub">' + esc(row.customer_name) +
             (row.delivery_date ? ' · delivery ' + esc(row.delivery_date) : '') +
             (row.window ? ' · ' + esc(row.window) : '') +
@@ -16302,16 +16563,6 @@
       el('msgText').addEventListener('input', showWindow);
       showWindow();
     }
-
-    Array.prototype.forEach.call(box.querySelectorAll('[data-variant]'), function (btn) {
-      btn.addEventListener('click', function () {
-        chosen = Number(btn.getAttribute('data-variant'));
-        el('msgText').value = variants[chosen].text;
-        Array.prototype.forEach.call(box.querySelectorAll('.variantbtn'), function (b) {
-          b.classList.toggle('variantbtn--on', b === btn);
-        });
-      });
-    });
 
     var textBtn = el('msgText2');
     if (textBtn) {

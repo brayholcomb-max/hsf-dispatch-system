@@ -589,6 +589,10 @@ export async function applyDistanceAnswer(db, { order, current, answer, fee, not
     after: { state, fee_cents: fee, quote_version: current.quote_version, note: note || null }
   });
 
+  /* A fee waived by hand on an order that was ALREADY DELIVERED (David P., 10/12) closes its unanswered fee text too (the sweep, narrowed
+     to this order): no view reports an unanswered quote for a delivered order. Nothing happens for an order that is not delivered. */
+  if (answer === 'WAIVED') await settleDeliveredFees(db, { orderIds: [orderId] }).catch(() => null);
+
   /* THE ANSWER IS THE ONLY HUMAN STEP (CR1, distance fee). What the customer owes,
      what the driver is told to collect on a day already sent, and an existing
      charge all follow it here. Nobody adds the fee anywhere else. */

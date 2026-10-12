@@ -26,7 +26,7 @@ import { raiseDistanceObligations, onRequestGet as distanceGet, onRequestPost as
 import { recordFeeQuoteSent } from '../../functions/_lib/fee-quote-record.mjs';
 import { syncOperatorEvents, dispatchPending } from '../../functions/_lib/operator-events.mjs';
 import { onRequestGet as todayGet } from '../../functions/api/operator/today.js';
-import { onRequestGet as feeEconGet } from '../../functions/api/operator/delivery-fee.js';
+import { onRequestGet as feeEconGet, onRequestPost as feePost } from '../../functions/api/operator/delivery-fee.js';
 import * as driverEvents from '../../functions/api/driver/events.js';
 import * as lateCloseout from '../../functions/api/driver/late-closeout.js';
 import * as pastDelivery from '../../functions/api/operator/past-delivery.js';
@@ -176,7 +176,7 @@ async function settledCheck(label, w, id, before, { money = true } = {}) {
     ['AWAITING_DISTANCE_FEE_APPROVAL', 'FEE_WAIVED', REASON, true, aj.order_status]);
   if (money) eq(label + ': MONEY did not move (amount due, override, the fee column)', [after.o.amount_due_cents, after.o.amount_override_cents, after.o.distance_fee_cents],
     [before.o.amount_due_cents, before.o.amount_override_cents, before.o.distance_fee_cents]);
-  eq(label + ': the fee text’s outcome was not rewritten as a decline or an answer', after.f.map((x) => x.outcome), [null]);
+  eq(label + ': the fee text is CLOSED as delivered-before-answer (never a decline, never left "unanswered")', after.f.map((x) => x.outcome), ['DELIVERED_BEFORE_ANSWER']);
   eq(label + ': no fee obligation is open any more', after.obl, []);
   eq(label + ': the confirmation does not fold a fee in any more', after.ack, null);
   const a = await afterwards(w, id);
@@ -344,7 +344,7 @@ console.log('\n== 7. what is NOT touched ==');
 }
 
 /* ------------------------------------------------------------------------------------------------------------ economics */
-console.log('\n== 8. the fee economics count ==');
+console.log('\n== 8. the fee economics count, and no unanswered fee text on a delivered order ==');
 {
   const w = await world();
   const stuck = await w.farWaiting('Econ Delivered');
@@ -355,12 +355,38 @@ console.log('\n== 8. the fee economics count ==');
   await raiseDistanceObligations(w.db);
   const r = await w.call({ onRequestGet: feeEconGet }, 'GET', '/api/operator/delivery-fee?days=30');
   const t = r.data.totals;
-  eq('quotes sent 3: one still waiting (the open order), one delivered before an answer, one declined', [t.quotes, t.open, t.waived_at_delivery, t.declined_fee], [3, 1, 1, 1]);
-  eq('  the delivered one is not a decline, a no-response or a decision', [t.no_response, t.decided, t.declined_total, t.declined_other], [0, 1, 0, 0]);
-  const pure = economics([{ outcome: null, waived_at_delivery: 1, one_way_minutes: 60, quoted_fee_cents: 2000 }, { outcome: null, one_way_minutes: 60, quoted_fee_cents: 2000 }], {});
-  eq('  economics() on its own: the marked quote is not "open"', [pure.totals.open, pure.totals.waived_at_delivery], [1, 1]);
-  ok('  and the order’s outcome stayed empty (no decline was invented)', w.raw.prepare(`SELECT outcome FROM delivery_fee_quotes WHERE order_id = ?`).get(stuck).outcome === null);
-  ok('  the open order was left alone', open && (await look(w, open)).o.distance_state === 'AWAITING_DISTANCE_FEE_APPROVAL');
+  eq('quotes sent 3: one still waiting (the open order), one delivered before an answer, one declined', [t.quotes, t.open, t.delivered_before_answer, t.declined_fee], [3, 1, 1, 1]);
+  eq('  the delivered one is not a decline, a no-response or a decision', [t.no_response, t.decided, t.declined_total, t.declined_other, t.accepted], [0, 1, 0, 0, 0]);
+  const pure = economics([{ outcome: 'DELIVERED_BEFORE_ANSWER', one_way_minutes: 60, quoted_fee_cents: 2000 }, { outcome: null, one_way_minutes: 60, quoted_fee_cents: 2000 }], {});
+  eq('  economics() on its own: the closed quote is not "open" and is not a decision', [pure.totals.open, pure.totals.delivered_before_answer, pure.totals.decided], [1, 1, 0]);
+  eq('  the delivered order fee text has an outcome now', w.raw.prepare(`SELECT outcome, outcome_by FROM delivery_fee_quotes WHERE order_id = ?`).get(stuck), { outcome: 'DELIVERED_BEFORE_ANSWER', outcome_by: 'SYSTEM' });
+  ok('  the open order was left alone', (await look(w, open)).o.distance_state === 'AWAITING_DISTANCE_FEE_APPROVAL' && (await look(w, open)).f[0].outcome === null);
+  eq('  no fee text anywhere has no outcome on a delivered order', w.raw.prepare(`SELECT COUNT(*) AS n FROM delivery_fee_quotes f JOIN orders o ON o.id = f.order_id WHERE f.outcome IS NULL AND o.order_status = 'COMPLETED'`).get().n, 0);
+}
+
+console.log('\n== 9. a fee waived BY HAND on a delivered order (David P., 10/12) closes its fee text too; an accepted fee keeps its outcome ==');
+{
+  const w = await world();
+  const david = await w.farWaiting('David Fixture');
+  w.raw.prepare(`UPDATE orders SET order_status = 'COMPLETED' WHERE id = ?`).run(david);
+  const hand = await w.call({ onRequestPost: distancePost }, 'POST', '/api/operator/distance', { order_id: david, answer: 'WAIVED', note: 'Never asked for the fee; already delivered' });
+  eq('the hand waive is recorded', hand.data && hand.data.state, 'FEE_WAIVED');
+  eq('  and the fee text is closed with it: no unanswered quote for a delivered order', w.raw.prepare(`SELECT outcome FROM delivery_fee_quotes WHERE order_id = ?`).all(david).map((x) => x.outcome), ['DELIVERED_BEFORE_ANSWER']);
+  eq('  the hand waive keeps its own author and note', (await look(w, david)).q.answered_note, 'Never asked for the fee; already delivered');
+  const early = await w.farWaiting('Early Waived');
+  await w.call({ onRequestPost: distancePost }, 'POST', '/api/operator/distance', { order_id: early, answer: 'WAIVED', note: 'Family friend' });
+  eq('waived by hand but NOT delivered: the fee text stays as it was', w.raw.prepare(`SELECT outcome FROM delivery_fee_quotes WHERE order_id = ?`).all(early).map((x) => x.outcome), [null]);
+  w.raw.prepare(`UPDATE orders SET order_status = 'COMPLETED' WHERE id = ?`).run(early);
+  await raiseDistanceObligations(w.db);
+  eq('  once it is delivered the sweep closes it', w.raw.prepare(`SELECT outcome FROM delivery_fee_quotes WHERE order_id = ?`).all(early).map((x) => x.outcome), ['DELIVERED_BEFORE_ANSWER']);
+  const acc = await w.farWaiting('Abe AcceptedToo');
+  await w.call({ onRequestPost: feePost }, 'POST', '/api/operator/delivery-fee', { action: 'OUTCOME', order_id: acc, outcome: 'ACCEPTED' });
+  w.raw.prepare(`UPDATE orders SET order_status = 'COMPLETED' WHERE id = ?`).run(acc);
+  await raiseDistanceObligations(w.db);
+  eq('an accepted fee: outcome ACCEPTED, state FEE_ACCEPTED, untouched by delivery', [w.raw.prepare(`SELECT outcome FROM delivery_fee_quotes WHERE order_id = ?`).get(acc).outcome, (await look(w, acc)).o.distance_state], ['ACCEPTED', 'FEE_ACCEPTED']);
+  let refused = false;
+  try { w.raw.prepare(`UPDATE delivery_fee_quotes SET outcome = 'MADE_UP' WHERE order_id = ?`).run(acc); } catch { refused = true; }
+  ok('the database still refuses an outcome that is not on the list', refused);
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

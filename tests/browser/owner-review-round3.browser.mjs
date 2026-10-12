@@ -36,7 +36,8 @@ const stamp = String(Date.now()).slice(-5);
 const [day] = await emptyDays((p) => api(p).then((r) => r.data), { seed: 7710, count: 1 });
 
 const mkOrder = async (name, extra = {}) => {
-  const o = await api('/api/operator/orders', { body: { source_type: 'MANUAL', source_key: 'r3-' + name.replace(/\W/g, '') + stamp, customer_name: name,
+  /* A stated short drive, so the order is LOCAL and its confirmation is the plain one (with the map off the order is UNCHECKED and asks for the address, which is a different text). */
+  const o = await api('/api/operator/orders', { headers: { 'X-HSF-Test-Road-Minutes': '20', 'X-HSF-Test-Road-Miles': '12' }, body: { source_type: 'MANUAL', source_key: 'r3-' + name.replace(/\W/g, '') + stamp, customer_name: name,
     phone: '(555) 013-' + String(1000 + Math.floor(Math.random() * 8999)), address: '12 Hollow Creek Rd, Cumming', service: 'STACKED', requested_date: day,
     source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }], ...extra } });
   return o.data.order_id;
@@ -133,11 +134,11 @@ console.log('\n== the text sheet: ONE draft, the question, Google Voice, room be
   const prev = await api('/api/operator/orders/' + TIMED + '/acknowledge', { body: { preview: true } });
   const card = prev.data && prev.data.card;
   ok('there is exactly one acknowledgment draft, with a time promised: no question', !!card && (card.variants || []).length === 1 &&
-    !/earliest and latest/.test(card.variants[0].text) && /day before your order/.test(card.variants[0].text), card && card.variants);
+    !/earliest and latest/.test(card.variants[0].text) && /We'll text you the day before to confirm your time window/.test(card.variants[0].text), card && card.variants && card.variants[0].text);
   const noTime = await api('/api/operator/orders/' + ROUTED + '/acknowledge', { body: { preview: true } });
   const t2 = noTime.data && noTime.data.card && noTime.data.card.variants && noTime.data.card.variants[0] && noTime.data.card.variants[0].text;
-  ok('  with no time promised the first text asks the earliest and latest, naming the day', /What’s the earliest and latest we can deliver on [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}\?/.test(t2 || ''), t2);
-  ok('  a title is never inferred (owner 2026-10-09): no recorded title, so "Hi Mason"', /^Hi Mason, /.test(t2 || ''), t2);
+  ok('  with no time promised the first text asks the earliest and latest before the final thanks (owner 2026-10-12)', /What's the earliest and latest time that works for you\? Thanks again for choosing High School Firewood!$/.test(t2 || ''), t2);
+  ok('  no recorded title, an obvious first name: "Hi Mr. <last name>" (owner 2026-10-12)', /^Hi Mr\. \w+, /.test(t2 || ''), t2);
 
   await js(`(function(){ var b=document.createElement('button'); b.setAttribute('data-act','ack'); b.setAttribute('data-id','${TIMED}'); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
   ok('the text sheet opens', await waitFor(`document.getElementById('msgSheet') && document.getElementById('msgText')`, 15000));

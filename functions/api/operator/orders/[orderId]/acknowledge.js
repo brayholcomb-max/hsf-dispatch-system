@@ -46,7 +46,7 @@ export const onRequestPost = handler(async (context) => {
       card,
       /* The old field name, kept so existing callers keep working. */
       suggested_text: card.variants.length
-        ? acknowledgmentText(drafted, { variant: body.variant, actor })
+        ? acknowledgmentText(drafted, { actor })
         : null,
       phone: order.phone
     });
@@ -55,7 +55,7 @@ export const onRequestPost = handler(async (context) => {
   const { rec, fee } = await recordAckAndFee(context, db, actor, {
     orderId,
     actorId: (actor && actor.identity) || 'operator',
-    bodyText: body.body_text || acknowledgmentText(drafted, { variant: body.variant, actor }),
+    bodyText: body.body_text || acknowledgmentText(drafted, { actor }),
     alreadyHandled: !!body.already_handled,
     channel: body.channel,
     note: body.note,

@@ -59,10 +59,11 @@ export function economics(rows, policy) {
   const totals = {
     quotes: list.length,
     /* STILL WAITING means a customer who has not answered an order that is still open. A fee text on an order that was
-       delivered before anyone answered (the system waived the fee at delivery: nobody was asked to pay it) is neither
-       waiting nor a decision: it is its own line, and never a decline or a lost sale (5.0H.120.6). */
-    open: list.filter((q) => !q.outcome && !q.waived_at_delivery).length,
-    waived_at_delivery: list.filter((q) => !q.outcome && !!q.waived_at_delivery).length,
+       delivered before anyone answered (the fee was waived at delivery: nobody was asked to pay it) is closed as
+       DELIVERED_BEFORE_ANSWER (migration 0101). It is neither waiting nor a decision: its own line, and never a decline, a
+       no-response or a lost sale (5.0H.120.6/7). */
+    open: list.filter((q) => !q.outcome).length,
+    delivered_before_answer: by('DELIVERED_BEFORE_ANSWER').length,
     accepted: accepted.length,
     declined_fee: by('DECLINED_FEE').length,
     declined_total: by('DECLINED_TOTAL').length,

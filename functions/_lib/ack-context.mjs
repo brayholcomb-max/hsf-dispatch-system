@@ -29,7 +29,8 @@ import { customerSalutation } from './customer-name.mjs';
 const PKG = { FRESHMAN: ['Freshman', 'Freshmen'], SOPHOMORE: ['Sophomore', 'Sophomores'],
   JUNIOR: ['Junior', 'Juniors'], SENIOR: ['Senior', 'Seniors'] };
 
-/* "a Junior and a Sophomore, stacked": what they ordered, in words a customer would use. Null when it cannot be said
+/* "a Junior and a Sophomore": what they ordered, in words a customer would use. The PACKAGE only: never how it is loaded
+   ("stacked", "dumped"; owner 2026-10-12). Null when it cannot be said
    plainly (a custom amount, an unknown package): the confirmation then simply thanks them for their order. */
 export function packageWordsOf(lines, service) {
   const parts = [];
@@ -42,9 +43,7 @@ export function packageWordsOf(lines, service) {
   if (!parts.length) return null;
   const list = parts.length === 1 ? parts[0]
     : parts.slice(0, -1).join(', ') + (parts.length > 2 ? ',' : '') + ' and ' + parts[parts.length - 1];
-  const s = String(service || '').toUpperCase();
-  const how = /^STACK/.test(s) ? ', stacked' : (/^DUMP/.test(s) ? ', dumped' : '');
-  return list + how;
+  return list;
 }
 
 /* The lines of several orders in ONE read (TODAY pays for every round trip it makes: a confirmation list must not
@@ -67,7 +66,7 @@ export async function prefetchItems(db, orderIds) {
   return out;
 }
 
-async function packageWordsFor(db, order, itemsByOrder = null) {
+export async function packageWordsFor(db, order, itemsByOrder = null) {
   try {
     const items = itemsByOrder ? (itemsByOrder.get(order.id) || []) : await readItems(db, order.id);
     const lines = items.length ? items : [{ package: order.package, quantity: 1 }];
@@ -104,10 +103,14 @@ export async function ackContext(db, order, { livePolicy = null, itemsByOrder = 
     package_words: await packageWordsFor(db, order, itemsByOrder) };
 }
 
-/* The same order with its context attached, which is what acknowledgmentVariants / acknowledgmentText read. */
+/* The same order with its context attached, which is what acknowledgmentVariants / acknowledgmentText read. EVERY confirmation
+   names the package ("your order of a Junior", owner 2026-10-12), so the words travel with the order even when there is no fee or
+   address context (a plain confirmation): `ack_package_words`, or null when it cannot be said plainly. */
 export async function withAckContext(db, order, opts) {
   const ctx = await ackContext(db, order, opts);
-  return ctx ? { ...order, ack_ctx: ctx } : order;
+  const words = ctx && ctx.package_words !== undefined ? ctx.package_words
+    : await packageWordsFor(db, order, opts && opts.itemsByOrder).catch(() => null);
+  return { ...order, ...(ctx ? { ack_ctx: ctx } : {}), ack_package_words: words };
 }
 
 /* A small, JSON-safe description for the screens (the sheet says what this text also does). */

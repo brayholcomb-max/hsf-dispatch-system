@@ -135,7 +135,8 @@ let feeText, plainText, addressText;
   const a0 = await w.ackFor(near);
   plainText = a0.suggested_text;
   eq('no fee needed: the confirmation is the plain one, unchanged', a0.ack_fee, null);
-  eq('  word for word', plainText, 'Hi Nina, this is Lyle with High School Firewood. Thanks for ordering from us. We received your online order. What’s the earliest and latest we can deliver on ' + day + '? We will follow up with delivery details the day before your order.');
+  eq('  word for word (owner 2026-10-12: thanks at both ends, the package, the promise, the ask for a time)', plainText,
+    'Hi Ms. Nearby, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! We\'ll text you the day before to confirm your time window, and your driver will text you an ETA the day of. What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
   ok('  and it promises nothing it should not', acknowledgmentCopyProblems(plainText).length === 0, acknowledgmentCopyProblems(plainText));
 
   /* WITH THE FEE: 51 minutes, a Junior and a Sophomore. */
@@ -144,7 +145,7 @@ let feeText, plainText, addressText;
   const a1 = await w.ackFor(far);
   feeText = a1.suggested_text;
   eq('a far order (a Junior and a Sophomore is two loads: $20 x 1.75 = $35): the confirmation carries the fee, and says so', a1.ack_fee && [a1.ack_fee.kind, a1.ack_fee.fee_cents, a1.ack_fee.total_cents, a1.ack_fee.minutes, a1.ack_fee.trips], ['FEE', 3500, 43900, 51, 2]);
-  eq('  the exact text', feeText, 'Hi Shawn, this is Lyle with High School Firewood. Thank you for your order of a Junior and a Sophomore, stacked. Because your address is more than a 45-minute drive from our barn, delivery to you has a $35 long-distance delivery fee, so your total would be $439. Does that work for you? Just reply YES and we will get you on the schedule. What’s the earliest and latest we can deliver on ' + day + '?');
+  eq('  the exact text', feeText, 'Hi Mr. Fixture, this is Lyle with High School Firewood. Thank you so much for your order of a Junior and a Sophomore! Because your address is more than a 45-minute drive from our barn, delivery to you has a $35 long-distance delivery fee, so your total would be $439. Does that work for you? Just reply YES and we will get you on the schedule. What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
   ok('  no em dash, and the copy check accepts the owner’s own fee sentence', !/—/.test(feeText) && acknowledgmentCopyProblems(feeText).length === 0, acknowledgmentCopyProblems(feeText));
   eq('  one variant, as before', (a1.variants || []).map((v) => v.id), ['RECOMMENDED']);
 
@@ -153,14 +154,15 @@ let feeText, plainText, addressText;
   await w.measure(promised, 60);
   const a2 = await w.ackFor(promised);
   eq('a time already promised: it is not asked again; a recorded title is used; the wood has no price yet, so no total is said',
-    a2.suggested_text, 'Hi Mr. Titled, this is Lyle with High School Firewood. Thank you for your order of a Junior, stacked. Because your address is more than a 45-minute drive from our barn, delivery to you has a $30 long-distance delivery fee. Does that work for you? Just reply YES and we will get you on the schedule.');
+    a2.suggested_text, 'Hi Mr. Titled, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! Because your address is more than a 45-minute drive from our barn, delivery to you has a $30 long-distance delivery fee. Does that work for you? Just reply YES and we will get you on the schedule. Thanks again for choosing High School Firewood!');
   eq('  (the fee sheet’s own sentence for a priced-later order has no total either)', feeQuoteText({ feeCents: 3000, totalCents: null, customerName: 'Pat Titled', title: 'Mr.', actor: 'OPERATOR' }).replace(/^Hi Mr\. Titled, this is Lyle with High School Firewood\. /, ''),
-    a2.suggested_text.replace(/^Hi Mr\. Titled, this is Lyle with High School Firewood\. Thank you for your order of a Junior, stacked\. /, ''));
+    a2.suggested_text.replace(/^Hi Mr\. Titled, this is Lyle with High School Firewood\. Thank you so much for your order of a Junior! /, '').replace(/ Thanks again for choosing High School Firewood!$/, ''));
 
   /* A DUMPED order and a quantity. */
   const dumped = w.order('Dee Dumped', { items: [{ package: 'SOPHOMORE', quantity: 2 }], service: 'DUMPED', due: 50000 });
   await w.measure(dumped, 52);
-  ok('the package is said as a customer says it: "2 Sophomores, dumped"', /Thank you for your order of 2 Sophomores, dumped\./.test((await w.ackFor(dumped)).suggested_text));
+  { const t = (await w.ackFor(dumped)).suggested_text;
+    ok('the package is said as a customer says it: "2 Sophomores", never how it is loaded', /Thank you so much for your order of 2 Sophomores!/.test(t) && !/dump|stack/i.test(t), t); }
 
   /* ADDRESS: the map is off. */
   const off = w.order('Ada Unmapped', { items: [{ package: 'JUNIOR', quantity: 1 }] });
@@ -168,7 +170,7 @@ let feeText, plainText, addressText;
   const a3 = await w.ackFor(off);
   addressText = a3.suggested_text;
   eq('the map is off: the confirmation asks for the address, not the fee', a3.ack_fee && a3.ack_fee.kind, 'ADDRESS');
-  eq('  the exact text (it does not show the address back)', addressText, 'Hi Ada, this is Lyle with High School Firewood. Thank you for your order of a Junior, stacked. Can you confirm the full delivery address, including the city? What’s the earliest and latest we can deliver on ' + day + '?');
+  eq('  the exact text (it does not show the address back)', addressText, 'Hi Ms. Unmapped, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! Can you confirm the full delivery address, including the city? What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
   ok('  and it carries no money at all', !/\$/.test(addressText), addressText);
 
   /* ADDRESS: the map is on and cannot find it. */
@@ -196,7 +198,7 @@ let feeText, plainText, addressText;
   eq('the messages door lists the same text', [md.suggested_text, md.ack_fee.fee_cents], [adminText, 3500]);
   /* Signed by whoever is signed in; Bray's reads Bray. */
   const asBray = (await w.due(BRAY)).find((m) => m.order_id === far);
-  ok('signed by the person opening it (Bray reads "this is Bray")', /^Hi Shawn, this is Bray with High School Firewood\. Thank you for your order of/.test(asBray.suggested_text), asBray.suggested_text);
+  ok('signed by the person opening it (Bray reads "this is Bray")', /^Hi Mr\. Fixture, this is Bray with High School Firewood\. Thank you so much for your order of/.test(asBray.suggested_text), asBray.suggested_text);
 }
 
 /* ============================================================================ 2b. PRODUCTION PRICES */
@@ -355,7 +357,7 @@ console.log('\n== 5. the fee alert opens the confirmation while it is unsent =='
   await syncOperatorEvents(w.db, w.env, { throttle: false });
   await dispatchPending(w.db, w.env, {});
   const lock = await latestPushFor(w.db, 'https://push.test/lyle');
-  eq('the fee push to Lyle, urgent, with the fee in it', [lock.title, lock.body], ['Fee needed: Colin’s order', '51 minutes away. Text them the $20 fee before we plan the day. Tap to open it.']);
+  eq('the fee push to Lyle, urgent, with the fee in it', [lock.title, lock.body], ['Fee needed: Mr. Fixture’s order', '51 minutes away. Text them the $20 fee before we plan the day. Tap to open it.']);
   eq('  its target is the CONFIRMATION (an unsent one carries the fee)', [lock.target.screen, lock.target.open, lock.target.order_id, lock.target.target_type], ['today', 'ack', id, 'order']);
   ok('  and the address says so', lock.url.indexOf('#to=today&open=ack&order=' + id) !== -1, lock.url);
 

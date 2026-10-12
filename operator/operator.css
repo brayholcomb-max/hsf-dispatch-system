@@ -570,13 +570,15 @@ img, table, pre, textarea { max-width: 100%; }
   font-size: 0.9375rem;
   line-height: 1.35;
 }
-.variantrow { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
-.variantrow .btn { margin: 0; flex: 1 1 auto; }
-.variantbtn--on {
-  background: var(--brand, #c8102e);
-  color: #fff;
-  border-color: var(--brand, #c8102e);
-}
+/* THE WAITING BOX AND MOVE TO A DAY (5.0H.120.7). One list of customers HSF is waiting on; the same rows for Bray and Lyle. */
+.msgq-chips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0 0.25rem; }
+.msgq-chips .btn { margin: 0; flex: 1 1 auto; }
+.card--waiting .wait-row { margin-top: 0.625rem; }
+.wait-row .wait-what, .wait-row .wait-fu { overflow-wrap: anywhere; }
+.wait-row .wait-more { margin-top: 0.5rem; }
+.wait-row .rowcard-actions { flex-wrap: wrap; }
+.wait-row a.btn { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+.today-waiting:empty { display: none; }
 
 /* LEARN OPERATOR progress. */
 .learnbar { height: 8px; background: #e4e4e7; border-radius: 4px; overflow: hidden; margin: 6px 0 12px; }

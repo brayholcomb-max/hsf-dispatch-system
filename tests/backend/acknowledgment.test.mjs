@@ -85,31 +85,28 @@ ok('there is ONE acknowledgment draft, no variations (owner 2026-10-08)', (card.
    "eta", and a checker that flags the approved wording is a checker nobody
    keeps. */
 const REJECTED = [
-  /\bsaturday\b/, /\bday[ -]before\b(?! your order\b)/, /\beta\b/, /\bwe have you down\b/,
+  /\bsaturday\b/, /\bday[ -]before\b/, /\beta\b/, /\bwe have you down\b/,
   /\bwork for you\b/, /\byour driver will\b/, /\btext you again\b/,
-  /\bschedul(e|ed|ing)\b/, /\btime window\b/
+  /\bschedul(e|ed|ing)\b/, /\btime window\b/, /\bstack(ed|ing)?\b/, /\bdump(ed)?\b/, /\bcloser time\b/
 ];
 for (const v of card.variants) {
-  /* the one sanctioned question may name the day: it asks, it does not promise */
-  const lower = v.text.replace(/what[’']s the earliest and latest we can deliver on [^?]*\?/i, ' ').toLowerCase();
+  /* the sanctioned sentences (owner 2026-10-12): the promise of the day-before text and ETA, and the one question */
+  const lower = v.text.replace(/what[’']s the earliest and latest time that works for you\?/i, ' ')
+    .replace(/we[’']ll text you the day before to confirm your time window, and your driver will text you an eta the day of\./i, ' ').toLowerCase();
   const bad = REJECTED.filter((re) => re.test(lower)).map((re) => re.source);
   ok(v.id + ' promises nothing it should not', bad.length === 0, bad);
   ok(v.id + ' names High School Firewood', /high school firewood/i.test(v.text));
-  ok(v.id + ' says the order was received',
-    /received your online order|order came through/i.test(v.text));
-  ok(v.id + ' says a follow-up is coming, without saying when',
-    /follow up with delivery details|be in touch with delivery details/i.test(v.text));
-  /* OWNER RULE 2026-10-06 (customer-messaging): the fixture customer has no recorded title, so the greeting is
-     the first name, never a guessed Mr./Ms. (the 2026-09-25 "Mr. + last name" default is gone). */
+  ok(v.id + ' thanks them for the order at the start and again at the end',
+    /Thank you so much for your order/.test(v.text) && /Thanks again for choosing High School Firewood!$/.test(v.text));
   /* The fixture's first name is the two-letter all-caps "ZZ", which keeps its case as typed (owner 2026-10-08). */
-  ok(v.id + ' greets them by first name, never a guessed Mr.', v.text.indexOf('Hi ZZ,') === 0 && !/\bM[rs]\./.test(v.text.slice(0, 20)), v.text.slice(0, 30));
+  ok(v.id + ' greets them by first name (ZZ is initials: no title is read from it)', v.text.indexOf('Hi ZZ,') === 0 && !/\bM[rs]\./.test(v.text.slice(0, 20)), v.text.slice(0, 30));
   ok(v.id + ' has no em dash', !/\u2014/.test(v.text), v.text);
 }
 
 const rec = card.variants.find((v) => v.id === 'RECOMMENDED');
 /* NO TIME PROMISED (this fixture order has none): the first text asks for one (owner 2026-10-08). */
-ok('the draft is the owner-approved wording, and with no time promised it asks the earliest and latest',
-  /^Hi ZZ, this is High School Firewood\. Thanks for ordering from us\. We received your online order\. What’s the earliest and latest we can deliver on [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}\? We will follow up with delivery details the day before your order\.$/.test(rec.text), rec.text);
+ok('the draft is the owner-approved wording, and with no time promised it asks the earliest and latest before the final thanks',
+  /^Hi ZZ, this is High School Firewood\. Thank you so much for your order[^!]*! We'll text you the day before to confirm your time window, and your driver will text you an ETA the day of\. What's the earliest and latest time that works for you\? Thanks again for choosing High School Firewood!$/.test(rec.text), rec.text);
 
 /* The rejected wording is gone from the codebase, not merely unused. */
 const { readFileSync } = await import('node:fs');

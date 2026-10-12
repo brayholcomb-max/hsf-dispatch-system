@@ -8,7 +8,7 @@
 import { DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from './comms.mjs';
 import { customerSalutation, properFirstName, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 import { ACK_SENT, acknowledgmentVariants, acknowledgmentText } from './acknowledgment.mjs';
-import { ackContext, ackFeeSummary, prefetchItems } from './ack-context.mjs';
+import { ackContext, ackFeeSummary, prefetchItems, packageWordsOf } from './ack-context.mjs';
 import { readPolicy } from './delivery-fee-policy.mjs';
 import { businessToday, tomorrowOf, businessDayRange, businessHHMM } from './business-date.mjs';
 import { clockWords } from './delivery-window.mjs';
@@ -183,9 +183,8 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
   const { results: unacked = [] } = await pre.unacked;
   let ackPolicy = null;
   /* The lines of the orders whose confirmation names what they ordered, read once. */
-  const needsWords = unacked.filter((o) => o.distance_state && o.distance_state !== 'LOCAL' &&
-    ['UNCHECKED', 'NEEDS_REVIEW', 'AWAITING_DISTANCE_FEE_APPROVAL'].includes(String(o.distance_state).toUpperCase()));
-  const itemsByOrder = needsWords.length ? await prefetchItems(db, needsWords.map((o) => o.id)) : null;
+  /* EVERY confirmation names the package (owner 2026-10-12), so every unacknowledged order's lines are read, once. */
+  const itemsByOrder = unacked.length ? await prefetchItems(db, unacked.map((o) => o.id)) : null;
 
   for (const o0 of unacked) {
     /* WHAT THIS ORDER'S CONFIRMATION SAYS ABOUT THE DRIVE (ack-context.mjs): null = the plain one. */
@@ -197,7 +196,8 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       ackCtx = await ackContext(db, o0, { livePolicy: ackPolicy, itemsByOrder }).catch(() => null);
       if (ackCtx && ackCtx.kind === 'HOLD') continue;
     }
-    const o = ackCtx ? { ...o0, ack_ctx: ackCtx } : o0;
+    const o = { ...o0, ...(ackCtx ? { ack_ctx: ackCtx } : {}),
+      ack_package_words: ackCtx && ackCtx.package_words !== undefined ? ackCtx.package_words : packageWordsOf(itemsByOrder && itemsByOrder.get(o0.id) && itemsByOrder.get(o0.id).length ? itemsByOrder.get(o0.id) : [{ package: o0.package, quantity: 1 }]) };
     const age = hoursSince(o.created_at);
     const phoneDigits = String(o.phone || '').replace(/\D/g, '');
     const reachable = phoneDigits.length >= 10;

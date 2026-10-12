@@ -68,6 +68,8 @@ const ENTITIES = {
     'FROM orders o ORDER BY o.created_at',
   raw_order_sources: 'SELECT * FROM raw_order_sources ORDER BY imported_at',
   communication_events: 'SELECT * FROM communication_events ORDER BY occurred_at',
+  /* 0100: every "move to a day" text, and what the customer answered (the Waiting box reads it). */
+  new_day_proposals: 'SELECT * FROM new_day_proposals ORDER BY proposed_at',
   reorder_opportunities: 'SELECT * FROM reorder_opportunities ORDER BY created_at',
   /* delivery-fee-economics-1: every long-distance fee quote and what the customer said (the learning data). */
   delivery_fee_quotes: 'SELECT * FROM delivery_fee_quotes ORDER BY quoted_at',
@@ -183,9 +185,9 @@ const ENTITIES = {
   late_closeouts: 'SELECT * FROM late_closeouts ORDER BY created_at DESC',
   equipment_custody: 'SELECT * FROM equipment_custody ORDER BY created_at DESC',
   operator_obligations: 'SELECT * FROM operator_obligations ORDER BY created_at DESC',
-  route_downloads: 'SELECT * FROM route_downloads ORDER BY created_at DESC',
-  route_version_accepted: 'SELECT * FROM route_version_accepted ORDER BY created_at DESC',
-  practice_sessions: 'SELECT * FROM practice_sessions ORDER BY created_at DESC',
+  route_downloads: 'SELECT * FROM route_downloads ORDER BY downloaded_at DESC',
+  route_version_accepted: 'SELECT * FROM route_version_accepted ORDER BY recorded_at DESC',
+  practice_sessions: 'SELECT * FROM practice_sessions ORDER BY started_at DESC',
   truck_switches: 'SELECT * FROM truck_switches ORDER BY created_at DESC',
   driver_day_truck: 'SELECT * FROM driver_day_truck ORDER BY delivery_date DESC',
   defer_decisions: 'SELECT * FROM defer_decisions ORDER BY created_at DESC',
@@ -194,9 +196,9 @@ const ENTITIES = {
   driver_readiness: 'SELECT * FROM driver_readiness ORDER BY delivery_date DESC',
   readiness_events: 'SELECT * FROM readiness_events ORDER BY created_at DESC',
   route_stop_amendments: 'SELECT * FROM route_stop_amendments ORDER BY created_at DESC',
-  plan_revisions: 'SELECT * FROM plan_revisions ORDER BY created_at DESC',
+  plan_revisions: 'SELECT * FROM plan_revisions ORDER BY updated_at DESC',
   driver_working_confirmations:
-    'SELECT * FROM driver_working_confirmations ORDER BY created_at DESC',
+    'SELECT * FROM driver_working_confirmations ORDER BY confirmed_at DESC',
   notification_sends: 'SELECT * FROM notification_sends ORDER BY created_at DESC',
   customer_message_snapshots:
     'SELECT * FROM customer_message_snapshots ORDER BY sent_at DESC',

@@ -28,7 +28,7 @@ if ((await fetch(API + '/api/health').then((r) => r.status).catch(() => 0)) !== 
 }
 /* The fee needs no migration (CR1). Later passes add tables; the claim is that none of them is
    about the fee — so what is checked is that the fee's own columns are where 0072 left them. */
-eq('the fee needs no migration of its own', sql(`SELECT COUNT(*) FROM d1_migrations WHERE name > '0072_execution_truth.sql' AND name LIKE '%fee%' AND name <> '0093_delivery_fee_quotes.sql'`), '0');
+eq('the fee needs no migration of its own', sql(`SELECT COUNT(*) FROM d1_migrations WHERE name > '0072_execution_truth.sql' AND name LIKE '%fee%' AND name <> '0093_delivery_fee_quotes.sql' AND name <> '0101_fee_quote_delivered_before_answer.sql'`), '0');
 
 const stamp = String(Date.now()).slice(-6);
 const LYLE = (await req('/api/operator/enroll', { body: { identity: 'OPERATOR', label: 'ZZ HF Lyle ' + stamp, admin_secret: OP } })).data.device_token;

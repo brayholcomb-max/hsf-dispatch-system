@@ -1,25 +1,11 @@
-/* THE ACKNOWLEDGMENT — one domain service, one meaning.
+/* THE ACKNOWLEDGMENT / ORDER CONFIRMATION: one domain service, one meaning, ONE VERSION.
 
-   An online-order acknowledgment confirms RECEIPT. That is all it does.
+   It thanks the customer for the order (at the start and again at the end), says what happens next, and, for an order that
+   needs it, carries the long-distance fee or asks for the address and, when no time is promised, asks for the earliest and
+   latest time that works. The owner (2026-10-12) ruled on its shape: see the block above ACK_VARIANTS.
 
-   The old wording did far more than that: it named a requested date, asked
-   "Does Saturday work for you?", promised a text the day before, and promised
-   an ETA from the driver. Four commitments, sent automatically-ish by a person
-   in a hurry, before anybody had looked at whether Saturday was even possible.
-   The owner rejected it, and he was right to — every one of those sentences is
-   a promise the business then has to keep, made at the one moment when nobody
-   has yet decided anything.
-
-   So: it does not schedule, does not confirm a Saturday, does not negotiate a
-   date, does not assign a driver, does not promise a window, and does not
-   mention day-before or ETA messaging. It says we have your order and we will
-   be in touch. Everything else is a later conversation, made by a person who
-   has looked at the day.
-
-   TWO IMPLEMENTATIONS BECAME ONE. There were separate rules in
-   /api/operator/orders/:id/acknowledge and /api/operator/messages-due, which
-   drifted — one was idempotent per order per UTC day, the other was not. Both
-   now delegate here. */
+   TWO IMPLEMENTATIONS BECAME ONE. There were separate rules in /api/operator/orders/:id/acknowledge and
+   /api/operator/messages-due, which drifted. Both now delegate here. */
 
 import { newId, nowIso, audit } from './db.mjs';
 
@@ -31,7 +17,7 @@ import { customerSalutation, LAST_NAME_NEEDED_WORDS, withoutEmDash } from './cus
 
 import { feeQuoteSentence, FEE_SENTENCE_RE } from './long-distance.mjs';
 
-import { ackContext, ackFeeSummary } from './ack-context.mjs';
+import { withAckContext, ackFeeSummary } from './ack-context.mjs';
 
 /* MR. + LAST NAME (owner rule 2026-09-25). Never the first name. The variants are only built
    when this is known; `acknowledgmentVariants` returns none otherwise, and the card says
@@ -39,12 +25,23 @@ import { ackContext, ackFeeSummary } from './ack-context.mjs';
 const hi = (o) => 'Hi ' + customerSalutation(o.customer_name, { title: o.title }).salutation + ', ';
 export const ackCanBeDrafted = (o) => customerSalutation(o && o.customer_name, { title: o && o.title }).ok;
 
-/* ONE ACKNOWLEDGMENT, NO VARIATIONS (owner-review-train-3, owner 2026-10-08: "ONE version only, no variations").
-   It confirms receipt and says what comes next.
+/* ONE CONFIRMATION, ONE VERSION (owner 2026-10-12: "exactly one version", thanks at the start AND at the end).
+   Lyle sends it. The shape:
 
-   WHEN NO TIME IS PROMISED, the first text asks for one (owner 2026-10-08): "What's the earliest and latest we can
-   deliver on <the day>?" The question is a question: it promises nothing, and the customer's answer is what the
-   owner records as a time window. When a time is already promised the question is not asked.
+     Hi <greeting>, this is <sender> with High School Firewood. Thank you so much for your order of a Junior!
+     We'll text you the day before to confirm your time window, and your driver will text you an ETA the day of.
+     Thanks again for choosing High School Firewood!
+
+   It names the PACKAGE only ("a Junior", "a Junior and a Sophomore"), never how it is loaded: no "stacked", "unstacked" or
+   "dumped". It never says "a closer time". Two things can sit between the thanks:
+
+     A FEE (a far order): the fee sentence, the fee sheet's own (long-distance.mjs feeQuoteSentence, main's wording), which ends
+       "Just reply YES and we will get you on the schedule." It REPLACES the day-before/ETA promise: nothing is promised
+       until the customer says yes.
+     NO PROMISED TIME: "What's the earliest and latest time that works for you?" before the final thanks. A question promises
+       nothing; the answer is what the owner records as a time window (and the WAITING box tracks it until then).
+     AN UNMEASURABLE ADDRESS: "Can you confirm the full delivery address, including the city?" instead of the fee, and nothing
+       about money. It does not show the address back (no customer text quotes a street).
 
    EACH ONE INTRODUCES THE PERSON SENDING IT (5.0H.67): `senderPhrase` resolves that from whoever is signed in. */
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -57,30 +54,21 @@ export function ackDayWords(date) {
   return WEEKDAYS[d.getUTCDay()] + ', ' + MONTHS[d.getUTCMonth()] + ' ' + Number(m[3]);
 }
 export const hasTimePromised = (o) => !!(String((o && o.time_commitment) || '').trim() || String((o && o.time_window) || '').trim());
-/* THE ASK FOR A TIME, when none is promised (owner 2026-10-08), as one question. */
-const askTime = (o) => {
-  if (hasTimePromised(o)) return '';
-  const day = ackDayWords(o && (o.requested_date || o.planned_date));
-  return ' What\u2019s the earliest and latest we can deliver ' + (day ? 'on ' + day : 'on your delivery day') + '?';
-};
-const thanksFor = (ctx) => 'Thank you for your order' + (ctx && ctx.package_words ? ' of ' + ctx.package_words : '') + '.';
 
-/* THE CONFIRMATION FOR AN ORDER THAT NEEDS A LONG-DISTANCE FEE (owner 2026-10-12): "for any person that has an
-   extra fee to be discussed, we send that in our confirmation text to them straight away... the fee has to be
-   addressed first." The fee sentence is the fee sheet's own (long-distance.mjs feeQuoteSentence) and the figures
-   are the ones the fee sheet shows (ack-context.mjs reads them through delivery-fee-offer.mjs): this file adds
-   no arithmetic. The ask for a time, when none is promised, comes AFTER the fee question.
+/* THE SENTENCES, each exported once so the Waiting box, the checker and the tests read the same words. */
+export const ACK_THANKS_END = 'Thanks again for choosing High School Firewood!';
+export const ACK_PROMISE = 'We\'ll text you the day before to confirm your time window, and your driver will text you an ETA the day of.';
+export const ACK_ASK_TIME = 'What\'s the earliest and latest time that works for you?';
+export const ACK_ASK_ADDRESS = 'Can you confirm the full delivery address, including the city?';
+export const ACK_THANKS_START = (ctx) => 'Thank you so much for your order' + (ctx && ctx.package_words ? ' of ' + ctx.package_words : '') + '!';
 
-   WHEN THE DRIVE COULD NOT BE MEASURED (owner: "confirm the address first and then get to the fee") the
-   confirmation asks for the address and nothing about money. It does not show the address back: no customer text
-   in HSF quotes a street, and a mistyped phone number would put a stranger's door in someone else's messages. */
-function feeConfirmation(o, actor, ctx) {
-  const sentence = feeQuoteSentence({ feeCents: ctx.fee_cents, totalCents: ctx.total_cents });
-  return withoutEmDash(hi(o) + senderPhrase(actor) + ' ' + thanksFor(ctx) + ' ' + sentence + askTime(o));
-}
-function addressConfirmation(o, actor, ctx) {
-  return withoutEmDash(hi(o) + senderPhrase(actor) + ' ' + thanksFor(ctx) +
-    ' Can you confirm the full delivery address, including the city?' + askTime(o));
+/* "Hi <greeting>, this is <sender> with High School Firewood. Thank you so much for your order of a Junior! <middle> <ask> Thanks again...".
+   `middle` is the promise (plain), the fee sentence (a far order) or the address question (cannot be measured). */
+function confirmation(o, actor, ctx, middle) {
+  const parts = [hi(o) + senderPhrase(actor), ACK_THANKS_START({ package_words: (ctx && ctx.package_words) || o.ack_package_words || null }), middle];
+  if (!hasTimePromised(o)) parts.push(ACK_ASK_TIME);
+  parts.push(ACK_THANKS_END);
+  return withoutEmDash(parts.filter(Boolean).join(' '));
 }
 
 export const ACK_VARIANTS = [
@@ -91,19 +79,14 @@ export const ACK_VARIANTS = [
       /* `ack_ctx` is attached by whoever read the order from the database (withAckContext); a bare order object, as
          in a unit test, has none and gets the plain confirmation. */
       const ctx = o && o.ack_ctx;
-      if (ctx && ctx.kind === 'FEE') return feeConfirmation(o, actor, ctx);
-      if (ctx && ctx.kind === 'ADDRESS') return addressConfirmation(o, actor, ctx);
-      const day = ackDayWords(o && (o.requested_date || o.planned_date));
-      const head = hi(o) + senderPhrase(actor) + ' Thanks for ordering from us. We received your online order';
-      if (hasTimePromised(o)) {
-        return head + ' and will follow up with delivery details the day before your order.';
-      }
-      return head + '. What\u2019s the earliest and latest we can deliver ' + (day ? 'on ' + day : 'on your delivery day') +
-        '? We will follow up with delivery details the day before your order.';
+      if (ctx && ctx.kind === 'FEE') return confirmation(o, actor, ctx, feeQuoteSentence({ feeCents: ctx.fee_cents, totalCents: ctx.total_cents }));
+      if (ctx && ctx.kind === 'ADDRESS') return confirmation(o, actor, ctx, ACK_ASK_ADDRESS);
+      return confirmation(o, actor, ctx, ACK_PROMISE);
     }
   }
 ];
 
+/* THE ONE CONFIRMATION. `acknowledgmentVariants` survives as a list of exactly one, for the callers that read `variants[0]`. */
 export function acknowledgmentVariants(order, actor = null) {
   if (!ackCanBeDrafted(order)) return [];
   return ACK_VARIANTS.map((v) => ({ id: v.id, label: v.label, text: v.build(order, actor) }));
@@ -111,32 +94,29 @@ export function acknowledgmentVariants(order, actor = null) {
 
 export function acknowledgmentText(order, opts = {}) {
   if (!ackCanBeDrafted(order)) return null;
-  const want = String(opts.variant || 'RECOMMENDED').toUpperCase();
-  const v = ACK_VARIANTS.find((x) => x.id === want) || ACK_VARIANTS[0];
-  return v.build(order, opts.actor || null);
+  return ACK_VARIANTS[0].build(order, opts.actor || null);
 }
 
-/* Wording this must never contain. Enforced by test, because the failure mode
-   is a promise nobody knows was made.
+/* Wording a confirmation must never contain. Enforced by test, because the failure mode is a promise nobody knows was made
+   or a word the owner has ruled out of every customer text.
 
-   Matched on WORD BOUNDARIES, not as substrings. The first version of this list
-   rejected all three approved variants, because "delivery details" contains the
-   letters of "eta" — a checker that cries wolf gets switched off, and then the
-   real thing slips through. */
+   Matched on WORD BOUNDARIES, not as substrings ("delivery details" contains the letters of "eta"; a checker that cries
+   wolf gets switched off). The approved sentences (the promise, the question, the fee sentence) are removed first; what
+   remains must not schedule, name a day or use the ruled-out words. */
 export const FORBIDDEN_ACK_PATTERNS = [
-  /* "the day before your order" is the approved promise (5.0H.83); any other
-     "day before" (a named day, "the day before Saturday") still schedules. */
-  /\bsaturday\b/, /\bsunday\b/, /\bday[ -]before\b(?! your order\b)/, /\beta\b/, /\betas\b/,
+  /\bsaturday\b/, /\bsunday\b/, /\bday[ -]before\b/, /\beta\b/, /\betas\b/,
   /\bwe have you down\b/, /\bwork for you\b/, /\byour driver will\b/,
-  /\btext you again\b/, /we[’']ll text/, /\bschedul(e|ed|ing)\b/,
-  /\btime window\b/, /\bwe['’]ve got you down\b/, /\bconfirm(ed)? (your|the) (date|day|time)\b/
+  /\btext you again\b/, /we[\u2019']ll text/, /\bschedul(e|ed|ing)\b/,
+  /\btime window\b/, /\bwe['\u2019]ve got you down\b/, /\bconfirm(ed)? (your|the) (date|day|time)\b/,
+  /* owner 2026-10-12: name the package only; never how it is loaded; never "a closer time" */
+  /\bstack(ed|ing)?\b/, /\bunstacked\b/, /\bdump(ed|ing)?\b/, /\bcloser time\b/
 ];
 
-/* The one sanctioned question (a question that names the day, never a promise of it). */
-const SANCTIONED_QUESTION = /what[’']s the earliest and latest we can deliver on [^?]*\?/i;
+const SANCTIONED_QUESTION = /what[\u2019']s the earliest and latest time that works for you\?/i;
+const SANCTIONED_PROMISE = new RegExp(ACK_PROMISE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/'/g, "[\u2019']"), 'i');
 export function acknowledgmentCopyProblems(text) {
   /* The fee sentence is the owner's own fee text, word for word (it says "work for you" and "the schedule" on purpose). */
-  const t = String(text || '').replace(FEE_SENTENCE_RE, ' ').replace(SANCTIONED_QUESTION, ' ').toLowerCase();
+  const t = String(text || '').replace(FEE_SENTENCE_RE, ' ').replace(SANCTIONED_QUESTION, ' ').replace(SANCTIONED_PROMISE, ' ').toLowerCase();
   return FORBIDDEN_ACK_PATTERNS.filter((re) => re.test(t)).map((re) => re.source);
 }
 
@@ -312,8 +292,9 @@ export async function recordAcknowledgment(db, {
 /* Everything the acknowledgment card needs, in one shape, so TODAY and ORDERS
    cannot render two different versions of the same fact. */
 export async function acknowledgmentCard(db, order0, actor = null) {
-  const ctx = await ackContext(db, order0).catch(() => null);
-  const order = ctx && ctx.kind !== 'HOLD' ? { ...order0, ack_ctx: ctx } : order0;
+  const withCtx = await withAckContext(db, order0).catch(() => order0);
+  const ctx = withCtx.ack_ctx || null;
+  const order = ctx && ctx.kind === 'HOLD' ? { ...order0, ack_package_words: withCtx.ack_package_words || null } : withCtx;
   const status = await acknowledgmentStatus(db, order.id);
   const phone = String(order.phone || '').replace(/\D/g, '');
   const reachable = phone.length >= 10;

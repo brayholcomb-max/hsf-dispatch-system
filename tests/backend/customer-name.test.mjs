@@ -196,6 +196,16 @@ for (const [name, , mr] of NAMES) {
   if (!server.ok || server.kind !== 'TITLE_SURNAME' || /^\s*(mr|mrs|ms|miss|dr)\b/i.test(String(name || ''))) continue;
   eq('  browser ' + JSON.stringify(name) + ' with Mr. recorded', HSF.customerSalutation(name, 'Mr.').salutation, mr);
 }
+/* OWNER 2026-10-12: the Driver copy (4.20.7) carries the SAME two obvious-name lists and the same answer for a name with no recorded title. */
+{
+  const N2 = await import('../../customer-greeting.mjs');
+  eq('  the Driver copy has the same male name list', HSF.OBVIOUS_MALE_NAMES.split(' ').filter(Boolean).sort().join(','), N2.OBVIOUS_MALE_NAMES.slice().sort().join(','));
+  eq('  and the same female name list', HSF.OBVIOUS_FEMALE_NAMES.split(' ').filter(Boolean).sort().join(','), N2.OBVIOUS_FEMALE_NAMES.slice().sort().join(','));
+  for (const n of ['Silas McFarrow', 'Martha Rimm', 'Pat Smith', 'Jordan Hale', 'Dave Smith', 'JP Morgan', 'Lyle and Mary Smith', 'Nancy', 'Luis de la Cruz']) {
+    const d = HSF.customerSalutation(n, null), sv = customerSalutation(n);
+    eq('  no recorded title, ' + JSON.stringify(n) + ': Driver and server agree', d.salutation, sv.salutation);
+  }
+}
 eq('  the Driver copy keeps its own 4.20.0 flag words', HSF.LAST_NAME_NEEDED_WORDS, 'CUSTOMER LAST NAME NEEDED');
 
 /* What every drafted customer text must look like. */

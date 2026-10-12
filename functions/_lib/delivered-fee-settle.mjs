@@ -39,6 +39,9 @@ import { dischargeMany } from './obligations.mjs';
 
 export const DELIVERED_FEE_REASON = 'Delivered before a fee was agreed; no fee charged';
 export const DELIVERED_FEE_ACTOR = 'SYSTEM';
+/* The outcome that closes a fee text on an order that was delivered before the customer answered (migration 0101). NOT a decision about the
+   fee: the economics view reports it on its own line and never as a decline, a no-response or a lost sale. */
+export const DELIVERED_BEFORE_ANSWER = 'DELIVERED_BEFORE_ANSWER';
 
 /* Every phase of the decision that is not settled. isSettled() (long-distance.mjs) is the same set, except that
    UNCHECKED counts as settled there (the map was off, nobody quoted it) and is left alone here too. */
@@ -77,7 +80,15 @@ export function deliveredFeeSettleStatements(db, orderId, { ts = nowIso() } = {}
     db.prepare(
       `UPDATE orders SET distance_state = 'FEE_WAIVED', updated_at = ?
         WHERE id = ? AND distance_state IN (${IN}) AND ${LIVE}`
-    ).bind(ts, orderId)
+    ).bind(ts, orderId),
+    /* THE FEE TEXT IS CLOSED TOO. A fee text with no outcome on a delivered order would read as "unanswered" to every view and check. Runs
+       after the order update, so it covers both an order settled just now and one a person waived by hand earlier. It never touches an
+       order that is not waived (an accepted fee already has its outcome) and never a cancelled one. */
+    db.prepare(
+      `UPDATE delivery_fee_quotes SET outcome = '${DELIVERED_BEFORE_ANSWER}', outcome_at = ?, outcome_by = ?
+        WHERE order_id = ? AND outcome IS NULL
+          AND EXISTS (SELECT 1 FROM orders WHERE id = ? AND distance_state = 'FEE_WAIVED' AND ${LIVE})`
+    ).bind(ts, DELIVERED_FEE_ACTOR, orderId, orderId)
   ];
 }
 
@@ -109,7 +120,9 @@ export async function settleDeliveredFees(db, { orderIds = null, limit = 200 } =
   if (Array.isArray(orderIds) && !orderIds.length) return { settled: [] };
   const { results: rows = [] } = await db.prepare(
     `SELECT o.id, o.order_status FROM orders o
-      WHERE o.distance_state IN (${IN})
+      WHERE (o.distance_state IN (${IN})
+             OR (o.distance_state = 'FEE_WAIVED'
+                 AND EXISTS (SELECT 1 FROM delivery_fee_quotes f WHERE f.order_id = o.id AND f.outcome IS NULL)))
         AND o.order_status NOT IN ('CANCELED', 'VOID')
         AND (o.order_status = 'COMPLETED'
              OR EXISTS (SELECT 1 FROM route_stops s WHERE s.order_id = o.id AND UPPER(s.status) = 'COMPLETE')
@@ -120,7 +133,9 @@ export async function settleDeliveredFees(db, { orderIds = null, limit = 200 } =
   const settled = [];
   for (const r of rows) {
     const res = await db.batch(deliveredFeeSettleStatements(db, r.id));
-    if (res && res[2] && res[2].meta && res[2].meta.changes) settled.push(r.id);
+    /* the order update (3rd) settles a decision; the fee text close (4th) closes a row for an order a person waived earlier */
+    const changed = (i) => !!(res && res[i] && res[i].meta && res[i].meta.changes);
+    if (changed(2) || changed(3)) settled.push(r.id);
   }
   if (settled.length) await releaseSettledFeeObligations(db, settled);
   return { settled };

@@ -197,7 +197,7 @@ if (!bray) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
   ok('  position 1 of 5', /^1 of 5$/.test(await js(`(document.querySelector('.da-pos')||{}).textContent`)));
   eq('  the step is TEXT 1 · CHECK-IN', await js(`(document.querySelector('.da-step')||{}).textContent`), 'TEXT 1 · CHECK-IN');
   eq('  the finished words, whole', m.text,
-    'Hi Nancy, this is Bray with High School Firewood. I wanted to check in after your delivery on ' + WEEKDAY2 + '. How did everything go with the firewood, the stacking, and your experience with Silas? Is there anything we could have done better?');
+    'Hi Ms. Fields, this is Bray with High School Firewood. I wanted to check in after your delivery on ' + WEEKDAY2 + '. How did everything go with the firewood, the stacking, and your experience with Silas? Is there anything we could have done better?');
   ok('  no placeholder, bracket or em dash', !/[{}\[\]<>]|undefined|null|NaN|—/.test(m.text), m.text);
   const labels = m.buttons.map((b) => b.text);
   eq('  the actions, in order', labels.slice(0, 5), ['TEXT IT', 'I SENT IT', 'SKIP', 'SNOOZE', 'CUSTOMER HAS AN ISSUE']);
