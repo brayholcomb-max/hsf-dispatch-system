@@ -117,6 +117,7 @@ console.log('\n== 6. the screen has no per-person texting left ==');
 const js = readFileSync(new URL('../../operator/operator.js', import.meta.url), 'utf8');
 ok('no outreach-text / outreach-copy / outreach-sent button or handler', !/outreach-text|outreach-copy|data-act="outreach-sent"|act === 'outreach-sent'/.test(js));
 ok('the group buttons exist: TEXT THE TEAM and I SENT IT for each step', /outreach-group-text/.test(js) && /outreach-group-sent/.test(js) && /TEXT THE ' \+/.test(js));
+ok('with nobody on the team the one step is numbered 1 and called EVERYONE (not "2. EVERYONE ELSE")', /hasTeam \? 2 : 1, hasTeam \? 'EVERYONE ELSE' : 'EVERYONE'/.test(js));
 ok('the group text goes through the existing Google Voice sheet, never sms:', /textInGoogleVoice\(gr\.message/.test(js));
 
 sql(`UPDATE orders SET order_status = 'CANCELED' WHERE customer_name LIKE '%Zzgt${stamp}'`);

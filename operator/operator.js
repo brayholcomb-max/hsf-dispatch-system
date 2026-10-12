@@ -2347,8 +2347,10 @@
   function groupRoundHtml(gr, date) {
     if (!gr) return '';
     var out = '';
-    if ((gr.team.recipients || []).length || gr.team.sent) out += groupStepHtml('TEAM', 1, 'TEAM', gr.team, date);
-    if (gr.everyone.offered || gr.everyone.sent) out += groupStepHtml('EVERYONE', 2, 'EVERYONE ELSE', gr.everyone, date);
+    var hasTeam = (gr.team.recipients || []).length || gr.team.sent;
+    if (hasTeam) out += groupStepHtml('TEAM', 1, 'TEAM', gr.team, date);
+    /* With nobody on the team (no preferred drivers) the one step is simply EVERYONE. */
+    if (gr.everyone.offered || gr.everyone.sent) out += groupStepHtml('EVERYONE', hasTeam ? 2 : 1, hasTeam ? 'EVERYONE ELSE' : 'EVERYONE', gr.everyone, date);
     else if ((gr.everyone.recipients || []).length && (gr.team.recipients || []).length) {
       out += '<p class="sub" data-round-note="EVERYONE">If the day is still short after the team answers, EVERYONE ELSE appears here.</p>';
     }
