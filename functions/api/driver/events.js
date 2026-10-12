@@ -28,6 +28,7 @@ import { deliveryRevenueStatement, existingDeliveryRevenueId }
 import { repairInBackground, deviationFromPlan, REPAIR_POLICY } from '../../_lib/route-repair-auto.mjs';
 import { driverPaymentCustodyStatements } from '../../_lib/cash-custody.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
+import { deliveredFeeSettleStatements, releaseSettledFeeObligations } from '../../_lib/delivered-fee-settle.mjs';
 /* Open a problem at most once per stop per type. A replayed event, or three
    payment corrections in a row, must not stack three identical alerts. */
 /* ONE OPEN EXCEPTION PER STOP AND TYPE, AS A STATEMENT (5.0H.20, Part 1B).
@@ -422,6 +423,9 @@ export const onRequestPost = handler(async (context) => {
         .bind(received, stopId));
       fx.push(db.prepare(`UPDATE orders SET order_status = 'COMPLETED', updated_at = ? WHERE id = ?`)
         .bind(received, stop.order_id));
+      /* A DELIVERED ORDER IS NOT WAITING ON A FEE (5.0H.120.6): a long-distance decision nobody settled is waived in
+         this same batch ("Delivered before a fee was agreed; no fee charged"). Money is not touched. */
+      for (const st of deliveredFeeSettleStatements(db, stop.order_id, { ts: received })) fx.push(st);
 
       /* 5.0G — a finished delivery becomes a line in the revenue ledger.
 
@@ -580,6 +584,7 @@ export const onRequestPost = handler(async (context) => {
     }
 
     results.push({ event_id: eventId, ok: true, status: 'RECORDED' });
+    if (type === 'COMPLETE') await releaseSettledFeeObligations(db, [stop.order_id]);
 
     /* IS THIS DRIVER MATERIALLY OFF THE SENT PLAN? (P2R) Judged from the real
        arrival stamp against the approved schedule, with the threshold kept in

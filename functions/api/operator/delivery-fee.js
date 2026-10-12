@@ -24,6 +24,7 @@ import { readPolicy, recommendDeliveryFee } from '../../_lib/delivery-fee-policy
 import { economics } from '../../_lib/delivery-fee-economics.mjs';
 import { totalWithFee, quoteSubtotal } from '../../_lib/delivery-fee-offer.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
+import { DELIVERED_FEE_ACTOR } from '../../_lib/delivered-fee-settle.mjs';
 import { applyDistanceAnswer, raiseDistanceObligations, offerFor, latestFeeQuote }
   from './distance.js';
 import { recordFeeQuoteSent, resolveFee } from '../../_lib/fee-quote-record.mjs';
@@ -56,9 +57,12 @@ export const onRequestGet = handler(async (context) => {
     label = 'Last ' + days + ' days';
   }
   const { results: rows = [] } = await db.prepare(
-    `SELECT f.* FROM delivery_fee_quotes f JOIN orders o ON o.id = f.order_id
+    `SELECT f.*,
+            (SELECT 1 FROM order_distance_quotes d WHERE d.id = f.distance_quote_id AND d.answered_as = 'WAIVED'
+                AND d.answered_by = ?) AS waived_at_delivery
+       FROM delivery_fee_quotes f JOIN orders o ON o.id = f.order_id
       WHERE f.quoted_at >= ? AND (? IS NULL OR f.quoted_at < ?) AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
-      ORDER BY f.quoted_at`).bind(from, to, to).all();
+      ORDER BY f.quoted_at`).bind(DELIVERED_FEE_ACTOR, from, to, to).all();
   return ok({ window: label, from, ...economics(rows, policy),
     policy: { free_minutes: policy.free_minutes, policy_version: policy.policy_version } });
 });

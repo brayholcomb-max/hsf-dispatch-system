@@ -31,6 +31,7 @@ import { handler, ok, badRequest, notFound, unauthorized, forbidden, readJson, r
 import { driverGuard } from '../../_lib/auth.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
+import { deliveredFeeSettleStatements, releaseSettledFeeObligations } from '../../_lib/delivered-fee-settle.mjs';
 
 const DELIVERED = new Set(['YES', 'NO', 'UNKNOWN']);
 const METHODS = new Set(['CASH', 'CHECK', 'VENMO', 'ZELLE', 'UNPAID', 'UNKNOWN']);
@@ -218,8 +219,12 @@ export const onRequestPost = handler(async (context) => {
     }
   }
 
+  /* A DELIVERY THE DRIVER CONFIRMS IS A DELIVERY (5.0H.120.6): an order still "waiting on" a long-distance fee nobody asked
+     for is settled in this same batch. Money is not touched. */
+  if (delivered === 'YES') for (const st of deliveredFeeSettleStatements(db, stop.order_id, { ts })) fx.push(st);
   fx.push(auditFor(db, who, stopId, delivered, method, amount, ts));
   if (fx.length) await db.batch(fx);
+  if (delivered === 'YES') await releaseSettledFeeObligations(db, [stop.order_id]);
 
   return ok({
     recorded: true, late_closeout_id: id,

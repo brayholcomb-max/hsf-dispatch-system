@@ -32,6 +32,7 @@ import { readPolicy, normalizePolicy, orderJe, tripsFor, recommendDeliveryFee }
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { tripsForOrder, offerFor, latestFeeQuote, feeTextFigures, quoteSubtotal, totalWithFee, overrideIncludesFee } from '../../_lib/delivery-fee-offer.mjs';
 import { foldedFeeOrders } from '../../_lib/ack-context.mjs';
+import { settleDeliveredFees } from '../../_lib/delivered-fee-settle.mjs';
 
 const dollars = (cents) => '$' + (Math.round(Number(cents) || 0) / 100).toFixed(2);
 
@@ -193,6 +194,9 @@ export async function refreshLegacyProposals(db) {
    TODAY load cannot produce a pile of identical cards. */
 export async function raiseDistanceObligations(db) {
   await refreshLegacyProposals(db).catch(() => 0);
+  /* A DELIVERED ORDER IS NOT WAITING ON A FEE (5.0H.120.6). The completion paths settle it in their own batch; this
+     catches any order that was completed some other way, and the ones already stuck, before the cards are drawn. */
+  await settleDeliveredFees(db).catch(() => null);
   const { results: waiting = [] } = await db.prepare(
     `SELECT o.id, o.customer_name, o.title, o.package, o.custom_pieces, o.distance_state, o.amount_due_cents,
             o.amount_override_cents, o.pricing_treatment,
@@ -290,6 +294,7 @@ export const onRequestGet = handler(async (context) => {
   if (denied) return denied;
   const db = requireDb(context.env);
   await refreshLegacyProposals(db).catch(() => 0);
+  await settleDeliveredFees(db).catch(() => null);
   const livePolicy = await readPolicy(db);
 
   const { results: rows = [] } = await db.prepare(

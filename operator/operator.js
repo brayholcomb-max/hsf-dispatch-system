@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.120.5';
+  var OPERATOR_BUILD = 'Operator 5.0H.120.6';
 
   var state = {
     screen: 'today',
@@ -11935,6 +11935,7 @@
         '</div>' +
         '<ul class="list small" data-fee-econ-totals>' +
           '<li>Quotes sent: ' + t.quotes + ' (' + t.open + ' still waiting)</li>' +
+          (t.waived_at_delivery ? '<li>Delivered before an answer: ' + t.waived_at_delivery + ' (no fee charged, never counted as a decline)</li>' : '') +
           '<li>Accepted: ' + t.accepted + ' \u00b7 acceptance ' + esc(pct(t.acceptance_pct)) + ' of ' + t.decided + ' decided</li>' +
           '<li>Fees agreed: ' + dol(t.fees_agreed_cents) + ' (collected when paid, in MONEY)</li>' +
           '<li>Said no to the fee: ' + t.declined_fee + ' (fee lost)</li>' +
