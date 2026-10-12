@@ -35,7 +35,7 @@ export const TO_CHOICES = ['OWNER', 'OPERATOR', 'BRAY', 'BOTH'];
    so this and TODAY can never disagree. `urgent` kinds buzz even in quiet hours by default: a
    driver who has not left, or who dropped out, cannot wait until seven in the morning. */
 export const NOTIFY_KINDS = [
-  { category: 'DRIVER_DROPPED', owner: 'OPERATOR', urgent: true,
+  { category: 'DRIVER_DROPPED', owner: 'BRAY', urgent: true,
     label: 'A driver dropped out with deliveries left' },
   { category: 'ROUTE_NOT_STARTED', owner: 'OPERATOR', urgent: true,
     label: 'A driver has not left the barn 20 minutes after the planned time' },
@@ -77,7 +77,7 @@ export const NOTIFY_KINDS = [
     label: 'The drive to a new order could not be measured (check the address)' },
   { category: 'LONG_DISTANCE_NO_ANSWER', owner: 'OPERATOR', urgent: false,
     label: 'A long-distance customer has not answered the fee text in a day' },
-  { category: 'DRIVER_REQUIRED', owner: 'OPERATOR', urgent: false,
+  { category: 'DRIVER_REQUIRED', owner: 'BRAY', urgent: false,
     label: 'A driver is still needed this week' },
   { category: 'REPAIR_APPROVAL', owner: 'OPERATOR', urgent: false,
     label: 'A new plan is waiting for your approval' },

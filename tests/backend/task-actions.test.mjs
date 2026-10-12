@@ -61,6 +61,7 @@ async function todayAs(db, who, qs = '') {
 const cardsOf = (body) => (body.needs_you || []).flatMap((n) => n.card_keys || []);
 const oblOf = (raw, type, entity) => raw.prepare(`SELECT * FROM operator_obligations WHERE type = ? AND entity_id = ? ORDER BY created_at DESC`).all(type, entity);
 const day1 = addDays(today, 1), day2 = addDays(today, 2);
+/* DAY_STAFFING is Bray's (owner rule 2026-10-11): the sections that use it as their vehicle act as BRAY. */
 const need = (date) => ({ type: 'DAY_STAFFING', entityType: 'delivery_date', entityId: date, urgency: 'HIGH', summary: 'STAFFING SHORT' });
 
 /* A route day with one stop, so an exception has somewhere to hang. */
@@ -79,20 +80,20 @@ console.log('\n== 1. RESOLVE closes this occurrence, records who and when, and e
   await syncOperatorEvents(db, {}, { now: NOW, today, throttle: false, push: false });
   const obl = oblOf(raw, 'DAY_STAFFING', day1)[0];
   const ev = raw.prepare(`SELECT id FROM operator_events WHERE obligation_id = ?`).get(obl.id);
-  const before = await todayAs(db, 'OPERATOR');
-  ok('setup: the task is a card on Lyle’s TODAY and an active alert in his feed',
-     cardsOf(before).includes('obl:' + obl.id) && (await eventFeed(db, { identity: 'OPERATOR' })).some((r) => r.id === ev.id && r.active));
-  const r = await act(db, 'OPERATOR', { task_id: 'obl:' + obl.id, action: 'RESOLVE' });
-  eq('Lyle resolves it', [r.status, r.data.closed, r.data.completed_by], [200, true, 'OPERATOR']);
+  const before = await todayAs(db, 'BRAY');
+  ok('setup: the task is a card on Bray’s TODAY and an active alert in his feed',
+     cardsOf(before).includes('obl:' + obl.id) && (await eventFeed(db, { identity: 'BRAY' })).some((r) => r.id === ev.id && r.active));
+  const r = await act(db, 'BRAY', { task_id: 'obl:' + obl.id, action: 'RESOLVE' });
+  eq('Bray resolves it', [r.status, r.data.closed, r.data.completed_by], [200, true, 'BRAY']);
   const row = oblOf(raw, 'DAY_STAFFING', day1)[0];
-  eq('  it records who and when, and the evidence says a person did it (nothing invented)', [row.completed_by, !!row.completed_at, row.evidence_ref], ['OPERATOR', true, 'MANUAL_RESOLVE']);
-  ok('  TODAY no longer carries it', !cardsOf(await todayAs(db, 'OPERATOR')).includes('obl:' + obl.id));
-  const feed = (await eventFeed(db, { identity: 'OPERATOR' })).find((x) => x.id === ev.id);
+  eq('  it records who and when, and the evidence says a person did it (nothing invented)', [row.completed_by, !!row.completed_at, row.evidence_ref], ['BRAY', true, 'MANUAL_RESOLVE']);
+  ok('  TODAY no longer carries it', !cardsOf(await todayAs(db, 'BRAY')).includes('obl:' + obl.id));
+  const feed = (await eventFeed(db, { identity: 'BRAY' })).find((x) => x.id === ev.id);
   ok('  the feed row is resolved (the sync ran with the action), no longer asking for anything', feed && !feed.active, feed && feed.active);
   const st = await alertStatus(db, ev.id);
-  ok('  the alert’s tap target says who and when: "Already handled: ... by Lyle at ..."',
-     st.open === false && /^Already handled: this was marked done by Lyle at /.test(st.line), st);
-  eq('  resolving again is "already handled", not an error', (await act(db, 'OPERATOR', { task_id: 'obl:' + obl.id, action: 'RESOLVE' })).data.already, true);
+  ok('  the alert’s tap target says who and when: "Already handled: ... by Bray at ..."',
+     st.open === false && /^Already handled: this was marked done by Bray at /.test(st.line), st);
+  eq('  resolving again is "already handled", not an error', (await act(db, 'BRAY', { task_id: 'obl:' + obl.id, action: 'RESOLVE' })).data.already, true);
   ok('  the audit log has it', raw.prepare(`SELECT COUNT(*) AS n FROM audit_log WHERE action = 'TASK_RESOLVED' AND entity_id = ?`).get(obl.id).n === 1);
 }
 
@@ -119,11 +120,11 @@ console.log('\n== 3. SNOOZE hides this occurrence from TODAY and NEXT until its 
   await raiseMany(db, [need(day1)]);
   const obl = oblOf(raw, 'DAY_STAFFING', day1)[0];
   const key = 'obl:' + obl.id;
-  const b0 = await todayAs(db, 'OPERATOR');
+  const b0 = await todayAs(db, 'BRAY');
   ok('setup: visible, and in the obligations NEXT is drawn from', cardsOf(b0).includes(key) && b0.obligations.some((o) => o.id === obl.id));
-  const r = await act(db, 'OPERATOR', { task_id: key, action: 'SNOOZE', preset: '2H' });
-  ok('Lyle snoozes it for two hours', r.status === 200 && Date.parse(r.data.until) - Date.now() > 110 * 60000 && Date.parse(r.data.until) - Date.now() <= 121 * 60000, r.data);
-  const b1 = await todayAs(db, 'OPERATOR');
+  const r = await act(db, 'BRAY', { task_id: key, action: 'SNOOZE', preset: '2H' });
+  ok('Bray snoozes it for two hours', r.status === 200 && Date.parse(r.data.until) - Date.now() > 110 * 60000 && Date.parse(r.data.until) - Date.now() <= 121 * 60000, r.data);
+  const b1 = await todayAs(db, 'BRAY');
   ok('  hidden from TODAY’s cards', !cardsOf(b1).includes(key), cardsOf(b1));
   ok('  hidden from the obligations NEXT is drawn from', !b1.obligations.some((o) => o.id === obl.id));
   eq('  and said out loud, not silently dropped', b1.snoozed_count >= 1, true);
@@ -131,18 +132,18 @@ console.log('\n== 3. SNOOZE hides this occurrence from TODAY and NEXT until its 
   await syncOperatorEvents(db, {}, { now: NOW, today, throttle: false, push: false });
   const evId = raw.prepare(`SELECT id FROM operator_events WHERE obligation_id = ?`).get(obl.id).id;
   const st = await alertStatus(db, evId);
-  ok('  tapping its alert still lands on it, with a plain line that it is snoozed (not "handled")', st.open === true && /^Snoozed by Lyle until /.test(st.note), st);
+  ok('  tapping its alert still lands on it, with a plain line that it is snoozed (not "handled")', st.open === true && /^Snoozed by Bray until /.test(st.note), st);
   /* Its time comes. */
-  raw.prepare(`UPDATE operator_settings SET value_json = ? WHERE key = ?`).run(JSON.stringify({ until: new Date(Date.now() - 60000).toISOString(), by: 'OPERATOR', at: NOW }), 'task_snooze:' + key);
-  const b2 = await todayAs(db, 'OPERATOR');
+  raw.prepare(`UPDATE operator_settings SET value_json = ? WHERE key = ?`).run(JSON.stringify({ until: new Date(Date.now() - 60000).toISOString(), by: 'BRAY', at: NOW }), 'task_snooze:' + key);
+  const b2 = await todayAs(db, 'BRAY');
   ok('  when the time passes it is simply back, on TODAY and in NEXT', cardsOf(b2).includes(key) && b2.obligations.some((o) => o.id === obl.id));
   eq('a snooze needs a future time, within 45 days; presets are 2 hours, tomorrow 8 AM, next week 8 AM',
      [snoozeUntil({ until: new Date(Date.now() - 1000).toISOString() }), snoozeUntil({ until: new Date(Date.now() + 90 * 86400000).toISOString() }),
       /T1[2-3]:00:00\.000Z$/.test(snoozeUntil({ preset: 'TOMORROW' })), /T1[2-3]:00:00\.000Z$/.test(snoozeUntil({ preset: 'WEEK' }))], [null, null, true, true]);
-  eq('  (8 AM Eastern is 12:00 or 13:00 UTC)', (await act(db, 'OPERATOR', { task_id: key, action: 'SNOOZE', preset: 'NEVER' })).status, 400);
+  eq('  (8 AM Eastern is 12:00 or 13:00 UTC)', (await act(db, 'BRAY', { task_id: key, action: 'SNOOZE', preset: 'NEVER' })).status, 400);
   ok('a promise or a late driver (no record to close) can be snoozed, and cannot be resolved',
-     (await act(db, 'OPERATOR', { task_id: 'stop:stp_x', action: 'SNOOZE', preset: 'TOMORROW' })).status === 200 &&
-     (await act(db, 'OPERATOR', { task_id: 'stop:stp_x', action: 'RESOLVE' })).status === 400);
+     (await act(db, 'BRAY', { task_id: 'stop:stp_x', action: 'SNOOZE', preset: 'TOMORROW' })).status === 200 &&
+     (await act(db, 'BRAY', { task_id: 'stop:stp_x', action: 'RESOLVE' })).status === 400);
   eq('  snoozes are read back by key', [...(await snoozedTasks(db)).keys()].sort(), ['stop:stp_x']);
 }
 
@@ -152,17 +153,17 @@ console.log('\n== 4. DON’T ASK AGAIN closes THIS occurrence and only this occu
   await raiseMany(db, [need(day1), need(day2)]);
   await syncOperatorEvents(db, {}, { now: NOW, today, throttle: false, push: false });
   const o1 = oblOf(raw, 'DAY_STAFFING', day1)[0];
-  const r = await act(db, 'OPERATOR', { task_id: 'obl:' + o1.id, action: 'DONT_ASK_AGAIN', note: 'I have this one' });
-  eq('Lyle says don’t ask again about day 1’s staffing', [r.status, r.data.closed], [200, true]);
+  const r = await act(db, 'BRAY', { task_id: 'obl:' + o1.id, action: 'DONT_ASK_AGAIN', note: 'I have this one' });
+  eq('Bray says don’t ask again about day 1’s staffing', [r.status, r.data.closed], [200, true]);
   const row = oblOf(raw, 'DAY_STAFFING', day1)[0];
-  eq('  it is closed by him, evidence says so', [row.completed_by, row.evidence_ref], ['OPERATOR', 'MANUAL_DONT_ASK_AGAIN']);
+  eq('  it is closed by him, evidence says so', [row.completed_by, row.evidence_ref], ['BRAY', 'MANUAL_DONT_ASK_AGAIN']);
   const again = await raiseMany(db, [need(day1)]);
   eq('  the derivation that would raise it again is refused: no new occurrence', [again[0].suppressed, oblOf(raw, 'DAY_STAFFING', day1).length, oblOf(raw, 'DAY_STAFFING', day1).filter((x) => !x.completed_at).length], [true, 1, 0]);
   const stmt = raiseStatement(db, need(day1));
   const sres = await stmt.run();
   eq('  and so is the batch-statement path', [sres.meta.changes, oblOf(raw, 'DAY_STAFFING', day1).filter((x) => !x.completed_at).length], [0, 0]);
   ok('  the same type on ANOTHER entity (another day) is untouched, open and on TODAY', oblOf(raw, 'DAY_STAFFING', day2).filter((x) => !x.completed_at).length === 1 &&
-     cardsOf(await todayAs(db, 'OPERATOR')).includes('obl:' + oblOf(raw, 'DAY_STAFFING', day2)[0].id));
+     cardsOf(await todayAs(db, 'BRAY')).includes('obl:' + oblOf(raw, 'DAY_STAFFING', day2)[0].id));
   const plan = await raiseMany(db, [{ type: 'ROUTE_REPAIR_NEEDS_APPROVAL', entityType: 'delivery_date', entityId: day1, urgency: 'HIGH', summary: 'A new plan' }]);
   ok('  ANOTHER type on the same entity (that day\u2019s new plan) is untouched: raised normally', plan[0].created === true && !plan[0].suppressed);
   const day3 = addDays(today, 3);
@@ -173,7 +174,7 @@ console.log('\n== 4. DON’T ASK AGAIN closes THIS occurrence and only this occu
   await syncOperatorEvents(db, {}, { now: NOW, today, throttle: false, push: false });
   const evId = raw.prepare(`SELECT id FROM operator_events WHERE state_key = ?`).get('STAFFING:' + day1).id;
   const st = await alertStatus(db, evId);
-  ok('  its alert’s tap says it was set aside, by whom and when', st.open === false && /^Already handled: this was set aside and will not be asked again by Lyle at /.test(st.line), st);
+  ok('  its alert’s tap says it was set aside, by whom and when', st.open === false && /^Already handled: this was set aside and will not be asked again by Bray at /.test(st.line), st);
   /* A problem. */
   stopFixture(raw, 'e2', day1);
   ins(raw, 'exceptions', { id: 'exc_d', route_stop_id: 'stp_e2', order_id: 'ord_e2', severity: 'CRITICAL', type: 'DAMAGE', message: 'x', resolved: 0, created_at: NOW });

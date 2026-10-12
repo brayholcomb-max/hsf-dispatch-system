@@ -2286,7 +2286,7 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
 .avl-limited > summary { min-height: 2.75rem; display: flex; align-items: center; font-weight: 700; font-size: .9375rem; overflow-wrap: anywhere; }
 
 /* THE GROUP TEXT, IN TWO STEPS (owner rule 2026-10-11). rem only. */
-.dro-round .dro-group-h { margin-top: 0; }
+.dro-round-h { margin: 0 0 .375rem; font-size: .9375rem; letter-spacing: .03em; }
 .dro-recips dd { overflow-wrap: anywhere; }
 .gv-list { list-style: none; margin: .5rem 0; padding: 0; font-size: 1rem; overflow-wrap: anywhere; }
 .gv-list li { padding: .25rem 0; }

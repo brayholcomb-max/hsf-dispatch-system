@@ -2329,7 +2329,7 @@
      sent it. Opening Google Voice records nothing. Who is on each list is the server's: no NO, no inactive driver. */
   function groupStepHtml(scope, n, title, g, date) {
     var who = g.recipients || [];
-    var head = '<h3 class="dro-group-h">' + n + '. ' + title + ' (' + who.length + ')</h3>';
+    var head = '<h3 class="dro-round-h">' + n + '. ' + title + ' (' + who.length + ')</h3>';
     var list = who.length ? '<dl class="dro-facts dro-recips">' + who.map(function (r) {
       return '<dt data-recip="' + esc(r.driver_id) + '">' + esc(r.name) + '</dt><dd>' + (r.phone ? esc(phoneWords(r.phone)) : 'no number on file') + '</dd>';
     }).join('') + '</dl>' : '<p class="sub">Nobody is left on this list.</p>';

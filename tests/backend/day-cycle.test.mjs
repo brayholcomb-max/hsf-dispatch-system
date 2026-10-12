@@ -354,11 +354,13 @@ async function partC() {
       [D, 'CUSTOMER_TEXTS_SENT', 'CUSTOMER TEXTS 3 READY', 'texts-open']);
     eq('  Bray sees the same day and stage, waiting on Lyle, with no button',
       [bc && bc.stage, bc && bc.waiting_on, bc && bc.action], ['CUSTOMER_TEXTS_SENT', 'LYLE', null]);
-    const dayBefore = (j.needs_you || []).filter((n) => n.type === 'CUSTOMER_MESSAGE_DAY_BEFORE');
-    ok('  the three day-before cards fold under the day card, still in the list',
+    /* The day-before customer texts are Bray's cards (owner rule 2026-10-11, task-ownership.mjs): they are in HIS list now. */
+    const dayBefore = (b.needs_you || []).filter((n) => n.type === 'CUSTOMER_MESSAGE_DAY_BEFORE');
+    ok('  the three day-before cards (Bray’s list now) fold under the day card, still in the list',
       dayBefore.length === 3 && dayBefore.every((n) => n.folded_under === 'DAY_CARD' && n.cycle_day === D), dayBefore.map((n) => n.folded_under));
-    ok('  and the badge counts them once', Number(j.action_count) <= (j.needs_you || []).filter((n) => n.severity !== 'INFO' && n.folded_under !== 'DAY_CARD').length + 1,
-      { badge: j.action_count, folded: jc && jc.folded });
+    ok('  and the badge counts them once', Number(b.action_count) <= (b.needs_you || []).filter((n) => n.severity !== 'INFO' && n.folded_under !== 'DAY_CARD').length + 1,
+      { badge: b.action_count, folded: bc && bc.folded });
+    ok('  and none of them is on Lyle’s list', !(j.needs_you || []).some((n) => n.type === 'CUSTOMER_MESSAGE_DAY_BEFORE'));
 
     const dueList = (await call(mdue.onRequestGet, LYLE_T, '/api/operator/messages-due')).data.due || [];
     for (const m of dueList.filter((x) => /^DAY_BEFORE/.test(String(x.kind || '')))) {

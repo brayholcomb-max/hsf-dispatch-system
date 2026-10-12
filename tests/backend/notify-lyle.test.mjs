@@ -56,12 +56,12 @@ const today = businessToday();
 
 /* The phones: Lyle's, Bray's, and — to prove it can never be reached — a row claiming to be a
    driver's. A stub push service records every endpoint it was asked to buzz. */
-function phones(raw, { lyleCats = null } = {}) {
+function phones(raw, { lyleCats = null, brayCats = null } = {}) {
   const at = new Date().toISOString();
   ins(raw, 'push_subscriptions', { id: 'sub_lyle', identity: 'OPERATOR', endpoint: 'https://push.test/lyle',
     p256dh: 'x', auth: 'y', active: 1, created_at: at, categories_json: lyleCats });
   ins(raw, 'push_subscriptions', { id: 'sub_bray', identity: 'BRAY', endpoint: 'https://push.test/bray',
-    p256dh: 'x', auth: 'y', active: 1, created_at: at, categories_json: null });
+    p256dh: 'x', auth: 'y', active: 1, created_at: at, categories_json: brayCats });
   ins(raw, 'push_subscriptions', { id: 'sub_drv', identity: 'DRIVER', endpoint: 'https://push.test/driver',
     p256dh: 'x', auth: 'y', active: 1, created_at: at, categories_json: null });
 }
@@ -115,11 +115,12 @@ console.log('\n== 1. the catalogue: what can buzz, and who it can ever reach =='
   ok('every kind has words (a title and a body)', cats.every((c) => isPushKind(c) && PUSH[c]), cats.filter((c) => !PUSH[c]));
   ok('  and the words carry a first name at most: never a phone number or an address (the fee kinds name the fee the owner asked for)',
      cats.every((c) => !/\d{3}[-. ]\d{4}|\b\d+ \w+ (Rd|St|Ave|Road|Street)\b|customer_name|driver_name/.test(pushSentence(c, { delivery_date: today }))));
-  for (const want of ['DRIVER_DROPPED', 'ROUTE_NOT_STARTED', 'PROMISE_MISS', 'CUSTOMER_COMPLAINT', 'LONG_DISTANCE_UNPRICED',
+  for (const want of ['ROUTE_NOT_STARTED', 'PROMISE_MISS', 'CUSTOMER_COMPLAINT', 'LONG_DISTANCE_UNPRICED',
     'CUSTOMER_ISSUE_OPEN']) {
     ok('  Lyle is told about ' + want + ' by default', recipientsFor(defaultRules(), want, NOTIFY_KINDS.find((k) => k.category === want).owner).join() === 'OPERATOR');
   }
-  for (const want of ['REVIEW_LOW', 'DAY_AFTER_READY']) {
+  /* owner rule 2026-10-11: Bray asks the drivers, so a short day and a driver who dropped out are his. */
+  for (const want of ['REVIEW_LOW', 'DAY_AFTER_READY', 'DRIVER_DROPPED', 'DRIVER_REQUIRED']) {
     ok('  Bray is told about ' + want + ' by default (the back office owns the day-after and review follow-ups)',
        recipientsFor(defaultRules(), want, NOTIFY_KINDS.find((k) => k.category === want).owner).join() === 'BRAY');
   }
@@ -149,8 +150,8 @@ console.log('\n== 2. a driver still needed buzzes Lyle once and opens the day at
   const now = () => new Date().toISOString();
   await syncOperatorEvents(db, ENV, { now: now(), today, throttle: false, push: false });
   const r = await dispatchPending(db, ENV, { now: now(), fetchImpl: s.fetchImpl });
-  eq('one push, for DRIVER_REQUIRED, to Lyle only', [r.length, r[0] && r[0].category, s.hits.map((h) => h.url)],
-     [1, 'DRIVER_REQUIRED', ['https://push.test/lyle']]);
+  eq('one push, for DRIVER_REQUIRED, to Bray only (he asks the drivers; owner rule 2026-10-11)', [r.length, r[0] && r[0].category, s.hits.map((h) => h.url)],
+     [1, 'DRIVER_REQUIRED', ['https://push.test/bray']]);
   ok('  signed with VAPID', /^vapid t=/.test(String(s.hits[0] && s.hits[0].auth)), s.hits[0]);
   const again = await dispatchPending(db, ENV, { now: now(), fetchImpl: s.fetchImpl });
   for (let i = 0; i < 5; i++) await syncOperatorEvents(db, ENV, { now: now(), today, throttle: false, push: false });
@@ -159,7 +160,7 @@ console.log('\n== 2. a driver still needed buzzes Lyle once and opens the day at
   eq('  the ledger holds one delivered row for it',
      raw.prepare(`SELECT category, delivered, attempted FROM notification_sends`).all().map((x) => [x.category, x.delivered, x.attempted]),
      [['DRIVER_REQUIRED', 1, 1]]);
-  const lock = await latestPushFor(db, 'https://push.test/lyle');
+  const lock = await latestPushFor(db, 'https://push.test/bray');
   const obl = raw.prepare(`SELECT id FROM operator_obligations WHERE type = 'DAY_STAFFING'`).get().id;
   const evId = raw.prepare(`SELECT id FROM operator_events WHERE push_category = 'DRIVER_REQUIRED'`).get().id;
   eq('  the lock screen names the day and the one thing to do', [lock.title, lock.body],
@@ -172,7 +173,7 @@ console.log('\n== 2. a driver still needed buzzes Lyle once and opens the day at
     env: { HSF_DB: db, HSF_OPERATOR_TOKEN: 't' }, params: {}, waitUntil: () => {} })).json();
   const card = (body.needs_you || []).find((n) => (n.card_keys || []).includes('obl:' + obl));
   ok('  TODAY carries that key on the card the push names', !!card, (body.needs_you || []).map((n) => n.card_keys));
-  eq('  and that card is Lyle’s', card && card.owner, 'OPERATOR');
+  eq('  and that card is Bray’s (owner rule 2026-10-11)', card && card.owner, 'BRAY');
 }
 
 console.log('\n== 3. a driver who has not left: LATE buzzes, NO_SHOW buzzes again (escalation), nothing else does ==');
@@ -285,7 +286,7 @@ console.log('\n== 5. the owner’s rules: off, both, and a phone that named its 
      [true, 'OWNER', 'BOTH', 'TEST']);
   /* A phone that subscribed with an explicit list (before notify-lyle-1) keeps it. */
   const { raw: raw2, db: db2 } = freshDb();
-  phones(raw2, { lyleCats: JSON.stringify(['DRIVER_DROPPED']) });
+  phones(raw2, { brayCats: JSON.stringify(['DRIVER_DROPPED']) });
   await quietOff(db2);
   ins(raw2, 'drivers', { id: 'drv_m', display_name: 'ZZ M', active: 1, training_status: 'READY', driver_tier: 1, role: 'DRIVER',
     created_at: iso(Date.now()), updated_at: iso(Date.now()) });

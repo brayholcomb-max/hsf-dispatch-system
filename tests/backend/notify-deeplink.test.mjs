@@ -303,14 +303,14 @@ let raw, db;
   raw.prepare(`UPDATE operator_events SET occurred_at = ? WHERE id = ?`).run(iso(NOWMS), rowB.id);
   const s = stub();
   const sent = await dispatchPending(db, ENV, { now: iso(NOWMS + 100), fetchImpl: s.fetchImpl });
-  eq('both alerts were pushed to Lyle', [sent.length, s.hits.length], [2, 2]);
+  eq('both alerts were pushed to Bray (staffing is his: owner rule 2026-10-11)', [sent.length, s.hits.filter((u) => /bray$/.test(u)).length], [2, 2]);
   /* Push order is by pushed_at; make them one second apart exactly. */
   raw.prepare(`UPDATE operator_events SET pushed_at = ? WHERE id = ?`).run(iso(NOWMS - 900), rowA.id);
   raw.prepare(`UPDATE operator_events SET pushed_at = ? WHERE id = ?`).run(iso(NOWMS + 100), rowB.id);
   raw.prepare(`UPDATE operator_settings SET value_json = '"2020-01-01T00:00:00.000Z"' WHERE key = 'push_claim_epoch'`).run();
-  const first = await latestPushFor(db, 'https://push.test/lyle', { now: NOWMS + 200 });
-  const second = await latestPushFor(db, 'https://push.test/lyle', { now: NOWMS + 200 });
-  const third = await latestPushFor(db, 'https://push.test/lyle', { now: NOWMS + 200 });
+  const first = await latestPushFor(db, 'https://push.test/bray', { now: NOWMS + 200 });
+  const second = await latestPushFor(db, 'https://push.test/bray', { now: NOWMS + 200 });
+  const third = await latestPushFor(db, 'https://push.test/bray', { now: NOWMS + 200 });
   ok('the phone’s first fetch is alert A (oldest first), its second is alert B, its third is nothing',
      first.notification_id === rowA.id && second.notification_id === rowB.id && third === null, [first && first.notification_id, second && second.notification_id, rowA.id, rowB.id]);
   const pa = parseDeepLink(hashOf(first.url)), pb = parseDeepLink(hashOf(second.url));
@@ -322,11 +322,11 @@ let raw, db;
      first.title.indexOf(dayWords(dayA, today)) !== -1 && second.title.indexOf(dayWords(dayB, today)) !== -1 &&
      pa.date === dayA && pb.date === dayB, [first.title, second.title]);
   /* A SECOND phone of the same person gets its own copy of the line. */
-  const other = await latestPushFor(db, 'https://push.test/bray', { now: NOWMS + 200 });
-  eq('Bray’s phone is told nothing about Lyle’s alerts', other, null);
+  const other = await latestPushFor(db, 'https://push.test/lyle', { now: NOWMS + 200 });
+  eq('Lyle’s phone is told nothing about Bray’s alerts (staffing is Bray’s; owner rule 2026-10-11)', other, null);
 
   /* THE FEED ROW OPENS ITS EXACT TASK, by the same builder. */
-  const feed = await eventFeed(db, { identity: 'OPERATOR' });
+  const feed = await eventFeed(db, { identity: 'BRAY' });
   const fa = feed.find((r) => r.id === rowA.id), fb = feed.find((r) => r.id === rowB.id);
   eq('the feed row of A has the very address its push has', [fa.url, fb.url], [first.url, second.url]);
   eq('  and the routing contract: notification_id is the row id, task_id the obligation, a target type and entity',

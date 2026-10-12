@@ -31,7 +31,10 @@ export const AREAS = {
   OPERATIONS: 'OPERATIONS',
   FINANCIAL_BACK_OFFICE: 'FINANCIAL_BACK_OFFICE',
   SYSTEM_MAINTENANCE: 'SYSTEM_MAINTENANCE',
-  DRIVER_EXECUTION: 'DRIVER_EXECUTION'
+  DRIVER_EXECUTION: 'DRIVER_EXECUTION',
+  /* ASKING AND TEXTING IS BRAY'S (owner rule 2026-10-11, operator-release-b-1): customer texting and asking
+     drivers for availability. The barn, the routes and the exceptions stay Lyle's. */
+  ASKS_AND_TEXTS: 'ASKS_AND_TEXTS'
 };
 
 /* Default owner per area. DRIVER_EXECUTION never reaches an Operator screen —
@@ -41,7 +44,8 @@ const AREA_OWNER = {
   OPERATIONS: OWNERS.LYLE,
   FINANCIAL_BACK_OFFICE: OWNERS.BRAY,
   SYSTEM_MAINTENANCE: OWNERS.BRAY,
-  DRIVER_EXECUTION: null
+  DRIVER_EXECUTION: null,
+  ASKS_AND_TEXTS: OWNERS.BRAY
 };
 
 /* ---------------------------------------------------------------------------
@@ -56,12 +60,14 @@ const AREA_OWNER = {
 const AREA_BY_TYPE = {
   /* ---- the customer and the day: Lyle ---- */
   CUSTOMER_MESSAGE_ACK: AREAS.OPERATIONS,
-  CUSTOMER_MESSAGE_DAY_BEFORE: AREAS.OPERATIONS,
+  /* THE DAY-BEFORE CUSTOMER TEXT IS BRAY'S (owner rule 2026-10-11; was Lyle's). Customer texting is his; the route
+     it waits on (OBLIGATION_APPROVE_ROUTE below) is still Lyle's to approve. */
+  CUSTOMER_MESSAGE_DAY_BEFORE: AREAS.ASKS_AND_TEXTS,
   /* TOMORROW'S CUSTOMER TIMES, WAITING ON THE ROUTE (5.0H.79F). The day-before
      texts only exist once a route is approved, so before that they were simply
      absent — Lyle saw nothing and could not know four texts were owed. This is
      the card that makes the absence visible, and approving the route is his. */
-  CUSTOMER_TIMES_WAITING: AREAS.OPERATIONS,
+  CUSTOMER_TIMES_WAITING: AREAS.ASKS_AND_TEXTS,
   OBLIGATION_APPROVE_ROUTE: AREAS.OPERATIONS,
   OBLIGATION_REAPPROVE: AREAS.OPERATIONS,
   /* THE DAY-AFTER REVIEW IS THE PERSON WHO RAN THE DAY'S (P1, 2026-09-20).
@@ -88,7 +94,9 @@ const AREA_BY_TYPE = {
   OBLIGATION_TRUCK_CAPACITY_CONCERN: AREAS.FINANCIAL_BACK_OFFICE,
   /* P3 — how many drivers Saturday needs is Lyle's call; a truck nobody has measured is Bray's
      errand. Same split as everything else: the day is operations, the fleet record is back office. */
-  OBLIGATION_DAY_STAFFING: AREAS.OPERATIONS,
+  /* HOW MANY DRIVERS THE DAY NEEDS IS NOW BRAY'S TOO (owner rule 2026-10-11; was Lyle's): a short day is solved
+     by asking drivers, which is his job. */
+  OBLIGATION_DAY_STAFFING: AREAS.ASKS_AND_TEXTS,
   /* A referred customer whose referrer is not driving: the day is Lyle's. */
   OBLIGATION_REFERRER_NOT_DRIVING: AREAS.OPERATIONS,
   OBLIGATION_GET_TRUCK_INFO: AREAS.SYSTEM_MAINTENANCE,
@@ -97,7 +105,9 @@ const AREA_BY_TYPE = {
   OBLIGATION_THANK_REVIEWER: AREAS.FINANCIAL_BACK_OFFICE,
   OBLIGATION_REVIEW_SERVICE_FOLLOW_UP: AREAS.FINANCIAL_BACK_OFFICE,
   OBLIGATION_MATCH_REVIEWER: AREAS.FINANCIAL_BACK_OFFICE,
-  DRIVER_DROPPED_OUT: AREAS.OPERATIONS,
+  /* A DRIVER WHO DROPPED OUT IS BRAY'S (owner rule 2026-10-11; was Lyle's): he finds the replacement by asking
+     drivers. Approving the repaired route (OBLIGATION_ROUTE_REPAIR_NEEDS_APPROVAL) stays Lyle's. */
+  DRIVER_DROPPED_OUT: AREAS.ASKS_AND_TEXTS,
   /* notify-lyle-1: a driver who has not left the barn by the planned time is the day itself. */
   ROUTE_NOT_STARTED: AREAS.OPERATIONS,
   /* ops-lane-1: shared with Bray (SHARED_TYPES below); filed under OPERATIONS for the feed. */
@@ -110,12 +120,13 @@ const AREA_BY_TYPE = {
      stages of the day are operations, so the outreach card — who to ask, the words, the answers —
      sits on Lyle's TODAY beside the staffing answer it comes from. A confirmed driver's shift
      changing is still Bray's to follow up (below). */
-  OBLIGATION_DRIVER_OUTREACH: AREAS.OPERATIONS,
-  OBLIGATION_DRIVER_SHIFT_CHANGED: AREAS.FINANCIAL_BACK_OFFICE,
-  OBLIGATION_DRIVER_COMMITMENT_CHANGED: AREAS.FINANCIAL_BACK_OFFICE,
+  /* Release B (owner rule 2026-10-11) moves it back to Bray: he asks the drivers, by one group text. */
+  OBLIGATION_DRIVER_OUTREACH: AREAS.ASKS_AND_TEXTS,
+  OBLIGATION_DRIVER_SHIFT_CHANGED: AREAS.ASKS_AND_TEXTS,
+  OBLIGATION_DRIVER_COMMITMENT_CHANGED: AREAS.ASKS_AND_TEXTS,
   DRIVER_NOT_TRAINED: AREAS.OPERATIONS,
   DRIVER_NOT_PAIRED: AREAS.OPERATIONS,
-  AVAILABILITY_GAP: AREAS.OPERATIONS,
+  AVAILABILITY_GAP: AREAS.ASKS_AND_TEXTS,
   BRING_LOAD: AREAS.OPERATIONS,
   DRIVER_CLOSEOUT_OPEN: AREAS.OPERATIONS,
   STOP_LEFT_UNFINISHED: AREAS.OPERATIONS,
@@ -163,7 +174,7 @@ const AREA_BY_TYPE = {
      for a delivery Lyle ran — his decision, not a reconciliation. */
   PROBLEM_CUSTOM_COUNT_DEVIATION: AREAS.OPERATIONS,
   OBLIGATION_ACKNOWLEDGE: AREAS.OPERATIONS,
-  OBLIGATION_DAY_BEFORE: AREAS.OPERATIONS,
+  OBLIGATION_DAY_BEFORE: AREAS.ASKS_AND_TEXTS,
   OBLIGATION_LONG_DISTANCE_PRICE_REQUIRED: AREAS.OPERATIONS,
   OBLIGATION_SOURCE_ITEM_CONFLICT: AREAS.OPERATIONS,
   CUSTOMER_MESSAGE_UPDATE: AREAS.OPERATIONS,

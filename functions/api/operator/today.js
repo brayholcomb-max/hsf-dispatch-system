@@ -1602,7 +1602,7 @@ export const onRequestGet = handler(async (context) => {
     /* WHOSE SCREEN THIS IS, said out loud. A reader who does not know which
        identity asked cannot tell a quiet morning from a filtered one. */
     viewer_identity: identity,
-    viewer_area_owner: identity === OWNERS.BRAY ? 'FINANCIAL_BACK_OFFICE + SYSTEM_MAINTENANCE'
+    viewer_area_owner: identity === OWNERS.BRAY ? 'FINANCIAL_BACK_OFFICE + SYSTEM_MAINTENANCE + ASKS_AND_TEXTS'
       : (identity === OWNERS.LYLE ? 'OPERATIONS' : 'ALL'),
     other_owner: otherOwner,
     other_owner_count: viewAll ? owned.filter((n) => !isMine(n, identity)).length : forOther.length,

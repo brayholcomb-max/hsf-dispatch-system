@@ -41,7 +41,8 @@ import { closeSlack, dayBeforePromiseSlack, worseSlack, nextLevel, rankOf, level
 import { clockWords } from './delivery-window.mjs';
 import { closeDeliveredRecoveries } from './service-recovery-close.mjs';
 import { sendPush, VAPID_PUBLIC_KEY, NOTIFICATION_TEXT } from './web-push.mjs';
-import { readRules, decide, recipientsFor } from './notify-rules.mjs';
+import { readRules, decide, recipientsFor, cardKeyFor } from './notify-rules.mjs';
+import { snoozedTasks, SUPPRESS_PREFIX, suppressKey } from './task-actions.mjs';
 import { PUSH_KINDS, isPushKind, notificationFor, loadFacts, targetFor, notifyUrl, shortDay } from './notify-target.mjs';
 import { routesNotStarted } from './route-not-started.mjs';
 import { reorderEvent } from './reorder-notify.mjs';
@@ -288,6 +289,7 @@ async function deriveDesired(db, { today, now }) {
        obligation. The obligation id is the identity: a new one after a close is a new state. */
     ev.state_key = o.type === 'DAY_STAFFING' ? 'STAFFING:' + o.entity_id : 'OBL:' + o.id;
     ev.occurred_at = o.created_at;
+    ev.task_suppress = suppressKey(o.type, o.entity_type, o.entity_id);
     put(ev);
   }
   for (const r of dropped) {
@@ -342,7 +344,7 @@ async function deriveDesired(db, { today, now }) {
       delivery_date: e.route_date || null, owner: ownerFor('PROBLEM_' + e.type), open_screen: money ? 'money' : 'today',
       summary: money ? 'A payment does not match what was due'
         : (e.type === 'DAMAGE' ? 'Damage or a safety issue was reported at a delivery' : 'A customer complaint was reported at a delivery'),
-      occurred_at: e.created_at, state_key: 'EXC:' + e.id,
+      occurred_at: e.created_at, state_key: 'EXC:' + e.id, task_suppress: SUPPRESS_PREFIX + 'exception|' + e.id,
       push_category: money ? 'PAYMENT_MISMATCH' : 'CUSTOMER_COMPLAINT' });
   }
   for (const s of recovery) {
@@ -445,6 +447,83 @@ export async function recordEvent(db, ev, ts = nowIso()) {
   return full;
 }
 
+/* A PERSON'S SNOOZE AND DON'T ASK AGAIN REACH THE FEED AND THE PUSH (task-actions.mjs, release B).
+ * Until now they only hid a card on TODAY: a snoozed task still wrote its feed row and still buzzed the
+ * phone. The occurrence is the one task (obl:/exc:/stop:/drop:/late: card key) or, for DON'T ASK AGAIN,
+ * the one type on the one entity.
+ *
+ *   SNOOZED      the event is HELD: no new row is written, a defined escalation to a worse level waits too
+ *                (the row already there is left exactly as it is), and nothing is pushed. When the snooze
+ *                runs out the next sync derives it again and it is written and pushed like any new alert.
+ *   DON'T ASK    never derived for that occurrence, so never written and never pushed. (The occurrence is
+ *                closed, so a row it had resolves in the usual way.) Another entity of the same type, or
+ *                the same entity under another type, is untouched.
+ * Only events still DESIRED are held: if the truth behind a snoozed row cleared, the row resolves. */
+export async function holdsFor(db, events, nowMs) {
+  const list = [...events];
+  const snoozed = new Set(), suppressed = new Set(), returned = new Map();
+  if (!list.length) return { snoozed, suppressed, returned };
+  const sn = await snoozedTasks(db, nowMs).catch(() => new Map());
+  /* A snooze that has just run out: the alert returns AT that moment, so it is news again and can buzz once. */
+  const { results: snRows = [] } = await db.prepare(`SELECT key, value_json FROM operator_settings WHERE key LIKE 'task_snooze:%'`)
+    .all().catch(() => ({ results: [] }));
+  const ended = new Map();
+  for (const r of snRows) {
+    let v = null; try { v = JSON.parse(r.value_json); } catch { v = null; }
+    if (v && v.until && Date.parse(v.until) <= nowMs) ended.set(String(r.key).slice('task_snooze:'.length), v.until);
+  }
+  let sup = new Set();
+  if (list.some((e) => e.task_suppress)) {
+    const { results = [] } = await db.prepare(`SELECT key FROM operator_settings WHERE key LIKE ?`)
+      .bind(SUPPRESS_PREFIX + '%').all().catch(() => ({ results: [] }));
+    sup = new Set(results.map((r) => r.key));
+  }
+  for (const e of list) {
+    const ck = cardKeyFor(e);
+    if (ck && sn.has(ck)) snoozed.add(e.state_key);
+    else if (ck && ended.has(ck)) returned.set(e.state_key, ended.get(ck));
+    if (e.task_suppress && sup.has(e.task_suppress)) suppressed.add(e.state_key);
+  }
+  return { snoozed, suppressed, returned };
+}
+async function holdDesired(db, desired, activeRows, now) {
+  const { snoozed, suppressed, returned } = await holdsFor(db, desired.values(), Date.parse(now));
+  /* An alert that was held and is written for the first time now happened when the snooze ended. */
+  if (returned.size) {
+    const have = new Set(activeRows.map((r) => r.state_key));
+    for (const [k, until] of returned) {
+      const ev = desired.get(k);
+      if (ev && !have.has(k) && Date.parse(until) > Date.parse(ev.occurred_at || 0)) ev.occurred_at = until;
+    }
+  }
+  if (!snoozed.size && !suppressed.size) return activeRows;
+  for (const k of snoozed) desired.delete(k);
+  for (const k of suppressed) desired.delete(k);
+  return activeRows.filter((r) => !snoozed.has(r.state_key));
+}
+
+/* The same two questions for events that already exist and are about to be pushed (an alert written before
+   the person tapped SNOOZE or DON'T ASK AGAIN must not buzz after it). */
+async function heldAtDispatch(db, evs, nowMs) {
+  const sn = await snoozedTasks(db, nowMs).catch(() => new Map());
+  const { results: supRows = [] } = await db.prepare(`SELECT key FROM operator_settings WHERE key LIKE ?`)
+    .bind(SUPPRESS_PREFIX + '%').all().catch(() => ({ results: [] }));
+  const sup = new Set(supRows.map((r) => r.key));
+  if (!sn.size && !sup.size) return new Set();
+  const held = new Set();
+  for (const ev of evs) {
+    const ck = cardKeyFor(ev);
+    if (ck && sn.has(ck)) { held.add(ev.dedupe_key); continue; }
+    if (!sup.size) continue;
+    if (ev.source === 'EXCEPTION' && sup.has(SUPPRESS_PREFIX + 'exception|' + ev.subject_id)) { held.add(ev.dedupe_key); continue; }
+    if (ev.obligation_id) {
+      const o = await db.prepare(`SELECT type, entity_type, entity_id FROM operator_obligations WHERE id = ?`).bind(ev.obligation_id).first().catch(() => null);
+      if (o && sup.has(suppressKey(o.type, o.entity_type, o.entity_id))) held.add(ev.dedupe_key);
+    }
+  }
+  return held;
+}
+
 /* Diff `desired` (Map state_key → event) against the ACTIVE rows of the given sources and write the
    difference in one batch. Returns the rows that became active (for push). */
 async function applyDesired(db, desired, activeRows, { info = [], ts = nowIso() } = {}) {
@@ -458,6 +537,12 @@ async function applyDesired(db, desired, activeRows, { info = [], ts = nowIso() 
          names, a stop's minutes), and the one line keeps up with them. */
       if (want.summary && want.summary !== row.summary) {
         stmts.push(db.prepare(`UPDATE operator_events SET summary = ? WHERE id = ?`).bind(String(want.summary).slice(0, 300), row.id));
+      }
+      /* WHOSE IT IS follows the ownership map (task-ownership.mjs), not the map as it stood when the row was
+         first written: when the owner's rules move a kind of work between Lyle and Bray, the rows still open
+         move with it on the next sync, so no one-time backfill is needed. Resolved rows keep their history. */
+      if (want.owner && want.owner !== row.owner) {
+        stmts.push(db.prepare(`UPDATE operator_events SET owner = ? WHERE id = ?`).bind(want.owner, row.id));
       }
       continue;
     }
@@ -599,7 +684,8 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
       }
     }
   }
-  const activated = await applyDesired(db, desired, activeRows, { ts: now });
+  const keptRows = await holdDesired(db, desired, activeRows, now);
+  const activated = await applyDesired(db, desired, keptRows, { ts: now });
   risks.sort((a, b) => a.slack_minutes - b.slack_minutes);
   return { risks, activated, evaluated: !!(lv && lv.is_delivery_day), policy };
 }
@@ -627,11 +713,13 @@ export async function syncOperatorEvents(db, env, { now = nowIso(), today = busi
      from evidence the database already holds — the make-up order completed — and it never
      invents a human decision: a case with no delivered fulfilment stays open. */
   const recoveriesClosed = await closeDeliveredRecoveries(db, { now }).catch(() => ({ closed: 0 }));
-  const [desired, { results: activeRows = [] }] = await Promise.all([
+  const [desired, { results: allActive = [] }] = await Promise.all([
     deriveDesired(db, { today, now }),
     db.prepare(`SELECT * FROM operator_events WHERE resolved_at IS NULL AND source <> 'PROMISE_RISK'`).all()
       .catch(() => ({ results: [] }))
   ]);
+  /* A snoozed or don't-ask-again occurrence is held back from the feed and the push (see holdsFor). */
+  const activeRows = await holdDesired(db, desired.active, allActive, now);
   const activated = await applyDesired(db, desired.active, activeRows, { info: desired.info, ts: now });
   const risk = await evaluatePromiseRisk(db, { date: today, now }).catch(() => ({ activated: [] }));
   const all = activated.concat(risk.activated || []);
@@ -700,9 +788,13 @@ async function attachIds(db, evs) {
 }
 
 export async function dispatchPushes(db, env, events, { now = nowIso(), fetchImpl, rules = null } = {}) {
-  const due = (events || []).filter((e) => e && e.push_category && isPushKind(e.push_category));
+  let due = (events || []).filter((e) => e && e.push_category && isPushKind(e.push_category));
   if (!due.length) return [];
   await attachIds(db, due);
+  /* Nothing buzzes for an occurrence a person snoozed or told HSF not to ask about again. */
+  const heldOut = await heldAtDispatch(db, due, Date.parse(now));
+  if (heldOut.size) due = due.filter((e) => !heldOut.has(e.dedupe_key));
+  if (!due.length) return [];
   const priv = env && env.HSF_VAPID_PRIVATE_KEY;
   /* THE OWNER'S RULES (notify-rules.mjs): which kinds buzz, who gets them, quiet hours. */
   const R = rules || await readRules(db);

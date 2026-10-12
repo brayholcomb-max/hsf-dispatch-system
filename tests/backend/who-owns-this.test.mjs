@@ -116,7 +116,7 @@ const bAreas = new Set((bt.data.needs_you || []).map((n) => n.area));
    one area for the feed; it is not "the other owner's work on this screen". */
 const bShared = (bt.data.needs_you || []).filter((n) => (n.shared_owners || []).length);
 ok('  everything on it is back office or maintenance (or a card shared with Lyle by design)',
-   (bt.data.needs_you || []).every((n) => (n.shared_owners || []).length || n.area === 'FINANCIAL_BACK_OFFICE' || n.area === 'SYSTEM_MAINTENANCE'),
+   (bt.data.needs_you || []).every((n) => (n.shared_owners || []).length || n.area === 'FINANCIAL_BACK_OFFICE' || n.area === 'SYSTEM_MAINTENANCE' || n.area === 'ASKS_AND_TEXTS'),
    [...bAreas]);
 ok('  he is told somebody is owed wages', bTypes.has('EMPLOYEE_OWED'),
    [...bTypes].slice(0, 12));

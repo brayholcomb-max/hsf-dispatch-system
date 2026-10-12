@@ -110,7 +110,7 @@ const noJargon = (t) => !/\d{4}-\d{2}-\d{2}|_[A-Z]{3,}|undefined|NaN|WORK_OFFER|
 
 console.log('\n== LYLE: the answer, and whose move it is ==');
 {
-  const lyle = await launch('OPERATOR');
+  const lyle = await launch('BRAY');   /* the asker: Bray (owner rule 2026-10-11; the variable keeps its old name) */
   if (!lyle) { console.log('NOT RUN — Chrome'); process.exit(0); }
   ok('Lyle\u2019s app opens', await waitFor(lyle, `!document.getElementById('tabs').hidden`, 60000));
   await waitFor(lyle, `document.querySelectorAll('#needsBody .exc').length > 0`, 30000);
@@ -119,19 +119,19 @@ console.log('\n== LYLE: the answer, and whose move it is ==');
      "d" (/Asking d+ driver/ matches nothing), so it is written \\d to arrive as \d. */
   const card = await lyle.eval(`(function(){var c=Array.prototype.find.call(document.querySelectorAll('#needsBody .exc'),function(x){return /Zzdo/.test(x.innerText)||/Asking \\d+ driver|Bray is contacting|waiting on Bray/.test(x.innerText);});
     if(!c)return null; c.scrollIntoView({block:'center'}); return c.innerText;})()`);
-  ok('Lyle\u2019s staffing card says how many, how many confirmed, and that asking is under way', card && /needed/.test(card) && /Asking \d+ driver/.test(card), card);
-  ok('  no driver names for Lyle to text', card && !/Lowell|Bowman|Sawyer|Colby/.test(card), card);
+  ok('Bray\u2019s staffing card says how many, how many confirmed, and that asking is under way', card && /needed/.test(card) && /Asking \d+ driver/.test(card), card);
+  ok('  no driver names to text one by one', card && !/Lowell|Bowman|Sawyer|Colby/.test(card), card);
   /* OS1 owner decision: Lyle asks drivers, so CONTACT DRIVERS is his (G). */
-  ok('  and Lyle is handed CONTACT DRIVERS (G)', await waitFor(lyle, `document.querySelectorAll('[data-act="outreach-open"]').length > 0`, 30000));
+  ok('  and Bray is handed CONTACT DRIVERS', await waitFor(lyle, `document.querySelectorAll('[data-act="outreach-open"]').length > 0`, 30000));
   await wait(300); await lyle.screenshot('do1-lyle-needs-one-driver-390');
   lyle.close();
 }
 
 console.log('\n== LYLE asks: who to text, and what to say ==');
-/* The variable keeps its old name; since OS1 the person who asks is Lyle (OPERATOR). */
-const bray = await launch('OPERATOR');
+/* Since 2026-10-11 the person who asks the drivers is Bray (it was Lyle under OS1). */
+const bray = await launch('BRAY');
 ok('Bray\u2019s app opens', await waitFor(bray, `!document.getElementById('tabs').hidden`, 60000));
-ok('Lyle\u2019s TODAY carries CONTACT DRIVERS', await waitFor(bray, `document.querySelectorAll('[data-act="outreach-open"]').length > 0`, 30000));
+ok('Bray\u2019s TODAY carries CONTACT DRIVERS', await waitFor(bray, `document.querySelectorAll('[data-act="outreach-open"]').length > 0`, 30000));
 await bray.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','outreach-open');b.setAttribute('data-date',${JSON.stringify(REQ)});
   document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
 ok('the sheet lists the drivers', await waitFor(bray, `document.querySelectorAll('#sheetBody .dro').length > 1`, 20000));
@@ -226,7 +226,7 @@ const other = vt2.candidates.find((c) => c.driver_id !== soft.driver_id && c.dri
 if (other) {
   await bray.eval(`(function(){
     document.querySelector('[data-act="outreach-answer"][data-id="${other.driver_id}"][data-answer="NO"]').click(); return 1;})()`);
-  ok('a NO shows as can\u2019t this day, with a red NO label', await waitFor(bray, `/CAN\u2019T THIS DAY/.test(document.getElementById('sheetBody').innerText) && !!document.querySelector('[data-oc="${other.driver_id}"] .ans-label.ans-no')`, 20000));
+  ok('a NO moves him to the CAN\u2019T row, with a red NO label', await waitFor(bray, `(function(){var c=document.querySelector('[data-oc="${other.driver_id}"]');return !!c && c.getAttribute('data-group')==='CANNOT' && !!c.querySelector('.ans-label.ans-no');})()`, 20000));
   await bray.eval(`(function(){var c=document.querySelector('[data-oc="${other.driver_id}"]'); if(c){c.scrollIntoView({block:'start'}); window.scrollBy(0,-8);} return 1;})()`);
   await bray.screenshot('do1-driver-declined-390');
 } else ok('a second soft candidate exists to decline', false);
@@ -234,13 +234,13 @@ bray.close();
 
 console.log('\n== LYLE: staffing ready ==');
 {
-  const lyle = await launch('OPERATOR');
+  const lyle = await launch('BRAY');   /* the asker: Bray (owner rule 2026-10-11; the variable keeps its old name) */
   await waitFor(lyle, `!document.getElementById('tabs').hidden`, 60000);
   await waitFor(lyle, `document.querySelectorAll('#needsBody .exc').length > 0`, 30000);
   await lyle.eval(`document.querySelectorAll('details').forEach(function(d){d.open=true;});1`);
   const card = await lyle.eval(`(function(){var c=Array.prototype.find.call(document.querySelectorAll('#needsBody .exc'),function(x){return /Staffing ready/.test(x.innerText);});
     if(!c)return null; c.scrollIntoView({block:'center'}); return c.innerText;})()`);
-  ok('Lyle: the tight day reads "Staffing ready", with Bray lining up a backup', card && /Staffing ready · \d+ confirmed/.test(card) && /line up a backup/.test(card), card);
+  ok('Bray: the tight day reads "Staffing ready", with Bray lining up a backup', card && /Staffing ready · \d+ confirmed/.test(card) && /line up a backup/.test(card), card);
   ok('  and no names to text', card && !/Lowell|Bowman|Sawyer/.test(card), card);
   await wait(300); await lyle.screenshot('do1-lyle-staffing-ready-390');
   lyle.close();

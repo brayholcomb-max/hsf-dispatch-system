@@ -65,8 +65,8 @@ await sync();
 {
   const e = active('DRIVER_REQUIRED');
   eq('one DRIVER_REQUIRED', e.length, 1);
-  eq('  ACTION_REQUIRED, category DRIVER_REQUIRED, Lyle’s', [e[0].severity, e[0].push_category, e[0].owner],
-     ['ACTION_REQUIRED', 'DRIVER_REQUIRED', 'OPERATOR']);
+  eq('  ACTION_REQUIRED, category DRIVER_REQUIRED, Bray’s (he asks the drivers; owner rule 2026-10-11)', [e[0].severity, e[0].push_category, e[0].owner],
+     ['ACTION_REQUIRED', 'DRIVER_REQUIRED', 'BRAY']);
 }
 await raiseMany(db, [{ type: 'DAY_STAFFING', entityType: 'delivery_day', entityId: addDays(today, 20), urgency: 'HIGH',
   summary: 'ONE MORE DRIVER NEEDED' }]);
@@ -96,11 +96,11 @@ ins(raw, 'push_subscriptions', { id: 'sub_bray', identity: 'BRAY', endpoint: 'ht
        .map((x) => [x.delivered, x.rounds, x.attempted, x.last_attempt_at, x.e]),
      [[0, 0, 0, null, 'NOT_CONFIGURED']]);
   const r = await pushNow();
-  eq('once Lyle’s phone is subscribed, the fresh shortage buzzes Lyle — once', [r.length, pushes.length], [1, 1]);
-  ok('  to Lyle’s phone, not Bray’s', /lyle$/.test(pushes[0]), pushes);
+  eq('once the phones are subscribed, the fresh shortage buzzes Bray — once', [r.length, pushes.length], [1, 1]);
+  ok('  to Bray’s phone, not Lyle’s (he asks the drivers)', /bray$/.test(pushes[0]), pushes);
   const again = await pushNow();
   eq('  the same state again: no second buzz', [again.length, pushes.length], [0, 1]);
-  const lock = await latestPushFor(db, 'https://web.push.apple.com/lyle', { now: clock });
+  const lock = await latestPushFor(db, 'https://web.push.apple.com/bray', { now: clock });
   ok('  the lock screen says what happened and the one thing to do, never a phone, address or amount',
      /^A driver is needed /.test(lock.title) && /Tap to see who is free/.test(lock.body) && !/Pat|Smith|\$|\d{3}-/.test(lock.title + lock.body), lock);
   /* notify-deeplink-1: the day, at who is available, carrying its own alert id and the task it points to. */
