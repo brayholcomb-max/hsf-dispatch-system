@@ -18,7 +18,7 @@
   'use strict';
 
 
-  var OPERATOR_BUILD = 'Operator 5.0H.106.13';
+  var OPERATOR_BUILD = 'Operator 5.0H.106.14';
 
   var state = {
     screen: 'today',
@@ -1000,16 +1000,15 @@
      from NEW. Evidence means a record, or it means nothing. */
   function ackBlock(o) {
     var ack = o.acknowledgment || {};
-    if (ack.sent) {
-      /* The whole record, visibly: when, who, HOW (the channel — sent_display
-         already names a non-SMS channel itself), and the exact words. Evidence
-         a screenshot can carry. */
-      return '<p class="statusline okline">' +
-        esc(ack.sent_display || 'Acknowledged') +
-        (ack.channel === 'SMS' ? ' \u00b7 SMS' : '') +
-        (ack.sent_body ? '<br><span class="sub">\u201c' + esc(ack.sent_body) + '\u201d</span>' : '') +
-        '</p>';
-    }
+    /* A SENT TEXT IS HISTORY, NOT A TASK (orders-condensed-1, 5.0H.106.14; owner 2026-10-12: "take out
+       the text that have been previously sent when people look through orders, takes up too much space
+       and it doesnt matter once it is sent ... the main things that matters is what needs to be sent").
+
+       The list card used to carry the whole record here, a green "SENT [time] BY [who] · SMS" block with
+       the exact words, on every acknowledged order. Evidence is kept, not hidden away: the server still
+       holds the record, and OPEN shows every sent text in the order sheet (sentHistoryHtml). The card
+       itself says nothing about a text that has gone, and no replacement line either. */
+    if (ack.sent) return '';
     if (String(o.order_status || '').toUpperCase() !== 'NEW') return '';
     /* NO PLAIN THANK-YOU FOR AN ORDER WITH NO PACKAGE (intake-no-package-1): there is nothing to confirm
        yet. The TODAY card asks the customer what they want; this order is not a normal order. */
@@ -1018,14 +1017,38 @@
         '<br><span class="sub">There is nothing to confirm yet. Ask what they want (TODAY has the text), ' +
         'then add the package or the custom line here.</span></p>';
     }
-    return '<div style="margin-top:8px">' +
+    /* WHAT STILL NEEDS SENDING, IN ONE LINE: what is owed, and the existing action. The draft's words are
+       one tap away (the button opens them); they are not printed on the card. */
+    return '<div class="rowcard-owed" data-owed="ack">' +
       (o.phone_ok === false
-        ? '<span class="pill pill--bad">PHONE NEEDED</span> ' +
-          '<span class="sub">No number, so there is nothing to send. Add one, or use ' +
-          'ALREADY HANDLED on TODAY.</span>'
-        : btnHtml('ACKNOWLEDGE \u2014 SUGGESTED DRAFT', 'ack', o.id, 'btn--primary btn--sm')) +
-      '<span class="sub" style="margin-left:8px">Confirms you received the order. It does not schedule anything.</span>' +
+        ? '<span class="rowcard-owed__what"><span class="pill pill--bad">PHONE NEEDED</span> No number, nothing to send.</span>'
+        : '<span class="rowcard-owed__what">Confirmation text to send</span>' +
+          btnHtml('ACKNOWLEDGE', 'ack', o.id, 'btn--primary btn--sm')) +
       '</div>';
+  }
+
+  /* EVERY TEXT ALREADY SENT FOR AN ORDER, in the order sheet and nowhere on a list (orders-condensed-1).
+     Collapsed: it is a record to look up, not a thing to do. `texts` is the server's own communication
+     history for the order (detail endpoint, `sent_texts`); nothing is derived here. */
+  var SENT_KIND_WORDS = {
+    ACK_SENT: 'Confirmation', DAY_BEFORE_SENT: 'Day-before text', DAY_BEFORE_UPDATE_SENT: 'Day-before update',
+    FOLLOW_UP_SENT: 'Check-in', ETA_SENT: 'Arrival text', THANK_YOU_SENT: 'Thank-you',
+    CUSTOMER_UPDATE_SENT: 'Customer update'
+  };
+  function sentHistoryHtml(texts) {
+    texts = texts || [];
+    if (!texts.length) return '';
+    return '<details class="det sentlog" data-sent-history>' +
+      '<summary>Texts already sent \u00b7 ' + texts.length + '</summary>' +
+      texts.map(function (t) {
+        var kind = SENT_KIND_WORDS[String(t.type || '')] || String(t.type || 'Text').replace(/_/g, ' ').toLowerCase();
+        return '<div class="sentlog-item">' +
+          '<p class="sub"><strong>' + esc(kind) + '</strong> \u00b7 SENT ' + esc(t.sent_display || '') +
+            (t.channel && t.channel !== 'SMS' ? ' \u00b7 ' + esc(t.channel) : ' \u00b7 SMS') + '</p>' +
+          (t.body_text ? '<p class="sentlog-body">\u201c' + esc(t.body_text) + '\u201d</p>' : '') +
+        '</div>';
+      }).join('') +
+    '</details>';
   }
 
   /* ---------- TODAY: the default home ---------- */
@@ -3939,6 +3962,7 @@
         (finished ? fieldHtml('o_reason', 'Reason for this correction (required)', '') : '') +
         '<p class="sub">Source: ' + esc(o.source_type || 'manual') +
           (d.assignment ? ' · on the ' + esc(d.assignment.route_date) + ' route' : '') + '</p>' +
+        sentHistoryHtml(d.sent_texts) +
 
         /* THE RARE ONE, KEPT RARE.
 
