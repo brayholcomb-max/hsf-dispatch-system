@@ -42,6 +42,7 @@ import { dayCard, foldDayCards, planStageLabel, nextDeliveryDay } from '../../_l
 import { storedStaffing } from '../../_lib/staffing-refresh.mjs';
 import { properFirstName } from '../../_lib/customer-name.mjs';
 import { noPackageText, fillHint, hasNoPackage } from '../../_lib/no-package.mjs';
+import { nudgeSchedule, nudgeText, agoWords, inWords, NUDGE_TYPE, NO_PACKAGE_ASKED } from '../../_lib/customer-waits.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -398,6 +399,23 @@ export const onRequestGet = handler(async (context) => {
       n.phone_ok = digits.length >= 10;
       n.fill_hint = hasNoPackage(o) && fillHint(o);
       n.body_text = n.phone_ok ? noPackageText(o, actor) : null;
+      /* ASKED (the waiting box, 5.0H.120.8): the question went out, by TEXT / COPY here or outside the app. The card says so, dates it, and
+         follows the waiting box's rule for the next nudge (about 2 days, sooner near the day, at most 2, then CALL THEM). */
+      const askedRow = await db.prepare(`SELECT occurred_at, actor_id, channel FROM communication_events WHERE order_id = ? AND type = ? AND status = 'SENT' ORDER BY occurred_at LIMIT 1`)
+        .bind(o.id, NO_PACKAGE_ASKED).first();
+      if (askedRow) {
+        const clock = testControlsEnabled(context.env) && Number(new URL(context.request.url).searchParams.get('now_ms')) > 1e12
+          ? Number(new URL(context.request.url).searchParams.get('now_ms')) : Date.now();
+        const { results: nudges = [] } = await db.prepare(`SELECT occurred_at FROM communication_events WHERE order_id = ? AND type = ? AND status = 'SENT' AND occurred_at >= ? ORDER BY occurred_at`)
+          .bind(o.id, NUDGE_TYPE.PACKAGE, askedRow.occurred_at).all();
+        const sched = nudgeSchedule({ askedAt: askedRow.occurred_at, targetDate: o.planned_date || o.requested_date || null, nudges: nudges.map((x) => x.occurred_at), now: clock });
+        n.asked = {
+          at: askedRow.occurred_at, by: askedRow.actor_id || null, outside: askedRow.channel === 'OUTSIDE', ago: agoWords(askedRow.occurred_at, clock),
+          follow_up: { state: sched.state, due_at: sched.due_at, nudges_sent: sched.nudges_sent,
+            draft: sched.state === 'DUE' && n.phone_ok ? nudgeText({ kind: 'PACKAGE', order: o, actor, targetDate: o.planned_date || o.requested_date || null }) : null,
+            words: sched.state === 'CALL_THEM' ? 'Followed up twice. Call them.' : (sched.state === 'NOT_YET' ? 'Follow-up ' + inWords(sched.due_at, clock) : '') }
+        };
+      }
       n.recommended_action = n.body_text ? null
         : (n.phone_ok ? 'Add their name to the order, then the text is ready.' : 'No usable phone number. Add one to the order, or call.');
     } catch { /* the card still draws, with the order action */ }

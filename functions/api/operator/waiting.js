@@ -15,7 +15,8 @@
 import { handler, ok, badRequest, readJson, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
-import { waitingBox, WAIT_KINDS, NUDGE_TYPE, WAIT_RESOLVED } from '../../_lib/customer-waits.mjs';
+import { waitingBox, WAIT_KINDS, NUDGE_TYPE, WAIT_RESOLVED, NO_PACKAGE_ASKED } from '../../_lib/customer-waits.mjs';
+import { hasNoPackage, NO_PACKAGE_OPEN_STATUSES } from '../../_lib/no-package.mjs';
 
 /* TEST CONTROL (HSF_TEST_CONTROLS only, off in production): the clock the box is read at, so a suite can stand two days on without waiting. */
 const clockFor = (context, v) => {
@@ -44,6 +45,36 @@ export const onRequestPost = handler(async (context) => {
   const by = actor.identity;
 
   const nowMs = clockFor(context, body.now_ms);
+
+  /* ASKED: the question about an order with NO PACKAGE went out (TEXT / COPY on the NO_PACKAGE card), or was asked outside the app
+     (by phone, or a text from Bray's own phone). It records ONE fact, once, and the order is in the box from then on. A second press
+     of TEXT AGAIN records nothing new: the ask stays dated from the first. Nothing is sent and no package is chosen. */
+  if (action === 'ASKED') {
+    if (kind !== 'PACKAGE') return badRequest('Only the package question is recorded this way.');
+    const o = await db.prepare(`SELECT * FROM orders WHERE id = ?`).bind(orderId).first();
+    if (!o) return badRequest('No such order.');
+    if (!hasNoPackage(o) || !NO_PACKAGE_OPEN_STATUSES.includes(String(o.order_status || '').toUpperCase())) {
+      return badRequest('That order has a package now, so nobody needs to be asked.', { gone: true });
+    }
+    const prior = await db.prepare(`SELECT id, occurred_at FROM communication_events WHERE order_id = ? AND type = ? AND status = 'SENT' ORDER BY occurred_at LIMIT 1`)
+      .bind(orderId, NO_PACKAGE_ASKED).first();
+    if (prior) return ok({ order_id: orderId, kind, already: true, asked_at: prior.occurred_at });
+    const via = String(body.via || 'TEXT').toUpperCase();
+    if (!['TEXT', 'COPY', 'OUTSIDE'].includes(via)) return badRequest('via must be TEXT, COPY or OUTSIDE');
+    const note = String(body.note || '').trim().slice(0, 300);
+    const text = via === 'OUTSIDE' ? 'Asked outside the app' + (note ? ': ' + note : '') : String(body.body_text || '').trim();
+    const ts = new Date(nowMs).toISOString();
+    await db.batch([
+      db.prepare(
+        `INSERT INTO communication_events (id, order_id, route_stop_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at, idempotency_key)
+         VALUES (?, ?, NULL, ?, ?, ?, 'OPERATOR', ?, 'SENT', ?, ?, ?)`
+      ).bind(newId('com'), orderId, NO_PACKAGE_ASKED, via === 'OUTSIDE' ? 'OUTSIDE' : 'SMS', text || null, by, ts, ts, body.idempotency_key ? String(body.idempotency_key) : null),
+      auditStatement(db, { actorType: 'OPERATOR', actorId: by, action: 'NO_PACKAGE_ASKED', entityType: 'order', entityId: orderId,
+        before: null, after: { via, note: note || null } })
+    ]);
+    return ok({ order_id: orderId, kind, recorded: true, via, asked_at: ts });
+  }
+
   const box = await waitingBox(db, actor, { now: nowMs });
   const row = box.rows.find((r) => r.order_id === orderId);
   if (!row || !row.kinds.includes(kind)) {

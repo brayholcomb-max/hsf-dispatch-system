@@ -200,7 +200,7 @@ console.log('\n== the client: the name screen, no PIN for a signed-in phone, a m
   const js = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
   const html = readFileSync(join(ROOT, 'operator/index.html'), 'utf8');
   const css = readFileSync(join(ROOT, 'operator/operator.css'), 'utf8');
-  ok('the build says 5.0H.120.7', /OPERATOR_BUILD = 'Operator 5\.0H\.120\.7'/.test(js), null);
+  ok('the build says 5.0H.120.8', /OPERATOR_BUILD = 'Operator 5\.0H\.120\.8'/.test(js), null);
   ok('the name card has BRAY and LYLE and nothing else to tap',
     /id="nameCard"/.test(html) && /data-name-enroll="BRAY"[^>]*>BRAY</.test(html) && /data-name-enroll="OPERATOR"[^>]*>LYLE</.test(html) &&
     (html.match(/<section[^>]*id="nameCard"[\s\S]*?<\/section>/)[0].match(/<button/g) || []).length === 2, null);

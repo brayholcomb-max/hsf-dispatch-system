@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.120.7';
+  var OPERATOR_BUILD = 'Operator 5.0H.120.8';
 
   var state = {
     screen: 'today',
@@ -3782,20 +3782,47 @@
         : one('btn--primary', 'more-open', 'OPEN DRIVERS &amp; TRUCKS', ' data-id="drivers"');
     } else if (nx.obligation_type === 'NO_PACKAGE') {
       /* AN ORDER WITH NO PACKAGE (intake-no-package-1). The ready text is on the card; the fix is the
-         ordinary order edit, and the card clears itself when the order has a package. */
-      actions = (nx.body_text
-          ? '<blockquote class="cardtext" data-no-package-text style="margin:8px 0;padding:8px 10px;border-left:3px solid var(--line,#999);white-space:pre-wrap;">' +
-              esc(nx.body_text) + '</blockquote>'
-          : '') +
-        '<div class="rowcard-actions">' +
-          (nx.body_text
-            ? '<button type="button" class="btn btn--primary" data-act="nopkg-sms" data-id="' + esc(nx.entity_id) + '">TEXT ' +
-                esc(String(nx.customer_first_name || 'THEM').toUpperCase()) + '</button>' +
-              '<button type="button" class="btn btn--dark" data-act="nopkg-copy" data-id="' + esc(nx.entity_id) + '">COPY TEXT</button>'
-            : '') +
-          '<button type="button" class="btn ' + (nx.body_text ? 'btn--quiet btn--sm' : 'btn--primary') + '" data-act="order-edit" data-id="' +
-            esc(nx.entity_id) + '">OPEN THIS ORDER</button>' +
-        '</div>';
+         ordinary order edit, and the card clears itself when the order has a package.
+         ASKED (the waiting box, 5.0H.120.8): once TEXT or COPY has been used, or the question was asked outside the app, the card says
+         "Asked <when>. Waiting on their answer.", TEXT AGAIN is demoted, and FOLLOW UP appears only when the waiting box's rule says it is
+         time (about two days, sooner near the day, never more than one per 48 hours, CALL THEM after two). */
+      var asked = nx.asked || null;
+      var fuState = asked && asked.follow_up ? asked.follow_up.state : null;
+      var firstUp = esc(String(nx.customer_first_name || 'THEM').toUpperCase());
+      var textBlock = nx.body_text
+        ? '<blockquote class="cardtext" data-no-package-text style="margin:8px 0;padding:8px 10px;border-left:3px solid var(--line,#999);white-space:pre-wrap;">' +
+            esc(nx.body_text) + '</blockquote>'
+        : '';
+      if (asked) {
+        var callDigits = String(nx.phone || '').replace(/[^0-9+]/g, '');
+        actions = '<p class="rowcard-meta" data-no-package-asked>Asked ' + esc(asked.ago) + (asked.outside ? ' (outside the app)' : '') +
+            (asked.by ? ' by ' + esc(msgqWho(asked.by)) : '') + '. Waiting on their answer.' +
+            (asked.follow_up && asked.follow_up.words ? ' ' + esc(asked.follow_up.words) + '.' : '') + '</p>' + textBlock +
+          '<div class="rowcard-actions">' +
+            (fuState === 'DUE' && asked.follow_up.draft
+              ? '<button type="button" class="btn btn--primary" data-act="nopkg-follow" data-id="' + esc(nx.entity_id) + '">FOLLOW UP</button>'
+              : (fuState === 'CALL_THEM' && callDigits
+                ? '<a class="btn btn--primary" data-no-package-call href="tel:' + esc(callDigits) + '">CALL THEM</a>'
+                : '<button type="button" class="btn btn--primary" data-act="order-edit" data-id="' + esc(nx.entity_id) + '">OPEN THIS ORDER</button>')) +
+            (nx.body_text
+              ? '<button type="button" class="btn btn--quiet btn--sm" data-act="nopkg-sms" data-id="' + esc(nx.entity_id) + '">TEXT AGAIN</button>' +
+                '<button type="button" class="btn btn--quiet btn--sm" data-act="nopkg-copy" data-id="' + esc(nx.entity_id) + '">COPY TEXT</button>'
+              : '') +
+            (fuState === 'DUE' || fuState === 'CALL_THEM'
+              ? '<button type="button" class="btn btn--quiet btn--sm" data-act="order-edit" data-id="' + esc(nx.entity_id) + '">OPEN THIS ORDER</button>' : '') +
+          '</div>';
+      } else {
+        actions = textBlock +
+          '<div class="rowcard-actions">' +
+            (nx.body_text
+              ? '<button type="button" class="btn btn--primary" data-act="nopkg-sms" data-id="' + esc(nx.entity_id) + '">TEXT ' + firstUp + '</button>' +
+                '<button type="button" class="btn btn--dark" data-act="nopkg-copy" data-id="' + esc(nx.entity_id) + '">COPY TEXT</button>'
+              : '') +
+            '<button type="button" class="btn ' + (nx.body_text ? 'btn--quiet btn--sm' : 'btn--primary') + '" data-act="order-edit" data-id="' +
+              esc(nx.entity_id) + '">OPEN THIS ORDER</button>' +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="nopkg-outside" data-id="' + esc(nx.entity_id) + '">ALREADY ASKED OUTSIDE THE APP</button>' +
+          '</div>';
+      }
     } else if (nx.obligation_type === 'REFERRER_NOT_DRIVING') {
       /* A REFERRED CUSTOMER WHOSE REFERRER IS NOT DRIVING (owner, 10/8). One action: open that day's
          drivers, to ask him. The override ("deliver without him") lives on the day itself. */
@@ -9272,7 +9299,7 @@
     'task-arm': 1, 'task-cancel': 1, 'alert-note-ok': 1, 'view-all-toggle': 1,
     /* Reading what this phone is doing with its own screen needs no network, and
        neither does copying a message that is already on the screen. */
-    'copy-display': 1, 'distance-copy': 1, 'nopkg-copy': 1, 'nopkg-sms': 1, 'fee-copy': 1, 'day-packet': 1, 'dp-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
+    'copy-display': 1, 'distance-copy': 1, 'nopkg-copy': 1, 'nopkg-sms': 1, 'nopkg-outside': 1, 'nopkg-follow': 1, 'fee-copy': 1, 'day-packet': 1, 'dp-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
     /* SAT-CREW: opening the crew control is only looking. */
     'crew-toggle': 1,
     /* customer-messaging-1: opening a row, copying its words, or going to its day is only looking. */
@@ -9442,6 +9469,8 @@
     if (act === 'fee-text-open') return openFeeTextSheet(id);
     if (act === 'fee-outcome') return recordFeeOutcome(id, t.getAttribute('data-outcome'));
     if (act === 'nopkg-copy' || act === 'nopkg-sms') return noPackageSend(id, act === 'nopkg-sms');
+    if (act === 'nopkg-outside') return noPackageOutside(id);
+    if (act === 'nopkg-follow') return noPackageFollow(id);
     if (act === 'fee-copy') return feeCopy();
     if (act === 'fee-sms') return feeSms();
     if (act === 'fee-different') return openFeeDifferentSheet(id);
@@ -13623,15 +13652,60 @@
   }
   /* The NO_PACKAGE card's text, from the TODAY response that is on screen. Copy first, so if Messages
      drops the body the words are one paste away (the same rule as every other text card). Sends nothing. */
-  function noPackageSend(orderId, openMessages) {
+  function noPackageCard(orderId) {
     var needs = (state.todayData && state.todayData.needs_you) || [];
-    var nx = needs.filter(function (n) { return n.obligation_type === 'NO_PACKAGE' && n.entity_id === orderId; })[0];
+    return needs.filter(function (n) { return n.obligation_type === 'NO_PACKAGE' && n.entity_id === orderId; })[0] || null;
+  }
+  /* TEXT or COPY on the NO_PACKAGE card IS the question going out (there is no separate I SENT IT on this card), so it is recorded
+     as ASKED: once, dated from the first press, for both owners (the waiting box). TEXT AGAIN on a card already asked records nothing more. */
+  function noPackageRecordAsked(orderId, via, text) {
+    var nx = noPackageCard(orderId);
+    if (nx && nx.asked) return;
+    api('/operator/waiting', { method: 'POST', body: { action: 'ASKED', order_id: orderId, kind: 'PACKAGE', via: via, body_text: text || '',
+      idempotency_key: 'nopkg-asked-' + orderId } }).then(function () {
+      toast('Recorded: asked. Waiting on their answer.');
+      reloadWaiting().then(function () { if (state.screen === 'today') renderToday({ quiet: true }); });
+    }).catch(function (e) { toast('Could not record that it was asked: ' + e.message); });
+  }
+  function noPackageSend(orderId, openMessages) {
+    var nx = noPackageCard(orderId);
     if (!nx || !nx.body_text) { toast('That text is not ready. Open the order.'); return; }
-    if (!openMessages) { copyText(nx.body_text, 'Copied. Send it to them yourself.'); return; }
-    var href = feeSmsHref({ phone: nx.phone }, nx.body_text);
-    if (!href) { copyText(nx.body_text, 'No usable number on this order. Copied instead.'); return; }
-    try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(nx.body_text); } catch (e) { /* the draft carries it */ }
-    try { window.location.href = href; } catch (e2) { toast('Could not open Messages. The text is copied.'); }
+    if (!openMessages) { copyText(nx.body_text, 'Copied. Send it to them yourself.'); noPackageRecordAsked(orderId, 'COPY', nx.body_text); return; }
+    /* The two-step Google Voice sheet (the number, then the message), the same as every other customer text in this release. The record is
+       made as it opens: this card has no separate I SENT IT, so using the text IS asking, and a text that is not sent can be marked
+       "answered" by adding the package or clearing the row from the waiting box. */
+    if (!phoneWords(nx.phone)) { copyText(nx.body_text, 'No usable number on this order. Copied instead.'); noPackageRecordAsked(orderId, 'COPY', nx.body_text); return; }
+    noPackageRecordAsked(orderId, 'TEXT', nx.body_text);
+    textInGoogleVoice(nx.body_text, nx.phone, nx.customer_first_name || null);
+  }
+  /* ALREADY ASKED OUTSIDE THE APP (by phone, or a text from the owner's own phone): put the order in the waiting box without a second text. */
+  function noPackageOutside(orderId) {
+    openConfirm({
+      title: 'Already asked them?',
+      body: 'Say this only if you already asked them which package they want (a call, or a text from your own phone). The order goes in the waiting box and no text is sent.',
+      confirmLabel: 'YES, ALREADY ASKED'
+    }, function () {
+      return api('/operator/waiting', { method: 'POST', body: { action: 'ASKED', order_id: orderId, kind: 'PACKAGE', via: 'OUTSIDE',
+        note: 'by phone or from the owner\u2019s own phone', idempotency_key: 'nopkg-asked-' + orderId } }).then(function () {
+        toast('Recorded: asked outside the app. Waiting on their answer.');
+        return reloadWaiting().then(function () { if (state.screen === 'today') renderToday({ quiet: true }); });
+      });
+    });
+  }
+  /* FOLLOW UP on the NO_PACKAGE card: the follow-up words, copied and Messages opened, then recorded as the nudge (once; the server refuses a third). */
+  function noPackageFollow(orderId) {
+    var nx = noPackageCard(orderId);
+    var draft = nx && nx.asked && nx.asked.follow_up && nx.asked.follow_up.draft;
+    if (!draft) { toast('No follow-up is due for that one.'); return; }
+    /* The record is STARTED before the sheet opens. */
+    var recorded = api('/operator/waiting', { method: 'POST', body: { action: 'NUDGED', order_id: orderId, kind: 'PACKAGE', body_text: draft,
+      idempotency_key: 'nopkg-nudge-' + orderId + '-' + (nx.asked.follow_up.nudges_sent + 1) } });
+    if (phoneWords(nx.phone)) textInGoogleVoice(draft, nx.phone, nx.customer_first_name || null);
+    else copyText(draft, 'No usable number on this order. Copied instead.');
+    recorded.then(function () {
+      toast('Recorded: follow-up sent');
+      reloadWaiting().then(function () { if (state.screen === 'today') renderToday({ quiet: true }); });
+    }).catch(function (e) { toast('Not recorded: ' + e.message); });
   }
   function feeCopy() {
     var text = feeCurrentText();
@@ -13779,7 +13853,7 @@
    * what's the earliest and latest time that works for you?"), the two-step Google Voice sheet opens, I SENT IT records it and the order
    * goes in the box as "waiting on a new day". The answer (YES / another day / NO) is recorded from the row. */
   var waitBox = null, waitLoadedAt = 0, ndSheet = null;
-  var WAIT_ANSWER_LABEL = { FEE: 'THEY ANSWERED', NEW_DAY: 'THEY ANSWERED', TIME_WINDOW: 'ENTER THEIR WINDOW', ADDRESS: 'CHECK THE ADDRESS' };
+  var WAIT_ANSWER_LABEL = { PACKAGE: 'ADD THE PACKAGE', FEE: 'THEY ANSWERED', NEW_DAY: 'THEY ANSWERED', TIME_WINDOW: 'ENTER THEIR WINDOW', ADDRESS: 'CHECK THE ADDRESS' };
   function waitRow(orderId) {
     return ((waitBox && waitBox.rows) || []).filter(function (r) { return r.order_id === orderId; })[0] || null;
   }
@@ -13996,7 +14070,7 @@
       if (wr.kind === 'FEE') openFeeTextSheet(id);
       else if (wr.kind === 'NEW_DAY') openNewDayAnswerSheet(id);
       else if (wr.kind === 'TIME_WINDOW') openWindowSheet(id);
-      else openOrderSheet(id);
+      else openOrderSheet(id);   /* PACKAGE and ADDRESS are fixed on the order itself */
       return true;
     }
     if (act === 'wait-resolve') { waitResolve(id, t.getAttribute('data-kind'), 'Answered another way (phone or in person)'); return true; }

@@ -288,7 +288,7 @@ console.log('\n== C. the waiting box: who is in it, when they leave, who sees it
   /* finished and cancelled orders are never waited on */
   w.raw.prepare(`UPDATE orders SET order_status = 'CANCELED' WHERE id = ?`).run(plain);
   eq('a cancelled order leaves the box', await w.rowOf(plain, Date.now()), null);
-  eq('the box only knows these kinds', WAIT_KINDS, ['FEE', 'NEW_DAY', 'ADDRESS', 'TIME_WINDOW']);
+  eq('the box only knows these kinds', WAIT_KINDS, ['PACKAGE', 'FEE', 'NEW_DAY', 'ADDRESS', 'TIME_WINDOW']);
   eq('GET /api/operator/waiting answers both owners alike', [(await w.call(waitingApi, 'GET', '/api/operator/waiting', null, LYLE_T)).data.rows.length, (await w.call(waitingApi, 'GET', '/api/operator/waiting', null, BRAY_T)).data.rows.length],
     [(await w.call(waitingApi, 'GET', '/api/operator/waiting', null, BRAY_T)).data.rows.length, (await w.call(waitingApi, 'GET', '/api/operator/waiting', null, LYLE_T)).data.rows.length]);
 }

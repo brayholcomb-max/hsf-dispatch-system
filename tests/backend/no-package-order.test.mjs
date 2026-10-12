@@ -208,7 +208,7 @@ ok('the order is a plan candidate now', (cats2.READY_FOR_THIS_DATE || []).some((
 const prev2 = await req('/api/operator/orders/' + a.id + '/acknowledge', { body: { preview: true } });
 const vs2 = (prev2.data && prev2.data.card && prev2.data.card.variants) || [];
 ok('the normal acknowledgment is owed now (it has something to acknowledge)', prev2.status === 200 && vs2.length > 0, [prev2.status, vs2.length]);
-ok('  with the normal text', vs2.some((v) => /We received your online order/.test(v.text || '') || /came through/.test(v.text || '')), vs2.map((v) => v.text));
+ok('  with the normal text (the one confirmation: thanks at both ends, the package named; owner 2026-10-12)', vs2.some((v) => /Thank you so much for your order of a Junior!/.test(v.text || '') && /Thanks again for choosing High School Firewood!$/.test(v.text || '')), vs2.map((v) => v.text));
 
 console.log('\n== the custom line (fill my space) is a package too ==');
 const b = await post(SPARSE('Nancy Zznopkgd', 4));
