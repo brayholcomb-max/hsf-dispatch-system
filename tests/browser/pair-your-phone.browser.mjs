@@ -87,6 +87,7 @@ try {
       firstOption: sel && sel.options[0] ? sel.options[0].text : null,
       lastOption: sel && sel.options[sel.options.length-1] ? sel.options[sel.options.length-1].text : null,
       names: sel ? Array.prototype.map.call(sel.options, function(o){ return o.text; }) : [],
+      ids: sel ? Array.prototype.map.call(sel.options, function(o){ return o.value; }) : [],
       selectHeight: sel ? Math.round(sel.getBoundingClientRect().height) : 0,
       askedAbout: (function(){
         /* The card's copy, with the driver list taken out — see the note on
@@ -107,7 +108,10 @@ try {
   ok('  and calls it pairing this phone', /PAIR YOUR PHONE/.test(first.panelText), null);
   eq('the control is a real dropdown', first.selectTag, 'SELECT');
   ok('  holding the drivers', first.optionCount >= 3, first.optionCount);
-  ok('  including this one', first.names.indexOf(DRIVER_NAME) !== -1, first.names.slice(0, 6));
+  ok('  including this one (by its id)', first.ids.indexOf(driverId) !== -1, first.ids.slice(0, 6));
+  ok('  shown by first name and last initial only, never the full name',
+     first.names.indexOf(DRIVER_NAME) === -1 && first.names.every(function (n) { return n.indexOf(DRIVER_NAME.split(' ').pop()) === -1 || n.indexOf('Tap here') === 0; }),
+     first.names.slice(0, 6));
   ok('  led by an instruction, not by somebody else\'s name',
      /choose your name/i.test(String(first.firstOption)), first.firstOption);
   ok('  and ending with a way out for a missing name',
@@ -122,9 +126,9 @@ try {
   /* ------------------------------------------------- one tap, and paired */
   await chrome.eval(`(function(){
     var sel = document.getElementById('driverPick');
-    var want = ${JSON.stringify(DRIVER_NAME)};
+    var want = ${JSON.stringify(driverId)};   /* the option VALUE is the opaque id; its text is a short name */
     for (var i = 0; i < sel.options.length; i++) {
-      if (sel.options[i].text === want) { sel.selectedIndex = i; break; }
+      if (sel.options[i].value === want) { sel.selectedIndex = i; break; }
     }
     sel.dispatchEvent(new Event('change', { bubbles: true }));
     /* DP1: the token is now collected on a poll a quarter of a second after the request, so the
@@ -208,9 +212,9 @@ try {
   await chrome.eval(`(function(){
     var sel = document.getElementById('driverPick');
     if (!sel) return 0;
-    var want = ${JSON.stringify(DRIVER_NAME)};
+    var want = ${JSON.stringify(driverId)};   /* the option VALUE is the opaque id; its text is a short name */
     for (var i = 0; i < sel.options.length; i++) {
-      if (sel.options[i].text === want) { sel.selectedIndex = i; break; }
+      if (sel.options[i].value === want) { sel.selectedIndex = i; break; }
     }
     sel.dispatchEvent(new Event('change', { bubbles: true }));
     return 1;
@@ -240,9 +244,9 @@ try {
   await chrome.eval(`(function(){
     var sel = document.getElementById('driverPick');
     if (!sel) return 0;
-    var want = ${JSON.stringify(DRIVER_NAME)};
+    var want = ${JSON.stringify(driverId)};   /* the option VALUE is the opaque id; its text is a short name */
     for (var i = 0; i < sel.options.length; i++) {
-      if (sel.options[i].text === want) { sel.selectedIndex = i; break; }
+      if (sel.options[i].value === want) { sel.selectedIndex = i; break; }
     }
     sel.dispatchEvent(new Event('change', { bubbles: true }));
     return 1;

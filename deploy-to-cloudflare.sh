@@ -53,6 +53,13 @@ cp index.html styles.css pricing.js app.js sop-data.js precache-manifest.js serv
 # Response headers (5.0H.56). Cloudflare Pages reads _headers from the output root.
 cp _headers deploy/
 cp driver-shared.mjs driver-sync.mjs event-queue.mjs driver-location.mjs deploy/
+# The HSF Driver iPhone app's privacy policy and support page. App Store Connect links to
+# https://sop-20i.pages.dev/privacy.html and /support.html, so they ship with every deploy.
+cp privacy.html support.html deploy/
+# Pages answers ANY missing path with the Driver shell (200), so a missing page would still look
+# served. Refuse unless each one is in the upload with its own title.
+grep -q '<title>HSF Driver Privacy Policy</title>' deploy/privacy.html || { echo "REFUSING: deploy/privacy.html missing or wrong title"; exit 1; }
+grep -q '<title>HSF Driver Support</title>' deploy/support.html || { echo "REFUSING: deploy/support.html missing or wrong title"; exit 1; }
 rsync -a --delete assets/ deploy/assets/
 rm -f deploy/assets/img/qr-zelle-original.jpeg deploy/assets/img/qr-google-review-original.png
 mkdir -p deploy/operator

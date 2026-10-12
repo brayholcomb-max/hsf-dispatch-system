@@ -1,0 +1,118 @@
+/* THE PRIVACY POLICY AND THE SUPPORT PAGE ARE STATIC PAGES IN deploy/, NOT THE APP (livefix-2).
+
+   App Store Connect needs https://sop-20i.pages.dev/privacy.html and a support URL to resolve. Cloudflare
+   Pages answers any path it does not know with the Driver shell (status 200), so a status code proves
+   nothing: this suite reads the files, checks every copy list ships them, and, if a dev server is up,
+   fetches them and checks the TITLE. It also holds what the pages may and may not promise: only what this
+   release enforces.
+
+     node tests/backend/store-pages.test.mjs */
+
+import { readFileSync, existsSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
+const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
+let failures = 0, passes = 0;
+function ok(label, cond, extra) {
+  if (!cond) { failures++; console.log('FAIL ' + label + (extra !== undefined ? '  ' + JSON.stringify(extra) : '')); }
+  else { passes++; console.log('PASS ' + label); }
+}
+const read = (f) => readFileSync(join(ROOT, f), 'utf8');
+const md5 = (f) => createHash('md5').update(readFileSync(join(ROOT, f))).digest('hex');
+const text = (html) => html.replace(/<style[\s\S]*?<\/style>/g, ' ').replace(/<[^>]+>/g, ' ').replace(/&[a-z]+;/g, ' ').replace(/\s+/g, ' ');
+
+const PAGES = { 'privacy.html': 'HSF Driver Privacy Policy', 'support.html': 'HSF Driver Support' };
+
+console.log('== the pages are real, self-contained documents ==');
+for (const [file, title] of Object.entries(PAGES)) {
+  ok(file + ' exists in the source', existsSync(join(ROOT, file)), null);
+  const html = read(file);
+  ok(file + ' has its own title', html.includes('<title>' + title + '</title>'), null);
+  ok('  and is not the Driver shell', !/id="app"|app\.js|service-worker|precache-manifest/.test(html), null);
+  ok('  it loads no script and no outside file', !/<script|<link[^>]+href=|src=/.test(html), null);
+  ok('  it is readable on a phone', /name="viewport"/.test(html), null);
+  ok('  it has no em or en dashes', !/[—–]/.test(html), null);
+}
+
+console.log('\n== what deploy/ carries ==');
+for (const file of Object.keys(PAGES)) {
+  ok('deploy/' + file + ' is the same file as the source', existsSync(join(ROOT, 'deploy', file)) && md5(file) === md5('deploy/' + file), null);
+}
+for (const script of ['deploy-to-cloudflare.sh', 'scripts/gate-round.sh', 'scripts/gate-two-rounds.sh', 'scripts/run-targeted.mjs']) {
+  ok(script + ' copies both pages into deploy/', /privacy\.html support\.html/.test(read(script)), null);
+}
+ok('the release gate checks source/deploy parity for both', /'privacy\.html', 'support\.html'/.test(read('scripts/release-gate.mjs')), null);
+{
+  const dep = read('deploy-to-cloudflare.sh');
+  ok('a deploy refuses without either page, because Pages would answer 200 with the shell',
+     dep.includes("<title>HSF Driver Privacy Policy</title>' deploy/privacy.html") &&
+     dep.includes("<title>HSF Driver Support</title>' deploy/support.html"), null);
+}
+
+console.log('\n== the Driver service worker leaves them alone ==');
+{
+  const sw = read('service-worker.js');
+  const m = sw.match(/if \((\/\^\\\/\(privacy\|support\)\(\\\.html\)\?\\\/\?\$\/)\.test\(url\.pathname\)\) return;/);
+  ok('a navigation to /privacy or /support is not answered with the cached app', !!m, null);
+  ok('  and that line comes before the navigation handler',
+     sw.indexOf('(privacy|support)') > 0 && sw.indexOf('(privacy|support)') < sw.indexOf("req.mode === 'navigate'"), null);
+  if (m) {
+    const re = new RegExp(m[1].slice(1, -1));
+    for (const p of ['/privacy.html', '/privacy', '/support.html', '/support', '/privacy/']) ok('  ' + p + ' matches', re.test(p), null);
+    for (const p of ['/', '/index.html', '/privacy-old.html', '/operator/privacy.html']) ok('  ' + p + ' does not', !re.test(p), null);
+  }
+  ok('the precache list does not hold them (they are documents, not part of the offline app)',
+     !/privacy|support/.test(read('precache-manifest.js').replace(/\/\*[\s\S]*?\*\//g, '')), null);
+}
+
+console.log('\n== the privacy policy promises only what this release does ==');
+{
+  const t = text(read('privacy.html'));
+  ok('it names the contact address', t.includes('highschool.firewood@gmail.com'), null);
+  ok('it says location is between GO and FINISH DAY', /between\s+GO\s+and\s+FINISH DAY|from when you tap\s+GO\s+until you tap\s+FINISH DAY/.test(t), null);
+  ok('it says there are no ads and no tracking', /no ads/.test(t) && /no tracking/.test(t), null);
+  ok('it names who sees data: owners and dispatch, Google Maps for drive times',
+     /owners and the person running dispatch/.test(t) && /Google Maps Platform/.test(t) && /drive times/.test(t), null);
+  ok('it offers deletion by email within 30 days', /ask(?:s|ing)?.{0,40}delete|delete your driver data within 30 days/.test(t) && /within 30 days/.test(t), null);
+  ok('it does NOT claim a 48-hour photo purge', !/48/.test(t), null);
+  ok('it does NOT claim 90-day raw location deletion', !/90 days, then|deleted after\s+90\s+days|90-day/.test(t), null);
+  ok('it does NOT claim a dispute or incident hold', !/dispute|incident/i.test(t), null);
+  ok('it does NOT claim an in-app Delete my data button', !/Delete my data/i.test(t), null);
+  ok('it does NOT claim photos or video are taken', /No photos, video or sound/.test(t), null);
+  ok('it does NOT mention COPPA or parental consent', !/COPPA|parent.{0,20}consent|consent/i.test(t), null);
+  ok('it does NOT claim the phone wipes customer data after close-out', !/removes it from the phone|wipe/i.test(t), null);
+  ok('it does NOT claim the Keychain', !/Keychain/i.test(t), null);
+  ok('under-18 wording is employment, not law', /crew members whose employment HSF manages/.test(t), null);
+}
+
+console.log('\n== the support page ==');
+{
+  const t = text(read('support.html'));
+  ok('it says how to get help and gives the address', /How to get help/.test(t) && t.includes('highschool.firewood@gmail.com'), null);
+  ok('it says how to reset or unpair a phone', /Reset or unpair/i.test(t), null);
+  ok('it links the privacy policy', /href="privacy\.html"/.test(read('support.html')), null);
+  ok('it does NOT point at a Delete my data button', !/Delete my data/i.test(t), null);
+}
+
+/* If a dev server is up it serves deploy/. A status code proves nothing here, so the title is checked. */
+const up = await fetch(API + '/api/health').then((r) => r.status).catch(() => 0);
+if (up === 200) {
+  console.log('\n== served by the dev server (title, not status) ==');
+  for (const [file, title] of Object.entries(PAGES)) {
+    for (const path of ['/' + file, '/' + file.replace('.html', '')]) {
+      const r = await fetch(API + path, { redirect: 'follow' });
+      const body = await r.text();
+      ok(path + ' is the ' + title + ' page', body.includes('<title>' + title + '</title>'), { status: r.status });
+    }
+  }
+  const home = await (await fetch(API + '/')).text();
+  ok('/ is still the Driver app', /id="app"|app\.js/.test(home) && !home.includes('<title>HSF Driver Privacy Policy</title>'), null);
+} else {
+  console.log('\n   (no dev server: the served-page checks were skipped; they run in the gate and in the local check)');
+}
+
+console.log('\nPASSED ' + passes + '   FAILED ' + failures);
+process.exit(failures ? 1 : 0);

@@ -60,6 +60,8 @@ function makeCaches() {
       };
     },
     async keys() { return [...store.keys()]; },
+    async has(name) { return store.has(name); },
+    async match(url) { for (const c of store.values()) if (c.has(url)) return { ok: true, url }; return undefined; },
     async delete(name) { return store.delete(name); },
     _fetch: null
   };
@@ -77,6 +79,7 @@ function loadWorker({ cacheName, fetchImpl }) {
     skipWaiting: async () => { self._skipWaiting = true; },
     clients: { claim: async () => { self._claimed = true; } },
     registration: {},
+    location: { origin: 'https://sop-20i.pages.dev' },
     _skipWaiting: false,
     _claimed: false,
     importScripts() { /* the manifest is injected below */ }
@@ -95,7 +98,7 @@ function loadWorker({ cacheName, fetchImpl }) {
     Request: class { constructor(url) { this.url = url; } },
     Response: class { constructor(body, init) { Object.assign(this, init || {}); this.ok = true; this._body = body;
       this.headers = { get: () => 'text/html' }; } },
-    console, Promise, Error, JSON, setTimeout
+    console, Promise, Error, JSON, setTimeout, URL
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
@@ -262,6 +265,33 @@ console.log('\n== the comment and the code now agree ==');
   ok('  a critical failure throws', /throw new Error\('critical asset missing/.test(install), 'no critical throw');
   ok('  and completeness is verified rather than assumed',
      /verifyComplete/.test(src), 'no verifyComplete');
+}
+
+console.log('\n== the privacy policy and support page are never answered with the app (livefix-2) ==');
+{
+  const w = loadWorker({ cacheName: 'hsf-driver-v71', fetchImpl: netMissing([]) });
+  const nav = (path) => {
+    let responded = false;
+    w.listeners.fetch({ request: { method: 'GET', mode: 'navigate', url: 'https://sop-20i.pages.dev' + path },
+      respondWith() { responded = true; }, waitUntil() {} });
+    return responded;
+  };
+  for (const p of ['/privacy.html', '/privacy', '/support.html', '/support', '/privacy/']) {
+    eq('a navigation to ' + p + ' goes to the network, not the cached Driver shell', nav(p), false);
+  }
+  eq('a navigation to the app still gets the shell (offline boot unchanged)', nav('/'), true);
+  eq('  and a deep link too', nav('/index.html'), true);
+  eq('  and a page that only starts with the word does too', nav('/privacy-old.html'), true);
+}
+
+console.log('\n== the release markers agree (Driver 4.20.6 / hsf-driver-v71) ==');
+{
+  const sw = readFileSync(join(ROOT, 'service-worker.js'), 'utf8');
+  const man = readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8');
+  const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
+  ok('the manifest names v71', /self\.HSF_CACHE = 'hsf-driver-v71'/.test(man));
+  ok('the worker marker says 4.20.6 / v71', /Driver build 4\.20\.6 \/ hsf-driver-v71/.test(sw));
+  ok('the app says 4.20.6', /var APP_BUILD = 'Driver build 4\.20\.6'/.test(app));
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');

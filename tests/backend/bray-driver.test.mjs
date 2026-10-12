@@ -109,8 +109,9 @@ console.log('\n== a phone can find him by name ==');
   const roster = await req('/api/driver/pair-request?names=1', { token: null });
   const list = (roster.data && roster.data.drivers) || [];
   ok('the pairing list is readable', roster.status === 200, roster.status);
-  ok('  and he is on it by name',
-     list.some((x) => String(x.display_name || x.name || '').includes('ZZ Bray Fieldtest')),
+  /* The public list shows a first name and a last initial only (livefix-2), so he is found by his id. */
+  ok('  and he is on it, by his id and a short name',
+     list.some((x) => x.driver_id === BRAY && /^ZZ \d+\./.test(String(x.display_name || ''))),
      list.slice(0, 3));
 }
 

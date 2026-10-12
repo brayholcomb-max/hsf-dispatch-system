@@ -26,6 +26,7 @@ mkdir -p deploy/operator
 cp index.html styles.css pricing.js app.js sop-data.js precache-manifest.js service-worker.js \
    manifest.webmanifest business-date-client.js _headers deploy/ || exit 1
 cp driver-shared.mjs driver-sync.mjs event-queue.mjs driver-location.mjs deploy/ || exit 1
+cp privacy.html support.html deploy/ || exit 1
 rsync -a --delete assets/ deploy/assets/ || exit 1
 cp operator/index.html operator/operator.js operator/operator.css \
    operator/manifest.webmanifest operator/sw.js deploy/operator/ || exit 1

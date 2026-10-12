@@ -7,7 +7,8 @@
    approved. Not a customer, not an address, not a route, not another driver's
    anything. The Operator's approval is the only thing that mints a credential.
 
-     GET    ?names=1              → active driver names, for the picker
+     GET    ?names=1              → active drivers' SHORT names (first name + last initial) and
+                                    opaque ids, for the picker
      POST   { driver_id, nonce, device_label }  → create ONE pending request
      GET    ?nonce=…              → poll; returns the device token exactly once */
 
@@ -19,24 +20,44 @@ import {
   tooManyPending, expireStale, claimApproved, REQUEST_TTL_MINUTES
 } from '../../_lib/pair-requests.mjs';
 import { DRIVES_SQL_BARE, drives } from '../../_lib/roles.mjs';
+import { publicNames } from '../../_lib/public-driver-name.mjs';
+
+/* The short label THIS driver has on the public list. It has to be worked out against the same roster the
+   list uses, because a collision ("Warrick C." twice) lengthens the label. The POST answers with it too, so an
+   anonymous caller never learns a surname by picking an id. */
+async function publicNameOf(db, driver) {
+  const { results = [] } = await db.prepare(
+    `SELECT id, display_name FROM drivers
+      WHERE active = 1 AND ${DRIVES_SQL_BARE} ORDER BY display_name, id`
+  ).all();
+  const shortNames = publicNames(results.map((d) => d.display_name));
+  const at = results.findIndex((d) => d.id === driver.id);
+  return at >= 0 ? shortNames[at] : publicNames([driver.display_name])[0];
+}
 
 export const onRequestGet = handler(async (context) => {
   const db = requireDb(context.env);
   const url = new URL(context.request.url);
 
   /* --- the name picker ---
-     Names only. No phone number, no training status, no device state — a list
-     of first-and-last names of people who deliver firewood is the least that
-     can be published and still let someone say "that one is me". */
+     SHORT NAMES ONLY (livefix-2). This list is readable by anyone on the internet, and the people on it
+     are high school students. So it carries a first name and a last initial ("Warrick C."), the opaque
+     driver id the picker pairs with, and nothing else: no surname, no phone number, no training status,
+     no tier, no device state, no inactive driver. The Operator sees full names on its own screens, and
+     a phone that has paired is told its own driver's name by the poll below. */
   if (url.searchParams.get('names') === '1') {
     /* Delivery drivers only. A splitter has no route to receive, so listing
        them here would invite a request nobody can approve. */
     const { results = [] } = await db.prepare(
       `SELECT id, display_name FROM drivers
-        WHERE active = 1 AND ${DRIVES_SQL_BARE} ORDER BY display_name`
+        WHERE active = 1 AND ${DRIVES_SQL_BARE} ORDER BY display_name, id`
     ).all();
+    const shortNames = publicNames(results.map((d) => d.display_name));
+    const drivers = results
+      .map((d, i) => ({ driver_id: d.id, display_name: shortNames[i] }))
+      .sort((a, b) => a.display_name.localeCompare(b.display_name));
     return ok({
-      drivers: results.map((d) => ({ driver_id: d.id, display_name: d.display_name })),
+      drivers,
       note: 'Choosing a name sets that phone up as that driver, on the spot. No approval, ' +
         'no code, no waiting. The Operator sees every paired phone on their Drivers list and ' +
         'can revoke any of them with one tap.'
@@ -208,7 +229,7 @@ export const onRequestPost = handler(async (context) => {
     return ok({
       request_id: existing.id,
       status: existing.status,
-      driver_name: driver.display_name,
+      driver_name: await publicNameOf(db, driver),
       expires_at: existing.expires_at,
       already_requested: true
     });
@@ -259,7 +280,7 @@ export const onRequestPost = handler(async (context) => {
     request_id: id,
     status: 'APPROVED',
     approved_by: 'AUTO_PAIR',
-    driver_name: driver.display_name,
+    driver_name: await publicNameOf(db, driver),
     expires_at: expires,
     note: 'Setting up this phone.'
   });

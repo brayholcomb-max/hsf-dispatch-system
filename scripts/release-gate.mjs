@@ -575,7 +575,9 @@ runGate('source-deploy-parity', () => {
   const driver = ['index.html', 'styles.css', 'pricing.js', 'app.js', 'sop-data.js',
     'precache-manifest.js', 'service-worker.js', 'manifest.webmanifest',
     'driver-shared.mjs', 'driver-sync.mjs', 'event-queue.mjs',
-    'business-date-client.js'];
+    'business-date-client.js',
+    /* livefix-2: the iPhone app's privacy policy and support page, linked from App Store Connect. */
+    'privacy.html', 'support.html'];
   const operator = ['operator/index.html', 'operator/operator.js', 'operator/operator.css',
     'operator/manifest.webmanifest'];
   const differing = [];

@@ -2,7 +2,7 @@
    Cache-first for everything we ship, so a driver with no signal still gets
    the full app, the package photos and both QR codes.
    Release marker (changes every deploy so the SW bytes change):
-   Driver build 4.20.5 / hsf-driver-v70
+   Driver build 4.20.6 / hsf-driver-v71
 
    5.0C: the Driver cache never touches the shared-data API or the Operator app.
    Both are live-data surfaces where a cached copy is always wrong, so the fetch
@@ -309,6 +309,12 @@ self.addEventListener('fetch', function (event) {
 
   /* Never intercept the API or the Operator app: return before respondWith(). */
   if (url.pathname.indexOf('/api/') === 0 || url.pathname.indexOf('/operator/') === 0) return;
+
+  /* THE PRIVACY POLICY AND THE SUPPORT PAGE ARE DOCUMENTS, NOT THE APP (livefix-2).
+     Every navigation below answers with the cached Driver shell, so without this a phone that had ever
+     opened HSF would be shown the Driver app instead of the policy App Review links to. Pages also 308s
+     /privacy.html to /privacy, so both spellings go straight to the network. */
+  if (/^\/(privacy|support)(\.html)?\/?$/.test(url.pathname)) return;
 
   /* Navigations always resolve to the cached shell so the app opens offline
      even at a URL that was never visited before (e.g. a deep hash link). */

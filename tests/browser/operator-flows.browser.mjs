@@ -1333,8 +1333,11 @@ try {
       eq('the control is one real dropdown', list.tag, 'SELECT');
 
       const offered = list.options.map((o) => o.text);
-      for (const n of names) {
-        ok('  ' + n + ' is on the list', offered.indexOf(n) !== -1, offered.slice(0, 8));
+      /* The public list shows a first name and a last initial only (livefix-2), so each driver is found by
+         the opaque id the option carries, and the full name must not be on the list at all. */
+      for (const m of made) {
+        ok('  ' + m.name + ' is on the list (by id)', list.options.some((o) => o.value === m.id), offered.slice(0, 8));
+        ok('  and only by a short name, never in full', offered.indexOf(m.name) === -1, offered.slice(0, 8));
       }
       ok('two drivers who share a first name are BOTH offered, and neither is chosen',
         offered.filter((t) => /^Casey /.test(t)).length >= 2 &&
