@@ -169,6 +169,8 @@ async function handlerWorld() {
     const { driverPaymentCustodyStatements } = await import('../../functions/_lib/cash-custody.mjs');
     ins(raw, 'drivers', { id: 'drv_cole', display_name: 'ZZ Cole Ramsey', phone: '(555) 010-0131', active: 1, role: 'DRIVER',
       training_status: 'READY', created_at: TS, updated_at: TS });
+    ins(raw, 'trucks', { id: 'trk_cole', driver_id: 'drv_cole', name: 'Truck cole', active: 1, capacity_evidence: 'OBSERVED',
+      capacity_juniors: 8, evidence_note: 'fixture', created_at: TS, updated_at: TS });
     ins(raw, 'routes', { id: 'rte_cole', route_date: D, driver_id: 'drv_cole', status: 'APPROVED', version: 1,
       approved_at: TS, data_mode: 'PRODUCTION', created_at: TS, updated_at: TS });
     for (const [i, st] of stops.entries()) {

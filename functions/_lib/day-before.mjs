@@ -269,6 +269,47 @@ export function whenWords(deliveryDate, businessTodayDate) {
     { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
 }
 
+/* THE "ROUTES CAN CHANGE" LINE, behind ONE switch (owner, 2026-10-09: "Hey, this could change. We will notify
+   you if it does."). The owner is still deciding whether EVERY Friday text carries it, so it is built and OFF.
+   Turn it on by flipping `enabled` here, nowhere else; dayBeforeRouteText also takes a `changeLine` override so
+   both settings are tested. When on, it sits just before "Thanks for choosing us!". "We" in the person and the
+   company voice alike, so the line is the same whoever sends it. No em dash.
+
+   THE FOLLOW-UP DOES NOT DEPEND ON THIS SWITCH: dayBeforeUpdateText and the whole material-change path below
+   work whether or not the first text promised one. */
+export const FRIDAY_CHANGE_LINE = {
+  enabled: false,
+  text: 'Routes can sometimes change the day before; if yours does, we will text you right away.'
+};
+
+/* WHEN THE CUSTOMER'S OWN WINDOW HAS A HOLE IN IT (owner C2, 2026-10-09).
+
+   A customer whose commitment reads "8:00am-10:00am or 11:00am-6:00pm" is unavailable from 10:00 to
+   11:00. If the window we are about to promise sits entirely after that hole, the text says so ("we
+   will make sure to get there after it"); entirely before it, "we will be there before it". Anything
+   else (no hole, or a window that straddles it) says nothing special and the plain sentence is used.
+
+   THE WORD. "an appointment" only when the order's own notes use the word; otherwise "something",
+   because HSF does not know what the customer has on. */
+export function appointmentGap({ commitmentText = null, rangeStart, rangeEnd, notes = null } = {}) {
+  const iv = commitmentText ? commitmentInterval(commitmentText) : null;
+  if (!iv || !Array.isArray(iv.intervals) || iv.intervals.length < 2) return null;
+  const s = Number(rangeStart), e = Number(rangeEnd);
+  if (!Number.isFinite(s) || !Number.isFinite(e) || rangeStart === null || rangeEnd === null) return null;
+  const sorted = iv.intervals.slice().sort((a, b) => a.start - b.start);
+  let after = null, before = null;
+  for (let i = 0; i + 1 < sorted.length; i++) {
+    const gapStart = sorted[i].end, gapEnd = sorted[i + 1].start;
+    if (!(gapEnd > gapStart)) continue;
+    if (s >= gapEnd) after = { gapStart, gapEnd };           /* the nearest hole behind the window */
+    if (e <= gapStart && !before) before = { gapStart, gapEnd }; /* the nearest hole ahead of it */
+  }
+  const noun = /\bappointments?\b/i.test(String(notes || '')) ? 'an appointment' : 'something';
+  if (after) return { side: 'AFTER', ...after, noun };
+  if (before) return { side: 'BEFORE', ...before, noun };
+  return null;
+}
+
 /* THE MESSAGE. Built only from things that are true: the customer's name, the
    driver actually assigned on the approved route, the day, and a range the plan
    supports.
@@ -284,6 +325,10 @@ export function whenWords(deliveryDate, businessTodayDate) {
       heading your way. If you need a narrower time, let me know and I'll do my
       best to make it work. Thanks for choosing us!"
 
+   2026-10-09 (owner, C1): the "routes can sometimes change" line (FRIDAY_CHANGE_LINE, off until the owner decides)
+   sits before the thanks.
+   2026-10-09 (owner, C2): a customer with a hole in their window hears about it ("after it").
+
    THE NARROWER-TIME LINE IS AN OFFER, NOT A PROMISE. The window is the widest
    honest one (promiseWindow); a customer who needs less of their Saturday tied
    up is invited to say so, and a person decides. Whatever narrower window is then
@@ -292,7 +337,8 @@ export function whenWords(deliveryDate, businessTodayDate) {
    MR. + LAST NAME, ALWAYS (owner rule 2026-09-25). With no usable last name this
    returns null and the caller shows CUSTOMER LAST NAME NEEDED instead of a draft. */
 export function dayBeforeRouteText({
-  customerName, customerTitle = null, driverFirstName, when, rangeStart, rangeEnd, actor = null
+  customerName, customerTitle = null, driverFirstName, when, rangeStart, rangeEnd, actor = null,
+  gap = null, changeLine = FRIDAY_CHANGE_LINE
 }) {
   const who = customerSalutation(customerName, { title: customerTitle });
   if (!who.ok) return null;
@@ -301,10 +347,14 @@ export function dayBeforeRouteText({
   /* "let me know" is only honest when a person is writing; the company fallback
      speaks as "us". */
   const person = senderIsAPerson(actor);
+  const between = 'between ' + clockWords(rangeStart) + ' and ' + clockWords(rangeEnd);
+  const timing = gap
+    ? '. We know you have ' + gap.noun + ' from ' + clockWords(gap.gapStart) + ' to ' +
+      clockWords(gap.gapEnd) + ', so we will ' +
+      (gap.side === 'AFTER' ? 'make sure to get there after it, ' : 'be there before it, ') + between + '. '
+    : ', and we expect to arrive ' + between + '. ';
   return withoutEmDash('Hi ' + who.salutation + ', ' + senderPhrase(actor) + ' ' +
-    Driver + ' is scheduled to deliver your firewood ' + (when || 'soon') +
-    ', and we expect to arrive between ' + clockWords(rangeStart) +
-    ' and ' + clockWords(rangeEnd) + '. ' +
+    Driver + ' is scheduled to deliver your firewood ' + (when || 'soon') + timing +
     /* WHO SENDS THE PRECISE TIME (5.0H.83). The day-of ETA is texted from the
        driver's phone just before they head out, signed by the driver. And
        "tomorrow" is only true when the delivery is tomorrow. */
@@ -314,23 +364,60 @@ export function dayBeforeRouteText({
     (person
       ? "If you need a narrower time, let me know and I'll do my best to make it work. "
       : "If you need a narrower time, let us know and we'll do our best to make it work. ") +
+    (changeLine && changeLine.enabled ? changeLine.text + ' ' : '') +
     'Thanks for choosing us!');
 }
 
+/* WHICH KIND OF UPDATE the changes call for: the customer's delivery is off (CANCEL), on another day
+   (DAY), or the same day with another driver or time (TIME). A cancel outranks a move. */
+export function updateKind(changes) {
+  const what = new Set((changes || []).map((c) => c.what));
+  if (what.has('STOP_CANCELED')) return 'CANCEL';
+  if (what.has('DATE_CHANGED')) return 'DAY';
+  return 'TIME';
+}
+
+/* "tomorrow" / "today" / "on Saturday, October 17" as a destination: "to tomorrow", "to Saturday, October 17". */
+const dayDestination = (when) => {
+  const w = String(when || '').trim();
+  if (!w) return 'a new day';
+  return w.replace(/^on\s+/i, '');
+};
+
 /* THE UPDATE, when something the customer was already told is no longer true.
    Deliberately short and it apologises, because HSF changed the plan, not
-   them. Null when the last name is needed, exactly like the first message. */
+   them. Null when the last name is needed, exactly like the first message.
+
+   THREE WORDINGS (owner C1, 2026-10-09), because "now expected between X and Y" is wrong for two of the
+   cases that raise this card:
+     TIME    same day, another driver or another time: the original update.
+     DAY     the delivery moved to another day: says so, then gives the new window.
+     CANCEL  the delivery is off the route: says so and asks what day works. It states no time. */
 export function dayBeforeUpdateText({
-  customerName, customerTitle = null, driverFirstName, when, rangeStart, rangeEnd, actor = null
+  customerName, customerTitle = null, driverFirstName, when, rangeStart, rangeEnd, actor = null,
+  kind = 'TIME'
 }) {
   const who = customerSalutation(customerName, { title: customerTitle });
   if (!who.ok) return null;
   const driver = driverFirstName || 'your driver';
-  return withoutEmDash('Hi ' + who.salutation + ', ' + senderPhrase(actor) + ' Quick update on your delivery ' +
-    (when || 'soon') + ': ' + driver + ' is now expected between ' +
-    clockWords(rangeStart) + ' and ' + clockWords(rangeEnd) + '. ' +
-    'Sorry for the change. Please let ' + (senderIsAPerson(actor) ? 'me' : 'us') +
-    ' know if that creates any issue.');
+  const person = senderIsAPerson(actor);
+  const hello = 'Hi ' + who.salutation + ', ' + senderPhrase(actor) + ' ';
+  const between = 'between ' + clockWords(rangeStart) + ' and ' + clockWords(rangeEnd);
+  const letKnow = 'Please let ' + (person ? 'me' : 'us') + ' know if that creates any issue.';
+  if (kind === 'CANCEL') {
+    return withoutEmDash(hello + 'Quick update: we are not able to deliver your firewood ' +
+      (when || 'on that day') + ' after all. Sorry for the change. Please let ' + (person ? 'me' : 'us') +
+      ' know what day works for you and ' + (person ? "I'll" : "we'll") + ' do ' + (person ? 'my' : 'our') +
+      ' best to make it happen.');
+  }
+  if (kind === 'DAY') {
+    return withoutEmDash(hello + 'Quick update: we need to move your delivery to ' + dayDestination(when) +
+      '. ' + driver.charAt(0).toUpperCase() + driver.slice(1) + ' is expected ' + between +
+      ' that day. Sorry for the change. ' + letKnow);
+  }
+  return withoutEmDash(hello + 'Quick update on your delivery ' +
+    (when || 'soon') + ': ' + driver + ' is now expected ' + between + '. ' +
+    'Sorry for the change. ' + letKnow);
 }
 
 /* WHAT WOULD MAKE AN ALREADY-SENT MESSAGE UNTRUE (Phase 3).

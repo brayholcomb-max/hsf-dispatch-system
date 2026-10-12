@@ -5,7 +5,7 @@
  *
  *   TODAY      "Text <First L.> the long-distance fee: $X (total $Y)" with the minutes under it,
  *              one main button TEXT <FIRST>; no PRICE THIS DELIVERY, no ACCEPTED / EDITED / WAIVED dropdown
- *   the sheet  the drafted text (policy fee and total), COPY, OPEN MESSAGES, I SENT IT as the one primary
+ *   the sheet  the drafted text (policy fee and total), COPY, OPEN GOOGLE VOICE, I SENT IT as the one primary
  *              action, "Different fee (Bray)" as a quiet link
  *   after      the card says "Waiting on <First> about the $X fee" with SAID YES / SAID NO: THE FEE /
  *              THE TOTAL / OTHER / NO ANSWER; SAID YES puts the fee on the order, once
@@ -113,7 +113,7 @@ const sheetState = async () => JSON.parse(await js(`(function(){
   return JSON.stringify({ open: true, title: s.querySelector('h2').innerText, text: body ? body.innerText : '',
     msg: msg ? msg.value : null, okLabel: ok ? ok.innerText.trim() : null, okIsPrimary: ok ? ok.classList.contains('btn--primary') : null,
     primaries: s.querySelectorAll('.btn--primary').length,
-    hasCopy: btn('COPY'), hasMessages: btn('OPEN MESSAGES'), hasDifferent: btn('Different fee'),
+    hasCopy: btn('COPY'), hasMessages: btn('OPEN GOOGLE VOICE'), hasDifferent: btn('Different fee'),
     dropdown: !!s.querySelector('#dq_answer'), outcomes: Array.prototype.map.call(s.querySelectorAll('[data-act="fee-outcome"]'), function (b) { return b.innerText.trim(); }),
     sheetBottom: sr.bottom, actionsBottom: ar ? ar.bottom : null, navTop: navTop, H: window.innerHeight, sw: s.scrollWidth, cw: s.clientWidth });
 })()`));
@@ -169,8 +169,8 @@ try {
     }
     ok(tag + ' TODAY: no card for the order 44 minutes away', (await cardOf('Elbert')) === null);
     const waitCard = await cardOf('Dariela');
-    ok(tag + ' TODAY: the sent one reads "Waiting on Dariela about the $30 fee" with the five answers',
-      !!waitCard && /Waiting on Dariela about the \$30 fee/.test(waitCard) && ['SAID YES', 'SAID NO: THE FEE', 'SAID NO: THE TOTAL', 'SAID NO: OTHER', 'NO ANSWER'].every((b) => waitCard.indexOf(b) !== -1), waitCard);
+    ok(tag + ' TODAY: the sent one reads "Waiting on Dariela about the $30 fee" with ONE action, WHAT DID DARIELA SAY (the five answers are in the sheet)',
+      !!waitCard && /Waiting on Dariela about the \$30 fee/.test(waitCard) && /WHAT DID DARIELA SAY/.test(waitCard) && !['SAID YES', 'SAID NO', 'NO ANSWER'].some((b) => waitCard.indexOf(b) !== -1), waitCard);
     let g = await geo();
     ok(tag + ' TODAY: no sideways scroll, every control on screen', g.docW <= g.W + 1 && g.bad.length === 0, g);
     await chrome.screenshot('dfee-today-' + tag);
@@ -181,7 +181,7 @@ try {
     const sh = await waitFor(async () => { const s = await sheetState(); return s.open && s.msg ? s : null; });
     ok(tag + ' the sheet holds the drafted text with the policy fee and total',
       !!sh && /^Hi (Mr\. Zzfee\w+|[A-Z][a-z]+), this is /.test(sh.msg) && !/^Hi M[rs]\. /.test(sh.msg.replace(/^Hi Mr\. Zzfee\w+/, 'X')) && /\$20 long-distance delivery fee, so your total would be \$315\b/.test(sh.msg) && /reply YES/.test(sh.msg) && !/—/.test(sh.msg), sh && sh.msg);
-    ok(tag + '   COPY and OPEN MESSAGES are there', !!sh && sh.hasCopy && sh.hasMessages, sh);
+    ok(tag + '   COPY and OPEN GOOGLE VOICE are there', !!sh && sh.hasCopy && sh.hasMessages, sh);
     ok(tag + '   I SENT IT is the one primary action', !!sh && sh.okLabel === 'I SENT IT' && sh.okIsPrimary && sh.primaries === 1, sh);
     ok(tag + '   "Different fee (Bray)" is a quiet link, and there is no price dropdown', !!sh && sh.hasDifferent && !sh.dropdown, sh);
     ok(tag + '   the sheet buttons are on screen (a sheet covers the navigation by design)', !!sh && (sh.actionsBottom === null || sh.actionsBottom <= sh.H + 1), sh);
@@ -255,8 +255,22 @@ try {
   ok('  one more quote on the record', (await api('/api/operator/delivery-fee?view=economics')).data.totals.quotes === before + 1);
   await waitFor(async () => { const c = await cardOf('Quillan'); return c && /Waiting on Quillan about the \$20 fee/.test(c) ? c : null; }, 40);
   const wc = await cardOf('Quillan');
-  ok('TODAY now reads "Waiting on Quillan about the $20 fee"', !!wc && /Waiting on Quillan about the \$20 fee/.test(wc) && /SAID YES/.test(wc) && !/TEXT QUILLAN/.test(wc), wc);
-  const yes = await tap('#main [data-act="fee-outcome"][data-id="' + SAIDYES.id + '"][data-outcome="ACCEPTED"]', 'SAID YES');
+  ok('TODAY now reads "Waiting on Quillan about the $20 fee" with ONE main action that opens the sheet', !!wc && /Waiting on Quillan about the \$20 fee/.test(wc) && /WHAT DID QUILLAN SAY/.test(wc) && !/SAID YES|SAID NO|NO ANSWER|TEXT QUILLAN/.test(wc), wc);
+  const mains = await js(`(function(){ var all = Array.prototype.filter.call(document.querySelectorAll('#main .exc'), function (e) { return /Waiting on Quillan/.test(e.innerText); });
+    return JSON.stringify(all.map(function (e) { return { mains: e.querySelectorAll('[data-main="1"]').length, buttons: e.querySelectorAll('button').length, act: (e.querySelector('[data-main="1"]') || {}).getAttribute ? e.querySelector('[data-main="1"]').getAttribute('data-act') : null }; })); })()`);
+  const mm = JSON.parse(mains || '[]')[0];
+  ok('  one data-main action, and it is fee-text-open (opens the sheet, records nothing)', !!mm && mm.mains === 1 && mm.act === 'fee-text-open' && mm.buttons === 1, mm);
+  /* A TAP ON THE HEADLINE opens the sheet and records nothing (today-focus rule). */
+  const quoteCount = (await api('/api/operator/delivery-fee?view=economics')).data.totals.accepted;
+  await js(`(function(){ var c = Array.prototype.filter.call(document.querySelectorAll('#main .exc'), function (e) { return /Waiting on Quillan/.test(e.innerText); })[0];
+    var h = c && c.querySelector('.exc-who'); if (h) { h.scrollIntoView({ block: 'center' }); h.click(); } return 1; })()`);
+  const headSheet = await waitFor(async () => { const s = await sheetState(); return s.open && s.outcomes.length === 5 ? s : null; }, 25);
+  ok('  a tap on the headline opens the sheet with the five answers', !!headSheet, headSheet);
+  ok('  and recorded nothing', (await api('/api/operator/delivery-fee?view=economics')).data.totals.accepted === quoteCount);
+  await closeAnySheet();
+  await tap('#main [data-act="fee-text-open"][data-id="' + SAIDYES.id + '"]', 'WHAT DID');
+  await waitFor(async () => { const s = await sheetState(); return s.open && s.outcomes.length === 5 ? s : null; }, 25);
+  const yes = await tap('#opSheet [data-act="fee-outcome"][data-id="' + SAIDYES.id + '"][data-outcome="ACCEPTED"]', 'SAID YES');
   const done = await waitFor(async () => { const o = (await api('/api/operator/orders/' + SAIDYES.id)).data; const x = (o && (o.order || o)) || {}; return x.distance_state === 'FEE_ACCEPTED' ? x : null; }, 40);
   ok('SAID YES puts the fee on the order, beside the wood, once', yes === 'OK' && !!done && done.distance_fee_cents === 5000 && done.amount_due_cents === 29500, done && [done.distance_fee_cents, done.amount_due_cents]);
   await wait(500);
@@ -269,7 +283,7 @@ try {
     const tag = cfg.w + 'x' + cfg.h;
     await chrome.setViewport(cfg.w, cfg.h);
     await openTab('money');
-    const econ = await waitFor(async () => { const t = await js(`(function(){ var d = document.getElementById('feeEconDetails'); if (!d) return null; d.open = true; return d.innerText; })()`); return t || null; }, 50);
+    const econ = await waitFor(async () => { const t = await js(`(function(){ var md = document.getElementById('moneyDetails'); if (md) md.open = true; var d = document.getElementById('feeEconDetails'); if (!d) return null; d.open = true; return d.innerText; })()`); return t || null; }, 50);
     ok(tag + ' MONEY: LONG-DISTANCE ECONOMICS is there', !!econ && /LONG-DISTANCE ECONOMICS/.test(econ), econ && econ.slice(0, 200));
     ok(tag + '   quotes, acceptance, fee lost, total declines, no response, average fee and minutes, an estimate', !!econ &&
       ['Quotes sent', 'Accepted', 'Fees agreed', 'Said no to the fee', 'Said no to the total', 'No response', 'Average fee', 'Estimated contribution'].every((s) => econ.indexOf(s) !== -1), econ && econ.slice(0, 600));

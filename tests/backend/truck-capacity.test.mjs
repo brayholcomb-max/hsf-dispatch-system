@@ -297,9 +297,8 @@ console.log('\n== approval fails closed AT THE CAPACITY GATE, and mutates nothin
     await call('/api/operator/trucks', { body: {
       driver_id: driver.id, capacity_evidence: 'OBSERVED', capacity_juniors: 6,
       evidence_note: 'Restored for the stale-plan half of the proof' } });
-    /* A NEW idempotency key. Re-sending the old one correctly replays the
-       recorded refusal — that is the idempotency contract working, and reusing
-       it here would have tested the replay rather than the stale-plan gate. */
+    /* A NEW idempotency key, so this tests the stale-plan gate on its own; the old key is re-sent
+       just below (Q3: a refused key is checked again, never replayed). */
     const stale = await call('/api/operator/plan', { method: 'POST', body: {
       ...submission, idempotency_key: 'capgate-stale-' + stamp } });
     const staleErr = stale.data.error || stale.data;
@@ -312,12 +311,16 @@ console.log('\n== approval fails closed AT THE CAPACITY GATE, and mutates nothin
       staleErr.replan_required === true, staleErr.message || staleErr);
     eq('still nothing sent', staleErr.routes_changed, 0);
 
-    /* And the idempotent replay of the FIRST refusal is still that refusal —
-       a rejected approval never becomes an approval by being retried. */
+    /* And re-sending the FIRST refused key is still refused — a rejected approval never becomes an
+       approval by being retried. Since Q3 (approve-send-truth-1, owner 10/3 item 7) a refused key is
+       CHECKED AGAIN rather than replayed, so the answer is today's honest reason (the plan is stale),
+       recorded under the next attempt of the key; it is never a replay of an older refusal. */
     const replay = await call('/api/operator/plan', { method: 'POST', body: submission });
-    ok('replaying the refused key replays the refusal',
-      replay.status >= 400 &&
-      /CAPACITY_EVIDENCE_MISSING/.test(JSON.stringify(replay.data)),
+    const replayErr = (replay.data && replay.data.error) || {};
+    ok('re-sending the refused key is refused again, checked afresh (not replayed, not approved)',
+      replay.status >= 400 && replayErr.replayed !== true &&
+      (replayErr.refusal === 'STALE_PLAN' || replayErr.replan_required === true) &&
+      replayErr.attempt_key === submission.idempotency_key + '~1' && replayErr.routes_changed === 0,
       replay.data);
   }
 }

@@ -233,7 +233,15 @@ export async function ensureServer(state = { child: null, adopted: false, restar
      needs the road-data key to photograph a real route; the release gate, which
      plans hundreds of synthetic days, must never have it — that would be real
      Google billing for fake customers. Values are never logged here. */
-  for (const [k, v] of Object.entries(opts.bindings || {})) {
+  /* OPERATOR NAME ENROLLMENT IN THE TEST WORLD (5.0H.117). Production leaves HSF_OPERATOR_NAME_ENROLL
+     unset, which is ON (owner decision 2026-10-08: tap your name and you are in). About seventy older
+     browser suites enrol their Operator with the owner secret and a PIN, which is the path the app
+     shows only while name enrolment is off, so the test server runs it OFF and a suite that tests the
+     name screen asks for ON per request with X-HSF-Test-Name-Enroll (honoured only under
+     HSF_TEST_CONTROLS). HSF_TEST_NAME_ENROLL=ON leaves the variable unset, the production shape. */
+  const nameEnroll = process.env.HSF_TEST_NAME_ENROLL === 'ON' ? '' : 'OFF';
+  const bindingsIn = { HSF_OPERATOR_NAME_ENROLL: nameEnroll, ...(opts.bindings || {}) };
+  for (const [k, v] of Object.entries(bindingsIn)) {
     if (v === undefined || v === null || v === '') continue;
     args.push('--binding', k + '=' + v);
   }

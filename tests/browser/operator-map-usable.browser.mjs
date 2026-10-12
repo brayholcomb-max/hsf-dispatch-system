@@ -204,12 +204,13 @@ console.log('\n== the map is one tap away in REVIEW, not on the workspace ==');
      String(await chrome.eval(`(function(){ var p=document.getElementById('wsPlan'); return p ? p.textContent.slice(0,200) : 'NO WORKSPACE'; })()`)));
   ok('  and the workspace draws no map', !(await chrome.eval(`!!document.getElementById('mapCanvas') || !!(document.getElementById('mapCard') && !document.getElementById('mapCard').hidden)`)));
   await chrome.eval(`(function(){ var b=document.querySelector('#wsPlan [data-act="open-review"]'); if(b) b.click(); return !!b; })()`);
-  ok('REVIEW opens with a MAP control', await waitFor(`document.querySelector('#reviewTools [data-act="review-map"]')`, 30000));
-  ok('  and the map is hidden until asked for', await chrome.eval(`!!(document.getElementById('mapCard') && document.getElementById('mapCard').hidden)`));
-  await chrome.eval(`(function(){ var b=document.querySelector('#reviewTools [data-act="review-map"]'); if(b) b.click(); return !!b; })()`);
-  ok('MAP shows the map card', await waitFor(`document.getElementById('mapCard') && !document.getElementById('mapCard').hidden && document.getElementById('mapCanvas')`, 30000));
-  ok('  and the control now says HIDE MAP',
-     await waitFor(`/HIDE MAP/.test((document.querySelector('#reviewTools [data-act="review-map"]')||{}).textContent||'')`));
+  ok('REVIEW opens with a map control', await waitFor(`document.querySelector('#reviewTools [data-act="review-map"]')`, 30000));
+  /* owner-review-train-3 (owner 2026-10-08, "anything visual is a pro"): the plan is on a map above its stops from
+     the moment the review opens; HIDE MAP puts it away (the old behaviour: hidden until asked for). */
+  ok('  and the map is shown from the start, above the route list (HIDE MAP is offered)',
+     await waitFor(`document.getElementById('mapCard') && !document.getElementById('mapCard').hidden && document.getElementById('mapCanvas') &&
+       /HIDE MAP/.test((document.querySelector('#reviewTools [data-act="review-map"]')||{}).textContent||'') &&
+       document.getElementById('mapCard').compareDocumentPosition(document.getElementById('reviewRoutes')) & Node.DOCUMENT_POSITION_FOLLOWING`, 30000));
 }
 
 /* Google has to have actually drawn. Everything below is about a real map. */
@@ -454,8 +455,8 @@ console.log('\n== and the routes are still the real ones ==');
   ok('  and every stop is pinned', m.pins >= 6, m);
 }
 
-/* 5.0H.81D: the map is a REVIEW tool now, so putting it away is part of using it. */
-console.log('\n== HIDE MAP puts it away again ==');
+/* 5.0H.81D: the map is a REVIEW tool, so putting it away is part of using it (it is shown from the start since owner-review-train-3). */
+console.log('\n== HIDE MAP puts it away again, and MAP brings it back ==');
 {
   const clicked = await chrome.eval(`(function(){ var b=document.querySelector('#reviewTools [data-act="review-map"]'); if(!b) return false; b.click(); return true; })()`);
   ok('HIDE MAP is clickable', clicked);
@@ -463,6 +464,9 @@ console.log('\n== HIDE MAP puts it away again ==');
   ok('  and the control says MAP again',
      await waitFor(`/^\\s*MAP\\s*$/.test((document.querySelector('#reviewTools [data-act="review-map"]')||{}).textContent||'')`));
   ok('  and the route list is still there', await chrome.eval(`!!document.querySelector('#reviewRoutes .route')`));
+  await wait(600);   /* the app ignores a second tap on the same control within 350 ms */
+  await chrome.eval(`(function(){ var b=document.querySelector('#reviewTools [data-act="review-map"]'); if(b) b.click(); return !!b; })()`);
+  ok('  and MAP brings the map card back', await waitFor(`document.getElementById('mapCard') && !document.getElementById('mapCard').hidden && document.getElementById('mapCanvas')`, 30000));
 }
 
 try { await chrome.close(); } catch { /* the browser is not the subject */ }

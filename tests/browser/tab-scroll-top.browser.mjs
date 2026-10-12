@@ -10,8 +10,9 @@
  *   scrolled far down on Drivers & trucks, Money, Orders and TODAY, a tab tap (or More -> a
  *     screen) opens the next screen at window.scrollY === 0, and it is still 0 once that screen's
  *     own answers have arrived (nothing async pushes it back down)
- *   the targets that deliberately place the page still win: the #reorders link lands on the
- *     reorder list, and a TODAY card link (#card=<key>) still finds and focuses its card
+ *   the targets that deliberately place the page still win: the #reorders link (an alias of
+ *     Customer messages' reorder rows since customer-messaging-2) lands on the first reorder row,
+ *     and a TODAY card link (#card=<key>) still finds and focuses its card
  *   a sheet opened and closed on a scrolled screen leaves the page where it was, and neither a
  *     sheet nor a same-screen repaint (the reconnect re-render, the day view's quiet refresh)
  *     counts as a screen change
@@ -21,6 +22,19 @@
  *   node tests/browser/tab-scroll-top.browser.mjs        (API=http://127.0.0.1:8788) */
 
 import { Chrome } from './_chrome.mjs';
+import { execFileSync } from 'node:child_process';
+import { globSync } from 'node:fs';
+
+/* The local D1 file, for backdating the one past-customer fixture (as repeat-revenue.browser does). */
+const D1_ROOT = process.env.HSF_D1_DIR || '.wrangler/state';
+const DB_FILE = (() => {
+  try {
+    return globSync(D1_ROOT + '/v3/d1/miniflare-D1DatabaseObject/*.sqlite',
+      { exclude: (f) => /metadata/.test(f) })[0] || null;
+  } catch { return null; }
+})();
+const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q], { encoding: 'utf8' }).trim();
+const lit = (v) => "'" + String(v).replace(/'/g, "''") + "'";
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -61,6 +75,23 @@ for (let i = 0; i < 18; i++) {
   if (r.data && r.data.order_id) made++;
 }
 eq('fixture: 18 active orders exist', made, 18);
+
+/* ---- fixture: one past customer from last season, so #reorders has a reorder row to land on ---- */
+{
+  const ordered = shift(today, -362), delivered = shift(today, -360);
+  const r = await api('/api/operator/orders', { body: { source_type: 'MANUAL', submission_id: 'tsr-' + stamp,
+    customer_name: 'ZZ Rob Tsreorder' + tail, title: 'Mr.', phone: '(9' + String(stamp).slice(-2) + ') 555-0188',
+    address: '88 Zscroll Way, Cumming', service: 'STACKED', requested_date: delivered,
+    items: [{ package: 'JUNIOR', quantity: 1 }] } });
+  const OID = r.data && r.data.order_id;
+  ok('fixture: a past customer from last season', !!OID && !!DB_FILE, { OID, DB_FILE });
+  if (OID && DB_FILE) {
+    sql(`UPDATE orders SET created_at = ${lit(ordered + 'T15:00:00.000Z')} WHERE id = ${lit(OID)}`);
+    sql(`UPDATE raw_order_sources SET source_timestamp = ${lit(ordered + 'T15:00:00.000Z')} WHERE canonical_order_id = ${lit(OID)}`);
+    await api('/api/operator/past-delivery', { body: { order_id: OID, delivered_on: delivered, payment_state: 'PAID',
+      payment_method: 'CASH', reason: 'browser fixture: tab-scroll-top reorder landing' } });
+  }
+}
 
 const chrome = await Chrome.launch('tests/browser/artifacts');
 if (!chrome) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nPASSED 0   FAILED 0   NOT RUN 1'); process.exit(0); }
@@ -148,9 +179,17 @@ try {
     const at = ' at ' + w + 'x' + h;
     for (const [from, to] of PAIRS) {
       ok('  ' + from + ' is drawn' + at, await arrive(from));
+      /* owner-review-train-3: TODAY is one item and one line, so it is short by design. The page behind
+         "N more things" is where TODAY has length; scroll that one (a screen shorter than the phone cannot
+         carry an offset, and TODAY is allowed to be that short). */
+      if (from === 'today') await js(`(function(){ var b=document.querySelector('#main [data-act="today-more"]'); if(b) b.click(); return !!b; })()`);
+      if (from === 'today') await wait(400);
+      /* the money screen is one summary with its details behind a tap (owner-review-train-3): open them, as a person would to read them */
+      if (from === 'money') { await js(`(function(){ var d=document.getElementById('moneyDetails'); if(d) d.open=true; return !!d; })()`); await wait(300); }
       const fromY = await scrollToBottom();
+      const shortByDesign = from === 'today' && await js(`document.documentElement.scrollHeight - window.innerHeight < 300`);
       /* A screen shorter than the phone cannot carry an offset; the fixtures make every one long. */
-      ok(from + ' scrolled far down before the switch' + at + ' (scrollY ' + fromY + ')', fromY >= 300, { fromY });
+      ok(from + ' scrolled far down before the switch' + at + ' (scrollY ' + fromY + ')', fromY >= 300 || shortByDesign, { fromY, shortByDesign });
       const before = await resets();
       await GO[to]();
       /* The very next frame: the new screen is in the document and the window is at its top. */
@@ -170,13 +209,19 @@ try {
   /* ------------------------------------------------- deep links that target a card still land on it */
   await chrome.setViewport(320, 568);
   ok('money is drawn for the #reorders link', await arrive('money'));
+  await js(`(function(){ var d=document.getElementById('moneyDetails'); if(d) d.open=true; return !!d; })()`); await wait(300);   /* owner-review-train-3: the details are behind one tap */
   ok('  money scrolled far down', (await scrollToBottom()) >= 300);
   await js(`(function(){ location.hash = 'reorders'; return 1; })()`);
-  ok('#reorders from a scrolled MONEY lands on the reorder list (data-landed)',
-    await waitFor(`document.getElementById('reorderCard') && document.getElementById('reorderCard').getAttribute('data-landed')==='1'`, 30000));
-  const rr = await js(`JSON.stringify((function(){ var b = document.getElementById('reorderCard').getBoundingClientRect();
+  /* customer-messaging-2: #reorders opens Customer messages at its reorder rows, and the first reorder
+     row is marked data-landed after the list's own load, which runs after the screen-top reset. */
+  const LANDED = `document.querySelector('.msgq-head') && document.querySelector('#msgqList [data-msgq^="REORDER"][data-landed="1"]')`;
+  ok('#reorders from a scrolled MONEY lands on the first reorder row of Customer messages (data-landed)',
+    await waitFor(LANDED, 30000));
+  await wait(400);
+  const rr = await js(`JSON.stringify((function(){ var n = document.querySelector('#msgqList [data-msgq^="REORDER"][data-landed="1"]');
+    if (!n) return null; var b = n.getBoundingClientRect();
     return { top: Math.round(b.top), vh: window.innerHeight, y: Math.round(window.scrollY) }; })())`).then(JSON.parse);
-  ok('  and the list is on screen (its top inside the phone)', rr.top >= -2 && rr.top < rr.vh, rr);
+  ok('  and the row is on screen (its top inside the phone)', !!rr && rr.top >= -2 && rr.top < rr.vh, rr);
 
   /* A TODAY card link (#card=<key>): TODAY opens, finds the card and focuses it. */
   ok('today is drawn to pick a card', await arrive('today'));

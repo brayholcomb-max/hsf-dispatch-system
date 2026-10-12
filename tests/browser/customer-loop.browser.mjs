@@ -78,44 +78,41 @@ sql(`UPDATE orders SET planned_date = date('now', ${BACK}), requested_date = dat
       WHERE id IN (${lit(HAPPY)}, ${lit(UNHAPPY)}, ${lit(WAITING)}, ${lit(ANSWERING)})`);
 sql(`UPDATE routes SET route_date = date('now', ${BACK})
       WHERE id IN (SELECT route_id FROM route_stops WHERE order_id IN (${lit(HAPPY)}, ${lit(UNHAPPY)}, ${lit(WAITING)}, ${lit(ANSWERING)}))`);
+/* THE DAY AFTER COUNTS FROM WHEN THE STOP WAS COMPLETED (day-after-1): the completion events move back with the delivery. */
+sql(`UPDATE completion_events SET client_created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ${BACK}), server_received_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ${BACK})
+      WHERE route_stop_id IN (SELECT id FROM route_stops WHERE order_id IN (${lit(HAPPY)}, ${lit(UNHAPPY)}, ${lit(WAITING)}, ${lit(ANSWERING)}))`);
 
 /* --------------------------------------------------------- the answers */
 const followUp = async (orderId) => (await call('/api/operator/orders/' + orderId)).data.follow_up;
 let f = await followUp(HAPPY);
-ok('a delivered customer is owed a check-in, with the text written', !!(f && f.eligible && f.text), f && f.blocker);
+ok('a delivered customer is owed a check-in, with the text written', !!(f && f.eligible && f.text), f && f.hold);
 /* This call carries the ADMIN token, and ADMIN is deliberately not a person: the truthful
    signature is the company, never a guessed name. Either canonical phrase is correct; a mixture
    of the two in one message is the defect CL1 fixed. */
 {
   const txt = (f && f.text) || '';
   const intro = /this is High School Firewood\./.test(txt) || /this is \w+ with High School Firewood\./.test(txt);
-  /* CL1.1: the sign-off lost its em dash (owner rule covers sign-offs too). */
-  const signoff = (txt.match(/\nThanks,\n(.+)$/) || [])[1] || '';
   ok('  it is introduced by one canonical identity', intro, txt.slice(0, 80));
-  ok('  and signed by the same one, never a different name',
-    !!signoff && (/High School Firewood/.test(signoff) || txt.indexOf('this is ' + signoff.trim() + ' with') !== -1),
-    { signoff, intro: txt.slice(0, 60) });
+  ok('  and carries no sign-off to contradict it (the introduction names whoever sends it)', !/\nThanks,/.test(txt), txt.slice(-60));
   ok('  with no em dash anywhere in it', !/—/.test(txt), txt.slice(-60));
 }
 
 await call('/api/operator/comms', { body: { order_id: HAPPY, type: 'FOLLOW_UP_SENT', confirm_sent: true } });
 const sent = await followUp(HAPPY);
-ok('once it is sent it stops being asked for', sent && !sent.eligible && sent.blocker === 'ALREADY_SENT', sent && sent.blocker);
+ok('once it is sent it stops being asked for (the same delivery\'s next step is the review request)', sent && sent.check_in === 'SENT' && sent.step === 'REVIEW_REQUEST', sent && sent.step);
 
 const allGood = await call('/api/operator/comms', { body: { order_id: HAPPY, outcome: 'ALL_GOOD' } });
-/* CL1.1: what an answer unlocks is the QUESTION, not the link. */
-ok('"everything was fine" settles the check-in and offers the review question',
-  allGood.data && allGood.data.settles_follow_up === true && !!(allGood.data.review_next || {}).text,
+ok('"everything was fine" settles the check-in and nothing else (the review request is never gated on it)',
+  allGood.data && allGood.data.settles_follow_up === true && allGood.data.review_next === undefined,
   allGood.data && Object.keys(allGood.data));
-ok('  and the question never mentions stars, a driver, or a link',
-  !/star|driver|g\.page/i.test(((allGood.data.review_next || {}).text) || 'x'),
-  ((allGood.data.review_next || {}).text || '').slice(0, 110));
+ok('  the same delivery\'s next step is the neutral review request, with the one link',
+  (await followUp(HAPPY)).step === 'REVIEW_REQUEST' && /g\.page\/r\/CfjM3MezTkQxEBM\/review/.test((await followUp(HAPPY)).text || ''));
 
 /* A customer who never replied is offered it just the same. */
 await call('/api/operator/comms', { body: { order_id: UNHAPPY, type: 'FOLLOW_UP_SENT', confirm_sent: true } });
 const noReply = await call('/api/operator/comms', { body: { order_id: UNHAPPY, outcome: 'NO_REPLY' } });
-ok('a customer who said nothing is offered the same question (no review gating)',
-  !!(noReply.data && (noReply.data.review_next || {}).text), noReply.data && noReply.data.review_stage);
+ok('a customer who said nothing is offered the same request (no review gating)',
+  noReply.status === 200 && (await followUp(UNHAPPY)).step === 'REVIEW_REQUEST', noReply.data);
 
 /* One customer has been texted and nobody has recorded what they said: that is the state the
    queue offers the three answers for. */
@@ -126,9 +123,9 @@ const problem = await call('/api/operator/comms', { body: { order_id: UNHAPPY, o
   note: 'The stacking was not finished.' } });
 const RECOVERY = problem.data && problem.data.service_recovery_id;
 ok('a reported problem opens one precise case', !!RECOVERY && problem.data.created === true, problem.data);
-const blocked = (await call('/api/operator/orders/' + UNHAPPY)).data.review_consent;
-ok('  and the review question waits while HSF owes them something',
-  blocked && blocked.stage === 'ISSUE_OPEN' && !blocked.text, blocked && blocked.stage);
+const blocked = await followUp(UNHAPPY);
+ok('  and the review request waits while HSF owes them something',
+  blocked && blocked.review_state === 'ISSUE_OPEN' && blocked.step === null && !blocked.text, blocked && blocked.review_state);
 
 /* ------------------------------------------------------------ the screens */
 const launch = async (identity) => {
@@ -172,61 +169,52 @@ await waitFor(lyle, `document.querySelectorAll('#needsBody .exc, #needsBody .row
 {
   const seen = await lyle.eval(`(function(){
     var t = document.getElementById('needsBody').innerText || '';
-    return { checkins: (t.match(/24-HOUR CHECK-IN/g)||[]).length,
-             queue: /customer follow-ups waiting|follow-up/i.test(t),
-             text: t.slice(0, 400) };})()`);
+    return { checkins: (t.match(/24-HOUR CHECK-IN/g)||[]).length, text: t.slice(0, 400) };})()`);
   ok('the old per-customer check-in cards are gone', seen.checkins === 0, seen);
   await lyle.screenshot('cl1-today-one-card-390');
 }
 
-/* The follow-up queue, its outcome buttons, and the recovery that is now settleable. */
-await lyle.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','followup-queue');
+/* The day-after texts live in Customer messages for Lyle (the card on TODAY is Bray's). */
+await lyle.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','more-open');b.setAttribute('data-id','messages');
   document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
-const queueOpen = await waitFor(lyle,
-  `document.getElementById('sheetBody') && document.getElementById('sheetBody').innerText.length > 40`, 20000);
-ok('the follow-up queue opens', queueOpen);
+const queueOpen = await waitFor(lyle, `document.querySelector('.msgq-head') && document.querySelectorAll('[data-followup]').length > 0`, 20000);
+ok('Customer messages opens, listing the day-after texts', queueOpen);
 if (queueOpen) {
-  const t = await lyle.eval(`document.getElementById('sheetBody').innerText`);
-  const sheetAll = await lyle.eval(`(document.getElementById('opSheet')||document.body).innerText`);
-  ok('the queue says plainly that HSF does not send these', /HSF does not send these/i.test(sheetAll), sheetAll.slice(0, 200));
-  /* A full gate round leaves other suites' customers in this queue, so this asks whether OUR
-     customer is in it, never how many are. */
-  ok('  a customer still owed a check-in is listed with the words ready',
-    /ZZLoop C/.test(t) && /check-in/i.test(sheetAll), t.slice(0, 300));
+  const rows = await lyle.eval(`Array.prototype.map.call(document.querySelectorAll('[data-followup]'), function(r){return r.innerText;}).join(' || ')`);
+  /* A full gate round leaves other suites' customers in this queue, so this asks whether OUR customer is in it, never how many are. */
+  ok('  a customer still owed a check-in is listed, with the finished words behind MORE',
+    /ZZLoop C/.test(rows) && await lyle.eval(`!!document.querySelector('[data-followup] .msgq-text')`), rows.slice(0, 300));
+  ok('  a customer already texted whose delivery owes a review request is listed as that', /REVIEW REQUEST/.test(rows), rows.slice(0, 500));
+  ok('  and no status code is shown to a person', !/FOLLOW_UP_[A-Z]|REVIEW_REQUEST_SENT/.test(rows), rows.slice(0, 300));
+  await lyle.eval(`(function(){var d=document.querySelectorAll('.msgq-history details'); for (var i=0;i<d.length;i++) d[i].open=true; return 1;})()`);
   ok('  a customer already texted is asked what they said',
-    /ZZLoop D/.test(t) && /what did they say/i.test(sheetAll), t.slice(0, 500));
-  ok('  and no status code is shown to a person', !/FOLLOW_UP_[A-Z]/.test(t), t.slice(0, 300));
-  await fitsAll(lyle, 'follow-up-queue');
-  /* The three answers a person can record, and what each one leads to. */
-  const outcomes = await lyle.eval(`document.querySelectorAll('[data-act="followup-outcome"]').length`);
-  ok('  the three answers are offered together', outcomes >= 3, outcomes);
+    /ZZLoop D/.test(await lyle.eval(`document.getElementById('main').innerText`)) && /what did they say/i.test(await lyle.eval(`document.getElementById('main').innerText`)));
+  await fitsAll(lyle, 'customer-messages');
+  /* The three answers a person can record. */
+  const labels = await lyle.eval(`Array.prototype.map.call(document.querySelectorAll('[data-act="followup-outcome"]'), function(b){return b.textContent;}).join('|')`);
+  ok('  the three answers are offered together, the middle one named for what it does', /ALL GOOD/.test(labels) && /CUSTOMER HAS AN ISSUE/.test(labels) && /NO REPLY/.test(labels), labels);
   await lyle.screenshot('cl1-outcome-buttons-390');
   await lyle.eval(`(function(){var b=Array.prototype.find.call(
-    document.querySelectorAll('[data-act="followup-outcome"]'),
+    document.querySelectorAll('[data-act="followup-outcome"][data-id="${ANSWERING}"]'),
     function(x){return x.getAttribute('data-outcome')==='ALL_GOOD';}); if(b)b.click(); return 1;})()`);
-  const asked = await waitFor(lyle, `document.getElementById('sheetBody') &&
-    /review/i.test(document.getElementById('sheetBody').innerText)`, 15000);
-  ok('  "everything was fine" leads straight to the review ask', asked);
+  await wait(2500);
+  const afterAnswer = await followUp(ANSWERING);
+  ok('  "everything was fine" settles the check-in, and the review request is simply the next step', afterAnswer.outcome === 'FOLLOW_UP_ALL_GOOD' && afterAnswer.step === 'REVIEW_REQUEST', afterAnswer.outcome);
+  /* The one-at-a-time sheet, opened at that customer: the neutral request, nothing else. */
+  await lyle.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','dayafter-open');b.setAttribute('data-id',${JSON.stringify(ANSWERING)});
+    document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
+  const asked = await waitFor(lyle, `document.querySelector('#daBody[data-da-step="REVIEW_REQUEST"]')`, 15000);
+  ok('  the day-after sheet opens at the review request', asked);
   if (asked) {
-    const rt = await lyle.eval(`document.getElementById('sheetBody').innerText`);
-    /* The MESSAGE is what the customer reads; the note above it is HSF's own policy statement
-       and is allowed to name the things the message must never do. */
-    const msg = await lyle.eval(`(function(){var m=document.querySelector('#sheetBody .riskmsg');
-      return m ? m.textContent : '';})()`);
-    ok('    the message itself asks for no stars, no driver and no particular content',
-      msg.length > 40 && !/star|rating|mention|driver/i.test(msg) && /honest/.test(msg), msg.slice(0, 160));
-    ok('    and the first step hands over no link (CL1.1)', !/g\.page|http/i.test(msg), msg.slice(0, 160));
-    /* CL1.1: the policy paragraph left Lyle's screen for the code and the SOP, and the sheet
-       shows the ONE next step instead. What it must still say is what this message is and what
-       happens after it. */
-    ok('    the sheet says what this step is, without a policy lecture',
-      /The link goes out after they say yes/.test(rt) &&
-      !/never asks for a rating|never picks who to ask/i.test(rt), rt.slice(-160));
-    ok('    and it offers one message and one confirmation, nothing else',
-      /COPY THE TEXT/.test(rt) && /I SENT IT/.test(rt), rt.slice(-160));
-    await fitsAll(lyle, 'review-ask');
+    const msg = await lyle.eval(`document.getElementById('daText').innerText`);
+    ok('    the message asks for no stars, no driver and no particular content',
+      msg.length > 40 && !/star|rating|mention|driver/i.test(msg.replace(/https:\S+/, '')) && /honest/.test(msg), msg.slice(0, 200));
+    ok('    and carries the one canonical link', /https:\/\/g\.page\/r\/CfjM3MezTkQxEBM\/review/.test(msg), msg.slice(-80));
+    ok('    with one message and the review request\'s own actions, nothing else',
+      await lyle.eval(`Array.prototype.map.call(document.querySelectorAll('#daBody .da-actions button'), function(b){return b.textContent.trim();}).join('|')`) === 'TEXT IT|I SENT IT|ALREADY REVIEWED|NOT NOW');
+    await fitsAll(lyle, 'review-request');
   }
-  await lyle.eval(`(function(){var b=document.querySelector('[data-act="sheet-close"],#sheetClose'); if(b)b.click(); return 1;})()`);
+  await lyle.eval(`(function(){var s=document.getElementById('opSheet'); if(s) s.remove(); return 1;})()`);
 }
 
 /* The service recovery sheet now offers settling, not only cancelling. */
@@ -247,9 +235,9 @@ if (recOpen) {
   await lyle.eval(`(function(){var s=document.getElementById('recResolution'); s.value='RESOLVED_WITH_CUSTOMER';
     document.querySelector('[data-act="recovery-resolve"]').click(); return 1;})()`);
   await wait(2500);
-  const after = (await call('/api/operator/orders/' + UNHAPPY)).data.review_consent;
+  const after = await followUp(UNHAPPY);
   ok('settling it lets that customer be asked again (B)',
-    after && after.stage === 'ASK_PERMISSION', after && after.stage);
+    after && after.review_state === 'REQUEST_DUE' && after.step === 'REVIEW_REQUEST', after && after.review_state);
   await lyle.screenshot('cl1-recovery-settled-390');
 }
 lyle.close();

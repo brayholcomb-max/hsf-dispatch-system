@@ -77,13 +77,16 @@ ok('the idempotency key is derived from the plan, not generated fresh each tap',
   /function approvalKeyFor\([\s\S]{0,300}input_hash/.test(opJsCode));
 ok('and it survives a reload', /localStorage\.setItem\('hsf\.op\.approval\./.test(opJsCode));
 
+/* Q3 (5.0H.107): state.approving names the day and key in flight ({ date, key }), not just true. */
 ok('a duplicate tap is prevented while the request is in flight',
-  /state\.approving\s*=\s*true/.test(opJsCode) && /if \(state\.approving\) return;/.test(opJsCode));
+  /state\.approving\s*=\s*(true|\{\s*date)/.test(opJsCode) && /if \(state\.approving\) return;/.test(opJsCode));
 ok('and the button is not re-enabled after a durable success',
   !/btn\.disabled = false;[\s\S]{0,120}APPROVED/.test(opJsCode));
 
+/* Q3 (5.0H.107): a re-checked refusal commits under the next attempt of the key (key~1), so the
+   reconciliation accepts the key or any attempt of it. */
 ok('a lost response reconciles against the server instead of retrying blind',
-  /last_commit[\s\S]{0,200}idempotency_key === key/.test(opJsCode));
+  /last_commit[\s\S]{0,200}idempotency_key[\s\S]{0,200}lk === key \|\| lk\.indexOf\(key \+ '~'\) === 0/.test(opJsCode));
 ok('the outcome is a durable status line, not only a toast',
   /id="approveState"/.test(opJsCode) && /statusline/.test(opJsCode));
 
@@ -404,7 +407,7 @@ console.log('\n== no internal vocabulary reaches the screen ==');
     /* `data-*` attributes are how a control carries its own identity back to
        the handler that reads it. They are never seen, so they are not a
        translation problem — the rule is about what a person reads. */
-    .filter((x) => !new RegExp('data-[a-z]+="\'\\s*\\+\\s*' +
+    .filter((x) => !new RegExp('data-[a-z-]+="\'\\s*\\+\\s*' +
       x.replace(/[.()]/g, '\\$&')).test(op));
   /* TWO EXCEPTIONS, EACH STATED BY NAME AND EACH FOR THE SAME REASON.
    *
@@ -506,7 +509,7 @@ console.log('\n== counts name their customers, controls name their effect ==');
     (() => { /* 5.0H.81D audit: a renamed function made slice(-1) read the wrong text and pass; a missing anchor fails. */
              if ([op.indexOf('function renderRoutes()'), op.indexOf('function dayModel()'), op.indexOf('function renderMoney()')].some((i) => i === -1)) return false;
              const r = op.slice(op.indexOf('function renderRoutes()'), op.indexOf('function dayModel()'));
-             const m = op.slice(op.indexOf('function renderMoney()'), op.indexOf('function renderMoney()') + 1800);
+             const m = op.slice(op.indexOf('function renderMoney()'), op.indexOf('function renderMoney()') + 3200);
              return !/dayMoneyCard|moneyCard/.test(r) && /id="dayMoneyCard"/.test(m) && /loadDayEconomics\(\)/.test(m); })());
   ok('  and offering the fix on the spot when the blocker is a truck',
     /truck && b\.driver_id \? 'fix-truck'/.test(op));

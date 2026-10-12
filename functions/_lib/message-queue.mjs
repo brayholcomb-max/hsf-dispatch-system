@@ -1,0 +1,424 @@
+/* ONE SHARED CUSTOMER-MESSAGE QUEUE (customer-messaging-1, 2026-10-06).
+ *
+ * THE MEASUREMENT THAT ASKED FOR THIS. On 10/06: 14 follow-ups were due, the oldest 10 days, and no
+ * FOLLOW_UP_SENT had ever been recorded. 10/03 had 0 of 9 day-before texts recorded: Friday's list was
+ * empty because the routes were only approved on Saturday, and a list that is empty looks finished.
+ * 13 of 14 drafts opened with a "Mr." nobody had chosen. The follow-up sheet cost ~110 serial D1 round
+ * trips (~5 s on production), and reorder asks sat on the ORDERS screen above the active orders.
+ *
+ * WHAT THIS IS. One list, for Bray and Lyle alike, of every customer message that is owed, derived on
+ * read from the truth that already exists. Nothing here is a second copy of that truth:
+ *
+ *   ACK / DAY_BEFORE / DAY_BEFORE_UPDATE   messages.mjs customerMessagesDue (route, snapshot)
+ *   FOLLOW_UP / REVIEW_REQUEST / THANK_YOU customer-follow-up.mjs followUpQueue (the day-after: one item
+ *                                          per delivery, always its single next step)
+ *   REORDER / REORDER_FOLLOW_UP            repeat-revenue.js reorderView (reorder_opportunities)
+ *   WAITING ON APPROVED PLAN               orders due tomorrow (and the next days) with no approved stop
+ *   SENT / SKIPPED                         communication_events (and reorder_opportunities.state)
+ *   SUPPRESSED                             contact_consent_events (STOP, wrong number, not interested)
+ *   the owner's edited words               customer_message_edits (0089), the only new record
+ *
+ * Sending is still a person on their own phone. Opening or copying is never "sent": only I SENT IT,
+ * recorded by the existing endpoints with their idempotency, and then the message is gone for both
+ * owners because the next read finds the communication_events row.
+ *
+ * STATUS, one per message:
+ *   READY            the words are ready to send (or need a name/phone fixed first: blocked_reason)
+ *   WAITING_ON_PLAN  a day-before text for a delivery whose route is not approved yet. No window is
+ *                    invented: there is no draft until the plan exists.
+ *   STALE            PLAN_CHANGED: the customer was told something the approved plan no longer says
+ *                    (REVIEW UPDATE). DRAFT_MAY_BE_STALE: the owner edited the words and the facts
+ *                    under them changed since (REBUILD DRAFT / KEEP MY EDIT). Never silently sent.
+ *   SUPPRESSED       a recorded STOP / wrong number (every message) or "not interested" (reorder).
+ *   SENT, SKIPPED    history, behind an expand.
+ */
+import { customerMessagesDue } from './messages.mjs';
+import { followUpQueue } from './customer-follow-up.mjs';
+import { salutationForOrder, customerNameParts, NAME_REQUIRED_WORDS } from './customer-name.mjs';
+import { businessToday, businessDayRange, addDays, businessDate } from './business-date.mjs';
+import { dayBeforeDeliveryDate } from './day-before.mjs';
+import { normalizePhone } from './canonical.mjs';
+import { newId, nowIso } from './db.mjs';
+
+export const STATUS = Object.freeze({
+  READY: 'READY', WAITING_ON_PLAN: 'WAITING_ON_PLAN', SENT: 'SENT', SKIPPED: 'SKIPPED',
+  STALE: 'STALE', SUPPRESSED: 'SUPPRESSED'
+});
+export const BUCKETS = Object.freeze({ OVERDUE: 'OVERDUE', TODAY: 'TODAY', UPCOMING: 'UPCOMING' });
+const BUCKET_RANK = { OVERDUE: 0, TODAY: 1, UPCOMING: 2 };
+
+/* Consent as recorded lives in contact-consent.mjs (the follow-up queue reads it too). */
+export { PROMOTIONAL, consentByPhone, suppressionFor } from './contact-consent.mjs';
+import { consentByPhone, suppressionFor, PROMOTIONAL } from './contact-consent.mjs';
+
+export const TYPE_WORDS = {
+  ACK: 'Order received', DAY_BEFORE: 'Day-before text', DAY_BEFORE_UPDATE: 'Plan changed',
+  FOLLOW_UP: 'Day-after check-in', REVIEW_REQUEST: 'Review request', THANK_YOU: 'Thank-you',
+  REORDER: 'Reorder ask', REORDER_FOLLOW_UP: 'Reorder follow-up'
+};
+/* The three steps of the day after. One item per delivery, never two for the same one. */
+export const DAY_AFTER_TYPES = new Set(['FOLLOW_UP', 'REVIEW_REQUEST', 'THANK_YOU']);
+
+/* THE DRAFT VERSION: a short fingerprint of the facts a draft says (greeting, driver, window, day,
+   package...), never of the sender's name, so the same draft read by Lyle and by Bray is the same
+   version. When it moves, an owner's edit made against the old one may be stale. */
+export function draftVersion(parts) {
+  const s = JSON.stringify(parts);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return 'v' + h.toString(16).padStart(8, '0');
+}
+
+/* A timestamp's Georgia business day (customer-messaging-2 on live main's Georgia-day fix): an ISO
+   instant's .slice(0, 10) is its UTC date, which from 8 PM Eastern is already tomorrow. A plain
+   YYYY-MM-DD passes through unchanged. */
+const geoDay = (ts, fallback) => {
+  const s = String(ts || '');
+  if (!s) return fallback;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  return businessDate(Date.parse(s)) || s.slice(0, 10);
+};
+const dayNum = (d) => Math.floor(Date.parse(String(d).slice(0, 10) + 'T12:00:00Z') / 86400000);
+const daysBetween = (a, b) => dayNum(b) - dayNum(a);
+
+/* The latest edit row per message key. */
+export async function latestEdits(db, keys) {
+  const out = new Map();
+  if (!keys.length) return out;
+  const { results = [] } = await db.prepare(
+    `SELECT * FROM customer_message_edits WHERE data_mode = 'PRODUCTION'
+      AND message_key IN (${keys.map(() => '?').join(',')}) ORDER BY edited_at, rowid`)
+    .bind(...keys).all().catch(() => ({ results: [] }));
+  for (const r of results) out.set(r.message_key, r);
+  return out;
+}
+
+/* Orders due tomorrow or in the next six days whose delivery has no approved, pending stop: the
+   day-before text cannot be written yet (no window is invented), but the customer is not forgotten. */
+async function waitingOnPlan(db, today) {
+  const tomorrow = dayBeforeDeliveryDate(today);
+  const last = addDays(today, 7);
+  const { results = [] } = await db.prepare(
+    `SELECT o.id, o.customer_name, o.title, o.phone, o.revision,
+            COALESCE(o.planned_date, o.requested_date) AS delivery_date,
+            (SELECT r.status FROM route_stops s JOIN routes r ON r.id = s.route_id
+              WHERE s.order_id = o.id AND r.route_date = COALESCE(o.planned_date, o.requested_date)
+                AND r.status != 'CANCELED' AND UPPER(s.status) != 'CANCELED'
+              ORDER BY r.updated_at DESC LIMIT 1) AS route_status
+       FROM orders o
+      WHERE o.archived_at IS NULL
+        AND COALESCE(o.pre_cutover, 0) = 0
+        AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+        AND o.practice_session_id IS NULL
+        AND UPPER(COALESCE(o.order_status, '')) NOT IN ('COMPLETED', 'CANCELED', 'CANCELLED')
+        AND COALESCE(o.planned_date, o.requested_date) BETWEEN ? AND ?
+        AND NOT EXISTS (
+          SELECT 1 FROM route_stops s JOIN routes r ON r.id = s.route_id
+           WHERE s.order_id = o.id AND r.status = 'APPROVED' AND s.status = 'PENDING'
+             AND r.route_date = COALESCE(o.planned_date, o.requested_date))
+        AND NOT EXISTS (
+          SELECT 1 FROM communication_events c
+           WHERE c.order_id = o.id AND c.type IN ('DAY_BEFORE_SENT', 'DAY_BEFORE_UPDATE_SENT') AND c.status = 'SENT'
+             AND c.occurred_at >= ?)
+      ORDER BY delivery_date, o.created_at`
+  ).bind(tomorrow, last, addDays(today, -7) + 'T00:00:00.000Z').all();
+  return { tomorrow, rows: results };
+}
+
+/* THE QUEUE. `actor` decides only the sender's name inside the words (Lyle signs as Lyle, Bray as
+   Bray); what is owed, and to whom, is the same for both. */
+export async function messageQueue(db, actor, { today: asOf = null, reorders = null, dayAfterOnly = false } = {}) {
+  const today = asOf || businessToday();
+  /* `dayAfterOnly` is the one-at-a-time sheet (day-after-1): only the day after, so it does not pay for the
+     acknowledgments, the day-before texts and the reorders it will not show. */
+  const [due, follow, rr, waiting, consentRows] = await Promise.all([
+    dayAfterOnly ? Promise.resolve([]) : customerMessagesDue(db, actor, { today: asOf }),
+    followUpQueue(db, { today, actor }),
+    !dayAfterOnly && reorders ? reorders(today).catch((e) => ({ error: String(e && e.message || e) })) : Promise.resolve(null),
+    dayAfterOnly ? Promise.resolve({ tomorrow: null, rows: [] }) : waitingOnPlan(db, today),
+    db.prepare(`SELECT phone_key, scope, action, occurred_at FROM contact_consent_events
+                 WHERE data_mode = 'PRODUCTION'`).all().then((r) => r.results || [], () => [])
+  ]);
+  const consent = consentByPhone(consentRows);
+  const items = [];
+
+  /* ---- what messages-due already owes: acknowledgments, day-before texts, plan changes ---- */
+  for (const m of due) {
+    const kind = m.kind === 'ACKNOWLEDGMENT' ? 'ACK' : m.kind;
+    const key = kind === 'ACK' ? 'ACK:' + m.order_id : kind + ':' + (m.route_stop_id || m.order_id);
+    const g = salutationForOrder({ customer_name: m.customer_name, title: m.customer_title });
+    const isUpdate = kind === 'DAY_BEFORE_UPDATE';
+    const version = draftVersion(kind === 'ACK'
+      ? [kind, g.salutation, m.package, m.service, m.delivery_date]
+      : [kind, g.salutation, m.driver_first_name || null, m.range_start_min, m.range_end_min, m.delivery_date]
+          /* The kind of update changes the words (time, day, off): a saved edit of one is stale for another. Appended only
+             to updates, so every other draft keeps the version it already has. */
+          .concat(isUpdate && m.update_kind && m.update_kind !== 'TIME' ? [m.update_kind] : []));
+    items.push({
+      key, type: kind, order_id: m.order_id, route_stop_id: m.route_stop_id || null, reorder_id: null,
+      customer: g.ok ? g.salutation : null, customer_name: m.customer_name || null, phone: m.phone || null,
+      delivery_date: m.delivery_date || null,
+      status: isUpdate ? STATUS.STALE : STATUS.READY,
+      stale_kind: isUpdate ? 'PLAN_CHANGED' : null,
+      stale_reason: isUpdate ? (m.change_summary || 'The approved plan changed after they were told.') : null,
+      bucket: m.due_status === 'OVERDUE' ? BUCKETS.OVERDUE : BUCKETS.TODAY,
+      urgent: isUpdate,
+      /* The order's GEORGIA day, never its UTC date (an 8:30 PM order is tomorrow in UTC). */
+      due_date: kind === 'ACK' ? geoDay(m.created_at, today) : today,
+      why_due: kind === 'ACK' ? 'New order, not acknowledged yet'
+        : (isUpdate ? 'Plan changed after the day-before text: ' + (m.change_summary || '')
+          : 'Delivery ' + (m.delivery_date === dayBeforeDeliveryDate(today) ? 'tomorrow' : m.delivery_date) +
+            (m.send_by ? ', send before ' + m.send_by : '')),
+      auto_draft: m.suggested_text || null, draft_version: version,
+      plan_version: m.route_version !== undefined && m.route_version !== null ? Number(m.route_version) : null,
+      blocked_reason: m.blocked_reason || null,
+      source: m
+    });
+  }
+
+  /* ---- waiting on an approved plan (spec 4): no window, no draft, one honest line ---- */
+  for (const w of waiting.rows) {
+    const g = salutationForOrder(w);
+    const tomorrow = w.delivery_date === waiting.tomorrow;
+    const dueDate = addDays(w.delivery_date, -1);
+    items.push({
+      key: 'DAY_BEFORE:order:' + w.id + ':' + w.delivery_date, type: 'DAY_BEFORE',
+      order_id: w.id, route_stop_id: null, reorder_id: null,
+      customer: g.ok ? g.salutation : null, customer_name: w.customer_name || null, phone: w.phone || null,
+      delivery_date: w.delivery_date, status: STATUS.WAITING_ON_PLAN, stale_kind: null, stale_reason: null,
+      bucket: tomorrow || dueDate <= today ? BUCKETS.TODAY : BUCKETS.UPCOMING, urgent: false,
+      due_date: dueDate,
+      /* The status pill already says WAITING ON APPROVED PLAN; the line says which day and why. */
+      why_due: 'Delivery ' + (tomorrow ? 'tomorrow' : w.delivery_date) +
+        (w.route_status ? ' (route is ' + String(w.route_status).toLowerCase() + ')' : ' (not on a route yet)'),
+      auto_draft: null, draft_version: null, plan_version: null,
+      blocked_reason: null, source: { order_id: w.id, delivery_date: w.delivery_date }
+    });
+  }
+
+  /* ---- the day after: check-in, review request, thank-you (one item per delivery) ---- */
+  for (const f of (follow.items || []).concat(follow.suppressed || [])) {
+    const g = salutationForOrder({ customer_name: f.customer_name, title: f.title });
+    const step = f.step;
+    /* The thank-you is owed whenever a review exists, so it is due the day it is known. */
+    const dueDate = step === 'THANK_YOU' ? today : (f.due_date || today);
+    const late = daysBetween(dueDate, today);
+    const by = f.delivered_by && f.delivered_by.basis === 'CONFIRMED_IN_APP' && f.delivered_by.driver_name
+      ? 'Delivered by ' + f.delivered_by.driver_name : null;
+    items.push({
+      key: step + ':' + f.order_id, type: step, order_id: f.order_id, route_stop_id: null, reorder_id: null,
+      customer: g.ok ? g.salutation : null, customer_name: f.customer_name || null, phone: f.phone || null,
+      delivery_date: f.delivered_date || null, status: STATUS.READY, stale_kind: null, stale_reason: null,
+      bucket: late > 0 ? BUCKETS.OVERDUE : BUCKETS.TODAY, urgent: f.band === 'OPEN_ISSUE',
+      due_date: dueDate, age_days: late > 0 ? late : 0,
+      overdue_words: step === 'THANK_YOU' ? '' : (f.overdue_words || ''),
+      why_due: (f.band === 'OPEN_ISSUE' ? 'HSF had to fix something for them. ' : '') +
+        (step === 'THANK_YOU' ? 'They have reviewed us' : 'Delivered ' + (f.weekday || f.delivered_words || '')) +
+        (by && step !== 'THANK_YOU' ? ' \u00b7 ' + by : '') + (f.in_person_says ? ' \u00b7 ' + f.in_person_says : ''),
+      driver_first_name: f.driver_first_name || null, delivered_weekday: f.weekday || null,
+      in_person_says: f.in_person_says || null, review_event_id: f.thank_you_review_event_id || null,
+      auto_draft: f.text || null,
+      draft_version: draftVersion([step, g.salutation, f.driver_first_name || null, f.stacked ? 1 : 0, f.delivered_words || null]),
+      plan_version: null, prepared_at: f.delivered_date || null,
+      blocked_reason: f.text ? (f.phone ? null : 'PHONE NEEDED') : (f.phone ? NAME_REQUIRED_WORDS : 'PHONE NEEDED'),
+      source: f
+    });
+  }
+
+  /* ---- reorders (owner bug 2026-10-06: they live here now, never on ORDERS) ---- */
+  const rrItems = [];
+  if (rr && !rr.error) {
+    for (const o of rr.opportunities || []) {
+      const dueDate = String(o.eligible_on || today).slice(0, 10);
+      rrItems.push({
+        key: 'REORDER:' + o.id, type: 'REORDER', order_id: o.anchor_order_id || null, route_stop_id: null, reorder_id: o.id,
+        customer: o.customer || null, customer_name: o.customer_name || null, phone: o.phone || null, phone_key: o.phone_key,
+        delivery_date: null, status: STATUS.READY, stale_kind: null, stale_reason: null,
+        bucket: dueDate < today ? BUCKETS.OVERDUE : (dueDate === today ? BUCKETS.TODAY : BUCKETS.UPCOMING),
+        urgent: false, due_date: dueDate, age_days: Math.max(0, daysBetween(dueDate, today)),
+        /* One short line on the row; the full reason sits behind MORE (`detail`). */
+        why_due: 'Last bought ' + (o.package || 'wood') + ' in ' + (o.last_purchase_month || 'last season') +
+          (o.trigger_model === 'ANNIVERSARY' ? ', around this time' : '') +
+          (o.state === 'APPROVED' ? ' (approved' + (o.approved_by ? ' by ' + (o.approved_by === 'BRAY' ? 'Bray' : o.approved_by === 'OPERATOR' ? 'Lyle' : o.approved_by) : '') + ')' : ''),
+        detail: o.reason || null,
+        auto_draft: o.draft || null,
+        draft_version: draftVersion(['REORDER', o.customer, o.trigger_model || null]),
+        plan_version: null, prepared_at: o.approved_at || o.eligible_on || null,
+        blocked_reason: o.draft ? null : (o.blocker || NAME_REQUIRED_WORDS),
+        reorder_state: o.state, source: o
+      });
+    }
+    for (const o of rr.follow_ups || []) {
+      const dueDate = String(o.opens_on || today).slice(0, 10);
+      rrItems.push({
+        key: 'REORDER_FOLLOW_UP:' + o.id, type: 'REORDER_FOLLOW_UP', order_id: o.anchor_order_id || null,
+        route_stop_id: null, reorder_id: o.id,
+        customer: o.customer || null, customer_name: o.customer_name || null, phone: o.phone || null, phone_key: o.phone_key,
+        delivery_date: null, status: STATUS.READY, stale_kind: null, stale_reason: null,
+        bucket: dueDate < today ? BUCKETS.OVERDUE : BUCKETS.TODAY, urgent: false,
+        due_date: dueDate, age_days: Math.max(0, daysBetween(dueDate, today)),
+        why_due: 'Asked ' + geoDay(o.sent_at, '') + ', no reply',
+        detail: 'One follow-up is allowed, until ' + (o.closes_on || '') + '. Then no more texts this season.',
+        auto_draft: o.draft || null,
+        draft_version: draftVersion(['REORDER_FOLLOW_UP', o.customer, o.trigger_model || null]),
+        plan_version: null, prepared_at: o.sent_at || null,
+        blocked_reason: o.draft ? null : (o.blocker || NAME_REQUIRED_WORDS),
+        reorder_state: 'SENT_MANUALLY', source: o
+      });
+    }
+  }
+  for (const r of rrItems) items.push(r);
+
+  /* ---- the owner's own words, and whether the facts moved under them (spec 7) ---- */
+  const edits = await latestEdits(db, items.filter((i) => i.auto_draft || i.status === STATUS.STALE).map((i) => i.key));
+  for (const it of items) {
+    const e = edits.get(it.key);
+    it.owner_edit = null;
+    it.draft = it.auto_draft;
+    if (e && e.action !== 'REBUILD' && e.edited_text) {
+      const moved = !!it.draft_version && e.basis_version !== it.draft_version;
+      it.owner_edit = { text: e.edited_text, by: e.edited_by, at: e.edited_at, basis_version: e.basis_version, stale: moved };
+      it.draft = e.edited_text;
+      if (moved && it.status === STATUS.READY) {
+        it.status = STATUS.STALE;
+        it.stale_kind = 'DRAFT_MAY_BE_STALE';
+        it.stale_reason = 'DRAFT MAY BE STALE: the facts changed after this was edited by ' + (e.edited_by || 'an owner') + '.';
+      }
+    }
+  }
+
+  /* ---- suppression (spec 8): recorded consent only ---- */
+  for (const it of items) {
+    const why = suppressionFor(consent, it.phone || it.phone_key, it.type);
+    if (why) { it.status = STATUS.SUPPRESSED; it.suppressed_reason = why; }
+  }
+
+  /* ---- one primary action per row, and the name as the Operator reads it ---- */
+  for (const it of items) {
+    it.primary = primaryFor(it);
+    it.display_name = displayName(it.customer_name);
+  }
+
+  const live = items.filter((i) => i.status !== STATUS.SUPPRESSED);
+  /* ORDER (owner 2026-10-06). FIRST, what blocks today's operation: a message about a delivery today
+     or tomorrow that still has to happen (a changed promise, tomorrow's day-before text, a day still
+     waiting on its plan, an unacknowledged order delivering by tomorrow). THEN overdue, due today,
+     upcoming. Inside a bucket: a customer HSF had to fix something for, then what can be acted on,
+     then the longest-waiting. So a ten-day-old routine follow-up never outranks a message that is
+     blocking today. */
+  const tomorrowDate = dayBeforeDeliveryDate(today);
+  for (const it of live) {
+    const soon = !!it.delivery_date && it.delivery_date >= today && it.delivery_date <= tomorrowDate;
+    it.blocks_today = it.stale_kind === 'PLAN_CHANGED' ||
+      (soon && (it.type === 'DAY_BEFORE' || it.type === 'ACK'));
+    it.priority = it.blocks_today ? 'BLOCKING_TODAY' : it.bucket;
+  }
+  const blockRank = (i) => (i.stale_kind === 'PLAN_CHANGED' ? 0 : (i.status === STATUS.WAITING_ON_PLAN ? 2 : 1));
+  const actionable = (i) => (i.primary && i.primary.act !== 'msgq-day' ? 0 : 1);
+  live.sort((a, b) => (b.blocks_today ? 1 : 0) - (a.blocks_today ? 1 : 0) ||
+    (a.blocks_today && b.blocks_today ? blockRank(a) - blockRank(b) : 0) ||
+    (BUCKET_RANK[a.bucket] - BUCKET_RANK[b.bucket]) ||
+    (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0) ||
+    actionable(a) - actionable(b) ||
+    (b.age_days || 0) - (a.age_days || 0) ||
+    String(a.due_date || '').localeCompare(String(b.due_date || '')));
+
+  const count = (bucket) => live.filter((i) => i.bucket === bucket).length;
+  return {
+    today,
+    items: live,
+    counts: {
+      blocking_today: live.filter((i) => i.blocks_today).length,
+      overdue: count(BUCKETS.OVERDUE), today: count(BUCKETS.TODAY), upcoming: count(BUCKETS.UPCOMING),
+      ready: live.filter((i) => i.status === STATUS.READY && !i.blocked_reason).length,
+      waiting_on_plan: live.filter((i) => i.status === STATUS.WAITING_ON_PLAN).length,
+      stale: live.filter((i) => i.status === STATUS.STALE).length,
+      reorders: live.filter((i) => PROMOTIONAL.has(i.type)).length,
+      follow_ups: live.filter((i) => DAY_AFTER_TYPES.has(i.type)).length,
+      suppressed: items.length - live.length
+    },
+    /* Behind an expand on the screen. */
+    suppressed: items.filter((i) => i.status === STATUS.SUPPRESSED)
+      .map((i) => ({ key: i.key, type: i.type, customer: i.customer, customer_name: i.customer_name, why: i.suppressed_reason })),
+    awaiting_reply: follow.awaiting_reply || [],
+    expired_count: follow.expired_count || 0, window_days: follow.window_days || null,
+    reorders_on_hold: rr && !rr.error ? (rr.on_hold || []) : [],
+    reorders_upcoming: rr && !rr.error ? rr.upcoming : null,
+    /* Past customers the reorder rules hold back (OPTED_OUT, HAS_OPEN_ORDER, ...), as counts. */
+    reorders_not_asked: rr && !rr.error ? (rr.not_asked || {}) : {},
+    reorder_error: rr && rr.error ? rr.error : null
+  };
+}
+
+/* THE NAME ON THE ROW, through the same helper as the greeting so it is capitalized the same way
+   ("nancy smith" reads "Nancy Smith"); the raw name when the helper finds nothing usable. */
+export function displayName(name) {
+  const p = customerNameParts(name);
+  const both = [p.first_name, p.last_name].filter(Boolean).join(' ');
+  return both || (name ? String(name).trim() : null) || null;
+}
+
+/* ONE PRIMARY ACTION, named for what it does. */
+export function primaryFor(it) {
+  if (it.status === STATUS.SUPPRESSED) return null;
+  if (it.status === STATUS.WAITING_ON_PLAN) return { act: 'msgq-day', label: 'OPEN THE DAY' };
+  if (it.stale_kind === 'DRAFT_MAY_BE_STALE') return { act: 'msgq-expand', label: 'REVIEW THE DRAFT' };
+  if (it.blocked_reason === NAME_REQUIRED_WORDS && it.order_id) return { act: 'msgq-fix-name', label: 'ADD THE NAME' };
+  if (it.blocked_reason === 'PHONE NEEDED' && it.order_id) return { act: 'msgq-fix-name', label: 'ADD THE PHONE' };
+  if (it.blocked_reason === 'TIMING NEEDS REVIEW' || it.blocked_reason === 'CALL THEM') {
+    return it.blocked_reason === 'CALL THEM' ? { act: 'msgq-call', label: 'CALL THEM' } : { act: 'msgq-day', label: 'OPEN THE DAY' };
+  }
+  if (it.blocked_reason) return null;
+  /* ONE TEXT BUTTON (owner burden fix 2026-10-06): every row with words and a number opens Messages
+     with both filled in. Opening Messages is never "sent": the row asks I SENT IT afterwards (for a
+     day-before text, the sheet that records the window). Sending a reorder ask is the owner's approval. */
+  if (!it.draft || !it.phone) return it.draft ? { act: 'msgq-fix-name', label: 'ADD THE PHONE' } : null;
+  if (it.stale_kind === 'PLAN_CHANGED') return { act: 'msgq-text', label: 'TEXT THE UPDATE' };
+  return { act: 'msgq-text', label: 'TEXT' };
+}
+
+/* WHAT WENT OUT AND WHAT WAS PASSED OVER, deferred until somebody opens history (spec 5, 9). */
+export async function messageHistory(db, { today: asOf = null } = {}) {
+  const today = asOf || businessToday();
+  const w = businessDayRange(today);
+  const since = addDays(today, -14) + 'T00:00:00.000Z';
+  const [sent, skipped] = await Promise.all([
+    db.prepare(
+      `SELECT c.id, c.type, c.occurred_at, c.actor_id, c.order_id, o.customer_name, o.title
+         FROM communication_events c LEFT JOIN orders o ON o.id = c.order_id
+        WHERE c.status = 'SENT' AND c.occurred_at >= ? AND c.occurred_at < ?
+          AND c.type IN ('ACK_SENT','DAY_BEFORE_SENT','DAY_BEFORE_UPDATE_SENT','FOLLOW_UP_SENT',
+                         'REVIEW_REQUEST_SENT','THANK_YOU_SENT',
+                         'REORDER_ASK_SENT','REORDER_FOLLOW_UP_SENT','CUSTOMER_UPDATE_SENT')
+        ORDER BY c.occurred_at DESC LIMIT 100`).bind(addDays(today, -6) + 'T00:00:00.000Z', w.endIso).all().then((r) => r.results || []),
+    db.prepare(
+      `SELECT c.id, c.type, c.occurred_at, c.actor_id, c.order_id, c.body_text, o.customer_name, o.title
+         FROM communication_events c LEFT JOIN orders o ON o.id = c.order_id
+        WHERE c.type = 'FOLLOW_UP_SKIPPED' AND c.occurred_at >= ?
+        ORDER BY c.occurred_at DESC LIMIT 50`).bind(since).all().then((r) => r.results || [], () => [])
+  ]);
+  const who = (r) => { const g = salutationForOrder(r); return g.ok ? g.salutation : (r.customer_name || null); };
+  const sentRows = sent.map((r) => ({ type: r.type, at: r.occurred_at, by: r.actor_id || null, order_id: r.order_id,
+    customer: who(r), status: STATUS.SENT }));
+  /* The last seven days of sends (a Friday text still shows on Saturday), today's among them. */
+  return {
+    today,
+    sent: sentRows,
+    sent_today: sentRows.filter((r) => r.at >= w.startIso),
+    skipped: skipped.map((r) => ({ type: r.type, at: r.occurred_at, by: r.actor_id || null, order_id: r.order_id,
+      customer: who(r), why: r.body_text || null, status: STATUS.SKIPPED }))
+  };
+}
+
+/* THE OWNER'S EDIT, KEEP, OR REBUILD (spec 7). Append-only; the latest row per key is the answer. */
+export async function recordEdit(db, { key, type, orderId = null, routeStopId = null, reorderId = null,
+                                       action, text = null, basisVersion, basisText = null, by }) {
+  const id = newId('mse');
+  const at = nowIso();
+  await db.prepare(
+    `INSERT INTO customer_message_edits (id, message_key, type, order_id, route_stop_id, reorder_id, action,
+       edited_text, basis_version, basis_text, edited_by, edited_at, data_mode)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'PRODUCTION')`
+  ).bind(id, key, type, orderId, routeStopId, reorderId, action, text, basisVersion, basisText, by, at).run();
+  return { id, at };
+}

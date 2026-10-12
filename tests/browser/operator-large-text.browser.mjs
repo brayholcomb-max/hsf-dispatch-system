@@ -157,7 +157,10 @@ const MEASURE = `(function(){
   var barTop = tabs && !tabs.hidden ? tabs.getBoundingClientRect().top : null;
   var covered = [];
   if (barTop !== null && main) {
-    var lastCards = main.querySelectorAll('.card');
+    /* A card inside a closed disclosure is not on the screen, though Chrome still lays it out
+       (today-focus-1 put TODAY's history behind one); the last card a person can see is measured. */
+    var lastCards = [].slice.call(main.querySelectorAll('.card, .today-recent > summary')).filter(function (c) {
+      var d = c.closest('details'); return !(d && !d.open && !c.matches('summary')); });
     var last = lastCards[lastCards.length - 1];
     if (last) {
       /* Only meaningful once the page is scrolled to the bottom. */

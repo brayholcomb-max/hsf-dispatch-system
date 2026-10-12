@@ -108,8 +108,7 @@ export function closeRefusal({ route, driverId, stops, body }) {
 
    Conrad closed 5 September on 6 September. That is a real confirmation and it
    is kept exactly as it arrived — but it is not a Saturday return time, and the
-   learning layer may never treat it as one. The same rule as the 24-hour
-   follow-up's RECORDED_AFTER_THE_DAY, for the same reason. */
+   learning layer may never treat it as one. */
 export function recordedLate({ routeDate, closedAt }) {
   const day = String(routeDate || '');
   /* The close's GEORGIA date (2026-10-06): a close at 8:30 PM Eastern on the route's own day is already

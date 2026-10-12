@@ -27,6 +27,7 @@ export function freshDb() {
 }
 
 /* D1's prepare/bind/all/first/run/batch over a synchronous sqlite handle. */
+export function d1Over(raw) { return d1(raw); }
 function d1(raw) {
   const make = (sql, args = []) => ({
     bind: (...a) => make(sql, a),

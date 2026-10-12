@@ -116,8 +116,8 @@ const wFew = await loadToday(few.db), wMany = await loadToday(many.db);
 ok('TODAY answers', wFew.body.ok !== false && Array.isArray((wFew.body.data || wFew.body).needs_you), wFew.body);
 const bodyOf = (r) => r.body.data || r.body;
 ok('  and the follow-up queue really is 3 vs 15',
-   (bodyOf(wFew).obligations || []).some((o) => o.type === 'CUSTOMER_FOLLOW_UP' && /3 customer/.test(o.summary)) &&
-   (bodyOf(wMany).obligations || []).some((o) => o.type === 'CUSTOMER_FOLLOW_UP' && /15 customer/.test(o.summary)),
+   (bodyOf(wFew).obligations || []).some((o) => o.type === 'CUSTOMER_FOLLOW_UP' && /DAY-AFTER TEXTS: 3$/.test(o.summary)) &&
+   (bodyOf(wMany).obligations || []).some((o) => o.type === 'CUSTOMER_FOLLOW_UP' && /DAY-AFTER TEXTS: 15$/.test(o.summary)),
    [(bodyOf(wFew).obligations || []).map((o) => o.summary), (bodyOf(wMany).obligations || []).map((o) => o.summary)]);
 eq('five times the customers, the same number of round trips', wMany.foreground.length, wFew.foreground.length);
 const CEILING = 25;

@@ -1,7 +1,11 @@
-/* REPEAT REVENUE 1 and 2 — the REORDER OPPORTUNITIES card, in a real browser, at phone width.
+/* REPEAT REVENUE 1 and 2 — reorder asks, in a real browser, at phone width.
 
-   A past customer who ordered around this time last season appears on the reorder screen (opened from
-   the line at the bottom of ORDERS since orders-hotfix-1) as
+   customer-messaging-1 (owner bug 2026-10-06): reorder asks moved off ORDERS into the shared
+   customer-message queue. The steps are the same (APPROVE, then send it yourself, then I SENT IT).
+
+
+   A past customer who ordered around this time last season appears in Customer messages (#reorders,
+   TODAY's REORDERS_DUE card; customer-messaging-2 supersedes 5.0H.106.1's own reorder screen) as
    "Mr. <last name>", with the last purchase month, package, suggested package, the reason in words
    and the text already written, and the owner's three choices: APPROVE, SKIP, HOLD. HSF sends
    nothing. Only after APPROVE do COPY TEXT and I SENT IT appear; I SENT IT records one send and
@@ -52,6 +56,7 @@ const artifacts = [];
 
 try {
   const made = await api('/api/operator/orders', { body: { source_type: 'MANUAL', submission_id: 'rrb-' + stamp,
+    /* owner rule 2026-10-06: Mr. is recorded, so the greeting is "Mr." + surname (no default). */
     customer_name: name, title: 'Mr.', phone, address: '77 Zrrb Way, Cumming', service: 'STACKED', requested_date: delivered,
     items: [{ package: 'JUNIOR', quantity: 1 }] } });
   const OID = made.data.order_id;
@@ -79,67 +84,72 @@ try {
       r(document.getElementById('tabs').hidden ? 'LOCKED' : 'UNLOCKED'); }, 3200); });
   })()`);
   ok('the Operator app enrols and opens', entry === 'UNLOCKED', { entry });
+  /* ACTIVE ORDERS ONLY (owner bug 2026-10-06): nothing reorder-related on ORDERS any more. */
   await chrome.eval(`(function(){ var t = document.querySelector('#tabs [data-screen="orders"]'); if (t) t.click(); return 1; })()`);
-  await wait(4500);
-  /* ORDERS LISTS ORDERS (orders-hotfix-1, 5.0H.106.1): the queue is not on ORDERS any more; one line
-     at the bottom of ORDERS opens it on its own screen. */
-  const onOrders = await chrome.eval(`JSON.stringify({ card: !!document.getElementById('reorderCard'),
-    line: !!document.getElementById('reorderEntry'), list: !!document.getElementById('orderList') })`).then(JSON.parse);
-  ok('ORDERS lists orders only: no reorder card on it, one line that opens the queue', !onOrders.card && onOrders.line && onOrders.list, onOrders);
-  await chrome.eval(`(function(){ var l = document.getElementById('reorderEntry'); if (l) l.click(); return 1; })()`);
   await wait(3500);
+  ok('ORDERS carries no reorder element at all', await chrome.eval(`!document.getElementById('reorderCard') &&
+    !document.querySelector('#main [data-rr], #main [data-msgq^="REORDER"]') && !/Reorder/i.test(document.getElementById('main').innerText)`));
 
+  /* The reorder rows live in the shared customer-message queue (the evening reminder's link). */
+  await chrome.eval(`(function(){ location.hash = 'reorders'; return 1; })()`);
+  await wait(4500);
   const read = () => chrome.eval(`(function(){
-    var c = document.getElementById('reorderCard'); var t = c ? c.textContent : '';
-    var row = c ? Array.prototype.find.call(c.querySelectorAll('[data-rr]'), function (r) { return r.textContent.indexOf('Mr. ' + ${JSON.stringify(last)}) !== -1; }) : null;
+    var rows = document.querySelectorAll('[data-msgq^="REORDER:"]');
+    var row = Array.prototype.find.call(rows, function (r) { return r.textContent.indexOf(${JSON.stringify(last)}) !== -1; });
     var has = function (a) { return !!(row && row.querySelector('[data-act="' + a + '"]')); };
-    return JSON.stringify({ card: !!c, title: /Reorder opportunities/.test(t), row: !!row,
-      who: row ? (row.querySelector('.rowcard-top strong') || {}).textContent || '' : '',
-      meta: row ? Array.prototype.map.call(row.querySelectorAll('.rowcard-meta'), function (m) { return m.textContent; }).join(' | ') : '',
-      text: row ? (row.querySelector('.rr-draft') || {}).textContent || '' : '',
-      wrap: row && row.querySelector('.rr-draft') ? getComputedStyle(row.querySelector('.rr-draft')).whiteSpace : null,
-      approve: has('rr-approve'), copySite: has('rr-copy-site'), copyApprove: has('rr-copy-approve'), skip: has('rr-skip'), hold: has('rr-hold'), copy: has('rr-copy'), sent: has('rr-sent'),
+    var prim = row ? row.querySelector('.msgq-act .btn--primary') : null;
+    var more = row ? row.querySelector('.msgq-more') : null;
+    return JSON.stringify({ screen: !!document.querySelector('.msgq-head'), row: !!row,
+      greet: more ? ((more.querySelector('.rowcard-meta strong') || {}).textContent || '') : '',
+      why: row ? (row.querySelector('.msgq-why') || {}).textContent || '' : '',
+      detail: more ? more.textContent : '',
+      text: row ? ((row.querySelector('.msgq-text') || {}).value || '') : '',
+      wrap: row && row.querySelector('.msgq-text') ? getComputedStyle(row.querySelector('.msgq-text')).whiteSpace : null,
+      primary: prim ? prim.getAttribute('data-act') : null,
+      skip: !!(row && row.querySelector('[data-act="msgq-rr"][data-rr="SKIP"]')), hold: !!(row && row.querySelector('[data-act="msgq-rr"][data-rr="HOLD"]')),
+      copy: has('msgq-copy'), sent: has('msgq-sent'),
+      copySite: has('rr-copy-site') || /COPY WEBSITE/i.test(row ? row.textContent : ''),
       state: row ? row.getAttribute('data-rrstate') : null, id: row ? row.getAttribute('data-rr') : null,
-      firstName: row ? row.textContent.indexOf(${JSON.stringify(first)}) !== -1 : null,
+      landed: !!document.querySelector('[data-msgq^="REORDER"][data-landed="1"]'),
       overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth }); })()`).then(JSON.parse);
-  const show = (id) => chrome.eval(`(function(){ var r = document.querySelector('[data-rr="${id}"]'); if (r) r.scrollIntoView({ block: 'start' }); return 1; })()`);
-  const card = await read();
-  if (card.id) { await show(card.id); await wait(300); }
-  ok('the reorder screen has the REORDER OPPORTUNITIES card', card.card && card.title, card);
-  ok('  with last season customer on it, as Mr. + last name', card.row && card.who === 'Mr. ' + last, card);
-  ok('  never by the first name', card.firstName === false, card);
-  ok('  last purchase month and package, suggested package, and why, in words',
-    /Last purchase: [A-Z][a-z]{2} \d{4} \u00b7 Junior/.test(card.meta) && /Suggest: Junior \(same as last time\)/.test(card.meta) &&
-    /Why: Paid for a Junior in [A-Z][a-z]{2} \d{4}, in the app\. /.test(card.meta), card.meta);
+  const show = (id) => chrome.eval(`(function(){ var r = document.querySelector('[data-rr="${id}"]'); if (r) { r.scrollIntoView({ block: 'start' }); var m = r.querySelector('[data-act="msgq-expand"]'); if (m && r.querySelector('.msgq-more').hidden) m.click(); } return 1; })()`);
+  let card = await read();
+  if (card.id) { await show(card.id); await wait(300); card = await read(); }
+  ok('the reminder link opens the customer messages at the reorder rows', card.screen && card.row && card.landed, card);
+  ok('  greeted by the one name helper: "Mr." + last name because Mr. is recorded', card.greet === 'Mr. ' + last, card);
+  ok('  why they are due, in one short line', /Last bought Junior in [A-Z][a-z]{2} \d{4}, around this time/.test(card.why), card.why);
+  ok('  and the full reason behind MORE', /Paid for a Junior in [A-Z][a-z]{2} \d{4}, in the app\./.test(card.detail), card.detail);
   ok('  and the words already written: "Hi Mr." and the last name', /^Hi Mr\. Rrbrowser\d*, this is/.test(card.text), card.text);
-  ok('  the text ends with the website on its own last line, and the card keeps that line break', /\n\nOrder anytime at highschoolfirewood\.com$/.test(card.text) && card.wrap === 'pre-wrap', { text: card.text, wrap: card.wrap });
-  ok('  the owner chooses: COPY TEXT (one tap), SKIP, HOLD; nothing marked sent yet', card.copyApprove && card.approve && card.skip && card.hold && !card.copy && !card.sent, card);
+  /* owner 2026-10-06: TEXT is the one action (sending is the approval); APPROVE FOR LATER, SKIP, HOLD behind MORE. */
+  ok('  TEXT is the one action; APPROVE FOR LATER, SKIP and HOLD behind MORE',
+    card.primary === 'msgq-text' && card.skip && card.hold && card.sent &&
+    !!(await chrome.eval(`!!document.querySelector('[data-rr="${card.id}"] .msgq-more [data-act="msgq-approve"]')`)), card);
+  ok('  the text ends with the website on its own last line, and the card keeps that line break', /\n\nOrder anytime at highschoolfirewood\.com$/.test(card.text) && /pre/.test(card.wrap || ''), { text: card.text, wrap: card.wrap });
   ok('  and no separate COPY WEBSITE button (the website is in the text)', card.copySite === false, card);
   ok('  and nothing runs off a phone screen', !card.overflow, card);
   artifacts.push(await chrome.screenshot('repeat-revenue-card'));
-  eq('opening the card sent nothing', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${card.id}'`), '0');
+  eq('opening it sent nothing', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${card.id}'`), '0');
 
-  /* Capture what the buttons put on the clipboard (headless Chrome has no clipboard permission). */
-  await chrome.eval(`(function(){ window.__clip = []; try { Object.defineProperty(navigator, 'clipboard', { configurable: true,
-    value: { writeText: function (t) { window.__clip.push(t); return Promise.resolve(); } } }); } catch (e) {} return 1; })()`);
-  await chrome.eval(`(function(){ document.querySelector('[data-rr="${card.id}"] [data-act="rr-copy-approve"]').click(); return 1; })()`);
-  await wait(300);
-  ok('COPY TEXT copies the whole message, ending with the website', /^Hi Mr\. Rrbrowser\d*, this is[\s\S]*\n\nOrder anytime at highschoolfirewood\.com$/.test(String(await chrome.eval(`window.__clip[window.__clip.length - 1] || ''`))), await chrome.eval(`window.__clip[window.__clip.length - 1] || ''`));
+  await chrome.eval(`(function(){ document.querySelector('[data-rr="${card.id}"] [data-act="msgq-approve"]').click(); return 1; })()`);
   await wait(2500);
   await show(card.id); await wait(300);
   const approved = await read();
-  eq('  and approves it in the same tap', sql(`SELECT state || '|' || (approved_at IS NOT NULL) FROM reorder_opportunities WHERE id = ${lit(card.id)}`), 'APPROVED|1');
-  ok('  and the row now offers COPY TEXT and I SENT IT', approved.state === 'APPROVED' && approved.copy && approved.sent && !approved.approve, approved);
+  eq('APPROVE is stored', sql(`SELECT state || '|' || (approved_at IS NOT NULL) FROM reorder_opportunities WHERE id = ${lit(card.id)}`), 'APPROVED|1');
+  ok('  and the row now offers TEXT, with COPY and I SENT IT behind MORE', approved.state === 'APPROVED' && approved.primary === 'msgq-text' &&
+    approved.copy && approved.sent, approved);
   eq('  approving sent nothing', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${card.id}'`), '0');
   ok('  still nothing runs off a phone screen', !approved.overflow, approved);
   artifacts.push(await chrome.screenshot('repeat-revenue-approved'));
 
-  await chrome.eval(`(function(){ document.querySelector('[data-rr="${card.id}"] [data-act="rr-sent"]').click(); return 1; })()`);
+  await chrome.eval(`(function(){ document.querySelector('[data-rr="${card.id}"] [data-act="msgq-sent"]').click(); return 1; })()`);
+  await wait(1200);
+  ok('I SENT IT asks first', await chrome.eval(`/Did you send it/i.test((document.querySelector('.float-panel')||{}).innerText||'')`));
+  await chrome.eval(`(function(){ document.querySelector('.float-panel [data-yes]').click(); return 1; })()`);
   await wait(2500);
   eq('I SENT IT records the send once', sql(`SELECT state || '|' || (sent_at IS NOT NULL) FROM reorder_opportunities WHERE id = ${lit(card.id)}`), 'SENT_MANUALLY|1');
   eq('  with one send in the message log', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${card.id}'`), '1');
   const gone = await chrome.eval(`!document.querySelector('[data-rr="${card.id}"]')`);
-  ok('  and they leave the card', gone === true);
+  ok('  and they leave the list', gone === true);
   artifacts.push(await chrome.screenshot('repeat-revenue-after-sent'));
 } finally {
   await chrome.close();

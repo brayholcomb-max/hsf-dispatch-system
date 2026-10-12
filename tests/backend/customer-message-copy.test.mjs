@@ -38,7 +38,7 @@ const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), a === b, { expected
 const { acknowledgmentText, acknowledgmentVariants, acknowledgmentCopyProblems } =
   await import('../../functions/_lib/acknowledgment.mjs');
 const { dayBeforeRouteText } = await import('../../functions/_lib/day-before.mjs');
-const { followUpText } = await import('../../functions/_lib/follow-up.mjs');
+const { followUpText } = await import('../../functions/_lib/customer-follow-up.mjs');
 
 const REVIEW = /\b(review|google|stars?|rate us|rating)\b/i;
 const PAYMENT = /\b(paid|payment|pay|venmo|zelle|cash|owe|balance|invoice|receipt|\$\d)/i;
@@ -46,14 +46,23 @@ const EM_DASH = /—/;
 
 console.log('\n== 1. the acknowledgement is the owner\'s wording, word for word ==');
 {
-  const order = { customer_name: 'ZZ Test Customer', title: 'Mr.' };   /* a RECORDED title: the surname is used */
+  /* owner rule 2026-10-06: "Mr. Customer" only because Mr. is recorded; no "Mr." default. */
+  const order = { customer_name: 'ZZ Test Customer', title: 'Mr.', time_commitment: 'between 9 and 11' };   /* a time is promised */
   const text = acknowledgmentText(order, { actor: 'OPERATOR' });
-  eq('with NO recorded title it is the first name, never a guessed Mr.', acknowledgmentText({ customer_name: 'ZZ Test Customer' }, { actor: 'OPERATOR' }).slice(0, 20), 'Hi ZZ, this is Lyle ');
   eq('Lyle, RECOMMENDED', text,
     'Hi Mr. Customer, this is Lyle with High School Firewood. Thanks for ordering from us. ' +
     'We received your online order and will follow up with delivery details the day before your order.');
   eq('the approved wording passes its own forbidden-words check', acknowledgmentCopyProblems(text).length, 0);
   ok('a named day is still refused', acknowledgmentCopyProblems('We will text you the day before Saturday.').length > 0);
+  /* owner 2026-10-08: ONE draft; with NO time promised it asks the earliest and latest, naming the day as a question */
+  const noTime = acknowledgmentText({ customer_name: 'ZZ Test Customer', title: 'Mr.', requested_date: '2026-10-10' }, { actor: 'OPERATOR' });
+  eq('no time promised: the first text asks for one', noTime,
+    'Hi Mr. Customer, this is Lyle with High School Firewood. Thanks for ordering from us. We received your online order. ' +
+    'What’s the earliest and latest we can deliver on Saturday, October 10? We will follow up with delivery details the day before your order.');
+  eq('  the question passes the forbidden-words check (it asks, it promises nothing)', acknowledgmentCopyProblems(noTime).length, 0);
+  eq('  and a day named OUTSIDE the question is still refused', acknowledgmentCopyProblems(noTime + ' See you Saturday.').length > 0, true);
+  eq('  with no date on the order it says "on your delivery day"', /deliver on your delivery day\?/.test(acknowledgmentText({ customer_name: 'ZZ Test Customer', title: 'Mr.' }, { actor: 'OPERATOR' })), true);
+  eq('there is exactly one acknowledgment draft', acknowledgmentVariants(order, 'OPERATOR').length, 1);
   for (const v of acknowledgmentVariants(order, 'OPERATOR')) {
     ok(v.id + ': no review language', !REVIEW.test(v.text), v.text);
     ok(v.id + ': no payment language', !PAYMENT.test(v.text), v.text);
@@ -65,6 +74,7 @@ console.log('\n== 1. the acknowledgement is the owner\'s wording, word for word 
 
 console.log('\n== 2. day-before: a general window, and who sends the precise time ==');
 {
+  /* owner rule 2026-10-06: Mr. is recorded, so "Mr. Customer". */
   const base = { customerName: 'ZZ Test Customer', customerTitle: 'Mr.', driverFirstName: 'Sam', rangeStart: 540, rangeEnd: 630, actor: 'OPERATOR' };
   const t = dayBeforeRouteText({ ...base, when: 'tomorrow' });
   ok('greets the customer as Mr. + last name', t.startsWith('Hi Mr. Customer, '), t.slice(0, 20));
@@ -110,13 +120,15 @@ console.log('\n== 3. the day-of ETA, from the driver\'s phone ==');
   }
 }
 
-console.log('\n== 4. the follow-up, a day after COMPLETE ==');
+console.log('\n== 4. the day-after check-in, the day after COMPLETE ==');
 {
-  const t = followUpText({ customerName: 'ZZ Test Customer', customerTitle: 'Mr.', driverFirstName: 'Sam', stacked: true });
+  /* owner rule 2026-10-06: Mr. is recorded, so "Mr. Customer". */
+  const order = { customer_name: 'ZZ Test Customer', title: 'Mr.' };
+  const t = followUpText({ order, driverFirstName: 'Sam', stacked: true, actor: 'BRAY', deliveredDate: '2026-10-03', today: '2026-10-04' });
   ok('greets the customer as Mr. + last name', t.startsWith('Hi Mr. Customer, '), t.slice(0, 30));
-  ok('signed by Bray (the routine check-in is Bray\'s)', /this is Bray with High School Firewood\./.test(t), t);
+  ok('signed by whoever is sending it (Bray here)', /this is Bray with High School Firewood\./.test(t), t);
   ok('asks about the stacking when it was stacked', /the firewood, the stacking, and your experience with Sam\?/.test(t), t);
-  const dumped = followUpText({ customerName: 'ZZ Test Customer', driverFirstName: 'Sam', stacked: false });
+  const dumped = followUpText({ order, driverFirstName: 'Sam', stacked: false, actor: 'BRAY', deliveredDate: '2026-10-03', today: '2026-10-04' });
   ok('never mentions stacking when it was not stacked', !/stacking/.test(dumped), dumped);
   ok('no review request', !REVIEW.test(t), t);
   ok('no payment language', !PAYMENT.test(t), t);

@@ -1,0 +1,454 @@
+/* THE DAY-AFTER FLOW, END TO END (day-after-1, 2026-10-11).
+ *
+ * One system now: the next-calendar-day queue (customer-follow-up.mjs) decides what is owed after a
+ * delivery; the check-in, the neutral review request and the thank-you are three steps of one
+ * delivery, one at a time; the send is recorded only by a person saying so; the card is Bray's;
+ * and Bray and Lyle read and write one shared truth.
+ *
+ * Against the real schema in memory and the real handlers (messages, comms, today), no server.
+ *
+ *   1  Saturday completion -> Sunday due            2  not exact-24h (Sat 3 PM is due Sun 8 AM)
+ *   3  completion after 8 PM ET still due next ET   4  the ACTUAL driver is inserted
+ *   5  unknown driver wording                        6  stacked wording
+ *   7  dumped never says stacking                    8  Bray signs       9  Lyle signs
+ *  10  unknown title -> first name, never Mr./Ms.   11  no placeholder, bracket or em dash anywhere
+ *  12  opening/copying records nothing               13  I SENT IT records sent
+ *  14  Bray's send clears Lyle's view                15  Lyle's send clears Bray's
+ *  16  no duplicate task for one delivery            17  overdue wording, never "yesterday"
+ *  18  an issue: exactly one case, ranked above      19  an unresolved issue pauses the request
+ *  20  a resolved issue restores it (never sent)     21  ALREADY REVIEWED stops requests, one thank-you
+ *  22  the link is the canonical constant, once      23  no star request   24  no incentive
+ *  plus: the owner (Bray's card, not Lyle's), the line always surfaces on a busy TODAY, snooze and NOT NOW,
+ *  skip needs a reason, the window is counted not dropped, and the 24-hour path is gone.
+ *
+ *   node tests/backend/day-after-flow.test.mjs
+ */
+import { createHash } from 'node:crypto';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { freshDb, ins } from './_memory-db.mjs';
+import { businessToday, addDays } from '../../functions/_lib/business-date.mjs';
+import { dayAfterDueDate, isDayAfterDue, completeDayOf, deliveredWhen, overdueWords, followUpQueue, followUpFor,
+         STEPS, WINDOW_DAYS } from '../../functions/_lib/customer-follow-up.mjs';
+import { REVIEW_LINK, reviewRequestText } from '../../functions/_lib/review-request.mjs';
+import { thankYouText } from '../../functions/_lib/review-match.mjs';
+import { resolveRecovery, RESOLUTIONS } from '../../functions/_lib/service-recovery-close.mjs';
+import { ownerOf, AREAS, OWNERS } from '../../functions/_lib/task-ownership.mjs';
+const messagesApi = await import('../../functions/api/operator/messages.js');
+const commsApi = await import('../../functions/api/operator/comms.js');
+const todayApi = await import('../../functions/api/operator/today.js');
+const orderApi = await import('../../functions/api/operator/orders/[orderId].js');
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
+let failures = 0, passes = 0;
+const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 600) : '')); } else { passes++; console.log('PASS ' + l); } };
+const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(a) === JSON.stringify(b), { expected: b });
+
+const SAT = '2031-05-17', SUN = '2031-05-18', MON = '2031-05-19';
+const NOW = new Date().toISOString();
+const sha = (s) => createHash('sha256').update(s).digest('hex');
+const TOKENS = { OPERATOR: 'hsfo_test_lyle', BRAY: 'hsfo_test_bray' };
+let seq = 0;
+
+function world() {
+  const { raw, db } = freshDb();
+  for (const [identity, token] of Object.entries(TOKENS)) {
+    ins(raw, 'operator_devices', { id: 'dev_' + identity, identity, device_token_hash: sha(token), active: 1, created_at: NOW });
+  }
+  return { raw, db };
+}
+/* A delivery the way a driver's phone leaves one behind: an order, a driver's route for the day, a COMPLETE stop
+   and its completion event stamped at `completeAt` (an ISO instant: 19:00Z is 3 PM Eastern in May). */
+function delivery(raw, o) {
+  const n = ++seq;
+  const id = o.id || 'ord_' + n;
+  const day = o.day || SAT;
+  ins(raw, 'orders', { id, canonical_key: 'k_' + id, customer_name: o.name || 'Nancy Fields', title: o.title === undefined ? null : o.title,
+    phone: o.phone || '404-555-01' + String(10 + (n % 80)).padStart(2, '0'), address: n + ' Test Rd', package: 'JUNIOR',
+    service: o.service || 'STACKED', order_status: o.status || 'COMPLETED', requested_date: day, planned_date: day,
+    data_mode: 'PRODUCTION', pre_cutover: 0, amount_due_cents: 29500, revision: 1, created_at: NOW, updated_at: NOW });
+  if (o.driver !== null) {
+    const dname = o.driver || 'Silas Fixture';
+    const did = 'drv_' + dname.replace(/\W/g, '');
+    if (!raw.prepare('SELECT 1 FROM drivers WHERE id = ?').get(did)) {
+      ins(raw, 'drivers', { id: did, display_name: dname, active: 1, training_status: 'READY', created_at: NOW });
+    }
+    const rid = 'rte_' + did + '_' + day;
+    if (!raw.prepare('SELECT 1 FROM routes WHERE id = ?').get(rid)) {
+      ins(raw, 'routes', { id: rid, route_date: day, driver_id: did, status: 'APPROVED', version: 1, approved_at: NOW, created_at: NOW, updated_at: NOW });
+    }
+    ins(raw, 'route_stops', { id: 'stp_' + id, route_id: rid, order_id: id, stop_sequence: n, status: 'COMPLETE', created_at: NOW, updated_at: NOW });
+    if (o.completeAt !== null) {
+      const at = o.completeAt || (day + 'T19:00:00.000Z');
+      ins(raw, 'completion_events', { event_id: 'cev_' + id, route_stop_id: 'stp_' + id, event_type: 'COMPLETE',
+        event_payload_json: JSON.stringify(o.payload || {}), client_created_at: at, server_received_at: at });
+    }
+    if (o.review) {
+      ins(raw, 'completion_events', { event_id: 'rev_' + id, route_stop_id: 'stp_' + id, event_type: 'REVIEW_STATUS',
+        event_payload_json: JSON.stringify(o.review), client_created_at: day + 'T19:01:00.000Z', server_received_at: day + 'T19:01:00.000Z' });
+    }
+  }
+  return id;
+}
+async function call(mod, method, db, { path = '/', who = 'BRAY', body, qs = '', params = {} } = {}) {
+  const res = await mod['onRequest' + method]({
+    request: new Request('https://x/api/operator' + path + qs, { method: method.toUpperCase(),
+      headers: { Authorization: 'Bearer ' + TOKENS[who], 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }),
+    env: { HSF_DB: db, HSF_OPERATOR_TOKEN: 'test-admin-secret', HSF_TEST_CONTROLS: '1' }, params, waitUntil: () => {}
+  });
+  const j = await res.json();
+  return { status: res.status, data: j.data || j };
+}
+const queue = async (db, who, asOf) => (await call(messagesApi, 'Get', db, { path: '/messages', who, qs: '?type=DAY_AFTER&as_of=' + asOf })).data;
+const itemOf = (q, id) => (q.items || []).filter((i) => i.order_id === id);
+const send = (db, who, orderId, type, text) => call(commsApi, 'Post', db, { path: '/comms', who, body: { order_id: orderId, type, body_text: text, confirm_sent: true, channel: 'SMS' } });
+const comms = (raw, id, type) => raw.prepare('SELECT * FROM communication_events WHERE order_id = ? AND type = ?').all(id, type);
+/* Anything a customer could mistake for an unfinished draft. */
+const UNFINISHED = /[{}\[\]<>]|undefined|null|NaN|%s|\$\{|—|TODO|XXX|\bfoo\b/;
+
+/* =================================================================== 1-3. WHEN */
+console.log('\n== 1-3. due the next Georgia calendar day after COMPLETE (never +24 hours, never the UTC date) ==');
+{
+  eq('1. Saturday 1 PM ET (17:00Z) completion is due Sunday', dayAfterDueDate('2031-05-17T17:00:00.000Z'), SUN);
+  eq('2. Saturday 3 PM ET (19:00Z) is due Sunday, not Sunday 3 PM', dayAfterDueDate('2031-05-17T19:00:00.000Z'), SUN);
+  eq('3. Saturday 8:30 PM ET (00:30Z Sunday) is still due Sunday, not Monday', dayAfterDueDate('2031-05-18T00:30:00.000Z'), SUN);
+  eq('   Saturday 11:59 PM ET (03:59Z Sunday) is still due Sunday', dayAfterDueDate('2031-05-18T03:59:00.000Z'), SUN);
+  eq('   and the next business day starts at midnight Eastern: 04:00Z Sunday is Sunday, so due Monday', dayAfterDueDate('2031-05-18T04:00:00.000Z'), MON);
+  eq('   the day of a completion is the Georgia day (winter: 7 PM EST, 00:30Z, is still the same day)', completeDayOf('2031-12-06T00:30:00.000Z'), '2031-12-05');
+  const sat3pm = Date.parse('2031-05-17T19:00:00.000Z');
+  ok('2. not exact-24h: at 11:59 PM Saturday it is not due; at 12:01 AM Sunday it is, and at 8 AM Sunday it is',
+    !isDayAfterDue(sat3pm, Date.parse('2031-05-18T03:59:00.000Z')) && isDayAfterDue(sat3pm, Date.parse('2031-05-18T04:01:00.000Z')) &&
+    isDayAfterDue(sat3pm, Date.parse('2031-05-18T12:00:00.000Z')));
+  ok('   (an exact +24h rule would make it wait until Sunday 3 PM)', !isDayAfterDue(sat3pm, Date.parse('2031-05-18T04:01:00.000Z')) === false);
+
+  const { raw, db } = world();
+  const a = delivery(raw, { name: 'Alma Afternoon', completeAt: '2031-05-17T19:00:00.000Z' });       // Saturday 3 PM
+  const e = delivery(raw, { name: 'Eve Evening', completeAt: '2031-05-18T00:30:00.000Z' });          // Saturday 8:30 PM
+  const l = delivery(raw, { name: 'Lola Late', completeAt: '2031-05-18T01:30:00.000Z' });            // Saturday 9:30 PM
+  const sat = await queue(db, 'BRAY', SAT);
+  eq('1. on Saturday itself nobody is owed a text', sat.items.length, 0);
+  const sun = await queue(db, 'BRAY', SUN);
+  eq('1-3. on Sunday all three are due (the 3 PM, the 8:30 PM and the 9:30 PM completions)', sun.items.map((i) => i.order_id).sort(), [a, e, l].sort());
+  ok('   none of them is overdue on Sunday', sun.items.every((i) => !i.overdue_words), sun.items.map((i) => i.overdue_words));
+  const mon = await queue(db, 'BRAY', MON);
+  ok('   and on Monday each is 1 DAY OVERDUE and still due', mon.items.length === 3 && mon.items.every((i) => i.overdue_words === '1 DAY OVERDUE'), mon.items.map((i) => i.overdue_words));
+}
+
+/* =================================================================== 4-10. THE WORDS */
+console.log('\n== 4-10. the check-in, word for word ==');
+{
+  const { raw, db } = world();
+  const nancy = delivery(raw, { name: 'Nancy Fields', title: 'Ms.', driver: 'Silas Fixture' });
+  const sunNancy = (await queue(db, 'BRAY', SUN));
+  const t = itemOf(sunNancy, nancy)[0].draft;
+  eq('the finished text: stacked, a known driver, a recorded title, Bray', t,
+    'Hi Ms. Fields, this is Bray with High School Firewood. I wanted to check in after your delivery yesterday. ' +
+    'How did everything go with the firewood, the stacking, and your experience with Silas? Is there anything we could have done better?');
+  ok('4. the ACTUAL driver is inserted (the phone that recorded COMPLETE)', /your experience with Silas\?/.test(t), t);
+  ok('6. stacked: the stacking clause is there', /the firewood, the stacking, and your experience/.test(t));
+  const lyle = itemOf(await queue(db, 'OPERATOR', SUN), nancy)[0].draft;
+  ok('8-9. Bray signs as Bray and Lyle as Lyle, and nothing else differs',
+    /this is Bray with High School Firewood\./.test(t) && /this is Lyle with High School Firewood\./.test(lyle) &&
+    t.replace('this is Bray', 'X') === lyle.replace('this is Lyle', 'X'), lyle.slice(0, 70));
+  const admin = (await call(messagesApi, 'Get', db, { path: '/messages', who: 'BRAY', qs: '?type=DAY_AFTER&as_of=' + SUN })).data;
+  ok('   with nobody signed in as a person it is the company, never a guessed name',
+    /this is High School Firewood\./.test(await (async () => { const { followUpText } = await import('../../functions/_lib/customer-follow-up.mjs');
+      return followUpText({ order: { customer_name: 'Nancy Fields' }, deliveredDate: SAT, today: SUN, actor: 'ADMIN' }); })()), admin.today);
+
+  const d = delivery(raw, { name: 'Dan Dumped', service: 'DUMPED', driver: 'Silas Fixture' });
+  const dumped = itemOf(await queue(db, 'BRAY', SUN), d)[0].draft;
+  eq('7. DUMPED never says stacking', dumped,
+    'Hi Dan, this is Bray with High School Firewood. I wanted to check in after your delivery yesterday. How did everything go with the firewood and your experience with Silas? Is there anything we could have done better?');
+  ok('   (and no stacking word anywhere)', !/stack/i.test(dumped));
+  const dumpAtDoor = delivery(raw, { name: 'Door Dump', service: 'STACKED', payload: { service: 'STACKED', at_door_dump: true } });
+  ok('7. a dump at the door is a dump, whatever the order said', !/stack/i.test(itemOf(await queue(db, 'BRAY', SUN), dumpAtDoor)[0].draft));
+  const recordedDump = delivery(raw, { name: 'Rec Dump', service: 'STACKED', payload: { service: 'DUMPED' } });
+  ok('7. the service recorded at COMPLETE wins over the order\'s', !/stack/i.test(itemOf(await queue(db, 'BRAY', SUN), recordedDump)[0].draft));
+  const recStack = delivery(raw, { name: 'Rec Stack', service: 'DUMPED', payload: { service: 'STACKED' } });
+  ok('6. and the other way: recorded STACKED on a DUMPED order says stacking', /the stacking/.test(itemOf(await queue(db, 'BRAY', SUN), recStack)[0].draft));
+  const unk = delivery(raw, { name: 'Unk Service', service: 'WHATEVER' });
+  ok('6. an unknown service says no stacking (never guessed)', !/stack/i.test(itemOf(await queue(db, 'BRAY', SUN), unk)[0].draft));
+
+  /* 5. unknown driver */
+  const assigned = delivery(raw, { name: 'Ann Assigned', driver: 'Conrad Fixture', completeAt: null });      // on a route, no completion event
+  const a2 = itemOf(await queue(db, 'BRAY', SUN), assigned)[0];
+  eq('5. assigned-only (the app never saw it recorded): "your delivery", never the assigned driver', a2.draft,
+    'Hi Ann, this is Bray with High School Firewood. I wanted to check in after your delivery yesterday. How did everything go with the firewood, the stacking, and your delivery? Is there anything we could have done better?');
+  eq('   and the state keeps the distinction', a2.source.delivered_by.basis, 'ASSIGNED_ONLY');
+  const nobody = delivery(raw, { name: 'Nobody Known', driver: null });
+  eq('5. no route at all: the same fallback', itemOf(await queue(db, 'BRAY', SUN), nobody)[0].draft,
+    'Hi Nobody, this is Bray with High School Firewood. I wanted to check in after your delivery yesterday. How did everything go with the firewood, the stacking, and your delivery? Is there anything we could have done better?');
+  /* two drivers with completion events for one order is a contradiction: nobody is named */
+  const both = delivery(raw, { name: 'Both Drivers', driver: 'Silas Fixture' });
+  ins(raw, 'route_stops', { id: 'stp_other', route_id: 'rte_drv_ConradFixture_' + SAT, order_id: both, stop_sequence: 99, status: 'COMPLETE', created_at: NOW, updated_at: NOW });
+  ins(raw, 'completion_events', { event_id: 'cev_other', route_stop_id: 'stp_other', event_type: 'COMPLETE', event_payload_json: '{}',
+    client_created_at: SAT + 'T19:05:00.000Z', server_received_at: SAT + 'T19:05:00.000Z' });
+  ok('5. two drivers holding completion events: HSF does not choose', /your delivery\? Is there/.test(itemOf(await queue(db, 'BRAY', SUN), both)[0].draft));
+
+  /* 10. titles */
+  const noTitle = delivery(raw, { name: 'Marcus Webb' });
+  const withTitle = delivery(raw, { name: 'Marcus Webb', title: 'Mr.' });
+  const sq = await queue(db, 'BRAY', SUN);
+  ok('10. no stored title: the first name, never Mr./Ms.', /^Hi Marcus, /.test(itemOf(sq, noTitle)[0].draft) && !/\b(Mr|Ms|Mrs)\./.test(itemOf(sq, noTitle)[0].draft));
+  ok('    a stored title: title + surname', /^Hi Mr\. Webb, /.test(itemOf(sq, withTitle)[0].draft));
+  const noName = delivery(raw, { name: 'The Smith Family' });
+  const blocked = itemOf(await queue(db, 'BRAY', SUN), noName)[0];
+  ok('    a household name with no title: no draft, CUSTOMER NAME REQUIRED (never a guessed greeting)', !blocked.draft && blocked.blocked_reason === 'CUSTOMER NAME REQUIRED', blocked.blocked_reason);
+}
+
+/* =================================================================== 11, 22-24. NO PLACEHOLDERS; THE LINK; NO STARS; NO INCENTIVE */
+console.log('\n== 11, 22-24. every rendered text: finished, one link, no stars, no incentive ==');
+{
+  const { raw, db } = world();
+  const a = delivery(raw, { name: 'Nancy Fields', title: 'Ms.' });
+  const b = delivery(raw, { name: 'Pat Plain', service: 'DUMPED', driver: 'Conrad Fixture', completeAt: null });
+  await send(db, 'BRAY', a, 'FOLLOW_UP_SENT', 'x');
+  await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: b, review: 'ALREADY_REVIEWED' } });
+  const q = await queue(db, 'BRAY', SUN);
+  const texts = q.items.map((i) => i.draft);
+  const review = itemOf(q, a)[0], thank = itemOf(q, b)[0];
+  eq('the steps are the review request and a thank-you', [review.type, thank.type], ['REVIEW_REQUEST', 'THANK_YOU']);
+  const all = [...texts, reviewRequestText(), thankYouText('Nancy Fields', 'BRAY', 'Ms.')];
+  ok('11. no placeholder, bracket, em dash or half-written word in any of them', all.every((t) => typeof t === 'string' && !UNFINISHED.test(t)), all.filter((t) => UNFINISHED.test(t)));
+  eq('22. the review text is the owner\'s, word for word', review.draft,
+    "Thanks again for choosing High School Firewood. If you have a minute, we'd really appreciate an honest Google review about your experience: https://g.page/r/CfjM3MezTkQxEBM/review");
+  eq('22. the link is the one canonical constant', REVIEW_LINK, 'https://g.page/r/CfjM3MezTkQxEBM/review');
+  eq('    and it appears exactly once in the request', review.draft.split(REVIEW_LINK).length - 1, 1);
+  const server = [...walk(join(ROOT, 'functions')), ...walk(join(ROOT, 'operator')), ...walk(join(ROOT, 'workers'))]
+    .filter((f) => /\.(m?js|html|css)$/.test(f)).filter((f) => /CfjM3MezTkQxEBM/.test(readFileSync(f, 'utf8'))).map((f) => f.replace(ROOT + '/', ''));
+  eq('    and exactly one server/Operator file spells it', server, ['functions/_lib/review-request.mjs']);
+  ok('23. no star or rating request in the request or the check-in',
+    !/star|rating|rate us|five|5\b|great review|good review|positive/i.test(review.draft.replace(REVIEW_LINK, '') + ' ' + itemOf(await queue(db, 'BRAY', SUN), a).concat([]).map((i) => i.draft).join(' ')) &&
+    !/star|rating|rate us|five|\b5\b/i.test(texts.join(' ')), review.draft);
+  ok('24. no incentive wording to the customer (no discount, free, bonus, gift, credit, $, coupon, reward, enter to win)',
+    !/discount|free|bonus|gift|credit|\$|coupon|reward|win\b|raffle|off your|% off/i.test(all.join(' ')), all.filter((t) => /discount|free|bonus|gift|credit|\$|coupon|reward/i.test(t)));
+  ok('    nor a request for particular content (mention, driver, name)', !/mention|by name|driver/i.test(review.draft));
+  ok('    the thank-you is the existing reviewer thank-you, not an incentive', /Thank you so much for taking the time to leave us a review/.test(thank.draft) && !/\$|free|discount/i.test(thank.draft), thank.draft);
+}
+function walk(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(dir + '/' + e.name) : [dir + '/' + e.name]);
+}
+
+/* =================================================================== 12-16. RECORDING AND THE SHARED TRUTH */
+console.log('\n== 12-16. opening and copying record nothing; I SENT IT records; one truth for Bray and Lyle ==');
+{
+  const { raw, db } = world();
+  const o = delivery(raw, { name: 'Nancy Fields' });
+  await queue(db, 'BRAY', SUN); await queue(db, 'OPERATOR', SUN); await queue(db, 'BRAY', SUN);
+  await call(orderApi, 'Get', db, { path: '/orders/' + o, who: 'BRAY', params: { orderId: o } }).catch(() => null);
+  eq('12. reading the queue (what opening the sheet and copying do) writes no communication at all', raw.prepare('SELECT COUNT(*) n FROM communication_events').get().n, 0);
+  const noConfirm = await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: o, type: 'FOLLOW_UP_SENT' } });
+  eq('12. and the server refuses to record a send nobody confirmed', noConfirm.status, 400);
+  eq('   (still nothing recorded)', raw.prepare('SELECT COUNT(*) n FROM communication_events').get().n, 0);
+
+  const text = itemOf(await queue(db, 'BRAY', SUN), o)[0].draft;
+  const r = await send(db, 'BRAY', o, 'FOLLOW_UP_SENT', text);
+  eq('13. I SENT IT records it', r.status, 200);
+  const row = comms(raw, o, 'FOLLOW_UP_SENT');
+  eq('    once, by Bray, with the words exactly as sent', [row.length, row[0].actor_id, row[0].body_text, row[0].status], [1, 'BRAY', text, 'SENT']);
+  const lyle = await queue(db, 'OPERATOR', SUN);
+  eq('14. Bray\'s send cleared the check-in for Lyle: his view now shows only the NEXT step for that delivery', itemOf(lyle, o).map((i) => i.type), ['REVIEW_REQUEST']);
+  const again = await send(db, 'OPERATOR', o, 'FOLLOW_UP_SENT', text);
+  ok('   and Lyle tapping I SENT IT for it too is told who sent it, recorded once', again.data.already === true && again.data.by === 'BRAY' && comms(raw, o, 'FOLLOW_UP_SENT').length === 1, again.data);
+
+  const p = delivery(raw, { name: 'Pete Second' });
+  await send(db, 'OPERATOR', p, 'FOLLOW_UP_SENT', itemOf(await queue(db, 'OPERATOR', SUN), p)[0].draft);
+  eq('15. Lyle\'s send cleared it for Bray', itemOf(await queue(db, 'BRAY', SUN), p).map((i) => i.type), ['REVIEW_REQUEST']);
+  eq('    recorded as Lyle', comms(raw, p, 'FOLLOW_UP_SENT')[0].actor_id, 'OPERATOR');
+  await send(db, 'BRAY', o, 'REVIEW_REQUEST_SENT', REVIEW_LINK);
+  const done = await queue(db, 'OPERATOR', SUN);
+  eq('   a sent review request leaves both lists', itemOf(done, o).length + itemOf(await queue(db, 'BRAY', SUN), o).length, 0);
+  const twice = await send(db, 'BRAY', o, 'REVIEW_REQUEST_SENT', REVIEW_LINK);
+  ok('   and it is never recorded twice', twice.data.already === true && comms(raw, o, 'REVIEW_REQUEST_SENT').length === 1);
+
+  /* 16. never two tasks for one delivery */
+  const { raw: raw2, db: db2 } = world();
+  const ids = [];
+  for (let i = 0; i < 6; i++) ids.push(delivery(raw2, { name: 'Cust' + i + ' Test' }));
+  await send(db2, 'BRAY', ids[0], 'FOLLOW_UP_SENT', 'x');                       // review step next
+  await call(commsApi, 'Post', db2, { who: 'BRAY', body: { order_id: ids[1], review: 'ALREADY_REVIEWED' } });   // thank-you next
+  await call(commsApi, 'Post', db2, { who: 'BRAY', body: { order_id: ids[2], outcome: 'PROBLEM' } });            // issue
+  const q2 = await queue(db2, 'BRAY', SUN);
+  const per = new Map();
+  for (const it of q2.items) per.set(it.order_id, (per.get(it.order_id) || 0) + 1);
+  ok('16. exactly one item per delivery across all three steps', [...per.values()].every((n) => n === 1) && per.size === q2.items.length, [...per.entries()]);
+  eq('    a check-in done, a thank-you owed, and an issue each show their one step (or none)', [itemOf(q2, ids[0])[0].type, itemOf(q2, ids[1])[0].type, itemOf(q2, ids[2]).length],
+    ['REVIEW_REQUEST', 'THANK_YOU', 0]);
+}
+
+/* =================================================================== 17. OVERDUE WORDING */
+console.log('\n== 17. an old delivery says when it really was, never "yesterday" ==');
+{
+  const { raw, db } = world();
+  const o = delivery(raw, { name: 'Nancy Fields', day: SAT });
+  const days = { [addDays(SAT, 1)]: ['yesterday', ''], [addDays(SAT, 2)]: ['on Saturday', '1 DAY OVERDUE'], [addDays(SAT, 6)]: ['on Saturday', '5 DAYS OVERDUE'],
+    [addDays(SAT, 7)]: ['on May 17', '6 DAYS OVERDUE'], [addDays(SAT, 12)]: ['on May 17', '11 DAYS OVERDUE'] };
+  for (const [today, [when, label]] of Object.entries(days)) {
+    const it = itemOf(await queue(db, 'BRAY', today), o)[0];
+    ok(today + ': "after your delivery ' + when + '." and ' + (label || 'no overdue label'), it && it.draft.includes('after your delivery ' + when + '.') && it.overdue_words === label &&
+      (when === 'yesterday' || !/yesterday/.test(it.draft)), it && [it.draft.slice(60, 140), it.overdue_words]);
+  }
+  eq('   the pure words', [deliveredWhen('2031-05-17', '2031-05-22'), deliveredWhen('2031-05-17', '2031-05-24'), overdueWords(1), overdueWords(2)],
+    ['on Saturday', 'on May 17', '1 DAY OVERDUE', '2 DAYS OVERDUE']);
+  const window = await queue(db, 'BRAY', addDays(SAT, WINDOW_DAYS + 1));
+  eq('   past the window it is no longer offered, and counted instead of vanishing', [window.items.length, window.expired_count], [0, 1]);
+}
+
+/* =================================================================== 18-20. THE ISSUE */
+console.log('\n== 18-20. CUSTOMER HAS AN ISSUE: one case, ranked first; it pauses the request; resolving restores it ==');
+{
+  const T = businessToday(), Y = addDays(T, -1), D2 = addDays(T, -2);
+  const { raw, db } = world();
+  const hurt = delivery(raw, { name: 'Harriet Hurt', day: D2, completeAt: D2 + 'T18:00:00.000Z' });
+  const calm = delivery(raw, { name: 'Calvin Calm', day: D2, completeAt: D2 + 'T18:05:00.000Z' });
+  const y1 = delivery(raw, { name: 'Yolanda Y', day: Y, completeAt: Y + 'T18:00:00.000Z' });
+  await send(db, 'BRAY', hurt, 'FOLLOW_UP_SENT', 'x');
+  const first = await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: hurt, outcome: 'PROBLEM' } });
+  const second = await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: hurt, outcome: 'PROBLEM' } });
+  eq('18. exactly one service-recovery case, however many times it is tapped', [first.data.created, second.data.created, raw.prepare('SELECT COUNT(*) n FROM service_recovery WHERE original_order_id = ?').get(hurt).n], [true, false, 1]);
+  const sr = raw.prepare('SELECT * FROM service_recovery WHERE original_order_id = ?').get(hurt);
+  eq('    OPEN, with the money deliberately unresolved', [sr.status, sr.pricing_treatment], ['OPEN', 'UNRESOLVED']);
+
+  const todayOf = async (who) => (await call(todayApi, 'Get', db, { path: '/today', who })).data;
+  const bray = await todayOf('BRAY'), lyle = await todayOf('OPERATOR');
+  const idx = (t, f) => (t.needs_you || []).findIndex(f);
+  const iIssue = idx(bray, (n) => n.type === 'SERVICE_RECOVERY_DUE'), iDay = idx(bray, (n) => n.obligation_type === 'CUSTOMER_FOLLOW_UP');
+  ok('18. on Bray\'s TODAY the issue card exists, says so, and ranks ABOVE the routine day-after texts', iIssue >= 0 && iDay >= 0 && iIssue < iDay &&
+    /CUSTOMER HAS AN ISSUE/i.test(bray.needs_you[iIssue].title), [iIssue, iDay, bray.needs_you.map((n) => n.title)]);
+  ok('    and names who, and what to do', /Harriet/.test(bray.needs_you[iIssue].detail) && /Call them/.test(bray.needs_you[iIssue].recommended_action), bray.needs_you[iIssue]);
+  const jIssue = idx(lyle, (n) => n.type === 'SERVICE_RECOVERY_DUE'), jDay = idx(lyle, (n) => n.obligation_type === 'CUSTOMER_FOLLOW_UP');
+  ok('    Lyle sees the issue too (he plans the make-good) but not the day-after card', jIssue >= 0 && jDay === -1, [jIssue, jDay]);
+
+  const q = await queue(db, 'BRAY', todayDate());
+  eq('19. while it is open nobody is asked about a review: the delivery has NO item', itemOf(q, hurt).length, 0);
+  const st = (await call(orderApi, 'Get', db, { path: '/orders/' + hurt, who: 'BRAY', params: { orderId: hurt } })).data.follow_up;
+  eq('    and the order says why', [st.review_state, st.hold], ['ISSUE_OPEN', 'OPEN_SERVICE_ISSUE']);
+  ok('    the others are untouched', itemOf(q, calm).length === 1 && itemOf(q, y1).length === 1);
+
+  const res = await resolveRecovery(db, { id: sr.id, resolution: RESOLUTIONS.RESOLVED_WITH_CUSTOMER, actor: 'BRAY', now: NOW });
+  ok('20. resolved by a person', res.ok === true, res);
+  const after = await queue(db, 'BRAY', todayDate());
+  eq('    the request is eligible again', itemOf(after, hurt).map((i) => i.type), ['REVIEW_REQUEST']);
+  eq('    and it was NOT sent by itself', comms(raw, hurt, 'REVIEW_REQUEST_SENT').length, 0);
+  ok('    first in line: HSF fixed something for them', after.items[0].order_id === hurt && after.items[0].urgent === true, after.items.map((i) => [i.order_id, i.urgent]));
+}
+function todayDate() { return businessToday(); }
+
+/* =================================================================== 21. ALREADY REVIEWED + THANK-YOU */
+console.log('\n== 21. ALREADY REVIEWED stops the requests and makes ONE thank-you due ==');
+{
+  const { raw, db } = world();
+  const o = delivery(raw, { name: 'Nancy Fields', title: 'Ms.' });
+  await send(db, 'BRAY', o, 'FOLLOW_UP_SENT', 'x');
+  eq('before: the review request is next', itemOf(await queue(db, 'BRAY', SUN), o)[0].type, 'REVIEW_REQUEST');
+  const mark = await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: o, review: 'ALREADY_REVIEWED' } });
+  eq('marked (not a send, so no confirm needed)', mark.status, 200);
+  let it = itemOf(await queue(db, 'BRAY', SUN), o);
+  eq('the request stops and a thank-you is due, once', it.map((i) => i.type), ['THANK_YOU']);
+  eq('   in the existing reviewer thank-you words', it[0].draft, thankYouText('Nancy Fields', 'BRAY', 'Ms.'));
+  eq('   and Lyle sees the same one', itemOf(await queue(db, 'OPERATOR', SUN), o).map((i) => i.type), ['THANK_YOU']);
+  const m2 = await call(commsApi, 'Post', db, { who: 'OPERATOR', body: { order_id: o, review: 'ALREADY_REVIEWED' } });
+  ok('   marking it twice records one mark', m2.data.already === true && comms(raw, o, 'REVIEW_ALREADY_REVIEWED').length === 1);
+  const sent = await send(db, 'BRAY', o, 'THANK_YOU_SENT', it[0].draft);
+  eq('sending the thank-you records it', sent.status, 200);
+  eq('   and then nothing is owed for that delivery, ever', itemOf(await queue(db, 'BRAY', SUN), o).length, 0);
+  eq('   a second thank-you is refused as already sent', (await send(db, 'OPERATOR', o, 'THANK_YOU_SENT', 'x')).data.already, true);
+  eq('   no review request is ever recorded for them', comms(raw, o, 'REVIEW_REQUEST_SENT').length, 0);
+
+  /* a MATCHED review does the same without anybody marking it */
+  const m = delivery(raw, { name: 'Mara Matched' });
+  ins(raw, 'review_events', { id: 'rev_m', source: 'GOOGLE', rating: 5, imported_at: NOW });
+  ins(raw, 'review_matches', { id: 'mat_m', review_event_id: 'rev_m', order_id: m, status: 'MATCHED', confidence: 'OPERATOR_CONFIRMED', created_at: NOW });
+  eq('a review MATCHED to a delivery makes the same single thank-you due', itemOf(await queue(db, 'BRAY', SUN), m).map((i) => i.type), ['THANK_YOU']);
+  await send(db, 'BRAY', m, 'THANK_YOU_SENT', 'x');
+  eq('   and sending it also closes the review\'s own one-per-review record', raw.prepare('SELECT COUNT(*) n FROM review_thankyous WHERE review_event_id = ?').get('rev_m').n, 1);
+  const poor = delivery(raw, { name: 'Pia Poor' });
+  ins(raw, 'review_events', { id: 'rev_p', source: 'GOOGLE', rating: 2, imported_at: NOW });
+  ins(raw, 'review_matches', { id: 'mat_p', review_event_id: 'rev_p', order_id: poor, status: 'MATCHED', confidence: 'OPERATOR_CONFIRMED', created_at: NOW });
+  ok('   a poor review never gets the cheerful thank-you (it has its own real-reply card)', !itemOf(await queue(db, 'BRAY', SUN), poor).some((i) => i.type === 'THANK_YOU'));
+  const driverSaid = delivery(raw, { name: 'Dora Door', review: { outcome: 'ALREADY REVIEWED', detail: '' } });
+  ok('   a customer who told the driver they had reviewed is not asked, and gets no second thank-you', !itemOf(await queue(db, 'BRAY', SUN), driverSaid).some((i) => i.type !== 'FOLLOW_UP'));
+}
+
+/* =================================================================== the driver at the door */
+console.log('\n== the driver asking in person is context, never a block ==');
+{
+  const { raw, db } = world();
+  const asked = delivery(raw, { name: 'Alice Asked', review: { outcome: 'ASKED', detail: 'SCANNED' } });
+  const declined = delivery(raw, { name: 'Dec Lined', review: { outcome: 'ASKED', detail: 'NO_COMMIT' } });
+  for (const id of [asked, declined]) await send(db, 'BRAY', id, 'FOLLOW_UP_SENT', 'x');
+  const q = await queue(db, 'BRAY', SUN);
+  const it = itemOf(q, asked)[0];
+  ok('asked in person: the request is still offered', it && it.type === 'REVIEW_REQUEST', it && it.type);
+  ok('   with the context shown', /Silas asked in person yesterday, and they opened the review page\./.test(it.in_person_says), it.in_person_says);
+  eq('declined at the door: not asked', itemOf(q, declined).length, 0);
+}
+
+/* =================================================================== states: skip, snooze, not now */
+console.log('\n== states: SKIPPED, SNOOZED (until tomorrow), NOT NOW, and the window ==');
+{
+  const { raw, db } = world();
+  const o = delivery(raw, { name: 'Nancy Fields' });
+  const noReason = await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: o, skip: true } });
+  eq('a skip with no reason is refused', noReason.status, 400);
+  const sn = await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: o, snooze: true, as_of: SUN } });
+  eq('SNOOZE holds the whole delivery until the next business day', [sn.data.snoozed, sn.data.until], [true, MON]);
+  eq('   gone from Sunday for both', [itemOf(await queue(db, 'BRAY', SUN), o).length, itemOf(await queue(db, 'OPERATOR', SUN), o).length], [0, 0]);
+  eq('   back on Monday as the check-in, 1 DAY OVERDUE', itemOf(await queue(db, 'BRAY', MON), o).map((i) => [i.type, i.overdue_words]), [['FOLLOW_UP', '1 DAY OVERDUE']]);
+  const skip = await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: o, skip: true, reason: 'Spoke to her at the barn' } });
+  eq('SKIP with a reason is a decision, kept', [skip.status, comms(raw, o, 'FOLLOW_UP_SKIPPED')[0].body_text], [200, 'Spoke to her at the barn']);
+  eq('   the check-in is done, the review request is next, and nothing is "sent"', [itemOf(await queue(db, 'BRAY', MON), o).map((i) => i.type), comms(raw, o, 'FOLLOW_UP_SENT').length], [['REVIEW_REQUEST'], 0]);
+  const nn = await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: o, review: 'NOT_NOW', as_of: MON } });
+  eq('NOT NOW holds the review request until tomorrow', [nn.data.until, itemOf(await queue(db, 'BRAY', MON), o).length], [addDays(MON, 1), 0]);
+  eq('   and it comes back', itemOf(await queue(db, 'BRAY', addDays(MON, 1)), o).map((i) => i.type), ['REVIEW_REQUEST']);
+  const bad = await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: o, review: 'MAYBE' } });
+  eq('an unknown review answer is refused', bad.status, 400);
+}
+
+/* =================================================================== the owner and the ranking */
+console.log('\n== the owner: Bray\'s card, Lyle can still send; the line always surfaces ==');
+{
+  eq('the day-after card is in Bray\'s area', ownerOf({ type: 'OBLIGATION_CUSTOMER_FOLLOW_UP' }).owner, OWNERS.BRAY);
+  eq('   and so are the review and thank-you kinds', ['OBLIGATION_THANK_REVIEWER', 'OBLIGATION_MATCH_REVIEWER', 'OBLIGATION_REVIEW_SERVICE_FOLLOW_UP']
+    .map((t) => ownerOf({ type: t }).owner), [OWNERS.BRAY, OWNERS.BRAY, OWNERS.BRAY]);
+  const T = businessToday(), Y = addDays(T, -1);
+  const { raw, db } = world();
+  delivery(raw, { name: 'Nancy Fields', day: Y, completeAt: Y + 'T18:00:00.000Z' });
+  delivery(raw, { name: 'Oscar Older', day: addDays(T, -3), completeAt: addDays(T, -3) + 'T18:00:00.000Z' });
+  const bray = (await call(todayApi, 'Get', db, { path: '/today', who: 'BRAY' })).data;
+  const lyle = (await call(todayApi, 'Get', db, { path: '/today', who: 'OPERATOR' })).data;
+  const card = (bray.needs_you || []).find((n) => n.obligation_type === 'CUSTOMER_FOLLOW_UP');
+  ok('Bray\'s TODAY has ONE card: DAY-AFTER TEXTS: 2', !!card && card.title === 'DAY-AFTER TEXTS: 2', card && card.title);
+  ok('   saying how many are overdue', /1 overdue/.test(card.detail), card.detail);
+  ok('Lyle\'s TODAY does not carry it', !(lyle.needs_you || []).some((n) => n.obligation_type === 'CUSTOMER_FOLLOW_UP'));
+  ok('   but he can read and send the same queue', (await queue(db, 'OPERATOR', T)).items.length === 2);
+
+  /* a busy TODAY: more than the forty-card cap of routine WARN cards must not push the line off */
+  for (let i = 0; i < 48; i++) {
+    ins(raw, 'operator_obligations', { id: 'obl_busy_' + i, type: 'GET_TRUCK_INFO', entity_type: 'truck', entity_id: 'trk_busy_' + i,
+      urgency: 'NORMAL', summary: 'Measure truck ' + i, detail: 'x', created_at: NOW, data_mode: 'PRODUCTION' });
+  }
+  const busy = (await call(todayApi, 'Get', db, { path: '/today', who: 'BRAY' })).data;
+  const busyTrucks = (busy.needs_you || []).filter((n) => n.obligation_type === 'GET_TRUCK_INFO').length;
+  ok('on a busy TODAY (' + busyTrucks + ' other cards) the day-after line still appears', (busy.needs_you || []).some((n) => n.obligation_type === 'CUSTOMER_FOLLOW_UP'),
+    { total: (busy.needs_you || []).length, trucks: busyTrucks });
+  ok('   (and the cap really was in play)', busyTrucks >= 40 || (busy.needs_more || busy.more || 0) > 0 || (busy.needs_you || []).length >= 40, (busy.needs_you || []).length);
+}
+
+/* =================================================================== the 24-hour path is gone */
+console.log('\n== the 24-hour path is deleted, not switched off ==');
+{
+  ok('follow-up.mjs (COMPLETE + 24 hours) does not exist', !existsSync(join(ROOT, 'functions/_lib/follow-up.mjs')));
+  const read = (f) => readFileSync(join(ROOT, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  ok('messages-due.js no longer feeds follow-ups', !/follow/i.test(read('functions/api/operator/messages-due.js')));
+  ok('today.js no longer reads a per-stop follow-up list', !/followUpsDue|saysAboutFollowUp|CUSTOMER_FOLLOW_UP_DUE/.test(read('functions/api/operator/today.js')));
+  ok('the 24-hour obligation type is gone from ownership and the concern map', !/CUSTOMER_FOLLOW_UP_DUE/.test(read('functions/_lib/task-ownership.mjs') + read('functions/_lib/customer-concern.mjs')));
+  ok('the notifier keeps no follow-up flag', !/PUSH_FOLLOW_UPS|followUpsDue/.test(read('workers/notifier/index.mjs')));
+  ok('the legacy one-message review ask and its eligibility function are gone', !/reviewRequestFor|addressCustomer/.test(read('functions/_lib/review-request.mjs')));
+  ok('no Operator code or server file mentions the three-step consent (permission/link)', !/PERMISSION_YES|REVIEW_PERMISSION|REVIEW_LINK_SENT|review_answer|review-step/.test(
+    [read('functions/api/operator/comms.js'), read('functions/_lib/review-consent.mjs'), read('operator/operator.js')].join('\n')));
+}
+
+console.log(`\nPASSED ${passes}   FAILED ${failures}`);
+process.exit(failures ? 1 : 0);

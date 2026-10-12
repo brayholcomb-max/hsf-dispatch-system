@@ -14,6 +14,7 @@
 import { getStandardsByRev } from './standards.mjs';
 import { priceItems, normalizeItems } from './order-items.mjs';
 import { customerAmountFor } from './price-truth.mjs';
+import { effectiveTipSql } from './tip-truth.mjs';
 
 const METHODS = ['CASH', 'CHECK', 'VENMO', 'ZELLE'];
 const PHYSICAL = new Set(['CASH', 'CHECK']);
@@ -94,7 +95,9 @@ export async function moneyByDriver(db, date) {
             o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
             r.driver_id, d.display_name AS driver_name,
             p.method, p.verified_amount_cents, p.reconciliation_status,
-            p.custody_state, p.tip_cents,
+            p.custody_state,
+            /* data-repair-1 (B): the tip after any owner correction; the driver's own figure when there is none. */
+            ${effectiveTipSql('s.id', 'p.tip_cents')} AS tip_cents,
             ${ADJUSTED_SQL} AS adjusted_cents
        FROM route_stops s
        JOIN routes r ON r.id = s.route_id

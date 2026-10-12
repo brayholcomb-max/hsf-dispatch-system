@@ -37,16 +37,21 @@ import { unfinishedStops, needsAPerson } from './unfinished-stops.mjs';
 import { dayCloseFacts, dayWords } from './day-money.mjs';
 import { daySettlement } from './day-review.mjs';
 import { addDays } from './business-date.mjs';
+import { committedPlan } from './committed-plan.mjs';
+import { trucksByDriver, planningCapacityOf } from './trucks.mjs';
+import { loadDayPacket } from './day-packet-store.mjs';
+import { properFirstName } from './customer-name.mjs';
 
 export const STAGES = [
   'ORDERS', 'DRIVERS_NEEDED', 'DRIVERS_CONTACTED', 'DRIVERS_CONFIRMED', 'ROUTES_READY',
-  'CUSTOMER_TEXTS_SENT', 'DRIVER_PHONES_READY', 'READY_FOR_TOMORROW', 'ROUTES_COMPLETE',
+  'CUSTOMER_TEXTS_SENT', 'DRIVER_LYLE_PACKET', 'DRIVER_PHONES_READY', 'READY_FOR_TOMORROW', 'ROUTES_COMPLETE',
   'MONEY_BACK', 'DRIVERS_PAID', 'DAY_CLOSED'
 ];
 
 export const STAGE_WORDS = {
   ORDERS: 'ORDERS', DRIVERS_NEEDED: 'DRIVERS', DRIVERS_CONTACTED: 'DRIVERS', DRIVERS_CONFIRMED: 'DRIVERS',
-  ROUTES_READY: 'ROUTES', CUSTOMER_TEXTS_SENT: 'CUSTOMER TEXTS', DRIVER_PHONES_READY: 'DRIVER PHONES',
+  ROUTES_READY: 'ROUTES', CUSTOMER_TEXTS_SENT: 'CUSTOMER TEXTS', DRIVER_LYLE_PACKET: 'DRIVER & LYLE TEXTS',
+  DRIVER_PHONES_READY: 'DRIVER PHONES',
   READY_FOR_TOMORROW: 'READY', ROUTES_COMPLETE: 'ON THE ROAD', MONEY_BACK: 'MONEY',
   DRIVERS_PAID: 'DRIVER PAY', DAY_CLOSED: 'CLOSE THE DAY'
 };
@@ -57,10 +62,13 @@ export const STAGE_WORDS = {
 export const LYLE = 'OPERATOR', BRAY = 'BRAY';
 export const STAGE_OWNER = {
   ORDERS: LYLE, DRIVERS_NEEDED: LYLE, DRIVERS_CONTACTED: LYLE, DRIVERS_CONFIRMED: LYLE,
-  ROUTES_READY: LYLE, CUSTOMER_TEXTS_SENT: LYLE, DRIVER_PHONES_READY: LYLE, READY_FOR_TOMORROW: LYLE,
+  ROUTES_READY: LYLE, CUSTOMER_TEXTS_SENT: LYLE, DRIVER_LYLE_PACKET: BRAY, DRIVER_PHONES_READY: LYLE, READY_FOR_TOMORROW: LYLE,
   ROUTES_COMPLETE: LYLE, MONEY_BACK: BRAY, DRIVERS_PAID: BRAY, DAY_CLOSED: LYLE
 };
 const PERSON = { [LYLE]: 'Lyle', [BRAY]: 'Bray' };
+/* Acts that keep their button for either person (said, never a lock): the long-distance fee texts and the
+   driver / Lyle texts, which either owner may need to send when the other is unreachable. */
+const NO_LOCK_ACTS = new Set(['distance-open', 'fee-text-open', 'day-packet']);
 
 const DONE_LIKE = new Set(['DONE', 'NOT_NEEDED']);
 const money = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
@@ -80,12 +88,95 @@ const short = (date) => {
 
 /* ------------------------------------------------------------------ THE STEPS */
 
-function stepOrders(f) {
+/* THE LONG-DISTANCE FEE, AS A DAY'S STATE (owner-review-train-3). One row per far order on the date, from
+   the same records the fee flow writes (order_distance_quotes + delivery_fee_quotes):
+     TEXT           the fee text has not been sent                                  FEE TEXT TO SEND   (blocks)
+     WAITING        sent, the customer has not answered                              WAITING FOR ANSWER (blocks)
+     ADDRESS        the address could not be measured                                (blocks)
+     ACCEPTED       the customer said yes, the fee is on the order                   resolved
+     DECLINED_FEE   said no to the fee        DECLINED_TOTAL   said no to the total
+     DECLINED_OTHER said no for another reason  NO_RESPONSE   the owner recorded that nobody answered
+   A declined or unanswered order is not "waiting on a text": it needs ONE decision (cancel it or take it
+   off the day), so it is an order to decide, never a fee text to send. */
+export const FEE_BLOCKING = new Set(['TEXT', 'WAITING', 'ADDRESS']);
+export const FEE_DECIDE = new Set(['DECLINED_FEE', 'DECLINED_TOTAL', 'DECLINED_OTHER', 'NO_RESPONSE']);
+const feeWho = (r) => up(r.first_name || 'THEM');
+const feeDollars = (c) => (c === null || c === undefined ? '' : ' · $' + (Number(c) % 100 === 0 ? Number(c) / 100 : (Number(c) / 100).toFixed(2)));
+const FEE_DECIDE_WORDS = {
+  DECLINED_FEE: (r) => feeWho(r) + ' SAID NO TO THE FEE',
+  DECLINED_TOTAL: (r) => feeWho(r) + ' SAID NO TO THE TOTAL',
+  DECLINED_OTHER: (r) => feeWho(r) + ' SAID NO',
+  NO_RESPONSE: (r) => 'NO ANSWER FROM ' + feeWho(r)
+};
+
+/* The order-level gates, separately: ORDERS_VALID (nothing unpriced, no declined fee still on the day, no
+   thank-you owed) and FEES_RESOLVED (no fee text to send, none waiting). */
+export function orderGates(f) {
   const o = f.orders;
-  if (!o) return { state: 'UNKNOWN', concern: { code: 'ORDERS_UNKNOWN', count: null, says: 'HSF could not read this day’s orders.' } };
-  const fees = o.fee_open || [], acks = o.acks_owed || [], unpriced = o.unpriced || [];
-  const n = fees.length + acks.length + unpriced.length;
+  if (!o) return null;
+  const rows = Array.isArray(o.fee_rows) ? o.fee_rows : null;
+  const acks = o.acks_owed || [], unpriced = o.unpriced || [];
+  const feeOpen = rows ? rows.filter((r) => FEE_BLOCKING.has(r.phase)) : (o.fee_open || []).map((x) => ({ ...x, phase: 'TEXT' }));
+  const decide = rows ? rows.filter((r) => FEE_DECIDE.has(r.phase)) : [];
+  const accepted = rows ? rows.filter((r) => r.phase === 'ACCEPTED') : [];
+  /* A REFERRED CUSTOMER WHOSE REFERRER IS NOT DRIVING THE DAY (owner, 10/8; the REFERRER_NOT_DRIVING obligation)
+     is a BLOCKER: APPROVE & SEND for the day waits until he is driving or the owner records "deliver without
+     him this time". Read from the open obligation; not readable = none (the approval preflight still refuses). */
+  const referrals = Array.isArray(o.referrals_open) ? o.referrals_open : [];
+  return { rows, feeOpen, decide, accepted, acks, unpriced, referrals,
+    fees_resolved: feeOpen.length === 0,
+    orders_valid: unpriced.length === 0 && decide.length === 0 && acks.length === 0 && referrals.length === 0 };
+}
+
+function stepOrders(f) {
+  const g = orderGates(f);
+  if (!g) return { state: 'UNKNOWN', concern: { code: 'ORDERS_UNKNOWN', count: null, says: 'HSF could not read this day’s orders.' } };
+  const { feeOpen, decide, acks, unpriced, referrals } = g;
+  const n = feeOpen.length + decide.length + acks.length + unpriced.length + referrals.length;
   if (!n) return { state: 'DONE' };
+  /* THE FEE FLOW FIRST: a far customer is told the fee before anything else about their order. */
+  if (g.rows && feeOpen.length) {
+    const texts = feeOpen.filter((r) => r.phase === 'TEXT'), waiting = feeOpen.filter((r) => r.phase === 'WAITING');
+    const address = feeOpen.filter((r) => r.phase === 'ADDRESS');
+    if (texts.length) {
+      const r = texts[0];
+      return { state: 'NOW', concern: { code: 'FEE_TEXT_TO_SEND', count: texts.length,
+        head: texts.length === 1 ? 'TEXT ' + feeWho(r) + ' THE FEE' + feeDollars(r.fee_cents) : texts.length + ' FEE TEXTS TO SEND',
+        says: (texts.length === 1 ? r.first_name + ' is ' + Math.round(r.road_minutes || 0) + ' minutes away' : 'These customers are past the free delivery distance') +
+          '. Delivery is not confirmed until they answer the fee.' + (waiting.length ? ' ' + waiting.length + ' more waiting for an answer.' : '') },
+        action: { label: 'TEXT ' + feeWho(r), act: 'fee-text-open', id: r.order_id } };
+    }
+    if (waiting.length) {
+      const r = waiting[0];
+      return { state: 'NOW', concern: { code: 'FEE_WAITING_FOR_ANSWER', count: waiting.length,
+        head: waiting.length === 1 ? 'WAITING ON ' + feeWho(r) + feeDollars(r.fee_cents) + ' FEE' : waiting.length + ' CUSTOMERS WAITING ON A FEE ANSWER',
+        says: 'The fee text went out. Record what ' + (waiting.length === 1 ? r.first_name : 'each customer') + ' answers.' },
+        action: { label: 'WHAT DID ' + feeWho(r) + ' SAY', act: 'fee-text-open', id: r.order_id } };
+    }
+    const r = address[0];
+    return { state: 'NOW', concern: { code: 'FEE_ADDRESS', count: address.length,
+      head: 'CHECK ' + feeWho(r) + '’S ADDRESS', says: 'HSF could not measure the drive, so it cannot work out a fee.' },
+      action: { label: 'OPEN ORDERS', act: 'fee-orders' } };
+  }
+  /* A customer who said no to the fee, or never answered, is still on the day: one decision. */
+  if (decide.length) {
+    const r = decide[0];
+    return { state: 'NOW', concern: { code: 'FEE_DECISION', count: decide.length,
+      head: decide.length === 1 ? FEE_DECIDE_WORDS[r.phase](r) : decide.length + ' LONG-DISTANCE ORDERS TO DECIDE',
+      says: 'The delivery cannot be sent while the fee is open. Cancel the order or take it off this day.' },
+      action: { label: 'OPEN THE ORDER', act: 'order-edit', id: r.order_id } };
+  }
+  /* A REFERRAL THE REFERRER IS NOT DRIVING (owner, 10/8): one decision, ask him or deliver without him. */
+  if (referrals.length && !acks.length && !unpriced.length) {
+    const r = referrals[0];
+    const who = r.driver_first || 'the referrer';
+    return { state: 'NOW', concern: { code: 'REFERRER_NOT_DRIVING', count: referrals.length, order_id: r.order_id,
+      head: referrals.length === 1 ? (r.customer_name || 'A CUSTOMER').toUpperCase() + ' IS ' + who.toUpperCase() + '\u2019S REFERRAL, ' + who.toUpperCase() + ' IS NOT DRIVING'
+        : referrals.length + ' REFERRALS WHOSE DRIVER IS NOT DRIVING',
+      says: 'Referrals go to the driver who referred them. Ask ' + who + ' to drive, or choose to deliver without ' + who + ' this time. The day cannot be sent until then.' },
+      action: { label: 'OPEN DRIVERS FOR THAT DAY', act: 'outreach-open' } };
+  }
+  const fees = feeOpen;
   const concern = { code: 'ORDERS_TO_ANSWER', count: n,
     head: n === 1 ? '1 ORDER TO ANSWER' : n + ' ORDERS TO ANSWER',
     says: fees.length ? 'A delivery needs its long-distance price before the customer is told anything.'
@@ -98,6 +189,13 @@ function stepOrders(f) {
       : { label: 'OPEN THE ORDER', act: 'order-edit', id: unpriced[0].order_id });
   return { state: 'NOW', concern, action };
 }
+
+/* THE ONE ADAPTER FOR "ARE THERE ENOUGH DRIVERS" (owner-review-train-3). SATURDAY READY needs enough drivers
+   who CAN DRIVE. The availability contract (branch availability-truth-1) will define CAN_DRIVE; until it
+   lands this consumes the existing staffing decision state (stepsDrivers, below). When it lands, replace the
+   body of this ONE function: the readiness summary and the day card call nothing else for driver coverage.
+   Returns the three driver steps [needed, contacted, confirmed], each { state, concern?, action? }. */
+export function driverCoverage(f) { return stepsDrivers(f); }
 
 /* The three driver steps read the stored staffing answer and the outreach statuses. Once the
    day's routes are approved the routes are the authority, so all three are done. */
@@ -225,6 +323,15 @@ function stepRoutes(f) {
   }
   /* Sent routes are the authority: the preflight's re-plan never moves a sent day backwards, so
      the preflight answer can only ever agree with the cheap one or say more before sending. */
+  /* A SENT DAY WHOSE DRIVER HAS NO TRUCK HSF CAN PLAN WITH IS NOT READY (TRUCKS KNOWN). */
+  const noTruck = approved && !r.reapprove_open && f.trucks && Array.isArray(f.trucks.unknown) ? f.trucks.unknown : [];
+  if (noTruck.length) {
+    const who = firstOf(noTruck[0].name);
+    return { state: 'NOW', concern: { code: 'TRUCK_UNKNOWN', count: noTruck.length,
+      head: noTruck.length === 1 ? up(who) + ' HAS NO TRUCK SIZE' : noTruck.length + ' DRIVERS HAVE NO TRUCK SIZE',
+      says: 'The sent day uses ' + who + ', and HSF has no truck size it can plan with. Add the truck and what it carries.' },
+      action: { label: 'ADD ' + up(who) + '’S TRUCK', act: 'fix-truck', id: noTruck[0].driver_id } };
+  }
   if (approved && !r.reapprove_open) return { state: 'DONE' };
   const blockers = !approved && f.preflight && Number(f.preflight.blockers) > 0 ? Number(f.preflight.blockers) : 0;
   if (approved && r.reapprove_open) {
@@ -259,6 +366,44 @@ function stepTexts(f, rel) {
     head: 'CUSTOMER TEXTS ' + t.owed + ' READY',
     says: 'Each gives an honest window; a closer time comes in the morning.' },
     action: { label: 'REVIEW', act: 'texts-open' } };
+}
+
+/* THE DRIVER GROUP TEXT AND LYLE'S TEXT (owner-review-train-3). Drafted from the plan as sent; the day is
+   not ready until a person has said they sent BOTH, and a text sent for an older plan does not count.
+   `f.packet` is { state, kinds: { DRIVER_GROUP: state, LYLE: state } } from day-packet-store.mjs; undefined
+   (a fixture that predates the packet) is not required; null (could not be read) is UNKNOWN, never done. */
+function stepPacket(f, rel) {
+  if (f.packet === undefined) return { state: 'NOT_NEEDED' };
+  /* The texts are for the evening before. On the delivery day itself the drivers are leaving: a packet nobody
+     sent is a phone call now, not a card (the day's sheet still opens the drafts). */
+  if (rel.past || rel.isToday || rel.departed) return { state: 'NOT_NEEDED' };
+  const r = f.routes;
+  if (!r || !(Number(r.n) > 0 && Number(r.approved) >= Number(r.n))) return { state: 'LATER' };
+  /* The drafts exist from the moment the day is sent (the day's sheet opens them any time), but they are
+     sent the evening before, when the times are final: a far-off day only says so. */
+  if (rel.future && !rel.isTomorrow && !(f.packet && f.packet.all_sent)) {
+    return { state: 'LATER', concern: { code: 'PACKET_LATER', count: null, head: 'DRIVER & LYLE TEXTS LATER',
+      says: 'The driver and Lyle texts go out the evening before, once the times are final.' } };
+  }
+  if (f.packet === null) return { state: 'UNKNOWN', concern: { code: 'PACKET_UNKNOWN', count: null, head: 'DRIVER & LYLE TEXTS',
+    says: 'HSF could not read the driver and Lyle texts for this day.' } };
+  const k = f.packet.kinds || {};
+  const sent = ['DRIVER_GROUP', 'LYLE'].filter((x) => k[x] === 'SENT').length;
+  if (f.packet.all_sent) return { state: 'DONE' };
+  const stale = ['DRIVER_GROUP', 'LYLE'].some((x) => k[x] === 'STALE_NEW_PLAN');
+  const action = { label: 'OPEN THE TEXTS', act: 'day-packet', date: f.date };
+  if (f.packet.state === 'PLAN_CHANGING') {
+    return { state: 'NOW', concern: { code: 'PACKET_PLAN_CHANGING', count: null, head: 'PLAN CHANGED, TEXTS NOT SENT YET',
+      says: 'The day changed after the routes were sent. Send the updated routes; new driver and Lyle texts are drafted then.' },
+      action: { label: 'REVIEW & SEND', act: 'go-routes', date: f.date } };
+  }
+  if (stale) {
+    return { state: 'NOW', concern: { code: 'PACKET_STALE', count: null, head: 'TEXTS STALE, NEW PLAN',
+      says: 'The plan changed after you sent the driver or Lyle text. New drafts are ready; HSF sends nothing.' }, action };
+  }
+  return { state: 'NOW', concern: { code: 'PACKET_TO_SEND', count: 2 - sent,
+    head: sent ? '1 OF 2 DRIVER & LYLE TEXTS SENT' : 'DRIVER & LYLE TEXTS READY',
+    says: 'Two drafts from the plan as sent: one for the drivers, one for Lyle. Send them from your phone, then tap I SENT IT.' }, action };
 }
 
 /* FR1's verdict per driver. Silence is never READY: an unreadable answer is UNKNOWN, and a driver
@@ -380,6 +525,88 @@ function stepClose(f, rel) {
     action: { label: 'CONFIRM', act: 'day-review' } };
 }
 
+/* ------------------------------------------------------------------ THE FRIDAY FLOW, AND WHEN A DAY IS READY
+ * (owner-review-train-3). For the next delivery date TODAY walks five words, in this order, and gets quieter
+ * as each is done:
+ *     BLOCKERS -> READY TO SEND -> CUSTOMER TEXTS -> DRIVER & LYLE TEXTS -> <WEEKDAY> READY
+ * They are NOT a second set of steps: each word is a name for a run of the cycle's existing steps, so the
+ * day card, the readiness summary and the notifications can never disagree about where a day is. */
+export function weekdayUp(date) { return String(dayWords(date) || '').split(' ')[0].toUpperCase() || 'DAY'; }
+export const FLOW_WORDS = ['BLOCKERS', 'READY TO SEND', 'CUSTOMER TEXTS', 'DRIVER & LYLE TEXTS'];
+export function flowStageWords(date) { return [...FLOW_WORDS, weekdayUp(date) + ' READY']; }
+/* Only what STOPS a send is a blocker. A day that simply has not been planned yet (or has a delivery on no
+   route) is the next thing to do on the way to READY TO SEND, not a blocker. */
+const ROUTES_AS_BLOCKERS = new Set(['ROUTES_BLOCKED', 'TRUCK_UNKNOWN']);
+export function flowIndexOf(stage, concern) {
+  switch (stage) {
+    case 'ORDERS': case 'DRIVERS_NEEDED': case 'DRIVERS_CONTACTED': case 'DRIVERS_CONFIRMED': return 0;
+    case 'ROUTES_READY': return concern && ROUTES_AS_BLOCKERS.has(concern.code) ? 0 : 1;
+    case 'CUSTOMER_TEXTS_SENT': return 2;
+    case 'DRIVER_LYLE_PACKET': case 'DRIVER_PHONES_READY': return 3;
+    default: return 4;
+  }
+}
+
+/* THE ONE READINESS SUMMARY. A delivery day is READY only when EVERY gate below is done (or not needed):
+ *   ORDERS_VALID     nothing unpriced, no thank-you owed, no long-distance order still on the day after the
+ *                    customer said no or never answered
+ *   FEES_RESOLVED    no FEE TEXT TO SEND and nothing WAITING FOR AN ANSWER for that date. A customer who said no,
+ *                    or whose silence the owner recorded (NO_RESPONSE), is resolved here and is an order to
+ *                    decide above; an ACCEPTED fee is on the order
+ *   DRIVERS_ENOUGH   enough drivers who can drive (driverCoverage(): the single adapter to swap for CAN_DRIVE)
+ *   TRUCKS_KNOWN     every driver the day uses has a truck size HSF can plan with
+ *   PLAN_SENT        the plan is approved and sent, and nothing changed since
+ *   CUSTOMER_TEXTS   the day-before customer texts are handled (sent or skipped in the message queue)
+ *   PACKET_SENT      the driver group text AND Lyle's text are sent for the plan as it now stands
+ *   PHONES_READY     every driver's phone is ready (the existing FR1 verdict)
+ * Weather never appears here, and neither does any history: they cannot block. A state of UNKNOWN is never
+ * ready. Pure. `steps` are the cycle's own step results, so the cycle and this can never differ. */
+function readinessFrom(f, rel, st) {
+  const g = orderGates(f);
+  const done = (x) => DONE_LIKE.has(x);
+  const firstNot = (arr) => arr.find((x) => !done(x.state)) || { state: 'DONE' };
+  const coverage = [st.needed, st.contacted, st.confirmed];
+  const driversStep = coverage.every((x) => done(x.state)) ? { state: 'DONE' } : firstNot(coverage);
+  const truckBlocked = !!((f.trucks && Array.isArray(f.trucks.unknown) && f.trucks.unknown.length) ||
+    (st.needed.concern && st.needed.concern.code === 'DRIVER_TRUCK_NEEDED'));
+  const planConcern = st.routes.concern && st.routes.concern.code;
+  const planState = planConcern === 'TRUCK_UNKNOWN' ? 'DONE' : st.routes.state;
+  const gate = (key, label, flow, state, extra = {}) => ({ key, label, flow, state, done: done(state), ...extra });
+  const gates = [
+    gate('ORDERS_VALID', 'Orders valid', 0, !g ? 'UNKNOWN' : (g.orders_valid ? 'DONE' : 'NOW'),
+      g ? { referrals_not_driving: g.referrals.length } : {}),
+    gate('FEES_RESOLVED', 'Long-distance fees settled', 0, !g ? 'UNKNOWN' : (g.fees_resolved ? 'DONE' : 'NOW'),
+      g ? { to_text: g.feeOpen.filter((r) => r.phase === 'TEXT').length, waiting: g.feeOpen.filter((r) => r.phase === 'WAITING').length } : {}),
+    gate('DRIVERS_ENOUGH', 'Enough drivers can drive', 0, driversStep.state),
+    gate('TRUCKS_KNOWN', 'Trucks known', 0, truckBlocked ? 'NOW' : 'DONE'),
+    gate('PLAN_SENT', 'Plan approved and sent', planConcern && ROUTES_AS_BLOCKERS.has(planConcern) ? 0 : 1, planState),
+    gate('CUSTOMER_TEXTS', 'Day-before customer texts handled', 2, st.texts.state),
+    gate('PACKET_SENT', 'Driver and Lyle texts sent', 3, st.packet.state),
+    gate('PHONES_READY', 'Driver phones ready', 3, st.phones.state)
+  ];
+  const ready = gates.every((x) => x.done);
+  const open = gates.find((x) => !x.done);
+  return { ready, gates, flow_at: ready ? 4 : open.flow,
+    open_gates: gates.filter((x) => !x.done).map((x) => x.key) };
+}
+
+/* The public form: facts in, summary out. `today` is the business date. */
+export function saturdayReadiness(facts, { today } = {}) {
+  const f = facts || {};
+  const date = f.date;
+  const rt = f.routes || {};
+  const rel = {
+    past: date < today, isToday: date === today, isTomorrow: date === addDays(today, 1), future: date > today,
+    departed: Number(rt.departed || 0) > 0 || (date <= today && (Number(rt.delivered || 0) > 0 || Number(rt.closed || 0) > 0))
+  };
+  const cov = driverCoverage(f);
+  const r = readinessFrom(f, rel, {
+    orders: stepOrders(f), needed: cov[0], contacted: cov[1], confirmed: cov[2],
+    routes: stepRoutes(f), texts: stepTexts(f, rel), packet: stepPacket(f, rel), phones: stepPhones(f, rel) });
+  const words = flowStageWords(date);
+  return { date, ready: r.ready, stage: words[r.flow_at], flow_at: r.flow_at, flow: words, gates: r.gates, open_gates: r.open_gates };
+}
+
 /* ------------------------------------------------------------------ THE CYCLE */
 
 export function dayCycle(facts, { viewer = null, today } = {}) {
@@ -423,21 +650,21 @@ export function dayCycle(facts, { viewer = null, today } = {}) {
       action: null, owner: LYLE, waiting_on: null, progress: 0 };
   }
 
-  const [needed, contacted, confirmed] = stepsDrivers(f);
-  const orders = stepOrders(f), routes = stepRoutes(f), texts = stepTexts(f, rel), phones = stepPhones(f, rel);
-  const before = [needed, contacted, confirmed, routes, texts, phones];
-  const ready = before.every((s) => DONE_LIKE.has(s.state))
+  const [needed, contacted, confirmed] = driverCoverage(f);
+  const orders = stepOrders(f), routes = stepRoutes(f), texts = stepTexts(f, rel), packet = stepPacket(f, rel), phones = stepPhones(f, rel);
+  const readiness = readinessFrom(f, rel, { orders, needed, contacted, confirmed, routes, texts, packet, phones });
+  const ready = readiness.ready
     ? { state: rel.future ? 'DONE' : 'NOT_NEEDED' }
-    : { state: before.some((s) => s.state === 'UNKNOWN') ? 'UNKNOWN' : 'LATER' };
+    : { state: readiness.gates.some((g) => g.state === 'UNKNOWN') ? 'UNKNOWN' : 'LATER' };
   const computed = {
     ORDERS: orders, DRIVERS_NEEDED: needed, DRIVERS_CONTACTED: contacted, DRIVERS_CONFIRMED: confirmed,
-    ROUTES_READY: routes, CUSTOMER_TEXTS_SENT: texts, DRIVER_PHONES_READY: phones, READY_FOR_TOMORROW: ready,
+    ROUTES_READY: routes, CUSTOMER_TEXTS_SENT: texts, DRIVER_LYLE_PACKET: packet, DRIVER_PHONES_READY: phones, READY_FOR_TOMORROW: ready,
     ROUTES_COMPLETE: stepRun(f, rel), MONEY_BACK: stepMoney(f, rel), DRIVERS_PAID: stepPay(f, rel),
     DAY_CLOSED: stepClose(f, rel)
   };
   /* Once the day has run, the pre-run steps are history: a past day is judged from the run on. */
   if (rel.past || rel.departed) {
-    for (const k of ['DRIVERS_NEEDED', 'DRIVERS_CONTACTED', 'DRIVERS_CONFIRMED', 'CUSTOMER_TEXTS_SENT', 'DRIVER_PHONES_READY', 'READY_FOR_TOMORROW']) {
+    for (const k of ['DRIVERS_NEEDED', 'DRIVERS_CONTACTED', 'DRIVERS_CONFIRMED', 'CUSTOMER_TEXTS_SENT', 'DRIVER_LYLE_PACKET', 'DRIVER_PHONES_READY', 'READY_FOR_TOMORROW']) {
       if (!DONE_LIKE.has(computed[k].state)) computed[k] = { state: 'NOT_NEEDED' };
     }
     if (rel.past && computed.ORDERS.state !== 'DONE') computed.ORDERS = { state: 'NOT_NEEDED' };
@@ -476,7 +703,7 @@ export function dayCycle(facts, { viewer = null, today } = {}) {
     if (DONE_LIKE.has(computed.READY_FOR_TOMORROW.state)) {
       stage = 'READY_FOR_TOMORROW';
       step = { state: 'DONE', concern: { code: 'READY', count: null,
-        head: rel.isTomorrow ? 'READY FOR TOMORROW' : 'READY FOR ' + short(date),
+        head: weekdayUp(date) + ' READY',
         says: plural(Number((f.routes && f.routes.n) || 0), 'driver', 'drivers') + ' · ' +
           plural(Number((f.routes && f.routes.stops) || 0), 'delivery', 'deliveries') +
           (rel.isTomorrow ? ' · texts sent · phones ready.' : '.') }, action: null };
@@ -499,15 +726,24 @@ export function dayCycle(facts, { viewer = null, today } = {}) {
     waitingOn = owner;
     /* Narrowed for the night before 10/3: the long-distance price keeps its button for either
        person; every other step still waits (HSF_SATURDAY_1003_DEFECTS.md, make it general). */
-    if (action.act !== 'distance-open') action = null;
+    if (!NO_LOCK_ACTS.has(action.act)) action = null;
   }
   if (waitingOn) {
     concern.says = 'Waiting on ' + PERSON[waitingOn] + ': ' + (concern.says || concern.head);
   }
+  const preRun = ['ORDERS', 'DRIVERS_NEEDED', 'DRIVERS_CONTACTED', 'DRIVERS_CONFIRMED', 'ROUTES_READY', 'CUSTOMER_TEXTS_SENT',
+    'DRIVER_LYLE_PACKET', 'DRIVER_PHONES_READY', 'READY_FOR_TOMORROW'].includes(stage) && !rel.past && !rel.departed;
+  /* THE FRIDAY FLOW'S OWN WORDS while the day is still being made ready: BLOCKERS, READY TO SEND, CUSTOMER TEXTS,
+     DRIVER & LYLE TEXTS, <WEEKDAY> READY. Once the day runs, the stage's own words take over. */
+  const flowWords = flowStageWords(date);
+  const flowAt = !preRun ? null : (stage === 'READY_FOR_TOMORROW' ? 4 : flowIndexOf(stage, concern));
   return {
     ...base, stage,
     /* A card about a past day never wears a present-tense stage word (operator-p0-operability-1). */
-    stage_words: concern.code === 'DAY_NOT_CLOSED_HISTORICAL' ? 'PAST DAY' : STAGE_WORDS[stage],
+    stage_words: concern.code === 'DAY_NOT_CLOSED_HISTORICAL' ? 'PAST DAY' : (flowAt !== null ? flowWords[flowAt] : STAGE_WORDS[stage]),
+    flow: flowAt === null ? null : { stages: flowWords, at: flowAt, words: flowWords[flowAt] },
+    readiness: { ready: readiness.ready, stage: flowWords[readiness.flow_at], flow_at: readiness.flow_at, gates: readiness.gates },
+    plan_today: rel.isToday && Array.isArray(f.day_plan) && f.day_plan.length ? f.day_plan : null,
     terminal: false, done, steps,
     state: waitingOn ? 'WAITING_ON_OTHER' : step.state,
     concern, action, owner, waiting_on: waitingOn ? (waitingOn === BRAY ? 'BRAY' : 'LYLE') : null,
@@ -616,6 +852,78 @@ export function planStageLabel(stored) {
  * Everything starts at once, so the coalescer sends it as few batches as the dependencies allow.
  * `have` carries reads TODAY already made (messages due, open obligations, unfinished stops, FR1
  * phone rows for a date) so they are never asked twice. */
+/* The long-distance fee per far order on a date, from the fee flow's own records. See FEE_BLOCKING above. */
+export async function feeRowsFor(db, date) {
+  const { results = [] } = await db.prepare(
+    `SELECT o.id AS order_id, o.customer_name, o.distance_state AS st,
+            q.road_minutes, q.proposed_fee_cents,
+            f.outcome, f.quoted_fee_cents
+       FROM orders o
+       LEFT JOIN order_distance_quotes q
+         ON q.id = (SELECT q2.id FROM order_distance_quotes q2 WHERE q2.order_id = o.id ORDER BY q2.quote_version DESC LIMIT 1)
+       LEFT JOIN delivery_fee_quotes f
+         ON f.id = (SELECT f2.id FROM delivery_fee_quotes f2 WHERE f2.order_id = o.id AND f2.distance_quote_id = q.id
+                     ORDER BY f2.quoted_at DESC, f2.rowid DESC LIMIT 1)
+      WHERE COALESCE(o.planned_date, o.requested_date) = ?
+        AND o.distance_state IS NOT NULL AND o.distance_state NOT IN ('LOCAL', 'UNCHECKED')
+        AND o.order_status NOT IN ('CANCELED', 'VOID') AND o.archived_at IS NULL
+        AND COALESCE(o.pre_cutover, 0) = 0 AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+        AND o.practice_session_id IS NULL
+      ORDER BY o.id`
+  ).bind(date).all();
+  return results.map((r) => {
+    const settled = r.st === 'FEE_ACCEPTED' || r.st === 'FEE_WAIVED';
+    const unmeasured = r.road_minutes === null || r.road_minutes === undefined || r.st === 'NEEDS_REVIEW';
+    let phase;
+    if (settled) phase = 'ACCEPTED';
+    else if (unmeasured) phase = 'ADDRESS';
+    else if (r.outcome === null || r.outcome === undefined) phase = r.quoted_fee_cents === null || r.quoted_fee_cents === undefined ? 'TEXT' : 'WAITING';
+    else phase = FEE_DECIDE.has(r.outcome) ? r.outcome : (r.outcome === 'ACCEPTED' ? 'ACCEPTED' : 'DECLINED_OTHER');
+    return { order_id: r.order_id, first_name: properFirstName(r.customer_name) || null, phase, outcome: r.outcome || null,
+      road_minutes: r.road_minutes === null || r.road_minutes === undefined ? null : Number(r.road_minutes),
+      fee_cents: r.quoted_fee_cents !== null && r.quoted_fee_cents !== undefined ? Number(r.quoted_fee_cents)
+        : (r.proposed_fee_cents === null || r.proposed_fee_cents === undefined ? null : Number(r.proposed_fee_cents)) };
+  });
+}
+
+/* What only a SENT day has: the trucks of the drivers it uses, the day packet's states, and (on the day itself)
+   the plan's own words for who comes first, who reloads, who leaves when and who returns when. Cheap for a day
+   with no approved routes: one query. */
+export async function sentDayFacts(db, date, { today, currentGeneration = null } = {}) {
+  const plan = await committedPlan(db, date);
+  if (!plan) return { trucks: { unknown: [] }, packet: { state: 'NO_ROUTES', all_sent: false, kinds: {} }, day_plan: null };
+  const truckMap = await trucksByDriver(db, { date }).catch(() => new Map());
+  const unknown = plan.assignments.filter((a) => {
+    const t = truckMap.get(a.driver_id);
+    const cap = t ? planningCapacityOf(t) : null;
+    return cap === null || cap === undefined;
+  }).map((a) => ({ driver_id: a.driver_id, name: a.driver_name }));
+  let packet = null;
+  try {
+    const { states } = await loadDayPacket(db, date, { now: Date.now() });
+    packet = { state: states.state, all_sent: !!states.all_sent,
+      kinds: Object.fromEntries(Object.entries(states.kinds || {}).map(([k, v]) => [k, v.state])) };
+  } catch { packet = null; }
+  return { trucks: { unknown }, packet, day_plan: date === today ? dayPlanLines(plan) : null };
+}
+
+/* THE DELIVERY MORNING, IN THE PLAN'S OWN WORDS. Earliest arrival first. Times are the sent plan's own. */
+export function dayPlanLines(plan) {
+  const min = (t) => { const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(String(t || '').trim()); return m ? (Number(m[1]) % 12 + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + Number(m[2]) : null; };
+  return plan.assignments.map((a) => {
+    const segs = a.load_segments || [];
+    const name = String(a.driver_name || '').replace(/^ZZ\s+/i, '').split(/\s+/)[0] || 'Driver';
+    return { driver_id: a.driver_id, first_name: name, barn_at: a.starts_at_barn || null,
+      out_at: (segs[0] && segs[0].leaves_barn) || null,
+      reloads: segs.filter((s) => s.is_reload).map((r) => {
+        const prev = segs.find((x) => x.segment === r.segment - 1);
+        return { at: r.at_home_base === false ? (r.loading_starts || null) : ((prev && prev.back_at_barn) || r.loading_starts || null),
+          out_at: r.leaves_barn || null, place: r.at_home_base === false ? (r.load_point_name || 'the reload point') : null };
+      }),
+      back_at: (segs.length && segs[segs.length - 1].back_at_barn) || a.finishes || null };
+  }).sort((x, y) => (min(x.barn_at) ?? 1e9) - (min(y.barn_at) ?? 1e9) || x.first_name.localeCompare(y.first_name));
+}
+
 export async function loadDayFacts(db, date, { today, have = {}, currentGeneration = null } = {}) {
   const quiet = (p) => Promise.resolve(p).catch(() => null);
   const ordersP = quiet(db.prepare(
@@ -673,9 +981,20 @@ export async function loadDayFacts(db, date, { today, have = {}, currentGenerati
   const moneyP = date <= today ? quiet(dayCloseFacts(db, date)) : Promise.resolve(null);
   const settledP = date <= today ? quiet(daySettlement(db, date)) : Promise.resolve(null);
   const messagesP = have.messagesDue ? Promise.resolve(have.messagesDue) : Promise.resolve(null);
+  /* THE FEE FLOW AS THE DAY'S STATE, and the sent day's trucks, packet and plan (owner-review-train-3). */
+  const feeP = future ? quiet(feeRowsFor(db, date)) : Promise.resolve([]);
+  const sentP = future ? quiet(sentDayFacts(db, date, { today, currentGeneration })) : Promise.resolve({ trucks: { unknown: [] }, packet: undefined, day_plan: null });
+  /* REFERRED CUSTOMERS WHOSE REFERRER IS NOT DRIVING THIS DAY: the open obligation's entity_id is '<order>|<day>'. */
+  const refP = future ? quiet(db.prepare(
+    `SELECT b.entity_id, o.customer_name, d.display_name AS driver_name
+       FROM operator_obligations b
+       JOIN orders o ON o.id = substr(b.entity_id, 1, instr(b.entity_id, '|') - 1)
+       LEFT JOIN drivers d ON d.id = o.preferred_driver_id
+      WHERE b.type = 'REFERRER_NOT_DRIVING' AND b.completed_at IS NULL AND b.entity_id LIKE ?`
+  ).bind('%|' + date).all().then((x) => x.results || [])) : Promise.resolve([]);
 
-  const [o, r, unpriced, view, phones, unfinished, moneyFacts, settlement, messages, stored] = await Promise.all([
-    ordersP, routesP, unpricedP, staffingP, phonesP, unfinishedP, moneyP, settledP, messagesP, storedP]);
+  const [o, r, unpriced, view, phones, unfinished, moneyFacts, settlement, messages, stored, feeRows, sentDay, refRows] = await Promise.all([
+    ordersP, routesP, unpricedP, staffingP, phonesP, unfinishedP, moneyP, settledP, messagesP, storedP, feeP, sentP, refP]);
 
   const acks = Array.isArray(messages) ? messages.filter((m) => m.kind === 'ACKNOWLEDGMENT' && m.delivery_date === date && m.due_status !== 'SENT') : [];
   const dayBefore = Array.isArray(messages) ? messages.filter((m) => /^DAY_BEFORE/.test(String(m.kind || '')) &&
@@ -704,14 +1023,22 @@ export async function loadDayFacts(db, date, { today, have = {}, currentGenerati
     date,
     orders: o ? { n: Number(o.n || 0), unrouted: Number(o.unrouted || 0),
       fee_open: Number(o.fees || 0) ? [{ order_id: o.fee_order }] : [],
+      /* The fee flow per far order (null = could not be read: the legacy obligation count above stands). */
+      fee_rows: Array.isArray(feeRows) ? feeRows : undefined,
       acks_owed: acks.map((m) => ({ order_id: m.order_id, type: m.type })),
-      unpriced: (unpriced || []).map((u) => ({ order_id: u.order_id, reason: u.reason })) } : null,
+      unpriced: (unpriced || []).map((u) => ({ order_id: u.order_id, reason: u.reason })),
+      referrals_open: (refRows || []).map((x) => ({ order_id: String(x.entity_id).split('|')[0], customer_name: x.customer_name || null,
+        driver_name: x.driver_name || null, driver_first: x.driver_name ? String(x.driver_name).replace(/^zz\s+/i, '').split(/\s+/)[0] : null })) } : null,
     staffing: staffingFacts(stored, toAsk),
     routes: r ? { n: Number(r.n || 0), approved: Number(r.approved || 0), stops: Number(r.stops || 0),
       terminal: Number(r.terminal || 0), closed: Number(r.closed || 0), departed: Number(r.departed || 0),
       delivered: Number(r.delivered || 0),
       open_driver: r.open_driver || null, reapprove_open: Number(r.reapprove_open || 0) > 0 } : null,
     texts: { known: Array.isArray(messages), owed: dayBefore.length },
+    /* undefined = not read (a fixture); null = could not be read; otherwise the stored packet states. */
+    trucks: sentDay ? sentDay.trucks : undefined,
+    packet: sentDay ? sentDay.packet : null,
+    day_plan: sentDay ? sentDay.day_plan : null,
     phones: phones === null ? null : (phones || []),
     closeout: { unfinished: (unfinished || []).filter((u) => u.route_date === date && needsAPerson(u)).length },
     money: moneyFacts,
@@ -727,6 +1054,7 @@ export const FOLDABLE = new Set([
   'OBLIGATION_DAY_STAFFING', 'OBLIGATION_DRIVER_OUTREACH', 'CUSTOMER_MESSAGE_DAY_BEFORE',
   'CUSTOMER_TIMES_WAITING', 'OBLIGATION_APPROVE_ROUTE', 'OBLIGATION_REAPPROVE',
   'DRIVER_PHONE_NOT_READY', 'DRIVER_PHONE_BROKEN', 'DRIVER_CLOSEOUT_OPEN', 'OBLIGATION_DAY_REVIEW',
+  'OBLIGATION_REFERRER_NOT_DRIVING',
   /* One driver's hours for one day: the day card's own HOURS NEEDED step says it (DP1). */
   'PAY_HOURS_NEEDED'
 ]);
@@ -741,6 +1069,10 @@ export function cardDay(n, { obligationsById = new Map(), viewDate = null } = {}
   const t = String(n.type || '');
   if (t === 'OBLIGATION_DAY_STAFFING' || t === 'OBLIGATION_DRIVER_OUTREACH' || t === 'OBLIGATION_DAY_REVIEW') {
     return ISO.test(String(n.entity_id || '')) ? String(n.entity_id) : null;
+  }
+  if (t === 'OBLIGATION_REFERRER_NOT_DRIVING') {
+    const d = String(n.entity_id || '').split('|')[1];
+    return ISO.test(String(d || '')) ? d : null;
   }
   if (t === 'OBLIGATION_APPROVE_ROUTE' || t === 'OBLIGATION_REAPPROVE') {
     const o = obligationsById.get(n.obligation_id);

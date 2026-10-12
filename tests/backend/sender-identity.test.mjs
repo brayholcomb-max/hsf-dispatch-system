@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { customerFacingSenderName, senderPhrase } from '../../functions/_lib/sender-identity.mjs';
 import { acknowledgmentText, acknowledgmentVariants } from '../../functions/_lib/acknowledgment.mjs';
-import { followUpText } from '../../functions/_lib/follow-up.mjs';
+import { followUpText } from '../../functions/_lib/customer-follow-up.mjs';
 import { thankYouText, serviceFollowUpText } from '../../functions/_lib/review-match.mjs';
 import { dayBeforeRouteText, dayBeforeUpdateText } from '../../functions/_lib/day-before.mjs';
 
@@ -63,8 +63,9 @@ console.log('\n== the same unsent message, opened by either of them ==');
      who actually sends it. */
   const cases = [
     ['acknowledgment', (a) => acknowledgmentText(order, { actor: a })],
-    ['24-hour check-in', (a) => followUpText({
-      customerName: 'ZZ Sample Customer', driverFirstName: 'ZZ Driver', actor: a })],
+    ['day-after check-in', (a) => followUpText({
+      order: { customer_name: 'ZZ Sample Customer' }, driverFirstName: 'ZZ Driver', actor: a,
+      deliveredDate: '2026-10-03', today: '2026-10-04' })],
     ['review thank-you', (a) => thankYouText('ZZ Sample', a)],
     ['service recovery', (a) => serviceFollowUpText('ZZ Sample', a)],
     ['Friday delivery text', (a) => dayBeforeRouteText({
@@ -147,7 +148,7 @@ console.log('\n== no Operator template hard-codes a person ==');
   const operatorTemplates = [
     'functions/_lib/acknowledgment.mjs',
     'functions/_lib/review-match.mjs',
-    'functions/_lib/follow-up.mjs',
+    'functions/_lib/customer-follow-up.mjs',
     'functions/_lib/day-before.mjs'
   ];
   for (const rel of operatorTemplates) {

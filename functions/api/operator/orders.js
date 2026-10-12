@@ -291,7 +291,7 @@ export const onRequestPost = handler(async (context) => {
 
   /* A NEW order is measured for distance now, not whenever somebody next opens it (S11). */
   if (result && result.decision === 'NEW') {
-    const distance = await quoteNewOrder(context.env, db, result.order_id, context.request);
+    const distance = await quoteNewOrder(context.env, db, result.order_id, context.request, context);
     /* Said to the person who added it (OS1): the drive, a fee proposal, the one decision. */
     if (distance) result.distance = distance;
   }
@@ -393,6 +393,22 @@ export const onRequestGet = handler(async (context) => {
     matchTotal = c ? Number(c.n) : null;
   } catch { matchTotal = null; }
 
+  /* WHAT "ACTIVE" MEANS, DECIDED HERE (owner 2026-10-06: "the option with the active orders only shows
+     active orders"). Active = still to be delivered: not COMPLETED, CANCELED/CANCELLED or VOID, not
+     archived, not a pre-cutover historical import, and with no recorded delivery (a COMPLETE stop or a
+     hand-recorded past delivery) even when its status word lagged behind. Reorder opportunities and
+     legacy ledger history are not orders and never reach this list. The SQL is one expression used for
+     the count, for the per-row flag and for keeping active rows inside the 200-row page. */
+  const ACTIVE_SQL = `(UPPER(COALESCE(o.order_status, '')) NOT IN ('COMPLETED', 'CANCELED', 'CANCELLED', 'VOID')
+      AND o.archived_at IS NULL AND COALESCE(o.pre_cutover, 0) = 0
+      AND NOT EXISTS (SELECT 1 FROM route_stops ds WHERE ds.order_id = o.id AND ds.status = 'COMPLETE')
+      AND NOT EXISTS (SELECT 1 FROM past_deliveries pd WHERE pd.order_id = o.id))`;
+  let activeCount = null;
+  try {
+    const c = await db.prepare(`SELECT COUNT(DISTINCT o.id) AS n ` + where + ` AND ` + ACTIVE_SQL).bind(...binds).first();
+    activeCount = c ? Number(c.n) : null;
+  } catch { activeCount = null; }
+
   const sql =
     `SELECT o.*,
             rs.route_id AS assigned_route_id,
@@ -400,8 +416,9 @@ export const onRequestGet = handler(async (context) => {
             (SELECT COUNT(*) FROM raw_order_sources r
               WHERE r.canonical_order_id = o.id) AS source_count,
             (SELECT COUNT(*) FROM raw_order_sources r
-              WHERE r.canonical_order_id = o.id AND r.review_flag = 1) AS review_count
-     ` + where + ` ORDER BY o.created_at DESC LIMIT 200`;
+              WHERE r.canonical_order_id = o.id AND r.review_flag = 1) AS review_count,
+            CASE WHEN ` + ACTIVE_SQL + ` THEN 1 ELSE 0 END AS is_active
+     ` + where + ` ORDER BY is_active DESC, o.created_at DESC LIMIT 200`;
 
   const { results = [] } = await db.prepare(sql).bind(...binds).all();
 
@@ -485,6 +502,8 @@ export const onRequestGet = handler(async (context) => {
       amount_due_display: priced.amount_due_display,
       amount_basis: priced.basis,
       needs_review: !!o.review_count,
+      /* The ACTIVE tab reads this, never its own idea of a status word. */
+      is_active: Number(o.is_active) === 1,
       phone_ok: digits.length >= 10,
       /* THE DAY THIS IS FOR, as a field rather than a convention. Migration
          0018 wrote `COALESCE(planned_date, requested_date)` down as a comment
@@ -650,6 +669,8 @@ export const onRequestGet = handler(async (context) => {
       'times in the order they fall due, then the flexible ones.',
     showing: out.length,
     total_matching: matchTotal,
+    /* How many active orders exist (not capped): the ACTIVE tab's count says this number. */
+    active_count: activeCount,
     truncated,
     truncated_note: truncated
       ? 'Showing the ' + out.length + ' most recent of ' + matchTotal +

@@ -148,6 +148,8 @@ const layout = async (name, primarySel, scopeSel) => {
     await js(`document.documentElement.style.fontSize=${JSON.stringify(fs)}`); await wait(500);
     /* A toast is a message that goes away by itself, not a layout fault: wait it out. */
     await waitFor(`![].slice.call(document.querySelectorAll('.toast')).some(function(t){var r=t.getBoundingClientRect(); return r.width>0&&r.height>0&&getComputedStyle(t).opacity>0.05&&getComputedStyle(t).visibility!=='hidden';})`, 8000);
+    /* owner-review-train-3: TODAY shows one item; a card that is not it is on the "N more things" page */
+    await js(`(function(){ var b=document.querySelector(${JSON.stringify(primarySel)}); if (b && b.closest('.today-off')) { var m=document.querySelector('#main [data-act="today-more"]'); if (m) m.click(); } return 1; })()`); await wait(200);
     const m = await js(`(function(){
       var b=document.querySelector(${JSON.stringify(primarySel)}); if(!b) return {missing:true};
       b.scrollIntoView({block:'center'});
@@ -190,10 +192,9 @@ ok('   with a work offer', !!lead, lead);
 const leadTruck = Number(sql(`SELECT COUNT(*) FROM trucks WHERE driver_id = ${lit(lead)} AND active = 1
   AND (capacity_juniors > 0 OR observed_lower_je > 0 OR model_planning_je > 0)`));
 ok('   to a driver with a truck HSF can plan — never the one it has no truck for (15)', lead !== NOCAR && leadTruck > 0, { lead, NOCAR, leadTruck });
-await layout('drivers-sheet', `#opSheet [data-act="outreach-text"], #opSheet [data-act="outreach-answer-open"]`, '.dro');
-await js(`document.querySelector('[data-act="outreach-answer-open"][data-id=${JSON.stringify(lead)}]').click()`); await wait(200);
+await layout('drivers-sheet', `#opSheet [data-act="outreach-text"], #opSheet [data-act="outreach-answer"]`, '.dro');
 await js(`document.querySelector('[data-act="outreach-answer"][data-id=${JSON.stringify(lead)}][data-answer="YES"]').click()`);
-ok('YES is recorded in the sheet', await waitFor(`/Work confirmed/i.test((document.querySelector('#opSheet [data-oc=${JSON.stringify(lead)}] .pill')||{}).textContent||'')`, 20000));
+ok('YES is recorded in the sheet', await waitFor(`/work confirmed/i.test((document.querySelector('#opSheet [data-oc=${JSON.stringify(lead)}] .dro-status')||{}).textContent||'')`, 20000));
 const todayCallsBefore = await js('window.__dp1Today || 0');
 const t0 = Date.now();
 await js(`document.querySelector('#opSheet [data-sheet-cancel]').click()`);
@@ -225,6 +226,7 @@ await openAs('BRAY');
 /* ======================================================= 12. I HAVE IT, once */
 console.log('\n== 12. I HAVE IT is one tap and counts the money in ==');
 await js(`window.__dp1Focus=''; document.querySelector('.tab[data-screen="money"]').click(); 1`);
+await waitFor(`document.getElementById('moneyDetails')`, 20000); await js(`document.getElementById('moneyDetails').open = true; 1`);   /* owner-review-train-3: the details are behind one tap */
 ok('the money screen lists the fixture cash', await waitFor(`document.querySelectorAll('[data-act="cash-received"][data-id^="${P}_csh_"]').length === 3`, 30000));
 await layout('money-i-have-it', `[data-act="cash-received"][data-id="${P}_csh_a"]`, '.rowcard');
 const pay = (k) => sql(`SELECT COALESCE(custody_state,'-') || '|' || COALESCE(reconciliation_status,'-') FROM payment_status WHERE route_stop_id = ${lit(P + '_stp_' + k)}`);

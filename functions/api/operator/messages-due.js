@@ -26,7 +26,6 @@ import { nowIso } from '../../_lib/db.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { recordCommunication, ACK_SENT, DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from '../../_lib/comms.mjs';
 import { materialChanges } from '../../_lib/day-before.mjs';
-import { followUpsDue, FOLLOW_UP_SENT } from '../../_lib/follow-up.mjs';
 import { recordAcknowledgment, businessLocalTime } from '../../_lib/acknowledgment.mjs';
 import { customerMessagesDue, commsSettings } from '../../_lib/messages.mjs';
 import { businessToday, businessDayRange } from '../../_lib/business-date.mjs';
@@ -61,15 +60,9 @@ export const onRequestGet = handler(async (context) => {
       ORDER BY c.occurred_at DESC`
   ).bind(dayWindow.startIso, dayWindow.endIso, ACK_SENT, DAY_BEFORE_SENT).all();
 
-  /* THE DAY-AFTER CHECK-INS LAND ON THE SAME LIST (5.0H.64). They are the same
-     job — a text Bray owes a customer — so they belong on the screen he already
-     works from rather than on a follow-up dashboard nobody would open. */
-  /* NO SILENT CATCH. An earlier draft swallowed any error here and returned an
-     empty list, which is exactly the failure mode this project keeps finding in
-     other people's code: a screen that says "nothing is due" because a query
-     broke. If the follow-up query fails, the endpoint fails and says why. */
-  const followUps = await followUpsDue(db, { actor });
-  for (const f of followUps) due.push(f);
+  /* THE DAY AFTER IS NOT HERE (day-after-1). The check-in, the review request and the thank-you are one
+     queue keyed on the delivery (customer-follow-up.mjs, read by /api/operator/messages), recorded through
+     /api/operator/comms. This list is the acknowledgments and day-before texts only. */
 
   const rank = { OVERDUE: 0, 'DUE NOW': 1, 'DUE TODAY': 2 };
   due.sort((a, b) => (rank[a.due_status] ?? 9) - (rank[b.due_status] ?? 9));
@@ -114,10 +107,9 @@ export const onRequestPost = handler(async (context) => {
   const orderId = String(body.order_id || '').trim();
   const type = String(body.type || '').toUpperCase().trim();
   if (!orderId) return badRequest('order_id is required');
-  if (type !== ACK_SENT && type !== DAY_BEFORE_SENT &&
-      type !== DAY_BEFORE_UPDATE_SENT && type !== FOLLOW_UP_SENT) {
-    return badRequest('type must be ' + ACK_SENT + ', ' + DAY_BEFORE_SENT + ', ' +
-      DAY_BEFORE_UPDATE_SENT + ' or ' + FOLLOW_UP_SENT);
+  if (type !== ACK_SENT && type !== DAY_BEFORE_SENT && type !== DAY_BEFORE_UPDATE_SENT) {
+    return badRequest('type must be ' + ACK_SENT + ', ' + DAY_BEFORE_SENT + ' or ' +
+      DAY_BEFORE_UPDATE_SENT);
   }
 
   const order = await db.prepare(`SELECT id, customer_name, created_at FROM orders WHERE id = ?`).bind(orderId).first();
@@ -175,43 +167,6 @@ export const onRequestPost = handler(async (context) => {
     });
   }
 
-  /* THE DAY-AFTER CHECK-IN CLOSES ON THE STOP, NOT THE DAY (5.0H.64).
-
-     A follow-up is owed once per delivered stop, for ever — not once per
-     calendar day like a day-before update. So the idempotency key is the route
-     stop, and recording it a second time is reported as already done rather
-     than writing a second communication. That is what makes the obligation
-     survive refreshes, replans and a double tap. */
-  if (type === FOLLOW_UP_SENT) {
-    const stopId = String(body.route_stop_id || '').trim();
-    if (!stopId) return badRequest('route_stop_id is required for a follow-up');
-    const done = await db.prepare(
-      `SELECT id, occurred_at, actor_id FROM communication_events
-        WHERE route_stop_id = ? AND type = ? AND status = 'SENT' LIMIT 1`
-    ).bind(stopId, FOLLOW_UP_SENT).first();
-    if (done) {
-      return ok({ recorded: false, already: true, communication_id: done.id, type,
-        occurred_at: done.occurred_at, by: done.actor_id,
-        sent_display: 'SENT ' + businessLocalTime(done.occurred_at) +
-          ' BY ' + (done.actor_id || 'operator') });
-    }
-    const rec = await recordCommunication(db, {
-      orderId, routeStopId: stopId, type,
-      channel: handled ? (body.channel || 'CALL') : (body.channel || 'SMS'),
-      bodyText: body.body_text || null,
-      actorType: 'OPERATOR', actorId: actor.identity,
-      note: body.note || null, occurredAt: sentAt
-    });
-    return ok({
-      recorded: true, type, communication_id: rec.communication_id || rec.id || null,
-      already_handled: handled,
-      occurred_at: rec.occurred_at || rec.sent_at || null,
-      by: actor.identity,
-      sent_display: 'SENT ' + businessLocalTime(rec.occurred_at || rec.sent_at || new Date().toISOString()) +
-        ' BY ' + actor.identity
-    });
-  }
-
   /* ---- THE PROMISE ACTUALLY SENT IS THE PROMISE STORED (FIELD RELIABILITY SPRINT 1) ----
 
      A day-before text states a window, and everything downstream (a later replan, day-of promise
@@ -259,14 +214,20 @@ export const onRequestPost = handler(async (context) => {
 
      The snapshot is the record of what they believe, so the two can never
      disagree about it. */
+  /* A CANCEL NOTICE (owner C1, 2026-10-09): the delivery is off the route, so the text states no time and
+     there is no window to record. It is recorded as a sent update with no snapshot; the card closes
+     because an update was recorded after the last thing the customer was told. */
+  let cancelNotice = false;
   if (type === DAY_BEFORE_UPDATE_SENT) {
     const stopId = String(body.route_stop_id || '').trim();
     if (!stopId) return badRequest('route_stop_id is required for a customer update');
 
+    /* THE LATEST THING THEY WERE TOLD, per ORDER: a delivery that changed driver has a new stop id and
+       the same customer belief. */
     const last = await db.prepare(
       `SELECT * FROM customer_message_snapshots
-        WHERE route_stop_id = ? ORDER BY sent_at DESC LIMIT 1`
-    ).bind(stopId).first();
+        WHERE order_id = ? ORDER BY sent_at DESC LIMIT 1`
+    ).bind(orderId).first();
     const nowRow = await db.prepare(
       `SELECT s.planned_arrival_min, o.time_commitment, s.status AS stop_status, o.order_status,
               r.route_date, r.driver_id, d.display_name AS driver_name
@@ -277,7 +238,23 @@ export const onRequestPost = handler(async (context) => {
         WHERE s.id = ?`
     ).bind(stopId).first();
 
-    if (last && nowRow) {
+    const orderRow = await db.prepare(`SELECT order_status FROM orders WHERE id = ?`).bind(orderId).first();
+    const orderGone = orderRow && ['CANCELED', 'CANCELLED'].includes(String(orderRow.order_status || '').toUpperCase());
+    cancelNotice = !handled && (!nowRow || orderGone ||
+      ['CANCELED', 'REMOVED'].includes(String(nowRow.stop_status || '').toUpperCase()));
+    if (cancelNotice && last) {
+      const lastUpdate = await db.prepare(
+        `SELECT MAX(occurred_at) AS at FROM communication_events
+          WHERE order_id = ? AND type = ? AND status = 'SENT'`
+      ).bind(orderId, DAY_BEFORE_UPDATE_SENT).first();
+      if (lastUpdate && lastUpdate.at && Date.parse(lastUpdate.at) > Date.parse(last.sent_at)) {
+        return ok({ recorded: false, already: true, type,
+          says: 'This customer has already been told the delivery is off. Nothing has ' +
+                'changed since, so there is nothing to send.' });
+      }
+    }
+
+    if (last && nowRow && !cancelNotice) {
       const first = (n) => String(n || '').trim().split(/\s+/)[0] || null;
       const changes = materialChanges(
         { driver_id: last.driver_id, driver_first_name: last.driver_first_name,
@@ -303,14 +280,18 @@ export const onRequestPost = handler(async (context) => {
         AND occurred_at >= ? AND occurred_at < ? LIMIT 1`
   ).bind(orderId, type, ...(() => { const w = businessDayRange(businessToday());
     return [w.startIso, w.endIso]; })()).first();
-  if (already) {
+  /* AN UPDATE IS NOT HELD TO ONE PER DAY (owner C1, 2026-10-09). Its own test above (nothing material has
+     changed since the last thing they were told) is what makes a double tap harmless. This day-wide guard
+     also swallowed a SECOND genuine change on the same Friday: the card stayed, the tap did nothing. It
+     still applies to a call recorded as handled, which writes no snapshot to compare against. */
+  if (already && (type !== DAY_BEFORE_UPDATE_SENT || handled)) {
     return ok({ recorded: false, already: true, communication_id: already.id, type });
   }
 
   /* THE WINDOW IS DECIDED LAST, after every "already told / already recorded" answer above, so a
      double tap is still reported as a duplicate rather than asked for a window. */
   let sentWindow = null;
-  if (isPromise && promiseStopId) {
+  if (isPromise && promiseStopId && !cancelNotice) {
     sentWindow = sentWindowToStore({
       bodyText: handled ? body.note : body.body_text,
       confirmedStart: body.range_start_min, confirmedEnd: body.range_end_min,
@@ -330,7 +311,7 @@ export const onRequestPost = handler(async (context) => {
       const floor = await db.prepare(
         `SELECT r.approved_at,
                 (SELECT MAX(m.sent_at) FROM customer_message_snapshots m
-                  WHERE m.route_stop_id = s.id) AS last_told_at
+                  WHERE m.order_id = s.order_id) AS last_told_at
            FROM route_stops s JOIN routes r ON r.id = s.route_id WHERE s.id = ?`
       ).bind(promiseStopId).first().catch(() => null);
       if (floor && floor.approved_at && Date.parse(sentAt) < Date.parse(floor.approved_at)) {
@@ -347,7 +328,7 @@ export const onRequestPost = handler(async (context) => {
 
   const rec = await recordCommunication(db, {
     orderId,
-    routeStopId: body.route_stop_id || null,
+    routeStopId: cancelNotice ? null : (body.route_stop_id || null),
     type,
     channel: handled ? (body.channel || 'CALL') : (body.channel || 'SMS'),
     bodyText: handled

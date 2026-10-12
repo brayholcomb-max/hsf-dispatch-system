@@ -7,7 +7,7 @@
  *   they complained at the door        PROBLEM_COMPLAINT      (Lyle)
  *   they are owed a make-good          SERVICE_RECOVERY_DUE   (Lyle)
  *   they left two stars                REVIEW_SERVICE_FOLLOW_UP (Lyle)
- *   they are due a next-day check-in   CUSTOMER_FOLLOW_UP_DUE (Bray)  + the queue card (Lyle)
+ *   they are due a next-day check-in   the DAY-AFTER TEXTS card (Bray)
  *
  * A person reading that screen cannot tell it is one customer. This file decides, for one order,
  * what the CURRENT actionable concern is — the one thing to do next about that customer — and
@@ -61,7 +61,6 @@ export const CARD_CONCERN = {
   STOP_LEFT_UNFINISHED: CONCERNS.DELIVERY_ISSUE,
   PROMISE_AT_RISK: CONCERNS.CUSTOMER_UPDATE,
   CUSTOMER_MESSAGE_UPDATE: CONCERNS.CUSTOMER_UPDATE,
-  CUSTOMER_FOLLOW_UP_DUE: CONCERNS.FOLLOW_UP,
   OBLIGATION_REVIEW_SERVICE_FOLLOW_UP: CONCERNS.SERVICE_RECOVERY,
   REVIEW_REQUEST_AVAILABLE: CONCERNS.REVIEW_REQUEST
 };
@@ -74,7 +73,7 @@ export const NEVER_A_CUSTOMER_CONCERN = new Set([
   'FOLLOW_UP_UNPAID', 'OBLIGATION_FOLLOW_UP_UNPAID', 'PAYMENT_NEEDS_VERIFICATION',
   'PROBLEM_UNPAID', 'PROBLEM_PAYMENT_MISMATCH', 'PROBLEM_PAYMENT_UNVERIFIED',
   'MONEY_DATA_QUESTION', 'CASH_WITH_DRIVER', 'EMPLOYEE_OWED', 'PAY_HOURS_NEEDED',
-  'TIP_LOOKS_WRONG', 'DAY_REVIEW', 'OBLIGATION_DAY_REVIEW', 'HISTORICAL_CLOSEOUT_NEEDED'
+  'TIP_LOOKS_WRONG', 'TIP_BALANCE_OPEN', 'DAY_REVIEW', 'OBLIGATION_DAY_REVIEW', 'HISTORICAL_CLOSEOUT_NEEDED'
 ]);
 
 const keyOf = (card) => String(card.concern_order_id || card.order_id || card.entity_id ||

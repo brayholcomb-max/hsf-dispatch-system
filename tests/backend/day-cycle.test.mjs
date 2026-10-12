@@ -108,8 +108,8 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
   eq('  one silent phone: DRIVER PHONES 1 NEEDS ATTENTION [OPEN], naming him', [one.stage, one.concern.head, one.action.act, one.concern.says],
     ['DRIVER_PHONES_READY', 'DRIVER PHONES 1 NEEDS ATTENTION', 'cycle-phones', 'Quill’s phone is not ready. Ask Quill to open HSF once while he has signal.']);
   const r = cyc(ready(FRI), LYLE);
-  eq('  everything done the night before: READY FOR TOMORROW, with no button',
-    [r.stage, r.concern.head, r.action, r.done.slice(-1)[0]], ['READY_FOR_TOMORROW', 'READY FOR TOMORROW', null, 'READY_FOR_TOMORROW']);
+  eq('  everything done the night before: <WEEKDAY> READY, with no button',
+    [r.stage, r.concern.head, r.action, r.done.slice(-1)[0]], ['READY_FOR_TOMORROW', 'FRIDAY READY', null, 'READY_FOR_TOMORROW']);
 }
 {
   const out = cyc(ready(T), LYLE);
@@ -147,7 +147,7 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
   eq('  Bray waits on Lyle to close it', cyc(past({ money: closeout() }), BRAY, SUN).waiting_on, 'LYLE');
   const term = cyc(past({ money: closeout({ money_back: false, money_back_kinds: 3, drivers_paid: false }), settlement: { completed_at: '2031-05-18T13:00:00Z' } }), BRAY, addDays(T, 9));
   eq('DAY CLOSED is terminal: money still open, nine days later, and it stays closed',
-    [term.stage, term.terminal, term.action, term.done.length], ['DAY_CLOSED', true, null, 12]);
+    [term.stage, term.terminal, term.action, term.done.length], ['DAY_CLOSED', true, null, 13]);
   ok('  and its steps are all done', term.steps.every((s) => s.state === 'DONE'), term.steps);
   eq('  a closed day never makes an "also" line', alsoLine(term), null);
 }
@@ -238,7 +238,7 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
 {
   const e = cyc(ready(SAT, { orders: { n: 0, acks_owed: [], unpriced: [], fee_open: [] }, routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
   eq('an empty day asks nobody anything', [e.empty, e.concern.head, e.action], [true, 'NOTHING BOOKED', null]);
-  ok('the card always carries the twelve steps in order', STAGES.length === 12 && e.steps.map((s) => s.step).join() === STAGES.join(), e.steps);
+  ok('the card always carries the thirteen steps in order (the driver and Lyle texts are one of them)', STAGES.length === 13 && e.steps.map((s) => s.step).join() === STAGES.join(), e.steps);
 }
 {
   eq('FOCUS: Sunday with last Saturday not closed shows last Saturday (the Sunday jump)',
@@ -313,6 +313,9 @@ async function partC() {
       ins(raw, 'drivers', { id, display_name: name, phone: '(555) 010-01' + (id === 'drv_arlo' ? '41' : '42'), active: 1,
         role: 'DRIVER', training_status: 'READY', created_at: TS, updated_at: TS });
       ins(raw, 'driver_devices', { id: 'dev_' + id, driver_id: id, device_token_hash: 'x' + id, active: 1, created_at: TS });
+      /* A sent day's drivers have trucks HSF can plan with (approval refuses otherwise): the TRUCKS KNOWN gate. */
+      ins(raw, 'trucks', { id: 'trk_' + id, driver_id: id, name: 'Truck ' + id, active: 1, capacity_evidence: 'OBSERVED',
+        capacity_juniors: 8, evidence_note: 'fixture', created_at: TS, updated_at: TS });
       ins(raw, 'routes', { id: 'rte_' + id, route_date: D, driver_id: id, status: 'APPROVED', version: 1,
         approved_at: at(-2, '17:00'), data_mode: 'PRODUCTION', created_at: TS, updated_at: at(-2, '17:00') });
     }
@@ -365,6 +368,19 @@ async function partC() {
       ok('setup: Lyle records the day-before text for ' + m.order_id, r.status === 200, r.data);
     }
     jc = cardOf(await today(LYLE_T));
+    /* THE DRIVER GROUP TEXT AND LYLE'S TEXT are the stage after the customer texts (owner-review-train-3). */
+    eq('customer texts sent: the driver and Lyle texts are the stage, with one button',
+      [jc.stage, jc.concern.head, jc.action && jc.action.act, jc.stage_words], ['DRIVER_LYLE_PACKET', 'DRIVER & LYLE TEXTS READY', 'day-packet', 'DRIVER & LYLE TEXTS']);
+    {
+      const { loadDayPacket, markSent } = await import('../../functions/_lib/day-packet-store.mjs');
+      const pk = await loadDayPacket(db, D);
+      ok('  the drafts are built from the sent routes and nothing is invented', pk.built.status === 'CURRENT' && pk.states.kinds.DRIVER_GROUP.draft.text.includes('Arlo'), pk.built.status);
+      for (const kind of ['DRIVER_GROUP', 'LYLE']) {
+        const sent = await markSent(db, D, { kind, fingerprint: pk.built.texts[kind].fingerprint, text: pk.built.texts[kind].text.replace(/\(not in the plan yet\)/g, 'TBD'), actor: { identity: 'BRAY' } });
+        ok('  I SENT IT for ' + kind, sent.ok === true, sent);
+      }
+    }
+    jc = cardOf(await today(LYLE_T));
     eq('texts sent: the phones are the stage, and no receipt is never READY',
       [jc.stage, jc.concern.head], ['DRIVER_PHONES_READY', 'DRIVER PHONES 2 NEED ATTENTION']);
     const receipt = (drv) => ins(raw, 'device_readiness', { id: 'rdy_' + drv, driver_id: drv, device_id: 'dev_' + drv,
@@ -379,7 +395,7 @@ async function partC() {
       [jc.concern.head, /Quill/.test(jc.concern.says)], ['DRIVER PHONES 1 NEEDS ATTENTION', true]);
     receipt('drv_quill');
     jc = cardOf(await today(LYLE_T));
-    eq('both ready: READY FOR TOMORROW, and nothing to press', [jc.stage, jc.concern.head, jc.action], ['READY_FOR_TOMORROW', 'READY FOR TOMORROW', null]);
+    eq('both ready: SATURDAY READY, and nothing to press', [jc.stage, jc.concern.head, jc.action], ['READY_FOR_TOMORROW', 'SATURDAY READY', null]);
 
     /* ---- SATURDAY: the run, and the money coming back ---- */
     setClock(at(0, '07:40'));

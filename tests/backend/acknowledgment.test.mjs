@@ -51,7 +51,7 @@ async function makeOrder(suffix, phone) {
   const name = 'ZZ Ack ' + suffix + ' ' + tag;
   const address = (stamp + (++addrSeq) * 7) + ' Ack Way ' + suffix;
   await call('/api/operator/orders', {
-    body: { source_key: 'ack-' + stamp + '-' + suffix, customer_name: name, title: 'Mr.',
+    body: { source_key: 'ack-' + stamp + '-' + suffix, customer_name: name,
             phone, address, package: 'SOPHOMORE', service: 'STACKED',
             requested_date: '2027-01-09', source_timestamp: new Date().toISOString() }
   });
@@ -75,7 +75,7 @@ const preview = await call('/api/operator/orders/' + order.id + '/acknowledge', 
 });
 eq('the preview is returned', preview.status, 200);
 const card = preview.data.card;
-ok('there are three variants', (card.variants || []).length === 3, card.variants);
+ok('there is ONE acknowledgment draft, no variations (owner 2026-10-08)', (card.variants || []).length === 1 && card.variants[0].id === 'RECOMMENDED', card.variants);
 
 /* Word boundaries, not substrings. "delivery details" contains the letters of
    "eta", and a checker that flags the approved wording is a checker nobody
@@ -86,7 +86,8 @@ const REJECTED = [
   /\bschedul(e|ed|ing)\b/, /\btime window\b/
 ];
 for (const v of card.variants) {
-  const lower = v.text.toLowerCase();
+  /* the one sanctioned question may name the day: it asks, it does not promise */
+  const lower = v.text.replace(/what[’']s the earliest and latest we can deliver on [^?]*\?/i, ' ').toLowerCase();
   const bad = REJECTED.filter((re) => re.test(lower)).map((re) => re.source);
   ok(v.id + ' promises nothing it should not', bad.length === 0, bad);
   ok(v.id + ' names High School Firewood', /high school firewood/i.test(v.text));
@@ -94,16 +95,17 @@ for (const v of card.variants) {
     /received your online order|order came through/i.test(v.text));
   ok(v.id + ' says a follow-up is coming, without saying when',
     /follow up with delivery details|be in touch with delivery details/i.test(v.text));
-  /* A RECORDED Mr. + last name (owner rule 2026-10-08: no title is ever guessed), never the first name. */
-  ok(v.id + ' greets them as a recorded Mr. + last name', v.text.indexOf('Hi Mr. ' + Tag + ',') === 0, v.text.slice(0, 30));
+  /* OWNER RULE 2026-10-06 (customer-messaging): the fixture customer has no recorded title, so the greeting is
+     the first name, never a guessed Mr./Ms. (the 2026-09-25 "Mr. + last name" default is gone). */
+  /* The fixture's first name is the two-letter all-caps "ZZ", which keeps its case as typed (owner 2026-10-08). */
+  ok(v.id + ' greets them by first name, never a guessed Mr.', v.text.indexOf('Hi ZZ,') === 0 && !/\bM[rs]\./.test(v.text.slice(0, 20)), v.text.slice(0, 30));
   ok(v.id + ' has no em dash', !/\u2014/.test(v.text), v.text);
 }
 
 const rec = card.variants.find((v) => v.id === 'RECOMMENDED');
-eq('the recommended variant is the owner-approved wording',
-  rec.text,
-  'Hi Mr. ' + Tag + ', this is High School Firewood. Thanks for ordering from us. ' +
-  'We received your online order and will follow up with delivery details the day before your order.');
+/* NO TIME PROMISED (this fixture order has none): the first text asks for one (owner 2026-10-08). */
+ok('the draft is the owner-approved wording, and with no time promised it asks the earliest and latest',
+  /^Hi ZZ, this is High School Firewood\. Thanks for ordering from us\. We received your online order\. What’s the earliest and latest we can deliver on [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}\? We will follow up with delivery details the day before your order\.$/.test(rec.text), rec.text);
 
 /* The rejected wording is gone from the codebase, not merely unused. */
 const { readFileSync } = await import('node:fs');
@@ -127,7 +129,7 @@ eq('with the check-before-sending caution', card.caution,
   'CHECK THE CUSTOMER, ORDER, AND WORDING BEFORE SENDING.');
 ok('and says HSF does not send it', /HSF does not send this/.test(card.how_it_is_sent));
 ok('naming where Harlan actually sends it from',
-  /Google Voice or Messages/.test(card.how_it_is_sent));
+  /Google Voice/.test(card.how_it_is_sent) && !/Messages/.test(card.how_it_is_sent));
 eq('the action is the human-observed one', card.action, 'I SENT THIS TEXT');
 eq('the destination phone is shown', card.phone, order.phone);
 ok('with the order summary for checking against', !!card.package && !!card.service);

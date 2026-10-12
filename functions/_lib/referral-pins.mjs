@@ -197,7 +197,7 @@ export async function referralBlockers(db, date, { assignments, orders }) {
       const row = await db.prepare('SELECT display_name FROM drivers WHERE id = ?').bind(m.o.preferred_driver_id).first().catch(() => null);
       const who = (row && row.display_name) || 'the driver who referred them';
       problems.push({ kind: 'REFERRER_NOT_WITH_ORDER', order_id: m.o.id, customer_name: m.o.customer_name,
-        driver_id: m.o.preferred_driver_id,
+        driver_id: m.o.preferred_driver_id, driver_name: (row && row.display_name) || null,
         what: (m.o.customer_name || 'A customer') + ' was referred by ' + who + ', and this plan does not put the delivery ' +
           'with ' + who + '. Get ' + who + ' driving ' + dayWords(date) + ', or choose to deliver without ' + who + ' this time.' });
     }

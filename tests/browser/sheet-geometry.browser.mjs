@@ -10,7 +10,7 @@
  *   C  drivers to contact      outreach-open       (async body, static Done)
  *   D  add revenue             add-revenue         (money form, sticky SAVE)
  *   E  long-distance price     distance-open       (a message, a select, a note, sticky SAVE)
- *   F  fee text                 fee-text-open       (the drafted text, COPY, OPEN MESSAGES, I SENT IT)
+ *   F  fee text                 fee-text-open       (the drafted text, COPY, OPEN GOOGLE VOICE, I SENT IT)
  *
  * at 320 / 375 / 390 / 430 wide, at 100% and 200% text, and with the keyboard up (390x430: what
  * is left of a phone above a software keyboard; Chrome cannot open one). For each:
@@ -167,7 +167,7 @@ const SHEETS = [
     ready: `!!document.querySelector('#opSheet #r_amount') || document.querySelectorAll('#opSheet #sheetBody input').length >= 3` },
   { key: 'E-distance-price', open: () => click('distance-open', { 'data-id': FAR_ORDER }),
     ready: `!!document.querySelector('#opSheet #dq_answer')` },
-  /* delivery-fee-economics-1: the sheet Lyle actually opens now: the drafted fee text, COPY, OPEN MESSAGES,
+  /* delivery-fee-economics-1: the sheet Lyle actually opens now: the drafted fee text, COPY, OPEN GOOGLE VOICE,
      I SENT IT, and the quiet "Different fee (Bray)" link. The old price sheet above stays reachable. */
   { key: 'F-fee-text', open: () => click('fee-text-open', { 'data-id': FAR_ORDER }),
     ready: `!!document.querySelector('#opSheet #fee_msg')` }

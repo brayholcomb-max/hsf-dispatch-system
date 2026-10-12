@@ -1,38 +1,37 @@
 /* /api/operator/comms
      GET  ?date=YYYY-MM-DD          → the day-before queue for that delivery date
      GET  ?order_id=...             → one order's communication history
-     GET  ?follow_ups=1             → deliveries owed a next-day check-in (P5A)
-     POST { order_id, type, body_text, confirm_sent } → record a send
-     POST { order_id, outcome }     → record what the customer said back (P5A)
+     POST { order_id, type, body_text, confirm_sent } → record a send (day-after: FOLLOW_UP_SENT,
+                                      REVIEW_REQUEST_SENT, THANK_YOU_SENT; each once per delivery)
+     POST { order_id, outcome }     → record what the customer said back; PROBLEM opens a case
+     POST { order_id, skip, reason }→ pass over a check-in, with a reason
+     POST { order_id, snooze }      → hold the check-in until tomorrow
+     POST { order_id, review: 'ALREADY_REVIEWED' | 'NOT_NOW' } → the review request's two non-sends
+
+   THE DAY-AFTER QUEUE ITSELF IS READ FROM /api/operator/messages (day-after-1): one shared queue for
+   Bray and Lyle, keyed on the delivery. The old ?follow_ups=1 read is gone with the sheet that used it.
 
    Day-before updates are required for every scheduled delivery, so the queue
    only lists stops that still need one and drops them the moment one is sent. */
 
-import { handler, ok, badRequest, fail, readJson, requireDb } from '../../_lib/http.mjs';
+import { handler, ok, badRequest, fail, readJson, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { dayBeforeQueue, recordCommunication, DAY_BEFORE_SENT, CUSTOMER_UPDATE_SENT } from '../../_lib/comms.mjs';
 import { updateKey } from '../../_lib/promise-risk.mjs';
-import { followUpQueue, OUTCOMES, FOLLOW_UP_SKIPPED, FOLLOW_UP_SENT } from '../../_lib/customer-follow-up.mjs';
-import { newId } from '../../_lib/db.mjs';
-import { deliveredBy } from '../../_lib/delivered-by.mjs';
-import { reviewConsentFor, PERMISSION_ASK_SENT, PERMISSION_YES, PERMISSION_NO, LINK_SENT }
+import { OUTCOMES, FOLLOW_UP_SKIPPED, FOLLOW_UP_SENT, FOLLOW_UP_SNOOZED } from '../../_lib/customer-follow-up.mjs';
+import { REVIEW_REQUEST_SENT, REVIEW_NOT_NOW, REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT }
   from '../../_lib/review-consent.mjs';
+import { newId, nowIso } from '../../_lib/db.mjs';
+import { deliveredBy } from '../../_lib/delivered-by.mjs';
+import { discharge } from '../../_lib/obligations.mjs';
 import { businessToday, tomorrowOf } from '../../_lib/business-date.mjs';
+
+/* The day-after sends: one of each per delivery, ever. A second tap, or the other owner's phone,
+   finds the first and says who sent it and when. */
+const ONCE_PER_DELIVERY = new Set([FOLLOW_UP_SENT, REVIEW_REQUEST_SENT, THANK_YOU_SENT]);
 
 function tomorrowIso() {
   return tomorrowOf(businessToday());
-}
-
-/* WHO IS SIGNING IT.
- *
- * The operator signs as Lyle and Bray signs as Bray, and a name hard-coded into a template is a message
- * from the wrong person. The identity on the device decides it; anything unrecognised falls back
- * to the business rather than guessing at a human being. */
-function senderFor(actor) {
-  const who = String((actor && (actor.display_name || actor.identity)) || '').toUpperCase();
-  if (who.includes('LYLE')) return 'Lyle';
-  if (who.includes('BRAY')) return 'Bray';
-  return 'High School Firewood';
 }
 
 export const onRequestGet = handler(async (context) => {
@@ -46,17 +45,6 @@ export const onRequestGet = handler(async (context) => {
       `SELECT * FROM communication_events WHERE order_id = ? ORDER BY occurred_at DESC`
     ).bind(orderId).all();
     return ok({ order_id: orderId, events: results });
-  }
-
-  /* P5A — the day-after check-ins. Same endpoint because it is the same question the day-before
-     queue answers, pointed the other way: which customers is somebody owed a message to. */
-  if (url.searchParams.get('follow_ups')) {
-    const today = url.searchParams.get('today') || businessToday();
-    /* THE WHOLE QUEUE IN ONE CALL (P5B). One card on TODAY opens one sheet, and the sheet needs
-       every follow-up with its message already prepared — so Lyle taps once and works down the
-       list rather than opening an order at a time. */
-    const q = await followUpQueue(db, { today, senderName: senderFor(actor) });
-    return ok({ today, ...q, follow_ups: q.items });
   }
 
   const date = url.searchParams.get('date') || tomorrowIso();
@@ -174,55 +162,45 @@ export const onRequestPost = handler(async (context) => {
       }
       return ok({ recorded: rec, outcome: type, service_recovery_id: open.id, created: false });
     }
-    /* WHAT AN ANSWER THAT IS NOT A PROBLEM NOW DOES (CL1).
-     *
-     * ALL_GOOD and NO_REPLY used to return here and do nothing at all, which made recording them
-     * feel like filing paperwork into a drawer. They settle the check-in — that is what the
-     * queue reads — and ALL_GOOD additionally tells the caller whether a review ask is available,
-     * so the sheet can offer it as the obvious next tap.
-     *
-     * THE EligibILITY IS NOT THE OUTCOME. `reviewRequestFor` is asked the same question it is
-     * always asked, and it never reads sentiment: a customer who said nothing, or who had a
-     * problem that has since been settled, is exactly as eligible as a delighted one. Offering
-     * the ask HERE is a convenience of the screen; it is not a gate, and the test suite proves
-     * a NO_REPLY customer is still eligible. */
-    let consent = null;
-    try {
-      const order = await db.prepare(
-        `SELECT * FROM orders WHERE id = ?`).bind(body.order_id).first();
-      if (order) consent = await reviewConsentFor(db, order, { actor: actor && actor.identity });
-    } catch { /* the outcome is recorded either way */ }
-    /* WHAT COMES NEXT IS THE QUESTION, NOT THE LINK (CL1.1). The step offered here is asking
-       whether they are willing; the link is a separate message that only a yes unlocks. And the
-       step is offered on the SERVICE state, never on what they said: a customer who reported
-       nothing, and one whose problem has been settled, reach it the same way. */
-    return ok({ recorded: rec, outcome: type,
-      settles_follow_up: true,
-      review_next: consent && consent.text ? consent : null,
-      review_stage: consent ? consent.stage : null,
-      review_says: consent ? consent.says : null });
+    /* ALL_GOOD and NO_REPLY settle the check-in (that is what the queue reads). They open nothing and gate
+       nothing: the review request is offered on the delivery's state, never on which answer this was. */
+    return ok({ recorded: rec, outcome: type, settles_follow_up: true });
   }
 
-  /* WHAT THE CUSTOMER SAID TO THE REVIEW QUESTION (CL1.1).
-   *
-   * Not a send, so it is not behind `confirm_sent` — the same reasoning as a follow-up outcome.
-   * A no is ordinary and final for this delivery: it is recorded, nothing is raised, nobody is
-   * asked again, and no case is opened. Silence is recorded as nothing at all, which is what it
-   * is: the question stays asked and the link stays unsent. */
-  if (body.review_answer) {
-    const answer = String(body.review_answer).toUpperCase();
-    const type = answer === 'YES' ? PERMISSION_YES : (answer === 'NO' ? PERMISSION_NO : null);
-    if (!type) return badRequest('review_answer must be YES or NO');
-    const rec = await recordCommunication(db, {
-      orderId: body.order_id, type, channel: body.channel || 'SMS',
-      bodyText: body.note || null, actorId: (actor && actor.identity) || 'operator'
-    });
-    const order = await db.prepare(`SELECT * FROM orders WHERE id = ?`).bind(body.order_id).first();
-    const next = order ? await reviewConsentFor(db, order, { actor: actor && actor.identity })
-      .catch(() => null) : null;
-    return ok({ recorded: rec, review_answer: answer,
-      review_next: next && next.text ? next : null,
-      review_stage: next ? next.stage : null, review_says: next ? next.says : null });
+  /* THE REVIEW REQUEST'S TWO NON-SENDS (day-after-1). Neither is a send, so neither is behind `confirm_sent`.
+       ALREADY_REVIEWED  they have reviewed us (a person says so). It stops the request for good and makes
+                         one thank-you due. Once per delivery.
+       NOT_NOW           hold the request until tomorrow. It comes back; it is never a no.
+     A review request is never held back, or sent, because of how a customer felt. */
+  if (body.review) {
+    const what = String(body.review).toUpperCase();
+    const actorId = (actor && actor.identity) || 'operator';
+    if (what === 'ALREADY_REVIEWED') {
+      const had = await db.prepare(
+        `SELECT id, occurred_at, actor_id FROM communication_events
+          WHERE order_id = ? AND type = ? ORDER BY occurred_at LIMIT 1`)
+        .bind(body.order_id, REVIEW_ALREADY_REVIEWED).first().catch(() => null);
+      if (had) return ok({ recorded: { id: had.id, occurred_at: had.occurred_at, already: true }, already: true, by: had.actor_id || null });
+      const rec = await recordCommunication(db, { orderId: body.order_id, type: REVIEW_ALREADY_REVIEWED,
+        channel: 'NONE', bodyText: body.note || null, status: 'RECORDED', actorId });
+      return ok({ recorded: rec, review: 'ALREADY_REVIEWED' });
+    }
+    if (what === 'NOT_NOW') {
+      const until = tomorrowOf(asOfFor(context, body));
+      const rec = await recordCommunication(db, { orderId: body.order_id, type: REVIEW_NOT_NOW, channel: 'NONE',
+        bodyText: until, status: 'SNOOZED', actorId });
+      return ok({ recorded: rec, review: 'NOT_NOW', until });
+    }
+    return badRequest('review must be ALREADY_REVIEWED or NOT_NOW');
+  }
+
+  /* HELD UNTIL TOMORROW (day-after-1). Not a decision about the customer, only about today: the whole delivery
+     leaves today's list and comes back on the next business day. */
+  if (body.snooze) {
+    const until = tomorrowOf(asOfFor(context, body));
+    const rec = await recordCommunication(db, { orderId: body.order_id, type: FOLLOW_UP_SNOOZED, channel: 'NONE',
+      bodyText: until, status: 'SNOOZED', actorId: (actor && actor.identity) || 'operator' });
+    return ok({ recorded: rec, snoozed: true, until });
   }
 
   /* PASSED OVER ON PURPOSE (P5B).
@@ -244,34 +222,15 @@ export const onRequestPost = handler(async (context) => {
 
   if (!body.confirm_sent) return badRequest('confirm_sent is required — only record a message that actually went out');
 
-  /* WHICH MESSAGES A PERSON MAY SAY THEY SENT (CL1).
+  /* WHICH MESSAGES A PERSON MAY SAY THEY SENT. Only a real send is recorded, and only when a person says so
+   * (`confirm_sent`): opening Google Voice or copying the words never gets here.
    *
-   * Two of these could not be recorded at all before this pass, and both cost the app the ability
-   * to tell a finished job from an unfinished one:
+   *   FOLLOW_UP_SENT / REVIEW_REQUEST_SENT / THANK_YOU_SENT   the day after, each once per delivery
+   *   CUSTOMER_UPDATE_SENT   the running-late text, keyed by what the customer was told
    *
-   *   REVIEW_REQUEST_SENT   the constant existed and was the ALREADY_ASKED test, and nothing ever
-   *                         wrote it — so the block could never come true and a customer could be
-   *                         asked for a review again and again with no record.
-   *   CUSTOMER_UPDATE_SENT  the running-late text was drafted and could only be copied, so a
-   *                         person who sent it had no way to say so and the same draft came back
-   *                         on the next refresh.
-   *
-   * A FOLLOW-UP SEND IS KEYED BOTH WAYS. The queue keys a send on the order and the older
-   * per-stop card keys it on the route stop, so a send recorded by one was invisible to the
-   * other and the same customer appeared on two screens. When the caller knows the stop, it is
-   * recorded; when it does not, it is looked up, so one send silences both. */
+   * A FOLLOW-UP SEND IS KEYED BY THE ORDER (the queue's key). The stop is recorded too when it can be
+   * found, so the per-stop reads that exist elsewhere agree. */
   const type = body.type || DAY_BEFORE_SENT;
-  /* THE LINK IS NEVER SENT WITHOUT A YES (CL1.1). This is the one place a review link can be
-     recorded as having gone out, so it is the one place that has to refuse. */
-  if (type === LINK_SENT) {
-    const said = await db.prepare(
-      `SELECT id FROM communication_events
-        WHERE order_id = ? AND type = ? AND status = 'SENT' LIMIT 1`)
-      .bind(body.order_id, PERMISSION_YES).first().catch(() => null);
-    if (!said) {
-      return badRequest('That customer has not said yes to a review yet. Ask first, then send the link.');
-    }
-  }
   let routeStopId = body.route_stop_id || null;
   if (!routeStopId && (type === FOLLOW_UP_SENT || type === CUSTOMER_UPDATE_SENT)) {
     const s = await db.prepare(
@@ -281,12 +240,29 @@ export const onRequestPost = handler(async (context) => {
     routeStopId = (s && s.id) || null;
   }
 
+  /* ONE SHARED QUEUE FOR BRAY AND LYLE (customer-messaging-1, day-after-1). A day-after message somebody
+     already marked sent is not recorded twice, and the second person is told who sent it and when, so it is
+     gone for both of them on server truth rather than on whichever phone refreshed last. */
+  if (ONCE_PER_DELIVERY.has(type)) {
+    const done = await db.prepare(
+      `SELECT id, occurred_at, actor_id FROM communication_events
+        WHERE order_id = ? AND type = ? AND status = 'SENT' ORDER BY occurred_at LIMIT 1`)
+      .bind(body.order_id, type).first().catch(() => null);
+    if (done) {
+      return ok({ recorded: { id: done.id, occurred_at: done.occurred_at, already: true }, type,
+        already: true, by: done.actor_id || null, occurred_at: done.occurred_at, message_sent_by_hsf: false });
+    }
+  }
+
   const rec = await recordCommunication(db, {
     orderId: body.order_id,
     routeStopId,
     type,
     channel: body.channel || 'SMS',
     bodyText: body.body_text || null,
+    /* WHO SENT IT is the signed-in identity (BRAY / OPERATOR), the same value every other send
+       records, so the shared queue can say "sent by Bray". */
+    actorId: (actor && actor.identity) || 'operator',
     /* WHAT THE CUSTOMER WAS ACTUALLY TOLD, so a repeat can be judged against it rather than
        against a clock (promise-risk.mjs `updateAlreadySent`). */
     idempotencyKey: type === CUSTOMER_UPDATE_SENT
@@ -294,5 +270,34 @@ export const onRequestPost = handler(async (context) => {
           level: body.level, estimateMin: Number(body.estimate_min) })
       : (body.idempotency_key || null)
   });
+
+  /* A THANK-YOU FOR A MATCHED REVIEW IS THE REVIEW'S THANK-YOU TOO (day-after-1). review_thankyous is the
+     one-per-review guard the reviews screen reads; recording it here keeps the two from ever disagreeing, and
+     closes the review's own obligation so nothing else asks for the same text. */
+  if (type === THANK_YOU_SENT) {
+    const m = await db.prepare(
+      `SELECT m.review_event_id, o.customer_name, o.phone FROM review_matches m
+         JOIN orders o ON o.id = m.order_id
+        WHERE m.order_id = ? AND m.status IN ('MATCHED', 'CONFIRMED')
+          AND NOT EXISTS (SELECT 1 FROM review_thankyous t WHERE t.review_event_id = m.review_event_id)
+        LIMIT 1`).bind(body.order_id).first().catch(() => null);
+    if (m) {
+      const tid = newId('rtk');
+      await db.prepare(
+        `INSERT INTO review_thankyous (id, review_event_id, order_id, customer_name, phone, body_text, channel, status, sent_at, sent_by)
+         VALUES (?, ?, ?, ?, ?, ?, 'SMS', 'SENT', ?, ?)`
+      ).bind(tid, m.review_event_id, body.order_id, m.customer_name, m.phone, body.body_text || null, nowIso(),
+        (actor && actor.identity) || 'operator').run().catch(() => null);
+      await discharge(db, { type: 'THANK_REVIEWER', entityType: 'review_event', entityId: m.review_event_id,
+        by: (actor && actor.identity) || 'operator', evidence: tid }).catch(() => null);
+    }
+  }
   return ok({ recorded: rec, type, message_sent_by_hsf: false });
 });
+
+/* The business day an action counts from: today in Georgia, or the test clock where test controls are on
+   (production never has them, so there the date in the body is ignored). */
+function asOfFor(context, body) {
+  const a = body && body.as_of;
+  return a && testControlsEnabled(context.env) && /^\d{4}-\d{2}-\d{2}$/.test(String(a)) ? a : businessToday();
+}

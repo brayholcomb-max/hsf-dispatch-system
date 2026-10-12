@@ -1,4 +1,4 @@
-/* P5B — ONE QUEUE, TRUTHFUL COPY, AND A BACKLOG WORKED RATHER THAN CLEARED (2026-09-20).
+/* P5B — ONE QUEUE, TRUTHFUL COPY, AND A BACKLOG WORKED RATHER THAN CLEARED (2026-09-20; day-after-1).
  *
  * P5A shipped one obligation per delivery. Its first production load raised TWELVE, taking
  * TODAY from about 31 items to 43 — every card legitimate, and the screen still wrong. The
@@ -8,10 +8,13 @@
  *   node tests/backend/follow-up-queue.test.mjs
  */
 import { freshDb, ins } from './_memory-db.mjs';
-import { followUpQueue, followUpFor, followUpText, deliveredWords, queueTitle, queueDetail,
-         isoDaysBefore, BANDS, OUTCOMES, FOLLOW_UP_SENT, FOLLOW_UP_SKIPPED, WINDOW_DAYS }
+import { followUpQueue, followUpFor, queueTitle, queueDetail, deliveredWhen, overdueWords,
+         BANDS, OUTCOMES, FOLLOW_UP_SENT, FOLLOW_UP_SKIPPED, WINDOW_DAYS, STEPS }
   from '../../functions/_lib/customer-follow-up.mjs';
-import { reviewRequestFor } from '../../functions/_lib/review-request.mjs';
+import { addDays } from '../../functions/_lib/business-date.mjs';
+const isoDaysBefore = (d, n) => addDays(d, -n);
+const rowOf = (raw, id) => raw.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+const stateOf = (db, raw, id, today = TODAY) => followUpFor(db, rowOf(raw, id), { today, actor: 'BRAY' });
 
 let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 400) : '')); } else { passes++; console.log('PASS ' + l); } };
@@ -75,19 +78,17 @@ console.log('\n== twelve waiting is ONE card, not twelve ==');
   }
   const q = await followUpQueue(db, { today: TODAY });
   eq('every one of them is still a record', q.count, 12);
-  ok('  and the card says so in words', /12 customer follow-ups waiting/.test(queueTitle(q.count)),
-     queueTitle(q.count));
+  eq('  and the card says so in words', queueTitle(q.count), 'DAY-AFTER TEXTS: 12');
   ok('  naming how far back the oldest goes', q.oldest_days_ago === 12, q.oldest_days_ago);
   ok('  and saying HSF does not send them', /you do/i.test(queueDetail(q)), queueDetail(q));
-  ok('  the detail line never shows a machine word',
-     !/CUSTOMER_FOLLOW_UP|BACKLOG|undefined|NaN/.test(queueDetail(q)), queueDetail(q));
+  ok('  the detail line never shows a machine word', !/CUSTOMER_FOLLOW_UP|BACKLOG|undefined|NaN/.test(queueDetail(q)), queueDetail(q));
+  ok('  and counts how many are overdue', /11 overdue/.test(queueDetail(q)), queueDetail(q));
 }
 
 console.log('\n== an unhappy customer is never buried under routine check-ins ==');
 {
   const { raw, db } = world();
   const b = driver(raw, 'Bowman Jolliffe');
-  /* Nine routine ones, all NEWER than the customer HSF had to fix something for. */
   for (let i = 0; i < 9; i++) {
     const d = isoDaysBefore(TODAY, 1);
     const o = order(raw, { name: 'Routine ' + i + ' Q', date: d });
@@ -97,7 +98,6 @@ console.log('\n== an unhappy customer is never buried under routine check-ins ==
   const hurt = order(raw, { name: 'Jeffrey Sore', date: old });
   delivered(raw, hurt, b, old);
   recovery(raw, hurt, 'FULFILLED');   // HSF fixed it; they are still owed the check-in
-
   const q = await followUpQueue(db, { today: TODAY });
   eq('the customer HSF had to fix something for is FIRST', q.items[0].order_id, hurt);
   eq('  and is banded as such', q.items[0].band, BANDS.ISSUE);
@@ -105,7 +105,7 @@ console.log('\n== an unhappy customer is never buried under routine check-ins ==
   ok('  and the card says they come first', /come first/.test(queueDetail(q)), queueDetail(q));
 }
 
-console.log('\n== inside a band, the newest first ==');
+console.log('\n== inside a band, the longest overdue first ==');
 {
   const { raw, db } = world();
   const b = driver(raw, 'Bowman Jolliffe');
@@ -114,10 +114,9 @@ console.log('\n== inside a band, the newest first ==');
     delivered(raw, order(raw, { name: 'Day' + n + ' Q', date: d }), b, d);
   }
   const q = await followUpQueue(db, { today: TODAY });
-  const ages = q.items.map((f) => f.days_ago);
-  eq('newest routine ones lead, the backlog trails', ages, [1, 2, 5, 8]);
-  eq('  and the bands say which is which', q.items.map((f) => f.band),
-     [BANDS.NEW, BANDS.NEW, BANDS.BACKLOG, BANDS.BACKLOG]);
+  eq('the longest waiting leads, so nobody ages out of the window unasked', q.items.map((f) => f.days_ago), [8, 5, 2, 1]);
+  eq('  and the bands say which is which', q.items.map((f) => f.band), [BANDS.BACKLOG, BANDS.BACKLOG, BANDS.NEW, BANDS.NEW]);
+  eq('  with the overdue label on each', q.items.map((f) => f.overdue_words), ['7 DAYS OVERDUE', '4 DAYS OVERDUE', '1 DAY OVERDUE', '']);
 }
 
 console.log('\n== the message never claims a day it does not know ==');
@@ -126,26 +125,20 @@ console.log('\n== the message never claims a day it does not know ==');
   const b = driver(raw, 'Bowman Jolliffe');
   const y = isoDaysBefore(TODAY, 1);
   const oY = order(raw, { name: 'Jeffrey Fresh', date: y }); delivered(raw, oY, b, y);
-  const w = isoDaysBefore(TODAY, 7);
+  const w = isoDaysBefore(TODAY, 4);
   const oW = order(raw, { name: 'Jeffrey Stale', date: w }); delivered(raw, oW, b, w);
-
-  const fY = await followUpFor(db, { id: oY, order_status: 'COMPLETED', customer_name: 'Jeffrey Fresh',
-    archived_at: null, planned_date: y }, { today: TODAY });
-  const fW = await followUpFor(db, { id: oW, order_status: 'COMPLETED', customer_name: 'Jeffrey Stale',
-    archived_at: null, planned_date: w }, { today: TODAY });
-
-  ok('yesterday says yesterday', /yesterday/.test(fY.text), fY.text);
-  /* THE POINT OF THIS WHOLE PHASE. */
-  ok('a seven-day-old delivery does NOT say yesterday', !/yesterday/.test(fW.text), fW.text);
-  ok('  it calls it a recent delivery instead', /recent firewood delivery/.test(fW.text), fW.text);
-  ok('  and still names the driver the app saw', /Bowman/.test(fW.text), fW.text);
-  ok('  and does not grovel about being late',
-     !/sorry|apolog|delay|should have/i.test(fW.text), fW.text);
-  ok('  the offer to fix it survives either way',
-     /come fix it/.test(fY.text) && /come fix it/.test(fW.text));
-  eq('the card states the age plainly', deliveredWords(7, w), 'Delivered ' + w + ' · 7 days ago');
-  eq('  and one day is just yesterday', deliveredWords(1, y), 'Delivered yesterday');
-  eq('  three days is three days', deliveredWords(3, w), 'Delivered 3 days ago · ' + w);
+  const far = isoDaysBefore(TODAY, 12);
+  const oF = order(raw, { name: 'Jeffrey Far', date: far }); delivered(raw, oF, b, far);
+  const fY = await stateOf(db, raw, oY), fW = await stateOf(db, raw, oW), fF = await stateOf(db, raw, oF);
+  ok('yesterday says yesterday', /after your delivery yesterday\./.test(fY.text), fY.text);
+  ok('a four-day-old delivery says the weekday, never yesterday', /after your delivery on Wednesday\./.test(fW.text) && !/yesterday/.test(fW.text), fW.text);
+  ok('a twelve-day-old one says the date', /after your delivery on September 8\./.test(fF.text), fF.text);
+  ok('  and still names the driver the app saw', /Bowman/.test(fW.text) && /Bowman/.test(fF.text));
+  ok('  and does not grovel about being late', !/sorry|apolog|delay|should have/i.test(fW.text + fF.text));
+  eq('the words for the day, pure', [deliveredWhen('2026-09-19', '2026-09-20'), deliveredWhen('2026-09-13', '2026-09-19'),
+    deliveredWhen('2026-09-12', '2026-09-19'), deliveredWhen('2026-10-03', '2026-10-20')],
+    ['yesterday', 'on Sunday', 'on September 12', 'on October 3']);
+  eq('  and the overdue label, pure', [overdueWords(0), overdueWords(1), overdueWords(2)], ['', '1 DAY OVERDUE', '2 DAYS OVERDUE']);
 }
 
 console.log('\n== a driver is named only when the app saw them ==');
@@ -154,13 +147,9 @@ console.log('\n== a driver is named only when the app saw them ==');
   const c = driver(raw, 'Conrad Smith');
   const d = isoDaysBefore(TODAY, 1);
   const o = order(raw, { name: 'Jeffrey Q', date: d });
-  const rid = 'rte_qa';
-  ins(raw, 'routes', { id: rid, route_date: d, driver_id: c, status: 'APPROVED', version: 1,
-    created_at: ts, updated_at: ts });
-  ins(raw, 'route_stops', { id: 'stp_qa', route_id: rid, order_id: o, stop_sequence: 1,
-    status: 'PENDING', created_at: ts, updated_at: ts });
-  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'Jeffrey Q',
-    archived_at: null, planned_date: d }, { today: TODAY });
+  ins(raw, 'routes', { id: 'rte_qa', route_date: d, driver_id: c, status: 'APPROVED', version: 1, created_at: ts, updated_at: ts });
+  ins(raw, 'route_stops', { id: 'stp_qa', route_id: 'rte_qa', order_id: o, stop_sequence: 1, status: 'PENDING', created_at: ts, updated_at: ts });
+  const f = await stateOf(db, raw, o);
   ok('an assigned-only delivery names nobody to the customer', !/Conrad/.test(f.text), f.text);
   eq('  while HSF itself keeps the distinction', f.delivered_by.basis, 'ASSIGNED_ONLY');
 }
@@ -173,14 +162,15 @@ console.log('\n== skipping is a decision, not a deletion ==');
   const o = order(raw, { name: 'Jeffrey Skip', date: d });
   delivered(raw, o, b, d);
   comm(raw, o, FOLLOW_UP_SKIPPED, 'Already spoke to him at the barn');
-  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'Jeffrey Skip',
-    archived_at: null, planned_date: d }, { today: TODAY });
-  ok('the queue stops offering it', f.eligible === false && f.blockers.includes('SKIPPED'), f.blockers);
+  const f = await stateOf(db, raw, o);
+  eq('the check-in is skipped', f.check_in, 'SKIPPED');
   eq('  and the reason is kept, not thrown away', f.skipped_reason, 'Already spoke to him at the barn');
   ok('  it is never recorded as sent', f.sent_at === null, f);
+  ok('  the next step for that delivery is the review request', f.step === STEPS.REVIEW_REQUEST, f.step);
+  comm(raw, o, 'REVIEW_REQUEST_SENT');
   const q = await followUpQueue(db, { today: TODAY });
-  eq('  so the card counts nobody', q.count, 0);
-  eq('  and says so plainly', queueTitle(0), 'No customer follow-ups waiting');
+  eq('  and once that is sent the card counts nobody', q.count, 0);
+  eq('  and says so plainly', queueTitle(0), 'DAY-AFTER TEXTS: 0');
 }
 
 console.log('\n== a cancelled make-good must not block somebody for ever ==');
@@ -194,23 +184,21 @@ console.log('\n== a cancelled make-good must not block somebody for ever ==');
     const o = order(raw, { name: 'Jeffrey Clear', date: d });
     delivered(raw, o, b, d);
     recovery(raw, o, status);
-    const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'Jeffrey Clear',
-      archived_at: null, planned_date: d }, { today: TODAY });
-    ok(status + ': the follow-up comes back', f.eligible === true, f.blockers);
-    const r = await reviewRequestFor(db, { id: o, order_status: 'COMPLETED',
-      customer_name: 'Jeffrey Clear', archived_at: null });
-    ok('  and so does the review ask', r.eligible === true, r.blockers);
+    const f = await stateOf(db, raw, o);
+    ok(status + ': the check-in comes back', f.eligible === true && f.step === STEPS.FOLLOW_UP, f.hold);
+    comm(raw, o, FOLLOW_UP_SENT);
+    const r = await stateOf(db, raw, o);
+    ok('  and so does the review request', r.step === STEPS.REVIEW_REQUEST, r.hold);
   }
   const { raw, db } = world();
   const b = driver(raw, 'Bowman Jolliffe');
   const d = isoDaysBefore(TODAY, 1);
   const o = order(raw, { name: 'Jeffrey Open', date: d });
   delivered(raw, o, b, d);
+  comm(raw, o, FOLLOW_UP_SENT);
   recovery(raw, o, 'OPEN');
-  const r = await reviewRequestFor(db, { id: o, order_status: 'COMPLETED',
-    customer_name: 'Jeffrey Open', archived_at: null });
-  ok('while an OPEN one still pauses the review ask',
-     r.eligible === false && r.blockers.includes('OPEN_SERVICE_ISSUE'), r.blockers);
+  const r = await stateOf(db, raw, o);
+  ok('while an OPEN one still pauses the review request', r.step === null && r.hold === 'OPEN_SERVICE_ISSUE', r.hold);
 }
 
 console.log('\n== sentiment never decides who may be asked for a review ==');
@@ -224,15 +212,11 @@ console.log('\n== sentiment never decides who may be asked for a review ==');
   comm(raw, happy, FOLLOW_UP_SENT); comm(raw, happy, OUTCOMES.ALL_GOOD);
   comm(raw, quiet, FOLLOW_UP_SENT); comm(raw, quiet, OUTCOMES.NO_REPLY);
   comm(raw, cross, FOLLOW_UP_SENT); comm(raw, cross, OUTCOMES.PROBLEM);
-  /* The cross customer's issue was raised and then RESOLVED. */
-  recovery(raw, cross, 'FULFILLED');
-
+  recovery(raw, cross, 'FULFILLED');   // the cross customer's issue was raised and then RESOLVED
   for (const [label, id] of [['a happy one', happy], ['a silent one', quiet], ['an unhappy one whose issue was fixed', cross]]) {
-    const r = await reviewRequestFor(db, { id, order_status: 'COMPLETED', customer_name: 'X',
-      archived_at: null });
-    ok(label + ' may be asked, on the same terms', r.eligible === true, { label, blockers: r.blockers });
+    const r = await stateOf(db, raw, id);
+    ok(label + ' may be asked, on the same terms', r.step === STEPS.REVIEW_REQUEST, { label, hold: r.hold });
   }
-  ok('nothing in the review path reads an outcome at all', true);
 }
 
 console.log('\n== no reply is normal and is never a service failure ==');
@@ -242,11 +226,9 @@ console.log('\n== no reply is normal and is never a service failure ==');
   const d = isoDaysBefore(TODAY, 1);
   const o = order(raw, { name: 'Quiet Q', date: d });
   delivered(raw, o, b, d);
-  comm(raw, o, FOLLOW_UP_SENT); comm(raw, o, OUTCOMES.NO_REPLY);
-  const rows = raw.prepare('SELECT COUNT(*) AS n FROM service_recovery WHERE original_order_id = ?').get(o);
-  eq('it creates nothing to fix', rows.n, 0);
-  const exc = raw.prepare('SELECT COUNT(*) AS n FROM exceptions WHERE order_id = ?').get(o);
-  eq('  and no problem card either', exc.n, 0);
+  comm(raw, o, FOLLOW_UP_SENT); comm(raw, o, OUTCOMES.NO_REPLY); comm(raw, o, 'REVIEW_REQUEST_SENT');
+  eq('it creates nothing to fix', raw.prepare('SELECT COUNT(*) AS n FROM service_recovery WHERE original_order_id = ?').get(o).n, 0);
+  eq('  and no problem card either', raw.prepare('SELECT COUNT(*) AS n FROM exceptions WHERE order_id = ?').get(o).n, 0);
   const q = await followUpQueue(db, { today: TODAY });
   eq('  and it leaves the queue', q.count, 0);
 }
@@ -260,10 +242,10 @@ console.log('\n== nothing is asked of a customer past the window ==');
   delivered(raw, o, b, d);
   const q = await followUpQueue(db, { today: TODAY });
   eq('it is not in the queue', q.count, 0);
-  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'Jeffrey Ancient',
-    archived_at: null, planned_date: d }, { today: TODAY });
-  ok('  and it says why', f.blockers.includes('TOO_LATE'), f.blockers);
+  const f = await stateOf(db, raw, o);
+  ok('  and it says why', f.hold === 'EXPIRED', f.hold);
   ok('  without pretending it was handled', f.sent_at === null && f.skipped_at === null, f);
+  eq('  and it is counted, not dropped silently', q.expired_count, 1);
 }
 
 console.log('\n== a big backlog does not become a big screen ==');
@@ -277,8 +259,7 @@ console.log('\n== a big backlog does not become a big screen ==');
   const q = await followUpQueue(db, { today: TODAY });
   eq('forty people are waiting', q.count, 40);
   ok('  and it is still one sentence', queueTitle(q.count).length < 60, queueTitle(q.count));
-  ok('  carrying the counts rather than forty cards',
-     q.new_count + q.backlog_count + q.issue_count === 40, q);
+  ok('  carrying the counts rather than forty cards', q.new_count + q.backlog_count + q.issue_count === 40, q);
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);

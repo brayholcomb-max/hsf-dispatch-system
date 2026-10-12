@@ -121,6 +121,7 @@ async function main() {
   const MODS = {
     '/api/operator/plan': '../../functions/api/operator/plan.js',
     '/api/operator/trucks': '../../functions/api/operator/trucks.js',
+    '/api/operator/day-packet': '../../functions/api/operator/day-packet.js',
     '/api/operator/drivers': '../../functions/api/operator/drivers.js',
     '/api/operator/orders': '../../functions/api/operator/orders.js',
     '/api/operator/orders/:id': '../../functions/api/operator/orders/[orderId].js',
@@ -420,6 +421,25 @@ async function main() {
   }
   tick(1);
 
+  /* ================================================================== 6b. DRIVER & LYLE TEXTS */
+  console.log('\n==== 6b. DRIVER & LYLE TEXTS (owner-review-train-3) ====');
+  {
+    const jt = await todayOf(LYLE_T), bt = await todayOf(BRAY_T);
+    const j = cardOf(jt), b = cardOf(bt);
+    eq('driver & Lyle texts: the card is the Saturday, at DRIVER_LYLE_PACKET, for both', [j.date, j.stage, b.date, b.stage], [D, 'DRIVER_LYLE_PACKET', D, 'DRIVER_LYLE_PACKET']);
+    eq('  the same concern for both', [j.concern.head, b.concern.head], ['DRIVER & LYLE TEXTS READY', 'DRIVER & LYLE TEXTS READY']);
+    eq('  Bray\u2019s step with one button; Lyle sees it waiting on Bray and keeps the button (said, never a lock)',
+      [b.owner, b.action && b.action.act, b.waiting_on, j.waiting_on, j.action && j.action.act], [BRAY, 'day-packet', null, 'BRAY', 'day-packet']);
+    TABLE.push({ label: 'DRIVER & LYLE TEXTS', stage: j.stage, head: j.concern.head, action: b.action.label, owner: WHO[BRAY] });
+    const pk = (await call('/api/operator/day-packet?date=' + D)).data;
+    eq('  two drafts from the sent routes, both NOT SENT', [pk.status, pk.packets.DRIVER_GROUP.state, pk.packets.LYLE.state], ['CURRENT', 'NOT_SENT', 'NOT_SENT']);
+    for (const kind of ['DRIVER_GROUP', 'LYLE']) {
+      const sent = await call('/api/operator/day-packet', { body: { action: 'SENT', date: D, kind, fingerprint: pk.packets[kind].draft.fingerprint } });
+      ok('setup: Bray records that he sent the ' + kind + ' text', sent.status === 200 && sent.data.recorded === true, sent.data);
+    }
+    tick(1);
+  }
+
   /* ================================================================== 7. DRIVER PHONES READY */
   console.log('\n==== 7. DRIVER PHONES READY ====');
   s = await stage('DRIVER PHONES READY', { stage: 'DRIVER_PHONES_READY', head: 'DRIVER PHONES 1 NEEDS ATTENTION', owner: LYLE, action: { label: 'OPEN', act: 'cycle-phones' } });
@@ -434,7 +454,7 @@ async function main() {
 
   /* ================================================================== 8. READY FOR TOMORROW */
   console.log('\n==== 8. READY FOR TOMORROW ====');
-  s = await stage('READY FOR TOMORROW', { stage: 'READY_FOR_TOMORROW', head: 'READY FOR TOMORROW', owner: LYLE });
+  s = await stage('READY FOR TOMORROW', { stage: 'READY_FOR_TOMORROW', head: 'SATURDAY READY', owner: LYLE });
   ok('  everything before the day is done', s.j.done.includes('READY_FOR_TOMORROW') && /texts sent · phones ready/.test(s.j.concern.says), s.j.concern);
   await oneAnswer('READY FOR TOMORROW', s.j, s.jt);
 
@@ -619,8 +639,8 @@ async function main() {
   const settledAt = (await daySettlement(db, D)).completed_at;
   {
     const pinned = cardOf(await todayOf(LYLE_T, '?focus=' + D));
-    eq('the pinned card: DAY CLOSED, terminal, all twelve done, no action', [pinned && pinned.stage, pinned && pinned.terminal, pinned && pinned.done.length, pinned && pinned.action],
-      ['DAY_CLOSED', true, 12, null]);
+    eq('the pinned card: DAY CLOSED, terminal, all thirteen done, no action', [pinned && pinned.stage, pinned && pinned.terminal, pinned && pinned.done.length, pinned && pinned.action],
+      ['DAY_CLOSED', true, 13, null]);
     TABLE.push({ label: 'DAY CLOSED, confirmed', stage: pinned && pinned.stage, head: pinned && pinned.concern.head, action: '(none, terminal)', owner: 'Lyle (nothing to do)' });
   }
 

@@ -32,7 +32,7 @@ const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q
 const lit = (s) => (s === null || s === undefined) ? 'NULL' : "'" + String(s).replace(/'/g, "''") + "'";
 
 /* The business clock, the one the live forecast uses. */
-const TODAY = (await call('/api/operator/comms?follow_ups=1')).data.today;
+const TODAY = (await call('/api/operator/messages?type=DAY_AFTER')).data.today;
 const nowMin = (() => { const p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' })
   .formatToParts(new Date()); return Number(p.find((x) => x.type === 'hour').value) * 60 + Number(p.find((x) => x.type === 'minute').value); })();
 const clock = (m) => { m = ((m % 1440) + 1440) % 1440; const h = Math.floor(m / 60), mm = m % 60;

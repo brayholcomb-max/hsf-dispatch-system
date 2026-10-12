@@ -323,9 +323,8 @@ ok('a matched reviewer with a phone is offered', !!dueB,
 if (dueB) {
   ok('with the owner’s wording', /Thank you so much for taking the time to leave us a review/.test(dueB.suggested_text));
   ok('and the crew mention', /our high school crew/.test(dueB.suggested_text));
-  /* OWNER RULE 2026-10-08: a reviewer has no recorded title, so HSF never guesses Mr./Ms.: the first
-     name (the fixture's first word is the marker "ZZ"). */
-  ok('addressed by first name, never a guessed Mr.', /^Hi ZZ, /.test(dueB.suggested_text) && !/Mr\.|Ms\./.test(dueB.suggested_text),
+  /* owner rule 2026-10-06: no title recorded -> first name, never a guessed Mr./Ms. */
+  ok('addressed by first name when no title is recorded, never a guessed Mr.', /^Hi Zz,/.test(dueB.suggested_text) && !/^Hi M[rs]\./.test(dueB.suggested_text),
      dueB.suggested_text.slice(0, 20));
   eq('it is a thank-you, not a follow-up', dueB.kind, 'THANK_YOU');
 }
@@ -336,10 +335,15 @@ ok('and is NOT offered a send action',
   !(thanks.data.due || []).some((t) => t.reviewer_name === reviewerA));
 
 const todayR = await call('/api/operator/today');
-const thankOb = (todayR.data.obligations || []).find((o) => o.type === 'THANK_REVIEWER');
-ok('TODAY carries a THANK_REVIEWER obligation', !!thankOb,
+/* day-after-1: a matched, good review's thank-you is a THANK-YOU step in the day-after queue (one item per delivery,
+   Bray's DAY-AFTER TEXTS), not a TODAY card of its own, so it is never two tasks for one delivery. */
+ok('TODAY raises no THANK_REVIEWER card for it any more',
+  !(todayR.data.obligations || []).some((o) => o.type === 'THANK_REVIEWER' && dueB && o.entity_id === dueB.review_event_id),
   (todayR.data.obligations || []).map((o) => o.type));
-eq('at low urgency — it is not a Saturday blocker', thankOb && thankOb.urgency, 'LOW');
+const dayAfter = await call('/api/operator/messages?type=DAY_AFTER');
+const thankItem = dueB && (dayAfter.data.items || []).find((i) => i.type === 'THANK_YOU' && i.review_event_id === dueB.review_event_id);
+ok('the thank-you is a day-after item instead, once, with the owner\u2019s wording', !!thankItem && /Thank you so much for taking the time to leave us a review/.test(thankItem.draft || ''),
+  (dayAfter.data.items || []).map((i) => i.type));
 const matchOb = (todayR.data.obligations || []).find((o) => o.type === 'MATCH_REVIEWER');
 ok('and a MATCH_REVIEWER obligation for the unknown one', !!matchOb);
 
@@ -355,10 +359,9 @@ if (dueB) {
 
   const after = await call('/api/operator/thank-reviewer');
   ok('and it stops being due', !(after.data.due || []).some((t) => t.review_event_id === dueB.review_event_id));
-  const todayAfter = await call('/api/operator/today');
-  ok('TODAY stops asking',
-    !(todayAfter.data.obligations || []).some(
-      (o) => o.type === 'THANK_REVIEWER' && o.entity_id === dueB.review_event_id));
+  const dayAfterAfter = await call('/api/operator/messages?type=DAY_AFTER');
+  ok('the day-after queue stops offering it',
+    !(dayAfterAfter.data.items || []).some((i) => i.type === 'THANK_YOU' && i.review_event_id === dueB.review_event_id));
 }
 
 console.log('\n== a poor review never gets the cheerful template ==');

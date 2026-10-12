@@ -200,11 +200,19 @@ const ENTITIES = {
   notification_sends: 'SELECT * FROM notification_sends ORDER BY created_at DESC',
   customer_message_snapshots:
     'SELECT * FROM customer_message_snapshots ORDER BY sent_at DESC',
+  /* 0089 (customer-messaging-1): the owner's edits to a customer draft, with the draft version
+     each was written against. Customer words, exported like communication_events.body_text. */
+  customer_message_edits: 'SELECT * FROM customer_message_edits ORDER BY edited_at DESC',
   /* 5.0H.82 — money truth must be reconstructable from an export: the history
      of every change to a verified money fact, and whether each real business
      event reached the human-readable tracker. */
   economic_corrections: 'SELECT * FROM economic_corrections ORDER BY created_at DESC',
-  external_sync_state: 'SELECT * FROM external_sync_state ORDER BY updated_at DESC'
+  external_sync_state: 'SELECT * FROM external_sync_state ORDER BY updated_at DESC',
+  /* data-repair-1 (0092): the owner's repairs, each a row with who, when, why. A repair that cannot be read
+     back from an export is one nobody can audit. */
+  tip_corrections: 'SELECT * FROM tip_corrections ORDER BY created_at DESC',
+  day_association_overrides: 'SELECT * FROM day_association_overrides ORDER BY created_at DESC',
+  employee_compensation_payments: 'SELECT * FROM employee_compensation_payments ORDER BY created_at DESC'
 };
 
 function toCsv(rows) {
