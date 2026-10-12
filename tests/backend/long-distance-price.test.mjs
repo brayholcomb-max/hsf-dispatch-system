@@ -127,7 +127,7 @@ console.log('\n== the message is the owner\'s words, unchanged ==');
 {
   const msg = customerMessage({ surchargeCents: 3500, totalCents: 33000 });
   eq('word for word', msg,
-     'Thanks for your order. Your address is outside our standard delivery area, ' +
+     'Thanks for your order. Your address is more than a 45-minute drive from our barn, ' +
      'so delivery has a $35.00 long-distance fee, making your total $330.00. ' +
      'Would you like us to continue?');
 }

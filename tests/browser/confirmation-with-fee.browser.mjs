@@ -148,7 +148,7 @@ try {
     ok(tag + ' the card’s button opens the confirmation sheet', opened === 'OK', opened);
     const sh = await waitFor(sheetInfo, 40);
     ok(tag + ' the box holds the finished text with the owner’s fee sentence and the total',
-      !!sh && /^Hi Thaddeus, this is Lyle with High School Firewood\. Thank you for your order of a Junior, stacked\. Because your address is a longer drive from our barn, delivery to you has a \$20 long-distance delivery fee, so your total would be \$315\. Does that work for you\? Just reply YES and we will get you on the schedule\./.test(sh.text) && !/—/.test(sh.text), sh && sh.text);
+      !!sh && /^Hi Thaddeus, this is Lyle with High School Firewood\. Thank you for your order of a Junior, stacked\. Because your address is more than a 45-minute drive from our barn, delivery to you has a \$20 long-distance delivery fee, so your total would be \$315\. Does that work for you\? Just reply YES and we will get you on the schedule\./.test(sh.text) && !/—/.test(sh.text), sh && sh.text);
     ok(tag + '   a note above it says this text also tells them the fee and that sending it records the fee',
       !!sh && sh.note === 'FEE' && /ALSO TELLS THEM THE LONG-DISTANCE FEE: \$20 \(total \$315\)/.test(sh.noteText) && /records the fee as texted/.test(sh.noteText), sh && sh.noteText);
     ok(tag + '   I SENT THIS TEXT is there', !!sh && sh.sentLabel === 'I SENT THIS TEXT', sh);

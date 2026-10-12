@@ -144,7 +144,7 @@ let feeText, plainText, addressText;
   const a1 = await w.ackFor(far);
   feeText = a1.suggested_text;
   eq('a far order (a Junior and a Sophomore is two loads: $20 x 1.75 = $35): the confirmation carries the fee, and says so', a1.ack_fee && [a1.ack_fee.kind, a1.ack_fee.fee_cents, a1.ack_fee.total_cents, a1.ack_fee.minutes, a1.ack_fee.trips], ['FEE', 3500, 43900, 51, 2]);
-  eq('  the exact text', feeText, 'Hi Shawn, this is Lyle with High School Firewood. Thank you for your order of a Junior and a Sophomore, stacked. Because your address is a longer drive from our barn, delivery to you has a $35 long-distance delivery fee, so your total would be $439. Does that work for you? Just reply YES and we will get you on the schedule. What’s the earliest and latest we can deliver on ' + day + '?');
+  eq('  the exact text', feeText, 'Hi Shawn, this is Lyle with High School Firewood. Thank you for your order of a Junior and a Sophomore, stacked. Because your address is more than a 45-minute drive from our barn, delivery to you has a $35 long-distance delivery fee, so your total would be $439. Does that work for you? Just reply YES and we will get you on the schedule. What’s the earliest and latest we can deliver on ' + day + '?');
   ok('  no em dash, and the copy check accepts the owner’s own fee sentence', !/—/.test(feeText) && acknowledgmentCopyProblems(feeText).length === 0, acknowledgmentCopyProblems(feeText));
   eq('  one variant, as before', (a1.variants || []).map((v) => v.id), ['RECOMMENDED']);
 
@@ -153,7 +153,7 @@ let feeText, plainText, addressText;
   await w.measure(promised, 60);
   const a2 = await w.ackFor(promised);
   eq('a time already promised: it is not asked again; a recorded title is used; the wood has no price yet, so no total is said',
-    a2.suggested_text, 'Hi Mr. Titled, this is Lyle with High School Firewood. Thank you for your order of a Junior, stacked. Because your address is a longer drive from our barn, delivery to you has a $30 long-distance delivery fee. Does that work for you? Just reply YES and we will get you on the schedule.');
+    a2.suggested_text, 'Hi Mr. Titled, this is Lyle with High School Firewood. Thank you for your order of a Junior, stacked. Because your address is more than a 45-minute drive from our barn, delivery to you has a $30 long-distance delivery fee. Does that work for you? Just reply YES and we will get you on the schedule.');
   eq('  (the fee sheet’s own sentence for a priced-later order has no total either)', feeQuoteText({ feeCents: 3000, totalCents: null, customerName: 'Pat Titled', title: 'Mr.', actor: 'OPERATOR' }).replace(/^Hi Mr\. Titled, this is Lyle with High School Firewood\. /, ''),
     a2.suggested_text.replace(/^Hi Mr\. Titled, this is Lyle with High School Firewood\. Thank you for your order of a Junior, stacked\. /, ''));
 
