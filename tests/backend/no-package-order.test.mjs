@@ -203,10 +203,12 @@ eq('the Lyle card is gone', cardsFor(await today(LYLE), a.id).length, 0);
 const cats2 = ((await req('/api/operator/plan?date=' + DAY)).data.eligibility || {}).categories || {};
 ok('the order is a plan candidate now', (cats2.READY_FOR_THIS_DATE || []).some((e) => e.order_id === a.id) &&
    !(cats2.NEEDS_SOURCE_REVIEW || []).some((e) => e.order_id === a.id));
-const t2 = await today(LYLE);
-ok('the normal acknowledgment is owed now (it has something to acknowledge)', ackCardsFor(t2, a.id).length === 1, ackCardsFor(t2, a.id).length);
-const ackCard = ackCardsFor(t2, a.id)[0] || {};
-ok('  with the normal text', /We received your online order/.test(ackCard.suggested_text || '') || /came through/.test(ackCard.suggested_text || ''), ackCard.suggested_text);
+/* Read per order, not from TODAY: TODAY cuts its list at 40, and in a long run earlier suites' cards can
+   push this one past the cut (state-dependent, not a product fault). The preview is the same domain answer. */
+const prev2 = await req('/api/operator/orders/' + a.id + '/acknowledge', { body: { preview: true } });
+const vs2 = (prev2.data && prev2.data.card && prev2.data.card.variants) || [];
+ok('the normal acknowledgment is owed now (it has something to acknowledge)', prev2.status === 200 && vs2.length > 0, [prev2.status, vs2.length]);
+ok('  with the normal text', vs2.some((v) => /We received your online order/.test(v.text || '') || /came through/.test(v.text || '')), vs2.map((v) => v.text));
 
 console.log('\n== the custom line (fill my space) is a package too ==');
 const b = await post(SPARSE('Nancy Zznopkgd', 4));
