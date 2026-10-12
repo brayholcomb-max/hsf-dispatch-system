@@ -41,8 +41,8 @@ const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there'
 const customerFirst = (full) => properFirstName(full) || 'there';
 
 /* What a card says when the name on the order cannot be addressed as Mr. + last name. */
-const LAST_NAME_WORDS_WHY = LAST_NAME_NEEDED_WORDS + '. HSF greets a customer as Mr. or Ms. and their ' +
-  'surname when that is recorded, otherwise by first name, and this order has neither. Add the name to the order, then send.';
+const LAST_NAME_WORDS_WHY = LAST_NAME_NEEDED_WORDS + '. HSF greets a customer by title and surname (Mr. or Ms. when recorded or ' +
+  'obvious from the first name), otherwise by first name, and this order has no usable name. Add the name to the order, then send.';
 const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
 
 function windowPhrase(order) {

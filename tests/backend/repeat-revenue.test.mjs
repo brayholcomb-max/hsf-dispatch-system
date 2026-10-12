@@ -69,7 +69,10 @@ console.log('\n== the words: Mr. + last name, the sender who is signed in, no di
     'Hi Mr. Pureton, this is Bray with High School Firewood. You ordered firewood from us around this time before, so I wanted to check whether you need another delivery this season.\n\nOrder anytime at highschoolfirewood.com');
   /* NAMES: one-case names are capitalised in the reorder greeting (owner: "Mr. dave", "Hi Dave") */
   eq('"dave smith", recorded Mr.', reorderGreeting({ customer_name: 'dave smith', title: 'Mr.' }).greeting, 'Hi Mr. Smith');
-  eq('"DAVE SMITH", nothing recorded: the first name, never a guessed title (owner 2026-10-09)', reorderGreeting({ customer_name: 'DAVE SMITH' }).greeting, 'Hi Dave');
+  eq('"DAVE SMITH", nothing recorded: an obvious first name, Mr. + the surname (owner 2026-10-12)', reorderGreeting({ customer_name: 'DAVE SMITH' }).greeting, 'Hi Mr. Smith');
+  eq('"Martha Rimm", nothing recorded: Ms. Rimm', reorderGreeting({ customer_name: 'Martha Rimm' }).greeting, 'Hi Ms. Rimm');
+  eq('a linked identity with a CONFIRMED surname and a one-word obvious first name: Mr. + the surname', reorderGreeting({ customer_name: 'Silas', name_from: 'IDENTITY', surname: 'mercer' }).greeting, 'Hi Mr. Mercer');
+  eq('a linked identity whose surname is MISSING: the first name, never a title from the name', reorderGreeting({ customer_name: 'Silas Mercer', name_from: 'IDENTITY', surname_missing: 1 }).greeting, 'Hi Silas');
   eq('"JORDAN SMITH", nothing recorded: an ambiguous name stays the first name', reorderGreeting({ customer_name: 'JORDAN SMITH' }).greeting, 'Hi Jordan');
   eq('"dave", recorded Mr.', reorderGreeting({ customer_name: 'dave', title: 'Mr.' }).greeting, 'Hi Mr. Dave');
   eq('"dave", recorded Ms.', reorderGreeting({ customer_name: 'dave', title: 'Ms.' }).greeting, 'Hi Ms. Dave');
@@ -81,7 +84,7 @@ console.log('\n== the words: Mr. + last name, the sender who is signed in, no di
   eq('"Wren mcdonald" mixed with a lower-case surname', reorderGreeting({ customer_name: 'Wren mcdonald', title: 'Mr.' }).greeting, 'Hi Mr. Mcdonald');
   eq('"DeShawn McDonald" kept as typed', reorderGreeting({ customer_name: 'DeShawn McDonald', title: 'Mr.' }).greeting, 'Hi Mr. McDonald');
   eq('a linked identity, surname stored lower-case with an apostrophe', reorderGreeting({ name_from: 'IDENTITY', customer_name: 'dave', surname: "o'neil", title: 'Mr.' }).greeting, "Hi Mr. O'Neil");
-  eq('the follow-up capitalises the same way', followUpDraftFor({ customer_name: 'DAVE SMITH' }, 'BRAY').text.split(',')[0], 'Hi Dave');
+  eq('the follow-up capitalises the same way', followUpDraftFor({ customer_name: 'DAVE SMITH' }, 'BRAY').text.split(',')[0], 'Hi Mr. Smith');
   for (const [l, t] of [['ask', draftFor(o, 'BRAY').text], ['follow-up', f]]) {
     ok(l + ': no em dash, no discount, no offer', !/—/.test(t) && !/discount|%|\boff\b|deal|coupon|free/i.test(t), t);
   }

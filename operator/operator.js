@@ -4133,7 +4133,7 @@
   }
 
   /* REORDER OPPORTUNITIES — THE OWNER'S APPROVAL QUEUE (Repeat Revenue 2).
-     One row per past paid customer: the greeting every text uses ("Mr. <last name>" only when that title was recorded, otherwise the first name; never guessed or invented), the
+     One row per past paid customer: the greeting every text uses (a recorded title + last name; with none, "Mr."/"Ms." + last name for an obviously gendered first name, otherwise the first name), the
      last purchase month and package, the suggested package (same as last), why they are eligible
      in words, and the drafted text. The owner taps APPROVE, SKIP or HOLD. Only an approved row
      shows COPY TEXT and I SENT IT: HSF sends nothing, Bray sends from his own phone. After the ask
@@ -4176,7 +4176,7 @@
       (o.draft
         ? '<p class="rr-draft" id="rrText_' + esc(o.id) + '" style="margin:8px 0;padding:10px;border-radius:8px;background:var(--paper-2,#f4f1ec);white-space:pre-wrap">' +
             esc(o.draft) + '</p>'
-        : '<p class="rowcard-meta">Add their name on the order to get a text. HSF never guesses a name or a title.</p>') +
+        : '<p class="rowcard-meta">Add their name on the order to get a text.</p>') +
       (approved
         ? '<p class="rowcard-meta"><span class="pill pill--ok">APPROVED</span> Copy it, send it from your phone, then tap I SENT IT.</p>' +
           '<div class="rowcard-actions">' +
@@ -15994,13 +15994,13 @@
   }
 
   /* CUSTOMER NAME REQUIRED (FIELD RELIABILITY SPRINT 1). Every customer text is addressed
-     the recorded title + surname, or the first name when no title is recorded (never guessed); when the order has
-     neither the server drafts nothing and says so, and every screen that would have shown the draft says this
-     instead. One sentence, so they agree. */
+     the recorded title + surname; with none, Mr./Ms. + surname for an obviously gendered first name (owner 2026-10-12),
+     else the first name; when the order has no usable name the server drafts nothing and says so, and every screen that
+     would have shown the draft says this instead. One sentence, so they agree. */
   function lastNameNeededWords() {
-    /* Owner rule 2026-10-09: a recorded Mr./Ms. + surname, else the first name; HSF never infers a title. */
-    return 'CUSTOMER NAME REQUIRED. HSF greets a customer as Mr. or Ms. and their surname only when that title is ' +
-      'recorded, otherwise by first name (it never guesses a title), and this order has neither. Add the name to the order, then send.';
+    /* Owner rule 2026-10-12: a recorded title + surname; else Mr./Ms. + surname for an obvious first name; else the first name. */
+    return 'CUSTOMER NAME REQUIRED. HSF greets a customer by their recorded title and surname (or Mr./Ms. when the first name is ' +
+      'obvious), otherwise by first name, and this order has no usable name. Add the name to the order, then send.';
   }
 
   /* THE WINDOW IN THE WORDS ON THE SCREEN (FIELD RELIABILITY SPRINT 1).
@@ -17125,8 +17125,8 @@
       '<span>' + esc(label) + fieldMark(opts) + '</span>' + input + '</label>';
   }
   /* NAME TRUTH: THE MINIMAL TITLE PICKER (owner rule 2026-10-06, customer-messaging-1).
-     Mr. / Ms. / Not known, beside the name and nothing more. HSF never infers a title: "Not known"
-     greets the customer by first name, and a surname with no title and no first name is CUSTOMER
+     Mr. / Ms. / Not known, beside the name and nothing more. "Not known" greets the customer by an obvious
+     first name's Mr./Ms. + surname (owner 2026-10-12) or, for any other name, by first name, and a surname with no title and no first name is CUSTOMER
      NAME REQUIRED. The line under it is the greeting every customer draft uses, as last saved. */
   function pickerTitle(t) {
     var b = String(t || '').toLowerCase().replace(/[.\s]/g, '');

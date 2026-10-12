@@ -137,7 +137,7 @@ export function weekdayWords(deliveredDate) {
  *   with <driver>? Is there anything we could have done better?
  *
  * <greeting> is the one canonical greeting (customer-name.mjs: a recorded title with the surname,
- * else the first name; never inferred). No usable name, no draft. <sender> is sender-identity.mjs
+ * else Mr./Ms. + surname for an obvious first name, else the first name). No usable name, no draft. <sender> is sender-identity.mjs
  * (Bray, Lyle, or the company when nobody is signed in as a person). <driver> is the driver whose
  * phone recorded the delivery, or "your delivery" when HSF does not know: never a guess. The
  * stacking clause is said only when the delivered service was stacked. */

@@ -156,10 +156,10 @@ console.log('\n== 4-10. the check-in, word for word ==');
     /this is High School Firewood\./.test(await (async () => { const { followUpText } = await import('../../functions/_lib/customer-follow-up.mjs');
       return followUpText({ order: { customer_name: 'Nancy Fields' }, deliveredDate: SAT, today: SUN, actor: 'ADMIN' }); })()), admin.today);
 
-  const d = delivery(raw, { name: 'Dan Dumped', service: 'DUMPED', driver: 'Silas Fixture' });
+  const d = delivery(raw, { name: 'Jordan Dumped', service: 'DUMPED', driver: 'Silas Fixture' });
   const dumped = itemOf(await queue(db, 'BRAY', SUN), d)[0].draft;
   eq('7. DUMPED never says stacking', dumped,
-    'Hi Dan, this is Bray with High School Firewood. I wanted to check in after your delivery yesterday. How did everything go with the firewood and your experience with Silas? Is there anything we could have done better?');
+    'Hi Jordan, this is Bray with High School Firewood. I wanted to check in after your delivery yesterday. How did everything go with the firewood and your experience with Silas? Is there anything we could have done better?');
   ok('   (and no stacking word anywhere)', !/stack/i.test(dumped));
   const dumpAtDoor = delivery(raw, { name: 'Door Dump', service: 'STACKED', payload: { service: 'STACKED', at_door_dump: true } });
   ok('7. a dump at the door is a dump, whatever the order said', !/stack/i.test(itemOf(await queue(db, 'BRAY', SUN), dumpAtDoor)[0].draft));
@@ -171,10 +171,10 @@ console.log('\n== 4-10. the check-in, word for word ==');
   ok('6. an unknown service says no stacking (never guessed)', !/stack/i.test(itemOf(await queue(db, 'BRAY', SUN), unk)[0].draft));
 
   /* 5. unknown driver */
-  const assigned = delivery(raw, { name: 'Ann Assigned', driver: 'Conrad Fixture', completeAt: null });      // on a route, no completion event
+  const assigned = delivery(raw, { name: 'Casey Assigned', driver: 'Conrad Fixture', completeAt: null });      // on a route, no completion event
   const a2 = itemOf(await queue(db, 'BRAY', SUN), assigned)[0];
   eq('5. assigned-only (the app never saw it recorded): "your delivery", never the assigned driver', a2.draft,
-    'Hi Ann, this is Bray with High School Firewood. I wanted to check in after your delivery yesterday. How did everything go with the firewood, the stacking, and your delivery? Is there anything we could have done better?');
+    'Hi Casey, this is Bray with High School Firewood. I wanted to check in after your delivery yesterday. How did everything go with the firewood, the stacking, and your delivery? Is there anything we could have done better?');
   eq('   and the state keeps the distinction', a2.source.delivered_by.basis, 'ASSIGNED_ONLY');
   const nobody = delivery(raw, { name: 'Nobody Known', driver: null });
   eq('5. no route at all: the same fallback', itemOf(await queue(db, 'BRAY', SUN), nobody)[0].draft,
@@ -190,7 +190,10 @@ console.log('\n== 4-10. the check-in, word for word ==');
   const noTitle = delivery(raw, { name: 'Marcus Webb' });
   const withTitle = delivery(raw, { name: 'Marcus Webb', title: 'Mr.' });
   const sq = await queue(db, 'BRAY', SUN);
-  ok('10. no stored title: the first name, never Mr./Ms.', /^Hi Marcus, /.test(itemOf(sq, noTitle)[0].draft) && !/\b(Mr|Ms|Mrs)\./.test(itemOf(sq, noTitle)[0].draft));
+  ok('10. no stored title, an obvious first name: Mr. + surname (owner 2026-10-12)', /^Hi Mr\. Webb, /.test(itemOf(sq, noTitle)[0].draft));
+  const unisex = delivery(raw, { name: 'Jordan Webb' });
+  const sq2 = await queue(db, 'BRAY', SUN);
+  ok('10. no stored title, an unisex first name: the first name, never Mr./Ms.', /^Hi Jordan, /.test(itemOf(sq2, unisex)[0].draft) && !/\b(Mr|Ms|Mrs)\./.test(itemOf(sq2, unisex)[0].draft));
   ok('    a stored title: title + surname', /^Hi Mr\. Webb, /.test(itemOf(sq, withTitle)[0].draft));
   const noName = delivery(raw, { name: 'The Smith Family' });
   const blocked = itemOf(await queue(db, 'BRAY', SUN), noName)[0];

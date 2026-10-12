@@ -5,14 +5,16 @@
    in its next release (docs/DRIVER_GREETING_INTEGRATION.md). It is NOT in the Driver's served or
    precached files today: customer-messaging-1 changes no Driver file (Driver 4.20.0 / v52).
 
-   THE RULE (owner 2026-10-09, superseding the 2026-10-08 "obvious guesses": HSF NEVER INFERS Mr. OR Ms. from a first
-   name, a gender, a surname or anything else).
+   THE RULE (owner, FINAL 2026-10-12: restores the 2026-10-08 "obvious guesses" and supersedes the 2026-10-09 "never infer").
      - A RECORDED title (on the order, typed into the name, or carried from a CONFIRMED customer identity, see
        functions/_lib/title-carryover.mjs) + a usable surname: "Mr. Smith", "Ms. O'Brannigan". The recorded title wins.
      - A recorded title with only a first name: "Mr. Dave", "Ms. Nancy" (owner 2026-10-05, 10-06). A title is
        never put before a first name unless somebody recorded it.
-     - NO recorded title: the first name alone ("Hi Nancy"), with or without a surname on the order. There is no list of
-       names that earn a title and no other inference.
+     - NO recorded title, a usable surname, and a first name on the curated OBVIOUS_MALE_NAMES / OBVIOUS_FEMALE_NAMES lists:
+       "Mr. <Last>" / "Ms. <Last>" ("Silas McFarrow" is "Mr. McFarrow", "Martha Rimm" is "Ms. Rimm"). The answer carries
+       `inferred: true` so a screen can say where the title came from; every Operator text stays editable.
+     - Anything else with no recorded title is the first name alone ("Hi Nancy", "Hi Pat"): an unisex or unlisted name, initials
+       ("JP"), a couple ("Lyle and Mary Smith"), a household ("The Smith Family"), or a first name with no surname.
      - No first name, a surname, and no recorded title: CUSTOMER NAME REQUIRED (nothing honest to say).
      - Nothing usable at all: CUSTOMER NAME REQUIRED, and the draft is blocked.
      - Owner-generated drafts open "Hi " + the greeting ("Hi Nancy", "Hi Mr. Smith"): see openerFor().
@@ -34,6 +36,53 @@ export const LAST_NAME_NEEDED_WORDS = NAME_REQUIRED_WORDS;
 
 /* NO DEFAULT TITLE (owner rule 2026-10-06). Null on purpose: `x || DEFAULT_TITLE` yields no title. */
 export const DEFAULT_TITLE = null;
+
+/* THE OBVIOUS GUESSES (owner 2026-10-08, restored 2026-10-12). Common first names that are CLEARLY
+   one sex in the United States, and nothing else. A name used for both (Jordan, Taylor, Casey,
+   Riley, Morgan, Jamie, Alex, Cameron, Avery, Quinn, Dana, Robin, Sam, Pat, Chris, Kris, Lee, Kelly,
+   Leslie, Terry, Tracy, Shannon, Jesse, Drew, Sidney, Kim, Jean, Ashley, Devon, Skyler, Reese,
+   Peyton, Alexis, Stacy...) is NOT here, and neither is a name nobody has listed. Add a name only
+   when you would bet your own greeting on it. Lower case; matched on the whole first name only
+   ("mary-jo" is not "mary"). The Driver copy in sop-data.js carries the same two lists and the
+   parity test compares them. */
+export const OBVIOUS_MALE_NAMES = (
+  'james lyle robert michael william david richard joseph thomas charles christopher daniel garrick anthony mark donald ' +
+  'steven paul ansel joshua kenneth kevin brian george edward ronald timothy jason jeffrey ryan jacob gary nicholas ' +
+  'eric jonathan stephen larry justin scott brandon benjamin samuel gregory frank alexander raymond patrick jack dennis ' +
+  'jerry tyler aaron jose adam nathan henry douglas zachary peter kyle walter ethan jeremy harold keith christian roger ' +
+  'noah gerald carl silas alton arthur lawrence dylan bryan joe billy bruce albert willie gabriel ' +
+  'lowell alan juan wayne roy ralph randy eugene vincent russell elijah louis bobby philip johnny bradley cassius ' +
+  'mason caleb luke owen evan cole conrad colby wyatt hunter landon carter grayson jaxon lucas liam oliver ' +
+  'rusty dave mike tom jim bob bill steve tim tony greg jeff chuck rick doug hank stan simon victor wade zeke gus ian ' +
+  'ben dan don ron ted ray earl neil glenn todd shane clint grant trevor travis troy chad brent derek dustin ' +
+  'marcus wendell lloyd leonard floyd howard calvin clifford herbert melvin norman warren leroy lester homer ' +
+  'shawn colin will brad kirk dean jay darren gavin nolan joel marvin dwight luis carlos miguel jorge pedro'
+).split(/\s+/).filter(Boolean);
+export const OBVIOUS_FEMALE_NAMES = (
+  'mary patricia jennifer linda elizabeth barbara susan jessica sarah karen lisa nancy betty margaret sandra ' +
+  'kimberly emily donna michelle carol amanda dorothy melissa deborah stephanie rebecca sharon laura cynthia kathleen ' +
+  'amy angela shirley anna brenda pamela emma nicole helen samantha katherine christine debra rachel carolyn janet ' +
+  'catherine maria heather diane ruth julie olivia joyce virginia victoria lauren christina joan evelyn judith ' +
+  'megan andrea cheryl hannah jacqueline martha gloria teresa ann sara madison frances kathryn janice abigail ' +
+  'alice judy sophia grace denise amber doris marilyn danielle beverly isabella theresa diana natalie brittany ' +
+  'charlotte marie kayla lori ella faith faye hope iris rita tess una yvonne holly lena rosa priya marta ' +
+  'clara paula wendy gail gwen tina tammy vicki wanda beth ellen erin kristen kristin leah nora norma peggy ' +
+  'penny phyllis ramona renee roberta rhonda sally sue sylvia terri vanessa velma vera wilma jane jill joanne ' +
+  'molly nina pam patty sherry shelly connie carla dawn eileen elaine florence harriet irene lillian loretta mabel ' +
+  'mildred pauline rosemary stella ada audrey bonnie cora edith ethel esther lucille lucy ruby ava mia chloe zoe lily ' +
+  'hailey ariana brooke paige sadie piper maya naomi doreen kathy katie kate cindy debbie'
+).split(/\s+/).filter(Boolean);
+const MALE_SET = new Set(OBVIOUS_MALE_NAMES);
+const FEMALE_SET = new Set(OBVIOUS_FEMALE_NAMES);
+
+/* The title a first name earns ('Mr.' / 'Ms.'), or null when it is ambiguous, initials, or simply
+   not on the lists. */
+export function obviousTitleFor(firstName) {
+  const n = String(firstName || '').trim().toLowerCase().replace(/[^a-z\u00e0-\u024f'\u2019\-]/g, '');
+  if (!n || n.length < 3) return null;
+  const male = MALE_SET.has(n), female = FEMALE_SET.has(n);
+  return male && !female ? 'Mr.' : (female && !male ? 'Ms.' : null);
+}
 
 /* THE TITLE REGISTRY. `active` titles are greeted with and offered by pickers; an inactive one is
    recognised (so it is never read as a first name) and treated as NO KNOWN TITLE. */
@@ -131,8 +180,11 @@ const validFirst = (w) => {
 export function customerNameParts(fullName, { title = null } = {}) {
   const recordedField = normalizeTitle(title);
   let typed = null;
+  /* A couple ("Lyle and Mary Smith", "Tom & Jane Lee") or a household ("The Smith Family") is not one man or one
+     woman: no title is read from the first name. */
+  let noInference = /(\s(and|&)\s|[&+\/])/i.test(String(fullName || ''));
   const out = (first, last) => ({ first_name: (first ? firstNameCase(first) : null), last_name: properCase(last) || null,
-    title: recordedField || typed || null });
+    title: recordedField || typed || null, no_inference: noInference });
 
   let s = String(fullName || '')
     .replace(/\([^)]*\)/g, ' ')                               /* "Robert (Bob) Smith" */
@@ -166,13 +218,13 @@ export function customerNameParts(fullName, { title = null } = {}) {
     surnameOnly = true;
   }
   let hadThe = false;
-  if (words.length > 1 && bare(words[0]) === 'the') { words.shift(); hadThe = true; }
+  if (words.length > 1 && bare(words[0]) === 'the') { words.shift(); hadThe = true; noInference = true; }
   /* Suffixes, household words, placeholders and tokens with no letters ("Mark Webb 2") are not
      part of the surname. */
   let household = false;
   while (words.length) {
     const w = words[words.length - 1];
-    if (HOUSEHOLD.has(bare(w)) && words.length > 1) { words.pop(); household = true; continue; }
+    if (HOUSEHOLD.has(bare(w)) && words.length > 1) { words.pop(); household = true; noInference = true; continue; }
     if (SUFFIXES.has(bare(w)) || !hasLetters(w) || isPlaceholderName(w)) { words.pop(); continue; }
     break;
   }
@@ -212,15 +264,25 @@ export function properFirstName(fullName) {
 
 /* THE GREETING, decided once.
    { ok: true,  salutation: 'Mr. Smith', kind: 'TITLE_SURNAME', title: 'Mr.', lastName, firstName }
+   { ok: true,  salutation: 'Ms. Rimm',  kind: 'TITLE_SURNAME', title: 'Ms.', inferred: true, ... }   (obvious first name, no title recorded)
    { ok: true,  salutation: 'Nancy',     kind: 'FIRST_NAME', firstNameOnly: true, title: null, ... }
    { ok: false, salutation: null, reason: 'NAME_REQUIRED', words: 'CUSTOMER NAME REQUIRED' } */
 export function greetingFromParts(parts) {
   const p = parts || {};
   const t = TITLE_CHOICES.includes(p.title) ? p.title : null;
-  const base = { first_name: p.first_name || null, last_name: p.last_name || null, title_known: t };
+  const base = { first_name: p.first_name || null, last_name: p.last_name || null, title_known: t, inferred: false };
   if (t && p.last_name) {
     return { ok: true, salutation: t + ' ' + p.last_name, kind: 'TITLE_SURNAME', title: t,
       lastName: p.last_name, firstName: p.first_name || null, firstNameOnly: false, reason: null, words: null, ...base };
+  }
+  /* NO recorded title, a usable surname and an OBVIOUSLY gendered first name (owner 2026-10-12): "Mr. McFarrow", "Ms. Rimm".
+     `inferred` says the title came from the name; `title_known` stays null because nobody recorded one. */
+  if (!t && p.last_name && p.first_name && !p.no_inference) {
+    const g = obviousTitleFor(p.first_name);
+    if (g) {
+      return { ok: true, salutation: g + ' ' + p.last_name, kind: 'TITLE_SURNAME', title: g,
+        lastName: p.last_name, firstName: p.first_name, firstNameOnly: false, reason: null, words: null, ...base, inferred: true };
+    }
   }
   /* A KNOWN title with only a first name (owner 2026-10-05, confirmed 2026-10-06): "Mr. Dave",
      "Ms. Nancy". The title is one somebody recorded or typed; it is never inferred. */

@@ -127,7 +127,7 @@ const TABLE = [
   ['Nancy Smith', 'Ms.', 'Ms. Smith'],
   ["Ann O'Brannigan", 'Ms.', "Ms. O'Brannigan"],
   ['Nico Du Pienaar', 'Mr.', 'Mr. Du Pienaar'],
-  ['Nancy Smith', null, 'Nancy'],                /* no recorded title: the first name, never a guess (owner 2026-10-09) */
+  ['Nancy Smith', null, 'Ms. Smith'],            /* no recorded title, an OBVIOUS first name: Ms. + surname (owner 2026-10-12) */
   ['Jordan Smith', null, 'Jordan'],              /* an ambiguous first name: the first name, never a guessed title */
   ['JP Smith', null, 'JP'],                      /* initials: the first name as typed */
   ['Nico Du Pienaar', null, 'Nico'],             /* the old "Mr." default is gone */
@@ -166,7 +166,7 @@ for (const [name, title, want] of TABLE) {
 eq('DEFAULT_TITLE can never produce a title', N.DEFAULT_TITLE, null);
 eq('a junk recorded title is no title', N.customerSalutation('Jordan Webb', { title: 'Sir Lord' }).salutation, 'Jordan');
 eq('the parts are canonical', N.customerNameParts('nancy SMITH-jones', { title: 'ms' }),
-  { first_name: 'Nancy', last_name: 'SMITH-jones', title: 'Ms.' });
+  { first_name: 'Nancy', last_name: 'SMITH-jones', title: 'Ms.', no_inference: false });
 ok('  (a part in mixed case is kept exactly as typed)', true);
 eq('nameTruth for the order sheet', N.nameTruth({ customer_name: 'The Smith Family', title: null }).blocked_words, 'CUSTOMER NAME REQUIRED');
 ok('"Mr. Nancy" only exists when somebody recorded Mr.', N.customerSalutation('Nancy').salutation === 'Nancy' &&
@@ -178,7 +178,7 @@ const CASES = [
   /* [name, title, greeting the draft must open with] */
   ['dave smith', 'Mr.', 'Hi Mr. Smith,'],
   ['dave', 'Mr.', 'Hi Mr. Dave,'],
-  ['nancy jones', null, 'Hi Nancy,'],
+  ['nancy jones', null, 'Hi Ms. Jones,'],
   ['jordan jones', null, 'Hi Jordan,'],
   ['NANCY', 'Ms.', 'Hi Ms. Nancy,'],
   ["pat o'brannigan", 'Ms.', "Hi Ms. O'Brannigan,"]
@@ -222,8 +222,8 @@ for (const [name, title, open] of CASES) {
   eq('  no running-late draft', customerUpdateDraft({ customerName: 'Dr. Lee', forecastArrivalMin: 800, minutesOver: 30 }).text, null);
   eq('a reorder identity with no confirmed surname is greeted by first name, never a guessed title',
     reorderGreeting({ customer_name: 'Dave Smith', name_from: 'IDENTITY', surname_missing: 1 }).who, 'Dave');
-  eq('  and a confirmed surname without a title is still the first name (owner 2026-10-09: never inferred), obvious or not',
-    [reorderGreeting({ customer_name: 'dave smith', name_from: 'IDENTITY', surname: 'smith' }).who, reorderGreeting({ customer_name: 'jordan smith', name_from: 'IDENTITY', surname: 'smith' }).who], ['Dave', 'Jordan']);
+  eq('  and a confirmed surname without a title: Mr. + surname for an obvious first name, the first name for any other (owner 2026-10-12)',
+    [reorderGreeting({ customer_name: 'dave smith', name_from: 'IDENTITY', surname: 'smith' }).who, reorderGreeting({ customer_name: 'jordan smith', name_from: 'IDENTITY', surname: 'smith' }).who], ['Mr. Smith', 'Jordan']);
 }
 
 /* ===================================================================== 3. the title picker */
@@ -237,7 +237,7 @@ eq('Mrs. is refused by the picker (it is Mr. or Ms.)', N.storableTitle('Mrs.').o
   const { raw, db } = world();
   const id = order(raw, { name: 'nancy smith', title: null, date: addDays(TODAY, 9) });
   const g = await call(orderApi, 'Get', db, { path: '/orders/' + id, params: { orderId: id } });
-  eq('the order sheet is told the greeting before SAVE (no title recorded: the first name, never inferred)', g.data.name_truth && g.data.name_truth.greeting, 'Nancy');
+  eq('the order sheet is told the greeting before SAVE (no title recorded, an obvious first name: Ms. + surname)', g.data.name_truth && g.data.name_truth.greeting, 'Ms. Smith');
   const bad = await call(orderApi, 'Patch', db, { path: '/orders/' + id, params: { orderId: id }, body: { title: 'Dr.', expected_revision: 1 } });
   eq('a title that is not Mr./Ms. is refused', bad.status, 400);
   const good = await call(orderApi, 'Patch', db, { path: '/orders/' + id, params: { orderId: id }, body: { title: 'Ms.', expected_revision: 1 } });
@@ -281,7 +281,7 @@ console.log('\n== 4. one shared queue: whoever sends it, it is gone for both =='
   ok('the main read carries no history', lyle2.data.sent_today === undefined);
   const older = lyle2.data.items.find((i) => i.key === 'FOLLOW_UP:' + fuOld);
   eq('a follow-up past its day is OVERDUE, with how late', [older.bucket, older.age_days], ['OVERDUE', 4]);
-  eq('  and greets by first name when no title is recorded (never guessed)', older.customer, 'Nancy');
+  eq('  and greets Ms. + surname when no title is recorded and the first name is obvious', older.customer, 'Ms. Older');
   await call(commsApi, 'Post', db, { path: '/comms', who: 'OPERATOR', body: { order_id: fuOld, skip: true, reason: 'called them instead' } });
   const h2 = await queue(db, 'OPERATOR', '?view=history');
   ok('a skip leaves the list and shows in history as SKIPPED with the reason',
@@ -445,7 +445,7 @@ console.log('\n== 8c. titles: only Mr. and Ms. are active; "Dr." stored reads un
   eq('a stored "Dr." is no known title: the first name', N.customerSalutation('Lee Park', { title: 'Dr.' }).salutation, 'Lee');
   eq('  and a "Dr." typed into a surname-only name is CUSTOMER NAME REQUIRED', N.customerSalutation('Dr. Park').words, 'CUSTOMER NAME REQUIRED');
   eq('  the picker cannot store it', N.storableTitle('Dr.').ok, false);
-  eq('the opener for an owner draft: "Hi " + the greeting', [N.openerFor('nancy smith'), N.openerFor('nancy smith', { title: 'Ms.' }), N.openerFor('jordan smith')], ['Hi Nancy', 'Hi Ms. Smith', 'Hi Jordan']);
+  eq('the opener for an owner draft: "Hi " + the greeting', [N.openerFor('nancy smith'), N.openerFor('nancy smith', { title: 'Ms.' }), N.openerFor('jordan smith')], ['Hi Ms. Smith', 'Hi Ms. Smith', 'Hi Jordan']);
   eq('the Driver\'s next-release helper gives the same answer', [N.driverGreetName('Ms.', "pat o'brannigan"), N.driverGreetName('', 'Nancy Unknown'), N.driverGreetName('', 'The Smith Family')],
     ["Ms. O'Brannigan", 'Nancy', null]);
 }
@@ -518,7 +518,7 @@ console.log('\n== 8e. the Driver route payload carries the canonical greeting, r
     const j = await res.json(); const d = j.data || j;
     return ((d.stops || [])[0] || {}).customer_greeting;
   };
-  eq('no title recorded: the first name, never a guess (owner 2026-10-09)', await get(), 'Nancy');
+  eq('no title recorded, an obvious first name: Ms. + surname (owner 2026-10-12)', await get(), 'Ms. Ellison');
   raw.prepare(`UPDATE orders SET title = 'Ms.' WHERE id = ?`).run(o);
   eq('  a title recorded after approval counts (read live, not from the frozen snapshot)', await get(), 'Ms. Ellison');
   raw.prepare(`UPDATE orders SET customer_name = 'The Ellison Family', title = NULL WHERE id = ?`).run(o);

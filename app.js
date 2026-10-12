@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.20.2';
+  var APP_BUILD = 'Driver build 4.20.7';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -4664,7 +4664,7 @@
           field('Customer name', textInput(b + 'name', s.name, { placeholder: 'Full name' })) +
           field('Title used in texts', selectInput(b + 'title', s.title, [
             ['', 'Not chosen yet'], ['Mr.', 'Mr.'], ['Mrs.', 'Mrs.'], ['Ms.', 'Ms.'], ['Dr.', 'Dr.']
-          ]), 'Texts use the title and last name you choose here. With no title chosen, texts use the customer\'s first name. Choose a title only if you know it.') +
+          ]), 'Texts use the title and last name you choose here. With no title chosen, an obvious man\'s or woman\'s first name gets Mr. or Ms. with the last name (Silas Mercer is Mr. Mercer); any other name gets the first name. Choose a title if you know it.') +
           field('Phone', textInput(b + 'phone', s.phone, { type: 'tel', inputmode: 'tel', placeholder: '(555) 555-5555' })) +
           field('Address', textArea(b + 'address', s.address, { rows: 2, placeholder: 'Street, city' })) +
         '</div>' +
@@ -6907,7 +6907,7 @@
   function composeThankYou(s) {
     var r = s.result;
     var f = s.flow;
-    /* Recorded title + last name, the first name when no title is recorded, or a plain "Thank you." when the stop has no usable name. */
+    /* Recorded title + last name; with none, Mr./Ms. + last name for an obvious first name, else the first name; or a plain "Thank you." when the stop has no usable name. */
     var name = SOP.greetName(s.title, s.name);
     var parts = ['Thank you' + (name ? ', ' + name : '') + '. Your High School Firewood delivery is complete.'];
     /* Basic normalization only — never rewrite the driver's meaning. */

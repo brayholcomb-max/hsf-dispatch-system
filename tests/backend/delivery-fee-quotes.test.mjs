@@ -123,7 +123,8 @@ console.log('\n== the text itself ==');
   eq('first-name greeting, signed by Lyle, the fee and the total', t,
     'Hi Colin, this is Lyle with High School Firewood. Because your address is more than a 45-minute drive from our barn, delivery to you has a $30 long-distance delivery fee, so your total would be $325. Does that work for you? Just reply YES and we will get you on the schedule.');
   ok('  no em dash', !/—/.test(t));
-  ok('  no recorded title: the first name, never a guessed Mr./Ms.', /^Hi Colin, this is Bray/.test(feeQuoteText({ feeCents: 3000, customerName: 'colin fixture', actor: 'BRAY' })));
+  ok('  no recorded title, an obvious first name: Mr. + the surname (owner 2026-10-12)', /^Hi Mr\. Fixture, this is Bray/.test(feeQuoteText({ feeCents: 3000, customerName: 'colin fixture', actor: 'BRAY' })));
+  ok('  no recorded title, an ambiguous first name: the first name, never a guessed Mr./Ms.', /^Hi Casey, this is Bray/.test(feeQuoteText({ feeCents: 3000, customerName: 'casey fixture', actor: 'BRAY' })));
   ok('  a recorded title: "Mr. <last name>"', /^Hi Mr\. Fixture, this is Bray/.test(feeQuoteText({ feeCents: 3000, customerName: 'Colin Fixture', title: 'Mr.', actor: 'BRAY' })));
   ok('  cents only when there are some', /a \$22\.50 long-distance/.test(feeQuoteText({ feeCents: 2250, customerName: 'Colin' })));
   eq('  no usable name, no draft (never an invented one)', feeQuoteText({ feeCents: 3000, customerName: '', actor: 'BRAY' }), null);
@@ -324,21 +325,21 @@ console.log('\n== 5. NOTIFICATION: one alert per order past 45, a constant sente
   eq('  nothing is pushed for an order at 45 minutes or under', (await run()).length, 0);
   eq('  and there is no card for it', w.raw.prepare(`SELECT COUNT(*) AS n FROM operator_obligations WHERE type = 'LONG_DISTANCE_PRICE_REQUIRED'`).get().n, 0);
 
-  const far = w.order('far', { name: 'Colin Secretname' }); await far.measure(51, 28);
+  const far = w.order('far', { name: 'Casey Secretname' }); await far.measure(51, 28);
   const pushed = await run();
   eq('measured at 51 minutes: one push, LONG_DISTANCE_QUOTE_NEEDED, to Lyle only', [pushed.length, pushed[0] && pushed[0].category, mine().length], [1, 'LONG_DISTANCE_QUOTE_NEEDED', 1]);
   ok('  to Lyle\'s phone, not Bray\'s', hits.some((h) => h.url === 'https://push.test/lyle') && !hits.some((h) => h.url === 'https://push.test/bray'));
   const obl = w.raw.prepare(`SELECT id FROM operator_obligations WHERE type = 'LONG_DISTANCE_PRICE_REQUIRED'`).get().id;
   const lock = await latestPushFor(w.db, 'https://push.test/lyle');
-  eq('  the lock screen names the customer by first name (no title on file), the drive and the fee', [lock.title, lock.body],
-     ['Fee needed: Colin\u2019s order', '51 minutes away. Text them the $20 fee before we plan the day. Tap to open it.']);
+  eq('  the lock screen names the customer by first name (no title on file and an unisex first name), the drive and the fee', [lock.title, lock.body],
+     ['Fee needed: Casey\u2019s order', '51 minutes away. Text them the $20 fee before we plan the day. Tap to open it.']);
   ok('  with no surname', !/Secretname/.test(JSON.stringify(lock)));
   ok('  a tap opens that order\u2019s fee sheet, carrying the task and its own alert id',
      /^\/operator\/#to=today&open=fee&order=[^&]+&card=obl%3A[^&]+&task=obl%3A[^&]+&ev=oev_/.test(lock.url) &&
      lock.url.indexOf(encodeURIComponent('obl:' + obl)) !== -1, lock.url);
   const body = await (await todayGet({ request: new Request('https://x/api/operator/today', { headers: { Authorization: 'Bearer t' } }), env: w.env, params: {}, waitUntil: () => {} })).json();
   const card = (body.needs_you || []).find((n) => n.obligation_type === 'LONG_DISTANCE_PRICE_REQUIRED');
-  ok('  TODAY carries that key on the card, in the TEXT phase, with the policy fee in its title', card && (card.card_keys || []).includes('obl:' + obl) && card.fee_phase === 'TEXT' && /Text Colin S\. the long-distance fee: \$20 \(total \$315\)/.test(card.title || card.summary || ''), card);
+  ok('  TODAY carries that key on the card, in the TEXT phase, with the policy fee in its title', card && (card.card_keys || []).includes('obl:' + obl) && card.fee_phase === 'TEXT' && /Text Casey S\. the long-distance fee: \$20 \(total \$315\)/.test(card.title || card.summary || ''), card);
   eq('  the card is Lyle\'s', card && card.owner, 'OPERATOR');
   for (let i = 0; i < 4; i++) await far.measure(51, 28);
   await run(); await run();
@@ -358,7 +359,7 @@ console.log('\n== 5. NOTIFICATION: one alert per order past 45, a constant sente
   eq('once the text is sent there is no new "needs a text" alert', (await run()).length, 0);
   const body2 = await (await todayGet({ request: new Request('https://x/api/operator/today', { headers: { Authorization: 'Bearer t' } }), env: w.env, params: {}, waitUntil: () => {} })).json();
   const card2 = (body2.needs_you || []).find((n) => n.obligation_type === 'LONG_DISTANCE_PRICE_REQUIRED' && n.entity_id === far.id);
-  eq('  the same card now says it is waiting on the answer', [card2 && card2.fee_phase, card2 && /^Waiting on Colin about the \$20 fee$/.test(card2.title || card2.summary || '')], ['WAITING', true]);
+  eq('  the same card now says it is waiting on the answer', [card2 && card2.fee_phase, card2 && /^Waiting on Casey about the \$20 fee$/.test(card2.title || card2.summary || '')], ['WAITING', true]);
 
   /* the 24 hour nudge */
   const young = w.order('young'); await young.measure(60, 40); await sent(w, young.id);

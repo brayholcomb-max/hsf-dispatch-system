@@ -85,7 +85,7 @@ console.log('\n== the day after a real delivery ==');
   const f = await stateOf(db, raw, o);
   ok('it is owed, as the check-in', f.eligible === true && f.step === STEPS.FOLLOW_UP, f);
   ok('  and the words are ready', typeof f.text === 'string' && f.text.length > 40, f.text);
-  ok('  addressed by the one helper (no title recorded: the first name, never a guess)', f.text.startsWith('Hi Jeffrey, '), f.text);
+  ok('  addressed by the one helper (no title recorded, an obvious first name: Mr. + last name)', f.text.startsWith('Hi Mr. Jones, '), f.text);
   ok('  naming the driver the app actually saw deliver it', /your experience with Bowman\?/.test(f.text), f.text);
   ok('  asking about the firewood, the stacking and the driver, then what could be better',
      /How did everything go with the firewood, the stacking, and your experience with Bowman\? Is there anything we could have done better\?$/.test(f.text), f.text);
@@ -239,7 +239,8 @@ console.log('\n== the words, with nothing to go on ==');
   ok('  and no "Mr."/"Ms." when no title is stored', !/\b(Mr|Ms|Mrs)\.|\bMiss\b/.test(String(firstOnly)), firstOnly);
   eq('  an empty name: no draft', followUpText({ order: { customer_name: '' }, ...base }), null);
   const t = followUpText({ order: { customer_name: 'Gregory Jones' }, actor: 'OPERATOR', ...base });
-  ok('  with a last name and no title it is still the first name (a title is never inferred)', /^Hi Jeffrey, /.test(t), t);
+  ok('  with a last name and no title, an obvious first name is Mr. + last name (owner 2026-10-12)', /^Hi Mr\. Jones, /.test(t), t);
+  ok('  an ambiguous first name stays the first name', /^Hi Jordan, /.test(followUpText({ order: { customer_name: 'Jordan Jones' }, ...base })), null);
   ok('  with a recorded Mr. it is Mr. + last name',
      /^Hi Mr\. Jones, /.test(followUpText({ order: { customer_name: 'Gregory Jones', title: 'Mr.' }, ...base })));
   ok('  signed in as a person, the introduction names them and no one else',
