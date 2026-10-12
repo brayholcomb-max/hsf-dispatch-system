@@ -28,6 +28,7 @@ import { quoteOrder, raiseDistanceObligations } from '../../functions/api/operat
 import { onRequestGet as distanceGet } from '../../functions/api/operator/distance.js';
 import { onRequestPost as feePost } from '../../functions/api/operator/delivery-fee.js';
 import { onRequestGet as todayGet } from '../../functions/api/operator/today.js';
+import { onRequestPost as ordersPost } from '../../functions/api/operator/orders.js';
 import { onRequestPost as trucksPost } from '../../functions/api/operator/trucks.js';
 import { onRequestPost as availabilityPost } from '../../functions/api/operator/availability.js';
 import { onRequestPost as ackPost } from '../../functions/api/operator/orders/[orderId]/acknowledge.js';
@@ -138,12 +139,12 @@ let feeText, plainText, addressText;
   ok('  and it promises nothing it should not', acknowledgmentCopyProblems(plainText).length === 0, acknowledgmentCopyProblems(plainText));
 
   /* WITH THE FEE: 51 minutes, a Junior and a Sophomore. */
-  const far = w.order('Shawn Fixture', { items: [{ package: 'JUNIOR', quantity: 1 }, { package: 'SOPHOMORE', quantity: 1 }], due: 40000 });
+  const far = w.order('Shawn Fixture', { items: [{ package: 'JUNIOR', quantity: 1 }, { package: 'SOPHOMORE', quantity: 1 }], due: 40400 });
   await w.measure(far, 51);
   const a1 = await w.ackFor(far);
   feeText = a1.suggested_text;
-  eq('a far order (a Junior and a Sophomore is two loads: $20 x 1.75 = $35): the confirmation carries the fee, and says so', a1.ack_fee && [a1.ack_fee.kind, a1.ack_fee.fee_cents, a1.ack_fee.total_cents, a1.ack_fee.minutes, a1.ack_fee.trips], ['FEE', 3500, 43500, 51, 2]);
-  eq('  the exact text', feeText, 'Hi Shawn, this is Lyle with High School Firewood. Thank you for your order of a Junior and a Sophomore, stacked. Because your address is a longer drive from our barn, delivery to you has a $35 long-distance delivery fee, so your total would be $435. Does that work for you? Just reply YES and we will get you on the schedule. What’s the earliest and latest we can deliver on ' + day + '?');
+  eq('a far order (a Junior and a Sophomore is two loads: $20 x 1.75 = $35): the confirmation carries the fee, and says so', a1.ack_fee && [a1.ack_fee.kind, a1.ack_fee.fee_cents, a1.ack_fee.total_cents, a1.ack_fee.minutes, a1.ack_fee.trips], ['FEE', 3500, 43900, 51, 2]);
+  eq('  the exact text', feeText, 'Hi Shawn, this is Lyle with High School Firewood. Thank you for your order of a Junior and a Sophomore, stacked. Because your address is a longer drive from our barn, delivery to you has a $35 long-distance delivery fee, so your total would be $439. Does that work for you? Just reply YES and we will get you on the schedule. What’s the earliest and latest we can deliver on ' + day + '?');
   ok('  no em dash, and the copy check accepts the owner’s own fee sentence', !/—/.test(feeText) && acknowledgmentCopyProblems(feeText).length === 0, acknowledgmentCopyProblems(feeText));
   eq('  one variant, as before', (a1.variants || []).map((v) => v.id), ['RECOMMENDED']);
 
@@ -196,6 +197,25 @@ let feeText, plainText, addressText;
   /* Signed by whoever is signed in; Bray's reads Bray. */
   const asBray = (await w.due(BRAY)).find((m) => m.order_id === far);
   ok('signed by the person opening it (Bray reads "this is Bray")', /^Hi Shawn, this is Bray with High School Firewood\. Thank you for your order of/.test(asBray.suggested_text), asBray.suggested_text);
+}
+
+/* ============================================================================ 2b. PRODUCTION PRICES */
+console.log('\n== 2b. at the standards the server prices with, the total is the order\u2019s amount due plus the fee ==');
+{
+  /* Not a hand-set fixture price: the order goes through the real order endpoint, which prices it from the active standards
+     (a Junior $295 and a Sophomore $109 = $404; with the $35 fee for two loads, $439). */
+  const w = world();
+  const res = await ordersPost({ request: new Request('https://x/api/operator/orders', { method: 'POST',
+    headers: { Authorization: 'Bearer t', 'Content-Type': 'application/json', 'X-HSF-Test-Road-Minutes': '51', 'X-HSF-Test-Road-Miles': '30' },
+    body: JSON.stringify({ source_type: 'MANUAL', source_key: 'cwf-prod', customer_name: 'Shawn Fixture', phone: '(555) 010-4411',
+      address: '1 Fixture Rd, Ball Ground, GA', service: 'STACKED', requested_date: DAY, source_timestamp: NOW,
+      items: [{ package: 'JUNIOR', quantity: 1 }, { package: 'SOPHOMORE', quantity: 1 }] }) }), env: w.env, params: {}, waitUntil: () => {} });
+  const id = (await res.json()).order_id;
+  const o = w.raw.prepare('SELECT amount_due_cents, amount_override_cents, distance_state FROM orders WHERE id = ?').get(id);
+  eq('the server priced a Junior and a Sophomore, stacked, at $404', [o.amount_due_cents, o.distance_state], [40400, 'AWAITING_DISTANCE_FEE_APPROVAL']);
+  const a = await w.ackFor(id);
+  eq('the confirmation\u2019s total is the amount due plus the fee ($404 + $35 = $439)', [a.ack_fee.fee_cents, a.ack_fee.total_cents, a.ack_fee.total_cents - o.amount_due_cents], [3500, 43900, 3500]);
+  ok('  and the words say $439', /so your total would be \$439\. Does that/.test(a.suggested_text), a.suggested_text);
 }
 
 /* ============================================================================ 3. THE FIGURE */
