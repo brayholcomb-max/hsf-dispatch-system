@@ -8,6 +8,7 @@
 import { DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from './comms.mjs';
 import { customerSalutation, properFirstName, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 import { ACK_SENT, acknowledgmentVariants, acknowledgmentText } from './acknowledgment.mjs';
+import { hasNoPackage } from './no-package.mjs';
 import { businessToday, tomorrowOf, businessDayRange, businessHHMM } from './business-date.mjs';
 import { clockWords } from './delivery-window.mjs';
 import { promiseWindow, dayBeforeRouteText, dayBeforeUpdateText, whenWords,
@@ -152,6 +153,9 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
   const { results: unacked = [] } = await pre.unacked;
 
   for (const o of unacked) {
+    /* NO PLAIN THANK-YOU FOR AN ORDER WITH NO PACKAGE (intake-no-package-1). Lyle gets one NO_PACKAGE card
+       that asks what the customer wants; the acknowledgment comes back once the order has a package. */
+    if (hasNoPackage(o)) continue;
     const age = hoursSince(o.created_at);
     const phoneDigits = String(o.phone || '').replace(/\D/g, '');
     const reachable = phoneDigits.length >= 10;
