@@ -419,7 +419,11 @@
      it prints none: it says HSF recorded it, and shows the payment only if the SERVER sent the one it recorded.
      A stop this driver finished (or marked UNPAID) on this phone has a local result and is never this case. */
   function serverOnlyDone(s) {
-    return !!(s && s.status === 'COMPLETE' && s.serverDone && s.result &&
+    /* sharedStopId = the stop came from the server's route; no payMethod and no completedAt = this phone never
+       finished it (finish-stop stamps completedAt on every stop a driver finishes here, free deliveries too). The
+       serverDone flag is deliberately NOT required: a phone that laid these stops down on 4.20.3 / 4.20.4 never
+       got it, and must stop printing UNPAID the moment it runs this build. */
+    return !!(s && s.status === 'COMPLETE' && s.sharedStopId && s.result &&
       !s.result.payMethod && !s.result.completedAt);
   }
   function serverPayLine(s) {

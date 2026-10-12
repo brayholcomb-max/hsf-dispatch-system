@@ -398,6 +398,19 @@ export function applyRouteSync(local, remote, plan, makeStop) {
     kept.push(fresh);
   });
 
+  /* A stop the server finished that this phone never did (4.20.5): keep what HSF recorded for it current, so the
+     phone can show the payment HSF has instead of guessing. A stop with a local completion is never touched. */
+  const remoteByOrder = new Map((remote.stops || []).map((rs) => [rs.order_id, rs]));
+  kept.forEach((ls) => {
+    const rs = ls.sharedOrderId ? remoteByOrder.get(ls.sharedOrderId) : null;
+    if (rs && rs.status === 'COMPLETE' && ls.status === 'COMPLETE' && ls.result
+        && !ls.result.completedAt && !ls.result.payMethod) {
+      const seed = stopSeedFromSnapshot(rs);
+      ls.serverDone = true;
+      ls.serverPay = seed.serverPay;
+    }
+  });
+
   /* Order by the operator's sequence, with any locally-added manual stops last. */
   const seqOf = new Map((remote.stops || []).map((rs) => [rs.order_id, Number(rs.stop_sequence) || 999]));
   kept.sort((a, b) => (seqOf.get(a.sharedOrderId) ?? 999) - (seqOf.get(b.sharedOrderId) ?? 999));

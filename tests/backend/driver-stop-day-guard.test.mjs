@@ -265,6 +265,17 @@ console.log('\n== a stop HSF finished shows what HSF recorded, and never "UNPAID
   eq('seed: a done stop with no payment row has serverPay null (and so no payment line on the phone)', [bare.serverDone, bare.serverPay], [true, null]);
   const oldServer = seed({ stop_id: 'p4', order_id: 'o4', status: 'COMPLETE', snapshot: snapOf });
   eq('seed: a route from a server that sends no recorded_payment is handled the same way', [oldServer.serverDone, oldServer.serverPay], [true, null]);
+  /* A phone that laid its stops down on 4.20.3 / 4.20.4 holds COMPLETE stops with no serverPay: a later sync
+     brings what HSF recorded onto them, and never touches a stop this phone finished itself. */
+  const legacy = { id: 'l1', sharedOrderId: 'o1', sharedStopId: 'p1', status: 'COMPLETE', result: {}, flow: {} };
+  const mine = { id: 'l2', sharedOrderId: 'o2', sharedStopId: 'p2', status: 'COMPLETE', result: { payMethod: 'UNPAID', completedAt: 1 }, flow: {} };
+  const remoteDay = { route: { route_id: 'rte_l', route_date: DAY, version: 3 }, stops: [
+    { stop_id: 'p1', order_id: 'o1', status: 'COMPLETE', stop_sequence: 1, snapshot: snapOf, recorded_payment: bySeq(1).recorded_payment },
+    { stop_id: 'p2', order_id: 'o2', status: 'COMPLETE', stop_sequence: 2, snapshot: snapOf, recorded_payment: { method: 'CASH', verified_amount_cents: 100 } }] };
+  const synced = applyRouteSync({ stops: [legacy, mine], sharedRoute: { route_id: 'rte_l', route_date: DAY, version: 1 } }, remoteDay,
+    { action: 'UPDATE_AVAILABLE', update: [], add: [], remove: [] }, () => ({}));
+  eq('sync: a server-done stop with no local record gets the payment HSF recorded', synced.stops.find((x) => x.id === 'l1').serverPay, { method: 'CASH', cents: 29500 });
+  eq('sync: a stop this phone finished is left exactly as it is', [synced.stops.find((x) => x.id === 'l2').serverPay, synced.stops.find((x) => x.id === 'l2').result.payMethod], [undefined, 'UNPAID']);
   const todo = seed({ stop_id: 'p5', order_id: 'o5', status: 'PENDING', snapshot: snapOf });
   eq('seed: a stop still to do carries neither key (a seed can never mark a stop being worked as done)',
     [Object.prototype.hasOwnProperty.call(todo, 'serverDone'), Object.prototype.hasOwnProperty.call(todo, 'serverPay')], [false, false]);

@@ -181,6 +181,15 @@ try {
   ok('it offers no payment correction', await chrome.eval(`!document.querySelector('[data-act="reopen-stop"]')`));
   await chrome.screenshot('server-done-1-paid-390');
 
+  console.log('\n== a phone that laid this stop down on 4.20.3 / 4.20.4 (no serverDone, no serverPay) ==');
+  await chrome.eval(`(function(){ var s = window.HSFApp.getShift().stops.find(function (x) { return x.id === ${JSON.stringify(A.id)}; });
+    delete s.serverDone; delete s.serverPay; window.HSFApp.saveShift(); return 1; })()`);
+  const tOld = await screen(A.id);
+  ok('it still says Done, recorded by HSF', /Recorded by HSF/i.test(tOld), tOld.slice(0, 300));
+  ok('it NEVER says UNPAID', !/UNPAID/i.test(tOld), tOld.slice(0, 400));
+  await chrome.eval(`(function(){ var s = window.HSFApp.getShift().stops.find(function (x) { return x.id === ${JSON.stringify(A.id)}; });
+    s.serverDone = true; s.serverPay = { method: 'CASH', cents: 29500 }; window.HSFApp.saveShift(); return 1; })()`);
+
   console.log('\n== the stop HSF finished with no payment on record ==');
   const tB = await screen(B.id);
   ok('it says Done, recorded by HSF', /Recorded by HSF/i.test(tB), tB.slice(0, 300));
