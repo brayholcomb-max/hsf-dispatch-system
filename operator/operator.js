@@ -13744,7 +13744,13 @@
               (dr.review_bonus_count ? '' : ' (none confirmed)'),
             (dr.referral_bonus_cents ? 'Referral bonus: <strong>' + esc(dr.display.referral_bonus) + '</strong>' +
               (dr.referral_bonus_count > 1 ? ' (' + dr.referral_bonus_count + ' orders)' : '') : null),
-            'Tips he keeps: <strong>' + esc(dr.display.tips) + '</strong>'
+            /* TIPS ARE HIS, AND ONLY WHAT REACHED HSF IS OWED (operator-release-b-2): say which part is which. */
+            (dr.tips_hsf_holds_cents > 0
+              ? 'Tip money HSF holds for him: <strong>' + esc(dr.display.tips_hsf_holds) + '</strong> (his money, not revenue, not an expense; HSF owes him this)'
+              : null),
+            (dr.tips_hsf_holds_cents > 0
+              ? (dr.tips_cash_kept_cents > 0 ? 'Tips he kept in cash: <strong>' + esc(dr.display.tips_cash_kept) + '</strong> (not owed)' : null)
+              : 'Tips he keeps: <strong>' + esc(dr.display.tips) + '</strong>')
           ]) +
           '<p>' + owed + '</p>' +
         '</section>';

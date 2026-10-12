@@ -14,7 +14,7 @@
 import { getStandardsByRev } from './standards.mjs';
 import { priceItems, normalizeItems } from './order-items.mjs';
 import { customerAmountFor } from './price-truth.mjs';
-import { effectiveTipSql } from './tip-truth.mjs';
+import { effectiveTipSql, tipSplit, tipsHeldByHsf } from './tip-truth.mjs';
 
 const METHODS = ['CASH', 'CHECK', 'VENMO', 'ZELLE'];
 const PHYSICAL = new Set(['CASH', 'CHECK']);
@@ -358,6 +358,9 @@ export async function moneyByDriver(db, date) {
      from the endpoint to the button rather than by testing the endpoint alone,
      which is the difference between a tested endpoint and a delivered
      workflow. */
+  /* TIPS, SAID HONESTLY (operator-release-b-2). A recorded tip is the driver's; only the part that reached HSF is owed to him, and the
+     rest is cash he already has (tip-truth.mjs). "Tips he keeps $25" said both as one number. */
+  const heldTips = await tipsHeldByHsf(db, date).catch(() => new Map());
   const drivers = [...byDriver.values()].map((c) => {
     /* What the customers still owe, less what has been written off — a debt
        the Operator has decided not to pursue is not an outstanding task, and
@@ -391,6 +394,9 @@ export async function moneyByDriver(db, date) {
     }
     c.settled = c.outstanding_cents === 0 && !c.unpaid.length &&
       !c.needs_verification.length && !c.mismatches.length && !c.short_paid.length;
+    const tipParts = tipSplit({ recordedCents: c.tips_cents, hsfHoldsCents: heldTips.get(c.driver_id) || 0 });
+    c.tips_hsf_holds_cents = tipParts.hsf_holds_cents;
+    c.tips_cash_kept_cents = tipParts.kept_by_driver_cents;
     c.display = {
       cash: money(c.by_method.CASH), checks: money(c.by_method.CHECK),
       venmo: money(c.by_method.VENMO), zelle: money(c.by_method.ZELLE),
@@ -400,7 +406,9 @@ export async function moneyByDriver(db, date) {
       outstanding: money(c.outstanding_cents),
       physical_with_driver: money(c.physical_with_driver_cents),
       written_off: money(c.written_off_cents),
-      tips: money(c.tips_cents)
+      tips: money(c.tips_cents),
+      tips_hsf_holds: money(c.tips_hsf_holds_cents),
+      tips_cash_kept: money(c.tips_cash_kept_cents)
     };
     return c;
   }).sort((a, b) => (b.outstanding_cents - a.outstanding_cents) ||

@@ -482,6 +482,9 @@ console.log('\n== one day with every category: each total exact, nothing bleeds 
     [rev.collected_cents, rev.tips_cents], [59000, 500]);
   const byDrv = await moneyByDriver(db, D);
   eq('  the per-driver expected figure is the two prices, not a cent of tip', byDrv.totals.expected_cents, 59000);
+  eq('  the day review says which tip is which: $5.00 HSF holds for him, $20.00 he kept in cash',
+    [byDrv.drivers[0].tips_hsf_holds_cents, byDrv.drivers[0].tips_cash_kept_cents, byDrv.drivers[0].display.tips_hsf_holds, byDrv.drivers[0].display.tips_cash_kept],
+    [500, 2000, '$5.00', '$20.00']);
   ok('  the pay text names the review, the referral and the tip HSF holds',
     /Referral bonus: \$30\.00/.test(line.pay_text || '') && /\$5\.00/.test(line.pay_text || '') && /Tip money HSF received for you: \$5\.00/.test(line.pay_text || ''), line.pay_text);
 }
