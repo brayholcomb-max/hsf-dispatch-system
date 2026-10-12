@@ -63,6 +63,20 @@ export function stopSeedFromSnapshot(remoteStop) {
        for ETA and START DRIVING. The key is only present when the server says COMPLETE, so a seed can never
        blank the status of a stop the driver is working. */
     ...(remoteStop.status === 'COMPLETE' ? { status: 'COMPLETE' } : {}),
+    /* WHAT THE PHONE MAY SAY ABOUT SUCH A STOP (4.20.5, livefix-2). A stop done on the server has no local
+       payment record on a re-download, a reinstall or a second device, and the screens used to read that gap as
+       "UNPAID". serverDone marks it as the server's record; serverPay is the payment the server recorded for it
+       (route payload recorded_payment), or null when the route did not carry one. The phone prints no
+       payment line for a server-done stop unless serverPay is present. */
+    ...(remoteStop.status === 'COMPLETE' ? {
+      serverDone: true,
+      serverPay: (remoteStop.recorded_payment && remoteStop.recorded_payment.method)
+        ? { method: String(remoteStop.recorded_payment.method).toUpperCase(),
+            cents: (remoteStop.recorded_payment.verified_amount_cents === null
+                    || remoteStop.recorded_payment.verified_amount_cents === undefined)
+              ? null : Number(remoteStop.recorded_payment.verified_amount_cents) }
+        : null
+    } : {}),
 
     name: s.name || '',
     /* Only ever the title the Operator actually recorded. When it is blank the

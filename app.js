@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.20.4';
+  var APP_BUILD = 'Driver build 4.20.5';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -411,8 +411,28 @@
      survives the end-of-shift customer-data wipe. Practice writes nothing. */
   var TIMING_KEY = 'hsf_driver_timing_v1';
 
+  /* A STOP THE SERVER SAYS IS DONE, THAT THIS PHONE NEVER FINISHED (4.20.5, livefix-2).
+
+     After a re-download, a reinstall or another device, a COMPLETE stop arrives with no local result: no payment
+     method, no completion time. Reading that as "UNPAID" put "Payment: UNPAID $295.00" in front of a driver for
+     a stop that was paid, and invited him to collect twice. This phone has no payment record for such a stop, so
+     it prints none: it says HSF recorded it, and shows the payment only if the SERVER sent the one it recorded.
+     A stop this driver finished (or marked UNPAID) on this phone has a local result and is never this case. */
+  function serverOnlyDone(s) {
+    return !!(s && s.status === 'COMPLETE' && s.serverDone && s.result &&
+      !s.result.payMethod && !s.result.completedAt);
+  }
+  function serverPayLine(s) {
+    var p = s && s.serverPay;
+    var m = p && p.method ? String(p.method).toUpperCase() : '';
+    if (!m) return '';
+    if (m === 'UNPAID') return 'UNPAID $' + money(fromCents(stopDueCents(s)));
+    return m + ((p.cents === null || p.cents === undefined || p.cents === '') ? '' : ' $' + money(fromCents(Number(p.cents))));
+  }
+
   function recordTiming(s) {
     if (practiceState.active) return;
+    if (serverOnlyDone(s)) return;   // HSF holds this stop's record; nothing of ours to time
     var list = readJSON(TIMING_KEY, []);
     if (!Array.isArray(list)) list = [];
     var arrived = s.flow.arrivedAt || null;
@@ -765,7 +785,7 @@
   }
 
   function recordPaymentMilestone(s) {
-    if (!s || !s.result || !s.result.payMethod) return;
+    if (!s || !s.result || !s.result.payMethod || serverOnlyDone(s)) return;
     if (s.flow.paymentRecordedAt) { paymentCorrection(s); return; }
     var at = Date.now();
     var payload = paymentMilestonePayload(s);
@@ -785,6 +805,7 @@
      facts actually differ, so walking back and forth through the wizard cannot
      manufacture money movement. */
   function paymentCorrection(s) {
+    if (serverOnlyDone(s)) return;
     var now = JSON.stringify(paymentMilestonePayload(s));
     if (now === s.flow.paymentRecordedAs) return;
     /* A CORRECTION IS A NEW EVENT, not a re-send of the milestone: it carries a
@@ -1238,6 +1259,8 @@
       bvDismissed: false,     // driver chose KEEP CUSTOM on the Better Value prompt
       reopened: false,        // completed stop currently being edited
       corrected: false,       // a CORRECTION was generated for this stop
+      serverDone: false,      // the server says this stop is COMPLETE (set by the route seed)
+      serverPay: null,        // the payment HSF recorded for it, if the route carried one: {method, cents}
       timingRecorded: false,
       /* WHICH TRUCKLOAD THIS CUSTOMER IS ON (5.0H.18, Gate 4).
 
@@ -6870,6 +6893,11 @@
 
   function buildCompleteMessage(s) {
     var r = s.result;
+    /* The server finished this stop; this phone has no payment record of its own. Never print UNPAID for it. */
+    if (serverOnlyDone(s)) {
+      var sp = serverPayLine(s);
+      return 'Done. Recorded by HSF' + (sp ? '. Payment: ' + sp : '') + '.';
+    }
     /* v4.4: never invent an amount. Blank amount => method only, except
        UNPAID which always reports the known amount due. */
     var payment;
@@ -6937,7 +6965,8 @@
     var entry = obCompleteEntry(s);
     var sent = entry && entry.status === 'SENT';
 
-    var payLine = r.payMethod === 'UNPAID' || !r.payMethod
+    var payLine = serverOnlyDone(s) ? (serverPayLine(s) || 'Recorded by HSF')
+      : r.payMethod === 'UNPAID' || !r.payMethod
       ? 'UNPAID $' + money(fromCents(stopDueCents(s)))
       : r.payMethod + (String(r.amountCollected || '').trim() === '' ? ' (amount not verified)' : ' $' + money(parseMoney(r.amountCollected)));
 
@@ -6998,6 +7027,24 @@
   /* Completed-stop summary: what was recorded, EDIT access per category, and
      the correction workflow. The first edit snapshots the original values. */
   function renderCompletedSummary(s) {
+    /* Done on the server, nothing finished here: say so, show the payment only if HSF sent it, offer no message and
+       no corrections (this phone has no completion to correct, and a made-up one would go to the Outbox). */
+    if (serverOnlyDone(s)) {
+      var spl = serverPayLine(s);
+      return {
+        title: s.name || 'Stop',
+        showBack: true,
+        html:
+          '<div class="statusstrip statusstrip--ok"><span class="statusstrip-dot"></span>DONE \u2014 RECORDED BY HSF</div>' +
+          '<div class="card"><dl class="kvlist">' +
+            '<div class="kv"><dt>Stop</dt><dd>Done. Recorded by HSF</dd></div>' +
+            (spl ? '<div class="kv"><dt>Payment</dt><dd>' + esc(spl) + '</dd></div>' : '') +
+          '</dl></div>' +
+          '<p class="sub">This delivery was finished and recorded by HSF. Nothing is left to do here. ' +
+            'If something about it is wrong, call the Operator at ' + esc(settings.operatorPhone || '(404) 555-0188') + '.</p>' +
+          btn('Back to the route', 'goto-stops', 'btn--primary')
+      };
+    }
     var entry = obCompleteEntry(s);
     return {
       title: s.name || 'Stop',
@@ -10358,6 +10405,7 @@
     'finish-stop': function (d) {
       var s = getStop(d.id);
       if (!s) return;
+      if (serverOnlyDone(s)) return;   // HSF already holds this stop; no COMPLETE message from here
       if (!stepGate(s).ok) { toast(stepGate(s).why || 'Finish this step first'); return; }
       var entry = obAdd('COMPLETE', buildCompleteMessage(s), { stopId: s.id, customer: s.name });
       if (!s.flow.completeMessageCreatedAt) s.flow.completeMessageCreatedAt = entry.createdAt;
@@ -10454,6 +10502,7 @@
     'reopen-stop': function (d) {
       var s = getStop(d.id);
       if (!s || s.status !== 'COMPLETE') return;
+      if (serverOnlyDone(s)) return;   // nothing local to reopen or correct
       snapshotCompletion(s);
       s.reopened = true;
       if (d.step === 'edit') { saveShift(); go('stopedit/' + s.id); return; }
@@ -10465,6 +10514,7 @@
     'correction-review': function (d) {
       var s = getStop(d.id);
       if (!s) return;
+      if (serverOnlyDone(s)) return;
       var diff = correctionDiff(s);
       if (!diff.length) {
         s.reopened = false;
@@ -10652,6 +10702,7 @@
     'complete-copy': function (d) {
       var s = getStop(d.id);
       if (!s) return;
+      if (serverOnlyDone(s)) return;   // no COMPLETE message for a stop HSF recorded
       var entry = obAdd('COMPLETE', buildCompleteMessage(s), { stopId: s.id, customer: s.name });
       if (!s.flow.completeMessageCreatedAt) { s.flow.completeMessageCreatedAt = entry.createdAt; saveShift(); }
       copyText(entry.text);   // copy never marks sent
@@ -10659,6 +10710,7 @@
     'complete-share': function (d) {
       var s = getStop(d.id);
       if (!s) return;
+      if (serverOnlyDone(s)) return;   // no COMPLETE message for a stop HSF recorded
       var entry = obAdd('COMPLETE', buildCompleteMessage(s), { stopId: s.id, customer: s.name });
       if (!s.flow.completeMessageCreatedAt) { s.flow.completeMessageCreatedAt = entry.createdAt; saveShift(); }
       obShare(entry.id);

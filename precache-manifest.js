@@ -36,8 +36,10 @@
    v66: 4.20.3 - livefix-2: a stop the server says is COMPLETE stays done when its route is downloaded
    again; a refused tap for a finished earlier day (STOP_DAY_OVER) makes the phone fetch today's route.
    v67: 4.20.4 - livefix-2: Senior is the fixed $1,199 on the phone (pricing.js), never 3 x the Junior price.
+   v70: 4.20.5 - livefix-2: a stop HSF finished that this phone never did shows "Done. Recorded by HSF", never
+   Payment: UNPAID; the route carries the payment HSF recorded (if any). (v68 and v69 are used on other branches.)
    (v53-v64 are left free for parked branches.) */
-self.HSF_CACHE = 'hsf-driver-v67';
+self.HSF_CACHE = 'hsf-driver-v70';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

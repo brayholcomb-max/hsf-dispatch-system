@@ -241,6 +241,35 @@ console.log('\n== a phone that downloads a finished route does not lay out undon
   eq('installing the route: the delivered stop is Done, the other is still to do', applied.stops.map((x) => x.status), ['COMPLETE', 'PENDING']);
 }
 
+console.log('\n== a stop HSF finished shows what HSF recorded, and never "UNPAID" it did not record (4.20.5) ==');
+{
+  ins(raw, 'payment_status', { route_stop_id: SAT1, method: 'CASH', verified_amount_cents: 29500, reconciliation_status: 'PENDING', updated_at: ts });
+  ins(raw, 'payment_status', { route_stop_id: SAT2, method: 'ZELLE', verified_amount_cents: null, reconciliation_status: 'FLAGGED', updated_at: ts });
+  const sat = await current('drv_warrick', '?date=' + SAT);
+  const bySeq = (sq) => sat.data.stops.find((x) => x.stop_sequence === sq);
+  eq('a paid stop carries the method and amount HSF recorded', bySeq(1).recorded_payment, { method: 'CASH', verified_amount_cents: 29500 });
+  eq('an electronic payment with no verified amount carries the method and a null amount', bySeq(2).recorded_payment, { method: 'ZELLE', verified_amount_cents: null });
+  eq('a done stop with NO payment row carries null (the phone then prints no payment line)', bySeq(3).recorded_payment, null);
+  const sun = await current('drv_warrick');
+  eq('a stop still to do carries no recorded payment', sun.data.stops[0].recorded_payment, null);
+
+  /* THE PHONE: the seed that a re-download lays on a server-done stop. */
+  const seed = (rs) => stopSeedFromSnapshot(rs);
+  const snapOf = { name: 'A', address: '1 Way', pkg: 'JUNIOR' };
+  const paid = seed({ stop_id: 'p1', order_id: 'o1', status: 'COMPLETE', snapshot: snapOf, recorded_payment: bySeq(1).recorded_payment });
+  eq('seed: a server-done stop is marked serverDone', paid.serverDone, true);
+  eq('seed: and carries the server\u2019s payment', paid.serverPay, { method: 'CASH', cents: 29500 });
+  const electronic = seed({ stop_id: 'p2', order_id: 'o2', status: 'COMPLETE', snapshot: snapOf, recorded_payment: bySeq(2).recorded_payment });
+  eq('seed: an unverified electronic amount stays null, never 0', electronic.serverPay, { method: 'ZELLE', cents: null });
+  const bare = seed({ stop_id: 'p3', order_id: 'o3', status: 'COMPLETE', snapshot: snapOf, recorded_payment: null });
+  eq('seed: a done stop with no payment row has serverPay null (and so no payment line on the phone)', [bare.serverDone, bare.serverPay], [true, null]);
+  const oldServer = seed({ stop_id: 'p4', order_id: 'o4', status: 'COMPLETE', snapshot: snapOf });
+  eq('seed: a route from a server that sends no recorded_payment is handled the same way', [oldServer.serverDone, oldServer.serverPay], [true, null]);
+  const todo = seed({ stop_id: 'p5', order_id: 'o5', status: 'PENDING', snapshot: snapOf });
+  eq('seed: a stop still to do carries neither key (a seed can never mark a stop being worked as done)',
+    [Object.prototype.hasOwnProperty.call(todo, 'serverDone'), Object.prototype.hasOwnProperty.call(todo, 'serverPay')], [false, false]);
+}
+
 console.log('\n== the phone: a closed earlier day does not hold today\u2019s route behind a banner ==');
 {
   const sunday = { route: { route_id: 'rte_sun', route_date: DAY, version: 1 },

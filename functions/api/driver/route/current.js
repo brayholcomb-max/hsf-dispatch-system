@@ -147,9 +147,12 @@ export const onRequestGet = handler(async (context) => {
             a.amount_due_cents AS amend_amount,
             a.reason          AS amend_reason,
             a.created_at      AS amend_at,
-            a.seq             AS amend_seq
+            a.seq             AS amend_seq,
+            ps.method         AS pay_method,
+            ps.verified_amount_cents AS pay_verified_cents
        FROM route_stops s
        JOIN orders o ON o.id = s.order_id
+       LEFT JOIN payment_status ps ON ps.route_stop_id = s.id
        LEFT JOIN route_stop_amendments a
               ON a.route_stop_id = s.id
              AND a.seq = (SELECT MAX(seq) FROM route_stop_amendments
@@ -403,6 +406,17 @@ export const onRequestGet = handler(async (context) => {
           ...base,
           is_current: isCurrent,
           detail_withheld: false,
+          /* WHAT HSF RECORDED AS PAID FOR A STOP THAT IS DONE (4.20.5, livefix-2).
+
+             A phone that downloads a finished stop again (re-download, reinstall, a second device) has no local
+             payment record, and used to show "Payment: UNPAID $295.00" for a stop that was paid. The recorded method
+             and verified amount are sent for a stop that is done, so the phone shows what HSF has, or nothing; it
+             never invents UNPAID. Null for a stop still to do and for a done stop with no payment row. */
+          recorded_payment: (isDone && s.pay_method)
+            ? { method: String(s.pay_method).toUpperCase(),
+                verified_amount_cents: s.pay_verified_cents === null || s.pay_verified_cents === undefined
+                  ? null : Number(s.pay_verified_cents) }
+            : null,
           /* amount as a dollar string too: the Driver app's stop model stores
              amountDue as text and never does float math. */
           amount_due_display: (snap.amount_due_cents === null || snap.amount_due_cents === undefined)
