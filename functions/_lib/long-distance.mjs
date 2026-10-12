@@ -226,7 +226,7 @@ export function feePresentation({ state, feeCents = null, subtotalCents = null, 
 export function customerMessage({ surchargeCents, totalCents }) {
   if (surchargeCents === null || surchargeCents === undefined ||
       totalCents === null || totalCents === undefined) return null;
-  return 'Thanks for your order. Your address is outside our standard delivery area, ' +
+  return 'Thanks for your order. Your address is more than a ' + FREE_MINUTES + '-minute drive from our barn, ' +
     'so delivery has a ' + money(surchargeCents) + ' long-distance fee, making your total ' +
     money(totalCents) + '. Would you like us to continue?';
 }
@@ -258,7 +258,7 @@ export function feeQuoteText({ feeCents, totalCents = null, customerName, title 
   const totalPart = totalCents === null || totalCents === undefined
     ? '' : ', so your total would be ' + said(totalCents);
   return withoutEmDash('Hi ' + who + ', ' + senderPhrase(actor) +
-    ' Because your address is a longer drive from our barn, delivery to you has a ' + said(feeCents) +
+    ' Because your address is more than a ' + FREE_MINUTES + '-minute drive from our barn, delivery to you has a ' + said(feeCents) +
     ' long-distance delivery fee' + totalPart + '. Does that work for you? ' +
     'Just reply YES and we will get you on the schedule.');
 }
