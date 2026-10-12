@@ -23,6 +23,7 @@ import { businessToday, businessDayRange, businessStamp } from './business-date.
 import { daysNeedingReview, dayReviewTitle } from './day-review.mjs';
 import { followUpQueue, followUpsSettled, queueTitle, queueDetail } from './customer-follow-up.mjs';
 import { HOLDING_TRIGGERS } from './route-repair-auto.mjs';
+import { hasNoPackage, noPackageSummary, noPackageDetail, NO_PACKAGE_SETTLE_MINUTES, NO_PACKAGE_OPEN_STATUSES } from './no-package.mjs';
 
 export const TYPES = [
   'ACKNOWLEDGE', 'DAY_BEFORE', 'APPROVE_ROUTE', 'REAPPROVE',
@@ -45,7 +46,10 @@ export const TYPES = [
   'TRUCK_CAPACITY_CONCERN',
   /* A customer one of the kids referred, whose referrer is not driving that day. Blocks APPROVE & SEND for
      the day until he is driving or the owner chooses to deliver without him. See referral-pins.mjs. */
-  'REFERRER_NOT_DRIVING'
+  'REFERRER_NOT_DRIVING',
+  /* intake-no-package-1 - an order came through with no package. Lyle asks the customer what they want;
+     the card clears when the order has a package or a custom line. See _lib/no-package.mjs. */
+  'NO_PACKAGE'
 ];
 
 export const URGENCY_RANK = { CRITICAL: 0, HIGH: 1, NORMAL: 2, LOW: 3 };
@@ -96,7 +100,9 @@ const GRACE_HOURS = {
      agrees. Shown at once (NORMAL, so never a notification) — a flag that stays
      hidden for a day is not a flag. */
   TRUCK_CAPACITY_CONCERN: 0,
-  REFERRER_NOT_DRIVING: 0
+  REFERRER_NOT_DRIVING: 0,
+  /* Present at once (after the settle minutes in no-package.mjs): the customer is waiting to be asked. */
+  NO_PACKAGE: 0
 };
 
 const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
@@ -240,7 +246,7 @@ export { raise, raiseMany, raiseStatement, discharge, dischargeMany };
 
 /* Re-derive the whole picture. Cheap enough to run on every TODAY load, which
    keeps the list honest without a cron job to go wrong. */
-export async function deriveObligations(db, { date = null } = {}) {
+export async function deriveObligations(db, { date = null, noPackageSettleMinutes = NO_PACKAGE_SETTLE_MINUTES } = {}) {
   const today = date || businessToday();
   const tomorrow = new Date(Date.parse(today + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
 
@@ -266,7 +272,7 @@ export async function deriveObligations(db, { date = null } = {}) {
   const quiet = (p) => { p.catch(() => {}); return p; };
   const pre = {
     unacked: quiet(db.prepare(
-        `SELECT o.id, o.customer_name, o.created_at FROM orders o
+        `SELECT o.id, o.customer_name, o.created_at, o.package FROM orders o
           WHERE o.order_status = 'NEW'
             AND o.archived_at IS NULL AND o.pre_cutover = 0
             AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
@@ -399,6 +405,9 @@ export async function deriveObligations(db, { date = null } = {}) {
   /* ---- ACKNOWLEDGE: an order arrived and nobody has replied ---- */
   const { results: unacked = [] } = await pre.unacked;
   for (const o of unacked) {
+    /* NO THANK-YOU FOR AN ORDER WITH NO PACKAGE (intake-no-package-1). The NO_PACKAGE card below is the
+       one job; the plain acknowledgment waits until the order has something to acknowledge. */
+    if (hasNoPackage(o)) continue;
     const late = hoursSince(o.created_at) >= GRACE_HOURS.ACKNOWLEDGE;
     pending.push({
       type: 'ACKNOWLEDGE', entityType: 'order', entityId: o.id,
@@ -927,6 +936,40 @@ export async function deriveObligations(db, { date = null } = {}) {
         `SELECT entity_id FROM operator_obligations WHERE type = 'REFERRER_NOT_DRIVING' AND completed_at IS NULL`).all();
       for (const r of openRef) {
         if (!want.has(r.entity_id)) closing.push({ type: 'REFERRER_NOT_DRIVING', entityType: 'order', entityId: r.entity_id });
+      }
+    }
+
+    /* AN ORDER THAT CAME THROUGH WITH NO PACKAGE (intake-no-package-1, 2026-10-12).
+
+       One card for Lyle per order. Raised only once the order is a few minutes old (the website's
+       complete twin row normally lands in the same pass and fills the lines in), only while the order is
+       still open and in production, and only while it has no package line. Discharged by evidence: the
+       order has a package (or the custom line), or it is canceled, archived or done. Nothing here sets a
+       package. */
+    {
+      const cutoff = new Date(Date.now() - Number(noPackageSettleMinutes) * 60000).toISOString();
+      const open = NO_PACKAGE_OPEN_STATUSES.map((x) => "'" + x + "'").join(',');
+      const { results: bare = [] } = await db.prepare(
+        `SELECT o.* FROM orders o
+          WHERE o.archived_at IS NULL AND COALESCE(o.pre_cutover, 0) = 0
+            AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+            AND o.order_status IN (${open})
+            AND TRIM(COALESCE(o.package, '')) = ''
+            AND NOT EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id)
+            AND o.created_at <= ?`).bind(cutoff).all();
+      const want = new Set();
+      for (const o of bare) {
+        if (!hasNoPackage(o)) continue;
+        want.add(o.id);
+        pending.push({
+          type: 'NO_PACKAGE', entityType: 'order', entityId: o.id, urgency: 'HIGH',
+          summary: noPackageSummary(o), detail: noPackageDetail(o)
+        });
+      }
+      const { results: openNp = [] } = await db.prepare(
+        `SELECT entity_id FROM operator_obligations WHERE type = 'NO_PACKAGE' AND completed_at IS NULL`).all();
+      for (const r of openNp) {
+        if (!want.has(r.entity_id)) closing.push({ type: 'NO_PACKAGE', entityType: 'order', entityId: r.entity_id });
       }
     }
   } catch { /* Same rule as everything above: this must never take TODAY down. */ }

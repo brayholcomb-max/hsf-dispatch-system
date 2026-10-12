@@ -25,6 +25,7 @@ import { deliveredBy, deliveredByWords } from '../../../_lib/delivered-by.mjs';
 import { followUpFor } from '../../../_lib/customer-follow-up.mjs';
 import { storableTitle, nameTruth } from '../../../_lib/customer-name.mjs';
 import { businessToday } from '../../../_lib/business-date.mjs';
+import { hasNoPackage, NO_PACKAGE_WORDS, NO_PACKAGE_OPEN_STATUSES, fillHint } from '../../../_lib/no-package.mjs';
 
 import { repairInBackground } from '../../../_lib/route-repair-auto.mjs';
 import { refreshStaffingInBackground } from '../../../_lib/staffing-refresh.mjs';
@@ -136,7 +137,14 @@ export const onRequestGet = handler(async (context) => {
     };
   }
 
+  /* NO PACKAGE CHOSEN (intake-no-package-1): the order sheet opens with this banner, and fixing it is the
+     ordinary package/custom edit below. The fill hint only SUGGESTS; nothing is ever set from it. */
+  const noPackage = hasNoPackage(order) && !sheetItems.length &&
+    NO_PACKAGE_OPEN_STATUSES.includes(String(order.order_status || '').toUpperCase());
+
   return ok({ order, pricing: pricingView, delivery_record: deliveryRecord,
+    no_package: noPackage, no_package_words: NO_PACKAGE_WORDS,
+    no_package_fill_hint: noPackage && fillHint(order),
     items: sheetItems, items_summary: pricingView.items_summary,
     custom_truth: fillTruth,
     /* NAME TRUTH (customer-messaging-1): first / last / title as HSF reads them and the greeting

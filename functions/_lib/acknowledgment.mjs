@@ -14,6 +14,7 @@ export const ACK_SENT = 'ACK_SENT';
 import { senderPhrase } from './sender-identity.mjs';
 
 import { customerSalutation, LAST_NAME_NEEDED_WORDS, withoutEmDash } from './customer-name.mjs';
+import { hasNoPackage, NO_PACKAGE_WORDS } from './no-package.mjs';
 
 import { feeQuoteSentence, FEE_SENTENCE_RE } from './long-distance.mjs';
 
@@ -88,11 +89,14 @@ export const ACK_VARIANTS = [
 
 /* THE ONE CONFIRMATION. `acknowledgmentVariants` survives as a list of exactly one, for the callers that read `variants[0]`. */
 export function acknowledgmentVariants(order, actor = null) {
+  /* NO THANK-YOU FOR AN ORDER WITH NO PACKAGE (intake-no-package-1): there is nothing to confirm yet. */
+  if (hasNoPackage(order)) return [];
   if (!ackCanBeDrafted(order)) return [];
   return ACK_VARIANTS.map((v) => ({ id: v.id, label: v.label, text: v.build(order, actor) }));
 }
 
 export function acknowledgmentText(order, opts = {}) {
+  if (hasNoPackage(order)) return null;
   if (!ackCanBeDrafted(order)) return null;
   return ACK_VARIANTS[0].build(order, opts.actor || null);
 }
@@ -221,8 +225,18 @@ export async function recordAcknowledgment(db, {
      nobody could text. ALREADY HANDLED stays available, because a phone call is
      a real thing that really happened. */
   if (!alreadyHandled) {
-    const order = await db.prepare(`SELECT phone, customer_name FROM orders WHERE id = ?`)
+    const order = await db.prepare(`SELECT phone, customer_name, package FROM orders WHERE id = ?`)
       .bind(orderId).first();
+    /* THE SAME RULE AS THE CARD, ENFORCED HERE (intake-no-package-1). A plain "thanks for your order" must
+       not be recorded as sent for an order with no package; ALREADY HANDLED (a real call) still can. */
+    if (order && hasNoPackage(order)) {
+      return {
+        recorded: false, already: false, no_package: true,
+        error: NO_PACKAGE_WORDS + ': ' + (order.customer_name || 'this order') + ' came through with no package, ' +
+          'so there is nothing to confirm yet. Ask what they want and add it to the order first, or use ' +
+          'ALREADY HANDLED if you spoke with them.'
+      };
+    }
     const digits = String((order && order.phone) || '').replace(/\D/g, '');
     if (digits.length < 10) {
       return {
@@ -318,11 +332,13 @@ export async function acknowledgmentCard(db, order0, actor = null) {
     /* WHAT THIS CONFIRMATION ALSO DOES (owner 2026-10-12): carries the long-distance fee, or asks for the address.
        Null for a plain confirmation. The sheet says it above the draft; sending it records the fee as texted. */
     ack_fee: ackFeeSummary(order.ack_ctx || null),
+    no_package: hasNoPackage(order),
 
     /* No phone means no send action at all — not a disabled button that looks
        like it might work. The same for a name HSF cannot address as Mr. + last name. */
-    action: status.sent ? null : (reachable && ackCanBeDrafted(order) ? 'I SENT THIS TEXT' : null),
-    blocked_reason: !reachable ? 'PHONE NEEDED' : (ackCanBeDrafted(order) ? null : LAST_NAME_NEEDED_WORDS),
+    action: status.sent ? null : (reachable && !hasNoPackage(order) && ackCanBeDrafted(order) ? 'I SENT THIS TEXT' : null),
+    blocked_reason: !reachable ? 'PHONE NEEDED'
+      : (hasNoPackage(order) ? NO_PACKAGE_WORDS : (ackCanBeDrafted(order) ? null : LAST_NAME_NEEDED_WORDS)),
     last_name_needed: !ackCanBeDrafted(order),
 
     sent: status.sent,

@@ -10,6 +10,7 @@ import { customerSalutation, properFirstName, LAST_NAME_NEEDED_WORDS } from './c
 import { ACK_SENT, acknowledgmentVariants, acknowledgmentText } from './acknowledgment.mjs';
 import { ackContext, ackFeeSummary, prefetchItems, packageWordsOf } from './ack-context.mjs';
 import { readPolicy } from './delivery-fee-policy.mjs';
+import { hasNoPackage } from './no-package.mjs';
 import { businessToday, tomorrowOf, businessDayRange, businessHHMM } from './business-date.mjs';
 import { clockWords } from './delivery-window.mjs';
 import { promiseWindow, dayBeforeRouteText, dayBeforeUpdateText, whenWords,
@@ -187,6 +188,9 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
   const itemsByOrder = unacked.length ? await prefetchItems(db, unacked.map((o) => o.id)) : null;
 
   for (const o0 of unacked) {
+    /* NO PLAIN THANK-YOU FOR AN ORDER WITH NO PACKAGE (intake-no-package-1). Lyle gets one NO_PACKAGE card
+       that asks what the customer wants; the acknowledgment comes back once the order has a package. */
+    if (hasNoPackage(o0)) continue;
     /* WHAT THIS ORDER'S CONFIRMATION SAYS ABOUT THE DRIVE (ack-context.mjs): null = the plain one. */
     let ackCtx = null;
     if (o0.distance_state && o0.distance_state !== 'LOCAL') {

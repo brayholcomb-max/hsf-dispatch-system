@@ -19,6 +19,7 @@ import { quoteNewOrder } from '../../_lib/distance-on-arrival.mjs';
 import { repairForNewOrders } from '../../_lib/route-repair-auto.mjs';
 import { dollarStringFromCents } from '../../_lib/db.mjs';
 import { recoveryPlanning } from '../../_lib/back-office.mjs';
+import { hasNoPackage, NO_PACKAGE_WORDS, NO_PACKAGE_OPEN_STATUSES, fillHint } from '../../_lib/no-package.mjs';
 
 /* Dollars as a person types them, in cents, or null when it cannot be read. Deliberately strict:
    a price nobody can read is a price nobody agreed. */
@@ -505,6 +506,11 @@ export const onRequestGet = handler(async (context) => {
       /* The ACTIVE tab reads this, never its own idea of a status word. */
       is_active: Number(o.is_active) === 1,
       phone_ok: digits.length >= 10,
+      /* AN ORDER WITH NO PACKAGE SAYS SO (intake-no-package-1): it is not a normal order and no screen
+         may draw it as one. Only while the order is still open; a finished one is history. */
+      no_package: hasNoPackage(o) && NO_PACKAGE_OPEN_STATUSES.includes(String(o.order_status || '').toUpperCase()),
+      no_package_words: NO_PACKAGE_WORDS,
+      no_package_fill_hint: hasNoPackage(o) && fillHint(o),
       /* THE DAY THIS IS FOR, as a field rather than a convention. Migration
          0018 wrote `COALESCE(planned_date, requested_date)` down as a comment
          and every screen re-implemented it inline. */

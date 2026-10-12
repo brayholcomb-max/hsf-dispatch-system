@@ -1383,8 +1383,9 @@
           (o.needs_review ? '<span class="pill pill--warn">DUPLICATE REVIEW</span>' : '') +
           (o.source_count > 1 ? '<span class="pill">' + o.source_count + ' SOURCES</span>' : '') +
           (!o.address ? '<span class="pill pill--bad">NO ADDRESS</span>' : '') +
+          (o.no_package ? '<span class="pill pill--bad" data-no-package>NO PACKAGE CHOSEN</span>' : '') +
         '</div>' +
-        '<p class="sub">' + esc([o.package || 'PACKAGE?', o.service || 'SERVICE?'].join(' · ')) +
+        '<p class="sub">' + esc([o.package || (o.no_package ? 'NO PACKAGE CHOSEN' : 'PACKAGE?'), o.service || 'SERVICE?'].join(' · ')) +
           (o.amount_due_display ? ' · $' + esc(o.amount_due_display) : '') + '</p>' +
         (timing ? '<p class="sub">Requested: ' + esc(timing) + '</p>' : '') +
         '<p class="sub">' + esc(o.address || '—') + '</p>' +
@@ -1425,6 +1426,13 @@
         '</p>';
     }
     if (String(o.order_status || '').toUpperCase() !== 'NEW') return '';
+    /* NO PLAIN THANK-YOU FOR AN ORDER WITH NO PACKAGE (intake-no-package-1): there is nothing to confirm
+       yet. The TODAY card asks the customer what they want; this order is not a normal order. */
+    if (o.no_package) {
+      return '<p class="statusline errline" data-no-package-ack style="margin-top:8px"><strong>NO PACKAGE CHOSEN</strong>' +
+        '<br><span class="sub">There is nothing to confirm yet. Ask what they want (TODAY has the text), ' +
+        'then add the package or the custom line here.</span></p>';
+    }
     return '<div style="margin-top:8px">' +
       (o.phone_ok === false
         ? '<span class="pill pill--bad">PHONE NEEDED</span> ' +
@@ -3772,6 +3780,22 @@
         ? one('btn--primary', 'fix-truck', ot === 'DRIVER_NEEDS_TRUCK' ? 'ADD THE TRUCK' : 'SET UP THE TRUCK',
             ' data-id="' + esc(noticeDriver) + '"')
         : one('btn--primary', 'more-open', 'OPEN DRIVERS &amp; TRUCKS', ' data-id="drivers"');
+    } else if (nx.obligation_type === 'NO_PACKAGE') {
+      /* AN ORDER WITH NO PACKAGE (intake-no-package-1). The ready text is on the card; the fix is the
+         ordinary order edit, and the card clears itself when the order has a package. */
+      actions = (nx.body_text
+          ? '<blockquote class="cardtext" data-no-package-text style="margin:8px 0;padding:8px 10px;border-left:3px solid var(--line,#999);white-space:pre-wrap;">' +
+              esc(nx.body_text) + '</blockquote>'
+          : '') +
+        '<div class="rowcard-actions">' +
+          (nx.body_text
+            ? '<button type="button" class="btn btn--primary" data-act="nopkg-sms" data-id="' + esc(nx.entity_id) + '">TEXT ' +
+                esc(String(nx.customer_first_name || 'THEM').toUpperCase()) + '</button>' +
+              '<button type="button" class="btn btn--dark" data-act="nopkg-copy" data-id="' + esc(nx.entity_id) + '">COPY TEXT</button>'
+            : '') +
+          '<button type="button" class="btn ' + (nx.body_text ? 'btn--quiet btn--sm' : 'btn--primary') + '" data-act="order-edit" data-id="' +
+            esc(nx.entity_id) + '">OPEN THIS ORDER</button>' +
+        '</div>';
     } else if (nx.obligation_type === 'REFERRER_NOT_DRIVING') {
       /* A REFERRED CUSTOMER WHOSE REFERRER IS NOT DRIVING (owner, 10/8). One action: open that day's
          drivers, to ask him. The override ("deliver without him") lives on the day itself. */
@@ -4358,7 +4382,8 @@
         (o.is_service_recovery_fulfilment
           ? ' data-act="recovery-open" data-id="' + esc(o.service_recovery_id) + '"' : '') + '>' +
       '<div class="rowcard-top"><strong>' + esc(o.customer_name || 'Unnamed') + '</strong>' +
-        '<span>' + (o.is_service_recovery_fulfilment
+        '<span>' + (o.no_package ? '<span class="pill pill--bad" data-no-package>NO PACKAGE CHOSEN</span> ' : '') +
+        (o.is_service_recovery_fulfilment
           ? (o.recovery_pricing_treatment === 'COMPLIMENTARY' ? 'No charge' : esc(money))
           : esc(money)) + '</span></div>' +
       (referrals[o.id] ? '<p class="rowcard-meta">' + refBadge(o.id) + '</p>' : '') +
@@ -4369,7 +4394,7 @@
       '<p class="rowcard-meta">' +
         /* WORDS A PERSON USES (5.0H.49C). "JUNIOR · STACKED · for 2181-06-09 ·
            NEW" was three enums and an ISO date on a customer's row. */
-        [o.items_summary || humanPackage(o.package), o.service ? String(o.service).toLowerCase() : '',
+        [o.items_summary || humanPackage(o.package) || (o.no_package ? 'no package' : ''), o.service ? String(o.service).toLowerCase() : '',
          when ? shortDay(when) : '',
          o.order_status && o.order_status !== 'NEW' ? String(o.order_status).toLowerCase() : '']
           .filter(Boolean).map(esc).join(' · ') +
@@ -4982,6 +5007,15 @@
        * out entirely for an order nobody has taken yet, where "not recorded" states the obvious.
        * The day after sits with it (below), in words. */
       var attribution = '';
+      /* NO PACKAGE CHOSEN (intake-no-package-1): said first, in the sheet where it is fixed. Choosing the
+         package (or Custom) below and saving is the fix; the TODAY card clears by itself. */
+      if (d.no_package) {
+        attribution += '<div class="note note--warn" data-no-package-banner><strong>' + esc(d.no_package_words || 'NO PACKAGE CHOSEN') + '</strong>' +
+          '<p class="sub">This order came through without a package, so it has no price and cannot be planned. ' +
+          'Ask what they want, then pick the package (or Custom) below and save.' +
+          (d.no_package_fill_hint ? ' Their note mentions filling a space, so Fill My Space may be what they want. Ask first: nothing has been set.' : '') +
+          '</p></div>';
+      }
       if (d.delivered_by_words && (finished ||
           (d.delivered_by && d.delivered_by.basis !== 'UNKNOWN'))) {
         attribution +=
@@ -9238,7 +9272,7 @@
     'task-arm': 1, 'task-cancel': 1, 'alert-note-ok': 1, 'view-all-toggle': 1,
     /* Reading what this phone is doing with its own screen needs no network, and
        neither does copying a message that is already on the screen. */
-    'copy-display': 1, 'distance-copy': 1, 'fee-copy': 1, 'day-packet': 1, 'dp-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
+    'copy-display': 1, 'distance-copy': 1, 'nopkg-copy': 1, 'nopkg-sms': 1, 'fee-copy': 1, 'day-packet': 1, 'dp-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
     /* SAT-CREW: opening the crew control is only looking. */
     'crew-toggle': 1,
     /* customer-messaging-1: opening a row, copying its words, or going to its day is only looking. */
@@ -9407,6 +9441,7 @@
     if (act === 'distance-open') return openDistanceSheet(id);
     if (act === 'fee-text-open') return openFeeTextSheet(id);
     if (act === 'fee-outcome') return recordFeeOutcome(id, t.getAttribute('data-outcome'));
+    if (act === 'nopkg-copy' || act === 'nopkg-sms') return noPackageSend(id, act === 'nopkg-sms');
     if (act === 'fee-copy') return feeCopy();
     if (act === 'fee-sms') return feeSms();
     if (act === 'fee-different') return openFeeDifferentSheet(id);
@@ -13585,6 +13620,18 @@
   function feeCurrentText() {
     var box = el('fee_msg');
     return box ? box.value : feeSheet.text;
+  }
+  /* The NO_PACKAGE card's text, from the TODAY response that is on screen. Copy first, so if Messages
+     drops the body the words are one paste away (the same rule as every other text card). Sends nothing. */
+  function noPackageSend(orderId, openMessages) {
+    var needs = (state.todayData && state.todayData.needs_you) || [];
+    var nx = needs.filter(function (n) { return n.obligation_type === 'NO_PACKAGE' && n.entity_id === orderId; })[0];
+    if (!nx || !nx.body_text) { toast('That text is not ready. Open the order.'); return; }
+    if (!openMessages) { copyText(nx.body_text, 'Copied. Send it to them yourself.'); return; }
+    var href = feeSmsHref({ phone: nx.phone }, nx.body_text);
+    if (!href) { copyText(nx.body_text, 'No usable number on this order. Copied instead.'); return; }
+    try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(nx.body_text); } catch (e) { /* the draft carries it */ }
+    try { window.location.href = href; } catch (e2) { toast('Could not open Messages. The text is copied.'); }
   }
   function feeCopy() {
     var text = feeCurrentText();

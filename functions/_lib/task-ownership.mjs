@@ -106,6 +106,8 @@ const AREA_BY_TYPE = {
   OBLIGATION_DAY_STAFFING: AREAS.ASKS_AND_TEXTS,
   /* A referred customer whose referrer is not driving: the day is Lyle's. */
   OBLIGATION_REFERRER_NOT_DRIVING: AREAS.OPERATIONS,
+  /* An order with no package: the customer is Lyle's to ask (intake-no-package-1). */
+  OBLIGATION_NO_PACKAGE: AREAS.OPERATIONS,
   OBLIGATION_GET_TRUCK_INFO: AREAS.SYSTEM_MAINTENANCE,
   /* The review side of the same job (day-after-1): matching a reviewer, thanking one, and answering a poor
      review are Bray's, like the day-after texts they belong with. */

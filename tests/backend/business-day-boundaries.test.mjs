@@ -309,7 +309,8 @@ console.log('\n== obligations: "Waiting since" is Georgia\'s date and clock ==')
   const { raw, db } = world();
   for (const [label, utc, day, , wt] of [B[1], B[5], B[10], B[15]]) {
     const oid = id('ord_ack');
-    ins(raw, 'orders', { id: oid, customer_name: 'ZZ Ack ' + label, canonical_key: oid, order_status: 'NEW', pre_cutover: 0,
+    /* A package, because an order with none gets the NO_PACKAGE card instead of a thank-you (no-package.mjs). */
+    ins(raw, 'orders', { id: oid, customer_name: 'ZZ Ack ' + label, canonical_key: oid, order_status: 'NEW', pre_cutover: 0, package: 'JUNIOR',
       data_mode: 'PRODUCTION', created_at: utc, updated_at: utc });
   }
   /* "late" is hours since the order on the real clock: freeze it after every fixture. */
